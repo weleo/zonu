@@ -1,0 +1,283 @@
+/// Quick Add: the small bar that opens over any app with ⌃⌥W. It adds a to-do, or finds one.
+namespace ding
+
+/// What is unfolded under the bar.
+@derive(Copy, Eq, Show)
+pub enum Drop { None, Lists, Days }
+
+/// Where the bar goes: its left edge and its top edge, counted from the bottom of the screen the way
+/// macOS does, and its width.
+@derive(Copy, Eq, Show)
+pub struct BarSpot {
+    pub x: f32
+    pub top: f32
+    pub wide: f32
+}
+
+@derive(Eq)
+pub struct Bar {
+    /// On screen, and where.
+    pub up: Option<ding.BarSpot> = .None
+    /// Losing the keyboard closes the bar, but only once it has had it.
+    pub held: bool = false
+    /// Looking for a to-do instead of adding one.
+    pub find: bool = false
+    pub text: str = ""
+    pub star: bool = false
+    /// Picked in the calendar. Wins over a day in the text.
+    pub day: Option<i64> = .None
+    /// Set when the date found in the text was waved away.
+    pub plain: bool = false
+    pub list: u64 = ding.INBOX
+    pub drop: ding.Drop = .None
+    /// The highlighted line of what is unfolded.
+    pub at: u64 = 0
+    /// The to-dos that were found, best first.
+    pub hits: Vec<u64> = []
+    /// How far the lines are scrolled.
+    pub roll: f32 = 0.0
+}
+
+@derive(Eq)
+pub enum BarAct {
+    /// The hotkey: opens the bar, or closes it.
+    Call
+    Show { spot: ding.BarSpot }
+    Ready
+    Held { on: bool }
+    Find { on: bool }
+    Text { text: str }
+    Star
+    Drop { to: ding.Drop }
+    Step { down: bool }
+    Roll { dy: f32 }
+    Pick { at: u64 }
+    Enter
+    Escape
+}
+
+pub const BAR_W: f32 = 766.0
+pub const BAR_H: f32 = 66.0
+/// What is unfolded has a heading, then its lines.
+pub const BAR_HEAD: f32 = 30.0
+pub const BAR_LINE: f32 = 46.0
+const LINES_SHOWN: u64 = 8
+const MOST_HITS: u64 = 50
+/// With more lines than that, half of the next one shows.
+const BAR_PEEK: f32 = 23.0
+
+pub fn bar_field() -> ui.Id { ui.key("quick").child("bar").child("type").child("field") }
+
+/// The commands a "/st" at the end of the text may become.
+pub fn App.bar_hints(a: ding.App) -> Vec<ding.search.Hint> { if a.bar.find { ding.search.suggest(a.bar.text) } else { [] } }
+
+/// The days the calendar offers, and `.None` for no date.
+pub fn App.bar_days(a: ding.App) -> Vec<Option<i64>> {
+    let out: Vec<Option<i64>> = [.Some(day) for day in a.today..a.today + 7]
+    if a.bar_parsed().due is .Some(_) { out.push(.None) }
+    out
+}
+
+/// How many lines are unfolded under the bar.
+pub fn App.bar_count(a: ding.App) -> u64 {
+    if a.bar.find {
+        let hints = a.bar_hints().len()
+        return if hints > 0 { hints } else { a.bar.hits.len() }
+    }
+    match a.bar.drop {
+        .None => 0
+        .Lists => a.book.lists.len()
+        .Days => a.bar_days().len()
+    }
+}
+
+/// Searched, and nothing there.
+pub fn App.bar_empty(a: ding.App) -> bool { a.bar.find && !a.bar.text.trim().is_empty() && a.bar_count() == 0 }
+
+pub fn App.bar_height(a: ding.App) -> f32 {
+    let n = if a.bar_empty() { 1 } else { a.bar_count() }
+    if n == 0 { BAR_H } else { BAR_H + BAR_HEAD + lines_view(n) }
+}
+
+/// Height of `n` lines, or of the part of them that shows.
+priv fn lines_view(n: u64) -> f32 {
+    if n > LINES_SHOWN { LINES_SHOWN.to_f32() * BAR_LINE + BAR_PEEK } else { n.to_f32() * BAR_LINE }
+}
+
+/// The lines that show, and where the first of them starts.
+pub fn App.bar_window(a: ding.App) -> ui.ListAt {
+    let n = a.bar_count()
+    let first = (a.bar.roll / BAR_LINE).to_u64()
+    let end = std.num.min(((a.bar.roll + lines_view(n)) / BAR_LINE).to_u64() + 1, n)
+    ui.ListAt { first, end, anchor: first, top: first.to_f32() * BAR_LINE - a.bar.roll, sticky: .None, count: n }
+}
+
+/// What the text means, with the day from the calendar over the one that was typed.
+pub fn App.bar_parsed(a: ding.App) -> ding.quick.Parsed {
+    let p = if a.bar.plain { ding.quick.Parsed { title: a.bar.text.trim().clone() } } else { ding.quick.parse(a.bar.text, a.now()) }
+    if a.bar.day is .Some(d) {
+        p.due = .Some(d)
+        // A time that was typed moves along, unless it is over on that day.
+        if p.remind is .Some(at) {
+            let there = d * 1440 + at % 1440
+            p.remind = if there > a.minute { .Some(there) } else { .None }
+        }
+    }
+    p
+}
+
+/// The words of the text that were understood as a date, from one byte to another. They are the ones missing
+/// from the title.
+pub fn App.bar_blue(a: ding.App) -> (u64, u64) {
+    if a.bar.find || a.bar.plain { return (0, 0) }
+    let left = a.bar_parsed().title
+    let kept: Vec<str> = [w.clone() for w in left.split(" ") if !w.is_empty()]
+    let words: Vec<str> = []
+    let starts: Vec<u64> = []
+    let at: u64 = 0
+    for w in a.bar.text.split(" ") {
+        if !w.is_empty() {
+            words.push(w.clone())
+            starts.push(at)
+        }
+        at += w.len() + 1
+    }
+    let n = words.len()
+    let k = kept.len()
+    if k >= n { return (0, 0) }
+    let front: u64 = 0
+    while front < k && words[front] == kept[front] { front += 1 }
+    let back: u64 = 0
+    while back < k - front && words[n - 1 - back] == kept[k - 1 - back] { back += 1 }
+    (starts[front], starts[n - 1 - back] + words[n - 1 - back].len())
+}
+
+priv fn App.unfold(mut a: ding.App, to: ding.Drop) {
+    a.bar.drop = to
+    a.bar.hits = if a.bar.find && !a.bar.text.trim_view().is_empty() { [h.id for h in ding.search.find(a, a.bar.text)] } else { [] }
+    a.bar.hits.truncate(MOST_HITS)
+    a.bar.at = match to {
+        .Lists => a.book.list_ix(a.bar.list) ?? 0
+        .Days => a.bar_days().find_index({ d => d == a.bar_parsed().due }) ?? 0
+        .None => 0
+    }
+    a.bar.roll = 0.0
+    a.sight()
+}
+
+priv fn App.roll_to(mut a: ding.App, y: f32) {
+    let n = a.bar_count()
+    a.bar.roll = std.f32.clamp(y, 0.0, n.to_f32() * BAR_LINE - lines_view(n))
+}
+
+/// Scrolls the highlighted line into sight, with one more on either side.
+priv fn App.sight(mut a: ding.App) {
+    let y = a.bar.at.to_f32() * BAR_LINE
+    a.roll_to(std.f32.clamp(a.bar.roll, y - (LINES_SHOWN - 2).to_f32() * BAR_LINE, y - BAR_LINE))
+}
+
+/// Puts the bar away. What was typed stays only when the bar was left, not when it was used.
+priv fn App.bar_close(mut a: ding.App, keep: bool) {
+    a.want_back = true
+    a.bar = if keep {
+        ding.Bar { text: a.bar.text.clone(), star: a.bar.star, day: a.bar.day, plain: a.bar.plain, list: a.bar.list, find: a.bar.find }
+    } else { ding.Bar {} }
+}
+
+/// Shows a to-do in the main window, in its list.
+priv fn App.reveal(mut a: ding.App, id: u64, mut cmds: ui.Cmds<ding.Msg>) {
+    let .Some(i) = a.book.todo_ix(id) else { return }
+    let to = if a.book.todos[i].is_done() { ding.Place.Done } else { ding.Place.List { id: a.book.todos[i].list } }
+    a.update(.Go { to }, mut cmds)
+    a.update(.Pick { id, how: .One }, mut cmds)
+    a.update(.Open { id }, mut cmds)
+    a.update(.Window { open: true }, mut cmds)
+}
+
+priv fn App.bar_pick(mut a: ding.App, at: u64, mut cmds: ui.Cmds<ding.Msg>) {
+    if a.bar.find {
+        let hints = a.bar_hints()
+        if at < hints.len() {
+            a.bar.text = ding.search.complete(a.bar.text, hints[at].command)
+            a.unfold(.None)
+        } else if hints.is_empty() && at < a.bar.hits.len() {
+            let id = a.bar.hits[at]
+            a.bar_close(false)
+            a.reveal(id, mut cmds)
+        }
+        return
+    }
+    match a.bar.drop {
+        .None => return
+        .Lists => if at < a.book.lists.len() { a.bar.list = a.book.lists[at].id }
+        .Days => {
+            let days = a.bar_days()
+            if at < days.len() {
+                a.bar.day = days[at]
+                // "No date" is also said about a date in the text.
+                a.bar.plain = days[at] is .None
+            }
+        }
+    }
+    a.unfold(.None)
+}
+
+pub fn App.bar_act(mut a: ding.App, move act: ding.BarAct, mut cmds: ui.Cmds<ding.Msg>) {
+    match move act {
+        .Call => if a.bar.up is .None { a.want_bar = true } else { a.bar_close(true) }
+        .Show { spot } => {
+            if a.book.list_ix(a.bar.list) is .None { a.bar.list = ding.INBOX }
+            a.bar.up = .Some(spot)
+            a.unfold(.None)
+        }
+        .Ready => cmds.focus(ding.bar_field())
+        .Held { on } => if on { a.bar.held = true } else if a.bar.held {
+            // Another window has the keyboard now, and keeps it.
+            a.bar_close(true)
+            a.want_back = false
+        }
+        .Find { on } => {
+            a.bar.find = on
+            a.unfold(.None)
+            cmds.focus(ding.bar_field())
+        }
+        .Text { text } => {
+            if text.is_empty() { a.bar.plain = false }
+            a.bar.text = move text
+            a.unfold(.None)
+        }
+        .Star => {
+            a.bar.star = !a.bar.star
+            cmds.focus(ding.bar_field())
+        }
+        .Drop { to } => {
+            a.unfold(if a.bar.drop == to { .None } else { to })
+            cmds.focus(ding.bar_field())
+        }
+        .Step { down } => {
+            let n = a.bar_count()
+            if n == 0 {
+                if down && !a.bar.find { a.unfold(.Lists) }
+                return
+            }
+            a.bar.at = if down { std.num.min(a.bar.at + 1, n - 1) } else if a.bar.at == 0 { 0 } else { a.bar.at - 1 }
+            a.sight()
+        }
+        .Roll { dy } => a.roll_to(a.bar.roll + dy)
+        .Pick { at } => {
+            a.bar_pick(at, mut cmds)
+            if a.bar.up is .Some(_) { cmds.focus(ding.bar_field()) }
+        }
+        .Enter => {
+            if a.bar.find || !(a.bar.drop is .None) {
+                a.bar_pick(a.bar.at, mut cmds)
+            } else {
+                let p = a.bar_parsed()
+                if p.title.is_empty() { return }
+                a.put_new(move p, a.bar.star, .List { id: a.bar.list })
+                a.bar_close(false)
+            }
+        }
+        .Escape => if a.bar.drop is .None { a.bar_close(false) } else { a.unfold(.None) }
+    }
+}
