@@ -12,6 +12,34 @@ pub struct FileSeen {
     pub bytes: Option<u64> = .None
     /// Opening it would start a program.
     pub runs: bool = false
+    /// When it was last changed. The same file with another stamp may show something else.
+    pub stamp: i64 = 0
+}
+
+/// A small picture of a picture file, for the side panel. `previews.blood` makes them.
+@derive(Eq)
+pub struct Preview {
+    pub path: str
+    /// The file's stamp when the picture was made.
+    pub stamp: i64
+    /// Nothing if the file can't be shown.
+    pub image: Option<ui.ImageId> = .None
+}
+
+/// The biggest file a picture is made of.
+pub const PICTURE_BYTES: u64 = 64_000_000
+/// So many files of a to-do get a picture, and the others a row.
+pub const MOST_PICTURES: u64 = 40
+
+/// Where files that are held over the window would land: on the side panel or on a row.
+@derive(Copy, Eq)
+pub struct Landing {
+    pub todo: u64
+    pub panel: bool
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
 }
 
 /// Something only the rest of the Mac can do.
@@ -78,6 +106,45 @@ pub fn App.look_at_files(mut a: ding.App, id: u64) {
 pub fn App.file_seen(a: ding.App, path: str) -> ding.FileSeen {
     for s in a.files_seen { if s.path == path { return s.clone() } }
     ding.FileSeen { path: path.clone() }
+}
+
+/// The files of `t` that have a preview, or will have one soon.
+pub fn App.pictures_of(a: ding.App, t: ding.Todo) -> Vec<ding.FileSeen> {
+    let out: Vec<ding.FileSeen> = []
+    for f in t.files {
+        if out.len() == ding.MOST_PICTURES { break }
+        let s = a.file_seen(f.path)
+        let fits = s.there && !s.folder && s.bytes is .Some(n) && n > 0 && n <= ding.PICTURE_BYTES
+        if !fits || !ding.files.can_preview(f.name) { continue }
+        if a.preview(s) is .Some(p) && p.image is .None { continue }
+        out.push(move s)
+    }
+    out
+}
+
+/// What the side panel needs a picture of right now. It keeps them while it slides away.
+pub fn App.pictures_wanted(a: ding.App) -> Vec<ding.FileSeen> {
+    let .Some(i) = a.book.todo_ix(a.shown) else { return [] }
+    a.pictures_of(a.book.todos[i])
+}
+
+pub fn App.preview(a: ding.App, s: ding.FileSeen) -> Option<ding.Preview> {
+    for p in a.previews { if p.path == s.path && p.stamp == s.stamp { return .Some(p.clone()) } }
+    .None
+}
+
+/// Takes away the pictures that aren't in `wanted`. What couldn't be shown is remembered for as long as
+/// its to-do is up, so that nobody tries again and again.
+pub fn App.other_previews(mut a: ding.App, wanted: [ding.FileSeen]) -> Vec<ding.Preview> {
+    let paths: Vec<str> = if a.book.todo_ix(a.shown) is .Some(i) { [f.path.clone() for f in a.book.todos[i].files] } else { [] }
+    let kept: Vec<ding.Preview> = []
+    let other: Vec<ding.Preview> = []
+    for p in move std.mem.take(mut a.previews) {
+        let stays = if p.image is .Some(_) { wanted.any({ s => s.path == p.path && s.stamp == p.stamp }) } else { paths.contains(p.path) }
+        if stays { kept.push(move p) } else { other.push(move p) }
+    }
+    a.previews = move kept
+    other
 }
 
 /// Where the file `id` of the open to-do is.
@@ -151,7 +218,13 @@ priv fn App.add_files(mut a: ding.App, todo: u64, paths: Vec<str>, mut cmds: ui.
     }
     if added > 0 {
         a.dirty = true
-        a.look_at_files(todo)
+        if todo == a.open {
+            a.look_at_files(todo)
+        } else {
+            // Nothing else on the list would show that it worked.
+            let what = if added == 1 { "“${ding.files.brief(a.book.todos[i].files[a.book.todos[i].files.len() - 1].name)}”" } else { "$added files" }
+            a.say("Added $what to “${ding.files.brief(a.book.todos[i].title)}”", .None, mut cmds)
+        }
     } else if !known.is_empty() {
         let name = ding.files.brief(std.path.file_name(known) ?? known)
         a.say("“$name” is already on this to-do.", .None, mut cmds)
@@ -165,6 +238,8 @@ namespace ding.files
 pub enum Kind { Picture, Pdf, Text, Sound, Film, Folder, Other }
 
 const PICTURES: [str; 17] = ["png", "jpg", "jpeg", "heic", "heif", "gif", "webp", "avif", "tif", "tiff", "bmp", "svg", "ico", "icns", "psd", "raw", "dng"]
+/// The ones a preview can be made of.
+const SHOWN: [str; 12] = ["png", "jpg", "jpeg", "heic", "heif", "avif", "gif", "webp", "tif", "tiff", "bmp", "tga"]
 const TEXTS: [str; 17] = ["txt", "text", "md", "markdown", "rtf", "rtfd", "doc", "docx", "odt", "pages", "tex", "csv", "tsv", "log", "json", "xml", "yaml"]
 const SOUNDS: [str; 11] = ["mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "ogg", "opus", "caf", "mid"]
 const FILMS: [str; 8] = ["mov", "mp4", "m4v", "avi", "mkv", "webm", "mpg", "mpeg"]
@@ -205,6 +280,8 @@ pub fn kind(name: str, folder: bool) -> ding.files.Kind {
     if among(FILMS, end) { return .Film }
     .Other
 }
+
+pub fn can_preview(name: str) -> bool { among(SHOWN, ending(name)) }
 
 pub fn symbol(kind: ding.files.Kind) -> str {
     match kind {

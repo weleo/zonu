@@ -29,7 +29,8 @@ test "files are added to the to-do they were chosen for, each of them once" {
     tell(mut a, .Close)
     act(mut a, .Add { todo: id, paths: ["/a/plan.pdf", "/a/plan.pdf", "/b/plan.pdf"] })
     assert names(a, id) == ["plan.pdf", "plan.pdf"]
-    assert a.dirty && a.toast is .None
+    // It was closed in the meantime, so words have to say that it worked.
+    assert a.dirty && a.toast is .Some(t) && t.text == "Added 2 files to “Paint”"
     let files = a.book.todos[a.book.todo_ix(id) ?? 99].files.clone()
     assert files[0].id != files[1].id
     act(mut a, .Add { todo: id, paths: ["/b/plan.pdf"] })
@@ -146,4 +147,91 @@ test "a long name loses its middle and keeps its ending" {
     assert cut("👩‍👩‍👧👩‍👩‍👧👩‍👩‍👧👩‍👩‍👧👩‍👩‍👧👩‍👩‍👧👩‍👩‍👧👩‍👩‍👧", 6.0) == "👩‍👩‍👧👩‍👩‍👧👩‍👩‍👧…👩‍👩‍👧👩‍👩‍👧"
     assert cut("abcdef", 0.0) == "…"
     assert cut("", 0.0) == ""
+}
+
+fn picture(path: str) -> ding.FileSeen { ding.FileSeen { path: path.clone(), bytes: .Some(5000), stamp: 1 } }
+
+fn shown(a: ding.App) -> Vec<str> { [s.path.clone() for s in a.pictures_wanted()] }
+
+test "only pictures that can be read have a preview" {
+    let (a, id) = start()
+    act(mut a, .Add { todo: id, paths: ["/p/a.PNG", "/p/b.pdf", "/p/c.heic", "/p/d.png", "/p/e.jpg", "/p/f.jpg", "/p/g.png", "/p/h.svg", "/p/new.png"] })
+    act(mut a, .Seen { files: [
+        picture("/p/a.PNG"), picture("/p/b.pdf"), picture("/p/c.heic"), picture("/p/h.svg")
+        ding.FileSeen { path: "/p/d.png", there: false }, ding.FileSeen { path: "/p/e.jpg", folder: true }
+        ding.FileSeen { path: "/p/f.jpg", bytes: .Some(ding.PICTURE_BYTES + 1) }, ding.FileSeen { path: "/p/g.png", bytes: .Some(0) }
+    ] })
+    assert shown(a) == ["/p/a.PNG", "/p/c.heic"]
+    // One turned out to be broken. It isn't tried again while the to-do is up.
+    a.previews.push(ding.Preview { path: "/p/a.PNG", stamp: 1 })
+    assert shown(a) == ["/p/c.heic"]
+    assert a.other_previews(a.pictures_wanted()).is_empty() && shown(a) == ["/p/c.heic"]
+}
+
+test "a to-do with hundreds of pictures shows only the first ones" {
+    let (a, id) = start()
+    act(mut a, .Add { todo: id, paths: ["/p/$n.png" for n in 0..300u64] })
+    act(mut a, .Seen { files: [picture("/p/$n.png") for n in 0..300u64] })
+    assert shown(a).len() == ding.MOST_PICTURES
+}
+
+/// Pretends that all pictures that are needed were made, and says how many are up.
+fn hang(mut a: ding.App) -> u64 {
+    for s in a.pictures_wanted() {
+        if a.preview(s) is .None { a.previews.push(ding.Preview { path: s.path.clone(), stamp: s.stamp, image: .Some(ui.ImageId.none()) }) }
+    }
+    a.previews.len()
+}
+
+test "pictures are taken down when another to-do opens, but not while the panel slides away" {
+    let (a, id) = start()
+    let other = a.book.todos[a.book.todos.find_index({ t => t.id != id }) ?? 99].id
+    act(mut a, .Add { todo: id, paths: ["/p/a.png", "/p/b.png"] })
+    act(mut a, .Seen { files: [picture("/p/a.png"), picture("/p/b.png")] })
+    assert hang(mut a) == 2
+    tell(mut a, .Close)
+    assert a.other_previews(a.pictures_wanted()).is_empty()
+    // A picture that was changed is made anew.
+    act(mut a, .Seen { files: [ding.FileSeen { path: "/p/a.png", bytes: .Some(6000), stamp: 2 }] })
+    let old = a.other_previews(a.pictures_wanted())
+    assert old.len() == 1 && old[0].path == "/p/a.png" && a.previews.len() == 1
+    assert hang(mut a) == 2
+    tell(mut a, .Open { id: other })
+    assert a.other_previews(a.pictures_wanted()).len() == 2 && a.previews.is_empty()
+}
+
+test "files dropped on a to-do that isn't open are confirmed in words" {
+    let (a, id) = start()
+    let other = a.book.todos[a.book.todos.find_index({ t => t.id != id }) ?? 99].id
+    act(mut a, .Add { todo: id, paths: ["/a/plan.pdf"] })
+    assert a.toast is .None
+    act(mut a, .Add { todo: other, paths: ["/a/plan.pdf"] })
+    assert a.toast is .Some(t) && t.text == "Added “plan.pdf” to “Other”"
+    act(mut a, .Add { todo: other, paths: ["/a/b.pdf", "/a/c.pdf"] })
+    assert a.toast is .Some(t) && t.text == "Added 2 files to “Other”"
+    assert names(a, other).len() == 3 && a.open == id
+}
+
+test "deleting a to-do takes its pictures down, and undo brings files and pictures back" {
+    let (a, id) = start()
+    let other = a.book.todos[a.book.todos.find_index({ t => t.id != id }) ?? 99].id
+    act(mut a, .Add { todo: id, paths: ["/p/a.png", "/p/plan.pdf"] })
+    act(mut a, .Add { todo: other, paths: ["/p/b.png"] })
+    act(mut a, .Seen { files: [picture("/p/a.png"), picture("/p/plan.pdf"), picture("/p/b.png")] })
+    assert hang(mut a) == 1
+    let before = a.book.todos[a.book.todo_ix(id) ?? 99].files.clone()
+    // Both at once.
+    tell(mut a, .PickAll)
+    tell(mut a, .Act { what: .Delete })
+    assert a.book.todo_ix(id) is .None && a.book.todo_ix(other) is .None
+    assert a.pictures_wanted().is_empty() && a.other_previews([]).len() == 1 && a.previews.is_empty()
+    tell(mut a, .Undo)
+    assert a.book.todos[a.book.todo_ix(id) ?? 99].files == before && names(a, other) == ["b.png"]
+    tell(mut a, .Open { id })
+    assert shown(a) == ["/p/a.png"] && hang(mut a) == 1
+    // A file taken off comes back to a to-do that was itself deleted and brought back.
+    act(mut a, .Remove { id: before[0].id })
+    assert shown(a).is_empty() && a.other_previews(a.pictures_wanted()).len() == 1
+    tell(mut a, .Undo)
+    assert a.book.todos[a.book.todo_ix(id) ?? 99].files == before && shown(a) == ["/p/a.png"]
 }
