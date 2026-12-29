@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 app=build/Ding.app
 art=build/art
 rm -rf "$app" "$art" build/Ding.dmg build/dmg
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$art/Ding.iconset"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$art"
 
 blood build --release --target macos-arm64 -o build/ding-macos-arm64 & arm=$!
 blood build --release --target macos-x64 -o build/ding-macos-x64 & intel=$!
@@ -15,10 +15,6 @@ blood run --release ding.artwork.main -- "$art" & drawing=$!
 wait $arm; wait $intel; wait $drawing
 lipo -create build/ding-macos-arm64 build/ding-macos-x64 -output "$app/Contents/MacOS/ding"
 
-for size in 16 32 128 256 512; do
-  sips -z $size $size "$art/icon.png" --out "$art/Ding.iconset/icon_${size}x${size}.png" >/dev/null
-  sips -z $((size * 2)) $((size * 2)) "$art/icon.png" --out "$art/Ding.iconset/icon_${size}x${size}@2x.png" >/dev/null
-done
 iconutil -c icns "$art/Ding.iconset" -o "$app/Contents/Resources/Ding.icns"
 cp mac/Info.plist "$app/Contents/Info.plist"
 # Signed for this machine only. Without an Apple Developer ID, macOS asks before the first start.
