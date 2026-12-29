@@ -10,7 +10,8 @@ A to-do list for the Mac. Tick something off and the bell rings.
 
 Lists and folders, an Inbox, and smart lists for Starred, Today, Week, All and Completed. To-dos have a
 due date, repeats, a reminder, subtasks, a note, files and comments. Type "Call Grandma tomorrow" or "Clean the
-windows every 2 weeks" and the date is understood. Six wallpapers, all drawn by code.
+windows every 2 weeks" and the date is understood. Press ⌃⌥W in any app to add or find a to-do without leaving it.
+Six wallpapers, all drawn by code.
 Ding is light or dark with the Mac, and changes along with it.
 
 ## Run it
@@ -18,7 +19,7 @@ Ding is light or dark with the Mac, and changes along with it.
 Ding is written in [Blood](https://blood-lang.org) 0.0.26 and needs macOS 15 and Apple's Command Line Tools.
 
     blood run --release      # start it
-    blood test               # 41 tests, no window needed
+    blood test               # no window needed
     blood check && blood lint
     ./mac/bundle.sh          # build/Ding.app and build/Ding.dmg, for Apple silicon and Intel
 
@@ -32,11 +33,11 @@ which is the safe way to try things out.
 | `core/` | To-dos, dates, the quick-add parser, app state and every action. No window    |
 | `view/` | What is drawn. Colours, sizes and motion are in `look.blood`                  |
 | `art/`  | The icon, the wallpapers and the chime, all made in code                      |
-| `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the print dialog |
+| `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the menu bar, Quick Add's corners, the print dialog |
 | `site/` | The website                                                                   |
-| `tools/`| `ding.shot.main` draws screenshots, `ding.paper.main` writes a printed list as a PDF, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork |
+| `tools/`| `ding.shot.main` draws screenshots and `ding.quick_shot.main` those of Quick Add, `ding.paper.main` writes a printed list as a PDF, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork |
 
-`main.blood` ties it together: window, saving, sound and reminders. `finder.blood` chooses and opens files,
+`main.blood` ties it together: windows, menus, saving, sound and reminders. `finder.blood` chooses and opens files,
 `handout.blood` copies, prints and mails. `pen.blood` connects the note with the clipboard, the browser,
 input methods and the pointer.
 
@@ -57,4 +58,5 @@ replace the site with one that has no download. `vercel.json` in the root turns 
 - No sync or sharing.
 - Files on a to-do are remembered by where they are. One that is moved or renamed has to be added again.
 - Files can't be dropped onto the window, because the `ui` toolkit doesn't pass such drops on.
-- Reminders only arrive while Ding is running.
+- Reminders and Quick Add need Ding to be running. Closing the window leaves it running, ⌘Q doesn't.
+- ⌃⌥W means the key where W is on a US keyboard, and can't be changed yet.

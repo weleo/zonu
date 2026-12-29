@@ -2,10 +2,10 @@
 namespace ding
 
 /// The list row of the sidebar at this point of the window, or 0.
-fn list_at(mut r: ui.app.Runner<ui.app.Main, ding.Msg>, lists: [ding.List], x: f32, y: f32) -> u64 {
+fn list_at(mut r: ui.app.Runner<ding.host.Win, ding.Msg>, lists: [ding.List], x: f32, y: f32) -> u64 {
     if x < 0.0 || x > ding.look.SIDE_W { return 0 }
     let found: u64 = 0
-    let .Some(slot) = r.find_slot(ui.app.MAIN) else { return 0 }
+    let .Some(slot) = r.find_slot(.Main) else { return 0 }
     if r.take_slot(slot) is .Some(w) {
         for l in lists {
             if w.session.scene.rect_of(ding.sidebar.list_row(l.id)) is .Some(box) {
@@ -57,7 +57,7 @@ pub fn main() -> u8 {
         }
         let a = ding.App { book: move book, today, minute, month: ding.dates.first_of_month(today), colors: ding.look.Colors { dark: ding.host.dark() }, home: ding.tilde(dir, std.sys.home_dir() ?? "") }
 
-        let r = ui.app.Runner.open<ui.app.Main, ding.Msg>()
+        let r = ui.app.Runner.open<ding.host.Win, ding.Msg>()
         defer r.close()
         let desk = ding.finder.Desk.new()
         defer ding.finder.Desk.close(move desk)
@@ -69,12 +69,30 @@ pub fn main() -> u8 {
         // Frames spent waiting for something new in the panel.
         let reveals: u64 = 0
         let synced = minute
+        let menus = false
+        // Whether Quick Add already has the keyboard.
+        let ready = false
+        // Whether the main window had it when Quick Add was called.
+        let before = false
+        let badge: u64 = 0
+        let open = true
         while r.next(mut a,
             { a, mut sh =>
-                sh.window_with(ui.app.MAIN, "Ding", ding.host.window(calm, a.colors))
+                sh.window_with(.Main, "Ding", ding.host.window(calm, a))
+                // Closing it leaves Ding running, for Quick Add and reminders. ⌘Q quits.
+                sh.on_close(.Window { open: false })
+                if a.bar.up is .Some(spot) {
+                    sh.window_with(.Quick, "Quick Add", ding.host.quick_window(a, spot))
+                    sh.on_change({ info => ding.Msg.Bar { act: .Held { on: info.focused } } })
+                }
                 sh.every("tick", std.time.seconds(10), .Tick)
             },
-            { _, a, mut v => ding.draw(a, mut v) },
+            { win, a, mut v =>
+                if win is .Quick { ding.quick_view.draw(a, mut v) } else {
+                    ding.draw(a, mut v)
+                    ding.quick_view.hotkey(mut v)
+                }
+            },
             { mut a, move msg, mut cmds =>
                 let (day, now) = ding.host.clock()
                 a.today = day
@@ -83,39 +101,83 @@ pub fn main() -> u8 {
                 a.update(move msg, mut cmds)
             },
         ) {
-            if r.find_slot(ui.app.MAIN) is .Some(slot) && r.take_slot(slot) is .Some(w) {
+            if r.find_slot(.Main) is .Some(slot) && r.take_slot(slot) is .Some(w) {
                 let again = ding.rows.follow(mut a, mut w.session.scene)
                 r.restore_slot(slot, move w)
-                if again { r.invalidate(ui.app.MAIN) }
+                if again { r.invalidate(.Main) }
             }
             let dark = ding.host.dark()
             if dark != a.colors.dark {
                 a.colors = ding.look.Colors { dark }
-                r.invalidate(ui.app.MAIN)
+                r.invalidate(.Main)
             }
             if painted != .Some(a.book.prefs.scene) {
                 let first = painted is .None
-                let up = r.with_window(ui.app.MAIN) { mut w =>
+                let up = r.with_window(.Main) { mut w =>
                     if first { ding.host.hang_pictures(mut w, mut a.pictures) }
                     ding.host.hang_wall(mut w, mut a.pictures, a.book.prefs.scene)
                 }
                 if up {
                     painted = .Some(a.book.prefs.scene)
-                    r.invalidate(ui.app.MAIN)
+                    r.invalidate(.Main)
+                }
+            }
+            if !menus {
+                menus = true
+                ding.host.Mac.menu(std.bytes.of_str(ding.menu.sheet()))
+                ding.host.Mac.round_bar()
+                let taken = false
+                r.with_window(.Main) { mut w => taken = !ding.host.call_by_key(mut w) }
+                if taken { trouble = "⌃⌥W is taken. Quick Add is in the File menu." }
+            }
+            let (can, on) = ding.menu.state(a)
+            ding.host.Mac.menu_state(can, on)
+            while true {
+                let n = ding.host.Mac.menu_next()
+                if n == 0 { break }
+                let picked = if n == ding.menu.DOCK { Option.Some(ding.menu.Item.Main) } else { ding.menu.item(n) }
+                let .Some(i) = picked else { continue }
+                for m in ding.menu.msgs(a, i) { r.send(mut a, .Main, m.clone(), { mut a, move msg, mut c => a.update(move msg, mut c) }) }
+            }
+            if a.want_bar {
+                a.want_bar = false
+                let spot: Option<ding.BarSpot> = .None
+                r.with_window(.Main) { mut w => spot = .Some(ding.host.quick_spot(w)) }
+                before = if r.window(.Main) is .Some(i) { i.focused } else { false }
+                if spot is .Some(s) { r.send(mut a, .Main, .Bar { act: .Show { spot: s } }, { mut a, move msg, mut c => a.update(move msg, mut c) }) }
+            }
+            if !r.is_open(.Quick) { ready = false } else if !ready {
+                ready = r.send(mut a, .Quick, .Bar { act: .Ready }, { mut a, move msg, mut c => a.update(move msg, mut c) })
+            }
+            if a.want_back {
+                a.want_back = false
+                if before && a.window { a.want_front = true }
+            }
+            if a.want_front {
+                a.want_front = false
+                // One that was closed comes up in front anyway, once it is painted.
+                if open { r.with_window(.Main) { mut w => w.set_visible(true) } }
+            }
+            open = a.window
+            let due = a.count(.Today).0
+            if due != badge {
+                badge = due
+                try { ui.desktop.set_dock_badge(if due == 0 { .None } else { .Some("$due") })? } catch {
+                    e => std.sys.Stdio.eprintln("ding: no number on the Dock icon: $e")
                 }
             }
             if a.drag is .Some(d) {
                 let over = list_at(mut r, a.book.lists, d.x, d.y)
-                if over != d.over { r.send(mut a, ui.app.MAIN, .DragOver { list: over }, { mut a, move msg, mut c => a.update(move msg, mut c) }) }
+                if over != d.over { r.send(mut a, .Main, .DragOver { list: over }, { mut a, move msg, mut c => a.update(move msg, mut c) }) }
             }
             let dropped = std.mem.replace(mut a.dropped, .None)
             if dropped is .Some(d) {
                 let list = list_at(mut r, a.book.lists, d.x, d.y)
-                r.send(mut a, ui.app.MAIN, .DropOn { id: d.id, list, dy: d.dy }, { mut a, move msg, mut c => a.update(move msg, mut c) })
+                r.send(mut a, .Main, .DropOn { id: d.id, list, dy: d.dy }, { mut a, move msg, mut c => a.update(move msg, mut c) })
             }
             if a.reveal != ui.NO_KEY {
                 let body = ding.detail_body(a.open)
-                if r.find_slot(ui.app.MAIN) is .Some(slot) && r.take_slot(slot) is .Some(w) {
+                if r.find_slot(.Main) is .Some(slot) && r.take_slot(slot) is .Some(w) {
                     if ding.detail.reveal(mut w.session.scene, body, a.reveal) { a.reveal = ui.NO_KEY }
                     r.restore_slot(slot, move w)
                 }
@@ -123,13 +185,13 @@ pub fn main() -> u8 {
                 reveals += 1
                 if reveals > 3 { a.reveal = ui.NO_KEY }
                 if a.reveal == ui.NO_KEY { reveals = 0 }
-                r.invalidate(ui.app.MAIN)
+                r.invalidate(.Main)
             }
             if a.want_paste {
                 a.want_paste = false
                 let text: Option<str> = .None
-                r.with_window(ui.app.MAIN) { mut w => text = w.clipboard_read() }
-                if text is .Some(t) { r.send(mut a, ui.app.MAIN, .Note { act: .Put { text: t.clone() } }, { mut a, move msg, mut c => a.update(move msg, mut c) }) }
+                r.with_window(.Main) { mut w => text = w.clipboard_read() }
+                if text is .Some(t) { r.send(mut a, .Main, .Note { act: .Put { text: t.clone() } }, { mut a, move msg, mut c => a.update(move msg, mut c) }) }
             }
             pen.turn(mut a, mut r)
             for ring in move std.mem.take(mut a.rings) { 
@@ -149,7 +211,7 @@ pub fn main() -> u8 {
                 }
             }
             for msg in move desk.turn(std.mem.take(mut a.file_wishes)) {
-                r.send(mut a, ui.app.MAIN, move msg, { mut a, move msg, mut c => a.update(move msg, mut c) })
+                r.send(mut a, .Main, move msg, { mut a, move msg, mut c => a.update(move msg, mut c) })
             }
             if desk.is_waiting() { r.wake_now() }
             if writable && (a.dirty || loose && a.minute != synced) {
@@ -167,10 +229,10 @@ pub fn main() -> u8 {
                 }
             }
             // After saving, because the print dialog keeps everything waiting.
-            ding.handout.run(mut r, ui.app.MAIN, mut a)
+            ding.handout.run(mut r, .Main, mut a)
             if !trouble.is_empty() {
                 let text = std.mem.replace(mut trouble, "")
-                r.send(mut a, ui.app.MAIN, .Trouble { text: move text }, { mut a, move msg, mut c => a.update(move msg, mut c) })
+                r.send(mut a, .Main, .Trouble { text: move text }, { mut a, move msg, mut c => a.update(move msg, mut c) })
             }
         }
         if writable && (a.dirty || loose) {
