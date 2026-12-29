@@ -1,93 +1,442 @@
-/// A small multi-line editor for notes. `ui` has single-line fields only, so this draws wrapped
-/// lines itself and turns keys into edits.
+/// The yellow note: ruled paper that is written on. `ui` has an editor for more than one line, but it
+/// only draws and keeps a selection; keys, pointer, links and lines that fit the paper are up to us.
+/// So this breaks and paints the lines itself and turns what happens into `ding.note.Act`s.
 namespace ding.note
 
-const LINE_H: f32 = 20.0
-const INSET: f32 = 34.0
+const SIZE: f32 = 13.0
+/// How far letters of this size rise above the line they stand on, and how tall the text cursor is.
+const RISE: f32 = 12.6
+const CARET: f32 = 16.0
+const LINE_H: f32 = 24.0
+/// From the top of a line down to its rule, which the letters stand on.
+const BASE: f32 = 18.0
+/// Paper above the first line, below the last one and beside the text. In the panel the words start
+/// where those of the other rows do, with a pencil in the column of their symbols.
+const HEAD: f32 = 8.0
+const FOOT: f32 = 15.0
+const SIDE: f32 = 22.0
+/// Somewhere beyond the right edge of the paper, which cuts off what is too long.
+const EDGE: f32 = 1000.0
+/// Lines on an empty note, which make it 95 points high.
+const ROWS: u64 = 3
 
-fn font() -> ui.Font { ui.Font.sized(14.0, ui.FACE_REGULAR) }
+fn font() -> ui.Font { ui.Font.sized(SIZE, ui.FACE_REGULAR) }
 
-pub fn draw(a: ding.App, mut v: ui.View<ding.Msg>, text: str, width: f32) {
-    let room = width - INSET - 8.0
-    // One width per character. Kerning is ignored for wrapping and clicking, not for drawing.
-    let widths = Vec.filled<f32>(text.len() + 1, 0.0)
-    let i: u64 = 0
-    while i < text.len() {
+// ---- Widths ----
+
+const PLAIN: str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
+/// How wide each character is on its own. Kerning is left out: it is under a point on a whole line,
+/// and everything that must fit exactly is measured as it stands.
+struct Widths {
+    plain: [f32; 128] = [0.0; 128]
+    other: Map<u64, f32> = Map.new<u64, f32>()
+}
+
+/// More kinds of characters than this in one note, and the rest are taken to be as wide as they are tall.
+const KINDS: u64 = 400
+
+fn Widths.new(mut v: ui.View<ding.Msg>) -> Widths {
+    let w = Widths {}
+    for i in 0..PLAIN.len() { w.plain[PLAIN.byte(i).to_u64()] = v.measure_text(PLAIN[i..i + 1], font()) }
+    w.plain[9] = w.plain[32] * 4.0
+    w
+}
+
+fn kind_of(text: str, from: u64, to: u64) -> u64 {
+    let c = std.text.decode_char(text, from)
+    // Chinese and Japanese share one width, and so does Korean.
+    if from + c.len == to {
+        if c.c >= 0x3041 && c.c <= 0x9fff { return 0x4e2d }
+        if c.c >= 0xac00 && c.c <= 0xd7a3 { return 0xac00 }
+        return c.c.to_u64()
+    }
+    std.hash.fnv1a_from(std.hash.FNV_BASIS, text[from..to]) | 0x100000000
+}
+
+fn Widths.learn(mut w: Widths, mut v: ui.View<ding.Msg>, text: str, from: u64, to: u64) -> f32 {
+    let b = text.byte(from)
+    if b < 128 && to == from + 1 { return w.plain[b.to_u64()] }
+    let kind = kind_of(text, from, to)
+    if w.other.get_view(kind) is .Some(known) { return known }
+    let wide = if w.other.len() < KINDS { v.measure_text(text[from..to], font()) } else { SIZE }
+    w.other.insert(kind, wide)
+    wide
+}
+
+fn Widths.of(w: Widths, text: str, from: u64, to: u64) -> f32 {
+    let b = text.byte(from)
+    if b < 128 && to == from + 1 { return w.plain[b.to_u64()] }
+    if w.other.get_view(kind_of(text, from, to)) is .Some(known) { known } else { SIZE }
+}
+
+/// The width of `from..to` as it is drawn. Tabs have a width of their own.
+fn span_wide(mut v: ui.View<ding.Msg>, w: Widths, text: str, from: u64, to: u64) -> f32 {
+    let sum: f32 = 0.0
+    let start = from
+    for i in from..to {
+        if text.byte(i) == '\t' {
+            sum += v.measure_text(text[start..i], font()) + w.plain[9]
+            start = i + 1
+        }
+    }
+    sum + v.measure_text(text[start..to], font())
+}
+
+/// The same from the characters alone.
+fn Widths.sum(w: Widths, text: str, from: u64, to: u64) -> f32 {
+    let sum: f32 = 0.0
+    let i = from
+    while i < to {
         let next = after(text, i)
-        if text.byte(i) != '\n' { widths[i] = v.measure_text(text[i..next], font()) }
+        sum += w.of(text, i, next)
         i = next
     }
-    let lines = wrap(text, room, { at => widths[at] })
-    let at = std.num.min(a.note_at, text.len())
-    let row = line_of(lines, at)
-    let tall = std.f32.max(lines.len().to_f32() * LINE_H + 24.0, 84.0)
-    let st = v.style(ui.Style { bg: .Some(if a.note_focus { a.colors.note() } else { ding.look.clear() }), radius: 4.0 })
-    v.stack("note", ui.Box { h: ding.look.fixed(tall), style: st }) { mut v =>
-        v.col("icon", ui.Box { pad: ui.Insets { left: 6.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            ding.look.symbol(mut v, "i", "square.and.pencil", 14.0, a.colors.soft())
+    sum
+}
+
+/// `ui` remembers how wide a thousand texts are. This leaves room for everybody else's.
+const MEASURED: u64 = 200
+
+// ---- The page ----
+
+/// The note as it looks right now, with what an input method is composing in it.
+struct Page {
+    /// Whether this is the paper that is being written on.
+    on: bool
+    /// Where the words start.
+    left: f32
+    text: str
+    lines: Vec<Line>
+    widths: Widths
+    links: Vec<(u64, u64)>
+    /// Whether what follows a link or a tab is placed by measuring. A note full of them is not worth it.
+    exact: bool
+    /// Where the text cursor is, on which line and how far in.
+    caret: u64
+    row: u64
+    caret_x: f32
+    /// Exactly where each character of the line under the pointer starts.
+    over: u64
+    stops: Vec<(u64, f32)>
+}
+
+fn Page.line_at(p: Page, y: f32) -> u64 { std.f32.clamp((y - HEAD) / LINE_H, 0.0, p.lines.len().to_f32() - 1.0).to_u64() }
+
+/// The place in the text under a point of the paper. Below the text is its end.
+fn Page.hit(p: Page, x: f32, y: f32) -> (u64, bool) {
+    if y >= HEAD + p.lines.len().to_f32() * LINE_H { return (p.text.len(), false) }
+    let n = p.line_at(y)
+    let at = p.nearest(n, x - p.left)
+    (at, is_late(p.lines, n, at))
+}
+
+fn Page.nearest(p: Page, n: u64, x: f32) -> u64 {
+    if n != p.over || p.stops.is_empty() { return offset_at(p.text, p.lines[n], x, { i => p.widths.of(p.text, i, after(p.text, i)) }) }
+    for i in 1..p.stops.len() { if x < (p.stops[i - 1].1 + p.stops[i].1) * 0.5 { return p.stops[i - 1].0 } }
+    p.stops[p.stops.len() - 1].0
+}
+
+fn Page.link_at(p: Page, x: f32, y: f32) -> Option<str> {
+    if y < HEAD || x < p.left || y >= HEAD + p.lines.len().to_f32() * LINE_H { return .None }
+    let line = p.lines[p.line_at(y)]
+    let left = p.left
+    let i = line.from
+    while i < line.to {
+        let next = after(p.text, i)
+        left += p.widths.of(p.text, i, next)
+        if x < left {
+            for l in p.links { if i >= l.0 && i < l.1 { return .Some(p.text[l.0..l.1].clone()) } }
+            return .None
         }
-        v.col("text", ui.Box { pad: ui.Insets { left: INSET, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            if text.is_empty() && !a.note_focus {
-                let hint = v.style(ui.Style { font: font(), color: .Some(a.colors.soft()) })
-                v.text("hint", "Add a note", hint)
-            }
-            let ink = v.style(ui.Style { font: font(), color: .Some(a.colors.ink()) })
-            for n in 0..lines.len() {
-                v.row_ix(n, ui.Box { h: ding.look.fixed(LINE_H) }) { mut v =>
-                    v.text_box("t", text[lines[n].from..lines[n].to], ding.look.fixed(room + 12.0), .Hug, ink)
+        i = next
+    }
+    .None
+}
+
+fn read(a: ding.App, mut v: ui.View<ding.Msg>, note: str, left: f32, room: f32, live: bool) -> Page {
+    let e = a.note
+    let on = a.note_focus && live
+    let (from, to) = e.span()
+    let marked = on && !e.mark.is_empty() && to <= note.len()
+    let text = if marked { splice(note, from, to, e.mark) } else { note.clone() }
+    let caret = std.num.min(if marked { from + e.mark_caret } else { e.caret }, text.len())
+    let widths = Widths.new(mut v)
+    let lines = wrap(text, room, { i => widths.learn(mut v, text, i, after(text, i)) })
+    let row = line_of(lines, caret, e.late)
+    let caret_x = span_wide(mut v, widths, text, std.num.min(lines[row].from, caret), caret)
+    let stops: Vec<(u64, f32)> = []
+    if live && e.over < lines.len() {
+        let line = lines[e.over]
+        let i = line.from
+        while i <= line.to {
+            stops.push((i, span_wide(mut v, widths, text, line.from, i)))
+            if i == line.to { break }
+            i = after(text, i)
+        }
+    }
+    let links = links(text, 0, text.len())
+    let parts = links.len()
+    for i in 0..text.len() { if text.byte(i) == '\t' { parts += 1 } }
+    Page { on, left, exact: parts <= MEASURED, text: move text, lines: move lines, widths: move widths, links: move links, caret, row, caret_x, over: e.over, stops: move stops }
+}
+
+/// The note in the panel. While it lies large over the page, this one only shows what is on it.
+pub fn draw(a: ding.App, mut v: ui.View<ding.Msg>, note: str, width: f32) {
+    let live = !a.note.large
+    // Drawing a very long note twice takes twice as long, and nobody reads the end of it here.
+    let shown = note[0..if live { note.len() } else { note.floor_char_boundary(std.num.min(note.len(), GLANCE)) }].clone()
+    let st = v.style(paper(a.colors, 3.0, 1.0, 0.12))
+    sheet(a, mut v, shown, ding.detail.TEXT_X, width, 0.0, live, st, { mut v =>
+        let at = ui.Insets { left: 1.0, top: HEAD + BASE - 0.36 * SIZE - 9.0, right: 0.0, bottom: 0.0 }
+        v.row("icon", ui.Box { w: ding.look.fixed(1.0 + ding.detail.MARK_W), justify: .Center, pad: at }) { mut v =>
+            ding.look.symbol(mut v, "i", "square.and.pencil", 13.0, a.colors.soft())
+        }
+        if live { corner(a, mut v, width, "arrow.up.left.and.arrow.down.right", "Open the note large") }
+    })
+}
+
+/// The note over the page, whose place in the window this is. Nothing while it is in the panel.
+pub fn large(a: ding.App, mut v: ui.View<ding.Msg>, page: ui.Rect) {
+    if !a.note.large { return }
+    let .Some(i) = a.book.todo_ix(a.open) else { return }
+    let at = v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap, pad: ui.Insets { left: page.x, top: page.y, right: 0.0, bottom: 0.0 } })
+    v.col("large", ui.Box { w: .Fill, h: .Fill, style: at }) { mut v =>
+        let (wide, tall) = (std.f32.min(page.w - 2.0 * MARGIN, WIDEST), page.h - 2.0 * MARGIN)
+        let dim = v.style(ui.Style { overlay: true, bg: .Some(ding.look.black(0.3)), fade_enter: true, fade_exit: true, transition: ding.look.glide() })
+        v.stack("over", ui.Box { w: ding.look.fixed(page.w), h: ding.look.fixed(page.h), pad: ui.Insets.xy((page.w - wide) / 2.0, MARGIN), style: dim }) { mut v =>
+            v.on_click(.Note { act: .Large { on: false } })
+            v.decorative()
+            let st = v.style(paper(a.colors, 24.0, 8.0, 0.3))
+            v.stack("paper", ui.Box { w: ding.look.fixed(wide), h: ding.look.fixed(tall), style: st }) { mut v =>
+                v.scroll("body", ui.Box { h: .Fill }) { mut v =>
+                    let bare = v.style(ui.Style { bg: .Some(ding.look.clear()) })
+                    sheet(a, mut v, a.book.todos[i].note, SIDE, wide, tall, true, bare, { _ => })
                 }
-            }
-        }
-        if a.note_focus {
-            let x = v.measure_text(text[lines[row].from..std.num.max(std.num.min(at, lines[row].to), lines[row].from)], font())
-            v.col("caret", ui.Box { pad: ui.Insets { left: INSET + x, top: 12.0 + row.to_f32() * LINE_H, right: 0.0, bottom: 0.0 } }) { mut v =>
-                let bar = v.style(ui.Style { bg: .Some(a.colors.brand()) })
-                v.rect("bar", ui.Box { w: ding.look.fixed(1.5), h: ding.look.fixed(17.0), style: bar })
+                corner(a, mut v, wide, "arrow.down.right.and.arrow.up.left", "Put the note back")
             }
         }
     }
-    v.on_input({ move e =>
-        match e.kind {
-            .Down { button, .. } => {
-                if !(button is .Left) { return .Pass }
-                let n = std.f32.clamp((e.y - 12.0) / LINE_H, 0.0, lines.len().to_f32() - 1.0).to_u64()
-                .Send(ding.Msg.NoteCaret { at: offset_at(text, lines[n], e.x - INSET, { k => widths[k] }) })
+}
+
+/// How much of a note stays in the panel while it lies over the page.
+const GLANCE: u64 = 20_000
+/// Between the large note and the edges of the page.
+const MARGIN: f32 = 14.0
+/// Lines longer than this are hard to read.
+const WIDEST: f32 = 760.0
+
+fn paper(colors: ding.look.Colors, blur: f32, dy: f32, alpha: f32) -> ui.Style {
+    ui.Style {
+        bg: .Some(colors.note()), radius: 3.0, clip_children: true, border_w: 1.0, border: .Some(colors.note_edge())
+        shadow_blur: blur, shadow_dy: dy, shadow_alpha: alpha
+    }
+}
+
+/// The small arrow at the top right, clear of the text.
+fn corner(a: ding.App, mut v: ui.View<ding.Msg>, width: f32, symbol: str, label: str) {
+    v.col("corner", ui.Box { pad: ui.Insets { left: width - CORNER - 2.0, top: 1.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        ding.look.icon_button(mut v, "arrow", symbol, label, CORNER, CORNER, 9.0, a.colors.soft(), a.colors.veil(0.06), .Note { act: .Large { on: !a.note.large } })
+    }
+}
+
+const CORNER: f32 = 20.0
+
+/// A piece of ruled paper with the note on it, at least `tall`.
+@inline
+fn sheet(a: ding.App, mut v: ui.View<ding.Msg>, note: str, left: f32, width: f32, tall: f32, live: bool, style: ui.StyleId, top: (mut ui.View<ding.Msg>) -> ()) {
+    let p = read(a, mut v, note, left, width - left - SIDE, live)
+    let h = std.f32.max(HEAD + std.num.max(p.lines.len(), ROWS).to_f32() * LINE_H + FOOT, tall)
+    v.stack("note", ui.Box { h: ding.look.fixed(h), style }) { mut v =>
+        paint(a, mut v, p, h)
+        // Always there while writing: `ding.note.Pen` scrolls to it and tells input methods where it is.
+        if p.on {
+            let shown = a.note.is_empty() || !a.note.mark.is_empty()
+            let x = std.f32.min(left + p.caret_x, width - 3.0) - 0.75
+            v.col("at", ui.Box { pad: ui.Insets { left: x, top: HEAD + p.row.to_f32() * LINE_H + BASE + 3.0 - CARET, right: 0.0, bottom: 0.0 } }) { mut v =>
+                let bar = v.style(ui.Style { bg: .Some(if shown { a.colors.brand() } else { ding.look.clear() }), transition: .Snap })
+                v.rect("caret", ui.Box { w: ding.look.fixed(1.5), h: ding.look.fixed(CARET), style: bar })
             }
-            .Focus => .Send(ding.Msg.NoteFocus { on: true })
-            .Blur => .Send(ding.Msg.NoteFocus { on: false })
-            .Text { text: typed } => .Send(ding.Msg.NoteInsert { text: typed.clone() })
-            .Key { key, .. } => {
-                let m = e.mods
-                let from = lines[row].from
-                let to = lines[row].to
-                match key {
-                    .Space => .Send(ding.Msg.NoteInsert { text: " " })
-                    .Enter => .Send(ding.Msg.NoteInsert { text: "\n" })
-                    .Backspace => {
-                        let start = if m.cmd { if at > from { from } else { before(text, at) } } else if m.opt { word_before(text, at) } else { before(text, at) }
-                        .Send(ding.Msg.NoteErase { from: start, to: at })
-                    }
-                    .Delete => .Send(ding.Msg.NoteErase { from: at, to: after(text, at) })
-                    .Left => .Send(ding.Msg.NoteCaret { at: if m.cmd { from } else if m.opt { word_before(text, at) } else { before(text, at) } })
-                    .Right => .Send(ding.Msg.NoteCaret { at: if m.cmd { to } else { after(text, at) } })
-                    .Home => .Send(ding.Msg.NoteCaret { at: from })
-                    .End => .Send(ding.Msg.NoteCaret { at: to })
-                    .Up | .Down => {
-                        let x: f32 = 0.0
-                        let k = from
-                        while k < at && k < to { x += widths[k]; k = after(text, k) }
-                        let up = key is .Up
-                        if up && row == 0 { return .Send(ding.Msg.NoteCaret { at: 0 }) }
-                        if !up && row + 1 >= lines.len() { return .Send(ding.Msg.NoteCaret { at: text.len() }) }
-                        let n = if up { row - 1 } else { row + 1 }
-                        .Send(ding.Msg.NoteCaret { at: offset_at(text, lines[n], x, { j => widths[j] }) })
-                    }
-                    .Char { ch } => if m.cmd && ch == 'v' { .Send(ding.Msg.NotePaste) } else { .Pass }
-                    _ => .Pass
-                }
-            }
+        }
+        top(mut v)
+    }
+    v.on_input({ move e => react(a, p, live, move e) })
+    v.describe_label("Note")
+    v.describe(0, note)
+}
+
+fn paint(a: ding.App, mut v: ui.View<ding.Msg>, p: Page, h: f32) {
+    let e = a.note
+    let (from, to) = e.span()
+    // Clipped by the paper, whatever its width.
+    for n in 0..((h - HEAD - BASE) / LINE_H).to_u64() + 1 {
+        v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, HEAD + n.to_f32() * LINE_H + BASE, EDGE, 1.0), fill: a.colors.note_line() })
+    }
+    if p.on && e.mark.is_empty() && from != to {
+        for n in line_of(p.lines, from, false)..line_of(p.lines, to, true) + 1 {
+            let l = p.lines[n]
+            let x = if from > l.from { span_wide(mut v, p.widths, p.text, l.from, std.num.min(from, l.to)) } else { 0.0 }
+            // A line that goes on is taken to the edge, with the break at its end.
+            let end = if to <= l.to { p.left + span_wide(mut v, p.widths, p.text, l.from, to) } else { EDGE }
+            v.paint_rect(ui.PaintRect { at: ui.Rect.new(p.left + x, HEAD + n.to_f32() * LINE_H, end - p.left - x, LINE_H), fill: a.colors.note_pick() })
+        }
+    }
+    if p.on && !e.mark.is_empty() {
+        let end = from + e.mark.len()
+        for n in line_of(p.lines, from, false)..line_of(p.lines, end, true) + 1 {
+            let l = p.lines[n]
+            let x = span_wide(mut v, p.widths, p.text, l.from, std.num.clamp(from, l.from, l.to))
+            let wide = span_wide(mut v, p.widths, p.text, l.from, std.num.clamp(end, l.from, l.to)) - x
+            v.paint_rect(ui.PaintRect { at: ui.Rect.new(p.left + x, HEAD + n.to_f32() * LINE_H + BASE + 1.0, wide, 1.0), fill: a.colors.ink() })
+        }
+    }
+    if p.text.is_empty() { write(mut v, "Add a note…", 0, p.left, a.colors.soft()) }
+    let next: u64 = 0
+    for n in 0..p.lines.len() {
+        let l = p.lines[n]
+        while next < p.links.len() && p.links[next].1 <= l.from { next += 1 }
+        let at = l.from
+        let k = next
+        while k < p.links.len() && p.links[k].0 < l.to {
+            let (start, end) = (std.num.max(p.links[k].0, l.from), std.num.min(p.links[k].1, l.to))
+            write_part(mut v, p, n, at, start, a.colors.ink())
+            write_part(mut v, p, n, start, end, a.colors.note_link())
+            at = end
+            k += 1
+        }
+        write_part(mut v, p, n, at, l.to, a.colors.ink())
+    }
+}
+
+fn Page.wide(p: Page, mut v: ui.View<ding.Msg>, from: u64, to: u64) -> f32 {
+    if p.exact { span_wide(mut v, p.widths, p.text, from, to) } else { p.widths.sum(p.text, from, to) }
+}
+
+/// Writes `from..to` of line `n` where it belongs on that line.
+fn write_part(mut v: ui.View<ding.Msg>, p: Page, n: u64, from: u64, to: u64, color: ui.Color) {
+    if from >= to { return }
+    let left = p.left + if from == p.lines[n].from { 0.0 } else { p.wide(mut v, p.lines[n].from, from) }
+    let start = from
+    for i in from..to {
+        if p.text.byte(i) == '\t' {
+            write(mut v, p.text[start..i], n, left, color)
+            left += p.wide(mut v, start, i + 1)
+            start = i + 1
+        }
+    }
+    write(mut v, p.text[start..to], n, left, color)
+}
+
+fn write(mut v: ui.View<ding.Msg>, words: str, n: u64, x: f32, color: ui.Color) {
+    if words.is_empty() { return }
+    let top = HEAD + n.to_f32() * LINE_H + BASE - RISE
+    let _ = v.paint_text(words, ui.PaintText { at: ui.Rect.new(x, top, EDGE, 17.0), color, font: font() })
+}
+
+// ---- What happens ----
+
+fn react(a: ding.App, p: Page, live: bool, move e: ui.InputEvent) -> ui.Reply<ding.Msg> {
+    let n = a.note
+    if !live {
+        // A click on the paper left in the panel brings the large one back to it.
+        return match e.kind {
+            .Down { button, .. } => if button is .Left { say(.Large { on: false }) } else { .Pass }
             _ => .Pass
         }
-    })
-    v.describe_label("Note")
+    }
+    let mods = e.mods
+    match e.kind {
+        .Down { button, clicks } => {
+            if !(button is .Left) { return .Pass }
+            if mods.cmd && p.link_at(e.x, e.y) is .Some(url) { return say(.Open { url: url.clone() }) }
+            let (at, late) = p.hit(e.x, e.y)
+            say(.Press { at, late, clicks, extend: mods.shift })
+        }
+        .Move => {
+            if n.pressed {
+                let (at, late) = if e.y < 0.0 { (0u64, false) } else { p.hit(e.x, e.y) }
+                return say(.Pull { at, late })
+            }
+            let line = p.line_at(e.y)
+            let link = mods.cmd && p.link_at(e.x, e.y) is .Some(_)
+            if line == n.over && link == n.on_link { .Pass } else { say(.Over { line, link }) }
+        }
+        .Up { .. } | .Cancel => say(.Release)
+        .Focus => say(.Focus { on: true })
+        .Blur => say(.Focus { on: false })
+        .Text { text } => say(.Type { text: text.clone() })
+        .Composing { text, caret } => say(.Compose { text: text.clone(), caret })
+        .Key { key, .. } => press(n, p, key, mods)
+        _ => .Pass
+    }
+}
+
+fn say(move act: Act) -> ui.Reply<ding.Msg> { .Send(.Note { act: move act }) }
+
+fn press(n: Editor, p: Page, key: ui.KeyIn, m: ui.Mods) -> ui.Reply<ding.Msg> {
+    let text = p.text
+    let bare = !m.cmd && !m.ctrl
+    match key {
+        .Escape => return say(if n.large { .Large { on: false } } else { .Leave })
+        .Space => if bare { return say(.Type { text: " " }) }
+        .Enter => if bare { return say(.Type { text: "\n" }) }
+        .Up => return up_or_down(n, p, true, m)
+        .Down => return up_or_down(n, p, false, m)
+        _ => {}
+    }
+    let line = p.lines[p.row]
+    match ui.edit_key(key, m) {
+        .Pass => .Pass
+        .SelectAll => say(.All)
+        // With nothing selected these still belong to the note, not to the list behind it.
+        .Copy => say(.Copy)
+        .Cut => say(.Cut)
+        .Paste => say(.Paste)
+        .Undo => say(.Undo)
+        .Redo => say(.Redo)
+        .Move { unit, right, extend } => {
+            if unit is .Line {
+                let to = if right { line.to } else { line.from }
+                return say(.Go { to, late: right && is_late(p.lines, p.row, to), extend, column: .None })
+            }
+            let (from, end) = n.span()
+            let to = if unit is .Grapheme && !extend && from != end { if right { end } else { from } }
+                else { ui.edit_step(text, 0, text.len(), p.caret, right, unit) }
+            say(.Go { to, late: false, extend, column: .None })
+        }
+        .Delete { unit, right } => {
+            let near = if right { after(text, p.caret) } else { before(text, p.caret) }
+            let to = match unit {
+                .Grapheme => near
+                .Word => ui.edit_step(text, 0, text.len(), p.caret, right, .Word)
+                .Line => {
+                    let edge = if right { paragraph(text, p.caret).1 } else { line.from }
+                    if edge == p.caret { near } else { edge }
+                }
+            }
+            say(.Erase { to, one: unit is .Grapheme })
+        }
+    }
+}
+
+fn up_or_down(n: Editor, p: Page, up: bool, m: ui.Mods) -> ui.Reply<ding.Msg> {
+    let text = p.text
+    let last = p.lines.len() - 1
+    if m.cmd { return say(.Go { to: if up { 0 } else { text.len() }, late: false, extend: m.shift, column: .None }) }
+    if m.opt {
+        // To the end of this line of text, or of the next one when already there.
+        let near = if up { before(text, p.caret) } else { after(text, p.caret) }
+        let (from, to) = paragraph(text, near)
+        return say(.Go { to: if up { from } else { to }, late: false, extend: m.shift, column: .None })
+    }
+    // Without ⇧ a selection is left at the end the arrow points to.
+    let (from, to) = n.span()
+    let at = if m.shift || from == to { p.caret } else if up { from } else { to }
+    let row = if at == p.caret { p.row } else { line_of(p.lines, at, false) }
+    let x = if n.column is .Some(kept) { kept } else if at == p.caret { p.caret_x } else { p.widths.sum(text, p.lines[row].from, at) }
+    if up && row == 0 { return say(.Go { to: 0, late: false, extend: m.shift, column: .None }) }
+    if !up && row == last { return say(.Go { to: text.len(), late: false, extend: m.shift, column: .None }) }
+    let goal = if up { row - 1 } else { row + 1 }
+    let there = p.nearest(goal, x)
+    say(.Go { to: there, late: is_late(p.lines, goal, there), extend: m.shift, column: .Some(x) })
 }

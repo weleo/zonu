@@ -38,7 +38,8 @@ which is the safe way to try things out.
 | `tools/`| `ding.shot.main` draws screenshots and `ding.quick_shot.main` those of Quick Add, `ding.paper.main` writes a printed list as a PDF, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork |
 
 `main.blood` ties it together: windows, menus, saving, sound and reminders. `finder.blood` chooses and opens files,
-`handout.blood` copies, prints and mails.
+`handout.blood` copies, prints and mails. `pen.blood` connects the note with the clipboard, the browser,
+input methods and the pointer.
 
 Two rules for anything that moves: it is over within 200 ms (a test checks this for the detail panel), and
 going somewhere else is instant.
@@ -57,6 +58,5 @@ replace the site with one that has no download. `vercel.json` in the root turns 
 - No sync or sharing.
 - Files on a to-do are remembered by where they are. One that is moved or renamed has to be added again.
 - Files can't be dropped onto the window, because the `ui` toolkit doesn't pass such drops on.
-- Notes have no text selection yet.
 - Reminders and Quick Add need Ding to be running. Closing the window leaves it running, ⌘Q doesn't.
 - ⌃⌥W means the key where W is on a US keyboard, and can't be changed yet.
