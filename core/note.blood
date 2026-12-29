@@ -1,54 +1,147 @@
-/// The arithmetic behind the note editor: wrapping, and moving a caret through wrapped text.
-/// Offsets are bytes and always sit on character boundaries.
+/// The note of a to-do: breaking it into lines, moving through them, selecting, typing and undoing.
+/// Offsets are bytes and always sit between two characters as people see them: a flag, an emoji with
+/// a skin tone or a letter with its accent is never cut in half.
 namespace ding.note
 
+// ---- Text ----
+
+/// `text` with `from..to` replaced.
 pub fn splice(text: str, from: u64, to: u64, with: str) -> str {
     let a = text.floor_char_boundary(std.num.min(from, text.len()))
     let b = text.floor_char_boundary(std.num.min(std.num.max(to, a), text.len()))
-    "${text[0..a]}$with${text[b..text.len()]}"
+    let out = ""
+    std.text.reserve(mut out, a + with.len() + text.len() - b)
+    out.push(text[0..a])
+    out.push(with)
+    out.push(text[b..text.len()])
+    out
 }
 
-pub fn before(text: str, at: u64) -> u64 {
-    if at == 0 { return 0 }
-    text.floor_char_boundary(std.num.min(at, text.len()) - 1)
-}
+pub fn before(text: str, at: u64) -> u64 { ui.edit_step(text, 0, text.len(), at, false, .Grapheme) }
 
 pub fn after(text: str, at: u64) -> u64 {
-    let i = at + 1
-    while i < text.len() && !text.is_char_boundary(i) { i += 1 }
-    std.num.min(i, text.len())
+    // Two plain letters in a row never belong together, and most text is nothing else.
+    if at + 1 < text.len() && text.byte(at) < 128 && text.byte(at) != '\r' && text.byte(at + 1) < 128 { return at + 1 }
+    ui.next_utf8_cluster(text, at, text.len())
 }
 
-/// The start of the word to the left of `at`.
-pub fn word_before(text: str, at: u64) -> u64 {
-    let i = std.num.min(at, text.len())
-    while i > 0 && is_space(text.byte(i - 1)) { i -= 1 }
-    while i > 0 && !is_space(text.byte(i - 1)) { i -= 1 }
-    i
+/// The place between two characters at `at`, or right after the character that `at` is inside of.
+priv fn settle(text: str, at: u64) -> u64 {
+    let down = ui.edit_snap(text, 0, text.len(), at)
+    if down < at { after(text, down) } else { down }
 }
 
-priv fn is_space(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' }
+/// What typing and pasting may bring in: one kind of line break, and nothing that can't be seen.
+pub fn clean(text: str) -> str {
+    let plain = for i in 0..text.len() {
+        let b = text.byte(i)
+        // The rarer line breaks all start with one of these two bytes.
+        if b < 32 && b != '\n' && b != '\t' || b == 127 || b == 0xc2 || b == 0xe2 { break false }
+    } else { true }
+    if plain { return text.clone() }
+    let out = ""
+    let cr = false
+    for c in text.chars() {
+        if c == '\n' && cr { cr = false; continue }
+        cr = c == '\r'
+        if cr || c == 0x85 || c == 0x2028 || c == 0x2029 { out.push("\n") }
+        else if c == '\n' || c == '\t' || c >= 32 && (c < 127 || c >= 160) { out.push_char(c) }
+    }
+    out
+}
 
-/// One visual line, `from..to`, without the space or newline that ended it.
+/// The line of text around `at`, up to but without the breaks that end it.
+pub fn paragraph(text: str, at: u64) -> (u64, u64) {
+    let from = std.num.min(at, text.len())
+    let to = from
+    while from > 0 && text.byte(from - 1) != '\n' { from -= 1 }
+    while to < text.len() && text.byte(to) != '\n' { to += 1 }
+    (from, to)
+}
+
+/// What a double click at `at` takes: a word, a run of spaces or a run of signs.
+pub fn word_at(text: str, at: u64) -> (u64, u64) {
+    let (from, to) = paragraph(text, at)
+    let (a, b) = ui.edit_run(text, from, to - from, std.num.min(at, to) - from)
+    (from + a, from + b)
+}
+
+/// Where the web addresses in `from..to` of `text` start and end.
+pub fn links(text: str, from: u64, to: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i = from
+    while i + 3 <= to {
+        if text.byte(i) != ':' || text.byte(i + 1) != '/' || text.byte(i + 2) != '/' { i += 1; continue }
+        let start = i
+        while start > from && std.text.is_ascii_alnum(text.byte(start - 1)) { start -= 1 }
+        let end = i + 3
+        while end < to && !ends_link(text, end) { end = after(text, end) }
+        end = trim_link(text, i + 3, end)
+        if end > i + 3 && is_web(text[start..end]) { out.push((start, end)) }
+        i = std.num.max(end, i + 3)
+    }
+    out
+}
+
+/// The only addresses a note opens.
+pub fn is_web(url: str) -> bool {
+    let head = std.text.lower(url[0..url.floor_char_boundary(std.num.min(url.len(), 8))])
+    head.starts_with("http://") && url.len() > 7 || head == "https://" && url.len() > 8
+}
+
+priv fn ends_link(text: str, at: u64) -> bool {
+    let b = text.byte(at)
+    if b <= 32 || b == '<' || b == '>' || b == '"' || b == 127 { return true }
+    if b < 128 { return false }
+    let c = std.text.decode_char(text, at).c
+    // Spaces, line breaks and quotation marks from outside ASCII.
+    c < 0xa1 || c == 0xab || c == 0xbb || c >= 0x2000 && c <= 0x206f || c == 0x3000
+}
+
+/// Drops the punctuation that belongs to the sentence around a link, and a bracket opened before it.
+priv fn trim_link(text: str, from: u64, to: u64) -> u64 {
+    let end = to
+    while end > from {
+        let b = text.byte(end - 1)
+        let open: u8 = if b == ')' { '(' } else if b == ']' { '[' } else { 0 }
+        if open != 0 {
+            let depth: i64 = 0
+            for i in from..end {
+                if text.byte(i) == open { depth += 1 }
+                if text.byte(i) == b { depth -= 1 }
+            }
+            if depth >= 0 { break }
+        } else if !(b == '.' || b == ',' || b == ';' || b == ':' || b == '!' || b == '?' || b == '\'' || b == '*') { break }
+        end -= 1
+    }
+    end
+}
+
+// ---- Lines ----
+
+/// One visual line, `from..to`, without the space or line break that ended it. In a word too long for
+/// one line, `to` is also where the next line starts.
 @derive(Copy, Eq, Show)
 pub struct Line {
     pub from: u64
     pub to: u64
 }
 
-/// Breaks `text` to `width`. `wide` gives the width of the character starting at a byte offset.
+/// Breaks `text` to `width`. `wide` gives the width of the character that starts at an offset.
+@inline
 pub fn wrap(text: str, width: f32, wide: (u64) -> f32) -> Vec<ding.note.Line> {
     let out: Vec<ding.note.Line> = []
     let from: u64 = 0
     let used: f32 = 0.0
-    // Just past the last space on this line, and the width up to there.
+    // The last place on this line where it may break, how much of it stays, and the width up to there.
     let gap: u64 = 0
+    let gap_to: u64 = 0
     let gap_used: f32 = 0.0
     let i: u64 = 0
     while i < text.len() {
         let c = text.byte(i)
         let next = after(text, i)
-        if c == '\n' {
+        if c == '\n' || c == '\r' {
             out.push(ding.note.Line { from, to: i })
             from = next
             gap = next
@@ -57,9 +150,10 @@ pub fn wrap(text: str, width: f32, wide: (u64) -> f32) -> Vec<ding.note.Line> {
             continue
         }
         let w = wide(i)
-        if used + w > width && i > from && c != ' ' {
+        let blank = c == ' ' || c == '\t'
+        if used + w > width && i > from && !blank {
             if gap > from {
-                out.push(ding.note.Line { from, to: gap - 1 })
+                out.push(ding.note.Line { from, to: gap_to })
                 from = gap
                 used -= gap_used
             } else {
@@ -70,8 +164,9 @@ pub fn wrap(text: str, width: f32, wide: (u64) -> f32) -> Vec<ding.note.Line> {
             gap = from
         }
         used += w
-        if c == ' ' {
+        if blank || c == '-' || c >= 0xe2 && breaks_after(text, i) {
             gap = next
+            gap_to = if blank { i } else { next }
             gap_used = used
         }
         i = next
@@ -80,22 +175,418 @@ pub fn wrap(text: str, width: f32, wide: (u64) -> f32) -> Vec<ding.note.Line> {
     out
 }
 
-/// The visual line the caret is on.
-pub fn line_of(lines: Vec<ding.note.Line>, at: u64) -> u64 {
-    let best: u64 = 0
-    for i in 0..lines.len() { if lines[i].from <= at { best = i } }
-    best
+/// Dashes, and the scripts that put no spaces between words.
+priv fn breaks_after(text: str, at: u64) -> bool {
+    let c = std.text.decode_char(text, at).c
+    c == 0x2013 || c == 0x2014 || c >= 0x2e80 && c <= 0x9fff || c >= 0xac00 && c <= 0xd7a3 || c >= 0xff00 && c <= 0xffef
+}
+
+/// The visual line the text cursor is on. Between the halves of a broken word it stands at the start of
+/// the lower one, or at the end of the upper one when it is `late`.
+pub fn line_of(lines: Vec<ding.note.Line>, at: u64, late: bool = false) -> u64 {
+    let lo: u64 = 0
+    let hi = lines.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if lines[mid].from <= at { lo = mid } else { hi = mid }
+    }
+    if late && lo > 0 && lines[lo].from == at && lines[lo - 1].to == at { lo - 1 } else { lo }
+}
+
+/// Whether the end of line `n` is also the start of the next one.
+pub fn is_late(lines: Vec<ding.note.Line>, n: u64, at: u64) -> bool {
+    n + 1 < lines.len() && at == lines[n].to && lines[n + 1].from == at
 }
 
 /// The offset on `line` closest to `x`.
+@inline
 pub fn offset_at(text: str, line: ding.note.Line, x: f32, wide: (u64) -> f32) -> u64 {
     let i = line.from
     let at: f32 = 0.0
     while i < line.to {
+        let next = after(text, i)
         let w = wide(i)
         if x < at + w * 0.5 { return i }
         at += w
-        i = after(text, i)
+        i = next
     }
     line.to
 }
+
+// ---- Editing ----
+
+/// Everything that can happen to an open note.
+@derive(Eq)
+pub enum Act {
+    Focus { on: bool }
+    Leave
+    /// The pointer goes down, and moves while it is down.
+    Press { at: u64, late: bool, clicks: u32, extend: bool }
+    Pull { at: u64, late: bool }
+    Release
+    /// The pointer is over this visual line, and with ⌘ held over a link on it.
+    Over { line: u64, link: bool }
+    /// The text cursor goes to `to`. Up and Down also say which `column` to come back to.
+    Go { to: u64, late: bool, extend: bool, column: Option<f32> }
+    All
+    Type { text: str }
+    /// What an input method shows before it is certain, with its own text cursor.
+    Compose { text: str, caret: u64 }
+    /// Erases the selection or, without one, everything between the text cursor and `to`.
+    Erase { to: u64, one: bool }
+    Copy
+    Cut
+    /// Asks for the clipboard. `Put` is the answer.
+    Paste
+    Put { text: str }
+    Undo
+    Redo
+    Open { url: str }
+    /// Takes the note out of the panel to write on it large, or puts it back.
+    Large { on: bool }
+}
+
+@derive(Copy, Eq)
+priv enum Kind { Typed, Back, Forward, Whole }
+
+@derive(Copy, Eq)
+priv enum Grain { Letter, Word, Line }
+
+/// One step of the history: at `at`, `out` became `put`.
+priv struct Step {
+    kind: Kind
+    at: u64
+    out: str
+    put: str
+    // The selection to come back to.
+    anchor: u64
+    caret: u64
+}
+
+/// The text cursor, selection and history of the note that is open. The text itself is in the to-do.
+pub struct Editor {
+    /// Whose note this is.
+    pub id: u64 = 0
+    pub caret: u64 = 0
+    /// The other end of the selection. The same as `caret` when nothing is selected.
+    pub anchor: u64 = 0
+    /// See `line_of`.
+    pub late: bool = false
+    pub column: Option<f32> = .None
+    /// Not part of the note yet: what an input method is composing in place of the selection.
+    pub mark: str = ""
+    pub mark_caret: u64 = 0
+    /// The visual line under the pointer.
+    pub over: u64 = 0
+    pub on_link: bool = false
+    /// Whether the note lies over the page, with room to write.
+    pub large: bool = false
+    pub pressed: bool = false
+
+    // Left for `main`.
+    pub copied: Option<str> = .None
+    pub links: Vec<str> = []
+    /// Counts how often the text cursor went somewhere and should be on screen.
+    pub moves: u64 = 0
+    /// The paper was laid somewhere else and should have the keyboard there.
+    pub grab: bool = false
+    /// The input method should forget what it was composing.
+    pub unmark: bool = false
+
+    priv grain: Grain = .Letter
+    /// The word or line that was first taken, which a drag never lets go of.
+    priv held_from: u64 = 0
+    priv held_to: u64 = 0
+    priv undo: Vec<Step> = []
+    priv redo: Vec<Step> = []
+    /// Whether the next letter may join the last step of the history.
+    priv joins: bool = false
+}
+
+/// More than anyone goes back, and an end to what a note can hold on to.
+const HISTORY: u64 = 300
+const HISTORY_BYTES: u64 = 4_000_000
+
+pub fn Editor.new() -> Editor { Editor {} }
+
+/// Turns to the note of another to-do. The history of the last one is forgotten.
+pub fn Editor.open(mut e: Editor, id: u64, len: u64) {
+    if e.id != id {
+        e.undo = []
+        e.redo = []
+    }
+    e.id = id
+    e.mark = ""
+    e.over = 0
+    e.pressed = false
+    e.on_link = false
+    e.place(len, len)
+}
+
+/// The selection from left to right.
+pub fn Editor.span(e: Editor) -> (u64, u64) { (std.num.min(e.anchor, e.caret), std.num.max(e.anchor, e.caret)) }
+
+pub fn Editor.is_empty(e: Editor) -> bool { e.anchor == e.caret }
+
+priv fn Editor.place(mut e: Editor, anchor: u64, caret: u64) {
+    e.anchor = anchor
+    e.caret = caret
+    e.late = false
+    e.column = .None
+    e.joins = false
+}
+
+/// Does `act` to `text`. Says whether the text is another one now.
+pub fn Editor.act(mut e: Editor, mut text: str, move act: Act) -> bool {
+    // The text may have changed behind our back.
+    e.caret = ui.edit_snap(text, 0, text.len(), e.caret)
+    e.anchor = ui.edit_snap(text, 0, text.len(), e.anchor)
+    // Whatever is being composed becomes text before anything else happens to it, so offsets that were
+    // read off the screen are right.
+    let changed = match act {
+        .Type { .. } | .Compose { .. } | .Copy | .Leave | .Over { .. } | .Release => false
+        _ => e.settle_mark(mut text)
+    }
+    match move act {
+        .Focus { .. } => {
+            e.joins = false
+            e.pressed = false
+        }
+        .Press { at, late, clicks, extend } => {
+            e.press(text, settle(text, at), clicks, extend)
+            e.late = late && e.caret == at
+            e.pressed = true
+        }
+        .Pull { at, late } => if e.pressed {
+            e.pull(text, settle(text, at))
+            e.late = late && e.caret == at
+            e.moves += 1
+        }
+        .Release => e.pressed = false
+        .Over { line, link } => {
+            e.over = line
+            e.on_link = link
+        }
+        .Go { to, late, extend, column } => {
+            let at = settle(text, to)
+            e.place(if extend { e.anchor } else { at }, at)
+            e.late = late
+            e.column = column
+            e.moves += 1
+        }
+        .All => e.place(0, text.len())
+        .Type { text: typed } => {
+            e.mark = ""
+            let (from, to) = e.span()
+            return e.put(mut text, from, to, clean(typed), .Typed)
+        }
+        .Compose { text: mark, caret } => {
+            e.mark = clean(mark)
+            e.mark_caret = ui.edit_snap(e.mark, 0, e.mark.len(), caret)
+            e.moves += 1
+        }
+        .Erase { to, one } => {
+            let (from, end) = e.span()
+            if from != end { return e.put(mut text, from, end, "", .Whole) }
+            let other = settle(text, to)
+            let kind: Kind = if !one { .Whole } else if other < e.caret { .Back } else { .Forward }
+            return e.put(mut text, std.num.min(other, e.caret), std.num.max(other, e.caret), "", kind) || changed
+        }
+        .Copy => e.take_copy(text)
+        .Cut => {
+            e.take_copy(text)
+            let (from, to) = e.span()
+            return e.put(mut text, from, to, "", .Whole) || changed
+        }
+        .Put { text: pasted } => {
+            let (from, to) = e.span()
+            let with = clean(pasted)
+            // An empty clipboard must not erase what is selected.
+            if !with.is_empty() { return e.put(mut text, from, to, with, .Whole) }
+        }
+        .Undo => return e.step_back(mut text) || changed
+        .Redo => return e.step_on(mut text) || changed
+        .Open { url } => if is_web(url) { e.links.push(move url) }
+        .Large { on } => {
+            e.grab = e.grab || e.large != on
+            e.large = on
+            e.moves += 1
+        }
+        .Leave | .Paste => {}
+    }
+    changed
+}
+
+priv fn Editor.take_copy(mut e: Editor, text: str) {
+    let (from, to) = e.span()
+    if from != to { e.copied = .Some(text[from..to].clone()) }
+}
+
+/// Makes what an input method is composing part of the text, as the Mac does on a click elsewhere.
+pub fn Editor.settle_mark(mut e: Editor, mut text: str) -> bool {
+    if e.mark.is_empty() { return false }
+    let mark = std.mem.replace(mut e.mark, "")
+    e.unmark = true
+    let (from, to) = e.span()
+    e.put(mut text, from, to, mark, .Whole)
+}
+
+priv fn Editor.press(mut e: Editor, text: str, at: u64, clicks: u32, extend: bool) {
+    e.moves += 1
+    if extend {
+        e.grain = .Letter
+        e.held_from = e.anchor
+        e.held_to = e.anchor
+        e.place(e.anchor, at)
+        return
+    }
+    e.grain = if clicks < 2 { .Letter } else if clicks == 2 { .Word } else { .Line }
+    let (from, to) = e.taken(text, at)
+    e.held_from = from
+    e.held_to = to
+    e.place(from, to)
+}
+
+/// What the pointer takes at `at`: nothing, the word or the line.
+priv fn Editor.taken(e: Editor, text: str, at: u64) -> (u64, u64) {
+    match e.grain { .Letter => (at, at), .Word => word_at(text, at), .Line => paragraph(text, at) }
+}
+
+priv fn Editor.pull(mut e: Editor, text: str, at: u64) {
+    let (from, to) = (e.held_from, e.held_to)
+    if at < from {
+        e.place(to, e.taken(text, at).0)
+    } else if at > to {
+        // The end of a word belongs to that word, not to the space after it.
+        let on = if e.grain is .Word { before(text, at) } else { at }
+        e.place(from, e.taken(text, on).1)
+    } else {
+        e.place(from, to)
+    }
+}
+
+/// The one place that changes the text. Letters typed or erased in a row become one step, a word long.
+priv fn Editor.put(mut e: Editor, mut text: str, from: u64, to: u64, with: str, kind: Kind) -> bool {
+    if from == to && with.is_empty() { return false }
+    let out = text[from..to].clone()
+    let joins = e.joins && e.undo.len() > 0 && !(kind is .Whole)
+    if joins {
+        let last = e.undo[e.undo.len() - 1]
+        joins = last.kind == kind && match kind {
+            .Typed => from == to && last.at + last.put.len() == from && !starts_word(last.put, with)
+            .Back => last.at == to
+            .Forward => last.at == from
+            .Whole => false
+        }
+    }
+    if joins {
+        let n = e.undo.len() - 1
+        match kind {
+            .Back => {
+                e.undo[n].out = "$out${e.undo[n].out}"
+                e.undo[n].at = from
+            }
+            .Forward => e.undo[n].out.push(out)
+            _ => e.undo[n].put.push(with)
+        }
+    } else {
+        e.undo.push(Step { kind, at: from, out: move out, put: with.clone(), anchor: e.anchor, caret: e.caret })
+        trim_history(mut e.undo)
+    }
+    e.redo = []
+    text = splice(text, from, to, with)
+    let at = settle(text, from + with.len())
+    e.place(at, at)
+    e.joins = !(kind is .Whole)
+    e.moves += 1
+    true
+}
+
+/// Whether `next` starts a new word or line after `typed`.
+priv fn starts_word(typed: str, next: str) -> bool {
+    if typed.is_empty() || next.is_empty() { return false }
+    let (a, b) = (typed.byte(typed.len() - 1), next.byte(0))
+    b == '\n' || a == '\n' || (a == ' ' || a == '\t') && b != ' ' && b != '\t'
+}
+
+priv fn trim_history(mut steps: Vec<Step>) {
+    let bytes: u64 = 0
+    let keep: u64 = 0
+    for k in 0..steps.len() {
+        let s = steps[steps.len() - 1 - k]
+        bytes += s.out.len() + s.put.len()
+        // The latest step stays, however big it is.
+        if k > 0 && (bytes > HISTORY_BYTES || k >= HISTORY) { break }
+        keep = k + 1
+    }
+    let drop = steps.len() - keep
+    if drop > 0 {
+        let n: u64 = 0
+        steps.retain { _ => { n += 1; n > drop } }
+    }
+}
+
+priv fn holds(text: str, at: u64, part: str) -> bool {
+    let end = at + part.len()
+    end <= text.len() && text.is_char_boundary(at) && text.is_char_boundary(end) && text[at..end] == part
+}
+
+priv fn Editor.step_back(mut e: Editor, mut text: str) -> bool {
+    let s = try { e.undo.pop()? } catch { NotFound { .. } => return false }
+    // Something else has changed the note, so its history means nothing any more.
+    if !holds(text, s.at, s.put) {
+        e.undo = []
+        e.redo = []
+        return false
+    }
+    text = splice(text, s.at, s.at + s.put.len(), s.out)
+    e.place(s.anchor, s.caret)
+    e.moves += 1
+    e.redo.push(move s)
+    true
+}
+
+priv fn Editor.step_on(mut e: Editor, mut text: str) -> bool {
+    let s = try { e.redo.pop()? } catch { NotFound { .. } => return false }
+    if !holds(text, s.at, s.out) {
+        e.undo = []
+        e.redo = []
+        return false
+    }
+    text = splice(text, s.at, s.at + s.out.len(), s.put)
+    let at = settle(text, s.at + s.put.len())
+    e.place(at, at)
+    e.moves += 1
+    e.undo.push(move s)
+    true
+}
+
+namespace ding
+
+pub fn App.write_note(mut a: ding.App, move act: ding.note.Act, mut cmds: ui.Cmds<ding.Msg>) {
+    match act {
+        .Focus { on } => a.note_focus = on
+        .Leave => cmds.focus(ui.Id.none())
+        .Paste => a.want_paste = true
+        _ => {}
+    }
+    let .Some(i) = a.book.todo_ix(a.open) else { return }
+    if a.note.act(mut a.book.todos[i].note, move act) { a.dirty = true }
+}
+
+/// Before the panel turns to another to-do or closes.
+pub fn App.leave_note(mut a: ding.App) {
+    a.note_focus = false
+    a.note.large = false
+    a.note.grab = false
+    if a.book.todo_ix(a.open) is .Some(i) && a.note.settle_mark(mut a.book.todos[i].note) { a.dirty = true }
+}
+
+/// What the note scrolls in.
+pub fn App.note_body(a: ding.App) -> ui.Id {
+    if a.note.large { return ui.key("root").child("large").child("over").child("paper").child("body") }
+    ding.detail_body(a.open)
+}
+
+/// The paper that is written on.
+pub fn App.note_paper(a: ding.App) -> ui.Id { (if a.note.large { a.note_body() } else { a.note_body().child("p3") }).child("note") }
