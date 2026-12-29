@@ -1,0 +1,259 @@
+/// The sidebar, driven with a pointer.
+namespace ding.sidebar_tests
+
+const TODAY: i64 = 16779
+const MS: u64 = 1_000_000
+
+fn draw(a: ding.App, mut v: ui.View<ding.Msg>) { ding.draw(a, mut v) }
+
+fn on(mut a: ding.App, move msg: ding.Msg, move cmds: ui.Cmds<ding.Msg>) -> ui.Cmds<ding.Msg> {
+    let c = move cmds
+    a.update(move msg, mut c)
+    c
+}
+
+/// Lists a and b, and a folder with c and d in it.
+fn start() -> ding.App {
+    let k = ding.Book.new()
+    k.prefs.add_on_top = false
+    for name in ["a", "b", "c", "d"] { k.add_list(name) }
+    let f = k.add_folder("F")
+    k.place(4, ding.Slot { folder: f })
+    k.place(5, ding.Slot { folder: f })
+    k.add(ding.Todo { id: 0, list: 2, title: "one", starred: true })
+    ding.App { book: move k, today: TODAY, minute: TODAY * 1440 + 600, month: 16770 }
+}
+
+fn open_window(a: ding.App, motion: ui.MotionPref) -> ui.Scene<ding.Msg> {
+    let w = ui.Scene.open<ding.Msg>(1024, 1180.0, 760.0)
+    w.prefer(motion)
+    settle(mut w, a)
+    w
+}
+
+fn settle(mut w: ui.Scene<ding.Msg>, a: ding.App) {
+    let shell = ui.FakeShell {}
+    for _ in 0..4 { w.step_with(a, mut shell, ui.OutlineText {}, draw) }
+}
+
+fn send(mut w: ui.Scene<ding.Msg>, mut a: ding.App, input: ui.Input) {
+    w.input_with(mut a, input, draw, on)
+    settle(mut w, a)
+}
+
+fn middle(w: ui.Scene<ding.Msg>, id: ui.Id) -> (f32, f32) {
+    let .Some(box) = w.rect_of(id) else { return (-1.0, -1.0) }
+    (box.x + box.w / 2.0, box.y + box.h / 2.0)
+}
+
+fn click(mut w: ui.Scene<ding.Msg>, mut a: ding.App, x: f32, y: f32) {
+    send(mut w, mut a, .Move { x, y })
+    send(mut w, mut a, .Down { x, y })
+    send(mut w, mut a, .Up { x, y })
+}
+
+test "lines are 34 points tall, start at the top and fill the sidebar of 234" {
+    let a = start()
+    let w = open_window(a, .Instant)
+    let .Some(side) = w.rect_of(ding.sidebar.rows()) else { assert false; return }
+    let .Some(inbox) = w.rect_of(ding.sidebar.list_row(ding.INBOX)) else { assert false; return }
+    let .Some(first) = w.rect_of(ding.sidebar.list_row(2)) else { assert false; return }
+    let .Some(second) = w.rect_of(ding.sidebar.list_row(3)) else { assert false; return }
+    assert side.w == 234.0 && inbox.w == 234.0 && inbox.x == side.x && inbox.y == side.y
+    assert inbox.h == 34.0 && second.y - first.y == 34.0
+    assert first.y - inbox.y == a.head()
+}
+
+/// The words on a line.
+fn name(row: ui.Id) -> ui.Id { row.child("in").child("t") }
+
+test "names start at 36 points, 14 further in in a folder, with room under its last list" {
+    let a = start()
+    a.book.place(2, ding.Slot {})
+    let w = open_window(a, .Instant)
+    let .Some(out) = w.rect_of(name(ding.sidebar.list_row(3))) else { assert false; return }
+    let .Some(inside) = w.rect_of(name(ding.sidebar.list_row(4))) else { assert false; return }
+    let .Some(folder) = w.rect_of(name(ding.sidebar.folder_row(6))) else { assert false; return }
+    assert out.x == 36.0 && folder.x == 36.0 && inside.x == 50.0
+    let .Some(last) = w.rect_of(ding.sidebar.list_row(5)) else { assert false; return }
+    let .Some(next) = w.rect_of(ding.sidebar.list_row(2)) else { assert false; return }
+    assert next.y - last.y == 41.0
+}
+
+test "a click goes to a list, and its pencil opens the dialog" {
+    let a = start()
+    let w = open_window(a, .Instant)
+    let (x, y) = middle(w, ding.sidebar.list_row(3))
+    // Where the pencil will be, there is nothing yet but the line itself.
+    click(mut w, mut a, 217.0, y)
+    assert a.place == .List { id: 3 } && a.popup is .None
+    click(mut w, mut a, x, y)
+    assert a.popup is .None
+    click(mut w, mut a, 217.0, y)
+    assert a.popup is .EditList && a.new_name() == "b"
+}
+
+test "the plus at the bottom makes a list" {
+    let a = start()
+    let w = open_window(a, .Instant)
+    let (x, y) = middle(w, ui.key("root").child("frame").child("side").child("new"))
+    assert x == 117.0
+    click(mut w, mut a, x, y)
+    assert a.popup is .EditList && a.list_draft.id == 0
+}
+
+test "a folder closes with a click, and its lists can't be reached any more" {
+    let a = start()
+    let w = open_window(a, .Instant)
+    let (x, y) = middle(w, ding.sidebar.folder_row(6))
+    click(mut w, mut a, x, y)
+    assert !a.book.folders[0].open
+    assert w.rect_of(ding.sidebar.list_row(4)) is .None
+    click(mut w, mut a, x, y)
+    assert a.book.folders[0].open
+    assert w.rect_of(ding.sidebar.list_row(4)) is .Some(_)
+}
+
+test "three dots under the pointer open the folder's menu and leave the folder as it is" {
+    let a = start()
+    let w = open_window(a, .Instant)
+    let row = ding.sidebar.folder_row(6)
+    let dots = row.child("in").child("dots")
+    assert w.rect_of(dots) is .None
+    let (x, y) = middle(w, row)
+    send(mut w, mut a, .Move { x, y })
+    let (dx, dy) = middle(w, dots)
+    assert dx > 180.0 && dy == y
+    click(mut w, mut a, dx, dy)
+    let .Folder { id, x: mx, y: my } = a.popup else { assert false; return }
+    assert id == 6 && mx > 180.0 && my > y && a.book.folders[0].open
+    // The menu lies over the line now, and the dots stay for as long as it is open.
+    assert w.rect_of(dots) is .Some(_)
+}
+
+test "a list is carried to another place with the pointer" {
+    let a = start()
+    let w = open_window(a, .Instant)
+    let (x, y) = middle(w, ding.sidebar.list_row(2))
+    send(mut w, mut a, .Move { x, y })
+    send(mut w, mut a, .Down { x, y })
+    send(mut w, mut a, .Move { x, y: y + 4.0 })
+    assert a.carry is .None
+    send(mut w, mut a, .Move { x, y: y + 20.0 })
+    assert a.carry is .Some(_)
+    // Low on b, which moves up out of the way at once.
+    send(mut w, mut a, .Move { x, y: y + 49.0 })
+    let .Some(up) = w.rect_of(ding.sidebar.list_row(3)) else { assert false; return }
+    let .Some(slot) = w.rect_of(ding.sidebar.list_row(2)) else { assert false; return }
+    assert up.y == y - 17.0 && slot.y == y + 17.0
+    assert w.rect_of(ui.key("root").child("line").child("card")) is .Some(_)
+    send(mut w, mut a, .Up { x, y: y + 49.0 })
+    assert a.carry is .None && a.book.top() == [3, 2, 6]
+    // It was carried, not clicked.
+    assert a.place == .List { id: ding.INBOX }
+}
+
+test "a list dropped on the middle of another makes a folder" {
+    let a = start()
+    let w = open_window(a, .Instant)
+    let (x, y) = middle(w, ding.sidebar.list_row(2))
+    let (_, to) = middle(w, ding.sidebar.list_row(3))
+    send(mut w, mut a, .Move { x, y })
+    send(mut w, mut a, .Down { x, y })
+    send(mut w, mut a, .Move { x, y: to })
+    let .Some(c) = a.carry else { assert false; return }
+    assert c.over == 3
+    send(mut w, mut a, .Up { x, y: to })
+    let folder = a.book.lists[1].folder
+    assert folder != 0 && a.book.inside(folder) == [3, 2]
+    // Its name is asked for at once, and typing replaces the one it has.
+    assert a.popup == .EditFolder { id: folder }
+    send(mut w, mut a, .Commit { text: "Home" })
+    send(mut w, mut a, .Key { key: .Enter, mods: ui.Mods {} })
+    assert a.popup is .None && a.book.folders[a.book.folder_ix(folder) ?? 0].name == "Home"
+}
+
+test "Escape during a drag puts the list back, and letting go does nothing more" {
+    let a = start()
+    let w = open_window(a, .Instant)
+    let (x, y) = middle(w, ding.sidebar.list_row(2))
+    let before = a.book.clone()
+    send(mut w, mut a, .Down { x, y })
+    send(mut w, mut a, .Move { x, y: y + 60.0 })
+    send(mut w, mut a, .Key { key: .Escape, mods: ui.Mods {} })
+    assert w.rect_of(ui.key("root").child("line").child("card")) is .None
+    send(mut w, mut a, .Move { x, y: y + 70.0 })
+    send(mut w, mut a, .Up { x, y: y + 70.0 })
+    assert a.book == before && a.carry is .None && a.place == .List { id: ding.INBOX }
+}
+
+test "opening and closing a folder is over within 200 ms and moves all the way" {
+    let a = start()
+    // What stands under the folder shows how far it is open.
+    a.book.place(3, ding.Slot {})
+    let w = open_window(a, .Full)
+    let shell = ui.FakeShell {}
+    let row = ding.sidebar.list_row(3)
+    let (_, open) = middle(w, row)
+    for turn in 0..2u64 {
+        let from = if turn == 0 { open } else { open - 75.0 }
+        let to = if turn == 0 { open - 75.0 } else { open }
+        let begin = (1000 + turn * 1000) * MS
+        w.input_with(mut a, .Tick { now_ns: begin }, draw, on)
+        w.step_with(a, mut shell, ui.OutlineText {}, draw)
+        let cmds = ui.Cmds.new<ding.Msg>()
+        a.update(.FolderOpen { id: 6 }, mut cmds)
+        w.invalidate()
+        w.step_with(a, mut shell, ui.OutlineText {}, draw)
+        let last = from
+        for t in 1..13u64 {
+            w.input_with(mut a, .Tick { now_ns: begin + t * 16 * MS }, draw, on)
+            w.step_with(a, mut shell, ui.OutlineText {}, draw)
+            let (_, now) = middle(w, row)
+            // Always onward, never back.
+            assert (now - last) * (to - from) >= -0.01
+            last = now
+            if t == 3 { assert std.f32.abs(now - from) > 10.0 && std.f32.abs(now - to) > 2.0 }
+        }
+        assert std.f32.abs(last - to) < 0.5
+    }
+}
+
+test "smart lists that are switched off leave no gap" {
+    let a = start()
+    a.book.prefs.smart = ding.Smart { today: .Never, week: .Auto, done: .Auto }
+    let w = open_window(a, .Instant)
+    let .Some(inbox) = w.rect_of(ding.sidebar.list_row(ding.INBOX)) else { assert false; return }
+    let .Some(first) = w.rect_of(ding.sidebar.list_row(2)) else { assert false; return }
+    // Only Starred and All are left.
+    assert first.y - inbox.y == 3.0 * 34.0
+}
+
+test "near its ends the sidebar scrolls, in the middle it doesn't" {
+    let view = ui.Rect.new(0.0, 38.0, 234.0, 600.0)
+    assert ding.sidebar.creep(view, 300.0) == 0.0
+    assert ding.sidebar.creep(view, 45.0) < 0.0 && ding.sidebar.creep(view, 630.0) > 0.0
+    assert ding.sidebar.creep(view, 700.0) == 480.0
+}
+
+/// How well `a` can be read on `b`, from 1 to 21 (WCAG).
+fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let x = 0.2126 * a.r + 0.7152 * a.g + 0.0722 * a.b + 0.05
+    let y = 0.2126 * b.r + 0.7152 * b.g + 0.0722 * b.b + 0.05
+    if x > y { x / y } else { y / x }
+}
+
+test "names, counts and symbols stand out on every ground, by day and by night" {
+    for dark in [false, true] {
+        let c = ding.look.Colors { dark }
+        for ground in [c.side(), c.nest()] {
+            assert contrast(c.ink(), ground) >= 7.0
+            let pill = ground.over_srgb(c.late(), if dark { 0.2 } else { 0.1 })
+            assert contrast(c.late(), pill) >= 3.5
+            for symbol in [c.tray(), c.starred(), c.today(), c.week(), c.all()] { assert contrast(symbol, ground) >= if dark { 5.0 } else { 2.2 } }
+            // By day the greys are as light as they were in the original.
+            for grey in [c.count(), c.bars(), c.ticked(), c.thin()] { assert contrast(grey, ground) >= if dark { 4.0 } else { 1.6 } }
+        }
+        assert contrast(ding.look.white(1.0), c.here()) >= if dark { 4.0 } else { 2.3 }
+    }
+}

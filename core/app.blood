@@ -12,7 +12,8 @@ pub enum Place {
     Done
 }
 
-/// A menu or dialog floating over the window. `x` and `y` are where a menu's corner goes.
+/// A menu or dialog floating over the window. `x` and `y` are where a menu's corner goes; for the
+/// menus of the toolbar, which open upwards, they are the middle of its lower edge.
 @derive(Copy, Eq)
 pub enum Popup {
     None
@@ -22,6 +23,11 @@ pub enum Popup {
     Folder { id: u64, x: f32, y: f32 }
     File { id: u64, x: f32, y: f32 }
     Sort { x: f32, y: f32 }
+    More { x: f32, y: f32 }
+    /// The menu under Ding's name in the title bar.
+    Ding { x: f32, y: f32 }
+    /// The calendar for the new to-do.
+    When { page: ding.PlanPage }
     Scenes
     Prefs
     /// The menu of a smart list in the preferences, which stay open behind it.
@@ -107,6 +113,10 @@ pub struct App {
     pub draft_star: bool = false
     /// Set when the date found in the draft was waved away.
     pub draft_plain: bool = false
+    /// Set by hand in the calendar of the add bar. See core/draft.blood.
+    pub plan: Option<ding.Plan> = .None
+    /// The plan as it was when the calendar opened, for Cancel.
+    pub plan_was: ding.PlanWas = ding.PlanWas {}
     pub step_draft: str = ""
     pub comment_draft: str = ""
     pub title: ding.title.Title = ding.title.Title {}
@@ -128,7 +138,13 @@ pub struct App {
     pub month: i64 = 0
     pub drag: Option<ding.Drag> = .None
     pub note: ding.note.Editor = ding.note.Editor.new()
+    /// The list or folder being moved in the sidebar.
+    pub carry: Option<ding.Carry> = .None
+    pub peek: ding.Peek = ding.Peek {}
     pub note_focus: bool = false
+    /// Which of the two fields of the page is being typed in, if any.
+    pub search_focus: bool = false
+    pub add_focus: bool = false
     /// What is known about the files in the side panel. See core/files.blood.
     pub files_seen: Vec<ding.FileSeen> = []
     pub previews: Vec<ding.Preview> = []
@@ -179,6 +195,7 @@ pub enum Msg {
     Tick
     Go { to: ding.Place }
     Search { text: str }
+    SearchFocus { on: bool }
     /// Writes out the search command that is being typed.
     Complete { command: str }
     FocusAdd
@@ -191,6 +208,12 @@ pub enum Msg {
     Draft { text: str }
     DraftStar
     DraftPlain
+    Plan { plan: ding.Plan }
+    /// A choice from the calendar's menu, with the date it needs.
+    PlanRepeat { due: Option<i64>, repeat: Option<ding.Repeat> }
+    /// Leaves the calendar as if it had never been opened.
+    PlanCancel
+    AddFocus { on: bool }
     /// Finishes the tag being typed in the add bar with one of `App.tag_hints`.
     DraftTag { name: str }
     Add
@@ -198,6 +221,10 @@ pub enum Msg {
     Pick { id: u64, how: ding.How }
     PickAll
     PickNone
+    /// A click on the bare picture: closes the side panel and lets go of the picked ones.
+    ClickBeside
+    /// A click on something that lies on the picture and has no use for it.
+    Still
     /// Something done to all of `App.targets()`, as one step to undo.
     Act { what: ding.Act }
     Open { id: u64 }
@@ -286,6 +313,16 @@ pub enum Msg {
     FolderSave { id: u64 }
     FolderOpen { id: u64 }
     FolderDelete { id: u64 }
+    /// Something has been held over a closed folder for a while.
+    FolderPeek { seq: u64 }
+
+    Carry { to: ding.Carry }
+    /// The sidebar was scrolled under a carried line.
+    CarryFrom { origin: f32 }
+    CarryDrop { to: ding.Carry }
+    CarryCancel
+    /// Wakes the window while something near an edge scrolls the sidebar.
+    Creep
 
     DragMove { drag: ding.Drag }
     DragOver { list: u64 }
@@ -298,9 +335,10 @@ pub enum Msg {
 }
 
 /// Height of a to-do row plus the gap under it. Drags are counted in these.
-pub const ROW_STEP: f32 = 48.0
+pub const ROW_STEP: f32 = 38.0
 
 pub fn add_field() -> ui.Id { ui.key("root").child("frame").child("main").child("page").child("add").child("bar").child("field") }
+pub fn search_field() -> ui.Id { ui.key("root").child("bar").child("tools").child("search").child("field") }
 /// Where the rows of the place on screen are drawn, and one of them. Each place is a page of its own.
 pub fn App.rows_id(a: ding.App) -> ui.Id { ui.key("root").child("frame").child("main").child("page").child("place").index(a.place_key()).child("rows") }
 pub fn App.row_id(a: ding.App, id: u64) -> ui.Id { a.rows_id().child("todo").index(id) }
@@ -315,7 +353,6 @@ pub fn App.place_key(a: ding.App) -> u64 {
         .List { id } => id + 10
     }
 }
-pub fn search_field() -> ui.Id { ui.key("root").child("frame").child("side").child("top").child("search") }
 
 // ---- What is on screen ----
 
@@ -377,8 +414,7 @@ pub fn App.sections(a: ding.App) -> Vec<ding.Section> {
             for day in a.today..a.today + 7 {
                 let ids = [t.id for t in a.book.todos if t.due == .Some(day) && a.is_open(t)]
                 if ids.is_empty() { continue }
-                let title = if day < a.today + 2 { ding.dates.friendly(day, a.today) } else { ding.dates.weekday_name(day) }
-                out.push(ding.Section { title: move title, ids: move ids })
+                out.push(ding.Section { title: ding.dates.heading(day, a.today), ids: move ids })
             }
             out
         }
@@ -390,7 +426,7 @@ pub fn App.sections(a: ding.App) -> Vec<ding.Section> {
             for r in rows {
                 let day = r.0 / 1440
                 if day != last {
-                    out.push(ding.Section { title: ding.dates.friendly(day, a.today), ids: [] })
+                    out.push(ding.Section { title: ding.dates.heading(day, a.today), ids: [] })
                     last = day
                 }
                 let n = out.len() - 1
@@ -489,6 +525,7 @@ pub fn App.go(mut a: ding.App, to: ding.Place) {
     a.popup = .None
     a.draft = ""
     a.draft_plain = false
+    a.plan = .None
     a.lingering = []
     a.picked = []
     a.cursor = 0
@@ -512,10 +549,12 @@ fn App.put_new(mut a: ding.App, move p: ding.quick.Parsed, starred: bool, place:
 priv fn App.add(mut a: ding.App) {
     let p = a.draft_parsed()
     if p.title.is_empty() { return }
-    a.put_new(move p, a.draft_star, a.place)
+    let plan = a.draft_plan()
+    a.put_new(ding.quick.Parsed { title: move p.title, due: plan.due, repeat: plan.repeat, remind: plan.remind }, a.draft_star, a.place)
     a.draft = ""
     a.draft_star = false
     a.draft_plain = false
+    a.plan = .None
 }
 
 /// Where the to-do in the side panel is, marking the book as changed because the caller edits it.
@@ -534,11 +573,11 @@ priv fn App.save_list(mut a: ding.App) {
     let id = a.list_draft.id
     if id == 0 {
         let made = a.book.add_list(name)
-        if a.book.list_ix(made) is .Some(i) { a.book.lists[i].folder = folder }
+        if folder != 0 { a.book.place(made, ding.Slot { folder }) }
         a.go(.List { id: made })
     } else if a.book.list_ix(id) is .Some(i) {
         a.book.lists[i].name = move name
-        a.book.lists[i].folder = folder
+        if a.book.lists[i].folder != folder { a.book.place(id, ding.Slot { folder }) }
     }
     a.popup = .None
     a.dirty = true
@@ -548,6 +587,14 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
     let rows = if a.cursor == 0 { [] } else { a.visible() }
     a.handle(move msg, mut cmds)
     a.keep_picks(rows)
+}
+
+/// Puts the caret in the add bar, or in the search field. The fields report that only with the next
+/// thing that happens, so it is noted here at once.
+pub fn App.type_in(mut a: ding.App, adding: bool, mut cmds: ui.Cmds<ding.Msg>) {
+    a.add_focus = adding
+    a.search_focus = !adding
+    cmds.focus(if adding { ding.add_field() } else { ding.search_field() })
 }
 
 priv fn App.handle(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Msg>) {
@@ -567,25 +614,36 @@ priv fn App.handle(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.M
             a.picked = []
             a.cursor = 0
         }
+        .SearchFocus { on } => a.search_focus = on
         .Complete { command } => {
             a.query = ding.search.complete(a.query, command)
             a.picked = []
             a.cursor = 0
-            cmds.focus(ding.search_field())
+            a.type_in(false, mut cmds)
         }
         .FocusAdd => {
             if !a.can_add() { a.go(.List { id: ding.INBOX }) }
             a.popup = .None
-            cmds.focus(ding.add_field())
+            a.type_in(true, mut cmds)
         }
         .FocusSearch => {
             a.popup = .None
-            cmds.focus(ding.search_field())
+            a.type_in(false, mut cmds)
         }
-        .Blur => cmds.focus(ui.Id.none())
+        .Blur => {
+            a.add_focus = false
+            a.search_focus = false
+            cmds.focus(ui.Id.none())
+        }
         .Focus { id } => cmds.focus(id)
         .Escape => {
-            if !(a.popup is .None) {
+            if a.carry is .Some(_) {
+                a.give_up()
+            } else if a.popup is .When { page: .Repeats } {
+                a.popup = .When { page: .Due }
+            } else if a.popup is .When { .. } {
+                a.close_plan(false, mut cmds)
+            } else if !(a.popup is .None) {
                 a.popup = .None
             } else if a.note.large {
                 a.write_note(.Large { on: false }, mut cmds)
@@ -607,16 +665,31 @@ priv fn App.handle(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.M
             a.draft = move text
         }
         .DraftStar => a.draft_star = !a.draft_star
-        .DraftPlain => a.draft_plain = true
+        .DraftPlain => {
+            a.draft_plain = true
+            a.plan = .None
+        }
+        .Plan { plan } => a.set_plan(plan)
+        .PlanRepeat { due, repeat } => {
+            a.set_plan(ding.Plan { due, repeat, ..a.draft_plan() })
+            a.popup = .When { page: .Due }
+        }
+        .PlanCancel => a.close_plan(false, mut cmds)
+        .AddFocus { on } => a.add_focus = on
         .DraftTag { name } => {
             a.draft = ding.tags.complete(a.draft, name)
-            cmds.focus(ding.add_field())
+            a.type_in(true, mut cmds)
         }
         .Add => a.add()
 
         .Pick { id, how } => a.pick(id, how)
         .PickAll => a.pick_all()
         .PickNone => a.picked = []
+        .ClickBeside => {
+            a.show(0)
+            a.picked = []
+        }
+        .Still => {}
         .Act { what } => a.act(a.targets(), what, mut cmds)
         .Open { id } => {
             a.popup = .None
@@ -648,7 +721,10 @@ priv fn App.handle(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.M
         }
         .ToastGone { seq } => if a.toast is .Some(t) && t.seq == seq { a.toast = .None }
         .Trouble { text } => a.say(move text, .None, mut cmds)
-        .ShowDone => a.show_done = !a.show_done
+        .ShowDone => {
+            a.popup = .None
+            a.show_done = !a.show_done
+        }
 
         .Title { act } => a.title_act(act, mut cmds)
         .Panel { to } => {
@@ -736,14 +812,33 @@ priv fn App.handle(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.M
 
         .Note { act } => a.write_note(move act, mut cmds)
 
-        .Copy => ding.share.copy(mut a, mut cmds)
-        .Paste => a.jobs.push(.Read)
+        .Copy => {
+            a.popup = .None
+            ding.share.copy(mut a, mut cmds)
+        }
+        .Paste => {
+            a.popup = .None
+            a.jobs.push(.Read)
+        }
         .PasteText { text } => ding.share.paste(mut a, text, mut cmds)
         .Print => ding.share.print(mut a, mut cmds)
-        .Mail => ding.share.mail(mut a, mut cmds)
+        .Mail => {
+            a.popup = .None
+            ding.share.mail(mut a, mut cmds)
+        }
 
-        .Popup { to } => a.show_popup(to, mut cmds)
-        .Side { hidden } => a.side_hidden = hidden
+        .Popup { to } => {
+            if to is .When { page } {
+                a.open_plan(page)
+            } else if a.popup is .When { .. } {
+                a.close_plan(true, mut cmds)
+            }
+            a.show_popup(to, mut cmds)
+        }
+        .Side { hidden } => {
+            a.popup = .None
+            a.side_hidden = hidden
+        }
         .Sort { by } => {
             a.popup = .None
             if a.place is .List { id } {
@@ -821,9 +916,28 @@ priv fn App.handle(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.M
         }
         .FolderDelete { id } => {
             a.popup = .None
-            a.book.drop_folder(id)
-            a.dirty = true
+            let gone = a.book.remove_folder(id)
+            if move gone is .Some(r) {
+                a.dirty = true
+                a.say("Removed the folder “${r.label}”", .Some(move r), mut cmds)
+            }
         }
+        .FolderPeek { seq } => a.peek_in(seq, mut cmds)
+
+        .Carry { to } => a.carry_to(to, mut cmds)
+        .CarryFrom { origin } => {
+            if a.carry is .Some(c) { a.carry = .Some(ding.Carry { origin, ..c }) }
+            a.aim_again(mut cmds)
+        }
+        .CarryDrop { to } => {
+            a.carry_to(to, mut cmds)
+            a.put_down(mut cmds)
+        }
+        .CarryCancel => {
+            a.give_up()
+            a.carry = .None
+        }
+        .Creep => {}
 
         .DragMove { drag } => {
             let over = match a.drag {
@@ -832,13 +946,22 @@ priv fn App.handle(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.M
             }
             a.drag = .Some(ding.Drag { over, ..drag })
         }
-        .DragOver { list } => if a.drag is .Some(d) { a.drag = .Some(ding.Drag { over: list, ..d }) }
+        .DragOver { list } => {
+            if a.drag is .Some(d) { a.drag = .Some(ding.Drag { over: list, ..d }) }
+            a.hold_over(list, mut cmds)
+        }
         .Drop { drag } => {
             a.drag = .None
             a.dropped = .Some(drag)
         }
-        .DropOn { id, list, dy } => a.drop(id, list, dy, mut cmds)
-        .DragCancel => a.drag = .None
+        .DropOn { id, list, dy } => {
+            a.end_peek(0)
+            a.drop(id, list, dy, mut cmds)
+        }
+        .DragCancel => {
+            a.drag = .None
+            a.end_peek(0)
+        }
 
         .Bar { act } => a.bar_act(move act, mut cmds)
         .Window { open } => {
