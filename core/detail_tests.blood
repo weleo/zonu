@@ -1,0 +1,108 @@
+/// The rules behind the side panel: typed times, reminders and the order of subtasks.
+namespace ding.panel_tests
+
+const TODAY: i64 = 16779
+const NOW: i64 = 16779 * 1440 + 581
+
+fn fresh() -> ding.App {
+    let a = ding.App { book: ding.Book.new(), today: TODAY, minute: NOW }
+    let id = a.book.add(ding.Todo { id: 0, list: ding.INBOX, title: "Paint", created: NOW })
+    tell(mut a, .Open { id })
+    a
+}
+
+fn tell(mut a: ding.App, move msg: ding.Msg) {
+    let cmds = ui.Cmds.new<ding.Msg>()
+    a.update(move msg, mut cmds)
+}
+
+test "a time is read the way people write it" {
+    let good: [(str, i64); 14] = [
+        ("9", 540), ("09:30", 570), ("9.30", 570), ("930", 570), ("2115", 1275), ("21h", 1260), ("0:05", 5), (" 7:5 ", 470)
+        ("5 pm", 1020), ("5:30PM", 1050), ("12am", 0), ("12 pm", 720), ("9:", 540), ("23:59", 1439)
+    ]
+    for g in good { assert ding.clock.read(g.0) == .Some(g.1) }
+    for bad in ["", "x", "24:00", "9:60", "13 pm", "0 am", "12345", "9:3:0", ":30", "-3", "99"] { assert ding.clock.read(bad) is .None }
+}
+
+test "stepping goes from quarter to quarter, over midnight too" {
+    assert ding.clock.quarter(540, true) == 555
+    assert ding.clock.quarter(545, true) == 555
+    assert ding.clock.quarter(545, false) == 540
+    assert ding.clock.quarter(540, false) == 525
+    assert ding.clock.quarter(1440, false) == 1425
+}
+
+test "a reminder never lands in the past by itself, and one put there stays quiet" {
+    let a = fresh()
+    a.book.todos[0].due = .Some(TODAY)
+    // Nine is over at 09:41, so it is the full hour after next.
+    tell(mut a, .Panel { to: .Remind })
+    assert a.book.todos[0].remind == .Some(TODAY * 1440 + 660)
+    tell(mut a, .RemindDay { day: TODAY + 3 })
+    assert a.book.todos[0].remind == .Some((TODAY + 3) * 1440 + 660)
+    tell(mut a, .RemindDay { day: TODAY })
+    tell(mut a, .ClockText { text: "8:00" })
+    assert a.book.todos[0].remind == .Some(TODAY * 1440 + 480) && a.book.todos[0].reminded
+    tell(mut a, .Tick)
+    assert a.rings.is_empty()
+    // Half a time changes nothing and is put right afterwards.
+    tell(mut a, .ClockText { text: "2x" })
+    assert a.book.todos[0].remind == .Some(TODAY * 1440 + 480)
+    tell(mut a, .ClockTidy)
+    assert a.clock_draft == "08:00"
+    tell(mut a, .ClockText { text: "10:00" })
+    assert !a.book.todos[0].reminded
+}
+
+test "each calendar opens on its own month" {
+    let a = fresh()
+    a.book.todos[0].due = .Some(TODAY + 40)
+    a.book.todos[0].remind = .Some((TODAY + 80) * 1440)
+    tell(mut a, .Panel { to: .Due })
+    assert ding.dates.month_title(a.month) == "January 2016"
+    tell(mut a, .Panel { to: .Remind })
+    assert ding.dates.month_title(a.month) == "February 2016"
+    tell(mut a, .Month { by: 0 })
+    assert ding.dates.month_title(a.month) == "December 2015"
+}
+
+test "a dragged subtask lands at the nearest place and never outside" {
+    assert ding.step_landing(0, ding.STEP_H * 0.4, 3) == 0
+    assert ding.step_landing(0, ding.STEP_H * 0.6, 3) == 1
+    assert ding.step_landing(1, -900.0, 3) == 0
+    assert ding.step_landing(1, 900.0, 3) == 2
+    assert ding.step_landing(0, 10.0, 0) == 0
+}
+
+test "a subtask keeps its place, its tick and its name while it is retyped" {
+    let a = fresh()
+    for n in ["one", "two", "three"] {
+        tell(mut a, .StepDraft { text: n.clone() })
+        tell(mut a, .StepAdd)
+    }
+    let id = a.book.todos[0].steps[1].id
+    tell(mut a, .StepDone { id })
+    tell(mut a, .StepText { id, text: "" })
+    assert a.book.todos[0].steps.len() == 2
+    assert a.step_rows(a.book.todos[0])[1].id == id
+    tell(mut a, .StepText { id, text: "zwei" })
+    let s = a.book.todos[0].steps[1].clone()
+    assert s.id == id && s.done && s.title == "zwei"
+    // Leaving the panel drops a blank one for good.
+    tell(mut a, .StepText { id, text: " " })
+    tell(mut a, .Close)
+    assert a.blank is .None && a.book.todos[0].steps.len() == 2
+}
+
+test "a subtask that becomes a to-do stands behind its old one, ticked if it was" {
+    let a = fresh()
+    let last = a.book.add(ding.Todo { id: 0, list: ding.INBOX, title: "Last", created: NOW })
+    a.book.move_before(last, 0)
+    a.book.todos[0].steps.push(ding.Step { id: 90, title: "Tape ", done: true })
+    tell(mut a, .StepOut { id: 90 })
+    assert [t.title.clone() for t in a.book.todos] == ["Paint", "Tape", "Last"]
+    assert a.book.todos[1].is_done() && a.book.todos[0].steps.is_empty() && a.toast is .Some(_)
+    tell(mut a, .StepOut { id: 90 })
+    assert a.book.todos.len() == 3
+}
