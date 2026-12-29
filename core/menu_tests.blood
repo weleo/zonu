@@ -1,0 +1,136 @@
+namespace ding.menu_tests
+
+const TODAY: i64 = 16779
+const NOW: i64 = 16779 * 1440 + 581
+
+fn start() -> ding.App {
+    let b = ding.Book.new()
+    b.prefs.add_on_top = false
+    for name in ["one", "two", "three"] { b.add(ding.Todo { id: 0, list: ding.INBOX, title: name.clone(), created: NOW }) }
+    ding.App { book: move b, today: TODAY, minute: NOW }
+}
+
+fn tell(mut a: ding.App, move msg: ding.Msg) {
+    let cmds = ui.Cmds.new<ding.Msg>()
+    a.update(move msg, mut cmds)
+}
+
+/// The number of an item, the way it comes back from the menu bar.
+fn number(i: ding.menu.Item) -> u32 {
+    for n in 1..64 { if ding.menu.item(n.to_u32()) == .Some(i) { return n.to_u32() } }
+    0
+}
+
+fn choose(mut a: ding.App, i: ding.menu.Item) {
+    for m in ding.menu.msgs(a, i) { tell(mut a, m.clone()) }
+}
+
+fn can(a: ding.App, i: ding.menu.Item) -> bool { (ding.menu.state(a).0 >> number(i).to_u64()) & 1 == 1 }
+fn ticked(a: ding.App, i: ding.menu.Item) -> bool { (ding.menu.state(a).1 >> number(i).to_u64()) & 1 == 1 }
+
+test "every line of the sheet has a number that leads back to its item" {
+    let next: u32 = 1
+    // Those belong to the toolkit: undo, redo, cut, copy, paste, select all, close, minimise, hide, quit.
+    let keys: Vec<str> = ["1 z", "3 z", "1 x", "1 c", "1 v", "1 a", "1 w", "1 m", "1 h", "5 h", "1 q"]
+    for row in ding.menu.sheet().lines() {
+        if row.starts_with(">") || row == "0" { continue }
+        let part: Vec<str> = [p.clone() for p in row.split("\t")]
+        assert part.len() == 4 && part[0] == "$next" && !part[1].is_empty()
+        assert ding.menu.item(next) is .Some(_)
+        if !part[2].is_empty() {
+            let chord = "${part[3]} ${part[2]}"
+            assert !keys.contains(chord)
+            keys.push(move chord)
+        }
+        next += 1
+    }
+    assert next > 20 && next < ding.menu.DOCK && ding.menu.item(next) is .None && ding.menu.item(0) is .None
+}
+
+test "Complete, Star and Delete act on what is chosen" {
+    let a = start()
+    assert !can(a, .Complete) && !can(a, .Star) && !can(a, .Delete)
+    let first = a.book.todos[0].id
+    let second = a.book.todos[1].id
+    tell(mut a, .Pick { id: first, how: .One })
+    tell(mut a, .Pick { id: second, how: .Toggle })
+    assert can(a, .Complete) && !ticked(a, .Star)
+    tell(mut a, .Star { id: first })
+    // The rest follows before anything is taken back.
+    choose(mut a, .Star)
+    assert a.count(.Starred).0 == 2 && ticked(a, .Star)
+    choose(mut a, .Star)
+    assert a.count(.Starred).0 == 0
+    choose(mut a, .Delete)
+    assert a.book.todos.len() == 1 && a.book.todos[0].title == "three"
+}
+
+test "Complete ticks off once and takes it back" {
+    let a = start()
+    let id = a.book.todos[0].id
+    tell(mut a, .Pick { id, how: .One })
+    choose(mut a, .Complete)
+    assert a.book.todos[a.book.todo_ix(id) ?? 9].is_done() && ticked(a, .Complete)
+    choose(mut a, .Complete)
+    assert !a.book.todos[a.book.todo_ix(id) ?? 9].is_done()
+}
+
+test "the View menu goes places and shows where it is" {
+    let a = start()
+    for place in [ding.Place.Today, .Week, .Starred, .All, .Done, .List { id: ding.INBOX }] {
+        choose(mut a, .Go { to: place })
+        assert a.place == place && ticked(a, .Go { to: place })
+    }
+    assert !ticked(a, .Go { to: .Today })
+    assert ticked(a, .Normal) && !ticked(a, .NoSide)
+    choose(mut a, .NoSide)
+    assert a.side_hidden && ticked(a, .NoSide) && !ticked(a, .Normal)
+}
+
+test "a closed main window opens first" {
+    let a = start()
+    tell(mut a, .Window { open: false })
+    a.want_front = false
+    choose(mut a, .Go { to: .Today })
+    assert a.window && a.want_front && a.place is .Today
+    // Quick Add needs no main window.
+    tell(mut a, .Window { open: false })
+    choose(mut a, .QuickAdd)
+    assert !a.window && a.want_bar
+}
+
+test "with Quick Add open, New To-Do and Find switch it over" {
+    let a = start()
+    tell(mut a, .Bar { act: .Show { spot: ding.Spot { x: 0.0, top: 0.0, wide: 800.0 } } })
+    choose(mut a, .Find)
+    assert a.bar.find && a.bar.up is .Some(_)
+    choose(mut a, .NewTodo)
+    assert !a.bar.find
+    choose(mut a, .QuickAdd)
+    assert a.bar.up is .None
+}
+
+test "nothing to print in an empty list" {
+    let a = start()
+    assert can(a, .Print) && can(a, .Mail) && can(a, .Copy) && can(a, .Paste)
+    tell(mut a, .Go { to: .Today })
+    assert !can(a, .Print) && !can(a, .Mail) && !can(a, .Copy) && can(a, .Paste)
+}
+
+test "after midnight the lists and the number on the Dock follow" {
+    let a = start()
+    a.book.todos[0].due = .Some(TODAY)
+    a.book.todos[1].due = .Some(TODAY + 1)
+    tell(mut a, .Go { to: .Today })
+    assert a.count(.Today).0 == 1 && a.sections().len() == 1
+    // What the ten-second tick does when the day has changed.
+    a.today = TODAY + 1
+    a.minute = (TODAY + 1) * 1440
+    tell(mut a, .Tick)
+    assert a.count(.Today).0 == 2
+    let shown: u64 = 0
+    for s in a.sections() { shown += s.ids.len() }
+    assert shown == 2
+    tell(mut a, .Done { id: a.book.todos[0].id })
+    assert a.count(.Today).0 == 1
+}
