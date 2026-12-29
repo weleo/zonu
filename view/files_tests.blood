@@ -1,0 +1,170 @@
+/// The files in the side panel, driven with a pointer but no window.
+namespace ding.files_view_tests
+
+const TODAY: i64 = 16779
+
+fn draw(a: ding.App, mut v: ui.View<ding.Msg>) { ding.draw(a, mut v) }
+
+fn on(mut a: ding.App, move msg: ding.Msg, move cmds: ui.Cmds<ding.Msg>) -> ui.Cmds<ding.Msg> {
+    let c = move cmds
+    a.update(move msg, mut c)
+    c
+}
+
+fn tell(mut a: ding.App, move msg: ding.Msg) {
+    let cmds = ui.Cmds.new<ding.Msg>()
+    a.update(move msg, mut cmds)
+}
+
+fn settle(mut w: ui.Scene<ding.Msg>, a: ding.App) {
+    let shell = ui.FakeShell {}
+    w.invalidate()
+    for _ in 0..4 { w.step_with(a, mut shell, ui.OutlineText {}, draw) }
+}
+
+/// An open to-do with three files, and the window showing it.
+fn start() -> (ding.App, ui.Scene<ding.Msg>) {
+    let b = ding.Book.new()
+    let id = b.add(ding.Todo { id: 0, list: ding.INBOX, title: "Paint" })
+    let a = ding.App { book: move b, today: TODAY, minute: TODAY * 1440 }
+    tell(mut a, .Open { id })
+    tell(mut a, .File { act: .Add { todo: id, paths: ["/d/plan.pdf", "/d/photo.png", "/d/go.sh"] } })
+    tell(mut a, .File { act: .Seen { files: [ding.FileSeen { path: "/d/go.sh", runs: true }] } })
+    a.file_wishes.clear()
+    let w = ui.Scene.open<ding.Msg>(1024, 1180.0, 760.0)
+    w.prefer(.Instant)
+    settle(mut w, a)
+    (move a, move w)
+}
+
+fn files(a: ding.App) -> ui.Id { ui.key("root").child("frame").child("detail").child("todo").index(a.open).child("body").child("p3").child("files") }
+
+fn row(a: ding.App, n: u64) -> ui.Id { files(a).child("file").index(a.book.todos[0].files[n].id) }
+
+fn middle(w: ui.Scene<ding.Msg>, id: ui.Id) -> (f32, f32) {
+    let r = w.rect_of(id) ?? ui.Rect.zero()
+    assert r.w > 0.0
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+/// A press and release of `button` with `mods` held, letting go `off` points further down.
+fn press(mut w: ui.Scene<ding.Msg>, mut a: ding.App, at: (f32, f32), button: ui.Button, mods: ui.Mods, off: f32 = 0.0) {
+    let (x, y) = at
+    let meta = ui.engine.InputMeta { button, mods }
+    w.input_with(mut a, .Move { x, y }, draw, on)
+    let steps: [ui.Input; 2] = [.Down { x, y }, .Up { x, y: y + off }]
+    for ev in steps {
+        let (driver, first) = ui.engine.InputDriver.begin_input_with_meta(mut w, ev, 0, meta)
+        let pump = move first
+        loop {
+            match move pump {
+                .Done => break
+                .Draw => {
+                    draw(a, mut w.draft)
+                    pump = driver.after_draw(mut w)
+                }
+                .On { msg } => {
+                    let sink = ui.dispatch_prepare(mut w)
+                    ui.dispatch_enqueue(mut w, on(mut a, move msg, move sink))
+                    pump = driver.after_on(mut w)
+                }
+            }
+        }
+    }
+    settle(mut w, a)
+}
+
+test "a click on the row with the paperclip asks for files" {
+    let (a, w) = start()
+    press(mut w, mut a, middle(w, files(a).child("new")), .Left, ui.Mods {})
+    assert a.file_wishes == [ding.FileWish.Choose { todo: a.open }]
+}
+
+test "a click opens a file, and one with ⌥ shows it in the Finder" {
+    let (a, w) = start()
+    let at = middle(w, row(a, 1))
+    press(mut w, mut a, at, .Left, ui.Mods {})
+    assert a.file_wishes == [ding.FileWish.Open { path: "/d/photo.png" }]
+    a.file_wishes.clear()
+    press(mut w, mut a, at, .Left, ui.Mods { opt: true })
+    assert a.file_wishes == [ding.FileWish.Show { path: "/d/photo.png" }]
+    a.file_wishes.clear()
+    // Let go somewhere else, nothing happens.
+    press(mut w, mut a, at, .Left, ui.Mods { opt: true }, 300.0)
+    press(mut w, mut a, at, .Left, ui.Mods {}, 300.0)
+    assert a.file_wishes.is_empty() && a.popup is .None
+}
+
+/// How strongly `id` is painted, from 0 to 1.
+fn strength(w: ui.Scene<ding.Msg>, id: ui.Id) -> f32 {
+    for i in 0..w.slab.shown.id.len() { if w.slab.shown.id[i] == id { return w.slab.shown.alpha[i] } }
+    -1.0
+}
+
+test "the cross can be seen only on the row under the pointer, and takes the file off" {
+    let (a, w) = start()
+    let cross = row(a, 1).child("x")
+    assert strength(w, cross) < 0.004
+    let (x, y) = middle(w, row(a, 1))
+    w.input_with(mut a, .Move { x, y }, draw, on)
+    settle(mut w, a)
+    assert strength(w, cross) == 1.0
+    assert strength(w, row(a, 0).child("x")) < 0.004
+    press(mut w, mut a, middle(w, cross), .Left, ui.Mods {})
+    assert a.book.todos[0].files.len() == 2 && a.file_wishes.is_empty()
+    press(mut w, mut a, (0.0, 0.0), .Left, ui.Mods {})
+    w.input_with(mut a, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } }, draw, on)
+    assert a.book.todos[0].files.len() == 3 && a.book.todos[0].files[1].name == "photo.png"
+}
+
+/// Which of its three commands a menu has.
+fn offers(w: ui.Scene<ding.Msg>, list: ui.Id) -> [bool; 3] {
+    [w.rect_of(list.child("open")) is .Some(_), w.rect_of(list.child("show")) is .Some(_), w.rect_of(list.child("remove")) is .Some(_)]
+}
+
+test "a right-click offers what makes sense for the file" {
+    let (a, w) = start()
+    let list = ui.key("root").child("menu").child("at").child("list")
+    press(mut w, mut a, middle(w, row(a, 0)), .Right, ui.Mods {})
+    assert a.popup is .File { .. }
+    assert offers(w, list) == [true, true, true]
+    press(mut w, mut a, middle(w, list.child("show")), .Left, ui.Mods {})
+    assert a.popup is .None && a.file_wishes == [ding.FileWish.Show { path: "/d/plan.pdf" }]
+    // A program can't be opened from here.
+    press(mut w, mut a, middle(w, row(a, 2)), .Left, ui.Mods { ctrl: true })
+    assert offers(w, list) == [false, true, true]
+    tell(mut a, .Escape)
+    tell(mut a, .File { act: .Seen { files: [ding.FileSeen { path: "/d/plan.pdf", there: false }] } })
+    settle(mut w, a)
+    press(mut w, mut a, middle(w, row(a, 0)), .Right, ui.Mods {})
+    assert offers(w, list) == [false, false, true]
+    press(mut w, mut a, middle(w, list.child("remove")), .Left, ui.Mods {})
+    assert a.book.todos[0].files.len() == 2
+}
+
+test "a long name stays on its row and clear of the cross" {
+    let (a, w) = start()
+    let long = "/d/Kitchen wall, seen from the door on a very sunny day (final version).png"
+    tell(mut a, .File { act: .Add { todo: a.open, paths: [long.clone()] } })
+    tell(mut a, .File { act: .Seen { files: [ding.FileSeen { path: long.clone(), bytes: .Some(812_400_000) }] } })
+    settle(mut w, a)
+    let (.Some(size), .Some(cross), .Some(add)) = (w.rect_of(row(a, 3).child("s")), w.rect_of(row(a, 3).child("x")), w.rect_of(files(a).child("new"))) else { assert false; return }
+    assert size.x + size.w <= cross.x
+    assert cross.x + cross.w <= add.x + add.w + 0.5
+}
+
+test "every part of a file row can be reached with the keyboard" {
+    let (a, w) = start()
+    let first = row(a, 0)
+    let seen: Vec<ui.Id> = []
+    for _ in 0..60 {
+        w.input_with(mut a, .Key { key: .Tab }, draw, on)
+        settle(mut w, a)
+        seen.push(w.focused())
+        if w.focused() == first.child("x") { break }
+    }
+    assert seen.contains(first)
+    assert w.focused() == first.child("x") && strength(w, first.child("x")) == 1.0
+    w.input_with(mut a, .Key { key: .Enter }, draw, on)
+    assert a.book.todos[0].files.len() == 2 && a.file_wishes.is_empty()
+}
