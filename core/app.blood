@@ -25,6 +25,7 @@ pub enum Popup {
     Scenes
     Prefs
     EditList
+    Step { id: u64, x: f32, y: f32 }
 }
 
 @derive(Copy, Eq)
@@ -80,6 +81,8 @@ pub struct App {
     /// Local days and minutes since 1970, set by `main` before every update.
     pub today: i64 = 0
     pub minute: i64 = 0
+    /// When the clocks change next, also set by `main`.
+    pub clocks: ding.dates.Change = ding.dates.Change {}
 
     pub place: ding.Place = .List { id: ding.INBOX }
     pub query: str = ""
@@ -99,7 +102,13 @@ pub struct App {
     pub draft_plain: bool = false
     pub step_draft: str = ""
     pub comment_draft: str = ""
-    pub title_draft: str = ""
+    pub title: ding.title.Title = ding.title.Title {}
+    /// The time of the reminder as it is being typed.
+    pub clock_draft: str = ""
+    /// The caret is in the comment field.
+    pub comment_on: bool = false
+    pub blank: Option<ding.Blank> = .None
+    pub step_drag: Option<ding.StepDrag> = .None
 
     pub popup: ding.Popup = .None
     pub list_draft: ding.ListDraft = ding.ListDraft {}
@@ -126,8 +135,11 @@ pub struct App {
     pub notices: Vec<str> = []
     pub want_paste: bool = false
     pub file_wishes: Vec<ding.FileWish> = []
+    pub jobs: Vec<ding.share.Job> = []
     /// A drop at this point of the window, waiting for `main` to find the list there.
     pub dropped: Option<ding.Drag> = .None
+    /// Something new in the side panel that has to be scrolled into sight.
+    pub reveal: ui.Id = ui.NO_KEY
 }
 
 @derive(Eq)
@@ -135,6 +147,8 @@ pub enum Msg {
     Tick
     Go { to: ding.Place }
     Search { text: str }
+    /// Writes out the search command that is being typed.
+    Complete { command: str }
     FocusAdd
     FocusSearch
     Escape
@@ -161,13 +175,18 @@ pub enum Msg {
     Trouble { text: str }
     ShowDone
 
-    Title { text: str }
+    Title { act: ding.title.Act }
     Panel { to: ding.Panel }
+    /// Turns the calendar by this many months, or back to today's with 0.
     Month { by: i64 }
     Due { id: u64, day: Option<i64> }
     Repeat { repeat: Option<ding.Repeat> }
     Remind { at: Option<i64> }
-    RemindBy { minutes: i64 }
+    RemindDay { day: i64 }
+    /// A quarter of an hour earlier or later.
+    RemindStep { later: bool }
+    ClockText { text: str }
+    ClockTidy
     Move { id: u64, list: u64 }
 
     StepDraft { text: str }
@@ -175,7 +194,15 @@ pub enum Msg {
     StepText { id: u64, text: str }
     StepDone { id: u64 }
     StepDelete { id: u64 }
+    StepNext { id: u64 }
+    StepBack { id: u64 }
+    StepLeave { id: u64 }
+    StepMove { drag: Option<ding.StepDrag> }
+    StepDrop { drag: ding.StepDrag }
+    /// Turns a subtask into a to-do.
+    StepOut { id: u64 }
     CommentDraft { text: str }
+    CommentFocus { on: bool }
     CommentAdd
     CommentDelete { id: u64 }
     File { act: ding.FileAct }
@@ -185,6 +212,8 @@ pub enum Msg {
     // Handing the list on screen, or the picked to-dos, to something outside Ding.
     Copy
     Paste
+    /// What the clipboard held.
+    PasteText { text: str }
     Print
     Mail
 
@@ -203,6 +232,7 @@ pub enum Msg {
     ListNewFolder { text: str }
     ListSave
     ListDelete { id: u64 }
+    DuplicateList { id: u64 }
     ListNudge { id: u64, down: bool }
     /// Opens the dialog that renames a folder.
     EditFolder { id: u64 }
@@ -269,10 +299,7 @@ priv fn by_list(a: ding.App, keep: (ding.Todo) -> bool) -> Vec<ding.Section> {
 
 /// The rows of the current page from top to bottom.
 pub fn App.sections(a: ding.App) -> Vec<ding.Section> {
-    if !a.query.is_empty() {
-        let q = std.text.lower(a.query.trim())
-        return by_list(a, { t => matches(t, q) })
-    }
+    if !a.query.is_empty() { return ding.search.sections(a) }
     match a.place {
         .List { id } => {
             let ids = [t.id for t in a.book.todos if t.list == id && a.is_open(t)]
@@ -341,14 +368,6 @@ pub fn App.finished(a: ding.App) -> Vec<u64> {
     [r.1 for r in rows]
 }
 
-priv fn matches(t: ding.Todo, q: str) -> bool {
-    if std.text.lower(t.title).contains(q) || std.text.lower(t.note).contains(q) { return true }
-    for s in t.steps { if std.text.lower(s.title).contains(q) { return true } }
-    for c in t.comments { if std.text.lower(c.text).contains(q) { return true } }
-    for f in t.files { if std.text.lower(f.name).contains(q) { return true } }
-    false
-}
-
 /// How many open to-dos `place` holds, and how many of them are late.
 pub fn App.count(a: ding.App, place: ding.Place) -> (u64, u64) {
     let open: u64 = 0
@@ -370,9 +389,11 @@ pub fn App.count(a: ding.App, place: ding.Place) -> (u64, u64) {
     (open, late)
 }
 
+pub fn App.now(a: ding.App) -> ding.dates.Now { ding.dates.Now { minute: a.minute, clocks: a.clocks } }
+
 pub fn App.draft_parsed(a: ding.App) -> ding.quick.Parsed {
     if a.draft_plain { return ding.quick.Parsed { title: a.draft.trim().clone() } }
-    ding.quick.parse(a.draft, a.today)
+    ding.quick.parse(a.draft, a.now())
 }
 
 /// New to-dos can be typed everywhere except among finished ones and search results.
@@ -406,6 +427,10 @@ priv fn App.show(mut a: ding.App, id: u64) {
     a.leave_note()
     a.step_draft = ""
     a.comment_draft = ""
+    a.comment_on = false
+    a.blank = .None
+    a.step_drag = .None
+    a.reveal = ui.NO_KEY
     a.panel = .None
     let .Some(i) = a.book.todo_ix(id) else {
         a.open = 0
@@ -413,7 +438,7 @@ priv fn App.show(mut a: ding.App, id: u64) {
     }
     a.open = id
     a.shown = id
-    a.title_draft = a.book.todos[i].title.clone()
+    a.title.load(a.book.todos[i].title)
     a.note.open(id, a.book.todos[i].note.len())
     a.month = ding.dates.first_of_month(a.book.todos[i].due ?? a.today)
     a.look_at_files(id)
@@ -434,7 +459,7 @@ priv fn App.go(mut a: ding.App, to: ding.Place) {
 priv fn App.add(mut a: ding.App) {
     let p = a.draft_parsed()
     if p.title.is_empty() { return }
-    let t = ding.Todo { id: 0, list: ding.INBOX, title: move p.title, created: a.minute, starred: a.draft_star, due: p.due }
+    let t = ding.Todo { id: 0, list: ding.INBOX, title: move p.title, created: a.minute, starred: a.draft_star, due: p.due, remind: p.remind }
     match a.place {
         .List { id } => t.list = id
         .Today | .Week => if t.due is .None { t.due = .Some(a.today) }
@@ -497,6 +522,10 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
         .Search { text } => {
             a.query = move text
             a.lingering = []
+        }
+        .Complete { command } => {
+            a.query = ding.search.complete(a.query, command)
+            cmds.focus(ding.search_field())
         }
         .FocusAdd => {
             if !a.can_add() { a.go(.List { id: ding.INBOX }) }
@@ -575,7 +604,10 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             if move was is .Some(t) {
                 let ding.Toast { undo, .. } = move t
                 if move undo is .Some(r) {
+                    let back = r.back
                     a.book.restore(move r)
+                    if a.place is .List { id } && a.book.list_ix(id) is .None { a.go(.List { id: back }) }
+                    if a.book.todo_ix(a.open) is .None { a.show(0) }
                     a.dirty = true
                 }
             }
@@ -584,23 +616,21 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
         .Trouble { text } => a.say(move text, .None, mut cmds)
         .ShowDone => a.show_done = !a.show_done
 
-        .Title { text } => {
-            let clean = text.trim().clone()
-            a.title_draft = move text
-            // An empty title is only a pause in typing, so the last real one stays saved.
-            if !clean.is_empty() && a.editing() is .Some(i) { a.book.todos[i].title = move clean }
-        }
+        .Title { act } => a.title_act(act, mut cmds)
         .Panel { to } => {
             a.panel = if a.panel == to { .None } else { to }
-            if a.panel is .Remind && a.book.todo_ix(a.open) is .Some(i) && a.book.todos[i].remind is .None {
-                let day = std.num.max(a.book.todos[i].due ?? a.today + 1, a.today)
-                let nine = day * 1440 + 540
-                let at = if nine > a.minute { nine } else { a.minute - a.minute % 60 + 120 }
-                a.book.set_reminder(a.open, .Some(at))
-                a.dirty = true
+            let .Some(i) = a.book.todo_ix(a.open) else { return }
+            let due = a.book.todos[i].due
+            if a.panel is .Remind && a.book.todos[i].remind is .None {
+                let day = std.num.max(due ?? a.today + 1, a.today)
+                a.remind_at(.Some(ding.clock.on_day(day * 1440 + 540, day, a.minute)))
             }
+            a.clock_tidy()
+            // The calendar opens on the day it is about.
+            let day = if a.panel is .Remind { (a.book.todos[i].remind ?? a.minute) / 1440 } else { due ?? a.today }
+            a.month = ding.dates.first_of_month(day)
         }
-        .Month { by } => a.month = ding.dates.add_months(a.month, by, 0)
+        .Month { by } => a.month = if by == 0 { ding.dates.first_of_month(a.today) } else { ding.dates.add_months(a.month, by, 0) }
         .Due { id, day } => {
             a.popup = .None
             a.book.set_due(id, day)
@@ -613,16 +643,21 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             a.dirty = true
         }
         .Remind { at } => {
-            a.book.set_reminder(a.open, at)
+            a.remind_at(at)
             if at is .None { a.panel = .None }
-            a.dirty = true
+            a.clock_tidy()
         }
-        .RemindBy { minutes } => {
-            if a.book.todo_ix(a.open) is .Some(i) && a.book.todos[i].remind is .Some(at) {
-                a.book.set_reminder(a.open, .Some(at + minutes))
-                a.dirty = true
-            }
+        .RemindDay { day } => if a.remind_now() is .Some(at) {
+            a.remind_at(.Some(ding.clock.on_day(at, day, a.minute)))
+            a.month = ding.dates.first_of_month(day)
+            a.clock_tidy()
         }
+        .RemindStep { later } => if a.remind_now() is .Some(at) {
+            a.remind_at(.Some(ding.clock.quarter(at, later)))
+            a.clock_tidy()
+        }
+        .ClockText { text } => a.clock_typed(text)
+        .ClockTidy => a.clock_tidy()
         .Move { id, list } => {
             a.popup = .None
             a.drag = .None
@@ -637,19 +672,31 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             let id = a.book.fresh_id()
             if a.editing() is .Some(i) { a.book.todos[i].steps.push(ding.Step { id, title: move title }) }
             a.step_draft = ""
+            a.reveal = ding.new_step_row(a.open)
         }
-        .StepText { id, text } => {
-            if a.editing() is .Some(i) {
-                for s in mut a.book.todos[i].steps { if s.id == id { s.title = text.clone() } }
+        .StepText { id, text } => a.step_text(id, text)
+        .StepDone { id } => a.step_done(id)
+        .StepDelete { id } => {
+            a.popup = .None
+            a.step_delete(id)
+        }
+        .StepNext { id } => a.step_next(id, mut cmds)
+        .StepBack { id } => a.step_back(id, mut cmds)
+        .StepLeave { id } => a.step_leave(id)
+        .StepMove { drag } => {
+            a.blank = .None
+            a.step_drag = drag
+        }
+        .StepDrop { drag } => a.step_drop(drag.id, drag.dy)
+        .StepOut { id } => {
+            a.popup = .None
+            if a.book.step_out(a.open, id, a.minute) is .Some(title) {
+                a.dirty = true
+                a.say("“$title” is now a to-do of its own", .None, mut cmds)
             }
         }
-        .StepDone { id } => {
-            if a.editing() is .Some(i) {
-                for s in mut a.book.todos[i].steps { if s.id == id { s.done = !s.done } }
-            }
-        }
-        .StepDelete { id } => if a.editing() is .Some(i) { a.book.todos[i].steps.retain { s => s.id != id } }
         .CommentDraft { text } => a.comment_draft = move text
+        .CommentFocus { on } => a.comment_on = on
         .CommentAdd => {
             let text = a.comment_draft.trim().clone()
             if text.is_empty() { return }
@@ -657,13 +704,20 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             let at = a.minute
             if a.editing() is .Some(i) { a.book.todos[i].comments.push(ding.Comment { id, text: move text, at }) }
             a.comment_draft = ""
+            a.reveal = ding.comment_row(a.open, id)
+            // Back from the button, ready for the next one.
+            cmds.focus(ding.comment_field(a.open))
         }
         .CommentDelete { id } => if a.editing() is .Some(i) { a.book.todos[i].comments.retain { c => c.id != id } }
         .File { act } => a.on_file(move act, mut cmds)
 
         .Note { act } => a.write_note(move act, mut cmds)
 
-        .Copy | .Paste | .Print | .Mail => {}
+        .Copy => ding.share.copy(mut a, mut cmds)
+        .Paste => a.jobs.push(.Read)
+        .PasteText { text } => ding.share.paste(mut a, text, mut cmds)
+        .Print => ding.share.print(mut a, mut cmds)
+        .Mail => ding.share.mail(mut a, mut cmds)
 
         .Popup { to } => a.popup = to
         .Side { hidden } => a.side_hidden = hidden
@@ -723,6 +777,7 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
                 a.say("Deleted “${r.label}” with $what", .Some(move r), mut cmds)
             }
         }
+        .DuplicateList { id } => ding.share.duplicate(mut a, id, mut cmds)
         .ListNudge { id, down } => {
             a.book.nudge_list(id, down)
             a.dirty = true

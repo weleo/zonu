@@ -32,11 +32,13 @@ which is the safe way to try things out.
 | `core/` | To-dos, dates, the quick-add parser, app state and every action. No window    |
 | `view/` | What is drawn. Colours, sizes and motion are in `look.blood`                  |
 | `art/`  | The icon, the wallpapers and the chime, all made in code                      |
-| `mac/`  | The app bundle, and the few lines of Objective-C that watch for light and dark |
+| `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the print dialog |
 | `site/` | The website                                                                   |
-| `tools/`| `ding.shot.main` draws screenshots, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork |
+| `tools/`| `ding.shot.main` draws screenshots, `ding.paper.main` writes a printed list as a PDF, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork |
 
-`main.blood` ties it together: window, saving, sound and reminders. `finder.blood` chooses and opens files.
+`main.blood` ties it together: window, saving, sound and reminders. `finder.blood` chooses and opens files,
+`handout.blood` copies, prints and mails. `pen.blood` connects the note with the clipboard, the browser,
+input methods and the pointer.
 
 Two rules for anything that moves: it is over within 200 ms (a test checks this for the detail panel), and
 going somewhere else is instant.
@@ -55,5 +57,4 @@ replace the site with one that has no download. `vercel.json` in the root turns 
 - No sync or sharing.
 - Files on a to-do are remembered by where they are. One that is moved or renamed has to be added again.
 - Files can't be dropped onto the window, because the `ui` toolkit doesn't pass such drops on.
-- Notes have no text selection yet.
 - Reminders only arrive while Ding is running.
