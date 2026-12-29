@@ -1,0 +1,265 @@
+namespace ding.arrange_tests
+
+const H: f32 = ding.LINE_H
+
+/// a, b, a folder F with c and d in it, and e.
+@derive(Copy)
+struct Ids { a: u64, b: u64, f: u64, c: u64, d: u64, e: u64 }
+
+fn start() -> (ding.App, Ids) {
+    let k = ding.Book.new()
+    let a = k.add_list("a")
+    let b = k.add_list("b")
+    let f = k.add_folder("F")
+    let c = k.add_list("c")
+    let d = k.add_list("d")
+    let e = k.add_list("e")
+    k.place(c, ding.Slot { folder: f })
+    k.place(d, ding.Slot { folder: f })
+    (ding.App { book: move k, today: 16779, minute: 16779 * 1440 }, Ids { a, b, f, c, d, e })
+}
+
+fn tell(mut a: ding.App, move msg: ding.Msg) {
+    let cmds = ui.Cmds.new<ding.Msg>()
+    a.update(move msg, mut cmds)
+}
+
+/// The sidebar below the smart lists in one line of text: `a b F(c d) e`. A closed folder is `F-`.
+fn shown(a: ding.App) -> str {
+    let out = ""
+    let inside: u64 = 0
+    for l in a.lines() {
+        if inside != 0 && l.folder != inside {
+            out.push(")")
+            inside = 0
+        }
+        if !out.is_empty() { out.push(" ") }
+        let word = if l.held { "_" } else { a.book.list_name(l.id) }
+        if l.is_folder && !l.held && a.book.folder_ix(l.id) is .Some(i) { word = a.book.folders[i].name.clone() }
+        if l.folder != inside {
+            out.push("(")
+            inside = l.folder
+        }
+        out.push(word)
+    }
+    if inside != 0 { out.push(")") }
+    out.replace(" (", "(").replace("( ", "(")
+}
+
+/// Holds `id` with the pointer at line `at` of the user's own lists. 2.5 is the middle of the third.
+fn hold(mut a: ding.App, id: u64, at: f32) {
+    let start = [l.id for l in a.book.lines()].find_index({ x => x == id }) ?? 0
+    let top = a.head() + 40.0
+    tell(mut a, .Carry { to: ding.Carry { id, x: 50.0, y: top + at * H, left: 0.0, top: top + at * H - 10.0, wide: 240.0, origin: top + start.to_f32() * H } })
+}
+
+fn drop(mut a: ding.App) {
+    let .Some(c) = a.carry else { return }
+    tell(mut a, .CarryDrop { to: c })
+}
+
+test "the order starts as lists before folders and is kept when it is changed" {
+    let (a, i) = start()
+    assert shown(a) == "a b F(c d) e"
+    a.book.place(i.e, ding.Slot { before: i.a })
+    a.book.place(i.f, ding.Slot { before: i.b })
+    assert shown(a) == "e a F(c d) b"
+    // Pages that go through the lists see the same order.
+    assert [l.name.clone() for l in a.book.lists] == ["Inbox", "e", "a", "c", "d", "b"]
+    let again = std.json.decode<ding.Book>(std.json.encode(a.book))?
+    again.mend()
+    assert again == a.book
+}
+
+test "a book without an order opens with its lists before its folders" {
+    let old = "{\"lists\":[{\"id\":1,\"name\":\"Inbox\"},{\"id\":2,\"name\":\"in\",\"folder\":4},{\"id\":3,\"name\":\"out\"}],\"folders\":[{\"id\":4,\"name\":\"F\"}]}"
+    let book = std.json.decode<ding.Book>(old)?
+    book.mend()
+    assert shown(ding.App { book: move book }) == "out F(in)"
+}
+
+test "a carried list finds the gap between two others" {
+    let (a, i) = start()
+    hold(mut a, i.a, 0.4)
+    assert shown(a) == "_ b F(c d) e"
+    // Onto the lower part of b, which then makes room.
+    hold(mut a, i.a, 1.8)
+    assert shown(a) == "b _ F(c d) e"
+    // The pointer is now over the empty place, so nothing moves back and forth.
+    hold(mut a, i.a, 1.8)
+    assert shown(a) == "b _ F(c d) e"
+    drop(mut a)
+    assert shown(a) == "b a F(c d) e" && a.carry is .None && a.dirty
+}
+
+test "a list goes into an open folder, between its lists, and out again" {
+    let (a, i) = start()
+    // F is the third line. Its upper edge is still outside.
+    hold(mut a, i.e, 2.1)
+    assert shown(a) == "a b _ F(c d)"
+    hold(mut a, i.e, 3.6)
+    assert shown(a) == "a b F(_ c d)"
+    hold(mut a, i.e, 4.8)
+    assert shown(a) == "a b F(c _ d)"
+    hold(mut a, i.e, 5.9)
+    assert shown(a) == "a b F(c d _)"
+    drop(mut a)
+    assert a.book.inside(i.f) == [i.c, i.d, i.e]
+    // Below everything it stands on its own again.
+    hold(mut a, i.e, 6.2)
+    assert shown(a) == "a b F(c d) _"
+    drop(mut a)
+    assert shown(a) == "a b F(c d) e"
+    hold(mut a, i.c, 0.1)
+    drop(mut a)
+    assert shown(a) == "c a b F(d) e"
+}
+
+test "a list dropped on another one shares a new folder with it" {
+    let (a, i) = start()
+    hold(mut a, i.e, 0.5)
+    let .Some(c) = a.carry else { assert false; return }
+    assert c.over == i.a && shown(a) == "a b F(c d) _"
+    let cmds = ui.Cmds.new<ding.Msg>()
+    a.update(.CarryDrop { to: c }, mut cmds)
+    assert shown(a) == "New folder(a e) b F(c d)"
+    // And its name can be typed at once.
+    let asked = false
+    cmds.drain({ move e => if move e is .Send(m) && m is .EditFolder { id } && id == a.book.lists[1].folder { asked = true } })
+    assert asked
+}
+
+test "a closed folder takes a list in, and opens when it is held there" {
+    let (a, i) = start()
+    tell(mut a, .FolderOpen { id: i.f })
+    hold(mut a, i.a, 2.5)
+    let .Some(c) = a.carry else { assert false; return }
+    assert c.over == i.f
+    let seq = a.peek.seq
+    // Only the wait that began here counts.
+    tell(mut a, .FolderPeek { seq: seq - 1 })
+    assert !a.book.folders[0].open
+    tell(mut a, .FolderPeek { seq })
+    assert a.book.folders[0].open && shown(a) == "b F(_ c d) e"
+    // Looking inside and going away again leaves it closed.
+    hold(mut a, i.a, 0.1)
+    drop(mut a)
+    assert !a.book.folders[0].open && shown(a) == "a b F(c d) e"
+    hold(mut a, i.a, 2.5)
+    drop(mut a)
+    assert !a.book.folders[0].open && a.book.inside(i.f) == [i.c, i.d, i.a]
+}
+
+test "a folder that was opened to drop something into it stays open" {
+    let (a, i) = start()
+    tell(mut a, .FolderOpen { id: i.f })
+    hold(mut a, i.a, 2.5)
+    tell(mut a, .FolderPeek { seq: a.peek.seq })
+    drop(mut a)
+    assert a.book.folders[0].open && shown(a) == "b F(a c d) e"
+}
+
+test "a to-do held over a closed folder opens it for as long as it is held" {
+    let (a, i) = start()
+    tell(mut a, .FolderOpen { id: i.f })
+    tell(mut a, .DragMove { drag: ding.Drag { id: 99, x: 5.0, y: 5.0, dy: 9.0 } })
+    tell(mut a, .DragOver { list: i.f })
+    tell(mut a, .FolderPeek { seq: a.peek.seq })
+    assert a.book.folders[0].open
+    tell(mut a, .DropOn { id: 99, list: i.c, dy: 0.0 })
+    assert !a.book.folders[0].open
+}
+
+test "a folder is carried with everything in it, past a whole folder at once" {
+    let (a, i) = start()
+    let g = a.book.add_folder("G")
+    a.book.place(i.e, ding.Slot { folder: g })
+    assert shown(a) == "a b F(c d) G(e)"
+    hold(mut a, g, 4.0)
+    // Below the middle of F, so still behind it, and without what is in it.
+    assert shown(a) == "a b F(c d) _"
+    hold(mut a, g, 3.2)
+    assert shown(a) == "a b _ F(c d)"
+    hold(mut a, g, 0.5)
+    assert shown(a) == "a _ b F(c d)"
+    hold(mut a, g, 0.4)
+    drop(mut a)
+    assert shown(a) == "G(e) a b F(c d)"
+}
+
+test "Escape, or going far to the side, puts a list back" {
+    let (a, i) = start()
+    hold(mut a, i.a, 1.9)
+    let .Some(c) = a.carry else { assert false; return }
+    tell(mut a, .Carry { to: ding.Carry { x: 400.0, ..c } })
+    assert shown(a) == "_ b F(c d) e"
+    hold(mut a, i.a, 1.9)
+    tell(mut a, .Escape)
+    assert shown(a) == "a b F(c d) e"
+    // The button is still down, and moving on doesn't pick it up again.
+    hold(mut a, i.a, 1.9)
+    drop(mut a)
+    assert shown(a) == "a b F(c d) e" && a.carry is .None
+}
+
+test "scrolling under a carried list moves the place it would land" {
+    let (a, i) = start()
+    hold(mut a, i.a, 0.4)
+    let .Some(c) = a.carry else { assert false; return }
+    tell(mut a, .CarryFrom { origin: c.origin - 2.0 * H })
+    assert shown(a) == "b F(_ c d) e"
+}
+
+test "removing a folder leaves its lists in its place, and can be undone" {
+    let (a, i) = start()
+    let before = a.book.clone()
+    tell(mut a, .FolderDelete { id: i.f })
+    assert shown(a) == "a b c d e" && a.book.folders.is_empty()
+    tell(mut a, .Undo)
+    assert a.book == before
+}
+
+test "moving up and down goes past folders and stays inside them" {
+    let (a, i) = start()
+    a.book.nudge_list(i.e, false)
+    assert shown(a) == "a b e F(c d)"
+    a.book.nudge_list(i.e, true)
+    assert shown(a) == "a b F(c d) e"
+    a.book.nudge_list(i.d, false)
+    a.book.nudge_list(i.d, false)
+    a.book.nudge_list(i.c, true)
+    assert shown(a) == "a b F(d c) e"
+}
+
+test "the Inbox and damaged orders can't be moved into trouble" {
+    let (a, i) = start()
+    a.book.place(ding.INBOX, ding.Slot { before: i.b })
+    a.book.place(i.f, ding.Slot { folder: i.f })
+    a.book.place(i.b, ding.Slot { folder: 77, before: 78 })
+    assert shown(a) == "a F(c d) e b" && a.book.lists[0].id == ding.INBOX
+    a.book.order = [i.b, 500, i.b, ding.INBOX, i.f]
+    a.book.mend()
+    assert shown(a) == "b F(c d) a e"
+}
+
+test "smart lists follow their settings" {
+    let (a, _) = start()
+    assert a.smart().len() == 5
+    a.book.prefs.smart = ding.Smart { starred: .Auto, today: .Never, week: .Auto, done: .Auto }
+    assert a.smart() == [ding.Place.All]
+    let id = a.book.add(ding.Todo { id: 0, list: ding.INBOX, title: "x", starred: true })
+    assert a.smart() == [ding.Place.Starred, .All]
+    a.book.toggle_done(id, 16779, 16779 * 1440)
+    assert a.smart() == [ding.Place.All, .Done]
+}
+
+test "an automatic smart list that runs empty stays until you leave it" {
+    let (a, _) = start()
+    a.book.prefs.smart.starred = .Auto
+    let id = a.book.add(ding.Todo { id: 0, list: ding.INBOX, title: "x", starred: true })
+    tell(mut a, .Go { to: .Starred })
+    tell(mut a, .Done { id })
+    assert a.place is .Starred && a.smart().contains(.Starred)
+    tell(mut a, .Go { to: .All })
+    assert !a.smart().contains(.Starred)
+}

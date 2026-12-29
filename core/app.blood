@@ -103,6 +103,9 @@ pub struct App {
     /// First day of the month the calendar shows.
     pub month: i64 = 0
     pub drag: Option<ding.Drag> = .None
+    /// The list or folder being moved in the sidebar.
+    pub carry: Option<ding.Carry> = .None
+    pub peek: ding.Peek = ding.Peek {}
     pub note_at: u64 = 0
     pub note_focus: bool = false
 
@@ -204,6 +207,16 @@ pub enum Msg {
     EditFolder { id: u64 }
     FolderOpen { id: u64 }
     FolderDelete { id: u64 }
+    /// Something has been held over a closed folder for a while.
+    FolderPeek { seq: u64 }
+
+    Carry { to: ding.Carry }
+    /// The sidebar was scrolled under a carried line.
+    CarryFrom { origin: f32 }
+    CarryDrop { to: ding.Carry }
+    CarryCancel
+    /// Wakes the window while something near an edge scrolls the sidebar.
+    Creep
 
     DragMove { drag: ding.Drag }
     DragOver { list: u64 }
@@ -469,11 +482,11 @@ priv fn App.save_list(mut a: ding.App) {
     let id = a.list_draft.id
     if id == 0 {
         let made = a.book.add_list(name)
-        if a.book.list_ix(made) is .Some(i) { a.book.lists[i].folder = folder }
+        if folder != 0 { a.book.place(made, ding.Slot { folder }) }
         a.go(.List { id: made })
     } else if a.book.list_ix(id) is .Some(i) {
         a.book.lists[i].name = move name
-        a.book.lists[i].folder = folder
+        if a.book.lists[i].folder != folder { a.book.place(id, ding.Slot { folder }) }
     }
     a.popup = .None
     a.dirty = true
@@ -504,7 +517,9 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             cmds.focus(ding.search_field())
         }
         .Escape => {
-            if !(a.popup is .None) {
+            if a.carry is .Some(_) {
+                a.give_up()
+            } else if !(a.popup is .None) {
                 a.popup = .None
             } else if a.open != 0 {
                 a.show(0)
@@ -738,9 +753,28 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
         }
         .FolderDelete { id } => {
             a.popup = .None
-            a.book.drop_folder(id)
-            a.dirty = true
+            let gone = a.book.remove_folder(id)
+            if move gone is .Some(r) {
+                a.dirty = true
+                a.say("Removed the folder “${r.label}”", .Some(move r), mut cmds)
+            }
         }
+        .FolderPeek { seq } => a.peek_in(seq, mut cmds)
+
+        .Carry { to } => a.carry_to(to, mut cmds)
+        .CarryFrom { origin } => {
+            if a.carry is .Some(c) { a.carry = .Some(ding.Carry { origin, ..c }) }
+            a.aim_again(mut cmds)
+        }
+        .CarryDrop { to } => {
+            a.carry_to(to, mut cmds)
+            a.put_down(mut cmds)
+        }
+        .CarryCancel => {
+            a.give_up()
+            a.carry = .None
+        }
+        .Creep => {}
 
         .DragMove { drag } => {
             let over = match a.drag {
@@ -749,13 +783,17 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             }
             a.drag = .Some(ding.Drag { over, ..drag })
         }
-        .DragOver { list } => if a.drag is .Some(d) { a.drag = .Some(ding.Drag { over: list, ..d }) }
+        .DragOver { list } => {
+            if a.drag is .Some(d) { a.drag = .Some(ding.Drag { over: list, ..d }) }
+            a.hold_over(list, mut cmds)
+        }
         .Drop { drag } => {
             a.drag = .None
             a.dropped = .Some(drag)
         }
         .DropOn { id, list, dy } => {
             a.drag = .None
+            a.end_peek(0)
             if list != 0 {
                 a.book.move_to_list(id, list)
             } else if a.can_reorder() {
@@ -763,6 +801,9 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             }
             a.dirty = true
         }
-        .DragCancel => a.drag = .None
+        .DragCancel => {
+            a.drag = .None
+            a.end_peek(0)
+        }
     }
 }

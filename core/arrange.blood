@@ -1,0 +1,333 @@
+/// Where things stand in the sidebar, and what carrying a list or a folder around does to that.
+namespace ding
+
+/// Height of a line in the sidebar. Drags are counted in these.
+pub const LINE_H: f32 = 35.0
+/// The upper and lower part of a line that mean "between", with "onto" in the middle.
+const EDGE: f32 = 0.3
+/// This far beside the sidebar a carried line goes back to where it came from.
+const AWAY: f32 = 60.0
+
+/// A list or a folder in the sidebar.
+@derive(Copy, Eq, Show)
+pub struct Line {
+    pub id: u64
+    pub is_folder: bool = false
+    /// The folder it stands in, or 0.
+    pub folder: u64 = 0
+    /// The empty place of the line that is being carried.
+    pub held: bool = false
+}
+
+/// A place between lines: in `folder`, or in none when that is 0, and in front of `before`, or at
+/// the end when that is 0.
+@derive(Copy, Eq, Show)
+pub struct Slot {
+    pub folder: u64 = 0
+    pub before: u64 = 0
+}
+
+/// A list or a folder on its way through the sidebar.
+@derive(Copy, Eq)
+pub struct Carry {
+    pub id: u64
+    /// The pointer.
+    pub x: f32
+    pub y: f32
+    /// The corner of the line in hand, and its width.
+    pub left: f32
+    pub top: f32
+    pub wide: f32
+    /// Where it lands when it is let go.
+    pub spot: ding.Slot = ding.Slot {}
+    /// The list it would share a new folder with, or the closed folder it would go into. Or 0.
+    pub over: u64 = 0
+    /// Where in the window the sidebar's first line starts, which moves when it scrolls. For a line
+    /// that is only now picked up: where that one starts.
+    pub origin: f32
+    /// Given up with Escape, while the button is still down.
+    pub gone: bool = false
+}
+
+/// Folders that were opened by holding something over them. They close again afterwards.
+pub struct Peek {
+    /// What is under the pointer now, counted so that an old wait can't open a folder.
+    pub over: u64 = 0
+    pub seq: u64 = 0
+    pub opened: Vec<u64> = []
+}
+
+// ---- The order of things ----
+
+/// The folders, and the lists in none of them, from top to bottom. The Inbox isn't one of them.
+/// `order` may name things that are gone, and what it doesn't name stands at the end.
+pub fn Book.top(b: ding.Book) -> Vec<u64> {
+    let all = [l.id for l in b.lists if l.folder == 0 && l.id != INBOX]
+    for f in b.folders { all.push(f.id) }
+    let out: Vec<u64> = []
+    for id in b.order { if all.contains(id) && !out.contains(id) { out.push(id) } }
+    for id in all { if !out.contains(id) { out.push(id) } }
+    out
+}
+
+/// The lists in `folder`, from top to bottom.
+pub fn Book.inside(b: ding.Book, folder: u64) -> Vec<u64> { [l.id for l in b.lists if l.folder == folder && l.id != INBOX] }
+
+/// Everything below the smart lists, also what is in closed folders.
+pub fn Book.lines(b: ding.Book) -> Vec<ding.Line> {
+    let out: Vec<ding.Line> = []
+    for id in b.top() {
+        let is_folder = b.folder_ix(id) is .Some(_)
+        out.push(ding.Line { id, is_folder })
+        if !is_folder { continue }
+        for l in b.inside(id) { out.push(ding.Line { id: l, folder: id }) }
+    }
+    out
+}
+
+/// Writes the order down and stands `lists` in it, so that every other place that shows them agrees.
+pub fn Book.settle(mut b: ding.Book) {
+    b.order = b.top()
+    let ids: Vec<u64> = [INBOX]
+    for l in b.lines() { if !l.is_folder { ids.push(l.id) } }
+    for k in 0..ids.len() { if b.list_ix(ids[k]) is .Some(i) && i != k { b.lists.swap(i, k) } }
+}
+
+/// The item after `id`, or 0 when it is the last.
+fn after(ids: Vec<u64>, id: u64) -> u64 {
+    let .Some(i) = ids.find_index({ x => x == id }) else { return 0 }
+    if i + 1 < ids.len() { ids[i + 1] } else { 0 }
+}
+
+/// Where a list or folder stands now.
+pub fn Book.spot_of(b: ding.Book, id: u64) -> ding.Slot {
+    let folder = match b.list_ix(id) {
+        .Some(i) => b.lists[i].folder
+        .None => 0
+    }
+    ding.Slot { folder, before: after(if folder == 0 { b.top() } else { b.inside(folder) }, id) }
+}
+
+/// Moves a list or a folder. A folder can't go into another one.
+pub fn Book.place(mut b: ding.Book, id: u64, spot: ding.Slot) {
+    if id == INBOX || id == spot.before { return }
+    let folder = if b.folder_ix(spot.folder) is .Some(_) { spot.folder } else { 0 }
+    if b.list_ix(id) is .Some(i) {
+        let .Some(l) = ding.pull(mut b.lists, i) else { return }
+        l.folder = folder
+        let at = b.list_ix(spot.before) ?? b.lists.len()
+        ding.put(mut b.lists, at, move l)
+    } else if b.folder_ix(id) is .None || folder != 0 { return }
+    if folder == 0 {
+        let top = [x for x in b.top() if x != id]
+        let at = top.find_index({ x => x == spot.before }) ?? top.len()
+        ding.put(mut top, at, id)
+        b.order = move top
+    }
+    b.settle()
+}
+
+/// Makes a folder where `onto` stands and puts that list and `id` into it.
+pub fn Book.pair(mut b: ding.Book, onto: u64, id: u64) -> u64 {
+    let folder = b.add_folder("New folder")
+    b.place(folder, ding.Slot { before: onto })
+    b.place(onto, ding.Slot { folder })
+    b.place(id, ding.Slot { folder })
+    folder
+}
+
+/// Swaps a list with its neighbour in the same folder.
+pub fn Book.nudge_list(mut b: ding.Book, id: u64, down: bool) {
+    let .Some(i) = b.list_ix(id) else { return }
+    let folder = b.lists[i].folder
+    let peers = if folder == 0 { b.top() } else { b.inside(folder) }
+    let .Some(at) = peers.find_index({ x => x == id }) else { return }
+    if down && at + 1 < peers.len() { b.place(id, ding.Slot { folder, before: after(peers, peers[at + 1]) }) }
+    if !down && at > 0 { b.place(id, ding.Slot { folder, before: peers[at - 1] }) }
+}
+
+/// Removes a folder and leaves its lists standing in its place.
+pub fn Book.remove_folder(mut b: ding.Book, id: u64) -> Option<ding.Removed> {
+    let .Some(at) = b.folder_ix(id) else { return .None }
+    let r = ding.Removed { label: b.folders[at].name.clone(), folder_at: at, inside: b.inside(id), order: b.top() }
+    let order: Vec<u64> = []
+    for x in r.order {
+        order.push(x)
+        if x == id { for l in r.inside { order.push(l) } }
+    }
+    let .Some(f) = ding.pull(mut b.folders, at) else { return .None }
+    r.folder = .Some(move f)
+    for l in mut b.lists { if l.folder == id { l.folder = 0 } }
+    b.order = move order
+    b.settle()
+    .Some(move r)
+}
+
+// ---- What is on screen ----
+
+const SMART: [ding.Place; 5] = [.Starred, .Today, .Week, .All, .Done]
+
+/// Whether the settings let `place` stand in the sidebar.
+pub fn App.is_shown(a: ding.App, place: ding.Place) -> bool {
+    let s = a.book.prefs.smart
+    let shown = match place {
+        .Starred => s.starred
+        .Today => s.today
+        .Week => s.week
+        .All => s.all
+        .Done => s.done
+        .List { .. } => return true
+    }
+    match shown {
+        .Always => true
+        .Never => false
+        .Auto => if place is .Done { [t.id for t in a.book.todos if t.is_done()].len() > 0 } else { a.count(place).0 > 0 }
+    }
+}
+
+/// The smart lists in the sidebar. One that has just run empty stays until you leave it.
+pub fn App.smart(a: ding.App) -> Vec<ding.Place> {
+    [p for p in SMART if a.is_shown(p) || a.place == p]
+}
+
+/// The lines below the smart lists, with one that is being carried where it would land.
+pub fn App.lines(a: ding.App) -> Vec<ding.Line> {
+    let out = a.book.lines()
+    let .Some(c) = a.carry else { return out }
+    if c.gone { return out }
+    // What is in a carried folder travels along unseen.
+    out.retain { l => l.id != c.id && l.folder != c.id }
+    let at = out.len()
+    if c.spot.before != 0 {
+        at = out.find_index({ l => l.id == c.spot.before }) ?? at
+    } else if c.spot.folder != 0 {
+        for i in 0..out.len() { if out[i].id == c.spot.folder || out[i].folder == c.spot.folder { at = i + 1 } }
+    }
+    ding.put(mut out, at, ding.Line { id: c.id, is_folder: a.book.folder_ix(c.id) is .Some(_), folder: c.spot.folder, held: true })
+    out
+}
+
+fn is_open(b: ding.Book, folder: u64) -> bool {
+    match b.folder_ix(folder) {
+        .Some(i) => b.folders[i].open
+        .None => false
+    }
+}
+
+/// The lines without those in closed folders.
+pub fn App.seen_lines(a: ding.App) -> Vec<ding.Line> {
+    [l for l in a.lines() if l.folder == 0 || is_open(a.book, l.folder)]
+}
+
+/// How far below the sidebar's first line the lists begin: under the Inbox and the smart lists.
+pub fn App.head(a: ding.App) -> f32 { (1 + a.smart().len()).to_f32() * LINE_H }
+
+// ---- Carrying ----
+
+/// What `c` is over, and where it would land. Its own empty place changes nothing, so the lines
+/// come to rest instead of trading places under a pointer that stands still.
+fn aim(a: ding.App, c: ding.Carry) -> (ding.Slot, u64) {
+    if c.x > c.wide + AWAY || c.x < -AWAY { return (a.book.spot_of(c.id), 0) }
+    let lines = a.seen_lines()
+    let top = [x for x in a.book.top() if x != c.id]
+    let y = (c.y - c.origin - a.head()) / LINE_H
+    if y < 0.0 { return (ding.Slot { before: if top.is_empty() { 0 } else { top[0] } }, 0) }
+    let k = y.to_u64()
+    if k >= lines.len() { return (ding.Slot {}, 0) }
+    let l = lines[k]
+    if l.held { return (c.spot, 0) }
+    if a.book.folder_ix(c.id) is .Some(_) {
+        // A folder goes past an open one in one step, at its middle.
+        let whole = if l.folder != 0 { l.folder } else { l.id }
+        let first = lines.find_index({ x => x.id == whole }) ?? k
+        let tall = [x.id for x in lines if x.id == whole || x.folder == whole].len()
+        let upper = y < first.to_f32() + tall.to_f32() / 2.0
+        return (ding.Slot { before: if upper { whole } else { after(top, whole) } }, 0)
+    }
+    let part = y - k.to_f32()
+    if l.folder != 0 {
+        let peers = [x for x in a.book.inside(l.folder) if x != c.id]
+        return (ding.Slot { folder: l.folder, before: if part < 0.5 { l.id } else { after(peers, l.id) } }, 0)
+    }
+    if part < EDGE { return (ding.Slot { before: l.id }, 0) }
+    if l.is_folder && is_open(a.book, l.id) {
+        let peers = [x for x in a.book.inside(l.id) if x != c.id]
+        return (ding.Slot { folder: l.id, before: if peers.is_empty() { 0 } else { peers[0] } }, 0)
+    }
+    if part > 1.0 - EDGE { return (ding.Slot { before: after(top, l.id) }, 0) }
+    (c.spot, l.id)
+}
+
+/// Picks a line up, or moves the one in hand.
+pub fn App.carry_to(mut a: ding.App, to: ding.Carry, mut cmds: ui.Cmds<ding.Msg>) {
+    let c = match a.carry {
+        .Some(c) => ding.Carry { spot: c.spot, origin: c.origin, gone: c.gone, ..to }
+        .None => {
+            let before = [l.id for l in a.seen_lines()].find_index({ x => x == to.id }) ?? 0
+            ding.Carry { spot: a.book.spot_of(to.id), origin: to.origin - before.to_f32() * LINE_H - a.head(), ..to }
+        }
+    }
+    a.carry = .Some(c)
+    a.aim_again(mut cmds)
+}
+
+/// Looks anew at what is under the pointer, after the lines or the pointer moved.
+pub fn App.aim_again(mut a: ding.App, mut cmds: ui.Cmds<ding.Msg>) {
+    let .Some(c) = a.carry else { return }
+    if c.gone { return }
+    let (spot, over) = aim(a, c)
+    a.carry = .Some(ding.Carry { spot, over, ..c })
+    a.hold_over(over, mut cmds)
+}
+
+/// Lets go of the line in hand, where it is.
+pub fn App.put_down(mut a: ding.App, mut cmds: ui.Cmds<ding.Msg>) {
+    let was = a.carry
+    a.carry = .None
+    let .Some(c) = was else { return }
+    if c.gone { return }
+    if c.over != 0 && a.book.list_ix(c.over) is .Some(_) {
+        let id = a.book.pair(c.over, c.id)
+        cmds.send(.EditFolder { id })
+    } else if c.over != 0 {
+        a.book.place(c.id, ding.Slot { folder: c.over })
+    } else {
+        a.book.place(c.id, c.spot)
+    }
+    a.end_peek(a.book.spot_of(c.id).folder)
+    a.dirty = true
+}
+
+/// Puts the line in hand back where it came from. The button may still be down.
+pub fn App.give_up(mut a: ding.App) {
+    if a.carry is .Some(c) { a.carry = .Some(ding.Carry { gone: true, ..c }) }
+    a.end_peek(0)
+}
+
+/// Something is held over `id`. A closed folder opens after a moment.
+pub fn App.hold_over(mut a: ding.App, id: u64, mut cmds: ui.Cmds<ding.Msg>) {
+    if a.peek.over == id { return }
+    a.peek.over = id
+    a.peek.seq += 1
+    if a.book.folder_ix(id) is .Some(i) && !a.book.folders[i].open {
+        cmds.after(std.time.millis(500), .FolderPeek { seq: a.peek.seq })
+    }
+}
+
+pub fn App.peek_in(mut a: ding.App, seq: u64, mut cmds: ui.Cmds<ding.Msg>) {
+    if a.peek.seq != seq { return }
+    let .Some(i) = a.book.folder_ix(a.peek.over) else { return }
+    if a.book.folders[i].open { return }
+    a.book.folders[i].open = true
+    a.peek.opened.push(a.peek.over)
+    a.aim_again(mut cmds)
+}
+
+/// Closes the folders that were only opened to look inside, but not `keep`.
+pub fn App.end_peek(mut a: ding.App, keep: u64) {
+    for id in move std.mem.take(mut a.peek.opened) {
+        if id != keep && a.book.folder_ix(id) is .Some(i) { a.book.folders[i].open = false }
+    }
+    a.peek.over = 0
+    a.peek.seq += 1
+}
