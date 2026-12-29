@@ -1,0 +1,56 @@
+// The Mac's print dialog for a page of RTF. Nothing else on macOS shows it.
+#import <AppKit/AppKit.h>
+
+static NSSize across(NSPrintInfo *info) { return NSMakeSize(info.paperSize.width - info.leftMargin - info.rightMargin, 1); }
+
+@interface DingPage : NSTextView
+@end
+
+@implementation DingPage
+// As wide as the paper, also after another paper or direction was picked in the dialog. Whatever
+// keeps away from the right edge, as notes do, gets two thirds of that.
+- (BOOL)knowsPageRange:(NSRangePointer)range {
+    NSPrintInfo *info = NSPrintOperation.currentOperation.printInfo;
+    if (info) [self setFrameSize:across(info)];
+    NSTextStorage *text = self.textStorage;
+    [text enumerateAttribute:NSParagraphStyleAttributeName inRange:NSMakeRange(0, text.length) options:0
+                  usingBlock:^(NSParagraphStyle *style, NSRange at, BOOL *stop) {
+        if (style.tailIndent == 0) return;
+        NSMutableParagraphStyle *narrow = [style mutableCopy];
+        narrow.tailIndent = -self.frame.size.width / 3;
+        [text addAttribute:NSParagraphStyleAttributeName value:narrow range:at];
+    }];
+    [self.layoutManager ensureLayoutForTextContainer:self.textContainer];
+    [self sizeToFit];
+    return [super knowsPageRange:range];
+}
+@end
+
+// With a `file` the pages go there as a PDF, without a dialog and without a printer.
+// Returns 0 if `rtf` makes no sense. Main thread only.
+uint32_t ding_print(const uint8_t *rtf, size_t rtf_len, const uint8_t *title, size_t title_len, const uint8_t *file, size_t file_len) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        NSAttributedString *text = [[NSAttributedString alloc] initWithRTF:[NSData dataWithBytes:rtf length:rtf_len] documentAttributes:nil];
+        if (!text.length) return 0;
+        NSPrintInfo *info = [NSPrintInfo.sharedPrintInfo copy];
+        info.topMargin = info.bottomMargin = info.leftMargin = info.rightMargin = 56;
+        info.verticallyCentered = NO;
+        info.horizontallyCentered = NO;
+        DingPage *page = [[DingPage alloc] initWithFrame:(NSRect){NSZeroPoint, across(info)}];
+        page.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+        page.textContainer.lineFragmentPadding = 0;
+        page.textContainerInset = NSZeroSize;
+        [page.textStorage setAttributedString:text];
+        if (file_len) {
+            info.jobDisposition = NSPrintSaveJob;
+            NSString *path = [[NSString alloc] initWithBytes:file length:file_len encoding:NSUTF8StringEncoding];
+            info.dictionary[NSPrintJobSavingURL] = [NSURL fileURLWithPath:path];
+        }
+        NSPrintOperation *job = [NSPrintOperation printOperationWithView:page printInfo:info];
+        job.jobTitle = [[NSString alloc] initWithBytes:title length:title_len encoding:NSUTF8StringEncoding];
+        job.showsPrintPanel = job.showsProgressPanel = !file_len;
+        [job runOperation];
+        return 1;
+    }
+}
