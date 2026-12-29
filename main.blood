@@ -1,20 +1,46 @@
 /// Ding: a to-do list for the Mac.
 namespace ding
 
-/// The list row of the sidebar at this point of the window, or 0.
-fn list_at(mut r: ui.app.Runner<ui.app.Main, ding.Msg>, lists: [ding.List], x: f32, y: f32) -> u64 {
-    if x < 0.0 || x > ding.look.SIDE_W { return 0 }
+/// The list or folder of the sidebar at this point of the window, or 0.
+fn list_at(mut r: ui.app.Runner<ui.app.Main, ding.Msg>, book: ding.Book, x: f32, y: f32) -> u64 {
     let found: u64 = 0
     let .Some(slot) = r.find_slot(ui.app.MAIN) else { return 0 }
     if r.take_slot(slot) is .Some(w) {
-        for l in lists {
-            if w.session.scene.rect_of(ding.sidebar.list_row(l.id)) is .Some(box) {
-                if x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h { found = l.id }
+        // Lines that are scrolled away still have a place, above or below what can be seen.
+        if w.session.scene.rect_of(ding.sidebar.rows()) is .Some(view) && holds(view, x, y) {
+            for l in book.lists {
+                if w.session.scene.rect_of(ding.sidebar.list_row(l.id)) is .Some(box) && holds(box, x, y) { found = l.id }
+            }
+            for f in book.folders {
+                if w.session.scene.rect_of(ding.sidebar.folder_row(f.id)) is .Some(box) && holds(box, x, y) { found = f.id }
             }
         }
         r.restore_slot(slot, move w)
     }
     found
+}
+
+fn holds(box: ui.Rect, x: f32, y: f32) -> bool { x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h }
+
+/// Scrolls the sidebar while something is held near one of its ends, for the time since `last`, and
+/// returns where in the window its first line then starts.
+fn creep(mut r: ui.app.Runner<ui.app.Main, ding.Msg>, x: f32, y: f32, last: u64) -> Option<f32> {
+    let now = r.now_ns()
+    let top: Option<f32> = .None
+    let moved = false
+    let slot = r.find_slot(ui.app.MAIN)?
+    if r.take_slot(slot) is .Some(w) {
+        let rows = ding.sidebar.rows()
+        if w.session.scene.rect_of(rows) is .Some(view) && x >= view.x && x < view.x + view.w && w.session.scene.scroll_range_of(rows) is .Some(range) {
+            // After a pause the first step is a small one.
+            let step = ding.sidebar.creep(view, y) * std.num.min(now - last, 33_000_000).to_f32() / 1_000_000_000.0
+            if step != 0.0 { moved = w.session.scene.eph.scroll_by(rows, step, range.most, now) }
+        }
+        if w.session.scene.rect_of(ding.sidebar.list_row(ding.INBOX)) is .Some(box) { top = .Some(box.y) }
+        r.restore_slot(slot, move w)
+    }
+    if moved { r.invalidate(ui.app.MAIN) }
+    top
 }
 
 pub fn main() -> u8 {
@@ -69,10 +95,12 @@ pub fn main() -> u8 {
         // Frames spent waiting for something new in the panel.
         let reveals: u64 = 0
         let synced = minute
+        let crept: u64 = 0
         while r.next(mut a,
             { a, mut sh =>
                 sh.window_with(ui.app.MAIN, "Ding", ding.host.window(calm, a.colors))
                 sh.every("tick", std.time.seconds(10), .Tick)
+                if a.carry is .Some(_) || a.drag is .Some(_) { sh.every("creep", std.time.millis(16), .Creep) }
             },
             { _, a, mut v => ding.draw(a, mut v) },
             { mut a, move msg, mut cmds =>
@@ -83,6 +111,11 @@ pub fn main() -> u8 {
                 a.update(move msg, mut cmds)
             },
         ) {
+            if r.find_slot(ui.app.MAIN) is .Some(slot) && r.take_slot(slot) is .Some(w) {
+                let again = ding.rows.follow(mut a, mut w.session.scene)
+                r.restore_slot(slot, move w)
+                if again { r.invalidate(ui.app.MAIN) }
+            }
             let dark = ding.host.dark()
             if dark != a.colors.dark {
                 a.colors = ding.look.Colors { dark }
@@ -99,13 +132,26 @@ pub fn main() -> u8 {
                     r.invalidate(ui.app.MAIN)
                 }
             }
+            let held: Option<(f32, f32)> = match (a.carry, a.drag) {
+                (.Some(c), _) if c.gone => .None
+                (.Some(c), _) => .Some((c.x, c.y))
+                (.None, .Some(d)) => .Some((d.x, d.y))
+                _ => .None
+            }
+            if held is .Some(at) {
+                let origin = creep(mut r, at.0, at.1, crept)
+                if origin is .Some(y) && a.carry is .Some(c) && y != c.origin {
+                    r.send(mut a, ui.app.MAIN, .CarryFrom { origin: y }, { mut a, move msg, mut c => a.update(move msg, mut c) })
+                }
+            }
+            crept = r.now_ns()
             if a.drag is .Some(d) {
-                let over = list_at(mut r, a.book.lists, d.x, d.y)
+                let over = list_at(mut r, a.book, d.x, d.y)
                 if over != d.over { r.send(mut a, ui.app.MAIN, .DragOver { list: over }, { mut a, move msg, mut c => a.update(move msg, mut c) }) }
             }
             let dropped = std.mem.replace(mut a.dropped, .None)
             if dropped is .Some(d) {
-                let list = list_at(mut r, a.book.lists, d.x, d.y)
+                let list = list_at(mut r, a.book, d.x, d.y)
                 r.send(mut a, ui.app.MAIN, .DropOn { id: d.id, list, dy: d.dy }, { mut a, move msg, mut c => a.update(move msg, mut c) })
             }
             if a.reveal != ui.NO_KEY {

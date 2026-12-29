@@ -1,0 +1,282 @@
+/// Picks, hints and big lists in the real views, without a window.
+namespace ding.pick_view_tests
+
+const TODAY: i64 = 16779
+
+fn draw(a: ding.App, mut v: ui.View<ding.Msg>) { ding.draw(a, mut v) }
+
+fn on(mut a: ding.App, move msg: ding.Msg, move cmds: ui.Cmds<ding.Msg>) -> ui.Cmds<ding.Msg> {
+    let c = move cmds
+    a.update(move msg, mut c)
+    c
+}
+
+fn start(n: u64) -> ding.App {
+    let b = ding.Book.new()
+    b.prefs.add_on_top = false
+    b.add_list("Work")
+    for i in 0..n { b.add(ding.Todo { id: 0, list: ding.INBOX, title: "To-do $i", created: TODAY * 1440 }) }
+    ding.App { book: move b, today: TODAY, minute: TODAY * 1440 + 600, month: 16770 }
+}
+
+fn settle(mut w: ui.Scene<ding.Msg>, a: ding.App) {
+    let shell = ui.FakeShell {}
+    for _ in 0..4 { w.step_with(a, mut shell, ui.OutlineText {}, draw) }
+}
+
+fn open(a: ding.App) -> ui.Scene<ding.Msg> {
+    let w = ui.Scene.open<ding.Msg>(1024, 1180.0, 760.0)
+    w.prefer(.Instant)
+    settle(mut w, a)
+    w
+}
+
+fn press(mut w: ui.Scene<ding.Msg>, mut a: ding.App, key: ui.KeyIn, mods: ui.Mods) {
+    w.input_with(mut a, .Key { key, mods }, draw, on)
+    settle(mut w, a)
+}
+
+fn click(mut w: ui.Scene<ding.Msg>, mut a: ding.App, on_it: ui.Rect) {
+    let x = on_it.x + on_it.w / 2.0
+    let y = on_it.y + on_it.h / 2.0
+    w.input_with(mut a, .Move { x, y }, draw, on)
+    w.input_with(mut a, .Down { x, y }, draw, on)
+    w.input_with(mut a, .Up { x, y }, draw, on)
+    settle(mut w, a)
+}
+
+fn write(mut w: ui.Scene<ding.Msg>, mut a: ding.App, text: str) {
+    w.input_with(mut a, .Commit { text: text.clone() }, draw, on)
+    settle(mut w, a)
+}
+
+const CMD: ui.Mods = ui.Mods { cmd: true }
+
+test "⌘A and ⌘D complete everything, ⌘Z brings it back" {
+    let a = start(3)
+    let w = open(a)
+    press(mut w, mut a, .Char { ch: 'a' }, CMD)
+    assert a.picked.len() == 3
+    press(mut w, mut a, .Char { ch: 'd' }, CMD)
+    assert a.count(.All).0 == 0 && a.rings.len() == 1
+    press(mut w, mut a, .Char { ch: 'z' }, CMD)
+    assert a.count(.All).0 == 3
+    press(mut w, mut a, .Backspace, CMD)
+    assert a.book.todos.is_empty()
+}
+
+test "⇧ and the arrows stretch the pick, Return opens the last one" {
+    let a = start(4)
+    let w = open(a)
+    let shift = ui.Mods { shift: true }
+    press(mut w, mut a, .Down, ui.Mods {})
+    press(mut w, mut a, .Down, shift)
+    press(mut w, mut a, .Down, shift)
+    press(mut w, mut a, .Up, shift)
+    assert a.picked.len() == 2 && a.open == 0
+    press(mut w, mut a, .Enter, ui.Mods {})
+    assert a.open == a.book.todos[1].id && a.picked == [a.open]
+}
+
+test "Escape leaves a field before it closes anything" {
+    let a = start(3)
+    let w = open(a)
+    press(mut w, mut a, .Down, ui.Mods {})
+    press(mut w, mut a, .Enter, ui.Mods {})
+    for key in [ui.KeyIn.Char { ch: 'n' }, ui.KeyIn.Char { ch: 'f' }] {
+        press(mut w, mut a, key, CMD)
+        assert !w.focused().is_none()
+        press(mut w, mut a, .Escape, ui.Mods {})
+        assert w.focused().is_none() && a.open != 0
+    }
+    press(mut w, mut a, .Escape, ui.Mods {})
+    assert a.open == 0 && a.picked.len() == 1
+    press(mut w, mut a, .Escape, ui.Mods {})
+    assert a.picked.is_empty()
+}
+
+test "Escape leaves every field of the panel, and nothing else happens" {
+    let a = start(3)
+    a.book.todos[0].steps = [ding.Step { id: 900, title: "Tape" }]
+    a.book.set_reminder(a.book.todos[0].id, .Some(a.minute + 90))
+    let w = open(a)
+    press(mut w, mut a, .Down, ui.Mods {})
+    press(mut w, mut a, .Down, ui.Mods { shift: true })
+    let id = a.book.todos[0].id
+    let cmds = ui.Cmds.new<ding.Msg>()
+    a.show(id)
+    a.update(.Panel { to: .Remind }, mut cmds)
+    w.invalidate()
+    settle(mut w, a)
+    let before = a.book.clone()
+    let head = ding.detail_panel().child("todo").index(id).child("head").child("words").child("title").child("field")
+    let clock = ding.detail_body(id).child("p1").child("remind").child("unfold").child("time").child("clock").child("at")
+    for field in [clock, ding.step_row(id, 900).child("title"), ding.new_step_row(id).child("field"), head, ding.comment_field(id)] {
+        for menu in [false, true] {
+            w.input_with(mut a, .Focus { id: field }, draw, on)
+            settle(mut w, a)
+            assert w.focused() == field
+            if menu {
+                a.popup = .Step { id: 900, x: 900.0, y: 300.0 }
+                w.invalidate()
+                settle(mut w, a)
+            }
+            press(mut w, mut a, .Escape, ui.Mods {})
+            assert a.popup is .None && w.focused().is_none() && a.open == id && a.picked.len() == 2 && a.panel is .Remind
+        }
+    }
+    assert a.book == before
+    press(mut w, mut a, .Escape, ui.Mods {})
+    assert a.open == 0 && a.picked.len() == 2
+}
+
+test "Escape closes a menu and nothing behind it" {
+    let a = start(3)
+    a.book.todos[0].files = [ding.File { id: 900, name: "plan.pdf", path: "/tmp/plan.pdf" }]
+    let w = open(a)
+    let id = a.book.todos[0].id
+    a.show(id)
+    press(mut w, mut a, .Down, ui.Mods {})
+    let menus: [ding.Popup; 5] = [
+        .Todo { id, x: 500.0, y: 300.0 }
+        .MoveTo { id, x: 500.0, y: 300.0 }
+        .List { id: 2, x: 100.0, y: 300.0 }
+        .Sort { x: 900.0, y: 80.0 }
+        .File { id: 900, x: 900.0, y: 300.0 }
+    ]
+    for m in menus {
+        a.popup = m
+        w.invalidate()
+        settle(mut w, a)
+        press(mut w, mut a, .Escape, ui.Mods {})
+        assert a.popup is .None && a.open != 0 && a.picked.len() == 1
+    }
+    // A sheet starts in its name field, and closes from there.
+    press(mut w, mut a, .Char { ch: 'l' }, CMD)
+    assert a.popup is .EditList && w.focused() == ding.list_name_field()
+    press(mut w, mut a, .Escape, ui.Mods {})
+    assert a.popup is .None && a.open != 0 && a.picked.len() == 1
+}
+
+test "a hint finishes the tag and typing goes on behind it" {
+    let a = start(1)
+    a.book.todos[0].title = "Milk #groceries"
+    let w = open(a)
+    press(mut w, mut a, .Char { ch: 'n' }, CMD)
+    write(mut w, mut a, "Oil #gro")
+    let hint = a.tag_hints(a.draft)[0].name.clone()
+    w.input_with(mut a, .Tick { now_ns: 1 }, draw, on)
+    let cmds = ui.Cmds.new<ding.Msg>()
+    a.update(.DraftTag { name: hint }, mut cmds)
+    w.invalidate()
+    settle(mut w, a)
+    write(mut w, mut a, "and salt")
+    assert a.draft == "Oil #groceries and salt"
+}
+
+// ---- Long lists ----
+
+fn row(w: ui.Scene<ding.Msg>, a: ding.App, i: u64) -> Option<ui.Rect> { w.rect_of(a.row_id(a.visible()[i])) }
+
+/// What `main` does between two frames.
+fn turn(mut w: ui.Scene<ding.Msg>, mut a: ding.App) {
+    for _ in 0..3 {
+        if ding.rows.follow(mut a, mut w) { w.invalidate() }
+        settle(mut w, a)
+    }
+}
+
+fn scroll(mut w: ui.Scene<ding.Msg>, mut a: ding.App, dy: f32) {
+    w.input_with(mut a, .Move { x: 600.0, y: 400.0 }, draw, on)
+    w.input_with(mut a, .Wheel { x: 600.0, y: 400.0, dy }, draw, on)
+    turn(mut w, mut a)
+}
+
+/// Whether every row inside the window is drawn, each where it belongs.
+fn whole(w: ui.Scene<ding.Msg>, a: ding.App) -> bool {
+    let .Some(page) = w.rect_of(a.rows_id()) else { return false }
+    let at = w.scroll_of(a.rows_id())
+    for i in 0..a.visible().len() {
+        let y = page.y + 14.0 + i.to_f32() * ding.ROW_STEP - at
+        if y + ding.ROW_STEP < page.y || y > page.y + page.h { continue }
+        let .Some(r) = row(w, a, i) else { return false }
+        if std.f32.abs(r.y - y) > 0.5 { return false }
+    }
+    true
+}
+
+test "a short list is drawn whole, a long one only near the window" {
+    let a = start(100)
+    let w = open(a)
+    assert row(w, a, 99) is .Some(_)
+    let b = start(5000)
+    let w = open(b)
+    assert w.node_count() < 2500
+    assert row(w, b, 0) is .Some(_) && row(w, b, 4999) is .None
+    // The blank space keeps the page as long as it would be.
+    let .Some(range) = w.scroll_range_of(b.rows_id()) else { assert false; return }
+    assert std.f32.abs(range.most + range.height - (5000.0 * ding.ROW_STEP + 14.0 + ding.look.LIST_END - 2.0)) < 1.0
+}
+
+test "scrolling a long list never shows a gap" {
+    let a = start(5000)
+    let w = open(a)
+    for dy in [60.0f32, 390.0, 700.0, 100_000.0, -30.0, -500.0, 900_000.0, -900_000.0] {
+        scroll(mut w, mut a, dy)
+        assert whole(w, a)
+        assert w.node_count() < 2500
+    }
+    assert w.scroll_of(a.rows_id()) == 0.0
+    // Another place starts at its own top.
+    scroll(mut w, mut a, 50_000.0)
+    let cmds = ui.Cmds.new<ding.Msg>()
+    a.update(.Go { to: .All }, mut cmds)
+    turn(mut w, mut a)
+    assert row(w, a, 0) is .Some(_)
+}
+
+/// Whether row `i` can be seen from top to bottom.
+fn in_view(w: ui.Scene<ding.Msg>, a: ding.App, i: u64) -> bool {
+    let (.Some(r), .Some(p)) = (row(w, a, i), w.rect_of(a.rows_id())) else { return false }
+    r.y >= p.y && r.y + r.h <= p.y + p.h
+}
+
+test "the arrow keys keep the picked row in view and the keyboard on it" {
+    let a = start(300)
+    let w = open(a)
+    for i in 0..40 {
+        press(mut w, mut a, .Down, ui.Mods {})
+        turn(mut w, mut a)
+        assert in_view(w, a, i)
+    }
+    assert w.focused() == a.row_id(a.cursor)
+    press(mut w, mut a, .Enter, ui.Mods {})
+    assert a.open == a.visible()[39]
+    // Scrolled far away, one more key press comes back to it.
+    scroll(mut w, mut a, 9_000.0)
+    assert !in_view(w, a, 39)
+    w.input_with(mut a, .Key { key: .Up, mods: ui.Mods { shift: true } }, draw, on)
+    turn(mut w, mut a)
+    assert in_view(w, a, 38) && a.picked.len() == 2
+    assert w.focused() == a.row_id(a.cursor)
+    press(mut w, mut a, .Escape, ui.Mods {})
+    press(mut w, mut a, .Escape, ui.Mods {})
+    assert a.picked.is_empty() && w.focused().is_none()
+}
+
+test "a drag shows how many rows it carries" {
+    let a = start(4)
+    let w = open(a)
+    press(mut w, mut a, .Char { ch: 'a' }, CMD)
+    let load = ui.key("root").child("load").child("pill")
+    let cmds = ui.Cmds.new<ding.Msg>()
+    let id = a.book.todos[1].id
+    a.update(.DragMove { drag: ding.Drag { id, x: 600.0, y: 300.0, dy: 40.0, left: 280.0, top: 200.0, wide: 880.0 } }, mut cmds)
+    w.invalidate()
+    settle(mut w, a)
+    assert w.rect_of(load) is .Some(_)
+    a.update(.PickNone, mut cmds)
+    w.invalidate()
+    settle(mut w, a)
+    assert w.rect_of(load) is .None
+}

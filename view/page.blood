@@ -57,22 +57,10 @@ pub fn draw(a: ding.App, mut v: ui.View<ding.Msg>, width: f32, height: f32) {
         v.col("page", ui.Box { h: .Fill }) { mut v =>
             if a.can_add() { add_bar(a, mut v, width - 2.0 * MARGIN) }
             // Each place is a page of its own, so going there is instant and it keeps its own scroll.
-            v.col_at("place", place_key(a), ui.Box { h: .Fill }) { mut v => rows(a, mut v, width - 2.0 * MARGIN) }
+            v.col_at("place", a.place_key(), ui.Box { h: .Fill }) { mut v => rows(a, mut v, width - 2.0 * MARGIN) }
             v.describe_label(a.heading())
         }
         ding.tools.draw(a, mut v, width, height)
-    }
-}
-
-fn place_key(a: ding.App) -> u64 {
-    if !a.query.is_empty() { return 1 }
-    match a.place {
-        .Today => 2
-        .Week => 3
-        .Starred => 4
-        .All => 5
-        .Done => 6
-        .List { id } => id + 10
     }
 }
 
@@ -102,11 +90,14 @@ fn add_bar(a: ding.App, mut v: ui.View<ding.Msg>, width: f32) {
             let field = v.style(ui.Style {
                 bg: .Some(ding.look.clear()), color: .Some(ding.look.white(if a.draft.is_empty() { 0.62 } else { 1.0 })), caret_ink: .Some(ding.look.white(1.0))
                 // The words start where the boxes of the to-dos do.
-                font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets { left: (CHECK_W - ding.look.CHECK) / 2.0, top: pad, right: 8.0, bottom: pad }
+                font: ADD_FONT, pad: ui.Insets { left: ADD_X, top: pad, right: 8.0, bottom: pad }
             })
             v.field("field", hint, a.draft, ui.FieldSpec { h: ding.look.fixed(tall), style: field },
                 { move s => ding.Msg.Draft { text: move s } })
             v.on_key(.Enter, ui.Mods {}, .Add)
+            v.on_key(.Escape, ui.Mods {}, .Blur)
+            if ding.hints.first_tag(a) is .Some(first) { v.on_key(.Tab, ui.Mods {}, .DraftTag { name: first }) }
+            v.on_input_masked(ui.InputMask.focus_change(), { move e => .Send(ding.Msg.AddFocus { on: e.kind is .Focus }) })
             let plan = a.draft_plan()
             if !plan.is_empty() { planned(a, mut v, plan, width * 0.45) }
             v.spacer("gap", ding.look.fixed(3.0), .Fill)
@@ -119,6 +110,10 @@ fn add_bar(a: ding.App, mut v: ui.View<ding.Msg>, width: f32) {
         }
     }
 }
+
+/// The words in the add bar, and how far behind its left end they start.
+pub const ADD_FONT: ui.Font = ui.Font.sized(13.0, ui.FACE_REGULAR)
+pub const ADD_X: f32 = (CHECK_W - ding.look.CHECK) / 2.0
 
 /// From the middle of the calendar button to the right end of the page.
 pub const WHEN_X: f32 = MARGIN + STAR_W + WHEN_W / 2.0
@@ -174,11 +169,17 @@ fn planned(a: ding.App, mut v: ui.View<ding.Msg>, plan: ding.Plan, room: f32) {
 fn rows(a: ding.App, mut v: ui.View<ding.Msg>, width: f32) {
     let sections = a.sections()
     let done = a.finished()
+    let count = if a.show_done { done.len() } else { 0 }
+    for s in sections { count += s.ids.len() }
+    let ruler = ding.rows.Ruler.new(a, count, v.vp().h)
     // To the last to-do there is room to scroll clear of the toolbar.
     v.scroll("rows", ui.Box { h: .Fill, gap: GAP, pad: ui.Insets { left: MARGIN, top: MARGIN, right: MARGIN, bottom: ding.look.LIST_END } }) { mut v =>
         for s in 0..sections.len() {
-            if !sections[s].title.is_empty() { section_title(a, mut v, s, sections[s].title) }
-            for id in a.arranged(sections[s].ids) {
+            if !sections[s].title.is_empty() {
+                section_title(a, mut v, s, sections[s].title)
+                ruler.skip((if s == 0 { 0.0 } else { OVER_PILL }) + ding.look.PILL_H + UNDER_PILL + GAP)
+            }
+            ding.rows.draw(mut v, mut ruler, s, a.arranged(sections[s].ids)) { mut v, id =>
                 if a.book.todo_ix(id) is .Some(i) { todo_row(a, mut v, a.book.todos[i], width) }
             }
         }
@@ -187,7 +188,8 @@ fn rows(a: ding.App, mut v: ui.View<ding.Msg>, width: f32) {
         let above = if sections.is_empty() { 0.0 } else { 16.0 - GAP }
         v.row("more", ui.Box { pad: ui.Insets { left: 0.0, top: above, right: 0.0, bottom: UNDER_PILL } }) { mut v => completed(a, mut v, done.len()) }
         if !a.show_done { return }
-        for id in done {
+        ruler.skip(above + ding.look.PILL_H + UNDER_PILL + GAP)
+        ding.rows.draw(mut v, mut ruler, sections.len(), done) { mut v, id =>
             if a.book.todo_ix(id) is .Some(i) { todo_row(a, mut v, a.book.todos[i], width) }
         }
     }
@@ -250,9 +252,8 @@ fn empty(a: ding.App, mut v: ui.View<ding.Msg>) {
 fn todo_row(a: ding.App, mut v: ui.View<ding.Msg>, t: ding.Todo, width: f32) {
     let id = t.id
     let done = t.is_done()
-    let held = a.drag is .Some(d) && d.id == id
-    // The open one stands out as long as nothing else is picked.
-    let on = if a.picked.is_empty() { a.open == id } else { a.is_picked(id) }
+    let held = a.is_carried(id)
+    let on = a.open == id || a.is_picked(id)
     // Results follow the typing at once.
     let searching = !a.query.is_empty()
     // Only a row that is about to go fades out. If all could, a list would linger over the next one.
@@ -275,6 +276,7 @@ fn todo_row(a: ding.App, mut v: ui.View<ding.Msg>, t: ding.Todo, width: f32) {
         row_inside(a, mut v, t, width)
     }
     v.on_click(.Open { id })
+    v.on_key(.Enter, ui.Mods {}, .Open { id })
     v.describe_click_label(t.title)
     v.on_drag({ e =>
         let drag = ding.Drag { id, x: e.x, y: e.y, dy: e.dy, dx: e.dx, left: e.rect.x, top: e.rect.y, wide: e.rect.w }
