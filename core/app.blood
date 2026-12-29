@@ -24,17 +24,20 @@ pub enum Popup {
     Sort { x: f32, y: f32 }
     Scenes
     Prefs
+    /// The menu of a smart list in the preferences, which stay open behind it.
+    Shown { place: ding.Place }
     EditList
+    Step { id: u64, x: f32, y: f32 }
+    EditFolder { id: u64 }
 }
 
 @derive(Copy, Eq)
 pub enum Panel { None, Due, Remind }
 
-/// The list being made (`id` 0) or changed in the dialog.
+/// The list being made (`id` 0) or changed in the dialog. Its name is in `App.naming`.
 @derive(Eq)
 pub struct ListDraft {
     pub id: u64 = 0
-    pub name: str = ""
     pub folder: u64 = 0
     /// Typed when the list should go into a folder that doesn't exist yet.
     pub new_folder: str = ""
@@ -80,6 +83,8 @@ pub struct App {
     /// Local days and minutes since 1970, set by `main` before every update.
     pub today: i64 = 0
     pub minute: i64 = 0
+    /// When the clocks change next, also set by `main`.
+    pub clocks: ding.dates.Change = ding.dates.Change {}
 
     pub place: ding.Place = .List { id: ding.INBOX }
     pub query: str = ""
@@ -99,10 +104,20 @@ pub struct App {
     pub draft_plain: bool = false
     pub step_draft: str = ""
     pub comment_draft: str = ""
-    pub title_draft: str = ""
+    pub title: ding.title.Title = ding.title.Title {}
+    /// The time of the reminder as it is being typed.
+    pub clock_draft: str = ""
+    /// The caret is in the comment field.
+    pub comment_on: bool = false
+    pub blank: Option<ding.Blank> = .None
+    pub step_drag: Option<ding.StepDrag> = .None
 
     pub popup: ding.Popup = .None
     pub list_draft: ding.ListDraft = ding.ListDraft {}
+    /// The name being typed in the dialog of a list or a folder.
+    pub naming: ui.TextField = ui.TextField {}
+    /// The page of the preferences that was open last.
+    pub tab: ding.Tab = .General
     pub panel: ding.Panel = .None
     /// First day of the month the calendar shows.
     pub month: i64 = 0
@@ -123,15 +138,21 @@ pub struct App {
     /// Light or dark, like the Mac. Set by `main`.
     pub colors: ding.look.Colors = ding.look.Colors {}
 
+    /// Where the to-dos are kept, as the preferences show it. Set by `main`.
+    pub home: str = "~/Library/Application Support/Ding"
+
     // Left for `main`.
     pub dirty: bool = false
     pub rings: Vec<ding.Ring> = []
     pub notices: Vec<str> = []
     pub want_paste: bool = false
+    pub visits: Vec<ding.Spot> = []
     pub file_wishes: Vec<ding.FileWish> = []
     pub jobs: Vec<ding.share.Job> = []
     /// A drop at this point of the window, waiting for `main` to find the list there.
     pub dropped: Option<ding.Drag> = .None
+    /// Something new in the side panel that has to be scrolled into sight.
+    pub reveal: ui.Id = ui.NO_KEY
 }
 
 @derive(Eq)
@@ -139,8 +160,11 @@ pub enum Msg {
     Tick
     Go { to: ding.Place }
     Search { text: str }
+    /// Writes out the search command that is being typed.
+    Complete { command: str }
     FocusAdd
     FocusSearch
+    Focus { id: ui.Id }
     Escape
 
     Draft { text: str }
@@ -165,13 +189,18 @@ pub enum Msg {
     Trouble { text: str }
     ShowDone
 
-    Title { text: str }
+    Title { act: ding.title.Act }
     Panel { to: ding.Panel }
+    /// Turns the calendar by this many months, or back to today's with 0.
     Month { by: i64 }
     Due { id: u64, day: Option<i64> }
     Repeat { repeat: Option<ding.Repeat> }
     Remind { at: Option<i64> }
-    RemindBy { minutes: i64 }
+    RemindDay { day: i64 }
+    /// A quarter of an hour earlier or later.
+    RemindStep { later: bool }
+    ClockText { text: str }
+    ClockTidy
     Move { id: u64, list: u64 }
 
     StepDraft { text: str }
@@ -179,7 +208,15 @@ pub enum Msg {
     StepText { id: u64, text: str }
     StepDone { id: u64 }
     StepDelete { id: u64 }
+    StepNext { id: u64 }
+    StepBack { id: u64 }
+    StepLeave { id: u64 }
+    StepMove { drag: Option<ding.StepDrag> }
+    StepDrop { drag: ding.StepDrag }
+    /// Turns a subtask into a to-do.
+    StepOut { id: u64 }
     CommentDraft { text: str }
+    CommentFocus { on: bool }
     CommentAdd
     CommentDelete { id: u64 }
     File { act: ding.FileAct }
@@ -202,13 +239,18 @@ pub enum Msg {
     Side { hidden: bool }
     Sort { by: ding.Order }
     Scene { scene: u64 }
-    Sound
+    Sound { ring: ding.Ring }
     AddOnTop
     StarOnTop
+    Notify
+    Smart { place: ding.Place, shown: ding.Shown }
+    Tab { to: ding.Tab }
+    Visit { spot: ding.Spot }
 
     NewList
     EditList { id: u64 }
-    ListName { text: str }
+    /// Typing in the name field of the list's or the folder's dialog.
+    Naming { typed: ding.Typed }
     ListFolder { id: u64 }
     ListNewFolder { text: str }
     ListSave
@@ -217,6 +259,7 @@ pub enum Msg {
     ListNudge { id: u64, down: bool }
     /// Opens the dialog that renames a folder.
     EditFolder { id: u64 }
+    FolderSave { id: u64 }
     FolderOpen { id: u64 }
     FolderDelete { id: u64 }
 
@@ -232,7 +275,6 @@ pub const ROW_STEP: f32 = 48.0
 
 pub fn add_field() -> ui.Id { ui.key("root").child("frame").child("main").child("page").child("add").child("bar").child("field") }
 pub fn search_field() -> ui.Id { ui.key("root").child("frame").child("side").child("top").child("search") }
-pub fn name_field() -> ui.Id { ui.key("root").child("edit").child("center").child("panel").child("name") }
 
 // ---- What is on screen ----
 
@@ -280,10 +322,7 @@ priv fn by_list(a: ding.App, keep: (ding.Todo) -> bool) -> Vec<ding.Section> {
 
 /// The rows of the current page from top to bottom.
 pub fn App.sections(a: ding.App) -> Vec<ding.Section> {
-    if !a.query.is_empty() {
-        let q = std.text.lower(a.query.trim())
-        return by_list(a, { t => matches(t, q) })
-    }
+    if !a.query.is_empty() { return ding.search.sections(a) }
     match a.place {
         .List { id } => {
             let ids = [t.id for t in a.book.todos if t.list == id && a.is_open(t)]
@@ -352,14 +391,6 @@ pub fn App.finished(a: ding.App) -> Vec<u64> {
     [r.1 for r in rows]
 }
 
-priv fn matches(t: ding.Todo, q: str) -> bool {
-    if std.text.lower(t.title).contains(q) || std.text.lower(t.note).contains(q) { return true }
-    for s in t.steps { if std.text.lower(s.title).contains(q) { return true } }
-    for c in t.comments { if std.text.lower(c.text).contains(q) { return true } }
-    for f in t.files { if std.text.lower(f.name).contains(q) { return true } }
-    false
-}
-
 /// How many open to-dos `place` holds, and how many of them are late.
 pub fn App.count(a: ding.App, place: ding.Place) -> (u64, u64) {
     let open: u64 = 0
@@ -381,9 +412,11 @@ pub fn App.count(a: ding.App, place: ding.Place) -> (u64, u64) {
     (open, late)
 }
 
+pub fn App.now(a: ding.App) -> ding.dates.Now { ding.dates.Now { minute: a.minute, clocks: a.clocks } }
+
 pub fn App.draft_parsed(a: ding.App) -> ding.quick.Parsed {
     if a.draft_plain { return ding.quick.Parsed { title: a.draft.trim().clone() } }
-    ding.quick.parse(a.draft, a.today)
+    ding.quick.parse(a.draft, a.now())
 }
 
 /// New to-dos can be typed everywhere except among finished ones and search results.
@@ -416,6 +449,10 @@ pub fn App.say(mut a: ding.App, move text: str, move undo: Option<ding.Removed>,
 priv fn App.show(mut a: ding.App, id: u64) {
     a.step_draft = ""
     a.comment_draft = ""
+    a.comment_on = false
+    a.blank = .None
+    a.step_drag = .None
+    a.reveal = ui.NO_KEY
     a.panel = .None
     a.note_focus = false
     a.note_at = 0
@@ -425,13 +462,13 @@ priv fn App.show(mut a: ding.App, id: u64) {
     }
     a.open = id
     a.shown = id
-    a.title_draft = a.book.todos[i].title.clone()
+    a.title.load(a.book.todos[i].title)
     a.note_at = a.book.todos[i].note.len()
     a.month = ding.dates.first_of_month(a.book.todos[i].due ?? a.today)
     a.look_at_files(id)
 }
 
-priv fn App.go(mut a: ding.App, to: ding.Place) {
+pub fn App.go(mut a: ding.App, to: ding.Place) {
     a.place = to
     a.query = ""
     a.show_done = false
@@ -446,7 +483,7 @@ priv fn App.go(mut a: ding.App, to: ding.Place) {
 priv fn App.add(mut a: ding.App) {
     let p = a.draft_parsed()
     if p.title.is_empty() { return }
-    let t = ding.Todo { id: 0, list: ding.INBOX, title: move p.title, created: a.minute, starred: a.draft_star, due: p.due }
+    let t = ding.Todo { id: 0, list: ding.INBOX, title: move p.title, created: a.minute, starred: a.draft_star, due: p.due, remind: p.remind }
     match a.place {
         .List { id } => t.list = id
         .Today | .Week => if t.due is .None { t.due = .Some(a.today) }
@@ -478,10 +515,11 @@ priv fn App.editing(mut a: ding.App) -> Option<u64> {
 }
 
 priv fn App.save_list(mut a: ding.App) {
-    let name = a.list_draft.name.trim().clone()
+    let name = a.new_name()
     if name.is_empty() { return }
     let fresh = a.list_draft.new_folder.trim().clone()
-    let folder = if fresh.is_empty() { a.list_draft.folder } else { a.book.add_folder(fresh) }
+    let same = a.book.folder_named(fresh)
+    let folder = if fresh.is_empty() { a.list_draft.folder } else if same != 0 { same } else { a.book.add_folder(fresh) }
     let id = a.list_draft.id
     if id == 0 {
         let made = a.book.add_list(name)
@@ -510,6 +548,10 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             a.query = move text
             a.lingering = []
         }
+        .Complete { command } => {
+            a.query = ding.search.complete(a.query, command)
+            cmds.focus(ding.search_field())
+        }
         .FocusAdd => {
             if !a.can_add() { a.go(.List { id: ding.INBOX }) }
             a.popup = .None
@@ -519,6 +561,7 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             a.popup = .None
             cmds.focus(ding.search_field())
         }
+        .Focus { id } => cmds.focus(id)
         .Escape => {
             if !(a.popup is .None) {
                 a.popup = .None
@@ -597,23 +640,21 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
         .Trouble { text } => a.say(move text, .None, mut cmds)
         .ShowDone => a.show_done = !a.show_done
 
-        .Title { text } => {
-            let clean = text.trim().clone()
-            a.title_draft = move text
-            // An empty title is only a pause in typing, so the last real one stays saved.
-            if !clean.is_empty() && a.editing() is .Some(i) { a.book.todos[i].title = move clean }
-        }
+        .Title { act } => a.title_act(act, mut cmds)
         .Panel { to } => {
             a.panel = if a.panel == to { .None } else { to }
-            if a.panel is .Remind && a.book.todo_ix(a.open) is .Some(i) && a.book.todos[i].remind is .None {
-                let day = std.num.max(a.book.todos[i].due ?? a.today + 1, a.today)
-                let nine = day * 1440 + 540
-                let at = if nine > a.minute { nine } else { a.minute - a.minute % 60 + 120 }
-                a.book.set_reminder(a.open, .Some(at))
-                a.dirty = true
+            let .Some(i) = a.book.todo_ix(a.open) else { return }
+            let due = a.book.todos[i].due
+            if a.panel is .Remind && a.book.todos[i].remind is .None {
+                let day = std.num.max(due ?? a.today + 1, a.today)
+                a.remind_at(.Some(ding.clock.on_day(day * 1440 + 540, day, a.minute)))
             }
+            a.clock_tidy()
+            // The calendar opens on the day it is about.
+            let day = if a.panel is .Remind { (a.book.todos[i].remind ?? a.minute) / 1440 } else { due ?? a.today }
+            a.month = ding.dates.first_of_month(day)
         }
-        .Month { by } => a.month = ding.dates.add_months(a.month, by, 0)
+        .Month { by } => a.month = if by == 0 { ding.dates.first_of_month(a.today) } else { ding.dates.add_months(a.month, by, 0) }
         .Due { id, day } => {
             a.popup = .None
             a.book.set_due(id, day)
@@ -626,16 +667,21 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             a.dirty = true
         }
         .Remind { at } => {
-            a.book.set_reminder(a.open, at)
+            a.remind_at(at)
             if at is .None { a.panel = .None }
-            a.dirty = true
+            a.clock_tidy()
         }
-        .RemindBy { minutes } => {
-            if a.book.todo_ix(a.open) is .Some(i) && a.book.todos[i].remind is .Some(at) {
-                a.book.set_reminder(a.open, .Some(at + minutes))
-                a.dirty = true
-            }
+        .RemindDay { day } => if a.remind_now() is .Some(at) {
+            a.remind_at(.Some(ding.clock.on_day(at, day, a.minute)))
+            a.month = ding.dates.first_of_month(day)
+            a.clock_tidy()
         }
+        .RemindStep { later } => if a.remind_now() is .Some(at) {
+            a.remind_at(.Some(ding.clock.quarter(at, later)))
+            a.clock_tidy()
+        }
+        .ClockText { text } => a.clock_typed(text)
+        .ClockTidy => a.clock_tidy()
         .Move { id, list } => {
             a.popup = .None
             a.drag = .None
@@ -650,19 +696,31 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             let id = a.book.fresh_id()
             if a.editing() is .Some(i) { a.book.todos[i].steps.push(ding.Step { id, title: move title }) }
             a.step_draft = ""
+            a.reveal = ding.new_step_row(a.open)
         }
-        .StepText { id, text } => {
-            if a.editing() is .Some(i) {
-                for s in mut a.book.todos[i].steps { if s.id == id { s.title = text.clone() } }
+        .StepText { id, text } => a.step_text(id, text)
+        .StepDone { id } => a.step_done(id)
+        .StepDelete { id } => {
+            a.popup = .None
+            a.step_delete(id)
+        }
+        .StepNext { id } => a.step_next(id, mut cmds)
+        .StepBack { id } => a.step_back(id, mut cmds)
+        .StepLeave { id } => a.step_leave(id)
+        .StepMove { drag } => {
+            a.blank = .None
+            a.step_drag = drag
+        }
+        .StepDrop { drag } => a.step_drop(drag.id, drag.dy)
+        .StepOut { id } => {
+            a.popup = .None
+            if a.book.step_out(a.open, id, a.minute) is .Some(title) {
+                a.dirty = true
+                a.say("“$title” is now a to-do of its own", .None, mut cmds)
             }
         }
-        .StepDone { id } => {
-            if a.editing() is .Some(i) {
-                for s in mut a.book.todos[i].steps { if s.id == id { s.done = !s.done } }
-            }
-        }
-        .StepDelete { id } => if a.editing() is .Some(i) { a.book.todos[i].steps.retain { s => s.id != id } }
         .CommentDraft { text } => a.comment_draft = move text
+        .CommentFocus { on } => a.comment_on = on
         .CommentAdd => {
             let text = a.comment_draft.trim().clone()
             if text.is_empty() { return }
@@ -670,6 +728,9 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             let at = a.minute
             if a.editing() is .Some(i) { a.book.todos[i].comments.push(ding.Comment { id, text: move text, at }) }
             a.comment_draft = ""
+            a.reveal = ding.comment_row(a.open, id)
+            // Back from the button, ready for the next one.
+            cmds.focus(ding.comment_field(a.open))
         }
         .CommentDelete { id } => if a.editing() is .Some(i) { a.book.todos[i].comments.retain { c => c.id != id } }
         .File { act } => a.on_file(move act, mut cmds)
@@ -693,7 +754,7 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
         .Print => ding.share.print(mut a, mut cmds)
         .Mail => ding.share.mail(mut a, mut cmds)
 
-        .Popup { to } => a.popup = to
+        .Popup { to } => a.show_popup(to, mut cmds)
         .Side { hidden } => a.side_hidden = hidden
         .Sort { by } => {
             a.popup = .None
@@ -706,11 +767,7 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             a.book.prefs.scene = scene
             a.dirty = true
         }
-        .Sound => {
-            a.book.prefs.sound = !a.book.prefs.sound
-            if a.book.prefs.sound { a.rings.push(.Done) }
-            a.dirty = true
-        }
+        .Sound { ring } => a.toggle_sound(ring)
         .AddOnTop => {
             a.book.prefs.add_on_top = !a.book.prefs.add_on_top
             a.dirty = true
@@ -719,20 +776,32 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             a.book.prefs.star_on_top = !a.book.prefs.star_on_top
             a.dirty = true
         }
+        .Notify => {
+            a.book.prefs.notify = !a.book.prefs.notify
+            a.dirty = true
+        }
+        .Smart { place, shown } => {
+            a.show_smart(place, shown)
+            if a.popup is .Shown { .. } { a.show_popup(.Prefs, mut cmds) }
+        }
+        .Tab { to } => a.tab = to
+        .Visit { spot } => a.visits.push(spot)
 
         .NewList => {
             a.list_draft = ding.ListDraft {}
+            a.start_naming("")
             a.popup = .EditList
-            cmds.focus(ding.name_field())
+            cmds.focus(ding.list_name_field())
         }
         .EditList { id } => {
             let .Some(i) = a.book.list_ix(id) else { return }
             if id == ding.INBOX { return }
-            a.list_draft = ding.ListDraft { id, name: a.book.lists[i].name.clone(), folder: a.book.lists[i].folder }
+            a.list_draft = ding.ListDraft { id, folder: a.book.lists[i].folder }
+            a.start_naming(a.book.lists[i].name.clone())
             a.popup = .EditList
-            cmds.focus(ding.name_field())
+            cmds.focus(ding.list_name_field())
         }
-        .ListName { text } => a.list_draft.name = move text
+        .Naming { typed } => { let _ = a.naming.apply_change(typed.change) }
         .ListFolder { id } => {
             a.list_draft.folder = id
             a.list_draft.new_folder = ""
@@ -756,7 +825,8 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             a.book.nudge_list(id, down)
             a.dirty = true
         }
-        .EditFolder { .. } => {}
+        .EditFolder { id } => a.edit_folder(id, mut cmds)
+        .FolderSave { id } => a.save_folder(id)
         .FolderOpen { id } => {
             if a.book.folder_ix(id) is .Some(i) { a.book.folders[i].open = !a.book.folders[i].open }
             a.dirty = true
