@@ -1,0 +1,167 @@
+/// Files on a to-do as far as the disk, the Finder and other apps are concerned.
+namespace ding.finder
+
+/// An app that is being asked to open a file.
+pub struct Opening {
+    pub path: str
+    pub child: std.sys.IoChild
+}
+
+pub struct Desk {
+    /// The Mac's own way to open a file with the app that belongs to it.
+    pub tool: str = "/usr/bin/open"
+    pub openings: Vec<Opening>
+    /// The file that was opened last, and when.
+    pub last: str = ""
+    pub last_at: u64 = 0
+    /// The to-do that files are about to be chosen for, or 0.
+    pub choosing: u64 = 0
+}
+
+pub fn Desk.new() -> Desk { Desk { openings: Vec.new_linear<Opening>() } }
+
+/// Whether another turn is needed right away.
+pub fn Desk.is_waiting(d: Desk) -> bool { d.choosing != 0 }
+
+/// The file at the end of any links, or `path` itself when that can't be found out.
+fn real(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) ?? path.clone() }
+
+/// What the disk says about `path`. A file that can't be looked at counts as there.
+pub fn look(path: str) -> ding.FileSeen needs { std.sys.Fs } {
+    let at = real(path)
+    match try std.sys.Fs.stat(at) {
+        .Ok(s) => {
+            let folder = s.kind is .Dir
+            let bytes: Option<u64> = if s.kind is .File { .Some(s.len) } else { .None }
+            // A link may be called one thing and lead to another.
+            let runs = ding.files.runs(std.path.file_name(at) ?? at, s.mode, folder) || ding.files.runs(path, 0, folder)
+            ding.FileSeen { path: path.clone(), folder, bytes, runs }
+        }
+        .Err(e) => ding.FileSeen { path: path.clone(), there: !(e.kind is .NotFound | .NotDir) }
+    }
+}
+
+/// How `path` is opened: as the only argument, and never through a shell.
+pub fn Desk.command(d: Desk, path: str) -> Option<std.sys.Command> {
+    // Anything else could be read as an option or as an address on the web.
+    if !path.starts_with("/") { return .None }
+    let cmd = std.sys.command(d.tool)
+    cmd.args = [path.clone()]
+    .Some(move cmd)
+}
+
+/// Asks for files to add to the to-do `todo`. Nothing else happens in Ding until that is answered.
+fn choose(todo: u64) -> Option<ding.Msg> needs { std.sys.Fs, std.sys.Stdio, ui.desktop.Host } {
+    let what = ui.desktop.OpenFileOptions { prompt: .Some("Add"), can_choose_directories: true, allows_multiple: true }
+    match try ui.desktop.open_files(what) {
+        .Ok(.Some(found)) => .Some(.File { act: .Add { todo, paths: [real(p) for p in found] } })
+        .Ok(.None) => .None
+        .Err(e) => {
+            std.sys.Stdio.eprintln("ding: can't choose files: $e")
+            .Some(.Trouble { text: "The Mac wouldn't let you choose a file." })
+        }
+    }
+}
+
+/// Shows a file in the Finder, for the reason `how`. Without one, all is well when that works.
+fn show(path: str, how: Option<ding.FileEnd>) -> Option<ding.Msg> needs { std.sys.Stdio, ui.desktop.Host } {
+    match try ui.desktop.reveal_file(path) {
+        .Ok(_) => match how {
+            .Some(h) => .Some(ended(path, h))
+            .None => .None
+        }
+        .Err(e) => {
+            std.sys.Stdio.eprintln("ding: can't show a file in the Finder: $e")
+            .Some(ended(path, .Stuck))
+        }
+    }
+}
+
+fn ended(path: str, how: ding.FileEnd) -> ding.Msg { .File { act: .Ended { path: path.clone(), how } } }
+
+/// Grants what was wished for since the last turn and says what came of it.
+pub fn Desk.turn(mut d: Desk, move wishes: Vec<ding.FileWish>) -> Vec<ding.Msg>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, ui.desktop.Host }
+{
+    let out: Vec<ding.Msg> = d.settle()
+    // One turn late, so that the window has been drawn and saved before it has to wait.
+    if d.choosing != 0 {
+        let todo = std.mem.replace(mut d.choosing, 0)
+        if choose(todo) is .Some(m) { out.push(m.clone()) }
+    }
+    for wish in move wishes {
+        match move wish {
+            .Choose { todo } => d.choosing = todo
+            .Look { paths } => out.push(.File { act: .Seen { files: [look(p) for p in paths] } })
+            .Open { path } => {
+                let seen = look(path)
+                let (there, runs) = (seen.there, seen.runs)
+                out.push(.File { act: .Seen { files: [move seen] } })
+                let said = if !there { Option.Some(ended(path, .Gone)) } else if runs { show(path, .Some(.Program)) } else { d.open(path) }
+                if said is .Some(m) { out.push(m.clone()) }
+            }
+            .Show { path } => {
+                let seen = look(path)
+                let there = seen.there
+                out.push(.File { act: .Seen { files: [move seen] } })
+                let said = if there { show(path, .None) } else { Option.Some(ended(path, .Gone)) }
+                if said is .Some(m) { out.push(m.clone()) }
+            }
+        }
+    }
+    out
+}
+
+/// Starts opening a file. An app may take seconds to start, so nobody waits for it here.
+fn Desk.open(mut d: Desk, path: str) -> Option<ding.Msg> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, ui.desktop.Host } {
+    let now = std.sys.Clock.now()
+    // The second half of a double click.
+    if d.last == path && now - d.last_at < 1_000_000_000 { return .None }
+    let .Some(cmd) = d.command(real(path)) else { return .Some(ended(path, .Stuck)) }
+    let quiet = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true }
+    match try std.sys.spawn_io(cmd, quiet) {
+        .Ok(child) => {
+            d.last = path.clone()
+            d.last_at = now
+            d.openings.push_linear(Opening { path: path.clone(), child: move child })
+            .None
+        }
+        .Err(e) => {
+            std.sys.Stdio.eprintln("ding: can't open a file: ${e.kind}")
+            show(path, .Some(.Refused))
+        }
+    }
+}
+
+/// Looks after files that were being opened, and shows those in the Finder that no app would take.
+fn Desk.settle(mut d: Desk) -> Vec<ding.Msg> needs { std.sys.Process, std.sys.Stdio, ui.desktop.Host } {
+    let out: Vec<ding.Msg> = []
+    let all = std.mem.replace(mut d.openings, Vec.new_linear<Opening>())
+    Vec.drain_with(move all) { move o =>
+        let news = try o.child.try_wait()
+        if news is .Ok(.None) {
+            d.openings.push_linear(move o)
+        } else {
+            let Opening { path, child } = move o
+            let end = try std.sys.IoChild.close_exit(move child)
+            let fine = end is .Ok(.Code { code: 0 })
+            if !fine && show(path, .Some(.Refused)) is .Some(m) { out.push(m.clone()) }
+        }
+    }
+    out
+}
+
+/// Lets go of files that are still being opened. They open all the same.
+pub fn Desk.close(move d: Desk) needs { std.sys.Process } {
+    let Desk { openings, .. } = move d
+    Vec.drain_with(move openings) { move o =>
+        let Opening { child, .. } = move o
+        match std.sys.IoChild.detach(move child) {
+            .Ok(_) => {}
+            .Err(e) => {
+                let std.sys.IoDetachError { child: left, .. } = move e
+                std.sys.IoChild.abort(move left)
+            }
+        }
+    }
+}
