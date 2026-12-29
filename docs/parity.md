@@ -12,13 +12,13 @@ only in the web client of 2015, whose sizes match the Mac wherever both are know
 
 | Part | Then |
 | --- | --- |
-| Title bar | One 38 pt bar across the whole window. Window buttons, then the user's picture and name with a menu; on the right a search field of 200 × 20 pt, corners 3 pt, magnifier and "Search…" centred. `#e0e0dc` to `#c7c6c3`, or the desktop shining through |
+| Title bar | One 40 pt bar across the whole window. Window buttons, then the user's picture and name with a menu; on the right a search field of 200 × 20 pt, corners 3 pt, magnifier and "Search…" centred. `#e0e0dc` to `#c7c6c3`, or the desktop shining through |
 | Sidebar | 234 pt wide, `#f0f0f0`. Rows of 34 pt; symbol at 9 pt, 13 pt text at 36 pt. Footer 38 pt with a thin grey plus in the middle |
 | Chosen row | Solid `#5caee6` from edge to edge, white regular text. Count, a thin light line, then a cell of 33 pt with a pencil. Inbox and smart lists have no pencil |
 | Symbols | Outlines. Inbox a tray `#2b8dec`, Starred a star `#ef5a54`, Today a calendar page with today's number `#67ae2b`, Week a calendar with bars `#887ead`, All an infinity sign `#b89476`, Completed a plain tick `#b3b3b3`, lists `#b9b9b9`, counts `#b0b0b0`. Late count bold `#d62822` on a pill of 10 % red |
 | Folders | Blue folder, name, chevron at the right end: left when closed, down when open. An open folder and its lists sit on a slightly darker band `#eaeaea`, hairlines between folders, lists indented 14 pt, 7 pt of room under the last one. Folders and loose lists share one order (*web*) |
 | Add bar | Directly on the picture, no page title. 36 pt high, 14 pt from every edge, black at 30 %, radius 3. No plus. "Add an item in “Inbox”…", then calendar and star, always there |
-| To-dos | One every 38 pt: 36 pt high, 2 pt apart, radius 3. Box 16 pt, 10 pt in. 13 pt title at 34 pt. Bubble and pin in grey, date in blue, repeat arrow in blue after the date, star outline. Picked or open: the whole card `#e0f2fd` |
+| To-dos | One every 38 pt: 36 pt high, 2 pt apart, radius 3. Box 16 pt, 10 pt in. 13 pt title at 34 pt. Bubble and paperclip in grey, date in blue, repeat arrow in blue after the date, star outline. Picked or open: the whole card `#e0f2fd` |
 | Ribbon | 20 × 33 pt, 6 pt from the edge, hanging from the top of the card, `#e22c24`, small white star, shallow notch |
 | Group headers | Dark pill in CAPITALS, letterspaced 11 pt, 22 pt high, 15 pt above and 6 pt below. Week: "TODAY, 20 JULY"; its rows show their list's name in blue instead of the date (*web*) |
 | Hashtags | `#words` in a title are blue; clicking one lists every to-do that has it |
