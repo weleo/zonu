@@ -1,0 +1,245 @@
+/// Finds to-dos by their words and by commands such as `/starred`.
+namespace ding.search
+
+@derive(Copy, Eq, Show)
+pub enum Command { Today, Tomorrow, Week, Overdue, Completed, Starred, Notes, Files }
+
+/// A command as it is typed, and what it finds.
+@derive(Eq)
+pub struct Hint {
+    pub command: str
+    pub about: str
+}
+
+const COMMANDS: [(str, str, Command); 8] = [
+    ("/today", "Due today", .Today)
+    ("/tomorrow", "Due tomorrow", .Tomorrow)
+    ("/week", "Due in the next seven days", .Week)
+    ("/overdue", "Due before today", .Overdue)
+    ("/completed", "Ticked off", .Completed)
+    ("/starred", "With a star", .Starred)
+    ("/notes", "With a note", .Notes)
+    ("/files", "With a file", .Files)
+]
+
+/// What was typed, taken apart. Words are folded.
+pub struct Query {
+    pub commands: Vec<Command>
+    pub words: Vec<str>
+}
+
+pub fn read(text: str) -> Query {
+    let q = Query { commands: [], words: [] }
+    for word in fold(text).split(" ") {
+        if word.is_empty() { continue }
+        // What isn't a command is a word like any other, "/usr/bin" for one.
+        match command(word) {
+            .Some(c) => if !q.commands.contains(c) { q.commands.push(c) }
+            .None => q.words.push(word.clone())
+        }
+    }
+    q
+}
+
+fn command(word: str) -> Option<Command> {
+    for c in COMMANDS { if c.0 == word { return .Some(c.2) } }
+    .None
+}
+
+/// Where the command being typed at the end of `text` starts, if there is one.
+fn typing(text: str) -> Option<u64> {
+    let at = match try std.text.rfind(text, " ") { .Ok(i) => i + 1, .Err(_) => 0 }
+    if text[at..text.len()].starts_with("/") { .Some(at) } else { .None }
+}
+
+/// The commands that "/st" at the end of `text` may become: all of them for "/", none once one is
+/// complete, and none that are there already.
+pub fn suggest(text: str) -> Vec<Hint> {
+    let .Some(at) = typing(text) else { return [] }
+    let start = fold(text[at..text.len()])
+    let had = read(text[0..at]).commands
+    if command(start) is .Some(_) { return [] }
+    [Hint { command: c.0.clone(), about: c.1.clone() } for c in COMMANDS if c.0.starts_with(start) && !had.contains(c.2)]
+}
+
+/// `text` with the command at its end written out, ready for the next word.
+pub fn complete(text: str, command: str) -> str {
+    let at = typing(text) ?? text.len()
+    "${text[0..at]}$command "
+}
+
+// ---- Matching ----
+
+/// Where all words were found: 0 for the title, then note, subtasks, comments and files.
+const RANKS: u64 = 5
+
+/// Days are alternatives, everything else narrows: "/today /tomorrow /starred" finds what is starred
+/// and due on either day. Like the smart lists, commands leave out what is done, unless asked for it.
+fn allowed(q: Query, t: ding.Todo, open: bool, today: i64) -> bool {
+    if q.commands.is_empty() { return true }
+    if open == q.commands.contains(.Completed) { return false }
+    let days = false
+    let fits = false
+    for c in q.commands {
+        let day = match c {
+            .Starred => if t.starred { continue } else { return false }
+            .Notes => if !t.note.trim_view().is_empty() { continue } else { return false }
+            .Files => if !t.files.is_empty() { continue } else { return false }
+            .Completed => continue
+            .Today => t.due is .Some(d) && d == today
+            .Tomorrow => t.due is .Some(d) && d == today + 1
+            .Week => t.due is .Some(d) && d >= today && d < today + 7
+            .Overdue => t.due is .Some(d) && d < today
+        }
+        days = true
+        fits = fits || day
+    }
+    fits || !days
+}
+
+/// The words that are still to be found, one bit for each, once those in `text` are taken off.
+fn left(q: Query, text: str, missing: u64, mut room: std.bytes.Bytes) -> u64 {
+    if text.is_empty() { return missing }
+    room.clear()
+    fold_into(mut room, text)
+    let still = missing
+    for i in 0..q.words.len() {
+        let bit = 1u64 << i
+        if still & bit == 0 { continue }
+        if std.bytes.find(room.view_of(), 0, room.len(), q.words[i]) < room.len() { still = still & ~bit }
+    }
+    still
+}
+
+/// Takes back the hashtags of `q` that are only the beginning of a longer one in `title`. What a tag is
+/// and where it ends, `ding.tags.find` knows; a word it doesn't take for one stays ordinary text.
+fn without_part_tags(q: Query, title: str, found: u64) -> u64 {
+    let out = found
+    for i in 0..q.words.len() {
+        let bit = 1u64 << i
+        if out & bit == 0 || !q.words[i].starts_with("#") || ding.tags.find(q.words[i]).is_empty() { continue }
+        let whole = false
+        for t in ding.tags.find(title) { if fold(title[t.0..t.1]) == q.words[i] { whole = true } }
+        if !whole { out = out & ~bit }
+    }
+    out
+}
+
+/// How far down the to-do one has to look until every word has turned up, or `.None`.
+fn rank(q: Query, tagged: bool, t: ding.Todo, mut room: std.bytes.Bytes) -> Option<u64> {
+    let all = if q.words.len() >= 64 { std.u64.MAX } else { (1u64 << q.words.len()) - 1 }
+    let missing = left(q, t.title, all, mut room)
+    if tagged { missing = all & ~without_part_tags(q, t.title, all & ~missing) }
+    if missing == 0 { return .Some(0) }
+    missing = left(q, t.note, missing, mut room)
+    if missing == 0 { return .Some(1) }
+    for s in t.steps { missing = left(q, s.title, missing, mut room) }
+    if missing == 0 { return .Some(2) }
+    for c in t.comments { missing = left(q, c.text, missing, mut room) }
+    if missing == 0 { return .Some(3) }
+    for f in t.files { missing = left(q, f.name, missing, mut room) }
+    if missing == 0 { .Some(4) } else { .None }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Hit {
+    pub id: u64
+    pub list: u64
+    rank: u64
+    open: bool
+}
+
+/// Everything `text` finds, best first: titles before notes, subtasks, comments and files, and among
+/// equals what is still open before what is done.
+pub fn find(a: ding.App, text: str) -> Vec<Hit> {
+    let q = read(text)
+    q.words.truncate(64)
+    let tagged = false
+    for w in q.words { if w.starts_with("#") { tagged = true } }
+    let room = std.bytes.Bytes.with_capacity(1024)
+    let all: Vec<Hit> = []
+    for t in a.book.todos {
+        let open = a.is_open(t)
+        if !allowed(q, t, open, a.today) { continue }
+        if rank(q, tagged, t, mut room) is .Some(r) { all.push(Hit { id: t.id, list: t.list, rank: r, open }) }
+    }
+    let out = Vec.with_capacity<Hit>(all.len())
+    for r in 0..RANKS {
+        for open in [true, false] { for h in all { if h.rank == r && h.open == open { out.push(h) } } }
+    }
+    out
+}
+
+/// The results for the page, by list. The list with the best one comes first.
+pub fn sections(a: ding.App) -> Vec<ding.Section> {
+    let lists: Vec<u64> = []
+    let out: Vec<ding.Section> = []
+    for h in find(a, a.query) {
+        let i = match lists.find_index({ l => l == h.list }) {
+            .Some(i) => i
+            .None => {
+                lists.push(h.list)
+                out.push(ding.Section { title: a.book.list_name(h.list), ids: [] })
+                lists.len() - 1
+            }
+        }
+        out[i].ids.push(h.id)
+    }
+    out
+}
+
+// ---- Folding ----
+
+/// Letters without their accents, from U+00C0 and from U+1E00 on. A dot stands for "as it is".
+const LATIN: str = "aaaaaa.ceeeeiiiidnooooo.ouuuuy..aaaaaa.ceeeeiiiidnooooo.ouuuuy.yaaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiii..jjkk.llllll..llnnnnnn.nnoooooo..rrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzsb...............................oo.............uu............................aaiioouuuuuuuuuu.aaaa....ggkkoooo..j...gg..nnaa....aaaaeeeeiiiioooorrrruuuusstt..hh......aaeeooooooooyy...........sz..b....jj....yy"
+const LATIN_MORE: str = "aabbbbbbccddddddddddeeeeeeeeeeffgghhhhhhhhhhiiiikkkkkkllllllllmmmmmmnnnnnnnnoooooooopppprrrrrrrrssssssssssttttttttuuuuuuuuuuvvvvwwwwwwwwwwxxxxyyzzzzzzhtwy.s....aaaaaaaaaaaaaaaaaaaaaaaaeeeeeeeeeeeeeeeeiiiioooooooooooooooooooooooouuuuuuuuuuuuuuyyyyyyyy......"
+/// Greek and Cyrillic: the letter, then what it becomes.
+const PAIRS: [(u32, u32); 21] = [
+    (0x3ac, 0x3b1), (0x3ad, 0x3b5), (0x3ae, 0x3b7), (0x3af, 0x3b9), (0x3ca, 0x3b9), (0x390, 0x3b9), (0x3cc, 0x3bf),
+    (0x3cd, 0x3c5), (0x3cb, 0x3c5), (0x3b0, 0x3c5), (0x3ce, 0x3c9), (0x3c2, 0x3c3),
+    (0x439, 0x438), (0x45d, 0x438), (0x450, 0x435), (0x451, 0x435), (0x453, 0x433), (0x457, 0x456), (0x45c, 0x43a), (0x45e, 0x443),
+    (0xa0, 0x20),
+]
+
+/// `text` for comparing: "Café" and "CAFE" both become "cafe", and "Straße" becomes "strasse".
+pub fn fold(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    fold_into(mut out, text)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn fold_into(mut out: std.bytes.Bytes, text: str) {
+    let b: [u8] = text
+    let at: u64 = 0
+    while at < b.len() {
+        let x = b[at]
+        if x < 128 {
+            out.push_byte(if x >= 'A' && x <= 'Z' { x + 32 } else { x })
+            at += 1
+            continue
+        }
+        let d = std.text.decode_char(text, at)
+        push_folded(mut out, d.c)
+        at += d.len
+    }
+}
+
+fn push_folded(mut out: std.bytes.Bytes, c: std.text.Char) {
+    // Accents on their own: file names often come as "e" and "´".
+    if c >= 0x300 && c < 0x370 { return }
+    let plain = if c >= 0xc0 && c < 0x250 { LATIN.byte((c - 0xc0).to_u64()) } else if c >= 0x1e00 && c < 0x1f00 { LATIN_MORE.byte((c - 0x1e00).to_u64()) } else { '.' }
+    if plain != '.' {
+        out.push_byte(plain)
+        return
+    }
+    // ß, æ, œ and þ are two letters; quotes are typed straight and stored curly.
+    for two in [(0xdfu32, "ss"), (0x1e9eu32, "ss"), (0xe6u32, "ae"), (0xc6u32, "ae"), (0x153u32, "oe"), (0x152u32, "oe"), (0xfeu32, "th"), (0xdeu32, "th"), (0x2019u32, "'"), (0x2018u32, "'"), (0x201cu32, "\""), (0x201du32, "\"")] {
+        if two.0 == c {
+            out.push_str(two.1)
+            return
+        }
+    }
+    let low: u32 = std.text.lower_char(c)
+    for p in PAIRS { if p.0 == low { low = p.1 } }
+    let _ = out.push_scalar(low)
+}

@@ -1,0 +1,599 @@
+/// To-dos on their way out of Ding and back in: plain text, a printed page, a mail.
+namespace ding.share
+
+/// Something for `main` to do, because it reaches outside the app.
+@derive(Eq)
+pub enum Job {
+    /// Put this on the clipboard.
+    Write { text: str }
+    /// Read the clipboard and answer with `Msg.PasteText`.
+    Read
+    /// Show the Mac's print dialog for this page of RTF.
+    Print { title: str, page: str }
+    /// Open this address in the mail app.
+    Mail { address: str }
+}
+
+/// How many lines one paste takes, not counting empty ones.
+pub const MOST_LINES: u64 = 500
+/// How long one pasted line may be, in bytes.
+pub const LONGEST_LINE: u64 = 10_000
+/// How long a mail's address may be. Browsers that hand it to a web mailer allow about this much.
+pub const LONGEST_MAIL: u64 = 8000
+
+const MAIL_CUT: str = "[The list is too long for a mail and ends here. Copy it in Ding with ⌘C and paste it into this mail to send all of it.]"
+
+// ---- Commands ----
+
+/// What a command is about: the picked to-dos if there are any, otherwise the page as it is on screen.
+pub fn parts(a: ding.App) -> Vec<ding.Section> {
+    let all = a.sections()
+    if a.show_done {
+        let done = a.finished()
+        if !done.is_empty() {
+            // Only a plain list shows these, and it has one section at most.
+            if all.is_empty() { all.push(ding.Section { title: "", ids: [] }) }
+            for id in done { all[0].ids.push(id) }
+        }
+    }
+    let some: Vec<ding.Section> = []
+    for p in all {
+        let ids = [id for id in p.ids if a.picked.contains(id)]
+        if !ids.is_empty() { some.push(ding.Section { title: p.title.clone(), ids: move ids }) }
+    }
+    if some.is_empty() { all } else { some }
+}
+
+priv fn count(parts: Vec<ding.Section>) -> u64 {
+    let n: u64 = 0
+    for p in parts { n += p.ids.len() }
+    n
+}
+
+priv fn todos(n: u64) -> str { if n == 1 { "1 to-do" } else { "$n to-dos" } }
+
+/// The parts, or `.None` after saying that there is nothing to `verb`.
+priv fn some_parts(mut a: ding.App, verb: str, mut cmds: ui.Cmds<ding.Msg>) -> Option<Vec<ding.Section>> {
+    let p = parts(a)
+    if count(p) > 0 { return .Some(move p) }
+    a.say("There is nothing here to $verb", .None, mut cmds)
+    .None
+}
+
+pub fn copy(mut a: ding.App, mut cmds: ui.Cmds<ding.Msg>) {
+    let .Some(p) = some_parts(mut a, "copy", mut cmds) else { return }
+    let n = count(p)
+    let whole = a.query.is_empty() && !p.any({ s => s.ids.any({ id => a.picked.contains(id) }) })
+    let said = if whole {
+        "Copied “${one_line(a.heading())}” with ${todos(n)}"
+    } else if n == 1 && a.book.todo_ix(p[0].ids[0]) is .Some(i) {
+        "Copied “${one_line(a.book.todos[i].title)}”"
+    } else {
+        "Copied ${todos(n)}"
+    }
+    a.jobs.push(.Write { text: std.text.join(lines(a.heading(), p, a.book, a.today), "\n") })
+    a.say(move said, .None, mut cmds)
+}
+
+pub fn print(mut a: ding.App, mut cmds: ui.Cmds<ding.Msg>) {
+    let .Some(p) = some_parts(mut a, "print", mut cmds) else { return }
+    a.jobs.push(.Print { title: one_line(a.heading()), page: page(a.heading(), p, a.book, a.today) })
+}
+
+pub fn mail(mut a: ding.App, mut cmds: ui.Cmds<ding.Msg>) {
+    let .Some(p) = some_parts(mut a, "mail", mut cmds) else { return }
+    let (address, cut) = mail_address(a.heading(), lines(a.heading(), p, a.book, a.today))
+    a.jobs.push(.Mail { address: move address })
+    if cut { a.say("The list is too long for a mail, so its end is missing", .None, mut cmds) }
+}
+
+/// Adds the to-dos in `text` to the page on screen, by the same rules as typing them there.
+pub fn paste(mut a: ding.App, text: str, mut cmds: ui.Cmds<ding.Msg>) {
+    let found = read(text, a.today, a.minute)
+    if found.todos.is_empty() {
+        a.say("There is no text to paste", .None, mut cmds)
+        return
+    }
+    if !a.can_add() { a.update(.Go { to: .List { id: ding.INBOX } }, mut cmds) }
+    let Found { todos: fresh, cut, long } = move found
+    let n = fresh.len()
+    let added: Vec<u64> = []
+    for t in mut fresh {
+        t.id = a.book.fresh_id()
+        added.push(t.id)
+        for s in mut t.steps { s.id = a.book.fresh_id() }
+        match a.place {
+            .List { id } => t.list = id
+            .Today | .Week => if t.due is .None { t.due = .Some(a.today) }
+            .Starred => t.starred = true
+            _ => {}
+        }
+    }
+    let old = std.mem.take(mut a.book.todos)
+    if a.book.prefs.add_on_top {
+        Vec.append_move(mut fresh, move old)
+        a.book.todos = move fresh
+    } else {
+        Vec.append_move(mut old, move fresh)
+        a.book.todos = move old
+    }
+    a.dirty = true
+    let said = if cut {
+        "Pasted only the first $MOST_LINES lines, as ${todos(n)}"
+    } else if long {
+        "Pasted ${todos(n)} and cut off a very long line"
+    } else {
+        "Pasted ${todos(n)}"
+    }
+    a.say(move said, .Some(ding.Removed { label: "", added: move added }), mut cmds)
+}
+
+/// Copies a list with everything in it, puts the copy right behind it and goes there, so that what
+/// is changed next is the copy.
+pub fn duplicate(mut a: ding.App, id: u64, mut cmds: ui.Cmds<ding.Msg>) {
+    let .Some(at) = a.book.list_ix(id) else { return }
+    let name = "${a.book.lists[at].name} copy"
+    let taken = [l.name.clone() for l in a.book.lists]
+    let n: u64 = 2
+    while taken.contains(name) {
+        name = "${a.book.lists[at].name} copy $n"
+        n += 1
+    }
+    let list = a.book.fresh_id()
+    ding.put(mut a.book.lists, at + 1, ding.List { id: list, name: name.clone(), folder: a.book.lists[at].folder })
+    a.book.place(list, a.book.spot_of(id))
+    let twins = [t.clone() for t in a.book.todos if t.list == id]
+    let fresh = Map.new<u64, u64>()
+    for t in twins { fresh.insert(t.id, a.book.fresh_id()) }
+    for t in mut twins {
+        t.id = fresh.lookup(t.id) ?? 0
+        t.list = list
+        // A series goes on in the copy, not in the list it came from.
+        t.next = fresh.lookup(t.next) ?? 0
+        for s in mut t.steps { s.id = a.book.fresh_id() }
+        for c in mut t.comments { c.id = a.book.fresh_id() }
+        for f in mut t.files { f.id = a.book.fresh_id() }
+    }
+    let undo = ding.Removed { label: "", added: [t.id for t in twins], added_list: list, back: id }
+    let said = "“$name” is ready with ${todos(twins.len())}"
+    Vec.append_move(mut a.book.todos, move twins)
+    a.dirty = true
+    a.update(.Go { to: .List { id: list } }, mut cmds)
+    a.say(move said, .Some(move undo), mut cmds)
+}
+
+// ---- Writing text ----
+
+priv fn is_break(c: u32) -> bool { c >= 0x0a && c <= 0x0d || c == 0x85 || c == 0x2028 || c == 0x2029 }
+
+/// Control characters and the byte order mark. None of them can be seen, and a NUL ends text early.
+priv fn is_control(c: u32) -> bool { c < 0x20 || c >= 0x7f && c < 0xa0 || c == 0xfeff }
+
+/// `s` on one line: line breaks and tabs become a space, other control characters go.
+pub fn one_line(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if is_break(c) || c == '\t' {
+            if !out.ends_with(" ") { out.push(" ") }
+        } else if !is_control(c) {
+            out.push_scalar(c)
+        }
+    }
+    out.trim()
+}
+
+/// The to-dos as text, line by line. `read` turns it back into the same to-dos.
+pub fn lines(title: str, parts: Vec<ding.Section>, book: ding.Book, today: i64) -> Vec<str> {
+    let out: Vec<str> = [named(title)]
+    let at = places(book)
+    for p in parts {
+        out.push("")
+        if !p.title.is_empty() { out.push(named(p.title)) }
+        for id in p.ids {
+            let .Some(i) = at.lookup(id) else { continue }
+            let t = book.todos[i]
+            let due = due_words(t, today)
+            out.push("- ${box(t.is_done())} ${named(t.title)}${if due.is_empty() { "" } else { " ($due)" }}")
+            for s in t.steps { if !one_line(s.title).is_empty() { out.push("  - ${box(s.done)} ${one_line(s.title)}") } }
+            for l in note_lines(t.note) { out.push(if l.is_empty() { "  >" } else { "  > $l" }) }
+        }
+    }
+    out
+}
+
+priv fn box(done: bool) -> str { if done { "[x]" } else { "[ ]" } }
+
+priv fn named(title: str) -> str {
+    let s = one_line(title)
+    if s.is_empty() { "Untitled" } else { s }
+}
+
+priv fn places(book: ding.Book) -> Map<u64, u64> {
+    let at = Map.new<u64, u64>()
+    for i in 0..book.todos.len() { at.insert(book.todos[i].id, i) }
+    at
+}
+
+priv fn note_lines(note: str) -> Vec<str> {
+    if one_line(note).is_empty() { return [] }
+    split(note, std.u64.MAX, std.u64.MAX).lines
+}
+
+/// "due 3 Jan, every 2 weeks", or nothing.
+priv fn due_words(t: ding.Todo, today: i64) -> str {
+    let .Some(due) = t.due else { return "" }
+    let .Some(r) = t.repeat else { return "due ${day_words(due, today)}" }
+    let unit = match r.every { .Day => "day", .Week => "week", .Month => "month", .Year => "year" }
+    let every = if r.n == 1 { "every $unit" } else { "every ${r.n} ${unit}s" }
+    "due ${day_words(due, today)}, $every"
+}
+
+/// "3 Jan". Far from today the year is added, so that nobody has to guess it.
+priv fn day_words(day: i64, today: i64) -> str {
+    let c = ding.dates.civil(day)
+    let short = "${ding.dates.day_of_month(day)} ${std.time.month_short(c.month)}"
+    if day - today > 150 || today - day > 150 { "$short ${c.year}" } else { short }
+}
+
+// ---- Reading text ----
+
+pub struct Found {
+    /// In the order they were written, without ids and without a list.
+    pub todos: Vec<ding.Todo> = []
+    /// There were more than `MOST_LINES`.
+    pub cut: bool = false
+    /// A line was longer than `LONGEST_LINE`.
+    pub long: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum Mark { Plain, Bullet, Number, Open, Done, Quote }
+
+priv struct Row {
+    mark: Mark
+    /// Without its mark.
+    text: str
+    /// Columns it stands in from the left.
+    depth: u64
+    /// It follows an empty line.
+    gap: bool
+}
+
+/// Every line becomes a to-do, indented ones a subtask of the to-do above. Dates are understood
+/// as in the add bar, except in text that Ding wrote: there a title is a title.
+pub fn read(text: str, today: i64, minute: i64) -> Found {
+    let cutting = split(text, MOST_LINES, LONGEST_LINE)
+    let rows: Vec<Row> = []
+    let gap = false
+    for l in cutting.lines {
+        let (depth, from) = indent(l)
+        if from == l.len() {
+            gap = true
+            continue
+        }
+        let (mark, at) = marked(l, from, depth)
+        rows.push(Row { mark, text: if mark is .Quote { l[at..l.len()].clone() } else { one_line(l[at..l.len()]) }, depth, gap })
+        gap = false
+    }
+    let least = std.u64.MAX
+    for r in rows { least = std.num.min(least, r.depth) }
+    let ours = is_ours(rows, cutting.cut)
+    let out: Vec<ding.Todo> = []
+    let noted = false
+    for r in rows {
+        if ours && r.mark is .Plain | .Number { continue }
+        if r.text.is_empty() && !(r.mark is .Quote) { continue }
+        // One space more is a slip, not a level.
+        if r.depth < least + 2 || out.is_empty() {
+            let t = titled(r.text, ours, today, ding.dates.Now { minute })
+            t.created = minute
+            if r.mark is .Done { t.done_at = .Some(minute) }
+            out.push(move t)
+            noted = false
+            continue
+        }
+        let last = out.len() - 1
+        if r.mark is .Quote {
+            if noted { out[last].note.push("\n") }
+            out[last].note.push(r.text)
+            noted = true
+        } else {
+            out[last].steps.push(ding.Step { id: 0, title: r.text.clone(), done: r.mark is .Done })
+        }
+    }
+    Found { todos: move out, cut: cutting.cut, long: cutting.long }
+}
+
+priv struct Split {
+    lines: Vec<str> = []
+    cut: bool = false
+    long: bool = false
+}
+
+/// `text` line by line without control characters, up to `most` lines that aren't empty and
+/// `longest` bytes in each.
+priv fn split(text: str, most: u64, longest: u64) -> Split {
+    let out = Split {}
+    let line = ""
+    let full: u64 = 0
+    let blank = true
+    let after_return = false
+    for c in text.chars() {
+        let paired = after_return && c == '\n'
+        after_return = c == '\r'
+        if paired { continue }
+        if is_break(c) {
+            if !blank { full += 1 }
+            blank = true
+            out.lines.push(std.mem.replace(mut line, ""))
+            continue
+        }
+        if is_control(c) && c != '\t' { continue }
+        if blank && !is_space(c) {
+            if full == most {
+                out.cut = true
+                return out
+            }
+            blank = false
+        }
+        if line.len() < longest { line.push_scalar(c) } else { out.long = true }
+    }
+    out.lines.push(move line)
+    out
+}
+
+priv fn is_space(c: u32) -> bool { c == ' ' || c == '\t' || c == 0xa0 }
+
+/// The columns of white space at the start of `line`, and where it ends.
+priv fn indent(line: str) -> (u64, u64) {
+    let columns: u64 = 0
+    let at: u64 = 0
+    for c in line.chars() {
+        if !is_space(c) { break }
+        columns += if c == '\t' { 4 } else { 1 }
+        at += if c == 0xa0 { 2 } else { 1 }
+    }
+    (columns, at)
+}
+
+/// The bullet, number or box that starts at `from`, and where the words after it begin.
+priv fn marked(line: str, from: u64, depth: u64) -> (Mark, u64) {
+    if depth >= 2 && line.byte(from) == '>' {
+        let at = from + 1
+        return (.Quote, if at < line.len() && line.byte(at) == ' ' { at + 1 } else { at })
+    }
+    let mark = Mark.Plain
+    let at = from
+    for b in ["-", "*", "•", "◦", "–", "+"] {
+        if mark is .Plain && after(line, from, b) is .Some(next) {
+            mark = .Bullet
+            at = next
+        }
+    }
+    let digits = std.text.skip_bytes(line, from, { b => b >= '0' && b <= '9' })
+    if digits > from && digits < from + 4 {
+        for b in [".", ")"] {
+            if after(line, digits, b) is .Some(next) {
+                mark = .Number
+                at = next
+            }
+        }
+    }
+    for b in ["[ ]", "[]"] { if after(line, at, b) is .Some(next) { return (.Open, next) } }
+    for b in ["[x]", "[X]"] { if after(line, at, b) is .Some(next) { return (.Done, next) } }
+    (mark, at)
+}
+
+/// Where the words after `sign` begin, if it stands at `at` with a space or nothing behind it.
+priv fn after(line: str, at: u64, sign: str) -> Option<u64> {
+    if at >= line.len() || !std.text.matches_at(line, at, sign) { return .None }
+    let end = at + sign.len()
+    let (_, skip) = indent(line[end..line.len()])
+    if skip > 0 || end == line.len() { .Some(end + skip) } else { .None }
+}
+
+/// Whether `rows` are exactly what `lines` writes. Only then may a line be left out as a heading.
+priv fn is_ours(rows: Vec<Row>, cut: bool) -> bool {
+    let n = rows.len()
+    if n < 2 || rows[0].depth > 0 || !(rows[0].mark is .Plain | .Number) || !rows[1].gap { return false }
+    for i in 1..n {
+        let r = rows[i]
+        let fine = match r.mark {
+            .Open | .Done => r.depth == 0 || r.depth == 2
+            .Quote => r.depth == 2
+            .Plain | .Number => r.depth == 0 && r.gap && (if i + 1 == n { cut } else { rows[i + 1].depth == 0 && rows[i + 1].mark is .Open | .Done })
+            .Bullet => false
+        }
+        if !fine { return false }
+    }
+    true
+}
+
+/// A to-do from its title and the date and time behind it.
+priv fn titled(text: str, literal: bool, today: i64, now: ding.dates.Now) -> ding.Todo {
+    if text.ends_with(")") && (try std.text.rfind(text, " (due ")).ok() is .Some(at) {
+        if due_read(text[at + 6..text.len() - 1], today, now) is .Some(hit) {
+            let title = text[0..at].trim()
+            if !title.is_empty() { return dated(title, .Some(hit.0), hit.1) }
+        }
+    }
+    if literal { return dated(text.clone(), .None, .None) }
+    let p = ding.quick.parse(text, now)
+    let t = dated(p.title.clone(), p.due, p.repeat)
+    t.remind = p.remind
+    t
+}
+
+priv fn dated(move title: str, due: Option<i64>, repeat: Option<ding.Repeat>) -> ding.Todo {
+    let t = ding.Todo { id: 0, list: ding.INBOX, title: move title, due }
+    if due is .Some(d) && repeat is .Some(r) { t.repeat = .Some(ding.Repeat { anchor: ding.dates.day_of_month(d), ..r }) }
+    t
+}
+
+/// Reads what `due_words` writes after "due".
+priv fn due_read(words: str, today: i64, now: ding.dates.Now) -> Option<(i64, Option<ding.Repeat>)> {
+    let w = words.split(", ")
+    let due = day_read(w[0], today)?
+    if w.len() == 1 { return .Some((due, .None)) }
+    let r = ding.quick.parse("x ${w[1]}", now).repeat?
+    if w.len() == 2 { .Some((due, .Some(r))) } else { .None }
+}
+
+/// The day `day_words` meant. Without a year it's the one closest to today.
+priv fn day_read(words: str, today: i64) -> Option<i64> {
+    let w = words.split(" ")
+    if w.len() < 2 || w.len() > 3 { return .None }
+    let day = (try std.num.parse_u64(w[0])).ok()?
+    let month: u64 = 0
+    for m in 1..=12 { if std.time.month_short(std.time.Month(m.to_u8())) == w[1] { month = m } }
+    if month == 0 { return .None }
+    if w.len() == 3 { return day_of((try std.num.parse_i64(w[2])).ok()?, month, day) }
+    let year = ding.dates.civil(today).year.to_i64()
+    let best: Option<i64> = .None
+    for y in [year - 1, year, year + 1] {
+        let .Some(d) = day_of(y, month, day) else { continue }
+        if best is .Some(b) && std.num.max(b - today, today - b) <= std.num.max(d - today, today - d) { continue }
+        best = .Some(d)
+    }
+    best
+}
+
+priv fn day_of(year: i64, month: u64, day: u64) -> Option<i64> {
+    let d = (try std.time.parse_date("$year-${two(month)}-${two(day)}")).ok()?
+    .Some(std.time.days_from_civil(d))
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+// ---- Mail ----
+
+/// A new mail as an address, and whether the end had to be left out.
+pub fn mail_address(title: str, lines: Vec<str>) -> (str, bool) {
+    let out = "mailto:?subject="
+    std.url.encode_component(mut out, shorten(named(title), 200))
+    out.push("&body=")
+    let end = "%0D%0A%0D%0A"
+    std.url.encode_component(mut end, MAIL_CUT)
+    let room = LONGEST_MAIL - end.len()
+    for i in 0..lines.len() {
+        let next = if i == 0 { "" } else { "%0D%0A" }
+        std.url.encode_component(mut next, lines[i])
+        if out.len() + next.len() <= (if i + 1 == lines.len() { LONGEST_MAIL } else { room }) {
+            out.push(next)
+            continue
+        }
+        // Whole lines only, unless this one alone would take up most of the mail.
+        if next.len() > LONGEST_MAIL / 4 {
+            out.push("%0D%0A")
+            let at: u64 = 0
+            while at < lines[i].len() {
+                let to = std.text.next_grapheme(lines[i], at)
+                let sign = ""
+                std.url.encode_component(mut sign, lines[i][at..to])
+                if out.len() + sign.len() + 9 > room { break }
+                out.push(sign)
+                at = to
+            }
+            std.url.encode_component(mut out, "…")
+        }
+        out.push(end)
+        return (move out, true)
+    }
+    (move out, false)
+}
+
+priv fn shorten(s: str, most: u64) -> str {
+    if s.len() <= most { return s.clone() }
+    let at: u64 = 0
+    while at < s.len() {
+        let to = std.text.next_grapheme(s, at)
+        if to > most { break }
+        at = to
+    }
+    "${s[0..at]}…"
+}
+
+// ---- Paper ----
+
+/// The to-dos as a page of RTF, which the Mac knows how to lay out in any script. Lengths are in
+/// twentieths of a point.
+pub fn page(title: str, parts: Vec<ding.Section>, book: ding.Book, today: i64) -> str {
+    let out = r#"{\rtf1\ansi\uc1{\fonttbl\f0\fswiss Helvetica Neue;\f1\fnil Apple Symbols;\f2\froman Georgia;}{\colortbl;\red0\green0\blue0;}"#
+    out.push("\n")
+    para(mut out, r#"\sa40\f0\b\fs44"#, named(title))
+    para(mut out, r#"\sa240\f0\b0\fs20"#, "${ding.dates.weekday_name(today)}, ${ding.dates.day_of_month(today)} ${ding.dates.month_title(today)}")
+    let at = places(book)
+    for p in parts {
+        if !p.title.is_empty() { para(mut out, r#"\sb200\sa120\f0\b\fs26"#, named(p.title)) }
+        for id in p.ids {
+            let .Some(i) = at.lookup(id) else { continue }
+            let t = book.todos[i]
+            item(mut out, 0, t.is_done(), named(t.title), due_words(t, today))
+            for s in t.steps { if !one_line(s.title).is_empty() { item(mut out, 1, s.done, one_line(s.title), "") } }
+            for l in note_lines(t.note) { para(mut out, r#"\li440\ri3200\sa40\f2\b0\fs19"#, l) }
+        }
+    }
+    out.push("}")
+    out
+}
+
+priv fn para(mut out: str, style: str, text: str) {
+    out.push("\\pard${side(text)}$style ")
+    rtf(mut out, text)
+    out.push("\\par\n")
+}
+
+/// A box with words behind it. Lines that wrap stay clear of the box.
+priv fn item(mut out: str, level: u64, done: bool, title: str, due: str) {
+    let left = 440 * (level + 1)
+    let (above, size): (u64, u64) = if level == 0 { (80, 24) } else { (0, 22) }
+    out.push("\\pard${side(title)}\\li$left\\fi-440\\tx$left\\sb$above\\sa40\\f1\\b0\\fs26\\strokewidth-100\\strokec1 ")
+    rtf(mut out, if done { "☑" } else { "☐" })
+    out.push("\\strokewidth0")
+    // Tabs do nothing in lines set from the right, but a wide space comes to the same place.
+    out.push(if side(title).is_empty() { "\\tab" } else { "\\fs24\\u8195?" })
+    out.push("\\f0\\fs$size ")
+    // The marks around it keep its direction from turning the date around.
+    rtf(mut out, "\u{2068}$title\u{2069}")
+    if !due.is_empty() {
+        out.push("\\fs20 ")
+        rtf(mut out, "   $due")
+    }
+    out.push("\\par\n")
+}
+
+/// Text that starts in Hebrew, Arabic or a script like them runs from the right edge of the paper.
+priv fn side(text: str) -> str {
+    for c in text.chars() {
+        if c >= 0x590 && c < 0x900 || c >= 0xfb1d && c < 0xfe00 || c >= 0xfe70 && c < 0xfeff || c >= 0x10800 && c < 0x11000 || c >= 0x1e800 && c < 0x1f000 {
+            return "\\rtlpar\\qr"
+        }
+        if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= 0xc0 && c < 0x2000 || c >= 0x2c00 && c < 0xe000 { return "" }
+    }
+    ""
+}
+
+/// Appends `s` so that no character of it is read as a command.
+priv fn rtf(mut out: str, s: str) {
+    for c in s.chars() {
+        if c == '\\' || c == '{' || c == '}' {
+            out.push("\\")
+            out.push_scalar(c)
+        } else if c == '\t' {
+            out.push("\\tab ")
+        } else if c < 0x80 {
+            out.push_scalar(c)
+        } else if c < 0x10000 {
+            unit(mut out, c)
+        } else {
+            unit(mut out, 0xd800 + (c - 0x10000) / 0x400)
+            unit(mut out, 0xdc00 + (c - 0x10000) % 0x400)
+        }
+    }
+}
+
+/// One UTF-16 unit. RTF counts them as signed, and `?` is for readers that don't know them.
+priv fn unit(mut out: str, u: u32) {
+    let n = u.to_i64()
+    out.push("\\u${if n > 32767 { n - 65536 } else { n }}?")
+}
