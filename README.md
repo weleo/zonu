@@ -11,13 +11,14 @@ A to-do list for the Mac. Tick something off and the bell rings.
 Lists and folders, an Inbox, and smart lists for Starred, Today, Week, All and Completed. To-dos have a
 due date, repeats, a reminder, subtasks, a note and comments. Type "Call Grandma tomorrow" or "Clean the
 windows every 2 weeks" and the date is understood. Six wallpapers, all drawn by code.
+Ding is light or dark with the Mac, and changes along with it.
 
 ## Run it
 
 Ding is written in [Blood](https://blood-lang.org) 0.0.26 and needs macOS 15 and Apple's Command Line Tools.
 
     blood run --release      # start it
-    blood test               # 38 tests, no window needed
+    blood test               # 41 tests, no window needed
     blood check && blood lint
     ./mac/bundle.sh          # build/Ding.app and build/Ding.dmg, for Apple silicon and Intel
 
@@ -31,7 +32,7 @@ which is the safe way to try things out.
 | `core/` | To-dos, dates, the quick-add parser, app state and every action. No window    |
 | `view/` | What is drawn. Colours, sizes and motion are in `look.blood`                  |
 | `art/`  | The bell, the wallpapers and the chime, all made in code                      |
-| `mac/`  | The app bundle                                                                |
+| `mac/`  | The app bundle, and the few lines of Objective-C that watch for light and dark |
 | `site/` | The website                                                                   |
 | `tools/`| `ding.shot.main` draws screenshots, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork |
 
@@ -43,8 +44,8 @@ going somewhere else is instant.
 ## Website
 
 `site/` is plain HTML, CSS and a little JavaScript, hosted on Vercel. `./site/deploy.sh` builds the disk
-image, adds it to the site and publishes both. The image isn't in Git, so don't let Vercel deploy from the
-repository: the download would be missing.
+image, adds it to the site and publishes both. The image isn't in Git, so a deploy from the repository would
+replace the site with one that has no download. `vercel.json` in the root turns those deploys off.
 
 ## Known limits
 
