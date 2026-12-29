@@ -45,6 +45,11 @@ pub struct Drag {
     pub x: f32
     pub y: f32
     pub dy: f32
+    pub dx: f32 = 0.0
+    /// The row as it was when it was picked up.
+    pub left: f32 = 0.0
+    pub top: f32 = 0.0
+    pub wide: f32 = 0.0
     /// The sidebar list under the pointer, or 0. Filled in by `main`, which knows where rows are.
     pub over: u64 = 0
 }
@@ -76,6 +81,8 @@ pub struct App {
     pub query: str = ""
     /// The to-do shown in the side panel, or 0.
     pub open: u64 = 0
+    /// The last one shown there, drawn while the panel slides away.
+    pub shown: u64 = 0
     pub show_done: bool = false
 
     pub draft: str = ""
@@ -125,6 +132,8 @@ pub enum Msg {
     Add
 
     Open { id: u64 }
+    /// Opens the to-do under or over the open one.
+    Walk { down: bool }
     Close
     Done { id: u64 }
     Settle { id: u64 }
@@ -190,7 +199,7 @@ pub const ROW_STEP: f32 = 48.0
 
 pub fn add_field() -> ui.Id { ui.key("root").child("frame").child("main").child("page").child("add").child("bar").child("field") }
 pub fn search_field() -> ui.Id { ui.key("root").child("frame").child("side").child("top").child("search") }
-pub fn name_field() -> ui.Id { ui.key("root").child("edit").child("center").child("middle").child("panel").child("name") }
+pub fn name_field() -> ui.Id { ui.key("root").child("edit").child("center").child("panel").child("name") }
 
 // ---- What is on screen ----
 
@@ -280,6 +289,27 @@ pub fn App.sections(a: ding.App) -> Vec<ding.Section> {
     }
 }
 
+/// The first section with a dragged row already where it would land, so the others can make room.
+pub fn App.arranged(a: ding.App, ids: Vec<u64>) -> Vec<u64> {
+    let out = ids.clone()
+    let .Some(d) = a.drag else { return out }
+    if d.over != 0 || !a.can_reorder() || !out.contains(d.id) { return out }
+    let before = a.drop_before(d.id, d.dy)
+    if before == d.id { return out }
+    out.retain { x => x != d.id }
+    let at = out.find_index({ x => x == before }) ?? out.len()
+    ding.put(mut out, at, d.id)
+    out
+}
+
+/// Every row on screen from top to bottom.
+pub fn App.visible(a: ding.App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for s in a.sections() { for id in s.ids { out.push(id) } }
+    if a.show_done { for id in a.finished() { out.push(id) } }
+    out
+}
+
 /// Completed to-dos of the list on screen, latest first.
 pub fn App.finished(a: ding.App) -> Vec<u64> {
     let .List { id } = a.place else { return [] }
@@ -360,6 +390,7 @@ priv fn App.show(mut a: ding.App, id: u64) {
         return
     }
     a.open = id
+    a.shown = id
     a.title_draft = a.book.todos[i].title.clone()
     a.note_at = a.book.todos[i].note.len()
     a.month = ding.dates.first_of_month(a.book.todos[i].due ?? a.today)
@@ -474,6 +505,16 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             a.popup = .None
             a.show(id)
         }
+        .Walk { down } => {
+            let ids = a.visible()
+            if ids.is_empty() { return }
+            let last = ids.len() - 1
+            let to = match ids.find_index({ x => x == a.open }) {
+                .Some(i) => if down { std.num.min(i + 1, last) } else if i == 0 { 0 } else { i - 1 }
+                .None => if down { 0 } else { last }
+            }
+            a.show(ids[to])
+        }
         .Close => a.show(0)
         .Done { id } => {
             let was = match a.book.todo_ix(id) {
@@ -487,7 +528,7 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             if !was {
                 a.lingering.push(id)
                 a.rings.push(.Done)
-                cmds.after(std.time.millis(700), .Settle { id })
+                cmds.after(std.time.millis(180), .Settle { id })
             }
         }
         .Settle { id } => a.lingering.retain { x => x != id }
