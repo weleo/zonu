@@ -1,0 +1,245 @@
+/// Changing many to-dos in one go. Each of these passes over the book once, however many there are,
+/// and returns what `Book.restore` needs to take it back.
+namespace ding
+
+priv fn Removed.new(label: str) -> ding.Removed { ding.Removed { label: label.clone() } }
+
+/// Nothing was changed.
+pub fn Removed.is_empty(r: ding.Removed) -> bool { r.list is .None && r.spots.is_empty() && r.was.is_empty() }
+
+fn set_of(ids: [u64]) -> Set<u64> {
+    let out = Set.with_capacity<u64>(ids.len())
+    for id in ids { out.insert(id) }
+    out
+}
+
+/// Takes the to-dos in `ids` out, in the order they stand in, and remembers where that was.
+fn Book.take_out(mut b: ding.Book, ids: Set<u64>, mut spots: Vec<ding.Spot>) -> Vec<ding.Todo> {
+    let out: Vec<ding.Todo> = []
+    let keep = Vec.with_capacity<ding.Todo>(b.todos.len())
+    let at: u64 = 0
+    let after: u64 = 0
+    for t in move std.mem.take(mut b.todos) {
+        if ids.contains(t.id) {
+            spots.push(ding.Spot { id: t.id, at, after })
+            out.push(move t)
+        } else {
+            after = t.id
+            keep.push(move t)
+        }
+        at += 1
+    }
+    b.todos = move keep
+    out
+}
+
+/// Puts `todos` in at `at`, all in one block and in the order of `ids`.
+priv fn Book.put_in(mut b: ding.Book, at: u64, move todos: Vec<ding.Todo>, ids: [u64]) {
+    let place = Map.with_capacity<u64, u64>(ids.len())
+    for i in 0..ids.len() { place.insert(ids[i], i) }
+    let block: Vec<Option<ding.Todo>> = [.None for _ in 0..ids.len()]
+    for t in move todos { if place.lookup(t.id) is .Some(i) { block[i] = .Some(move t) } }
+    let out = Vec.with_capacity<ding.Todo>(b.todos.len() + ids.len())
+    let tail: Vec<ding.Todo> = []
+    let i: u64 = 0
+    for t in move std.mem.take(mut b.todos) {
+        if i < at { out.push(move t) } else { tail.push(move t) }
+        i += 1
+    }
+    for t in move block { if move t is .Some(x) { out.push(move x) } }
+    out.append_move(move tail)
+    b.todos = move out
+}
+
+/// Puts to-dos back behind the ones they stood behind, wherever those are by now.
+fn Book.put_back(mut b: ding.Book, spots: [ding.Spot], move todos: Vec<ding.Todo>) {
+    if spots.is_empty() { return }
+    let place = Map.with_capacity<u64, u64>(spots.len())
+    for i in 0..spots.len() { place.insert(spots[i].id, i) }
+    let back: Vec<Option<ding.Todo>> = [.None for _ in 0..spots.len()]
+    for t in move todos { if place.lookup(t.id) is .Some(i) { back[i] = .Some(move t) } }
+    // Those that only moved are still in the book.
+    let rest = Vec.with_capacity<ding.Todo>(b.todos.len())
+    for t in move std.mem.take(mut b.todos) {
+        if place.lookup(t.id) is .Some(i) { back[i] = .Some(move t) } else { rest.push(move t) }
+    }
+    // Neighbours share the to-do they stood behind, so a whole run goes in at once.
+    let runs = Map.new<u64, u64>()
+    for i in 0..spots.len() { if i == 0 || spots[i].after != spots[i - 1].after { runs.insert(spots[i].after, i) } }
+    let out = Vec.with_capacity<ding.Todo>(rest.len() + spots.len())
+    push_run(mut out, spots, mut back, runs.lookup(0))
+    for t in move rest {
+        let run = runs.lookup(t.id)
+        out.push(move t)
+        push_run(mut out, spots, mut back, run)
+    }
+    b.todos = move out
+    // The one above is gone too, so go by the count.
+    for i in 0..spots.len() {
+        let left = std.mem.replace(mut back[i], .None)
+        if move left is .Some(t) { ding.put(mut b.todos, spots[i].at, move t) }
+    }
+}
+
+priv fn push_run(mut out: Vec<ding.Todo>, spots: [ding.Spot], mut back: Vec<Option<ding.Todo>>, run: Option<u64>) {
+    let .Some(first) = run else { return }
+    let i = first
+    while i < spots.len() && spots[i].after == spots[first].after {
+        let one = std.mem.replace(mut back[i], .None)
+        if move one is .Some(t) { out.push(move t) }
+        i += 1
+    }
+}
+
+pub fn Book.remove_todos(mut b: ding.Book, ids: [u64]) -> ding.Removed {
+    let r = Removed.new("")
+    r.todos = b.take_out(set_of(ids), mut r.spots)
+    r.label = if r.todos.len() == 1 { r.todos[0].title.clone() } else { ding.how_many(r.todos.len()) }
+    r
+}
+
+/// "1 to-do", "3 to-dos".
+pub fn how_many(n: u64) -> str { if n == 1 { "1 to-do" } else { "$n to-dos" } }
+
+/// Checks to-dos off, or brings them back. Completing a repeating one makes the next occurrence.
+pub fn Book.set_done(mut b: ding.Book, ids: [u64], on: bool, today: i64, minute: i64) -> ding.Removed {
+    let r = Removed.new("")
+    let these = set_of(ids)
+    if on {
+        let out = Vec.with_capacity<ding.Todo>(b.todos.len() + ids.len())
+        for t in move std.mem.take(mut b.todos) {
+            if these.contains(t.id) && !t.is_done() {
+                r.was.push(ding.Was { id: t.id, what: .Done { at: .None, next: t.next, repeat: t.repeat } })
+                t.done_at = .Some(minute)
+                if t.occurrence(today, minute) is .Some(n) {
+                    n.id = b.fresh_id()
+                    t.next = n.id
+                    out.push(move n)
+                }
+            }
+            out.push(move t)
+        }
+        b.todos = move out
+        return r
+    }
+    let next = Set.new<u64>()
+    for t in b.todos { if t.next != 0 && t.is_done() && these.contains(t.id) { next.insert(t.next) } }
+    let (open, done) = b.sort_out(next)
+    for t in mut b.todos {
+        if !t.is_done() || !these.contains(t.id) { continue }
+        r.was.push(ding.Was { id: t.id, what: .Done { at: t.done_at, next: t.next, repeat: t.repeat } })
+        t.done_at = .None
+        // The series has moved on, so this one stays a single to-do.
+        if done.contains(t.next) { t.repeat = .None }
+        t.next = 0
+    }
+    if !open.is_empty() { r.todos = b.take_out(open, mut r.spots) }
+    r
+}
+
+/// Which of `ids` are still open, and which are done. The others are gone.
+priv fn Book.sort_out(b: ding.Book, ids: Set<u64>) -> (Set<u64>, Set<u64>) {
+    let open = Set.new<u64>()
+    let done = Set.new<u64>()
+    if ids.is_empty() { return (move open, move done) }
+    for t in b.todos {
+        if !ids.contains(t.id) { continue }
+        if t.is_done() { done.insert(t.id) } else { open.insert(t.id) }
+    }
+    (move open, move done)
+}
+
+/// Stars to-dos, which may take them to the top, or removes their stars.
+pub fn Book.set_starred(mut b: ding.Book, ids: [u64], on: bool) -> ding.Removed {
+    let r = Removed.new("")
+    let these = set_of(ids)
+    let changed = Set.new<u64>()
+    for t in mut b.todos {
+        if t.starred == on || !these.contains(t.id) { continue }
+        r.was.push(ding.Was { id: t.id, what: .Starred { on: !on } })
+        t.starred = on
+        changed.insert(t.id)
+    }
+    if on && b.prefs.star_on_top && !changed.is_empty() {
+        let up = b.take_out(changed, mut r.spots)
+        b.put_in(0, move up, ids)
+    }
+    r
+}
+
+/// Sets or clears due dates. A to-do without one can't repeat.
+pub fn Book.set_all_due(mut b: ding.Book, ids: [u64], due: Option<i64>) -> ding.Removed {
+    let r = Removed.new("")
+    let these = set_of(ids)
+    for t in mut b.todos {
+        if t.due == due || !these.contains(t.id) { continue }
+        r.was.push(ding.Was { id: t.id, what: .Due { day: t.due, repeat: t.repeat } })
+        t.set_due(due)
+    }
+    r
+}
+
+/// Moves to-dos to the top of `list`. Those already in it stay where they are.
+pub fn Book.move_all_to_list(mut b: ding.Book, ids: [u64], list: u64) -> ding.Removed {
+    let r = Removed.new("")
+    if b.list_ix(list) is .None { return r }
+    let these = set_of(ids)
+    let changed = Set.new<u64>()
+    for t in mut b.todos {
+        if t.list == list || !these.contains(t.id) { continue }
+        r.was.push(ding.Was { id: t.id, what: .In { list: t.list } })
+        t.list = list
+        changed.insert(t.id)
+    }
+    if changed.is_empty() { return r }
+    let moved = b.take_out(changed, mut r.spots)
+    b.put_in(0, move moved, ids)
+    r
+}
+
+/// Moves to-dos in front of `before`, or behind everything when `before` is 0.
+pub fn Book.move_all_before(mut b: ding.Book, ids: [u64], before: u64) -> ding.Removed {
+    let r = Removed.new("")
+    if ids.any({ id => id == before }) { return r }
+    let moved = b.take_out(set_of(ids), mut r.spots)
+    b.put_in(b.todo_ix(before) ?? b.todos.len(), move moved, ids)
+    r
+}
+
+/// Takes the last change back: everything is what it was, where it was. What happened to other
+/// to-dos since then stays.
+pub fn Book.restore(mut b: ding.Book, move r: ding.Removed) {
+    let ding.Removed { list, list_at, todos, spots, was, .. } = move r
+    if move list is .Some(l) { ding.put(mut b.lists, list_at, move l) }
+    if !was.is_empty() { b.put_values_back(was) }
+    b.put_back(spots, move todos)
+}
+
+priv fn Book.put_values_back(mut b: ding.Book, was: [ding.Was]) {
+    let at = Map.with_capacity<u64, u64>(was.len())
+    for i in 0..was.len() { at.insert(was[i].id, i) }
+    // Occurrences made by completing a to-do go again, unless they were completed as well.
+    let made = Set.new<u64>()
+    for t in b.todos {
+        if t.next == 0 { continue }
+        if at.lookup(t.id) is .Some(i) && was[i].what is .Done { next, .. } && next != t.next { made.insert(t.next) }
+    }
+    let (open, done) = b.sort_out(made)
+    for t in mut b.todos {
+        let .Some(i) = at.lookup(t.id) else { continue }
+        match was[i].what {
+            .Done { at, next, repeat } => {
+                t.done_at = at
+                t.repeat = if t.next != next && done.contains(t.next) { .None } else { repeat }
+                t.next = next
+            }
+            .Starred { on } => t.starred = on
+            .Due { day, repeat } => {
+                t.due = day
+                t.repeat = repeat
+            }
+            .In { list } => t.list = list
+        }
+    }
+    if !open.is_empty() { b.todos.retain { t => !open.contains(t.id) } }
+}

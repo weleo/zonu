@@ -1,23 +1,270 @@
-/// Which to-dos are picked, and which ones an action is about.
+/// Which to-dos are picked, and what happens to all of them at once.
 namespace ding
 
 /// One: a plain click. Toggle: with ⌘. Range: with ⇧, from the last one picked.
 @derive(Copy, Eq, Show)
 pub enum How { One, Toggle, Range }
 
+/// What can be done to everything a command is about.
+@derive(Copy, Eq, Show)
+pub enum Act {
+    /// Completes all if any is still open, otherwise opens all of them again.
+    Done
+    /// Stars all if any has no star yet, otherwise removes all stars.
+    Star
+    Delete
+    Due { day: Option<i64> }
+    Move { list: u64 }
+}
+
 pub fn App.is_picked(a: ding.App, id: u64) -> bool { a.picked.contains(id) }
 
 /// What a command from the menu, toolbar or keyboard acts on: the picked to-dos in the order they
-/// stand on screen, or the open one.
+/// stand on screen, or the open one. A menu opened on a row outside the pick is about that row alone.
 pub fn App.targets(a: ding.App) -> Vec<u64> {
-    let ids = [id for id in a.visible() if a.picked.contains(id)]
+    if a.popup is .Todo { id, .. } | .MoveTo { id, .. } && !a.is_picked(id) { return [id] }
+    let ids = a.in_order(a.picked)
     if ids.is_empty() && a.open != 0 { return [a.open] }
     ids
 }
 
-pub fn App.pick(mut a: ding.App, id: u64, how: ding.How) {
-    match how {
-        .One | .Range => a.picked = [id]
-        .Toggle => if a.picked.contains(id) { a.picked.retain { x => x != id } } else { a.picked.push(id) }
+/// Those of `ids` that are on screen, from top to bottom.
+priv fn App.in_order(a: ding.App, ids: [u64]) -> Vec<u64> {
+    if ids.len == 0 { return [] }
+    let these = ding.set_of(ids)
+    [id for id in a.visible() if these.contains(id)]
+}
+
+/// Whether `.Act { what: .Done }` on `ids` would complete them, and not bring them back.
+pub fn App.will_complete(a: ding.App, ids: [u64]) -> bool {
+    let these = ding.set_of(ids)
+    a.book.todos.any({ t => !t.is_done() && these.contains(t.id) })
+}
+
+/// Whether `.Act { what: .Star }` on `ids` would star them, and not remove their stars.
+pub fn App.will_star(a: ding.App, ids: [u64]) -> bool {
+    let these = ding.set_of(ids)
+    a.book.todos.any({ t => !t.starred && these.contains(t.id) })
+}
+
+/// The list all of `ids` are in, or 0 when there are several.
+pub fn App.shared_list(a: ding.App, ids: [u64]) -> u64 {
+    let these = ding.set_of(ids)
+    let list: u64 = 0
+    for t in a.book.todos {
+        if t.list == list || !these.contains(t.id) { continue }
+        if list != 0 { return 0 }
+        list = t.list
     }
+    list
+}
+
+// ---- Picking ----
+
+pub fn App.pick(mut a: ding.App, id: u64, how: ding.How) {
+    let rows = a.visible()
+    let .Some(to) = rows.find_index({ x => x == id }) else { return }
+    let from = rows.find_index({ x => x == a.anchor })
+    if how is .Range && from is .Some(start) {
+        // The range before this one goes, what was picked beside it stays.
+        let end = rows.find_index({ x => x == a.cursor }) ?? start
+        let swept = ding.set_of(rows[std.num.min(start, end)..std.num.max(start, end) + 1])
+        let range = rows[std.num.min(start, to)..std.num.max(start, to) + 1].to_vec()
+        for x in range { swept.insert(x) }
+        a.picked.retain { x => !swept.contains(x) }
+        a.picked.append_copy(range)
+        a.cursor = id
+        return
+    }
+    a.anchor = id
+    a.cursor = id
+    if how is .Toggle {
+        if a.is_picked(id) { a.picked.retain { x => x != id } } else { a.picked.push(id) }
+        return
+    }
+    a.picked = [id]
+    if a.open != 0 && a.open != id { a.show(id) }
+}
+
+pub fn App.pick_all(mut a: ding.App) {
+    a.picked = a.visible()
+    if a.picked.is_empty() { return }
+    a.anchor = a.picked[0]
+    a.cursor = a.picked[a.picked.len() - 1]
+}
+
+/// The picked to-do that Return opens, or 0.
+pub fn App.lead(a: ding.App) -> u64 {
+    if a.picked.is_empty() { 0 } else if a.is_picked(a.cursor) { a.cursor } else { a.picked[0] }
+}
+
+/// Goes one row up or down and picks that one, or with `.Range` all from the anchor to it.
+pub fn App.walk(mut a: ding.App, down: bool, how: ding.How) {
+    let rows = a.visible()
+    if rows.is_empty() { return }
+    let last = rows.len() - 1
+    let at = rows.find_index({ x => x == a.cursor })
+    // The picked one went away, and the one at the cursor took its place.
+    let resting = at is .Some(_) && a.picked.is_empty() && a.open != a.cursor
+    let to = match if at is .Some(_) { at } else { rows.find_index({ x => x == a.open }) } {
+        .Some(i) if resting => i
+        .Some(i) => if down { std.num.min(i + 1, last) } else if i == 0 { 0 } else { i - 1 }
+        .None => if down { 0 } else { last }
+    }
+    a.pick(rows[to], how)
+    if a.open != 0 && a.open != rows[to] { a.show(rows[to]) }
+}
+
+/// Lets go of what is no longer on screen. `before` is what was there before the last message.
+pub fn App.keep_picks(mut a: ding.App, before: [u64]) {
+    if a.open != 0 && a.book.todo_ix(a.open) is .None { a.show(0) }
+    if a.picked.is_empty() && a.cursor == 0 { return }
+    let rows = a.visible()
+    let here = ding.set_of(rows)
+    a.picked.retain { id => here.contains(id) }
+    if !here.contains(a.cursor) {
+        // The arrow keys go on from the row that moved up, or from the last one.
+        let at = before.find_index({ x => x == a.cursor }) ?? before.len
+        let next: u64 = 0
+        for i in at..before.len { if here.contains(before[i]) { next = before[i]; break } }
+        if next == 0 { for i in 0..at { if here.contains(before[i]) { next = before[i] } } }
+        a.cursor = next
+    }
+    if !here.contains(a.anchor) { a.anchor = a.cursor }
+}
+
+// ---- Acting on them ----
+
+/// Does `what` to all of `ids`. More than one is one step to undo, and says so.
+pub fn App.act(mut a: ding.App, ids: [u64], what: ding.Act, mut cmds: ui.Cmds<ding.Msg>) {
+    a.popup = .None
+    let said = ""
+    let undo = match what {
+        .Done => {
+            let on = a.will_complete(ids)
+            let r = a.book.set_done(ids, on, a.today, a.minute)
+            let these = [w.id for w in r.was]
+            let changed = ding.set_of(these)
+            a.lingering.retain { x => !changed.contains(x) }
+            said = "${if on { "Completed" } else { "Reopened" }} ${ding.how_many(these.len())}"
+            if on && !these.is_empty() {
+                a.lingering.append_copy(these)
+                a.rings.push(.Done)
+                let pause = std.time.millis(180)
+                if these.len() == 1 { cmds.after(pause, .Settle { id: these[0] }) } else { cmds.after(pause, .SettleAll { ids: move these }) }
+            }
+            r
+        }
+        .Star => {
+            let on = a.will_star(ids)
+            let r = a.book.set_starred(ids, on)
+            said = "${if on { "Starred" } else { "Removed the star from" }} ${ding.how_many(r.was.len())}"
+            r
+        }
+        .Delete => {
+            let r = a.book.remove_todos(ids)
+            said = if r.todos.len() == 1 { "Deleted “${r.label}”" } else { "Deleted ${r.label}" }
+            r
+        }
+        .Due { day } => {
+            let r = a.book.set_all_due(ids, day)
+            let n = r.was.len()
+            said = match day {
+                .Some(d) => "${ding.how_many(n)} ${if n == 1 { "is" } else { "are" }} now due ${when(d, a.today)}"
+                .None => "Removed the due date from ${ding.how_many(n)}"
+            }
+            if ids.any({ id => id == a.open }) {
+                if day is .Some(d) { a.month = ding.dates.first_of_month(d) }
+                if day is .None && a.panel is .Due { a.panel = .None }
+            }
+            r
+        }
+        .Move { list } => {
+            a.drag = .None
+            let r = a.book.move_all_to_list(ids, list)
+            said = "Moved ${ding.how_many(r.was.len())} to “${a.book.list_name(list)}”"
+            r
+        }
+    }
+    a.did(ids.len, what is .Delete, move said, move undo, mut cmds)
+}
+
+priv fn when(day: i64, today: i64) -> str {
+    if day == today { "today" } else if day == today + 1 { "tomorrow" } else { "on ${ding.dates.short(day, today)}" }
+}
+
+/// Says what was done to `n` to-dos. A change to a single one shows for itself, unless it is gone.
+priv fn App.did(mut a: ding.App, n: u64, gone: bool, move said: str, move undo: ding.Removed, mut cmds: ui.Cmds<ding.Msg>) {
+    if undo.is_empty() { return }
+    a.dirty = true
+    if n > 1 || gone { a.say(move said, .Some(move undo), mut cmds) }
+}
+
+// ---- Dragging them ----
+
+/// What moves when `id` is dragged: all picked ones if it is one of them.
+priv fn App.along(a: ding.App, id: u64) -> Vec<u64> { if a.is_picked(id) { a.in_order(a.picked) } else { [id] } }
+
+/// How many to-dos are being dragged.
+pub fn App.load(a: ding.App) -> u64 {
+    match a.drag {
+        .Some(d) => if a.is_picked(d.id) { a.picked.len() } else { 1 }
+        .None => 0
+    }
+}
+
+/// Whether `id` is being dragged, so its place in the list is an empty slot.
+pub fn App.is_carried(a: ding.App, id: u64) -> bool {
+    a.drag is .Some(d) && (d.id == id || a.is_picked(id) && a.is_picked(d.id))
+}
+
+/// `ids` split into those dragged along with `id` and the others, and where among the others the
+/// dragged ones land after `dy`. The one under the pointer goes where it is let go, and the rest
+/// gather around it. None when nothing would change.
+priv fn App.landing(a: ding.App, ids: [u64], id: u64, dy: f32) -> Option<(Vec<u64>, Vec<u64>, u64)> {
+    let from = ids.find_index({ x => x == id })?
+    let moved = std.f32.round(dy / ding.ROW_STEP).to_i64()
+    if moved == 0 { return .None }
+    let these = ding.set_of(a.along(id))
+    let block = [x for x in ids if these.contains(x)]
+    let rest = [x for x in ids if !these.contains(x)]
+    let above = block.find_index({ x => x == id }) ?? 0
+    let at = std.num.clamp(from.to_i64() + moved - above.to_i64(), 0, rest.len().to_i64()).to_u64()
+    if ids[at..at + block.len()] == block.view_of() { return .None }
+    .Some((move block, move rest, at))
+}
+
+/// The first section with the dragged rows already where they would land, so the others make room.
+pub fn App.arranged(a: ding.App, ids: Vec<u64>) -> Vec<u64> {
+    let .Some(d) = a.drag else { return ids.clone() }
+    if d.over != 0 || !a.can_reorder() { return ids.clone() }
+    let .Some(plan) = a.landing(ids, d.id, d.dy) else { return ids.clone() }
+    let (block, rest, at) = move plan
+    let out = rest[0..at].to_vec()
+    out.append_copy(block)
+    for i in at..rest.len() { out.push(rest[i]) }
+    out
+}
+
+/// Where a drag by `dy` would land: the to-do to stand in front of, 0 for the end, or `id` itself
+/// when nothing moves.
+pub fn App.drop_before(a: ding.App, id: u64, dy: f32) -> u64 {
+    let rows = a.sections()
+    if rows.is_empty() { return id }
+    let .Some(plan) = a.landing(rows[0].ids, id, dy) else { return id }
+    if plan.2 < plan.1.len() { plan.1[plan.2] } else { 0 }
+}
+
+/// Lets the dragged rows go: over `list` of the sidebar, or `dy` further down in their own.
+pub fn App.drop(mut a: ding.App, id: u64, list: u64, dy: f32, mut cmds: ui.Cmds<ding.Msg>) {
+    a.drag = .None
+    let ids = a.along(id)
+    if list != 0 { return a.act(ids, .Move { list }, mut cmds) }
+    if !a.can_reorder() { return }
+    let before = a.drop_before(id, dy)
+    if before == id { return }
+    // Completed ones have an order of their own.
+    let open = [x for x in ids if a.book.todo_ix(x) is .Some(i) && a.is_open(a.book.todos[i])]
+    let undo = a.book.move_all_before(open, before)
+    a.did(open.len(), false, "Moved ${ding.how_many(open.len())}", move undo, mut cmds)
 }

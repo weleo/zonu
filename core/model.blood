@@ -209,26 +209,15 @@ pub fn Book.add(mut b: ding.Book, move t: ding.Todo) -> u64 {
 /// Checks a to-do off, or brings it back. Completing a repeating one makes the next occurrence.
 pub fn Book.toggle_done(mut b: ding.Book, id: u64, today: i64, minute: i64) {
     let .Some(i) = b.todo_ix(id) else { return }
-    if b.todos[i].is_done() {
-        b.todos[i].done_at = .None
-        let next = b.todos[i].next
-        b.todos[i].next = 0
-        if next == 0 { return }
-        if b.todo_ix(next) is .Some(n) {
-            if b.todos[n].is_done() {
-                // The series has moved on, so this one stays a single to-do.
-                b.todos[i].repeat = .None
-            } else {
-                let _ = ding.pull(mut b.todos, n)
-            }
-        }
-        return
-    }
-    b.todos[i].done_at = .Some(minute)
-    let (.Some(due), .Some(rep)) = (b.todos[i].due, b.todos[i].repeat) else { return }
+    let _ = b.set_done([id], !b.todos[i].is_done(), today, minute)
+}
+
+/// The next one of a repeating to-do that has just been completed. It has no id yet.
+pub fn Todo.occurrence(t: ding.Todo, today: i64, minute: i64) -> Option<ding.Todo> {
+    let (.Some(due), .Some(rep)) = (t.due, t.repeat) else { return .None }
     let next_due = ding.dates.advance(due, rep, today)
-    let copy = b.todos[i].clone()
-    copy.id = b.fresh_id()
+    let copy = t.clone()
+    copy.id = 0
     copy.created = minute
     copy.done_at = .None
     copy.due = .Some(next_due)
@@ -240,30 +229,19 @@ pub fn Book.toggle_done(mut b: ding.Book, id: u64, today: i64, minute: i64) {
     copy.comments = []
     copy.next = 0
     for s in mut copy.steps { s.done = false }
-    b.todos[i].next = copy.id
-    ding.put(mut b.todos, i, move copy)
-}
-
-pub fn Book.toggle_star(mut b: ding.Book, id: u64) {
-    let .Some(i) = b.todo_ix(id) else { return }
-    b.todos[i].starred = !b.todos[i].starred
-    if b.todos[i].starred && b.prefs.star_on_top {
-        let .Some(t) = ding.pull(mut b.todos, i) else { return }
-        ding.put(mut b.todos, 0, move t)
-    }
+    .Some(move copy)
 }
 
 /// Sets or clears the due date. A to-do without one can't repeat.
 pub fn Book.set_due(mut b: ding.Book, id: u64, due: Option<i64>) {
-    let .Some(i) = b.todo_ix(id) else { return }
-    b.todos[i].due = due
+    if b.todo_ix(id) is .Some(i) { b.todos[i].set_due(due) }
+}
+
+pub fn Todo.set_due(mut t: ding.Todo, due: Option<i64>) {
+    t.due = due
     match due {
-        .None => b.todos[i].repeat = .None
-        .Some(d) => {
-            if b.todos[i].repeat is .Some(r) {
-                b.todos[i].repeat = .Some(ding.Repeat { anchor: ding.dates.day_of_month(d), ..r })
-            }
-        }
+        .None => t.repeat = .None
+        .Some(d) => if t.repeat is .Some(r) { t.repeat = .Some(ding.Repeat { anchor: ding.dates.day_of_month(d), ..r }) }
     }
 }
 
@@ -286,22 +264,7 @@ pub fn Book.set_reminder(mut b: ding.Book, id: u64, at: Option<i64>) {
     b.todos[i].reminded = false
 }
 
-pub fn Book.move_to_list(mut b: ding.Book, id: u64, list: u64) {
-    let .Some(i) = b.todo_ix(id) else { return }
-    if b.list_ix(list) is .None || b.todos[i].list == list { return }
-    let .Some(t) = ding.pull(mut b.todos, i) else { return }
-    t.list = list
-    ding.put(mut b.todos, 0, move t)
-}
-
-/// Moves `id` in front of `before`, or behind everything when `before` is 0.
-pub fn Book.move_before(mut b: ding.Book, id: u64, before: u64) {
-    if id == before { return }
-    let .Some(i) = b.todo_ix(id) else { return }
-    let .Some(t) = ding.pull(mut b.todos, i) else { return }
-    let at = b.todo_ix(before) ?? b.todos.len()
-    ding.put(mut b.todos, at, move t)
-}
+pub fn Book.move_to_list(mut b: ding.Book, id: u64, list: u64) { let _ = b.move_all_to_list([id], list) }
 
 @derive(Copy, Eq, Show)
 pub enum Order { Name, Due, Created, Starred }
@@ -372,56 +335,53 @@ pub fn Book.drop_folder(mut b: ding.Book, id: u64) {
     b.folders.retain { f => f.id != id }
 }
 
-/// What a deletion took away, kept so it can be undone.
+/// Where a to-do stood: how many came before it, and the nearest one above it that stays, or 0.
+@derive(Copy, Eq)
+pub struct Spot {
+    pub id: u64
+    pub at: u64
+    pub after: u64
+}
+
+/// One thing about a to-do as it was before it changed.
+@derive(Copy, Eq)
+pub enum Before {
+    Done { at: Option<i64>, next: u64, repeat: Option<ding.Repeat> }
+    Starred { on: bool }
+    Due { day: Option<i64>, repeat: Option<ding.Repeat> }
+    In { list: u64 }
+}
+
+@derive(Copy, Eq)
+pub struct Was {
+    pub id: u64
+    pub what: ding.Before
+}
+
+/// What an action took away or changed, kept so it can be undone. See core/many.blood.
 @derive(Eq)
 pub struct Removed {
     pub label: str
     /// The deleted list and where it stood.
     pub list: Option<ding.List> = .None
     pub list_at: u64 = 0
+    /// Deleted to-dos.
     pub todos: Vec<ding.Todo> = []
-    /// Where each of `todos` stood, in ascending order.
-    pub spots: Vec<u64> = []
-}
-
-pub fn Book.remove_todo(mut b: ding.Book, id: u64) -> Option<ding.Removed> {
-    let .Some(i) = b.todo_ix(id) else { return .None }
-    let .Some(t) = ding.pull(mut b.todos, i) else { return .None }
-    let r = ding.Removed { label: t.title.clone() }
-    r.todos.push(move t)
-    r.spots.push(i)
-    .Some(move r)
+    /// Where the deleted ones stood, and those that only moved, from top to bottom.
+    pub spots: Vec<ding.Spot> = []
+    /// What changed on the ones that stayed.
+    pub was: Vec<ding.Was> = []
 }
 
 pub fn Book.remove_list(mut b: ding.Book, id: u64) -> Option<ding.Removed> {
     if id == INBOX { return .None }
     let .Some(at) = b.list_ix(id) else { return .None }
+    let r = b.remove_todos([t.id for t in b.todos if t.list == id])
     let .Some(l) = ding.pull(mut b.lists, at) else { return .None }
-    let r = ding.Removed { label: l.name.clone(), list_at: at }
+    r.label = l.name.clone()
     r.list = .Some(move l)
-    let keep: Vec<ding.Todo> = []
-    let i: u64 = 0
-    for t in move std.mem.take(mut b.todos) {
-        if t.list == id {
-            r.todos.push(move t)
-            r.spots.push(i)
-        } else {
-            keep.push(move t)
-        }
-        i += 1
-    }
-    b.todos = move keep
+    r.list_at = at
     .Some(move r)
-}
-
-pub fn Book.restore(mut b: ding.Book, move r: ding.Removed) {
-    let ding.Removed { list, list_at, todos, spots, .. } = move r
-    if move list is .Some(l) { ding.put(mut b.lists, list_at, move l) }
-    let k: u64 = 0
-    for t in move todos {
-        ding.put(mut b.todos, spots[k], move t)
-        k += 1
-    }
 }
 
 /// Reminders that are due by `minute`, marked so they go off once.
