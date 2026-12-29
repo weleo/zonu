@@ -1,7 +1,8 @@
 # Parity with Wunderlist 3 on the Mac
 
 What Wunderlist 3 (2014 to summer 2015) looked like and did, taken from period screenshots and reviews, and where Ding
-stands. Ding keeps its own name, icon, pictures and sound; Wunderlist's name, logo and photos are never used.
+stands. Ding keeps its own name, pictures and sound; Wunderlist's name, logo and photos are never used. The icon is a
+nod to the original's red ribbon, drawn anew with Ding's bell where the star was.
 
 ## The window
 
