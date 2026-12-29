@@ -31,7 +31,7 @@ which is the safe way to try things out.
 | ------- | ----------------------------------------------------------------------------- |
 | `core/` | To-dos, dates, the quick-add parser, app state and every action. No window    |
 | `view/` | What is drawn. Colours, sizes and motion are in `look.blood`                  |
-| `art/`  | The bell, the wallpapers and the chime, all made in code                      |
+| `art/`  | The icon, the wallpapers and the chime, all made in code                      |
 | `mac/`  | The app bundle, and the few lines of Objective-C that watch for light and dark |
 | `site/` | The website                                                                   |
 | `tools/`| `ding.shot.main` draws screenshots, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork |
