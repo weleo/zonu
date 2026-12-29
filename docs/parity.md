@@ -56,6 +56,7 @@ Shortcuts then: ⌘N to-do, ⌘L list, ⌘F search, ⌘D complete, ⌘⌫ delete
 ⌘1 normal view, ⌘2 without the sidebar, ⌘3 mini.
 
 On purpose different: nothing moves longer than 200 ms (the web client took 300 to 400), and dark mode, which didn't exist.
+Quick Add also says which list a to-do it found is in.
 
 ## Sources
 

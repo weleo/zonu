@@ -1,0 +1,168 @@
+/// The menu bar: what its items say, their shortcuts, and what each one does. `mac/menu.m` puts them
+/// into the menus the toolkit makes and hands back the number of the one that was chosen.
+namespace ding.menu
+
+@derive(Copy, Eq, Show)
+pub enum Item {
+    Line
+    Prefs
+    NewTodo
+    NewList
+    QuickAdd
+    Print
+    Mail
+    Find
+    Copy
+    Paste
+    Side
+    NoSide
+    Go { to: ding.Place }
+    Complete
+    Star
+    /// Due this many days from today, or no longer due.
+    Due { days: Option<i64> }
+    Delete
+    Main
+    Website
+}
+
+/// `keys` are the modifiers: 1 for ⌘, 2 for ⇧, 4 for ⌥, 8 for ⌃.
+struct Row { item: ding.menu.Item, title: str = "", key: str = "", keys: u64 = 1 }
+
+/// The menus from left to right. The rows of a menu that is already there go behind its item `after`.
+struct Menu { title: str, after: str = "", rows: Vec<Row> }
+
+/// A click on Ding in the Dock comes in like a choice from the menu.
+pub const DOCK: u32 = 63
+
+fn menus() -> Vec<Menu> {
+    [
+        Menu { title: "Ding", rows: [Row { item: .Prefs, title: "Preferences…", key: "," }, Row { item: .Line }] }
+        Menu { title: "File", rows: [
+            Row { item: .NewTodo, title: "New To-Do", key: "n" }
+            Row { item: .NewList, title: "New List…", key: "l" }
+            Row { item: .QuickAdd, title: "Quick Add", key: "w", keys: 12 }
+            Row { item: .Line }
+            Row { item: .Print, title: "Print…", key: "p" }
+            Row { item: .Mail, title: "Mail List…", key: "e" }
+        ] }
+        Menu { title: "Edit", after: "Select All", rows: [
+            Row { item: .Line }
+            Row { item: .Copy, title: "Copy List", key: "c", keys: 3 }
+            Row { item: .Paste, title: "Paste as To-Dos", key: "v", keys: 3 }
+            Row { item: .Line }
+            Row { item: .Find, title: "Find…", key: "f" }
+        ] }
+        Menu { title: "View", rows: [
+            Row { item: .Side, title: "Show Sidebar", key: "1" }
+            Row { item: .NoSide, title: "Hide Sidebar", key: "2" }
+            Row { item: .Line }
+            Row { item: .Go { to: .List { id: ding.INBOX } }, title: "Inbox" }
+            Row { item: .Go { to: .Today }, title: "Today" }
+            Row { item: .Go { to: .Week }, title: "Week" }
+            Row { item: .Go { to: .Starred }, title: "Starred" }
+            Row { item: .Go { to: .All }, title: "All" }
+            Row { item: .Go { to: .Done }, title: "Completed" }
+            Row { item: .Line }
+        ] }
+        Menu { title: "To-Do", rows: [
+            Row { item: .Complete, title: "Complete", key: "d" }
+            Row { item: .Star, title: "Star" }
+            Row { item: .Line }
+            Row { item: .Due { days: .Some(0) }, title: "Due Today" }
+            Row { item: .Due { days: .Some(1) }, title: "Due Tomorrow" }
+            Row { item: .Due { days: .None }, title: "Remove Due Date" }
+            Row { item: .Line }
+            Row { item: .Delete, title: "Delete", key: "\u{8}" }
+        ] }
+        Menu { title: "Window", after: "Close", rows: [
+            Row { item: .Line }
+            Row { item: .Main, title: "Main Window", key: "0" }
+        ] }
+        Menu { title: "Help", rows: [Row { item: .Website, title: "Ding Website" }] }
+    ]
+}
+
+/// Every item in the order of the menus. Its number is its place in here plus one.
+fn items() -> Vec<ding.menu.Item> {
+    let out: Vec<ding.menu.Item> = []
+    for m in menus() { for r in m.rows { if !(r.item is .Line) { out.push(r.item) } } }
+    out
+}
+
+pub fn item(n: u32) -> Option<ding.menu.Item> {
+    if n == 0 { return .None }
+    items().get_cloned(n.to_u64() - 1)
+}
+
+/// The menus as `mac/menu.m` reads them, a line each: `>title⇥after`, then `number⇥title⇥key⇥modifiers`,
+/// with number 0 for a separator.
+pub fn sheet() -> str {
+    let out = ""
+    let n: u64 = 0
+    for m in menus() {
+        out.push(">${m.title}\t${m.after}\n")
+        for r in m.rows {
+            if r.item is .Line { out.push("0\n") } else {
+                n += 1
+                out.push("$n\t${r.title}\t${r.key}\t${r.keys}\n")
+            }
+        }
+    }
+    out
+}
+
+/// Which items can be chosen and which have a tick, one bit for each number.
+pub fn state(a: ding.App) -> (u64, u64) {
+    let can: u64 = 0
+    let on: u64 = 0
+    let bit: u64 = 1
+    // A dialog has the window to itself until it is closed.
+    let free = a.popup is .None
+    let ids = a.targets()
+    let any = free && !ids.is_empty()
+    let rows = free && ding.share.parts(a).any({ p => !p.ids.is_empty() })
+    for i in items() {
+        bit = bit << 1
+        if (match i { .Print | .Mail | .Copy => rows, .Complete | .Star | .Due { .. } | .Delete => any, .QuickAdd | .Main | .Website => true, _ => free }) { can = can | bit }
+        if (match i {
+            .Go { to } => a.place == to && a.query.is_empty()
+            .Complete => any && !a.will_complete(ids)
+            .Star => any && !a.will_star(ids)
+            _ => false
+        }) { on = on | bit }
+    }
+    (can, on)
+}
+
+/// What choosing `i` sends. All but Quick Add and the website happens in the main window, so that opens first.
+pub fn msgs(a: ding.App, i: ding.menu.Item) -> Vec<ding.Msg> {
+    // With Quick Add open, these two switch it over.
+    if a.bar.up is .Some(_) {
+        if i is .NewTodo { return [.Bar { act: .Find { on: false } }] }
+        if i is .Find { return [.Bar { act: .Find { on: true } }] }
+    }
+    let out: Vec<ding.Msg> = match i {
+        .Line => return []
+        .Website => return [.Visit { spot: .Site }]
+        .QuickAdd => return [.Bar { act: .Call }]
+        .Main => []
+        .Prefs => [.Popup { to: .Prefs }]
+        .NewTodo => [.FocusAdd]
+        .NewList => [.NewList]
+        .Print => [.Print]
+        .Mail => [.Mail]
+        .Find => [.FocusSearch]
+        .Copy => [.Copy]
+        .Paste => [.Paste]
+        .Side => [.Side { hidden: false }]
+        .NoSide => [.Side { hidden: true }]
+        .Go { to } => [.Go { to }]
+        .Complete => [.Act { what: .Done }]
+        .Star => [.Act { what: .Star }]
+        .Due { days } => [.Act { what: .Due { day: match days { .Some(n) => .Some(a.today + n), .None => .None } } }]
+        .Delete => [.Act { what: .Delete }]
+    }
+    if !a.window || i is .Main { ding.put(mut out, 0, .Window { open: true }) }
+    out
+}
