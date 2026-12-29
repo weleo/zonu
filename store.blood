@@ -1,0 +1,75 @@
+/// Keeping the book on disk: one JSON file in Application Support.
+namespace ding.store
+
+/// `~/Library/Application Support/Ding`, or the folder named by `DING_HOME`.
+pub fn folder() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("DING_HOME") is .Some(dir) { return dir }
+    std.path.join(std.sys.home_dir() ?? ".", "Library/Application Support/Ding")
+}
+
+pub fn file(dir: str) -> str { std.path.join(dir, "ding.json") }
+
+pub enum Opened {
+    Book { book: ding.Book }
+    /// The file made no sense. It was kept as `kept` and a new book started.
+    Damaged { kept: str }
+    /// The file is there but can't be read, so nothing may be written over it.
+    Closed { why: str }
+}
+
+pub fn load(dir: str, today: i64, minute: i64) -> Opened needs { std.sys.Fs } {
+    let path = file(dir)
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { return .Book { book: starter(today, minute) } }
+            return .Closed { why: "$kind" }
+        }
+        std.Malformed { .. } => return set_aside(dir, minute)
+    }
+    match try std.json.decode<ding.Book>(text) {
+        .Ok(found) => {
+            let book = found.clone()
+            book.mend()
+            .Book { book: move book }
+        }
+        .Err(_) => set_aside(dir, minute)
+    }
+}
+
+fn set_aside(dir: str, minute: i64) -> Opened needs { std.sys.Fs } {
+    let kept = std.path.join(dir, "ding-damaged-$minute.json")
+    try {
+        std.sys.Fs.rename(file(dir), kept)?
+        .Damaged { kept: move kept }
+    } catch { e => .Closed { why: "${e.kind}" } }
+}
+
+/// Writes the book in one step, so a crash leaves the old file or the new one and never half of one.
+/// `sure` also waits until it has reached the disk.
+pub fn save(dir: str, book: ding.Book, sure: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.json.encode(book)
+    if sure { std.sys.Fs.write(file(dir), std.bytes.of_str(text))? } else { std.sys.Fs.write_atomic(file(dir), text)? }
+}
+
+/// The first book: a few to-dos that explain Ding by being done.
+pub fn starter(today: i64, minute: i64) -> ding.Book {
+    let b = ding.Book.new()
+    b.prefs.add_on_top = false
+    let groceries = b.add_list("Groceries")
+    let films = b.add_list("Movies to watch")
+    let work = b.add_list("Work")
+    let hints: [(str, bool); 5] = [
+        ("Tick the box and listen", false)
+        ("Click a to-do to add a date, subtasks or a note", false)
+        ("Type “call Grandma tomorrow” in the bar above", true)
+        ("Drag a to-do onto a list on the left to move it", false)
+        ("Pick another picture with the Scene button", false)
+    ]
+    for h in hints { b.add(ding.Todo { id: 0, list: ding.INBOX, title: h.0.clone(), starred: h.1, created: minute }) }
+    b.todos[1].due = .Some(today)
+    for name in ["Bread", "Coffee beans", "Apples"] { b.add(ding.Todo { id: 0, list: groceries, title: name.clone(), created: minute }) }
+    for name in ["Paddington 2", "Good Bye, Lenin!"] { b.add(ding.Todo { id: 0, list: films, title: name.clone(), created: minute }) }
+    b.add(ding.Todo { id: 0, list: work, title: "Plan the week", created: minute })
+    b.prefs.add_on_top = true
+    b
+}
