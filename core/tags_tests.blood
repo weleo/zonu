@@ -1,0 +1,132 @@
+namespace ding.tags_tests
+
+fn tags(title: str) -> str { std.text.join([title[at.0..at.1].clone() for at in ding.tags.find(title)], " ") }
+
+test "a tag is a # and a word with a letter in it" {
+    assert ding.tags.find("Paint #home") == [(6, 11)]
+    assert tags("#home and #work") == "#home #work"
+    assert tags("#2024-taxes #to_do #1st") == "#2024-taxes #to_do #1st"
+    assert tags("Call (#mum) [#family] {#x}") == "#mum #family #x"
+    assert tags("#home, #work. #done!") == "#home #work #done"
+    assert tags("a\t#tab\n#line\u{a0}#nbsp") == "#tab #line #nbsp"
+}
+
+test "these are no tags" {
+    for title in ["", "#", "# home", "C#", "Learn C# today", "#1", "Ticket #1234", "#2024-12", "#-", "#_", "a#b", "me@x.org#home", "##home", "-#home", "#!"] {
+        assert tags(title) == ""
+    }
+    assert tags("#home#work") == "#home"
+    assert tags("# #home") == "#home"
+}
+
+test "tags in any script keep their accents and stop at emoji" {
+    assert tags("#Größe #été #дом #買い物 #ελιά") == "#Größe #été #дом #買い物 #ελιά"
+    // An e and an accent of its own, as file names have it.
+    assert tags("#cafe\u{301} now") == "#cafe\u{301}"
+    assert tags("#हिन्दी सीखो") == "#हिन्दी"
+    assert tags("#home🏠") == "#home"
+    assert tags("🏠 #home") == "#home"
+    assert tags("🏠#home") == ""
+    assert ding.tags.find("ü #ö") == [(3, 6)]
+}
+
+test "a whole tag matches whatever its case, a longer one doesn't" {
+    assert ding.tags.has("Paint #Home", "#home")
+    assert ding.tags.has("Paint #ÄRGER", "#ärger")
+    assert !ding.tags.has("Sums #homework", "#home")
+    assert !ding.tags.has("Sums #home-work", "#home")
+    assert !ding.tags.has("Go home", "#home")
+}
+
+fn app(titles: [str]) -> ding.App {
+    let b = ding.Book.new()
+    b.prefs.add_on_top = false
+    for t in titles { b.add(ding.Todo { id: 0, list: ding.INBOX, title: t.clone() }) }
+    ding.App { book: move b }
+}
+
+fn found(mut a: ding.App, text: str) -> str {
+    let cmds = ui.Cmds.new<ding.Msg>()
+    a.update(.Search { text: text.clone() }, mut cmds)
+    std.text.join([a.book.todos[a.book.todo_ix(id) ?? 99].title.clone() for id in a.visible()], "|")
+}
+
+test "searching for a tag finds that tag only" {
+    let a = app(["Paint #home", "Sums #homework", "Go home", "Milk #HOME #shop", "Learn C#"])
+    assert found(mut a, "#home") == "Paint #home|Milk #HOME #shop"
+    assert found(mut a, " #home ") == "Paint #home|Milk #HOME #shop"
+    assert found(mut a, "#home #shop") == "Milk #HOME #shop"
+    assert found(mut a, "#home pai") == "Paint #home"
+    assert found(mut a, "home") == "Paint #home|Sums #homework|Go home|Milk #HOME #shop"
+    // Not a tag, so it is looked up as it stands.
+    assert found(mut a, "c#") == "Learn C#"
+    assert found(mut a, "#gone") == ""
+}
+
+test "tags in use are counted once for each to-do" {
+    let a = app(["Paint #home", "Milk #Shop #home", "Bread #shop #shop", "Nap #a", "Learn C#", "Oil #home"])
+    assert [t.name.clone() for t in a.tags()] == ["home", "Shop", "a"]
+    assert [t.count for t in a.tags()] == [3, 2, 1]
+    assert app(["Nothing"]).tags().is_empty()
+}
+
+fn hints(a: ding.App, text: str) -> str { std.text.join([t.name.clone() for t in a.tag_hints(text)], " ") }
+
+test "a tag being typed is found at the end only" {
+    assert ding.tags.typing("Milk #") == .Some(5)
+    assert ding.tags.typing("Milk #sh") == .Some(5)
+    assert ding.tags.typing("Grüße (#ä") == .Some(9)
+    for text in ["", "Milk", "Milk #sh ", "C#", "C#a", "#shop milk", "#shop,", "a#sh", "##"] { assert ding.tags.typing(text) is .None }
+}
+
+test "hints begin like what is typed, most used first, five at most" {
+    let a = app(["1 #home", "2 #Home #house", "3 #hold", "4 #house #work", "5 #house", "6 #ärger", "7 #x1 #x2 #x3 #x4 #x5 #x6"])
+    assert hints(a, "Paint #ho") == "house home hold"
+    assert hints(a, "Paint #HOU") == "house"
+    assert hints(a, "Paint #Ä") == "ärger"
+    assert hints(a, "Paint #") == "house home hold work x1"
+    assert hints(a, "Paint #x") == "x1 x2 x3 x4 x5"
+    // What is there already, or finished, needs no hint.
+    assert hints(a, "Paint #home #ho") == "house hold"
+    assert hints(a, "Paint #home") == ""
+    assert hints(a, "Paint #home ") == "" && hints(a, "Paint ho") == "" && hints(a, "#zebra") == ""
+}
+
+test "a hint finishes the tag in the add bar" {
+    let a = app(["Milk #shop"])
+    let cmds = ui.Cmds.new<ding.Msg>()
+    a.update(.Draft { text: "Oil #sh" }, mut cmds)
+    a.update(.DraftTag { name: "shop" }, mut cmds)
+    assert a.draft == "Oil #shop "
+    a.update(.Add, mut cmds)
+    assert ding.tags.has(a.book.todos[1].title, "#shop")
+    a.update(.Draft { text: "Oil" }, mut cmds)
+    a.update(.DraftTag { name: "shop" }, mut cmds)
+    assert a.draft == "Oil"
+}
+
+/// How many to-dos a search for `text` finds.
+fn hits(mut a: ding.App, text: str) -> u64 {
+    let cmds = ui.Cmds.new<ding.Msg>()
+    a.update(.Search { text: text.clone() }, mut cmds)
+    a.visible().len()
+}
+
+test "searching for #home finds whole tags only, wherever they are written" {
+    let b = ding.Book.new()
+    b.add(ding.Todo { id: 0, list: ding.INBOX, title: "Paint (#Home)" })
+    b.add(ding.Todo { id: 0, list: ding.INBOX, title: "Sums #homework" })
+    b.add(ding.Todo { id: 0, list: ding.INBOX, title: "Essay", note: "For #homework and #home-work" })
+    b.add(ding.Todo { id: 0, list: ding.INBOX, title: "Shelves", note: "#homework, no: #home" })
+    b.add(ding.Todo { id: 0, list: ding.INBOX, title: "Maths", steps: [ding.Step { id: 1, title: "#homework page 3" }] })
+    b.add(ding.Todo { id: 0, list: ding.INBOX, title: "Boiler", steps: [ding.Step { id: 2, title: "Ring them #home" }] })
+    b.add(ding.Todo { id: 0, list: ding.INBOX, title: "Chess", comments: [ding.Comment { id: 3, text: "a#home is none", at: 0 }] })
+    b.add(ding.Todo { id: 0, list: ding.INBOX, title: "Room #5, 2nd floor" })
+    let a = ding.App { book: move b }
+    assert hits(mut a, "#home") == 3 && hits(mut a, "#HOME") == 3
+    assert a.book.todos[a.book.todo_ix(a.visible()[0]) ?? 9].title == "Paint (#Home)"
+    assert hits(mut a, "#homework") == 4
+    assert hits(mut a, "#home paint") == 1 && hits(mut a, "paint #homework") == 0
+    // No tag, so ordinary text, and a word without its # still finds all of them.
+    assert hits(mut a, "#5") == 1 && hits(mut a, "home") == 7
+}
