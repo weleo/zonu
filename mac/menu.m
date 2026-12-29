@@ -99,14 +99,14 @@ static NSInteger popped;
 - (void)pop:(NSMenuItem *)item { popped = item.tag; }
 @end
 
-// Shows a menu at a point of the main window, counted from its upper left corner, and returns the number of
+// Shows a menu at a point of the window that is in use, counted from its upper left corner, and returns the number of
 // the line that was chosen, or 0. Everything else waits meanwhile, as in every app with an open menu.
 // `how` is 0 when the point is the menu's corner, 1 when it is the middle of its lower edge, and 2 when the
 // line with the tick belongs there. The lines come from core/pop.blood.
 uint32_t ding_pop(const uint8_t *sheet, size_t length, int32_t x, int32_t y, uint32_t how) {
     @autoreleasepool {
-        NSView *view = nil;
-        for (NSWindow *window in NSApp.windows) if (window.toolbar && window.visible) view = window.contentView;
+        NSView *view = NSApp.keyWindow.toolbar ? NSApp.keyWindow.contentView : nil;
+        if (!view) for (NSWindow *window in NSApp.windows) if (window.toolbar && window.visible) view = window.contentView;
         if (!view) return 0;
         DingPop *target = [DingPop new];
         NSMenu *menu = [NSMenu new];

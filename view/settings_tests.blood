@@ -1,0 +1,155 @@
+/// The window with the settings, driven with a pointer and a keyboard but no window.
+namespace ding.settings_view_tests
+
+fn draw(a: ding.App, mut v: ui.View<ding.Msg>) { ding.settings_view.draw(a, mut v) }
+
+fn settle(mut w: ui.Scene<ding.Msg>, a: ding.App) {
+    let shell = ui.FakeShell {}
+    for _ in 0..4 { w.step_with(a, mut shell, ui.OutlineText {}, draw) }
+}
+
+fn open(a: ding.App) -> ui.Scene<ding.Msg> {
+    let w = ui.Scene.open<ding.Msg>(1024, ding.settings_view.WIDE, ding.settings_view.TALL)
+    w.prefer(.Instant)
+    settle(mut w, a)
+    w
+}
+
+fn send(mut w: ui.Scene<ding.Msg>, mut a: ding.App, move msg: ding.Msg) {
+    let cmds = ui.Cmds.new<ding.Msg>()
+    a.update(move msg, mut cmds)
+    w.invalidate()
+    settle(mut w, a)
+}
+
+fn press(mut w: ui.Scene<ding.Msg>, mut a: ding.App, key: ui.KeyIn) {
+    w.input_with(mut a, .Key { key }, draw, ding.view_tests.on)
+    settle(mut w, a)
+}
+
+fn hit(mut w: ui.Scene<ding.Msg>, mut a: ding.App, id: ui.Id) {
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    for input in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] { w.input_with(mut a, input, draw, ding.view_tests.on) }
+    settle(mut w, a)
+}
+
+/// Takes the line of the menu that is open.
+fn choose(mut w: ui.Scene<ding.Msg>, mut a: ding.App, title: str) {
+    for l in ding.pop.lines(a) { if l.title == title && l.msg is .Some(m) { send(mut w, mut a, m.clone()); return } }
+    assert false
+}
+
+fn tab(i: u64) -> ui.Id { ui.key("settings").child("bar").child("line").child("tab").index(i) }
+
+test "⌘, opens the window with the settings, again to the front, and esc closes it" {
+    let a = ding.sheets_tests.start()
+    let main = ding.sheets_tests.open(a)
+    ding.view_tests.press(mut main, mut a, .Char { ch: ',' }, ui.Mods { cmd: true })
+    assert a.settings && a.want_settings && a.popup is .None
+    a.want_settings = false
+    ding.view_tests.press(mut main, mut a, .Char { ch: ',' }, ui.Mods { cmd: true })
+    assert a.settings && a.want_settings
+    // The main window can be used meanwhile.
+    ding.view_tests.press(mut main, mut a, .Char { ch: 'l' }, ui.Mods { cmd: true })
+    assert a.popup is .EditList && a.settings
+    let w = open(a)
+    press(mut w, mut a, .Escape)
+    assert !a.settings && a.popup is .EditList
+}
+
+test "a page is there at once, and nothing of the one before is left" {
+    let a = ding.sheets_tests.start()
+    let w = ui.Scene.open<ding.Msg>(1024, ding.settings_view.WIDE, ding.settings_view.TALL)
+    settle(mut w, a)
+    for i in 0..5u64 {
+        hit(mut w, mut a, tab(i))
+        assert a.tab == ding.TABS[i]
+        assert w.rect_of(ding.prefs_page(a.tab)) is .Some(_)
+        assert w.slab.shown.id.len() == w.slab.v.decl.len()
+    }
+}
+
+test "the tabs take clicks from the title bar, and the rest of it moves the window" {
+    let a = ding.sheets_tests.start()
+    let w = open(a)
+    let n: u64 = 0
+    for h in w.slab.out.hits {
+        if !h.overlay { continue }
+        // Clear of the window's own buttons, and inside of the bar.
+        assert h.at.x > 72.0 && h.at.y >= 0.0 && h.at.y + h.at.h <= 40.0
+        n += 1
+    }
+    assert n >= 5
+}
+
+test "a switch answers to its whole line" {
+    let a = ding.sheets_tests.start()
+    let w = open(a)
+    let page = ding.prefs_page(.General)
+    let before = (a.book.prefs.sound, a.book.prefs.add_on_top, a.book.prefs.star_on_top)
+    for key in ["sound", "top", "star"] { hit(mut w, mut a, page.child(key)) }
+    assert a.book.prefs.sound != before.0 && a.book.prefs.add_on_top != before.1 && a.book.prefs.star_on_top != before.2 && a.dirty
+}
+
+test "the menu of a smart list belongs to its button and ticks what counts" {
+    let a = ding.sheets_tests.start()
+    a.tab = .SmartLists
+    for place in ding.SMART {
+        for shown in ding.SHOWN {
+            a.book.prefs.smart.set(place, shown)
+            a.popup = .Shown { place }
+            assert ding.pop.spot(a.popup) == .Some(.On { id: ding.shown_button(place) })
+            // `main` puts the menu by the words of the button.
+            let w = open(a)
+            assert w.rect_of(ding.shown_button(place).child("t")) is .Some(_)
+            let lines = ding.pop.lines(a)
+            assert lines.len() == ding.SHOWN.len()
+            for i in 0..lines.len() { assert lines[i].on == (ding.SHOWN[i] == shown) && lines[i].title == ding.settings_view.shown_name(ding.SHOWN[i]) }
+        }
+    }
+}
+
+test "a smart list is hidden from its menu, with the pointer" {
+    let a = ding.sheets_tests.start()
+    a.tab = .SmartLists
+    let w = open(a)
+    hit(mut w, mut a, ding.shown_button(.Week))
+    assert a.popup == .Shown { place: .Week }
+    choose(mut w, mut a, "Hidden")
+    assert a.popup is .None && a.book.prefs.smart.week is .Never && a.dirty
+    // Left without a choice, only the menu goes.
+    hit(mut w, mut a, ding.shown_button(.All))
+    send(mut w, mut a, ding.pop.leave(a))
+    assert a.popup is .None && a.book.prefs.smart.all is .Always
+}
+
+test "the settings work with keys alone" {
+    let a = ding.sheets_tests.start()
+    a.tab = .SmartLists
+    let w = open(a)
+    // Past the five tabs.
+    for _ in 0..6u64 { press(mut w, mut a, .Tab) }
+    assert w.focused() == ding.shown_button(.Starred)
+    press(mut w, mut a, .Down)
+    assert a.popup == .Shown { place: .Starred }
+    choose(mut w, mut a, "Hidden")
+    assert a.book.prefs.smart.starred is .Never && w.focused() == ding.shown_button(.Starred)
+    press(mut w, mut a, .Enter)
+    assert a.popup is .Shown { .. }
+}
+
+test "nothing in the settings sticks out, overlaps or is hard to read, by day and by night" {
+    let none: Vec<str> = []
+    for dark in [false, true] {
+        let a = ding.sheets_tests.start()
+        a.colors = ding.sheets_tests.calm(dark)
+        a.home = "/Volumes/A disk with a long name/and a folder in it/and one more/and yet another one/Ding"
+        a.book.prefs.smart.set(.Week, .Never)
+        let w = open(a)
+        for t in ding.TABS {
+            send(mut w, mut a, .Tab { to: t })
+            assert ding.sheets_tests.faults_in(w, ui.key("settings"), "settings", dark) == none
+        }
+    }
+}
