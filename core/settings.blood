@@ -1,0 +1,164 @@
+/// The preferences, and the dialogs that name lists and folders.
+namespace ding
+
+/// The same number stands in package.blood and mac/Info.plist.
+pub const VERSION: str = "0.1.0"
+pub const SITE: str = "https://ding-gules.vercel.app"
+
+/// The pages of the preferences.
+@derive(Copy, Eq, Show)
+pub enum Tab { General, Shortcuts, SmartLists, Notifications, About }
+
+/// All of them, in the order they stand in.
+pub const TABS: [ding.Tab; 5] = [.General, .Shortcuts, .SmartLists, .Notifications, .About]
+pub fn Tab.ix(t: ding.Tab) -> u64 { ding.TABS.find_index({ x => x == t }) ?? 0 }
+
+/// The smart lists in the order of the sidebar.
+pub const SMART: [ding.Place; 5] = [.Starred, .Today, .Week, .All, .Done]
+/// What can be chosen for each of them, in the order of its menu.
+pub const SHOWN: [ding.Shown; 3] = [.Auto, .Always, .Never]
+
+/// Something outside Ding that a button in the preferences opens.
+@derive(Copy, Eq, Show)
+pub enum Spot { Site, Home }
+
+/// What was done to the text of a name field. The toolkit can't compare the kinds of change, so two
+/// that differ only in their kind count as equal.
+pub struct Typed { pub change: ui.FieldChange }
+
+impl std.Eq for Typed {
+    fn eq(a: Typed, b: Typed) -> bool {
+        let (x, y) = (a.change.selection, b.change.selection)
+        a.change.text == b.change.text && a.change.basis == b.change.basis && x.anchor == y.anchor && x.caret == y.caret
+    }
+}
+
+/// When `place` stands in the sidebar. Lists of the user's own always do.
+pub fn Smart.shown(s: ding.Smart, place: ding.Place) -> ding.Shown {
+    match place {
+        .Starred => s.starred
+        .Today => s.today
+        .Week => s.week
+        .All => s.all
+        .Done => s.done
+        .List { .. } => .Always
+    }
+}
+
+pub fn Smart.set(mut s: ding.Smart, place: ding.Place, shown: ding.Shown) {
+    match place {
+        .Starred => s.starred = shown
+        .Today => s.today = shown
+        .Week => s.week = shown
+        .All => s.all = shown
+        .Done => s.done = shown
+        .List { .. } => {}
+    }
+}
+
+/// Whether `ring` may be heard.
+pub fn Prefs.rings(p: ding.Prefs, ring: ding.Ring) -> bool {
+    match ring {
+        .Done => p.sound
+        .Reminder => p.remind_sound ?? p.sound
+    }
+}
+
+pub fn App.toggle_sound(mut a: ding.App, ring: ding.Ring) {
+    let on = !a.book.prefs.rings(ring)
+    // From here on the two sounds go their own ways.
+    a.book.prefs.remind_sound = .Some(a.book.prefs.rings(.Reminder))
+    match ring {
+        .Done => a.book.prefs.sound = on
+        .Reminder => a.book.prefs.remind_sound = .Some(on)
+    }
+    if on { a.rings.push(ring) }
+    a.dirty = true
+}
+
+/// Sets when a smart list stands in the sidebar. One that is on screen and goes for good makes way for the Inbox.
+pub fn App.show_smart(mut a: ding.App, place: ding.Place, shown: ding.Shown) {
+    a.book.prefs.smart.set(place, shown)
+    a.dirty = true
+    if !(shown is .Never) || a.place != place { return }
+    // Search results are on screen instead, and the list would only come back after them.
+    if !a.query.is_empty() {
+        a.place = .List { id: ding.INBOX }
+        return
+    }
+    let popup = a.popup
+    a.go(.List { id: ding.INBOX })
+    a.popup = popup
+}
+
+/// Opens a popup and puts the focus where its keys start.
+pub fn App.show_popup(mut a: ding.App, to: ding.Popup, mut cmds: ui.Cmds<ding.Msg>) {
+    let from = a.popup
+    a.popup = to
+    match to {
+        // Nothing in these two asks for typing, so the first Tab goes to the first thing in them.
+        .Prefs => cmds.focus(if from is .Shown { place } { ding.shown_button(place) } else { ding.beside("prefs") })
+        .Scenes => cmds.focus(ding.beside("scenes"))
+        .Shown { place } => cmds.focus(ding.shown_item(a.book.prefs.smart.shown(place)))
+        _ => {}
+    }
+}
+
+/// The button in the preferences that says when a smart list is shown, and a line of its menu.
+pub fn shown_button(place: ding.Place) -> ui.Id {
+    ding.prefs_page(.SmartLists).child("smart").index(ding.SMART.find_index({ p => p == place }) ?? 0).child("shown")
+}
+pub fn shown_item(shown: ding.Shown) -> ui.Id {
+    ui.key("root").child("choices").child("at").child("menu").child("item").index(ding.SHOWN.find_index({ s => s == shown }) ?? 0)
+}
+
+pub fn prefs_page(tab: ding.Tab) -> ui.Id { ding.dialog("prefs").child("body").child("page").index(tab.ix()) }
+
+/// Where a dialog or a sheet of view/sheets.blood is drawn, and the page around it.
+pub fn dialog(key: str) -> ui.Id { ui.key("root").child(key).child("center").child("panel") }
+pub fn sheet(key: str) -> ui.Id { ui.key("root").child(key).child("below").child("center").child("hang").child("panel") }
+pub fn beside(key: str) -> ui.Id { ui.key("root").child(key).child("beside") }
+pub fn list_name_field() -> ui.Id { ding.sheet("edit").child("body").child("name") }
+pub fn folder_name_field() -> ui.Id { ding.sheet("folder").child("body").child("name") }
+
+/// The folder called `name`, whatever its case, or 0.
+pub fn Book.folder_named(b: ding.Book, name: str) -> u64 {
+    let q = std.text.lower(name.trim())
+    for f in b.folders { if std.text.lower(f.name) == q { return f.id } }
+    0
+}
+
+/// Opens the dialog that renames folder `id`, with the whole name selected.
+pub fn App.edit_folder(mut a: ding.App, id: u64, mut cmds: ui.Cmds<ding.Msg>) {
+    let .Some(i) = a.book.folder_ix(id) else { return }
+    a.start_naming(a.book.folders[i].name.clone())
+    a.popup = .EditFolder { id }
+    cmds.focus(ding.folder_name_field())
+}
+
+pub fn App.save_folder(mut a: ding.App, id: u64) {
+    let name = a.new_name()
+    if name.is_empty() { return }
+    if a.book.folder_ix(id) is .Some(i) {
+        a.book.folders[i].name = move name
+        a.dirty = true
+    }
+    a.popup = .None
+}
+
+/// Puts `name` in the name field, selected so that typing replaces it.
+pub fn App.start_naming(mut a: ding.App, name: str) {
+    a.naming.set(name)
+    a.naming.select_all()
+}
+
+/// The name as it would be saved.
+pub fn App.new_name(a: ding.App) -> str { a.naming.value.trim().clone() }
+
+/// `path` the way the Finder's people write it, with `~` for the home folder.
+pub fn tilde(path: str, home: str) -> str {
+    if home.is_empty() || !path.starts_with(home) { return path.clone() }
+    let rest = path[home.len()..path.len()]
+    if !rest.is_empty() && !rest.starts_with("/") { return path.clone() }
+    "~$rest"
+}

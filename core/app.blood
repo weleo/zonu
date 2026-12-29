@@ -24,18 +24,20 @@ pub enum Popup {
     Sort { x: f32, y: f32 }
     Scenes
     Prefs
+    /// The menu of a smart list in the preferences, which stay open behind it.
+    Shown { place: ding.Place }
     EditList
     Step { id: u64, x: f32, y: f32 }
+    EditFolder { id: u64 }
 }
 
 @derive(Copy, Eq)
 pub enum Panel { None, Due, Remind }
 
-/// The list being made (`id` 0) or changed in the dialog.
+/// The list being made (`id` 0) or changed in the dialog. Its name is in `App.naming`.
 @derive(Eq)
 pub struct ListDraft {
     pub id: u64 = 0
-    pub name: str = ""
     pub folder: u64 = 0
     /// Typed when the list should go into a folder that doesn't exist yet.
     pub new_folder: str = ""
@@ -112,6 +114,10 @@ pub struct App {
 
     pub popup: ding.Popup = .None
     pub list_draft: ding.ListDraft = ding.ListDraft {}
+    /// The name being typed in the dialog of a list or a folder.
+    pub naming: ui.TextField = ui.TextField {}
+    /// The page of the preferences that was open last.
+    pub tab: ding.Tab = .General
     pub panel: ding.Panel = .None
     /// First day of the month the calendar shows.
     pub month: i64 = 0
@@ -132,11 +138,15 @@ pub struct App {
     /// Light or dark, like the Mac. Set by `main`.
     pub colors: ding.look.Colors = ding.look.Colors {}
 
+    /// Where the to-dos are kept, as the preferences show it. Set by `main`.
+    pub home: str = "~/Library/Application Support/Ding"
+
     // Left for `main`.
     pub dirty: bool = false
     pub rings: Vec<ding.Ring> = []
     pub notices: Vec<str> = []
     pub want_paste: bool = false
+    pub visits: Vec<ding.Spot> = []
     pub file_wishes: Vec<ding.FileWish> = []
     pub jobs: Vec<ding.share.Job> = []
     /// A drop at this point of the window, waiting for `main` to find the list there.
@@ -154,6 +164,7 @@ pub enum Msg {
     Complete { command: str }
     FocusAdd
     FocusSearch
+    Focus { id: ui.Id }
     Escape
 
     Draft { text: str }
@@ -228,13 +239,18 @@ pub enum Msg {
     Side { hidden: bool }
     Sort { by: ding.Order }
     Scene { scene: u64 }
-    Sound
+    Sound { ring: ding.Ring }
     AddOnTop
     StarOnTop
+    Notify
+    Smart { place: ding.Place, shown: ding.Shown }
+    Tab { to: ding.Tab }
+    Visit { spot: ding.Spot }
 
     NewList
     EditList { id: u64 }
-    ListName { text: str }
+    /// Typing in the name field of the list's or the folder's dialog.
+    Naming { typed: ding.Typed }
     ListFolder { id: u64 }
     ListNewFolder { text: str }
     ListSave
@@ -243,6 +259,7 @@ pub enum Msg {
     ListNudge { id: u64, down: bool }
     /// Opens the dialog that renames a folder.
     EditFolder { id: u64 }
+    FolderSave { id: u64 }
     FolderOpen { id: u64 }
     FolderDelete { id: u64 }
     /// Something has been held over a closed folder for a while.
@@ -268,7 +285,6 @@ pub const ROW_STEP: f32 = 48.0
 
 pub fn add_field() -> ui.Id { ui.key("root").child("frame").child("main").child("page").child("add").child("bar").child("field") }
 pub fn search_field() -> ui.Id { ui.key("root").child("frame").child("side").child("top").child("search") }
-pub fn name_field() -> ui.Id { ui.key("root").child("edit").child("center").child("panel").child("name") }
 
 // ---- What is on screen ----
 
@@ -462,7 +478,7 @@ priv fn App.show(mut a: ding.App, id: u64) {
     a.look_at_files(id)
 }
 
-priv fn App.go(mut a: ding.App, to: ding.Place) {
+pub fn App.go(mut a: ding.App, to: ding.Place) {
     a.place = to
     a.query = ""
     a.show_done = false
@@ -509,10 +525,11 @@ priv fn App.editing(mut a: ding.App) -> Option<u64> {
 }
 
 priv fn App.save_list(mut a: ding.App) {
-    let name = a.list_draft.name.trim().clone()
+    let name = a.new_name()
     if name.is_empty() { return }
     let fresh = a.list_draft.new_folder.trim().clone()
-    let folder = if fresh.is_empty() { a.list_draft.folder } else { a.book.add_folder(fresh) }
+    let same = a.book.folder_named(fresh)
+    let folder = if fresh.is_empty() { a.list_draft.folder } else if same != 0 { same } else { a.book.add_folder(fresh) }
     let id = a.list_draft.id
     if id == 0 {
         let made = a.book.add_list(name)
@@ -554,6 +571,7 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             a.popup = .None
             cmds.focus(ding.search_field())
         }
+        .Focus { id } => cmds.focus(id)
         .Escape => {
             if a.carry is .Some(_) {
                 a.give_up()
@@ -748,7 +766,7 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
         .Print => ding.share.print(mut a, mut cmds)
         .Mail => ding.share.mail(mut a, mut cmds)
 
-        .Popup { to } => a.popup = to
+        .Popup { to } => a.show_popup(to, mut cmds)
         .Side { hidden } => a.side_hidden = hidden
         .Sort { by } => {
             a.popup = .None
@@ -761,11 +779,7 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             a.book.prefs.scene = scene
             a.dirty = true
         }
-        .Sound => {
-            a.book.prefs.sound = !a.book.prefs.sound
-            if a.book.prefs.sound { a.rings.push(.Done) }
-            a.dirty = true
-        }
+        .Sound { ring } => a.toggle_sound(ring)
         .AddOnTop => {
             a.book.prefs.add_on_top = !a.book.prefs.add_on_top
             a.dirty = true
@@ -774,20 +788,32 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             a.book.prefs.star_on_top = !a.book.prefs.star_on_top
             a.dirty = true
         }
+        .Notify => {
+            a.book.prefs.notify = !a.book.prefs.notify
+            a.dirty = true
+        }
+        .Smart { place, shown } => {
+            a.show_smart(place, shown)
+            if a.popup is .Shown { .. } { a.show_popup(.Prefs, mut cmds) }
+        }
+        .Tab { to } => a.tab = to
+        .Visit { spot } => a.visits.push(spot)
 
         .NewList => {
             a.list_draft = ding.ListDraft {}
+            a.start_naming("")
             a.popup = .EditList
-            cmds.focus(ding.name_field())
+            cmds.focus(ding.list_name_field())
         }
         .EditList { id } => {
             let .Some(i) = a.book.list_ix(id) else { return }
             if id == ding.INBOX { return }
-            a.list_draft = ding.ListDraft { id, name: a.book.lists[i].name.clone(), folder: a.book.lists[i].folder }
+            a.list_draft = ding.ListDraft { id, folder: a.book.lists[i].folder }
+            a.start_naming(a.book.lists[i].name.clone())
             a.popup = .EditList
-            cmds.focus(ding.name_field())
+            cmds.focus(ding.list_name_field())
         }
-        .ListName { text } => a.list_draft.name = move text
+        .Naming { typed } => { let _ = a.naming.apply_change(typed.change) }
         .ListFolder { id } => {
             a.list_draft.folder = id
             a.list_draft.new_folder = ""
@@ -811,7 +837,8 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             a.book.nudge_list(id, down)
             a.dirty = true
         }
-        .EditFolder { .. } => {}
+        .EditFolder { id } => a.edit_folder(id, mut cmds)
+        .FolderSave { id } => a.save_folder(id)
         .FolderOpen { id } => {
             if a.book.folder_ix(id) is .Some(i) { a.book.folders[i].open = !a.book.folders[i].open }
             a.dirty = true
