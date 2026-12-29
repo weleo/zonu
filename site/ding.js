@@ -1,5 +1,6 @@
-// The bell. Decoded ahead of time, so it sounds the moment a box is ticked.
+// Decode on the first user gesture so the bell is ready for the first tick.
 const Audio = window.AudioContext || window.webkitAudioContext
+const sound = document.querySelector('.sound')
 const file = fetch('/img/ding.m4a').then(r => r.arrayBuffer()).catch(() => null)
 let context, bell
 
@@ -13,50 +14,78 @@ function wake() {
 }
 
 async function ring() {
+  if (sound.ariaPressed !== 'true') return
   wake()
-  const sound = await bell
-  if (!sound) return
+  const buffer = await bell
+  if (!buffer || sound.ariaPressed !== 'true') return
   const player = context.createBufferSource()
-  player.buffer = sound
+  player.buffer = buffer
   player.connect(context.destination)
   player.start()
 }
 
-// Browsers allow sound only after a first touch or key, so get ready on the way down.
 addEventListener('pointerdown', wake, { once: true })
 addEventListener('keydown', wake, { once: true })
-for (const box of document.querySelectorAll('.list input')) {
-  box.checked = false
-  box.addEventListener('change', () => { if (box.checked) ring() })
-}
-
-// The scenes. Each picture loads when the pointer comes near, and is shown once it can be painted.
-const hero = document.querySelector('.hero')
-const wall = document.querySelector('.wall')
-const buttons = [...document.querySelectorAll('.scenes button')]
-const pictures = [wall.querySelector('img')]
-let wanted = 0
-
-function picture(i) {
-  if (!pictures[i]) {
-    const img = pictures[i] = new Image()
-    img.alt = ''
-    img.src = `/img/scene-${i}.jpg`
-    wall.append(img)
-  }
-  return pictures[i]
-}
-
-buttons.forEach((button, i) => {
-  button.addEventListener('pointerenter', () => picture(i))
-  button.addEventListener('focus', () => picture(i))
-  button.addEventListener('click', async () => {
-    wanted = i
-    buttons.forEach((b, n) => b.setAttribute('aria-pressed', n === i))
-    const img = picture(i)
-    await img.decode().catch(() => {})
-    if (wanted !== i) return
-    pictures.forEach((p, n) => p?.classList.toggle('on', n === i))
-    hero.style.setProperty('--tint', button.dataset.tint)
-  })
+sound.hidden = !Audio
+sound.addEventListener('click', () => {
+  const on = sound.ariaPressed !== 'true'
+  sound.ariaPressed = on
+  if (on) ring()
 })
+
+const boxes = [...document.querySelectorAll('.demo input')]
+const stars = document.querySelectorAll('.star')
+const title = document.querySelector('.bar h2')
+const reset = document.querySelector('.reset')
+
+function updateList() {
+  title.textContent = boxes.every(box => box.checked) ? 'All done!' : 'Today'
+}
+
+for (const box of boxes) {
+  box.checked = false
+  box.addEventListener('change', () => {
+    updateList()
+    if (box.checked) ring()
+  })
+}
+for (const star of stars) {
+  star.dataset.initial = star.ariaPressed
+  star.addEventListener('click', () => { star.ariaPressed = star.ariaPressed !== 'true' })
+}
+reset.hidden = false
+reset.addEventListener('click', () => {
+  for (const box of boxes) box.checked = false
+  for (const star of stars) star.ariaPressed = star.dataset.initial
+  updateList()
+})
+
+// Keep the current picture in place until the latest choice is ready to paint.
+const scenes = document.querySelector('.scenes')
+const wall = document.querySelector('.wall')
+let wanted
+scenes.hidden = false
+for (const button of scenes.children) {
+  const image = new Image()
+  image.alt = ''
+  function load() {
+    if (!image.src) image.src = button.dataset.src
+  }
+  button.addEventListener('pointerenter', load)
+  button.addEventListener('focus', load)
+  button.addEventListener('click', async () => {
+    wanted = button
+    load()
+    try {
+      await image.decode()
+    } catch {
+      image.removeAttribute('src')
+      return
+    }
+    if (wanted !== button) return
+    scenes.querySelector('[aria-pressed=true]').ariaPressed = false
+    button.ariaPressed = true
+    wall.classList.toggle('shade', button !== scenes.firstElementChild)
+    wall.replaceChildren(image)
+  })
+}
