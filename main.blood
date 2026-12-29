@@ -18,7 +18,18 @@ fn list_at(mut r: ui.app.Runner<ui.app.Main, ding.Msg>, lists: [ding.List], x: f
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, ui.desktop.Host.Live, ding.host.Mac, ding.handout.Paper } {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Live, ding.host.Mac, ding.handout.Paper, ding.previews.Lens, ding.drops.Zone } { run() }
+}
+
+fn run() -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, ding.host.Mac, ding.handout.Paper, ding.previews.Lens, ding.drops.Zone
+} {
+    let jobs = std.sync.Channel.new<ding.previews.Job>(1)
+    defer std.sync.Channel.release(move jobs)
+    let made = std.sync.Channel.new<ding.previews.Made>(1)
+    defer std.sync.Channel.release(move made)
+    // Joins the thread that makes previews.
+    scope {
         let dir = ding.store.folder()
         let ready = try std.sys.Fs.make_dir_all(dir)
         if ready is .Err(e) {
@@ -57,6 +68,10 @@ pub fn main() -> u8 {
         }
         let a = ding.App { book: move book, today, minute, month: ding.dates.first_of_month(today), colors: ding.look.Colors { dark: ding.host.dark() } }
 
+        let worker = fork { ding.previews.work(jobs, made) }
+        defer std.tasks.Task.join_ok(move worker)
+        defer jobs.close()
+        let busy = false
         let r = ui.app.Runner.open<ui.app.Main, ding.Msg>()
         defer r.close()
         let desk = ding.finder.Desk.new()
@@ -121,10 +136,12 @@ pub fn main() -> u8 {
                     e => std.sys.Stdio.eprintln("ding: no notification: $e")
                 }
             }
+            ding.drops.turn(mut r, ui.app.MAIN, mut a)
             for msg in move desk.turn(std.mem.take(mut a.file_wishes)) {
                 r.send(mut a, ui.app.MAIN, move msg, { mut a, move msg, mut c => a.update(move msg, mut c) })
             }
             if desk.is_waiting() { r.wake_now() }
+            ding.previews.turn(mut r, ui.app.MAIN, mut a, mut busy, jobs, made)
             if writable && (a.dirty || loose && a.minute != synced) {
                 let sure = !a.dirty
                 match try ding.store.save(dir, a.book, sure) {

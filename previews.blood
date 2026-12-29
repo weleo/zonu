@@ -1,0 +1,107 @@
+/// Small pictures of picture files, for the side panel. They are made one at a time on a thread of their
+/// own, so neither a big file nor a slow disk holds up the window.
+namespace ding.previews
+
+/// Twice the size of a preview in the panel, for sharp screens.
+pub const W: u32 = 644
+pub const H: u32 = 280
+/// The biggest photos of a phone have 48 million.
+const MOST_PIXELS: u64 = 50_000_000
+/// A picture that had to grow more than this would be a blur.
+const STRETCH: f32 = 4.0
+
+/// `mac/thumb.m` and `mac/appearance.m`.
+pub shareable extern service Lens {
+    fn shrink(bytes: [u8], w: u32, h: u32, most: u64, stretch: f32, mut out: [u8]) -> u32 = "ding_shrink"
+    fn wake() = "ding_wake"
+}
+
+/// A file to make a picture of, as it was at `stamp`.
+pub struct Job { pub path: str, pub stamp: i64 }
+
+/// The pixels, or nothing for a file that can't be shown.
+pub struct Made { pub path: str, pub stamp: i64, pub pixels: Option<Vec<u8>> }
+
+/// Covers `W` by `H` pixels with the middle of the picture in `bytes`.
+pub fn shrink(bytes: [u8]) -> Option<Vec<u8>> needs { Lens } {
+    if is_photo(bytes) {
+        let out = Vec.filled(W.to_u64() * H.to_u64() * 4, 0u8)
+        return if Lens.shrink(bytes, W, H, MOST_PIXELS, STRETCH, mut out) == 1 { .Some(move out) } else { .None }
+    }
+    let caps = image.Caps { max_pixels: MOST_PIXELS }
+    let h = image.probe(bytes, caps)?
+    if grow(h.w, h.h) > STRETCH { return .None }
+    let whole = (try image.decode(bytes, caps)).ok()?
+    cover(whole)
+}
+
+/// Whether this is JPEG or HEIC, whatever its name says. Blood can't read HEIC and would leave a JPEG
+/// lying on its side, so macOS does these two.
+fn is_photo(bytes: [u8]) -> bool {
+    if bytes.len() < 12 { return false }
+    bytes[0] == 0xff && bytes[1] == 0xd8 || bytes[4..8] == std.bytes.of_str("ftyp")
+}
+
+/// How much a picture has to grow to cover a preview.
+fn grow(w: u32, h: u32) -> f32 { std.f32.max(W.to_f32() / w.to_f32(), H.to_f32() / h.to_f32()) }
+
+fn cover(whole: image.Image) -> Option<Vec<u8>> {
+    let by = grow(whole.w, whole.h)
+    let w = std.num.clamp((W.to_f32() / by + 0.5).to_u32(), 1, whole.w)
+    let h = std.num.clamp((H.to_f32() / by + 0.5).to_u32(), 1, whole.h)
+    let line = whole.w.to_u64() * 4
+    let left = ((whole.w - w) / 2).to_u64() * 4
+    let top = ((whole.h - h) / 2).to_u64()
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
+    for y in 0..h.to_u64() {
+        let at = (top + y) * line + left
+        pixels.push_bytes(whole.pixels[at..at + w.to_u64() * 4])
+    }
+    let small = (try image.resample(image.Image { w, h, pixels: move pixels }, W, H, .Lanczos)).ok()?
+    // On white paper, for pictures one can see through.
+    let flat = (try image.flatten_rgba(small, 0xffffff)).ok()?
+    .Some(move flat.pixels)
+}
+
+/// Makes pictures until there are no more `jobs`. Meant for a thread of its own.
+pub fn work(jobs: std.sync.Channel<Job>, made: std.sync.Channel<Made>) needs { std.sys.Fs, Lens } {
+    while true {
+        let job = match try jobs.recv() {
+            .Ok(j) => move j
+            .Err(_) => return
+        }
+        let pixels = match try std.sys.Fs.read_regular_bounded(ding.finder.real(job.path), ding.PICTURE_BYTES) {
+            .Ok(bytes) => shrink(bytes)
+            .Err(_) => Option<Vec<u8>>.None
+        }
+        let _ = made.send(Made { path: job.path.clone(), stamp: job.stamp, pixels: move pixels })
+        Lens.wake()
+    }
+}
+
+/// Hangs up the pictures that were made, takes down those of other to-dos and asks for the next one.
+/// `busy` says whether one is being made.
+pub fn turn<Win: std.Copy + std.Eq + std.Storable>(
+    mut r: ui.app.Runner<Win, ding.Msg>, win: Win, mut a: ding.App, mut busy: bool, jobs: std.sync.Channel<Job>, made: std.sync.Channel<Made>,
+) needs { ui.WindowHost } {
+    let wanted = a.pictures_wanted()
+    for old in move a.other_previews(wanted) {
+        if old.image is .Some(id) { r.with_window(win) { mut w => w.release_image(id) } }
+    }
+    while made.len() > 0 {
+        let .Ok(m) = made.try_recv() else { break }
+        busy = false
+        let Made { path, stamp, pixels } = move m
+        if !wanted.any({ s => s.path == path && s.stamp == stamp }) { continue }
+        let image: Option<ui.ImageId> = .None
+        if pixels is .Some(px) { r.with_window(win) { mut w => image = .Some(w.upload_image(px, W.to_u64(), H.to_u64())) } }
+        a.previews.push(ding.Preview { path: move path, stamp, image })
+        r.invalidate(win)
+    }
+    if busy { return }
+    for s in wanted {
+        if a.preview(s) is .Some(_) { continue }
+        busy = jobs.try_send(Job { path: s.path.clone(), stamp: s.stamp }) is .Ok(_)
+        return
+    }
+}

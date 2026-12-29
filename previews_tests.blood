@@ -1,0 +1,125 @@
+namespace ding.previews_tests
+
+const RED: [u8; 4] = [255, 0, 0, 255]
+const BLUE: [u8; 4] = [0, 0, 255, 255]
+const NOTHING: [u8; 4] = [0, 0, 0, 0]
+
+/// A picture whose middle, `share` of its width or height, is blue between red.
+fn striped(w: u32, h: u32, across: bool, share: f32) -> image.Image {
+    let pixels: Vec<u8> = []
+    for y in 0..h {
+        for x in 0..w {
+            let at = if across { x.to_f32() / w.to_f32() } else { y.to_f32() / h.to_f32() }
+            let c = if std.f32.abs(at - 0.5) < share / 2.0 { BLUE } else { RED }
+            pixels.push_bytes(c)
+        }
+    }
+    image.Image { w, h, pixels: move pixels }
+}
+
+fn plain(w: u32, h: u32, color: [u8; 4]) -> image.Image {
+    let pixels: Vec<u8> = []
+    for _ in 0..w.to_u64() * h.to_u64() { pixels.push_bytes(color) }
+    image.Image { w, h, pixels: move pixels }
+}
+
+/// The pixel at this part of the width and height of a preview.
+fn at(px: Vec<u8>, x: f32, y: f32) -> (u8, u8, u8) {
+    let (w, h) = (ding.previews.W.to_u64(), ding.previews.H.to_u64())
+    assert px.len() == w * h * 4
+    let i = ((y * (h - 1).to_f32()).to_u64() * w + (x * (w - 1).to_f32()).to_u64()) * 4
+    assert px[i + 3] == 255
+    (px[i], px[i + 1], px[i + 2])
+}
+
+fn is_red(c: (u8, u8, u8)) -> bool { c.0 > 200 && c.1 < 60 && c.2 < 60 }
+fn is_blue(c: (u8, u8, u8)) -> bool { c.0 < 60 && c.1 < 60 && c.2 > 200 }
+
+test "a preview is covered by the middle of a picture, wide or tall" {
+    provide { ding.previews.Lens } {
+        let wide = ding.previews.shrink(image.png_encode(striped(1600, 200, true, 0.4))?) ?? []
+        let tall = ding.previews.shrink(image.png_encode(striped(400, 1200, false, 0.2))?) ?? []
+        for x in [0.0f32, 0.5, 1.0] {
+            for y in [0.0f32, 0.5, 1.0] {
+                assert is_blue(at(wide, x, y))
+                assert is_blue(at(tall, x, y))
+            }
+        }
+        // All of its width is there.
+        let whole = ding.previews.shrink(image.png_encode(striped(1288, 560, true, 0.4))?) ?? []
+        assert is_red(at(whole, 0.0, 0.5)) && is_blue(at(whole, 0.5, 0.5)) && is_red(at(whole, 1.0, 0.5))
+    }
+}
+
+test "a picture one can see through lies on white" {
+    provide { ding.previews.Lens } {
+        let px = ding.previews.shrink(image.png_encode(plain(700, 300, NOTHING))?) ?? []
+        assert at(px, 0.5, 0.5) == (255, 255, 255)
+    }
+}
+
+/// `jpeg` with a note for viewers to turn it a quarter to the right.
+fn turned(jpeg: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(jpeg[0..2])
+    out.push_bytes([0xff, 0xe1, 0, 34])
+    out.push_str("Exif")
+    out.push_bytes([0, 0, 0x4d, 0x4d, 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0])
+    out.push_bytes(jpeg[2..jpeg.len()])
+    out
+}
+
+test "a photo stands upright" {
+    provide { ding.previews.Lens } {
+        // Red on the left. A quarter to the right, and red is on top.
+        let photo = image.Image { w: 600, h: 1400, pixels: [] }
+        for _ in 0..1400u64 { for x in 0..600u64 { photo.pixels.push_bytes(if x < 300 { RED } else { BLUE }) } }
+        let jpeg = image.jpeg_encode(photo, 90)?
+        let lying = ding.previews.shrink(jpeg) ?? []
+        assert is_red(at(lying, 0.1, 0.1)) && is_red(at(lying, 0.1, 0.9)) && is_blue(at(lying, 0.9, 0.1))
+        let upright = ding.previews.shrink(turned(jpeg)) ?? []
+        assert is_red(at(upright, 0.1, 0.1)) && is_red(at(upright, 0.9, 0.1)) && is_blue(at(upright, 0.1, 0.9))
+    }
+}
+
+test "what isn't a picture, or hardly one, has no preview" {
+    provide { ding.previews.Lens } {
+        assert ding.previews.shrink([]) is .None
+        assert ding.previews.shrink(std.bytes.of_str("Not a picture at all, whatever its name says.")) is .None
+        assert ding.previews.shrink(image.png_encode(plain(48, 48, RED))?) is .None
+        assert ding.previews.shrink(image.jpeg_encode(plain(48, 48, RED), 90)?) is .None
+        let png = image.png_encode(plain(700, 300, RED))?
+        assert ding.previews.shrink(png[0..png.len() / 2]) is .None
+    }
+}
+
+fn hear(made: std.sync.Channel<ding.previews.Made>) -> ding.previews.Made {
+    match made.recv_timeout(20_000_000_000) {
+        .Ok(m) => move m
+        .Err(_) => ding.previews.Made { path: "", stamp: 0, pixels: .None }
+    }
+}
+
+test "the worker answers for every file, also for one it can't read" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ding.previews.Lens } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let good = dir.join("good.png")?
+        std.sys.Fs.write_atomic(good, image.png_encode(plain(700, 300, BLUE))?)?
+        let jobs = std.sync.Channel.new<ding.previews.Job>(4)
+        defer std.sync.Channel.release(move jobs)
+        let made = std.sync.Channel.new<ding.previews.Made>(4)
+        defer std.sync.Channel.release(move made)
+        scope {
+            let worker = fork { ding.previews.work(jobs, made) }
+            defer std.tasks.Task.join_ok(move worker)
+            defer jobs.close()
+            let _ = jobs.try_send(ding.previews.Job { path: dir.join("gone.png")?, stamp: 1 })
+            let _ = jobs.try_send(ding.previews.Job { path: good.clone(), stamp: 2 })
+            let first = hear(made)
+            assert first.stamp == 1 && first.pixels is .None
+            let second = hear(made)
+            assert second.stamp == 2 && second.path == good && is_blue(at(second.pixels ?? [], 0.5, 0.5))
+        }
+    }
+}
