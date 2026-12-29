@@ -1,0 +1,611 @@
+namespace ding.pick_tests
+
+const TODAY: i64 = 16779
+const NOW: i64 = 16779 * 1440 + 581
+
+fn tell(mut a: ding.App, move msg: ding.Msg) {
+    let cmds = ui.Cmds.new<ding.Msg>()
+    a.update(move msg, mut cmds)
+}
+
+/// The Inbox with one to-do for each word, and the empty lists Work and Home.
+fn start(words: str) -> ding.App {
+    let b = ding.Book.new()
+    b.prefs.add_on_top = false
+    b.add_list("Work")
+    b.add_list("Home")
+    for w in words.split(" ") { b.add(ding.Todo { id: 0, list: ding.INBOX, title: w.clone(), created: NOW }) }
+    ding.App { book: move b, today: TODAY, minute: NOW }
+}
+
+fn id(a: ding.App, title: str) -> u64 {
+    for t in a.book.todos { if t.title == title { return t.id } }
+    0
+}
+
+fn words(a: ding.App, ids: [u64]) -> str { std.text.join([a.book.todos[a.book.todo_ix(x) ?? 999].title.clone() for x in ids], " ") }
+
+/// The picked ones from top to bottom.
+fn picked(a: ding.App) -> str { words(a, [x for x in a.visible() if a.is_picked(x)]) }
+fn shown(a: ding.App) -> str { words(a, a.visible()) }
+fn book(a: ding.App) -> str { std.text.join([t.title.clone() for t in a.book.todos], " ") }
+
+fn click(mut a: ding.App, title: str, how: ding.How) { tell(mut a, .Pick { id: id(a, title), how }) }
+
+/// Picks exactly these, one by one.
+fn pick(mut a: ding.App, titles: str) {
+    tell(mut a, .PickNone)
+    for t in titles.split(" ") { click(mut a, t, .Toggle) }
+}
+
+fn said(a: ding.App) -> str {
+    match a.toast {
+        .Some(t) => t.text.clone()
+        .None => ""
+    }
+}
+
+fn settle(mut a: ding.App) { tell(mut a, .SettleAll { ids: a.lingering.clone() }) }
+
+// ---- Picking ----
+
+test "a click picks one, with ⌘ it adds or removes" {
+    let a = start("a b c d e")
+    click(mut a, "b", .One)
+    click(mut a, "d", .One)
+    assert picked(a) == "d" && a.open == 0
+    click(mut a, "a", .Toggle)
+    click(mut a, "c", .Toggle)
+    assert picked(a) == "a c d"
+    assert words(a, a.targets()) == "a c d"
+    click(mut a, "c", .Toggle)
+    assert picked(a) == "a d"
+    tell(mut a, .Pick { id: 999, how: .One })
+    assert picked(a) == "a d"
+}
+
+test "a range starts at the last click and replaces the one before" {
+    let a = start("a b c d e f g")
+    click(mut a, "d", .Range)
+    assert picked(a) == "d"
+    click(mut a, "f", .Range)
+    assert picked(a) == "d e f"
+    click(mut a, "b", .Range)
+    assert picked(a) == "b c d"
+    click(mut a, "e", .Range)
+    assert picked(a) == "d e"
+    // What was picked beside the range stays.
+    pick(mut a, "a d")
+    click(mut a, "f", .Range)
+    assert picked(a) == "a d e f"
+    click(mut a, "e", .Range)
+    assert picked(a) == "a d e"
+    click(mut a, "a", .Range)
+    assert picked(a) == "a b c d" && a.picked.len() == 4
+}
+
+test "an open panel follows the pick, a closed one stays closed" {
+    let a = start("a b c")
+    tell(mut a, .Open { id: id(a, "a") })
+    click(mut a, "b", .One)
+    assert words(a, [a.open]) == "b"
+    tell(mut a, .CommentDraft { text: "half a thought" })
+    // Neither adding to the pick nor picking the open one again loses what is being typed.
+    click(mut a, "c", .Toggle)
+    click(mut a, "b", .One)
+    tell(mut a, .Open { id: id(a, "b") })
+    assert words(a, [a.open]) == "b" && a.comment_draft == "half a thought"
+    tell(mut a, .Close)
+    click(mut a, "c", .One)
+    assert a.open == 0
+}
+
+test "picking all takes what is on screen" {
+    let a = start("a b c d")
+    tell(mut a, .Done { id: id(a, "b") })
+    tell(mut a, .Settle { id: id(a, "b") })
+    tell(mut a, .PickAll)
+    assert picked(a) == "a c d"
+    tell(mut a, .ShowDone)
+    tell(mut a, .PickAll)
+    assert a.picked.len() == 4
+    tell(mut a, .ShowDone)
+    assert picked(a) == "a c d" && a.picked.len() == 3
+    tell(mut a, .PickNone)
+    assert a.picked.is_empty() && a.targets().is_empty()
+    tell(mut a, .Go { to: .Starred })
+    tell(mut a, .PickAll)
+    assert a.picked.is_empty()
+}
+
+test "another place or search drops the pick" {
+    let a = start("a b c")
+    tell(mut a, .PickAll)
+    tell(mut a, .Search { text: "b" })
+    assert a.picked.is_empty()
+    tell(mut a, .PickAll)
+    assert picked(a) == "b"
+    tell(mut a, .Go { to: .All })
+    assert a.picked.is_empty()
+}
+
+test "a pick never outlives its row" {
+    let a = start("a b c d")
+    tell(mut a, .Go { to: .Today })
+    for x in ["a", "b", "c"] { tell(mut a, .Due { id: id(a, x), day: .Some(TODAY) }) }
+    tell(mut a, .PickAll)
+    // Moved away, deleted, completed: each leaves the screen its own way.
+    tell(mut a, .Due { id: id(a, "a"), day: .Some(TODAY + 1) })
+    assert picked(a) == "b c" && a.picked.len() == 2
+    tell(mut a, .Delete { id: id(a, "b") })
+    assert a.picked.len() == 1
+    let c = id(a, "c")
+    tell(mut a, .Done { id: c })
+    assert picked(a) == "c"
+    tell(mut a, .Settle { id: c })
+    assert a.picked.is_empty() && a.targets().is_empty()
+}
+
+// ---- Keys ----
+
+test "the arrows move the pick, and with ⇧ they stretch it" {
+    let a = start("a b c d e")
+    tell(mut a, .Walk { down: true })
+    assert picked(a) == "a" && a.open == 0
+    tell(mut a, .Walk { down: false })
+    assert picked(a) == "a"
+    tell(mut a, .Walk { down: true })
+    tell(mut a, .Extend { down: true })
+    tell(mut a, .Extend { down: true })
+    assert picked(a) == "b c d"
+    tell(mut a, .Extend { down: false })
+    assert picked(a) == "b c"
+    tell(mut a, .Extend { down: false })
+    tell(mut a, .Extend { down: false })
+    assert picked(a) == "a b"
+    tell(mut a, .Walk { down: true })
+    assert picked(a) == "b"
+    let b = start("a b c")
+    tell(mut b, .Extend { down: false })
+    assert picked(b) == "c"
+    tell(mut b, .Walk { down: true })
+    assert picked(b) == "c"
+}
+
+test "opening picks nothing by itself, but the open one counts as soon as others are picked" {
+    let a = start("a b c d")
+    tell(mut a, .Open { id: id(a, "b") })
+    assert picked(a) == "" && words(a, a.targets()) == "b"
+    click(mut a, "d", .Toggle)
+    assert picked(a) == "b d"
+    tell(mut a, .Open { id: id(a, "d") })
+    assert picked(a) == "d" && words(a, [a.open]) == "d"
+    tell(mut a, .Open { id: id(a, "c") })
+    assert picked(a) == ""
+    click(mut a, "a", .Range)
+    assert picked(a) == "a b c"
+    tell(mut a, .Open { id: id(a, "c") })
+    tell(mut a, .Walk { down: false })
+    assert picked(a) == "b" && words(a, [a.open]) == "b"
+}
+
+test "the panel goes along with the arrows once it is open" {
+    let a = start("a b c d")
+    tell(mut a, .Walk { down: true })
+    tell(mut a, .Open { id: a.cursor })
+    tell(mut a, .Walk { down: true })
+    assert words(a, [a.open]) == "b" && picked(a) == "b"
+    tell(mut a, .Extend { down: true })
+    assert words(a, [a.open]) == "c" && picked(a) == "b c"
+}
+
+test "after a deletion the arrows go on from the same place" {
+    let a = start("a b c d e")
+    click(mut a, "b", .One)
+    click(mut a, "c", .Range)
+    tell(mut a, .Act { what: .Delete })
+    assert a.picked.is_empty()
+    tell(mut a, .Walk { down: true })
+    assert picked(a) == "d"
+    tell(mut a, .Walk { down: true })
+    tell(mut a, .Act { what: .Delete })
+    tell(mut a, .Walk { down: true })
+    assert picked(a) == "d"
+    tell(mut a, .Act { what: .Done })
+    settle(mut a)
+    tell(mut a, .Walk { down: false })
+    assert picked(a) == "a"
+}
+
+test "Escape goes one step at a time" {
+    let a = start("ab ac b")
+    tell(mut a, .Search { text: "a" })
+    click(mut a, "ab", .One)
+    tell(mut a, .Open { id: id(a, "ab") })
+    tell(mut a, .Note { act: .Focus { on: true } })
+    tell(mut a, .Note { act: .Large { on: true } })
+    tell(mut a, .Popup { to: .Todo { id: id(a, "ab"), x: 0.0, y: 0.0 } })
+    tell(mut a, .Escape)
+    assert a.popup is .None && a.note.large
+    tell(mut a, .Escape)
+    assert !a.note.large && a.note_focus
+    tell(mut a, .Escape)
+    assert !a.note_focus && a.open != 0
+    tell(mut a, .Escape)
+    assert a.open == 0 && picked(a) == "ab"
+    tell(mut a, .Escape)
+    assert a.picked.is_empty() && a.query == "a"
+    tell(mut a, .Escape)
+    assert a.query == ""
+}
+
+test "a click beside the rows lets go of everything" {
+    let a = start("a b c")
+    for closing in [true, false] {
+        tell(mut a, .Open { id: id(a, "b") })
+        click(mut a, "c", .Range)
+        if closing { tell(mut a, .PickNone); tell(mut a, .Close) } else { tell(mut a, .Close); tell(mut a, .PickNone) }
+        assert a.open == 0 && a.picked.is_empty() && a.targets().is_empty()
+        // The arrows still know where they were.
+        tell(mut a, .Walk { down: true })
+        assert picked(a) == "c" && a.open == 0
+    }
+}
+
+// ---- What a command is about ----
+
+test "a menu on a row outside the pick is about that row alone" {
+    let a = start("a b c d")
+    pick(mut a, "a b")
+    let there = ding.Popup.Todo { id: id(a, "d"), x: 0.0, y: 0.0 }
+    tell(mut a, .Popup { to: there })
+    assert words(a, a.targets()) == "d"
+    tell(mut a, .Popup { to: .MoveTo { id: id(a, "d"), x: 0.0, y: 0.0 } })
+    assert words(a, a.targets()) == "d"
+    tell(mut a, .Act { what: .Star })
+    assert [t.title.clone() for t in a.book.todos if t.starred] == ["d"]
+    assert a.popup is .None && picked(a) == "a b"
+    tell(mut a, .Popup { to: .Todo { id: id(a, "a"), x: 0.0, y: 0.0 } })
+    assert words(a, a.targets()) == "a b"
+}
+
+test "with nothing picked a command is about the open one" {
+    let a = start("a b c")
+    tell(mut a, .Act { what: .Delete })
+    assert a.book.todos.len() == 3 && a.toast is .None
+    tell(mut a, .Open { id: id(a, "b") })
+    tell(mut a, .PickNone)
+    assert words(a, a.targets()) == "b"
+    // The box of one row is about that row, picked or not.
+    tell(mut a, .PickAll)
+    tell(mut a, .Done { id: id(a, "a") })
+    assert [t.title.clone() for t in a.book.todos if t.is_done()] == ["a"]
+}
+
+// ---- Acting on many ----
+
+/// Does `what` to the picked ones, takes it back, and checks that nothing is left of it.
+fn round_trip(mut a: ding.App, what: ding.Act, text: str) -> bool {
+    let before = a.book.clone()
+    tell(mut a, .Act { what })
+    let ok = said(a) == text && a.dirty && a.book != before
+    tell(mut a, .Undo)
+    // Ids are never used twice.
+    before.next_id = a.book.next_id
+    ok && a.book == before && a.toast is .None
+}
+
+test "everything done to many is one step to undo" {
+    let a = start("a b c d e f")
+    tell(mut a, .Star { id: id(a, "c") })
+    tell(mut a, .Due { id: id(a, "d"), day: .Some(TODAY + 9) })
+    for all in ["a c e", "f d b", "b c", "a b c d e f"] {
+        pick(mut a, all)
+        let n = a.picked.len()
+        assert round_trip(mut a, .Delete, "Deleted $n to-dos")
+        pick(mut a, all)
+        assert round_trip(mut a, .Done, "Completed $n to-dos")
+        pick(mut a, all)
+        assert round_trip(mut a, .Due { day: .Some(TODAY) }, "$n to-dos are now due today")
+        pick(mut a, all)
+        assert round_trip(mut a, .Due { day: .Some(TODAY + 1) }, "$n to-dos are now due tomorrow")
+        pick(mut a, all)
+        assert round_trip(mut a, .Move { list: 2 }, "Moved $n to-dos to “Work”")
+    }
+    pick(mut a, "a b c")
+    assert round_trip(mut a, .Star, "Starred 2 to-dos")
+    pick(mut a, "a d")
+    assert round_trip(mut a, .Due { day: .None }, "Removed the due date from 1 to-do")
+    // One of them is due that day already.
+    assert round_trip(mut a, .Due { day: .Some(TODAY + 9) }, "2 to-dos are now due on Sat, 19 Dec")
+}
+
+test "one alone says so only when it is gone" {
+    let a = start("a b")
+    click(mut a, "a", .One)
+    tell(mut a, .Act { what: .Star })
+    tell(mut a, .Act { what: .Due { day: .Some(TODAY) } })
+    tell(mut a, .Act { what: .Move { list: 2 } })
+    assert a.toast is .None && a.dirty
+    click(mut a, "b", .One)
+    tell(mut a, .Act { what: .Delete })
+    assert said(a) == "Deleted “b”"
+}
+
+test "a mixed pick is completed or starred as a whole, and only then undone" {
+    let a = start("a b c d")
+    tell(mut a, .Star { id: id(a, "b") })
+    pick(mut a, "a b c")
+    assert a.will_star(a.targets()) && a.will_complete(a.targets())
+    tell(mut a, .Act { what: .Star })
+    assert [t.title.clone() for t in a.book.todos if t.starred].len() == 3
+    assert !a.will_star(a.targets())
+    tell(mut a, .Act { what: .Star })
+    assert said(a) == "Removed the star from 3 to-dos"
+    assert [t.title.clone() for t in a.book.todos if t.starred].is_empty()
+    tell(mut a, .ShowDone)
+    tell(mut a, .Done { id: id(a, "a") })
+    settle(mut a)
+    a.rings.clear()
+    tell(mut a, .Act { what: .Done })
+    assert said(a) == "Completed 2 to-dos"
+    settle(mut a)
+    assert shown(a) == "d b a c" || a.finished().len() == 3
+    assert !a.will_complete(a.targets())
+    tell(mut a, .Act { what: .Done })
+    assert said(a) == "Reopened 3 to-dos" && a.finished().is_empty()
+    assert a.rings.len() == 1
+}
+
+test "the bell rings once for all, and all linger" {
+    let a = start("a b c d")
+    pick(mut a, "a b d")
+    let cmds = ui.Cmds.new<ding.Msg>()
+    a.update(.Act { what: .Done }, mut cmds)
+    assert a.rings.len() == 1
+    assert shown(a) == "a b c d" && a.lingering.len() == 3
+    // One timer for the message, one for the rows.
+    assert cmds.len() == 2
+    settle(mut a)
+    assert shown(a) == "c" && a.finished().len() == 3
+}
+
+test "stars and moves take many to the top in their order" {
+    let a = start("a b c d e")
+    pick(mut a, "d b e")
+    tell(mut a, .Act { what: .Star })
+    assert shown(a) == "b d e a c"
+    pick(mut a, "e a")
+    tell(mut a, .Act { what: .Move { list: 2 } })
+    assert book(a) == "e a b d c" && shown(a) == "b d c"
+    // Those already there stay where they are.
+    tell(mut a, .Go { to: .List { id: 2 } })
+    tell(mut a, .PickAll)
+    tell(mut a, .Act { what: .Move { list: 2 } })
+    assert a.toast is .Some(t) && t.text == "Moved 2 to-dos to “Work”" && t.undo is .Some(_)
+    tell(mut a, .Undo)
+    assert book(a) == "b d e a c"
+}
+
+test "in a smart list, the order on screen is the one that counts" {
+    let a = start("a b c")
+    tell(mut a, .Move { id: id(a, "b"), list: 2 })
+    tell(mut a, .Go { to: .All })
+    assert book(a) == "b a c" && shown(a) == "a c b"
+    tell(mut a, .PickAll)
+    tell(mut a, .Act { what: .Move { list: 3 } })
+    assert book(a) == "a c b"
+}
+
+test "undo leaves alone what happened since" {
+    let a = start("a b c d")
+    a.book.prefs.add_on_top = true
+    pick(mut a, "b c")
+    tell(mut a, .Act { what: .Delete })
+    tell(mut a, .Draft { text: "new" })
+    tell(mut a, .Add)
+    tell(mut a, .Undo)
+    assert book(a) == "new a b c d"
+    a.book.prefs.add_on_top = false
+    pick(mut a, "c d")
+    tell(mut a, .Act { what: .Delete })
+    tell(mut a, .Draft { text: "last" })
+    tell(mut a, .Add)
+    tell(mut a, .Undo)
+    assert book(a) == "new a b c d last"
+    pick(mut a, "a b")
+    tell(mut a, .Act { what: .Star })
+    tell(mut a, .Due { id: id(a, "a"), day: .Some(TODAY) })
+    tell(mut a, .Undo)
+    let i = a.book.todo_ix(id(a, "a")) ?? 99
+    assert !a.book.todos[i].starred && a.book.todos[i].due == .Some(TODAY)
+}
+
+test "repeating to-dos completed together make one next one each" {
+    let a = start("a b c")
+    for x in ["a", "b"] {
+        a.book.set_repeat(id(a, x), .Some(ding.Repeat { every: .Week }), TODAY)
+    }
+    let before = a.book.clone()
+    pick(mut a, "a b c")
+    tell(mut a, .Act { what: .Done })
+    settle(mut a)
+    assert shown(a) == "a b" && a.book.todos.len() == 5
+    let next = a.book.todos[0].id
+    tell(mut a, .Undo)
+    assert a.book.todos == before.todos
+    // Bringing them back takes the next ones away, and undo returns those too.
+    pick(mut a, "a b c")
+    tell(mut a, .Act { what: .Done })
+    settle(mut a)
+    tell(mut a, .ShowDone)
+    let done = a.finished()
+    let all = a.book.clone()
+    tell(mut a, .PickNone)
+    for x in done { tell(mut a, .Pick { id: x, how: .Toggle }) }
+    tell(mut a, .Act { what: .Done })
+    assert said(a) == "Reopened 3 to-dos" && a.book.todos.len() == 3
+    tell(mut a, .Undo)
+    assert a.book == all && next != 0
+}
+
+test "undo after the series moved on doesn't start a second one" {
+    let a = start("a b")
+    a.book.set_repeat(id(a, "a"), .Some(ding.Repeat { every: .Day }), TODAY)
+    let first = id(a, "a")
+    pick(mut a, "a b")
+    tell(mut a, .Act { what: .Done })
+    settle(mut a)
+    a.book.set_done([a.book.todos[0].id], true, TODAY, NOW)
+    tell(mut a, .Undo)
+    let i = a.book.todo_ix(first) ?? 99
+    assert !a.book.todos[i].is_done() && a.book.todos[i].repeat is .None
+    assert [t.id for t in a.book.todos if !t.is_done() && t.repeat is .Some(_)].len() == 1
+}
+
+test "deleting the open one among many closes the panel" {
+    let a = start("a b c")
+    tell(mut a, .Open { id: id(a, "b") })
+    click(mut a, "c", .Toggle)
+    tell(mut a, .Act { what: .Delete })
+    assert a.open == 0 && shown(a) == "a"
+    tell(mut a, .Undo)
+    assert shown(a) == "a b c"
+}
+
+// ---- Dragging ----
+
+fn drag(a: ding.App, title: str, rows: f32) -> ding.Drag {
+    ding.Drag { id: id(a, title), x: 500.0, y: 200.0, dy: rows * ding.ROW_STEP }
+}
+
+/// Drags `title` over so many rows. The preview has to show what the drop then does.
+fn carry(mut a: ding.App, title: str, rows: f32) -> str {
+    let d = drag(a, title, rows)
+    tell(mut a, .DragMove { drag: d })
+    let preview = words(a, a.arranged(a.sections()[0].ids))
+    tell(mut a, .DropOn { id: d.id, list: 0, dy: d.dy })
+    if preview == shown(a) { preview } else { "$preview, then ${shown(a)}" }
+}
+
+test "a picked row takes the others along, in their order" {
+    let a = start("a b c d e f")
+    pick(mut a, "d b")
+    assert carry(mut a, "b", 2.0) == "a c e b d f"
+    assert said(a) == "Moved 2 to-dos"
+    tell(mut a, .Undo)
+    assert shown(a) == "a b c d e f"
+    pick(mut a, "a c e")
+    assert carry(mut a, "c", 20.0) == "b d f a c e"
+    tell(mut a, .Undo)
+    assert carry(mut a, "e", -20.0) == "a c e b d f"
+    tell(mut a, .Undo)
+    // The one under the pointer lands where it is let go.
+    assert carry(mut a, "a", 1.0) == "b a c e d f"
+    tell(mut a, .Undo)
+    pick(mut a, "b c")
+    assert carry(mut a, "c", 1.0) == "a d b c e f"
+    tell(mut a, .Undo)
+    assert carry(mut a, "b", -1.0) == "b c a d e f"
+}
+
+test "a drag that ends where it began changes nothing" {
+    let a = start("a b c d")
+    pick(mut a, "b c")
+    a.dirty = false
+    assert carry(mut a, "b", 0.4) == "a b c d"
+    pick(mut a, "a b c d")
+    assert carry(mut a, "b", 2.0) == "a b c d"
+    assert !a.dirty && a.toast is .None
+}
+
+test "a row outside the pick is dragged alone" {
+    let a = start("a b c d")
+    pick(mut a, "a b")
+    tell(mut a, .DragMove { drag: drag(a, "d", -1.0) })
+    assert a.load() == 1 && a.is_carried(id(a, "d")) && !a.is_carried(id(a, "a"))
+    tell(mut a, .DropOn { id: id(a, "d"), list: 0, dy: -ding.ROW_STEP })
+    assert shown(a) == "a b d c" && picked(a) == "a b"
+}
+
+test "dropping picked rows on a list moves all of them" {
+    let a = start("a b c d")
+    pick(mut a, "a b d")
+    tell(mut a, .DragMove { drag: drag(a, "b", 1.0) })
+    assert a.load() == 3 && a.is_carried(id(a, "d"))
+    tell(mut a, .DropOn { id: id(a, "b"), list: 3, dy: 40.0 })
+    assert said(a) == "Moved 3 to-dos to “Home”" && shown(a) == "c"
+    tell(mut a, .Go { to: .List { id: 3 } })
+    assert shown(a) == "a b d"
+    tell(mut a, .Undo)
+    tell(mut a, .Go { to: .List { id: ding.INBOX } })
+    assert shown(a) == "a b c d"
+}
+
+test "completed rows are not dragged into the open ones" {
+    let a = start("a b c d")
+    tell(mut a, .Done { id: id(a, "a") })
+    settle(mut a)
+    tell(mut a, .ShowDone)
+    tell(mut a, .PickAll)
+    click(mut a, "c", .Toggle)
+    let before = a.book.clone()
+    tell(mut a, .DropOn { id: id(a, "a"), list: 0, dy: -96.0 })
+    assert a.book == before
+    // Among the open ones the picked b and d gather around b, and a stays out of it.
+    tell(mut a, .DropOn { id: id(a, "b"), list: 0, dy: ding.ROW_STEP })
+    assert shown(a) == "c b d a" && said(a) == "Moved 2 to-dos"
+}
+
+test "pasted to-dos that are picked leave the pick when the paste is undone" {
+    let a = start("a b")
+    click(mut a, "a", .One)
+    tell(mut a, .PasteText { text: "c\nd" })
+    tell(mut a, .PickAll)
+    assert picked(a) == "a b c d"
+    tell(mut a, .Pick { id: id(a, "d"), how: .One })
+    tell(mut a, .Open { id: id(a, "d") })
+    tell(mut a, .Undo)
+    assert shown(a) == "a b" && picked(a) == "" && a.open == 0 && a.targets().is_empty()
+}
+
+test "undoing the copy of a list goes back to the list, with nothing picked" {
+    let a = start("a b")
+    tell(mut a, .PickAll)
+    tell(mut a, .DuplicateList { id: ding.INBOX })
+    assert shown(a) == "a b" && picked(a) == "" && a.place != .List { id: ding.INBOX }
+    tell(mut a, .PickAll)
+    tell(mut a, .Undo)
+    assert a.place == .List { id: ding.INBOX } && shown(a) == "a b" && picked(a) == "" && book(a) == "a b"
+}
+
+test "writing out a search command lets go of what was picked" {
+    let a = start("st milk")
+    tell(mut a, .Star { id: id(a, "milk") })
+    tell(mut a, .Search { text: "/st" })
+    assert shown(a) == ""
+    tell(mut a, .Search { text: "s" })
+    tell(mut a, .PickAll)
+    assert picked(a) == "st"
+    tell(mut a, .Search { text: "st /st" })
+    tell(mut a, .Complete { command: "/starred" })
+    assert a.query == "st /starred " && a.picked.is_empty() && a.targets().is_empty()
+}
+
+test "files come back with the to-dos, and a file by itself" {
+    let a = start("a b c")
+    for i in 0..3u64 { a.book.todos[i].files = [ding.File { id: 900 + i, name: "$i.pdf", path: "/tmp/$i.pdf" }] }
+    let before = a.book.clone()
+    tell(mut a, .PickAll)
+    tell(mut a, .Act { what: .Delete })
+    assert a.book.todos.is_empty()
+    tell(mut a, .Undo)
+    assert a.book == before
+    // A file goes from the open one, however many are picked.
+    tell(mut a, .Open { id: id(a, "b") })
+    click(mut a, "c", .Toggle)
+    tell(mut a, .File { act: .Remove { id: 901 } })
+    assert a.book.todos[1].files.is_empty() && a.book.todos[2].files.len() == 1
+    tell(mut a, .Undo)
+    assert a.book == before && picked(a) == "b c"
+}

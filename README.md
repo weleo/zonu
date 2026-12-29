@@ -38,7 +38,8 @@ which is the safe way to try things out.
 
 `main.blood` ties it together: window, saving, sound and reminders. `finder.blood` chooses and opens files,
 `drops.blood` takes those dropped on the window, `previews.blood` makes small pictures of them on a thread of
-its own, and `handout.blood` copies, prints and mails.
+its own, and `handout.blood` copies, prints and mails. `pen.blood` connects the note with the clipboard, the
+browser, input methods and the pointer.
 
 Two rules for anything that moves: it is over within 200 ms (a test checks this for the detail panel), and
 going somewhere else is instant.
@@ -56,5 +57,4 @@ replace the site with one that has no download. `vercel.json` in the root turns 
 - The Intel build has never been run on an Intel Mac.
 - No sync or sharing.
 - Files on a to-do are remembered by where they are. One that is moved or renamed has to be added again.
-- Notes have no text selection yet.
 - Reminders only arrive while Ding is running.

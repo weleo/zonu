@@ -94,6 +94,11 @@ pub struct App {
     pub shown: u64 = 0
     /// The picked to-dos. See core/pick.blood.
     pub picked: Vec<u64> = []
+    /// Where a range of picks starts, and the row the arrow keys go on from.
+    pub anchor: u64 = 0
+    pub cursor: u64 = 0
+    /// How far the rows are scrolled, close enough to know which ones to draw. See view/rows.blood.
+    pub scrolled: f32 = 0.0
     /// The window without its sidebar (⌘2).
     pub side_hidden: bool = false
     pub show_done: bool = false
@@ -122,7 +127,7 @@ pub struct App {
     /// First day of the month the calendar shows.
     pub month: i64 = 0
     pub drag: Option<ding.Drag> = .None
-    pub note_at: u64 = 0
+    pub note: ding.note.Editor = ding.note.Editor.new()
     pub note_focus: bool = false
     /// What is known about the files in the side panel. See core/files.blood.
     pub files_seen: Vec<ding.FileSeen> = []
@@ -146,6 +151,8 @@ pub struct App {
     pub rings: Vec<ding.Ring> = []
     pub notices: Vec<str> = []
     pub want_paste: bool = false
+    /// A row to bring into view, or 0.
+    pub reveal_row: u64 = 0
     pub visits: Vec<ding.Spot> = []
     pub file_wishes: Vec<ding.FileWish> = []
     pub jobs: Vec<ding.share.Job> = []
@@ -164,23 +171,32 @@ pub enum Msg {
     Complete { command: str }
     FocusAdd
     FocusSearch
+    /// Leaves the field being typed in.
+    Blur
     Focus { id: ui.Id }
     Escape
 
     Draft { text: str }
     DraftStar
     DraftPlain
+    /// Finishes the tag being typed in the add bar with one of `App.tag_hints`.
+    DraftTag { name: str }
     Add
 
     Pick { id: u64, how: ding.How }
     PickAll
     PickNone
+    /// Something done to all of `App.targets()`, as one step to undo.
+    Act { what: ding.Act }
     Open { id: u64 }
-    /// Opens the to-do under or over the open one.
+    /// Picks the to-do under or over the picked one.
     Walk { down: bool }
+    /// Takes the next one into the pick as well.
+    Extend { down: bool }
     Close
     Done { id: u64 }
     Settle { id: u64 }
+    SettleAll { ids: Vec<u64> }
     Star { id: u64 }
     Delete { id: u64 }
     Undo
@@ -221,11 +237,7 @@ pub enum Msg {
     CommentDelete { id: u64 }
     File { act: ding.FileAct }
 
-    NoteFocus { on: bool }
-    NoteCaret { at: u64 }
-    NoteInsert { text: str }
-    NoteErase { from: u64, to: u64 }
-    NotePaste
+    Note { act: ding.note.Act }
 
     // Handing the list on screen, or the picked to-dos, to something outside Ding.
     Copy
@@ -274,6 +286,20 @@ pub enum Msg {
 pub const ROW_STEP: f32 = 48.0
 
 pub fn add_field() -> ui.Id { ui.key("root").child("frame").child("main").child("page").child("add").child("bar").child("field") }
+/// Where the rows of the place on screen are drawn, and one of them. Each place is a page of its own.
+pub fn App.rows_id(a: ding.App) -> ui.Id { ui.key("root").child("frame").child("main").child("page").child("place").index(a.place_key()).child("rows") }
+pub fn App.row_id(a: ding.App, id: u64) -> ui.Id { a.rows_id().child("todo").index(id) }
+pub fn App.place_key(a: ding.App) -> u64 {
+    if !a.query.is_empty() { return 1 }
+    match a.place {
+        .Today => 2
+        .Week => 3
+        .Starred => 4
+        .All => 5
+        .Done => 6
+        .List { id } => id + 10
+    }
+}
 pub fn search_field() -> ui.Id { ui.key("root").child("frame").child("side").child("top").child("search") }
 
 // ---- What is on screen ----
@@ -361,19 +387,6 @@ pub fn App.sections(a: ding.App) -> Vec<ding.Section> {
     }
 }
 
-/// The first section with a dragged row already where it would land, so the others can make room.
-pub fn App.arranged(a: ding.App, ids: Vec<u64>) -> Vec<u64> {
-    let out = ids.clone()
-    let .Some(d) = a.drag else { return out }
-    if d.over != 0 || !a.can_reorder() || !out.contains(d.id) { return out }
-    let before = a.drop_before(d.id, d.dy)
-    if before == d.id { return out }
-    out.retain { x => x != d.id }
-    let at = out.find_index({ x => x == before }) ?? out.len()
-    ding.put(mut out, at, d.id)
-    out
-}
-
 /// Every row on screen from top to bottom.
 pub fn App.visible(a: ding.App) -> Vec<u64> {
     let out: Vec<u64> = []
@@ -425,19 +438,6 @@ pub fn App.can_add(a: ding.App) -> bool { a.query.is_empty() && !(a.place is .Do
 /// Rows can be dragged into a new order only where the order is theirs: in their own list.
 pub fn App.can_reorder(a: ding.App) -> bool { a.query.is_empty() && a.place is .List { .. } }
 
-/// Where a drag by `dy` would land: the to-do to stand in front of, or 0 for the end.
-pub fn App.drop_before(a: ding.App, id: u64, dy: f32) -> u64 {
-    let rows = a.sections()
-    if rows.is_empty() { return 0 }
-    let ids = rows[0].ids.clone()
-    let from = ids.find_index({ x => x == id }) ?? 0
-    let moved = std.f32.round(dy / ROW_STEP).to_i64()
-    let to = std.num.clamp(from.to_i64() + moved, 0, ids.len().to_i64() - 1).to_u64()
-    if to == from { return id }
-    let at = if to > from { to + 1 } else { to }
-    if at < ids.len() { ids[at] } else { 0 }
-}
-
 // ---- Acting on it ----
 
 pub fn App.say(mut a: ding.App, move text: str, move undo: Option<ding.Removed>, mut cmds: ui.Cmds<ding.Msg>) {
@@ -446,7 +446,8 @@ pub fn App.say(mut a: ding.App, move text: str, move undo: Option<ding.Removed>,
     cmds.after(std.time.seconds(7), .ToastGone { seq: a.seq })
 }
 
-priv fn App.show(mut a: ding.App, id: u64) {
+fn App.show(mut a: ding.App, id: u64) {
+    a.leave_note()
     a.step_draft = ""
     a.comment_draft = ""
     a.comment_on = false
@@ -454,8 +455,6 @@ priv fn App.show(mut a: ding.App, id: u64) {
     a.step_drag = .None
     a.reveal = ui.NO_KEY
     a.panel = .None
-    a.note_focus = false
-    a.note_at = 0
     let .Some(i) = a.book.todo_ix(id) else {
         a.open = 0
         return
@@ -463,7 +462,7 @@ priv fn App.show(mut a: ding.App, id: u64) {
     a.open = id
     a.shown = id
     a.title.load(a.book.todos[i].title)
-    a.note_at = a.book.todos[i].note.len()
+    a.note.open(id, a.book.todos[i].note.len())
     a.month = ding.dates.first_of_month(a.book.todos[i].due ?? a.today)
     a.look_at_files(id)
 }
@@ -477,6 +476,7 @@ pub fn App.go(mut a: ding.App, to: ding.Place) {
     a.draft_plain = false
     a.lingering = []
     a.picked = []
+    a.cursor = 0
     a.show(0)
 }
 
@@ -496,15 +496,6 @@ priv fn App.add(mut a: ding.App) {
     a.draft_star = false
     a.draft_plain = false
     a.dirty = true
-}
-
-priv fn App.delete(mut a: ding.App, id: u64, mut cmds: ui.Cmds<ding.Msg>) {
-    let gone = a.book.remove_todo(id)
-    if move gone is .Some(r) {
-        if a.open == id { a.show(0) }
-        a.dirty = true
-        a.say("Deleted “${r.label}”", .Some(move r), mut cmds)
-    }
 }
 
 /// Where the to-do in the side panel is, marking the book as changed because the caller edits it.
@@ -534,6 +525,12 @@ priv fn App.save_list(mut a: ding.App) {
 }
 
 pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Msg>) {
+    let rows = if a.cursor == 0 { [] } else { a.visible() }
+    a.handle(move msg, mut cmds)
+    a.keep_picks(rows)
+}
+
+priv fn App.handle(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Msg>) {
     match move msg {
         .Tick => {
             for due in a.book.take_reminders(a.minute) {
@@ -547,9 +544,13 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
         .Search { text } => {
             a.query = move text
             a.lingering = []
+            a.picked = []
+            a.cursor = 0
         }
         .Complete { command } => {
             a.query = ding.search.complete(a.query, command)
+            a.picked = []
+            a.cursor = 0
             cmds.focus(ding.search_field())
         }
         .FocusAdd => {
@@ -561,12 +562,21 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             a.popup = .None
             cmds.focus(ding.search_field())
         }
+        .Blur => cmds.focus(ui.Id.none())
         .Focus { id } => cmds.focus(id)
         .Escape => {
             if !(a.popup is .None) {
                 a.popup = .None
+            } else if a.note.large {
+                a.write_note(.Large { on: false }, mut cmds)
+            } else if a.note_focus {
+                a.note_focus = false
+                a.write_note(.Leave, mut cmds)
             } else if a.open != 0 {
                 a.show(0)
+            } else if !a.picked.is_empty() {
+                a.picked = []
+                cmds.focus(ui.Id.none())
             } else {
                 a.query = ""
             }
@@ -578,51 +588,31 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
         }
         .DraftStar => a.draft_star = !a.draft_star
         .DraftPlain => a.draft_plain = true
+        .DraftTag { name } => {
+            a.draft = ding.tags.complete(a.draft, name)
+            cmds.focus(ding.add_field())
+        }
         .Add => a.add()
 
         .Pick { id, how } => a.pick(id, how)
-        .PickAll => a.picked = a.visible()
+        .PickAll => a.pick_all()
         .PickNone => a.picked = []
+        .Act { what } => a.act(a.targets(), what, mut cmds)
         .Open { id } => {
             a.popup = .None
-            a.show(id)
+            a.open_row(id)
         }
-        .Walk { down } => {
-            let ids = a.visible()
-            if ids.is_empty() { return }
-            let last = ids.len() - 1
-            let to = match ids.find_index({ x => x == a.open }) {
-                .Some(i) => if down { std.num.min(i + 1, last) } else if i == 0 { 0 } else { i - 1 }
-                .None => if down { 0 } else { last }
-            }
-            a.show(ids[to])
-        }
+        .Walk { down } => a.walk(down, .One, mut cmds)
+        .Extend { down } => a.walk(down, .Range, mut cmds)
         .Close => a.show(0)
-        .Done { id } => {
-            let was = match a.book.todo_ix(id) {
-                .Some(i) => a.book.todos[i].is_done()
-                .None => return
-            }
-            a.popup = .None
-            a.book.toggle_done(id, a.today, a.minute)
-            a.dirty = true
-            a.lingering.retain { x => x != id }
-            if !was {
-                a.lingering.push(id)
-                a.rings.push(.Done)
-                cmds.after(std.time.millis(180), .Settle { id })
-            }
-        }
+        .Done { id } => a.act([id], .Done, mut cmds)
         .Settle { id } => a.lingering.retain { x => x != id }
-        .Star { id } => {
-            a.popup = .None
-            a.book.toggle_star(id)
-            a.dirty = true
+        .SettleAll { ids } => {
+            let these = ding.set_of(ids)
+            a.lingering.retain { x => !these.contains(x) }
         }
-        .Delete { id } => {
-            a.popup = .None
-            a.delete(id, mut cmds)
-        }
+        .Star { id } => a.act([id], .Star, mut cmds)
+        .Delete { id } => a.act([id], .Delete, mut cmds)
         .Undo => {
             let was = std.mem.replace(mut a.toast, .None)
             if move was is .Some(t) {
@@ -630,8 +620,8 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
                 if move undo is .Some(r) {
                     let back = r.back
                     a.book.restore(move r)
+                    a.lingering = []
                     if a.place is .List { id } && a.book.list_ix(id) is .None { a.go(.List { id: back }) }
-                    if a.book.todo_ix(a.open) is .None { a.show(0) }
                     a.dirty = true
                 }
             }
@@ -655,13 +645,7 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             a.month = ding.dates.first_of_month(day)
         }
         .Month { by } => a.month = if by == 0 { ding.dates.first_of_month(a.today) } else { ding.dates.add_months(a.month, by, 0) }
-        .Due { id, day } => {
-            a.popup = .None
-            a.book.set_due(id, day)
-            if day is .Some(d) { a.month = ding.dates.first_of_month(d) }
-            if day is .None && a.panel is .Due { a.panel = .None }
-            a.dirty = true
-        }
+        .Due { id, day } => a.act([id], .Due { day }, mut cmds)
         .Repeat { repeat } => {
             a.book.set_repeat(a.open, repeat, a.today)
             a.dirty = true
@@ -682,12 +666,7 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
         }
         .ClockText { text } => a.clock_typed(text)
         .ClockTidy => a.clock_tidy()
-        .Move { id, list } => {
-            a.popup = .None
-            a.drag = .None
-            a.book.move_to_list(id, list)
-            a.dirty = true
-        }
+        .Move { id, list } => a.act([id], .Move { list }, mut cmds)
 
         .StepDraft { text } => a.step_draft = move text
         .StepAdd => {
@@ -735,18 +714,7 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
         .CommentDelete { id } => if a.editing() is .Some(i) { a.book.todos[i].comments.retain { c => c.id != id } }
         .File { act } => a.on_file(move act, mut cmds)
 
-        .NoteFocus { on } => a.note_focus = on
-        .NoteCaret { at } => a.note_at = at
-        .NoteInsert { text } => {
-            let at = a.note_at
-            if a.editing() is .Some(i) { a.book.todos[i].note = ding.note.splice(a.book.todos[i].note, at, at, text) }
-            a.note_at = at + text.len()
-        }
-        .NoteErase { from, to } => {
-            if a.editing() is .Some(i) { a.book.todos[i].note = ding.note.splice(a.book.todos[i].note, from, to, "") }
-            a.note_at = from
-        }
-        .NotePaste => a.want_paste = true
+        .Note { act } => a.write_note(move act, mut cmds)
 
         .Copy => ding.share.copy(mut a, mut cmds)
         .Paste => a.jobs.push(.Read)
@@ -849,15 +817,7 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             a.drag = .None
             a.dropped = .Some(drag)
         }
-        .DropOn { id, list, dy } => {
-            a.drag = .None
-            if list != 0 {
-                a.book.move_to_list(id, list)
-            } else if a.can_reorder() {
-                a.book.move_before(id, a.drop_before(id, dy))
-            }
-            a.dirty = true
-        }
+        .DropOn { id, list, dy } => a.drop(id, list, dy, mut cmds)
         .DragCancel => a.drag = .None
     }
 }
