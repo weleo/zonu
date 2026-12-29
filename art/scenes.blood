@@ -1,0 +1,342 @@
+/// The wallpapers, painted a pixel at a time so the app ships no photos.
+///
+/// A scene is a sky and a stack of silhouettes. Each silhouette is one height per column, and haze
+/// rises from its foot, which is what makes distant ridges look distant.
+namespace ding.scenes
+
+pub const COUNT: u64 = 6
+const NAMES: [str; 6] = ["Fernsehturm", "Alpine dawn", "Pine mist", "Night lake", "Dunes", "Workbench"]
+
+pub fn name(scene: u64) -> str { NAMES[scene % COUNT].clone() }
+
+/// The colour behind the list's title bar: 0xRRGGBB.
+pub fn tint(scene: u64) -> u32 {
+    match scene % COUNT {
+        0 => 0x2f2a4a
+        1 => 0x3d4a73
+        2 => 0x1f3d3c
+        3 => 0x0d1a33
+        4 => 0x7a3f2a
+        _ => 0x4a2c17
+    }
+}
+
+@derive(Copy)
+struct Ink { r: f32, g: f32, b: f32 }
+
+fn ink(rgb: u32) -> Ink {
+    Ink {
+        r: ((rgb >> 16) & 255).to_f32()
+        g: ((rgb >> 8) & 255).to_f32()
+        b: (rgb & 255).to_f32()
+    }
+}
+
+fn mix(a: Ink, b: Ink, t: f32) -> Ink {
+    let k = std.f32.clamp(t, 0.0, 1.0)
+    Ink { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k }
+}
+
+@overflow(wrap)
+fn hash(seed: u32, x: i32, y: i32) -> f32 {
+    let h = seed * 374761393 + x.to_u32() * 668265263 + y.to_u32() * 2246822519
+    h = (h ^ (h >> 13)) * 1274126177
+    h = h ^ (h >> 16)
+    (h & 0xffffff).to_f32() / 16777215.0
+}
+
+fn ease(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
+
+fn noise(seed: u32, x: f32) -> f32 {
+    let f = std.f32.floor(x)
+    let i = f.to_i32()
+    std.f32.lerp(hash(seed, i, 0), hash(seed, i + 1, 0), ease(x - f))
+}
+
+fn noise2(seed: u32, x: f32, y: f32) -> f32 {
+    let fx = std.f32.floor(x)
+    let fy = std.f32.floor(y)
+    let i = fx.to_i32()
+    let j = fy.to_i32()
+    let u = ease(x - fx)
+    let a = std.f32.lerp(hash(seed, i, j), hash(seed, i + 1, j), u)
+    let b = std.f32.lerp(hash(seed, i, j + 1), hash(seed, i + 1, j + 1), u)
+    std.f32.lerp(a, b, ease(y - fy))
+}
+
+fn fractal(seed: u32, x: f32, octaves: u32) -> f32 {
+    let sum: f32 = 0.0
+    let amp: f32 = 0.5
+    let at = x
+    for o in 0..octaves {
+        sum += amp * noise(seed + o, at)
+        amp *= 0.5
+        at *= 2.03
+    }
+    sum
+}
+
+@derive(Copy)
+enum Shape {
+    /// Sharp peaks.
+    Peaks
+    /// Soft swells.
+    Hills
+    /// Fir trees along a slope.
+    Firs { size: f32 }
+    /// Roofs.
+    City { size: f32 }
+}
+
+/// All lengths are fractions of the picture's height.
+@derive(Copy)
+struct Ridge {
+    shape: Shape
+    seed: u32
+    /// How far down the skyline sits, and how far it wanders.
+    base: f32
+    rise: f32
+    /// Features across one picture height.
+    pace: f32
+    top: u32
+    foot: u32
+    /// How deep the haze reaches from the skyline to the foot colour.
+    fade: f32
+}
+
+fn skyline(r: Ridge, x: f32) -> f32 {
+    match r.shape {
+        .Peaks => {
+            let n = fractal(r.seed, x * r.pace, 6)
+            let fold = 1.0 - std.f32.abs(2.0 * noise(r.seed + 40, x * r.pace * 0.8) - 1.0)
+            r.base - r.rise * (0.55 * fold + 0.6 * n)
+        }
+        .Hills => r.base - r.rise * fractal(r.seed, x * r.pace, 2)
+        .Firs { size } => {
+            let ground = r.base - r.rise * fractal(r.seed, x * r.pace, 2)
+            let best = ground
+            // Each tree stands in its own slot; look at the neighbours because branches overlap.
+            let step = size * 0.30
+            let slot = std.f32.floor(x / step)
+            for k in 0..5u32 {
+                let s = slot + k.to_f32() - 2.0
+                let i = s.to_i32()
+                let mid = (s + 0.5 + 0.6 * (hash(r.seed + 7, i, 1) - 0.5)) * step
+                let tall = size * (0.55 + 0.6 * hash(r.seed + 7, i, 2))
+                let away = std.f32.abs(x - mid) / (tall * 0.24)
+                if away >= 1.0 { continue }
+                // Boughs: a ragged edge that gets wider lower down.
+                let ragged = 0.10 * std.f32.fract(away * 5.0 + hash(r.seed, i, 3)) * away
+                best = std.f32.min(best, ground - tall * (1.0 - away) + tall * ragged)
+            }
+            best
+        }
+        .City { size } => {
+            let slot = std.f32.floor(x / size)
+            let i = slot.to_i32()
+            let tall = r.rise * (0.25 + 0.75 * hash(r.seed, i, 1) * hash(r.seed, i, 2))
+            let u = x / size - slot
+            let roof: f32 = if hash(r.seed, i, 3) > 0.7 { r.rise * 0.22 * (1.0 - std.f32.abs(2.0 * u - 1.0)) } else { 0.0 }
+            r.base - tall - roof
+        }
+    }
+}
+
+struct Scene {
+    sky: [u32; 3]
+    sun_x: f32
+    sun_y: f32
+    sun_r: f32
+    sun: u32
+    glow: f32
+    stars: bool
+    /// Where water starts mirroring what is above it, or 2 for none.
+    water: f32
+    ridges: Vec<Ridge>
+    tower: bool
+}
+
+fn plan(scene: u64) -> Scene {
+    match scene {
+        0 => Scene {
+            sky: [0x2b2d5b, 0xb0607a, 0xffc27a]
+            sun_x: 0.52, sun_y: 0.70, sun_r: 0.0, sun: 0xffd9a0, glow: 0.55
+            stars: false, water: 2.0, tower: true
+            ridges: [
+                Ridge { shape: .City { size: 0.052 }, seed: 11, base: 0.86, rise: 0.12, pace: 1.0, top: 0x9d5a73, foot: 0xd98a7c, fade: 0.16 }
+                Ridge { shape: .City { size: 0.071 }, seed: 23, base: 0.93, rise: 0.15, pace: 1.0, top: 0x5b3c61, foot: 0x8f5670, fade: 0.20 }
+                Ridge { shape: .Hills, seed: 31, base: 0.97, rise: 0.05, pace: 5.0, top: 0x2f2647, foot: 0x221b38, fade: 0.10 }
+                Ridge { shape: .Hills, seed: 37, base: 1.0, rise: 0.06, pace: 9.0, top: 0x1d1731, foot: 0x151026, fade: 0.08 }
+            ]
+        }
+        1 => Scene {
+            sky: [0x4a6fa5, 0xb9b4cf, 0xffd9b8]
+            sun_x: 1.12, sun_y: 0.40, sun_r: 0.030, sun: 0xfff3da, glow: 0.60
+            stars: false, water: 2.0, tower: false
+            ridges: [
+                Ridge { shape: .Peaks, seed: 3, base: 0.72, rise: 0.36, pace: 1.7, top: 0x8f9cc4, foot: 0xe2c9cf, fade: 0.30 }
+                Ridge { shape: .Peaks, seed: 14, base: 0.84, rise: 0.33, pace: 2.0, top: 0x6079a6, foot: 0xb8b0c8, fade: 0.30 }
+                Ridge { shape: .Peaks, seed: 25, base: 0.97, rise: 0.30, pace: 2.3, top: 0x3d5580, foot: 0x7f8bb0, fade: 0.32 }
+                Ridge { shape: .Firs { size: 0.10 }, seed: 9, base: 1.0, rise: 0.10, pace: 1.4, top: 0x1f3350, foot: 0x2c4465, fade: 0.25 }
+            ]
+        }
+        2 => Scene {
+            sky: [0x9fb9b4, 0xc7d6cd, 0xe8ece0]
+            sun_x: 0.4, sun_y: 0.25, sun_r: 0.0, sun: 0xffffff, glow: 0.35
+            stars: false, water: 2.0, tower: false
+            ridges: [
+                Ridge { shape: .Firs { size: 0.13 }, seed: 5, base: 0.62, rise: 0.20, pace: 1.1, top: 0xa3bcb4, foot: 0xd6e0d6, fade: 0.22 }
+                Ridge { shape: .Firs { size: 0.17 }, seed: 16, base: 0.75, rise: 0.20, pace: 1.0, top: 0x779a92, foot: 0xc0d0c6, fade: 0.25 }
+                Ridge { shape: .Firs { size: 0.23 }, seed: 27, base: 0.90, rise: 0.18, pace: 0.9, top: 0x47706a, foot: 0x9db7ac, fade: 0.32 }
+                Ridge { shape: .Firs { size: 0.31 }, seed: 38, base: 1.06, rise: 0.14, pace: 0.8, top: 0x1d413f, foot: 0x4f7872, fade: 0.45 }
+            ]
+        }
+        3 => Scene {
+            sky: [0x060d22, 0x16305c, 0x4a6b96]
+            sun_x: 1.05, sun_y: 0.22, sun_r: 0.042, sun: 0xf4f1de, glow: 0.42
+            stars: true, water: 0.72, tower: false
+            ridges: [
+                Ridge { shape: .Peaks, seed: 51, base: 0.73, rise: 0.30, pace: 1.6, top: 0x24406b, foot: 0x3f618c, fade: 0.26 }
+                Ridge { shape: .Peaks, seed: 62, base: 0.75, rise: 0.17, pace: 2.4, top: 0x142a4d, foot: 0x27466f, fade: 0.18 }
+                Ridge { shape: .Firs { size: 0.07 }, seed: 73, base: 0.735, rise: 0.05, pace: 2.0, top: 0x0a1730, foot: 0x0e1f3c, fade: 0.10 }
+            ]
+        }
+        _ => Scene {
+            sky: [0x6d8fb5, 0xe9b48c, 0xffd8a3]
+            sun_x: 0.55, sun_y: 0.42, sun_r: 0.040, sun: 0xfff0cf, glow: 0.55
+            stars: false, water: 2.0, tower: false
+            ridges: [
+                Ridge { shape: .Hills, seed: 4, base: 0.70, rise: 0.20, pace: 1.0, top: 0xd99a72, foot: 0xf0c193, fade: 0.18 }
+                Ridge { shape: .Hills, seed: 15, base: 0.82, rise: 0.26, pace: 0.9, top: 0xc27a50, foot: 0xe6a873, fade: 0.24 }
+                Ridge { shape: .Hills, seed: 29, base: 0.96, rise: 0.30, pace: 0.8, top: 0x9b5235, foot: 0xcf8455, fade: 0.32 }
+                Ridge { shape: .Hills, seed: 33, base: 1.08, rise: 0.28, pace: 1.1, top: 0x5f2c22, foot: 0x9a5236, fade: 0.34 }
+            ]
+        }
+    }
+}
+
+/// How much of the pixel at (`x`, `y`) Berlin's television tower covers.
+fn tower(x: f32, y: f32, px: f32) -> f32 {
+    let dx = std.f32.abs(x - 0.96)
+    let ball_y: f32 = 0.385
+    let half: f32 = if y > 0.93 || y < 0.10 {
+        -1.0
+    } else if y > ball_y {
+        // The shaft flares out towards the ground.
+        let t = (y - ball_y) / 0.545
+        0.0052 + 0.004 * t + 0.017 * t * t * t * t
+    } else if y > 0.30 {
+        0.0042
+    } else if y > 0.20 {
+        0.0027
+    } else {
+        0.0014
+    }
+    let shaft = std.f32.clamp((half - dx) / px + 0.5, 0.0, 1.0)
+    let ball = std.f32.clamp((0.031 - std.f32.hypot(dx, y - ball_y)) / px + 0.5, 0.0, 1.0)
+    let deck = if y > 0.352 && y < 0.360 { std.f32.clamp((0.013 - dx) / px + 0.5, 0.0, 1.0) } else { 0.0 }
+    std.f32.max(shaft, std.f32.max(ball, deck))
+}
+
+/// Paints `scene` as `w` by `h` RGBA pixels.
+pub fn paint(scene: u64, w: u64, h: u64) -> Vec<u8> {
+    let which = scene % COUNT
+    if which == 5 { return workbench(w, h) }
+    let s = plan(which)
+    let fh = h.to_f32()
+    let px = 1.0 / fh
+    // One skyline per ridge, worked out per column before any pixel.
+    let lines = Vec.with_capacity<f32>(s.ridges.len() * w)
+    for r in s.ridges {
+        for x in 0..w { lines.push(skyline(r, x.to_f32() * px)) }
+    }
+    let sky = [ink(s.sky[0]), ink(s.sky[1]), ink(s.sky[2])]
+    let sun = ink(s.sun)
+    let dusk = ink(0x4a3358)
+    let out = Vec.with_capacity<u8>(w * h * 4)
+    for yy in 0..h {
+        let y_true = yy.to_f32() * px
+        let wet = y_true > s.water
+        for xx in 0..w {
+            let x = xx.to_f32() * px
+            let col = xx
+            let y = y_true
+            if wet {
+                let depth = y_true - s.water
+                let ripple = (noise2(90, x * 14.0, depth * 160.0) - 0.5) * (0.006 + depth * 0.10)
+                y = s.water - depth * 1.35 + ripple
+                let shift = (noise2(91, x * 9.0, depth * 120.0) - 0.5) * depth * 0.10
+                let moved = std.num.clamp(xx.to_i64() + (shift * fh).to_i64(), 0, w.to_i64() - 1)
+                col = moved.to_u64()
+                x = col.to_f32() * px
+            }
+            let c = if y < 0.45 { mix(sky[0], sky[1], y / 0.45) } else { mix(sky[1], sky[2], (y - 0.45) / 0.45) }
+            if s.stars && y < 0.55 {
+                let cell = std.f32.floor(x * 46.0)
+                let row = std.f32.floor(y * 46.0)
+                let i = cell.to_i32()
+                let j = row.to_i32()
+                if hash(77, i, j) > 0.80 {
+                    let ax = (cell + 0.2 + 0.6 * hash(78, i, j)) / 46.0
+                    let ay = (row + 0.2 + 0.6 * hash(79, i, j)) / 46.0
+                    let size = 0.0008 + 0.0010 * hash(80, i, j)
+                    let d = std.f32.hypot(x - ax, y - ay)
+                    c = mix(c, sun, std.f32.clamp((size - d) / px + 0.5, 0.0, 1.0) * (0.9 - y))
+                }
+            }
+            let d = std.f32.hypot(x - s.sun_x, y - s.sun_y)
+            c = mix(c, sun, s.glow * std.f32.exp(0.0 - d * 4.2))
+            if s.sun_r > 0.0 { c = mix(c, sun, std.f32.clamp((s.sun_r - d) / px + 0.5, 0.0, 1.0)) }
+            for k in 0..s.ridges.len() {
+                if s.tower && k == 1 { c = mix(c, dusk, tower(x, y, px)) }
+                let top = lines[k * w + col]
+                let cover = std.f32.clamp((y - top) / px + 0.5, 0.0, 1.0)
+                if cover <= 0.0 { continue }
+                let r = s.ridges[k]
+                // Haze is level: measured from the ridge as a whole, not from this column's skyline.
+                let from = r.base - r.rise * 0.7
+                c = mix(c, mix(ink(r.top), ink(r.foot), (y - from) / r.fade), cover)
+            }
+            if wet { c = mix(c, sky[0], 0.18 + (y_true - s.water) * 1.1) }
+            push(mut out, c, hash(5, xx.to_i32(), yy.to_i32()))
+        }
+    }
+    out
+}
+
+/// Oiled planks, for anyone who misses the wood.
+fn workbench(w: u64, h: u64) -> Vec<u8> {
+    let px = 1.0 / h.to_f32()
+    let dark = ink(0x5a3419)
+    let light = ink(0xa86f3e)
+    let gap = ink(0x23120a)
+    let out = Vec.with_capacity<u8>(w * h * 4)
+    for yy in 0..h {
+        let y = yy.to_f32() * px
+        let plank = std.f32.floor(y * 6.0)
+        let p = plank.to_i32()
+        let inside = y * 6.0 - plank
+        for xx in 0..w {
+            let x = xx.to_f32() * px + hash(60, p, 1) * 40.0
+            let bend = (noise2(61, x * 1.3, y * 9.0) - 0.5) * 0.09
+            let rings = noise2(62 + p.to_u32(), x * 0.9, (y + bend) * 46.0)
+            let fibre = noise2(63, x * 7.0, y * 420.0)
+            let tone = 0.10 + 0.55 * rings + 0.22 * fibre + 0.22 * (hash(64, p, 2) - 0.5)
+            let c = mix(dark, light, tone)
+            let edge = std.f32.min(inside, 1.0 - inside)
+            c = mix(c, gap, std.f32.clamp(1.0 - edge / 0.020, 0.0, 1.0) * 0.85)
+            let light_x = xx.to_f32() / w.to_f32() - 0.5
+            c = mix(c, gap, 0.35 * (light_x * light_x * 2.0 + y * 0.6))
+            push(mut out, c, hash(5, xx.to_i32(), yy.to_i32()))
+        }
+    }
+    out
+}
+
+/// A grain of noise hides the steps an 8-bit gradient would show.
+fn push(mut out: Vec<u8>, c: Ink, grain: f32) {
+    out.push(std.f32.clamp(c.r + grain, 0.0, 255.0).to_u8())
+    out.push(std.f32.clamp(c.g + grain, 0.0, 255.0).to_u8())
+    out.push(std.f32.clamp(c.b + grain, 0.0, 255.0).to_u8())
+    out.push(255)
+}
