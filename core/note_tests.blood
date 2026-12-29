@@ -1,0 +1,227 @@
+namespace ding.note_tests
+
+fn ten(from: u64, to: u64) -> f32 { if to > from { 10.0 } else { 0.0 } }
+
+fn lines_of(text: str, width: f32) -> Vec<str> {
+    [text[l.from..l.to].clone() for l in ding.note.wrap(text, width, { a, b => ten(a, b) })]
+}
+
+/// Does all of `acts` and shows the text with `|` at the text cursor and `[` at the other end.
+fn play(mut e: ding.note.Editor, mut text: str, acts: Vec<ding.note.Act>) -> str {
+    for act in acts { let _ = e.act(mut text, act.clone()) }
+    shown(e, text)
+}
+
+fn shown(e: ding.note.Editor, text: str) -> str {
+    if e.is_empty() { return "${text[0..e.caret]}|${text[e.caret..]}" }
+    let (from, to) = e.span()
+    let (left, right) = if e.caret == to { ("[", "|") } else { ("|", "[") }
+    "${text[0..from]}$left${text[from..to]}$right${text[to..]}"
+}
+
+fn opened(text: str) -> ding.note.Editor {
+    let e = ding.note.Editor.new()
+    e.open(1, text.len())
+    e
+}
+
+fn key(text: str) -> ding.note.Act { .Type { text: text.clone() } }
+
+fn click(at: u64, clicks: u32) -> ding.note.Act { .Press { at, late: false, clicks, extend: false } }
+
+fn go(to: u64) -> ding.note.Act { .Go { to, late: false, extend: false, column: .None } }
+
+fn reach(to: u64) -> ding.note.Act { .Go { to, late: false, extend: true, column: .None } }
+
+fn pull(at: u64) -> ding.note.Act { .Pull { at, late: false } }
+
+fn back(at: u64) -> ding.note.Act { .Erase { to: at, one: true } }
+
+fn compose(text: str) -> ding.note.Act { .Compose { text: text.clone(), caret: text.len() } }
+
+// ---- Lines ----
+
+test "notes wrap at spaces, break long words and find the text cursor again" {
+    let wide = "one two three\n\nsupercalifragilistic"
+    let lines = ding.note.wrap(wide, 80.0, { a, b => ten(a, b) })
+    let shown = [wide[l.from..l.to].clone() for l in lines]
+    assert shown == ["one two", "three", "", "supercal", "ifragili", "stic"]
+    assert ding.note.line_of(lines, 9, false) == 1
+    assert ding.note.offset_at(wide, lines[1], 24.0, { a, b => ten(a, b) }) == 10
+    assert ding.note.offset_at(wide, lines[1], 900.0, { a, b => ten(a, b) }) == 13
+    assert ding.note.before("aé", 3) == 1
+    assert ding.note.after("aé", 1) == 3
+}
+
+test "a broken word has two places for one offset" {
+    let lines = ding.note.wrap("supercalifragilistic", 80.0, { a, b => ten(a, b) })
+    assert ding.note.line_of(lines, 8, false) == 1 && ding.note.line_of(lines, 8, true) == 0
+    assert ding.note.is_late(lines, 0, 8) && !ding.note.is_late(lines, 0, 7) && !ding.note.is_late(lines, 2, 20)
+    // A space at the end of a line is a place of its own, so there is nothing to tell apart.
+    let lines = ding.note.wrap("one two three", 80.0, { a, b => ten(a, b) })
+    assert !ding.note.is_late(lines, 0, 7) && ding.note.line_of(lines, 7, true) == 0
+}
+
+test "lines end where a line may end" {
+    assert lines_of("", 80.0) == [""]
+    assert lines_of("a\n", 80.0) == ["a", ""]
+    assert lines_of("a\r\nb", 80.0) == ["a", "b"]
+    // Spaces that don't fit hang over the edge.
+    assert lines_of("exactly8 more", 80.0) == ["exactly8", "more"]
+    assert lines_of("well-known words", 80.0) == ["well-", "known", "words"]
+    assert lines_of("日本語日本語", 40.0) == ["日本語日", "本語"]
+    // Not even the narrowest paper splits a flag or an emoji with a skin tone.
+    assert lines_of("🇩🇪👍🏽é", 10.0) == ["🇩🇪", "👍🏽", "é"]
+}
+
+// ---- Characters ----
+
+test "nothing ever stands inside a character" {
+    let signs: Vec<str> = ["🇩🇪", "👍🏽", "👩‍👩‍👧‍👦", "e\u{301}", "한", "1️⃣"]
+    for sign in signs {
+        let text = "a${sign}b"
+        let end = 1 + sign.len()
+        assert ding.note.after(text, 1) == end && ding.note.before(text, end) == 1
+        for at in 1..end + 1 {
+            let e = opened(text)
+            let _ = e.act(mut text, click(at, 1))
+            assert e.caret == 1 || e.caret == end
+        }
+        let e = opened(text)
+        assert play(mut e, mut text, [go(end), .Erase { to: 1, one: true }]) == "a|b"
+        assert play(mut e, mut text, [.Undo]) == "a${sign}|b"
+        assert play(mut e, mut text, [go(1), .Erase { to: end, one: true }]) == "a|b"
+    }
+}
+
+test "an accent typed after its letter joins it" {
+    let text = "caf"
+    let e = opened(text)
+    assert play(mut e, mut text, [key("e"), key("\u{301}")]) == "cafe\u{301}|"
+    assert play(mut e, mut text, [.Erase { to: ding.note.before(text, text.len()), one: true }]) == "caf|"
+}
+
+test "what comes in is cleaned" {
+    assert ding.note.clean("a\r\nb\rc\u{2028}d\u{85}e") == "a\nb\nc\nd\ne"
+    assert ding.note.clean("a\u{0}b\u{1b}[1m\tc\u{7f}") == "ab[1m\tc"
+    assert ding.note.clean("Grüße – “👩‍👩‍👧‍👦”") == "Grüße – “👩‍👩‍👧‍👦”"
+}
+
+// ---- Selecting ----
+
+test "one click puts the text cursor there, two take a word, three a line" {
+    let text = "Two coats, matt.\nThe good roller"
+    let e = opened(text)
+    assert play(mut e, mut text, [click(6, 1)]) == "Two co|ats, matt.\nThe good roller"
+    assert play(mut e, mut text, [click(6, 2)]) == "Two [coats|, matt.\nThe good roller"
+    assert play(mut e, mut text, [click(6, 3)]) == "[Two coats, matt.|\nThe good roller"
+    assert play(mut e, mut text, [.Release, .All]) == "[Two coats, matt.\nThe good roller|"
+}
+
+test "a drag goes letter by letter, word by word or line by line" {
+    let text = "one two three\nfour five"
+    let e = opened(text)
+    assert play(mut e, mut text, [click(5, 1), pull(9)]) == "one t[wo t|hree\nfour five"
+    assert play(mut e, mut text, [pull(1)]) == "o|ne t[wo three\nfour five"
+    assert play(mut e, mut text, [.Release, pull(9)]) == "o|ne t[wo three\nfour five"
+    assert play(mut e, mut text, [click(5, 2), pull(9)]) == "one [two three|\nfour five"
+    assert play(mut e, mut text, [pull(1)]) == "|one two[ three\nfour five"
+    assert play(mut e, mut text, [pull(6)]) == "one [two| three\nfour five"
+    assert play(mut e, mut text, [click(5, 3), pull(16)]) == "[one two three\nfour five|"
+}
+
+test "⇧ extends from where the text cursor was" {
+    let text = "one two three"
+    let e = opened(text)
+    let far: ding.note.Act = .Press { at: 7, late: false, clicks: 1, extend: true }
+    assert play(mut e, mut text, [go(4), far.clone()]) == "one [two| three"
+    assert play(mut e, mut text, [reach(8)]) == "one [two |three"
+    assert play(mut e, mut text, [reach(0)]) == "|one [two three"
+    assert play(mut e, mut text, [go(9), far]) == "one two| t[hree"
+}
+
+// ---- Writing ----
+
+test "typing, pasting and cutting replace what is selected" {
+    let text = "one two three"
+    let e = opened(text)
+    assert play(mut e, mut text, [go(4), reach(7), key("2")]) == "one 2| three"
+    assert play(mut e, mut text, [click(0, 2), .Put { text: "a\r\nb" }]) == "a\nb| 2 three"
+    // An empty clipboard erases nothing.
+    assert play(mut e, mut text, [.All, .Put { text: "" }]) == "[a\nb 2 three|"
+    assert play(mut e, mut text, [click(4, 2), .Cut]) == "a\nb | three"
+    assert e.copied == .Some("2")
+    // With nothing selected there is nothing to copy, and the clipboard is left alone.
+    e.copied = .None
+    assert play(mut e, mut text, [.Copy, .Cut]) == "a\nb | three" && e.copied is .None
+}
+
+test "undo goes back by words and comes on again" {
+    let text = ""
+    let e = opened(text)
+    for c in ["o", "n", "e", " ", "t", "w", "o"] { let _ = e.act(mut text, key(c)) }
+    assert play(mut e, mut text, [.Undo]) == "one |"
+    assert play(mut e, mut text, [.Undo]) == "|"
+    assert !e.act(mut text, .Undo)
+    assert play(mut e, mut text, [.Redo, .Redo, .Redo]) == "one two|"
+    assert play(mut e, mut text, [back(6), back(5), back(4)]) == "one |"
+    assert play(mut e, mut text, [.Undo]) == "one two|"
+    // Moving away starts a new step, and typing forgets what could have come again.
+    assert play(mut e, mut text, [key("s"), go(0), key("x"), .Undo]) == "|one twos"
+    assert play(mut e, mut text, [key("y"), .Redo]) == "y|one twos"
+    // A selection comes back too.
+    assert play(mut e, mut text, [.All, key("z"), .Undo]) == "[yone twos|"
+}
+
+test "the history belongs to one to-do" {
+    let text = "one"
+    let e = opened(text)
+    let _ = e.act(mut text, key("!"))
+    // Closed and opened again it is still there, another to-do starts afresh.
+    e.open(1, text.len())
+    assert play(mut e, mut text, [.Undo]) == "one|"
+    let _ = e.act(mut text, key("?"))
+    let other = "two"
+    e.open(2, other.len())
+    assert play(mut e, mut other, [.Undo]) == "two|"
+    // The note was changed by someone else: its history no longer fits and does no harm.
+    let _ = e.act(mut other, key("!"))
+    other = "2"
+    assert play(mut e, mut other, [.Undo]) == "2|"
+}
+
+test "a dead key or an input method shows what it composes before it is written" {
+    let text = "caf"
+    let e = opened(text)
+    assert !e.act(mut text, compose("´")) && e.mark == "´" && text == "caf"
+    assert play(mut e, mut text, [key("é")]) == "café|" && e.mark == ""
+    // A click elsewhere keeps what was composed so far and tells the input method to forget it.
+    let _ = e.act(mut text, compose("にほ"))
+    assert !e.unmark
+    assert play(mut e, mut text, [click(0, 1)]) == "|caféにほ" && e.unmark
+    // Over a selection, and given up again.
+    assert play(mut e, mut text, [.All, compose("x"), compose("")]) == "[caféにほ|"
+}
+
+// ---- Links ----
+
+fn links_in(text: str) -> Vec<str> { [text[l.0..l.1].clone() for l in ding.note.links(text, 0, text.len())] }
+
+test "links are web addresses without the sentence around them" {
+    assert links_in("See https://example.com/a?b=c#d, or HTTP://example.com.") == ["https://example.com/a?b=c#d", "HTTP://example.com"]
+    assert links_in("(https://example.com/a_(b)) [http://a.b]") == ["https://example.com/a_(b)", "http://a.b"]
+    assert links_in("“https://example.com/ü”\nhttp://a.b/👍🏽") == ["https://example.com/ü", "http://a.b/👍🏽"]
+    assert links_in("https:// http://, :// x") == Vec.new<str>()
+    assert links_in("file:///etc/passwd javascript://x ftp://a.b xhttps://a.b") == Vec.new<str>()
+}
+
+test "only web addresses are opened" {
+    let text = ""
+    let e = opened(text)
+    for url in ["file:///Applications", "-a Calculator", "https://", "mailto:a@b.c", "https:/a.b", "", "ü"] {
+        let _ = e.act(mut text, .Open { url: url.clone() })
+    }
+    assert e.links.is_empty()
+    let _ = e.act(mut text, .Open { url: "https://example.com/?a=1;ls" })
+    assert e.links == ["https://example.com/?a=1;ls"]
+}
