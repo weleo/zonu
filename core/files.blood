@@ -1,0 +1,305 @@
+/// Files on a to-do. Ding remembers where they are and never copies them. Nothing here touches the
+/// disk: `App` leaves wishes in `file_wishes`, `finder.blood` grants them and answers with a `FileAct`.
+namespace ding
+
+/// What the disk said about a file, the last time anyone looked.
+@derive(Eq)
+pub struct FileSeen {
+    pub path: str
+    pub there: bool = true
+    pub folder: bool = false
+    /// Unknown for folders, and for files that may not be looked at.
+    pub bytes: Option<u64> = .None
+    /// Opening it would start a program.
+    pub runs: bool = false
+}
+
+/// Something only the rest of the Mac can do.
+@derive(Eq)
+pub enum FileWish {
+    /// Ask which files to add to a to-do.
+    Choose { todo: u64 }
+    Look { paths: Vec<str> }
+    Open { path: str }
+    /// Show it in the Finder.
+    Show { path: str }
+}
+
+/// How a wish to open or show a file ended, when it isn't what was asked for.
+@derive(Copy, Eq, Show)
+pub enum FileEnd {
+    /// The file isn't there any more.
+    Gone
+    /// It was shown in the Finder, because opening it would have started a program.
+    Program
+    /// No app would open it, so it was shown in the Finder.
+    Refused
+    /// Not even the Finder would show it.
+    Stuck
+}
+
+@derive(Eq)
+pub enum FileAct {
+    /// Asks which files to add to the open to-do.
+    Choose
+    Add { todo: u64, paths: Vec<str> }
+    // These are about a file of the open to-do.
+    Open { id: u64 }
+    Show { id: u64 }
+    Remove { id: u64 }
+    // Answers from outside.
+    Seen { files: Vec<ding.FileSeen> }
+    Ended { path: str, how: ding.FileEnd }
+}
+
+/// A file taken off a to-do, and where it stood.
+@derive(Eq)
+pub struct LostFile {
+    pub todo: u64
+    pub at: u64
+    pub file: ding.File
+}
+
+pub fn Book.return_file(mut b: ding.Book, move lost: ding.LostFile) {
+    let ding.LostFile { todo, at, file } = move lost
+    let .Some(i) = b.todo_ix(todo) else { return }
+    ding.put(mut b.todos[i].files, at, move file)
+}
+
+/// Asks what became of the files of a to-do that is about to be shown.
+pub fn App.look_at_files(mut a: ding.App, id: u64) {
+    let .Some(i) = a.book.todo_ix(id) else { return }
+    if a.book.todos[i].files.is_empty() { return }
+    let paths = [f.path.clone() for f in a.book.todos[i].files]
+    a.file_wishes.push(.Look { paths: move paths })
+}
+
+/// What is known about the file at `path`. Until someone has looked it is taken to be there.
+pub fn App.file_seen(a: ding.App, path: str) -> ding.FileSeen {
+    for s in a.files_seen { if s.path == path { return s.clone() } }
+    ding.FileSeen { path: path.clone() }
+}
+
+/// Where the file `id` of the open to-do is.
+priv fn App.open_file_path(a: ding.App, id: u64) -> Option<str> {
+    let i = a.book.todo_ix(a.open)?
+    for f in a.book.todos[i].files { if f.id == id { return .Some(f.path.clone()) } }
+    .None
+}
+
+pub fn App.on_file(mut a: ding.App, move act: ding.FileAct, mut cmds: ui.Cmds<ding.Msg>) {
+    match move act {
+        .Choose => if a.book.todo_ix(a.open) is .Some(_) { a.file_wishes.push(.Choose { todo: a.open }) }
+        .Add { todo, paths } => a.add_files(todo, paths, mut cmds)
+        .Open { id } => {
+            a.popup = .None
+            if a.open_file_path(id) is .Some(path) {
+                a.file_wishes.push(.Open { path: path.clone() })
+                // Come back soon to hear whether an app took it.
+                cmds.after(std.time.seconds(1), .Tick)
+            }
+        }
+        .Show { id } => {
+            a.popup = .None
+            if a.open_file_path(id) is .Some(path) { a.file_wishes.push(.Show { path: path.clone() }) }
+        }
+        .Remove { id } => {
+            a.popup = .None
+            let todo = a.open
+            let .Some(i) = a.book.todo_ix(todo) else { return }
+            let .Some(at) = a.book.todos[i].files.find_index({ f => f.id == id }) else { return }
+            let .Some(file) = ding.pull(mut a.book.todos[i].files, at) else { return }
+            a.dirty = true
+            let text = "Removed “${ding.files.brief(file.name)}”"
+            let lost = ding.LostFile { todo, at, file: move file }
+            a.say(move text, .Some(ding.Removed { label: "", file: .Some(move lost) }), mut cmds)
+        }
+        .Seen { files } => {
+            for s in move files {
+                let path = s.path.clone()
+                a.files_seen.retain { x => x.path != path }
+                a.files_seen.push(move s)
+            }
+        }
+        .Ended { path, how } => {
+            let name = ding.files.brief(std.path.file_name(path) ?? path)
+            a.say(match how {
+                .Gone => "“$name” isn't there any more."
+                .Program => "“$name” would start a program. It's shown in the Finder instead."
+                .Refused => "“$name” couldn't be opened. It's shown in the Finder instead."
+                .Stuck => "“$name” couldn't be opened."
+            }, .None, mut cmds)
+        }
+    }
+}
+
+/// Adds the files at `paths` to a to-do, each of them once.
+priv fn App.add_files(mut a: ding.App, todo: u64, paths: Vec<str>, mut cmds: ui.Cmds<ding.Msg>) {
+    let .Some(i) = a.book.todo_ix(todo) else { return }
+    let added: u64 = 0
+    let known = ""
+    for path in paths {
+        // A path from the root can't be mistaken for an option by the programs it is given to.
+        if !path.starts_with("/") { continue }
+        if a.book.todos[i].files.find_index({ f => f.path == path }) is .Some(_) {
+            known = path.clone()
+            continue
+        }
+        let id = a.book.fresh_id()
+        a.book.todos[i].files.push(ding.File { id, name: std.path.file_name(path) ?? path.clone(), path: path.clone() })
+        added += 1
+    }
+    if added > 0 {
+        a.dirty = true
+        a.look_at_files(todo)
+    } else if !known.is_empty() {
+        let name = ding.files.brief(std.path.file_name(known) ?? known)
+        a.say("“$name” is already on this to-do.", .None, mut cmds)
+    }
+}
+
+/// What a file is, and how to write its name and size.
+namespace ding.files
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Picture, Pdf, Text, Sound, Film, Folder, Other }
+
+const PICTURES: [str; 17] = ["png", "jpg", "jpeg", "heic", "heif", "gif", "webp", "avif", "tif", "tiff", "bmp", "svg", "ico", "icns", "psd", "raw", "dng"]
+const TEXTS: [str; 17] = ["txt", "text", "md", "markdown", "rtf", "rtfd", "doc", "docx", "odt", "pages", "tex", "csv", "tsv", "log", "json", "xml", "yaml"]
+const SOUNDS: [str; 11] = ["mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "ogg", "opus", "caf", "mid"]
+const FILMS: [str; 8] = ["mov", "mp4", "m4v", "avi", "mkv", "webm", "mpg", "mpeg"]
+/// Known to belong to an app, whatever the permissions say.
+const PAPERS: [str; 21] = [
+    "xls", "xlsx", "numbers", "ods", "ppt", "pptx", "key", "odp", "zip", "gz", "tgz", "7z", "rar", "dmg", "epub", "ics", "vcf", "eml", "webloc", "html", "sketch"
+]
+/// Files that do something when they are opened, instead of showing something.
+const PROGRAMS: [str; 31] = [
+    "app", "command", "tool", "terminal", "sh", "bash", "zsh", "csh", "ksh", "fish", "py", "pyw", "rb", "pl", "php", "jar"
+    "workflow", "action", "shortcut", "scpt", "scptd", "applescript", "pkg", "mpkg", "prefpane", "saver", "service", "mobileconfig"
+    "inetloc", "fileloc", "exe"
+]
+/// Folders that the Finder shows as a single file.
+const PACKAGES: [str; 5] = ["rtfd", "pages", "numbers", "key", "sketch"]
+
+/// The ending of `name` in small letters without its dot, or nothing.
+pub fn ending(name: str) -> str {
+    let at = name.len()
+    while at > 0 && name.byte(at - 1) != '.' { at -= 1 }
+    // `.zshrc` is all name.
+    if at <= 1 { return "" }
+    std.text.lower(name[at..name.len()])
+}
+
+fn among(all: [str], x: str) -> bool {
+    for one in all { if one == x { return true } }
+    false
+}
+
+pub fn kind(name: str, folder: bool) -> ding.files.Kind {
+    let end = ending(name)
+    if folder && !among(PACKAGES, end) { return .Folder }
+    if end == "pdf" { return .Pdf }
+    if among(PICTURES, end) { return .Picture }
+    if among(TEXTS, end) { return .Text }
+    if among(SOUNDS, end) { return .Sound }
+    if among(FILMS, end) { return .Film }
+    .Other
+}
+
+pub fn symbol(kind: ding.files.Kind) -> str {
+    match kind {
+        .Picture => "photo"
+        .Pdf => "doc.richtext"
+        .Text => "doc.text"
+        .Sound => "music.note"
+        .Film => "film"
+        .Folder => "folder"
+        .Other => "doc"
+    }
+}
+
+/// Whether opening `name` would start a program. `mode` is what the disk says about permissions.
+pub fn runs(name: str, mode: u16, folder: bool) -> bool {
+    let end = ending(name)
+    if among(PROGRAMS, end) { return true }
+    if folder { return false }
+    // Some disks call every file executable, so that counts only where no app is known to take it.
+    mode & 0o111 != 0 && kind(name, false) is .Other && !among(PAPERS, end)
+}
+
+/// `n` bytes the way the Finder writes them.
+pub fn size(n: u64) -> str {
+    if n == 1 { return "1 byte" }
+    if n < 1000 { return "$n bytes" }
+    if n < 999_500 { return "${(n + 500) / 1000} KB" }
+    if n < 999_950_000 { return "${part((n + 50_000) / 100_000, 10)} MB" }
+    if n < 999_995_000_000 { return "${part((n + 5_000_000) / 10_000_000, 100)} GB" }
+    "${part(n / 10_000_000_000, 100)} TB"
+}
+
+/// `n` over `by`, without zeros at the end.
+fn part(n: u64, by: u64) -> str {
+    let rest = n % by
+    if rest == 0 { return "${n / by}" }
+    if by == 100 && rest % 10 == 0 { return "${n / by}.${rest / 10}" }
+    if by == 100 && rest < 10 { return "${n / by}.0$rest" }
+    "${n / by}.$rest"
+}
+
+/// `name` as the Finder shows it: on one line, and with a slash where the disk keeps a colon.
+pub fn shown(name: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < name.len() {
+        let d = std.text.decode_char(name, i)
+        let c: u32 = d.c
+        if c < 32 || c >= 0x7f && c < 0xa0 || c == 0x2028 || c == 0x2029 {
+            out.push(" ")
+        } else if c == ':' {
+            out.push("/")
+        } else if c >= 0x202a && c <= 0x202e || c >= 0x2066 && c <= 0x2069 {
+            // Turns the direction of writing around, which can make one ending look like another.
+        } else {
+            out.push(name[i..i + d.len])
+        }
+        i += d.len
+    }
+    out
+}
+
+/// `name` cut in the middle until it fits in `room`, so that its ending can still be read.
+/// `wide` measures the character between two offsets, and the ellipsis is `dots` wide.
+pub fn shorten(name: str, room: f32, dots: f32, wide: (u64, u64) -> f32) -> str {
+    // Where each character ends. An emoji of several parts is one.
+    let ends: Vec<u64> = [0]
+    let widths: Vec<f32> = []
+    let total: f32 = 0.0
+    let i: u64 = 0
+    while i < name.len() {
+        let next = std.text.cluster_at(name, i).end
+        let w = wide(i, next)
+        ends.push(next)
+        widths.push(w)
+        total += w
+        i = next
+    }
+    if total <= room { return name.clone() }
+    let left = room - dots
+    // The end gets up to two fifths, the beginning all the rest.
+    let n = widths.len()
+    let tail = n
+    let used: f32 = 0.0
+    while tail > 0 && used + widths[tail - 1] <= left * 0.4 {
+        tail -= 1
+        used += widths[tail]
+    }
+    let head: u64 = 0
+    while head < tail && used + widths[head] <= left {
+        used += widths[head]
+        head += 1
+    }
+    "${name[0..ends[head]].trim()}…${name[ends[tail]..name.len()].trim()}"
+}
+
+/// A name short enough for a message.
+pub fn brief(name: str) -> str { shorten(shown(name), 30.0, 1.0, { _, _ => 1.0 }) }
