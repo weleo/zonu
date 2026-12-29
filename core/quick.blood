@@ -1,4 +1,6 @@
-/// Reads a date or a repeat off the end of what was typed: "Call Mum tomorrow", "Rent every month".
+/// Reads dates, times and repeats off the end of what was typed, in English and German: "Call Mum
+/// tomorrow at 5pm", "Rent every month", "Zahnarzt morgen um 17 Uhr". When in doubt it reads nothing,
+/// because a wrong date does more harm than none.
 namespace ding.quick
 
 @derive(Eq)
@@ -7,149 +9,744 @@ pub struct Parsed {
     pub title: str
     pub due: Option<i64> = .None
     pub repeat: Option<ding.Repeat> = .None
+    /// Local minutes since 1970, always on the day in `due` and never in the past.
+    pub remind: Option<i64> = .None
 }
 
-priv const DAYS: [str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
-priv const MONTHS: [str; 12] = [
+/// What was understood, in words: "Tomorrow", "Mon 5 Jan, 17:00, every week", or "" for nothing.
+pub fn Parsed.words(p: ding.quick.Parsed, today: i64) -> str {
+    let .Some(due) = p.due else { return "" }
+    let out = ding.dates.brief(due, today)
+    if p.remind is .Some(at) { out.push(", ${ding.dates.clock(at)}") }
+    if p.repeat is .Some(r) { out.push(", ${ding.detail.repeat_words(r)}") }
+    out
+}
+
+// ---- Words ----
+
+const DAYS: [str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+const DAYS_SHORT: [str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+const TAGE: [str; 7] = ["montag", "dienstag", "mittwoch", "donnerstag", "freitag", "samstag", "sonntag"]
+const TAGE_SHORT: [str; 7] = ["mo", "di", "mi", "do", "fr", "sa", "so"]
+const MONTHS: [str; 12] = [
     "january", "february", "march", "april", "may", "june",
     "july", "august", "september", "october", "november", "december",
 ]
+const MONTHS_SHORT: [str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+const MONATE: [str; 12] = [
+    "januar", "februar", "märz", "april", "mai", "juni",
+    "juli", "august", "september", "oktober", "november", "dezember",
+]
+const MONATE_SHORT: [str; 12] = ["jänner", "feber", "mär", "apr", "mai", "jun", "jul", "aug", "sept", "okt", "nov", "dez"]
+const NUMBERS: [str; 12] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
+const ZAHLEN: [str; 12] = ["ein", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun", "zehn", "elf", "zwölf"]
+const NEXT: [str; 9] = ["next", "nächste", "nächsten", "nächster", "nächstes", "kommende", "kommenden", "kommender", "kommendes"]
+const EVERY: [str; 5] = ["every", "jeden", "jede", "jedes", "alle"]
 
-pub fn parse(text: str, today: i64) -> ding.quick.Parsed {
-    let plain = text.trim().clone()
-    let words: Vec<str> = [w.clone() for w in plain.split(" ") if !w.is_empty()]
-    let low = [std.text.lower(w) for w in words]
-    let n = words.len()
-    // Longest phrase first, always leaving at least one word for the title.
-    let take = std.num.min(4, if n == 0 { 0 } else { n - 1 })
-    while take > 0 {
-        let from = n - take
-        if phrase(low, from, today) is .Some(hit) {
-            let kept = [words[i].clone() for i in 0..from]
-            return ding.quick.Parsed { title: std.text.join(kept, " "), due: .Some(hit.0), repeat: hit.1 }
+/// A title doesn't end in one of these, so the date behind it belongs to the title: "Prepare for
+/// Monday", "Work from 9 to 5pm", "Laufen am Morgen".
+const OPEN_ENDS: [str; 98] = [
+    "a", "about", "after", "an", "and", "are", "around", "as", "at", "before", "between", "each", "every", "for",
+    "from", "his", "her", "is", "its", "last", "my", "next", "no", "not", "of", "or", "our", "past", "per",
+    "since", "starting", "than", "that", "the", "their", "this", "through", "till", "to", "until", "versus", "vs",
+    "was", "were", "when", "with", "without", "your", "&", "+", "/", "=",
+    "ab", "alle", "als", "am", "bis", "das", "dem", "den", "der", "des", "die", "dieser", "diesen", "ein", "eine", "einem",
+    "einen", "einer", "für", "gegen", "gute", "guten", "ist", "jede", "jeden", "jeder", "jedes", "letzte", "letzten",
+    "letzter", "letztes", "mein", "meine", "mit", "nicht", "oder", "ohne", "seit", "um", "und", "vom", "von",
+    "vor", "war", "zum", "zur",
+]
+/// Days with a name of their own: "Black Friday", "Easter Monday".
+const FEASTS: [str; 12] = ["ash", "black", "bloody", "blue", "cyber", "easter", "fat", "freaky", "good", "palm", "ruby", "super"]
+
+/// One word in lower case, without the comma or full stop behind it.
+struct Word {
+    low: str
+    /// Where it starts in the text.
+    from: u64
+    comma: bool = false
+    /// Begins with a capital letter.
+    big: bool = false
+}
+
+fn split(text: str) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let from: Option<u64> = .None
+    let at: u64 = 0
+    while at < text.len() {
+        let c = std.text.decode_char(text, at)
+        // A space typed with ⌥ held down is U+00A0.
+        let blank = c.c == ' ' || c.c == '\t' || c.c == '\n' || c.c == 0xA0
+        if blank {
+            if from is .Some(f) { out.push(word(text, f, at)) }
+            from = .None
+        } else if from is .None {
+            from = .Some(at)
         }
-        take -= 1
+        at += c.len
     }
-    ding.quick.Parsed { title: plain }
+    if from is .Some(f) { out.push(word(text, f, text.len())) }
+    out
 }
 
-priv fn phrase(w: Vec<str>, from: u64, today: i64) -> Option<(i64, Option<ding.Repeat>)> {
-    let n = w.len() - from
-    let a = w[from].clone()
-    if a == "every" {
-        let hit = repeat_words(w, from + 1, today)?
-        return .Some((hit.0, .Some(hit.1)))
+fn word(text: str, from: u64, to: u64) -> Word {
+    let raw = text[from..to].clone()
+    let low = std.text.lower(raw).replace("’", "'")
+    let comma = low.ends_with(",") || low.ends_with(";")
+    if (comma || low.ends_with("!")) && low.len() > 1 { low = low[0..low.len() - 1].clone() }
+    // "Jan." is short for a month, but "3." is a day and "p.m." needs both of its dots.
+    if low.len() > 2 && low.ends_with(".") {
+        let rest = low[0..low.len() - 1].clone()
+        if !rest.contains(".") && !digit(rest.byte(rest.len() - 1)) { low = move rest }
     }
-    if n > 1 && (a == "on" || a == "by" || a == "due") {
-        let d = date_words(w, from + 1, today, true)?
-        return .Some((d, .None))
-    }
-    let d = date_words(w, from, today, false)?
-    .Some((d, .None))
+    Word { big: std.text.lower(raw) != raw, low: move low, from, comma }
 }
 
-priv fn repeat_words(w: Vec<str>, from: u64, today: i64) -> Option<(i64, ding.Repeat)> {
-    let n = w.len() - from
-    if n == 1 {
-        if unit(w[from]) is .Some(every) { return .Some((today, ding.Repeat { every })) }
-        let wd = weekday_word(w[from], true)?
-        return .Some((coming(wd, today), ding.Repeat { every: .Week }))
-    }
-    if n == 2 {
-        let every = unit(w[from + 1])?
-        let count = if w[from] == "other" { 2 } else { number(w[from])? }
-        if count == 0 { return .None }
-        return .Some((today, ding.Repeat { every, n: count }))
-    }
+fn digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+fn place_in(list: [str], w: str) -> Option<i64> {
+    for i in 0..list.len() { if list[i] == w { return .Some(i.to_i64()) } }
     .None
 }
 
-/// `sure` is true after "on" or "by", where a short "sat" can only be a day.
-priv fn date_words(w: Vec<str>, from: u64, today: i64, sure: bool) -> Option<i64> {
-    let n = w.len() - from
-    let a = w[from].clone()
-    if n == 1 {
-        if a == "today" || a == "tonight" { return .Some(today) }
-        if a == "tomorrow" { return .Some(today + 1) }
-        if weekday_word(a, sure) is .Some(wd) { return .Some(coming(wd, today)) }
-        if a.len() == 10 && (try std.time.parse_date(a)).ok() is .Some(d) { return .Some(std.time.days_from_civil(d)) }
-        return .None
-    }
-    let b = w[from + 1].clone()
-    if n == 2 {
-        if a == "next" {
-            if b == "week" { return .Some(today + 7) }
-            if b == "month" { return .Some(ding.dates.add_months(today, 1, 0)) }
-            let wd = weekday_word(b, true)?
-            return .Some(today - ding.dates.weekday(today) + 7 + wd)
-        }
-        if month_word(a) is .Some(m) { return month_day(m, number(ordinal(b))?, today) }
-        if month_word(b) is .Some(m) { return month_day(m, number(ordinal(a))?, today) }
-        return .None
-    }
-    if n == 3 && a == "in" {
-        let count = if b == "a" || b == "an" { 1 } else { number(b)? }.to_i64()
-        return match unit(w[from + 2])? {
-            .Day => .Some(today + count)
-            .Week => .Some(today + 7 * count)
-            .Month => .Some(ding.dates.add_months(today, count, 0))
-            .Year => .Some(ding.dates.add_months(today, 12 * count, 0))
-        }
-    }
-    .None
-}
+fn among(list: [str], w: str) -> bool { place_in(list, w) is .Some(_) }
 
-priv fn unit(w: str) -> Option<ding.Every> {
-    if w == "day" || w == "days" { return .Some(.Day) }
-    if w == "week" || w == "weeks" { return .Some(.Week) }
-    if w == "month" || w == "months" { return .Some(.Month) }
-    if w == "year" || w == "years" { return .Some(.Year) }
-    .None
-}
+/// The word at `i`, or "" behind the last one.
+fn at_word(w: [Word], i: u64) -> str { if i < w.len() { w[i].low.clone() } else { "" } }
 
-priv fn number(w: str) -> Option<u64> {
+/// "2" or "two", up to 999.
+fn number(w: str) -> Option<i64> {
+    if place_in(NUMBERS, w) is .Some(i) { return .Some(i + 1) }
+    if place_in(ZAHLEN, w) is .Some(i) { return .Some(i + 1) }
+    if w.is_empty() || !digit(w.byte(0)) || w.len() > 3 { return .None }
     let x = (try std.num.parse_u64(w)).ok()?
-    if x > 999 { .None } else { .Some(x) }
+    .Some(x.to_i64())
 }
 
-/// "3rd" and "3." as "3".
-priv fn ordinal(w: str) -> str {
+/// `number`, and "a week", "einer Woche".
+fn count(w: str) -> Option<i64> {
+    if among(["a", "an", "eine", "einem", "einer", "einen"], w) { return .Some(1) }
+    let n = number(w)?
+    if n == 0 { .None } else { .Some(n) }
+}
+
+/// The number in "3", "3rd" and "3.", and whether it was written as the third of something.
+fn nth(w: str) -> Option<(i64, bool)> {
+    if w.is_empty() || !digit(w.byte(0)) { return .None }
     for tail in ["st", "nd", "rd", "th", "."] {
-        if w.ends_with(tail) { return w[0..w.len() - tail.len()].clone() }
+        if w.ends_with(tail) { return .Some((number(w[0..w.len() - tail.len()])?, true)) }
     }
-    w.clone()
+    .Some((number(w)?, false))
 }
 
-priv fn weekday_word(w: str, short: bool) -> Option<i64> {
-    for i in 0..7 {
-        if w == DAYS[i] || (short && w == DAYS[i][0..3]) { return .Some(i.to_i64()) }
+fn unit(w: str) -> Option<ding.Every> {
+    if among(["day", "days", "tag", "tage", "tagen"], w) { return .Some(.Day) }
+    if among(["week", "weeks", "woche", "wochen"], w) { return .Some(.Week) }
+    if among(["month", "months", "monat", "monate", "monaten"], w) { return .Some(.Month) }
+    if among(["year", "years", "jahr", "jahre", "jahren"], w) { return .Some(.Year) }
+    .None
+}
+
+/// How many minutes one "hour" or "min" is.
+fn minutes(w: str) -> Option<i64> {
+    if among(["hour", "hours", "hr", "hrs", "h", "stunde", "stunden", "std"], w) { return .Some(60) }
+    if among(["minute", "minutes", "min", "mins", "minuten"], w) { return .Some(1) }
+    .None
+}
+
+fn month(w: str) -> Option<i64> {
+    for list in [MONTHS, MONTHS_SHORT, MONATE, MONATE_SHORT] {
+        if place_in(list, w) is .Some(i) { return .Some(i + 1) }
     }
     .None
 }
 
-priv fn month_word(w: str) -> Option<i64> {
-    for i in 0..12 {
-        if w == MONTHS[i] || w == MONTHS[i][0..3] { return .Some(i.to_i64() + 1) }
+@derive(Copy, Eq)
+enum Part { Morning, Noon, Afternoon, Evening }
+
+/// Hours: when a reminder for that part of the day goes off, then the first and the last that count as it.
+fn hours(p: Part) -> (i64, i64, i64) {
+    match p {
+        .Morning => (9, 0, 12)
+        .Noon => (12, 11, 15)
+        .Afternoon => (15, 12, 19)
+        .Evening => (19, 16, 24)
+    }
+}
+
+fn part_word(w: str) -> Option<Part> {
+    if among(["morning", "morgen", "früh", "vormittag"], w) { return .Some(.Morning) }
+    if w == "mittag" { return .Some(.Noon) }
+    if among(["afternoon", "nachmittag"], w) { return .Some(.Afternoon) }
+    if among(["evening", "night", "abend"], w) { return .Some(.Evening) }
+    .None
+}
+
+/// How sure a word is a weekday. "Sat" alone may be a verb and "so" nearly always is something else.
+@derive(Copy, Eq)
+enum Sure { Yes, WithTime, AfterAm }
+
+@derive(Copy)
+struct Named {
+    wd: i64
+    sure: Sure = .Yes
+    german: bool = false
+    /// "Montagabend" says both.
+    part: Option<Part> = .None
+}
+
+fn weekday(w: str) -> Option<Named> {
+    if place_in(DAYS, w) is .Some(wd) { return .Some(Named { wd }) }
+    if place_in(DAYS_SHORT, w) is .Some(wd) { return .Some(Named { wd, sure: .WithTime }) }
+    if place_in(TAGE_SHORT, w) is .Some(wd) { return .Some(Named { wd, sure: .AfterAm, german: true }) }
+    if among(["tues", "weds", "thur", "thurs"], w) {
+        return .Some(Named { wd: if w == "tues" { 1 } else if w == "weds" { 2 } else { 3 }, sure: .WithTime })
+    }
+    if w == "sonnabend" { return .Some(Named { wd: 5, german: true }) }
+    for wd in 0..7u64 {
+        if !w.starts_with(TAGE[wd]) { continue }
+        let rest = w[TAGE[wd].len()..w.len()].clone()
+        if rest.is_empty() { return .Some(Named { wd: wd.to_i64(), german: true }) }
+        return .Some(Named { wd: wd.to_i64(), german: true, part: .Some(part_word(rest)?) })
     }
     .None
+}
+
+// ---- Phrases ----
+
+@derive(Copy)
+struct Time {
+    /// 24 is the midnight at the end of the day.
+    h: i64
+    m: i64 = 0
+    /// Could be before or after noon: "at 9", "5:30".
+    half: bool = false
+    /// A lone number, "at 9". It could be a price or a temperature, too.
+    bare: bool = false
+    /// Clear enough without a day.
+    alone: bool = false
+}
+
+/// What has been read so far.
+struct Found {
+    day: Option<i64> = .None
+    /// The day was given as a weekday.
+    named: bool = false
+    /// The day only counts together with a time.
+    shy: bool = false
+    part: Option<Part> = .None
+    time: Option<Time> = .None
+    repeat: Option<ding.Repeat> = .None
+    /// "in 2 hours", in minutes. Nothing goes with it.
+    span: Option<i64> = .None
+    /// It looks like a date, but there is no such day.
+    doubt: bool = false
 }
 
 /// The next such weekday after today.
-priv fn coming(wd: i64, today: i64) -> i64 {
+fn coming(wd: i64, today: i64) -> i64 {
     let ahead = (wd - ding.dates.weekday(today) + 7) % 7
     today + (if ahead == 0 { 7 } else { ahead })
 }
 
-/// That day this year, or next year once it has passed.
-priv fn month_day(month: i64, day: u64, today: i64) -> Option<i64> {
-    let year = ding.dates.civil(today).year
-    for y in [year, year + 1] {
-        let first = (try std.time.parse_date("$y-${pad(month.to_u64())}-01")).ok()?
-        if day == 0 || day > std.time.days_in_month(y, first.month).to_u64() { continue }
-        let d = std.time.days_from_civil(first) + day.to_i64() - 1
-        if d >= today { return .Some(d) }
+/// That weekday in the calendar week after this one.
+fn next_week(wd: i64, today: i64) -> i64 { today - ding.dates.weekday(today) + 7 + wd }
+
+/// The day in that year, or without one the next time it comes. 29 February may be years away.
+fn month_day(month: i64, day: i64, year: Option<i64>, today: i64) -> Option<i64> {
+    let this = ding.dates.civil(today).year.to_i64()
+    let first = year ?? this
+    let last = year ?? this + 8
+    if month < 1 || month > 12 || day < 1 || day > 31 { return .None }
+    for y in first..last + 1 {
+        let start = ding.dates.add_months(std.time.days_from_civil(std.time.Date { year: 2000, month: 1, day: 1 }), (y - 2000) * 12 + month - 1, 1)
+        let d = start + day - 1
+        if ding.dates.first_of_month(d) != start { continue }
+        if d >= today || year is .Some(_) { return .Some(d) }
     }
     .None
 }
 
-priv fn pad(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+/// The next time the calendar shows that day of the month.
+fn next_nth(day: i64, today: i64) -> Option<i64> {
+    if day < 1 || day > 31 { return .None }
+    let first = ding.dates.first_of_month(today)
+    for k in 0..4i64 {
+        let start = ding.dates.add_months(first, k, 1)
+        let d = start + day - 1
+        if ding.dates.first_of_month(d) == start && d >= today { return .Some(d) }
+    }
+    .None
+}
+
+fn year_word(w: str) -> Option<i64> {
+    if w.len() != 4 { return .None }
+    let y = (try std.num.parse_i64(w)).ok()?
+    if y < 1970 || y > 2199 { .None } else { .Some(y) }
+}
+
+/// "3 Jan", "January 3rd 2027", "3. Januar", "24.12.", "2027-01-03". `led` is true behind "on" or "am".
+fn date(w: [Word], at: u64, led: bool, today: i64, mut f: Found) -> Option<u64> {
+    let a = at_word(w, at)
+    if a.is_empty() { return .None }
+    if a.len() == 10 && (try std.time.parse_date(a)).ok() is .Some(d) {
+        f.day = .Some(std.time.days_from_civil(d))
+        return .Some(at + 1)
+    }
+    if digit(a.byte(0)) && a.contains(".") {
+        let p = a.split(".")
+        if p.len() == 3 || p.len() == 2 && led && !p[1].is_empty() {
+            if p[0].len() > 2 || p[1].len() > 2 { return .None }
+            let (d, m) = (number(p[0])?, number(p[1])?)
+            // "10.12.26" alone may be a version.
+            let year: Option<i64> = if p.len() == 2 || p[2].is_empty() { .None } else if led && p[2].len() == 2 { .Some(2000 + number(p[2])?) } else { .Some(year_word(p[2])?) }
+            f.shy = year is .None && !led
+            f.day = month_day(m, d, year, today)
+            f.doubt = f.day is .None
+            return .Some(at + 1)
+        }
+    }
+    let i = at + 1
+    let day: i64 = 0
+    let mo: i64 = 0
+    if month(a) is .Some(m) {
+        mo = m
+        day = nth(at_word(w, i))?.0
+    } else {
+        day = nth(a)?.0
+        if at_word(w, i) == "of" { i += 1 }
+        mo = month(at_word(w, i))?
+    }
+    i += 1
+    let year = year_word(at_word(w, i))
+    if year is .Some(_) { i += 1 }
+    f.day = month_day(mo, day, year, today)
+    f.doubt = f.day is .None
+    .Some(i)
+}
+
+fn day(w: [Word], at: u64, today: i64, mut f: Found) -> Option<u64> {
+    let i = at
+    let lead = at_word(w, i)
+    let led = among(["on", "by", "am", "bis"], lead)
+    if led { i += 1 }
+    if lead == "bis" && at_word(w, i) == "zum" { i += 1 }
+    let the = among(["the", "den", "dem"], at_word(w, i))
+    if the { i += 1 }
+    let a = at_word(w, i)
+    let b = at_word(w, i + 1)
+    if a == "day" && b == "after" && at_word(w, i + 2) == "tomorrow" {
+        f.day = .Some(today + 2)
+        // "The Day After Tomorrow" is a film.
+        f.doubt = w[i].big && w[i + 1].big
+        return .Some(i + 3)
+    }
+    if date(w, i, led, today, mut f) is .Some(next) { return .Some(next) }
+    // "on the 15th", "am 15.", but not "on 5th".
+    if led && (the || lead == "am" || lead == "bis") && nth(a) is .Some(n) && n.1 {
+        f.day = next_nth(n.0, today)
+        f.doubt = f.day is .None
+        return .Some(i + 1)
+    }
+    if the { return .None }
+
+    if a == "today" || a == "heute" { f.day = .Some(today); return .Some(i + 1) }
+    if a == "tonight" { f.day = .Some(today); f.part = .Some(.Evening); return .Some(i + 1) }
+    // "am Morgen" is in the morning.
+    if a == "tomorrow" || a == "morgen" && lead != "am" { f.day = .Some(today + 1); return .Some(i + 1) }
+    if a == "übermorgen" { f.day = .Some(today + 2); return .Some(i + 1) }
+
+    if among(["this", "diesen", "diesem"], a) {
+        if part_word(b) is .Some(p) && a == "this" { f.day = .Some(today); f.part = .Some(p); return .Some(i + 2) }
+        let d = weekday(b)?
+        if d.sure is .AfterAm { return .None }
+        f.day = .Some(coming(d.wd, today - 1))
+        f.named = true
+        f.part = d.part
+        return .Some(i + 2)
+    }
+    if among(NEXT, a) {
+        if unit(b) is .Some(u) {
+            // "next week on Monday"
+            let k = if among(["on", "am"], at_word(w, i + 2)) { i + 3 } else { i + 2 }
+            if u is .Week && weekday(at_word(w, k)) is .Some(d) && !(d.sure is .AfterAm) {
+                f.day = .Some(next_week(d.wd, today))
+                f.named = true
+                f.part = d.part
+                return .Some(k + 1)
+            }
+            f.day = .Some(match u {
+                .Day => return .None
+                .Week => today + 7
+                .Month => ding.dates.add_months(today, 1, 0)
+                .Year => ding.dates.add_months(today, 12, 0)
+            })
+            return .Some(i + 2)
+        }
+        let d = weekday(b)?
+        f.day = .Some(next_week(d.wd, today))
+        f.named = true
+        f.part = d.part
+        return .Some(i + 2)
+    }
+
+    let d = weekday(a)?
+    // "Where I am Monday"
+    if lead == "am" && !d.german { return .None }
+    // "am So", but not "what I am so"
+    if d.sure is .AfterAm && !((lead == "am" || lead == "bis") && w[i].big) { return .None }
+    // "Mon, 5 Jan" has to be a Monday.
+    let k = if among(["the", "den", "dem"], b) { i + 2 } else { i + 1 }
+    let g = Found {}
+    if date(w, k, true, today, mut g) is .Some(next) {
+        f.day = g.day
+        f.doubt = g.doubt || !(g.day is .Some(x) && ding.dates.weekday(x) == d.wd)
+        f.part = d.part
+        return .Some(next)
+    }
+    f.named = true
+    f.part = d.part
+    if among(NEXT, b) && unit(at_word(w, i + 2)) is .Some(.Week) {
+        f.day = .Some(next_week(d.wd, today))
+        return .Some(i + 3)
+    }
+    f.day = .Some(coming(d.wd, today))
+    f.shy = d.sure is .WithTime && !led
+    .Some(i + 1)
+}
+
+/// "in 3 days", "in 2 hours", "in half an hour".
+fn ahead(w: [Word], at: u64, today: i64, mut f: Found) -> Option<u64> {
+    if at_word(w, at) != "in" { return .None }
+    let a = at_word(w, at + 1)
+    let b = at_word(w, at + 2)
+    let c = at_word(w, at + 3)
+    if a == "half" && (b == "an" || b == "a") && c == "hour" || a == "einer" && b == "halben" && c == "stunde" {
+        f.span = .Some(30)
+        return .Some(at + 4)
+    }
+    // "2h", "30min"
+    let k: u64 = 0
+    while k < a.len() && digit(a.byte(k)) { k += 1 }
+    if k > 0 && k < a.len() {
+        f.span = .Some(count(a[0..k])? * minutes(a[k..a.len()])?)
+        return .Some(at + 2)
+    }
+    let n = count(a)?
+    if minutes(b) is .Some(m) {
+        f.span = .Some(n * m)
+        return .Some(at + 3)
+    }
+    f.day = .Some(match unit(b)? {
+        .Day => today + n
+        .Week => today + 7 * n
+        .Month => ding.dates.add_months(today, n, 0)
+        .Year => ding.dates.add_months(today, 12 * n, 0)
+    })
+    .Some(at + 3)
+}
+
+/// "every 2 weeks", "every Monday", "every morning", "every 3 January".
+fn every(w: [Word], at: u64, today: i64, mut f: Found) -> Option<u64> {
+    let lead = at_word(w, at)
+    if !among(EVERY, lead) { return .None }
+    let i = at + 1
+    let n: i64 = 1
+    let a = at_word(w, i)
+    if among(["other", "zweite", "zweiten", "zweites"], a) {
+        n = 2
+        i += 1
+    } else if unit(at_word(w, i + 1)) is .Some(_) && number(a) is .Some(x) {
+        if x == 0 { return .None }
+        n = x
+        i += 1
+    }
+    let b = at_word(w, i)
+    if unit(b) is .Some(u) {
+        f.repeat = .Some(ding.Repeat { every: u, n: n.to_u64() })
+        return .Some(i + 1)
+    }
+    if weekday(b) is .Some(d) && !(d.sure is .AfterAm) {
+        f.repeat = .Some(ding.Repeat { every: .Week, n: n.to_u64() })
+        f.day = .Some(coming(d.wd, today))
+        f.named = true
+        f.part = d.part
+        return .Some(i + 1)
+    }
+    if n != 1 { return .None }
+    if part_word(b) is .Some(p) {
+        f.repeat = .Some(ding.Repeat { every: .Day })
+        f.part = .Some(p)
+        return .Some(i + 1)
+    }
+    let next = date(w, i, true, today, mut f)?
+    f.repeat = .Some(ding.Repeat { every: .Year })
+    .Some(next)
+}
+
+/// "morning" behind a day, or "in the morning" and "abends" behind a time.
+fn part(w: [Word], at: u64, mut f: Found) -> Option<u64> {
+    let a = at_word(w, at)
+    if f.day is .Some(_) && part_word(a) is .Some(p) {
+        f.part = .Some(p)
+        return .Some(at + 1)
+    }
+    if f.time is .None { return .None }
+    if a == "in" && at_word(w, at + 1) == "the" {
+        f.part = .Some(part_word(at_word(w, at + 2))?)
+        return .Some(at + 3)
+    }
+    if a == "at" && at_word(w, at + 1) == "night" {
+        f.part = .Some(.Evening)
+        return .Some(at + 2)
+    }
+    // "9 Uhr morgen" is tomorrow, "9 Uhr morgens" isn't.
+    if !a.ends_with("s") { return .None }
+    f.part = .Some(part_word(a[0..a.len() - 1])?)
+    .Some(at + 1)
+}
+
+/// "at 5", "5pm", "17:30", "um 17 Uhr", "at noon".
+fn time(w: [Word], at: u64) -> Option<(u64, Time)> {
+    let i = at
+    let lead = at_word(w, i)
+    let on = among(["at", "@", "um"], lead)
+    let by = among(["by", "bis"], lead)
+    if on || by { i += 1 }
+    if lead == "bis" && at_word(w, i) == "um" { i += 1 }
+    let a = at_word(w, i)
+    if a.starts_with("@") && a.len() > 1 && !on && !by {
+        a = a[1..a.len()].clone()
+        on = true
+    }
+    if a == "noon" || a == "midday" { return .Some((i + 1, Time { h: 12, alone: on || by })) }
+    if a == "midnight" || a == "mitternacht" { return .Some((i + 1, Time { h: 24, alone: on || by })) }
+    if a == "half" && at_word(w, i + 1) == "past" {
+        let h = number(at_word(w, i + 2))?
+        if h < 1 || h > 12 { return .None }
+        return .Some((i + 3, Time { h, m: 30, half: true, alone: on || by }))
+    }
+    // "halb 6" is half past five.
+    if a == "halb" {
+        let h = number(at_word(w, i + 1))?
+        if h < 1 || h > 12 { return .None }
+        return .Some((i + 2, Time { h: if h == 1 { 12 } else { h - 1 }, m: 30, half: true, alone: on || by }))
+    }
+
+    let k: u64 = 0
+    while k < a.len() && digit(a.byte(k)) { k += 1 }
+    if k == 0 || k > 2 { return .None }
+    let h = number(a[0..k])?
+    let m: i64 = 0
+    let zero = k == 2 && a.byte(0) == '0'
+    let colon = false
+    let dot = false
+    if k + 2 < a.len() && (a.byte(k) == ':' || a.byte(k) == '.') && digit(a.byte(k + 1)) && digit(a.byte(k + 2)) {
+        colon = a.byte(k) == ':'
+        dot = !colon
+        m = number(a[k + 1..k + 3])?
+        k += 3
+    }
+    let tail = a[k..a.len()].clone()
+    let next = i + 1
+    if tail.is_empty() {
+        let t = at_word(w, next)
+        // In "um 5 am Montag" the "am" belongs to the day.
+        let to_day = t == "am" && (weekday(at_word(w, next + 1)) is .Some(d) && d.german || nth(at_word(w, next + 1)) is .Some(_))
+        if !to_day && among(["am", "a.m.", "a.m", "pm", "p.m.", "p.m", "uhr", "o'clock", "oclock"], t) {
+            tail = move t
+            next += 1
+        }
+    }
+    if m > 59 || h > 23 { return .None }
+    if among(["am", "a.m.", "a.m", "pm", "p.m.", "p.m"], tail) {
+        if h < 1 || h > 12 { return .None }
+        return .Some((next, Time { h: h % 12 + (if tail.starts_with("p") { 12 } else { 0 }), m, alone: true }))
+    }
+    let half = h >= 1 && h <= 12 && !zero
+    if among(["uhr", "o'clock", "oclock"], tail) {
+        // "17 Uhr 30"
+        let more = at_word(w, next)
+        if tail == "uhr" && !colon && !dot && more.len() == 2 && number(more) is .Some(x) && x < 60 && digit(more.byte(0)) {
+            m = x
+            next += 1
+        }
+        return .Some((next, Time { h, m, half, alone: true }))
+    }
+    // "5.30" may be a price and "5th" is anything but a time.
+    if !tail.is_empty() || dot { return .None }
+    if colon { return .Some((next, Time { h, m, half, alone: on || by })) }
+    if !on && !by || h == 0 { return .None }
+    .Some((next, Time { h, half, bare: true, alone: on && (h <= 12 || lead == "um") }))
+}
+
+/// Reads all words from `from` on, or nothing.
+fn phrase(w: [Word], from: u64, today: i64) -> Option<Found> {
+    let f = Found {}
+    let i = if at_word(w, from) == "due" { from + 1 } else { from }
+    if i == w.len() { return .None }
+    while i < w.len() {
+        let g = f.clone()
+        if f.repeat is .None && every(w, i, today, mut g) is .Some(next) && (f.day is .None || g.day == f.day) {
+            f = move g
+            i = next
+            continue
+        }
+        g = f.clone()
+        if f.day is .None && (ahead(w, i, today, mut g) is .Some(next)) {
+            f = move g
+            i = next
+            continue
+        }
+        g = f.clone()
+        if f.day is .None && (day(w, i, today, mut g) is .Some(next)) {
+            if g.part is .None { g.part = f.part }
+            f = move g
+            i = next
+            continue
+        }
+        g = f.clone()
+        if f.part is .None && (f.day is .Some(_) || f.time is .Some(_)) && (part(w, i, mut g) is .Some(next)) {
+            f = move g
+            i = next
+            continue
+        }
+        if f.time is .None && time(w, i) is .Some(t) {
+            f.time = .Some(t.1)
+            i = t.0
+            continue
+        }
+        return .None
+    }
+    .Some(f)
+}
+
+/// The minute of the day for a time, given the part of the day that was said with it.
+fn minute_of(t: Time, part: Option<Part>) -> Option<i64> {
+    let h = t.h
+    if part is .Some(p) {
+        let (_, lo, hi) = hours(p)
+        if h < lo && t.half { h += 12 }
+        if h < lo || h > hi { return .None }
+    } else if t.half && h < 7 {
+        // Nobody means five in the morning by "at 5".
+        h += 12
+    }
+    .Some(h * 60 + t.m)
+}
+
+/// Turns what was read into a date and a time. `.None` when it doesn't add up or is over already.
+fn settle(f: Found, now: ding.dates.Now) -> Option<ding.quick.Parsed> {
+    let today = now.today()
+    let out = ding.quick.Parsed { title: "", repeat: f.repeat }
+    if f.doubt { return .None }
+    if f.span is .Some(n) {
+        if f.day is .Some(_) || f.time is .Some(_) || f.part is .Some(_) || f.repeat is .Some(_) { return .None }
+        let at = now.later(n)
+        out.due = .Some(at / 1440)
+        out.remind = .Some(at)
+        return .Some(move out)
+    }
+    // Only a week has weekdays.
+    if f.named && f.repeat is .Some(r) && r.every != .Week { return .None }
+    let day = f.day ?? today
+    // "Invoice 2025-11-30" is about that day, not due on it.
+    if day < today { return .None }
+    let at: i64 = 0
+    if f.time is .Some(t) {
+        at = minute_of(t, f.part)?
+        // Midnight on Friday: the one before it or the one after?
+        if at == 1440 && day != today && f.part is .None { return .None }
+    } else if f.part is .Some(p) {
+        at = hours(p).0 * 60
+    } else {
+        out.due = .Some(day)
+        return .Some(move out)
+    }
+
+    // A series may begin today when its time is still to come.
+    if f.named && f.repeat is .Some(_) && day == today + 7 && today * 1440 + at > now.minute { day = today }
+    let when = day * 1440 + at
+    if when <= now.minute {
+        if f.repeat is .Some(r) {
+            day = if f.day is .None { today + 1 } else { ding.dates.advance(day, r, today + 1) }
+            when = day * 1440 + at
+        } else if f.time is .Some(t) {
+            let noon_on = when + 720
+            if day == today && (t.bare || f.day is .Some(_)) && t.half && at < 720 && f.part is .None && noon_on > now.minute {
+                when = noon_on
+            } else if f.day is .None {
+                when += 1440
+            } else {
+                return .None
+            }
+        } else {
+            // "tonight", said in the evening: the next full hour, as long as there is one.
+            when = now.minute - now.minute % 60 + 60
+            let last = (hours(f.part ?? .Evening).2 - 1) * 60
+            if when > today * 1440 + last {
+                out.due = .Some(today)
+                return .Some(move out)
+            }
+        }
+    }
+    out.due = .Some(when / 1440)
+    out.remind = .Some(when)
+    .Some(move out)
+}
+
+/// Whether the words in front of a date can stand without it.
+fn stands(w: [Word], f: Found) -> bool {
+    if w.is_empty() { return false }
+    let last = w.len() - 1
+    let end = w[last].low.clone()
+    if among(OPEN_ENDS, end) { return false }
+    if among(["-", "–", "—"], end) {
+        // "Monday - Friday" and "5pm - 6pm" are spans; "Call Mum - tomorrow" isn't one.
+        if last == 0 { return false }
+        let before = w[last - 1].low.clone()
+        return weekday(before) is .None && !digit(before.byte(0))
+    }
+    if f.named && (weekday(end) is .Some(d) && !(d.sure is .AfterAm) || among(FEASTS, end)) { return false }
+    // "Buy 2 at 3"
+    if f.time is .Some(t) && t.bare && f.day is .None && f.repeat is .None && digit(end.byte(0)) { return false }
+    // "Standup every weekday at 9": half of it would be worse than nothing.
+    for back in 1..4u64 {
+        if back > last { break }
+        if !among(EVERY, w[last - back].low) { continue }
+        let known = unit(end) is .Some(_) || minutes(end) is .Some(_) || weekday(end) is .Some(_) || part_word(end) is .Some(_)
+        if known || among(["weekday", "workday", "weekend", "werktag", "wochentag", "wochenende"], end) { return false }
+    }
+    true
+}
+
+/// The longest phrase that is tried, in words.
+const LONGEST: u64 = 12
+
+pub fn parse(text: str, now: ding.dates.Now) -> ding.quick.Parsed {
+    let plain = text.trim().clone()
+    let w = split(plain)
+    // Hashtags behind the date stay in the title.
+    let n = w.len()
+    while n > 0 && w[n - 1].low.starts_with("#") { n -= 1 }
+    let tags = if n < w.len() { plain[w[n].from..plain.len()].clone() } else { "" }
+    w.truncate(n)
+
+    let from = if n > LONGEST { n - LONGEST } else { 0 }
+    for i in from..n {
+        let .Some(f) = phrase(w, i, now.today()) else { continue }
+        // Too little said for a date, though a shorter phrase may still be one.
+        if f.shy && f.time is .None { continue }
+        if f.time is .Some(t) && !t.alone && f.day is .None && f.repeat is .None { continue }
+        if !stands(w.view_of()[0..i], f) { break }
+        let .Some(hit) = settle(f, now) else { break }
+        let title = plain[0..w[i].from].trim().clone()
+        for mark in [",", ";", ":", "-", "–", "—"] {
+            if title.ends_with(mark) { title = title[0..title.len() - mark.len()].trim().clone() }
+        }
+        if title.is_empty() { break }
+        if !tags.is_empty() { title.push(" $tags") }
+        hit.title = move title
+        return hit
+    }
+    ding.quick.Parsed { title: plain }
+}

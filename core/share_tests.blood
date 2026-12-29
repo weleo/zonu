@@ -1,0 +1,414 @@
+/// Copy, paste, print and mail, down to the last character but never outside the app.
+namespace ding.share_tests
+
+/// Thursday 10 December 2015, 09:41.
+const TODAY: i64 = 16779
+const NOW: i64 = 16779 * 1440 + 581
+
+fn fresh() -> ding.App {
+    let b = ding.Book.new()
+    b.prefs.add_on_top = false
+    ding.App { book: move b, today: TODAY, minute: NOW }
+}
+
+fn tell(mut a: ding.App, move msg: ding.Msg) {
+    let cmds = ui.Cmds.new<ding.Msg>()
+    a.update(move msg, mut cmds)
+}
+
+fn add(mut a: ding.App, title: str) -> u64 { a.book.add(ding.Todo { id: 0, list: ding.INBOX, title: title.clone(), created: NOW }) }
+
+fn said(a: ding.App) -> str {
+    match a.toast {
+        .Some(t) => t.text.clone()
+        .None => ""
+    }
+}
+
+/// Copies and returns what would be on the clipboard.
+fn copied(mut a: ding.App) -> str {
+    a.jobs = []
+    tell(mut a, .Copy)
+    if a.jobs.is_empty() { return "" }
+    match a.jobs[0] {
+        .Write { text } => text.clone()
+        _ => ""
+    }
+}
+
+fn read(text: str) -> Vec<ding.Todo> { ding.share.read(text, TODAY, NOW).todos }
+
+fn titles(text: str) -> Vec<str> { [t.title.clone() for t in read(text)] }
+
+fn furnished() -> ding.App {
+    let a = fresh()
+    let paint = add(mut a, "Paint the hallway")
+    let water = add(mut a, "Water the plants")
+    let net = add(mut a, "Order internet")
+    a.book.set_due(paint, .Some(TODAY + 24))
+    a.book.set_due(water, .Some(TODAY - 1))
+    a.book.set_repeat(water, .Some(ding.Repeat { every: .Week, n: 2 }), TODAY)
+    a.book.todos[0].steps = [ding.Step { id: 90, title: "Tape", done: true }, ding.Step { id: 91, title: "Rollers" }]
+    a.book.todos[0].note = "Two coats.\n\n  The good roller"
+    a.book.toggle_done(net, TODAY, NOW)
+    a.book.next_id = 100
+    a
+}
+
+test "copying writes the list as text anybody can read" {
+    let a = furnished()
+    assert copied(mut a) == "Inbox\n\n- [ ] Paint the hallway (due 3 Jan)\n  - [x] Tape\n  - [ ] Rollers\n  > Two coats.\n  >\n  >   The good roller\n- [ ] Water the plants (due 9 Dec, every 2 weeks)"
+    assert said(a) == "Copied “Inbox” with 2 to-dos"
+    tell(mut a, .ShowDone)
+    assert copied(mut a).ends_with("weeks)\n- [x] Order internet")
+    assert said(a) == "Copied “Inbox” with 3 to-dos"
+}
+
+test "picked to-dos go instead of the list, and an open one doesn't count" {
+    let a = furnished()
+    let water = a.book.todos[1].id
+    tell(mut a, .Open { id: a.book.todos[0].id })
+    assert copied(mut a).contains("Paint") && copied(mut a).contains("Water")
+    a.picked = [water]
+    assert copied(mut a) == "Inbox\n\n- [ ] Water the plants (due 9 Dec, every 2 weeks)"
+    assert said(a) == "Copied “Water the plants”"
+    a.picked = [water, a.book.todos[0].id]
+    assert copied(mut a).find("Paint")? < copied(mut a).find("Water")?
+    assert said(a) == "Copied 2 to-dos"
+    // Picked, but no longer on screen.
+    a.picked = [a.book.todos[2].id]
+    assert said(a) == "Copied 2 to-dos" && copied(mut a).contains("Paint")
+}
+
+test "a page in parts is copied with its headings" {
+    let a = furnished()
+    a.book.set_due(a.book.todos[0].id, .Some(TODAY + 1))
+    tell(mut a, .Go { to: .Week })
+    let text = copied(mut a)
+    assert text.starts_with("Week\n\nOverdue\n- [ ] Water the plants (due 9 Dec, every 2 weeks)\n\n${ding.dates.heading(TODAY + 1, TODAY)}\n- [ ] Paint")
+    assert titles(text) == ["Water the plants", "Paint the hallway"]
+}
+
+test "search results go out under their heading, whatever list they are in" {
+    let a = furnished()
+    let work = a.book.add_list("Work")
+    a.book.add(ding.Todo { id: 0, list: work, title: "Paint samples", created: NOW })
+    a.query = "paint"
+    assert copied(mut a).starts_with("Results for “paint”\n\nInbox\n- [ ] Paint the hallway (due 3 Jan)\n") && copied(mut a).ends_with("\n\nWork\n- [ ] Paint samples")
+    assert said(a) == "Copied 2 to-dos"
+    assert titles(copied(mut a)) == ["Paint the hallway", "Paint samples"]
+    a.jobs = []
+    tell(mut a, .Print)
+    tell(mut a, .Mail)
+    let .Print { title, page } = a.jobs[0] else { return }
+    assert title == "Results for “paint”" && page.contains("\\fs26 Work\\par") && page.contains("Paint samples")
+    let .Mail { address } = a.jobs[1] else { return }
+    assert std.url.query_param(address[8..address.len()], "subject")? == "Results for “paint”"
+    a.query = ""
+    tell(mut a, .Go { to: .All })
+    assert copied(mut a).starts_with("All\n\nInbox\n- [ ] Paint the hallway")
+}
+
+test "a duplicated list stands behind the original with everything in it, and goes with one undo" {
+    let a = furnished()
+    let folder = a.book.add_folder("Private")
+    let one = a.book.add_list("Groceries")
+    let two = a.book.add_list("Work")
+    a.book.lists[1].folder = folder
+    for t in mut a.book.todos { t.list = one }
+    a.book.todos[0].comments = [ding.Comment { id: a.book.fresh_id(), text: "hm", at: NOW }]
+    a.book.todos[0].files = [ding.File { id: a.book.fresh_id(), name: "a", path: "/a" }]
+    a.book.toggle_done(a.book.todos[1].id, TODAY, NOW)
+    let was = a.book.todos.clone()
+    let kept = was.len()
+    tell(mut a, .DuplicateList { id: one })
+    assert [l.name.clone() for l in a.book.lists] == ["Inbox", "Groceries", "Groceries copy", "Work"]
+    let made = a.book.lists[2].id
+    assert a.book.lists[2].folder == folder && a.place == .List { id: made }
+    assert said(a) == "“Groceries copy” is ready with 4 to-dos"
+    assert a.book.todos.len() == 2 * kept
+    let ids: Vec<u64> = []
+    for t in a.book.todos {
+        ids.push(t.id)
+        for s in t.steps { ids.push(s.id) }
+        for c in t.comments { ids.push(c.id) }
+        for f in t.files { ids.push(f.id) }
+    }
+    let many = ids.len()
+    let unique = Set.new<u64>()
+    for id in ids { unique.insert(id) }
+    assert unique.len() == many && !unique.contains(0)
+    for i in 0..kept {
+        let twin = a.book.todos[kept + i]
+        assert a.book.todos[i] == was[i] && twin.list == made
+        assert same(was[i], twin) && was[i].comments.len() == twin.comments.len() && was[i].files.len() == twin.files.len()
+        // The next one of a series is the copy's own.
+        if was[i].next != 0 { assert a.book.todos[a.book.todo_ix(twin.next) ?? 0].list == made } else { assert twin.next == 0 }
+    }
+    // Something new in the copy outlives the undo.
+    tell(mut a, .Draft { text: "salt" })
+    tell(mut a, .Add)
+    tell(mut a, .Undo)
+    assert a.book.lists.len() == 3 && a.place == .List { id: one }
+    assert a.book.todos.len() == kept + 1 && a.count(.List { id: ding.INBOX }).0 == 1
+    tell(mut a, .DuplicateList { id: two })
+    tell(mut a, .DuplicateList { id: two })
+    assert [l.name.clone() for l in a.book.lists] == ["Inbox", "Groceries", "Work", "Work copy 2", "Work copy"]
+    assert said(a) == "“Work copy 2” is ready with 0 to-dos"
+    tell(mut a, .DuplicateList { id: 999 })
+    assert a.book.lists.len() == 5
+}
+
+test "nothing to copy, print or mail is said and changes nothing" {
+    let a = fresh()
+    tell(mut a, .Copy)
+    assert said(a) == "There is nothing here to copy"
+    tell(mut a, .Print)
+    assert said(a) == "There is nothing here to print"
+    tell(mut a, .Mail)
+    assert said(a) == "There is nothing here to mail"
+    tell(mut a, .PasteText { text: " \n\t\n" })
+    assert said(a) == "There is no text to paste"
+    assert a.jobs.is_empty() && !a.dirty
+}
+
+fn same(x: ding.Todo, y: ding.Todo) -> bool {
+    if x.steps.len() != y.steps.len() { return false }
+    for i in 0..x.steps.len() { if x.steps[i].title != y.steps[i].title || x.steps[i].done != y.steps[i].done { return false } }
+    x.title == y.title && x.due == y.due && x.repeat == y.repeat && x.note == y.note && x.is_done() == y.is_done()
+}
+
+test "what Ding copied comes back the same" {
+    let a = furnished()
+    // Words that would be a date, a mark or a heading if somebody had typed them.
+    for title in ["Watch Tomorrow", "Rent every month", "- dash", "[x] cross", "1. first", "> quoted", "(due)", "a (due soon)", "Inbox"] { add(mut a, title) }
+    a.book.todos[4].steps = [ding.Step { id: 95, title: "> not a note" }, ding.Step { id: 96, title: "today" }]
+    a.book.todos[5].note = "- [ ] not a subtask\n> twice\n"
+    a.book.set_due(a.book.todos[6].id, .Some(TODAY - 400))
+    a.book.set_due(a.book.todos[7].id, .Some(TODAY + 150))
+    a.show_done = true
+    let text = copied(mut a)
+    let b = fresh()
+    tell(mut b, .PasteText { text: text.clone() })
+    assert b.book.todos.len() == a.book.todos.len()
+    let order = a.visible()
+    for i in 0..order.len() { assert same(a.book.todos[a.book.todo_ix(order[i]) ?? 99], b.book.todos[i]) }
+    b.show_done = true
+    assert copied(mut b) == text
+}
+
+test "hostile titles survive" (seed: u64) {
+    let bits = ["a", " ", "\n", "\r\n", "\u{0}", "\u{7}", "\u{1b}", "\u{85}", "\u{2028}", "%", "&", "%0A", "\"", "'", "\\", "{", "}", "$", "ß", "👩‍👩‍👧", "🎂", "שלום", "مرحبا", "\u{202e}", "\u{feff}", "(due 3 Jan", "- [ ] ", "> ", "\t", "日本"]
+    let n = seed * 7919 + 17
+    let a = fresh()
+    for _ in 0..40 {
+        let title = "x"
+        for _ in 0..9 {
+            n = (n * 1_103_515_245 + 12_345) % 2_147_483_648
+            title.push(bits[n / 65536 % bits.len()])
+        }
+        let id = add(mut a, title)
+        let i = a.book.todo_ix(id) ?? 0
+        a.book.todos[i].note = title.clone()
+        a.book.todos[i].steps = [ding.Step { id: 0, title: title.clone() }]
+    }
+    let text = copied(mut a)
+    for c in text.chars() { assert c >= 0x20 && c != 0x7f && c != 0x85 && c != 0xfeff || c == '\n' || c == '\t' }
+    let back = ding.share.read(text, TODAY, NOW)
+    let want = std.num.min(back.todos.len(), 40)
+    assert want > 20
+    for i in 0..want - 1 {
+        let clean = ding.share.one_line(a.book.todos[i].title)
+        assert back.todos[i].title == clean
+        assert back.todos[i].steps[0].title == clean
+        assert ding.share.one_line(back.todos[i].note) == ding.share.one_line(a.book.todos[i].note)
+    }
+    tell(mut a, .Print)
+    tell(mut a, .Mail)
+    for job in a.jobs {
+        match job {
+            .Print { page, .. } => for b in std.bytes.of_str(page) { assert b >= 0x20 && b < 0x7f || b == '\n' }
+            .Mail { address } => {
+                assert address.len() <= ding.share.LONGEST_MAIL
+                for b in std.bytes.of_str(address) { assert b > 0x20 && b < 0x7f && b != '"' && b != '\\' }
+            }
+            _ => {}
+        }
+    }
+}
+
+test "every line becomes a to-do without its bullet" {
+    assert titles("milk\n- eggs\n* bread\n• tea\n1. rice\n12) salt\n[ ] jam\n- [ ] oil\n\n•\ttabbed\n+ plus") == ["milk", "eggs", "bread", "tea", "rice", "salt", "jam", "oil", "tabbed", "plus"]
+    // Not bullets.
+    assert titles("-5 degrees\n2015 was fine\n1.5 litres\n*bold*\n[link]") == ["-5 degrees", "2015 was fine", "1.5 litres", "*bold*", "[link]"]
+    assert titles("a\r\nb\rc\u{2028}d") == ["a", "b", "c", "d"]
+    assert titles("- \n- [ ]\n•\nlast") == ["last"]
+    let done = read("[x] one\n- [X] two\n- three")
+    assert done[0].done_at == .Some(NOW) && done[1].is_done() && !done[2].is_done()
+    assert done[1].title == "two"
+}
+
+test "dates in pasted lines are understood" {
+    let got = read("Call Grandma tomorrow\n- Rent every month\n- [ ] Tax (due 3 Jan 2017)\nParty (due 9 Dec)\nNew year (due 31 Dec, every year)")
+    assert got[0].title == "Call Grandma" && got[0].due == .Some(TODAY + 1)
+    assert got[1].title == "Rent" && got[1].repeat == .Some(ding.Repeat { every: .Month, anchor: 10 })
+    assert got[2].title == "Tax" && got[2].due == .Some(TODAY + 390)
+    assert got[3].due == .Some(TODAY - 1)
+    assert got[4].due == .Some(TODAY + 21) && got[4].repeat == .Some(ding.Repeat { every: .Year, anchor: 31 })
+    // Read around New Year, the day still belongs to the year it was meant for.
+    assert ding.share.read("x (due 31 Dec)", TODAY + 25, NOW).todos[0].due == .Some(TODAY + 21)
+    assert titles("a (due 31 Feb)\nb (due 1 Jan, never)\n(due 3 Jan)") == ["a (due 31 Feb)", "b (due 1 Jan, never)", "(due 3 Jan)"]
+}
+
+test "a pasted line keeps its time as a reminder" {
+    let a = fresh()
+    // It is Thursday, 09:41.
+    tell(mut a, .PasteText { text: "Call Grandma Monday at 5pm\n- [ ] Dentist tomorrow 17:30\nBins every Monday at 9\nRent (due 1 Jan)\nBuy 2 at 3 euros" })
+    let got = [(t.title.clone(), t.due, t.remind) for t in a.book.todos]
+    assert got == [
+        ("Call Grandma", .Some(TODAY + 4), .Some((TODAY + 4) * 1440 + 1020))
+        ("Dentist", .Some(TODAY + 1), .Some((TODAY + 1) * 1440 + 1050))
+        ("Bins", .Some(TODAY + 4), .Some((TODAY + 4) * 1440 + 540))
+        ("Rent", .Some(TODAY + 22), .None)
+        ("Buy 2 at 3 euros", .None, .None)
+    ]
+    assert a.book.todos[2].repeat is .Some(_)
+}
+
+test "indented lines become subtasks" {
+    let got = read("Shop\n  milk\n\t- eggs\n      1. brown\n  [x] tea tomorrow\n one space\nHome")
+    assert got.len() == 3
+    assert [s.title.clone() for s in got[0].steps] == ["milk", "eggs", "brown", "tea tomorrow"]
+    assert got[0].steps[3].done && !got[0].steps[0].done
+    assert got[1].title == "one space" && got[2].title == "Home"
+    // A block that is indented as a whole has no subtasks.
+    assert titles("    one\n    two\n\u{a0}\u{a0}\u{a0}\u{a0}three") == ["one", "two", "three"]
+    assert titles("  - first\nsecond") == ["first", "second"]
+}
+
+test "a line is left out as a heading only in text that Ding wrote" {
+    assert titles("Groceries\n\n- [ ] milk\n- [ ] eggs tomorrow") == ["milk", "eggs tomorrow"]
+    assert titles("3. Semester\n\n- [ ] exam") == ["exam"]
+    assert titles("Buy milk\n- [ ] eggs") == ["Buy milk", "eggs"]
+    assert titles("Groceries\n\n- [ ] milk\n- eggs tomorrow") == ["Groceries", "milk", "eggs"]
+    assert titles("Groceries\n\n- [ ] milk\n\nCall Bob") == ["Groceries", "milk", "Call Bob"]
+}
+
+test "a paste stops at 500 lines and says so" {
+    let a = fresh()
+    let text = ""
+    for n in 1..=500 { text.push("line $n\n\n") }
+    tell(mut a, .PasteText { text: text.clone() })
+    assert a.book.todos.len() == 500 && said(a) == "Pasted 500 to-dos"
+    tell(mut a, .Undo)
+    text.push("one more")
+    tell(mut a, .PasteText { text })
+    assert a.book.todos.len() == 500 && a.book.todos[499].title == "line 500"
+    assert said(a) == "Pasted only the first 500 lines, as 500 to-dos"
+    tell(mut a, .PasteText { text: std.text.repeat("ä", 6000) })
+    assert a.book.todos[500].title.len() == ding.share.LONGEST_LINE
+    assert said(a) == "Pasted 1 to-do and cut off a very long line"
+}
+
+test "pasted to-dos keep their order, belong to the page and go with one undo" {
+    let a = fresh()
+    let old = add(mut a, "old")
+    for on_top in [false, true] {
+        a.book.prefs.add_on_top = on_top
+        a.dirty = false
+        tell(mut a, .PasteText { text: "one\n  sub\ntwo" })
+        assert a.dirty && a.book.todos.len() == 3
+        assert [t.title.clone() for t in a.book.todos] == (if on_top { ["one", "two", "old"] } else { ["old", "one", "two"] })
+        let ids: Vec<u64> = [old]
+        for t in a.book.todos {
+            if t.id != old {
+                assert !ids.contains(t.id)
+                ids.push(t.id)
+            }
+            for s in t.steps {
+                assert !ids.contains(s.id)
+                ids.push(s.id)
+            }
+        }
+        tell(mut a, .Open { id: ids[1] })
+        tell(mut a, .Undo)
+        assert a.book.todos.len() == 1 && a.book.todos[0].id == old && a.open == 0
+    }
+    let work = a.book.add_list("Work")
+    tell(mut a, .Go { to: .List { id: work } })
+    tell(mut a, .PasteText { text: "report" })
+    assert a.count(.List { id: work }).0 == 1
+    tell(mut a, .Go { to: .Today })
+    tell(mut a, .PasteText { text: "now\nlater (due 12 Dec)" })
+    assert a.count(.Today).0 == 1 && a.count(.Week).0 == 2
+    tell(mut a, .Go { to: .Starred })
+    tell(mut a, .PasteText { text: "bright" })
+    assert a.count(.Starred).0 == 1
+    tell(mut a, .Go { to: .Done })
+    tell(mut a, .PasteText { text: "somewhere" })
+    assert a.heading() == "Inbox" && a.sections()[0].ids.len() == 5
+}
+
+fn mailed(title: str, lines: Vec<str>) -> (str, str, bool) {
+    let (address, cut) = ding.share.mail_address(title, lines)
+    assert address.len() <= ding.share.LONGEST_MAIL && address.starts_with("mailto:?subject=")
+    let query = address[8..address.len()].clone()
+    (std.url.query_param(query, "subject") ?? "", std.url.query_param(query, "body") ?? "", cut)
+}
+
+test "a mail's address holds the whole list, encoded" {
+    let (address, cut) = ding.share.mail_address("A&B 100%", ["ü ?", "+=#"])
+    assert address == "mailto:?subject=A%26B%20100%25&body=%C3%BC%20%3F%0D%0A%2B%3D%23" && !cut
+    let a = furnished()
+    let text = copied(mut a)
+    tell(mut a, .Mail)
+    assert a.jobs.len() == 2
+    let .Mail { address: sent } = a.jobs[1] else { return }
+    assert std.url.query_param(sent[8..sent.len()], "subject")? == "Inbox"
+    assert std.url.query_param(sent[8..sent.len()], "body")? == text.replace("\n", "\r\n")
+    assert mailed("two\nlines", ["x"]).0 == "two lines"
+}
+
+test "a mail that would be too long ends with a line that says so" {
+    let many = ["- [ ] number $n" for n in 0..1000]
+    let (_, body, cut) = mailed("Many", many)
+    assert cut && body.starts_with("- [ ] number 0\r\n- [ ] number 1\r\n") && body.ends_with("send all of it.]")
+    let kept = body.split("\r\n")
+    assert kept.len() > 100
+    for i in 0..kept.len() - 2 { assert kept[i] == many[i] }
+    // One endless line is cut between two characters.
+    let (_, one, short) = mailed(std.text.repeat("👩‍👩‍👧", 500), ["Title", std.text.repeat("👩‍👩‍👧", 5000)])
+    assert short && one.contains("👩‍👩‍👧…\r\n\r\n[")
+    // Exactly full is not too long.
+    let fits = ding.share.LONGEST_MAIL - "mailto:?subject=T&body=".len()
+    assert !mailed("T", [std.text.repeat("a", fits)]).2
+    assert mailed("T", [std.text.repeat("a", fits + 1)]).2
+}
+
+test "a printed page keeps every character of a title apart from the layout" {
+    let a = fresh()
+    add(mut a, "50% {\\par} ü 🎂")
+    add(mut a, "שלום!")
+    a.book.todos[0].done_at = .Some(NOW)
+    a.place = .All
+    a.lingering = [a.book.todos[0].id]
+    let page = ding.share.page("Li\nst", ding.share.parts(a), a.book, TODAY)
+    assert page.starts_with("{\\rtf1") && page.ends_with("}")
+    assert page.contains("\\fs44 Li st\\par") && page.contains("Thursday, 10 December 2015\\par")
+    assert page.contains("\\fs26 Inbox\\par")
+    // The box ticked, then the title: backslash and braces escaped, the rest as UTF-16.
+    assert page.contains("\\u9745?\\strokewidth0\\tab\\f0\\fs24 \\u8296?50% \\{\\\\par\\} \\u252? \\u-10180?\\u-8318?\\u8297?\\par")
+    assert page.contains("\\pard\\rtlpar\\qr\\li440")
+    // A note is narrower, in the font with serifs.
+    a.book.todos[0].note = "ink"
+    assert ding.share.page("", ding.share.parts(a), a.book, TODAY).contains("\\ri3200\\sa40\\f2\\b0\\fs19 ink\\par")
+    let depth: i64 = 0
+    let escaped = false
+    for b in std.bytes.of_str(page) {
+        if !escaped && b == '{' { depth += 1 }
+        if !escaped && b == '}' { depth -= 1 }
+        escaped = !escaped && b == '\\'
+        assert depth >= 0
+    }
+    assert depth == 0
+}
