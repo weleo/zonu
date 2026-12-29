@@ -1,0 +1,93 @@
+/// Files that are dragged from the Finder onto the window.
+namespace ding.drops
+
+/// `mac/drop.m`
+pub extern service Zone {
+    fn state(mut x: f32, mut y: f32) -> u32 = "ding_drop_state"
+    fn welcome(yes: u32) = "ding_drop_welcome"
+    fn take(mut out: [u8]) -> u64 = "ding_drop_take"
+}
+
+const NOTHING: u32 = 0
+const DROPPED: u32 = 2
+
+fn inside(b: ui.Rect, x: f32, y: f32) -> bool { x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h }
+
+/// What two boxes have in common.
+fn common(a: ui.Rect, b: ui.Rect) -> ui.Rect {
+    let x = std.f32.max(a.x, b.x)
+    let y = std.f32.max(a.y, b.y)
+    ui.Rect { x, y, w: std.f32.min(a.x + a.w, b.x + b.w) - x, h: std.f32.min(a.y + a.h, b.y + b.h) - y }
+}
+
+/// The to-do that files dropped at this point of the window would go to.
+pub fn landing(w: ui.Scene<ding.Msg>, a: ding.App, x: f32, y: f32) -> Option<ding.Landing> {
+    if !(a.popup is .None) { return .None }
+    if a.open != 0 && w.rect_of(ui.key("root").child("frame").child("detail").child("todo").index(a.open)) is .Some(card) && inside(card, x, y) {
+        return .Some(ding.Landing { todo: a.open, panel: true, x: card.x, y: card.y, w: card.w, h: card.h })
+    }
+    // The large note lies over the whole page and belongs to the open to-do as well.
+    let over = ui.key("root").child("large").child("over")
+    if a.note.large && w.rect_of(over) is .Some(all) && inside(all, x, y) {
+        let paper = w.rect_of(over.child("paper")) ?? all
+        return .Some(ding.Landing { todo: a.open, panel: true, x: paper.x, y: paper.y, w: paper.w, h: paper.h })
+    }
+    let rows = a.rows_id()
+    let view = w.rect_of(rows)?
+    if !inside(view, x, y) { return .None }
+    for t in a.book.todos {
+        let .Some(row) = w.rect_of(rows.child("todo").index(t.id)) else { continue }
+        if !inside(row, x, y) { continue }
+        // A row may be scrolled halfway out of sight.
+        let b = common(row, view)
+        return .Some(ding.Landing { todo: t.id, panel: false, x: b.x, y: b.y, w: b.w, h: b.h })
+    }
+    .None
+}
+
+/// The paths in `list`, which ends each with a 0.
+pub fn paths(list: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..list.len() {
+        if list[i] != 0 { continue }
+        let path = try std.text.from_utf8_slice(list[from..i])
+        if path is .Ok(p) { out.push(p.clone()) }
+        from = i + 1
+    }
+    out
+}
+
+pub fn find<Win: std.Copy + std.Eq + std.Storable>(mut r: ui.app.Runner<Win, ding.Msg>, win: Win, a: ding.App, x: f32, y: f32) -> Option<ding.Landing> needs { ui.WindowHost } {
+    let .Some(slot) = r.find_slot(win) else { return .None }
+    let found: Option<ding.Landing> = .None
+    if r.take_slot(slot) is .Some(w) {
+        let scale = w.sh.ui_scale()
+        found = landing(w.session.scene, a, x / scale, y / scale)
+        r.restore_slot(slot, move w)
+    }
+    found
+}
+
+/// Shows where files would land while they are held over the window, and adds them when they are dropped.
+pub fn turn<Win: std.Copy + std.Eq + std.Storable>(mut r: ui.app.Runner<Win, ding.Msg>, win: Win, mut a: ding.App) needs { ui.WindowHost, std.sys.Fs, Zone } {
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    let state = Zone.state(mut x, mut y)
+    let found = if state == NOTHING { Option<ding.Landing>.None } else { find(mut r, win, a, x, y) }
+    Zone.welcome(if found is .Some(_) { 1 } else { 0 })
+    if state == DROPPED {
+        let list: Vec<u8> = []
+        list = Vec.filled(Zone.take(mut list), 0u8)
+        Zone.take(mut list)
+        if found is .Some(l) {
+            let all = [ding.finder.real(p) for p in paths(list)]
+            r.send(mut a, win, .File { act: .Add { todo: l.todo, paths: move all } }, { mut a, move msg, mut c => a.update(move msg, mut c) })
+        }
+        found = .None
+    }
+    if found != a.landing {
+        a.landing = found
+        r.invalidate(win)
+    }
+}
