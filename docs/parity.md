@@ -23,20 +23,20 @@ Sizes are scaled from product shots, so they are good to about 2 points.
 
 | Feature | Then | Ding | Branch |
 | --- | --- | --- | --- |
-| One click picks a to-do, a double click opens it; an open panel follows the pick | yes | opens on one click | `page` |
-| Picking several with ⌘ and ⇧, ⌘A, then acting on all of them | yes | missing | `page` |
+| One click picks a to-do, a double click opens it; an open panel follows the pick | yes | opens on one click | `page`, `pick` |
+| Picking several with ⌘ and ⇧, ⌘A, then acting on all of them | yes | missing | `pick` |
 | Calendar in the add bar: due date, reminder, repeat | yes | typed dates only | `page` |
-| Hashtags | yes | missing | `page` |
+| Hashtags | yes | missing | `pick`, `page` |
 | Floating toolbar with Sort and More | yes | in the title bar | `page` |
 | Folder made by dropping one list on another; lists and folders dragged into order | yes | through a dialog | `sidebar` |
 | Each smart list shown, hidden, or automatic | yes | always shown | `sidebar` |
-| Preferences in tabs: General, Shortcuts, Sidebar, Notifications, About | yes | one page | `sidebar` |
-| Files on a to-do | yes | missing | `detail` |
-| Yellow note; selecting text in it | yes | no selection | `detail` |
+| Preferences in tabs: General, Shortcuts, Sidebar, Notifications, About | yes | one page | `prefs` |
+| Files on a to-do | yes | missing | `files` |
+| Yellow note; selecting text in it | yes | no selection | `note` |
 | Quick Add from any app with ⌃⌥W, with a list picker | yes | missing | `mac` |
-| `/today`, `/tomorrow`, `/overdue`, `/completed`, `/starred` in search | yes | missing | `mac` |
-| "Monday at 5pm" also sets a reminder | yes | date only | `mac` |
-| Copy, paste, print and mail a list | yes | missing | `mac` |
+| `/today`, `/tomorrow`, `/overdue`, `/completed`, `/starred` in search | yes | missing | `words` |
+| "Monday at 5pm" also sets a reminder | yes | date only | `words` |
+| Copy, paste, print and mail a list | yes | missing | `share` |
 | File, Edit, View and Window menus; number on the Dock icon | yes | only the toolkit's menu | `mac` |
 | Sharing, assigning, publishing, chat between people, sync | yes | no: needs accounts and a server | |
 
