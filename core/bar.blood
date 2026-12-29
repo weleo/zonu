@@ -32,6 +32,8 @@ pub struct Bar {
     pub drop: ding.Drop = .None
     /// The highlighted line of what is unfolded.
     pub at: u64 = 0
+    /// The to-dos that were found, best first.
+    pub hits: Vec<u64> = []
     /// How far the lines are scrolled.
     pub roll: f32 = 0.0
 }
@@ -60,20 +62,14 @@ pub const BAR_H: f32 = 66.0
 pub const BAR_HEAD: f32 = 30.0
 pub const BAR_LINE: f32 = 46.0
 const LINES_SHOWN: u64 = 8
+const MOST_HITS: u64 = 50
 /// With more lines than that, half of the next one shows.
 const BAR_PEEK: f32 = 23.0
 
 pub fn bar_field() -> ui.Id { ui.key("quick").child("bar").child("type").child("field") }
 
-/// The to-dos the bar has found: open ones first, each in the order of its list.
-pub fn App.bar_hits(a: ding.App) -> Vec<u64> {
-    let q = std.text.lower(a.bar.text.trim())
-    if q.is_empty() { return [] }
-    let open = [t.id for t in a.book.todos if !t.is_done() && matches(t, q)]
-    for t in a.book.todos { if t.is_done() && matches(t, q) { open.push(t.id) } }
-    open.truncate(50)
-    open
-}
+/// The commands a "/st" at the end of the text may become.
+pub fn App.bar_hints(a: ding.App) -> Vec<ding.search.Hint> { if a.bar.find { ding.search.suggest(a.bar.text) } else { [] } }
 
 /// The days the calendar offers, and `.None` for no date.
 pub fn App.bar_days(a: ding.App) -> Vec<Option<i64>> {
@@ -84,7 +80,10 @@ pub fn App.bar_days(a: ding.App) -> Vec<Option<i64>> {
 
 /// How many lines are unfolded under the bar.
 pub fn App.bar_count(a: ding.App) -> u64 {
-    if a.bar.find { return a.bar_hits().len() }
+    if a.bar.find {
+        let hints = a.bar_hints().len()
+        return if hints > 0 { hints } else { a.bar.hits.len() }
+    }
     match a.bar.drop {
         .None => 0
         .Lists => a.book.lists.len()
@@ -115,8 +114,15 @@ pub fn App.bar_window(a: ding.App) -> ui.ListAt {
 
 /// What the text means, with the day from the calendar over the one that was typed.
 pub fn App.bar_parsed(a: ding.App) -> ding.quick.Parsed {
-    let p = if a.bar.plain { ding.quick.Parsed { title: a.bar.text.trim().clone() } } else { ding.quick.parse(a.bar.text, a.today) }
-    if a.bar.day is .Some(d) { p.due = .Some(d) }
+    let p = if a.bar.plain { ding.quick.Parsed { title: a.bar.text.trim().clone() } } else { ding.quick.parse(a.bar.text, a.now()) }
+    if a.bar.day is .Some(d) {
+        p.due = .Some(d)
+        // A time that was typed moves along, unless it is over on that day.
+        if p.remind is .Some(at) {
+            let there = d * 1440 + at % 1440
+            p.remind = if there > a.minute { .Some(there) } else { .None }
+        }
+    }
     p
 }
 
@@ -148,6 +154,8 @@ pub fn App.bar_blue(a: ding.App) -> (u64, u64) {
 
 priv fn App.unfold(mut a: ding.App, to: ding.Drop) {
     a.bar.drop = to
+    a.bar.hits = if a.bar.find && !a.bar.text.trim_view().is_empty() { [h.id for h in ding.search.find(a, a.bar.text)] } else { [] }
+    a.bar.hits.truncate(MOST_HITS)
     a.bar.at = match to {
         .Lists => a.book.list_ix(a.bar.list) ?? 0
         .Days => a.bar_days().find_index({ d => d == a.bar_parsed().due }) ?? 0
@@ -188,10 +196,15 @@ priv fn App.reveal(mut a: ding.App, id: u64, mut cmds: ui.Cmds<ding.Msg>) {
 
 priv fn App.bar_pick(mut a: ding.App, at: u64, mut cmds: ui.Cmds<ding.Msg>) {
     if a.bar.find {
-        let hits = a.bar_hits()
-        if at >= hits.len() { return }
-        a.bar_close(false)
-        a.reveal(hits[at], mut cmds)
+        let hints = a.bar_hints()
+        if at < hints.len() {
+            a.bar.text = ding.search.complete(a.bar.text, hints[at].command)
+            a.unfold(.None)
+        } else if hints.is_empty() && at < a.bar.hits.len() {
+            let id = a.bar.hits[at]
+            a.bar_close(false)
+            a.reveal(id, mut cmds)
+        }
         return
     }
     match a.bar.drop {
@@ -215,6 +228,7 @@ pub fn App.bar_act(mut a: ding.App, move act: ding.BarAct, mut cmds: ui.Cmds<din
         .Show { spot } => {
             if a.book.list_ix(a.bar.list) is .None { a.bar.list = ding.INBOX }
             a.bar.up = .Some(spot)
+            a.unfold(.None)
         }
         .Ready => cmds.focus(ding.bar_field())
         .Held { on } => if on { a.bar.held = true } else if a.bar.held {

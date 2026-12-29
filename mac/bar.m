@@ -1,5 +1,6 @@
-// Rounds the corners of Quick Add. The toolkit gives a panel square ones and no way to change that.
+// Two things about Quick Add that the toolkit can't do: round corners, and noticing that its keys are taken.
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 
 // Once. The panel is made anew each time, so this waits for it to get the keyboard, before it is seen,
 // and for every change of its height, because the shadow follows the shape only when told.
@@ -12,4 +13,14 @@ void ding_round_bar(void) {
             bar.contentView.layer.masksToBounds = YES;
             [bar invalidateShadow];
         }];
+}
+
+// Whether another app keeps ⌃⌥ with this key for itself. macOS tells only those who ask for the same, and
+// lets all others share a key without a word.
+uint32_t ding_key_taken(uint32_t key) {
+    EventHotKeyRef mine = NULL;
+    OSStatus answer = RegisterEventHotKey(key, controlKey | optionKey, (EventHotKeyID){ 'Ding', 0 }, GetApplicationEventTarget(),
+                                          kEventHotKeyExclusive, &mine);
+    if (mine) UnregisterEventHotKey(mine);
+    return answer == eventHotKeyExistsErr;
 }

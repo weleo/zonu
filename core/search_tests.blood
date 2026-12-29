@@ -1,0 +1,151 @@
+namespace ding.search_tests
+
+const TODAY: i64 = 16779
+const NOW: i64 = 16779 * 1440 + 581
+
+fn add(mut a: ding.App, move t: ding.Todo) -> u64 { a.book.add(move t) }
+
+fn todo(title: str) -> ding.Todo { ding.Todo { id: 0, list: ding.INBOX, title: title.clone() } }
+
+fn fresh() -> ding.App {
+    let a = ding.App { book: ding.Book.new(), today: TODAY, minute: NOW }
+    a.book.prefs.add_on_top = false
+    a
+}
+
+/// The titles found on the page, top to bottom, with the lists in between.
+fn page(mut a: ding.App, query: str) -> str {
+    a.query = query.clone()
+    let out: Vec<str> = []
+    for s in a.sections() {
+        out.push("[${s.title}]")
+        for id in s.ids { if a.book.todo_ix(id) is .Some(i) { out.push(a.book.todos[i].title.clone()) } }
+    }
+    std.text.join(out, " ")
+}
+
+/// One to-do for every command, all in the Inbox.
+fn lived_in() -> ding.App {
+    let a = fresh()
+    add(mut a, ding.Todo { due: .Some(TODAY - 1), ..todo("late") })
+    add(mut a, ding.Todo { due: .Some(TODAY), starred: true, ..todo("now") })
+    add(mut a, ding.Todo { due: .Some(TODAY + 1), ..todo("soon") })
+    add(mut a, ding.Todo { due: .Some(TODAY + 6), note: "bring milk", ..todo("sunday") })
+    add(mut a, ding.Todo { due: .Some(TODAY + 7), starred: true, ..todo("far") })
+    add(mut a, ding.Todo { due: .Some(TODAY), done_at: .Some(NOW - 5), starred: true, ..todo("over") })
+    add(mut a, ding.Todo { files: [ding.File { id: 90, name: "milk.pdf", path: "/tmp/milk.pdf" }], ..todo("paper") })
+    a
+}
+
+test "each command finds what it says" {
+    let a = lived_in()
+    assert page(mut a, "/today") == "[Inbox] now"
+    assert page(mut a, "/tomorrow") == "[Inbox] soon"
+    assert page(mut a, "/week") == "[Inbox] now soon sunday"
+    assert page(mut a, "/overdue") == "[Inbox] late"
+    assert page(mut a, "/completed") == "[Inbox] over"
+    assert page(mut a, "/starred") == "[Inbox] now far"
+    assert page(mut a, "/notes") == "[Inbox] sunday"
+    assert page(mut a, "/files") == "[Inbox] paper"
+}
+
+test "commands narrow each other, words narrow them, and days add up" {
+    let a = lived_in()
+    assert page(mut a, "/starred /today") == "[Inbox] now"
+    assert page(mut a, "/today /starred /completed") == "[Inbox] over"
+    assert page(mut a, "/overdue /today") == "[Inbox] late now"
+    assert page(mut a, "/today /tomorrow /starred") == "[Inbox] now"
+    assert page(mut a, "/week milk") == "[Inbox] sunday"
+    assert page(mut a, "MILK  /Files") == "[Inbox] paper"
+    assert page(mut a, "/starred milk") == ""
+    assert page(mut a, "/notes /files") == ""
+}
+
+test "an unknown command is only text" {
+    let a = lived_in()
+    add(mut a, todo("look into /usr/bin"))
+    assert page(mut a, "/usr/bin") == "[Inbox] look into /usr/bin"
+    assert page(mut a, "/nonsense") == ""
+    assert page(mut a, "/st") == ""
+    assert page(mut a, "/todays") == ""
+}
+
+test "a to-do ticked off among the results of a command lingers like anywhere else" {
+    let a = lived_in()
+    let cmds = ui.Cmds.new<ding.Msg>()
+    a.update(.Search { text: "/today" }, mut cmds)
+    let id = a.book.todos[1].id
+    a.update(.Done { id }, mut cmds)
+    assert a.sections()[0].ids == [id]
+    a.update(.Settle { id }, mut cmds)
+    assert a.sections().is_empty()
+}
+
+test "case, accents and the way they are stored don't matter" {
+    let a = fresh()
+    add(mut a, todo("Café in der Straße"))
+    add(mut a, todo("CAFETERIA"))
+    // As file names come from the Mac: "e" and an accent of its own.
+    add(mut a, todo("cafe\u{301}"))
+    add(mut a, todo("Mum’s tea"))
+    assert page(mut a, "cafe") == "[Inbox] Café in der Straße CAFETERIA cafe\u{301}"
+    assert page(mut a, "CAFÉ") == page(mut a, "cafe")
+    assert page(mut a, "strasse") == "[Inbox] Café in der Straße"
+    assert page(mut a, "STRAẞE") == "[Inbox] Café in der Straße"
+    assert page(mut a, "mum's") == "[Inbox] Mum’s tea"
+    let pairs: [(str, str); 10] = [
+        ("Ünïcödé", "unicode"), ("Łódź", "lodz"), ("Ștefan Țepeș", "stefan tepes"), ("Tiếng Việt", "tieng viet"), ("Æther Œuvre", "aether oeuvre"),
+        ("ΆΣ άς", "ας"), ("Ёлка", "елка"), ("Ðð Þþ", "dd thth"), ("東京 🍪", "東京 🍪"), ("÷ × ª", "÷ × ª"),
+    ]
+    for p in pairs { assert ding.search.fold(p.0).starts_with(ding.search.fold(p.1)) }
+    assert ding.search.fold("Łódź Ünï") == "lodz uni"
+}
+
+test "several words are found in any order and anywhere in the to-do" {
+    let a = fresh()
+    add(mut a, ding.Todo { note: "the matt white", steps: [ding.Step { id: 91, title: "Buy rollers" }], ..todo("Paint the hallway") })
+    add(mut a, todo("Paint the door"))
+    assert page(mut a, "hallway paint") == "[Inbox] Paint the hallway"
+    assert page(mut a, "rollers  white hall") == "[Inbox] Paint the hallway"
+    assert page(mut a, "paint") == "[Inbox] Paint the hallway Paint the door"
+    assert page(mut a, "paint nothing") == ""
+}
+
+test "titles come before notes, subtasks, comments and files" {
+    let a = fresh()
+    let work = a.book.add_list("Work")
+    let quiet = a.book.add_list("Quiet")
+    add(mut a, ding.Todo { files: [ding.File { id: 90, name: "tea.pdf", path: "" }], ..todo("e") })
+    add(mut a, ding.Todo { comments: [ding.Comment { id: 91, text: "tea?", at: NOW }], ..todo("d") })
+    add(mut a, ding.Todo { steps: [ding.Step { id: 92, title: "tea" }], ..todo("c") })
+    add(mut a, ding.Todo { note: "tea", ..todo("b") })
+    add(mut a, ding.Todo { done_at: .Some(NOW), list: work, ..todo("a tea") })
+    add(mut a, ding.Todo { list: quiet, ..todo("nothing") })
+    add(mut a, todo("tea at last"))
+    // Open before done, and the list with the best result first.
+    assert page(mut a, "tea") == "[Inbox] tea at last b c d e [Work] a tea"
+    let row = ding.search.find(a, "tea")
+    assert row.len() == 6 && row[1].list == work && row[2].list == ding.INBOX
+}
+
+test "a hashtag is found, and so is a number sign" {
+    let a = fresh()
+    add(mut a, todo("Mow the lawn #garden"))
+    add(mut a, todo("Room #5"))
+    assert page(mut a, "#Garden") == "[Inbox] Mow the lawn #garden"
+    assert page(mut a, "#5") == "[Inbox] Room #5"
+}
+
+fn hints(text: str) -> str { std.text.join([h.command.clone() for h in ding.search.suggest(text)], " ") }
+
+test "commands are suggested while they are typed" {
+    assert hints("/st") == "/starred"
+    assert hints("/T") == "/today /tomorrow"
+    assert hints("/") == "/today /tomorrow /week /overdue /completed /starred /notes /files"
+    assert hints("milk /to") == "/today /tomorrow"
+    assert hints("/today /to") == "/tomorrow"
+    for text in ["", "st", "milk", "/starred", "/st ", "/x", "a/st", "/st milk"] { assert hints(text) == "" }
+    assert ding.search.suggest("/w")[0].about == "Due in the next seven days"
+    assert ding.search.complete("/st", "/starred") == "/starred "
+    assert ding.search.complete("milk /to", "/today") == "milk /today "
+}
