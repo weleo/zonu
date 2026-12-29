@@ -26,8 +26,8 @@ pub enum Popup {
     More { x: f32, y: f32 }
     /// The menu under Ding's name in the title bar.
     Ding { x: f32, y: f32 }
-    /// The calendar for the new to-do, on its page for the date or the one for the reminder.
-    When { remind: bool }
+    /// The calendar for the new to-do.
+    When { page: ding.PlanPage }
     Scenes
     Prefs
     EditList
@@ -105,6 +105,8 @@ pub struct App {
     pub draft_plain: bool = false
     /// Set by hand in the calendar of the add bar. See core/draft.blood.
     pub plan: Option<ding.Plan> = .None
+    /// The plan as it was when the calendar opened, for Cancel.
+    pub plan_was: ding.PlanWas = ding.PlanWas {}
     pub step_draft: str = ""
     pub comment_draft: str = ""
     pub title_draft: str = ""
@@ -117,6 +119,7 @@ pub struct App {
     pub drag: Option<ding.Drag> = .None
     pub note_at: u64 = 0
     pub note_focus: bool = false
+    pub search_focus: bool = false
     /// What is known about the files in the side panel. See core/files.blood.
     pub files_seen: Vec<ding.FileSeen> = []
 
@@ -143,6 +146,7 @@ pub enum Msg {
     Tick
     Go { to: ding.Place }
     Search { text: str }
+    SearchFocus { on: bool }
     FocusAdd
     FocusSearch
     Escape
@@ -151,11 +155,17 @@ pub enum Msg {
     DraftStar
     DraftPlain
     Plan { plan: ding.Plan }
+    /// A choice from the calendar's menu, with the date it needs.
+    PlanRepeat { due: Option<i64>, repeat: Option<ding.Repeat> }
+    /// Leaves the calendar as if it had never been opened.
+    PlanCancel
     Add
 
     Pick { id: u64, how: ding.How }
     PickAll
     PickNone
+    /// A click on the bare picture: closes the side panel and lets go of the picked ones.
+    ClickBeside
     Open { id: u64 }
     /// Opens the to-do under or over the open one.
     Walk { down: bool }
@@ -231,7 +241,7 @@ pub enum Msg {
 }
 
 /// Height of a to-do row plus the gap under it. Drags are counted in these.
-pub const ROW_STEP: f32 = 40.0
+pub const ROW_STEP: f32 = 38.0
 
 pub fn add_field() -> ui.Id { ui.key("root").child("frame").child("main").child("page").child("add").child("bar").child("field") }
 pub fn search_field() -> ui.Id { ui.key("root").child("bar").child("tools").child("search").child("field") }
@@ -300,8 +310,7 @@ pub fn App.sections(a: ding.App) -> Vec<ding.Section> {
             for day in a.today..a.today + 7 {
                 let ids = [t.id for t in a.book.todos if t.due == .Some(day) && a.is_open(t)]
                 if ids.is_empty() { continue }
-                let title = if day < a.today + 2 { ding.dates.friendly(day, a.today) } else { ding.dates.weekday_name(day) }
-                out.push(ding.Section { title: move title, ids: move ids })
+                out.push(ding.Section { title: ding.dates.heading(day, a.today), ids: move ids })
             }
             out
         }
@@ -313,7 +322,7 @@ pub fn App.sections(a: ding.App) -> Vec<ding.Section> {
             for r in rows {
                 let day = r.0 / 1440
                 if day != last {
-                    out.push(ding.Section { title: ding.dates.friendly(day, a.today), ids: [] })
+                    out.push(ding.Section { title: ding.dates.heading(day, a.today), ids: [] })
                     last = day
                 }
                 let n = out.len() - 1
@@ -516,6 +525,7 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             a.query = move text
             a.lingering = []
         }
+        .SearchFocus { on } => a.search_focus = on
         .FocusAdd => {
             if !a.can_add() { a.go(.List { id: ding.INBOX }) }
             a.popup = .None
@@ -526,8 +536,11 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             cmds.focus(ding.search_field())
         }
         .Escape => {
-            if !(a.popup is .None) {
-                if a.popup is .When { .. } { cmds.focus(ding.add_field()) }
+            if a.popup is .When { page: .Repeats } {
+                a.popup = .When { page: .Due }
+            } else if a.popup is .When { .. } {
+                a.close_plan(false, mut cmds)
+            } else if !(a.popup is .None) {
                 a.popup = .None
             } else if a.open != 0 {
                 a.show(0)
@@ -546,11 +559,20 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             a.plan = .None
         }
         .Plan { plan } => a.set_plan(plan)
+        .PlanRepeat { due, repeat } => {
+            a.set_plan(ding.Plan { due, repeat, ..a.draft_plan() })
+            a.popup = .When { page: .Due }
+        }
+        .PlanCancel => a.close_plan(false, mut cmds)
         .Add => a.add()
 
         .Pick { id, how } => a.pick(id, how)
         .PickAll => a.picked = a.visible()
         .PickNone => a.picked = []
+        .ClickBeside => {
+            a.show(0)
+            a.picked = []
+        }
         .Open { id } => {
             a.popup = .None
             a.show(id)
@@ -701,11 +723,10 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
         .Copy | .Paste | .Print | .Mail => a.popup = .None
 
         .Popup { to } => {
-            if a.popup is .When { .. } && to is .None { cmds.focus(ding.add_field()) }
-            if !(a.popup is .When { .. }) && to is .When { remind } {
-                let plan = a.draft_plan()
-                let day = if remind && plan.remind is .Some(at) { at / 1440 } else { plan.due ?? a.today }
-                a.month = ding.dates.first_of_month(day)
+            if to is .When { page } {
+                a.open_plan(page)
+            } else if a.popup is .When { .. } {
+                a.close_plan(true, mut cmds)
             }
             a.popup = to
         }
