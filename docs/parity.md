@@ -32,7 +32,7 @@ Sizes are scaled from product shots, so they are good to about 2 points.
 | Folder made by dropping one list on another; lists and folders dragged into order | yes | through a dialog | `sidebar` |
 | Each smart list shown, hidden, or automatic | yes | always shown | `sidebar` |
 | Preferences in tabs: General, Shortcuts, Sidebar, Notifications, About | yes | one page | `prefs` |
-| Files on a to-do | yes | missing | `files` |
+| Files on a to-do | yes | yes, except dropping them onto the window | `files` |
 | Yellow note; selecting text in it | yes | no selection | `note` |
 | Quick Add from any app with ⌃⌥W, with a list picker | yes | missing | `mac` |
 | `/today`, `/tomorrow`, `/overdue`, `/completed`, `/starred` in search | yes | missing | `words` |
