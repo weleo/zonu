@@ -1,0 +1,388 @@
+/// The note, driven with a pointer and a keyboard but no window. Every letter is as wide as the next here.
+namespace ding.view_note_tests
+
+const TODAY: i64 = 16779
+/// How wide a letter of 14 points is without a real font.
+const WIDE: f32 = 7.0 * 14.0 / 12.0
+const CMD: ui.Mods = ui.Mods { cmd: true }
+const SHIFT: ui.Mods = ui.Mods { shift: true }
+const NONE: ui.Mods = ui.Mods {}
+
+fn draw(a: ding.App, mut v: ui.View<ding.Msg>) { ding.draw(a, mut v) }
+
+fn on(mut a: ding.App, move msg: ding.Msg, move cmds: ui.Cmds<ding.Msg>) -> ui.Cmds<ding.Msg> {
+    let c = move cmds
+    a.update(move msg, mut c)
+    c
+}
+
+fn settle(mut w: ui.Scene<ding.Msg>, a: ding.App) {
+    let shell = ui.FakeShell {}
+    for _ in 0..4 { w.step_with(a, mut shell, ui.OutlineText {}, draw) }
+}
+
+/// One to-do with this note, open.
+fn start(note: str) -> (ui.Scene<ding.Msg>, ding.App) {
+    let b = ding.Book.new()
+    b.prefs.add_on_top = false
+    let id = b.add(ding.Todo { id: 0, list: ding.INBOX, title: "one", created: TODAY * 1440, note: note.clone() })
+    b.add(ding.Todo { id: 0, list: ding.INBOX, title: "two", created: TODAY * 1440 })
+    let a = ding.App { book: move b, today: TODAY, minute: TODAY * 1440 + 600, month: 16770 }
+    let w = ui.Scene.open<ding.Msg>(1024, 1180.0, 760.0)
+    w.prefer(.Instant)
+    let cmds = ui.Cmds.new<ding.Msg>()
+    a.update(.Open { id }, mut cmds)
+    settle(mut w, a)
+    (move w, move a)
+}
+
+/// One event with keys held, `at` milliseconds after the first.
+fn send(mut w: ui.Scene<ding.Msg>, mut a: ding.App, ev: ui.Input, mods: ui.Mods, at: u64) {
+    let (drv, pump) = ui.engine.InputDriver.begin_input_with_meta(mut w, ev, 0, ui.engine.InputMeta { mods, time_ns: (at + 1000) * 1_000_000 })
+    loop {
+        match move pump {
+            .Done => break
+            .Draw => {
+                draw(a, mut w.draft)
+                pump = drv.after_draw(mut w)
+            }
+            .On { msg } => {
+                let c = ui.dispatch_prepare(mut w)
+                a.update(move msg, mut c)
+                ui.dispatch_enqueue(mut w, move c)
+                pump = drv.after_on(mut w)
+            }
+        }
+    }
+    settle(mut w, a)
+    live(mut w, mut a)
+}
+
+/// What `main` does after every event.
+fn live(mut w: ui.Scene<ding.Msg>, mut a: ding.App) {
+    let p = ding.pen.Pen.new()
+    for _ in 0..4 {
+        let again = p.track(mut a, mut w)
+        settle(mut w, a)
+        if !again { return }
+    }
+    assert false
+}
+
+/// Middle of line `row`, right before letter `col`.
+fn spot(w: ui.Scene<ding.Msg>, a: ding.App, row: u64, col: u64) -> (f32, f32) {
+    let .Some(box) = w.rect_of(a.note_paper()) else { assert false; return (0.0, 0.0) }
+    (box.x + 20.0 + col.to_f32() * WIDE, box.y + 20.0 + row.to_f32() * 24.0)
+}
+
+fn press_at(mut w: ui.Scene<ding.Msg>, mut a: ding.App, row: u64, col: u64, mods: ui.Mods, at: u64) {
+    let (x, y) = spot(w, a, row, col)
+    send(mut w, mut a, .Move { x, y }, mods, at)
+    send(mut w, mut a, .Down { x, y }, mods, at)
+}
+
+fn click(mut w: ui.Scene<ding.Msg>, mut a: ding.App, row: u64, col: u64, mods: ui.Mods, at: u64) {
+    press_at(mut w, mut a, row, col, mods, at)
+    let (x, y) = spot(w, a, row, col)
+    send(mut w, mut a, .Up { x, y }, mods, at)
+}
+
+fn drag_to(mut w: ui.Scene<ding.Msg>, mut a: ding.App, row: u64, col: u64) {
+    let (x, y) = spot(w, a, row, col)
+    send(mut w, mut a, .Move { x, y }, NONE, 0)
+}
+
+fn key(mut w: ui.Scene<ding.Msg>, mut a: ding.App, key: ui.KeyIn, mods: ui.Mods) { send(mut w, mut a, .Key { key, mods }, mods, 0) }
+
+fn cmd(mut w: ui.Scene<ding.Msg>, mut a: ding.App, ch: u32) { key(mut w, mut a, .Char { ch }, CMD) }
+
+fn write(mut w: ui.Scene<ding.Msg>, mut a: ding.App, text: str) { send(mut w, mut a, .Commit { text: text.clone() }, NONE, 0) }
+
+fn note(a: ding.App) -> str { a.book.todos[0].note.clone() }
+
+fn taken(a: ding.App) -> str {
+    let (from, to) = a.note.span()
+    a.book.todos[0].note[from..to].clone()
+}
+
+fn grow(mut w: ui.Scene<ding.Msg>, mut a: ding.App) {
+    let cmds = ui.Cmds.new<ding.Msg>()
+    a.update(.Note { act: .Large { on: true } }, mut cmds)
+    w.invalidate()
+    settle(mut w, a)
+    live(mut w, mut a)
+    assert w.focused() == a.note_paper()
+}
+
+fn tall(w: ui.Scene<ding.Msg>, a: ding.App) -> f32 { match w.rect_of(a.note_paper()) { .Some(r) => r.h, .None => 0.0 } }
+
+test "a click puts the text cursor there, two take the word, three the line" {
+    let (w, a) = start("Two coats, matt.\nThe good roller")
+    click(mut w, mut a, 1, 4, NONE, 0)
+    assert a.note_focus && a.note.is_empty() && a.note.caret == 21
+    // Beside a line is its end, under the text the end of it all.
+    click(mut w, mut a, 0, 36, NONE, 1000)
+    assert a.note.caret == 16
+    click(mut w, mut a, 2, 1, NONE, 2000)
+    assert a.note.caret == note(a).len()
+    click(mut w, mut a, 0, 6, NONE, 3000)
+    click(mut w, mut a, 0, 6, NONE, 3100)
+    assert taken(a) == "coats"
+    click(mut w, mut a, 0, 6, NONE, 3200)
+    assert taken(a) == "Two coats, matt."
+}
+
+test "dragging selects, and ⇧ with a click or the arrows goes on from there" {
+    let (w, a) = start("Two coats, matt.\nThe good roller")
+    press_at(mut w, mut a, 0, 4, NONE, 0)
+    drag_to(mut w, mut a, 0, 9)
+    assert taken(a) == "coats"
+    drag_to(mut w, mut a, 1, 3)
+    assert taken(a) == "coats, matt.\nThe"
+    let (x, y) = spot(w, a, 1, 3)
+    send(mut w, mut a, .Up { x, y }, NONE, 0)
+    // Without the button nothing is dragged any more.
+    drag_to(mut w, mut a, 0, 0)
+    assert taken(a) == "coats, matt.\nThe"
+    click(mut w, mut a, 0, 9, SHIFT, 1000)
+    assert taken(a) == "coats"
+    key(mut w, mut a, .Right, SHIFT)
+    assert taken(a) == "coats,"
+    key(mut w, mut a, .Left, ui.Mods { shift: true, opt: true })
+    assert taken(a) == ""
+    key(mut w, mut a, .Right, ui.Mods { shift: true, cmd: true })
+    assert taken(a) == "coats, matt."
+    key(mut w, mut a, .Up, ui.Mods { shift: true, cmd: true })
+    assert taken(a) == "Two "
+    // An arrow alone lets go at its own end.
+    key(mut w, mut a, .Right, NONE)
+    assert a.note.is_empty() && a.note.caret == 4
+}
+
+test "the arrows go by letter, word and line, and Up and Down keep their column" {
+    let (w, a) = start("a long first line\nab\na long third line")
+    click(mut w, mut a, 0, 12, NONE, 0)
+    key(mut w, mut a, .Down, NONE)
+    assert a.note.caret == 20
+    key(mut w, mut a, .Down, NONE)
+    assert a.note.caret == 21 + 12
+    key(mut w, mut a, .Up, NONE)
+    key(mut w, mut a, .Up, NONE)
+    assert a.note.caret == 12
+    // A step to the side starts a new column. Past the first line is its start.
+    key(mut w, mut a, .Left, NONE)
+    key(mut w, mut a, .Down, NONE)
+    key(mut w, mut a, .Down, NONE)
+    assert a.note.caret == 21 + 11
+    key(mut w, mut a, .Down, NONE)
+    assert a.note.caret == note(a).len()
+    key(mut w, mut a, .Up, CMD)
+    assert a.note.caret == 0
+    key(mut w, mut a, .Right, ui.Mods { opt: true })
+    assert a.note.caret == 1
+    key(mut w, mut a, .Right, CMD)
+    assert a.note.caret == 17
+    key(mut w, mut a, .Left, CMD)
+    assert a.note.caret == 0
+    // Walking through the list is for the page, not for the note.
+    assert a.open == a.book.todos[0].id
+}
+
+test "Home and End stay on the line that is seen, also in a broken word" {
+    let (w, a) = start("m".repeat(60))
+    let .Some(box) = w.rect_of(a.note_paper()) else { assert false; return }
+    click(mut w, mut a, 0, 3, NONE, 0)
+    key(mut w, mut a, .End, NONE)
+    let .Some(end) = w.rect_of(ding.pen.caret(a)) else { assert false; return }
+    assert end.y < box.y + 32.0 && a.note.caret > 30 && a.note.late
+    key(mut w, mut a, .Right, NONE)
+    key(mut w, mut a, .Home, NONE)
+    let .Some(home) = w.rect_of(ding.pen.caret(a)) else { assert false; return }
+    assert home.y > box.y + 32.0 && home.x < box.x + 24.0
+}
+
+test "no key ever stops inside a flag, a skin tone or an accent" {
+    let text = "🇩🇪👍🏽e\u{301}👩‍👩‍👧‍👦"
+    let (w, a) = start(text)
+    click(mut w, mut a, 0, 0, NONE, 0)
+    let stops: Vec<u64> = [a.note.caret]
+    for _ in 0..4 {
+        key(mut w, mut a, .Right, NONE)
+        stops.push(a.note.caret)
+    }
+    assert stops == [0, 8, 16, 19, text.len()]
+    key(mut w, mut a, .Backspace, NONE)
+    assert note(a) == "🇩🇪👍🏽e\u{301}"
+    key(mut w, mut a, .Backspace, NONE)
+    key(mut w, mut a, .Left, NONE)
+    key(mut w, mut a, .Delete, NONE)
+    assert note(a) == "🇩🇪"
+}
+
+test "copy, cut, paste, undo and all are for the note while it is written on" {
+    let (w, a) = start("Two coats")
+    click(mut w, mut a, 0, 0, NONE, 0)
+    // Nothing is selected: the keys do nothing, but the list behind must not get them either.
+    let before = a.book.todos.len()
+    let keys: [u32; 4] = ['c', 'x', 'a', 'z']
+    for ch in keys { cmd(mut w, mut a, ch) }
+    key(mut w, mut a, .Left, NONE)
+    key(mut w, mut a, .Backspace, CMD)
+    assert a.book.todos.len() == before && a.picked.is_empty() && note(a) == "Two coats" && a.note.copied is .None
+    cmd(mut w, mut a, 'a')
+    assert taken(a) == "Two coats" && a.picked.is_empty()
+    cmd(mut w, mut a, 'c')
+    assert a.note.copied == .Some("Two coats")
+    a.note.copied = .None
+    cmd(mut w, mut a, 'x')
+    assert a.note.copied == .Some("Two coats") && note(a) == ""
+    cmd(mut w, mut a, 'v')
+    assert a.want_paste
+    cmd(mut w, mut a, 'z')
+    assert note(a) == "Two coats" && taken(a) == "Two coats"
+    key(mut w, mut a, .Char { ch: 'z' }, ui.Mods { cmd: true, shift: true })
+    assert note(a) == ""
+}
+
+test "what an input method composes is shown, and kept when the note is left" {
+    let (w, a) = start("caf")
+    click(mut w, mut a, 0, 3, NONE, 0)
+    send(mut w, mut a, .Preedit { text: "´", cursor_start: 2, cursor_end: 2 }, NONE, 0)
+    assert a.note.mark == "´" && note(a) == "caf"
+    send(mut w, mut a, .Commit { text: "é", composed: true }, NONE, 0)
+    assert note(a) == "café" && a.note.mark == ""
+    send(mut w, mut a, .Preedit { text: "に", cursor_start: 3, cursor_end: 3 }, NONE, 0)
+    let cmds = ui.Cmds.new<ding.Msg>()
+    a.update(.Open { id: a.book.todos[1].id }, mut cmds)
+    assert note(a) == "caféに"
+}
+
+test "Escape leaves the note first and closes the panel after that" {
+    let (w, a) = start("Two coats")
+    let id = a.open
+    click(mut w, mut a, 0, 3, NONE, 0)
+    key(mut w, mut a, .Escape, NONE)
+    assert !a.note_focus && a.open == id
+    key(mut w, mut a, .Escape, NONE)
+    assert a.open == 0
+}
+
+test "a click elsewhere leaves the note" {
+    let (w, a) = start("Two coats")
+    click(mut w, mut a, 0, 3, NONE, 0)
+    assert a.note_focus && w.rect_of(ding.pen.caret(a)) is .Some(_)
+    let .Some(field) = w.rect_of(ding.add_field()) else { assert false; return }
+    let (x, y) = (field.x + 20.0, field.y + 8.0)
+    send(mut w, mut a, .Move { x, y }, NONE, 1000)
+    send(mut w, mut a, .Down { x, y }, NONE, 1000)
+    send(mut w, mut a, .Up { x, y }, NONE, 1000)
+    assert !a.note_focus && w.rect_of(ding.pen.caret(a)) is .None
+}
+
+test "links open with ⌘ and a click, and only then" {
+    let (w, a) = start("See https://a.bc/d, soon")
+    click(mut w, mut a, 0, 8, NONE, 0)
+    assert a.note.links.is_empty() && a.note.caret == 8
+    click(mut w, mut a, 0, 1, CMD, 1000)
+    click(mut w, mut a, 0, 22, CMD, 2000)
+    assert a.note.links.is_empty()
+    click(mut w, mut a, 0, 8, CMD, 3000)
+    assert a.note.links == ["https://a.bc/d"] && a.note.on_link
+    drag_to(mut w, mut a, 0, 8)
+    assert !a.note.on_link && w.hovered() == a.note_paper()
+}
+
+test "the arrow opens the note large and Escape brings it back" {
+    let (w, a) = start("Two coats")
+    click(mut w, mut a, 0, 3, NONE, 0)
+    let small = a.note_paper()
+    let .Some(open) = w.rect_of(small.child("corner").child("arrow")) else { assert false; return }
+    let (x, y) = (open.x + 8.0, open.y + 8.0)
+    send(mut w, mut a, .Move { x, y }, NONE, 1000)
+    send(mut w, mut a, .Down { x, y }, NONE, 1000)
+    send(mut w, mut a, .Up { x, y }, NONE, 1000)
+    assert a.note.large && a.note_paper() != small
+    assert w.focused() == a.note_paper()
+    assert a.note_focus
+    let (.Some(paper), .Some(panel)) = (w.rect_of(a.note_paper()), w.rect_of(small)) else { assert false; return }
+    assert paper.w > panel.w && paper.h > 500.0
+    // It is the same note, with the text cursor where it was.
+    write(mut w, mut a, "!")
+    assert note(a) == "Two! coats"
+    click(mut w, mut a, 0, 0, NONE, 2000)
+    write(mut w, mut a, "¡")
+    assert note(a) == "¡Two! coats"
+    key(mut w, mut a, .Escape, NONE)
+    assert !a.note.large && a.note_focus && w.focused() == small && a.open != 0
+    write(mut w, mut a, "¡")
+    assert note(a) == "¡¡Two! coats"
+    cmd(mut w, mut a, 'z')
+    assert note(a) == "¡Two! coats"
+}
+
+test "the large note goes back on a click beside it or in the panel, and with its to-do" {
+    let (w, a) = start("Two coats")
+    let small = a.note_paper()
+    grow(mut w, mut a)
+    let .Some(paper) = w.rect_of(a.note_paper()) else { assert false; return }
+    let (x, y) = (paper.x - 6.0, paper.y + 200.0)
+    send(mut w, mut a, .Move { x, y }, NONE, 0)
+    send(mut w, mut a, .Down { x, y }, NONE, 0)
+    send(mut w, mut a, .Up { x, y }, NONE, 0)
+    assert !a.note.large && a.open != 0
+    grow(mut w, mut a)
+    let .Some(panel) = w.rect_of(small) else { assert false; return }
+    let (x, y) = (panel.x + 40.0, panel.y + 20.0)
+    send(mut w, mut a, .Move { x, y }, NONE, 1000)
+    send(mut w, mut a, .Down { x, y }, NONE, 1000)
+    send(mut w, mut a, .Up { x, y }, NONE, 1000)
+    assert !a.note.large && a.note_focus && w.focused() == small
+    grow(mut w, mut a)
+    let cmds = ui.Cmds.new<ding.Msg>()
+    a.update(.Open { id: a.book.todos[1].id }, mut cmds)
+    assert !a.note.large && !a.note_focus
+}
+
+test "the panel scrolls to the text cursor and no further than it must" {
+    let (w, a) = start("line\n".repeat(60))
+    let body = a.note_body()
+    let .Some(view) = w.rect_of(body) else { assert false; return }
+    click(mut w, mut a, 0, 1, NONE, 0)
+    assert w.scroll_of(body) == 0.0
+    key(mut w, mut a, .Down, CMD)
+    let .Some(low) = w.rect_of(ding.pen.caret(a)) else { assert false; return }
+    assert low.y + low.h <= view.y + view.h && low.y > view.y + view.h - 60.0
+    let far = w.scroll_of(body)
+    key(mut w, mut a, .Up, NONE)
+    assert w.scroll_of(body) == far
+    key(mut w, mut a, .Up, CMD)
+    let .Some(top) = w.rect_of(ding.pen.caret(a)) else { assert false; return }
+    assert top.y >= view.y && top.y < view.y + 60.0
+}
+
+test "an empty note is 95 points high and grows with its text" {
+    let (w, a) = start("")
+    assert tall(w, a) == 95.0
+    click(mut w, mut a, 0, 0, NONE, 0)
+    for _ in 0..3 { key(mut w, mut a, .Enter, NONE) }
+    assert tall(w, a) == 119.0
+}
+
+test "links and selected text can be read in light and dark" {
+    for dark in [false, true] {
+        let c = ding.look.Colors { dark }
+        for ground in [c.note(), c.note_pick()] {
+            assert ding.view_tests.contrast(c.ink(), ground) >= 7.0
+            assert ding.view_tests.contrast(c.note_link(), ground) >= 4.5
+        }
+        assert ding.view_tests.contrast(c.soft(), c.note()) >= 4.5
+    }
+}
+
+test "a link reaches the browser as one argument, and nothing else does" {
+    let p = ding.pen.Pen.new()
+    let url = "https://a.bc/?x=1&y=$(id);z"
+    let .Some(cmd) = p.command(url) else { assert false; return }
+    assert cmd.program == "/usr/bin/open" && cmd.args == [url]
+    for bad in ["-a", "/etc/hosts", "file:///etc/hosts", "x-apple:y", ""] { assert p.command(bad) is .None }
+}

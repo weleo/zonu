@@ -127,9 +127,9 @@ pub struct Line {
     pub to: u64
 }
 
-/// Breaks `text` to `width`. `wide` gives the width of the character between two offsets.
+/// Breaks `text` to `width`. `wide` gives the width of the character that starts at an offset.
 @inline
-pub fn wrap(text: str, width: f32, wide: (u64, u64) -> f32) -> Vec<ding.note.Line> {
+pub fn wrap(text: str, width: f32, wide: (u64) -> f32) -> Vec<ding.note.Line> {
     let out: Vec<ding.note.Line> = []
     let from: u64 = 0
     let used: f32 = 0.0
@@ -149,7 +149,7 @@ pub fn wrap(text: str, width: f32, wide: (u64, u64) -> f32) -> Vec<ding.note.Lin
             i = next
             continue
         }
-        let w = wide(i, next)
+        let w = wide(i)
         let blank = c == ' ' || c == '\t'
         if used + w > width && i > from && !blank {
             if gap > from {
@@ -183,7 +183,7 @@ priv fn breaks_after(text: str, at: u64) -> bool {
 
 /// The visual line the text cursor is on. Between the halves of a broken word it stands at the start of
 /// the lower one, or at the end of the upper one when it is `late`.
-pub fn line_of(lines: Vec<ding.note.Line>, at: u64, late: bool) -> u64 {
+pub fn line_of(lines: Vec<ding.note.Line>, at: u64, late: bool = false) -> u64 {
     let lo: u64 = 0
     let hi = lines.len()
     while lo + 1 < hi {
@@ -200,12 +200,12 @@ pub fn is_late(lines: Vec<ding.note.Line>, n: u64, at: u64) -> bool {
 
 /// The offset on `line` closest to `x`.
 @inline
-pub fn offset_at(text: str, line: ding.note.Line, x: f32, wide: (u64, u64) -> f32) -> u64 {
+pub fn offset_at(text: str, line: ding.note.Line, x: f32, wide: (u64) -> f32) -> u64 {
     let i = line.from
     let at: f32 = 0.0
     while i < line.to {
         let next = after(text, i)
-        let w = wide(i, next)
+        let w = wide(i)
         if x < at + w * 0.5 { return i }
         at += w
         i = next
@@ -224,8 +224,8 @@ pub enum Act {
     Press { at: u64, late: bool, clicks: u32, extend: bool }
     Pull { at: u64, late: bool }
     Release
-    /// The pointer is over this visual line.
-    Over { line: u64 }
+    /// The pointer is over this visual line, and with ⌘ held over a link on it.
+    Over { line: u64, link: bool }
     /// The text cursor goes to `to`. Up and Down also say which `column` to come back to.
     Go { to: u64, late: bool, extend: bool, column: Option<f32> }
     All
@@ -242,6 +242,8 @@ pub enum Act {
     Undo
     Redo
     Open { url: str }
+    /// Takes the note out of the panel to write on it large, or puts it back.
+    Large { on: bool }
 }
 
 @derive(Copy, Eq)
@@ -276,13 +278,18 @@ pub struct Editor {
     pub mark_caret: u64 = 0
     /// The visual line under the pointer.
     pub over: u64 = 0
+    pub on_link: bool = false
+    /// Whether the note lies over the page, with room to write.
+    pub large: bool = false
     pub pressed: bool = false
 
     // Left for `main`.
     pub copied: Option<str> = .None
     pub links: Vec<str> = []
-    /// The text cursor went somewhere and should be on screen.
-    pub follow: bool = false
+    /// Counts how often the text cursor went somewhere and should be on screen.
+    pub moves: u64 = 0
+    /// The paper was laid somewhere else and should have the keyboard there.
+    pub grab: bool = false
     /// The input method should forget what it was composing.
     pub unmark: bool = false
 
@@ -312,7 +319,7 @@ pub fn Editor.open(mut e: Editor, id: u64, len: u64) {
     e.mark = ""
     e.over = 0
     e.pressed = false
-    e.follow = false
+    e.on_link = false
     e.place(len, len)
 }
 
@@ -353,16 +360,19 @@ pub fn Editor.act(mut e: Editor, mut text: str, move act: Act) -> bool {
         .Pull { at, late } => if e.pressed {
             e.pull(text, settle(text, at))
             e.late = late && e.caret == at
-            e.follow = true
+            e.moves += 1
         }
         .Release => e.pressed = false
-        .Over { line } => e.over = line
+        .Over { line, link } => {
+            e.over = line
+            e.on_link = link
+        }
         .Go { to, late, extend, column } => {
             let at = settle(text, to)
             e.place(if extend { e.anchor } else { at }, at)
             e.late = late
             e.column = column
-            e.follow = true
+            e.moves += 1
         }
         .All => e.place(0, text.len())
         .Type { text: typed } => {
@@ -373,7 +383,7 @@ pub fn Editor.act(mut e: Editor, mut text: str, move act: Act) -> bool {
         .Compose { text: mark, caret } => {
             e.mark = clean(mark)
             e.mark_caret = ui.edit_snap(e.mark, 0, e.mark.len(), caret)
-            e.follow = true
+            e.moves += 1
         }
         .Erase { to, one } => {
             let (from, end) = e.span()
@@ -397,6 +407,11 @@ pub fn Editor.act(mut e: Editor, mut text: str, move act: Act) -> bool {
         .Undo => return e.step_back(mut text) || changed
         .Redo => return e.step_on(mut text) || changed
         .Open { url } => if is_web(url) { e.links.push(move url) }
+        .Large { on } => {
+            e.grab = e.grab || e.large != on
+            e.large = on
+            e.moves += 1
+        }
         .Leave | .Paste => {}
     }
     changed
@@ -417,7 +432,7 @@ pub fn Editor.settle_mark(mut e: Editor, mut text: str) -> bool {
 }
 
 priv fn Editor.press(mut e: Editor, text: str, at: u64, clicks: u32, extend: bool) {
-    e.follow = true
+    e.moves += 1
     if extend {
         e.grain = .Letter
         e.held_from = e.anchor
@@ -483,7 +498,7 @@ priv fn Editor.put(mut e: Editor, mut text: str, from: u64, to: u64, with: str, 
     let at = settle(text, from + with.len())
     e.place(at, at)
     e.joins = !(kind is .Whole)
-    e.follow = true
+    e.moves += 1
     true
 }
 
@@ -526,7 +541,7 @@ priv fn Editor.step_back(mut e: Editor, mut text: str) -> bool {
     }
     text = splice(text, s.at, s.at + s.put.len(), s.out)
     e.place(s.anchor, s.caret)
-    e.follow = true
+    e.moves += 1
     e.redo.push(move s)
     true
 }
@@ -541,7 +556,7 @@ priv fn Editor.step_on(mut e: Editor, mut text: str) -> bool {
     text = splice(text, s.at, s.at + s.out.len(), s.put)
     let at = settle(text, s.at + s.put.len())
     e.place(at, at)
-    e.follow = true
+    e.moves += 1
     e.undo.push(move s)
     true
 }
@@ -562,5 +577,16 @@ pub fn App.write_note(mut a: ding.App, move act: ding.note.Act, mut cmds: ui.Cmd
 /// Before the panel turns to another to-do or closes.
 pub fn App.leave_note(mut a: ding.App) {
     a.note_focus = false
+    a.note.large = false
+    a.note.grab = false
     if a.book.todo_ix(a.open) is .Some(i) && a.note.settle_mark(mut a.book.todos[i].note) { a.dirty = true }
 }
+
+/// What the note scrolls in.
+pub fn App.note_body(a: ding.App) -> ui.Id {
+    if a.note.large { return ui.key("root").child("large").child("over").child("paper").child("body") }
+    ui.key("root").child("frame").child("detail").child("todo").index(a.open).child("body")
+}
+
+/// The paper that is written on.
+pub fn App.note_paper(a: ding.App) -> ui.Id { (if a.note.large { a.note_body() } else { a.note_body().child("p3") }).child("note") }
