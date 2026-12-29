@@ -6,13 +6,18 @@ A to-do list for the Mac. Tick something off and the bell rings.
 
 *Ding* is German for "thing", and it's the sound of getting one done.
 
-![Ding with a to-do open](site/img/detail.jpg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/ding-dark.png">
+  <img src="docs/ding.png" alt="Ding with a to-do open">
+</picture>
 
 Lists and folders, an Inbox, and smart lists for Starred, Today, Week, All and Completed. To-dos have a
 due date, repeats, a reminder, subtasks, a note, files and comments. Type "Call Grandma tomorrow" or "Clean the
 windows every 2 weeks" and the date is understood. Press ⌃⌥W in any app to add or find a to-do without leaving it.
 Six wallpapers, all drawn by code.
 Ding is light or dark with the Mac, and changes along with it.
+
+Its look is a tribute to Wunderlist 3. [docs/parity.md](docs/parity.md) says what that did and where Ding stands.
 
 ## Run it
 
@@ -33,9 +38,10 @@ which is the safe way to try things out.
 | `core/` | To-dos, dates, the quick-add parser, app state and every action. No window    |
 | `view/` | What is drawn. Colours, sizes and motion are in `look.blood`                  |
 | `art/`  | The icon, the wallpapers and the chime, all made in code                      |
-| `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the menu bar, Quick Add's corners, the print dialog, files dropped on the window, photos made small |
+| `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the title bar and accent colour, menus, Quick Add's corners, the print dialog, files dropped on the window, photos made small |
 | `site/` | The website                                                                   |
 | `tools/`| `ding.shot.main` draws screenshots and `ding.quick_shot.main` those of Quick Add, `ding.paper.main` writes a printed list as a PDF, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork |
+| `docs/` | What we build towards, and the pictures above                                 |
 
 `main.blood` ties it together: windows, menus, saving, sound and reminders. `finder.blood` chooses and opens files,
 `drops.blood` takes those dropped on the window, `previews.blood` makes small pictures of them on a thread of
@@ -57,6 +63,8 @@ replace the site with one that has no download. `vercel.json` in the root turns 
   allowed in System Settings → Privacy & Security.
 - The Intel build has never been run on an Intel Mac.
 - No sync or sharing.
+- Buttons, switches, sheets and popovers are drawn after those of macOS 27. On an older macOS they look the same,
+  next to that system's own menus and window buttons.
 - Files on a to-do are remembered by where they are. One that is moved or renamed has to be added again.
 - Reminders and Quick Add need Ding to be running. Closing the window leaves it running, ⌘Q doesn't.
 - ⌃⌥W means the key where W is on a US keyboard, and can't be changed yet.

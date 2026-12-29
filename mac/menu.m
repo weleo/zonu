@@ -87,3 +87,64 @@ void ding_menu_state(uint64_t now_can, uint64_t now_on) {
     can = now_can;
     on = now_on;
 }
+
+// ---- Menus in the window ----
+
+static NSInteger popped;
+
+@interface DingPop : NSObject
+@end
+
+@implementation DingPop
+- (void)pop:(NSMenuItem *)item { popped = item.tag; }
+@end
+
+// Shows a menu at a point of the window that is in use, counted from its upper left corner, and returns the number of
+// the line that was chosen, or 0. Everything else waits meanwhile, as in every app with an open menu.
+// `how` is 0 when the point is the menu's corner, 1 when it is the middle of its lower edge, and 2 when the
+// line with the tick belongs there. The lines come from core/pop.blood.
+uint32_t ding_pop(const uint8_t *sheet, size_t length, int32_t x, int32_t y, uint32_t how) {
+    @autoreleasepool {
+        NSView *view = NSApp.keyWindow.toolbar ? NSApp.keyWindow.contentView : nil;
+        if (!view) for (NSWindow *window in NSApp.windows) if (window.toolbar && window.visible) view = window.contentView;
+        if (!view) return 0;
+        DingPop *target = [DingPop new];
+        NSMenu *menu = [NSMenu new];
+        NSMenuItem *last = nil, *ticked = nil;
+        NSInteger number = 0;
+        NSString *text = [[NSString alloc] initWithBytes:sheet length:length encoding:NSUTF8StringEncoding];
+        for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+            number++;
+            NSArray<NSString *> *part = [line componentsSeparatedByString:@"\t"];
+            if (part.count != 6) {
+                if (menu.numberOfItems && [text componentsSeparatedByString:@"\n"].count > number) [menu addItem:NSMenuItem.separatorItem];
+                continue;
+            }
+            NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:part[0] action:@selector(pop:) keyEquivalent:part[2]];
+            item.target = target;
+            item.tag = number;
+            item.enabled = part[5].boolValue;
+            if (part[1].length) item.image = [NSImage imageWithSystemSymbolName:part[1] accessibilityDescription:nil];
+            if (part[3].boolValue) { item.state = NSControlStateValueOn; ticked = item; }
+            if (part[4].boolValue) {
+                if (!last.submenu) { last.submenu = [NSMenu new]; last.submenu.autoenablesItems = NO; last.enabled = YES; }
+                [last.submenu addItem:item];
+            } else {
+                [menu addItem:item];
+                last = item;
+            }
+        }
+        menu.autoenablesItems = NO;
+        NSPoint at = NSMakePoint(x, view.flipped ? y : view.bounds.size.height - y);
+        if (how == 1) { at.x -= menu.size.width / 2; at.y += view.flipped ? -menu.size.height : menu.size.height; }
+        popped = 0;
+        NSUInteger held = NSEvent.pressedMouseButtons;
+        [menu popUpMenuPositioningItem:how == 2 ? ticked : nil atLocation:at inView:view];
+        // The menu swallows the end of the click that opened it; without it the toolkit waits for one.
+        for (int button = 0; button < 2; button++) if (held >> button & 1)
+            [NSApp postEvent:[NSEvent mouseEventWithType:button ? NSEventTypeRightMouseUp : NSEventTypeLeftMouseUp location:view.window.mouseLocationOutsideOfEventStream
+                                           modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:view.window.windowNumber
+                                                 context:nil eventNumber:0 clickCount:1 pressure:0] atStart:NO];
+        return (uint32_t)popped;
+    }
+}
