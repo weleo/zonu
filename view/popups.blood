@@ -1,0 +1,227 @@
+/// Menus, dialogs and the undo toast: everything that floats.
+namespace ding.popups
+
+const MENU_W: f32 = 226.0
+const ITEM_H: f32 = 30.0
+
+/// Opens a menu where the last node was right-clicked.
+@inline
+pub fn right_click(mut v: ui.View<ding.Msg>, menu: (f32, f32) -> ding.Popup) {
+    v.on_input_masked(ui.InputMask.of(.Down), { move e =>
+        match e.kind {
+            .Down { button, .. } => {
+                if button is .Right { .Send(ding.Msg.Popup { to: menu(e.rect.x + e.x, e.rect.y + e.y) }) } else { .Pass }
+            }
+            _ => .Pass
+        }
+    })
+}
+
+pub fn draw(a: ding.App, mut v: ui.View<ding.Msg>) {
+    match a.popup {
+        .None => {}
+        .Todo { id, x, y } => if a.book.todo_ix(id) is .Some(i) { todo_menu(a, mut v, a.book.todos[i], x, y) }
+        .MoveTo { id, x, y } => move_menu(a, mut v, id, x, y)
+        .List { id, x, y } => menu(mut v, x, y, 4, { mut v =>
+            item(mut v, "edit", "pencil", "Rename or move to folder…", .EditList { id })
+            item(mut v, "up", "arrow.up", "Move up", .ListNudge { id, down: false })
+            item(mut v, "down", "arrow.down", "Move down", .ListNudge { id, down: true })
+            danger(mut v, "delete", "Delete list", .ListDelete { id })
+        })
+        .Folder { id, x, y } => menu(mut v, x, y, 1, { mut v =>
+            danger(mut v, "delete", "Remove folder, keep lists", .FolderDelete { id })
+        })
+        .Sort { x, y } => menu(mut v, x, y, 4, { mut v =>
+            item(mut v, "name", "textformat", "Sort by name", .Sort { by: .Name })
+            item(mut v, "due", "calendar", "Sort by due date", .Sort { by: .Due })
+            item(mut v, "made", "clock", "Sort by creation date", .Sort { by: .Created })
+            item(mut v, "star", "star", "Starred first", .Sort { by: .Starred })
+        })
+        .Scenes => scenes(a, mut v)
+        .Prefs => prefs(a, mut v)
+        .EditList => edit_list(a, mut v)
+    }
+    toast(a, mut v)
+}
+
+/// A menu with its corner at (`x`, `y`), pulled back inside the window when it would stick out.
+@inline
+fn menu(mut v: ui.View<ding.Msg>, x: f32, y: f32, items: u64, body: (mut ui.View<ding.Msg>) -> ()) {
+    let vp = v.vp()
+    let tall = std.f32.min(items.to_f32() * ITEM_H + 10.0, vp.h - 16.0)
+    let left = std.f32.max(std.f32.min(x, vp.w - MENU_W - 8.0), 8.0)
+    let top = std.f32.max(std.f32.min(y, vp.h - tall - 8.0), 8.0)
+    let scrim = v.style(ui.Style { overlay: true, bg: .Some(ding.look.clear()) })
+    v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: scrim }) { mut v =>
+        backdrop(mut v)
+        let at = v.style(ui.Style { pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } })
+        v.col("at", ui.Box { w: .Hug, h: .Hug, style: at }) { mut v =>
+            let st = v.style(ui.Style {
+                overlay: true, bg: .Some(ding.look.rgb(0xffffff)), radius: 7.0, border_w: 1.0, border: .Some(ding.look.black(0.12))
+                shadow_blur: 22.0, shadow_dy: 7.0, shadow_alpha: 0.25, clip_children: true
+            })
+            v.scroll("list", ui.Box { w: ding.look.fixed(MENU_W), h: ding.look.fixed(tall), pad: ui.Insets.all(5.0), style: st }) { mut v => body(mut v) }
+        }
+    }
+}
+
+fn backdrop(mut v: ui.View<ding.Msg>) {
+    let st = v.style(ui.Style { bg: .Some(ding.look.clear()) })
+    v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: st })
+    v.on_click(.Popup { to: .None })
+    v.decorative()
+}
+
+fn entry(mut v: ui.View<ding.Msg>, key: str, symbol: str, label: str, color: ui.Color, tint: ui.Color, move msg: ding.Msg) {
+    let st = v.style(ui.Style { bg: .Some(ding.look.clear()), hover_bg: .Some(ding.look.rgb(0xe8f1f8)), radius: 4.0, pad: ui.Insets.xy(8.0, 0.0) })
+    v.row(key, ui.Box { h: ding.look.fixed(ITEM_H), gap: 9.0, align: .Center, style: st }) { mut v =>
+        ding.look.symbol(mut v, "i", symbol, 12.0, tint)
+        ding.look.line(mut v, "t", label, ding.look.label_style(13.0, ui.FACE_REGULAR, color), MENU_W - 54.0)
+    }
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
+fn item(mut v: ui.View<ding.Msg>, key: str, symbol: str, label: str, move msg: ding.Msg) {
+    entry(mut v, key, symbol, label, ding.look.ink(), ding.look.soft(), move msg)
+}
+
+fn danger(mut v: ui.View<ding.Msg>, key: str, label: str, move msg: ding.Msg) {
+    entry(mut v, key, "trash", label, ding.look.red(), ding.look.red(), move msg)
+}
+
+fn todo_menu(a: ding.App, mut v: ui.View<ding.Msg>, t: ding.Todo, x: f32, y: f32) {
+    let id = t.id
+    let today = a.today
+    menu(mut v, x, y, 7) { mut v =>
+        item(mut v, "done", "checkmark.square", if t.is_done() { "Mark as not completed" } else { "Mark as completed" }, .Done { id })
+        item(mut v, "star", if t.starred { "star.slash" } else { "star" }, if t.starred { "Remove star" } else { "Star" }, .Star { id })
+        item(mut v, "today", "sun.max", "Due today", .Due { id, day: .Some(today) })
+        item(mut v, "tomorrow", "calendar", "Due tomorrow", .Due { id, day: .Some(today + 1) })
+        item(mut v, "never", "calendar.badge.minus", "Remove due date", .Due { id, day: .None })
+        item(mut v, "move", "arrow.right.square", "Move to list…", .Popup { to: .MoveTo { id, x, y } })
+        danger(mut v, "delete", "Delete to-do", .Delete { id })
+    }
+}
+
+fn move_menu(a: ding.App, mut v: ui.View<ding.Msg>, id: u64, x: f32, y: f32) {
+    let here = match a.book.todo_ix(id) {
+        .Some(i) => a.book.todos[i].list
+        .None => return
+    }
+    menu(mut v, x, y, a.book.lists.len()) { mut v =>
+        for l in a.book.lists {
+            v.col_at("to", l.id, ui.Box {}) { mut v =>
+                item(mut v, "go", if l.id == here { "checkmark" } else { "list.bullet" }, l.name, .Move { id, list: l.id })
+            }
+        }
+    }
+}
+
+fn scenes(a: ding.App, mut v: ui.View<ding.Msg>) {
+    ui.kit.dialog(mut v, "scenes", true, "Scene", .Light, ding.Msg.Popup { to: .None }) { mut v =>
+        for r in 0..ding.scenes.COUNT / 2 {
+            v.row_ix(r, ui.Box { gap: 12.0 }) { mut v =>
+                for c in 0..2u64 {
+                    let i = r * 2 + c
+                    let on = a.book.prefs.scene == i
+                    let st = v.style(ui.Style {
+                        bg: .Some(if on { ding.look.rgb(0xcfe4f5) } else { ding.look.clear() })
+                        hover_bg: .Some(ding.look.rgb(0xe8f1f8)), radius: 6.0, pad: ui.Insets.all(6.0)
+                    })
+                    v.col_at("scene", i, ui.Box { w: ding.look.fixed(183.0), gap: 5.0, style: st }) { mut v =>
+                        if i < a.pictures.thumbs.len() {
+                            let round = v.style(ui.Style { radius: 4.0, corners: .Rounded })
+                            v.image_styled("p", ui.Size { w: 171.0, h: 100.0 }, a.pictures.thumbs[i], round)
+                        }
+                        let t = v.style(ding.look.label_style(12.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, ding.look.ink()))
+                        v.text("t", ding.scenes.name(i), t)
+                    }
+                    v.on_click(.Scene { scene: i })
+                    v.describe_click_label(ding.scenes.name(i))
+                    v.describe_radio(on)
+                }
+            }
+        }
+    }
+}
+
+fn prefs(a: ding.App, mut v: ui.View<ding.Msg>) {
+    let p = a.book.prefs
+    ui.kit.dialog(mut v, "prefs", true, "Preferences", .Light, ding.Msg.Popup { to: .None }) { mut v =>
+        ui.kit.switch(mut v, "sound", "Ring the bell when a to-do is completed", p.sound, ding.Msg.Sound, .Light)
+        ui.kit.switch(mut v, "top", "Add new to-dos at the top of the list", p.add_on_top, ding.Msg.AddOnTop, .Light)
+        ui.kit.switch(mut v, "star", "Move starred to-dos to the top", p.star_on_top, ding.Msg.StarOnTop, .Light)
+        ding.look.rule(mut v, "rule")
+        let t = v.style(ui.Style { font: ui.Font { size_pt: 12.0, line_height: 18.0, ..ui.Font.body() }, color: .Some(ding.look.soft()) })
+        v.text("keys", "⌘N new to-do   ⌘L new list   ⌘F search   ⌘D complete   ⌘⌫ delete   esc close", t)
+        v.text("where", "Your to-dos are kept on this Mac, in Library/Application Support/Ding.", t)
+    }
+}
+
+fn boxed(mut v: ui.View<ding.Msg>, value: str) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(ding.look.rgb(0xffffff)), border_w: 1.0, border: .Some(ding.look.rgb(0xc9ced2)), radius: 5.0
+        pad: ui.Insets.xy(10.0, 7.0), color: .Some(ding.look.typed(value)), font: ui.Font.sized(14.0, ui.FACE_REGULAR)
+    })
+}
+
+fn edit_list(a: ding.App, mut v: ui.View<ding.Msg>) {
+    let d = a.list_draft.clone()
+    let id = d.id
+    ui.kit.dialog(mut v, "edit", true, if id == 0 { "New list" } else { "Edit list" }, .Light, ding.Msg.Popup { to: .None }) { mut v =>
+        let name = boxed(mut v, d.name)
+        v.field("name", "List name", d.name, ui.FieldSpec { style: name }, { move s => ding.Msg.ListName { text: move s } })
+        v.on_key(.Enter, ui.Mods {}, .ListSave)
+        let small = v.style(ding.look.label_style(12.0, ui.FACE_SEMIBOLD, ding.look.soft()))
+        v.text("folder", "Folder", small)
+        let typing = !d.new_folder.trim().is_empty()
+        ding.look.chip(mut v, "none", "No folder", d.folder == 0 && !typing, .ListFolder { id: 0 })
+        for f in a.book.folders {
+            v.row_at("in", f.id, ui.Box {}) { mut v =>
+                ding.look.chip(mut v, "chip", f.name, d.folder == f.id && !typing, .ListFolder { id: f.id })
+            }
+        }
+        let fresh = boxed(mut v, d.new_folder)
+        v.field("fresh", "Or name a new folder", d.new_folder, ui.FieldSpec { style: fresh }, { move s => ding.Msg.ListNewFolder { text: move s } })
+        v.on_key(.Enter, ui.Mods {}, .ListSave)
+        v.row("buttons", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            if id != 0 { ding.look.icon_button(mut v, "delete", "trash", "Delete list", 30.0, 30.0, 14.0, ding.look.red(), ding.look.black(0.06), .ListDelete { id }) }
+            v.space()
+            ding.look.button(mut v, "cancel", "Cancel", false, .Popup { to: .None })
+            ding.look.button(mut v, "save", if id == 0 { "Create list" } else { "Save" }, true, .ListSave)
+        }
+    }
+}
+
+fn toast(a: ding.App, mut v: ui.View<ding.Msg>) {
+    let (text, undo) = match a.toast {
+        .Some(t) => (t.text.clone(), t.undo is .Some(_))
+        .None => return
+    }
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: ding.look.SIDE_W, top: 0.0, right: 0.0, bottom: 24.0 } })
+    v.col("toast", ui.Box { h: .Fill, justify: .End, style: layer }) { mut v =>
+        v.row("mid", ui.Box { justify: .Center }) { mut v =>
+            let st = v.style(ui.Style {
+                overlay: true, blocks_input: false, bg: .Some(ding.look.rgb(0x23282c)), radius: 7.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 8.0, bottom: 0.0 }
+                shadow_blur: 16.0, shadow_dy: 5.0, shadow_alpha: 0.3, fade_enter: true
+            })
+            v.row("box", ui.Box { w: .Hug, h: ding.look.fixed(42.0), gap: 10.0, align: .Center, style: st }) { mut v =>
+                let font = ui.Font.sized(13.0, ui.FACE_REGULAR)
+                let shown = ding.look.fit(mut v, text, font, 380.0)
+                let t = v.style(ding.look.label_style(13.0, ui.FACE_REGULAR, ding.look.white(1.0)))
+                v.text("t", shown, t)
+                v.describe_live_polite()
+                if undo {
+                    let b = v.style(ui.Style {
+                        font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center), color: .Some(ding.look.rgb(0xffc94d))
+                        bg: .Some(ding.look.clear()), hover_bg: .Some(ding.look.white(0.12)), radius: 4.0, pad: ui.Insets.xy(10.0, 5.0)
+                    })
+                    v.button_styled("undo", "Undo", b, .Undo)
+                } else {
+                    v.spacer("gap", ding.look.fixed(4.0), ding.look.fixed(1.0))
+                }
+            }
+        }
+    }
+}

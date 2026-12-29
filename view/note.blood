@@ -1,0 +1,93 @@
+/// A small multi-line editor for notes. `ui` has single-line fields only, so this draws wrapped
+/// lines itself and turns keys into edits.
+namespace ding.note
+
+const LINE_H: f32 = 20.0
+const INSET: f32 = 34.0
+
+fn font() -> ui.Font { ui.Font.sized(14.0, ui.FACE_REGULAR) }
+
+pub fn draw(a: ding.App, mut v: ui.View<ding.Msg>, text: str, width: f32) {
+    let room = width - INSET - 8.0
+    // One width per character. Kerning is ignored for wrapping and clicking, not for drawing.
+    let widths = Vec.filled<f32>(text.len() + 1, 0.0)
+    let i: u64 = 0
+    while i < text.len() {
+        let next = after(text, i)
+        if text.byte(i) != '\n' { widths[i] = v.measure_text(text[i..next], font()) }
+        i = next
+    }
+    let lines = wrap(text, room, { at => widths[at] })
+    let at = std.num.min(a.note_at, text.len())
+    let row = line_of(lines, at)
+    let tall = std.f32.max(lines.len().to_f32() * LINE_H + 24.0, 84.0)
+    let st = v.style(ui.Style { bg: .Some(if a.note_focus { ding.look.rgb(0xfffbea) } else { ding.look.clear() }), radius: 4.0 })
+    v.stack("note", ui.Box { h: ding.look.fixed(tall), style: st }) { mut v =>
+        v.col("icon", ui.Box { pad: ui.Insets { left: 6.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            ding.look.symbol(mut v, "i", "square.and.pencil", 14.0, ding.look.soft())
+        }
+        v.col("text", ui.Box { pad: ui.Insets { left: INSET, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            if text.is_empty() && !a.note_focus {
+                let hint = v.style(ui.Style { font: font(), color: .Some(ding.look.soft()) })
+                v.text("hint", "Add a note", hint)
+            }
+            let ink = v.style(ui.Style { font: font(), color: .Some(ding.look.ink()) })
+            for n in 0..lines.len() {
+                v.row_ix(n, ui.Box { h: ding.look.fixed(LINE_H) }) { mut v =>
+                    v.text_box("t", text[lines[n].from..lines[n].to], ding.look.fixed(room + 12.0), .Hug, ink)
+                }
+            }
+        }
+        if a.note_focus {
+            let x = v.measure_text(text[lines[row].from..std.num.max(std.num.min(at, lines[row].to), lines[row].from)], font())
+            v.col("caret", ui.Box { pad: ui.Insets { left: INSET + x, top: 12.0 + row.to_f32() * LINE_H, right: 0.0, bottom: 0.0 } }) { mut v =>
+                let bar = v.style(ui.Style { bg: .Some(ding.look.petrol()) })
+                v.rect("bar", ui.Box { w: ding.look.fixed(1.5), h: ding.look.fixed(17.0), style: bar })
+            }
+        }
+    }
+    v.on_input({ move e =>
+        match e.kind {
+            .Down { button, .. } => {
+                if !(button is .Left) { return .Pass }
+                let n = std.f32.clamp((e.y - 12.0) / LINE_H, 0.0, lines.len().to_f32() - 1.0).to_u64()
+                .Send(ding.Msg.NoteCaret { at: offset_at(text, lines[n], e.x - INSET, { k => widths[k] }) })
+            }
+            .Focus => .Send(ding.Msg.NoteFocus { on: true })
+            .Blur => .Send(ding.Msg.NoteFocus { on: false })
+            .Text { text: typed } => .Send(ding.Msg.NoteInsert { text: typed.clone() })
+            .Key { key, .. } => {
+                let m = e.mods
+                let from = lines[row].from
+                let to = lines[row].to
+                match key {
+                    .Space => .Send(ding.Msg.NoteInsert { text: " " })
+                    .Enter => .Send(ding.Msg.NoteInsert { text: "\n" })
+                    .Backspace => {
+                        let start = if m.cmd { if at > from { from } else { before(text, at) } } else if m.opt { word_before(text, at) } else { before(text, at) }
+                        .Send(ding.Msg.NoteErase { from: start, to: at })
+                    }
+                    .Delete => .Send(ding.Msg.NoteErase { from: at, to: after(text, at) })
+                    .Left => .Send(ding.Msg.NoteCaret { at: if m.cmd { from } else if m.opt { word_before(text, at) } else { before(text, at) } })
+                    .Right => .Send(ding.Msg.NoteCaret { at: if m.cmd { to } else { after(text, at) } })
+                    .Home => .Send(ding.Msg.NoteCaret { at: from })
+                    .End => .Send(ding.Msg.NoteCaret { at: to })
+                    .Up | .Down => {
+                        let x: f32 = 0.0
+                        let k = from
+                        while k < at && k < to { x += widths[k]; k = after(text, k) }
+                        let up = key is .Up
+                        if up && row == 0 { return .Send(ding.Msg.NoteCaret { at: 0 }) }
+                        if !up && row + 1 >= lines.len() { return .Send(ding.Msg.NoteCaret { at: text.len() }) }
+                        let n = if up { row - 1 } else { row + 1 }
+                        .Send(ding.Msg.NoteCaret { at: offset_at(text, lines[n], x, { j => widths[j] }) })
+                    }
+                    .Char { ch } => if m.cmd && ch == 'v' { .Send(ding.Msg.NotePaste) } else { .Pass }
+                    _ => .Pass
+                }
+            }
+            _ => .Pass
+        }
+    })
+    v.describe_label("Note")
+}
