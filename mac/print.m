@@ -7,10 +7,19 @@ static NSSize across(NSPrintInfo *info) { return NSMakeSize(info.paperSize.width
 @end
 
 @implementation DingPage
-// As wide as the paper, also after another paper or direction was picked in the dialog.
+// As wide as the paper, also after another paper or direction was picked in the dialog. Whatever
+// keeps away from the right edge, as notes do, gets two thirds of that.
 - (BOOL)knowsPageRange:(NSRangePointer)range {
     NSPrintInfo *info = NSPrintOperation.currentOperation.printInfo;
     if (info) [self setFrameSize:across(info)];
+    NSTextStorage *text = self.textStorage;
+    [text enumerateAttribute:NSParagraphStyleAttributeName inRange:NSMakeRange(0, text.length) options:0
+                  usingBlock:^(NSParagraphStyle *style, NSRange at, BOOL *stop) {
+        if (style.tailIndent == 0) return;
+        NSMutableParagraphStyle *narrow = [style mutableCopy];
+        narrow.tailIndent = -self.frame.size.width / 3;
+        [text addAttribute:NSParagraphStyleAttributeName value:narrow range:at];
+    }];
     [self.layoutManager ensureLayoutForTextContainer:self.textContainer];
     [self sizeToFit];
     return [super knowsPageRange:range];

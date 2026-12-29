@@ -89,6 +89,76 @@ test "a page in parts is copied with its headings" {
     assert titles(text) == ["Water the plants", "Paint the hallway"]
 }
 
+test "search results go out under their heading, whatever list they are in" {
+    let a = furnished()
+    let work = a.book.add_list("Work")
+    a.book.add(ding.Todo { id: 0, list: work, title: "Paint samples", created: NOW })
+    a.query = "paint"
+    assert copied(mut a).starts_with("Results for “paint”\n\nInbox\n- [ ] Paint the hallway (due 3 Jan)\n") && copied(mut a).ends_with("\n\nWork\n- [ ] Paint samples")
+    assert said(a) == "Copied 2 to-dos"
+    assert titles(copied(mut a)) == ["Paint the hallway", "Paint samples"]
+    a.jobs = []
+    tell(mut a, .Print)
+    tell(mut a, .Mail)
+    let .Print { title, page } = a.jobs[0] else { return }
+    assert title == "Results for “paint”" && page.contains("\\fs26 Work\\par") && page.contains("Paint samples")
+    let .Mail { address } = a.jobs[1] else { return }
+    assert std.url.query_param(address[8..address.len()], "subject")? == "Results for “paint”"
+    a.query = ""
+    tell(mut a, .Go { to: .All })
+    assert copied(mut a).starts_with("All\n\nInbox\n- [ ] Paint the hallway")
+}
+
+test "a duplicated list stands behind the original with everything in it, and goes with one undo" {
+    let a = furnished()
+    let folder = a.book.add_folder("Private")
+    let one = a.book.add_list("Groceries")
+    let two = a.book.add_list("Work")
+    a.book.lists[1].folder = folder
+    for t in mut a.book.todos { t.list = one }
+    a.book.todos[0].comments = [ding.Comment { id: a.book.fresh_id(), text: "hm", at: NOW }]
+    a.book.todos[0].files = [ding.File { id: a.book.fresh_id(), name: "a", path: "/a" }]
+    a.book.toggle_done(a.book.todos[1].id, TODAY, NOW)
+    let was = a.book.todos.clone()
+    let kept = was.len()
+    tell(mut a, .DuplicateList { id: one })
+    assert [l.name.clone() for l in a.book.lists] == ["Inbox", "Groceries", "Groceries copy", "Work"]
+    let made = a.book.lists[2].id
+    assert a.book.lists[2].folder == folder && a.place == .List { id: made }
+    assert said(a) == "“Groceries copy” is ready with 4 to-dos"
+    assert a.book.todos.len() == 2 * kept
+    let ids: Vec<u64> = []
+    for t in a.book.todos {
+        ids.push(t.id)
+        for s in t.steps { ids.push(s.id) }
+        for c in t.comments { ids.push(c.id) }
+        for f in t.files { ids.push(f.id) }
+    }
+    let many = ids.len()
+    let unique = Set.new<u64>()
+    for id in ids { unique.insert(id) }
+    assert unique.len() == many && !unique.contains(0)
+    for i in 0..kept {
+        let twin = a.book.todos[kept + i]
+        assert a.book.todos[i] == was[i] && twin.list == made
+        assert same(was[i], twin) && was[i].comments.len() == twin.comments.len() && was[i].files.len() == twin.files.len()
+        // The next one of a series is the copy's own.
+        if was[i].next != 0 { assert a.book.todos[a.book.todo_ix(twin.next) ?? 0].list == made } else { assert twin.next == 0 }
+    }
+    // Something new in the copy outlives the undo.
+    tell(mut a, .Draft { text: "salt" })
+    tell(mut a, .Add)
+    tell(mut a, .Undo)
+    assert a.book.lists.len() == 3 && a.place == .List { id: one }
+    assert a.book.todos.len() == kept + 1 && a.count(.List { id: ding.INBOX }).0 == 1
+    tell(mut a, .DuplicateList { id: two })
+    tell(mut a, .DuplicateList { id: two })
+    assert [l.name.clone() for l in a.book.lists] == ["Inbox", "Groceries", "Work", "Work copy 2", "Work copy"]
+    assert said(a) == "“Work copy 2” is ready with 0 to-dos"
+    tell(mut a, .DuplicateList { id: 999 })
+    assert a.book.lists.len() == 5
+}
+
 test "nothing to copy, print or mail is said and changes nothing" {
     let a = fresh()
     tell(mut a, .Copy)
@@ -312,8 +382,11 @@ test "a printed page keeps every character of a title apart from the layout" {
     assert page.contains("\\fs44 Li st\\par") && page.contains("Thursday, 10 December 2015\\par")
     assert page.contains("\\fs26 Inbox\\par")
     // The box ticked, then the title: backslash and braces escaped, the rest as UTF-16.
-    assert page.contains("\\u9745?\\tab\\f0\\fs24 \\u8296?50% \\{\\\\par\\} \\u252? \\u-10180?\\u-8318?\\u8297?\\par")
+    assert page.contains("\\u9745?\\strokewidth0\\tab\\f0\\fs24 \\u8296?50% \\{\\\\par\\} \\u252? \\u-10180?\\u-8318?\\u8297?\\par")
     assert page.contains("\\pard\\rtlpar\\qr\\li440")
+    // A note is narrower, in the font with serifs.
+    a.book.todos[0].note = "ink"
+    assert ding.share.page("", ding.share.parts(a), a.book, TODAY).contains("\\ri3200\\sa40\\f2\\b0\\fs19 ink\\par")
     let depth: i64 = 0
     let escaped = false
     for b in std.bytes.of_str(page) {
