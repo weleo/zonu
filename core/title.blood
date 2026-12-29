@@ -1,0 +1,134 @@
+/// The title in the side panel. One of the toolkit's fields does the typing, undo and the clipboard.
+/// Such a field has a single line, so the view draws the title over several and says here where the
+/// pointer and the arrow keys went.
+namespace ding.title
+
+pub struct Title {
+    pub field: ui.TextField = ui.TextField {}
+    /// The caret is in it.
+    pub on: bool = false
+    /// An accent or a word still being composed. Not part of the title yet.
+    pub marked: str = ""
+}
+
+/// `ui.FieldOperation` and `ui.FieldChange`, but comparable like every other message.
+@derive(Copy, Eq, Show)
+pub enum Op { Select, Type, Commit, Paste, Backspace, ForwardDelete, Cut, Undo, Redo }
+
+@derive(Eq)
+pub struct Change {
+    pub op: ding.title.Op
+    pub anchor: u64
+    pub caret: u64
+    pub text: str = ""
+    pub ns: u64 = 0
+    pub basis: Option<u64> = .None
+}
+
+@derive(Eq)
+pub enum Act {
+    Change { change: ding.title.Change }
+    /// Counts clicks itself: two pick a word, three everything.
+    Press { at: u64, x: f32, extend: bool, ns: u64 }
+    Drag { at: u64 }
+    Release
+    Place { anchor: u64, caret: u64 }
+    Composing { text: str }
+    Focus { on: bool }
+    /// Return: done with it.
+    Finish
+}
+
+pub fn Change.from_field(c: ui.FieldChange) -> ding.title.Change {
+    let op: ding.title.Op = match c.operation {
+        .Select => .Select
+        .Type => .Type
+        .Commit => .Commit
+        .Paste => .Paste
+        .Backspace => .Backspace
+        .ForwardDelete => .ForwardDelete
+        .Cut => .Cut
+        .Undo => .Undo
+        .Redo => .Redo
+    }
+    ding.title.Change { op, anchor: c.selection.anchor, caret: c.selection.caret, text: c.text.clone(), ns: c.time_ns, basis: c.basis }
+}
+
+/// Does to the field what the toolkit asked for.
+priv fn Title.apply(mut t: Title, c: ding.title.Change) {
+    // Worked out for words that have changed since.
+    if c.basis is .Some(rev) && rev != t.field.rev { return }
+    // Selecting ends a run of typing in the undo history, so only when something else is selected.
+    if t.field.selection.anchor != c.anchor || t.field.selection.caret != c.caret { t.field.select(c.anchor, c.caret) }
+    let operation: ui.FieldOperation = match c.op {
+        .Select => .Select
+        .Type => .Type
+        .Commit => .Commit
+        .Paste => .Paste
+        .Backspace => .Backspace
+        .ForwardDelete => .ForwardDelete
+        .Cut => .Cut
+        .Undo => .Undo
+        .Redo => .Redo
+    }
+    let _ = t.field.apply_change(ui.FieldChange { operation, selection: t.field.selection, text: c.text.clone(), time_ns: c.ns })
+}
+
+/// Starts over with the title of another to-do.
+pub fn Title.load(mut t: Title, text: str) {
+    t.field.set(text)
+    t.on = false
+    t.marked = ""
+}
+
+/// What stands there now, including what is being composed.
+pub fn Title.shown(t: Title) -> str {
+    if t.marked.is_empty() { return t.field.value.clone() }
+    let s = t.field.selection
+    ding.note.splice(t.field.value, s.start(), s.end(), t.marked)
+}
+
+/// Where the caret is drawn in `shown`.
+pub fn Title.caret(t: Title) -> u64 {
+    if t.marked.is_empty() { t.field.selection.caret } else { t.field.selection.start() + t.marked.len() }
+}
+
+/// Changes the field. True when the words are different now.
+pub fn Title.act(mut t: Title, act: ding.title.Act) -> bool {
+    let rev = t.field.rev
+    match act {
+        .Change { change } => {
+            t.marked = ""
+            t.apply(change)
+        }
+        .Press { at, x, extend, ns } => t.field.press(at, x, extend, ns)
+        .Drag { at } => t.field.drag(at)
+        .Release => t.field.release()
+        .Place { anchor, caret } => t.field.select(anchor, caret)
+        .Composing { text } => t.marked = ui.field_single_line(text)
+        .Focus { on } => {
+            t.on = on
+            t.marked = ""
+            if !on { t.field.blur() }
+        }
+        .Finish => {}
+    }
+    t.field.rev != rev
+}
+
+namespace ding
+
+/// An empty title is only a pause in typing: the last real one stays saved, and comes back when
+/// the caret leaves.
+pub fn App.title_act(mut a: ding.App, act: ding.title.Act, mut cmds: ui.Cmds<ding.Msg>) {
+    let .Some(i) = a.book.todo_ix(a.open) else { return }
+    if a.title.act(act) {
+        let clean = a.title.field.value.trim().clone()
+        if !clean.is_empty() {
+            a.book.todos[i].title = move clean
+            a.dirty = true
+        }
+    }
+    if act is .Focus { on: false } && a.title.field.value.trim().is_empty() { a.title.load(a.book.todos[i].title) }
+    if act is .Finish { cmds.focus(ui.NO_KEY) }
+}
