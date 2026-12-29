@@ -1,6 +1,8 @@
 // The Mac's print dialog for a page of RTF. Nothing else on macOS shows it.
 #import <AppKit/AppKit.h>
 
+static NSSize across(NSPrintInfo *info) { return NSMakeSize(info.paperSize.width - info.leftMargin - info.rightMargin, 1); }
+
 @interface DingPage : NSTextView
 @end
 
@@ -8,7 +10,7 @@
 // As wide as the paper, also after another paper or direction was picked in the dialog.
 - (BOOL)knowsPageRange:(NSRangePointer)range {
     NSPrintInfo *info = NSPrintOperation.currentOperation.printInfo;
-    [self setFrameSize:NSMakeSize(info.paperSize.width - info.leftMargin - info.rightMargin, 1)];
+    if (info) [self setFrameSize:across(info)];
     [self.layoutManager ensureLayoutForTextContainer:self.textContainer];
     [self sizeToFit];
     return [super knowsPageRange:range];
@@ -26,7 +28,7 @@ uint32_t ding_print(const uint8_t *rtf, size_t rtf_len, const uint8_t *title, si
         info.topMargin = info.bottomMargin = info.leftMargin = info.rightMargin = 56;
         info.verticallyCentered = NO;
         info.horizontallyCentered = NO;
-        DingPage *page = [[DingPage alloc] initWithFrame:NSMakeRect(0, 0, 480, 1)];
+        DingPage *page = [[DingPage alloc] initWithFrame:(NSRect){NSZeroPoint, across(info)}];
         page.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
         page.textContainer.lineFragmentPadding = 0;
         page.textContainerInset = NSZeroSize;
