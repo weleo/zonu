@@ -9,7 +9,7 @@ A to-do list for the Mac. Tick something off and the bell rings.
 ![Ding with a to-do open](site/img/detail.jpg)
 
 Lists and folders, an Inbox, and smart lists for Starred, Today, Week, All and Completed. To-dos have a
-due date, repeats, a reminder, subtasks, a note and comments. Type "Call Grandma tomorrow" or "Clean the
+due date, repeats, a reminder, subtasks, a note, files and comments. Type "Call Grandma tomorrow" or "Clean the
 windows every 2 weeks" and the date is understood. Six wallpapers, all drawn by code.
 Ding is light or dark with the Mac, and changes along with it.
 
@@ -32,11 +32,12 @@ which is the safe way to try things out.
 | `core/` | To-dos, dates, the quick-add parser, app state and every action. No window    |
 | `view/` | What is drawn. Colours, sizes and motion are in `look.blood`                  |
 | `art/`  | The icon, the wallpapers and the chime, all made in code                      |
-| `mac/`  | The app bundle, and the few lines of Objective-C that watch for light and dark |
+| `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the print dialog |
 | `site/` | The website                                                                   |
-| `tools/`| `ding.shot.main` draws screenshots, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork |
+| `tools/`| `ding.shot.main` draws screenshots, `ding.paper.main` writes a printed list as a PDF, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork |
 
-`main.blood` ties it together: window, saving, sound and reminders.
+`main.blood` ties it together: window, saving, sound and reminders. `finder.blood` chooses and opens files,
+`handout.blood` copies, prints and mails.
 
 Two rules for anything that moves: it is over within 200 ms (a test checks this for the detail panel), and
 going somewhere else is instant.
@@ -52,6 +53,8 @@ replace the site with one that has no download. `vercel.json` in the root turns 
 - Ding isn't notarised, because that needs an Apple Developer ID. macOS blocks the first start until it's
   allowed in System Settings → Privacy & Security.
 - The Intel build has never been run on an Intel Mac.
-- No sync, sharing or attachments.
+- No sync or sharing.
+- Files on a to-do are remembered by where they are. One that is moved or renamed has to be added again.
+- Files can't be dropped onto the window, because the `ui` toolkit doesn't pass such drops on.
 - Notes have no text selection yet.
 - Reminders only arrive while Ding is running.

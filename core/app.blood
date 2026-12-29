@@ -20,6 +20,7 @@ pub enum Popup {
     MoveTo { id: u64, x: f32, y: f32 }
     List { id: u64, x: f32, y: f32 }
     Folder { id: u64, x: f32, y: f32 }
+    File { id: u64, x: f32, y: f32 }
     Sort { x: f32, y: f32 }
     Scenes
     Prefs
@@ -108,6 +109,8 @@ pub struct App {
     pub drag: Option<ding.Drag> = .None
     pub note_at: u64 = 0
     pub note_focus: bool = false
+    /// What is known about the files in the side panel. See core/files.blood.
+    pub files_seen: Vec<ding.FileSeen> = []
 
     /// Just completed, still shown in place for a moment.
     pub lingering: Vec<u64> = []
@@ -122,6 +125,8 @@ pub struct App {
     pub rings: Vec<ding.Ring> = []
     pub notices: Vec<str> = []
     pub want_paste: bool = false
+    pub file_wishes: Vec<ding.FileWish> = []
+    pub jobs: Vec<ding.share.Job> = []
     /// A drop at this point of the window, waiting for `main` to find the list there.
     pub dropped: Option<ding.Drag> = .None
 
@@ -183,6 +188,7 @@ pub enum Msg {
     CommentDraft { text: str }
     CommentAdd
     CommentDelete { id: u64 }
+    File { act: ding.FileAct }
 
     NoteFocus { on: bool }
     NoteCaret { at: u64 }
@@ -193,6 +199,8 @@ pub enum Msg {
     // Handing the list on screen, or the picked to-dos, to something outside Ding.
     Copy
     Paste
+    /// What the clipboard held.
+    PasteText { text: str }
     Print
     Mail
 
@@ -211,6 +219,7 @@ pub enum Msg {
     ListNewFolder { text: str }
     ListSave
     ListDelete { id: u64 }
+    DuplicateList { id: u64 }
     ListNudge { id: u64, down: bool }
     /// Opens the dialog that renames a folder.
     EditFolder { id: u64 }
@@ -407,7 +416,7 @@ pub fn App.drop_before(a: ding.App, id: u64, dy: f32) -> u64 {
 
 // ---- Acting on it ----
 
-priv fn App.say(mut a: ding.App, move text: str, move undo: Option<ding.Removed>, mut cmds: ui.Cmds<ding.Msg>) {
+pub fn App.say(mut a: ding.App, move text: str, move undo: Option<ding.Removed>, mut cmds: ui.Cmds<ding.Msg>) {
     a.seq += 1
     a.toast = .Some(ding.Toast { text: move text, seq: a.seq, undo: move undo })
     cmds.after(std.time.seconds(7), .ToastGone { seq: a.seq })
@@ -428,6 +437,7 @@ priv fn App.show(mut a: ding.App, id: u64) {
     a.title_draft = a.book.todos[i].title.clone()
     a.note_at = a.book.todos[i].note.len()
     a.month = ding.dates.first_of_month(a.book.todos[i].due ?? a.today)
+    a.look_at_files(id)
 }
 
 priv fn App.go(mut a: ding.App, to: ding.Place) {
@@ -589,7 +599,10 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             if move was is .Some(t) {
                 let ding.Toast { undo, .. } = move t
                 if move undo is .Some(r) {
+                    let back = r.back
                     a.book.restore(move r)
+                    if a.place is .List { id } && a.book.list_ix(id) is .None { a.go(.List { id: back }) }
+                    if a.book.todo_ix(a.open) is .None { a.show(0) }
                     a.dirty = true
                 }
             }
@@ -673,6 +686,7 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             a.comment_draft = ""
         }
         .CommentDelete { id } => if a.editing() is .Some(i) { a.book.todos[i].comments.retain { c => c.id != id } }
+        .File { act } => a.on_file(move act, mut cmds)
 
         .NoteFocus { on } => a.note_focus = on
         .NoteCaret { at } => a.note_at = at
@@ -687,7 +701,11 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
         }
         .NotePaste => a.want_paste = true
 
-        .Copy | .Paste | .Print | .Mail => {}
+        .Copy => ding.share.copy(mut a, mut cmds)
+        .Paste => a.jobs.push(.Read)
+        .PasteText { text } => ding.share.paste(mut a, text, mut cmds)
+        .Print => ding.share.print(mut a, mut cmds)
+        .Mail => ding.share.mail(mut a, mut cmds)
 
         .Popup { to } => a.popup = to
         .Side { hidden } => a.side_hidden = hidden
@@ -747,6 +765,7 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
                 a.say("Deleted “${r.label}” with $what", .Some(move r), mut cmds)
             }
         }
+        .DuplicateList { id } => ding.share.duplicate(mut a, id, mut cmds)
         .ListNudge { id, down } => {
             a.book.nudge_list(id, down)
             a.dirty = true
