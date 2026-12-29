@@ -5,6 +5,17 @@ symbols, folders, detail as a floating card. 3.0 (July 2014) had solid grey symb
 name, pictures and sound; Wunderlist's name, logo and photos are never used. The icon is a nod to the original's red
 ribbon, drawn anew with Ding's bell where the star was.
 
+**What counts as parity is Wunderlist's own design**: the sidebar, the to-dos and their ribbon, the add bar, the pictures,
+the detail, the note, the floating toolbar, Quick Add. What belongs to the system follows the macOS Ding runs on, not the
+one of 2015: window buttons, title bar, menus, the search field, sheets, popovers, the settings, switches, buttons and the
+accent colour.
+
+| Part of the system | How Ding gets it |
+| --- | --- |
+| Window buttons, menus, print dialog, file dialog | macOS draws them |
+| Height of the title bar, room for the buttons, colour of the window, accent colour, light and dark | asked of macOS while Ding runs |
+| Search field, sheets, popovers, switches, segmented controls, steppers, buttons, the look of the settings | drawn by Ding after those of macOS 27, so they look the same on an older one |
+
 ## The window
 
 Measured in the five App Store pictures of the Mac app from March 2015, good to about 1 point. Lines marked *web* were seen
@@ -12,7 +23,7 @@ only in the web client of 2015, whose sizes match the Mac wherever both are know
 
 | Part | Then |
 | --- | --- |
-| Title bar | One 40 pt bar across the whole window. Window buttons, then the user's picture and name with a menu; on the right a search field of 200 × 20 pt, corners 3 pt, magnifier and "Search…" centred. `#e0e0dc` to `#c7c6c3`, or the desktop shining through |
+| Title bar *(system, for reference)* | One 40 pt bar across the whole window. Window buttons, then the user's picture and name with a menu; on the right a search field of 200 × 20 pt, corners 3 pt, magnifier and "Search…" centred. `#e0e0dc` to `#c7c6c3`, or the desktop shining through |
 | Sidebar | 234 pt wide, `#f0f0f0`. Rows of 34 pt; symbol at 9 pt, 13 pt text at 36 pt. Footer 38 pt with a thin grey plus in the middle |
 | Chosen row | Solid `#5caee6` from edge to edge, white regular text. Count, a thin light line, then a cell of 33 pt with a pencil. Inbox and smart lists have no pencil |
 | Symbols | Outlines. Inbox a tray `#2b8dec`, Starred a star `#ef5a54`, Today a calendar page with today's number `#67ae2b`, Week a calendar with bars `#887ead`, All an infinity sign `#b89476`, Completed a plain tick `#b3b3b3`, lists `#b9b9b9`, counts `#b0b0b0`. Late count bold `#d62822` on a pill of 10 % red |
@@ -27,29 +38,29 @@ only in the web client of 2015, whose sizes match the Mac wherever both are know
 | Detail | A card of its own: 340 pt wide, radius 4, with 14 pt of picture above, right and below; add bar and rows get narrower beside it. Header 59 pt with box, 16 pt bold title over up to two lines, star. Ground `#eaf0f3` |
 | In the detail | White cards 9 pt in. One holds "Due Sat 7 March" (blue, with a cross) and "Remind me" (grey, alarm clock), 38 pt each; the next "Add a subtask" with the plus in a cell of its own; then the note, always `#fbf9e4`, ruled every 24 pt, at least 95 pt high, "Add a note…"; then files, pictures as previews of 321 × 140 pt with name and age in white |
 | Comments | "COMMENTS" in small grey capitals between hairlines. Pinned at the bottom: a field of 32 pt with a paperclip inside, "Add a comment…", and a Send button. Footer: a boxed ">", "Created on 1 Oct 2014" in the middle, a bin |
-| Calendar | A popover of 198 × 281 pt, `#f5f5f5`, with an arrow to its symbol. A switch "Due Date / Reminder" (`#39aef9`), "Mar 2015" with ◀ ● ▶ where ● goes back to today, weeks from Monday, days of other months grey, the chosen day `#1288f0`. A repeat menu, then Cancel and a blue Done. The calendar symbol then shows the chosen number |
+| Calendar *(its frame and controls: system)* | A popover of 198 × 281 pt, `#f5f5f5`, with an arrow to its symbol. A switch "Due Date / Reminder" (`#39aef9`), "Mar 2015" with ◀ ● ▶ where ● goes back to today, weeks from Monday, days of other months grey, the chosen day `#1288f0`. A repeat menu, then Cancel and a blue Done. The calendar symbol then shows the chosen number |
 
 ## What it did
 
-| Feature | Then | Branch |
+| Feature | Then | Ding |
 | --- | --- | --- |
-| One click picks a to-do, a double click opens it; an open panel follows the pick; a click on the picture closes it | yes | `page`, `pick` |
-| Picking several with ⌘ and ⇧, ⌘A, then acting on all of them | yes | `pick` |
-| Calendar in the add bar: due date, reminder, repeat | yes | `page` |
-| Hashtags, suggested while typing | yes | `pick`, `page` |
-| Floating toolbar with Sort and More; More also duplicates a list | yes | `page`, `share` |
-| Folder made by dropping one list on another; lists and folders dragged into order | yes | `sidebar` |
-| Each smart list Auto, Visible or Hidden | yes | `sidebar`, `prefs` |
-| Preferences in tabs: General, Shortcuts, Smart Lists, Notifications, About (then: Account instead of About) | yes | `prefs` |
-| Edit List as a sheet hanging from the title bar, the page behind it not dimmed | yes | `prefs` |
-| Files on a to-do, dropped anywhere on the detail | yes | `files` |
-| Yellow note; selecting text in it; a small arrow opens it large | yes | `note` |
-| Quick Add from any app with ⌃⌥W: plus and magnifier switch between adding and searching, understood dates turn blue while typing, a list picker | yes | `mac` |
-| `/today`, `/tomorrow`, `/overdue`, `/completed`, `/starred` in search | yes | `words` |
-| "Monday at 5pm" also sets a reminder | yes | `words` |
-| Copy, paste, print and mail a list or search results | yes | `share` |
-| Menus File, Edit, Window, Help (Ding adds View and To-Do); number on the Dock icon | yes | `mac` |
-| Mini window (⌘3); changeable shortcuts; date words kept in the title if wished | yes | later |
+| One click picks a to-do, a double click opens it; an open panel follows the pick; a click on the picture closes it | yes | yes |
+| Picking several with ⌘ and ⇧, ⌘A, then acting on all of them | yes | yes |
+| Calendar in the add bar: due date, reminder, repeat | yes | yes |
+| Hashtags, suggested while typing | yes | yes |
+| Floating toolbar with Sort and More; More also duplicates a list | yes | yes |
+| Folder made by dropping one list on another; lists and folders dragged into order | yes | yes |
+| Each smart list Auto, Visible or Hidden | yes | yes |
+| Settings with the pages General, Shortcuts, Smart Lists, Notifications and About (then: Account instead of About) | yes | yes |
+| Edit List as a sheet | yes | yes |
+| Files on a to-do, dropped anywhere on the detail | yes | yes |
+| Yellow note; selecting text in it; a small arrow opens it large | yes | yes |
+| Quick Add from any app with ⌃⌥W: plus and magnifier switch between adding and searching, understood dates turn blue while typing, a list picker | yes | yes |
+| `/today`, `/tomorrow`, `/overdue`, `/completed`, `/starred` in search | yes | yes |
+| "Monday at 5pm" also sets a reminder | yes | yes |
+| Copy, paste, print and mail a list or search results | yes | yes |
+| Menus File, Edit, Window, Help (Ding adds View and To-Do); number on the Dock icon | yes | yes |
+| Mini window (⌘3); changeable shortcuts; date words kept in the title if wished | yes | not yet |
 | Sharing, assigning, publishing, chat between people, sync | yes | no: needs accounts and a server |
 
 Shortcuts then: ⌘N to-do, ⌘L list, ⌘F search, ⌘D complete, ⌘⌫ delete, ⌘A pick all, ⌘E mail, ⌃⌥W Quick Add,
@@ -57,6 +68,9 @@ Shortcuts then: ⌘N to-do, ⌘L list, ⌘F search, ⌘D complete, ⌘⌫ delete
 
 On purpose different: nothing moves longer than 200 ms (the web client took 300 to 400), and dark mode, which didn't exist.
 Quick Add also says which list a to-do it found is in.
+
+Small things still missing: complete, star and delete for picked to-dos in the More menu (the keys and the right-click menu
+have them), "every weekday" as a repeat, and keeping a heading from standing alone at the foot of a printed page.
 
 ## Sources
 

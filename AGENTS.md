@@ -8,6 +8,8 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 - Read `README.md` for the layout of the code and `docs/parity.md` for what we are building towards.
 - Colours, sizes and motion live in `view/look.blood`. Every colour has a light and a dark value. Nothing moves for
   longer than 200 ms, and going somewhere else is instant.
+- What belongs to the system (title bar, menus, sheets, settings, controls) follows the macOS Ding runs on. Wunderlist's own
+  design stays as `docs/parity.md` has it.
 - Look at what you draw: `blood run --release ding.shot.main -- DIR` writes pictures without opening a window.
 - Run the app only with `DING_HOME` set to a scratch folder. The real to-dos are in `~/Library/Application Support/Ding`.
 - An older `ding.json` must always open: new saved fields need a default.
@@ -17,7 +19,7 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 
 - `main` always works. Each feature gets its own branch and its own worktree; nobody works in another one's checkout:
   `git worktree add ../ding-NAME -b NAME origin/main`.
-- `docs/parity.md` says which branch owns which feature. Stay in your files. If you need a change elsewhere, keep it to
+- `docs/parity.md` says what is done and what is missing. Stay in your files. If you need a change elsewhere, keep it to
   a few lines and say so when you hand over.
 - Put new logic in a new file and add only short arms to `App.update` in `core/app.blood`. That is where branches meet.
 - Small commits. Push your branch, never `main`. Merges into `main` happen one at a time, with all checks run after each.
