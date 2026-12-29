@@ -20,6 +20,7 @@ pub enum Popup {
     MoveTo { id: u64, x: f32, y: f32 }
     List { id: u64, x: f32, y: f32 }
     Folder { id: u64, x: f32, y: f32 }
+    File { id: u64, x: f32, y: f32 }
     Sort { x: f32, y: f32 }
     Scenes
     Prefs
@@ -64,7 +65,10 @@ pub struct Toast {
 pub struct Pictures {
     pub wall: ui.ImageId = ui.ImageId.none()
     pub thumbs: Vec<ui.ImageId> = []
+    /// The app icon, drawn for about 22 points.
     pub mark: ui.ImageId = ui.ImageId.none()
+    /// The app icon, drawn for about 128 points.
+    pub icon: ui.ImageId = ui.ImageId.none()
     pub ribbon: ui.ImageId = ui.ImageId.none()
 }
 
@@ -88,6 +92,8 @@ pub struct App {
     /// Where a range of picks starts, and the row the arrow keys go on from.
     pub anchor: u64 = 0
     pub cursor: u64 = 0
+    /// How far the rows are scrolled, close enough to know which ones to draw. See view/rows.blood.
+    pub scrolled: f32 = 0.0
     /// The window without its sidebar (⌘2).
     pub side_hidden: bool = false
     pub show_done: bool = false
@@ -108,6 +114,8 @@ pub struct App {
     pub drag: Option<ding.Drag> = .None
     pub note_at: u64 = 0
     pub note_focus: bool = false
+    /// What is known about the files in the side panel. See core/files.blood.
+    pub files_seen: Vec<ding.FileSeen> = []
 
     /// Just completed, still shown in place for a moment.
     pub lingering: Vec<u64> = []
@@ -122,6 +130,9 @@ pub struct App {
     pub rings: Vec<ding.Ring> = []
     pub notices: Vec<str> = []
     pub want_paste: bool = false
+    /// A row to bring into view, or 0.
+    pub reveal: u64 = 0
+    pub file_wishes: Vec<ding.FileWish> = []
     /// A drop at this point of the window, waiting for `main` to find the list there.
     pub dropped: Option<ding.Drag> = .None
 }
@@ -183,6 +194,7 @@ pub enum Msg {
     CommentDraft { text: str }
     CommentAdd
     CommentDelete { id: u64 }
+    File { act: ding.FileAct }
 
     NoteFocus { on: bool }
     NoteCaret { at: u64 }
@@ -228,6 +240,20 @@ pub enum Msg {
 pub const ROW_STEP: f32 = 48.0
 
 pub fn add_field() -> ui.Id { ui.key("root").child("frame").child("main").child("page").child("add").child("bar").child("field") }
+/// Where the rows of the place on screen are drawn, and one of them. Each place is a page of its own.
+pub fn App.rows_id(a: ding.App) -> ui.Id { ui.key("root").child("frame").child("main").child("page").child("place").index(a.place_key()).child("rows") }
+pub fn App.row_id(a: ding.App, id: u64) -> ui.Id { a.rows_id().child("todo").index(id) }
+pub fn App.place_key(a: ding.App) -> u64 {
+    if !a.query.is_empty() { return 1 }
+    match a.place {
+        .Today => 2
+        .Week => 3
+        .Starred => 4
+        .All => 5
+        .Done => 6
+        .List { id } => id + 10
+    }
+}
 pub fn search_field() -> ui.Id { ui.key("root").child("frame").child("side").child("top").child("search") }
 pub fn name_field() -> ui.Id { ui.key("root").child("edit").child("center").child("panel").child("name") }
 
@@ -379,7 +405,7 @@ pub fn App.can_reorder(a: ding.App) -> bool { a.query.is_empty() && a.place is .
 
 // ---- Acting on it ----
 
-fn App.say(mut a: ding.App, move text: str, move undo: Option<ding.Removed>, mut cmds: ui.Cmds<ding.Msg>) {
+pub fn App.say(mut a: ding.App, move text: str, move undo: Option<ding.Removed>, mut cmds: ui.Cmds<ding.Msg>) {
     a.seq += 1
     a.toast = .Some(ding.Toast { text: move text, seq: a.seq, undo: move undo })
     cmds.after(std.time.seconds(7), .ToastGone { seq: a.seq })
@@ -400,6 +426,7 @@ fn App.show(mut a: ding.App, id: u64) {
     a.title_draft = a.book.todos[i].title.clone()
     a.note_at = a.book.todos[i].note.len()
     a.month = ding.dates.first_of_month(a.book.todos[i].due ?? a.today)
+    a.look_at_files(id)
 }
 
 priv fn App.go(mut a: ding.App, to: ding.Place) {
@@ -501,6 +528,7 @@ priv fn App.handle(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.M
                 a.show(0)
             } else if !a.picked.is_empty() {
                 a.picked = []
+                cmds.focus(ui.Id.none())
             } else {
                 a.query = ""
             }
@@ -528,8 +556,8 @@ priv fn App.handle(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.M
             a.pick(id, .One)
             if a.open != id { a.show(id) }
         }
-        .Walk { down } => a.walk(down, .One)
-        .Extend { down } => a.walk(down, .Range)
+        .Walk { down } => a.walk(down, .One, mut cmds)
+        .Extend { down } => a.walk(down, .Range, mut cmds)
         .Close => a.show(0)
         .Done { id } => a.act([id], .Done, mut cmds)
         .Settle { id } => a.lingering.retain { x => x != id }
@@ -618,6 +646,7 @@ priv fn App.handle(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.M
             a.comment_draft = ""
         }
         .CommentDelete { id } => if a.editing() is .Some(i) { a.book.todos[i].comments.retain { c => c.id != id } }
+        .File { act } => a.on_file(move act, mut cmds)
 
         .NoteFocus { on } => a.note_focus = on
         .NoteCaret { at } => a.note_at = at
