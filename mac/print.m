@@ -1,0 +1,45 @@
+// The Mac's print dialog for a page of RTF. Nothing else on macOS shows it.
+#import <AppKit/AppKit.h>
+
+@interface DingPage : NSTextView
+@end
+
+@implementation DingPage
+// As wide as the paper, also after another paper or direction was picked in the dialog.
+- (BOOL)knowsPageRange:(NSRangePointer)range {
+    NSPrintInfo *info = NSPrintOperation.currentOperation.printInfo;
+    [self setFrameSize:NSMakeSize(info.paperSize.width - info.leftMargin - info.rightMargin, 1)];
+    [self.layoutManager ensureLayoutForTextContainer:self.textContainer];
+    [self sizeToFit];
+    return [super knowsPageRange:range];
+}
+@end
+
+// With a `file` the pages go there as a PDF, without a dialog and without a printer.
+// Returns 0 if `rtf` makes no sense. Main thread only.
+uint32_t ding_print(const uint8_t *rtf, size_t rtf_len, const uint8_t *title, size_t title_len, const uint8_t *file, size_t file_len) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        NSAttributedString *text = [[NSAttributedString alloc] initWithRTF:[NSData dataWithBytes:rtf length:rtf_len] documentAttributes:nil];
+        if (!text.length) return 0;
+        NSPrintInfo *info = [NSPrintInfo.sharedPrintInfo copy];
+        info.topMargin = info.bottomMargin = info.leftMargin = info.rightMargin = 56;
+        info.verticallyCentered = NO;
+        info.horizontallyCentered = NO;
+        DingPage *page = [[DingPage alloc] initWithFrame:NSMakeRect(0, 0, 480, 1)];
+        page.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+        page.textContainer.lineFragmentPadding = 0;
+        page.textContainerInset = NSZeroSize;
+        [page.textStorage setAttributedString:text];
+        if (file_len) {
+            info.jobDisposition = NSPrintSaveJob;
+            NSString *path = [[NSString alloc] initWithBytes:file length:file_len encoding:NSUTF8StringEncoding];
+            info.dictionary[NSPrintJobSavingURL] = [NSURL fileURLWithPath:path];
+        }
+        NSPrintOperation *job = [NSPrintOperation printOperationWithView:page printInfo:info];
+        job.jobTitle = [[NSString alloc] initWithBytes:title length:title_len encoding:NSUTF8StringEncoding];
+        job.showsPrintPanel = job.showsProgressPanel = !file_len;
+        [job runOperation];
+        return 1;
+    }
+}
