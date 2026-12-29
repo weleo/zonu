@@ -1,0 +1,279 @@
+/// The title bar and the page, driven with a pointer and a keyboard but no window.
+namespace ding.page_tests
+
+const TODAY: i64 = 16779
+const WIDE: f32 = 1180.0
+const TALL: f32 = 760.0
+
+fn root() -> ui.Id { ui.key("root") }
+fn main_() -> ui.Id { root().child("frame").child("main") }
+fn bar() -> ui.Id { main_().child("page").child("add").child("bar") }
+fn rows() -> ui.Id { main_().child("page").child("place").index(ding.INBOX + 10).child("rows") }
+fn row(id: u64) -> ui.Id { rows().child("todo").index(id) }
+fn tool(name: str) -> ui.Id { main_().child("tools").child("box").child(name) }
+fn entry(name: str) -> ui.Id { root().child("menu").child("at").child("list").child(name) }
+fn calendar() -> ui.Id { root().child("when").child("at").child("box") }
+
+fn open(a: ding.App, wide: f32) -> ui.Scene<ding.Msg> {
+    let w = ui.Scene.open<ding.Msg>(1024, wide, TALL)
+    w.prefer(.Instant)
+    ding.view_tests.settle(mut w, a)
+    w
+}
+
+fn spot(w: ui.Scene<ding.Msg>, id: ui.Id) -> ui.Rect {
+    let .Some(r) = w.rect_of(id) else { assert false; return ui.Rect.zero() }
+    r
+}
+
+fn hit(mut w: ui.Scene<ding.Msg>, mut a: ding.App, id: ui.Id) {
+    let r = spot(w, id)
+    ding.view_tests.click(mut w, mut a, r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.51 }
+
+test "the title bar crosses the window, and only its two controls take clicks from it" {
+    let a = ding.view_tests.start()
+    let w = open(a, WIDE)
+    let top = spot(w, root().child("bar"))
+    assert near(top.y, 0.0) && near(top.w, WIDE) && near(top.h, 38.0)
+    assert near(spot(w, root().child("frame").child("side")).y, 38.0)
+    let find = spot(w, root().child("bar").child("tools").child("search"))
+    assert near(find.x + find.w, WIDE - 13.0) && near(find.w, 140.0)
+    let brand = spot(w, root().child("bar").child("tools").child("brand"))
+    assert brand.x >= 76.0
+    // The window hands these to Ding and keeps the rest of the bar for moving the window.
+    let inside: u64 = 0
+    for h in w.slab.out.hits {
+        if !h.overlay || h.at.y >= 38.0 { continue }
+        assert (h.at.x >= brand.x && h.at.x + h.at.w <= brand.x + brand.w) || (h.at.x >= find.x && h.at.x + h.at.w <= find.x + find.w)
+        inside += 1
+    }
+    assert inside >= 2
+    hit(mut w, mut a, root().child("bar").child("tools").child("brand"))
+    assert a.popup is .Ding { .. }
+    hit(mut w, mut a, entry("prefs"))
+    assert a.popup is .Prefs
+}
+
+test "the search field in the title bar searches, clears and gives up on Escape" {
+    let a = ding.view_tests.start()
+    let w = open(a, WIDE)
+    hit(mut w, mut a, ding.search_field())
+    assert w.focused() == ding.search_field()
+    ding.view_tests.write(mut w, mut a, "tw")
+    assert a.query == "tw" && a.visible().len() == 1
+    hit(mut w, mut a, root().child("bar").child("tools").child("search").child("end").child("clear"))
+    assert a.query == ""
+    ding.view_tests.press(mut w, mut a, .Char { ch: 'f' }, ui.Mods { cmd: true })
+    ding.view_tests.write(mut w, mut a, "one")
+    assert a.query == "one"
+    ding.view_tests.press(mut w, mut a, .Escape, ui.Mods {})
+    assert a.query == ""
+}
+
+test "⌘2 hides the sidebar and ⌘1 brings it back" {
+    let a = ding.view_tests.start()
+    let w = open(a, WIDE)
+    let side = root().child("frame").child("side")
+    assert near(spot(w, main_()).x, ding.look.SIDE_W)
+    ding.view_tests.press(mut w, mut a, .Char { ch: '2' }, ui.Mods { cmd: true })
+    assert w.rect_of(side) is .None
+    assert near(spot(w, main_()).x, 0.0) && near(spot(w, main_()).w, WIDE)
+    ding.view_tests.press(mut w, mut a, .Char { ch: '1' }, ui.Mods { cmd: true })
+    assert w.rect_of(side) is .Some(_) && near(spot(w, main_()).x, ding.look.SIDE_W)
+}
+
+test "the add bar and the to-dos stand where they should, in any width" {
+    for wide in [WIDE, 900.0] {
+        let a = ding.view_tests.start()
+        let w = open(a, wide)
+        let page = spot(w, main_())
+        let add = spot(w, bar())
+        assert near(add.x, page.x + 13.0) && near(add.x + add.w, wide - 13.0)
+        assert near(add.y, 38.0 + 13.0) && near(add.h, 37.0)
+        for i in 0..a.book.todos.len() {
+            let r = spot(w, row(a.book.todos[i].id))
+            assert near(r.x, add.x) && near(r.w, add.w) && near(r.h, 38.0)
+            assert near(r.y, add.y + add.h + 13.0 + i.to_f32() * 40.0)
+        }
+        let tools = spot(w, main_().child("tools").child("box"))
+        assert near(tools.w, 228.0) && near(tools.h, 45.0)
+        assert near(tools.x + tools.w / 2.0, page.x + page.w / 2.0) && near(tools.y + tools.h, TALL - 16.0)
+    }
+}
+
+test "a press on a row picks more with ⌘ and ⇧, opens with a second click, and else waits" {
+    assert ding.page.press(7, 1, ui.Mods { cmd: true }) == .Some(.Pick { id: 7, how: .Toggle })
+    assert ding.page.press(7, 2, ui.Mods { cmd: true }) == .Some(.Pick { id: 7, how: .Toggle })
+    assert ding.page.press(7, 1, ui.Mods { shift: true }) == .Some(.Pick { id: 7, how: .Range })
+    assert ding.page.press(7, 2, ui.Mods {}) == .Some(.Open { id: 7 })
+    assert ding.page.press(7, 1, ui.Mods {}) is .None
+}
+
+test "a click on one of several picked to-dos leaves that one, a click beside them none" {
+    let a = ding.view_tests.start()
+    let ids = [t.id for t in a.book.todos]
+    a.picked = [ids[0], ids[1]]
+    let w = open(a, WIDE)
+    hit(mut w, mut a, row(ids[1]))
+    assert a.picked == [ids[1]]
+    ding.view_tests.click(mut w, mut a, 700.0, 400.0)
+    assert a.picked.is_empty()
+    assert a.open == 0
+}
+
+test "dragging one of several picked to-dos keeps them picked" {
+    let a = ding.view_tests.start()
+    let ids = [t.id for t in a.book.todos]
+    a.picked = [ids[0], ids[1]]
+    let w = open(a, WIDE)
+    let r = spot(w, row(ids[0]))
+    w.input_with(mut a, .Down { x: 500.0, y: r.y + 19.0 }, ding.view_tests.draw, ding.view_tests.on)
+    w.input_with(mut a, .Move { x: 500.0, y: r.y + 60.0 }, ding.view_tests.draw, ding.view_tests.on)
+    w.input_with(mut a, .Move { x: 500.0, y: r.y + 90.0 }, ding.view_tests.draw, ding.view_tests.on)
+    assert a.drag is .Some(_) && a.picked.len() == 2
+    w.input_with(mut a, .Up { x: 500.0, y: r.y + 90.0 }, ding.view_tests.draw, ding.view_tests.on)
+    assert a.dropped is .Some(_) && a.picked.len() == 2
+}
+
+test "the calendar of the add bar sets date, repeat and reminder of the next to-do" {
+    let a = ding.view_tests.start()
+    a.month = 0
+    let w = open(a, WIDE)
+    ding.view_tests.press(mut w, mut a, .Char { ch: 'n' }, ui.Mods { cmd: true })
+    ding.view_tests.write(mut w, mut a, "Bins")
+    hit(mut w, mut a, bar().child("when").child("b"))
+    assert a.popup == .When { remind: false }
+    // Opens on this month: the first week starts on Monday 30 November.
+    let grid = calendar().child("month_grid")
+    hit(mut w, mut a, grid.child("week").index(2).child("d3"))
+    assert a.draft_plan().due == .Some(TODAY + 7)
+    hit(mut w, mut a, calendar().child("repeat").child("Weekly"))
+    hit(mut w, mut a, calendar().child("count").child("more"))
+    assert a.draft_plan().repeat == .Some(ding.Repeat { every: .Week, n: 2 })
+    hit(mut w, mut a, calendar().child("pages").child("remind"))
+    hit(mut w, mut a, grid.child("week").index(2).child("d2"))
+    hit(mut w, mut a, calendar().child("clock").child("half").index(0).child("less"))
+    assert a.draft_plan().remind == .Some((TODAY + 6) * 1440 + 480)
+    // Beside the calendar it closes, and typing goes on where it was.
+    ding.view_tests.click(mut w, mut a, 500.0, 600.0)
+    assert a.popup is .None && w.focused() == ding.add_field()
+    ding.view_tests.press(mut w, mut a, .Enter, ui.Mods {})
+    let t = a.book.todos[3]
+    assert t.title == "Bins" && t.due == .Some(TODAY + 7) && t.remind == .Some((TODAY + 6) * 1440 + 480)
+    assert t.repeat is .Some(r) && r.every == .Week && r.n == 2
+    assert a.draft_plan().is_empty()
+}
+
+test "the calendar removes what it set, and closes with Escape" {
+    let a = ding.view_tests.start()
+    a.plan = .Some(ding.Plan { due: .Some(TODAY), remind: .Some(TODAY * 1440 + 900) })
+    let w = open(a, WIDE)
+    // The words beside the calendar open it too.
+    hit(mut w, mut a, bar().child("plan"))
+    assert a.popup == .When { remind: false }
+    hit(mut w, mut a, calendar().child("remove"))
+    assert a.draft_plan().due is .None && a.draft_plan().remind is .Some(_)
+    hit(mut w, mut a, calendar().child("pages").child("remind"))
+    hit(mut w, mut a, calendar().child("remove"))
+    assert a.draft_plan().is_empty()
+    ding.view_tests.press(mut w, mut a, .Escape, ui.Mods {})
+    assert a.popup is .None
+    assert w.focused() == ding.add_field()
+    assert w.rect_of(bar().child("plan")) is .None
+}
+
+test "the toolbar opens its menus above itself, and sorting rests where the order isn't yours" {
+    let a = ding.view_tests.start()
+    let w = open(a, WIDE)
+    let box = spot(w, main_().child("tools").child("box"))
+    for name in ["sort", "more"] {
+        hit(mut w, mut a, tool(name))
+        assert a.popup is .Sort { .. } || a.popup is .More { .. }
+        let list = spot(w, root().child("menu").child("at").child("list"))
+        let button = spot(w, tool(name))
+        assert list.y + list.h < box.y
+        assert near(list.x + list.w / 2.0, button.x + button.w / 2.0)
+        ding.view_tests.press(mut w, mut a, .Escape, ui.Mods {})
+    }
+    hit(mut w, mut a, tool("scene"))
+    assert a.popup is .Scenes
+    let cmds = ui.Cmds.new<ding.Msg>()
+    a.update(.Go { to: .All }, mut cmds)
+    w.invalidate()
+    ding.view_tests.settle(mut w, a)
+    hit(mut w, mut a, tool("sort"))
+    assert a.popup is .None
+}
+
+test "every choice of the More menu closes it" {
+    let a = ding.view_tests.start()
+    a.book.add(ding.Todo { id: 0, list: ding.INBOX, title: "old", created: 0, done_at: .Some(5) })
+    let w = open(a, WIDE)
+    for name in ["copy", "paste", "mail", "done", "side"] {
+        a.popup = .More { x: 800.0, y: 690.0 }
+        w.invalidate()
+        ding.view_tests.settle(mut w, a)
+        hit(mut w, mut a, entry(name))
+        assert a.popup is .None
+    }
+    assert a.show_done && a.side_hidden
+}
+
+test "the last to-do can be scrolled clear of the toolbar" {
+    let a = ding.view_tests.start()
+    for i in 0..40 { a.book.add(ding.Todo { id: 0, list: ding.INBOX, title: "more $i", created: TODAY * 1440 }) }
+    let w = open(a, WIDE)
+    w.input_with(mut a, .Wheel { x: 700.0, y: 400.0, dy: 9000.0 }, ding.view_tests.draw, ding.view_tests.on)
+    ding.view_tests.settle(mut w, a)
+    let last = spot(w, row(a.book.todos[42].id))
+    assert last.y + last.h < spot(w, main_().child("tools").child("box")).y
+    assert last.y > 300.0
+}
+
+test "a pill under the list counts the completed to-dos and shows them" {
+    let a = ding.view_tests.start()
+    let w = open(a, WIDE)
+    let pill = rows().child("more").child("b")
+    assert w.rect_of(pill) is .None
+    let id = a.book.todos[1].id
+    a.book.toggle_done(id, TODAY, TODAY * 1440)
+    w.invalidate()
+    ding.view_tests.settle(mut w, a)
+    assert w.rect_of(row(id)) is .None
+    let p = spot(w, pill)
+    assert near(p.x, spot(w, bar()).x)
+    let last = spot(w, row(a.book.todos[2].id))
+    assert p.y > last.y + last.h
+    hit(mut w, mut a, pill)
+    assert a.show_done && spot(w, row(id)).y > p.y
+    hit(mut w, mut a, pill)
+    assert !a.show_done && w.rect_of(row(id)) is .None
+}
+
+test "a to-do shows what is in it" {
+    let a = ding.view_tests.start()
+    a.book.todos[0].files.push(ding.File { id: 90, name: "plan.pdf", path: "" })
+    a.book.todos[0].comments.push(ding.Comment { id: 91, text: "Nice", at: 0 })
+    a.book.todos[0].due = .Some(TODAY)
+    let w = open(a, WIDE)
+    let signs = row(a.book.todos[0].id).child("in").child("signs")
+    // Speech bubble, pin and date, in this order.
+    assert spot(w, signs.child("talk")).x < spot(w, signs.child("pin")).x
+    assert spot(w, signs.child("pin")).x < spot(w, signs.child("when")).x
+    assert w.rect_of(row(a.book.todos[1].id).child("in").child("signs").child("pin")) is .None
+}
+
+fn piece(from: u64, to: u64, tag: bool) -> ding.page.Piece { ding.page.Piece { from, to, tag } }
+
+test "a title falls into words and hashtags, also when it is cut short" {
+    // "Buy #milk and #tea"
+    let tags: [(u64, u64); 2] = [(4, 9), (14, 18)]
+    assert ding.page.pieces(18, tags) == [piece(0, 4, false), piece(4, 9, true), piece(9, 14, false), piece(14, 18, true)]
+    assert ding.page.pieces(7, tags) == [piece(0, 4, false), piece(4, 7, true)]
+    assert ding.page.pieces(4, tags) == [piece(0, 4, false)]
+    assert ding.page.pieces(5, [(0, 5)]) == [piece(0, 5, true)]
+    assert ding.page.pieces(3, []) == [piece(0, 3, false)]
+}
