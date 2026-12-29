@@ -82,6 +82,8 @@ pub struct App {
     /// Local days and minutes since 1970, set by `main` before every update.
     pub today: i64 = 0
     pub minute: i64 = 0
+    /// When the clocks change next, also set by `main`.
+    pub clocks: ding.dates.Change = ding.dates.Change {}
 
     pub place: ding.Place = .List { id: ding.INBOX }
     pub query: str = ""
@@ -136,6 +138,7 @@ pub struct App {
     pub want_paste: bool = false
     pub visits: Vec<ding.Spot> = []
     pub file_wishes: Vec<ding.FileWish> = []
+    pub jobs: Vec<ding.share.Job> = []
     /// A drop at this point of the window, waiting for `main` to find the list there.
     pub dropped: Option<ding.Drag> = .None
 }
@@ -145,6 +148,8 @@ pub enum Msg {
     Tick
     Go { to: ding.Place }
     Search { text: str }
+    /// Writes out the search command that is being typed.
+    Complete { command: str }
     FocusAdd
     FocusSearch
     Focus { id: ui.Id }
@@ -200,6 +205,8 @@ pub enum Msg {
     // Handing the list on screen, or the picked to-dos, to something outside Ding.
     Copy
     Paste
+    /// What the clipboard held.
+    PasteText { text: str }
     Print
     Mail
 
@@ -223,6 +230,7 @@ pub enum Msg {
     ListNewFolder { text: str }
     ListSave
     ListDelete { id: u64 }
+    DuplicateList { id: u64 }
     ListNudge { id: u64, down: bool }
     /// Opens the dialog that renames a folder.
     EditFolder { id: u64 }
@@ -289,10 +297,7 @@ priv fn by_list(a: ding.App, keep: (ding.Todo) -> bool) -> Vec<ding.Section> {
 
 /// The rows of the current page from top to bottom.
 pub fn App.sections(a: ding.App) -> Vec<ding.Section> {
-    if !a.query.is_empty() {
-        let q = std.text.lower(a.query.trim())
-        return by_list(a, { t => matches(t, q) })
-    }
+    if !a.query.is_empty() { return ding.search.sections(a) }
     match a.place {
         .List { id } => {
             let ids = [t.id for t in a.book.todos if t.list == id && a.is_open(t)]
@@ -361,14 +366,6 @@ pub fn App.finished(a: ding.App) -> Vec<u64> {
     [r.1 for r in rows]
 }
 
-priv fn matches(t: ding.Todo, q: str) -> bool {
-    if std.text.lower(t.title).contains(q) || std.text.lower(t.note).contains(q) { return true }
-    for s in t.steps { if std.text.lower(s.title).contains(q) { return true } }
-    for c in t.comments { if std.text.lower(c.text).contains(q) { return true } }
-    for f in t.files { if std.text.lower(f.name).contains(q) { return true } }
-    false
-}
-
 /// How many open to-dos `place` holds, and how many of them are late.
 pub fn App.count(a: ding.App, place: ding.Place) -> (u64, u64) {
     let open: u64 = 0
@@ -390,9 +387,11 @@ pub fn App.count(a: ding.App, place: ding.Place) -> (u64, u64) {
     (open, late)
 }
 
+pub fn App.now(a: ding.App) -> ding.dates.Now { ding.dates.Now { minute: a.minute, clocks: a.clocks } }
+
 pub fn App.draft_parsed(a: ding.App) -> ding.quick.Parsed {
     if a.draft_plain { return ding.quick.Parsed { title: a.draft.trim().clone() } }
-    ding.quick.parse(a.draft, a.today)
+    ding.quick.parse(a.draft, a.now())
 }
 
 /// New to-dos can be typed everywhere except among finished ones and search results.
@@ -455,7 +454,7 @@ pub fn App.go(mut a: ding.App, to: ding.Place) {
 priv fn App.add(mut a: ding.App) {
     let p = a.draft_parsed()
     if p.title.is_empty() { return }
-    let t = ding.Todo { id: 0, list: ding.INBOX, title: move p.title, created: a.minute, starred: a.draft_star, due: p.due }
+    let t = ding.Todo { id: 0, list: ding.INBOX, title: move p.title, created: a.minute, starred: a.draft_star, due: p.due, remind: p.remind }
     match a.place {
         .List { id } => t.list = id
         .Today | .Week => if t.due is .None { t.due = .Some(a.today) }
@@ -519,6 +518,10 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
         .Search { text } => {
             a.query = move text
             a.lingering = []
+        }
+        .Complete { command } => {
+            a.query = ding.search.complete(a.query, command)
+            cmds.focus(ding.search_field())
         }
         .FocusAdd => {
             if !a.can_add() { a.go(.List { id: ding.INBOX }) }
@@ -596,7 +599,10 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
             if move was is .Some(t) {
                 let ding.Toast { undo, .. } = move t
                 if move undo is .Some(r) {
+                    let back = r.back
                     a.book.restore(move r)
+                    if a.place is .List { id } && a.book.list_ix(id) is .None { a.go(.List { id: back }) }
+                    if a.book.todo_ix(a.open) is .None { a.show(0) }
                     a.dirty = true
                 }
             }
@@ -695,7 +701,11 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
         }
         .NotePaste => a.want_paste = true
 
-        .Copy | .Paste | .Print | .Mail => {}
+        .Copy => ding.share.copy(mut a, mut cmds)
+        .Paste => a.jobs.push(.Read)
+        .PasteText { text } => ding.share.paste(mut a, text, mut cmds)
+        .Print => ding.share.print(mut a, mut cmds)
+        .Mail => ding.share.mail(mut a, mut cmds)
 
         .Popup { to } => a.show_popup(to, mut cmds)
         .Side { hidden } => a.side_hidden = hidden
@@ -763,6 +773,7 @@ pub fn App.update(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.Ms
                 a.say("Deleted “${r.label}” with $what", .Some(move r), mut cmds)
             }
         }
+        .DuplicateList { id } => ding.share.duplicate(mut a, id, mut cmds)
         .ListNudge { id, down } => {
             a.book.nudge_list(id, down)
             a.dirty = true
