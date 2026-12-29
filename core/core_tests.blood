@@ -1,0 +1,189 @@
+namespace ding.core_tests
+
+/// Tuesday, 29 December 2026.
+const TODAY: i64 = 20816
+const NOW: i64 = 20816 * 1440 + 600
+
+fn day(s: str) -> i64 fails { std.Malformed } { std.time.days_from_civil(std.time.parse_date(s)?) }
+
+fn todo(title: str) -> ding.Todo { ding.Todo { id: 0, list: ding.INBOX, title: title.clone() } }
+
+fn titles(b: ding.Book) -> str { std.text.join([t.title.clone() for t in b.todos], " ") }
+
+test "the test day is the Tuesday it claims to be" {
+    assert day("2026-12-29")? == TODAY
+    assert ding.dates.weekday(TODAY) == 1
+    assert ding.dates.weekday_name(TODAY) == "Tuesday"
+}
+
+test "dates read like a person would say them" {
+    assert ding.dates.friendly(TODAY, TODAY) == "Today"
+    assert ding.dates.friendly(TODAY + 1, TODAY) == "Tomorrow"
+    assert ding.dates.friendly(TODAY - 1, TODAY) == "Yesterday"
+    assert ding.dates.friendly(day("2026-12-24")?, TODAY) == "Thu, 24 Dec"
+    assert ding.dates.friendly(day("2027-01-05")?, TODAY) == "Tue, 5 Jan 2027"
+    assert ding.dates.moment(NOW + 5, TODAY) == "Today, 10:05"
+}
+
+test "monthly repeats aim for the day they started on" {
+    let rep = ding.Repeat { every: .Month, anchor: 31 }
+    let feb = ding.dates.advance(day("2027-01-31")?, rep, TODAY)
+    assert feb == day("2027-02-28")?
+    assert ding.dates.advance(feb, rep, TODAY) == day("2027-03-31")?
+}
+
+test "an overdue repeat skips to a date that isn't past" {
+    let rep = ding.Repeat { every: .Week }
+    assert ding.dates.advance(TODAY - 20, rep, TODAY) == TODAY + 1
+    assert ding.dates.advance(TODAY, ding.Repeat { every: .Day }, TODAY) == TODAY + 1
+    assert ding.dates.advance(day("2024-02-29")?, ding.Repeat { every: .Year, anchor: 29 }, day("2024-03-01")?) == day("2025-02-28")?
+}
+
+fn reads(text: str, title: str, due: Option<i64>) -> bool {
+    let p = ding.quick.parse(text, TODAY)
+    p.title == title && p.due == due
+}
+
+test "quick add understands dates at the end" {
+    assert reads("Call Mum tomorrow", "Call Mum", .Some(TODAY + 1))
+    assert reads("Pay rent on Friday", "Pay rent", .Some(TODAY + 3))
+    assert reads("Gym tuesday", "Gym", .Some(TODAY + 7))
+    assert reads("Gym next monday", "Gym", .Some(TODAY + 6))
+    assert reads("Taxes in 3 weeks", "Taxes", .Some(TODAY + 21))
+    assert reads("Party 31 Dec", "Party", .Some(TODAY + 2))
+    assert reads("Trip by march 3rd", "Trip", .Some(day("2027-03-03")?))
+    assert reads("Ship it 2027-02-01", "Ship it", .Some(day("2027-02-01")?))
+}
+
+test "quick add leaves ordinary words alone" {
+    assert reads("  Buy milk ", "Buy milk", .None)
+    assert reads("tomorrow", "tomorrow", .None)
+    assert reads("Read how the cat sat", "Read how the cat sat", .None)
+    assert reads("Party feb 30", "Party feb 30", .None)
+    assert reads("Plan in 99999 days", "Plan in 99999 days", .None)
+    assert reads("Größe prüfen morgen", "Größe prüfen morgen", .None)
+    assert reads("", "", .None)
+}
+
+test "quick add understands repeats" {
+    let p = ding.quick.parse("Water plants every 2 weeks", TODAY)
+    assert p.title == "Water plants"
+    assert p.due == .Some(TODAY)
+    assert p.repeat == .Some(ding.Repeat { every: .Week, n: 2 })
+    let q = ding.quick.parse("Bins every thursday", TODAY)
+    assert q.due == .Some(TODAY + 2)
+    assert q.repeat == .Some(ding.Repeat { every: .Week })
+}
+
+test "completing a repeating to-do makes the next one and undoing takes it back" {
+    let b = ding.Book.new()
+    let t = todo("Water plants")
+    t.steps.push(ding.Step { id: 90, title: "Fern", done: true })
+    t.remind = .Some(TODAY * 1440 + 540)
+    let id = b.add(move t)
+    b.set_repeat(id, .Some(ding.Repeat { every: .Week }), TODAY)
+    b.toggle_done(id, TODAY, NOW)
+    assert b.todos.len() == 2
+    assert b.todos[0].due == .Some(TODAY + 7)
+    assert b.todos[0].remind == .Some((TODAY + 7) * 1440 + 540)
+    assert !b.todos[0].steps[0].done
+    assert !b.todos[0].is_done() && b.todos[1].is_done()
+    b.toggle_done(id, TODAY, NOW)
+    assert b.todos.len() == 1
+    assert b.todos[0].repeat is .Some(_)
+}
+
+test "undoing after the series moved on doesn't start a second series" {
+    let b = ding.Book.new()
+    let id = b.add(todo("Stretch"))
+    b.set_repeat(id, .Some(ding.Repeat { every: .Day }), TODAY)
+    b.toggle_done(id, TODAY, NOW)
+    b.toggle_done(b.todos[0].id, TODAY, NOW)
+    b.toggle_done(id, TODAY, NOW)
+    let open = [t.repeat for t in b.todos if !t.is_done()]
+    assert open.len() == 2
+    assert [r for r in open if r is .Some(_)].len() == 1
+}
+
+test "clearing the date clears the repeat" {
+    let b = ding.Book.new()
+    let id = b.add(todo("Stretch"))
+    b.set_repeat(id, .Some(ding.Repeat { every: .Day }), TODAY)
+    b.set_due(id, .None)
+    assert b.todos[0].repeat is .None
+}
+
+test "to-dos can be dragged, sorted and starred to the top" {
+    let b = ding.Book.new()
+    b.prefs.add_on_top = false
+    let c = b.add(todo("c"))
+    let a = b.add(todo("a"))
+    let d = b.add(todo("B"))
+    assert titles(b) == "c a B"
+    b.move_before(d, c)
+    assert titles(b) == "B c a"
+    b.move_before(d, 0)
+    assert titles(b) == "c a B"
+    b.sort_list(ding.INBOX, .Name)
+    assert titles(b) == "a B c"
+    b.set_due(c, .Some(TODAY))
+    b.sort_list(ding.INBOX, .Due)
+    assert titles(b) == "c a B"
+    b.toggle_star(a)
+    assert titles(b) == "a c B"
+}
+
+test "deleting a list and undoing puts everything back where it was" {
+    let b = ding.Book.new()
+    let work = b.add_list("Work")
+    b.add_list("Home")
+    b.prefs.add_on_top = false
+    for name in ["one", "two", "three"] { b.add(todo(name)) }
+    b.todos[0].list = work
+    b.todos[2].list = work
+    let before = b.clone()
+    let .Some(gone) = b.remove_list(work) else { assert false; return }
+    assert titles(b) == "two"
+    assert b.lists.len() == 2
+    b.restore(move gone)
+    assert b == before
+    assert b.remove_list(ding.INBOX) is .None
+}
+
+test "lists move within their folder and survive losing it" {
+    let b = ding.Book.new()
+    let x = b.add_list("x")
+    let y = b.add_list("y")
+    let f = b.add_folder("Stuff")
+    b.nudge_list(y, false)
+    assert b.lists[1].id == y
+    b.nudge_list(y, false)
+    assert b.lists[1].id == y && b.lists[0].id == ding.INBOX
+    b.lists[1].folder = f
+    b.nudge_list(y, true)
+    assert b.lists[2].id == x
+    b.drop_folder(f)
+    assert b.lists[1].folder == 0
+}
+
+test "a reminder goes off once" {
+    let b = ding.Book.new()
+    let id = b.add(todo("Tea"))
+    b.set_reminder(id, .Some(NOW))
+    assert b.take_reminders(NOW - 1).is_empty()
+    assert b.take_reminders(NOW).len() == 1
+    assert b.take_reminders(NOW + 1).is_empty()
+}
+
+test "a book survives JSON and a damaged one is mended" {
+    let b = ding.Book.new()
+    let id = b.add(todo("Schöne Grüße \"🍪\"\n"))
+    b.set_repeat(id, .Some(ding.Repeat { every: .Month }), TODAY)
+    let back = std.json.decode<ding.Book>(std.json.encode(b))?
+    assert back == b
+    let sparse = std.json.decode<ding.Book>("{\"todos\":[{\"id\":9,\"list\":77,\"title\":\"lost\"}]}")?
+    sparse.mend()
+    assert sparse.lists[0].id == ding.INBOX
+    assert sparse.todos[0].list == ding.INBOX
+    assert sparse.next_id == 10
+}

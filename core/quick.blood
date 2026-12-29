@@ -1,0 +1,155 @@
+/// Reads a date or a repeat off the end of what was typed: "Call Mum tomorrow", "Rent every month".
+namespace ding.quick
+
+@derive(Eq)
+pub struct Parsed {
+    /// The to-do without the words that were understood.
+    pub title: str
+    pub due: Option<i64> = .None
+    pub repeat: Option<ding.Repeat> = .None
+}
+
+priv const DAYS: [str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+priv const MONTHS: [str; 12] = [
+    "january", "february", "march", "april", "may", "june",
+    "july", "august", "september", "october", "november", "december",
+]
+
+pub fn parse(text: str, today: i64) -> ding.quick.Parsed {
+    let plain = text.trim().clone()
+    let words: Vec<str> = [w.clone() for w in plain.split(" ") if !w.is_empty()]
+    let low = [std.text.lower(w) for w in words]
+    let n = words.len()
+    // Longest phrase first, always leaving at least one word for the title.
+    let take = std.num.min(4, if n == 0 { 0 } else { n - 1 })
+    while take > 0 {
+        let from = n - take
+        if phrase(low, from, today) is .Some(hit) {
+            let kept = [words[i].clone() for i in 0..from]
+            return ding.quick.Parsed { title: std.text.join(kept, " "), due: .Some(hit.0), repeat: hit.1 }
+        }
+        take -= 1
+    }
+    ding.quick.Parsed { title: plain }
+}
+
+priv fn phrase(w: Vec<str>, from: u64, today: i64) -> Option<(i64, Option<ding.Repeat>)> {
+    let n = w.len() - from
+    let a = w[from].clone()
+    if a == "every" {
+        let hit = repeat_words(w, from + 1, today)?
+        return .Some((hit.0, .Some(hit.1)))
+    }
+    if n > 1 && (a == "on" || a == "by" || a == "due") {
+        let d = date_words(w, from + 1, today, true)?
+        return .Some((d, .None))
+    }
+    let d = date_words(w, from, today, false)?
+    .Some((d, .None))
+}
+
+priv fn repeat_words(w: Vec<str>, from: u64, today: i64) -> Option<(i64, ding.Repeat)> {
+    let n = w.len() - from
+    if n == 1 {
+        if unit(w[from]) is .Some(every) { return .Some((today, ding.Repeat { every })) }
+        let wd = weekday_word(w[from], true)?
+        return .Some((coming(wd, today), ding.Repeat { every: .Week }))
+    }
+    if n == 2 {
+        let every = unit(w[from + 1])?
+        let count = if w[from] == "other" { 2 } else { number(w[from])? }
+        if count == 0 { return .None }
+        return .Some((today, ding.Repeat { every, n: count }))
+    }
+    .None
+}
+
+/// `sure` is true after "on" or "by", where a short "sat" can only be a day.
+priv fn date_words(w: Vec<str>, from: u64, today: i64, sure: bool) -> Option<i64> {
+    let n = w.len() - from
+    let a = w[from].clone()
+    if n == 1 {
+        if a == "today" || a == "tonight" { return .Some(today) }
+        if a == "tomorrow" { return .Some(today + 1) }
+        if weekday_word(a, sure) is .Some(wd) { return .Some(coming(wd, today)) }
+        if a.len() == 10 && (try std.time.parse_date(a)).ok() is .Some(d) { return .Some(std.time.days_from_civil(d)) }
+        return .None
+    }
+    let b = w[from + 1].clone()
+    if n == 2 {
+        if a == "next" {
+            if b == "week" { return .Some(today + 7) }
+            if b == "month" { return .Some(ding.dates.add_months(today, 1, 0)) }
+            let wd = weekday_word(b, true)?
+            return .Some(today - ding.dates.weekday(today) + 7 + wd)
+        }
+        if month_word(a) is .Some(m) { return month_day(m, number(ordinal(b))?, today) }
+        if month_word(b) is .Some(m) { return month_day(m, number(ordinal(a))?, today) }
+        return .None
+    }
+    if n == 3 && a == "in" {
+        let count = if b == "a" || b == "an" { 1 } else { number(b)? }.to_i64()
+        return match unit(w[from + 2])? {
+            .Day => .Some(today + count)
+            .Week => .Some(today + 7 * count)
+            .Month => .Some(ding.dates.add_months(today, count, 0))
+            .Year => .Some(ding.dates.add_months(today, 12 * count, 0))
+        }
+    }
+    .None
+}
+
+priv fn unit(w: str) -> Option<ding.Every> {
+    if w == "day" || w == "days" { return .Some(.Day) }
+    if w == "week" || w == "weeks" { return .Some(.Week) }
+    if w == "month" || w == "months" { return .Some(.Month) }
+    if w == "year" || w == "years" { return .Some(.Year) }
+    .None
+}
+
+priv fn number(w: str) -> Option<u64> {
+    let x = (try std.num.parse_u64(w)).ok()?
+    if x > 999 { .None } else { .Some(x) }
+}
+
+/// "3rd" and "3." as "3".
+priv fn ordinal(w: str) -> str {
+    for tail in ["st", "nd", "rd", "th", "."] {
+        if w.ends_with(tail) { return w[0..w.len() - tail.len()].clone() }
+    }
+    w.clone()
+}
+
+priv fn weekday_word(w: str, short: bool) -> Option<i64> {
+    for i in 0..7 {
+        if w == DAYS[i] || (short && w == DAYS[i][0..3]) { return .Some(i.to_i64()) }
+    }
+    .None
+}
+
+priv fn month_word(w: str) -> Option<i64> {
+    for i in 0..12 {
+        if w == MONTHS[i] || w == MONTHS[i][0..3] { return .Some(i.to_i64() + 1) }
+    }
+    .None
+}
+
+/// The next such weekday after today.
+priv fn coming(wd: i64, today: i64) -> i64 {
+    let ahead = (wd - ding.dates.weekday(today) + 7) % 7
+    today + (if ahead == 0 { 7 } else { ahead })
+}
+
+/// That day this year, or next year once it has passed.
+priv fn month_day(month: i64, day: u64, today: i64) -> Option<i64> {
+    let year = ding.dates.civil(today).year
+    for y in [year, year + 1] {
+        let first = (try std.time.parse_date("$y-${pad(month.to_u64())}-01")).ok()?
+        if day == 0 || day > std.time.days_in_month(y, first.month).to_u64() { continue }
+        let d = std.time.days_from_civil(first) + day.to_i64() - 1
+        if d >= today { return .Some(d) }
+    }
+    .None
+}
+
+priv fn pad(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }

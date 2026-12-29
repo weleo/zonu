@@ -1,0 +1,412 @@
+/// What Ding remembers: lists, folders and to-dos, and every edit that can be made to them.
+namespace ding
+
+/// The list that always exists and can't be renamed or deleted.
+pub const INBOX: u64 = 1
+
+@derive(Eq, std.Json)
+pub struct Folder {
+    pub id: u64
+    pub name: str
+    pub open: bool = true
+}
+
+@derive(Eq, std.Json)
+pub struct List {
+    pub id: u64
+    pub name: str
+    /// The folder it sits in, or 0.
+    pub folder: u64 = 0
+}
+
+@derive(Eq, std.Json)
+pub struct Step {
+    pub id: u64
+    pub title: str
+    pub done: bool = false
+}
+
+@derive(Eq, std.Json)
+pub struct Comment {
+    pub id: u64
+    pub text: str
+    /// Local minutes since 1970.
+    pub at: i64
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Every { Day, Week, Month, Year }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Repeat {
+    pub every: ding.Every
+    pub n: u64 = 1
+    /// Day of the month the series started on, so Jan 31 comes back to the 31st after February.
+    pub anchor: u8 = 0
+}
+
+@derive(Eq, std.Json)
+pub struct Todo {
+    pub id: u64
+    pub list: u64
+    pub title: str
+    pub starred: bool = false
+    /// Local minutes since 1970.
+    pub created: i64 = 0
+    pub done_at: Option<i64> = .None
+    /// Days since 1970.
+    pub due: Option<i64> = .None
+    pub repeat: Option<ding.Repeat> = .None
+    /// Local minutes since 1970.
+    pub remind: Option<i64> = .None
+    pub reminded: bool = false
+    pub note: str = ""
+    pub steps: Vec<ding.Step> = []
+    pub comments: Vec<ding.Comment> = []
+    /// The next occurrence made when this one was completed, or 0.
+    pub next: u64 = 0
+}
+
+@derive(Eq, std.Json)
+pub struct Prefs {
+    pub scene: u64 = 0
+    pub sound: bool = true
+    pub add_on_top: bool = true
+    pub star_on_top: bool = true
+}
+
+/// Everything that is saved. `todos` is in display order within each list.
+@derive(Eq, std.Json)
+pub struct Book {
+    pub version: u64 = 1
+    pub next_id: u64 = 2
+    pub lists: Vec<ding.List> = []
+    pub folders: Vec<ding.Folder> = []
+    pub todos: Vec<ding.Todo> = []
+    pub prefs: ding.Prefs = ding.Prefs {}
+}
+
+pub fn Book.new() -> ding.Book {
+    let b = ding.Book {}
+    b.lists.push(ding.List { id: INBOX, name: "Inbox" })
+    b
+}
+
+pub fn Book.fresh_id(mut b: ding.Book) -> u64 {
+    let id = b.next_id
+    b.next_id += 1
+    id
+}
+
+/// Repairs a book read from disk so every id is unique and every reference lands somewhere.
+pub fn Book.mend(mut b: ding.Book) {
+    let has_inbox = false
+    let top: u64 = INBOX
+    for l in b.lists {
+        if l.id == INBOX { has_inbox = true }
+        top = std.num.max(top, l.id)
+    }
+    for f in b.folders { top = std.num.max(top, f.id) }
+    for t in b.todos {
+        top = std.num.max(top, t.id)
+        for s in t.steps { top = std.num.max(top, s.id) }
+        for c in t.comments { top = std.num.max(top, c.id) }
+    }
+    if !has_inbox { ding.put(mut b.lists, 0, ding.List { id: INBOX, name: "Inbox" }) }
+    b.next_id = std.num.max(b.next_id, top + 1)
+    let folders = [f.id for f in b.folders]
+    for l in mut b.lists {
+        if l.folder != 0 && !folders.contains(l.folder) { l.folder = 0 }
+    }
+    let lists = [l.id for l in b.lists]
+    for t in mut b.todos {
+        if !lists.contains(t.list) { t.list = INBOX }
+    }
+}
+
+/// Inserts `x` at `at`, or at the end when that is past it.
+pub fn put<T>(mut v: Vec<T>, at: u64, move x: T) {
+    v.push(move x)
+    let i = v.len() - 1
+    while i > at {
+        v.swap(i, i - 1)
+        i -= 1
+    }
+}
+
+/// Takes the item at `at` out, closing the gap.
+pub fn pull<T>(mut v: Vec<T>, at: u64) -> Option<T> { (try v.remove(at)).ok() }
+
+// ---- Looking things up ----
+
+pub fn Book.todo_ix(b: ding.Book, id: u64) -> Option<u64> {
+    for i in 0..b.todos.len() { if b.todos[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Book.list_ix(b: ding.Book, id: u64) -> Option<u64> {
+    for i in 0..b.lists.len() { if b.lists[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Book.folder_ix(b: ding.Book, id: u64) -> Option<u64> {
+    for i in 0..b.folders.len() { if b.folders[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Book.list_name(b: ding.Book, id: u64) -> str {
+    match b.list_ix(id) {
+        .Some(i) => b.lists[i].name.clone()
+        .None => ""
+    }
+}
+
+pub fn Todo.is_done(t: ding.Todo) -> bool { t.done_at is .Some(_) }
+
+pub fn Todo.is_overdue(t: ding.Todo, today: i64) -> bool {
+    match t.due {
+        .Some(d) => d < today && !t.is_done()
+        .None => false
+    }
+}
+
+// ---- To-dos ----
+
+/// Puts `t` where new to-dos go and returns its id.
+pub fn Book.add(mut b: ding.Book, move t: ding.Todo) -> u64 {
+    let id = b.fresh_id()
+    t.id = id
+    if b.prefs.add_on_top { ding.put(mut b.todos, 0, move t) } else { b.todos.push(move t) }
+    id
+}
+
+/// Checks a to-do off, or brings it back. Completing a repeating one makes the next occurrence.
+pub fn Book.toggle_done(mut b: ding.Book, id: u64, today: i64, minute: i64) {
+    let .Some(i) = b.todo_ix(id) else { return }
+    if b.todos[i].is_done() {
+        b.todos[i].done_at = .None
+        let next = b.todos[i].next
+        b.todos[i].next = 0
+        if next == 0 { return }
+        if b.todo_ix(next) is .Some(n) {
+            if b.todos[n].is_done() {
+                // The series has moved on, so this one stays a single to-do.
+                b.todos[i].repeat = .None
+            } else {
+                let _ = ding.pull(mut b.todos, n)
+            }
+        }
+        return
+    }
+    b.todos[i].done_at = .Some(minute)
+    let (.Some(due), .Some(rep)) = (b.todos[i].due, b.todos[i].repeat) else { return }
+    let next_due = ding.dates.advance(due, rep, today)
+    let copy = b.todos[i].clone()
+    copy.id = b.fresh_id()
+    copy.created = minute
+    copy.done_at = .None
+    copy.due = .Some(next_due)
+    copy.remind = match copy.remind {
+        .Some(m) => .Some(m + (next_due - due) * 1440)
+        .None => .None
+    }
+    copy.reminded = false
+    copy.comments = []
+    copy.next = 0
+    for s in mut copy.steps { s.done = false }
+    b.todos[i].next = copy.id
+    ding.put(mut b.todos, i, move copy)
+}
+
+pub fn Book.toggle_star(mut b: ding.Book, id: u64) {
+    let .Some(i) = b.todo_ix(id) else { return }
+    b.todos[i].starred = !b.todos[i].starred
+    if b.todos[i].starred && b.prefs.star_on_top {
+        let .Some(t) = ding.pull(mut b.todos, i) else { return }
+        ding.put(mut b.todos, 0, move t)
+    }
+}
+
+/// Sets or clears the due date. A to-do without one can't repeat.
+pub fn Book.set_due(mut b: ding.Book, id: u64, due: Option<i64>) {
+    let .Some(i) = b.todo_ix(id) else { return }
+    b.todos[i].due = due
+    match due {
+        .None => b.todos[i].repeat = .None
+        .Some(d) => {
+            if b.todos[i].repeat is .Some(r) {
+                b.todos[i].repeat = .Some(ding.Repeat { anchor: ding.dates.day_of_month(d), ..r })
+            }
+        }
+    }
+}
+
+/// Sets or clears the repeat. Repeating needs a due date, so one without it starts today.
+pub fn Book.set_repeat(mut b: ding.Book, id: u64, repeat: Option<ding.Repeat>, today: i64) {
+    let .Some(i) = b.todo_ix(id) else { return }
+    match repeat {
+        .None => b.todos[i].repeat = .None
+        .Some(r) => {
+            let due = b.todos[i].due ?? today
+            b.todos[i].due = .Some(due)
+            b.todos[i].repeat = .Some(ding.Repeat { anchor: ding.dates.day_of_month(due), ..r })
+        }
+    }
+}
+
+pub fn Book.set_reminder(mut b: ding.Book, id: u64, at: Option<i64>) {
+    let .Some(i) = b.todo_ix(id) else { return }
+    b.todos[i].remind = at
+    b.todos[i].reminded = false
+}
+
+pub fn Book.move_to_list(mut b: ding.Book, id: u64, list: u64) {
+    let .Some(i) = b.todo_ix(id) else { return }
+    if b.list_ix(list) is .None || b.todos[i].list == list { return }
+    let .Some(t) = ding.pull(mut b.todos, i) else { return }
+    t.list = list
+    ding.put(mut b.todos, 0, move t)
+}
+
+/// Moves `id` in front of `before`, or behind everything when `before` is 0.
+pub fn Book.move_before(mut b: ding.Book, id: u64, before: u64) {
+    if id == before { return }
+    let .Some(i) = b.todo_ix(id) else { return }
+    let .Some(t) = ding.pull(mut b.todos, i) else { return }
+    let at = b.todo_ix(before) ?? b.todos.len()
+    ding.put(mut b.todos, at, move t)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Order { Name, Due, Created, Starred }
+
+/// Rearranges one list once. Later drags and new to-dos still go where they are put.
+pub fn Book.sort_list(mut b: ding.Book, list: u64, by: ding.Order) {
+    let slots = [i for i in 0..b.todos.len() if b.todos[i].list == list]
+    let picked = [b.todos[i].clone() for i in slots]
+    // Ties keep their order, so remember where each one was.
+    let keyed: Vec<(ding.Todo, u64)> = []
+    let n: u64 = 0
+    for t in move picked {
+        keyed.push((move t, n))
+        n += 1
+    }
+    keyed.sort_by({ (x: (ding.Todo, u64), y: (ding.Todo, u64)) -> Ordering =>
+        let first = compare(x.0, y.0, by)
+        if first is .Equal { x.1.cmp(y.1) } else { first }
+    })
+    let k: u64 = 0
+    for pair in move keyed {
+        let (t, _) = move pair
+        b.todos[slots[k]] = move t
+        k += 1
+    }
+}
+
+priv fn compare(x: ding.Todo, y: ding.Todo, by: ding.Order) -> Ordering {
+    match by {
+        .Name => std.text.lower(x.title).cmp(std.text.lower(y.title))
+        .Due => (x.due ?? std.i64.MAX).cmp(y.due ?? std.i64.MAX)
+        .Created => y.created.cmp(x.created)
+        .Starred => (if x.starred { 0u64 } else { 1u64 }).cmp(if y.starred { 0u64 } else { 1u64 })
+    }
+}
+
+// ---- Lists and folders ----
+
+pub fn Book.add_list(mut b: ding.Book, name: str) -> u64 {
+    let id = b.fresh_id()
+    b.lists.push(ding.List { id, name: name.clone() })
+    id
+}
+
+pub fn Book.add_folder(mut b: ding.Book, name: str) -> u64 {
+    let id = b.fresh_id()
+    b.folders.push(ding.Folder { id, name: name.clone() })
+    id
+}
+
+/// Swaps a list with its neighbour in the same folder.
+pub fn Book.nudge_list(mut b: ding.Book, id: u64, down: bool) {
+    let .Some(i) = b.list_ix(id) else { return }
+    if id == INBOX { return }
+    let folder = b.lists[i].folder
+    let peers = [k for k in 0..b.lists.len() if b.lists[k].folder == folder && b.lists[k].id != INBOX]
+    for p in 0..peers.len() {
+        if peers[p] != i { continue }
+        if down && p + 1 < peers.len() { b.lists.swap(i, peers[p + 1]) }
+        if !down && p > 0 { b.lists.swap(i, peers[p - 1]) }
+        return
+    }
+}
+
+/// Removes a folder and leaves its lists standing.
+pub fn Book.drop_folder(mut b: ding.Book, id: u64) {
+    for l in mut b.lists { if l.folder == id { l.folder = 0 } }
+    b.folders.retain { f => f.id != id }
+}
+
+/// What a deletion took away, kept so it can be undone.
+@derive(Eq)
+pub struct Removed {
+    pub label: str
+    /// The deleted list and where it stood.
+    pub list: Option<ding.List> = .None
+    pub list_at: u64 = 0
+    pub todos: Vec<ding.Todo> = []
+    /// Where each of `todos` stood, in ascending order.
+    pub spots: Vec<u64> = []
+}
+
+pub fn Book.remove_todo(mut b: ding.Book, id: u64) -> Option<ding.Removed> {
+    let .Some(i) = b.todo_ix(id) else { return .None }
+    let .Some(t) = ding.pull(mut b.todos, i) else { return .None }
+    let r = ding.Removed { label: t.title.clone() }
+    r.todos.push(move t)
+    r.spots.push(i)
+    .Some(move r)
+}
+
+pub fn Book.remove_list(mut b: ding.Book, id: u64) -> Option<ding.Removed> {
+    if id == INBOX { return .None }
+    let .Some(at) = b.list_ix(id) else { return .None }
+    let .Some(l) = ding.pull(mut b.lists, at) else { return .None }
+    let r = ding.Removed { label: l.name.clone(), list_at: at }
+    r.list = .Some(move l)
+    let keep: Vec<ding.Todo> = []
+    let i: u64 = 0
+    for t in move std.mem.take(mut b.todos) {
+        if t.list == id {
+            r.todos.push(move t)
+            r.spots.push(i)
+        } else {
+            keep.push(move t)
+        }
+        i += 1
+    }
+    b.todos = move keep
+    .Some(move r)
+}
+
+pub fn Book.restore(mut b: ding.Book, move r: ding.Removed) {
+    let ding.Removed { list, list_at, todos, spots, .. } = move r
+    if move list is .Some(l) { ding.put(mut b.lists, list_at, move l) }
+    let k: u64 = 0
+    for t in move todos {
+        ding.put(mut b.todos, spots[k], move t)
+        k += 1
+    }
+}
+
+/// Reminders that are due by `minute`, marked so they go off once.
+pub fn Book.take_reminders(mut b: ding.Book, minute: i64) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    for t in mut b.todos {
+        if t.is_done() || t.reminded { continue }
+        if t.remind is .Some(at) && at <= minute {
+            t.reminded = true
+            out.push((t.id, t.title.clone()))
+        }
+    }
+    out
+}
