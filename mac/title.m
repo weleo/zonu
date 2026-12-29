@@ -4,7 +4,10 @@
 #import <AppKit/AppKit.h>
 
 // Once, before there is a window. The bar is put right when its window gets its size, so before it is seen.
+// The first is the main window. The other one has the settings: as in every app they keep their size, don't go
+// into the Dock, and lie over the main window when that fills the screen.
 void ding_slim_title(void) {
+    __block BOOL first = YES;
     for (NSNotificationName name in @[NSWindowDidResizeNotification, NSWindowDidBecomeKeyNotification])
         [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
             NSWindow *window = note.object;
@@ -12,25 +15,26 @@ void ding_slim_title(void) {
             NSRect frame = window.frame;
             window.toolbarStyle = NSWindowToolbarStyleUnifiedCompact;
             [window setFrame:frame display:NO];
+            if (!first) {
+                window.styleMask &= ~(NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable);
+                window.collectionBehavior = NSWindowCollectionBehaviorFullScreenAuxiliary;
+            }
+            first = NO;
         }];
 }
 
+// In full screen it has no toolbar.
 static NSWindow *main_window(void) {
-    for (NSWindow *window in NSApp.windows) if (window.toolbar && window.visible && [window.title isEqualToString:@"Ding"]) return window;
+    for (NSWindow *window in NSApp.windows) if (window.visible && [window.title isEqualToString:@"Ding"]) return window;
     return nil;
 }
 
-// The settings keep their size and don't go into the Dock, as in every app.
-void ding_plain_window(void) {
-    for (NSWindow *window in NSApp.windows)
-        if (window.toolbar && ![window.title isEqualToString:@"Ding"]) window.styleMask &= ~(NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable);
-}
-
 // About the main window: how tall the title bar is, where the window's own buttons end, in points, and whether
-// the window is in front. The first two are 0 in full screen, where macOS takes the buttons away. -1 while there
-// is no window.
+// it is in front, or another window of Ding is. The first two are 0 in full screen, where macOS takes the buttons
+// away. -1 while there is no window.
 int32_t ding_title_size(uint32_t which) {
     NSWindow *window = main_window();
+    if (which == 3) return NSApp.active && NSApp.mainWindow != window;
     if (!window) return -1;
     if (which == 2) return NSApp.active && window.mainWindow;
     if (window.styleMask & NSWindowStyleMaskFullScreen) return 0;
