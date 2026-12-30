@@ -40,6 +40,7 @@ which is the safe way to try things out.
 | `view/` | What is drawn. Colours, sizes and motion are in `look.blood`                  |
 | `art/`  | The icon, the wallpapers and the sounds, all made in code                     |
 | `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the title bar and accent colour, menus, Quick Add's corners, the print dialog, files dropped on the window, photos made small, sounds played at once |
+| `phone/`| Ding on an iPhone, to try it out. Not part of the Mac app, see [phone/README.md](phone/README.md) |
 | `site/` | The website                                                                   |
 | `tools/`| `ding.shot.main` draws screenshots and `ding.quick_shot.main` those of Quick Add, `ding.paper.main` writes a printed list as a PDF, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork |
 | `docs/` | What we build towards, and the pictures above                                 |

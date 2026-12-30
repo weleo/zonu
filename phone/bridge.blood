@@ -1,0 +1,168 @@
+/// Between Ding and `phone/host.m`: the functions Blood's iPhone host calls, and a few of Ding's own.
+namespace ding.phone
+
+/// `phone/host.m` and `mac/sound.m`
+pub extern service Host {
+    /// Minutes since 1970 on the clock of the phone.
+    fn minute() -> i64 = "ding_phone_minute"
+    fn dark() -> u32 = "ding_phone_dark"
+    fn sound_load(which: u32, wav: [u8]) = "ding_sound_load"
+    fn sound_play(which: u32) = "ding_sound_play"
+}
+
+/// Everything there is while the app runs.
+pub struct Held {
+    pub phone: Phone
+    pub face: ui.ios.Surface<ding.Msg>
+    /// The pictures have gone to the graphics chip.
+    priv hung: bool = false
+    /// JSON the host has yet to collect.
+    priv saved: str = ""
+}
+
+/// The most a field takes, in bytes.
+const ROOM: u32 = 4000
+
+pub fn hold(saved: str, minute: i64) -> Option<Held> {
+    let phone = Phone.open(saved, minute / 1440, minute)?
+    .Some(Held { phone: move phone, face: ui.ios.Surface.new<ding.Msg>(1024, .Light) })
+}
+
+/// Whether the keyboard belongs on screen: a field of one line has the focus.
+pub fn Held.types(h: Held) -> bool {
+    let .Some(f) = ui.engine.current_field(h.face.window, h.face.window.eph.focus) else { return false }
+    f.kind is .SingleLine && !f.read_only
+}
+
+/// What the phone is set to right now.
+@derive(Copy)
+pub struct Now {
+    pub minute: i64
+    pub dark: bool = false
+    pub calm: bool = false
+}
+
+/// Lets something happen, draws what it changed and says what the host has to do next.
+pub fn Held.turn(mut h: Held, handle: u64, ev: ui.engine.HostEvent, now: Now, text: [u8]) -> u32 needs { ui.WindowHost } {
+    if h.phone.at(now.minute) || now.dark != h.phone.app.colors.dark {
+        h.phone.app.colors = ding.look.Colors { dark: now.dark }
+        h.face.window.invalidate()
+    }
+    h.face.window.prefer(if now.calm { .Reduced } else { .Full })
+    if !h.hung { h.hang(handle) }
+    if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT { h.type_over(text) } else { ui.ios.route(mut h.face.window, mut h.phone, ev) }
+    h.face.frame(h.phone, handle)
+    // A long list is drawn a piece at a time.
+    if ding.rows.follow(mut h.phone.app, mut h.face.window) {
+        h.face.window.invalidate()
+        h.face.frame(h.phone, handle)
+    }
+    h.face.requests(if h.types() { ROOM } else { 0 }, h.phone.app.dirty)
+}
+
+/// The host has a field of the system behind ours and passes on all that is in it, not what was typed.
+fn Held.type_over(mut h: Held, text: [u8]) {
+    let id = h.face.window.eph.focus
+    let .Some(f) = ui.engine.current_field(h.face.window, id) else { return }
+    let .Some(span) = ui.engine.current_span(h.face.window, f.id) else { return }
+    let all = ui.doc.Selection { anchor: 0, caret: span.1.to_u64() }
+    let _ = h.face.window.edit_field(mut h.phone, id, ui.FieldChange { operation: .Type, selection: all, text: (text.to_str() ?? "").clone(), time_ns: h.face.window.now_ns })
+}
+
+/// Uploads the wallpaper and the ribbon.
+fn Held.hang(mut h: Held, handle: u64) needs { ui.WindowHost } {
+    h.hung = true
+    let (w, tall) = (1600u64, 1000u64)
+    let wall = ui.WindowHost.image(handle, 0, ding.scenes.paint(h.phone.app.book.prefs.scene, w, tall), w, tall)
+    h.phone.app.pictures.wall = ui.ImageId { raw: wall.to_u32() }
+    if ding.brand.pixels(ding.brand.RIBBON, 80, 144) is .Some(px) {
+        h.phone.app.pictures.ribbon = ui.ImageId { raw: ui.WindowHost.image(handle, 0, px, 80, 144).to_u32() }
+    }
+    h.face.window.invalidate()
+}
+
+// ---- What Blood's host calls ----
+
+@export("blood_ios_open")
+pub fn open(json: [u8]) -> u64 needs { Host } {
+    let text = try { json.to_str()? } catch { std.Malformed => return 0 }
+    let .Some(h) = hold(text, Host.minute()) else { return 0 }
+    for ring in ding.RINGS { Host.sound_load(ring.ix().to_u32(), ding.chime.draw(ring)) }
+    match std.hot.try_box_new(move h) {
+        .Ok(handle) => handle
+        .Err(_) => 0
+    }
+}
+
+@export("blood_ios_event")
+pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, t_ns: u64, calm: bool, text: [u8]) -> u32 needs { ui.WindowHost, Host } {
+    let .Some(h) = std.hot.try_box_take<Held>(handle) else { return 0 }
+    let wants = h.turn(handle, ui.engine.HostEvent { kind, mods, a, b, t_ns }, Now { minute: Host.minute(), dark: Host.dark() == 1, calm }, text)
+    for ring in move std.mem.take(mut h.phone.app.rings) { if h.phone.app.book.prefs.rings(ring) { Host.sound_play(ring.ix().to_u32()) } }
+    let _ = std.hot.try_box_put(handle, move h)
+    wants
+}
+
+/// Copies the JSON into `out` and returns its length. When that is more than fits, the host asks again.
+@export("blood_ios_snapshot")
+pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(h) = std.hot.try_box_take<Held>(handle) else { return 0 }
+    if h.phone.app.dirty { h.saved = h.phone.keep() }
+    let n = pass(h.saved, mut out)
+    if n <= out.len { h.saved = "" }
+    let _ = std.hot.try_box_put(handle, move h)
+    n
+}
+
+@export("blood_ios_close")
+pub fn close(handle: u64) -> bool { std.hot.try_box_drop<Held>(handle) }
+
+fn pass(text: str, mut out: [u8]) -> u64 {
+    let n = text.len()
+    if n <= out.len { for i in 0..n { out[i] = text.byte(i) } }
+    n
+}
+
+// ---- What Ding's own part of the host calls ----
+
+/// Whether this is something `blood_ios_open` can open.
+@export("ding_phone_reads")
+pub fn reads(json: [u8]) -> bool { Phone.open(json.to_str() ?? "?", 0, 0) is .Some(_) }
+
+/// The app is being left. The next event then asks for a save.
+@export("ding_phone_leave")
+pub fn leave(handle: u64) {
+    let .Some(h) = std.hot.try_box_take<Held>(handle) else { return }
+    h.phone.leave()
+    let _ = std.hot.try_box_put(handle, move h)
+}
+
+/// One more than the length of the note being written on, which goes into `out` if it fits. 0 when there is none.
+@export("ding_phone_note")
+pub fn note(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(h) = std.hot.try_box_take<Held>(handle) else { return 0 }
+    let n = if h.phone.note() is .Some(text) { pass(text, mut out) + 1 } else { 0 }
+    let _ = std.hot.try_box_put(handle, move h)
+    n
+}
+
+@export("ding_phone_write")
+pub fn write(handle: u64, text: [u8], done: bool) {
+    let .Some(h) = std.hot.try_box_take<Held>(handle) else { return }
+    h.phone.write(text.to_str() ?? "")
+    if done { h.phone.put_note_away() }
+    h.face.window.invalidate()
+    let _ = std.hot.try_box_put(handle, move h)
+}
+
+/// The colours of the note, linear like everything the host draws: 0 the paper, 1 the words, 2 the text cursor.
+@export("ding_phone_color")
+pub fn color(which: u32, dark: bool, mut rgba: [f32]) {
+    let c = ding.look.Colors { dark }
+    let x = match which { 0 => c.note(), 1 => c.ink(), _ => c.brand() }
+    if rgba.len < 4 { return }
+    rgba[0] = x.r
+    rgba[1] = x.g
+    rgba[2] = x.b
+    rgba[3] = x.a
+}

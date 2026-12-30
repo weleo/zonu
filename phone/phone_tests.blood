@@ -1,0 +1,157 @@
+/// The phone as Blood's iPhone host drives it, with fingers and whole texts, but without a phone.
+namespace ding.phone_tests
+
+const DAY: i64 = 20817
+const NOW: i64 = DAY * 1440 + 581
+const W: f32 = 390.0
+const H: f32 = 763.0
+
+fn wire(x: f32) -> i32 { (x * 16.0).to_i32() }
+
+fn send(mut h: ding.phone.Held, kind: u32, x: f32, y: f32, text: str) -> u32 needs { ui.WindowHost } {
+    let t = h.face.window.now_ns + 16_000_000
+    h.turn(0, ui.engine.HostEvent { kind, mods: 0, a: wire(x), b: wire(y), t_ns: t }, ding.phone.Now { minute: NOW }, std.bytes.of_str(text))
+}
+
+fn phone(saved: str, wide: f32) -> ding.phone.Held needs { ui.WindowHost, std.test.Asserts } {
+    let .Some(h) = ding.phone.hold(saved, NOW) else {
+        std.test.fail_msg("it doesn't open")
+        return phone("", wide)
+    }
+    send(mut h, ui.engine.EV_RESIZE, wide, H, "")
+    h
+}
+
+fn tap(mut h: ding.phone.Held, id: ui.Id) -> u32 needs { ui.WindowHost, std.test.Asserts } {
+    let r = h.face.window.rect_of(id) ?? ui.Rect.zero()
+    assert r.w > 0.0
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    send(mut h, ui.engine.EV_DOWN, x, y, "")
+    send(mut h, ui.engine.EV_UP, x, y, "")
+}
+
+fn enter(mut h: ding.phone.Held) -> u32 needs { ui.WindowHost } {
+    h.turn(0, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: ui.engine.HOST_KEY_ENTER, b: 0, t_ns: h.face.window.now_ns + 1 }, ding.phone.Now { minute: NOW }, [])
+}
+
+test "a to-do is typed the way the keyboard of a phone does it" {
+    provide { ui.WindowHost } {
+        let h = phone("", W)
+        assert !h.types()
+        assert tap(mut h, ding.add_field()) & ui.ios.REQ_WANTS_KEYBOARD != 0
+        // Autocorrect changes words that were there already, so all of the text comes each time.
+        for text in ["C", "Cal", "Cakl", "Call ", "Call Grandma tomorow", "Call Grandma tomorrow"] { send(mut h, ui.engine.EV_COMMIT, 0.0, 0.0, text) }
+        assert h.phone.app.draft == "Call Grandma tomorrow"
+        enter(mut h)
+        let t = h.phone.app.book.todos[0].clone()
+        assert t.title == "Call Grandma" && t.due == .Some(DAY + 1)
+        assert h.phone.app.draft == "" && h.types()
+        send(mut h, ui.engine.EV_COMMIT, 0.0, 0.0, "Müsli für Jörg 🥣")
+        enter(mut h)
+        assert h.phone.app.book.todos[0].title == "Müsli für Jörg 🥣"
+        assert h.phone.app.book.todos.len() == 202
+    }
+}
+
+test "a finger on a row scrolls the list and neither opens nor drags the to-do" {
+    provide { ui.WindowHost } {
+        let h = phone("", W)
+        let rows = h.phone.app.rows_id()
+        assert send(mut h, ui.engine.EV_DOWN, 180.0, 500.0, "") & ui.ios.REQ_DRAGGING == 0
+        send(mut h, ui.engine.EV_BLUR, 180.0, 500.0, "")
+        for _ in 0..200u64 { send(mut h, ui.engine.EV_SCROLL, 0.0, -30.0, "") }
+        assert h.face.window.scroll_of(rows) == 6000.0
+        assert h.phone.app.drag is .None && h.phone.app.open == 0 && h.phone.app.picked.is_empty()
+        // The rows there are drawn, and those far above no longer.
+        let ids = h.phone.app.visible()
+        assert h.face.window.rect_of(h.phone.app.row_id(ids[165])) is .Some(_)
+        assert h.face.window.rect_of(h.phone.app.row_id(ids[10])) is .None
+    }
+}
+
+test "a tap on the box ticks a to-do" {
+    provide { ui.WindowHost } {
+        let h = phone("", W)
+        let id = h.phone.app.book.todos[0].id
+        let wants = tap(mut h, h.phone.app.row_id(id).child("in").child("check"))
+        assert h.phone.app.book.todos.any({ t => t.id == id && t.is_done() })
+        assert h.phone.app.rings == [ding.Ring.Done]
+        assert wants & ui.ios.REQ_SNAPSHOT != 0
+    }
+}
+
+test "a note of several lines is written and kept" {
+    provide { ui.WindowHost } {
+        let h = phone("", W)
+        let id = h.phone.app.book.todos[3].id
+        tap(mut h, h.phone.app.row_id(id))
+        assert h.phone.app.open == id && h.phone.note() is .None
+        tap(mut h, h.phone.app.note_paper())
+        assert h.phone.note() == .Some("First line\nSecond line, with an ü\n\nPaste something here")
+        // The clipboards of other systems end lines in other ways.
+        h.phone.write("Eins\r\nZwei: Grüße\n\n\tVier")
+        h.phone.put_note_away()
+        assert h.phone.note() is .None
+        let again = phone(h.phone.keep(), W)
+        assert again.phone.app.book.todos[3].note == "Eins\nZwei: Grüße\n\n\tVier"
+    }
+}
+
+test "nothing is lost when the app is left and opened again" {
+    provide { ui.WindowHost } {
+        let h = phone("", W)
+        // The made-up list is saved at once.
+        assert h.phone.app.dirty
+        let _ = h.phone.keep()
+        tap(mut h, ding.add_field())
+        // Typing alone writes nothing.
+        assert send(mut h, ui.engine.EV_COMMIT, 0.0, 0.0, "Half a thou") & ui.ios.REQ_SNAPSHOT == 0
+        h.phone.leave()
+        assert send(mut h, ui.engine.EV_TICK, W, H, "") & ui.ios.REQ_SNAPSHOT != 0
+        let saved = h.phone.keep()
+        let again = phone(saved, W)
+        assert again.phone.app.book == h.phone.app.book
+        assert again.phone.app.draft == "Half a thou"
+        assert !again.phone.app.dirty
+        assert ding.phone.hold("{\"book\":", NOW) is .None
+    }
+}
+
+test "the open to-do stands in the middle of every iPhone" {
+    provide { ui.WindowHost } {
+        let widths: [f32; 3] = [375.0, 390.0, 440.0]
+        for wide in widths {
+            let h = phone("", wide)
+            let id = h.phone.app.book.todos[3].id
+            tap(mut h, h.phone.app.row_id(id))
+            let r = h.face.window.rect_of(ding.detail_panel().child("todo").index(id)) ?? ui.Rect.zero()
+            assert r.w == ding.look.DETAIL_W && std.f32.abs(r.x - (wide - r.w) / 2.0) < 1.0
+        }
+    }
+}
+
+test "no tapping, typing or scrolling around breaks it" {
+    provide { ui.WindowHost } {
+        for seed in 1..9u64 {
+            let h = phone("", W)
+            // Numbers that jump about, the same ones each time.
+            let r = seed * 7919
+            for _ in 0..150u64 {
+                r = (r * 1103515245 + 12345) % 2147483648
+                let (x, y) = ((r / 64 % 390).to_f32(), (r / 65536 % 763).to_f32())
+                if r / 16 % 8 == 0 {
+                    send(mut h, ui.engine.EV_SCROLL, 0.0, 200.0 - y, "")
+                } else if r / 16 % 8 == 1 && h.types() {
+                    send(mut h, ui.engine.EV_COMMIT, 0.0, 0.0, "Tür ${r % 100}")
+                    enter(mut h)
+                } else {
+                    send(mut h, ui.engine.EV_DOWN, x, y, "")
+                    send(mut h, ui.engine.EV_UP, x, y, "")
+                }
+            }
+            // What came of it can be saved and read again.
+            let again = phone(h.phone.keep(), W)
+            assert again.phone.app.book == h.phone.app.book
+        }
+    }
+}
