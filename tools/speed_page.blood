@@ -1,0 +1,130 @@
+/// Puts what docs/speed.json says into the website that site/stamp.sh is about to publish.
+///   ding.speed_page.main -- build/site
+/// Stops if the results aren't complete. Looks into the very Ding.dmg that people will download: only if the measured program is in
+/// there does the page speak of the download. Otherwise the result stands there as what it is, that of an older or other build.
+///
+/// In a page, `<!-- speed`, a new line, some HTML and `-->` holds what is only shown once there are results, with {words} from
+/// here. `<!-- speed same` holds what is only true if the download is what was measured, and `<!-- speed other` what is if it isn't.
+namespace ding.speed_page
+
+fn whole_ms(x: f64) -> str { "${std.f64.round(x).to_u64()}" }
+
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+fn day(date: str) -> str {
+    let d = date.split("-")
+    if d.len() != 3 || ding.speed.whole(d[1]) < 1 || ding.speed.whole(d[1]) > 12 { return date.clone() }
+    "${ding.speed.whole(d[2])} ${MONTHS[ding.speed.whole(d[1]) - 1]} ${d[0]}"
+}
+
+fn found(run: ding.speed.Run, what: str, todos: u64) -> ding.speed.Number fails { ding.speed.Trouble } {
+    for n in run.numbers { if n.what == what && n.build == "now" && n.todos == todos && n.p50 > 0.0 { return n.clone() } }
+    fail ding.speed.Trouble { what: "docs/speed.json lacks $what with $todos to-dos." }
+}
+
+/// What the words in braces stand for. `same` says whether the download has the measured program in it.
+pub fn words_for(run: ding.speed.Run, same: bool) -> Vec<(str, str)> fails { ding.speed.Trouble } {
+    let ready = found(run, "launch.ready", 100)?
+    let seen = found(run, "launch.ready.seen", 100)?
+    let now: view ding.speed.Build = run.builds[0]
+    let progress = ""
+    for g in run.gains {
+        if g.what != "launch.ready" || g.todos != 100 || !g.sure || g.diff >= 0.0 { continue }
+        for b in run.builds { if b.name == "before" { progress = "${if b.version == now.version { "Before the latest changes" } else { "In version ${b.version}" }} it took ${whole_ms(g.before)} ms in the same test." } }
+    }
+    [
+        ("ready", whole_ms(ready.p50)), ("seen", whole_ms(seen.p50)), ("allowance", whole_ms(run.offset.mid)), ("n", "${ready.launches}")
+        ("failed", if ready.failed == 0 { "None of them failed." } else { "Ding failed in ${ready.failed} of them. As a penalty, each of these counts as eight seconds." })
+        ("first", whole_ms(found(run, "launch.first", 100)?.p50)), ("slow", whole_ms(found(run, "launch.ready", 5000)?.p50))
+        ("letter", whole_ms(found(run, "input.letter", 100)?.p50)), ("search", whole_ms(found(run, "input.search", 5000)?.p50))
+        // On a ruler of one second.
+        ("share", "${ding.speed.round(std.num.min(ready.p50 / 10.0, 100.0))}"), ("progress", progress)
+        ("title", if same { "Open in ${whole_ms(ready.p50)} milliseconds" } else { "Version ${now.version} opened in ${whole_ms(ready.p50)} milliseconds" })
+        ("version", now.version.clone()), ("commit", now.commit.clone()), ("date", day(run.date))
+        ("mac", "${run.machine.name} with ${run.machine.chip}"), ("macos", ding.speed.words(run.machine.macos)[0].clone())
+    ]
+}
+
+/// `page` with every speed comment opened or, if it isn't true for this download, taken out.
+pub fn fill(page: str, say: [(str, str)], same: bool) -> str fails { ding.speed.Trouble } {
+    let out = ""
+    let parts = page.split("<!-- speed")
+    out.push(parts[0])
+    for i in 1..parts.len() {
+        let part = parts[i].clone()
+        let line = part.find("\n") ?? fail ding.speed.Trouble { what: "A speed comment has no line of its own." }
+        let end = part.find("-->") ?? fail ding.speed.Trouble { what: "A speed comment doesn't end." }
+        if end < line { fail ding.speed.Trouble { what: "A speed comment ends in its first line." } }
+        // After a colon there may be a remark.
+        let head = part[0..line].clone()
+        let only = head[0..head.find(":") ?? head.len()].trim()
+        if only == "" || only == "same" && same || only == "other" && !same {
+            let text = part[line + 1..end].clone()
+            for w in say { text = text.replace("{${w.0}}", w.1) }
+            if text.contains("{") { fail ding.speed.Trouble { what: "Nothing says what belongs here: ${text[text.find("{") ?? 0..text.len()].lines()[0]}" } }
+            out.push(text)
+        } else if only != "same" && only != "other" { fail ding.speed.Trouble { what: "A speed comment is for \"$only\", which means nothing." } }
+        out.push(part[end + 3..part.len()])
+    }
+    out
+}
+
+fn sum_of(path: str) -> str needs { std.sys.Process } fails { ding.speed.Trouble } {
+    let w = ding.speed.words(ding.speed.ask("/usr/bin/shasum", ["-a", "256", path.clone()]))
+    if w.len() == 0 || w[0].len() != 64 { fail ding.speed.Trouble { what: "$path can't be read." } }
+    w[0].clone()
+}
+
+/// Whether the program in this disk image is the one with the SHA-256 `exe`.
+fn has_inside(image: str, exe: str, scratch: str) -> bool needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, ding.speed.Trouble } {
+    std.sys.Fs.make_dir_all(scratch)?
+    ding.speed.must("/usr/bin/hdiutil", ["attach", "-quiet", "-nobrowse", "-readonly", "-mountpoint", scratch.clone(), image.clone()])?
+    let app = ding.speed.ask("/usr/bin/find", [scratch.clone(), "-maxdepth", "1", "-name", "*.app"])
+    let name = ding.speed.ask("/usr/bin/plutil", ["-extract", "CFBundleExecutable", "raw", "-o", "-", "$app/Contents/Info.plist"])
+    let sum = ding.speed.words(ding.speed.ask("/usr/bin/shasum", ["-a", "256", "$app/Contents/MacOS/$name"]))
+    ding.speed.must("/usr/bin/hdiutil", ["detach", "-quiet", scratch.clone()])?
+    ding.speed.must("/bin/rmdir", [scratch.clone()])?
+    if sum.len() == 0 || sum[0].len() != 64 { fail ding.speed.Trouble { what: "There is no program in $image." } }
+    sum[0] == exe
+}
+
+fn stamp(out: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, ding.speed.Trouble } {
+    let path = std.path.join(out, "speed.json")
+    ding.speed.inspect(path)?
+    let all = std.json.decode<ding.speed.Results>(std.sys.Fs.read_text(path)?) catch { _ => fail ding.speed.Trouble { what: "$path isn't a results file." } }
+    let run: view ding.speed.Run = all.runs[all.runs.len() - 1]
+    let image = std.path.join(out, "Ding.dmg")
+    let same = sum_of(image)? == run.builds[0].dmg_sha256 || has_inside(image, run.builds[0].exe_sha256, "$out.image")?
+    if !same { ding.speed.say("Careful: the results are those of commit ${run.builds[0].commit}, and this Ding.dmg has another program in it. The page says so, and promises nothing beside the download.") }
+    let say_what = words_for(run, same)?
+    for page in ["index.html", "sitemap.xml", "speed/index.html"] {
+        let at = std.path.join(out, page)
+        std.sys.Fs.write_atomic(at, fill(std.sys.Fs.read_text(at)?, say_what, same)?)?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 {
+            ding.speed.say("How to use it is at the top of tools/speed_page.blood.")
+            return 64
+        }
+        try {
+            stamp(args[0])?
+            0
+        } catch {
+            ding.speed.Trouble { what } => {
+                ding.speed.say(what)
+                1
+            }
+            std.sys.IoError { path, kind, .. } => {
+                ding.speed.say("$path: $kind")
+                1
+            }
+            std.Malformed { .. } => {
+                ding.speed.say("Something in the results isn't text.")
+                1
+            }
+        }
+    }
+}

@@ -3,6 +3,8 @@
 # - the disk images are the recorded ones, checked against their checksums. Nothing is built here
 # - the page shows version, size and checksum of the latest stable Ding
 # - every file the page loads gets an address that changes with it, so browsers can keep it for a year
+# - what is said about speed comes from docs/speed.json, if that is fit to be published. Without a measurement, nothing is said and
+#   there is no page about it. The download is only promised a speed if it has the measured program in it
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -22,6 +24,16 @@ SUM=$sum perl -0pi -e 's{<!-- checksum:.*?-->}{<details class="sum"><summary>Che
           <p>Run <kbd>shasum -a 256 ~/Downloads/Ding.dmg</kbd> in Terminal. You should see:</p>
           <code>$ENV{SUM}</code></details>}s or die "no place for the checksum\n"' "$out/index.html"
 
+# The page about speed, and what the first page says of it. First, as the release page only leads there if it's there.
+if [ -f docs/speed.json ]; then
+  cp docs/speed.json "$out/"
+  cp -R docs/speed/. "$out/speed/"
+  # Whatever Blood leaves running mustn't keep the lock of a deployment.
+  blood run --release ding.speed_page.main -- "$out" 9>&-
+else
+  rm -rf "$out/speed"
+fi
+
 # The release page, the changelog and its feed, from CHANGELOG.md and releases/releases.json.
 blood run ding.pages.main -- "$out"
 
@@ -31,10 +43,11 @@ stamp() {
   perl -MDigest::SHA -pi -e '
     sub mark { my $f = shift; -f ".$f" or die "$ARGV names $f, which is missing\n"; Digest::SHA->new(256)->addfile(".$f")->hexdigest =~ /^(.{10})/; "$f?v=$1" }
     next if /rel="(?:icon|apple-touch-icon|manifest)"/;
-    s{(?<=["\x27(\s])(/(?:(?:img|fonts)/[\w.-]+|\w+\.(?:css|js)))(?:\?v=\w+)?(?=["\x27)\s])}{mark($1)}ge
+    s{(?<=["\x27(\s])(/(?:(?:img|fonts)/[\w.-]+|(?:speed/)?\w+\.(?:css|js)))(?:\?v=\w+)?(?=["\x27)\s])}{mark($1)}ge
   ' "$@"
 }
 stamp *.css *.js
+[ ! -d speed ] || stamp speed/*.css speed/*.js
 stamp index.html */index.html
 cd - > /dev/null
 
