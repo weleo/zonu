@@ -1,0 +1,96 @@
+/// Lists the finished pages for search engines: `blood run zonu.sitemap.main -- build/site` writes sitemap.xml there, from
+/// the pages that are there and may be found. site/stamp.sh does it after it has stamped them, so that each picture is
+/// listed under the very address the page shows it from.
+namespace zonu.sitemap
+
+/// A page of the website: where it is, as "/releases/", and its bits.
+pub struct Page { pub at: str, pub bits: Vec<zonu.html.Bit> }
+
+/// Where the file at `path` below the website's folder is read: "releases/index.html" as "/releases/". Any other name
+/// stays, such as "/404.html".
+pub fn place(path: str) -> str {
+    if path == "index.html" { return "/" }
+    if path.ends_with("/index.html") { "/${path[0..path.len() - 10]}" } else { "/$path" }
+}
+
+/// The files below `dir`, as "releases/index.html", in order.
+pub fn files(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = [std.path.relative(dir, if std.sys.Fs.exists(f.path)? { f.path.clone() } else { std.path.join(dir, f.path) }) for f in std.fs_ops.walk_dir(dir)? if !f.is_dir]
+    out.sort()
+    out
+}
+
+/// Every page in `dir`, the opening page first.
+pub fn pages(dir: str) -> Vec<zonu.sitemap.Page> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<zonu.sitemap.Page> = []
+    for f in files(dir)? {
+        if f.ends_with(".html") { out.push(.{ at: place(f), bits: zonu.html.read(std.sys.Fs.read_text(std.path.join(dir, f))?) }) }
+    }
+    out.sort_by({ (a: zonu.sitemap.Page, b: zonu.sitemap.Page) -> Ordering => a.at.cmp(b.at) })
+    out
+}
+
+/// What the page tells robots, in small letters. There are names for single ones, too.
+pub fn robots(bits: Vec<zonu.html.Bit>) -> str {
+    let out = ""
+    for b in bits {
+        if b.name != "meta" { continue }
+        let who = std.text.lower(b.get("name") ?? "")
+        if who == "robots" || who.ends_with("bot") || who.ends_with("bot-news") { out.push(" ${std.text.lower(b.get("content") ?? "")}") }
+    }
+    out
+}
+
+/// Whether robots are told to keep the page out. "none" means that as well.
+pub fn is_hidden(said: str) -> bool { ["noindex", "none"].any({ x => zonu.html.words(said.replace(",", " ").replace(":", " ")).contains(x) }) }
+
+/// The website's pictures that `bits` show, without those that only decorate.
+pub fn shown(bits: Vec<zonu.html.Bit>) -> Vec<str> {
+    let out: Vec<str> = []
+    for b in bits {
+        let src = b.get("src") ?? ""
+        if b.name != "img" || (b.get("alt") ?? "").trim().is_empty() || !src.starts_with("/") { continue }
+        let to = "${zonu.links.SITE}$src"
+        if !out.contains(to) { out.push(move to) }
+    }
+    out
+}
+
+/// The pages whose content is the list of releases, so that they changed when the newest one came out. Nobody records when
+/// the others changed, and a made-up day would be worse than none.
+pub fn is_about_releases(at: str) -> bool { at == "/releases/" || at == "/changelog/" }
+
+/// When the newest release came out.
+pub fn newest(b: zonu.releases.Listing) -> str {
+    let out = ""
+    for r in b.releases { if r.date.cmp(out) == .Greater { out = r.date.clone() } }
+    out
+}
+
+pub fn make(all: Vec<zonu.sitemap.Page>, b: zonu.releases.Listing) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\" xmlns:image=\"http://www.google.com/schemas/sitemap-image/1.1\">\n"
+    for p in all {
+        if is_hidden(robots(p.bits)) { continue }
+        out.push("  <url>\n    <loc>${zonu.links.SITE}${zonu.pages.safe(p.at)}</loc>\n")
+        if is_about_releases(p.at) { out.push("    <lastmod>${newest(b)}</lastmod>\n") }
+        for x in shown(p.bits) { out.push("    <image:image><image:loc>${zonu.pages.safe(x)}</image:loc></image:image>\n") }
+        out.push("  </url>\n")
+    }
+    "$out</urlset>\n"
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 {
+            std.sys.Stdio.eprintln("which copy of the website? site/stamp.sh makes one in build/site")
+            return 2
+        }
+        let read = zonu.releases.read(std.sys.Fs.read_text("releases/releases.json")?)
+        for w in read.problems { std.sys.Stdio.eprintln(w) }
+        if !read.problems.is_empty() { return 1 }
+        std.sys.Fs.write_atomic(std.path.join(args[0], "sitemap.xml"), make(pages(args[0])?, read.listing))?
+        0
+    }
+}
