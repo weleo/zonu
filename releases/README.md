@@ -111,7 +111,7 @@ whether the website may go from one list to another: no version may change or ge
 - `notes` always has all six lists. Stable versions need at least one line, nightlies don't. They come from
   `CHANGELOG.md`: its section for the version, or "Unreleased" for a nightly.
 - `url` never serves anything else.
-- `benchmarks` is a path on the site (`/speed/`) or a full `https://` address, or `null`.
+- `benchmarks` is `/speed/` or a place on that page, like `/speed/#0.2.0`, or `null`.
 - `build` is `CFBundleVersion`. It rises with every release, whichever channel. `CFBundleShortVersionString` is only
   the three numbers, as Apple wants it; the full version is in `DingVersion`, and in Settings → About.
 - The site also serves the file itself, as `/releases.json`.
