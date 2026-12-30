@@ -217,7 +217,7 @@ static BOOL noteQuery(SEL sel);
 
 #include "access_text.m"
 
-void zonu_ax_attach(uint64_t handle) {
+static void attach(uint64_t handle) {
     for (NSWindow *window in NSApp.windows) {
         for (NSView *view in window.contentView.subviews) {
             if (![view isKindOfClass:UiMetalView.class] || [(UiMetalView *)view shellHandle] != handle) continue;
@@ -240,6 +240,11 @@ void zonu_ax_attach(uint64_t handle) {
             return;
         }
     }
+}
+
+void zonu_ax_attach(uint64_t handle) {
+    // Release the snapshot of NSApp.windows, including any Settings window, before returning to Blood.
+    @autoreleasepool { attach(handle); }
 }
 
 bool zonu_ax_asked(void) { return asked; }
