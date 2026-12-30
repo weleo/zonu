@@ -24,8 +24,8 @@ Ding is inspired by Wunderlist 3. It isn't affiliated with Microsoft or Wunderli
 Download Ding from [its website](https://ding-gules.vercel.app). It needs a Mac with Apple silicon and macOS 15 or later. macOS stops the first
 start, because Ding isn't notarised yet: allow it in System Settings → Privacy & Security. The website shows how.
 
-0.1.0 is the only version so far, and Ding doesn't update itself. [CHANGELOG.md](CHANGELOG.md) says what changes. A list of all
-versions and a nightly build are being worked on: [docs/releasing.md](docs/releasing.md).
+0.1.0 is the only version so far, and Ding doesn't update itself. [CHANGELOG.md](CHANGELOG.md) says what changes. How versions
+and nightly builds are made: [docs/releasing.md](docs/releasing.md).
 
 ## How fast it is
 
@@ -101,7 +101,7 @@ show. The opening picture is the app's Night lake, painted 3600 × 2250 and cut 
 with the moon beside the headline, and tall without it for phones. A new domain has to be written into the pages, `robots.txt`, `sitemap.xml` and
 `tools/links.blood`.
 
-### Releases and changelog
+### The release page and the changelog
 
 What changed is written once, by hand, in `CHANGELOG.md`: under "Unreleased" as soon as it's on `main`, for the people who
 use Ding and only if they would notice. For a release that part gets the version and the day. `blood run ding.changelog.main --
