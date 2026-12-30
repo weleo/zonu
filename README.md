@@ -2,37 +2,37 @@
 
 # Zonu
 
-A to-do list for the Mac. Tick something off and the bell rings.
-
-*Zonu* is German for "thing", and it's the sound of getting one done.
+A tiny, fast to-do list for the Mac. Zonu lives at [zo.nu](https://zo.nu).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/zonu-dark.png">
   <img src="docs/zonu.png" alt="Zonu with a to-do open">
 </picture>
 
-Lists and folders, an Inbox, and smart lists for Starred, Today, Week, All and Completed. To-dos have a
-due date, repeats, a reminder, subtasks, a note, files and comments. Type "Call Grandma tomorrow" or "Clean the
-windows every 2 weeks" and the date is understood. Press ⌃⌥W in any app to add or find a to-do without leaving it.
-Six wallpapers, all drawn by code.
-Zonu is light or dark with the Mac, and changes along with it.
+You’re halfway through a sentence when you remember the bread. Press ⌃⌥W, type "Buy bread tomorrow" and hit Return. Back to your sentence.
+When the bread is bought, tick it off and a bell rings.
 
-Zonu is inspired by Wunderlist 3. It isn't affiliated with Microsoft or Wunderlist and uses none of their code, pictures, sounds or logos. [docs/parity.md](docs/parity.md) records which parts of that design Zonu follows and where it stands.
+There are lists and folders, an Inbox, and smart lists for Starred, Today, Week, All and Completed. To-dos have a due date, repeats, a
+reminder, subtasks, a note, files and comments. Six wallpapers, all drawn by code. Light or dark with the Mac.
+
+Zonu is inspired by Wunderlist 3. It isn't affiliated with Microsoft or Wunderlist and uses none of their code, pictures, sounds or logos.
+[docs/parity.md](docs/parity.md) records which parts of that design Zonu follows and where it stands.
+
+It was called Ding until 0.1.0, whose [notes and checksum](docs/history/ding-0.1.0.md) are kept.
 
 ## Install
 
-Download Zonu from [its website](https://zo.nu). It needs a Mac with Apple silicon and macOS 15 or later. macOS stops the first
+Download Zonu from [zo.nu](https://zo.nu). It needs a Mac with Apple silicon and macOS 15 or later. macOS stops the first
 start, because Zonu isn't notarised yet: allow it in System Settings → Privacy & Security. The website shows how.
 
 That is the stable version. **Zonu Nightly** is for trying what comes next: built from the newest state of `main`, with an icon and to-dos of its
 own, so it can be installed beside Zonu. The first nightly isn't out yet. Neither of the two updates itself.
 [CHANGELOG.md](CHANGELOG.md) says what changes, and [docs/releasing.md](docs/releasing.md) where all versions are listed.
 
-## How fast it is
+## Speed
 
-<!-- SPEED: put the first published numbers here, with the Mac and the method, taken from the benchmarks work and nowhere else. -->
-> No numbers are published yet. They will stand here together with the Mac and the method they were measured with.
-> See [docs/benchmarks.md](docs/benchmarks.md).
+Being fast is a goal, and it gets measured. No numbers are published yet: they come with the first measurement of a Zonu that people can
+download, together with the Mac and the method. [docs/benchmarks.md](docs/benchmarks.md) says where.
 
 ## Build from source
 
@@ -98,8 +98,8 @@ page and gives each file an address that changes with it, so that browsers can k
 deploy from the repository would replace the site with one that has no download. `vercel.json` in the root turns those
 deploys off.
 
-`blood run --release zonu.artwork.main -- DIR` draws the site's icons, and `./art/preview.sh` the picture that links to it
-show. The opening picture is the app's Night lake, painted 3600 × 2250 and cut twice as `site/img/night-lake-*.webp`: wide
+`./art/pictures.sh` draws the site's icons, the pictures of the app, also those above, and the one that links to the site show.
+`./art/letters.sh` cuts the handwriting font down to the letters in use. The opening picture is the app's Night lake, painted 3600 × 2250 and cut twice as `site/img/night-lake-*.webp`: wide
 with the moon beside the headline, and tall without it for phones. A new domain has to be written into the pages, `robots.txt`, `sitemap.xml` and
 `tools/links.blood`.
 
