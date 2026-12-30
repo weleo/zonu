@@ -71,10 +71,25 @@ fn whole(s: Setup, app: str, build: u64, version: str) -> bool needs { Up } {
     Up.sound(app, s.me.id, s.me.team, s.me.channel, build.to_i64(), version) == 0
 }
 
+/// Retry interrupted deletions even if this check never gets a feed.
+fn sweep(dir: str) needs { std.sys.Fs } {
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if !(e.kind is .Dir) { continue }
+        if e.name != "trash" {
+            if !e.name.starts_with("trash-") { continue }
+            let parts = e.name.split("-")
+            if parts.len() != 3 { continue }
+            let pid = std.num.parse_i32(parts[1]) ?? 0
+            let nonce = std.num.parse_u64(parts[2]) ?? 0
+            if pid <= 0 || e.name != "trash-$pid-$nonce" { continue }
+        }
+        // Locked files can wait for the next check.
+        std.sys.Fs.remove_tree("$dir/${e.name}") catch { std.sys.IoError { .. } => continue }
+    }
+}
+
 /// Only our exact staging names. A kill in the middle of removal leaves trash, never a partial ready app.
 fn tidy(dir: str, keep: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
-    // Old versions used one trash name. Locked contents may survive deletion indefinitely.
-    defer { let _ = try std.sys.Fs.remove_tree("$dir/trash") }
     for e in std.sys.Fs.list(dir)? {
         if e.name != "unpacking" {
             if !e.name.starts_with("ready-") { continue }
@@ -93,6 +108,7 @@ fn check(dir: str, prefs: Preference, ticket: u64, manual: u32, approved: str) -
     needs { std.sys.Fs, std.sys.Clock, Up } fails { std.sys.IoError } {
     let .Some(lock) = std.sys.Fs.try_lock_path("$dir/updates")? else { return .Failed }
     defer std.sys.Fs.Lock.release(move lock)
+    sweep(dir)
     let .Some(s) = setup(dir) else { return .Stuck { why: 6 } }
     if Up.resume(ticket) == 0 || preference(dir) != prefs { return .Failed }
     let place = Up.place(s.app, dir, 0)
