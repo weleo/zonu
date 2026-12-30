@@ -287,8 +287,8 @@ By hand: **Erledigt klingt gut.** · Drück sie, oder klick! · Tipp mal drauf!
 > ☐ Grosi anrufen (17:00)
 > ☐ Sonnenuntergang anschauen
 
-With the sound off, the first one reads "Hak das hier ab". All done: "Alles erledigt!". Pictures: "Bild wechseln", with See bei Nacht, Fernsehturm,
-Alpenmorgen, Föhrennebel, Dünen, Werkbank.
+With the sound off, the first one reads "Hak das hier ab". All done: "Alles erledigt!". Pictures: "Bild wechseln", with See bei Nacht,
+Alpenmorgen, Föhrennebel, Dünen.
 
 ### Features
 
