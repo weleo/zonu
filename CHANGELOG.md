@@ -11,6 +11,18 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ## [Unreleased]
 
+### Added
+
+- Zonu speaks German: menus, settings, messages and the first to-dos. It follows your Mac’s language, or the one you
+  choose for Zonu in System Settings → General → Language & Region.
+- Dates in German may also come first, and repeats have more words: “Morgen Grosi anrufen”, “Jeden Montag Pflanzen
+  giessen”, “Am Montag Zahnarzt um 17 Uhr”.
+
+### Fixed
+
+- A reminder in another year shows its time again. The line was too long and lost its end.
+- Long messages at the bottom of the window are no longer cut off.
+
 ## [0.2.0] - 2026-12-30
 
 The first version of Zonu. It needs a Mac with Apple silicon, so an M1 or later.

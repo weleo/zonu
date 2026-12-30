@@ -38,7 +38,7 @@ Written without line breaks; shown here with some, and with one to-do:
 | --- | --- |
 | `version` | 1. Written, not yet looked at when reading |
 | `next_id` | The next free number. Lists, folders, to-dos, subtasks, comments and files share one row of numbers |
-| `lists` | `folder` is the folder's `id`, or 0. List 1 is the Inbox and always exists |
+| `lists` | `folder` is the folder's `id`, or 0. List 1 is the Inbox and always exists. Its name is set at every start, in the language of the Mac |
 | `folders` | `id`, `name`, and `open` in the sidebar |
 | `todos` | In the order they are shown within each list |
 | `order` | The sidebar from top to bottom: folders, and lists in none of them |

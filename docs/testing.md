@@ -32,7 +32,8 @@ These draw pictures without opening a window. The to-dos in them are made up. Ea
 | --- | --- |
 | `blood run --release zonu.shot.main -- DIR` | The window in every state, light and dark, as PNG |
 | `blood run --release zonu.shot.main -- DIR detail` | Only the pictures whose name starts with `detail` |
-| `blood run --release zonu.quick_shot.main -- DIR` | Quick Add |
+| `blood run --release zonu.shot.main -- DIR all de` | The same in German. `long` instead of `de` draws every text out by two fifths, to see what the next language would need |
+| `blood run --release zonu.quick_shot.main -- DIR` | Quick Add. `de` and `long` after `DIR` work here, too |
 | `blood run --release zonu.paper.main -- DIR` | A printed list, as PDF |
 | `blood run --release zonu.artwork.main -- DIR` | The icon, the wallpapers and the sounds |
 
@@ -48,4 +49,4 @@ Tests don't reach what belongs to macOS: menus, the print dialog, dropping files
 
     build/Zonu.app/Contents/MacOS/zonu
 
-from a Terminal in which `ZONU_HOME` is set, or `ZONU_NIGHTLY_HOME` for Zonu Nightly. Opened from the Finder, it wouldn't know about `ZONU_HOME`.
+from a Terminal in which `ZONU_HOME` is set (for German, whatever the Mac speaks, add `-AppleLanguages "(de-CH)"`), or `ZONU_NIGHTLY_HOME` for Zonu Nightly. Opened from the Finder, it wouldn't know about `ZONU_HOME`.
