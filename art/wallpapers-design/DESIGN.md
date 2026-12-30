@@ -4,7 +4,7 @@
 
 Start with [the six pairs](before-after.png) and [the eight additions](new-scenes.png). Then see [Lavaux with one task](windows/lavaux.png), [First snow with a longer list](windows/first-snow.png) and [Rain front in dark mode](windows/rain-front.png). The [window crops and picker](framing.png) use the same 1600 × 1000 wall as the app. Use the [pixel comparison](resolution.png) alongside the [6016 × 3760 print](night-lake-6k.png) for detail.
 
-**Recommendation** — Keep Night lake as the default and offer all 14 after the performance and interaction checks below. Lead with Lavaux, Bernina and Rain front when showing the range. Linen and Graphite give people who prefer little visual movement two quiet options. The eight additions together account for about 51 KB of compressed code in the incremental builds. Keep the current wall budget. Leave website, icon and link-preview changes for a separate decision after approval.
+**Recommendation** — Keep Night lake as the default and offer all 14 after the performance and interaction checks below. Lead with Lavaux, Bernina and Rain front when showing the range. Linen and Graphite give people who prefer little visual movement two quiet options. The eight additions together account for about 52 KB of compressed code in the incremental builds. Keep the current wall budget. Leave website, icon and link-preview changes for a separate decision after approval.
 
 ## The prints
 
@@ -23,9 +23,11 @@ IDs 0–5 and stored preferences stay in place. The starter book still chooses 3
 | 8 | [Alpenglow](scenes/scene-8.png) | Alpenglühen | The last rose light stays on one snow face while the valley folds turn indigo. |
 | 9 | [First snow](scenes/scene-9.png) | Erster Schnee | Snow weighs down the fir branches around an open clearing under a pewter sky. |
 | 10 | [Rain front](scenes/scene-10.png) | Regenfront | Slanting rain crosses a slate lake. One opening in the squall lights the far shore. |
-| 11 | [Spring blossom](scenes/scene-11.png) | Frühlingsblüte | Blossom enters at opposite corners, leaving the blush and periwinkle hills open in the middle. |
-| 12 | [Linen](scenes/scene-12.png) | Leinen | Slightly uneven warp and weft warm an unbleached ground without a horizon. |
-| 13 | [Graphite](scenes/scene-13.png) | Graphit | Fine mineral specks and oblique changes in tone give a deep matte surface. |
+| 11 | [Spring blossom](scenes/scene-11.png) | Frühlingsblüte | Petals curl and open at different angles on two branches framing the blush and periwinkle hills. |
+| 12 | [Linen](scenes/scene-12.png) | Leinen | Irregular strands of flax catch the light in short slubs over a warm, softly shaded ground. |
+| 13 | [Graphite](scenes/scene-13.png) | Graphit | Fine mineral flecks and faint, broken planes of slate sit over a deep cloudy ground. |
+
+[Linen and Graphite at 1×, 5K and 6K](materials-detail.png) shows centre crops from each 1600 × 1000 wall, enlarged with high-quality Core Graphics filtering. The irregular yarn and stone soften with enlargement. I saw no repeating squares in these crops. Linen varies strand thickness, length and direction independently of the crossings. Graphite interpolates the broad tones over short spans and paints the mineral grain per pixel. Spring blossom varies the tilt of each flower and the width, curl, notch and translucency of individual petals.
 
 ## What changes in the window
 
@@ -35,7 +37,7 @@ The view scales to cover without stretching. In a tall window it anchors horizon
 
 I checked the real headless window at 1180 × 760 pt, 2×, in both appearances with one open task and with eight open plus one completed task on each scene (56 captures). The sidebar and task surfaces stay separate from the painting. The inline Add hint now uses 79% white, up from 62%. Pale scenes get more black behind it and the small floating labels. Dusk is tuned per scene. The separate Quick Add panel has its own background.
 
-Sampled light-mode Add contrast was about 8.0∶1 on Pine mist and 8.3∶1 on Dunes. Linen was the tightest at 4.85∶1. These are spot checks of strong strokes on the rendered hint. For each column x=518…838 compare the brightest pixel at y=128…158 to the bar at y=119 in linearised sRGB, then take the 90th percentile. Anti-aliasing, other crops and custom list names vary. This is not an accessibility certification.
+Sampled light-mode Add contrast was about 8.0∶1 on Pine mist and 8.3∶1 on Dunes. Linen remained the tightest at 4.86∶1 in both short and long light-mode lists (previously 4.85∶1). These are spot checks of strong strokes on the rendered hint. For each column x=518…838 compare the brightest pixel at y=128…158 to the bar at y=119 in linearised sRGB, then take the 90th percentile. Anti-aliasing, other crops and custom list names vary. This is not an accessibility certification.
 
 The 840 pt picker uses five columns, ceiling division and a guarded last row (5 + 5 + 4). The old integer division by three would have omitted two choices. A test clicks every tile at the 900 × 520 minimum. The sheet loads all visible tiles together on demand and releases their image handles on dismissal. The app labels remain English on this design branch. The review sheets include Swiss German for the localisation work.
 
@@ -45,13 +47,13 @@ Measured on Apple M5 Max with Blood 0.0.26. The baseline is the fetched main com
 
 | Bytes | Before | After | Change |
 |---|---:|---:|---:|
-| Painter sources including shared code | 14,085 | 110,880 | +96,795 |
-| Release machine code, __text | 3,471,472 | 3,609,584 | +138,112 |
+| Painter sources including shared code | 14,085 | 111,445 | +97,360 |
+| Release machine code, __text | 3,471,472 | 3,610,800 | +139,328 |
 | Release executable | 4,386,161 | 4,535,217 | +149,056 |
-| Executable compressed with gzip -9nc | 2,203,647 | 2,285,501 | +81,854 |
-| Download, estimated from the 0.2.0 DMG | 2,636,599 | 2,718,453 | +81,854 (3.1%) |
+| Executable compressed with gzip -9nc | 2,203,647 | 2,286,179 | +82,532 |
+| Download, estimated from the 0.2.0 DMG | 2,636,599 | 2,719,131 | +82,532 (3.1%) |
 
-The download estimate adds the gzip difference to the release manifest size. Actual disk image compression, signing and filesystem overhead can differ. No DMG was built. Of the painter sources, 4,812 bytes are shared. Host and view changes add 2,145 source bytes, giving +98,940 in production sources. Including tests and tools, the net Blood change is +105,590 bytes.
+The download estimate adds the gzip difference to the release manifest size. Actual disk image compression, signing and filesystem overhead can differ. No DMG was built. Of the painter sources, 4,812 bytes are shared. Host and view changes add 2,145 source bytes, giving +99,505 in production sources. Including tests and tools, the net Blood change is +106,155 bytes.
 
 ### Marginal cost by ID
 
@@ -72,12 +74,12 @@ Times are median milliseconds over seven passes of the release renderer, measure
 | 8 Alpenglow | 5,448 | 13,696 | 16,544 | 7,927 | 146.5 | 5.86 | 2.31 |
 | 9 First snow | 11,993 | 17,216 | 16,560 | 12,153 | 56.1 | 3.11 | 1.35 |
 | 10 Rain front | 6,557 | 8,064 | 16,544 | 2,772 | 81.8 | 3.19 | 1.29 |
-| 11 Spring blossom | 9,882 | 10,368 | 32 | 6,212 | 85.6 | 4.31 | 2.02 |
-| 12 Linen | 1,583 | 2,560 | 16,528 | 1,472 | 55.1 | 2.27 | 0.94 |
-| 13 Graphite | 1,462 | 1,600 | 0 | 529 | 43.1 | 2.27 | 0.96 |
-| All painters vs flat fill | 106,068 | 148,032 | 165,616 | 90,860 | 1,216.9 | 55.58 | 23.22 |
+| 11 Spring blossom | 10,580 | 11,008 | 32 | 6,733 | 63.2 | 3.27 | 1.52 |
+| 12 Linen | 1,453 | 3,008 | 16,528 | 1,435 | 47.2 | 2.02 | 0.80 |
+| 13 Graphite | 1,459 | 1,728 | 0 | 723 | 22.8 | 3.12 | 1.25 |
+| All painters vs flat fill | 106,633 | 149,248 | 165,616 | 91,538 | 1,166.4 | 55.12 | 22.88 |
 
-The last row sums medians. Only the selected wall paints on the launch fork. Night lake took 69.9 ms versus 55.6 ms here. The extra detail costs time. The old six previews together cost 12.83 ms at launch. The new previews cost zero paint time at launch and about 23 ms when opening the sheet. Full-size selection still paints synchronously after launch. Alpenglow at 146.5 ms is the first candidate to move off the UI thread.
+The last row sums medians. IDs 11–13 were remeasured after the surface and petal revisions. The other rows retain their original observations. Machine load varied across sessions, so small timing differences are inconclusive. Only the selected wall paints on the launch fork. Night lake took 69.9 ms versus 55.6 ms here. The extra detail costs time. The old six previews together cost 12.83 ms at launch. The new previews cost zero paint time at launch and about 23 ms when opening the sheet. Full-size selection still paints synchronously after launch. Alpenglow at 146.5 ms is the first candidate to move off the UI thread.
 
 ## Memory and sharpness
 
