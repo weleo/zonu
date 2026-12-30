@@ -27,9 +27,10 @@ ask() {
   code=$(curl -sS --max-time 60 -A "zonu-live-check" -D "$work/head" -o "$work/body" -w '%{http_code}' "$@") || code=000
 }
 head() { tr -d '\r' < "$work/head" | awk -v name="$1" 'BEGIN { IGNORECASE = 1 } { at = index($0, ":") } at && tolower(substr($0, 1, at - 1)) == name { sub(/^ +/, "", $0); print substr($0, at + 2) }' | tail -1; }
-leads() { # FROM TO
-  ask "$1"; same "$1 forwards for good" "$code" 308; same "$1 leads" "$(head location)" "$2"; same "$1 may be read by robots" "$(head x-robots-tag)" ""
+forwarded() { # Check the answer to the last request.
+  same "$1 forwards for good" "$code" 308; same "$1 leads" "$(head location)" "$2"; same "$1 may be read by robots" "$(head x-robots-tag)" ""
 }
+leads() { ask "$1"; forwarded "$1" "$2"; }
 fresh() { case $(head cache-control) in *immutable*) wrong "$1 may be kept although it changes" ;; *max-age=0*must-revalidate*|*no-cache*) count=$((count + 1)) ;; *) wrong "$1 has the cache rule \"$(head cache-control)\"" ;; esac; }
 
 home=https://zo.nu
@@ -55,6 +56,20 @@ same "and its page" "$(grep -c '<meta name="robots" content="noindex">' "$work/b
 
 # ---- Files ----
 
+# Old links may arrive on zo.nu unchanged, including a version stamp.
+while read -r from to; do
+  leads "$home$from" "$to"
+  ask "$home$to"; same "$to" "$code" 200
+  case $(head cache-control) in *immutable*) wrong "$to without a stamp is immutable" ;; esac
+  query="?v=0123456789&from=ding"
+  leads "$home$from$query" "$to$query"
+  ask "$home$to$query"; same "$to$query" "$code" 200
+  case $(head cache-control) in *max-age=31536000*immutable*) ;; *) wrong "$to$query isn't kept" ;; esac
+done <<'ASSETS'
+/ding.js /zonu.js
+/img/ding.m4a /img/done.m4a
+ASSETS
+
 ask "$home/robots.txt"; same robots.txt "$code" 200; same "robots.txt names the sitemap" "$(grep -c "^Sitemap: $home/sitemap.xml$" "$work/body")" 1
 ask "$home/changelog.xml"; same feed "$code" 200; same "feed is" "$(head content-type)" "application/atom+xml; charset=utf-8"; fresh feed
 ask "$home/"; for file in $(grep -oE '/(img|fonts)?/?[a-z0-9.-]+\.(css|js|webp|woff2)\?v=[0-9a-f]{10}' "$work/body" | sort -u | sed -n '1p;$p'); do
@@ -77,10 +92,29 @@ if [ -n "$other" ]; then
 fi
 if [ -n "$old" ]; then
   before=https://ding-gules.vercel.app list=releases/old-address/vercel.json
-  while IFS=$'\t' read -r from to; do leads "$before$from" "$to"; ask "$to"; same "$to" "$code" 200; done < <(jq -r '.redirects[] | [.source, .destination] | @tsv' $list)
+  # Rehearse the one-step rules strictly. The existing host also forwards paths
+  # verbatim. In that case verify the exact second hop, never an arbitrary chain.
+  while IFS=$'\t' read -r from to; do
+    ask "$before$from"
+    if [ -z "$via" ] && [ "$home$from" != "$to" ] && [ "$(head location)" = "$home$from" ]; then
+      forwarded "$before$from" "$home$from"
+      leads "$home$from" "${to#"$home"}"
+    else
+      forwarded "$before$from" "$to"
+    fi
+    ask "$to"; same "$to" "$code" 200
+  done < <(jq -r '.redirects[] | [.source, .destination] | @tsv' $list)
   leads "$before/?a=1" "$home/?a=1"
   ask "$before/Ding.dmg"; same Ding.dmg "$code" 200; same "Ding.dmg is the original" "$(shasum -a 256 "$work/body" | cut -d ' ' -f 1)" "${ZONU_OLD_SUM:-bab7ac9cbc9bf573f9575923f011cda91bccca861609fd809cea6372f008ddf1}"
-  for path in /there-is-no-such-page /releases/other /img/other.webp /Ding.dmg/x; do ask "$before$path"; same "$before$path" "$code" 404; done
+  for path in /there-is-no-such-page /releases/other /img/other.webp /Ding.dmg/x; do
+    ask "$before$path"
+    if [ -z "$via" ] && [ "$code" = 308 ]; then
+      forwarded "$before$path" "$home$path"
+      ask "$home$path"
+      if [ "$code" = 308 ]; then forwarded "$home$path" "$path/"; ask "$home$path/"; fi
+    fi
+    same "$before$path ends in 404" "$code" 404
+  done
 fi
 
 [ $bad = 0 ] || { echo "$bad of $((count + bad)) are wrong." >&2; exit 1; }
