@@ -13,8 +13,9 @@ fn glaze(mut out: Vec<u8>, k: u64, colour: Ink, alpha: f32) {
 }
 
 /// Short tapered cuts. The bends and the division of weight are set by the knots.
-/// Lay in the amber edge first so no line of light crosses a join in the bark.
-fn bough(mut out: Vec<u8>, p: Pasture, knots: [[f32; 3]], rim: bool) {
+/// The strip is opaque. Borrow its alpha bytes for the fraction of sky visible
+/// behind the wood, so overlapping cuts make one silhouette before lighting.
+fn bough(mut out: Vec<u8>, p: Pasture, knots: [[f32; 3]]) {
     for n in 1..knots.len {
         let a = knots[n - 1]
         let b = knots[n]
@@ -37,24 +38,44 @@ fn bough(mut out: Vec<u8>, p: Pasture, knots: [[f32; 3]], rim: bool) {
                 let wy = (p.y - j.to_f32()) / p.scale
                 let sway = noise2(345, wx * 0.093, wy * 0.12) - 0.5
                 let ripple = noise2(314, wx * 0.24, wy * 0.32) - 0.5
-                let dx = i.to_f32() - x + (1.98 * sway + 1.26 * ripple) * p.scale
-                let dy = row + (1.12 * sway - 1.55 * ripple) * p.scale
+                let rough = (0.28 + 0.72 * unit((wy - 14.0) / 44.0)) * p.scale
+                let dx = i.to_f32() - x + (1.98 * sway + 1.26 * ripple) * rough
+                let dy = row + (1.12 * sway - 1.55 * ripple) * rough
                 let t = unit((dx * u + dy * v) * span)
                 let r = std.f32.lerp(a[2], b[2], t) * p.scale
                 let d = square(dx - t * u) + square(dy - t * v)
                 if d >= square(r + 0.65) { continue }
                 let edge = r - std.f32.sqrt(d)
                 let k = ((j - p.band.first) * p.w + i) * 4
-                if rim {
-                    let sun = unit((wy - 2.0) * 0.09) * (0.68 + 0.31 * sway)
-                    glaze(mut out, k, ink(0xa34742), unit(edge + 0.6) * sun)
-                } else {
-                    let warm = unit((dx - t * u + 0.46 * (dy - t * v)) / (r + 0.1)) * unit(1.4 - edge / (2.5 * p.scale))
-                    let bark = noise(714, (i.to_f32() + j.to_f32() * 0.54) / (p.scale * 2.4))
-                    let c = mix(ink(0x21152d), ink(0x874042), unit(wy * 0.10) * warm * warm * (0.09 + 0.25 * bark))
-                    glaze(mut out, k, c, (edge + 0.6) * unit(2.0 * r))
-                }
+                let cover = unit(edge + 0.6) * unit(2.0 * r)
+                out[k + 3] = std.num.min(out[k + 3], (255.0 * (1.0 - cover) + 0.5).to_u8())
             }
+        }
+    }
+}
+
+/// Light falls from the right. Sample the unpainted mask ahead of each
+/// pixel, then restore its opacity. Only exposed bark catches the sunset.
+fn bark(mut out: Vec<u8>, p: Pasture) {
+    let reach = std.num.max(1u64, (1.4 * p.scale + 0.5).to_u64())
+    for j in p.band.first..p.band.end {
+        let y = (p.y - j.to_f32()) / p.scale
+        for i in 0..p.w {
+            let k = ((j - p.band.first) * p.w + i) * 4
+            if out[k + 3] == 255 { continue }
+            let cover = 1.0 - out[k + 3].to_f32() / 255.0
+            out[k + 3] = 255
+            let x = (i.to_f32() - p.x) / p.scale
+            let light = 0.0f32
+            for n in 1..reach * 2 + 1 {
+                if i + n >= p.w { break }
+                light += out[k + 4 * n + 3].to_f32() * (1.0 - (n - 1).to_f32() / (2.0 * reach.to_f32()))
+            }
+            let edge = light / (255.0 * (reach.to_f32() + 0.5))
+            let ridge = noise2(719, x * 0.17, y * 0.15)
+            let sun = pool((x - SUN_X) * 0.0021) * pool((y - SUN_Y) * 0.010) * ease(unit((y - 8.0) * 0.020))
+            let glow = sun * edge * (0.19 + 1.6 * square(ridge))
+            glaze(mut out, k, mix(ink(0x21152d), ink(0xffcd86), glow), cover)
         }
     }
 }
@@ -66,7 +87,7 @@ fn twig(mut out: Vec<u8>, p: Pasture, key: i32, x: f32, y: f32, u: f32, v: f32, 
     let xx = x + t * u - bend * v
     let yy = y + t * v + bend * u
     let tip = if depth == 0 { 0.14 } else { r * 0.61 }
-    bough(mut out, p, [[x, y, r], [xx, yy, r * 0.72], [x + u, y + v, tip]], false)
+    bough(mut out, p, [[x, y, r], [xx, yy, r * 0.72], [x + u, y + v, tip]])
     if depth == 0 { return }
     let turn = if hash(13, key, 2) < 0.5 { 1.0 } else { -1.0 }
     let k = 0.39 + hash(16, key, 7) * 0.32
@@ -74,47 +95,49 @@ fn twig(mut out: Vec<u8>, p: Pasture, key: i32, x: f32, y: f32, u: f32, v: f32, 
     twig(mut out, p, key * 2 + 1, x + u, y + v, 0.68 * u + turn * v * 0.23 + 2.0, 0.61 * v - turn * u * 0.42, tip, depth - 1)
 }
 
-fn skeleton(mut out: Vec<u8>, p: Pasture, rim: bool) {
+fn skeleton(mut out: Vec<u8>, p: Pasture) {
     // Buttresses and the old trunk. The long lower arm peels away before the leader turns.
-    bough(mut out, p, [[-28.0, -2.0, 1.0], [-12.0, 6.0, 5.0], [-5.0, 16.0, 8.0]], rim)
-    bough(mut out, p, [[-4.0, 16.0, 9.0], [9.0, 6.0, 6.0], [30.0, -4.0, 1.0]], rim)
+    bough(mut out, p, [[-28.0, -2.0, 1.0], [-12.0, 6.0, 5.0], [-5.0, 16.0, 8.0]])
+    bough(mut out, p, [[-4.0, 16.0, 9.0], [9.0, 6.0, 6.0], [30.0, -4.0, 1.0]])
     bough(mut out, p, [
-        [0.0, 0.0, 16.0], [-4.0, 14.0, 12.7], [-6.0, 29.0, 11.0], [-1.0, 42.0, 10.3]
+        [0.0, 0.0, 16.0], [-3.4, 13.0, 12.4], [-4.3, 24.0, 11.5], [-3.5, 32.0, 10.9]
+        [-0.6, 40.0, 10.3], [5.0, 47.5, 9.9]
         [14.0, 57.0, 9.5], [21.0, 68.0, 9.0], [33.0, 76.0, 8.4], [42.0, 89.0, 7.7]
         [45.0, 104.0, 6.1], [56.0, 118.0, 5.6], [54.0, 129.0, 4.8], [61.0, 144.0, 4.1]
         [76.0, 154.0, 3.6], [79.0, 171.0, 2.9], [97.0, 185.0, 1.8]
-    ], rim)
+    ])
     bough(mut out, p, [
         [33.0, 77.0, 6.9], [52.0, 87.0, 6.2], [71.0, 89.0, 5.5], [90.0, 99.0, 4.9]
         [101.0, 111.0, 4.4], [117.0, 118.0, 4.0], [140.0, 119.0, 3.4], [157.0, 125.0, 3.1]
         [174.0, 123.0, 2.6], [188.0, 131.0, 1.9], [210.0, 135.0, 1.2]
-    ], rim)
+    ])
     bough(mut out, p, [
         [114.0, 117.0, 3.7], [129.0, 134.0, 3.0], [134.0, 151.0, 2.7], [151.0, 168.0, 1.8]
         [168.0, 174.0, 1.2]
-    ], rim)
-    bough(mut out, p, [[150.0, 123.0, 2.2], [165.0, 112.0, 1.9], [181.0, 109.0, 1.3], [194.0, 101.0, 0.8]], rim)
+    ])
+    bough(mut out, p, [[150.0, 123.0, 2.2], [165.0, 112.0, 1.9], [181.0, 109.0, 1.3], [194.0, 101.0, 0.8]])
     bough(mut out, p, [
         [40.0, 87.0, 4.4], [28.0, 102.0, 3.8], [7.0, 108.0, 3.1], [-7.0, 120.0, 2.6]
         [-23.0, 122.0, 2.0], [-37.0, 137.0, 1.0]
-    ], rim)
-    bough(mut out, p, [[7.0, 108.0, 2.2], [-12.0, 104.0, 1.7], [-30.0, 108.0, 1.1], [-46.0, 105.0, 0.6]], rim)
-    bough(mut out, p, [[55.0, 122.0, 4.2], [38.0, 137.0, 3.5], [22.0, 141.0, 3.0], [9.0, 156.0, 2.1], [-8.0, 163.0, 1.4]], rim)
-    bough(mut out, p, [[38.0, 137.0, 2.6], [35.0, 151.0, 2.1], [42.0, 165.0, 1.6], [39.0, 181.0, 1.2]], rim)
-    bough(mut out, p, [[71.0, 150.0, 3.1], [88.0, 155.0, 2.4], [105.0, 168.0, 1.8], [125.0, 172.0, 1.2]], rim)
-    bough(mut out, p, [[79.0, 170.0, 2.4], [72.0, 181.0, 1.8], [74.0, 200.0, 1.2]], rim)
+    ])
+    bough(mut out, p, [[7.0, 108.0, 2.2], [-12.0, 104.0, 1.7], [-30.0, 108.0, 1.1], [-46.0, 105.0, 0.6]])
+    bough(mut out, p, [[55.0, 122.0, 4.2], [38.0, 137.0, 3.5], [22.0, 141.0, 3.0], [9.0, 156.0, 2.1], [-8.0, 163.0, 1.4]])
+    bough(mut out, p, [[38.0, 137.0, 2.6], [35.0, 151.0, 2.1], [42.0, 165.0, 1.6], [39.0, 181.0, 1.2]])
+    bough(mut out, p, [[71.0, 150.0, 3.1], [88.0, 155.0, 2.4], [105.0, 168.0, 1.8], [125.0, 172.0, 1.2]])
+    bough(mut out, p, [[79.0, 170.0, 2.4], [72.0, 181.0, 1.8], [74.0, 200.0, 1.2]])
 }
 
 /// Overlapping banks of leaves share a broken edge. Broad eddies part the crown,
 /// finer noise cuts windows of sky and lets the sunset through the outermost leaves.
 fn canopy(mut out: Vec<u8>, p: Pasture) {
-    let banks: [[f32; 4]; 18] = [
+    let banks: [[f32; 4]; 19] = [
         [-54.0, 112.0, 32.0, 21.0], [-39.0, 139.0, 43.0, 26.0], [-7.0, 163.0, 40.0, 24.0]
         [27.0, 185.0, 43.0, 24.0], [57.0, 194.0, 32.0, 30.0], [86.0, 219.0, 51.0, 27.0]
         [126.0, 232.0, 45.0, 20.0], [114.0, 194.0, 42.0, 29.0], [158.0, 205.0, 39.0, 29.0]
         [192.0, 184.0, 54.0, 26.0], [171.0, 162.0, 39.0, 24.0], [237.0, 169.0, 37.0, 22.0]
         [216.0, 143.0, 46.0, 24.0], [265.0, 139.0, 35.0, 22.0], [234.0, 113.0, 42.0, 24.0]
-        [202.0, 99.0, 32.0, 17.0], [16.0, 128.0, 28.0, 16.0], [59.0, 161.0, 23.0, 17.0]
+        [202.0, 99.0, 32.0, 17.0], [16.0, 128.0, 28.0, 16.0], [59.0, 161.0, 25.0, 18.0]
+        [73.0, 136.0, 12.0, 7.0]
     ]
     for j in p.band.first..p.band.end {
         let y = (p.y - j.to_f32()) / p.scale
@@ -129,39 +152,43 @@ fn canopy(mut out: Vec<u8>, p: Pasture) {
                 let u = (x - bank[0]) / bank[2] - 0.40 * v
                 mass = std.f32.max(mass, 1.68 - square(v) - square(u))
             }
-            if mass <= 0.0 { continue }
+            if mass <= 0.25 { continue }
             let drift = x - 0.24 * y
             let a = noise2(72, drift * 0.054, y * 0.069)
             let b = noise2(476, drift * 0.14, y * 0.17)
             let c = noise2(215, drift * 0.37, y * 0.46)
             let d = noise2(18, drift * 0.73, y * 0.93)
-            let density = mass + 1.20 * a + 0.99 * b + 0.82 * c + 0.64 * d - 2.71
-            if density <= -0.21 { continue }
-            let sun = unit(0.52 + 0.0016 * x - 0.49 * density)
-            let colour = mix(ink(0x21162e), ink(0x954046), square(sun) * (0.42 + 0.5 * c))
-            glaze(mut out, ((j - p.band.first) * p.w + i) * 4, colour, 0.52 + density * 2.55)
+            let detail = 0.68 + 0.32 * unit(2.0 * mass - 1.0)
+            let body = mass * unit(2.3 * mass - 0.59) + 1.17 * a + 0.94 * b - 1.96
+            let density = body + detail * (0.72 * (c - 0.5) + 0.53 * (d - 0.5))
+            if density <= -0.115 { continue }
+            let sun = pool((x - SUN_X) * 0.004) * pool((y - SUN_Y) * 0.008)
+            let thin = unit(1.04 - 1.88 * density) * unit(1.18 - 0.37 * mass)
+            let shade = mix(ink(0x21162e), ink(0x5f2940), 0.41 * b * (0.5 + sun))
+            let colour = mix(shade, ink(0xffc48b), sun * thin * (0.22 + 0.62 * c))
+            glaze(mut out, ((j - p.band.first) * p.w + i) * 4, colour, 0.51 + density * 4.45)
         }
     }
 }
 
 fn oak(mut out: Vec<u8>, p: Pasture) {
     if p.y - 280.0 * p.scale - 1.0 > p.band.end.to_f32() || p.y + 18.0 * p.scale + 1.0 < p.band.first.to_f32() { return }
-    let shoots: [[f32; 5]; 23] = [
+    let shoots: [[f32; 5]; 22] = [
         [-46.0, 105.0, -17.0, 5.0, 0.9], [-37.0, 137.0, -4.0, 12.0, 1.2], [-23.0, 122.0, -2.0, 14.0, 1.4]
         [-8.0, 163.0, 2.0, 18.0, 1.4], [9.0, 156.0, 12.0, 12.0, 1.6], [39.0, 181.0, -8.0, 11.0, 1.4]
         [74.0, 200.0, 12.0, 15.0, 1.4], [97.0, 185.0, 9.0, 22.0, 1.9], [125.0, 172.0, 18.0, 15.0, 1.4]
         [151.0, 168.0, 6.0, 16.0, 1.6], [168.0, 174.0, 21.0, 7.0, 1.4], [210.0, 135.0, 24.0, 1.0, 1.5]
         [188.0, 131.0, 13.0, 18.0, 1.4], [194.0, 101.0, 16.0, 0.0, 1.1], [174.0, 123.0, 7.0, 19.0, 1.4]
-        [134.0, 151.0, -4.0, 15.0, 1.4], [28.0, 102.0, -9.0, 14.0, 1.4], [88.0, 155.0, 16.0, 1.0, 1.2]
-        [90.0, 99.0, 9.0, 11.0, 1.2], [117.0, 118.0, 19.0, -6.0, 1.25], [45.0, 104.0, -8.0, 13.0, 1.0]
-        [56.0, 118.0, 12.0, 11.0, 1.25], [21.0, 68.0, -3.0, 7.0, 1.1]
+        [134.0, 151.0, -4.0, 15.0, 1.4], [28.0, 102.0, -9.0, 14.0, 1.4], [88.0, 155.0, 8.0, 6.0, 1.0]
+        [90.0, 99.0, 7.0, 9.0, 0.9], [117.0, 118.0, 9.0, -2.5, 0.8], [45.0, 104.0, -8.0, 13.0, 1.0]
+        [56.0, 118.0, 9.0, 12.0, 0.9]
     ]
     for i in 0..shoots.len() {
         let s = shoots[i]
-        twig(mut out, p, i.to_i32() + 41, s[0], s[1], s[2], s[3], s[4], 3)
+        twig(mut out, p, i.to_i32() + 41, s[0], s[1], s[2], s[3], s[4], if i >= 17 { 2 } else { 3 })
     }
-    skeleton(mut out, Pasture { x: p.x + 0.94 * p.scale, y: p.y + 0.34 * p.scale, ..p }, true)
-    skeleton(mut out, p, false)
+    skeleton(mut out, p)
+    bark(mut out, p)
     canopy(mut out, p)
 }
 
@@ -172,6 +199,9 @@ fn meadow(x: f32, root: f32) -> f32 {
 
 const ROOT: f32 = 0.424
 const GLOW: f32 = 0.72
+// The glow in the tree's local coordinates.
+const SUN_X: f32 = (GLOW - ROOT) * 1000.0
+const SUN_Y: f32 = 82.0
 const SUNSET_SEED: u32 = 43
 
 fn pasture_hills(w: u64, h: u64) -> Vec<[f32; 5]> {
@@ -221,7 +251,7 @@ fn sunset(w: u64, h: u64, band: Band, hills: [[f32; 5]], mut out: Vec<u8>) {
             if up > 0.0 && up < 16.0 {
                 let lean = x - 0.001 * up * (0.25 + 0.53 * noise(17, x * 72.0))
                 let tuft = noise(713, lean * 28.0) * noise(313, lean * 106.0)
-                let blade = square(noise(35, lean * 990.0)) * (2.0 + 19.0 * tuft)
+                let blade = square(noise(35, lean * 990.0)) * (2.0 + 15.0 * tuft / (1.0 + 0.63 * square(tuft)))
                 c = mix(c, ink(0x27172e), (blade - up) * 0.76 + 0.35)
             }
             push(mut out, c, grain(i, j))
