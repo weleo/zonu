@@ -24,8 +24,9 @@ Ding is inspired by Wunderlist 3. It isn't affiliated with Microsoft or Wunderli
 Download Ding from [its website](https://ding-gules.vercel.app). It needs a Mac with Apple silicon and macOS 15 or later. macOS stops the first
 start, because Ding isn't notarised yet: allow it in System Settings → Privacy & Security. The website shows how.
 
-0.1.0 is the only version so far, and Ding doesn't update itself. A changelog, a list of all versions and a nightly build are being worked
-on: [docs/releasing.md](docs/releasing.md).
+That is the stable version. **Ding Nightly** is for trying what comes next: built from the newest state of `main`, with an icon and to-dos of its
+own, so it can be installed beside Ding. The first nightly isn't out yet. Neither of the two updates itself.
+[docs/releasing.md](docs/releasing.md) says where all versions are listed.
 
 ## How fast it is
 

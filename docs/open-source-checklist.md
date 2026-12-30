@@ -26,7 +26,7 @@ What has to happen before this repository is public, and what follows. State of 
 
 | | Item | Status | Who |
 | --- | --- | --- | --- |
-| 12 | `CHANGELOG.md` (pull request 7), `releases/README.md` and `releases/releases.json` (pull request 9). `docs/releasing.md` already links to them | waiting | us |
+| 12 | `CHANGELOG.md` (pull request 7), `releases/README.md` and `releases/releases.json` (there with pull request 9). `docs/releasing.md` links to them | waiting | us |
 | 13 | First published speed numbers (pull request 8): README, "How fast it is", and `docs/benchmarks.md` | waiting | us |
 | 14 | Once those are merged and online: say so in `docs/releasing.md`, `docs/benchmarks.md` and the README, which now call them pending | waiting | us |
 | 15 | Link to the source and the licence on the website | open | us |
