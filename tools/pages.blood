@@ -9,6 +9,9 @@ const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June
 pub struct Source {
     pub book: ding.agree.Listing
     pub log: Vec<ding.changelog.Section>
+    /// Whether the list is newer than CHANGELOG.md. A nightly or a way back leaves the pages of the website as they are and
+    /// only brings the list along, whose notes are the later word then.
+    pub newer: bool = false
     /// Whether /speed/ is there already.
     pub speed: bool = false
     /// Made up, to see how the pages will look.
@@ -120,6 +123,8 @@ fn entry(e: Entry) -> str {
 /// What Unreleased has in CHANGELOG.md that the nightly to try doesn't have yet.
 fn coming(s: Source) -> str {
     if s.log.is_empty() || !s.log[0].version.is_empty() { return "" }
+    // Then the nightly was made after this CHANGELOG.md, not before it.
+    if s.newer && s.book.nightly() is .Some(_) { return "" }
     let in_it: Vec<str> = []
     if s.book.nightly() is .Some(i) { for (_, lines) in s.book.releases[i].notes.lists() { for l in lines { in_it.push(l.clone()) } } }
     let left = ding.changelog.Section {}
@@ -154,20 +159,27 @@ fn night(s: Source, i: u64) -> str {
     entry(.{ id: move v, name: "Ding ${safe(r.version.split("-")[0])} Nightly", channel: "nightly", day: r.day(), body: move body })
 }
 
+/// What CHANGELOG.md says of a version, with its links and pictures. Without the changes if the list has other ones by now.
+fn written(s: Source, r: ding.agree.Release) -> ding.changelog.Section {
+    let .Some(at) = s.log.find_index({ x => x.version == r.version }) else { return ding.changelog.Section { version: r.version.clone() } }
+    let section = s.log[at].clone()
+    if section.notes() != r.notes { section.groups = [] }
+    section
+}
+
 /// Every version that is listed, newest first, so that each can be linked to.
 pub fn changelog(s: Source) -> str {
     let out = coming(s)
     for i in 0..s.book.releases.len() {
         let r = s.book.releases[i]
         if !r.is_stable() { out.push(night(s, i)); continue }
-        let .Some(at) = s.log.find_index({ x => x.version == r.version }) else { continue }
-        let section = s.log[at]
+        let section = written(s, r)
         let body = ""
         if r.yanked { body.push(withdrawn(s)) }
         for p in section.intro { body.push("<p>${rich(s, p)}</p>\n") }
-        body.push(groups(s, section, "h3"))
+        body.push(if section.is_empty() { noted(r.notes, "h3") } else { groups(s, section, "h3") })
         body.push(measured(s, r))
-        out.push(entry(.{ id: section.version.clone(), name: "Ding ${section.version}", channel: r.channel.clone(), day: r.day(), body: move body }))
+        out.push(entry(.{ id: r.version.clone(), name: "Ding ${r.version}", channel: r.channel.clone(), day: r.day(), body: move body }))
     }
     out
 }
@@ -197,14 +209,15 @@ fn news(s: Source) -> str {
     let r = s.book.releases[s.book.stable() ?? 0]
     // Between the two comments other versions may be named, so tools/claims.blood doesn't compare what is said there.
     let out = "<h2>New in ${r.version}</h2>\n<!-- notes -->\n"
-    for section in s.log {
-        if section.version != r.version { continue }
-        if !section.intro.is_empty() { out.push("<p>${rich(s, section.intro[0])}</p>\n") } else {
-            out.push("<ul>\n")
-            let left: u64 = 4
-            for g in section.groups { for l in g.lines { if left > 0 { left -= 1; out.push("<li>${rich(s, l.text)}</li>\n") } } }
-            out.push("</ul>\n")
-        }
+    let section = written(s, r)
+    if !section.intro.is_empty() { out.push("<p>${rich(s, section.intro[0])}</p>\n") } else {
+        let lines: Vec<str> = []
+        for g in section.groups { for l in g.lines { lines.push(rich(s, l.text)) } }
+        if lines.is_empty() { for (_, all) in r.notes.lists() { for l in all { lines.push(safe(l)) } } }
+        lines.truncate(4)
+        out.push("<ul>\n")
+        for l in lines { out.push("<li>$l</li>\n") }
+        out.push("</ul>\n")
     }
     out.push("<!-- /notes -->\n<p><a href=\"/changelog/#${r.version}\">Everything in ${r.version}</a></p>")
     out
@@ -374,15 +387,15 @@ pub fn misplaced(from: str, words: str, list: str) -> Option<str> {
 }
 
 /// Everything the pages need to know, or what is wrong.
-fn gather(out: str, from: str) -> Result<Source, str> needs { std.sys.Fs } {
+fn gather(out: str, from: str, newer: bool) -> Result<Source, str> needs { std.sys.Fs } {
     let words = try { std.sys.Fs.read_text(std.path.join(from, "CHANGELOG.md"))? } catch { _ => return .Err("can't read CHANGELOG.md") }
     let log = try { ding.changelog.read(words)? } catch { ding.changelog.Bad { line, why } => return .Err("CHANGELOG.md:$line: $why") }
     let list = try { std.sys.Fs.read_text(std.path.join(from, "releases/releases.json"))? } catch { _ => return .Err("can't read releases/releases.json") }
     if misplaced(from, words, list) is .Some(why) { return .Err(move why) }
     let book = try { std.json.decode<ding.agree.Listing>(list)? } catch { e => return .Err("releases/releases.json: ${e.format()}") }
-    let wrong = ding.agree.problems(book, log)
+    let wrong = if newer { ding.agree.unfit(book, log) } else { ding.agree.problems(book, log) }
     if !wrong.is_empty() { return .Err(std.text.join(wrong, "\n")) }
-    let s = Source { book: move book, log: move log, speed: std.sys.Fs.exists(std.path.join(out, "speed/index.html")) ?? false, sample: from != "." }
+    let s = Source { book: move book, log: move log, speed: std.sys.Fs.exists(std.path.join(out, "speed/index.html")) ?? false, sample: from != ".", newer }
     for f in std.sys.Fs.list(std.path.join(out, "img")) ?? [] { s.pictures.push("/img/${f.name}") }
     let sizes: Vec<(str, u32, u32)> = []
     for section in s.log { for g in section.groups { for l in g.lines {
@@ -404,7 +417,9 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
             return 2
         }
         let out = args[0].clone()
-        let s = match move gather(out, if args.len() > 1 { args[1].clone() } else { "." }) {
+        // site/deploy.sh says so when it puts another list into the pages of an earlier commit.
+        let newer = (try std.os.env("DING_LIST_IS_NEWER")).ok() == .Some("1")
+        let s = match move gather(out, if args.len() > 1 { args[1].clone() } else { "." }, newer) {
             .Ok(s) => s
             .Err(why) => { std.sys.Stdio.eprintln(why); return 1 }
         }
