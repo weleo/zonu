@@ -1,18 +1,23 @@
-// Whatever changes the to-dos is heard, as in the app. Decoded on the first user gesture, to be ready in time.
+// Whatever changes the to-dos is heard, as in the app. The sounds load as soon as someone is there: a mouse that
+// moves or a page that scrolls comes long before the first click. On a phone the first sign may be the tap that rings
+// the bell, so there that one sound loads once the page is done. They are decoded on the first user gesture.
 const Audio = window.AudioContext || window.webkitAudioContext
 const sound = document.querySelector('.sound')
+const names = ['ding', 'starred', 'unstarred', 'added', 'reopened']
 const files = {}
-for (const name of ['ding', 'starred', 'unstarred', 'added', 'reopened']) {
-  files[name] = fetch(`/img/${name}.m4a`).then(r => r.arrayBuffer()).catch(() => null)
-}
 const sounds = {}
 let context
 
+function load(...some) {
+  if (Audio) for (const name of some) files[name] ??= fetch(`/img/${name}.m4a`).then(r => r.arrayBuffer()).catch(() => null)
+}
+
 function wake() {
   if (!Audio) return
+  load(...names)
   if (!context) {
     context = new Audio({ latencyHint: 'interactive' })
-    for (const name in files) sounds[name] = files[name].then(decode).catch(() => null)
+    for (const name of names) sounds[name] = files[name].then(decode).catch(() => null)
   }
   if (context.state === 'suspended') context.resume()
 }
@@ -35,8 +40,9 @@ async function ring(name) {
   player.start(0, it.from)
 }
 
-addEventListener('pointerdown', wake, { once: true })
-addEventListener('keydown', wake, { once: true })
+for (const sign of ['pointermove', 'touchstart', 'scroll']) addEventListener(sign, () => load(...names), { once: true, passive: true })
+if (matchMedia('(hover: none)').matches) addEventListener('load', () => load('ding'))
+for (const gesture of ['pointerdown', 'keydown']) addEventListener(gesture, wake, { once: true })
 sound.hidden = !Audio
 sound.addEventListener('click', () => {
   const on = sound.ariaPressed !== 'true'
@@ -91,14 +97,14 @@ for (const button of scenes.children) {
   const first = button === scenes.firstElementChild
   const image = first ? night.querySelector('img') : new Image()
   image.alt = ''
-  function load() {
+  function fetchImage() {
     if (!image.src) image.src = button.dataset.src
   }
-  button.addEventListener('pointerenter', load)
-  button.addEventListener('focus', load)
+  button.addEventListener('pointerenter', fetchImage)
+  button.addEventListener('focus', fetchImage)
   button.addEventListener('click', async () => {
     wanted = button
-    load()
+    fetchImage()
     try {
       await image.decode()
     } catch {
