@@ -32,6 +32,7 @@ German is kept here only. There is no German site or app.
 | `og:description` | A tiny, fast to-do list for the Mac. Free, no account, and your to-dos stay on your Mac. |
 | `og:image:alt` | Open in no time. Zonu’s window with a to-do list, in front of a lake at night. |
 | JSON-LD description | A tiny, fast to-do list for the Mac. |
+| `twitter:title`, `twitter:description` | the same as `og:title` and `og:description`, on every page |
 | Share sheet title | Zonu for Mac |
 
 No milliseconds here: the Mac and the method wouldn't be next to them.
@@ -205,7 +206,7 @@ The rest of #8's page keeps its words, with the name changed. Measurements of Di
 
 | Where | Text |
 | --- | --- |
-| Title | Download Zonu for Mac: stable and nightly versions |
+| Title | Download Zonu for Mac: stable and nightly versions. Without a nightly: Download Zonu for Mac |
 | Description | The current version of Zonu for the Mac, with its size, requirements and checksum, how to open it the first time, and earlier versions. |
 
 > ## Get Zonu
@@ -227,6 +228,16 @@ as that is switched off.
 
 Changelog: title "What’s new in Zonu: the changelog", heading "What’s new in Zonu", first line "Every change you’d notice, newest version
 first."
+
+## Not found
+
+Title: Zonu: page not found
+
+> # Not on the list
+>
+> There’s no page at this address.
+>
+> **Go to zo.nu**
 
 ## In the app
 
