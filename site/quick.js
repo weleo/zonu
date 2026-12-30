@@ -28,17 +28,24 @@ const OPEN = /(?:^|\s)(?:a|about|after|am|an|and|are|around|as|at|before|between
 const HALF = /\bevery(?: \S+){0,2} (?:\S*day|weekend|(?:day|week|month|year|hour|minute)s?|morning|afternoon|evening|night)$/i
 const FEAST = new RegExp(`(?:^|\\s)(?:${DAYS.join('|')}|ash|black|bloody|blue|cyber|easter|fat|freaky|good|palm|ruby|super)$`, 'i')
 
-// A date that only the app can read, and then something this page can: "Dentist 3 Jan at 9". Better none than a wrong one.
-const MONTH = '(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*'
-const DATED = new RegExp(`(?:^|\\s)(?:\\d\\S* ${MONTH}(?:,? \\d{4})?|${MONTH}\\.? \\d\\S*(?: \\d{4})?|\\d+[./-]\\d\\S*|next week|${DAYS.join('|')})[.,]?$`, 'i')
-const SHORT = /(?:^|\s)(?:mon|tues?|wed|thu|thurs?|fri|sat|sun)[.,]?$/i
+// A date that only the app can read has to keep the page from making up another one: "Dentist 3 Jan at 9", "On 3 Jan dentist
+// at 9". Months count as whole words, so that "2 markers" stay markers.
+const MONTH = "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![\\w'\u2019])"
+const DATED = `(?:^|[^\\w.])(?:\\d\\d?(?:st|nd|rd|th)?[ .,-]*(?:of )?${MONTH}|${MONTH}[ .,-]*\\d+(?:st|nd|rd|th)?|\\d{4}-\\d\\d?-\\d\\d?|\\d\\d?([./-])\\d\\d?\\1\\d{2,4}|\\d\\d?\\. ?\\d\\d?\\.|[0-3]?\\d/[0-3]?\\d|${DAYS.join('|')}|next week|in \\S+ (?:minute|hour|day|week|month|year)s?)(?![\\w'\u2019])(?:,? \\d{4})?[.,;:!)]*`
+// These may be something else, and only count when the page found no day of its own.
+const SHORT = '(?:mon|tues?|weds?|thu|thurs?|fri|sat|sun)'
+const VAGUE = new RegExp(`^(?:every|${SHORT})[.,:]? |(?:\\(|(?:^|\\s)(?:on|by) )(?:the \\d|${SHORT}\\b)|(?:^|[\\s(])(?:(?:in|of) ${MONTH}|(?:today|tonight|tomorrow|(?:next|this) (?:weekend|month|year))(?![\\w'\u2019])|(?:${SHORT}[.,]?|\\d+(?:[./-]\\d\\S*|st|nd|rd|th))$)`, 'i')
 
 // Whether the words in front of a date can stand without it.
 function stands(title, found) {
   const { day, time, repeat } = found
   if (deutsch && !deutsch.stands(title, found)) return false
   if (OPEN.test(title) || HALF.test(title)) return false
-  if (DATED.test(title) || !day && SHORT.test(title)) return false
+  if (EVERY.test(title.toLowerCase())) return false
+  // Without a day of its own, a date anywhere in the title is the one that is meant. With one, only a date right before it is.
+  if (new RegExp(day ? `${DATED}$` : DATED, 'i').test(title)) return false
+  // "Gym Thu next week"
+  if ((!day || day.days > 6 && !day.named) && VAGUE.test(title)) return false
   // "Monday - Friday" and "5pm - 6pm" are spans; "Call Mum - tomorrow" isn't one.
   if (/(?:^|day|\b\d\S*)\s*[-\u2013\u2014]$/i.test(title)) return false
   if (day?.named && FEAST.test(title)) return false

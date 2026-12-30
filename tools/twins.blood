@@ -4,16 +4,29 @@ namespace zonu.twins
 
 /// Pages that are there once for everybody. A page that should stay English only, such as one about measurements, goes here.
 const ALONE: [str; 1] = ["/404.html"]
-/// What a page has as often as its twin, in the same order.
-const PARTS: [str; 11] = ["section", "article", "nav", "figure", "img", "form", "input", "kbd", "template", "script", "dialog"]
-/// The same, and where one page has words the other one needs some too.
-const FILLED: [str; 15] = ["title", "h1", "h2", "h3", "p", "li", "dt", "dd", "a", "button", "summary", "small", "label", "b", "time"]
+/// Where a line may break, what is set in italics and which word is in another language depends on the words. Everything else a page has as often as its twin, in
+/// the same order.
+const FREE: [str; 4] = ["wbr", "br", "em", "i"]
 /// The words for zonu.js and quick.js on the German pages.
 const WORDS: str = "/deutsch.js"
-/// What people read without seeing it written, or before they type.
-const SPOKEN: [str; 4] = ["alt", "aria-label", "title", "placeholder"]
+/// What people read or hear without it being the text of a tag, such as what stands in a field before they type.
+const SPOKEN: [str; 10] = ["alt", "aria-label", "title", "placeholder", "value", "label", "aria-description", "aria-valuetext", "aria-placeholder", "aria-roledescription"]
 /// What is the same in every language: names, and words that German has too.
 const SAME: [str; 14] = ["Zonu", "Nightly", "Leonard", "Weise", "Blood", "Fernsehturm", "Mac", "Chip", "Version", "Download", "System", "SHA-256", "control", "option"]
+
+/// Whether there is no text between the tag at `at` and the one that closes it. A tag that nothing closes can't have any.
+priv fn is_empty(bits: Vec<zonu.html.Bit>, at: u64) -> bool {
+    if !bits[at].text.trim().is_empty() { return false }
+    let shut = "/${bits[at].name}"
+    let deep: u64 = 1
+    for i in at + 1..bits.len() {
+        if bits[i].name == bits[at].name { deep += 1 }
+        if bits[i].name == shut { deep -= 1 }
+        if deep == 0 { return true }
+        if !bits[i].text.trim().is_empty() { return false }
+    }
+    false
+}
 
 /// The next part of a page from `from` on: where it is, and it with its place, what is said of it, and whether it has words, as
 /// in "button aria-label", "h2 #steps" or "p without words". Nothing at the end. What only one language has on purpose is
@@ -24,15 +37,15 @@ priv fn part(bits: Vec<zonu.html.Bit>, from: u64) -> (u64, str) {
         let b = bits[i]
         if b.name.starts_with("!only here") { away = true }
         if b.name == "!/only here" { away = false }
-        if away || b.name.starts_with("/") || b.name.starts_with("!") { continue }
+        if away || b.name.is_empty() || b.name.starts_with("/") || b.name.starts_with("!") { continue }
         let id = b.get("id") ?? ""
-        let filled = FILLED.any({ x => x == b.name })
-        if !filled && !PARTS.any({ x => x == b.name }) && id.is_empty() { continue }
+        let free = FREE.any({ x => x == b.name }) || b.name == "span" && b.get("lang") is .Some(_)
+        if id.is_empty() && free && !SPOKEN.any({ key => b.get(key) is .Some(_) }) { continue }
         // Only the German pages load the words for their scripts. check_scripts looks at that.
         if b.name == "script" && b.get("src") is .Some(src) && src.starts_with(WORDS) { continue }
         let line = if id.is_empty() { b.name.clone() } else { "${b.name} #$id" }
         for key in SPOKEN { if b.get(key) is .Some(v) { line.push(if v.trim().is_empty() { " with an empty $key" } else { " $key" }) } }
-        if filled && zonu.html.inside(bits, i).is_empty() { line.push(" without words") }
+        if is_empty(bits, i) { line.push(" without words") }
         return (i, move line)
     }
     (bits.len(), "")
@@ -209,30 +222,91 @@ pub fn chooses(text: str) -> bool {
 
 // ---- Drafts ----
 
-/// `text` as only its letters and digits, without tags, codes and signs, so that no change of its form hides it. With `tags`
-/// what stands in tags stays, such as a description.
-priv fn letters(text: str, tags: bool) -> str {
-    let out = str.with_capacity(text.len())
-    let inside = false
-    let i: u64 = 0
-    while i < text.len() {
-        let b = text.byte(i)
-        let next = i + 1
-        if b == '&' {
-            // The feed has its tags as codes, and may have the signs in them as codes of codes.
-            while text[next..].starts_with("amp;") { next += 4 }
-            if text[next..].starts_with("lt;") { b = '<'; next += 3 } else if text[next..].starts_with("gt;") { b = '>'; next += 3 } else {
-                // A code such as &uuml; is no more there than the letter itself, which isn't one of these either.
-                let end = next
-                while end < text.len() && end < next + 9 && (std.text.is_ascii_alnum(text.byte(end)) || text.byte(end) == '#') { end += 1 }
-                if end < text.len() && text.byte(end) == ';' { next = end + 1 }
-            }
-        }
-        if b == '<' && !tags { inside = true }
-        if b == '>' { inside = false }
-        if !inside && std.text.is_ascii_alnum(b) { out.push_byte(std.text.ascii_lower(b)) }
+/// How many words in a row give a draft away. Fewer could be in any text, and more would miss a sentence that was changed.
+const ROW: u64 = 5
+/// No tag is longer. What looks like one and goes on for longer is a sign in a script, as in `i < n`.
+const TAG: u64 = 600
+
+priv fn number(text: str, base: i64) -> i64 {
+    let out: i64 = 0
+    for i in 0..std.num.min(text.len(), 7) {
+        let b = std.text.ascii_lower(text.byte(i))
+        out = out * base + (if b >= 'a' { b.to_i64() - 87 } else { b.to_i64() - 48 })
+    }
+    out
+}
+
+priv fn is_hex(b: u8) -> bool { let l = std.text.ascii_lower(b); l >= '0' && l <= '9' || l >= 'a' && l <= 'f' }
+
+/// The sign at `at` and where the next one begins, also if it is written as a code: `&lt;`, `&#105;`, `\u003c`, `\n`. What
+/// isn't ASCII is 0.
+priv fn sign(text: str, at: u64) -> (u8, u64) {
+    let b = text.byte(at)
+    let i = at + 1
+    let end = i
+    let base: i64 = 10
+    if b == '&' {
+        // The feed has codes of codes.
+        while text[i..].starts_with("amp;") { i += 4 }
+        if text[i..].starts_with("lt;") { return ('<', i + 3) }
+        if text[i..].starts_with("gt;") { return ('>', i + 3) }
+        let plain = !text[i..].starts_with("#")
+        if !plain { i += 1 }
+        if !plain && (text[i..].starts_with("x") || text[i..].starts_with("X")) { i += 1; base = 16 }
+        end = i
+        while end < text.len() && end < i + 8 && std.text.is_ascii_alnum(text.byte(end)) { end += 1 }
+        if end == i || end >= text.len() || text.byte(end) != ';' { return (b, at + 1) }
+        // A letter with a name, such as &uuml;, is none of ours.
+        if plain { return (0, end + 1) }
+    } else if b == '\\' && i < text.len() {
+        let kind = text.byte(i)
+        if kind != 'u' && kind != 'x' { return (0, if "nrtbfv0".contains(text[i..i + 1]) { i + 1 } else { i }) }
+        i += 1
+        base = 16
+        let long = kind == 'u' && text[i..].starts_with("{")
+        if long { i += 1 }
+        let most: u64 = if long { 6 } else if kind == 'u' { 4 } else { 2 }
+        end = i
+        while end < text.len() && end < i + most && is_hex(text.byte(end)) { end += 1 }
+        if end == i { return (0, i) }
+        let n = number(text[i..end], base)
+        return (if n < 128 { n.to_u8() } else { 0 }, if long { end + 1 } else { end })
+    } else { return (if b < 128 { b } else { 0 }, i) }
+    let n = number(text[i..end], base)
+    (if n < 128 { n.to_u8() } else { 0 }, end + 1)
+}
+
+/// Where the tag that begins with the `<` before `from` is over. `from` if it is only a sign.
+priv fn behind(text: str, from: u64) -> u64 {
+    if from >= text.len() || !(std.text.is_ascii_alnum(text.byte(from)) || text.byte(from) == '/' || text.byte(from) == '!') { return from }
+    let i = from
+    while i < text.len() && i < from + TAG {
+        let (b, next) = sign(text, i)
+        if b == '>' { return next }
         i = next
     }
+    from
+}
+
+/// Whether the letters of `text` from `at` on are `want`, whatever tags, codes and signs stand between them.
+priv fn follows(text: str, at: u64, want: str) -> bool {
+    let i = at
+    let k: u64 = 0
+    while k < want.len() {
+        if i >= text.len() { return false }
+        let (b, next) = sign(text, i)
+        i = if b == '<' { behind(text, next) } else { next }
+        if !std.text.is_ascii_alnum(b) { continue }
+        if std.text.ascii_lower(b) != want.byte(k) { return false }
+        k += 1
+    }
+    true
+}
+
+/// `text` as only its ASCII letters and digits. Umlauts may be written in many ways, and nothing hangs on them.
+priv fn letters(text: str) -> str {
+    let out = str.with_capacity(text.len())
+    for b in std.bytes.of_str(text) { if std.text.is_ascii_alnum(b) { out.push_byte(std.text.ascii_lower(b)) } }
     out
 }
 
@@ -242,17 +316,27 @@ pub fn drafts(copy: str) -> Vec<str> {
     let parts = copy.split("<!-- draft -->")
     for i in 1..parts.len() {
         let words = std.text.join([std.text.strip_prefix(x.trim(), ">") ?? x.clone() for x in parts[i].split("<!-- /draft -->")[0].split("\n")], " ")
-        for s in words.split(". ") { if letters(s, true).len() >= 15 { out.push(s.trim().clone()) } }
+        for s in words.split(". ") { if letters(s).len() >= 15 { out.push(s.trim().clone()) } }
     }
     out
 }
 
-/// Which of `drafts` are in `text`, however it is written there.
+/// What gives `draft` away: every five words in a row, or all of it when it is shorter.
+priv fn rows(draft: str) -> Vec<str> {
+    let words = [letters(w) for w in zonu.html.words(draft) if !letters(w).is_empty()]
+    if words.len() <= ROW { return [std.text.join(words, "")] }
+    let all = [std.text.join([words[k].clone() for k in i..i + ROW], "") for i in 0..words.len() - ROW + 1]
+    [x.clone() for x in all if x.len() >= 15]
+}
+
+/// Which of `drafts` are in `text`, however it is written there: also in a script, with tags inside or with a word changed.
+/// Every place in `text` is looked at on its own, so that nothing before it can hide it.
 pub fn leaked(text: str, drafts: Vec<str>) -> Vec<str> {
-    let out: Vec<str> = []
-    for tags in [false, true] {
-        let whole = letters(text, tags)
-        for d in drafts { if !out.contains(d) && whole.contains(letters(d, true)) { out.push(d.clone()) } }
-    }
-    out
+    [d.clone() for d in drafts if rows(d).any({ row => is_in(text, row) })]
+}
+
+priv fn is_in(text: str, row: str) -> bool {
+    let first = row.byte(0)
+    for i in 0..text.len() { if std.text.ascii_lower(text.byte(i)) == first && follows(text, i, row) { return true } }
+    false
 }

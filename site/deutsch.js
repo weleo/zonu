@@ -18,9 +18,13 @@ window.deutsch = (() => {
   // "Training jeden Werktag" and then a time: half of it would be worse than nothing.
   const HALB = /(?:^|\s)(?:jede[nrs]?|alle)(?: \S+){0,2} (?:\S*tage?|mittwoch|wochen?|wochenende|monate?|jahre?|stunden?|minuten?|morgen|abend)$/i
   const SPANNE = new RegExp(`(?:^|${tage}|\\d\\S*)\\s*[-\u2013\u2014]$`, 'i')
-  // A date that only the app can read, and then something this page can: "Zahnarzt am 24.12.27 um 9", "Anruf am Mo um 10".
-  const DATUM = /(?:\d\.\s?(?:\d*\.?\d*|(?:jan|feb|mär|apr|jun|jul|aug|sept?|okt|nov|dez)\.?)|\d[-\/]\d+|\d{4}|januar|februar|märz|april|mai|juni|juli|august|september|oktober|november|dezember|in \S+ (?:tag|woche|monat|jahr)(?:e?n)?)$/i
-  const WOCHENTAG = new RegExp(`(?:^|[\\s-])(?:${tage}|mo|di|mi|do|fr|sa|so)\\.?$`, 'i')
+  // Dates that only the app can read, as in quick.js, which looks for those in digits: "Am 3. Januar Zahnarzt um 9".
+  const MONAT = '(?:jan(?:uar)?|jänner|feb(?:ruar|er)?|märz?|apr(?:il)?|mai|juni?|juli?|aug(?:ust)?|sept?(?:ember)?|okt(?:ober)?|nov(?:ember)?|dez(?:ember)?)'
+  const ENDE = '(?![\\wäöüß])'
+  const DATUM = `(?:^|[^\\wäöüß.])(?:\\d\\d?[ .,-]*${MONAT}|${MONAT}[ .,-]*\\d+|(?:${tage}|sonnabend)(?:${teile})?|${naechst} woche|in \\S+ (?:minute|stunde|tag|woche|monat|jahr)(?:e?n)?)${ENDE}(?:,? \\d{4})?[.,;:!)]*`
+  const KURZ = '(?:mo|di|mi|do|fr|sa|so)'
+  const WOCHENTAG = new RegExp(`(?:^|[\\s-])${KURZ}\\.?$`, 'i')
+  const VAGE = new RegExp(`^${KURZ}[.,:]? |(?:\\(|(?:^|\\s)(?:am|ab|bis|vom|jeden) )(?:${KURZ}${ENDE}|\\d\\d?\\.)|(?:^|[\\s(])(?:(?:im|anfang|mitte|ende) ${MONAT}${ENDE}|(?:heute|(?:über)?morgen|(?:${naechst}|diese[ns]?|am) (?:wochenende|monat|jahr))${ENDE}|\\d+\\.$)`, 'i')
   const zahlen = wort => ZAHLEN.indexOf(wort) + 1 || Number(wort)
 
   return {
@@ -34,11 +38,12 @@ window.deutsch = (() => {
       const year = due.getFullYear() === new Date().getFullYear() ? undefined : 'numeric'
       return due.toLocaleDateString('de-CH', { weekday: 'short', day: 'numeric', month: 'short', year })
     },
-    stands(title) {
+    stands(title, { day }) {
       if (OFFEN.test(title) || HALB.test(title) || SPANNE.test(title)) return false
       // "Morgen Zahnarzt um 9 Uhr" has its day in front, which only the app can read.
-      if ([TAG, VORAUS, JEDE, /^in \S+ (?:minute|stunde|monat|jahr)/].some(day => day.test(title.toLowerCase()))) return false
-      return !WOCHENTAG.test(title) && !DATUM.test(title)
+      if ([TAG, VORAUS, JEDE].some(first => first.test(title.toLowerCase()))) return false
+      if (WOCHENTAG.test(title) || !day && VAGE.test(title)) return false
+      return !new RegExp(day ? `${DATUM}$` : DATUM, 'i').test(title)
     },
     // The same as `phrase` in quick.js.
     phrase(rest, today) {
