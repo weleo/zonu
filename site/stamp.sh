@@ -2,7 +2,8 @@
 # Copies the website and build/Ding.dmg to build/site, ready to publish:
 # - every file the page loads gets an address that changes with it, so browsers can keep it for a year
 # - the page shows the checksum of this very Ding.dmg
-# - what is said about speed comes from docs/speed.json. Without a measurement, nothing is said and there is no page about it
+# - what is said about speed comes from docs/speed.json, if that is complete. Without a measurement, nothing is said and there is
+#   no page about it. The download is only promised a speed if it has the measured program in it
 # Stops if the page names another version or size than the disk image has.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -28,37 +29,7 @@ SUM=$sum perl -0pi -e 's{<!-- checksum:.*?-->}{<details class="sum"><summary>Che
 if [ -f docs/speed.json ]; then
   cp docs/speed.json "$out/"
   cp -R docs/speed/. "$out/speed/"
-  EXE=$(shasum -a 256 build/Ding.app/Contents/MacOS/ding | cut -d ' ' -f 1) perl -MJSON::PP -Mutf8 -CSD -0pi -e '
-    BEGIN {
-      open my $f, "<:raw", "docs/speed.json"; local $/; my $all = decode_json(<$f>)->{runs};
-      my $run = $all->[-1] or die "docs/speed.json has no measurement\n";
-      for my $r (@$all) {
-        my $id = $r->{id} // "a run without a name";
-        die "docs/speed.json: $id is a trial, or doesn\x27t say that it isn\x27t. It must not be published\n" if !defined $r->{placeholder} || $r->{placeholder};
-        die "docs/speed.json: $id lacks $_\n" for grep { !defined $r->{$_} } qw(experiment date method machine tools builds numbers splits answered replay scrolls traces watching offset quiet files);
-        die "docs/speed.json: $id was measured with method $r->{method}, which the page doesn\x27t know\n" if $r->{method} != 2;
-        for my $b (@{$r->{builds}}) { die "docs/speed.json: $id doesn\x27t say which program it measured\n" if "$b->{exe_sha256} $b->{dmg_sha256}" !~ /^[0-9a-f]{64} [0-9a-f]{64}$/ }
-        die "docs/$_ is missing\n" for grep { !-s "docs/$_" } @{$r->{files}}, map { $_->{image} } @{$r->{replay}{stills}};
-      }
-      my ($now) = grep { $_->{name} eq "now" } @{$run->{builds}} or die "docs/speed.json doesn\x27t say which build is the new one\n";
-      my ($was) = grep { $_->{name} eq "before" } @{$run->{builds}};
-      my %n; $n{"$_->{what} $_->{todos}"} = $_ for grep { $_->{build} eq "now" } @{$run->{numbers}};
-      my $ms = sub { sprintf "%.0f", ($n{$_[0]} or die "docs/speed.json lacks $_[0]\n")->{p50} };
-      my ($gain) = grep { $_->{what} eq "launch.ready" && $_->{todos} == 100 && $_->{sure} && $_->{diff} < 0 } @{$run->{gains}};
-      my ($y, $m, $d) = split /-/, $run->{date};
-      my @months = qw(January February March April May June July August September October November December);
-      %say = (
-        ready => $ms->("launch.ready 100"), first => $ms->("launch.first 100"), slow => $ms->("launch.ready 5000"),
-        letter => $ms->("input.letter 100"), search => $ms->("input.search 5000"),
-        share => $n{"launch.ready 100"}{p50} / 10, n => $n{"launch.ready 100"}{n}, version => $now->{version},
-        mac => "$run->{machine}{name} with $run->{machine}{chip}", macos => $run->{machine}{macos} =~ s/ .*//r, date => $d + 0 . " $months[$m - 1] $y",
-        progress => $gain ? sprintf("%s it took %.0f ms in the same test.", $was->{version} eq $now->{version} ? "Before the latest changes" : "In version $was->{version}", $gain->{before}) : "",
-        build => $now->{exe_sha256} eq $ENV{EXE} ? "" : "The download is another build than the one measured, which was commit $now->{commit}. ",
-      );
-      warn "Careful: the speed shown is that of commit $now->{commit}, and this Ding.dmg has another program in it. The page says so.\n" if $say{build};
-    }
-    s{<!-- speed\b[^\n]*\n(.*?)-->}{ $1 =~ s/\{(\w+)\}/$say{$1} \/\/ die "nothing to say for $1\n"/ger }gse
-  ' "$out/index.html" "$out/sitemap.xml"
+  blood run --release ding.speed_page.main -- "$out"
 else
   rm -r "$out/speed"
 fi

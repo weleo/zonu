@@ -5,12 +5,18 @@ const $$ = (q, from = document) => [...from.querySelectorAll(q)]
 const BOOKS = [100, 5000]
 const NAMES = {
   'launch.ready': 'Open, until finished', 'launch.first': 'Open, until the first picture', 'launch.answer': 'Open, until the first click is answered',
-  'launch.ready.seen': 'Until finished, without the offset', 'launch.first.seen': 'Until the first picture, without the offset', 'launch.answer.seen': 'Until the first answer, without the offset',
+  'launch.ready.seen': 'Until finished, without the allowance', 'launch.first.seen': 'Until the first picture, without the allowance', 'launch.answer.seen': 'Until the first click is answered, without the allowance',
   'input.letter': 'Type a letter', 'input.add': 'Add with Return', 'input.tick': 'Tick off', 'input.search': 'Search as you type', 'input.clear': 'Delete a letter of a search',
   'input.letter.work': 'Type a letter, Ding’s work', 'input.add.work': 'Add with Return, Ding’s work', 'input.tick.work': 'Tick off, Ding’s work', 'input.search.work': 'Search as you type, Ding’s work', 'input.clear.work': 'Delete a letter of a search, Ding’s work',
-  'scroll.hitch': 'Hitches while scrolling', 'scroll.frame': 'How long a picture stays while scrolling',
-  'memory.idle': 'Memory at rest', 'memory.spike': 'Memory at rest, the most', 'memory.peak': 'Memory, the most since the launch',
+  'scroll.start': 'Until the first step of a scroll is answered', 'scroll.hitch': 'Hitches while scrolling', 'scroll.frame': 'How long a picture stays while scrolling',
+  'memory.idle': 'Memory at rest', 'memory.spike': 'Memory at rest, the most in each launch', 'memory.peak': 'Memory, the most since each launch began',
   'memory.typed': 'Memory after keys and clicks, with the listener', 'memory.scrolled': 'Memory after scrolling, with the listener', 'cpu.idle': 'Processor at rest',
+}
+// What a launch counts in which Ding failed, in ms. LIMIT in tools/speed_stats.blood.
+const LIMIT = 8000
+const KINDS = {
+  launch: ['Open', 'Open, with the listener'], first: ['', 'Open, with a click at once'], 'first-blind': ['', 'The same, without the recording'], input: ['', 'Keys and clicks'],
+  clock: ['', 'Numbered pictures, for the allowance'], scroll: ['', 'Scroll'], rest: ['Half a minute of doing nothing', ''], warm: ['Warm up', ''], ref: ['Model of the finished window', ''], 'ref-first': ['', 'Model of the list All'], film: ['The filmed launch', ''],
 }
 const INPUTS = ['letter', 'add', 'tick', 'search', 'clear']
 // What ends each step of a launch, and whose time it is.
@@ -120,9 +126,9 @@ function numbers(place, whats, name) {
   const rows = run.numbers.filter(n => whats.includes(n.what)).sort((a, b) => whats.indexOf(a.what) - whats.indexOf(b.what) || a.todos - b.todos || (a.build < b.build ? 1 : -1))
   const old = rows.some(n => n.build !== 'now')
   const exact = x => x == null ? '–' : x.toFixed(Math.abs(x) < 100 ? 1 : 0)
-  table(place, ['', ...(old ? ['Version'] : []), 'To-dos', 'Median', '95 % interval', 'Middle half', 'p95', 'p99', 'Least and most', 'Values', 'Launches'], rows.map(n => [
+  table(place, ['', ...(old ? ['Version'] : []), 'To-dos', 'Median', '95 % interval', 'Middle half', 'p95', 'p99', 'Least and most', 'Values', 'Launches', 'Failed'], rows.map(n => [
     NAMES[n.what] ?? STEPS[n.what.replace('mark.', '')]?.[0], ...(old ? [build(n.build).commit] : []), count(n.todos), `${exact(n.p50)} ${n.unit}`,
-    `${exact(n.lo)} to ${exact(n.hi)}`, `${exact(n.q1)} to ${exact(n.q3)}`, exact(n.p95), exact(n.p99), `${exact(n.min)} to ${exact(n.max)}`, count(n.n), count(n.launches),
+    `${exact(n.lo)} to ${exact(n.hi)}`, `${exact(n.q1)} to ${exact(n.q3)}`, exact(n.p95), exact(n.p99), `${exact(n.min)} to ${exact(n.max)}`, count(n.n), count(n.launches), count(n.failed),
   ]), name)
 }
 
@@ -213,41 +219,45 @@ function phases(plot, place) {
 
 function launches(plot, place) {
   const rows = BOOKS.map(b => number('launch.ready', b))
-  const all = rows.flatMap(r => r.values), BIN = 5
+  // Those that failed would squeeze all others into a corner. They are named instead.
+  const done = r => r.values.filter(v => v < LIMIT)
+  const all = rows.flatMap(done), BIN = 5
+  if (!all.length) return true
   const from = Math.floor(Math.min(...all) / 20) * 20, to = nice(Math.max(...all) + 1, 20)
   const each = 178
-  const { svg, x, width } = chart(plot, rows.map(r => `${todos(r.todos)}: ${r.n} launches from ${plain(r.min)} to ${plain(r.max)} ms, median ${plain(r.p50)}.`).join(' '), rows.length * each + 30, { from, to, step: 20 })
+  const { svg, x, width } = chart(plot, rows.map(r => `${todos(r.todos)}: ${r.n} launches, ${r.failed || 'none'} of them failed, from ${plain(r.min)} to ${plain(done(r).at(-1) ?? r.max)} ms, median ${plain(r.p50)}.`).join(' '), rows.length * each + 30, { from, to, step: 20 })
   const spots = []
   rows.forEach((r, i) => {
     const top = i * each, base = top + 104
     const bins = {}
-    for (const v of r.values) bins[Math.floor(v / BIN)] = (bins[Math.floor(v / BIN)] ?? 0) + 1
+    for (const v of done(r)) bins[Math.floor(v / BIN)] = (bins[Math.floor(v / BIN)] ?? 0) + 1
     const most = Math.max(...Object.values(bins))
-    draw(svg, 'rect', { class: 'band', x: x(r.lo), width: Math.max(x(r.hi) - x(r.lo), 1), y: top + 28, height: 130 })
+    const edge = v => Math.min(x(v), width)
+    draw(svg, 'rect', { class: 'band', x: edge(r.lo), width: Math.max(edge(r.hi) - edge(r.lo), 1), y: top + 28, height: 130 })
     for (const [b, n] of Object.entries(bins)) {
       const h = n / most * 62, w = Math.max(x(BIN) - x(0) - 2, 1), r2 = Math.min(3, w / 2, h)
       const left = x(b * BIN) + 1
       draw(svg, 'path', { class: 'was', d: `M${left} ${base}v${r2 - h}q0 ${-r2} ${r2} ${-r2}h${w - 2 * r2}q${r2} 0 ${r2} ${r2}v${h - r2}z` })
     }
     draw(svg, 'line', { class: 'axis', x1: 0, x2: width, y1: base, y2: base })
-    r.values.forEach((v, k) => {
+    done(r).forEach((v, k) => {
       // Spread by the golden ratio, so that neighbours don't lie on each other. The height means nothing.
       const y = base + 12 + (k * .618 % 1) * 38
       draw(svg, 'circle', { class: 'own dot', cx: x(v), cy: y, r: 4.5 })
       spots.push({ x: x(v), y, value: `${v.toFixed(1)} ms`, name: `One launch with ${todos(r.todos)}` })
     })
-    draw(svg, 'line', { class: 'middle', x1: x(r.p50), x2: x(r.p50), y1: top + 28, y2: top + 158 })
-    const title = draw(svg, 'text', { class: 'name', x: 0, y: top + 16 }, `${todos(r.todos)}, ${r.n} launches`)
+    draw(svg, 'line', { class: 'middle', x1: edge(r.p50), x2: edge(r.p50), y1: top + 28, y2: top + 158 })
+    const title = draw(svg, 'text', { class: 'name', x: 0, y: top + 16 }, `${todos(r.todos)}, ${r.n} launches${r.failed ? `, ${r.failed} failed` : ''}`)
     const label = draw(svg, 'text', { class: 'value', y: top + 16 }, `median ${show(r.p50, 'ms')}`)
     label.setAttribute('x', Math.max(title.getComputedTextLength() + 14, Math.min(x(r.p50) + 6, width - label.getComputedTextLength())))
-    if (r.p95 != null) {
+    if (r.p95 != null && r.p95 < LIMIT) {
       draw(svg, 'line', { class: 'ref', x1: x(r.p95), x2: x(r.p95), y1: top + 40, y2: top + 158 })
       const end = x(r.p95) > width - 90
       draw(svg, 'text', { x: x(r.p95) + (end ? -6 : 6), y: top + 50, 'text-anchor': end ? 'end' : 'start' }, `p95 ${show(r.p95, 'ms')}`)
     }
   })
   hover(svg, spots)
-  numbers(place, ['launch.ready', 'launch.first'], 'Launch times')
+  numbers(place, ['launch.ready', 'launch.ready.seen', 'launch.first', 'launch.first.seen', 'launch.answer', 'launch.answer.seen'], 'Launch times')
 }
 
 function shares(plot) {
@@ -255,7 +265,8 @@ function shares(plot) {
   legend(plot, [['own', `${build('now').version}, ${build('now').commit}`], ['was', `${build('before').version}, ${build('before').commit}`]])
   for (const b of BOOKS) {
     const pair = ['before', 'now'].map(name => number('launch.ready', b, name))
-    const all = pair.flatMap(n => n.values)
+    const all = pair.flatMap(n => n.values.filter(v => v < LIMIT))
+    if (!all.length) continue
     const from = Math.floor(Math.min(...all) / 20) * 20, to = nice(Math.max(...all) + 1, 20)
     const H = 210, top = 34
     const { svg, x, width, floor } = chart(plot, `${todos(b)}: median ${plain(pair[0].p50)} ms before and ${plain(pair[1].p50)} ms now.`, H, { from, to, step: 20, left: 46, top })
@@ -269,6 +280,7 @@ function shares(plot) {
     pair.forEach((n, k) => {
       let d = `M${x(from)} ${y(0)}`
       n.values.forEach((v, i) => {
+        if (v >= LIMIT) return
         d += `H${x(v)}V${y((i + 1) / n.n)}`
         spots.push({ x: x(v), y: y((i + 1) / n.n), value: `${plain((i + 1) / n.n * 100)} % within ${v.toFixed(1)} ms`, name: `${k ? 'Now' : 'Before'}, ${todos(b)}` })
       })
@@ -279,7 +291,7 @@ function shares(plot) {
 }
 
 function input(plot, place) {
-  legend(plot, [['mac', 'Until Ding takes it'], ['own', 'Ding, until it hands over the picture'], ['wait', 'Graphics and display']])
+  legend(plot, [['mac', 'Until Ding takes it'], ['own', 'Ding, until it hands over the picture'], ['wait', 'Graphics and display'], ['mid', 'Median']])
   const rows = INPUTS.slice(0, 4).flatMap(k => BOOKS.map(b => ({ k, b, all: number(`input.${k}`, b), part: run.splits.find(s => s.what === k && s.todos === b && s.build === 'now') })))
   const to = nice(Math.max(...rows.map(r => Math.max(r.all.p50, r.part.queue + r.part.own + r.part.mac))) + 6, 10)
   const parts = p => `${p.queue.toFixed(1)} ms until Ding takes it, ${p.own.toFixed(1)} until it hands over the picture, ${p.mac.toFixed(1)} until the display has it`
@@ -293,16 +305,20 @@ function input(plot, place) {
     if (queue >= .5) bar(svg, 'mac', x(0), x(queue) - 1, y, 17, false)
     bar(svg, 'own', x(queue), x(queue + own) - 1, y, 17, false)
     bar(svg, 'wait', x(queue + own) + 1, x(sum), y, 17)
-    draw(svg, 'text', { class: 'value', x: x(sum) + 7, y: y + 13 }, plain(r.all.p50))
-    spots.push({ x: x(sum / 2), y: y + 8, value: show(r.all.p50, 'ms'), name: `${NAMES[`input.${r.k}`]} with ${todos(r.b)}: ${parts(r.part)}.` })
+    // The bar is a mean and the number a median, so the median has a mark of its own.
+    draw(svg, 'rect', { class: 'mid', x: x(r.all.p50) - 1.5, width: 3, y: y - 3, height: 23 })
+    draw(svg, 'text', { class: 'value', x: Math.max(x(sum), x(r.all.p50)) + 8, y: y + 13 }, plain(r.all.p50))
+    spots.push({ x: x(sum / 2), y: y + 8, value: show(r.all.p50, 'ms'), name: `Median. ${NAMES[`input.${r.k}`]} with ${todos(r.b)}. The ${count(r.part.n)} in the middle took ${sum.toFixed(1)} ms on average: ${parts(r.part)}.` })
     y += r.b === BOOKS[0] ? 23 : 30
   }
   hover(svg, spots)
   numbers(place, INPUTS.flatMap(k => [`input.${k}`, `input.${k}.work`]), 'Keys and clicks')
   const all = run.answered.filter(a => a.build === 'now' && INPUTS.includes(a.what)), sum = f => all.reduce((n, a) => n + a[f], 0)
   const n = number('input.letter', 100)
-  $('[data-fill=answered]').textContent = `Of ${count(sum('asked'))} planned keys and clicks, ${sum('missing') ? count(sum('missing')) : 'none'} went without an answer, and ${sum('shared') ? count(sum('shared')) : 'none'} had to share a picture with another.`
-  $('[data-fill=input]').textContent = `Medians with 100 and with 5,000 to-dos, from ${count(n.launches)} ${n.launches === 1 ? 'launch' : 'launches'} each. How a bar is divided is the mean of the fifth in the middle, so that its parts add up.`
+  $('[data-fill=answered]').textContent = `Of ${count(sum('asked'))} planned keys and clicks, ${sum('missing') ? count(sum('missing')) : 'none'} went without an answer we could time, and ${sum('shared') ? count(sum('shared')) : 'none'} had to share a picture with another.`
+  $('[data-fill=input]').textContent = `Medians with 100 and with 5,000 to-dos, from ${count(n.launches)} ${n.launches === 1 ? 'launch' : 'launches'} each. The black or white mark and the number beside it are the median. The bar is something else: the mean of the fifth in the middle, because the parts of a mean add up. So it can end a little before or behind the mark.`
+  const seen = run.changes.filter(c => c.build === 'now'), total = f => seen.reduce((n, c) => n + c[f], 0)
+  $('[data-fill=changes]').textContent = `In the launches with numbered pictures the recording looked at ${count(total('n'))} of these pictures, and ${total('n') === total('changed') ? 'every one' : count(total('changed'))} showed something new.`
 }
 
 function scroll(plot, place) {
@@ -328,9 +344,9 @@ function scroll(plot, place) {
   draw(svg, 'line', { class: 'ref', x1: 0, x2: width, y1: y(late), y2: y(late) })
   draw(svg, 'text', { x: 0, y: y(late) - 8 }, `${late.toFixed(1)} ms, one and a half refreshes`)
   hover(svg, spots, true)
-  numbers(place, ['scroll.hitch', 'scroll.frame'], 'Scrolling')
+  numbers(place, ['scroll.start', 'scroll.hitch', 'scroll.frame'], 'Scrolling')
   const h = number('scroll.hitch', 5000), few = number('scroll.hitch', 100)
-  $('[data-fill=scroll]').textContent = `The display can take a new picture every ${s.step.toFixed(1)} ms. In a typical second of scrolling through 5,000 to-dos, pictures came ${show(h.p50, 'ms')} late altogether, and through 100 to-dos ${show(few.p50, 'ms')}.`
+  $('[data-fill=scroll]').textContent = `The display can take a new picture every ${s.step.toFixed(1)} ms. In a typical second of scrolling through 5,000 to-dos, pictures came ${show(h.p50, 'ms')} late altogether, and through 100 to-dos ${show(few.p50, 'ms')}. Before that, the first step took ${show(number('scroll.start', 5000).p50, 'ms')} to be answered, and ${show(number('scroll.start', 100).p50, 'ms')} with 100 to-dos.`
   $('[data-fill=frames]').textContent = `${run.scrolls.filter(s => s.build === 'now').toSorted((a, b) => a.todos - b.todos).map(s => `${count(s.pictures)} pictures in ${count(s.scrolls)} scrolls with ${todos(s.todos)}, ${count(s.late)} came late`).join('. Of ')}.`
 }
 
@@ -338,9 +354,11 @@ function memory(plot, place) {
   const now = build('now'), mb = b => `${(b / 1e6).toFixed(1)} MB`
   $('#tiles').replaceChildren(...[
     ['to download', mb(now.dmg_bytes)], ['is all of the app', mb(now.app_bytes)],
-    [`of memory at rest, and ${show(number('memory.spike', 100).p50, 'MB')} at its highest. With 5,000 to-dos, ${plain(number('memory.idle', 5000).p50)} and ${show(number('memory.spike', 5000).p50, 'MB')}`, show(number('memory.idle', 100).p50, 'MB')],
+    [`of memory at rest, the median of ${count(number('memory.idle', 100).launches)} launches, and ${show(number('memory.idle', 5000).p50, 'MB')} with 5,000 to-dos`, show(number('memory.idle', 100).p50, 'MB')],
     ['of one processor core at rest', `${number('cpu.idle', 100).p50.toFixed(1)} %`],
   ].map(([k, v]) => make('div', {}, make('dt', {}, k), make('dd', {}, v))))
+  const range = b => `${plain(number('memory.idle', b).min)} to ${show(number('memory.idle', b).max, 'MB')}`, spike = b => number('memory.spike', b)
+  $('[data-fill=memory]').textContent = `So “at rest” differs from launch to launch: from ${range(100)} with 100 to-dos, and from ${range(5000)} with 5,000. In the last 20 seconds a typical launch reached ${show(spike(100).p50, 'MB')} and ${show(spike(5000).p50, 'MB')} at its highest, and the highest we saw in any was ${show(Math.max(spike(100).max, spike(5000).max), 'MB')}. Since it began, a typical launch had needed up to ${show(number('memory.peak', 100).p50, 'MB')} and ${show(number('memory.peak', 5000).p50, 'MB')}.`
   const traces = BOOKS.map(b => run.traces.find(t => t.build === 'now' && t.todos === b))
   const H = 230, top = 12, most = nice(Math.max(...traces.flatMap(t => t.mb)), 100)
   legend(plot, [['own', todos(100)], ['wait', todos(5000)]])
@@ -363,7 +381,8 @@ function gains(plot, place) {
   if (!run.gains.length) return true
   const order = Object.keys(NAMES), all = run.gains.toSorted((a, b) => order.indexOf(a.what) - order.indexOf(b.what) || a.todos - b.todos)
   $('[data-fill=gains]').textContent = `${build('now').version} (${build('now').commit}) against ${build('before').version} (${build('before').commit})`
-  const rows = all.filter(g => g.before > 0 && /^(launch.ready|input.\w+|memory.idle)$/.test(g.what))
+  const rows = all.filter(g => g.share != null && /^(launch.ready|input.\w+|memory.idle)$/.test(g.what))
+  if (!rows.length) return true
   const most = nice(Math.max(...rows.flatMap(g => [Math.abs(g.share_lo), Math.abs(g.share_hi)]), 5), 10)
   const each = 40
   const { svg, x, width, floor } = chart(plot, rows.map(g => `${NAMES[g.what]} with ${todos(g.todos)}: ${g.sure ? `${plain(g.share)} %, between ${plain(g.share_lo)} and ${plain(g.share_hi)}` : 'no clear change'}.`).join(' '), rows.length * each + 34, { from: -most, to: most, step: most / 2, unit: '%', left: 8 })
@@ -380,7 +399,7 @@ function gains(plot, place) {
     spots.push({ x: m, y: y + 27, value: `${plain(g.before)} → ${show(g.now, g.unit)}`, name: `${NAMES[g.what]}, ${todos(g.todos)}. The difference is between ${g.lo.toFixed(1)} and ${g.hi.toFixed(1)} ${g.unit}.` })
   })
   hover(svg, spots)
-  table(place, ['', 'To-dos', 'Unit', 'Before', 'Now', 'Difference', '95 % interval', 'In %', 'Interval in %', 'Changed?'], all.map(g => [NAMES[g.what], count(g.todos), g.unit, g.before.toFixed(1), g.now.toFixed(1), g.diff.toFixed(1), `${g.lo.toFixed(1)} to ${g.hi.toFixed(1)}`, g.share.toFixed(1), `${g.share_lo.toFixed(1)} to ${g.share_hi.toFixed(1)}`, !g.sure ? 'can’t tell' : g.main ? 'yes' : 'seems so']), 'Differences between the versions')
+  table(place, ['', 'To-dos', 'Unit', 'Before', 'Now', 'Difference', '95 % interval', 'In %', 'Interval in %', 'Changed?'], all.map(g => [NAMES[g.what], count(g.todos), g.unit, g.before.toFixed(1), g.now.toFixed(1), g.diff.toFixed(1), `${g.lo.toFixed(1)} to ${g.hi.toFixed(1)}`, ...(g.share == null ? ['–', '–'] : [g.share.toFixed(1), `${g.share_lo.toFixed(1)} to ${g.share_hi.toFixed(1)}`]), !g.sure ? 'can’t tell' : g.main ? 'yes' : 'seems so']), 'Differences between the versions')
 }
 
 function releases(plot) {
@@ -423,16 +442,28 @@ function words() {
   }
   for (const e of $$('[data-p95]')) {
     const [what, n] = e.dataset.p95.split(' '), p95 = number(what, +n).p95
-    e.textContent = p95 == null ? '' : `95 of 100 took at most ${show(p95, 'ms')}.`
+    e.textContent = p95 == null ? '' : p95 >= LIMIT ? 'The estimated 95th percentile is a launch that failed.' : `The estimated 95th percentile was ${show(p95, 'ms')}.`
   }
-  fill('where', `Version ${now.version}, 100 to-dos, on a ${m.name} with ${m.chip} and macOS ${m.macos.split(' ')[0]}, ${day(run.date)}.`)
+  fill('where', `Version ${now.version}, commit ${now.commit}, 100 to-dos, on a ${m.name} with ${m.chip} and macOS ${m.macos.split(' ')[0]}, ${day(run.date)}.`)
+  fill('version', now.version)
+  fill('allowance', plain(o.mid))
+  const ready = number('launch.ready', 100)
+  fill('failed', ready.failed ? `Ding failed in ${count(ready.failed)} of these ${count(ready.launches)} launches, and they count as eight seconds each.` : `Ding failed in none of these ${count(ready.launches)} launches.`)
+  const sum = f => run.outcomes.reduce((n, o) => n + o[f], 0)
+  fill('outcomes', `Of all ${count(sum('launches'))} launches behind this page, of every kind and version, ${sum('failed') ? `${count(sum('failed'))} failed, ${sum('timeouts') ? count(sum('timeouts')) : 'none'} of them because the time was up` : 'none failed'}.`)
+  table($('#outcomes'), ['', 'Version', 'To-dos', 'Planned', 'Counted', 'Failed', 'Of them, time was up', 'What happened'], run.outcomes.toSorted((a, b) => (a.build < b.build ? 1 : a.build > b.build ? -1 : 0)).map(o => [
+    KINDS[o.kind]?.[+o.listener] || o.kind, build(o.build).commit, count(o.todos), count(o.planned), count(o.launches), `${count(o.failed)} (${plain(o.failed / Math.max(o.launches, 1) * 100)} %)`, count(o.timeouts), o.why.join('; ') || '–']), 'What became of every launch')
+  fill('source', now.source === 'released' ? 'This image was the released one.' : 'This image was built by the test from the version’s code, as for the website.')
   const more = q.attempts - q.launches
-  const WHY = { used: 'somebody used the Mac', busy: 'something else kept it busy', running: 'another Ding was open', wrong: 'the launch itself went wrong' }
-  fill('quiet', `This time ${more ? `${count(more)} of ${count(q.attempts)} launches don’t count: ${run.excluded.map(e => `${count(e.n)} because ${WHY[e.why] ?? e.why}`).join(', ')}` : `all ${count(q.launches)} launches count`}. Beside Ding, everything else kept a median of ${q.beside_mid.toFixed(1)} of the ${m.cores} processor cores busy, and at most ${q.beside_most.toFixed(1)}.`)
-  const cost = run.watching.map(w => `${w.what === 'eye' ? 'With the recording, the answer to the first click' : 'With the listener, the finished window'} came ${Math.abs(w.diff).toFixed(1)} ms ${w.diff < 0 ? 'earlier' : 'later'} with ${todos(w.todos)} (95 % interval ${fine(w.lo)} to ${fine(w.hi)}). ${w.within ? `That’s within the ${w.bound} ms we allowed.` : `We allowed ${w.bound} ms, and can’t be sure that it stays within that.`}`)
-  fill('watching', cost.join(' '))
+  const WHY = { used: 'somebody used the Mac', busy: 'something else kept it busy', running: 'another Ding was open', wrong: 'the test itself didn’t work' }
+  fill('quiet', `This time ${more ? `${count(more)} of ${count(q.attempts)} launches don’t count: ${run.excluded.map(e => `${count(e.n)} because ${WHY[e.why] ?? e.why}${e.failed ? ` (Ding failed in ${count(e.failed)} of them as well)` : ''}`).join(', ')}` : `all ${count(q.launches)} launches count`}. Beside Ding, everything else kept a median of ${q.beside_mid.toFixed(1)} of the ${m.cores} processor cores busy, and at most ${q.beside_most.toFixed(1)}.`)
+  const within = run.watching.filter(w => w.within).length, all = run.watching.length, bound = run.watching[0]?.bound
+  fill('watching', `We allowed ${bound} ms for either, one refresh of the display. ${within === all ? `All ${all} differences are surely within that.` : `${within || 'None'} of ${all} differences ${within === 1 ? 'is' : 'are'} surely within that. For the others we can’t tell.`} The recording is judged by the answer to the first click, and that by Metal. Launches in which Metal had no time for it, or in which Ding failed, are missing from the comparison.`)
+  table($('#costs'), ['What it costs', 'Version', 'To-dos', 'Difference', '95 % interval', `Within ${bound} ms?`, 'Launches without', 'missing', 'Launches with', 'missing'], run.watching.map(w => [
+    w.what === 'eye' ? 'Recording' : 'Listener', build(w.build).commit, count(w.todos), `${fine(w.diff)} ms`, `${fine(w.lo)} to ${fine(w.hi)}`, w.within ? 'yes' : 'can’t tell', count(w.without), count(w.without_missing), count(w.with), count(w.with_missing)]), 'What watching costs')
   const early = o.early.toSorted((a, b) => a - b)
-  fill('offset', `The recording and Metal both have a time for each picture, and Metal’s is ${o.mid.toFixed(1)} ms later (${o.lo.toFixed(1)} to ${o.hi.toFixed(1)}). To find out, the listener painted a number into ${count(o.n + o.missing)} pictures. ${o.missing ? count(o.missing) : 'None'} had no match, and ${count(o.same)} agree to a millisecond. We add this offset to every launch. Without it the median would be ${plain(number('launch.ready.seen', 100).p50)} ms.${early.length ? ` Right after a launch the two aren’t steady: there Metal’s time was between ${fine(early[0])} and ${fine(early.at(-1))} ms after the recording’s. Only a camera could say which is right, so we give the longer time.` : ''}`)
+  fill('offset', `macOS’ screen recording and Metal both have a time for each picture, and once Ding is running Metal’s is ${o.mid.toFixed(1)} ms later (${o.lo.toFixed(1)} to ${o.hi.toFixed(1)}). To find out, the listener painted a number into ${count(o.n + o.missing)} pictures. ${o.missing ? count(o.missing) : 'None'} had no match, and ${count(o.same)} agree to a millisecond. A launch is timed by the recording, and we add those ${o.mid.toFixed(1)} ms as an allowance: ${plain(number('launch.ready.seen', 100).p50)} ms become ${plain(number('launch.ready', 100).p50)}.`)
+  fill('early', `That’s an estimate and not a measurement, because the first pictures of a launch carry no number. The intervals only say what chance may do, and not whether the allowance fits. ${early.length ? `A hint: when the first click was answered, Metal’s time was between ${fine(early[0])} and ${fine(early.at(-1))} ms after the recording’s, though these may be two different pictures. ${early.at(-1) <= o.mid + 1 ? `If that’s right, a launch is given up to ${plain(o.mid - early[0])} ms too long, and not too short.` : `If that’s right, a launch may be given up to ${plain(early.at(-1) - o.mid)} ms too short.`}` : ''} A difference between two versions in milliseconds isn’t touched by it.`)
   const blunt = BOOKS.filter(b => !number('launch.ready', b).sharp)
   fill('sharp', blunt.length ? `We aimed at an interval within 5 % of the median. With ${blunt.map(todos).join(' and with ')} it’s wider.` : 'For the launches the interval is within 5 % of the median, as we aimed for.')
   for (const [name, file] of [['samples', 0], ['events', 1], ['notes', 2]]) $(`[data-file=${name}]`).href = `/${run.files[file]}`
@@ -445,9 +476,14 @@ function words() {
   ].flatMap(([k, v]) => [make('dt', {}, k), make('dd', {}, v)]))
 }
 
-function render() {
+/** The run in the address: #VERSION-COMMIT is the last one of that version, #VERSION-COMMIT-EXPERIMENT exactly that one. */
+const asked = () => {
   const wanted = location.hash.slice(1)
-  run = runs.findLast(r => r.id === wanted) ?? runs.findLast(r => !r.placeholder) ?? runs.at(-1)
+  return runs.findLast(r => r.id === wanted || `${r.id}-${r.experiment}` === wanted)
+}
+
+function render() {
+  run = asked() ?? runs.findLast(r => !r.placeholder) ?? runs.at(-1)
   $('#placeholder').hidden = !run?.placeholder
   $('#none').hidden = !!run
   for (const e of $$('.data')) e.hidden = !run
@@ -472,7 +508,7 @@ try {
   runs = []
 }
 render()
-if (runs.some(r => r.id === location.hash.slice(1))) scrollTo(0, 0)
-addEventListener('hashchange', () => { if (runs.some(r => r.id === location.hash.slice(1))) render() })
+if (asked()) scrollTo(0, 0)
+addEventListener('hashchange', () => { if (asked()) render() })
 let width = innerWidth
 addEventListener('resize', () => { if (innerWidth !== width && run) { width = innerWidth; charts() } })
