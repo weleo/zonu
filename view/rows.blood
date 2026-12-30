@@ -2,8 +2,8 @@
 /// 5,000 to-dos are as quick as 50.
 namespace zonu.rows
 
-/// Keyboard jumps estimate distance in rows, so allow extra room on pages with group headings.
-const GROUPED: u64 = 120
+/// Keep the original cutoff for grouped pages and the accessibility tree.
+const WHOLE: u64 = 120
 /// How far above and below the window rows are drawn.
 const SPARE: f32 = 800.0
 /// Room kept above and below a row that is brought into view, clear of what floats over the list.
@@ -19,15 +19,27 @@ pub struct Ruler {
     y: f32 = 0.0
     from: f32
     to: f32
+    cursor: u64 = 0
+    held: u64 = 0
+    focus: ui.Id = ui.NO_KEY
+    rows: ui.Id = ui.NO_KEY
 }
 
 /// For a page of `count` rows in a window `tall`.
 pub fn Ruler.new(a: zonu.App, count: u64, tall: f32) -> zonu.rows.Ruler {
     // If the whole list fits in one band of drawn rows, scrolling needn't replace any of them.
-    if count.to_f32() * zonu.ROW_STEP <= tall + 2.0 * SPARE || (!a.can_reorder() && count <= GROUPED) {
+    if count.to_f32() * zonu.ROW_STEP <= tall + 2.0 * SPARE || ((a.ax || !a.can_reorder()) && count <= WHOLE) {
         return zonu.rows.Ruler { from: std.f32.MIN, to: std.f32.MAX }
     }
-    zonu.rows.Ruler { from: a.scrolled - SPARE, to: a.scrolled + tall + SPARE }
+    let at = a.row_offsets.lookup(a.place_key()) ?? 0.0
+    // Growing the window can clamp the scroll before the next call to follow.
+    let top = std.f32.min(at, count.to_f32() * zonu.ROW_STEP - tall)
+    let focus = if a.focused_row == a.row_id(a.cursor) { ui.NO_KEY } else { a.focused_row }
+    zonu.rows.Ruler {
+        from: top - SPARE, to: at + tall + SPARE
+        cursor: a.cursor, held: if a.drag is .Some(d) { d.id } else { 0 }
+        focus, rows: a.rows_id().child("todo")
+    }
 }
 
 /// Leaves room for something else than rows. A few points more or less don't matter.
@@ -46,13 +58,33 @@ priv fn Ruler.part(mut r: zonu.rows.Ruler, n: u64) -> (u64, u64) {
 @inline
 pub fn draw(mut v: ui.View<zonu.Msg>, mut r: zonu.rows.Ruler, key: u64, ids: [u64], row: (mut ui.View<zonu.Msg>, u64) -> ()) {
     let (from, to) = r.part(ids.len)
-    blank(mut v, "above", key, from)
-    for i in from..to { row(mut v, ids[i]) }
-    blank(mut v, "below", key, ids.len - to)
+    // Keep the actual controls, at their own positions, until they can receive Return
+    // or the end of a drag. A single spacer on either side suffices otherwise.
+    let keep = r.cursor != 0 || r.held != 0 || !r.focus.is_none()
+    let next: u64 = 0
+    for i in (if keep { 0 } else { from })..(if keep { ids.len } else { to }) {
+        let id = ids[i]
+        if (i < from || i >= to) && id != r.cursor && id != r.held && (r.focus.is_none() || r.rows.index(id) != r.focus) { continue }
+        if i > next {
+            if next == 0 { blank(mut v, "above", key, i) } else { blank(mut v, "between", id, i - next) }
+        }
+        row(mut v, id)
+        next = i + 1
+    }
+    blank(mut v, "below", key, ids.len - next)
 }
 
 fn blank(mut v: ui.View<zonu.Msg>, name: str, key: u64, n: u64) {
     if n > 0 { v.col_at(name, key, ui.Box { h: zonu.look.fixed(n.to_f32() * zonu.ROW_STEP - GAP) }) { _ => } }
+}
+
+/// Which direct child of the list owns this control, if any.
+fn owner(d: ui.engine.Decl, page: ui.Id, id: ui.Id) -> ui.Id {
+    let .Some(root) = d.find(page) else { return ui.NO_KEY }
+    let .Some(i) = d.find(id) else { return ui.NO_KEY }
+    if i <= root || i >= d.end[root.to_u64()] { return ui.NO_KEY }
+    while d.parent[i.to_u64()] != root { i = d.parent[i.to_u64()] }
+    d.id[i.to_u64()]
 }
 
 /// Keeps what is drawn in step with the scrolling, and brings the row in `a.reveal_row` into view.
@@ -60,6 +92,17 @@ fn blank(mut v: ui.View<zonu.Msg>, name: str, key: u64, n: u64) {
 pub fn follow(mut a: zonu.App, mut w: ui.Scene<zonu.Msg>) -> bool {
     let page = a.rows_id()
     let moved = false
+    // A page change or deletion can retire the control without delivering its release.
+    if a.drag is .Some(d) && (w.drag_id() != a.row_id(d.id) || w.rect_of(a.row_id(d.id)) is .None) {
+        a.drag = .None
+        a.end_peek(0)
+        moved = true
+    }
+    let focus = w.focused()
+    if focus != a.rows_focus {
+        a.rows_focus = focus
+        a.focused_row = if focus.is_none() { ui.NO_KEY } else { owner(w.slab.v.decl, page, focus) }
+    }
     let row = std.mem.replace(mut a.reveal_row, 0)
     if row != 0 && w.scroll_range_of(page) is .Some(range) {
         let at = w.scroll_of(page)
@@ -71,10 +114,11 @@ pub fn follow(mut a: zonu.App, mut w: ui.Scene<zonu.Msg>) -> bool {
             // Too far away to be drawn, so go by the count and put it in the middle.
             _ => a.visible().find_index({ x => x == row }).unwrap_or(0).to_f32() * zonu.ROW_STEP - range.height / 2.0
         }
-        moved = to != at && w.eph.scroll_by(page, to - at, range.most, w.now_ns)
+        if to != at && w.eph.scroll_by(page, to - at, range.most, w.now_ns) { moved = true }
     }
     let at = w.scroll_of(page)
-    if std.f32.abs(at - a.scrolled) <= SPARE / 2.0 { return moved }
-    a.scrolled = at
+    let key = a.place_key()
+    if std.f32.abs(at - (a.row_offsets.lookup(key) ?? 0.0)) <= SPARE / 2.0 { return moved }
+    a.row_offsets.insert(key, at)
     true
 }
