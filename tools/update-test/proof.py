@@ -471,6 +471,16 @@ class Run:
         self.verify('damaged installed app reports manual repair before any request')
 
         self.reset()
+        library = Path('Contents/Frameworks/libzonu-update-1.dylib')
+        (self.app / library).unlink()
+        self.start()
+        self.marker('damaged')
+        self.quit()
+        assert not self.s.log and not ready.exists()
+        shutil.copy2(self.old / library, self.app / library)
+        self.verify('missing update library points to the website')
+
+        self.reset()
         self.start(kill='ready')
         self.ended()
         self.s.feed = flip(self.s.feed)
