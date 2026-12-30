@@ -40,11 +40,11 @@ The [Zonu repository](https://github.com/weleo/zonu) is public.
 | | Step | Status | Who |
 | --- | --- | --- | --- |
 | 18 | Repeat 3, 4 and 10 with the state that goes public | open | us |
-| 19 | Restrict pull requests: Settings → General → Features → the dropdown under "Pull requests" → **Collaborators only** ([GitHub Docs](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/disabling-pull-requests)). Before going public if GitHub offers it by then, otherwise right after | open | Leonard |
+| 19 | Restrict pull requests: Settings → General → Features → the dropdown under "Pull requests" → **Collaborators only** ([GitHub Docs](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/disabling-pull-requests)). Before going public if GitHub offers it by then, otherwise right after | done | Leonard |
 | 20 | Make the repository public | done | Leonard |
 | 21 | Private vulnerability reporting is enabled. `SECURITY.md` and the issue forms link to it. | done | Leonard |
-| 22 | Secret scanning and push protection: on, same page | open | Leonard |
-| 23 | Actions: Settings → Actions → General. Approval for all outside collaborators, read-only token, actions pinned to a full commit SHA | open | Leonard |
+| 22 | Secret scanning and push protection: on, same page | done | Leonard |
+| 23 | Actions: Settings → Actions → General. Approval for all outside collaborators, read-only token, actions pinned to a full commit SHA | done | Leonard |
 | 24 | Run the **Check** workflow on `main` and read the result | done | us |
 | 25 | Protect `main`: Settings → Rules. Pull request and the check `check` required, no force pushes, no deletion | open | Leonard |
 | 26 | Open the links in the README, the issue forms and the clone command in a private browser window | open | us |

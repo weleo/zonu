@@ -1,15 +1,29 @@
 # What release.sh, site/deploy.sh and nightly/run.sh have in common. They source it in Zonu's folder.
 list=releases/releases.json
 store=${ZONU_RELEASES:-$HOME/.zonu-releases}
-export ZONU_LOCK=${ZONU_LOCK:-$store/lock}
 
-# One release or deployment at a time, the website alone included. The lock goes away with the process that has it,
-# however that ends. Whoever is called by its owner gets it along with file 9.
+# One publishing account on one Mac. Cache overrides must never split the lock.
+# Keep the file in place. The kernel releases it when the last owner closes fd 9.
 lock() {
-  mkdir -p "$(dirname "$ZONU_LOCK")"
-  touch "$ZONU_LOCK"
-  if [ "$({ stat -f %d:%i <&9; } 2>/dev/null)" != "$(stat -f %d:%i "$ZONU_LOCK")" ]; then exec 9>> "$ZONU_LOCK"; fi
-  /usr/bin/lockf -s -t 0 9 || { echo "Another release or deployment is at work." >&2; exit 1; }
+  local dir=$HOME/.zonu-releases
+  if [ -z "${ZONU_PUBLISH_LOCK:-}" ]; then
+    [[ $HOME = /* ]] && mkdir -p "$dir" && [ ! -L "$dir/lock" ] &&
+      { [ ! -e "$dir/lock" ] || [ -f "$dir/lock" ]; } &&
+      exec 9>> "$dir/lock" || { echo "Cannot open the publishing lock." >&2; exit 1; }
+    ZONU_PUBLISH_LOCK=$(stat -f %d:%i <&9) || exit 1
+    export ZONU_PUBLISH_LOCK
+  fi
+  check_lock
+}
+
+# A nested publisher must still have that same open file, not just a variable.
+# lockf on an inherited descriptor confirms ownership without unlocking it.
+check_lock() {
+  local held current
+  held=$(stat -f %d:%i <&9) && current=$(stat -f %d:%i "$HOME/.zonu-releases/lock") &&
+    [ -n "$held" ] && [ "$held" = "$ZONU_PUBLISH_LOCK" ] && [ "$held" = "$current" ] ||
+    { echo "Lost the publishing lock." >&2; exit 1; }
+  /usr/bin/lockf -s -t 0 9 || { echo "Cannot lock. Another release or deployment may be at work." >&2; exit 1; }
 }
 
 # Read one full commit ID, with or without a final newline. Check the whole input
