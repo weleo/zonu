@@ -24,8 +24,9 @@ Ding is inspired by Wunderlist 3. It isn't affiliated with Microsoft or Wunderli
 Download Ding from [its website](https://ding-gules.vercel.app). It needs a Mac with Apple silicon and macOS 15 or later. macOS stops the first
 start, because Ding isn't notarised yet: allow it in System Settings → Privacy & Security. The website shows how.
 
-0.1.0 is the only version so far, and Ding doesn't update itself. A changelog, a list of all versions and a nightly build are being worked
-on: [docs/releasing.md](docs/releasing.md).
+That is the stable version. **Ding Nightly** is for trying what comes next: built from the newest state of `main`, with an icon and to-dos of its
+own, so it can be installed beside Ding. The first nightly isn't out yet. Neither of the two updates itself.
+[docs/releasing.md](docs/releasing.md) says where all versions are listed.
 
 ## How fast it is
 
@@ -51,6 +52,7 @@ and Apple's Command Line Tools.
     blood test               # no window needed
     blood check && blood lint
     ./mac/bundle.sh          # build/Ding.app and build/Ding.dmg, for Apple silicon
+    ./mac/bundle.sh nightly  # the same for Ding Nightly
 
 [docs/building.md](docs/building.md) explains each step.
 
@@ -60,7 +62,8 @@ and Apple's Command Line Tools.
 - **Ding has no network client.** It doesn't look for updates. Links open in your browser and mails in your mail app, when you ask for it.
 - **They are yours to take along.** Copy and paste lists as text, print them or save them as a PDF, mail them, or copy the file, which is plain JSON:
   [docs/data-format.md](docs/data-format.md).
-- Set `DING_HOME` to use another folder, which is the safe way to try things out.
+- Set `DING_HOME` to use another folder, which is the safe way to try things out. For Ding Nightly that is `DING_NIGHTLY_HOME`;
+  neither opens a folder of the other's.
 
 ## Where things are
 
@@ -74,7 +77,7 @@ More about each part: [architecture](docs/architecture.md), [building](docs/buil
 | `art/`  | The icon, the wallpapers and the sounds, all made in code                     |
 | `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the title bar and accent colour, menus, Quick Add's corners, the print dialog, files dropped on the window, photos made small, sounds played at once |
 | `site/` | The website                                                                   |
-| `tools/`| `ding.shot.main` draws screenshots and `ding.quick_shot.main` those of Quick Add, `ding.paper.main` writes a printed list as a PDF, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork |
+| `tools/`| `ding.shot.main` draws screenshots and `ding.quick_shot.main` those of Quick Add, `ding.paper.main` writes a printed list as a PDF, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork, `ding.release.main` keeps `releases/releases.json` |
 | `docs/` | What we build towards, and the pictures above                                 |
 
 `main.blood` ties it together: windows, menus, saving, sound and reminders. Which action makes which sound is in
@@ -88,14 +91,22 @@ going somewhere else is instant.
 
 ## Website
 
-`site/` is plain HTML, CSS and a little JavaScript, hosted on Vercel. `./site/deploy.sh` builds the disk
-image, adds it to the site and publishes both. In between, `site/stamp.sh` copies everything to `build/site`, writes the
-image's checksum and what `docs/speed.json` says into the page and gives each file an address that changes with it, so that browsers can keep it. The image isn't in Git, so a deploy from the repository would
-replace the site with one that has no download. `vercel.json` in the root turns those deploys off.
+`site/` is plain HTML, CSS and a little JavaScript, hosted on Vercel. `./site/deploy.sh` publishes it, from `main`,
+together with the disk images that `releases/releases.json` lists. It builds none, and stops if one of them isn't the
+recorded one. In between, `site/stamp.sh` copies everything to `build/site`, writes version, size and checksum and what
+`docs/speed.json` says into the page and gives each file an address that changes with it, so that browsers can keep it.
+The images aren't in Git, so a deploy from the repository would replace the site with one that has no download.
+`vercel.json` in the root turns those deploys off.
 
 `blood run --release ding.artwork.main -- DIR` draws the site's icons, and `./art/preview.sh` the picture that links to it
 show. The opening picture is the app's Night lake, painted 3600 × 2250 and cut twice as `site/img/night-lake-*.webp`: wide
 with the moon beside the headline, and tall without it for phones. A new domain has to be written into `index.html`, `robots.txt` and `sitemap.xml`.
+
+## Releases
+
+There is a stable Ding, built from a tag, and Ding Nightly, built from `main`, which has its own icon and its own to-dos
+and can be installed beside it. `./releases/release.sh` builds, checks, publishes and withdraws both.
+[releases/README.md](releases/README.md) says how.
 
 ## Known limits
 

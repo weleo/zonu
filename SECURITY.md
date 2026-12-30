@@ -18,15 +18,17 @@ advisory and the changelog, unless you would rather not be. Ding is made by one 
 
 ## Supported versions
 
-Fixes go into the next release. Only the newest version on [Ding's website](https://ding-gules.vercel.app) is supported. Ding doesn't update
-itself and doesn't look for updates.
+Fixes go into the next release. Supported are the newest stable Ding on [its website](https://ding-gules.vercel.app) and, once there are nightlies,
+the newest Ding Nightly. A version with a problem can be withdrawn: the download then leads to the one before. Neither app updates itself or
+looks for updates.
 
 ## What Ding touches
 
 This may help to judge what matters:
 
 - Ding has no network client and no account. It opens links in your browser and mails in your mail app, and only when you ask it to.
-- It keeps your to-dos in a file that is not encrypted, `~/Library/Application Support/Ding/ding.json`. Any program that runs
+- It keeps your to-dos in a file that is not encrypted, `~/Library/Application Support/Ding/ding.json`
+  (Ding Nightly: `Ding Nightly/ding.json` beside it). Any program that runs
   as you can read it. That is known and not a vulnerability of its own.
 - Input that Ding didn't write: that file, pasted text, dropped files, pictures of which it makes previews, and links in notes
   and comments.

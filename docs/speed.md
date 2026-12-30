@@ -11,10 +11,18 @@ Ding's speed comes from it.
 image or a commit. To measure something that isn't released yet, use `--commit COMMIT` instead: the image is then built from
 a clean copy of that commit.
 
-What the app, its program and its bundle are called is read from the image, and so are version and commit (`DingVersion` and
-`DingCommit` in its `Info.plist`). For an image without them name the commit with `--commit`. An app that doesn't know
-`DING_HOME` and `ding.json` is never opened, because it would open somebody's real to-dos. If either is renamed,
-`tools/speed.sh`, `mac/speed_open.m`, `mac/speed_watch.m` and `tools/speed.blood` have to learn the new name.
+**The test ticks off to-dos, so they must never be somebody's real ones.**
+
+- An image is only opened if `releases/releases.json` on GitHub's `main` lists its SHA-256 as a stable version. The release
+  tools write that list. The commit is the one listed there. Nothing the image says about itself is taken for an answer, and
+  its signature isn't either, because anybody can make one like it.
+- For images and commits alike, `store.blood` of that commit has to know `DING_HOME`, which names the scratch folder.
+- The listener sees which `ding.json` Ding opens. Unless that is the one in the scratch folder and no other, it types and
+  clicks nothing, and the run ends.
+- The mark that browsers put on what they load is taken off our own releases only, once they are known to be that.
+
+What the app, its program and its bundle are called is read from the image. If `DING_HOME`, `ding.json` or `store.blood` is
+renamed, `tools/speed.sh`, `mac/speed_open.m`, `mac/speed_watch.m` and `tools/speed.blood` have to learn the new name.
 
 This takes about an hour per version. Plug the Mac in, quit Ding, start it and leave the Mac alone: Ding opens in front again
 and again. The terminal needs the permission to record the screen, because that is how the window is timed. Only the place
@@ -25,14 +33,20 @@ scratch folder.
   waits and does that launch again. As soon as somebody is back, the window it opened goes away. Don't build or test anything
   meanwhile. For others on the same Mac: a run is going on while `pgrep -f tools/speed.sh` finds something.
 - The result is added to `docs/speed.json`, with everything behind it in `docs/speed/VERSION-COMMIT-EXPERIMENT`:
-  `samples.csv`, `events.csv` with each key and click, pictures of one launch, and `notes.tar.xz`. Commit all of them. The
-  very disk image that was measured stays in `build/speed/kept`.
+  `samples.csv`, `events.csv` with each key and click, pictures of one launch (`window-*.avif`), and `notes.tar.xz`. Look at
+  the pictures, which should show Ding and nothing else, and then commit these files and no others.
+- **What stays on this Mac:** all notes as they were taken, in `build/speed/notes-SEED`. They have pictures of launches that
+  went wrong, on which another program may be seen, the names of such programs, and paths. `notes.tar.xz` gets only what
+  `tools/speed_public.blood` names: lines of numbers and fixed words, the pictures of the finished window that two launches
+  agreed on, and the film. Why a launch was left out is in there too, but not whose window it was. All numbers can be worked
+  out again from it. The disk image that was measured stays in `build/speed/kept`.
 - `--quick` tries out the test itself. Its numbers go to `build/speed/quick`, are marked as a placeholder and are never
   published. That word alone decides whether a run is a trial. It stands in the notes of the run and of each launch, and
   notes in which they disagree aren't read.
-- `./build/speed/bench check docs/speed.json` says whether the results are complete enough to be published: every kind of
-  launch as often as planned, every number with its samples, every file, and a method that is still the same. `site/stamp.sh`
-  asks it.
+- `./build/speed/bench check docs/speed.json` says whether the results are fit to be published. Everything has to be there:
+  every kind of launch and key as often as planned, whole traces, both comparisons of what watching costs, every file, and a
+  method that is still the same. And it has to agree: each summary with its samples, the samples with the launches, and those
+  with what became of them. An archive with anything else in it than named above doesn't pass either. `site/stamp.sh` asks it.
 - `--again docs/speed/…/notes.tar.xz` works out all numbers once more from the notes, without opening anything.
 
 ## Rules
@@ -64,7 +78,7 @@ scratch folder.
 | `scroll.start` | the first step of the wheel was due | its answer is presented, says Metal |
 | `scroll.hitch` | that answer | the last step of the wheel. How late pictures came, in ms per second of scrolling. An estimate like Apple's hitch time ratio, not what Instruments says |
 | `scroll.frame` | | how long each picture stayed |
-| `memory.idle`, `memory.spike` | | physical footprint: median and most of the last 20 of 30 seconds at rest |
+| `memory.idle`, `memory.spike` | | physical footprint: median and most of the last 20 of 30 seconds at rest, looked at 121 times. If macOS doesn't answer once, the launch is done again |
 | `memory.peak` | | the most since the launch, as macOS keeps it |
 | `memory.typed`, `memory.scrolled` | | the footprint after about 25 seconds of keys and clicks, and after five of scrolling, both with the listener. One look at the end, which may meet a redraw |
 | `cpu.idle` | | of the last 20 of 30 seconds at rest |
@@ -94,8 +108,9 @@ hour.
   each picture a time on the display. This is how launches are timed. Ding itself is untouched. Metal can't tell, because it
   has no time for the first two pictures, which reach the display along with the window. A launch is right only if the window
   ends up looking as it should, has been still for 0.6 seconds, is in front and in its place, and nothing was there before.
-- **What the finished window looks like** is taken from two launches per version, book and list. Both need to have the
-  wallpaper, and the second has to look like the first.
+- **What the finished window looks like** is taken from two launches per version, book and list. Both have to count, with
+  nothing from outside in between, both need to have the wallpaper, and the second has to look like the first. Only then does
+  the first become the model for others. If they differ, both are dropped, because nobody knows which is right.
 - `mac/speed_watch.m` is the **listener**, loaded beside Ding with `DYLD_INSERT_LIBRARIES` in the launches that need it. It
   notes the steps, as signposts too, sends keys, clicks and scrolling, and asks Metal when each picture was presented. The
   schedule has nothing to do with the refresh of the display and doesn't wait for answers. So a freeze makes all keys late
@@ -105,7 +120,8 @@ hour.
   time, is ever quit.
 - **A quiet Mac.** Before a launch and five times a second during it the test looks for people, programs that build
   something, heat, battery, Low Power Mode and a display that isn't as it was when the run began. It also looks at how busy
-  all processors are: on average during each launch, and in the long ones for each second by itself.
+  all processors are: on average during each launch, and in the long ones for each second by itself. Ding's own work is no
+  reason. While it starts, nobody knows yet which process it is, so everything is noted and Ding's part is taken out later.
 
 ### When something goes wrong
 
@@ -117,10 +133,14 @@ There are three cases, and they aren't treated alike.
 | **The test itself** didn't work: no listener, no picture, a display that changed its rate while scrolling | Done again and counted as `wrong`. The run ends after five in a row, or once it is more than five and more than 5 % |
 | **Ding failed**: it didn't come to rest within 8 seconds, crashed, hung for 70, wasn't in front, left a key without effect, scrolled nothing, or looks wrong in the end | That is the result. The launch isn't done again. `outcomes` has for each kind how many were planned, failed and timed out, and why |
 
-What can't be explained counts as Ding's failure. A failed launch is among the launch times with 8 seconds, as long as we
-wait, so it moves the median, the p95 and the interval as it should. Failed launches of other kinds have no samples, apart
-from the keys that were answered, and each number says how many they are (`failed`). If macOS can't open Ding at all, the run
-ends without a result.
+What can't be explained counts as Ding's failure. A failed launch is among the launch times with a **penalty of 8 seconds**.
+That is a rule and no measurement: a Ding that crashed after 0.2 seconds didn't take eight. It is as long as we wait, so no
+launch that worked is slower, and failures move the median, the p95 and the interval as they should. The allowance explained
+below isn't added to it. Failed launches of other kinds have no samples, apart from the keys that were answered, and each
+number says how many they are (`failed`). If macOS can't open Ding at all, the run ends without a result.
+
+How many keys and clicks there are is known beforehand. A Ding that crashes or hangs takes the listener's notes along, so its
+keys are `unseen` in `answered`: nobody knows whether they were answered. Those that were sent and had no answer are `missing`.
 
 ### Two clocks: the launch is an estimate
 
@@ -158,13 +178,20 @@ Nothing is left out at the beginning. How long the first step of the wheel takes
 that is followed by a late one, and what it stayed too long counts. The time after the last picture counts too. Who is to
 blame for a late one, Ding or the graphics, isn't said, because that would be a guess.
 
+### When keys come
+
+A key may be due right after a refresh or right before one, which makes up to 8 ms at 120 Hz. `phases` shows that the test
+favours neither: in which eighth of a refresh each was due, counted back from when its answer was shown. This goes by the
+rate that macOS names for the display, not by the refreshes there really were, so it's an approximation. A display that
+names no rate has no `phases`.
+
 ### What watching costs
 
 The same moment is measured with and without the listener (`launch.ready`, seen by the eye), and with and without the eye
 (the answer to the first click, seen by Metal). Before measuring we said that either may cost 8.3 ms, one refresh of the
 display. Only an interval that lies within that on both sides shows it. One that merely has zero in it shows nothing. This is
-done for both versions. Metal has no time for some of the early answers; those are counted on either side, and with more than
-a tenth missing nothing is shown. If watching surely costs more than that, the results can't be published. If it can't be
+done for both versions. Each side says how many launches were planned, and how many of them have no time: Ding failed, or
+Metal had none for an early answer. With more than a tenth missing nothing is shown. If watching surely costs more than that, the results can't be published. If it can't be
 told, the page says so.
 
 ## Statistics
@@ -184,8 +211,7 @@ add up. Medians of parts wouldn't.
 
 ## `docs/speed.json`
 
-`tools/speed_stats.blood` defines it, with a comment on everything that needs one. `runs` has the newest last. A run's `id`
-is `VERSION-COMMIT`, and its `experiment` tells two runs of one version apart: `/speed/#VERSION-COMMIT-EXPERIMENT` shows that
-one. `notes.tar.xz` has all that was noted, the models of the finished window, the film, and pictures of every launch that
-went wrong. Of the others only how much their pictures differed is kept. `method` goes up when a change to the test would
-move the numbers. Only runs with the same method, model of Mac, macOS and refresh rate can stand side by side.
+`tools/speed_stats.blood` defines it, with a comment on everything that needs one. `runs` has the newest last. A run's
+`id` is `VERSION-COMMIT`, and its `experiment` tells two runs of one version apart: `/speed/#VERSION-COMMIT-EXPERIMENT`
+shows that one. `notes.tar.xz` has what was noted, without what stays on this Mac. `method` goes up when a change to the
+test would move the numbers. Only runs with the same method, model of Mac, macOS and refresh rate can stand side by side.

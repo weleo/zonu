@@ -315,7 +315,7 @@ function input(plot, place) {
   numbers(place, INPUTS.flatMap(k => [`input.${k}`, `input.${k}.work`]), 'Keys and clicks')
   const all = run.answered.filter(a => a.build === 'now' && INPUTS.includes(a.what)), sum = f => all.reduce((n, a) => n + a[f], 0)
   const n = number('input.letter', 100)
-  $('[data-fill=answered]').textContent = `Of ${count(sum('asked'))} planned keys and clicks, ${sum('missing') ? count(sum('missing')) : 'none'} went without an answer we could time, and ${sum('shared') ? count(sum('shared')) : 'none'} had to share a picture with another.`
+  $('[data-fill=answered]').textContent = `Of ${count(sum('planned'))} planned keys and clicks, ${sum('unseen') ? `${count(sum('unseen'))} are unknown, because Ding crashed or hung and took the notes along, ` : ''}${sum('missing') ? count(sum('missing')) : 'none'} went without an answer we could time, and ${sum('shared') ? count(sum('shared')) : 'none'} had to share a picture with another.`
   $('[data-fill=input]').textContent = `Medians with 100 and with 5,000 to-dos, from ${count(n.launches)} ${n.launches === 1 ? 'launch' : 'launches'} each. The black or white mark and the number beside it are the median. The bar is something else: the mean of the fifth in the middle, because the parts of a mean add up. So it can end a little before or behind the mark.`
   const seen = run.changes.filter(c => c.build === 'now'), total = f => seen.reduce((n, c) => n + c[f], 0)
   $('[data-fill=changes]').textContent = `In the launches with numbered pictures the recording looked at ${count(total('n'))} of these pictures, and ${total('n') === total('changed') ? 'every one' : count(total('changed'))} showed something new.`
@@ -448,12 +448,12 @@ function words() {
   fill('version', now.version)
   fill('allowance', plain(o.mid))
   const ready = number('launch.ready', 100)
-  fill('failed', ready.failed ? `Ding failed in ${count(ready.failed)} of these ${count(ready.launches)} launches, and they count as eight seconds each.` : `Ding failed in none of these ${count(ready.launches)} launches.`)
+  fill('failed', ready.failed ? `Ding failed in ${count(ready.failed)} of these ${count(ready.launches)} launches, and as a penalty each of these counts as eight seconds.` : `Ding failed in none of these ${count(ready.launches)} launches.`)
   const sum = f => run.outcomes.reduce((n, o) => n + o[f], 0)
   fill('outcomes', `Of all ${count(sum('launches'))} launches behind this page, of every kind and version, ${sum('failed') ? `${count(sum('failed'))} failed, ${sum('timeouts') ? count(sum('timeouts')) : 'none'} of them because the time was up` : 'none failed'}.`)
   table($('#outcomes'), ['', 'Version', 'To-dos', 'Planned', 'Counted', 'Failed', 'Of them, time was up', 'What happened'], run.outcomes.toSorted((a, b) => (a.build < b.build ? 1 : a.build > b.build ? -1 : 0)).map(o => [
     KINDS[o.kind]?.[+o.listener] || o.kind, build(o.build).commit, count(o.todos), count(o.planned), count(o.launches), `${count(o.failed)} (${plain(o.failed / Math.max(o.launches, 1) * 100)} %)`, count(o.timeouts), o.why.join('; ') || '–']), 'What became of every launch')
-  fill('source', now.source === 'released' ? 'This image was the released one.' : 'This image was built by the test from the version’s code, as for the website.')
+  fill('source', now.source === 'released' ? 'This image was the released one.' : 'This image was built by the test from the version’s code. It isn’t one that was offered for download.')
   const more = q.attempts - q.launches
   const WHY = { used: 'somebody used the Mac', busy: 'something else kept it busy', running: 'another Ding was open', wrong: 'the test itself didn’t work' }
   fill('quiet', `This time ${more ? `${count(more)} of ${count(q.attempts)} launches don’t count: ${run.excluded.map(e => `${count(e.n)} because ${WHY[e.why] ?? e.why}${e.failed ? ` (Ding failed in ${count(e.failed)} of them as well)` : ''}`).join(', ')}` : `all ${count(q.launches)} launches count`}. Beside Ding, everything else kept a median of ${q.beside_mid.toFixed(1)} of the ${m.cores} processor cores busy, and at most ${q.beside_most.toFixed(1)}.`)

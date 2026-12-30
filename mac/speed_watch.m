@@ -59,9 +59,17 @@ static void mark(const char *name, double at) {
 
 // MARK: calls to the system
 
+// Whether Ding opened the made-up to-dos, and whether it ever opened others. Only then is anything typed or clicked.
+static char scratch[2][PATH_MAX];
+static _Atomic bool made_up, real;
+static bool may_type(void) { return made_up && !real; }
 static bool is_book(const char *path) {
     size_t n = path ? strlen(path) : 0;
-    return n > 10 && !strcmp(path + n - 10, "/ding.json");
+    if (n <= 10 || strcmp(path + n - 10, "/ding.json")) return false;
+    bool ours = false;
+    for (int i = 0; i < 2; i++) ours |= *scratch[i] && strlen(scratch[i]) == n - 10 && !strncmp(path, scratch[i], n - 10);
+    if (ours) made_up = true; else real = true;
+    return true;
 }
 static int see_open(const char *path, int how, ...) {
     va_list rest;
@@ -122,7 +130,7 @@ static void (*order)(id, SEL, id);
 static void see_order(NSWindow *window, SEL name, id sender) {
     ONCE("window");
     order(window, name, sender);
-    if (!first || planned || window != main_window()) return;
+    if (!first || planned || window != main_window() || !may_type()) return;
     // The earliest click there can be, on All. It waits until Ding is ready for it.
     planned = true;
     aim = window;
@@ -362,6 +370,7 @@ static void spawn(void *(*what)(void *), void *with) {
 }
 
 static void start(void) {
+    if (!may_type()) return finish_up();
     planned = true;
     aim = main_window();
     number = aim.windowNumber;
@@ -427,6 +436,7 @@ static void finish_up(void) {
     if (!f) return;
     fprintf(f, "attempt %s\npid %d\nkind %s\nseed %s\n", getenv("DING_SPEED_ID"), getpid(), getenv("DING_SPEED"), getenv("DING_SPEED_SEED"));
     fprintf(f, "asked %d %d %d\n", step_count, all_frames, all_beats);
+    fprintf(f, "book %d\n", may_type());
     NSWindow *window = main_window();
     fprintf(f, "window %d %d %d %d %.0f %.0f %ld\n", NSApp.active, window.isKeyWindow, (window.occlusionState & NSWindowOcclusionStateVisible) != 0,
         foreign, surface.drawableSize.width, surface.drawableSize.height, (long)window.screen.maximumFramesPerSecond);
@@ -447,6 +457,9 @@ __attribute__((constructor)) static void load(void) {
     const char *kind = getenv("DING_SPEED");
     if (!kind || !getenv("DING_SPEED_LOG") || !getenv("DING_SPEED_ID") || !getenv("DING_HOME")) return;
     double at = now();
+    // With and without links on the way, because Ding may take either.
+    snprintf(scratch[0], PATH_MAX, "%s", getenv("DING_HOME"));
+    if (!realpath(scratch[0], scratch[1])) *scratch[1] = 0;
     // Made now, so that the eye can tell a Ding that hangs from one without a listener. Notes of another launch are never written over.
     char part[1024];
     snprintf(part, sizeof part, "%s.part", getenv("DING_SPEED_LOG"));

@@ -1,37 +1,36 @@
 #!/bin/bash
-# Copies the website and build/Ding.dmg to build/site, ready to publish:
+# Copies the website and the downloads that releases/releases.json lists to build/site, ready to publish:
+# - the disk images are the recorded ones, checked against their checksums. Nothing is built here
+# - the page shows version, size and checksum of the latest stable Ding
 # - every file the page loads gets an address that changes with it, so browsers can keep it for a year
-# - the page shows the checksum of this very Ding.dmg
-# - what is said about speed comes from docs/speed.json, if that is complete. Without a measurement, nothing is said and there is
-#   no page about it. The download is only promised a speed if it has the measured program in it
-# Stops if the page names another version or size than the disk image has.
+# - what is said about speed comes from docs/speed.json, if that is fit to be published. Without a measurement, nothing is said and
+#   there is no page about it. The download is only promised a speed if it has the measured program in it
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 out=build/site
-[ -f build/Ding.dmg ] || { echo "No build/Ding.dmg. Run ./mac/bundle.sh first." >&2; exit 1; }
 rm -rf "$out"
 mkdir -p "$out"
 cp -R site/. "$out"
-cp build/Ding.dmg "$out/Ding.dmg"
+rm -f "$out"/*.dmg
+./releases/fetch.sh "$out"
+cp releases/releases.json "$out/releases.json"
 
-version=$(sed -n 's/^ *version: "\(.*\)"$/\1/p' package.blood)
-size=$(stat -f %z build/Ding.dmg | awk '{ printf "%.1f MB", $1 / 1000000 }')
-grep -q "Version $version · $size " site/index.html || {
-  echo "site/index.html should say: Version $version · $size" >&2; exit 1
-}
-
-sum=$(shasum -a 256 "$out/Ding.dmg" | cut -d ' ' -f 1)
+IFS=$'\t' read -r version bytes sum < <(jq -r '.latest.stable as $v | .releases[] | select(.version == $v) | [.version, .sizeBytes, .sha256] | @tsv' releases/releases.json)
+size=$(awk -v b="$bytes" 'BEGIN { printf "%.1f MB", b / 1000000 }')
+SAYS="Version $version · $size" perl -0pi -e 's{Version \d[^ ]* · [\d.]+ MB}{$ENV{SAYS}} or die "no place for the version\n"' "$out/index.html"
 SUM=$sum perl -0pi -e 's{<!-- checksum:.*?-->}{<details class="sum"><summary>Check the download</summary>
           <p>Run <kbd>shasum -a 256 ~/Downloads/Ding.dmg</kbd> in Terminal. You should see:</p>
           <code>$ENV{SUM}</code></details>}s or die "no place for the checksum\n"' "$out/index.html"
 
+# Pages made from releases.json belong here: the downloads are in place, the addresses not yet stamped.
 if [ -f docs/speed.json ]; then
   cp docs/speed.json "$out/"
   cp -R docs/speed/. "$out/speed/"
-  blood run --release ding.speed_page.main -- "$out"
+  # Whatever Blood leaves running mustn't keep the lock of a deployment.
+  blood run --release ding.speed_page.main -- "$out" 9>&-
 else
-  rm -r "$out/speed"
+  rm -rf "$out/speed"
 fi
 
 # What a file names is stamped before the file itself: pictures and fonts, then the style and scripts, then the page.
