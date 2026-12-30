@@ -396,7 +396,7 @@ ZONU_RELEASES="$T/store" ./releases/release.sh publish stable v0.2.0 --dry-run
 - **History:** commits, tags, branches, pull requests. Nothing is rewritten.
 - **Ding 0.1.0:** its notes, checksum and any speed run, in `docs/history/`. A number measured with Ding is never shown as Zonu's.
 - **The origin story** on the website, word for word from copy.md.
-- **The old address:** `releases/old-address/`, where `Ding.dmg` is a file name.
+- **The old address:** `releases/old-address/`, where `Ding.dmg` is a file name, and what tries it: `site/live.sh`, `site/rehearse.sh`, `tools/old_address_tests.blood`.
 - **The old Vercel project** is called `ding`. The guard against publishing there is explained in `releases/README.md` and tried in `releases/release_test.sh`.
 - **Licences:** `LICENSE` names no app. In `THIRD_PARTY_NOTICES.md` "Ding" is only the app's name and changes; the licence texts don't have it.
 
@@ -414,6 +414,9 @@ ZONU_RELEASES="$T/store" ./releases/release.sh publish stable v0.2.0 --dry-run
 2 docs/releasing.md
 1 releases/README.md
 11 releases/release_test.sh
+* site/live.sh
+* site/rehearse.sh
+* tools/old_address_tests.blood
 <!-- end of allowed -->
 ```
 
