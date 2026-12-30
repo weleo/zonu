@@ -49,3 +49,14 @@ Tests don't reach what belongs to macOS: menus, the print dialog, dropping files
     build/Zonu.app/Contents/MacOS/zonu
 
 from a Terminal in which `ZONU_HOME` is set, or `ZONU_NIGHTLY_HOME` for Zonu Nightly. Opened from the Finder, it wouldn't know about `ZONU_HOME`.
+
+## A restore drill
+
+With the scratch folder above, add a to-do called “Keep me”. Give Zonu a moment to make its first copy.
+Change the title to “Second version”, then choose **File → Restore from Backup…**. Cancel once and check that
+the title stays. Choose the first copy and restore it. “Keep me” should be back. Quit and reopen with the
+same scratch folder. Pick the newest **Before restore** copy to return to “Second version”.
+
+To try recovery, quit and put a broken file in that same scratch folder. Zonu should offer the latest good
+copy on opening and keep the broken bytes under a new name. The automated drills in `backups_tests.blood`
+also interrupt writes and simulate a disk that fills up partway through a copy.

@@ -13,6 +13,9 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ### Added
 
+- Zonu keeps backups on your Mac. Choose File → Restore from Backup… to bring back your lists and settings.
+  It keeps a copy of what you have now, so you can go back.
+- If your to-do file is damaged, Zonu keeps it aside and offers the latest good automatic backup.
 - The website in German, too. The link at the top of each page takes you there and back.
 
 ## [0.2.0] - 2026-12-30
