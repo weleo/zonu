@@ -1,12 +1,12 @@
-# How Ding keeps your to-dos
+# How Zonu keeps your to-dos
 
 Everything is in one JSON file:
 
-    ~/Library/Application Support/Ding/ding.json
+    ~/Library/Application Support/Zonu/zonu.json
 
-or in the folder named by `DING_HOME`. Ding Nightly has `Ding Nightly` there, or the folder named by `DING_NIGHTLY_HOME`, with a file `.ding-nightly`
-that says whose it is: neither of the two opens the other's to-dos. A copy of `ding.json` keeps all to-dos and settings, but **not the files attached to them**: Ding remembers
-only where those are. Back them up separately. Quit Ding (⌘Q) before you put another `ding.json` in its place.
+or in the folder named by `ZONU_HOME`. Zonu Nightly has `Zonu Nightly` there, or the folder named by `ZONU_NIGHTLY_HOME`, with a file `.zonu-nightly`
+that says whose it is: neither of the two opens the other's to-dos. A copy of `zonu.json` keeps all to-dos and settings, but **not the files attached to them**: Zonu remembers
+only where those are. Back them up separately. Quit Zonu (⌘Q) before you put another `zonu.json` in its place.
 The file isn't encrypted. Settings lead to it: the button there shows it in the Finder.
 
 ## Version 1
@@ -61,34 +61,34 @@ The definition is `Book` in [core/model.blood](../core/model.blood).
 
 ## Older files must always open
 
-Every Ding opens the file of every earlier one. So a new field needs a default in `core/model.blood`, a field never changes its meaning, and
+Every Zonu opens the file of every earlier one. So a new field needs a default in `core/model.blood`, a field never changes its meaning, and
 `store_tests.blood` keeps a file from before to prove it. After reading, `Book.mend` repairs what doesn't fit: a missing Inbox, or a to-do whose list is gone, which moves to the Inbox.
 
-The other direction isn't promised. An older Ding ignores fields it doesn't know and leaves them out when it saves next.
+The other direction isn't promised. An older Zonu ignores fields it doesn't know and leaves them out when it saves next.
 
 ## Saving
 
-Ding saves after every change. Each time a new file is written and then put in the place of the old one in a single step, so a crash leaves the old
-state or the new one and never half of one. Within about a minute, and when it quits, Ding also waits until the file has
+Zonu saves after every change. Each time a new file is written and then put in the place of the old one in a single step, so a crash leaves the old
+state or the new one and never half of one. Within about a minute, and when it quits, Zonu also waits until the file has
 reached the disk itself. If saving fails, it says so and keeps trying.
 
-Only one Ding can use a folder. A second one ends at once.
+Only one Zonu can use a folder. A second one ends at once.
 
 ## When the file is damaged
 
-| What is wrong | What Ding does |
+| What is wrong | What Zonu does |
 | --- | --- |
 | There is no file | Starts with a few example to-dos |
-| It can be read but makes no sense | Renames it to `ding-damaged-….json`, with the current minute as a number, starts afresh and says so |
+| It can be read but makes no sense | Renames it to `zonu-damaged-….json`, with the current minute as a number, starts afresh and says so |
 | It is there but can't be read, or can't be renamed | Opens empty, says so, and **saves nothing**, so that the file stays as it is |
 
 **Don't rely on the renamed file as your only copy.** If a second damaged file is found within the same minute, it takes the same name and
 replaces the first. To rescue your to-dos:
 
-1. Quit Ding, and don't start it again yet.
-2. Copy `ding-damaged-….json` to another folder. Leave that copy as it is.
+1. Quit Zonu, and don't start it again yet.
+2. Copy `zonu-damaged-….json` to another folder. Leave that copy as it is.
 3. Repair the JSON in a second copy.
-4. Try the repaired one in a [scratch folder](testing.md#a-scratch-folder), as `ding.json`. Only when everything is there, put it in Ding's folder.
+4. Try the repaired one in a [scratch folder](testing.md#a-scratch-folder), as `zonu.json`. Only when everything is there, put it in Zonu's folder.
 
 ## Out and in as text
 
@@ -105,12 +105,12 @@ New flat
 ```
 
 ⇧⌘V, or ⌘V outside of a text field, adds the lines of any text as to-dos to the page on screen. On Today and Week, those without a date are due today; on
-Starred they get a star. Search results and Completed take no new to-dos, so there Ding goes to the Inbox and pastes into that.
+Starred they get a star. Search results and Completed take no new to-dos, so there Zonu goes to the Inbox and pastes into that.
 
 - Bullets, numbers and Markdown boxes are understood. Lines set in by two spaces or more become subtasks, those with `>` the note.
-- In text copied from Ding, a title stays a title. In any other text, dates are read as in the add bar: "Call Grandma tomorrow".
+- In text copied from Zonu, a title stays a title. In any other text, dates are read as in the add bar: "Call Grandma tomorrow".
 - A monthly or yearly repeat starts over from the date in the text. A series on the 31st that is due on 28 February when it is copied stays on the 28th.
-- One paste takes up to 500 lines, each up to 10,000 bytes. Ding says when it left something out.
+- One paste takes up to 500 lines, each up to 10,000 bytes. Zonu says when it left something out.
 
 Text carries title, due date, repeat, subtasks, note and whether it is done. Stars, reminders, comments, files, lists and folders are **not** in it,
 and neither is when something was added or done: that becomes the moment of pasting.

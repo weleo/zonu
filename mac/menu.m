@@ -1,4 +1,4 @@
-// Puts Ding's items into the menu bar the toolkit makes, and keeps the number of the chosen one until
+// Puts Zonu's items into the menu bar the toolkit makes, and keeps the number of the chosen one until
 // Blood asks for it. What the items say and do is in core/menu.blood.
 #import <AppKit/AppKit.h>
 
@@ -15,10 +15,10 @@ static void choose(NSInteger number) {
              atStart:NO];
 }
 
-@interface DingMenu : NSObject <NSMenuItemValidation>
+@interface ZonuMenu : NSObject <NSMenuItemValidation>
 @end
 
-@implementation DingMenu
+@implementation ZonuMenu
 - (void)choose:(NSMenuItem *)item { choose(item.tag); }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     item.state = on >> item.tag & 1 ? NSControlStateValueOn : NSControlStateValueOff;
@@ -36,9 +36,9 @@ static NSMenu *menuNamed(NSString *title) {
 }
 
 // Once, after the first window: that is when the toolkit makes its menus.
-void ding_menu(const uint8_t *sheet, size_t length) {
-    static DingMenu *target;
-    target = [DingMenu new];
+void zonu_menu(const uint8_t *sheet, size_t length) {
+    static ZonuMenu *target;
+    target = [ZonuMenu new];
     chosen = [NSMutableArray new];
     NSString *text = [[NSString alloc] initWithBytes:sheet length:length encoding:NSUTF8StringEncoding];
     NSMenu *menu = nil;
@@ -75,7 +75,7 @@ void ding_menu(const uint8_t *sheet, size_t length) {
 }
 
 // The number chosen longest ago, or 0.
-uint32_t ding_menu_next(void) {
+uint32_t zonu_menu_next(void) {
     NSNumber *first = chosen.firstObject;
     if (!first) return 0;
     [chosen removeObjectAtIndex:0];
@@ -83,7 +83,7 @@ uint32_t ding_menu_next(void) {
 }
 
 // One bit for each number: whether it can be chosen, and whether it has a tick.
-void ding_menu_state(uint64_t now_can, uint64_t now_on) {
+void zonu_menu_state(uint64_t now_can, uint64_t now_on) {
     can = now_can;
     on = now_on;
 }
@@ -92,10 +92,10 @@ void ding_menu_state(uint64_t now_can, uint64_t now_on) {
 
 static NSInteger popped;
 
-@interface DingPop : NSObject
+@interface ZonuPop : NSObject
 @end
 
-@implementation DingPop
+@implementation ZonuPop
 - (void)pop:(NSMenuItem *)item { popped = item.tag; }
 @end
 
@@ -103,12 +103,12 @@ static NSInteger popped;
 // the line that was chosen, or 0. Everything else waits meanwhile, as in every app with an open menu.
 // `how` is 0 when the point is the menu's corner, 1 when it is the middle of its lower edge, and 2 when the
 // line with the tick belongs there. The lines come from core/pop.blood.
-uint32_t ding_pop(const uint8_t *sheet, size_t length, int32_t x, int32_t y, uint32_t how) {
+uint32_t zonu_pop(const uint8_t *sheet, size_t length, int32_t x, int32_t y, uint32_t how) {
     @autoreleasepool {
         NSView *view = NSApp.keyWindow.toolbar ? NSApp.keyWindow.contentView : nil;
         if (!view) for (NSWindow *window in NSApp.windows) if (window.toolbar && window.visible) view = window.contentView;
         if (!view) return 0;
-        DingPop *target = [DingPop new];
+        ZonuPop *target = [ZonuPop new];
         NSMenu *menu = [NSMenu new];
         NSMenuItem *last = nil, *ticked = nil;
         NSInteger number = 0;

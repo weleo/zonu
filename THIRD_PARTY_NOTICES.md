@@ -1,8 +1,8 @@
 # Third-party notices
 
-Ding's own code, pictures and sounds are under the [MIT licence](LICENSE), `SPDX-License-Identifier: MIT`. This file lists the work of others that
-Ding is built with or that lies in this repository. Their notices stay with every copy. It is kept by hand and stands in for a software bill of materials (SBOM);
-the exact versions, commits and BLAKE3 hashes of Ding's packages are in [package.lock](package.lock).
+Zonu's own code, pictures and sounds are under the [MIT licence](LICENSE), `SPDX-License-Identifier: MIT`. This file lists the work of others that
+Zonu is built with or that lies in this repository. Their notices stay with every copy. It is kept by hand and stands in for a software bill of materials (SBOM);
+the exact versions, commits and BLAKE3 hashes of Zonu's packages are in [package.lock](package.lock).
 
 | Work | Where | Licence (SPDX) |
 | --- | --- | --- |
@@ -19,10 +19,10 @@ the exact versions, commits and BLAKE3 hashes of Ding's packages are in [package
 | [Caveat](https://github.com/googlefonts/caveat) | `site/fonts/caveat.woff2`, on the website | `OFL-1.1` |
 | [Contributor Covenant](https://www.contributor-covenant.org) 2.1 | `CODE_OF_CONDUCT.md`, unchanged except for the contact | [`CC-BY-4.0`](https://creativecommons.org/licenses/by/4.0/) |
 
-"In the app" means that Ding uses the package it belongs to. Not every part has to end up in the program.
+"In the app" means that Zonu uses the package it belongs to. Not every part has to end up in the program.
 
-The entries from Zstandard to Ghostty are taken from [Blood's own notices](https://github.com/anomalyco/blood/blob/v0.0.26/THIRD-PARTY-NOTICES.md) at the version Ding is
-built with. Left out are those for parts that Ding doesn't use: the terminal, TLS, Brotli, diff and Tree-sitter packages, Linux
+The entries from Zstandard to Ghostty are taken from [Blood's own notices](https://github.com/anomalyco/blood/blob/v0.0.26/THIRD-PARTY-NOTICES.md) at the version Zonu is
+built with. Left out are those for parts that Zonu doesn't use: the terminal, TLS, Brotli, diff and Tree-sitter packages, Linux
 and WebAssembly, tests and benchmarks. **When the version of Blood changes, this file has to be compared with Blood's again.**
 
 ## Blood
@@ -198,7 +198,7 @@ image-rs 0.24.8; `pkg/image/fixtures/` contains synthetic test images generated 
 repository.
 
 - Copyright (c) PistonDevelopers and image-rs contributors
-- Licensed under the MIT License (text below) or the Apache License, Version 2.0. Ding uses it under the MIT License.
+- Licensed under the MIT License (text below) or the Apache License, Version 2.0. Zonu uses it under the MIT License.
 - Source: <https://github.com/image-rs/image>
 
 ## Ghostty — MIT License

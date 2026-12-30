@@ -22,7 +22,7 @@ Sample data, made up to see how the release page and the changelog look with mor
 
 ### Changed
 
-- Sample: Ding opens sooner, and search answers [sooner](site/speed/) with many to-dos.
+- Sample: Zonu opens sooner, and search answers [sooner](site/speed/) with many to-dos.
 
 ### Fixed
 
@@ -42,4 +42,4 @@ Sample: the first version, with a word about it.
 
 - Sample: to-dos in lists.
 - Sample: a week with everything that is due.
-  ![Ding’s Week view in dark mode, with to-dos grouped by day.](site/img/week-1200.webp)
+  ![Zonu’s Week view in dark mode, with to-dos grouped by day.](site/img/week-1200.webp)

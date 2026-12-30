@@ -1,6 +1,6 @@
 # Releasing
 
-**Today** there is one version, 0.1.0, to download from <https://ding-gules.vercel.app>. No nightly has been published yet. The website's
+**Today** there is one version, 0.1.0, to download from <https://zo.nu>. No nightly has been published yet. The website's
 pages with all versions and all changes go online when the website is published next.
 
 There are two release channels, stable and nightly, with [semantic versioning](https://semver.org). What each of them is, and what comes when:

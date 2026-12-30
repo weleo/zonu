@@ -1,6 +1,6 @@
 # Architecture
 
-Ding is one program for the Mac, written in [Blood](https://blood-lang.org), with a little Objective-C where macOS offers no other
+Zonu is one program for the Mac, written in [Blood](https://blood-lang.org), with a little Objective-C where macOS offers no other
 way. No server, no account, no background service. The [table in the README](../README.md#where-things-are) says what is in which folder;
 this page says how the parts work together and which rules hold.
 
@@ -13,7 +13,7 @@ this page says how the parts work together and which rules hold.
 | `art/` | Paints the icon and the six wallpapers and makes the sounds, all in code | Load pictures or recordings |
 | `mac/` | The app bundle, and Objective-C for what the toolkit can't do: light and dark, the title bar, menus, the print dialog, dropped files, small pictures, sounds | Grow. Each file says at the top why it exists |
 | `*.blood` in the root | The edge to the Mac: `main` ties everything together, `store` saves, `finder`, `drops`, `previews`, `handout`, `pen` and `host` each talk to one part of the system | Decide what an action means. That is up to `core/` |
-| `tools/` | Programs for working on Ding: screenshots, a printed page as a PDF, timings, artwork | Be part of the app |
+| `tools/` | Programs for working on Zonu: screenshots, a printed page as a PDF, timings, artwork | Be part of the app |
 | `site/` | The website: plain HTML, CSS and a little JavaScript | Load anything from elsewhere |
 
 ## One turn
@@ -38,7 +38,7 @@ These are in [AGENTS.md](../AGENTS.md), for people and for coding agents alike:
 - Blood first. Objective-C only where macOS offers no other way, as little as possible.
 - Every colour has a light and a dark value.
 - Nothing moves for longer than 200 ms, and going somewhere else is instant.
-- What belongs to the system follows the macOS Ding runs on. [parity.md](parity.md) records the design of the rest.
-- An older `ding.json` must always open: new saved fields need a default.
+- What belongs to the system follows the macOS Zonu runs on. [parity.md](parity.md) records the design of the rest.
+- An older `zonu.json` must always open: new saved fields need a default.
 - New logic goes in a new file, with only short arms in `App.update`.
 - Before every commit: `blood check`, `blood lint` with 0 findings, `blood test`. See [testing.md](testing.md).

@@ -6,7 +6,7 @@
 
 // Covers `out`, w by h pixels of RGBA, with the middle of the picture in `bytes`. Returns 0 for a picture
 // that can't be read, has more than `most` pixels or would have to grow more than `stretch` times.
-uint32_t ding_shrink(const uint8_t *bytes, size_t length, uint32_t w, uint32_t h, uint64_t most, float stretch, uint8_t *out, size_t room) {
+uint32_t zonu_shrink(const uint8_t *bytes, size_t length, uint32_t w, uint32_t h, uint64_t most, float stretch, uint8_t *out, size_t room) {
     if (room < (size_t)w * h * 4) return 0;
     @autoreleasepool {
         NSData *data = [NSData dataWithBytesNoCopy:(void *)bytes length:length freeWhenDone:NO];

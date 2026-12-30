@@ -4,7 +4,7 @@
 
 // Once. The panel is made anew each time, so this waits for it to get the keyboard, before it is seen,
 // and for every change of its height, because the shadow follows the shape only when told.
-void ding_round_bar(void) {
+void zonu_round_bar(void) {
     for (NSNotificationName name in @[NSWindowDidBecomeKeyNotification, NSWindowDidResizeNotification])
         [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
             NSWindow *bar = note.object;
@@ -17,10 +17,10 @@ void ding_round_bar(void) {
 
 // Whether another app keeps this key for itself, together with `mods`: 1 for ⌘, 2 for ⇧, 4 for ⌥, 8 for ⌃.
 // macOS tells only those who ask for the same, and lets all others share a key without a word.
-uint32_t ding_key_taken(uint32_t key, uint32_t mods) {
+uint32_t zonu_key_taken(uint32_t key, uint32_t mods) {
     UInt32 held = (mods & 1 ? cmdKey : 0) | (mods & 2 ? shiftKey : 0) | (mods & 4 ? optionKey : 0) | (mods & 8 ? controlKey : 0);
     EventHotKeyRef mine = NULL;
-    OSStatus answer = RegisterEventHotKey(key, held, (EventHotKeyID){ 'Ding', 0 }, GetApplicationEventTarget(),
+    OSStatus answer = RegisterEventHotKey(key, held, (EventHotKeyID){ 'Zonu', 0 }, GetApplicationEventTarget(),
                                           kEventHotKeyExclusive, &mine);
     if (mine) UnregisterEventHotKey(mine);
     return answer == eventHotKeyExistsErr;

@@ -5,7 +5,7 @@
 #
 #   ./site/deploy.sh [--dry-run]    with --dry-run everything happens except publishing
 #
-# The first time: cd site && vercel link --project ding
+# The first time: cd site && vercel link --project zonu
 #
 # For release.sh: with --as-live the pages stay as they are online and only the downloads change, so that a nightly
 # doesn't also publish what is new on the website. A new stable version does bring the pages of main along.
@@ -16,7 +16,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 . releases/shared.sh
 # Another address is for rehearsals, with a stand-in for vercel.
-site=${DING_SITE:-https://ding-gules.vercel.app}
+site=${ZONU_SITE:-https://zo.nu}
 usage() { echo "usage: ./site/deploy.sh [--dry-run]" >&2; exit 2; }
 dry=; as_live=; at=
 while [ $# -gt 0 ]; do case $1 in
@@ -40,7 +40,7 @@ export VERCEL_TELEMETRY_DISABLED=1
 
 link=$work/link; mkdir "$link" "$work/live"
 if [ -d site/.vercel ]; then cp -R site/.vercel "$link/"
-else [ -n "${VERCEL_PROJECT_ID:-}" ] || stop "Not linked to Vercel yet: cd site && vercel link --project ding"; fi
+else [ -n "${VERCEL_PROJECT_ID:-}" ] || stop "Not linked to Vercel yet: cd site && vercel link --project zonu"; fi
 # Vercel's name for a deployment, given its address.
 name_of() { (cd "$link" && vercel inspect "$1" --json 2>/dev/null) | jq -er .id; }
 # First of all, so that whatever anybody publishes from here on is noticed.
@@ -69,7 +69,7 @@ if [ -z "$at" ]; then
 fi
 at=$(git rev-parse "$at^{commit}")
 git show "$at:$list" > "$work/releases.json"
-export DING_RELEASES_FILE=$work/releases.json
+export ZONU_RELEASES_FILE=$work/releases.json
 
 new_stable=
 if [ -f "$work/live/releases.json" ]; then
@@ -77,12 +77,12 @@ if [ -f "$work/live/releases.json" ]; then
   keeper moves "$work/live/releases.json" "$work/releases.json" >&2 || stop "What is online can't become what is on main."
   [ -z "$(jq -r --slurpfile live "$work/live/releases.json" '[.releases[] | select(.channel == "stable") | .version] - [$live[0].releases[].version] | .[]' "$work/releases.json")" ] || new_stable=1
 else
-  # Before there was a list there was only Ding.dmg.
+  # Before there was a list there was only Zonu.dmg.
   keeper check >&2 || stop "Something is wrong with $list on main."
-  online Ding.dmg "$work/live/Ding.dmg"
-  if [ -f "$work/live/Ding.dmg" ]; then
-    sum=$(sum_of "$work/live/Ding.dmg")
-    jq -e --arg sum "$sum" 'any(.releases[]; .sha256 == $sum)' "$work/releases.json" > /dev/null || stop "The Ding.dmg online isn't in $list on main."
+  online Zonu.dmg "$work/live/Zonu.dmg"
+  if [ -f "$work/live/Zonu.dmg" ]; then
+    sum=$(sum_of "$work/live/Zonu.dmg")
+    jq -e --arg sum "$sum" 'any(.releases[]; .sha256 == $sum)' "$work/releases.json" > /dev/null || stop "The Zonu.dmg online isn't in $list on main."
     jq -e --arg sum "$sum" '.latest.stable as $v | any(.releases[]; .version == $v and .sha256 == $sum)' "$work/releases.json" > /dev/null || new_stable=1
   fi
 fi
@@ -96,7 +96,7 @@ fi
 from=$work/pages; mkdir "$from"
 git archive "$pages" | tar -x -C "$from"
 # These pages may be older than the list. Then what it says about a version is the later word: tools/pages.blood.
-cmp -s "$work/releases.json" "$from/$list" || export DING_LIST_IS_NEWER=1
+cmp -s "$work/releases.json" "$from/$list" || export ZONU_LIST_IS_NEWER=1
 cp "$work/releases.json" "$from/$list"
 [ ! -d site/.vercel ] || cp -R site/.vercel "$from/site/"
 # 9>&- for the same reason as in shared.sh.
@@ -149,7 +149,7 @@ for file in $must; do grep -q "  $file\$" "$work/arrived" || fail "$file didn't 
 (cd "$link" && vercel promote "$staged" --yes) >&2 || echo "Vercel reports a failure. Looking at what is online:" >&2
 
 # See for yourself: what people get now has to be what is recorded.
-for wait in ${DING_WAITS:-0 2 4 8 16}; do
+for wait in ${ZONU_WAITS:-0 2 4 8 16}; do
   sleep "$wait"
   if served; then remember; echo "Online, and every download matches its checksum."; exit; fi
 done

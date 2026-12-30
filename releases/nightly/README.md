@@ -6,14 +6,14 @@ Both ways run that same command. Each night with something new on `main` they pu
 commit to `main` that changes only `releases/releases.json`. Switching either on means allowing that. The pages of the
 website stay as they are; see `../README.md`.
 
-|                      | On a Mac of our own (`run.sh`, `local.ding.nightly.plist`)   | On GitHub's Macs (`github.yml`)                          |
+|                      | On a Mac of our own (`run.sh`, `nu.zo.nightly.plist`)   | On GitHub's Macs (`github.yml`)                          |
 | -------------------- | ------------------------------------------------------------ | -------------------------------------------------------- |
 | Cost                 | nothing                                                      | about $0.31 a night, $9.50 a month if `main` changes daily. $12 a month are included |
 | Works when           | it's on, online, and somebody is logged in. Asleep at 4:10, it runs when it wakes up | always, though GitHub may start late or skip a night when it's busy |
 | Takes                | under a minute                                               | about 5 minutes, estimated                               |
 | Has to be trusted with | nothing new: Vercel and GitHub are logged in already       | a Vercel token, kept as a secret on GitHub               |
-| Gets in the way      | Ding Nightly opens three times for 6 seconds, perhaps just as you open the Mac, and it disturbs a speed measurement | no |
-| If it fails          | a line in `~/.ding-releases/nightly.log`, which nobody reads by themselves | GitHub sends a mail                    |
+| Gets in the way      | Zonu Nightly opens three times for 6 seconds, perhaps just as you open the Mac, and it disturbs a speed measurement | no |
+| If it fails          | a line in `~/.zonu-releases/nightly.log`, which nobody reads by themselves | GitHub sends a mail                    |
 | Tried                | the command, yes. The timer, no                              | no                                                       |
 
 **Recommended: by hand for the first few, then the Mac.** It costs nothing, and it's the machine this is known to work
@@ -34,18 +34,18 @@ GitHub Free includes, as long as nothing else uses them; at 10 minutes it wouldn
 stops instead of charging.
 
 Blood 0.0.26 has a build for these Macs and an [action](https://github.com/anomalyco/blood/blob/v0.0.26/docs/releasing.md)
-that installs it. Whether Ding builds there, and whether its window opens there, only a first run will tell.
+that installs it. Whether Zonu builds there, and whether its window opens there, only a first run will tell.
 
 ## Switching it on: a Mac
 
-    cd ~/Developer/ding && git pull
-    sed "s|REPOSITORY|$HOME/Developer/ding|" releases/nightly/local.ding.nightly.plist > ~/Library/LaunchAgents/local.ding.nightly.plist
-    git clone https://github.com/weleo/ding.git ~/.ding-releases/repository
-    cp -R site/.vercel ~/.ding-releases/repository/site/
-    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.ding.nightly.plist
+    cd ~/Developer/zonu && git pull
+    sed "s|REPOSITORY|$HOME/Developer/zonu|" releases/nightly/nu.zo.nightly.plist > ~/Library/LaunchAgents/nu.zo.nightly.plist
+    git clone https://github.com/weleo/zonu.git ~/.zonu-releases/repository
+    cp -R site/.vercel ~/.zonu-releases/repository/site/
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/nu.zo.nightly.plist
 
-Once right away: `launchctl kickstart gui/$(id -u)/local.ding.nightly`. Off again:
-`launchctl bootout gui/$(id -u)/local.ding.nightly`, and remove the file from `~/Library/LaunchAgents`.
+Once right away: `launchctl kickstart gui/$(id -u)/nu.zo.nightly`. Off again:
+`launchctl bootout gui/$(id -u)/nu.zo.nightly`, and remove the file from `~/Library/LaunchAgents`.
 
 ## Switching it on: GitHub
 

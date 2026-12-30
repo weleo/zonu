@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds, checks and publishes Ding. releases/README.md says how it all fits together.
+# Builds, checks and publishes Zonu. releases/README.md says how it all fits together.
 #
 #   ./releases/release.sh build    stable vX.Y.Z | nightly      makes the disk image, from exactly that tag or GitHub's main
 #   ./releases/release.sh verify   stable vX.Y.Z | nightly      looks at the finished image and starts the app in it
@@ -8,14 +8,14 @@
 #   ./releases/release.sh rollback stable vX.Y.Z | nightly VERSION   withdraws that version for the one before it
 #
 #   --dry-run   build: only says what would be built. The others: everything except publishing and recording, in a
-#               scratch copy of ~/.ding-releases that is thrown away
+#               scratch copy of ~/.zonu-releases that is thrown away
 #
 # Each of them can be run again: what is done already isn't done twice, and what was cut off is finished.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . releases/shared.sh
 
-site=https://ding-gules.vercel.app
+site=https://zo.nu
 # A week of nightlies, and every stable version. Vercel takes 100 MB at a time.
 nightlies=7
 
@@ -42,7 +42,7 @@ case "$does $channel ${#words[@]}" in
     fail "Which version? ./releases/release.sh $does $channel $([ "$channel" = stable ] && echo vX.Y.Z || echo VERSION)" ;;
   *) usage ;;
 esac
-if [ "$channel" = stable ]; then name=Ding; image=Ding; else name="Ding Nightly"; image=Ding-Nightly; fi
+if [ "$channel" = stable ]; then name=Zonu; image=Zonu; else name="Zonu Nightly"; image=Zonu-Nightly; fi
 
 lock
 trash=$(mktemp -d)
@@ -62,13 +62,13 @@ if [ -n "$dry" ]; then
   for part in builds dmg build online; do [ ! -e "$store/$part" ] || cp -Rc "$store/$part" "$trash/store/"; done
   store=$trash/store
 fi
-export DING_RELEASES=$store
+export ZONU_RELEASES=$store
 
 # The list as GitHub's main has it. The one in this folder is neither read nor written.
 git fetch -q origin main --tags
 main=$(git rev-parse origin/main)
-export DING_RELEASES_FILE=$trash/releases.json
-git show "$main:$list" > "$DING_RELEASES_FILE"
+export ZONU_RELEASES_FILE=$trash/releases.json
+git show "$main:$list" > "$ZONU_RELEASES_FILE"
 keeper check >&2 || fail "Something is wrong with $list on main."
 
 fact() { jq -r "$1" "$build/entry.json"; }
@@ -80,7 +80,7 @@ file_of() { echo "$build/$(fact '.url | split("/") | last')"; }
 choose() {
   local entry wants why
   if [ "$channel" = stable ]; then
-    [ "$(git cat-file -t "refs/tags/$tag" 2>/dev/null)" = tag ] || fail "$tag isn't an annotated tag. Make one: git tag -a $tag -m 'Ding ${tag#v}'"
+    [ "$(git cat-file -t "refs/tags/$tag" 2>/dev/null)" = tag ] || fail "$tag isn't an annotated tag. Make one: git tag -a $tag -m 'Zonu ${tag#v}'"
     [ "$(git ls-remote origin "refs/tags/$tag" | cut -f 1)" = "$(git rev-parse "refs/tags/$tag")" ] || stop "$tag isn't on GitHub, or is a different one there: git push origin $tag"
     commit=$(git rev-parse "refs/tags/$tag^{commit}")
     wants=$(version_at "$commit")
@@ -107,7 +107,7 @@ version_at() { git show "$1:package.blood" | sed -n 's/^ *version: "\(.*\)"$/\1/
 # The entry with the time of now, and the list with it, both in the scratch folder.
 listed() {
   jq --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.date = $now' "$build/entry.json" > "$trash/entry.json"
-  git show "$main:$list" > "$DING_RELEASES_FILE"
+  git show "$main:$list" > "$ZONU_RELEASES_FILE"
   keeper add "$trash/entry.json" "$nightlies" > "$trash/added"
 }
 
@@ -115,14 +115,14 @@ listed() {
 done_before() {
   local version last
   if [ "$channel" = stable ]; then
-    jq -e --arg v "${tag#v}" 'any(.releases[]; .version == $v)' "$DING_RELEASES_FILE" > /dev/null || return 0
-    say "Ding ${tag#v} is published already."
+    jq -e --arg v "${tag#v}" 'any(.releases[]; .version == $v)' "$ZONU_RELEASES_FILE" > /dev/null || return 0
+    say "Zonu ${tag#v} is published already."
   else
-    last=$(jq -r '[.releases[] | select(.channel == "nightly")][0].commit // empty' "$DING_RELEASES_FILE")
+    last=$(jq -r '[.releases[] | select(.channel == "nightly")][0].commit // empty' "$ZONU_RELEASES_FILE")
     # Recording a release changes the list and nothing else. That's no reason for another nightly.
     [ -n "$last" ] && git diff --quiet "$last" "$main" -- . ":!$list" || return 0
-    version=$(jq -r '[.releases[] | select(.channel == "nightly")][0].version' "$DING_RELEASES_FILE")
-    say "Nothing new on main since Ding $version."
+    version=$(jq -r '[.releases[] | select(.channel == "nightly")][0].version' "$ZONU_RELEASES_FILE")
+    say "Nothing new on main since Zonu $version."
   fi
   # Recorded isn't online yet, if somebody pulled the plug in between.
   [ "$does" != publish ] || ./site/deploy.sh --as-live --at "$main" ${dry:+--dry-run}
@@ -135,7 +135,7 @@ build() {
   if [ -n "$build" ]; then look; echo "Built already: $(file_of)"; return; fi
   local wants version number file src=$trash/src began=$SECONDS
   wants=$(version_at "$commit")
-  git cat-file -e "$commit:core/build.blood" 2>/dev/null || fail "${commit:0:7} is from before Ding knew its channel, so it can't be built this way."
+  git cat-file -e "$commit:core/build.blood" 2>/dev/null || fail "${commit:0:7} is from before Zonu knew its channel, so it can't be built this way."
   keeper next "$channel" "$wants" "$commit" "$(date -u +%Y%m%d)" "$(git rev-list --count "$commit")" "$(cat "$store/build" 2>/dev/null || echo 0)" > "$trash/next"
   version=$(sed -n 's/^version=//p' "$trash/next"); number=$(sed -n 's/^build=//p' "$trash/next")
   [ -n "$version" ] && [ -n "$number" ] || fail "No version for ${commit:0:7}."
@@ -151,7 +151,7 @@ build() {
   mkdir "$src" "$trash/checked"
   git archive "$commit" | tar -x -C "$src"
   git archive "$commit" | tar -x -C "$trash/checked"
-  (cd "$src" && DING_VERSION=$version DING_COMMIT=$commit DING_BUILD=$number ./mac/bundle.sh "$channel") > "$trash/build.log" 2>&1 9>&- & jobs+=("build:$!")
+  (cd "$src" && ZONU_VERSION=$version ZONU_COMMIT=$commit ZONU_BUILD=$number ./mac/bundle.sh "$channel") > "$trash/build.log" 2>&1 9>&- & jobs+=("build:$!")
   (cd "$trash/checked" && blood check) > "$trash/check.log" 2>&1 9>&- & jobs+=("check:$!")
   (cd "$trash/checked" && blood lint && grep -q '^ok: 0 lint findings' "$trash/lint.log") > "$trash/lint.log" 2>&1 9>&- & jobs+=("lint:$!")
   (cd "$trash/checked" && blood test) > "$trash/test.log" 2>&1 9>&- & jobs+=("test:$!")
@@ -164,7 +164,7 @@ build() {
   # The notes are written by hand in CHANGELOG.md. A nightly has those of what comes next, if there are any.
   local notes='{"added":[],"changed":[],"fixed":[],"removed":[],"deprecated":[],"security":[]}'
   local part=unreleased; [ "$channel" = nightly ] || part=$version
-  if [ -f "$src/CHANGELOG.md" ] && (cd "$src" && blood run ding.changelog.main -- notes "$part") > "$trash/notes"; then
+  if [ -f "$src/CHANGELOG.md" ] && (cd "$src" && blood run zonu.changelog.main -- notes "$part") > "$trash/notes"; then
     notes=$(cat "$trash/notes")
   elif [ "$channel" = stable ]; then fail "CHANGELOG.md at $tag has no notes for $version."
   else echo "No notes for this nightly."; fi
@@ -189,8 +189,8 @@ is() { [ "$2" = "$3" ] || fail "$1 is \"$2\" and should be \"$3\"."; echo "  $1:
 # Starts the app for a few seconds: launch LOG VARIABLE=VALUE… The folder with the real to-dos is closed to it
 # by the system, whatever the app itself does.
 launch() {
-  local log=$1 tenths=${DING_LAUNCH:-60}; shift
-  local rules="(version 1)(allow default)(deny file-read-data file-write* (subpath \"$HOME/Library/Application Support/Ding\"))"
+  local log=$1 tenths=${ZONU_LAUNCH:-60}; shift
+  local rules="(version 1)(allow default)(deny file-read-data file-write* (subpath \"$HOME/Library/Application Support/Zonu\"))"
   env "$@" sandbox-exec -p "$rules" "$app/Contents/MacOS/$program" > "$log" 2>&1 & started=$!
   for ((i = 0; i < tenths; i++)); do kill -0 "$started" 2>/dev/null || break; sleep 0.1; done
   if kill -0 "$started" 2>/dev/null; then
@@ -215,15 +215,15 @@ look() {
   [ "$(readlink "$mounted/Applications")" = /Applications ] || fail "The image has no link to Applications."
   codesign --verify --strict --deep "$app" || fail "The signature doesn't fit the app."
   plist() { plutil -extract "$1" raw "$app/Contents/Info.plist"; }
-  want_id=local.ding.app; [ "$channel" = stable ] || want_id=local.ding.app.nightly
+  want_id=nu.zo.app; [ "$channel" = stable ] || want_id=nu.zo.app.nightly
   is Identifier "$(plist CFBundleIdentifier)" "$want_id"
   is "Signed as" "$(codesign -d --verbose=1 "$app" 2>&1 | sed -n 's/^Identifier=//p')" "$want_id"
   is Name "$(plist CFBundleDisplayName)" "$name"
   is Version "$(plist CFBundleShortVersionString)" "$(version_at "$commit" | if [ "$channel" = stable ]; then cat; else fact '.version | split("-")[0]'; fi)"
   is Build "$(plist CFBundleVersion)" "$(fact .build)"
-  is "Full version" "$(plist DingVersion)" "$(fact .version)"
-  is Channel "$(plist DingChannel)" "$channel"
-  is Commit "$(plist DingCommit)" "$commit"
+  is "Full version" "$(plist ZonuVersion)" "$(fact .version)"
+  is Channel "$(plist ZonuChannel)" "$channel"
+  is Commit "$(plist ZonuCommit)" "$commit"
   for part in LICENSE THIRD_PARTY_NOTICES.md; do git show "$commit:$part" | cmp -s - "$app/Contents/Resources/$part" || fail "$part isn't in the app as it is in the repository."; done
   program=$(plist CFBundleExecutable)
   is Processor "$(lipo -archs "$app/Contents/MacOS/$program")" arm64
@@ -231,7 +231,7 @@ look() {
 }
 
 verify() {
-  local mark home=$trash/home stable="$trash/home/Library/Application Support/Ding" nightly="$trash/home/Library/Application Support/Ding Nightly"
+  local mark home=$trash/home stable="$trash/home/Library/Application Support/Zonu" nightly="$trash/home/Library/Application Support/Zonu Nightly"
   look
   # Good for exactly this entry, and the checksum of the image is in it.
   mark=$(sum_of "$build/entry.json")
@@ -240,23 +240,23 @@ verify() {
   # With a home of its own there is nothing of anybody's in reach.
   mkdir -p "$stable" "$trash/todos"
   runs() { launch "$trash/log" "$@" || { cat "$trash/log" >&2; fail "It doesn't stay open."; }
-    ! grep -q '^ding' "$trash/log" || { cat "$trash/log" >&2; fail "It started with an error."; }; }
+    ! grep -q '^zonu' "$trash/log" || { cat "$trash/log" >&2; fail "It started with an error."; }; }
   if [ "$channel" = stable ]; then
-    runs HOME="$home" DING_HOME="$trash/todos"
+    runs HOME="$home" ZONU_HOME="$trash/todos"
     [ -n "$(ls -A "$trash/todos")" ] || fail "It didn't use its folder."
     echo "  Starts, and stays open"
   else
-    runs HOME="$home" DING_NIGHTLY_HOME="$trash/todos"
+    runs HOME="$home" ZONU_NIGHTLY_HOME="$trash/todos"
     [ -n "$(ls -A "$trash/todos")" ] || fail "It didn't use its folder."
     echo "  Starts, and stays open"
-    # DING_HOME is the stable Ding's.
-    mkdir "$trash/theirs"; echo '{}' > "$trash/theirs/ding.json"
-    runs -u DING_NIGHTLY_HOME HOME="$home" DING_HOME="$trash/theirs"
+    # ZONU_HOME is the stable Zonu's.
+    mkdir "$trash/theirs"; echo '{}' > "$trash/theirs/zonu.json"
+    runs -u ZONU_NIGHTLY_HOME HOME="$home" ZONU_HOME="$trash/theirs"
     [ -n "$(ls -A "$nightly")" ] || fail "It has no folder of its own."
-    if launch "$trash/log" HOME="$home" DING_NIGHTLY_HOME="$stable"; then fail "It opens the folder of the stable Ding."; fi
-    if launch "$trash/log" -u DING_HOME HOME="$home" DING_NIGHTLY_HOME="$trash/theirs"; then fail "It opens to-dos that aren't its own."; fi
-    [ -z "$(ls -A "$stable")" ] && [ "$(ls -A "$trash/theirs"; cat "$trash/theirs/ding.json")" = "$(printf 'ding.json\n{}')" ] || fail "It wrote into a folder of the stable Ding."
-    echo "  Keeps to its own folder, and refuses those of the stable Ding"
+    if launch "$trash/log" HOME="$home" ZONU_NIGHTLY_HOME="$stable"; then fail "It opens the folder of the stable Zonu."; fi
+    if launch "$trash/log" -u ZONU_HOME HOME="$home" ZONU_NIGHTLY_HOME="$trash/theirs"; then fail "It opens to-dos that aren't its own."; fi
+    [ -z "$(ls -A "$stable")" ] && [ "$(ls -A "$trash/theirs"; cat "$trash/theirs/zonu.json")" = "$(printf 'zonu.json\n{}')" ] || fail "It wrote into a folder of the stable Zonu."
+    echo "  Keeps to its own folder, and refuses those of the stable Zonu"
   fi
   echo "$mark" > "$build/verified"
 }
@@ -268,7 +268,7 @@ verify() {
 out() { # MESSAGE
   local blob record
   # A commit on top of main, made without touching this folder.
-  blob=$(git hash-object -w "$DING_RELEASES_FILE")
+  blob=$(git hash-object -w "$ZONU_RELEASES_FILE")
   export GIT_INDEX_FILE=$trash/index
   git read-tree "$main"
   git update-index --cacheinfo "100644,$blob,$list"
@@ -297,12 +297,12 @@ out() { # MESSAGE
 # nightlies that are no longer listed.
 sweep() {
   local last entry file
-  last=$(jq .lastBuild "$DING_RELEASES_FILE")
+  last=$(jq .lastBuild "$ZONU_RELEASES_FILE")
   for entry in "$store"/builds/*/entry.json; do
     if [ -f "$entry" ] && [ "$(jq .build "$entry")" -le "$last" ]; then rm -rf "$(dirname "$entry")"; fi
   done
-  for file in "$store"/dmg/Ding-Nightly-*.dmg; do
-    if [ -f "$file" ] && ! jq -e --arg f "/${file##*/}" 'any(.releases[]; .url | endswith($f))' "$DING_RELEASES_FILE" > /dev/null; then rm "$file"; fi
+  for file in "$store"/dmg/Zonu-Nightly-*.dmg; do
+    if [ -f "$file" ] && ! jq -e --arg f "/${file##*/}" 'any(.releases[]; .url | endswith($f))' "$ZONU_RELEASES_FILE" > /dev/null; then rm "$file"; fi
   done
 }
 

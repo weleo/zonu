@@ -3,10 +3,10 @@
 
 static NSSize across(NSPrintInfo *info) { return NSMakeSize(info.paperSize.width - info.leftMargin - info.rightMargin, 1); }
 
-@interface DingPage : NSTextView
+@interface ZonuPage : NSTextView
 @end
 
-@implementation DingPage
+@implementation ZonuPage
 // As wide as the paper, also after another paper or direction was picked in the dialog. Whatever
 // keeps away from the right edge, as notes do, gets two thirds of that.
 - (BOOL)knowsPageRange:(NSRangePointer)range {
@@ -28,7 +28,7 @@ static NSSize across(NSPrintInfo *info) { return NSMakeSize(info.paperSize.width
 
 // With a `file` the pages go there as a PDF, without a dialog and without a printer.
 // Returns 0 if `rtf` makes no sense. Main thread only.
-uint32_t ding_print(const uint8_t *rtf, size_t rtf_len, const uint8_t *title, size_t title_len, const uint8_t *file, size_t file_len) {
+uint32_t zonu_print(const uint8_t *rtf, size_t rtf_len, const uint8_t *title, size_t title_len, const uint8_t *file, size_t file_len) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         NSAttributedString *text = [[NSAttributedString alloc] initWithRTF:[NSData dataWithBytes:rtf length:rtf_len] documentAttributes:nil];
@@ -37,7 +37,7 @@ uint32_t ding_print(const uint8_t *rtf, size_t rtf_len, const uint8_t *title, si
         info.topMargin = info.bottomMargin = info.leftMargin = info.rightMargin = 56;
         info.verticallyCentered = NO;
         info.horizontallyCentered = NO;
-        DingPage *page = [[DingPage alloc] initWithFrame:(NSRect){NSZeroPoint, across(info)}];
+        ZonuPage *page = [[ZonuPage alloc] initWithFrame:(NSRect){NSZeroPoint, across(info)}];
         page.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
         page.textContainer.lineFragmentPadding = 0;
         page.textContainerInset = NSZeroSize;

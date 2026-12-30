@@ -1,14 +1,14 @@
-# What release.sh, site/deploy.sh and nightly/run.sh have in common. They source it in Ding's folder.
+# What release.sh, site/deploy.sh and nightly/run.sh have in common. They source it in Zonu's folder.
 list=releases/releases.json
-store=${DING_RELEASES:-$HOME/.ding-releases}
-export DING_LOCK=${DING_LOCK:-$store/lock}
+store=${ZONU_RELEASES:-$HOME/.zonu-releases}
+export ZONU_LOCK=${ZONU_LOCK:-$store/lock}
 
 # One release or deployment at a time, the website alone included. The lock goes away with the process that has it,
 # however that ends. Whoever is called by its owner gets it along with file 9.
 lock() {
-  mkdir -p "$(dirname "$DING_LOCK")"
-  touch "$DING_LOCK"
-  if [ "$({ stat -f %d:%i <&9; } 2>/dev/null)" != "$(stat -f %d:%i "$DING_LOCK")" ]; then exec 9>> "$DING_LOCK"; fi
+  mkdir -p "$(dirname "$ZONU_LOCK")"
+  touch "$ZONU_LOCK"
+  if [ "$({ stat -f %d:%i <&9; } 2>/dev/null)" != "$(stat -f %d:%i "$ZONU_LOCK")" ]; then exec 9>> "$ZONU_LOCK"; fi
   /usr/bin/lockf -s -t 0 9 || { echo "Another release or deployment is at work." >&2; exit 1; }
 }
 
@@ -20,6 +20,6 @@ not_main() {
   [ -z "$(git status --porcelain)" ] || echo "There are changes that aren't committed."
 }
 
-# Reads and changes the list in DING_RELEASES_FILE. 9>&- so that nothing Blood leaves running can keep the lock.
-keeper() { DING_RELEASES_FILE=$DING_RELEASES_FILE blood run ding.release.main -- "$@" 9>&-; }
+# Reads and changes the list in ZONU_RELEASES_FILE. 9>&- so that nothing Blood leaves running can keep the lock.
+keeper() { ZONU_RELEASES_FILE=$ZONU_RELEASES_FILE blood run zonu.release.main -- "$@" 9>&-; }
 sum_of() { shasum -a 256 "$1" | cut -d ' ' -f 1; }

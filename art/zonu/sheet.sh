@@ -8,7 +8,7 @@ window=${1:-}
 cd "$(dirname "$0")/../.."
 out=$PWD/build/zonu
 mkdir -p "$out/icons"
-blood run ding.mark_sheet.main -- "$out/icons"
+blood run zonu.mark_sheet.main -- "$out/icons"
 shoot() { # name, width, height, what follows the # of the address
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --hide-scrollbars --force-device-scale-factor=1 \
     --window-size="$2,$3" --allow-file-access-from-files --screenshot="$out/$1.png" "file://$PWD/art/zonu/$1.html#$4" 2> /dev/null

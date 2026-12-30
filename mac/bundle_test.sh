@@ -20,7 +20,7 @@ if [ "$1" = build ]; then
   [ ! -e "$BOX/$RUN.breaks" ] || exit 7
   while [ "$1" != -o ]; do shift; done
   grep '^pub const' core/build.blood > "$2"; ls -A > "$BOX/$RUN.source"
-else mkdir -p "$5/Ding.iconset"; echo "$6" > "$5/Ding.iconset/icon"; fi
+else mkdir -p "$5/Zonu.iconset"; echo "$6" > "$5/Zonu.iconset/icon"; fi
 END
 cat > "$box/bin/iconutil" <<'END'
 #!/bin/bash
@@ -34,57 +34,57 @@ END
 printf '#!/bin/bash\n' > "$box/bin/codesign"
 chmod +x "$box/bin/"*
 export BOX=$box PATH="$box/bin:$PATH" TMPDIR="$box/tmp"
-unset DING_VERSION DING_COMMIT DING_BUILD DING_OUT
+unset ZONU_VERSION ZONU_COMMIT ZONU_BUILD ZONU_OUT
 cd "$box/repo"
 # What must be the same after every build: all files and what is in them.
-sums() { find . -type f -not -path './out/*' -not -path './Ding*' -exec shasum {} + | sort; }
+sums() { find . -type f -not -path './out/*' -not -path './Zonu*' -exec shasum {} + | sort; }
 before=$(sums)
 unchanged() { [ "$(sums)" = "$before" ] || fail "$1: the source changed"; [ -z "$(ls -A "$TMPDIR")" ] || fail "$1: something was left in $TMPDIR"; }
 key() { plutil -extract "$2" raw "$1/Contents/Info.plist"; }
 
 # Two at once: the second starts while the first has not read its source yet, and both compile together.
 touch "$box/one.wait" "$box/two.wait"
-RUN=one DING_OUT=out/one DING_VERSION=0.2.0-nightly.20261230+abc1234 DING_COMMIT=abc1234def DING_BUILD=42 ./mac/bundle.sh nightly > "$box/one.log" & one=$!
+RUN=one ZONU_OUT=out/one ZONU_VERSION=0.2.0-nightly.20261230+abc1234 ZONU_COMMIT=abc1234def ZONU_BUILD=42 ./mac/bundle.sh nightly > "$box/one.log" & one=$!
 until_there "$box/one.started"
-RUN=two DING_OUT=out/two ./mac/bundle.sh stable > "$box/two.log" & two=$!
+RUN=two ZONU_OUT=out/two ./mac/bundle.sh stable > "$box/two.log" & two=$!
 until_there "$box/two.started"
 touch "$box/one.go"; wait $one; touch "$box/two.go"; wait $two
-app="out/one/Ding Nightly.app"
-[ "$(cat "$app/Contents/MacOS/ding-nightly")" = 'pub const CHANNEL: ding.Channel = .Nightly
+app="out/one/Zonu Nightly.app"
+[ "$(cat "$app/Contents/MacOS/zonu-nightly")" = 'pub const CHANNEL: zonu.Channel = .Nightly
 pub const VERSION: str = "0.2.0-nightly.20261230+abc1234"
 pub const COMMIT: str = "abc1234def"' ] || fail "the nightly was compiled as something else"
-grep -q '= .Stable$' out/two/Ding.app/Contents/MacOS/ding || fail "Ding was compiled as something else"
-[ "$(cat "$app/Contents/Resources/Ding.icns") $(cat out/two/Ding.app/Contents/Resources/Ding.icns)" = "nightly stable" ] || fail "wrong icon"
+grep -q '= .Stable$' out/two/Zonu.app/Contents/MacOS/zonu || fail "Zonu was compiled as something else"
+[ "$(cat "$app/Contents/Resources/Zonu.icns") $(cat out/two/Zonu.app/Contents/Resources/Zonu.icns)" = "nightly stable" ] || fail "wrong icon"
 for part in LICENSE THIRD_PARTY_NOTICES.md; do cmp -s $part "$app/Contents/Resources/$part" || fail "no $part in the app"; done
-[ "$(key "$app" CFBundleIdentifier) $(key "$app" CFBundleShortVersionString) $(key "$app" CFBundleVersion) $(key "$app" DingVersion)" = \
-  "local.ding.app.nightly 0.2.0 42 0.2.0-nightly.20261230+abc1234" ] || fail "wrong Info.plist"
-[ "$(ls -A out/one) / $(ls -A out/two)" = "Ding Nightly.app
-Ding-Nightly.dmg / Ding.app
-Ding.dmg" ] || fail "something else in DING_OUT"
-[ "$(cat out/two/Ding.dmg)" = "Applications
-Ding.app" ] || fail "wrong image"
-[ "$(cat "$box/two.log")" = "out/two/Ding.app
-out/two/Ding.dmg" ] || fail "it doesn't say where they are"
+[ "$(key "$app" CFBundleIdentifier) $(key "$app" CFBundleShortVersionString) $(key "$app" CFBundleVersion) $(key "$app" ZonuVersion)" = \
+  "nu.zo.app.nightly 0.2.0 42 0.2.0-nightly.20261230+abc1234" ] || fail "wrong Info.plist"
+[ "$(ls -A out/one) / $(ls -A out/two)" = "Zonu Nightly.app
+Zonu-Nightly.dmg / Zonu.app
+Zonu.dmg" ] || fail "something else in ZONU_OUT"
+[ "$(cat out/two/Zonu.dmg)" = "Applications
+Zonu.app" ] || fail "wrong image"
+[ "$(cat "$box/two.log")" = "out/two/Zonu.app
+out/two/Zonu.dmg" ] || fail "it doesn't say where they are"
 unchanged "two at once"
 
 # What isn't committed goes along, what doesn't belong there doesn't. The output may be the repository itself.
-mkdir site .git Ding.app; touch new.blood site/page .git/config Ding.dmg; before=$(sums)
-RUN=here DING_OUT=. ./mac/bundle.sh nightly > /dev/null
-[ -d "Ding Nightly.app" ] && [ -f Ding-Nightly.dmg ] || fail "no result in the repository"
+mkdir site .git Zonu.app; touch new.blood site/page .git/config Zonu.dmg; before=$(sums)
+RUN=here ZONU_OUT=. ./mac/bundle.sh nightly > /dev/null
+[ -d "Zonu Nightly.app" ] && [ -f Zonu-Nightly.dmg ] || fail "no result in the repository"
 [ "$(tr '\n' ' ' < "$box/here.source")" = "LICENSE THIRD_PARTY_NOTICES.md art core mac new.blood out package.blood " ] || fail "copied: $(cat "$box/here.source")"
-[ -d Ding.app ] && [ -f Ding.dmg ] || fail "a nightly took Ding's results away"
-unchanged "DING_OUT=."
+[ -d Zonu.app ] && [ -f Zonu.dmg ] || fail "a nightly took Zonu's results away"
+unchanged "ZONU_OUT=."
 
 # A build that breaks leaves the results of the one before.
 touch "$box/broken.breaks"; code=0
-RUN=broken DING_OUT=out/two ./mac/bundle.sh stable > /dev/null || code=$?
-[ $code = 7 ] && [ -f out/two/Ding.dmg ] && [ -d out/two/Ding.app ] || fail "a broken build ended with $code"
+RUN=broken ZONU_OUT=out/two ./mac/bundle.sh stable > /dev/null || code=$?
+[ $code = 7 ] && [ -f out/two/Zonu.dmg ] && [ -d out/two/Zonu.app ] || fail "a broken build ended with $code"
 unchanged "a broken build"
 
 # Ctrl-C and TERM, in the middle of compiling. A script's background jobs ignore INT unless they are told not to.
 for signal in INT:130 TERM:143; do
   run=cut-${signal%:*}; touch "$box/$run.wait"; code=0
-  RUN=$run DING_OUT=out/cut perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' ./mac/bundle.sh stable > /dev/null & cut=$!
+  RUN=$run ZONU_OUT=out/cut perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' ./mac/bundle.sh stable > /dev/null & cut=$!
   until_there "$box/$run.started"
   kill "-${signal%:*}" $cut; wait $cut || code=$?
   [ $code = "${signal#*:}" ] || fail "$run ended with $code"

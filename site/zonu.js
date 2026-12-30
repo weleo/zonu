@@ -5,7 +5,7 @@ const Audio = window.AudioContext || window.webkitAudioContext
 const sound = document.querySelector('.sound')
 // Whole addresses, because stamp.sh looks for those.
 const from = {
-  ding: '/img/ding.m4a', starred: '/img/starred.m4a', unstarred: '/img/unstarred.m4a', added: '/img/added.m4a',
+  done: '/img/done.m4a', starred: '/img/starred.m4a', unstarred: '/img/unstarred.m4a', added: '/img/added.m4a',
   reopened: '/img/reopened.m4a',
 }
 const names = Object.keys(from)
@@ -46,13 +46,13 @@ async function ring(name) {
 }
 
 for (const sign of ['pointermove', 'touchstart', 'scroll']) addEventListener(sign, () => load(...names), { once: true, passive: true })
-if (matchMedia('(hover: none)').matches) addEventListener('load', () => load('ding'))
+if (matchMedia('(hover: none)').matches) addEventListener('load', () => load('done'))
 for (const gesture of ['pointerdown', 'keydown']) addEventListener(gesture, wake, { once: true })
 sound.hidden = !Audio
 sound.addEventListener('click', () => {
   const on = sound.ariaPressed !== 'true'
   sound.ariaPressed = on
-  if (on) ring('ding')
+  if (on) ring('done')
 })
 
 function toggleStar(star) {
@@ -63,7 +63,7 @@ function toggleStar(star) {
 
 // The list at the top and the one under Quick Add, whose to-dos come and go.
 for (const list of document.querySelectorAll('.todos')) {
-  list.addEventListener('change', event => ring(event.target.checked ? 'ding' : 'reopened'))
+  list.addEventListener('change', event => ring(event.target.checked ? 'done' : 'reopened'))
   list.addEventListener('click', event => {
     const star = event.target.closest('.star')
     if (star) toggleStar(star)

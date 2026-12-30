@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 here=$PWD
 top=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$top"' EXIT
-[ -n "${KEEPER:-}" ] || { KEEPER=$top/keeper; blood build ding.release.main -o "$KEEPER" > "$top/log" 2>&1 || { cat "$top/log"; exit 1; }; }
+[ -n "${KEEPER:-}" ] || { KEEPER=$top/keeper; blood build zonu.release.main -o "$KEEPER" > "$top/log" 2>&1 || { cat "$top/log"; exit 1; }; }
 export KEEPER
 
 # ---- Stand-ins ----
@@ -16,8 +16,8 @@ bin=$top/bin; mkdir "$bin"
 tool() { { echo '#!/bin/bash'; cat; } > "$bin/$1"; chmod +x "$bin/$1"; }
 tool blood <<END
 case "\$1 \${2:-}" in
-  "run ding.release.main") shift 3; exec "$KEEPER" "\$@" ;;
-  "run ding.changelog.main") echo '{"added":["Something."],"changed":[],"fixed":[],"removed":[],"deprecated":[],"security":[]}' ;;
+  "run zonu.release.main") shift 3; exec "$KEEPER" "\$@" ;;
+  "run zonu.changelog.main") echo '{"added":["Something."],"changed":[],"fixed":[],"removed":[],"deprecated":[],"security":[]}' ;;
   "lint ") echo "ok: 0 lint findings" ;;
   "test ") [ ! -f "\$W/tests_fail" ] || { echo "a test failed"; exit 1; } ;;
 esac
@@ -33,18 +33,18 @@ END
 tool vercel <<'END'
 echo "$*" >> "$W/vercel.log"
 case $1 in
-  inspect) case $2 in *site.test) id=$(cat "$W/current") ;; *) id=${2#https://ding-}; id=${id%%-*} ;; esac; echo "{\"id\":\"$id\"}" ;;
+  inspect) case $2 in *site.test) id=$(cat "$W/current") ;; *) id=${2#https://zonu-}; id=${id%%-*} ;; esac; echo "{\"id\":\"$id\"}" ;;
   deploy)
     [ ! -f "$W/no_upload" ] || { echo "Error: pretend failure" >&2; exit 1; }
     id=$(($(ls "$W/web" | sort -n | tail -1) + 1)); cp -R . "$W/web/$id"; rm -rf "$W/web/$id/.vercel"
     [ ! -f "$W/lose" ] || rm -rf "$W/web/$id/downloads"
-    echo "https://ding-$id-somebody.vercel.app"
+    echo "https://zonu-$id-somebody.vercel.app"
     if [ -f "$W/wait" ]; then touch "$W/waiting"; for ((i = 0; i < 400; i++)); do [ -f "$W/wait" ] || break; sleep 0.05; done; fi ;;
   api) id=${2#*deployments/}; id=${id%/files}
     cd "$W/web/$id" && find . -type f | sed 's|^\./||' | while read -r f; do
       jq -n --arg f "$f" --arg s "$(shasum "$f" | cut -d ' ' -f 1)" 'reduce ($f | split("/") | reverse[1:][]) as $d ({type: "file", name: ($f | split("/") | last), uid: $s}; {type: "directory", name: $d, children: [.]})'
     done | jq -s '[{type: "directory", name: "src", children: .}]' ;;
-  promote) id=${2#https://ding-}; echo "${id%%-*}" > "$W/current"
+  promote) id=${2#https://zonu-}; echo "${id%%-*}" > "$W/current"
     [ ! -f "$W/kill_after" ] || { rm "$W/kill_after"; kill -9 "$(cat "$W/pid")"; sleep 0.2; }
     [ ! -f "$W/unwell_after" ] || mv "$W/unwell_after" "$W/unwell" ;;
 esac
@@ -70,18 +70,18 @@ END
 
 # The app and its bundle, as far as release.sh looks at them. Each build is different, as real images are.
 app='#!/bin/bash
-stable="$HOME/Library/Application Support/Ding"
-if [ "$(basename "$0")" = ding ]; then dir=$DING_HOME; else dir=${DING_NIGHTLY_HOME:-$HOME/Library/Application Support/Ding Nightly}
-  { [ "$dir" != "$stable" ] && { [ ! -f "$dir/ding.json" ] || [ -f "$dir/mark" ]; }; } || exit 1; fi
-mkdir -p "$dir"; touch "$dir/ding.json" "$dir/mark"; exec sleep 5'
+stable="$HOME/Library/Application Support/Zonu"
+if [ "$(basename "$0")" = zonu ]; then dir=$ZONU_HOME; else dir=${ZONU_NIGHTLY_HOME:-$HOME/Library/Application Support/Zonu Nightly}
+  { [ "$dir" != "$stable" ] && { [ ! -f "$dir/zonu.json" ] || [ -f "$dir/mark" ]; }; } || exit 1; fi
+mkdir -p "$dir"; touch "$dir/zonu.json" "$dir/mark"; exec sleep 5'
 bundle='#!/bin/bash
 set -eu
 cd "$(dirname "$0")/.."
-name=Ding image=Ding id=local.ding.app program=ding; [ "$1" = stable ] || { name="Ding Nightly" image=Ding-Nightly id=$id.nightly program=ding-nightly; }
+name=Zonu image=Zonu id=nu.zo.app program=zonu; [ "$1" = stable ] || { name="Zonu Nightly" image=Zonu-Nightly id=$id.nightly program=zonu-nightly; }
 at=build/x/$name.app/Contents; mkdir -p "$at/MacOS" "$at/Resources"; cp LICENSE THIRD_PARTY_NOTICES.md "$at/Resources/"
 cp mac/app "$at/MacOS/$program"; chmod +x "$at/MacOS/$program"; date +%s%N > "$at/stamp"; echo $RANDOM$RANDOM >> "$at/stamp"
-jq -n --arg id $id --arg name "$name" --arg v "$DING_VERSION" --arg b "$DING_BUILD" --arg c "$1" --arg m "$DING_COMMIT" --arg p $program \
-  "{CFBundleIdentifier: \$id, CFBundleDisplayName: \$name, CFBundleShortVersionString: (\$v | split(\"-\")[0]), CFBundleVersion: \$b, DingVersion: \$v, DingChannel: \$c, DingCommit: \$m, CFBundleExecutable: \$p}" > "$at/i.json"
+jq -n --arg id $id --arg name "$name" --arg v "$ZONU_VERSION" --arg b "$ZONU_BUILD" --arg c "$1" --arg m "$ZONU_COMMIT" --arg p $program \
+  "{CFBundleIdentifier: \$id, CFBundleDisplayName: \$name, CFBundleShortVersionString: (\$v | split(\"-\")[0]), CFBundleVersion: \$b, ZonuVersion: \$v, ZonuChannel: \$c, ZonuCommit: \$m, CFBundleExecutable: \$p}" > "$at/i.json"
 plutil -convert xml1 -o "$at/Info.plist" "$at/i.json"; rm "$at/i.json"
 ln -s /Applications build/x/Applications
 tar -cf "build/$image.dmg" -C build/x .'
@@ -91,27 +91,27 @@ tar -cf "build/$image.dmg" -C build/x .'
 # A project with this release tooling, 0.1.0 online, GitHub in $W/origin.git, and the current folder in $W/repo.
 world() {
   export W=$top/$1; mkdir -p "$W/repo" "$W/web/1/downloads" "$W/home"
-  export HOME=$W/home PATH=$bin:/usr/bin:/bin:/usr/sbin:/sbin:$(dirname "$(command -v jq)") DING_SITE=http://site.test DING_RELEASES=$W/store DING_LAUNCH=15 DING_WAITS=0 VERCEL_PROJECT_ID=x
+  export HOME=$W/home PATH=$bin:/usr/bin:/bin:/usr/sbin:/sbin:$(dirname "$(command -v jq)") ZONU_SITE=http://site.test ZONU_RELEASES=$W/store ZONU_LAUNCH=15 ZONU_WAITS=0 VERCEL_PROJECT_ID=x
   export GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x@example.invalid GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x@example.invalid GIT_CONFIG_GLOBAL=/dev/null
-  unset DING_LOCK DING_RELEASES_FILE DING_HOME DING_NIGHTLY_HOME
+  unset ZONU_LOCK ZONU_RELEASES_FILE ZONU_HOME ZONU_NIGHTLY_HOME
   cd "$W/repo"
   mkdir -p site mac core releases
   cp "$here"/site/{deploy.sh,stamp.sh,vercel.json} site/; cp -R "$here"/releases/{release.sh,shared.sh,fetch.sh,nightly} releases/
-  printf '<p>Version 0.0.0 · 0.0 MB</p>\n<!-- checksum: -->\n' > site/index.html; echo Licence | tee LICENSE > THIRD_PARTY_NOTICES.md; touch site/style.css site/ding.js site/quick.js CHANGELOG.md core/build.blood
+  printf '<p>Version 0.0.0 · 0.0 MB</p>\n<!-- checksum: -->\n' > site/index.html; echo Licence | tee LICENSE > THIRD_PARTY_NOTICES.md; touch site/style.css site/zonu.js site/quick.js CHANGELOG.md core/build.blood
   echo /build/ > .gitignore; echo "$app" > mac/app; echo "$bundle" > mac/bundle.sh; chmod +x mac/bundle.sh
   jq -n '{LSMinimumSystemVersion: "15.0"}' > mac/i.json; plutil -convert xml1 -o mac/Info.plist mac/i.json
   printf 'package {\n  version: "0.1.0"\n}\n' > package.blood
-  echo FIRST > "$W/web/1/downloads/Ding-0.1.0.dmg"; cp "$W/web/1/downloads/Ding-0.1.0.dmg" "$W/web/1/Ding.dmg"
-  jq -n --arg sum "$(shasum -a 256 "$W/web/1/Ding.dmg" | cut -d ' ' -f 1)" --arg commit "$(printf '%040d' 1)" '{schema: 1, lastBuild: 1, latest: {stable: "0.1.0", nightly: null}, releases: [
+  echo FIRST > "$W/web/1/downloads/Zonu-0.1.0.dmg"; cp "$W/web/1/downloads/Zonu-0.1.0.dmg" "$W/web/1/Zonu.dmg"
+  jq -n --arg sum "$(shasum -a 256 "$W/web/1/Zonu.dmg" | cut -d ' ' -f 1)" --arg commit "$(printf '%040d' 1)" '{schema: 1, lastBuild: 1, latest: {stable: "0.1.0", nightly: null}, releases: [
     {version: "0.1.0", channel: "stable", date: "2026-01-01T00:00:00Z", commit: $commit, tag: "v0.1.0", build: 1, minMacOS: "15.0", arch: "arm64",
-     url: "https://ding-gules.vercel.app/downloads/Ding-0.1.0.dmg", sizeBytes: 6, sha256: $sum,
+     url: "https://zo.nu/downloads/Zonu-0.1.0.dmg", sizeBytes: 6, sha256: $sum,
      notes: {added: ["The first one."], changed: [], fixed: [], removed: [], deprecated: [], security: []}, benchmarks: null, yanked: false}]}' > releases/releases.json
   git init -q -b main . && git add -A && git commit -qm Start
   git init -q --bare -b main "$W/origin.git"; git remote add origin "$W/origin.git"; git push -q origin main; git fetch -q
   cp releases/releases.json "$W/web/1/"; git rev-parse HEAD > "$W/web/1/commit.txt"; echo 1 > "$W/current"; touch "$W/log"
 }
 change() { echo "$RANDOM$RANDOM" >> news; git pull -q --ff-only origin main; git add -A; git commit -qm "${1:-Change}"; git push -q origin main; }
-package() { printf 'package {\n  version: "%s"\n}\n' "$1" > package.blood; change "Ding $1"; git tag -a "v$1" -m "Ding $1"; git push -q origin "v$1"; }
+package() { printf 'package {\n  version: "%s"\n}\n' "$1" > package.blood; change "Zonu $1"; git tag -a "v$1" -m "Zonu $1"; git push -q origin "v$1"; }
 release() { ./releases/release.sh "$@" < /dev/null > "$W/log" 2>&1; }
 web() { cat "$W/web/$(cat "$W/current")/$1" 2>/dev/null; }
 latest() { web releases.json | jq -r ".latest.$1"; }
@@ -131,7 +131,7 @@ sound() {
   same "record online" "$(web releases.json | jq -c '[.lastBuild, .latest, .releases[].version]')" "$(main | jq -c '[.lastBuild, .latest, .releases[].version]')"; yes "record online" cmp <(web releases.json) <(main)
   local v sum url
   while read -r url sum; do same "$url" "$(web "downloads/${url##*/}" | shasum -a 256 | cut -d ' ' -f 1)" "$sum"; done < <(main | jq -r '.releases[] | "\(.url) \(.sha256)"')
-  v=$(main | jq -r '.latest.stable as $v | .releases[] | select(.version == $v) | .sha256'); same Ding.dmg "$(web Ding.dmg | shasum -a 256 | cut -d ' ' -f 1)" "$v"
+  v=$(main | jq -r '.latest.stable as $v | .releases[] | select(.version == $v) | .sha256'); same Zonu.dmg "$(web Zonu.dmg | shasum -a 256 | cut -d ' ' -f 1)" "$v"
 }
 # Runs release.sh so that the stand-ins can cut it off, together with deploy.sh.
 cut_off() {
@@ -223,15 +223,15 @@ try_nightly_runner() {
 }
 # Finding 4.
 try_other_bytes() {
-  package 0.2.0; yes "0.2.0" release publish stable v0.2.0; local sum=$(web Ding.dmg | shasum)
+  package 0.2.0; yes "0.2.0" release publish stable v0.2.0; local sum=$(web Zonu.dmg | shasum)
   # Main forgets the release, and the same version is built again.
   jq '.releases |= .[1:] | .latest.stable = "0.1.0" | .lastBuild = 1' <(main) > "$W/list"; git pull -q origin main; cp "$W/list" releases/releases.json; git commit -qam Lost; git push -q origin main
-  no "the same version with other bytes" release publish stable v0.2.0; same "still the old one" "$(web Ding.dmg | shasum)" "$sum"
-  no "the website without it" ./site/deploy.sh; same "still the old one" "$(web Ding.dmg | shasum)" "$sum"
+  no "the same version with other bytes" release publish stable v0.2.0; same "still the old one" "$(web Zonu.dmg | shasum)" "$sum"
+  no "the website without it" ./site/deploy.sh; same "still the old one" "$(web Zonu.dmg | shasum)" "$sum"
   same uploads "$(uploads)" 1
 }
 try_edited_record() {
-  local edit; for edit in '.releases[0].sha256 = ("0" * 64)' '.releases[0].url |= sub("Ding-"; "New-")' '.releases[0].sizeBytes = 7' '.releases[0].build = 0'; do
+  local edit; for edit in '.releases[0].sha256 = ("0" * 64)' '.releases[0].url |= sub("Zonu-"; "New-")' '.releases[0].sizeBytes = 7' '.releases[0].build = 0'; do
     git pull -q origin main; jq "$edit" "$here/releases/releases.json" > /dev/null; jq "$edit" <(web releases.json) > releases/releases.json; git commit -qam Edit; git push -q origin main
     no "$edit" ./site/deploy.sh
   done; same uploads "$(uploads)" 0
@@ -252,9 +252,9 @@ try_two_tags() {
 }
 try_forged_cache() {
   package 0.2.0; release build stable v0.2.0; local dir=$W/store/builds/0.2.0 key
-  for key in DingVersion DingCommit CFBundleVersion DingChannel CFBundleIdentifier; do
-    rm -rf "$W/x"; mkdir "$W/x"; tar -xf "$dir/Ding-0.2.0.dmg" -C "$W/x"; plutil -replace $key -string other "$W/x/Ding.app/Contents/Info.plist"; cp -R "$dir" "$W/keep"
-    tar -cf "$dir/Ding-0.2.0.dmg" -C "$W/x" .; jq --arg s "$(shasum -a 256 "$dir/Ding-0.2.0.dmg" | cut -d ' ' -f 1)" --argjson n "$(stat -f %z "$dir/Ding-0.2.0.dmg")" '.sha256 = $s | .sizeBytes = $n' "$dir/entry.json" > "$W/e"; cp "$W/e" "$dir/entry.json"
+  for key in ZonuVersion ZonuCommit CFBundleVersion ZonuChannel CFBundleIdentifier; do
+    rm -rf "$W/x"; mkdir "$W/x"; tar -xf "$dir/Zonu-0.2.0.dmg" -C "$W/x"; plutil -replace $key -string other "$W/x/Zonu.app/Contents/Info.plist"; cp -R "$dir" "$W/keep"
+    tar -cf "$dir/Zonu-0.2.0.dmg" -C "$W/x" .; jq --arg s "$(shasum -a 256 "$dir/Zonu-0.2.0.dmg" | cut -d ' ' -f 1)" --argjson n "$(stat -f %z "$dir/Zonu-0.2.0.dmg")" '.sha256 = $s | .sizeBytes = $n' "$dir/entry.json" > "$W/e"; cp "$W/e" "$dir/entry.json"
     shasum -a 256 "$dir/entry.json" | cut -d ' ' -f 1 > "$dir/verified"
     no "takes another $key" release publish stable v0.2.0; rm -rf "$dir"; mv "$W/keep" "$dir"
   done; same online "$(latest stable)" 0.1.0
@@ -299,7 +299,7 @@ try_dry_run() {
   release publish stable v0.2.0; before=$(everything)
   yes "rollback" release rollback stable v0.2.0 --dry-run; same "all as before" "$(everything)" "$before"
   # Another list named from outside is neither read nor written.
-  echo '{}' > "$W/other.json"; DING_RELEASES_FILE=$W/other.json yes "with another list" release rollback stable v0.2.0 --dry-run; same "other list" "$(cat "$W/other.json")" "{}"
+  echo '{}' > "$W/other.json"; ZONU_RELEASES_FILE=$W/other.json yes "with another list" release rollback stable v0.2.0 --dry-run; same "other list" "$(cat "$W/other.json")" "{}"
   echo x > stray; no "a real one would stop" release rollback stable v0.2.0 --dry-run; says "Would stop"; rm stray
 }
 # Finding 9 and the caches.

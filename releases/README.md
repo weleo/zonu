@@ -1,20 +1,20 @@
 # Releases
 
-There are two Dings to download.
+There are two Zonus to download.
 
-|               | Ding (stable)                           | Ding Nightly                                      |
+|               | Zonu (stable)                           | Zonu Nightly                                      |
 | ------------- | --------------------------------------- | ------------------------------------------------- |
 | Built from    | an annotated tag `vX.Y.Z`               | the newest commit on `main`                       |
 | Goes online   | when somebody decides so                | when `main` has something new and the checks pass |
 | Version       | `0.2.0`                                 | `0.2.0-nightly.20261230+abc1234`, before `0.2.0`  |
-| Identifier    | `local.ding.app`                        | `local.ding.app.nightly`                          |
-| To-dos        | `~/Library/Application Support/Ding`    | `~/Library/Application Support/Ding Nightly`      |
+| Identifier    | `nu.zo.app`                        | `nu.zo.app.nightly`                          |
+| To-dos        | `~/Library/Application Support/Zonu`    | `~/Library/Application Support/Zonu Nightly`      |
 | Quick Add     | ⌃⌥W                                     | ⌃⌥⇧W                                              |
-| Always newest | `/Ding.dmg`                             | `/Ding-Nightly.dmg`                               |
-| This version  | `/downloads/Ding-0.2.0.dmg`             | `/downloads/Ding-Nightly-0.2.0-nightly.20261230-abc1234.dmg` |
+| Always newest | `/Zonu.dmg`                             | `/Zonu-Nightly.dmg`                               |
+| This version  | `/downloads/Zonu-0.2.0.dmg`             | `/downloads/Zonu-Nightly-0.2.0-nightly.20261230-abc1234.dmg` |
 
-Both can be installed side by side. A nightly never takes the folder of the stable Ding, wherever that is: `DING_HOME`
-moves only the stable one's, and `DING_NIGHTLY_HOME` only the nightly's.
+Both can be installed side by side. A nightly never takes the folder of the stable Zonu, wherever that is: `ZONU_HOME`
+moves only the stable one's, and `ZONU_NIGHTLY_HOME` only the nightly's.
 
 ## Commands
 
@@ -45,7 +45,7 @@ meanwhile.
 So nothing is ever online without a record. **If anything fails or is cut off, run the same command again:** it finishes
 what is recorded and not online yet, before it says that there is nothing to do.
 
-**--dry-run** does all of it except steps 2 to 4, including build and start, in a copy of `~/.ding-releases` that is
+**--dry-run** does all of it except steps 2 to 4, including build and start, in a copy of `~/.zonu-releases` that is
 thrown away. It ends with an error if the real one would stop. `build --dry-run` only says what would be built.
 
 `./releases/release_test.sh` tries all this, and everything that may go wrong, with stand-ins for GitHub, Vercel and the
@@ -54,7 +54,7 @@ app. Run it after changing any of these scripts. It takes about half a minute.
 ### A stable version
 
 1. In a pull request: the new number in `package.blood` and `core/build.blood`, and the notes in `CHANGELOG.md`.
-2. On the merged `main`: `git tag -a v0.2.0 -m "Ding 0.2.0"` and `git push origin v0.2.0`.
+2. On the merged `main`: `git tag -a v0.2.0 -m "Zonu 0.2.0"` and `git push origin v0.2.0`.
 3. `./releases/release.sh publish stable v0.2.0`
 
 After that, nightlies are `0.3.0-nightly…` by themselves: always the next minor version, unless `package.blood` already
@@ -68,7 +68,7 @@ needs a fix, or the next nightly has the same problem. Whoever has installed the
 by hand.
 
 If the Mac with the image is lost between steps 2 and 3, `main` lists a version that nobody has the file of, and nothing
-can be published. Then take it out again and commit that: `blood run ding.release.main -- drop VERSION`. If the version
+can be published. Then take it out again and commit that: `blood run zonu.release.main -- drop VERSION`. If the version
 was online after all, `deploy.sh` notices and stops.
 
 ## The website and the downloads
@@ -83,7 +83,7 @@ A nightly or a rollback changes only the downloads: the pages stay those of the 
 Releases and deployments wait for nobody: while one is at work on this Mac, another one stops at once. Between two Macs
 there is no such lock, only the look right before going online. So publish from one place at a time.
 
-**Where old versions are:** on the website itself, under `/downloads/`, and as a copy in `~/.ding-releases/dmg`. If the
+**Where old versions are:** on the website itself, under `/downloads/`, and as a copy in `~/.zonu-releases/dmg`. If the
 copy is missing, it is fetched from the website and checked. Every stable version stays, and the latest 7 nightlies.
 That costs nothing. The free Vercel plan takes 100 MB at a time, which is enough for about 28 stable versions of
 2.6 MB; `deploy.sh` stops before that. Then the oldest ones can move to Vercel Blob (1 GB free), with their `url` changed.
@@ -92,12 +92,12 @@ That costs nothing. The free Vercel plan takes 100 MB at a time, which is enough
 
 Every version that can be downloaded, newest first. The release page and the changelog are made from it.
 `schema.json` describes each field and ends with sample data. Only `tools/release.blood`, called by `release.sh`,
-writes it. `blood run ding.release.main` lists its commands. `check` says what is wrong with the list, and `moves OLD NEW`
+writes it. `blood run zonu.release.main` lists its commands. `check` says what is wrong with the list, and `moves OLD NEW`
 whether the website may go from one list to another: no version may change or get lost on the way, except old nightlies.
 
 - `lastBuild` is the highest build number ever recorded. It never falls, not even when that release is gone, so no number
   is used twice.
-- `latest` says what `/Ding.dmg` and `/Ding-Nightly.dmg` serve. It never names a yanked version, and is `null` for a
+- `latest` says what `/Zonu.dmg` and `/Zonu-Nightly.dmg` serve. It never names a yanked version, and is `null` for a
   channel without one.
 - A withdrawn version keeps its place and its number, and can't come back.
 - `version` is the key. Newest first means by SemVer: `0.2.0-nightly.20270103+abc1234` stands above `0.1.0` and below
@@ -109,7 +109,7 @@ whether the website may go from one list to another: no version may change or ge
 - `url` never serves anything else.
 - `benchmarks` is a path on the site (`/speed/`) or a full `https://` address, or `null`.
 - `build` is `CFBundleVersion`. It rises with every release, whichever channel. `CFBundleShortVersionString` is only
-  the three numbers, as Apple wants it; the full version is in `DingVersion`, and in Settings → About.
+  the three numbers, as Apple wants it; the full version is in `ZonuVersion`, and in Settings → About.
 - The site also serves the file itself, as `/releases.json`.
 
 ## A nightly every night
@@ -123,7 +123,7 @@ Neither is built.
 **Notarisation** gets rid of the detour through System Settings on the first start. It needs a membership in the Apple
 Developer Program, $99 a year, and its Developer ID Application certificate. In `mac/bundle.sh`, `codesign --sign -`
 becomes `codesign --options runtime --timestamp --sign "Developer ID Application: …"`. After that come
-`xcrun notarytool submit Ding.dmg --wait` and `xcrun stapler staple Ding.dmg`, which change the file, so size and checksum
+`xcrun notarytool submit Zonu.dmg --wait` and `xcrun stapler staple Zonu.dmg`, which change the file, so size and checksum
 have to be taken after them. `verify` would also ask `spctl`. Every nightly can go the same way; it usually takes a few
 minutes.
 
@@ -133,7 +133,7 @@ secret half stays in the keychain. Whoever loses it can't update anybody any mor
 from `releases.json`, plus a signature from `sign_update` for each version.
 
 - Sparkle compares `CFBundleVersion`. That is why `build` rises across both channels already.
-- As two apps with two identifiers, Ding and Ding Nightly each get a feed of their own. Sparkle's channels are for one app
+- As two apps with two identifiers, Zonu and Zonu Nightly each get a feed of their own. Sparkle's channels are for one app
   that can switch, and whoever is on one always gets the stable versions as well.
 - Notarise first. Sparkle works without it, but with an ad-hoc signature it is less safe, and the strict signing that
   Apple asks for may keep the framework from loading.
