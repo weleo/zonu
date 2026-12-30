@@ -88,11 +88,17 @@ priv fn spoken(bits: Vec<ding.html.Bit>) -> Vec<str> {
 }
 
 /// A word without what ends a sentence or stands around it.
-priv fn bare(word: str) -> str {
+pub fn bare(word: str) -> str {
     let w = word.trim()
     while !w.is_empty() && [".", ",", ";", ":", ")", "!", "?"].any({ x => w.ends_with(x) }) { w = w[0..w.len() - 1].clone() }
     while w.starts_with("(") { w = w[1..w.len()].clone() }
     w
+}
+
+/// A mention of a disk image without what may follow its address: "?x=1", "#top", the end of a sentence or, in the feed, a tag.
+pub fn file(image: str) -> str {
+    let start = bare(image.split("?")[0].split("#")[0].split("&")[0])
+    if std.text.lower(start).contains(".dmg") { start } else { bare(image) }
 }
 
 priv fn is_figure(word: str) -> bool { !word.is_empty() && std.text.is_ascii_digit(word.byte(0)) }
@@ -190,9 +196,25 @@ priv fn check_marks(name: str, r: ding.agree.Release, bits: Vec<ding.html.Bit>, 
     if times == 0 || tags == 0 { out.push("$name doesn't show the day and the channel of ${r.version}") }
 }
 
+/// `text` without the notes, and only the notes. Those are between two comments.
+priv fn cut(text: str) -> (str, str) {
+    let parts = text.split("<!-- notes -->")
+    let rest = parts[0].clone()
+    let notes = ""
+    for i in 1..parts.len() {
+        let halves = parts[i].split("<!-- /notes -->")
+        notes.push("${halves[0]} ")
+        for k in 1..halves.len() { rest.push(" ${halves[k]}") }
+    }
+    (rest, notes)
+}
+
 priv fn check(p: Part, b: ding.agree.Listing, mut out: Vec<str>) {
     let bits = ding.html.read(p.text)
-    let named = images(p.text)
+    let (rest, notes) = cut(p.text)
+    let named = images(rest)
+    // The notes may name any file, but not lead to one.
+    for x in images(notes) { if is_address(x) { named.push(x.clone()) } }
     let sums = checksums(p.text)
     let .Some(i) = p.of else {
         if !sums.is_empty() || !named.is_empty() || bits.any({ x => x.name == "code" || x.has("class", "button") }) { out.push("${p.name} offers a download, but there is none") }
@@ -215,19 +237,25 @@ priv fn check(p: Part, b: ding.agree.Listing, mut out: Vec<str>) {
 
     let codes: u64 = 0
     let offers: u64 = 0
+    let quoting = false
     for k in 0..bits.len() {
         let x = bits[k]
+        if x.name == "!notes" { quoting = true }
+        if x.name == "!/notes" { quoting = false }
         if x.name == "code" {
             codes += 1
             if ding.html.inside(bits, k) != r.sha256 { out.push("${p.name} is about ${r.version}, but shows the checksum ${ding.html.inside(bits, k)}") }
         }
         if x.name == "script" && x.get("type") == .Some("application/ld+json") { check_data(p, r, x.text, good, p.strict, mut out) }
         if x.name != "a" { continue }
+        let is_offer = x.get("download") is .Some(_) || x.has("class", "button")
+        // The notes may lead to the changes of other versions, and call a link what they like.
+        if quoting && !is_offer { continue }
         let to = x.get("href") ?? ""
-        // To the changes of a version. The notes may lead to those of others.
+        // To the changes of a version.
         if p.strict && to.starts_with("/changelog/#") && to != "/changelog/#${r.version}" { out.push("${p.name} is about ${r.version}, but leads to $to") }
         let label = x.get("aria-label") ?? ding.html.inside(bits, k)
-        if !(x.get("download") is .Some(_) || x.has("class", "button") || label.starts_with("Download")) { continue }
+        if !is_offer && !label.starts_with("Download") { continue }
         offers += 1
         if !good.contains(to) || x.get("download") is .None { out.push("${p.name} has a download that doesn't lead to ${r.version}, but to $to") }
     }

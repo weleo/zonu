@@ -16,17 +16,24 @@ fn said(file: str, text: str) -> str needs { std.sys.Host } fails { std.sys.IoEr
     let t = std.test.TempDir.new()?
     defer std.test.TempDir.close_quiet(move t)
     let dir = t.path()
-    for d in ["downloads", "releases", "changelog"] { std.sys.Fs.make_dir_all(std.path.join(dir, d))? }
     let s = ding.pages.Source { book: listing(), log: ding.changelog.read("## [Unreleased]\n## [0.2.0] - 2027-02-01\n### Added\n- A bell.")? }
-    let first = std.sys.Fs.read_text("site/index.html")?
-    let home = ding.pages.home_page(first, s)?.replace("0.1.0 · 2.6 MB", "0.2.0 · 0.0 MB").replace("</body>", "<code>$DING</code></body>")
-    let list = ding.pages.release_page(std.sys.Fs.read_text("site/releases/index.html")?, first, s)?
-    let changes = ding.pages.changelog_page(std.sys.Fs.read_text("site/changelog/index.html")?, s)?
-    for (name, words) in [("Ding.dmg", "ding"), ("downloads/Ding-0.2.0.dmg", "ding"), ("index.html", home), ("releases/index.html", list), ("changelog/index.html", changes), ("changelog.xml", ding.pages.feed(s))] {
-        std.sys.Fs.write_atomic(std.path.join(dir, name), words)?
-    }
+    std.sys.Fs.make_dir_all(std.path.join(dir, "downloads"))?
+    std.sys.Fs.write_atomic(std.path.join(dir, "downloads/Ding-0.2.0.dmg"), "ding")?
+    make(dir, s, "ding")?
     if text == "gone" { std.sys.Fs.remove(std.path.join(dir, file))? } else if !file.is_empty() { std.sys.Fs.write_atomic(std.path.join(dir, file), text)? }
     std.text.join(ding.final.problems(dir, listing())?, "\n")
+}
+
+/// The pages of `s` in `dir`, as site/stamp.sh makes them, with `words` in the current disk image.
+fn make(dir: str, s: ding.pages.Source, words: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound } {
+    for d in ["releases", "changelog"] { std.sys.Fs.make_dir_all(std.path.join(dir, d))? }
+    let first = std.sys.Fs.read_text("site/index.html")?
+    let home = ding.pages.home_page(first, s)?.replace("0.1.0 · 2.6 MB", "${s.book.latest.stable ?? ""} · 0.0 MB").replace("</body>", "<code>${if words == "ding" { DING } else { DONG }}</code></body>")
+    let list = ding.pages.release_page(std.sys.Fs.read_text("site/releases/index.html")?, first, s)?
+    let changes = ding.pages.changelog_page(std.sys.Fs.read_text("site/changelog/index.html")?, s)?
+    for (name, text) in [("Ding.dmg", words.clone()), ("index.html", home), ("releases/index.html", list), ("changelog/index.html", changes), ("changelog.xml", ding.pages.feed(s))] {
+        std.sys.Fs.write_atomic(std.path.join(dir, name), text)?
+    }
 }
 
 test "a sound website may be published" {
@@ -66,4 +73,76 @@ test "the private repository and sample data are found in every finished file" {
         assert said("changelog/index.html", "<aside class=\"sample\">")?.contains("has sample data in it")
         assert said("changelog/index.html", "<!-- fill: versions -->")?.contains("wasn't filled in")
     }
+}
+
+test "after going back nothing leads to the withdrawn download, whatever the notes say" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        std.sys.Fs.make_dir_all(std.path.join(dir, "downloads"))?
+        std.sys.Fs.write_atomic(std.path.join(dir, "downloads/Ding-0.2.0.dmg"), "ding")?
+        std.sys.Fs.write_atomic(std.path.join(dir, "downloads/Ding-0.1.0.dmg"), "dong")?
+        // Both versions lead to both downloads, in every way an address can be written.
+        let full = "https://ding-gules.vercel.app/downloads/Ding-0.2.0.dmg"
+        let log = ding.changelog.read("## [Unreleased]
+### Fixed
+- [Not in this one](/downloads/Ding-0.2.0.dmg) yet.
+## [0.2.0] - 2027-02-01
+An [introduction](/downloads/Ding-0.2.0.dmg?from=changelog).
+### Added
+- [Get this build](/downloads/Ding-0.2.0.dmg) or [the one before](/downloads/Ding-0.1.0.dmg).
+- The address is $full, or [$full]($full#top).
+## [0.1.0] - 2027-01-01
+### Added
+- [Download the first one](/downloads/Ding-0.1.0.dmg), or [the next](site/downloads/Ding-0.2.0.dmg), or $full.")?
+        let book = listing()
+        book.releases[0].notes = log[1].notes()
+        let first = book.releases[0].clone()
+        first.version = "0.1.0"
+        first.date = "2027-01-01T12:00:00Z"
+        first.url = "https://ding-gules.vercel.app/downloads/Ding-0.1.0.dmg"
+        first.sha256 = "$DONG"
+        first.notes = log[2].notes()
+        book.releases.push(move first)
+        assert ding.agree.problems(book, log) == []
+
+        let s = ding.pages.Source { book: move book, log: move log }
+        make(dir, s, "ding")?
+        assert ding.final.problems(dir, s.book)? == []
+        let changes = std.path.join(dir, "changelog/index.html")
+        assert std.sys.Fs.read_text(changes)?.contains("<a href=\"/downloads/Ding-0.2.0.dmg\">Get this build</a>")
+        // The pages from before are refused with the list from after.
+        withdraw(mut s.book)
+        let old = std.text.join(ding.final.problems(dir, s.book)?, "\n")
+        assert old.contains("changelog/index.html leads to the download of 0.2.0, which was withdrawn") && old.contains("changelog.xml leads to the download of 0.2.0, which was withdrawn")
+
+        make(dir, s, "dong")?
+        assert ding.final.problems(dir, s.book)? == []
+        for page in ["index.html", "releases/index.html", "changelog/index.html", "changelog.xml"] { assert !std.sys.Fs.read_text(std.path.join(dir, page))?.contains("/Ding-0.2.0.dmg") }
+        let page = std.sys.Fs.read_text(changes)?
+        assert page.contains("Withdrawn. Please use <a href=\"/releases/\">Ding 0.1.0</a> instead.")
+        // The words stay, and so do the links to what can still be downloaded.
+        for words in ["<li>Get this build or <a href=\"/downloads/Ding-0.1.0.dmg\">the one before</a>.</li>", "<li>The address is Ding-0.2.0.dmg, or Ding-0.2.0.dmg.</li>", "<p>An introduction.</p>", "<li>Not in this one yet.</li>", "or the next, or Ding-0.2.0.dmg.</li>"] { assert page.contains(words) }
+
+        // One link that another step puts in, in any file, also with a code for one of its signs.
+        for file in ["index.html", "releases/index.html", "changelog/index.html", "changelog.xml", "share.js"] {
+            for to in ["/downloads/Ding-0.2.0.dmg", full.clone(), "/downloads/Ding%2D0.2.0.dmg", "&#47;downloads&#47;Ding-0.2.0.dmg"] {
+                let path = std.path.join(dir, file)
+                let whole = if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" }
+                std.sys.Fs.write_atomic(path, "$whole<a href=\"$to\">Get this build</a>")?
+                assert ding.final.problems(dir, s.book)?.any({ x => x.ends_with("$file leads to the download of 0.2.0, which was withdrawn") })
+                std.sys.Fs.write_atomic(path, whole)?
+            }
+        }
+        // The list itself may go on naming it.
+        std.sys.Fs.write_atomic(std.path.join(dir, "releases.json"), "{\"url\": \"$full\"}")?
+        assert ding.final.problems(dir, s.book)? == []
+    }
+}
+
+/// What withdrawing 0.2.0 does to the list.
+fn withdraw(mut b: ding.agree.Listing) {
+    b.releases[0].yanked = true
+    b.latest.stable = .Some("0.1.0")
 }
