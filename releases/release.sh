@@ -47,6 +47,8 @@ case "$does $channel ${#words[@]}" in
   *) usage ;;
 esac
 [ -z "${ZONU_NOTARY:-}" ] || [ "${ZONU_SIGN:--}" != - ] || fail "ZONU_NOTARY is set without ZONU_SIGN. Apple only accepts what is signed with a certificate of its own: set ZONU_SIGN too, or unset ZONU_NOTARY."
+# How mac/bundle.sh will sign. With a certificate the hardened runtime is always on.
+signs=${ZONU_SIGN:--}; [ "$signs" != - ] || signs="-${ZONU_RUNTIME:+ with the hardened runtime}"
 if [ "$channel" = stable ]; then name=Zonu; image=Zonu; else name="Zonu Nightly"; image=Zonu-Nightly; fi
 
 lock
@@ -103,6 +105,11 @@ choose() {
     # One from before that was switched on must not go out in place of one that Apple has seen.
     if [ -n "${ZONU_NOTARY:-}" ] && [ ! -f "$build/notarised" ]; then
       echo "The build of $(fact .version) that is here isn't notarised, so it isn't used."
+      build=; continue
+    fi
+    # Whoever changes the signature wants to see it on what goes out, and nobody else's in its place.
+    if [ "$(cat "$build/signed" 2>/dev/null)" != "$signs" ]; then
+      echo "The build of $(fact .version) that is here is signed another way than now, so it isn't used."
       build=; continue
     fi
     # Its number may be taken meanwhile, or something newer may be out. Then it's too late for this one.
@@ -228,6 +235,7 @@ build() {
   rm -rf "$build.part"; mkdir "$build.part"
   mv "$trash/$file" "$build.part/$file"
   [ -z "${ZONU_NOTARY:-}" ] || [ -n "$unsent" ] || touch "$build.part/notarised"
+  echo "$signs" > "$build.part/signed"
   jq -n --arg version "$version" --arg channel "$channel" --arg commit "$commit" --arg tag "$tag" --argjson build "$number" \
     --arg min "$(plutil -extract LSMinimumSystemVersion raw "$src/mac/Info.plist")" --arg url "$site/downloads/$file" \
     --argjson size "$(stat -f %z "$build.part/$file")" --arg sum "$(sum_of "$build.part/$file")" --argjson notes "$notes" \
@@ -282,7 +290,6 @@ look() {
   say "Look at $(basename "$file")"
   is "SHA-256" "$(sum_of "$file")" "$(fact .sha256)"
   is "Size" "$(stat -f %z "$file")" "$(fact .sizeBytes)"
-  if [ "$(fact .version)" = 0.1.0 ]; then echo "  0.1.0 is from before an app said what it is, so that's all there is to compare."; exit; fi
   hdiutil verify -quiet "$file" || fail "The disk image is damaged."
   mkdir -p "$trash/image"
   hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$trash/image" "$file" && mounted=$trash/image

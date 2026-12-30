@@ -85,12 +85,14 @@ A nightly or a rollback changes only the downloads: the pages stay those of the 
 
 **The first time**, when nothing is at the address yet, exactly one thing can go there: one stable version, with the pages
 of `main`. A nightly, or `deploy.sh` alone with nothing recorded, is refused. "Nothing is there" counts only if Vercel says
-that there is no deployment *and* the address answers "not found". If either doesn't answer, nothing is recorded or
-uploaded. If they contradict each other, `deploy.sh` says so and stops.
+that there is no deployment *and* the address answers "not found", at its front door as well as where a release would be.
+If either doesn't answer, nothing is recorded or uploaded. If they contradict each other, `deploy.sh` says so and stops.
 
-**It publishes to the Vercel project `zonu` and to no other.** Before anything is recorded or uploaded, `deploy.sh` reads
-`site/.vercel/project.json` and `VERCEL_PROJECT_ID`, and asks Vercel what that project is called. A checkout from before the
-new name leads to the old project, `ding`. Link it anew: `cd site && vercel link --project zonu`. Whoever uses
+**It publishes to the project `zonu` of the Vercel team `weleo` and to no other.** Before anything is recorded or uploaded,
+`deploy.sh` reads `site/.vercel/project.json` and `VERCEL_PROJECT_ID`, and asks Vercel what that project is called, whose
+it is, and whether zo.nu and www.zo.nu belong to it and are verified. www.zo.nu may lead on to zo.nu, but not the other way
+round. It only asks and changes nothing; if something is missing, it says which command adds it. A checkout from before the
+new name leads to the old project, `ding`. Link it anew: `cd site && vercel link --project zonu --scope weleo`. Whoever uses
 `VERCEL_PROJECT_ID` has to set `VERCEL_ORG_ID` too. A rehearsal and a dry run ask Vercel as well, so they need the sign-in.
 
 Releases and deployments wait for nobody: while one is at work on this Mac, another one stops at once. Between two Macs
@@ -154,6 +156,8 @@ Then these switch it on, for each `build`, `verify` and `publish`:
 - **build** sends the image to Apple, waits for the answer, usually a few minutes, and puts Apple's ticket on it. That
   changes the file, so size and checksum are taken after it. If Apple refuses, its reasons are shown and there is no build.
 - A notarised build has a file `notarised` beside it. While `ZONU_NOTARY` is set, one without it isn't used but built anew.
+- Each build also has a file `signed`, which says whose signature it has. If `ZONU_SIGN` or `ZONU_RUNTIME` says something
+  else by now, it isn't used but built anew.
 - **verify** also checks the ticket, asks macOS whether it would open the image and start the app, and looks for the
   hardened runtime, the team, Apple's time, and that no other program may reach into the app.
 - A dry run signs, but sends nothing to Apple and leaves out these checks.
