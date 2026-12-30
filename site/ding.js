@@ -3,13 +3,18 @@
 // the bell, so there that one sound loads once the page is done. They are decoded on the first user gesture.
 const Audio = window.AudioContext || window.webkitAudioContext
 const sound = document.querySelector('.sound')
-const names = ['ding', 'starred', 'unstarred', 'added', 'reopened']
+// Whole addresses, because stamp.sh looks for those.
+const from = {
+  ding: '/img/ding.m4a', starred: '/img/starred.m4a', unstarred: '/img/unstarred.m4a', added: '/img/added.m4a',
+  reopened: '/img/reopened.m4a',
+}
+const names = Object.keys(from)
 const files = {}
 const sounds = {}
 let context
 
 function load(...some) {
-  if (Audio) for (const name of some) files[name] ??= fetch(`/img/${name}.m4a`).then(r => r.arrayBuffer()).catch(() => null)
+  if (Audio) for (const name of some) files[name] ??= fetch(from[name]).then(r => r.arrayBuffer()).catch(() => null)
 }
 
 function wake() {

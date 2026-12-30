@@ -56,7 +56,8 @@ going somewhere else is instant.
 ## Website
 
 `site/` is plain HTML, CSS and a little JavaScript, hosted on Vercel. `./site/deploy.sh` builds the disk
-image, adds it to the site and publishes both. The image isn't in Git, so a deploy from the repository would
+image, adds it to the site and publishes both. In between, `site/stamp.sh` copies everything to `build/site`, writes the
+image's checksum into the page and gives each file an address that changes with it, so that browsers can keep it. The image isn't in Git, so a deploy from the repository would
 replace the site with one that has no download. `vercel.json` in the root turns those deploys off.
 
 `blood run --release ding.artwork.main -- DIR` draws the site's icons, and `./art/preview.sh` the picture that links to it
