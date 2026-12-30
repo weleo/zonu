@@ -25,6 +25,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
   Use the rotor to jump between lists or text fields.
 - A visible keyboard focus. Tab moves between controls, F6 between areas, and Shift takes you back. Control-Return opens
   the menu for a to-do, list or folder.
+- Choose from five icons in Settings → App icon for the Dock while Zonu is open. Finder keeps the original icon.
 - Zonu follows Reduce Motion, Increase Contrast and Reduce Transparency as you change them on the Mac.
 
 ### Changed
