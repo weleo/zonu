@@ -9,6 +9,7 @@ cd "$(dirname "$0")/../.."
 . releases/shared.sh
 # Before anything is touched: a release may be at work in the copy. release.sh gets the lock along.
 lock
+mkdir -p "$store"
 copy=$store/repository
 if [ ! -d "$copy/.git" ]; then
   rm -rf "$copy.part"

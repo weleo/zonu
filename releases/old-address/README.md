@@ -25,5 +25,5 @@ one-step rules. Changing the old project is a separate, manually approved public
 To undo it: `vercel rollback` in that folder.
 
 The forwarding is permanent (308). That tells search engines that zo.nu is the site now, and not a second one beside it.
-Browsers remember it, so it can't be taken back everywhere: do this only when zo.nu is online and right. For the same reason
-nothing that is forwarded says `noindex`. Only the old image does.
+Browsers remember it, so it can't be taken back everywhere: do this only when zo.nu is online and right.
+Neither the live redirects nor the original `/Ding.dmg` send an `X-Robots-Tag` header.

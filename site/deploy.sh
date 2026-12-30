@@ -133,11 +133,14 @@ online() { # PATH FILE
   code=$(get "$1" "$2") || fail "Can't reach $site."
   case $code in 200) ;; 404) rm -f "$2" ;; *) fail "$site/$1 answers with $code." ;; esac
 }
-for file in releases.json commit.txt; do
-  online $file "$work/live/$file"
-  # If it got lost there, what was last seen online counts.
-  if [ ! -f "$work/live/$file" ] && [ -f "$store/online/$file" ]; then cp "$store/online/$file" "$work/live/"; fi
-done
+# A confirmed repair uses both cached files. Fetch the new ones during live verification.
+if [ -z "$repair" ]; then
+  for file in releases.json commit.txt; do
+    online "$file" "$work/live/$file"
+    # If it got lost there, what was last seen online counts.
+    if [ ! -f "$work/live/$file" ] && [ -f "$store/online/$file" ]; then cp "$store/online/$file" "$work/live/"; fi
+  done
+fi
 
 # ---- What should be ----
 
@@ -189,7 +192,9 @@ fi
 
 pages=$at
 if [ -n "$as_live" ] && [ -z "$new_stable" ]; then
-  if [ -f "$work/live/commit.txt" ]; then
+  if [ -n "$repair" ]; then
+    pages=$(main_commit < "$store/online/commit.txt") || fail "Invalid cached commit."
+  elif [ -f "$work/live/commit.txt" ]; then
     pages=$(main_commit < "$work/live/commit.txt") || fail "Invalid live commit."
   else stop "The website doesn't say yet which commit it shows. Run ./site/deploy.sh once first."; fi
 fi
@@ -206,6 +211,9 @@ else
   cp "$work/releases.json" "$from/$list"
 fi
 [ ! -d "$link/.vercel" ] || cp -R "$link/.vercel" "$from/site/"
+# Older pages call their own fetch.sh while stamping. Give them today's
+# recovery path too, before they try to read a download missing from the Mac.
+cp releases/{fetch,assets}.sh "$from/releases/"
 # 9>&- for the same reason as in shared.sh.
 "$from/site/stamp.sh" 9>&-
 built=$from/build/site
@@ -238,14 +246,22 @@ must=$(cd "$built" && { ls releases.json commit.txt ./*.dmg downloads/*.dmg | se
 
 # Whether people get exactly those files. Names the ones that aren't right.
 served() {
-  local file got=$work/got; rm -rf "$got"; mkdir -p "$got/downloads" "$got/updates"
+  local file got=$work/got pids=() i=0 failed=
+  rm -rf "$got" && mkdir -p "$got/downloads" "$got/updates" || fail "Cannot prepare live verification."
+  # Keep the lock in the publisher and its readers until every check finishes.
+  # A reader that exits unexpectedly must also count as a failed check.
   for file in $must; do
-    { [ "$(get "$file" "$got/$file" 2>/dev/null)" = 200 ] && cmp -s "$got/$file" "$built/$file"; } || echo "$file" >> "$got/wrong" &
+    { [ "$(get "$file" "$got/$file" 2>/dev/null)" = 200 ] && cmp -s "$got/$file" "$built/$file"; } &
+    pids+=("$!")
   done
-  wait
-  [ ! -f "$got/wrong" ]
+  for file in $must; do
+    if ! wait "${pids[i]}"; then failed=1; echo "$file" >> "$got/wrong"; fi
+    i=$((i + 1))
+  done
+  [ -z "$failed" ]
 }
 remember() {
+  check_lock
   mkdir -p "$store/online"
   cp "$built/releases.json" "$built/commit.txt" "$store/online/"
   [ ! -d "$built/updates" ] || cp -R "$built/updates" "$store/online/"
@@ -272,6 +288,7 @@ for file in $must; do awk -v file="$file" '$2 == file { found=1 } END { exit !fo
 now=$(in_front) || fail "Vercel doesn't say which deployment is online. The website is as it was. Run this again."
 # The very first one of a project may be in front already, without being asked to.
 [ "$now" = "$before" ] || [ "$now" = "$id" ] || fail "Somebody else published meanwhile. The website is as they left it. Run this again."
+check_lock
 (cd "$link" && vercel promote "$staged" --yes) >&2 || echo "Vercel reports a failure. Looking at what is online:" >&2
 
 # See for yourself: what people get now has to be what is recorded.
