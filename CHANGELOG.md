@@ -11,6 +11,17 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ## [Unreleased]
 
+### Added
+
+- Zonu keeps backups on your Mac. Choose File → Restore from Backup… to bring back your lists and settings.
+  It keeps a copy of what you have now, so you can go back.
+- If your to-do file is damaged, Zonu keeps it aside and offers the latest good automatic backup.
+- VoiceOver can read lists and to-dos, change checkboxes and stars, and tell you when you add, complete or delete a to-do.
+  Use the rotor to jump between lists or text fields.
+- A visible keyboard focus. Tab moves between controls, F6 between areas, and Shift takes you back. Control-Return opens
+  the menu for a to-do, list or folder.
+- Zonu follows Reduce Motion, Increase Contrast and Reduce Transparency as you change them on the Mac.
+
 ## [0.2.0] - 2026-12-30
 
 The first version of Zonu. It needs a Mac with Apple silicon, so an M1 or later.

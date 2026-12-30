@@ -1,0 +1,142 @@
+/// Inspect exactly the nodes sent to AppKit, after stripping the layout hierarchy.
+namespace zonu.pick_view_tests
+
+fn exported(w: ui.Scene<zonu.Msg>, a: zonu.App) -> Vec<ui.engine.A11yNode> {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let removed: Vec<u64> = []
+    let text: Vec<u8> = []
+    let _ = w.a11y.pack_full(mut nodes, mut removed, mut text)
+    zonu.access.controls(a, .Main, nodes)
+}
+
+test "no accessibility diff at launch or on redraw before a query" {
+    let a = start(300)
+    let w = ui.Scene.open<zonu.Msg>(1024, 1180.0, 760.0)
+    let _ = w.a11y.swap_defer_sync(true)
+    for _ in 0..10 {
+        w.invalidate()
+        settle(mut w, a)
+        assert w.a11y_count() == 0 && w.a11y.diffs == 0
+    }
+    assert w.node_count() > 100
+    press(mut w, mut a, .Down, ui.Mods {})
+    assert w.focus_visible() && w.a11y.diffs == 0
+    a.ax = true
+    w.invalidate()
+    settle(mut w, a)
+    zonu.access.sync(mut w)
+    assert w.a11y.diffs == 1 && w.a11y.focus == w.focused()
+    let controls = exported(w, a)
+    let row = a.row_id(a.cursor)
+    assert controls.any({ n => n.id == row.bits && n.parent == a.rows_id().bits && n.role == ui.engine.Role.ListItem.raw() })
+    assert controls.any({ n => n.id == zonu.sidebar.rows().bits && n.role == ui.engine.Role.List.raw() })
+    assert controls.any({ n => n.id == zonu.search_field().bits && n.role == zonu.access.SEARCH })
+    assert controls.any({ n => n.id == zonu.access.tools().bits && n.role == zonu.access.TOOLBAR })
+    let ids = Set.new<u64>()
+    for n in controls {
+        assert n.label_len > 0 && n.w > 0.0 && n.h > 0.0
+        assert n.parent == 0 || ids.contains(n.parent)
+        assert ids.insert(n.id)
+    }
+    // Includes the rows just beyond the viewport for keyboard navigation.
+    let last = a.row_id(a.book.todos[299].id)
+    assert !controls.any({ n => n.id == last.bits })
+}
+
+test "only the controls of the active dialog reach the Mac" {
+    let a = start(2)
+    a.ax = true
+    for popup in [zonu.Popup.Scenes, .EditList, .When { page: .Due }] {
+        let cmds = ui.Cmds.new<zonu.Msg>()
+        a.update(.Popup { to: popup }, mut cmds)
+        let w = open(a)
+        let nodes = exported(w, a)
+        assert nodes.len() > 3 && nodes[0].role == ui.engine.Role.Dialog.raw()
+        assert !nodes.any({ n => n.id == a.rows_id().bits || n.id == zonu.search_field().bits })
+        for i in 1..nodes.len() { assert nodes[i].parent != 0 }
+    }
+}
+
+test "F6 moves both ways across long regions and a hidden sidebar" {
+    let a = start(200)
+    let w = open(a)
+    let first = a.book.todos[0].id
+    let stops = [zonu.sidebar.list_row(zonu.INBOX), zonu.add_field(), a.row_id(first), zonu.access.tools().child("sort"), zonu.search_field()]
+    for back in [false, true] {
+        for i in 0..stops.len() {
+            press(mut w, mut a, .F { n: 6 }, ui.Mods { shift: back })
+            assert a.cycle == .Some(back)
+            a.cycle = .None
+            let to = zonu.access.area(a, w, back)
+            assert to == stops[if back { (2 * stops.len() - 2 - i) % stops.len() } else { i }]
+            zonu.access.route(mut w, mut a, .Main, to, .Focus)
+            settle(mut w, a)
+            assert w.focused() == to && w.focus_visible()
+        }
+    }
+    a.book.prefs.side_hidden = true
+    a.show(first)
+    w.invalidate()
+    settle(mut w, a)
+    assert zonu.access.area(a, w, false) == zonu.add_field()
+    assert zonu.access.area(a, w, true) == zonu.detail_panel().child("todo").index(first).child("head").child("check")
+}
+
+test "one announcement per change, none while typing or when no one asked" {
+    let a = start(0)
+    let c = ui.Cmds.new<zonu.Msg>()
+    for asked in [false, true] {
+        a.ax = asked
+        a.update(.Draft { text: "Eggs" }, mut c)
+        assert a.speech.is_empty()
+        a.update(.Add, mut c)
+        assert a.speech.contains("Added") == asked
+        let id = a.book.todos[0].id
+        a.update(.Done { id }, mut c)
+        assert a.speech.contains("Completed") == asked
+        a.update(.Delete { id }, mut c)
+        assert a.speech.contains("Deleted") == asked
+        assert a.book.todos.is_empty()
+    }
+}
+
+test "Show menu goes through the same input as Control Return" {
+    let a = start(2)
+    a.ax = true
+    let w = open(a)
+    let id = a.book.todos[1].id
+    let row = a.row_id(id)
+    let nodes = exported(w, a)
+    assert nodes.any({ n => n.id == row.bits && n.flags & zonu.access.CONTEXT != 0 })
+    assert nodes.any({ n => n.id == zonu.sidebar.list_row(zonu.INBOX).bits && n.flags & zonu.access.CONTEXT == 0 })
+    zonu.access.route(mut w, mut a, .Main, row, .Menu)
+    assert a.popup is .Todo { id: target, .. } && target == id
+}
+
+test "Show menu on a subtask, its title, a file row and a preview targets the right item" {
+    let a = start(1)
+    a.ax = true
+    a.book.todos[0].steps = [zonu.Step { id: 90, title: "Tape" }]
+    a.book.todos[0].files = [
+        zonu.File { id: 91, name: "plan.pdf", path: "/d/plan.pdf" },
+        zonu.File { id: 92, name: "photo.png", path: "/d/photo.png" }
+    ]
+    a.show(a.book.todos[0].id)
+    a.files_seen = [zonu.FileSeen { path: "/d/photo.png", bytes: .Some(1000) }]
+    let step = zonu.step_row(a.open, 90)
+    let files = zonu.detail_body(a.open).child("p3").child("files")
+    let row = files.child("sheet").index(0).child("file").index(91)
+    let preview = files.child("file").index(92).child("p")
+    for id in [step, step.child("title"), row, preview] {
+        let w = open(a)
+        let nodes = exported(w, a)
+        assert nodes.any({ n => n.id == id.bits && n.flags & zonu.access.CONTEXT != 0 })
+        assert nodes.any({ n => n.id == step.child("check").bits && n.flags & zonu.access.CONTEXT == 0 })
+        assert nodes.any({ n => n.id == row.child("x").bits && n.flags & zonu.access.CONTEXT == 0 })
+        zonu.access.route(mut w, mut a, .Main, id, .Menu)
+        if id == row || id == preview {
+            assert a.popup is .File { id: file, .. } && file == (if id == row { 91 } else { 92 })
+        } else { assert a.popup is .Step { id: 90, .. } }
+        a.popup = .None
+    }
+}

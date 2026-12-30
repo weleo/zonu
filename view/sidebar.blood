@@ -19,6 +19,10 @@ const PILL_H: f32 = 18.0
 /// Where list `id` is drawn, so a dropped to-do can find it.
 pub fn list_row(id: u64) -> ui.Id { rows().child("list").index(id) }
 pub fn folder_row(id: u64) -> ui.Id { rows().child("folder").index(id) }
+pub fn smart_row(place: zonu.Place) -> ui.Id {
+    let (name, _) = zonu.symbols.smart_look(zonu.look.Colors {}, place)
+    rows().child("smart $name").index(0)
+}
 /// What scrolls.
 pub fn rows() -> ui.Id { ui.key("root").child("frame").child("side").child("rows") }
 
@@ -30,6 +34,7 @@ pub fn draw(a: zonu.App, mut v: ui.View<zonu.Msg>) {
             for p in a.smart() { smart(a, mut v, p) }
             own(a, mut v)
         }
+        if a.ax { v.describe_label(zonu.ax_words.SIDEBAR) }
         rule(mut v, a.colors, "line")
         let ground = a.colors.side_foot()
         let foot = v.style(ui.Style { bg: .Some(ground), hover_bg: .Some(shaded(a.colors, ground, 0.04)), pressed_bg: .Some(shaded(a.colors, ground, 0.09)) })
@@ -37,7 +42,7 @@ pub fn draw(a: zonu.App, mut v: ui.View<zonu.Msg>) {
             zonu.symbols.plus(mut v, a.colors.thin())
         }
         v.on_click(.NewList)
-        v.describe_click_label("New list")
+        v.describe_label(zonu.ax_words.NEW_LIST)
     }
 }
 
@@ -227,7 +232,14 @@ priv fn smart(a: zonu.App, mut v: ui.View<zonu.Msg>, place: zonu.Place) {
         })
     }
     v.on_click(.Go { to: place })
-    v.describe_click_label(name)
+    if a.ax { describe(mut v, name, counts, on) }
+    v.on_input_masked(ui.InputMask.of(.Key), { move e => arrows(a, smart_row(place), e) })
+}
+
+/// What the open list is, and what its two numbers mean.
+fn describe(mut v: ui.View<zonu.Msg>, name: str, counts: (u64, u64), on: bool) {
+    v.describe_label(name)
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, zonu.ax_words.counts(counts))
 }
 
 /// `counts` are its open to-dos and how many of them are late.
@@ -242,10 +254,9 @@ priv fn list(a: zonu.App, mut v: ui.View<zonu.Msg>, l: zonu.Line, counts: (u64, 
     }
     line(mut v, a.colors, "list", id, k) { mut v => list_inside(a, mut v, a.book.lists[i], counts, on, l.folder != 0) }
     v.on_click(.Go { to: .List { id } })
-    v.describe_click_label(a.book.lists[i].name)
-    if id == zonu.INBOX { return }
-    carried_by(a, mut v, id, .Go { to: .List { id } })
-    zonu.popups.right_click(mut v, { x, y => zonu.Popup.List { id, x, y } })
+    if a.ax { describe(mut v, a.book.lists[i].name, counts, on) }
+    if id != zonu.INBOX { carried_by(a, mut v, id, .Go { to: .List { id } }) }
+    line_input(a, mut v, l)
 }
 
 priv fn list_inside(a: zonu.App, mut v: ui.View<zonu.Msg>, l: zonu.List, counts: (u64, u64), on: bool, inside: bool) {
@@ -271,7 +282,7 @@ priv fn list_inside(a: zonu.App, mut v: ui.View<zonu.Msg>, l: zonu.List, counts:
             zonu.symbols.pencil(mut v, white)
         }
         v.on_click(.EditList { id })
-        v.describe_click_label("Edit list")
+        v.describe_label(zonu.ax_words.EDIT_LIST)
     })
 }
 
@@ -285,9 +296,65 @@ priv fn folder(a: zonu.App, mut v: ui.View<zonu.Msg>, l: zonu.Line, edge: bool, 
         folder_inside(mut v, a.colors, name, way, if near { id } else { 0 })
     }
     v.on_click(.FolderOpen { id })
-    v.describe_click_label(name)
+    if a.ax {
+        v.describe_label(zonu.ax_words.folder(name))
+        if a.book.folders[i].open { v.describe(ui.EXPANDED, "") }
+    }
     carried_by(a, mut v, id, .FolderOpen { id })
-    zonu.popups.right_click(mut v, { x, y => zonu.Popup.Folder { id, x, y } })
+    line_input(a, mut v, l)
+}
+
+/// Keyboard navigation follows the same open folders and smart lists as the screen.
+fn visible_rows(a: zonu.App) -> Vec<ui.Id> {
+    let order: Vec<ui.Id> = [list_row(zonu.INBOX)]
+    for p in a.smart() { order.push(smart_row(p)) }
+    for l in a.seen_lines() { order.push(if l.is_folder { folder_row(l.id) } else { list_row(l.id) }) }
+    order
+}
+
+/// F6 goes to the chosen list if it can be seen, otherwise to the first visible line.
+pub fn destination(a: zonu.App, w: ui.Scene<zonu.Msg>) -> ui.Id {
+    let chosen = match a.place { .List { id } => list_row(id), p => smart_row(p) }
+    let .Some(area) = w.rect_of(rows()) else { return list_row(zonu.INBOX) }
+    let first = ui.NO_KEY
+    for id in visible_rows(a) {
+        if w.rect_of(id) is .Some(box) && box.y >= area.y && box.y + box.h <= area.y + area.h {
+            if id == chosen { return id }
+            if first.is_none() { first = id }
+        }
+    }
+    if first.is_none() { list_row(zonu.INBOX) } else { first }
+}
+
+fn arrows(a: zonu.App, here: ui.Id, e: ui.InputEvent) -> ui.Reply<zonu.Msg> {
+    let .Key { key, .. } = e.kind else { return .Pass }
+    if e.mods != (ui.Mods {}) || !(key is .Up || key is .Down) { return .Pass }
+    let order = visible_rows(a)
+    let .Some(i) = order.find_index({ x => x == here }) else { return .Pass }
+    if key is .Up && i > 0 { return .Send(.Focus { id: order[i - 1] }) }
+    if key is .Down && i + 1 < order.len() { return .Send(.Focus { id: order[i + 1] }) }
+    .Take
+}
+
+fn line_input(a: zonu.App, mut v: ui.View<zonu.Msg>, l: zonu.Line) {
+    let id = l.id
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Key), { move e =>
+        if id != zonu.INBOX && zonu.popups.menu_point(e) is .Some(at) {
+            let (x, y) = at
+            return .Send(zonu.Msg.Popup { to: if l.is_folder { .Folder { id, x, y } } else { .List { id, x, y } } })
+        }
+        let .Key { key, .. } = e.kind else { return .Pass }
+        if e.mods == (ui.Mods { opt: true }) && id != zonu.INBOX && (key is .Up || key is .Down) {
+            return .Send(zonu.Msg.ListNudge { id, down: key is .Down })
+        }
+        if e.mods == (ui.Mods {}) && (key is .Right || key is .Left) {
+            if key is .Left && l.folder != 0 { return .Send(zonu.Msg.Focus { id: folder_row(l.folder) }) }
+            if l.is_folder && a.book.folder_ix(id) is .Some(i) && a.book.folders[i].open != (key is .Right) {
+                return .Send(zonu.Msg.FolderOpen { id })
+            }
+        }
+        arrows(a, if l.is_folder { folder_row(id) } else { list_row(id) }, e)
+    })
 }
 
 /// `way` is how far it is open. The three dots show for folder `dots`.
@@ -306,7 +373,7 @@ priv fn folder_inside(mut v: ui.View<zonu.Msg>, colors: zonu.look.Colors, name: 
                     _ => .Pass
                 }
             })
-            v.describe_click_label("Folder menu")
+            v.describe_label(zonu.ax_words.FOLDER_MENU)
         }
         zonu.symbols.chevron(mut v, colors.thin(), way)
         v.spacer("end", zonu.look.fixed(4.0), zonu.look.fixed(1.0))
