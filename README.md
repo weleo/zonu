@@ -115,7 +115,8 @@ fails, and nothing is published, if a stable release has no notes (a nightly may
 Only a nightly or a way back puts a newer list into the pages that are online already, and then its notes are shown.
 
 `zonu.final.main` then looks at the finished files: every download has to be the recorded one, what a page says about a version
-has to be true of that very version, and nothing may lead to this repository. To see the pages with more versions than there
+has to be true of that very version, and nothing may lead to this repository or to the download of a withdrawn version. Notes
+can link to downloads, and lose those links by themselves when a version is withdrawn. To see the pages with more versions than there
 are, with made-up ones from `tools/sample`:
 
     rm -rf build/sample && mkdir -p build && cp -R site build/sample
