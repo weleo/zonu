@@ -6,7 +6,6 @@
 set -euo pipefail
 list="$(cd "$(dirname "$0")" && pwd)/releases.json"
 kept="${DING_RELEASES:-$HOME/.ding-releases}/dmg"
-site=https://ding-gules.vercel.app
 out=${1:?Say where to: ./releases/fetch.sh DIR}
 
 matches() { [ -f "$1" ] && [ "$(stat -f %z "$1")" = "$2" ] && [ "$(shasum -a 256 "$1" | cut -d ' ' -f 1)" = "$3" ]; }
@@ -19,11 +18,7 @@ jq -r '.releases[] | [.version, .url, .sizeBytes, .sha256] | @tsv' "$list" | whi
   if [ -f "$file" ] && ! matches "$file" "$size" "$sum"; then
     echo "$file isn't the Ding $version that was recorded. Move it away and try again." >&2; exit 1
   fi
-  # 0.1.0 was online as Ding.dmg before it had an address of its own.
-  for from in "$url" "$site/Ding.dmg"; do
-    [ -f "$file" ] && break
-    if curl -fs --max-time 300 -o "$part" "$from" && matches "$part" "$size" "$sum"; then cp "$part" "$file.part"; mv "$file.part" "$file"; fi
-  done
+  if [ ! -f "$file" ] && curl -fs --max-time 300 -o "$part" "$url" && matches "$part" "$size" "$sum"; then cp "$part" "$file.part"; mv "$file.part" "$file"; fi
   [ -f "$file" ] || { echo "Ding $version is neither in $kept nor online with the recorded checksum. releases/README.md says what to do." >&2; exit 1; }
   cp "$file" "$out/downloads/"
 done

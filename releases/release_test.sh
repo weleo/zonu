@@ -102,7 +102,10 @@ world() {
   jq -n '{LSMinimumSystemVersion: "15.0"}' > mac/i.json; plutil -convert xml1 -o mac/Info.plist mac/i.json
   printf 'package {\n  version: "0.1.0"\n}\n' > package.blood
   echo FIRST > "$W/web/1/downloads/Ding-0.1.0.dmg"; cp "$W/web/1/downloads/Ding-0.1.0.dmg" "$W/web/1/Ding.dmg"
-  jq --arg sum "$(shasum -a 256 "$W/web/1/Ding.dmg" | cut -d ' ' -f 1)" '.lastBuild = 1 | .releases |= [.[] | select(.version == "0.1.0") | .sizeBytes = 6 | .sha256 = $sum | .date = "2026-01-01T00:00:00Z"] | .latest = {stable: "0.1.0", nightly: null}' "$here/releases/releases.json" > releases/releases.json
+  jq -n --arg sum "$(shasum -a 256 "$W/web/1/Ding.dmg" | cut -d ' ' -f 1)" --arg commit "$(printf '%040d' 1)" '{schema: 1, lastBuild: 1, latest: {stable: "0.1.0", nightly: null}, releases: [
+    {version: "0.1.0", channel: "stable", date: "2026-01-01T00:00:00Z", commit: $commit, tag: "v0.1.0", build: 1, minMacOS: "15.0", arch: "arm64",
+     url: "https://ding-gules.vercel.app/downloads/Ding-0.1.0.dmg", sizeBytes: 6, sha256: $sum,
+     notes: {added: ["The first one."], changed: [], fixed: [], removed: [], deprecated: [], security: []}, benchmarks: null, yanked: false}]}' > releases/releases.json
   git init -q -b main . && git add -A && git commit -qm Start
   git init -q --bare -b main "$W/origin.git"; git remote add origin "$W/origin.git"; git push -q origin main; git fetch -q
   cp releases/releases.json "$W/web/1/"; git rev-parse HEAD > "$W/web/1/commit.txt"; echo 1 > "$W/current"; touch "$W/log"

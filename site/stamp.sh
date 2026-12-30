@@ -14,7 +14,8 @@ rm -f "$out"/*.dmg
 ./releases/fetch.sh "$out"
 cp releases/releases.json "$out/releases.json"
 
-IFS=$'\t' read -r version bytes sum < <(jq -r '.latest.stable as $v | .releases[] | select(.version == $v) | [.version, .sizeBytes, .sha256] | @tsv' releases/releases.json)
+IFS=$'\t' read -r version bytes sum < <(jq -r '.latest.stable as $v | .releases[] | select(.version == $v) | [.version, .sizeBytes, .sha256] | @tsv' releases/releases.json) ||
+  { echo "There is no stable version in releases/releases.json to make the website for." >&2; exit 1; }
 size=$(blood run ding.size.main -- "$bytes")
 SAYS="Version $version · $size" perl -0pi -e 's{Version \d[^ ]* · [\d.]+ MB}{$ENV{SAYS}} or die "no place for the version\n"' "$out/index.html"
 SUM=$sum perl -0pi -e 's{<!-- checksum:.*?-->}{<details class="sum"><summary>Check the download</summary>

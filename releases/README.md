@@ -111,7 +111,6 @@ whether the website may go from one list to another: no version may change or ge
 - `build` is `CFBundleVersion`. It rises with every release, whichever channel. `CFBundleShortVersionString` is only
   the three numbers, as Apple wants it; the full version is in `DingVersion`, and in Settings → About.
 - The site also serves the file itself, as `/releases.json`.
-- 0.1.0 has no tag: it was published before versions were tagged.
 
 ## A nightly every night
 
