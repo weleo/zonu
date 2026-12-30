@@ -1,0 +1,113 @@
+/// Sparse marks on a continuous plane. No guide threads, noise cells or repeated texture tiles.
+namespace zonu.scenes
+
+/// Avalanche each counter independently, including the low bits used for grain.
+@overflow(wrap)
+fn mote(n: u32) -> f32 {
+    let x = n
+    x = (x ^ (x >> 16)) * 0x7feb352d
+    x = (x ^ (x >> 15)) * 0x846ca68b
+    ((x ^ (x >> 16)) >> 8).to_f32() / 16777216.0
+}
+
+/// Work in eighths of a tone in the first byte of each destination pixel, then colour once.
+/// Sheared, tapered ellipses. Their axes bend independently and land between samples.
+fn scatter(mut out: Vec<u8>, band: Band, w: u64, h: u64, seed: u32, count: u32, length: f32, width: f32, strength: f32, fibre: bool) {
+    let scale = h.to_f32() * 0.001
+    let margin = (length + width) * scale
+    for i in 0..count {
+        let n = seed + i * 9
+        let flip = fibre && mote(n) < 0.31
+        let along = if flip { h } else { w }
+        let across = if flip { w } else { h }
+        let x = mote(n + 1) * (along.to_f32() + 2.0 * margin) - margin
+        let y = mote(n + 2) * (across.to_f32() + 2.0 * margin) - margin
+        // A fibre never reaches farther vertically than its maximum length plus
+        // width, including the slub and bend. Reject distant marks before shading.
+        let centre = if flip { x } else { y }
+        if fibre && (centre + margin + 1.0 < band.first.to_f32() || centre - margin - 1.0 >= band.end.to_f32()) { continue }
+        let len = length * scale * (0.27 + 0.73 * mote(n + 3))
+        let r = width * scale * (0.4 + 0.6 * mote(n + 4))
+        let dye = (mote(n + 5) - 0.5) * 16.0 * strength
+        let lean = if fibre { 0.21 + (mote(n + 6) - 0.5) * 0.56 } else { -0.37 + (mote(n + 6) - 0.5) * 0.38 }
+        let bend = (mote(n + 7) - 0.5) * (0.09 * len + 0.36 * r)
+        let slub = 1.2 * mote(n + 8) - 0.6
+        // Flipped fibres run down the page. Clip the long axis for these, the short one otherwise.
+        let first = band.first.to_f32()
+        let end = band.end.to_f32()
+        let extent = std.f32.abs(lean * len) + std.f32.abs(bend) + 1.75 * r + 1.0
+        if !flip && (y + extent < first || y - extent >= end) { continue }
+        let lo = std.f32.clamp(x - len, 0.0, along.to_f32()).to_u64()
+        let hi = std.f32.clamp(x + len + 1.0, 0.0, along.to_f32()).to_u64()
+        if flip { lo = std.num.max(lo, band.first); hi = std.num.min(hi, band.end) }
+        for a in lo..hi {
+            let t = (a.to_f32() - x) / len
+            let top = y + lean * (a.to_f32() - x) + bend * t * t
+            let radius = if fibre { r * (0.75 + pool(7.0 * (t - slub))) } else { r }
+            let start = std.f32.clamp(top - radius, 0.0, across.to_f32()).to_u64()
+            let stop = std.f32.clamp(top + radius + 1.0, 0.0, across.to_f32()).to_u64()
+            if !flip { start = std.num.max(start, band.first); stop = std.num.min(stop, band.end) }
+            for b in start..stop {
+                let weight = square(unit(1.0 - t * t - square((b.to_f32() - top) / radius)))
+                let k = 4 * (if flip { (a - band.first) * w + b } else { (b - band.first) * w + a })
+                out[k] = std.f32.clamp(out[k].to_f32() + dye * weight + 0.5, 0.0, 255.0).to_u8()
+            }
+        }
+    }
+}
+
+fn linen(w: u64, h: u64, band: Band, mut out: Vec<u8>) {
+    for _ in 0..(w * (band.end - band.first) * 4) { out.push(128) }
+    let seed = 78643u32
+    scatter(mut out, band, w, h, seed, 86, 373.0, 235.0, 2.5, false)
+    if h > 240 {
+        scatter(mut out, band, w, h, 95234, 59200, 29.0, 1.54, 4.5, true)
+        scatter(mut out, band, w, h, 849214, 81500, 8.6, 1.28, 3.7, true)
+    }
+    let low = ink(0xd4c8b4)
+    let high = ink(0xf6f1e6)
+    let px = 1.0 / h.to_f32()
+    for yy in band.first..band.end {
+        let y = yy.to_f32() * px
+        for xx in 0..w {
+            let k = ((yy - band.first) * w + xx) * 4
+            let x = xx.to_f32() * px
+            let light = 0.7 / (1.0 + square((x - 0.31) * 0.83) + square(y * 0.94))
+            let c = mix(low, high, light)
+            let n = seed + ((yy * w + xx) * 4).to_u32()
+            let dust = (mote(n) + mote(n + 1) - 1.0) * 2.75
+            let v = (out[k].to_f32() - 128.0) * 0.125 + dust + 0.5
+            out[k] = std.f32.clamp(c.r + v, 0.0, 255.0).to_u8()
+            out[k + 1] = std.f32.clamp(c.g + v, 0.0, 255.0).to_u8()
+            out[k + 2] = std.f32.clamp(c.b + v, 0.0, 255.0).to_u8()
+            out[k + 3] = 255
+        }
+    }
+}
+
+/// Filter independent white noise streams at three lengths. The horizontal accumulator
+/// feeds one vertical accumulator per column. Normalise variance at both leading edges.
+fn graphite(w: u64, h: u64, band: Band, mut out: Vec<u8>, mut down: Vec<[f32; 3]>) {
+    let px = 1.0 / h.to_f32()
+    let keep: [f32; 3] = [1.0 / (1.0 + 8.0 * px), 1.0 / (1.0 + 42.0 * px), 1.0 / (1.0 + 190.0 * px)]
+    let fresh = [0.0f32, 0.0, 0.0]
+    for i in 0..3u64 { fresh[i] = std.f32.sqrt(1.0 - square(keep[i])) }
+    for yy in band.first..band.end {
+        let y = yy.to_f32() * px
+        let row = [0.0f32, 0.0, 0.0]
+        for xx in 0..w {
+            let x = xx.to_f32() * px
+            let n = 380517u32 + 5 * (yy * w + xx).to_u32()
+            for i in 0..3u64 {
+                let white = mote(n + i.to_u32()) - 0.5
+                row[i] = if xx == 0 { white } else { keep[i] * row[i] + fresh[i] * white }
+                down[xx][i] = if yy == 0 { row[i] } else { keep[i] * down[xx][i] + fresh[i] * row[i] }
+            }
+            let light = 0.66 / (1.0 + square((x - 0.31) * 0.83) + square(y * 0.94))
+            let c = mix(ink(0x101318), ink(0x29313b), light)
+            let cloud = 1.62 * down[xx][0] + 1.13 * down[xx][1] + 0.72 * down[xx][2]
+            let dust = (mote(n + 3) + mote(n + 4) - 1.0) * 4.1
+            push(mut out, c, 0.5 + cloud + dust)
+        }
+    }
+}

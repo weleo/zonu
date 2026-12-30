@@ -30,7 +30,7 @@ Written without line breaks; shown here with some, and with one to-do:
     "note": "", "steps": [], "comments": [], "files": [], "next": 0
   }],
   "order": [2],
-  "prefs": { "scene": 0, "sound": true }
+  "prefs": { "scene": 3, "sound": true }
 }
 ```
 
@@ -43,6 +43,9 @@ Written without line breaks; shown here with some, and with one to-do:
 | `todos` | In the order they are shown within each list |
 | `order` | The sidebar from top to bottom: folders, and lists in none of them |
 | `prefs` | The settings. Shortened above |
+
+`prefs.scene` stores a stable wallpaper ID. Moving a tile in the picker leaves this number unchanged.
+Missing or unknown IDs and retired choices such as Fernsehturm (0) and Workbench (5) open on Night lake (3).
 
 In a to-do:
 
