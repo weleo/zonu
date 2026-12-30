@@ -32,6 +32,49 @@ check and write backups, and play sounds. In builds with automatic updates, a se
 and prepares the next version. On quit, Zonu saves any pending changes and joins the backup worker before
 releasing the book lock. Only then can it replace the app.
 
+## Languages
+
+Zonu speaks English and German, and macOS picks one: `zonu_language` in `mac/appearance.m` asks once at the start, before the to-dos are read.
+Whoever prefers neither gets English. It takes the preferences AppKit reads anyway, so it costs a fraction of a millisecond, and the texts are
+compiled in: no file is opened. `mac/Info.plist` names both languages, so that the system's own dialogs follow.
+
+- `core/words.blood` has every text once, as a function with the English and the German on one line. One without the other doesn't compile.
+- `core/lang.blood` has the rest of a language: numbers, plurals, months, weekdays. What says something takes the language, `l` or `a.lang`.
+- `core/words_tests.blood` finds texts that stand outside of the table, values that are in one language only, "ß" and wrong quotes.
+- `view/fits_tests.blood` draws every state in English, in German and in a made-up language with longer words, measured in the Mac's own font, and
+  fails when a text is cut.
+- What is typed is understood in both languages, whichever Zonu speaks: dates in `core/quick.blood`, commands in `core/search.blood`, pasted lists in
+  `core/share.blood`.
+
+## Keyboard and VoiceOver
+
+The toolbar, rows, fields and sheets share a Metal view. Their Blood ids also identify their AppKit elements. The
+Mac still owns the menu bar, context menus and window controls. Keyboard focus gets a border outside the control
+on the existing Metal layer. It uses the window's system focus colour at full opacity, with a contrasting inner
+edge. Changes to the appearance or accent refresh the ring in place. Search has its own border and Quick Add
+opens with a caret. No extra full-window view is needed.
+
+Blood 0.0.26 normally builds a semantic tree on the first frame. `turn.blood` follows `ui.app.Runner.next` so it can
+defer that step **before** the first draw and publish a finished frame **before** waiting for input. Compare it with
+the runner when updating Blood. Each window gets a non-drawing NSAccessibilityElement. A request for its children,
+a hit test or a focus query wakes the loop. From then on, `access.blood` publishes snapshots for requested windows,
+waiting for slides to settle while still following scrolling. `view/access.blood` keeps controls,
+their states and useful groups, including only the active sheet when one is open. Long lists keep the nearby rows
+that the view draws. Moving focus brings the next rows into reach.
+
+`mac/access.m` keeps the same NSAccessibilityElement for a control until it disappears. It posts notifications
+after installing the snapshot, and queues focus, press and menu requests for the next turn. The app handles them
+like keyboard input. AppKit sends hit tests and focus queries straight to the toolkit's Metal view. Before the first
+draw, that instance gets a subclass with no extra storage that forwards those two methods and the child list.
+When updating the toolkit, check the view class and node layout and run `./tools/access.sh` on a Mac.
+
+For an open note, `view/note_access.blood` uses the editor's wrapping and character widths. It maps graphemes
+to UTF-16 offsets for AppKit. `mac/access_text.m` answers queries about lines, ranges and screen positions from
+that snapshot, including soft wraps and an empty line after a final newline.
+
+Spoken words are in `core/words.blood` with all others, and `view/ax_words.blood` puts them together. Where possible
+the controls use their existing captions and announcements use the same words as the undo message.
+
 ## Rules
 
 These are in [AGENTS.md](../AGENTS.md), for people and for coding agents alike:
@@ -42,4 +85,4 @@ These are in [AGENTS.md](../AGENTS.md), for people and for coding agents alike:
 - What belongs to the system follows the macOS Zonu runs on. [parity.md](parity.md) records the design of the rest.
 - An older `zonu.json` must always open: new saved fields need a default.
 - New logic goes in a new file, with only short arms in `App.update`.
-- Before every commit: `blood check`, `blood lint` with 0 findings, `blood test`. See [testing.md](testing.md).
+- Run `blood check`, `blood lint` with 0 findings and the tests that cover the change. Get one review before merging. See [How much to test](../AGENTS.md#how-much-to-test).

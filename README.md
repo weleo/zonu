@@ -76,7 +76,7 @@ More about each part: [architecture](docs/architecture.md), [building](docs/buil
 
 | Folder  | What's in it                                                                  |
 | ------- | ----------------------------------------------------------------------------- |
-| `core/` | To-dos, dates, the quick-add parser, app state and every action. No window    |
+| `core/` | To-dos, dates, the quick-add parser, app state and every action, and all texts in English and German (`words.blood`). No window |
 | `view/` | What is drawn. Colours, sizes and motion are in `look.blood`                  |
 | `art/`  | The icon, the wallpapers and the sounds, all made in code                     |
 | `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the title bar and accent colour, menus, Quick Add's corners, the print dialog, files dropped on the window, photos made small, sounds played at once |
@@ -119,7 +119,7 @@ fails, and nothing is published, if a stable release has no notes (a nightly may
 Only a nightly or a way back puts a newer list into the pages that are online already, and then its notes are shown.
 
 `zonu.final.main` then looks at the finished files: every download has to be the recorded one, what a page says about a version
-has to be true of that very version, and nothing may lead to this repository or to the download of a withdrawn version. Notes
+has to be true of that very version, and nothing may lead to another GitHub repository or to the download of a withdrawn version. Notes
 can link to downloads, and lose those links by themselves when a version is withdrawn. To see the pages with more versions than there
 are, with made-up ones from `tools/sample`:
 

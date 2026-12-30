@@ -1,7 +1,7 @@
 # Zonu: the copy
 
 Every text a person meets, ready to paste in Stage B. Texts are in English unless marked. `{like this}` is filled in by the release
-and speed tools, never by hand. **When public** marks words that are only true once the repository can be seen.
+and speed tools, never by hand.
 
 ## How to write it
 
@@ -14,13 +14,25 @@ and speed tools, never by hand. **When public** marks words that are only true o
   rule for animations. It never stands next to a measured time.
 - Nothing about focus as health or getting more done. Quick Add gives you your sentence back, that's all.
 
-| | English | German, for later |
+| | English | German |
 | --- | --- | --- |
 | Headline | Open in no time. | Im Nu offen. |
 | Strapline | A tiny, fast to-do list for the Mac. | |
 | Tagline | Small, fast, and yours. | Klein, schnell und deins. |
 
-German is kept here only. There is no German site or app.
+The app speaks German since the version after 0.2.0; the site doesn't yet. The headline and the tagline stand on the site only, so their German
+waits here.
+
+### German
+
+Every text of the app stands in `core/words.blood`, the English and the German on one line. German is written anew, not translated word for word.
+
+- Swiss Standard German: always **ss**, quotes like «this», a space that doesn't break before "…", 5’000, 17:30.
+- **du**, never "Sie". Short, warm, and how people talk: "Hak das hier ab und hör hin".
+- A to-do is a **To-do**, plural **To-dos**. You **hakst** one **ab**; it's then **erledigt**. A subtask is a **Schritt**, the Inbox the
+  **Eingang**, a star a **Stern**, Quick Add the **Schnelleingabe**. A backup is a **Backup**, and what is kept
+  before a restore is called **Vor dem Wiederherstellen**.
+- Menus and buttons take Apple's own words where it has some: Ablage, Widerrufen, Einsetzen, Einstellungen.
 
 ## Search and link preview
 
@@ -51,7 +63,7 @@ Navigation: **Zonu** · Features · Speed · Install · Sound. "Speed" is only t
 >
 > The first time, macOS wants one extra step. [See how](#steps)
 >
-> Free · M1 or later, not Intel · macOS 15 or later
+> Free and open source · M1 or later, not Intel · macOS 15 or later
 
 The extra step comes right under the button, before the small print. With a real run for this release, one line follows it:
 
@@ -186,8 +198,10 @@ In HTML, *im Nu* is `<i lang="de">im Nu</i>`, so that a screen reader says it in
 > **zo.nu** · Small, fast, and yours.
 >
 > Made by [Leonard Weise](https://www.leowe.com) · Written in [Blood](https://blood-lang.org) · [Speed] · [Releases] · [Changelog]
+>
+> [Source](https://github.com/weleo/zonu), under the MIT licence · [Report a bug](https://github.com/weleo/zonu/issues/new?template=bug.yml) · [Suggest an idea](https://github.com/weleo/zonu/issues/new?template=idea.yml)
 
-The address is the signature: Figtree, with the dot in #C6372C on paper. **When public**, add: [Source], under the MIT licence.
+The address is the signature, set in Figtree with the dot in #C6372C on paper.
 
 ## Speed page
 
@@ -259,6 +273,16 @@ A new book opens in the Inbox with Night lake behind it. No welcome window.
 
 Lists stay: Groceries (Bread, Coffee beans, Apples), Movies to watch (Paddington 2, Good Bye, Lenin!), Work (Plan the week).
 
+In German:
+
+1. Hak das hier ab und hör hin
+2. Tipp oben «Morgen Grosi anrufen» ein ★
+3. Doppelklick auf ein To-do: für Datum, Schritte oder Notiz *(due today)*
+4. Drück ⌃⌥W in einer anderen App und schreib ein To-do auf
+5. Such dir unten bei «Bild» ein anderes aus
+
+Einkauf (Brot, Kaffeebohnen, Äpfel), Filme für später (Paddington 2, Good Bye, Lenin!), Arbeit (Die Woche planen).
+
 ### About
 
 > [icon]
@@ -324,5 +348,4 @@ Until Zonu has a run of its own, the second sentence is "No numbers are publishe
 ## Not in the copy
 
 - **No contact address.** Bugs and ideas go to GitHub issues, security to GitHub's private report.
-- **"Open source"** and links to the code wait for the day the repository is public. Until then "free" is true and "open source" can't be checked.
 - **No announcement of the new name** on the page beyond the story. Whoever comes from Ding finds it there.

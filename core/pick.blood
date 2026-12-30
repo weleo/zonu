@@ -109,12 +109,20 @@ pub fn App.pick_all(mut a: zonu.App) {
 /// Goes one row up or down and picks that one, or with `.Range` all from the anchor to it.
 /// The keyboard goes along, so that Return opens it.
 pub fn App.walk(mut a: zonu.App, down: bool, how: zonu.How, mut cmds: ui.Cmds<zonu.Msg>) {
+    a.walk_from(0, down, how, mut cmds)
+}
+
+pub fn App.walk_from(mut a: zonu.App, id: u64, down: bool, how: zonu.How, mut cmds: ui.Cmds<zonu.Msg>) {
     let rows = a.visible()
     if rows.is_empty() { return }
     let last = rows.len() - 1
+    if id != 0 && id != a.cursor {
+        a.cursor = id
+        if a.picked.is_empty() { a.anchor = id }
+    }
     let at = rows.find_index({ x => x == a.cursor })
     // The picked one went away, and the one at the cursor took its place.
-    let resting = at is .Some(_) && a.picked.is_empty() && a.open != a.cursor
+    let resting = id == 0 && at is .Some(_) && a.picked.is_empty() && a.open != a.cursor
     let to = match if at is .Some(_) { at } else { rows.find_index({ x => x == a.open }) } {
         .Some(i) if resting => i
         .Some(i) => if down { std.num.min(i + 1, last) } else if i == 0 { 0 } else { i - 1 }
@@ -123,9 +131,7 @@ pub fn App.walk(mut a: zonu.App, down: bool, how: zonu.How, mut cmds: ui.Cmds<zo
     a.pick(rows[to], how)
     if a.open != 0 && a.open != rows[to] { a.show(rows[to]) }
     a.reveal_row = rows[to]
-    // The keyboard can only go to a row that is drawn, and one far away isn't yet.
-    let y = to.to_f32() * zonu.ROW_STEP
-    if std.f32.abs(y - a.scrolled) > 800.0 { a.scrolled = y }
+    // The cursor keeps this row drawn until the window brings it into view.
     cmds.focus(a.row_id(rows[to]))
 }
 
@@ -162,7 +168,7 @@ pub fn App.act(mut a: zonu.App, ids: [u64], what: zonu.Act, mut cmds: ui.Cmds<zo
             let changed = zonu.set_of(these)
             a.lingering.retain { x => !changed.contains(x) }
             if !on { ring = .Reopened }
-            said = "${if on { "Completed" } else { "Reopened" }} ${zonu.how_many(these.len())}"
+            said = if on { a.lang.said_done(these.len()) } else { a.lang.said_reopened(these.len()) }
             if on && !these.is_empty() {
                 a.lingering.append_copy(these)
                 let pause = std.time.millis(180)
@@ -179,21 +185,21 @@ pub fn App.act(mut a: zonu.App, ids: [u64], what: zonu.Act, mut cmds: ui.Cmds<zo
                 a.rising.append_copy(up)
                 cmds.after(std.time.millis(140), .Risen { ids: move up })
             }
-            said = "${if on { "Starred" } else { "Removed the star from" }} ${zonu.how_many(r.was.len())}"
+            said = if on { a.lang.said_starred(r.was.len()) } else { a.lang.said_unstarred(r.was.len()) }
             r
         }
         .Delete => {
             let r = a.book.remove_todos(ids)
             ring = .Removed
-            said = if r.todos.len() == 1 { "Deleted “${r.label}”" } else { "Deleted ${r.label}" }
+            said = if r.todos.len() == 1 { a.lang.said_deleted(r.label) } else { a.lang.said_deleted_many(r.todos.len()) }
             r
         }
         .Due { day } => {
             let r = a.book.set_all_due(ids, day)
             ring = .Placed
             said = match day {
-                .Some(d) => "${zonu.how_many(ids.len)} are now due ${when(d, a.today)}"
-                .None => "Removed the due date from ${zonu.how_many(r.was.len())}"
+                .Some(d) => a.lang.said_due(ids.len, zonu.dates.within(a.lang, d, a.today), zonu.dates.is_near(d, a.today))
+                .None => a.lang.said_no_due(r.was.len())
             }
             if ids.any({ id => id == a.open }) {
                 if day is .Some(d) { a.month = zonu.dates.first_of_month(d) }
@@ -205,15 +211,11 @@ pub fn App.act(mut a: zonu.App, ids: [u64], what: zonu.Act, mut cmds: ui.Cmds<zo
             a.drag = .None
             let r = a.book.move_all_to_list(ids, list)
             ring = .Placed
-            said = "Moved ${zonu.how_many(r.was.len())} to “${a.book.list_name(list)}”"
+            said = a.lang.said_moved_to(r.was.len(), a.book.list_name(list))
             r
         }
     }
     a.did(ids.len, what is .Delete, ring, move said, move undo, mut cmds)
-}
-
-priv fn when(day: i64, today: i64) -> str {
-    if day == today { "today" } else if day == today + 1 { "tomorrow" } else { "on ${zonu.dates.short(day, today)}" }
 }
 
 /// Says what was done to `n` to-dos. A change to a single one shows for itself, unless it is gone.
@@ -222,6 +224,7 @@ priv fn App.did(mut a: zonu.App, n: u64, gone: bool, ring: zonu.Ring, move said:
     a.hear(ring)
     a.dirty = true
     if n > 1 || gone { a.say(move said, .Some(move undo), mut cmds) }
+    else if a.ax && (ring is .Done || ring is .Reopened) { a.speech = move said }
 }
 
 // ---- Dragging them ----
@@ -290,5 +293,5 @@ pub fn App.drop(mut a: zonu.App, id: u64, list: u64, dy: f32, mut cmds: ui.Cmds<
     // Completed ones have an order of their own.
     let open = [x for x in ids if a.book.todo_ix(x) is .Some(i) && a.is_open(a.book.todos[i])]
     let undo = a.book.move_all_before(open, before)
-    a.did(open.len(), false, .Placed, "Moved ${zonu.how_many(open.len())}", move undo, mut cmds)
+    a.did(open.len(), false, .Placed, a.lang.said_moved(open.len()), move undo, mut cmds)
 }

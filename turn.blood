@@ -1,0 +1,97 @@
+/// The public ui.app turn pump, as in Blood 0.0.26 Runner.next (MIT, see THIRD_PARTY_NOTICES.md).
+/// The draw callback only receives the draft, too late to defer the first accessibility
+/// frame. Take the same slot lease here so we can set the latch before handing over the draft.
+namespace zonu.access
+
+@inline
+pub fn next<WinId: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std.Clone + std.Storable>(
+    mut r: ui.app.Runner<WinId, Msg>,
+    mut state: S,
+    presented: |mut ui.app.Runner<WinId, Msg>, S| -> (),
+    shell: |S, mut ui.app.Shell<WinId, Msg>| -> (),
+    draw: |WinId, bool, mut S, mut ui.Window, mut ui.View<Msg>| -> (),
+    update: |mut S, move Msg, mut ui.Cmds<Msg>| -> (),
+) -> bool from {} needs { ui.WindowHost, zonu.access.Mac } {
+    if r.should_exit() { return false }
+    let clean = false
+    defer { if !clean { r.abort_turn() } }
+
+    let shell_retries: u8 = 0u8
+    let shell_mode: u8 = 1u8
+    let probe_slot: u64 = 0u64
+    let probe_info = ui.WindowInfo {}
+    let pump = ui.app.TurnPump<Msg>.Done
+    loop {
+        if shell_mode != 0u8 {
+            let mode = shell_mode
+            shell_mode = 0u8
+            if mode == 3u8 { r.sh.begin_change_probe(r.slot_id(probe_slot), probe_info) } else { r.sh.clear() }
+            shell(state, mut r.sh)
+            if mode == 1u8 {
+                r.reconcile_windows()
+                pump = r.begin_pre_shell()
+            } else if mode == 3u8 {
+                pump = r.finish_shell_change(probe_slot, probe_info)
+            }
+        }
+        match move pump {
+            .Done => {
+                if r.is_post_route() { break }
+                if r.should_exit() { clean = true; return false }
+                if r.take_shell_dirty() {
+                    if shell_retries < 4u8 {
+                        shell_retries += 1u8
+                        shell_mode = 1u8
+                        pump = .Done
+                        continue
+                    }
+                    r.wake_now()
+                }
+                if r.take_shell_then_step() {
+                    let sp = r.begin_step()
+                    if !(sp is .Done) {
+                        pump = move sp
+                        continue
+                    }
+                }
+                if r.check_quit_after_step() { clean = true; return false }
+                if r.open_count() == 0u64 { r.sample_clock() }
+                let qp = r.maybe_queue_quit()
+                if !(qp is .Done) {
+                    pump = move qp
+                    continue
+                }
+                // Publish before poll can sleep, even on the last frame of a turn.
+                presented(mut r, state)
+                r.reconcile_wakes()
+                r.begin_post_route()
+                pump = r.poll_and_begin_route()
+            }
+            .Draw { slot } => {
+                let wid = r.slot_id(slot)
+                let leased = r.take_slot(slot)
+                if move leased is .Some(lw) {
+                    defer r.restore_slot(slot, move lw)
+                    // Before even the first frame. The Mac gets a view it can query, but no tree.
+                    let first = !lw.session.scene.a11y.swap_defer_sync(true)
+                    if first { Mac.attach(lw.sh.host_handle()) }
+                    draw(wid, first, mut state, mut lw.sh, mut lw.session.scene.draft)
+                }
+                pump = r.after_draw()
+            }
+            .On { slot, msg } => {
+                let sink = r.begin_on_any(slot)
+                update(mut state, move msg, mut sink)
+                pump = r.end_on_any(slot, move sink)
+            }
+            .ShellChange { slot, info } => {
+                probe_slot = slot
+                probe_info = info
+                shell_mode = 3u8
+                pump = .Done
+            }
+        }
+    }
+    clean = true
+    !r.should_exit()
+}

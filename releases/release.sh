@@ -10,7 +10,7 @@
 #   ./releases/release.sh refresh  stable | nightly                 renews the signed feed for 60 days
 #   --recovery=/Volumes/NAME   use the offline recovery key to sign
 #   --abandon=VERSION   expressly leave this version unable to verify this feed (repeat for each)
-#   --dry-run   build: only says what would be built. The others: everything except publishing and recording, in a
+#   --dry-run   build: only says what would be built. The others skip the shell suites, publishing and recording, using a
 #               scratch copy of ~/.zonu-releases that is thrown away
 #
 # Off unless they are set, for an app that Apple has looked at (releases/README.md):
@@ -461,7 +461,14 @@ case $does in
     done_before; choose; [ -n "$build" ] || fail "Not built yet: ./releases/release.sh build $channel${tag:+ $tag}"
     verify ;;
   publish)
-    ready; done_before; choose; build; verify
+    ready
+    # An interrupted publish can go online in done_before, even without another build.
+    if [ "$channel" = stable ] && [ -z "$dry" ]; then
+      say "Test the bundle and release scripts"
+      ./mac/bundle_test.sh 9>&- || fail "Bundle tests failed. Nothing was published."
+      ./releases/release_test.sh 9>&- || fail "Release trials failed. Nothing was published."
+    fi
+    done_before; choose; build; verify
     listed || fail "Nothing was published."
     # Before it's recorded, so that a record without its image can't be. Nothing recorded has this name, see done_before.
     cp "$(file_of)" "$store/dmg/"

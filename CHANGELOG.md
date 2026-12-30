@@ -13,9 +13,25 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ### Added
 
+- Zonu speaks German: menus, settings, messages and the first to-dos. It follows your Mac’s language, or the one you
+  choose for Zonu in System Settings → General → Language & Region.
+- Dates in German may also come first, and repeats have more words: “Morgen Grosi anrufen”, “Jeden Montag Pflanzen
+  giessen”, “Am Montag Zahnarzt um 17 Uhr”.
 - Zonu keeps backups on your Mac. Choose File → Restore from Backup… to bring back your lists and settings.
   It keeps a copy of what you have now, so you can go back.
 - If your to-do file is damaged, Zonu keeps it aside and offers the latest good automatic backup.
+- VoiceOver can read lists and to-dos, change checkboxes and stars, and tell you when you add, complete or delete a to-do.
+  Use the rotor to jump between lists or text fields.
+- A visible keyboard focus. Tab moves between controls, F6 between areas, and Shift takes you back. Control-Return opens
+  the menu for a to-do, list or folder.
+- Zonu follows Reduce Motion, Increase Contrast and Reduce Transparency as you change them on the Mac.
+
+### Fixed
+
+- A reminder in another year shows its time again. The line was too long and lost its end.
+- Long messages at the bottom of the window go on over more lines instead of being cut off, also in a narrow window.
+- “Call Mum - tomorrow” no longer colours the dash in Quick Add, only the date.
+- “Zahnarzt um 5 am nächsten Dienstag” means the afternoon, and “Zahnarzt Dienstag 9.00 Uhr” keeps its Tuesday.
 
 ## [0.2.0] - 2026-12-30
 
