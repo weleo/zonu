@@ -17,7 +17,7 @@ the exact versions, commits and BLAKE3 hashes of Ding's packages are in [package
 | Ghostty, in Blood's `pkg/ui/tokens` | in the app | `MIT` |
 | [Figtree](https://github.com/erikdkennedy/figtree) | `site/fonts/figtree.woff2`, on the website and in its pictures | `OFL-1.1` |
 | [Caveat](https://github.com/googlefonts/caveat) | `site/fonts/caveat.woff2`, on the website | `OFL-1.1` |
-| [Contributor Covenant](https://www.contributor-covenant.org) 2.1 | `CODE_OF_CONDUCT.md` | `CC-BY-4.0` |
+| [Contributor Covenant](https://www.contributor-covenant.org) 2.1 | `CODE_OF_CONDUCT.md`, unchanged except for the contact | [`CC-BY-4.0`](https://creativecommons.org/licenses/by/4.0/) |
 
 "In the app" means that Ding uses the package it belongs to. Not every part has to end up in the program.
 

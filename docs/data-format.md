@@ -4,7 +4,8 @@ Everything is in one JSON file:
 
     ~/Library/Application Support/Ding/ding.json
 
-or in the folder named by `DING_HOME`. A copy of that file is a complete backup. Quit Ding (⌘Q) before you put another one in its place.
+or in the folder named by `DING_HOME`. A copy of that file keeps all to-dos and settings, but **not the files attached to them**: Ding remembers
+only where those are. Back them up separately. Quit Ding (⌘Q) before you put another `ding.json` in its place.
 The file isn't encrypted. Settings lead to it: the button there shows it in the Finder.
 
 ## Version 1
@@ -49,7 +50,7 @@ In a to-do:
 | `due` | Days since 1 January 1970, or `null` |
 | `created`, `done_at`, `remind`, and `at` of a comment | Minutes since 1970 in **local time**, not UTC |
 | `repeat` | `every` is `Day`, `Week`, `Month` or `Year`, `n` how many of them, `anchor` the day of the month the series began on |
-| `reminded` | The reminder has been shown |
+| `reminded` | The reminder is over: it has been shown, or it was already in the past when it was set in an open to-do, which stays quiet |
 | `steps` | Subtasks: `id`, `title`, `done` |
 | `comments` | `id`, `text`, `at` |
 | `files` | `id`, `name`, `path`. Only where the file is, never what is in it |
@@ -77,10 +78,16 @@ Only one Ding can use a folder. A second one ends at once.
 | What is wrong | What Ding does |
 | --- | --- |
 | There is no file | Starts with a few example to-dos |
-| It can be read but makes no sense | Renames it to `ding-damaged-….json`, starts afresh and says so. Nothing is deleted |
+| It can be read but makes no sense | Renames it to `ding-damaged-….json`, with the current minute as a number, starts afresh and says so |
 | It is there but can't be read, or can't be renamed | Opens empty, says so, and **saves nothing**, so that the file stays as it is |
 
-To rescue a damaged file, quit Ding, repair the JSON, and put it back as `ding.json`.
+**Don't rely on the renamed file as your only copy.** If a second damaged file is found within the same minute, it takes the same name and
+replaces the first. To rescue your to-dos:
+
+1. Quit Ding, and don't start it again yet.
+2. Copy `ding-damaged-….json` to another folder. Leave that copy as it is.
+3. Repair the JSON in a second copy.
+4. Try the repaired one in a [scratch folder](testing.md#a-scratch-folder), as `ding.json`. Only when everything is there, put it in Ding's folder.
 
 ## Out and in as text
 
@@ -96,13 +103,17 @@ New flat
 - [ ] Water the plants (due 30 Dec, every week)
 ```
 
-⇧⌘V, or ⌘V outside of a text field, adds the lines of any text as to-dos to the page on screen.
+⇧⌘V, or ⌘V outside of a text field, adds the lines of any text as to-dos to the page on screen. On Today and Week, those without a date are due today; on
+Starred they get a star. Search results and Completed take no new to-dos, so there Ding goes to the Inbox and pastes into that.
 
 - Bullets, numbers and Markdown boxes are understood. Lines set in by two spaces or more become subtasks, those with `>` the note.
-- Text copied from Ding comes back the same. In any other text, dates are read as in the add bar: "Call Grandma tomorrow".
+- In text copied from Ding, a title stays a title. In any other text, dates are read as in the add bar: "Call Grandma tomorrow".
+- A monthly or yearly repeat starts over from the date in the text. A series on the 31st that is due on 28 February when it is copied stays on the 28th.
 - One paste takes up to 500 lines, each up to 10,000 bytes. Ding says when it left something out.
 
-Text carries title, due date, repeat, subtasks, note and whether it is done. Stars, reminders, comments, files, lists and folders are **not** in it. Only `ding.json`
-has everything.
+Text carries title, due date, repeat, subtasks, note and whether it is done. Stars, reminders, comments, files, lists and folders are **not** in it,
+and neither is when something was added or done: that becomes the moment of pasting.
 
-To-dos can also be printed, or saved as a PDF from the Mac's print dialog, and mailed. A mail is cut at about 8,000 characters, and says so.
+To-dos can also be printed, or saved as a PDF from the Mac's print dialog, and mailed. A mail is handed over as an address (`mailto:`) of at most
+8,000 bytes, and what doesn't fit is left out, with a note. Spaces, umlauts and emoji take three bytes or more each in it, so a mail holds clearly less than
+8,000 characters.

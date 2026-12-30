@@ -18,8 +18,8 @@ advisory and the changelog, unless you would rather not be. Ding is made by one 
 
 ## Supported versions
 
-Fixes go into the next release. Only the newest version of each [release channel](docs/releasing.md) is supported. Ding doesn't
-update itself and doesn't look for updates.
+Fixes go into the next release. Only the newest version on [Ding's website](https://ding-gules.vercel.app) is supported. Ding doesn't update
+itself and doesn't look for updates.
 
 ## What Ding touches
 

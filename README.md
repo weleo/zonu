@@ -24,10 +24,10 @@ Ding is inspired by Wunderlist 3. It isn't affiliated with Microsoft or Wunderli
 Download Ding from [its website](https://ding-gules.vercel.app). It needs a Mac with Apple silicon and macOS 15 or later. macOS stops the first
 start, because Ding isn't notarised yet: allow it in System Settings → Privacy & Security. The website shows how.
 
-There are two release channels, stable and nightly. [docs/releasing.md](docs/releasing.md) links to every version and its checksum,
-[CHANGELOG.md](CHANGELOG.md) says what changed. Ding doesn't update itself.
+0.1.0 is the only version so far, and Ding doesn't update itself. A changelog, a list of all versions and a nightly build are being worked
+on: [docs/releasing.md](docs/releasing.md).
 
-## Speed
+## How fast it is
 
 <!-- SPEED: put the first published numbers here, with the Mac and the method, taken from the benchmarks work and nowhere else. -->
 > No numbers are published yet. They will stand here together with the Mac and the method they were measured with.
@@ -39,6 +39,8 @@ Ding is written in [Blood](https://blood-lang.org) 0.0.26 and needs a Mac with A
 and Apple's Command Line Tools.
 
     xcode-select --install
+
+    # Already have another Blood? Add --no-default, or this one becomes your default.
     curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.26
     export PATH="$HOME/.blood/bin:$PATH"
 
@@ -50,7 +52,7 @@ and Apple's Command Line Tools.
     blood check && blood lint
     ./mac/bundle.sh          # build/Ding.app and build/Ding.dmg, for Apple silicon
 
-Already have another version of Blood? [docs/building.md](docs/building.md) puts 0.0.26 beside it.
+[docs/building.md](docs/building.md) explains each step.
 
 ## Privacy
 
@@ -62,6 +64,9 @@ Already have another version of Blood? [docs/building.md](docs/building.md) puts
 
 ## Where things are
 
+More about each part: [architecture](docs/architecture.md), [building](docs/building.md), [testing](docs/testing.md) and
+[the saved file](docs/data-format.md).
+
 | Folder  | What's in it                                                                  |
 | ------- | ----------------------------------------------------------------------------- |
 | `core/` | To-dos, dates, the quick-add parser, app state and every action. No window    |
@@ -70,7 +75,7 @@ Already have another version of Blood? [docs/building.md](docs/building.md) puts
 | `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the title bar and accent colour, menus, Quick Add's corners, the print dialog, files dropped on the window, photos made small, sounds played at once |
 | `site/` | The website                                                                   |
 | `tools/`| `ding.shot.main` draws screenshots and `ding.quick_shot.main` those of Quick Add, `ding.paper.main` writes a printed list as a PDF, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork |
-| `docs/` | [How it works](docs/architecture.md), [building](docs/building.md), [testing](docs/testing.md), [the saved file](docs/data-format.md), [the design we follow](docs/parity.md), and the pictures above |
+| `docs/` | What we build towards, and the pictures above                                 |
 
 `main.blood` ties it together: windows, menus, saving, sound and reminders. Which action makes which sound is in
 `core/sounds.blood`. `finder.blood` chooses and opens files,

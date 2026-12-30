@@ -10,19 +10,20 @@ They bring the compiler for the Objective-C parts, and `iconutil`, `codesign` an
 
 ## 2. Blood 0.0.26
 
-Ding is pinned to Blood 0.0.26, so ask the installer for that version:
+Ding is pinned to Blood 0.0.26, so ask the installer for that version.
 
-    curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.26
-    export PATH="$HOME/.blood/bin:$PATH"
-    blood --version          # blood 0.0.26 (…)
-
-It is a download of about 140 MB and goes to `~/.blood`. The installer checks its SHA-256.
-
-**You already have another version of Blood?** The first command would make 0.0.26 your default. Put it beside yours instead:
+**If you already have another version of Blood**, put 0.0.26 beside it. Your default stays as it is, and `toolchain: "0.0.26"` in
+`package.blood` makes your `blood` switch inside this folder, and only there:
 
     curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.26 --no-default
 
-`toolchain: "0.0.26"` in `package.blood` makes your `blood` switch to it inside this folder, and only there.
+**If you don't have Blood yet**, this installs it. It would also make 0.0.26 the default in place of any other version in `~/.blood`:
+
+    curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.26
+    export PATH="$HOME/.blood/bin:$PATH"
+
+Either way it is a download of about 140 MB, whose SHA-256 the installer checks, and goes to `~/.blood`. `blood --version` in Ding's folder
+then says 0.0.26.
 
 ## 3. Get the code
 
