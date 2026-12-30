@@ -31,6 +31,8 @@ const STEPS = {
 }
 
 const count = n => n.toLocaleString('en-US')
+/** With one decimal and a real minus. */
+const fine = x => x.toFixed(1).replace('-', '−')
 const plain = x => x.toFixed(Math.abs(x) < 10 && x % 1 ? 1 : 0)
 const show = (x, unit) => `${plain(x)} ${unit}`
 const day = d => new Date(`${d}T00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
@@ -172,7 +174,7 @@ function scale(plot) {
   lines.forEach(([v, text], i) => {
     const y = 14 + i * 20, end = v > to / 2
     draw(svg, 'line', { class: 'ref', x1: x(v), x2: x(v), y1: y - 10, y2: floor })
-    draw(svg, 'text', { x: x(v) + (end ? -7 : 7), y, 'text-anchor': end ? 'end' : 'start' }, `${v} ms: ${text}`)
+    draw(svg, 'text', { x: x(v) + (end ? -7 : 7), y, 'text-anchor': end ? 'end' : 'start', style: 'paint-order: stroke; stroke: var(--card); stroke-width: 6px' }, `${v} ms: ${text}`)
   })
   rows.forEach((r, i) => {
     const y = top + i * each
@@ -300,7 +302,7 @@ function input(plot, place) {
   const all = run.answered.filter(a => a.build === 'now' && INPUTS.includes(a.what)), sum = f => all.reduce((n, a) => n + a[f], 0)
   const n = number('input.letter', 100)
   $('[data-fill=answered]').textContent = `Of ${count(sum('asked'))} planned keys and clicks, ${sum('missing') ? count(sum('missing')) : 'none'} went without an answer, and ${sum('shared') ? count(sum('shared')) : 'none'} had to share a picture with another.`
-  $('[data-fill=input]').textContent = `Medians with 100 and with 5,000 to-dos, from ${count(n.launches)} launches each. How a bar is divided is the mean of the fifth in the middle, so that its parts add up.`
+  $('[data-fill=input]').textContent = `Medians with 100 and with 5,000 to-dos, from ${count(n.launches)} ${n.launches === 1 ? 'launch' : 'launches'} each. How a bar is divided is the mean of the fifth in the middle, so that its parts add up.`
 }
 
 function scroll(plot, place) {
@@ -427,10 +429,10 @@ function words() {
   const more = q.attempts - q.launches
   const WHY = { used: 'somebody used the Mac', busy: 'something else kept it busy', running: 'another Ding was open', wrong: 'the launch itself went wrong' }
   fill('quiet', `This time ${more ? `${count(more)} of ${count(q.attempts)} launches don’t count: ${run.excluded.map(e => `${count(e.n)} because ${WHY[e.why] ?? e.why}`).join(', ')}` : `all ${count(q.launches)} launches count`}. Beside Ding, everything else kept a median of ${q.beside_mid.toFixed(1)} of the ${m.cores} processor cores busy, and at most ${q.beside_most.toFixed(1)}.`)
-  const cost = run.watching.map(w => `${w.what === 'eye' ? 'With the recording, the answer to the first click' : 'With the listener, the finished window'} came ${Math.abs(w.diff).toFixed(1)} ms ${w.diff < 0 ? 'earlier' : 'later'} with ${todos(w.todos)} (95 % interval ${w.lo.toFixed(1)} to ${w.hi.toFixed(1)}). ${w.within ? `That’s within the ${w.bound} ms we allowed.` : `We allowed ${w.bound} ms, and can’t be sure that it stays within that.`}`)
+  const cost = run.watching.map(w => `${w.what === 'eye' ? 'With the recording, the answer to the first click' : 'With the listener, the finished window'} came ${Math.abs(w.diff).toFixed(1)} ms ${w.diff < 0 ? 'earlier' : 'later'} with ${todos(w.todos)} (95 % interval ${fine(w.lo)} to ${fine(w.hi)}). ${w.within ? `That’s within the ${w.bound} ms we allowed.` : `We allowed ${w.bound} ms, and can’t be sure that it stays within that.`}`)
   fill('watching', cost.join(' '))
   const early = o.early.toSorted((a, b) => a - b)
-  fill('offset', `The recording and Metal both have a time for each picture, and Metal’s is ${o.mid.toFixed(1)} ms later (${o.lo.toFixed(1)} to ${o.hi.toFixed(1)}). To find out, the listener painted a number into ${count(o.n + o.missing)} pictures. ${o.missing ? count(o.missing) : 'None'} had no match, and ${count(o.same)} agree to a millisecond. We add this offset to every launch. Without it the median would be ${plain(number('launch.ready.seen', 100).p50)} ms.${early.length ? ` Right after a launch the two aren’t steady: there Metal’s time was between ${early[0].toFixed(1)} and ${early.at(-1).toFixed(1)} ms after the recording’s. Only a camera could say which is right, so we give the longer time.` : ''}`)
+  fill('offset', `The recording and Metal both have a time for each picture, and Metal’s is ${o.mid.toFixed(1)} ms later (${o.lo.toFixed(1)} to ${o.hi.toFixed(1)}). To find out, the listener painted a number into ${count(o.n + o.missing)} pictures. ${o.missing ? count(o.missing) : 'None'} had no match, and ${count(o.same)} agree to a millisecond. We add this offset to every launch. Without it the median would be ${plain(number('launch.ready.seen', 100).p50)} ms.${early.length ? ` Right after a launch the two aren’t steady: there Metal’s time was between ${fine(early[0])} and ${fine(early.at(-1))} ms after the recording’s. Only a camera could say which is right, so we give the longer time.` : ''}`)
   const blunt = BOOKS.filter(b => !number('launch.ready', b).sharp)
   fill('sharp', blunt.length ? `We aimed at an interval within 5 % of the median. With ${blunt.map(todos).join(' and with ')} it’s wider.` : 'For the launches the interval is within 5 % of the median, as we aimed for.')
   for (const [name, file] of [['samples', 0], ['events', 1], ['notes', 2]]) $(`[data-file=${name}]`).href = `/${run.files[file]}`
