@@ -15,7 +15,7 @@ rm -f "$out"/*.dmg
 cp releases/releases.json "$out/releases.json"
 
 IFS=$'\t' read -r version bytes sum < <(jq -r '.latest.stable as $v | .releases[] | select(.version == $v) | [.version, .sizeBytes, .sha256] | @tsv' releases/releases.json)
-size=$(awk -v b="$bytes" 'BEGIN { printf "%.1f MB", b / 1000000 }')
+size=$(blood run ding.size.main -- "$bytes")
 SAYS="Version $version · $size" perl -0pi -e 's{Version \d[^ ]* · [\d.]+ MB}{$ENV{SAYS}} or die "no place for the version\n"' "$out/index.html"
 SUM=$sum perl -0pi -e 's{<!-- checksum:.*?-->}{<details class="sum"><summary>Check the download</summary>
           <p>Run <kbd>shasum -a 256 ~/Downloads/Ding.dmg</kbd> in Terminal. You should see:</p>
@@ -35,4 +35,8 @@ stamp() {
 }
 stamp *.css *.js
 stamp index.html */index.html
+cd - > /dev/null
+
+# Downloads, checksums and links as people will get them. Anything wrong stops the publication.
+blood run ding.final.main -- "$out"
 echo "$out: Ding $version, $size, SHA-256 $sum"

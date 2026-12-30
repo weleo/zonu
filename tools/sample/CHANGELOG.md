@@ -1,5 +1,6 @@
 # Changelog
 
+<!-- sample data -->
 Sample data, made up to see how the release page and the changelog look with more versions. Never published.
 
 ## [Unreleased]
@@ -7,6 +8,7 @@ Sample data, made up to see how the release page and the changelog look with mor
 ### Added
 
 - Sample: pick your own keys for Quick Add.
+- Sample: print a whole folder of lists at once.
 
 ### Fixed
 
@@ -20,7 +22,7 @@ Sample data, made up to see how the release page and the changelog look with mor
 
 ### Changed
 
-- Sample: Ding opens sooner, and search answers [sooner](/speed/) with many to-dos.
+- Sample: Ding opens sooner, and search answers [sooner](site/speed/) with many to-dos.
 
 ### Fixed
 
