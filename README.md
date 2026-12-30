@@ -17,22 +17,55 @@ windows every 2 weeks" and the date is understood. Press ⌃⌥W in any app to a
 Six wallpapers, all drawn by code.
 Ding is light or dark with the Mac, and changes along with it.
 
-Its look is a tribute to Wunderlist 3. [docs/parity.md](docs/parity.md) says what that did and where Ding stands.
+Ding is inspired by Wunderlist 3. It isn't affiliated with Microsoft or Wunderlist and uses none of their code, pictures, sounds or logos. [docs/parity.md](docs/parity.md) records which parts of that design Ding follows and where it stands.
 
-## Run it
+## Install
+
+Download Ding from [its website](https://ding-gules.vercel.app). It needs a Mac with Apple silicon and macOS 15 or later. macOS stops the first
+start, because Ding isn't notarised yet: allow it in System Settings → Privacy & Security. The website shows how.
+
+0.1.0 is the only version so far, and Ding doesn't update itself. A changelog, a list of all versions and a nightly build are being worked
+on: [docs/releasing.md](docs/releasing.md).
+
+## How fast it is
+
+<!-- SPEED: put the first published numbers here, with the Mac and the method, taken from the benchmarks work and nowhere else. -->
+> No numbers are published yet. They will stand here together with the Mac and the method they were measured with.
+> See [docs/benchmarks.md](docs/benchmarks.md).
+
+## Build from source
 
 Ding is written in [Blood](https://blood-lang.org) 0.0.26 and needs a Mac with Apple silicon, macOS 15
 and Apple's Command Line Tools.
+
+    xcode-select --install
+
+    # Already have another Blood? Add --no-default, or this one becomes your default.
+    curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.26
+    export PATH="$HOME/.blood/bin:$PATH"
+
+    git clone https://github.com/weleo/ding.git && cd ding
+    export DING_HOME="$(mktemp -d)"      # a scratch folder instead of your own to-dos
 
     blood run --release      # start it
     blood test               # no window needed
     blood check && blood lint
     ./mac/bundle.sh          # build/Ding.app and build/Ding.dmg, for Apple silicon
 
-To-dos are kept in `~/Library/Application Support/Ding/ding.json`. Set `DING_HOME` to use another folder,
-which is the safe way to try things out.
+[docs/building.md](docs/building.md) explains each step.
+
+## Privacy
+
+- **Your to-dos stay on your Mac**, in `~/Library/Application Support/Ding/ding.json`. No account, no sync, no statistics.
+- **Ding has no network client.** It doesn't look for updates. Links open in your browser and mails in your mail app, when you ask for it.
+- **They are yours to take along.** Copy and paste lists as text, print them or save them as a PDF, mail them, or copy the file, which is plain JSON:
+  [docs/data-format.md](docs/data-format.md).
+- Set `DING_HOME` to use another folder, which is the safe way to try things out.
 
 ## Where things are
+
+More about each part: [architecture](docs/architecture.md), [building](docs/building.md), [testing](docs/testing.md) and
+[the saved file](docs/data-format.md).
 
 | Folder  | What's in it                                                                  |
 | ------- | ----------------------------------------------------------------------------- |
@@ -75,3 +108,15 @@ with the moon beside the headline, and tall without it for phones. A new domain 
 - Files on a to-do are remembered by where they are. One that is moved or renamed has to be added again.
 - Reminders and Quick Add need Ding to be running. Closing the window leaves it running, ⌘Q doesn't.
 - ⌃⌥W means the key where W is on a US keyboard, and can't be changed yet.
+
+## Taking part
+
+Bug reports and ideas are very welcome through the [issue forms](https://github.com/weleo/ding/issues/new/choose). Code from outside isn't accepted
+yet, and forking is fine: [CONTRIBUTING.md](CONTRIBUTING.md). Please report security problems [privately](SECURITY.md).
+
+## Licence
+
+[MIT](LICENSE), © 2026 Leonard Weise. `SPDX-License-Identifier: MIT`
+
+Ding is built with the work of others, whose licences are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The website's fonts, Figtree and
+Caveat, are under the SIL Open Font License 1.1.
