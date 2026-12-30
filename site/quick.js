@@ -203,8 +203,8 @@ async function show() {
   if (taken) return
   open()
   type.classList.add('ghost')
-  said.textContent = 'Call Grandma tomorrow at 5pm'
-  for (const letter of fits() ? said.textContent : 'Call Grandma tomorrow') {
+  said.textContent = 'Bake a cake tomorrow at 15:00'
+  for (const letter of fits() ? said.textContent : 'Bake a cake tomorrow') {
     await wait(letter === ' ' ? 70 : 42)
     if (taken) return
     field.value += letter
@@ -235,6 +235,8 @@ function leave() {
 }
 
 form.addEventListener('pointerdown', take)
+// Whatever else is on the bar only shows something, so a click there is one into the field.
+form.addEventListener('click', event => { if (!event.target.closest('button')) field.focus({ preventScroll: true }) })
 field.addEventListener('focus', take)
 field.addEventListener('input', read)
 form.addEventListener('keydown', event => { if (event.key === 'Escape') leave() })
