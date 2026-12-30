@@ -31,6 +31,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - A reminder in another year shows its time again. The line was too long and lost its end.
 - Long messages at the bottom of the window go on over more lines instead of being cut off, also in a narrow window.
 - “Call Mum - tomorrow” no longer colours the dash in Quick Add, only the date.
+- “Zahnarzt um 5 am nächsten Dienstag” means the afternoon, and “Zahnarzt Dienstag 9.00 Uhr” keeps its Tuesday.
 
 ## [0.2.0] - 2026-12-30
 

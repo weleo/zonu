@@ -1,0 +1,57 @@
+/// A wallpaper painted straight into a Metal texture, in strips.
+namespace zonu.wall
+
+pub shareable extern service Metal {
+    fn make(w: u64, h: u64) -> u64 = "zonu_wall_new"
+    fn rows(texture: u64, y: u64, pixels: [u8]) -> u32 = "zonu_wall_rows"
+    fn release(texture: u64) = "zonu_wall_release"
+}
+
+/// Owns one reference until the window takes its own, or this painting is discarded.
+pub linear struct Wall { priv texture: u64 }
+
+pub fn discard(move wall: Wall) needs { Metal } {
+    let Wall { texture } = move wall
+    Metal.release(texture)
+}
+
+/// Send complete rows in order, including a short final strip.
+@inline
+priv fn strips(scene: u64, w: u64, h: u64, send: (u64, [u8]) -> ()) {
+    let strip = Vec.with_capacity<u8>(w * 32 * 4)
+    let start: u64 = 0
+    zonu.scenes.rows(scene, w, h, mut strip) { end, mut pixels =>
+        if end - start == 32 || end == h {
+            send(start, pixels)
+            pixels.clear()
+            start = end
+        }
+    }
+}
+
+pub fn paint(scene: u64, w: u64, h: u64) -> Wall needs { Metal } {
+    let texture = Metal.make(w, h)
+    if texture == 0 { return Wall { texture: 0 } }
+    let ok = true
+    strips(scene, w, h) { y, pixels => if Metal.rows(texture, y, pixels) == 0 { ok = false } }
+    if !ok { Metal.release(texture) }
+    Wall { texture: if ok { texture } else { 0 } }
+}
+
+/// Slot 1 belongs to the wallpaper. The ordinary upload remains a fallback for a host
+/// without native texture binding and for offscreen screenshots.
+pub fn hang(mut w: ui.Window, mut p: zonu.Pictures, move wall: Wall, scene: u64) needs { Metal, ui.WindowHost, ui.MacUnsafeHost } {
+    defer discard(move wall)
+    if ui.ExternalSlot.new(1) is .Some(slot) {
+        if wall.texture != 0 && w.bind_external(slot, .MetalTexture, wall.texture, false) {
+            w.release_image(p.wall)
+            p.wall = ui.ImageId.external(slot)
+            return
+        }
+        if p.wall.is_external() {
+            w.clear_external(slot)
+            p.wall = ui.ImageId.none()
+        }
+    }
+    zonu.host.hang_wall(mut w, mut p, scene)
+}
