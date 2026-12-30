@@ -42,6 +42,20 @@ fn inside(dir: std.os.DirFd, closed: [str]) -> bool needs { std.os.Libc, std.sys
     }
 }
 
+/// Whether the to-dos in one of the folders `closed` are really the ones in `dir`, or beside them: a link can stand in
+/// for them there.
+fn lent(dir: std.os.DirFd, closed: [str]) -> bool needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(s) = look(dir, ".", 0)? else { fail std.sys.io(.NotFound, ".") }
+    let here = s.file_id()
+    if here is .None { fail std.sys.io(.Invalid, ".") }
+    let own: Option<std.sys.FileId> = if look(dir, BOOK, std.os.AT_SYMLINK_NOFOLLOW)? is .Some(b) { b.file_id() } else { .None }
+    for c in closed {
+        let book = std.sys.Fs.resolve(zonu.store.file(c))?
+        if zonu.store.id(std.path.parent(book) ?? "/")? == here || own is .Some(_) && zonu.store.id(book)? == own { return true }
+    }
+    false
+}
+
 /// Whether `name` is there as a plain file with no other name. A link could lead into the to-dos of Zonu.
 fn plain(dir: std.os.DirFd, name: str) -> bool needs { std.os.Libc } fails { std.sys.IoError, Refused } {
     let .Some(s) = look(dir, name, std.os.AT_SYMLINK_NOFOLLOW)? else { return false }
@@ -62,7 +76,7 @@ fn marked(dir: std.os.DirFd) -> bool needs { std.os.Libc } fails { std.sys.IoErr
 pub fn Nest.enter(path: str, closed: [str]) -> Nest needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError, Refused } {
     let dir = std.os.DirFd.open_dir(path) catch { e => fail said(e) }
     errdefer std.os.DirFd.close_quiet(move dir)
-    if inside(dir, closed)? { fail Refused { why: "the to-dos of Zonu are there" } }
+    if inside(dir, closed)? || lent(dir, closed)? { fail Refused { why: "the to-dos of Zonu are there" } }
     marked(dir)?
     let lock = dir.open_at_bytes(std.bytes.of_str(LOCK), std.os.O_RDWR | std.os.O_CREAT | std.os.o_nofollow(), 384) catch { e => fail said(e) }
     errdefer std.os.close_quiet(move lock)
@@ -122,7 +136,7 @@ fn read(dir: std.os.DirFd) -> std.bytes.Bytes needs { std.os.Libc, std.sys.Fs } 
 /// link. Nothing is written once the folder has become Zonu's, or lost its mark.
 pub fn Nest.save(n: Nest, closed: [str], book: zonu.Book, sure: bool) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     let mine = plain(n.dir, MARK) catch { Refused { .. } => false, std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
-    if !mine || inside(n.dir, closed)? { fail std.sys.io(.NotPermitted, BOOK) }
+    if !mine || inside(n.dir, closed)? || lent(n.dir, closed)? { fail std.sys.io(.NotPermitted, BOOK) }
     // Left behind by a save that was cut off.
     n.dir.unlink_at(PART, 0) catch { e => if e.code != std.os.ENOENT { fail said(e) } }
     write(n.dir, PART, std.bytes.of_str(std.json.encode(book)), sure)?

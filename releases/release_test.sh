@@ -200,7 +200,10 @@ try_unwell_after() {
 try_killed_recorded() {
   change; touch "$W/kill_recorded"; no "goes on" cut_off publish nightly; same online "$(latest nightly)" null
   yes "folder is clean" [ -z "$(git status --porcelain)" ]
+  mkdir "$W/store/builds/old"; echo '{"build": 1}' > "$W/store/builds/old/entry.json"
   yes "finishes it" release publish nightly; sound; no "there is one" [ "$(latest nightly)" = null ]
+  same "and tidies up" "$(ls "$W/store/builds")" ""
+  echo x > stray; no "a dry run with nothing to do hides that it would stop" release publish nightly --dry-run; rm stray
 }
 try_killed_online() {
   package 0.2.0; touch "$W/kill_after"; no "goes on" cut_off publish stable v0.2.0
@@ -244,6 +247,37 @@ try_lost_files() {
   yes "brings it back" release publish stable v0.2.0; sound
 }
 try_fetches_back() { change; yes "nightly" release publish nightly; rm -rf "$W/store/dmg"; change; yes "without the copies" release publish nightly; sound; same "copies again" "$(ls "$W/store/dmg" | wc -l | tr -d ' ')" 3; }
+# Only what is recorded on GitHub's main goes online, whoever calls and with whatever commit.
+try_at_unrecorded() {
+  package 0.2.0; release build stable v0.2.0; cp "$W"/store/builds/0.2.0/*.dmg "$W/store/dmg/"
+  # A branch that lists a stable version nobody released, then the same list committed right on top of main.
+  git checkout -q -b unpublished
+  jq --slurpfile e "$W/store/builds/0.2.0/entry.json" '.lastBuild = 99 | .latest.stable = "0.2.0" | .releases |= [$e[0] | .date = "2026-12-30T00:00:00Z" | .build = 99] + .' releases/releases.json > "$W/list"; cp "$W/list" releases/releases.json; git commit -qam Mine
+  no "plain" ./site/deploy.sh; no "--at HEAD" ./site/deploy.sh --at HEAD; no "--as-live --at HEAD" ./site/deploy.sh --as-live --at HEAD
+  same uploads "$(uploads)" 0; same online "$(latest stable)" 0.1.0
+  yes "a rehearsal of it" ./site/deploy.sh --at HEAD --dry-run; same uploads "$(uploads)" 0
+  # On main, but with the list from before.
+  git checkout -q main; local old=$(git rev-parse HEAD); touch "$W/no_upload"; release publish stable v0.2.0; rm "$W/no_upload"
+  no "an older list" ./site/deploy.sh --at "$old"; same online "$(latest stable)" 0.1.0; yes "main itself" ./site/deploy.sh --at origin/main; sound
+}
+# A new version whose address nobody would find it at.
+try_other_url() {
+  package 0.2.0; release build stable v0.2.0; cp "$W"/store/builds/0.2.0/*.dmg "$W/store/dmg/"
+  jq --slurpfile e "$W/store/builds/0.2.0/entry.json" '.lastBuild = $e[0].build | .latest.stable = "0.2.0" | .releases |= [$e[0] | .date = "2026-12-30T00:00:00Z" | .url |= sub("downloads"; "gone")] + .' releases/releases.json > "$W/list"; cp "$W/list" releases/releases.json; change
+  no "a url that leads nowhere" ./site/deploy.sh; same uploads "$(uploads)" 0
+}
+try_verify_recorded() {
+  change; release publish nightly; package 0.2.0; release publish stable v0.2.0
+  local file=$W/store/dmg/Zonu-0.2.0.dmg args
+  yes "a good one" release verify stable v0.2.0; says "Starts, and stays open"
+  yes "without the copy, from the website" eval 'mv "$file" "$W/kept"; release verify stable v0.2.0'
+  echo bad > "$file"; no "a damaged one" release verify stable v0.2.0; says "SHA-256 is"
+  no "a damaged one, dry" release verify stable v0.2.0 --dry-run
+  rm "$file" "$W/web/$(cat "$W/current")"/downloads/*; no "one that is nowhere" release verify stable v0.2.0; says "is neither in"
+  # main has nothing new since this one.
+  change; release publish nightly; cp "$W/kept" "$file"; yes "nightly out" release publish nightly; yes "a nightly" release verify nightly
+  rm "$W"/store/dmg/Zonu-Nightly-* "$W/web/$(cat "$W/current")"/downloads/*; no "a nightly that is nowhere" release verify nightly; says "is neither in"
+}
 # Finding 5.
 try_two_tags() {
   package 0.2.0; yes "built" release build stable v0.2.0
