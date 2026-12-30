@@ -106,6 +106,7 @@ static void choose(NSString *title) {
     require(false);
 }
 
+extern uint32_t zonu_language(void);
 extern uint64_t zonu_restore(const uint8_t *bytes, size_t length);
 
 // Run the real picker with a synthetic choice. No book is read or replaced.
@@ -130,6 +131,9 @@ static void inspect(void) {
     static __weak NSWindow *closed;
     static NSPoint origin;
     static ZonuElement *row, *star, *search;
+    BOOL de = zonu_language() == 1;
+    NSString *prefs = de ? @"Einstellungen" : @"Settings";
+    NSString *about = de ? @"Info" : @"About";
     switch (step++) {
         case 0: {
             const char *mode = getenv("ZONU_RING_SHOT");
@@ -145,8 +149,8 @@ static void inspect(void) {
         }
         case 1: {
             require(main.elements.count && [main.window.accessibilityChildren containsObject:main]);
-            ZonuElement *sidebar = findControl(main, NSAccessibilityListRole, @"Sidebar");
-            ZonuElement *list = findControl(main, NSAccessibilityListRole, @"Inbox");
+            ZonuElement *sidebar = findControl(main, NSAccessibilityListRole, de ? @"Seitenleiste" : @"Sidebar");
+            ZonuElement *list = findControl(main, NSAccessibilityListRole, de ? @"Eingang" : @"Inbox");
             require(sidebar && list && sidebar.accessibilitySelectedChildren.count == 1);
             NSAccessibilityCustomRotor *lists = main.accessibilityCustomRotors.firstObject;
             NSAccessibilityCustomRotorSearchParameters *p = [NSAccessibilityCustomRotorSearchParameters new];
@@ -157,8 +161,8 @@ static void inspect(void) {
             require(p.currentItem.targetElement == list);
             p.searchDirection = NSAccessibilityCustomRotorSearchDirectionPrevious;
             require([main rotor:lists resultForSearchParameters:p].targetElement == sidebar);
-            row = findControl(list, NSAccessibilityRowRole, @"Tick this box");
-            star = findControl(row, NSAccessibilityCheckBoxRole, @"Star");
+            row = findControl(list, NSAccessibilityRowRole, de ? @"Hak das hier ab" : @"Tick this box");
+            star = findControl(row, NSAccessibilityCheckBoxRole, de ? @"Stern" : @"Star");
             require(row && star && ![star.accessibilityValue boolValue]);
             require([list.accessibilityVisibleChildren containsObject:row]);
             NSRect f = star.accessibilityFrame;
@@ -192,13 +196,13 @@ static void inspect(void) {
             // Allow focus and settlement updates, but not one tree per animation frame.
             require(counter.count > 0 && counter.count <= 5);
             testNoteLines(findControl(main, NSAccessibilityTextAreaRole, nil));
-            search = findControl(main, NSAccessibilityTextFieldRole, @"Search");
+            search = findControl(main, NSAccessibilityTextFieldRole, de ? @"Suchen" : @"Search");
             require([search.accessibilitySubrole isEqual:NSAccessibilitySearchFieldSubrole]);
             [search setAccessibilityFocused:YES];
             break;
         case 4:
             require(main.window.accessibilityFocusedUIElement == search && !main.ring);
-            choose(@"Settings");
+            choose(prefs);
             break;
         case 5:
             settings = surface(NO, main.window);
@@ -207,15 +211,15 @@ static void inspect(void) {
             break;
         case 6:
             require(settings.elements.count);
-            require(findControl(settings, NSAccessibilityRadioButtonRole, @"General"));
+            require(findControl(settings, NSAccessibilityRadioButtonRole, de ? @"Allgemein" : @"General"));
             require(findControl(settings, NSAccessibilityCheckBoxRole, nil));
             origin = settings.window.frame.origin;
             origin.x += 12;
             [settings.window setFrameOrigin:origin];
-            require([findControl(settings, NSAccessibilityRadioButtonRole, @"About") accessibilityPerformPress]);
+            require([findControl(settings, NSAccessibilityRadioButtonRole, about) accessibilityPerformPress]);
             break;
         case 7:
-            require([settings.window.title isEqual:@"About"]);
+            require([settings.window.title isEqual:about]);
             closed = settings.window;
             [closed performClose:nil];
             settings = nil;
@@ -223,16 +227,17 @@ static void inspect(void) {
         case 8:
             // A hidden window or a retained NSApp.windows snapshot would keep the layer alive.
             require(!closed);
-            choose(@"Settings");
+            choose(prefs);
             break;
         case 9:
             settings = surface(NO, main.window);
             require(settings && NSEqualPoints(settings.window.frame.origin, origin));
+            require([settings.window.title isEqual:about]);
             require(settings.window.accessibilityFocusedUIElement == settings && settings.requested);
             break;
         case 10:
-            require(findControl(settings, NSAccessibilityRadioButtonRole, @"About").accessibilitySelected);
-            choose(@"Quick Add");
+            require(findControl(settings, NSAccessibilityRadioButtonRole, about).accessibilitySelected);
+            choose(de ? @"Schnelleingabe" : @"Quick Add");
             break;
         case 11: {
             quick = surface(YES, nil);

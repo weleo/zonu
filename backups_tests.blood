@@ -34,12 +34,12 @@ test "backup restore drill on both channels, including undo after reopening" {
                 }
                 let h = zonu.store.Home.enter(c, path)?
                 defer zonu.store.Home.leave(move h)
-                let .Book { book: on_disk } = h.load(0, NOW) else { assert false; return }
+                let .Book { book: on_disk } = h.load(.En, 0, NOW) else { assert false; return }
                 assert on_disk == old
                 let copies = h.source().copies()?
                 assert copies.len() == 2 && copies[0].before()
                 assert h.source().restore(copies[0], old, NOW + 1)?.0 == current
-                let .Book { book: again } = h.load(0, NOW) else { assert false; return }
+                let .Book { book: again } = h.load(.En, 0, NOW) else { assert false; return }
                 assert again == current
             }
         }
@@ -71,7 +71,7 @@ test "a full disk halfway through a copy stops rotation and restore before the l
             assert (try s.restore(copies[0], current, NOW + 60)) is .Err(_)
         }
         assert s.copies()? == copies
-        let .Book { book: again } = h.load(0, NOW) else { assert false; return }
+        let .Book { book: again } = h.load(.En, 0, NOW) else { assert false; return }
         assert again == current
         assert !std.sys.Fs.exists(t.join("Backups/.copy.part")?)?
     }
@@ -95,7 +95,7 @@ test "an interruption at either rename leaves a complete book and a usable undo"
         assert (try s.restore(s.copies()?[0], current, NOW)) is .Err(_)
         let copies = s.copies()?
         assert copies.len() == 2 && copies[0].before()
-        let .Book { book: again } = h.load(0, NOW) else { assert false; return }
+        let .Book { book: again } = h.load(.En, 0, NOW) else { assert false; return }
         assert again == current
         std.sys.Fs.remove_tree("$dir/.copy.part")?
         std.sys.Fs.write_atomic("$dir/.copy.part", "interrupted")?
@@ -170,9 +170,9 @@ test "quarantine survives two failures in the same minute and a quit before reco
                 h.source().backup(NOW)?
                 for data in ["{", "{}", "", "{\"lists\":[{\"id\":18446744073709551615,\"name\":\"Bad\"}]}"] {
                     std.sys.Fs.write_atomic("$dir/zonu.json", data)?
-                    let .Damaged { kept } = h.load(0, NOW) else { assert false; return }
+                    let .Damaged { kept } = h.load(.En, 0, NOW) else { assert false; return }
                     assert std.sys.Fs.read_text("$dir/${std.path.file_name(kept)?}")? == data
-                    assert h.load(0, NOW) is .Missing
+                    assert h.load(.En, 0, NOW) is .Missing
                 }
                 assert std.sys.Fs.read_text("$dir/zonu-damaged-$NOW.json")? == "{"
                 let s = h.source()
@@ -301,7 +301,7 @@ test "a file replaced outside Zonu while choosing a copy stays untouched" {
         let picked = s.copies()?[0]
         h.save(book("Outside"), true)?
         assert (try s.restore(picked, book("Other"), NOW)) is .Err(_)
-        let .Book { book: live } = h.load(0, NOW) else { assert false; return }
+        let .Book { book: live } = h.load(.En, 0, NOW) else { assert false; return }
         assert live == book("Outside")
     }
 }
@@ -313,7 +313,7 @@ test "deleting a list through the app still allows automatic backups and immedia
         let h = zonu.store.Home.enter(.Stable, t.path())?
         defer zonu.store.Home.leave(move h)
         let s = h.source()
-        let initial = zonu.store.starter(.Stable, NOW / 1440, NOW)
+        let initial = zonu.store.starter(.En, .Stable, NOW / 1440, NOW)
         let a = zonu.App { book: initial.clone(), today: NOW / 1440, minute: NOW }
         let cmds = ui.Cmds.new<zonu.Msg>()
         h.save(a.book, true)?
@@ -479,9 +479,9 @@ test "a read permission failure leaves the live book in place on both channels" 
                 defer zonu.store.Home.leave(move h)
                 h.save(book("Keep"), true)?
                 mode("$dir/zonu.json", "000")?
-                assert h.load(0, NOW) is .Closed { .. }
+                assert h.load(.En, 0, NOW) is .Closed { .. }
                 mode("$dir/zonu.json", "600")?
-                let .Book { book: again } = h.load(0, NOW) else { assert false; return }
+                let .Book { book: again } = h.load(.En, 0, NOW) else { assert false; return }
                 assert again == book("Keep")
             }
         }
@@ -592,5 +592,38 @@ test "stable can back up its original live link and restore without writing thro
         assert std.sys.Fs.read_text(path)? == std.json.encode(book("Second"))
         let all = s.copies()?
         assert all[0].before() && zonu.restore.recovery(all)[0] == first
+    }
+}
+
+test "a Mac that changes its language can still restore, and that alone uses no safety slot" {
+    provide { std.sys.Host, std.os.Libc } {
+        for c in [zonu.Channel.Stable, .Nightly] {
+            let t = std.r#test.TempDir.with_prefix("zonu-speak")?
+            defer std.r#test.TempDir.close(move t)?
+            let path = t.path()
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", path.clone())])?) } {
+                let h = zonu.store.Home.enter(c, path)?
+                defer zonu.store.Home.leave(move h)
+                let s = h.source()
+                h.save(book("Old"), true)?
+                s.backup(NOW)?
+                h.save(book("New"), true)?
+                s.backup(NOW + 60)?
+                // Opened in German and not changed yet: the file still says Inbox.
+                let .Book { book: open } = h.load(.De, 0, NOW) else { assert false; return }
+                open.speak(.De)
+                assert open.lists[0].name == "Eingang"
+                let copies = s.copies()?
+                assert s.restore(copies[1], open, NOW + 61)?.0 == book("Old")
+                assert s.copies()? == copies
+                // A list called otherwise is a change like any other.
+                let work = book("Old")
+                work.add_list("Work")
+                h.save(work, true)?
+                work.speak(.De)
+                assert s.restore(copies[0], work, NOW + 62)?.0 == book("New")
+                assert s.copies()?.len() == 3 && s.copies()?[0].before()
+            }
+        }
     }
 }
