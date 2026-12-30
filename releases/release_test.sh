@@ -256,6 +256,17 @@ try_forged_cache() {
     no "takes another $key" release publish stable v0.2.0; rm -rf "$dir"; mv "$W/keep" "$dir"
   done; same online "$(latest stable)" 0.1.0
 }
+# Both apps carry the licences, as they are at the commit they were built from.
+try_licences() {
+  package 0.2.0; local edit
+  for edit in 'rm "$at/Resources/LICENSE"' 'rm "$at/Resources/THIRD_PARTY_NOTICES.md"' 'echo more >> "$at/Resources/LICENSE"' 'echo more >> "$at/Resources/THIRD_PARTY_NOTICES.md"'; do
+    { echo "$bundle" | sed '/^ln -s/,$d'; echo "$edit"; echo "$bundle" | sed -n '/^ln -s/,$p'; } > mac/bundle.sh; change
+    no "nightly: $edit" release publish nightly; says "isn't in the app as it is in the repository"
+    git tag -fa v0.2.0 -m x > /dev/null; git push -qf origin v0.2.0
+    no "stable: $edit" release publish stable v0.2.0; says "isn't in the app as it is in the repository"
+  done; same uploads "$(uploads)" 0
+  echo "$bundle" > mac/bundle.sh; change; yes "with both" release publish nightly; sound
+}
 # Finding 6.
 try_numbers() {
   package 0.2.0; change; release build stable v0.2.0; release build nightly

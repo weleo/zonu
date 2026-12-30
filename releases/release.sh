@@ -224,7 +224,7 @@ look() {
   is "Full version" "$(plist DingVersion)" "$(fact .version)"
   is Channel "$(plist DingChannel)" "$channel"
   is Commit "$(plist DingCommit)" "$commit"
-  for part in LICENSE THIRD_PARTY_NOTICES.md; do git show "$commit:$part" | cmp -s - "$app/Contents/Resources/$part" || fail "$part isn't in the app."; done
+  for part in LICENSE THIRD_PARTY_NOTICES.md; do git show "$commit:$part" | cmp -s - "$app/Contents/Resources/$part" || fail "$part isn't in the app as it is in the repository."; done
   program=$(plist CFBundleExecutable)
   is Processor "$(lipo -archs "$app/Contents/MacOS/$program")" arm64
   is "Built for macOS" "$(vtool -show-build "$app/Contents/MacOS/$program" | awk '$1 == "minos" { print $2 }')" "$(fact .minMacOS)"

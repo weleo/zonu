@@ -29,7 +29,8 @@ a clean and up-to-date copy of GitHub's `main`.
 **build** copies the one commit into an empty folder, so nothing lying around gets in, runs `blood check`, `blood lint`
 and `blood test` there, and then `mac/bundle.sh`. A build that is here already is used again only if tag, version, commit,
 number, checksum and what is written into the signed app all fit, and if its number is still free. **verify** checks the
-image, the signature, identifier, versions, channel and commit, and starts the app from the image for a few seconds. For
+image, the signature, identifier, versions, channel and commit, and that `LICENSE` and `THIRD_PARTY_NOTICES.md` are in
+the app's `Contents/Resources` exactly as that commit has them. Then it starts the app from the image for a few seconds. For
 that the system closes the folder with the real to-dos to it, and the app gets a scratch folder. A window shows up
 meanwhile.
 
