@@ -29,7 +29,11 @@ pub struct Run {
     pub gains: Vec<ding.speed.Gain>
     pub splits: Vec<ding.speed.Split>
     pub answered: Vec<ding.speed.Answered>
-    /// At which eighth of the time between two pictures keys and clicks came. Even, if the test doesn't favour any.
+    /// What was planned and what became of it, launch by launch.
+    pub outcomes: Vec<ding.speed.Outcome>
+    pub changes: Vec<ding.speed.Changed>
+    /// How long after the last refresh before it each answer was due, in eighths of a refresh, counted back from when it was shown
+    /// and by the display's nominal rate. Even, if the test doesn't favour any. Empty if macOS names no rate.
     pub phases: Vec<u64>
     pub replay: ding.speed.Replay
     pub scrolls: Vec<ding.speed.Scroll>
@@ -50,6 +54,8 @@ pub struct Machine {
     pub chip: str
     pub cores: u64
     pub memory_gb: u64
+    /// Refreshes a second of the mode the display was in all along. 0 if macOS doesn't say.
+    pub hz: u64
     pub macos: str
     pub display: str
     /// Between two refreshes, as the display itself said while scrolling.
@@ -68,13 +74,26 @@ pub struct Quiet {
     /// Processors in use by anything but Ding while it was open.
     pub beside_mid: f64
     pub beside_most: f64
+    /// The same for the worst single second of the launches that take long.
+    pub beside_second: f64
     /// Programs waiting for a processor, on average over the last minute.
     pub load_mid: f64
     pub load_most: f64
 }
 
+/// `failed` of them also saw Ding fail, beside whatever came up from outside.
 @derive(std.Json)
-pub struct Excluded { pub why: str, pub n: u64 }
+pub struct Excluded { pub why: str, pub n: u64, pub failed: u64 }
+
+/// One kind of launch. `launches` counts those that nothing from outside disturbed, and `failed` those of them in which Ding didn't do
+/// what it should. No other launch takes their place. `timeouts` of them were given up after the time allowed.
+@derive(std.Json)
+pub struct Outcome { pub kind: str, pub build: str, pub todos: u64, pub listener: bool, pub planned: u64, pub launches: u64, pub failed: u64, pub timeouts: u64, pub why: Vec<str> }
+
+/// Whether the pictures that count as answers do show something new: of the `n` that the eye saw in the launches with numbered
+/// pictures, `changed` differ from the one before, by at least `least` pixels of a picture of half the size.
+@derive(std.Json)
+pub struct Changed { pub what: str, pub build: str, pub todos: u64, pub n: u64, pub changed: u64, pub least: u64 }
 
 @derive(std.Json)
 pub struct Build {
@@ -88,6 +107,8 @@ pub struct Build {
     pub dmg_bytes: u64
     /// The lengths of all files in Ding.app together. On the disk it takes a little more.
     pub app_bytes: u64
+    /// "released" if this very disk image was offered for download, "built" if the test made it from the commit.
+    pub source: str
 }
 
 @derive(std.Json)
@@ -98,8 +119,11 @@ pub struct Number {
     pub unit: str
     pub n: u64
     pub launches: u64
+    /// Launches that failed. Timed ones are among the samples with LIMIT, others have none.
+    pub failed: u64
     pub p50: f64
-    /// The 95 % interval of the median. For launches that of the offset is in it.
+    /// The 95 % interval of the median: how far chance may have moved it, that of the offset included. Whether the offset fits a
+    /// launch at all isn't in it, see `Offset`.
     pub lo: f64
     pub hi: f64
     /// The interval reaches at most 5 % to either side.
@@ -124,25 +148,32 @@ pub struct Gain {
     pub diff: f64
     pub lo: f64
     pub hi: f64
-    /// The same in % of the version before, worked out anew in each round of the bootstrap.
-    pub share: f64
-    pub share_lo: f64
-    pub share_hi: f64
+    /// The same in % of the version before, worked out anew in each round of the bootstrap. Not there if that one was, or might be, zero.
+    pub share: Option<f64> = .None
+    pub share_lo: Option<f64> = .None
+    pub share_hi: Option<f64> = .None
     /// The interval of the difference leaves out zero.
     pub sure: bool
     /// The one comparison the test is for. All others only point at something: among many, one comes out by chance.
     pub main: bool
 }
 
-/// What watching costs: the same moment with and without it.
+/// What watching costs: the same moment with and without it. For the eye that is the answer to the first click, which Metal
+/// sometimes has no time for: those launches are `missing` in the comparison.
 @derive(std.Json)
 pub struct Cost {
     pub what: str
+    pub build: str
     pub todos: u64
+    pub without: u64
+    pub without_missing: u64
+    pub with: u64
+    pub with_missing: u64
     pub diff: f64
     pub lo: f64
     pub hi: f64
-    /// Set before measuring. Only an interval that lies within it on both sides shows that watching costs less.
+    /// Set before measuring. Only an interval that lies within it on both sides shows that watching costs less, and only if at most
+    /// a tenth of either side is missing.
     pub bound: f64
     pub within: bool
 }
@@ -180,10 +211,10 @@ pub struct Scroll { pub build: str, pub todos: u64, pub step: f64, pub stayed: V
 @derive(std.Json)
 pub struct Trace { pub build: str, pub todos: u64, pub step: f64, pub mb: Vec<f64> }
 
-/// The screen recording, which times launches, has a time for each picture, and Metal has another. Every run measures how far
-/// apart they are, with pictures that carry a number, and adds it to each launch. It isn't known which part of the way to the
-/// display lies in between, and right after a launch it varies (`early`). So the launch is given without it as well
-/// (`launch.ready.seen`), and the one with it is rather too long than too short.
+/// The screen recording, which times launches, has a time for each picture, and Metal has another, later one. Every run measures how
+/// far apart they are once Ding is running steadily, with pictures that carry a number. A launch is the recording's time plus this
+/// allowance. That is an estimate on the long side and not a measurement of the first pictures: those carry no number, and at a
+/// launch the two may be less far apart (`early`). So the time as it was recorded always stands beside it (`launch.ready.seen`).
 @derive(std.Json)
 pub struct Offset {
     pub mid: f64
@@ -195,13 +226,16 @@ pub struct Offset {
     pub same: u64
     /// Launch by launch.
     pub sessions: Vec<ding.speed.Session>
-    /// The same for the first picture of a launch that both have a time for, the answer to the first click.
+    /// About the same right after a launch: Metal's time of the answer to the first click, less the recording's of the first picture
+    /// that shows it. Without numbers these may be two different pictures, so this only points at how far the allowance may be off.
     pub early: Vec<f64>
 }
 @derive(std.Json)
 pub struct Session { pub launch: u64, pub build: str, pub todos: u64, pub mid: f64, pub n: u64, pub missing: u64 }
 
-pub const METHOD: u64 = 2
+pub const METHOD: u64 = 3
+/// What a launch counts that failed, in ms: as long as the eye waits. It took at least that, and so it moves every quantile it should.
+pub const LIMIT: f64 = 8000.0
 const ROUNDS: u64 = 10_000
 /// Launches it takes until even the interval from the least to the most has the true median in it 95 times of 100. With fewer nothing is sure.
 const ENOUGH: u64 = 6
@@ -240,21 +274,20 @@ fn draw(mut rng: std.rand.Rng, groups: [Vec<f64>]) -> Vec<f64> {
     out
 }
 
+/// The median of as many of `mids` as there are, drawn with replacement. 0 if there are none.
+fn again(mut rng: std.rand.Rng, mids: [f64]) -> f64 {
+    let some: Vec<f64> = []
+    for _ in 0..mids.len() { some.push(mids[rng.below(mids.len())]) }
+    median(some)
+}
+
 /// The 95 % interval of the median by the percentile bootstrap. Samples of one launch resemble each other, so launches are drawn, not samples.
 /// `shift` is added to all of them and was measured too: it is drawn anew in each round. Empty means none.
 pub fn interval(groups: [Vec<f64>], shift: [Vec<f64>], seed: u64) -> (f64, f64) {
     let rng = std.rand.seeded(seed)
     let mids = mids(shift)
     let found: Vec<f64> = []
-    for _ in 0..ROUNDS {
-        let mid = median(draw(mut rng, groups))
-        if mids.len() > 0 {
-            let some: Vec<f64> = []
-            for _ in 0..mids.len() { some.push(mids[rng.below(mids.len())]) }
-            mid += median(some)
-        }
-        found.push(mid)
-    }
+    for _ in 0..ROUNDS { found.push(median(draw(mut rng, groups)) + again(mut rng, mids)) }
     let found = sorted(found)
     (quantile(found, 0.025), quantile(found, 0.975))
 }
@@ -265,30 +298,43 @@ fn pile(groups: [Vec<f64>]) -> Vec<f64> {
     all
 }
 
-/// How far the median moved from `before` to `now`, and the 95 % interval of that, both also in % of `before`.
-pub fn compare(what: str, todos: u64, unit: str, before: [Vec<f64>], now: [Vec<f64>], seed: u64) -> ding.speed.Gain {
+/// How far the median moved from `before` to `now`, and the 95 % interval of that, both also in % of `before`. `shift` is added to both.
+/// It changes no difference, but the percentage, and is drawn anew for that in each round.
+pub fn compare(what: str, todos: u64, unit: str, before: [Vec<f64>], now: [Vec<f64>], shift: [Vec<f64>], seed: u64) -> ding.speed.Gain {
     let rng = std.rand.seeded(seed)
+    let mids = mids(shift)
     let (found, shares): (Vec<f64>, Vec<f64>) = ([], [])
     for _ in 0..ROUNDS {
         let was = median(draw(mut rng, before))
         let diff = median(draw(mut rng, now)) - was
+        let whole = was + again(mut rng, mids)
         found.push(diff)
-        shares.push(if was == 0.0 { 0.0 } else { diff / was * 100.0 })
+        if whole > 0.0 { shares.push(diff / whole * 100.0) }
     }
+    // A share of nothing isn't zero, it doesn't exist.
+    let known = shares.len() == ROUNDS
     let (found, shares) = (sorted(found), sorted(shares))
-    let (a, b) = (median(pile(before)), median(pile(now)))
+    let add = median(mids)
+    let (a, b) = (median(pile(before)) + add, median(pile(now)) + add)
     let (lo, hi) = (quantile(found, 0.025), quantile(found, 0.975))
     ding.speed.Gain {
         what: what.clone(), todos, unit: unit.clone(), before: round(a), now: round(b), diff: round(b - a), lo: round(lo), hi: round(hi)
-        share: round(if a == 0.0 { 0.0 } else { (b - a) / a * 100.0 }), share_lo: round(quantile(shares, 0.025)), share_hi: round(quantile(shares, 0.975))
+        share: if known && a > 0.0 { .Some(round((b - a) / a * 100.0)) } else { .None }
+        share_lo: if known && a > 0.0 { .Some(round(quantile(shares, 0.025))) } else { .None }
+        share_hi: if known && a > 0.0 { .Some(round(quantile(shares, 0.975))) } else { .None }
         sure: std.num.min(before.len(), now.len()) >= ENOUGH && (lo > 0.0 || hi < 0.0), main: what == "launch.ready" && todos == 100
     }
 }
 
-/// What watching adds to the same moment.
-pub fn cost(what: str, todos: u64, without: [Vec<f64>], with: [Vec<f64>], bound: f64, seed: u64) -> ding.speed.Cost {
-    let g = compare(what, todos, "ms", without, with, seed)
-    ding.speed.Cost { what: what.clone(), todos, diff: g.diff, lo: g.lo, hi: g.hi, bound, within: std.num.min(without.len(), with.len()) >= ENOUGH && g.lo > 0.0 - bound && g.hi < bound }
+/// What watching adds to the same moment. `missing` are launches without and with it that have no time for that moment.
+pub fn cost(what: str, build: str, todos: u64, without: [Vec<f64>], with: [Vec<f64>], missing: (u64, u64), bound: f64, seed: u64) -> ding.speed.Cost {
+    let g = compare(what, todos, "ms", without, with, [], seed)
+    let (a, b) = (without.len(), with.len())
+    let enough = std.num.min(a, b) >= ENOUGH && missing.0 * 10 <= a + missing.0 && missing.1 * 10 <= b + missing.1
+    ding.speed.Cost {
+        what: what.clone(), build: build.clone(), todos, without: a, without_missing: missing.0, with: b, with_missing: missing.1
+        diff: g.diff, lo: g.lo, hi: g.hi, bound, within: enough && g.lo > 0.0 - bound && g.hi < bound
+    }
 }
 
 /// Two places are plenty: the clock of the display ticks every 8 ms.
@@ -296,7 +342,7 @@ pub fn round(x: f64) -> f64 { std.f64.round(x * 100.0) / 100.0 }
 
 /// Everything there is to say about one thing that was measured. `groups` holds the samples of each launch, `shift` those of what is
 /// added to all of them.
-pub fn number(what: str, build: str, todos: u64, unit: str, groups: [Vec<f64>], shift: [Vec<f64>], seed: u64) -> ding.speed.Number {
+pub fn number(what: str, build: str, todos: u64, unit: str, groups: [Vec<f64>], shift: [Vec<f64>], failed: u64, seed: u64) -> ding.speed.Number {
     let add = median(mids(shift))
     let xs = sorted(pile(groups).map({ x => x + add }))
     let (lo, hi) = interval(groups, shift, seed)
@@ -309,6 +355,7 @@ pub fn number(what: str, build: str, todos: u64, unit: str, groups: [Vec<f64>], 
         unit: unit.clone()
         n
         launches: groups.len()
+        failed
         p50: round(mid)
         lo: round(lo)
         hi: round(hi)

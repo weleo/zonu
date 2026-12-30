@@ -1,0 +1,125 @@
+/// What every full run opens, and whether a results file has all that a published one has to have.
+/// `ding.speed.main -- check` and site/stamp.sh use it, so that no half result gets onto the website.
+namespace ding.speed
+
+/// How often a kind of launch is opened for each build and book.
+pub struct Plan { pub kind: str, pub listener: bool, pub launches: u64 }
+
+/// Fixed before the run and the same for all, so that no result decides how long it is looked for. The numbers come from a trial
+/// (docs/speed.md). A quick run only shows that the test works.
+pub fn planned(quick: bool) -> Vec<ding.speed.Plan> {
+    [
+        ding.speed.Plan { kind: "launch", listener: false, launches: if quick { 4 } else { 60 } }
+        ding.speed.Plan { kind: "launch", listener: true, launches: if quick { 3 } else { 40 } }
+        ding.speed.Plan { kind: "first", listener: true, launches: if quick { 3 } else { 40 } }
+        ding.speed.Plan { kind: "first-blind", listener: true, launches: if quick { 3 } else { 40 } }
+        ding.speed.Plan { kind: "input", listener: true, launches: if quick { 1 } else { 12 } }
+        ding.speed.Plan { kind: "clock", listener: true, launches: if quick { 1 } else { 5 } }
+        ding.speed.Plan { kind: "scroll", listener: true, launches: if quick { 1 } else { 12 } }
+        ding.speed.Plan { kind: "rest", listener: false, launches: if quick { 1 } else { 8 } }
+    ]
+}
+
+/// The kind of launch a number comes from, and whether the listener was there.
+pub fn kind_of(what: str) -> (str, bool) {
+    if what.starts_with("launch.answer") { return ("first", true) }
+    if what.starts_with("launch.") { return ("launch", false) }
+    if what.starts_with("mark.") || what.starts_with("listened.") { return ("launch", true) }
+    if what.starts_with("input.") || what == "memory.typed" { return ("input", true) }
+    if what.starts_with("scroll.") || what == "memory.scrolled" { return ("scroll", true) }
+    ("rest", false)
+}
+
+/// What the pages and the comparison need, for each build and book. The last two may well be zero.
+pub const WANTED: [str; 24] = [
+    "launch.ready", "launch.first", "launch.answer", "launch.ready.seen", "launch.first.seen", "launch.answer.seen"
+    "input.letter", "input.add", "input.tick", "input.search", "input.clear"
+    "input.letter.work", "input.add.work", "input.tick.work", "input.search.work", "input.clear.work"
+    "scroll.start", "scroll.frame", "memory.idle", "memory.spike", "memory.peak", "memory.typed", "scroll.hitch", "cpu.idle"
+]
+
+fn is_hash(text: str) -> bool {
+    if text.len() != 64 || !text.is_ascii() { return false }
+    for i in 0..64u64 { if !"0123456789abcdef".contains(text[i..i + 1]) { return false } }
+    true
+}
+
+fn finite(x: f64) -> bool { x - x == 0.0 }
+
+/// Everything that speaks against publishing these results. Empty if nothing does.
+pub fn flaws(all: ding.speed.Results) -> Vec<str> {
+    let found: Vec<str> = []
+    if all.runs.len() == 0 { found.push("There is no run.") }
+    for run in all.runs {
+        let id = if run.id == "" { "a run without a name" } else { run.id }
+        let bad: Vec<str> = []
+        if run.placeholder { bad.push("it is a trial") }
+        if run.method != METHOD { bad.push("it was measured with method ${run.method}, and this is $METHOD") }
+        let m: view ding.speed.Machine = run.machine
+        for (name, text) in [
+            ("date", run.date.clone()), ("experiment", run.experiment.clone()), ("model", m.model.clone()), ("Mac", m.name.clone()), ("chip", m.chip.clone())
+            ("macOS", m.macos.clone()), ("display", m.display.clone()), ("harness", run.tools.harness.clone()), ("compiler", run.tools.blood.clone())
+        ] {
+            if text.trim() == "" { bad.push("the $name is missing") }
+        }
+        if run.tools.harness.ends_with("with changes") { bad.push("the test itself had changes that aren't committed") }
+        if !(m.step > 0.0) || m.cores == 0 || m.memory_gb == 0 { bad.push("what is said about the Mac isn't complete") }
+        if run.builds.len() == 0 || run.builds[0].name != "now" { bad.push("the first build isn't the new one") }
+        for b in run.builds {
+            if !is_hash(b.exe_sha256) || !is_hash(b.dmg_sha256) || b.dmg_bytes == 0 || b.app_bytes == 0 || b.version == "" || b.commit == "" { bad.push("it doesn't say which program ${b.name} is") }
+            for todos in BOOKS { of_build(mut bad, run, b.name, todos) }
+        }
+        if run.builds.len() > 1 && !run.gains.any({ g => g.what == "launch.ready" && g.main }) { bad.push("the comparison is missing") }
+        let o: view ding.speed.Offset = run.offset
+        if o.n == 0 || o.sessions.len() == 0 || !(o.mid > 0.0) || !(o.lo <= o.mid && o.mid <= o.hi) || o.early.len() == 0 { bad.push("the offset isn't complete") }
+        if run.replay.marks.len() == 0 || run.replay.stills.len() == 0 { bad.push("there is no replay") }
+        if m.hz > 0 && run.phases.len() != 8 { bad.push("the phases are missing") }
+        if run.quiet.launches == 0 || run.quiet.attempts < run.quiet.launches { bad.push("it doesn't say how quiet the Mac was") }
+        for name in ["samples.csv", "events.csv", "notes.tar.xz"] { if !run.files.any({ f => f.ends_with("/$name") }) { bad.push("$name isn't listed") } }
+        for f in bad { found.push("$id: $f") }
+    }
+    found
+}
+
+fn of_build(mut found: Vec<str>, run: ding.speed.Run, build: str, todos: u64) {
+    let of = "$build, $todos to-dos"
+    for p in planned(false) {
+        let there = false
+        for o in run.outcomes {
+            if o.kind != p.kind || o.listener != p.listener || o.build != build || o.todos != todos { continue }
+            there = true
+            if o.launches != p.launches || o.planned != p.launches { found.push("$of: ${o.launches} launches of the kind ${p.kind} and not ${p.launches}") }
+            if o.failed * 2 >= o.launches { found.push("$of: Ding failed in ${o.failed} of ${o.launches} launches of the kind ${p.kind}, so there is no median") }
+        }
+        if !there { found.push("$of: nothing says what became of the launches of the kind ${p.kind}") }
+    }
+    for i in 0..WANTED.len() {
+        let what = WANTED[i]
+        let there = false
+        for n in run.numbers {
+            if n.what != what || n.build != build || n.todos != todos { continue }
+            there = true
+            let least = if i < WANTED.len() - 2 { 0.0 } else { -1.0 }
+            let order = [n.min, n.q1, n.p50, n.q3, n.max]
+            let right = n.n > 0 && n.values.len() == n.n && n.p50 > least && finite(n.p50) && n.lo <= n.p50 && n.p50 <= n.hi
+            for k in 0..order.len() { if !finite(order[k]) || order[k] < 0.0 || k > 0 && order[k] < order[k - 1] { right = false } }
+            if !right { found.push("$of: $what isn't complete") }
+            // Failed launches are among the timed ones and missing among the others.
+            let (kind, listener) = kind_of(what)
+            let plan: u64 = 0
+            for p in planned(false) { if p.kind == kind && p.listener == listener { plan = p.launches } }
+            if n.launches > plan || n.launches + n.failed < plan { found.push("$of: $what comes from ${n.launches} launches and not $plan") }
+        }
+        if !there { found.push("$of: $what is missing") }
+    }
+    for (name, there) in [
+        ("splits", run.splits.any({ s => s.build == build && s.todos == todos && s.n > 0 }))
+        ("answers", run.answered.any({ a => a.build == build && a.todos == todos && a.asked > 0 }))
+        ("changes", run.changes.any({ c => c.build == build && c.todos == todos && c.n > 0 }))
+        ("scrolls", run.scrolls.any({ s => s.build == build && s.todos == todos && s.stayed.len() > 0 }))
+        ("traces", run.traces.any({ t => t.build == build && t.todos == todos && t.mb.len() > 0 }))
+        ("costs of watching", run.watching.filter({ w => w.build == build && w.todos == todos && w.without > 0 && w.with > 0 }).len() == 2)
+    ] { if !there { found.push("$of: the $name are missing") } }
+    // A number that watching itself moved for certain is no result.
+    for w in run.watching { if w.build == build && w.todos == todos && (w.lo > w.bound || w.hi < 0.0 - w.bound) { found.push("$of: the ${w.what} costs ${w.diff} ms, more than the ${w.bound} allowed") } }
+}

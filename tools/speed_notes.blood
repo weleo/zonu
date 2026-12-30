@@ -112,16 +112,69 @@ pub fn pairs(out: str, all: [ding.speed.Shot], from: f64) -> ding.speed.Pairs {
     p
 }
 
-/// The time between two refreshes of the display, and whether it stayed the same: at most one in a hundred may be off by more than a tenth.
+/// The answers in a launch where each picture has a number: how many the eye saw, how many of them it saw change the window, and
+/// by how many pixels at least. That is how we know that the first picture after a key does answer it.
+@derive(Copy) pub struct Changes { pub n: u64 = 0, pub changed: u64 = 0, pub least: u64 = 0 }
+pub fn changes(out: str, found: [ding.speed.Answer], what: str) -> ding.speed.Changes {
+    let by: Map<u64, u64> = Map.new()
+    for w in rows(out, "code") { if w.len() == 4 && w[2] != "-1" && !by.contains(whole(w[2])) { by.insert(whole(w[2]), whole(w[3])) } }
+    let c = ding.speed.Changes {}
+    for a in found {
+        if a.what != what || a.missing { continue }
+        match by.lookup(a.shot.nth % 65536) {
+            .Some(pixels) => {
+                c.least = if c.n == 0 { pixels } else { std.num.min(c.least, pixels) }
+                c.n += 1
+                if pixels > 0 { c.changed += 1 }
+            }
+            .None => {}
+        }
+    }
+    c
+}
+
+/// One refresh of the display: when it was, and when the display wants the next picture. The time in between is what it goes by now.
+@derive(Copy) pub struct Beat { pub at: f64, pub next: f64 }
+pub fn beats(log: str) -> Vec<ding.speed.Beat> {
+    rows(log, "beat").filter({ w => w.len() == 3 }).map({ w => ding.speed.Beat { at: num(w[1]), next: num(w[2]) } })
+}
+
+/// The time between two refreshes, and whether it stayed the same and is that of the mode the display is in, `hz` times a second
+/// (0 if macOS doesn't say). At most one refresh in a hundred may differ by more than a tenth, and never four in a row: half the
+/// rate for a while is a multiple of the whole one and still isn't the same.
 @derive(Copy) pub struct Pace { pub step: f64, pub steady: bool, pub n: u64 }
-pub fn pace(beats: [f64]) -> ding.speed.Pace {
-    if beats.len() < 100 { return ding.speed.Pace { step: 0.0, steady: false, n: beats.len() } }
+pub fn pace(all: [ding.speed.Beat], hz: f64) -> ding.speed.Pace {
+    if all.len() < 100 { return ding.speed.Pace { step: 0.0, steady: false, n: all.len() } }
     let steps: Vec<f64> = []
-    for i in 1..beats.len() { steps.push(beats[i] - beats[i - 1]) }
+    for b in all { steps.push(b.next - b.at) }
     let step = median(steps)
-    // A beat that was itself missed is as long as two or three, and says nothing against the display.
-    let off = steps.filter({ x => std.f64.abs(x / step - std.f64.round(x / step)) > 0.1 || x < step * 0.5 }).len()
-    ding.speed.Pace { step, steady: off * 100 <= steps.len(), n: beats.len() }
+    if step <= 0.0 { return ding.speed.Pace { step: 0.0, steady: false, n: all.len() } }
+    let (off, row, longest): (u64, u64, u64) = (0, 0, 0)
+    for i in 0..all.len() {
+        let other = std.f64.abs(all[i].next - all[i].at - step) > step * 0.1
+        if other { off += 1 }
+        // One that we were told late or never says nothing against the display. Many of them do.
+        let gap = i > 0 && all[i].at - all[i - 1].at > step * 1.5
+        row = if other || gap { row + 1 } else { 0 }
+        longest = std.num.max(longest, row)
+    }
+    let right = hz <= 0.0 || std.f64.abs(step * hz / 1000.0 - 1.0) <= 0.1
+    ding.speed.Pace { step, steady: right && off * 100 <= all.len() && longest < 4, n: all.len() }
+}
+
+/// The pictures of a scroll from the first that answers the wheel: `start` is how long that one took, `stop` when the last step of the
+/// wheel was due. Nothing in between is left out. None if fewer than two came.
+pub struct Scrolled { pub start: f64, pub stop: f64, pub shown: Vec<f64> }
+pub fn scrolled(log: str) -> Option<ding.speed.Scrolled> {
+    let wheel = keys(log).filter({ k => k.what == "wheel" })
+    if wheel.len() == 0 { return .None }
+    let all = shots(log)
+    let one = answers(wheel.view_of()[0..1], all)
+    if one[0].missing { return .None }
+    let (from, stop) = (one[0].shot.shown, wheel[wheel.len() - 1].due)
+    let shown = sorted(all.filter({ s => s.shown >= from && s.shown < stop }).map({ s => s.shown }))
+    if shown.len() < 2 { return .None }
+    .Some(ding.speed.Scrolled { start: from - wheel[0].due, stop, shown: move shown })
 }
 
 /// How late pictures came between `from` and `to`, in ms per second. The time before the first and after the last counts as well,

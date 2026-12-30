@@ -23,7 +23,7 @@ fn launches(from: f64, count: u64) -> Vec<Vec<f64>> {
 test "the interval holds the median and is the same for the same seed" {
     let some = launches(200.0, 44)
     let (lo, hi) = ding.speed.interval(some, [], 7)
-    let n = ding.speed.number("launch.ready", "now", 100, "ms", some, [], 7)
+    let n = ding.speed.number("launch.ready", "now", 100, "ms", some, [], 0, 7)
     assert lo <= n.p50 && n.p50 <= hi && lo < hi
     assert ding.speed.interval(some, [], 7) == (lo, hi)
     assert n.p95 is .None && n.n == 44 && n.launches == 44
@@ -37,36 +37,39 @@ test "samples of one launch don't pass for many launches" {
 }
 
 test "a gain is sure only when its interval leaves out zero" {
-    let gain = ding.speed.compare("x", 100, "ms", launches(240.0, 40), launches(200.0, 40), 3)
+    let gain = ding.speed.compare("x", 100, "ms", launches(240.0, 40), launches(200.0, 40), [], 3)
     assert gain.sure && gain.diff == -40.0 && gain.hi < 0.0
-    let same = ding.speed.compare("x", 100, "ms", launches(200.0, 40), launches(200.0, 40), 3)
+    let same = ding.speed.compare("x", 100, "ms", launches(200.0, 40), launches(200.0, 40), [], 3)
     assert !same.sure && same.diff == 0.0
 }
 
 test "what is added to every launch widens the interval" {
     let some = launches(200.0, 44)
     let shift: Vec<Vec<f64>> = [[7.0], [8.0], [9.0]]
-    let (plain, added) = (ding.speed.number("x", "now", 100, "ms", some, [], 7), ding.speed.number("x", "now", 100, "ms", some, shift, 7))
+    let (plain, added) = (ding.speed.number("x", "now", 100, "ms", some, [], 0, 7), ding.speed.number("x", "now", 100, "ms", some, shift, 0, 7))
     assert added.p50 == plain.p50 + 8.0
     assert added.hi - added.lo > plain.hi - plain.lo
 }
 
 test "the p95 goes by launches, not by keys" {
     let many: Vec<Vec<f64>> = [Vec.filled(100, 10.0), Vec.filled(100, 20.0)]
-    assert ding.speed.number("x", "now", 100, "ms", many, [], 1).p95 is .None
+    assert ding.speed.number("x", "now", 100, "ms", many, [], 0, 1).p95 is .None
 }
 
 test "watching is cheap only if the whole interval says so" {
     let same = launches(200.0, 40)
-    assert ding.speed.cost("eye", 100, same, launches(200.5, 40), 20.0, 1).within
+    assert ding.speed.cost("eye", "now", 100, same, launches(200.5, 40), (0, 4), 20.0, 1).within
     // No difference at all, but far too few launches to say so.
-    assert !ding.speed.cost("eye", 100, launches(200.0, 2), launches(200.0, 2), 1.0, 1).within
+    assert !ding.speed.cost("eye", "now", 100, launches(200.0, 2), launches(200.0, 2), (0, 0), 1.0, 1).within
+    // Those that have no time for it might be the ones that differ.
+    let some = ding.speed.cost("eye", "now", 100, same, launches(200.5, 40), (0, 5), 20.0, 1)
+    assert !some.within && some.with == 40 && some.with_missing == 5
 }
 
 test "one launch is never enough to be sure" {
     let (a, b): (Vec<Vec<f64>>, Vec<Vec<f64>>) = ([[10.0, 11.0]], [[20.0, 21.0]])
-    assert !ding.speed.compare("x", 100, "ms", a, b, 1).sure
-    assert !ding.speed.number("x", "now", 100, "ms", a, [], 1).sharp
+    assert !ding.speed.compare("x", 100, "ms", a, b, [], 1).sure
+    assert !ding.speed.number("x", "now", 100, "ms", a, [], 0, 1).sharp
 }
 
 // ---- Notes made up by hand
@@ -125,12 +128,161 @@ test "a freeze at either end of scrolling counts, and too few pictures don't pas
     assert ding.speed.hitches([5.0], 0.0, 1000.0, 8.0) is .None
 }
 
+fn beats(step: f64, n: u64, from: f64) -> Vec<ding.speed.Beat> { every(step, n).map({ x => ding.speed.Beat { at: from + x, next: from + x + step } }) }
+
+/// `most` and then `rest`.
+fn then(most: [ding.speed.Beat], rest: [ding.speed.Beat]) -> Vec<ding.speed.Beat> {
+    let all: Vec<ding.speed.Beat> = []
+    for b in most { all.push(b) }
+    for b in rest { all.push(b) }
+    all
+}
+
 test "a display that changes its refresh rate is noticed" {
-    let steady = every(8.0, 300)
-    assert ding.speed.pace(steady).steady && ding.speed.pace(steady).step == 8.0
-    // A refresh that wasn't reported is not another rate.
-    assert ding.speed.pace(steady.filter({ x => x != 800.0 })).steady
-    for i in 0..60u64 { steady.push(2392.0 + (i + 1).to_f64() * 12.0) }
-    assert !ding.speed.pace(steady).steady
-    assert !ding.speed.pace(every(8.0, 20)).steady
+    let steady = beats(8.0, 300, 0.0)
+    assert ding.speed.pace(steady, 125.0).steady && ding.speed.pace(steady, 125.0).step == 8.0
+    // A refresh that we weren't told about is not another rate.
+    assert ding.speed.pace(steady.filter({ b => b.at != 800.0 }), 125.0).steady
+    assert !ding.speed.pace(then(steady, beats(12.0, 60, 2400.0)), 125.0).steady
+    assert !ding.speed.pace(beats(8.0, 20, 0.0), 125.0).steady
+}
+
+test "120 Hz that drop to 60 don't pass, however short, and neither do 60 all along" {
+    let step = 1000.0 / 120.0
+    let fast = beats(step, 300, 0.0)
+    assert ding.speed.pace(fast, 120.0).steady
+    assert !ding.speed.pace(then(fast, beats(step * 2.0, 150, 300.0 * step)), 120.0).steady
+    // Four refreshes are less than one in a hundred of these.
+    assert !ding.speed.pace(then(beats(step, 600, 0.0), beats(step * 2.0, 4, 600.0 * step)), 120.0).steady
+    // The display still says 120, and we hear of every other refresh only.
+    let half = beats(step * 2.0, 100, 300.0 * step).map({ b => ding.speed.Beat { at: b.at, next: b.at + step } })
+    assert !ding.speed.pace(then(fast, half), 120.0).steady
+    assert !ding.speed.pace(beats(step * 2.0, 300, 0.0), 120.0).steady
+    // macOS names no rate for some displays.
+    assert ding.speed.pace(beats(step * 2.0, 300, 0.0), 0.0).steady
+}
+
+test "scrolling counts from its first step on" {
+    let log = "event all 0.0 0.1 1.0 1.0\nevent wheel 100.0 100.1 101.0 1.0\nevent wheel 104.0 104.1 110.0 1.0\nevent wheel 200.0 200.1 201.0 1.0\n"
+    // The answer takes 60 ms, and nothing of that is left out. The picture before belongs to the list as it was.
+    let s = ding.speed.scrolled("$log${frame(0, 50.0, 66.0)}${frame(1, 120.0, 160.0)}${frame(2, 160.0, 176.0)}${frame(3, 190.0, 210.0)}")
+    assert s is .Some(_)
+    let s = s ?? ding.speed.Scrolled { start: 0.0, stop: 0.0, shown: [] }
+    assert s.start == 60.0 && s.stop == 200.0 && s.shown.len() == 2
+    assert ding.speed.scrolled("$log${frame(1, 120.0, 160.0)}") is .None && ding.speed.scrolled("") is .None
+}
+
+test "a picture that answers a key has to show something new" {
+    let log = "event letter 100.0 100.1 101.0 1.0\nevent letter 200.0 200.1 201.0 1.0\nevent letter 300.0 300.1 301.0 1.0\n${frame(0, 102.0, 116.0)}${frame(1, 202.0, 216.0)}${frame(2, 302.0, 316.0)}"
+    let c = ding.speed.changes("code 108.0 0 140\ncode 208.0 1 0\n", ding.speed.answers(ding.speed.keys(log), ding.speed.shots(log)), "letter")
+    assert c.n == 2 && c.changed == 1 && c.least == 0
+}
+
+test "a percentage has the uncertainty of the offset in it, and there is none of nothing" {
+    let shift: Vec<Vec<f64>> = [[-50.0], [8.0], [66.0]]
+    let (was, now) = (launches(200.0, 40), launches(160.0, 40))
+    let (plain, added) = (ding.speed.compare("x", 100, "ms", was, now, [], 3), ding.speed.compare("x", 100, "ms", was, now, shift, 3))
+    assert added.diff == plain.diff && added.before == plain.before + 8.0
+    assert (added.share_hi ?? 0.0) - (added.share_lo ?? 0.0) > (plain.share_hi ?? 0.0) - (plain.share_lo ?? 0.0)
+    let none = ding.speed.compare("x", 100, "ms/s", launches(0.0, 1), launches(5.0, 1), [], 3)
+    assert none.share is .None && none.share_lo is .None && none.diff == 5.0
+}
+
+test "a launch that failed counts as long as was waited, and is named" {
+    let some = launches(200.0, 57)
+    for _ in 0..3u64 { some.push([ding.speed.LIMIT]) }
+    let n = ding.speed.number("launch.ready", "now", 100, "ms", some, [], 3, 1)
+    assert n.failed == 3 && n.launches == 60 && n.max == 8000.0
+    assert n.p50 < 300.0 && (n.p95 ?? 0.0) > 200.0
+}
+
+// ---- What may be published
+
+/// A run that has everything, made up from the plan.
+fn complete() -> ding.speed.Results {
+    let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let run = ding.speed.Run {
+        id: "0.1.0-abc1234", experiment: "1", date: "2026-12-30", placeholder: false, seed: 1, method: ding.speed.METHOD, minutes: 60
+        machine: ding.speed.Machine { model: "Mac1,1", name: "Mac", chip: "M", cores: 8, memory_gb: 16, hz: 120, macos: "27", display: "1 × 1", step: 8.33 }
+        tools: ding.speed.Tools { harness: "abc", blood: "blood", clang: "clang", sdk: "sdk", build: "build" }
+        builds: [ding.speed.Build { name: "now", version: "0.1.0", commit: "abc1234", date: "2026-12-30", exe_sha256: hash.clone(), dmg_sha256: hash, dmg_bytes: 1, app_bytes: 1, source: "built" }]
+        numbers: [], gains: [], splits: [], answered: [], outcomes: [], changes: [], phases: Vec.filled(8, 1)
+        replay: ding.speed.Replay { launch: 1, todos: 100, marks: [ding.speed.Mark { name: "ready", at: 1.0 }], stills: [ding.speed.Still { at: 1.0, image: "a" }] }
+        scrolls: [], traces: [], watching: []
+        offset: ding.speed.Offset { mid: 7.8, lo: 7.8, hi: 7.8, n: 9, missing: 0, same: 9, sessions: [ding.speed.Session { launch: 1, build: "now", todos: 100, mid: 7.8, n: 9, missing: 0 }], early: [1.0] }
+        quiet: ding.speed.Quiet { launches: 9, attempts: 9, beside_mid: 0.0, beside_most: 0.0, beside_second: 0.0, load_mid: 0.0, load_most: 0.0 }
+        excluded: [], files: ["a/samples.csv", "a/events.csv", "a/notes.tar.xz"]
+    }
+    for todos in ding.speed.BOOKS {
+        for p in ding.speed.planned(false) { run.outcomes.push(ding.speed.Outcome { kind: p.kind.clone(), build: "now", todos, listener: p.listener, planned: p.launches, launches: p.launches, failed: 0, timeouts: 0, why: [] }) }
+        for what in ding.speed.WANTED {
+            let (kind, listener) = ding.speed.kind_of(what)
+            for p in ding.speed.planned(false) { if p.kind == kind && p.listener == listener { run.numbers.push(ding.speed.number(what, "now", todos, "ms", launches(200.0, p.launches), [], 0, 1)) } }
+        }
+        run.splits.push(ding.speed.Split { what: "letter", build: "now", todos, n: 1, queue: 1.0, own: 1.0, mac: 1.0 })
+        run.answered.push(ding.speed.Answered { what: "letter", build: "now", todos, asked: 1, missing: 0, shared: 0, passed: 0 })
+        run.changes.push(ding.speed.Changed { what: "letter", build: "now", todos, n: 1, changed: 1, least: 1 })
+        run.scrolls.push(ding.speed.Scroll { build: "now", todos, step: 8.33, stayed: [8.33], scrolls: 1, pictures: 2, late: 0 })
+        run.traces.push(ding.speed.Trace { build: "now", todos, step: 250.0, mb: [1.0] })
+        for what in ["listener", "eye"] { run.watching.push(ding.speed.cost(what, "now", todos, launches(200.0, 40), launches(200.0, 40), (0, 0), 8.3, 1)) }
+    }
+    ding.speed.Results { runs: [move run] }
+}
+
+fn says(all: ding.speed.Results, what: str) -> bool { ding.speed.flaws(all).any({ f => f.contains(what) }) }
+
+test "a complete run may be published, and nothing less" {
+    assert ding.speed.flaws(complete()) == []
+    assert says(ding.speed.Results {}, "no run")
+    let all = complete()
+    all.runs[0].placeholder = true
+    assert says(all, "a trial")
+    let all = complete()
+    all.runs[0].method = 1
+    assert says(all, "method 1")
+    let all = complete()
+    all.runs[0].tools.harness = "abc with changes"
+    assert says(all, "aren't committed")
+}
+
+test "three launches, or none behind the number, don't pass" {
+    let all = complete()
+    for n in mut all.runs[0].numbers { if n.what == "launch.ready" { n.launches = 3 } }
+    assert says(all, "launch.ready comes from 3 launches and not 60")
+    let all = complete()
+    for o in mut all.runs[0].outcomes { if o.kind == "scroll" { o.launches = 1 } }
+    assert says(all, "1 launches of the kind scroll and not 12")
+    let all = complete()
+    all.runs[0].numbers.retain({ n => n.what != "launch.ready" })
+    assert says(all, "launch.ready is missing")
+    let all = complete()
+    for n in mut all.runs[0].numbers { if n.what == "launch.ready" { n.p50 = 0.0 } }
+    assert says(all, "launch.ready isn't complete")
+    let all = complete()
+    for o in mut all.runs[0].outcomes { if o.kind == "launch" { o.failed = 30 } }
+    assert says(all, "there is no median")
+}
+
+test "results without what stands behind them don't pass" {
+    let all = complete()
+    all.runs[0].scrolls = []
+    all.runs[0].traces = []
+    all.runs[0].splits = []
+    all.runs[0].watching = []
+    all.runs[0].offset.sessions = []
+    all.runs[0].files = []
+    all.runs[0].builds[0].exe_sha256 = "x"
+    for what in ["scrolls", "traces", "splits", "costs of watching", "offset", "samples.csv", "which program"] { assert says(all, what) }
+    // Watching that surely costs too much spoils what it watched.
+    let all = complete()
+    all.runs[0].watching[0].lo = 9.0
+    assert says(all, "more than the 8.3 allowed")
+}
+
+test "a results file that lacks a field isn't one" {
+    let text = std.json.encode(complete())
+    assert (try { std.json.decode<ding.speed.Results>(text)?.runs.len() } catch { std.json.Bad { .. } => 0 }) == 1
+    for field in ["\"placeholder\":false,", "\"experiment\":\"1\",", "\"placeholder\":"] {
+        assert (try { std.json.decode<ding.speed.Results>(text.replace(field, ""))?.runs.len() } catch { std.json.Bad { .. } => 0 }) == 0
+    }
 }
