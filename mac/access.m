@@ -193,6 +193,9 @@ static BOOL noteQuery(SEL sel);
 }
 - (BOOL)send:(uint8_t)action {
     ZonuSurface *s = self.surface;
+    // A restore can replace the book and reuse IDs before the queue drains.
+    NSWindow *modal = NSApp.modalWindow;
+    if (modal && modal != s.window) return NO;
     SEL selector = action == MenuAction ? @selector(accessibilityPerformShowMenu) :
         action == PressAction ? @selector(accessibilityPerformPress) : @selector(setAccessibilityFocused:);
     if (![self isAccessibilitySelectorAllowed:selector] ||
