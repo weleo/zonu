@@ -29,7 +29,7 @@ What has to happen before this repository is public, and what follows. State of 
 | 12 | `CHANGELOG.md` (pull request 7), `releases/README.md` and `releases/releases.json` (pull request 9). `docs/releasing.md` links to them | done | us |
 | 13 | First published speed numbers (pull request 8): README, "Speed", and `docs/benchmarks.md` | waiting | us |
 | 14 | Once those are merged and online: say so in `docs/releasing.md`, `docs/benchmarks.md` and the README, which now call them pending | waiting | us |
-| 15 | Link to the source and the licence on the website, and "open source" there. Prepared and switched off: `REPOSITORY` in `tools/links.blood`, see [seo.md](seo.md). Until then the site can’t be published with a link to the repository or those words | open, right after 20 | us |
+| 15 | [Source and MIT licence](seo.md#public-repository), issue forms and “open source” in the stamped website | done | us |
 | 16 | Zonu 0.2.0 is live at <https://zo.nu>. The old address, <https://ding-gules.vercel.app>, forwards there | done | Leonard |
 | 17 | Notarisation: prepared and switched off, see `releases/README.md`. It needs an Apple Developer ID. Until then the README and the website explain the first start | open | Leonard, then us |
 
