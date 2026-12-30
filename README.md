@@ -21,12 +21,13 @@ Its look is a tribute to Wunderlist 3. [docs/parity.md](docs/parity.md) says wha
 
 ## Run it
 
-Ding is written in [Blood](https://blood-lang.org) 0.0.26 and needs macOS 15 and Apple's Command Line Tools.
+Ding is written in [Blood](https://blood-lang.org) 0.0.26 and needs a Mac with Apple silicon, macOS 15
+and Apple's Command Line Tools.
 
     blood run --release      # start it
     blood test               # no window needed
     blood check && blood lint
-    ./mac/bundle.sh          # build/Ding.app and build/Ding.dmg, for Apple silicon and Intel
+    ./mac/bundle.sh          # build/Ding.app and build/Ding.dmg, for Apple silicon
 
 To-dos are kept in `~/Library/Application Support/Ding/ding.json`. Set `DING_HOME` to use another folder,
 which is the safe way to try things out.
@@ -62,7 +63,7 @@ replace the site with one that has no download. `vercel.json` in the root turns 
 
 - Ding isn't notarised, because that needs an Apple Developer ID. macOS blocks the first start until it's
   allowed in System Settings → Privacy & Security.
-- The Intel build has never been run on an Intel Mac.
+- Ding runs only on Macs with Apple silicon, not on those with an Intel processor.
 - No sync or sharing.
 - Buttons, switches, sheets and popovers are drawn after those of macOS 27. On an older macOS they look the same,
   next to that system's own menus and window buttons.
