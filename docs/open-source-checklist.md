@@ -42,7 +42,7 @@ The [Zonu repository](https://github.com/weleo/zonu) is public.
 | 18 | Repeat 3, 4 and 10 with the state that goes public | open | us |
 | 19 | Restrict pull requests: Settings → General → Features → the dropdown under "Pull requests" → **Collaborators only** ([GitHub Docs](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/disabling-pull-requests)). Before going public if GitHub offers it by then, otherwise right after | open | Leonard |
 | 20 | Make the repository public | done | Leonard |
-| 21 | Security contact: Settings → Advanced Security → Private vulnerability reporting → **Enable** ([GitHub Docs](https://docs.github.com/en/code-security/security-advisories/working-with-repository-security-advisories/configuring-private-vulnerability-reporting-for-a-repository)). `SECURITY.md` and the issue forms point there, and lead nowhere without it | open | Leonard |
+| 21 | Private vulnerability reporting is enabled. `SECURITY.md` and the issue forms link to it. | done | Leonard |
 | 22 | Secret scanning and push protection: on, same page | open | Leonard |
 | 23 | Actions: Settings → Actions → General. Approval for all outside collaborators, read-only token, actions pinned to a full commit SHA | open | Leonard |
 | 24 | Run the **Check** workflow on `main` and read the result | done | us |
