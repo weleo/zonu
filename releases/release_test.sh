@@ -33,10 +33,53 @@ case "\$1 \${2:-}" in
   "test ") [ ! -f "\$W/tests_fail" ] || { echo "a test failed"; exit 1; } ;;
 esac
 END
+# The stored files are $W/github/NAME. One in $W/starter/NAME takes the name, but was never finished and isn't served.
 tool gh <<'END'
+[ "$1" != api ] || {
+  shift; method=GET; how=.; raw=
+  while [ $# -gt 0 ]; do case $1 in
+    --hostname) [ "$2" = github.com ] || exit 1; shift 2 ;;
+    --method) method=$2; shift 2 ;;
+    --jq) how=$2; shift 2 ;;
+    -H) [ "$2" = "Accept: application/octet-stream" ] && raw=1; shift 2 ;;
+    --paginate) shift ;;
+    *) path=$1; shift ;;
+  esac; done
+  [ ! -f "$W/api_down" ] || { echo "gh: HTTP 502" >&2; exit 1; }
+  # Its number is its checksum's first digits, as a decimal.
+  number() { echo $((16#$(basename "$1" | cut -c 1-8))); }
+  case "$method $path" in
+    "GET user") echo '{"login":"us"}' | jq -r "$how" ;;
+    "GET repos/weleo/zonu/releases/tags/zonu-files") echo '{"id":7}' | jq -r "$how" ;;
+    "GET repos/weleo/zonu/releases/7/assets"*)
+      for file in "$W"/github/* "$W"/starter/*; do
+        [ -f "$file" ] || continue
+        state=uploaded; sum=sha256:$(shasum -a 256 "$file" | cut -d ' ' -f 1)
+        case $file in "$W"/starter/*) state=starter; sum= ;; esac
+        [ ! -f "$W/no_digest" ] || sum=
+        jq -nc --arg name "${file##*/}" --arg state "$state" --arg sum "$sum" --arg who "$(cat "$W/uploader" 2>/dev/null || echo us)" \
+          --argjson id "$(number "$file")" --argjson size "$(stat -f %z "$file")" \
+          '{id: $id, name: $name, state: $state, size: $size, digest: (if $sum == "" then null else $sum end), uploader: {login: $who}}'
+      done | jq -s . | jq -rc "$how" ;;
+    *" repos/weleo/zonu/releases/assets/"*)
+      for file in "$W"/github/* "$W"/starter/*; do
+        [ -f "$file" ] && [ "$(number "$file")" = "${path##*/}" ] || continue
+        case $method in
+          GET) [ -n "$raw" ] || exit 1; if [ -f "$W/cut_short" ]; then head -c 1 "$file"; else cat "$file"; fi ;;
+          DELETE) echo "${file##*/}" >> "$W/deleted"; rm "$file" ;;
+        esac
+        exit
+      done
+      exit 1 ;;
+    *) exit 1 ;;
+  esac
+  exit
+}
 [ "$1 $2 $3 $5 $6" = "release upload zonu-files --repo github.com/weleo/zonu" ] || exit 1
 file=$W/github/${4##*/}
-[ ! -e "$file" ] && [ ! -f "$W/refuse-${4##*.}" ] || exit 1
+[ ! -e "$file" ] && [ ! -e "$W/starter/${4##*/}" ] && [ ! -f "$W/refuse-${4##*.}" ] || exit 1
+if [ -f "$W/fail_starter" ]; then mkdir -p "$W/starter"; : > "$W/starter/${4##*/}"; exit 1; fi
+if [ -f "$W/fail_partial" ]; then head -c 3 "$4" > "$file"; exit 1; fi
 cp "$4" "$file" || exit 1
 if [ -f "$W/damage" ]; then echo damaged > "$file"; fi
 END
@@ -424,7 +467,7 @@ try_asset_record() {
 }
 
 try_assets() {
-  . releases/assets.sh
+  . releases/shared.sh; . releases/assets.sh; lock
   mkdir -p "$W/github" "$HOME/.zonu-releases" "$W/files"
   echo image > "$W/files/test.dmg"; echo zip > "$W/files/test.aar"
   local dmg=$(shasum -a 256 "$W/files/test.dmg" | cut -d ' ' -f 1) aar=$(shasum -a 256 "$W/files/test.aar" | cut -d ' ' -f 1)
@@ -446,6 +489,41 @@ try_assets() {
   no "bad cache" test -f "$W/store/dmg/test.aar"
   no "replace wrong bytes" save_assets "$W/entry" "$W/files" "$W"
   same "left alone" "$(cat "$W/github/$aar.aar")" bad
+}
+
+# An upload that failed partway keeps the name. Only what is certainly the beginning of our own file may go.
+try_asset_partial() {
+  . releases/shared.sh; . releases/assets.sh
+  mkdir -p "$W/github" "$HOME/.zonu-releases" "$W/files"
+  touch "$HOME/.zonu-releases/github"; lock
+  echo a disk image > "$W/files/test.dmg"
+  local sum=$(sum_of "$W/files/test.dmg") file fault size=13
+  file=$W/github/$sum.dmg
+  jq -n --arg d "$sum" '{version:"1",url:"https://site.test/test.dmg",sizeBytes:13,sha256:$d}' > "$W/entry"
+  store_it() { save_assets "$W/entry" "$W/files" "$W" > "$W/log" 2>&1; }
+  gone() { same "removed ($1)" "$(cat "$W/deleted" 2>/dev/null)" "$2"; rm -f "$W/deleted"; }
+  for fault in fail_starter fail_partial; do
+    touch "$W/$fault"; no "$fault" store_it; rm "$W/$fault"
+    yes "retry after $fault" store_it
+    gone $fault "$sum.dmg"
+    yes "stored after $fault" cmp "$W/files/test.dmg" "$file"
+    yes "again after $fault" store_it
+    gone "complete one" ""
+    rm "$file"
+  done
+  # GitHub didn't always note a checksum. The bytes say it as well.
+  touch "$W/no_digest"; printf 'a d' > "$file"
+  yes "without a checksum from GitHub" store_it; gone no_digest "$sum.dmg"
+  # Everything that isn't certain stays.
+  stays() { no "$1" store_it; says "$2"; gone "$1" ""; }
+  echo other bytes.. | head -c $size > "$file"; stays "as long, but other bytes" "Nothing was removed"
+  printf 'b d' > "$file"; stays "not the beginning of our file" "Nothing was removed"
+  printf 'a d' > "$file"
+  echo them > "$W/uploader"; stays "somebody else's" "Nothing was removed"; rm "$W/uploader"
+  touch "$W/cut_short"; stays "can't be read whole" "Nothing was removed"; rm "$W/cut_short"
+  touch "$W/api_down"; stays "GitHub doesn't say" "Nothing was removed"; rm "$W/api_down"
+  no "a download never removes" asset "$W/out" $size "$sum" dmg; gone download ""
+  yes "after all that" store_it; gone partial "$sum.dmg"
 }
 
 try_fetches_back() { change; yes "nightly" release publish nightly; rm -rf "$W/store/dmg"; change; yes "without the copies" release publish nightly; sound; same "copies again" "$(ls "$W/store/dmg" | wc -l | tr -d ' ')" 3; }
