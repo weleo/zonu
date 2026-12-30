@@ -23,13 +23,16 @@ cd "$(dirname "$0")/.."
 # Another address is for rehearsals, with a stand-in for vercel.
 site=${ZONU_SITE:-https://zo.nu}
 usage() { echo "usage: ./site/deploy.sh [--dry-run]" >&2; exit 2; }
-dry=; as_live=; at=; trial_channel=; trial_dir=
+dry=; as_live=; at=; trial_channel=; trial_dir=; repair=
 while [ $# -gt 0 ]; do case $1 in
   --dry-run) dry=1 ;;
   --trial)
     [ -n "$dry" ] && [[ ${2:-} =~ ^(stable|nightly)$ ]] && [ -n "${3:-}" ] || usage
     trial_channel=$2; trial_dir=$3; shift 2 ;;
   --as-live) as_live=1 ;;
+  --repair-list)
+    [ -n "$as_live" ] && [ -z "$repair" ] && [ -n "${2:-}" ] && [ -n "${4:-}" ] || usage
+    repair=$2; withdrawing=$3; version=$4; shift 3 ;;
   --at) shift; at=${1:-}; [ -n "$at" ] || usage ;;
   *) usage ;;
 esac; shift; done
@@ -156,12 +159,17 @@ fi
 jq -e 'all(.releases[]; .url | test("^https://[^/]+/downloads/[^/]+$"))' "$work/releases.json" > /dev/null || stop "$list has a url outside /downloads/."
 export ZONU_RELEASES_FILE=$work/releases.json
 
+prior=$work/live/releases.json
+if [ -n "$repair" ]; then
+  confirm_withdrawal "$repair" "$withdrawing" "$version"
+  prior=$store/online/releases.json
+fi
 new_stable=
-if [ -f "$work/live/releases.json" ]; then
+if [ -f "$prior" ]; then
   [ "$before" != none ] || stop "Vercel says that nothing is online, but there is a list of releases at $site, or was: $store/online. Look at that first. If it was taken down on purpose, delete that folder."
   # No download that is out may change, vanish or go back, whatever main says.
-  keeper moves "$work/live/releases.json" "$work/releases.json" >&2 || stop "What is online can't become what is on main."
-  [ -z "$(jq -r --slurpfile live "$work/live/releases.json" '[.releases[] | select(.channel == "stable") | .version] - [$live[0].releases[].version] | .[]' "$work/releases.json")" ] || new_stable=1
+  keeper moves "$prior" "$work/releases.json" >&2 || stop "What is online can't become what is on main."
+  [ -z "$(jq -r --slurpfile live "$prior" '[.releases[] | select(.channel == "stable") | .version] - [$live[0].releases[].version] | .[]' "$work/releases.json")" ] || new_stable=1
 else
   # Nothing is online yet. What goes there first is one stable version, with the pages of main.
   keeper check >&2 || stop "Something is wrong with $list on main."
@@ -243,7 +251,7 @@ remember() {
   [ ! -d "$built/updates" ] || cp -R "$built/updates" "$store/online/"
 }
 
-if cmp -s "$work/live/releases.json" "$built/releases.json" && cmp -s "$work/live/commit.txt" "$built/commit.txt" && served; then
+if [ -z "$unexpected_feed" ] && cmp -s "$work/live/releases.json" "$built/releases.json" && cmp -s "$work/live/commit.txt" "$built/commit.txt" && served; then
   remember
   echo "Online already, and every download matches its checksum."; exit
 fi
