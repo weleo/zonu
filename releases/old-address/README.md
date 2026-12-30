@@ -1,7 +1,7 @@
 # The old address
 
 Zonu was called Ding until 0.1.0, and Ding had an address of its own. `vercel.json` forwards everything there to
-[zo.nu](https://zo.nu), except `/Ding.dmg`. That file stays what it always was and is never replaced by Zonu's.
+[zo.nu](https://zo.nu), each page to the same page there, except `/Ding.dmg`. That file stays what it always was and is never replaced by Zonu's.
 
 Nothing uses this yet, and no script does it. It goes online by hand, once zo.nu works and Leonard says so.
 
@@ -15,5 +15,5 @@ Nothing uses this yet, and no script does it. It goes online by hand, once zo.nu
 
 To undo it: `vercel rollback` in that folder.
 
-The forwarding is temporary (307) at first. After some weeks `permanent` can become `true` (308). Browsers remember that
-one, so it can't be taken back everywhere.
+The forwarding is permanent (308). That tells search engines that zo.nu is the site now, and not a second one beside it.
+Browsers remember it, so it can't be taken back everywhere: do this only when zo.nu is online and right.

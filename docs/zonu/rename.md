@@ -367,7 +367,7 @@ fi
 ```json
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "redirects": [{ "source": "/((?!Ding\\.dmg$).*)", "destination": "https://zo.nu/$1", "permanent": false }]
+  "redirects": [{ "source": "/((?!Ding\\.dmg$).*)", "destination": "https://zo.nu/$1", "permanent": true }]
 }
 ```
 
@@ -454,7 +454,7 @@ None of this is part of the pull request. In this order; each needs Leonard's ow
 | 4 | Tag `v0.2.0`, build and verify | 1 to 3, the notes are dated | `git tag -a`, `git push origin v0.2.0`, `./releases/release.sh build stable v0.2.0`, `verify` | delete the tag, as long as nothing is published |
 | 5 | Measure that image | 4, a Mac nobody uses for one to two hours, Ding and Zonu quit | `./tools/speed.sh --release v0.2.0`, then a pull request with `docs/speed.json` and `docs/speed/` | leave it out. The website then says nothing about speed, and that is fine |
 | 6 | First publication | 3, 4, and 5 if wanted | `publish stable v0.2.0 --dry-run`, look at `build/site`, then without `--dry-run`. **It pushes a commit with the record to `main`** | before a second version there is no older one, and `rollback` refuses. Then: `vercel remove` for the deployment, or a fixed 0.2.1. The record in the list stays for good |
-| 7 | Forward the old address | 6, and zo.nu works | from a folder with `releases/old-address/vercel.json` and the original `Ding.dmg` (check its SHA-256): `vercel link --project ding`, first a preview, then `--prod`. Temporary (307) for some weeks, permanent (308) later | `vercel rollback` in the project `ding`. A 308 stays in browsers, that is why it comes late |
+| 7 | Forward the old address | 6, and zo.nu works | from a folder with `releases/old-address/vercel.json` and the original `Ding.dmg` (check its SHA-256): `vercel link --project ding`, first a preview, then `--prod`. Permanent (308), page by page, or search engines go on showing the old site beside the new one. So before zo.nu is announced, but only once it is right | `vercel rollback` in the project `ding`. A 308 stays in browsers |
 | 8 | Make the repository public | rows 3, 4, 6b, 9, 18, 19 of `docs/open-source-checklist.md` | GitHub → Settings → Danger Zone | private again, but copies stay out |
 | 9 | Private vulnerability reporting | right after 8, before anybody is told | GitHub → Settings → Advanced Security → Enable. Until then the link in `SECURITY.md` leads nowhere | switch it off |
 | 10 | After 8: allow links to `github.com/weleo/zonu` on the website | 8 | `tools/links.blood` `names_repository` and its tests; then source, licence and "open source" from copy.md | revert |
