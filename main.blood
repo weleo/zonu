@@ -55,11 +55,11 @@ fn creep(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, x: f32, y: f32, last: u6
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Live, zonu.host.Mac, zonu.handout.Paper, zonu.previews.Lens, zonu.drops.Zone, zonu.restore.Dialog, zonu.access.Mac } { run() }
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.WindowHost, ui.MacUnsafeHost, zonu.wall.Metal, ui.desktop.Host.Live, zonu.host.Mac, zonu.handout.Paper, zonu.previews.Lens, zonu.drops.Zone, zonu.restore.Dialog, zonu.access.Mac } { run() }
 }
 
 fn run() -> u8 needs {
-    std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, zonu.host.Mac, zonu.handout.Paper, zonu.previews.Lens, zonu.drops.Zone, zonu.restore.Dialog, zonu.access.Mac
+    std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.MacUnsafeHost, zonu.wall.Metal, ui.desktop.Host, zonu.host.Mac, zonu.handout.Paper, zonu.previews.Lens, zonu.drops.Zone, zonu.restore.Dialog, zonu.access.Mac
 } {
     let jobs = std.sync.Channel.new<zonu.previews.Job>(1)
     defer std.sync.Channel.release(move jobs)
@@ -99,8 +99,8 @@ fn run() -> u8 needs {
         }
         // The wallpaper takes longer than all other pictures together. Paint it while macOS sets up the window.
         let scene = book.prefs.scene
-        let early = Option.Some(fork { zonu.scenes.paint(scene, zonu.host.WALL_W, zonu.host.WALL_H) })
-        defer { if move early is .Some(task) { let _ = std.tasks.Task.join_ok(move task) } }
+        let early = Option.Some(fork { zonu.wall.paint(scene, zonu.host.WALL_W, zonu.host.WALL_H) })
+        defer { if move early is .Some(task) { zonu.wall.discard(std.tasks.Task.join_ok(move task)) } }
         let a = zonu.App { book: move book, today, minute, month: zonu.dates.first_of_month(today), colors: zonu.host.colors(), home: zonu.tilde(dir, std.sys.home_dir() ?? "") }
 
         let source = home.source()
@@ -160,6 +160,7 @@ fn run() -> u8 needs {
                     sh.on_change({ info => zonu.Msg.Bar { act: .Held { on: info.focused } } })
                 }
                 if a.settings || shown {
+                    let _ = zonu.host.Mac.settings_surface(if a.settings { 1 } else { 0 })
                     sh.window_with(.Settings, zonu.settings_view.TABS[a.tab.ix()].0, zonu.host.settings_window(a))
                     sh.on_close(.Settings { open: false })
                 }
@@ -222,14 +223,19 @@ fn run() -> u8 needs {
                 let first = painted is .None
                 let up = r.with_window(.Main) { mut w =>
                     if first { zonu.host.hang_pictures(mut w, mut a.pictures) }
-                    // By now another scene may have been chosen.
-                    let px = match move early { .Some(task) => std.tasks.Task.join_ok(move task), .None => [] }
-                    early = .None
-                    if !px.is_empty() && a.book.prefs.scene == scene {
-                        a.pictures.wall = w.replace_image(a.pictures.wall, px, zonu.host.WALL_W, zonu.host.WALL_H)
-                    } else {
-                        zonu.host.hang_wall(mut w, mut a.pictures, a.book.prefs.scene)
+                    let chosen = a.book.prefs.scene
+                    let wall = match move early {
+                        .Some(task) => {
+                            let ready = std.tasks.Task.join_ok(move task)
+                            if chosen == scene { move ready } else {
+                                zonu.wall.discard(move ready)
+                                zonu.wall.paint(chosen, zonu.host.WALL_W, zonu.host.WALL_H)
+                            }
+                        }
+                        .None => zonu.wall.paint(chosen, zonu.host.WALL_W, zonu.host.WALL_H)
                     }
+                    early = .None
+                    zonu.wall.hang(mut w, mut a.pictures, move wall, chosen)
                 }
                 if up {
                     painted = .Some(a.book.prefs.scene)
@@ -286,7 +292,8 @@ fn run() -> u8 needs {
                 r.invalidate(.Settings)
             } else if a.want_settings {
                 a.want_settings = false
-                r.with_window(.Settings) { mut w => w.set_visible(true) }
+                // Only raise a window that is already visible. Blood paints a hidden one before revealing it.
+                if zonu.host.Mac.settings_surface(1) == 1 { r.with_window(.Settings) { mut w => w.set_visible(true) } }
             }
             let due = a.count(.Today).0
             if due != badge {
