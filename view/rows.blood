@@ -78,6 +78,26 @@ fn blank(mut v: ui.View<zonu.Msg>, name: str, key: u64, n: u64) {
     if n > 0 { v.col_at(name, key, ui.Box { h: zonu.look.fixed(n.to_f32() * zonu.ROW_STEP - GAP) }) { _ => } }
 }
 
+/// The wallpaper and the shields behind the toolbar and panels take clicks. Blood
+/// also includes them at the start of its Tab order. Skip this run in both directions.
+fn past_picture(w: ui.Scene<zonu.Msg>, id: ui.Id, before: ui.Id) -> ui.Id {
+    let d = w.slab.v.decl
+    let (.Some(root), .Some(i)) = (d.find(ui.key("root").child("picture")), d.find(id)) else { return id }
+    let end = d.end[root.to_u64()]
+    if i < root || i >= end { return id }
+    let first = ui.NO_KEY
+    let last = ui.NO_KEY
+    for tab in w.routing.displayed.tabs {
+        let key = ui.Id { bits: tab.owner.key }
+        if first.is_none() {
+            if (d.find(key) ?? ui.NO_NODE) < end { continue }
+            first = key
+        }
+        last = key
+    }
+    if before == first { last } else { first }
+}
+
 /// Which direct child of the list owns this control, if any.
 fn owner(d: ui.engine.Decl, page: ui.Id, id: ui.Id) -> ui.Id {
     let .Some(root) = d.find(page) else { return ui.NO_KEY }
@@ -85,6 +105,24 @@ fn owner(d: ui.engine.Decl, page: ui.Id, id: ui.Id) -> ui.Id {
     if i <= root || i >= d.end[root.to_u64()] { return ui.NO_KEY }
     while d.parent[i.to_u64()] != root { i = d.parent[i.to_u64()] }
     d.id[i.to_u64()]
+}
+
+/// Tab and VoiceOver can also go to a control inside a row. Bring it clear of the
+/// toolbar, with enough of its neighbours showing for Tab to reach them next.
+fn follow_focus(mut w: ui.Scene<zonu.Msg>, page: ui.Id, id: ui.Id) -> bool {
+    let d = w.slab.v.decl
+    let .Some(i) = d.find(id) else { return false }
+    for scroll in [page, zonu.sidebar.rows()] {
+        let .Some(root) = d.find(scroll) else { continue }
+        if i <= root || i >= d.end[root.to_u64()] { continue }
+        let (.Some(r), .Some(p), .Some(range)) = (w.rect_of(id), w.rect_of(scroll), w.scroll_range_of(scroll)) else { return false }
+        let edge = if scroll == page { zonu.ROW_STEP } else { zonu.LINE_H }
+        let top = r.y - p.y
+        let end = top + r.h + if scroll == page { BELOW } else { edge }
+        let delta = if top < edge { top - edge } else { std.f32.max(end - p.h, 0.0) }
+        return delta != 0.0 && w.eph.scroll_by(scroll, delta, range.most, w.now_ns)
+    }
+    false
 }
 
 /// Keeps what is drawn in step with the scrolling, and brings the row in `a.reveal_row` into view.
@@ -98,12 +136,21 @@ pub fn follow(mut a: zonu.App, mut w: ui.Scene<zonu.Msg>) -> bool {
         a.end_peek(0)
         moved = true
     }
-    let focus = w.focused()
+    let row = std.mem.replace(mut a.reveal_row, 0)
+    let focus = if w.eph.pointer_focus { ui.NO_KEY } else { w.focused() }
     if focus != a.rows_focus {
+        if !focus.is_none() {
+            let to = past_picture(w, focus, a.rows_focus)
+            if to != focus {
+                zonu.access.route(mut w, mut a, .Main, to, .Focus)
+                focus = w.focused()
+                moved = true
+            }
+        }
         a.rows_focus = focus
         a.focused_row = if focus.is_none() { ui.NO_KEY } else { owner(w.slab.v.decl, page, focus) }
+        if row == 0 && !focus.is_none() && follow_focus(mut w, page, focus) { moved = true }
     }
-    let row = std.mem.replace(mut a.reveal_row, 0)
     if row != 0 && w.scroll_range_of(page) is .Some(range) {
         let at = w.scroll_of(page)
         let to = match (w.rect_of(a.row_id(row)), w.rect_of(page)) {
@@ -112,9 +159,18 @@ pub fn follow(mut a: zonu.App, mut w: ui.Scene<zonu.Msg>) -> bool {
                 if y - ABOVE < at { y - ABOVE } else { std.f32.max(at, y + r.h + BELOW - range.height) }
             }
             // Too far away to be drawn, so go by the count and put it in the middle.
-            _ => a.visible().find_index({ x => x == row }).unwrap_or(0).to_f32() * zonu.ROW_STEP - range.height / 2.0
+            _ => zonu.page.row_top(a, row) - range.height / 2.0
         }
         if to != at && w.eph.scroll_by(page, to - at, range.most, w.now_ns) { moved = true }
+        // A jump can arrive before its target has been drawn. Retry on the
+        // frame that brings it into view, unless focus has already moved on.
+        if w.focused().is_none() {
+            let target = a.row_id(row)
+            if w.control(target) is .Some(_) {
+                zonu.access.route(mut w, mut a, .Main, target, .Focus)
+                moved = true
+            } else if moved { a.reveal_row = row }
+        }
     }
     let at = w.scroll_of(page)
     let key = a.place_key()
