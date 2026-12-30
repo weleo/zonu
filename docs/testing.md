@@ -11,7 +11,7 @@ Once the repository is public, the same commands and `./mac/bundle.sh` run on Gi
 [check.yml](../.github/workflows/check.yml).
 
 `./mac/bundle_test.sh` and `./releases/release_test.sh` try the scripts that build and publish, with stand-ins for everything real. Run them after
-changing one of those: they take a few seconds and about half a minute.
+changing one of those: they take a few seconds and about half a minute. `./mac/menu_test.sh` tries `mac/menu.m` on a made-up menu bar, in a second.
 
 `./site/rehearse.sh` tries the rules of the website, `site/vercel.json` and `releases/old-address/vercel.json`, on this Mac: [seo.md](seo.md).
 

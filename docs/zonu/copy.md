@@ -273,7 +273,7 @@ Lists stay: Groceries (Bread, Coffee beans, Apples), Movies to watch (Paddington
 In German:
 
 1. Hak das hier ab und hör hin
-2. Tippe oben «Morgen Grosi anrufen» ein ★
+2. Tipp oben «Morgen Grosi anrufen» ein ★
 3. Doppelklick auf ein To-do: für Datum, Schritte oder Notiz *(due today)*
 4. Drück ⌃⌥W in einer anderen App und schreib ein To-do auf
 5. Such dir unten bei «Bild» ein anderes aus
