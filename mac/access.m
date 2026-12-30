@@ -1,0 +1,344 @@
+// AppKit needs real NSAccessibility objects with stable identities for the controls
+// drawn into a single Metal view. Queries never call into a drawing or editing turn.
+#import <AppKit/AppKit.h>
+#import <objc/runtime.h>
+
+void zonu_wake(void);
+
+// The wire layout of ui.engine.A11yNode. Coordinates are in window points from the top.
+typedef struct {
+    uint64_t key, parent;
+    float x, y, w, h;
+    uint32_t label, length, value, size, index, count;
+    uint8_t role, flags;
+    uint16_t reserved;
+    uint32_t padding;
+} Node;
+_Static_assert(sizeof(Node) == 64, "ui.engine.A11yNode");
+enum { Group, Grid, Scroll, List, Row, Heading, Label, Button, Field, Check, Dialog,
+       Embed, Radio, Image, Area, Toolbar, Menu, Search, Folder };
+enum { Checked = 1, Expanded = 2, Selected = 4, Disabled = 8, Context = 64 };
+enum { FocusAction, PressAction, MenuAction };
+
+// Blood 0.0.26 creates this view itself (ui/mac/shell_mac.m).
+@interface UiMetalView : NSView <NSTextInputClient>
+@property(nonatomic, assign) uint64_t shellHandle;
+@end
+
+@class ZonuElement;
+@interface ZonuSurface : NSView <NSAccessibilityCustomRotorItemSearchDelegate>
+@property(weak) NSView<NSTextInputClient> *input;
+@property BOOL requested;
+@property NSDictionary<NSNumber *, ZonuElement *> *elements;
+@property NSArray *roots;
+@property NSArray<ZonuElement *> *order;
+@property(weak) ZonuElement *focused;
+@property NSMutableArray<ZonuElement *> *queue;
+@property NSMutableArray<NSNumber *> *actions;
+@property NSRect ring;
+@end
+
+@interface ZonuElement : NSAccessibilityElement
+@property(weak) ZonuSurface *surface;
+@property uint64_t key;
+@property uint8_t kind;
+@property BOOL context;
+@property NSRect box;
+@property NSRange selection;
+- (BOOL)send:(uint8_t)action;
+@end
+
+static BOOL asked;
+static NSMapTable<NSNumber *, ZonuSurface *> *surfaces;
+
+// AppKit asks the view under the pointer and the first responder directly, even if
+// that view is not an accessibility element. Forward just these two queries on the
+// requesting window's view. Leave all event handling and the other windows alone.
+@interface ZonuInput : UiMetalView
+@end
+@implementation ZonuInput
+- (id)accessibilityHitTest:(NSPoint)p {
+    return [[surfaces objectForKey:@(self.shellHandle)] accessibilityHitTest:p] ?: [super accessibilityHitTest:p];
+}
+- (id)accessibilityFocusedUIElement {
+    return [[surfaces objectForKey:@(self.shellHandle)] accessibilityFocusedUIElement] ?: [super accessibilityFocusedUIElement];
+}
+@end
+
+@implementation ZonuSurface
+- (void)reshow:(NSNotification *)note {
+    if (!NSIsEmptyRect(_ring)) self.needsDisplay = YES;
+    if (_requested) {
+        if (self.window.keyWindow) NSApp.accessibilityApplicationFocusedUIElement = self.focused;
+        else if (NSApp.accessibilityApplicationFocusedUIElement == self.focused)
+            NSApp.accessibilityApplicationFocusedUIElement = nil;
+    }
+}
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)p { return nil; }
+- (BOOL)isAccessibilityElement { return YES; }
+- (NSAccessibilityRole)accessibilityRole { return NSAccessibilityGroupRole; }
+- (NSArray *)accessibilityChildren {
+    if (!_requested) {
+        _requested = asked = YES;
+        // An ivar-free subclass on this instance only. Never replace a KVO or other subclass.
+        if (object_getClass(self.input) == UiMetalView.class &&
+            class_getInstanceSize(ZonuInput.class) == class_getInstanceSize(UiMetalView.class))
+            object_setClass(self.input, ZonuInput.class);
+        self.accessibilityCustomRotors = @[
+            [[NSAccessibilityCustomRotor alloc] initWithRotorType:NSAccessibilityCustomRotorTypeList itemSearchDelegate:self],
+            [[NSAccessibilityCustomRotor alloc] initWithRotorType:NSAccessibilityCustomRotorTypeTextField itemSearchDelegate:self]
+        ];
+        _queue = [NSMutableArray new];
+        _actions = [NSMutableArray new];
+        zonu_wake();
+    }
+    return _roots ?: @[];
+}
+// Use the system's localized names. Search in reading order, within the active dialog if any.
+- (NSAccessibilityCustomRotorItemResult *)rotor:(NSAccessibilityCustomRotor *)rotor
+                    resultForSearchParameters:(NSAccessibilityCustomRotorSearchParameters *)p {
+    BOOL forward = p.searchDirection == NSAccessibilityCustomRotorSearchDirectionNext;
+    id start = p.currentItem.targetElement;
+    NSInteger at = start ? [self.order indexOfObjectIdenticalTo:start] : NSNotFound;
+    if (at == NSNotFound) at = forward ? -1 : (NSInteger)self.order.count;
+    while (true) {
+        at += forward ? 1 : -1;
+        if (at < 0 || at >= (NSInteger)self.order.count) return nil;
+        ZonuElement *el = self.order[at];
+        if (rotor.type == NSAccessibilityCustomRotorTypeList ? el.kind != List :
+            (el.kind != Field && el.kind != Search && el.kind != Area)) continue;
+        if (p.filterString.length && ![el.accessibilityLabel localizedCaseInsensitiveContainsString:p.filterString]) continue;
+        return [[NSAccessibilityCustomRotorItemResult alloc] initWithTargetElement:el];
+    }
+}
+- (id)accessibilityFocusedUIElement { return self.focused ?: self; }
+- (id)accessibilityHitTest:(NSPoint)p {
+    for (ZonuElement *el in self.accessibilityChildren.reverseObjectEnumerator)
+        if (NSPointInRect(p, el.accessibilityFrame)) return [el accessibilityHitTest:p];
+    return self;
+}
+- (void)drawRect:(NSRect)dirty {
+    if (NSIsEmptyRect(_ring) || !self.window.keyWindow) return;
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(_ring, 1.5, 1.5) xRadius:4 yRadius:4];
+    [NSColor.windowBackgroundColor setStroke];
+    path.lineWidth = 4;
+    [path stroke];
+    [NSColor.keyboardFocusIndicatorColor setStroke];
+    path.lineWidth = 2.5;
+    [path stroke];
+}
+@end
+
+@implementation ZonuElement
+- (BOOL)accessibilityNotifiesWhenDestroyed { return YES; }
+- (NSRect)accessibilityFrame {
+    return [self.surface.window convertRectToScreen:[self.surface convertRect:self.box toView:nil]];
+}
+- (id)accessibilityHitTest:(NSPoint)p {
+    for (ZonuElement *el in self.accessibilityChildren.reverseObjectEnumerator)
+        if (NSPointInRect(p, el.accessibilityFrame)) return [el accessibilityHitTest:p];
+    return self;
+}
+- (BOOL)isAccessibilityFocused { return self.surface.window.keyWindow && self.surface.focused == self; }
+- (void)setAccessibilityFocused:(BOOL)yes { if (yes && !self.isAccessibilityFocused) [self send:FocusAction]; }
+- (BOOL)accessibilityPerformPress { return [self send:PressAction]; }
+- (BOOL)accessibilityPerformShowMenu { return self.context ? [self send:MenuAction] : self.kind == Menu && [self send:PressAction]; }
+- (BOOL)isAccessibilitySelectorAllowed:(SEL)sel {
+    // Edits go through the focused text client. The snapshot itself is read-only.
+    if (sel == @selector(setAccessibilityValue:) || sel == @selector(setAccessibilitySelectedTextRange:) ||
+        sel == @selector(setAccessibilitySelectedText:) || sel == @selector(setAccessibilitySelected:) ||
+        sel == @selector(setAccessibilityExpanded:) || sel == @selector(setAccessibilitySelectedChildren:)) return NO;
+    if (sel == @selector(accessibilitySelectedTextRange) || sel == @selector(accessibilitySelectedText)
+        || sel == @selector(accessibilityStringForRange:) || sel == @selector(accessibilityNumberOfCharacters))
+        return self.kind == Field || self.kind == Search || self.kind == Area;
+    if (sel == @selector(accessibilityPerformShowMenu)) return self.context || self.kind == Menu;
+    if (sel == @selector(accessibilityPerformPress) || sel == @selector(setAccessibilityFocused:)) {
+        switch (self.kind) {
+            case Row: case Button: case Check: case Radio: case Menu: case Folder: return YES;
+            case Field: case Search: case Area: return sel == @selector(setAccessibilityFocused:);
+            default: return NO;
+        }
+    }
+    return [super isAccessibilitySelectorAllowed:sel];
+}
+- (BOOL)send:(uint8_t)action {
+    ZonuSurface *s = self.surface;
+    if (![self isAccessibilitySelectorAllowed:action != FocusAction ? @selector(accessibilityPerformPress) : @selector(setAccessibilityFocused:)] ||
+        !s.window.visible || !self.isAccessibilityEnabled || s.elements[@(self.key)] != self) return NO;
+    [s.queue addObject:self];
+    [s.actions addObject:@(action)];
+    zonu_wake();
+    return YES;
+}
+- (NSRange)accessibilitySelectedTextRange { return self.selection; }
+- (NSInteger)accessibilityNumberOfCharacters { return [self.accessibilityValue isKindOfClass:NSString.class] ? [(NSString *)self.accessibilityValue length] : 0; }
+- (NSString *)accessibilityStringForRange:(NSRange)range {
+    NSString *text = self.accessibilityValue;
+    if (![text isKindOfClass:NSString.class] || range.location > text.length || range.length > text.length - range.location) return nil;
+    return [text substringWithRange:range];
+}
+- (NSString *)accessibilitySelectedText { return [self accessibilityStringForRange:self.selection]; }
+@end
+
+void zonu_ax_attach(uint64_t handle) {
+    for (NSWindow *window in NSApp.windows) {
+        for (NSView *view in window.contentView.subviews) {
+            if (![view isKindOfClass:UiMetalView.class] || [(UiMetalView *)view shellHandle] != handle) continue;
+            ZonuSurface *s = [[ZonuSurface alloc] initWithFrame:view.frame];
+            s.input = (id)view;
+            s.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            [window.contentView addSubview:s];
+            if (!surfaces) surfaces = [NSMapTable strongToWeakObjectsMapTable];
+            [surfaces setObject:s forKey:@(handle)];
+            for (NSNotificationName name in @[NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification])
+                [NSNotificationCenter.defaultCenter addObserver:s selector:@selector(reshow:) name:name object:window];
+            return;
+        }
+    }
+}
+
+bool zonu_ax_asked(void) { return asked; }
+bool zonu_ax_wanted(uint64_t handle) { return [surfaces objectForKey:@(handle)].requested; }
+
+void zonu_ax_ring(uint64_t handle, float x, float y, float w, float h) {
+    ZonuSurface *s = [surfaces objectForKey:@(handle)];
+    [s setNeedsDisplayInRect:NSInsetRect(s.ring, -2, -2)];
+    s.ring = NSMakeRect(x,y,w,h);
+    [s setNeedsDisplayInRect:NSInsetRect(s.ring, -2, -2)];
+}
+
+uint64_t zonu_ax_action(uint64_t handle, uint8_t *action) {
+    ZonuSurface *s = [surfaces objectForKey:@(handle)];
+    while (s.queue.count) {
+        ZonuElement *el = s.queue.firstObject;
+        *action = s.actions.firstObject.unsignedCharValue;
+        [s.queue removeObjectAtIndex:0];
+        [s.actions removeObjectAtIndex:0];
+        if (s.elements[@(el.key)] == el && el.isAccessibilityEnabled) return el.key;
+    }
+    return 0;
+}
+
+static NSAccessibilityRole role(uint8_t kind) {
+    switch (kind) {
+        case List: return NSAccessibilityListRole;
+        case Row: return NSAccessibilityRowRole;
+        case Heading: if (@available(macOS 26, *)) return NSAccessibilityHeadingRole;
+                      return NSAccessibilityStaticTextRole;
+        case Label: return NSAccessibilityStaticTextRole;
+        case Button: return NSAccessibilityButtonRole;
+        case Field: case Search: return NSAccessibilityTextFieldRole;
+        case Check: return NSAccessibilityCheckBoxRole;
+        case Radio: return NSAccessibilityRadioButtonRole;
+        case Area: return NSAccessibilityTextAreaRole;
+        case Toolbar: return NSAccessibilityToolbarRole;
+        case Menu: return NSAccessibilityPopUpButtonRole;
+        case Folder: return NSAccessibilityDisclosureTriangleRole;
+        case Image: return NSAccessibilityImageRole;
+        default: return NSAccessibilityGroupRole;
+    }
+}
+
+static NSString *text(const uint8_t *bytes, size_t size, uint32_t at, uint32_t len) {
+    if (!len || at > size || len > size - at) return @"";
+    return [[NSString alloc] initWithBytes:bytes + at length:len encoding:NSUTF8StringEncoding] ?: @"";
+}
+
+void zonu_ax_show(uint64_t handle, const Node *nodes, size_t count, const uint8_t *bytes, size_t size,
+                  uint64_t focus, uint64_t start, uint64_t end) {
+    ZonuSurface *s = [surfaces objectForKey:@(handle)];
+    if (!s.requested) return;
+    NSMutableArray *order = [NSMutableArray arrayWithCapacity:count];
+    NSMutableDictionary *next = [NSMutableDictionary new];
+    NSMutableDictionary<NSNumber *, NSMutableArray *> *children = [NSMutableDictionary new];
+    NSMutableArray *changed = [NSMutableArray new], *selection = [NSMutableArray new];
+    NSMutableArray *picks = [NSMutableArray new], *names = [NSMutableArray new];
+    BOOL layout = count != s.elements.count;
+    ZonuElement *previous = s.focused;
+    for (size_t i = 0; i < count; i++) {
+        Node n = nodes[i];
+        NSNumber *key = @(n.key), *parent = @(n.parent);
+        ZonuElement *el = s.elements[key];
+        if (!el) {
+            el = [ZonuElement new];
+            el.key = n.key;
+            el.surface = s;
+            layout = YES;
+        }
+        next[key] = el;
+        [order addObject:el];
+        if (!children[parent]) children[parent] = [NSMutableArray new];
+        [children[parent] addObject:el];
+        NSString *name = text(bytes,size,n.label,n.length);
+        NSString *value = text(bytes,size,n.value,n.size);
+        BOOL label = n.role == Label || n.role == Heading;
+        BOOL editor = n.role == Field || n.role == Area || n.role == Search;
+        BOOL check = n.role == Check || n.role == Radio || n.role == Folder;
+        id content = label ? name : check ? @((n.flags & (n.role == Folder ? Expanded : Checked)) != 0) :
+                     editor || value.length ? value : nil;
+        NSRange range = NSMakeRange(NSNotFound, 0);
+        if (editor && focus == n.key) {
+            if (n.role == Area && start <= end && end <= n.size) {
+                NSUInteger loc = text(bytes,size,n.value,(uint32_t)start).length;
+                range = NSMakeRange(loc, text(bytes,size,n.value,(uint32_t)end).length - loc);
+            } else range = s.input.selectedRange;
+        }
+        NSRect box = NSMakeRect(n.x,n.y,n.w,n.h);
+        if (!NSEqualRects(el.box, box) || el.kind != n.role) layout = YES;
+        if (s.elements[key]) {
+            if (content != el.accessibilityValue && ![content isEqual:el.accessibilityValue]) [changed addObject:el];
+            if (!label && ![name isEqual:el.accessibilityLabel]) [names addObject:el];
+            if (editor && !NSEqualRanges(el.selection, range)) [selection addObject:el];
+        }
+        el.kind = n.role;
+        el.context = (n.flags & Context) != 0;
+        el.box = box;
+        el.selection = range;
+        el.accessibilityParent = next[parent] ?: s;
+        el.accessibilityRole = role(n.role);
+        el.accessibilitySubrole = n.role == Search ? NSAccessibilitySearchFieldSubrole :
+            n.role == Dialog ? NSAccessibilityDialogSubrole : nil;
+        el.accessibilityLabel = label ? nil : name;
+        el.accessibilityValue = content;
+        el.accessibilityEnabled = !(n.flags & Disabled);
+        el.accessibilitySelected = (n.flags & Selected) != 0;
+        el.accessibilityExpanded = (n.flags & Expanded) != 0;
+        el.accessibilityIndex = n.index ? n.index - 1 : children[parent].count - 1;
+    }
+    for (NSNumber *key in next) {
+        ZonuElement *el = next[key];
+        el.accessibilityChildren = children[key] ?: @[];
+        if (el.kind == List) {
+            NSMutableArray *selected = [NSMutableArray new];
+            NSMutableArray *visible = [NSMutableArray new];
+            for (ZonuElement *child in children[key]) {
+                if (child.isAccessibilitySelected) [selected addObject:child];
+                if (NSIntersectsRect(el.box, child.box)) [visible addObject:child];
+            }
+            el.accessibilityVisibleChildren = visible;
+            if (s.elements[key] && ![selected isEqual:el.accessibilitySelectedChildren]) [picks addObject:el];
+            el.accessibilitySelectedChildren = selected;
+        }
+    }
+    NSDictionary *old = s.elements;
+    s.elements = next;
+    s.order = order;
+    s.roots = children[@0] ?: @[];
+    s.focused = next[@(focus)];
+    for (NSNumber *key in old) if (!next[key]) {
+        ZonuElement *gone = old[key];
+        gone.surface = nil;
+        gone.accessibilityParent = nil;
+        NSAccessibilityPostNotification(gone, NSAccessibilityUIElementDestroyedNotification);
+    }
+    if (layout) NSAccessibilityPostNotification(s, NSAccessibilityLayoutChangedNotification);
+    for (id el in picks) NSAccessibilityPostNotification(el, NSAccessibilitySelectedChildrenChangedNotification);
+    for (id el in names) NSAccessibilityPostNotification(el, NSAccessibilityTitleChangedNotification);
+    for (id el in changed) NSAccessibilityPostNotification(el, NSAccessibilityValueChangedNotification);
+    for (id el in selection) NSAccessibilityPostNotification(el, NSAccessibilitySelectedTextChangedNotification);
+    if (previous != s.focused && s.window.keyWindow) {
+        NSApp.accessibilityApplicationFocusedUIElement = s.focused;
+        NSAccessibilityPostNotification(s.focused ?: s, NSAccessibilityFocusedUIElementChangedNotification);
+    }
+}

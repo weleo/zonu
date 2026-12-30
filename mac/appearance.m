@@ -1,4 +1,4 @@
-// Tells Zonu whether the Mac is light or dark, and wakes its event loop when that changes.
+// Tells Zonu about the Mac's appearance and display settings, waking the event loop on a change.
 // The toolkit gives each window a look of its own but never reports the system's.
 #import <AppKit/AppKit.h>
 
@@ -20,14 +20,29 @@ void zonu_wake(void) {
 }
 @end
 
+// Read these once and on notification, never per frame. Bit 0 is for the appearance.
+static uint32_t display_options(NSWorkspace *workspace) {
+    return (workspace.accessibilityDisplayShouldReduceMotion ? 2u : 0u)
+         | (workspace.accessibilityDisplayShouldIncreaseContrast ? 4u : 0u)
+         | (workspace.accessibilityDisplayShouldReduceTransparency ? 8u : 0u);
+}
+
 // Main thread only, like everything in AppKit.
-uint32_t zonu_is_dark(void) {
+uint32_t zonu_appearance(void) {
     static ZonuAppearance *watcher;
+    static uint32_t options;
     NSApplication *app = [NSApplication sharedApplication];
     if (!watcher) {
         watcher = [ZonuAppearance new];
         [app addObserver:watcher forKeyPath:@"effectiveAppearance" options:0 context:NULL];
+        NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+        [workspace.notificationCenter addObserverForName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+                options = display_options(NSWorkspace.sharedWorkspace);
+                zonu_wake();
+            }];
+        options = display_options(workspace);
     }
     NSAppearanceName name = [app.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
-    return [name isEqualToString:NSAppearanceNameDarkAqua] ? 1u : 0u;
+    return options | ([name isEqualToString:NSAppearanceNameDarkAqua] ? 1u : 0u);
 }
