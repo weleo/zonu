@@ -127,6 +127,8 @@ static void inspect(void) {
     static int step;
     static ZonuSnapshotCounter *counter;
     static ZonuSurface *main, *settings, *quick;
+    static __weak NSWindow *closed;
+    static NSPoint origin;
     static ZonuElement *row, *star, *search;
     switch (step++) {
         case 0: {
@@ -207,9 +209,32 @@ static void inspect(void) {
             require(settings.elements.count);
             require(findControl(settings, NSAccessibilityRadioButtonRole, @"General"));
             require(findControl(settings, NSAccessibilityCheckBoxRole, nil));
+            origin = settings.window.frame.origin;
+            origin.x += 12;
+            [settings.window setFrameOrigin:origin];
+            require([findControl(settings, NSAccessibilityRadioButtonRole, @"About") accessibilityPerformPress]);
+            break;
+        case 7:
+            require([settings.window.title isEqual:@"About"]);
+            closed = settings.window;
+            [closed performClose:nil];
+            settings = nil;
+            break;
+        case 8:
+            // A hidden window or a retained NSApp.windows snapshot would keep the layer alive.
+            require(!closed);
+            choose(@"Settings");
+            break;
+        case 9:
+            settings = surface(NO, main.window);
+            require(settings && NSEqualPoints(settings.window.frame.origin, origin));
+            require(settings.window.accessibilityFocusedUIElement == settings && settings.requested);
+            break;
+        case 10:
+            require(findControl(settings, NSAccessibilityRadioButtonRole, @"About").accessibilitySelected);
             choose(@"Quick Add");
             break;
-        case 7: {
+        case 11: {
             quick = surface(YES, nil);
             require(quick && !quick.ring);
             // A panel becoming key can receive a focus query before this turn.
@@ -219,7 +244,7 @@ static void inspect(void) {
             require([quick.window.accessibilityChildren containsObject:quick]);
             break;
         }
-        case 8:
+        case 12:
             require(quick.elements.count && !quick.ring);
             require(findControl(quick, NSAccessibilityTextFieldRole, nil));
             require(findControl(quick, NSAccessibilityCheckBoxRole, nil));
