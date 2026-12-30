@@ -33,8 +33,17 @@ sound.addEventListener('click', () => {
   if (on) ring()
 })
 
+// The list at the top and the one under Quick Add, whose to-dos come and go.
+for (const list of document.querySelectorAll('.todos')) {
+  list.addEventListener('change', event => { if (event.target.checked) ring() })
+  list.addEventListener('click', event => {
+    const star = event.target.closest('.star')
+    if (star) star.ariaPressed = star.ariaPressed !== 'true'
+  })
+}
+
 const boxes = [...document.querySelectorAll('.demo input')]
-const stars = document.querySelectorAll('.star')
+const stars = document.querySelectorAll('.demo .star')
 const title = document.querySelector('.bar h2')
 const reset = document.querySelector('.reset')
 
@@ -44,15 +53,9 @@ function updateList() {
 
 for (const box of boxes) {
   box.checked = false
-  box.addEventListener('change', () => {
-    updateList()
-    if (box.checked) ring()
-  })
+  box.addEventListener('change', updateList)
 }
-for (const star of stars) {
-  star.dataset.initial = star.ariaPressed
-  star.addEventListener('click', () => { star.ariaPressed = star.ariaPressed !== 'true' })
-}
+for (const star of stars) star.dataset.initial = star.ariaPressed
 reset.hidden = false
 reset.addEventListener('click', () => {
   for (const box of boxes) box.checked = false
