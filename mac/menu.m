@@ -5,6 +5,7 @@
 enum { DOCK = 63 };
 
 static NSMutableArray<NSNumber *> *chosen;
+static NSMutableArray<NSMenuItem *> *alternatives;
 static uint64_t can, on;
 
 static void choose(NSInteger number) {
@@ -40,6 +41,7 @@ void zonu_menu(const uint8_t *sheet, size_t length) {
     static ZonuMenu *target;
     target = [ZonuMenu new];
     chosen = [NSMutableArray new];
+    alternatives = [NSMutableArray new];
     NSString *text = [[NSString alloc] initWithBytes:sheet length:length encoding:NSUTF8StringEncoding];
     NSMenu *menu = nil;
     NSInteger place = 0, spot = 0;
@@ -65,6 +67,10 @@ void zonu_menu(const uint8_t *sheet, size_t length) {
                 | (keys & 4 ? NSEventModifierFlagOption : 0) | (keys & 8 ? NSEventModifierFlagControl : 0);
             item.target = target;
             item.tag = part[0].integerValue;
+            if (keys & 16) {
+                item.hidden = YES;
+                [alternatives addObject:item];
+            }
             [menu insertItem:item atIndex:spot++];
         } else if (line.length) {
             [menu insertItem:[NSMenuItem separatorItem] atIndex:spot++];
@@ -84,6 +90,7 @@ uint32_t zonu_menu_next(void) {
 
 // One bit for each number: whether it can be chosen, and whether it has a tick.
 void zonu_menu_state(uint64_t now_can, uint64_t now_on) {
+    if (can != now_can) for (NSMenuItem *item in alternatives) item.hidden = !(now_can >> item.tag & 1);
     can = now_can;
     on = now_on;
 }
