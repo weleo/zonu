@@ -106,6 +106,22 @@ static void choose(NSString *title) {
     require(false);
 }
 
+extern uint64_t zonu_restore(const uint8_t *bytes, size_t length);
+
+// Run the real picker with a synthetic choice. No book is read or replaced.
+static void checkRestoreAlert(ZonuElement *star, ZonuElement *row) {
+    const uint8_t choices[] = "Restore test\nScratch copy\nRestore\nCancel\nOne to-do";
+    [NSRunLoop.mainRunLoop performInModes:@[NSModalPanelRunLoopMode] block:^{
+        require(NSApp.modalWindow && NSApp.modalWindow != star.surface.window);
+        require(![star accessibilityPerformPress]);
+        require(![row accessibilityPerformShowMenu]);
+        [star setAccessibilityFocused:YES];
+        [NSApp stopModalWithCode:NSAlertFirstButtonReturn];
+    }];
+    require(zonu_restore(choices, sizeof(choices) - 1) == 1);
+    require(!star.surface.queue.count && !star.surface.actions.count);
+}
+
 // Let the main loop consume the previous request and present a new frame between steps.
 static void inspect(void) {
     static int step;
@@ -149,6 +165,7 @@ static void inspect(void) {
             require([main.window accessibilityHitTest:center] == star);
             require([row isAccessibilitySelectorAllowed:@selector(accessibilityPerformShowMenu)]);
             require(![star isAccessibilitySelectorAllowed:@selector(accessibilityPerformShowMenu)]);
+            checkRestoreAlert(star, row);
             require([star accessibilityPerformPress]);
             break;
         }
