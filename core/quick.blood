@@ -217,7 +217,7 @@ fn weekday(w: str) -> Option<Named> {
 
 // ---- Phrases ----
 
-@derive(Copy)
+@derive(Copy, Eq)
 struct Time {
     /// 24 is the midnight at the end of the day.
     h: i64
@@ -752,15 +752,23 @@ const ENGLISH: [str; 47] = [
 fn english(w: [Word], i: u64) -> bool {
     let a = w[i].low.clone()
     if among(ENGLISH, a) || among(NUMBERS, a) || among(DAYS, a) || among(DAYS_SHORT, a) || among(MONTHS, a) && !among(MONATE, a) { return true }
-    if digit(a.byte(0)) { return ["am", "pm", "st", "nd", "rd", "th"].any({ t => a.ends_with(t) }) }
+    if digit(a.byte(0)) {
+        let plain = letters(w, i)
+        return ["am", "pm", "oclock", "st", "nd", "rd", "th"].any({ t => plain.ends_with(t) })
+    }
     if a == "am" { return i > 0 && digit(w[i - 1].low.byte(0)) && !to_day(w, i) }
     month(a) is .Some(_) && nth(at_word(w, i + 1)) is .Some(_)
+}
+
+fn any_english(w: [Word]) -> bool {
+    for i in 0..w.len() { if english(w, i) { return true } }
+    false
 }
 
 /// Whether a text may begin with a date like this one. Only words that nobody would begin an English title with, so
 /// that English is read from its end alone.
 fn leads(w: [Word], f: Found) -> bool {
-    for i in 0..w.len() { if english(w, i) { return false } }
+    if any_english(w) { return false }
     let a = w[0].low.clone()
     if among(["heute", "morgen", "übermorgen", "am", "bis", "täglich", "wöchentlich", "monatlich", "jährlich"], a) { return true }
     if a != "every" && among(EVERY, a) || a != "next" && among(NEXT, a) { return true }
@@ -770,7 +778,7 @@ fn leads(w: [Word], f: Found) -> bool {
         return w.len() > 2 && w[1].low == "einer" && w[2].low == "minute"
     }
     // "Um 5 Eier kochen", but "Um 5 am Montag Eier kochen"
-    if a == "um" { return f.time is .Some(t) && (!t.bare || f.day is .Some(_)) }
+    if a == "um" { return !w[0].comma && f.time is .Some(t) && (!t.bare || f.day is .Some(_)) }
     // "Montag vorbereiten" is about Monday; "Montag um 9 Uhr Sitzung" is on it.
     weekday(a) is .Some(d) && d.german && d.sure is .Yes && (f.time is .Some(_) || f.part is .Some(_))
 }
@@ -782,14 +790,54 @@ fn may_count(w: [Word]) -> bool {
     n > 1 && w[n - 2].low == "uhr" && digit(w[n - 1].low.byte(0)) && w[n - 1].low.byte(0) != '0' && !w[n - 1].comma
 }
 
+/// The word at `i` without its dots and signs: "a.m.:" and "am" are the same.
+fn letters(w: [Word], i: u64) -> str {
+    let out = at_word(w, i)
+    for sign in [".", ",", ":", ";", "!", "?", "'", "(", ")", "\""] { out = out.replace(sign, "") }
+    out
+}
+
+/// Whether an "am" behind a time goes on in German: "um 17:30 am Bahnhof", "um 9:30 am grossen Tisch". A noun or an
+/// ending has to show it, except to those who write everything small. "AM", "am:" and "am works" are English.
+fn german_am(w: [Word], i: u64) -> bool {
+    if w[i].low != "am" || w[i].big || w[i].to - w[i].from != 2 || i + 1 == w.len() || english(w, i + 1) { return false }
+    w[i + 1].big || w[i + 1].low.ends_with("en") || !w[0].big && w[0].low != "um"
+}
+
+/// Whether the word at `i` goes on with the time before it: "5:30 | a.m.", "5 | o'clock", "5:30 | in the morning".
+fn more_time(w: [Word], i: u64) -> bool {
+    if !digit(w[i - 1].low.byte(0)) { return false }
+    let next = letters(w, i)
+    let after = letters(w, i + 1)
+    if (next == "a" || next == "p") && after == "m" || next == "in" && after == "the" { return true }
+    among(["am", "pm", "oclock", "h", "hr", "hrs", "hour", "hours", "at", "@", "or", "to", "till", "until", "sharp"], next)
+}
+
+/// Whether the first `k` words, read as German, would tear an English time apart: "Um 5:30 | am works". `more` is the time
+/// in a longer date that begins the same but is English.
+fn torn(w: [Word], k: u64, f: Found, more: Option<Option<Time>>) -> bool {
+    // In English "um" is no more than a pause, so with a bare time behind it, it isn't German for sure.
+    let unsure = w[0].low == "um" && k == 2
+    if f.time is .Some(t) && german_am(w, k) { return unsure && t.h <= 12 }
+    if f.time is .Some(_) && more_time(w, k) { return true }
+    if unsure && (more is .Some(_) || english(w, k) || among(["and", "is", "for"], w[k].low)) { return true }
+    more is .Some(time) && time != f.time
+}
+
 /// The date that a German text begins with, and how many of its words that takes. The longest one counts. With `timed`
 /// a time was found at the other end of the text.
 fn front(w: [Word], today: i64, timed: bool) -> Option<(Found, u64)> {
     let k = std.num.min(w.len(), LONGEST + 1)
+    let more: Option<Option<Time>> = .None
     while k > 1 {
         k -= 1
         let .Some(f) = phrase(w[0..k], 0, today) else { continue }
-        if f.shy && f.time is .None || !leads(w[0..k], f) || may_count(w[0..k]) { continue }
+        if !leads(w[0..k], f) {
+            if more is .None && any_english(w[0..k]) { more = .Some(f.time) }
+            continue
+        }
+        if f.shy && f.time is .None || may_count(w[0..k]) && !more_time(w, k) && !among(GOES_ON, w[k].low) { continue }
+        if torn(w, k, f, more) { return .None }
         let next = w[k].low.clone()
         let g = Found {}
         if among(GOES_ON, next) || ahead(w, k, today, mut g) is .Some(_) { return .None }
@@ -836,7 +884,7 @@ pub fn parse(text: str, now: zonu.dates.Now) -> zonu.quick.Parsed {
         if !stands(w.view_of()[0..i], f) { break }
         let start: u64 = 0
         // "Morgen Zahnarzt um 17 Uhr": the day in front and the time behind belong together.
-        if f.time is .Some(_) && f.day is .None && f.repeat is .None && f.span is .None && front(w[0..i], now.today(), true) is .Some(lead) {
+        if f.time is .Some(_) && f.day is .None && f.repeat is .None && f.span is .None && !(w[0].low == "um" && any_english(w[i..n])) && front(w[0..i], now.today(), true) is .Some(lead) {
             // "In einer Stunde Anruf um 17 Uhr" contradicts itself; in "Morgen um 9 Uhr Sitzung bis 17 Uhr" the first one counts.
             if lead.0.span is .Some(_) { return zonu.quick.Parsed { title: plain } }
             if lead.0.time is .Some(_) { break }
