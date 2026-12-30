@@ -12,13 +12,14 @@ const LIVE: str = "zonu.json"
 /// A worker can borrow the pinned folder for the lifetime of the home lock.
 pub struct Source {
     path: str
+    place: str = ""
     nightly: Option<std.os.BorrowedDirFd> = .None
     closed: Vec<str> = []
 }
 
 pub fn Home.source(h: view Home) -> Source from { h } {
     match h {
-        .Zonu { dir, .. } => Source { path: dir.clone() }
+        .Zonu { dir, place, .. } => Source { path: dir.clone(), place: place.clone() }
         .Nightly { nest, closed } => Source { path: "", nightly: .Some(nest.borrow()), closed: closed.clone() }
     }
 }
@@ -58,6 +59,24 @@ fn plain(dir: std.os.DirFd, name: str) -> bool needs { std.os.Libc } fails { std
         zonu.nightly.Refused { .. } => fail std.sys.io(.NotPermitted, name)
         std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
     }
+}
+
+/// Only stable accepts a link for the live book. Read the destination approved
+/// at Home.enter, never a new target. Saves and restores replace the link itself.
+fn live_bytes(h: Source, dir: std.os.DirFd) -> Option<std.bytes.Bytes> needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(entry) = zonu.nightly.look(dir, LIVE, std.os.AT_SYMLINK_NOFOLLOW)? else { return .None }
+    if entry.kind is .File && entry.nlink == 1 { return .Some(zonu.nightly.read(dir, LIVE, true)?) }
+    if h.nightly is .Some(_) || !(entry.kind is .Symlink) || std.sys.Fs.resolve(file(h.path))? != h.place {
+        fail std.sys.io(.NotPermitted, LIVE)
+    }
+    let target = std.os.DirFd.open_dir_nofollow(std.path.parent(h.place) ?? "/") catch { e => fail zonu.nightly.said(e) }
+    defer std.os.DirFd.close_quiet(move target)
+    if zonu.nightly.look(target, zonu.nightly.MARK, std.os.AT_SYMLINK_NOFOLLOW)? is .Some(_) {
+        fail std.sys.io(.NotPermitted, LIVE)
+    }
+    let leaf = std.path.file_name(h.place) ?? ""
+    if !plain(target, leaf)? { fail std.sys.io(.NotFound, LIVE) }
+    .Some(zonu.nightly.read(target, leaf, true)?)
 }
 
 fn stage(dir: std.os.DirFd, bytes: [u8]) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
@@ -101,8 +120,8 @@ fn checked(text: str, empty: bool) -> Option<zonu.Book> {
         for f in t.files { if !children.insert(f.id) { return .None } }
         if children.items_view().any({ id => id == 0 || id >= b.next_id }) { return .None }
     }
-    if !b.order.is_empty() && b.order != b.top() { return .None }
     if ids.items_view().any({ id => id == 0 || id >= b.next_id }) { return .None }
+    // A deleted list can still be named in order. Settle it as on a normal open.
     b.mend()
     .Some(move b)
 }
@@ -148,17 +167,31 @@ fn read_data(dir: std.os.DirFd, slot: u64) -> Option<str> needs { std.os.Libc, s
     .Some(move text)
 }
 
-/// Rotation checks the sealed bytes without decoding twelve whole books again.
-/// The picker additionally opens every book and counts the to-dos.
-fn scan(dir: std.os.DirFd, owner: str, picker: bool) -> Vec<Copy> needs { std.os.Libc, std.sys.Fs } {
-    let out: Vec<Copy> = []
+/// An inaccessible slot is neither a usable copy nor free space.
+struct Catalog {
+    copies: Vec<Copy> = []
+    blocked: Set<u64>
+    already_kept: bool = false
+}
+
+/// Rotation checks the sealed bytes without decoding twelve books again.
+/// The picker counts to-dos and a restore looks for an exact match after mending.
+fn scan(dir: std.os.DirFd, owner: str, picker: bool, current: Option<view zonu.Book> = .None) -> Catalog needs { std.os.Libc, std.sys.Fs } {
+    let out = Catalog { blocked: Set.new<u64>() }
     for slot in 0..SLOTS {
-        let .Some(data) = read_data(dir, slot) ?? .None else { continue }
-        if picker {
-            if unpack(owner, slot, data) is .Some(pair) { out.push(pair.0.clone()) }
-        } else if verified(owner, slot, data) is .Some(pair) { out.push(pair.0.clone()) }
+        let data = match try read_data(dir, slot) {
+            .Err(_) => { out.blocked.insert(slot); continue }
+            .Ok(.None) => continue
+            .Ok(.Some(text)) => move text
+        }
+        if picker || current is .Some(_) {
+            if unpack(owner, slot, data) is .Some(pair) {
+                if current is .Some(book) && pair.1 == book { out.already_kept = true }
+                out.copies.push(pair.0.clone())
+            }
+        } else if verified(owner, slot, data) is .Some(pair) { out.copies.push(pair.0.clone()) }
     }
-    out.sort_by({ (a: Copy, b: Copy) -> Ordering => b.seq.cmp(a.seq) })
+    out.copies.sort_by({ (a: Copy, b: Copy) -> Ordering => b.seq.cmp(a.seq) })
     out
 }
 
@@ -168,18 +201,18 @@ pub fn Source.copies(h: Source) -> Vec<Copy> needs { std.os.Libc, std.sys.Fs } f
     let owner = shelf(h)
     let d = open(h, dir, owner, false) catch { e => if e.kind is .NotFound { return [] } else { fail e } }
     defer std.os.DirFd.close_quiet(move d)
-    scan(d, owner, true)
+    scan(d, owner, true).copies
 }
 
 /// Use free space first. Among twelve automatic copies protect the newest on each of
 /// the last seven days represented, then replace the oldest of the rest.
-fn next_slot(copies: [Copy], first: u64, end: u64, keep: Option<u64>) -> Option<u64> {
+fn next_slot(catalog: Catalog, first: u64, end: u64, keep: Option<u64>) -> Option<u64> {
     for slot in first..end {
-        if !copies.any({ c => c.slot == slot }) { return .Some(slot) }
+        if !catalog.blocked.contains(slot) && !catalog.copies.any({ c => c.slot == slot }) { return .Some(slot) }
     }
     let days = Set.new<i64>()
     let oldest: Option<u64> = .None
-    for c in copies {
+    for c in catalog.copies {
         if c.slot < first || c.slot >= end || keep == .Some(c.slot) { continue }
         if first == 0 && days.len() < 7 && days.insert(c.minute / 1440) { continue }
         oldest = .Some(c.slot)
@@ -208,22 +241,22 @@ pub struct Next { at: i64, pending: bool = false }
 pub fn Source.backup(h: Source, minute: i64) -> Next needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     let dir = root(h)?
     defer std.os.DirFd.close_quiet(move dir)
-    if !plain(dir, LIVE)? { return Next { at: minute } }
-    let text = zonu.nightly.read(dir, LIVE)?.to_str() catch { _ => fail std.sys.io(.Invalid, LIVE) }
+    let .Some(bytes) = live_bytes(h, dir)? else { return Next { at: minute } }
+    let text = bytes.to_str() catch { _ => fail std.sys.io(.Invalid, LIVE) }
     if checked(text, false) is .None { return Next { at: minute + 1 } }
     let owner = shelf(h)
     let d = open(h, dir, owner, true)?
     defer std.os.DirFd.close_quiet(move d)
-    let copies = scan(d, owner, false)
-    for c in copies {
+    let catalog = scan(d, owner, false)
+    for c in catalog.copies {
         if c.before() { continue }
         let same = pack(owner, c.slot, c.seq, c.minute, text).starts_with(c.seal)
         if minute >= c.minute && minute - c.minute < 60 { return Next { at: c.minute + 60, pending: !same } }
         if same { return Next { at: minute } }
         break
     }
-    let .Some(slot) = next_slot(copies, 0, AUTO, .None) else { fail std.sys.io(.Invalid, owner) }
-    put_copy(d, owner, copies, minute, text, slot)?
+    let .Some(slot) = next_slot(catalog, 0, AUTO, .None) else { fail std.sys.io(.Invalid, owner) }
+    put_copy(d, owner, catalog.copies, minute, text, slot)?
     Next { at: minute + 60 }
 }
 
@@ -240,18 +273,31 @@ pub fn Source.restore(h: Source, choice: Copy, current: zonu.Book, minute: i64) 
     if pair.0 != choice { fail std.sys.io(.Invalid, owner) }
     // The file might have been replaced outside Zonu while the dialog was open.
     // A quarantine, on the other hand, deliberately left no file.
-    if plain(dir, LIVE)? {
-        let live = zonu.nightly.read(dir, LIVE)?.to_str() catch { _ => fail std.sys.io(.Invalid, LIVE) }
+    let normalized = current.clone()
+    normalized.mend()
+    let original = live_bytes(h, dir)?
+    if original is .Some(bytes) {
+        let live = bytes.to_str() catch { _ => fail std.sys.io(.Invalid, LIVE) }
         let .Some(on_disk) = parse(live) else { fail std.sys.io(.Invalid, LIVE) }
-        if on_disk != current { fail std.sys.io(.Invalid, LIVE) }
+        if on_disk != normalized { fail std.sys.io(.Invalid, LIVE) }
     }
-    let copies = scan(d, owner, false)
-    let first = if current.todos.is_empty() { UNDO_END } else { AUTO }
-    let .Some(slot) = next_slot(copies, first, first + 2, .Some(choice.slot)) else { fail std.sys.io(.Invalid, owner) }
-    put_copy(d, owner, copies, minute, std.json.encode(current), slot)?
+    // Trying existing copies in succession must not rotate out the work from
+    // before the first restore. Only a genuinely new state needs a safety slot.
+    let catalog = scan(d, owner, false, .Some(normalized))
+    if !catalog.already_kept {
+        let first = if current.todos.is_empty() { UNDO_END } else { AUTO }
+        let .Some(slot) = next_slot(catalog, first, first + 2, .Some(choice.slot)) else { fail std.sys.io(.Invalid, owner) }
+        put_copy(d, owner, catalog.copies, minute, std.json.encode(current), slot)?
+    }
     let (_, book) = move pair
     stage(dir, std.bytes.of_str(std.json.encode(book)))?
-    plain(dir, LIVE)?
+    errdefer { let _ = try dir.unlink_at(PART, 0) }
+    let unchanged = match (original, live_bytes(h, dir)?) {
+        (.None, .None) => true
+        (.Some(a), .Some(b)) => a.view_of() == b.view_of()
+        _ => false
+    }
+    if !unchanged { fail std.sys.io(.Invalid, LIVE) }
     zonu.nightly.rename(dir, PART, LIVE)?
     // Once renamed, the window must follow the new file even if flushing the directory fails.
     (move book, (try dir.sync()).is_ok())

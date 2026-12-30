@@ -77,13 +77,15 @@ Only one Zonu can use a folder. A second one ends at once.
 ## Backups on this Mac
 
 Choose **File → Restore from Backup…**. Pick a date, check the number of to-dos and click Restore.
-This brings back lists, to-dos and settings together. To undo it, open the same menu again and pick the newest
-**Before restore** copy. The time shown is the local time when the copy was made.
+This brings back lists, to-dos and settings together. If your current lists aren’t already in a verified
+copy, Zonu saves them as **Before restore** first. To go back, pick that copy or the date you started
+from. Trying several copies without editing them keeps the work from before the first restore.
+The time shown is the local time when the copy was made.
 
 Zonu looks for changes after the window opens and as you work. A separate thread reads the last saved file.
 It makes at most one automatic copy an hour, skips unchanged or empty books and keeps up to twelve.
 When space is needed it saves the newest copy on each of the last seven days with backups and replaces the
-oldest of the rest. It keeps two more copies from just before restores. Empty lists of to-dos have two
+oldest of the rest. It skips slots it can’t read. It keeps up to two more copies from just before restores. Empty lists of to-dos have two
 separate restore slots so they never push out a populated book.
 
 The copies live beside `zonu.json`, in `Backups` for Zonu and `Nightly Backups` in the nightly’s own folder.
@@ -93,15 +95,16 @@ A lost Mac or a failed disk would take these copies with it. Keep a separate bac
 Each `copy-*.zonu` holds a BLAKE3 checksum on the first line, then the folder name, slot, sequence number
 and local minute on one line each, then the JSON. The checksum covers everything after the first line.
 A copy has to pass the checksum and open as a book before it is offered. Zonu writes a temporary file,
-flushes and reads it back, renames it in one step and flushes the directory. A restore waits for its
-own safety copy first. A leftover `.copy.part` is never offered as a backup.
+flushes and reads it back, renames it in one step and flushes the directory. A restore waits until
+the current state is backed up. A leftover `.copy.part` is never offered as a backup.
 
 ## When the file is damaged
 
-Zonu puts an unreadable file aside as `zonu-damaged-….json`, adding a number if needed, and offers
-the newest readable backup with to-dos. Cancel leaves the original aside and opens an empty Inbox.
-The File menu still has the other copies. If the original cannot be put aside safely, Zonu leaves
-it alone and stops saving. A missing file with backups also brings up recovery, so quitting in the
+If the file’s contents don’t make sense, Zonu puts it aside as `zonu-damaged-….json`, adding a number
+if needed. It offers the newest automatic backup with to-dos first, then the copies from before restores.
+Cancel leaves the original aside and opens an empty Inbox. The File menu still has the other copies.
+If the Mac won’t let Zonu read the file or put it aside safely, Zonu leaves it alone and stops saving.
+A missing file with backups also brings up recovery, so quitting in the
 middle of it is safe. A new folder still starts with examples.
 
 To try a repair by hand, quit Zonu and work on a **copy** of the damaged file. Try the repaired
