@@ -1,0 +1,105 @@
+namespace ding.pages_tests
+
+fn source(dir: str) -> ding.pages.Source needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, ding.changelog.Bad } {
+    let book = std.json.decode<ding.agree.Listing>(std.sys.Fs.read_text("$dir/releases/releases.json")?)?
+    ding.pages.Source { book: move book, log: ding.changelog.read(std.sys.Fs.read_text("$dir/CHANGELOG.md")?)?, sample: true }
+}
+
+fn releases(s: ding.pages.Source) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, NotFound } {
+    ding.pages.release_page(std.sys.Fs.read_text("site/releases/index.html")?, std.sys.Fs.read_text("site/index.html")?, s)?
+}
+
+fn changelog(s: ding.pages.Source) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, NotFound } {
+    ding.pages.changelog_page(std.sys.Fs.read_text("site/changelog/index.html")?, s)?
+}
+
+test "days, sizes and systems in words" {
+    assert ding.pages.long_day("2026-12-03") == "3 December 2026"
+    assert ding.pages.size(2_603_111) == "2.6 MB"
+    assert ding.pages.size(2_650_000) == "2.7 MB"
+    assert ding.pages.size(12_040_000) == "12.0 MB"
+    assert ding.pages.system("15.0") == "macOS 15"
+    assert ding.pages.system("15.4") == "macOS 15.4"
+    assert ding.pages.safe("a <b> & \"c\"") == "a &lt;b&gt; &amp; &quot;c&quot;"
+}
+
+test "every part of the pages is filled in" {
+    provide { std.sys.Host } {
+        let s = source("tools/sample")?
+        for page in [releases(s)?, changelog(s)?] {
+            assert !page.contains("<!-- fill:")
+            assert page.contains("Sample data.")
+        }
+        s.sample = false
+        assert !releases(s)?.contains("Sample data.")
+    }
+}
+
+test "the release page has version, day, size, checksum and the steps of the opening page" {
+    provide { std.sys.Host } {
+        let page = releases(source("tools/sample")?)?
+        for words in ["Version 0.2.0", "1 February 2027", "2.6 MB", std.text.repeat("2", 64), "macOS 15 or later", "<h3>Allow it</h3>", "href=\"/Ding.dmg\"", "href=\"/Ding-Nightly.dmg\"", "\"softwareVersion\": \"0.2.0\""] {
+            assert page.contains(words)
+        }
+        // Withdrawn: it is named, but can't be downloaded.
+        assert page.contains("<li id=\"0.1.1\">")
+        assert !page.contains("downloads/Ding-0.1.1.dmg")
+        assert page.contains("downloads/Ding-0.1.0.dmg")
+    }
+}
+
+test "without a nightly there is no download of one" {
+    provide { std.sys.Host } {
+        let s = source("tools/sample")?
+        s.book.latest.nightly = .None
+        let page = releases(s)?
+        assert !page.contains("Ding-Nightly.dmg")
+        assert page.contains("There is no nightly to try at the moment")
+        let changes = changelog(s)?
+        assert !changes.contains("Ding Nightly")
+        assert changes.contains("Coming next")
+    }
+}
+
+test "the changelog has one place for each version" {
+    provide { std.sys.Host } {
+        let page = changelog(source("tools/sample")?)?
+        for v in ["0.3.0-nightly.20270214+abc1234", "0.2.0", "0.1.1", "0.1.0"] {
+            assert page.contains("id=\"$v\"")
+            assert page.contains("href=\"#$v\"")
+        }
+        assert page.contains("Withdrawn")
+    }
+}
+
+test "nothing leads to /speed/ before it is there" {
+    provide { std.sys.Host } {
+        let s = source("tools/sample")?
+        assert !changelog(s)?.contains("/speed/")
+        s.speed = true
+        let page = changelog(s)?
+        assert page.contains("<a href=\"/speed/\">sooner</a>")
+        assert page.contains("href=\"/speed/#0.2.0-0000000\"")
+    }
+}
+
+test "the feed has the stable versions that weren't withdrawn" {
+    provide { std.sys.Host } {
+        let feed = ding.pages.feed(source("tools/sample")?)
+        assert std.text.count(feed, "<entry>") == 2
+        assert !feed.contains("nightly")
+        assert feed.contains("<updated>2027-02-01T12:00:00Z</updated>")
+        assert feed.contains("&lt;li&gt;Sample: a small window")
+    }
+}
+
+test "a place that is missing is noticed" {
+    let r = try ding.pages.fill("<p></p>", "stable", "x")
+    assert r is .Err(_)
+}
+
+test "no page leads to the private repository" {
+    provide { std.sys.Host } {
+        for page in ["index", "releases/index", "changelog/index"] { assert !std.sys.Fs.read_text("site/$page.html")?.contains("github.com") }
+    }
+}

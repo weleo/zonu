@@ -1,0 +1,376 @@
+/// Fills /releases/, /changelog/ and the feed from CHANGELOG.md and releases/releases.json, so that they can't disagree:
+/// `blood run ding.pages.main -- build/site`. site/stamp.sh does it for every publication. With `tools/sample` as a second
+/// argument both files are taken from there, which shows the pages as they will be once there are more versions.
+namespace ding.pages
+
+const SITE: str = "https://ding-gules.vercel.app"
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+/// What the pages are made from, and the parts of the website they point to.
+pub struct Source {
+    pub book: ding.agree.Listing
+    pub log: Vec<ding.changelog.Section>
+    /// Whether /speed/ is there already.
+    pub speed: bool = false
+    /// Made up, to see how the pages will look.
+    pub sample: bool = false
+    /// The pictures of the changes, with their width and height.
+    pub sizes: Vec<(str, u32, u32)> = []
+    /// Every picture on the website.
+    pub pictures: Vec<str> = []
+}
+
+// ---- Words ----
+
+/// `s` as text or an attribute of a page.
+pub fn safe(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+/// 2026-12-30 as "30 December 2026".
+pub fn long_day(day: str) -> str {
+    let p = day.split("-")
+    "${std.num.parse_u64(p[2]) ?? 0} ${MONTHS[(std.num.parse_u64(p[1]) ?? 1) - 1]} ${p[0]}"
+}
+
+fn time(day: str) -> str { "<time datetime=\"$day\">${long_day(day)}</time>" }
+
+/// Bytes as the Finder counts them.
+pub fn size(bytes: u64) -> str {
+    let tenths = (bytes + 50_000) / 100_000
+    "${tenths / 10}.${tenths % 10} MB"
+}
+
+/// "15.0" as "macOS 15".
+pub fn system(min: str) -> str { "macOS ${if min.ends_with(".0") { min[0..min.len() - 2].clone() } else { min.clone() }}" }
+
+/// A version that may be broken into lines where it is best to read.
+fn number(version: str) -> str { safe(version).replace("-nightly.", "-<wbr>nightly.<wbr>").replace("+", "<wbr>+") }
+
+fn tag(channel: str) -> str { "<b class=\"tag $channel\">${if channel == "stable" { "Stable" } else { "Nightly" }}</b>" }
+
+/// Whether `to` leads somewhere. /speed/ is made elsewhere, and until it is there nothing should lead to it.
+fn leads(s: Source, to: str) -> bool { !to.starts_with("/speed/") || s.speed }
+
+fn rich(s: Source, text: str) -> str {
+    let out = ""
+    for p in ding.changelog.pieces(text) {
+        if p.to.is_empty() || !leads(s, p.to) { out.push(safe(p.text)) } else { out.push("<a href=\"${safe(p.to)}\">${safe(p.text)}</a>") }
+    }
+    out
+}
+
+/// The address of `site/img/week-1200.webp` on the website.
+fn address(src: str) -> str { if src.starts_with("site/") { src[4..src.len()].clone() } else { src.clone() } }
+
+/// A picture in the sizes there are, which opens in full.
+fn picture(s: Source, p: ding.changelog.Picture) -> str {
+    let src = address(p.src)
+    let known = [i for i in 0..s.sizes.len() if s.sizes[i].0 == src]
+    let measure = if known.is_empty() { "" } else { " width=\"${s.sizes[known[0]].1}\" height=\"${s.sizes[known[0]].2}\"" }
+    let sizes = ""
+    let whole = src.clone()
+    if src.ends_with("-1200.webp") {
+        let base = src[0..src.len() - 10]
+        let there = ["$base-$w.webp ${w}w" for w in [800u64, 1200, 1600] if s.pictures.contains("$base-$w.webp")]
+        if there.len() > 1 { sizes = " srcset=\"${std.text.join(there, ", ")}\" sizes=\"(max-width: 800px) min(88vw, 610px), 683px\"" }
+        if s.pictures.contains("$base.webp") { whole = "$base.webp" }
+    }
+    "<a class=\"shot\" href=\"$whole\"><img src=\"$src\"$sizes$measure loading=\"lazy\" alt=\"${safe(p.alt)}\"></a>"
+}
+
+// ---- The changes ----
+
+fn groups(s: Source, section: ding.changelog.Section, level: str) -> str {
+    let out = ""
+    for kind in ding.changelog.KINDS {
+        for g in section.groups {
+            if g.kind != kind { continue }
+            out.push("<$level class=\"kind\">$kind</$level>\n<ul>\n")
+            for l in g.lines {
+                out.push("<li>${rich(s, l.text)}")
+                if l.picture is .Some(p) { out.push(picture(s, p)) }
+                out.push("</li>\n")
+            }
+            out.push("</ul>\n")
+        }
+    }
+    out
+}
+
+/// Notes as releases.json has them.
+fn noted(n: ding.changelog.Notes, level: str) -> str {
+    let out = ""
+    for (kind, lines) in n.lists() {
+        if lines.is_empty() { continue }
+        out.push("<$level class=\"kind\">$kind</$level>\n<ul>\n")
+        for l in lines { out.push("<li>${safe(l)}</li>\n") }
+        out.push("</ul>\n")
+    }
+    out
+}
+
+fn measured(s: Source, r: ding.agree.Release) -> str {
+    let .Some(to) = r.benchmarks else { return "" }
+    if !leads(s, to) { return "" }
+    "<p class=\"measured\"><a href=\"${safe(to)}\">How fast ${safe(r.version)} is, measured</a></p>\n"
+}
+
+/// One version in the changelog. `id` is where links to it lead.
+struct Entry { id: str, name: str, channel: str = "", day: str = "", body: str }
+
+fn entry(e: Entry) -> str {
+    let when = if e.day.is_empty() { "" } else { "\n${time(e.day)}" }
+    let mark = if e.channel.is_empty() { "" } else { "\n${tag(e.channel)}" }
+    "<article class=\"entry\" id=\"${e.id}\">\n<header>\n<h2><a href=\"#${e.id}\">${e.name}</a></h2>$when$mark\n</header>\n<div>\n${e.body}</div>\n</article>\n"
+}
+
+/// What the next version has so far: the notes of the nightly to try, or what CHANGELOG.md says under Unreleased.
+fn coming(s: Source) -> str {
+    if s.book.nightly() is .Some(i) {
+        let r = s.book.releases[i]
+        let v = safe(r.version)
+        let body = "<p>What the next version has so far. You can try it in <a href=\"/releases/#nightly\">Ding Nightly</a>.</p>\n"
+        body.push(if r.notes.is_empty() { "<p>Nothing you would notice yet.</p>\n" } else { noted(r.notes, "h3") })
+        body.push(measured(s, r))
+        return entry(.{ id: move v, name: "Ding ${safe(r.version.split("-")[0])} Nightly", channel: "nightly", day: r.day(), body: "<p class=\"full\">${number(r.version)}</p>\n$body" })
+    }
+    if s.log.is_empty() || !s.log[0].version.is_empty() || s.log[0].is_empty() { return "" }
+    entry(.{ id: "unreleased", name: "Coming next", body: "<p>Finished, but not in a version you can download yet.</p>\n${groups(s, s.log[0], "h3")}" })
+}
+
+pub fn changelog(s: Source) -> str {
+    let out = coming(s)
+    for section in s.log {
+        let .Some(i) = s.book.find(section.version) else { continue }
+        let r = s.book.releases[i]
+        let body = ""
+        if r.yanked { body.push("<p class=\"gone\">Withdrawn. Please use a newer version.</p>\n") }
+        for p in section.intro { body.push("<p>${rich(s, p)}</p>\n") }
+        body.push(groups(s, section, "h3"))
+        body.push(measured(s, r))
+        out.push(entry(.{ id: section.version.clone(), name: "Ding ${section.version}", channel: r.channel.clone(), day: r.day(), body: move body }))
+    }
+    out
+}
+
+// ---- The downloads ----
+
+fn button(to: str, words: str) -> str {
+    "<a class=\"button\" href=\"$to\" download><svg aria-hidden=\"true\"><use href=\"#apple\"/></svg>$words</a>"
+}
+
+fn stable(s: Source) -> str {
+    let r = s.book.releases[s.book.stable() ?? 0]
+    "<p>${tag("stable")} Version ${r.version}, ${time(r.day())}</p>
+${button("/Ding.dmg", "Download for Mac")}
+<button class=\"button share\" type=\"button\">Send the link to your Mac</button>
+<small>Free <span>·</span> ${size(r.size_bytes)} <span>·</span> M1 or later, not Intel <span>·</span> ${system(r.min_macos)} or later</small>
+<small class=\"later\">Ding only runs on a Mac. <a href=\"/Ding.dmg\" download>Download anyway</a></small>"
+}
+
+/// How to compare the checksum of a file in Downloads.
+fn sum(r: ding.agree.Release, file: str) -> str {
+    "<p>Run <kbd>shasum -a 256 ~/Downloads/$file</kbd> in Terminal. You should see:</p>\n<code>${safe(r.sha256)}</code>"
+}
+
+/// The first words about a version: its introduction, or else its first changes.
+fn news(s: Source) -> str {
+    let r = s.book.releases[s.book.stable() ?? 0]
+    let out = "<h2>New in ${r.version}</h2>\n"
+    for section in s.log {
+        if section.version != r.version { continue }
+        if !section.intro.is_empty() { out.push("<p>${rich(s, section.intro[0])}</p>\n") } else {
+            out.push("<ul>\n")
+            let left: u64 = 4
+            for g in section.groups { for l in g.lines { if left > 0 { left -= 1; out.push("<li>${rich(s, l.text)}</li>\n") } } }
+            out.push("</ul>\n")
+        }
+    }
+    out.push("<p><a href=\"/changelog/#${r.version}\">Everything in ${r.version}</a></p>")
+    out
+}
+
+fn facts(s: Source) -> str {
+    let r = s.book.releases[s.book.stable() ?? 0]
+    "<dl>
+<div><dt>Version</dt><dd>${r.version}</dd></div>
+<div><dt>Released</dt><dd>${time(r.day())}</dd></div>
+<div><dt>Download</dt><dd>${size(r.size_bytes)}</dd></div>
+<div><dt>Mac</dt><dd>Apple silicon, so an M1 or later</dd></div>
+<div><dt>System</dt><dd>${system(r.min_macos)} or later</dd></div>
+</dl>
+<h3>Check the download</h3>
+${sum(r, "Ding.dmg")}"
+}
+
+fn nightly(s: Source) -> str {
+    let .Some(i) = s.book.nightly() else {
+        return "<p class=\"none\">There is no nightly to try at the moment. When there is one, you’ll find it here.</p>"
+    }
+    let r = s.book.releases[i]
+    "<p class=\"which\">${tag("nightly")} ${time(r.day())}<br>${number(r.version)}</p>
+${button("/Ding-Nightly.dmg", "Download Ding Nightly")}
+<small>${size(r.size_bytes)} <span>·</span> M1 or later, not Intel <span>·</span> ${system(r.min_macos)} or later</small>
+<small class=\"later\">Ding Nightly only runs on a Mac. Open this page there to get it.</small>
+<p><a href=\"/changelog/#${safe(r.version)}\">What’s new in this nightly</a></p>
+<details class=\"sum\"><summary>Check the download</summary>
+${sum(r, "Ding-Nightly.dmg")}</details>"
+}
+
+fn earlier(s: Source) -> str {
+    let top = s.book.stable() ?? 0
+    let night = s.book.nightly() ?? top
+    let out = ""
+    for i in 0..s.book.releases.len() {
+        if i == top || i == night { continue }
+        let r = s.book.releases[i]
+        let v = safe(r.version)
+        out.push("<li id=\"$v\">\n<h3>${number(r.version)}</h3>\n<p>${tag(r.channel)} ${time(r.day())}</p>\n")
+        out.push(if r.yanked { "<p class=\"gone\">Withdrawn</p>\n" } else { "<p><a href=\"${safe(r.url)}\" download aria-label=\"Download $v\">Download</a> ${size(r.size_bytes)}</p>\n" })
+        if r.is_stable() { out.push("<p><a href=\"/changelog/#$v\" aria-label=\"Changes in $v\">Changes</a></p>\n") }
+        if !r.yanked { out.push("<details class=\"sum\"><summary>SHA-256</summary>\n<code>${safe(r.sha256)}</code></details>\n") }
+        out.push("</li>\n")
+    }
+    if out.is_empty() { return "" }
+    "<section class=\"wrap earlier\" id=\"earlier\" aria-labelledby=\"old\">
+<h2 id=\"old\">Earlier versions</h2>
+<p>For when something worked better before. Ding opens to-dos saved by an older version, but an older version may not understand those of a newer one.</p>
+<ul>\n$out</ul>\n</section>"
+}
+
+/// `s` as JSON that may stand in a page.
+fn quoted(s: str) -> str { std.json.encode(s.clone()).replace("<", "\\u003c") }
+
+/// What search engines read about the download.
+fn data(s: Source) -> str {
+    let r = s.book.releases[s.book.stable() ?? 0]
+    "<script type=\"application/ld+json\">
+{
+  \"@context\": \"https://schema.org\",
+  \"@type\": \"SoftwareApplication\",
+  \"name\": \"Ding\",
+  \"url\": \"$SITE/\",
+  \"image\": \"$SITE/img/icon-512.png\",
+  \"applicationCategory\": \"UtilitiesApplication\",
+  \"operatingSystem\": ${quoted("${system(r.min_macos)} or later")},
+  \"processorRequirements\": \"Apple silicon (M1 or later)\",
+  \"softwareVersion\": ${quoted(r.version)},
+  \"dateModified\": ${quoted(r.day())},
+  \"fileSize\": ${quoted(size(r.size_bytes))},
+  \"downloadUrl\": ${quoted(r.url)},
+  \"releaseNotes\": ${quoted("$SITE/changelog/#${r.version}")},
+  \"author\": { \"@type\": \"Person\", \"name\": \"Leonard Weise\", \"url\": \"https://www.leowe.com\" },
+  \"offers\": { \"@type\": \"Offer\", \"price\": 0, \"priceCurrency\": \"USD\" }
+}
+</script>"
+}
+
+// ---- The feed ----
+
+/// The stable versions as an Atom feed. Nightlies would be a message every day.
+pub fn feed(s: Source) -> str {
+    let entries = ""
+    let updated = ""
+    for r in s.book.releases {
+        if !r.is_stable() || r.yanked { continue }
+        if updated.is_empty() { updated = r.date.clone() }
+        let page = "$SITE/changelog/#${r.version}"
+        entries.push("  <entry>
+    <id>tag:leowe.com,2026-12-30:ding/${r.version}</id>
+    <title>Ding ${r.version}</title>
+    <link href=\"$page\"/>
+    <published>${r.date}</published>
+    <updated>${r.date}</updated>
+    <content type=\"html\">${safe(noted(r.notes, "h3"))}</content>
+  </entry>\n")
+    }
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>
+<feed xmlns=\"http://www.w3.org/2005/Atom\" xml:lang=\"en\">
+  <id>tag:leowe.com,2026-12-30:ding</id>
+  <title>New versions of Ding</title>
+  <subtitle>The to-do list for the Mac that rings when you’re done.</subtitle>
+  <link href=\"$SITE/changelog/\"/>
+  <link rel=\"self\" type=\"application/atom+xml\" href=\"$SITE/changelog.xml\"/>
+  <icon>$SITE/img/icon-192.png</icon>
+  <author><name>Leonard Weise</name></author>
+  <updated>$updated</updated>
+$entries</feed>\n"
+}
+
+// ---- Filling in ----
+
+/// Puts `with` in place of `<!-- fill: name -->`.
+pub fn fill(page: str, name: str, with: str) -> str fails { NotFound } {
+    let mark = "<!-- fill: $name -->"
+    page.find(mark)?
+    page.replace(mark, with)
+}
+
+/// The steps of the first start, which index.html has.
+fn steps(home: str) -> str fails { NotFound } {
+    let from = home.find("<ol id=\"steps\"")?
+    home[from..home.find_from("</ol>", from)? + 5].clone()
+}
+
+fn sample(s: Source) -> str {
+    if s.sample { "<aside class=\"sample\"><b>Sample data.</b> These versions are made up, to see how the page will look.</aside>" } else { "" }
+}
+
+pub fn release_page(page: str, home: str, s: Source) -> str fails { NotFound } {
+    let out = fill(page, "sample", sample(s))?
+    for (name, with) in [("data", data(s)), ("stable", stable(s)), ("news", news(s)), ("facts", facts(s)), ("steps", steps(home)?), ("nightly", nightly(s)), ("earlier", earlier(s))] {
+        out = fill(out, name, with)?
+    }
+    out
+}
+
+pub fn changelog_page(page: str, s: Source) -> str fails { NotFound } {
+    fill(fill(page, "sample", sample(s))?, "versions", changelog(s))?
+}
+
+/// Everything the pages need to know, or what is wrong.
+fn gather(out: str, from: str) -> Result<Source, str> needs { std.sys.Fs } {
+    let words = try { std.sys.Fs.read_text(std.path.join(from, "CHANGELOG.md"))? } catch { _ => return .Err("can't read CHANGELOG.md") }
+    let log = try { ding.changelog.read(words)? } catch { ding.changelog.Bad { line, why } => return .Err("CHANGELOG.md:$line: $why") }
+    let list = try { std.sys.Fs.read_text(std.path.join(from, "releases/releases.json"))? } catch { _ => return .Err("can't read releases/releases.json") }
+    let book = try { std.json.decode<ding.agree.Listing>(list)? } catch { e => return .Err("releases/releases.json: ${e.format()}") }
+    let wrong = ding.agree.problems(book, log)
+    if !wrong.is_empty() { return .Err(std.text.join(wrong, "\n")) }
+    let s = Source { book: move book, log: move log, speed: std.sys.Fs.exists(std.path.join(out, "speed/index.html")) ?? false, sample: from != "." }
+    for f in std.sys.Fs.list(std.path.join(out, "img")) ?? [] { s.pictures.push("/img/${f.name}") }
+    let sizes: Vec<(str, u32, u32)> = []
+    for section in s.log { for g in section.groups { for l in g.lines {
+        let .Some(p) = l.picture else { continue }
+        let src = address(p.src)
+        let bytes = try { std.sys.Fs.read(std.path.join(out, src[1..src.len()].clone()))? } catch { _ => return .Err("CHANGELOG.md shows ${p.src}, which isn't there") }
+        let head = try { image.inspect(bytes, image.Caps {})? } catch { _ => return .Err("${p.src} is no picture") }
+        sizes.push((move src, head.w, head.h))
+    } } }
+    s.sizes = move sizes
+    .Ok(move s)
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.is_empty() || args.len() > 2 {
+            std.sys.Stdio.eprintln("which copy of the website? site/stamp.sh makes one in build/site")
+            return 2
+        }
+        let out = args[0].clone()
+        let s = match move gather(out, if args.len() > 1 { args[1].clone() } else { "." }) {
+            .Ok(s) => s
+            .Err(why) => { std.sys.Stdio.eprintln(why); return 1 }
+        }
+        let releases = std.path.join(out, "releases/index.html")
+        let changes = std.path.join(out, "changelog/index.html")
+        let home = std.sys.Fs.read_text(std.path.join(out, "index.html"))?
+        let made = try { (release_page(std.sys.Fs.read_text(releases)?, home, s)?, changelog_page(std.sys.Fs.read_text(changes)?, s)?) } catch {
+            NotFound { .. } => { std.sys.Stdio.eprintln("a page has no place for one of its parts, or is filled in already"); return 1 }
+            _ => ?
+        }
+        std.sys.Fs.write_atomic(releases, made.0)?
+        std.sys.Fs.write_atomic(changes, made.1)?
+        std.sys.Fs.write_atomic(std.path.join(out, "changelog.xml"), feed(s))?
+        0
+    }
+}

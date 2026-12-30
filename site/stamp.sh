@@ -24,15 +24,18 @@ SUM=$sum perl -0pi -e 's{<!-- checksum:.*?-->}{<details class="sum"><summary>Che
           <p>Run <kbd>shasum -a 256 ~/Downloads/Ding.dmg</kbd> in Terminal. You should see:</p>
           <code>$ENV{SUM}</code></details>}s or die "no place for the checksum\n"' "$out/index.html"
 
-# What a file names is stamped before the file itself: pictures and fonts, then the style and scripts, then the page.
+# The release page, the changelog and its feed, from CHANGELOG.md and releases/releases.json.
+blood run ding.pages.main -- "$out"
+
+# What a file names is stamped before the file itself: pictures and fonts, then the style and scripts, then the pages.
 cd "$out"
 stamp() {
   perl -MDigest::SHA -pi -e '
     sub mark { my $f = shift; -f ".$f" or die "$ARGV names $f, which is missing\n"; Digest::SHA->new(256)->addfile(".$f")->hexdigest =~ /^(.{10})/; "$f?v=$1" }
     next if /rel="(?:icon|apple-touch-icon|manifest)"/;
-    s{(?<=["\x27(\s])(/(?:(?:img|fonts)/[\w.-]+|style\.css|ding\.js|quick\.js))(?:\?v=\w+)?(?=["\x27)\s])}{mark($1)}ge
+    s{(?<=["\x27(\s])(/(?:(?:img|fonts)/[\w.-]+|\w+\.(?:css|js)))(?:\?v=\w+)?(?=["\x27)\s])}{mark($1)}ge
   ' "$@"
 }
-stamp style.css ding.js quick.js
-stamp index.html
+stamp *.css *.js
+stamp index.html */index.html
 echo "$out: Ding $version, $size, SHA-256 $sum"

@@ -41,7 +41,7 @@ which is the safe way to try things out.
 | `art/`  | The icon, the wallpapers and the sounds, all made in code                     |
 | `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the title bar and accent colour, menus, Quick Add's corners, the print dialog, files dropped on the window, photos made small, sounds played at once |
 | `site/` | The website                                                                   |
-| `tools/`| `ding.shot.main` draws screenshots and `ding.quick_shot.main` those of Quick Add, `ding.paper.main` writes a printed list as a PDF, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork |
+| `tools/`| `ding.shot.main` draws screenshots and `ding.quick_shot.main` those of Quick Add, `ding.paper.main` writes a printed list as a PDF, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork, `ding.pages.main` fills the release page and the changelog |
 | `docs/` | What we build towards, and the pictures above                                 |
 
 `main.blood` ties it together: windows, menus, saving, sound and reminders. Which action makes which sound is in
@@ -62,7 +62,22 @@ replace the site with one that has no download. `vercel.json` in the root turns 
 
 `blood run --release ding.artwork.main -- DIR` draws the site's icons, and `./art/preview.sh` the picture that links to it
 show. The opening picture is the app's Night lake, painted 3600 × 2250 and cut twice as `site/img/night-lake-*.webp`: wide
-with the moon beside the headline, and tall without it for phones. A new domain has to be written into `index.html`, `robots.txt` and `sitemap.xml`.
+with the moon beside the headline, and tall without it for phones. A new domain has to be written into the pages, `robots.txt`, `sitemap.xml` and
+`tools/pages.blood`.
+
+### Releases and changelog
+
+What changed is written once, by hand, in `CHANGELOG.md`: under "Unreleased" as soon as it's on `main`, for the people who
+use Ding and only if they would notice. For a release that part gets the version and the day. `blood run ding.changelog.main --
+notes 0.2.0` prints it the way `releases/releases.json` keeps it, next to size, checksum and address of the download.
+
+`/releases/`, `/changelog/` and the feed are made from these two files by `ding.pages.main`, which `site/stamp.sh` calls. Their
+frames are in `site/releases/` and `site/changelog/`. `blood test` fails, and nothing is published, if a release has no notes
+or the two files disagree. To see the pages with more versions than there are, with made-up ones from `tools/sample`:
+
+    rm -rf build/sample && mkdir -p build && cp -R site build/sample
+    blood run ding.pages.main -- build/sample tools/sample
+    python3 -m http.server -d build/sample
 
 ## Known limits
 
