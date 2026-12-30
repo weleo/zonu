@@ -11,6 +11,7 @@
 # Ding opens in front again and again for about an hour per build. Plug the Mac in, quit Ding, start this and leave the Mac alone.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. tools/speed_shared.sh
 
 from_here=$OLDPWD
 # Files are named as seen from where this was started.
@@ -48,30 +49,13 @@ if [ -n "$again" ]; then
   exit
 fi
 
-flags="-std=c23 -O2 -Wall -mmacosx-version-min=15.0 -arch arm64"
-clang $flags -dynamiclib mac/speed_watch.m -o "$work/watch.dylib" -framework AppKit -framework Metal -framework QuartzCore & one=$!
-clang $flags -fobjc-arc mac/speed_open.m -o "$work/open" -framework AppKit -framework IOKit -framework QuartzCore \
-  -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo & two=$!
-wait $one; wait $two
+helpers "$work"
 # What it decides with, tried out on made-up pictures and processes.
 "$work/open" try > "$work/try.txt" || { cat "$work/try.txt" >&2; exit 1; }
 
 seed=$(date +%s)
 notes=$work/notes-$seed
 mkdir "$notes"
-
-# Which commit a released image is from, by the list that ./releases/release.sh keeps. Sets $commit. A signature proves nothing,
-# since Ding's is one that anybody can make, and neither does what is written into the app.
-approve() { # image
-  local sum entry channel version
-  sum=$(shasum -a 256 "$1" | cut -d ' ' -f 1)
-  git fetch -q origin main
-  entry=$(git show origin/main:releases/releases.json 2>/dev/null | jq -r --arg sum "$sum" '.releases[] | select(.sha256 == $sum) | "\(.channel) \(.version) \(.commit)"' | head -1) || true
-  [ -n "$entry" ] || { echo "No release in releases/releases.json on GitHub's main has the SHA-256 $sum. The image wasn't opened. For a version that isn't released use --commit." >&2; exit 1; }
-  read -r channel version commit <<< "$entry"
-  # A nightly has a folder of its own, which DING_HOME doesn't move.
-  [ "$channel" = stable ] || { echo "$version is a $channel. This test knows the made-up to-dos of the stable Ding only." >&2; exit 1; }
-}
 
 # Takes a version out of its disk image, as people do, so that what is measured is what they get. The image is one that was
 # released, or else built here from a clean copy of the commit. Image and app are kept in build/speed/kept. Any step that fails
@@ -87,7 +71,10 @@ unpack() { # now or before, commit or nothing, image or nothing
       https://*) curl -fL --proto '=https' --no-progress-meter -o "$to/image.dmg" "$image" ;;
       *) cp "$image" "$to/image.dmg" ;;
     esac
-    approve "$to/image.dmg"
+    # As GitHub has it, not as it lies here.
+    git fetch -q origin main
+    git show origin/main:releases/releases.json > "$notes/releases.json"
+    approve "$to/image.dmg" "$notes/releases.json"
   fi
   # In our own source, and not in a program that could say anything. The listener looks once more before it types.
   git grep -q '"DING_HOME"' "$commit" -- store.blood || { echo "The Ding of $commit doesn't know DING_HOME, so it would open somebody's real to-dos. It wasn't opened." >&2; exit 1; }
@@ -95,7 +82,7 @@ unpack() { # now or before, commit or nothing, image or nothing
     from=$work/checkout-$commit
     rm -rf "$from"; mkdir -p "$from"
     git archive "$commit" | tar -x -C "$from"
-    "$from/mac/bundle.sh" >&2
+    pack_in "$from" >&2
     mv "$from/build/Ding.dmg" "$to/image.dmg"
   fi
   hdiutil verify -quiet "$to/image.dmg"

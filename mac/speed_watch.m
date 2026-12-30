@@ -9,6 +9,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <os/signpost.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <libproc.h>
 #include <mach/mach_time.h>
@@ -16,6 +17,7 @@
 #include <spawn.h>
 #include <stdarg.h>
 #include <stdatomic.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 
 // The size of Ding's wallpaper, WALL_W and WALL_H in host.blood. It is the last picture to arrive.
@@ -59,33 +61,68 @@ static void mark(const char *name, double at) {
 
 // MARK: calls to the system
 
-// Whether Ding opened the made-up to-dos, and whether it ever opened others. Only then is anything typed or clicked.
-static char scratch[2][PATH_MAX];
+// Whether Ding opened the made-up to-dos, and whether it ever opened others. Only with the first and without the second is
+// anything typed or clicked, and that is asked again before every single key.
+static const char BOOK[] = "ding.json";
+static struct stat scratch;
+static bool have_scratch;
 static _Atomic bool made_up, real;
 static bool may_type(void) { return made_up && !real; }
-static bool is_book(const char *path) {
-    size_t n = path ? strlen(path) : 0;
-    if (n <= 10 || strcmp(path + n - 10, "/ding.json")) return false;
-    bool ours = false;
-    for (int i = 0; i < 2; i++) ours |= *scratch[i] && strlen(scratch[i]) == n - 10 && !strncmp(path, scratch[i], n - 10);
-    if (ours) made_up = true; else real = true;
-    return true;
+
+// The whole run has to end then, whatever else becomes of this launch, and Ding may not live to write its notes.
+static void raise_alarm(void) {
+    if (atomic_exchange(&real, true)) return;
+    const char *log = getenv("DING_SPEED_LOG");
+    char path[PATH_MAX];
+    if (log && snprintf(path, sizeof path, "%s.strange", log) < (int)sizeof path) close(open(path, O_CREAT | O_WRONLY, 0644));
+}
+
+// Looks at a file that is open, whatever it was called when it was asked for: by a relative name, through a folder that was opened
+// before, or through a link. True if it is a book.
+static bool saw_book(int fd, const char *asked) {
+    if (fd < 0) return false;
+    int before = errno;
+    const char *cut = asked ? strrchr(asked, '/') : NULL, *name = cut ? cut + 1 : asked ?: "";
+    char path[PATH_MAX] = "";
+    bool known = fcntl(fd, F_GETPATH, path) != -1;
+    char *last = known ? strrchr(path, '/') : NULL;
+    // Also what is about to become the book, and copies of it.
+    bool book = strcasestr(name, BOOK) || (last && strcasestr(last + 1, BOOK));
+    if (book) {
+        struct stat file, folder;
+        bool whole = last && !strcasecmp(last + 1, BOOK);
+        if (last) *(last == path ? last + 1 : last) = 0;
+        // The folder is compared and not its name. A second name for the same file could be that of somebody's own.
+        bool ours = last && have_scratch && !fstat(fd, &file) && file.st_nlink <= 1 && !stat(path, &folder) && folder.st_dev == scratch.st_dev && folder.st_ino == scratch.st_ino;
+        if (!ours) raise_alarm(); else if (whole) made_up = true;
+        book = whole || !strcasecmp(name, BOOK);
+    }
+    errno = before;
+    return book;
+}
+static void note_book(int fd, const char *path, double at) {
+    static atomic_flag done = ATOMIC_FLAG_INIT;
+    if (saw_book(fd, path) && !atomic_flag_test_and_set(&done)) mark("book", at);
 }
 static int see_open(const char *path, int how, ...) {
     va_list rest;
     va_start(rest, how);
     int mode = how & O_CREAT ? va_arg(rest, int) : 0;
     va_end(rest);
-    if (is_book(path)) ONCE("book");
-    return open(path, how, mode);
+    double at = now();
+    int fd = open(path, how, mode);
+    note_book(fd, path, at);
+    return fd;
 }
 static int see_openat(int dir, const char *path, int how, ...) {
     va_list rest;
     va_start(rest, how);
     int mode = how & O_CREAT ? va_arg(rest, int) : 0;
     va_end(rest);
-    if (is_book(path)) ONCE("book");
-    return openat(dir, path, how, mode);
+    double at = now();
+    int fd = openat(dir, path, how, mode);
+    note_book(fd, path, at);
+    return fd;
 }
 // Ding asks /usr/bin/defaults whether motion is to be reduced.
 static int see_spawn(pid_t *pid, const char *file, const posix_spawn_file_actions_t *acts, const posix_spawnattr_t *attr, char *const argv[], char *const envp[]) {
@@ -114,8 +151,8 @@ static NSInteger number;
 static double tall;
 static NSWindow *main_window(void);
 static double click(const char *what, double at, double x, double y);
-static void press_button(Step *s);
-static void post_step(int i, double due);
+static bool press_button(Step *s);
+static bool post_step(int i, double due);
 static void finish_up(void);
 
 static IMP swap(Class class, SEL name, IMP ours) { return method_setImplementation(class_getInstanceMethod(class, name), ours); }
@@ -137,8 +174,7 @@ static void see_order(NSWindow *window, SEL name, id sender) {
     number = window.windowNumber;
     tall = window.contentView.bounds.size.height;
     click("first", 0, 90, 193);
-    press_button(&steps[0]);
-    post_step(0, now());
+    if (press_button(&steps[0])) post_step(0, now());
 }
 
 static id (*texture)(id, SEL, MTLTextureDescriptor *);
@@ -300,16 +336,21 @@ static void post(Step *s, double due, NSInteger number, double tall) {
 }
 
 
-static void post_step(int i, double due) {
+// Both ask first and say whether they did it.
+static bool post_step(int i, double due) {
+    if (!may_type()) return false;
     events[i].what = steps[i].what;
     events[i].due = due;
     events[i].posted = now();
     event_count = i + 1;
     post(&steps[i], due, number, tall);
+    return true;
 }
-static void press_button(Step *s) {
+static bool press_button(Step *s) {
+    if (!may_type()) return false;
     [NSApp postEvent:[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSMakePoint(s->x, tall - s->y) modifierFlags:0
         timestamp:now() / 1000 windowNumber:number context:nil eventNumber:0 clickCount:1 pressure:1] atStart:NO];
+    return true;
 }
 
 // On a thread of its own: were the main thread busy, a timer there would come late and hide just that.
@@ -317,7 +358,9 @@ static void *play(void *_) {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     double from = now();
     bool still = scroll && !input;
-    for (int i = 0; i < step_count; i++) {
+    // Not one more, once it may not.
+    bool go = true;
+    for (int i = 0; go && i < step_count; i++) {
         @autoreleasepool {
             Step *s = &steps[i];
             double due = from + s->at;
@@ -332,13 +375,14 @@ static void *play(void *_) {
             if (!s->wheel && !s->text) {
                 // A finger holds the button for a moment. What counts is when it lets go.
                 wait_until(due - 60);
-                press_button(s);
+                go = press_button(s);
             }
+            if (!go) break;
             wait_until(due);
-            post_step(i, due);
+            go = post_step(i, due);
         }
     }
-    wait_until(now() + 1200);
+    if (go) wait_until(now() + 1200);
     dispatch_async(dispatch_get_main_queue(), ^{ finish_up(); });
     return NULL;
 }
@@ -411,6 +455,8 @@ static NSEvent *see_next(NSApplication *app, SEL name, NSEventMask mask, NSDate 
     NSEvent *e = next(app, name, mask, until, mode, take);
     if (!e || !planned) return e;
     NSEventType type = e.type;
+    // Sent while it still might, and not taken yet.
+    if (!may_type() && (type == NSEventTypeKeyDown || type == NSEventTypeLeftMouseDown || type == NSEventTypeLeftMouseUp || type == NSEventTypeScrollWheel)) return nil;
     if (type != NSEventTypeKeyDown && type != NSEventTypeLeftMouseUp && type != NSEventTypeScrollWheel) return e;
     static int turn;
     // They come in the order they were sent. A wheel event has no time of its own to know it by.
@@ -436,7 +482,8 @@ static void finish_up(void) {
     if (!f) return;
     fprintf(f, "attempt %s\npid %d\nkind %s\nseed %s\n", getenv("DING_SPEED_ID"), getpid(), getenv("DING_SPEED"), getenv("DING_SPEED_SEED"));
     fprintf(f, "asked %d %d %d\n", step_count, all_frames, all_beats);
-    fprintf(f, "book %d\n", may_type());
+    // 0 for none, 1 for the made-up ones alone, 2 for any other.
+    fprintf(f, "book %d\n", real ? 2 : made_up);
     NSWindow *window = main_window();
     fprintf(f, "window %d %d %d %d %.0f %.0f %ld\n", NSApp.active, window.isKeyWindow, (window.occlusionState & NSWindowOcclusionStateVisible) != 0,
         foreign, surface.drawableSize.width, surface.drawableSize.height, (long)window.screen.maximumFramesPerSecond);
@@ -457,9 +504,7 @@ __attribute__((constructor)) static void load(void) {
     const char *kind = getenv("DING_SPEED");
     if (!kind || !getenv("DING_SPEED_LOG") || !getenv("DING_SPEED_ID") || !getenv("DING_HOME")) return;
     double at = now();
-    // With and without links on the way, because Ding may take either.
-    snprintf(scratch[0], PATH_MAX, "%s", getenv("DING_HOME"));
-    if (!realpath(scratch[0], scratch[1])) *scratch[1] = 0;
+    have_scratch = !stat(getenv("DING_HOME"), &scratch);
     // Made now, so that the eye can tell a Ding that hangs from one without a listener. Notes of another launch are never written over.
     char part[1024];
     snprintf(part, sizeof part, "%s.part", getenv("DING_SPEED_LOG"));

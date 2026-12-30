@@ -16,7 +16,7 @@ fn complete() -> ding.speed.Results {
         tools: ding.speed.Tools { harness: "abc", blood: "blood", clang: "clang", sdk: "sdk", build: "build" }
         builds: [ding.speed.Build { name: "now", version: "0.1.0", commit: "abc1234", date: "2026-12-30", exe_sha256: hash.clone(), dmg_sha256: hash, dmg_bytes: 1, app_bytes: 1, source: "built" }]
         numbers: [], gains: [], splits: [], answered: [], outcomes: [], changes: [], phases: Vec.filled(8, 0)
-        replay: ding.speed.Replay { launch: 1, todos: 100, marks: [ding.speed.Mark { name: "window", at: 0.5 }, ding.speed.Mark { name: "ready", at: 1.0 }], stills: [ding.speed.Still { at: 1.0, image: "a" }] }
+        replay: ding.speed.Replay { launch: 1, todos: 100, marks: [ding.speed.Mark { name: "window", at: 0.5 }, ding.speed.Mark { name: "ready", at: 1.0 }], stills: [ding.speed.Still { at: 1.0, image: "a", shot: "1300-1.png" }, ding.speed.Still { at: 2.0, image: "b", shot: "1300-2.png" }] }
         scrolls: [], traces: [], watching: []
         offset: ding.speed.Offset { mid: 7.8, lo: 7.8, hi: 7.8, n: 0, missing: 0, same: 0, sessions: [], early: [1.0] }
         quiet: ding.speed.Quiet { launches: 0, attempts: 3, beside_mid: 0.0, beside_most: 0.0, beside_second: 0.0, load_mid: 0.0, load_most: 0.0 }
@@ -40,10 +40,12 @@ fn complete() -> ding.speed.Results {
             for p in ding.speed.planned(false) {
                 if p.kind != kind || p.listener != listener { continue }
                 let each: u64 = if what == "scroll.frame" { 500 } else if what.starts_with("input.") { ding.speed.sent("input", what.split(".")[1]) } else { 1 }
+                // The same launches with the allowance and without it.
+                let add = if what.starts_with("launch.") && !what.ends_with(".seen") { run.offset.mid } else { 0.0 }
                 let groups: Vec<Vec<f64>> = []
-                for i in 0..p.launches { groups.push(Vec.filled(each, 200.0 + (i * 7 % 11).to_f64())) }
+                for i in 0..p.launches { groups.push(Vec.filled(each, 200.0 + add + (i * 7 % 11).to_f64())) }
                 // The arithmetic is tried elsewhere, and ten thousand rounds of this many would take their time.
-                let n = ding.speed.number(what, "now", todos, "ms", some(200.0, p.launches), [], 0, 1)
+                let n = ding.speed.number(what, "now", todos, ding.speed.unit_of(what), some(200.0, p.launches), [], 0, 1)
                 let xs = ding.speed.sorted(pile(groups))
                 n.n = xs.len()
                 n.min = xs[0]
@@ -51,6 +53,7 @@ fn complete() -> ding.speed.Results {
                 n.p50 = ding.speed.quantile(xs, 0.5)
                 n.q3 = ding.speed.quantile(xs, 0.75)
                 n.max = xs[xs.len() - 1]
+                n.p95 = if n.p95 is .Some(_) { .Some(ding.speed.quantile(xs, 0.95)) } else { .None }
                 n.lo = n.min
                 n.hi = n.max
                 n.values = move xs
@@ -113,10 +116,95 @@ test "a number has to follow from its samples, and they from the launches" {
         n.q1 = n.p50
         n.q3 = n.p50
         n.max = n.p50
+        n.p95 = .Some(n.p50)
     } }) })
     assert spoilt("launch.ready isn't complete", { r => change(mut r, "launch.ready", { n => { n.p50 += 1.0 } }) })
     assert spoilt("launch.ready isn't complete", { r => change(mut r, "launch.ready", { n => { n.values[3] = 0.0 } }) })
     assert spoilt("input.letter has 287 samples for 288 answers", { r => change(mut r, "input.letter", { n => { n.n = 287 } }) })
+}
+
+test "what few launches can't bound is missing, and the rest of the tail is right" {
+    assert complete().runs[0].numbers.any({ n => n.what == "launch.ready" && n.p95 is .Some(_) && n.p99 is .None })
+    assert spoilt("launch.ready isn't complete", { r => change(mut r, "launch.ready", { n => { n.p95 = .Some(250.0) } }) })
+    assert spoilt("launch.ready isn't complete", { r => change(mut r, "launch.ready", { n => { n.p95 = .None } }) })
+    // Sixty launches don't say anything about the slowest one of a hundred, and eight nothing about one of twenty.
+    assert spoilt("launch.ready isn't complete", { r => change(mut r, "launch.ready", { n => { n.p99 = .Some(n.max) } }) })
+    assert spoilt("memory.idle isn't complete", { r => change(mut r, "memory.idle", { n => { n.p95 = .Some(n.max) } }) })
+    assert spoilt("memory.idle is in ms", { r => change(mut r, "memory.idle", { n => { n.unit = "ms" } }) })
+}
+
+/// The same number, moved by `by`.
+fn moved(mut n: ding.speed.Number, by: f64) {
+    for x in mut n.values { x += by }
+    n.min += by
+    n.q1 += by
+    n.p50 += by
+    n.q3 += by
+    n.max += by
+    n.lo += by
+    n.hi += by
+    n.p95 = match n.p95 { .Some(x) => .Some(x + by), .None => .None }
+}
+
+test "the estimate of a launch is what was seen plus the allowance" {
+    let all = complete()
+    let mid = all.runs[0].offset.mid
+    // No allowance at all, though there is one: both look fine by themselves.
+    change(mut all.runs[0], "launch.ready", { n => moved(mut n, 0.0 - mid) })
+    assert ding.speed.flaws(all) == ["0.1.0-abc1234: now, 100 to-dos: launch.ready isn't launch.ready.seen and the allowance of 7.8 ms", "0.1.0-abc1234: now, 5000 to-dos: launch.ready isn't launch.ready.seen and the allowance of 7.8 ms"]
+    assert spoilt("launch.first isn't launch.first.seen", { r => { r.offset.mid = 5.0 } })
+}
+
+test "no launch takes longer than one that failed" {
+    assert spoilt("which is longer than allowed and no failure", { r => change(mut r, "launch.ready", { n => {
+        n.values[59] = 8200.0
+        n.max = 8200.0
+    } }) })
+}
+
+/// Twelve launches that all say `x`.
+fn same(x: f64) -> Vec<Vec<f64>> {
+    let out: Vec<Vec<f64>> = []
+    for _ in 0..12u64 { out.push([x]) }
+    out
+}
+
+/// A comparison of twelve launches on each side, faster by 40 of 240 ms.
+fn gain() -> ding.speed.Gain { ding.speed.compare("launch.ready", 100, "ms", some(240.0, 12), some(200.0, 12), [], 3) }
+
+fn wrong(with: (mut ding.speed.Gain) -> ()) -> bool {
+    let g = gain()
+    with(mut g)
+    !ding.speed.agrees(g, 12, 12)
+}
+
+test "a comparison has to follow from its medians and its interval" {
+    assert ding.speed.agrees(gain(), 12, 12) && gain().sure && gain().share is .Some(_)
+    // An interval that ends exactly at zero has zero in it.
+    assert wrong({ g => { g.hi = 0.0 } }) && wrong({ g => {
+        g.diff = 0.0 - g.diff
+        g.now = g.before + g.diff
+        g.lo = 0.0
+        g.hi = 99.0
+    } })
+    // The other way round it is sure and says it isn't, or comes from too few launches.
+    assert wrong({ g => { g.sure = false } }) && !ding.speed.agrees(gain(), 5, 12)
+    assert wrong({ g => { g.diff -= 1.0 } }) && wrong({ g => { g.now += 1.0 } })
+    assert wrong({ g => { g.share = .Some(-20.0) } }) && wrong({ g => { g.share = .None } })
+    assert wrong({ g => { g.share_hi = .Some(3.0) } }) && wrong({ g => { g.lo = g.diff + 1.0 } })
+    assert wrong({ g => { g.main = false } })
+    // What chance alone does isn't wrong, only not sure. Neither are small numbers, which rounding moves the most.
+    for by in [0.0f64, 0.004, 0.3, 11.0] {
+        let g = ding.speed.compare("cpu.idle", 5000, "%", some(0.123 + by, 8), some(0.127, 8), [], 5)
+        assert ding.speed.agrees(g, 8, 8)
+    }
+    let nothing = ding.speed.compare("scroll.hitch", 100, "ms/s", same(0.0), same(0.0), [], 5)
+    assert ding.speed.agrees(nothing, 12, 12) && !nothing.sure
+}
+
+test "an interval that ends at zero once it is rounded isn't sure" {
+    let g = ding.speed.compare("x", 100, "ms", same(200.0), same(200.004), [], 1)
+    assert g.lo == 0.0 && g.hi == 0.0 && !g.sure
 }
 
 test "every launch that was planned has to be told about once" {
@@ -173,6 +261,9 @@ test "what stands behind the numbers has to be whole" {
     assert spoilt("the offset isn't complete", { r => { r.offset.n += 1 } })
     assert spoilt("the two clocks don't agree", { r => { r.offset.same = 10 } })
     assert spoilt("there is no replay", { r => { r.replay.marks = [] } })
+    assert spoilt("aren't all from one launch", { r => { r.replay.stills[1].shot = "1299-2.png" } })
+    assert spoilt("aren't all from one launch", { r => { r.replay.stills[0].shot = "" } })
+    assert spoilt("aren't in order", { r => { r.replay.stills[1].at = 0.5 } })
 }
 
 test "what watching costs needs both comparisons, from the launches there were" {
@@ -216,7 +307,59 @@ test "only numbers and fixed words get out of the notes" {
 test "pictures and anything unknown stay out of the archive" {
     for name in ["about.txt", "tools.txt", "jobs.txt", "1001.out", "1001.log", "0-100.ref", "1-5000-all.ref", "1083-2.png"] { assert ding.speed.is_public(name) }
     for name in ["1001.err", "1001.ref", "builds.json", "home", "1001.log.still", "1001.log.part", "x-1.png", ".DS_Store", "1001.png", "0-100-some.ref"] { assert !ding.speed.is_public(name) }
-    assert ding.speed.leaks("./\n./about.txt\n./jobs.txt\n./1001.out\n") == []
-    assert ding.speed.leaks("about.txt\njobs.txt\nhome/ding.json\n") == ["home/ding.json may show more than Ding"]
-    assert ding.speed.leaks("") == ["it doesn't have the notes"]
+    // What the listener leaves as an alarm says only that there was one, and stays here as well.
+    assert !ding.speed.is_public("1001.log.strange")
+    let notes = "./\n./about.txt\n./tools.txt\n./jobs.txt\n./1001.out\n"
+    assert ding.speed.leaks(notes, []) == []
+    assert ding.speed.leaks("${notes}home/ding.json\n", []) == ["home/ding.json may show more than Ding"]
+    assert ding.speed.leaks("", []) == ["it doesn't have about.txt", "it doesn't have tools.txt", "it doesn't have jobs.txt"]
+    // A name with the right numbers isn't enough for a picture: it has to be one of those that are published.
+    let film: [str; 2] = ["1300-1.png", "1300-2.png"]
+    assert ding.speed.leaks("${notes}1300-1.png\n1300-2.png\n", film) == []
+    assert ding.speed.leaks("${notes}1300-1.png\n1300-2.png\n1083-2.png\n", film) == ["1083-2.png isn't a picture of the film"]
+    assert ding.speed.leaks("${notes}1300-1.png\n", film) == ["1300-2.png of the film is missing"]
+    assert ding.speed.leaks("${notes}./1001.out\n", []) == ["1001.out is there twice"]
+}
+
+test "what the notes say is looked at, and which launch was filmed" {
+    let film: [str; 1] = ["1300-1.png"]
+    let jobs = "1001 now launch 100 0 ok\n1300 now film 100 0 ok\n"
+    assert ding.speed.unfit([("jobs.txt", jobs.clone()), ("1001.out", "attempt 1001\n")], film) == []
+    assert ding.speed.unfit([("jobs.txt", jobs), ("1001.out", "attempt 1001\nprivate Mail was in front\n")], film) == ["1001.out says more than numbers and fixed words"]
+    assert ding.speed.unfit([("jobs.txt", "1300 now launch 100 0 ok\n")], film) == ["1300-1.png isn't from a launch that was filmed"]
+}
+
+test "packing leaves everything beside the notes alone, and what comes out passes" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ding-speed")?
+        defer std.r#test.TempDir.close(move t)?
+        let top = t.path().clone()
+        let dir = std.path.join(top, "some-folder")
+        let beside = std.path.join(top, "some-folder.public")
+        for d in [dir.clone(), beside.clone()] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text(std.path.join(beside, "mine.txt"), "mine")?
+        for (name, text) in [
+            ("about.txt", "seed 1\n"), ("tools.txt", "harness abc\nhome /Users/somebody\n"), ("jobs.txt", "1001 now film 100 0 ok\n")
+            ("1001.out", "attempt 1001\nprivate Mail was in front\n"), ("1001.err", "Mail"), ("1001-1.png", "film"), ("1000-7.png", "somebody's window")
+        ] { std.sys.write_text(std.path.join(dir, name), text)? }
+        let to = std.path.join(top, "notes.tar.xz")
+        let film: [str; 1] = ["1001-1.png"]
+        ding.speed.pack(dir, film, to)?
+        assert std.sys.Fs.read_text(std.path.join(beside, "mine.txt"))? == "mine"
+        assert std.sys.Fs.list(top)?.len() == 3 && std.sys.Fs.list(dir)?.len() == 7
+        assert ding.speed.look_into(to, film)? == []
+        // Not even if nothing comes of it.
+        assert (try { ding.speed.pack(dir, film, std.path.join(top, "nowhere/notes.tar.xz"))?; "packed" } catch {
+            ding.speed.Trouble { .. } => "failed"
+            _ => ?
+        }) == "failed"
+        assert std.sys.Fs.read_text(std.path.join(beside, "mine.txt"))? == "mine"
+        // An archive that breaks off, whatever it lists until then, and one that isn't there.
+        let whole = std.sys.Fs.read(to)?
+        let half: Vec<u8> = []
+        for i in 0..whole.len() - 40 { half.push(whole[i]) }
+        std.sys.Fs.write(to, half)?
+        assert ding.speed.look_into(to, film)? == ["it can't be read"]
+        assert ding.speed.look_into(std.path.join(top, "none"), film)? == ["it can't be read"]
+    }
 }

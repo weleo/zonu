@@ -9,7 +9,8 @@ Ding's speed comes from it.
 
 `--dmg` takes a disk image that was released, a file or an https address, and measures that very image. `--before` takes an
 image or a commit. To measure something that isn't released yet, use `--commit COMMIT` instead: the image is then built from
-a clean copy of that commit.
+a clean copy of that commit. The build gets no variables of this shell that a release would set, so it can't write over
+another build or pass for one.
 
 **The test ticks off to-dos, so they must never be somebody's real ones.**
 
@@ -17,8 +18,10 @@ a clean copy of that commit.
   tools write that list. The commit is the one listed there. Nothing the image says about itself is taken for an answer, and
   its signature isn't either, because anybody can make one like it.
 - For images and commits alike, `store.blood` of that commit has to know `DING_HOME`, which names the scratch folder.
-- The listener sees which `ding.json` Ding opens. Unless that is the one in the scratch folder and no other, it types and
-  clicks nothing, and the run ends.
+- With no such release in the list, no image is opened.
+- The listener looks at each file that Ding did open, and at the folder it really lies in, whatever way led there. Before every
+  single key and click it asks again whether the made-up `ding.json` was opened and no other. If Ding ever opens another one,
+  not one more key is sent, those still waiting are dropped, and the run ends, even if that launch failed for another reason.
 - The mark that browsers put on what they load is taken off our own releases only, once they are known to be that.
 
 What the app, its program and its bundle are called is read from the image. If `DING_HOME`, `ding.json` or `store.blood` is
@@ -38,15 +41,19 @@ scratch folder.
 - **What stays on this Mac:** all notes as they were taken, in `build/speed/notes-SEED`. They have pictures of launches that
   went wrong, on which another program may be seen, the names of such programs, and paths. `notes.tar.xz` gets only what
   `tools/speed_public.blood` names: lines of numbers and fixed words, the pictures of the finished window that two launches
-  agreed on, and the film. Why a launch was left out is in there too, but not whose window it was. All numbers can be worked
-  out again from it. The disk image that was measured stays in `build/speed/kept`.
+  agreed on, and the film. Why a launch was left out is in there too. That names kinds of work from a fixed list, such as
+  `work:clang` or `work:node`, so anybody can see that something of the kind ran on this Mac, but not what it was working on.
+  Of other windows it only says that there was one. All numbers can be worked out again from the archive. The disk image that was measured stays in `build/speed/kept`.
 - `--quick` tries out the test itself. Its numbers go to `build/speed/quick`, are marked as a placeholder and are never
   published. That word alone decides whether a run is a trial. It stands in the notes of the run and of each launch, and
   notes in which they disagree aren't read.
 - `./build/speed/bench check docs/speed.json` says whether the results are fit to be published. Everything has to be there:
   every kind of launch and key as often as planned, whole traces, both comparisons of what watching costs, every file, and a
   method that is still the same. And it has to agree: each summary with its samples, the samples with the launches, and those
-  with what became of them. An archive with anything else in it than named above doesn't pass either. `site/stamp.sh` asks it.
+  with what became of them. A comparison has to follow from its two medians and may only be called sure if its interval leaves
+  out zero. The estimate of each launch has to be what was seen plus the allowance. The archive has to be readable to its end,
+  with no line or file in it that isn't named above and exactly the pictures of the film that is published. What is *on* those
+  pictures nobody checks but you. `site/stamp.sh` asks it.
 - `--again docs/speed/…/notes.tar.xz` works out all numbers once more from the notes, without opening anything.
 
 ## Rules
@@ -78,7 +85,7 @@ scratch folder.
 | `scroll.start` | the first step of the wheel was due | its answer is presented, says Metal |
 | `scroll.hitch` | that answer | the last step of the wheel. How late pictures came, in ms per second of scrolling. An estimate like Apple's hitch time ratio, not what Instruments says |
 | `scroll.frame` | | how long each picture stayed |
-| `memory.idle`, `memory.spike` | | physical footprint: median and most of the last 20 of 30 seconds at rest, looked at 121 times. If macOS doesn't answer once, the launch is done again |
+| `memory.idle`, `memory.spike` | | physical footprint: median and most of the last 20 of 30 seconds at rest, looked at 121 times. If macOS doesn't answer once, or one of those last looks comes more than half a second late, the launch is done again. In the first ten seconds they only have to come in order, because only the peak and the curve use them |
 | `memory.peak` | | the most since the launch, as macOS keeps it |
 | `memory.typed`, `memory.scrolled` | | the footprint after about 25 seconds of keys and clicks, and after five of scrolling, both with the listener. One look at the end, which may meet a redraw |
 | `cpu.idle` | | of the last 20 of 30 seconds at rest |
@@ -131,10 +138,13 @@ There are three cases, and they aren't treated alike.
 | --- | --- |
 | **Something from outside**: a person, a build, heat, another display mode, busy processors | The launch is done again. `excluded` counts it, and says in how many of them Ding had failed as well |
 | **The test itself** didn't work: no listener, no picture, a display that changed its rate while scrolling | Done again and counted as `wrong`. The run ends after five in a row, or once it is more than five and more than 5 % |
-| **Ding failed**: it didn't come to rest within 8 seconds, crashed, hung for 70, wasn't in front, left a key without effect, scrolled nothing, or looks wrong in the end | That is the result. The launch isn't done again. `outcomes` has for each kind how many were planned, failed and timed out, and why |
+| **Ding failed**: its window was finished or came to rest only after 8 seconds, crashed, hung for 70, wasn't in front, left a key without effect, scrolled nothing, or looks wrong in the end | That is the result. The launch isn't done again. `outcomes` has for each kind how many were planned, failed and timed out, and why |
+
+The 8 seconds go by the times at which the pictures were on the display. With a listener the test itself often gets round to
+looking much later, and a window that came too late has long been still by then.
 
 What can't be explained counts as Ding's failure. A failed launch is among the launch times with a **penalty of 8 seconds**.
-That is a rule and no measurement: a Ding that crashed after 0.2 seconds didn't take eight. It is as long as we wait, so no
+That is a rule and no measurement: a Ding that crashed after 0.2 seconds didn't take eight. It is as long as a launch may take, so no
 launch that worked is slower, and failures move the median, the p95 and the interval as they should. The allowance explained
 below isn't added to it. Failed launches of other kinds have no samples, apart from the keys that were answered, and each
 number says how many they are (`failed`). If macOS can't open Ding at all, the run ends without a result.

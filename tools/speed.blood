@@ -146,7 +146,8 @@ fn launch(mut tour: ding.speed.Tour, job: ding.speed.Job, seed: u64, like: str) 
     if out.stderr != "" { std.sys.Fs.write_atomic("$path.err", out.stderr)? }
     let fine = out.status == (std.sys.Exit.Code { code: 0 })
     let refused = value(out.stdout, "refused")
-    let result = if fine { check(tour, job, id, out.stdout) } else { "${verdict(out.status)} ${if refused == "" { "it ended without a word" } else { refused }}" }
+    let strange = job.listener && is_strange(std.sys.Fs.read_text("$path.log") ?? "", std.sys.Fs.exists("$path.log.strange") ?? true)
+    let result = if strange { "strange Ding opened other to-dos than the made-up ones" } else if fine { check(tour, job, id, out.stdout) } else { "${verdict(out.status)} ${if refused == "" { "it ended without a word" } else { refused }}" }
     tour.list.push("$id ${tour.builds[job.build].name} ${job.kind} ${job.todos} ${if job.listener { "1" } else { "0" }} $result\n")
     std.sys.Fs.write_atomic(std.path.join(tour.dir, "jobs.txt"), tour.list)?
     for bad in ["locked", "closed", "blind", "strange"] { if result.starts_with("$bad ") { fail ding.speed.Trouble { what: "$id: $result" } } }
@@ -186,6 +187,7 @@ fn agree(mut tour: ding.speed.Tour, job: ding.speed.Job) needs { std.sys.Process
 fn check(tour: ding.speed.Tour, job: ding.speed.Job, id: str, out: str) -> str needs { std.sys.Fs } {
     if value(out, "attempt") != id || value(out, "kind") != job.kind { return "wrong the notes belong to another launch" }
     if (job.kind == "launch" || job.kind == "first") && seen(out) is .None { return "wrong the window was never seen finished" }
+    if late(out) { return "failed the window was finished only after eight seconds" }
     if job.kind == "rest" {
         match try rested(out) {
             .Ok(_) => {}
@@ -196,7 +198,7 @@ fn check(tour: ding.speed.Tour, job: ding.speed.Job, id: str, out: str) -> str n
     let log = std.sys.Fs.read_text(std.path.join(tour.dir, "$id.log")) ?? ""
     if value(log, "attempt") != id || value(log, "pid") != value(out, "pid") { return "wrong the listener's notes belong to another launch" }
     // It typed nothing then. No other launch may try.
-    if value(log, "book") != "1" { return "strange Ding didn't open the made-up to-dos, or others as well" }
+    if value(log, "book") != "1" { return "strange Ding didn't open the made-up to-dos" }
     let w = words(value(log, "window"))
     let kept = words(value(log, "asked"))
     if w.len() < 7 || kept.len() < 3 { return "wrong the listener's notes aren't complete" }
@@ -339,7 +341,7 @@ fn cell(heap: ding.speed.Heap, what: str, build: str, todos: u64) -> Vec<Vec<f64
 /// A million bytes, as the Finder counts.
 const MB: f64 = 1000000.0
 
-fn unit_of(what: str) -> str {
+pub fn unit_of(what: str) -> str {
     if what.starts_with("memory") { "MB" } else if what == "cpu.idle" { "%" } else if what == "scroll.hitch" { "ms/s" } else { "ms" }
 }
 
@@ -488,7 +490,7 @@ fn read(dir: str, to: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } 
         let out = std.sys.Fs.read_text(std.path.join(dir, "${job[0]}.out"))?
         if value(out, "trial") != (if quick { "1" } else { "0" }) { fail ding.speed.Trouble { what: "${job[0]}: it was opened by other rules than the rest of the run." } }
         if job[5] == "ok" || job[5] == "failed" {
-            count(mut outcomes, job, value(out, "timeout") == "1")
+            count(mut outcomes, job, late(out))
             jobs.push(move job)
             continue
         }
@@ -518,6 +520,7 @@ fn read(dir: str, to: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } 
         loads.push(num(use[1]))
         seconds.push(num(use[2]))
         for (what, x) in [("mac.beside", num(use[0])), ("mac.load", num(use[1]))] { heap.raw.push("${job[0]},${job[1]},$kind,${job[3]},${job[4]},$what,${round(x)}\n") }
+        if ok && late(out) { fail ding.speed.Trouble { what: "${job[0]}: it took longer than allowed and still counts as one that worked." } }
         if !ok && kind != "input" {
             // A launch that failed gets the penalty. Of the other kinds only the number of failures is known.
             let whats: Vec<str> = if kind == "launch" && job[4] == "0" { ["launch.first", "launch.ready"] } else if kind == "launch" { ["listened.ready"] } else if kind == "first" { ["launch.answer"] } else { [] }
@@ -631,7 +634,7 @@ fn read(dir: str, to: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } 
         } else if kind == "film" {
             let i: u64 = 0
             for w in rows(out, "seen") {
-                if num(w[3]) > 0.5 { stills.push(ding.speed.Still { at: round(num(w[1]) - from + offset.mid), image: "${job[0]}-$i.png" }) }
+                if num(w[3]) > 0.5 { stills.push(ding.speed.Still { at: round(num(w[1]) - from + offset.mid), image: "", shot: "${job[0]}-$i.png" }) }
                 i += 1
             }
         }
@@ -695,7 +698,7 @@ fn read(dir: str, to: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } 
         replay.marks = typical.2.clone()
     }
     let public: Vec<str> = []
-    for s in stills { public.push(s.image.clone()) }
+    for s in stills { public.push(s.shot.clone()) }
 
     let results = try { std.json.decode<ding.speed.Results>(std.sys.Fs.read_text(to)?)? } catch {
         std.sys.IoError { kind: .NotFound, .. } => ding.speed.Results {}
@@ -708,7 +711,7 @@ fn read(dir: str, to: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } 
     std.sys.Fs.make_dir_all(folder)?
     for i in 0..stills.len() {
         let file = "window-$i.avif"
-        must("/usr/bin/sips", ["-s", "format", "avif", "--resampleWidth", "1600", std.path.join(dir, stills[i].image), "--out", std.path.join(folder, file)])?
+        must("/usr/bin/sips", ["-s", "format", "avif", "--resampleWidth", "1600", std.path.join(dir, stills[i].shot), "--out", std.path.join(folder, file)])?
         stills[i].image = "$name/$file"
     }
     replay.stills = move stills
@@ -770,7 +773,7 @@ fn inspect(path: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails
         for file in run.files { if !filled(std.path.join(std.path.parent(path) ?? ".", file))? { found.push("${run.id}: $file is missing or empty") } }
         for file in run.files {
             if !file.ends_with("/notes.tar.xz") { continue }
-            for why in leaks(ask("/usr/bin/tar", ["-tf", std.path.join(std.path.parent(path) ?? ".", file)])) { found.push("${run.id}: $file: $why") }
+            for why in look_into(std.path.join(std.path.parent(path) ?? ".", file), run.replay.stills.map({ s => s.shot.clone() }))? { found.push("${run.id}: $file: $why") }
         }
         for s in run.replay.stills { if !filled(std.path.join(std.path.parent(path) ?? ".", s.image))? { found.push("${run.id}: ${s.image} is missing or empty") } }
     }

@@ -49,6 +49,9 @@ fn finite(x: f64) -> bool { x - x == 0.0 }
 /// Two results of the same arithmetic, each rounded to two places.
 fn same(a: f64, b: f64) -> bool { std.f64.abs(a - b) <= 0.011 }
 
+/// The same where one is worked out from others that were rounded already.
+fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) <= 0.0151 }
+
 /// Launches of one kind that were planned.
 fn planned_for(kind: str, listener: bool) -> u64 {
     for p in planned(false) { if p.kind == kind && p.listener == listener { return p.launches } }
@@ -118,6 +121,11 @@ fn whole_run(mut bad: Vec<str>, run: ding.speed.Run) {
         last = x.at
     }
     if !right || run.replay.stills.len() == 0 { bad.push("there is no replay") }
+    for i in 0..run.replay.stills.len() {
+        let s: view ding.speed.Still = run.replay.stills[i]
+        if !s.shot.ends_with(".png") || !is_public(s.shot) || s.shot.split("-")[0] != run.replay.stills[0].shot.split("-")[0] { bad.push("the pictures of the film aren't all from one launch") }
+        if i > 0 && s.at < run.replay.stills[i - 1].at { bad.push("the pictures of the film aren't in order") }
+    }
 
     let phases: u64 = 0
     for x in run.phases { phases += x }
@@ -133,11 +141,37 @@ fn whole_run(mut bad: Vec<str>, run: ding.speed.Run) {
         for (build, x) in [("before", g.before), ("now", g.now)] {
             if !run.numbers.any({ n => n.what == g.what && n.todos == g.todos && n.build == build && same(n.p50, x) }) { bad.push("${g.what} is compared by other numbers than those of $build") }
         }
-        if g.lo > g.hi || g.sure && g.lo < 0.0 && g.hi > 0.0 { bad.push("the comparison of ${g.what} contradicts itself") }
+        if !agrees(g, comes_from(run, g, "before"), comes_from(run, g, "now")) { bad.push("the comparison of ${g.what} with ${g.todos} to-dos contradicts itself") }
     }
     for what in WANTED {
         if what.ends_with(".seen") || what == "scroll.frame" { continue }
         for todos in BOOKS { if run.gains.filter({ g => g.what == what && g.todos == todos }).len() != 1 { bad.push("the comparison of $what with $todos to-dos is missing, or there twice") } }
+    }
+}
+
+/// The launches behind one side of a comparison.
+fn comes_from(run: ding.speed.Run, g: ding.speed.Gain, build: str) -> u64 {
+    for n in run.numbers { if n.what == g.what && n.todos == g.todos && n.build == build { return n.launches } }
+    0
+}
+
+/// Whether a comparison follows from its two medians and its interval. `before` and `now` are the launches there were.
+pub fn agrees(g: ding.speed.Gain, before: u64, now: u64) -> bool {
+    if !finite(g.diff) || !finite(g.lo) || !finite(g.hi) || !near(g.diff, g.now - g.before) { return false }
+    if g.lo > g.diff + 0.0151 || g.diff > g.hi + 0.0151 || g.sure != is_sure(before, now, g.lo, g.hi) { return false }
+    if g.main != (g.what == "launch.ready" && g.todos == BOOKS[0]) { return false }
+    match (g.share, g.share_lo, g.share_hi) {
+        (.Some(x), .Some(lo), .Some(hi)) => {
+            if g.before <= 0.0 || !finite(x) || !finite(lo) || !finite(hi) { return false }
+            // Both medians were rounded before, which weighs the more the smaller they are.
+            let slack = 0.0051 + (0.0151 + std.f64.abs(x) / 100.0 * 0.0051) / g.before * 100.0
+            if std.f64.abs(x - g.diff / g.before * 100.0) > slack || lo > x + slack || x > hi + slack { return false }
+            // In each round the share has the sign of the difference.
+            !(g.lo > 0.0 && lo < 0.0) && !(g.hi < 0.0 && hi > 0.0)
+        }
+        // Only what may well be zero has no share.
+        (.None, .None, .None) => g.before <= 0.0 || g.what == "scroll.hitch" || g.what == "cpu.idle"
+        _ => false
     }
 }
 
@@ -163,6 +197,7 @@ fn of_build(mut found: Vec<str>, run: ding.speed.Run, build: str, todos: u64) {
         }
         if there != 1 { found.push("$of: ${WANTED[i]} is missing, or there twice") }
     }
+    for what in ["launch.first", "launch.ready", "launch.answer"] { of_allowance(mut found, of, run, what, build, todos) }
     of_keys(mut found, of, run, build, todos)
     of_scrolls(mut found, of, run, build, todos)
 
@@ -193,12 +228,33 @@ fn follows(n: ding.speed.Number, zero: bool) -> bool {
     for i in 0..n.values.len() { if !finite(n.values[i]) || n.values[i] < 0.0 || i > 0 && n.values[i] < n.values[i - 1] { return false } }
     let summary: [(f64, f64); 5] = [(0.0, n.min), (0.25, n.q1), (0.5, n.p50), (0.75, n.q3), (1.0, n.max)]
     for (q, x) in summary { if !same(quantile(n.values, q), x) { return false } }
-    true
+    // Those that few launches can't bound have to be missing.
+    tail(n, 0.95, n.p95) && tail(n, 0.99, n.p99)
+}
+
+fn tail(n: ding.speed.Number, q: f64, said: Option<f64>) -> bool {
+    match said {
+        .Some(x) => can_tell(n.launches, q) && same(quantile(n.values, q), x)
+        .None => !can_tell(n.launches, q)
+    }
+}
+
+/// Whether the times of a launch with the allowance are those without it plus the allowance, launch by launch. The penalty is the same in both.
+fn of_allowance(mut found: Vec<str>, of: str, run: ding.speed.Run, what: str, build: str, todos: u64) {
+    let with = run.numbers.filter({ n => n.what == what && n.build == build && n.todos == todos })
+    let without = run.numbers.filter({ n => n.what == "$what.seen" && n.build == build && n.todos == todos })
+    // That one is missing is said elsewhere.
+    if with.len() != 1 || without.len() != 1 { return }
+    let (a, b): (view ding.speed.Number, view ding.speed.Number) = (with[0], without[0])
+    let right = a.values.len() == b.values.len() && a.launches == b.launches && a.failed == b.failed
+    if right { for i in 0..a.values.len() { if !near(a.values[i], plus(b.values[i], run.offset.mid)) { right = false } } }
+    if !right { found.push("$of: $what isn't $what.seen and the allowance of ${run.offset.mid} ms") }
 }
 
 /// One number: its samples have to come from the launches there were.
 fn of_number(mut found: Vec<str>, of: str, run: ding.speed.Run, n: ding.speed.Number, zero: bool) {
     if !follows(n, zero) { found.push("$of: ${n.what} isn't complete") }
+    if n.unit != unit_of(n.what) { found.push("$of: ${n.what} is in ${n.unit}") }
     let (kind, listener) = kind_of(n.what)
     let plan = planned_for(kind, listener)
     let failed = launched(run, kind, listener, n.build, n.todos).1
@@ -212,7 +268,10 @@ fn of_number(mut found: Vec<str>, of: str, run: ding.speed.Run, n: ding.speed.Nu
     // One sample each, but for keys and pictures.
     if !n.what.starts_with("input.") && n.what != "scroll.frame" && n.n != n.launches { found.push("$of: ${n.what} has ${n.n} samples from ${n.launches} launches") }
     let penalties: u64 = 0
-    for x in n.values { if x >= LIMIT { penalties += 1 } }
+    for x in n.values {
+        if x >= LIMIT { penalties += 1 }
+        if timed && x > LIMIT { found.push("$of: ${n.what} has a launch of $x ms, which is longer than allowed and no failure") }
+    }
     if timed && penalties < failed { found.push("$of: ${n.what} leaves out launches that failed") }
 }
 

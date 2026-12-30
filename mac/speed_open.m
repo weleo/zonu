@@ -416,6 +416,12 @@ static bool save(NSData *px, size_t across, size_t down, NSString *to) {
     return fine;
 }
 
+// How long a launch may take, in ms. LIMIT in tools/speed_stats.blood is the same.
+static const double PATIENCE = 8000, STILL = 600;
+// Judged by when something was on the display, not by when this program got round to looking. With a listener that may be much later.
+static bool late;
+static bool in_time(double at, double from) { return at >= from && at <= from + PATIENCE; }
+
 // What went wrong, the first of each. A fault of the test says nothing about Ding. Whatever can't be explained counts against Ding.
 static NSString *wrong, *failed;
 static void spoil(NSString *why) { wrong = wrong ?: why; }
@@ -450,11 +456,16 @@ static void tell(Eye *eye, NSString *kind, NSString *ref, NSString *other, doubl
         if (!before) return spoil(@"no picture of the window before the click");
         if (differ < .01) fail(@"the click changed nothing");
     }
+    bool complete = false;
     for (int i = 0; i < eye->count; i++) {
         const uint8_t *px = eye->pictures[i].bytes;
-        double some = lit(px, all);
+        double some = lit(px, all), far = apart(px, right.bytes, all);
+        if (!complete && eye->shown[i] > from && far <= SAME) {
+            complete = true;
+            if (!in_time(eye->shown[i], from)) { late = true; fail(@"the window was finished only after eight seconds"); }
+        }
         if (eye->shown[i] <= from && some > SAME) spoil(@"something was there before Ding was opened");
-        printf("seen %.4f %.6f %.6f %.6f %.6f\n", eye->shown[i], (double)eye->changed[i] / all, some, apart(px, right.bytes, all), apart(px, end.bytes, all));
+        printf("seen %.4f %.6f %.6f %.6f %.6f\n", eye->shown[i], (double)eye->changed[i] / all, some, far, apart(px, end.bytes, all));
     }
     // Without this, a window that never got its wallpaper would pass for finished once it is the model.
     if (colours < 8) fail(@"the wallpaper never came");
@@ -466,6 +477,17 @@ static void tell(Eye *eye, NSString *kind, NSString *ref, NSString *other, doubl
     NSMutableData *file = [head mutableCopy];
     [file appendData:end];
     finished = file;
+}
+
+// Waits until nothing has changed for a while, and says whether it came to that in time.
+static void settle(Eye *eye, double from) {
+    __block double last;
+    do { usleep(50000); dispatch_sync(eye->queue, ^{ last = eye->last_change; }); } while ((last < from || now() - last < STILL) && now() < from + PATIENCE + STILL && !noted(@"used"));
+    printf("still %.4f\nsettled %.4f\n", now() - last, last);
+    if (noted(@"used")) return;
+    if (!in_time(last, from)) late = true;
+    // Without any picture at all, what is said about windows below tells more.
+    if (last >= from && (late || now() - last < STILL)) { late = true; fail(@"the window didn't come to rest within eight seconds"); }
 }
 
 // MARK: one launch
@@ -585,7 +607,10 @@ static int launch(NSDictionary<NSString *, NSString *> *ask) {
     printf("request %.4f\npid %d\nexe %s\n", from, pid, exe.UTF8String);
 
     // As soon as somebody is back, the window gets out of the way.
-    bool late = false, alone = true;
+    bool alone = true;
+    // The listener makes this file the moment Ding opens any other to-dos than the made-up ones.
+    NSString *alarm = [log stringByAppendingString:@".strange"];
+    bool (^foreign)(void) = ^bool { return alarm && !access(alarm.fileSystemRepresentation, F_OK); };
     if ([kind isEqual:@"rest"]) {
         for (int i = 0; i <= 120 && (alone = !noted(@"used")); i++) {
             wait_until(from + i * 250);
@@ -597,11 +622,12 @@ static int launch(NSDictionary<NSString *, NSString *> *ask) {
     } else if (listener) {
         NSData *before;
         NSString *still_file = [log stringByAppendingString:@".still"];
-        while (access(log.fileSystemRepresentation, F_OK) && alive(pid) && now() < from + 70000 && (alone = !noted(@"used"))) {
+        while (access(log.fileSystemRepresentation, F_OK) && alive(pid) && now() < from + 70000 && !foreign() && (alone = !noted(@"used"))) {
             if (!before && !access(still_file.fileSystemRepresentation, F_OK)) before = still(pid);
             usleep(20000);
         }
-        if (access(log.fileSystemRepresentation, F_OK)) {
+        if (foreign()) {
+        } else if (access(log.fileSystemRepresentation, F_OK)) {
             late = now() >= from + 70000;
             // The listener makes its file as soon as it is loaded. Without one it never was, which isn't Ding's fault.
             if (access(part.fileSystemRepresentation, F_OK)) spoil(@"the listener wasn't loaded"); else if (late) fail(@"Ding didn't get through within 70 seconds");
@@ -614,15 +640,8 @@ static int launch(NSDictionary<NSString *, NSString *> *ask) {
             if (!n) spoil(@"no picture of the list from before and after scrolling"); else if (moved < .01) fail(@"scrolling moved nothing");
         }
     }
-    if (alone) wait_until(from + 1200);
-    if (stream && !eye->codes) {
-        // Until nothing has changed for a while, however long it takes to get there.
-        __block double last;
-        do { usleep(50000); dispatch_sync(eye->queue, ^{ last = eye->last_change; }); } while ((last < from || now() - last < 600) && now() < from + 8000 && !noted(@"used"));
-        late = now() >= from + 8000;
-        if (last >= from && now() - last < 600) fail(@"the window didn't come to rest within eight seconds");
-        printf("still %.4f\n", now() - last);
-    }
+    if (alone && !foreign()) wait_until(from + 1200);
+    if (stream && !eye->codes && !foreign()) settle(eye, from);
     if (!usage("end", pid)) { if (alive(pid)) spoil(@"macOS doesn't say how much memory Ding uses"); else fail(@"Ding was gone at the end"); }
     double lasted = now() - from;
     Ticks z = ticks();
@@ -678,6 +697,8 @@ static int launch(NSDictionary<NSString *, NSString *> *ask) {
     IOPMAssertionRelease(awake);
     // Told in any case, so that a failure doesn't vanish behind something from outside.
     if (failed && !noted(@"used")) printf("failed %s\ntimeout %d\n", failed.UTF8String, late);
+    // Before anything else, because no other launch may follow.
+    if (foreign()) return refuse(STRANGE, @"Ding opened other to-dos than the made-up ones");
     if (noted(@"used")) return refuse(USED, @"somebody used this Mac");
     if (noted(@"locked") || noted(@"display-changed") || (spoilt.count && !trial)) return refuse(BUSY, [spoilt componentsJoinedByString:@","]);
     if (failed) return refuse(FAILED, failed);
@@ -691,6 +712,7 @@ static int launch(NSDictionary<NSString *, NSString *> *ask) {
 
 static Eye *made_up(uint32_t first, uint32_t last) {
     Eye *eye = [Eye new];
+    eye->queue = dispatch_queue_create("made up", NULL);
     eye->scale = .5;
     eye->across = 590;
     eye->down = 380;
@@ -750,6 +772,32 @@ static int try_out(void) {
     tell(small, @"launch", file, nil, 0);
     SURE(wrong);
     SURE(!save(small->pictures[0], 590, 380, @"/nowhere/at/all.png"));
+    wrong = failed = nil;
+
+    // The first finished picture comes 8.2 seconds after the request, and the listener is done at 9.5. By then the window is still.
+    double from = now() - 9500;
+    Eye *slow = made_up(0xff202020, 0xff400040);
+    slow->shown[0] = from + 300;
+    slow->shown[1] = slow->last_change = from + 8200;
+    settle(slow, from);
+    SURE(late && failed && !wrong);
+    // The pictures alone show it as well.
+    late = false;
+    failed = nil;
+    tell(slow, @"launch", file, nil, from);
+    SURE(late && failed && !wrong);
+    // Finished at 7.9, and the listener takes just as long. That was in time.
+    late = false;
+    failed = nil;
+    slow->shown[1] = slow->last_change = from + 7900;
+    settle(slow, from);
+    tell(slow, @"launch", file, nil, from);
+    SURE(!late && !failed && !wrong);
+    // It never stops moving.
+    from = now() - 8500;
+    slow->last_change = now() + 1000;
+    settle(slow, from);
+    SURE(late && failed);
     unlink(file.fileSystemRepresentation);
     puts("ok");
     return 0;
