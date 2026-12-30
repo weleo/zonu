@@ -1,0 +1,132 @@
+/// The folder of Ding Nightly while it runs. A path can lead somewhere else from one moment to the next, and a nightly
+/// must never write into the to-dos of Ding. So it goes by the path once, holds on to the folder it found, asks what
+/// that folder is, and from then on reads and writes only what lies in it.
+namespace ding.nightly
+
+const BOOK: str = "ding.json"
+/// The file std locks for `ding.json`, so Ding and a nightly can't be in one folder at the same time either.
+const LOCK: str = ".ding.json.lock"
+/// A save on its way. There is only one at a time, thanks to the lock.
+const PART: str = ".ding.json.part"
+/// Says that the to-dos beside it are a nightly's. A folder where somebody keeps Ding's to-dos has none.
+pub const MARK: str = ".ding-nightly"
+
+pub linear struct Nest { dir: std.os.DirFd, lock: std.os.Fd }
+
+/// Why a folder won't do.
+pub struct Refused { pub why: str }
+
+fn said(e: std.os.Errno) -> std.sys.IoError { std.sys.io_of(e.code, "") }
+
+/// What `name` in `dir` is, without following it.
+fn look(dir: std.os.DirFd, name: str, flags: i32) -> Option<std.sys.Stat> needs { std.os.Libc } fails { std.sys.IoError } {
+    match try dir.fstatat(name, flags) {
+        .Ok(s) => .Some(std.sys.stat_meta(s))
+        .Err(e) => if e.code == std.os.ENOENT { .None } else { fail said(e) }
+    }
+}
+
+/// Whether `dir` is one of the folders `closed` now, or lies in one. It asks the folder itself and those above it, so it
+/// doesn't matter what they are called or how they were reached.
+fn inside(dir: std.os.DirFd, closed: [str]) -> bool needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let ids = [ding.store.id(std.sys.Fs.resolve(c)?)? for c in closed]
+    let at = "."
+    let below: Option<std.sys.FileId> = .None
+    loop {
+        let .Some(s) = look(dir, at, 0)? else { fail std.sys.io(.NotFound, at) }
+        let .Some(here) = s.file_id() else { fail std.sys.io(.Invalid, at) }
+        if ids.contains(.Some(here)) { return true }
+        if below == .Some(here) { return false }
+        below = .Some(here)
+        at.push("/..")
+    }
+}
+
+/// Whether `name` is there as a plain file with no other name. A link could lead into the to-dos of Ding.
+fn plain(dir: std.os.DirFd, name: str) -> bool needs { std.os.Libc } fails { std.sys.IoError, Refused } {
+    let .Some(s) = look(dir, name, std.os.AT_SYMLINK_NOFOLLOW)? else { return false }
+    if !(s.kind is .File) || s.nlink != 1 { fail Refused { why: "$name in it is a link, or no file at all" } }
+    true
+}
+
+/// Whether the folder has the mark. To-dos without it belong to somebody else.
+fn marked(dir: std.os.DirFd) -> bool needs { std.os.Libc } fails { std.sys.IoError, Refused } {
+    let mark = plain(dir, MARK)?
+    plain(dir, LOCK)?
+    if plain(dir, BOOK)? && !mark { fail Refused { why: "the to-dos in it aren't its own" } }
+    mark
+}
+
+/// Takes the folder at `path`, which must be there, unless it is one of `closed`, lies in one, or has to-dos that
+/// aren't a nightly's. Nothing in it has been touched when this fails.
+pub fn Nest.enter(path: str, closed: [str]) -> Nest needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let dir = std.os.DirFd.open_dir(path) catch { e => fail said(e) }
+    errdefer std.os.DirFd.close_quiet(move dir)
+    if inside(dir, closed)? { fail Refused { why: "the to-dos of Ding are there" } }
+    marked(dir)?
+    let lock = dir.open_at_bytes(std.bytes.of_str(LOCK), std.os.O_RDWR | std.os.O_CREAT | std.os.o_nofollow(), 384) catch { e => fail said(e) }
+    errdefer std.os.close_quiet(move lock)
+    std.sys.Fs.lock(lock, .ExclusiveNonBlocking) catch {
+        e => if e.kind is .WouldBlock { fail Refused { why: "another Ding is running there" } } else { fail e }
+    }
+    // Again, now that no other Ding can change it.
+    if !marked(dir)? {
+        // On the disk before the first to-dos are: without it a nightly wouldn't know them again.
+        write(dir, MARK, std.bytes.of_str("The to-dos in this folder belong to Ding Nightly.\n"), true)?
+        dir.sync() catch { e => fail said(e) }
+    }
+    Nest { dir: move dir, lock: move lock }
+}
+
+pub fn Nest.leave(move n: Nest) needs { std.os.Libc } {
+    let Nest { dir, lock } = move n
+    std.os.close_quiet(move lock)
+    std.os.DirFd.close_quiet(move dir)
+}
+
+/// A new file. Never one that is there, or that a link leads to.
+fn write(dir: std.os.DirFd, name: str, bytes: [u8], sure: bool) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let fd = dir.open_at_bytes(std.bytes.of_str(name), std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.o_nofollow(), 384) catch { e => fail said(e) }
+    defer std.os.close_quiet(move fd)
+    errdefer { let _ = try dir.unlink_at(name, 0) }
+    std.sys.Fs.write_all(fd, bytes)?
+    if sure { std.sys.Fs.sync(fd, .Stable)? }
+}
+
+fn rename(dir: std.os.DirFd, from: str, to: str) needs { std.os.Libc } fails { std.sys.IoError } {
+    dir.borrow_dir().rename_at_bytes(std.bytes.of_str(from), dir.borrow_dir(), std.bytes.of_str(to)) catch { e => fail said(e) }
+}
+
+pub fn Nest.load(n: Nest, today: i64, minute: i64) -> ding.store.Opened needs { std.os.Libc, std.sys.Fs } {
+    let text = try { read(n.dir)? } catch {
+        e => return if e.kind is .NotFound { .Book { book: ding.store.starter(today, minute) } } else { .Closed { why: "${e.kind}" } }
+    }
+    let found: Option<ding.Book> = match try text.to_str() { .Ok(t) => ding.store.parse(t), .Err(_) => .None }
+    if move found is .Some(book) { return .Book { book: move book } }
+    let kept = "ding-damaged-$minute.json"
+    try {
+        rename(n.dir, BOOK, kept)?
+        .Damaged { kept: move kept }
+    } catch { e => .Closed { why: "${e.kind}" } }
+}
+
+fn read(dir: std.os.DirFd) -> std.bytes.Bytes needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let fd = dir.open_at_bytes(std.bytes.of_str(BOOK), std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow(), 0) catch { e => fail said(e) }
+    defer std.os.close_quiet(move fd)
+    // The very file that is read, whatever has its name by now.
+    if std.sys.Fs.stat_fd(fd)?.nlink != 1 { fail std.sys.io(.Invalid, BOOK) }
+    std.sys.Fs.read_regular_bounded_fd(fd, std.u64.MAX)?
+}
+
+/// Like `ding.store.save`. What is called `ding.json` in the folder makes way for a new file, also if it has become a
+/// link. Nothing is written once the folder has become Ding's, or lost its mark.
+pub fn Nest.save(n: Nest, closed: [str], book: ding.Book, sure: bool) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let mine = plain(n.dir, MARK) catch { Refused { .. } => false, std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
+    if !mine || inside(n.dir, closed)? { fail std.sys.io(.NotPermitted, BOOK) }
+    // Left behind by a save that was cut off.
+    n.dir.unlink_at(PART, 0) catch { e => if e.code != std.os.ENOENT { fail said(e) } }
+    write(n.dir, PART, std.bytes.of_str(std.json.encode(book)), sure)?
+    errdefer { let _ = try n.dir.unlink_at(PART, 0) }
+    rename(n.dir, PART, BOOK)?
+    if sure { n.dir.sync() catch { e => fail said(e) } }
+}

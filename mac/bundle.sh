@@ -5,7 +5,7 @@
 #   DING_VERSION  in full, like 0.2.0-nightly.20261230+abc1234. Otherwise that of package.blood
 #   DING_COMMIT   what it is built from. Without it the app calls itself a local build
 #   DING_BUILD    the bundle's CFBundleVersion, otherwise 1
-#   DING_OUT      the folder for all of it, seen from the top of the repository, otherwise build
+#   DING_OUT      the folder for the app and the image, seen from the top of the repository, otherwise build
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -23,33 +23,41 @@ out=${DING_OUT:-build}
 [[ $commit =~ ^[0-9a-f]*$ ]] || { echo "DING_COMMIT isn't a commit: $commit" >&2; exit 2; }
 [[ $number =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || { echo "DING_BUILD isn't a build number: $number" >&2; exit 2; }
 
-app="$out/$name.app"
-art="$out/art"
-rm -rf "$app" "$art" "$out/$image" "$out/dmg"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$art"
-
-# The app is told what it is by three lines of its source. They are put back however this ends.
-source=core/build.blood
-kept=$(mktemp)
-cp "$source" "$kept"
-trap 'kill $(jobs -p) 2>/dev/null || true; cp "$kept" "$source"; rm -f "$kept"' EXIT
+# Works in a copy of the source as it lies here, also what isn't committed. So two builds at once don't meet, and
+# nothing in this folder changes but the two results.
+work=$(mktemp -d)
+staged=
+# The compiler has to be gone before its folder is.
+clean() { trap - EXIT; kill $(jobs -p) 2>/dev/null || true; wait 2>/dev/null || true; rm -rf "$work" ${staged:+"$staged"}; }
+trap clean EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
+mkdir "$work/source" "$work/art" "$work/image"
+for item in * .[!.]*; do
+  case $item in .git | .blood | build | site | Ding*.app | Ding*.dmg | .bundle.*) ;; *) if [ -e "$item" ]; then cp -R "$item" "$work/source/"; fi ;; esac
+done
+
+# The app is told what it is by three lines of its source.
+source="$work/source/core/build.blood"
 lines="pub const CHANNEL: ding.Channel = .$constant
 pub const VERSION: str = \"$version\"
 pub const COMMIT: str = \"$commit\""
 while IFS= read -r line; do sed -i '' "s/^${line%%=*}=.*/$line/" "$source"; done <<< "$lines"
 # A nightly that takes itself for Ding would open the real to-dos.
-[ "$(grep -cxF "$lines" "$source")" = 3 ] || { echo "$source doesn't have its three lines" >&2; exit 1; }
+[ "$(grep -cxF "$lines" "$source")" = 3 ] || { echo "core/build.blood doesn't have its three lines" >&2; exit 1; }
 
-blood build --release --target macos-arm64 -o "$out/$exe-macos-arm64" & building=$!
-blood run --release ding.artwork.main -- "$art" "$channel" & drawing=$!
+(cd "$work/source" && exec blood build --release --target macos-arm64 -o "$work/$exe") & building=$!
+(cd "$work/source" && exec blood run --release ding.artwork.main -- "$work/art" "$channel") & drawing=$!
 wait $building; wait $drawing
-cp "$out/$exe-macos-arm64" "$app/Contents/MacOS/$exe"
 
-iconutil -c icns "$art/Ding.iconset" -o "$app/Contents/Resources/Ding.icns"
+app="$work/image/$name.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$work/$exe" "$app/Contents/MacOS/$exe"
+# Their licences ask for it, with every copy.
+cp "$work/source/LICENSE" "$work/source/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/"
+iconutil -c icns "$work/art/Ding.iconset" -o "$app/Contents/Resources/Ding.icns"
 plist="$app/Contents/Info.plist"
-cp mac/Info.plist "$plist"
+cp "$work/source/mac/Info.plist" "$plist"
 set_key() { plutil -replace "$1" -string "$2" "$plist"; }
 set_key CFBundleIdentifier "$id"
 set_key CFBundleName "$name"
@@ -65,10 +73,16 @@ set_key DingCommit "$commit"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 
-mkdir "$out/dmg"
-cp -R "$app" "$out/dmg/"
-ln -s /Applications "$out/dmg/Applications"
-hdiutil create -quiet -volname "$name" -srcfolder "$out/dmg" -fs HFS+ -format UDZO "$out/$image"
-rm -rf "$out/dmg"
-echo "$app"
+ln -s /Applications "$work/image/Applications"
+hdiutil create -quiet -volname "$name" -srcfolder "$work/image" -fs HFS+ -format UDZO "$work/$image"
+
+# Both are ready beside the old ones before those go.
+mkdir -p "$out"
+staged=$(mktemp -d "$out/.bundle.XXXXXX")
+cp -R "$app" "$work/$image" "$staged/"
+# From here on Ctrl-C would leave neither the old ones nor the new.
+trap '' INT TERM HUP
+rm -rf "$out/$name.app" "$out/$image"
+mv "$staged/$name.app" "$staged/$image" "$out/"
+echo "$out/$name.app"
 echo "$out/$image"

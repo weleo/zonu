@@ -3,13 +3,21 @@
 # the repository of its own, so it never meets what somebody is doing in another one.
 # Not switched on. releases/nightly/README.md says how, and what speaks for and against it.
 set -euo pipefail
-store=${DING_RELEASES:-$HOME/.ding-releases}
+[ $# = 0 ] || { echo "usage: $0" >&2; exit 2; }
+cd "$(dirname "$0")/../.."
+. releases/shared.sh
+# Before anything is touched: a release may be at work in the copy. release.sh gets the lock along.
+lock
 copy=$store/repository
-[ -d "$copy/.git" ] || git clone -q "$(git -C "$(dirname "$0")" remote get-url origin)" "$copy"
+if [ ! -d "$copy/.git" ]; then
+  rm -rf "$copy.part"
+  git clone -q "$(git remote get-url origin)" "$copy.part"
+  mv "$copy.part" "$copy"
+fi
 cd "$copy"
 git fetch -q origin main
-git checkout -q main
-# Only this script works in here. Whatever it left behind when it was cut off can go.
-git reset -q --hard origin/main
+# Only this script works in here, and release.sh leaves nothing behind that isn't on GitHub.
+[ -z "$(git rev-list origin/main..HEAD)" ] || { echo "$copy has commits that aren't on GitHub. Look at them first." >&2; exit 1; }
+git checkout -q -f -B main origin/main
 echo "$(date '+%Y-%m-%d %H:%M') main is at $(git log -1 --format='%h %s')"
-exec ./releases/release.sh publish nightly --push
+exec ./releases/release.sh publish nightly

@@ -1,114 +1,149 @@
 #!/bin/bash
 # Builds, checks and publishes Ding. releases/README.md says how it all fits together.
 #
-#   ./releases/release.sh build    stable vX.Y.Z | nightly    makes the disk image, from exactly that tag or origin/main
-#   ./releases/release.sh verify   stable vX.Y.Z | nightly    looks at the finished image and starts the app in it
-#   ./releases/release.sh publish  stable vX.Y.Z | nightly    both of these if still needed, then puts it online
-#   ./releases/release.sh rollback stable | nightly           withdraws the latest version for the one before it
+#   ./releases/release.sh build    stable vX.Y.Z | nightly      makes the disk image, from exactly that tag or GitHub's main
+#   ./releases/release.sh verify   stable vX.Y.Z | nightly      looks at the finished image and starts the app in it
+#   ./releases/release.sh publish  stable vX.Y.Z | nightly      both of these if still needed, records it on GitHub's main
+#                                                               and puts it online
+#   ./releases/release.sh rollback stable vX.Y.Z | nightly VERSION   withdraws that version for the one before it
 #
-#   --dry-run   build: only says what would be built. The others: everything except publishing and recording
-#   --push      publish and rollback: also pushes the commit with the record, for a machine that nobody watches
+#   --dry-run   build: only says what would be built. The others: everything except publishing and recording, in a
+#               scratch copy of ~/.ding-releases that is thrown away
 #
-# Each of them can be run again: what is done already isn't done twice.
+# Each of them can be run again: what is done already isn't done twice, and what was cut off is finished.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. releases/shared.sh
 
-store=${DING_RELEASES:-$HOME/.ding-releases}
-list=releases/releases.json
 site=https://ding-gules.vercel.app
 # A week of nightlies, and every stable version. Vercel takes 100 MB at a time.
 nightlies=7
 
-dry=; push=; words=()
+usage() { sed -n 's/^#   /  /p' "$0" >&2; exit 2; }
+fail() { echo "$1" >&2; exit 1; }
+say() { printf '\n%s\n' "$1"; }
+# In a dry run, what would stop the real one is only mentioned, and the exit code says so at the end.
+would=
+stop() { if [ -n "$dry" ]; then echo "Would stop: $1"; would=1; else fail "$1"; fi; }
+
+# Nothing is guessed here: a mistyped --dry-run must not become a release.
+dry=; words=()
 for arg in "$@"; do case $arg in
   --dry-run) dry=1 ;;
-  --push) push=1 ;;
+  -*) echo "There is no $arg." >&2; usage ;;
   *) words+=("$arg") ;;
 esac; done
 does=${words[0]:-}; channel=${words[1]:-}; tag=${words[2]:-}
-
-usage() { sed -n 's/^#   /  /p' "$0" >&2; exit 2; }
-fail() { echo "$1" >&2; exit 1; }
-# In a dry run, what would stop the real one is only mentioned.
-stop() { if [ -n "$dry" ]; then echo "Would stop: $1"; else fail "$1"; fi; }
-say() { printf '\n%s\n' "$1"; }
-
-case $does in build | verify | publish | rollback) ;; *) usage ;; esac
-case $channel in
-  stable) [ "$does" = rollback ] || [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Which version? ./releases/release.sh $does stable vX.Y.Z"
-    name=Ding; image=Ding ;;
-  nightly) [ -z "$tag" ] || usage; name="Ding Nightly"; image=Ding-Nightly ;;
+case "$does $channel ${#words[@]}" in
+  "build stable 3" | "verify stable 3" | "publish stable 3" | "rollback stable 3")
+    [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$tag isn't a version like v0.2.0." ;;
+  "build nightly 2" | "verify nightly 2" | "publish nightly 2" | "rollback nightly 3") ;;
+  "build stable 2" | "verify stable 2" | "publish stable 2" | "rollback stable 2" | "rollback nightly 2")
+    fail "Which version? ./releases/release.sh $does $channel $([ "$channel" = stable ] && echo vX.Y.Z || echo VERSION)" ;;
   *) usage ;;
 esac
+if [ "$channel" = stable ]; then name=Ding; image=Ding; else name="Ding Nightly"; image=Ding-Nightly; fi
 
-mkdir -p "$store/builds" "$store/dmg"
-# One at a time. The lock goes away with this process, however it ends.
-exec 9> "$store/lock"
-/usr/bin/lockf -s -t 0 9 || fail "Another release.sh is at work."
-
+lock
 trash=$(mktemp -d)
-mounted=; started=; keep_list=1
+mounted=; started=
 tidy() {
   kill $(jobs -p) 2>/dev/null || true
   [ -z "$started" ] || kill -9 "$started" 2>/dev/null || true
   [ -z "$mounted" ] || hdiutil detach -quiet -force "$mounted" || true
-  [ -n "$keep_list" ] || cp "$trash/releases.json" "$list"
   rm -rf "$trash"
 }
 trap tidy EXIT
 trap 'exit 130' INT TERM
 
-# 9>&- so that nothing Blood leaves running can keep the lock.
-keeper() { blood run ding.release.main -- "$@" 9>&-; }
+mkdir -p "$store/builds" "$store/dmg"
+if [ -n "$dry" ]; then
+  mkdir "$trash/store"
+  for part in builds dmg build online; do [ ! -e "$store/$part" ] || cp -Rc "$store/$part" "$trash/store/"; done
+  store=$trash/store
+fi
+export DING_RELEASES=$store
+
+# The list as GitHub's main has it. The one in this folder is neither read nor written.
+git fetch -q origin main --tags
+main=$(git rev-parse origin/main)
+export DING_RELEASES_FILE=$trash/releases.json
+git show "$main:$list" > "$DING_RELEASES_FILE"
+keeper check >&2 || fail "Something is wrong with $list on main."
+
 fact() { jq -r "$1" "$build/entry.json"; }
-sum_of() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
+file_of() { echo "$build/$(fact '.url | split("/") | last')"; }
 
 # ---- What to build ----
 
-# Sets commit, and build when it was built before.
+# Sets commit, and build when a build of it is here that can still go out.
 choose() {
-  git fetch -q origin main --tags
+  local entry wants why
   if [ "$channel" = stable ]; then
     [ "$(git cat-file -t "refs/tags/$tag" 2>/dev/null)" = tag ] || fail "$tag isn't an annotated tag. Make one: git tag -a $tag -m 'Ding ${tag#v}'"
     [ "$(git ls-remote origin "refs/tags/$tag" | cut -f 1)" = "$(git rev-parse "refs/tags/$tag")" ] || stop "$tag isn't on GitHub, or is a different one there: git push origin $tag"
     commit=$(git rev-parse "refs/tags/$tag^{commit}")
+    wants=$(version_at "$commit")
+    [ "v$wants" = "$tag" ] || fail "package.blood at $tag says version $wants."
   else
-    commit=$(git rev-parse origin/main)
+    commit=$main
   fi
   build=
   for entry in "$store"/builds/*/entry.json; do
-    if [ -f "$entry" ] && [ "$(jq -r '.channel + .commit' "$entry")" = "$channel$commit" ]; then build=$(dirname "$entry"); fi
+    [ -f "$entry" ] || continue
+    jq -e --arg channel "$channel" --arg commit "$commit" --arg tag "$tag" \
+      '.channel == $channel and .commit == $commit and .tag == (if $tag == "" then null else $tag end) and
+       (if $tag == "" then .version | endswith("+" + $commit[:7]) else .version == $tag[1:] end)' "$entry" > /dev/null || continue
+    build=$(dirname "$entry")
+    # Its number may be taken meanwhile, or something newer may be out. Then it's too late for this one.
+    if why=$(listed 2>&1); then break; fi
+    echo "The build of $(fact .version) that is here can't go out any more: $why"
+    build=
   done
+}
+
+version_at() { git show "$1:package.blood" | sed -n 's/^ *version: "\(.*\)"$/\1/p'; }
+
+# The entry with the time of now, and the list with it, both in the scratch folder.
+listed() {
+  jq --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.date = $now' "$build/entry.json" > "$trash/entry.json"
+  git show "$main:$list" > "$DING_RELEASES_FILE"
+  keeper add "$trash/entry.json" "$nightlies" > "$trash/added"
 }
 
 # Ends here when this very thing is out already.
 done_before() {
   local version last
   if [ "$channel" = stable ]; then
-    jq -e --arg v "${tag#v}" 'any(.releases[]; .version == $v)' "$list" > /dev/null || return 0
-    echo "Ding ${tag#v} is published already."; exit
+    jq -e --arg v "${tag#v}" 'any(.releases[]; .version == $v)' "$DING_RELEASES_FILE" > /dev/null || return 0
+    say "Ding ${tag#v} is published already."
+  else
+    last=$(jq -r '[.releases[] | select(.channel == "nightly")][0].commit // empty' "$DING_RELEASES_FILE")
+    # Recording a release changes the list and nothing else. That's no reason for another nightly.
+    [ -n "$last" ] && git diff --quiet "$last" "$main" -- . ":!$list" || return 0
+    version=$(jq -r '[.releases[] | select(.channel == "nightly")][0].version' "$DING_RELEASES_FILE")
+    say "Nothing new on main since Ding $version."
   fi
-  last=$(jq -r '[.releases[] | select(.channel == "nightly")][0].commit // empty' "$list")
-  # Recording a release changes the list and nothing else. That's no reason for another nightly.
-  [ -n "$last" ] && git diff --quiet "$last" "$commit" -- . ":!$list" || return 0
-  version=$(jq -r '[.releases[] | select(.channel == "nightly")][0].version' "$list")
-  echo "Nothing new on main since Ding $version."; exit
+  # Recorded isn't online yet, if somebody pulled the plug in between.
+  [ "$does" != publish ] || ./site/deploy.sh --as-live --at "$main" ${dry:+--dry-run}
+  exit
 }
 
 # ---- Build ----
 
 build() {
-  if [ -n "$build" ]; then echo "Built already: $build/$(fact '.url | split("/") | last')"; return; fi
+  if [ -n "$build" ]; then look; echo "Built already: $(file_of)"; return; fi
   local wants version number file src=$trash/src began=$SECONDS
-  wants=$(git show "$commit:package.blood" | sed -n 's/^ *version: "\(.*\)"$/\1/p')
-  [ "$channel" = nightly ] || [ "v$wants" = "$tag" ] || fail "package.blood at $tag says version $wants."
+  wants=$(version_at "$commit")
   git cat-file -e "$commit:core/build.blood" 2>/dev/null || fail "${commit:0:7} is from before Ding knew its channel, so it can't be built this way."
-  keeper next "$channel" "$wants" "$commit" "$(date -u +%Y%m%d)" "$(git rev-list --count "$commit")" > "$trash/next"
+  keeper next "$channel" "$wants" "$commit" "$(date -u +%Y%m%d)" "$(git rev-list --count "$commit")" "$(cat "$store/build" 2>/dev/null || echo 0)" > "$trash/next"
   version=$(sed -n 's/^version=//p' "$trash/next"); number=$(sed -n 's/^build=//p' "$trash/next")
   [ -n "$version" ] && [ -n "$number" ] || fail "No version for ${commit:0:7}."
   file=$image-${version/+/-}.dmg
   echo "$name $version, build $number, from ${commit:0:7}"
-  if [ -n "$dry" ]; then echo "Dry run: nothing was built."; exit; fi
+  if [ "$does" = build ] && [ -n "$dry" ]; then echo "Dry run: nothing was built."; exit; fi
+  # Nobody else gets this number, whatever becomes of this build.
+  echo "$number" > "$store/build"
 
   # Fresh copies of just that commit: whatever lies around in this folder can't get in. One is checked while the
   # other is built, and without both there is no release.
@@ -144,20 +179,20 @@ build() {
       minMacOS: $min, arch: "arm64", url: $url, sizeBytes: $size, sha256: $sum, notes: $notes, benchmarks: null, yanked: false}' > "$build.part/entry.json"
   rm -rf "$build"; mv "$build.part" "$build"
   say "Built in $((SECONDS - began)) s: $build/$file"
-  echo "SHA-256 $(fact .sha256)"
+  look
 }
 
 # ---- Verify ----
 
 is() { [ "$2" = "$3" ] || fail "$1 is \"$2\" and should be \"$3\"."; echo "  $1: $2"; }
 
-# Starts the app for a few seconds: launch SECONDS LOG VARIABLE=VALUE… The folder with the real to-dos is closed to it
+# Starts the app for a few seconds: launch LOG VARIABLE=VALUE… The folder with the real to-dos is closed to it
 # by the system, whatever the app itself does.
 launch() {
-  local secs=$1 log=$2; shift 2
+  local log=$1 tenths=${DING_LAUNCH:-60}; shift
   local rules="(version 1)(allow default)(deny file-read-data file-write* (subpath \"$HOME/Library/Application Support/Ding\"))"
   env "$@" sandbox-exec -p "$rules" "$app/Contents/MacOS/$program" > "$log" 2>&1 & started=$!
-  for ((i = 0; i < secs * 10; i++)); do kill -0 "$started" 2>/dev/null || break; sleep 0.1; done
+  for ((i = 0; i < tenths; i++)); do kill -0 "$started" 2>/dev/null || break; sleep 0.1; done
   if kill -0 "$started" 2>/dev/null; then
     kill "$started"; wait "$started" 2>/dev/null || true; started=; return 0
   fi
@@ -165,17 +200,17 @@ launch() {
   return $((code == 0 ? 99 : code))
 }
 
-verify() {
-  local file sum program app home want_id
-  file=$build/$(fact '.url | split("/") | last'); sum=$(sum_of "$file")
-  say "Verify $(basename "$file")"
-  is "SHA-256" "$sum" "$(fact .sha256)"
+# Whether the image is the one that was asked for, down to what is written into the signed app. Leaves it open.
+look() {
+  local file want_id
+  [ -z "$mounted" ] || return 0
+  file=$(file_of)
+  say "Look at $(basename "$file")"
+  is "SHA-256" "$(sum_of "$file")" "$(fact .sha256)"
   is "Size" "$(stat -f %z "$file")" "$(fact .sizeBytes)"
-  if [ "$(cat "$build/verified" 2>/dev/null)" = "$sum" ]; then echo "  Verified before."; return; fi
-
   hdiutil verify -quiet "$file" || fail "The disk image is damaged."
-  mounted=$trash/image; mkdir "$mounted"
-  hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$mounted" "$file"
+  mkdir -p "$trash/image"
+  hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$trash/image" "$file" && mounted=$trash/image
   app="$mounted/$name.app"
   [ "$(readlink "$mounted/Applications")" = /Applications ] || fail "The image has no link to Applications."
   codesign --verify --strict --deep "$app" || fail "The signature doesn't fit the app."
@@ -184,79 +219,111 @@ verify() {
   is Identifier "$(plist CFBundleIdentifier)" "$want_id"
   is "Signed as" "$(codesign -d --verbose=1 "$app" 2>&1 | sed -n 's/^Identifier=//p')" "$want_id"
   is Name "$(plist CFBundleDisplayName)" "$name"
-  is Version "$(plist CFBundleShortVersionString)" "$(fact '.version | split("-")[0]')"
+  is Version "$(plist CFBundleShortVersionString)" "$(version_at "$commit" | if [ "$channel" = stable ]; then cat; else fact '.version | split("-")[0]'; fi)"
   is Build "$(plist CFBundleVersion)" "$(fact .build)"
   is "Full version" "$(plist DingVersion)" "$(fact .version)"
   is Channel "$(plist DingChannel)" "$channel"
-  is Commit "$(plist DingCommit)" "$(fact .commit)"
+  is Commit "$(plist DingCommit)" "$commit"
+  for part in LICENSE THIRD_PARTY_NOTICES.md; do git show "$commit:$part" | cmp -s - "$app/Contents/Resources/$part" || fail "$part isn't in the app as it is in the repository."; done
   program=$(plist CFBundleExecutable)
   is Processor "$(lipo -archs "$app/Contents/MacOS/$program")" arm64
   is "Built for macOS" "$(vtool -show-build "$app/Contents/MacOS/$program" | awk '$1 == "minos" { print $2 }')" "$(fact .minMacOS)"
+}
+
+verify() {
+  local mark home=$trash/home stable="$trash/home/Library/Application Support/Ding" nightly="$trash/home/Library/Application Support/Ding Nightly"
+  look
+  # Good for exactly this entry, and the checksum of the image is in it.
+  mark=$(sum_of "$build/entry.json")
+  if [ "$(cat "$build/verified" 2>/dev/null)" = "$mark" ]; then echo "  Started before, and that went well"; return; fi
 
   # With a home of its own there is nothing of anybody's in reach.
-  home=$trash/home; mkdir -p "$home/Library/Application Support/Ding" "$trash/todos"
-  launch 6 "$trash/log" HOME="$home" DING_HOME="$trash/todos" || { cat "$trash/log" >&2; fail "It doesn't stay open."; }
-  ! grep -q '^ding' "$trash/log" || { cat "$trash/log" >&2; fail "It started with an error."; }
-  [ -n "$(ls -A "$trash/todos")" ] || fail "It didn't use its folder."
-  echo "  Starts, and stays open"
-  if [ "$channel" = nightly ]; then
-    launch 6 "$trash/log" -u DING_HOME HOME="$home" || { cat "$trash/log" >&2; fail "It doesn't stay open without DING_HOME."; }
-    [ -n "$(ls -A "$home/Library/Application Support/Ding Nightly")" ] || fail "It has no folder of its own."
-    if launch 6 "$trash/log" HOME="$home" DING_HOME="$home/Library/Application Support/Ding"; then fail "It opens the to-dos of the stable Ding."; fi
-    [ -z "$(ls -A "$home/Library/Application Support/Ding")" ] || fail "It wrote into the folder of the stable Ding."
-    echo "  Keeps to its own folder, and refuses that of the stable Ding"
+  mkdir -p "$stable" "$trash/todos"
+  runs() { launch "$trash/log" "$@" || { cat "$trash/log" >&2; fail "It doesn't stay open."; }
+    ! grep -q '^ding' "$trash/log" || { cat "$trash/log" >&2; fail "It started with an error."; }; }
+  if [ "$channel" = stable ]; then
+    runs HOME="$home" DING_HOME="$trash/todos"
+    [ -n "$(ls -A "$trash/todos")" ] || fail "It didn't use its folder."
+    echo "  Starts, and stays open"
+  else
+    runs HOME="$home" DING_NIGHTLY_HOME="$trash/todos"
+    [ -n "$(ls -A "$trash/todos")" ] || fail "It didn't use its folder."
+    echo "  Starts, and stays open"
+    # DING_HOME is the stable Ding's.
+    mkdir "$trash/theirs"; echo '{}' > "$trash/theirs/ding.json"
+    runs -u DING_NIGHTLY_HOME HOME="$home" DING_HOME="$trash/theirs"
+    [ -n "$(ls -A "$nightly")" ] || fail "It has no folder of its own."
+    if launch "$trash/log" HOME="$home" DING_NIGHTLY_HOME="$stable"; then fail "It opens the folder of the stable Ding."; fi
+    if launch "$trash/log" -u DING_HOME HOME="$home" DING_NIGHTLY_HOME="$trash/theirs"; then fail "It opens to-dos that aren't its own."; fi
+    [ -z "$(ls -A "$stable")" ] && [ "$(ls -A "$trash/theirs"; cat "$trash/theirs/ding.json")" = "$(printf 'ding.json\n{}')" ] || fail "It wrote into a folder of the stable Ding."
+    echo "  Keeps to its own folder, and refuses those of the stable Ding"
   fi
-  hdiutil detach -quiet "$mounted"; mounted=
-  echo "$sum" > "$build/verified"
+  echo "$mark" > "$build/verified"
 }
 
 # ---- Publish ----
 
-ready() {
-  [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || stop "This isn't origin/main. Publish from an up-to-date main."
-  [ "$(git branch --show-current)" = main ] || stop "This is the branch $(git branch --show-current). Publish from main."
-  [ -z "$(git status --porcelain)" ] || stop "There are changes that aren't committed."
+# Records the list on GitHub's main and then makes the website what it says. In this order, whatever is cut off or
+# fails in between can always be finished: the website is only behind, and what is online is never without a record.
+out() { # MESSAGE
+  local blob record
+  # A commit on top of main, made without touching this folder.
+  blob=$(git hash-object -w "$DING_RELEASES_FILE")
+  export GIT_INDEX_FILE=$trash/index
+  git read-tree "$main"
+  git update-index --cacheinfo "100644,$blob,$list"
+  record=$(git commit-tree "$(git write-tree)" -p "$main" -m "$1")
+  unset GIT_INDEX_FILE
+  git diff --stat "$main" "$record"
+
+  say "Rehearse"
+  if ! ./site/deploy.sh --as-live --at "$record" --dry-run; then [ -n "$dry" ] || fail "Nothing was published."; would=1; fi
+  if [ -n "$dry" ]; then
+    [ -z "$would" ] || fail "The real one would stop, see above."
+    exit 0
+  fi
+
+  say "$1"
+  # GitHub only takes it if main is still where it was.
+  git push -q origin "$record:refs/heads/main" || echo "GitHub reports a failure. Looking at main there:" >&2
+  git fetch -q origin main || fail "Can't see whether GitHub's main has it. Run this again."
+  git merge-base --is-ancestor "$record" origin/main || fail "It isn't on GitHub's main. Nothing was published. Did somebody push meanwhile? Then run this again."
+  ./site/deploy.sh --as-live --at "$record" || fail "Recorded, but not online yet. Run this again, or ./site/deploy.sh."
+  sweep
+  echo "$1: recorded on GitHub's main, and online."
 }
 
-# Puts online what the list says now, and commits the list. If that fails, the list is as it was.
-online() { # MESSAGE
-  if [ -n "$dry" ]; then git diff --stat -- "$list"; fi
-  # A stable version comes with the pages of main. For the rest, only the downloads change.
-  local how=(--as-live)
-  [ "$does $channel" != "publish stable" ] || how=()
-  DING_MOVES=$channel ./site/deploy.sh ${how[@]+"${how[@]}"} ${dry:+--dry-run}
-  [ -z "$dry" ] || exit 0
-  keep_list=1
-  git commit -q -m "$1" -- "$list"
-  if [ -n "$push" ]; then
-    git push -q origin HEAD:main || { git pull -q --rebase origin main && git push -q origin HEAD:main; }
-    echo "$1: online and recorded."
-  else echo "$1: online. Now record it for everyone: git push origin main"; fi
+# What is online is in dmg/. Builds that are out or whose number is taken can't be used any more, nor can the images of
+# nightlies that are no longer listed.
+sweep() {
+  local last entry file
+  last=$(jq .lastBuild "$DING_RELEASES_FILE")
+  for entry in "$store"/builds/*/entry.json; do
+    if [ -f "$entry" ] && [ "$(jq .build "$entry")" -le "$last" ]; then rm -rf "$(dirname "$entry")"; fi
+  done
+  for file in "$store"/dmg/Ding-Nightly-*.dmg; do
+    if [ -f "$file" ] && ! jq -e --arg f "/${file##*/}" 'any(.releases[]; .url | endswith($f))' "$DING_RELEASES_FILE" > /dev/null; then rm "$file"; fi
+  done
 }
 
-change_list() { cp "$list" "$trash/releases.json"; keep_list=; }
+ready() { local why; why=$(not_main); [ -z "$why" ] || stop "$why"; }
 
 case $does in
-  build) choose; done_before; build ;;
+  build) done_before; choose; build ;;
   verify)
-    choose; [ -n "$build" ] || fail "Not built yet: ./releases/release.sh build $channel${tag:+ $tag}"
+    done_before; choose; [ -n "$build" ] || fail "Not built yet: ./releases/release.sh build $channel${tag:+ $tag}"
     verify ;;
   publish)
-    choose; done_before; ready
-    if [ -n "$dry" ] && [ -z "$build" ]; then build; fi
-    build; verify
-    # The date stays the same if this has to be run again.
-    if [ "$(fact .date)" = null ]; then
-      jq --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.date = $now' "$build/entry.json" > "$trash/entry.json"
-      if [ -z "$dry" ]; then cp "$trash/entry.json" "$build/entry.json"; fi
-    else cp "$build/entry.json" "$trash/entry.json"; fi
-    cp "$build/$(fact '.url | split("/") | last')" "$store/dmg/"
-    change_list
-    keeper add "$trash/entry.json" "$nightlies"
-    online "Publish $name $(fact .version)" ;;
+    ready; done_before; choose; build; verify
+    listed || fail "Nothing was published."
+    # Before it's recorded, so that a record without its image can't be. Nothing recorded has this name, see done_before.
+    cp "$(file_of)" "$store/dmg/"
+    out "Publish $name $(fact .version)" ;;
   rollback)
-    git fetch -q origin main; ready
-    change_list
-    keeper yank "$channel" | tee "$trash/yank"
-    online "Withdraw $name $(sed -n 's/^from=//p' "$trash/yank")" ;;
+    ready
+    version=${tag#v}
+    keeper yank "$channel" "$version" > "$trash/yank"
+    cat "$trash/yank"
+    if grep -q '^already=' "$trash/yank"; then ./site/deploy.sh --as-live --at "$main" ${dry:+--dry-run}; exit; fi
+    out "Withdraw $name $version" ;;
 esac

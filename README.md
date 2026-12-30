@@ -24,8 +24,9 @@ Ding is inspired by Wunderlist 3. It isn't affiliated with Microsoft or Wunderli
 Download Ding from [its website](https://ding-gules.vercel.app). It needs a Mac with Apple silicon and macOS 15 or later. macOS stops the first
 start, because Ding isn't notarised yet: allow it in System Settings → Privacy & Security. The website shows how.
 
-0.1.0 is the only version so far, and Ding doesn't update itself. [CHANGELOG.md](CHANGELOG.md) says what changes. How versions
-and nightly builds are made: [docs/releasing.md](docs/releasing.md).
+That is the stable version. **Ding Nightly** is for trying what comes next: built from the newest state of `main`, with an icon and to-dos of its
+own, so it can be installed beside Ding. The first nightly isn't out yet. Neither of the two updates itself.
+[CHANGELOG.md](CHANGELOG.md) says what changes, and [docs/releasing.md](docs/releasing.md) where all versions are listed.
 
 ## How fast it is
 
@@ -61,7 +62,8 @@ and Apple's Command Line Tools.
 - **Ding has no network client.** It doesn't look for updates. Links open in your browser and mails in your mail app, when you ask for it.
 - **They are yours to take along.** Copy and paste lists as text, print them or save them as a PDF, mail them, or copy the file, which is plain JSON:
   [docs/data-format.md](docs/data-format.md).
-- Set `DING_HOME` to use another folder, which is the safe way to try things out.
+- Set `DING_HOME` to use another folder, which is the safe way to try things out. For Ding Nightly that is `DING_NIGHTLY_HOME`;
+  neither opens a folder of the other's.
 
 ## Where things are
 

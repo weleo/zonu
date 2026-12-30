@@ -1,10 +1,9 @@
 # Releasing
 
-There is one version so far, 0.1.0, to download from <https://ding-gules.vercel.app>. The scripts for stable and nightly versions are
-ready, but no nightly has been published yet. The website's pages with all versions and all changes go online when the website is
-published next.
+**Today** there is one version, 0.1.0, to download from <https://ding-gules.vercel.app>. No nightly has been published yet. The website's
+pages with all versions and all changes go online when the website is published next.
 
-Versions follow [semantic versioning](https://semver.org).
+There are two release channels, stable and nightly, with [semantic versioning](https://semver.org). What each of them is, and what comes when:
 
 | What | Where |
 | --- | --- |

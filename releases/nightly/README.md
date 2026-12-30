@@ -2,7 +2,7 @@
 
 Everything here is prepared and **not switched on**. By hand it's `./releases/release.sh publish nightly`, whenever you like.
 
-Both ways run that same command with `--push`. Each night with something new on `main` they publish a nightly, and push one
+Both ways run that same command. Each night with something new on `main` they publish a nightly, and push one
 commit to `main` that changes only `releases/releases.json`. Switching either on means allowing that. The pages of the
 website stay as they are; see `../README.md`.
 
@@ -55,3 +55,5 @@ Once right away: `launchctl kickstart gui/$(id -u)/local.ding.nightly`. Off agai
    "Run workflow".
 
 Off again: "Disable workflow" on the same page.
+
+The lock that keeps two deployments apart works on one Mac. With this one switched on, don't publish by hand while it runs.

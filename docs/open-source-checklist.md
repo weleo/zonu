@@ -20,13 +20,13 @@ What has to happen before this repository is public, and what follows. State of 
 | 8 | What to do with `docs/parity.md`: keep it as a record, reword it or move it | decide | Leonard |
 | 9 | Read all pull requests, comments and branch names once as a stranger would: they become public too. Delete branches that are done | open | Leonard |
 | 10 | Build from a clean clone with the steps in `docs/building.md` | done, once more on the day | us |
-| 11 | **Required before the next disk image goes online, and before going public:** `LICENSE` and `THIRD_PARTY_NOTICES.md` inside `Ding.app` or the disk image. The MIT, BSD and Unicode licences ask for their notices with every copy, also of the built app. The 0.1.0 that is online has neither. Belongs to the release work in pull request 9, which rewrites `mac/bundle.sh`, for both channels | open | us |
+| 11 | **Required before the next disk image goes online, and before going public:** `LICENSE` and `THIRD_PARTY_NOTICES.md` inside `Ding.app` or the disk image. The MIT, BSD and Unicode licences ask for their notices with every copy, also of the built app. The 0.1.0 that is online has neither. `mac/bundle.sh` puts them into the app from pull request 9 on, for both channels, and `release.sh` checks that they are there | done with pull request 9, online with the next version | us |
 
 ## Should have at launch
 
 | | Item | Status | Who |
 | --- | --- | --- | --- |
-| 12 | `CHANGELOG.md` (pull request 7), `releases/README.md` and `releases/releases.json` (pull request 9). `docs/releasing.md` already links to them | done | us |
+| 12 | `CHANGELOG.md` (pull request 7), `releases/README.md` and `releases/releases.json` (pull request 9). `docs/releasing.md` links to them | done | us |
 | 13 | First published speed numbers (pull request 8): README, "How fast it is", and `docs/benchmarks.md` | waiting | us |
 | 14 | Once those are merged and online: say so in `docs/releasing.md`, `docs/benchmarks.md` and the README, which now call them pending | waiting | us |
 | 15 | Link to the source and the licence on the website | open | us |

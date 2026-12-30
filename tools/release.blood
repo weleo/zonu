@@ -3,10 +3,14 @@
 namespace ding.release
 
 const USAGE: str = r#"usage: blood run ding.release.main -- COMMAND
-  check                                                 say what is wrong with the list
-  next stable|nightly PACKAGE_VERSION COMMIT DAY COUNT  name the next version and its build number
-  add ENTRY.json KEEP                                   list a release, and keep only the newest KEEP nightlies
-  yank stable|nightly                                   withdraw the latest version and go back to the one before
+  check                      say what is wrong with the list
+  next stable|nightly PACKAGE_VERSION COMMIT DAY COUNT FLOOR
+                             name the next version and its build number, which is above FLOOR
+  add ENTRY.json KEEP        list a release, and forget nightlies beyond the newest KEEP
+  yank stable|nightly VERSION
+                             withdraw the latest version and go back to the one before
+  drop VERSION               take out a version that never got online
+  moves OLD.json NEW.json    say why the website may not go from one list to the other
 The list is releases/releases.json, or the file in DING_RELEASES_FILE."#
 
 priv fn load(path: str) -> str needs { std.sys.Fs } fails { ding.releases.Refused } {
@@ -36,28 +40,50 @@ priv fn save(path: str, l: ding.releases.Listing) needs { std.sys.Fs } fails { d
     }
 }
 
-/// What `args` ask for, as the lines to print. Nothing if they make no sense.
+/// The problems that `check` and `moves` look for. Nothing if `args` ask for something else.
+priv fn inspect(path: str, args: [str]) -> Option<Vec<str>> needs { std.sys.Fs } fails { ding.releases.Refused } {
+    let command = if args.len() > 0 { args[0].clone() } else { "" }
+    if command == "check" && args.len() == 1 { return .Some(ding.releases.read(load(path)?).problems) }
+    if command == "moves" && args.len() == 3 {
+        let old = ding.releases.read(load(args[1])?)
+        let new = ding.releases.read(load(args[2])?)
+        let bad = ["${args[1]}: $p" for p in old.problems]
+        for p in new.problems { bad.push("${args[2]}: $p") }
+        return .Some(if bad.is_empty() { ding.releases.moves(old.listing, new.listing) } else { move bad })
+    }
+    .None
+}
+
+/// Does what `args` ask for, and returns the lines to print. Nothing if they make no sense.
 priv fn obey(path: str, args: [str]) -> Option<Vec<str>> needs { std.sys.Fs } fails { ding.releases.Refused } {
     let command = if args.len() > 0 { args[0].clone() } else { "" }
     let channel = if args.len() > 1 { args[1].clone() } else { "" }
     let known = channel == "stable" || channel == "nightly"
-    if command == "next" && args.len() == 6 && known {
-        let next = sound(load(path)?)?.next(channel, package: args[2].clone(), commit: args[3].clone(), day: args[4].clone(), commits: whole(args[5], "COUNT")?)?
+    if command == "next" && args.len() == 7 && known {
+        let from = ding.releases.Source { package: args[2].clone(), commit: args[3].clone(), day: args[4].clone(), commits: whole(args[5], "COUNT")?, floor: whole(args[6], "FLOOR")? }
+        let next = sound(load(path)?)?.next(channel, from)?
         return .Some(["version=${next.version}", "build=${next.build}"])
     }
     if command == "add" && args.len() == 3 {
         let keep = whole(args[2], "KEEP")?
+        if keep == 0 { fail ding.releases.Refused { why: "KEEP has to be at least 1." } }
         let l = sound(load(path)?)?
         let before = l.clone()
         let dropped = l.add(ding.releases.read_release(load(args[1])?)?, keep)?
         if l != before { save(path, l)? }
         return .Some(["dropped=$v" for v in dropped])
     }
-    if command == "yank" && args.len() == 2 && known {
+    if command == "yank" && args.len() == 3 && known {
         let l = sound(load(path)?)?
-        let step = l.yank(channel)?
+        let .Back { to } = l.yank(channel, args[2])? else { return .Some(["already=${args[2]}"]) }
         save(path, l)?
-        return .Some(["from=${step.from}", "to=${step.to}"])
+        return .Some(["from=${args[2]}", "to=$to"])
+    }
+    if command == "drop" && args.len() == 2 {
+        let l = sound(load(path)?)?
+        l.drop(args[1])?
+        save(path, l)?
+        return .Some(["dropped=${args[1]}"])
     }
     .None
 }
@@ -66,8 +92,7 @@ priv fn obey(path: str, args: [str]) -> Option<Vec<str>> needs { std.sys.Fs } fa
 pub fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let path = std.sys.Env.var("DING_RELEASES_FILE") ?? "releases/releases.json"
     try {
-        if args.len() == 1 && args[0] == "check" {
-            let problems = ding.releases.read(load(path)?).problems
+        if inspect(path, args)? is .Some(problems) {
             for p in problems { std.sys.Stdio.write_out("$p\n")? }
             return if problems.is_empty() { 0 } else { 1 }
         }
