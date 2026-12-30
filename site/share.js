@@ -5,7 +5,7 @@ for (const button of document.querySelectorAll('.share')) {
   button.addEventListener('click', async () => {
     let said = 'Link copied', lost = false
     try {
-      if (navigator.share) return await navigator.share({ title: 'Ding for Mac', url: address })
+      if (navigator.share) return await navigator.share({ title: 'Zonu for Mac', url: address })
       await navigator.clipboard.writeText(address)
     } catch (error) {
       if (error.name === 'AbortError') return

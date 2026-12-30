@@ -1,5 +1,5 @@
 // Quick Add to play with: the keys open the bar, Return puts the to-do on the list. `ring` and `toggleStar` come
-// from ding.js.
+// from zonu.js.
 const stage = document.querySelector('.stage')
 const keys = stage.querySelector('.keys')
 const caps = keys.querySelectorAll('kbd')
@@ -37,7 +37,7 @@ function stands(title, { day, time, repeat }) {
   return !(time?.bare && !day && !repeat && /(?:^|\s)\d\S*$/.test(title))
 }
 
-// The end of a to-do, the way Ding reads it. The app knows more phrases, in German, too. Says where the date
+// The end of a to-do, the way Zonu reads it. The app knows more phrases, in German, too. Says where the date
 // starts, what is left without it, and the day, the minute of that day and the repeat.
 function understand(text, now = new Date()) {
   const words = [...text.matchAll(/\S+/g)].slice(-12)
@@ -135,7 +135,7 @@ function dayName({ days, due }) {
 
 const fits = () => said.scrollWidth <= type.clientWidth
 
-// Shows what Ding makes of the text so far.
+// Shows what Zonu makes of the text so far.
 function read() {
   const text = field.value
   const found = understand(text)
@@ -203,8 +203,8 @@ async function show() {
   if (taken) return
   open()
   type.classList.add('ghost')
-  said.textContent = 'Bake a cake tomorrow at 15:00'
-  for (const letter of fits() ? said.textContent : 'Bake a cake tomorrow') {
+  said.textContent = 'Buy bread tomorrow'
+  for (const letter of said.textContent) {
     await wait(letter === ' ' ? 70 : 42)
     if (taken) return
     field.value += letter

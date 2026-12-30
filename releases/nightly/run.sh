@@ -1,5 +1,5 @@
 #!/bin/bash
-# Publishes tonight's Ding Nightly, if main has anything new. For a machine that nobody watches: it works in a copy of
+# Publishes tonight's Zonu Nightly, if main has anything new. For a machine that nobody watches: it works in a copy of
 # the repository of its own, so it never meets what somebody is doing in another one.
 # Not switched on. releases/nightly/README.md says how, and what speaks for and against it.
 set -euo pipefail

@@ -15,9 +15,9 @@ changing one of those: they take a few seconds and about half a minute.
 
 ## A scratch folder
 
-Ding keeps its to-dos in `~/Library/Application Support/Ding`. **While working on Ding, always start it with another folder**, or you test on your own to-dos:
+Zonu keeps its to-dos in `~/Library/Application Support/Zonu`. **While working on Zonu, always start it with another folder**, or you test on your own to-dos:
 
-    export DING_HOME="$(mktemp -d)"
+    export ZONU_HOME="$(mktemp -d)"
     blood run --release
 
 An empty folder starts with a few example to-dos. The app you have installed goes on running beside it.
@@ -28,22 +28,22 @@ These draw pictures without opening a window. The to-dos in them are made up. Ea
 
 | Command | What it writes |
 | --- | --- |
-| `blood run --release ding.shot.main -- DIR` | The window in every state, light and dark, as PNG |
-| `blood run --release ding.shot.main -- DIR detail` | Only the pictures whose name starts with `detail` |
-| `blood run --release ding.quick_shot.main -- DIR` | Quick Add |
-| `blood run --release ding.paper.main -- DIR` | A printed list, as PDF |
-| `blood run --release ding.artwork.main -- DIR` | The icon, the wallpapers and the sounds |
+| `blood run --release zonu.shot.main -- DIR` | The window in every state, light and dark, as PNG |
+| `blood run --release zonu.shot.main -- DIR detail` | Only the pictures whose name starts with `detail` |
+| `blood run --release zonu.quick_shot.main -- DIR` | Quick Add |
+| `blood run --release zonu.paper.main -- DIR` | A printed list, as PDF |
+| `blood run --release zonu.artwork.main -- DIR` | The icon, the wallpapers and the sounds |
 
 To see what a change does to the look, write the pictures before and after it into two folders and compare them: `diff -rq before after`.
 
-`blood run --release ding.pace.main` times the slow parts of the code, for comparing two states of it on one Mac. Published numbers are
+`blood run --release zonu.pace.main` times the slow parts of the code, for comparing two states of it on one Mac. Published numbers are
 another matter: [benchmarks.md](benchmarks.md).
 
 ## By hand
 
 Tests don't reach what belongs to macOS: menus, the print dialog, dropping files, notifications, input methods, sound. After a change to
-`mac/` or to one of the files in the root, try it in the app. Notifications only work from `Ding.app`, so build it with `./mac/bundle.sh` first and start it with
+`mac/` or to one of the files in the root, try it in the app. Notifications only work from `Zonu.app`, so build it with `./mac/bundle.sh` first and start it with
 
-    build/Ding.app/Contents/MacOS/ding
+    build/Zonu.app/Contents/MacOS/zonu
 
-from a Terminal in which `DING_HOME` is set, or `DING_NIGHTLY_HOME` for Ding Nightly. Opened from the Finder, it wouldn't know about `DING_HOME`.
+from a Terminal in which `ZONU_HOME` is set, or `ZONU_NIGHTLY_HOME` for Zonu Nightly. Opened from the Finder, it wouldn't know about `ZONU_HOME`.

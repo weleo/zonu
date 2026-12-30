@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 here=$PWD
 top=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$top"' EXIT
-[ -n "${KEEPER:-}" ] || { KEEPER=$top/keeper; blood build ding.release.main -o "$KEEPER" > "$top/log" 2>&1 || { cat "$top/log"; exit 1; }; }
+[ -n "${KEEPER:-}" ] || { KEEPER=$top/keeper; blood build zonu.release.main -o "$KEEPER" > "$top/log" 2>&1 || { cat "$top/log"; exit 1; }; }
 export KEEPER
 
 # ---- Stand-ins ----
@@ -16,8 +16,8 @@ bin=$top/bin; mkdir "$bin"
 tool() { { echo '#!/bin/bash'; cat; } > "$bin/$1"; chmod +x "$bin/$1"; }
 tool blood <<END
 case "\$1 \${2:-}" in
-  "run ding.release.main") shift 3; exec "$KEEPER" "\$@" ;;
-  "run ding.changelog.main") echo '{"added":["Something."],"changed":[],"fixed":[],"removed":[],"deprecated":[],"security":[]}' ;;
+  "run zonu.release.main") shift 3; exec "$KEEPER" "\$@" ;;
+  "run zonu.changelog.main") echo '{"added":["Something."],"changed":[],"fixed":[],"removed":[],"deprecated":[],"security":[]}' ;;
   "lint ") echo "ok: 0 lint findings" ;;
   "test ") [ ! -f "\$W/tests_fail" ] || { echo "a test failed"; exit 1; } ;;
 esac
@@ -25,26 +25,42 @@ END
 # The web is \$W/web/NUMBER, one folder for each deployment, and \$W/current names the one people get.
 tool curl <<'END'
 while [ $# -gt 0 ]; do case $1 in -o) out=$2; shift 2 ;; -w) says=1; shift 2 ;; --max-time) shift 2 ;; http*) url=$1; shift ;; *) shift ;; esac; done
-path=${url#*://*/}; path=${path%%\?*}; file=$W/web/$(cat "$W/current")/$path
+path=${url#*://*/}; path=${path%%\?*}; [ -n "$path" ] || { path=index.html; front=1; }; file=$W/web/$(cat "$W/current" 2>/dev/null)/$path
+# Without a network there is no code, only a failure.
+if [ -f "$W/no_network" ]; then [ -z "${says:-}" ] || printf 000; echo "curl: (6) Could not resolve host" >&2; exit 6; fi
 code=200; if [ -f "$W/unwell" ]; then code=503; elif [ -f "$file" ]; then cp "$file" "$out"; else code=404; fi
+# The front door may answer in another way than with a page: \$W/front.
+if [ -n "${front:-}" ] && [ -f "$W/front" ]; then code=$(cat "$W/front"); fi
 # With -w it says the code, and otherwise fails with it, like curl -f.
 if [ -n "${says:-}" ]; then printf $code; else [ $code = 200 ]; fi
 END
+# Like the real one, 69.10.0: whatever isn't a success goes to the error output only, with the number at its end, and
+# ends with 1. That includes a plain "not found". \$W/quiet are the calls it doesn't answer.
 tool vercel <<'END'
 echo "$*" >> "$W/vercel.log"
+refuse() { echo '<claude-code-hint v="1" type="plugin" value="vercel" />' >&2; echo "Error: $1" >&2; exit 1; }
+if [ -f "$W/quiet" ] && grep -qE "$(cat "$W/quiet")" <<< "$*"; then refuse "pretend that nobody is there (503)"; fi
+case "$1 ${2:-}" in
+  "api /v9/projects/"*/domains/*) name=${2##*/}; id=${2#/v9/projects/}; id=${id%%/*}
+    # Another project's address isn't found under this one.
+    jq -ce --arg id "$id" 'select(.projectId == $id)' "$W/domains/$name" 2>/dev/null || refuse "The domain \"$name\" is not assigned to \"$id\". (404)"; exit ;;
+  "api /v9/projects/"*) cat "$W/projects/${2##*/}" 2>/dev/null || refuse "Project not found. (404)"; exit ;;
+  "api /v13/deployments/site.test") id=$(cat "$W/current" 2>/dev/null) || refuse "The deployment could not be found (404)"; echo "{\"id\":\"$id\"}"; exit ;;
+esac
 case $1 in
-  inspect) case $2 in *site.test) id=$(cat "$W/current") ;; *) id=${2#https://ding-}; id=${id%%-*} ;; esac; echo "{\"id\":\"$id\"}" ;;
+  inspect) case $2 in *site.test) id=$(cat "$W/current" 2>/dev/null) || refuse "Can't find the deployment \"$2\" under the context \"weleo\"" ;; *) id=${2#https://zonu-}; id=${id%%-*} ;; esac; echo "{\"id\":\"$id\"}" ;;
   deploy)
     [ ! -f "$W/no_upload" ] || { echo "Error: pretend failure" >&2; exit 1; }
     id=$(($(ls "$W/web" | sort -n | tail -1) + 1)); cp -R . "$W/web/$id"; rm -rf "$W/web/$id/.vercel"
+    [ ! -f "$W/first_in_front" ] || [ -f "$W/current" ] || echo $id > "$W/current"
     [ ! -f "$W/lose" ] || rm -rf "$W/web/$id/downloads"
-    echo "https://ding-$id-somebody.vercel.app"
+    echo "https://zonu-$id-somebody.vercel.app"
     if [ -f "$W/wait" ]; then touch "$W/waiting"; for ((i = 0; i < 400; i++)); do [ -f "$W/wait" ] || break; sleep 0.05; done; fi ;;
   api) id=${2#*deployments/}; id=${id%/files}
     cd "$W/web/$id" && find . -type f | sed 's|^\./||' | while read -r f; do
       jq -n --arg f "$f" --arg s "$(shasum "$f" | cut -d ' ' -f 1)" 'reduce ($f | split("/") | reverse[1:][]) as $d ({type: "file", name: ($f | split("/") | last), uid: $s}; {type: "directory", name: $d, children: [.]})'
     done | jq -s '[{type: "directory", name: "src", children: .}]' ;;
-  promote) id=${2#https://ding-}; echo "${id%%-*}" > "$W/current"
+  promote) id=${2#https://zonu-}; echo "${id%%-*}" > "$W/current"
     [ ! -f "$W/kill_after" ] || { rm "$W/kill_after"; kill -9 "$(cat "$W/pid")"; sleep 0.2; }
     [ ! -f "$W/unwell_after" ] || mv "$W/unwell_after" "$W/unwell" ;;
 esac
@@ -53,8 +69,32 @@ END
 tool hdiutil <<'END'
 [ "$1" != attach ] || { while [ $# -gt 1 ]; do [ "$1" != -mountpoint ] || at=$2; shift; done; tar -xf "$1" -C "$at"; }
 END
+# What a signature says is in \$W/signature, if a trial wants another one than Apple does.
 tool codesign <<'END'
-[ "$1" != -d ] || echo "Identifier=$(plutil -extract CFBundleIdentifier raw "${!#}/Contents/Info.plist")" >&2
+case "$1 $2" in
+  "-d --entitlements") cat "$W/entitlements" 2>/dev/null || true ;;
+  -d*" "*) echo "Identifier=$(plutil -extract CFBundleIdentifier raw "${!#}/Contents/Info.plist")" >&2
+    if [ "$1" = -dvv ]; then
+      if [ -f "$W/signature" ]; then cat "$W/signature"
+      elif [ -s "${!#}/Contents/signed" ]; then printf 'CodeDirectory v=20500 size=9 flags=0x10000(runtime) hashes=9+7 location=embedded\nTimestamp=30 Dec 2026 at 12:00:00\nTeamIdentifier=TEAM\n'
+      else printf 'CodeDirectory v=20400 size=9 flags=0x2(adhoc) hashes=9+3 location=embedded\nTeamIdentifier=not set\n'; fi >&2
+    fi ;;
+esac
+END
+# Apple. It answers what is in \$W/apple, or Accepted, and a ticket is one more line at the end of the image.
+tool xcrun <<'END'
+echo "$*" >> "$W/xcrun.log"
+case "$1 $2" in
+  "notarytool submit") [ ! -f "$W/apple_quiet" ] || { echo "Error: no such profile" >&2; exit 1; }
+    echo "{\"id\":\"submission-1\",\"status\":\"$(cat "$W/apple" 2>/dev/null || echo Accepted)\"}" ;;
+  "notarytool log") echo "the reasons Apple gives" ;;
+  "stapler staple") [ ! -f "$W/no_ticket" ] || exit 65; echo "ticket from Apple" >> "$3" ;;
+  "stapler validate") [ "$(tail -n 1 "$3" | tr -d '\0')" = "ticket from Apple" ] || { echo "does not have a ticket stapled to it" >&2; exit 65; } ;;
+esac
+END
+tool spctl <<'END'
+[ ! -f "$W/spctl_$3" ] || { cat "$W/spctl_$3" >&2; exit 3; }
+echo "source=$(cat "$W/source" 2>/dev/null || echo Notarized Developer ID)" >&2
 END
 tool lipo <<< 'echo arm64'
 tool vtool <<< 'echo "    minos 15.0"'
@@ -70,49 +110,65 @@ END
 
 # The app and its bundle, as far as release.sh looks at them. Each build is different, as real images are.
 app='#!/bin/bash
-stable="$HOME/Library/Application Support/Ding"
-if [ "$(basename "$0")" = ding ]; then dir=$DING_HOME; else dir=${DING_NIGHTLY_HOME:-$HOME/Library/Application Support/Ding Nightly}
-  { [ "$dir" != "$stable" ] && { [ ! -f "$dir/ding.json" ] || [ -f "$dir/mark" ]; }; } || exit 1; fi
-mkdir -p "$dir"; touch "$dir/ding.json" "$dir/mark"; exec sleep 5'
+stable="$HOME/Library/Application Support/Zonu"
+if [ "$(basename "$0")" = zonu ]; then dir=$ZONU_HOME; else dir=${ZONU_NIGHTLY_HOME:-$HOME/Library/Application Support/Zonu Nightly}
+  { [ "$dir" != "$stable" ] && { [ ! -f "$dir/zonu.json" ] || [ -f "$dir/mark" ]; }; } || exit 1; fi
+mkdir -p "$dir"; touch "$dir/zonu.json" "$dir/mark"; exec sleep 5'
 bundle='#!/bin/bash
 set -eu
 cd "$(dirname "$0")/.."
-name=Ding image=Ding id=local.ding.app program=ding; [ "$1" = stable ] || { name="Ding Nightly" image=Ding-Nightly id=$id.nightly program=ding-nightly; }
+name=Zonu image=Zonu id=nu.zo.app program=zonu; [ "$1" = stable ] || { name="Zonu Nightly" image=Zonu-Nightly id=$id.nightly program=zonu-nightly; }
 at=build/x/$name.app/Contents; mkdir -p "$at/MacOS" "$at/Resources"; cp LICENSE THIRD_PARTY_NOTICES.md "$at/Resources/"
-cp mac/app "$at/MacOS/$program"; chmod +x "$at/MacOS/$program"; date +%s%N > "$at/stamp"; echo $RANDOM$RANDOM >> "$at/stamp"
-jq -n --arg id $id --arg name "$name" --arg v "$DING_VERSION" --arg b "$DING_BUILD" --arg c "$1" --arg m "$DING_COMMIT" --arg p $program \
-  "{CFBundleIdentifier: \$id, CFBundleDisplayName: \$name, CFBundleShortVersionString: (\$v | split(\"-\")[0]), CFBundleVersion: \$b, DingVersion: \$v, DingChannel: \$c, DingCommit: \$m, CFBundleExecutable: \$p}" > "$at/i.json"
+echo "${ZONU_SIGN:-}" | grep . > "$at/signed" || true; cp mac/app "$at/MacOS/$program"; chmod +x "$at/MacOS/$program"; date +%s%N > "$at/stamp"; echo $RANDOM$RANDOM >> "$at/stamp"
+jq -n --arg id $id --arg name "$name" --arg v "$ZONU_VERSION" --arg b "$ZONU_BUILD" --arg c "$1" --arg m "$ZONU_COMMIT" --arg p $program \
+  "{CFBundleIdentifier: \$id, CFBundleDisplayName: \$name, CFBundleShortVersionString: (\$v | split(\"-\")[0]), CFBundleVersion: \$b, ZonuVersion: \$v, ZonuChannel: \$c, ZonuCommit: \$m, CFBundleExecutable: \$p}" > "$at/i.json"
 plutil -convert xml1 -o "$at/Info.plist" "$at/i.json"; rm "$at/i.json"
 ln -s /Applications build/x/Applications
 tar -cf "build/$image.dmg" -C build/x .'
 
 # ---- One world for each trial ----
 
+team=team_aLTRrlbvMtMPWIuU1zPqe09K
+# What Vercel knows: project ID NAME [TEAM], and domain NAME [CHANGE]
+project() { echo "{\"id\":\"$1\",\"name\":\"$2\",\"accountId\":\"${3:-$team}\"}" > "$W/projects/$1"; }
+domain() { jq -nc --arg name "$1" "{name: \$name, projectId: \"prj_zonu\", redirect: null, verified: true} | ${2:-.}" > "$W/domains/$1"; }
 # A project with this release tooling, 0.1.0 online, GitHub in $W/origin.git, and the current folder in $W/repo.
 world() {
-  export W=$top/$1; mkdir -p "$W/repo" "$W/web/1/downloads" "$W/home"
-  export HOME=$W/home PATH=$bin:/usr/bin:/bin:/usr/sbin:/sbin:$(dirname "$(command -v jq)") DING_SITE=http://site.test DING_RELEASES=$W/store DING_LAUNCH=15 DING_WAITS=0 VERCEL_PROJECT_ID=x
+  export W=$top/$1; mkdir -p "$W/repo" "$W/web/1/downloads" "$W/home" "$W/projects" "$W/domains"
+  project prj_zonu zonu; project prj_ding ding; project prj_else zonu team_else; domain site.test; domain www.site.test '.redirect = "site.test"'
+  export HOME=$W/home PATH=$bin:/usr/bin:/bin:/usr/sbin:/sbin:$(dirname "$(command -v jq)") ZONU_SITE=http://site.test ZONU_RELEASES=$W/store ZONU_LAUNCH=15 ZONU_WAITS=0 VERCEL_PROJECT_ID=prj_zonu VERCEL_ORG_ID=$team
   export GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x@example.invalid GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x@example.invalid GIT_CONFIG_GLOBAL=/dev/null
-  unset DING_LOCK DING_RELEASES_FILE DING_HOME DING_NIGHTLY_HOME
+  unset ZONU_LOCK ZONU_RELEASES_FILE ZONU_HOME ZONU_NIGHTLY_HOME ZONU_SIGN ZONU_NOTARY ZONU_RUNTIME
   cd "$W/repo"
   mkdir -p site mac core releases
   cp "$here"/site/{deploy.sh,stamp.sh,vercel.json} site/; cp -R "$here"/releases/{release.sh,shared.sh,fetch.sh,nightly} releases/
-  printf '<p>Version 0.0.0 · 0.0 MB</p>\n<!-- checksum: -->\n' > site/index.html; echo Licence | tee LICENSE > THIRD_PARTY_NOTICES.md; touch site/style.css site/ding.js site/quick.js CHANGELOG.md core/build.blood
-  echo /build/ > .gitignore; echo "$app" > mac/app; echo "$bundle" > mac/bundle.sh; chmod +x mac/bundle.sh
+  printf '<p>Version 0.0.0 · 0.0 MB</p>\n<!-- checksum: -->\n' > site/index.html; echo Licence | tee LICENSE > THIRD_PARTY_NOTICES.md; touch site/style.css site/zonu.js site/quick.js CHANGELOG.md core/build.blood
+  printf '/build/\n.vercel\n' > .gitignore; echo "$app" > mac/app; echo "$bundle" > mac/bundle.sh; chmod +x mac/bundle.sh
   jq -n '{LSMinimumSystemVersion: "15.0"}' > mac/i.json; plutil -convert xml1 -o mac/Info.plist mac/i.json
   printf 'package {\n  version: "0.1.0"\n}\n' > package.blood
-  echo FIRST > "$W/web/1/downloads/Ding-0.1.0.dmg"; cp "$W/web/1/downloads/Ding-0.1.0.dmg" "$W/web/1/Ding.dmg"
-  jq --arg sum "$(shasum -a 256 "$W/web/1/Ding.dmg" | cut -d ' ' -f 1)" '.lastBuild = 1 | .releases |= [.[] | select(.version == "0.1.0") | .sizeBytes = 6 | .sha256 = $sum | .date = "2026-01-01T00:00:00Z"] | .latest = {stable: "0.1.0", nightly: null}' "$here/releases/releases.json" > releases/releases.json
+  echo FIRST > "$W/web/1/downloads/Zonu-0.1.0.dmg"; cp "$W/web/1/downloads/Zonu-0.1.0.dmg" "$W/web/1/Zonu.dmg"
+  jq -n --arg sum "$(shasum -a 256 "$W/web/1/Zonu.dmg" | cut -d ' ' -f 1)" --arg commit "$(printf '%040d' 1)" '{schema: 1, lastBuild: 1, latest: {stable: "0.1.0", nightly: null}, releases: [
+    {version: "0.1.0", channel: "stable", date: "2026-01-01T00:00:00Z", commit: $commit, tag: "v0.1.0", build: 1, minMacOS: "15.0", arch: "arm64",
+     url: "https://zo.nu/downloads/Zonu-0.1.0.dmg", sizeBytes: 6, sha256: $sum,
+     notes: {added: ["The first one."], changed: [], fixed: [], removed: [], deprecated: [], security: []}, benchmarks: null, yanked: false}]}' > releases/releases.json
   git init -q -b main . && git add -A && git commit -qm Start
   git init -q --bare -b main "$W/origin.git"; git remote add origin "$W/origin.git"; git push -q origin main; git fetch -q
   cp releases/releases.json "$W/web/1/"; git rev-parse HEAD > "$W/web/1/commit.txt"; echo 1 > "$W/current"; touch "$W/log"
 }
+# The same, but nothing was ever published: an empty list, no deployment, and "not found" at every address.
+nothing_yet() {
+  rm -rf "$W/web/1" "$W/current"
+  echo '{"schema":1,"lastBuild":0,"latest":{"stable":null,"nightly":null},"releases":[]}' | jq . > releases/releases.json; git commit -qam Empty; git push -q origin main
+}
+# The folder is linked to a project at Vercel, and nothing outside of it says which: linked ID NAME [TEAM]
+linked() { unset VERCEL_PROJECT_ID VERCEL_ORG_ID; mkdir -p site/.vercel; echo "{\"orgId\":\"${3:-$team}\",\"projectId\":\"$1\",\"projectName\":\"$2\"}" > site/.vercel/project.json; }
 change() { echo "$RANDOM$RANDOM" >> news; git pull -q --ff-only origin main; git add -A; git commit -qm "${1:-Change}"; git push -q origin main; }
-package() { printf 'package {\n  version: "%s"\n}\n' "$1" > package.blood; change "Ding $1"; git tag -a "v$1" -m "Ding $1"; git push -q origin "v$1"; }
+package() { printf 'package {\n  version: "%s"\n}\n' "$1" > package.blood; change "Zonu $1"; git tag -a "v$1" -m "Zonu $1"; git push -q origin "v$1"; }
 release() { ./releases/release.sh "$@" < /dev/null > "$W/log" 2>&1; }
 web() { cat "$W/web/$(cat "$W/current")/$1" 2>/dev/null; }
 latest() { web releases.json | jq -r ".latest.$1"; }
 main() { git -C "$W/origin.git" show main:releases/releases.json; }
+head_of_main() { git -C "$W/origin.git" rev-parse main; }
 uploads() { cat "$W/vercel.log" 2>/dev/null | grep -c '^deploy'; }
 
 bad=0
@@ -128,7 +184,7 @@ sound() {
   same "record online" "$(web releases.json | jq -c '[.lastBuild, .latest, .releases[].version]')" "$(main | jq -c '[.lastBuild, .latest, .releases[].version]')"; yes "record online" cmp <(web releases.json) <(main)
   local v sum url
   while read -r url sum; do same "$url" "$(web "downloads/${url##*/}" | shasum -a 256 | cut -d ' ' -f 1)" "$sum"; done < <(main | jq -r '.releases[] | "\(.url) \(.sha256)"')
-  v=$(main | jq -r '.latest.stable as $v | .releases[] | select(.version == $v) | .sha256'); same Ding.dmg "$(web Ding.dmg | shasum -a 256 | cut -d ' ' -f 1)" "$v"
+  v=$(main | jq -r '.latest.stable as $v | .releases[] | select(.version == $v) | .sha256'); same Zonu.dmg "$(web Zonu.dmg | shasum -a 256 | cut -d ' ' -f 1)" "$v"
 }
 # Runs release.sh so that the stand-ins can cut it off, together with deploy.sh.
 cut_off() {
@@ -223,15 +279,15 @@ try_nightly_runner() {
 }
 # Finding 4.
 try_other_bytes() {
-  package 0.2.0; yes "0.2.0" release publish stable v0.2.0; local sum=$(web Ding.dmg | shasum)
+  package 0.2.0; yes "0.2.0" release publish stable v0.2.0; local sum=$(web Zonu.dmg | shasum)
   # Main forgets the release, and the same version is built again.
   jq '.releases |= .[1:] | .latest.stable = "0.1.0" | .lastBuild = 1' <(main) > "$W/list"; git pull -q origin main; cp "$W/list" releases/releases.json; git commit -qam Lost; git push -q origin main
-  no "the same version with other bytes" release publish stable v0.2.0; same "still the old one" "$(web Ding.dmg | shasum)" "$sum"
-  no "the website without it" ./site/deploy.sh; same "still the old one" "$(web Ding.dmg | shasum)" "$sum"
+  no "the same version with other bytes" release publish stable v0.2.0; same "still the old one" "$(web Zonu.dmg | shasum)" "$sum"
+  no "the website without it" ./site/deploy.sh; same "still the old one" "$(web Zonu.dmg | shasum)" "$sum"
   same uploads "$(uploads)" 1
 }
 try_edited_record() {
-  local edit; for edit in '.releases[0].sha256 = ("0" * 64)' '.releases[0].url |= sub("Ding-"; "New-")' '.releases[0].sizeBytes = 7' '.releases[0].build = 0'; do
+  local edit; for edit in '.releases[0].sha256 = ("0" * 64)' '.releases[0].url |= sub("Zonu-"; "New-")' '.releases[0].sizeBytes = 7' '.releases[0].build = 0'; do
     git pull -q origin main; jq "$edit" "$here/releases/releases.json" > /dev/null; jq "$edit" <(web releases.json) > releases/releases.json; git commit -qam Edit; git push -q origin main
     no "$edit" ./site/deploy.sh
   done; same uploads "$(uploads)" 0
@@ -265,15 +321,17 @@ try_other_url() {
 }
 try_verify_recorded() {
   change; release publish nightly; package 0.2.0; release publish stable v0.2.0
-  local file=$W/store/dmg/Ding-0.2.0.dmg args
+  local file=$W/store/dmg/Zonu-0.2.0.dmg args
   yes "a good one" release verify stable v0.2.0; says "Starts, and stays open"
   yes "without the copy, from the website" eval 'mv "$file" "$W/kept"; release verify stable v0.2.0'
   echo bad > "$file"; no "a damaged one" release verify stable v0.2.0; says "SHA-256 is"
   no "a damaged one, dry" release verify stable v0.2.0 --dry-run
   rm "$file" "$W/web/$(cat "$W/current")"/downloads/*; no "one that is nowhere" release verify stable v0.2.0; says "is neither in"
+  # No version gets away with less: the 0.1.0 of this trial is no image at all.
+  git tag -a v0.1.0 -m x "$(git rev-list --max-parents=0 HEAD)"; git push -q origin v0.1.0; no "0.1.0 without a look into it" release verify stable v0.1.0
   # main has nothing new since this one.
   change; release publish nightly; cp "$W/kept" "$file"; yes "nightly out" release publish nightly; yes "a nightly" release verify nightly
-  rm "$W"/store/dmg/Ding-Nightly-* "$W/web/$(cat "$W/current")"/downloads/*; no "a nightly that is nowhere" release verify nightly; says "is neither in"
+  rm "$W"/store/dmg/Zonu-Nightly-* "$W/web/$(cat "$W/current")"/downloads/*; no "a nightly that is nowhere" release verify nightly; says "is neither in"
 }
 # Finding 5.
 try_two_tags() {
@@ -283,12 +341,163 @@ try_two_tags() {
 }
 try_forged_cache() {
   package 0.2.0; release build stable v0.2.0; local dir=$W/store/builds/0.2.0 key
-  for key in DingVersion DingCommit CFBundleVersion DingChannel CFBundleIdentifier; do
-    rm -rf "$W/x"; mkdir "$W/x"; tar -xf "$dir/Ding-0.2.0.dmg" -C "$W/x"; plutil -replace $key -string other "$W/x/Ding.app/Contents/Info.plist"; cp -R "$dir" "$W/keep"
-    tar -cf "$dir/Ding-0.2.0.dmg" -C "$W/x" .; jq --arg s "$(shasum -a 256 "$dir/Ding-0.2.0.dmg" | cut -d ' ' -f 1)" --argjson n "$(stat -f %z "$dir/Ding-0.2.0.dmg")" '.sha256 = $s | .sizeBytes = $n' "$dir/entry.json" > "$W/e"; cp "$W/e" "$dir/entry.json"
+  for key in ZonuVersion ZonuCommit CFBundleVersion ZonuChannel CFBundleIdentifier; do
+    rm -rf "$W/x"; mkdir "$W/x"; tar -xf "$dir/Zonu-0.2.0.dmg" -C "$W/x"; plutil -replace $key -string other "$W/x/Zonu.app/Contents/Info.plist"; cp -R "$dir" "$W/keep"
+    tar -cf "$dir/Zonu-0.2.0.dmg" -C "$W/x" .; jq --arg s "$(shasum -a 256 "$dir/Zonu-0.2.0.dmg" | cut -d ' ' -f 1)" --argjson n "$(stat -f %z "$dir/Zonu-0.2.0.dmg")" '.sha256 = $s | .sizeBytes = $n' "$dir/entry.json" > "$W/e"; cp "$W/e" "$dir/entry.json"
     shasum -a 256 "$dir/entry.json" | cut -d ' ' -f 1 > "$dir/verified"
     no "takes another $key" release publish stable v0.2.0; rm -rf "$dir"; mv "$W/keep" "$dir"
   done; same online "$(latest stable)" 0.1.0
+}
+# The first publication on an empty address.
+try_first_stable() {
+  nothing_yet; package 0.2.0; local before=$(everything)
+  yes "rehearsal" release publish stable v0.2.0 --dry-run; same "all as before" "$(everything)" "$before"
+  yes "goes out" release publish stable v0.2.0; sound; same stable "$(latest stable)" 0.2.0; same nightly "$(latest nightly)" null
+  same "with the pages of main" "$(web commit.txt)" "$(head_of_main)"; same uploads "$(uploads)" 1
+  yes "again" release publish stable v0.2.0; says "published already"; same uploads "$(uploads)" 1
+  change; yes "then a nightly" release publish nightly; sound; no "there is one" [ "$(latest nightly)" = null ]
+}
+try_first_cut_off() {
+  nothing_yet; package 0.2.0; touch "$W/no_upload"; no "says it's done" release publish stable v0.2.0; says "not online yet"; rm "$W/no_upload"
+  # The upload is there, but nobody was let to it.
+  touch "$W/lose"; no "with files missing" release publish stable v0.2.0; says "didn't arrive"; no "anything is online" [ -f "$W/current" ]; rm "$W/lose"
+  yes "finishes it, and the website alone can" ./site/deploy.sh; sound; same stable "$(latest stable)" 0.2.0
+}
+# Vercel may put a project's first deployment in front by itself.
+try_first_in_front() { nothing_yet; package 0.2.0; touch "$W/first_in_front"; yes "goes out" release publish stable v0.2.0; sound; same stable "$(latest stable)" 0.2.0; }
+nothing_happened() { same "GitHub's main" "$(head_of_main)" "$1"; same uploads "$(uploads)" 0; no "asks to promote" grep -q '^promote' "$W/vercel.log"; }
+try_first_refused() {
+  nothing_yet; change; local head=$(head_of_main) code=0
+  no "a nightly first" release publish nightly; says "the first thing there has to be a stable version"; says "Nothing was published"; nothing_happened "$head"
+  no "the website alone" eval './site/deploy.sh > "$W/log" 2>&1'; says "the first thing there has to be a stable version"; nothing_happened "$head"
+  # Something is there that these scripts didn't put there.
+  package 0.2.0; head=$(head_of_main); mkdir "$W/web/1"; echo 1 > "$W/current"; echo hello > "$W/web/1/index.html"
+  no "over another website" release publish stable v0.2.0; says "without a list of releases"; nothing_happened "$head"
+  rm "$W/current"; mkdir "$W/web/x"; mv "$W/web/1" "$W/x"; echo old > "$W/web/Zonu.dmg"
+  no "over a download" release publish stable v0.2.0; says "Zonu.dmg is online, but no list"; nothing_happened "$head"
+}
+# "Nothing is there" and "nobody answers" are two things.
+try_first_no_answer() {
+  nothing_yet; package 0.2.0; local head=$(head_of_main) quiet
+  touch "$W/no_network"; no "without a network" release publish stable v0.2.0; says "Can't reach"; nothing_happened "$head"; rm "$W/no_network"
+  touch "$W/unwell"; no "while the address is unwell" release publish stable v0.2.0; says "answers with 503"; nothing_happened "$head"; rm "$W/unwell"
+  for quiet in . site.test /v13/; do
+    echo "$quiet" > "$W/quiet"; no "while Vercel doesn't answer: $quiet" release publish stable v0.2.0; says "Vercel doesn't say"; nothing_happened "$head"
+  done
+  rm "$W/quiet"; yes "then it works" release publish stable v0.2.0; sound
+}
+try_vercel_quiet() {
+  change; local head=$(head_of_main); echo site.test > "$W/quiet"
+  no "while Vercel doesn't answer" release publish nightly; says "Vercel doesn't say which deployment is online"; nothing_happened "$head"; same online "$(latest nightly)" null
+  no "the website alone" ./site/deploy.sh; same uploads "$(uploads)" 0; rm "$W/quiet"
+  # Vercel knows of nothing, but the list is there: online, or in what was seen there last.
+  cp -R "$W/web/1/." "$W/web/"; rm "$W/current"
+  no "a list and no deployment" release publish nightly; says "Vercel says that nothing is online, but there is a list"; nothing_happened "$head"
+  rm -rf "$W"/web/{releases.json,commit.txt,Zonu.dmg,downloads}; mkdir -p "$W/store/online"; cp "$W/web/1/releases.json" "$W/web/1/commit.txt" "$W/store/online/"
+  no "a list from before and no deployment" release publish nightly; says "Vercel says that nothing is online, but there is a list"; nothing_happened "$head"
+  echo 1 > "$W/current"; yes "then it works" release publish nightly; sound
+}
+# An address that Vercel knows no deployment of, but where something answers all the same.
+try_first_occupied() {
+  nothing_yet; package 0.2.0; local head=$(head_of_main) code
+  echo hello > "$W/web/index.html"; no "over a page at the front door" release publish stable v0.2.0; says "Something is online at http://site.test/ already, which answers with 200"; says "Nothing was published"; nothing_happened "$head"
+  no "the same, dry" release publish stable v0.2.0 --dry-run; says "Would stop: Something is online"; nothing_happened "$head"; rm "$W/web/index.html"
+  for code in 308 401 503; do echo $code > "$W/front"; no "over a $code" release publish stable v0.2.0; says "which answers with $code"; nothing_happened "$head"; done
+  rm "$W/front"; yes "then it works" release publish stable v0.2.0; sound
+}
+refused() { # WHAT WORDS
+  no "$1" release publish nightly; says "$2"; says "Nothing was published"; nothing_happened "$head"
+  no "$1, the website alone" ./site/deploy.sh; no "$1, withdrawing" release rollback stable v0.1.0; nothing_happened "$head"
+}
+# The checkout from before the new name leads to the old project.
+try_other_project() {
+  change; local head=$(head_of_main)
+  linked prj_ding ding; refused "the old project" 'leads to the Vercel project "ding" and not to "zonu"'
+  linked prj_ding zonu; refused "the old project under the new name" 'Vercel calls the project prj_ding "ding"'
+  linked prj_gone zonu; refused "a project that is gone" "Vercel doesn't show you a project prj_gone"
+  linked prj_zonu zonu; echo projects > "$W/quiet"; refused "a project that Vercel says nothing about" "Vercel doesn't say what the project prj_zonu is called"; rm "$W/quiet"
+  export VERCEL_PROJECT_ID=prj_ding VERCEL_ORG_ID=$team; refused "two projects" "names another project than site/.vercel"
+  rm -r site/.vercel; refused "the old project from outside" 'Vercel calls the project prj_ding "ding"'
+  unset VERCEL_ORG_ID; refused "half a project" "without VERCEL_ORG_ID"
+  unset VERCEL_PROJECT_ID; refused "no project" "Not linked to Vercel yet"
+  linked prj_zonu zonu; yes "the right one" release publish nightly; sound
+}
+# Somebody else's project may be called zonu as well.
+try_other_team() {
+  change; local head=$(head_of_main)
+  linked prj_else zonu team_else; refused "another team's zonu" "leads to a project of another team than weleo"
+  linked prj_else zonu; refused "another team's zonu under weleo's number" "prj_else belongs to another team than weleo"
+  linked prj_zonu zonu; export VERCEL_PROJECT_ID=prj_zonu VERCEL_ORG_ID=team_else; refused "another team from outside" "VERCEL_ORG_ID names another team than weleo"
+  rm -r site/.vercel; export VERCEL_PROJECT_ID=prj_else; refused "another team's zonu from outside" "VERCEL_ORG_ID names another team than weleo"
+  export VERCEL_PROJECT_ID=prj_zonu VERCEL_ORG_ID=$team; yes "the right one" release publish nightly; sound
+}
+# Both addresses have to lead to the project.
+try_domains() {
+  change; local head=$(head_of_main) name
+  for name in site.test www.site.test; do
+    rm "$W/domains/$name"; refused "without $name" "$name doesn't belong to the Vercel project zonu yet. Add it: vercel domains add $name zonu"
+    domain $name '.projectId = "prj_ding"'; refused "$name at another project" "$name doesn't belong to the Vercel project zonu yet"
+    domain $name '.verified = false'; refused "$name unverified" "Vercel hasn't verified yet that $name is yours"
+    domain $name; echo "domains/$name" > "$W/quiet"; refused "no answer about $name" "Vercel doesn't say whether $name belongs"; rm "$W/quiet"
+  done
+  domain site.test '.redirect = "www.site.test"'; refused "an address that leads on" "site.test only leads on to www.site.test"
+  domain site.test; yes "with both" release publish nightly; sound
+}
+# Apple's signature and its look at the image, once they are switched on. That it's never asked without them is looked
+# at after every trial, at the very end of this file.
+asked() { cat "$W/xcrun.log" 2>/dev/null | grep -c "^$1"; }
+try_notarised() {
+  package 0.2.0; yes "built without" release build stable v0.2.0; local before=$(cat "$W/store/builds/0.2.0/entry.json") sum
+  no "Apple without a signature" env ZONU_NOTARY=profile ./releases/release.sh publish stable v0.2.0
+  no "Apple with one for this Mac only" env ZONU_NOTARY=profile ZONU_SIGN=- ./releases/release.sh publish stable v0.2.0
+  export ZONU_SIGN="Developer ID Application: NAME (TEAM)" ZONU_NOTARY=profile
+  no "verifies the build from before" release verify stable v0.2.0; says "isn't notarised, so it isn't used"
+  yes "dry" release publish stable v0.2.0 --dry-run; says "nothing is sent to Apple"; says "Not seen by Apple"; no "asks Apple in a dry run" [ -f "$W/xcrun.log" ]
+  same "the build from before" "$(cat "$W/store/builds/0.2.0/entry.json")" "$before"
+  yes "goes out" release publish stable v0.2.0; says "isn't notarised, so it isn't used"; says "Notarised by Apple, and TeamIdentifier=TEAM"; sound; same stable "$(latest stable)" 0.2.0
+  yes "with its ticket" [ "$(web Zonu.dmg | tail -n 1 | tr -d '\0')" = "ticket from Apple" ]
+  sum=$(web Zonu.dmg | shasum -a 256 | cut -d ' ' -f 1); same "recorded with its ticket" "$(main | jq -r '.releases[0] | "\(.sha256) \(.sizeBytes)"')" "$sum $(web Zonu.dmg | wc -c | tr -d ' ')"
+  same "sent" "$(grep submit "$W/xcrun.log" | sed 's|/.*/||')" "notarytool submit Zonu-0.2.0.dmg --keychain-profile profile --wait --output-format json"; same tickets "$(asked "stapler staple")" 1
+  yes "looks at it later" release verify stable v0.2.0; says "Notarised by Apple"
+  # Built, and taken again: Apple isn't asked twice.
+  change; yes "a nightly" release build nightly; yes "goes out" release publish nightly; says "Built already"; same "sent" "$(asked "notarytool submit")" 2; sound
+  unset ZONU_SIGN ZONU_NOTARY; rm "$W/xcrun.log"; yes "without them it's only compared" release verify stable v0.2.0
+  package 0.3.0; yes "without them, later" release publish stable v0.3.0; no "asks Apple without being told to" [ -f "$W/xcrun.log" ]
+  export ZONU_SIGN=x ZONU_NOTARY=profile; no "one that never had a ticket" release verify stable v0.3.0; says "has no ticket from Apple"
+}
+# A build from before the signature was changed doesn't go out after it. Apple isn't asked in any of this.
+try_signature_changed() {
+  package 0.2.0; yes "for this Mac only" release build stable v0.2.0; yes "again" release build stable v0.2.0; says "Built already"
+  carries() { tar -xOf "$(ls "$W"/store/builds/*/*.dmg)" "./Zonu.app/Contents/signed" 2>/dev/null; }
+  same "signed by" "$(carries)" ""
+  export ZONU_RUNTIME=1; yes "with the hardened runtime" release build stable v0.2.0; says "signed another way than now"; yes "again" release build stable v0.2.0; says "Built already"; unset ZONU_RUNTIME
+  export ZONU_SIGN="Developer ID Application: NAME (TEAM)"; yes "with a certificate" release build stable v0.2.0; says "signed another way than now"; same "signed by" "$(carries)" "$ZONU_SIGN"
+  yes "again" release build stable v0.2.0; says "Built already"
+  export ZONU_SIGN="Developer ID Application: OTHER (OTHER)"; yes "with another one" release publish stable v0.2.0; says "signed another way than now"; sound
+  same "what is out is signed by" "$(web Zonu.dmg | tar -xOf - ./Zonu.app/Contents/signed)" "$ZONU_SIGN"
+}
+try_notary_refuses() {
+  export ZONU_SIGN="Developer ID Application: NAME (TEAM)" ZONU_NOTARY=profile
+  package 0.2.0; local head=$(head_of_main) line
+  nothing_built() { same "builds" "$(ls "$W/store/builds")" ""; same "GitHub's main" "$(head_of_main)" "$head"; same uploads "$(uploads)" 0; }
+  echo Invalid > "$W/apple"; no "what Apple refuses" release publish stable v0.2.0; says 'says "Invalid"'; says "the reasons Apple gives"; nothing_built; same tickets "$(asked stapler)" 0; rm "$W/apple"
+  touch "$W/apple_quiet"; no "without an answer" release publish stable v0.2.0; says "Apple didn't answer"; nothing_built; rm "$W/apple_quiet"
+  touch "$W/no_ticket"; no "without a ticket" release publish stable v0.2.0; says "its ticket didn't get onto the image"; nothing_built; rm "$W/no_ticket"
+  # Accepted, but a Mac would see something else.
+  yes "built" release build stable v0.2.0
+  local time="Timestamp=30 Dec 2026" team="TeamIdentifier=TEAM"
+  while IFS='|' read -r line words; do
+    printf "$line\n" > "$W/signature"; no "signed with $line" release verify stable v0.2.0; says "$words"
+  done <<END
+flags=0x0(none)\n$time\n$team|without the hardened runtime
+flags=0x10000(runtime)\n$time\nTeamIdentifier=not set|names no team
+flags=0x10000(runtime)\n$team|has no time
+END
+  rm "$W/signature"; echo com.apple.security.get-task-allow > "$W/entitlements"; no "open to others" release verify stable v0.2.0; says "get-task-allow"; rm "$W/entitlements"
+  echo Developer ID > "$W/source"; no "signed and not notarised" release verify stable v0.2.0; says "one that Apple has seen"; rm "$W/source"
+  echo rejected > "$W/spctl_open"; no "an image macOS refuses" release verify stable v0.2.0; says "wouldn't open the image"; rm "$W/spctl_open"
+  echo rejected > "$W/spctl_execute"; no "an app macOS refuses" release publish stable v0.2.0; says "wouldn't start the app"; rm "$W/spctl_execute"
+  same "GitHub's main" "$(head_of_main)" "$head"; same uploads "$(uploads)" 0; yes "then it works" release publish stable v0.2.0; sound
 }
 # Both apps carry the licences, as they are at the commit they were built from.
 try_licences() {
@@ -330,7 +539,7 @@ try_dry_run() {
   release publish stable v0.2.0; before=$(everything)
   yes "rollback" release rollback stable v0.2.0 --dry-run; same "all as before" "$(everything)" "$before"
   # Another list named from outside is neither read nor written.
-  echo '{}' > "$W/other.json"; DING_RELEASES_FILE=$W/other.json yes "with another list" release rollback stable v0.2.0 --dry-run; same "other list" "$(cat "$W/other.json")" "{}"
+  echo '{}' > "$W/other.json"; ZONU_RELEASES_FILE=$W/other.json yes "with another list" release rollback stable v0.2.0 --dry-run; same "other list" "$(cat "$W/other.json")" "{}"
   echo x > stray; no "a real one would stop" release rollback stable v0.2.0 --dry-run; says "Would stop"; rm stray
 }
 # Finding 9 and the caches.
@@ -348,10 +557,11 @@ try_checks_fail() { change; touch "$W/tests_fail"; no "goes out untested" releas
 # ---- Run them, some side by side. The long ones first ----
 
 if [ -n "${1:-}" ]; then
-  if ( world "$1" && "try_$1"; [ $bad = 0 ] || { sed 's/^/    | /' "$W/log" | tail -15; exit 1; } ) > "$top/out" 2>&1; then echo "ok   $1"
+  if ( world "$1" && "try_$1"; [ -n "${ZONU_NOTARY:-}" ] || no "asks Apple without being told to" [ -f "$W/xcrun.log" ]; [ $bad = 0 ] || { sed 's/^/    | /' "$W/log" | tail -15; exit 1; } ) > "$top/out" 2>&1; then echo "ok   $1"
   else echo "FAIL $1"; cat "$top/out"; exit 1; fi
   exit
 fi
 names=$(declare -F | sed -n 's/^declare -f try_//p')
-{ echo "retention dry_run ordinary numbers"; echo "$names" | grep -vxE 'retention|dry_run|ordinary|numbers'; } | tr ' ' '\n' | xargs -P 8 -n 1 "$here/releases/release_test.sh" \
+first="retention domains ordinary other_project other_team signature_changed notarised notary_refuses dry_run first_stable verify_recorded nightly_runner fetches_back"
+{ echo "$first"; echo "$names" | grep -vxE "${first// /|}"; } | tr ' ' '\n' | xargs -P 8 -n 1 "$here/releases/release_test.sh" \
   && echo "ok: $(echo "$names" | wc -l | tr -d ' ') trials" || { echo "Some failed."; exit 1; }

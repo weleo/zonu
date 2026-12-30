@@ -1,7 +1,7 @@
 #!/bin/bash
 # Copies the website and the downloads that releases/releases.json lists to build/site, ready to publish:
 # - the disk images are the recorded ones, checked against their checksums. Nothing is built here
-# - the page shows version, size and checksum of the latest stable Ding
+# - the page shows version, size and checksum of the latest stable Zonu
 # - every file the page loads gets an address that changes with it, so browsers can keep it for a year
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -14,15 +14,16 @@ rm -f "$out"/*.dmg
 ./releases/fetch.sh "$out"
 cp releases/releases.json "$out/releases.json"
 
-IFS=$'\t' read -r version bytes sum < <(jq -r '.latest.stable as $v | .releases[] | select(.version == $v) | [.version, .sizeBytes, .sha256] | @tsv' releases/releases.json)
-size=$(blood run ding.size.main -- "$bytes")
+IFS=$'\t' read -r version bytes sum < <(jq -r '.latest.stable as $v | .releases[] | select(.version == $v) | [.version, .sizeBytes, .sha256] | @tsv' releases/releases.json) ||
+  { echo "There is no stable version in releases/releases.json to make the website for." >&2; exit 1; }
+size=$(blood run zonu.size.main -- "$bytes")
 SAYS="Version $version · $size" perl -0pi -e 's{Version \d[^ ]* · [\d.]+ MB}{$ENV{SAYS}} or die "no place for the version\n"' "$out/index.html"
 SUM=$sum perl -0pi -e 's{<!-- checksum:.*?-->}{<details class="sum"><summary>Check the download</summary>
-          <p>Run <kbd>shasum -a 256 ~/Downloads/Ding.dmg</kbd> in Terminal. You should see:</p>
+          <p>Run <kbd>shasum -a 256 ~/Downloads/Zonu.dmg</kbd> in Terminal. You should see:</p>
           <code>$ENV{SUM}</code></details>}s or die "no place for the checksum\n"' "$out/index.html"
 
 # The release page, the changelog and its feed, from CHANGELOG.md and releases/releases.json.
-blood run ding.pages.main -- "$out"
+blood run zonu.pages.main -- "$out"
 
 # What a file names is stamped before the file itself: pictures and fonts, then the style and scripts, then the pages.
 cd "$out"
@@ -38,5 +39,5 @@ stamp index.html */index.html
 cd - > /dev/null
 
 # Downloads, checksums and links as people will get them. Anything wrong stops the publication.
-blood run ding.final.main -- "$out"
-echo "$out: Ding $version, $size, SHA-256 $sum"
+blood run zonu.final.main -- "$out"
+echo "$out: Zonu $version, $size, SHA-256 $sum"

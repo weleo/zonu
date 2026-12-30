@@ -2,7 +2,7 @@
 // macOS tells where they are. What a drop means is decided in drops.blood.
 #import <AppKit/AppKit.h>
 
-void ding_wake(void);
+void zonu_wake(void);
 
 enum { NOTHING, HOVERING, DROPPED };
 
@@ -11,10 +11,10 @@ static NSPoint point;
 static NSMutableData *paths;
 
 // Lies over the toolkit's own view, but for files only.
-@interface DingZone : NSView
+@interface ZonuZone : NSView
 @end
 
-@implementation DingZone
+@implementation ZonuZone
 // The mouse goes through to the view below, which never notices this one.
 - (NSView *)hitTest:(NSPoint)at { return nil; }
 - (BOOL)isAccessibilityElement { return NO; }
@@ -23,7 +23,7 @@ static NSMutableData *paths;
     if (state == now && NSEqualPoints(point, where)) return;
     state = now;
     point = where;
-    ding_wake();
+    zonu_wake();
 }
 - (NSPoint)place:(id<NSDraggingInfo>)drag {
     NSPoint at = [self convertPoint:drag.draggingLocation fromView:nil];
@@ -53,14 +53,14 @@ static NSMutableData *paths;
 @end
 
 // Whether files are held over the window or were dropped, and where, from its top left. Main thread only.
-uint32_t ding_drop_state(float *x, float *y) {
-    static DingZone *zone;
+uint32_t zonu_drop_state(float *x, float *y) {
+    static ZonuZone *zone;
     if (!zone.window) {
         for (NSWindow *window in NSApp.windows) {
             if ([window isKindOfClass:NSPanel.class]) continue;
             for (NSView *below in window.contentView.subviews) {
                 if (![below isKindOfClass:NSClassFromString(@"UiMetalView")]) continue;
-                zone = [[DingZone alloc] initWithFrame:below.bounds];
+                zone = [[ZonuZone alloc] initWithFrame:below.bounds];
                 zone.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
                 [zone registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
                 [below addSubview:zone];
@@ -74,11 +74,11 @@ uint32_t ding_drop_state(float *x, float *y) {
 }
 
 // Whether they may be dropped where they are.
-void ding_drop_welcome(uint32_t yes) { welcome = yes; }
+void zonu_drop_welcome(uint32_t yes) { welcome = yes; }
 
 // Copies the dropped paths, each with a 0 at its end, and forgets them. Without enough room for them it
 // only says how much they need.
-uint64_t ding_drop_take(uint8_t *out, size_t room) {
+uint64_t zonu_drop_take(uint8_t *out, size_t room) {
     uint64_t need = paths.length;
     if (room < need) return need;
     [paths getBytes:out length:need];

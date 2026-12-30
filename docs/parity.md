@@ -1,20 +1,21 @@
 # Parity with Wunderlist 3 on the Mac
 
-What Wunderlist 3 looked like and did, and where Ding stands. We build the look of **3.2 (March 2015)**: coloured outline
-symbols, folders, detail as a floating card. 3.0 (July 2014) had solid grey symbols and a pearly bar. Ding keeps its own
-name, pictures and sound; Wunderlist's name, logo and photos are never used. The icon is a nod to the original's red
-ribbon, drawn anew with Ding's bell where the star was.
+This is a design record. It says which parts of Wunderlist 3's design, as it was in March 2015 (version 3.2), Zonu follows, where it
+differs on purpose, and what is still missing. The sizes, colours and times in it are our own measurements, taken from pictures,
+videos and pages that anybody could see; the sources are at the end. Zonu has none of Wunderlist's code, pictures, sounds, texts, name
+or logo: every wallpaper, symbol and sound was made for Zonu. Zonu isn't affiliated with Microsoft or Wunderlist, whose names belong to
+their owners.
 
 **What counts as parity is Wunderlist's own design**: the sidebar, the to-dos and their ribbon, the add bar, the pictures,
-the detail, the note, the floating toolbar, Quick Add. What belongs to the system follows the macOS Ding runs on, not the
+the detail, the note, the floating toolbar, Quick Add. What belongs to the system follows the macOS Zonu runs on, not the
 one of 2015: window buttons, title bar, menus, the search field, sheets, popovers, the settings, switches, buttons and the
 accent colour.
 
-| Part of the system | How Ding gets it |
+| Part of the system | How Zonu gets it |
 | --- | --- |
 | Window buttons, menus, print dialog, file dialog | macOS draws them |
-| Height of the title bar, room for the buttons, colour of the window, accent colour, light and dark | asked of macOS while Ding runs |
-| Search field, sheets, popovers, switches, segmented controls, steppers, buttons, the look of the settings | drawn by Ding after those of macOS 27, so they look the same on an older one |
+| Height of the title bar, room for the buttons, colour of the window, accent colour, light and dark | asked of macOS while Zonu runs |
+| Search field, sheets, popovers, switches, segmented controls, steppers, buttons, the look of the settings | drawn by Zonu after those of macOS 27, so they look the same on an older one |
 
 ## The window
 
@@ -42,7 +43,7 @@ only in the web client of 2015, whose sizes match the Mac wherever both are know
 
 ## What it did
 
-| Feature | Then | Ding |
+| Feature | Then | Zonu |
 | --- | --- | --- |
 | One click picks a to-do, a double click opens it; an open panel follows the pick; a click on the picture closes it | yes | yes |
 | Picking several with ⌘ and ⇧, ⌘A, then acting on all of them | yes | yes |
@@ -59,7 +60,7 @@ only in the web client of 2015, whose sizes match the Mac wherever both are know
 | `/today`, `/tomorrow`, `/overdue`, `/completed`, `/starred` in search | yes | yes |
 | "Monday at 5pm" also sets a reminder | yes | yes |
 | Copy, paste, print and mail a list or search results | yes | yes |
-| Menus File, Edit, Window, Help (Ding adds View and To-Do); number on the Dock icon | yes | yes |
+| Menus File, Edit, Window, Help (Zonu adds View and To-Do); number on the Dock icon | yes | yes |
 | Mini window (⌘3); changeable shortcuts; date words kept in the title if wished | yes | not yet |
 | Sharing, assigning, publishing, chat between people, sync | yes | no: needs accounts and a server |
 
