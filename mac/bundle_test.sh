@@ -38,6 +38,8 @@ for arg in "$@"; do case $arg in /*) arg=${arg##*/} ;; esac; printf '[%s]' "$arg
 echo >> "$BOX/$RUN.codesign"
 END
 chmod +x "$box/bin/"*
+# Lists come in the same order whatever language the Mac or the runner speaks.
+export LC_ALL=C
 export BOX=$box PATH="$box/bin:$PATH" TMPDIR="$box/tmp"
 unset ZONU_VERSION ZONU_COMMIT ZONU_BUILD ZONU_OUT ZONU_SIGN ZONU_RUNTIME
 cd "$box/repo"
