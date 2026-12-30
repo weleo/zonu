@@ -53,5 +53,10 @@ How versions are published is in [releasing.md](releasing.md).
 
 ## What is pinned
 
-The build steps are reproducible in the sense that everything from outside is fixed: the compiler in `package.blood`, and each package in `package.lock` with its Git
-commit and BLAKE3 hash. @REPRO@
+Everything that comes from outside is fixed: the compiler in `package.blood`, and each package in `package.lock` with its Git commit and
+BLAKE3 hash. That makes the app reproducible: two builds of one commit, in different folders, came out the same to the byte. Compare yours with
+
+    shasum -a 256 build/Ding.app/Contents/MacOS/ding
+
+That was tried on one Mac only. Another version of the Command Line Tools may give another result. `Ding.dmg` differs each time, because it holds the
+time it was made.

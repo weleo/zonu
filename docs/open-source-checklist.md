@@ -55,6 +55,6 @@ These are settings on GitHub. None of them has been changed yet.
 | 27 | Machine-readable SBOM (SPDX) with each release, made from `package.lock` | open | us |
 | 28 | `SPDX-License-Identifier` lines in the source files | open | us |
 | 29 | Run the checks on macOS 15 too, the oldest version Ding promises | open | us |
-| 30 | Bit-for-bit reproducible disk image, so that anyone can compare a download with the source | open | us |
+| 30 | Make the disk image reproducible to the byte, as the app inside it already is on one Mac | open | us |
 | 31 | Topics, a social preview and the website's address on the repository page. Turn off the empty wiki | open | Leonard |
 | 32 | Open up for code: contribution guide, and how rights are handled | decide | Leonard |
