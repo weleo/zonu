@@ -31,7 +31,8 @@ An empty folder starts with a few example to-dos. The app you have installed goe
 Run this with no other accessibility client inspecting the scratch app, so the probe can check the first request.
 It builds a temporary copy with an AppKit probe and starts it with its own scratch folders. It opens real
 windows, presses a star, opens a to-do, focuses Search and uses the menus to open Settings and Quick Add.
-The main window starts with a hit test, Settings with a focus query and Quick Add with a request for children.
+The main window starts with a hit test and Settings with a focus query. The probe reads Quick Add's children.
+If the panel has already received a query, it also checks the first request for children on a fresh group.
 It checks focus ring geometry and colour, selection, the list rotor and note ranges through the app's own NSAccessibility
 methods. It reports whether it also got to check application focus in a key window. It needs no Accessibility
 permission. The probe is never compiled into a normal build.
@@ -78,3 +79,14 @@ The headless tests don't reach what belongs to macOS: menus, the print dialog, d
     build/Zonu.app/Contents/MacOS/zonu
 
 from a Terminal in which `ZONU_HOME` is set, or `ZONU_NIGHTLY_HOME` for Zonu Nightly. Opened from the Finder, it wouldn't know about `ZONU_HOME`.
+
+## A restore drill
+
+With the scratch folder above, add a to-do called “Keep me”. Give Zonu a moment to make its first copy.
+Change the title to “Second version”, then choose **File → Restore from Backup…**. Cancel once and check that
+the title stays. Choose the first copy and restore it. “Keep me” should be back. Quit and reopen with the
+same scratch folder. Pick the newest **Before restore** copy to return to “Second version”.
+
+To try recovery, quit and put a broken file in that same scratch folder. Zonu should offer the latest good
+copy on opening and keep the broken bytes under a new name. The automated drills in `backups_tests.blood`
+also interrupt writes and simulate a disk that fills up partway through a copy.

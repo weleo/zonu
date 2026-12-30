@@ -192,12 +192,16 @@ static void inspect(void) {
             require(findControl(settings, NSAccessibilityCheckBoxRole, nil));
             choose(@"Quick Add");
             break;
-        case 7:
+        case 7: {
             quick = surface(YES, nil);
-            require(quick && !quick.requested && !quick.ring);
+            require(quick && !quick.ring);
+            // A panel becoming key can receive a focus query before this turn.
+            // Check cold enumeration separately if the live group is already awake.
+            ZonuSurface *cold = quick.requested ? [ZonuSurface new] : quick;
+            require(!cold.requested && !cold.accessibilityChildren.count && cold.requested);
             require([quick.window.accessibilityChildren containsObject:quick]);
-            (void)quick.accessibilityChildren;
             break;
+        }
         case 8:
             require(quick.elements.count && !quick.ring);
             require(findControl(quick, NSAccessibilityTextFieldRole, nil));
