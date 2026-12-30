@@ -33,6 +33,14 @@ const like = {
   en: 'markers apricots marbles marches mayonnaises augers juniors octopuses decorations sepals novels janitors febrifuges Mondays sundaes'.split(' ').map(w => `Buy 2 ${w}`).concat('Review 3 decks', 'Order marmalade 2', 'Plan the trip in June', 'Write the Monday report', '2 markers for Bob'),
   de: 'Marker Aprikosen Maiskolben Junioren Augen Oktopusse Dezimeter Novellen Septette Janker Sonntagsbraten Mails'.split(' ').map(w => `2 ${w} kaufen`).concat('Kauf 2 Marker', 'Kauf 2 Aprikosen', 'Kauf 2 Maiskolben', 'Prüf 3 Mails', 'Seiten 10-12 lesen', 'Morgenessen planen', 'Jan anrufen', 'Sommerferien planen', 'Bericht vom 3. Januar abgeben'),
 }
+// Where the page once read something else than the app, on the same Tuesday at 10:00: `same` is what the app
+// says, and what goes to `half` has to stay as it is.
+const same = [
+  ['Zahnarzt diesen Dienstag um 17 Uhr', 'Zahnarzt | 2026-12-29 17:00'], ['Zahnarzt diesen Dienstagabend', 'Zahnarzt | 2026-12-29 19:00'], ['Zahnarzt diesem Dienstag', 'Zahnarzt | 2026-12-29'],
+  ['Zahnarzt nächsten Dienstag um 17 Uhr', 'Zahnarzt | 2027-01-05 17:00'], ['Zahnarzt am Dienstag um 17 Uhr', 'Zahnarzt | 2027-01-05 17:00'], ['Zahnarzt diesen Mittwoch', 'Zahnarzt | 2026-12-30'],
+  ['Zahnarzt nächsten Mittwoch', 'Zahnarzt | 2027-01-06'], ['Zahnarzt Dienstagabend halb 1', 'Zahnarzt | 2027-01-06 00:30'], ['Yoga jeden zweiten Dienstag', 'Yoga | 2027-01-05 | every 2 weeks'], ['Yoga jeden 2 Dienstag', 'Yoga jeden 2 | 2027-01-05'],
+]
+half.push(...['Zahnarzt um 5 am nächsten Dienstag', 'Zahnarzt Dienstag 9.00 Uhr', 'Zahnarzt bis 9.00 Uhr', 'Zahnarzt bis um 5', 'Yoga in zwei Monaten morgen', 'Yoga um Mitternacht morgen', 'Yoga in half an hour tomorrow', 'Yoga this evening 5pm', 'Yoga midnight tomorrow', 'Yoga half past 5 tomorrow', 'Yoga @ 5 tomorrow', 'Yoga next, week on Monday', 'Yoga every Tue tomorrow'].map(x => [x, '']))
 // What the pages themselves say. This has to be read.
 const own = {
   en: [['Buy bread tomorrow', 'Buy bread | 2026-12-30'], ['Book the dentist tomorrow', 'Book the dentist | 2026-12-30'], ['Clean the windows every 2 weeks', 'Clean the windows | 2026-12-29 | every 2 weeks']],
@@ -62,8 +70,9 @@ for (const lang of ['en', 'de']) {
   // The German page knows both.
   for (const text of lang === 'de' ? [...spread.en, ...spread.de] : spread.en) check(text, '', false)
   for (const [text, want] of own[lang]) check(text, want, true)
+  if (lang === 'de') for (const [text, want] of same) check(text, want, true)
   for (const text of like[lang]) check(`${text} ${lang === 'de' ? 'morgen' : 'tomorrow'}`, `${text} | 2026-12-30`, true)
   for (const text of ['Buy 2 markers', 'Kauf 2 Marker', 'Call Mum', 'Anna anrufen', 'Marmalade 2 jars', 'Birthday party', 'Walk for 30 minutes', 'Kapitel 5 lesen', 'Wocheneinkauf machen', 'Anna am Bahnhof abholen', 'Geburtstag feiern', 'Den Garten giessen']) check(`${text} ${lang === 'de' ? 'um 17 Uhr' : 'at 5pm'}`, `${text} | 2026-12-29 17:00`, true)
 }
-if (!wrong) console.log(`ok: ${read.length + alone.length + half.length + spread.en.length + spread.de.length + like.en.length + like.de.length} phrases, none read wrongly in either language`)
+if (!wrong) console.log(`ok: ${read.length + alone.length + half.length + same.length + spread.en.length + spread.de.length + like.en.length + like.de.length} phrases, none read wrongly in either language`)
 process.exit(wrong ? 1 : 0)
