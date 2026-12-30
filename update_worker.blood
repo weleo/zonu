@@ -1,0 +1,206 @@
+/// Settings, scheduling and the hand-off at quit. Only messages cross the thread boundary.
+namespace zonu.updates
+
+@derive(std.Json, Eq, Copy)
+struct Preference { automatic: bool, changed: i64 }
+
+fn directory() -> str needs { std.sys.Env } {
+    let .Some(home) = std.sys.home_dir() else { return "" }
+    "$home/Library/Application Support/${identifier()}/Updates"
+}
+
+pub struct Paths { dir: str, books: Vec<str> }
+
+pub fn paths() -> Paths needs { std.sys.Env } {
+    Paths { dir: directory(), books: [zonu.store.folder(.Stable), zonu.store.folder(.Nightly)] }
+}
+
+// Do not follow a redirected staging area, or put it in a book's folder.
+fn safe(locations: Paths) -> bool needs { std.sys.Fs } {
+    let dir = locations.dir
+    if dir.len() <= 1 || !dir.starts_with("/") || (std.sys.Fs.resolve(dir) ?? "") != dir { return false }
+    for book in locations.books {
+        let path = std.sys.Fs.resolve(book) ?? ""
+        if path.is_empty() || std.text.lower("$path/").starts_with(std.text.lower("$dir/")) ||
+            std.text.lower("$dir/").starts_with(std.text.lower("$path/")) { return false }
+    }
+    true
+}
+
+fn preference(dir: str) -> Preference needs { std.sys.Fs } {
+    let off = Preference { automatic: false, changed: -1 }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$dir/settings.json", 256) catch {
+        e => return if e.kind is .NotFound { Preference { automatic: true, changed: 0 } } else { off }
+    }
+    let p = std.json.decode<Preference>(bytes.to_str() ?? "") ?? off
+    if p.changed <= 0 { off } else { p }
+}
+
+fn remembered(dir: str) -> Option<zonu.offer.Seen> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$dir/seen.json", 524288) catch {
+        e => return if e.kind is .NotFound { .Some(zonu.offer.Seen {}) } else { .None }
+    }
+    let seen = (try std.json.decode<zonu.offer.Seen>(bytes.to_str() ?? "")).ok()?
+    if seen.issued > 0 && zonu.offer.valid_seen(seen) { .Some(move seen) } else { .None }
+}
+
+fn seconds() -> i64 needs { std.sys.Clock } { std.num.max(zonu.BUILT, std.time.wall_ns() / 1_000_000_000) }
+
+fn first_delay() -> i64 needs { std.sys.Clock } { 30 + std.time.wall_ns() % 61 }
+
+fn delay(failures: u64, jitter: i64) -> i64 {
+    match failures { 0 => 86_400 + jitter, 1 => 3600, 2 => 6 * 3600, _ => 86_400 }
+}
+
+@derive(Copy)
+pub struct Request { ticket: u64, action: zonu.UpdateRequest, automatic: bool }
+pub struct Reply { ticket: u64, automatic: bool, status: zonu.UpdateStatus, checked: i64 }
+
+fn report(out: std.sync.Channel<Reply>, ticket: u64, prefs: Preference, move status: zonu.UpdateStatus, checked: i64)
+    needs { zonu.previews.Lens } {
+    let _ = out.try_send(Reply { ticket, automatic: prefs.automatic, status: move status, checked })
+    zonu.previews.Lens.wake()
+}
+
+fn discard(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(lock) = std.sys.Fs.try_lock_path("$dir/updates")? else { return }
+    defer std.sys.Fs.Lock.release(move lock)
+    tidy(dir, 0)?
+}
+
+/// A previously prepared update survives a crash or failed save. No request is needed to show it.
+fn pending(dir: str, prefs: Preference) -> zonu.UpdateStatus needs { std.sys.Fs, std.sys.Clock, Up } fails { std.sys.IoError } {
+    let .Some(lock) = std.sys.Fs.try_lock_path("$dir/updates")? else { return .Idle }
+    defer std.sys.Fs.Lock.release(move lock)
+    if !std.sys.Fs.list(dir)?.any({ e => e.name.starts_with("ready-") }) { return .Idle }
+    let .Some(s) = setup(dir) else { return .Failed }
+    let .Some(seen) = receipt(dir) else { return .Failed }
+    if prefs.changed != seen.preference { return .Idle }
+    let .Take { offer, .. } = zonu.offer.judge(seen.text, s.me, seen, seconds()) else { return .Idle }
+    if !zonu.offer.still(s.me, seen, offer.build, seconds()) || !whole(s, "$dir/ready-${offer.build}", offer.build, offer.version) { return .Idle }
+    .Ready { version: offer.version.clone() }
+}
+
+/// Runs off the UI thread. Re-read wall time at least every three minutes even across sleep.
+pub fn work(locations: Paths, input: std.sync.Channel<Request>, out: std.sync.Channel<Reply>) -> bool
+    needs { std.sys.Fs, std.sys.Clock, Up, zonu.previews.Lens } {
+    let .Ok(_) = try input.recv() else { return false }
+    let dir = locations.dir
+    let ticket = 0u64
+    let failed = 0u64
+    let scheduled = seconds()
+    let approved = ""
+    let due = seconds() + first_delay()
+    let last = 0i64
+    let prefs = Preference { automatic: false, changed: -1 }
+    let initial = true
+    let enabled = false
+    loop {
+        let action = zonu.UpdateRequest.None
+        if !initial {
+            let now = seconds()
+            let wait = if prefs.automatic { std.num.clamp(due - now, 0, 180) } else { 180 }
+            match move input.recv_timeout(wait.to_u64() * 1_000_000_000) {
+                .Err(.Closed) => return enabled
+                .Err(.Timeout) => {
+                    if !prefs.automatic || (seconds() < due && scheduled <= seconds()) { continue }
+                }
+                .Ok(req) => {
+                    action = req.action
+                    ticket = req.ticket
+                    enabled = req.automatic
+                }
+            }
+        }
+        if !safe(locations) || (try std.sys.Fs.make_dir_all(std.path.parent(dir) ?? "")).is_err() || Up.directory(dir) == 0 {
+            report(out, ticket, prefs, .SettingFailed, 0)
+            initial = false
+            enabled = false
+            scheduled = seconds()
+            due = scheduled + 3600
+            continue
+        }
+        prefs = preference(dir)
+        if initial {
+            initial = false
+            enabled = prefs.automatic
+            last = (remembered(dir) ?? zonu.offer.Seen {}).checked
+            if last <= seconds() { due = std.num.max(due, last + delay(0, std.time.wall_ns() % 3601 - 1800)) }
+            if !enabled && (try discard(dir)).is_err() { report(out, ticket, prefs, .Failed, last); continue }
+            let status = if enabled && last > 0 { pending(dir, prefs) ?? zonu.UpdateStatus.Idle } else { zonu.UpdateStatus.Idle }
+            report(out, ticket, prefs, move status, last)
+            continue
+        }
+        if action is .Toggle {
+            let changed = Preference { automatic: enabled, changed: std.time.wall_ns() }
+            if (try std.sys.Fs.write_durable("$dir/settings.json", std.json.encode(changed), .Stable)).is_err() {
+                enabled = false
+                report(out, ticket, preference(dir), .SettingFailed, last)
+                continue
+            }
+            prefs = changed
+            approved = ""
+            scheduled = seconds()
+            due = scheduled + first_delay()
+            if (try discard(dir)).is_err() { report(out, ticket, prefs, .Failed, last); continue }
+            report(out, ticket, prefs, .Idle, last)
+            continue
+        }
+        enabled = prefs.automatic
+        let manual = if action is .None { 0u32 } else { 1u32 }
+        if prefs.changed < 0 {
+            report(out, ticket, prefs, .SettingFailed, last)
+            continue
+        }
+        if !enabled && manual == 0 { report(out, ticket, prefs, .Idle, last); continue }
+        let allow = if action is .Download { approved.clone() } else { "" }
+        let status = match try check(dir, prefs, ticket, manual, allow) {
+            .Ok(result) => move result
+            // A withdrawal may have arrived that we couldn't record. Never install on this quit.
+            .Err(_) => { enabled = false; zonu.UpdateStatus.Failed }
+        }
+        approved = match status { .Available { version } => version.clone(), _ => "" }
+        last = (remembered(dir) ?? zonu.offer.Seen {}).checked
+        failed = if status is .Failed || status is .Stuck { .. } { failed + 1 } else { 0 }
+        scheduled = seconds()
+        due = scheduled + delay(failed, std.time.wall_ns() % 3601 - 1800)
+        report(out, ticket, prefs, move status, last)
+    }
+}
+
+pub fn turn(mut a: zonu.App, mut ticket: u64, input: std.sync.Channel<Request>, out: std.sync.Channel<Reply>) -> bool
+    needs { Up, std.sys.Clock } {
+    if !(a.updates.request is .None) && !(a.updates.request is .Restart) {
+        ticket += 1
+        Up.cancel(ticket)
+        let _ = input.try_send(Request { ticket, action: a.updates.request, automatic: a.updates.automatic })
+        a.updates.request = .None
+    }
+    let changed = false
+    if a.updates.status is .Ready { .. } && (seconds() < a.updates.checked || seconds() > a.updates.checked + zonu.offer.FRESH) {
+        a.updates.status = .Idle
+        a.updates.request = .None
+        changed = true
+    }
+    while out.try_recv() is .Ok(reply) {
+        if reply.ticket != ticket { continue }
+        a.updates.status = reply.status.clone()
+        a.updates.automatic = reply.automatic
+        zonu.host.set_checked(mut a.updates, reply.checked)
+        changed = true
+    }
+    changed
+}
+
+pub fn finish(restart: bool) needs { Up, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let locations = paths()
+    let dir = locations.dir
+    if !safe(locations) || Up.directory(dir) == 0 { return }
+    // Quitting before any update was staged never loads the library.
+    if !restart && (!(preference(dir).automatic) || !((std.sys.Fs.list(dir) ?? []).any({ e => e.name.starts_with("ready-") }))) { return }
+    let .Some(s) = setup(dir) else { return }
+    if !(install(s, restart) ?? false) && restart && Up.original(s.app, 0) == 1 {
+        Up.release()
+        let _ = Up.launch(s.app)
+    }
+}
