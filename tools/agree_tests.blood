@@ -1,0 +1,106 @@
+namespace ding.agree_tests
+
+fn read(dir: str) -> (ding.releases.Listing, Vec<ding.changelog.Section>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, ding.changelog.Bad } {
+    let book = ding.releases.read(std.sys.Fs.read_text("$dir/releases/releases.json")?).listing.clone()
+    (move book, ding.changelog.read(std.sys.Fs.read_text("$dir/CHANGELOG.md")?)?)
+}
+
+fn wrong(b: ding.releases.Listing, log: Vec<ding.changelog.Section>, words: str) -> bool { ding.agree.problems(b, log).any({ p => p.contains(words) }) }
+
+test "the list of releases and the changelog agree" {
+    provide { std.sys.Host } {
+        let (book, log) = read(".")?
+        // As text, so that a failure says what is wrong.
+        assert std.text.join(ding.agree.problems(book, log), "\n") == ""
+    }
+}
+
+test "the sample is sound" {
+    provide { std.sys.Host } {
+        assert std.text.join(ding.releases.read(std.sys.Fs.read_text("tools/sample/releases/releases.json")?).problems, "\n") == ""
+        let (book, log) = read("tools/sample")?
+        assert ding.agree.problems(book, log) == []
+        assert ding.agree.stable(book) == .Some(1)
+        assert ding.agree.nightly(book) == .Some(0)
+    }
+}
+
+test "a release without notes, or with others than the changelog, is found" {
+    provide { std.sys.Host } {
+        let (book, log) = read("tools/sample")?
+        let b = book.clone()
+        b.releases[1].notes.added = []
+        assert wrong(b, log, "the notes of 0.2.0")
+        b.releases[1].notes.added = ["Something else"]
+        assert wrong(b, log, "the notes of 0.2.0")
+        // Nothing may have changed since the night before.
+        let c = book.clone()
+        c.releases[0].notes = ding.changelog.Section {}.notes()
+        assert ding.agree.problems(c, log) == []
+    }
+}
+
+test "wrong days and missing versions are found" {
+    provide { std.sys.Host } {
+        let (book, log) = read("tools/sample")?
+        let a = book.clone()
+        a.releases[1].date = "2027-01-31T23:50:00Z"
+        assert wrong(a, log, "0.2.0 is from 2027-02-01")
+        // Written down on one day and published some days later.
+        a.releases[1].date = "2027-02-04T09:00:00Z"
+        assert ding.agree.problems(a, log) == []
+        let b = book.clone()
+        b.releases[1].version = "0.2.1"
+        assert wrong(b, log, "no stable version")
+        assert wrong(b, log, "0.2.1 isn't in CHANGELOG.md")
+        let e = book.clone()
+        e.latest.stable = .None
+        assert wrong(e, log, "no stable version")
+        // The oldest one is gone. A new one at the top may still be on its way.
+        let f = book.clone()
+        f.releases.truncate(4)
+        assert wrong(f, log, "0.1.0 is in CHANGELOG.md")
+        let g = book.clone()
+        g.releases = [r.clone() for r in book.releases if r.version != "0.2.0"]
+        g.latest.stable = .Some("0.1.0")
+        assert ding.agree.problems(g, log) == []
+    }
+}
+
+test "a nightly older than the stable version isn't offered" {
+    provide { std.sys.Host } {
+        let (b, _) = read("tools/sample")?
+        b.latest.nightly = .Some("0.2.0-nightly.20270131+def5678")
+        assert ding.agree.nightly(b) is .None
+    }
+}
+
+test "dates that no clock shows are found when the list is read" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("tools/sample/releases/releases.json")?
+        for date in ["2027-02-01T26:77:00Z", "2027-02-30T12:00:00Z", "2027-02-01", "2027-02-01T12:00:00+01:00"] {
+            assert ding.releases.read(text.replace("2027-02-01T12:00:00Z", date)).problems.any({ p => p.contains("0.2.0: date has to be a moment") })
+        }
+    }
+}
+
+test "addresses that lead away from the website are found" {
+    provide { std.sys.Host } {
+        let (book, log) = read("tools/sample")?
+        for to in ["https://github.com/weleo/ding/releases/download/v0.2.0/Ding-0.2.0.dmg", "https://ding-gules.vercel.app.example.com/downloads/Ding-0.2.0.dmg", "https://ding-gules.vercel.app/Ding.dmg", "/downloads/Ding-0.2.0.dmg"] {
+            let b = book.clone()
+            b.releases[1].url = to.clone()
+            assert wrong(b, log, "0.2.0 can only be downloaded from")
+        }
+        for to in ["https://github.com/weleo/ding/actions", "/changelog/", "/changelog/../speed/"] {
+            let b = book.clone()
+            b.releases[1].benchmarks = .Some(to.clone())
+            assert wrong(b, log, "the measurements of 0.2.0")
+        }
+        for to in ["https://github.com/weleo/ding", "//github.com", "notes.md"] {
+            let l = log.clone()
+            l[1].intro = ["As [written]($to)."]
+            assert wrong(book, l, "CHANGELOG.md leads to $to")
+        }
+    }
+}

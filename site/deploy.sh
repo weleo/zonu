@@ -102,6 +102,8 @@ fi
 
 from=$work/pages; mkdir "$from"
 git archive "$pages" | tar -x -C "$from"
+# These pages may be older than the list. Then what it says about a version is the later word: tools/pages.blood.
+cmp -s "$work/releases.json" "$from/$list" || export DING_LIST_IS_NEWER=1
 cp "$work/releases.json" "$from/$list"
 [ ! -d site/.vercel ] || cp -R site/.vercel "$from/site/"
 # 9>&- for the same reason as in shared.sh.
