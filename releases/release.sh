@@ -10,6 +10,10 @@
 #   --dry-run   build: only says what would be built. The others: everything except publishing and recording, in a
 #               scratch copy of ~/.zonu-releases that is thrown away
 #
+# Off unless they are set, for an app that Apple has looked at (releases/README.md):
+#   ZONU_SIGN    whose signature, see mac/bundle.sh
+#   ZONU_NOTARY  the keychain profile that Apple's notarytool signs in with. It only makes sense along with ZONU_SIGN
+#
 # Each of them can be run again: what is done already isn't done twice, and what was cut off is finished.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -42,6 +46,7 @@ case "$does $channel ${#words[@]}" in
     fail "Which version? ./releases/release.sh $does $channel $([ "$channel" = stable ] && echo vX.Y.Z || echo VERSION)" ;;
   *) usage ;;
 esac
+[ -z "${ZONU_NOTARY:-}" ] || [ "${ZONU_SIGN:--}" != - ] || fail "ZONU_NOTARY is set without ZONU_SIGN. Apple only accepts what is signed with a certificate of its own: set ZONU_SIGN too, or unset ZONU_NOTARY."
 if [ "$channel" = stable ]; then name=Zonu; image=Zonu; else name="Zonu Nightly"; image=Zonu-Nightly; fi
 
 lock
@@ -95,6 +100,11 @@ choose() {
       '.channel == $channel and .commit == $commit and .tag == (if $tag == "" then null else $tag end) and
        (if $tag == "" then .version | endswith("+" + $commit[:7]) else .version == $tag[1:] end)' "$entry" > /dev/null || continue
     build=$(dirname "$entry")
+    # One from before that was switched on must not go out in place of one that Apple has seen.
+    if [ -n "${ZONU_NOTARY:-}" ] && [ ! -f "$build/notarised" ]; then
+      echo "The build of $(fact .version) that is here isn't notarised, so it isn't used."
+      build=; continue
+    fi
     # Its number may be taken meanwhile, or something newer may be out. Then it's too late for this one.
     if why=$(listed 2>&1); then break; fi
     echo "The build of $(fact .version) that is here can't go out any more: $why"
@@ -150,6 +160,26 @@ recorded() { # VERSION
 
 # ---- Build ----
 
+# Has Apple look at the image and puts its ticket on it, which changes the file.
+notarise() { # IMAGE
+  local answer=$trash/notary.json status id
+  say "Send it to Apple. The answer usually takes a few minutes"
+  # The answer counts, not the exit code.
+  xcrun notarytool submit "$1" --keychain-profile "$ZONU_NOTARY" --wait --output-format json > "$answer" || true
+  status=$(jq -r '.status // empty' "$answer" 2>/dev/null) || true
+  if [ "$status" != Accepted ]; then
+    cat "$answer" >&2
+    id=$(jq -r '.id // empty' "$answer" 2>/dev/null) || true
+    [ -z "$id" ] || xcrun notarytool log "$id" --keychain-profile "$ZONU_NOTARY" >&2 || true
+    if [ -n "$status" ]; then fail "Apple didn't accept it, and says \"$status\". Its reasons are above. Nothing was built."; fi
+    fail "Apple didn't answer. Are you online, and is there a keychain profile $ZONU_NOTARY? Nothing was built."
+  fi
+  { xcrun stapler staple "$1" && xcrun stapler validate "$1"; } > "$trash/staple.log" 2>&1 ||
+    { cat "$trash/staple.log" >&2; fail "Apple accepted it, but its ticket didn't get onto the image. Nothing was built. Run this again."; }
+  echo "  Accepted, and the ticket is on the image"
+}
+
+unsent=
 build() {
   if [ -n "$build" ]; then look; echo "Built already: $(file_of)"; return; fi
   local wants version number file src=$trash/src began=$SECONDS
@@ -188,9 +218,16 @@ build() {
   elif [ "$channel" = stable ]; then fail "CHANGELOG.md at $tag has no notes for $version."
   else echo "No notes for this nightly."; fi
 
+  # Before size and checksum are taken, and before anything is where a build would be looked for.
+  mv "$src/build/$image.dmg" "$trash/$file"
+  if [ -z "${ZONU_NOTARY:-}" ]; then :
+  elif [ -n "$dry" ]; then unsent=1; echo "Dry run: nothing is sent to Apple."
+  else notarise "$trash/$file"; fi
+
   build=$store/builds/$version
   rm -rf "$build.part"; mkdir "$build.part"
-  mv "$src/build/$image.dmg" "$build.part/$file"
+  mv "$trash/$file" "$build.part/$file"
+  [ -z "${ZONU_NOTARY:-}" ] || [ -n "$unsent" ] || touch "$build.part/notarised"
   jq -n --arg version "$version" --arg channel "$channel" --arg commit "$commit" --arg tag "$tag" --argjson build "$number" \
     --arg min "$(plutil -extract LSMinimumSystemVersion raw "$src/mac/Info.plist")" --arg url "$site/downloads/$file" \
     --argjson size "$(stat -f %z "$build.part/$file")" --arg sum "$(sum_of "$build.part/$file")" --argjson notes "$notes" \
@@ -219,6 +256,24 @@ launch() {
   return $((code == 0 ? 99 : code))
 }
 
+# Whether Macs will take the image and the app in it for one that Apple has seen.
+seen_by_apple() { # IMAGE
+  local log=$trash/apple.log signed
+  refused() { cat "$log" >&2; fail "$1"; }
+  xcrun stapler validate "$1" > "$log" 2>&1 || refused "The image has no ticket from Apple. To look at one that never had any, unset ZONU_NOTARY and ZONU_SIGN."
+  spctl --assess --type open --context context:primary-signature -v "$1" > "$log" 2>&1 || refused "macOS wouldn't open the image."
+  spctl --assess --type execute -vv "$app" > "$log" 2>&1 || refused "macOS wouldn't start the app."
+  grep -q '^source=Notarized Developer ID$' "$log" || refused "macOS doesn't take the app for one that Apple has seen."
+  codesign -dvv "$app" > "$log" 2>&1 || refused "The app's signature can't be read."
+  signed=$(cat "$log")
+  grep -qE 'flags=0x[0-9a-f]+\(([a-z-]+,)*runtime[,)]' <<< "$signed" || refused "The app is signed without the hardened runtime."
+  grep '^TeamIdentifier=' <<< "$signed" | grep -qv 'not set' || refused "The app's signature names no team."
+  grep -q '^Timestamp=' <<< "$signed" || refused "The app's signature has no time from Apple's clock."
+  codesign -d --entitlements - "$app" > "$log" 2>&1 || refused "What the app is allowed to do can't be read."
+  ! grep -q get-task-allow "$log" || refused "The app lets other programs reach into it (get-task-allow), as only a build for testing may."
+  echo "  Notarised by Apple, and $(grep '^TeamIdentifier=' <<< "$signed")"
+}
+
 # Whether the image is the one that was asked for, down to what is written into the signed app. Leaves it open.
 look() {
   local file want_id
@@ -234,6 +289,8 @@ look() {
   app="$mounted/$name.app"
   [ "$(readlink "$mounted/Applications")" = /Applications ] || fail "The image has no link to Applications."
   codesign --verify --strict --deep "$app" || fail "The signature doesn't fit the app."
+  if [ -n "$unsent" ]; then echo "  Not seen by Apple, because this is a dry run"
+  elif [ -n "${ZONU_NOTARY:-}" ] || [ -f "$build/notarised" ]; then seen_by_apple "$file"; fi
   plist() { plutil -extract "$1" raw "$app/Contents/Info.plist"; }
   want_id=nu.zo.app; [ "$channel" = stable ] || want_id=nu.zo.app.nightly
   is Identifier "$(plist CFBundleIdentifier)" "$want_id"

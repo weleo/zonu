@@ -130,16 +130,40 @@ whether the website may go from one list to another: no version may change or ge
 
 Prepared in `nightly/`, and not switched on. `nightly/README.md` compares the two ways.
 
-## Later: signed by Apple, and updating itself
+## Signed by Apple
 
-Neither is built.
+Prepared, and not switched on. Without the variables below everything is as it always was, and Apple is never asked: the app
+is signed for the Mac it was built on, and whoever downloads it has to allow it in System Settings on the first start.
+Apple's notarisation gets rid of that detour.
 
-**Notarisation** gets rid of the detour through System Settings on the first start. It needs a membership in the Apple
-Developer Program, $99 a year, and its Developer ID Application certificate. In `mac/bundle.sh`, `codesign --sign -`
-becomes `codesign --options runtime --timestamp --sign "Developer ID Application: …"`. After that come
-`xcrun notarytool submit Zonu.dmg --wait` and `xcrun stapler staple Zonu.dmg`, which change the file, so size and checksum
-have to be taken after them. `verify` would also ask `spctl`. Every nightly can go the same way; it usually takes a few
-minutes.
+It needs a membership in the Apple Developer Program, $99 a year, its certificate "Developer ID Application" in the
+keychain, and once `xcrun notarytool store-credentials zonu`, which puts the sign-in there too, under the name `zonu`.
+Then these switch it on, for each `build`, `verify` and `publish`:
+
+    export ZONU_SIGN="Developer ID Application: NAME (TEAM)"
+    export ZONU_NOTARY=zonu
+    ./releases/release.sh publish stable vX.Y.Z
+
+| Variable       | Read by                                | Means                                                                 |
+| -------------- | -------------------------------------- | --------------------------------------------------------------------- |
+| `ZONU_SIGN`    | `mac/bundle.sh`, `releases/release.sh` | whose signature. The hardened runtime and Apple's time come with it   |
+| `ZONU_NOTARY`  | `releases/release.sh`                  | the name in the keychain. No password is ever in a file or a variable |
+| `ZONU_RUNTIME` | `mac/bundle.sh`                        | `1` tries the hardened runtime without a certificate                  |
+
+- `ZONU_NOTARY` without `ZONU_SIGN` is an error. `ZONU_SIGN` alone signs, but macOS still stops the app on the first start.
+- **build** sends the image to Apple, waits for the answer, usually a few minutes, and puts Apple's ticket on it. That
+  changes the file, so size and checksum are taken after it. If Apple refuses, its reasons are shown and there is no build.
+- A notarised build has a file `notarised` beside it. While `ZONU_NOTARY` is set, one without it isn't used but built anew.
+- **verify** also checks the ticket, asks macOS whether it would open the image and start the app, and looks for the
+  hardened runtime, the team, Apple's time, and that no other program may reach into the app.
+- A dry run signs, but sends nothing to Apple and leaves out these checks.
+- Only the image has a ticket. An app copied out of it asks Apple on its first start, so without internet it may be
+  stopped. Nobody has tried that yet.
+- Once it is on, the words about the first start change on the website, in `README.md`, in `SECURITY.md` and here.
+
+## Later: updating itself
+
+Not built.
 
 **Updates by itself** would be [Sparkle 2](https://sparkle-project.org/documentation/): its framework in the bundle, a
 little Objective-C to start it, `SUFeedURL` and `SUPublicEDKey` in `Info.plist`, and a key pair from `generate_keys`, whose

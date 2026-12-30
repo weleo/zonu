@@ -63,8 +63,32 @@ END
 tool hdiutil <<'END'
 [ "$1" != attach ] || { while [ $# -gt 1 ]; do [ "$1" != -mountpoint ] || at=$2; shift; done; tar -xf "$1" -C "$at"; }
 END
+# What a signature says is in \$W/signature, if a trial wants another one than Apple does.
 tool codesign <<'END'
-[ "$1" != -d ] || echo "Identifier=$(plutil -extract CFBundleIdentifier raw "${!#}/Contents/Info.plist")" >&2
+case "$1 $2" in
+  "-d --entitlements") cat "$W/entitlements" 2>/dev/null || true ;;
+  -d*" "*) echo "Identifier=$(plutil -extract CFBundleIdentifier raw "${!#}/Contents/Info.plist")" >&2
+    if [ "$1" = -dvv ]; then
+      if [ -f "$W/signature" ]; then cat "$W/signature"
+      elif [ -s "${!#}/Contents/signed" ]; then printf 'CodeDirectory v=20500 size=9 flags=0x10000(runtime) hashes=9+7 location=embedded\nTimestamp=30 Dec 2026 at 12:00:00\nTeamIdentifier=TEAM\n'
+      else printf 'CodeDirectory v=20400 size=9 flags=0x2(adhoc) hashes=9+3 location=embedded\nTeamIdentifier=not set\n'; fi >&2
+    fi ;;
+esac
+END
+# Apple. It answers what is in \$W/apple, or Accepted, and a ticket is one more line at the end of the image.
+tool xcrun <<'END'
+echo "$*" >> "$W/xcrun.log"
+case "$1 $2" in
+  "notarytool submit") [ ! -f "$W/apple_quiet" ] || { echo "Error: no such profile" >&2; exit 1; }
+    echo "{\"id\":\"submission-1\",\"status\":\"$(cat "$W/apple" 2>/dev/null || echo Accepted)\"}" ;;
+  "notarytool log") echo "the reasons Apple gives" ;;
+  "stapler staple") [ ! -f "$W/no_ticket" ] || exit 65; echo "ticket from Apple" >> "$3" ;;
+  "stapler validate") [ "$(tail -n 1 "$3" | tr -d '\0')" = "ticket from Apple" ] || { echo "does not have a ticket stapled to it" >&2; exit 65; } ;;
+esac
+END
+tool spctl <<'END'
+[ ! -f "$W/spctl_$3" ] || { cat "$W/spctl_$3" >&2; exit 3; }
+echo "source=$(cat "$W/source" 2>/dev/null || echo Notarized Developer ID)" >&2
 END
 tool lipo <<< 'echo arm64'
 tool vtool <<< 'echo "    minos 15.0"'
@@ -89,7 +113,7 @@ set -eu
 cd "$(dirname "$0")/.."
 name=Zonu image=Zonu id=nu.zo.app program=zonu; [ "$1" = stable ] || { name="Zonu Nightly" image=Zonu-Nightly id=$id.nightly program=zonu-nightly; }
 at=build/x/$name.app/Contents; mkdir -p "$at/MacOS" "$at/Resources"; cp LICENSE THIRD_PARTY_NOTICES.md "$at/Resources/"
-cp mac/app "$at/MacOS/$program"; chmod +x "$at/MacOS/$program"; date +%s%N > "$at/stamp"; echo $RANDOM$RANDOM >> "$at/stamp"
+echo "${ZONU_SIGN:-}" | grep . > "$at/signed" || true; cp mac/app "$at/MacOS/$program"; chmod +x "$at/MacOS/$program"; date +%s%N > "$at/stamp"; echo $RANDOM$RANDOM >> "$at/stamp"
 jq -n --arg id $id --arg name "$name" --arg v "$ZONU_VERSION" --arg b "$ZONU_BUILD" --arg c "$1" --arg m "$ZONU_COMMIT" --arg p $program \
   "{CFBundleIdentifier: \$id, CFBundleDisplayName: \$name, CFBundleShortVersionString: (\$v | split(\"-\")[0]), CFBundleVersion: \$b, ZonuVersion: \$v, ZonuChannel: \$c, ZonuCommit: \$m, CFBundleExecutable: \$p}" > "$at/i.json"
 plutil -convert xml1 -o "$at/Info.plist" "$at/i.json"; rm "$at/i.json"
@@ -103,7 +127,7 @@ world() {
   export W=$top/$1; mkdir -p "$W/repo" "$W/web/1/downloads" "$W/home" "$W/projects"; echo zonu > "$W/projects/prj_zonu"; echo ding > "$W/projects/prj_ding"
   export HOME=$W/home PATH=$bin:/usr/bin:/bin:/usr/sbin:/sbin:$(dirname "$(command -v jq)") ZONU_SITE=http://site.test ZONU_RELEASES=$W/store ZONU_LAUNCH=15 ZONU_WAITS=0 VERCEL_PROJECT_ID=prj_zonu VERCEL_ORG_ID=team_x
   export GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x@example.invalid GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x@example.invalid GIT_CONFIG_GLOBAL=/dev/null
-  unset ZONU_LOCK ZONU_RELEASES_FILE ZONU_HOME ZONU_NIGHTLY_HOME
+  unset ZONU_LOCK ZONU_RELEASES_FILE ZONU_HOME ZONU_NIGHTLY_HOME ZONU_SIGN ZONU_NOTARY ZONU_RUNTIME
   cd "$W/repo"
   mkdir -p site mac core releases
   cp "$here"/site/{deploy.sh,stamp.sh,vercel.json} site/; cp -R "$here"/releases/{release.sh,shared.sh,fetch.sh,nightly} releases/
@@ -377,6 +401,51 @@ try_other_project() {
   unset VERCEL_PROJECT_ID; refused "no project" "Not linked to Vercel yet"
   linked prj_zonu zonu; yes "the right one" release publish nightly; sound
 }
+# Apple's signature and its look at the image, once they are switched on. That it's never asked without them is looked
+# at after every trial, at the very end of this file.
+asked() { cat "$W/xcrun.log" 2>/dev/null | grep -c "^$1"; }
+try_notarised() {
+  package 0.2.0; yes "built without" release build stable v0.2.0; local before=$(cat "$W/store/builds/0.2.0/entry.json") sum
+  no "Apple without a signature" env ZONU_NOTARY=profile ./releases/release.sh publish stable v0.2.0
+  no "Apple with one for this Mac only" env ZONU_NOTARY=profile ZONU_SIGN=- ./releases/release.sh publish stable v0.2.0
+  export ZONU_SIGN="Developer ID Application: NAME (TEAM)" ZONU_NOTARY=profile
+  no "verifies the build from before" release verify stable v0.2.0; says "isn't notarised, so it isn't used"
+  yes "dry" release publish stable v0.2.0 --dry-run; says "nothing is sent to Apple"; says "Not seen by Apple"; no "asks Apple in a dry run" [ -f "$W/xcrun.log" ]
+  same "the build from before" "$(cat "$W/store/builds/0.2.0/entry.json")" "$before"
+  yes "goes out" release publish stable v0.2.0; says "isn't notarised, so it isn't used"; says "Notarised by Apple, and TeamIdentifier=TEAM"; sound; same stable "$(latest stable)" 0.2.0
+  yes "with its ticket" [ "$(web Zonu.dmg | tail -n 1 | tr -d '\0')" = "ticket from Apple" ]
+  sum=$(web Zonu.dmg | shasum -a 256 | cut -d ' ' -f 1); same "recorded with its ticket" "$(main | jq -r '.releases[0] | "\(.sha256) \(.sizeBytes)"')" "$sum $(web Zonu.dmg | wc -c | tr -d ' ')"
+  same "sent" "$(grep submit "$W/xcrun.log" | sed 's|/.*/||')" "notarytool submit Zonu-0.2.0.dmg --keychain-profile profile --wait --output-format json"; same tickets "$(asked "stapler staple")" 1
+  yes "looks at it later" release verify stable v0.2.0; says "Notarised by Apple"
+  # Built, and taken again: Apple isn't asked twice.
+  change; yes "a nightly" release build nightly; yes "goes out" release publish nightly; says "Built already"; same "sent" "$(asked "notarytool submit")" 2; sound
+  unset ZONU_SIGN ZONU_NOTARY; rm "$W/xcrun.log"; yes "without them it's only compared" release verify stable v0.2.0
+  package 0.3.0; yes "without them, later" release publish stable v0.3.0; no "asks Apple without being told to" [ -f "$W/xcrun.log" ]
+  export ZONU_SIGN=x ZONU_NOTARY=profile; no "one that never had a ticket" release verify stable v0.3.0; says "has no ticket from Apple"
+}
+try_notary_refuses() {
+  export ZONU_SIGN="Developer ID Application: NAME (TEAM)" ZONU_NOTARY=profile
+  package 0.2.0; local head=$(head_of_main) line
+  nothing_built() { same "builds" "$(ls "$W/store/builds")" ""; same "GitHub's main" "$(head_of_main)" "$head"; same uploads "$(uploads)" 0; }
+  echo Invalid > "$W/apple"; no "what Apple refuses" release publish stable v0.2.0; says 'says "Invalid"'; says "the reasons Apple gives"; nothing_built; same tickets "$(asked stapler)" 0; rm "$W/apple"
+  touch "$W/apple_quiet"; no "without an answer" release publish stable v0.2.0; says "Apple didn't answer"; nothing_built; rm "$W/apple_quiet"
+  touch "$W/no_ticket"; no "without a ticket" release publish stable v0.2.0; says "its ticket didn't get onto the image"; nothing_built; rm "$W/no_ticket"
+  # Accepted, but a Mac would see something else.
+  yes "built" release build stable v0.2.0
+  local time="Timestamp=30 Dec 2026" team="TeamIdentifier=TEAM"
+  while IFS='|' read -r line words; do
+    printf "$line\n" > "$W/signature"; no "signed with $line" release verify stable v0.2.0; says "$words"
+  done <<END
+flags=0x0(none)\n$time\n$team|without the hardened runtime
+flags=0x10000(runtime)\n$time\nTeamIdentifier=not set|names no team
+flags=0x10000(runtime)\n$team|has no time
+END
+  rm "$W/signature"; echo com.apple.security.get-task-allow > "$W/entitlements"; no "open to others" release verify stable v0.2.0; says "get-task-allow"; rm "$W/entitlements"
+  echo Developer ID > "$W/source"; no "signed and not notarised" release verify stable v0.2.0; says "one that Apple has seen"; rm "$W/source"
+  echo rejected > "$W/spctl_open"; no "an image macOS refuses" release verify stable v0.2.0; says "wouldn't open the image"; rm "$W/spctl_open"
+  echo rejected > "$W/spctl_execute"; no "an app macOS refuses" release publish stable v0.2.0; says "wouldn't start the app"; rm "$W/spctl_execute"
+  same "GitHub's main" "$(head_of_main)" "$head"; same uploads "$(uploads)" 0; yes "then it works" release publish stable v0.2.0; sound
+}
 # Both apps carry the licences, as they are at the commit they were built from.
 try_licences() {
   package 0.2.0; local edit
@@ -435,10 +504,11 @@ try_checks_fail() { change; touch "$W/tests_fail"; no "goes out untested" releas
 # ---- Run them, some side by side. The long ones first ----
 
 if [ -n "${1:-}" ]; then
-  if ( world "$1" && "try_$1"; [ $bad = 0 ] || { sed 's/^/    | /' "$W/log" | tail -15; exit 1; } ) > "$top/out" 2>&1; then echo "ok   $1"
+  if ( world "$1" && "try_$1"; [ -n "${ZONU_NOTARY:-}" ] || no "asks Apple without being told to" [ -f "$W/xcrun.log" ]; [ $bad = 0 ] || { sed 's/^/    | /' "$W/log" | tail -15; exit 1; } ) > "$top/out" 2>&1; then echo "ok   $1"
   else echo "FAIL $1"; cat "$top/out"; exit 1; fi
   exit
 fi
 names=$(declare -F | sed -n 's/^declare -f try_//p')
-{ echo "retention dry_run ordinary numbers"; echo "$names" | grep -vxE 'retention|dry_run|ordinary|numbers'; } | tr ' ' '\n' | xargs -P 8 -n 1 "$here/releases/release_test.sh" \
+first="retention ordinary other_project notarised notary_refuses dry_run first_stable verify_recorded nightly_runner fetches_back"
+{ echo "$first"; echo "$names" | grep -vxE "${first// /|}"; } | tr ' ' '\n' | xargs -P 8 -n 1 "$here/releases/release_test.sh" \
   && echo "ok: $(echo "$names" | wc -l | tr -d ' ') trials" || { echo "Some failed."; exit 1; }
