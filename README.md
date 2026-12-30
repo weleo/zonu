@@ -31,7 +31,7 @@ and Apple's Command Line Tools.
     ./mac/bundle.sh nightly  # the same for Ding Nightly
 
 To-dos are kept in `~/Library/Application Support/Ding/ding.json`. Set `DING_HOME` to use another folder,
-which is the safe way to try things out.
+which is the safe way to try things out. For Ding Nightly that is `DING_NIGHTLY_HOME`; it never opens a folder of Ding's.
 
 ## Where things are
 

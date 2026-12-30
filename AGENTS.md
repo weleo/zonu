@@ -11,7 +11,8 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 - What belongs to the system (title bar, menus, sheets, settings, controls) follows the macOS Ding runs on. Wunderlist's own
   design stays as `docs/parity.md` has it.
 - Look at what you draw: `blood run --release ding.shot.main -- DIR` writes pictures without opening a window.
-- Run the app only with `DING_HOME` set to a scratch folder. The real to-dos are in `~/Library/Application Support/Ding`.
+- Run the app only with `DING_HOME` set to a scratch folder, and Ding Nightly with `DING_NIGHTLY_HOME`. The real to-dos
+  are in `~/Library/Application Support/Ding`.
 - An older `ding.json` must always open: new saved fields need a default.
 - Before every commit: `blood check`, `blood lint` with 0 findings, `blood test`.
 

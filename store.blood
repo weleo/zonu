@@ -1,25 +1,80 @@
 /// Keeping the book on disk: one JSON file in Application Support.
 namespace ding.store
 
-/// `~/Library/Application Support/Ding`, for a nightly `Ding Nightly` there, or the folder named by `DING_HOME`.
+/// `~/Library/Application Support/Ding`, or the folder named by `DING_HOME`. A nightly has `Ding Nightly` there and
+/// `DING_NIGHTLY_HOME`.
 pub fn folder(c: ding.Channel) -> str needs { std.sys.Env } {
-    if std.sys.Env.var_non_empty("DING_HOME") is .Some(dir) { return dir }
+    if std.sys.Env.var_non_empty(match c { .Stable => "DING_HOME", .Nightly => "DING_NIGHTLY_HOME" }) is .Some(dir) { return dir }
     std.path.join(std.sys.home_dir() ?? ".", c.folder())
 }
 
-/// Why this build must not use the folder `dir`, if so. A nightly may damage what it opens, so it stays out of the
-/// folder with the real to-dos and everything in it, whichever way leads there.
-pub fn barred(c: ding.Channel, dir: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    if c is .Stable { return .None }
-    let real = std.path.join(std.sys.home_dir() ?? ".", ding.Channel.Stable.folder())
-    // The file in it may lead there on its own.
-    let there = try { leads(dir, real)? || leads(file(dir), real)? || same(std.sys.Fs.resolve(file(dir))?, std.sys.Fs.resolve(file(real))?)? } catch {
-        e => return .Some("can't tell whether ${c.name()} may use $dir: ${e.kind}")
-    }
-    if there { .Some("${c.name()} doesn't open $dir, because the to-dos of Ding are there") } else { .None }
+/// The folders that belong to Ding and are closed to a nightly: the usual one and the one `DING_HOME` names.
+pub fn closed() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = [std.path.join(std.sys.home_dir() ?? ".", ding.Channel.Stable.folder())]
+    if std.sys.Env.var_non_empty("DING_HOME") is .Some(dir) { out.push(dir) }
+    out
 }
 
-/// Whether `path` is `real` or lies in it, or in a folder that is called like it in another home.
+/// The folder with the to-dos, for as long as the app runs. Ding goes by its path, so that it can be put back from a
+/// backup meanwhile. A nightly holds on to the folder itself.
+pub linear enum Home {
+    Ding { dir: str, lock: std.sys.Fs.Lock }
+    Nightly { nest: ding.nightly.Nest, closed: Vec<str> }
+}
+
+/// Makes the folder `dir` if need be and takes it, so that no second copy writes over the changes of the first. The
+/// error says why that can't be.
+pub fn Home.enter(c: ding.Channel, dir: str) -> Home needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { ding.nightly.Refused } {
+    let closed = closed()
+    // The folder may still have to be made, and that already must not happen in one of Ding's.
+    if c is .Nightly && barred(dir, closed) is .Some(why) { fail refused(dir, why) }
+    std.sys.Fs.make_dir_all(dir) catch { e => fail ding.nightly.Refused { why: "can't make $dir: ${e.kind}" } }
+    if c is .Nightly {
+        let nest = ding.nightly.Nest.enter(dir, closed) catch {
+            ding.nightly.Refused { why } => fail refused(dir, why)
+            std.sys.IoError { kind, .. } => fail refused(dir, "$kind")
+        }
+        return .Nightly { nest: move nest, closed: move closed }
+    }
+    match try std.sys.Fs.try_lock_path(file(dir)) {
+        .Ok(.Some(lock)) => .Ding { dir: dir.clone(), lock: move lock }
+        .Ok(.None) => fail ding.nightly.Refused { why: "already running" }
+        .Err(e) => fail ding.nightly.Refused { why: "can't lock $dir: ${e.kind}" }
+    }
+}
+
+fn refused(dir: str, why: str) -> ding.nightly.Refused { ding.nightly.Refused { why: "Ding Nightly doesn't open $dir: $why" } }
+
+pub fn Home.leave(move h: Home) needs { std.sys.Fs, std.os.Libc } {
+    match move h {
+        .Ding { dir: _, lock } => std.sys.Fs.Lock.release(move lock)
+        .Nightly { nest, closed: _ } => ding.nightly.Nest.leave(move nest)
+    }
+}
+
+pub fn Home.load(h: Home, today: i64, minute: i64) -> Opened needs { std.sys.Fs, std.os.Libc } {
+    match h {
+        .Ding { dir, .. } => load(dir, today, minute)
+        .Nightly { nest, .. } => nest.load(today, minute)
+    }
+}
+
+pub fn Home.save(h: Home, book: ding.Book, sure: bool) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    match h {
+        .Ding { dir, .. } => save(dir, book, sure)?
+        .Nightly { nest, closed } => nest.save(closed, book, sure)?
+    }
+}
+
+/// Why a nightly must not even make the folder `dir`, if so: whichever way leads there, it is one of `closed` or lies in one.
+pub fn barred(dir: str, closed: [str]) -> Option<str> needs { std.sys.Fs } {
+    try {
+        for c in closed { if leads(dir, c)? { return .Some("the to-dos of Ding are there") } }
+        .None
+    } catch { e => .Some("${e.kind}") }
+}
+
+/// Whether `path` is `real` or lies in it, or in a folder that is called like Ding's in another home.
 fn leads(path: str, real: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let at = std.sys.Fs.resolve(path)?
     if std.text.lower("$at/").contains(std.text.lower("/${ding.Channel.Stable.folder()}/")) { return true }
@@ -70,13 +125,17 @@ pub fn load(dir: str, today: i64, minute: i64) -> Opened needs { std.sys.Fs } {
         }
         std.Malformed { .. } => return set_aside(dir, minute)
     }
-    match try std.json.decode<ding.Book>(text) {
-        .Ok(book) => {
-            book.mend()
-            .Book { book: move book }
-        }
-        .Err(_) => set_aside(dir, minute)
+    match move parse(text) {
+        .Some(book) => .Book { book: move book }
+        .None => set_aside(dir, minute)
     }
+}
+
+/// The book in the `text` of a file, or nothing if that makes no sense.
+pub fn parse(text: str) -> Option<ding.Book> {
+    let book = (try std.json.decode<ding.Book>(text)).ok()?
+    book.mend()
+    .Some(move book)
 }
 
 fn set_aside(dir: str, minute: i64) -> Opened needs { std.sys.Fs } {
