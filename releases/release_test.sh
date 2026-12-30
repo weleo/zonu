@@ -175,7 +175,11 @@ uploads() { cat "$W/vercel.log" 2>/dev/null | grep -c '^deploy'; }
 bad=0
 yes() { # WHAT COMMAND…
   local what=$1; shift
-  if ! "$@" > /dev/null 2>&1; then echo "  NOT: $what" >&2; bad=1; fi
+  "$@" > /dev/null 2>&1 || {
+    echo "  NOT: $what (exit $?)" >&2; bad=1
+    # The next release overwrites this log, even if the trial has already failed.
+    if [ "$1" = release ]; then cat "$W/log" >&2; fi
+  }
 }
 no() { local what=$1; shift; if "$@" > /dev/null 2>&1; then echo "  NOT: $what" >&2; bad=1; fi; }
 same() { if [ "$2" != "$3" ]; then echo "  $1: \"$2\", not \"$3\"" >&2; bad=1; fi; }
