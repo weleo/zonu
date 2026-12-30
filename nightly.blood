@@ -112,31 +112,49 @@ fn rename(dir: std.os.DirFd, from: str, to: str) needs { std.os.Libc } fails { s
 }
 
 pub fn Nest.load(n: Nest, today: i64, minute: i64) -> zonu.store.Opened needs { std.os.Libc, std.sys.Fs } {
-    let text = try { read(n.dir)? } catch {
-        e => return if e.kind is .NotFound { .Book { book: zonu.store.starter(.Nightly, today, minute) } } else { .Closed { why: "${e.kind}" } }
+    match try read(n.dir) {
+        .Ok(bytes) => {
+            let found: Option<zonu.Book> = match try bytes.to_str() { .Ok(t) => zonu.store.parse(t), .Err(_) => .None }
+            if move found is .Some(book) { return .Book { book: move book } }
+        }
+        .Err(e) => {
+            if e.kind is .NotFound {
+                if (look(n.dir, "Nightly Backups", std.os.AT_SYMLINK_NOFOLLOW) ?? .None) is .Some(_) { return .Missing }
+                return .Book { book: zonu.store.starter(.Nightly, today, minute) }
+            }
+            if !(plain(n.dir, BOOK) ?? false) { return .Closed { why: "${e.kind}" } }
+        }
     }
-    let found: Option<zonu.Book> = match try text.to_str() { .Ok(t) => zonu.store.parse(t), .Err(_) => .None }
-    if move found is .Some(book) { return .Book { book: move book } }
-    let kept = "zonu-damaged-$minute.json"
     try {
+        let kept = "zonu-damaged-$minute.json"
+        let i: u64 = 0
+        while look(n.dir, kept, std.os.AT_SYMLINK_NOFOLLOW)? is .Some(_) {
+            i += 1
+            kept = "zonu-damaged-$minute-$i.json"
+        }
         rename(n.dir, BOOK, kept)?
+        n.dir.sync() catch { e => fail said(e) }
         .Damaged { kept: move kept }
     } catch { e => .Closed { why: "${e.kind}" } }
 }
 
-fn read(dir: std.os.DirFd) -> std.bytes.Bytes needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
-    let fd = dir.open_at_bytes(std.bytes.of_str(BOOK), std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow(), 0) catch { e => fail said(e) }
+fn read(dir: std.os.DirFd, name: str = BOOK) -> std.bytes.Bytes needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let fd = dir.open_at_bytes(std.bytes.of_str(name), std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow(), 0) catch { e => fail said(e) }
     defer std.os.close_quiet(move fd)
     // The very file that is read, whatever has its name by now.
-    if std.sys.Fs.stat_fd(fd)?.nlink != 1 { fail std.sys.io(.Invalid, BOOK) }
+    if std.sys.Fs.stat_fd(fd)?.nlink != 1 { fail std.sys.io(.Invalid, name) }
     std.sys.Fs.read_regular_bounded_fd(fd, std.u64.MAX)?
+}
+
+fn check(dir: std.os.DirFd, closed: [str]) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let mine = plain(dir, MARK) catch { Refused { .. } => false, std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
+    if !mine || inside(dir, closed)? || lent(dir, closed)? { fail std.sys.io(.NotPermitted, BOOK) }
 }
 
 /// Like `zonu.store.save`. What is called `zonu.json` in the folder makes way for a new file, also if it has become a
 /// link. Nothing is written once the folder has become Zonu's, or lost its mark.
 pub fn Nest.save(n: Nest, closed: [str], book: zonu.Book, sure: bool) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
-    let mine = plain(n.dir, MARK) catch { Refused { .. } => false, std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
-    if !mine || inside(n.dir, closed)? || lent(n.dir, closed)? { fail std.sys.io(.NotPermitted, BOOK) }
+    check(n.dir, closed)?
     // Left behind by a save that was cut off.
     n.dir.unlink_at(PART, 0) catch { e => if e.code != std.os.ENOENT { fail said(e) } }
     write(n.dir, PART, std.bytes.of_str(std.json.encode(book)), sure)?
@@ -144,3 +162,5 @@ pub fn Nest.save(n: Nest, closed: [str], book: zonu.Book, sure: bool) needs { st
     rename(n.dir, PART, BOOK)?
     if sure { n.dir.sync() catch { e => fail said(e) } }
 }
+
+fn Nest.borrow(n: view Nest) -> std.os.BorrowedDirFd from { n } { n.dir.borrow_dir() }

@@ -60,7 +60,15 @@ pub fn Home.leave(move h: Home) needs { std.sys.Fs, std.os.Libc } {
 
 pub fn Home.load(h: Home, today: i64, minute: i64) -> Opened needs { std.sys.Fs, std.os.Libc } {
     match h {
-        .Zonu { dir, .. } => load(dir, today, minute)
+        .Zonu { dir, .. } => {
+            let opened = load(dir, today, minute)
+            if opened is .Damaged { .. } {
+                let d = std.os.DirFd.open_dir(dir) catch { e => return .Closed { why: "${e.code}" } }
+                defer std.os.DirFd.close_quiet(move d)
+                d.sync() catch { e => return .Closed { why: "${e.code}" } }
+            }
+            move opened
+        }
         .Nightly { nest, .. } => nest.load(today, minute)
     }
 }
@@ -116,7 +124,9 @@ pub fn file(dir: str) -> str { std.path.join(dir, "zonu.json") }
 
 pub enum Opened {
     Book { book: zonu.Book }
-    /// The file made no sense. It was kept as `kept` and a new book started.
+    /// A previous quarantine may have been interrupted before restore.
+    Missing
+    /// The unreadable file was kept as `kept`.
     Damaged { kept: str }
     /// The file is there but can't be read, so nothing may be written over it.
     Closed { why: str }
@@ -126,7 +136,11 @@ pub fn load(dir: str, today: i64, minute: i64) -> Opened needs { std.sys.Fs } {
     let path = file(dir)
     let text = try { std.sys.Fs.read_text(path)? } catch {
         std.sys.IoError { kind, .. } => {
-            if kind is .NotFound { return .Book { book: starter(.Stable, today, minute) } }
+            if kind is .NotFound && !(std.sys.Fs.exists(path) ?? true) {
+                if std.sys.Fs.exists(std.path.join(dir, "Backups")) ?? false { return .Missing }
+                return .Book { book: starter(.Stable, today, minute) }
+            }
+            if (try std.sys.Fs.lstat(path)) is .Ok(s) && s.kind is .File && s.nlink == 1 { return set_aside(dir, minute) }
             return .Closed { why: "$kind" }
         }
         std.Malformed { .. } => return set_aside(dir, minute)
@@ -140,13 +154,21 @@ pub fn load(dir: str, today: i64, minute: i64) -> Opened needs { std.sys.Fs } {
 /// The book in the `text` of a file, or nothing if that makes no sense.
 pub fn parse(text: str) -> Option<zonu.Book> {
     let book = (try std.json.decode<zonu.Book>(text)).ok()?
+    // Every field has a default, so even {} would otherwise look like a new book.
+    if book.lists.is_empty() && book.todos.is_empty() { return .None }
     book.mend()
+    if book.next_id == std.u64.MAX { return .None }
     .Some(move book)
 }
 
 fn set_aside(dir: str, minute: i64) -> Opened needs { std.sys.Fs } {
-    let kept = std.path.join(dir, "zonu-damaged-$minute.json")
     try {
+        let kept = std.path.join(dir, "zonu-damaged-$minute.json")
+        let n: u64 = 0
+        while std.sys.Fs.exists(kept)? {
+            n += 1
+            kept = std.path.join(dir, "zonu-damaged-$minute-$n.json")
+        }
         std.sys.Fs.rename(file(dir), kept)?
         .Damaged { kept: move kept }
     } catch { e => .Closed { why: "${e.kind}" } }

@@ -1,0 +1,69 @@
+/// The File menu and the invitation after a damaged file. Only the Mac's own alert
+/// is in mac/restore.m.
+namespace zonu.restore
+
+pub const MENU: str = "Restore from Backup…"
+pub const FAILED: str = "Zonu couldn’t make a backup. It’ll try again."
+pub const UNSAVED: str = "Zonu can’t restore a backup until it can save your changes."
+
+pub extern service Dialog {
+    fn choose(lines: [u8]) -> u64 = "zonu_restore"
+}
+
+pub fn damaged(kept: str) -> str {
+    "Zonu couldn’t read your to-dos. It kept the original as ${std.path.file_name(kept) ?? kept}."
+}
+
+pub fn missing() -> str { "Zonu couldn’t find your to-dos." }
+
+fn notice(title: str, detail: str) needs { Dialog } {
+    let _ = Dialog.choose(std.bytes.of_str("$title\n$detail\nOK"))
+}
+
+fn label(c: zonu.store.Copy, today: i64) -> str {
+    let count = zonu.how_many(c.count)
+    let note = if c.before() { " · Before restore" } else { "" }
+    "${zonu.clock.moment_words(c.minute, today)} · $count$note"
+}
+
+/// Replace the editor, selection and undo history together. Even a to-do with the
+/// very same id might now be a different one. Keep the window's own image handles.
+fn replace(mut a: zonu.App, move book: zonu.Book) {
+    let fresh = zonu.App {
+        book: move book, today: a.today, minute: a.minute, clocks: a.clocks, month: zonu.dates.first_of_month(a.today)
+        pictures: std.mem.replace(mut a.pictures, zonu.Pictures {}), colors: a.colors, title_bar: a.title_bar
+        previews: std.mem.take(mut a.previews), home: a.home.clone(), channel: a.channel, want_front: true
+    }
+    a = move fresh
+}
+
+/// Only an explicit choice or a failed open waits for the disk.
+pub fn offer(source: zonu.store.Source, mut a: zonu.App, reason: str) -> bool needs { Dialog, std.sys.Fs, std.os.Libc } {
+    let copies = source.copies() catch { std.sys.IoError { .. } => {
+        notice("Zonu couldn’t open your backups.", "$reason Check that Zonu can open its folder.")
+        return false
+    } }
+    if !reason.is_empty() { copies = [c.clone() for c in copies if c.count > 0] }
+    if copies.is_empty() {
+        if reason.is_empty() {
+            notice("No backups yet", "Zonu keeps copies on this Mac as you make changes.")
+        } else {
+            notice("No backup could be opened", reason)
+        }
+        return false
+    }
+    let detail = if reason.is_empty() {
+        "This replaces your lists and settings. To go back, choose “Before restore” from this menu."
+    } else { "$reason Choose a copy to bring them back." }
+    let lines = "Restore your to-dos?\n$detail\nRestore\nCancel"
+    for c in copies { lines.push("\n${label(c, a.today)}") }
+    let n = Dialog.choose(std.bytes.of_str(lines))
+    if n == 0 || n > copies.len() { return false }
+    let (book, sure) = source.restore(copies[n - 1], a.book, a.minute) catch { std.sys.IoError { .. } => {
+        notice("Zonu couldn’t restore this backup.", "Your to-dos haven’t changed. Check the space on your Mac or try another copy.")
+        return false
+    } }
+    replace(mut a, move book)
+    if !sure { a.dirty = true }
+    true
+}
