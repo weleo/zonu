@@ -36,6 +36,8 @@ window.deutsch = (() => {
     },
     stands(title) {
       if (OFFEN.test(title) || HALB.test(title) || SPANNE.test(title)) return false
+      // "Morgen Zahnarzt um 9 Uhr" has its day in front, which only the app can read.
+      if ([TAG, VORAUS, JEDE, /^in \S+ (?:minute|stunde|monat|jahr)/].some(day => day.test(title.toLowerCase()))) return false
       return !WOCHENTAG.test(title) && !DATUM.test(title)
     },
     // The same as `phrase` in quick.js.

@@ -10,7 +10,7 @@ const tests = readFileSync('core/quick_tests.blood', 'utf8')
 const read = [...tests.matchAll(/^\s+\("(.*?)", "(.*? \| .*?)"\)/gm)].map(m => [m[1], m[2]])
 const alone = [...tests.matchAll(/untouched\(\[([\s\S]*?)\]\)/g)].flatMap(m => [...m[1].matchAll(/"(.*?)"/g)].map(x => [x[1], '']))
 // Dates that only the app reads, with a time behind them that the page would take for all there is.
-const half = ['Arzt am 24.12.27 um 10 Uhr', 'Arzt am 24.12. um 10 Uhr', 'Arzt 24. Dez um 10 Uhr', 'Anruf am Mo um 10 Uhr', 'Anruf am Mo. um 10 Uhr', 'Abgabe Mo morgen', 'Dentist 24 Dec 2027 at 10am', 'Dentist 12/24 at 10am'].map(x => [x, ''])
+const half = ['Arzt am 24.12.27 um 10 Uhr', 'Arzt am 24.12. um 10 Uhr', 'Arzt 24. Dez um 10 Uhr', 'Anruf am Mo um 10 Uhr', 'Anruf am Mo. um 10 Uhr', 'Abgabe Mo morgen', 'Morgen Zahnarzt um 9 Uhr', 'Am Montag Zahnarzt um 17 Uhr', 'Jeden Montag Yoga um 18 Uhr', 'In einer Woche Anruf um 17 Uhr', 'In einer Stunde Anruf um 17 Uhr', 'Dentist 24 Dec 2027 at 10am', 'Dentist 12/24 at 10am'].map(x => [x, ''])
 // What the pages themselves say. This has to be read.
 const own = {
   en: [['Buy bread tomorrow', 'Buy bread | 2026-12-30'], ['Book the dentist tomorrow', 'Book the dentist | 2026-12-30'], ['Clean the windows every 2 weeks', 'Clean the windows | 2026-12-29 | every 2 weeks']],
