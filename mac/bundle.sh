@@ -6,6 +6,8 @@
 #   ZONU_COMMIT   what it is built from. Without it the app calls itself a local build
 #   ZONU_BUILD    the bundle's CFBundleVersion, otherwise 1
 #   ZONU_OUT      the folder for the app and the image, seen from the top of the repository, otherwise build
+#   ZONU_SIGN     whose signature, like "Developer ID Application: NAME (TEAM)". Otherwise it's signed for this Mac only
+#   ZONU_RUNTIME  1 turns on Apple's hardened runtime without a certificate, to try it. With ZONU_SIGN it is always on
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -19,9 +21,12 @@ version=${ZONU_VERSION:-$(sed -n 's/^ *version: "\(.*\)"$/\1/p' package.blood)}
 commit=${ZONU_COMMIT:-}
 number=${ZONU_BUILD:-1}
 out=${ZONU_OUT:-build}
+identity=${ZONU_SIGN:--}
+hard=${ZONU_RUNTIME:-}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]] || { echo "ZONU_VERSION isn't a version: $version" >&2; exit 2; }
 [[ $commit =~ ^[0-9a-f]*$ ]] || { echo "ZONU_COMMIT isn't a commit: $commit" >&2; exit 2; }
 [[ $number =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || { echo "ZONU_BUILD isn't a build number: $number" >&2; exit 2; }
+[[ $hard =~ ^1?$ ]] || { echo "ZONU_RUNTIME is 1 or nothing, not $hard" >&2; exit 2; }
 
 # Works in a copy of the source as it lies here, also what isn't committed. So two builds at once don't meet, and
 # nothing in this folder changes but the two results.
@@ -69,12 +74,18 @@ set_key CFBundleVersion "$number"
 set_key ZonuChannel "$channel"
 set_key ZonuVersion "$version"
 set_key ZonuCommit "$commit"
-# Signed for this machine only. Without an Apple Developer ID, macOS asks before the first start.
-codesign --force --sign - "$app"
+# Without an Apple Developer ID it's signed for this machine only, and macOS asks before the first start.
+seal=(--force --sign "$identity")
+# For Apple to accept it, it takes the hardened runtime and the time from Apple's clock.
+[ "$identity" = - ] || hard=1
+[ -z "$hard" ] || seal+=(--options runtime)
+[ "$identity" = - ] || seal+=(--timestamp)
+codesign "${seal[@]}" "$app"
 codesign --verify --strict "$app"
 
 ln -s /Applications "$work/image/Applications"
 hdiutil create -quiet -volname "$name" -srcfolder "$work/image" -fs HFS+ -format UDZO "$work/$image"
+[ "$identity" = - ] || codesign --force --timestamp --sign "$identity" "$work/$image"
 
 # Both are ready beside the old ones before those go.
 mkdir -p "$out"

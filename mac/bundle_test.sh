@@ -31,10 +31,15 @@ cat > "$box/bin/hdiutil" <<'END'
 while [ "$1" != -srcfolder ]; do shift; done
 ls "$2" > "${!#}"
 END
-printf '#!/bin/bash\n' > "$box/bin/codesign"
+# Notes what it's called with, one call a line, and of each path only the end.
+cat > "$box/bin/codesign" <<'END'
+#!/bin/bash
+for arg in "$@"; do case $arg in /*) arg=${arg##*/} ;; esac; printf '[%s]' "$arg"; done >> "$BOX/$RUN.codesign"
+echo >> "$BOX/$RUN.codesign"
+END
 chmod +x "$box/bin/"*
 export BOX=$box PATH="$box/bin:$PATH" TMPDIR="$box/tmp"
-unset ZONU_VERSION ZONU_COMMIT ZONU_BUILD ZONU_OUT
+unset ZONU_VERSION ZONU_COMMIT ZONU_BUILD ZONU_OUT ZONU_SIGN ZONU_RUNTIME
 cd "$box/repo"
 # What must be the same after every build: all files and what is in them.
 sums() { find . -type f -not -path './out/*' -not -path './Zonu*' -exec shasum {} + | sort; }
@@ -66,6 +71,23 @@ Zonu.app" ] || fail "wrong image"
 [ "$(cat "$box/two.log")" = "out/two/Zonu.app
 out/two/Zonu.dmg" ] || fail "it doesn't say where they are"
 unchanged "two at once"
+
+# Signed for this Mac only, unless somebody asks for more.
+signed() { # RUN WANTED
+  [ "$(cat "$box/$1.codesign")" = "$2" ] || fail "$1 was signed with: $(cat "$box/$1.codesign")"
+}
+signed two '[--force][--sign][-][Zonu.app]
+[--verify][--strict][Zonu.app]'
+RUN=hard ZONU_OUT=out/hard ZONU_RUNTIME=1 ./mac/bundle.sh stable > /dev/null
+signed hard '[--force][--sign][-][--options][runtime][Zonu.app]
+[--verify][--strict][Zonu.app]'
+RUN=apple ZONU_OUT=out/apple ZONU_SIGN="Developer ID Application: NAME (TEAM)" ./mac/bundle.sh nightly > /dev/null
+signed apple '[--force][--sign][Developer ID Application: NAME (TEAM)][--options][runtime][--timestamp][Zonu Nightly.app]
+[--verify][--strict][Zonu Nightly.app]
+[--force][--timestamp][--sign][Developer ID Application: NAME (TEAM)][Zonu-Nightly.dmg]'
+! RUN=odd ZONU_OUT=out/odd ZONU_RUNTIME=yes ./mac/bundle.sh stable > /dev/null 2>&1 || fail "it takes ZONU_RUNTIME=yes"
+[ ! -e out/odd ] || fail "ZONU_RUNTIME=yes left results"
+unchanged "signing"
 
 # What isn't committed goes along, what doesn't belong there doesn't. The output may be the repository itself.
 mkdir site .git Zonu.app; touch new.blood site/page .git/config Zonu.dmg; before=$(sums)
