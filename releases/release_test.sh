@@ -33,10 +33,21 @@ case "\$1 \${2:-}" in
   "test ") [ ! -f "\$W/tests_fail" ] || { echo "a test failed"; exit 1; } ;;
 esac
 END
+tool gh <<'END'
+[ "$1 $2 $3 $5 $6" = "release upload zonu-files --repo github.com/weleo/zonu" ] || exit 1
+file=$W/github/${4##*/}
+[ ! -e "$file" ] && [ ! -f "$W/refuse-${4##*.}" ] || exit 1
+cp "$4" "$file" || exit 1
+if [ -f "$W/damage" ]; then echo damaged > "$file"; fi
+END
 # The web is \$W/web/NUMBER, one folder for each deployment, and \$W/current names the one people get.
 tool curl <<'END'
 while [ $# -gt 0 ]; do case $1 in -o) out=$2; shift 2 ;; -w) says=1; shift 2 ;; --max-time) shift 2 ;; http*) url=$1; shift ;; *) shift ;; esac; done
 path=${url#*://*/}; path=${path%%\?*}; [ -n "$path" ] || { path=index.html; front=1; }; file=$W/web/$(cat "$W/current" 2>/dev/null)/$path
+if [[ $url = https://github.com/weleo/zonu/releases/download/zonu-files/* ]]; then
+  [ ! -f "$W/offline" ] || exit 6
+  file=$W/github/${url##*/}
+fi
 # Without a network there is no code, only a failure.
 if [ -f "$W/no_network" ]; then [ -z "${says:-}" ] || printf 000; echo "curl: (6) Could not resolve host" >&2; exit 6; fi
 code=200; if [ -f "$W/unwell" ]; then code=503; elif [ -f "$file" ]; then cp "$file" "$out"; else code=404; fi
@@ -177,7 +188,7 @@ world() {
   # A stable publish runs these stand-ins so a trial can never start the suite again.
   printf '#!/bin/bash\nexit 0\n' | tee mac/bundle_test.sh > releases/release_test.sh
   chmod +x mac/bundle_test.sh releases/release_test.sh
-  cp "$here"/site/{deploy.sh,stamp.sh,vercel.json} site/; cp -R "$here"/releases/{release.sh,shared.sh,archive.sh,feeds.sh,deploy-updates.sh,fetch.sh,nightly} releases/
+  cp "$here"/site/{deploy.sh,stamp.sh,vercel.json} site/; cp -R "$here"/releases/{release.sh,shared.sh,archive.sh,feeds.sh,deploy-updates.sh,fetch.sh,assets.sh,nightly} releases/
   printf '<p>Version 0.0.0 · 0.0 MB</p>\n<!-- checksum: -->\n' > site/index.html; echo Licence | tee LICENSE > THIRD_PARTY_NOTICES.md; touch site/style.css site/zonu.js site/quick.js CHANGELOG.md core/build.blood
   printf '/build/\n.vercel\n' > .gitignore; echo "$app" > mac/app; echo "$bundle" > mac/bundle.sh; chmod +x mac/bundle.sh
   jq -n '{LSMinimumSystemVersion: "15.0"}' > mac/i.json; plutil -convert xml1 -o mac/Info.plist mac/i.json
@@ -364,6 +375,53 @@ try_lost_files() {
   rm -rf "$W/web/$(cat "$W/current")"/{downloads,releases.json}
   yes "brings it back" release publish stable v0.2.0; sound
 }
+try_asset_record() {
+  mkdir -p "$W/github" "$HOME/.zonu-releases"
+  touch "$HOME/.zonu-releases/github"
+  change
+  local before=$(head_of_main)
+  yes "rehearse" release publish nightly --dry-run
+  same "no uploads in rehearsal" "$(ls "$W/github")" ""
+  for fault in refuse-dmg offline damage; do
+    touch "$W/$fault"
+    no "record despite $fault" release publish nightly
+    says "Could not verify the GitHub copies"
+    same "still unrecorded" "$(head_of_main)" "$before"
+    rm "$W/$fault"
+  done
+  rm "$W/github/"*.dmg; touch "$W/no_upload"
+  no "website upload interrupted" release publish nightly
+  says "Recorded, but not online yet"
+  rm "$W/no_upload"; rm -rf "$W/store"
+  yes "finish from GitHub alone" release publish nightly
+  sound
+}
+
+try_assets() {
+  . releases/assets.sh
+  mkdir -p "$W/github" "$HOME/.zonu-releases" "$W/files"
+  echo image > "$W/files/test.dmg"; echo zip > "$W/files/test.aar"
+  local dmg=$(shasum -a 256 "$W/files/test.dmg" | cut -d ' ' -f 1) aar=$(shasum -a 256 "$W/files/test.aar" | cut -d ' ' -f 1)
+  jq -n --arg d "$dmg" --arg a "$aar" '{version:"1",url:"https://site.test/test.dmg",sizeBytes:6,sha256:$d,
+    update:{url:"https://site.test/test.aar",sizeBytes:4,sha256:$a}}' > "$W/entry"
+  jq '{releases:[.], latest:{stable:"1"}}' "$W/entry" > "$W/list"
+  yes "off by default" save_assets "$W/entry" "$W/files" "$W"
+  same "no files" "$(ls "$W/github")" ""
+  touch "$HOME/.zonu-releases/github" "$W/refuse-aar"
+  no "missing archive" save_assets "$W/entry" "$W/files" "$W"
+  yes "image saved" cmp "$W/files/test.dmg" "$W/github/$dmg.dmg"
+  rm "$W/refuse-aar"
+  yes "resume without replacing image" save_assets "$W/entry" "$W/files" "$W"
+  yes "recover both" ./releases/fetch.sh "$W/out" "$W/list"
+  yes "alias" cmp "$W/files/test.dmg" "$W/out/Zonu.dmg"
+  yes "archive" cmp "$W/files/test.aar" "$W/out/downloads/test.aar"
+  rm "$W/store/dmg/test.aar"; echo bad > "$W/github/$aar.aar"
+  no "wrong bytes" ./releases/fetch.sh "$W/out" "$W/list"
+  no "bad cache" test -f "$W/store/dmg/test.aar"
+  no "replace wrong bytes" save_assets "$W/entry" "$W/files" "$W"
+  same "left alone" "$(cat "$W/github/$aar.aar")" bad
+}
+
 try_fetches_back() { change; yes "nightly" release publish nightly; rm -rf "$W/store/dmg"; change; yes "without the copies" release publish nightly; sound; same "copies again" "$(ls "$W/store/dmg" | wc -l | tr -d ' ')" 3; }
 # Only what is recorded on GitHub's main goes online, whoever calls and with whatever commit.
 try_live_commit() {
@@ -970,6 +1028,7 @@ try_update_keys() {
 # ---- Run them, some side by side. The long ones first ----
 
 if [ -n "${1:-}" ]; then
+  declare -F "try_$1" >/dev/null || { echo "Unknown trial: $1" >&2; exit 1; }
   if ( world "$1" && "try_$1"; [ -n "${ZONU_NOTARY:-}" ] || no "asks Apple without being told to" [ -f "$W/xcrun.log" ]; [ $bad = 0 ] || { sed 's/^/    | /' "$W/log" | tail -15; exit 1; } ) > "$top/out" 2>&1; then echo "ok   $1"
   else echo "FAIL $1"; cat "$top/out"; exit 1; fi
   exit

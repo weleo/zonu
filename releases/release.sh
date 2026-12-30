@@ -24,6 +24,7 @@ cd "$(dirname "$0")/.."
 . releases/shared.sh
 . releases/feeds.sh
 . releases/archive.sh
+. releases/assets.sh
 
 site=https://zo.nu
 # A week of nightlies, and every stable version. Vercel takes 100 MB at a time.
@@ -177,18 +178,20 @@ catch_up() {
   if [ -z "$dry" ]; then sweep; elif [ -n "$would" ]; then fail "The real one would stop, see above."; fi
 }
 
-# Takes a version from the list, and its image from here or else from the website.
+# Takes a version from the list, and its files from here or a verified download.
 recorded() { # VERSION
   local file url
   build=$trash/recorded; mkdir "$build"
   jq --arg v "$1" '.releases[] | select(.version == $v)' "$ZONU_RELEASES_FILE" > "$build/entry.json"
   commit=$(fact .commit); url=$(fact .url); file=$(file_of)
   if [ -f "$store/dmg/${file##*/}" ]; then cp "$store/dmg/${file##*/}" "$file"
-  else curl -fsS --max-time 300 -o "$file" "$url" || fail "The image of $name $1 is neither in $store/dmg nor at $url."; fi
+  else recover "$file" "$url" "$(fact .sizeBytes)" "$(fact .sha256)" ||
+    fail "The image of $name $1 is neither in $store/dmg nor available online."; fi
   if [ "$(fact .update)" != null ]; then
     file=${file%.dmg}.aar
     if [ -f "$store/dmg/${file##*/}" ]; then cp "$store/dmg/${file##*/}" "$file"
-    else curl -fsS --max-time 300 -o "$file" "$(fact .update.url)" || fail "Missing archive."; fi
+    else recover "$file" "$(fact .update.url)" "$(fact .update.sizeBytes)" "$(fact .update.sha256)" ||
+      fail "Missing archive."; fi
     git show "$main:releases/updates/$channel.txt" > "$trash/recorded.txt"
     release_keys "$ZONU_RELEASES_FILE" "$channel" "$trash/recorded.keys"
     check_feed "$trash" "$channel" "$trash/recorded.keys" "$trash/recorded.txt" "$ZONU_RELEASES_FILE"
@@ -437,6 +440,9 @@ out() { # MESSAGE
     { printf '%s\n\n' "$1"; sed "s/^/Zonu-Abandon-$channel: /" "$trash/abandon"; } > "$trash/message"
     record=$(git commit-tree "$(git write-tree)" -p "$main" -F "$trash/message")
     unset GIT_INDEX_FILE
+  fi
+  if [ "$does" = publish ]; then
+    save_assets "$trash/entry.json" "$store/dmg" "$trash" || fail "Could not verify the GitHub copies. Nothing was recorded."
   fi
   say "$1"
   # GitHub only takes it if main is still where it was.

@@ -206,6 +206,9 @@ else
   cp "$work/releases.json" "$from/$list"
 fi
 [ ! -d "$link/.vercel" ] || cp -R "$link/.vercel" "$from/site/"
+# Older pages call their own fetch.sh while stamping. Give them today's
+# recovery path too, before they try to read a download missing from the Mac.
+cp releases/{fetch,assets}.sh "$from/releases/"
 # 9>&- for the same reason as in shared.sh.
 "$from/site/stamp.sh" 9>&-
 built=$from/build/site

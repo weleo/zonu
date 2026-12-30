@@ -36,18 +36,17 @@ the app's `Contents/Resources` exactly as that commit has them. Then it starts t
 that the system closes the folder with the real to-dos to it, and the app gets a scratch folder. A window shows up
 meanwhile.
 
-Of a version that is out already, `verify` takes the image from `~/.zonu-releases/dmg` or else from the website, and fails
-if neither has it.
+For a recorded version, `verify` looks in `~/.zonu-releases/dmg`, then on the website and finally on GitHub if configured.
 
 **publish** and **rollback** then go in this order:
 
 1. A rehearsal. The whole website is put together, and `moves` says whether the one online may become it.
-2. One commit with the list and any changed update feed goes to GitHub’s `main`. If somebody pushed meanwhile, GitHub refuses it, and
-   nothing has happened.
+2. For a new version, save and verify the GitHub copies if enabled below. Then push one commit with the list and
+   any changed update feed to GitHub’s `main`. If somebody pushed meanwhile, GitHub refuses the commit.
 3. The website is uploaded without anybody seeing it. Vercel lists what arrived, and that is compared.
 4. If nobody else published meanwhile, it goes online. Then the record and every download are fetched from there and compared.
 
-So nothing is ever online without a record. **If anything fails or is cut off, run the same command again:** it finishes
+So the website only serves recorded releases. **If anything fails or is cut off, run the same command again:** it finishes
 what is recorded and not online yet, before it says that there is nothing to do.
 
 **--dry-run** rehearses through step 1, including build and start, in a temporary copy of `~/.zonu-releases`.
@@ -100,8 +99,9 @@ Always ship the fix with a higher version and build. Withdrawal cannot undo an i
 waiting can still be installed for up to 26 hours after the last confirmation. A replay of a still-valid signed
 feed can reach a Mac that has yet to see its replacement.
 
-If the Mac with the image is lost between steps 2 and 3, `main` lists a version that nobody has the file of, and nothing
-can be published. Restore a signed release from backup, including the exact archive. For a manual release that
+If the Mac is lost between steps 2 and 3, enable GitHub recovery on its replacement as described below and
+repeat the publish from an up-to-date checkout. For files without a GitHub copy, restore the exact image and
+any signed update archive from backup. For a manual release that
 never went online, take it out again and commit that change with `blood run zonu.release.main -- drop VERSION`. If the version
 was online after all, `deploy.sh` notices and stops.
 
@@ -132,10 +132,31 @@ new name leads to the old project, `ding`. Link it anew: `cd site && vercel link
 Releases and deployments wait for nobody: while one is at work on this Mac, another one stops at once. Between two Macs
 there is no such lock, only the look right before going online. So publish from one place at a time.
 
-**Where old versions are:** on the website itself, under `/downloads/`, and as a copy in `~/.zonu-releases/dmg`. If the
-copy is missing, it is fetched from the website and checked. Every stable version stays, and the latest 7 nightlies.
+The website keeps every stable version and the latest seven nightlies under `/downloads/`, plus any older
+nightlies needed for a fallback. A copy stays in `~/.zonu-releases/dmg`. If it is missing, `fetch.sh` tries the
+website and then the configured GitHub release. It checks size and SHA-256 before caching either download.
 The update archives share that space. The site budget is 95 MB and `deploy.sh` stops before that. Then the oldest ones can move to Vercel Blob (1 GB free), with their `url` changed.
 The scripts would have to learn that first: today a `url` is always under `/downloads/` and never changes.
+
+### Copies on GitHub
+
+**Off until set up.** Once, publish a pre-release in `weleo/zonu` with the tag `zonu-files` on
+`main`. Label it as file storage and point people to zo.nu for downloads. It must allow adding assets.
+On the release Mac, check that `gh` is signed into GitHub with write access to this repository.
+Enable it for the publishing account, including on a replacement Mac, with
+
+    mkdir -p ~/.zonu-releases
+    touch ~/.zonu-releases/github
+
+The marker applies across checkouts and build caches. Keep it in place. The scripts never create a release or
+tag. Each new publish saves the DMG and, when present, the update archive as `SHA256.dmg` and `SHA256.aar`
+using each file’s own lowercase checksum. They are **public** as soon as uploaded, even if recording or
+deployment later fails. Only the same files intended for the website go there. Dry runs never upload.
+
+The release command downloads each asset and checks its size and checksum before pushing the record. It stops
+on failure. Retry the same command to reuse verified assets. It never replaces or deletes one. Earlier releases
+are not copied retroactively. Plan another storage release before reaching
+[GitHub’s 1,000 assets per release](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#storage-and-bandwidth-quotas).
 
 ## releases.json
 
