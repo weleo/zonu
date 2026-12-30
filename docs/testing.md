@@ -10,6 +10,9 @@ ending in `_tests.blood`, beside what they test. `blood guide testing` explains 
 Once the repository is public, the same commands and `./mac/bundle.sh` run on GitHub for every change:
 [check.yml](../.github/workflows/check.yml).
 
+`./mac/bundle_test.sh` and `./releases/release_test.sh` try the scripts that build and publish, with stand-ins for everything real. Run them after
+changing one of those: they take a few seconds and about half a minute.
+
 ## A scratch folder
 
 Ding keeps its to-dos in `~/Library/Application Support/Ding`. **While working on Ding, always start it with another folder**, or you test on your own to-dos:
@@ -43,4 +46,4 @@ Tests don't reach what belongs to macOS: menus, the print dialog, dropping files
 
     build/Ding.app/Contents/MacOS/ding
 
-from a Terminal in which `DING_HOME` is set. Opened from the Finder, it wouldn't know about `DING_HOME`.
+from a Terminal in which `DING_HOME` is set, or `DING_NIGHTLY_HOME` for Ding Nightly. Opened from the Finder, it wouldn't know about `DING_HOME`.

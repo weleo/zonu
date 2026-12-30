@@ -4,7 +4,8 @@ Everything is in one JSON file:
 
     ~/Library/Application Support/Ding/ding.json
 
-or in the folder named by `DING_HOME`. A copy of that file keeps all to-dos and settings, but **not the files attached to them**: Ding remembers
+or in the folder named by `DING_HOME`. Ding Nightly has `Ding Nightly` there, or the folder named by `DING_NIGHTLY_HOME`, with a file `.ding-nightly`
+that says whose it is: neither of the two opens the other's to-dos. A copy of `ding.json` keeps all to-dos and settings, but **not the files attached to them**: Ding remembers
 only where those are. Back them up separately. Quit Ding (⌘Q) before you put another `ding.json` in its place.
 The file isn't encrypted. Settings lead to it: the button there shows it in the Finder.
 

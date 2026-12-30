@@ -1,0 +1,343 @@
+/// Whether what a finished page says about a version is what the list of releases has for that very version. A checksum or a
+/// download that belongs to another one is as wrong as one that doesn't exist.
+namespace ding.claims
+
+/// Every mention of a disk image in `text`: addresses, `~/Downloads/Ding.dmg`, and the bare name of the file.
+pub fn images(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let run = ""
+    for b in std.bytes.of_str("$text ") {
+        if b > ' ' && b < 128 && !std.bytes.of_str("\"'<>=()").any({ x => x == b }) { run.push_byte(b); continue }
+        if std.text.lower(run).contains(".dmg") { out.push(run.clone()) }
+        run = ""
+    }
+    out
+}
+
+/// Whether a mention of a disk image leads there.
+pub fn is_address(image: str) -> bool { image.contains("/") && !image.starts_with("~/") }
+
+/// Every checksum in `text`.
+pub fn checksums(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let run = ""
+    for b in std.bytes.of_str("$text ") {
+        if std.text.is_ascii_digit(b) || b >= 'a' && b <= 'f' { run.push_byte(b); continue }
+        if run.len() == 64 { out.push(run.clone()) }
+        run = ""
+    }
+    out
+}
+
+/// "15.0" as "macOS 15".
+pub fn system(min: str) -> str { "macOS ${if min.ends_with(".0") { min[0..min.len() - 2].clone() } else { min.clone() }}" }
+
+/// How long the number of a system is that `rest` starts with, if "or later" follows it.
+priv fn number(rest: str) -> u64 {
+    let n: u64 = 0
+    while n < rest.len() && (std.text.is_ascii_digit(rest.byte(n)) || rest.byte(n) == '.') { n += 1 }
+    if n > 0 && rest[n..rest.len()].starts_with(" or later") { n } else { 0 }
+}
+
+/// Every system that `text` asks for, such as "macOS 15" where it says "macOS 15 or later".
+pub fn systems(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = text.split("macOS ")
+    for i in 1..parts.len() {
+        let n = number(parts[i])
+        if n > 0 { out.push("macOS ${parts[i][0..n]}") }
+    }
+    out
+}
+
+/// `text` with `to` in place of every system it asks for.
+pub fn ask_for(text: str, to: str) -> str {
+    let parts = text.split("macOS ")
+    let out = parts[0].clone()
+    for i in 1..parts.len() {
+        let n = number(parts[i])
+        out.push(if n > 0 { "$to${parts[i][n..parts[i].len()]}" } else { "macOS ${parts[i]}" })
+    }
+    out
+}
+
+/// A part of a page that is about one version, or about none.
+struct Part {
+    name: str
+    text: str
+    of: Option<u64>
+    /// The file that always is the latest one, if this is about it.
+    file: str = ""
+    /// Whether every version named here has to be this one. The opening page may also tell which one was measured.
+    strict: bool = true
+}
+
+/// What people read in `bits` or hear from them, without the notes: those may well name other versions.
+priv fn spoken(bits: Vec<ding.html.Bit>) -> Vec<str> {
+    let out = ""
+    let notes = false
+    for b in bits {
+        if b.name == "!notes" { notes = true }
+        if b.name == "!/notes" { notes = false }
+        if notes || b.name == "script" || b.name == "style" { continue }
+        if b.name != "wbr" && !b.name.starts_with("!") { out.push(" ") }
+        if b.get("aria-label") is .Some(label) { out.push("$label ") }
+        out.push(b.text)
+    }
+    ding.html.words(out)
+}
+
+/// A word without what ends a sentence or stands around it.
+priv fn bare(word: str) -> str {
+    let w = word.trim()
+    while !w.is_empty() && [".", ",", ";", ":", ")", "!", "?"].any({ x => w.ends_with(x) }) { w = w[0..w.len() - 1].clone() }
+    while w.starts_with("(") { w = w[1..w.len()].clone() }
+    w
+}
+
+priv fn is_figure(word: str) -> bool { !word.is_empty() && std.text.is_ascii_digit(word.byte(0)) }
+
+const UNITS: [str; 8] = ["B", "KB", "MB", "GB", "KiB", "MiB", "GiB", "bytes"]
+
+/// Whether `a` and `b` stand in front of a version, as in "New in 0.2.0".
+priv fn announces(a: str, b: str) -> bool { b == "Version" || b == "in" && ["New", "Everything", "Changes"].any({ x => x == a }) }
+
+/// Compares every version, size and system that is said.
+priv fn check_words(p: Part, r: ding.releases.Release, mut out: Vec<str>) {
+    let said = spoken(ding.html.read(p.text))
+    let size = ding.size.words(r.size_bytes)
+    let versions: u64 = 0
+    let sizes: u64 = 0
+    for i in 0..said.len() {
+        let w = bare(said[i])
+        let before = if i > 0 { said[i - 1].clone() } else { "" }
+        let unit = UNITS.any({ u => u == w })
+        if unit || is_figure(w) && UNITS.any({ u => u.len() > 1 && w.ends_with(u) }) {
+            let whole = if unit { "$before $w" } else { w.clone() }
+            sizes += 1
+            if whole != size { out.push("${p.name} says $whole, but ${r.version} has $size") }
+            continue
+        }
+        let after = if i + 1 < said.len() { bare(said[i + 1]) } else { "" }
+        // The number of a size is compared together with its unit, and that of a system below.
+        if UNITS.any({ u => u == after }) || before == "macOS" { continue }
+        let announced = announces(if i > 1 { said[i - 2].clone() } else { "" }, before) && (p.strict || before == "Version")
+        if announced || p.strict && (is_figure(w) && w.contains(".") || w.starts_with("v") && is_figure(w[1..w.len()].clone())) {
+            versions += 1
+            if w != r.version { out.push("${p.name} says $w where it should say ${r.version}") }
+        }
+    }
+    if versions == 0 { out.push("${p.name} doesn't name ${r.version}") }
+    if sizes == 0 && !r.yanked { out.push("${p.name} doesn't show the size of ${r.version}") }
+    let need = system(r.min_macos)
+    let asks: u64 = 0
+    for i in 1..said.len() {
+        if said[i - 1] != "macOS" || !is_figure(said[i]) { continue }
+        let later = i + 2 < said.len() && said[i + 1] == "or" && bare(said[i + 2]) == "later"
+        if !later && !p.strict { continue }
+        asks += 1
+        if "macOS ${bare(said[i])}" != need || !later { out.push("${p.name} asks for macOS ${said[i]}, but ${r.version} needs $need or later") }
+    }
+    if asks == 0 && !p.file.is_empty() { out.push("${p.name} doesn't say which macOS ${r.version} needs") }
+}
+
+/// Compares what search engines read. `all` is whether every field has to be there.
+priv fn check_data(p: Part, r: ding.releases.Release, text: str, good: Vec<str>, all: bool, mut out: Vec<str>) {
+    let doc = try { std.json.Doc.parse(text)? } catch { std.json.Bad { .. } => { out.push("${p.name} has structured data that can't be read"); return } }
+    let want = [("softwareVersion", r.version.clone(), all), ("fileSize", ding.size.words(r.size_bytes), all), ("operatingSystem", "${system(r.min_macos)} or later", true), ("dateModified", ding.agree.day(r), all), ("releaseNotes", "${ding.links.SITE}/changelog/#${r.version}", all)]
+    for (field, value, due) in want {
+        let has: Option<str> = if doc.root().get(field) is .Some(n) { .Some(n.as_str() ?? "") } else { .None }
+        if has is .None && !due { continue }
+        if has != .Some(value.clone()) { out.push("${p.name} tells search engines ${has ?? "nothing"} as $field, and not $value") }
+    }
+    let to = if doc.root().get("downloadUrl") is .Some(n) { n.as_str() ?? "" } else { "" }
+    if !good.contains(to) { out.push("${p.name} tells search engines to download $to") }
+}
+
+/// Compares each fact in the table of the current version.
+priv fn check_facts(p: Part, r: ding.releases.Release, bits: Vec<ding.html.Bit>, mut out: Vec<str>) {
+    let want = [("Version", r.version.clone()), ("Released", ding.pages.long_day(ding.agree.day(r))), ("Download", ding.size.words(r.size_bytes)), ("System", "${system(r.min_macos)} or later")]
+    for (name, value) in want {
+        let times: u64 = 0
+        for i in 0..bits.len() {
+            if bits[i].name != "dt" || ding.html.inside(bits, i) != name { continue }
+            times += 1
+            let k = i
+            while k < bits.len() && bits[k].name != "dd" { k += 1 }
+            let has = if k < bits.len() { ding.html.inside(bits, k) } else { "nothing" }
+            if has != value { out.push("${p.name} has $has as $name, and not $value") }
+        }
+        if times != 1 { out.push("${p.name} has $times facts called $name") }
+    }
+}
+
+/// Compares days and channels, wherever they are marked as such.
+priv fn check_marks(name: str, r: ding.releases.Release, bits: Vec<ding.html.Bit>, mut out: Vec<str>) {
+    let day = ding.agree.day(r)
+    let times: u64 = 0
+    let tags: u64 = 0
+    for i in 0..bits.len() {
+        if bits[i].name == "time" {
+            times += 1
+            let has = ding.html.inside(bits, i)
+            if bits[i].get("datetime") != .Some(day.clone()) || has != ding.pages.long_day(day) { out.push("$name says $has, but ${r.version} is from $day") }
+        }
+        if bits[i].has("class", "tag") {
+            tags += 1
+            if !bits[i].has("class", r.channel) || std.text.lower(ding.html.inside(bits, i)) != r.channel { out.push("$name is marked as ${ding.html.inside(bits, i)}, but ${r.version} is ${r.channel}") }
+        }
+    }
+    if times == 0 || tags == 0 { out.push("$name doesn't show the day and the channel of ${r.version}") }
+}
+
+priv fn check(p: Part, b: ding.releases.Listing, mut out: Vec<str>) {
+    let bits = ding.html.read(p.text)
+    let named = images(p.text)
+    let sums = checksums(p.text)
+    let .Some(i) = p.of else {
+        if !sums.is_empty() || !named.is_empty() || bits.any({ x => x.name == "code" || x.has("class", "button") }) { out.push("${p.name} offers a download, but there is none") }
+        return
+    }
+    let r = b.releases[i]
+    check_words(p, r, mut out)
+    if p.strict { check_marks(p.name, r, bits, mut out) }
+
+    // The latest ones also have an address that stays the same.
+    let own = r.url.split("/")
+    let file = if p.file.is_empty() { own[own.len() - 1].clone() } else { p.file.clone() }
+    let good: Vec<str> = [r.url.clone()]
+    if !p.file.is_empty() { good.push("/$file"); good.push("${ding.links.SITE}/$file") }
+    for to in named {
+        let fine = if is_address(to) { good.contains(to) } else { to == file || to == "~/Downloads/$file" }
+        if !fine { out.push("${p.name} is about ${r.version}, but names $to") }
+    }
+    for sum in sums { if sum != r.sha256 { out.push("${p.name} is about ${r.version}, but shows the checksum $sum") } }
+
+    let codes: u64 = 0
+    let offers: u64 = 0
+    for k in 0..bits.len() {
+        let x = bits[k]
+        if x.name == "code" {
+            codes += 1
+            if ding.html.inside(bits, k) != r.sha256 { out.push("${p.name} is about ${r.version}, but shows the checksum ${ding.html.inside(bits, k)}") }
+        }
+        if x.name == "script" && x.get("type") == .Some("application/ld+json") { check_data(p, r, x.text, good, p.strict, mut out) }
+        if x.name != "a" { continue }
+        let to = x.get("href") ?? ""
+        // To the changes of a version. The notes may lead to those of others.
+        if p.strict && to.starts_with("/changelog/#") && to != "/changelog/#${r.version}" { out.push("${p.name} is about ${r.version}, but leads to $to") }
+        let label = x.get("aria-label") ?? ding.html.inside(bits, k)
+        if !(x.get("download") is .Some(_) || x.has("class", "button") || label.starts_with("Download")) { continue }
+        offers += 1
+        if !good.contains(to) || x.get("download") is .None { out.push("${p.name} has a download that doesn't lead to ${r.version}, but to $to") }
+    }
+    if r.yanked {
+        if !named.is_empty() || codes > 0 || offers > 0 { out.push("${p.name} offers ${r.version}, which was withdrawn") }
+        if !bits.any({ x => x.has("class", "gone") }) { out.push("${p.name} doesn't say that ${r.version} was withdrawn") }
+        return
+    }
+    if codes == 0 { out.push("${p.name} doesn't show the checksum of ${r.version}") }
+    if offers == 0 { out.push("${p.name} has no download of ${r.version}") }
+    if p.strict && p.file == "Ding.dmg" {
+        check_facts(p, r, bits, mut out)
+        if !bits.any({ x => x.get("type") == .Some("application/ld+json") }) { out.push("${p.name} has no structured data") }
+    }
+}
+
+/// What is wrong on the opening page, which is about the current version.
+pub fn home(page: str, b: ding.releases.Listing) -> Vec<str> {
+    let out: Vec<str> = []
+    check(.{ name: "the opening page", text: page.clone(), of: ding.agree.stable(b), file: "Ding.dmg", strict: false }, b, mut out)
+    out
+}
+
+/// What is wrong on the release page: the current version, then the nightly, then each of the others with its own entry.
+pub fn releases(page: str, b: ding.releases.Listing) -> Vec<str> {
+    let out: Vec<str> = []
+    let halves = page.split("id=\"nightly\"")
+    if halves.len() != 2 { return ["the release page has no part about the nightly, or more than one"] }
+    let rest = halves[1].split("<li id=\"")
+    check(.{ name: "the current version on the release page", text: halves[0].clone(), of: ding.agree.stable(b), file: "Ding.dmg" }, b, mut out)
+    check(.{ name: "the nightly on the release page", text: "<p ${rest[0]}", of: ding.agree.nightly(b), file: "Ding-Nightly.dmg" }, b, mut out)
+    let seen: Vec<str> = []
+    for k in 1..rest.len() {
+        let v = rest[k].split("\"")[0].clone()
+        let entry = "<li id=\"${rest[k]}"
+        let .Some(i) = ding.agree.find(b, v) else { out.push("the release page lists $v, which isn't in the list"); continue }
+        let name = "the entry of $v on the release page"
+        let bits = ding.html.read(entry)
+        let .Some(head) = bits.find_index({ x => x.name == "h3" }) else { out.push("$name has no heading"); continue }
+        if ding.html.inside(bits, head) != v { out.push("$name is headed ${ding.html.inside(bits, head)}") }
+        check(.{ name: move name, text: move entry, of: .Some(i) }, b, mut out)
+        seen.push(move v)
+    }
+    for i in 0..b.releases.len() { count(b.releases[i].version, seen, if ding.agree.stable(b) == .Some(i) || ding.agree.nightly(b) == .Some(i) { 0 } else { 1 }, "the release page", mut out) }
+    out
+}
+
+priv fn count(version: str, seen: Vec<str>, want: u64, place: str, mut out: Vec<str>) {
+    let times: u64 = 0
+    for x in seen { if x == version { times += 1 } }
+    if times != want { out.push("$place lists $version $times times, and not $want") }
+}
+
+/// What is wrong in the changelog: each version has one place there, with its own name, day and channel.
+pub fn changelog(page: str, b: ding.releases.Listing) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Vec<str> = []
+    let entries = page.split("<article ")
+    for k in 1..entries.len() {
+        let bits = ding.html.read("<article ${entries[k]}")
+        let v = bits[1].get("id") ?? ""
+        if v == "unreleased" { continue }
+        let .Some(i) = ding.agree.find(b, v) else { out.push("the changelog has a place for $v, which isn't in the list"); continue }
+        let r = b.releases[i]
+        let name = "the place of $v in the changelog"
+        let title = if ding.agree.is_stable(r) { "Ding $v" } else { "Ding ${v.split("-")[0]} Nightly" }
+        for x in 0..bits.len() {
+            let has = ding.html.inside(bits, x)
+            if bits[x].name == "h2" && has != title { out.push("$name is headed $has") }
+            // The heading leads to itself, so that its address can be copied.
+            if bits[x].name == "h2" && (x + 1 >= bits.len() || bits[x + 1].get("href") != .Some("#$v")) { out.push("$name has a heading that doesn't lead to it") }
+            // The notes of a nightly have no links, so this is the one to its download.
+            let to = bits[x].get("href") ?? ""
+            if !ding.agree.is_stable(r) && to.starts_with("/releases/#") && to != (if ding.agree.nightly(b) == .Some(i) { "/releases/#nightly" } else { "/releases/#$v" }) { out.push("$name leads to $to") }
+            if bits[x].has("class", "full") && has != v { out.push("$name says $has") }
+            if bits[x].has("class", "gone") && (!r.yanked || has != "Withdrawn. Please use Ding ${if ding.agree.stable(b) is .Some(s) { b.releases[s].version.clone() } else { "" }} instead.") { out.push("$name says: $has") }
+        }
+        if !bits.any({ x => x.name == "h2" }) { out.push("$name has no heading") }
+        if r.yanked && !bits.any({ x => x.has("class", "gone") }) { out.push("$name doesn't say that $v was withdrawn") }
+        check_marks(name, r, bits, mut out)
+        seen.push(move v)
+    }
+    for r in b.releases { count(r.version, seen, 1, "the changelog", mut out) }
+    out
+}
+
+/// What the first tag of a name has in it.
+priv fn first(bits: Vec<ding.html.Bit>, name: str) -> str { if bits.find_index({ x => x.name == name }) is .Some(i) { ding.html.inside(bits, i) } else { "" } }
+
+/// What is wrong in the feed, which has each stable version that wasn't withdrawn.
+pub fn feed(text: str, b: ding.releases.Listing) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Vec<str> = []
+    let entries = text.split("<entry>")
+    let top = ding.html.read(entries[0])
+    if first(top, "id") != ding.links.FEED { out.push("the feed calls itself ${first(top, "id")}") }
+    if b.releases.find_index({ r => ding.agree.is_stable(r) && !r.yanked }) is .Some(newest) {
+        if first(top, "updated") != b.releases[newest].date { out.push("the feed says it is from ${first(top, "updated")}") }
+    }
+    for k in 1..entries.len() {
+        let bits = ding.html.read(entries[k])
+        let title = first(bits, "title")
+        let v = if title.starts_with("Ding ") { title[5..title.len()].clone() } else { "" }
+        let .Some(i) = ding.agree.find(b, v) else { out.push("the feed has an entry called $title, which isn't in the list"); continue }
+        let r = b.releases[i]
+        if first(bits, "published") != r.date || first(bits, "updated") != r.date { out.push("the feed says that $v is from ${first(bits, "published")}") }
+        if first(bits, "id") != "${ding.links.FEED}/$v" { out.push("the feed has ${first(bits, "id")} as the id of $v") }
+        if !bits.any({ x => x.name == "link" && x.get("href") == .Some("${ding.links.SITE}/changelog/#$v") }) { out.push("the feed leads to another version than $v") }
+        seen.push(move v)
+    }
+    for r in b.releases { count(r.version, seen, if ding.agree.is_stable(r) && !r.yanked { 1 } else { 0 }, "the feed", mut out) }
+    out
+}

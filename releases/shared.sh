@@ -1,0 +1,25 @@
+# What release.sh, site/deploy.sh and nightly/run.sh have in common. They source it in Ding's folder.
+list=releases/releases.json
+store=${DING_RELEASES:-$HOME/.ding-releases}
+export DING_LOCK=${DING_LOCK:-$store/lock}
+
+# One release or deployment at a time, the website alone included. The lock goes away with the process that has it,
+# however that ends. Whoever is called by its owner gets it along with file 9.
+lock() {
+  mkdir -p "$(dirname "$DING_LOCK")"
+  touch "$DING_LOCK"
+  if [ "$({ stat -f %d:%i <&9; } 2>/dev/null)" != "$(stat -f %d:%i "$DING_LOCK")" ]; then exec 9>> "$DING_LOCK"; fi
+  /usr/bin/lockf -s -t 0 9 || { echo "Another release or deployment is at work." >&2; exit 1; }
+}
+
+# Says why this folder isn't main as GitHub has it, if it isn't. Being behind by nothing but recorded releases is fine:
+# the list is always taken from GitHub's main, never from this folder.
+not_main() {
+  git merge-base --is-ancestor HEAD origin/main || { echo "There are commits here that aren't on GitHub's main."; return; }
+  git diff --quiet HEAD origin/main -- . ":!$list" || { echo "This isn't the newest main. Pull first."; return; }
+  [ -z "$(git status --porcelain)" ] || echo "There are changes that aren't committed."
+}
+
+# Reads and changes the list in DING_RELEASES_FILE. 9>&- so that nothing Blood leaves running can keep the lock.
+keeper() { DING_RELEASES_FILE=$DING_RELEASES_FILE blood run ding.release.main -- "$@" 9>&-; }
+sum_of() { shasum -a 256 "$1" | cut -d ' ' -f 1; }

@@ -1,0 +1,482 @@
+/// What `releases/releases.json` may say, and the ways it changes. `release.blood` reads and writes the file.
+namespace ding.releases
+
+/// Every field here is in the order of `releases/schema.json`, because that is how they are written.
+@derive(Eq, std.Json)
+pub struct Listing {
+    pub schema: u64
+    /// The highest build number ever recorded. It never falls, whatever happens to that release.
+    @std.Json(rename: "lastBuild") pub last_build: u64
+    pub latest: Latest
+    /// Newest first.
+    pub releases: Vec<Release>
+}
+
+@derive(Eq, std.Json)
+pub struct Latest { pub stable: Option<str>, pub nightly: Option<str> }
+
+@derive(Eq, std.Json)
+pub struct Release {
+    pub version: str
+    pub channel: str
+    pub date: str
+    pub commit: str
+    pub tag: Option<str>
+    pub build: u64
+    @std.Json(rename: "minMacOS") pub min_macos: str
+    pub arch: str
+    pub url: str
+    @std.Json(rename: "sizeBytes") pub size_bytes: u64
+    pub sha256: str
+    pub notes: Notes
+    pub benchmarks: Option<str>
+    pub yanked: bool
+}
+
+@derive(Eq, std.Json)
+pub struct Notes {
+    pub added: Vec<str>
+    pub changed: Vec<str>
+    pub fixed: Vec<str>
+    pub removed: Vec<str>
+    pub deprecated: Vec<str>
+    pub security: Vec<str>
+}
+
+/// A version without what follows `+`, which doesn't count. Compared field by field, as SemVer does.
+@derive(Copy, Eq, Ord)
+pub struct Version {
+    pub major: u64
+    pub minor: u64
+    pub patch: u64
+    /// The day of a nightly, like 20261230. A stable version is newer than all its nightlies.
+    pub day: u64 = std.u64.MAX
+    /// 2 for the second nightly of a day.
+    pub nth: u64 = 1
+}
+
+/// What was asked for can't be done. `why` is for the person who asked, one reason per line.
+@derive(Eq, Show)
+pub struct Refused { pub why: str }
+
+const CHANNELS: [str; 2] = ["stable", "nightly"]
+/// So many nightlies that aren't yanked are always kept.
+const FALLBACKS: u64 = 2
+
+/// Digits only, and no zeros in front: SemVer wants it so.
+priv fn number(s: str) -> Option<u64> {
+    if s.is_empty() || (s.len() > 1 && s.byte(0) == '0') { return .None }
+    for b in std.bytes.of_str(s) { if !std.text.is_ascii_digit(b) { return .None } }
+    (try std.num.parse_u64(s)).ok()
+}
+
+priv fn is_hex(s: str, least: u64, most: u64) -> bool {
+    for b in std.bytes.of_str(s) { if !std.text.is_ascii_digit(b) && !(b >= 'a' && b <= 'f') { return false } }
+    s.len() >= least && s.len() <= most
+}
+
+pub fn Version.parse(text: str) -> Option<Version> {
+    let halves = text.split("+")
+    let parts = halves[0].split("-nightly.")
+    let core = parts[0].split(".")
+    // A nightly names its commit, a stable version doesn't.
+    if core.len() != 3 || parts.len() > 2 || halves.len() != parts.len() { return .None }
+    let v = Version { major: number(core[0])?, minor: number(core[1])?, patch: number(core[2])? }
+    if parts.len() == 2 {
+        let night = parts[1].split(".")
+        if night.len() > 2 || night[0].len() != 8 || !is_hex(halves[1], 7, 40) { return .None }
+        v.day = number(night[0])?
+        if night.len() == 2 {
+            v.nth = number(night[1])?
+            if v.nth < 2 { return .None }
+        }
+    }
+    .Some(v)
+}
+
+pub fn Version.is_stable(v: Version) -> bool { v.day == std.u64.MAX }
+
+/// The stable version that `v` is, or leads up to.
+priv fn Version.base(v: Version) -> Version { Version { major: v.major, minor: v.minor, patch: v.patch } }
+
+/// The latest version of a channel, as the file says.
+pub fn Listing.latest_of(l: Listing, channel: str) -> Option<str> {
+    if channel == "stable" { l.latest.stable.clone() } else { l.latest.nightly.clone() }
+}
+
+priv fn Listing.point(mut l: Listing, channel: str, move to: Option<str>) {
+    if channel == "stable" { l.latest.stable = move to } else { l.latest.nightly = move to }
+}
+
+/// The file's text.
+pub fn Listing.text(l: Listing) -> str { "${std.json.encode_pretty(l)}\n" }
+
+// Reading. A field that is wrong is reported once and then left empty, so that no later check trips over it again.
+
+@derive(Eq)
+pub struct Read { pub listing: Listing, pub problems: Vec<str> }
+
+/// Whether `n` is an object, with exactly these keys.
+priv fn has_shape(n: std.json.DocNode, at: str, keys: [str], mut bad: Vec<str>) -> bool {
+    if !n.is_object() {
+        bad.push("$at: has to be an object")
+        return false
+    }
+    let seen: Vec<str> = []
+    let fields = n.fields()
+    while fields.next(n) is .Some(f) {
+        let key = f.key_str()
+        if seen.contains(key) {
+            bad.push("$at: $key is there twice")
+        } else if !keys.any({ k => k == key }) {
+            bad.push("$at: $key is unknown, take it out")
+        }
+        seen.push(move key)
+    }
+    for key in keys { if !seen.contains(key) { bad.push("$at: $key is missing") } }
+    true
+}
+
+priv fn text(n: std.json.DocNode, key: str, at: str, mut bad: Vec<str>) -> str {
+    let .Some(v) = n.get(key) else { return "" }
+    if v.as_str() is .Some(s) && !s.is_empty() { return s.clone() }
+    bad.push("$at: $key has to be text")
+    ""
+}
+
+priv fn text_or_null(n: std.json.DocNode, key: str, at: str, mut bad: Vec<str>) -> Option<str> {
+    let .Some(v) = n.get(key) else { return .Some("") }
+    if v.is_null() { return .None }
+    if v.as_str() is .Some(s) && !s.is_empty() { return .Some(s.clone()) }
+    bad.push("$at: $key has to be text or null")
+    .Some("")
+}
+
+priv fn count(n: std.json.DocNode, key: str, at: str, mut bad: Vec<str>) -> u64 {
+    let .Some(v) = n.get(key) else { return 0 }
+    if v.as_u64() is .Some(x) && x > 0 { return x }
+    bad.push("$at: $key has to be a whole number from 1")
+    0
+}
+
+priv fn lines(n: std.json.DocNode, key: str, at: str, mut bad: Vec<str>) -> Vec<str> {
+    let .Some(v) = n.get(key) else { return [] }
+    let out: Vec<str> = []
+    let fine = v.is_array()
+    let items = v.elems()
+    while fine && items.next(v) is .Some(item) {
+        if item.as_str() is .Some(s) && !s.is_empty() { out.push(s.clone()) } else { fine = false }
+    }
+    if !fine { bad.push("$at: notes.$key has to be a list of texts, none of them empty") }
+    out
+}
+
+priv fn notes(n: std.json.DocNode, at: str, mut bad: Vec<str>) -> Notes {
+    has_shape(n, "$at: notes", ["added", "changed", "fixed", "removed", "deprecated", "security"], mut bad)
+    Notes {
+        added: lines(n, "added", at, mut bad), changed: lines(n, "changed", at, mut bad), fixed: lines(n, "fixed", at, mut bad)
+        removed: lines(n, "removed", at, mut bad), deprecated: lines(n, "deprecated", at, mut bad), security: lines(n, "security", at, mut bad)
+    }
+}
+
+pub fn Notes.is_empty(n: Notes) -> bool {
+    n.added.is_empty() && n.changed.is_empty() && n.fixed.is_empty() && n.removed.is_empty() && n.deprecated.is_empty() && n.security.is_empty()
+}
+
+priv fn is_moment(s: str) -> bool { s.len() == 20 && s.ends_with("Z") && (try std.time.parse_rfc3339(s)).is_ok() }
+
+priv fn is_system(s: str) -> bool {
+    let parts = s.split(".")
+    parts.len() == 2 && !parts.any({ p => p.is_empty() || std.bytes.of_str(p).any({ b => !std.text.is_ascii_digit(b) }) })
+}
+
+/// Nothing in it would have to be escaped in an address.
+priv fn is_clean(s: str) -> bool {
+    !std.bytes.of_str(s).any({ b => b <= ' ' || b > '~' || b == '"' || b == '<' || b == '>' || b == '\\' })
+}
+
+priv fn is_address(s: str) -> bool { is_clean(s) && s.len() > 8 && s.starts_with("https://") && s.byte(8) != '/' }
+
+/// A path on the site. One with "//" could lead to another.
+priv fn is_path(s: str) -> bool { is_clean(s) && s.starts_with("/") && !s.contains("//") }
+
+/// One release, and what is wrong with it on its own. `place` is what to call it if it has no version.
+priv fn release(n: std.json.DocNode, place: str, mut bad: Vec<str>) -> Release {
+    let named: Option<str> = if n.get("version") is .Some(v) { v.as_str() } else { .None }
+    let at = if named is .Some(s) && !s.is_empty() { s.clone() } else { place.clone() }
+    let whole = has_shape(n, at, ["version", "channel", "date", "commit", "tag", "build", "minMacOS", "arch", "url", "sizeBytes", "sha256", "notes", "benchmarks", "yanked"], mut bad)
+    let r = Release {
+        version: text(n, "version", at, mut bad), channel: text(n, "channel", at, mut bad), date: text(n, "date", at, mut bad)
+        commit: text(n, "commit", at, mut bad), tag: text_or_null(n, "tag", at, mut bad), build: count(n, "build", at, mut bad)
+        min_macos: text(n, "minMacOS", at, mut bad), arch: text(n, "arch", at, mut bad), url: text(n, "url", at, mut bad)
+        size_bytes: count(n, "sizeBytes", at, mut bad), sha256: text(n, "sha256", at, mut bad)
+        notes: Notes { added: [], changed: [], fixed: [], removed: [], deprecated: [], security: [] }
+        benchmarks: text_or_null(n, "benchmarks", at, mut bad), yanked: false
+    }
+    if !whole { return r }
+    if n.get("yanked") is .Some(v) {
+        if v.as_bool() is .Some(b) { r.yanked = b } else { bad.push("$at: yanked has to be true or false") }
+    }
+    if r.channel != "" && !CHANNELS.any({ c => c == r.channel }) {
+        bad.push("$at: channel has to be stable or nightly")
+        r.channel = ""
+    }
+    if n.get("notes") is .Some(v) {
+        let before = bad.len()
+        r.notes = notes(v, at, mut bad)
+        if bad.len() == before && r.channel == "stable" && r.notes.is_empty() { bad.push("$at: a stable version needs at least one line in notes") }
+    }
+    if r.date != "" && !is_moment(r.date) {
+        bad.push("$at: date has to be a moment in UTC, like 2026-12-30T17:22:04Z")
+        r.date = ""
+    }
+    if r.commit != "" && !is_hex(r.commit, 40, 40) { bad.push("$at: commit has to be all 40 characters, 0-9 and a-f") }
+    if r.sha256 != "" && !is_hex(r.sha256, 64, 64) { bad.push("$at: sha256 has to be 64 characters, 0-9 and a-f") }
+    if r.min_macos != "" && !is_system(r.min_macos) { bad.push("$at: minMacOS has to be like 15.0") }
+    if r.arch != "" && r.arch != "arm64" { bad.push("$at: arch has to be arm64") }
+    if r.url != "" && !is_address(r.url) { bad.push("$at: url has to be a full address that starts with https://") }
+    if r.benchmarks is .Some(b) && b != "" && !is_path(b) && !is_address(b) {
+        bad.push("$at: benchmarks has to be null, a path like /speed/, or a full address that starts with https://")
+    }
+    if r.version == "" { return r }
+    let .Some(v) = Version.parse(r.version) else {
+        bad.push("$at: version has to be like 0.2.0 or 0.2.0-nightly.20261230+abc1234, with .2, .3 after the day for more than one")
+        return r
+    }
+    if r.channel != "" && v.is_stable() != (r.channel == "stable") { bad.push("$at: this isn't what a ${r.channel} version looks like, change channel or version") }
+    if !v.is_stable() && is_hex(r.commit, 40, 40) && !r.commit.starts_with(r.version.split("+")[1]) {
+        bad.push("$at: what follows + has to be the start of commit")
+    }
+    if r.tag != .Some("") {
+        if !v.is_stable() {
+            if r.tag is .Some(_) { bad.push("$at: tag has to be null for a nightly") }
+        } else if r.tag != .Some("v${r.version}") && !(r.tag is .None && r.version == "0.1.0") {
+            bad.push("$at: tag has to be v${r.version}")
+        }
+    }
+    let file = "${if v.is_stable() { "Ding" } else { "Ding-Nightly" }}-${r.version.replace("+", "-")}.dmg"
+    if r.url != "" && !r.url.ends_with("/$file") { bad.push("$at: url has to end with /$file") }
+    r
+}
+
+/// Whether `a` came out before `b`, or is a lower version of the same channel.
+priv fn is_older(a: Release, b: Release) -> bool {
+    if a.date != "" && b.date != "" && a.date < b.date { return true }
+    if a.channel != b.channel { return false }
+    match (Version.parse(a.version), Version.parse(b.version)) { (.Some(x), .Some(y)) => x < y, _ => false }
+}
+
+/// What only shows when the releases are compared with each other.
+priv fn compare(l: Listing, mut bad: Vec<str>) {
+    let before: Option<(Version, str)> = .None
+    for i in 0..l.releases.len() {
+        let r = l.releases[i]
+        let version = Version.parse(r.version)
+        for old in l.releases[0..i] {
+            if version is .Some(_) && Version.parse(old.version) == version { bad.push("${r.version}: is listed twice (what follows + doesn't count)") }
+            if r.build > 0 && r.build == old.build { bad.push("${r.version}: build ${r.build} already belongs to ${old.version}") }
+            if r.url != "" && r.url == old.url { bad.push("${r.version}: url already belongs to ${old.version}") }
+        }
+        if r.build > l.last_build { bad.push("${r.version}: build ${r.build} is above lastBuild, which is ${l.last_build}") }
+        if r.build > 0 && l.releases.find_index({ o => o.build > r.build && is_older(o, r) }) is .Some(o) {
+            bad.push("${r.version}: build ${r.build} has to be above build ${l.releases[o].build} of ${l.releases[o].version}, which is older")
+        }
+        let .Some(v) = version else { continue }
+        if before is .Some((above, name)) && above < v { bad.push("${r.version}: has to stand above $name, the newest comes first") }
+        before = .Some((v, r.version.clone()))
+    }
+}
+
+priv fn check_latest(l: Listing, channel: str, mut bad: Vec<str>) {
+    let .Some(name) = l.latest_of(channel) else {
+        if l.newest(channel) is .Some(v) { bad.push("latest: $channel is null, but there is $v") }
+        return
+    }
+    if name == "" { return }
+    let .Some(i) = l.releases.find_index({ r => r.version == name }) else {
+        bad.push("latest: $channel names $name, which isn't listed")
+        return
+    }
+    if l.releases[i].channel != "" && l.releases[i].channel != channel { bad.push("latest: $channel names $name, which isn't a $channel version") }
+    if l.releases[i].yanked { bad.push("latest: $channel names $name, which is yanked") }
+}
+
+priv fn parse(json: str) -> std.json.Doc fails { Refused } {
+    // Half an emoji would silently become another character.
+    try { std.json.Doc.parse_with(json, .{ surrogates: .Reject })? } catch {
+        e => fail Refused { why: "This isn't JSON: ${e.format_in(json)}" }
+    }
+}
+
+/// The listing in `json`, and everything that is wrong with it.
+pub fn read(json: str) -> Read {
+    let l = Listing { schema: 1, last_build: std.u64.MAX, latest: Latest { stable: .Some(""), nightly: .Some("") }, releases: [] }
+    let bad: Vec<str> = []
+    let doc = try { parse(json)? } catch { Refused { why } => return Read { listing: move l, problems: [move why] } }
+    let root = doc.root()
+    if !has_shape(root, "releases.json", ["schema", "lastBuild", "latest", "releases"], mut bad) { return Read { listing: move l, problems: move bad } }
+    if root.get("schema") is .Some(n) && n.as_u64() != .Some(1) { bad.push("releases.json: schema has to be 1") }
+    if root.get("lastBuild") is .Some(n) {
+        if n.as_u64() is .Some(x) { l.last_build = x } else { bad.push("releases.json: lastBuild has to be a whole number") }
+    }
+    if root.get("releases") is .Some(all) {
+        if !all.is_array() { bad.push("releases.json: releases has to be a list") }
+        let items = all.elems()
+        while all.is_array() && items.next(all) is .Some(n) { l.releases.push(release(n, "release ${l.releases.len() + 1}", mut bad)) }
+        compare(l, mut bad)
+    }
+    if root.get("latest") is .Some(n) && has_shape(n, "latest", CHANNELS, mut bad) {
+        l.latest = Latest { stable: text_or_null(n, "stable", "latest", mut bad), nightly: text_or_null(n, "nightly", "latest", mut bad) }
+        for channel in CHANNELS { check_latest(l, channel, mut bad) }
+    }
+    Read { listing: move l, problems: move bad }
+}
+
+/// A single release, as `add` gets it.
+pub fn read_release(json: str) -> Release fails { Refused } {
+    let doc = parse(json)?
+    let bad: Vec<str> = []
+    let r = release(doc.root(), "The new release", mut bad)
+    if !bad.is_empty() { fail Refused { why: std.text.join(bad, "\n") } }
+    r
+}
+
+// Changing. All of this expects a listing without problems, so the newest stands first.
+
+/// The newest version of a channel that isn't yanked.
+pub fn Listing.newest(l: Listing, channel: str) -> Option<str> {
+    for r in l.releases { if r.channel == channel && !r.yanked { return .Some(r.version.clone()) } }
+    .None
+}
+
+/// The highest version of a channel, yanked or not.
+priv fn Listing.top(l: Listing, channel: str) -> Option<Release> {
+    let i = l.releases.find_index({ r => r.channel == channel })?
+    .Some(l.releases[i].clone())
+}
+
+/// What a new version is made from.
+pub struct Source {
+    /// The version in `package.blood`.
+    pub package: str
+    pub commit: str
+    /// In UTC, like 20261230.
+    pub day: str
+    /// How many there are up to this one.
+    pub commits: u64
+    /// The highest build number that is taken but not in the list yet, or 0.
+    pub floor: u64
+}
+
+@derive(Eq)
+pub struct Next { pub version: str, pub build: u64 }
+
+/// What the next version of a channel is called.
+pub fn Listing.next(l: Listing, channel: str, from: Source) -> Next fails { Refused } {
+    let Source { package, commit, day, commits, floor } = from
+    let v = Version.parse(package) ?? Version { major: 0, minor: 0, patch: 0, day: 0 }
+    if !v.is_stable() { fail Refused { why: "The package's version has to be like 0.2.0, not $package." } }
+    if !is_hex(commit, 40, 40) { fail Refused { why: "Give all 40 characters of the commit, not $commit." } }
+    if day.len() != 8 || number(day) is .None || (try std.time.parse_date("${day[0..4]}-${day[4..6]}-${day[6..8]}")).is_err() {
+        fail Refused { why: "The day has to be like 20261230, not $day." }
+    }
+    let build = std.num.max(commits, std.num.max(l.last_build, floor) + 1)
+    if l.top("stable") is .Some(top) && Version.parse(top.version) is .Some(h) && v <= h {
+        if channel == "stable" {
+            if v == h || l.releases.any({ r => r.version == package }) { fail Refused { why: "$package is listed already. Raise the version in package.blood." } }
+            fail Refused { why: "$package is lower than ${top.version}, which is out already. Raise the version in package.blood." }
+        }
+        v = Version { major: h.major, minor: h.minor + 1, patch: 0 }
+    }
+    if channel == "stable" { return Next { version: package.clone(), build } }
+
+    if l.releases.find_index({ r => r.channel == "nightly" && r.commit == commit }) is .Some(i) {
+        fail Refused { why: "This commit is out already, as ${l.releases[i].version}." }
+    }
+    let today = number(day) ?? 0
+    let nth: u64 = 1
+    if l.top("nightly") is .Some(top) && Version.parse(top.version) is .Some(h) {
+        // Nightlies never go down, not even while a patch for an older version is prepared.
+        v = std.num.max(v, h.base())
+        if v == h.base() {
+            if today < h.day { fail Refused { why: "$day is before the day of ${top.version}. Is the clock right?" } }
+            if today == h.day { nth = h.nth + 1 }
+        }
+    }
+    let of_day = if nth > 1 { ".$nth" } else { "" }
+    Next { version: "${v.major}.${v.minor}.${v.patch}-nightly.$day$of_day+${commit[0..7]}", build }
+}
+
+/// Lists `new`, the newest of its channel, and forgets the oldest nightlies beyond `keep`. Returns the versions it forgot.
+pub fn Listing.add(mut l: Listing, move new: Release, keep: u64) -> Vec<str> fails { Refused } {
+    if l.releases.find_index({ r => r.version == new.version }) is .Some(i) {
+        if l.releases[i] == new { return [] }
+        fail Refused { why: "${new.version} is listed already, with other details. A version never changes: publish a new one." }
+    }
+    let channel = new.channel.clone()
+    let v = Version.parse(new.version)
+    if l.top(channel) is .Some(top) && v <= Version.parse(top.version) {
+        fail Refused { why: "${new.version} isn't above ${top.version}, which is listed already. Build it again as a higher version." }
+    }
+    if new.build <= l.last_build {
+        fail Refused { why: "Build ${new.build} of ${new.version} isn't above ${l.last_build}, the highest so far. Build it again." }
+    }
+    l.last_build = new.build
+    let at = l.releases.find_index({ r => Version.parse(r.version) < v }) ?? l.releases.len()
+    l.releases.insert(at, move new) ?? ()
+    let newest = l.newest(channel)
+    l.point(channel, move newest)
+    let dropped: Vec<str> = []
+    let nightlies: u64 = 0
+    let usable: u64 = 0
+    for r in l.releases {
+        if r.channel != "nightly" { continue }
+        nightlies = nightlies + 1
+        if !r.yanked { usable = usable + 1 }
+        // Two that work stay, so that there is always one to go back to.
+        if nightlies > keep && (r.yanked || usable > FALLBACKS) { dropped.push(r.version.clone()) }
+    }
+    l.releases.retain { r => !dropped.contains(r.version) }
+    dropped
+}
+
+@derive(Eq)
+pub enum Yanked {
+    /// The latest version was withdrawn, and `to` is the latest now.
+    Back { to: str }
+    /// It was withdrawn before, and nothing changed.
+    Already
+}
+
+/// Withdraws `version`, the latest of its channel, and goes back to the one before. Asking twice does it once.
+pub fn Listing.yank(mut l: Listing, channel: str, version: str) -> Yanked fails { Refused } {
+    let .Some(at) = l.releases.find_index({ r => r.channel == channel && r.version == version }) else {
+        fail Refused { why: "There is no $channel version $version." }
+    }
+    if l.releases[at].yanked { return .Already }
+    if l.latest_of(channel) is .Some(latest) && latest != version {
+        fail Refused { why: "$version isn't the latest $channel version, $latest is. Only the latest can be withdrawn." }
+    }
+    for i in at + 1..l.releases.len() {
+        if l.releases[i].channel != channel || l.releases[i].yanked { continue }
+        let to = l.releases[i].version.clone()
+        l.releases[at].yanked = true
+        l.point(channel, .Some(to.clone()))
+        return .Back { to: move to }
+    }
+    fail Refused { why: "There is no $channel version before $version to go back to. Publish a new one instead." }
+}
+
+/// Takes out a version that never got online. Its build number stays taken.
+pub fn Listing.drop(mut l: Listing, version: str) fails { Refused } {
+    let .Some(at) = l.releases.find_index({ r => r.version == version }) else { fail Refused { why: "$version isn't listed." } }
+    let channel = l.releases[at].channel.clone()
+    let others = l.releases.filter({ r => r.channel == channel && r.version != version })
+    // With only yanked ones left, this is the one people went back to, so it was online.
+    if !l.releases[at].yanked && others.len() > 0 && !others.any({ r => !r.yanked }) {
+        fail Refused { why: "Without $version only withdrawn $channel versions would be left. Publish a new one first." }
+    }
+    l.releases.retain { r => r.version != version }
+    let newest = l.newest(channel)
+    l.point(channel, move newest)
+}
