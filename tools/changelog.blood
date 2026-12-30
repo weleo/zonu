@@ -1,0 +1,230 @@
+/// Reads CHANGELOG.md, the one place where the notes of a release are written.
+/// `blood run ding.changelog.main -- notes 0.2.0` prints that version's notes as releases/releases.json wants them, and
+/// `notes unreleased` those of what comes next. It stops when a version isn't there or says nothing.
+namespace ding.changelog
+
+/// The headings a version may have, in the order they are shown.
+pub const KINDS: [str; 6] = ["Added", "Changed", "Fixed", "Removed", "Deprecated", "Security"]
+
+pub struct Picture { pub alt: str, pub src: str }
+
+/// One change. `text` may have links in it, written as in Markdown.
+pub struct Line { pub text: str, pub picture: Option<ding.changelog.Picture> = .None }
+
+pub struct Group { pub kind: str, pub lines: Vec<ding.changelog.Line> = [] }
+
+/// One version, or with an empty `version` what isn't released yet.
+pub struct Section {
+    pub version: str = ""
+    pub date: str = ""
+    /// Paragraphs before the first heading.
+    pub intro: Vec<str> = []
+    pub groups: Vec<ding.changelog.Group> = []
+}
+
+pub struct Bad { pub line: u64, pub why: str }
+
+pub fn Section.is_empty(s: ding.changelog.Section) -> bool { s.groups.is_empty() }
+
+/// The notes in releases/releases.json: plain text, and always all six lists.
+@derive(Eq, Show, std.Json)
+pub struct Notes {
+    pub added: Vec<str> = []
+    pub changed: Vec<str> = []
+    pub fixed: Vec<str> = []
+    pub removed: Vec<str> = []
+    pub deprecated: Vec<str> = []
+    pub security: Vec<str> = []
+}
+
+/// Each heading with its lines, in the order of `KINDS`.
+pub fn Notes.lists(n: ding.changelog.Notes) -> Vec<(str, Vec<str>)> {
+    [("Added", n.added.clone()), ("Changed", n.changed.clone()), ("Fixed", n.fixed.clone()), ("Removed", n.removed.clone()), ("Deprecated", n.deprecated.clone()), ("Security", n.security.clone())]
+}
+
+pub fn Notes.is_empty(n: ding.changelog.Notes) -> bool { !n.lists().any({ l => !l.1.is_empty() }) }
+
+pub fn Section.notes(s: ding.changelog.Section) -> ding.changelog.Notes {
+    let n = ding.changelog.Notes {}
+    for g in s.groups {
+        let lines = [plain(l.text) for l in g.lines]
+        match g.kind {
+            "Added" => n.added = move lines
+            "Changed" => n.changed = move lines
+            "Fixed" => n.fixed = move lines
+            "Removed" => n.removed = move lines
+            "Deprecated" => n.deprecated = move lines
+            _ => n.security = move lines
+        }
+    }
+    n
+}
+
+/// A piece of text, with where it leads when it is a link.
+pub struct Piece { pub text: str, pub to: str = "" }
+
+/// `text` cut at its links.
+pub fn pieces(text: str) -> Vec<ding.changelog.Piece> {
+    let out: Vec<ding.changelog.Piece> = []
+    let from: u64 = 0
+    let look: u64 = 0
+    while true {
+        let .Ok(open) = try text.find_from("[", look) else { break }
+        look = open + 1
+        let .Ok(middle) = try text.find_from("](", open) else { break }
+        let .Ok(close) = try text.find_from(")", middle) else { break }
+        // Brackets that aren't a link are text.
+        if text[open + 1..middle].contains("[") { continue }
+        if open > from { out.push(.{ text: text[from..open].clone() }) }
+        out.push(.{ text: text[open + 1..middle].clone(), to: text[middle + 2..close].clone() })
+        from = close + 1
+        look = from
+    }
+    if from < text.len() { out.push(.{ text: text[from..text.len()].clone() }) }
+    out
+}
+
+/// `text` without its links.
+pub fn plain(text: str) -> str { std.text.join([p.text.clone() for p in pieces(text)], "") }
+
+/// `![alt](src)` and nothing else.
+fn picture(text: str) -> Option<ding.changelog.Picture> {
+    if !text.starts_with("![") || !text.ends_with(")") { return .None }
+    let .Ok(middle) = try text.find("](") else { return .None }
+    .Some(.{ alt: text[2..middle].clone(), src: text[middle + 2..text.len() - 1].clone() })
+}
+
+fn digits(s: str) -> bool {
+    for c in s.chars() { if c < 48 || c > 57 { return false } }
+    !s.is_empty()
+}
+
+/// A day such as 2026-12-30.
+pub fn is_day(s: str) -> bool {
+    let p = s.split("-")
+    if p.len() != 3 || p[0].len() != 4 || p[1].len() != 2 || p[2].len() != 2 || p.any({ x => !digits(x) }) { return false }
+    let .Some(month) = std.time.Month.check((number(p[1]) ?? 0).to_u8()) else { return false }
+    let day = number(p[2]) ?? 0
+    day >= 1 && day <= std.time.days_in_month((number(p[0]) ?? 0).to_i32(), month).to_u64()
+}
+
+fn number(s: str) -> Option<u64> {
+    let n: Option<u64> = try std.num.parse_u64(s)
+    n
+}
+
+/// The three numbers of a stable version such as 0.2.0.
+pub fn numbers(version: str) -> Option<[u64; 3]> {
+    let p = version.split(".")
+    if p.len() != 3 || p.any({ x => !digits(x) || x.len() > 1 && x.starts_with("0") }) { return .None }
+    let .Some(a) = number(p[0]) else { return .None }
+    let .Some(b) = number(p[1]) else { return .None }
+    let .Some(c) = number(p[2]) else { return .None }
+    .Some([a, b, c])
+}
+
+pub fn above(a: [u64; 3], b: [u64; 3]) -> bool {
+    for i in 0..3u64 { if a[i] != b[i] { return a[i] > b[i] } }
+    false
+}
+
+/// `[0.2.0] - 2027-01-10`, or `[Unreleased]`.
+fn heading(text: str, line: u64) -> ding.changelog.Section fails { Bad } {
+    if text == "[Unreleased]" { return ding.changelog.Section {} }
+    let parts = text.split(" - ")
+    if parts.len() != 2 || !parts[0].starts_with("[") || !parts[0].ends_with("]") { fail Bad { line, why: "should be ## [1.2.3] - 2027-01-10" } }
+    let version = parts[0][1..parts[0].len() - 1].clone()
+    if numbers(version) is .None { fail Bad { line, why: "“$version” is no version such as 1.2.3" } }
+    if !is_day(parts[1]) { fail Bad { line, why: "“${parts[1]}” is no day such as 2027-01-10" } }
+    ding.changelog.Section { version: move version, date: parts[1].clone() }
+}
+
+/// Everything below the first `##`, newest first and with what isn't released on top.
+pub fn read(text: str) -> Vec<ding.changelog.Section> fails { Bad } {
+    let out: Vec<ding.changelog.Section> = []
+    // Whether the last line belongs to a paragraph that may go on.
+    let going = false
+    let n: u64 = 0
+    for raw in text.lines() {
+        n += 1
+        let s = raw.trim()
+        if s.is_empty() { going = false; continue }
+        if s.starts_with("## ") {
+            let next = heading(s[3..s.len()].clone(), n)?
+            if out.is_empty() {
+                if !next.version.is_empty() { fail Bad { line: n, why: "[Unreleased] has to come first" } }
+            } else if out.len() > 1 || next.version.is_empty() {
+                let last = numbers(out[out.len() - 1].version) ?? [0, 0, 0]
+                if !above(last, numbers(next.version) ?? last) { fail Bad { line: n, why: "versions go from the newest to the oldest, each once" } }
+            }
+            out.push(move next)
+            going = false
+            continue
+        }
+        if out.is_empty() { continue }
+        let at = out.len() - 1
+        if s.starts_with("### ") {
+            let kind = s[4..s.len()].clone()
+            if !KINDS.any({ k => k == kind }) { fail Bad { line: n, why: "“$kind” isn't one of ${std.text.join([k.clone() for k in KINDS], ", ")}" } }
+            if out[at].groups.any({ g => g.kind == kind }) { fail Bad { line: n, why: "“$kind” is there twice" } }
+            out[at].groups.push(.{ kind: move kind })
+            going = false
+            continue
+        }
+        if s.starts_with("#") { fail Bad { line: n, why: "this heading has no meaning here" } }
+        if out[at].groups.is_empty() {
+            if s.starts_with("- ") { fail Bad { line: n, why: "a change needs a heading such as ### Added" } }
+            if going { out[at].intro[out[at].intro.len() - 1].push(" $s") } else { out[at].intro.push(move s) }
+            going = true
+            continue
+        }
+        let group = out[at].groups.len() - 1
+        if s.starts_with("- ") {
+            out[at].groups[group].lines.push(.{ text: s[2..s.len()].trim() })
+            going = true
+            continue
+        }
+        let count = out[at].groups[group].lines.len()
+        if count == 0 || !raw.starts_with("  ") { fail Bad { line: n, why: "a change starts with “- ”, and goes on two spaces in" } }
+        if picture(s) is .Some(p) {
+            out[at].groups[group].lines[count - 1].picture = .Some(p.clone())
+            going = false
+        } else if going {
+            out[at].groups[group].lines[count - 1].text.push(" $s")
+        } else {
+            fail Bad { line: n, why: "nothing may follow a picture or an empty line but a new change" }
+        }
+    }
+    for s in out {
+        for g in s.groups { if g.lines.is_empty() { fail Bad { line: n, why: "“${g.kind}” of ${s.name()} is empty" } } }
+        if s.is_empty() && !s.version.is_empty() { fail Bad { line: n, why: "${s.version} has no notes" } }
+    }
+    out
+}
+
+pub fn Section.name(s: ding.changelog.Section) -> str { if s.version.is_empty() { "Unreleased" } else { s.version.clone() } }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 2 || args[0] != "notes" {
+            std.sys.Stdio.eprintln("notes 0.2.0, or: notes unreleased")
+            return 2
+        }
+        let text = try { std.sys.Fs.read_text("CHANGELOG.md")? } catch {
+            _ => { std.sys.Stdio.eprintln("can't read CHANGELOG.md here"); return 1 }
+        }
+        let all = try { read(text)? } catch {
+            Bad { line, why } => { std.sys.Stdio.eprintln("CHANGELOG.md:$line: $why"); return 1 }
+        }
+        let want = if args[1] == "unreleased" { "" } else { args[1].clone() }
+        for s in all {
+            if s.version != want { continue }
+            if s.is_empty() { break }
+            std.sys.Stdio.write_out("${std.json.encode(s.notes())}\n") ?? ()
+            return 0
+        }
+        std.sys.Stdio.eprintln("CHANGELOG.md says nothing about ${args[1]}")
+        1
+    }
+}
