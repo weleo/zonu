@@ -1,0 +1,163 @@
+/// Whether every page is there in both languages, and whether the two say the same. tools/seo.blood asks before every
+/// publication, tools/twins_tests.blood with one thing broken at a time. docs/website-in-german.md says how to change a page.
+namespace zonu.twins
+
+/// Pages that are there once for everybody. A page that should stay English only, such as one about measurements, goes here.
+const ALONE: [str; 1] = ["/404.html"]
+/// What a page has as often as its twin, in the same order.
+const PARTS: [str; 17] = ["h1", "h2", "h3", "section", "article", "nav", "figure", "img", "form", "input", "button", "li", "dt", "summary", "kbd", "template", "script"]
+/// What people read without seeing it written, or before they type.
+const SPOKEN: [str; 4] = ["alt", "aria-label", "title", "placeholder"]
+/// What is the same in every language: names, and words that German has too.
+const SAME: [str; 14] = ["Zonu", "Nightly", "Leonard", "Weise", "Blood", "Fernsehturm", "Mac", "Chip", "Version", "Download", "System", "SHA-256", "control", "option"]
+
+/// `bits` without what is only there in one language on purpose. Pages have that between two comments, `<!-- only here -->`,
+/// with the reason behind a colon, and `<!-- /only here -->`.
+priv fn shared(bits: Vec<zonu.html.Bit>) -> Vec<zonu.html.Bit> {
+    let out: Vec<zonu.html.Bit> = []
+    let away = false
+    for b in bits {
+        if b.name.starts_with("!only here") { away = true }
+        if !away { out.push(b.clone()) }
+        if b.name == "!/only here" { away = false }
+    }
+    out
+}
+
+/// The parts of a page in order, with their places: "h2 #steps".
+priv fn skeleton(bits: Vec<zonu.html.Bit>) -> Vec<str> {
+    let out: Vec<str> = []
+    for b in shared(bits) {
+        let id = b.get("id") ?? ""
+        // Only the German pages load the words for their scripts.
+        if b.name == "script" && b.get("src") is .Some(src) && src.starts_with("/deutsch.js") { continue }
+        if !id.is_empty() { out.push("${b.name} #$id") } else if PARTS.any({ x => x == b.name }) { out.push(b.name.clone()) }
+    }
+    out
+}
+
+/// `text` as a person reads it, without the signs around it.
+priv fn plain(text: str) -> str { std.text.join(zonu.html.words(text.replace("&amp;", "&")), " ") }
+
+/// Whether anything in `text` could be translated: a word of three letters or more that isn't the same everywhere.
+priv fn has_words(text: str) -> bool {
+    zonu.html.words(text).any({ w => w.len() > 2 && !SAME.any({ s => s == zonu.claims.bare(w) }) && std.bytes.of_str(w).any({ b => std.text.is_ascii_lower(std.text.ascii_lower(b)) }) && !w.contains(".dmg") })
+}
+
+/// Everything a page says in its own language: no notes in another one, no keys, code or checksums.
+priv fn says(bits: Vec<zonu.html.Bit>, own: str) -> Vec<str> {
+    let out: Vec<str> = []
+    // The tag whose words are in another language, and how many of the same name are open in it.
+    let foreign = ""
+    let deep: u64 = 0
+    for i in 0..bits.len() {
+        let b = bits[i]
+        if !foreign.is_empty() {
+            if b.name == foreign { deep += 1 }
+            if b.name == "/$foreign" { deep -= 1 }
+            if deep > 0 { continue }
+            foreign = ""
+        } else if i > 0 && b.name != "html" && b.get("lang") is .Some(l) && l != own { foreign = b.name.clone(); deep = 1; continue }
+        for key in SPOKEN { if b.get(key) is .Some(v) { out.push(plain(v)) } }
+        if ["script", "style", "kbd", "code", "time"].any({ x => x == b.name }) { continue }
+        out.push(plain(b.text))
+    }
+    [x.clone() for x in out if has_words(x)]
+}
+
+priv fn page(all: Vec<zonu.sitemap.Page>, at: str) -> Option<u64> { all.find_index({ p => p.at == at }) }
+
+/// What a page says of itself and of the other language, in its head and in its link.
+priv fn check_head(p: zonu.sitemap.Page, mut out: Vec<str>) {
+    let at = p.at
+    let l = zonu.languages.at(at)
+    let html = [b.get("lang") ?? "" for b in p.bits if b.name == "html"]
+    if html != [l.tag()] { out.push("$at has to say <html lang=\"${l.tag()}\">") }
+
+    let english = if l is .De { zonu.languages.twin(at) } else { at.clone() }
+    // Both pages have the same three, so each names itself and the other one. Whoever reads neither gets the English one.
+    let want = ["en ${zonu.links.SITE}$english", "de ${zonu.links.SITE}${zonu.languages.twin(english)}", "x-default ${zonu.links.SITE}$english"]
+    let has: Vec<str> = []
+    let body = false
+    let ways: u64 = 0
+    for i in 0..p.bits.len() {
+        let b = p.bits[i]
+        if b.name == "body" { body = true }
+        if b.name == "link" && b.has("rel", "alternate") && b.get("hreflang") is .Some(to) {
+            if body { out.push("$at names its other language outside of the head, where nobody looks") }
+            has.push("$to ${b.get("href") ?? ""}")
+        }
+        if b.name != "a" || b.get("hreflang") != .Some(l.other().code()) { continue }
+        ways += 1
+        if b.get("href") != .Some(zonu.languages.twin(at)) { out.push("$at leads to \"${b.get("href") ?? ""}\" for the other language, and not to ${zonu.languages.twin(at)}") }
+        if b.get("lang") != .Some(l.other().tag()) || zonu.html.inside(p.bits, i) != l.say("Deutsch", "English") { out.push("$at has to call the other language by its own name, with lang=\"${l.other().tag()}\"") }
+    }
+    for w in want { if [1u8 for x in has if x == w].len() != 1 { out.push("$at has to have hreflang ${w.split(" ")[0]} with ${w.split(" ")[1]}, once") } }
+    if has.len() != want.len() { out.push("$at has ${has.len()} hreflang, and not ${want.len()}") }
+    if ways != 1 { out.push("$at has $ways links to itself in the other language, and not one") }
+    for (key, value) in [("og:locale", l.locale()), ("og:locale:alternate", l.other().locale())] {
+        let said = [b.get("content") ?? "" for b in p.bits if b.name == "meta" && b.get("property") == .Some(key.clone())]
+        if said != [value.clone()] { out.push("$at has to say $value as $key, once") }
+    }
+}
+
+/// Whether the links of a page stay in its language, wherever there is a page to stay in.
+priv fn check_links(p: zonu.sitemap.Page, all: Vec<zonu.sitemap.Page>, mut out: Vec<str>) {
+    let l = zonu.languages.at(p.at)
+    for b in p.bits {
+        let to = (b.get("href") ?? "").replace(zonu.links.SITE, "")
+        // The link to the other language says so.
+        if b.name != "a" || !to.starts_with("/") || b.get("hreflang") is .Some(_) { continue }
+        let target = to.split("#")[0].split("?")[0].clone()
+        if zonu.languages.at(target) != l && page(all, zonu.languages.twin(target)) is .Some(_) { out.push("${p.at} leads to $to, which is in the other language") }
+    }
+}
+
+priv fn meta(bits: Vec<zonu.html.Bit>, kind: str, key: str) -> Vec<str> { [m.get("content") ?? "" for m in bits if m.name == "meta" && m.get(kind) == .Some(key.clone())] }
+
+/// Compares the German page with the English one.
+priv fn check_pair(en: zonu.sitemap.Page, de: zonu.sitemap.Page, mut out: Vec<str>) {
+    let (a, b) = (skeleton(en.bits), skeleton(de.bits))
+    let i: u64 = 0
+    while i < a.len() && i < b.len() && a[i] == b[i] { i += 1 }
+    if i < a.len() || i < b.len() {
+        out.push("${de.at} isn't built like ${en.at}: after ${if i == 0 { "the beginning" } else { a[i - 1].clone() }} comes ${if i < b.len() { b[i].clone() } else { "nothing" }}, and there ${if i < a.len() { a[i].clone() } else { "nothing" }}. What is only in one of them stands between <!-- only here --> and <!-- /only here -->")
+    }
+    let known = says(en.bits, "en")
+    let told: Vec<str> = []
+    for x in says(de.bits, "de-CH") {
+        if x.contains("ß") { out.push("${de.at} has a ß, which is ss in Switzerland: $x") }
+        if x.contains("“") || x.contains("”") || x.contains("„") { out.push("${de.at} has other quotation marks than « »: $x") }
+        if !known.contains(x) || told.contains(x) { continue }
+        out.push("${de.at} still says in English: $x")
+        told.push(x.clone())
+    }
+    // Titles, descriptions and previews, which nobody sees on the page.
+    for (k, key) in [("name", "description"), ("property", "og:description"), ("property", "og:image:alt")] {
+        let words = meta(en.bits, k, key)
+        if !words.is_empty() && words == meta(de.bits, k, key) { out.push("${de.at} has the English $key") }
+    }
+}
+
+/// Everything that is wrong between the languages.
+pub fn look(all: Vec<zonu.sitemap.Page>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..all.len() {
+        let at = all[i].at.clone()
+        if ALONE.any({ x => x == at }) {
+            if [b.get("lang") ?? "" for b in all[i].bits if b.name == "html"] != ["en"] { out.push("$at has to say <html lang=\"en\">") }
+            continue
+        }
+        check_head(all[i], mut out)
+        check_links(all[i], all, mut out)
+        let .Some(other) = page(all, zonu.languages.twin(at)) else { out.push("$at isn't there in ${zonu.languages.at(at).say("German", "English")}, which would be ${zonu.languages.twin(at)}"); continue }
+        if zonu.languages.at(at) is .De { check_pair(all[other], all[i], mut out) }
+    }
+    out
+}
+
+/// Whether a script or a page would choose the language for people. They choose it, by the link.
+pub fn chooses(text: str) -> bool {
+    let t = std.text.lower(text)
+    ["navigator.language", "navigator.userlanguage", "http-equiv=\"refresh\"", "accept-language", "x-vercel-ip"].any({ x => t.contains(x) })
+}

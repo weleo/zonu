@@ -1,16 +1,19 @@
 // Hands the address to the phone's own share sheet, or else to the clipboard. Nothing goes to us.
 const address = document.querySelector('link[rel=canonical]').href
+const [name, copied, failed] = document.documentElement.lang === 'en'
+  ? ['Zonu for Mac', 'Link copied', 'Couldn’t copy the link']
+  : ['Zonu für den Mac', 'Link kopiert', 'Der Link liess sich nicht kopieren']
 for (const button of document.querySelectorAll('.share')) {
   const label = button.textContent
   button.addEventListener('click', async () => {
-    let said = 'Link copied', lost = false
+    let said = copied, lost = false
     try {
-      if (navigator.share) return await navigator.share({ title: 'Zonu for Mac', url: address })
+      if (navigator.share) return await navigator.share({ title: name, url: address })
       await navigator.clipboard.writeText(address)
     } catch (error) {
       if (error.name === 'AbortError') return
       // Then the address is there to select or to type.
-      said = 'Couldn’t copy the link', lost = true
+      said = failed, lost = true
     }
     if (lost && button.nextElementSibling?.className !== 'address') {
       const line = document.createElement('small')

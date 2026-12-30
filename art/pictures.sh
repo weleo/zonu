@@ -3,7 +3,7 @@
 #   docs/zonu.png, docs/zonu-dark.png        for the README
 #   site/img/detail*.webp, week*.webp        for the opening page, 2360 px wide and smaller
 #   site/img/icon*, site/favicon.ico         the icons. When they change, raise their ?v= in the pages
-#   site/img/preview.jpg                     what a link to the website shows
+#   site/img/preview.jpg, preview-de.jpg     what a link to the website shows, in both languages
 # Needs Google Chrome, and Python with Pillow, because macOS reads WebP but doesn't write it: pip install pillow.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -18,6 +18,7 @@ shoot() { # PAGE#WHAT, width, height, pixels per point, file
 }
 for shot in detail detail-dark week-dark; do shoot "window.html#$work/shots/site-$shot.png" 1180 760 2 "$work/$shot.png"; done
 shoot "preview.html#$work/art/icon-512.png,$work/shots/site-detail.png" 1200 630 1 "$work/preview.png"
+shoot "preview.html#$work/art/icon-512.png,$work/shots/site-detail.png,de" 1200 630 1 "$work/preview-de.png"
 
 cp "$work"/art/icon* site/img/
 cp "$work/art/favicon.ico" site/
@@ -33,6 +34,7 @@ for name, to in [("detail", "detail"), ("week-dark", "week")]:
     window(name).save(f"site/img/{to}.webp", quality=88, method=6)
     for width in (800, 1200, 1600):
         sized(window(name), width).save(f"site/img/{to}-{width}.webp", quality=82, method=6)
-Image.open(f"{work}/preview.png").convert("RGB").save("site/img/preview.jpg", quality=88, optimize=True, progressive=True)
+for name in ("preview", "preview-de"):
+    Image.open(f"{work}/{name}.png").convert("RGB").save(f"site/img/{name}.jpg", quality=88, optimize=True, progressive=True)
 PY
 ls -l docs/zonu*.png site/img/{detail,week,icon,preview}* site/favicon.ico

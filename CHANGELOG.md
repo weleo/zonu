@@ -11,6 +11,10 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ## [Unreleased]
 
+### Added
+
+- The website in German, too. The link at the top of each page takes you there and back.
+
 ## [0.2.0] - 2026-12-30
 
 The first version of Zonu. It needs a Mac with Apple silicon, so an M1 or later.

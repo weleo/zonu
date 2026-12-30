@@ -32,11 +32,11 @@ pub fn checksums(text: str) -> Vec<str> {
 /// "15.0" as "macOS 15".
 pub fn system(min: str) -> str { "macOS ${if min.ends_with(".0") { min[0..min.len() - 2].clone() } else { min.clone() }}" }
 
-/// How long the number of a system is that `rest` starts with, if "or later" follows it.
+/// How long the number of a system is that `rest` starts with, if "or later" follows it, in either language.
 priv fn number(rest: str) -> u64 {
     let n: u64 = 0
     while n < rest.len() && (std.text.is_ascii_digit(rest.byte(n)) || rest.byte(n) == '.') { n += 1 }
-    if n > 0 && rest[n..rest.len()].starts_with(" or later") { n } else { 0 }
+    if n > 0 && [" or later", " oder neuer"].any({ x => rest[n..rest.len()].starts_with(x) }) { n } else { 0 }
 }
 
 /// Every system that `text` asks for, such as "macOS 15" where it says "macOS 15 or later".
@@ -70,7 +70,12 @@ struct Part {
     file: str = ""
     /// Whether every version named here has to be this one. The opening page may also tell which one was measured.
     strict: bool = true
+    /// The language of the page it is on.
+    lang: zonu.languages.Language = .En
 }
+
+/// "the changelog", or "the German changelog".
+priv fn called(l: zonu.languages.Language, what: str) -> str { if l is .De { "the German $what" } else { "the $what" } }
 
 /// What people read in `bits` or hear from them, without the notes: those may well name other versions.
 priv fn spoken(bits: Vec<zonu.html.Bit>) -> Vec<str> {
@@ -106,7 +111,7 @@ priv fn is_figure(word: str) -> bool { !word.is_empty() && std.text.is_ascii_dig
 const UNITS: [str; 8] = ["B", "KB", "MB", "GB", "KiB", "MiB", "GiB", "bytes"]
 
 /// Whether `a` and `b` stand in front of a version, as in "New in 0.2.0".
-priv fn announces(a: str, b: str) -> bool { b == "Version" || b == "in" && ["New", "Everything", "Changes"].any({ x => x == a }) }
+priv fn announces(a: str, b: str) -> bool { b == "Version" || b == "in" && ["New", "Everything", "Changes", "Neu", "Alles", "Änderungen"].any({ x => x == a }) }
 
 /// Compares every version, size and system that is said.
 priv fn check_words(p: Part, r: zonu.releases.Release, mut out: Vec<str>) {
@@ -128,7 +133,8 @@ priv fn check_words(p: Part, r: zonu.releases.Release, mut out: Vec<str>) {
         // The number of a size is compared together with its unit, and that of a system below.
         if UNITS.any({ u => u == after }) || before == "macOS" { continue }
         let announced = announces(if i > 1 { said[i - 2].clone() } else { "" }, before) && (p.strict || before == "Version")
-        if announced || p.strict && (is_figure(w) && w.contains(".") || w.starts_with("v") && is_figure(w[1..w.len()].clone())) {
+        // German has the word in sentences too: "Niemand hat diese Version lange benutzt."
+        if announced && (p.lang is .En || std.bytes.of_str(w).any({ b => b >= 48 && b <= 57 })) || p.strict && (is_figure(w) && w.contains(".") || w.starts_with("v") && is_figure(w[1..w.len()].clone())) {
             versions += 1
             if w != r.version { out.push("${p.name} says $w where it should say ${r.version}") }
         }
@@ -139,10 +145,10 @@ priv fn check_words(p: Part, r: zonu.releases.Release, mut out: Vec<str>) {
     let asks: u64 = 0
     for i in 1..said.len() {
         if said[i - 1] != "macOS" || !is_figure(said[i]) { continue }
-        let later = i + 2 < said.len() && said[i + 1] == "or" && bare(said[i + 2]) == "later"
+        let later = i + 2 < said.len() && "${said[i + 1]} ${bare(said[i + 2])}" == p.lang.say("or later", "oder neuer")
         if !later && !p.strict { continue }
         asks += 1
-        if "macOS ${bare(said[i])}" != need || !later { out.push("${p.name} asks for macOS ${said[i]}, but ${r.version} needs $need or later") }
+        if "macOS ${bare(said[i])}" != need || !later { out.push("${p.name} asks for macOS ${said[i]}, but ${r.version} needs $need ${p.lang.say("or later", "oder neuer")}") }
     }
     if asks == 0 && !p.file.is_empty() { out.push("${p.name} doesn't say which macOS ${r.version} needs") }
 }
@@ -161,7 +167,7 @@ priv fn check_data(p: Part, r: zonu.releases.Release, text: str, good: Vec<str>,
     let root = doc.root()
     let graph = root.get("@graph") ?? root
     let .Some(app) = (if is_app(root) { Option.Some(root) } else { graph.at(app_at(graph) ?? graph.len()) }) else { out.push("${p.name} doesn't describe the app to search engines"); return }
-    let want = [("softwareVersion", r.version.clone()), ("fileSize", zonu.size.words(r.size_bytes)), ("operatingSystem", "${system(r.min_macos)} or later"), ("dateModified", zonu.agree.day(r)), ("releaseNotes", "${zonu.links.SITE}/changelog/#${r.version}")]
+    let want = [("softwareVersion", r.version.clone()), ("fileSize", zonu.size.words(r.size_bytes)), ("operatingSystem", "${system(r.min_macos)} ${p.lang.say("or later", "oder neuer")}"), ("dateModified", zonu.agree.day(r)), ("releaseNotes", "${zonu.links.SITE}${p.lang.path("/changelog/#${r.version}")}")]
     for (field, value) in want {
         let has: Option<str> = if app.get(field) is .Some(n) { .Some(n.as_str() ?? "") } else { .None }
         if has != .Some(value.clone()) { out.push("${p.name} tells search engines ${has ?? "nothing"} as $field, and not $value") }
@@ -170,16 +176,16 @@ priv fn check_data(p: Part, r: zonu.releases.Release, text: str, good: Vec<str>,
     if !good.contains(to) { out.push("${p.name} tells search engines to download $to") }
 }
 
-/// What is wrong in structured data about `r` on another page.
+/// What is wrong in structured data about `r` on the page at `name`.
 pub fn data(name: str, r: zonu.releases.Release, text: str) -> Vec<str> {
     let out: Vec<str> = []
-    check_data(.{ name: name.clone(), text: "", of: .None }, r, text, [r.url.clone(), "${zonu.links.SITE}/Zonu.dmg"], mut out)
+    check_data(.{ name: name.clone(), text: "", of: .None, lang: zonu.languages.at(name) }, r, text, [r.url.clone(), "${zonu.links.SITE}/Zonu.dmg"], mut out)
     out
 }
 
 /// Compares each fact in the table of the current version.
 priv fn check_facts(p: Part, r: zonu.releases.Release, bits: Vec<zonu.html.Bit>, mut out: Vec<str>) {
-    let want = [("Version", r.version.clone()), ("Released", zonu.pages.long_day(zonu.agree.day(r))), ("Download", zonu.size.words(r.size_bytes)), ("System", "${system(r.min_macos)} or later")]
+    let want = [("Version", r.version.clone()), (p.lang.say("Released", "Erschienen"), zonu.pages.day_in(p.lang, zonu.agree.day(r))), ("Download", zonu.size.words(r.size_bytes)), ("System", "${system(r.min_macos)} ${p.lang.say("or later", "oder neuer")}")]
     for (name, value) in want {
         let times: u64 = 0
         for i in 0..bits.len() {
@@ -195,7 +201,7 @@ priv fn check_facts(p: Part, r: zonu.releases.Release, bits: Vec<zonu.html.Bit>,
 }
 
 /// Compares days and channels, wherever they are marked as such.
-priv fn check_marks(name: str, r: zonu.releases.Release, bits: Vec<zonu.html.Bit>, mut out: Vec<str>) {
+priv fn check_marks(l: zonu.languages.Language, name: str, r: zonu.releases.Release, bits: Vec<zonu.html.Bit>, mut out: Vec<str>) {
     let day = zonu.agree.day(r)
     let times: u64 = 0
     let tags: u64 = 0
@@ -203,11 +209,11 @@ priv fn check_marks(name: str, r: zonu.releases.Release, bits: Vec<zonu.html.Bit
         if bits[i].name == "time" {
             times += 1
             let has = zonu.html.inside(bits, i)
-            if bits[i].get("datetime") != .Some(day.clone()) || has != zonu.pages.long_day(day) { out.push("$name says $has, but ${r.version} is from $day") }
+            if bits[i].get("datetime") != .Some(day.clone()) || has != zonu.pages.day_in(l, day) { out.push("$name says $has, but ${r.version} is from $day") }
         }
         if bits[i].has("class", "tag") {
             tags += 1
-            if !bits[i].has("class", r.channel) || std.text.lower(zonu.html.inside(bits, i)) != r.channel { out.push("$name is marked as ${zonu.html.inside(bits, i)}, but ${r.version} is ${r.channel}") }
+            if !bits[i].has("class", r.channel) || zonu.html.inside(bits, i) != zonu.pages.channel(l, r.channel) { out.push("$name is marked as ${zonu.html.inside(bits, i)}, but ${r.version} is ${r.channel}") }
         }
     }
     if times == 0 || tags == 0 { out.push("$name doesn't show the day and the channel of ${r.version}") }
@@ -239,7 +245,7 @@ priv fn check(p: Part, b: zonu.releases.Listing, mut out: Vec<str>) {
     }
     let r = b.releases[i]
     check_words(p, r, mut out)
-    if p.strict { check_marks(p.name, r, bits, mut out) }
+    if p.strict { check_marks(p.lang, p.name, r, bits, mut out) }
 
     // The latest ones also have an address that stays the same.
     let own = r.url.split("/")
@@ -270,7 +276,7 @@ priv fn check(p: Part, b: zonu.releases.Listing, mut out: Vec<str>) {
         if quoting && !is_offer { continue }
         let to = x.get("href") ?? ""
         // To the changes of a version.
-        if p.strict && to.starts_with("/changelog/#") && to != "/changelog/#${r.version}" { out.push("${p.name} is about ${r.version}, but leads to $to") }
+        if p.strict && to.contains("/changelog/#") && to != p.lang.path("/changelog/#${r.version}") { out.push("${p.name} is about ${r.version}, but leads to $to") }
         let label = x.get("aria-label") ?? zonu.html.inside(bits, k)
         if !is_offer && !label.starts_with("Download") { continue }
         offers += 1
@@ -292,31 +298,34 @@ priv fn check(p: Part, b: zonu.releases.Listing, mut out: Vec<str>) {
 /// What is wrong on the opening page, which is about the current version.
 pub fn home(page: str, b: zonu.releases.Listing) -> Vec<str> {
     let out: Vec<str> = []
-    check(.{ name: "the opening page", text: page.clone(), of: zonu.agree.stable(b), file: "Zonu.dmg", strict: false }, b, mut out)
+    let lang = zonu.languages.of(page)
+    check(.{ name: called(lang, "opening page"), text: page.clone(), of: zonu.agree.stable(b), file: "Zonu.dmg", strict: false, lang }, b, mut out)
     out
 }
 
 /// What is wrong on the release page: the current version, then the nightly, then each of the others with its own entry.
 pub fn releases(page: str, b: zonu.releases.Listing) -> Vec<str> {
     let out: Vec<str> = []
+    let lang = zonu.languages.of(page)
+    let place = called(lang, "release page")
     let halves = page.split("id=\"nightly\"")
-    if halves.len() != 2 { return ["the release page has no part about the nightly, or more than one"] }
+    if halves.len() != 2 { return ["$place has no part about the nightly, or more than one"] }
     let rest = halves[1].split("<li id=\"")
-    check(.{ name: "the current version on the release page", text: halves[0].clone(), of: zonu.agree.stable(b), file: "Zonu.dmg" }, b, mut out)
-    check(.{ name: "the nightly on the release page", text: "<p ${rest[0]}", of: zonu.agree.nightly(b), file: "Zonu-Nightly.dmg" }, b, mut out)
+    check(.{ name: "the current version on $place", text: halves[0].clone(), of: zonu.agree.stable(b), file: "Zonu.dmg", lang }, b, mut out)
+    check(.{ name: "the nightly on $place", text: "<p ${rest[0]}", of: zonu.agree.nightly(b), file: "Zonu-Nightly.dmg", lang }, b, mut out)
     let seen: Vec<str> = []
     for k in 1..rest.len() {
         let v = rest[k].split("\"")[0].clone()
         let entry = "<li id=\"${rest[k]}"
-        let .Some(i) = zonu.agree.find(b, v) else { out.push("the release page lists $v, which isn't in the list"); continue }
-        let name = "the entry of $v on the release page"
+        let .Some(i) = zonu.agree.find(b, v) else { out.push("$place lists $v, which isn't in the list"); continue }
+        let name = "the entry of $v on $place"
         let bits = zonu.html.read(entry)
         let .Some(head) = bits.find_index({ x => x.name == "h3" }) else { out.push("$name has no heading"); continue }
         if zonu.html.inside(bits, head) != v { out.push("$name is headed ${zonu.html.inside(bits, head)}") }
-        check(.{ name: move name, text: move entry, of: .Some(i) }, b, mut out)
+        check(.{ name: move name, text: move entry, of: .Some(i), lang }, b, mut out)
         seen.push(move v)
     }
-    for i in 0..b.releases.len() { count(b.releases[i].version, seen, if zonu.agree.stable(b) == .Some(i) || zonu.agree.nightly(b) == .Some(i) { 0 } else { 1 }, "the release page", mut out) }
+    for i in 0..b.releases.len() { count(b.releases[i].version, seen, if zonu.agree.stable(b) == .Some(i) || zonu.agree.nightly(b) == .Some(i) { 0 } else { 1 }, place, mut out) }
     out
 }
 
@@ -330,14 +339,16 @@ priv fn count(version: str, seen: Vec<str>, want: u64, place: str, mut out: Vec<
 pub fn changelog(page: str, b: zonu.releases.Listing) -> Vec<str> {
     let out: Vec<str> = []
     let seen: Vec<str> = []
+    let lang = zonu.languages.of(page)
+    let place = called(lang, "changelog")
     let entries = page.split("<article ")
     for k in 1..entries.len() {
         let bits = zonu.html.read("<article ${entries[k]}")
         let v = bits[1].get("id") ?? ""
         if v == "unreleased" { continue }
-        let .Some(i) = zonu.agree.find(b, v) else { out.push("the changelog has a place for $v, which isn't in the list"); continue }
+        let .Some(i) = zonu.agree.find(b, v) else { out.push("$place has a place for $v, which isn't in the list"); continue }
         let r = b.releases[i]
-        let name = "the place of $v in the changelog"
+        let name = "the place of $v in $place"
         let title = if zonu.agree.is_stable(r) { "Zonu $v" } else { "Zonu ${v.split("-")[0]} Nightly" }
         for x in 0..bits.len() {
             let has = zonu.html.inside(bits, x)
@@ -346,16 +357,17 @@ pub fn changelog(page: str, b: zonu.releases.Listing) -> Vec<str> {
             if bits[x].name == "h2" && (x + 1 >= bits.len() || bits[x + 1].get("href") != .Some("#$v")) { out.push("$name has a heading that doesn't lead to it") }
             // The notes of a nightly have no links, so this is the one to its download.
             let to = bits[x].get("href") ?? ""
-            if !zonu.agree.is_stable(r) && to.starts_with("/releases/#") && to != (if zonu.agree.nightly(b) == .Some(i) { "/releases/#nightly" } else { "/releases/#$v" }) { out.push("$name leads to $to") }
+            if !zonu.agree.is_stable(r) && to.contains("/releases/#") && to != lang.path(if zonu.agree.nightly(b) == .Some(i) { "/releases/#nightly" } else { "/releases/#$v" }) { out.push("$name leads to $to") }
             if bits[x].has("class", "full") && has != v { out.push("$name says $has") }
-            if bits[x].has("class", "gone") && (!r.yanked || has != "Withdrawn. Please use Zonu ${if zonu.agree.stable(b) is .Some(s) { b.releases[s].version.clone() } else { "" }} instead.") { out.push("$name says: $has") }
+            let instead = if zonu.agree.stable(b) is .Some(s) { b.releases[s].version.clone() } else { "" }
+            if bits[x].has("class", "gone") && (!r.yanked || has != lang.say("Withdrawn. Please use Zonu $instead instead.", "Zurückgezogen. Bitte nimm stattdessen Zonu $instead .")) { out.push("$name says: $has") }
         }
         if !bits.any({ x => x.name == "h2" }) { out.push("$name has no heading") }
         if r.yanked && !bits.any({ x => x.has("class", "gone") }) { out.push("$name doesn't say that $v was withdrawn") }
-        check_marks(name, r, bits, mut out)
+        check_marks(lang, name, r, bits, mut out)
         seen.push(move v)
     }
-    for r in b.releases { count(r.version, seen, 1, "the changelog", mut out) }
+    for r in b.releases { count(r.version, seen, 1, place, mut out) }
     out
 }
 
