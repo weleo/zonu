@@ -28,6 +28,7 @@ and Apple's Command Line Tools.
     blood test               # no window needed
     blood check && blood lint
     ./mac/bundle.sh          # build/Ding.app and build/Ding.dmg, for Apple silicon
+    ./mac/bundle.sh nightly  # the same for Ding Nightly
 
 To-dos are kept in `~/Library/Application Support/Ding/ding.json`. Set `DING_HOME` to use another folder,
 which is the safe way to try things out.
@@ -55,14 +56,22 @@ going somewhere else is instant.
 
 ## Website
 
-`site/` is plain HTML, CSS and a little JavaScript, hosted on Vercel. `./site/deploy.sh` builds the disk
-image, adds it to the site and publishes both. In between, `site/stamp.sh` copies everything to `build/site`, writes the
-image's checksum into the page and gives each file an address that changes with it, so that browsers can keep it. The image isn't in Git, so a deploy from the repository would
-replace the site with one that has no download. `vercel.json` in the root turns those deploys off.
+`site/` is plain HTML, CSS and a little JavaScript, hosted on Vercel. `./site/deploy.sh` publishes it, from `main`,
+together with the disk images that `releases/releases.json` lists. It builds none, and stops if one of them isn't the
+recorded one. In between, `site/stamp.sh` copies everything to `build/site`, writes version, size and checksum into the
+page and gives each file an address that changes with it, so that browsers can keep it. The images aren't in Git, so a
+deploy from the repository would replace the site with one that has no download. `vercel.json` in the root turns those
+deploys off.
 
 `blood run --release ding.artwork.main -- DIR` draws the site's icons, and `./art/preview.sh` the picture that links to it
 show. The opening picture is the app's Night lake, painted 3600 × 2250 and cut twice as `site/img/night-lake-*.webp`: wide
 with the moon beside the headline, and tall without it for phones. A new domain has to be written into `index.html`, `robots.txt` and `sitemap.xml`.
+
+## Releases
+
+There is a stable Ding, built from a tag, and Ding Nightly, built from `main`, which has its own icon and its own to-dos
+and can be installed beside it. `./releases/release.sh` builds, checks, publishes and withdraws both.
+[releases/README.md](releases/README.md) says how.
 
 ## Known limits
 
