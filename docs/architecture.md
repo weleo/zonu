@@ -31,6 +31,28 @@ The state is changed, drawn and saved on the main thread. Three things happen be
 wallpaper while the window opens, making previews of pictures, and playing sounds, which `mac/sound.m` does in a queue of its own. macOS
 may use more threads by itself.
 
+## Keyboard and VoiceOver
+
+The toolbar, rows, fields and sheets share a Metal view. Their Blood ids also identify their AppKit elements. The
+Mac still owns the menu bar, context menus and window controls. The focus ring uses the Mac's focus colour and
+the rectangle of the focused control. It works without a screen reader.
+
+Blood 0.0.26 normally builds a semantic tree on the first frame. `turn.blood` follows `ui.app.Runner.next` so it can
+defer that step **before** the first draw and publish a finished frame **before** waiting for input. Compare it with
+the runner when updating Blood. A window gets an empty AppKit container. The first request for its children wakes
+the loop. From then on, `access.blood` builds snapshots for requested windows and `view/access.blood` keeps controls,
+their states and useful groups, including only the active sheet when one is open. Long lists keep the nearby rows
+that the view draws. Moving focus brings the next rows into reach.
+
+`mac/access.m` keeps the same NSAccessibilityElement for a control until it disappears. It posts notifications
+after installing the snapshot, and queues focus, press and menu requests for the next turn. The app handles them
+like keyboard input. AppKit sends hit tests and focus queries straight to the toolkit's Metal view. On first
+request, that instance gets a subclass with no extra storage that forwards just those two methods. When
+updating the toolkit, check the view class and node layout and run `./tools/access.sh` on a Mac.
+
+New spoken words are in `view/ax_words.blood`. Where possible the controls use their existing
+captions and announcements use the same words as the undo message.
+
 ## Rules
 
 These are in [AGENTS.md](../AGENTS.md), for people and for coding agents alike:

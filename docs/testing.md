@@ -24,6 +24,30 @@ Zonu keeps its to-dos in `~/Library/Application Support/Zonu`. **While working o
 
 An empty folder starts with a few example to-dos. The app you have installed goes on running beside it.
 
+## Keyboard and VoiceOver
+
+    ./tools/access.sh
+
+Run this with no other accessibility client inspecting the scratch app, so the probe can check the first request.
+It builds a temporary copy with an AppKit probe and starts it with its own scratch folders. It opens real
+windows, presses a star, opens a to-do, focuses Search and uses the menus to open Settings and Quick Add.
+It checks the lazy tree, selection, hit testing and the list rotor through the app's own NSAccessibility
+methods. It reports whether it also got to check application focus in a key window. It needs no Accessibility
+permission. The probe is never compiled into a normal build.
+
+For a listening test, use the scratch app above on a Mac set up for VoiceOver. Check the following by hand.
+
+- Jump between lists and text fields with the rotor. Follow Tab, Shift-Tab, F6 and Shift-F6. Check the ring
+  and spoken focus agree after closing a sheet, deleting a row and moving past the first screen of a long list.
+- Use arrows in the sidebar, a list and a calendar. Try Option-Up and Option-Down to reorder, Command-Return
+  to toggle a row in the selection and Control-Return or Shift-F10 to open its menu. Escape should return
+  you to the app. In a detail, try Page Up and Page Down, edit the note and remove a subtask.
+- Add, complete and delete a to-do. Listen for a single announcement for each change. Check typing in Search
+  and Quick Add, including a name with accents or emoji, and switch pages in Settings.
+- With the app running, check both appearances with Reduce Motion, Increase Contrast and Reduce Transparency.
+  Check Full Keyboard Access separately. The automatic tests use simulated display options and leave the Mac's
+  settings alone.
+
 ## Look at it
 
 These draw pictures without opening a window. The to-dos in them are made up. Each takes the folder to write to, which has to exist:
@@ -43,7 +67,7 @@ another matter: [benchmarks.md](benchmarks.md).
 
 ## By hand
 
-Tests don't reach what belongs to macOS: menus, the print dialog, dropping files, notifications, input methods, sound. After a change to
+The headless tests don't reach what belongs to macOS: menus, the print dialog, dropping files, notifications, input methods, sound. After a change to
 `mac/` or to one of the files in the root, try it in the app. Notifications only work from `Zonu.app`, so build it with `./mac/bundle.sh` first and start it with
 
     build/Zonu.app/Contents/MacOS/zonu
