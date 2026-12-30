@@ -124,10 +124,11 @@ build() {
 
   # The notes are written by hand in CHANGELOG.md. A nightly has those of what comes next, if there are any.
   local notes='{"added":[],"changed":[],"fixed":[],"removed":[],"deprecated":[],"security":[]}'
-  if ! (cd "$src" && blood run ding.changelog.main -- notes "$([ "$channel" = stable ] && echo "$version" || echo unreleased)") > "$trash/notes"; then
-    [ "$channel" = nightly ] || fail "CHANGELOG.md at $tag has no notes for $version."
-    echo "No notes for this nightly."
-  else notes=$(cat "$trash/notes"); fi
+  local part=unreleased; [ "$channel" = nightly ] || part=$version
+  if [ -f "$src/CHANGELOG.md" ] && (cd "$src" && blood run ding.changelog.main -- notes "$part") > "$trash/notes"; then
+    notes=$(cat "$trash/notes")
+  elif [ "$channel" = stable ]; then fail "CHANGELOG.md at $tag has no notes for $version."
+  else echo "No notes for this nightly."; fi
 
   build=$store/builds/$version
   rm -rf "$build.part"; mkdir "$build.part"
