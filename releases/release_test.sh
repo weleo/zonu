@@ -806,11 +806,86 @@ try_update_rotation() {
   yes "old client accepts later recovery" "$TEST_VERIFIER" verify "$W/first.keys" "$W/web/$(cat "$W/current")/updates/stable.txt"
 }
 
+# Exercise the comparison after signature verification, without signing any files.
+try_update_comparison() {
+  . releases/feeds.sh
+  . releases/deploy-updates.sh
+  local work=$W store=$W/store cache=$W/store/online/updates/stable.txt
+  mkdir -p "$(dirname "$cache")"
+  fail() { echo "$1" >&2; exit 1; }
+  release_keys() { [ "$1" = "$work/main.json" ] || fail "Expected main's record"; }
+  verifier() { return 0; }
+  compare_live() ( set -e; compare_feed stable "$work/main-stable.txt" "$W/live" "$W/previous" live )
+  echo '{"releases":[]}' > "$W/previous"
+  echo '{"releases":[{"channel":"stable","update":{}}]}' > "$W/main.json"
+  printf 'checked\n{"issued":30,"withdrawn":[1]}\n' > "$W/main-stable.txt"
+  cp "$W/main-stable.txt" "$W/live"
+  yes "current feed with an older list" compare_live
+  printf 'checked\n{"issued":20,"withdrawn":[1]}\n' > "$cache"
+  cp "$cache" "$W/live"
+  compare_live > "$W/log" 2>&1 || bad=1
+  no "routine change warns" grep -q 'older than main' "$W/log"
+  printf 'checked\n{"issued":10,"withdrawn":[]}\n' > "$W/live"
+  compare_live > "$W/log" 2>&1 || bad=1
+  says "Warning: live stable feed is older than main"
+  rm "$cache"
+  compare_live > "$W/log" 2>&1 || bad=1
+  says "Warning: live stable feed is older than main"
+  printf 'checked\n{"issued":10,"withdrawn":[2]}\n' > "$W/live"
+  no "missing withdrawal on main" compare_live
+  for issued in 30 40; do
+    printf 'checked\n{"issued":%s,"withdrawn":[]}\n' "$issued" > "$W/live"
+    no "different feed at $issued" compare_live
+  done
+}
+
+try_update_lists() {
+  package 0.2.0
+  checked_release publish stable v0.2.0 || return
+  local base=$(head_of_main) live=$W/web/$(cat "$W/current") cache=$W/store/online
+  mkdir -p "$live/updates" "$cache/updates"
+  echo extra > "$live/updates/nightly.txt"
+  cp "$live/updates/nightly.txt" "$cache/updates/"
+  no "unexpected cached feed" release rollback stable v0.2.0 --dry-run
+  says "Cannot remove the nightly update feed"
+  rm "$cache/updates/nightly.txt"
+  checked_release rollback stable v0.2.0 --dry-run || return
+  says "omitting unexpected live nightly feed"
+  cp "$W/web/1/releases.json" "$live/releases.json"
+  checked_release rollback stable v0.2.0 --dry-run || return
+  main | jq '.lastBuild += 100' > "$live/releases.json"
+  no "later list without confirmation" release rollback stable v0.2.0 --dry-run
+  checked_release rollback stable v0.2.0 --dry-run --repair-list="$base" || return
+  echo damaged > "$live/releases.json"
+  no "unconfirmed list repair" release rollback stable v0.2.0
+  no "wrong confirmation" release rollback stable v0.2.0 --repair-list="$(git rev-parse HEAD^)"
+  says "Confirm the main commit"
+  mv "$cache/releases.json" "$W/saved"
+  cp "$W/web/1/releases.json" "$cache/releases.json"
+  no "stale cache" release rollback stable v0.2.0 --repair-list="$base"
+  says "Cached release list differs"
+  mv "$W/saved" "$cache/releases.json"
+  same "still unrecorded" "$(head_of_main)" "$base"
+  touch "$W/no_upload"
+  no "interrupted upload" release rollback stable v0.2.0 --repair-list="$base"
+  says "Recorded, but not online yet"
+  rm "$W/no_upload"
+  local recorded=$(head_of_main)
+  checked_release rollback stable v0.2.0 --repair-list="$base" || return
+  same "finished the same withdrawal" "$(head_of_main)" "$recorded"
+  says "using the confirmed cached release list"
+  says "omitting unexpected live nightly feed"
+  no "extra feed retained" test -f "$W/web/$(cat "$W/current")/updates/nightly.txt"
+  same "withdrawn" "$(latest stable)" 0.1.0
+  sound
+}
+
 try_update_repair() {
   updates
   checked_release publish stable v0.3.0 || return
   local first=$(head_of_main) path=updates/stable.txt
   checked_release refresh stable || return
+  no "warning during routine refresh" grep -q 'older than main' "$W/log"
   local head=$(head_of_main) live=$W/web/$(cat "$W/current")/$path
   ZONU_RELEASES_FILE=$W/store/online/releases.json "$KEEPER" feed stable "$(($(date +%s) + 600))" > "$W/newer" || exit 1
   "$TEST_SIGNER" sign stable unused "$W/newer" "$live" || exit 1
@@ -830,6 +905,7 @@ try_update_repair() {
   ./site/deploy.sh > "$W/log" 2>&1 || { bad=1; return; }
   says "Warning: invalid live stable feed signature"
   served_feed stable
+  web "$path" > "$W/old-feed"
   echo damage > "$W/web/$(cat "$W/current")/$path"
   ZONU_SIGN= ZONU_NOTARY= no "withdrawal without signer" release rollback stable v0.3.0
   says "Use ZONU_SIGN"
@@ -838,6 +914,38 @@ try_update_repair() {
   same "withdrawal survives damage" "$(feed stable | jq -c .withdrawn)" "[2]"
   same "manual fallback" "$(feed stable | jq -c .offer)" null
   yes "valid repair" "$TEST_VERIFIER" verify releases/updates/stable.keys "$W/web/$(cat "$W/current")/$path"
+  sound
+
+  # Replay a real, now withdrawn offer beside the current list of releases.
+  package 0.3.1
+  checked_release publish stable v0.3.1 || return
+  no "warning during routine publication" grep -q 'older than main' "$W/log"
+  local build=$(feed stable | jq -er .offer.build)
+  live=$W/web/$(cat "$W/current")/$path
+  cp "$W/web/1/releases.json" "$(dirname "$live")/../releases.json"
+  checked_release rollback stable v0.3.1 --dry-run || return
+  main > "$(dirname "$live")/../releases.json"
+  feed stable | jq -c '.offer = null' > "$W/conflict"
+  "$TEST_SIGNER" sign stable unused "$W/conflict" "$live" || exit 1
+  yes "valid conflicting signature" "$TEST_VERIFIER" verify releases/updates/stable.keys "$live"
+  no "overwrite different feed at the same time" ./site/deploy.sh
+  no "withdraw over same-time conflict" release rollback stable v0.3.1
+  says "differs at the same issue time"
+  cp "$W/old-feed" "$live"
+  yes "valid older signature" "$TEST_VERIFIER" verify releases/updates/stable.keys "$live"
+  mv "$W/store/online/$path" "$W/good"
+  cp "$live" "$W/store/online/$path"
+  no "ignore a replay in the cache" ./site/deploy.sh
+  mv "$W/good" "$W/store/online/$path"
+  ./site/deploy.sh > "$W/log" 2>&1 || { bad=1; return; }
+  says "Warning: live stable feed is older than main"
+  served_feed stable
+  cp "$W/old-feed" "$W/web/$(cat "$W/current")/$path"
+  checked_release rollback stable v0.3.1 || return
+  says "Warning: live stable feed is older than main"
+  same "both withdrawals survive replay" "$(feed stable | jq -c '.withdrawn | sort')" "[2,$build]"
+  same "no withdrawn offer" "$(feed stable | jq -c .offer)" null
+  yes "serves the signed withdrawal" cmp <(web "$path") <(git -C "$W/origin.git" show "main:releases/$path")
   sound
 }
 

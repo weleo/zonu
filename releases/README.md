@@ -81,6 +81,21 @@ to approve the new feed. During a primary key rotation, have the recovery volume
 signature is damaged, deployment warns and checks the last cached deployment and the feed on GitHub's `main`.
 A valid newer live feed still stops deployment. Investigate the damage and check the repaired bytes after deployment.
 
+**Withdrawing when the live release list needs repair.** Normally, use plain `rollback`. If the list
+cannot be reconciled with the record, first check the last successful deployment in Vercel and the
+release history on GitHub. Confirm there is no later release or withdrawal. On the release Mac, fetch
+`origin/main` and inspect its full commit ID and release list. If that list and its feeds are exactly
+the last good deployment, use that 40-digit commit ID in place of `COMMIT` below.
+
+    ./releases/release.sh rollback stable vX.Y.Z --repair-list=COMMIT --dry-run
+    ./releases/release.sh rollback stable vX.Y.Z --repair-list=COMMIT
+
+This option is only for a withdrawal. It compares the cached list and feeds with the confirmed
+commit and reproduces the requested withdrawal from that list. Normal feed, archive, page commit
+and deployment checks still apply. If recording succeeded but deployment stopped, repeat the command
+with the same ID while the withdrawal is still the tip of `main`. Stop if the cache or history differs.
+Verify the served list and both channels against the new record afterwards.
+
 Always ship the fix with a higher version and build. Withdrawal cannot undo an installation. An update that is
 waiting can still be installed for up to 26 hours after the last confirmation. A replay of a still-valid signed
 feed can reach a Mac that has yet to see its replacement.
@@ -217,8 +232,11 @@ the move from 0.2.0. Keep Nightly automation off. Signing needs a person at the 
 The files are served at `https://zo.nu/updates/stable.txt` and `https://zo.nu/updates/nightly.txt`. Each is at most
 64 KiB. The first line is `zonu-1 `, a standard Base64 Ed25519 signature and LF. The signature covers
 `zonu update feed 1`, LF and the exact JSON bytes including the final LF. The signed size and SHA-256 authenticate
-the archive. A different payload at the same issue time, an older one, a missing withdrawal or any disagreement
-with the ledger stops deployment. The human Atom feed is separate.
+the archive. Deployment checks the proposed feed against both main and the last cached deployment.
+An older live feed matching the last deployment is routine. Otherwise an older copy or a broken
+signature triggers a repair warning. A channel without a recorded feed omits any unexpected live
+copy and warns. A newer signed live feed, different bytes at the same issue time or a missing
+withdrawal on main stop deployment. The human Atom feed is separate.
 
 To check a recorded feed locally, from a clean checkout at the record commit, run the following for each channel.
 The public verifier has no Keychain code. The release scripts get the pins from the source commit of the most

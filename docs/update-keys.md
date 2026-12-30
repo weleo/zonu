@@ -131,6 +131,11 @@ A Mac can miss the entire transition. Before each signature the release tool che
 against every listed update-capable version of that channel, including withdrawn versions. After signing,
 it checks the actual feed with each pair of public keys. Deployment repeats the signature checks.
 
+Nightly keeps only the latest seven builds, about a week at one build a day. Once a build leaves
+the list, these checks no longer cover it. After changing the primary, keep signing Nightly
+publishes, refreshes and withdrawals with the shared recovery key beyond that week so Macs
+that missed the transition can still update.
+
 If Leonard decides to leave a version behind, tell its users to install the new DMG manually.
 For example, `./releases/release.sh refresh stable --abandon=0.3.0` permits just 0.3.0 to lose access
 to this feed. Give the exact ledger version without a leading `v`, once for each incompatible version.

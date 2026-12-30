@@ -10,6 +10,7 @@
 #   ./releases/release.sh refresh  stable | nightly                 renews the signed feed for 60 days
 #   --recovery=/Volumes/NAME   use the offline recovery key to sign
 #   --abandon=VERSION   expressly leave this version unable to verify this feed (repeat for each)
+#   --repair-list=COMMIT   rollback only, confirm the last deployment against this pre-withdrawal commit
 #   --dry-run   build: only says what would be built. The others skip the shell suites, publishing and recording, using a
 #               scratch copy of ~/.zonu-releases that is thrown away
 #
@@ -36,15 +37,17 @@ would=
 stop() { if [ -n "$dry" ]; then echo "Would stop: $1"; would=1; else fail "$1"; fi; }
 
 # Nothing is guessed here: a mistyped --dry-run must not become a release.
-dry=; recovery=; abandon=(); words=()
+dry=; recovery=; repair=; abandon=(); words=()
 for arg in "$@"; do case $arg in
   --dry-run) dry=1 ;;
   --recovery=/Volumes/?*) recovery=${arg#*=} ;;
   --abandon=?*) abandon+=("${arg#*=}") ;;
+  --repair-list=?*) [ -z "$repair" ] || usage; repair=${arg#*=} ;;
   -*) echo "There is no $arg." >&2; usage ;;
   *) words+=("$arg") ;;
 esac; done
 does=${words[0]:-}; channel=${words[1]:-}; tag=${words[2]:-}
+[ -z "$repair" ] || [ "$does" = rollback ] || usage
 case "$does $channel ${#words[@]}" in
   "build stable 3" | "verify stable 3" | "publish stable 3" | "rollback stable 3")
     [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$tag isn't a version like v0.2.0." ;;
@@ -163,9 +166,14 @@ done_before() {
   exit
 }
 
+deploy() {
+  if [ -n "$repair" ]; then set -- "$@" --repair-list "$repair" "$channel" "${tag#v}"; fi
+  ./site/deploy.sh --as-live "$@"
+}
+
 # Recorded isn't online yet, if somebody pulled the plug in between.
 catch_up() {
-  ./site/deploy.sh --as-live --at "$main" ${dry:+--dry-run}
+  deploy --at "$main" ${dry:+--dry-run}
   if [ -z "$dry" ]; then sweep; elif [ -n "$would" ]; then fail "The real one would stop, see above."; fi
 }
 
@@ -414,7 +422,7 @@ out() { # MESSAGE
   git diff --stat "$main" "$record"
 
   say "Rehearse"
-  if ! ./site/deploy.sh --as-live --at "$record" --dry-run ${trial[@]+"${trial[@]}"}; then [ -n "$dry" ] || fail "Nothing was published."; would=1; fi
+  if ! deploy --at "$record" --dry-run ${trial[@]+"${trial[@]}"}; then [ -n "$dry" ] || fail "Nothing was published."; would=1; fi
   if [ -n "$dry" ]; then
     [ -z "$would" ] || fail "The real one would stop, see above."
     exit 0
@@ -435,7 +443,7 @@ out() { # MESSAGE
   git push -q origin "$record:refs/heads/main" || echo "GitHub reports a failure. Looking at main there:" >&2
   git fetch -q origin main || fail "Can't see whether GitHub's main has it. Run this again."
   git merge-base --is-ancestor "$record" origin/main || fail "It isn't on GitHub's main. Nothing was published. Did somebody push meanwhile? Then run this again."
-  ./site/deploy.sh --as-live --at "$record" || fail "Recorded, but not online yet. Run this again, or ./site/deploy.sh."
+  deploy --at "$record" || fail "Recorded, but not online yet. Run this again, or ./site/deploy.sh."
   sweep
   echo "$1: recorded on GitHub's main, and online."
 }

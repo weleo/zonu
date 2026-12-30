@@ -69,8 +69,8 @@ check only if the old bundle is still there.
 An explicit restart passes both home overrides to Launch Services. Only a definite launch refusal with no other
 process permits reversal and a remembered refusal. A slow or ambiguous launch leaves the new app in place.
 After a successful swap the previous app remains under the staging name until cleanup. Cleanup moves old
-copies to separate temporary directories before deletion. Locked files can remain there without preventing
-later updates. Zonu never clears file flags.
+copies to separate temporary directories before deletion. Each check retries leftover directories.
+Locked files can remain there without preventing later updates. Zonu never clears file flags.
 
 ## Limits and release gates
 

@@ -1,14 +1,58 @@
 # Sourced by site/deploy.sh. Never asks for a private key. Even when old pages are
 # retained, both feeds and every archive come from the proposed record.
+
+# The operator confirms the exact parent of the withdrawal, both in rehearsal
+# and after recording it. Reproduce that one change from the last deployment.
+confirm_withdrawal() { # COMMIT CHANNEL VERSION
+  local base c cache=$store/online
+  base=$(main_commit <<< "$1") && [ "$base" = "$(git rev-parse "$at^")" ] &&
+    { [ "$base" = "$(git rev-parse origin/main)" ] || [ "$at" = "$(git rev-parse origin/main)" ]; } ||
+    fail "Confirm the main commit immediately before this withdrawal."
+  git show "$base:$list" > "$work/before.json"
+  cmp -s "$work/before.json" "$cache/releases.json" || fail "Cached release list differs from the confirmed commit."
+  for c in stable nightly; do
+    if has_updates "$work/before.json" "$c"; then
+      git show "$base:releases/updates/$c.txt" | cmp -s - "$cache/updates/$c.txt" ||
+        fail "Cached $c feed differs from the confirmed commit."
+    fi
+  done
+  ZONU_RELEASES_FILE=$work/before.json keeper yank "$2" "$3" | grep '^from=' >/dev/null &&
+    cmp -s "$work/before.json" "$work/releases.json" || fail "Expected only the confirmed withdrawal."
+  echo "Warning: using the confirmed cached release list for this withdrawal." >&2
+}
+
 compare_feed() { # CHANNEL CURRENT OLD OLD-LIST [live]
-  local oldkeys=$work/old.keys
+  local oldkeys=$work/old.keys recorded=$work/main-$1.txt issued ledger=$4
   [ -f "$3" ] || return 0
+  if [ "${5:-}" = live ]; then
+    if [ ! -f "$2" ]; then
+      echo "Warning: omitting unexpected live $1 feed. This channel has no recorded feed." >&2
+      unexpected_feed=1
+      return 0
+    fi
+    # Main has already passed signature, ledger and withdrawal checks.
+    cmp -s "$3" "$recorded" && return 0
+    if [ -f "$recorded" ] && ! has_updates "$4" "$1"; then ledger=$work/main.json; fi
+  fi
   [ -f "$2" ] && [ -f "$4" ] || fail "Cannot remove the $1 update feed."
-  release_keys "$4" "$1" "$oldkeys"
+  release_keys "$ledger" "$1" "$oldkeys"
   verifier "$work" keys "$oldkeys"
   if ! verifier "$work" verify "$oldkeys" "$3"; then
     [ "${5:-}" = live ] || fail "Invalid recorded $1 feed signature."
     echo "Warning: invalid live $1 feed signature. Checking the last deployment and GitHub's main for repair." >&2
+    return 0
+  fi
+  # A replay can predate the live ledger. Compare it with verified main, never
+  # with a later candidate being rehearsed for a withdrawal.
+  if [ "${5:-}" = live ] && [ -f "$recorded" ]; then
+    issued=$(tail -n +2 "$3" | jq -er .issued)
+    [[ $issued =~ ^[0-9]+$ ]] && [ "$issued" -lt "$(tail -n +2 "$recorded" | jq -er .issued)" ] ||
+      fail "Stale $1 feed: live is newer than main or differs at the same issue time."
+    jq -es '((.[0].withdrawn - .[1].withdrawn) == [])' \
+      <(tail -n +2 "$3") <(tail -n +2 "$recorded") >/dev/null || fail "Missing $1 withdrawals on main."
+    if ! cmp -s "$3" "$store/online/updates/$1.txt"; then
+      echo "Warning: live $1 feed is older than main. Repairing from the verified record." >&2
+    fi
     return 0
   fi
   check_body "$1" "$3" "$4"
@@ -19,6 +63,7 @@ compare_feed() { # CHANNEL CURRENT OLD OLD-LIST [live]
 
 deploy_updates() {
   local c path keys feed expires now file size sum
+  unexpected_feed=
   now=$(date +%s)
   git show "origin/main:$list" > "$work/main.json"
   # Check the assembled site as well, including when stamp.sh came from older pages.
@@ -61,12 +106,12 @@ deploy_updates() {
     fi
     # Only the network copy can be repaired. Both local records must still verify,
     # even on a new machine with no cached deployment or a rehearsal of an older commit.
-    compare_feed "$c" "$feed" "$work/live/$path" "$work/live/releases.json" live
     if has_updates "$work/main.json" "$c"; then
-      git show "origin/main:releases/$path" > "$work/main.txt"
-      compare_feed "$c" "$feed" "$work/main.txt" "$work/main.json"
+      git show "origin/main:releases/$path" > "$work/main-$c.txt"
+      compare_feed "$c" "$feed" "$work/main-$c.txt" "$work/main.json"
     fi
     compare_feed "$c" "$feed" "$store/online/$path" "$store/online/releases.json"
+    compare_feed "$c" "$feed" "$work/live/$path" "$prior" live
   done
   if [ -f "$work/stable.keys" ] && [ -f "$work/nightly.keys" ]; then
     [ "$(awk '1' "$work"/{stable,nightly}.keys | sort -u | wc -l)" -eq 4 ] || fail "The channels must use different keys."
