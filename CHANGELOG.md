@@ -11,6 +11,12 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ## [Unreleased]
 
+### Added
+
+- Zonu keeps backups on your Mac. Choose File → Restore from Backup… to bring back your lists and settings.
+  It keeps a copy of what you have now, so you can go back.
+- If Zonu can’t read your to-dos, it keeps the original file aside and offers the newest backup it can open.
+
 ## [0.2.0] - 2026-12-30
 
 The first version of Zonu. It needs a Mac with Apple silicon, so an M1 or later.
