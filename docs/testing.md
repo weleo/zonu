@@ -31,7 +31,8 @@ An empty folder starts with a few example to-dos. The app you have installed goe
 Run this with no other accessibility client inspecting the scratch app, so the probe can check the first request.
 It builds a temporary copy with an AppKit probe and starts it with its own scratch folders. It opens real
 windows, presses a star, opens a to-do, focuses Search and uses the menus to open Settings and Quick Add.
-It checks the lazy tree, selection, hit testing and the list rotor through the app's own NSAccessibility
+The main window starts with a hit test, Settings with a focus query and Quick Add with a request for children.
+It checks the ring geometry, selection, the list rotor and note ranges through the app's own NSAccessibility
 methods. It reports whether it also got to check application focus in a key window. It needs no Accessibility
 permission. The probe is never compiled into a normal build.
 
