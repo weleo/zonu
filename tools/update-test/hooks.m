@@ -51,14 +51,11 @@ static void proofDrive(void) {
         if (!unlink(ROOT "approve")) { action = 2; choose(0); }
         BOOL check = !access(ROOT "manual", F_OK);
         if (!check && access(ROOT "restart", F_OK)) return;
-        NSString *title = check ? @"Check for Updates…" : @"Restart to update";
-        for (NSMenuItem *top in NSApp.mainMenu.itemArray) {
-            for (NSMenuItem *item in top.submenu.itemArray) {
-                if (item.hidden || ![item.title isEqualToString:title]) continue;
-                if (!unlink(check ? ROOT "manual" : ROOT "restart")) [NSApp sendAction:item.action to:item.target from:item];
-                return;
-            }
-        }
+        // The two alternative rows are Check and Restart in both languages.
+        if (alternatives.count != 2) return;
+        NSMenuItem *item = alternatives[check ? 0 : 1];
+        if (!item.menu || item.hidden) return;
+        if (!unlink(check ? ROOT "manual" : ROOT "restart")) [NSApp sendAction:item.action to:item.target from:item];
     }];
 }
 #endif
