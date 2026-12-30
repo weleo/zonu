@@ -397,6 +397,7 @@ ZONU_RELEASES="$T/store" ./releases/release.sh publish stable v0.2.0 --dry-run
 - **Ding 0.1.0:** its notes, checksum and any speed run, in `docs/history/`. A number measured with Ding is never shown as Zonu's.
 - **The origin story** on the website, word for word from copy.md.
 - **The old address:** `releases/old-address/`, where `Ding.dmg` is a file name.
+- **The old Vercel project** is called `ding`. The guard against publishing there is explained in `releases/README.md` and tried in `releases/release_test.sh`.
 - **Licences:** `LICENSE` names no app. In `THIRD_PARTY_NOTICES.md` "Ding" is only the app's name and changes; the licence texts don't have it.
 
 `inventory.sh --left` compares with this list. A number is the most names that file may have, `*` is any number, and `/` at the end means everything below. If a text needs one more, change the number here and say why in the commit.
@@ -411,6 +412,8 @@ ZONU_RELEASES="$T/store" ./releases/release.sh publish stable v0.2.0 --dry-run
 2 README.md
 2 docs/open-source-checklist.md
 2 docs/releasing.md
+1 releases/README.md
+11 releases/release_test.sh
 <!-- end of allowed -->
 ```
 
