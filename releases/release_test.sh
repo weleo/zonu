@@ -786,6 +786,7 @@ try_update_repair() {
   ./site/deploy.sh > "$W/log" 2>&1 || { bad=1; return; }
   says "Warning: invalid live stable feed signature"
   served_feed stable
+  web "$path" > "$W/old-feed"
   echo damage > "$W/web/$(cat "$W/current")/$path"
   ZONU_SIGN= ZONU_NOTARY= no "withdrawal without signer" release rollback stable v0.3.0
   says "Use ZONU_SIGN"
@@ -794,6 +795,34 @@ try_update_repair() {
   same "withdrawal survives damage" "$(feed stable | jq -c .withdrawn)" "[2]"
   same "manual fallback" "$(feed stable | jq -c .offer)" null
   yes "valid repair" "$TEST_VERIFIER" verify releases/updates/stable.keys "$W/web/$(cat "$W/current")/$path"
+  sound
+
+  # Replay a real, now withdrawn offer beside the current list of releases.
+  package 0.3.1
+  checked_release publish stable v0.3.1 || return
+  local build=$(feed stable | jq -er .offer.build)
+  live=$W/web/$(cat "$W/current")/$path
+  feed stable | jq -c '.offer = null' > "$W/conflict"
+  "$TEST_SIGNER" sign stable unused "$W/conflict" "$live" || exit 1
+  yes "valid conflicting signature" "$TEST_VERIFIER" verify releases/updates/stable.keys "$live"
+  no "overwrite different feed at the same time" ./site/deploy.sh
+  no "withdraw over same-time conflict" release rollback stable v0.3.1
+  says "differs at the same issue time"
+  cp "$W/old-feed" "$live"
+  yes "valid older signature" "$TEST_VERIFIER" verify releases/updates/stable.keys "$live"
+  mv "$W/store/online/$path" "$W/good"
+  cp "$live" "$W/store/online/$path"
+  no "ignore a replay in the cache" ./site/deploy.sh
+  mv "$W/good" "$W/store/online/$path"
+  ./site/deploy.sh > "$W/log" 2>&1 || { bad=1; return; }
+  says "Warning: live stable feed is older than main"
+  served_feed stable
+  cp "$W/old-feed" "$W/web/$(cat "$W/current")/$path"
+  checked_release rollback stable v0.3.1 || return
+  says "Warning: live stable feed is older than main"
+  same "both withdrawals survive replay" "$(feed stable | jq -c '.withdrawn | sort')" "[2,$build]"
+  same "no withdrawn offer" "$(feed stable | jq -c .offer)" null
+  yes "serves the signed withdrawal" cmp <(web "$path") <(git -C "$W/origin.git" show "main:releases/$path")
   sound
 }
 

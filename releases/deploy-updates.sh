@@ -1,7 +1,7 @@
 # Sourced by site/deploy.sh. Never asks for a private key. Even when old pages are
 # retained, both feeds and every archive come from the proposed record.
 compare_feed() { # CHANNEL CURRENT OLD OLD-LIST [live]
-  local oldkeys=$work/old.keys
+  local oldkeys=$work/old.keys recorded=$work/main-$1.txt issued
   [ -f "$3" ] || return 0
   [ -f "$2" ] && [ -f "$4" ] || fail "Cannot remove the $1 update feed."
   release_keys "$4" "$1" "$oldkeys"
@@ -9,6 +9,15 @@ compare_feed() { # CHANNEL CURRENT OLD OLD-LIST [live]
   if ! verifier "$work" verify "$oldkeys" "$3"; then
     [ "${5:-}" = live ] || fail "Invalid recorded $1 feed signature."
     echo "Warning: invalid live $1 feed signature. Checking the last deployment and GitHub's main for repair." >&2
+    return 0
+  fi
+  # A replay can predate the live ledger. Compare it with verified main, never
+  # with a later candidate being rehearsed for a withdrawal.
+  if [ "${5:-}" = live ] && [ -f "$recorded" ] && ! cmp -s "$3" "$recorded"; then
+    issued=$(tail -n +2 "$3" | jq -er .issued)
+    [[ $issued =~ ^[0-9]+$ ]] && [ "$issued" -lt "$(tail -n +2 "$recorded" | jq -er .issued)" ] ||
+      fail "Stale $1 feed: live is newer than main or differs at the same issue time."
+    echo "Warning: live $1 feed is older than main. Repairing from the verified record." >&2
     return 0
   fi
   check_body "$1" "$3" "$4"
@@ -61,12 +70,12 @@ deploy_updates() {
     fi
     # Only the network copy can be repaired. Both local records must still verify,
     # even on a new machine with no cached deployment or a rehearsal of an older commit.
-    compare_feed "$c" "$feed" "$work/live/$path" "$work/live/releases.json" live
     if has_updates "$work/main.json" "$c"; then
-      git show "origin/main:releases/$path" > "$work/main.txt"
-      compare_feed "$c" "$feed" "$work/main.txt" "$work/main.json"
+      git show "origin/main:releases/$path" > "$work/main-$c.txt"
+      compare_feed "$c" "$feed" "$work/main-$c.txt" "$work/main.json"
     fi
     compare_feed "$c" "$feed" "$store/online/$path" "$store/online/releases.json"
+    compare_feed "$c" "$feed" "$work/live/$path" "$work/live/releases.json" live
   done
   if [ -f "$work/stable.keys" ] && [ -f "$work/nightly.keys" ]; then
     [ "$(awk '1' "$work"/{stable,nightly}.keys | sort -u | wc -l)" -eq 4 ] || fail "The channels must use different keys."

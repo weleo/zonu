@@ -214,8 +214,10 @@ the move from 0.2.0. Keep Nightly automation off. Signing needs a person at the 
 The files are served at `https://zo.nu/updates/stable.txt` and `https://zo.nu/updates/nightly.txt`. Each is at most
 64 KiB. The first line is `zonu-1 `, a standard Base64 Ed25519 signature and LF. The signature covers
 `zonu update feed 1`, LF and the exact JSON bytes including the final LF. The signed size and SHA-256 authenticate
-the archive. A different payload at the same issue time, an older one, a missing withdrawal or any disagreement
-with the ledger stops deployment. The human Atom feed is separate.
+the archive. Deployment checks the proposed feed against both main and the last cached deployment.
+It warns and repairs a live copy with a broken signature or an issue time older than main, even if that
+copy disagrees with the live ledger. A newer signed live feed or different bytes at the same issue time
+stop deployment. The human Atom feed is separate.
 
 To check a recorded feed locally, from a clean checkout at the record commit, run the following for each channel.
 The public verifier has no Keychain code. The release scripts get the pins from the source commit of the most
