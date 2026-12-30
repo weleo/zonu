@@ -112,3 +112,21 @@ for (const button of scenes.children) {
     wall.replaceChildren(first ? night : image)
   })
 }
+
+// The pictures of the app open over the page. Without this the link shows the bare file.
+const zoom = document.querySelector('.zoom')
+for (const link of document.querySelectorAll('.window a')) {
+  link.addEventListener('click', event => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    const image = new Image()
+    image.alt = link.firstElementChild.alt
+    image.width = link.firstElementChild.width
+    image.src = link.href
+    zoom.querySelector('img')?.remove()
+    zoom.append(image)
+    zoom.showModal()
+    zoom.scrollTo(0, 0)
+  })
+}
+zoom.addEventListener('click', () => zoom.close())
