@@ -18,6 +18,7 @@ tool blood <<END
 case "\$1 \${2:-}" in
   "run zonu.release.main") shift 3; exec "$KEEPER" "\$@" ;;
   "run zonu.changelog.main") echo '{"added":["Something."],"changed":[],"fixed":[],"removed":[],"deprecated":[],"security":[]}' ;;
+  "run zonu.final.main") [ ! -f "\$W/unsound" ] || { echo "/ has no title" >&2; exit 1; } ;;
   "lint ") echo "ok: 0 lint findings" ;;
   "test ") [ ! -f "\$W/tests_fail" ] || { echo "a test failed"; exit 1; } ;;
 esac
@@ -498,6 +499,13 @@ try_retention() {
   # A patch for the stable version doesn't lead nightlies backwards.
   local before=$(latest nightly); package 0.1.2; yes "patch" release publish stable v0.1.2; change; yes "nightly after it" release publish nightly; sound
   no "the pointer stayed" [ "$(latest nightly)" = "$before" ]
+}
+# What tools/final.blood and tools/seo.blood find in the finished website stops everything, whoever publishes.
+try_unsound_website() {
+  package 0.2.0; local head=$(head_of_main); touch "$W/unsound"
+  no "a release" release publish stable v0.2.0; says "/ has no title"; nothing_happened "$head"
+  no "the website alone" ./site/deploy.sh; no "a rehearsal" ./site/deploy.sh --dry-run; nothing_happened "$head"; same online "$(latest stable)" 0.1.0
+  rm "$W/unsound"; yes "then it works" release publish stable v0.2.0; sound
 }
 try_checks_fail() { change; touch "$W/tests_fail"; no "goes out untested" release publish nightly; same online "$(latest nightly)" null; same uploads "$(uploads)" 0; }
 

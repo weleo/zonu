@@ -1,0 +1,420 @@
+/// Whether search engines and link previews get from the finished website what they should: every title, description, address,
+/// picture and fact, the sitemap, robots.txt and the rules in vercel.json. tools/final.blood asks before every publication, and
+/// so do tools/seo_tests.blood with one thing broken at a time. docs/seo.md says what is behind it.
+namespace zonu.seo
+
+/// What stops the publication, and what only somebody should look at.
+pub struct Said { pub wrong: Vec<str> = [], pub doubts: Vec<str> = [] }
+
+const PREVIEW: [str; 10] = ["og:site_name", "og:title", "og:description", "og:type", "og:url", "og:image", "og:image:type", "og:image:width", "og:image:height", "og:image:alt"]
+/// What X reads, and what the same is called everywhere else.
+const CARD: [(str, str); 4] = [("twitter:title", "og:title"), ("twitter:description", "og:description"), ("twitter:image", "og:image"), ("twitter:image:alt", "og:image:alt")]
+/// Zonu has no ratings and no reviews, and asks for none. The kinds are of no use on a website this small.
+const NO_FIELDS: [str; 9] = ["aggregateRating", "review", "reviews", "ratingValue", "ratingCount", "reviewCount", "potentialAction", "lowPrice", "highPrice"]
+const NO_KINDS: [str; 6] = ["Review", "Rating", "AggregateRating", "SearchAction", "BreadcrumbList", "CollectionPage"]
+/// The only addresses that browsers may keep for long: those that carry a mark of their content, and downloads of one version.
+const LASTING: [str; 2] = ["/((?:img|fonts)/.*|.*\\.(?:css|js))", "/downloads/(.*)"]
+/// Every address of Vercel's own. Zonu's isn't one of them, whatever else goes wrong.
+const ELSEWHERE: str = ".*\\.vercel\\.app"
+const ATOM: str = "application/atom+xml; charset=utf-8"
+
+/// What has to be told apart from page to page.
+struct Seen { titles: Vec<(str, str)> = [], descriptions: Vec<(str, str)> = [], apps: Vec<(str, str)> = [] }
+
+/// A website in a folder, with every file that is in it, as "/img/week.webp".
+struct Place { dir: str, files: Vec<str>, pages: Vec<zonu.sitemap.Page>, repository: str }
+
+// ---- Reading ----
+
+/// What every `<meta>` called `key` says.
+priv fn metas(bits: Vec<zonu.html.Bit>, key: str) -> Vec<str> {
+    [(b.get("content") ?? "").trim() for b in bits if b.name == "meta" && (std.text.lower(b.get("name") ?? "") == key || std.text.lower(b.get("property") ?? "") == key)]
+}
+
+/// What the first of them says, or nothing.
+priv fn first(bits: Vec<zonu.html.Bit>, key: str) -> str { metas(bits, key).get(0) ?? "" }
+
+/// Where every `<link>` of a kind leads.
+priv fn links(bits: Vec<zonu.html.Bit>, rel: str) -> Vec<str> { [b.get("href") ?? "" for b in bits if b.name == "link" && zonu.html.words(std.text.lower(b.get("rel") ?? "")).contains(rel)] }
+
+/// The one value there has to be. Anything else is said, and nothing comes back.
+priv fn only(at: str, what: str, all: Vec<str>, mut out: Vec<str>) -> str {
+    if all.len() != 1 { out.push(if all.is_empty() { "$at has no $what" } else { "$at has ${all.len()} of $what, and not one" }); return "" }
+    if all[0].is_empty() { out.push("$at has an empty $what") }
+    all[0].clone()
+}
+
+priv fn head(bits: Vec<zonu.html.Bit>) -> Vec<zonu.html.Bit> {
+    let end = bits.find_index({ b => b.name == "/head" || b.name == "body" }) ?? bits.len()
+    [bits[i].clone() for i in 0..end]
+}
+
+/// `value` is nobody else's.
+priv fn unique(at: str, what: str, value: str, mut seen: Vec<(str, str)>, mut out: Vec<str>) {
+    if value.is_empty() { return }
+    let key = std.text.lower(std.text.join(zonu.html.words(value), " "))
+    for (other, has) in seen { if has == key { out.push("$at has the same $what as $other") } }
+    seen.push((at.clone(), move key))
+}
+
+priv fn letters(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.replace("&amp;", "&").chars() { n += 1 }
+    n
+}
+
+/// `to` as a path on this website, or none if it leads elsewhere.
+priv fn here(to: str) -> Option<str> {
+    if to == zonu.links.SITE { return .Some("/") }
+    if to.starts_with("${zonu.links.SITE}/") { return .Some(to[zonu.links.SITE.len()..to.len()].clone()) }
+    if to.starts_with("/") && !to.starts_with("//") { .Some(to.clone()) } else { .None }
+}
+
+/// The file that an address on this website serves: "/releases/#x" is "/releases/index.html".
+priv fn file(path: str) -> str {
+    let plain = path.split("#")[0].split("?")[0]
+    if plain.ends_with("/") { "${plain}index.html" } else { plain.clone() }
+}
+
+// ---- Links ----
+
+/// What is wrong with an address, if anything is.
+priv fn leads(p: Place, from: str, href: str) -> Option<str> {
+    let to = href.replace("&amp;", "&")
+    let low = std.text.lower(to)
+    if low.starts_with("http://zo.nu") || low.starts_with("//") || low.contains("://www.zo.nu") { return .Some("isn't written as ${zonu.links.SITE}/ or as a path") }
+    let path = if to.starts_with("#") { "$from$to" } else if here(to) is .Some(x) { move x } else {
+        // Another website, or a program. Anything without its name in front depends on the page it is on.
+        return if low.starts_with("https:") || low.starts_with("http:") || low.starts_with("mailto:") || low.starts_with("data:") { .None } else { .Some("depends on where the page is, so it has to begin with /") }
+    }
+    let f = file(path)
+    if f.ends_with("/index.html") && !path.split("#")[0].split("?")[0].ends_with("/") { return .Some("is forwarded: leave out index.html") }
+    if p.files.contains("$f/index.html") { return .Some("is forwarded: it lacks the / at its end") }
+    if !p.files.contains(f) { return .Some("isn't there") }
+    let parts = path.split("#")
+    if parts.len() < 2 || parts[1].is_empty() || !f.ends_with(".html") { return .None }
+    for page in p.pages {
+        if page.at == zonu.sitemap.place(f[1..f.len()].clone()) && !page.bits.any({ b => b.get("id") == .Some(parts[1].clone()) }) { return .Some("names a place that page doesn't have") }
+    }
+    .None
+}
+
+/// Every address in a tag: one in most attributes, several in others.
+priv fn addresses(b: zonu.html.Bit) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in ["href", "src", "poster", "data-src"] {
+        // An `href` in a drawing names a part of it.
+        if b.get(name) is .Some(to) && b.name != "use" { out.push(to.trim()) }
+    }
+    for name in ["srcset", "imagesrcset"] {
+        for one in (b.get(name) ?? "").split(",") { if !one.trim().is_empty() { out.push(zonu.html.words(one)[0].clone()) } }
+    }
+    out
+}
+
+priv fn check_links(p: Place, page: zonu.sitemap.Page, mut out: Vec<str>) {
+    let told: Vec<str> = []
+    for b in page.bits {
+        for to in addresses(b) {
+            if told.contains(to) { continue }
+            if leads(p, page.at, to) is .Some(why) { out.push("${page.at} leads to \"$to\", which $why") }
+            told.push(to.clone())
+        }
+        if b.name == "img" {
+            let src = b.get("src") ?? ""
+            if b.get("alt") is .None { out.push("${page.at} shows $src without an alt") }
+            for side in ["width", "height"] { if ((try std.num.parse_u64(b.get(side) ?? "")).ok() ?? 0) == 0 { out.push("${page.at} shows $src without its $side, so the page jumps when it comes") } }
+        }
+    }
+}
+
+// ---- One page ----
+
+priv fn check_headings(at: str, bits: Vec<zonu.html.Bit>, mut doubts: Vec<str>) {
+    let last: u64 = 0
+    let first: u64 = 0
+    for i in 0..bits.len() {
+        let name = bits[i].name
+        if name.len() != 2 || !name.starts_with("h") || !std.text.is_ascii_digit(name.byte(1)) { continue }
+        let level = (name.byte(1) - '0').to_u64()
+        if level == 1 { first += 1 }
+        if level > last + 1 { doubts.push("$at goes from ${if last == 0 { "nothing" } else { "an h$last" }} to an $name: ${zonu.html.inside(bits, i)}") }
+        last = level
+    }
+    if first != 1 { doubts.push("$at has $first h1") }
+}
+
+/// The picture of the link preview is there, and as it is said to be.
+priv fn check_picture(p: Place, at: str, top: Vec<zonu.html.Bit>, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let src = first(top, "og:image")
+    if src.is_empty() { return }
+    if !src.starts_with("${zonu.links.SITE}/") { out.push("$at previews $src, which has to begin with ${zonu.links.SITE}/"); return }
+    let path = here(src) ?? ""
+    if !p.files.contains(file(path)) { out.push("$at previews $src, which isn't there"); return }
+    let bytes = std.sys.Fs.read(std.path.join(p.dir, file(path)[1..file(path).len()].clone()))?
+    let .Some(is) = (try image.inspect(bytes, image.Caps {})).ok() else { out.push("$at previews $src, which is no picture"); return }
+    let kind = match is.format { .Jpeg => "image/jpeg", .Png => "image/png", .Webp => "image/webp", .Gif => "image/gif", _ => "something else" }
+    for (key, has) in [("og:image:width", "${is.w}"), ("og:image:height", "${is.h}"), ("og:image:type", kind.clone())] {
+        if first(top, key) != has { out.push("$at says ${first(top, key)} as $key, but the picture has $has") }
+    }
+}
+
+priv fn check_page(p: Place, page: zonu.sitemap.Page, mut seen: Seen, mut said: Said) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = page.at.clone()
+    let top = head(page.bits)
+    // Every page is a folder with an index.html, so that it has one address and vercel.json forwards the others there.
+    if !at.ends_with("/") { said.wrong.push("$at has to be a folder with an index.html in it") }
+    if zonu.sitemap.is_hidden(zonu.sitemap.robots(page.bits)) { said.wrong.push("$at tells search engines to leave it out") }
+
+    let title = only(at, "title", [zonu.html.inside(top, i) for i in 0..top.len() if top[i].name == "title"], mut said.wrong)
+    unique(at, "title", title, mut seen.titles, mut said.wrong)
+    if !title.is_empty() && (letters(title) < 12 || letters(title) > 65) { said.doubts.push("$at has a title of ${letters(title)} letters") }
+    let words = only(at, "description", metas(top, "description"), mut said.wrong)
+    unique(at, "description", words, mut seen.descriptions, mut said.wrong)
+    if !words.is_empty() && (letters(words) < 50 || letters(words) > 165) { said.doubts.push("$at has a description of ${letters(words)} letters") }
+
+    let own = "${zonu.links.SITE}$at"
+    let address = only(at, "canonical address", links(page.bits, "canonical"), mut said.wrong)
+    if !address.is_empty() && address != own { said.wrong.push("$at says its address is $address, and not $own") }
+    if links(top, "canonical").len() != links(page.bits, "canonical").len() { said.wrong.push("$at has its canonical address outside of the head, where nobody looks") }
+
+    for key in PREVIEW { only(at, key, metas(top, key), mut said.wrong) }
+    for (key, want) in [("og:site_name", "Zonu"), ("og:type", "website"), ("og:url", own.clone())] {
+        let has = first(top, key)
+        if !has.is_empty() && has != want { said.wrong.push("$at says $has as $key, and not $want") }
+    }
+    let card = only(at, "twitter:card", metas(top, "twitter:card"), mut said.wrong)
+    if !card.is_empty() && card != "summary_large_image" { said.wrong.push("$at asks X for a card called $card") }
+    for (key, same) in CARD {
+        let has = only(at, key, metas(top, key), mut said.wrong)
+        if !has.is_empty() && has != first(top, same) { said.wrong.push("$at says something else as $key than as $same") }
+    }
+    check_picture(p, at, top, mut said.wrong)?
+    if !top.any({ b => b.name == "link" && b.has("rel", "alternate") && b.get("type") == .Some("application/atom+xml") && b.get("href") == .Some("/changelog.xml") }) { said.wrong.push("$at doesn't lead feed readers to /changelog.xml") }
+    check_headings(at, page.bits, mut said.doubts)
+}
+
+/// The page for addresses that don't exist. Search engines should never keep it, and it is no copy of any other page.
+priv fn check_lost(page: zonu.sitemap.Page, mut out: Vec<str>) {
+    let at = page.at.clone()
+    let top = head(page.bits)
+    only(at, "title", [zonu.html.inside(top, i) for i in 0..top.len() if top[i].name == "title"], mut out)
+    if !zonu.sitemap.is_hidden(zonu.sitemap.robots(top)) { out.push("$at has to say noindex") }
+    if !links(page.bits, "canonical").is_empty() { out.push("$at stands for many addresses, so it can't have a canonical one") }
+    if !page.bits.any({ b => b.name == "a" && b.get("href") == .Some("/") }) { out.push("$at doesn't lead to the opening page") }
+}
+
+// ---- Structured data ----
+
+priv fn text(n: std.json.DocNode, key: str) -> str { if n.get(key) is .Some(v) && v.as_str() is .Some(s) { s.clone() } else { "" } }
+
+/// Looks for what must not be there, however deep it is.
+priv fn check_values(p: Place, at: str, n: std.json.DocNode, mut out: Vec<str>) {
+    if n.as_str() is .Some(s) {
+        if here(s) is .Some(path) && s.starts_with(zonu.links.SITE) && !p.files.contains(file(path)) { out.push("$at tells search engines of $s, which isn't there") }
+        return
+    }
+    if n.is_array() { for i in 0..n.len() { if n.at(i) is .Some(x) { check_values(p, at, x, mut out) } } }
+    if !n.is_object() { return }
+    if n.get("@type") is .Some(t) { for kind in NO_KINDS { if t.encode().contains("\"$kind\"") { out.push("$at has $kind in its structured data") } } }
+    let fields = n.fields()
+    while fields.next(n) is .Some(f) {
+        let key = f.key_str()
+        if NO_FIELDS.any({ x => x == key }) { out.push("$at has $key in its structured data") }
+        let .Some(v) = n.get(key) else { continue }
+        if key == "price" && v.as_f64() != .Some(0.0) && v.as_str() != .Some("0") { out.push("$at tells search engines that Zonu costs ${v.encode()}") }
+        check_values(p, at, v, mut out)
+    }
+}
+
+/// What a node about the app or the website has to say, beside what tools/claims.blood compares with the list of releases.
+priv fn check_node(at: str, n: std.json.DocNode, want: Vec<(str, str)>, mut out: Vec<str>) {
+    for (key, value) in want { if text(n, key) != value { out.push("$at tells search engines \"${text(n, key)}\" as $key of the ${text(n, "@type")}, and not \"$value\"") } }
+}
+
+priv fn check_data(p: Place, page: zonu.sitemap.Page, b: zonu.releases.Listing, mut seen: Seen, mut out: Vec<str>) {
+    let at = page.at.clone()
+    let sites: u64 = 0
+    let apps: u64 = 0
+    for bit in page.bits {
+        if bit.name != "script" || std.text.lower(bit.get("type") ?? "") != "application/ld+json" { continue }
+        let doc = try { std.json.Doc.parse(bit.text)? } catch { std.json.Bad { .. } => { out.push("$at has structured data that can't be read"); continue } }
+        let root = doc.root()
+        if text(root, "@context") != "https://schema.org" { out.push("$at has structured data without https://schema.org as its @context") }
+        check_values(p, at, root, mut out)
+        let nodes = if root.get("@graph") is .Some(g) { g } else { root }
+        for i in 0..(if nodes.is_array() { nodes.len() } else { 1 }) {
+            let n = if nodes.is_array() { nodes.at(i) ?? nodes } else { nodes }
+            let kind = text(n, "@type")
+            if kind == "WebSite" {
+                sites += 1
+                check_node(at, n, [("@id", "${zonu.links.SITE}/#website"), ("name", "Zonu"), ("alternateName", "zo.nu"), ("url", "${zonu.links.SITE}/")], mut out)
+            }
+            if kind != "SoftwareApplication" { continue }
+            apps += 1
+            check_node(at, n, [("@id", zonu.links.APP), ("name", "Zonu"), ("url", "${zonu.links.SITE}/"), ("sameAs", p.repository.clone())], mut out)
+            if text(n, "description").is_empty() { out.push("$at doesn't describe the app to search engines") }
+            if n.get("offers") is .None { out.push("$at doesn't tell search engines that Zonu is free") }
+            if zonu.agree.stable(b) is .Some(r) { for w in zonu.claims.data(at, b.releases[r], bit.text) { out.push(w.clone()) } }
+            seen.apps.push((at.clone(), n.encode()))
+        }
+    }
+    if at == "/" && sites != 1 { out.push("$at describes the website $sites times, and not once") }
+    if (at == "/" || at == "/releases/") && apps != 1 || apps > 1 { out.push("$at describes the app $apps times, and not once") }
+}
+
+// ---- What isn't a page ----
+
+/// Whether another program can read the file as XML. macOS has one.
+priv fn check_xml(p: Place, name: str, mut out: Vec<str>) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    if !p.files.contains("/$name") { out.push("/$name is missing"); return false }
+    let cmd = std.sys.command("/usr/bin/xmllint")
+    cmd.args = ["--noout", "--nonet", std.path.join(p.dir, name)]
+    try { std.sys.Process.run(cmd)? } catch { std.sys.Nonzero { .. } => { out.push("/$name isn't sound XML"); return false }, e => fail e }
+    true
+}
+
+priv fn check_sitemap(p: Place, b: zonu.releases.Listing, xml: str, mut out: Vec<str>) {
+    let bits = [x.clone() for x in zonu.html.read(xml) if !x.name.is_empty() && !x.name.starts_with("!") && !x.name.starts_with("?")]
+    if bits.is_empty() || bits[0].name != "urlset" || bits[0].get("xmlns") != .Some("http://www.sitemaps.org/schemas/sitemap/0.9") { out.push("/sitemap.xml isn't a sitemap"); return }
+    let listed: Vec<str> = []
+    let pictures: Vec<(str, str)> = []
+    let day = ""
+    let inside = false
+    for i in 0..bits.len() {
+        if bits[i].name == "url" { inside = true; listed.push(""); continue }
+        if bits[i].name == "/url" { inside = false; continue }
+        if bits[i].name == "urlset" || bits[i].name.starts_with("/") || bits[i].name == "image:image" { continue }
+        let value = zonu.html.inside(bits, i).replace("&amp;", "&")
+        let last = listed.len()
+        if !inside || last == 0 { out.push("/sitemap.xml has a <${bits[i].name}> outside of a page"); continue }
+        if bits[i].name == "loc" {
+            if !listed[last - 1].is_empty() { out.push("/sitemap.xml has two addresses for one page") }
+            if listed.contains(value) { out.push("/sitemap.xml lists $value twice") }
+            listed[last - 1] = move value
+        } else if bits[i].name == "image:loc" { pictures.push((listed[last - 1].clone(), move value)) } else if bits[i].name == "lastmod" {
+            day = move value
+            // Any other day would be made up.
+            let at = here(listed[last - 1]) ?? ""
+            if !zonu.sitemap.is_about_releases(at) || day != zonu.sitemap.newest(b) { out.push("/sitemap.xml says that ${listed[last - 1]} changed at $day, which nothing here says") }
+        } else { out.push("/sitemap.xml has a <${bits[i].name}>, which nobody reads") }
+    }
+    let due: Vec<str> = []
+    for page in p.pages {
+        if page.at == "/404.html" || zonu.sitemap.is_hidden(zonu.sitemap.robots(page.bits)) { continue }
+        let own = "${zonu.links.SITE}${page.at}"
+        if !listed.contains(own) { out.push("/sitemap.xml doesn't list $own") }
+        let shown = zonu.sitemap.shown(page.bits)
+        for x in shown { if !pictures.any({ x2 => x2.0 == own && x2.1 == x }) { out.push("/sitemap.xml doesn't list $x, which ${page.at} shows") } }
+        for (of, x) in pictures { if of == own && !shown.contains(x) { out.push("/sitemap.xml lists $x, which ${page.at} doesn't show") } }
+        due.push(move own)
+    }
+    for x in listed { if !due.contains(x) { out.push("/sitemap.xml lists \"$x\", which is no page to be found") } }
+}
+
+priv fn check_robots(words: str, mut out: Vec<str>) {
+    let maps: Vec<str> = []
+    let everyone = false
+    for line in words.lines() {
+        let rule = line.split("#")[0].trim()
+        if rule.is_empty() { continue }
+        let colon = (try rule.find(":")).ok() ?? 0
+        let key = std.text.lower(rule[0..colon].trim())
+        let value = if colon == 0 { "" } else { rule[colon + 1..rule.len()].trim() }
+        match key {
+            "user-agent" => if value == "*" { everyone = true }
+            "allow" => {}
+            // Whoever may not read a page can't read either that it shouldn't be listed.
+            "disallow" => if !value.is_empty() { out.push("/robots.txt keeps robots out of $value") }
+            "sitemap" => maps.push(value.clone())
+            _ => out.push("/robots.txt has a line that means nothing: $rule")
+        }
+    }
+    if !everyone { out.push("/robots.txt says nothing to every robot (User-agent: *)") }
+    if maps != ["${zonu.links.SITE}/sitemap.xml"] { out.push("/robots.txt has to name ${zonu.links.SITE}/sitemap.xml, once") }
+}
+
+/// The largest number of seconds a browser may keep something for.
+priv fn lasts(cache: str) -> u64 {
+    let out: u64 = 0
+    for part in std.text.lower(cache).split(",") { if part.trim().starts_with("max-age=") { out = std.num.max(out, (try std.num.parse_u64(part.trim().split("=")[1])).ok() ?? std.u64.MAX) } }
+    out
+}
+
+priv fn on(n: std.json.DocNode, key: str) -> bool { n.get(key) is .Some(v) && v.as_bool() == .Some(true) }
+
+/// Vercel's rules. What they do is tried for real by site/rehearse.sh; here nothing dangerous gets through.
+priv fn check_rules(json: str, mut out: Vec<str>) {
+    let doc = try { std.json.Doc.parse(json)? } catch { std.json.Bad { .. } => { out.push("vercel.json isn't JSON"); return } }
+    let root = doc.root()
+    if !on(root, "trailingSlash") { out.push("vercel.json has to have trailingSlash, or each page has two addresses") }
+    if on(root, "cleanUrls") { out.push("vercel.json can't have cleanUrls beside trailingSlash: Vercel then forwards /index.html to //") }
+    for key in ["routes", "rewrites"] { if root.get(key) is .Some(_) { out.push("vercel.json has $key, which nothing here checks") } }
+    let forwards: Vec<str> = []
+    if root.get("redirects") is .Some(all) { for i in 0..all.len() {
+        let .Some(r) = all.at(i) else { continue }
+        if r.get("permanent") is .Some(v) && v.as_bool() == .Some(true) && r.get("statusCode") is .None {} else { out.push("vercel.json forwards ${text(r, "source")} only for now, and not for good") }
+        forwards.push("${text(r, "source")} ${text(r, "destination")}")
+    } }
+    for due in ["/index.html /", "/:path+/index.html /:path+/"] { if !forwards.contains(due) { out.push("vercel.json doesn't forward ${due.split(" ")[0]} to ${due.split(" ")[1]}") } }
+    let given: Vec<str> = []
+    if root.get("headers") is .Some(all) { for i in 0..all.len() {
+        let .Some(r) = all.at(i) else { continue }
+        let source = text(r, "source")
+        let when = if r.get("has") is .Some(h) { h.encode() } else { "" }
+        let .Some(those) = r.get("headers") else { continue }
+        for k in 0..those.len() {
+            let .Some(h) = those.at(k) else { continue }
+            let key = std.text.lower(text(h, "key"))
+            let value = text(h, "value")
+            if key == "x-robots-tag" {
+                let away = r.get("has") is .Some(x) && x.len() == 1 && x.at(0) is .Some(only) && text(only, "type") == "host" && text(only, "value") == ELSEWHERE
+                if !away { out.push("vercel.json says $value to search engines for $source, also at ${zonu.links.SITE}") }
+                if std.text.lower(value) != "noindex" { out.push("vercel.json says $value at other addresses, and not noindex") }
+                if source == "/(.*)" && away { given.push("noindex elsewhere") }
+            }
+            if key == "cache-control" && (std.text.lower(value).contains("immutable") || lasts(value) > 86400) {
+                let stamped = source != LASTING[0] || when == "[{\"type\":\"query\",\"key\":\"v\"}]"
+                if !LASTING.any({ x => x == source }) || !stamped { out.push("vercel.json lets browsers keep $source for long, though it can change") }
+            }
+            if when.is_empty() && r.get("missing") is .None { given.push("$source $key $value") }
+        }
+    } }
+    if !given.contains("noindex elsewhere") { out.push("vercel.json doesn't keep search engines away from the copies at vercel.app") }
+    if !given.contains("/changelog.xml content-type $ATOM") { out.push("vercel.json doesn't call the feed $ATOM") }
+    for key in ["x-content-type-options nosniff", "referrer-policy ", "content-security-policy default-src 'self'"] { if !given.any({ x => x.starts_with("/(.*) $key") }) { out.push("vercel.json lacks ${key.split(" ")[0]} for every address") } }
+}
+
+// ---- All of it ----
+
+/// Everything search engines would get wrong about the website in `dir`, whose downloads are those of `b`. The code is at
+/// `repository`, or nobody can see it yet.
+pub fn look(dir: str, b: zonu.releases.Listing, repository: str) -> zonu.seo.Said needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let said = Said {}
+    let p = Place { dir: dir.clone(), files: ["/$f" for f in zonu.sitemap.files(dir)?], pages: zonu.sitemap.pages(dir)?, repository: repository.clone() }
+    let seen = Seen {}
+    for due in ["/", "/releases/", "/changelog/", "/404.html"] { if !p.pages.any({ x => x.at == due }) { said.wrong.push("$due is missing") } }
+    for page in p.pages {
+        if page.at == "/404.html" { check_lost(page, mut said.wrong) } else { check_page(p, page, mut seen, mut said)? }
+        check_data(p, page, b, mut seen, mut said.wrong)
+        check_links(p, page, mut said.wrong)
+    }
+    for (at, what) in seen.apps { if what != seen.apps[0].1 { said.wrong.push("$at tells search engines something else about the app than ${seen.apps[0].0}") } }
+
+    if check_xml(p, "sitemap.xml", mut said.wrong)? { check_sitemap(p, b, std.sys.Fs.read_text(std.path.join(dir, "sitemap.xml"))?, mut said.wrong) }
+    if check_xml(p, "changelog.xml", mut said.wrong)? {
+        for x in zonu.html.read(std.sys.Fs.read_text(std.path.join(dir, "changelog.xml"))?) {
+            if x.name == "link" && leads(p, "/changelog.xml", x.get("href") ?? "") is .Some(why) { said.wrong.push("/changelog.xml leads to \"${x.get("href") ?? ""}\", which $why") }
+        }
+    }
+    if p.files.contains("/robots.txt") { check_robots(std.sys.Fs.read_text(std.path.join(dir, "robots.txt"))?, mut said.wrong) } else { said.wrong.push("/robots.txt is missing") }
+    if p.files.contains("/vercel.json") { check_rules(std.sys.Fs.read_text(std.path.join(dir, "vercel.json"))?, mut said.wrong) } else { said.wrong.push("vercel.json is missing") }
+
+    // Until anybody can check it, nobody is told so.
+    if repository.is_empty() { for f in p.files {
+        if ![".html", ".xml", ".js", ".webmanifest"].any({ x => f.ends_with(x) }) { continue }
+        let t = std.text.lower(std.sys.Fs.read_text(std.path.join(dir, f[1..f.len()].clone()))?).replace("-", " ")
+        if t.contains("open source") || t.contains("open&nbsp;source") { said.wrong.push("$f calls Zonu open source, but nobody can see the code") }
+    } }
+    said
+}

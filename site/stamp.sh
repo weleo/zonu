@@ -35,9 +35,13 @@ stamp() {
   ' "$@"
 }
 stamp *.css *.js
-stamp index.html */index.html
+stamp *.html */index.html
 cd - > /dev/null
 
-# Downloads, checksums and links as people will get them. Anything wrong stops the publication.
+# What search engines may find is what is there now, under the addresses it has now.
+blood run zonu.sitemap.main -- "$out"
+
+# Downloads, checksums and links as people will get them, and what search engines and link previews read. Anything wrong
+# stops the publication: tools/final.blood, tools/seo.blood.
 blood run zonu.final.main -- "$out"
 echo "$out: Zonu $version, $size, SHA-256 $sum"

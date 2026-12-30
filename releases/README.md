@@ -83,6 +83,9 @@ A nightly or a rollback changes only the downloads: the pages stay those of the 
 (`/commit.txt`), so unfinished work on the website doesn't slip out with a nightly. A stable version brings the pages of
 `main` along.
 
+After it, `./site/live.sh` looks at zo.nu as browsers and search engines get it, and only reads. [docs/seo.md](../docs/seo.md) has
+the steps for the day zo.nu goes online.
+
 **The first time**, when nothing is at the address yet, exactly one thing can go there: one stable version, with the pages
 of `main`. A nightly, or `deploy.sh` alone with nothing recorded, is refused. "Nothing is there" counts only if Vercel says
 that there is no deployment *and* the address answers "not found". If either doesn't answer, nothing is recorded or
