@@ -1,0 +1,91 @@
+/// Keeps the list of releases, `releases/releases.json`. Nothing else writes it. Run it in Ding's folder:
+/// `blood run ding.release.main -- check`, and without a command it says what else it can do.
+namespace ding.release
+
+const USAGE: str = r#"usage: blood run ding.release.main -- COMMAND
+  check                                                 say what is wrong with the list
+  next stable|nightly PACKAGE_VERSION COMMIT DAY COUNT  name the next version and its build number
+  add ENTRY.json KEEP                                   list a release, and keep only the newest KEEP nightlies
+  yank stable|nightly                                   withdraw the latest version and go back to the one before
+The list is releases/releases.json, or the file in DING_RELEASES_FILE."#
+
+priv fn load(path: str) -> str needs { std.sys.Fs } fails { ding.releases.Refused } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => fail ding.releases.Refused { why: "Can't read $path. Is it there, and is this Ding's folder?" }
+        std.Malformed { .. } => fail ding.releases.Refused { why: "$path isn't UTF-8 text." }
+    }
+}
+
+/// The listing in `json`, if nothing is wrong with it.
+priv fn sound(json: str) -> ding.releases.Listing fails { ding.releases.Refused } {
+    let ding.releases.Read { listing, problems } = ding.releases.read(json)
+    if !problems.is_empty() { fail ding.releases.Refused { why: std.text.join(problems, "\n") } }
+    listing
+}
+
+priv fn whole(s: str, name: str) -> u64 fails { ding.releases.Refused } {
+    std.num.parse_u64(s) ?? fail ding.releases.Refused { why: "$name has to be a whole number, not $s." }
+}
+
+/// Replaces the file, unless the new listing breaks a rule.
+priv fn save(path: str, l: ding.releases.Listing) needs { std.sys.Fs } fails { ding.releases.Refused } {
+    let text = l.text()
+    let _ = sound(text)?
+    try { std.sys.Fs.write_atomic(path, text)? } catch {
+        std.sys.IoError { .. } => fail ding.releases.Refused { why: "Can't write $path. Nothing was changed." }
+    }
+}
+
+/// What `args` ask for, as the lines to print. Nothing if they make no sense.
+priv fn obey(path: str, args: [str]) -> Option<Vec<str>> needs { std.sys.Fs } fails { ding.releases.Refused } {
+    let command = if args.len() > 0 { args[0].clone() } else { "" }
+    let channel = if args.len() > 1 { args[1].clone() } else { "" }
+    let known = channel == "stable" || channel == "nightly"
+    if command == "next" && args.len() == 6 && known {
+        let next = sound(load(path)?)?.next(channel, package: args[2].clone(), commit: args[3].clone(), day: args[4].clone(), commits: whole(args[5], "COUNT")?)?
+        return .Some(["version=${next.version}", "build=${next.build}"])
+    }
+    if command == "add" && args.len() == 3 {
+        let keep = whole(args[2], "KEEP")?
+        let l = sound(load(path)?)?
+        let before = l.clone()
+        let dropped = l.add(ding.releases.read_release(load(args[1])?)?, keep)?
+        if l != before { save(path, l)? }
+        return .Some(["dropped=$v" for v in dropped])
+    }
+    if command == "yank" && args.len() == 2 && known {
+        let l = sound(load(path)?)?
+        let step = l.yank(channel)?
+        save(path, l)?
+        return .Some(["from=${step.from}", "to=${step.to}"])
+    }
+    .None
+}
+
+/// 0 if it's done, 1 if it was refused, 2 if nobody knows what `args` mean.
+pub fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let path = std.sys.Env.var("DING_RELEASES_FILE") ?? "releases/releases.json"
+    try {
+        if args.len() == 1 && args[0] == "check" {
+            let problems = ding.releases.read(load(path)?).problems
+            for p in problems { std.sys.Stdio.write_out("$p\n")? }
+            return if problems.is_empty() { 0 } else { 1 }
+        }
+        let .Some(lines) = obey(path, args)? else {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2
+        }
+        for line in lines { std.sys.Stdio.write_out("$line\n")? }
+        0
+    } catch {
+        ding.releases.Refused { why } => {
+            std.sys.Stdio.eprintln(why)
+            1
+        }
+        e => fail e
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } { run(std.os.args())? }
+}
