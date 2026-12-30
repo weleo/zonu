@@ -289,15 +289,14 @@ The button and picker use “Scene” in English and «Bild» in German. VoiceOv
 
 | English | Deutsch |
 | --- | --- |
-| Alpine dawn | Morgen in den Alpen |
-| Pine mist | Tannennebel |
+| Alpine dawn | Alpenmorgen |
+| Pine mist | Föhrennebel |
 | Night lake | See bei Nacht |
 | Dunes | Dünen |
 | Linen | Leinen |
 | Graphite | Graphit |
-| Dusk | Abendrot |
 
-Linen, Graphite and Dusk are still under review.
+Linen and Graphite are new wallpaper choices. Fernsehturm and Workbench have been removed. Anyone who used either now sees Night lake.
 
 ### About
 
