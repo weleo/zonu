@@ -17,13 +17,13 @@ rm -f "$out"/*.dmg
 cp releases/releases.json "$out/releases.json"
 
 IFS=$'\t' read -r version bytes sum < <(jq -r '.latest.stable as $v | .releases[] | select(.version == $v) | [.version, .sizeBytes, .sha256] | @tsv' releases/releases.json)
-size=$(awk -v b="$bytes" 'BEGIN { printf "%.1f MB", b / 1000000 }')
+size=$(blood run ding.size.main -- "$bytes")
 SAYS="Version $version · $size" perl -0pi -e 's{Version \d[^ ]* · [\d.]+ MB}{$ENV{SAYS}} or die "no place for the version\n"' "$out/index.html"
 SUM=$sum perl -0pi -e 's{<!-- checksum:.*?-->}{<details class="sum"><summary>Check the download</summary>
           <p>Run <kbd>shasum -a 256 ~/Downloads/Ding.dmg</kbd> in Terminal. You should see:</p>
           <code>$ENV{SUM}</code></details>}s or die "no place for the checksum\n"' "$out/index.html"
 
-# Pages made from releases.json belong here: the downloads are in place, the addresses not yet stamped.
+# The page about speed, and what the first page says of it. First, as the release page only leads there if it's there.
 if [ -f docs/speed.json ]; then
   cp docs/speed.json "$out/"
   cp -R docs/speed/. "$out/speed/"
@@ -33,16 +33,23 @@ else
   rm -rf "$out/speed"
 fi
 
-# What a file names is stamped before the file itself: pictures and fonts, then the style and scripts, then the page.
+# The release page, the changelog and its feed, from CHANGELOG.md and releases/releases.json.
+blood run ding.pages.main -- "$out"
+
+# What a file names is stamped before the file itself: pictures and fonts, then the style and scripts, then the pages.
 cd "$out"
 stamp() {
   perl -MDigest::SHA -pi -e '
     sub mark { my $f = shift; -f ".$f" or die "$ARGV names $f, which is missing\n"; Digest::SHA->new(256)->addfile(".$f")->hexdigest =~ /^(.{10})/; "$f?v=$1" }
     next if /rel="(?:icon|apple-touch-icon|manifest)"/;
-    s{(?<=["\x27(\s])(/(?:(?:img|fonts)/[\w.-]+|style\.css|ding\.js|quick\.js|speed/speed\.(?:css|js)))(?:\?v=\w+)?(?=["\x27)\s])}{mark($1)}ge
+    s{(?<=["\x27(\s])(/(?:(?:img|fonts)/[\w.-]+|(?:speed/)?\w+\.(?:css|js)))(?:\?v=\w+)?(?=["\x27)\s])}{mark($1)}ge
   ' "$@"
 }
-stamp style.css ding.js quick.js
-[ ! -d speed ] || stamp speed/speed.css speed/speed.js
-for page in index.html */index.html; do [ ! -f "$page" ] || stamp "$page"; done
+stamp *.css *.js
+[ ! -d speed ] || stamp speed/*.css speed/*.js
+stamp index.html */index.html
+cd - > /dev/null
+
+# Downloads, checksums and links as people will get them. Anything wrong stops the publication.
+blood run ding.final.main -- "$out"
 echo "$out: Ding $version, $size, SHA-256 $sum"

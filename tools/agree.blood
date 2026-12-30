@@ -1,0 +1,77 @@
+/// Says where releases/releases.json and CHANGELOG.md disagree.
+namespace ding.agree
+
+pub fn is_stable(r: ding.releases.Release) -> bool { r.channel == "stable" }
+
+/// The day it was published, in UTC.
+pub fn day(r: ding.releases.Release) -> str { r.date.split("T")[0].clone() }
+
+pub fn find(b: ding.releases.Listing, version: str) -> Option<u64> { b.releases.find_index({ r => r.version == version }) }
+
+/// What people should download.
+pub fn stable(b: ding.releases.Listing) -> Option<u64> {
+    let .Some(v) = b.latest.stable else { return .None }
+    find(b, v)
+}
+
+/// The nightly to try, unless the stable version is newer.
+pub fn nightly(b: ding.releases.Listing) -> Option<u64> {
+    let .Some(v) = b.latest.nightly else { return .None }
+    let .Some(i) = find(b, v) else { return .None }
+    if stable(b) is .Some(s) { if s < i { return .None } }
+    .Some(i)
+}
+
+/// Whether it is a full address below /downloads/ of this website, or of the one of the made-up versions.
+fn is_download(url: str) -> bool {
+    let real = url.replace("${ding.links.SAMPLE}/", "${ding.links.SITE}/")
+    real.starts_with("${ding.links.SITE}/downloads/") && ding.links.local(real) is .Some(_)
+}
+
+fn leads_to_speed(to: str) -> bool {
+    let .Some(path) = ding.links.local(to) else { return false }
+    ding.links.is_speed(path)
+}
+
+/// What would make the pages wrong, whatever CHANGELOG.md says of the versions. Empty when all is well. That the list
+/// is sound on its own is for `ding.releases.read` to say.
+pub fn unfit(b: ding.releases.Listing, log: Vec<ding.changelog.Section>) -> Vec<str> {
+    let out: Vec<str> = []
+    if stable(b) is .None { out.push("there is no stable version to download") }
+    for r in b.releases {
+        let v = r.version
+        if !is_download(r.url) { out.push("$v can only be downloaded from ${ding.links.SITE}/downloads/, not from ${r.url}") }
+        if r.benchmarks is .Some(to) {
+            if !leads_to_speed(to) { out.push("the measurements of $v can only be on /speed/, not at $to") }
+        }
+    }
+    for s in log {
+        let words = s.intro.clone()
+        for g in s.groups { for l in g.lines { words.push(l.text.clone()) } }
+        for w in words { for p in ding.changelog.pieces(w) {
+            if !p.to.is_empty() && ding.links.local(p.to) is .None { out.push("CHANGELOG.md leads to ${p.to}, and links there can only lead to this website") }
+        } }
+    }
+    out
+}
+
+/// The same, and where the list and CHANGELOG.md of one commit disagree. That is never right.
+pub fn problems(b: ding.releases.Listing, log: Vec<ding.changelog.Section>) -> Vec<str> {
+    let out = unfit(b, log)
+    for r in b.releases {
+        // The notes of a nightly are what CHANGELOG.md said under Unreleased that night, so there may be none.
+        if !is_stable(r) { continue }
+        let v = r.version
+        let .Some(at) = log.find_index({ s => s.version == v }) else { out.push("$v isn't in CHANGELOG.md"); continue }
+        // It is written down before it goes online, never after. Days in this form sort like dates.
+        if std.text.cmp(log[at].date, day(r)) is .Greater { out.push("$v is from ${log[at].date} in CHANGELOG.md, but was online on ${day(r)} (UTC) already") }
+        if log[at].notes() != r.notes { out.push("the notes of $v in releases.json aren't those of CHANGELOG.md. blood run ding.changelog.main -- notes $v prints them") }
+    }
+    // While a release is being made its notes are there first. An older one without a download is a mistake.
+    let seen = false
+    for s in log {
+        if s.version.is_empty() { continue }
+        if find(b, s.version) is .Some(_) { seen = true } else if seen { out.push("${s.version} is in CHANGELOG.md, but not in releases.json") }
+    }
+    out
+}

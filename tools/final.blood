@@ -1,0 +1,96 @@
+/// The last look at the website before it can be published: `blood run ding.final.main -- build/site`, which site/stamp.sh
+/// ends with. It reads the finished files and not what they were made from, so it also finds what another step got wrong.
+namespace ding.final
+
+/// The files that people or programs read.
+const KINDS: [str; 7] = [".html", ".xml", ".json", ".js", ".css", ".webmanifest", ".svg"]
+
+/// The SHA-256 of each file, in the same order. None at all if one of them can't be read.
+fn sums(files: Vec<str>) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    if files.is_empty() { return [] }
+    let cmd = std.sys.command("/usr/bin/shasum")
+    cmd.args = ["-a", "256", "--"]
+    for f in files { cmd.args.push(f.clone()) }
+    let said = try { std.sys.Process.run(cmd)? } catch { std.sys.Nonzero { .. } => return [], e => fail e }
+    [l.split(" ")[0].clone() for l in said.stdout.lines()]
+}
+
+/// A file that has to be the download of a release.
+struct Due { file: str, of: u64 }
+
+/// Everything that is wrong with the website in `dir`, which has the downloads of `b`. Empty when all is well.
+pub fn problems(dir: str, b: ding.releases.Listing) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<str> = []
+
+    // The downloads are the recorded ones, byte for byte.
+    let due: Vec<Due> = []
+    for i in 0..b.releases.len() {
+        let r = b.releases[i]
+        let .Some(path) = ding.links.local(r.url) else { out.push("${r.version} isn't downloaded from this website: ${r.url}"); continue }
+        due.push(.{ file: std.path.join(dir, path[1..path.len()].clone()), of: i })
+    }
+    for (latest, name) in [(b.latest.stable.clone(), "Ding.dmg"), (b.latest.nightly.clone(), "Ding-Nightly.dmg")] {
+        let file = std.path.join(dir, name)
+        if latest is .Some(v) {
+            if ding.agree.find(b, v) is .Some(i) { due.push(.{ file: move file, of: i }) } else { out.push("$name should be $v, which isn't listed") }
+        } else if std.sys.Fs.exists(file)? { out.push("$file is there, but no such version is") }
+    }
+    let files: Vec<str> = []
+    let want: Vec<str> = []
+    for d in due {
+        if !std.sys.Fs.exists(d.file)? { out.push("${d.file} is missing"); continue }
+        if std.sys.Fs.stat(d.file)?.len != b.releases[d.of].size_bytes { out.push("${d.file} hasn't the recorded size") }
+        files.push(d.file.clone())
+        want.push(b.releases[d.of].sha256.clone())
+    }
+    let have = sums(files)?
+    for i in 0..files.len() {
+        if i >= have.len() || have[i] != want[i] { out.push("${files[i]} hasn't the recorded checksum") }
+    }
+
+    // What the pages say.
+    let known = [r.sha256.clone() for r in b.releases]
+    for page in ["index.html", "releases/index.html", "changelog/index.html", "changelog.xml"] {
+        let path = std.path.join(dir, page)
+        if !std.sys.Fs.exists(path)? { out.push("$path is missing"); continue }
+        let text = std.sys.Fs.read_text(path)?
+        let wrong = match page { "index.html" => ding.claims.home(text, b), "releases/index.html" => ding.claims.releases(text, b), "changelog/index.html" => ding.claims.changelog(text, b), _ => ding.claims.feed(text, b) }
+        for w in wrong { out.push(w.clone()) }
+    }
+    for f in std.fs_ops.walk_dir(dir)? {
+        if f.is_dir || !KINDS.any({ k => f.path.ends_with(k) }) { continue }
+        let path = if std.sys.Fs.exists(f.path)? { f.path.clone() } else { std.path.join(dir, f.path) }
+        let text = std.sys.Fs.read_text(path)?
+        if ding.links.names_repository(text) { out.push("$path names the private repository, or another one on GitHub") }
+        if ding.links.is_sample(text) || text.contains("class=\"sample\"") { out.push("$path has sample data in it") }
+        if text.contains("<!-- fill:") { out.push("$path has a part that wasn't filled in") }
+        // The list itself has the addresses of all versions, and says which were withdrawn.
+        if !path.ends_with("/releases.json") { for v in ding.offers.withdrawn(b, text) { out.push("$path leads to the download of $v, which was withdrawn") } }
+        // Other files name addresses too, but nobody follows them from there.
+        if !path.ends_with(".html") && !path.ends_with(".xml") { continue }
+        for word in ding.claims.images(text) {
+            let to = ding.claims.file(word)
+            if !ding.claims.is_address(to) { continue }
+            let there = if ding.links.local(to) is .Some(at) { std.sys.Fs.exists(std.path.join(dir, at[1..at.len()].clone()))? } else { false }
+            if !there { out.push("$path leads to $to, which isn't there") }
+        }
+        if !path.ends_with(".html") { continue }
+        for sum in ding.claims.checksums(text) { if !known.contains(sum) { out.push("$path shows the checksum $sum, which no version has") } }
+    }
+    out
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 {
+            std.sys.Stdio.eprintln("which copy of the website? site/stamp.sh makes one in build/site")
+            return 2
+        }
+        let read = ding.releases.read(std.sys.Fs.read_text("releases/releases.json")?)
+        let wrong = read.problems.clone()
+        if wrong.is_empty() { wrong = problems(args[0], read.listing)? }
+        for w in wrong { std.sys.Stdio.eprintln(w) }
+        if wrong.is_empty() { 0 } else { 1 }
+    }
+}

@@ -26,7 +26,7 @@ start, because Ding isn't notarised yet: allow it in System Settings → Privacy
 
 That is the stable version. **Ding Nightly** is for trying what comes next: built from the newest state of `main`, with an icon and to-dos of its
 own, so it can be installed beside Ding. The first nightly isn't out yet. Neither of the two updates itself.
-[docs/releasing.md](docs/releasing.md) says where all versions are listed.
+[CHANGELOG.md](CHANGELOG.md) says what changes, and [docs/releasing.md](docs/releasing.md) where all versions are listed.
 
 ## How fast it is
 
@@ -77,7 +77,7 @@ More about each part: [architecture](docs/architecture.md), [building](docs/buil
 | `art/`  | The icon, the wallpapers and the sounds, all made in code                     |
 | `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the title bar and accent colour, menus, Quick Add's corners, the print dialog, files dropped on the window, photos made small, sounds played at once |
 | `site/` | The website                                                                   |
-| `tools/`| `ding.shot.main` draws screenshots and `ding.quick_shot.main` those of Quick Add, `ding.paper.main` writes a printed list as a PDF, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork, `ding.release.main` keeps `releases/releases.json` |
+| `tools/`| `ding.shot.main` draws screenshots and `ding.quick_shot.main` those of Quick Add, `ding.paper.main` writes a printed list as a PDF, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork, `ding.pages.main` fills the release page and the changelog, `ding.release.main` keeps `releases/releases.json` |
 | `docs/` | What we build towards, and the pictures above                                 |
 
 `main.blood` ties it together: windows, menus, saving, sound and reminders. Which action makes which sound is in
@@ -100,7 +100,28 @@ The images aren't in Git, so a deploy from the repository would replace the site
 
 `blood run --release ding.artwork.main -- DIR` draws the site's icons, and `./art/preview.sh` the picture that links to it
 show. The opening picture is the app's Night lake, painted 3600 × 2250 and cut twice as `site/img/night-lake-*.webp`: wide
-with the moon beside the headline, and tall without it for phones. A new domain has to be written into `index.html`, `robots.txt` and `sitemap.xml`.
+with the moon beside the headline, and tall without it for phones. A new domain has to be written into the pages, `robots.txt`, `sitemap.xml` and
+`tools/links.blood`.
+
+### The release page and the changelog
+
+What changed is written once, by hand, in `CHANGELOG.md`: under "Unreleased" as soon as it's on `main`, for the people who
+use Ding and only if they would notice. For a release that part gets the version and the day. `blood run ding.changelog.main --
+notes 0.2.0` prints it the way `releases/releases.json` keeps it, next to size, checksum and address of the download.
+
+`/releases/`, `/changelog/` and the feed are made from these two files by `ding.pages.main`, which `site/stamp.sh` calls. Their
+frames are in `site/releases/` and `site/changelog/`. The opening page gets the macOS it asks for from there too. `blood test`
+fails, and nothing is published, if a stable release has no notes (a nightly may have none) or the two files disagree.
+Only a nightly or a way back puts a newer list into the pages that are online already, and then its notes are shown.
+
+`ding.final.main` then looks at the finished files: every download has to be the recorded one, what a page says about a version
+has to be true of that very version, and nothing may lead to this repository or to the download of a withdrawn version. Notes
+can link to downloads, and lose those links by themselves when a version is withdrawn. To see the pages with more versions than there
+are, with made-up ones from `tools/sample`:
+
+    rm -rf build/sample && mkdir -p build && cp -R site build/sample
+    blood run ding.pages.main -- build/sample tools/sample
+    python3 -m http.server -d build/sample
 
 ## Releases
 
