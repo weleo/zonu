@@ -14,7 +14,7 @@ cp -R site/. "$out"
 cp build/Ding.dmg "$out/Ding.dmg"
 
 version=$(sed -n 's/^ *version: "\(.*\)"$/\1/p' package.blood)
-size=$(stat -f %z build/Ding.dmg | awk '{ printf "%.1f MB", $1 / 1000000 }')
+size=$(blood run ding.size.main -- "$(stat -f %z build/Ding.dmg)")
 grep -q "Version $version · $size " site/index.html || {
   echo "site/index.html should say: Version $version · $size" >&2; exit 1
 }
@@ -38,4 +38,8 @@ stamp() {
 }
 stamp *.css *.js
 stamp index.html */index.html
+cd - > /dev/null
+
+# Downloads, checksums and links as people will get them. Anything wrong stops the publication.
+blood run ding.final.main -- "$out"
 echo "$out: Ding $version, $size, SHA-256 $sum"
