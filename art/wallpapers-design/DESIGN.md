@@ -62,9 +62,17 @@ High-quality JPEGs are available for [Linen](review/scene-12.jpg) and [Graphite]
 
 The Linen light-mode bar uses a darker backing, leaving the wallpaper untouched. Its Add hint measured **8.12∶1**, previously 4.86∶1. For each x from 518 through 838, compare the brightest stroke at y=128…158 with the bar at y=119 using linearised sRGB relative luminance and a 0.05 offset. Take the 90th percentile. This estimates strong strokes in this capture. Antialiasing and font choices affect individual pixels.
 
-## Provisional release cost
+## Estimate against main at `f6361e1`
 
-Historical arm64 release comparison from `6dc7d28`, before refining B and replacing Graphite. No release profiling was repeated. The main checkout at that point (`72c12c9`) contains backup work absent from this branch. The common base (`7855174`) is the better measure of wallpaper cost alone.
+Budget roughly **30–40 kB more compressed** and **50 kB more executable** than main. These are estimates from the paired comparison below. The merged branch has had no new release build, packaging or performance trial.
+
+The app keeps #22’s single shared Metal wall and 32-row uploads. Counting RGBA textures, main holds 7.67 MiB for the wall and six permanent previews. This branch holds **6.10 MiB** with the picker closed and **6.83 MiB** while it is open. The saving at rest is 1,641,600 bytes. Physical process memory varies with the allocator and compositor.
+
+During painting the native path uses a 204,800-byte strip. Night lake recreates the reflected rows needed by the current strip after those rows have left for Metal. At 1600 × 1000 its largest source interval spans 178 rows, or 1,139,200 bytes. Including 38,400 bytes of contours and the output strip, temporary pixel and profile storage peaks near **1.32 MiB**. There is no second full CPU wallpaper on this path. A scene change may briefly keep both old and new textures.
+
+## Earlier release comparison
+
+Historical arm64 release comparison from `6dc7d28`, before refining B and replacing Graphite. No release profiling was repeated. The main checkout at that point (`72c12c9`) contained backup work absent from the design build at that point. The common base (`7855174`) is the better measure of wallpaper cost alone.
 
 | Bytes | Common base, earlier reading | Main then | Design then |
 |---|---:|---:|---:|
@@ -72,13 +80,15 @@ Historical arm64 release comparison from `6dc7d28`, before refining B and replac
 | gzip -9nc | 2,203,647 | 2,277,301 | 2,235,125 |
 | Estimated compressed download | 2,636,599 | 2,710,253 | 2,668,077 |
 
-The measured design executable was 83,104 bytes smaller than that main build and 49,728 bytes larger than its own base. The estimated download is 42,176 bytes below the measured main build. Budget **+31,478 bytes** for the wallpapers on an otherwise equivalent build, or approximately **2,741,731 bytes** with the measured main build’s other changes. The estimate adds compressed executable differences to the 0.2.0 manifest’s DMG size. Packaging and signing may change it. No DMG was made. Only the Blood painters ship. Their combined source including the catalogue is 48,934 bytes after the refinements.
+Against its own base, that design added 49,728 executable bytes and 31,478 compressed bytes. The estimate adds compressed executable differences to the 0.2.0 manifest’s DMG size. Packaging and signing may change it. No DMG was made. Only the Blood painters ship. The review images stay outside the app.
 
 One sample of macOS physical footprint per scratch launch, 2.5 seconds after starting each release executable on its default window, gave 90,178,568 bytes (86.00 MiB) on main and 87,639,072 bytes (83.58 MiB) here. This is a single observation on different code bases. The predictable saving is the 1.566 MiB of previously permanent previews.
 
 ## Memory and framing
 
 Keep one 1600 × 1000 wall, painted on the launch fork. Only the selected scene paints at launch. Opening the picker adds seven 216 × 126 RGBA previews of 108,864 bytes each, totalling 0.727 MiB. Dismissal releases all seven. Only one preview is painted at a time. Linen uses no separate scratch array. Graphite uses 19,200 bytes at width 1600. At width 1600 the tree uses 32,000 bytes of hill profiles, Night lake 38,400 bytes and Dunes up to 243,200 bytes.
+
+The sizing table below models the full-frame fallback and offscreen proofs, in MiB. The native Metal path uses the strip budget above.
 
 | Resolution | Wall MiB | Lake scratch | Max scratch | Wall + picker | Change with picker |
 |---|---:|---:|---:|---:|---:|
