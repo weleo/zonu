@@ -60,7 +60,8 @@ image, adds it to the site and publishes both. The image isn't in Git, so a depl
 replace the site with one that has no download. `vercel.json` in the root turns those deploys off.
 
 `blood run --release ding.artwork.main -- DIR` draws the site's icons, and `./art/preview.sh` the picture that links to it
-show. A new domain has to be written into `index.html`, `robots.txt` and `sitemap.xml`.
+show. The opening picture is the app's Night lake, painted 3600 × 2250 and cut twice as `site/img/night-lake-*.webp`: wide
+with the moon beside the headline, and tall without it for phones. A new domain has to be written into `index.html`, `robots.txt` and `sitemap.xml`.
 
 ## Known limits
 

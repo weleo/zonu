@@ -84,10 +84,12 @@ reset.addEventListener('click', () => {
 // Keep the current picture in place until the latest choice is ready to paint.
 const scenes = document.querySelector('.scenes')
 const wall = document.querySelector('.wall')
+const night = wall.firstElementChild
 let wanted
 scenes.hidden = false
 for (const button of scenes.children) {
-  const image = new Image()
+  const first = button === scenes.firstElementChild
+  const image = first ? night.querySelector('img') : new Image()
   image.alt = ''
   function load() {
     if (!image.src) image.src = button.dataset.src
@@ -106,7 +108,7 @@ for (const button of scenes.children) {
     if (wanted !== button) return
     scenes.querySelector('[aria-pressed=true]').ariaPressed = false
     button.ariaPressed = true
-    wall.classList.toggle('shade', button !== scenes.firstElementChild)
-    wall.replaceChildren(image)
+    wall.classList.toggle('shade', !first)
+    wall.replaceChildren(first ? night : image)
   })
 }
