@@ -27,8 +27,8 @@ this page says how the parts work together and which rules hold.
 
 So nearly everything can be tested without a window, a disk or a clock. [data-format.md](data-format.md) says how to-dos are saved.
 
-The state is changed, drawn and saved on the main thread. Three things happen beside it, so that no window waits for them: painting the first
-wallpaper while the window opens, making previews of pictures, and playing sounds, which `mac/sound.m` does in a queue of its own. macOS
+The state is changed, drawn and saved on the main thread. Four things happen beside it, so that no window waits for them: painting the first
+wallpaper while the window opens, making previews of pictures, checking and writing backups, and playing sounds, which `mac/sound.m` does in a queue of its own. macOS
 may use more threads by itself.
 
 ## Languages

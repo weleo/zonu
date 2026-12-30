@@ -30,7 +30,8 @@ Every text of the app stands in `core/words.blood`, the English and the German o
 - Swiss Standard German: always **ss**, quotes like «this», a space that doesn't break before "…", 5’000, 17:30.
 - **du**, never "Sie". Short, warm, and how people talk: "Hak das hier ab und hör hin".
 - A to-do is a **To-do**, plural **To-dos**. You **hakst** one **ab**; it's then **erledigt**. A subtask is a **Schritt**, the Inbox the
-  **Eingang**, a star a **Stern**, Quick Add the **Schnelleingabe**.
+  **Eingang**, a star a **Stern**, Quick Add the **Schnelleingabe**. A backup is a **Backup**, and what is kept
+  before a restore is called **Vor dem Wiederherstellen**.
 - Menus and buttons take Apple's own words where it has some: Ablage, Widerrufen, Einsetzen, Einstellungen.
 
 ## Search and link preview

@@ -17,6 +17,9 @@ Zonu was called Ding until 0.1.0. What that version had is in
   choose for Zonu in System Settings → General → Language & Region.
 - Dates in German may also come first, and repeats have more words: “Morgen Grosi anrufen”, “Jeden Montag Pflanzen
   giessen”, “Am Montag Zahnarzt um 17 Uhr”.
+- Zonu keeps backups on your Mac. Choose File → Restore from Backup… to bring back your lists and settings.
+  It keeps a copy of what you have now, so you can go back.
+- If your to-do file is damaged, Zonu keeps it aside and offers the latest good automatic backup.
 
 ### Fixed
 

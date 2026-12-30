@@ -18,7 +18,7 @@ pub fn closed() -> Vec<str> needs { std.sys.Env } {
 /// The folder with the to-dos, for as long as the app runs. Zonu goes by its path, so that it can be put back from a
 /// backup meanwhile. A nightly holds on to the folder itself.
 pub linear enum Home {
-    Zonu { dir: str, lock: std.sys.Fs.Lock }
+    Zonu { dir: str, place: str, lock: std.sys.Fs.Lock }
     Nightly { nest: zonu.nightly.Nest, closed: Vec<str> }
 }
 
@@ -43,7 +43,7 @@ pub fn Home.enter(c: zonu.Channel, dir: str) -> Home needs { std.sys.Env, std.sy
         if std.sys.Fs.exists(std.path.join(at, zonu.nightly.MARK)) ?? true { fail zonu.nightly.Refused { why: "$at belongs to Zonu Nightly" } }
     }
     match try std.sys.Fs.try_lock_path(file(dir)) {
-        .Ok(.Some(lock)) => .Zonu { dir: dir.clone(), lock: move lock }
+        .Ok(.Some(lock)) => .Zonu { dir: dir.clone(), place: move place, lock: move lock }
         .Ok(.None) => fail zonu.nightly.Refused { why: "already running" }
         .Err(e) => fail zonu.nightly.Refused { why: "can't lock $dir: ${e.kind}" }
     }
@@ -53,14 +53,22 @@ fn refused(dir: str, why: str) -> zonu.nightly.Refused { zonu.nightly.Refused { 
 
 pub fn Home.leave(move h: Home) needs { std.sys.Fs, std.os.Libc } {
     match move h {
-        .Zonu { dir: _, lock } => std.sys.Fs.Lock.release(move lock)
+        .Zonu { lock, .. } => std.sys.Fs.Lock.release(move lock)
         .Nightly { nest, closed: _ } => zonu.nightly.Nest.leave(move nest)
     }
 }
 
 pub fn Home.load(h: Home, l: zonu.Lang, today: i64, minute: i64) -> Opened needs { std.sys.Fs, std.os.Libc } {
     match h {
-        .Zonu { dir, .. } => load(l, dir, today, minute)
+        .Zonu { dir, .. } => {
+            let opened = load(l, dir, today, minute)
+            if opened is .Damaged { .. } {
+                let d = std.os.DirFd.open_dir(dir) catch { e => return .Closed { why: "${e.code}" } }
+                defer std.os.DirFd.close_quiet(move d)
+                d.sync() catch { e => return .Closed { why: "${e.code}" } }
+            }
+            move opened
+        }
         .Nightly { nest, .. } => nest.load(l, today, minute)
     }
 }
@@ -116,7 +124,9 @@ pub fn file(dir: str) -> str { std.path.join(dir, "zonu.json") }
 
 pub enum Opened {
     Book { book: zonu.Book }
-    /// The file made no sense. It was kept as `kept` and a new book started.
+    /// A previous quarantine may have been interrupted before restore.
+    Missing
+    /// The unreadable file was kept as `kept`.
     Damaged { kept: str }
     /// The file is there but can't be read, so nothing may be written over it.
     Closed { why: str }
@@ -126,7 +136,10 @@ pub fn load(l: zonu.Lang, dir: str, today: i64, minute: i64) -> Opened needs { s
     let path = file(dir)
     let text = try { std.sys.Fs.read_text(path)? } catch {
         std.sys.IoError { kind, .. } => {
-            if kind is .NotFound { return .Book { book: starter(l, .Stable, today, minute) } }
+            if kind is .NotFound && !(std.sys.Fs.exists(path) ?? true) {
+                if std.sys.Fs.exists(std.path.join(dir, "Backups")) ?? false { return .Missing }
+                return .Book { book: starter(l, .Stable, today, minute) }
+            }
             return .Closed { why: "$kind" }
         }
         std.Malformed { .. } => return set_aside(dir, minute)
@@ -140,16 +153,21 @@ pub fn load(l: zonu.Lang, dir: str, today: i64, minute: i64) -> Opened needs { s
 /// The book in the `text` of a file, or nothing if that makes no sense.
 pub fn parse(text: str) -> Option<zonu.Book> {
     let book = (try std.json.decode<zonu.Book>(text)).ok()?
+    // Every field has a default, so even {} would otherwise look like a new book.
+    if book.lists.is_empty() && book.todos.is_empty() { return .None }
     book.mend()
+    if book.next_id == std.u64.MAX { return .None }
     .Some(move book)
 }
 
-/// What a file that can't be read is called from then on.
-pub fn damaged_name(minute: i64) -> str { "zonu-damaged-$minute.json" }
-
 fn set_aside(dir: str, minute: i64) -> Opened needs { std.sys.Fs } {
-    let kept = std.path.join(dir, damaged_name(minute))
     try {
+        let kept = std.path.join(dir, "zonu-damaged-$minute.json")
+        let n: u64 = 0
+        while std.sys.Fs.exists(kept)? {
+            n += 1
+            kept = std.path.join(dir, "zonu-damaged-$minute-$n.json")
+        }
         std.sys.Fs.rename(file(dir), kept)?
         .Damaged { kept: move kept }
     } catch { e => .Closed { why: "${e.kind}" } }
