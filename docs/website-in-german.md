@@ -21,6 +21,7 @@ The German is written afresh, not translated word by word. All of it is in [copy
 Change both. `./site/stamp.sh` compares the finished pages (`tools/twins.blood`) and publishes nothing if
 
 - a page is missing in one language, or the two are built from different tags, or one of them has no text, field content or label where the other one has some
+- a headline or introduction isn't word for word what was decided, which is `SAID` in `tools/twins.blood`
 - a page loads the words, the preview picture or the manifest of the other language
 - a sentence of a draft is in any finished file, also in a script or a description. Five of its words in a row are enough. Drafts stand in `copy.md` between `<!-- draft -->` and `<!-- /draft -->`
 - something on the German page is still the English text, also in an `alt`, an `aria-label` or the field to try, or has a ß or “ ”

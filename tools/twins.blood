@@ -11,6 +11,15 @@ const FREE: [str; 4] = ["wbr", "br", "em", "i"]
 const WORDS: str = "/deutsch.js"
 /// What people read or hear without it being the text of a tag, such as what stands in a field before they type.
 const SPOKEN: [str; 10] = ["alt", "aria-label", "title", "placeholder", "value", "label", "aria-description", "aria-valuetext", "aria-placeholder", "aria-roledescription"]
+/// The headlines and introductions that were decided on, tag by tag. A part of one that is gone would still look like a sentence.
+const SAID: [(str, str, str); 6] = [
+    ("/", "h1", "Open in no time."),
+    ("/", "p", "A tiny, fast to-do list for the Mac. No account needed, and your to-dos stay on your Mac."),
+    ("/", "p", "zo . nu Small, fast, and yours."),
+    ("/de/", "h1", "Im Nu offen."),
+    ("/de/", "p", "Eine kleine, schnelle To-do-Liste für den Mac. Ohne Konto, und deine To-dos bleiben auf deinem Mac."),
+    ("/de/", "p", "zo . nu Klein, schnell und deins."),
+]
 /// What is the same in every language: names, and words that German has too.
 const SAME: [str; 14] = ["Zonu", "Nightly", "Leonard", "Weise", "Blood", "Fernsehturm", "Mac", "Chip", "Version", "Download", "System", "SHA-256", "control", "option"]
 
@@ -205,6 +214,9 @@ pub fn look(all: Vec<zonu.sitemap.Page>) -> Vec<str> {
             if [b.get("lang") ?? "" for b in all[i].bits if b.name == "html"] != ["en"] { out.push("$at has to say <html lang=\"en\">") }
             continue
         }
+        for (on, tag, words) in SAID {
+            if on == at && ![1u8 for k in 0..all[i].bits.len() if all[i].bits[k].name == tag && zonu.html.inside(all[i].bits, k) == words].any({ _ => true }) { out.push("$at has to say: $words") }
+        }
         check_head(all[i], mut out)
         check_scripts(all[i], mut out)
         check_links(all[i], all, mut out)
@@ -227,53 +239,55 @@ const ROW: u64 = 5
 /// No tag is longer. What looks like one and goes on for longer is a sign in a script, as in `i < n`.
 const TAG: u64 = 600
 
+/// The number that `text` is, or 128 for all that is no ASCII. Zeros may stand in front of it.
 priv fn number(text: str, base: i64) -> i64 {
     let out: i64 = 0
-    for i in 0..std.num.min(text.len(), 7) {
-        let b = std.text.ascii_lower(text.byte(i))
-        out = out * base + (if b >= 'a' { b.to_i64() - 87 } else { b.to_i64() - 48 })
+    for c in std.bytes.of_str(text) {
+        let b = std.text.ascii_lower(c)
+        out = std.num.min(out * base + (if b >= 'a' { b.to_i64() - 87 } else { b.to_i64() - 48 }), 128)
     }
     out
 }
 
 priv fn is_hex(b: u8) -> bool { let l = std.text.ascii_lower(b); l >= '0' && l <= '9' || l >= 'a' && l <= 'f' }
 
-/// The sign at `at` and where the next one begins, also if it is written as a code: `&lt;`, `&#105;`, `\u003c`, `\n`. What
-/// isn't ASCII is 0.
+/// The sign at `at` and where the next one begins, also if it is written as a code: `&lt;`, `&#68;`, `&#x44`, `\u003c`, `\n`,
+/// `%44`. What isn't ASCII is 0.
 priv fn sign(text: str, at: u64) -> (u8, u64) {
     let b = text.byte(at)
     let i = at + 1
-    let end = i
-    let base: i64 = 10
+    let base: i64 = 16
+    // How many digits the code has at most, and whether something closes it.
+    let most: u64 = 2
+    let close: u8 = 0
     if b == '&' {
         // The feed has codes of codes.
         while text[i..].starts_with("amp;") { i += 4 }
         if text[i..].starts_with("lt;") { return ('<', i + 3) }
         if text[i..].starts_with("gt;") { return ('>', i + 3) }
-        let plain = !text[i..].starts_with("#")
-        if !plain { i += 1 }
-        if !plain && (text[i..].starts_with("x") || text[i..].starts_with("X")) { i += 1; base = 16 }
-        end = i
-        while end < text.len() && end < i + 8 && std.text.is_ascii_alnum(text.byte(end)) { end += 1 }
-        if end == i || end >= text.len() || text.byte(end) != ';' { return (b, at + 1) }
-        // A letter with a name, such as &uuml;, is none of ours.
-        if plain { return (0, end + 1) }
+        if !text[i..].starts_with("#") {
+            // A letter with a name, such as &uuml;, is none of ours.
+            let end = i
+            while end < text.len() && end < i + 8 && std.text.is_ascii_alnum(text.byte(end)) { end += 1 }
+            return if end > i && end < text.len() && text.byte(end) == ';' { (0, end + 1) } else { (b, at + 1) }
+        }
+        i += 1
+        if text[i..].starts_with("x") || text[i..].starts_with("X") { i += 1 } else { base = 10 }
+        most = 40
+        close = ';'
     } else if b == '\\' && i < text.len() {
         let kind = text.byte(i)
-        if kind != 'u' && kind != 'x' { return (0, if "nrtbfv0".contains(text[i..i + 1]) { i + 1 } else { i }) }
+        if kind != 'u' && kind != 'x' { return (0, if std.bytes.of_str("nrtbfv0").any({ x => x == kind }) { i + 1 } else { i }) }
         i += 1
-        base = 16
-        let long = kind == 'u' && text[i..].starts_with("{")
-        if long { i += 1 }
-        let most: u64 = if long { 6 } else if kind == 'u' { 4 } else { 2 }
-        end = i
-        while end < text.len() && end < i + most && is_hex(text.byte(end)) { end += 1 }
-        if end == i { return (0, i) }
-        let n = number(text[i..end], base)
-        return (if n < 128 { n.to_u8() } else { 0 }, if long { end + 1 } else { end })
-    } else { return (if b < 128 { b } else { 0 }, i) }
+        if kind == 'u' { most = 4 }
+        if kind == 'u' && text[i..].starts_with("{") { i += 1; most = 40; close = '}' }
+    } else if b != '%' { return (if b < 128 { b } else { 0 }, i) }
+    let end = i
+    while end < text.len() && end < i + most && is_hex(text.byte(end)) && (base == 16 || text.byte(end) <= '9') { end += 1 }
+    if end == i || b == '%' && end < i + 2 { return (0, i) }
     let n = number(text[i..end], base)
-    (if n < 128 { n.to_u8() } else { 0 }, end + 1)
+    // Browsers also read a code that nothing closes.
+    (if n < 128 { n.to_u8() } else { 0 }, if close != 0 && end < text.len() && text.byte(end) == close { end + 1 } else { end })
 }
 
 /// Where the tag that begins with the `<` before `from` is over. `from` if it is only a sign.
@@ -337,6 +351,11 @@ pub fn leaked(text: str, drafts: Vec<str>) -> Vec<str> {
 
 priv fn is_in(text: str, row: str) -> bool {
     let first = row.byte(0)
-    for i in 0..text.len() { if std.text.ascii_lower(text.byte(i)) == first && follows(text, i, row) { return true } }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        // The first letter may be a code, too.
+        if b == '&' || b == '\\' || b == '%' { b = sign(text, i).0 }
+        if std.text.ascii_lower(b) == first && follows(text, i, row) { return true }
+    }
     false
 }

@@ -18,13 +18,10 @@ window.deutsch = (() => {
   // "Training jeden Werktag" and then a time: half of it would be worse than nothing.
   const HALB = /(?:^|\s)(?:jede[nrs]?|alle)(?: \S+){0,2} (?:\S*tage?|mittwoch|wochen?|wochenende|monate?|jahre?|stunden?|minuten?|morgen|abend)$/i
   const SPANNE = new RegExp(`(?:^|${tage}|\\d\\S*)\\s*[-\u2013\u2014]$`, 'i')
-  // Dates that only the app can read, as in quick.js, which looks for those in digits: "Am 3. Januar Zahnarzt um 9".
-  const MONAT = '(?:jan(?:uar)?|jänner|feb(?:ruar|er)?|märz?|apr(?:il)?|mai|juni?|juli?|aug(?:ust)?|sept?(?:ember)?|okt(?:ober)?|nov(?:ember)?|dez(?:ember)?)'
-  const ENDE = '(?![\\wäöüß])'
-  const DATUM = `(?:^|[^\\wäöüß.])(?:\\d\\d?[ .,-]*${MONAT}|${MONAT}[ .,-]*\\d+|(?:${tage}|sonnabend)(?:${teile})?|${naechst} woche|in \\S+ (?:minute|stunde|tag|woche|monat|jahr)(?:e?n)?)${ENDE}(?:,? \\d{4})?[.,;:!)]*`
-  const KURZ = '(?:mo|di|mi|do|fr|sa|so)'
-  const WOCHENTAG = new RegExp(`(?:^|[\\s-])${KURZ}\\.?$`, 'i')
-  const VAGE = new RegExp(`^${KURZ}[.,:]? |(?:\\(|(?:^|\\s)(?:am|ab|bis|vom|jeden) )(?:${KURZ}${ENDE}|\\d\\d?\\.)|(?:^|[\\s(])(?:(?:im|anfang|mitte|ende) ${MONAT}${ENDE}|(?:heute|(?:über)?morgen|(?:${naechst}|diese[ns]?|am) (?:wochenende|monat|jahr))${ENDE}|\\d+\\.$)`, 'i')
+  // As CALENDAR and DATED in quick.js, which also looks at the numbers.
+  const MONAT = '(jan(uar)?|jänner|feb(ruar|er)?|märz?|apr(il)?|mai|juni?|juli?|aug(ust)?|sept?(ember)?|okt(ober)?|nov(ember)?|dez(ember)?)'
+  const KALENDER = new RegExp(`(^|[^a-zà-ÿ])(${MONAT}|(${tage}|sonnabend)(${teile}|s)?|mo|di|mi|do|fr|sa|so|heute|(über)?morgens?|tag(e[ns]?|s)?|(werk|wochen|feier|arbeits)tag(e[ns]?|s)?|\\S*(täg|wöchent|monat|jähr)lich\\S*|wochen?|wochenenden?|(monat|jahr|quartal)(e[ns]?|s)?(ende|anfang|beginn)?|kw|jede[mnrs]?|(über)?nächste[mnrs]?|kommende[mnrs]?|frühling|sommer|herbst|ostern|pfingsten|auffahrt|advent|weihnachten|silvester|neujahr|ab|bis|seit|in \\S+ (stunde|minute)n?|(ers|zwei|drit|vier|fünf|sechs|sieb|ach|neun|elf|zwölf|\\S*zehn|\\S+igs)ten|\\d+te[nr]?)(?![a-zà-ÿ])|(^|[\\s(])(am|vo[mnr]|zu[mr]|im|de[mnr]|nach|vor|um|gegen) \\W*\\d`, 'i')
+  const DATUM = new RegExp(`(^|[^a-zà-ÿ])(${MONAT}|(${tage})(${teile})?|mo|di|mi|do|fr|sa|so|${naechst} woche|\\d+\\.|\\d{4}|in \\S+ (tag|woche|monat|jahr)(e?n)?)[.,;:!)]*$`, 'i')
   const zahlen = wort => ZAHLEN.indexOf(wort) + 1 || Number(wort)
 
   return {
@@ -41,9 +38,8 @@ window.deutsch = (() => {
     stands(title, { day }) {
       if (OFFEN.test(title) || HALB.test(title) || SPANNE.test(title)) return false
       // "Morgen Zahnarzt um 9 Uhr" has its day in front, which only the app can read.
-      if ([TAG, VORAUS, JEDE].some(first => first.test(title.toLowerCase()))) return false
-      if (WOCHENTAG.test(title) || !day && VAGE.test(title)) return false
-      return !new RegExp(day ? `${DATUM}$` : DATUM, 'i').test(title)
+      if (DATUM.test(title) || [TAG, VORAUS, JEDE].some(first => first.test(title.toLowerCase()))) return false
+      return !((!day || day.days > 6 && !day.named || /^(jede[nrs]?|alle|am|ab|bis|seit|vom|zum|im|in) /i.test(title)) && KALENDER.test(title))
     },
     // The same as `phrase` in quick.js.
     phrase(rest, today) {

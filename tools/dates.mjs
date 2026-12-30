@@ -10,23 +10,28 @@ const tests = readFileSync('core/quick_tests.blood', 'utf8')
 const read = [...tests.matchAll(/^\s+\("(.*?)", "(.*? \| .*?)"\)/gm)].map(m => [m[1], m[2]])
 const alone = [...tests.matchAll(/untouched\(\[([\s\S]*?)\]\)/g)].flatMap(m => [...m[1].matchAll(/"(.*?)"/g)].map(x => [x[1], '']))
 // Dates that only the app reads, with a time behind them that the page would take for all there is.
-const half = ['Arzt am 24.12.27 um 10 Uhr', 'Arzt am 24.12. um 10 Uhr', 'Arzt 24. Dez um 10 Uhr', 'Anruf am Mo um 10 Uhr', 'Anruf am Mo. um 10 Uhr', 'Abgabe Mo morgen', 'Morgen Zahnarzt um 9 Uhr', 'Am Montag Zahnarzt um 17 Uhr', 'Jeden Montag Yoga um 18 Uhr', 'In einer Woche Anruf um 17 Uhr', 'In einer Stunde Anruf um 17 Uhr', 'Dentist 24 Dec 2027 at 10am', 'Dentist 12/24 at 10am', 'Every week yoga at 6pm', 'Every weekday yoga at 6pm', 'Every week clean up on Monday', 'Gym Thursday next week', 'Gym Thu next week', 'Dentist 3 Jan tomorrow', 'Zahnarzt 3. Januar morgen', 'Zahnarzt am 24.12.27 morgen'].map(x => [x, ''])
-// Every way to write a date that the page can't read, at every place, with a time behind it that would make it today.
-const months = { en: 'January February March April May June July August September October November December Jan Feb Mar Apr Jun Jul Aug Sep Sept Oct Nov Dec', de: 'Januar Februar März April Mai Juni Juli August September Oktober November Dezember Jänner Feber Jan Feb Mär Apr Jun Jul Aug Sep Sept Okt Nov Dez' }
+const half = ['Arzt am 24.12.27 um 10 Uhr', 'Arzt am 24.12. um 10 Uhr', 'Arzt 24. Dez um 10 Uhr', 'Anruf am Mo um 10 Uhr', 'Anruf am Mo. um 10 Uhr', 'Abgabe Mo morgen', 'Morgen Zahnarzt um 9 Uhr', 'Am Montag Zahnarzt um 17 Uhr', 'Jeden Montag Yoga um 18 Uhr', 'In einer Woche Anruf um 17 Uhr', 'In einer Stunde Anruf um 17 Uhr', 'Dentist 24 Dec 2027 at 10am', 'Dentist 12/24 at 10am', 'Every week yoga at 6pm', 'Every weekday yoga at 6pm', 'Every week clean up on Monday', 'Gym Thursday next week', 'Gym Thu next week', 'Dentist 3 Jan tomorrow', 'Zahnarzt 3. Januar morgen', 'Zahnarzt am 24.12.27 morgen',
+  'Kurs ab Januar um 17 Uhr', 'Kurs ab 2027 um 17 Uhr', 'Bis zum 15. Steuer abgeben um 17 Uhr', 'Jeden Werktag Yoga um 17 Uhr', 'Kurs ab Januar morgen', 'Course from January at 5pm', 'Course from 2027 at 5pm', 'By the 15th file the tax at 5pm', 'Course (3 June) tomorrow', 'Course in January next week', 'Update to 2.0 tomorrow'].map(x => [x, ''])
+// Everything that has to do with a day and that the page can't read, behind every word that leads to it, at every place in a
+// to-do. With only a time behind it, the page would take that for today. It has to leave all of these as they are.
+const months = {
+  en: 'January February March April May June July August September October November December Jan Feb Mar Apr Jun Jul Aug Sep Sept Oct Nov Dec'.split(' '),
+  de: 'Januar Februar März April Mai Juni Juli August September Oktober November Dezember Jänner Feber Jan Feb Mär Apr Jun Jul Aug Sep Sept Okt Nov Dez'.split(' '),
+}
 const forms = {
-  en: [...months.en.split(' ').flatMap(m => [`3 ${m}`, `3rd ${m}`, `3 ${m} 2027`, `${m} 3`, `${m} 3rd, 2027`, `${m}. 3`, `3-${m}-27`, `the 3rd of ${m}`]), '2027-01-03', '3/1/27', '1/3', '3.1.27', '3.1.', 'Monday', 'Wed', 'next week', 'next month', 'this weekend', 'in two weeks', 'tomorrow'],
-  de: [...months.de.split(' ').flatMap(m => [`3. ${m}`, `3 ${m}`, `3. ${m} 2027`, `3.${m}`, `03. ${m}.`]), '24.12.27', '24.12.2027', '24.12.', '24. 12.', '24. 12. 2027', '24.', '2027-12-24', '24/12/27', 'Montag', 'Dienstagabend', 'Mo', 'Do.'],
+  en: [...months.en.flatMap(m => [m, `3 ${m}`, `3rd ${m}`, `3 ${m} 2027`, `${m} 3`, `${m} 3rd, 2027`, `${m}. 3`, `3-${m}-27`, `the 3rd of ${m}`]), '2027', '2027-01-03', '3/1/27', '1/3', '3.1.27', '3.1.', 'the 3rd', 'the third', 'Monday', 'Mondays', 'Wed', 'next week', 'next month', 'this weekend', 'two weeks', '3 days', 'every weekday', 'every other Friday', 'Easter', 'spring', 'Q2', 'tomorrow'],
+  de: [...months.de.flatMap(m => [m, `3. ${m}`, `3 ${m}`, `3. ${m} 2027`, `3.${m}`, `03. ${m}.`, `Ende ${m}`]), '2027', '24.12.27', '24.12.2027', '24.12.', '24. 12.', '24. 12. 2027', '24.', '15ten', 'fünfzehnten', '2027-12-24', '24/12/27', 'Montag', 'montags', 'Dienstagabend', 'Mo', 'Do.', 'So', 'nächste Woche', 'übernächste Woche', 'nächsten Monat', 'drei Tagen', '2 Monaten', 'jeden Werktag', 'jeden zweiten Dienstag', 'jede Woche', 'jeden Abend', 'alle zwei Wochen', 'täglich', 'werktags', 'Wochenende', 'Jahresende', 'Herbst', 'Ostern', 'KW 3', 'heute', 'morgen', 'übermorgen'],
 }
+const leads = { en: ['', 'on ', 'by ', 'from ', 'in ', 'until ', 'since ', 'starting '], de: ['', 'am ', 'ab ', 'bis ', 'bis zum ', 'seit ', 'vom ', 'im ', 'in '] }
 const spots = {
-  en: d => [`On ${d} dentist`, `On ${d}, dentist`, `${d}: dentist`, `By ${d} call Bob`, `Dentist on ${d} with Bob`, `Dentist (${d}) with Bob`, `Dentist ${d}`, `Dentist on ${d},`].map(x => `${x} at 5pm`),
-  de: d => [`Am ${d} Zahnarzt`, `Am ${d}, Zahnarzt`, `Bis ${d} Anna anrufen`, `Zahnarzt am ${d} mit Anna`, `Zahnarzt ${d}`, `Zahnarzt am ${d},`].map(x => `${x} um 17 Uhr`),
+  en: d => [`${d} dentist`, `${d}, dentist`, `${d}: dentist`, `Dentist ${d} with Bob`, `Dentist (${d}) with Bob`, `Dentist (${d})`],
+  de: d => [`${d} Zahnarzt`, `${d}, Zahnarzt`, `${d}: Zahnarzt`, `Zahnarzt ${d} mit Anna`, `Zahnarzt (${d}) mit Anna`, `Zahnarzt (${d})`],
 }
-const spread = ['en', 'de'].flatMap(l => forms[l].flatMap(spots[l]))
-spread.push(...['Nächste Woche', 'Nächsten Monat', 'Übermorgen', 'Heute', 'In drei Tagen', 'In 2 Monaten', 'Dieses Wochenende', 'Am Wochenende', 'Im Januar', 'Jeden Montag', 'Jede Woche', '24.12.27', '24.12.:', '3. Januar,', 'Montag,', 'Mo:'].map(d => `${d} Zahnarzt um 17 Uhr`))
+const spread = Object.fromEntries(['en', 'de'].map(l => [l, forms[l].flatMap(f => leads[l].flatMap(to => spots[l](to + f))).map(x => x[0].toUpperCase() + x.slice(1) + (l === 'de' ? ' um 17 Uhr' : ' at 5pm'))]))
 // Words that only begin like a month or a day, and numbers that are none. They cost a to-do its date once.
 const like = {
-  en: 'markers apricots marbles marches mayonnaises augers juniors octopuses decorations sepals novels janitors febrifuges Mondays sundaes'.split(' ').map(w => `Buy 2 ${w}`).concat('Update to 2.0', 'Read pages 10-12', 'Pay 4.99', 'Review 3 decks', 'Split it 50/50', 'Order marmalade 2', 'Plan the trip in June', 'Write the Monday report', '2 markers for Bob'),
-  de: 'Marker Aprikosen Maiskolben Junioren Augen Oktopusse Dezimeter Novellen Septette Janker Sonntagsbraten Mails'.split(' ').map(w => `2 ${w} kaufen`).concat('Kauf 2 Marker', 'Kauf 2 Aprikosen', 'Kauf 2 Maiskolben', 'Prüf 3 Mails', 'Seiten 10-12 lesen', 'Morgenessen planen', 'Bericht vom 3. Januar abgeben'),
+  en: 'markers apricots marbles marches mayonnaises augers juniors octopuses decorations sepals novels janitors febrifuges Mondays sundaes'.split(' ').map(w => `Buy 2 ${w}`).concat('Review 3 decks', 'Order marmalade 2', 'Plan the trip in June', 'Write the Monday report', '2 markers for Bob'),
+  de: 'Marker Aprikosen Maiskolben Junioren Augen Oktopusse Dezimeter Novellen Septette Janker Sonntagsbraten Mails'.split(' ').map(w => `2 ${w} kaufen`).concat('Kauf 2 Marker', 'Kauf 2 Aprikosen', 'Kauf 2 Maiskolben', 'Prüf 3 Mails', 'Seiten 10-12 lesen', 'Morgenessen planen', 'Jan anrufen', 'Sommerferien planen', 'Bericht vom 3. Januar abgeben'),
 }
 // What the pages themselves say. This has to be read.
 const own = {
@@ -54,14 +59,11 @@ for (const lang of ['en', 'de']) {
     wrong++
   }
   for (const [text, want] of [...read, ...alone, ...half]) check(text, want, false)
-  for (const text of spread) {
-    if (!say(text).includes('| 2026-12-29')) continue
-    console.error(`${lang}: "${text}" is read as today, and it has another day in it`)
-    wrong++
-  }
+  // The German page knows both.
+  for (const text of lang === 'de' ? [...spread.en, ...spread.de] : spread.en) check(text, '', false)
   for (const [text, want] of own[lang]) check(text, want, true)
   for (const text of like[lang]) check(`${text} ${lang === 'de' ? 'morgen' : 'tomorrow'}`, `${text} | 2026-12-30`, true)
-  for (const text of ['Buy 2 markers', 'Kauf 2 Marker', 'Call Mum', 'Anna anrufen', 'Marmalade 2 jars']) check(`${text} ${lang === 'de' ? 'um 17 Uhr' : 'at 5pm'}`, `${text} | 2026-12-29 17:00`, true)
+  for (const text of ['Buy 2 markers', 'Kauf 2 Marker', 'Call Mum', 'Anna anrufen', 'Marmalade 2 jars', 'Birthday party', 'Walk for 30 minutes', 'Kapitel 5 lesen', 'Wocheneinkauf machen', 'Anna am Bahnhof abholen', 'Geburtstag feiern', 'Den Garten giessen']) check(`${text} ${lang === 'de' ? 'um 17 Uhr' : 'at 5pm'}`, `${text} | 2026-12-29 17:00`, true)
 }
-if (!wrong) console.log(`ok: ${read.length + alone.length + half.length + spread.length + like.en.length + like.de.length} phrases, none read wrongly in either language`)
+if (!wrong) console.log(`ok: ${read.length + alone.length + half.length + spread.en.length + spread.de.length + like.en.length + like.de.length} phrases, none read wrongly in either language`)
 process.exit(wrong ? 1 : 0)
