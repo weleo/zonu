@@ -262,7 +262,7 @@ build() {
   # The notes are written by hand in CHANGELOG.md. A nightly has those of what comes next, if there are any.
   local notes='{"added":[],"changed":[],"fixed":[],"removed":[],"deprecated":[],"security":[]}'
   local part=unreleased; [ "$channel" = nightly ] || part=$version
-  if [ -f "$src/CHANGELOG.md" ] && (cd "$src" && blood run zonu.changelog.main -- notes "$part") > "$trash/notes"; then
+  if [ -f "$src/CHANGELOG.md" ] && (cd "$src" && blood run zonu.changelog.main -- notes "$part" 9>&-) > "$trash/notes"; then
     notes=$(cat "$trash/notes")
   elif [ "$channel" = stable ]; then fail "CHANGELOG.md at $tag has no notes for $version."
   else echo "No notes for this nightly."; fi
@@ -302,7 +302,7 @@ is() { [ "$2" = "$3" ] || fail "$1 is \"$2\" and should be \"$3\"."; echo "  $1:
 launch() {
   local log=$1 tenths=${ZONU_LAUNCH:-60}; shift
   local rules="(version 1)(allow default)(deny file-read-data file-write* (subpath \"$HOME/Library/Application Support/Zonu\"))"
-  env "$@" sandbox-exec -p "$rules" "$app/Contents/MacOS/$program" > "$log" 2>&1 & started=$!
+  env "$@" sandbox-exec -p "$rules" "$app/Contents/MacOS/$program" > "$log" 2>&1 9>&- & started=$!
   for ((i = 0; i < tenths; i++)); do kill -0 "$started" 2>/dev/null || break; sleep 0.1; done
   if kill -0 "$started" 2>/dev/null; then
     kill "$started"; wait "$started" 2>/dev/null || true; started=; return 0
@@ -446,6 +446,7 @@ out() { # MESSAGE
   fi
   say "$1"
   # GitHub only takes it if main is still where it was.
+  check_lock
   git push -q origin "$record:refs/heads/main" || echo "GitHub reports a failure. Looking at main there:" >&2
   git fetch -q origin main || fail "Can't see whether GitHub's main has it. Run this again."
   git merge-base --is-ancestor "$record" origin/main || fail "It isn't on GitHub's main. Nothing was published. Did somebody push meanwhile? Then run this again."

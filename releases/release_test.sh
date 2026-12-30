@@ -48,6 +48,10 @@ if [[ $url = https://github.com/weleo/zonu/releases/download/zonu-files/* ]]; th
   [ ! -f "$W/offline" ] || exit 6
   file=$W/github/${url##*/}
 fi
+if [ -f "$W/check_lock" ] && [ "$path" = Zonu.dmg ] && [ "$(cat "$W/current")" != 1 ]; then
+  touch "$W/checked_lock"
+  if /usr/bin/lockf -k -s -t 0 "$HOME/.zonu-releases/lock" true 9>&-; then touch "$W/unlocked"; fi
+fi
 # Without a network there is no code, only a failure.
 if [ -f "$W/no_network" ]; then [ -z "${says:-}" ] || printf 000; echo "curl: (6) Could not resolve host" >&2; exit 6; fi
 code=200; if [ -f "$W/unwell" ]; then code=503; elif [ -f "$file" ]; then cp "$file" "$out"; else code=404; fi
@@ -182,7 +186,7 @@ world() {
   project prj_zonu zonu; project prj_ding ding; project prj_else zonu team_else; domain site.test; domain www.site.test '.redirect = "site.test"'
   export HOME=$W/home PATH=$bin:/usr/bin:/bin:/usr/sbin:/sbin:$(dirname "$(command -v jq)") ZONU_SITE=http://site.test ZONU_RELEASES=$W/store ZONU_LAUNCH=15 ZONU_WAITS=0 VERCEL_PROJECT_ID=prj_zonu VERCEL_ORG_ID=$team
   export GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x@example.invalid GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x@example.invalid GIT_CONFIG_GLOBAL=/dev/null
-  unset ZONU_LOCK ZONU_RELEASES_FILE ZONU_HOME ZONU_NIGHTLY_HOME ZONU_SIGN ZONU_NOTARY ZONU_RUNTIME
+  unset ZONU_PUBLISH_LOCK ZONU_RELEASES_FILE ZONU_HOME ZONU_NIGHTLY_HOME ZONU_SIGN ZONU_NOTARY ZONU_RUNTIME
   cd "$W/repo"
   mkdir -p site mac core releases
   # A stable publish runs these stand-ins so a trial can never start the suite again.
@@ -242,7 +246,7 @@ cut_off() {
   local code=0
   bash -c 'echo $$ > "$W/pid"; exec ./releases/release.sh "$@"' x "$@" < /dev/null > "$W/log" 2>&1 || code=$?
   # What it had started goes on for a moment, and the lock with it.
-  for ((i = 0; i < 100; i++)); do /usr/bin/lockf -s -t 0 -k "$W/store/lock" true && break; sleep 0.1; done
+  for ((i = 0; i < 100; i++)); do /usr/bin/lockf -s -t 0 -k "$HOME/.zonu-releases/lock" true && break; sleep 0.1; done
   return $code
 }
 
@@ -348,7 +352,7 @@ try_nightly_runner() {
   change; ./releases/nightly/run.sh > "$W/log" 2>&1; same exit $? 0; sound; no "there is one" [ "$(latest nightly)" = null ]
   # While something else is at work, it doesn't even look.
   change; local head=$(git -C "$W/store/repository" rev-parse HEAD); echo mine > "$W/store/repository/mine"
-  exec 8>> "$W/store/lock"; /usr/bin/lockf -s -t 0 8
+  exec 8>> "$HOME/.zonu-releases/lock"; /usr/bin/lockf -s -t 0 8
   no "runs while locked" ./releases/nightly/run.sh 8>&-; same "copy untouched" "$(git -C "$W/store/repository" rev-parse HEAD)" "$head"
   exec 8>&-; rm "$W/store/repository/mine"
   yes "runs again" ./releases/nightly/run.sh; sound
@@ -375,6 +379,28 @@ try_lost_files() {
   rm -rf "$W/web/$(cat "$W/current")"/{downloads,releases.json}
   yes "brings it back" release publish stable v0.2.0; sound
 }
+try_publish_lock() {
+  local take='. releases/shared.sh; lock'
+  mkdir -p "$HOME/.zonu-releases/lock"
+  no "unusable lock" ./site/deploy.sh
+  no "read production without a lock" test -f "$W/vercel.log"
+  rmdir "$HOME/.zonu-releases/lock"
+  no "lost descriptor" /bin/bash -c "$take; exec 9>&-; lock"
+  no "replaced lock" /bin/bash -c "$take; mv ~/.zonu-releases/lock ~/.zonu-releases/old; touch ~/.zonu-releases/lock; lock"
+  exec 8>> "$HOME/.zonu-releases/lock"; /usr/bin/lockf -s -t 0 8 || exit 1
+  ZONU_RELEASES=$W/other ZONU_LOCK=$W/other-lock no "split by cache" ./site/deploy.sh 8>&-
+  no "second publisher reached Vercel" test -f "$W/vercel.log"
+  exec 8>&-
+
+  # The runner hands off with exec, then release.sh calls the deployment twice.
+  change; touch "$W/check_lock"
+  yes "nested publish" /bin/bash -c "$take; exec ./releases/release.sh publish nightly"
+  yes "checked during live verification" test -f "$W/checked_lock"
+  no "unlocked during verification" test -f "$W/unlocked"
+  yes "released on exit" /bin/bash -c "$take"
+  sound
+}
+
 try_asset_record() {
   mkdir -p "$W/github" "$HOME/.zonu-releases"
   touch "$HOME/.zonu-releases/github"

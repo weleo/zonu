@@ -129,8 +129,12 @@ round. It only asks and changes nothing; if something is missing, it says which 
 new name leads to the old project, `ding`. Link it anew: `cd site && vercel link --project zonu --scope weleo`. Whoever uses
 `VERCEL_PROJECT_ID` has to set `VERCEL_ORG_ID` too. A rehearsal and a dry run ask Vercel as well, so they need the sign-in.
 
-Releases and deployments wait for nobody: while one is at work on this Mac, another one stops at once. Between two Macs
-there is no such lock, only the look right before going online. So publish from one place at a time.
+Publish from **one account on one Mac**. Every checkout, including the nightly runner and website alone, locks
+`~/.zonu-releases/lock` before reading production, even with another `ZONU_RELEASES` cache. Nested commands
+inherit the same open file through live verification. Another publisher stops immediately, as does one that
+cannot get the lock. The system releases it when the last holder exits. Leave the file in place.
+Before using a second Mac, replace this local lock with one both machines can take. The check at Vercel
+just before promotion cannot keep two machines apart.
 
 The website keeps every stable version and the latest seven nightlies under `/downloads/`, plus any older
 nightlies needed for a fallback. A copy stays in `~/.zonu-releases/dmg`. If it is missing, `fetch.sh` tries the
