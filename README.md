@@ -74,7 +74,7 @@ More about each part: [architecture](docs/architecture.md), [building](docs/buil
 | `art/`  | The icon, the wallpapers and the sounds, all made in code                     |
 | `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the title bar and accent colour, menus, Quick Add's corners, the print dialog, files dropped on the window, photos made small, sounds played at once |
 | `site/` | The website                                                                   |
-| `tools/`| `ding.shot.main` draws screenshots and `ding.quick_shot.main` those of Quick Add, `ding.paper.main` writes a printed list as a PDF, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork |
+| `tools/`| `ding.shot.main` draws screenshots and `ding.quick_shot.main` those of Quick Add, `ding.paper.main` writes a printed list as a PDF, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork, `speed.sh` measures how fast Ding is |
 | `docs/` | What we build towards, and the pictures above                                 |
 
 `main.blood` ties it together: windows, menus, saving, sound and reminders. Which action makes which sound is in

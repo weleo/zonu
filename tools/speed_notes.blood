@@ -1,0 +1,146 @@
+/// Reads the notes of one launch: what mac/speed_open.m printed and what mac/speed_watch.m wrote. Every time is in ms.
+namespace ding.speed
+
+pub fn words(line: str) -> Vec<str> { std.text.split_whitespace(line) }
+pub fn num(text: str) -> f64 { std.num.parse_f64(text) ?? 0.0 }
+pub fn whole(text: str) -> u64 { std.num.parse_u64(text) ?? 0 }
+
+/// The value behind `name` in lines of a name and a value.
+pub fn value(text: str, name: str) -> str {
+    for line in text.lines() { if line.starts_with("$name ") { return line[name.len() + 1..line.len()].trim() } }
+    ""
+}
+
+/// Those lines that begin with `name`, cut into words.
+pub fn rows(text: str, name: str) -> Vec<Vec<str>> {
+    let all: Vec<Vec<str>> = []
+    for line in text.lines() { if line.starts_with("$name ") { all.push(words(line)) } }
+    all
+}
+
+/// Two pictures count as the same up to this share of their pixels: a caret may blink.
+pub const SAME: f64 = 0.001
+
+/// When the window was first there and when it looked finished, in ms after the request. Not yet put right by the offset.
+@derive(Copy) pub struct Seen { pub first: f64, pub ready: f64 }
+pub fn seen(out: str) -> Option<ding.speed.Seen> {
+    let from = num(value(out, "request"))
+    let first: Option<f64> = .None
+    if from <= 0.0 { return .None }
+    for w in rows(out, "seen") {
+        if w.len() != 6 || num(w[1]) <= from { continue }
+        let at = num(w[1]) - from
+        if num(w[3]) >= 0.5 && first is .None { first = .Some(at) }
+        if num(w[4]) <= SAME { return .Some(ding.speed.Seen { first: first ?? at, ready: at }) }
+    }
+    .None
+}
+
+/// One picture that Ding drew: when it asked for something to draw into, handed it over, the graphics were done, and it was shown.
+@derive(Copy) pub struct Shot { pub nth: u64, pub asked: f64, pub committed: f64, pub cpu: f64, pub done: f64, pub shown: f64 }
+pub fn shots(log: str) -> Vec<ding.speed.Shot> {
+    rows(log, "frame").filter({ w => w.len() == 9 }).map({ w => ding.speed.Shot { nth: whole(w[1]), asked: num(w[2]), committed: num(w[4]), cpu: num(w[5]), done: num(w[7]), shown: num(w[8]) } })
+}
+
+/// One key, click or step of the wheel: when it was due, sent, and taken by Ding.
+pub struct Key { pub what: str, pub due: f64, pub posted: f64, pub taken: f64, pub cpu: f64 }
+pub fn keys(log: str) -> Vec<ding.speed.Key> {
+    rows(log, "event").filter({ w => w.len() == 6 }).map({ w => ding.speed.Key { what: w[1].clone(), due: num(w[2]), posted: num(w[3]), taken: num(w[4]), cpu: num(w[5]) } })
+}
+
+/// What became of one key or click. Never taken, or never followed by a picture on the display, it is `missing`.
+pub struct Answer {
+    pub what: str
+    pub due: f64
+    pub posted: f64
+    pub taken: f64
+    pub shot: ding.speed.Shot
+    /// Processor time from taking it to handing over the picture.
+    pub work: f64
+    /// Another one was answered by the same picture.
+    pub shared: bool = false
+    /// Pictures passed over because Metal gave no time for them.
+    pub passed: u64 = 0
+    pub missing: bool = false
+}
+
+/// The first picture begun after Ding took a key answers it, however long that takes: a frozen window answers late, and all
+/// that was typed meanwhile may be answered at once. Nothing is left out.
+pub fn answers(presses: [ding.speed.Key], all: [ding.speed.Shot]) -> Vec<ding.speed.Answer> {
+    let found: Vec<ding.speed.Answer> = []
+    for k in presses {
+        let a = ding.speed.Answer { what: k.what.clone(), due: k.due, posted: k.posted, taken: k.taken, shot: ding.speed.Shot { nth: 0, asked: 0.0, committed: 0.0, cpu: 0.0, done: 0.0, shown: 0.0 }, work: 0.0, missing: true }
+        if k.taken > 0.0 {
+            for s in all {
+                if s.asked < k.taken { continue }
+                if a.work == 0.0 { a.work = s.cpu - k.cpu }
+                if s.shown > 0.0 {
+                    a.shot = s
+                    a.missing = false
+                    break
+                }
+                a.passed += 1
+            }
+        }
+        found.push(move a)
+    }
+    for i in 1..found.len() {
+        if found[i].missing || found[i - 1].missing || found[i].shot.nth != found[i - 1].shot.nth { continue }
+        found[i].shared = true
+        found[i - 1].shared = true
+    }
+    found
+}
+
+/// How long after the eye's time for a picture Metal says the same picture was shown. Each carries its number, so none is guessed.
+/// `missing` are pictures that Metal has a time for and the eye never saw.
+pub struct Pairs { pub apart: Vec<f64> = [], pub missing: u64 = 0, pub unread: u64 = 0 }
+pub fn pairs(out: str, all: [ding.speed.Shot], from: f64) -> ding.speed.Pairs {
+    let at: Map<u64, f64> = Map.new()
+    let p = ding.speed.Pairs {}
+    for w in rows(out, "code") {
+        if w.len() != 4 || num(w[1]) < from { continue }
+        if w[2] == "-1" { p.unread += 1 } else if !at.contains(whole(w[2])) { at.insert(whole(w[2]), num(w[1])) }
+    }
+    for s in all {
+        if s.shown <= from + 50.0 { continue }
+        match at.lookup(s.nth % 65536) {
+            .Some(seen) => p.apart.push(s.shown - seen)
+            .None => p.missing += 1
+        }
+    }
+    p
+}
+
+/// The time between two refreshes of the display, and whether it stayed the same: at most one in a hundred may be off by more than a tenth.
+@derive(Copy) pub struct Pace { pub step: f64, pub steady: bool, pub n: u64 }
+pub fn pace(beats: [f64]) -> ding.speed.Pace {
+    if beats.len() < 100 { return ding.speed.Pace { step: 0.0, steady: false, n: beats.len() } }
+    let steps: Vec<f64> = []
+    for i in 1..beats.len() { steps.push(beats[i] - beats[i - 1]) }
+    let step = median(steps)
+    // A beat that was itself missed is as long as two or three, and says nothing against the display.
+    let off = steps.filter({ x => std.f64.abs(x / step - std.f64.round(x / step)) > 0.1 || x < step * 0.5 }).len()
+    ding.speed.Pace { step, steady: off * 100 <= steps.len(), n: beats.len() }
+}
+
+/// How late pictures came between `from` and `to`, in ms per second. The time before the first and after the last counts as well,
+/// so that a window that freezes at either end doesn't get away with it. None with fewer than two pictures.
+@derive(Copy) pub struct Hitches { pub ratio: f64, pub late: u64 }
+pub fn hitches(shown: [f64], from: f64, to: f64, step: f64) -> Option<ding.speed.Hitches> {
+    let on: Vec<f64> = []
+    for x in shown { if x > from && x < to { on.push(x) } }
+    if on.len() < 2 || to <= from { return .None }
+    let last = from
+    let lost = 0.0
+    let late: u64 = 0
+    for i in 0..on.len() + 1 {
+        let at = if i < on.len() { on[i] } else { to }
+        if at - last > step * 1.5 {
+            lost += at - last - step
+            late += 1
+        }
+        last = at
+    }
+    .Some(ding.speed.Hitches { ratio: lost / (to - from) * 1000.0, late })
+}

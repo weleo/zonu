@@ -13,6 +13,7 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 - Look at what you draw: `blood run --release ding.shot.main -- DIR` writes pictures without opening a window.
 - Run the app only with `DING_HOME` set to a scratch folder. The real to-dos are in `~/Library/Application Support/Ding`.
 - An older `ding.json` must always open: new saved fields need a default.
+- Ding's speed is a goal. Each release is measured with `./tools/speed.sh` (`docs/speed.md`). While that runs, build and test nothing on that Mac.
 - Before every commit: `blood check`, `blood lint` with 0 findings, `blood test`.
 
 ## Several people or agents at once
