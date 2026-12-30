@@ -22,18 +22,22 @@ preference, cookie or identifier is attached. There is no tracking, user account
    library can be loaded. A missing function disables the check. Neither a feed nor an environment variable can
    choose the host, channel, signer or installation path.
 2. Before a request, the worker checks the location, write access, same-volume swap support and a 200 MiB reserve.
+   It also verifies the installed app. If that fails, Settings points to the website for a fresh copy.
    It uses `~/Library/Application Support/<bundle identifier>/Updates`, separate from the book. A missing
    `settings.json` means on. An unreadable one means off. A separate nonblocking lock serialises checks and installs.
 3. The feed is `/updates/stable.txt` or `/updates/nightly.txt`, at most 64 KiB with no redirects. Its first line
    is `zonu-1 `, a Base64 Ed25519 signature and LF. CryptoKit verifies the bytes of `zonu update feed 1`, LF and
    the exact remaining bytes before the JSON is interpreted. Either the primary or the offline recovery key works.
-   Use the retained recovery key to sign a transition that changes the primary. The new app must still recognise
-   the key that signed the saved feed.
+   Use the retained recovery key to sign a transition that changes the primary. Keep signing with it while
+   earlier builds need it to verify the feed.
 4. Blood checks schema, channel, identifier, dates, cumulative withdrawals, build, version, minimum macOS and
    the exact versioned download URL. `seen.json` records the signed text and signature, issue and check times,
    preference change and any refused build. A lower issue time, different text for the same time, a dropped
    withdrawal, or a feed predating the build fails closed. Feeds expire at 60 days even if signed for longer.
    No validity interval above 90 days is accepted. The clock cannot go below the build time.
+   Only a fresh check can recover from a missing, damaged or retired-key receipt. It first removes staged
+   offers from consideration, then starts with the build-time floor and requires a new signed feed. Actual
+   read errors stop the check. Neither displaying a pending update nor installing it permits this reset.
 5. URLSession callbacks own their memory until completion, even during cancellation. The archive is capped at
    32 MiB. Only the signed byte count and SHA-256 unlock Apple Archive decoding of that same memory snapshot.
    The signed `unpacked` and `entries` must exactly match regular-file bytes and the number of directories and
@@ -41,7 +45,9 @@ preference, cookie or identifier is attached. There is no tracking, user account
    rejects links and special files, and ignores owners, flags, extended attributes and ACLs.
 6. Security checks the complete app, nested code, Developer ID, team, notarisation, identifier, channel, build
    and version. It checks the named library against the team as well. Files are ordered, the disk is flushed
-   and the app is renamed to `ready-N`. A partial extraction never has this name.
+   and the app is renamed to `ready-N`. A partial extraction never has this name. A failed refresh keeps
+   Restart to update available only if the previous receipt and both apps still pass verification. It does
+   not extend the 26-hour confirmation window.
 
 ## Quitting
 
@@ -59,7 +65,9 @@ check only if the old bundle is still there.
 
 An explicit restart passes both home overrides to Launch Services. Only a definite launch refusal with no other
 process permits reversal and a remembered refusal. A slow or ambiguous launch leaves the new app in place.
-After a successful swap the previous app remains under the staging name until cleanup.
+After a successful swap the previous app remains under the staging name until cleanup. Cleanup moves old
+copies to separate temporary directories before deletion. Locked files can remain there without preventing
+later updates. Zonu never clears file flags.
 
 ## Limits and release gates
 

@@ -15,8 +15,10 @@ __attribute__((constructor)) static void proofStart(void) {
 void zonu_up_mark(const uint8_t *name, size_t length) {
     char path[PATH_MAX];
     snprintf(path, sizeof path, ROOT "%.*s", (int)length, name);
-    FILE *fp = fopen(path, "w");
+    // A byte per event lets the harness distinguish startup from a later refresh.
+    FILE *fp = fopen(path, "a");
     if (!fp) _exit(93);
+    fputc(1, fp);
     fclose(fp);
     snprintf(path, sizeof path, ROOT "kill-%.*s", (int)length, name);
     if (!unlink(path)) kill(getpid(), SIGKILL);

@@ -36,12 +36,22 @@ fn preference(dir: str) -> Preference needs { std.sys.Fs } {
     if p.changed <= 0 { off } else { p }
 }
 
-fn remembered(dir: str) -> Option<zonu.offer.Seen> needs { std.sys.Fs } {
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$dir/seen.json", 524288) catch {
-        e => return if e.kind is .NotFound { .Some(zonu.offer.Seen {}) } else { .None }
+// Only missing or corrupt contents are recoverable. Propagate permission, type and read errors.
+fn remembered(dir: str) -> Option<zonu.offer.Seen> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open("$dir/seen.json", .ReadNonBlockNoFollow) catch {
+        e => { if e.kind is .NotFound { return .None }; fail e }
     }
-    let seen = (try std.json.decode<zonu.offer.Seen>(bytes.to_str() ?? "")).ok()?
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd)?
+    if st.kind is .File && st.len > 524288 { return .None }
+    let bytes = std.sys.Fs.read_regular_bounded_fd(fd, 524288)?
+    let .Ok(seen) = try std.json.decode<zonu.offer.Seen>(bytes.to_str() ?? "") else { return .None }
     if seen.issued > 0 && zonu.offer.valid_seen(seen) { .Some(move seen) } else { .None }
+}
+
+fn last_check(dir: str) -> i64 needs { std.sys.Fs } {
+    let .Ok(.Some(seen)) = try remembered(dir) else { return 0 }
+    seen.checked
 }
 
 fn seconds() -> i64 needs { std.sys.Clock } { std.num.max(zonu.BUILT, std.time.wall_ns() / 1_000_000_000) }
@@ -74,10 +84,13 @@ fn pending(dir: str, prefs: Preference) -> zonu.UpdateStatus needs { std.sys.Fs,
     defer std.sys.Fs.Lock.release(move lock)
     if !std.sys.Fs.list(dir)?.any({ e => e.name.starts_with("ready-") }) { return .Idle }
     let .Some(s) = setup(dir) else { return .Failed }
-    let .Some(seen) = receipt(dir) else { return .Failed }
+    let .Some(seen) = receipt(s)? else { return .Failed }
     if prefs.changed != seen.preference { return .Idle }
     let .Take { offer, .. } = zonu.offer.judge(seen.text, s.me, seen, seconds()) else { return .Idle }
     if !zonu.offer.still(s.me, seen, offer.build, seconds()) || !whole(s, "$dir/ready-${offer.build}", offer.build, offer.version) { return .Idle }
+    let place = Up.place(s.app, dir, 0)
+    if place != 0 { return .Stuck { why: place } }
+    if !whole(s, s.app, s.me.build, s.me.version) { return .Stuck { why: 6 } }
     .Ready { version: offer.version.clone() }
 }
 
@@ -124,7 +137,7 @@ pub fn work(locations: Paths, input: std.sync.Channel<Request>, out: std.sync.Ch
         if initial {
             initial = false
             enabled = prefs.automatic
-            last = (remembered(dir) ?? zonu.offer.Seen {}).checked
+            last = last_check(dir)
             if last <= seconds() { due = std.num.max(due, last + delay(0, std.time.wall_ns() % 3601 - 1800)) }
             if !enabled && (try discard(dir)).is_err() { report(out, ticket, prefs, .Failed, last); continue }
             let status = if enabled && last > 0 { pending(dir, prefs) ?? zonu.UpdateStatus.Idle } else { zonu.UpdateStatus.Idle }
@@ -160,8 +173,13 @@ pub fn work(locations: Paths, input: std.sync.Channel<Request>, out: std.sync.Ch
             .Err(_) => { enabled = false; zonu.UpdateStatus.Failed }
         }
         approved = match status { .Available { version } => version.clone(), _ => "" }
-        last = (remembered(dir) ?? zonu.offer.Seen {}).checked
+        last = last_check(dir)
         failed = if status is .Failed || status is .Stuck { .. } { failed + 1 } else { 0 }
+        // A network failure doesn't cancel a fresh, verified update. Keep the retry schedule.
+        // Never reuse an offer after a failed receipt write or renew its confirmation time here.
+        if enabled && status is .Failed {
+            if (try pending(dir, prefs)) is .Ok(ready) && ready is .Ready { .. } { status = move ready }
+        }
         scheduled = seconds()
         due = scheduled + delay(failed, std.time.wall_ns() % 3601 - 1800)
         report(out, ticket, prefs, move status, last)

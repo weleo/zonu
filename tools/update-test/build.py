@@ -176,6 +176,9 @@ def instrument_blood(src, root):
            f'''        if std.sys.Fs.exists("{root}/edit") ?? false {{ a.dirty = true }}
         zonu.updates.Up.mark("save")''')
     worker = src / 'update_worker.blood'
+    before(worker, '        zonu.host.set_checked(mut a.updates, reply.checked)', '''
+        if a.updates.status is .Ready { .. } { Up.mark("shown") }
+        if a.updates.status is .Stuck { why } && why == 6 { Up.mark("damaged") }''')
     change(worker, r'fn first_delay\(\) -> i64 needs \{ std.sys.Clock \} \{.*', 'fn first_delay() -> i64 needs { std.sys.Clock } { 1 }')
     before(main, '        if !intact && !zonu.UPDATE_KEY.is_empty()', '        zonu.updates.Up.mark("saved")')
     change(worker, r'^            if last <= seconds\(\) .*', '            due = seconds() + first_delay()')

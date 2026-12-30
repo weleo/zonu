@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import stat
 import subprocess as sp
 import sys
 import tempfile
@@ -71,6 +72,8 @@ class Server(http.server.BaseHTTPRequestHandler):
         if (h['User-Agent'] != 'Zonu' or h['Accept-Language'] != 'en' or h['Cookie'] or h['Authorization']):
             server.private = False
         is_feed = self.path == server.feed_path
+        if is_feed:
+            server.staged_at_request.append(server.staged.exists())
         if not is_feed and self.path != server.archive_path:
             self.send_error(404)
             return
@@ -170,6 +173,7 @@ class Run:
 
     def start(self, path=None, kill=None):
         self.s.log = []
+        self.s.staged, self.s.staged_at_request = self.state / 'ready-2', []
         for p in self.root.iterdir():
             if p.is_file() and '.' not in p.name and p.name not in ('signer', 'stall', 'edit'):
                 p.unlink()
@@ -399,6 +403,86 @@ class Run:
                     raise AssertionError('disk did not fill')
             blocked('full scratch volume', app)
 
+    def recovery(self):
+        seen, ready = self.state / 'seen.json', self.state / 'ready-2'
+        for damage in ('malformed receipt', 'retired signing key'):
+            self.reset()
+            shutil.copytree(self.new, ready)
+            if damage == 'malformed receipt':
+                seen.write_text('{')
+            else:
+                # Borrow a disposable key outside this build's pins. The old receipt
+                # is well formed and newer, so retaining it would block the offer.
+                issued = self.payload['issued'] + 1
+                self.sign(key=2, issued=issued)
+                header, body = self.s.feed.decode().split('\n', 1)
+                seen.write_text(json.dumps(dict(issued=issued, signature=header.split()[1],
+                                                text=body, checked=issued, preference=0, refused=0)))
+                self.sign()
+            self.start()
+            self.marker('ready')
+            assert self.s.staged_at_request == [False]
+            assert self.s.log == [self.s.feed_path, self.s.archive_path]
+            assert json.loads(seen.read_text())['issued'] == self.payload['issued']
+            self.quit()
+            self.verify(damage + ' clears staging and recovers', 2)
+
+        self.reset()
+        self.start(kill='ready')
+        self.ended()
+        receipt = seen.read_bytes()
+        seen.chmod(0)
+        try:
+            self.start()
+            self.marker('checked')
+            self.quit()
+            assert not self.s.log and ready.exists()
+        finally:
+            seen.chmod(0o600)
+        assert seen.read_bytes() == receipt
+        self.verify('unreadable receipt blocks requests and install')
+
+        self.reset()
+        try:
+            for name in ('trash', 'ready-1', 'ready-2'):
+                old = self.state / name
+                shutil.copytree(self.old, old)
+                locked = old / 'Contents/Resources/LICENSE'
+                os.chflags(locked, stat.UF_IMMUTABLE)
+                assert locked.stat().st_flags & stat.UF_IMMUTABLE
+            self.start()
+            self.marker('ready')
+            self.quit()
+            assert self.s.log == [self.s.feed_path, self.s.archive_path]
+            self.verify('locked files in replaced apps and trash do not block installation', 2)
+        finally:
+            for path in self.state.rglob('LICENSE'):
+                if path.stat().st_flags & stat.UF_IMMUTABLE:
+                    os.chflags(path, 0)
+
+        self.reset()
+        extra = self.app / 'Contents/Resources/unsealed'
+        extra.write_text('changed')
+        self.start()
+        self.marker('damaged')
+        self.quit()
+        assert not self.s.log and not ready.exists()
+        extra.unlink()
+        self.verify('damaged installed app reports manual repair before any request')
+
+        self.reset()
+        self.start(kill='ready')
+        self.ended()
+        self.s.feed = flip(self.s.feed)
+        self.start()
+        self.marker('checked')
+        # Wait for the UI to consume both startup and failed refresh replies.
+        shown = self.root / 'shown'
+        until(lambda: shown.exists() and shown.stat().st_size >= 2, 'ready again after failure')
+        assert self.s.log == [self.s.feed_path]
+        self.restart()
+        self.verify('failed refresh keeps Restart to update available', 2)
+
     def regressions(self):
         self.reset()
         self.start()
@@ -492,6 +576,7 @@ def main():
             run = Run(root, ident, 'stable', server, signer)
             run.manual()
             run.attacks()
+            run.recovery()
             run.regressions()
             run.interrupts()
             run.places()

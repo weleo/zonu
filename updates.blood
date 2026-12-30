@@ -49,11 +49,18 @@ fn authentic(signature: [u8], text: str) -> bool needs { Up } {
     false
 }
 
-fn receipt(dir: str) -> Option<zonu.offer.Seen> needs { std.sys.Fs, Up } {
-    let seen = remembered(dir)?
-    if seen.issued == 0 { return .Some(move seen) }
-    let sig = (try std.enc.base64_decode_vec(seen.signature, .Standard)).ok()?
-    if authentic(sig, seen.text) { .Some(move seen) } else { .None }
+fn receipt(s: Setup) -> Option<zonu.offer.Seen> needs { std.sys.Fs, Up } fails { std.sys.IoError } {
+    let .Some(seen) = remembered(s.dir)? else { return .None }
+    let .Ok(sig) = try std.enc.base64_decode_vec(seen.signature, .Standard) else { return .None }
+    if authentic(sig, seen.text) && zonu.offer.matches(seen, s.me) { .Some(move seen) } else { .None }
+}
+
+// Only a fresh check may recover from a damaged record or a signature made with a retired key.
+// Detach any old download before asking for a new signed feed, even when the request will fail.
+fn history(dir: str, move saved: Option<zonu.offer.Seen>) -> zonu.offer.Seen needs { std.sys.Fs } fails { std.sys.IoError } {
+    if move saved is .Some(seen) { return move seen }
+    tidy(dir, 0)?
+    zonu.offer.Seen {}
 }
 
 fn remember(dir: str, seen: zonu.offer.Seen) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -66,14 +73,19 @@ fn whole(s: Setup, app: str, build: u64, version: str) -> bool needs { Up } {
 
 /// Only our exact staging names. A kill in the middle of removal leaves trash, never a partial ready app.
 fn tidy(dir: str, keep: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.remove_tree("$dir/trash")?
-    std.sys.Fs.remove_tree("$dir/unpacking")?
+    // Old versions used one trash name. Locked contents may survive deletion indefinitely.
+    defer { let _ = try std.sys.Fs.remove_tree("$dir/trash") }
     for e in std.sys.Fs.list(dir)? {
-        if !e.name.starts_with("ready-") { continue }
-        let b = std.num.parse_u64(e.name[6..e.name.len()]) ?? 0
-        if b == 0 || b == keep || e.name != "ready-$b" { continue }
-        std.sys.Fs.rename("$dir/${e.name}", "$dir/trash")?
-        std.sys.Fs.remove_tree("$dir/trash")?
+        if e.name != "unpacking" {
+            if !e.name.starts_with("ready-") { continue }
+            let b = std.num.parse_u64(e.name[6..e.name.len()]) ?? 0
+            if b == 0 || b == keep || e.name != "ready-$b" { continue }
+        }
+        let (pid, nonce) = std.sys.Fs.temp_seed(e.name)
+        let trash = "$dir/trash-$pid-$nonce"
+        std.sys.Fs.create_dir(trash)?
+        defer { let _ = try std.sys.Fs.remove_tree(trash) }
+        std.sys.Fs.rename("$dir/${e.name}", "$trash/app")?
     }
 }
 
@@ -85,7 +97,8 @@ fn check(dir: str, prefs: Preference, ticket: u64, manual: u32, approved: str) -
     if Up.resume(ticket) == 0 || preference(dir) != prefs { return .Failed }
     let place = Up.place(s.app, dir, 0)
     if place != 0 { return .Stuck { why: place } }
-    let .Some(seen) = receipt(dir) else { return .Failed }
+    let seen = history(dir, receipt(s)?)?
+    if !whole(s, s.app, s.me.build, s.me.version) { return .Stuck { why: 6 } }
     let raw = Vec.filled(zonu.offer.FEED_BYTES.to_u64(), 0u8)
     let n = Up.get("https://zo.nu/updates/${s.me.channel}.txt", mut raw, manual)
     if n <= 0 || n > zonu.offer.FEED_BYTES { return .Failed }
@@ -172,7 +185,7 @@ fn install(s: Setup, restart: bool) -> bool needs { std.sys.Fs, std.sys.Clock, s
     defer std.sys.Fs.Lock.release(move lock)
     let prefs = preference(dir)
     if !prefs.automatic && !restart { return false }
-    let .Some(seen) = receipt(dir) else { return false }
+    let .Some(seen) = receipt(s)? else { return false }
     if prefs.changed < 0 || seen.preference != prefs.changed { return false }
     let .Take { offer, .. } = zonu.offer.judge(seen.text, s.me, seen, seconds()) else { return false }
     let waiting = "$dir/ready-${offer.build}"
