@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds build/Ding.app for both kinds of Mac and packs it into build/Ding.dmg.
+# Builds build/Ding.app for Macs with Apple silicon and packs it into build/Ding.dmg.
 # Needs Blood and Apple's Command Line Tools.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -9,11 +9,10 @@ art=build/art
 rm -rf "$app" "$art" build/Ding.dmg build/dmg
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$art"
 
-blood build --release --target macos-arm64 -o build/ding-macos-arm64 & arm=$!
-blood build --release --target macos-x64 -o build/ding-macos-x64 & intel=$!
+blood build --release --target macos-arm64 -o build/ding-macos-arm64 & building=$!
 blood run --release ding.artwork.main -- "$art" & drawing=$!
-wait $arm; wait $intel; wait $drawing
-lipo -create build/ding-macos-arm64 build/ding-macos-x64 -output "$app/Contents/MacOS/ding"
+wait $building; wait $drawing
+cp build/ding-macos-arm64 "$app/Contents/MacOS/ding"
 
 iconutil -c icns "$art/Ding.iconset" -o "$app/Contents/Resources/Ding.icns"
 cp mac/Info.plist "$app/Contents/Info.plist"
