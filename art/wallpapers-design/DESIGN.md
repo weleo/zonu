@@ -4,7 +4,7 @@
 
 Start with [the six pairs](before-after.png) and [the eight additions](new-scenes.png). Then see [Lavaux with one task](windows/lavaux.png), [First snow with a longer list](windows/first-snow.png) and [Rain front in dark mode](windows/rain-front.png). The [window crops and picker](framing.png) use the same 1600 × 1000 wall as the app. Use the [pixel comparison](resolution.png) alongside the [6016 × 3760 print](night-lake-6k.png) for detail.
 
-**Recommendation** — Keep Night lake as the default and offer all 14 after the performance and interaction checks below. Lead with Lavaux, Bernina and Rain front when showing the range. Linen and Graphite give people who prefer little visual movement two quiet options. The eight additions together account for about 52 KB of compressed code in the incremental builds. Keep the current wall budget. Leave website, icon and link-preview changes for a separate decision after approval.
+**Recommendation** — Keep Night lake as the default and offer all 14 after the performance and interaction checks below. Lead with Lavaux, Bernina and Rain front when showing the range. Linen and Graphite give people who prefer little visual movement two quiet options. At ca2220b the eight additions together accounted for about 52 KB of compressed code in the incremental builds. Keep the current wall budget. Leave website, icon and link-preview changes for a separate decision after approval.
 
 ## The prints
 
@@ -27,7 +27,20 @@ IDs 0–5 and stored preferences stay in place. The starter book still chooses 3
 | 12 | [Linen](scenes/scene-12.png) | Leinen | Irregular strands of flax catch the light in short slubs over a warm, softly shaded ground. |
 | 13 | [Graphite](scenes/scene-13.png) | Graphit | Fine mineral flecks and faint, broken planes of slate sit over a deep cloudy ground. |
 
-[Linen and Graphite at 1×, 5K and 6K](materials-detail.png) shows centre crops from each 1600 × 1000 wall, enlarged with high-quality Core Graphics filtering. The irregular yarn and stone soften with enlargement. I saw no repeating squares in these crops. Linen varies strand thickness, length and direction independently of the crossings. Graphite interpolates the broad tones over short spans and paints the mineral grain per pixel. Spring blossom varies the tilt of each flower and the width, curl, notch and translucency of individual petals.
+## Surface revision
+
+[Linen and Graphite at the app cap and enlarged](materials-detail.png) use one 1600 × 1000 wall. Linen lays individual threads at irregular intervals, each with its own lean, waviness, varying radius and bright slubs. Graphite layers rotated, warped noise at several scales with faint cleavage streaks and scattered mica. Neither material needs a separate scratch array.
+
+I decoded the review JPEGs from `ca2220b` and inspected 400 × 300 crops at (700, 412) enlarged 2× with nearest-neighbour sampling. I repeated this on the new JPEGs. The grid was strongest in the old Graphite. Resampling the grain also left a 15 px rhythm. Both review singles now come from direct 1800 × 1125 renders encoded at quality 99. For the same pixels before compression see [Linen](crops/centre-12.png) and [Graphite](crops/centre-13.png).
+
+| Strongest off-centre FFT magnitude / local median | Old JPEG | New JPEG | New lossless |
+|---|---:|---:|---:|
+| Linen, edge strength | 16.45× | 4.32× | 4.18× |
+| Graphite, edge strength | 26.67× | 4.63× | 4.46× |
+| Linen, luma | 4.97× | 4.99× | 5.78× |
+| Graphite, luma | 5.02× | 4.63× | 5.43× |
+
+Measured before enlargement. For the mesh, take absolute horizontal and vertical differences of sRGB luma separately, then report the larger peak. Opposite light and dark jumps can cancel in the luma spectrum. Subtract the mean, apply a separable Hann window and take the 2D FFT. Search frequencies ≥0.02 cycles/px and normalise each magnitude by the median in a centred 15 × 15 neighbourhood excluding the inner 5 × 5. The old edge maxima fell on the axes at four-pixel intervals. The new maxima are off-axis and close to the lossless controls. I saw no regular mesh in the new crops. JPEG remains lossy.
 
 ## What changes in the window
 
@@ -37,23 +50,25 @@ The view scales to cover without stretching. In a tall window it anchors horizon
 
 I checked the real headless window at 1180 × 760 pt, 2×, in both appearances with one open task and with eight open plus one completed task on each scene (56 captures). The sidebar and task surfaces stay separate from the painting. The inline Add hint now uses 79% white, up from 62%. Pale scenes get more black behind it and the small floating labels. Dusk is tuned per scene. The separate Quick Add panel has its own background.
 
-Sampled light-mode Add contrast was about 8.0∶1 on Pine mist and 8.3∶1 on Dunes. Linen remained the tightest at 4.86∶1 in both short and long light-mode lists (previously 4.85∶1). These are spot checks of strong strokes on the rendered hint. For each column x=518…838 compare the brightest pixel at y=128…158 to the bar at y=119 in linearised sRGB, then take the 90th percentile. Anti-aliasing, other crops and custom list names vary. This is not an accessibility certification.
+Sampled light-mode Add contrast was about 8.0∶1 on Pine mist and 8.3∶1 on Dunes. The previous Linen revision measured 4.86∶1 in both short and long light-mode lists (previously 4.85∶1). These are spot checks of strong strokes on the rendered hint. For each column x=518…838 compare the brightest pixel at y=128…158 to the bar at y=119 in linearised sRGB, then take the 90th percentile. Anti-aliasing, other crops and custom list names vary. This is not an accessibility certification.
 
 The 840 pt picker uses five columns, ceiling division and a guarded last row (5 + 5 + 4). The old integer division by three would have omitted two choices. A test clicks every tile at the 900 × 520 minimum. The sheet loads all visible tiles together on demand and releases their image handles on dismissal. The app labels remain English on this design branch. The review sheets include Swiss German for the localisation work.
 
 ## Release cost
 
+Source counts are current. Executable, download and timing numbers below are historical measurements from `ca2220b`. The two new painters await release profiling.
+
 Measured on Apple M5 Max with Blood 0.0.26. The baseline is the fetched main commit `7855174`. The arm64 release builds have the same output name, Zonu. Only code goes into the executable. All PNGs, JPEG parts and review tools stay out of the app.
 
 | Bytes | Before | After | Change |
 |---|---:|---:|---:|
-| Painter sources including shared code | 14,085 | 111,445 | +97,360 |
+| Painter sources including shared code | 14,085 | 112,774 | +98,689 |
 | Release machine code, __text | 3,471,472 | 3,610,800 | +139,328 |
 | Release executable | 4,386,161 | 4,535,217 | +149,056 |
 | Executable compressed with gzip -9nc | 2,203,647 | 2,286,179 | +82,532 |
 | Download, estimated from the 0.2.0 DMG | 2,636,599 | 2,719,131 | +82,532 (3.1%) |
 
-The download estimate adds the gzip difference to the release manifest size. Actual disk image compression, signing and filesystem overhead can differ. No DMG was built. Of the painter sources, 4,812 bytes are shared. Host and view changes add 2,145 source bytes, giving +99,505 in production sources. Including tests and tools, the net Blood change is +106,155 bytes.
+The download estimate adds the gzip difference to the release manifest size. Actual disk image compression, signing and filesystem overhead can differ. No DMG was built. Of the painter sources, 4,812 bytes are shared. Host and view changes add 2,145 source bytes, giving +100,834 in production sources. Including tests and tools, the net Blood change is +107,817 bytes.
 
 ### Marginal cost by ID
 
@@ -75,9 +90,9 @@ Times are median milliseconds over seven passes of the release renderer, measure
 | 9 First snow | 11,993 | 17,216 | 16,560 | 12,153 | 56.1 | 3.11 | 1.35 |
 | 10 Rain front | 6,557 | 8,064 | 16,544 | 2,772 | 81.8 | 3.19 | 1.29 |
 | 11 Spring blossom | 10,580 | 11,008 | 32 | 6,733 | 63.2 | 3.27 | 1.52 |
-| 12 Linen | 1,453 | 3,008 | 16,528 | 1,435 | 47.2 | 2.02 | 0.80 |
-| 13 Graphite | 1,459 | 1,728 | 0 | 723 | 22.8 | 3.12 | 1.25 |
-| All painters vs flat fill | 106,633 | 149,248 | 165,616 | 91,538 | 1,166.4 | 55.12 | 22.88 |
+| 12 Linen | 2,525 | 3,008 | 16,528 | 1,435 | 47.2 | 2.02 | 0.80 |
+| 13 Graphite | 1,716 | 1,728 | 0 | 723 | 22.8 | 3.12 | 1.25 |
+| All painters vs flat fill | 107,962 | 149,248 | 165,616 | 91,538 | 1,166.4 | 55.12 | 22.88 |
 
 The last row sums medians. IDs 11–13 were remeasured after the surface and petal revisions. The other rows retain their original observations. Machine load varied across sessions, so small timing differences are inconclusive. Only the selected wall paints on the launch fork. Night lake took 69.9 ms versus 55.6 ms here. The extra detail costs time. The old six previews together cost 12.83 ms at launch. The new previews cost zero paint time at launch and about 23 ms when opening the sheet. Full-size selection still paints synchronously after launch. Alpenglow at 146.5 ms is the first candidate to move off the UI thread.
 
@@ -98,7 +113,7 @@ All figures below are MiB of pixel or scratch payload. A wall requires 4 × widt
 | 6016 × 3384 native 6K | 77.660 | 0.138 | 0.872 | 79.114 | 157.646 |
 | 6016 × 3760 full 16∶10 proof | 86.289 | 0.138 | 0.872 | 87.743 | 174.904 |
 
-Scratch in ID order at 1600 px wide, in bytes, is 147,200 / 44,800 / 8,976 / 38,400 / 243,200 / 0 / 38,400 / 128,000 / 44,800 / 25,600 / 35,248 / 32,000 / 12,800 / 0. These are additional variable-size arrays derived from their element widths and capacities. Dunes uses 152 bytes per column. Pine mist reuses the colour buffer for the density field. The lake samples its own finished shore for reflections. Neither needs a second canvas.
+Scratch in ID order at 1600 px wide, in bytes, is 147,200 / 44,800 / 8,976 / 38,400 / 243,200 / 0 / 38,400 / 128,000 / 44,800 / 25,600 / 35,248 / 32,000 / 0 / 0. These are additional variable-size arrays derived from their element widths and capacities. Dunes uses 152 bytes per column. Pine mist reuses the colour buffer for the density field. The lake samples its own finished shore for reflections. Neither needs a second canvas.
 
 This models explicit buffers, excluding stack variables, allocation rounding, code pages, the window backing store and driver caches. During upload, old and new textures could overlap the CPU output, adding up to one further wall to the change allowance. Image release may be deferred by the compositor. The reported ~83 MB app footprint is the target supplied for this review. Whole-process memory and cold launch still need measurement in a live production build.
 
@@ -124,6 +139,7 @@ From the package root, use empty scratch folders and wait for any speed run to f
 tmp=$(mktemp -d)
 export ZONU_HOME="$tmp/stable" ZONU_NIGHTLY_HOME="$tmp/nightly"
 mkdir -p "$ZONU_HOME" "$ZONU_NIGHTLY_HOME" "$tmp/picker" "$tmp/base"
+blood run --release zonu.plates.main -- "$tmp/materials" materials
 blood run --release zonu.plates.main -- "$tmp/scenes"
 blood run --release zonu.plates.main -- "$tmp/sizes" sizes
 blood run --release zonu.plates.main -- measure
@@ -134,4 +150,4 @@ git archive 7855174 | tar -xf - -C "$tmp/base"
 (cd "$tmp/base" && blood run --release zonu.artwork.main -- "$tmp/before")
 ```
 
-The before singles are in [before/](before/), the revised set in [scenes/](scenes/). The selected window captures correspond to 7-light-short, 9-light-long and 10-dark-long. For text-only transfer see [the manifest](b64/MANIFEST.txt). Join each JPEG's parts from 00 in order, then base64-decode once and compare the JPEG byte count and SHA-256. These quality-85 copies are limited to 1800 px. Judge fine detail from the PNG originals.
+The before singles are in [before/](before/), the revised set in [scenes/](scenes/). The selected window captures correspond to 7-light-short, 9-light-long and 10-dark-long. For text-only transfer see [the manifest](b64/MANIFEST.txt). Join each JPEG's parts from 00 in order, then base64-decode once and compare the JPEG byte count and SHA-256. Copies are limited to 1800 px. The two material singles and detail sheet use quality 99. Both centre crops transfer losslessly as PNGs. Judge fine detail from the PNG originals.
