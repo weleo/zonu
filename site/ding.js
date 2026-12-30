@@ -1,27 +1,38 @@
-// Decode on the first user gesture so the bell is ready for the first tick.
+// Whatever changes the to-dos is heard, as in the app. Decoded on the first user gesture, to be ready in time.
 const Audio = window.AudioContext || window.webkitAudioContext
 const sound = document.querySelector('.sound')
-const file = fetch('/img/ding.m4a').then(r => r.arrayBuffer()).catch(() => null)
-let context, bell
+const files = {}
+for (const name of ['ding', 'starred', 'unstarred', 'added', 'reopened']) {
+  files[name] = fetch(`/img/${name}.m4a`).then(r => r.arrayBuffer()).catch(() => null)
+}
+const sounds = {}
+let context
 
 function wake() {
   if (!Audio) return
   if (!context) {
     context = new Audio({ latencyHint: 'interactive' })
-    bell = file.then(bytes => bytes && context.decodeAudioData(bytes)).catch(() => null)
+    for (const name in files) sounds[name] = files[name].then(decode).catch(() => null)
   }
   if (context.state === 'suspended') context.resume()
 }
 
-async function ring() {
+async function decode(bytes) {
+  const buffer = await context.decodeAudioData(bytes)
+  // Firefox leaves in the silence that the encoder puts first.
+  const from = buffer.getChannelData(0).findIndex(level => Math.abs(level) > .005)
+  return { buffer, from: Math.max(from, 0) / buffer.sampleRate }
+}
+
+async function ring(name) {
   if (sound.ariaPressed !== 'true') return
   wake()
-  const buffer = await bell
-  if (!buffer || sound.ariaPressed !== 'true') return
+  const it = await sounds[name]
+  if (!it || sound.ariaPressed !== 'true') return
   const player = context.createBufferSource()
-  player.buffer = buffer
+  player.buffer = it.buffer
   player.connect(context.destination)
-  player.start()
+  player.start(0, it.from)
 }
 
 addEventListener('pointerdown', wake, { once: true })
@@ -30,15 +41,21 @@ sound.hidden = !Audio
 sound.addEventListener('click', () => {
   const on = sound.ariaPressed !== 'true'
   sound.ariaPressed = on
-  if (on) ring()
+  if (on) ring('ding')
 })
+
+function toggleStar(star) {
+  const on = star.ariaPressed !== 'true'
+  star.ariaPressed = on
+  ring(on ? 'starred' : 'unstarred')
+}
 
 // The list at the top and the one under Quick Add, whose to-dos come and go.
 for (const list of document.querySelectorAll('.todos')) {
-  list.addEventListener('change', event => { if (event.target.checked) ring() })
+  list.addEventListener('change', event => ring(event.target.checked ? 'ding' : 'reopened'))
   list.addEventListener('click', event => {
     const star = event.target.closest('.star')
-    if (star) star.ariaPressed = star.ariaPressed !== 'true'
+    if (star) toggleStar(star)
   })
 }
 
@@ -61,6 +78,7 @@ reset.addEventListener('click', () => {
   for (const box of boxes) box.checked = false
   for (const star of stars) star.ariaPressed = star.dataset.initial
   updateList()
+  ring('reopened')
 })
 
 // Keep the current picture in place until the latest choice is ready to paint.
