@@ -1,0 +1,63 @@
+/// Whether the website may go from one list of releases to another. Both have no problems of their own.
+namespace ding.releases
+
+priv fn Listing.find(l: Listing, version: str) -> Option<u64> { l.releases.find_index({ r => r.version == version }) }
+
+/// What differs between two records of a version, although it is about the file or how it was made.
+priv fn differences(a: Release, b: Release) -> Vec<str> {
+    [name.clone() for (name, same) in [
+        ("date", a.date == b.date), ("commit", a.commit == b.commit), ("tag", a.tag == b.tag), ("build", a.build == b.build)
+        ("minMacOS", a.min_macos == b.min_macos), ("url", a.url == b.url), ("sizeBytes", a.size_bytes == b.size_bytes), ("sha256", a.sha256 == b.sha256)
+    ] if !same]
+}
+
+/// Whether the nightly `gone` is older than the newest ones, which are kept. What is even older may only still be there
+/// to go back to.
+priv fn may_go(gone: Release, new: Listing) -> bool {
+    let v = Version.parse(gone.version)
+    let newer = false
+    let usable: u64 = 0
+    for r in new.releases {
+        if r.channel != "nightly" { continue }
+        if !r.yanked { usable = usable + 1 }
+        if Version.parse(r.version) > v { newer = true } else if r.yanked || usable > FALLBACKS { return false }
+    }
+    newer
+}
+
+/// Why the website may not go from `old` to `new`, if so. A url needs no rule of its own: it ends with its version, and
+/// neither it nor the file's checksum may change.
+pub fn moves(old: Listing, new: Listing) -> Vec<str> {
+    let bad: Vec<str> = []
+    if new.last_build < old.last_build { bad.push("lastBuild went down from ${old.last_build} to ${new.last_build}") }
+    for was in old.releases {
+        let .Some(i) = new.find(was.version) else {
+            if was.channel == "stable" { bad.push("${was.version}: is gone, but stable versions stay") } else if !may_go(was, new) {
+                bad.push("${was.version}: is gone, but only the oldest nightlies may go")
+            }
+            continue
+        }
+        let changed = differences(was, new.releases[i])
+        if !changed.is_empty() { bad.push("${was.version}: ${std.text.join(changed, ", ")} changed, but a version stays what it is") }
+        if was.yanked && !new.releases[i].yanked { bad.push("${was.version}: was withdrawn, and that can't be undone") }
+    }
+    for r in new.releases {
+        if old.find(r.version) is .None && r.build <= old.last_build { bad.push("${r.version}: is new, so its build has to be above ${old.last_build}, not ${r.build}") }
+    }
+    for channel in CHANNELS {
+        let (from, to) = (old.latest_of(channel), new.latest_of(channel))
+        if from == to { continue }
+        if to is .Some(t) && old.find(t) is .None { continue }
+        if from is .Some(f) && to is .Some(t) && goes_back(new, channel, f, t) { continue }
+        bad.push("latest: $channel may not go from ${from ?? "null"} to ${to ?? "null"}, only to a new version, or back because the latest was withdrawn")
+    }
+    bad
+}
+
+/// Whether `from` is yanked in `l`, and `to` is the next one below it that isn't.
+priv fn goes_back(l: Listing, channel: str, from: str, to: str) -> bool {
+    let .Some(at) = l.find(from) else { return false }
+    if !l.releases[at].yanked { return false }
+    for r in l.releases[at + 1..l.releases.len()] { if r.channel == channel && !r.yanked { return r.version == to } }
+    false
+}

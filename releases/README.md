@@ -66,17 +66,23 @@ That costs nothing. The free Vercel plan takes 100 MB at a time, which is enough
 
 Every version that can be downloaded, newest first. The release page and the changelog are made from it.
 `schema.json` describes each field and ends with sample data. Only `tools/release.blood`, called by `release.sh`,
-writes it.
+writes it. `blood run ding.release.main` lists its commands. `check` says what is wrong with the list, and `moves OLD NEW`
+whether the website may go from one list to another: no version may change or get lost on the way, except old nightlies.
 
+- `lastBuild` is the highest build number ever recorded. It never falls, not even when that release is gone, so no number
+  is used twice.
 - `latest` says what `/Ding.dmg` and `/Ding-Nightly.dmg` serve. It never names a yanked version, and is `null` for a
   channel without one.
+- A withdrawn version keeps its place and its number, and can't come back.
 - `version` is the key. Newest first means by SemVer: `0.2.0-nightly.20270103+abc1234` stands above `0.1.0` and below
-  `0.2.0`. What follows `+` doesn't count.
+  `0.2.0`. What follows `+` doesn't count. Each new version is above all others of its channel. So after nightlies of
+  0.2.0 the next one is of 0.2.0 too, even if a patch 0.1.2 is prepared or comes out in between.
+- The newest nightlies are kept, and beyond them always the two highest that aren't withdrawn, to have one to go back to.
 - `notes` always has all six lists. Stable versions need at least one line, nightlies don't. They come from
   `CHANGELOG.md`: its section for the version, or "Unreleased" for a nightly.
 - `url` never serves anything else.
-- `benchmarks` is a path on the site (`/speed/`) or a full address, or `null`.
-- `build` is `CFBundleVersion`. It rises with every build, whichever channel. `CFBundleShortVersionString` is only
+- `benchmarks` is a path on the site (`/speed/`) or a full `https://` address, or `null`.
+- `build` is `CFBundleVersion`. It rises with every release, whichever channel. `CFBundleShortVersionString` is only
   the three numbers, as Apple wants it; the full version is in `DingVersion`, and in Settings → About.
 - The site also serves the file itself, as `/releases.json`.
 - 0.1.0 has no tag: it was published before versions were tagged.
