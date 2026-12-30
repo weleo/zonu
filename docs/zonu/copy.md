@@ -179,7 +179,7 @@ Once Zonu is notarised, steps 2 and 3 and the line under the first button go.
 >
 > **Keep it running.** Reminders and Quick Add work while Zonu is running. You can close its window, but ⌘ Q ends them, too.
 >
-> **Getting updates.** If you see “Update automatically” in Settings, Zonu checks here daily unless you turn it off. Otherwise, look in the [changelog](/changelog/).
+> **Getting updates.** Check the [changelog](/changelog/) for new versions, then download them here.
 
 ### How it got its name
 
@@ -197,7 +197,7 @@ In HTML, *im Nu* is `<i lang="de">im Nu</i>`, so that a screen reader says it in
 
 > **zo.nu** · Small, fast, and yours.
 >
-> Made by [Leonard Weise](https://www.leowe.com) · Written in [Blood](https://blood-lang.org) · [Speed] · [Releases] · [Changelog]
+> Made by [Leonard Weise](https://www.leowe.com) · Written in [Blood](https://blood-lang.org) · [Releases](/releases/) · [Changelog](/changelog/) · [RSS](/changelog.xml)
 >
 > [Source](https://github.com/weleo/zonu), under the MIT licence · [Report a bug](https://github.com/weleo/zonu/issues/new?template=bug.yml) · [Suggest an idea](https://github.com/weleo/zonu/issues/new?template=idea.yml)
 
@@ -224,9 +224,6 @@ The rest of #8's page keeps its words, with the name changed. Measurements of Di
 | Description | The current version of Zonu for the Mac, with its size, requirements and checksum, how to open it the first time, and earlier versions. |
 
 > ## Get Zonu
->
-> This is the version for every day. Come back here for the next one, or let the
-> [feed](/changelog.xml) tell you.
 
 > ### Zonu Nightly
 >
@@ -242,6 +239,12 @@ as that is switched off.
 
 Changelog: title "What’s new in Zonu: the changelog", heading "What’s new in Zonu", first line "Every change you’d notice, newest version
 first."
+
+> [RSS](/changelog.xml)
+>
+> For release notes, add this link to your feed reader.
+
+Both here and in the footer, the accessible name of the RSS link is “RSS feed for new versions”.
 
 ## Not found
 
