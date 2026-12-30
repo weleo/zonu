@@ -97,7 +97,8 @@ from=$work/pages; mkdir "$from"
 git archive "$pages" | tar -x -C "$from"
 cp "$work/releases.json" "$from/$list"
 [ ! -d site/.vercel ] || cp -R site/.vercel "$from/site/"
-"$from/site/stamp.sh"
+# 9>&- for the same reason as in shared.sh.
+"$from/site/stamp.sh" 9>&-
 built=$from/build/site
 echo "$pages" > "$built/commit.txt"
 # Vercel's free plan takes 100 MB at a time.
