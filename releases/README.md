@@ -90,10 +90,28 @@ the last good deployment, use that 40-digit commit ID in place of `COMMIT` below
     ./releases/release.sh rollback stable vX.Y.Z --repair-list=COMMIT
 
 This option is only for a withdrawal. It compares the cached list and feeds with the confirmed
-commit and reproduces the requested withdrawal from that list. Normal feed, archive, page commit
-and deployment checks still apply. If recording succeeded but deployment stopped, repeat the command
-with the same ID while the withdrawal is still the tip of `main`. Stop if the cache or history differs.
+commit and reproduces the requested withdrawal from that list. It takes the page commit from
+`~/.zonu-releases/online/commit.txt` alongside the cached list. This must be one full commit ID on
+`origin/main`. Normal feed, archive and deployment checks still apply. If recording succeeded but deployment
+stopped, repeat the command with the same ID while the withdrawal is still the tip of `main`. Stop if the cache
+or history differs.
 Verify the served list and both channels against the new record afterwards.
+
+**If both live files are damaged**, a second way out is to restore the last good deployment at Vercel
+and then run plain `rollback`. First rule out a later release, feed or withdrawal. Check the deployment’s
+`releases.json` and both channels’ feeds against the latest record on `origin/main`, and its `commit.txt`
+against the last verified page commit. Stop if they differ or if the deployment is unavailable.
+Never restore an older feed over a newer one.
+
+1. In the `zonu` project, use [Instant Rollback](https://vercel.com/docs/instant-rollback) to restore that
+   exact deployment. Check that zo.nu serves those good files again.
+2. Run `./releases/release.sh rollback stable vX.Y.Z` (or `rollback nightly VERSION`) without
+   `--repair-list`. Verify the withdrawal, feeds and downloads against the new record.
+
+The `repair_pages` trial uses a local Git remote and stand-ins for Vercel and the website. With both
+files damaged, plain rollback stopped. After switching back to the last good deployment, the same command
+withdrew the manual stable version, kept its pages and served the preceding download. The trial did not use
+Vercel’s dashboard or a real signing operation.
 
 Always ship the fix with a higher version and build. Withdrawal cannot undo an installation. An update that is
 waiting can still be installed for up to 26 hours after the last confirmation. A replay of a still-valid signed
@@ -101,8 +119,8 @@ feed can reach a Mac that has yet to see its replacement.
 
 If the Mac is lost between steps 2 and 3, enable GitHub recovery on its replacement as described below and
 repeat the publish from an up-to-date checkout. For files without a GitHub copy, restore the exact image and
-any signed update archive from backup. For a manual release that
-never went online, take it out again and commit that change with `blood run zonu.release.main -- drop VERSION`. If the version
+any signed update archive from backup. For a manual release that never went online, take it out again
+and commit that change with `blood run zonu.release.main -- drop VERSION`. If the version
 was online after all, `deploy.sh` notices and stops.
 
 ## The website and the downloads
@@ -268,11 +286,13 @@ The public verifier has no Keychain code. The release scripts get the pins from 
 recent update-capable build, even after a rollback.
 
 ```sh
-set -eu
+set -euo pipefail
+. releases/shared.sh
+git fetch -q origin main
 channel=stable
 work=$(mktemp -d)
 feed="releases/updates/$channel.txt"
-source=$(jq -er --arg c "$channel" '[.releases[] | select(.channel == $c and .update)][0].commit' releases/releases.json)
+source=$(jq -er --arg c "$channel" '[.releases[] | select(.channel == $c and .update)][0].commit' releases/releases.json | main_commit)
 git show "$source:releases/updates/$channel.keys" > "$work/pins"
 swiftc tools/update_key.swift -o "$work/verify"
 "$work/verify" verify "$work/pins" "$feed"

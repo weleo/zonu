@@ -133,11 +133,14 @@ online() { # PATH FILE
   code=$(get "$1" "$2") || fail "Can't reach $site."
   case $code in 200) ;; 404) rm -f "$2" ;; *) fail "$site/$1 answers with $code." ;; esac
 }
-for file in releases.json commit.txt; do
-  online $file "$work/live/$file"
-  # If it got lost there, what was last seen online counts.
-  if [ ! -f "$work/live/$file" ] && [ -f "$store/online/$file" ]; then cp "$store/online/$file" "$work/live/"; fi
-done
+# A confirmed repair uses both cached files. Fetch the new ones during live verification.
+if [ -z "$repair" ]; then
+  for file in releases.json commit.txt; do
+    online "$file" "$work/live/$file"
+    # If it got lost there, what was last seen online counts.
+    if [ ! -f "$work/live/$file" ] && [ -f "$store/online/$file" ]; then cp "$store/online/$file" "$work/live/"; fi
+  done
+fi
 
 # ---- What should be ----
 
@@ -189,7 +192,9 @@ fi
 
 pages=$at
 if [ -n "$as_live" ] && [ -z "$new_stable" ]; then
-  if [ -f "$work/live/commit.txt" ]; then
+  if [ -n "$repair" ]; then
+    pages=$(main_commit < "$store/online/commit.txt") || fail "Invalid cached commit."
+  elif [ -f "$work/live/commit.txt" ]; then
     pages=$(main_commit < "$work/live/commit.txt") || fail "Invalid live commit."
   else stop "The website doesn't say yet which commit it shows. Run ./site/deploy.sh once first."; fi
 fi

@@ -923,6 +923,37 @@ try_update_comparison() {
   done
 }
 
+try_repair_pages() {
+  # A second manual release, with no build, tag or signing keys needed.
+  mkdir -p "$W/store/dmg"
+  echo SECOND > "$W/store/dmg/Zonu-0.2.0.dmg"
+  local sum=$(shasum -a 256 "$W/store/dmg/Zonu-0.2.0.dmg" | cut -d ' ' -f 1)
+  main | jq --arg sum "$sum" '.lastBuild = 2 | .latest.stable = "0.2.0" |
+    .releases |= [(.[0] | .version = "0.2.0" | .tag = "v0.2.0" | .build = 2 |
+      .url = "https://zo.nu/downloads/Zonu-0.2.0.dmg" | .sizeBytes = 7 | .sha256 = $sum)] + .' > releases/releases.json
+  change
+  yes "last good deployment" ./site/deploy.sh
+  local good=$(cat "$W/current") base=$(head_of_main) cache=$W/store/online
+  cp -R "$W/web/$good" "$W/web/9"; echo 9 > "$W/current"
+  echo damaged > "$W/web/9/releases.json"; echo damaged > "$W/web/9/commit.txt"
+  no "plain rollback over damage" release rollback stable v0.2.0
+  yes "rehearse with both cached files" release rollback stable v0.2.0 --repair-list="$base" --dry-run
+  yes "cached pages" cmp "$cache/commit.txt" build/site/commit.txt
+  cp "$cache/commit.txt" "$W/web/9/commit.txt"
+  echo >> "$cache/commit.txt"
+  no "bad cached commit despite good live commit" release rollback stable v0.2.0 --repair-list="$base"
+  says "Invalid cached commit"
+  same "still unrecorded" "$(head_of_main)" "$base"
+  cp "$W/web/$good/commit.txt" "$cache/commit.txt"
+  echo damaged > "$W/web/9/commit.txt"
+  # Restore the exact last good deployment, then withdraw normally.
+  echo "$good" > "$W/current"
+  yes "plain rollback after restore" release rollback stable v0.2.0
+  same "previous download" "$(latest stable)" 0.1.0
+  same "same pages" "$(web commit.txt)" "$base"
+  sound
+}
+
 try_update_lists() {
   package 0.2.0
   checked_release publish stable v0.2.0 || return
