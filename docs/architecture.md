@@ -31,6 +31,20 @@ The state is changed, drawn and saved on the main thread. Four things happen bes
 wallpaper while the window opens, making previews of pictures, checking and writing backups, and playing sounds, which `mac/sound.m` does in a queue of its own. macOS
 may use more threads by itself.
 
+## Languages
+
+Zonu speaks English and German, and macOS picks one: `zonu_language` in `mac/appearance.m` asks once at the start, before the to-dos are read.
+Whoever prefers neither gets English. It takes the preferences AppKit reads anyway, so it costs a fraction of a millisecond, and the texts are
+compiled in: no file is opened. `mac/Info.plist` names both languages, so that the system's own dialogs follow.
+
+- `core/words.blood` has every text once, as a function with the English and the German on one line. One without the other doesn't compile.
+- `core/lang.blood` has the rest of a language: numbers, plurals, months, weekdays. What says something takes the language, `l` or `a.lang`.
+- `core/words_tests.blood` finds texts that stand outside of the table, values that are in one language only, "ß" and wrong quotes.
+- `view/fits_tests.blood` draws every state in English, in German and in a made-up language with longer words, measured in the Mac's own font, and
+  fails when a text is cut.
+- What is typed is understood in both languages, whichever Zonu speaks: dates in `core/quick.blood`, commands in `core/search.blood`, pasted lists in
+  `core/share.blood`.
+
 ## Keyboard and VoiceOver
 
 The toolbar, rows, fields and sheets share a Metal view. Their Blood ids also identify their AppKit elements. The
@@ -57,8 +71,8 @@ For an open note, `view/note_access.blood` uses the editor's wrapping and charac
 to UTF-16 offsets for AppKit. `mac/access_text.m` answers queries about lines, ranges and screen positions from
 that snapshot, including soft wraps and an empty line after a final newline.
 
-New spoken words are in `view/ax_words.blood`. Where possible the controls use their existing
-captions and announcements use the same words as the undo message.
+Spoken words are in `core/words.blood` with all others, and `view/ax_words.blood` puts them together. Where possible
+the controls use their existing captions and announcements use the same words as the undo message.
 
 ## Rules
 
