@@ -1,0 +1,467 @@
+// Draws the page about Ding's speed from /speed.json, which tools/speed.sh writes. What its parts mean is in docs/speed.md.
+const $ = (q, from = document) => from.querySelector(q)
+const $$ = (q, from = document) => [...from.querySelectorAll(q)]
+
+const BOOKS = [100, 5000]
+const NAMES = {
+  'launch.ready': 'Open, until finished', 'launch.first': 'Open, until the first picture',
+  'input.letter': 'Type a letter', 'input.add': 'Add with Return', 'input.tick': 'Tick off', 'input.search': 'Search as you type',
+  'input.letter.work': 'Type a letter, Ding’s work', 'input.add.work': 'Add with Return, Ding’s work', 'input.tick.work': 'Tick off, Ding’s work', 'input.search.work': 'Search as you type, Ding’s work',
+  'scroll.hitch': 'Hitches while scrolling', 'scroll.frame': 'How long a picture stays while scrolling',
+  'memory.idle': 'Memory at rest', 'memory.peak': 'Memory, the most', 'memory.used': 'Memory after a minute of work, with the listener',
+  'cpu.idle': 'Processor at rest', 'wakeups.idle': 'Wakeups at rest',
+}
+// What ends each step of a launch, and whose time it is.
+const STEPS = {
+  process: ['macOS starts a new process', 'mac'],
+  loaded: ['Libraries are loaded', 'mac'],
+  ding: ['Ding’s own code begins', 'own'],
+  book: ['Ding opens the file with your to-dos', 'own'],
+  motion: ['To-dos are read. Less motion wanted?', 'own'],
+  appkit: ['macOS answers, and the app is set up', 'own'],
+  draw: ['The window is made and Ding starts to draw', 'own'],
+  window: ['First picture drawn, window told to open', 'own'],
+  wall: ['Wallpaper and icons go to the graphics', 'own'],
+  'draw-complete': ['Ding draws the finished picture', 'own'],
+  listening: ['Ding listens for keys', 'own'],
+  first: ['The window is on the display', 'wait'],
+  ready: ['The finished picture is on the display', 'wait'],
+}
+
+const count = n => n.toLocaleString('en-US')
+const plain = x => x.toFixed(Math.abs(x) < 10 && x % 1 ? 1 : 0)
+const show = (x, unit) => `${plain(x)} ${unit}`
+const day = d => new Date(`${d}T00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
+const todos = n => `${count(n)} to-dos`
+
+let run, runs
+
+const number = (what, n, build = 'now') => run.numbers.find(x => x.what === what && x.todos === n && x.build === build)
+const build = name => run.builds.find(b => b.name === name)
+
+function make(name, attrs = {}, ...kids) {
+  const e = document.createElement(name)
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v)
+  e.append(...kids)
+  return e
+}
+
+function draw(parent, name, attrs = {}, text) {
+  const e = document.createElementNS('http://www.w3.org/2000/svg', name)
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v)
+  if (text !== undefined) e.textContent = text
+  parent.append(e)
+  return e
+}
+
+// ---- The parts all charts share
+
+/** An empty chart as wide as its place, with a scale from `from` to `to` along the bottom. */
+function chart(plot, label, height, { from = 0, to, step, unit = 'ms', left = 0, right = 12, top = 0 }) {
+  const width = plot.clientWidth
+  const svg = draw(plot, 'svg', { viewBox: `0 0 ${width} ${height}`, height, role: 'img', 'aria-label': label })
+  const x = v => left + (v - from) / (to - from) * (width - left - right)
+  const floor = height - 24
+  if (step) {
+    while ((to - from) / step * 46 > width - left - right) step *= 2
+    for (let v = from; v <= to + 1e-6; v += step) {
+      draw(svg, 'line', { class: 'grid', x1: x(v), x2: x(v), y1: top, y2: floor })
+      const last = v + step > to + 1e-6
+      // The last one has the unit, and room for it.
+      if (last || x(to) - x(v) > 64) draw(svg, 'text', { x: x(v), y: height - 6, 'text-anchor': v === from ? 'start' : last ? 'end' : 'middle' }, last ? show(v, unit) : plain(v))
+    }
+  }
+  return { svg, x, width, floor }
+}
+
+/** A bar from x1 to x2, round only where the value is. */
+function bar(svg, kind, x1, x2, y, h, round = true) {
+  const w = Math.max(x2 - x1, 1.5), r = round ? Math.min(4, w, h / 2) : 0
+  return draw(svg, 'path', { class: kind, d: `M${x1} ${y}h${w - r}q${r} 0 ${r} ${r}v${h - 2 * r}q0 ${r} ${-r} ${r}h${r - w}z` })
+}
+
+/** Shows what lies nearest to the pointer. `spots` are { x, y, value, name }. The tables say the same without a pointer. */
+function hover(svg, spots, wide = false) {
+  const tip = $('.tooltip')
+  const at = e => {
+    const box = svg.getBoundingClientRect(), x = e.clientX - box.left, y = e.clientY - box.top
+    let best, near = Infinity
+    for (const s of spots) {
+      const d = Math.hypot(s.x - x, (s.y - y) * (wide ? .05 : 1))
+      if (d < near) [best, near] = [s, d]
+    }
+    if (!best) return
+    tip.replaceChildren(make('b', {}, best.value), best.name)
+    tip.hidden = false
+    tip.style.left = `${Math.max(8, Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8))}px`
+    tip.style.top = `${Math.max(8, e.clientY - tip.offsetHeight - 14)}px`
+  }
+  svg.addEventListener('pointermove', at)
+  svg.addEventListener('pointerdown', at)
+  svg.addEventListener('pointerleave', () => { tip.hidden = true })
+}
+
+function legend(plot, entries) {
+  plot.append(make('ul', { class: 'legend' }, ...entries.map(([kind, text]) => make('li', {}, make('i', { class: kind }), text))))
+}
+
+function table(place, head, rows, name) {
+  const row = (cells, tag) => make('tr', {}, ...cells.map((c, i) => make(i ? tag : 'th', i ? {} : { scope: tag === 'th' ? 'col' : 'row' }, c)))
+  place.replaceChildren(make('table', {}, make('thead', {}, row(head, 'th')), make('tbody', {}, ...rows.map(r => row(r, 'td')))))
+  // Whoever has no pointer has to be able to scroll it, too.
+  for (const [k, v] of Object.entries({ tabindex: 0, role: 'region', 'aria-label': name })) place.setAttribute(k, v)
+}
+
+function numbers(place, whats, name) {
+  const rows = run.numbers.filter(n => whats.includes(n.what)).sort((a, b) => whats.indexOf(a.what) - whats.indexOf(b.what) || a.todos - b.todos || (a.build < b.build ? 1 : -1))
+  const old = rows.some(n => n.build !== 'now')
+  const exact = x => x == null ? '–' : x.toFixed(Math.abs(x) < 100 ? 1 : 0)
+  table(place, ['', ...(old ? ['Version'] : []), 'To-dos', 'Median', '95 % interval', 'Middle half', 'p95', 'p99', 'Least and most', 'Values', 'Launches'], rows.map(n => [
+    NAMES[n.what] ?? STEPS[n.what.replace('mark.', '')]?.[0], ...(old ? [build(n.build).commit] : []), count(n.todos), `${exact(n.p50)} ${n.unit}`,
+    `${exact(n.lo)} to ${exact(n.hi)}`, `${exact(n.q1)} to ${exact(n.q3)}`, exact(n.p95), exact(n.p99), `${exact(n.min)} to ${exact(n.max)}`, count(n.n), count(n.launches),
+  ]), name)
+}
+
+const nice = (v, to) => Math.ceil(v / to) * to
+
+// ---- The charts
+
+function replay() {
+  const { marks, stills, launch } = run.replay
+  const film = $('.film'), clock = $('.clock'), strip = $('.strip')
+  const first = marks.find(m => m.name === 'first').at, ready = marks.find(m => m.name === 'ready').at
+  if (!stills.length) return $('#replay').hidden = true
+  // The pictures come from a launch of their own that was filmed. They are shown when those of the replayed one came.
+  const late = ready - stills.at(-1).at
+  const scenes = stills.map((s, i) => ({ src: `/${s.image}`, at: i === stills.length - 1 ? ready : i === 0 ? first : s.at + late }))
+  const images = scenes.map(s => make('img', { src: s.src, alt: '', width: 1600, height: 1030 }))
+  images.at(-1).alt = 'Ding’s window with a list of made-up to-dos'
+  film.replaceChildren(...images)
+  const at = t => {
+    const n = scenes.findLastIndex(s => s.at <= t)
+    images.forEach((img, i) => img.classList.toggle('on', i === n))
+    clock.textContent = `${Math.round(Math.min(t, ready))} ms`
+  }
+  at(ready)
+  let going
+  for (const b of $$('.play')) b.onclick = () => {
+    cancelAnimationFrame(going)
+    let from
+    const next = now => {
+      from ??= now
+      const t = (now - from) / b.dataset.slow
+      at(t)
+      if (t < ready) going = requestAnimationFrame(next)
+    }
+    at(0)
+    // Long enough to look at the empty desktop first.
+    setTimeout(() => { going = requestAnimationFrame(next) }, 400)
+  }
+  const told = ['The window is there', 'Finished, wallpaper and all']
+  strip.replaceChildren(
+    make('li', {}, make('div'), make('b', {}, '0 ms'), 'You open Ding'),
+    ...scenes.map((s, i) => make('li', {}, make('div', {}, make('img', { src: s.src, alt: '' })), make('b', {}, `${Math.round(s.at)} ms`), i === scenes.length - 1 ? told[1] : told[0])))
+  $('[data-fill=replay]').textContent = `The pictures are of one filmed launch, the times those of launch ${launch}.`
+}
+
+function scale(plot) {
+  const rows = ['input.letter', 'input.add', 'input.tick', 'input.search', 'launch.ready'].map(w => number(w, 100)).filter(Boolean)
+  const lines = [[60, 'some notice a wait'], [100, 'feels immediate below'], [400, 'Apple’s goal for iPhone apps']]
+  const to = nice(Math.max(420, ...rows.map(r => r.p50 + 40)), 50)
+  const top = 66, each = 42
+  const { svg, x, floor } = chart(plot, `Medians in ms: ${rows.map(r => `${NAMES[r.what]} ${plain(r.p50)}`).join(', ')}. Landmarks at 60, 100 and 400 ms.`, top + rows.length * each + 30, { to, step: 50, top })
+  rows.forEach((r, i) => {
+    const y = top + 8 + i * each
+    draw(svg, 'text', { class: 'name', x: x(r.p50) + 8, y: y + 21 }, `${NAMES[r.what]} · ${show(r.p50, 'ms')}`)
+    bar(svg, 'own', x(0), x(r.p50), y + 8, 18)
+  })
+  lines.forEach(([v, text], i) => {
+    const y = 14 + i * 20, end = v > to / 2
+    draw(svg, 'line', { class: 'ref', x1: x(v), x2: x(v), y1: y - 10, y2: floor })
+    draw(svg, 'text', { x: x(v) + (end ? -7 : 7), y, 'text-anchor': end ? 'end' : 'start' }, `${v} ms: ${text}`)
+  })
+  // Names stay readable where a line crosses them.
+  $$('.name', svg).forEach(t => { t.setAttribute('paint-order', 'stroke'); t.style.cssText = 'stroke: var(--card); stroke-width: 6px'; svg.append(t) })
+  hover(svg, rows.map((r, i) => ({ x: x(r.p50 / 2), y: top + 25 + i * each, value: show(r.p50, 'ms'), name: `${NAMES[r.what]}, 95 % interval ${plain(r.lo)} to ${plain(r.hi)}` })))
+}
+
+function phases(plot, place) {
+  const steps = []
+  let from = 0
+  for (const m of run.replay.marks) {
+    // Steps too short to see are drawn with the next one.
+    if (m.at - from >= 2 || m === run.replay.marks.at(-1)) { steps.push({ ...m, from }); from = m.at }
+  }
+  legend(plot, [['mac', 'macOS starts the program'], ['own', 'Ding, and macOS on its behalf'], ['wait', 'On the way to the display']])
+  const to = nice(from, 50), each = 44
+  const { svg, x, width } = chart(plot, `A launch of ${plain(from)} ms in steps: ${steps.map(s => `${STEPS[s.name][0]}, ${plain(s.at - s.from)} ms`).join('; ')}.`, steps.length * each + 34, { to, step: 50 })
+  steps.forEach((s, i) => {
+    const y = i * each, [text, kind] = STEPS[s.name]
+    const t = draw(svg, 'text', { y: y + 15 })
+    t.innerHTML = '<tspan class="name"></tspan><tspan class="value" dx="7"></tspan>'
+    t.firstChild.textContent = text
+    t.lastChild.textContent = show(s.at - s.from, 'ms')
+    // Beside its bar where there's room, otherwise as far right as fits.
+    t.setAttribute('x', Math.max(0, Math.min(x(s.from), width - t.getComputedTextLength() - 8)))
+    t.style.cssText = 'paint-order: stroke; stroke: var(--card); stroke-width: 5px'
+    bar(svg, kind, x(s.from), x(s.at), y + 21, 14)
+  })
+  hover(svg, steps.map((s, i) => ({ x: x((s.from + s.at) / 2), y: i * each + 26, value: show(s.at - s.from, 'ms'), name: `${STEPS[s.name][0]}, ${plain(s.from)} to ${plain(s.at)} ms` })))
+  numbers(place, Object.keys(STEPS).map(s => `mark.${s}`), 'Steps of a launch, in ms after the request')
+}
+
+function launches(plot, place) {
+  const rows = BOOKS.map(b => number('launch.ready', b))
+  const all = rows.flatMap(r => r.values), BIN = 5
+  const from = Math.floor(Math.min(...all) / 20) * 20, to = nice(Math.max(...all) + 1, 20)
+  const each = 178
+  const { svg, x, width } = chart(plot, rows.map(r => `${todos(r.todos)}: ${r.n} launches from ${plain(r.min)} to ${plain(r.max)} ms, median ${plain(r.p50)}.`).join(' '), rows.length * each + 30, { from, to, step: 20 })
+  const spots = []
+  rows.forEach((r, i) => {
+    const top = i * each, base = top + 104
+    const bins = {}
+    for (const v of r.values) bins[Math.floor(v / BIN)] = (bins[Math.floor(v / BIN)] ?? 0) + 1
+    const most = Math.max(...Object.values(bins))
+    draw(svg, 'rect', { class: 'band', x: x(r.lo), width: Math.max(x(r.hi) - x(r.lo), 1), y: top + 28, height: 130 })
+    for (const [b, n] of Object.entries(bins)) {
+      const h = n / most * 62, w = Math.max(x(BIN) - x(0) - 2, 1), r2 = Math.min(3, w / 2, h)
+      const left = x(b * BIN) + 1
+      draw(svg, 'path', { class: 'was', d: `M${left} ${base}v${r2 - h}q0 ${-r2} ${r2} ${-r2}h${w - 2 * r2}q${r2} 0 ${r2} ${r2}v${h - r2}z` })
+    }
+    draw(svg, 'line', { class: 'axis', x1: 0, x2: width, y1: base, y2: base })
+    r.values.forEach((v, k) => {
+      // Spread by the golden ratio, so that neighbours don't lie on each other. The height means nothing.
+      const y = base + 12 + (k * .618 % 1) * 38
+      draw(svg, 'circle', { class: 'own dot', cx: x(v), cy: y, r: 4.5 })
+      spots.push({ x: x(v), y, value: `${v.toFixed(1)} ms`, name: `One launch with ${todos(r.todos)}` })
+    })
+    draw(svg, 'line', { class: 'middle', x1: x(r.p50), x2: x(r.p50), y1: top + 28, y2: top + 158 })
+    const title = draw(svg, 'text', { class: 'name', x: 0, y: top + 16 }, `${todos(r.todos)}, ${r.n} launches`)
+    const label = draw(svg, 'text', { class: 'value', y: top + 16 }, `median ${show(r.p50, 'ms')}`)
+    label.setAttribute('x', Math.max(title.getComputedTextLength() + 14, Math.min(x(r.p50) + 6, width - label.getComputedTextLength())))
+    if (r.p95 != null) {
+      draw(svg, 'line', { class: 'ref', x1: x(r.p95), x2: x(r.p95), y1: top + 40, y2: top + 158 })
+      const end = x(r.p95) > width - 90
+      draw(svg, 'text', { x: x(r.p95) + (end ? -6 : 6), y: top + 50, 'text-anchor': end ? 'end' : 'start' }, `p95 ${show(r.p95, 'ms')}`)
+    }
+  })
+  hover(svg, spots)
+  numbers(place, ['launch.ready', 'launch.first'], 'Launch times')
+}
+
+function shares(plot) {
+  if (!number('launch.ready', 100, 'before')) return true
+  legend(plot, [['own', `${build('now').version}, ${build('now').commit}`], ['was', `${build('before').version}, ${build('before').commit}`]])
+  for (const b of BOOKS) {
+    const pair = ['before', 'now'].map(name => number('launch.ready', b, name))
+    const all = pair.flatMap(n => n.values)
+    const from = Math.floor(Math.min(...all) / 20) * 20, to = nice(Math.max(...all) + 1, 20)
+    const H = 210, top = 34
+    const { svg, x, width, floor } = chart(plot, `${todos(b)}: median ${plain(pair[0].p50)} ms before and ${plain(pair[1].p50)} ms now.`, H, { from, to, step: 20, left: 46, top })
+    const y = q => floor - q * (floor - top)
+    draw(svg, 'text', { class: 'name', x: 0, y: 14 }, todos(b))
+    for (const q of [0, .5, .95]) {
+      draw(svg, 'line', { class: q ? 'grid' : 'axis', x1: 46, x2: width - 12, y1: y(q), y2: y(q) })
+      draw(svg, 'text', { x: 38, y: y(q) + 5, 'text-anchor': 'end' }, `${q * 100} %`)
+    }
+    const spots = []
+    pair.forEach((n, k) => {
+      let d = `M${x(from)} ${y(0)}`
+      n.values.forEach((v, i) => {
+        d += `H${x(v)}V${y((i + 1) / n.n)}`
+        spots.push({ x: x(v), y: y((i + 1) / n.n), value: `${plain((i + 1) / n.n * 100)} % within ${v.toFixed(1)} ms`, name: `${k ? 'Now' : 'Before'}, ${todos(b)}` })
+      })
+      draw(svg, 'path', { class: `line ${k ? '' : 'old'}`, d: `${d}H${x(to)}` })
+    })
+    hover(svg, spots)
+  }
+}
+
+function input(plot, place) {
+  legend(plot, [['own', 'Ding’s work'], ['wait', 'Waiting for the graphics and the display']])
+  const rows = ['letter', 'add', 'tick', 'search'].flatMap(k => BOOKS.map(b => ({ k, b, all: number(`input.${k}`, b), own: number(`input.${k}.work`, b) })))
+  const to = nice(Math.max(...rows.map(r => r.all.p50)) + 6, 10)
+  const { svg, x } = chart(plot, rows.map(r => `${NAMES[`input.${r.k}`]} with ${todos(r.b)}: ${plain(r.all.p50)} ms, of which Ding ${plain(r.own.p50)}.`).join(' '), rows.length * 27 + 4 * 26 + 30, { to, step: 10, left: 52, right: 46 })
+  let y = 0
+  const spots = []
+  for (const r of rows) {
+    if (r.b === BOOKS[0]) { draw(svg, 'text', { class: 'name', x: 0, y: y + 16 }, NAMES[`input.${r.k}`]); y += 24 }
+    draw(svg, 'text', { x: 44, y: y + 13, 'text-anchor': 'end' }, count(r.b))
+    bar(svg, 'own', x(0), x(r.own.p50), y, 17, false)
+    bar(svg, 'wait', x(r.own.p50) + 2, x(r.all.p50), y, 17)
+    draw(svg, 'text', { class: 'value', x: x(r.all.p50) + 7, y: y + 13 }, plain(r.all.p50))
+    spots.push({ x: x(r.all.p50 / 2), y: y + 8, value: show(r.all.p50, 'ms'), name: `${NAMES[`input.${r.k}`]} with ${todos(r.b)}. Ding works for ${show(r.own.p50, 'ms')} of it.` })
+    y += r.b === BOOKS[0] ? 23 : 30
+  }
+  hover(svg, spots)
+  numbers(place, ['letter', 'add', 'tick', 'search'].flatMap(k => [`input.${k}`, `input.${k}.work`]), 'Keys and clicks')
+}
+
+function scroll(plot, place) {
+  const s = run.scrolls.find(s => s.build === 'now' && s.todos === 5000), H = 170, floor = H - 24, top = 24
+  const most = Math.max(...s.stayed, s.budget * 2.2)
+  const total = s.stayed.reduce((a, b) => a + b, 0)
+  const lateOnes = s.stayed.filter(v => v > s.budget * 1.5).length
+  const { svg, x, width } = chart(plot, `${s.stayed.length} pictures in ${plain(total / 1000)} seconds, ${lateOnes} of them longer on the display than ${s.budget.toFixed(1)} ms.`, H, { to: Math.round(total / 1000), step: 1, unit: 's', top })
+  const y = v => floor - v / most * (floor - top)
+  let at = 0, d = ''
+  const spots = [], late = []
+  for (const v of s.stayed) {
+    const left = x(at / 1000), right = x((at + v) / 1000)
+    if (v > s.budget * 1.5) late.push([left, right, v])
+    else d += `M${left} ${floor}V${y(v)}H${right - Math.min(1, (right - left) / 3)}V${floor}z`
+    spots.push({ x: (left + right) / 2, y: y(v), value: `${v.toFixed(1)} ms`, name: `${(at / 1000).toFixed(2)} s after the start` })
+    at += v
+  }
+  draw(svg, 'path', { class: 'own', d })
+  for (const [left, right, v] of late) {
+    draw(svg, 'rect', { class: 'wait', x: left, width: Math.max(right - left, 3), y: y(v), height: floor - y(v) })
+    if (late.length < 6) draw(svg, 'text', { class: 'value', x: Math.min(left, width - 50), y: y(v) - 6 }, `${v.toFixed(1)} ms`)
+  }
+  draw(svg, 'line', { class: 'ref', x1: 0, x2: width, y1: y(s.budget), y2: y(s.budget) })
+  draw(svg, 'text', { x: 0, y: y(s.budget) - 8 }, `${s.budget.toFixed(1)} ms, one refresh of this display`)
+  hover(svg, spots, true)
+  numbers(place, ['scroll.hitch', 'scroll.frame'], 'Scrolling')
+  const h = number('scroll.hitch', 5000), few = number('scroll.hitch', 100)
+  $('[data-fill=scroll]').textContent = `The display takes a new picture every ${s.budget.toFixed(1)} ms. In a typical second of scrolling through 5,000 to-dos, pictures came ${show(h.p50, 'ms')} late altogether, and through 100 to-dos ${show(few.p50, 'ms')}.`
+  $('[data-fill=frames]').textContent = `${run.scrolls.filter(s => s.build === 'now').map(s => `${count(s.frames)} pictures with ${todos(s.todos)}, ${count(s.commit + s.render)} came late: ${count(s.commit)} because of Ding, ${count(s.render)} on the way to the display`).join('. Of ')}.`
+}
+
+function memory(plot, place) {
+  const now = build('now'), mb = b => `${(b / 1e6).toFixed(1)} MB`
+  $('#tiles').replaceChildren(...[
+    ['to download', mb(now.dmg_bytes)], ['on your disk', mb(now.app_bytes)],
+    [`of memory at rest, with 100 to-dos. With 5,000 it’s ${show(number('memory.idle', 5000).p50, 'MB')}`, show(number('memory.idle', 100).p50, 'MB')],
+    ['of one processor core at rest', `${number('cpu.idle', 100).p50.toFixed(1)} %`],
+  ].map(([k, v]) => make('div', {}, make('dt', {}, k), make('dd', {}, v))))
+  const traces = BOOKS.map(b => run.traces.find(t => t.build === 'now' && t.todos === b))
+  const H = 230, top = 12, most = nice(Math.max(...traces.flatMap(t => t.mb)), 100)
+  legend(plot, [['own', todos(100)], ['wait', todos(5000)]])
+  const { svg, x, width, floor } = chart(plot, traces.map(t => `${todos(t.todos)}: at most ${plain(Math.max(...t.mb))} MB, at the end ${plain(t.mb.at(-1))} MB.`).join(' '), H, { to: 30, step: 5, unit: 's', left: 56, top })
+  const y = v => floor - v / most * (floor - top)
+  for (let v = 0; v <= most; v += 100) {
+    draw(svg, 'line', { class: v ? 'grid' : 'axis', x1: 56, x2: width - 12, y1: y(v), y2: y(v) })
+    draw(svg, 'text', { x: 50, y: y(v) + 5, 'text-anchor': 'end' }, v ? `${v} MB` : 0)
+  }
+  const spots = []
+  traces.forEach((t, k) => {
+    draw(svg, 'path', { class: `line ${k ? 'more' : ''}`, d: t.mb.map((v, i) => `${i ? 'L' : 'M'}${x(Math.min(i * t.step, 30))} ${y(v)}`).join('') })
+    t.mb.forEach((v, i) => spots.push({ x: x(i * t.step), y: y(v), value: show(v, 'MB'), name: `${todos(t.todos)}, after ${i * t.step} s` }))
+  })
+  hover(svg, spots)
+  numbers(place, ['memory.idle', 'memory.peak', 'cpu.idle', 'wakeups.idle', 'memory.used'], 'Memory and processor')
+}
+
+function gains(plot, place) {
+  if (!run.gains.length) return true
+  const order = Object.keys(NAMES), all = run.gains.toSorted((a, b) => order.indexOf(a.what) - order.indexOf(b.what) || a.todos - b.todos)
+  $('[data-fill=gains]').textContent = `${build('now').version} (${build('now').commit}) against ${build('before').version} (${build('before').commit})`
+  const rows = all.filter(g => g.before > 0 && /^(launch.ready|input.\w+|memory.idle)$/.test(g.what))
+  const share = (g, v) => v / g.before * 100
+  const most = nice(Math.max(...rows.flatMap(g => [Math.abs(share(g, g.lo)), Math.abs(share(g, g.hi))]), 5), 10)
+  const each = 40
+  const { svg, x, width, floor } = chart(plot, rows.map(g => `${NAMES[g.what]} with ${todos(g.todos)}: ${g.sure ? `${plain(share(g, g.diff))} %` : 'no clear change'}.`).join(' '), rows.length * each + 34, { from: -most, to: most, step: most / 2, unit: '%', left: 8 })
+  draw(svg, 'line', { class: 'axis', x1: x(0), x2: x(0), y1: 0, y2: floor })
+  const spots = []
+  rows.forEach((g, i) => {
+    const y = i * each, [a, m, b] = [g.lo, g.diff, g.hi].map(v => x(share(g, v)))
+    const t = draw(svg, 'text', { class: 'name', x: 0, y: y + 14 }, `${NAMES[g.what]}, ${todos(g.todos)}`)
+    t.style.cssText = 'paint-order: stroke; stroke: var(--card); stroke-width: 5px'
+    draw(svg, 'line', { class: `span ${g.sure ? '' : 'unsure'}`, x1: a, x2: b, y1: y + 27, y2: y + 27 })
+    draw(svg, 'circle', { class: g.sure ? 'own' : 'open', cx: m, cy: y + 27, r: 5.5 })
+    const label = draw(svg, 'text', { class: 'value', x: width, y: y + 14, 'text-anchor': 'end' }, g.sure ? `${g.diff > 0 ? '+' : '−'}${plain(Math.abs(share(g, g.diff)))} %` : 'can’t tell')
+    if (!g.sure) label.classList.remove('value')
+    spots.push({ x: m, y: y + 27, value: `${plain(g.before)} → ${plain(g.now)}`, name: `${NAMES[g.what]}, ${todos(g.todos)}. The difference is between ${g.lo.toFixed(1)} and ${g.hi.toFixed(1)}.` })
+  })
+  hover(svg, spots)
+  table(place, ['', 'To-dos', 'Before', 'Now', 'Difference', '95 % interval', 'Changed?'], all.map(g => [NAMES[g.what], count(g.todos), g.before.toFixed(1), g.now.toFixed(1), g.diff.toFixed(1), `${g.lo.toFixed(1)} to ${g.hi.toFixed(1)}`, g.sure ? 'yes' : 'can’t tell']), 'Differences between the versions')
+}
+
+function releases(plot) {
+  // Only what the same test measured on the same kind of Mac can stand side by side.
+  const alike = runs.filter(r => r.method === run.method && r.machine.model === run.machine.model && r.machine.hz === run.machine.hz)
+  const points = []
+  for (const r of alike) for (const name of ['before', 'now']) {
+    const b = r.builds.find(b => b.name === name), n = r.numbers.find(n => n.what === 'launch.ready' && n.todos === 100 && n.build === name)
+    if (b && n && !(name === 'before' && points.some(p => p.commit === b.commit))) points.push({ ...b, ...n, id: name === 'now' ? r.id : null })
+  }
+  const caption = $('[data-fill=releases]')
+  caption.textContent = points.length > 1 ? 'Medians with 100 to-dos, and their 95 % interval, on the same kind of Mac. Only versions measured in the same run are compared as such, because macOS changes, too.' : 'So far, one version has been measured. The next one will stand beside it here.'
+  if (points.length < 2) return
+  const H = 250, top = 26, most = nice(Math.max(...points.map(p => p.hi)), 100)
+  const { svg, width } = chart(plot, points.map(p => `${p.version} ${p.commit}: ${plain(p.p50)} ms.`).join(' '), H, { to: 1, left: 56, top })
+  const floor = H - 44, y = v => floor - v / most * (floor - top), slot = Math.min((width - 66) / points.length, 170)
+  for (let v = 0; v <= most; v += 100) {
+    draw(svg, 'line', { class: v ? 'grid' : 'axis', x1: 56, x2: width, y1: y(v), y2: y(v) })
+    draw(svg, 'text', { x: 50, y: y(v) + 5, 'text-anchor': 'end' }, v ? `${v} ms` : 0)
+  }
+  hover(svg, points.map((p, i) => {
+    const x = 56 + slot * (i + .5)
+    draw(svg, 'line', { class: 'span', x1: x, x2: x, y1: y(p.lo), y2: y(p.hi) })
+    draw(svg, 'circle', { class: 'own', cx: x, cy: y(p.p50), r: 6 })
+    draw(svg, 'text', { class: 'value', x: x + 12, y: y(p.p50) + 5 }, plain(p.p50))
+    draw(svg, 'text', { class: 'name', x, y: H - 24, 'text-anchor': 'middle' }, p.version)
+    draw(svg, 'text', { x, y: H - 7, 'text-anchor': 'middle' }, p.commit)
+    return { x, y: y(p.p50), value: show(p.p50, 'ms'), name: `${p.version}, ${p.commit}, ${day(p.date)}` }
+  }))
+}
+
+// ---- The words with numbers in them
+
+function words() {
+  const { machine: m, quiet: q, clock: c } = run, now = build('now')
+  const fill = (name, text) => $$(`[data-fill=${name}]`).forEach(e => { e.textContent = text })
+  for (const e of $$('[data-n]')) {
+    const [what, n, field = 'p50'] = e.dataset.n.split(' ')
+    e.textContent = field === 'n' ? count(number(what, +n).n) + ' launches' : plain(number(what, +n)[field])
+  }
+  for (const e of $$('[data-p95]')) {
+    const [what, n] = e.dataset.p95.split(' '), p95 = number(what, +n).p95
+    e.textContent = p95 == null ? '' : `95 of 100 took at most ${show(p95, 'ms')}.`
+  }
+  fill('where', `Version ${now.version}, 100 to-dos, on a ${m.name} with ${m.chip} and macOS ${m.macos.split(' ')[0]}, ${day(run.date)}. A warm launch in front.`)
+  fill('hz', count(m.hz))
+  fill('quiet', `This time it was ${q.repeated ? `${count(q.repeated)} of ${count(q.launches + q.repeated)}` : `none of ${count(q.launches)}`}. All programs together used a median of ${plain(q.use_mid)} % of the processors before a launch, and at most ${plain(q.use_most)} %.`)
+  const cost = run.watching.map(w => `${w.what === 'eye' ? 'The recording' : 'The listener'} changed the launch with ${todos(w.todos)} by ${w.diff.toFixed(1)} ms (between ${w.lo.toFixed(1)} and ${w.hi.toFixed(1)})${w.sure ? '' : ', which we can’t tell from nothing'}.`)
+  fill('watching', cost.join(' '))
+  fill('clock', `Keys and clicks were seen by the recording and by Metal. The recording’s clock is ${c.ahead.toFixed(1)} ms ahead: ${count(c.same)} of ${count(c.n)} agree on that to half a millisecond. So we add it to every launch, which makes them look slower and not faster.`)
+  $('[data-fill=raw]').href = `/${run.raw}`
+  $('#facts').replaceChildren(...[
+    ['Mac', `${m.name} (${m.model}), ${m.chip}, ${m.cores} cores, ${m.memory_gb} GB of memory`],
+    ['macOS', m.macos], ['Display', `${m.display}, ${m.hz} pictures a second`],
+    ['When', `${day(run.date)}, ${run.minutes} minutes, seed ${run.seed}`],
+    ...run.builds.map(b => [`Ding ${b.version}${b.name === 'now' ? '' : ', to compare with'}`, `Commit ${b.commit} of ${day(b.date)}, program SHA-256 ${b.exe_sha256}`]),
+  ].flatMap(([k, v]) => [make('dt', {}, k), make('dd', {}, v)]))
+}
+
+function render() {
+  const wanted = location.hash.slice(1)
+  run = runs.find(r => r.id === wanted) ?? runs.findLast(r => !r.placeholder) ?? runs.at(-1)
+  $('#placeholder').hidden = !run?.placeholder
+  $('#none').hidden = !!run
+  for (const e of $$('.data')) e.hidden = !run
+  if (!run) return
+  words()
+  replay()
+  charts()
+}
+
+function charts() {
+  for (const [id, f] of Object.entries({ scale, phases, launches, shares, input, scroll, memory, gains, releases })) {
+    const figure = $(`#${id}`), plot = $('.plot', figure)
+    figure.hidden = false
+    plot.replaceChildren()
+    figure.hidden = f(plot, $('.table', figure)) === true
+  }
+}
+
+try {
+  runs = (await (await fetch('/speed.json')).json()).runs
+} catch {
+  runs = []
+}
+render()
+if (runs.some(r => r.id === location.hash.slice(1))) scrollTo(0, 0)
+addEventListener('hashchange', () => { if (runs.some(r => r.id === location.hash.slice(1))) render() })
+let width = innerWidth
+addEventListener('resize', () => { if (innerWidth !== width && run) { width = innerWidth; charts() } })
