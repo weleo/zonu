@@ -1,6 +1,5 @@
 This is a Blood package (`package.blood` + `.blood` files).
 Run `blood guide` for syntax/laws, `blood guide std` for typed stdlib signatures, and `blood guide list` for all topics.
-Run `blood check` and `blood test` after edits (both auto-sync disk).
 
 # Working on Zonu
 
@@ -14,7 +13,12 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 - Run the app only with `ZONU_HOME` set to a scratch folder, and Zonu Nightly with `ZONU_NIGHTLY_HOME`. The real to-dos
   are in `~/Library/Application Support/Zonu`.
 - An older `zonu.json` must always open: new saved fields need a default.
-- Before every commit: `blood check`, `blood lint` with 0 findings, `blood test`.
+
+## How much to test
+
+- Run `blood check`, `blood lint` (0 findings) and the tests that cover the change. Get one review, then merge.
+- Always run targeted tests for changes to data safety or update security. GitHub's check runs the full suite.
+- Save local speed, memory and stress tests and the full release trials for one run before each release.
 
 ## Several people or agents at once
 
@@ -23,6 +27,6 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 - `docs/parity.md` says what is done and what is missing. Stay in your files. If you need a change elsewhere, keep it to
   a few lines and say so when you hand over.
 - Put new logic in a new file and add only short arms to `App.update` in `core/app.blood`. That is where branches meet.
-- Small commits. Push your branch, never `main`. Merges into `main` happen one at a time, with all checks run after each.
+- Small commits. Push your branch, never `main`. Merge into `main` one change at a time.
 - Pushing never publishes the website. Only `./site/deploy.sh` does, from `main`.
 - A new version goes online only with `./releases/release.sh`, when Leonard says so.
