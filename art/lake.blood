@@ -153,13 +153,13 @@ fn shoreline(mut out: Vec<u8>, band: Band, w: u64, h: u64, bank: u64) {
 }
 
 /// The sky and trees already painted are the lake's only source texture.
-fn surface(out: [u8], first: u64, w: u64, fh: f32, x: f32, depth: f32, wind: f32) -> Ink {
+fn surface(out: [u8], rows: u64, w: u64, fh: f32, x: f32, depth: f32, wind: f32) -> Ink {
     let t = depth / (1.0 - SHORE)
     let chop = noise2(133, x * 19.0, depth * 420.0) - 0.5
     let wave = wind * 0.5 + chop + 0.5 * (noise2(231, x * 50.0, depth * 830.0) - 0.5)
     let y = std.f32.min(SHORE - depth * (1.34 + 0.26 * wave), (std.f32.floor(SHORE * fh) - 1.0) / fh)
     let col = std.num.clamp(((x + wave * depth * 0.08) * fh).to_i64(), 0, w.to_i64() - 1)
-    let reflection = read_ink(out, (((y * fh).to_u64() - first) * w + col.to_u64()) * 4)
+    let reflection = read_ink(out, (((y * fh).to_u64() % rows) * w + col.to_u64()) * 4)
     let night = mix(ink(0x1b3959), ink(0x050f24), t)
     let c = mix(reflection, night, 0.24 + 0.51 * t + 0.13 * wave)
     // As the water approaches, strokes get broader and more widely spaced.
@@ -193,34 +193,77 @@ fn above_water(w: u64, h: u64, band: Band, line: [Contour], mut out: Vec<u8>) {
     shoreline(mut out, band, w, h, bank)
 }
 
-fn lake(w: u64, h: u64, band: Band, mut out: Vec<u8>) {
+/// The reflection moves back up the picture. Keep just enough consecutive rows for
+/// the widest strip of waves, initially filled as the shore goes to Metal.
+struct Reflections { pixels: Vec<u8>, rows: u64, first: u64 }
+
+/// Wind, chop and detail together lie in [-1, 1], so the sample rate is 1.08…1.60.
+/// Leave two rows for rounding at the waterline.
+fn reflected_rows(band: Band, h: u64) -> Band {
     let fh = h.to_f32()
     let px = 1.0 / fh
     let bank = (SHORE * fh).to_u64()
-    let line = Vec.with_capacity<Contour>(w)
-    for xx in 0..w { line.push(trace(xx.to_f32() * px)) }
-    if band.first < bank {
-        above_water(w, h, Band { first: band.first, end: std.num.min(bank, band.end) }, line, mut out)
-    }
-    if band.end <= bank { return }
-    let water = std.num.max(band.first, bank)
-    // Reflection samples run backwards. Recreate only the source interval swept by
-    // these waves when earlier rows have already left for Metal. Wave lies in [-1, 1].
-    let low = std.f32.max(0.0, water.to_f32() * px - SHORE)
+    let low = std.f32.max(0.0, band.first.to_f32() * px - SHORE)
     let high = std.f32.max(0.0, (band.end - 1).to_f32() * px - SHORE)
     let first = std.num.min(bank - 1, std.f32.max(0.0, (SHORE - 1.60 * high) * fh - 2.0).to_u64())
     let end = std.num.min(bank, ((SHORE - 1.08 * low) * fh + 2.0).to_u64())
-    let source = Vec.with_capacity<u8>(if first < band.first { w * (end - first) * 4 } else { 0 })
-    if first < band.first {
-        above_water(w, h, Band { first, end }, line, mut source)
+    Band { first, end }
+}
+
+fn reflections(w: u64, h: u64, height: u64) -> Reflections {
+    if height >= h { return Reflections { pixels: [], rows: 0, first: 0 } }
+    let bank = (SHORE * h.to_f32()).to_u64()
+    let rows = 0u64
+    let start = bank / height * height
+    while start < h {
+        let end = start + std.num.min(height, h - start)
+        let span = reflected_rows(Band { first: start, end }, h)
+        rows = std.num.max(rows, span.end - span.first)
+        start = end
     }
-    for yy in water..band.end {
+    Reflections { pixels: Vec.filled<u8>(w * rows * 4, 0), rows, first: bank - rows }
+}
+
+fn remember(mut source: Reflections, band: Band, w: u64, pixels: [u8]) {
+    for y in std.num.max(source.first, band.first)..band.end {
+        let from = (y - band.first) * w * 4
+        let dest = (y % source.rows) * w * 4
+        for i in 0..(w * 4) { source.pixels[dest + i] = pixels[from + i] }
+    }
+}
+
+fn lake(w: u64, h: u64, band: Band, line: [Contour], mut source: Reflections, mut out: Vec<u8>) {
+    let fh = h.to_f32()
+    let px = 1.0 / fh
+    let bank = (SHORE * fh).to_u64()
+    if band.first < bank {
+        let sky = Band { first: band.first, end: std.num.min(bank, band.end) }
+        above_water(w, h, sky, line, mut out)
+        if source.rows > 0 { remember(mut source, sky, w, out) }
+    }
+    if band.end <= bank { return }
+    // Only all-water strips can reach beyond the initial cache. Reuse their empty
+    // upload buffer to fill missing rows once, retaining the overlap in the ring.
+    if band.first >= bank {
+        let first = reflected_rows(band, h).first
+        let previous = source.first
+        source.first = std.num.min(first, previous)
+        while first < previous {
+            let end = std.num.min(previous, first + (band.end - band.first))
+            let missing = Band { first, end }
+            above_water(w, h, missing, line, mut out)
+            remember(mut source, missing, w, out)
+            out.clear()
+            first = end
+        }
+    }
+    for yy in std.num.max(band.first, bank)..band.end {
         let depth = yy.to_f32() * px - SHORE
         let wind = noise(117, depth * 651.0) - 0.5
         for xx in 0..w {
             let x = xx.to_f32() * px
-            let c = if first < band.first { surface(source, first, w, fh, x, depth, wind) }
-                else { surface(out, band.first, w, fh, x, depth, wind) }
+            let c = if source.rows > 0 { surface(source.pixels, source.rows, w, fh, x, depth, wind) }
+                else { surface(out, h, w, fh, x, depth, wind) }
             push(mut out, c, grain(xx, yy))
         }
     }
