@@ -49,9 +49,11 @@ for (const sign of ['pointermove', 'touchstart', 'scroll']) addEventListener(sig
 if (matchMedia('(hover: none)').matches) addEventListener('load', () => load('done'))
 for (const gesture of ['pointerdown', 'keydown']) addEventListener(gesture, wake, { once: true })
 sound.hidden = !Audio
+const first = document.querySelector('.demo .what')
 sound.addEventListener('click', () => {
   const on = sound.ariaPressed !== 'true'
   sound.ariaPressed = on
+  first.textContent = on ? 'Tick this box and listen' : 'Tick this box'
   if (on) ring('done')
 })
 

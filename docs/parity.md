@@ -1,9 +1,10 @@
 # Parity with Wunderlist 3 on the Mac
 
-What Wunderlist 3 looked like and did, and where Zonu stands. We build the look of **3.2 (March 2015)**: coloured outline
-symbols, folders, detail as a floating card. 3.0 (July 2014) had solid grey symbols and a pearly bar. Zonu keeps its own
-name, pictures and sound; Wunderlist's name, logo and photos are never used. The icon is a nod to the original's red
-ribbon, drawn anew with Zonu's bell where the star was.
+This is a design record. It says which parts of Wunderlist 3's design, as it was in March 2015 (version 3.2), Zonu follows, where it
+differs on purpose, and what is still missing. The sizes, colours and times in it are our own measurements, taken from pictures,
+videos and pages that anybody could see; the sources are at the end. Zonu has none of Wunderlist's code, pictures, sounds, texts, name
+or logo: every wallpaper, symbol and sound was made for Zonu. Zonu isn't affiliated with Microsoft or Wunderlist, whose names belong to
+their owners.
 
 **What counts as parity is Wunderlist's own design**: the sidebar, the to-dos and their ribbon, the add bar, the pictures,
 the detail, the note, the floating toolbar, Quick Add. What belongs to the system follows the macOS Zonu runs on, not the

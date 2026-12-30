@@ -34,6 +34,9 @@ the app's `Contents/Resources` exactly as that commit has them. Then it starts t
 that the system closes the folder with the real to-dos to it, and the app gets a scratch folder. A window shows up
 meanwhile.
 
+Of a version that is out already, `verify` takes the image from `~/.zonu-releases/dmg` or else from the website, and fails
+if neither has it.
+
 **publish** and **rollback** then go in this order:
 
 1. A rehearsal. The whole website is put together, and `moves` says whether the one online may become it.
@@ -97,6 +100,7 @@ there is no such lock, only the look right before going online. So publish from 
 copy is missing, it is fetched from the website and checked. Every stable version stays, and the latest 7 nightlies.
 That costs nothing. The free Vercel plan takes 100 MB at a time, which is enough for about 28 stable versions of
 2.6 MB; `deploy.sh` stops before that. Then the oldest ones can move to Vercel Blob (1 GB free), with their `url` changed.
+The scripts would have to learn that first: today a `url` is always under `/downloads/` and never changes.
 
 ## releases.json
 
@@ -117,7 +121,7 @@ whether the website may go from one list to another: no version may change or ge
 - `notes` always has all six lists. Stable versions need at least one line, nightlies don't. They come from
   `CHANGELOG.md`: its section for the version, or "Unreleased" for a nightly.
 - `url` never serves anything else.
-- `benchmarks` is a path on the site (`/speed/`) or a full `https://` address, or `null`.
+- `benchmarks` is `/speed/` or a place on that page, like `/speed/#0.2.0`, or `null`.
 - `build` is `CFBundleVersion`. It rises with every release, whichever channel. `CFBundleShortVersionString` is only
   the three numbers, as Apple wants it; the full version is in `ZonuVersion`, and in Settings → About.
 - The site also serves the file itself, as `/releases.json`.

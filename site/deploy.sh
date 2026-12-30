@@ -11,7 +11,7 @@
 #
 # For release.sh: with --as-live the pages stay as they are online and only the downloads change, so that a nightly
 # doesn't also publish what is new on the website. A new stable version does bring the pages of main along.
-# --at COMMIT takes that commit for main's.
+# --at COMMIT takes that commit for main's. Without --dry-run it has to be on GitHub's main, with the list main has now.
 #
 # It uploads first, looks at what arrived, and only then lets people have it, if nobody else published meanwhile.
 set -euo pipefail
@@ -109,6 +109,13 @@ if [ -z "$at" ]; then
 fi
 at=$(git rev-parse "$at^{commit}")
 git show "$at:$list" > "$work/releases.json"
+# Whoever calls: nothing goes online that isn't recorded on GitHub.
+if [ -z "$dry" ]; then
+  git merge-base --is-ancestor "$at" origin/main || fail "${at:0:7} isn't on GitHub's main."
+  git show "origin/main:$list" | cmp -s - "$work/releases.json" || fail "GitHub's main has another $list than ${at:0:7}. Run this again."
+fi
+# release.sh looks for them there, and so does what follows.
+jq -e 'all(.releases[]; .url | test("^https://[^/]+/downloads/[^/]+$"))' "$work/releases.json" > /dev/null || stop "$list has a url outside /downloads/."
 export ZONU_RELEASES_FILE=$work/releases.json
 
 new_stable=

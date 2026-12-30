@@ -1,7 +1,7 @@
 # Releasing
 
-**Today** there is one version, 0.1.0, to download from <https://zo.nu>. No nightly has been published yet. The website's
-pages with all versions and all changes go online when the website is published next.
+**Today** nothing has been published under the name Zonu. The first version will be 0.2.0, at <https://zo.nu>, and it brings the website
+with it. No nightly has been published either. The app's only earlier version is [Ding 0.1.0](history/ding-0.1.0.md).
 
 There are two release channels, stable and nightly, with [semantic versioning](https://semver.org). What each of them is, and what comes when:
 
