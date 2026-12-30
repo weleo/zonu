@@ -1,13 +1,13 @@
 # Releases
 
-There are two Zonus to download.
+There are two versions of Zonu to download.
 
 |               | Zonu (stable)                           | Zonu Nightly                                      |
 | ------------- | --------------------------------------- | ------------------------------------------------- |
 | Built from    | an annotated tag `vX.Y.Z`               | the newest commit on `main`                       |
 | Goes online   | when somebody decides so                | when `main` has something new and the checks pass |
 | Version       | `0.2.0`                                 | `0.2.0-nightly.20261230+abc1234`, before `0.2.0`  |
-| Identifier    | `nu.zo.app`                        | `nu.zo.app.nightly`                          |
+| Identifier    | `nu.zo.app`                             | `nu.zo.app.nightly`                               |
 | To-dos        | `~/Library/Application Support/Zonu`    | `~/Library/Application Support/Zonu Nightly`      |
 | Quick Add     | ⌃⌥W                                     | ⌃⌥⇧W                                              |
 | Always newest | `/Zonu.dmg`                             | `/Zonu-Nightly.dmg`                               |
