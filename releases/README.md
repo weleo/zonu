@@ -48,11 +48,11 @@ if neither has it.
 So nothing is ever online without a record. **If anything fails or is cut off, run the same command again:** it finishes
 what is recorded and not online yet, before it says that there is nothing to do.
 
-**--dry-run** does all of it except steps 2 to 4, including build and start, in a copy of `~/.zonu-releases` that is
-thrown away. It ends with an error if the real one would stop. `build --dry-run` only says what would be built.
+**--dry-run** rehearses through step 1, including build and start, in a temporary copy of `~/.zonu-releases`.
+`build --dry-run` only says what would be built.
 
-`./releases/release_test.sh` tries all this, and everything that may go wrong, with stand-ins for GitHub, Vercel and the
-app. Run it after changing any of these scripts. It takes about half a minute.
+A stable publish first runs `./mac/bundle_test.sh` and `./releases/release_test.sh` on the Mac and stops if either fails.
+They use stand-ins for GitHub, Vercel and the app. Nightlies and dry runs skip these suites.
 
 ### A stable version
 
