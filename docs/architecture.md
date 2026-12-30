@@ -35,8 +35,9 @@ may use more threads by itself.
 
 The toolbar, rows, fields and sheets share a Metal view. Their Blood ids also identify their AppKit elements. The
 Mac still owns the menu bar, context menus and window controls. Keyboard focus gets a border outside the control
-on the existing Metal layer. Search has its own border and Quick Add opens with a caret. No extra full-window
-view is needed.
+on the existing Metal layer. It uses the window's system focus colour at full opacity, with a contrasting inner
+edge. Changes to the appearance or accent refresh the ring in place. Search has its own border and Quick Add
+opens with a caret. No extra full-window view is needed.
 
 Blood 0.0.26 normally builds a semantic tree on the first frame. `turn.blood` follows `ui.app.Runner.next` so it can
 defer that step **before** the first draw and publish a finished frame **before** waiting for input. Compare it with

@@ -32,9 +32,13 @@ Run this with no other accessibility client inspecting the scratch app, so the p
 It builds a temporary copy with an AppKit probe and starts it with its own scratch folders. It opens real
 windows, presses a star, opens a to-do, focuses Search and uses the menus to open Settings and Quick Add.
 The main window starts with a hit test, Settings with a focus query and Quick Add with a request for children.
-It checks the ring geometry, selection, the list rotor and note ranges through the app's own NSAccessibility
+It checks focus ring geometry and colour, selection, the list rotor and note ranges through the app's own NSAccessibility
 methods. It reports whether it also got to check application focus in a key window. It needs no Accessibility
 permission. The probe is never compiled into a normal build.
+
+To inspect keyboard focus, pass an existing folder to `./tools/access.sh DIR`. It runs the probe in both appearances
+and writes `focus-star-light.png` and `focus-star-dark.png`. These combine the window's Metal output with the actual
+focus layer, which the headless screenshots omit.
 
 For a listening test, use the scratch app above on a Mac set up for VoiceOver. Check the following by hand.
 

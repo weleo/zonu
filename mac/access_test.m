@@ -23,6 +23,69 @@ static ZonuSurface *surface(BOOL panel, NSWindow *skip) {
     return nil;
 }
 
+// The toolkit captures its own Metal output, without Core Animation sublayers.
+// Composite the real border in the scratch process, even when its window isn't key.
+extern uint64_t blood_ui_screenshot(uint64_t host, const uint8_t *path, uint64_t length);
+
+static void captureRing(ZonuSurface *s) {
+    if (!getenv("ZONU_RING_SHOT")) return;
+    const uint8_t path[] = "focus.png";
+    require(blood_ui_screenshot(((ZonuInput *)s.input).shellHandle, path, sizeof(path) - 1));
+    NSBitmapImageRep *screen = [NSBitmapImageRep imageRepWithData:[NSData dataWithContentsOfFile:@"focus.png"]];
+    require(screen);
+    NSBitmapImageRep *image = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+        pixelsWide:screen.pixelsWide pixelsHigh:screen.pixelsHigh bitsPerSample:8 samplesPerPixel:4
+        hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    NSGraphicsContext *graphics = [NSGraphicsContext graphicsContextWithBitmapImageRep:image];
+    CGContextRef ctx = graphics.CGContext;
+    require(ctx);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, image.pixelsWide, image.pixelsHigh), screen.CGImage);
+    CGContextTranslateCTM(ctx, 0, image.pixelsHigh);
+    CGContextScaleCTM(ctx, image.pixelsWide / NSWidth(s.input.bounds), -image.pixelsHigh / NSHeight(s.input.bounds));
+    CGContextTranslateCTM(ctx, NSMinX(s.ring.frame), NSMinY(s.ring.frame));
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    BOOL hidden = s.ring.hidden;
+    s.ring.hidden = NO;
+    [s.ring renderInContext:ctx];
+    s.ring.hidden = hidden;
+    [CATransaction commit];
+    NSData *png = [image representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    require([png writeToFile:@"focus.png" atomically:YES]);
+}
+
+static void checkRing(ZonuSurface *s, NSRect box) {
+    CALayer *ring = s.ring, *edge = ring.sublayers.firstObject;
+    require(ring && ring.superlayer == s.input.layer && edge);
+    CGFloat width = ring.borderWidth + edge.borderWidth;
+    require(ring.borderWidth > 0 && edge.borderWidth > 0);
+    require(NSEqualRects(NSInsetRect(ring.frame, width, width), box));
+    require(NSEqualRects(NSInsetRect(ring.bounds, ring.borderWidth, ring.borderWidth), edge.frame));
+
+    // Exercise both directions without moving focus or changing the Mac's settings.
+    NSAppearance *original = s.window.appearance;
+    for (NSAppearanceName name in @[NSAppearanceNameDarkAqua, NSAppearanceNameAqua,
+            NSAppearanceNameAccessibilityHighContrastDarkAqua, NSAppearanceNameAccessibilityHighContrastAqua]) {
+        NSAppearance *appearance = [NSAppearance appearanceNamed:name];
+        s.window.appearance = appearance;
+        [s.input displayIfNeeded];
+        [appearance performAsCurrentDrawingAppearance:^{
+            NSColor *expected = [NSColor.keyboardFocusIndicatorColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+            require(CGColorEqualToColor(ring.borderColor, [expected colorWithAlphaComponent:1].CGColor));
+        }];
+        NSColor *line = [[NSColor colorWithCGColor:edge.borderColor] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        CGFloat a = luminance([NSColor colorWithCGColor:ring.borderColor]) + 0.05;
+        CGFloat b = luminance(line) + 0.05;
+        require(line.alphaComponent == 1 && MAX(a, b) / MIN(a, b) >= 4.5);
+
+        // An accent change can arrive without an appearance or geometry change.
+        ring.borderColor = nil;
+        [NSNotificationCenter.defaultCenter postNotificationName:NSSystemColorsDidChangeNotification object:nil];
+        require(ring.borderColor && s.ring == ring);
+    }
+    s.window.appearance = original;
+}
+
 // One assignment per published tree. Observe only while opening the detail.
 @interface ZonuSnapshotCounter : NSObject
 @property NSUInteger count;
@@ -51,6 +114,9 @@ static void inspect(void) {
     static ZonuElement *row, *star, *search;
     switch (step++) {
         case 0: {
+            const char *mode = getenv("ZONU_RING_SHOT");
+            if (mode) NSApp.appearance = [NSAppearance appearanceNamed:strcmp(mode, "dark") == 0 ?
+                NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
             main = surface(NO, nil);
             require(main && !main.requested && !main.elements.count);
             require(![(id)main isKindOfClass:NSView.class] && !main.ring);
@@ -89,9 +155,8 @@ static void inspect(void) {
         case 2:
             require([star.accessibilityValue boolValue]);
             require(main.accessibilityFocusedUIElement == star);
-            require(main.ring && main.ring.superlayer == main.input.layer);
-            CGFloat width = main.ring.borderWidth;
-            require(width > 0 && NSEqualRects(NSInsetRect(main.ring.frame, width, width), star.box));
+            captureRing(main);
+            checkRing(main, star.box);
             require(main.window.accessibilityFocusedUIElement == star);
             if (main.window.keyWindow) {
                 require(NSApp.accessibilityApplicationFocusedUIElement == star);

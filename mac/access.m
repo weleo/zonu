@@ -39,6 +39,7 @@ enum { FocusAction, PressAction, MenuAction };
 @property(readonly) NSWindow *window;
 @property CALayer *ring;
 - (void)request;
+- (void)refreshRing:(NSNotification *)note;
 @end
 
 @interface ZonuElement : NSAccessibilityElement
@@ -61,6 +62,11 @@ static NSMapTable<NSNumber *, ZonuSurface *> *surfaces;
 @interface ZonuInput : UiMetalView
 @end
 @implementation ZonuInput
+- (void)viewDidChangeEffectiveAppearance {
+    [super viewDidChangeEffectiveAppearance];
+    ZonuSurface *s = objc_getAssociatedObject(self, &surfaces);
+    [s refreshRing:nil];
+}
 - (NSArray *)accessibilityChildren {
     ZonuSurface *s = [surfaces objectForKey:@(self.shellHandle)];
     return s ? @[s] : [super accessibilityChildren];
@@ -73,7 +79,31 @@ static NSMapTable<NSNumber *, ZonuSurface *> *surfaces;
 }
 @end
 
+// Choose the edge with the higher contrast against the resolved system accent.
+static CGFloat linearComponent(CGFloat c) {
+    return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+}
+
+static CGFloat luminance(NSColor *c) {
+    return 0.2126 * linearComponent(c.redComponent) + 0.7152 * linearComponent(c.greenComponent)
+        + 0.0722 * linearComponent(c.blueComponent);
+}
+
 @implementation ZonuSurface
+- (void)refreshRing:(NSNotification *)note {
+    if (!_ring) return;
+    // CGColor freezes the colour for the current drawing appearance. The loop
+    // runs outside drawRect: and a window can differ from the application.
+    [self.input.effectiveAppearance performAsCurrentDrawingAppearance:^{
+        NSColor *ink = [NSColor.keyboardFocusIndicatorColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        NSColor *edge = luminance(ink) > 0.179 ? NSColor.blackColor : NSColor.whiteColor;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        self.ring.borderColor = [ink colorWithAlphaComponent:1].CGColor;
+        self.ring.sublayers.firstObject.borderColor = edge.CGColor;
+        [CATransaction commit];
+    }];
+}
 - (NSWindow *)window { return self.input.window; }
 - (NSRect)accessibilityFrame {
     return [self.window convertRectToScreen:[self.input convertRect:self.input.bounds toView:nil]];
@@ -214,22 +244,31 @@ bool zonu_ax_wanted(uint64_t handle) { return [surfaces objectForKey:@(handle)].
 
 // A border on the existing flipped Metal layer. No second window-sized backing
 // store. The inside edge of the stroke is outside the caret and first glyph.
-void zonu_ax_ring(uint64_t handle, float x, float y, float w, float h, float width, float radius) {
+void zonu_ax_ring(uint64_t handle, float x, float y, float w, float h, float width, float edge, float radius) {
     ZonuSurface *s = [surfaces objectForKey:@(handle)];
+    if (!s) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (w <= 0 || h <= 0) {
+        [NSNotificationCenter.defaultCenter removeObserver:s name:NSSystemColorsDidChangeNotification object:nil];
         [s.ring removeFromSuperlayer];
         s.ring = nil;
     } else {
         if (!s.ring) {
             s.ring = [CALayer layer];
+            [s.ring addSublayer:[CALayer layer]];
             [s.input.layer addSublayer:s.ring];
+            [NSNotificationCenter.defaultCenter addObserver:s selector:@selector(refreshRing:)
+                name:NSSystemColorsDidChangeNotification object:nil];
+            [s refreshRing:nil];
         }
         s.ring.borderWidth = width;
-        s.ring.cornerRadius = radius + width;
-        s.ring.borderColor = NSColor.keyboardFocusIndicatorColor.CGColor;
-        s.ring.frame = NSInsetRect(NSMakeRect(x, y, w, h), -width, -width);
+        s.ring.cornerRadius = radius + width + edge;
+        s.ring.frame = NSInsetRect(NSMakeRect(x, y, w, h), -width - edge, -width - edge);
+        CALayer *line = s.ring.sublayers.firstObject;
+        line.borderWidth = edge;
+        line.cornerRadius = radius + edge;
+        line.frame = NSInsetRect(s.ring.bounds, width, width);
         s.ring.hidden = !s.window.keyWindow;
     }
     [CATransaction commit];
