@@ -1,0 +1,279 @@
+/// Reads the notes of one launch: what mac/speed_open.m printed and what mac/speed_watch.m wrote. Every time is in ms.
+namespace zonu.speed
+
+pub fn words(line: str) -> Vec<str> { std.text.split_whitespace(line) }
+pub fn num(text: str) -> f64 { std.num.parse_f64(text) ?? 0.0 }
+pub fn whole(text: str) -> u64 { std.num.parse_u64(text) ?? 0 }
+
+/// The value behind `name` in lines of a name and a value.
+pub fn value(text: str, name: str) -> str {
+    for line in text.lines() { if line.starts_with("$name ") { return line[name.len() + 1..line.len()].trim() } }
+    ""
+}
+
+/// Those lines that begin with `name`, cut into words.
+pub fn rows(text: str, name: str) -> Vec<Vec<str>> {
+    let all: Vec<Vec<str>> = []
+    for line in text.lines() { if line.starts_with("$name ") { all.push(words(line)) } }
+    all
+}
+
+/// Two pictures count as the same up to this share of their pixels: a caret may blink.
+pub const SAME: f64 = 0.001
+
+/// When the window was first there and when it looked finished, in ms after the request. Not yet put right by the offset.
+@derive(Copy) pub struct Seen { pub first: f64, pub ready: f64 }
+pub fn seen(out: str) -> Option<zonu.speed.Seen> {
+    let from = num(value(out, "request"))
+    let first: Option<f64> = .None
+    if from <= 0.0 { return .None }
+    for w in rows(out, "seen") {
+        if w.len() != 6 || num(w[1]) <= from { continue }
+        let at = num(w[1]) - from
+        if num(w[3]) >= 0.5 && first is .None { first = .Some(at) }
+        if num(w[4]) <= SAME { return .Some(zonu.speed.Seen { first: first ?? at, ready: at }) }
+    }
+    .None
+}
+
+/// Whether Zonu took longer than allowed, by what was on the display and not by when the test got round to looking. With a listener
+/// that may be much later, and by then a window that came too late has long been still.
+pub fn late(out: str) -> bool {
+    if value(out, "timeout") == "1" { return true }
+    let ready = match seen(out) { .Some(s) => s.ready, .None => 0.0 }
+    let settled = num(value(out, "settled")) - num(value(out, "request"))
+    ready > LIMIT || value(out, "settled") != "" && settled > LIMIT
+}
+
+/// Whether Zonu opened other to-dos than the made-up ones. Then the run ends, whatever else became of that launch: `alarm` is the
+/// file the listener makes at once, because a Zonu that crashes leaves no `log`.
+pub fn is_strange(log: str, alarm: bool) -> bool { alarm || value(log, "book") == "2" }
+
+/// One picture that Zonu drew: when it asked for something to draw into, handed it over, the graphics were done, and it was shown.
+@derive(Copy) pub struct Shot { pub nth: u64, pub asked: f64, pub committed: f64, pub cpu: f64, pub done: f64, pub shown: f64 }
+pub fn shots(log: str) -> Vec<zonu.speed.Shot> {
+    rows(log, "frame").filter({ w => w.len() == 9 }).map({ w => zonu.speed.Shot { nth: whole(w[1]), asked: num(w[2]), committed: num(w[4]), cpu: num(w[5]), done: num(w[7]), shown: num(w[8]) } })
+}
+
+/// One key, click or step of the wheel: when it was due, sent, and taken by Zonu.
+pub struct Key { pub what: str, pub due: f64, pub posted: f64, pub taken: f64, pub cpu: f64 }
+pub fn keys(log: str) -> Vec<zonu.speed.Key> {
+    rows(log, "event").filter({ w => w.len() == 6 }).map({ w => zonu.speed.Key { what: w[1].clone(), due: num(w[2]), posted: num(w[3]), taken: num(w[4]), cpu: num(w[5]) } })
+}
+
+/// What became of one key or click. Never taken, or never followed by a picture on the display, it is `missing`.
+pub struct Answer {
+    pub what: str
+    pub due: f64
+    pub posted: f64
+    pub taken: f64
+    pub shot: zonu.speed.Shot
+    /// Processor time from taking it to handing over the picture.
+    pub work: f64
+    /// Another one was answered by the same picture.
+    pub shared: bool = false
+    /// Pictures passed over because Metal gave no time for them.
+    pub passed: u64 = 0
+    pub missing: bool = false
+}
+
+/// The first picture begun after Zonu took a key answers it, however long that takes: a frozen window answers late, and all
+/// that was typed meanwhile may be answered at once. Nothing is left out.
+pub fn answers(presses: [zonu.speed.Key], all: [zonu.speed.Shot]) -> Vec<zonu.speed.Answer> {
+    let found: Vec<zonu.speed.Answer> = []
+    for k in presses {
+        let a = zonu.speed.Answer { what: k.what.clone(), due: k.due, posted: k.posted, taken: k.taken, shot: zonu.speed.Shot { nth: 0, asked: 0.0, committed: 0.0, cpu: 0.0, done: 0.0, shown: 0.0 }, work: 0.0, missing: true }
+        if k.taken > 0.0 {
+            for s in all {
+                if s.asked < k.taken { continue }
+                if a.work == 0.0 { a.work = s.cpu - k.cpu }
+                if s.shown > 0.0 {
+                    a.shot = s
+                    a.missing = false
+                    break
+                }
+                a.passed += 1
+            }
+        }
+        found.push(move a)
+    }
+    for i in 1..found.len() {
+        if found[i].missing || found[i - 1].missing || found[i].shot.nth != found[i - 1].shot.nth { continue }
+        found[i].shared = true
+        found[i - 1].shared = true
+    }
+    found
+}
+
+/// How long after the eye's time for a picture Metal says the same picture was shown. Each carries its number, so none is guessed.
+/// `missing` are pictures that Metal has a time for and the eye never saw.
+pub struct Pairs { pub apart: Vec<f64> = [], pub missing: u64 = 0, pub unread: u64 = 0 }
+pub fn pairs(out: str, all: [zonu.speed.Shot], from: f64) -> zonu.speed.Pairs {
+    let at: Map<u64, f64> = Map.new()
+    let p = zonu.speed.Pairs {}
+    for w in rows(out, "code") {
+        if w.len() != 4 || num(w[1]) < from { continue }
+        if w[2] == "-1" { p.unread += 1 } else if !at.contains(whole(w[2])) { at.insert(whole(w[2]), num(w[1])) }
+    }
+    for s in all {
+        if s.shown <= from + 50.0 { continue }
+        match at.lookup(s.nth % 65536) {
+            .Some(seen) => p.apart.push(s.shown - seen)
+            .None => p.missing += 1
+        }
+    }
+    p
+}
+
+/// The answers in a launch where each picture has a number: how many the eye saw, how many of them it saw change the window, and
+/// by how many pixels at least. That is how we know that the first picture after a key does answer it.
+@derive(Copy) pub struct Changes { pub n: u64 = 0, pub changed: u64 = 0, pub least: u64 = 0 }
+pub fn changes(out: str, found: [zonu.speed.Answer], what: str) -> zonu.speed.Changes {
+    let by: Map<u64, u64> = Map.new()
+    for w in rows(out, "code") { if w.len() == 4 && w[2] != "-1" && !by.contains(whole(w[2])) { by.insert(whole(w[2]), whole(w[3])) } }
+    let c = zonu.speed.Changes {}
+    for a in found {
+        if a.what != what || a.missing { continue }
+        match by.lookup(a.shot.nth % 65536) {
+            .Some(pixels) => {
+                c.least = if c.n == 0 { pixels } else { std.num.min(c.least, pixels) }
+                c.n += 1
+                if pixels > 0 { c.changed += 1 }
+            }
+            .None => {}
+        }
+    }
+    c
+}
+
+/// One refresh of the display: when it was, and when the display wants the next picture. The time in between is what it goes by now.
+@derive(Copy) pub struct Beat { pub at: f64, pub next: f64 }
+pub fn beats(log: str) -> Vec<zonu.speed.Beat> {
+    rows(log, "beat").filter({ w => w.len() == 3 }).map({ w => zonu.speed.Beat { at: num(w[1]), next: num(w[2]) } })
+}
+
+/// The time between two refreshes, and whether it stayed the same and is that of the mode the display is in, `hz` times a second
+/// (0 if macOS doesn't say). At most one refresh in a hundred may differ by more than a tenth, and never four in a row: half the
+/// rate for a while is a multiple of the whole one and still isn't the same.
+@derive(Copy) pub struct Pace { pub step: f64, pub steady: bool, pub n: u64 }
+pub fn pace(all: [zonu.speed.Beat], hz: f64) -> zonu.speed.Pace {
+    if all.len() < 100 { return zonu.speed.Pace { step: 0.0, steady: false, n: all.len() } }
+    let steps: Vec<f64> = []
+    for b in all { steps.push(b.next - b.at) }
+    let step = median(steps)
+    if step <= 0.0 { return zonu.speed.Pace { step: 0.0, steady: false, n: all.len() } }
+    let (off, row, longest): (u64, u64, u64) = (0, 0, 0)
+    for i in 0..all.len() {
+        let other = std.f64.abs(all[i].next - all[i].at - step) > step * 0.1
+        if other { off += 1 }
+        // One that we were told late or never says nothing against the display. Many of them do.
+        let gap = i > 0 && all[i].at - all[i - 1].at > step * 1.5
+        row = if other || gap { row + 1 } else { 0 }
+        longest = std.num.max(longest, row)
+    }
+    let right = hz <= 0.0 || std.f64.abs(step * hz / 1000.0 - 1.0) <= 0.1
+    zonu.speed.Pace { step, steady: right && off * 100 <= all.len() && longest < 4, n: all.len() }
+}
+
+/// The pictures of a scroll from the first that answers the wheel: `start` is how long that one took, `stop` when the last step of the
+/// wheel was due. Nothing in between is left out. None if fewer than two came.
+pub struct Scrolled { pub start: f64, pub stop: f64, pub shown: Vec<f64> }
+pub fn scrolled(log: str) -> Option<zonu.speed.Scrolled> {
+    let wheel = keys(log).filter({ k => k.what == "wheel" })
+    if wheel.len() == 0 { return .None }
+    let all = shots(log)
+    let one = answers(wheel.view_of()[0..1], all)
+    if one[0].missing { return .None }
+    let (from, stop) = (one[0].shot.shown, wheel[wheel.len() - 1].due)
+    let shown = sorted(all.filter({ s => s.shown >= from && s.shown < stop }).map({ s => s.shown }))
+    if shown.len() < 2 { return .None }
+    .Some(zonu.speed.Scrolled { start: from - wheel[0].due, stop, shown: move shown })
+}
+
+/// How late pictures came between `from` and `to`, in ms per second. The time before the first and after the last counts as well,
+/// so that a window that freezes at either end doesn't get away with it. A picture right at `from` counts as one. None with fewer
+/// than two pictures.
+@derive(Copy) pub struct Hitches { pub ratio: f64, pub late: u64 }
+pub fn hitches(shown: [f64], from: f64, to: f64, step: f64) -> Option<zonu.speed.Hitches> {
+    let on: Vec<f64> = []
+    for x in shown { if x >= from && x < to { on.push(x) } }
+    if on.len() < 2 || to <= from { return .None }
+    let last = from
+    let lost = 0.0
+    let late: u64 = 0
+    for i in 0..on.len() + 1 {
+        let at = if i < on.len() { on[i] } else { to }
+        if at - last > step * 1.5 {
+            lost += at - last - step
+            late += 1
+        }
+        last = at
+    }
+    .Some(zonu.speed.Hitches { ratio: lost / (to - from) * 1000.0, late })
+}
+
+/// All of the above for one launch, with `step` ms between two refreshes. Whoever asks whether a scroll counts and whoever counts it
+/// ask here, so that they can't disagree.
+pub fn hitched(log: str, step: f64) -> Option<(zonu.speed.Scrolled, zonu.speed.Hitches)> {
+    match scrolled(log) {
+        .None => .None
+        .Some(all) => match hitches(all.shown, all.shown[0], all.stop, step) {
+            .None => .None
+            .Some(h) => .Some((move all, h))
+        }
+    }
+}
+
+/// How often a Zonu at rest is looked at, how many ms apart, and from which look on it counts.
+pub const LOOKS: u64 = 121
+pub const APART: f64 = 250.0
+const SETTLED: u64 = 40
+/// How late one of those that count may come, in ms.
+const SLACK: f64 = 500.0
+
+/// Memory in MB at every look and at those that count, the most since the launch, and the share of one processor in %.
+pub struct Rest { pub mb: Vec<f64>, pub late: Vec<f64>, pub peak: f64, pub cpu: f64 }
+
+/// Half a minute at rest. All of it, or it is no measurement: a trace that ends early would say something about a shorter time.
+pub fn rested(out: str) -> zonu.speed.Rest fails { zonu.speed.Trouble } {
+    let from = num(value(out, "request"))
+    let all = rows(out, "rest")
+    if from <= 0.0 { fail zonu.speed.Trouble { what: "nothing says when Zonu was opened" } }
+    if all.len() != LOOKS { fail zonu.speed.Trouble { what: "${all.len()} looks at the memory and not $LOOKS" } }
+    let r = zonu.speed.Rest { mb: [], late: [], peak: 0.0, cpu: 0.0 }
+    let (began, spent, last): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    for i in 0..LOOKS {
+        let w: view Vec<str> = all[i]
+        if w.len() != 5 || num(w[2]) <= 0.0 { fail zonu.speed.Trouble { what: "look ${i + 1} at the memory says nothing" } }
+        let (at, mb, cpu) = (num(w[1]) - from, num(w[2]) / MB, num(w[4]))
+        let due = i.to_f64() * APART
+        if at <= last || i >= SETTLED && (at < due - 1.0 || at > due + SLACK) || cpu < spent && i > SETTLED { fail zonu.speed.Trouble { what: "look ${i + 1} at the memory came at another time than planned" } }
+        r.mb.push(std.f64.round(mb * 10.0) / 10.0)
+        r.peak = num(w[3]) / MB
+        last = at
+        if i == SETTLED {
+            began = at
+            r.cpu = 0.0 - cpu
+        }
+        if i < SETTLED { continue }
+        r.late.push(mb)
+        spent = cpu
+    }
+    r.cpu = (r.cpu + spent) / (last - began) * 100.0
+    r
+}
+
+/// How many keys or clicks of a kind the listener sends in one launch (`plan_input` in mac/speed_watch.m). It is known beforehand, so
+/// that a Zonu that crashes doesn't take along what it was asked.
+pub fn sent(kind: str, what: str) -> u64 {
+    if kind.starts_with("first") { return if what == kind { 1 } else { 0 } }
+    let rounds: u64 = if kind == "input" { 8 } else if kind == "clock" { 3 } else { 0 }
+    match what {
+        "letter" => rounds * 3
+        "add" => rounds
+        "tick" => rounds
+        "search" => (rounds + 1) / 2 * 4
+        "clear" => (rounds + 1) / 2 * 4
+        _ => 0
+    }
+}
