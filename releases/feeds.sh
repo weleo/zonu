@@ -9,8 +9,8 @@ verifier() {
 # A key change on main alone must never redirect existing installations.
 release_keys() { # LEDGER CHANNEL OUTPUT
   local source
-  source=$(jq -er --arg c "$2" '[.releases[] | select(.channel == $c and .update)][0].commit // empty' "$1")
-  [[ $source =~ ^[0-9a-f]{40}$ ]] || fail "Invalid source commit."
+  source=$(jq -er --arg c "$2" '[.releases[] | select(.channel == $c and .update)][0].commit // empty' "$1" | main_commit) ||
+    fail "Invalid source commit."
   git show "$source:releases/updates/$2.keys" > "$3"
 }
 
@@ -35,8 +35,8 @@ check_installations() { # SCRATCH CHANNEL LEDGER EXCEPTIONS [SIGNED-FEED]
   local dir=$1 c=$2 pins=$1/installed.keys version source
   jq -r --arg c "$c" '.releases[] | select(.channel == $c and .update) | [.version,.commit] | @tsv' "$3" > "$dir/installed"
   : > "$dir/incompatible"
-  while read -r version source; do
-    [[ $source =~ ^[0-9a-f]{40}$ ]] || fail "Invalid source commit."
+  while IFS=$'\t' read -r version source; do
+    main_commit <<< "$source" >/dev/null || fail "Invalid source commit."
     git show "$source:releases/updates/$c.keys" > "$pins"
     verifier "$dir" keys "$pins"
     if [ -n "${5:-}" ]; then

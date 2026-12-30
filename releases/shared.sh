@@ -12,6 +12,16 @@ lock() {
   /usr/bin/lockf -s -t 0 9 || { echo "Another release or deployment is at work." >&2; exit 1; }
 }
 
+# Read one full commit ID, with or without a final newline. Check the whole input
+# before the shell strips line endings, and the object itself before checking ancestry.
+main_commit() {
+  local id
+  id=$(jq -Rser 'select(test("\\A[0-9a-f]{40}\\n?\\z"))') || return 1
+  [ "$(git cat-file -t "$id" 2>/dev/null)" = commit ] || return 1
+  git merge-base --is-ancestor "$id" origin/main || return 1
+  echo "$id"
+}
+
 # Says why this folder isn't main as GitHub has it, if it isn't. Being behind by nothing but recorded releases is fine:
 # the list is always taken from GitHub's main, never from this folder.
 not_main() {
