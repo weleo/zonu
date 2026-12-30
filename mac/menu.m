@@ -30,9 +30,18 @@ static void choose(NSInteger number) {
 - (void)reopen:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply { choose(DOCK); }
 @end
 
-static NSMenu *menuNamed(NSString *title) {
-    for (NSMenuItem *top in NSApp.mainMenu.itemArray) if ([top.submenu.title isEqualToString:title]) return top.submenu;
+static NSMenuItem *itemDoing(NSString *what) {
+    for (NSMenuItem *top in NSApp.mainMenu.itemArray)
+        for (NSMenuItem *item in top.submenu.itemArray) if (item.action && [NSStringFromSelector(item.action) isEqualToString:what]) return item;
     return nil;
+}
+
+// What the items that aren't Zonu's are called here, by what they do. Empty in English.
+static NSMutableDictionary<NSString *, NSString *> *names;
+
+static void name(NSMenuItem *item) {
+    NSString *title = item.action ? names[NSStringFromSelector(item.action)] : nil;
+    if (title && ![item.title isEqualToString:title]) item.title = title;
 }
 
 // Once, after the first window: that is when the toolkit makes its menus.
@@ -43,20 +52,24 @@ void zonu_menu(const uint8_t *sheet, size_t length) {
     NSString *text = [[NSString alloc] initWithBytes:sheet length:length encoding:NSUTF8StringEncoding];
     NSMenu *menu = nil;
     NSInteger place = 0, spot = 0;
+    names = [NSMutableDictionary new];
     for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
         NSArray<NSString *> *part = [line componentsSeparatedByString:@"\t"];
-        if ([line hasPrefix:@">"]) {
+        if ([line hasPrefix:@"="]) {
+            names[[part[0] substringFromIndex:1]] = part[1];
+        } else if ([line hasPrefix:@">"]) {
             NSString *title = [part[0] substringFromIndex:1];
-            menu = menuNamed(title);
+            NSMenuItem *known = part[1].length ? itemDoing(part[1]) : nil;
+            menu = known.menu;
+            menu.title = title;
             if (!menu) {
                 menu = [[NSMenu alloc] initWithTitle:title];
                 NSMenuItem *top = [NSMenuItem new];
                 top.submenu = menu;
                 [NSApp.mainMenu insertItem:top atIndex:place];
-                if ([title isEqualToString:@"Help"]) NSApp.helpMenu = menu;
             }
             place = [NSApp.mainMenu indexOfItemWithSubmenu:menu] + 1;
-            spot = [menu indexOfItemWithTitle:part[1]] + 1;
+            spot = part[2].boolValue && known ? [menu indexOfItem:known] + 1 : 0;
         } else if (part.count == 4) {
             NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:part[1] action:@selector(choose:) keyEquivalent:part[2]];
             // Blood counts ⌘ ⇧ ⌥ ⌃ as 1 2 4 8.
@@ -70,6 +83,15 @@ void zonu_menu(const uint8_t *sheet, size_t length) {
             [menu insertItem:[NSMenuItem separatorItem] atIndex:spot++];
         }
     }
+    for (NSMenuItem *top in NSApp.mainMenu.itemArray) for (NSMenuItem *item in top.submenu.itemArray) name(item);
+    // macOS adds "Close All" later, and writes it with ß.
+    if (names.count) [NSNotificationCenter.defaultCenter addObserverForName:NSMenuDidAddItemNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+        NSMenu *grown = note.object;
+        NSInteger at = [note.userInfo[@"NSMenuItemIndex"] integerValue];
+        if (grown.supermenu == NSApp.mainMenu && at >= 0 && at < grown.numberOfItems) name([grown itemAtIndex:at]);
+    }];
+    // Help comes last. macOS adds its search field to it.
+    NSApp.helpMenu = menu;
     [NSAppleEventManager.sharedAppleEventManager setEventHandler:target andSelector:@selector(reopen:reply:)
                                                    forEventClass:kCoreEventClass andEventID:kAEReopenApplication];
 }
