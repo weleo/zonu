@@ -1,0 +1,594 @@
+/// Night lake: a moonlit alpine lake under a clear starry sky, painted procedurally in linear light.
+namespace zonu.night_lake
+
+const WATER: f32 = 0.72
+const MOON_X: f32 = 1.05
+const MOON_Y: f32 = 0.22
+const MOON_R: f32 = 0.041
+
+@derive(Copy)
+struct Lin { r: f32, g: f32, b: f32 }
+
+fn lin_add(a: Lin, b: Lin) -> Lin { Lin { r: a.r + b.r, g: a.g + b.g, b: a.b + b.b } }
+fn lin_scale(a: Lin, k: f32) -> Lin { Lin { r: a.r * k, g: a.g * k, b: a.b * k } }
+
+fn lin_mix(a: Lin, b: Lin, t: f32) -> Lin {
+    let k = std.f32.clamp(t, 0.0, 1.0)
+    Lin { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k }
+}
+
+fn srgb_to_lin_ch(u: f32) -> f32 {
+    if u <= 0.04045 { u / 12.92 } else { std.f32.pow((u + 0.055) / 1.055, 2.4) }
+}
+
+fn hex_lin(rgb: u32) -> Lin {
+    Lin {
+        r: srgb_to_lin_ch(((rgb >> 16) & 255).to_f32() / 255.0)
+        g: srgb_to_lin_ch(((rgb >> 8) & 255).to_f32() / 255.0)
+        b: srgb_to_lin_ch((rgb & 255).to_f32() / 255.0)
+    }
+}
+
+/// All scene colours pre-converted to linear light once per frame.
+struct Palette {
+    sky0: Lin, sky1: Lin, sky2: Lin, sky3: Lin, sky4: Lin
+    sky_glow: Lin, milky: Lin
+    star_cool: Lin, star_warm: Lin
+    cloud_dark: Lin, cloud_lit: Lin
+    moon: Lin, maria: Lin, corona_warm: Lin, corona_cool: Lin
+    far_shadow: Lin, far_mid: Lin, far_lit: Lin, far_snow: Lin, far_haze: Lin
+    mist1: Lin, mist2: Lin
+    mid_dark: Lin, mid_lit: Lin, mid_rim: Lin, mid_foot: Lin
+    fir_back_top: Lin, fir_back_foot: Lin
+    fir_core: Lin, fir_rim: Lin, fir_foot: Lin
+    water_shallow: Lin, water_deep: Lin
+    shore_sheen: Lin, glint_warm: Lin, glint_cool: Lin
+}
+
+fn palette() -> Palette {
+    Palette {
+        sky0: hex_lin(0x040919)
+        sky1: hex_lin(0x0a1736)
+        sky2: hex_lin(0x152f5b)
+        sky3: hex_lin(0x2b4d7c)
+        sky4: hex_lin(0x4e729e)
+        sky_glow: hex_lin(0x6386b0)
+        milky: hex_lin(0x5b7ba8)
+        star_cool: hex_lin(0xcce2ff)
+        star_warm: hex_lin(0xffe7c6)
+        cloud_dark: hex_lin(0x13274a)
+        cloud_lit: hex_lin(0xa0b7d5)
+        moon: hex_lin(0xf7f2de)
+        maria: hex_lin(0xc5c2b2)
+        corona_warm: hex_lin(0xdcd6c0)
+        corona_cool: hex_lin(0x5579a2)
+        far_shadow: hex_lin(0x152a4f)
+        far_mid: hex_lin(0x244170)
+        far_lit: hex_lin(0x3c6090)
+        far_snow: hex_lin(0x789ac4)
+        far_haze: hex_lin(0x3c5f8b)
+        mist1: hex_lin(0x50739e)
+        mist2: hex_lin(0x41638f)
+        mid_dark: hex_lin(0x0c1d3b)
+        mid_lit: hex_lin(0x1e3864)
+        mid_rim: hex_lin(0x4a6f9c)
+        mid_foot: hex_lin(0x24426d)
+        fir_back_top: hex_lin(0x0b1a34)
+        fir_back_foot: hex_lin(0x172e52)
+        fir_core: hex_lin(0x050e21)
+        fir_rim: hex_lin(0x1b355c)
+        fir_foot: hex_lin(0x25436c)
+        water_shallow: hex_lin(0x0f2447)
+        water_deep: hex_lin(0x040b1d)
+        shore_sheen: hex_lin(0x789ac0)
+        glint_warm: hex_lin(0xf5efd8)
+        glint_cool: hex_lin(0x88aad0)
+    }
+}
+
+/// Builds a 2048-entry lookup table from linear [0, 1] to sRGB [0, 255].
+fn make_srgb_lut() -> Vec<f32> {
+    let n: u64 = 2048
+    let lut = Vec.with_capacity<f32>(n + 1)
+    for i in 0..=n {
+        let x = i.to_f32() / n.to_f32()
+        let s = if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f32.pow(x, 1.0 / 2.4) - 0.055 }
+        lut.push(std.f32.clamp(s * 255.0, 0.0, 255.0))
+    }
+    lut
+}
+
+fn lin_to_srgb(lut: [f32], v: f32) -> f32 {
+    let k = std.f32.clamp(v, 0.0, 1.0) * 2048.0
+    let i = k.to_u64()
+    if i >= 2048 { return 255.0 }
+    let f = k - i.to_f32()
+    lut[i] + (lut[i + 1] - lut[i]) * f
+}
+
+@overflow(wrap)
+fn hash(seed: u32, x: i32, y: i32) -> f32 {
+    let h = seed * 374761393 + x.to_u32() * 668265263 + y.to_u32() * 2246822519
+    h = (h ^ (h >> 13)) * 1274126177
+    h = h ^ (h >> 16)
+    (h & 0xffffff).to_f32() / 16777215.0
+}
+
+fn smooth(t: f32) -> f32 {
+    let k = std.f32.clamp(t, 0.0, 1.0)
+    k * k * (3.0 - 2.0 * k)
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 { smooth((x - edge0) / (edge1 - edge0)) }
+
+fn noise1(seed: u32, x: f32) -> f32 {
+    let f = std.f32.floor(x)
+    let i = f.to_i32()
+    std.f32.lerp(hash(seed, i, 0), hash(seed, i + 1, 0), smooth(x - f))
+}
+
+fn noise2(seed: u32, x: f32, y: f32) -> f32 {
+    let fx = std.f32.floor(x)
+    let fy = std.f32.floor(y)
+    let i = fx.to_i32()
+    let j = fy.to_i32()
+    let u = smooth(x - fx)
+    let a = std.f32.lerp(hash(seed, i, j), hash(seed, i + 1, j), u)
+    let b = std.f32.lerp(hash(seed, i, j + 1), hash(seed, i + 1, j + 1), u)
+    std.f32.lerp(a, b, smooth(y - fy))
+}
+
+fn fbm1(seed: u32, x: f32, octaves: u32) -> f32 {
+    let sum: f32 = 0.0
+    let amp: f32 = 0.5
+    let at = x
+    for o in 0..octaves {
+        sum += amp * noise1(seed + o * 17, at)
+        amp *= 0.5
+        at *= 2.07
+    }
+    sum
+}
+
+/// Ridged multi-fractal 1D profile for crisp alpine peaks and arêtes.
+fn ridged1(seed: u32, x: f32, octaves: u32) -> f32 {
+    let sum: f32 = 0.0
+    let amp: f32 = 0.54
+    let weight: f32 = 1.0
+    let at = x
+    for o in 0..octaves {
+        let n = 1.0 - std.f32.abs(2.0 * noise1(seed + o * 23, at) - 1.0)
+        let r = n * n * weight
+        sum += r * amp
+        weight = std.f32.clamp(r * 1.5, 0.25, 1.0)
+        amp *= 0.48
+        at *= 2.13
+    }
+    sum
+}
+
+/// Smooth 2-octave 2D fBm.
+fn fbm2_2(seed: u32, x: f32, y: f32) -> f32 {
+    0.66 * noise2(seed, x, y) + 0.34 * noise2(seed + 31, x * 2.11 + 4.3, y * 2.07 - 2.9)
+}
+
+/// Interleaved gradient noise for high-frequency blue-noise-like dithering.
+fn ign(x: u64, y: u64) -> f32 {
+    std.f32.fract(52.9829189 * std.f32.fract(0.06711056 * x.to_f32() + 0.00583715 * y.to_f32()))
+}
+
+fn sky_base(p: Palette, y: f32) -> Lin {
+    let t = std.f32.clamp(y / WATER, 0.0, 1.0)
+    if t < 0.28 {
+        lin_mix(p.sky0, p.sky1, smooth(t / 0.28))
+    } else if t < 0.58 {
+        lin_mix(p.sky1, p.sky2, smooth((t - 0.28) / 0.30))
+    } else if t < 0.84 {
+        lin_mix(p.sky2, p.sky3, smooth((t - 0.58) / 0.26))
+    } else {
+        lin_mix(p.sky3, p.sky4, smooth((t - 0.84) / 0.16))
+    }
+}
+
+/// Fast bounding-box-rejected star layer: skips hypot/exp for ~98% of sky pixels.
+fn star_layer(x: f32, y: f32, px: f32, freq: f32, threshold: f32, max_r: f32, halo: f32, seed: u32) -> (f32, f32) {
+    let sx = x * freq
+    let sy = y * freq
+    let cx = std.f32.floor(sx)
+    let cy = std.f32.floor(sy)
+    let i = cx.to_i32()
+    let j = cy.to_i32()
+    let roll = hash(seed, i, j)
+    if roll <= threshold { return (0.0, 0.5) }
+    let ax = (cx + 0.16 + 0.68 * hash(seed + 11, i, j)) / freq
+    let ay = (cy + 0.16 + 0.68 * hash(seed + 23, i, j)) / freq
+    let dx = std.f32.abs(x - ax)
+    let dy = std.f32.abs(y - ay)
+    let reach = if halo > 0.0 { max_r * 4.5 + px } else { max_r + px }
+    if dx > reach || dy > reach { return (0.0, 0.5) }
+    let d = std.f32.hypot(dx, dy)
+    let mag = (roll - threshold) / (1.0 - threshold)
+    let rad = max_r * (0.45 + 0.55 * mag)
+    let core = std.f32.clamp((rad - d) / px + 0.5, 0.0, 1.0)
+    let glow = if halo > 0.0 && d < rad * 4.2 { halo * mag * std.f32.exp(0.0 - d / (rad * 1.25)) } else { 0.0 }
+    (core * (0.45 + 0.55 * mag) + glow, hash(seed + 37, i, j))
+}
+
+/// Sharp, noble Swiss Alpine massif: iconic peak on the right under the moon (y ~ 0.44),
+/// tranquil saddle in the middle, dignified range on the left (echoing the original silhouette).
+fn far_mountain(x: f32) -> f32 {
+    let main_peak = std.f32.max(0.0, 1.0 - std.f32.abs(x - 1.08) * 2.55)
+    let main_h = main_peak * main_peak * (1.85 - 0.85 * main_peak) * 0.185
+
+    let shoulder_r = std.f32.max(0.0, 1.0 - std.f32.abs(x - 0.86) * 3.4)
+    let shoulder_h = shoulder_r * shoulder_r * 0.092
+
+    let left_peak = std.f32.max(0.0, 1.0 - std.f32.abs(x - 0.28) * 2.15)
+    let left_h = left_peak * left_peak * (1.7 - 0.7 * left_peak) * 0.135
+
+    let left_edge = std.f32.max(0.0, 1.0 - std.f32.abs(x - 0.02) * 3.0)
+    let edge_h = left_edge * left_edge * 0.095
+
+    let far_right = std.f32.max(0.0, 1.0 - std.f32.abs(x - 1.46) * 3.6)
+    let fr_h = far_right * far_right * 0.068
+
+    let macro_h = 0.048 + std.f32.max(main_h, shoulder_h) + left_h + edge_h * 0.5 + fr_h
+    let crags = ridged1(53, x * 2.75 + 0.35, 6) * 0.115 + ridged1(59, x * 6.4, 3) * 0.020
+    WATER - macro_h - crags * (0.42 + 0.65 * smoothstep(0.05, 0.22, macro_h))
+}
+
+/// Evaluates planar chiseled Alpine facets: sharp arêtes descending from peaks separate clean
+/// moonlit snow-streaked faces from deep indigo granite shadow faces (zero round noise blobs).
+fn alpine_facet(x: f32, y: f32, fy: f32, fine: bool) -> (f32, f32) {
+    let below = std.f32.max(y - fy, 0.0)
+    // Gentle rocky warp so arête lines look carved by geology rather than drawn with a ruler.
+    let warp = (noise2(211, x * 5.5, y * 7.5) - 0.5) * 0.036
+    let wx = x + warp
+
+    // Primary arête spines descending diagonally from the major summits.
+    // Right massif summit sits around x ~ 1.13: arête sweeps gently down-left; left side faces moon, right side shadows.
+    let a_main = (1.132 - below * 0.42) - wx
+    // Secondary shoulder arête at x ~ 0.855.
+    let a_sub = (0.856 - below * 0.38) - wx
+    // Left massif summit sits around x ~ 0.295: arête sweeps down-right; right side faces moon, left side shadows!
+    let a_left = wx - (0.298 + below * 0.44)
+    let a_left2 = wx - (0.468 + below * 0.32)
+
+    // Blend smoothly by proximity to the right massif vs left massif so each peak has crisp planar faces.
+    let w_right = smoothstep(0.58, 0.78, x)
+    let main_plane = smoothstep(-0.042, 0.045, a_main)
+    let sub_plane = smoothstep(-0.035, 0.035, a_sub)
+    let right_lit = if x < 0.93 {
+        std.f32.lerp(sub_plane, main_plane, smoothstep(0.84, 0.93, x))
+    } else {
+        main_plane
+    }
+    let left_lit = std.f32.max(
+        smoothstep(-0.045, 0.048, a_left) * smoothstep(0.52, 0.36, x),
+        smoothstep(-0.032, 0.036, a_left2) * smoothstep(0.38, 0.46, x),
+    )
+    let macro_lit = std.f32.lerp(left_lit, right_lit, w_right)
+
+    // Secondary diagonal rock ribs & snow couloirs running straight down the mountain fall-lines!
+    let lean = std.f32.lerp(-0.62, 0.58, w_right)
+    let fall_u = wx + below * lean
+    let rib1 = ridged1(223, fall_u * 13.5 + 1.2, 3)
+    let rib2 = if fine { ridged1(229, fall_u * 29.0 - below * 4.5, 2) } else { 0.5 }
+    // Subtle cross-strata rock ledges (keeps snow seated on ledges & gullies, never circular puddles).
+    let ledge = noise2(241, fall_u * 10.5, y * 24.0 + wx * 3.5)
+
+    // Combine planar facet light with sharp diagonal spur relief.
+    let lit = std.f32.clamp(macro_lit * 0.72 + (rib1 - 0.35) * 0.44 + (ledge - 0.5) * 0.14, 0.0, 1.0)
+    // Snow gathers cleanly along moonlit upper faces, diagonal couloirs, and upper ridge crests.
+    let snow = smoothstep(0.46, 0.78, lit) * (0.45 + 0.55 * smoothstep(0.28, 0.75, 0.65 * rib1 + 0.35 * rib2))
+    (lit, snow)
+}
+
+/// Mid forested foothills descending from both flanks toward a calm central lake cove.
+fn mid_ridge(x: f32) -> f32 {
+    let left_arm = std.f32.exp(0.0 - (x - 0.14) * (x - 0.14) * 5.0) * 0.088
+    let right_arm = std.f32.exp(0.0 - (x - 1.24) * (x - 1.24) * 5.5) * 0.092
+    let mid_swell = std.f32.exp(0.0 - (x - 0.48) * (x - 0.48) * 9.0) * 0.036
+    let macro_h = 0.016 + left_arm + right_arm + mid_swell
+    let undul = fbm1(62, x * 2.8 + 1.1, 4) * 0.044 + ridged1(68, x * 6.2, 3) * 0.012
+    WATER - macro_h - undul
+}
+
+/// Authentic Norway-spruce shoreline: solid wooded bank + dense overlapping slender alpine spruces
+/// with drooping asymmetric whorl boughs and crisp feathered needle-edge profiles.
+fn spruce_line(x: f32, seed: u32, scale: f32, bank_h: f32) -> f32 {
+    let bay = 1.0 - 0.28 * std.f32.exp(0.0 - (x - 0.88) * (x - 0.88) * 3.8)
+    let headland_l = 0.28 * std.f32.exp(0.0 - (x - 0.08) * (x - 0.08) * 5.2)
+    let headland_r = 0.24 * std.f32.exp(0.0 - (x - 1.52) * (x - 1.52) * 5.8)
+    let bank = WATER - bank_h * (0.72 + 0.55 * fbm1(seed + 1, x * 3.6, 3)) - 0.008 * (headland_l + headland_r)
+    let best = bank
+    let step = scale * 0.165
+    let slot = std.f32.floor(x / step)
+    for k in 0..9u32 {
+        let s = slot + k.to_f32() - 4.0
+        let i = s.to_i32()
+        let clump = 0.55 + 0.45 * noise1(seed + 5, s * 0.19)
+        if hash(seed + 3, i, 4) > 0.78 * clump + 0.18 { continue }
+        let mid = (s + 0.5 + 0.72 * (hash(seed + 7, i, 1) - 0.5)) * step
+        let r_h = hash(seed + 7, i, 2)
+        let sentinel = if r_h > 0.80 { 1.32 } else { 0.48 + 0.70 * r_h }
+        let tall = scale * sentinel * (bay + headland_l + headland_r)
+        let half_w = tall * (0.145 + 0.055 * hash(seed + 17, i, 6))
+        let dx = x - mid
+        let away = std.f32.abs(dx) / half_w
+        if away >= 1.24 { continue }
+        let base_h = std.f32.pow(std.f32.clamp(1.0 - away / 1.08, 0.0, 1.0), 0.96)
+        let side = if dx >= 0.0 { 1.0 } else { -1.0 }
+        let whorls = 7.5 + 4.5 * hash(seed + 19, i, 7)
+        let ph = hash(seed + 21, i, 8) * 11.0 + side * 0.42
+        let tier_u = std.f32.fract(away * whorls + ph)
+        let whorl_lip = (1.0 - tier_u) * smoothstep(0.0, 0.16, tier_u)
+        let twig = noise1(seed + 29, x * 320.0 + i.to_f32() * 3.7)
+        let feather = (0.60 * whorl_lip + 0.40 * twig) * smoothstep(0.04, 0.38, away) * (1.0 - 0.42 * base_h)
+        let y_tree = bank - tall * (base_h * 0.90 + feather * 0.30)
+        best = std.f32.min(best, y_tree)
+    }
+    best
+}
+
+/// Evaluates the scene above the waterline with front-to-back occlusion early-outs for speed.
+fn sample_above(
+    p: Palette, x: f32, y: f32, col: u64, px: f32, reflect: bool,
+    far_y: [f32], mid_y: [f32], fir_back: [f32], fir_front: [f32], mist1: [f32], mist2: [f32],
+    sky_lut: [Lin],
+) -> Lin {
+    let ff_y = fir_front[col]
+    let ff_cov = std.f32.clamp((y - ff_y) / px + 0.5, 0.0, 1.0)
+    if ff_cov >= 1.0 {
+        let t_tip = std.f32.exp(0.0 - (y - ff_y) * 145.0)
+        let moon_edge = std.f32.exp(0.0 - (x - MOON_X) * (x - MOON_X) * 1.8)
+        let tree_col = lin_mix(p.fir_core, p.fir_rim, t_tip * (0.20 + 0.38 * moon_edge))
+        let foot_mist = smoothstep(WATER - 0.015, WATER, y) * (0.14 + 0.16 * mist2[col])
+        return lin_mix(tree_col, p.fir_foot, foot_mist)
+    }
+
+    let fb_y = fir_back[col]
+    let fb_cov = std.f32.clamp((y - fb_y) / px + 0.5, 0.0, 1.0)
+    let my_top = mid_y[col]
+    let m_cov = std.f32.clamp((y - my_top) / px + 0.5, 0.0, 1.0)
+    let fy = far_y[col]
+    let f_cov = std.f32.clamp((y - fy) / px + 0.5, 0.0, 1.0)
+
+    let c = p.sky0
+    if f_cov < 1.0 && m_cov < 1.0 && fb_cov < 1.0 {
+        let si = std.num.clamp((std.f32.clamp(y / WATER, 0.0, 1.0) * 511.0).to_i64(), 0, 511).to_u64()
+        c = sky_lut[si]
+        let hor = smoothstep(0.30, WATER, y)
+        let moon_horiz = std.f32.exp(0.0 - (x - MOON_X) * (x - MOON_X) * 2.1) * hor
+        c = lin_mix(c, p.sky_glow, moon_horiz * 0.30)
+
+        let d_moon = std.f32.hypot(x - MOON_X, y - MOON_Y)
+
+        if !reflect && y < 0.56 {
+            let mw_axis = (x - 0.42) * 0.85 - (y - 0.16) * 0.95
+            let mw_band = std.f32.exp(0.0 - mw_axis * mw_axis * 10.0) * smoothstep(0.56, 0.05, y)
+            let mw_w = mw_band * smoothstep(0.18, 0.50, d_moon)
+            if mw_w > 0.015 {
+                let rift = smoothstep(0.36, 0.72, fbm2_2(121, x * 5.2, y * 5.2))
+                c = lin_add(c, lin_scale(p.milky, mw_w * (0.04 + 0.08 * rift)))
+            }
+        }
+
+        if !reflect && y < 0.56 {
+            let sky_fade = smoothstep(0.55, 0.14, y) * smoothstep(0.055, 0.23, d_moon)
+            if sky_fade > 0.01 {
+                let (b1, t1) = star_layer(x, y, px, 19.0, 0.932, 0.00140, 0.24, 71)
+                let (b2, t2) = star_layer(x + 0.37, y + 0.19, px, 38.0, 0.885, 0.00092, 0.0, 83)
+                let (b3, t3) = star_layer(x + 0.71, y + 0.43, px, 76.0, 0.892, 0.00062, 0.0, 97)
+                if b1 > 0.0 { c = lin_add(c, lin_scale(lin_mix(p.star_cool, p.star_warm, t1), b1 * sky_fade * 0.95)) }
+                if b2 > 0.0 { c = lin_add(c, lin_scale(lin_mix(p.star_cool, p.star_warm, t2), b2 * sky_fade * 0.58)) }
+                if b3 > 0.0 { c = lin_add(c, lin_scale(lin_mix(p.star_cool, p.star_warm, t3), b3 * sky_fade * 0.28)) }
+            }
+        }
+
+        if y > 0.08 && y < 0.62 {
+            let band = smoothstep(0.08, 0.24, y) * smoothstep(0.62, 0.42, y)
+            if band > 0.005 {
+                let cx = x * 2.15 + y * 0.45
+                let cy = y * 9.8 - x * 0.75
+                let n0 = noise2(147, cx, cy)
+                if n0 > 0.32 {
+                    let warp = (noise2(141, cx * 0.95, cy * 0.45) - 0.5) * 0.32
+                    let n1 = noise2(178, cx * 2.08 + warp + 3.1, cy * 2.02 - warp * 0.6 + 1.7)
+                    let cn = if !reflect {
+                        let n2 = noise2(214, cx * 4.18 - warp - 5.4, cy * 4.12 + warp + 6.2)
+                        0.52 * n0 + 0.32 * n1 + 0.16 * n2
+                    } else {
+                        0.62 * n0 + 0.38 * n1
+                    }
+                    let cloud = smoothstep(0.51, 0.83, cn) * band
+                    if cloud > 0.005 {
+                        let near_moon = std.f32.exp(0.0 - d_moon * 2.4)
+                        let cloud_col = lin_mix(p.cloud_dark, p.cloud_lit, 0.12 + 0.80 * near_moon)
+                        c = lin_mix(c, cloud_col, cloud * (0.20 + 0.26 * near_moon))
+                    }
+                }
+            }
+        }
+
+        let wide_glow = std.f32.exp(0.0 - d_moon * 2.75) * 0.24
+        let inner_glow = std.f32.exp(0.0 - d_moon * 12.2) * 0.42
+        let tight_rim = std.f32.exp(0.0 - std.f32.max(d_moon - MOON_R, 0.0) * 46.0) * 0.28
+        c = lin_mix(c, p.corona_cool, wide_glow)
+        c = lin_mix(c, p.corona_warm, inner_glow)
+        c = lin_add(c, lin_scale(p.moon, tight_rim * 0.45))
+
+        let disc = std.f32.clamp((MOON_R - d_moon) / (px * 1.15) + 0.5, 0.0, 1.0)
+        if disc > 0.0 {
+            let mx = (x - MOON_X) / MOON_R
+            let my = (y - MOON_Y) / MOON_R
+            let r2 = std.f32.clamp(mx * mx + my * my, 0.0, 1.0)
+            let limb = 1.0 - 0.16 * r2 * r2
+            let maria_n = fbm2_2(173, mx * 1.65 + 1.4, my * 1.65 - 0.8)
+            let maria_m = smoothstep(0.42, 0.68, maria_n) * (1.0 - 0.25 * r2)
+            let surface = lin_scale(lin_mix(p.moon, p.maria, maria_m * 0.40), limb)
+            c = lin_mix(c, surface, disc)
+        }
+    }
+
+    // Far alpine massif with chiseled planar arêtes & diagonal snow couloirs (zero blobby noise holes).
+    if f_cov > 0.0 && m_cov < 1.0 && fb_cov < 1.0 {
+        let below = std.f32.max(y - fy, 0.0)
+        let down = std.f32.clamp(below / 0.21, 0.0, 1.0)
+        let (lit_face, snow_field) = alpine_facet(x, y, fy, !reflect)
+        let moon_prox = std.f32.exp(0.0 - (x - MOON_X) * (x - MOON_X) * 1.15)
+        let altitude = smoothstep(0.62, 0.45, y)
+
+        let base_face = lin_mix(p.far_shadow, p.far_mid, smoothstep(0.14, 0.54, lit_face))
+        let face = lin_mix(base_face, p.far_lit, smoothstep(0.44, 0.88, lit_face) * (0.45 + 0.55 * altitude))
+
+        let near_crest = std.f32.exp(0.0 - below * 72.0)
+        let snow_amt = snow_field * altitude * (0.34 + 0.32 * moon_prox) + near_crest * (0.10 + 0.34 * lit_face) * (0.55 + 0.45 * moon_prox)
+        face = lin_mix(face, p.far_snow, std.f32.clamp(snow_amt, 0.0, 0.70))
+        face = lin_mix(face, p.far_haze, smoothstep(0.16, 1.0, down) * 0.72)
+        c = lin_mix(c, face, f_cov)
+    }
+
+    // Inter-ridge valley mist veil 1.
+    if y > 0.54 && m_cov < 1.0 && fb_cov < 1.0 {
+        let m1_h = mist1[col]
+        let m1 = smoothstep(0.56 + m1_h * 0.04, WATER, y) * (0.24 + 0.18 * m1_h)
+        let m1_moon = 0.72 + 0.48 * std.f32.exp(0.0 - (x - MOON_X) * (x - MOON_X) * 1.9)
+        c = lin_mix(c, p.mist1, std.f32.clamp(m1 * m1_moon, 0.0, 0.56))
+    }
+
+    // Mid forested alpine foothills.
+    if m_cov > 0.0 && fb_cov < 1.0 {
+        let below = std.f32.max(y - my_top, 0.0)
+        let down = std.f32.clamp(below / 0.14, 0.0, 1.0)
+        let light_x = (MOON_X - x) / std.f32.hypot(MOON_X - x, 0.45)
+        let h_c = fbm2_2(233, x * 8.8, y * 13.5)
+        let h_r = fbm2_2(233, x * 8.8 + 0.09, y * 13.5)
+        let lit = smoothstep(-0.16, 0.20, (h_c - h_r) * light_x + (h_c - 0.45) * 0.22) * (1.0 - 0.45 * down)
+        let face = lin_mix(p.mid_dark, p.mid_lit, 0.18 + 0.72 * lit)
+        let rim = std.f32.exp(0.0 - below * 95.0) * (0.18 + 0.28 * std.f32.exp(0.0 - (x - MOON_X) * (x - MOON_X) * 1.6))
+        face = lin_mix(face, p.mid_rim, rim)
+        face = lin_mix(face, p.mid_foot, smoothstep(0.22, 1.0, down) * 0.55)
+        c = lin_mix(c, face, m_cov)
+    }
+
+    // Low lake-shore mist veil 2.
+    if y > 0.62 && fb_cov < 1.0 {
+        let m2_h = mist2[col]
+        let m2 = smoothstep(0.63 + m2_h * 0.03, WATER, y) * (0.28 + 0.22 * m2_h)
+        let moon_kiss = 0.70 + 0.55 * std.f32.exp(0.0 - (x - MOON_X) * (x - MOON_X) * 2.2)
+        c = lin_mix(c, p.mist2, std.f32.clamp(m2 * moon_kiss, 0.0, 0.54))
+    }
+
+    // Back misty spruce shoreline layer.
+    if fb_cov > 0.0 {
+        let t_base = smoothstep(WATER - 0.055, WATER, y)
+        let back_col = lin_mix(p.fir_back_top, p.fir_back_foot, t_base * 0.55)
+        c = lin_mix(c, back_col, fb_cov)
+    }
+
+    // Front crisp dark spruce shoreline layer.
+    if ff_cov > 0.0 {
+        let t_tip = std.f32.exp(0.0 - std.f32.max(y - ff_y, 0.0) * 145.0)
+        let moon_edge = std.f32.exp(0.0 - (x - MOON_X) * (x - MOON_X) * 1.8)
+        let tree_col = lin_mix(p.fir_core, p.fir_rim, t_tip * (0.20 + 0.38 * moon_edge))
+        let foot_mist = smoothstep(WATER - 0.015, WATER, y) * (0.14 + 0.16 * mist2[col])
+        tree_col = lin_mix(tree_col, p.fir_foot, foot_mist)
+        c = lin_mix(c, tree_col, ff_cov)
+    }
+    c
+}
+
+/// Paints Night lake as `w` by `h` RGBA pixels.
+pub fn paint(w: u64, h: u64) -> Vec<u8> {
+    let fh = h.to_f32()
+    let px = 1.0 / fh
+    let p = palette()
+    let lut = make_srgb_lut()
+
+    let sky_lut = Vec.with_capacity<Lin>(512)
+    for i in 0..512u64 { sky_lut.push(sky_base(p, i.to_f32() / 511.0 * WATER)) }
+
+    let far_y = Vec.with_capacity<f32>(w)
+    let mid_y = Vec.with_capacity<f32>(w)
+    let fir_back = Vec.with_capacity<f32>(w)
+    let fir_front = Vec.with_capacity<f32>(w)
+    let mist1 = Vec.with_capacity<f32>(w)
+    let mist2 = Vec.with_capacity<f32>(w)
+
+    for xx in 0..w {
+        let x = xx.to_f32() * px
+        far_y.push(far_mountain(x))
+        mid_y.push(mid_ridge(x))
+        fir_back.push(spruce_line(x + 0.027, 79, 0.072, 0.014))
+        fir_front.push(spruce_line(x, 73, 0.088, 0.011))
+        mist1.push(fbm1(301, x * 2.2, 3))
+        mist2.push(fbm1(317, x * 3.1 + 2.4, 3))
+    }
+
+    let out = Vec.with_capacity<u8>(w * h * 4)
+    for yy in 0..h {
+        let y_true = yy.to_f32() * px
+        let wet = y_true > WATER
+        let depth = std.f32.max(y_true - WATER, 0.0)
+        let persp = 1.0 / (depth + 0.024)
+        let fresnel = 0.23 + 0.65 * std.f32.exp(0.0 - depth * 6.2)
+        let water_body = lin_mix(p.water_shallow, p.water_deep, smoothstep(0.0, 0.24, depth))
+        let shoreline_line = std.f32.exp(0.0 - depth * 400.0)
+        let bottom_calm = smoothstep(0.28, 0.22, depth)
+
+        for xx in 0..w {
+            let x = xx.to_f32() * px
+            let c = if !wet {
+                sample_above(p, x, y_true, xx, px, false, far_y, mid_y, fir_back, fir_front, mist1, mist2, sky_lut)
+            } else {
+                let w1 = noise2(90, x * 11.5, persp * 4.2) - 0.5
+                let w2 = noise2(93, x * 28.0 + 3.1, persp * 10.5) - 0.5
+                let wave = w1 * 0.66 + w2 * 0.34
+
+                let rip_y = wave * (0.004 + depth * 0.064)
+                let ry = std.f32.clamp(WATER - depth * 1.18 + rip_y, 0.0, WATER - 0.0005)
+                let shift_x = w1 * (0.004 + depth * 0.038)
+                let moved = std.num.clamp(xx.to_i64() + (shift_x * fh).to_i64(), 0, w.to_i64() - 1).to_u64()
+                let rx = moved.to_f32() * px
+
+                let refl = sample_above(p, rx, ry, moved, px, true, far_y, mid_y, fir_back, fir_front, mist1, mist2, sky_lut)
+                let col_w = lin_mix(water_body, refl, fresnel)
+
+                let slope_tint = 0.038 * wave * smoothstep(0.005, 0.14, depth)
+                if slope_tint > 0.0 {
+                    col_w = lin_add(col_w, lin_scale(p.glint_cool, slope_tint))
+                } else {
+                    col_w = lin_scale(col_w, 1.0 + slope_tint * 2.2)
+                }
+
+                // Sleek horizontal moonlight shimmer ribbons ("Mondspur") directly beneath the moon.
+                let dx_m = std.f32.abs(x - MOON_X)
+                let path_w = 0.022 + depth * 0.21
+                let env_x = std.f32.exp(0.0 - (dx_m * dx_m) / (2.0 * path_w * path_w))
+                if env_x > 0.015 {
+                    let env_y = smoothstep(0.003, 0.020, depth) * (0.50 + 0.50 * std.f32.exp(0.0 - depth * 2.6)) * (0.65 + 0.35 * bottom_calm)
+                    let g_coarse = noise2(101, x * 18.0, persp * 6.8)
+                    let g_fine = noise2(107, x * 46.0 + 7.2, persp * 18.0)
+                    let facet = 0.48 * g_coarse + 0.52 * g_fine
+                    let soft_glow = env_x * env_y * 0.18 * smoothstep(0.32, 0.72, facet)
+                    let sparkle = env_x * env_y * smoothstep(0.58, 0.85, facet) * (0.55 + 0.45 * env_x)
+                    col_w = lin_add(col_w, lin_scale(p.glint_cool, soft_glow))
+                    col_w = lin_add(col_w, lin_scale(lin_mix(p.glint_cool, p.glint_warm, env_x), sparkle * 0.54))
+                }
+
+                let edge_boost = 0.16 + 0.26 * std.f32.exp(0.0 - (x - MOON_X) * (x - MOON_X) * 2.2)
+                lin_mix(col_w, p.shore_sheen, shoreline_line * edge_boost)
+            }
+
+            let d1 = ign(xx, yy)
+            let d2 = ign(xx + 17, yy + 31)
+            let dither = (d1 - d2) * 0.75 + 0.5
+            out.push(std.f32.clamp(lin_to_srgb(lut, c.r) + dither, 0.0, 255.0).to_u8())
+            out.push(std.f32.clamp(lin_to_srgb(lut, c.g) + dither, 0.0, 255.0).to_u8())
+            out.push(std.f32.clamp(lin_to_srgb(lut, c.b) + dither, 0.0, 255.0).to_u8())
+            out.push(255)
+        }
+    }
+    out
+}
