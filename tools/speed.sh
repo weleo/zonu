@@ -63,7 +63,7 @@ mkdir "$notes"
 # The app may have another name by now. What it is called and where its program is, it says itself.
 key() { plutil -extract "$2" raw -o - "$1/Contents/Info.plist" 2>/dev/null || true; }
 unpack() { # now or before, commit or nothing, image or nothing
-  local commit=$2 image=$3 source=built to=$work/kept/$1-$seed from at app exe version said
+  local commit=$2 image=$3 source=built to=$work/kept/$1-$seed from at app heard exe version said
   mkdir -p "$to"
   if [ -n "$image" ]; then
     source=released
@@ -71,9 +71,7 @@ unpack() { # now or before, commit or nothing, image or nothing
       https://*) curl -fL --proto '=https' --no-progress-meter -o "$to/image.dmg" "$image" ;;
       *) cp "$image" "$to/image.dmg" ;;
     esac
-    # As GitHub has it, not as it lies here.
-    git fetch -q origin main
-    git show origin/main:releases/releases.json > "$notes/releases.json"
+    fetch_list "$notes/releases.json"
     approve "$to/image.dmg" "$notes/releases.json"
   fi
   # In our own source, and not in a program that could say anything. The listener looks once more before it types.
@@ -106,7 +104,8 @@ unpack() { # now or before, commit or nothing, image or nothing
     cmp "$from/build/$(basename "$app")/Contents/MacOS/$exe" "$app/Contents/MacOS/$exe"
     rm -rf "$from"
   fi
-  jq -n --arg name "$1" --arg version "$version" --arg commit "$commit" --arg date "$(git log -1 --format=%cs "$commit")" --arg app "$app" \
+  heard=$(for_listener "$app" "$to/listened")
+  jq -n --arg name "$1" --arg version "$version" --arg commit "$commit" --arg date "$(git log -1 --format=%cs "$commit")" --arg app "$app" --arg heard "$heard" \
     --arg image "$to/image.dmg" --arg exe "$exe" --arg source "$source" '$ARGS.named' >> "$notes/builds.txt"
 }
 

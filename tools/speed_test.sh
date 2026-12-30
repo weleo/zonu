@@ -26,12 +26,12 @@ cat > "$top/source/mac/bundle.sh" <<'END'
 #!/bin/bash
 cd "$(dirname "$0")/.."
 out=${ZONU_OUT:-build}; mkdir -p "$out"
-echo "version ${ZONU_VERSION:-} commit ${ZONU_COMMIT:-} build ${ZONU_BUILD:-} sign ${ZONU_SIGN:-} new ${ZONU_LATER:-}" > "$out/Zonu.dmg"
+echo "version ${ZONU_VERSION:-} commit ${ZONU_COMMIT:-} build ${ZONU_BUILD:-} sign ${ZONU_SIGN:-} hard ${ZONU_RUNTIME:-} new ${ZONU_LATER:-}" > "$out/Zonu.dmg"
 END
 chmod +x "$top/source/mac/bundle.sh"
-ZONU_OUT=$top/elsewhere ZONU_VERSION=9.9.9 ZONU_COMMIT=abc ZONU_BUILD=99 ZONU_SIGN=me ZONU_LATER=x pack_in "$top/source"
+ZONU_OUT=$top/elsewhere ZONU_VERSION=9.9.9 ZONU_COMMIT=abc ZONU_BUILD=99 ZONU_SIGN=me ZONU_RUNTIME=1 ZONU_LATER=x pack_in "$top/source"
 [ "$(cat "$top/elsewhere/Zonu.dmg")" = mine ] || fail "a build of the test leaves other builds alone"
-[ "$(cat "$top/source/build/Zonu.dmg")" = "version  commit  build  sign  new " ] || fail "a build of the test is told nothing by this shell"
+[ "$(cat "$top/source/build/Zonu.dmg")" = "version  commit  build  sign  hard  new " ] || fail "a build of the test is told nothing by this shell"
 
 # ---- Which images may be opened
 
@@ -51,4 +51,24 @@ rm "$top/list"; no "nor without the file"
 list "$(entry stable $from "$sum" false)"; commit=
 approve "$image" "$top/list" || fail "a release is opened"
 [ "$commit" = $from ] || fail "the commit is the one in the list"
+
+# ---- An app that lets nobody in
+
+# Says "in" if a library was loaded beside it. No window, and not Zonu.
+app=$top/apps/Try.app; mkdir -p "$app/Contents/MacOS"
+echo 'int puts(const char *); __attribute__((constructor)) static void f(void) { puts("in"); }' > "$top/in.c"
+echo 'int main(void) { return 0; }' > "$top/app.c"
+clang -dynamiclib "$top/in.c" -o "$top/in.dylib"
+clang "$top/app.c" -o "$app/Contents/MacOS/try"
+plutil -create xml1 "$app/Contents/Info.plist"
+plutil -insert CFBundleExecutable -string try "$app/Contents/Info.plist"; plutil -insert CFBundleIdentifier -string try.speed "$app/Contents/Info.plist"
+is_in() { [ "$(DYLD_INSERT_LIBRARIES=$top/in.dylib "$1/Contents/MacOS/try")" = in ]; }
+codesign --force --sign - "$app" 2> /dev/null
+[ "$(for_listener "$app" "$top/listened")" = "$app" ] && [ ! -e "$top/listened" ] && is_in "$app" || fail "an app that lets the listener in is opened as it is"
+codesign --force --options runtime --sign - "$app" 2> /dev/null
+before=$(shasum -a 256 "$app/Contents/MacOS/try")
+if is_in "$app"; then fail "the hardened runtime keeps the listener out"; fi
+copy=$(for_listener "$app" "$top/listened") || fail "there is a copy for the listener"
+[ "$copy" != "$app" ] && is_in "$copy" || fail "the copy lets the listener in"
+[ "$before" = "$(shasum -a 256 "$app/Contents/MacOS/try")" ] && is_hardened "$app" && codesign --verify --strict "$app" || fail "the app itself stays as it was released"
 echo ok

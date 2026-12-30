@@ -50,9 +50,9 @@ static double idle(void) { return CGEventSourceSecondsSinceLastEventType(kCGEven
 
 // Any Zonu, whatever it is called: the installed one, a nightly, another test, or whatever name the measured one goes by.
 static NSMutableSet *names;
-static int zonus(void) {
+static int running(void) {
     int found = 0;
-    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) found += [app.bundleIdentifier hasPrefix:@"nu.zo"] || [names containsObject:app.bundleIdentifier ?: @""];
+    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) found += [app.bundleIdentifier hasPrefix:@"nu.zo.app"] || [names containsObject:app.bundleIdentifier ?: @""];
     return found;
 }
 
@@ -100,7 +100,7 @@ static NSArray<NSString *> *others(NSDictionary<NSString *, NSString *> *found, 
 // Programs that build or test something: whoever they belong to, no time taken beside them counts. One that wasn't there the
 // last time counts from its start, so that a short one between two looks doesn't escape. Notes each by its key.
 static void look_for_work(NSMutableDictionary *found) {
-    static const char *const names[] = { "blood", "clang", "ld", "swift-frontend", "swiftc", "xcodebuild", "cc1", "rustc", "cargo", "make", "ninja", "node", "zonu", "probe", "bench" };
+    static const char *const names[] = { "blood", "clang", "ld", "swift-frontend", "swiftc", "xcodebuild", "cc1", "rustc", "cargo", "make", "ninja", "node", "zonu", "zonu-nightly", "probe", "bench" };
     static double before[100000], asked;
     pid_t all[8192];
     int count = proc_listallpids(all, sizeof all);
@@ -152,7 +152,7 @@ static int state(void) {
     NSProcessInfo *mac = NSProcessInfo.processInfo;
     // Asks whether capturing is allowed, and never for it.
     printf("busy %s\nidle %.0f\nseen %d\ncapture %d\nrunning %d\nmains %d\nsaving %d\nthermal %ld\nload %.2f\ndisplay %s\nrefresh %s\n",
-        [others(work, nil) componentsJoinedByString:@","].UTF8String, idle(), can_see(), CGPreflightScreenCaptureAccess(), zonus(), on_mains(), mac.lowPowerModeEnabled,
+        [others(work, nil) componentsJoinedByString:@","].UTF8String, idle(), can_see(), CGPreflightScreenCaptureAccess(), running(), on_mains(), mac.lowPowerModeEnabled,
         (long)mac.thermalState, load_now(), display().UTF8String, refresh().UTF8String);
     return 0;
 }
@@ -530,7 +530,7 @@ static int launch(NSDictionary<NSString *, NSString *> *ask) {
     printf("attempt %s\nkind %s\nseed %s\ntrial %d\n", ask[@"id"].UTF8String, kind.UTF8String, ask[@"seed"].UTF8String, trial);
     if (!can_see()) return refuse(LOCKED, @"The screen is locked or asleep, so nothing opened now would be in front.");
     [names addObject:[NSBundle bundleWithPath:ask[@"app"]].bundleIdentifier ?: @""];
-    if (zonus()) return refuse(RUNNING, @"Zonu is running.");
+    if (running()) return refuse(RUNNING, @"Zonu is running.");
     if (idle() < 10) return refuse(USED, @"Somebody is using this Mac.");
     NSString *part = [log stringByAppendingString:@".part"];
     if (log && (!access(log.fileSystemRepresentation, F_OK) || !access(part.fileSystemRepresentation, F_OK))) return refuse(WRONG, @"There are notes from another launch under this name.");
@@ -693,7 +693,7 @@ static int launch(NSDictionary<NSString *, NSString *> *ask) {
     for (int i = 0; i < 250 && alive(pid); i++) usleep(20000);
     if (is_ours(pid, exe, since)) { printf("killed 1\n"); kill(pid, SIGKILL); usleep(300000); }
     opened = 0;
-    for (int i = 0; i < 100 && zonus(); i++) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+    for (int i = 0; i < 100 && running(); i++) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
     IOPMAssertionRelease(awake);
     // Told in any case, so that a failure doesn't vanish behind something from outside.
     if (failed && !noted(@"used")) printf("failed %s\ntimeout %d\n", failed.UTF8String, late);

@@ -9,12 +9,14 @@ Zonu's speed comes from it.
 
 `--dmg` takes a disk image that was released, a file or an https address, and measures that very image. `--before` takes an
 image or a commit. To measure something that isn't released yet, use `--commit COMMIT` instead: the image is then built from
-a clean copy of that commit. The build gets no variables of this shell that a release would set, so it can't write over
+a clean copy of that commit. The first run of Zonu has no `--before`: what came earlier was called Ding, keeps its to-dos in
+another folder and is refused. The build gets no variables of this shell that a release would set, so it can't write over
 another build or pass for one.
 
 **The test ticks off to-dos, so they must never be somebody's real ones.**
 
-- An image is only opened if `releases/releases.json` on GitHub's `main` lists its SHA-256 as a stable version. The release
+- An image is only opened if `releases/releases.json` on the `main` of github.com/weleo/zonu lists its SHA-256 as a stable
+  version that wasn't withdrawn. It is asked for by that address, whatever is called `origin` here. The release
   tools write that list. The commit is the one listed there. Nothing the image says about itself is taken for an answer, and
   its signature isn't either, because anybody can make one like it.
 - For images and commits alike, `store.blood` of that commit has to know `ZONU_HOME`, which names the scratch folder.
@@ -43,7 +45,8 @@ scratch folder.
   `tools/speed_public.blood` names: lines of numbers and fixed words, the pictures of the finished window that two launches
   agreed on, and the film. Why a launch was left out is in there too. That names kinds of work from a fixed list, such as
   `work:clang` or `work:node`, so anybody can see that something of the kind ran on this Mac, but not what it was working on.
-  Of other windows it only says that there was one. All numbers can be worked out again from the archive. The disk image that was measured stays in `build/speed/kept`.
+  Of other windows it only says that there was one. All numbers can be worked out again from the archive. The disk image that
+  was measured stays in `build/speed/kept`.
 - `--quick` tries out the test itself. Its numbers go to `build/speed/quick`, are marked as a placeholder and are never
   published. That word alone decides whether a run is a trial. It stands in the notes of the run and of each launch, and
   notes in which they disagree aren't read.
@@ -194,6 +197,17 @@ A key may be due right after a refresh or right before one, which makes up to 8 
 favours neither: in which eighth of a refresh each was due, counted back from when its answer was shown. This goes by the
 rate that macOS names for the display, not by the refreshes there really were, so it's an approximation. A display that
 names no rate has no `phases`.
+
+### An app that lets no listener in
+
+An app that Apple has notarised has the hardened runtime, and under that macOS ignores `DYLD_INSERT_LIBRARIES`. The released app
+isn't changed for this test, and it gets no entitlement either. Launches with the listener open a copy of it then, signed again
+for this Mac without the hardened runtime. Everything timed from outside alone, the headline first of all, opens the untouched
+app: the launches without the listener, memory at rest, and the film.
+
+`heard_sha256` is the program in launches with the listener, and `exe_sha256` the one that was released. If they differ, then
+`input.*`, `scroll.*`, `launch.answer`, `mark.*`, `memory.typed` and `memory.scrolled` come from the copy. What the listener costs
+then compares the released app with the copy, so any effect of the other signature is in there as well and can't be told apart.
 
 ### What watching costs
 
