@@ -36,6 +36,7 @@ then says 0.0.26.
     blood run --release
 
 Without `DING_HOME`, Ding opens the to-dos in `~/Library/Application Support/Ding`. Only one Ding can use a folder at a time.
+Ding Nightly has a folder of its own beside it, and `DING_NIGHTLY_HOME` for another one. `DING_HOME` never leads it anywhere.
 
 ## 5. Check it
 
@@ -48,7 +49,8 @@ Without `DING_HOME`, Ding opens the to-dos in `~/Library/Application Support/Din
 
     ./mac/bundle.sh
 
-This writes `build/Ding.app` and `build/Ding.dmg`. The app is signed for this Mac only (*ad hoc*), not with an Apple Developer ID. The one you
+This writes `build/Ding.app` and `build/Ding.dmg`, and with `nightly` behind it those of Ding Nightly. It works in a copy of the source, so nothing
+else here changes. The app is signed for this Mac only (*ad hoc*), not with an Apple Developer ID. The one you
 built opens right away; a copy that was downloaded is stopped by macOS until it is allowed in System Settings → Privacy & Security.
 How versions are published is in [releasing.md](releasing.md).
 

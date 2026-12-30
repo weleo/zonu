@@ -3,10 +3,14 @@
 // the middle line and makes all of the bar move the window.
 #import <AppKit/AppKit.h>
 
-// Once, before there is a window. The bar is put right when its window gets its size, so before it is seen.
+static NSString *main_title;
+
+// Once, before there is a window, with the `name` in the title of the main one. The bar is put right when its
+// window gets its size, so before it is seen.
 // The first is the main window. The other one has the settings: as in every app they keep their size, don't go
 // into the Dock, and lie over the main window when that fills the screen.
-void ding_slim_title(void) {
+void ding_slim_title(const uint8_t *name, size_t length) {
+    main_title = [[NSString alloc] initWithBytes:name length:length encoding:NSUTF8StringEncoding];
     __block BOOL first = YES;
     for (NSNotificationName name in @[NSWindowDidResizeNotification, NSWindowDidBecomeKeyNotification])
         [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
@@ -25,7 +29,7 @@ void ding_slim_title(void) {
 
 // In full screen it has no toolbar.
 static NSWindow *main_window(void) {
-    for (NSWindow *window in NSApp.windows) if (window.visible && [window.title isEqualToString:@"Ding"]) return window;
+    for (NSWindow *window in NSApp.windows) if (window.visible && [window.title isEqualToString:main_title]) return window;
     return nil;
 }
 

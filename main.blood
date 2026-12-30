@@ -55,11 +55,11 @@ fn creep(mut r: ui.app.Runner<ding.host.Win, ding.Msg>, x: f32, y: f32, last: u6
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Live, ding.host.Mac, ding.handout.Paper, ding.previews.Lens, ding.drops.Zone } { run() }
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Live, ding.host.Mac, ding.handout.Paper, ding.previews.Lens, ding.drops.Zone } { run() }
 }
 
 fn run() -> u8 needs {
-    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, ding.host.Mac, ding.handout.Paper, ding.previews.Lens, ding.drops.Zone
+    std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, ding.host.Mac, ding.handout.Paper, ding.previews.Lens, ding.drops.Zone
 } {
     let jobs = std.sync.Channel.new<ding.previews.Job>(1)
     defer std.sync.Channel.release(move jobs)
@@ -67,35 +67,25 @@ fn run() -> u8 needs {
     defer std.sync.Channel.release(move made)
     // Joins the thread that makes previews.
     scope {
-        let dir = ding.store.folder()
-        let ready = try std.sys.Fs.make_dir_all(dir)
-        if ready is .Err(e) {
-            std.sys.Stdio.eprintln("ding: can't make $dir: ${e.kind}")
-            return 1
-        }
-        // Two copies would write over each other's changes.
-        let lock = match try std.sys.Fs.try_lock_path(ding.store.file(dir)) {
-            .Ok(.Some(l)) => move l
-            .Ok(.None) => {
-                std.sys.Stdio.eprintln("ding: already running")
-                return 1
-            }
+        let dir = ding.store.folder(ding.CHANNEL)
+        let home = match try ding.store.Home.enter(ding.CHANNEL, dir) {
+            .Ok(h) => move h
             .Err(e) => {
-                std.sys.Stdio.eprintln("ding: can't lock $dir: ${e.kind}")
+                std.sys.Stdio.eprintln("ding: ${e.why}")
                 return 1
             }
         }
-        defer std.sys.Fs.Lock.release(move lock)
+        defer ding.store.Home.leave(move home)
         ding.host.tune()
-        // Where the sounds used to be. They stay in memory now.
-        for old in ["done.wav", "reminder.wav"] {
+        // Where the sounds of Ding used to be. They stay in memory now.
+        if ding.CHANNEL is .Stable { for old in ["done.wav", "reminder.wav"] {
             try { std.sys.Fs.remove(std.path.join(dir, old))? } catch { e => if !(e.kind is .NotFound) { std.sys.Stdio.eprintln("ding: can't remove $old: ${e.kind}") } }
-        }
+        } }
 
         let (today, minute) = ding.host.clock()
         let trouble = ""
         let writable = true
-        let book = match ding.store.load(dir, today, minute) {
+        let book = match home.load(today, minute) {
             .Book { book } => book
             .Damaged { kept } => {
                 trouble = "Your to-dos couldn't be read. The old file is now ${std.path.file_name(kept) ?? kept}."
@@ -117,7 +107,7 @@ fn run() -> u8 needs {
         defer std.tasks.Task.join_ok(move worker)
         defer jobs.close()
         let busy = false
-        ding.host.Mac.slim_title()
+        ding.host.Mac.slim_title(std.bytes.of_str(ding.CHANNEL.name()))
         let r = ui.app.Runner.open<ding.host.Win, ding.Msg>()
         defer r.close()
         let desk = ding.finder.Desk.new()
@@ -150,7 +140,7 @@ fn run() -> u8 needs {
         r.wake_now()
         while r.next(mut a,
             { a, mut sh =>
-                sh.window_with(.Main, "Ding", ding.host.window(calm, a))
+                sh.window_with(.Main, ding.CHANNEL.name(), ding.host.window(calm, a))
                 // Closing it leaves Ding running, for Quick Add and reminders. ⌘Q quits.
                 sh.on_close(.Window { open: false })
                 if (if a.bar.up is .Some(_) { a.bar.up } else { place }) is .Some(spot) {
@@ -234,11 +224,11 @@ fn run() -> u8 needs {
             }
             if !menus {
                 menus = true
-                ding.host.Mac.menu(std.bytes.of_str(ding.menu.sheet()))
+                ding.host.Mac.menu(std.bytes.of_str(ding.menu.sheet(ding.CHANNEL)))
                 ding.host.Mac.round_bar()
                 let taken = false
                 r.with_window(.Main) { mut w => taken = !ding.host.call_by_key(mut w) }
-                if taken { trouble = "⌃⌥W is taken. Quick Add is in the File menu." }
+                if taken { trouble = "${ding.CHANNEL.call_keys().replace(" ", "")} is taken. Quick Add is in the File menu." }
             }
             let (can, on) = ding.menu.state(a)
             ding.host.Mac.menu_state(can, on)
@@ -338,8 +328,8 @@ fn run() -> u8 needs {
             }
             for title in move std.mem.take(mut a.notices) {
                 if !a.book.prefs.notify { continue }
-                // Works only from Ding.app; the message inside the window is there either way.
-                try { ui.desktop.notify(ui.desktop.Notification { title: "Ding", body: move title })? } catch {
+                // Works only from the bundled app; the message inside the window is there either way.
+                try { ui.desktop.notify(ui.desktop.Notification { title: ding.CHANNEL.name(), body: move title })? } catch {
                     e => std.sys.Stdio.eprintln("ding: no notification: $e")
                 }
             }
@@ -351,7 +341,7 @@ fn run() -> u8 needs {
             ding.previews.turn(mut r, .Main, mut a, mut busy, jobs, made)
             if writable && (a.dirty || loose && a.minute != synced) {
                 let sure = !a.dirty
-                match try ding.store.save(dir, a.book, sure) {
+                match try home.save(a.book, sure) {
                     .Ok(_) => {
                         a.dirty = false
                         loose = !sure
@@ -371,7 +361,7 @@ fn run() -> u8 needs {
             }
         }
         if writable && (a.dirty || loose) {
-            let last = try ding.store.save(dir, a.book, true)
+            let last = try home.save(a.book, true)
             if last is .Err(e) {
                 std.sys.Stdio.eprintln("ding: can't save: ${e.kind}")
                 return 1
