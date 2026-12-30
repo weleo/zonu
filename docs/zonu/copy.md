@@ -20,7 +20,8 @@ and speed tools, never by hand.
 | Strapline | A tiny, fast to-do list for the Mac. | |
 | Tagline | Small, fast, and yours. | Klein, schnell und deins. |
 
-The app supports German from the first version after 0.2.0. The German headline and tagline are for the website.
+The app speaks German since the version after 0.2.0; the site doesn't yet. The headline and the tagline stand on the site only, so their German
+waits here.
 
 ### German
 
