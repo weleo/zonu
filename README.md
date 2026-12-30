@@ -41,8 +41,8 @@ which is the safe way to try things out.
 | `art/`  | The icon, the wallpapers and the sounds, all made in code                     |
 | `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the title bar and accent colour, menus, Quick Add's corners, the print dialog, files dropped on the window, photos made small, sounds played at once |
 | `site/` | The website                                                                   |
-| `tools/`| `ding.shot.main` draws screenshots and `ding.quick_shot.main` those of Quick Add, `ding.paper.main` writes a printed list as a PDF, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork |
-| `docs/` | What we build towards, and the pictures above                                 |
+| `tools/`| `ding.shot.main` draws screenshots and `ding.quick_shot.main` those of Quick Add, `ding.paper.main` writes a printed list as a PDF, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork, `speed.sh` measures how fast Ding is |
+| `docs/` | What we build towards, how fast Ding is, and the pictures above                 |
 
 `main.blood` ties it together: windows, menus, saving, sound and reminders. Which action makes which sound is in
 `core/sounds.blood`. `finder.blood` chooses and opens files,
@@ -53,11 +53,17 @@ browser, input methods and the pointer.
 Two rules for anything that moves: it is over within 200 ms (a test checks this for the detail panel), and
 going somewhere else is instant.
 
+## Speed
+
+Being fast is a goal, and it's measured: `./tools/speed.sh` opens Ding a few hundred times and times launches, keys, clicks and
+scrolling. Run it again for each release. The results are kept in `docs/speed.json`, and the website shows them.
+[docs/speed.md](docs/speed.md) says how it works.
+
 ## Website
 
 `site/` is plain HTML, CSS and a little JavaScript, hosted on Vercel. `./site/deploy.sh` builds the disk
 image, adds it to the site and publishes both. In between, `site/stamp.sh` copies everything to `build/site`, writes the
-image's checksum into the page and gives each file an address that changes with it, so that browsers can keep it. The image isn't in Git, so a deploy from the repository would
+image's checksum and what `docs/speed.json` says into the page and gives each file an address that changes with it, so that browsers can keep it. The image isn't in Git, so a deploy from the repository would
 replace the site with one that has no download. `vercel.json` in the root turns those deploys off.
 
 `blood run --release ding.artwork.main -- DIR` draws the site's icons, and `./art/preview.sh` the picture that links to it
