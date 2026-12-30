@@ -26,6 +26,15 @@ Zonu was called Ding until 0.1.0. What that version had is in
   the menu for a to-do, list or folder.
 - Zonu follows Reduce Motion, Increase Contrast and Reduce Transparency as you change them on the Mac.
 
+### Changed
+
+- Alpine dawn, Pine mist, Night lake and Dunes have more detail. The picture stays centred on its subject as you resize the window.
+- Linen, Graphite and Dusk are new wallpaper choices under review.
+
+### Removed
+
+- Fernsehturm and Workbench. If you used either wallpaper, Zonu opens on Night lake.
+
 ### Fixed
 
 - A reminder in another year shows its time again. The line was too long and lost its end.

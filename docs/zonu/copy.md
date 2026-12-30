@@ -20,8 +20,7 @@ and speed tools, never by hand.
 | Strapline | A tiny, fast to-do list for the Mac. | |
 | Tagline | Small, fast, and yours. | Klein, schnell und deins. |
 
-The app speaks German since the version after 0.2.0; the site doesn't yet. The headline and the tagline stand on the site only, so their German
-waits here.
+The app supports German from the first version after 0.2.0. The German headline and tagline are for the website.
 
 ### German
 
@@ -283,6 +282,22 @@ In German:
 
 Einkauf (Brot, Kaffeebohnen, Äpfel), Filme für später (Paddington 2, Good Bye, Lenin!), Arbeit (Die Woche planen).
 
+### Scene / Bild
+
+The button and picker use “Scene” in English and «Bild» in German. VoiceOver reads the same names as the tiles.
+
+| English | Deutsch |
+| --- | --- |
+| Alpine dawn | Morgen in den Alpen |
+| Pine mist | Tannennebel |
+| Night lake | See bei Nacht |
+| Dunes | Dünen |
+| Linen | Leinen |
+| Graphite | Graphit |
+| Dusk | Abendrot |
+
+Linen, Graphite and Dusk are still under review.
+
 ### About
 
 > [icon]
@@ -330,7 +345,7 @@ In a nightly, "Zonu" in these is "Zonu Nightly".
 > When the bread is bought, tick it off and a bell rings.
 >
 > There are lists and folders, an Inbox, and smart lists for Starred, Today, Week, All and Completed. To-dos have a due date, repeats, a
-> reminder, subtasks, a note, files and comments. Six wallpapers, all drawn by code. Light or dark with the Mac.
+> reminder, subtasks, a note, files and comments. Choose a wallpaper drawn by code. Light or dark with the Mac.
 >
 > Zonu is inspired by Wunderlist 3. It isn't affiliated with Microsoft or Wunderlist and uses none of their code, pictures, sounds or logos.
 > [docs/parity.md](docs/parity.md) records which parts of that design Zonu follows and where it stands.

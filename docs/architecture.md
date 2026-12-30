@@ -10,7 +10,7 @@ this page says how the parts work together and which rules hold.
 | --- | --- | --- |
 | `core/` | To-dos, lists, dates, the parser of the add bar, search, the state of the app and every action | Touch the disk, the clock, the speakers or a window |
 | `view/` | Draws the state of `core/`. Colours, sizes and motion are in `view/look.blood` | Change to-dos by itself: it sends messages |
-| `art/` | Paints the icon and the six wallpapers and makes the sounds, all in code | Load pictures or recordings |
+| `art/` | Paints the icon and the wallpapers and makes the sounds, all in code | Load pictures or recordings |
 | `mac/` | The app bundle, and Objective-C for what the toolkit can't do: light and dark, the title bar, menus, the print dialog, dropped files, small pictures, sounds | Grow. Each file says at the top why it exists |
 | `*.blood` in the root | The edge to the Mac: `main` ties everything together, `store` saves, `finder`, `drops`, `previews`, `handout`, `pen` and `host` each talk to one part of the system | Decide what an action means. That is up to `core/` |
 | `tools/` | Programs for working on Zonu: screenshots, a printed page as a PDF, timings, artwork | Be part of the app |
@@ -30,6 +30,10 @@ So nearly everything can be tested without a window, a disk or a clock. [data-fo
 The state is changed, drawn and saved on the main thread. Four things happen beside it, so that no window waits for them: painting the first
 wallpaper while the window opens, making previews of pictures, checking and writing backups, and playing sounds, which `mac/sound.m` does in a queue of its own. macOS
 may use more threads by itself.
+
+The selected wallpaper goes to one shared 1600 × 1000 Metal texture in 32-row strips. The painter computes the
+landscape profiles once per frame. Night lake keeps a rolling window of rows for its reflection. The Scene picker
+loads its 300 × 176 previews when it opens and releases them when it closes.
 
 ## Languages
 
