@@ -26,24 +26,30 @@ END
 # The web is \$W/web/NUMBER, one folder for each deployment, and \$W/current names the one people get.
 tool curl <<'END'
 while [ $# -gt 0 ]; do case $1 in -o) out=$2; shift 2 ;; -w) says=1; shift 2 ;; --max-time) shift 2 ;; http*) url=$1; shift ;; *) shift ;; esac; done
-path=${url#*://*/}; path=${path%%\?*}; file=$W/web/$(cat "$W/current" 2>/dev/null)/$path
+path=${url#*://*/}; path=${path%%\?*}; [ -n "$path" ] || { path=index.html; front=1; }; file=$W/web/$(cat "$W/current" 2>/dev/null)/$path
 # Without a network there is no code, only a failure.
 if [ -f "$W/no_network" ]; then [ -z "${says:-}" ] || printf 000; echo "curl: (6) Could not resolve host" >&2; exit 6; fi
 code=200; if [ -f "$W/unwell" ]; then code=503; elif [ -f "$file" ]; then cp "$file" "$out"; else code=404; fi
+# The front door may answer in another way than with a page: \$W/front.
+if [ -n "${front:-}" ] && [ -f "$W/front" ]; then code=$(cat "$W/front"); fi
 # With -w it says the code, and otherwise fails with it, like curl -f.
 if [ -n "${says:-}" ]; then printf $code; else [ $code = 200 ]; fi
 END
-# Without an answer it says so on the error output only. A plain "not found" it prints like any other answer, and calls
-# that a success. \$W/quiet are the calls it doesn't answer.
+# Like the real one, 69.10.0: whatever isn't a success goes to the error output only, with the number at its end, and
+# ends with 1. That includes a plain "not found". \$W/quiet are the calls it doesn't answer.
 tool vercel <<'END'
 echo "$*" >> "$W/vercel.log"
-if [ -f "$W/quiet" ] && grep -qE "$(cat "$W/quiet")" <<< "$*"; then echo "Error: pretend that nobody is there" >&2; exit 1; fi
+refuse() { echo '<claude-code-hint v="1" type="plugin" value="vercel" />' >&2; echo "Error: $1" >&2; exit 1; }
+if [ -f "$W/quiet" ] && grep -qE "$(cat "$W/quiet")" <<< "$*"; then refuse "pretend that nobody is there (503)"; fi
 case "$1 ${2:-}" in
-  "api /v9/projects/"*) id=${2##*/}; name=$(cat "$W/projects/$id" 2>/dev/null) && echo "{\"id\":\"$id\",\"name\":\"$name\"}" || echo '{"error":{"code":"not_found","message":"Project not found"}}'; exit ;;
-  "api /v13/deployments/site.test") if [ -f "$W/current" ]; then echo "{\"id\":\"$(cat "$W/current")\"}"; else echo '{"error":{"code":"not_found","message":"The deployment could not be found"}}'; fi; exit ;;
+  "api /v9/projects/"*/domains/*) name=${2##*/}; id=${2#/v9/projects/}; id=${id%%/*}
+    # Another project's address isn't found under this one.
+    jq -ce --arg id "$id" 'select(.projectId == $id)' "$W/domains/$name" 2>/dev/null || refuse "The domain \"$name\" is not assigned to \"$id\". (404)"; exit ;;
+  "api /v9/projects/"*) cat "$W/projects/${2##*/}" 2>/dev/null || refuse "Project not found. (404)"; exit ;;
+  "api /v13/deployments/site.test") id=$(cat "$W/current" 2>/dev/null) || refuse "The deployment could not be found (404)"; echo "{\"id\":\"$id\"}"; exit ;;
 esac
 case $1 in
-  inspect) case $2 in *site.test) id=$(cat "$W/current" 2>/dev/null) || { echo "Error: Can't find the deployment" >&2; exit 1; } ;; *) id=${2#https://zonu-}; id=${id%%-*} ;; esac; echo "{\"id\":\"$id\"}" ;;
+  inspect) case $2 in *site.test) id=$(cat "$W/current" 2>/dev/null) || refuse "Can't find the deployment \"$2\" under the context \"weleo\"" ;; *) id=${2#https://zonu-}; id=${id%%-*} ;; esac; echo "{\"id\":\"$id\"}" ;;
   deploy)
     [ ! -f "$W/no_upload" ] || { echo "Error: pretend failure" >&2; exit 1; }
     id=$(($(ls "$W/web" | sort -n | tail -1) + 1)); cp -R . "$W/web/$id"; rm -rf "$W/web/$id/.vercel"
@@ -123,10 +129,15 @@ tar -cf "build/$image.dmg" -C build/x .'
 
 # ---- One world for each trial ----
 
+team=team_aLTRrlbvMtMPWIuU1zPqe09K
+# What Vercel knows: project ID NAME [TEAM], and domain NAME [CHANGE]
+project() { echo "{\"id\":\"$1\",\"name\":\"$2\",\"accountId\":\"${3:-$team}\"}" > "$W/projects/$1"; }
+domain() { jq -nc --arg name "$1" "{name: \$name, projectId: \"prj_zonu\", redirect: null, verified: true} | ${2:-.}" > "$W/domains/$1"; }
 # A project with this release tooling, 0.1.0 online, GitHub in $W/origin.git, and the current folder in $W/repo.
 world() {
-  export W=$top/$1; mkdir -p "$W/repo" "$W/web/1/downloads" "$W/home" "$W/projects"; echo zonu > "$W/projects/prj_zonu"; echo ding > "$W/projects/prj_ding"
-  export HOME=$W/home PATH=$bin:/usr/bin:/bin:/usr/sbin:/sbin:$(dirname "$(command -v jq)") ZONU_SITE=http://site.test ZONU_RELEASES=$W/store ZONU_LAUNCH=15 ZONU_WAITS=0 VERCEL_PROJECT_ID=prj_zonu VERCEL_ORG_ID=team_x
+  export W=$top/$1; mkdir -p "$W/repo" "$W/web/1/downloads" "$W/home" "$W/projects" "$W/domains"
+  project prj_zonu zonu; project prj_ding ding; project prj_else zonu team_else; domain site.test; domain www.site.test '.redirect = "site.test"'
+  export HOME=$W/home PATH=$bin:/usr/bin:/bin:/usr/sbin:/sbin:$(dirname "$(command -v jq)") ZONU_SITE=http://site.test ZONU_RELEASES=$W/store ZONU_LAUNCH=15 ZONU_WAITS=0 VERCEL_PROJECT_ID=prj_zonu VERCEL_ORG_ID=$team
   export GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x@example.invalid GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x@example.invalid GIT_CONFIG_GLOBAL=/dev/null
   unset ZONU_LOCK ZONU_RELEASES_FILE ZONU_HOME ZONU_NIGHTLY_HOME ZONU_SIGN ZONU_NOTARY ZONU_RUNTIME
   cd "$W/repo"
@@ -150,8 +161,8 @@ nothing_yet() {
   rm -rf "$W/web/1" "$W/current"
   echo '{"schema":1,"lastBuild":0,"latest":{"stable":null,"nightly":null},"releases":[]}' | jq . > releases/releases.json; git commit -qam Empty; git push -q origin main
 }
-# The folder is linked to a project at Vercel, and nothing outside of it says which: linked ID NAME
-linked() { unset VERCEL_PROJECT_ID VERCEL_ORG_ID; mkdir -p site/.vercel; echo "{\"orgId\":\"team_x\",\"projectId\":\"$1\",\"projectName\":\"$2\"}" > site/.vercel/project.json; }
+# The folder is linked to a project at Vercel, and nothing outside of it says which: linked ID NAME [TEAM]
+linked() { unset VERCEL_PROJECT_ID VERCEL_ORG_ID; mkdir -p site/.vercel; echo "{\"orgId\":\"${3:-$team}\",\"projectId\":\"$1\",\"projectName\":\"$2\"}" > site/.vercel/project.json; }
 change() { echo "$RANDOM$RANDOM" >> news; git pull -q --ff-only origin main; git add -A; git commit -qm "${1:-Change}"; git push -q origin main; }
 package() { printf 'package {\n  version: "%s"\n}\n' "$1" > package.blood; change "Zonu $1"; git tag -a "v$1" -m "Zonu $1"; git push -q origin "v$1"; }
 release() { ./releases/release.sh "$@" < /dev/null > "$W/log" 2>&1; }
@@ -317,6 +328,8 @@ try_verify_recorded() {
   echo bad > "$file"; no "a damaged one" release verify stable v0.2.0; says "SHA-256 is"
   no "a damaged one, dry" release verify stable v0.2.0 --dry-run
   rm "$file" "$W/web/$(cat "$W/current")"/downloads/*; no "one that is nowhere" release verify stable v0.2.0; says "is neither in"
+  # No version gets away with less: the 0.1.0 of this trial is no image at all.
+  git tag -a v0.1.0 -m x "$(git rev-list --max-parents=0 HEAD)"; git push -q origin v0.1.0; no "0.1.0 without a look into it" release verify stable v0.1.0
   # main has nothing new since this one.
   change; release publish nightly; cp "$W/kept" "$file"; yes "nightly out" release publish nightly; yes "a nightly" release verify nightly
   rm "$W"/store/dmg/Zonu-Nightly-* "$W/web/$(cat "$W/current")"/downloads/*; no "a nightly that is nowhere" release verify nightly; says "is neither in"
@@ -385,22 +398,51 @@ try_vercel_quiet() {
   no "a list from before and no deployment" release publish nightly; says "Vercel says that nothing is online, but there is a list"; nothing_happened "$head"
   echo 1 > "$W/current"; yes "then it works" release publish nightly; sound
 }
+# An address that Vercel knows no deployment of, but where something answers all the same.
+try_first_occupied() {
+  nothing_yet; package 0.2.0; local head=$(head_of_main) code
+  echo hello > "$W/web/index.html"; no "over a page at the front door" release publish stable v0.2.0; says "Something is online at http://site.test/ already, which answers with 200"; says "Nothing was published"; nothing_happened "$head"
+  no "the same, dry" release publish stable v0.2.0 --dry-run; says "Would stop: Something is online"; nothing_happened "$head"; rm "$W/web/index.html"
+  for code in 308 401 503; do echo $code > "$W/front"; no "over a $code" release publish stable v0.2.0; says "which answers with $code"; nothing_happened "$head"; done
+  rm "$W/front"; yes "then it works" release publish stable v0.2.0; sound
+}
+refused() { # WHAT WORDS
+  no "$1" release publish nightly; says "$2"; says "Nothing was published"; nothing_happened "$head"
+  no "$1, the website alone" ./site/deploy.sh; no "$1, withdrawing" release rollback stable v0.1.0; nothing_happened "$head"
+}
 # The checkout from before the new name leads to the old project.
 try_other_project() {
   change; local head=$(head_of_main)
-  refused() { # WHAT WORDS
-    no "$1" release publish nightly; says "$2"; says "Nothing was published"; nothing_happened "$head"
-    no "$1, the website alone" ./site/deploy.sh; no "$1, withdrawing" release rollback stable v0.1.0; nothing_happened "$head"
-  }
   linked prj_ding ding; refused "the old project" 'leads to the Vercel project "ding" and not to "zonu"'
   linked prj_ding zonu; refused "the old project under the new name" 'Vercel calls the project prj_ding "ding"'
   linked prj_gone zonu; refused "a project that is gone" "Vercel doesn't show you a project prj_gone"
   linked prj_zonu zonu; echo projects > "$W/quiet"; refused "a project that Vercel says nothing about" "Vercel doesn't say what the project prj_zonu is called"; rm "$W/quiet"
-  export VERCEL_PROJECT_ID=prj_ding VERCEL_ORG_ID=team_x; refused "two projects" "names another project than site/.vercel"
+  export VERCEL_PROJECT_ID=prj_ding VERCEL_ORG_ID=$team; refused "two projects" "names another project than site/.vercel"
   rm -r site/.vercel; refused "the old project from outside" 'Vercel calls the project prj_ding "ding"'
   unset VERCEL_ORG_ID; refused "half a project" "without VERCEL_ORG_ID"
   unset VERCEL_PROJECT_ID; refused "no project" "Not linked to Vercel yet"
   linked prj_zonu zonu; yes "the right one" release publish nightly; sound
+}
+# Somebody else's project may be called zonu as well.
+try_other_team() {
+  change; local head=$(head_of_main)
+  linked prj_else zonu team_else; refused "another team's zonu" "leads to a project of another team than weleo"
+  linked prj_else zonu; refused "another team's zonu under weleo's number" "prj_else belongs to another team than weleo"
+  linked prj_zonu zonu; export VERCEL_PROJECT_ID=prj_zonu VERCEL_ORG_ID=team_else; refused "another team from outside" "VERCEL_ORG_ID names another team than weleo"
+  rm -r site/.vercel; export VERCEL_PROJECT_ID=prj_else; refused "another team's zonu from outside" "VERCEL_ORG_ID names another team than weleo"
+  export VERCEL_PROJECT_ID=prj_zonu VERCEL_ORG_ID=$team; yes "the right one" release publish nightly; sound
+}
+# Both addresses have to lead to the project.
+try_domains() {
+  change; local head=$(head_of_main) name
+  for name in site.test www.site.test; do
+    rm "$W/domains/$name"; refused "without $name" "$name doesn't belong to the Vercel project zonu yet. Add it: vercel domains add $name zonu"
+    domain $name '.projectId = "prj_ding"'; refused "$name at another project" "$name doesn't belong to the Vercel project zonu yet"
+    domain $name '.verified = false'; refused "$name unverified" "Vercel hasn't verified yet that $name is yours"
+    domain $name; echo "domains/$name" > "$W/quiet"; refused "no answer about $name" "Vercel doesn't say whether $name belongs"; rm "$W/quiet"
+  done
+  domain site.test '.redirect = "www.site.test"'; refused "an address that leads on" "site.test only leads on to www.site.test"
+  domain site.test; yes "with both" release publish nightly; sound
 }
 # Apple's signature and its look at the image, once they are switched on. That it's never asked without them is looked
 # at after every trial, at the very end of this file.
@@ -423,6 +465,17 @@ try_notarised() {
   unset ZONU_SIGN ZONU_NOTARY; rm "$W/xcrun.log"; yes "without them it's only compared" release verify stable v0.2.0
   package 0.3.0; yes "without them, later" release publish stable v0.3.0; no "asks Apple without being told to" [ -f "$W/xcrun.log" ]
   export ZONU_SIGN=x ZONU_NOTARY=profile; no "one that never had a ticket" release verify stable v0.3.0; says "has no ticket from Apple"
+}
+# A build from before the signature was changed doesn't go out after it. Apple isn't asked in any of this.
+try_signature_changed() {
+  package 0.2.0; yes "for this Mac only" release build stable v0.2.0; yes "again" release build stable v0.2.0; says "Built already"
+  carries() { tar -xOf "$(ls "$W"/store/builds/*/*.dmg)" "./Zonu.app/Contents/signed" 2>/dev/null; }
+  same "signed by" "$(carries)" ""
+  export ZONU_RUNTIME=1; yes "with the hardened runtime" release build stable v0.2.0; says "signed another way than now"; yes "again" release build stable v0.2.0; says "Built already"; unset ZONU_RUNTIME
+  export ZONU_SIGN="Developer ID Application: NAME (TEAM)"; yes "with a certificate" release build stable v0.2.0; says "signed another way than now"; same "signed by" "$(carries)" "$ZONU_SIGN"
+  yes "again" release build stable v0.2.0; says "Built already"
+  export ZONU_SIGN="Developer ID Application: OTHER (OTHER)"; yes "with another one" release publish stable v0.2.0; says "signed another way than now"; sound
+  same "what is out is signed by" "$(web Zonu.dmg | tar -xOf - ./Zonu.app/Contents/signed)" "$ZONU_SIGN"
 }
 try_notary_refuses() {
   export ZONU_SIGN="Developer ID Application: NAME (TEAM)" ZONU_NOTARY=profile
@@ -517,6 +570,6 @@ if [ -n "${1:-}" ]; then
   exit
 fi
 names=$(declare -F | sed -n 's/^declare -f try_//p')
-first="retention ordinary other_project notarised notary_refuses dry_run first_stable verify_recorded nightly_runner fetches_back"
+first="retention domains ordinary other_project other_team signature_changed notarised notary_refuses dry_run first_stable verify_recorded nightly_runner fetches_back"
 { echo "$first"; echo "$names" | grep -vxE "${first// /|}"; } | tr ' ' '\n' | xargs -P 8 -n 1 "$here/releases/release_test.sh" \
   && echo "ok: $(echo "$names" | wc -l | tr -d ' ') trials" || { echo "Some failed."; exit 1; }

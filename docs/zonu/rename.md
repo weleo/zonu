@@ -301,7 +301,7 @@ In the same step, a guard against the worst mistake here. The checkout in `~/Dev
 ```
 
 **Check:** new trials in `release_test.sh`, in a world with an empty web: a stable version goes out; a nightly first is refused; `deploy.sh` alone is refused; a wrong `projectName` is refused. All old trials still pass.
-**Unverified:** what the real `vercel inspect` and `vercel promote` do in a project without any deployment. That shows on the day; a failure there leaves an empty site and no harm.
+The real program, 69.10.0, was tried with it against a stand-in for Vercel's servers: "not found" is exit code 1, nothing on the output and `Error: … (404)` as the error. **Unverified:** what `vercel promote` does in a project without any deployment. That shows on the day; a failure there leaves an empty site and no harm.
 
 ### Step 8. Speed: only for the program people get *(thought)*
 
@@ -413,7 +413,7 @@ ZONU_RELEASES="$T/store" ./releases/release.sh publish stable v0.2.0 --dry-run
 2 docs/open-source-checklist.md
 2 docs/releasing.md
 1 releases/README.md
-11 releases/release_test.sh
+12 releases/release_test.sh
 * site/live.sh
 * site/rehearse.sh
 * tools/old_address_tests.blood
@@ -453,7 +453,7 @@ None of this is part of the pull request. In this order; each needs Leonard's ow
 | --- | --- | --- | --- | --- |
 | 1 | Merge the rename | all of part 3, no other pull request half merged | GitHub | revert the merge |
 | 2 | Rename the repository to `weleo/zonu` | 1, because docs and links then fit | GitHub → Settings → General. Then `git remote set-url origin …` in each checkout | rename back. GitHub forwards the old name until somebody uses it again |
-| 3 | A **new** Vercel project `zonu` with zo.nu and www.zo.nu | 1 | `vercel project add zonu`, add both domains to it, then `vercel link --project zonu` in `site/` of the checkout that publishes. Keep the project `ding`: its address, its image and its rollback stay | take the domain off the project |
+| 3 | A **new** Vercel project `zonu` with zo.nu and www.zo.nu | 1 | `vercel project add zonu --scope weleo`, `vercel domains add zo.nu zonu --scope weleo`, `vercel domains add www.zo.nu zonu --redirect zo.nu --redirect-status-code 308 --scope weleo`, then `vercel link --project zonu --scope weleo` in `site/` of the checkout that publishes. `site/deploy.sh` checks the team, the project and both domains by itself, and says what is missing. Keep the project `ding`: its address, its image and its rollback stay | take the domain off the project |
 | 4 | Tag `v0.2.0`, build and verify | 1 to 3, the notes are dated | `git tag -a`, `git push origin v0.2.0`, `./releases/release.sh build stable v0.2.0`, `verify` | delete the tag, as long as nothing is published |
 | 5 | Measure that image | 4, a Mac nobody uses for one to two hours, Ding and Zonu quit | `./tools/speed.sh --release v0.2.0`, then a pull request with `docs/speed.json` and `docs/speed/` | leave it out. The website then says nothing about speed, and that is fine |
 | 6 | First publication | 3, 4, and 5 if wanted | `publish stable v0.2.0 --dry-run`, look at `build/site`, then without `--dry-run`. **It pushes a commit with the record to `main`** | before a second version there is no older one, and `rollback` refuses. Then: `vercel remove` for the deployment, or a fixed 0.2.1. The record in the list stays for good |

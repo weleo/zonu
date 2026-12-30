@@ -21,12 +21,12 @@ The earliest copies also ran on Macs with an Intel processor. This one needs App
 - To-dos in lists, lists in folders, and an Inbox for whatever has no list yet. Drag them into the order you like.
 - Today, Week, Starred, All and Completed gather to-dos from every list. Each can be shown, hidden, or there only while
   something is in it.
-  ![Ding’s Week view in dark mode, with to-dos grouped by day, from Overdue to next Monday.](../../site/img/week-1200.webp)
+  ![Ding’s Week view in dark mode, with to-dos grouped by day, from Overdue to next Monday.](ding-0.1.0-week.webp)
 - Due dates, repeats and reminders, picked from a calendar.
 - Dates you simply type along, in English or German: “Buy milk tomorrow”, “Water the plants every 2 weeks”, “Call Anna
   Monday at 5pm”, “Milch kaufen morgen”.
 - Subtasks, a note, files and comments on each to-do. Drop a file on it from the Finder, and pictures show a preview.
-  ![The Ding window with a list called New flat. Paint the hallway is open beside it, with its due date, reminder, subtasks, note and comment.](../../site/img/detail-1200.webp)
+  ![The Ding window with a list called New flat. Paint the hallway is open beside it, with its due date, reminder, subtasks, note and comment.](ding-0.1.0-detail.webp)
 - Quick Add: press ⌃⌥W in any app to add or find a to-do, then carry on where you were.
 - Hashtags. Put a #word in a title and click it to see every to-do that has it.
 - Search through titles, notes, subtasks, comments and file names. It doesn’t mind missing accents, and it knows /today,

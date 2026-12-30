@@ -54,6 +54,7 @@ sound.addEventListener('click', () => {
   const on = sound.ariaPressed !== 'true'
   sound.ariaPressed = on
   first.textContent = on ? 'Tick this box and listen' : 'Tick this box'
+  first.closest('li').querySelector('.star').ariaLabel = `Star ${first.textContent}`
   if (on) ring('done')
 })
 

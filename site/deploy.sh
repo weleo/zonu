@@ -5,8 +5,9 @@
 #
 #   ./site/deploy.sh [--dry-run]    with --dry-run everything happens except publishing
 #
-# Before the first time: cd site && vercel link --project zonu
-# It publishes to that project and to no other. Onto an address where nothing is yet, only a first stable version goes:
+# Before the first time: cd site && vercel link --project zonu --scope weleo
+# It publishes to that project of that team and to no other, and only once both addresses belong to it. Onto an address
+# where nothing is yet, only a first stable version goes:
 # ./releases/release.sh publish stable vX.Y.Z
 #
 # For release.sh: with --as-live the pages stay as they are online and only the downloads change, so that a nightly
@@ -46,42 +47,73 @@ if [ -f site/.vercel/project.json ]; then mkdir "$link/.vercel"; cp site/.vercel
 # Vercel's program still listens to these old names. Then it would be another project than the one looked at here.
 unset NOW_PROJECT_ID NOW_ORG_ID
 
-# Puts Vercel's answer into $work/answer. "Not found" is an answer too, with .error.code. Without any, this fails.
-ask() { (cd "$link" && vercel api "$1" --raw < /dev/null 2>/dev/null) > "$work/answer" || true; jq -e 'type == "object"' "$work/answer" > /dev/null 2>&1; }
+address=${site#*://}
+# Vercel's number for the team weleo. Anybody may have a project called zonu, but a team has only one of each name.
+team=team_aLTRrlbvMtMPWIuU1zPqe09K
+
+# Puts Vercel's answer into $work/answer. Fails with 1 if Vercel says "not found", and with 2 if it doesn't answer or
+# says anything else. For both, its program prints nothing, exits with 1 and writes "Error: Not found (404)" or the like
+# as an error, so the number there is all that tells them apart.
+ask() {
+  if (cd "$link" && NO_COLOR=1 vercel api "$1" --raw < /dev/null) > "$work/answer" 2> "$work/refusal"; then
+    jq -e 'type == "object" and (has("error") | not)' "$work/answer" > /dev/null 2>&1 || return 2
+  elif [ ! -s "$work/answer" ] && grep -qE '^Error: .*\(404\)[[:space:]]*$' "$work/refusal"; then return 1
+  else return 2; fi
+}
+answer() { jq -r "$1 // empty" "$work/answer"; }
 
 # Says why this wouldn't go to the project zonu, if it wouldn't. A checkout from before the new name leads to the old
 # project, and publishing from there would put Zonu on its address.
 not_zonu() {
-  local file=$link/.vercel/project.json project=${VERCEL_PROJECT_ID:-} name id anew="cd site && vercel link --project zonu"
+  local file=$link/.vercel/project.json project=${VERCEL_PROJECT_ID:-} name code anew="cd site && vercel link --project zonu --scope weleo"
   [ -n "$project" ] || [ -z "${VERCEL_ORG_ID:-}" ] || { echo "VERCEL_ORG_ID is set without VERCEL_PROJECT_ID. Vercel wants both or neither."; return; }
   [ -z "$project" ] || [ -n "${VERCEL_ORG_ID:-}" ] || { echo "VERCEL_PROJECT_ID is set without VERCEL_ORG_ID. Vercel wants both or neither."; return; }
+  [ "${VERCEL_ORG_ID:-$team}" = "$team" ] || { echo "VERCEL_ORG_ID names another team than weleo. Unset it, and VERCEL_PROJECT_ID."; return; }
   if [ -f "$file" ]; then
-    name=$(jq -r '.projectName // empty' "$file") id=$(jq -r '.projectId // empty' "$file")
+    name=$(jq -r '.projectName // empty' "$file")
     [ "$name" = zonu ] || { echo "site/.vercel leads to the Vercel project \"${name:-?}\" and not to \"zonu\". Link it anew: $anew"; return; }
-    [ -z "$project" ] || [ "$project" = "$id" ] || { echo "VERCEL_PROJECT_ID names another project than site/.vercel does. Unset it, and VERCEL_ORG_ID."; return; }
-    project=$id
+    [ "$(jq -r '.orgId // empty' "$file")" = "$team" ] || { echo "site/.vercel leads to a project of another team than weleo. Link it anew: $anew"; return; }
+    name=$(jq -r '.projectId // empty' "$file")
+    [ -z "$project" ] || [ "$project" = "$name" ] || { echo "VERCEL_PROJECT_ID names another project than site/.vercel does. Unset it, and VERCEL_ORG_ID."; return; }
+    project=$name
   fi
   [ -n "$project" ] || { echo "Not linked to Vercel yet: $anew"; return; }
-  # What is written here may be old or wrong, and a number says nothing. Vercel knows what the project is called.
-  ask "/v9/projects/$project" || { echo "Vercel doesn't say what the project $project is called. Are you online and signed in? See: vercel whoami"; return; }
-  name=$(jq -r '.name // empty' "$work/answer")
-  [ -n "$name" ] || { echo "Vercel doesn't show you a project $project. Sign in as somebody who has it (vercel whoami), or link it anew: $anew"; return; }
-  [ "$name" = zonu ] || echo "Vercel calls the project $project \"$name\" and not \"zonu\". Link it anew: $anew"
+  # What is written here may be old or wrong, and a number says nothing. Vercel knows what the project is called, whose
+  # it is, and which addresses lead to it.
+  code=0; ask "/v9/projects/$project" || code=$?
+  case $code in
+    0) ;;
+    1) echo "Vercel doesn't show you a project $project. Sign in as somebody who has it (vercel whoami), or link it anew: $anew"; return ;;
+    *) echo "Vercel doesn't say what the project $project is called. Are you online and signed in? See: vercel whoami"; return ;;
+  esac
+  name=$(answer .name)
+  [ "$name" = zonu ] || { echo "Vercel calls the project $project \"$name\" and not \"zonu\". Link it anew: $anew"; return; }
+  [ "$(answer .id)" = "$project" ] && [ "$(answer .accountId)" = "$team" ] || { echo "Vercel says that the project $project belongs to another team than weleo. Link it anew: $anew"; return; }
+  for name in "$address" "www.$address"; do
+    code=0; ask "/v9/projects/$project/domains/$name" || code=$?
+    case $code in
+      0) ;;
+      1) echo "$name doesn't belong to the Vercel project zonu yet. Add it: vercel domains add $name zonu --scope weleo"; return ;;
+      *) echo "Vercel doesn't say whether $name belongs to the project zonu. Run this again later."; return ;;
+    esac
+    [ "$(answer .projectId)" = "$project" ] || { echo "Vercel says that $name belongs to another project than zonu."; return; }
+    [ "$(answer .verified)" = true ] || { echo "Vercel hasn't verified yet that $name is yours. Look at the domains of the project zonu there."; return; }
+    # It would never show what is published here. www may lead on, to the address without it.
+    [ "$name" != "$address" ] || [ -z "$(answer .redirect)" ] || { echo "$name only leads on to $(answer .redirect) at Vercel. It has to be the other way round."; return; }
+  done
 }
 why=$(not_zonu)
 [ -z "$why" ] || stop "$why"
 
 # ---- What is online now ----
 
-address=${site#*://}
 # Vercel's name for a deployment, given its address.
 name_of() { (cd "$link" && vercel inspect "$1" --json 2>/dev/null) | jq -er '.id // empty'; }
 # The name of the one that people get. It is "none" only if Vercel itself says that there isn't any. If it doesn't
 # answer, or says anything else, this fails.
 in_front() {
-  name_of "$address" && return
-  ask "/v13/deployments/$address" || return
-  jq -er 'if .error.code == "not_found" or .error.code == "deployment_not_found" then "none" else .id // empty end' "$work/answer"
+  local code=0; ask "/v13/deployments/$address" || code=$?
+  case $code in 0) jq -er '.id // empty' "$work/answer" ;; 1) echo none ;; *) return 1 ;; esac
 }
 # Before anything else is looked at, so that whatever anybody publishes from here on is noticed.
 before=$(in_front) || { before=; stop "Vercel doesn't say which deployment is online. Nothing was changed. Run this again later."; }
@@ -132,6 +164,9 @@ else
     online "$file" "$work/live/$file"
     [ ! -f "$work/live/$file" ] || stop "$site/$file is online, but no list of releases. Look at that first."
   done
+  # Whatever else may be there would show at the front door. Leading on to somewhere is an answer as well.
+  code=$(get "" "$work/live/front") || fail "Can't reach $site."
+  [ "$code" = 404 ] || stop "Something is online at $site/ already, which answers with $code, but no list of releases. Look at that first."
   jq -e '(.releases | length) == 1 and .latest.nightly == null and .latest.stable == .releases[0].version
     and .releases[0].channel == "stable" and (.releases[0].yanked | not)' "$work/releases.json" > /dev/null ||
     stop "Nothing is online yet, and the first thing there has to be a stable version: ./releases/release.sh publish stable vX.Y.Z"

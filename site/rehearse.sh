@@ -8,7 +8,16 @@ cd "$(dirname "$0")/.."
 built=${1:-build/site}
 [ -f "$built/index.html" ] || { echo "There is no website in $built. ./site/deploy.sh --dry-run makes one." >&2; exit 1; }
 work=$(mktemp -d); server=
-trap '[ -z "$server" ] || { kill "$server"; wait "$server"; } 2>/dev/null; rm -rf "$work"' EXIT
+# Stopping the server makes "wait" fail, which is no reason for this to fail, or to leave its folder behind.
+tidy() {
+  local result=$?
+  trap - EXIT; trap '' INT TERM
+  if [ -n "$server" ]; then kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; fi
+  rm -rf "$work" || true
+  exit "$result"
+}
+trap tidy EXIT
+trap 'exit 130' INT; trap 'exit 143' TERM
 mkdir -p "$work"/{home,zonu,ding}
 cp -R "$built/." "$work/zonu"; rm -rf "$work/zonu/.vercel"
 cp releases/old-address/vercel.json "$work/ding/"

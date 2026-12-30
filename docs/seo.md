@@ -9,6 +9,7 @@ submits anything or changes a setting.
 `tools/seo.blood`, which reads the finished files and stops everything if one of these is missing, there twice, or untrue:
 
 - title and description of each page, its canonical address, its Open Graph and X tags, and the size and kind of the preview picture
+- the very words of the titles, descriptions and previews of the pages there are. They stand in `DECIDED` in `tools/seo.blood`, so new words go there too
 - structured data: valid, the same app everywhere, version, size and day as in `releases/releases.json`, free, no ratings or reviews
 - `sitemap.xml`, `robots.txt`, the feed, links, places on pages, and `alt`, `width` and `height` of pictures
 - a page that asks not to be found, and rules in `vercel.json` that would hide zo.nu or let browsers keep what changes
@@ -27,6 +28,7 @@ Two choices in `vercel.json`:
 - `trailingSlash` is on and `cleanUrls` is not. With both, Vercel forwards `/index.html` to `//`, which leads nowhere; its own tests have a note
   about that. Two redirects do the same for `index.html` instead. All pages are folders, so nothing else ends in `.html` but `404.html`.
 - `noindex` is only for `*.vercel.app`, by name. The other way round, "every address but zo.nu", one mistake would hide zo.nu itself.
+  A staging address of our own would need its own `noindex` rule before anything goes there.
 
 ## On the day zo.nu goes online
 
