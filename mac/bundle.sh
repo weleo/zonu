@@ -53,6 +53,8 @@ wait $building; wait $drawing
 app="$work/image/$name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$work/$exe" "$app/Contents/MacOS/$exe"
+# Their licences ask for it, with every copy.
+cp "$work/source/LICENSE" "$work/source/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/"
 iconutil -c icns "$work/art/Ding.iconset" -o "$app/Contents/Resources/Ding.icns"
 plist="$app/Contents/Info.plist"
 cp "$work/source/mac/Info.plist" "$plist"

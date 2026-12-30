@@ -10,7 +10,7 @@ fail() { echo "failed: $*" >&2; exit 1; }
 until_there() { for ((n = 0; n < 200; n++)); do [ -e "$1" ] && return; sleep 0.05; done; fail "$1 never came"; }
 
 mkdir "$box/bin" "$box/tmp" "$box/repo"
-cp -R mac core art package.blood "$box/repo/"
+cp -R mac core art package.blood LICENSE THIRD_PARTY_NOTICES.md "$box/repo/"
 cat > "$box/bin/blood" <<'END'
 #!/bin/bash
 # RUN names the build. With a file $RUN.wait it stops before it reads the source, until $RUN.go is there.
@@ -55,6 +55,7 @@ pub const VERSION: str = "0.2.0-nightly.20261230+abc1234"
 pub const COMMIT: str = "abc1234def"' ] || fail "the nightly was compiled as something else"
 grep -q '= .Stable$' out/two/Ding.app/Contents/MacOS/ding || fail "Ding was compiled as something else"
 [ "$(cat "$app/Contents/Resources/Ding.icns") $(cat out/two/Ding.app/Contents/Resources/Ding.icns)" = "nightly stable" ] || fail "wrong icon"
+for part in LICENSE THIRD_PARTY_NOTICES.md; do cmp -s $part "$app/Contents/Resources/$part" || fail "no $part in the app"; done
 [ "$(key "$app" CFBundleIdentifier) $(key "$app" CFBundleShortVersionString) $(key "$app" CFBundleVersion) $(key "$app" DingVersion)" = \
   "local.ding.app.nightly 0.2.0 42 0.2.0-nightly.20261230+abc1234" ] || fail "wrong Info.plist"
 [ "$(ls -A out/one) / $(ls -A out/two)" = "Ding Nightly.app
@@ -70,7 +71,7 @@ unchanged "two at once"
 mkdir site .git Ding.app; touch new.blood site/page .git/config Ding.dmg; before=$(sums)
 RUN=here DING_OUT=. ./mac/bundle.sh nightly > /dev/null
 [ -d "Ding Nightly.app" ] && [ -f Ding-Nightly.dmg ] || fail "no result in the repository"
-[ "$(tr '\n' ' ' < "$box/here.source")" = "art core mac new.blood out package.blood " ] || fail "copied: $(cat "$box/here.source")"
+[ "$(tr '\n' ' ' < "$box/here.source")" = "LICENSE THIRD_PARTY_NOTICES.md art core mac new.blood out package.blood " ] || fail "copied: $(cat "$box/here.source")"
 [ -d Ding.app ] && [ -f Ding.dmg ] || fail "a nightly took Ding's results away"
 unchanged "DING_OUT=."
 
