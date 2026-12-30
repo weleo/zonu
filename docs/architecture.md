@@ -27,7 +27,8 @@ this page says how the parts work together and which rules hold.
 
 So nearly everything can be tested without a window, a disk or a clock. [data-format.md](data-format.md) says how to-dos are saved.
 
-Previews of pictures are made on a thread of their own. Everything else happens on the main thread.
+Two things happen on threads of their own: painting the first wallpaper while the window opens, and making previews of pictures.
+Everything else happens on the main thread.
 
 ## Rules
 
