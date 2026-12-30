@@ -1,6 +1,7 @@
 /// Reads dates, times and repeats off the end of what was typed, in English and German: "Call Mum
-/// tomorrow at 5pm", "Rent every month", "Zahnarzt morgen um 17 Uhr". When in doubt it reads nothing,
-/// because a wrong date does more harm than none.
+/// tomorrow at 5pm", "Rent every month", "Zahnarzt morgen um 17 Uhr". In German they may also come first,
+/// as they do in speech: "Morgen Milch kaufen". When in doubt it reads nothing, because a wrong date does
+/// more harm than none.
 namespace zonu.quick
 
 @derive(Eq)
@@ -14,11 +15,11 @@ pub struct Parsed {
 }
 
 /// What was understood, in words: "Tomorrow", "Mon 5 Jan, 17:00, every week", or "" for nothing.
-pub fn Parsed.words(p: zonu.quick.Parsed, today: i64) -> str {
+pub fn Parsed.words(p: zonu.quick.Parsed, l: zonu.Lang, today: i64) -> str {
     let .Some(due) = p.due else { return "" }
-    let out = zonu.dates.brief(due, today)
+    let out = zonu.dates.brief(l, due, today)
     if p.remind is .Some(at) { out.push(", ${zonu.dates.clock(at)}") }
-    if p.repeat is .Some(r) { out.push(", ${zonu.detail.repeat_words(r)}") }
+    if p.repeat is .Some(r) { out.push(", ${l.repeat(r)}") }
     out
 }
 
@@ -448,6 +449,11 @@ fn ahead(w: [Word], at: u64, today: i64, mut f: Found) -> Option<u64> {
 /// "every 2 weeks", "every Monday", "every morning", "every 3 January".
 fn every(w: [Word], at: u64, today: i64, mut f: Found) -> Option<u64> {
     let lead = at_word(w, at)
+    if place_in(["täglich", "wöchentlich", "monatlich", "jährlich"], lead) is .Some(i) {
+        let units: [zonu.Every; 4] = [.Day, .Week, .Month, .Year]
+        f.repeat = .Some(zonu.Repeat { every: units[i.to_u64()] })
+        return .Some(at + 1)
+    }
     if !among(EVERY, lead) { return .None }
     let i = at + 1
     let n: i64 = 1
@@ -572,9 +578,9 @@ fn time(w: [Word], at: u64) -> Option<(u64, Time)> {
         }
         return .Some((next, Time { h, m, half, alone: true }))
     }
-    // "5.30" may be a price and "5th" is anything but a time.
-    if !tail.is_empty() || dot { return .None }
-    if colon { return .Some((next, Time { h, m, half, alone: on || by })) }
+    // "5.30" may be a price and "5th" is anything but a time. "um 17.30" is how the Swiss write one.
+    if !tail.is_empty() || dot && lead != "um" { return .None }
+    if colon || dot { return .Some((next, Time { h, m, half, alone: on || by })) }
     if !on && !by || h == 0 { return .None }
     .Some((next, Time { h, half, bare: true, alone: on && (h <= 12 || lead == "um") }))
 }
@@ -719,6 +725,51 @@ fn stands(w: [Word], f: Found) -> bool {
     true
 }
 
+// ---- In front, in German ----
+
+/// Behind one of these at its beginning, the rest is no title: "Heute und morgen", "Morgen ist Montag", "Alle Jahre
+/// wieder".
+const GOES_ON: [str; 16] = ["bis", "um", "und", "oder", "&", "+", "/", "-", "–", "—", "ist", "war", "wird", "wieder", "nacht", "vor"]
+
+/// Whether a text may begin with a date like this one. Only words that nobody would begin an English title with, so
+/// that English is read from its end alone.
+fn leads(w: [Word], f: Found) -> bool {
+    let a = w[0].low.clone()
+    if among(["heute", "morgen", "übermorgen", "am", "bis", "täglich", "wöchentlich", "monatlich", "jährlich"], a) { return true }
+    if a != "every" && among(EVERY, a) || a != "next" && among(NEXT, a) { return true }
+    if a == "in" {
+        for i in 2..std.num.min(w.len(), 4) { if among(["tag", "tage", "tagen", "woche", "wochen", "monat", "monaten", "jahr", "jahren", "stunde", "stunden", "minuten"], w[i].low) { return true } }
+        return false
+    }
+    // "Um 5 Eier kochen"
+    if a == "um" { return f.time is .Some(t) && !t.bare }
+    // "Montag vorbereiten" is about Monday; "Montag um 9 Uhr Sitzung" is on it.
+    weekday(a) is .Some(d) && d.german && d.sure is .Yes && (f.time is .Some(_) || f.part is .Some(_))
+}
+
+/// The date that a German text begins with, and how many of its words that takes. The longest one counts.
+fn front(w: [Word], today: i64) -> Option<(Found, u64)> {
+    let k = std.num.min(w.len(), LONGEST + 1)
+    while k > 1 {
+        k -= 1
+        let .Some(f) = phrase(w[0..k], 0, today) else { continue }
+        if f.shy && f.time is .None || !leads(w[0..k], f) { continue }
+        let next = w[k].low.clone()
+        let g = Found {}
+        if among(GOES_ON, next) || ahead(w, k, today, mut g) is .Some(_) { return .None }
+        if w.len() == k + 1 {
+            // "Morgen früh aufstehen", "Nächste Woche planen"
+            if w[k - 1].low == "früh" { continue }
+            if among(NEXT, w[0].low) && unit(w[k - 1].low) is .Some(_) { return .None }
+        }
+        return .Some((move f, k))
+    }
+    .None
+}
+
+/// The rest of a text whose date came first, with the capital that the date had.
+fn begun(rest: str, first: Word) -> str { if first.big { zonu.raised(rest) } else { rest.clone() } }
+
 /// The longest phrase that is tried, in words.
 const LONGEST: u64 = 12
 
@@ -738,14 +789,27 @@ pub fn parse(text: str, now: zonu.dates.Now) -> zonu.quick.Parsed {
         if f.shy && f.time is .None { continue }
         if f.time is .Some(t) && !t.alone && f.day is .None && f.repeat is .None { continue }
         if !stands(w.view_of()[0..i], f) { break }
+        let start: u64 = 0
+        // "Morgen Zahnarzt um 17 Uhr": the day in front and the time behind belong together.
+        if f.time is .Some(_) && f.day is .None && f.repeat is .None && f.span is .None && front(w[0..i], now.today()) is .Some(lead) {
+            if lead.0.time is .None && lead.0.span is .None {
+                f = Found { time: f.time, part: if lead.0.part is .Some(_) { lead.0.part } else { f.part }, ..lead.0 }
+                start = lead.1
+            }
+        }
         let .Some(hit) = settle(f, now) else { break }
-        let title = plain[0..w[i].from].trim().clone()
+        let title = plain[w[start].from..w[i].from].trim().clone()
+        if start > 0 { title = begun(title, w[0]) }
         for mark in [",", ";", ":", "-", "–", "—"] {
             if title.ends_with(mark) { title = title[0..title.len() - mark.len()].trim().clone() }
         }
         if title.is_empty() { break }
         if !tags.is_empty() { title.push(" $tags") }
         hit.title = move title
+        return hit
+    }
+    if front(w, now.today()) is .Some(lead) && settle(lead.0, now) is .Some(hit) {
+        hit.title = begun(plain[w[lead.1].from..plain.len()].clone(), w[0])
         return hit
     }
     zonu.quick.Parsed { title: plain }

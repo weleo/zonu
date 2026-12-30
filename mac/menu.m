@@ -43,9 +43,18 @@ void zonu_menu(const uint8_t *sheet, size_t length) {
     NSString *text = [[NSString alloc] initWithBytes:sheet length:length encoding:NSUTF8StringEncoding];
     NSMenu *menu = nil;
     NSInteger place = 0, spot = 0;
+    // What the toolkit wrote in English, and what it is called here.
+    NSMutableDictionary<NSString *, NSString *> *names = [NSMutableDictionary new];
     for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
         NSArray<NSString *> *part = [line componentsSeparatedByString:@"\t"];
-        if ([line hasPrefix:@">"]) {
+        if ([line hasPrefix:@"="]) {
+            NSString *old = [part[0] substringFromIndex:1];
+            names[old] = part[1];
+            for (NSMenuItem *top in NSApp.mainMenu.itemArray) {
+                if ([top.submenu.title isEqualToString:old]) top.submenu.title = part[1];
+                for (NSMenuItem *item in top.submenu.itemArray) if ([item.title isEqualToString:old]) item.title = part[1];
+            }
+        } else if ([line hasPrefix:@">"]) {
             NSString *title = [part[0] substringFromIndex:1];
             menu = menuNamed(title);
             if (!menu) {
@@ -53,10 +62,9 @@ void zonu_menu(const uint8_t *sheet, size_t length) {
                 NSMenuItem *top = [NSMenuItem new];
                 top.submenu = menu;
                 [NSApp.mainMenu insertItem:top atIndex:place];
-                if ([title isEqualToString:@"Help"]) NSApp.helpMenu = menu;
             }
             place = [NSApp.mainMenu indexOfItemWithSubmenu:menu] + 1;
-            spot = [menu indexOfItemWithTitle:part[1]] + 1;
+            spot = [menu indexOfItemWithTitle:names[part[1]] ?: part[1]] + 1;
         } else if (part.count == 4) {
             NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:part[1] action:@selector(choose:) keyEquivalent:part[2]];
             // Blood counts ⌘ ⇧ ⌥ ⌃ as 1 2 4 8.
@@ -70,6 +78,8 @@ void zonu_menu(const uint8_t *sheet, size_t length) {
             [menu insertItem:[NSMenuItem separatorItem] atIndex:spot++];
         }
     }
+    // Help comes last. macOS adds its search field to it.
+    NSApp.helpMenu = menu;
     [NSAppleEventManager.sharedAppleEventManager setEventHandler:target andSelector:@selector(reopen:reply:)
                                                    forEventClass:kCoreEventClass andEventID:kAEReopenApplication];
 }
