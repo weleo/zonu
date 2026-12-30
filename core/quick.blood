@@ -78,8 +78,8 @@ fn split(text: str) -> Vec<Word> {
     let at: u64 = 0
     while at < text.len() {
         let c = std.text.decode_char(text, at)
-        // A space typed with ⌥ held down is U+00A0.
-        let blank = c.c == ' ' || c.c == '\t' || c.c == '\n' || c.c == 0xA0
+        // Also tabs and ends of lines. A space typed with ⌥ held down is U+00A0.
+        let blank = c.c <= ' ' || c.c == 0xA0
         if blank {
             if from is .Some(f) { out.push(word(text, f, at)) }
             from = .None
@@ -734,15 +734,32 @@ fn stands(w: [Word], f: Found) -> bool {
 /// wieder".
 const GOES_ON: [str; 17] = ["uhr", "bis", "um", "und", "oder", "&", "+", "/", "-", "–", "—", "ist", "war", "wird", "wieder", "nacht", "vor"]
 
+/// Words of a date that German doesn't have. With one of them it's no German date, however it begins: "In one minute".
+const ENGLISH: [str; 44] = [
+    "a", "an", "the", "of", "on", "at", "@", "by", "due", "this", "next", "every", "other", "half", "past",
+    "day", "days", "week", "weeks", "month", "months", "year", "years", "hour", "hours", "hr", "hrs", "minutes", "mins",
+    "today", "tomorrow", "tonight", "after", "morning", "afternoon", "evening", "night", "noon", "midday", "midnight", "pm", "p.m.", "p.m", "a.m.",
+]
+
+/// Whether the word at `i` makes a date English: by itself, as "3rd" and "5pm", or by its place, as "Jan" before "1".
+fn english(w: [Word], i: u64) -> bool {
+    let a = w[i].low.clone()
+    if among(ENGLISH, a) || among(NUMBERS, a) || among(DAYS, a) || among(DAYS_SHORT, a) || among(MONTHS, a) && !among(MONATE, a) { return true }
+    if digit(a.byte(0)) { return ["am", "pm", "st", "nd", "rd", "th"].any({ t => a.ends_with(t) }) }
+    month(a) is .Some(_) && nth(at_word(w, i + 1)) is .Some(_)
+}
+
 /// Whether a text may begin with a date like this one. Only words that nobody would begin an English title with, so
 /// that English is read from its end alone.
 fn leads(w: [Word], f: Found) -> bool {
+    for i in 0..w.len() { if english(w, i) { return false } }
     let a = w[0].low.clone()
     if among(["heute", "morgen", "übermorgen", "am", "bis", "täglich", "wöchentlich", "monatlich", "jährlich"], a) { return true }
     if a != "every" && among(EVERY, a) || a != "next" && among(NEXT, a) { return true }
     if a == "in" {
-        for i in 2..std.num.min(w.len(), 4) { if among(["tag", "tage", "tagen", "woche", "wochen", "monat", "monaten", "jahr", "jahren", "stunde", "stunden", "minute", "minuten"], w[i].low) { return true } }
-        return false
+        for i in 2..std.num.min(w.len(), 4) { if among(["tag", "tage", "tagen", "woche", "wochen", "monat", "monaten", "jahr", "jahren", "stunde", "stunden", "minuten"], w[i].low) { return true } }
+        // Both languages have a "minute", so the word before it decides.
+        return w.len() > 2 && w[1].low == "einer" && w[2].low == "minute"
     }
     // "Um 5 Eier kochen"
     if a == "um" { return f.time is .Some(t) && !t.bare }
@@ -788,15 +805,16 @@ fn begun(rest: str, first: Word) -> str {
 /// The longest phrase that is tried, in words.
 const LONGEST: u64 = 12
 
+/// All places are those in `text`, as it was typed: it is taken apart only once.
 pub fn parse(text: str, now: zonu.dates.Now) -> zonu.quick.Parsed {
-    let plain = text.trim().clone()
-    let w = split(plain)
-    // What stands before the first word counts for the places in `text`.
-    let skipped = if w.is_empty() { 0 } else { split(text)[0].from }
+    let w = split(text)
+    if w.is_empty() { return zonu.quick.Parsed { title: "" } }
+    let end = w[w.len() - 1].to
+    let plain = text[w[0].from..end].clone()
     // Hashtags behind the date stay in the title.
     let n = w.len()
     while n > 0 && w[n - 1].low.starts_with("#") { n -= 1 }
-    let tags = if n < w.len() { plain[w[n].from..plain.len()].clone() } else { "" }
+    let tags = if n < w.len() { text[w[n].from..end].clone() } else { "" }
     w.truncate(n)
 
     let from = if n > LONGEST { n - LONGEST } else { 0 }
@@ -822,7 +840,7 @@ pub fn parse(text: str, now: zonu.dates.Now) -> zonu.quick.Parsed {
             if start > 0 { return zonu.quick.Parsed { title: plain } }
             break
         }
-        let title = plain[w[start].from..w[i].from].trim().clone()
+        let title = text[w[start].from..w[i - 1].to].clone()
         if start > 0 { title = begun(title, w[0]) }
         for mark in [",", ";", ":", "-", "–", "—"] {
             if title.ends_with(mark) { title = title[0..title.len() - mark.len()].trim().clone() }
@@ -830,13 +848,13 @@ pub fn parse(text: str, now: zonu.dates.Now) -> zonu.quick.Parsed {
         if title.is_empty() { break }
         if !tags.is_empty() { title.push(" $tags") }
         hit.title = move title
-        if start > 0 { hit.runs.push((skipped, skipped + w[start - 1].to)) }
-        hit.runs.push((skipped + w[i].from, skipped + w[n - 1].to))
+        if start > 0 { hit.runs.push((w[0].from, w[start - 1].to)) }
+        hit.runs.push((w[i].from, w[n - 1].to))
         return hit
     }
     if front(w, now.today(), false) is .Some(lead) && settle(lead.0, now) is .Some(hit) {
-        hit.title = begun(plain[w[lead.1].from..plain.len()].clone(), w[0])
-        hit.runs.push((skipped, skipped + w[lead.1 - 1].to))
+        hit.title = begun(text[w[lead.1].from..end].clone(), w[0])
+        hit.runs.push((w[0].from, w[lead.1 - 1].to))
         return hit
     }
     zonu.quick.Parsed { title: plain }
