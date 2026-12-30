@@ -21,7 +21,19 @@ fn home(s: ding.pages.Source) -> str needs { std.sys.Fs } fails { std.sys.IoErro
 }
 
 fn on_releases(page: str, b: ding.agree.Listing) -> str { std.text.join(ding.claims.releases(page, b), "\n") }
+fn on_changelog(page: str, b: ding.agree.Listing) -> str { std.text.join(ding.claims.changelog(page, b), "\n") }
+fn on_feed(text: str, b: ding.agree.Listing) -> str { std.text.join(ding.claims.feed(text, b), "\n") }
 fn on_home(page: str, b: ding.agree.Listing) -> str { std.text.join(ding.claims.home(page, b), "\n") }
+
+/// `page` with one value in another's place. It has to be there, or the test would prove nothing.
+fn with(page: str, from: str, to: str) -> str {
+    assert std.text.count(page, from) == 1
+    page.replace(from, to)
+}
+
+fn changelog(s: ding.pages.Source) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, NotFound } {
+    ding.pages.changelog_page(std.sys.Fs.read_text("site/changelog/index.html")?, s)?
+}
 
 /// Two texts in each other's place.
 fn swapped(page: str, a: str, b: str) -> str { page.replace(a, "\t").replace(b, a).replace("\t", b) }
@@ -31,12 +43,16 @@ test "the pages say of each version what is true of it" {
         let s = source()?
         assert on_releases(releases(s)?, s.book) == ""
         assert on_home(home(s)?, s.book) == ""
+        assert on_changelog(changelog(s)?, s.book) == ""
+        assert on_feed(ding.pages.feed(s), s.book) == ""
         // Without a nightly, and after going back to an older version.
         s.book.latest.nightly = .None
         assert on_releases(releases(s)?, s.book) == ""
         s.book.releases[1].yanked = true
         s.book.latest.stable = .Some("0.1.0")
         assert on_releases(releases(s)?, s.book) == ""
+        assert on_changelog(changelog(s)?, s.book) == ""
+        assert on_feed(ding.pages.feed(s), s.book) == ""
     }
 }
 
@@ -48,7 +64,7 @@ test "checksums in each other's place are found" {
         assert latest.contains("the nightly on the release page is about 0.3.0-nightly.20270214+abc1234, but shows the checksum $STABLE")
         assert on_releases(swapped(releases(s)?, STABLE, FIRST), s.book).contains("the entry of 0.1.0 on the release page is about 0.1.0, but shows the checksum $STABLE")
         assert on_home(home(s)?.replace(STABLE, NIGHTLY), s.book).contains("the opening page is about 0.2.0, but shows the checksum $NIGHTLY")
-        assert on_releases(releases(s)?.replace(STABLE, ""), s.book).contains("doesn't show the checksum of 0.2.0")
+        assert on_releases(releases(s)?.replace("<code>$STABLE</code>", ""), s.book).contains("doesn't show the checksum of 0.2.0")
     }
 }
 
@@ -97,7 +113,7 @@ test "every page asks for the macOS that the current version needs" {
         assert on_releases(releases(s)?, s.book) == ""
         // As it was: one page asking for the new system, the other still for the old one.
         assert on_home(ding.claims.ask_for(page, "macOS 15"), s.book).contains("the opening page asks for macOS 15, but 0.2.0 needs macOS 16")
-        assert on_releases(releases(s)?.replace("\"operatingSystem\": \"macOS 16", "\"operatingSystem\": \"macOS 15"), s.book).contains("asks for macOS 15")
+        assert on_releases(releases(s)?.replace("\"operatingSystem\": \"macOS 16", "\"operatingSystem\": \"macOS 15"), s.book).contains("tells search engines macOS 15 or later as operatingSystem")
         // A nightly may need a newer one than the current version.
         s.book.releases[1].min_macos = "15.4"
         s.book.releases[0].min_macos = "16.0"
@@ -110,4 +126,85 @@ test "systems and disk images in a text" {
     assert ding.claims.systems("macOS stops it. macOS 27 looks new. macOS 15.4 or later, macOS 9 or later") == ["macOS 15.4", "macOS 9"]
     assert ding.claims.ask_for("macOS stops it. macOS 27 looks new. macOS 15 or later.", "macOS 16") == "macOS stops it. macOS 27 looks new. macOS 16 or later."
     assert ding.claims.images("<a href='/A.dmg'> <a href=/B.DMG> \"/C.dmg?x=1\" ~/Downloads/D.dmg") == ["/A.dmg", "/B.DMG", "/C.dmg?x", "~/Downloads/D.dmg"]
+}
+
+test "each version that is shown is compared by itself" {
+    provide { std.sys.Host } {
+        let s = source()?
+        let page = releases(s)?
+        for (from, to) in [("Version&nbsp;0.2.0,", "Version&nbsp;9.9.9,"), ("Version&nbsp;0.2.0,", "Version&nbsp;9,"), ("Version&nbsp;0.2.0,", "Version&nbsp;10.2.0,"), ("Version&nbsp;0.2.0,", "Version&nbsp;0.2.01,"), ("New in 0.2.0<", "New in 0.1.0<"), ("<dd>0.2.0</dd>", "<dd>0.2.0.1</dd>"), ("Everything in 0.2.0", "Everything in 0.1.0"), ("/changelog/#0.2.0\"", "/changelog/#0.1.0\""), ("\"softwareVersion\": \"0.2.0\"", "\"softwareVersion\": \"9.9.9\""), ("+abc1234</p>", "+abc1235</p>"), ("<h3>0.1.0</h3>", "<h3>0.1.1</h3>"), ("Download 0.1.0", "Download 0.1.1")] {
+            // The link to the changes is there twice: in the structured data, and for people.
+            let wrong = if from.starts_with("/changelog") { page.replace("href=\"$from", "href=\"$to") } else { with(page, from, to) }
+            assert on_releases(wrong, s.book) != ""
+        }
+        assert on_home(with(home(s)?, "Version 0.2.0", "Version 9.9.9"), s.book).contains("the opening page says 9.9.9 where it should say 0.2.0")
+        assert on_home(with(home(s)?, "Version 0.2.0", "Version 10.2.0"), s.book) != ""
+    }
+}
+
+test "each size that is shown is compared by itself" {
+    provide { std.sys.Host } {
+        let s = source()?
+        let page = releases(s)?
+        for (from, to) in [("</span> 2.6 MB <span>·</span> M1", "</span> 99.9 MB <span>·</span> M1"), ("<dd>2.6 MB</dd>", "<dd>99.9 MB</dd>"), ("<dd>2.6 MB</dd>", "<dd>12.6 MB</dd>"), ("<dd>2.6 MB</dd>", "<dd>2.6 GB</dd>"), ("\"fileSize\": \"2.6 MB\"", "\"fileSize\": \"99.9 MB\""), ("\"fileSize\": \"2.6 MB\"", "\"fileSize\": \"12.6 MB\"")] {
+            assert on_releases(page.replace(from, to), s.book) != ""
+            assert page.contains(from)
+        }
+        assert on_home(with(home(s)?, "2.6 MB", "12.6 MB"), s.book).contains("the opening page says 12.6 MB, but 0.2.0 has 2.6 MB")
+        assert on_home(with(home(s)?, "2.6 MB", "2.6MB"), s.book) != ""
+        assert on_home(with(home(s)?, "· 2.6 MB ", ""), s.book).contains("doesn't show the size")
+    }
+}
+
+test "checksums and links have to be the whole value" {
+    provide { std.sys.Host } {
+        let s = source()?
+        let page = releases(s)?
+        for code in ["${STABLE}2", STABLE[1..64], "$STABLE $NIGHTLY", ""] {
+            assert on_releases(with(page, "<code>$STABLE</code>", "<code>$code</code>"), s.book) != ""
+            assert on_home(with(home(s)?, "<code>$STABLE</code>", "<code>$code</code>"), s.book) != ""
+        }
+        let button = "class=\"button\" href=\"/Ding.dmg\" download"
+        for other in ["class=\"button\" data-href=\"/Ding.dmg\" href=\"/x\" download", "class=\"button\" title=' href=\"/Ding.dmg\"' href=\"/x\"", "class=\"button\" href=\"/Ding.dmg.exe\" download", "class=\"button\" href=\"/x/Ding.dmg\" download", "class=\"button\" href=\"/\""] {
+            assert on_releases(with(page, button, other), s.book) != ""
+            assert on_home(home(s)?.replace(button, other), s.book) != ""
+        }
+    }
+}
+
+test "days, channels and systems are compared one by one too" {
+    provide { std.sys.Host } {
+        let s = source()?
+        let page = releases(s)?
+        let day = "<time datetime=\"2027-02-01\">1 February 2027</time>"
+        for (from, to) in [("0.2.0, $day", "0.2.0, <time datetime=\"2027-02-01\">2 February 2027</time>"), ("<dd>$day</dd>", "<dd>2 February 2027</dd>"), ("\"dateModified\": \"2027-02-01\"", "\"dateModified\": \"2027-02-02\""), ("<b class=\"tag stable\">Stable</b> Version", "<b class=\"tag nightly\">Nightly</b> Version"), ("<dd>macOS 15 or later</dd>", "<dd>macOS 14</dd>"), ("\"operatingSystem\": \"macOS 15 or later\"", "\"operatingSystem\": \"macOS 15.1 or later\"")] {
+            assert on_releases(with(page, from, to), s.book) != ""
+        }
+    }
+}
+
+test "the changelog and the feed name each version once, and as it is" {
+    provide { std.sys.Host } {
+        let s = source()?
+        let page = changelog(s)?
+        for (from, to) in [(">Ding 0.2.0</a></h2>", ">Ding 9.9.9</a></h2>"), ("id=\"0.2.0\"", "id=\"0.2.2\""), (">1 February 2027</time>", ">2 February 2027</time>"), ("Please use <a href=\"/releases/\">Ding 0.2.0", "Please use <a href=\"/releases/\">Ding 0.1.0")] {
+            assert on_changelog(with(page, from, to), s.book) != ""
+        }
+        let feed = ding.pages.feed(s)
+        for (from, to) in [("<title>Ding 0.2.0</title>", "<title>Ding 0.2.1</title>"), ("<published>2027-02-01", "<published>2027-02-02"), ("/changelog/#0.2.0\"", "/changelog/#0.1.0\"")] {
+            assert on_feed(with(feed, from, to), s.book) != ""
+        }
+    }
+}
+
+test "notes may name other versions and sizes" {
+    provide { std.sys.Host } {
+        let s = source()?
+        s.log[1].intro = ["Everything since 0.1.1, with pictures of up to 20 MB, also on macOS 27."]
+        let page = releases(s)?
+        assert page.contains("20 MB")
+        assert on_releases(page, s.book) == ""
+        // What the page about speed is quoted with on the opening page is about the version that was measured.
+        assert on_home(home(s)?.replace("</main>", "<p>launches of version 0.1.0, on macOS 27.3.0</p></main>"), s.book) == ""
+    }
 }
