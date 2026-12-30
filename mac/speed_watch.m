@@ -36,9 +36,9 @@ typedef struct {
 static Frame frames[FRAMES];
 static Event events[EVENTS];
 static Mark marks[MARKS];
-static double beats[BEATS];
+static double beats[BEATS][2];
 static _Atomic int frame_count, mark_count, beat_count, event_count;
-static int foreign, complete = -1;
+static int foreign, complete = -1, notes = -1;
 static bool wall, listening, planned, first, input, scroll, numbered;
 static CAMetalLayer *surface;
 static os_log_t signposts;
@@ -220,7 +220,9 @@ static void see_commit(id<MTLCommandBuffer> buffer, SEL name) {
 // MARK: keys, clicks and scrolling
 
 static NSWindow *main_window(void) {
-    for (NSWindow *window in NSApp.windows) if ([window.title isEqualToString:@"Ding"]) return window;
+    // It is called what the app is called.
+    NSString *name = NSBundle.mainBundle.infoDictionary[@"CFBundleName"];
+    for (NSWindow *window in NSApp.windows) if ([window.title isEqualToString:name]) return window;
     return nil;
 }
 
@@ -333,13 +335,15 @@ static void *play(void *_) {
     return NULL;
 }
 
-// When the display takes each picture it could have, whether or not Ding has one for it.
+// When the display takes each picture it could have, and when it wants the next, whether or not Ding has one for it.
 @interface Beat : NSObject
 @end
 @implementation Beat
 - (void)beat:(CADisplayLink *)link {
     int i = atomic_fetch_add(&beat_count, 1);
-    if (i < BEATS) beats[i] = link.targetTimestamp * 1000;
+    if (i >= BEATS) return;
+    beats[i][0] = link.timestamp * 1000;
+    beats[i][1] = link.targetTimestamp * 1000;
 }
 @end
 static void *count_beats(void *screen) {
@@ -419,9 +423,7 @@ static void finish_up(void) {
     snprintf(part, sizeof part, "%s.part", log);
     // The display goes on while this is written.
     int all_frames = frame_count, all_beats = beat_count;
-    // Notes of another launch are never written over.
-    int file = open(part, O_CREAT | O_EXCL | O_WRONLY, 0644);
-    FILE *f = file < 0 ? NULL : fdopen(file, "w");
+    FILE *f = notes < 0 ? NULL : fdopen(notes, "w");
     if (!f) return;
     fprintf(f, "attempt %s\npid %d\nkind %s\nseed %s\n", getenv("DING_SPEED_ID"), getpid(), getenv("DING_SPEED"), getenv("DING_SPEED_SEED"));
     fprintf(f, "asked %d %d %d\n", step_count, all_frames, all_beats);
@@ -435,7 +437,7 @@ static void finish_up(void) {
         fprintf(f, "frame %d %.4f %.4f %.4f %.4f %.4f %.4f %.4f\n", i, x->asked, x->got, x->committed, x->cpu, x->gpu_from, x->gpu_to, x->shown);
     }
     for (int i = 0; i < event_count; i++) fprintf(f, "event %s %.4f %.4f %.4f %.4f\n", events[i].what, events[i].due, events[i].posted, events[i].taken, events[i].cpu);
-    for (int i = 0; i < MIN(all_beats, BEATS); i++) fprintf(f, "beat %.4f\n", beats[i]);
+    for (int i = 0; i < MIN(all_beats, BEATS); i++) fprintf(f, "beat %.4f %.4f\n", beats[i][0], beats[i][1]);
     fprintf(f, "end %.4f\n", now());
     fclose(f);
     rename(part, log);
@@ -445,6 +447,10 @@ __attribute__((constructor)) static void load(void) {
     const char *kind = getenv("DING_SPEED");
     if (!kind || !getenv("DING_SPEED_LOG") || !getenv("DING_SPEED_ID") || !getenv("DING_HOME")) return;
     double at = now();
+    // Made now, so that the eye can tell a Ding that hangs from one without a listener. Notes of another launch are never written over.
+    char part[1024];
+    snprintf(part, sizeof part, "%s.part", getenv("DING_SPEED_LOG"));
+    notes = open(part, O_CREAT | O_EXCL | O_WRONLY, 0644);
     // Ding's own child processes start without it.
     unsetenv("DYLD_INSERT_LIBRARIES");
     signposts = os_log_create("local.ding.speed", "launch");
