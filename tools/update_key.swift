@@ -56,6 +56,24 @@ func writeFeed(_ key: Secret, _ pin: Public, _ body: Data, _ path: String) throw
     try feed.write(to: URL(filePath: path), options: .withoutOverwriting)
 }
 
+// Describe the very bytes writeFeed will sign. Only the channel, version, build
+// and digest may reach the system prompt. Never display free text from a payload.
+func signingReason(_ channel: String, _ body: Data) throws -> String {
+    guard ["stable", "nightly"].contains(channel),
+          let obj = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+          obj["channel"] as? String == channel, obj["schema"] as? Int == 1,
+          obj["id"] as? String == (channel == "stable" ? "nu.zo.app" : "nu.zo.app.nightly")
+    else { throw Problem("Wrong feed for this channel.") }
+    let action = "Sign Zonu \(channel)"
+    if obj["offer"] is NSNull { return "\(action) with no update offer" }
+    guard let offer = obj["offer"] as? [String: Any], let version = offer["version"] as? String,
+          version.wholeMatch(of: #/[0-9]+\.[0-9]+\.[0-9]+(-nightly\.[0-9]{8}(\.[0-9]+)?\+[0-9a-f]{7,40})?/#) != nil,
+          let build = offer["build"] as? Int32, build > 0,
+          let digest = offer["sha256"] as? String, digest.wholeMatch(of: #/[0-9a-f]{64}/#) != nil
+    else { throw Problem("Invalid update offer.") }
+    return "\(action) \(version) (build \(build), SHA-256 \(digest.prefix(12))…)"
+}
+
 #if SIGNER
 import Security
 import LocalAuthentication
@@ -164,7 +182,7 @@ struct Item {
         let context = LAContext()
         defer { context.invalidate() }
         if backup == nil {
-            context.localizedReason = "\(purpose) for Zonu \(channel)"
+            context.localizedReason = purpose
             fields[kSecUseAuthenticationContext as String] = context
         }
         var result: CFTypeRef?
@@ -181,7 +199,7 @@ func challenge(_ key: Secret, _ pin: Public) throws {
     guard pin.isValidSignature(try key.signature(for: message), for: message) else { throw Problem("Backup does not match the public keys.") }
 }
 
-func ceremony(_ args: [String]) throws {
+func ceremony(_ args: [String]) async throws {
     if args == ["check-signer"] { _ = try requireSigner(); return }
     guard args.count >= 2, ["stable", "nightly"].contains(args[1]) else { throw Problem("Expected stable or nightly.") }
     let item = Item(group: try requireSigner(), channel: args[1])
@@ -191,7 +209,7 @@ func ceremony(_ args: [String]) throws {
         try item.add(key)
         print(key.publicKey.rawRepresentation.base64EncodedString())
     case ("public", 2):
-        print(try item.get("Read the public key").publicKey.rawRepresentation.base64EncodedString())
+        print(try item.get("Read the public key for Zonu \(item.channel)").publicKey.rawRepresentation.base64EncodedString())
     case ("create-recovery", 3), ("public-recovery", 3):
         let pin = try withBackup(args[2]) { chain in
             if args[0] == "public-recovery" { return try item.get("", backup: chain, recovery: true).publicKey }
@@ -201,7 +219,7 @@ func ceremony(_ args: [String]) throws {
         }
         print(pin.rawRepresentation.base64EncodedString())
     case ("backup", 3):
-        try withBackup(args[2]) { chain in try item.add(item.get("Back up the signing key"), backup: chain) }
+        try withBackup(args[2]) { chain in try item.add(item.get("Back up the signing key for Zonu \(item.channel)"), backup: chain) }
     case ("test-backup", 4), ("test-recovery", 4), ("restore", 4):
         let keys = try pins(args[3])
         try withBackup(args[2]) { chain in
@@ -213,13 +231,15 @@ func ceremony(_ args: [String]) throws {
     case ("sign", 5), ("sign-recovery", 6):
         let keys = try pins(args[2])
         let body = try read(args[3], limit: maximum - header)
-        guard let obj = try JSONSerialization.jsonObject(with: body) as? [String: Any],
-              obj["channel"] as? String == item.channel, obj["schema"] as? Int == 1,
-              obj["id"] as? String == (item.channel == "stable" ? "nu.zo.app" : "nu.zo.app.nightly")
-        else { throw Problem("Wrong feed for this channel.") }
+        let reason = try signingReason(item.channel, body)
         if args[0] == "sign" {
-            try writeFeed(item.get("Sign the update feed"), keys[0], body, args[4])
+            try writeFeed(item.get(reason), keys[0], body, args[4])
         } else {
+            // A file keychain's unlock dialog cannot display a custom reason.
+            let context = LAContext()
+            defer { context.invalidate() }
+            guard try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason + " using recovery")
+            else { throw Problem("Recovery signing cancelled.") }
             try withBackup(args[5]) { chain in
                 try writeFeed(item.get("", backup: chain, recovery: true), keys[1], body, args[4])
             }
@@ -234,6 +254,7 @@ do {
     switch (args.first, args.count) {
     case ("keys", 2): _ = try pins(args[1])
     case ("verify", 3): try verify(pins(args[1]), read(args[2], limit: maximum))
+    case ("summary", 3): print(try signingReason(args[1], read(args[2], limit: maximum - header)))
     case ("trial", 4):
         let body = try read(args[1], limit: maximum - header)
         let key = Secret()
@@ -242,9 +263,9 @@ do {
         try writeFeed(key, key.publicKey, body, args[3])
     default:
         #if SIGNER
-        try ceremony(args)
+        try await ceremony(args)
         #else
-        throw Problem("Expected keys KEYS, verify KEYS FEED or trial PAYLOAD KEYS FEED.")
+        throw Problem("Expected keys KEYS, verify KEYS FEED, summary CHANNEL PAYLOAD or trial PAYLOAD KEYS FEED.")
         #endif
     }
 } catch {

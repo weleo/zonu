@@ -17,13 +17,40 @@ release_keys() { # LEDGER CHANNEL OUTPUT
 # Only inspect a payload after verifying its signature. Compare all its bytes, down to
 # the last newline, to the one the keeper would make from this ledger.
 check_feed() { # SCRATCH CHANNEL KEYS FEED LEDGER
-  local issued
   verifier "$1" verify "$3" "$4" || fail "Invalid $2 feed signature."
-  issued=$(tail -n +2 "$4" | jq -er '.issued')
-  ZONU_RELEASES_FILE=$5 keeper feed "$2" "$issued" | cmp -s - <(tail -n +2 "$4") || fail "The $2 feed disagrees with releases.json."
+  check_body "$2" "$4" "$5"
+}
+
+check_body() { # CHANNEL VERIFIED-FEED LEDGER
+  local issued
+  issued=$(tail -n +2 "$2" | jq -er '.issued')
+  ZONU_RELEASES_FILE=$3 keeper feed "$1" "$issued" | cmp -s - <(tail -n +2 "$2") || fail "The $1 feed disagrees with releases.json."
 }
 
 has_updates() { jq -e --arg c "$2" 'any(.releases[]; .channel == $c and .update)' "$1" >/dev/null; }
+
+# Check even withdrawn builds. A Mac may have missed every feed since installation.
+# Before rehearsal compare the intended key. After signing verify the actual bytes.
+check_installations() { # SCRATCH CHANNEL LEDGER EXCEPTIONS [SIGNED-FEED]
+  local dir=$1 c=$2 pins=$1/installed.keys version source
+  jq -r --arg c "$c" '.releases[] | select(.channel == $c and .update) | [.version,.commit] | @tsv' "$3" > "$dir/installed"
+  : > "$dir/incompatible"
+  while read -r version source; do
+    [[ $source =~ ^[0-9a-f]{40}$ ]] || fail "Invalid source commit."
+    git show "$source:releases/updates/$c.keys" > "$pins"
+    verifier "$dir" keys "$pins"
+    if [ -n "${5:-}" ]; then
+      verifier "$dir" verify "$pins" "$5" 2>/dev/null && continue
+    else
+      grep -Fqx -f "$dir/selected.key" "$pins" && continue
+    fi
+    echo "Warning: $c $version cannot verify this feed." >&2
+    printf '%s\n' "$version" >> "$dir/incompatible"
+  done < "$dir/installed"
+  LC_ALL=C sort "$dir/incompatible" > "$dir/needed"
+  LC_ALL=C sort "$4" | cmp -s - "$dir/needed" ||
+    fail "Use a common recovery key or name each incompatible $c version exactly once with --abandon=VERSION."
+}
 
 # A rehearsal signs the exact proposed payload with a throwaway pair. Only after
 # the website rehearsal passes does the separate, reviewed signer get to see it.
@@ -36,6 +63,8 @@ plan_feed() {
   if [ -f "$trash/app.keys" ]; then
     cmp -s "$trash/app.keys" <(printf '%s\n' "$(cat "$trash/release.keys")") || fail "The public keys changed."
   fi
+  if [ -n "$recovery" ]; then tail -1 "$trash/release.keys"; else head -1 "$trash/release.keys"; fi > "$trash/selected.key"
+  check_installations "$trash" "$channel" "$ZONU_RELEASES_FILE" "$trash/abandon"
   git show "$main:$list" > "$trash/before"
   if has_updates "$trash/before" "$channel"; then
     git show "$main:releases/updates/$channel.txt" > "$trash/previous"
@@ -49,6 +78,7 @@ plan_feed() {
     jq -es '((.[0].withdrawn - .[1].withdrawn) == [])' <(tail -n +2 "$trash/previous") "$trash/payload" >/dev/null ||
       fail "Cannot drop a withdrawal from the recorded feed."
   fi
+  verifier "$trash" summary "$channel" "$trash/payload"
   verifier "$trash" trial "$trash/payload" "$trash/trial.keys" "$trash/trial.txt"
   check_feed "$trash" "$channel" "$trash/trial.keys" "$trash/trial.txt" "$ZONU_RELEASES_FILE"
 }
@@ -64,11 +94,9 @@ sign_feed() {
   else
     "$signer/Contents/MacOS/update-key" sign "$channel" "$keys" "$trash/payload" "$trash/feed"
   fi
-  # The finished app's pins and the preceding generation must both accept this signature.
+  # The finished app's pins must accept this signature.
   if [ -f "$trash/app.keys" ]; then keys=$trash/app.keys; fi
   check_feed "$trash" "$channel" "$keys" "$trash/feed" "$ZONU_RELEASES_FILE"
   cmp "$trash/payload" <(tail -n +2 "$trash/feed")
-  if [ -f "$trash/previous.keys" ]; then
-    verifier "$trash" verify "$trash/previous.keys" "$trash/feed" || fail "Existing copies cannot verify this signature. Use the common recovery key."
-  fi
+  check_installations "$trash" "$channel" "$ZONU_RELEASES_FILE" "$trash/abandon" "$trash/feed"
 }

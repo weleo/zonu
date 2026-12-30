@@ -73,6 +73,11 @@ still there. Run twice, it still withdraws only the one it names. The withdrawn 
 needs a fix, or the next nightly has the same problem. The first signed Nightly can be withdrawn without a predecessor. Its alias goes away
 and its feed offers nothing. Stable always needs a download. The manual 0.2.0 can be that fallback.
 
+Once a channel has a signed release, withdrawing a version needs `ZONU_SIGN` and someone at the release Mac
+to approve the new feed. During a primary key rotation, have the recovery volume ready too. If the live feed's
+signature is damaged, deployment warns and checks the last cached deployment and the feed on GitHub's `main`.
+A valid newer live feed still stops deployment. Investigate the damage and check the repaired bytes after deployment.
+
 Always ship the fix with a higher version and build. Withdrawal cannot undo an installation. An update that is
 waiting can still be installed for up to 26 hours after the last confirmation. A replay of a still-valid signed
 feed can reach a Mac that has yet to see its replacement.
@@ -192,9 +197,11 @@ the move from 0.2.0. Keep Nightly automation off. Signing needs a person at the 
    website in `build/site`. The trial feed cannot be verified with release pins. A successful rehearsal does not
    demonstrate that Apple will accept the build or that Keychain authorisation will work.
 3. When authorised, publish without `--dry-run`. After verification and website rehearsal, the separately signed
-   tool asks for access once. Verify the prompt and channel. The result must verify against the keys read from the
-   finished app and those of the previous signed release. A primary rotation needs the shared offline recovery key
-   and `--recovery=/Volumes/ZonuRecovery`. See the key guide for older clients.
+   tool asks for access. Check the channel, version, build and first 12 digits of the archive SHA-256 against the
+   rehearsal, or confirm that no update should be offered. The finished app and every listed signed version of
+   the channel, including withdrawn ones, must be able to verify the signature. During primary rotation use
+   `--recovery=/Volumes/ZonuRecovery` on every publish, refresh and withdrawal. See the [key guide](../docs/update-keys.md)
+   before giving up support for any version with `--abandon=VERSION`.
 4. The ledger and feed go to Git together. The site uses both channel feeds from that record, even when it keeps
    older pages. Each upload and the live site must contain the exact feeds and archives. A repeat publish or
    rollback finishes an interrupted deployment. After a recorded refresh, rerun `./site/deploy.sh --as-live --at origin/main`

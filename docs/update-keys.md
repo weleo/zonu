@@ -116,9 +116,24 @@ files at switch-on. For ordinary releases, leave both disks disconnected and use
 * **A missing or compromised primary** calls for a replacement on a clean Mac. Create and back up
   a fresh primary, keep the old recovery line, test both and review the new public pair. Build a
   higher release with the new pair. Pass `--recovery=/Volumes/ZonuRecovery` to the release command so
-  both old and new copies can verify it. Keep using recovery signatures while older installations
-  need that transition. Eject after every use. A stolen key still works for copies that have yet to
-  install the replacement. Warn affected users and investigate the Developer ID separately.
+  both old and new copies can verify it. Keep using recovery signatures for every publish, refresh
+  and withdrawal while older installations need that transition. Check the channel, version, build
+  and first 12 digits of the archive SHA-256 in the approval prompt, or confirm the absence of an offer.
+  Recovery signing asks for authentication before opening the offline keychain. Eject after every use.
+  A stolen key still works for copies that have yet to install the replacement. Warn affected users and investigate the Developer ID separately.
 * **A lost recovery key** can be replaced in a higher release signed with the intact primary.
   If both keys are lost or untrustworthy, stop signing, tell users and distribute a fresh trusted
   build for manual installation. Withdrawing an offer cannot undo an installation.
+
+## Ending support for a signing key
+
+A Mac can miss the entire transition. Before each signature the release tool checks the intended key
+against every listed update-capable version of that channel, including withdrawn versions. After signing,
+it checks the actual feed with each pair of public keys. Deployment repeats the signature checks.
+
+If Leonard decides to leave a version behind, tell its users to install the new DMG manually.
+For example, `./releases/release.sh refresh stable --abandon=0.3.0` permits just 0.3.0 to lose access
+to this feed. Give the exact ledger version without a leading `v`, once for each incompatible version.
+The tool rejects extra, missing and repeated names. The release commit records the exceptions for
+redeployment of those same bytes. Each new signature requires a fresh decision. A later feed signed
+with a shared recovery key can reach those installations again.

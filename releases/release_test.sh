@@ -624,6 +624,11 @@ try_updates() {
   rm "$W/unsound"
   checked_release publish stable v0.3.0 || return
   served_feed stable; sound
+  says "Sign Zonu stable 0.3.0 (build $(feed stable | jq .offer.build), SHA-256 $(feed stable | jq -r '.offer.sha256[:12]')"
+  feed stable > "$W/body"
+  no "wrong channel prompt" "$TEST_VERIFIER" summary nightly "$W/body"
+  feed stable | jq '.offer.version += "\nSign something else"' > "$W/body"
+  no "untrusted prompt text" "$TEST_VERIFIER" summary stable "$W/body"
   local pages=$(web commit.txt) first=$(feed stable | jq .issued)
   yes "both in one commit" git diff --quiet origin/main^ origin/main -- . ':!releases/releases.json' ':!releases/updates/stable.txt'
   checked_release verify stable v0.3.0
@@ -639,6 +644,7 @@ try_updates() {
   served_feed stable; same "fallback" "$(latest stable)" 0.3.0
   same "withdrawn build" "$(feed stable | jq -c .withdrawn)" "[$build]"
   checked_release rollback stable v0.3.0 || return
+  says "Sign Zonu stable with no update offer"
   same "legacy fallback" "$(feed stable | jq -c .offer)" null
   same "both withdrawn" "$(feed stable | jq '.withdrawn | length')" 2
   same "human download" "$(latest stable)" 0.1.0
@@ -655,6 +661,7 @@ jq -e '"'"'all(.releases[]; has("update") | not)'"'"' releases/releases.json >/d
   git commit -qam Legacy; git rev-parse HEAD > "$W/web/1/commit.txt"; git checkout -q main
   local pages=$(web commit.txt)
   checked_release publish nightly || return
+  says "Sign Zonu nightly $(latest nightly) (build $(feed nightly | jq .offer.build), SHA-256 $(feed nightly | jq -r '.offer.sha256[:12]')"
   served_feed nightly; same "pages stay" "$(web commit.txt)" "$pages"
   checked_release publish stable v0.3.0 || return
   served_feed stable; served_feed nightly
@@ -715,6 +722,81 @@ try_update_upload() {
   "$TEST_SIGNER" sign stable unused "$W/fake" releases/updates/stable.txt; change
   no "signed but different from ledger" ./site/deploy.sh
 }
+try_update_rotation() {
+  updates
+  checked_release publish stable v0.3.0 || return
+  cp releases/updates/stable.keys "$W/first.keys"
+  "$TEST_SIGNER" rotate stable releases/updates/stable.keys || exit 1
+  package 0.3.1
+  no "new primary strands old builds" release publish stable v0.3.1
+  says "0.3.0 cannot verify"
+  checked_release publish stable v0.3.1 --recovery=/Volumes/Test || return
+  served_feed stable
+  yes "old client accepts transition" "$TEST_VERIFIER" verify "$W/first.keys" "$W/web/$(cat "$W/current")/updates/stable.txt"
+  local head=$(head_of_main)
+  rm "$W/sign-called"
+  no "plain refresh after rotation" release refresh stable
+  says "0.3.0 cannot verify"
+  no "missed in rehearsal" release refresh stable --dry-run
+  no "wrong version" release refresh stable --abandon=0.3.1
+  no "duplicate" release refresh stable --abandon=0.3.0 --abandon=0.3.0
+  no "wildcard" release refresh stable '--abandon=*'
+  no "asked for signature" test -f "$W/sign-called"
+  # The primary is valid for 0.3.1. A signer that uses it despite the request for
+  # recovery must still fail verification against 0.3.0 before anything is recorded.
+  touch "$W/force-primary"
+  no "signer used the wrong key" release refresh stable --recovery=/Volumes/Test
+  says "0.3.0 cannot verify"
+  yes "reached signer" test -f "$W/sign-called"
+  rm "$W/force-primary"
+  same "record unchanged" "$(head_of_main)" "$head"
+  checked_release refresh stable --recovery=/Volumes/Test || return
+  checked_release refresh stable --abandon=0.3.0 || return
+  served_feed stable
+  no "old client can still verify" "$TEST_VERIFIER" verify "$W/first.keys" "$W/web/$(cat "$W/current")/updates/stable.txt"
+  change
+  yes "website can redeploy that record" ./site/deploy.sh
+  no "exception persists on next signature" release refresh stable
+  says "0.3.0 cannot verify"
+  checked_release refresh stable --recovery=/Volumes/Test || return
+  yes "old client accepts later recovery" "$TEST_VERIFIER" verify "$W/first.keys" "$W/web/$(cat "$W/current")/updates/stable.txt"
+}
+
+try_update_repair() {
+  updates
+  checked_release publish stable v0.3.0 || return
+  local first=$(head_of_main) path=updates/stable.txt
+  checked_release refresh stable || return
+  local head=$(head_of_main) live=$W/web/$(cat "$W/current")/$path
+  ZONU_RELEASES_FILE=$W/store/online/releases.json "$KEEPER" feed stable "$(($(date +%s) + 600))" > "$W/newer" || exit 1
+  "$TEST_SIGNER" sign stable unused "$W/newer" "$live" || exit 1
+  yes "valid newer feed" "$TEST_VERIFIER" verify releases/updates/stable.keys "$live"
+  no "overwrite newer live feed" ./site/deploy.sh
+  no "withdraw over newer live feed" release rollback stable v0.3.0
+  says "Stale stable feed"
+  same "no withdrawal recorded" "$(head_of_main)" "$head"
+  mv "$W/store/online/$path" "$W/good"
+  cp "$live" "$W/store/online/$path"
+  echo damage > "$live"
+  no "repair ignores newer cache" ./site/deploy.sh
+  mv "$W/store/online" "$W/aside"
+  no "repair without cache ignores main" ./site/deploy.sh --at "$first" --dry-run
+  mv "$W/aside" "$W/store/online"
+  mv "$W/good" "$W/store/online/$path"
+  ./site/deploy.sh > "$W/log" 2>&1 || { bad=1; return; }
+  says "Warning: invalid live stable feed signature"
+  served_feed stable
+  echo damage > "$W/web/$(cat "$W/current")/$path"
+  ZONU_SIGN= ZONU_NOTARY= no "withdrawal without signer" release rollback stable v0.3.0
+  says "Use ZONU_SIGN"
+  checked_release rollback stable v0.3.0 || return
+  says "Warning: invalid live stable feed signature"
+  same "withdrawal survives damage" "$(feed stable | jq -c .withdrawn)" "[2]"
+  same "manual fallback" "$(feed stable | jq -c .offer)" null
+  yes "valid repair" "$TEST_VERIFIER" verify releases/updates/stable.keys "$W/web/$(cat "$W/current")/$path"
+  sound
+}
+
 try_update_keys() {
   updates
   no "scheduled signed nightly" ./releases/nightly/run.sh
@@ -741,6 +823,6 @@ if [ -n "${1:-}" ]; then
   exit
 fi
 names=$(declare -F | sed -n 's/^declare -f try_//p')
-first="retention updates update_nightly update_upload update_checks domains ordinary other_project other_team signature_changed notarised notary_refuses dry_run first_stable verify_recorded nightly_runner fetches_back"
+first="retention updates update_nightly update_rotation update_repair update_upload update_checks domains ordinary other_project other_team signature_changed notarised notary_refuses dry_run first_stable verify_recorded nightly_runner fetches_back"
 { echo "$first"; echo "$names" | grep -vxE "${first// /|}"; } | tr ' ' '\n' | xargs -P 8 -n 1 "$here/releases/release_test.sh" \
   && echo "ok: $(echo "$names" | wc -l | tr -d ' ') trials" || { echo "Some failed."; exit 1; }

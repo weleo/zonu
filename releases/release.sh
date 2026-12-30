@@ -9,6 +9,7 @@
 #
 #   ./releases/release.sh refresh  stable | nightly                 renews the signed feed for 60 days
 #   --recovery=/Volumes/NAME   use the offline recovery key to sign
+#   --abandon=VERSION   expressly leave this version unable to verify this feed (repeat for each)
 #   --dry-run   build: only says what would be built. The others: everything except publishing and recording, in a
 #               scratch copy of ~/.zonu-releases that is thrown away
 #
@@ -35,10 +36,11 @@ would=
 stop() { if [ -n "$dry" ]; then echo "Would stop: $1"; would=1; else fail "$1"; fi; }
 
 # Nothing is guessed here: a mistyped --dry-run must not become a release.
-dry=; recovery=; words=()
+dry=; recovery=; abandon=(); words=()
 for arg in "$@"; do case $arg in
   --dry-run) dry=1 ;;
   --recovery=/Volumes/?*) recovery=${arg#*=} ;;
+  --abandon=?*) abandon+=("${arg#*=}") ;;
   -*) echo "There is no $arg." >&2; usage ;;
   *) words+=("$arg") ;;
 esac; done
@@ -67,6 +69,13 @@ tidy() {
 }
 trap tidy EXIT
 trap 'exit 130' INT TERM
+
+touch "$trash/abandon"
+for v in ${abandon[@]+"${abandon[@]}"}; do
+  [[ $v =~ ^[0-9]+[.][0-9]+[.][0-9]+(-nightly[.][0-9]+([.][0-9]+)?[+][a-f0-9]+)?$ ]] || fail "Expected --abandon=VERSION."
+  case $does in build|verify) usage ;; esac
+  printf '%s\n' "$v" >> "$trash/abandon"
+done
 
 mkdir -p "$store/builds" "$store/dmg"
 if [ -n "$dry" ]; then
@@ -393,6 +402,7 @@ out() { # MESSAGE
   if has_updates "$ZONU_RELEASES_FILE" "$channel"; then
     plan_feed
     trial=(--trial "$channel" "$trash")
+  elif [ -s "$trash/abandon" ]; then fail "No signed release to abandon."
   elif [ "$does" = refresh ]; then fail "There is no $channel feed to refresh."; fi
   # A rehearsal commit on top of main, made without touching this folder.
   blob=$(git hash-object -w "$ZONU_RELEASES_FILE")
@@ -415,7 +425,9 @@ out() { # MESSAGE
     export GIT_INDEX_FILE=$trash/index
     blob=$(git hash-object -w "$trash/feed")
     git update-index --add --cacheinfo "100644,$blob,releases/updates/$channel.txt"
-    record=$(git commit-tree "$(git write-tree)" -p "$main" -m "$1")
+    # Scope exceptions to the one signed record, including retries of that deployment.
+    { printf '%s\n\n' "$1"; sed "s/^/Zonu-Abandon-$channel: /" "$trash/abandon"; } > "$trash/message"
+    record=$(git commit-tree "$(git write-tree)" -p "$main" -F "$trash/message")
     unset GIT_INDEX_FILE
   fi
   say "$1"
