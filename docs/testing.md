@@ -12,6 +12,7 @@ Once the repository is public, the same commands and `./mac/bundle.sh` run on Gi
 
 `./mac/bundle_test.sh` and `./releases/release_test.sh` try the scripts that build and publish, with stand-ins for everything real. Run them after
 changing one of those: they take a few seconds and about half a minute.
+`./tools/speed_test.sh` does the same for the parts of the speed test that aren't written in Blood, in a few seconds.
 
 ## A scratch folder
 

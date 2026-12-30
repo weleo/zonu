@@ -14,6 +14,7 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 - Run the app only with `ZONU_HOME` set to a scratch folder, and Zonu Nightly with `ZONU_NIGHTLY_HOME`. The real to-dos
   are in `~/Library/Application Support/Zonu`.
 - An older `zonu.json` must always open: new saved fields need a default.
+- Zonu's speed is a goal. Each release is measured with `./tools/speed.sh` (`docs/speed.md`). While that runs, build and test nothing on that Mac.
 - Before every commit: `blood check`, `blood lint` with 0 findings, `blood test`.
 
 ## Several people or agents at once
