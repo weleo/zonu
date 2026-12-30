@@ -99,11 +99,13 @@ fn allowed(q: Query, t: ding.Todo, open: bool, today: i64) -> bool {
 
 /// The words that are still to be found, one bit for each, once those in `text` are taken off.
 fn left(q: Query, text: str, missing: u64, mut room: std.bytes.Bytes) -> u64 {
-    if text.is_empty() { return missing }
+    // Nothing is, in a search made only of commands or once every word has turned up.
+    if missing == 0 || text.is_empty() { return missing }
     room.clear()
     fold_into(mut room, text)
     let still = missing
-    for i in 0..q.words.len() {
+    // There is a bit for 64 words. More are not looked for.
+    for i in 0..std.num.min(q.words.len(), 64) {
         let bit = 1u64 << i
         if still & bit == 0 { continue }
         if std.bytes.find(room.view_of(), 0, room.len(), q.words[i]) < room.len() && whole_tag(text, q.words[i]) { still = still & ~bit }
@@ -142,18 +144,28 @@ pub struct Hit {
     open: bool
 }
 
+@inline
+fn look(a: ding.App, q: Query, t: ding.Todo, mut room: std.bytes.Bytes) -> Option<Hit> {
+    let open = a.is_open(t)
+    if !allowed(q, t, open, a.today) { return .None }
+    .Some(Hit { id: t.id, list: t.list, rank: rank(q, t, mut room)?, open })
+}
+
+/// Whether `text` finds anything at all.
+pub fn has_match(a: ding.App, text: str) -> bool {
+    let q = read(text)
+    let room = std.bytes.Bytes.with_capacity(1024)
+    for t in a.book.todos { if look(a, q, t, mut room) is .Some(_) { return true } }
+    false
+}
+
 /// Everything `text` finds, best first: titles before notes, subtasks, comments and files, and among
 /// equals what is still open before what is done.
 pub fn find(a: ding.App, text: str) -> Vec<Hit> {
     let q = read(text)
-    q.words.truncate(64)
     let room = std.bytes.Bytes.with_capacity(1024)
     let all: Vec<Hit> = []
-    for t in a.book.todos {
-        let open = a.is_open(t)
-        if !allowed(q, t, open, a.today) { continue }
-        if rank(q, t, mut room) is .Some(r) { all.push(Hit { id: t.id, list: t.list, rank: r, open }) }
-    }
+    for t in a.book.todos { if look(a, q, t, mut room) is .Some(h) { all.push(h) } }
     let out = Vec.with_capacity<Hit>(all.len())
     for r in 0..RANKS {
         for open in [true, false] { for h in all { if h.rank == r && h.open == open { out.push(h) } } }
@@ -199,13 +211,24 @@ pub fn fold(text: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+fn small(x: u8) -> u8 { if x >= 'A' && x <= 'Z' { x + 32 } else { x } }
+
+/// Adds `text`, folded, to the end of `out`.
 fn fold_into(mut out: std.bytes.Bytes, text: str) {
     let b: [u8] = text
+    if std.bytes.find_non_ascii(b, 0, b.len()) == b.len() {
+        // Most text is plain ASCII and stays as long as it is, so it can be folded many bytes at a time.
+        let from = out.len()
+        out.resize(from + b.len(), 0)
+        let to = out.slice_mut(from, from + b.len())
+        for i in 0..b.len() { to[i] = small(b[i]) }
+        return
+    }
     let at: u64 = 0
     while at < b.len() {
         let x = b[at]
         if x < 128 {
-            out.push_byte(if x >= 'A' && x <= 'Z' { x + 32 } else { x })
+            out.push_byte(small(x))
             at += 1
             continue
         }
