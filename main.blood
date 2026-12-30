@@ -55,11 +55,36 @@ fn creep(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, x: f32, y: f32, last: u6
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.WindowHost, ui.MacUnsafeHost, zonu.wall.Metal, ui.desktop.Host.Live, zonu.host.Mac, zonu.handout.Paper, zonu.previews.Lens, zonu.drops.Zone, zonu.restore.Dialog, zonu.access.Mac } { run() }
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.WindowHost, ui.MacUnsafeHost, zonu.wall.Metal, ui.desktop.Host.Live, zonu.host.Mac, zonu.handout.Paper, zonu.previews.Lens, zonu.drops.Zone, zonu.restore.Dialog, zonu.access.Mac, zonu.updates.Up } {
+        let input = std.sync.Channel.new<zonu.updates.Request>(0)
+        defer std.sync.Channel.release(move input)
+        let out = std.sync.Channel.new<zonu.updates.Reply>(0)
+        defer std.sync.Channel.release(move out)
+        if zonu.UPDATE_KEY.is_empty() { return run(input, out) }
+        if zonu.updates.Up.begin() < 0 { return 1 }
+        let paths = zonu.updates.paths()
+        let done = std.sync.Channel.new<bool>(1)
+        defer std.sync.Channel.release(move done)
+        scope {
+            let worker = fork { let _ = done.try_send(zonu.updates.work(paths, input, out)) }
+            let code = run(input, out)
+            // Home.leave has now released the book. Give a blocked system call at most two seconds.
+            zonu.updates.Up.cancel(std.u64.MAX)
+            input.close()
+            let restart = code == 2
+            let enabled = match done.recv_timeout(2_000_000_000) {
+                .Ok(on) => on
+                .Err(_) => { zonu.updates.Up.end(if code == 1 { 1 } else { 0 }); false }
+            }
+            std.tasks.Task.join_ok(move worker)
+            if (code == 0 && enabled) || restart { zonu.updates.finish(restart) }
+            if restart { 0 } else { code }
+        }
+    }
 }
 
-fn run() -> u8 needs {
-    std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.MacUnsafeHost, zonu.wall.Metal, ui.desktop.Host, zonu.host.Mac, zonu.handout.Paper, zonu.previews.Lens, zonu.drops.Zone, zonu.restore.Dialog, zonu.access.Mac
+fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu.updates.Reply>) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.MacUnsafeHost, zonu.wall.Metal, ui.desktop.Host, zonu.host.Mac, zonu.handout.Paper, zonu.previews.Lens, zonu.drops.Zone, zonu.restore.Dialog, zonu.access.Mac, zonu.updates.Up
 } {
     let jobs = std.sync.Channel.new<zonu.previews.Job>(1)
     defer std.sync.Channel.release(move jobs)
@@ -98,6 +123,8 @@ fn run() -> u8 needs {
                 zonu.Book.new()
             }
         }
+        // A recovery session must not replace the app, even after dismissing the dialog.
+        let intact = writable && recovery.is_empty()
         book.speak(lang)
         // The wallpaper takes longer than all other pictures together. Paint it while macOS sets up the window.
         let scene = book.prefs.scene
@@ -134,6 +161,8 @@ fn run() -> u8 needs {
         let synced = minute
         let crept: u64 = 0
         let menus = false
+        let ticket = 0u64
+        let restart = false
         // Whether the window has been drawn since a menu was asked for.
         let lit = false
         // Whether Quick Add already has the keyboard.
@@ -258,6 +287,9 @@ fn run() -> u8 needs {
             let first_turn = !menus
             if !menus {
                 menus = true
+                if !zonu.UPDATE_KEY.is_empty() {
+                    let _ = input.try_send(zonu.updates.Request { ticket, action: .None, automatic: true })
+                }
                 zonu.host.Mac.menu(std.bytes.of_str(zonu.menu.sheet(lang, zonu.CHANNEL)))
                 zonu.host.Mac.round_bar(std.bytes.of_str(lang.quick_add()))
                 let taken = false
@@ -404,6 +436,25 @@ fn run() -> u8 needs {
             } else if writable && !a.dirty && !first_turn {
                 schedule.request(checks, a.minute)
             }
+            if !zonu.UPDATE_KEY.is_empty() {
+                if zonu.updates.turn(mut a, mut ticket, input, out) { r.invalidate(.Settings); r.wake_now() }
+                if a.updates.request is .Restart {
+                    a.updates.request = .None
+                    if intact && (!(a.dirty || loose) || (try home.save(a.book, true)).is_ok()) {
+                        if a.dirty { schedule.changed = true }
+                        a.dirty = false
+                        loose = false
+                        restart = true
+                        break
+                    }
+                    a.updates.status = .SaveFailed
+                    a.settings = true
+                    a.tab = .General
+                    a.want_settings = true
+                    r.invalidate(.Settings)
+                    r.wake_now()
+                }
+            }
             // After saving, because the print dialog keeps everything waiting.
             zonu.handout.run(mut r, .Main, mut a)
             if !trouble.is_empty() {
@@ -411,6 +462,7 @@ fn run() -> u8 needs {
                 r.send(mut a, .Main, .Trouble { text: move text }, { mut a, move msg, mut c => a.update(move msg, mut c) })
             }
         }
+        if !zonu.UPDATE_KEY.is_empty() { zonu.updates.Up.cancel(std.u64.MAX) }
         if writable && (a.dirty || loose) {
             let last = try home.save(a.book, true)
             if last is .Err(e) {
@@ -419,9 +471,14 @@ fn run() -> u8 needs {
             }
         }
         if writable {
+            // Drain the outstanding copy, then let the worker check the final saved generation.
+            // It owns the backup policy and finishes while Home still holds the book lock.
             let _ = schedule.finish(done, a.minute, true)
-            if schedule.changed || a.dirty { let _ = checks.try_send(a.minute) }
+            if (schedule.changed || a.dirty) && checks.try_send(a.minute).is_ok() {
+                let _ = done.recv() ?? .None
+            }
         }
-        0
+        if !intact && !zonu.UPDATE_KEY.is_empty() { return 1 }
+        if restart { 2 } else { 0 }
     }
 }

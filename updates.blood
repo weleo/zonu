@@ -1,0 +1,212 @@
+/// The update transaction. Only the final step can replace the app, after the book has been saved and released.
+namespace zonu.updates
+
+pub shareable extern service Up {
+    fn begin() -> i32 = "zonu_up_begin"
+    fn directory(path: [u8]) -> u32 = "zonu_up_directory"
+    fn release() = "zonu_up_release"
+    fn load(build: u64) -> u32 = "zonu_up_load"
+    fn original(app: [u8], exclusive: u32) -> u32 = "zonu_up_original"
+    fn me(which: u32, mut out: [u8]) -> i32 = "zonu_up_me"
+    fn place(app: [u8], folder: [u8], room: i64) -> i32 = "zonu_up_place"
+    fn get(url: [u8], mut out: [u8], manual: u32) -> i64 = "zonu_up_get"
+    fn signed(key: [u8], signature: [u8], text: [u8]) -> u32 = "zonu_up_signed"
+    fn unpack(bytes: [u8], size: i64, sum: [u8], into: [u8], unpacked: i64, entries: i64) -> i32 = "zonu_up_unpack"
+    fn sound(app: [u8], id: [u8], team: [u8], channel: [u8], build: i64, version: [u8]) -> i32 = "zonu_up_sound"
+    fn alone(app: [u8], id: [u8]) -> u32 = "zonu_up_alone"
+    fn launch(app: [u8]) -> i32 = "zonu_up_launch"
+    fn cancel(next: u64) = "zonu_up_cancel"
+    fn resume(ticket: u64) -> u32 = "zonu_up_resume"
+    fn end(code: u32) = "zonu_up_end"
+}
+
+struct Setup { app: str, dir: str, me: zonu.offer.Me }
+
+fn here(which: u32) -> str needs { Up } {
+    let room = Vec.filled(4096u64, 0u8)
+    let n = Up.me(which, mut room)
+    if n < 0 || n > 4096 { return "" }
+    std.text.from_utf8_slice(room[0..n.to_u64()]) ?? ""
+}
+
+fn identifier() -> str { match zonu.CHANNEL { .Stable => "nu.zo.app", .Nightly => "nu.zo.app.nightly" } }
+
+fn setup(dir: str) -> Option<Setup> needs { Up } {
+    if Up.load(zonu.BUILD) != 1 { return .None }
+    let app = here(0)
+    if Up.original(app, 0) != 1 { return .None }
+    .Some(Setup { app: move app, dir: dir.clone(), me: zonu.offer.Me {
+        channel: match zonu.CHANNEL { .Stable => "stable", .Nightly => "nightly" }, id: identifier()
+        build: zonu.BUILD, built: zonu.BUILT, version: zonu.VERSION, macos: here(1), team: zonu.UPDATE_TEAM
+    } })
+}
+
+fn authentic(signature: [u8], text: str) -> bool needs { Up } {
+    for pin in [zonu.UPDATE_KEY, zonu.RECOVERY_KEY] {
+        let key = std.enc.base64_decode_vec(pin, .Standard) ?? Vec.new<u8>()
+        if key.len() == 32 && Up.signed(key, signature, "${zonu.offer.DOMAIN}$text") == 1 { return true }
+    }
+    false
+}
+
+fn receipt(s: Setup) -> Option<zonu.offer.Seen> needs { std.sys.Fs, Up } fails { std.sys.IoError } {
+    let .Some(seen) = remembered(s.dir)? else { return .None }
+    let .Ok(sig) = try std.enc.base64_decode_vec(seen.signature, .Standard) else { return .None }
+    if authentic(sig, seen.text) && zonu.offer.matches(seen, s.me) { .Some(move seen) } else { .None }
+}
+
+// Only a fresh check may recover from a damaged record or a signature made with a retired key.
+// Detach any old download before asking for a new signed feed, even when the request will fail.
+fn history(dir: str, move saved: Option<zonu.offer.Seen>) -> zonu.offer.Seen needs { std.sys.Fs } fails { std.sys.IoError } {
+    if move saved is .Some(seen) { return move seen }
+    tidy(dir, 0)?
+    zonu.offer.Seen {}
+}
+
+fn remember(dir: str, seen: zonu.offer.Seen) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_durable("$dir/seen.json", std.json.encode(seen), .Stable)?
+}
+
+fn whole(s: Setup, app: str, build: u64, version: str) -> bool needs { Up } {
+    Up.sound(app, s.me.id, s.me.team, s.me.channel, build.to_i64(), version) == 0
+}
+
+/// Only our exact staging names. A kill in the middle of removal leaves trash, never a partial ready app.
+fn tidy(dir: str, keep: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Old versions used one trash name. Locked contents may survive deletion indefinitely.
+    defer { let _ = try std.sys.Fs.remove_tree("$dir/trash") }
+    for e in std.sys.Fs.list(dir)? {
+        if e.name != "unpacking" {
+            if !e.name.starts_with("ready-") { continue }
+            let b = std.num.parse_u64(e.name[6..e.name.len()]) ?? 0
+            if b == 0 || b == keep || e.name != "ready-$b" { continue }
+        }
+        let (pid, nonce) = std.sys.Fs.temp_seed(e.name)
+        let trash = "$dir/trash-$pid-$nonce"
+        std.sys.Fs.create_dir(trash)?
+        defer { let _ = try std.sys.Fs.remove_tree(trash) }
+        std.sys.Fs.rename("$dir/${e.name}", "$trash/app")?
+    }
+}
+
+fn check(dir: str, prefs: Preference, ticket: u64, manual: u32, approved: str) -> zonu.UpdateStatus
+    needs { std.sys.Fs, std.sys.Clock, Up } fails { std.sys.IoError } {
+    let .Some(lock) = std.sys.Fs.try_lock_path("$dir/updates")? else { return .Failed }
+    defer std.sys.Fs.Lock.release(move lock)
+    let .Some(s) = setup(dir) else { return .Stuck { why: 6 } }
+    if Up.resume(ticket) == 0 || preference(dir) != prefs { return .Failed }
+    let place = Up.place(s.app, dir, 0)
+    if place != 0 { return .Stuck { why: place } }
+    let seen = history(dir, receipt(s)?)?
+    if !whole(s, s.app, s.me.build, s.me.version) { return .Stuck { why: 6 } }
+    let raw = Vec.filled(zonu.offer.FEED_BYTES.to_u64(), 0u8)
+    let n = Up.get("https://zo.nu/updates/${s.me.channel}.txt", mut raw, manual)
+    if n <= 0 || n > zonu.offer.FEED_BYTES { return .Failed }
+    let .Some(sealed) = zonu.offer.open(raw[0..n.to_u64()]) else { return .Failed }
+    if !authentic(sealed.signature, sealed.text) { return .Failed }
+    let now = seconds()
+    let (issued, offer) = match zonu.offer.judge(sealed.text, s.me, seen, now) {
+        .No { .. } => return .Failed
+        .Nothing { feed } => (feed.issued, Option<zonu.offer.Offer>.None)
+        .Take { feed, offer } => (feed.issued, Option.Some(move offer))
+    }
+    // Commit a withdrawal before removing any bytes, even when a download won't follow.
+    let next = zonu.offer.Seen {
+        issued, text: sealed.text.clone(), signature: std.enc.base64_str(sealed.signature, .Standard)
+        checked: now, refused: seen.refused, preference: prefs.changed
+    }
+    remember(dir, next)?
+    let .Some(o) = offer else { tidy(dir, 0)?; return .Current }
+    if !prefs.automatic && o.version != approved {
+        tidy(dir, 0)?
+        return .Available { version: o.version.clone() }
+    }
+    tidy(dir, o.build)?
+    let goal = "$dir/ready-${o.build}"
+    if std.sys.Fs.exists(goal)? {
+        if whole(s, goal, o.build, o.version) { return .Ready { version: o.version.clone() } }
+        tidy(dir, 0)?
+    }
+    let room = Up.place(s.app, dir, o.unpacked.to_i64())
+    if room != 0 { return .Stuck { why: room } }
+    if Up.resume(ticket) == 0 || preference(dir) != prefs { return .Failed }
+    let bytes = Vec.filled(o.size, 0u8)
+    if Up.get(o.url, mut bytes, manual) != o.size.to_i64() { return .Failed }
+    let sum = std.enc.hex_decode_vec(o.sha256) ?? Vec.new<u8>()
+    let into = "$dir/unpacking"
+    defer { let _ = try std.sys.Fs.remove_tree(into) }
+    if Up.unpack(bytes, o.size.to_i64(), sum, into, o.unpacked.to_i64(), o.entries.to_i64()) != 0 { return .Failed }
+    let app = "$into/app"
+    if !whole(s, app, o.build, o.version) || Up.resume(ticket) == 0 { return .Failed }
+    settle(app)?
+    // Flush the device once after ordering every file and directory.
+    let fd = std.sys.Fs.open("$app/Contents/Info.plist", .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.sync(fd, .Stable)?
+    if Up.resume(ticket) == 0 || preference(dir) != prefs { return .Failed }
+    std.sys.Fs.rename(app, goal)?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+    .Ready { version: o.version.clone() }
+}
+
+fn settle(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(dir)? {
+        let path = std.path.join(dir, e.name)
+        if e.kind is .Dir { settle(path)? }
+        if e.kind is .File {
+            let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.sync(fd, .Ordered)?
+        }
+    }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+}
+
+fn identity(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
+    let st = (try std.sys.Fs.lstat(path)).ok()?
+    if st.kind is .Dir { st.file_id() } else { .None }
+}
+
+fn swap(s: Setup, waiting: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    if (try std.sys.Fs.exchange(waiting, s.app)).is_err() { return false }
+    for dir in [std.path.parent(s.app) ?? "/", s.dir.clone()] {
+        // The exchange already happened. Never interpret a sync error as a failed rename.
+        if (try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))).is_err() {
+            std.sys.Stdio.eprintln("zonu: update exchanged, couldn't flush the directory")
+        }
+    }
+    true
+}
+
+/// The lock covers the last checks, exchange, verification and any launch or reversal.
+fn install(s: Setup, restart: bool) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Up } fails { std.sys.IoError } {
+    let dir = s.dir
+    let .Some(lock) = std.sys.Fs.try_lock_path("$dir/updates")? else { return false }
+    defer std.sys.Fs.Lock.release(move lock)
+    let prefs = preference(dir)
+    if !prefs.automatic && !restart { return false }
+    let .Some(seen) = receipt(s)? else { return false }
+    if prefs.changed < 0 || seen.preference != prefs.changed { return false }
+    let .Take { offer, .. } = zonu.offer.judge(seen.text, s.me, seen, seconds()) else { return false }
+    let waiting = "$dir/ready-${offer.build}"
+    let .Some(before) = identity(waiting) else { return false }
+    let .Some(old) = identity(s.app) else { return false }
+    if Up.place(s.app, dir, 0) != 0 || !whole(s, s.app, s.me.build, s.me.version) || !whole(s, waiting, offer.build, offer.version) { return false }
+    if Up.alone(s.app, s.me.id) != 1 || Up.original(s.app, 1) != 1 || preference(dir) != prefs ||
+        !zonu.offer.still(s.me, seen, offer.build, seconds()) || identity(waiting) != .Some(before) { return false }
+    if !swap(s, waiting) { return false }
+    if identity(s.app) != .Some(before) || identity(waiting) != .Some(old) || !whole(s, s.app, offer.build, offer.version) {
+        if identity(waiting) == .Some(old) { let _ = swap(s, waiting) }
+        return false
+    }
+    // Timeout and an ambiguous reply leave the new app alone. Only an explicit refusal can reverse it.
+    if restart && Up.launch(s.app) == 1 && Up.alone(s.app, s.me.id) == 1 &&
+        identity(s.app) == .Some(before) && identity(waiting) == .Some(old) && swap(s, waiting) {
+        seen.refused = offer.build
+        // Even if the refusal can't be saved, retire the rejected copy.
+        defer { let _ = try tidy(dir, 0) }
+        remember(dir, seen)?
+        return false
+    }
+    true
+}
