@@ -1,4 +1,5 @@
-// Quick Add to play with: the keys open the bar, Return puts the to-do on the list.
+// Quick Add to play with: the keys open the bar, Return puts the to-do on the list. `ring` and `toggleStar` come
+// from ding.js.
 const stage = document.querySelector('.stage')
 const keys = stage.querySelector('.keys')
 const caps = keys.querySelectorAll('kbd')
@@ -164,7 +165,7 @@ function close() {
 function add() {
   const found = read()
   const title = found?.title ?? field.value.trim()
-  if (!title) return
+  if (!title) return false
   const li = stage.querySelector('template').content.cloneNode(true).firstElementChild
   const when = found ? `${dayName(found)}${found.at === undefined ? '' : `, ${clock(found.at)}`}` : ''
   li.querySelector('.what').textContent = title
@@ -184,6 +185,7 @@ function add() {
     for (const other of [...inbox.children].slice(1)) other.animate([{ transform: `translateY(${-step}px)` }, {}], move)
   }
   close()
+  return true
 }
 
 // Once, when it comes into view, the bar shows by itself what it does, until someone takes over.
@@ -237,12 +239,12 @@ field.addEventListener('focus', take)
 field.addEventListener('input', read)
 form.addEventListener('keydown', event => { if (event.key === 'Escape') leave() })
 mark.addEventListener('click', () => {
-  mark.ariaPressed = mark.ariaPressed !== 'true'
+  toggleStar(mark)
   field.focus({ preventScroll: true })
 })
 form.addEventListener('submit', event => {
   event.preventDefault()
-  add()
+  if (add()) ring('added')
   // Not before Return is up again, or it would press the keys as well.
   if (!stage.classList.contains('open')) addEventListener('keyup', () => keys.focus({ preventScroll: true }), { once: true })
 })
