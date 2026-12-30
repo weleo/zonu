@@ -25,18 +25,28 @@ END
 # The web is \$W/web/NUMBER, one folder for each deployment, and \$W/current names the one people get.
 tool curl <<'END'
 while [ $# -gt 0 ]; do case $1 in -o) out=$2; shift 2 ;; -w) says=1; shift 2 ;; --max-time) shift 2 ;; http*) url=$1; shift ;; *) shift ;; esac; done
-path=${url#*://*/}; path=${path%%\?*}; file=$W/web/$(cat "$W/current")/$path
+path=${url#*://*/}; path=${path%%\?*}; file=$W/web/$(cat "$W/current" 2>/dev/null)/$path
+# Without a network there is no code, only a failure.
+if [ -f "$W/no_network" ]; then [ -z "${says:-}" ] || printf 000; echo "curl: (6) Could not resolve host" >&2; exit 6; fi
 code=200; if [ -f "$W/unwell" ]; then code=503; elif [ -f "$file" ]; then cp "$file" "$out"; else code=404; fi
 # With -w it says the code, and otherwise fails with it, like curl -f.
 if [ -n "${says:-}" ]; then printf $code; else [ $code = 200 ]; fi
 END
+# Without an answer it says so on the error output only. A plain "not found" it prints like any other answer, and calls
+# that a success. \$W/quiet are the calls it doesn't answer.
 tool vercel <<'END'
 echo "$*" >> "$W/vercel.log"
+if [ -f "$W/quiet" ] && grep -qE "$(cat "$W/quiet")" <<< "$*"; then echo "Error: pretend that nobody is there" >&2; exit 1; fi
+case "$1 ${2:-}" in
+  "api /v9/projects/"*) id=${2##*/}; name=$(cat "$W/projects/$id" 2>/dev/null) && echo "{\"id\":\"$id\",\"name\":\"$name\"}" || echo '{"error":{"code":"not_found","message":"Project not found"}}'; exit ;;
+  "api /v13/deployments/site.test") if [ -f "$W/current" ]; then echo "{\"id\":\"$(cat "$W/current")\"}"; else echo '{"error":{"code":"not_found","message":"The deployment could not be found"}}'; fi; exit ;;
+esac
 case $1 in
-  inspect) case $2 in *site.test) id=$(cat "$W/current") ;; *) id=${2#https://zonu-}; id=${id%%-*} ;; esac; echo "{\"id\":\"$id\"}" ;;
+  inspect) case $2 in *site.test) id=$(cat "$W/current" 2>/dev/null) || { echo "Error: Can't find the deployment" >&2; exit 1; } ;; *) id=${2#https://zonu-}; id=${id%%-*} ;; esac; echo "{\"id\":\"$id\"}" ;;
   deploy)
     [ ! -f "$W/no_upload" ] || { echo "Error: pretend failure" >&2; exit 1; }
     id=$(($(ls "$W/web" | sort -n | tail -1) + 1)); cp -R . "$W/web/$id"; rm -rf "$W/web/$id/.vercel"
+    [ ! -f "$W/first_in_front" ] || [ -f "$W/current" ] || echo $id > "$W/current"
     [ ! -f "$W/lose" ] || rm -rf "$W/web/$id/downloads"
     echo "https://zonu-$id-somebody.vercel.app"
     if [ -f "$W/wait" ]; then touch "$W/waiting"; for ((i = 0; i < 400; i++)); do [ -f "$W/wait" ] || break; sleep 0.05; done; fi ;;
@@ -90,15 +100,15 @@ tar -cf "build/$image.dmg" -C build/x .'
 
 # A project with this release tooling, 0.1.0 online, GitHub in $W/origin.git, and the current folder in $W/repo.
 world() {
-  export W=$top/$1; mkdir -p "$W/repo" "$W/web/1/downloads" "$W/home"
-  export HOME=$W/home PATH=$bin:/usr/bin:/bin:/usr/sbin:/sbin:$(dirname "$(command -v jq)") ZONU_SITE=http://site.test ZONU_RELEASES=$W/store ZONU_LAUNCH=15 ZONU_WAITS=0 VERCEL_PROJECT_ID=x
+  export W=$top/$1; mkdir -p "$W/repo" "$W/web/1/downloads" "$W/home" "$W/projects"; echo zonu > "$W/projects/prj_zonu"; echo ding > "$W/projects/prj_ding"
+  export HOME=$W/home PATH=$bin:/usr/bin:/bin:/usr/sbin:/sbin:$(dirname "$(command -v jq)") ZONU_SITE=http://site.test ZONU_RELEASES=$W/store ZONU_LAUNCH=15 ZONU_WAITS=0 VERCEL_PROJECT_ID=prj_zonu VERCEL_ORG_ID=team_x
   export GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x@example.invalid GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x@example.invalid GIT_CONFIG_GLOBAL=/dev/null
   unset ZONU_LOCK ZONU_RELEASES_FILE ZONU_HOME ZONU_NIGHTLY_HOME
   cd "$W/repo"
   mkdir -p site mac core releases
   cp "$here"/site/{deploy.sh,stamp.sh,vercel.json} site/; cp -R "$here"/releases/{release.sh,shared.sh,fetch.sh,nightly} releases/
   printf '<p>Version 0.0.0 · 0.0 MB</p>\n<!-- checksum: -->\n' > site/index.html; echo Licence | tee LICENSE > THIRD_PARTY_NOTICES.md; touch site/style.css site/zonu.js site/quick.js CHANGELOG.md core/build.blood
-  echo /build/ > .gitignore; echo "$app" > mac/app; echo "$bundle" > mac/bundle.sh; chmod +x mac/bundle.sh
+  printf '/build/\n.vercel\n' > .gitignore; echo "$app" > mac/app; echo "$bundle" > mac/bundle.sh; chmod +x mac/bundle.sh
   jq -n '{LSMinimumSystemVersion: "15.0"}' > mac/i.json; plutil -convert xml1 -o mac/Info.plist mac/i.json
   printf 'package {\n  version: "0.1.0"\n}\n' > package.blood
   echo FIRST > "$W/web/1/downloads/Zonu-0.1.0.dmg"; cp "$W/web/1/downloads/Zonu-0.1.0.dmg" "$W/web/1/Zonu.dmg"
@@ -110,12 +120,20 @@ world() {
   git init -q --bare -b main "$W/origin.git"; git remote add origin "$W/origin.git"; git push -q origin main; git fetch -q
   cp releases/releases.json "$W/web/1/"; git rev-parse HEAD > "$W/web/1/commit.txt"; echo 1 > "$W/current"; touch "$W/log"
 }
+# The same, but nothing was ever published: an empty list, no deployment, and "not found" at every address.
+nothing_yet() {
+  rm -rf "$W/web/1" "$W/current"
+  echo '{"schema":1,"lastBuild":0,"latest":{"stable":null,"nightly":null},"releases":[]}' | jq . > releases/releases.json; git commit -qam Empty; git push -q origin main
+}
+# The folder is linked to a project at Vercel, and nothing outside of it says which: linked ID NAME
+linked() { unset VERCEL_PROJECT_ID VERCEL_ORG_ID; mkdir -p site/.vercel; echo "{\"orgId\":\"team_x\",\"projectId\":\"$1\",\"projectName\":\"$2\"}" > site/.vercel/project.json; }
 change() { echo "$RANDOM$RANDOM" >> news; git pull -q --ff-only origin main; git add -A; git commit -qm "${1:-Change}"; git push -q origin main; }
 package() { printf 'package {\n  version: "%s"\n}\n' "$1" > package.blood; change "Zonu $1"; git tag -a "v$1" -m "Zonu $1"; git push -q origin "v$1"; }
 release() { ./releases/release.sh "$@" < /dev/null > "$W/log" 2>&1; }
 web() { cat "$W/web/$(cat "$W/current")/$1" 2>/dev/null; }
 latest() { web releases.json | jq -r ".latest.$1"; }
 main() { git -C "$W/origin.git" show main:releases/releases.json; }
+head_of_main() { git -C "$W/origin.git" rev-parse main; }
 uploads() { cat "$W/vercel.log" 2>/dev/null | grep -c '^deploy'; }
 
 bad=0
@@ -258,6 +276,72 @@ try_forged_cache() {
     shasum -a 256 "$dir/entry.json" | cut -d ' ' -f 1 > "$dir/verified"
     no "takes another $key" release publish stable v0.2.0; rm -rf "$dir"; mv "$W/keep" "$dir"
   done; same online "$(latest stable)" 0.1.0
+}
+# The first publication on an empty address.
+try_first_stable() {
+  nothing_yet; package 0.2.0; local before=$(everything)
+  yes "rehearsal" release publish stable v0.2.0 --dry-run; same "all as before" "$(everything)" "$before"
+  yes "goes out" release publish stable v0.2.0; sound; same stable "$(latest stable)" 0.2.0; same nightly "$(latest nightly)" null
+  same "with the pages of main" "$(web commit.txt)" "$(head_of_main)"; same uploads "$(uploads)" 1
+  yes "again" release publish stable v0.2.0; says "published already"; same uploads "$(uploads)" 1
+  change; yes "then a nightly" release publish nightly; sound; no "there is one" [ "$(latest nightly)" = null ]
+}
+try_first_cut_off() {
+  nothing_yet; package 0.2.0; touch "$W/no_upload"; no "says it's done" release publish stable v0.2.0; says "not online yet"; rm "$W/no_upload"
+  # The upload is there, but nobody was let to it.
+  touch "$W/lose"; no "with files missing" release publish stable v0.2.0; says "didn't arrive"; no "anything is online" [ -f "$W/current" ]; rm "$W/lose"
+  yes "finishes it, and the website alone can" ./site/deploy.sh; sound; same stable "$(latest stable)" 0.2.0
+}
+# Vercel may put a project's first deployment in front by itself.
+try_first_in_front() { nothing_yet; package 0.2.0; touch "$W/first_in_front"; yes "goes out" release publish stable v0.2.0; sound; same stable "$(latest stable)" 0.2.0; }
+nothing_happened() { same "GitHub's main" "$(head_of_main)" "$1"; same uploads "$(uploads)" 0; no "asks to promote" grep -q '^promote' "$W/vercel.log"; }
+try_first_refused() {
+  nothing_yet; change; local head=$(head_of_main) code=0
+  no "a nightly first" release publish nightly; says "the first thing there has to be a stable version"; says "Nothing was published"; nothing_happened "$head"
+  no "the website alone" eval './site/deploy.sh > "$W/log" 2>&1'; says "the first thing there has to be a stable version"; nothing_happened "$head"
+  # Something is there that these scripts didn't put there.
+  package 0.2.0; head=$(head_of_main); mkdir "$W/web/1"; echo 1 > "$W/current"; echo hello > "$W/web/1/index.html"
+  no "over another website" release publish stable v0.2.0; says "without a list of releases"; nothing_happened "$head"
+  rm "$W/current"; mkdir "$W/web/x"; mv "$W/web/1" "$W/x"; echo old > "$W/web/Zonu.dmg"
+  no "over a download" release publish stable v0.2.0; says "Zonu.dmg is online, but no list"; nothing_happened "$head"
+}
+# "Nothing is there" and "nobody answers" are two things.
+try_first_no_answer() {
+  nothing_yet; package 0.2.0; local head=$(head_of_main) quiet
+  touch "$W/no_network"; no "without a network" release publish stable v0.2.0; says "Can't reach"; nothing_happened "$head"; rm "$W/no_network"
+  touch "$W/unwell"; no "while the address is unwell" release publish stable v0.2.0; says "answers with 503"; nothing_happened "$head"; rm "$W/unwell"
+  for quiet in . site.test /v13/; do
+    echo "$quiet" > "$W/quiet"; no "while Vercel doesn't answer: $quiet" release publish stable v0.2.0; says "Vercel doesn't say"; nothing_happened "$head"
+  done
+  rm "$W/quiet"; yes "then it works" release publish stable v0.2.0; sound
+}
+try_vercel_quiet() {
+  change; local head=$(head_of_main); echo site.test > "$W/quiet"
+  no "while Vercel doesn't answer" release publish nightly; says "Vercel doesn't say which deployment is online"; nothing_happened "$head"; same online "$(latest nightly)" null
+  no "the website alone" ./site/deploy.sh; same uploads "$(uploads)" 0; rm "$W/quiet"
+  # Vercel knows of nothing, but the list is there: online, or in what was seen there last.
+  cp -R "$W/web/1/." "$W/web/"; rm "$W/current"
+  no "a list and no deployment" release publish nightly; says "Vercel says that nothing is online, but there is a list"; nothing_happened "$head"
+  rm -rf "$W"/web/{releases.json,commit.txt,Zonu.dmg,downloads}; mkdir -p "$W/store/online"; cp "$W/web/1/releases.json" "$W/web/1/commit.txt" "$W/store/online/"
+  no "a list from before and no deployment" release publish nightly; says "Vercel says that nothing is online, but there is a list"; nothing_happened "$head"
+  echo 1 > "$W/current"; yes "then it works" release publish nightly; sound
+}
+# The checkout from before the new name leads to the old project.
+try_other_project() {
+  change; local head=$(head_of_main)
+  refused() { # WHAT WORDS
+    no "$1" release publish nightly; says "$2"; says "Nothing was published"; nothing_happened "$head"
+    no "$1, the website alone" ./site/deploy.sh; no "$1, withdrawing" release rollback stable v0.1.0; nothing_happened "$head"
+  }
+  linked prj_ding ding; refused "the old project" 'leads to the Vercel project "ding" and not to "zonu"'
+  linked prj_ding zonu; refused "the old project under the new name" 'Vercel calls the project prj_ding "ding"'
+  linked prj_gone zonu; refused "a project that is gone" "Vercel doesn't show you a project prj_gone"
+  linked prj_zonu zonu; echo projects > "$W/quiet"; refused "a project that Vercel says nothing about" "Vercel doesn't say what the project prj_zonu is called"; rm "$W/quiet"
+  export VERCEL_PROJECT_ID=prj_ding VERCEL_ORG_ID=team_x; refused "two projects" "names another project than site/.vercel"
+  rm -r site/.vercel; refused "the old project from outside" 'Vercel calls the project prj_ding "ding"'
+  unset VERCEL_ORG_ID; refused "half a project" "without VERCEL_ORG_ID"
+  unset VERCEL_PROJECT_ID; refused "no project" "Not linked to Vercel yet"
+  linked prj_zonu zonu; yes "the right one" release publish nightly; sound
 }
 # Both apps carry the licences, as they are at the commit they were built from.
 try_licences() {

@@ -80,6 +80,16 @@ A nightly or a rollback changes only the downloads: the pages stay those of the 
 (`/commit.txt`), so unfinished work on the website doesn't slip out with a nightly. A stable version brings the pages of
 `main` along.
 
+**The first time**, when nothing is at the address yet, exactly one thing can go there: one stable version, with the pages
+of `main`. A nightly, or `deploy.sh` alone with nothing recorded, is refused. "Nothing is there" counts only if Vercel says
+that there is no deployment *and* the address answers "not found". If either doesn't answer, nothing is recorded or
+uploaded. If they contradict each other, `deploy.sh` says so and stops.
+
+**It publishes to the Vercel project `zonu` and to no other.** Before anything is recorded or uploaded, `deploy.sh` reads
+`site/.vercel/project.json` and `VERCEL_PROJECT_ID`, and asks Vercel what that project is called. A checkout from before the
+new name leads to the old project, `ding`. Link it anew: `cd site && vercel link --project zonu`. Whoever uses
+`VERCEL_PROJECT_ID` has to set `VERCEL_ORG_ID` too. A rehearsal and a dry run ask Vercel as well, so they need the sign-in.
+
 Releases and deployments wait for nobody: while one is at work on this Mac, another one stops at once. Between two Macs
 there is no such lock, only the look right before going online. So publish from one place at a time.
 
