@@ -105,9 +105,12 @@ use Ding and only if they would notice. For a release that part gets the version
 notes 0.2.0` prints it the way `releases/releases.json` keeps it, next to size, checksum and address of the download.
 
 `/releases/`, `/changelog/` and the feed are made from these two files by `ding.pages.main`, which `site/stamp.sh` calls. Their
-frames are in `site/releases/` and `site/changelog/`. `blood test` fails, and nothing is published, if a release has no notes
-or the two files disagree. `ding.final.main` then looks at the finished files: every download has to be the recorded one, and
-nothing may lead to this repository. To see the pages with more versions than there are, with made-up ones from `tools/sample`:
+frames are in `site/releases/` and `site/changelog/`. The opening page gets the macOS it asks for from there too. `blood test`
+fails, and nothing is published, if a stable release has no notes (a nightly may have none) or the two files disagree.
+
+`ding.final.main` then looks at the finished files: every download has to be the recorded one, what a page says about a version
+has to be true of that very version, and nothing may lead to this repository. To see the pages with more versions than there
+are, with made-up ones from `tools/sample`:
 
     rm -rf build/sample && mkdir -p build && cp -R site build/sample
     blood run ding.pages.main -- build/sample tools/sample

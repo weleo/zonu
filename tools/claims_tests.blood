@@ -1,0 +1,113 @@
+/// The pages as they are made from the sample, and then with something in them that belongs to another version.
+namespace ding.claims_tests
+
+const STABLE: str = "2222222222222222222222222222222222222222222222222222222222222222"
+const NIGHTLY: str = "1111111111111111111111111111111111111111111111111111111111111111"
+const FIRST: str = "5555555555555555555555555555555555555555555555555555555555555555"
+
+fn source() -> ding.pages.Source needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, ding.changelog.Bad } {
+    let book = std.json.decode<ding.agree.Listing>(std.sys.Fs.read_text("tools/sample/releases/releases.json")?)?
+    ding.pages.Source { book: move book, log: ding.changelog.read(std.sys.Fs.read_text("tools/sample/CHANGELOG.md")?)? }
+}
+
+fn releases(s: ding.pages.Source) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, NotFound } {
+    ding.pages.release_page(std.sys.Fs.read_text("site/releases/index.html")?, std.sys.Fs.read_text("site/index.html")?, s)?
+}
+
+/// The opening page, with version, size and checksum as site/stamp.sh writes them.
+fn home(s: ding.pages.Source) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, NotFound } {
+    let page = ding.pages.home_page(std.sys.Fs.read_text("site/index.html")?, s)?
+    page.replace("Version 0.1.0 · 2.6 MB", "Version 0.2.0 · 2.6 MB").replace("</body>", "<code>$STABLE</code></body>")
+}
+
+fn on_releases(page: str, b: ding.agree.Listing) -> str { std.text.join(ding.claims.releases(page, b), "\n") }
+fn on_home(page: str, b: ding.agree.Listing) -> str { std.text.join(ding.claims.home(page, b), "\n") }
+
+/// Two texts in each other's place.
+fn swapped(page: str, a: str, b: str) -> str { page.replace(a, "\t").replace(b, a).replace("\t", b) }
+
+test "the pages say of each version what is true of it" {
+    provide { std.sys.Host } {
+        let s = source()?
+        assert on_releases(releases(s)?, s.book) == ""
+        assert on_home(home(s)?, s.book) == ""
+        // Without a nightly, and after going back to an older version.
+        s.book.latest.nightly = .None
+        assert on_releases(releases(s)?, s.book) == ""
+        s.book.releases[1].yanked = true
+        s.book.latest.stable = .Some("0.1.0")
+        assert on_releases(releases(s)?, s.book) == ""
+    }
+}
+
+test "checksums in each other's place are found" {
+    provide { std.sys.Host } {
+        let s = source()?
+        let latest = on_releases(swapped(releases(s)?, STABLE, NIGHTLY), s.book)
+        assert latest.contains("the current version on the release page is about 0.2.0, but shows the checksum $NIGHTLY")
+        assert latest.contains("the nightly on the release page is about 0.3.0-nightly.20270214+abc1234, but shows the checksum $STABLE")
+        assert on_releases(swapped(releases(s)?, STABLE, FIRST), s.book).contains("the entry of 0.1.0 on the release page is about 0.1.0, but shows the checksum $STABLE")
+        assert on_home(home(s)?.replace(STABLE, NIGHTLY), s.book).contains("the opening page is about 0.2.0, but shows the checksum $NIGHTLY")
+        assert on_releases(releases(s)?.replace(STABLE, ""), s.book).contains("doesn't show the checksum of 0.2.0")
+    }
+}
+
+test "a download that leads to another version is found" {
+    provide { std.sys.Host } {
+        let s = source()?
+        let page = releases(s)?
+        let button = "class=\"button\" href=\"/Ding.dmg\""
+        assert page.contains(button)
+        for to in ["/Ding-Nightly.dmg", "https://sample.invalid/downloads/Ding-0.1.0.dmg", "/changelog/"] {
+            assert on_releases(page.replace(button, "class=\"button\" href=\"$to\""), s.book).contains("the current version on the release page has a download that doesn't lead to 0.2.0")
+            assert on_home(home(s)?.replace(button, "class=\"button\" href=\"$to\""), s.book).contains("the opening page has a download that doesn't lead to 0.2.0")
+        }
+        assert on_releases(page.replace("href=\"/Ding-Nightly.dmg\"", "href=\"/Ding.dmg\""), s.book).contains("the nightly on the release page has a download that doesn't lead to 0.3.0-")
+        // The structured data, one of the earlier versions, and the file named beside a checksum.
+        assert on_releases(page.replace("\"downloadUrl\": \"https://sample.invalid/downloads/Ding-0.2.0.dmg\"", "\"downloadUrl\": \"https://sample.invalid/downloads/Ding-0.1.0.dmg\""), s.book).contains("is about 0.2.0, but names https://sample.invalid/downloads/Ding-0.1.0.dmg")
+        assert on_releases(page.replace("href=\"https://sample.invalid/downloads/Ding-0.1.0.dmg\"", "href=\"https://sample.invalid/downloads/Ding-0.2.0.dmg\""), s.book).contains("the entry of 0.1.0 on the release page")
+        assert on_releases(page.replace("~/Downloads/Ding-Nightly.dmg", "~/Downloads/Ding.dmg"), s.book).contains("the nightly on the release page")
+    }
+}
+
+test "a nightly that isn't there, a withdrawn version and a missing entry are found" {
+    provide { std.sys.Host } {
+        let s = source()?
+        let page = releases(s)?
+        let b = s.book.clone()
+        b.latest.nightly = .None
+        assert on_releases(page, b).contains("the nightly on the release page offers a download, but there is none")
+        let c = s.book.clone()
+        c.releases[4].yanked = true
+        assert on_releases(page, c).contains("offers 0.1.0, which was withdrawn")
+        assert on_releases(page.replace("<li id=\"0.1.0\">", "<li>"), s.book).contains("lists 0.1.0 0 times")
+        assert on_releases(page.replace("<li id=\"0.1.0\">", "<li id=\"0.1.1\">"), s.book).contains("the entry of 0.1.1")
+        assert on_releases("", s.book).contains("has no part about the nightly")
+    }
+}
+
+test "every page asks for the macOS that the current version needs" {
+    provide { std.sys.Host } {
+        let s = source()?
+        s.book.releases[1].min_macos = "16.0"
+        let page = home(s)?
+        assert ding.claims.systems(page) == ["macOS 16", "macOS 16", "macOS 16", "macOS 16"]
+        assert page.contains("\"operatingSystem\": \"macOS 16 or later\"")
+        assert on_home(page, s.book) == ""
+        assert on_releases(releases(s)?, s.book) == ""
+        // As it was: one page asking for the new system, the other still for the old one.
+        assert on_home(ding.claims.ask_for(page, "macOS 15"), s.book).contains("the opening page asks for macOS 15, but 0.2.0 needs macOS 16")
+        assert on_releases(releases(s)?.replace("\"operatingSystem\": \"macOS 16", "\"operatingSystem\": \"macOS 15"), s.book).contains("asks for macOS 15")
+        // A nightly may need a newer one than the current version.
+        s.book.releases[1].min_macos = "15.4"
+        s.book.releases[0].min_macos = "16.0"
+        assert on_releases(releases(s)?, s.book) == ""
+        assert ding.claims.systems(home(s)?)[0] == "macOS 15.4"
+    }
+}
+
+test "systems and disk images in a text" {
+    assert ding.claims.systems("macOS stops it. macOS 27 looks new. macOS 15.4 or later, macOS 9 or later") == ["macOS 15.4", "macOS 9"]
+    assert ding.claims.ask_for("macOS stops it. macOS 27 looks new. macOS 15 or later.", "macOS 16") == "macOS stops it. macOS 27 looks new. macOS 16 or later."
+    assert ding.claims.images("<a href='/A.dmg'> <a href=/B.DMG> \"/C.dmg?x=1\" ~/Downloads/D.dmg") == ["/A.dmg", "/B.DMG", "/C.dmg?x", "~/Downloads/D.dmg"]
+}
