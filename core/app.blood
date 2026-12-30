@@ -41,6 +41,8 @@ pub enum Panel { None, Due, Remind }
 /// The list being made (`id` 0) or changed in the dialog. Its name is in `App.naming`.
 @derive(Eq)
 pub struct ListDraft {
+    /// The last focused control, so scrolling with the pointer keeps its place.
+    pub focus: ui.Id = ui.NO_KEY
     pub id: u64 = 0
     pub folder: u64 = 0
     /// Typed when the list should go into a folder that doesn't exist yet.
@@ -80,6 +82,10 @@ pub struct Pictures {
 }
 
 pub struct App {
+    /// Set after AppKit asks for the contents of a window. Never saved.
+    pub ax: bool = false
+    pub speech: str = ""
+    pub cycle: Option<bool> = .None
     pub book: zonu.Book
     /// Local days and minutes since 1970, set by `main` before every update.
     pub today: i64 = 0
@@ -131,6 +137,8 @@ pub struct App {
     /// The page of it that was open last.
     pub tab: zonu.Tab = .General
     pub panel: zonu.Panel = .None
+    pub detail_scroll: i32 = 0
+    pub detail_focus: ui.Id = ui.NO_KEY
     /// First day of the month the calendar shows.
     pub month: i64 = 0
     pub drag: Option<zonu.Drag> = .None
@@ -171,6 +179,9 @@ pub struct App {
     pub want_paste: bool = false
     /// A row to bring into view, or 0.
     pub reveal_row: u64 = 0
+    /// Only a new focus should scroll a list. A wheel scroll afterwards is deliberate.
+    pub rows_focus: ui.Id = ui.NO_KEY
+    pub focused_row: ui.Id = ui.NO_KEY
     pub visits: Vec<zonu.Spot> = []
     pub file_wishes: Vec<zonu.FileWish> = []
     pub jobs: Vec<zonu.share.Job> = []
@@ -207,6 +218,7 @@ pub enum Msg {
     /// Leaves the field being typed in.
     Blur
     Focus { id: ui.Id }
+    Cycle { back: bool }
     Escape
 
     Draft { text: str }
@@ -236,6 +248,9 @@ pub enum Msg {
     Open { id: u64 }
     /// Picks the to-do under or over the picked one.
     Walk { down: bool }
+    /// The row reached by Tab or VoiceOver may be different from the last picked one.
+    RowStep { id: u64, down: bool, how: zonu.How }
+    RowNudge { id: u64, down: bool }
     /// Takes the next one into the pick as well.
     Extend { down: bool }
     Close
@@ -253,6 +268,7 @@ pub enum Msg {
 
     Title { act: zonu.title.Act }
     Panel { to: zonu.Panel }
+    DetailScroll { down: bool }
     /// Turns the calendar by this many months, or back to today's with 0.
     Month { by: i64 }
     Due { id: u64, day: Option<i64> }
@@ -501,6 +517,7 @@ pub fn App.can_reorder(a: zonu.App) -> bool { a.query.is_empty() && a.place is .
 
 pub fn App.say(mut a: zonu.App, move text: str, move undo: Option<zonu.Removed>, mut cmds: ui.Cmds<zonu.Msg>) {
     a.seq += 1
+    if a.ax { a.speech = text.clone() }
     a.toast = .Some(zonu.Toast { text: move text, seq: a.seq, undo: move undo })
     cmds.after(std.time.seconds(7), .ToastGone { seq: a.seq })
 }
@@ -551,6 +568,7 @@ fn App.put_new(mut a: zonu.App, move p: zonu.quick.Parsed, starred: bool, place:
     }
     let id = a.book.add(move t)
     if p.repeat is .Some(r) { a.book.set_repeat(id, .Some(r), a.today) }
+    if a.ax { a.speech = zonu.ax_words.added(a.book, id) }
     a.hear(.Added)
     a.dirty = true
 }
@@ -594,9 +612,13 @@ priv fn App.save_list(mut a: zonu.App) {
 }
 
 pub fn App.update(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Msg>) {
-    let rows = if a.cursor == 0 { [] } else { a.visible() }
+    let follow = !a.focused_row.is_none() && zonu.rows.may_remove(msg)
+    let rows = if a.cursor == 0 && !follow { [] } else { a.visible() }
+    let before: zonu.Popup = if !(a.popup is .None) && zonu.dismisses_sheet(msg) { a.popup } else { .None }
     a.handle(move msg, mut cmds)
+    if a.popup is .None && !(before is .None) { a.after_sheet(before, mut cmds) }
     a.keep_picks(rows)
+    if follow { zonu.rows.after_change(mut a, rows, mut cmds) }
 }
 
 /// Puts the caret in the add bar, or in the search field. The fields report that only with the next
@@ -646,6 +668,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             cmds.focus(ui.Id.none())
         }
         .Focus { id } => cmds.focus(id)
+        .Cycle { back } => a.cycle = .Some(back)
         .Escape => {
             if a.carry is .Some(_) {
                 a.give_up()
@@ -716,6 +739,12 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         }
         .Walk { down } => a.walk(down, .One, mut cmds)
         .Extend { down } => a.walk(down, .Range, mut cmds)
+        .RowStep { id, down, how } => a.walk_from(id, down, how, mut cmds)
+        .RowNudge { id, down } => {
+            a.popup = .None
+            a.drop(id, 0, if down { ROW_STEP } else { -ROW_STEP }, mut cmds)
+            a.reveal_row = id
+        }
         .Close => a.show(0)
         .Done { id } => a.act([id], .Done, mut cmds)
         .Settle { id } => a.lingering.retain { x => x != id }
@@ -751,6 +780,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         }
 
         .Title { act } => a.title_act(act, mut cmds)
+        .DetailScroll { down } => a.detail_scroll = if down { 1 } else { -1 }
         .Panel { to } => {
             a.panel = if a.panel == to { .None } else { to }
             let .Some(i) = a.book.todo_ix(a.open) else { return }
@@ -903,7 +933,10 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             if a.popup is .Shown { .. } { a.popup = .None }
         }
         .Settings { open } => a.show_settings(open, mut cmds)
-        .Tab { to } => a.tab = to
+        .Tab { to } => {
+            a.tab = to
+            cmds.focus(ui.key("settings").child("bar").child("line").child("tab").index(to.ix()))
+        }
         .Visit { spot } => a.visits.push(spot)
 
         .NewList => {
@@ -942,6 +975,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         }
         .DuplicateList { id } => zonu.share.duplicate(mut a, id, mut cmds)
         .ListNudge { id, down } => {
+            a.popup = .None
             a.book.nudge_list(id, down)
             a.hear(.Placed)
             a.dirty = true

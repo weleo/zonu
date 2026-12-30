@@ -1,0 +1,125 @@
+/// Turn the visible, clipped ui tree into the controls of a Mac window. Ids stay the
+/// same for painting, keyboard focus, hit testing and VoiceOver, even when rows move.
+namespace zonu.access
+
+/// Additional roles after the last one in ui.engine.Role.raw.
+pub const AREA: u8 = 14
+pub const TOOLBAR: u8 = 15
+pub const MENU: u8 = 16
+pub const SEARCH: u8 = 17
+pub const FOLDER: u8 = 18
+
+/// Extra bit after the toolkit's six semantic flags.
+pub const CONTEXT: u8 = 64
+
+fn has_menu(a: zonu.App, parent: u64, id: u64, r: u8) -> bool {
+    if r == FOLDER { return true }
+    if r != ui.engine.Role.ListItem.raw() { return false }
+    if parent == a.rows_id().bits { return true }
+    if parent != zonu.sidebar.rows().bits || id == zonu.sidebar.list_row(zonu.INBOX).bits { return false }
+    for p in zonu.SMART { if id == zonu.sidebar.smart_row(p).bits { return false } }
+    true
+}
+
+pub fn tools() -> ui.Id { ui.key("root").child("frame").child("main").child("tools").child("box") }
+
+fn modal(a: zonu.App) -> ui.Id {
+    match a.popup {
+        .EditList => zonu.dialog("edit")
+        .EditFolder { .. } => zonu.dialog("folder")
+        .Scenes => zonu.dialog("scenes")
+        .When { .. } => ui.key("root").child("when").child("at").child("box")
+        _ => if a.note.large { ui.key("root").child("large") } else { ui.NO_KEY }
+    }
+}
+
+fn role(a: zonu.App, win: zonu.host.Win, n: ui.engine.A11yNode, parent: u8) -> u8 {
+    let id = ui.Id { bits: n.id }
+    if win is .Main {
+        if id == a.rows_id() || id == zonu.sidebar.rows() { return ui.engine.Role.List.raw() }
+        if id == a.note_paper() { return AREA }
+        if id == zonu.search_field() { return SEARCH }
+        if id == tools() { return TOOLBAR }
+        if id == tools().child("sort") || id == tools().child("more") || id == zonu.repeat_button() ||
+            id == ui.key("root").child("bar").child("tools").child("brand") { return MENU }
+        if parent == ui.engine.Role.List.raw() && n.role == ui.engine.Role.Button.raw() {
+            if n.parent == zonu.sidebar.rows().bits && n.flags & ui.SELECTABLE == 0 { return FOLDER }
+            if n.flags & ui.SELECTABLE != 0 { return ui.engine.Role.ListItem.raw() }
+        }
+    }
+    if win is .Settings {
+        for p in zonu.SMART { if id == zonu.shown_button(p) { return MENU } }
+    }
+    if win is .Quick {
+        let bar = ui.key("quick").child("bar")
+        if id == bar.child("when") || id == bar.child("list") { return MENU }
+        if id == zonu.bar_field() && a.bar.find { return SEARCH }
+    }
+    n.role
+}
+
+@derive(Copy)
+struct Parent {
+    id: u64 = 0
+    role: u8 = 0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    inside: bool = false
+}
+
+/// The adapter accepts window coordinates. Remove layout boxes and redundant captions
+/// inside named controls, retaining nested actions (e.g. the star in a to-do).
+pub fn controls(a: zonu.App, win: zonu.host.Win, nodes: [ui.engine.A11yNode]) -> Vec<ui.engine.A11yNode> {
+    let sheet = if win is .Main { modal(a) } else { ui.NO_KEY }
+    let parents = Map.new<u64, Parent>()
+    let out: Vec<ui.engine.A11yNode> = []
+    for n in nodes {
+        let p = parents.lookup(n.parent) ?? Parent { inside: sheet.is_none() }
+        let here = Parent { x: p.x + n.x, y: p.y + n.y, inside: p.inside || n.id == sheet.bits, ..p }
+        let r = role(a, win, n, p.role)
+        let text = r == ui.engine.Role.Label.raw() || r == ui.engine.Role.Heading.raw()
+        let caption = p.role == ui.engine.Role.ListItem.raw() || p.role == ui.engine.Role.Button.raw()
+            || p.role == ui.engine.Role.TextField.raw() || p.role == ui.engine.Role.Switch.raw() || p.role == ui.engine.Role.RadioButton.raw() ||
+            p.role == AREA || p.role == MENU || p.role == SEARCH || p.role == FOLDER
+        let empty = n.label_len == 0 && n.value_len == 0
+        if here.inside && !(text && caption) && (!empty || r == ui.engine.Role.List.raw() || r == ui.engine.Role.Dialog.raw() || r == TOOLBAR) {
+            let flags = if win is .Main && has_menu(a, p.id, n.id, r) { n.flags | CONTEXT } else { n.flags }
+            out.push(ui.engine.A11yNode { parent: p.id, role: r, flags, x: here.x, y: here.y, ..n })
+            here.id = n.id
+            here.role = r
+        }
+        parents.insert(n.id, here)
+    }
+    out
+}
+
+/// F6 follows the same areas as Tab. Choose a drawn row so a long, scrolled list
+/// doesn't jump back to its beginning just because the user returned from the detail.
+pub fn area(a: zonu.App, w: ui.Scene<zonu.Msg>, back: bool) -> ui.Id {
+    let main = ui.key("root").child("frame").child("main")
+    let regions: Vec<(ui.Id, ui.Id)> = []
+    if !a.book.prefs.side_hidden { regions.push((ui.key("root").child("frame").child("side"), zonu.sidebar.destination(a, w))) }
+    if a.can_add() { regions.push((main.child("page").child("add"), zonu.add_field())) }
+    if w.rect_of(a.rows_id()) is .Some(box) {
+        let first = ui.NO_KEY
+        for id in a.visible() {
+            let row = a.row_id(id)
+            if w.rect_of(row) is .Some(r) && r.y >= box.y && r.y + r.h <= box.y + box.h {
+                if first.is_none() || a.cursor == id { first = row }
+            }
+        }
+        if !first.is_none() { regions.push((a.rows_id(), first)) }
+    }
+    regions.push((tools(), tools().child(if a.can_reorder() { "sort" } else { "scene" })))
+    if a.open != 0 { regions.push((zonu.detail_panel(), zonu.detail_panel().child("todo").index(a.open).child("head").child("check"))) }
+    regions.push((ui.key("root").child("bar"), zonu.search_field()))
+    let d = w.slab.v.decl
+    let node = d.find(w.focused()) ?? ui.NO_NODE
+    while node != ui.NO_NODE {
+        for i in 0..regions.len() {
+            if d.id[node.to_u64()] == regions[i].0 { return regions[(i + if back { regions.len() - 1 } else { 1 }) % regions.len()].1 }
+        }
+        node = d.parent[node.to_u64()]
+    }
+    regions[if back { regions.len() - 1 } else { 0 }].1
+}
