@@ -51,4 +51,5 @@ those words as soon as the app has `core/words.blood`.
 By hand:
 
 1. Draw the window in German, use those pictures on `/de/` and take "hier auf Englisch" out of their `alt`.
-2. Compare the words with the app's: Eingang, Heute, Woche, Schnelleingabe, Schritte, Stern, and the names of the pictures.
+2. If a word of the app changes, change it here too. Eingang, Heute, Woche, Schnelleingabe, Schritt, Stern and the names of the pictures are the same
+   as in `core/words.blood`.

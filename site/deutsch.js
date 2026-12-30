@@ -57,9 +57,6 @@ window.deutsch = (() => {
           if (m[1]) f.day = { days: next(m[1]), named: true }
           else f.day = { days: m[2] ? (zahlen(m[2]) || 1) * (m[3] === 'tag' ? 1 : 7) : 7 }
         } else if (!f.day && (m = TAG.exec(rest))) {
-          // In "um 5 am nächsten Dienstag" the app takes "am" for the English one.
-          f.am = m[5] && rest[0] === 'a'
-          if (f.am && f.time && !f.time.uhr) return
           // On a Tuesday, "diesen Dienstag" is today.
           f.day = m[6] ? { days: m[5] ? next(m[6]) : m[4] ? coming(m[6]) % 7 : coming(m[6]), named: true } : { days: m[1] ? 0 : m[2] ? 1 : 2 }
           if (m[7]) f.part = TEILE[m[7]]
@@ -71,7 +68,7 @@ window.deutsch = (() => {
           const bare = !half && !minute && !uhr
           let h = half ? zahlen(half) : Number(hour)
           // "5.30" may be a price.
-          if (half ? h > 12 : h > 23 || mark === '.' && (!uhr || lead === 'bis' || !lead && f.day?.named) || minute && more || bare && (!lead || !h)) return
+          if (half ? h > 12 : h > 23 || mark === '.' && (!uhr || lead === 'bis') || minute && more || bare && (!lead || !h)) return
           if (half) h = h - 1 || 12
           f.time = { h, m: half ? 30 : Number(minute || more || 0), half: h >= 1 && h <= 12 && hour?.[0] !== '0', bare, uhr, alone: uhr || (bare ? at : lead) }
         } else return
