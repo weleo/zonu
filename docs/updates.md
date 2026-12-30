@@ -53,8 +53,11 @@ preference, cookie or identifier is attached. There is no tracking, user account
 
 Closing the window leaves Zonu running. Quit signals cancellation without waiting. A clean book needs no rewrite.
 Dirty or unflushed data must finish saving before replacement. A failed restart save keeps the window open.
-Damaged or inaccessible books prevent installation. After releasing the book, Zonu waits at most two seconds for
-the worker. A timeout ends this process without installing.
+A failed final save or a session that opened with a damaged, missing or inaccessible book prevents installation.
+Zonu waits for any backup in progress and lets the backup worker check the final saved generation under its
+usual rotation rules. The backup worker exits before the book lock is released. The updater never writes to the
+book or its backups. Only after releasing the lock does Zonu wait up to two seconds for the update worker.
+A timeout ends this process without installing.
 
 With the update lock held, Zonu verifies the saved signature and checks that the offer was confirmed within 26 hours.
 It verifies the installed and staged apps again, compares the running bundle and executable with their original

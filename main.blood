@@ -55,7 +55,7 @@ fn creep(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, x: f32, y: f32, last: u6
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Live, zonu.host.Mac, zonu.handout.Paper, zonu.previews.Lens, zonu.drops.Zone, zonu.updates.Up } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Live, zonu.host.Mac, zonu.handout.Paper, zonu.previews.Lens, zonu.drops.Zone, zonu.restore.Dialog, zonu.updates.Up } {
         let input = std.sync.Channel.new<zonu.updates.Request>(0)
         defer std.sync.Channel.release(move input)
         let out = std.sync.Channel.new<zonu.updates.Reply>(0)
@@ -84,32 +84,37 @@ pub fn main() -> u8 {
 }
 
 fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu.updates.Reply>) -> u8 needs {
-    std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, zonu.host.Mac, zonu.handout.Paper, zonu.previews.Lens, zonu.drops.Zone, zonu.updates.Up
+    std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, zonu.host.Mac, zonu.handout.Paper, zonu.previews.Lens, zonu.drops.Zone, zonu.restore.Dialog, zonu.updates.Up
 } {
     let jobs = std.sync.Channel.new<zonu.previews.Job>(1)
     defer std.sync.Channel.release(move jobs)
     let made = std.sync.Channel.new<zonu.previews.Made>(1)
     defer std.sync.Channel.release(move made)
-    // Joins the thread that makes previews.
-    scope {
-        let dir = zonu.store.folder(zonu.CHANNEL)
-        let home = match try zonu.store.Home.enter(zonu.CHANNEL, dir) {
-            .Ok(h) => move h
-            .Err(e) => {
-                std.sys.Stdio.eprintln("zonu: ${e.why}")
-                return 1
-            }
+    let dir = zonu.store.folder(zonu.CHANNEL)
+    let home = match try zonu.store.Home.enter(zonu.CHANNEL, dir) {
+        .Ok(h) => move h
+        .Err(e) => {
+            std.sys.Stdio.eprintln("zonu: ${e.why}")
+            return 1
         }
-        defer zonu.store.Home.leave(move home)
+    }
+    defer zonu.store.Home.leave(move home)
+    // Join both workers before giving up the home lock.
+    scope {
         zonu.host.tune()
         let (today, minute) = zonu.host.clock()
         let trouble = ""
         let writable = true
+        let recovery = ""
         let book = match home.load(today, minute) {
             .Book { book } => book
             .Damaged { kept } => {
-                trouble = "Your to-dos couldn't be read. The old file is now ${std.path.file_name(kept) ?? kept}."
-                zonu.store.starter(zonu.CHANNEL, today, minute)
+                recovery = zonu.restore.damaged(kept)
+                zonu.Book.new()
+            }
+            .Missing => {
+                recovery = zonu.restore.missing()
+                zonu.Book.new()
             }
             .Closed { why } => {
                 trouble = "Your to-dos can't be opened ($why). Changes won't be saved."
@@ -117,12 +122,24 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 zonu.Book.new()
             }
         }
+        // A recovery session must not replace the app, even after dismissing the dialog.
+        let intact = writable && recovery.is_empty()
         // The wallpaper takes longer than all other pictures together. Paint it while macOS sets up the window.
-        let intact = trouble.is_empty()
         let scene = book.prefs.scene
         let early = Option.Some(fork { zonu.scenes.paint(scene, zonu.host.WALL_W, zonu.host.WALL_H) })
         defer { if move early is .Some(task) { let _ = std.tasks.Task.join_ok(move task) } }
         let a = zonu.App { book: move book, today, minute, month: zonu.dates.first_of_month(today), colors: zonu.host.colors(), home: zonu.tilde(dir, std.sys.home_dir() ?? "") }
+
+        let source = home.source()
+        let checks = std.sync.Channel.new<i64>(1)
+        defer std.sync.Channel.release(move checks)
+        let done = std.sync.Channel.new<Option<zonu.store.Next>>(1)
+        defer std.sync.Channel.release(move done)
+        let copier = fork { source.work(checks, done) }
+        defer std.tasks.Task.join_ok(move copier)
+        defer checks.close()
+        let schedule = zonu.store.Schedule {}
+        let restore = !recovery.is_empty()
 
         let worker = fork { zonu.previews.work(jobs, made) }
         defer std.tasks.Task.join_ok(move worker)
@@ -245,6 +262,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                     r.invalidate(.Main)
                 }
             }
+            let first_turn = !menus
             if !menus {
                 menus = true
                 if !zonu.UPDATE_KEY.is_empty() {
@@ -263,6 +281,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 if n == 0 { break }
                 let picked = if n == zonu.menu.DOCK { Option.Some(zonu.menu.Item.Main) } else { zonu.menu.item(n) }
                 let .Some(i) = picked else { continue }
+                if i is .Restore { restore = true }
                 for m in zonu.menu.msgs(a, i) { r.send(mut a, .Main, m.clone(), { mut a, move msg, mut c => a.update(move msg, mut c) }) }
             }
             if a.want_bar {
@@ -369,6 +388,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 let sure = !a.dirty
                 match try home.save(a.book, sure) {
                     .Ok(_) => {
+                        if a.dirty { schedule.changed = true }
                         a.dirty = false
                         loose = !sure
                         synced = a.minute
@@ -379,11 +399,26 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                     }
                 }
             }
+            if !schedule.finish(done, a.minute, restore) && trouble.is_empty() { trouble = zonu.restore.FAILED }
+            if restore {
+                restore = false
+                if !writable || a.dirty {
+                    trouble = zonu.restore.UNSAVED
+                } else if zonu.restore.offer(source, mut a, recovery) {
+                    loose = false
+                    r.invalidate_all()
+                    r.wake_now()
+                }
+                recovery = ""
+            } else if writable && !a.dirty && !first_turn {
+                schedule.request(checks, a.minute)
+            }
             if !zonu.UPDATE_KEY.is_empty() {
                 if zonu.updates.turn(mut a, mut ticket, input, out) { r.invalidate(.Settings); r.wake_now() }
                 if a.updates.request is .Restart {
                     a.updates.request = .None
                     if intact && (!(a.dirty || loose) || (try home.save(a.book, true)).is_ok()) {
+                        if a.dirty { schedule.changed = true }
                         a.dirty = false
                         loose = false
                         restart = true
@@ -410,6 +445,14 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
             if last is .Err(e) {
                 std.sys.Stdio.eprintln("zonu: can't save: ${e.kind}")
                 return 1
+            }
+        }
+        if writable {
+            // Drain the outstanding copy, then let the worker check the final saved generation.
+            // It owns the backup policy and finishes while Home still holds the book lock.
+            let _ = schedule.finish(done, a.minute, true)
+            if (schedule.changed || a.dirty) && checks.try_send(a.minute).is_ok() {
+                let _ = done.recv() ?? .None
             }
         }
         if !intact && !zonu.UPDATE_KEY.is_empty() { return 1 }

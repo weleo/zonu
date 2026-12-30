@@ -27,8 +27,10 @@ this page says how the parts work together and which rules hold.
 
 So nearly everything can be tested without a window, a disk or a clock. [data-format.md](data-format.md) says how to-dos are saved.
 
-The state is changed, drawn and saved on the main thread. Work that can run beside it includes painting the first
-wallpaper while the window opens, making previews of pictures, and playing sounds, which `mac/sound.m` does in a queue of its own. A signed build with automatic updates also checks the feed and prepares an update on a worker thread.
+Zonu changes, draws and saves the book on the main thread. Workers paint the first wallpaper, make previews,
+check and write backups, and play sounds. In builds with automatic updates, a separate worker checks the feed
+and prepares the next version. On quit, Zonu saves any pending changes and joins the backup worker before
+releasing the book lock. Only then can it replace the app.
 
 ## Rules
 

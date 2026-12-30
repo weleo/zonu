@@ -180,5 +180,18 @@ def instrument_blood(src, root):
         if a.updates.status is .Ready { .. } { Up.mark("shown") }
         if a.updates.status is .Stuck { why } && why == 6 { Up.mark("damaged") }''')
     change(worker, r'fn first_delay\(\) -> i64 needs \{ std.sys.Clock \} \{.*', 'fn first_delay() -> i64 needs { std.sys.Clock } { 1 }')
-    before(main, '        if !intact && !zonu.UPDATE_KEY.is_empty()', '        zonu.updates.Up.mark("saved")')
+    before(main, '        if writable {\n            // Drain the outstanding copy', '        zonu.updates.Up.mark("saved")')
+    before(main, '            // Home.leave has now released', '            zonu.updates.Up.mark("released")')
+    # Pause the real copy after its durable staging write, before its atomic rename.
+    backups = src / 'backups.blood'
+    before(backups, '    zonu.nightly.rename(d, PART, path)?',
+           f'''    std.sys.Fs.write_atomic("{root}/copying", "")?
+    let wait = std.sync.Channel.new<u8>(1)
+    defer std.sync.Channel.release(move wait)
+    for _ in 0..1500u64 {{
+        if !std.sys.Fs.exists("{root}/hold")? {{ break }}
+        let _ = wait.recv_timeout(10_000_000)
+    }}''')
+    before(backups, '}\n\n/// The next time the worker should look.',
+           f'    std.sys.Fs.write_atomic("{root}/copied", "")?')
     change(worker, r'^            if last <= seconds\(\) .*', '            due = seconds() + first_delay()')

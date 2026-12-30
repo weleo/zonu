@@ -171,12 +171,14 @@ class Run:
         path = self.root / 'pids'
         return list(map(int, path.read_text().split())) if path.exists() else []
 
-    def start(self, path=None, kill=None):
+    def start(self, path=None, kill=None, hold_backup=False):
         self.s.log = []
         self.s.staged, self.s.staged_at_request = self.state / 'ready-2', []
         for p in self.root.iterdir():
             if p.is_file() and '.' not in p.name and p.name not in ('signer', 'stall', 'edit'):
                 p.unlink()
+        if hold_backup:
+            self.signal('hold')
         if kill:
             self.signal('kill-' + kill)
         disk = ['--env', 'PROOF_DISK=1'] if (self.root / 'volume/Library').is_dir() else []
@@ -219,10 +221,32 @@ class Run:
 
     def success(self):
         self.reset()
-        self.start()
-        self.marker('ready')
-        self.quit()
+        home = self.root / self.channel
+        shelf = home / ('Backups' if self.channel == 'stable' else 'Nightly Backups')
+        part, finished = shelf / '.copy.part', shelf / 'copy-0.zonu'
+        self.start(hold_backup=True)
+        try:
+            self.marker('copying')
+            self.marker('ready')
+            staged = part.read_bytes()
+            assert staged.split(b'\n', 5)[5] == (home / 'zonu.json').read_bytes()
+            self.signal('quit')
+            self.marker('saved')
+            # No updater timeout or exchange while the copier still owns the book.
+            time.sleep(2.2)
+            assert alive(self.pids()[0]) and files(self.app) == self.bundles[0]
+            assert not (self.root / 'released').exists() and not (self.root / 'swap').exists()
+            assert not finished.exists() and part.read_bytes() == staged
+        finally:
+            (self.root / 'hold').unlink(missing_ok=True)
+        self.ended()
+        sequence = [(self.root / p).stat().st_mtime_ns for p in ('saved', 'copied', 'released', 'swap')]
+        assert sequence == sorted(sequence)
+        assert not part.exists() and finished.read_bytes() == staged
+        # Only the backup worker may add this exact file. All other book bytes stay pinned.
+        self.books[self.channel][finished.relative_to(home)] = hashlib.sha256(staged).hexdigest()
         assert self.s.log == [self.s.feed_path, self.s.archive_path]
+        self.verify('quit waits for the in-flight backup before exchanging the staged app', 2)
         self.verify('automatic install on quit', 2)
         self.start()
         self.quit()
