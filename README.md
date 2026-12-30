@@ -99,7 +99,7 @@ deploys off.
 `blood run --release ding.artwork.main -- DIR` draws the site's icons, and `./art/preview.sh` the picture that links to it
 show. The opening picture is the app's Night lake, painted 3600 × 2250 and cut twice as `site/img/night-lake-*.webp`: wide
 with the moon beside the headline, and tall without it for phones. A new domain has to be written into the pages, `robots.txt`, `sitemap.xml` and
-`tools/pages.blood`.
+`tools/links.blood`.
 
 ### Releases and changelog
 
