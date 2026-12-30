@@ -61,11 +61,19 @@ fn plain(dir: std.os.DirFd, name: str) -> bool needs { std.os.Libc } fails { std
     }
 }
 
+/// An atomic save can leave the first lookup looking at an unlinked file.
+/// Open the name afresh in that case too. read checks the actual descriptor
+/// for a regular file with exactly one link, without following symlinks.
+fn read_generation(dir: std.os.DirFd, name: str, entry: std.sys.Stat) -> std.bytes.Bytes needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    if !(entry.kind is .File) || entry.nlink > 1 { fail std.sys.io(.NotPermitted, name) }
+    zonu.nightly.read(dir, name, true)?
+}
+
 /// Only stable accepts a link for the live book. Read the destination approved
 /// at Home.enter, never a new target. Saves and restores replace the link itself.
 fn live_bytes(h: Source, dir: std.os.DirFd) -> Option<std.bytes.Bytes> needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     let .Some(entry) = zonu.nightly.look(dir, LIVE, std.os.AT_SYMLINK_NOFOLLOW)? else { return .None }
-    if entry.kind is .File && entry.nlink == 1 { return .Some(zonu.nightly.read(dir, LIVE, true)?) }
+    if entry.kind is .File { return .Some(read_generation(dir, LIVE, entry)?) }
     if h.nightly is .Some(_) || !(entry.kind is .Symlink) || std.sys.Fs.resolve(file(h.path))? != h.place {
         fail std.sys.io(.NotPermitted, LIVE)
     }
@@ -75,8 +83,8 @@ fn live_bytes(h: Source, dir: std.os.DirFd) -> Option<std.bytes.Bytes> needs { s
         fail std.sys.io(.NotPermitted, LIVE)
     }
     let leaf = std.path.file_name(h.place) ?? ""
-    if !plain(target, leaf)? { fail std.sys.io(.NotFound, LIVE) }
-    .Some(zonu.nightly.read(target, leaf, true)?)
+    let .Some(dest) = zonu.nightly.look(target, leaf, std.os.AT_SYMLINK_NOFOLLOW)? else { fail std.sys.io(.NotFound, LIVE) }
+    .Some(read_generation(target, leaf, dest)?)
 }
 
 fn stage(dir: std.os.DirFd, bytes: [u8]) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
@@ -174,8 +182,18 @@ struct Catalog {
     already_kept: bool = false
 }
 
+/// Compare disposable books only. Looking around and receiving a reminder
+/// shouldn't use up the safety slots. A changed reminder time still counts.
+fn ignore_browsing(mut b: zonu.Book) {
+    for t in mut b.todos { t.reminded = false }
+    for f in mut b.folders { f.open = false }
+    b.prefs.side_hidden = false
+    b.prefs.scene = 0
+    b.prefs.smart = zonu.Smart {}
+}
+
 /// Rotation checks the sealed bytes without decoding twelve books again.
-/// The picker counts to-dos and a restore looks for an exact match after mending.
+/// The picker counts to-dos and a restore looks for the same work after mending.
 fn scan(dir: std.os.DirFd, owner: str, picker: bool, current: Option<view zonu.Book> = .None) -> Catalog needs { std.os.Libc, std.sys.Fs } {
     let out = Catalog { blocked: Set.new<u64>() }
     for slot in 0..SLOTS {
@@ -185,10 +203,12 @@ fn scan(dir: std.os.DirFd, owner: str, picker: bool, current: Option<view zonu.B
             .Ok(.Some(text)) => move text
         }
         if picker || current is .Some(_) {
-            if unpack(owner, slot, data) is .Some(pair) {
-                if current is .Some(book) && pair.1 == book { out.already_kept = true }
-                out.copies.push(pair.0.clone())
+            let .Some((copy, candidate)) = unpack(owner, slot, data) else { continue }
+            if current is .Some(book) && !out.already_kept {
+                ignore_browsing(mut candidate)
+                out.already_kept = candidate == book
             }
+            out.copies.push(move copy)
         } else if verified(owner, slot, data) is .Some(pair) { out.copies.push(pair.0.clone()) }
     }
     out.copies.sort_by({ (a: Copy, b: Copy) -> Ordering => b.seq.cmp(a.seq) })
@@ -241,7 +261,12 @@ pub struct Next { at: i64, pending: bool = false }
 pub fn Source.backup(h: Source, minute: i64) -> Next needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     let dir = root(h)?
     defer std.os.DirFd.close_quiet(move dir)
-    let .Some(bytes) = live_bytes(h, dir)? else { return Next { at: minute } }
+    let live = live_bytes(h, dir) catch { e => {
+        // A burst of saves won every race. Try again next minute.
+        if e.kind is .WouldBlock && e.path == LIVE { return Next { at: minute + 1, pending: true } }
+        fail e
+    } }
+    let .Some(bytes) = move live else { return Next { at: minute } }
     let text = bytes.to_str() catch { _ => fail std.sys.io(.Invalid, LIVE) }
     if checked(text, false) is .None { return Next { at: minute + 1 } }
     let owner = shelf(h)
@@ -283,6 +308,7 @@ pub fn Source.restore(h: Source, choice: Copy, current: zonu.Book, minute: i64) 
     }
     // Trying existing copies in succession must not rotate out the work from
     // before the first restore. Only a genuinely new state needs a safety slot.
+    ignore_browsing(mut normalized)
     let catalog = scan(d, owner, false, .Some(normalized))
     if !catalog.already_kept {
         let first = if current.todos.is_empty() { UNDO_END } else { AUTO }

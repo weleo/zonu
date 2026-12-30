@@ -361,6 +361,84 @@ test "trying multiple copies preserves the work since the last hourly backup" {
     }
 }
 
+test "reminder delivery and browsing restored copies keep the original work recoverable" {
+    provide { std.sys.Host, std.os.Libc } {
+        for action in ["reminder", "folder", "views", "all"] {
+            let t = std.r#test.TempDir.with_prefix("zonu-browse")?
+            defer std.r#test.TempDir.close(move t)?
+            let h = zonu.store.Home.enter(.Stable, t.path())?
+            defer zonu.store.Home.leave(move h)
+            let s = h.source()
+            let b = book("Original")
+            let id = b.add_folder("Work")
+            b.folders[0].open = false
+            b.todos[0].remind = .Some(NOW + 190)
+            for i in 0..4 {
+                b.todos[0].title = "Copy $i"
+                h.save(b, true)?
+                s.backup(NOW + i.to_i64() * 60)?
+            }
+            let a = zonu.App { book: move b, today: NOW / 1440, minute: NOW + 200 }
+            let cmds = ui.Cmds.new<zonu.Msg>()
+            a.update(.Tick, mut cmds)
+            a.update(.FolderOpen { id }, mut cmds)
+            a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Work since the last copy" })
+            let work = a.book.clone()
+            h.save(work, true)?
+            s.backup(a.minute)?
+            let autos = s.copies()?
+            assert autos.len() == 4
+            for copy in autos {
+                let (back, _) = s.restore(copy, a.book, a.minute)?
+                zonu.restore.replace(mut a, move back)
+                if action == "reminder" || action == "all" {
+                    a.update(.Tick, mut cmds)
+                    assert a.book.todos[0].reminded
+                }
+                if action == "folder" || action == "all" {
+                    a.update(.FolderOpen { id }, mut cmds)
+                    assert a.book.folders[0].open
+                }
+                if action == "views" || action == "all" {
+                    a.update(.Side { hidden: true }, mut cmds)
+                    a.update(.Scene { scene: 2 }, mut cmds)
+                    a.update(.Smart { place: .Week, shown: .Never }, mut cmds)
+                    assert a.book.prefs.side_hidden && a.book.prefs.scene == 2 && a.book.prefs.smart.week is .Never
+                }
+                h.save(a.book, true)?
+                s.backup(a.minute)?
+            }
+            let copies = s.copies()?
+            assert copies.len() == 5 && copies[0].before()
+            assert s.restore(copies[0], a.book, a.minute)?.0 == work
+        }
+    }
+}
+
+test "changing a reminder needs a safety copy and an external view change blocks restore" {
+    provide { std.sys.Host, std.os.Libc } {
+        let t = std.r#test.TempDir.with_prefix("zonu-remind")?
+        defer std.r#test.TempDir.close(move t)?
+        let h = zonu.store.Home.enter(.Stable, t.path())?
+        defer zonu.store.Home.leave(move h)
+        let s = h.source()
+        let b = book("Dentist")
+        b.todos[0].remind = .Some(NOW)
+        h.save(b, true)?
+        s.backup(NOW)?
+        let picked = s.copies()?[0]
+        b.todos[0].remind = .Some(NOW + 60)
+        h.save(b, true)?
+        let other = b.clone()
+        other.prefs.side_hidden = true
+        assert (try s.restore(picked, other, NOW)) is .Err(_)
+        let (back, _) = s.restore(picked, b, NOW)?
+        let copies = s.copies()?
+        assert copies.len() == 2 && copies[0].before()
+        assert s.restore(copies[0], back, NOW)?.0 == b
+    }
+}
+
 fn mode(path: str, bits: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let cmd = std.sys.command("/bin/chmod")
     cmd.args = [bits.clone(), path.clone()]
@@ -411,17 +489,48 @@ test "a read permission failure leaves the live book in place on both channels" 
 }
 
 /// Replace the live file exactly between open and fstat, once per original inode.
-layer ConcurrentSave(move path: str, old: std.sys.FileId): std.sys.Fs needs { std.sys.Fs } {
+test "a zero-link lookup reads the replacement only if it is safe" {
+    provide { std.sys.Host, std.os.Libc } {
+        let t = std.r#test.TempDir.with_prefix("zonu-lookup")?
+        defer std.r#test.TempDir.close(move t)?
+        let path = t.join("zonu.json")?
+        let dir = std.os.DirFd.open_dir(t.path())?
+        defer std.os.DirFd.close_quiet(move dir)
+        std.sys.Fs.write_atomic(path, "old")?
+        let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        defer std.os.close_quiet(move fd)
+        std.sys.Fs.write_atomic(path, "new")?
+        // Supply the metadata of the just-replaced generation as returned
+        // by a lookup racing with rename.
+        let stale = std.sys.Fs.stat_fd(fd)?
+        assert stale.nlink == 0
+        assert zonu.store.read_generation(dir, "zonu.json", stale)?.to_str()? == "new"
+        let other = t.join("other")?
+        std.sys.Fs.write_atomic(other, "private")?
+        for hard in [false, true] {
+            std.sys.Fs.remove(path)?
+            zonu.nightly_tests.link(other, path, hard)?
+            assert (try zonu.store.read_generation(dir, "zonu.json", stale)) is .Err(_)
+        }
+    }
+}
+
+layer ConcurrentSave(move path: str, saves: u64): std.sys.Fs needs { std.sys.Fs } {
     fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } {
-        if std.sys.Fs.stat_fd(fd)?.file_id() == .Some(old) {
-            std.sys.Fs.write_atomic(path, std.json.encode(book("New generation")))?
+        if std.sys.Fs.stat_fd(fd)?.file_id() == std.sys.Fs.stat(path)?.file_id() {
+            for i in 0..saves {
+                if std.sys.Fs.exists("$path.$i")? {
+                    std.sys.Fs.rename("$path.$i", path)?
+                    break
+                }
+            }
         }
         std.sys.Fs.stat_fd(fd)?
     }
     ..
 }
 
-test "a concurrent save reopens the new generation for backup" {
+test "concurrent saves reopen the newest file or leave the backup pending" {
     provide { std.sys.Host, std.os.Libc } {
         let t = std.r#test.TempDir.with_prefix("zonu-race")?
         defer std.r#test.TempDir.close(move t)?
@@ -431,11 +540,20 @@ test "a concurrent save reopens the new generation for backup" {
                 let h = zonu.store.Home.enter(c, dir)?
                 defer zonu.store.Home.leave(move h)
                 let s = h.source()
-                h.save(book("Old generation"), true)?
-                let .Some(old) = std.sys.Fs.stat("$dir/zonu.json")?.file_id() else { assert false; return }
-                provide { ConcurrentSave("$dir/zonu.json", old) } { s.backup(NOW)? }
-                h.save(book("Later"), true)?
-                assert s.restore(s.copies()?[0], book("Later"), NOW)?.0 == book("New generation")
+                for saves in [1u64, 2, 4] {
+                    let minute = NOW + saves.to_i64() * 60
+                    h.save(book("Old generation"), true)?
+                    for i in 0..saves {
+                        std.sys.Fs.write_atomic("$dir/zonu.json.$i", std.json.encode(book("Save $i")))?
+                    }
+                    let next = provide { ConcurrentSave("$dir/zonu.json", saves) } { s.backup(minute)? }
+                    if saves == 4 {
+                        assert next.pending && next.at == minute + 1
+                        s.backup(next.at)?
+                    } else { assert !next.pending }
+                    h.save(book("Later"), true)?
+                    assert s.restore(s.copies()?[0], book("Later"), minute + 2)?.0 == book("Save ${saves - 1}")
+                }
             }
         }
     }

@@ -77,9 +77,11 @@ Only one Zonu can use a folder. A second one ends at once.
 ## Backups on this Mac
 
 Choose **File → Restore from Backup…**. Pick a date, check the number of to-dos and click Restore.
-This brings back lists, to-dos and settings together. If your current lists aren’t already in a verified
-copy, Zonu saves them as **Before restore** first. To go back, pick that copy or the date you started
-from. Trying several copies without editing them keeps the work from before the first restore.
+This brings back lists, to-dos and settings together. If your work isn’t already in a verified copy,
+Zonu saves it as **Before restore** first. To go back, pick that copy or the date you started from.
+You can try several copies without losing the work you started with. Receiving a reminder, opening a
+folder or changing the sidebar, smart list visibility or background doesn’t use another restore slot.
+Editing a to-do, including changing its reminder time, counts as new work.
 The time shown is the local time when the copy was made.
 
 Zonu looks for changes after the window opens and as you work. A separate thread reads the last saved file.
