@@ -84,3 +84,26 @@ writes it.
 ## A nightly every night
 
 Prepared in `nightly/`, and not switched on. `nightly/README.md` compares the two ways.
+
+## Later: signed by Apple, and updating itself
+
+Neither is built.
+
+**Notarisation** gets rid of the detour through System Settings on the first start. It needs a membership in the Apple
+Developer Program, $99 a year, and its Developer ID Application certificate. In `mac/bundle.sh`, `codesign --sign -`
+becomes `codesign --options runtime --timestamp --sign "Developer ID Application: …"`. After that come
+`xcrun notarytool submit Ding.dmg --wait` and `xcrun stapler staple Ding.dmg`, which change the file, so size and checksum
+have to be taken after them. `verify` would also ask `spctl`. Every nightly can go the same way; it usually takes a few
+minutes.
+
+**Updates by itself** would be [Sparkle 2](https://sparkle-project.org/documentation/): its framework in the bundle, a
+little Objective-C to start it, `SUFeedURL` and `SUPublicEDKey` in `Info.plist`, and a key pair from `generate_keys`, whose
+secret half stays in the keychain. Whoever loses it can't update anybody any more. The feed, `appcast.xml`, can be made
+from `releases.json`, plus a signature from `sign_update` for each version.
+
+- Sparkle compares `CFBundleVersion`. That is why `build` rises across both channels already.
+- As two apps with two identifiers, Ding and Ding Nightly each get a feed of their own. Sparkle's channels are for one app
+  that can switch, and whoever is on one always gets the stable versions as well.
+- Notarise first. Sparkle works without it, but with an ad-hoc signature it is less safe, and the strict signing that
+  Apple asks for may keep the framework from loading.
+- "No updates by itself" on the website would need new words.
