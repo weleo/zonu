@@ -1,0 +1,313 @@
+namespace ding.speed_tests
+
+test "quantiles fall between two samples" {
+    let xs: [f64; 5] = [30.0, 10.0, 20.0, 50.0, 40.0]
+    assert ding.speed.median(xs) == 30.0
+    let s = ding.speed.sorted(xs)
+    assert ding.speed.quantile(s, 0.25) == 20.0
+    assert ding.speed.quantile(s, 0.875) == 45.0
+    assert ding.speed.quantile(s, 1.0) == 50.0
+}
+
+test "p95 needs 59 samples and p99 needs 299" {
+    assert !ding.speed.can_tell(58, 0.95) && ding.speed.can_tell(59, 0.95)
+    assert !ding.speed.can_tell(298, 0.99) && ding.speed.can_tell(299, 0.99)
+}
+
+fn launches(from: f64, count: u64) -> Vec<Vec<f64>> {
+    let out: Vec<Vec<f64>> = []
+    for i in 0..count { out.push([from + (i * 7 % 11).to_f64()]) }
+    out
+}
+
+test "the interval holds the median and is the same for the same seed" {
+    let some = launches(200.0, 44)
+    let (lo, hi) = ding.speed.interval(some, [], 7)
+    let n = ding.speed.number("launch.ready", "now", 100, "ms", some, [], 0, 7)
+    assert lo <= n.p50 && n.p50 <= hi && lo < hi
+    assert ding.speed.interval(some, [], 7) == (lo, hi)
+    assert n.p95 is .None && n.n == 44 && n.launches == 44
+}
+
+test "samples of one launch don't pass for many launches" {
+    // Three launches that differ, each with twenty equal samples.
+    let few: Vec<Vec<f64>> = [Vec.filled(20, 10.0), Vec.filled(20, 20.0), Vec.filled(20, 30.0)]
+    let (lo, hi) = ding.speed.interval(few, [], 1)
+    assert lo == 10.0 && hi == 30.0
+}
+
+test "a gain is sure only when its interval leaves out zero" {
+    let gain = ding.speed.compare("x", 100, "ms", launches(240.0, 40), launches(200.0, 40), [], 3)
+    assert gain.sure && gain.diff == -40.0 && gain.hi < 0.0
+    let same = ding.speed.compare("x", 100, "ms", launches(200.0, 40), launches(200.0, 40), [], 3)
+    assert !same.sure && same.diff == 0.0
+}
+
+test "what is added to every launch widens the interval" {
+    let some = launches(200.0, 44)
+    let shift: Vec<Vec<f64>> = [[7.0], [8.0], [9.0]]
+    let (plain, added) = (ding.speed.number("x", "now", 100, "ms", some, [], 0, 7), ding.speed.number("x", "now", 100, "ms", some, shift, 0, 7))
+    assert added.p50 == plain.p50 + 8.0
+    assert added.hi - added.lo > plain.hi - plain.lo
+}
+
+test "the p95 goes by launches, not by keys" {
+    let many: Vec<Vec<f64>> = [Vec.filled(100, 10.0), Vec.filled(100, 20.0)]
+    assert ding.speed.number("x", "now", 100, "ms", many, [], 0, 1).p95 is .None
+}
+
+test "watching is cheap only if the whole interval says so" {
+    let same = launches(200.0, 40)
+    assert ding.speed.cost("eye", "now", 100, same, launches(200.5, 36), (40, 40), (0, 4), 20.0, 1).within
+    // No difference at all, but far too few launches to say so.
+    assert !ding.speed.cost("eye", "now", 100, launches(200.0, 2), launches(200.0, 2), (2, 2), (0, 0), 1.0, 1).within
+    // Those that have no time for it might be the ones that differ.
+    let some = ding.speed.cost("eye", "now", 100, same, launches(200.5, 35), (40, 40), (0, 5), 20.0, 1)
+    assert !some.within && some.with == 35 && some.with_missing == 5 && some.with_planned == 40
+}
+
+test "launches that failed are missing once, out of those that were planned" {
+    let failed = launches(200.0, 53)
+    for _ in 0..7u64 { failed.push([ding.speed.LIMIT]) }
+    let c = ding.speed.cost("listener", "now", 100, failed, launches(200.0, 40), (60, 40), (7, 0), 20.0, 1)
+    assert c.without_planned == 60 && c.without == 53 && c.without_missing == 7
+    // Seven of 60 are more than a tenth. Seven of 67 wouldn't look much worse than that, ten of 100 would pass.
+    assert !ding.speed.enough(c) && !c.within
+    c.without_missing = 6
+    assert ding.speed.enough(c)
+    c.without_missing = 7
+    c.without_planned = 70
+    assert ding.speed.enough(c)
+}
+
+test "one launch is never enough to be sure" {
+    let (a, b): (Vec<Vec<f64>>, Vec<Vec<f64>>) = ([[10.0, 11.0]], [[20.0, 21.0]])
+    assert !ding.speed.compare("x", 100, "ms", a, b, [], 1).sure
+    assert !ding.speed.number("x", "now", 100, "ms", a, [], 0, 1).sharp
+}
+
+// ---- Notes made up by hand
+
+test "a window counts as finished only when it looks finished" {
+    let grey = "request 1000.0\nseen 1100.0 1.0 1.0 0.40 0.40\nseen 1150.0 0.3 1.0 0.10 0.10\n"
+    // The wallpaper never came.
+    assert ding.speed.seen(grey) is .None
+    let s = ding.speed.seen("${grey}seen 1200.0 0.1 1.0 0.0005 0.0\nseen 1700.0 0.0001 1.0 0.0 0.0\n") ?? ding.speed.Seen { first: 0.0, ready: 0.0 }
+    assert s.first == 100.0 && s.ready == 200.0
+    // A picture from before the request belongs to something else, and without a request there is nothing to count from.
+    assert ding.speed.seen("request 1000.0\nseen 900.0 1.0 1.0 0.0 0.0\n") is .None
+    assert ding.speed.seen("seen 1200.0 1.0 1.0 0.0 0.0\n") is .None
+}
+
+test "too late is judged by when something was on the display" {
+    // The first finished picture comes after 8.2 seconds. The listener was done after 9.5, and by then the window had long been still.
+    let slow = "request 1000.0\nstill 1300.0\nsettled 9200.0\nseen 1300.0 1.0 1.0 0.40 0.40\nseen 9200.0 0.3 1.0 0.0 0.0\ntimeout 0\n"
+    assert ding.speed.late(slow)
+    // The same without what the test thought of it, and the picture alone or the last change alone.
+    assert ding.speed.late(slow.replace("settled 9200.0\n", "").replace("timeout 0\n", "")) && ding.speed.late("request 1000.0\nsettled 9200.0\n")
+    // Finished after 7.9 seconds is in time, however long the listener takes.
+    assert !ding.speed.late(slow.replace("9200.0", "8900.0")) && ding.speed.late(slow.replace("9200.0", "8900.0").replace("timeout 0", "timeout 1"))
+    // Exactly eight seconds are still allowed. Kinds of launch that nobody watches have none of this.
+    assert !ding.speed.late(slow.replace("9200.0", "9000.0")) && !ding.speed.late("request 1000.0\nend 26000.0 1 1 1\n") && !ding.speed.late("")
+}
+
+test "a late launch is one that failed, also for the arithmetic" {
+    assert ding.speed.plus(8200.0, 7.8) == 8000.0 && ding.speed.plus(7999.0, 7.8) == 8000.0 && ding.speed.plus(200.0, 7.8) == 207.8
+    // Even if the allowance that was drawn is a negative one.
+    assert ding.speed.plus(8000.0, -50.0) == 8000.0
+}
+
+test "other to-dos end the run, whatever else happened" {
+    assert ding.speed.is_strange("attempt 1001\nbook 2\n", false)
+    // A Ding that crashed left no notes, but the alarm was raised before.
+    assert ding.speed.is_strange("", true) && ding.speed.is_strange("book 1\n", true)
+    assert !ding.speed.is_strange("book 1\n", false) && !ding.speed.is_strange("book 0\n", false) && !ding.speed.is_strange("", false)
+}
+
+fn frame(i: u64, asked: f64, shown: f64) -> str { "frame $i $asked $asked ${asked + 2.0} ${asked / 100.0} 0 ${asked + 3.0} $shown\n" }
+
+test "a freeze delays everything typed during it, and one picture answers it all" {
+    let log = "event letter 100.0 100.1 101.0 1.0\nevent letter 200.0 200.1 900.0 2.0\nevent letter 400.0 400.1 900.1 2.0\nevent letter 950.0 950.1 0.0 0.0\n"
+    let log = "$log${frame(0, 102.0, 116.0)}${frame(1, 901.0, 920.0)}"
+    let a = ding.speed.answers(ding.speed.keys(log), ding.speed.shots(log))
+    assert a.len() == 4
+    assert a[0].shot.shown - a[0].due == 16.0 && !a[0].shared
+    assert a[1].shot.shown - a[1].due == 720.0 && a[1].shared
+    assert a[2].shot.shown - a[2].due == 520.0 && a[2].shared
+    // Never taken, and still there.
+    assert a[3].missing
+}
+
+test "a picture Metal has no time for is passed over and counted" {
+    let log = "event letter 100.0 100.1 101.0 1.0\n${frame(0, 102.0, 0.0)}${frame(1, 110.0, 124.0)}"
+    let a = ding.speed.answers(ding.speed.keys(log), ding.speed.shots(log))
+    assert a[0].passed == 1 && a[0].shot.nth == 1 && !a[0].missing
+}
+
+test "pictures are matched by their number, and those without a match count" {
+    let log = "${frame(5, 1000.0, 1016.0)}${frame(6, 1010.0, 1024.0)}${frame(7, 1020.0, 1032.0)}"
+    let p = ding.speed.pairs("code 1008.0 5 100\ncode 1012.0 -1 3\ncode 1024.5 7 100\n", ding.speed.shots(log), 900.0)
+    assert p.apart.len() == 2 && p.apart[0] == 8.0 && p.apart[1] == 7.5
+    assert p.missing == 1 && p.unread == 1
+}
+
+fn every(step: f64, n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..n { out.push(i.to_f64() * step) }
+    out
+}
+
+test "a freeze at either end of scrolling counts, and too few pictures don't pass" {
+    let shown = every(8.0, 126)
+    let smooth = ding.speed.hitches(shown, 0.0, 1000.0, 8.0) ?? ding.speed.Hitches { ratio: 99.0, late: 99 }
+    assert smooth.ratio == 0.0 && smooth.late == 0
+    let some = shown.filter({ x => x >= 208.0 && x != 600.0 })
+    let h = ding.speed.hitches(some, 0.0, 1000.0, 8.0) ?? ding.speed.Hitches { ratio: 0.0, late: 0 }
+    assert h.late == 2 && h.ratio == 208.0
+    assert ding.speed.hitches([5.0], 0.0, 1000.0, 8.0) is .None
+    // The picture counting starts from is one of the two, and what lies before it isn't.
+    assert ding.speed.hitches([5.0, 13.0], 5.0, 20.0, 8.0) is .Some(_)
+    assert ding.speed.hitches([5.0, 13.0], 6.0, 20.0, 8.0) is .None
+}
+
+fn beats(step: f64, n: u64, from: f64) -> Vec<ding.speed.Beat> { every(step, n).map({ x => ding.speed.Beat { at: from + x, next: from + x + step } }) }
+
+/// `most` and then `rest`.
+fn then(most: [ding.speed.Beat], rest: [ding.speed.Beat]) -> Vec<ding.speed.Beat> {
+    let all: Vec<ding.speed.Beat> = []
+    for b in most { all.push(b) }
+    for b in rest { all.push(b) }
+    all
+}
+
+test "a display that changes its refresh rate is noticed" {
+    let steady = beats(8.0, 300, 0.0)
+    assert ding.speed.pace(steady, 125.0).steady && ding.speed.pace(steady, 125.0).step == 8.0
+    // A refresh that we weren't told about is not another rate.
+    assert ding.speed.pace(steady.filter({ b => b.at != 800.0 }), 125.0).steady
+    assert !ding.speed.pace(then(steady, beats(12.0, 60, 2400.0)), 125.0).steady
+    assert !ding.speed.pace(beats(8.0, 20, 0.0), 125.0).steady
+}
+
+test "120 Hz that drop to 60 don't pass, however short, and neither do 60 all along" {
+    let step = 1000.0 / 120.0
+    let fast = beats(step, 300, 0.0)
+    assert ding.speed.pace(fast, 120.0).steady
+    assert !ding.speed.pace(then(fast, beats(step * 2.0, 150, 300.0 * step)), 120.0).steady
+    // Four refreshes are less than one in a hundred of these.
+    assert !ding.speed.pace(then(beats(step, 600, 0.0), beats(step * 2.0, 4, 600.0 * step)), 120.0).steady
+    // The display still says 120, and we hear of every other refresh only.
+    let half = beats(step * 2.0, 100, 300.0 * step).map({ b => ding.speed.Beat { at: b.at, next: b.at + step } })
+    assert !ding.speed.pace(then(fast, half), 120.0).steady
+    assert !ding.speed.pace(beats(step * 2.0, 300, 0.0), 120.0).steady
+    // macOS names no rate for some displays.
+    assert ding.speed.pace(beats(step * 2.0, 300, 0.0), 0.0).steady
+}
+
+test "scrolling counts from its first step on" {
+    let log = "event all 0.0 0.1 1.0 1.0\nevent wheel 100.0 100.1 101.0 1.0\nevent wheel 104.0 104.1 110.0 1.0\nevent wheel 200.0 200.1 201.0 1.0\n"
+    // The answer takes 60 ms, and nothing of that is left out. The picture before belongs to the list as it was.
+    let log = "$log${frame(0, 50.0, 66.0)}"
+    let two = "$log${frame(1, 120.0, 160.0)}${frame(2, 160.0, 176.0)}${frame(3, 190.0, 210.0)}"
+    let s = ding.speed.scrolled(two)
+    assert s is .Some(_)
+    let s = s ?? ding.speed.Scrolled { start: 0.0, stop: 0.0, shown: [] }
+    assert s.start == 60.0 && s.stop == 200.0 && s.shown.len() == 2
+    // From the notes to the number: 8 ms too long for the first picture, 16 for the second, in 40 ms.
+    match ding.speed.hitched(two, 8.0) {
+        .Some((all, h)) => {
+            assert std.f64.abs(h.ratio - 600.0) < 0.001 && h.late == 2 && all.start == 60.0
+        }
+        .None => assert false
+    }
+    // Whatever has too few pictures for the one has too few for the other.
+    for few in ["$log${frame(1, 120.0, 160.0)}", "$log${frame(1, 120.0, 160.0)}${frame(2, 190.0, 210.0)}", log.clone(), ""] {
+        assert ding.speed.scrolled(few) is .None && ding.speed.hitched(few, 8.0) is .None
+    }
+}
+
+test "a picture that answers a key has to show something new" {
+    let log = "event letter 100.0 100.1 101.0 1.0\nevent letter 200.0 200.1 201.0 1.0\nevent letter 300.0 300.1 301.0 1.0\n${frame(0, 102.0, 116.0)}${frame(1, 202.0, 216.0)}${frame(2, 302.0, 316.0)}"
+    let c = ding.speed.changes("code 108.0 0 140\ncode 208.0 1 0\n", ding.speed.answers(ding.speed.keys(log), ding.speed.shots(log)), "letter")
+    assert c.n == 2 && c.changed == 1 && c.least == 0
+}
+
+test "a percentage has the uncertainty of the offset in it, and there is none of nothing" {
+    let shift: Vec<Vec<f64>> = [[-50.0], [8.0], [66.0]]
+    let (was, now) = (launches(200.0, 40), launches(160.0, 40))
+    let (plain, added) = (ding.speed.compare("x", 100, "ms", was, now, [], 3), ding.speed.compare("x", 100, "ms", was, now, shift, 3))
+    assert added.diff == plain.diff && added.before == plain.before + 8.0
+    assert (added.share_hi ?? 0.0) - (added.share_lo ?? 0.0) > (plain.share_hi ?? 0.0) - (plain.share_lo ?? 0.0)
+    let none = ding.speed.compare("x", 100, "ms/s", launches(0.0, 1), launches(5.0, 1), [], 3)
+    assert none.share is .None && none.share_lo is .None && none.diff == 5.0
+}
+
+test "a launch that failed gets the penalty, the same with and without the allowance" {
+    let some = launches(200.0, 57)
+    for _ in 0..3u64 { some.push([ding.speed.LIMIT]) }
+    let shift: Vec<Vec<f64>> = [[7.8], [7.8], [7.8]]
+    let (n, added) = (ding.speed.number("launch.ready", "now", 100, "ms", some, [], 3, 1), ding.speed.number("launch.ready", "now", 100, "ms", some, shift, 3, 1))
+    assert n.failed == 3 && n.launches == 60 && n.max == 8000.0
+    assert n.p50 < 300.0 && (n.p95 ?? 0.0) > 200.0
+    assert added.max == 8000.0 && added.values.filter({ x => x == 8000.0 }).len() == 3
+    assert added.p50 == ding.speed.round(n.p50 + 7.8) && added.min == ding.speed.round(n.min + 7.8)
+    // Nothing that worked gets worse than a failure, and if most fail, the median is the penalty and its interval ends there.
+    let slow: Vec<Vec<f64>> = [[7999.0], [ding.speed.LIMIT], [ding.speed.LIMIT]]
+    let n = ding.speed.number("launch.ready", "now", 100, "ms", slow, shift, 2, 1)
+    assert n.p50 == 8000.0 && n.max == 8000.0 && n.hi == 8000.0 && n.min == 8000.0
+    let g = ding.speed.compare("launch.ready", 100, "ms", launches(200.0, 9), slow, shift, 1)
+    assert g.now == 8000.0 && g.before == 212.8
+}
+
+fn letters(asked: u64, missing: u64) -> ding.speed.Answered {
+    ding.speed.Answered { what: "letter", build: "now", todos: 100, planned: ding.speed.sent("input", "letter"), asked, unseen: 24 - asked, missing, shared: 0, passed: 0 }
+}
+
+test "keys that nobody saw aren't keys without an answer" {
+    let all: Vec<ding.speed.Answered> = []
+    ding.speed.tally(mut all, letters(24, 2))
+    // This Ding crashed and took its notes along.
+    ding.speed.tally(mut all, letters(0, 0))
+    assert all.len() == 1 && all[0].planned == 48 && all[0].asked == 24 && all[0].unseen == 24 && all[0].missing == 2
+}
+
+test "what the listener sends is known beforehand" {
+    let sum: u64 = 2
+    for what in ding.speed.INPUTS { sum += ding.speed.sent("input", what) }
+    // With the click into the field and ⌘F.
+    assert sum == 74 && ding.speed.sent("clock", "search") == 8 && ding.speed.sent("first", "first") == 1 && ding.speed.sent("scroll", "letter") == 0
+}
+
+// ---- Memory
+
+/// Notes of half a minute at rest, `n` looks of it.
+fn rest(n: u64) -> str {
+    let out = "request 1000.0\n"
+    for i in 0..n { out.push("rest ${1070.0 + i.to_f64() * 250.0} ${if i % 40 < 8 { "290000000" } else { "110000000" }} 298000000 ${100.0 + i.to_f64()}\n") }
+    out
+}
+
+fn why(out: str) -> str { match try ding.speed.rested(out) { .Ok(_) => "", .Err(e) => e.what.clone() } }
+
+test "half a minute at rest is read as a whole" {
+    let r = ding.speed.rested(rest(121)) catch { e => { assert false; return } }
+    assert r.mb.len() == 121 && r.late.len() == 81 && r.peak == 298.0
+    // One ms of work in each 250.
+    assert std.f64.abs(r.cpu - 0.4) < 0.0001 && ding.speed.median(r.late) == 110.0
+}
+
+test "a trace that ends early is none, before ten seconds and after" {
+    assert why(rest(121)) == ""
+    assert why(rest(20)).contains("20 looks")
+    // Just one look after ten seconds: there would be no time to divide by.
+    assert why(rest(41)).contains("41 looks") && why(rest(90)).contains("90 looks") && why(rest(0)).contains("0 looks")
+    let lines = rest(121)
+    // One that says nothing, one that is late, all at one moment, and time that runs backwards.
+    assert why(lines.replace("rest 3570.0 110000000", "rest 3570.0 0")).contains("look 11 ")
+    assert why(lines.replace("rest 21070.0", "rest 21900.0")).contains("look 81 ")
+    let stuck = "request 1000.0\n"
+    for _ in 0..121u64 { stuck.push("rest 12000.0 110000000 298000000 100.0\n") }
+    assert why(stuck).contains("another time")
+    assert why(lines.replace("rest 21070.0", "rest 20000.0")).contains("look 81 ")
+    assert why(lines.replace("request 1000.0\n", "")).contains("when Ding was opened")
+}
