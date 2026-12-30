@@ -207,7 +207,7 @@ build() {
   mkdir "$src" "$trash/checked"
   git archive "$commit" | tar -x -C "$src"
   git archive "$commit" | tar -x -C "$trash/checked"
-  (cd "$src" && ZONU_VERSION=$version ZONU_COMMIT=$commit ZONU_BUILD=$number ./mac/bundle.sh "$channel") > "$trash/build.log" 2>&1 9>&- & jobs+=("build:$!")
+  (cd "$src" && { [ -z "$dry" ] || unset ZONU_NOTARY; } && ZONU_VERSION=$version ZONU_COMMIT=$commit ZONU_BUILD=$number ./mac/bundle.sh "$channel") > "$trash/build.log" 2>&1 9>&- & jobs+=("build:$!")
   (cd "$trash/checked" && blood check) > "$trash/check.log" 2>&1 9>&- & jobs+=("check:$!")
   (cd "$trash/checked" && blood lint && grep -q '^ok: 0 lint findings' "$trash/lint.log") > "$trash/lint.log" 2>&1 9>&- & jobs+=("lint:$!")
   (cd "$trash/checked" && blood test) > "$trash/test.log" 2>&1 9>&- & jobs+=("test:$!")

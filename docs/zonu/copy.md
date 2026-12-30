@@ -167,7 +167,7 @@ Once Zonu is notarised, steps 2 and 3 and the line under the first button go.
 >
 > **Keep it running.** Reminders and Quick Add work while Zonu is running. You can close its window, but ⌘ Q ends them, too.
 >
-> **No updates by itself.** Zonu doesn’t look for new versions. When there is one, you’ll find it in the [changelog](/changelog/).
+> **Getting updates.** If you see “Update automatically” in Settings, Zonu checks here daily unless you turn it off. Otherwise, look in the [changelog](/changelog/).
 
 ### How it got its name
 
@@ -211,7 +211,7 @@ The rest of #8's page keeps its words, with the name changed. Measurements of Di
 
 > ## Get Zonu
 >
-> This is the version for every day. Zonu doesn’t update itself, so come back here for the next one, or let the
+> This is the version for every day. Come back here for the next one, or let the
 > [feed](/changelog.xml) tell you.
 
 > ### Zonu Nightly

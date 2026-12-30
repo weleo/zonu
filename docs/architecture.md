@@ -1,7 +1,7 @@
 # Architecture
 
 Zonu is one program for the Mac, written in [Blood](https://blood-lang.org), with a little Objective-C where macOS offers no other
-way. No server, no account, no background service. The [table in the README](../README.md#where-things-are) says what is in which folder;
+way. There is no account or background service. [Update-capable builds](updates.md) also use a Swift library for Apple’s frameworks. The [table in the README](../README.md#where-things-are) says what is in which folder;
 this page says how the parts work together and which rules hold.
 
 ## The parts
@@ -27,9 +27,8 @@ this page says how the parts work together and which rules hold.
 
 So nearly everything can be tested without a window, a disk or a clock. [data-format.md](data-format.md) says how to-dos are saved.
 
-The state is changed, drawn and saved on the main thread. Three things happen beside it, so that no window waits for them: painting the first
-wallpaper while the window opens, making previews of pictures, and playing sounds, which `mac/sound.m` does in a queue of its own. macOS
-may use more threads by itself.
+The state is changed, drawn and saved on the main thread. Work that can run beside it includes painting the first
+wallpaper while the window opens, making previews of pictures, and playing sounds, which `mac/sound.m` does in a queue of its own. A signed build with automatic updates also checks the feed and prepares an update on a worker thread.
 
 ## Rules
 

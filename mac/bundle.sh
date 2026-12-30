@@ -7,6 +7,7 @@
 #   ZONU_BUILD    the bundle's CFBundleVersion, otherwise 1
 #   ZONU_OUT      the folder for the app and the image, seen from the top of the repository, otherwise build
 #   ZONU_SIGN     whose signature, like "Developer ID Application: NAME (TEAM)". Otherwise it's signed for this Mac only
+#   ZONU_NOTARY   notarytool profile for the app inside the image. release.sh submits the image separately
 #   ZONU_RUNTIME  1 turns on Apple's hardened runtime without a certificate, to try it. With ZONU_SIGN it is always on
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -27,6 +28,7 @@ hard=${ZONU_RUNTIME:-}
 [[ $commit =~ ^[0-9a-f]*$ ]] || { echo "ZONU_COMMIT isn't a commit: $commit" >&2; exit 2; }
 [[ $number =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || { echo "ZONU_BUILD isn't a build number: $number" >&2; exit 2; }
 [[ $hard =~ ^1?$ ]] || { echo "ZONU_RUNTIME is 1 or nothing, not $hard" >&2; exit 2; }
+if [ -n "${ZONU_NOTARY:-}" ] && [ "$identity" = - ]; then echo "ZONU_NOTARY needs ZONU_SIGN." >&2; exit 2; fi
 
 # Works in a copy of the source as it lies here, also what isn't committed. So two builds at once don't meet, and
 # nothing in this folder changes but the two results.
@@ -42,14 +44,63 @@ for item in * .[!.]*; do
   case $item in .git | .blood | build | site | Zonu*.app | Zonu*.dmg | .bundle.*) ;; *) if [ -e "$item" ]; then cp -R "$item" "$work/source/"; fi ;; esac
 done
 
-# The app is told what it is by three lines of its source.
+# Sign from the inside out. The library has its build in its name so an old process can't load a newer interface.
+seal=(--force --sign "$identity")
+[ "$identity" = - ] || hard=1
+[ -z "$hard" ] || seal+=(--options runtime)
+[ "$identity" = - ] || seal+=(--timestamp)
+updates=
+key='' recovery='' team='' built=0 build=0
+# The first update-capable version is 0.3.0, including its nightlies.
+if [ "$identity" != - ] && [[ ! $version =~ ^0+\.0*[012]\. ]]; then
+  updates=1
+  [[ $number =~ ^[1-9][0-9]{0,9}$ ]] && [ "$number" -le 2147483647 ] || { echo "Updates need a positive 31-bit build number." >&2; exit 2; }
+  build=$number
+  built=$(date +%s)
+  # Two distinct Ed25519 public keys per channel, one of them for recovery. Only this channel's pair goes in.
+  pins="$work/source/releases/updates"
+  for which in stable nightly; do
+    file="$pins/$which.keys"
+    [ -f "$file" ] && [ ! -L "$file" ] || { echo "Missing releases/updates/$which.keys." >&2; exit 1; }
+    first=$(sed -n 1p "$file")
+    second=$(sed -n 2p "$file")
+    printf '%s\n%s\n' "$first" "$second" | cmp -s - "$file" || { echo "Expected two lines in $which.keys." >&2; exit 1; }
+    for pin in "$first" "$second"; do
+      [[ $pin =~ ^[A-Za-z0-9+/]{43}=$ ]] && [ "$(printf %s "$pin" | base64 -D | base64)" = "$pin" ] ||
+        { echo "Expected a Base64 public key in $which.keys." >&2; exit 1; }
+    done
+    if [ "$which" = "$channel" ]; then key=$first; recovery=$second; fi
+  done
+  [ "$(LC_ALL=C sort -u "$pins/stable.keys" "$pins/nightly.keys" | wc -l)" -eq 4 ] || { echo "A key is used twice." >&2; exit 1; }
+
+  lib=libzonu-update-$number.dylib
+  swiftc -O -wmo -parse-as-library -emit-library -target arm64-apple-macos15.0 -module-name ZonuUpdate \
+    -Xlinker -install_name -Xlinker "@rpath/$lib" -Xlinker -dead_strip "$work/source/mac/update.swift" -o "$work/$lib"
+  strip -x "$work/$lib"
+  codesign "${seal[@]}" "$work/$lib"
+  # Verify the Developer ID before trusting the team written into the app.
+  developer='anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+  codesign --verify --strict -R "=$developer" "$work/$lib"
+  team=$(codesign -dvv "$work/$lib" 2>&1 | sed -n 's/^TeamIdentifier=//p')
+  [[ $team =~ ^[A-Z0-9]{10}$ ]] || { echo "No Developer ID team on the update library." >&2; exit 1; }
+  # Stamp the updater with that team's identity.
+fi
+
+# Always clear all five updater values when building without it.
 source="$work/source/core/build.blood"
 lines="pub const CHANNEL: zonu.Channel = .$constant
 pub const VERSION: str = \"$version\"
-pub const COMMIT: str = \"$commit\""
-while IFS= read -r line; do sed -i '' "s/^${line%%=*}=.*/$line/" "$source"; done <<< "$lines"
-# A nightly that takes itself for Zonu would open the real to-dos.
-[ "$(grep -cxF "$lines" "$source")" = 3 ] || { echo "core/build.blood doesn't have its three lines" >&2; exit 1; }
+pub const COMMIT: str = \"$commit\"
+pub const BUILD: u64 = $build
+pub const BUILT: i64 = $built
+pub const UPDATE_KEY: str = \"$key\"
+pub const RECOVERY_KEY: str = \"$recovery\"
+pub const UPDATE_TEAM: str = \"$team\""
+while IFS= read -r line; do
+  sed -i '' "s|^${line%%=*}=.*|$line|" "$source"
+  # A nightly that takes itself for Zonu would open the real to-dos.
+  [ "$(grep -cxF "$line" "$source")" = 1 ] || { echo "Missing or repeated ${line%%:*} in core/build.blood." >&2; exit 1; }
+done <<< "$lines"
 
 (cd "$work/source" && exec blood build --release --target macos-arm64 -o "$work/$exe") & building=$!
 (cd "$work/source" && exec blood run --release zonu.artwork.main -- "$work/art" "$channel") & drawing=$!
@@ -74,14 +125,27 @@ set_key CFBundleVersion "$number"
 set_key ZonuChannel "$channel"
 set_key ZonuVersion "$version"
 set_key ZonuCommit "$commit"
-# Without an Apple Developer ID it's signed for this machine only, and macOS asks before the first start.
-seal=(--force --sign "$identity")
-# For Apple to accept it, it takes the hardened runtime and the time from Apple's clock.
-[ "$identity" = - ] || hard=1
-[ -z "$hard" ] || seal+=(--options runtime)
-[ "$identity" = - ] || seal+=(--timestamp)
+if [ -n "$updates" ]; then
+  mkdir "$app/Contents/Frameworks"
+  mv "$work/$lib" "$app/Contents/Frameworks/"
+  set_key ZonuUpdateKey "$key"
+  set_key ZonuRecoveryKey "$recovery"
+  set_key ZonuUpdateTeam "$team"
+  set_key ZonuBuildTime "$built"
+fi
 codesign "${seal[@]}" "$app"
 codesign --verify --strict "$app"
+if [ -n "$updates" ]; then
+  codesign --verify --strict --deep -R "=$developer and certificate leaf[subject.OU] = \"$team\" and identifier \"$id\"" "$app"
+  # The update comes without a disk image. Put Apple's ticket on the app before either copy is made.
+  if [ -n "${ZONU_NOTARY:-}" ]; then
+    ditto -c -k --keepParent "$app" "$work/app.zip"
+    xcrun notarytool submit "$work/app.zip" --keychain-profile "$ZONU_NOTARY" --wait --output-format json > "$work/notary.json"
+    [ "$(plutil -extract status raw "$work/notary.json")" = Accepted ] || { echo "Apple didn't accept the app." >&2; exit 1; }
+    xcrun stapler staple "$app"
+    xcrun stapler validate "$app"
+  fi
+fi
 
 ln -s /Applications "$work/image/Applications"
 hdiutil create -quiet -volname "$name" -srcfolder "$work/image" -fs HFS+ -format UDZO "$work/$image"
