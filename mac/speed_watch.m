@@ -1,0 +1,367 @@
+// The listener of the speed test. It isn't part of Ding: ./tools/speed.sh builds it as a library of its own, and
+// DYLD_INSERT_LIBRARIES loads it beside the very program people download. It notes when things happen and, in some runs,
+// sends keys, clicks and scrolling. Notes stay in memory and are written once at the end, so that writing costs no time in between.
+// Every time is in ms on the clock that Metal, too, uses for when a frame was shown. Compiled without ARC.
+#import <AppKit/AppKit.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
+#import <os/signpost.h>
+#include <fcntl.h>
+#include <libproc.h>
+#include <mach/mach_time.h>
+#include <pthread.h>
+#include <spawn.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <sys/time.h>
+
+// The size of Ding's wallpaper, WALL_W and WALL_H in host.blood. It is the last picture to arrive.
+enum { WALL_W = 1600, WALL_H = 1000, FRAMES = 8192, EVENTS = 4096, MARKS = 32 };
+
+typedef struct {
+    double asked, got, committed, cpu, shown, gpu_from, gpu_to;
+} Frame;
+typedef struct {
+    const char *what;
+    double due, taken, cpu;
+} Event;
+typedef struct {
+    const char *name;
+    double at;
+} Mark;
+
+static Frame frames[FRAMES];
+static Event events[EVENTS];
+static Mark marks[MARKS];
+static _Atomic int frame_count, mark_count;
+static int event_count, foreign, complete = -1;
+static bool wall, listening, planned, input, scroll;
+static CAMetalLayer *surface;
+static os_log_t signposts;
+
+static double now(void) { return CACurrentMediaTime() * 1000; }
+// Processor time of this thread, which stands still while it waits.
+static double worked(void) { return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) / 1e6; }
+
+// Each mark ends one phase of the launch and begins the next, in Instruments as well.
+static void mark(const char *name, double at) {
+    int i = atomic_fetch_add(&mark_count, 1);
+    if (i >= MARKS) return;
+    marks[i] = (Mark){ name, at };
+    if (i) os_signpost_interval_end(signposts, OS_SIGNPOST_ID_EXCLUSIVE, "phase", "until %{public}s", name);
+    os_signpost_interval_begin(signposts, OS_SIGNPOST_ID_EXCLUSIVE, "phase", "after %{public}s", name);
+}
+#define ONCE(name) do { static atomic_flag done = ATOMIC_FLAG_INIT; if (!atomic_flag_test_and_set(&done)) mark(name, now()); } while (0)
+
+// MARK: calls to the system
+
+static bool is_book(const char *path) {
+    size_t n = path ? strlen(path) : 0;
+    return n > 10 && !strcmp(path + n - 10, "/ding.json");
+}
+static int see_open(const char *path, int how, ...) {
+    va_list rest;
+    va_start(rest, how);
+    int mode = how & O_CREAT ? va_arg(rest, int) : 0;
+    va_end(rest);
+    if (is_book(path)) ONCE("book");
+    return open(path, how, mode);
+}
+static int see_openat(int dir, const char *path, int how, ...) {
+    va_list rest;
+    va_start(rest, how);
+    int mode = how & O_CREAT ? va_arg(rest, int) : 0;
+    va_end(rest);
+    if (is_book(path)) ONCE("book");
+    return openat(dir, path, how, mode);
+}
+// Ding asks /usr/bin/defaults whether motion is to be reduced.
+static int see_spawn(pid_t *pid, const char *file, const posix_spawn_file_actions_t *acts, const posix_spawnattr_t *attr, char *const argv[], char *const envp[]) {
+    ONCE("motion");
+    return posix_spawnp(pid, file, acts, attr, argv, envp);
+}
+#define INTERPOSE(ours, theirs) __attribute__((used)) static const struct { const void *a, *b; } swap_##theirs \
+    __attribute__((section("__DATA,__interpose"))) = { (const void *)ours, (const void *)theirs }
+INTERPOSE(see_open, open);
+INTERPOSE(see_openat, openat);
+INTERPOSE(see_spawn, posix_spawnp);
+
+// MARK: calls to AppKit and Metal
+
+static IMP swap(Class class, SEL name, IMP ours) { return method_setImplementation(class_getInstanceMethod(class, name), ours); }
+
+static void (*finish)(id, SEL);
+static void see_finish(id app, SEL name) {
+    ONCE("appkit");
+    finish(app, name);
+}
+
+static void (*order)(id, SEL, id);
+static void see_order(NSWindow *window, SEL name, id sender) {
+    ONCE("window");
+    order(window, name, sender);
+}
+
+static id (*texture)(id, SEL, MTLTextureDescriptor *);
+static id see_texture(id device, SEL name, MTLTextureDescriptor *what) {
+    if (!wall && what.width == WALL_W && what.height == WALL_H) {
+        wall = true;
+        mark("wall", now());
+    }
+    return texture(device, name, what);
+}
+
+static void (*set_device)(id, SEL, id);
+static void see_device(CAMetalLayer *layer, SEL name, id<MTLDevice> device) {
+    if (device && !texture) texture = (void *)swap(object_getClass(device), @selector(newTextureWithDescriptor:), (IMP)see_texture);
+    set_device(layer, name, device);
+}
+
+static id (*drawable)(id, SEL);
+static id see_drawable(CAMetalLayer *layer, SEL name) {
+    double asked = now();
+    id<CAMetalDrawable> it = drawable(layer, name);
+    // Only the main window. Quick Add stays closed and is much smaller.
+    if (!it || it.texture.width < 1500) return it;
+    int i = atomic_fetch_add(&frame_count, 1);
+    if (i >= FRAMES) return it;
+    surface = layer;
+    frames[i].asked = asked;
+    frames[i].got = now();
+    if (i == 0) mark("draw", asked);
+    if (wall && complete < 0) {
+        complete = i;
+        mark("draw-complete", asked);
+    }
+    // 0 for a frame that Metal knows no time for. Those of the launch are such: they come up together with the window.
+    [it addPresentedHandler:^(id<MTLDrawable> shown) { frames[i].shown = shown.presentedTime * 1000; }];
+    return it;
+}
+
+static void (*commit)(id, SEL);
+static void see_commit(id<MTLCommandBuffer> buffer, SEL name) {
+    int i = frame_count - 1;
+    if (pthread_main_np() && i >= 0 && i < FRAMES) {
+        [buffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
+            frames[i].gpu_from = done.GPUStartTime * 1000;
+            frames[i].gpu_to = done.GPUEndTime * 1000;
+        }];
+        commit(buffer, name);
+        frames[i].committed = now();
+        frames[i].cpu = worked();
+    } else commit(buffer, name);
+}
+
+// MARK: keys, clicks and scrolling
+
+static NSWindow *main_window(void) {
+    for (NSWindow *window in NSApp.windows) if ([window.title isEqualToString:@"Ding"]) return window;
+    return nil;
+}
+
+// macOS looks for the window under a wheel event by where the pointer really is.
+static NSWindow *aim;
+static NSWindow *(*window_of)(id, SEL);
+static NSInteger (*number_of)(id, SEL);
+static NSPoint (*place_of)(id, SEL);
+static NSWindow *see_window(NSEvent *e, SEL name) { return e.type == NSEventTypeScrollWheel ? aim : window_of(e, name); }
+static NSInteger see_number(NSEvent *e, SEL name) { return e.type == NSEventTypeScrollWheel ? aim.windowNumber : number_of(e, name); }
+static NSPoint see_place(NSEvent *e, SEL name) { return e.type == NSEventTypeScrollWheel ? NSMakePoint(500, 350) : place_of(e, name); }
+
+typedef struct {
+    const char *what;
+    double at;
+    double x, y;
+    const char *text;
+    int key, wheel;
+} Step;
+static Step steps[EVENTS];
+static int step_count;
+
+static double chance(double most) { return drand48() * most; }
+static double click(const char *what, double at, double x, double y) {
+    steps[step_count++] = (Step){ .what = what, .at = at, .x = x, .y = y };
+    return at;
+}
+static double press(const char *what, double at, const char *text, int key) {
+    steps[step_count++] = (Step){ .what = what, .at = at, .text = text, .key = key };
+    return at;
+}
+
+// The moment something is due has nothing to do with the refresh of the display, nor with whether Ding is done
+// with what came before. Otherwise a frozen window would be asked fewer questions.
+static void plan_input(void) {
+    double t = click("focus", 100, 500, 71) + 400;
+    for (int round = 0; round < 8; round++) {
+        for (int i = 0; i < 3; i++) t = press("letter", t, (const char *[]){ "t", "e", "a" }[i], (int[]){ 17, 14, 0 }[i]) + 180 + chance(50);
+        t = press("add", t, "\r", 36) + 300 + chance(50);
+    }
+    // A ticked to-do stays for a moment before it leaves the list, and the next one moves up.
+    for (int i = 0; i < 8; i++) t = click("tick", t, 265, 120) + 1200 + chance(50);
+    t = press("find", t, "f", 3) + 400;
+    for (int round = 0; round < 3; round++) {
+        for (int i = 0; i < 4; i++) t = press("search", t, (const char *[]){ "m", "i", "l", "k" }[i], (int[]){ 46, 34, 37, 40 }[i]) + 220 + chance(50);
+        for (int i = 0; i < 4; i++) t = press("clear", t, "\x7f", 51) + 180 + chance(50);
+    }
+}
+// Five seconds through All, back and forth: 240 small steps a second, so that every frame has something new to show.
+static void plan_scroll(void) {
+    double t = click("all", 100, 90, 193) + 900;
+    for (int i = 0; i < 1200; i++) steps[step_count++] = (Step){ .what = "wheel", .at = t + i / 0.24, .wheel = i / 240 % 2 ? 5 : -5 };
+}
+
+static void wait_until(double ms) {
+    static mach_timebase_info_data_t base;
+    if (!base.denom) mach_timebase_info(&base);
+    mach_wait_until((uint64_t)(ms * 1e6) * base.denom / base.numer);
+}
+
+static void post(Step *s, double due, NSInteger number, double tall) {
+    double time = due / 1000;
+    NSPoint at = NSMakePoint(s->x, tall - s->y);
+    if (s->wheel) {
+        CGEventRef raw = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, s->wheel);
+        NSEvent *e = [NSEvent eventWithCGEvent:raw];
+        CFRelease(raw);
+        [NSApp postEvent:e atStart:NO];
+    } else if (s->text) {
+        NSString *text = @(s->text);
+        [NSApp postEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:at modifierFlags:!strcmp(s->what, "find") ? NSEventModifierFlagCommand : 0
+            timestamp:time windowNumber:number context:nil characters:text charactersIgnoringModifiers:text isARepeat:NO keyCode:s->key] atStart:NO];
+    } else {
+        [NSApp postEvent:[NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:at modifierFlags:0 timestamp:time
+            windowNumber:number context:nil eventNumber:0 clickCount:1 pressure:0] atStart:NO];
+    }
+}
+
+static void finish_up(void);
+static NSInteger number;
+static double tall;
+
+// On a thread of its own: were the main thread busy, a timer there would come late and hide just that.
+static void *play(void *_) {
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    double from = now();
+    for (int i = 0; i < step_count; i++) {
+        @autoreleasepool {
+            Step *s = &steps[i];
+            double due = from + s->at;
+            if (!s->wheel && !s->text) {
+                // A finger holds the button for a moment. What counts is when it lets go.
+                wait_until(due - 60);
+                [NSApp postEvent:[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSMakePoint(s->x, tall - s->y) modifierFlags:0
+                    timestamp:now() / 1000 windowNumber:number context:nil eventNumber:0 clickCount:1 pressure:1] atStart:NO];
+            }
+            wait_until(due);
+            events[i].what = s->what;
+            events[i].due = due;
+            event_count = i + 1;
+            post(s, due, number, tall);
+        }
+    }
+    wait_until(now() + 1200);
+    dispatch_async(dispatch_get_main_queue(), ^{ finish_up(); });
+    return NULL;
+}
+
+static void start(void) {
+    planned = true;
+    aim = main_window();
+    number = aim.windowNumber;
+    tall = aim.contentView.bounds.size.height;
+    // Only now, because it isn't needed for the launch and would cost it time.
+    id<MTLCommandBuffer> buffer = [[surface.device newCommandQueue] commandBuffer];
+    commit = (void *)swap(object_getClass(buffer), @selector(commit), (IMP)see_commit);
+    if (scroll) {
+        CGEventRef raw = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, 1);
+        Class class = object_getClass([NSEvent eventWithCGEvent:raw]);
+        CFRelease(raw);
+        window_of = (void *)swap(class, @selector(window), (IMP)see_window);
+        number_of = (void *)swap(class, @selector(windowNumber), (IMP)see_number);
+        place_of = (void *)swap(class, @selector(locationInWindow), (IMP)see_place);
+        plan_scroll();
+    } else plan_input();
+    pthread_t thread;
+    pthread_create(&thread, NULL, play, NULL);
+    pthread_detach(thread);
+}
+
+// MARK: the loop of Ding
+
+static void after(double ms, dispatch_block_t what) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * NSEC_PER_MSEC), dispatch_get_main_queue(), what); }
+
+static NSEvent *(*next)(id, SEL, NSEventMask, NSDate *, NSRunLoopMode, BOOL);
+static NSEvent *see_next(NSApplication *app, SEL name, NSEventMask mask, NSDate *until, NSRunLoopMode mode, BOOL take) {
+    if (!listening && complete >= 0 && app.active && app.keyWindow) {
+        listening = true;
+        mark("listening", now());
+        after(700, ^{ if (input || scroll) start(); else finish_up(); });
+    }
+    NSEvent *e = next(app, name, mask, until, mode, take);
+    if (!e || !planned) return e;
+    NSEventType type = e.type;
+    if (type != NSEventTypeKeyDown && type != NSEventTypeLeftMouseUp && type != NSEventTypeScrollWheel) return e;
+    static int turn;
+    // They come in the order they were sent. A wheel event has no time of its own to know it by.
+    if (turn < event_count && (type == NSEventTypeScrollWheel || fabs(e.timestamp * 1000 - events[turn].due) < .01)) {
+        events[turn].taken = now();
+        events[turn++].cpu = worked();
+    } else foreign++;
+    return e;
+}
+
+// MARK: the end
+
+static void finish_up(void) {
+    static bool done;
+    if (done) return;
+    done = true;
+    const char *log = getenv("DING_SPEED_LOG");
+    char part[1024];
+    snprintf(part, sizeof part, "%s.part", log);
+    FILE *f = fopen(part, "w");
+    if (!f) return;
+    NSWindow *window = main_window();
+    fprintf(f, "window %d %d %d %d %.0f %.0f %ld\n", NSApp.active, window.isKeyWindow, (window.occlusionState & NSWindowOcclusionStateVisible) != 0,
+        foreign, surface.drawableSize.width, surface.drawableSize.height, (long)window.screen.maximumFramesPerSecond);
+    for (int i = 0; i < MIN(mark_count, MARKS); i++) fprintf(f, "mark %s %.4f\n", marks[i].name, marks[i].at);
+    int count = MIN(frame_count, FRAMES);
+    for (int i = 0; i < count; i++) {
+        Frame *x = &frames[i];
+        fprintf(f, "frame %d %.4f %.4f %.4f %.4f %.4f %.4f %.4f\n", i, x->asked, x->got, x->committed, x->cpu, x->gpu_from, x->gpu_to, x->shown);
+    }
+    for (int i = 0; i < event_count; i++) fprintf(f, "event %s %.4f %.4f %.4f\n", events[i].what, events[i].due, events[i].taken, events[i].cpu);
+    fprintf(f, "end %.4f\n", now());
+    fclose(f);
+    rename(part, log);
+}
+
+__attribute__((constructor)) static void load(void) {
+    const char *kind = getenv("DING_SPEED");
+    if (!kind || !getenv("DING_SPEED_LOG") || !getenv("DING_HOME")) return;
+    double at = now();
+    // Ding's own child processes start without it.
+    unsetenv("DYLD_INSERT_LIBRARIES");
+    signposts = os_log_create("local.ding.speed", "launch");
+    struct proc_bsdinfo me;
+    struct timeval wall_now;
+    gettimeofday(&wall_now, NULL);
+    double same = now();
+    if (proc_pidinfo(getpid(), PROC_PIDTBSDINFO, 0, &me, sizeof me) == sizeof me) {
+        mark("process", same - ((wall_now.tv_sec - (double)me.pbi_start_tvsec) * 1000 + (wall_now.tv_usec - (double)me.pbi_start_tvusec) / 1000));
+    }
+    mark("loaded", at);
+    input = strstr(kind, "input");
+    scroll = strstr(kind, "scroll");
+    srand48(atol(getenv("DING_SPEED_SEED") ?: "1"));
+
+    finish = (void *)swap(NSApplication.class, @selector(finishLaunching), (IMP)see_finish);
+    next = (void *)swap(NSApplication.class, @selector(nextEventMatchingMask:untilDate:inMode:dequeue:), (IMP)see_next);
+    order = (void *)swap(NSWindow.class, @selector(makeKeyAndOrderFront:), (IMP)see_order);
+    set_device = (void *)swap(CAMetalLayer.class, @selector(setDevice:), (IMP)see_device);
+    drawable = (void *)swap(CAMetalLayer.class, @selector(nextDrawable), (IMP)see_drawable);
+    // Should anything never happen, the notes still get out.
+    after(input || scroll ? 60000 : 8000, ^{ finish_up(); });
+    mark("ding", now());
+}

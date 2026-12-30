@@ -1,0 +1,560 @@
+/// The speed test: opens Ding many times and measures it. ./tools/speed.sh prepares everything and runs this.
+///   ding.speed.main -- run DIR SEED full|quick BUILD..   launches, and keeps in DIR what was seen
+///   ding.speed.main -- read DIR RESULTS                  works out the numbers and adds them to RESULTS
+/// BUILD is name,version,commit,date,path of Ding.app,path of Ding.dmg. "now" comes first, then "before", if there is one.
+namespace ding.speed
+
+/// One launch: what is opened, with how many to-dos, and what is watched.
+pub struct Job { pub build: u64, pub kind: str, pub todos: u64, pub listener: bool }
+
+pub const BOOKS: [u64; 2] = [100, 5000]
+
+/// How often each kind is opened for each build and book.
+@derive(Copy) struct Plan { launches: u64, most: u64, listened: u64, blind: u64, input: u64, seen: u64, scroll: u64, rest: u64 }
+const FULL: Plan = Plan { launches: 60, most: 120, listened: 20, blind: 20, input: 10, seen: 2, scroll: 6, rest: 5 }
+const QUICK: Plan = Plan { launches: 3, most: 3, listened: 2, blind: 2, input: 1, seen: 1, scroll: 1, rest: 1 }
+const WARM: u64 = 3
+/// Programs waiting for a processor on average over the last minute, above which the Mac counts as busy.
+const QUIET: f64 = 5.0
+
+fn repeat(mut to: Vec<ding.speed.Job>, times: u64, build: u64, kind: str, todos: u64, listener: bool) {
+    for _ in 0..times { to.push(ding.speed.Job { build, kind: kind.clone(), todos, listener }) }
+}
+
+/// A book with `n` made-up to-dos, the same every time but for the day. An Inbox and lists with a bit of everything, and nothing that rings.
+pub fn book(n: u64, today: i64) -> ding.Book {
+    let b = ding.Book.new()
+    b.prefs = ding.Prefs { sound: false, notify: false, add_on_top: false }
+    let lists = ["Groceries", "Home", "Work", "Reading", "Trips", "Garden", "Gifts", "Films", "Recipes", "Money", "Music", "Health", "Car", "School", "Friends", "Letters", "Repairs", "Photos", "Ideas"]
+    let count = if n <= 100 { 4 } else { lists.len() }
+    for i in 0..count { b.add_list(lists[i]) }
+    let titles = [
+        "Buy oat milk and bread", "Call the landlord about the boiler", "Küche streichen, zweimal weiß", "Answer Jonas about the offsite #work", "Book the ferry to Cacilhas"
+        "Water the plants", "Return the library books", "Plan the week", "Bring the bike to the workshop", "Write to Aunt Rosa"
+        "Pick up the parcel", "Renew the passport", "Bake a cake for Mia", "Clean the windows", "Pay the electricity bill"
+        "Find a present for Tom", "Take the coats to the cleaner's", "Print the holiday photos", "Order new filters", "Ask about the piano lessons"
+    ]
+    for i in 0..n {
+        let title = if i < titles.len() { titles[i].clone() } else { "${titles[i * 7 % titles.len()]} ${i / titles.len() + 1}" }
+        let t = ding.Todo { id: 0, list: i % (count + 1) + 1, title: move title, starred: i % 9 == 2, created: today * 1440 - 10 - i.to_i64() }
+        if i % 3 == 0 { t.due = .Some(today - 2 + (i % 59).to_i64()) }
+        if i % 7 == 6 { t.done_at = .Some(today * 1440 - i.to_i64()) }
+        if i % 4 == 0 { t.note = "Two coats, matt white. The good roller is in the cellar, behind the bikes, next to the box with the brushes and the café's old ladder." }
+        if i % 5 == 0 { for s in 0..4u64 { t.steps.push(ding.Step { id: 0, title: "Tape the skirting boards $s" }) } }
+        if i % 10 == 0 { t.comments.push(ding.Comment { id: 0, text: "The shop on the corner mixes colours until six.", at: today * 1440 }) }
+        b.add(move t)
+    }
+    b
+}
+
+// ---- Launching
+
+fn words(line: str) -> Vec<str> { std.text.split_whitespace(line) }
+fn num(text: str) -> f64 { std.num.parse_f64(text) ?? 0.0 }
+fn whole(text: str) -> u64 { std.num.parse_u64(text) ?? 0 }
+
+/// The value behind `name` in lines of a name and a value.
+fn value(text: str, name: str) -> str {
+    for line in text.lines() { if line.starts_with("$name ") { return line[name.len() + 1..line.len()].trim() } }
+    ""
+}
+
+fn ask(program: str, args: [str]) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args { cmd.args.push(a.clone()) }
+    match try std.sys.Process.run_status(cmd) {
+        .Ok(out) => out.stdout.trim()
+        .Err(_) => ""
+    }
+}
+
+fn state(dir: str) -> str needs { std.sys.Process } { ask(std.path.join(dir, "../open"), ["state"]) }
+
+fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+/// Waits until nobody has touched the Mac for `seconds` and nothing is being built on it, so that no test window comes up
+/// under anyone's hands and no other work is measured along with Ding.
+fn wait_for_quiet(dir: str, seconds: f64) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
+    let trial = std.sys.Env.var("DING_SPEED_TRIAL") is .Some(_)
+    let told = false
+    while true {
+        let now = state(dir)
+        let busy = value(now, "busy")
+        if num(value(now, "idle")) >= seconds && value(now, "running") == "0" && (trial || busy == "" && num(value(now, "load")) < QUIET) { return }
+        if !told { say("Waiting: nobody may use this Mac for ${seconds.to_u64()} seconds, no other Ding may be open, and nothing else may keep it busy (load ${value(now, "load")} $busy). Ding will open in front again and again.") }
+        told = true
+        std.sys.Clock.sleep(std.time.seconds(5))
+    }
+}
+
+/// Opens Ding once and keeps what was seen. False when somebody used the Mac meanwhile or something else kept it busy, so that it doesn't count.
+fn launch(dir: str, id: str, job: ding.speed.Job, app: str, at: str, seed: u64, books: [str]) -> bool needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, ding.speed.Trouble } {
+    let home = std.path.join(dir, "home")
+    std.sys.Fs.make_dir_all(home)?
+    std.sys.Fs.write_atomic(std.path.join(home, "ding.json"), books[if job.todos == BOOKS[0] { 0 } else { 1 }])?
+    let log = std.path.join(dir, "$id.log")
+    let cmd = std.sys.command(std.path.join(dir, "../open"))
+    cmd.args = [app.clone(), home.clone(), job.kind.clone(), log.clone(), "$seed", at.clone(), if job.listener { std.path.join(dir, "../watch.dylib") } else { "-" }]
+    let out = std.sys.Process.run_status(cmd)?
+    // Another Ding is open, somebody uses the Mac, or something else keeps it busy.
+    for code in [4u8, 7, 8] { if out.status == (std.sys.Exit.Code { code }) { return false } }
+    if out.status != (std.sys.Exit.Code { code: 0 }) { fail ding.speed.Trouble { what: "$id: ${out.stderr.trim()}" } }
+    if value(out.stdout, "touched") == "1" || value(out.stdout, "disturbed") != "0" { return false }
+    let front = words(value(out.stdout, "front"))
+    if front.len() != 2 || front[0] != "1" { fail ding.speed.Trouble { what: "$id: Ding didn't come to the front." } }
+    if front[1] != at && at != "0,0,0,0" { fail ding.speed.Trouble { what: "$id: the window came up at ${front[1]}, not at $at." } }
+    if job.listener && !std.sys.Fs.exists(log)? { fail ding.speed.Trouble { what: "$id: the listener wrote nothing." } }
+    std.sys.Fs.write_atomic(std.path.join(dir, "$id.out"), out.stdout)?
+    if job.kind.starts_with("input") {
+        // Every Return and every click has to have done something.
+        let after = std.json.decode<ding.Book>(std.sys.Fs.read_text(std.path.join(home, "ding.json")) ?? "") ?? ding.Book.new()
+        let done = after.todos.filter({ t => t.done_at is .Some(_) }).len()
+        let was = job.todos / 7
+        if after.todos.len() != job.todos + 8 || done != was + 8 { fail ding.speed.Trouble { what: "$id: ${after.todos.len()} to-dos and $done ticked afterwards, not ${job.todos + 8} and ${was + 8}." } }
+    }
+    true
+}
+
+@derive(Show) pub struct Trouble { what: str }
+
+fn run(args: [str]) needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, ding.speed.Trouble } {
+    let dir = args[0].clone()
+    let seed = whole(args[1])
+    let quick = args[2] == "quick"
+    let plan = if quick { QUICK } else { FULL }
+    let builds: Vec<Vec<str>> = []
+    for i in 3..args.len() { builds.push(args[i].split(",")) }
+    std.sys.Fs.make_dir_all(dir)?
+    let now = state(dir)
+    if value(now, "seen") != "1" { fail ding.speed.Trouble { what: "The screen is locked or asleep." } }
+    if value(now, "capture") != "1" { fail ding.speed.Trouble { what: "Your terminal may not record the screen, which is how Ding's window is timed. See System Settings, Privacy & Security." } }
+    if value(now, "running") != "0" { fail ding.speed.Trouble { what: "Ding is running. Quit it first." } }
+    if value(now, "mains") != "1" || value(now, "saving") != "0" { fail ding.speed.Trouble { what: "Plug the Mac in and turn Low Power Mode off." } }
+    if value(now, "thermal") != "0" { fail ding.speed.Trouble { what: "The Mac is hot. Let it cool down." } }
+    let (today, _) = ding.host.clock()
+    let books = [std.json.encode(book(BOOKS[0], today)), std.json.encode(book(BOOKS[1], today))]
+    let rng = std.rand.seeded(seed)
+    let began = std.sys.Clock.now()
+
+    // Warm up. The first launch also says where the window comes up.
+    wait_for_quiet(dir, if quick { 15.0 } else { 30.0 })
+    let at = "0,0,0,0"
+    for b in builds {
+        for i in 0..WARM {
+            let job = ding.speed.Job { build: 0, kind: "blind", todos: BOOKS[i % 2], listener: false }
+            while !launch(dir, "warm", job, b[4], at, 0, books)? { wait_for_quiet(dir, 30.0) }
+            at = words(value(std.sys.Fs.read_text(std.path.join(dir, "warm.out")) ?? "", "front"))[1].clone()
+        }
+    }
+
+    let jobs: Vec<ding.speed.Job> = []
+    for b in 0..builds.len() {
+        for todos in BOOKS {
+            repeat(mut jobs, plan.launches, b, "launch", todos, false)
+            repeat(mut jobs, plan.listened, b, "launch", todos, true)
+            repeat(mut jobs, plan.blind, b, "blind", todos, true)
+            repeat(mut jobs, plan.input, b, "input", todos, true)
+            repeat(mut jobs, plan.seen, b, "input-seen", todos, true)
+            repeat(mut jobs, plan.scroll, b, "scroll", todos, true)
+            repeat(mut jobs, plan.rest, b, "rest", todos, false)
+        }
+    }
+    rng.shuffle(mut jobs)
+    repeat(mut jobs, 1, 0, "film", BOOKS[0], false)
+
+    let list = ""
+    let repeated: u64 = 0
+    let ready: Map<str, Vec<f64>> = Map.new()
+    let i: u64 = 0
+    while i < jobs.len() {
+        let job = ding.speed.Job { build: jobs[i].build, kind: jobs[i].kind.clone(), todos: jobs[i].todos, listener: jobs[i].listener }
+        let id = "${1000 + i}"
+        while !launch(dir, id, job, builds[job.build][4], at, rng.next() % 1_000_000, books)? {
+            repeated += 1
+            wait_for_quiet(dir, 30.0)
+        }
+        list.push("$id ${builds[job.build][0]} ${job.kind} ${job.todos} ${if job.listener { "1" } else { "0" }}\n")
+        if job.kind == "launch" && !job.listener {
+            let cell = "${job.build} ${job.todos}"
+            let had = ready.lookup(cell) ?? []
+            had.push(seen(std.sys.Fs.read_text(std.path.join(dir, "$id.out")) ?? "")?.1)
+            ready.insert(move cell, move had)
+        }
+        i += 1
+        if i % 20 == 0 { say("$i of ${jobs.len()}") }
+        // Enough launches is when the interval of the median lies within 5 % of it, for every build and book.
+        if i == jobs.len() {
+            let more: Vec<ding.speed.Job> = []
+            for (cell, xs) in ready.entries() {
+                let parts = words(cell)
+                let (lo, hi) = interval(alone(xs), seed)
+                let mid = median(xs)
+                if (std.f64.max(hi - mid, mid - lo) > mid * 0.05) && xs.len() + 10 <= plan.most { repeat(mut more, 10, whole(parts[0]), "launch", whole(parts[1]), false) }
+            }
+            rng.shuffle(mut more)
+            for j in move more { jobs.push(move j) }
+        }
+    }
+    let then = state(dir)
+    let about = ""
+    for (name, text) in [
+        ("seed", "$seed"), ("quick", "$quick"), ("repeated", "$repeated"), ("minutes", "${(std.sys.Clock.now() - began) / 60_000_000_000}")
+        ("date", std.time.format_date(std.time.civil_from_days(today))), ("model", ask("/usr/sbin/sysctl", ["-n", "hw.model"]))
+        ("chip", ask("/usr/sbin/sysctl", ["-n", "machdep.cpu.brand_string"])), ("cores", ask("/usr/sbin/sysctl", ["-n", "hw.ncpu"]))
+        ("memory", ask("/usr/sbin/sysctl", ["-n", "hw.memsize"]))
+        ("macos", "${ask("/usr/bin/sw_vers", ["-productVersion"])} (${ask("/usr/bin/sw_vers", ["-buildVersion"])})")
+        ("hardware", hardware(ask("/usr/sbin/system_profiler", ["SPHardwareDataType"])))
+        ("hz", value(now, "hz")), ("display", "${value(now, "wide")} × ${value(now, "tall")}"), ("mains", value(now, "mains"))
+        ("thermal_from", value(now, "thermal")), ("thermal_to", value(then, "thermal")), ("load_from", value(now, "load")), ("load_to", value(then, "load"))
+    ] { about.push("$name $text\n") }
+    for i in 3..args.len() { about.push("build ${args[i]}\n") }
+    std.sys.Fs.write_atomic(std.path.join(dir, "jobs.txt"), list)?
+    std.sys.Fs.write_atomic(std.path.join(dir, "about.txt"), about)?
+}
+
+fn hardware(text: str) -> str {
+    for line in text.lines() { if line.contains("Model Name:") { return line.split(":")[1].trim() } }
+    "Mac"
+}
+
+// ---- Reading
+
+/// When the window was first there and when it was complete, both in ms after the request, as seen on the display.
+fn seen(out: str) -> (f64, f64) fails { ding.speed.Trouble } {
+    let from = num(value(out, "request"))
+    let first: Option<f64> = .None
+    for line in out.lines() {
+        let w = words(line)
+        if w.len() != 5 || w[0] != "seen" || num(w[3]) < 0.5 { continue }
+        let at = num(w[1]) - from
+        if first is .None { first = .Some(at) }
+        // A thousandth of the window may still differ, such as a caret.
+        if num(w[4]) <= 0.001 { return (first ?? at, at) }
+    }
+    fail ding.speed.Trouble { what: "Ding's window was never seen complete." }
+}
+
+/// One line of notes about a frame, all in ms.
+@derive(Copy) struct Shot { asked: f64, committed: f64, cpu: f64, shown: f64 }
+struct Key { what: str, due: f64, taken: f64, cpu: f64 }
+
+fn shots(log: str) -> Vec<ding.speed.Shot> {
+    let all: Vec<ding.speed.Shot> = []
+    for line in log.lines() {
+        let w = words(line)
+        if w.len() == 9 && w[0] == "frame" { all.push(ding.speed.Shot { asked: num(w[2]), committed: num(w[4]), cpu: num(w[5]), shown: num(w[8]) }) }
+    }
+    all
+}
+fn keys(log: str) -> Vec<ding.speed.Key> {
+    let all: Vec<ding.speed.Key> = []
+    for line in log.lines() {
+        let w = words(line)
+        if w.len() == 5 && w[0] == "event" { all.push(ding.speed.Key { what: w[1].clone(), due: num(w[2]), taken: num(w[3]), cpu: num(w[4]) }) }
+    }
+    all
+}
+
+const INPUTS: [str; 4] = ["letter", "add", "tick", "search"]
+
+/// Samples by what was measured, build and book, in one pile per launch.
+struct Heap { cells: std.OrderedMap<str, Vec<Vec<f64>>>, raw: str }
+
+fn put(mut heap: ding.speed.Heap, job: [str], what: str, xs: [f64]) {
+    if xs.len() == 0 { return }
+    let cell = "$what ${job[1]} ${job[3]}"
+    let had = heap.cells.get_cloned(cell) ?? []
+    had.push(sorted(xs))
+    heap.cells.insert(move cell, move had)
+    for x in xs { heap.raw.push("${job[0]},${job[1]},${job[2]},${job[3]},${job[4]},$what,${round(x)}\n") }
+}
+
+/// Each sample as that of a launch of its own.
+fn alone(xs: [f64]) -> Vec<Vec<f64>> {
+    let out: Vec<Vec<f64>> = []
+    for x in xs { out.push(Vec.filled(1, x)) }
+    out
+}
+
+fn cell(heap: ding.speed.Heap, what: str, build: str, todos: u64) -> Vec<Vec<f64>> { heap.cells.get_cloned("$what $build $todos") ?? [] }
+
+const MB: f64 = 1048576.0
+
+fn unit_of(what: str) -> str {
+    if what.starts_with("memory") { "MB" } else if what == "cpu.idle" { "%" } else if what == "wakeups.idle" { "per s" } else if what == "scroll.hitch" { "ms/s" } else { "ms" }
+}
+
+fn read(dir: str, to: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, ding.speed.Trouble } {
+    let about = std.sys.Fs.read_text(std.path.join(dir, "about.txt"))?
+    let seed = whole(value(about, "seed"))
+    let hz = whole(value(about, "hz"))
+    let budget = 1000.0 / hz.to_f64()
+    let heap = ding.speed.Heap { cells: std.OrderedMap.new(), raw: "launch,build,kind,todos,listener,what,value\n" }
+    let scrolls: Vec<ding.speed.Scroll> = []
+    let traces: Vec<ding.speed.Trace> = []
+    let marks: Vec<(u64, f64, Vec<ding.speed.Mark>)> = []
+    let stills: Vec<ding.speed.Still> = []
+    let unreported: u64 = 0
+    let (used, loads): (Vec<f64>, Vec<f64>) = ([], [])
+
+    // The launches with keys seen by both clocks come first, because all others need the difference.
+    let apart: Vec<f64> = []
+    let jobs: Vec<Vec<str>> = []
+    let listed = std.sys.Fs.read_text(std.path.join(dir, "jobs.txt"))?
+    for both in [true, false] {
+        for line in listed.lines() {
+            let job = words(line)
+            if job.len() == 5 && (job[2] == "input-seen") == both { jobs.push(move job) }
+        }
+    }
+    for job in jobs {
+        let out = std.sys.Fs.read_text(std.path.join(dir, "${job[0]}.out"))?
+        let log = if job[4] == "1" { std.sys.Fs.read_text(std.path.join(dir, "${job[0]}.log"))? } else { "" }
+        let todos = whole(job[3])
+        let from = num(value(out, "request"))
+        let busy = words(value(out, "use"))
+        used.push(num(busy[0]) * 100.0)
+        loads.push(num(busy[2]))
+        for (what, x) in [("mac.use", used[used.len() - 1]), ("mac.load", loads[loads.len() - 1])] {
+            heap.raw.push("${job[0]},${job[1]},${job[2]},${job[3]},${job[4]},$what,${round(x)}\n")
+        }
+        if job[4] == "1" {
+            let w = words(value(log, "window"))
+            if w.len() < 7 || w[0] != "1" || w[1] != "1" || w[2] != "1" { fail ding.speed.Trouble { what: "${job[0]}: Ding wasn't active, or couldn't be seen." } }
+            if w[3] != "0" { fail ding.speed.Trouble { what: "${job[0]}: keys or clicks came from somebody else." } }
+        }
+        if job[2] == "launch" || job[2] == "blind" {
+            let path: Vec<ding.speed.Mark> = []
+            for l in log.lines() {
+                let w = words(l)
+                if w.len() == 3 && w[0] == "mark" { path.push(ding.speed.Mark { name: w[1].clone(), at: round(num(w[2]) - from) }) }
+            }
+            if job[2] == "blind" {
+                for m in path { if m.name == "draw-complete" { put(mut heap, job, "blind.draw", [m.at]) } }
+                continue
+            }
+            let (first, ready) = seen(out)?
+            let ahead = median(apart)
+            let (first, ready) = (first + ahead, ready + ahead)
+            if job[4] == "0" {
+                put(mut heap, job, "launch.first", [first])
+                put(mut heap, job, "launch.ready", [ready])
+                continue
+            }
+            // With the listener it is also known when Ding asked for input. Complete on the display always came later, or this says so.
+            for m in path {
+                put(mut heap, job, "mark.${m.name}", [m.at])
+                if m.name == "listening" { put(mut heap, job, "listened.ready", [std.f64.max(m.at, ready)]) }
+            }
+            path.push(ding.speed.Mark { name: "first", at: round(first) })
+            path.push(ding.speed.Mark { name: "ready", at: round(ready) })
+            path.sort_by({ (a: ding.speed.Mark, b: ding.speed.Mark) -> Ordering => if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { .Equal } })
+            if job[1] == "now" && todos == BOOKS[0] { marks.push((whole(job[0]), ready, move path)) }
+        } else if job[2].starts_with("input") {
+            let all = shots(log)
+            let presses = keys(log)
+            for what in INPUTS {
+                let (total, work): (Vec<f64>, Vec<f64>) = ([], [])
+                for k in 0..presses.len() {
+                    let key: view ding.speed.Key = presses[k]
+                    if key.what != what { continue }
+                    if key.taken == 0.0 { fail ding.speed.Trouble { what: "${job[0]}: Ding never took a $what." } }
+                    let until = if k + 1 < presses.len() { presses[k + 1].due } else { key.due + 1000.0 }
+                    let answered = false
+                    for s in all {
+                        if s.asked < key.taken || s.asked > until { continue }
+                        if !answered { work.push(s.cpu - key.cpu) }
+                        answered = true
+                        if s.shown > 0.0 {
+                            total.push(s.shown - key.due)
+                            break
+                        }
+                        unreported += 1
+                    }
+                    if total.len() != work.len() || !answered { fail ding.speed.Trouble { what: "${job[0]}: nothing on the display answered a $what." } }
+                    if job[2] == "input-seen" {
+                        for l in out.lines() {
+                            let w = words(l)
+                            if w.len() >= 3 && w[0] == "seen" && num(w[1]) > key.due && num(w[2]) > 0.0001 {
+                                apart.push(total[total.len() - 1] + key.due - num(w[1]))
+                                break
+                            }
+                        }
+                    }
+                }
+                if job[2] == "input" {
+                    put(mut heap, job, "input.$what", total)
+                    put(mut heap, job, "input.$what.work", work)
+                }
+            }
+            put(mut heap, job, "memory.used", [num(words(value(out, "end"))[2]) / MB])
+        } else if job[2] == "scroll" {
+            let wheel = keys(log).filter({ k => k.what == "wheel" })
+            let (start, stop) = (wheel[0].due + 100.0, wheel[wheel.len() - 1].due)
+            let on = shots(log).filter({ s => s.shown > start && s.shown < stop })
+            on.sort_by({ (a: ding.speed.Shot, b: ding.speed.Shot) -> Ordering => if a.shown < b.shown { .Less } else if a.shown > b.shown { .Greater } else { .Equal } })
+            let shown = on.map({ s => s.shown })
+            let h = hitches(shown, on.map({ s => s.shown - s.committed }), budget)
+            put(mut heap, job, "scroll.hitch", [h.ratio])
+            let stayed: Vec<f64> = []
+            for i in 1..shown.len() { stayed.push(round(shown[i] - shown[i - 1])) }
+            put(mut heap, job, "scroll.frame", stayed)
+            let known = false
+            for s in mut scrolls {
+                if s.build != job[1] || s.todos != todos { continue }
+                known = true
+                s.frames += stayed.len()
+                s.commit += h.commit
+                s.render += h.render
+            }
+            if !known { scrolls.push(ding.speed.Scroll { build: job[1].clone(), todos, budget: round(budget), stayed: move stayed, frames: shown.len() - 1, commit: h.commit, render: h.render }) }
+        } else if job[2] == "rest" {
+            let mb: Vec<f64> = []
+            let late: Vec<f64> = []
+            let ends: Vec<(f64, f64, f64)> = []
+            let peak: f64 = 0.0
+            for l in out.lines() {
+                let w = words(l)
+                if w.len() != 6 || w[0] != "rest" { continue }
+                let at = num(w[1]) - from
+                mb.push(std.f64.round(num(w[2]) / MB * 10.0) / 10.0)
+                peak = std.f64.max(peak, num(w[3]) / MB)
+                if at < 10_000.0 { continue }
+                late.push(num(w[2]) / MB)
+                ends.push((at, num(w[4]), num(w[5])))
+            }
+            let (a, z) = (ends[0], ends[ends.len() - 1])
+            put(mut heap, job, "memory.idle", [median(late)])
+            put(mut heap, job, "memory.peak", [peak])
+            put(mut heap, job, "cpu.idle", [(z.1 - a.1) / (z.0 - a.0) * 100.0])
+            put(mut heap, job, "wakeups.idle", [(z.2 - a.2) / (z.0 - a.0) * 1000.0])
+            if !traces.any({ t => t.build == job[1] && t.todos == todos }) { traces.push(ding.speed.Trace { build: job[1].clone(), todos, step: 0.5, mb: move mb }) }
+        } else if job[2] == "film" {
+            let i: u64 = 0
+            for l in out.lines() {
+                let w = words(l)
+                if w.len() != 5 || w[0] != "seen" { continue }
+                if num(w[3]) > 0.5 { stills.push(ding.speed.Still { at: round(num(w[1]) - from + median(apart)), image: "${job[0]}.log-$i.png" }) }
+                i += 1
+            }
+        }
+    }
+
+    let ahead = median(apart)
+    let clock = ding.speed.Clock { ahead: round(ahead), n: apart.len(), same: apart.filter({ x => std.f64.abs(x - ahead) <= 0.5 }).len() }
+    if clock.same * 10 < clock.n * 8 { fail ding.speed.Trouble { what: "The two clocks disagree: only ${clock.same} of ${clock.n} keys and clicks were $ahead ms apart." } }
+
+    let numbers: Vec<ding.speed.Number> = []
+    let gains: Vec<ding.speed.Gain> = []
+    let watching: Vec<ding.speed.Gain> = []
+    let builds: Vec<ding.speed.Build> = []
+    for l in about.lines() {
+        if !l.starts_with("build ") { continue }
+        let b = l.replace("build ", "").split(",")
+        let exe = std.path.join(b[4], "Contents/MacOS/ding")
+        builds.push(ding.speed.Build {
+            name: b[0].clone(), version: b[1].clone(), commit: b[2].clone(), date: b[3].clone()
+            exe_sha256: words(ask("/usr/bin/shasum", ["-a", "256", exe]))[0].clone()
+            dmg_sha256: words(ask("/usr/bin/shasum", ["-a", "256", b[5].clone()]))[0].clone()
+            dmg_bytes: whole(ask("/usr/bin/stat", ["-f", "%z", b[5].clone()]))
+            app_bytes: bytes_in(ask("/usr/bin/find", [b[4].clone(), "-type", "f", "-exec", "/usr/bin/stat", "-f", "%z", "{}", ";"]))
+        })
+    }
+    heap.cells.for_each({ name, groups =>
+        let w = words(name)
+        if w[0] != "blind.draw" && w[0] != "listened.ready" {
+            numbers.push(number(w[0], w[1], whole(w[2]), unit_of(w[0]), groups, seed))
+        }
+    })
+    for todos in BOOKS {
+        for n in numbers {
+            if n.build != "now" || n.todos != todos || n.what.starts_with("mark.") || n.what == "scroll.frame" { continue }
+            let was = cell(heap, n.what, "before", todos)
+            if was.len() > 0 { gains.push(compare(n.what, todos, was, cell(heap, n.what, "now", todos), seed)) }
+        }
+        watching.push(compare("listener", todos, cell(heap, "launch.ready", "now", todos), cell(heap, "listened.ready", "now", todos), seed))
+        watching.push(compare("eye", todos, cell(heap, "blind.draw", "now", todos), cell(heap, "mark.draw-complete", "now", todos), seed))
+    }
+    marks.sort_by({ (a: (u64, f64, Vec<ding.speed.Mark>), b: (u64, f64, Vec<ding.speed.Mark>)) -> Ordering => if a.1 < b.1 { .Less } else if a.1 > b.1 { .Greater } else { .Equal } })
+    let middle = marks[(marks.len() - 1) / 2].clone()
+
+    let results = try { std.json.decode<ding.speed.Results>(std.sys.Fs.read_text(to)?)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => ding.speed.Results {}
+        std.json.Bad { .. } => fail ding.speed.Trouble { what: "$to isn't a results file." }
+        e => fail e
+    }
+    let date = value(about, "date")
+    let id = "${builds[0].version}-${builds[0].commit}"
+    let raw = std.path.join(std.path.parent(to) ?? ".", "speed")
+    std.sys.Fs.make_dir_all(raw)?
+    for i in 0..stills.len() {
+        let name = "$id-$i.avif"
+        let _ = ask("/usr/bin/sips", ["-s", "format", "avif", "--resampleWidth", "1600", std.path.join(dir, stills[i].image), "--out", std.path.join(raw, name)])
+        stills[i].image = "speed/$name"
+    }
+    let run = ding.speed.Run {
+        id: id.clone()
+        date: move date
+        placeholder: value(about, "quick") == "true"
+        seed
+        minutes: whole(value(about, "minutes"))
+        machine: ding.speed.Machine {
+            model: value(about, "model"), name: value(about, "hardware"), chip: value(about, "chip"), cores: whole(value(about, "cores"))
+            memory_gb: whole(value(about, "memory")) / 1_073_741_824, macos: value(about, "macos"), display: value(about, "display"), hz
+            mains: value(about, "mains") == "1", thermal_from: whole(value(about, "thermal_from")), thermal_to: whole(value(about, "thermal_to"))
+            load_from: num(value(about, "load_from")), load_to: num(value(about, "load_to"))
+        }
+        builds: move builds
+        numbers: move numbers
+        gains: move gains
+        replay: ding.speed.Replay { launch: middle.0, todos: BOOKS[0], marks: middle.2.clone(), stills: move stills }
+        scrolls: move scrolls
+        traces: move traces
+        watching: move watching
+        clock
+        quiet: ding.speed.Quiet {
+            launches: used.len(), repeated: whole(value(about, "repeated"))
+            use_mid: round(median(used)), use_most: round(quantile(sorted(used), 1.0)), load_mid: round(median(loads)), load_most: round(quantile(sorted(loads), 1.0))
+        }
+        unreported
+        raw: "speed/$id.csv"
+    }
+    results.runs.retain({ r => r.id != id })
+    let known = run.numbers.filter({ n => n.what == "launch.ready" }).map({ n => "${n.build}, ${n.todos} to-dos: ${n.p50} ms [${n.lo}, ${n.hi}], ${n.n} launches" })
+    results.runs.push(move run)
+    std.sys.Fs.write_atomic(to, "${std.json.encode(results)}\n")?
+    std.sys.Fs.write_atomic(std.path.join(raw, "$id.csv"), heap.raw)?
+    for k in known { std.sys.Stdio.write_out("$k\n")? }
+}
+
+fn bytes_in(sizes: str) -> u64 {
+    let all: u64 = 0
+    for s in sizes.lines() { all += whole(s.trim()) }
+    all
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ding.host.Mac } {
+        let args = std.os.args()
+        try {
+            if args.len() >= 5 && args[0] == "run" { run(args.view_of()[1..args.len()])? } else if args.len() == 3 && args[0] == "read" { read(args[1], args[2])? } else {
+                say("How to use it is at the top of tools/speed.blood. Most of the time ./tools/speed.sh is what you want.")
+                return 64
+            }
+            0
+        } catch {
+            ding.speed.Trouble { what } => {
+                say(what)
+                1
+            }
+            std.sys.IoError { path, kind, .. } => {
+                say("$path: $kind")
+                1
+            }
+            std.Malformed { .. } => {
+                say("Something in the notes isn't text.")
+                1
+            }
+        }
+    }
+}
