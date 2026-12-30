@@ -18,12 +18,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . releases/shared.sh
+. releases/feeds.sh
+. releases/deploy-updates.sh
 # Another address is for rehearsals, with a stand-in for vercel.
 site=${ZONU_SITE:-https://zo.nu}
 usage() { echo "usage: ./site/deploy.sh [--dry-run]" >&2; exit 2; }
-dry=; as_live=; at=
+dry=; as_live=; at=; trial_channel=; trial_dir=
 while [ $# -gt 0 ]; do case $1 in
   --dry-run) dry=1 ;;
+  --trial)
+    [ -n "$dry" ] && [[ ${2:-} =~ ^(stable|nightly)$ ]] && [ -n "${3:-}" ] || usage
+    trial_channel=$2; trial_dir=$3; shift 2 ;;
   --as-live) as_live=1 ;;
   --at) shift; at=${1:-}; [ -n "$at" ] || usage ;;
   *) usage ;;
@@ -144,6 +149,7 @@ git show "$at:$list" > "$work/releases.json"
 # Whoever calls: nothing goes online that isn't recorded on GitHub.
 if [ -z "$dry" ]; then
   git merge-base --is-ancestor "$at" origin/main || fail "${at:0:7} isn't on GitHub's main."
+  git diff --quiet "$at" origin/main -- releases/updates || fail "GitHub's main has other update records. Run this again."
   git show "origin/main:$list" | cmp -s - "$work/releases.json" || fail "GitHub's main has another $list than ${at:0:7}. Run this again."
 fi
 # release.sh looks for them there, and so does what follows.
@@ -183,12 +189,29 @@ from=$work/pages; mkdir "$from"
 git archive "$pages" | tar -x -C "$from"
 # These pages may be older than the list. Then what it says about a version is the later word: tools/pages.blood.
 cmp -s "$work/releases.json" "$from/$list" || export ZONU_LIST_IS_NEWER=1
-cp "$work/releases.json" "$from/$list"
+# The first Nightly may still use the pages from before updates existed. Their
+# strict reader understands only the fields used by the human download pages.
+if [ ! -f "$from/releases/feeds.sh" ]; then
+  jq 'del(.retired, .releases[].update)' "$work/releases.json" > "$from/$list"
+else
+  cp "$work/releases.json" "$from/$list"
+fi
 [ ! -d "$link/.vercel" ] || cp -R "$link/.vercel" "$from/site/"
 # 9>&- for the same reason as in shared.sh.
 "$from/site/stamp.sh" 9>&-
 built=$from/build/site
 echo "$pages" > "$built/commit.txt"
+cmp -s "$work/releases.json" "$built/releases.json" || cp "$work/releases.json" "$built/releases.json"
+# Page commits predating the updater know neither the archive nor its headers.
+if [ ! -f "$from/releases/feeds.sh" ]; then
+  ./releases/fetch.sh "$built" "$work/releases.json"
+  if jq -e 'any(.releases[]; .update)' "$work/releases.json" >/dev/null; then
+    jq --slurpfile current site/vercel.json '.headers |= (map(select(.source != "/downloads/(.*)")) +
+      [$current[0].headers[] | select(.source | startswith("/downloads/") or startswith("/updates/"))])' "$built/vercel.json" > "$work/headers"
+    mv "$work/headers" "$built/vercel.json"
+  fi
+fi
+deploy_updates
 # Vercel's free plan takes 100 MB at a time.
 [ "$(du -sm "$built" | cut -f 1)" -lt 95 ] || stop "The site is over 95 MB, and Vercel takes 100. Old stable versions need another place now: releases/README.md."
 
@@ -200,18 +223,24 @@ if [ -n "$dry" ]; then
 fi
 
 # What matters most: the record, the commit, and each file that people download.
-must=$(cd "$built" && ls releases.json commit.txt ./*.dmg downloads/*.dmg | sed 's|^\./||')
+must=$(cd "$built" && { ls releases.json commit.txt ./*.dmg downloads/*.dmg | sed 's|^\./||'
+  for file in downloads/*.aar updates/*.txt; do if [ -f "$file" ]; then echo "$file"; fi; done
+})
 
 # Whether people get exactly those files. Names the ones that aren't right.
 served() {
-  local file got=$work/got; rm -rf "$got"; mkdir -p "$got/downloads"
+  local file got=$work/got; rm -rf "$got"; mkdir -p "$got/downloads" "$got/updates"
   for file in $must; do
     { [ "$(get "$file" "$got/$file" 2>/dev/null)" = 200 ] && cmp -s "$got/$file" "$built/$file"; } || echo "$file" >> "$got/wrong" &
   done
   wait
   [ ! -f "$got/wrong" ]
 }
-remember() { mkdir -p "$store/online"; cp "$built/releases.json" "$built/commit.txt" "$store/online/"; }
+remember() {
+  mkdir -p "$store/online"
+  cp "$built/releases.json" "$built/commit.txt" "$store/online/"
+  [ ! -d "$built/updates" ] || cp -R "$built/updates" "$store/online/"
+}
 
 if cmp -s "$work/live/releases.json" "$built/releases.json" && cmp -s "$work/live/commit.txt" "$built/commit.txt" && served; then
   remember
@@ -228,7 +257,7 @@ id=$(name_of "$staged") || fail "Vercel doesn't know $staged. The website is as 
 (cd "$link" && vercel api "/v6/deployments/$id/files" --raw) > "$work/files.json" || fail "Vercel doesn't list what was uploaded. The website is as it was."
 jq -r 'def flat($in): if .type == "directory" then ($in + .name + "/") as $in | .children[] | flat($in) else "\(.uid)  \($in)\(.name)" end;
   .[] | select(.name == "src") | .children[] | flat("")' "$work/files.json" > "$work/arrived"
-for file in $must; do grep -q "  $file\$" "$work/arrived" || fail "$file didn't arrive at Vercel. The website is as it was."; done
+for file in $must; do awk -v file="$file" '$2 == file { found=1 } END { exit !found }' "$work/arrived" || fail "$file didn't arrive at Vercel. The website is as it was."; done
 (cd "$built" && shasum -a 1 -c "$work/arrived") > "$work/compared" 2>&1 || { grep -v ': OK$' "$work/compared" >&2; fail "What arrived at Vercel is something else. The website is as it was."; }
 
 now=$(in_front) || fail "Vercel doesn't say which deployment is online. The website is as it was. Run this again."
@@ -243,4 +272,4 @@ for wait in ${ZONU_WAITS:-0 2 4 8 16}; do
 done
 echo "Not online as recorded:" >&2; cat "$work/got/wrong" >&2
 [ "$before" != none ] || fail "Run this again. If it stays so, look at Vercel whether $address belongs to the project zonu."
-fail "Run this again. If it stays so: cd site && vercel rollback"
+fail "Run this again. If it stays so, inspect the deployment. Never promote an older update feed."

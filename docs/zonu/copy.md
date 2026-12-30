@@ -14,13 +14,25 @@ and speed tools, never by hand.
   rule for animations. It never stands next to a measured time.
 - Nothing about focus as health or getting more done. Quick Add gives you your sentence back, that's all.
 
-| | English | German, for later |
+| | English | German |
 | --- | --- | --- |
 | Headline | Open in no time. | Im Nu offen. |
 | Strapline | A tiny, fast to-do list for the Mac. | |
 | Tagline | Small, fast, and yours. | Klein, schnell und deins. |
 
-German is kept here only. There is no German site or app.
+The app speaks German since the version after 0.2.0; the site doesn't yet. The headline and the tagline stand on the site only, so their German
+waits here.
+
+### German
+
+Every text of the app stands in `core/words.blood`, the English and the German on one line. German is written anew, not translated word for word.
+
+- Swiss Standard German: always **ss**, quotes like «this», a space that doesn't break before "…", 5’000, 17:30.
+- **du**, never "Sie". Short, warm, and how people talk: "Hak das hier ab und hör hin".
+- A to-do is a **To-do**, plural **To-dos**. You **hakst** one **ab**; it's then **erledigt**. A subtask is a **Schritt**, the Inbox the
+  **Eingang**, a star a **Stern**, Quick Add the **Schnelleingabe**. A backup is a **Backup**, and what is kept
+  before a restore is called **Vor dem Wiederherstellen**.
+- Menus and buttons take Apple's own words where it has some: Ablage, Widerrufen, Einsetzen, Einstellungen.
 
 ## Search and link preview
 
@@ -260,6 +272,16 @@ A new book opens in the Inbox with Night lake behind it. No welcome window.
 - It takes the place of "Drag a to-do onto a list on the left to move it", which people find out by themselves.
 
 Lists stay: Groceries (Bread, Coffee beans, Apples), Movies to watch (Paddington 2, Good Bye, Lenin!), Work (Plan the week).
+
+In German:
+
+1. Hak das hier ab und hör hin
+2. Tipp oben «Morgen Grosi anrufen» ein ★
+3. Doppelklick auf ein To-do: für Datum, Schritte oder Notiz *(due today)*
+4. Drück ⌃⌥W in einer anderen App und schreib ein To-do auf
+5. Such dir unten bei «Bild» ein anderes aus
+
+Einkauf (Brot, Kaffeebohnen, Äpfel), Filme für später (Paddington 2, Good Bye, Lenin!), Arbeit (Die Woche planen).
 
 ### About
 

@@ -5,7 +5,7 @@ There are two versions of Zonu to download.
 |               | Zonu (stable)                           | Zonu Nightly                                      |
 | ------------- | --------------------------------------- | ------------------------------------------------- |
 | Built from    | an annotated tag `vX.Y.Z`               | the newest commit on `main`                       |
-| Goes online   | when somebody decides so                | when `main` has something new and the checks pass |
+| Goes online   | when somebody decides so                | by hand, after changes on `main` |
 | Version       | `0.2.0`                                 | `0.2.0-nightly.20261230+abc1234`, before `0.2.0`  |
 | Identifier    | `nu.zo.app`                             | `nu.zo.app.nightly`                               |
 | To-dos        | `~/Library/Application Support/Zonu`    | `~/Library/Application Support/Zonu Nightly`      |
@@ -22,6 +22,8 @@ moves only the stable one's, and `ZONU_NIGHTLY_HOME` only the nightly's.
     ./releases/release.sh publish stable v0.2.0
     ./releases/release.sh rollback stable v0.2.0      # withdraw this one for the one before it
     ./releases/release.sh rollback nightly 0.2.0-nightly.20261230+abc1234
+    ./releases/release.sh refresh stable             # renew the signed feed after switch-on
+    ./releases/release.sh refresh nightly
 
 `publish` does what `build` and `verify` do, if that hasn't happened yet. Both also work alone. Publishing works only from
 a clean and up-to-date copy of GitHub's `main`.
@@ -40,7 +42,7 @@ if neither has it.
 **publish** and **rollback** then go in this order:
 
 1. A rehearsal. The whole website is put together, and `moves` says whether the one online may become it.
-2. A commit with the new list goes to GitHub's `main`, by itself. If somebody pushed meanwhile, GitHub refuses it, and
+2. One commit with the list and any changed update feed goes to GitHub’s `main`. If somebody pushed meanwhile, GitHub refuses it, and
    nothing has happened.
 3. The website is uploaded without anybody seeing it. Vercel lists what arrived, and that is compared.
 4. If nobody else published meanwhile, it goes online. Then the record and every download are fetched from there and compared.
@@ -51,8 +53,12 @@ what is recorded and not online yet, before it says that there is nothing to do.
 **--dry-run** rehearses through step 1, including build and start, in a temporary copy of `~/.zonu-releases`.
 `build --dry-run` only says what would be built.
 
-A stable publish first runs `./mac/bundle_test.sh` and `./releases/release_test.sh` on the Mac and stops if either fails.
-They use stand-ins for GitHub, Vercel and the app. Nightlies and dry runs skip these suites.
+A stable publish runs `./mac/bundle_test.sh` and `./releases/release_test.sh` on the Mac before building or resuming
+a recorded release. Either failure stops publication. Nightlies and dry runs skip these suites.
+
+The trials use stand-ins for GitHub, Vercel and the app. The keeper, Apple Archive and CryptoKit verifier are real.
+The test signer uses disposable keys in a private scratch directory outside the test repositories. Run both suites
+after changing these scripts.
 
 ### A stable version
 
@@ -67,11 +73,21 @@ names a higher one.
 
 `rollback` marks it as yanked and points the download at the version before. It takes no build, because the old one is
 still there. Run twice, it still withdraws only the one it names. The withdrawn file stays at its own address, and `main`
-needs a fix, or the next nightly has the same problem. Whoever has installed the bad version has to install the older one
-by hand.
+needs a fix, or the next nightly has the same problem. The first signed Nightly can be withdrawn without a predecessor. Its alias goes away
+and its feed offers nothing. Stable always needs a download. The manual 0.2.0 can be that fallback.
+
+Once a channel has a signed release, withdrawing a version needs `ZONU_SIGN` and someone at the release Mac
+to approve the new feed. During a primary key rotation, have the recovery volume ready too. If the live feed's
+signature is damaged, deployment warns and checks the last cached deployment and the feed on GitHub's `main`.
+A valid newer live feed still stops deployment. Investigate the damage and check the repaired bytes after deployment.
+
+Always ship the fix with a higher version and build. Withdrawal cannot undo an installation. An update that is
+waiting can still be installed for up to 26 hours after the last confirmation. A replay of a still-valid signed
+feed can reach a Mac that has yet to see its replacement.
 
 If the Mac with the image is lost between steps 2 and 3, `main` lists a version that nobody has the file of, and nothing
-can be published. Then take it out again and commit that: `blood run zonu.release.main -- drop VERSION`. If the version
+can be published. Restore a signed release from backup, including the exact archive. For a manual release that
+never went online, take it out again and commit that change with `blood run zonu.release.main -- drop VERSION`. If the version
 was online after all, `deploy.sh` notices and stops.
 
 ## The website and the downloads
@@ -79,7 +95,7 @@ was online after all, `deploy.sh` notices and stops.
 `./site/deploy.sh` makes the website what GitHub's `main` says, pages and downloads. It never builds an app. It stops if a
 disk image isn't byte for byte the recorded one, or if a download that is online would change, vanish or go back.
 
-A nightly or a rollback changes only the downloads: the pages stay those of the commit that is online
+A nightly, rollback or refresh changes the record, downloads and update feeds. The pages stay those of the commit online
 (`/commit.txt`), so unfinished work on the website doesn't slip out with a nightly. A stable version brings the pages of
 `main` along.
 
@@ -103,8 +119,7 @@ there is no such lock, only the look right before going online. So publish from 
 
 **Where old versions are:** on the website itself, under `/downloads/`, and as a copy in `~/.zonu-releases/dmg`. If the
 copy is missing, it is fetched from the website and checked. Every stable version stays, and the latest 7 nightlies.
-That costs nothing. The free Vercel plan takes 100 MB at a time, which is enough for about 28 stable versions of
-2.6 MB; `deploy.sh` stops before that. Then the oldest ones can move to Vercel Blob (1 GB free), with their `url` changed.
+The update archives share that space. The site budget is 95 MB and `deploy.sh` stops before that. Then the oldest ones can move to Vercel Blob (1 GB free), with their `url` changed.
 The scripts would have to learn that first: today a `url` is always under `/downloads/` and never changes.
 
 ## releases.json
@@ -115,7 +130,11 @@ writes it. `blood run zonu.release.main` lists its commands. `check` says what i
 whether the website may go from one list to another: no version may change or get lost on the way, except old nightlies.
 
 - `lastBuild` is the highest build number ever recorded. It never falls, not even when that release is gone, so no number
-  is used twice.
+  is used twice. Builds are whole numbers from 1 through 2147483647.
+- `update` exists only for a signed update. It records the archive URL, `sizeBytes`, SHA-256, `buildTime` in Unix
+  seconds, `unpacked` in bytes and `entries`. These values are immutable. Existing records stay as they are.
+- `retired` preserves withdrawn Nightly build numbers after their downloads age out. A feed carries both these and
+  the withdrawn builds still listed for its channel.
 - `latest` says what `/Zonu.dmg` and `/Zonu-Nightly.dmg` serve. It never names a yanked version, and is `null` for a
   channel without one.
 - A withdrawn version keeps its place and its number, and can't come back.
@@ -135,7 +154,7 @@ whether the website may go from one list to another: no version may change or ge
 
 Prepared in `nightly/`, and not switched on. `nightly/README.md` compares the two ways.
 
-## Signed by Apple
+## Signing and notarisation
 
 Prepared, and not switched on. Without the variables below everything is as it always was, and Apple is never asked: the app
 is signed for the Mac it was built on, and whoever downloads it has to allow it in System Settings on the first start.
@@ -152,34 +171,74 @@ Then these switch it on, for each `build`, `verify` and `publish`:
 | Variable       | Read by                                | Means                                                                 |
 | -------------- | -------------------------------------- | --------------------------------------------------------------------- |
 | `ZONU_SIGN`    | `mac/bundle.sh`, `releases/release.sh` | whose signature. The hardened runtime and Apple's time come with it   |
-| `ZONU_NOTARY`  | `releases/release.sh`                  | the name in the keychain. No password is ever in a file or a variable |
+| `ZONU_NOTARY`  | `mac/bundle.sh`, `releases/release.sh`                  | the name in the keychain. No password is ever in a file or a variable |
 | `ZONU_RUNTIME` | `mac/bundle.sh`                        | `1` tries the hardened runtime without a certificate                  |
 
-- `ZONU_NOTARY` without `ZONU_SIGN` is an error. `ZONU_SIGN` alone signs, but macOS still stops the app on the first start.
-- **build** sends the image to Apple, waits for the answer, usually a few minutes, and puts Apple's ticket on it. That
-  changes the file, so size and checksum are taken after it. If Apple refuses, its reasons are shown and there is no build.
-- A notarised build has a file `notarised` beside it. While `ZONU_NOTARY` is set, one without it isn't used but built anew.
-- Each build also has a file `signed`, which says whose signature it has. If `ZONU_SIGN` or `ZONU_RUNTIME` says something
-  else by now, it isn't used but built anew.
-- **verify** also checks the ticket, asks macOS whether it would open the image and start the app, and looks for the
-  hardened runtime, the team, Apple's time, and that no other program may reach into the app.
-- A dry run signs, but sends nothing to Apple and leaves out these checks.
-- Only the image has a ticket. An app copied out of it asks Apple on its first start, so without internet it may be
-  stopped. Nobody has tried that yet.
-- Once it is on, the words about the first start change on the website, in `README.md`, in `SECURITY.md` and here.
+- `ZONU_NOTARY` needs `ZONU_SIGN`. From 0.3.0 on, setting `ZONU_SIGN` selects the updater. Use the full identity
+  ending in the ten-character team ID. A release with updates needs both variables. Without a certificate a new
+  channel can still ship manual downloads. An established signed channel cannot silently revert to manual builds.
+- The bundler signs the library and app, gets Apple's ticket for the app and staples it before creating the image.
+  The release command then notarises and staples the image. Checksums always cover the final bytes.
+- The build cache records the signing choice and whether the image was notarised. Verification checks signatures,
+  tickets, Gatekeeper, hardened runtime, timestamps, team and entitlements again, including the extracted app and
+  its build-specific library. The app and library must have no entitlements.
+- A dry run removes `ZONU_NOTARY` from the bundle subprocess and skips new submissions. A signed build still needs
+  its Developer ID for code signing. The feed rehearsal uses fresh in-memory keys. It never opens a release feed key.
 
-## Later: updating itself
+## Signed updates
 
-Not built.
+**Prepared, off.** There are no release keys here yet. Before enabling either channel, Leonard should follow
+[the key ceremony](../docs/update-keys.md), test backup and recovery, then review the two public lines in each
+`releases/updates/CHANNEL.keys`. The first update-capable version must be installed from the DMG. That includes
+the move from 0.2.0. Keep Nightly automation off. Signing needs a person at the Mac.
 
-**Updates by itself** would be [Sparkle 2](https://sparkle-project.org/documentation/): its framework in the bundle, a
-little Objective-C to start it, `SUFeedURL` and `SUPublicEDKey` in `Info.plist`, and a key pair from `generate_keys`, whose
-secret half stays in the keychain. Whoever loses it can't update anybody any more. The feed, `appcast.xml`, can be made
-from `releases.json`, plus a signature from `sign_update` for each version.
+1. Build and verify with the two variables above. The tool makes a versioned Apple Archive beside the disk image,
+   with the same basename and an `.aar` extension. It unpacks it again and compares every file and mode with the
+   mounted app. Only directories and ordinary files under `app` are allowed. The limits are 32 MiB compressed,
+   128 MiB of file data and 4096 entries including `app`. Owners, groups, ACLs, extended attributes and flags stay out.
+2. Rehearse with `./releases/release.sh publish stable vX.Y.Z --dry-run` or the Nightly equivalent. Inspect the staged
+   website in `build/site`. The trial feed cannot be verified with release pins. A successful rehearsal does not
+   demonstrate that Apple will accept the build or that Keychain authorisation will work.
+3. When authorised, publish without `--dry-run`. After verification and website rehearsal, the separately signed
+   tool asks for access. Check the channel, version, build and first 12 digits of the archive SHA-256 against the
+   rehearsal, or confirm that no update should be offered. The finished app and every listed signed version of
+   the channel, including withdrawn ones, must be able to verify the signature. During primary rotation use
+   `--recovery=/Volumes/ZonuRecovery` on every publish, refresh and withdrawal. See the [key guide](../docs/update-keys.md)
+   before giving up support for any version with `--abandon=VERSION`.
+4. The ledger and feed go to Git together. The site uses both channel feeds from that record, even when it keeps
+   older pages. Each upload and the live site must contain the exact feeds and archives. A repeat publish or
+   rollback finishes an interrupted deployment. After a recorded refresh, rerun `./site/deploy.sh --as-live --at origin/main`
+   from an up-to-date checkout to finish deploying it without signing again.
+5. Renew each channel within 60 days with `refresh`. This consumes no build number. Deploy warns with 14 days left.
+   Expiry pauses updates. If the clock has moved backwards, correct it before signing. Never restore an old deployment
+   over a withdrawal. Use `rollback`, which signs a later feed with the withdrawn build and the previous eligible
+   offer, or no offer when the predecessor is manual.
 
-- Sparkle compares `CFBundleVersion`. That is why `build` rises across both channels already.
-- As two apps with two identifiers, Zonu and Zonu Nightly each get a feed of their own. Sparkle's channels are for one app
-  that can switch, and whoever is on one always gets the stable versions as well.
-- Notarise first. Sparkle works without it, but with an ad-hoc signature it is less safe, and the strict signing that
-  Apple asks for may keep the framework from loading.
-- "No updates by itself" on the website would need new words.
+The files are served at `https://zo.nu/updates/stable.txt` and `https://zo.nu/updates/nightly.txt`. Each is at most
+64 KiB. The first line is `zonu-1 `, a standard Base64 Ed25519 signature and LF. The signature covers
+`zonu update feed 1`, LF and the exact JSON bytes including the final LF. The signed size and SHA-256 authenticate
+the archive. A different payload at the same issue time, an older one, a missing withdrawal or any disagreement
+with the ledger stops deployment. The human Atom feed is separate.
+
+To check a recorded feed locally, from a clean checkout at the record commit, run the following for each channel.
+The public verifier has no Keychain code. The release scripts get the pins from the source commit of the most
+recent update-capable build, even after a rollback.
+
+```sh
+set -eu
+channel=stable
+work=$(mktemp -d)
+feed="releases/updates/$channel.txt"
+source=$(jq -er --arg c "$channel" '[.releases[] | select(.channel == $c and .update)][0].commit' releases/releases.json)
+git show "$source:releases/updates/$channel.keys" > "$work/pins"
+swiftc tools/update_key.swift -o "$work/verify"
+"$work/verify" verify "$work/pins" "$feed"
+tail -n +2 "$feed" > "$work/body"
+blood run zonu.release.main -- feed "$channel" "$(jq -r .issued "$work/body")" > "$work/expected"
+cmp "$work/body" "$work/expected"
+jq -e '.issued <= now and .expires > now' "$work/body"
+```
+
+Before switch-on, rehearse a real Developer ID build on disposable Macs, including macOS 15, a standard account,
+offline Gatekeeper checks of both copies, restart and a withdrawal. Verify the privacy and installation wording
+in the app and on the site. No real signing, submission or publication is part of the local tests.

@@ -103,32 +103,34 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
     scope {
         zonu.host.tune()
         let (today, minute) = zonu.host.clock()
+        let lang = zonu.Lang.of(zonu.host.Mac.language())
         let trouble = ""
         let writable = true
         let recovery = ""
-        let book = match home.load(today, minute) {
+        let book = match home.load(lang, today, minute) {
             .Book { book } => book
             .Damaged { kept } => {
-                recovery = zonu.restore.damaged(kept)
+                recovery = lang.backup_damaged(zonu.CHANNEL.name(), std.path.file_name(kept) ?? kept)
                 zonu.Book.new()
             }
             .Missing => {
-                recovery = zonu.restore.missing()
+                recovery = lang.backup_missing(zonu.CHANNEL.name())
                 zonu.Book.new()
             }
             .Closed { why } => {
-                trouble = "Your to-dos can't be opened ($why). Changes won't be saved."
+                trouble = lang.trouble_closed(why)
                 writable = false
                 zonu.Book.new()
             }
         }
         // A recovery session must not replace the app, even after dismissing the dialog.
         let intact = writable && recovery.is_empty()
+        book.speak(lang)
         // The wallpaper takes longer than all other pictures together. Paint it while macOS sets up the window.
         let scene = book.prefs.scene
         let early = Option.Some(fork { zonu.wall.paint(scene, zonu.host.WALL_W, zonu.host.WALL_H) })
         defer { if move early is .Some(task) { zonu.wall.discard(std.tasks.Task.join_ok(move task)) } }
-        let a = zonu.App { book: move book, today, minute, month: zonu.dates.first_of_month(today), colors: zonu.host.colors(), home: zonu.tilde(dir, std.sys.home_dir() ?? "") }
+        let a = zonu.App { book: move book, lang, today, minute, month: zonu.dates.first_of_month(today), colors: zonu.host.colors(), home: zonu.tilde(dir, std.sys.home_dir() ?? "") }
 
         let source = home.source()
         let checks = std.sync.Channel.new<i64>(1)
@@ -148,7 +150,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         zonu.host.Mac.slim_title(std.bytes.of_str(zonu.CHANNEL.name()))
         let r = ui.app.Runner.open<zonu.host.Win, zonu.Msg>()
         defer r.close()
-        let desk = zonu.finder.Desk.new()
+        let desk = zonu.finder.Desk.new(lang)
         defer zonu.finder.Desk.close(move desk)
         let pen = zonu.pen.Pen.new()
         let painted: Option<u64> = .None
@@ -169,9 +171,9 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         let before = false
         // Where Quick Add was last. Its window stays, hidden, for the next time.
         let place: Option<zonu.BarSpot> = .None
-        // Whether the window with the settings has been set up. It stays, too.
-        let shown = false
-        // Whether it has the keyboard.
+        // Remember where Settings was, without keeping the window.
+        let origin: Option<(f32, f32)> = .None
+        // Whether Settings has the keyboard.
         let set = false
         let badge: u64 = 0
         let open = true
@@ -185,22 +187,33 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 // Closing it leaves Zonu running, for Quick Add and reminders. ⌘Q quits.
                 sh.on_close(.Window { open: false })
                 if (if a.bar.up is .Some(_) { a.bar.up } else { place }) is .Some(spot) {
-                    sh.window_with(.Quick, "Quick Add", zonu.host.quick_window(a, spot))
+                    sh.window_with(.Quick, lang.quick_add(), zonu.host.quick_window(a, spot))
                     sh.on_change({ info => zonu.Msg.Bar { act: .Held { on: info.focused } } })
                 }
-                if a.settings || shown {
-                    let _ = zonu.host.Mac.settings_surface(if a.settings { 1 } else { 0 })
-                    sh.window_with(.Settings, zonu.settings_view.TABS[a.tab.ix()].0, zonu.host.settings_window(a))
+                if a.settings {
+                    sh.window_with(.Settings, lang.tab(a.tab), zonu.host.settings_window(a))
                     sh.on_close(.Settings { open: false })
                 }
                 sh.every("tick", std.time.seconds(10), .Tick)
                 if a.carry is .Some(_) || a.drag is .Some(_) { sh.every("creep", std.time.millis(16), .Creep) }
             },
-            { win, a, mut v =>
+            { win, first, mut a, mut w, mut v =>
                 match win {
                     .Quick => zonu.quick_view.draw(a, mut v)
-                    .Settings => zonu.settings_view.draw(a, mut v)
+                    .Settings => {
+                        if first {
+                            a.want_settings = false
+                            // Image identifiers are local to a renderer, even after restoring a backup.
+                            a.pictures.about = ui.ImageId.none()
+                            if origin is .Some((x, y)) { let _ = w.set_panel_origin(x, y) }
+                        }
+                        if a.settings && a.tab is .About && a.pictures.about.is_none() { zonu.host.hang_icon(mut w, mut a.pictures) }
+                        zonu.settings_view.draw(a, mut v)
+                    }
                     .Main => {
+                        // Closing Settings can return focus during reconciliation. Paint the active title
+                        // on this frame instead of immediately asking Metal for another full-size drawable.
+                        if !a.settings && a.title_bar.settings && !a.title_bar.front { a.title_bar = zonu.host.title_bar(a.title_bar) }
                         zonu.draw(a, mut v)
                         zonu.quick_view.hotkey(mut v)
                     }
@@ -277,11 +290,11 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 if !zonu.UPDATE_KEY.is_empty() {
                     let _ = input.try_send(zonu.updates.Request { ticket, action: .None, automatic: true })
                 }
-                zonu.host.Mac.menu(std.bytes.of_str(zonu.menu.sheet(zonu.CHANNEL)))
-                zonu.host.Mac.round_bar()
+                zonu.host.Mac.menu(std.bytes.of_str(zonu.menu.sheet(lang, zonu.CHANNEL)))
+                zonu.host.Mac.round_bar(std.bytes.of_str(lang.quick_add()))
                 let taken = false
                 r.with_window(.Main) { mut w => taken = !zonu.host.call_by_key(mut w) }
-                if taken { trouble = "${zonu.CHANNEL.call_keys().replace(" ", "")} is taken. Quick Add is in the File menu." }
+                if taken { trouble = lang.trouble_keys(zonu.CHANNEL.call_keys().replace(" ", "")) }
             }
             let (can, on) = zonu.menu.state(a)
             zonu.host.Mac.menu_state(can, on)
@@ -290,6 +303,9 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 if n == 0 { break }
                 let picked = if n == zonu.menu.DOCK { Option.Some(zonu.menu.Item.Main) } else { zonu.menu.item(n) }
                 let .Some(i) = picked else { continue }
+                // The Settings menu changes no main-window content. Let the focus change draw
+                // its title bar once, instead of submitting an identical frame just before it.
+                if i is .Prefs && a.popup is .None { a.show_settings(true); continue }
                 if i is .Restore { restore = true }
                 for m in zonu.menu.msgs(a, i) { r.send(mut a, .Main, m.clone(), { mut a, move msg, mut c => a.update(move msg, mut c) }) }
             }
@@ -317,15 +333,11 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 if open { r.with_window(.Main) { mut w => w.set_visible(true) } }
             }
             open = a.window
-            if !shown && r.is_open(.Settings) {
-                shown = true
+            if a.settings { r.with_window(.Settings) { mut w => origin = w.panel_origin() } }
+            if a.want_settings {
                 a.want_settings = false
-                r.with_window(.Settings) { mut w => zonu.host.hang_icon(mut w, mut a.pictures) }
-                r.invalidate(.Settings)
-            } else if a.want_settings {
-                a.want_settings = false
-                // Only raise a window that is already visible. Blood paints a hidden one before revealing it.
-                if zonu.host.Mac.settings_surface(1) == 1 { r.with_window(.Settings) { mut w => w.set_visible(true) } }
+                // Blood reveals a new window after its first frame. Only raise one already open.
+                r.with_window(.Settings) { mut w => w.set_visible(true) }
             }
             let due = a.count(.Today).0
             if due != badge {
@@ -405,16 +417,16 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                         synced = a.minute
                     }
                     .Err(e) => if trouble.is_empty() && synced != a.minute {
-                        trouble = "Couldn't save your to-dos (${e.kind}). Zonu keeps trying."
+                        trouble = lang.trouble_save(zonu.CHANNEL.name(), "${e.kind}")
                         synced = a.minute
                     }
                 }
             }
-            if !schedule.finish(done, a.minute, restore) && trouble.is_empty() { trouble = zonu.restore.FAILED }
+            if !schedule.finish(done, a.minute, restore) && trouble.is_empty() { trouble = lang.backup_failed(zonu.CHANNEL.name()) }
             if restore {
                 restore = false
                 if !writable || a.dirty {
-                    trouble = zonu.restore.UNSAVED
+                    trouble = lang.backup_unsaved(zonu.CHANNEL.name())
                 } else if zonu.restore.offer(source, mut a, recovery) {
                     loose = false
                     r.invalidate_all()
