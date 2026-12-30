@@ -1,0 +1,440 @@
+namespace ding.releases_tests
+
+const A: str = "aaaaaaa000000000000000000000000000000000"
+const B: str = "bbbbbbb000000000000000000000000000000000"
+const C: str = "ccccccc000000000000000000000000000000000"
+const E: str = "eeeeeee000000000000000000000000000000000"
+const D: str = "ddddddd000000000000000000000000000000000"
+
+/// Also for `release_tests.blood`.
+pub fn made(version: str, commit: str, build: u64) -> ding.releases.Release {
+    let nightly = version.contains("-")
+    ding.releases.Release {
+        version: version.clone(), channel: if nightly { "nightly" } else { "stable" }, date: "2026-12-30T17:22:04Z", commit: commit.clone()
+        tag: if nightly { .None } else { .Some("v$version") }, build, min_macos: "15.0", arch: "arm64"
+        url: "https://ding.example/downloads/${if nightly { "Ding-Nightly" } else { "Ding" }}-${version.replace("+", "-")}.dmg"
+        size_bytes: 2603111, sha256: "bab7ac9cbc9bf573f9575923f011cda91bccca861609fd809cea6372f008ddf1"
+        notes: ding.releases.Notes { added: if nightly { [] } else { ["Something new."] }, changed: [], fixed: [], removed: [], deprecated: [], security: [] }
+        benchmarks: .None, yanked: false
+    }
+}
+
+fn empty() -> ding.releases.Listing {
+    ding.releases.Listing { schema: 1, last_build: 0, latest: ding.releases.Latest { stable: .None, nightly: .None }, releases: [] }
+}
+
+/// Two stable versions and two nightlies of the same day.
+fn four() -> ding.releases.Listing {
+    let l = empty()
+    let all = [made("0.1.0", A, 10), made("0.1.1", B, 20), made("0.2.0-nightly.20261230+ccccccc", C, 21), made("0.2.0-nightly.20261230.2+ddddddd", D, 22)]
+    for r in move all { l.add(move r, 9) ?? [] }
+    l
+}
+
+fn from(package: str, commit: str, day: str, commits: u64, floor: u64 = 0) -> ding.releases.Source {
+    ding.releases.Source { package: package.clone(), commit: commit.clone(), day: day.clone(), commits, floor }
+}
+
+fn versions(l: ding.releases.Listing) -> str { std.text.join([r.version.clone() for r in l.releases], " ") }
+
+fn problems(json: str) -> Vec<str> { ding.releases.read(json).problems }
+
+fn v(text: str) -> ding.releases.Version { ding.releases.Version.parse(text) ?? ding.releases.Version { major: 0, minor: 0, patch: 0, day: 0 } }
+
+test "versions are ordered as SemVer orders them" {
+    let order = ["0.1.0", "0.2.0-nightly.20261230+fffffff", "0.2.0-nightly.20261230.2+0000000", "0.2.0-nightly.20261230.10+0000000", "0.2.0-nightly.20261231+0000000", "0.2.0", "0.2.1", "0.10.0-nightly.20200101+0000000", "0.10.0", "1.0.0"]
+    for i in 0..order.len() { for j in 0..order.len() { assert (v(order[i]) < v(order[j])) == (i < j) } }
+    assert v("0.2.0-nightly.20261230+abc1234") == v("0.2.0-nightly.20261230+fffffff")
+    for bad in ["", "1.0", "1.0.0.0", "v1.0.0", "01.0.0", "1.0.0+abc1234", "1.0.0-beta.1", "0.2.0-nightly.20261230", "0.2.0-nightly.2026123+abc1234", "0.2.0-nightly.20261230.1+abc1234", "0.2.0-nightly.20261230.2.3+abc1234", "0.2.0-nightly.20261230+abc123", "0.2.0-nightly.20261230+ABC1234", "0.2.0-nightly.20261230+abc1234+abc1234", "99999999999999999999.0.0"] {
+        assert ding.releases.Version.parse(bad) is .None
+    }
+}
+
+test "the real list and the schema's sample have no problems, and the list looks as it would be written" {
+    provide { std.sys.Host } {
+        let real = std.sys.Fs.read_text("releases/releases.json")?
+        let read = ding.releases.read(real)
+        assert read.problems == []
+        assert read.listing.text() == real
+        let schema = std.json.Doc.parse(std.sys.Fs.read_text("releases/schema.json")?)?
+        let .Some(examples) = schema.root().get("examples") else { assert false; return }
+        assert examples.len() > 0
+        let all = examples.elems()
+        while all.next(examples) is .Some(sample) { assert problems(sample.encode()) == [] }
+    }
+}
+
+test "each mistake is reported once, and by name" {
+    let good = four().text()
+    assert problems(good) == []
+    assert problems(empty().text()) == []
+    // The first place where the text on the left stands is about 0.2.0-nightly.20261230.2, the newest.
+    for (old, new, want) in [
+        ("\"schema\": 1", "\"schema\": 2", "releases.json: schema has to be 1"),
+        ("\"schema\": 1", "\"schema\": 1, \"more\": 1", "releases.json: more is unknown"),
+        ("\"schema\": 1,", "", "releases.json: schema is missing"),
+        ("\"schema\": 1", "\"schema\": 1, \"schema\": 1", "releases.json: schema is there twice"),
+        ("\"channel\": \"nightly\"", "\"channel\": \"beta\"", "20261230.2+ddddddd: channel has to be stable or nightly"),
+        ("\"date\": \"2026-12-30T17:22:04Z\"", "\"date\": \"2026-02-30T17:22:04Z\"", "date has to be"),
+        ("\"date\": \"2026-12-30T17:22:04Z\"", "\"date\": \"2026-12-30T17:22:04+01:00\"", "date has to be"),
+        ("\"commit\": \"ddddddd0", "\"commit\": \"eeeeeee0", "what follows + has to be the start of commit"),
+        ("\"commit\": \"ddddddd0", "\"commit\": \"ddddddd", "commit has to be all 40"),
+        ("\"tag\": null", "\"tag\": \"v0.2.0\"", "tag has to be null"),
+        ("\"tag\": null,", "", "tag is missing"),
+        ("\"tag\": null", "\"tag\": 5", "tag has to be text or null"),
+        ("\"tag\": \"v0.1.1\"", "\"tag\": null", "0.1.1: tag has to be v0.1.1"),
+        ("\"tag\": \"v0.1.0\"", "\"tag\": \"0.1.0\"", "0.1.0: tag has to be v0.1.0"),
+        ("\"build\": 22", "\"build\": 0", "build has to be a whole number"),
+        ("\"build\": 22", "\"build\": 2.5", "build has to be a whole number"),
+        ("\"build\": 22", "\"build\": \"22\"", "build has to be a whole number"),
+        ("\"build\": 22", "\"build\": 21", "build 21 already belongs to"),
+        ("\"build\": 22", "\"build\": 23", "build 23 is above lastBuild, which is 22"),
+        ("\"build\": 22", "\"build\": 15", "build 15 has to be above build 21 of 0.2.0-nightly.20261230+ccccccc, which is older"),
+        ("\"lastBuild\": 22", "\"lastBuild\": \"22\"", "lastBuild has to be a whole number"),
+        ("\"lastBuild\": 22,", "", "releases.json: lastBuild is missing"),
+        ("\"minMacOS\": \"15.0\"", "\"minMacOS\": \"15\"", "minMacOS has to be"),
+        ("\"arch\": \"arm64\"", "\"arch\": \"x86_64\"", "arch has to be arm64"),
+        ("\"url\": \"https:", "\"url\": \"http:", "url has to be a full address"),
+        ("\"url\": \"https:", "\"url\": \"https://?", "url has to be a full address"),
+        ("Nightly-0.2.0-nightly.20261230.2-ddddddd.dmg", "0.2.0.dmg", "url has to end with /Ding-Nightly-0.2.0-nightly.20261230.2-ddddddd.dmg"),
+        ("\"sizeBytes\": 2603111", "\"sizeBytes\": -1", "sizeBytes has to be"),
+        ("\"sha256\": \"b", "\"sha256\": \"B", "sha256 has to be"),
+        ("\"notes\": {", "\"notes\": { \"other\": [],", "notes: other is unknown"),
+        ("\"added\": []", "\"added\": [\"\"]", "notes.added has to be a list"),
+        ("\"added\": []", "\"added\": \"x\"", "notes.added has to be a list"),
+        ("\"added\": [],", "", "notes: added is missing"),
+        ("\"benchmarks\": null", "\"benchmarks\": false", "benchmarks has to be text or null"),
+        ("\"benchmarks\": null", "\"benchmarks\": \"not a path\"", "benchmarks has to be null or"),
+        ("\"yanked\": false", "\"yanked\": \"no\"", "yanked has to be true or false"),
+        ("\"Something new.\"", "", "0.1.1: a stable version needs at least one line"),
+        ("\"stable\": \"0.1.1\"", "\"stable\": null", "latest: stable is null, but there is 0.1.1"),
+        ("\"stable\": \"0.1.1\"", "\"stable\": \"0.1.2\"", "names 0.1.2, which isn't listed"),
+        ("\"nightly\": \"0.2.0-nightly.20261230.2+ddddddd\"", "\"nightly\": \"0.1.1\"", "names 0.1.1, which isn't a nightly version"),
+        ("\"latest\": {", "\"latest\": { \"beta\": null,", "latest: beta is unknown"),
+    ] {
+        let at = good.find(old)?
+        let found = problems("${good[0..at]}$new${good[at + old.len()..good.len()]}")
+        if found.len() != 1 || !found[0].contains(want) { dbg((new.clone(), found.clone())) }
+        assert found.len() == 1 && found[0].contains(want)
+    }
+}
+
+test "mistakes between releases are reported, and all at once" {
+    let l = four()
+    let first = l.releases.remove(0)?
+    l.releases.push(move first)
+    assert problems(l.text()) == ["0.2.0-nightly.20261230.2+ddddddd: has to stand above 0.1.0, the newest comes first"]
+
+    let twice = four()
+    twice.last_build = 23
+    twice.releases[0].build = 23
+    twice.releases.insert(1, made("0.2.0-nightly.20261230.2+aaaaaaa", A, 22))?
+    assert problems(twice.text()) == ["0.2.0-nightly.20261230.2+aaaaaaa: is listed twice (what follows + doesn't count)"]
+
+    let several = four()
+    several.releases[2].url = several.releases[3].url.clone()
+    several.releases[2].yanked = true
+    several.releases[3].channel = "nightly"
+    let found = std.text.join(problems(several.text()), "\n")
+    for want in ["0.1.1: url has to end with /Ding-0.1.1.dmg", "0.1.0: this isn't what a nightly version looks like", "0.1.0: url already belongs to 0.1.1", "latest: stable names 0.1.1, which is yanked"] { assert found.contains(want) }
+
+    assert problems("[1]") == ["releases.json: has to be an object"]
+    assert problems("{\"schema\": 1")[0].starts_with("This isn't JSON")
+    assert problems("{\"schema\": 1, \"lastBuild\": 0, \"latest\": {\"stable\": null, \"nightly\": null}, \"releases\": [7]}") == ["release 1: has to be an object"]
+}
+
+test "0.1.0 alone may have no tag" {
+    let l = empty()
+    l.add(made("0.1.0", A, 1), 9)?
+    l.releases[0].tag = .None
+    assert problems(l.text()) == []
+}
+
+test "the next stable version is the package's, if it is higher than all before" {
+    let l = four()
+    assert l.next("stable", from("0.2.0", A, "20261231", 15))?.version == "0.2.0"
+    // A withdrawn version keeps its number.
+    l.yank("stable", "0.1.1")?
+    for (package, want) in [("0.1.1", "listed already"), ("0.1.0", "listed already"), ("0.0.9", "lower than 0.1.1"), ("0.2", "like 0.2.0"), ("0.2.0-nightly.20261230+abc1234", "like 0.2.0")] {
+        let r = try l.next("stable", from(package, A, "20261231", 15))
+        assert r is .Err(e) && e.why.contains(want)
+    }
+}
+
+test "a build number is above every other, even above one that is gone or waiting" {
+    let l = four()
+    for channel in ["stable", "nightly"] {
+        assert l.next(channel, from("0.2.0", E, "20261231", 15))?.build == 23
+        assert l.next(channel, from("0.2.0", E, "20261231", 400))?.build == 400
+        assert l.next(channel, from("0.2.0", E, "20261231", 15, 30))?.build == 31
+        assert l.next(channel, from("0.2.0", E, "20261231", 40, 30))?.build == 40
+    }
+    assert empty().next("stable", from("0.1.0", A, "20261231", 0))?.build == 1
+    // The highest one goes, and its number stays taken.
+    l.drop("0.2.0-nightly.20261230.2+ddddddd")?
+    assert l.last_build == 22 && l.next("stable", from("0.2.0", E, "20261231", 15))?.build == 23
+    for build in [19u64, 22] {
+        let r = try l.add(made("0.2.0", E, build), 9)
+        assert r is .Err(e) && e.why.contains("isn't above 22, the highest so far")
+    }
+    l.add(made("0.2.0", E, 23), 9)?
+    assert l.last_build == 23 && problems(l.text()) == []
+}
+
+test "a build has to rise with the date and with the version" {
+    let l = four()
+    l.releases[2].date = "2026-12-31T00:00:00Z"
+    assert problems(l.text()) == ["0.1.1: build 20 has to be above build 22 of 0.2.0-nightly.20261230.2+ddddddd, which is older"]
+    let turned = four()
+    turned.releases[2].build = 10
+    turned.releases[3].build = 20
+    assert problems(turned.text()) == ["0.1.1: build 10 has to be above build 20 of 0.1.0, which is older"]
+}
+
+test "the next nightly comes before the next version" {
+    let l = empty()
+    l.add(made("0.1.1", A, 20), 9)?
+    // The package still has the version that is out, or one that is older.
+    assert l.next("nightly", from("0.1.1", E, "20261231", 5))? == ding.releases.Next { version: "0.2.0-nightly.20261231+eeeeeee", build: 21 }
+    assert l.next("nightly", from("0.1.0", E, "20261231", 50))? == ding.releases.Next { version: "0.2.0-nightly.20261231+eeeeeee", build: 50 }
+    assert l.next("nightly", from("0.1.2", E, "20261230", 5))?.version == "0.1.2-nightly.20261230+eeeeeee"
+    assert l.next("nightly", from("1.0.0", E, "20261230", 5))?.version == "1.0.0-nightly.20261230+eeeeeee"
+    l.add(made("0.1.2", B, 21), 9)?
+    l.yank("stable", "0.1.2")?
+    assert l.next("nightly", from("0.1.1", E, "20261231", 5))?.version == "0.2.0-nightly.20261231+eeeeeee"
+    assert empty().next("nightly", from("0.1.0", E, "20261231", 5))?.version == "0.1.0-nightly.20261231+eeeeeee"
+    let f = four()
+    // The third of the day, even when the first has gone.
+    assert f.next("nightly", from("0.1.1", E, "20261230", 5))?.version == "0.2.0-nightly.20261230.3+eeeeeee"
+    f.releases.remove(1)?
+    assert f.next("nightly", from("0.1.1", E, "20261230", 5))?.version == "0.2.0-nightly.20261230.3+eeeeeee"
+    for (commit, day, want) in [(D, "20270101", "out already, as 0.2.0-nightly.20261230.2+ddddddd"), ("eeeeeee", "20261231", "all 40"), (E, "20260230", "like 20261230"), (E, "2026-1-1", "like 20261230"), (E, "2026123ü", "like 20261230"), (E, "20261229", "before the day of")] {
+        let r = try f.next("nightly", from("0.1.1", commit, day, 5))
+        assert r is .Err(e) && e.why.contains(want)
+    }
+}
+
+test "nightlies never go down while a patch is prepared" {
+    let l = four()
+    for package in ["0.1.2", "0.2.0"] { assert l.next("nightly", from(package, E, "20261231", 5))?.version == "0.2.0-nightly.20261231+eeeeeee" }
+    assert l.next("nightly", from("0.3.0", E, "20261229", 5))?.version == "0.3.0-nightly.20261229+eeeeeee"
+    // Not after a withdrawn one either.
+    l.yank("nightly", "0.2.0-nightly.20261230.2+ddddddd")?
+    assert l.next("nightly", from("0.1.2", E, "20261230", 5))?.version == "0.2.0-nightly.20261230.3+eeeeeee"
+    for low in ["0.1.2-nightly.20261231+eeeeeee", "0.2.0-nightly.20261230+eeeeeee", "0.2.0-nightly.20261230.2+eeeeeee"] {
+        let r = try l.add(made(low, E, 30), 9)
+        assert r is .Err(e) && e.why.contains("isn't above 0.2.0-nightly.20261230.2+ddddddd")
+    }
+    // Once 0.2.0 is out, withdrawn or not, the next is 0.3.0.
+    l.add(made("0.1.2", A, 30), 9)?
+    l.add(made("0.2.0", B, 31), 9)?
+    assert l.next("nightly", from("0.2.0", E, "20261230", 5))?.version == "0.3.0-nightly.20261230+eeeeeee"
+    l.yank("stable", "0.2.0")?
+    assert l.next("nightly", from("0.1.2", E, "20261230", 5))?.version == "0.3.0-nightly.20261230+eeeeeee"
+}
+
+test "a release goes to its place, and latest follows" {
+    let l = four()
+    assert versions(l) == "0.2.0-nightly.20261230.2+ddddddd 0.2.0-nightly.20261230+ccccccc 0.1.1 0.1.0"
+    assert l.latest.stable == .Some("0.1.1") && l.latest.nightly == .Some("0.2.0-nightly.20261230.2+ddddddd")
+    // A patch below the nightlies.
+    assert l.add(made("0.1.2", A, 30), 9)? == []
+    assert l.releases[2].version == "0.1.2" && l.latest.stable == .Some("0.1.2")
+    l.yank("stable", "0.1.2")?
+    for low in ["0.1.2-nightly.20270101+aaaaaaa", "0.1.0", "0.0.9"] { assert (try l.add(made(low, A, 40), 9)).is_err() }
+    assert problems(l.text()) == []
+}
+
+test "the same release again changes nothing, and another one with its version is refused" {
+    let l = four()
+    let before = l.clone()
+    // Not even fewer nightlies.
+    assert l.add(l.releases[1].clone(), 1)? == []
+    assert l == before
+    let other = l.releases[1].clone()
+    other.size_bytes = 1
+    let r = try l.add(move other, 9)
+    assert r is .Err(e) && e.why.contains("listed already, with other details")
+    assert l == before
+}
+
+test "the oldest nightlies go, but never the last two that work, and never a stable version" {
+    let l = four()
+    assert l.add(made("0.2.0-nightly.20261231+eeeeeee", E, 23), 1)? == ["0.2.0-nightly.20261230+ccccccc"]
+    assert versions(l) == "0.2.0-nightly.20261231+eeeeeee 0.2.0-nightly.20261230.2+ddddddd 0.1.1 0.1.0"
+    l.yank("nightly", "0.2.0-nightly.20261231+eeeeeee")?
+    // The withdrawn one goes before the older one that works.
+    assert l.add(made("0.2.0-nightly.20270101+aaaaaaa", A, 24), 1)? == ["0.2.0-nightly.20261231+eeeeeee"]
+    assert l.yank("nightly", "0.2.0-nightly.20270101+aaaaaaa")? == .Back { to: "0.2.0-nightly.20261230.2+ddddddd" }
+    assert l.add(made("0.2.0", B, 25), 1)? == []
+    assert problems(l.text()) == []
+}
+
+test "going back skips what is withdrawn, and happens once" {
+    let l = four()
+    l.add(made("0.1.2", A, 30), 9)?
+    assert l.yank("stable", "0.1.2")? == .Back { to: "0.1.1" }
+    assert l.releases[2].yanked && l.latest.stable == .Some("0.1.1")
+    let before = l.clone()
+    assert l.yank("stable", "0.1.2")? == .Already
+    for (channel, version, want) in [("stable", "0.1.0", "0.1.1 is"), ("stable", "0.9.0", "no stable version 0.9.0"), ("nightly", "0.1.1", "no nightly version 0.1.1")] {
+        let r = try l.yank(channel, version)
+        assert r is .Err(e) && e.why.contains(want)
+    }
+    assert l == before
+    l.add(made("0.1.3", A, 31), 9)?
+    l.releases[4].yanked = true
+    assert l.yank("stable", "0.1.3")? == .Back { to: "0.1.0" }
+    assert problems(l.text()) == []
+    let r = try l.yank("stable", "0.1.0")
+    assert r is .Err(e) && e.why.contains("no stable version before 0.1.0")
+}
+
+test "what never got online can be taken out" {
+    let l = four()
+    l.drop("0.2.0-nightly.20261230.2+ddddddd")?
+    assert l.latest.nightly == .Some("0.2.0-nightly.20261230+ccccccc") && l.last_build == 22
+    l.drop("0.2.0-nightly.20261230+ccccccc")?
+    assert l.latest.nightly is .None && l.last_build == 22
+    assert problems(l.text()) == []
+    let unknown = try l.drop("0.9.0")
+    assert unknown is .Err(e) && e.why.contains("isn't listed")
+    // 0.1.0 is what people went back to.
+    l.yank("stable", "0.1.1")?
+    let before = l.clone()
+    let r = try l.drop("0.1.0")
+    assert r is .Err(e) && e.why.contains("only withdrawn stable versions")
+    assert l == before
+    l.drop("0.1.1")?
+    assert versions(l) == "0.1.0" && l.latest.stable == .Some("0.1.0")
+}
+
+test "benchmarks lead to the page with the measurements" {
+    let good = four().text()
+    for (address, fine) in [("/speed", true), ("/speed/", true), ("/speed#0.2.0", true), ("/speed?v=1", true), ("/speed/#0.2.0-0000000", true), ("/speed/?v=1#0.2.0", true), ("/speed/speed.js", false), ("/speed/speed.css", false), ("/speed/missing/abc", false), ("/speed/speed.js#0.2.0", false), ("/", false), ("/speedy/", false), ("speed/", false), ("//speed/", false), ("/speed//x", false), ("/speed/../x", false), ("/speed/a b", false), ("/speed/é", false), ("https://ding.example/speed/", false), ("https://?", false), ("javascript:x", false)] {
+        let at = good.find("\"benchmarks\": null")?
+        let found = problems("${good[0..at]}\"benchmarks\": \"$address\"${good[at + 18..good.len()]}")
+        assert found.len() == (if fine { 0u64 } else { 1 })
+    }
+}
+
+fn moves(old: ding.releases.Listing, new: ding.releases.Listing) -> str {
+    assert problems(old.text()) == [] && problems(new.text()) == []
+    std.text.join(ding.releases.moves(old, new), "\n")
+}
+
+test "the website may go wherever the commands lead" {
+    let old = four()
+    let l = four()
+    assert moves(old, l) == ""
+    l.releases[0].notes.fixed = ["A typo."]
+    l.releases[0].benchmarks = .Some("/speed/")
+    assert moves(old, l) == ""
+    l.add(made("0.2.0", E, 30), 1)?
+    assert moves(old, l) == ""
+    // Withdrawn, or lost, before it got online.
+    let back = l.clone()
+    back.yank("stable", "0.2.0")?
+    assert moves(old, back) == "" && moves(l, back) == ""
+    l.drop("0.2.0")?
+    assert moves(old, l) == "" && l.last_build == 30
+    assert moves(empty(), old) == ""
+
+    // One nightly a day, with one of them withdrawn on the way. Each step may go online, and so may all since the last.
+    let night = four()
+    for day in 1..9 {
+        let before = night.clone()
+        let version = "0.2.0-nightly.2027010$day+eeeeeee"
+        night.add(made(version, E, 30 + day), 3)?
+        assert moves(before, night) == ""
+        if day == 4 || day == 5 {
+            let up = night.clone()
+            night.yank("nightly", version)?
+            assert moves(up, night) == "" && moves(before, night) == ""
+        }
+    }
+    assert versions(night) == "0.2.0-nightly.20270108+eeeeeee 0.2.0-nightly.20270107+eeeeeee 0.2.0-nightly.20270106+eeeeeee 0.1.1 0.1.0"
+}
+
+test "the website may not lose or change a version, or go back without a reason" {
+    let old = four()
+    let nightly = "0.2.0-nightly.20261230.2+ddddddd"
+
+    let l = four()
+    l.releases[2].sha256 = "a${l.releases[2].sha256[1..64]}"
+    l.releases[2].size_bytes = 5
+    assert moves(old, l) == "0.1.1: sizeBytes, sha256 changed, but a version stays what it is"
+    l = four()
+    l.releases[2].url = "https://other.example/Ding-0.1.1.dmg"
+    assert moves(old, l).starts_with("0.1.1: url changed")
+    l = four()
+    l.releases[0].date = "2026-12-30T17:22:05Z"
+    assert moves(old, l).starts_with("$nightly: date changed")
+
+    // An address that belongs to another version doesn't even pass `check`.
+    l = four()
+    l.releases[2].url = l.releases[3].url.clone()
+    assert !problems(l.text()).is_empty()
+
+    l = four()
+    l.releases.remove(3)?
+    assert moves(old, l) == "0.1.0: is gone, but stable versions stay"
+    l = four()
+    l.last_build = 40
+    assert moves(l, old) == "lastBuild went down from 40 to 22"
+
+    // Not the newest nightly.
+    l = four()
+    l.drop(nightly)?
+    let said = moves(old, l)
+    assert said.contains("$nightly: is gone") && said.contains("latest: nightly may not go from $nightly to 0.2.0-nightly.20261230+ccccccc")
+    l.drop("0.2.0-nightly.20261230+ccccccc")?
+    assert moves(old, l).contains("latest: nightly may not go from $nightly to null")
+
+    // From the middle, with older ones left.
+    let many = four()
+    for day in 1..5 { many.add(made("0.2.0-nightly.2027010$day+eeeeeee", E, 30 + day), 9)? }
+    l = many.clone()
+    l.releases.remove(3)?
+    assert moves(many, l) == "0.2.0-nightly.20270101+eeeeeee: is gone, but only the oldest nightlies may go"
+
+    // What is withdrawn stays so, also when it is the newest.
+    let back = four()
+    back.yank("nightly", nightly)?
+    assert moves(old, back) == ""
+    assert moves(back, old).contains("$nightly: was withdrawn, and that can't be undone")
+    l = back.clone()
+    l.drop(nightly)?
+    assert moves(back, l) == "$nightly: is gone, but only the oldest nightlies may go"
+
+    // Latest goes back only from a withdrawn version, and only by one.
+    l = four()
+    l.latest.stable = .Some("0.1.0")
+    assert moves(old, l).starts_with("latest: stable may not go from 0.1.1 to 0.1.0")
+    let three = four()
+    three.add(made("0.1.2", E, 30), 9)?
+    l = three.clone()
+    l.releases[2].yanked = true
+    l.latest.stable = .Some("0.1.0")
+    assert moves(three, l).starts_with("latest: stable may not go from 0.1.2 to 0.1.0")
+
+    // A build that was made before the last one got online.
+    let above = four()
+    above.last_build = 50
+    l = four()
+    l.add(made("0.2.0", E, 30), 9)?
+    l.last_build = 50
+    assert moves(above, l) == "0.2.0: is new, so its build has to be above 50, not 30"
+}
+
+test "any text survives, and is written for people" {
+    let l = empty()
+    let r = made("0.1.0", A, 1)
+    r.notes.added = ["“Größe” – \"quoted\" \\ / 🎂 👩‍👩‍👧\ttab", "Second"]
+    l.add(move r, 9)?
+    let text = l.text()
+    assert text.contains("        \"added\": [\n          \"“Größe” – \\\"quoted\\\" \\\\ / 🎂 👩‍👩‍👧\\ttab\",\n          \"Second\"\n        ],\n        \"changed\": [],\n")
+    assert text.starts_with("{\n  \"schema\": 1,\n") && text.ends_with("\n}\n")
+    assert ding.releases.read(text).listing == l
+    assert !problems(text.replace("Second", "\\ud83c")).is_empty()
+}

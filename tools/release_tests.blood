@@ -1,0 +1,204 @@
+namespace ding.release_tests
+
+const FILE: str = "/r/releases.json"
+const ONE: str = "aaaaaaa000000000000000000000000000000000"
+const TWO: str = "bbbbbbb000000000000000000000000000000000"
+
+/// What a command answers: its exit status, stdout and stderr.
+fn said(line: str) -> (u8, str, str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("DING_RELEASES_FILE", FILE)
+        let code = ding.release.run(line.split(" "))?
+        (code, std.sys.Stdio.Capture.stdout_text()?, std.sys.Stdio.Capture.stderr_text()?)
+    }
+}
+
+test "a release's whole life" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("/r")?
+        std.sys.write_text(FILE, "{\"schema\":1,\"lastBuild\":0,\"latest\":{\"stable\":null,\"nightly\":null},\"releases\":[]}")?
+        assert said("check")? == (0, "", "")
+        assert said("next stable 0.1.0 $ONE 20261230 7 0")? == (0, "version=0.1.0\nbuild=7\n", "")
+        std.sys.write_text("/r/e.json", std.json.encode(ding.releases_tests.made("0.1.0", ONE, 7)))?
+        assert said("add /r/e.json 1")? == (0, "", "")
+        let first = std.sys.Fs.read_text(FILE)?
+        assert first.contains("\"stable\": \"0.1.0\"") && first.contains("Something new.")
+        assert said("add /r/e.json 1")? == (0, "", "")
+        assert std.sys.Fs.read_text(FILE)? == first
+
+        // Nothing to go back to.
+        let (code, out, err) = said("yank stable 0.1.0")?
+        assert code == 1 && out == "" && err.contains("go back to")
+        assert std.sys.Fs.read_text(FILE)? == first
+
+        assert said("next nightly 0.1.0 $ONE 20261230 7 0")? == (0, "version=0.2.0-nightly.20261230+aaaaaaa\nbuild=8\n", "")
+        std.sys.write_text("/r/e.json", std.json.encode(ding.releases_tests.made("0.2.0-nightly.20261230+aaaaaaa", ONE, 8)))?
+        assert said("add /r/e.json 1")?.0 == 0
+        assert said("next nightly 0.1.0 $TWO 20261230 7 0")? == (0, "version=0.2.0-nightly.20261230.2+bbbbbbb\nbuild=9\n", "")
+        std.sys.write_text("/r/e.json", std.json.encode(ding.releases_tests.made("0.2.0-nightly.20261230.2+bbbbbbb", TWO, 9)))?
+        assert said("add /r/e.json 2")? == (0, "", "")
+        assert said("yank nightly 0.2.0-nightly.20261230.2+bbbbbbb")? == (0, "from=0.2.0-nightly.20261230.2+bbbbbbb\nto=0.2.0-nightly.20261230+aaaaaaa\n", "")
+        // Asking again doesn't withdraw another one.
+        let back = std.sys.Fs.read_text(FILE)?
+        assert said("yank nightly 0.2.0-nightly.20261230.2+bbbbbbb")? == (0, "already=0.2.0-nightly.20261230.2+bbbbbbb\n", "")
+        assert std.sys.Fs.read_text(FILE)? == back
+        std.sys.write_text("/r/e.json", std.json.encode(ding.releases_tests.made("0.2.0", TWO, 10)))?
+        assert said("add /r/e.json 1")? == (0, "", "")
+        assert said("next stable 0.3.0 $ONE 20261230 7 0")? == (0, "version=0.3.0\nbuild=11\n", "")
+        assert said("next stable 0.3.0 $ONE 20261230 7 14")? == (0, "version=0.3.0\nbuild=15\n", "")
+        // It was lost, and its number stays taken.
+        assert said("drop 0.2.0")? == (0, "dropped=0.2.0\n", "")
+        assert said("next stable 0.2.0 $ONE 20261230 7 0")? == (0, "version=0.2.0\nbuild=11\n", "")
+        assert said("check")? == (0, "", "")
+    }
+}
+
+test "what is refused leaves the file alone" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("/r")?
+        let l = ding.releases.Listing { schema: 1, last_build: 0, latest: ding.releases.Latest { stable: .None, nightly: .None }, releases: [] }
+        l.add(ding.releases_tests.made("0.1.0", ONE, 7), 1)?
+        let good = l.text()
+        std.sys.write_text(FILE, good)?
+        let changed = ding.releases_tests.made("0.1.0", ONE, 7)
+        changed.size_bytes = 6
+        // Fine on its own, but its build number is taken.
+        let taken = ding.releases_tests.made("0.2.0", ONE, 7)
+        let wrong = ding.releases_tests.made("0.2.0", "abc", 8)
+        for (r, want) in [(changed, "other details"), (taken, "isn't above 7"), (wrong, "commit has to be all 40")] {
+            std.sys.write_text("/r/e.json", std.json.encode(r))?
+            let (code, out, err) = said("add /r/e.json 3")?
+            assert code == 1 && out == "" && err.contains(want)
+            assert std.sys.Fs.read_text(FILE)? == good
+        }
+        for (line, want) in [("add /r/none.json 3", "Can't read /r/none.json"), ("add /r/e.json x", "KEEP has to be"), ("yank stable 0.1.0", "go back to"), ("yank nightly 0.1.0", "no nightly"), ("next stable 0.1.0 $ONE 20261230 8 0", "listed already"), ("next stable 0.2.0 $ONE 20261230 x 0", "COUNT has to be"), ("next stable 0.2.0 $ONE 20261230 8 x", "FLOOR has to be"), ("add /r/e.json 0", "KEEP has to be at least 1"), ("drop 0.2.0", "isn't listed"), ("moves $FILE /r/none.json", "Can't read /r/none.json")] {
+            let (code, out, err) = said(line)?
+            assert code == 1 && out == "" && err.contains(want)
+            assert std.sys.Fs.read_text(FILE)? == good
+        }
+
+        // A list with problems is reported, and nothing is built on it.
+        let broken = good.replace("arm64", "x86").replace("\"15.0\"", "\"15\"")
+        std.sys.write_text(FILE, broken)?
+        let (code, out, err) = said("check")?
+        assert code == 1 && out.lines().len() == 2 && err == ""
+        assert said("yank stable 0.1.0")?.0 == 1 && said("add /r/e.json 3")?.0 == 1
+        assert std.sys.Fs.read_text(FILE)? == broken
+    }
+}
+
+test "an unknown command explains the known ones" {
+    provide { std.sys.MemFs() } {
+        for line in ["", "list", "check x", "next beta 0.1.0 a 20261230 1 0", "next stable 0.1.0 a 20261230 1", "yank", "yank stable", "yank beta 0.1.0", "add e.json", "drop", "moves a.json"] {
+            let (code, out, err) = said(line)?
+            assert code == 2 && out == "" && err.starts_with("usage:")
+        }
+    }
+}
+
+test "moves says what stands in the way, and of which list" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("/r")?
+        let old = shelf(2)
+        std.sys.write_text("/r/old.json", old.text())?
+        assert said("moves /r/old.json /r/old.json")? == (0, "", "")
+        let new = shelf(2)
+        new.last_build = 500
+        std.sys.write_text("/r/new.json", new.text())?
+        assert said("moves /r/old.json /r/new.json")? == (0, "", "")
+        assert said("moves /r/new.json /r/old.json")? == (1, "lastBuild went down from 500 to 172\n", "")
+        std.sys.write_text("/r/bad.json", old.text().replace("\"15.0\"", "\"15\""))?
+        let (code, out, _) = said("moves /r/old.json /r/bad.json")?
+        assert code == 1 && out.lines().len() == 4 && out.starts_with("/r/bad.json: 0.2.0-nightly.20270102+0000002: minMacOS")
+    }
+}
+
+// What a reviewer did to the list, step by step: the sequences of state.py.
+
+fn nightly(day: u64) -> str { "0.2.0-nightly.2027010$day+000000$day" }
+
+/// `version`, from the commit with this number.
+fn made(version: str, day: u64, build: u64) -> ding.releases.Release {
+    let r = ding.releases_tests.made(version, "000000${day}000000000000000000000000000000000", build)
+    r.date = "2027-01-0${day}T10:30:00Z"
+    r
+}
+
+/// 0.1.0, 0.1.1, which is withdrawn, and a nightly for each of the first `nights` of January.
+fn shelf(nights: u64) -> ding.releases.Listing {
+    let l = ding.releases.Listing { schema: 1, last_build: 0, latest: ding.releases.Latest { stable: .None, nightly: .None }, releases: [] }
+    l.add(ding.releases_tests.made("0.1.0", ONE, 152), 7) ?? []
+    l.add(ding.releases_tests.made("0.1.1", TWO, 165), 7) ?? []
+    l.yank("stable", "0.1.1") ?? .Already
+    for day in 1..=nights { l.add(made(nightly(day), day, 170 + day), 7) ?? [] }
+    l
+}
+
+fn add(r: ding.releases.Release) -> (u8, str, str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.write_text("/r/e.json", std.json.encode(r))?
+    said("add /r/e.json 7")?
+}
+
+test "review: a patch in between doesn't take the nightlies down" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("/r")?
+        std.sys.write_text(FILE, shelf(3).text())?
+        assert said("next nightly 0.1.2 0000004000000000000000000000000000000000 20270104 170 0")? == (0, "version=${nightly(4)}\nbuild=174\n", "")
+        let (code, out, err) = add(made("0.1.2-nightly.20270104+0000004", 4, 180))?
+        assert code == 1 && out == "" && err.contains("isn't above ${nightly(3)}")
+        assert add(made(nightly(4), 4, 174))? == (0, "", "")
+        assert ding.releases.read(std.sys.Fs.read_text(FILE)?).listing.latest.nightly == .Some(nightly(4))
+
+        // With seven of them, the lower one would have been gone at once.
+        std.sys.write_text(FILE, shelf(7).text())?
+        assert said("check")? == (0, "", "")
+        assert add(made("0.1.2-nightly.20270108+0000008", 8, 180))?.0 == 1
+        assert std.sys.Fs.read_text(FILE)? == shelf(7).text()
+    }
+}
+
+test "review: after six withdrawals there is still one to go back to" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("/r")?
+        std.sys.write_text(FILE, shelf(7).text())?
+        for i in 0..6 { assert said("yank nightly ${nightly(7 - i)}")? == (0, "from=${nightly(7 - i)}\nto=${nightly(6 - i)}\n", "") }
+        assert add(made(nightly(8), 8, 178))? == (0, "", "")
+        assert said("yank nightly ${nightly(8)}")? == (0, "from=${nightly(8)}\nto=${nightly(1)}\n", "")
+        assert said("check")? == (0, "", "")
+    }
+}
+
+test "review: builds rise, whatever the order they are added in" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("/r")?
+        std.sys.write_text(FILE, shelf(3).text())?
+        assert add(made(nightly(5), 5, 180))? == (0, "", "")
+        for build in [180u64, 179] {
+            let (code, _, err) = add(made("0.2.0", 6, build))?
+            assert code == 1 && err.contains("isn't above 180")
+        }
+        assert add(made("0.2.0", 6, 181))? == (0, "", "")
+        assert said("check")? == (0, "", "")
+        assert said("yank stable 0.2.0")? == (0, "from=0.2.0\nto=0.1.0\n", "")
+        assert said("yank stable 0.2.0")? == (0, "already=0.2.0\n", "")
+        assert said("yank stable 0.1.0")?.0 == 1
+        assert said("check")? == (0, "", "")
+
+        // Older lists could have them in any order.
+        let mixed = ding.releases.read(std.sys.Fs.read_text(FILE)?).listing
+        mixed.releases[0].build = 179
+        std.sys.write_text(FILE, mixed.text())?
+        assert said("check")? == (1, "0.2.0: build 179 has to be above build 180 of ${nightly(5)}, which is older\n", "")
+    }
+}
+
+test "review: benchmarks can't be just anything" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("/r")?
+        let l = shelf(3)
+        l.releases[0].benchmarks = .Some("not a path or URL")
+        std.sys.write_text(FILE, l.text())?
+        let (code, out, _) = said("check")?
+        assert code == 1 && out.starts_with("${nightly(3)}: benchmarks has to be")
+    }
+}
