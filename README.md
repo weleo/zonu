@@ -103,9 +103,10 @@ deploy from the repository would replace the site with one that has no download.
 deploys off.
 
 The demo opens on Night lake. The first button restores the wide or tall crop for the screen. The other five
-buttons load their pictures on demand. The link preview uses the wide crop in `site/img/night-lake-2080.webp`.
+buttons load their pictures on demand. Run `./art/pictures.sh` after a wallpaper change to refresh the demo scenes
+and thumbnails. The link preview uses the wide crop in `site/img/night-lake-2080.webp`.
 
-Run `./art/pictures.sh` to refresh the demo scenes and thumbnails, site icons, app screenshots here and on the website, and link preview.
+`./art/pictures.sh` draws the site's icons, the pictures of the app, also those above, and the one that links to the site show.
 `./art/letters.sh` cuts the handwriting font down to the letters in use. The opening picture is the app's Night lake, painted 3600 × 2250 and cut twice as `site/img/night-lake-*.webp`: wide
 with the moon beside the headline, and tall without it for phones. A new domain has to be written into the pages, `robots.txt` and
 `tools/links.blood`. How the site is found, and what is checked for that before each publication: [docs/seo.md](docs/seo.md).
