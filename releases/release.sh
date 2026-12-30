@@ -111,12 +111,13 @@ listed() {
   keeper add "$trash/entry.json" "$nightlies" > "$trash/added"
 }
 
-# Ends here when this very thing is out already.
+# Ends here when this very thing is recorded already. verify looks at the image all the same.
 done_before() {
   local version last
   if [ "$channel" = stable ]; then
     jq -e --arg v "${tag#v}" 'any(.releases[]; .version == $v)' "$DING_RELEASES_FILE" > /dev/null || return 0
-    say "Ding ${tag#v} is published already."
+    version=${tag#v}
+    say "Ding $version is published already."
   else
     last=$(jq -r '[.releases[] | select(.channel == "nightly")][0].commit // empty' "$DING_RELEASES_FILE")
     # Recording a release changes the list and nothing else. That's no reason for another nightly.
@@ -124,9 +125,27 @@ done_before() {
     version=$(jq -r '[.releases[] | select(.channel == "nightly")][0].version' "$DING_RELEASES_FILE")
     say "Nothing new on main since Ding $version."
   fi
-  # Recorded isn't online yet, if somebody pulled the plug in between.
-  [ "$does" != publish ] || ./site/deploy.sh --as-live --at "$main" ${dry:+--dry-run}
+  case $does in
+    verify) recorded "$version"; verify ;;
+    publish) catch_up ;;
+  esac
   exit
+}
+
+# Recorded isn't online yet, if somebody pulled the plug in between.
+catch_up() {
+  ./site/deploy.sh --as-live --at "$main" ${dry:+--dry-run}
+  if [ -z "$dry" ]; then sweep; elif [ -n "$would" ]; then fail "The real one would stop, see above."; fi
+}
+
+# Takes a version from the list, and its image from here or else from the website.
+recorded() { # VERSION
+  local file url
+  build=$trash/recorded; mkdir "$build"
+  jq --arg v "$1" '.releases[] | select(.version == $v)' "$DING_RELEASES_FILE" > "$build/entry.json"
+  commit=$(fact .commit); url=$(fact .url); file=$(file_of)
+  if [ -f "$store/dmg/${file##*/}" ]; then cp "$store/dmg/${file##*/}" "$file"
+  else curl -fsS --max-time 300 -o "$file" "$url" || fail "The image of $name $1 is neither in $store/dmg nor at $url."; fi
 }
 
 # ---- Build ----
@@ -208,6 +227,7 @@ look() {
   say "Look at $(basename "$file")"
   is "SHA-256" "$(sum_of "$file")" "$(fact .sha256)"
   is "Size" "$(stat -f %z "$file")" "$(fact .sizeBytes)"
+  if [ "$(fact .version)" = 0.1.0 ]; then echo "  0.1.0 is from before an app said what it is, so that's all there is to compare."; exit; fi
   hdiutil verify -quiet "$file" || fail "The disk image is damaged."
   mkdir -p "$trash/image"
   hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$trash/image" "$file" && mounted=$trash/image
@@ -324,6 +344,6 @@ case $does in
     version=${tag#v}
     keeper yank "$channel" "$version" > "$trash/yank"
     cat "$trash/yank"
-    if grep -q '^already=' "$trash/yank"; then ./site/deploy.sh --as-live --at "$main" ${dry:+--dry-run}; exit; fi
+    if grep -q '^already=' "$trash/yank"; then catch_up; exit; fi
     out "Withdraw $name $version" ;;
 esac

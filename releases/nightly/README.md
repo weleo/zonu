@@ -36,6 +36,14 @@ stops instead of charging.
 Blood 0.0.26 has a build for these Macs and an [action](https://github.com/anomalyco/blood/blob/v0.0.26/docs/releasing.md)
 that installs it. Whether Ding builds there, and whether its window opens there, only a first run will tell.
 
+## Before switching either on
+
+- **One place at a time.** The lock that keeps two deployments apart works on one Mac. Between two there are a few seconds
+  in which one can undo the other, so they need a lock in common first.
+- **The image has to survive.** If the upload fails after a nightly is recorded, its image is only where it was built. On
+  GitHub's Macs it is gone then, and nothing can be published until that version is dropped by hand. It has to be kept
+  somewhere else before it is recorded.
+
 ## Switching it on: a Mac
 
     cd ~/Developer/ding && git pull
@@ -55,5 +63,3 @@ Once right away: `launchctl kickstart gui/$(id -u)/local.ding.nightly`. Off agai
    "Run workflow".
 
 Off again: "Disable workflow" on the same page.
-
-The lock that keeps two deployments apart works on one Mac. With this one switched on, don't publish by hand while it runs.
