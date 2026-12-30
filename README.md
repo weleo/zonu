@@ -100,8 +100,8 @@ deploys off.
 
 `./art/pictures.sh` draws the site's icons, the pictures of the app, also those above, and the one that links to the site show.
 `./art/letters.sh` cuts the handwriting font down to the letters in use. The opening picture is the app's Night lake, painted 3600 × 2250 and cut twice as `site/img/night-lake-*.webp`: wide
-with the moon beside the headline, and tall without it for phones. A new domain has to be written into the pages, `robots.txt`, `sitemap.xml` and
-`tools/links.blood`.
+with the moon beside the headline, and tall without it for phones. A new domain has to be written into the pages, `robots.txt` and
+`tools/links.blood`. How the site is found, and what is checked for that before each publication: [docs/seo.md](docs/seo.md).
 
 ### The release page and the changelog
 
