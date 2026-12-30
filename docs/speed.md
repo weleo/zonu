@@ -53,6 +53,9 @@ folder.
 | `memory.typed`, `memory.scrolled` | | the footprint after about 25 seconds of keys and clicks, and after five of scrolling, both with the listener. One look at the end, which may meet a redraw |
 | `cpu.idle` | | of the last 20 of 30 seconds at rest |
 
+Every ten seconds Ding draws its window again, and the footprint jumps. Mostly it is back within two seconds, but sometimes it
+stays up for many more, so `memory.idle` can differ a lot from one launch to the next. `samples.csv` has each look.
+
 A MB is a million bytes. The size of the app is the length of its files together.
 
 Not measured: a cold launch (it takes a restart), a launch in the background, the first one after a download, other Macs,
@@ -86,7 +89,7 @@ hour.
 ### Two clocks
 
 Metal and the eye each have a time for a picture, and they aren't the same. In five launches per version and book the listener
-paints a number into every picture, so that the same picture is found in both. In the trial 1,942 of 1,953 were 7.8 ms later for
+paints a number into every picture, so that the same picture is found in both. In a trial 1,961 of 1,964 were 7.8 ms later for
 Metal to within a millisecond, and none was missing. There is no result if more than a tenth is missing, if more than a fifth is
 off by over 1 ms, or if one launch disagrees.
 
@@ -117,9 +120,10 @@ Intervals are 95 % percentile bootstraps of 10,000 rounds that draw whole launch
 round.
 
 Per version and book: 60 launches, 40 more with the listener, 40 with a first click and 40 of those without the eye, 12 with
-keys, 12 that scroll, 8 at rest and 5 for the offset. A trial decided this: launches had a standard deviation of about 7 ms
-there, so 60 should give the median to about 2 ms. With fewer than six launches nothing is called sure. `sharp` says whether the
-interval reaches at most 5 % to either side. If it doesn't, the result stands as it is and says so.
+keys, 12 that scroll, 8 at rest and 5 for the offset. A trial decided this: launches had a standard deviation of about 13 ms
+there, on a Mac that wasn't quiet, so 60 should give the median to about 4 ms. With fewer than six launches nothing is called
+sure. `sharp` says whether the interval reaches at most 5 % to either side. If it doesn't, the result stands as it is and says
+so.
 
 Where a key's time goes (`splits`) is worked out for each key first and then averaged over the middle fifth, so that the parts
 add up. Medians of parts wouldn't.
