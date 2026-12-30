@@ -37,13 +37,14 @@ which is the safe way to try things out.
 | ------- | ----------------------------------------------------------------------------- |
 | `core/` | To-dos, dates, the quick-add parser, app state and every action. No window    |
 | `view/` | What is drawn. Colours, sizes and motion are in `look.blood`                  |
-| `art/`  | The icon, the wallpapers and the chime, all made in code                      |
-| `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the title bar and accent colour, menus, Quick Add's corners, the print dialog, files dropped on the window, photos made small |
+| `art/`  | The icon, the wallpapers and the sounds, all made in code                     |
+| `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the title bar and accent colour, menus, Quick Add's corners, the print dialog, files dropped on the window, photos made small, sounds played at once |
 | `site/` | The website                                                                   |
 | `tools/`| `ding.shot.main` draws screenshots and `ding.quick_shot.main` those of Quick Add, `ding.paper.main` writes a printed list as a PDF, `ding.pace.main` times the slow parts, `ding.artwork.main` writes the artwork |
 | `docs/` | What we build towards, and the pictures above                                 |
 
-`main.blood` ties it together: windows, menus, saving, sound and reminders. `finder.blood` chooses and opens files,
+`main.blood` ties it together: windows, menus, saving, sound and reminders. Which action makes which sound is in
+`core/sounds.blood`. `finder.blood` chooses and opens files,
 `drops.blood` takes those dropped on the window, `previews.blood` makes small pictures of them on a thread of
 its own, and `handout.blood` copies, prints and mails. `pen.blood` connects the note with the clipboard, the
 browser, input methods and the pointer.

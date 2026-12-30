@@ -1,0 +1,121 @@
+namespace ding.sounds_tests
+
+const TODAY: i64 = 16779
+
+/// Two to-dos in the Inbox, the first one open with a subtask and a comment, and a list in a folder.
+fn start() -> ding.App {
+    let b = ding.Book.new()
+    b.prefs.add_on_top = false
+    let work = b.add_list("Work")
+    let office = b.add_folder("Office")
+    if b.list_ix(work) is .Some(i) { b.lists[i].folder = office }
+    for title in ["Tea", "Milk"] { b.add(ding.Todo { id: 0, list: ding.INBOX, title: title.clone() }) }
+    b.todos[0].steps.push(ding.Step { id: 100, title: "Boil water" })
+    b.todos[0].steps.push(ding.Step { id: 101, title: "Wait" })
+    b.todos[0].comments.push(ding.Comment { id: 102, text: "Green", at: 0 })
+    b.next_id = 200
+    let a = ding.App { book: move b, today: TODAY, minute: TODAY * 1440 }
+    tell(mut a, .Open { id: a.book.todos[0].id })
+    a
+}
+
+fn tell(mut a: ding.App, move msg: ding.Msg) {
+    let cmds = ui.Cmds.new<ding.Msg>()
+    a.update(move msg, mut cmds)
+}
+
+/// What is heard when these are done one after the other, each on its own.
+fn heard(mut a: ding.App, msgs: Vec<ding.Msg>) -> Vec<ding.Ring> {
+    let out: Vec<ding.Ring> = []
+    for m in msgs {
+        a.rings.clear()
+        tell(mut a, m.clone())
+        assert a.rings.len() <= 1
+        out.append_copy(a.rings)
+    }
+    out
+}
+
+test "whatever changes the to-dos is heard" {
+    let a = start()
+    let id = a.book.todos[0].id
+    let work = a.book.lists[1].id
+    assert heard(mut a, [.Star { id }, .Star { id }, .Done { id }, .Done { id }]) == [.Starred, .Unstarred, .Done, .Reopened]
+    assert heard(mut a, [.Draft { text: "Bread" }, .DraftStar, .Add]) == [.Starred, .Added]
+    assert heard(mut a, [.StepDraft { text: "Pour" }, .StepAdd, .StepDone { id: 100 }, .StepDone { id: 100 }]) == [.Added, .Step, .Reopened]
+    assert heard(mut a, [.StepDrop { drag: ding.StepDrag { id: 100, dy: 34.0 } }, .StepDelete { id: 100 }, .StepOut { id: 101 }]) == [.Placed, .Removed, .Placed]
+    assert heard(mut a, [.CommentDraft { text: "Black" }, .CommentAdd, .CommentDelete { id: 102 }]) == [.Added, .Removed]
+    assert heard(mut a, [.Due { id, day: .Some(TODAY) }, .Repeat { repeat: .Some(ding.Repeat { every: .Day }) }, .Remind { at: .Some((TODAY + 1) * 1440) }]) == [.Placed, .Placed, .Placed]
+    assert heard(mut a, [.File { act: .Add { todo: id, paths: ["/tmp/tea.pdf"] } }]) == [.Added]
+    assert heard(mut a, [.DropOn { id, list: 0, dy: 38.0 }, .DropOn { id, list: work, dy: 0.0 }, .Sort { by: .Name }]) == [.Placed, .Placed, .Placed]
+    assert heard(mut a, [.Delete { id }, .Undo]) == [.Removed, .Undone]
+    assert heard(mut a, [.PasteText { text: "Eggs\nHoney" }, .DuplicateList { id: work }, .ListDelete { id: work }]) == [.Added, .Added, .Removed]
+}
+
+test "looking around, typing and what changes nothing stay silent" {
+    let a = start()
+    let id = a.book.todos[0].id
+    let quiet: Vec<ding.Msg> = [
+        .Go { to: .Today }, .Go { to: .List { id: ding.INBOX } }, .Search { text: "tea" }, .Search { text: "" }, .Draft { text: "Br" }, .Draft { text: "" }, .Add
+        .Pick { id, how: .One }, .PickAll, .PickNone, .Open { id }, .Panel { to: .Due }, .Month { by: 1 }, .StepAdd, .CommentAdd, .StepText { id: 100, text: "Boil" }
+        .Popup { to: .Scenes }, .Scene { scene: 2 }, .Popup { to: .None }, .Side { hidden: true }, .ShowDone, .AddOnTop, .Notify, .Undo, .Risen { ids: [id] }
+        .StepDrop { drag: ding.StepDrag { id: 100, dy: 0.0 } }, .StepDelete { id: 999 }, .DropOn { id, list: 0, dy: 0.0 }, .Due { id, day: .None }, .Tick, .Close
+    ]
+    assert heard(mut a, quiet).is_empty()
+}
+
+test "Quick Add is heard like the add bar" {
+    let a = start()
+    assert heard(mut a, [.Bar { act: .Star }, .Bar { act: .Text { text: "Lamp" } }, .Bar { act: .Enter }]) == [.Starred, .Added]
+}
+
+test "many at once are heard once" {
+    let a = start()
+    tell(mut a, .Close)
+    tell(mut a, .PickAll)
+    for what in [ding.Act.Star, .Due { day: .Some(TODAY) }, .Done] {
+        a.rings.clear()
+        tell(mut a, .Act { what })
+        assert a.rings.len() == 1
+    }
+}
+
+test "bell, reminders and all the rest have a switch each, and an old file keeps its silence" {
+    let a = start()
+    a.book.prefs.sound = false
+    for ring in ding.RINGS { assert !a.book.prefs.rings(ring) }
+    assert heard(mut a, [.Sound { ring: .Placed }]) == [.Placed]
+    for ring in ding.RINGS { assert a.book.prefs.rings(ring) == !(ring is .Done | .Reminder) }
+    assert heard(mut a, [.Sound { ring: .Done }, .Sound { ring: .Placed }]) == [.Done]
+    for ring in ding.RINGS { assert a.book.prefs.rings(ring) == (ring is .Done) }
+}
+
+test "every sound can be told from the others, and only the bell and the reminder are loud" {
+    let known: Vec<Vec<u8>> = []
+    let bell = peak(ding.chime.draw(.Done))
+    for ring in ding.RINGS {
+        let wav = ding.chime.draw(ring)
+        assert wav.len() > 20_000 && !known.contains(wav)
+        let p = peak(wav)
+        assert if ring is .Done | .Reminder { p >= bell } else { p > bell / 5 && p < bell }
+        // Neither end may crack.
+        assert sample(wav, 44) < 200 && sample(wav, wav.len() - 2) < 200
+        known.push(move wav)
+    }
+}
+
+/// How far one of its samples is from silence.
+fn sample(wav: [u8], at: u64) -> i64 {
+    let n = wav[at].to_i64() + wav[at + 1].to_i64() * 256
+    if n > 32767 { 65536 - n } else { n }
+}
+
+fn peak(wav: [u8]) -> i64 {
+    let top: i64 = 0
+    let at: u64 = 44
+    while at + 1 < wav.len {
+        top = std.num.max(top, sample(wav, at))
+        at += 2
+    }
+    top
+}

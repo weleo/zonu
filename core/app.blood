@@ -79,9 +79,6 @@ pub struct Pictures {
     pub ribbon: ui.ImageId = ui.ImageId.none()
 }
 
-@derive(Copy, Eq)
-pub enum Ring { Done, Reminder }
-
 pub struct App {
     pub book: ding.Book
     /// Local days and minutes since 1970, set by `main` before every update.
@@ -552,6 +549,7 @@ fn App.put_new(mut a: ding.App, move p: ding.quick.Parsed, starred: bool, place:
     }
     let id = a.book.add(move t)
     if p.repeat is .Some(r) { a.book.set_repeat(id, .Some(r), a.today) }
+    a.hear(.Added)
     a.dirty = true
 }
 
@@ -584,6 +582,7 @@ priv fn App.save_list(mut a: ding.App) {
         let made = a.book.add_list(name)
         if folder != 0 { a.book.place(made, ding.Slot { folder }) }
         a.go(.List { id: made })
+        a.hear(.Added)
     } else if a.book.list_ix(id) is .Some(i) {
         a.book.lists[i].name = move name
         if a.book.lists[i].folder != folder { a.book.place(id, ding.Slot { folder }) }
@@ -611,7 +610,7 @@ priv fn App.handle(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.M
         .Tick => {
             for due in a.book.take_reminders(a.minute) {
                 a.dirty = true
-                a.rings.push(.Reminder)
+                a.hear(.Reminder)
                 a.notices.push(due.1.clone())
                 a.say("Reminder: ${due.1}", .None, mut cmds)
             }
@@ -674,7 +673,10 @@ priv fn App.handle(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.M
             a.tag_at = .None
             a.draft = move text
         }
-        .DraftStar => a.draft_star = !a.draft_star
+        .DraftStar => {
+            a.draft_star = !a.draft_star
+            a.hear_star(a.draft_star)
+        }
         .DraftPlain => {
             a.draft_plain = true
             a.plan = .None
@@ -733,6 +735,7 @@ priv fn App.handle(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.M
                     let back = r.back
                     a.book.restore(move r)
                     a.lingering = []
+                    a.hear(.Undone)
                     if a.place is .List { id } && a.book.list_ix(id) is .None { a.go(.List { id: back }) }
                     a.dirty = true
                 }
@@ -763,15 +766,18 @@ priv fn App.handle(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.M
         .Due { id, day } => a.act([id], .Due { day }, mut cmds)
         .Repeat { repeat } => {
             a.book.set_repeat(a.open, repeat, a.today)
+            a.hear(.Placed)
             a.dirty = true
         }
         .Remind { at } => {
             a.remind_at(at)
+            a.hear(.Placed)
             if at is .None { a.panel = .None }
             a.clock_tidy()
         }
         .RemindDay { day } => if a.remind_now() is .Some(at) {
             a.remind_at(.Some(ding.clock.on_day(at, day, a.minute)))
+            a.hear(.Placed)
             a.month = ding.dates.first_of_month(day)
             a.clock_tidy()
         }
@@ -790,6 +796,7 @@ priv fn App.handle(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.M
             let id = a.book.fresh_id()
             if a.editing() is .Some(i) { a.book.todos[i].steps.push(ding.Step { id, title: move title }) }
             a.step_draft = ""
+            a.hear(.Added)
             a.reveal = ding.new_step_row(a.open)
         }
         .StepText { id, text } => a.step_text(id, text)
@@ -810,6 +817,7 @@ priv fn App.handle(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.M
             a.popup = .None
             if a.book.step_out(a.open, id, a.minute) is .Some(title) {
                 a.dirty = true
+                a.hear(.Placed)
                 a.say("“$title” is now a to-do of its own", .None, mut cmds)
             }
         }
@@ -822,11 +830,15 @@ priv fn App.handle(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.M
             let at = a.minute
             if a.editing() is .Some(i) { a.book.todos[i].comments.push(ding.Comment { id, text: move text, at }) }
             a.comment_draft = ""
+            a.hear(.Added)
             a.reveal = ding.comment_row(a.open, id)
             // Back from the button, ready for the next one.
             cmds.focus(ding.comment_field(a.open))
         }
-        .CommentDelete { id } => if a.editing() is .Some(i) { a.book.todos[i].comments.retain { c => c.id != id } }
+        .CommentDelete { id } => if a.editing() is .Some(i) {
+            a.book.todos[i].comments.retain { c => c.id != id }
+            a.hear(.Removed)
+        }
         .File { act } => a.on_file(move act, mut cmds)
 
         .Note { act } => a.write_note(move act, mut cmds)
@@ -863,6 +875,7 @@ priv fn App.handle(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.M
             a.popup = .None
             if a.place is .List { id } {
                 a.book.sort_list(id, by)
+                a.hear(.Placed)
                 a.dirty = true
             }
         }
@@ -919,6 +932,7 @@ priv fn App.handle(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.M
                 if (a.place == .List { id }) { a.go(.List { id: ding.INBOX }) }
                 if a.book.todo_ix(a.open) is .None { a.show(0) }
                 a.dirty = true
+                a.hear(.Removed)
                 let n = r.todos.len()
                 let what = if n == 1 { "1 to-do" } else { "$n to-dos" }
                 a.say("Deleted “${r.label}” with $what", .Some(move r), mut cmds)
@@ -927,6 +941,7 @@ priv fn App.handle(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.M
         .DuplicateList { id } => ding.share.duplicate(mut a, id, mut cmds)
         .ListNudge { id, down } => {
             a.book.nudge_list(id, down)
+            a.hear(.Placed)
             a.dirty = true
         }
         .EditFolder { id } => a.edit_folder(id, mut cmds)
@@ -940,6 +955,7 @@ priv fn App.handle(mut a: ding.App, move msg: ding.Msg, mut cmds: ui.Cmds<ding.M
             let gone = a.book.remove_folder(id)
             if move gone is .Some(r) {
                 a.dirty = true
+                a.hear(.Removed)
                 a.say("Removed the folder “${r.label}”", .Some(move r), mut cmds)
             }
         }
