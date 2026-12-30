@@ -4,6 +4,7 @@
 # Not switched on. releases/nightly/README.md says how, and what speaks for and against it.
 set -euo pipefail
 [ $# = 0 ] || { echo "usage: $0" >&2; exit 2; }
+[ -z "${ZONU_SIGN:-}" ] || { echo "Signed nightlies need a person at the Mac. Use release.sh by hand." >&2; exit 1; }
 cd "$(dirname "$0")/../.."
 . releases/shared.sh
 # Before anything is touched: a release may be at work in the copy. release.sh gets the lock along.

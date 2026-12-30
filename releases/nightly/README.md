@@ -1,6 +1,7 @@
 # A nightly every night
 
-Everything here is prepared and **not switched on**. By hand it's `./releases/release.sh publish nightly`, whenever you like.
+**Keep automation off.** Use `./releases/release.sh publish nightly` by hand. Signed updates require a person
+to approve the signature. The examples below predate signed updates and must never receive signing keys.
 
 Both ways run that same command. Each night with something new on `main` they publish a nightly, and push one
 commit to `main` that changes only `releases/releases.json`. Switching either on means allowing that. The pages of the

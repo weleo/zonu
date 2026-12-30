@@ -10,6 +10,8 @@ pub struct Listing {
     pub latest: Latest
     /// Newest first.
     pub releases: Vec<Release>
+    /// Withdrawals outlive the seven nightly downloads.
+    @std.Json(omit_empty) pub retired: Vec<u64> = []
 }
 
 @derive(Eq, std.Json)
@@ -31,6 +33,7 @@ pub struct Release {
     pub notes: Notes
     pub benchmarks: Option<str>
     pub yanked: bool
+    @std.Json(omit_empty) pub update: Option<Archive> = .None
 }
 
 @derive(Eq, std.Json)
@@ -117,7 +120,7 @@ pub fn Listing.text(l: Listing) -> str { "${std.json.encode_pretty(l)}\n" }
 pub struct Read { pub listing: Listing, pub problems: Vec<str> }
 
 /// Whether `n` is an object, with exactly these keys.
-priv fn has_shape(n: std.json.DocNode, at: str, keys: [str], mut bad: Vec<str>) -> bool {
+priv fn has_shape(n: std.json.DocNode, at: str, keys: [str], mut bad: Vec<str>, optional: str = "") -> bool {
     if !n.is_object() {
         bad.push("$at: has to be an object")
         return false
@@ -128,7 +131,7 @@ priv fn has_shape(n: std.json.DocNode, at: str, keys: [str], mut bad: Vec<str>) 
         let key = f.key_str()
         if seen.contains(key) {
             bad.push("$at: $key is there twice")
-        } else if !keys.any({ k => k == key }) {
+        } else if (optional == "" || key != optional) && !keys.any({ k => k == key }) {
             bad.push("$at: $key is unknown, take it out")
         }
         seen.push(move key)
@@ -213,7 +216,7 @@ priv fn is_speed(s: str) -> bool {
 priv fn release(n: std.json.DocNode, place: str, mut bad: Vec<str>) -> Release {
     let named: Option<str> = if n.get("version") is .Some(v) { v.as_str() } else { .None }
     let at = if named is .Some(s) && !s.is_empty() { s.clone() } else { place.clone() }
-    let whole = has_shape(n, at, ["version", "channel", "date", "commit", "tag", "build", "minMacOS", "arch", "url", "sizeBytes", "sha256", "notes", "benchmarks", "yanked"], mut bad)
+    let whole = has_shape(n, at, ["version", "channel", "date", "commit", "tag", "build", "minMacOS", "arch", "url", "sizeBytes", "sha256", "notes", "benchmarks", "yanked"], mut bad, "update")
     let r = Release {
         version: text(n, "version", at, mut bad), channel: text(n, "channel", at, mut bad), date: text(n, "date", at, mut bad)
         commit: text(n, "commit", at, mut bad), tag: text_or_null(n, "tag", at, mut bad), build: count(n, "build", at, mut bad)
@@ -247,6 +250,7 @@ priv fn release(n: std.json.DocNode, place: str, mut bad: Vec<str>) -> Release {
     if r.benchmarks is .Some(b) && b != "" && !is_speed(b) {
         bad.push("$at: benchmarks has to be null or lead to the measurements, like /speed/")
     }
+    if r.build > LIMIT { bad.push("$at: build is above $LIMIT") }
     if r.version == "" { return r }
     let .Some(v) = Version.parse(r.version) else {
         bad.push("$at: version has to be like 0.2.0 or 0.2.0-nightly.20261230+abc1234, with .2, .3 after the day for more than one")
@@ -265,6 +269,10 @@ priv fn release(n: std.json.DocNode, place: str, mut bad: Vec<str>) -> Release {
     }
     let file = "${if v.is_stable() { "Zonu" } else { "Zonu-Nightly" }}-${r.version.replace("+", "-")}.dmg"
     if r.url != "" && !r.url.ends_with("/$file") { bad.push("$at: url has to end with /$file") }
+    if n.get("update") is .Some(u) {
+        r.update = .Some(archive(u, at, file, mut bad))
+        if !can_update(v) || r.min_macos != "15.0" || r.url != "https://zo.nu/downloads/$file" { bad.push("$at: this release cannot offer updates") }
+    }
     r
 }
 
@@ -323,16 +331,26 @@ pub fn read(json: str) -> Read {
     let bad: Vec<str> = []
     let doc = try { parse(json)? } catch { Refused { why } => return Read { listing: move l, problems: [move why] } }
     let root = doc.root()
-    if !has_shape(root, "releases.json", ["schema", "lastBuild", "latest", "releases"], mut bad) { return Read { listing: move l, problems: move bad } }
+    if !has_shape(root, "releases.json", ["schema", "lastBuild", "latest", "releases"], mut bad, "retired") { return Read { listing: move l, problems: move bad } }
     if root.get("schema") is .Some(n) && n.as_u64() != .Some(1) { bad.push("releases.json: schema has to be 1") }
     if root.get("lastBuild") is .Some(n) {
-        if n.as_u64() is .Some(x) { l.last_build = x } else { bad.push("releases.json: lastBuild has to be a whole number") }
+        if n.as_u64() is .Some(x) && x <= LIMIT { l.last_build = x } else { bad.push("releases.json: lastBuild has to be a whole number") }
     }
     if root.get("releases") is .Some(all) {
         if !all.is_array() { bad.push("releases.json: releases has to be a list") }
         let items = all.elems()
         while all.is_array() && items.next(all) is .Some(n) { l.releases.push(release(n, "release ${l.releases.len() + 1}", mut bad)) }
         compare(l, mut bad)
+    }
+    if root.get("retired") is .Some(all) {
+        if !all.is_array() { bad.push("retired has to be a list of withdrawn nightly builds") }
+        let items = all.elems()
+        while all.is_array() && items.next(all) is .Some(n) {
+            let build = n.as_u64() ?? 0
+            if build == 0 || build > l.last_build || l.retired.contains(build) || l.releases.any({ r => r.build == build }) {
+                bad.push("Invalid retired nightly build $build")
+            } else { l.retired.push(build) }
+        }
     }
     if root.get("latest") is .Some(n) && has_shape(n, "latest", CHANNELS, mut bad) {
         l.latest = Latest { stable: text_or_null(n, "stable", "latest", mut bad), nightly: text_or_null(n, "nightly", "latest", mut bad) }
@@ -389,6 +407,7 @@ pub fn Listing.next(l: Listing, channel: str, from: Source) -> Next fails { Refu
     if day.len() != 8 || number(day) is .None || (try std.time.parse_date("${day[0..4]}-${day[4..6]}-${day[6..8]}")).is_err() {
         fail Refused { why: "The day has to be like 20261230, not $day." }
     }
+    if std.num.max(l.last_build, floor) >= LIMIT || commits > LIMIT { fail Refused { why: "No build number left through $LIMIT." } }
     let build = std.num.max(commits, std.num.max(l.last_build, floor) + 1)
     if l.top("stable") is .Some(top) && Version.parse(top.version) is .Some(h) && v <= h {
         if channel == "stable" {
@@ -430,6 +449,8 @@ pub fn Listing.add(mut l: Listing, move new: Release, keep: u64) -> Vec<str> fai
     if new.build <= l.last_build {
         fail Refused { why: "Build ${new.build} of ${new.version} isn't above ${l.last_build}, the highest so far. Build it again." }
     }
+    if new.build > LIMIT { fail Refused { why: "Build is above $LIMIT." } }
+    if new.update is .None && l.has_updates(channel) { fail Refused { why: "This channel needs a signed update." } }
     l.last_build = new.build
     let at = l.releases.find_index({ r => Version.parse(r.version) < v }) ?? l.releases.len()
     l.releases.insert(at, move new) ?? ()
@@ -444,6 +465,9 @@ pub fn Listing.add(mut l: Listing, move new: Release, keep: u64) -> Vec<str> fai
         if !r.yanked { usable = usable + 1 }
         // Two that work stay, so that there is always one to go back to.
         if nightlies > keep && (r.yanked || usable > FALLBACKS) { dropped.push(r.version.clone()) }
+    }
+    for r in l.releases {
+        if r.yanked && dropped.contains(r.version) { l.retired.push(r.build) }
     }
     l.releases.retain { r => !dropped.contains(r.version) }
     dropped
@@ -473,12 +497,20 @@ pub fn Listing.yank(mut l: Listing, channel: str, version: str) -> Yanked fails 
         l.point(channel, .Some(to.clone()))
         return .Back { to: move to }
     }
+    // The first signed Nightly can be withdrawn before it has a predecessor.
+    // The website always needs a stable download (including the manual 0.2.0).
+    if channel == "nightly" && l.releases[at].update.is_some() {
+        l.releases[at].yanked = true
+        l.point(channel, .None)
+        return .Back { to: "null" }
+    }
     fail Refused { why: "There is no $channel version before $version to go back to. Publish a new one instead." }
 }
 
 /// Takes out a version that never got online. Its build number stays taken.
 pub fn Listing.drop(mut l: Listing, version: str) fails { Refused } {
     let .Some(at) = l.releases.find_index({ r => r.version == version }) else { fail Refused { why: "$version isn't listed." } }
+    if l.releases[at].update is .Some(_) { fail Refused { why: "A signed update must be withdrawn, never dropped." } }
     let channel = l.releases[at].channel.clone()
     let others = l.releases.filter({ r => r.channel == channel && r.version != version })
     // With only yanked ones left, this is the one people went back to, so it was online.
