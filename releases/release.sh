@@ -49,6 +49,7 @@ exec 9> "$store/lock"
 trash=$(mktemp -d)
 mounted=; started=; keep_list=1
 tidy() {
+  kill $(jobs -p) 2>/dev/null || true
   [ -z "$started" ] || kill -9 "$started" 2>/dev/null || true
   [ -z "$mounted" ] || hdiutil detach -quiet -force "$mounted" || true
   [ -n "$keep_list" ] || cp "$trash/releases.json" "$list"
@@ -109,18 +110,21 @@ build() {
   echo "$name $version, build $number, from ${commit:0:7}"
   if [ -n "$dry" ]; then echo "Dry run: nothing was built."; exit; fi
 
-  # A fresh copy of just that commit: whatever lies around in this folder can't get in.
-  mkdir "$src"
+  # Fresh copies of just that commit: whatever lies around in this folder can't get in. One is checked while the
+  # other is built, and without both there is no release.
+  local jobs=() job bad=
+  mkdir "$src" "$trash/checked"
   git archive "$commit" | tar -x -C "$src"
-  (
-    cd "$src"
-    say "Checks"; blood check
-    blood lint | tee "$trash/lint"
-    grep -q '^ok: 0 lint findings' "$trash/lint" || { echo "blood lint has findings." >&2; exit 1; }
-    blood test
-    say "Build"
-    DING_VERSION=$version DING_COMMIT=$commit DING_BUILD=$number ./mac/bundle.sh "$channel"
-  ) 9>&-
+  git archive "$commit" | tar -x -C "$trash/checked"
+  (cd "$src" && DING_VERSION=$version DING_COMMIT=$commit DING_BUILD=$number ./mac/bundle.sh "$channel") > "$trash/build.log" 2>&1 9>&- & jobs+=("build:$!")
+  (cd "$trash/checked" && blood check) > "$trash/check.log" 2>&1 9>&- & jobs+=("check:$!")
+  (cd "$trash/checked" && blood lint && grep -q '^ok: 0 lint findings' "$trash/lint.log") > "$trash/lint.log" 2>&1 9>&- & jobs+=("lint:$!")
+  (cd "$trash/checked" && blood test) > "$trash/test.log" 2>&1 9>&- & jobs+=("test:$!")
+  for job in "${jobs[@]}"; do
+    if wait "${job#*:}"; then echo "  ${job%:*}: $(tail -1 "$trash/${job%:*}.log")"
+    else bad=1; say "${job%:*} failed"; cat "$trash/${job%:*}.log"; fi >&2
+  done
+  [ -z "$bad" ] || fail "Nothing was built."
 
   # The notes are written by hand in CHANGELOG.md. A nightly has those of what comes next, if there are any.
   local notes='{"added":[],"changed":[],"fixed":[],"removed":[],"deprecated":[],"security":[]}'
