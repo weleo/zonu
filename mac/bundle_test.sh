@@ -30,7 +30,7 @@ cat > "$box/bin/hdiutil" <<'END'
 #!/bin/bash
 while [ "$1" != -srcfolder ]; do shift; done
 if [ -n "${ZONU_NOTARY:-}" ]; then [ -f "$2/$TEST_NAME.app/ticket" ] || exit 1; fi
-ls "$2" > "${!#}"
+LC_ALL=C ls "$2" > "${!#}"
 END
 # Notes what it's called with, one call a line, and of each path only the end.
 cat > "$box/bin/codesign" <<'END'
@@ -84,7 +84,7 @@ grep -q '= .Stable$' out/two/Zonu.app/Contents/MacOS/zonu || fail "Zonu was comp
 for part in LICENSE THIRD_PARTY_NOTICES.md; do cmp -s $part "$app/Contents/Resources/$part" || fail "no $part in the app"; done
 [ "$(key "$app" CFBundleIdentifier) $(key "$app" CFBundleShortVersionString) $(key "$app" CFBundleVersion) $(key "$app" ZonuVersion)" = \
   "nu.zo.app.nightly 0.2.0 42 0.2.0-nightly.20261230+abc1234" ] || fail "wrong Info.plist"
-[ "$(ls -A out/one) / $(ls -A out/two)" = "Zonu Nightly.app
+[ "$(LC_ALL=C ls -A out/one) / $(LC_ALL=C ls -A out/two)" = "Zonu Nightly.app
 Zonu-Nightly.dmg / Zonu.app
 Zonu.dmg" ] || fail "something else in ZONU_OUT"
 [ "$(cat out/two/Zonu.dmg)" = "Applications

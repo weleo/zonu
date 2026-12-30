@@ -23,10 +23,11 @@ fn dialog(
             })
             v.col("panel", ui.Box { w: zonu.look.fixed(wide), h: .Hug, style: st }) { mut v =>
                 begin(mut v)
+                v.describe_label(title)
                 let head = v.style(ui.Style { pad: ui.Insets { left: PAD, top: PAD - 2.0, right: PAD, bottom: 12.0 } })
                 v.row("head", ui.Box { style: head }) { mut v =>
                     v.text("title", title, v.style(zonu.look.label_style(13.0, ui.FACE_BOLD, colors.ink())))
-                    v.describe_heading()
+                    v.decorative()
                 }
                 // What was here before goes at once instead of fading out behind what replaces it.
                 let inner = v.style(ui.Style { pad: ui.Insets.xy(PAD, 0.0), snap_children: true })
@@ -75,12 +76,15 @@ fn save_or_not(mut v: ui.View<zonu.Msg>, colors: zonu.look.Colors, ready: bool, 
     }
     last_of(mut v, first)
     zonu.look.button_off(mut v, colors, "wait", "Done")
+    // button_off supplies DISABLED, so this has the same role but no live route.
+    v.on_click(.Still)
+    v.describe_label(zonu.ax_words.DONE)
 }
 
 // ---- Scenes ----
 
 fn scenes(a: zonu.App, mut v: ui.View<zonu.Msg>) {
-    dialog(mut v, a.colors, "scenes", WIDE, "Scene", { mut v => done(mut v, a.colors, zonu.dialog("scenes").child("body").child("grid").index(0).child("scene").index(0)) }) { mut v =>
+    dialog(mut v, a.colors, "scenes", WIDE, "Scene", { mut v => done(mut v, a.colors, zonu.scene_choice(0)) }) { mut v =>
         v.col("grid", ui.Box { gap: 10.0 }) { mut v =>
             for r in 0..zonu.scenes.COUNT / 3 {
                 v.row_ix(r, ui.Box {}) { mut v =>
@@ -109,10 +113,15 @@ fn scene(a: zonu.App, mut v: ui.View<zonu.Msg>, i: u64) {
         }
         let t = v.style(ui.Style { font: ui.Font.aligned(12.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Center), color: .Some(a.colors.ink()) })
         v.text_box("t", zonu.scenes.name(i), .Fill, .Hug, t)
+        v.decorative()
     }
     v.on_click(.Scene { scene: i })
+    if i % 3 != 0 { v.on_key(.Left, ui.Mods {}, .Focus { id: zonu.scene_choice(i - 1) }) }
+    if i % 3 != 2 { v.on_key(.Right, ui.Mods {}, .Focus { id: zonu.scene_choice(i + 1) }) }
+    if i >= 3 { v.on_key(.Up, ui.Mods {}, .Focus { id: zonu.scene_choice(i - 3) }) }
+    if i + 3 < zonu.scenes.COUNT { v.on_key(.Down, ui.Mods {}, .Focus { id: zonu.scene_choice(i + 3) }) }
     if i == 0 { first_of(mut v, zonu.dialog("scenes").child("foot").child("done")) }
-    v.describe_click_label(zonu.scenes.name(i))
+    v.describe_label(zonu.scenes.name(i))
     v.describe_radio(on)
 }
 
@@ -171,7 +180,14 @@ fn folders(a: zonu.App, mut v: ui.View<zonu.Msg>) {
     let tall = (a.book.folders.len() + 1).to_f32() * ROW_H
     v.scroll("rows", ui.Box { h: zonu.look.fixed(std.f32.min(tall, room)) }) { mut v =>
         folder_row(mut v, a.colors, 0, "No folder", "minus", chosen == 0 && !typing)
-        for f in a.book.folders { folder_row(mut v, a.colors, f.id, f.name, "folder", chosen == f.id) }
+        let all = a.book.folders
+        if !all.is_empty() { v.on_key(.Down, ui.Mods {}, .Focus { id: option(all[0].id) }) }
+        for i in 0..all.len() {
+            let f = all[i]
+            folder_row(mut v, a.colors, f.id, f.name, "folder", chosen == f.id)
+            v.on_key(.Up, ui.Mods {}, .Focus { id: option(if i == 0 { 0 } else { all[i - 1].id }) })
+            if i + 1 < all.len() { v.on_key(.Down, ui.Mods {}, .Focus { id: option(all[i + 1].id) }) }
+        }
     }
     zonu.look.rule(mut v, a.colors, "rule")
     let line = v.style(ui.Style { bg: .Some(if typing { a.colors.picked() } else { zonu.look.clear() }), pad: ui.Insets { left: 10.0, top: 0.0, right: 12.0, bottom: 0.0 } })
@@ -195,10 +211,35 @@ fn folder_row(mut v: ui.View<zonu.Msg>, colors: zonu.look.Colors, id: u64, name:
     v.row_at("in", id, ui.Box { h: zonu.look.fixed(ROW_H), gap: 8.0, align: .Center, style: st }) { mut v =>
         zonu.look.symbol(mut v, "i", symbol, 13.0, if on { colors.blue() } else { colors.slate() })
         zonu.look.line(mut v, "t", name, zonu.look.label_style(13.0, ui.FACE_REGULAR, colors.ink()), SLIM - 2.0 * PAD - 84.0)
+        v.decorative()
         v.space()
         if on { zonu.look.symbol(mut v, "on", "checkmark", 11.0, colors.blue()) }
     }
     v.on_click(.ListFolder { id })
-    v.describe_click_label(name)
+    v.describe_label(name)
     v.describe_radio(on)
+}
+
+fn choices() -> ui.Id { zonu.dialog("edit").child("body").child("folders").child("rows") }
+fn option(id: u64) -> ui.Id { choices().child("in").index(id) }
+
+/// Tab visits only visible controls. Bring the neighbouring choices into view too, so
+/// Tab and the arrows can reach every folder, including in the smallest window.
+pub fn follow(mut a: zonu.App, mut w: ui.Scene<zonu.Msg>) -> bool {
+    let id = w.focused()
+    let before = std.mem.replace(mut a.list_draft.focus, id)
+    if id == before || id.is_none() || w.eph.pointer_focus { return false }
+    let rows = choices()
+    let (.Some(view), .Some(range)) = (w.rect_of(rows), w.scroll_range_of(rows)) else { return false }
+    if range.most <= 0.0 { return false }
+    if id == zonu.list_name_field() { return w.eph.scroll_by(rows, -range.most, range.most, w.now_ns) }
+    if id == zonu.dialog("edit").child("body").child("folders").child("fresh").child("name") {
+        return w.eph.scroll_by(rows, range.most, range.most, w.now_ns)
+    }
+    let d = w.slab.v.decl
+    let (.Some(root), .Some(i), .Some(box)) = (d.find(rows), d.find(id), w.rect_of(id)) else { return false }
+    if d.parent[i.to_u64()] != root { return false }
+    let y = box.y - view.y
+    let shift = y - std.f32.clamp(y, ROW_H, view.h - 2.0 * ROW_H)
+    shift != 0.0 && w.eph.scroll_by(rows, shift, range.most, w.now_ns)
 }

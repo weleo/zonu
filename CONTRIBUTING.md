@@ -28,4 +28,7 @@ Zonu is under the [MIT licence](LICENSE). Fork it, change it, build your own fro
 [third-party notices](THIRD_PARTY_NOTICES.md) with it. [docs/building.md](docs/building.md) and
 [docs/architecture.md](docs/architecture.md) help you find your way around.
 
+GitHub runs `blood check`, `blood lint` and `blood test`. The bundle and release trials run on the Mac before a stable
+release. See [Testing](docs/testing.md) for local checks.
+
 Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).

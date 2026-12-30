@@ -1,6 +1,5 @@
 This is a Blood package (`package.blood` + `.blood` files).
 Run `blood guide` for syntax/laws, `blood guide std` for typed stdlib signatures, and `blood guide list` for all topics.
-Run `blood check` and `blood test` after edits (both auto-sync disk).
 
 # Working on Zonu
 
@@ -14,7 +13,16 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 - Run the app only with `ZONU_HOME` set to a scratch folder, and Zonu Nightly with `ZONU_NIGHTLY_HOME`. The real to-dos
   are in `~/Library/Application Support/Zonu`.
 - An older `zonu.json` must always open: new saved fields need a default.
-- Before every commit: `blood check`, `blood lint` with 0 findings, `blood test`.
+
+## How much to test
+
+- Run `blood check`, `blood lint` (0 findings) and the tests that cover the change. Get one review, then merge.
+- GitHub runs `blood check`, `blood lint` and `blood test`. Stable publishing runs the bundle and release trials on the Mac.
+  Run speed, memory and stress tests once before a stable release.
+- Write and run targeted tests for performance, security (including updates and signing) and anything that could lose or
+  damage to-dos. Reviewers should only ask for new tests in these areas.
+- Routine UI changes, wording and small fixes need no new tests. Ship and fix problems promptly as they turn up.
+- Keep quick tests. Remove a test if it becomes slow or flaky or just repeats the implementation.
 
 ## Several people or agents at once
 
@@ -23,6 +31,6 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 - `docs/parity.md` says what is done and what is missing. Stay in your files. If you need a change elsewhere, keep it to
   a few lines and say so when you hand over.
 - Put new logic in a new file and add only short arms to `App.update` in `core/app.blood`. That is where branches meet.
-- Small commits. Push your branch, never `main`. Merges into `main` happen one at a time, with all checks run after each.
+- Small commits. Push your branch, never `main`. Merge into `main` one change at a time.
 - Pushing never publishes the website. Only `./site/deploy.sh` does, from `main`.
 - A new version goes online only with `./releases/release.sh`, when Leonard says so.
