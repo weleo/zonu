@@ -2,6 +2,7 @@
 # Draws every picture that has Zonu's window or icon in it: ./art/pictures.sh
 #   docs/zonu.png, docs/zonu-dark.png        for the README
 #   site/img/detail*.webp, week*.webp        for the opening page, 2360 px wide and smaller
+#   site/img/scene-*.webp, thumb-*.jpg      for the demo and its picker
 #   site/img/icon*, site/favicon.ico         the icons. When they change, raise their ?v= in the pages
 #   site/img/preview.jpg                     what a link to the website shows
 # Needs Google Chrome, and Python with Pillow, because macOS reads WebP but doesn't write it: pip install pillow.
@@ -13,7 +14,7 @@ blood run --release zonu.shot.main -- "$work/shots" site
 blood run --release zonu.artwork.main -- "$work/art"
 
 shoot() { # PAGE#WHAT, width, height, pixels per point, file
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --hide-scrollbars --force-device-scale-factor="$4" \
+  "${CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}" --user-data-dir="$work/profile" --headless --hide-scrollbars --force-device-scale-factor="$4" \
     --default-background-color=00000000 --window-size="$2,$3" --allow-file-access-from-files --screenshot="$5" "file://$PWD/art/$1" 2> /dev/null
 }
 for shot in detail detail-dark week-dark; do shoot "window.html#$work/shots/site-$shot.png" 1180 760 2 "$work/$shot.png"; done
@@ -23,8 +24,24 @@ cp "$work"/art/icon* site/img/
 cp "$work/art/favicon.ico" site/
 python3 - "$work" <<'PY'
 import sys
+from pathlib import Path
+from shutil import copyfile
 from PIL import Image
 work = sys.argv[1]
+# Night lake uses the responsive page background. Every other button loads its own scene on demand.
+out = Path("site/img")
+for path in Path(work, "art").glob("scene-*.png"):
+    scene = Image.open(path).convert("RGB")
+    if path.stem != "scene-3":
+        scene.save(out / f"{path.stem}.webp", quality=84, method=6)
+    thumb = path.stem.replace("scene-", "thumb-")
+    scene.resize((160, 100), Image.LANCZOS).save(out / f"{thumb}.jpg", quality=87, optimize=True)
+# The old domain forwards these four names directly. Show Night lake and Dunes at those addresses.
+for old, new in [(0, 3), (5, 4)]:
+    source = "night-lake-2080.webp" if new == 3 else f"scene-{new}.webp"
+    copyfile(out / source, out / f"scene-{old}.webp")
+    copyfile(out / f"thumb-{new}.jpg", out / f"thumb-{old}.jpg")
+
 def window(name): return Image.open(f"{work}/{name}.png").convert("RGBA")
 def sized(picture, width): return picture.resize((width, round(width * picture.height / picture.width)), Image.LANCZOS)
 for name, to in [("detail", "zonu"), ("detail-dark", "zonu-dark")]:
