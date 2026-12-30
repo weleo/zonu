@@ -34,6 +34,7 @@ if [ -f docs/speed.json ]; then
       die "docs/speed.json has a trial in it, which must not be published\n" if grep { $_->{placeholder} } @$all;
       my $run = $all->[-1] or die "docs/speed.json has no measurement\n";
       my ($now) = grep { $_->{name} eq "now" } @{$run->{builds}};
+      my ($was) = grep { $_->{name} eq "before" } @{$run->{builds}};
       my %n; $n{"$_->{what} $_->{todos}"} = $_ for grep { $_->{build} eq "now" } @{$run->{numbers}};
       my $ms = sub { sprintf "%.0f", ($n{$_[0]} or die "docs/speed.json lacks $_[0]\n")->{p50} };
       my ($gain) = grep { $_->{what} eq "launch.ready" && $_->{todos} == 100 && $_->{sure} && $_->{diff} < 0 } @{$run->{gains}};
@@ -44,7 +45,7 @@ if [ -f docs/speed.json ]; then
         letter => $ms->("input.letter 100"), search => $ms->("input.search 5000"),
         share => $n{"launch.ready 100"}{p50} / 10, n => $n{"launch.ready 100"}{n}, version => $now->{version},
         mac => "$run->{machine}{name} with $run->{machine}{chip}", macos => $run->{machine}{macos} =~ s/ .*//r, date => $d + 0 . " $months[$m - 1] $y",
-        progress => $gain ? sprintf("The version before took %.0f ms in the same test.", $gain->{before}) : "",
+        progress => $gain ? sprintf("%s it took %.0f ms in the same test.", $was->{version} eq $now->{version} ? "Before the latest changes" : "In version $was->{version}", $gain->{before}) : "",
       );
       warn "Careful: the speed shown is that of commit $now->{commit}, and this Ding.dmg has another program in it.\n" if $now->{exe_sha256} ne $ENV{EXE};
     }
