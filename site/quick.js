@@ -203,8 +203,8 @@ async function show() {
   if (taken) return
   open()
   type.classList.add('ghost')
-  said.textContent = 'Call Grandma tomorrow at 5pm'
-  for (const letter of fits() ? said.textContent : 'Call Grandma tomorrow') {
+  said.textContent = 'Bake a cake tomorrow at 15:00'
+  for (const letter of fits() ? said.textContent : 'Bake a cake tomorrow') {
     await wait(letter === ' ' ? 70 : 42)
     if (taken) return
     field.value += letter
