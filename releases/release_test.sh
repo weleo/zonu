@@ -118,6 +118,7 @@ tool lipo <<< 'echo arm64'
 tool vtool <<< 'echo "    minos 15.0"'
 tool sandbox-exec <<< 'shift 2; exec "$@"'
 tool git <<'END'
+if [ "$1" = archive ] && [ -f "$W/watch_archive" ]; then touch "$W/archived"; fi
 # Pushing to main can be made to fail, before or after it arrived there.
 if [ "$1" = push ] && [ -f "$W/no_push" ]; then exit 17; fi
 /usr/bin/git "$@"; code=$?
@@ -365,6 +366,17 @@ try_lost_files() {
 }
 try_fetches_back() { change; yes "nightly" release publish nightly; rm -rf "$W/store/dmg"; change; yes "without the copies" release publish nightly; sound; same "copies again" "$(ls "$W/store/dmg" | wc -l | tr -d ' ')" 3; }
 # Only what is recorded on GitHub's main goes online, whoever calls and with whatever commit.
+try_live_commit() {
+  local other value
+  other=$(git commit-tree HEAD^{tree} -p HEAD -m Local) || exit 1
+  touch "$W/watch_archive"
+  for value in HEAD "$other"; do
+    echo "$value" > "$W/web/1/commit.txt"
+    if ./site/deploy.sh --as-live --dry-run > "$W/log" 2>&1; then bad=1; fi
+    says "Invalid live commit."
+    no "archived pages" test -f "$W/archived"
+  done
+}
 try_at_unrecorded() {
   package 0.2.0; release build stable v0.2.0; cp "$W"/store/builds/0.2.0/*.dmg "$W/store/dmg/"
   # A branch that lists a stable version nobody released, then the same list committed right on top of main.
@@ -683,14 +695,14 @@ try_updates() {
   sound
 }
 try_update_nightly() {
-  updates
   # Simulate the live checkout from before signed updates and its strict reader.
-  git checkout -qb old HEAD^
   git rm -q releases/feeds.sh
   sed -i '' '/^out=build/i\
 jq -e '"'"'all(.releases[]; has("update") | not)'"'"' releases/releases.json >/dev/null
 ' site/stamp.sh
-  git commit -qam Legacy; git rev-parse HEAD > "$W/web/1/commit.txt"; git checkout -q main
+  git commit -qam Legacy; git rev-parse HEAD > "$W/web/1/commit.txt"
+  git restore --source=HEAD^ releases/feeds.sh site/stamp.sh
+  updates
   local pages=$(web commit.txt)
   checked_release publish nightly || return
   says "Sign Zonu nightly $(latest nightly) (build $(feed nightly | jq .offer.build), SHA-256 $(feed nightly | jq -r '.offer.sha256[:12]')"

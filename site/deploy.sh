@@ -181,7 +181,8 @@ fi
 
 pages=$at
 if [ -n "$as_live" ] && [ -z "$new_stable" ]; then
-  if [ -f "$work/live/commit.txt" ]; then pages=$(tr -d '[:space:]' < "$work/live/commit.txt")
+  if [ -f "$work/live/commit.txt" ]; then
+    pages=$(main_commit < "$work/live/commit.txt") || fail "Invalid live commit."
   else stop "The website doesn't say yet which commit it shows. Run ./site/deploy.sh once first."; fi
 fi
 
