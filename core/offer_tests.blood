@@ -1,0 +1,131 @@
+namespace zonu.offer
+
+priv fn me() -> Me { Me { channel: "stable", id: "nu.zo.app", build: 5, version: "0.3.0", built: 100, macos: "15.2.0", team: "" } }
+
+priv fn text(issued: i64, expires: i64, build: u64, withdrawn: str) -> str {
+    let sum = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+    let offer = r#"{"build":BLD,"version":"0.4.0","macos":"15.0","url":"https://zo.nu/downloads/Zonu-0.4.0.aar","size":9,"sha256":"SUM","entries":19,"unpacked":90}"#
+    let feed = r#"{"schema":1,"channel":"stable","id":"nu.zo.app","issued":ISS,"expires":EXP,"withdrawn":[LIST],"offer":OFFER}"#
+    feed.replace("ISS", "$issued").replace("EXP", "$expires").replace("LIST", withdrawn).replace("OFFER", if build == 0 { "null" } else { offer.replace("BLD", "$build").replace("SUM", sum) })
+}
+
+priv fn signature() -> str { std.enc.base64_str(Vec.filled(64u64, 0u8), .Standard) }
+
+priv fn record() -> Seen { Seen { issued: 100, checked: 200, signature: signature(), text: text(100, 900_000, 6, "2,3") } }
+
+test "the envelope keeps every byte signed, without parsing the text" {
+    let body = "not JSON\n\r\n"
+    let header = "zonu-1 ${signature()}\n"
+    let raw = std.bytes.of_str("$header$body")
+    let .Some(sealed) = open(raw) else { assert false; return }
+    assert sealed.text == body && sealed.signature.len() == 64
+    for s in ["", body.clone(), header.clone(), "$header$body".replace("zonu-1", "zonu-2"), "zonu-1 xxx\n$body", "$header$body".replace("\n", "\r\n")] {
+        assert open(std.bytes.of_str(s)) is .None
+    }
+    let bytes = std.bytes.of_str(header)
+    bytes.push(255)
+    assert open(bytes) is .None
+    let full = std.bytes.of_str(header)
+    while full.len() < FEED_BYTES.to_u64() { full.push(32) }
+    assert open(full) is .Some(_)
+    full.push(32)
+    assert open(full) is .None
+}
+
+test "only a higher build and version for this channel and system" {
+    let good = text(100, 900, 6, "")
+    assert judge(good, me(), Seen {}, 200) is .Take { .. }
+    for build in [0u64, 4, 5] { assert judge(text(100, 900, build, ""), me(), Seen {}, 200) is .Nothing { .. } }
+    for bad in [text(100, 900, 6, "3,6"), good.replace("0.4.0", "0.3.0"), good.replace("0.4.0", "0.2.0"), good.replace("15.0", "15.3")] {
+        assert judge(bad, me(), Seen {}, 200) is .Nothing { .. }
+    }
+    assert judge(good, me(), Seen { refused: 6 }, 200) is .Nothing { .. }
+    assert judge(text(100, 900, 7, ""), me(), Seen { refused: 6 }, 200) is .Take { .. }
+    for bad in [good.replace("stable", "nightly"), good.replace("nu.zo.app", "nu.zo.app.nightly"), good.replace("0.4.0", "0.4.0-nightly.20261230+abcdef0")] {
+        assert judge(bad, me(), Seen {}, 200) is .No { .. }
+    }
+    let night = Me { channel: "nightly", id: "nu.zo.app.nightly", build: 5, version: "0.4.0-nightly.20261229+bbbbbbb", built: 100, macos: "15.0", team: "" }
+    let other = good.replace("stable", night.channel).replace("nu.zo.app", night.id)
+    assert judge(other, night, Seen {}, 200) is .No { .. }
+    let nightly = other.replace("Zonu-0.4.0.aar", "Zonu-Nightly-0.4.0-nightly.20261230-abcdef0.aar").replace("\"0.4.0\"", "\"0.4.0-nightly.20261230+abcdef0\"")
+    assert judge(nightly, night, Seen {}, 200) is .Take { .. }
+    assert judge(nightly, me(), Seen {}, 200) is .No { .. }
+    night.version = "0.4.0-nightly.20261230+fffffff"
+    assert judge(nightly, night, Seen {}, 200) is .Take { .. }
+    assert judge(nightly.replace("20261230", "20261229"), night, Seen {}, 200) is .Nothing { .. }
+    assert judge(nightly.replace("20261230", "20261230.2"), night, Seen {}, 200) is .Take { .. }
+}
+
+test "a different address, unbounded archive or malformed signed document is refused" {
+    let good = text(100, 900, 6, "")
+    for base in ["http://zo.nu", "https://zo.nu:443", "https://zo.nu@other.invalid", "https://zo.nu/..", "https://other.invalid"] {
+        assert judge(good.replace("https://zo.nu", base), me(), Seen {}, 200) is .No { .. }
+    }
+    for bad in ["", "{}", "$good{}", good.replace(".aar", ".aar?query"), good.replace("0011", "zz11"),
+        good.replace("\"schema\":1", "\"schema\":2"), good.replace("\"schema\":1", "\"schema\":1,\"schema\":1"),
+        good.replace("\"size\":9", "\"size\":1,\"size\":9"), good.replace("\"size\":9", "\"size\":33554433"),
+        good.replace("\"size\":9", "\"unknown\":9"), good.replace("\"size\":9", "\"size\":9.0"),
+        good.replace("\"entries\":19", "\"entries\":4097"), good.replace("\"unpacked\":90", "\"unpacked\":134217729"),
+        good.replace("\"entries\":19", "\"entries\":0"), text(100, 900, 6, "4,4"), text(100, 900, 6, "0")] {
+        assert judge(bad, me(), Seen {}, 200) is .No { .. }
+    }
+}
+
+test "a withdrawal survives rollback, refresh, and replay" {
+    let seen = record()
+    assert judge(seen.text, me(), seen, 200) is .Take { .. }
+    assert judge("${seen.text} ", me(), seen, 200) is .No { .. }
+    for list in ["", "2", "3,5"] { assert judge(text(101, 900, 7, list), me(), seen, 200) is .No { .. } }
+    assert judge(text(101, 900, 7, "3,2,6"), me(), seen, 200) is .Take { .. }
+    let rolled = Seen { issued: 101, checked: 205, signature: signature(), text: text(101, 900, 0, "2,3,6") }
+    assert judge(seen.text, me(), rolled, 199) is .No { .. }
+    assert !still(me(), rolled, 6, 206)
+    assert judge(text(102, 900, 6, "2,3,6"), me(), rolled, 206) is .Nothing { .. }
+}
+
+test "bounded lifetime, build clock floor and no stale installation" {
+    assert judge(text(99, 900, 6, ""), me(), Seen {}, 200) is .No { .. }
+    assert judge(text(100, 200, 6, ""), me(), Seen {}, 200) is .No { .. }
+    assert judge(text(100, 90 * DAY + 101, 6, ""), me(), Seen {}, 200) is .No { .. }
+    assert judge(text(100, 90 * DAY + 100, 6, ""), me(), Seen {}, 100 + 60 * DAY) is .No { .. }
+    assert judge(text(100, 900, 6, ""), me(), Seen {}, 1) is .Take { .. }
+    assert judge(text(DAY + 101, 900_000, 6, ""), me(), Seen {}, 1) is .No { .. }
+    let seen = record()
+    assert still(me(), seen, 6, 200 + FRESH)
+    assert !still(me(), seen, 6, 201 + FRESH)
+    assert !still(me(), seen, 6, 199)
+    assert !still(me(), seen, 7, 200)
+}
+
+test "even the largest build numbers and dates fail without overflowing" {
+    for bad in [text(std.i64.MAX, std.i64.MAX, 6, ""), text(std.i64.MIN, 900, 6, ""), text(100, std.i64.MAX, 6, ""),
+        text(100, std.i64.MIN, 6, ""), text(100, 900, std.u64.MAX, ""), text(100, 900, 2_147_483_648, ""),
+        text(100, 900, 6, "18446744073709551616"), text(100, 900, 6, "").replace("100", "9223372036854775808")] {
+        assert judge(bad, me(), Seen {}, 200) is .No { .. }
+    }
+    let seen = record()
+    for when in [std.i64.MIN, std.i64.MAX] {
+        seen.checked = when
+        assert !valid_seen(seen) && !still(me(), seen, 6, 200)
+        seen = record()
+        seen.issued = when
+        assert !valid_seen(seen) && !still(me(), seen, 6, 200)
+        seen = record()
+        assert !still(me(), seen, 6, when)
+    }
+    seen.refused = std.u64.MAX
+    assert !valid_seen(seen)
+    for raw in [r#"{"checked":9223372036854775807}"#, r#"{"issued":-9223372036854775808}"#,
+        r#"{"refused":18446744073709551615}"#, r#"{"issued":9223372036854775808}"#, r#"{"refused":18446744073709551616}"#] {
+        if (try std.json.decode<Seen>(raw)).ok() is .Some(decoded) { assert !valid_seen(decoded) }
+    }
+    seen = record()
+    seen.issued = 101
+    assert !still(me(), seen, 6, 200)
+}
+
+test "macOS versions compare numerically, even across a missing patch" {
+    assert at_least("15.10.0", "15.9")
+    assert at_least("15.0.0", "15.0")
+    for minimum in ["", "15", "15..3", "15.0oops", "16.0", "1.2.18446744073709551616"] { assert !at_least("15.2.0", minimum) }
+}
