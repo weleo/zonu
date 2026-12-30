@@ -4,13 +4,15 @@ const $$ = (q, from = document) => [...from.querySelectorAll(q)]
 
 const BOOKS = [100, 5000]
 const NAMES = {
-  'launch.ready': 'Open, until finished', 'launch.first': 'Open, until the first picture',
-  'input.letter': 'Type a letter', 'input.add': 'Add with Return', 'input.tick': 'Tick off', 'input.search': 'Search as you type',
-  'input.letter.work': 'Type a letter, Ding’s work', 'input.add.work': 'Add with Return, Ding’s work', 'input.tick.work': 'Tick off, Ding’s work', 'input.search.work': 'Search as you type, Ding’s work',
+  'launch.ready': 'Open, until finished', 'launch.first': 'Open, until the first picture', 'launch.answer': 'Open, until the first click is answered',
+  'launch.ready.seen': 'Until finished, without the offset', 'launch.first.seen': 'Until the first picture, without the offset', 'launch.answer.seen': 'Until the first answer, without the offset',
+  'input.letter': 'Type a letter', 'input.add': 'Add with Return', 'input.tick': 'Tick off', 'input.search': 'Search as you type', 'input.clear': 'Delete a letter of a search',
+  'input.letter.work': 'Type a letter, Ding’s work', 'input.add.work': 'Add with Return, Ding’s work', 'input.tick.work': 'Tick off, Ding’s work', 'input.search.work': 'Search as you type, Ding’s work', 'input.clear.work': 'Delete a letter of a search, Ding’s work',
   'scroll.hitch': 'Hitches while scrolling', 'scroll.frame': 'How long a picture stays while scrolling',
-  'memory.idle': 'Memory at rest', 'memory.peak': 'Memory, the most', 'memory.used': 'Memory after a minute of work, with the listener',
-  'cpu.idle': 'Processor at rest', 'wakeups.idle': 'Wakeups at rest',
+  'memory.idle': 'Memory at rest', 'memory.spike': 'Memory at rest, the most', 'memory.peak': 'Memory, the most since the launch',
+  'memory.typed': 'Memory after keys and clicks, with the listener', 'memory.scrolled': 'Memory after scrolling, with the listener', 'cpu.idle': 'Processor at rest',
 }
+const INPUTS = ['letter', 'add', 'tick', 'search', 'clear']
 // What ends each step of a launch, and whose time it is.
 const STEPS = {
   process: ['macOS starts a new process', 'mac'],
@@ -127,18 +129,16 @@ const nice = (v, to) => Math.ceil(v / to) * to
 // ---- The charts
 
 function replay() {
-  const { marks, stills, launch } = run.replay
+  const { stills } = run.replay
   const film = $('.film'), clock = $('.clock'), strip = $('.strip')
-  const first = marks.find(m => m.name === 'first').at, ready = marks.find(m => m.name === 'ready').at
   if (!stills.length) return $('#replay').hidden = true
-  // The pictures come from a launch of their own that was filmed. They are shown when those of the replayed one came.
-  const late = ready - stills.at(-1).at
-  const scenes = stills.map((s, i) => ({ src: `/${s.image}`, at: i === stills.length - 1 ? ready : i === 0 ? first : s.at + late }))
-  const images = scenes.map(s => make('img', { src: s.src, alt: '', width: 1600, height: 1030 }))
+  // One launch that was filmed, with its own times. Nothing is moved to fit the median.
+  const ready = stills.at(-1).at
+  const images = stills.map(s => make('img', { src: `/${s.image}`, alt: '', width: 1600, height: 1030 }))
   images.at(-1).alt = 'Ding’s window with a list of made-up to-dos'
   film.replaceChildren(...images)
   const at = t => {
-    const n = scenes.findLastIndex(s => s.at <= t)
+    const n = stills.findLastIndex(s => s.at <= t)
     images.forEach((img, i) => img.classList.toggle('on', i === n))
     clock.textContent = `${Math.round(Math.min(t, ready))} ms`
   }
@@ -157,32 +157,31 @@ function replay() {
     // Long enough to look at the empty desktop first.
     setTimeout(() => { going = requestAnimationFrame(next) }, 400)
   }
-  const told = ['The window is there', 'Finished, wallpaper and all']
   strip.replaceChildren(
     make('li', {}, make('div'), make('b', {}, '0 ms'), 'You open Ding'),
-    ...scenes.map((s, i) => make('li', {}, make('div', {}, make('img', { src: s.src, alt: '' })), make('b', {}, `${Math.round(s.at)} ms`), i === scenes.length - 1 ? told[1] : told[0])))
-  $('[data-fill=replay]').textContent = `The pictures are of one filmed launch, the times those of launch ${launch}.`
+    ...stills.map((s, i) => make('li', {}, make('div', {}, make('img', { src: `/${s.image}`, alt: '' })), make('b', {}, `${Math.round(s.at)} ms`), i === stills.length - 1 ? 'Finished, wallpaper and all' : 'The window is there')))
+  $('[data-fill=replay]').textContent = `This one took ${plain(ready)} ms, and the median is ${plain(number('launch.ready', 100).p50)}.`
 }
 
 function scale(plot) {
   const rows = ['input.letter', 'input.add', 'input.tick', 'input.search', 'launch.ready'].map(w => number(w, 100)).filter(Boolean)
   const lines = [[60, 'some notice a wait'], [100, 'feels immediate below'], [400, 'Apple’s goal for iPhone apps']]
   const to = nice(Math.max(420, ...rows.map(r => r.p50 + 40)), 50)
-  const top = 66, each = 42
+  const top = 66, each = 50
   const { svg, x, floor } = chart(plot, `Medians in ms: ${rows.map(r => `${NAMES[r.what]} ${plain(r.p50)}`).join(', ')}. Landmarks at 60, 100 and 400 ms.`, top + rows.length * each + 30, { to, step: 50, top })
-  rows.forEach((r, i) => {
-    const y = top + 8 + i * each
-    draw(svg, 'text', { class: 'name', x: x(r.p50) + 8, y: y + 21 }, `${NAMES[r.what]} · ${show(r.p50, 'ms')}`)
-    bar(svg, 'own', x(0), x(r.p50), y + 8, 18)
-  })
   lines.forEach(([v, text], i) => {
     const y = 14 + i * 20, end = v > to / 2
     draw(svg, 'line', { class: 'ref', x1: x(v), x2: x(v), y1: y - 10, y2: floor })
     draw(svg, 'text', { x: x(v) + (end ? -7 : 7), y, 'text-anchor': end ? 'end' : 'start' }, `${v} ms: ${text}`)
   })
-  // Names stay readable where a line crosses them.
-  $$('.name', svg).forEach(t => { t.setAttribute('paint-order', 'stroke'); t.style.cssText = 'stroke: var(--card); stroke-width: 6px'; svg.append(t) })
-  hover(svg, rows.map((r, i) => ({ x: x(r.p50 / 2), y: top + 25 + i * each, value: show(r.p50, 'ms'), name: `${NAMES[r.what]}, 95 % interval ${plain(r.lo)} to ${plain(r.hi)}` })))
+  rows.forEach((r, i) => {
+    const y = top + i * each
+    bar(svg, 'own', x(0), x(r.p50), y + 24, 16)
+    // Above its bar, where there's room for it on any phone, and readable where a line crosses it.
+    const t = draw(svg, 'text', { class: 'name', x: 0, y: y + 17 }, `${NAMES[r.what]} · ${show(r.p50, 'ms')}`)
+    t.style.cssText = 'paint-order: stroke; stroke: var(--card); stroke-width: 6px'
+  })
+  hover(svg, rows.map((r, i) => ({ x: x(r.p50 / 2), y: top + 32 + i * each, value: show(r.p50, 'ms'), name: `${NAMES[r.what]}, 95 % interval ${plain(r.lo)} to ${plain(r.hi)}` })))
 }
 
 function phases(plot, place) {
@@ -278,60 +277,66 @@ function shares(plot) {
 }
 
 function input(plot, place) {
-  legend(plot, [['own', 'Ding’s work'], ['wait', 'Waiting for the graphics and the display']])
-  const rows = ['letter', 'add', 'tick', 'search'].flatMap(k => BOOKS.map(b => ({ k, b, all: number(`input.${k}`, b), own: number(`input.${k}.work`, b) })))
-  const to = nice(Math.max(...rows.map(r => r.all.p50)) + 6, 10)
-  const { svg, x } = chart(plot, rows.map(r => `${NAMES[`input.${r.k}`]} with ${todos(r.b)}: ${plain(r.all.p50)} ms, of which Ding ${plain(r.own.p50)}.`).join(' '), rows.length * 27 + 4 * 26 + 30, { to, step: 10, left: 52, right: 46 })
+  legend(plot, [['mac', 'Until Ding takes it'], ['own', 'Ding, until it hands over the picture'], ['wait', 'Graphics and display']])
+  const rows = INPUTS.slice(0, 4).flatMap(k => BOOKS.map(b => ({ k, b, all: number(`input.${k}`, b), part: run.splits.find(s => s.what === k && s.todos === b && s.build === 'now') })))
+  const to = nice(Math.max(...rows.map(r => Math.max(r.all.p50, r.part.queue + r.part.own + r.part.mac))) + 6, 10)
+  const parts = p => `${p.queue.toFixed(1)} ms until Ding takes it, ${p.own.toFixed(1)} until it hands over the picture, ${p.mac.toFixed(1)} until the display has it`
+  const { svg, x } = chart(plot, rows.map(r => `${NAMES[`input.${r.k}`]} with ${todos(r.b)}: median ${plain(r.all.p50)} ms, of it ${parts(r.part)}.`).join(' '), rows.length * 27 + 4 * 26 + 30, { to, step: 10, left: 52, right: 46 })
   let y = 0
   const spots = []
   for (const r of rows) {
     if (r.b === BOOKS[0]) { draw(svg, 'text', { class: 'name', x: 0, y: y + 16 }, NAMES[`input.${r.k}`]); y += 24 }
     draw(svg, 'text', { x: 44, y: y + 13, 'text-anchor': 'end' }, count(r.b))
-    bar(svg, 'own', x(0), x(r.own.p50), y, 17, false)
-    bar(svg, 'wait', x(r.own.p50) + 2, x(r.all.p50), y, 17)
-    draw(svg, 'text', { class: 'value', x: x(r.all.p50) + 7, y: y + 13 }, plain(r.all.p50))
-    spots.push({ x: x(r.all.p50 / 2), y: y + 8, value: show(r.all.p50, 'ms'), name: `${NAMES[`input.${r.k}`]} with ${todos(r.b)}. Ding works for ${show(r.own.p50, 'ms')} of it.` })
+    const { queue, own, mac } = r.part, sum = queue + own + mac
+    if (queue >= .5) bar(svg, 'mac', x(0), x(queue) - 1, y, 17, false)
+    bar(svg, 'own', x(queue), x(queue + own) - 1, y, 17, false)
+    bar(svg, 'wait', x(queue + own) + 1, x(sum), y, 17)
+    draw(svg, 'text', { class: 'value', x: x(sum) + 7, y: y + 13 }, plain(r.all.p50))
+    spots.push({ x: x(sum / 2), y: y + 8, value: show(r.all.p50, 'ms'), name: `${NAMES[`input.${r.k}`]} with ${todos(r.b)}: ${parts(r.part)}.` })
     y += r.b === BOOKS[0] ? 23 : 30
   }
   hover(svg, spots)
-  numbers(place, ['letter', 'add', 'tick', 'search'].flatMap(k => [`input.${k}`, `input.${k}.work`]), 'Keys and clicks')
+  numbers(place, INPUTS.flatMap(k => [`input.${k}`, `input.${k}.work`]), 'Keys and clicks')
+  const all = run.answered.filter(a => a.build === 'now' && INPUTS.includes(a.what)), sum = f => all.reduce((n, a) => n + a[f], 0)
+  const n = number('input.letter', 100)
+  $('[data-fill=answered]').textContent = `Of ${count(sum('asked'))} planned keys and clicks, ${sum('missing') ? count(sum('missing')) : 'none'} went without an answer, and ${sum('shared') ? count(sum('shared')) : 'none'} had to share a picture with another.`
+  $('[data-fill=input]').textContent = `Medians with 100 and with 5,000 to-dos, from ${count(n.launches)} launches each. How a bar is divided is the mean of the fifth in the middle, so that its parts add up.`
 }
 
 function scroll(plot, place) {
-  const s = run.scrolls.find(s => s.build === 'now' && s.todos === 5000), H = 170, floor = H - 24, top = 24
-  const most = Math.max(...s.stayed, s.budget * 2.2)
+  const s = run.scrolls.find(s => s.build === 'now' && s.todos === 5000), H = 170, floor = H - 24, top = 24, late = s.step * 1.5
+  const most = Math.max(...s.stayed, s.step * 2.2)
   const total = s.stayed.reduce((a, b) => a + b, 0)
-  const lateOnes = s.stayed.filter(v => v > s.budget * 1.5).length
-  const { svg, x, width } = chart(plot, `${s.stayed.length} pictures in ${plain(total / 1000)} seconds, ${lateOnes} of them longer on the display than ${s.budget.toFixed(1)} ms.`, H, { to: Math.round(total / 1000), step: 1, unit: 's', top })
+  const { svg, x, width } = chart(plot, `${s.stayed.length} pictures in ${plain(total / 1000)} seconds. ${s.stayed.filter(v => v > late).length} of them stayed longer than ${late.toFixed(1)} ms.`, H, { to: Math.round(total / 1000), step: 1, unit: 's', top })
   const y = v => floor - v / most * (floor - top)
   let at = 0, d = ''
-  const spots = [], late = []
+  const spots = [], long = []
   for (const v of s.stayed) {
     const left = x(at / 1000), right = x((at + v) / 1000)
-    if (v > s.budget * 1.5) late.push([left, right, v])
+    if (v > late) long.push([left, right, v])
     else d += `M${left} ${floor}V${y(v)}H${right - Math.min(1, (right - left) / 3)}V${floor}z`
     spots.push({ x: (left + right) / 2, y: y(v), value: `${v.toFixed(1)} ms`, name: `${(at / 1000).toFixed(2)} s after the start` })
     at += v
   }
   draw(svg, 'path', { class: 'own', d })
-  for (const [left, right, v] of late) {
+  for (const [left, right, v] of long) {
     draw(svg, 'rect', { class: 'wait', x: left, width: Math.max(right - left, 3), y: y(v), height: floor - y(v) })
-    if (late.length < 6) draw(svg, 'text', { class: 'value', x: Math.min(left, width - 50), y: y(v) - 6 }, `${v.toFixed(1)} ms`)
+    if (long.length < 6) draw(svg, 'text', { class: 'value', x: Math.min(left, width - 50), y: y(v) - 6 }, `${v.toFixed(1)} ms`)
   }
-  draw(svg, 'line', { class: 'ref', x1: 0, x2: width, y1: y(s.budget), y2: y(s.budget) })
-  draw(svg, 'text', { x: 0, y: y(s.budget) - 8 }, `${s.budget.toFixed(1)} ms, one refresh of this display`)
+  draw(svg, 'line', { class: 'ref', x1: 0, x2: width, y1: y(late), y2: y(late) })
+  draw(svg, 'text', { x: 0, y: y(late) - 8 }, `${late.toFixed(1)} ms, one and a half refreshes`)
   hover(svg, spots, true)
   numbers(place, ['scroll.hitch', 'scroll.frame'], 'Scrolling')
   const h = number('scroll.hitch', 5000), few = number('scroll.hitch', 100)
-  $('[data-fill=scroll]').textContent = `The display takes a new picture every ${s.budget.toFixed(1)} ms. In a typical second of scrolling through 5,000 to-dos, pictures came ${show(h.p50, 'ms')} late altogether, and through 100 to-dos ${show(few.p50, 'ms')}.`
-  $('[data-fill=frames]').textContent = `${run.scrolls.filter(s => s.build === 'now').map(s => `${count(s.frames)} pictures with ${todos(s.todos)}, ${count(s.commit + s.render)} came late: ${count(s.commit)} because of Ding, ${count(s.render)} on the way to the display`).join('. Of ')}.`
+  $('[data-fill=scroll]').textContent = `The display can take a new picture every ${s.step.toFixed(1)} ms. In a typical second of scrolling through 5,000 to-dos, pictures came ${show(h.p50, 'ms')} late altogether, and through 100 to-dos ${show(few.p50, 'ms')}.`
+  $('[data-fill=frames]').textContent = `${run.scrolls.filter(s => s.build === 'now').toSorted((a, b) => a.todos - b.todos).map(s => `${count(s.pictures)} pictures in ${count(s.scrolls)} scrolls with ${todos(s.todos)}, ${count(s.late)} came late`).join('. Of ')}.`
 }
 
 function memory(plot, place) {
   const now = build('now'), mb = b => `${(b / 1e6).toFixed(1)} MB`
   $('#tiles').replaceChildren(...[
-    ['to download', mb(now.dmg_bytes)], ['on your disk', mb(now.app_bytes)],
-    [`of memory at rest, with 100 to-dos. With 5,000 it’s ${show(number('memory.idle', 5000).p50, 'MB')}`, show(number('memory.idle', 100).p50, 'MB')],
+    ['to download', mb(now.dmg_bytes)], ['is all of the app', mb(now.app_bytes)],
+    [`of memory at rest, and ${show(number('memory.spike', 100).p50, 'MB')} at its highest. With 5,000 to-dos, ${plain(number('memory.idle', 5000).p50)} and ${show(number('memory.spike', 5000).p50, 'MB')}`, show(number('memory.idle', 100).p50, 'MB')],
     ['of one processor core at rest', `${number('cpu.idle', 100).p50.toFixed(1)} %`],
   ].map(([k, v]) => make('div', {}, make('dt', {}, k), make('dd', {}, v))))
   const traces = BOOKS.map(b => run.traces.find(t => t.build === 'now' && t.todos === b))
@@ -345,11 +350,11 @@ function memory(plot, place) {
   }
   const spots = []
   traces.forEach((t, k) => {
-    draw(svg, 'path', { class: `line ${k ? 'more' : ''}`, d: t.mb.map((v, i) => `${i ? 'L' : 'M'}${x(Math.min(i * t.step, 30))} ${y(v)}`).join('') })
-    t.mb.forEach((v, i) => spots.push({ x: x(i * t.step), y: y(v), value: show(v, 'MB'), name: `${todos(t.todos)}, after ${i * t.step} s` }))
+    draw(svg, 'path', { class: `line ${k ? 'more' : ''}`, d: t.mb.map((v, i) => `${i ? 'L' : 'M'}${x(Math.min(i * t.step / 1000, 30))} ${y(v)}`).join('') })
+    t.mb.forEach((v, i) => spots.push({ x: x(i * t.step / 1000), y: y(v), value: show(v, 'MB'), name: `${todos(t.todos)}, after ${i * t.step / 1000} s` }))
   })
   hover(svg, spots)
-  numbers(place, ['memory.idle', 'memory.peak', 'cpu.idle', 'wakeups.idle', 'memory.used'], 'Memory and processor')
+  numbers(place, ['memory.idle', 'memory.spike', 'memory.peak', 'cpu.idle', 'memory.typed', 'memory.scrolled'], 'Memory and processor')
 }
 
 function gains(plot, place) {
@@ -357,36 +362,35 @@ function gains(plot, place) {
   const order = Object.keys(NAMES), all = run.gains.toSorted((a, b) => order.indexOf(a.what) - order.indexOf(b.what) || a.todos - b.todos)
   $('[data-fill=gains]').textContent = `${build('now').version} (${build('now').commit}) against ${build('before').version} (${build('before').commit})`
   const rows = all.filter(g => g.before > 0 && /^(launch.ready|input.\w+|memory.idle)$/.test(g.what))
-  const share = (g, v) => v / g.before * 100
-  const most = nice(Math.max(...rows.flatMap(g => [Math.abs(share(g, g.lo)), Math.abs(share(g, g.hi))]), 5), 10)
+  const most = nice(Math.max(...rows.flatMap(g => [Math.abs(g.share_lo), Math.abs(g.share_hi)]), 5), 10)
   const each = 40
-  const { svg, x, width, floor } = chart(plot, rows.map(g => `${NAMES[g.what]} with ${todos(g.todos)}: ${g.sure ? `${plain(share(g, g.diff))} %` : 'no clear change'}.`).join(' '), rows.length * each + 34, { from: -most, to: most, step: most / 2, unit: '%', left: 8 })
+  const { svg, x, width, floor } = chart(plot, rows.map(g => `${NAMES[g.what]} with ${todos(g.todos)}: ${g.sure ? `${plain(g.share)} %, between ${plain(g.share_lo)} and ${plain(g.share_hi)}` : 'no clear change'}.`).join(' '), rows.length * each + 34, { from: -most, to: most, step: most / 2, unit: '%', left: 8 })
   draw(svg, 'line', { class: 'axis', x1: x(0), x2: x(0), y1: 0, y2: floor })
   const spots = []
   rows.forEach((g, i) => {
-    const y = i * each, [a, m, b] = [g.lo, g.diff, g.hi].map(v => x(share(g, v)))
+    const y = i * each, [a, m, b] = [g.share_lo, g.share, g.share_hi].map(x)
     const t = draw(svg, 'text', { class: 'name', x: 0, y: y + 14 }, `${NAMES[g.what]}, ${todos(g.todos)}`)
     t.style.cssText = 'paint-order: stroke; stroke: var(--card); stroke-width: 5px'
     draw(svg, 'line', { class: `span ${g.sure ? '' : 'unsure'}`, x1: a, x2: b, y1: y + 27, y2: y + 27 })
     draw(svg, 'circle', { class: g.sure ? 'own' : 'open', cx: m, cy: y + 27, r: 5.5 })
-    const label = draw(svg, 'text', { class: 'value', x: width, y: y + 14, 'text-anchor': 'end' }, g.sure ? `${g.diff > 0 ? '+' : '−'}${plain(Math.abs(share(g, g.diff)))} %` : 'can’t tell')
+    const label = draw(svg, 'text', { class: 'value', x: width, y: y + 14, 'text-anchor': 'end' }, g.sure ? `${g.diff > 0 ? '+' : '−'}${plain(Math.abs(g.share))} %` : 'can’t tell')
     if (!g.sure) label.classList.remove('value')
-    spots.push({ x: m, y: y + 27, value: `${plain(g.before)} → ${plain(g.now)}`, name: `${NAMES[g.what]}, ${todos(g.todos)}. The difference is between ${g.lo.toFixed(1)} and ${g.hi.toFixed(1)}.` })
+    spots.push({ x: m, y: y + 27, value: `${plain(g.before)} → ${show(g.now, g.unit)}`, name: `${NAMES[g.what]}, ${todos(g.todos)}. The difference is between ${g.lo.toFixed(1)} and ${g.hi.toFixed(1)} ${g.unit}.` })
   })
   hover(svg, spots)
-  table(place, ['', 'To-dos', 'Before', 'Now', 'Difference', '95 % interval', 'Changed?'], all.map(g => [NAMES[g.what], count(g.todos), g.before.toFixed(1), g.now.toFixed(1), g.diff.toFixed(1), `${g.lo.toFixed(1)} to ${g.hi.toFixed(1)}`, g.sure ? 'yes' : 'can’t tell']), 'Differences between the versions')
+  table(place, ['', 'To-dos', 'Unit', 'Before', 'Now', 'Difference', '95 % interval', 'In %', 'Interval in %', 'Changed?'], all.map(g => [NAMES[g.what], count(g.todos), g.unit, g.before.toFixed(1), g.now.toFixed(1), g.diff.toFixed(1), `${g.lo.toFixed(1)} to ${g.hi.toFixed(1)}`, g.share.toFixed(1), `${g.share_lo.toFixed(1)} to ${g.share_hi.toFixed(1)}`, !g.sure ? 'can’t tell' : g.main ? 'yes' : 'seems so']), 'Differences between the versions')
 }
 
 function releases(plot) {
   // Only what the same test measured on the same kind of Mac can stand side by side.
-  const alike = runs.filter(r => r.method === run.method && r.machine.model === run.machine.model && r.machine.hz === run.machine.hz)
+  const alike = runs.filter(r => r.method === run.method && r.machine.model === run.machine.model && r.machine.macos === run.machine.macos && Math.abs(r.machine.step - run.machine.step) < .1)
   const points = []
   for (const r of alike) for (const name of ['before', 'now']) {
     const b = r.builds.find(b => b.name === name), n = r.numbers.find(n => n.what === 'launch.ready' && n.todos === 100 && n.build === name)
     if (b && n && !(name === 'before' && points.some(p => p.commit === b.commit))) points.push({ ...b, ...n, id: name === 'now' ? r.id : null })
   }
   const caption = $('[data-fill=releases]')
-  caption.textContent = points.length > 1 ? 'Medians with 100 to-dos, and their 95 % interval, on the same kind of Mac. Only versions measured in the same run are compared as such, because macOS changes, too.' : 'So far, one version has been measured. The next one will stand beside it here.'
+  caption.textContent = points.length > 1 ? 'Medians with 100 to-dos, and their 95 % interval, on the same kind of Mac with the same macOS. Only versions measured in the same run are compared as such.' : 'So far, one version has been measured. The next one will stand beside it here.'
   if (points.length < 2) return
   const H = 250, top = 26, most = nice(Math.max(...points.map(p => p.hi)), 100)
   const { svg, width } = chart(plot, points.map(p => `${p.version} ${p.commit}: ${plain(p.p50)} ms.`).join(' '), H, { to: 1, left: 56, top })
@@ -409,7 +413,7 @@ function releases(plot) {
 // ---- The words with numbers in them
 
 function words() {
-  const { machine: m, quiet: q, clock: c } = run, now = build('now')
+  const { machine: m, quiet: q, offset: o } = run, now = build('now')
   const fill = (name, text) => $$(`[data-fill=${name}]`).forEach(e => { e.textContent = text })
   for (const e of $$('[data-n]')) {
     const [what, n, field = 'p50'] = e.dataset.n.split(' ')
@@ -419,24 +423,29 @@ function words() {
     const [what, n] = e.dataset.p95.split(' '), p95 = number(what, +n).p95
     e.textContent = p95 == null ? '' : `95 of 100 took at most ${show(p95, 'ms')}.`
   }
-  fill('where', `Version ${now.version}, 100 to-dos, on a ${m.name} with ${m.chip} and macOS ${m.macos.split(' ')[0]}, ${day(run.date)}. A warm launch in front.`)
-  fill('hz', count(m.hz))
-  fill('quiet', `This time it was ${q.repeated ? `${count(q.repeated)} of ${count(q.launches + q.repeated)}` : `none of ${count(q.launches)}`}. All programs together used a median of ${plain(q.use_mid)} % of the processors before a launch, and at most ${plain(q.use_most)} %.`)
-  const cost = run.watching.map(w => `${w.what === 'eye' ? 'The recording' : 'The listener'} changed the launch with ${todos(w.todos)} by ${w.diff.toFixed(1)} ms (between ${w.lo.toFixed(1)} and ${w.hi.toFixed(1)})${w.sure ? '' : ', which we can’t tell from nothing'}.`)
+  fill('where', `Version ${now.version}, 100 to-dos, on a ${m.name} with ${m.chip} and macOS ${m.macos.split(' ')[0]}, ${day(run.date)}.`)
+  const more = q.attempts - q.launches
+  const WHY = { used: 'somebody used the Mac', busy: 'something else kept it busy', running: 'another Ding was open', wrong: 'the launch itself went wrong' }
+  fill('quiet', `This time ${more ? `${count(more)} of ${count(q.attempts)} launches don’t count: ${run.excluded.map(e => `${count(e.n)} because ${WHY[e.why] ?? e.why}`).join(', ')}` : `all ${count(q.launches)} launches count`}. Beside Ding, everything else kept a median of ${q.beside_mid.toFixed(1)} of the ${m.cores} processor cores busy, and at most ${q.beside_most.toFixed(1)}.`)
+  const cost = run.watching.map(w => `${w.what === 'eye' ? 'With the recording, the answer to the first click' : 'With the listener, the finished window'} came ${Math.abs(w.diff).toFixed(1)} ms ${w.diff < 0 ? 'earlier' : 'later'} with ${todos(w.todos)} (95 % interval ${w.lo.toFixed(1)} to ${w.hi.toFixed(1)}). ${w.within ? `That’s within the ${w.bound} ms we allowed.` : `We allowed ${w.bound} ms, and can’t be sure that it stays within that.`}`)
   fill('watching', cost.join(' '))
-  fill('clock', `Keys and clicks were seen by the recording and by Metal. The recording’s clock is ${c.ahead.toFixed(1)} ms ahead: ${count(c.same)} of ${count(c.n)} agree on that to half a millisecond. So we add it to every launch, which makes them look slower and not faster.`)
-  $('[data-fill=raw]').href = `/${run.raw}`
+  const early = o.early.toSorted((a, b) => a - b)
+  fill('offset', `The recording and Metal both have a time for each picture, and Metal’s is ${o.mid.toFixed(1)} ms later (${o.lo.toFixed(1)} to ${o.hi.toFixed(1)}). To find out, the listener painted a number into ${count(o.n + o.missing)} pictures. ${o.missing ? count(o.missing) : 'None'} had no match, and ${count(o.same)} agree to a millisecond. We add this offset to every launch. Without it the median would be ${plain(number('launch.ready.seen', 100).p50)} ms.${early.length ? ` Right after a launch the two aren’t steady: there Metal’s time was between ${early[0].toFixed(1)} and ${early.at(-1).toFixed(1)} ms after the recording’s. Only a camera could say which is right, so we give the longer time.` : ''}`)
+  const blunt = BOOKS.filter(b => !number('launch.ready', b).sharp)
+  fill('sharp', blunt.length ? `We aimed at an interval within 5 % of the median. With ${blunt.map(todos).join(' and with ')} it’s wider.` : 'For the launches the interval is within 5 % of the median, as we aimed for.')
+  for (const [name, file] of [['samples', 0], ['events', 1], ['notes', 2]]) $(`[data-file=${name}]`).href = `/${run.files[file]}`
   $('#facts').replaceChildren(...[
     ['Mac', `${m.name} (${m.model}), ${m.chip}, ${m.cores} cores, ${m.memory_gb} GB of memory`],
-    ['macOS', m.macos], ['Display', `${m.display}, ${m.hz} pictures a second`],
+    ['macOS', m.macos], ['Display', `${m.display}, a picture every ${m.step.toFixed(2)} ms while scrolling`],
     ['When', `${day(run.date)}, ${run.minutes} minutes, seed ${run.seed}`],
-    ...run.builds.map(b => [`Ding ${b.version}${b.name === 'now' ? '' : ', to compare with'}`, `Commit ${b.commit} of ${day(b.date)}, program SHA-256 ${b.exe_sha256}`]),
+    ['Made with', `${run.tools.blood}, ${run.tools.clang}, ${run.tools.sdk}. The test itself is commit ${run.tools.harness.slice(0, 7)}${/ (.+)/.exec(run.tools.harness)?.[0] ?? ''}, method ${run.method}`],
+    ...run.builds.map(b => [`Ding ${b.version}${b.name === 'now' ? '' : ', to compare with'}`, `Commit ${b.commit} of ${day(b.date)}, program SHA-256 ${b.exe_sha256}, disk image ${b.dmg_sha256}`]),
   ].flatMap(([k, v]) => [make('dt', {}, k), make('dd', {}, v)]))
 }
 
 function render() {
   const wanted = location.hash.slice(1)
-  run = runs.find(r => r.id === wanted) ?? runs.findLast(r => !r.placeholder) ?? runs.at(-1)
+  run = runs.findLast(r => r.id === wanted) ?? runs.findLast(r => !r.placeholder) ?? runs.at(-1)
   $('#placeholder').hidden = !run?.placeholder
   $('#none').hidden = !!run
   for (const e of $$('.data')) e.hidden = !run

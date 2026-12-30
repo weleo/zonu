@@ -22,32 +22,115 @@ fn launches(from: f64, count: u64) -> Vec<Vec<f64>> {
 
 test "the interval holds the median and is the same for the same seed" {
     let some = launches(200.0, 44)
-    let (lo, hi) = ding.speed.interval(some, 7)
-    let n = ding.speed.number("launch.ready", "now", 100, "ms", some, 7)
+    let (lo, hi) = ding.speed.interval(some, [], 7)
+    let n = ding.speed.number("launch.ready", "now", 100, "ms", some, [], 7)
     assert lo <= n.p50 && n.p50 <= hi && lo < hi
-    assert ding.speed.interval(some, 7) == (lo, hi)
+    assert ding.speed.interval(some, [], 7) == (lo, hi)
     assert n.p95 is .None && n.n == 44 && n.launches == 44
 }
 
 test "samples of one launch don't pass for many launches" {
     // Three launches that differ, each with twenty equal samples.
     let few: Vec<Vec<f64>> = [Vec.filled(20, 10.0), Vec.filled(20, 20.0), Vec.filled(20, 30.0)]
-    let (lo, hi) = ding.speed.interval(few, 1)
+    let (lo, hi) = ding.speed.interval(few, [], 1)
     assert lo == 10.0 && hi == 30.0
 }
 
 test "a gain is sure only when its interval leaves out zero" {
-    let gain = ding.speed.compare("x", 100, launches(240.0, 40), launches(200.0, 40), 3)
+    let gain = ding.speed.compare("x", 100, "ms", launches(240.0, 40), launches(200.0, 40), 3)
     assert gain.sure && gain.diff == -40.0 && gain.hi < 0.0
-    let same = ding.speed.compare("x", 100, launches(200.0, 40), launches(200.0, 40), 3)
+    let same = ding.speed.compare("x", 100, "ms", launches(200.0, 40), launches(200.0, 40), 3)
     assert !same.sure && same.diff == 0.0
 }
 
-test "late frames are counted by who held them up" {
-    // 8 ms each. One stayed 24 because it was handed in late, one 16 because it took longer to show.
-    let shown: [f64; 6] = [0.0, 8.0, 32.0, 40.0, 56.0, 64.0]
-    let latency: [f64; 6] = [20.0, 20.0, 20.0, 20.0, 28.0, 20.0]
-    let h = ding.speed.hitches(shown, latency, 8.0)
-    assert h.commit == 1 && h.render == 1
-    assert h.ratio == 24.0 / 64.0 * 1000.0
+test "what is added to every launch widens the interval" {
+    let some = launches(200.0, 44)
+    let shift: Vec<Vec<f64>> = [[7.0], [8.0], [9.0]]
+    let (plain, added) = (ding.speed.number("x", "now", 100, "ms", some, [], 7), ding.speed.number("x", "now", 100, "ms", some, shift, 7))
+    assert added.p50 == plain.p50 + 8.0
+    assert added.hi - added.lo > plain.hi - plain.lo
+}
+
+test "the p95 goes by launches, not by keys" {
+    let many: Vec<Vec<f64>> = [Vec.filled(100, 10.0), Vec.filled(100, 20.0)]
+    assert ding.speed.number("x", "now", 100, "ms", many, [], 1).p95 is .None
+}
+
+test "watching is cheap only if the whole interval says so" {
+    let same = launches(200.0, 40)
+    assert ding.speed.cost("eye", 100, same, launches(200.5, 40), 20.0, 1).within
+    // No difference at all, but far too few launches to say so.
+    assert !ding.speed.cost("eye", 100, launches(200.0, 2), launches(200.0, 2), 1.0, 1).within
+}
+
+test "one launch is never enough to be sure" {
+    let (a, b): (Vec<Vec<f64>>, Vec<Vec<f64>>) = ([[10.0, 11.0]], [[20.0, 21.0]])
+    assert !ding.speed.compare("x", 100, "ms", a, b, 1).sure
+    assert !ding.speed.number("x", "now", 100, "ms", a, [], 1).sharp
+}
+
+// ---- Notes made up by hand
+
+test "a window counts as finished only when it looks finished" {
+    let grey = "request 1000.0\nseen 1100.0 1.0 1.0 0.40 0.40\nseen 1150.0 0.3 1.0 0.10 0.10\n"
+    // The wallpaper never came.
+    assert ding.speed.seen(grey) is .None
+    let s = ding.speed.seen("${grey}seen 1200.0 0.1 1.0 0.0005 0.0\nseen 1700.0 0.0001 1.0 0.0 0.0\n") ?? ding.speed.Seen { first: 0.0, ready: 0.0 }
+    assert s.first == 100.0 && s.ready == 200.0
+    // A picture from before the request belongs to something else, and without a request there is nothing to count from.
+    assert ding.speed.seen("request 1000.0\nseen 900.0 1.0 1.0 0.0 0.0\n") is .None
+    assert ding.speed.seen("seen 1200.0 1.0 1.0 0.0 0.0\n") is .None
+}
+
+fn frame(i: u64, asked: f64, shown: f64) -> str { "frame $i $asked $asked ${asked + 2.0} ${asked / 100.0} 0 ${asked + 3.0} $shown\n" }
+
+test "a freeze delays everything typed during it, and one picture answers it all" {
+    let log = "event letter 100.0 100.1 101.0 1.0\nevent letter 200.0 200.1 900.0 2.0\nevent letter 400.0 400.1 900.1 2.0\nevent letter 950.0 950.1 0.0 0.0\n"
+    let log = "$log${frame(0, 102.0, 116.0)}${frame(1, 901.0, 920.0)}"
+    let a = ding.speed.answers(ding.speed.keys(log), ding.speed.shots(log))
+    assert a.len() == 4
+    assert a[0].shot.shown - a[0].due == 16.0 && !a[0].shared
+    assert a[1].shot.shown - a[1].due == 720.0 && a[1].shared
+    assert a[2].shot.shown - a[2].due == 520.0 && a[2].shared
+    // Never taken, and still there.
+    assert a[3].missing
+}
+
+test "a picture Metal has no time for is passed over and counted" {
+    let log = "event letter 100.0 100.1 101.0 1.0\n${frame(0, 102.0, 0.0)}${frame(1, 110.0, 124.0)}"
+    let a = ding.speed.answers(ding.speed.keys(log), ding.speed.shots(log))
+    assert a[0].passed == 1 && a[0].shot.nth == 1 && !a[0].missing
+}
+
+test "pictures are matched by their number, and those without a match count" {
+    let log = "${frame(5, 1000.0, 1016.0)}${frame(6, 1010.0, 1024.0)}${frame(7, 1020.0, 1032.0)}"
+    let p = ding.speed.pairs("code 1008.0 5 100\ncode 1012.0 -1 3\ncode 1024.5 7 100\n", ding.speed.shots(log), 900.0)
+    assert p.apart.len() == 2 && p.apart[0] == 8.0 && p.apart[1] == 7.5
+    assert p.missing == 1 && p.unread == 1
+}
+
+fn every(step: f64, n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..n { out.push(i.to_f64() * step) }
+    out
+}
+
+test "a freeze at either end of scrolling counts, and too few pictures don't pass" {
+    let shown = every(8.0, 126)
+    let smooth = ding.speed.hitches(shown, 0.0, 1000.0, 8.0) ?? ding.speed.Hitches { ratio: 99.0, late: 99 }
+    assert smooth.ratio == 0.0 && smooth.late == 0
+    let some = shown.filter({ x => x >= 208.0 && x != 600.0 })
+    let h = ding.speed.hitches(some, 0.0, 1000.0, 8.0) ?? ding.speed.Hitches { ratio: 0.0, late: 0 }
+    assert h.late == 2 && h.ratio == 208.0
+    assert ding.speed.hitches([5.0], 0.0, 1000.0, 8.0) is .None
+}
+
+test "a display that changes its refresh rate is noticed" {
+    let steady = every(8.0, 300)
+    assert ding.speed.pace(steady).steady && ding.speed.pace(steady).step == 8.0
+    // A refresh that wasn't reported is not another rate.
+    assert ding.speed.pace(steady.filter({ x => x != 800.0 })).steady
+    for i in 0..60u64 { steady.push(2392.0 + (i + 1).to_f64() * 12.0) }
+    assert !ding.speed.pace(steady).steady
+    assert !ding.speed.pace(every(8.0, 20)).steady
 }

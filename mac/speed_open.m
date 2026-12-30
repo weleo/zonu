@@ -1,9 +1,16 @@
-// Opens Ding for the speed test the way the Finder and the Dock do, through LaunchServices and in front, and watches it from
-// outside. It isn't part of Ding; ./tools/speed.sh builds it.
-//   speed_open state                                    what this Mac is doing right now
-//   speed_open APP HOME KIND LOG SEED X,Y,W,H LISTENER  one launch, with the listener or, for "-", without
-// KIND is launch, film, blind, input, input-seen, scroll or rest. All but blind, input, scroll and rest watch the part of the
-// screen where Ding's window comes up. Other apps are left out of what is seen, so it is black there until Ding shows something.
+// Opens Ding once for the speed test, the way the Finder and the Dock do, through LaunchServices and in front, and watches it
+// from outside. It isn't part of Ding; ./tools/speed.sh builds it. What it prints is described in docs/speed.md.
+//   speed_open state                 what this Mac is doing right now
+//   speed_open run NAME=VALUE ..     one launch
+//     id, app, home, kind, seed      required. The id is in the notes of the listener as well, so that the two can't be mixed up
+//     at=X,Y,W,H                     where the window comes up, needed to watch it
+//     listener=, log=                the library loaded beside Ding, and where it writes its notes
+//     ref=                           what the finished window looks like: written by the kinds ref and ref-first, read by the others
+//     other=                         a finished window that this one has to look different from
+//     scale=                         pixels of a picture per point, otherwise .5
+//     pic=                           pictures of what was seen go to PIC-1.png and so on: always for film and ref, otherwise if something is wrong
+// KIND: warm, ref, launch, film, ref-first, first, first-blind, clock, input, scroll, rest. Those that need the display watch it:
+// ref, launch, film, ref-first, first and clock.
 #import <AppKit/AppKit.h>
 #import <IOKit/ps/IOPowerSources.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
@@ -11,6 +18,10 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include <libproc.h>
 #include <mach/mach_time.h>
+#include <sys/time.h>
+
+// Why there is no result. A run repeats a launch that was USED, BUSY or beside another Ding, and counts one that was WRONG.
+enum { LOCKED = 3, RUNNING = 4, CLOSED = 5, BLIND = 6, USED = 7, BUSY = 8, STRANGE = 9, WRONG = 10 };
 
 static double now(void) { return CACurrentMediaTime() * 1000; }
 static double in_ms(uint64_t ticks) {
@@ -20,6 +31,8 @@ static double in_ms(uint64_t ticks) {
 }
 static void wait_until(double ms) { if (now() < ms) usleep((useconds_t)((ms - now()) * 1000)); }
 
+// MARK: this Mac
+
 static bool can_see(void) {
     NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
     return session && ![session[@"CGSSessionScreenIsLocked"] boolValue] && [session[(id)kCGSessionOnConsoleKey] boolValue] && !CGDisplayIsAsleep(CGMainDisplayID());
@@ -28,82 +41,151 @@ static bool can_see(void) {
 // Seconds since somebody last touched the keyboard, mouse or trackpad.
 static double idle(void) { return CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGAnyInputEventType); }
 
-static bool is_running(void) { return [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.ding.app"].count > 0; }
-
-// Programs that build or test something, or another Ding: whoever they belong to, no time taken beside them counts.
-static NSString *busy(void) {
-    static const char *const names[] = { "blood", "clang", "ld", "swift-frontend", "xcodebuild", "node", "ding", "probe", "bench" };
-    pid_t all[4096];
-    int count = proc_listallpids(all, sizeof all);
-    NSMutableArray *found = [NSMutableArray new];
-    for (int i = 0; i < count; i++) {
-        char name[64] = "";
-        proc_name(all[i], name, sizeof name);
-        for (size_t n = 0; n < sizeof names / sizeof *names; n++) {
-            if (strcmp(name, names[n])) continue;
-            // Many of them only wait. More than a tenth of a processor since it was last asked for is work.
-            static double before[100000], asked[100000];
-            struct rusage_info_v6 u = { 0 };
-            if (proc_pid_rusage(all[i], RUSAGE_INFO_V6, (rusage_info_t *)&u) || all[i] >= 100000) continue;
-            double spent = in_ms(u.ri_user_time + u.ri_system_time), at = now();
-            if (asked[all[i]] && spent - before[all[i]] > (at - asked[all[i]]) * .1) [found addObject:@(name)];
-            before[all[i]] = spent;
-            asked[all[i]] = at;
-        }
-    }
-    return [found componentsJoinedByString:@","];
+// Any Ding, whatever it is called: the installed one, a nightly, or another test.
+static int dings(void) {
+    int found = 0;
+    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) found += [app.bundleIdentifier hasPrefix:@"local.ding"];
+    return found;
 }
 
-// How much of all processors together was in use since the last call, from 0 to 1.
-static double use(void) {
-    static uint64_t was[2];
+static bool on_mains(void) {
+    CFTypeRef power = IOPSCopyPowerSourcesInfo();
+    bool mains = [(__bridge NSString *)IOPSGetProvidingPowerSourceType(power) isEqualToString:@kIOPMACPowerKey];
+    CFRelease(power);
+    return mains;
+}
+
+static NSString *display(void) {
+    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(CGMainDisplayID());
+    NSString *text = [NSString stringWithFormat:@"%zu %zu %.0f", CGDisplayModeGetPixelWidth(mode), CGDisplayModeGetPixelHeight(mode), CGDisplayModeGetRefreshRate(mode)];
+    CGDisplayModeRelease(mode);
+    return text;
+}
+
+static pid_t opened;
+
+// Programs that build or test something: whoever they belong to, no time taken beside them counts. One that wasn't there the
+// last time counts from its start, so that a short one between two looks doesn't escape.
+static void look_for_work(NSMutableSet *found) {
+    static const char *const names[] = { "blood", "clang", "ld", "swift-frontend", "swiftc", "xcodebuild", "cc1", "rustc", "cargo", "make", "ninja", "node", "ding", "probe", "bench" };
+    static double before[100000], asked;
+    pid_t all[8192];
+    int count = proc_listallpids(all, sizeof all);
+    double at = now();
+    for (int i = 0; i < count; i++) {
+        char name[64] = "";
+        if (all[i] == opened || all[i] <= 0 || all[i] >= 100000 || !proc_name(all[i], name, sizeof name)) continue;
+        for (size_t n = 0; n < sizeof names / sizeof *names; n++) {
+            if (strcmp(name, names[n])) continue;
+            struct rusage_info_v6 u = { 0 };
+            if (proc_pid_rusage(all[i], RUSAGE_INFO_V6, (rusage_info_t *)&u)) continue;
+            double spent = in_ms(u.ri_user_time + u.ri_system_time);
+            bool fresh = in_ms(u.ri_proc_start_abstime) > asked;
+            // Many of them only wait. More than a tenth of a processor is work.
+            if (asked && spent - (fresh ? 0 : before[all[i]]) > (at - asked) * .1) [found addObject:@(name)];
+            before[all[i]] = spent;
+        }
+    }
+    asked = at;
+}
+
+typedef struct { double busy, all; } Ticks;
+static Ticks ticks(void) {
     host_cpu_load_info_data_t load;
     mach_msg_type_number_t size = HOST_CPU_LOAD_INFO_COUNT;
-    host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, (host_info_t)&load, &size);
-    uint64_t idle = load.cpu_ticks[CPU_STATE_IDLE], all = idle + load.cpu_ticks[CPU_STATE_USER] + load.cpu_ticks[CPU_STATE_SYSTEM] + load.cpu_ticks[CPU_STATE_NICE];
-    double share = all > was[1] ? 1 - (double)(idle - was[0]) / (all - was[1]) : 0;
-    was[0] = idle;
-    was[1] = all;
-    return share;
+    if (host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, (host_info_t)&load, &size)) { fprintf(stderr, "macOS doesn't say how busy the processors are.\n"); exit(WRONG); }
+    double rest = load.cpu_ticks[CPU_STATE_IDLE], used = (double)load.cpu_ticks[CPU_STATE_USER] + load.cpu_ticks[CPU_STATE_SYSTEM] + load.cpu_ticks[CPU_STATE_NICE];
+    return (Ticks){ used, used + rest };
+}
+// How many processors were busy between two looks, `less` ms of processor time that are accounted for.
+static double cores(Ticks a, Ticks b, double ms, double less) {
+    if (b.all <= a.all || ms <= 0) return 0;
+    return MAX(0, (b.busy - a.busy) / (b.all - a.all) * NSProcessInfo.processInfo.processorCount - less / ms);
+}
+// Work of other programs that a launch may have beside it: 15 % of all processors.
+static double most_beside(void) { return .15 * NSProcessInfo.processInfo.processorCount; }
+
+static double load_now(void) {
+    double load[1] = { 0 };
+    getloadavg(load, 1);
+    return load[0];
 }
 
 static int state(void) {
-    busy();
+    NSMutableSet *work = [NSMutableSet new];
+    look_for_work(work);
     usleep(300000);
-    CFTypeRef power = IOPSCopyPowerSourcesInfo();
-    NSString *source = (__bridge NSString *)IOPSGetProvidingPowerSourceType(power);
+    look_for_work(work);
     NSProcessInfo *mac = NSProcessInfo.processInfo;
-    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(CGMainDisplayID());
-    double load[1] = { 0 };
-    getloadavg(load, 1);
+    NSScreen *screen = NSScreen.mainScreen;
     // Asks whether capturing is allowed, and never for it.
-    printf("busy %s\nidle %.0f\nseen %d\ncapture %d\nrunning %d\nmains %d\nsaving %d\nthermal %ld\nload %.2f\nhz %ld\nwide %zu\ntall %zu\n", busy().UTF8String, idle(), can_see(), CGPreflightScreenCaptureAccess(),
-        is_running(), [source isEqualToString:@kIOPMACPowerKey], mac.lowPowerModeEnabled, (long)mac.thermalState, load[0],
-        (long)NSScreen.mainScreen.maximumFramesPerSecond, CGDisplayModeGetPixelWidth(mode), CGDisplayModeGetPixelHeight(mode));
-    CGDisplayModeRelease(mode);
-    CFRelease(power);
+    printf("busy %s\nidle %.0f\nseen %d\ncapture %d\nrunning %d\nmains %d\nsaving %d\nthermal %ld\nload %.2f\nhz %ld\ndisplay %s\nrefresh %.3f to %.3f ms\n",
+        [work.allObjects componentsJoinedByString:@","].UTF8String, idle(), can_see(), CGPreflightScreenCaptureAccess(), dings(), on_mains(), mac.lowPowerModeEnabled,
+        (long)mac.thermalState, load_now(), (long)screen.maximumFramesPerSecond, display().UTF8String, screen.minimumRefreshInterval * 1000, screen.maximumRefreshInterval * 1000);
     return 0;
+}
+
+// MARK: the guard
+
+// Looks five times a second whether anything came up that makes this launch worthless. Every reason is noted once.
+static NSMutableOrderedSet *reasons;
+static dispatch_source_t guard;
+static void watch_out(void) {
+    NSString *shape = display();
+    guard = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_queue_create("guard", dispatch_queue_attr_make_with_qos_class(NULL, QOS_CLASS_UTILITY, 0)));
+    dispatch_source_set_timer(guard, DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC, 20 * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(guard, ^{
+        NSMutableSet *work = [NSMutableSet new];
+        look_for_work(work);
+        NSProcessInfo *mac = NSProcessInfo.processInfo;
+        @synchronized (reasons) {
+            for (NSString *name in work) [reasons addObject:[@"work:" stringByAppendingString:name]];
+            if (mac.thermalState) [reasons addObject:@"hot"];
+            if (mac.lowPowerModeEnabled) [reasons addObject:@"low-power"];
+            if (!on_mains()) [reasons addObject:@"battery"];
+            if (![display() isEqual:shape]) [reasons addObject:@"display-changed"];
+            if (!can_see()) [reasons addObject:@"locked"];
+        }
+    });
+    dispatch_resume(guard);
 }
 
 // MARK: the eye
 
-enum { SEEN = 4096, KEPT = 64 };
+enum { KEPT = 96, CODES = 8192 };
+// Pictures that differ in less than this share of their pixels count as the same: a caret may blink.
+static const double SAME = .001;
 
-// Notes every new picture on the display and when it was shown there.
+// Notes every new picture on the display and when macOS says it was shown there.
 @interface Eye : NSObject <SCStreamOutput>
 @end
 
 @implementation Eye {
     @public
-    double shown[SEEN];
-    int changed[SEEN], count, kept;
+    dispatch_queue_t queue;
+    bool codes;
+    double scale, last_change;
+    double shown[KEPT], code_at[CODES];
+    int changed[KEPT], code[CODES], count, lost, code_count;
     NSData *pictures[KEPT];
     size_t across, down;
     NSData *last;
 }
+// The listener numbers each picture of kind clock with 18 squares of 8 points at (24, 500): white, black, then 16 bits.
+- (int)number_in:(const uint32_t *)px {
+    int found = 0;
+    for (int i = 0; i < 18; i++) {
+        size_t x = (24 + i * 8 + 4) * scale, y = 504 * scale;
+        uint32_t p = px[y * across + x];
+        int light = ((p >> 16 & 255) + (p >> 8 & 255) + (p & 255)) / 3;
+        if (light > 60 && light < 195) return -1;
+        found = found << 1 | (light >= 195);
+    }
+    return found >> 16 == 2 ? found & 0xffff : -1;
+}
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample ofType:(SCStreamOutputType)type {
     NSDictionary *about = [(__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(sample, false) firstObject];
-    if ([about[SCStreamFrameInfoStatus] intValue] != SCFrameStatusComplete || count == SEEN) return;
+    if ([about[SCStreamFrameInfoStatus] intValue] != SCFrameStatusComplete) return;
     CVImageBufferRef image = CMSampleBufferGetImageBuffer(sample);
     CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
     across = CVPixelBufferGetWidth(image);
@@ -111,19 +193,30 @@ enum { SEEN = 4096, KEPT = 64 };
     NSMutableData *px = [NSMutableData dataWithLength:across * down * 4];
     for (size_t y = 0; y < down; y++) memcpy((char *)px.mutableBytes + y * across * 4, (char *)CVPixelBufferGetBaseAddress(image) + y * CVPixelBufferGetBytesPerRow(image), across * 4);
     CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
+    double at = in_ms([about[SCStreamFrameInfoDisplayTime] unsignedLongLongValue]);
     const uint32_t *a = px.bytes, *b = last.bytes;
     int differ = b ? 0 : (int)(across * down);
     if (b) for (size_t i = 0; i < across * down; i++) differ += a[i] != b[i];
     if (!differ) return;
-    shown[count] = in_ms([about[SCStreamFrameInfoDisplayTime] unsignedLongLongValue]);
-    changed[count] = differ;
-    if (count < KEPT) pictures[count] = px;
+    if (codes) {
+        // How much is new besides the number itself tells whether this picture answered something.
+        int found = [self number_in:a];
+        if (code_count < CODES) { code[code_count] = found; code_at[code_count] = at; }
+        int own = 0;
+        if (b) for (size_t y = 498 * scale; y < 510 * scale; y++) for (size_t x = 22 * scale; x < 170 * scale; x++) own += a[y * across + x] != b[y * across + x];
+        if (code_count < CODES) printf("code %.4f %d %d\n", at, found, differ - own);
+        code_count++;
+    } else if (count < KEPT) {
+        shown[count] = at;
+        changed[count] = differ;
+        pictures[count++] = px;
+    } else lost++;
+    if (differ > SAME * across * down) last_change = at;
     last = px;
-    count++;
 }
 @end
 
-static SCStream *watch(Eye *eye, CGRect where, double scale) {
+static SCContentFilter *only_new(NSMutableSet *known) {
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     __block SCShareableContent *all;
     [SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *content, NSError *error) {
@@ -131,18 +224,32 @@ static SCStream *watch(Eye *eye, CGRect where, double scale) {
         dispatch_semaphore_signal(done);
     }];
     dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
-    if (!all.displays.count) return nil;
-    SCContentFilter *only = [[SCContentFilter alloc] initWithDisplay:all.displays.firstObject excludingApplications:all.applications exceptingWindows:@[]];
+    for (SCDisplay *it in all.displays) {
+        if (it.displayID != CGMainDisplayID()) continue;
+        for (SCRunningApplication *app in all.applications) [known addObject:@(app.processID)];
+        return [[SCContentFilter alloc] initWithDisplay:it excludingApplications:all.applications exceptingWindows:@[]];
+    }
+    return nil;
+}
+
+static SCStreamConfiguration *of(CGRect where, double scale) {
     SCStreamConfiguration *how = [SCStreamConfiguration new];
     how.sourceRect = where;
     how.width = where.size.width * scale;
     how.height = where.size.height * scale;
-    how.minimumFrameInterval = CMTimeMake(1, 240);
-    how.queueDepth = 8;
     how.pixelFormat = kCVPixelFormatType_32BGRA;
     how.showsCursor = NO;
+    return how;
+}
+
+static SCStream *watch(Eye *eye, SCContentFilter *only, CGRect where) {
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    SCStreamConfiguration *how = of(where, eye->scale);
+    how.minimumFrameInterval = CMTimeMake(1, 240);
+    how.queueDepth = 8;
+    eye->queue = dispatch_queue_create("eye", dispatch_queue_attr_make_with_qos_class(NULL, QOS_CLASS_USER_INTERACTIVE, 0));
     SCStream *stream = [[SCStream alloc] initWithFilter:only configuration:how delegate:nil];
-    [stream addStreamOutput:eye type:SCStreamOutputTypeScreen sampleHandlerQueue:dispatch_queue_create("eye", dispatch_queue_attr_make_with_qos_class(NULL, QOS_CLASS_USER_INTERACTIVE, 0)) error:nil];
+    [stream addStreamOutput:eye type:SCStreamOutputTypeScreen sampleHandlerQueue:eye->queue error:nil];
     __block bool fine;
     [stream startCaptureWithCompletionHandler:^(NSError *error) {
         fine = !error;
@@ -152,142 +259,295 @@ static SCStream *watch(Eye *eye, CGRect where, double scale) {
     return fine ? stream : nil;
 }
 
-// For each picture: when, how much changed, how much of it is Ding, and how far it is from the last one.
-static void tell(Eye *eye, NSString *film) {
-    size_t all = eye->across * eye->down;
-    const uint8_t *rest = eye->pictures[MIN(eye->count, KEPT) - 1].bytes;
-    for (int i = 0; i < eye->count; i++) {
-        printf("seen %.4f %.6f", eye->shown[i], (double)eye->changed[i] / all);
-        if (i < KEPT) {
-            const uint8_t *px = eye->pictures[i].bytes;
-            size_t lit = 0, off = 0;
-            for (size_t p = 0; p < all * 4; p += 4) {
-                int far = 0;
-                for (int c = 0; c < 3; c++) far = MAX(far, abs(px[p + c] - rest[p + c]));
-                off += far > 6;
-                lit += px[p] + px[p + 1] + px[p + 2] > 0;
-            }
-            printf(" %.6f %.6f", (double)lit / all, (double)off / all);
-            if (film && lit) {
-                CGContextRef c = CGBitmapContextCreate((void *)px, eye->across, eye->down, 8, eye->across * 4, NSColorSpace.sRGBColorSpace.CGColorSpace, kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
-                CGImageRef image = CGBitmapContextCreateImage(c);
-                NSData *png = [[[NSBitmapImageRep alloc] initWithCGImage:image] representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-                [png writeToFile:[NSString stringWithFormat:@"%@-%d.png", film, i] atomically:YES];
-                CGImageRelease(image);
-                CGContextRelease(c);
-            }
-        }
-        printf("\n");
+// One picture of the window alone, for telling whether scrolling moved anything.
+static NSData *still(pid_t pid) {
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block NSData *found;
+    [SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *content, NSError *error) {
+        SCWindow *ours;
+        for (SCWindow *w in content.windows) if (w.owningApplication.processID == pid && w.onScreen && w.frame.size.width > 700) ours = w;
+        if (!ours) { dispatch_semaphore_signal(done); return; }
+        SCStreamConfiguration *how = [SCStreamConfiguration new];
+        how.width = ours.frame.size.width / 2;
+        how.height = ours.frame.size.height / 2;
+        how.showsCursor = NO;
+        [SCScreenshotManager captureImageWithFilter:[[SCContentFilter alloc] initWithDesktopIndependentWindow:ours] configuration:how completionHandler:^(CGImageRef image, NSError *e) {
+            if (image) found = CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(image)));
+            dispatch_semaphore_signal(done);
+        }];
+    }];
+    dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+    return found;
+}
+
+// The share of pixels that differ by more than 6 of 255 in any colour.
+static double apart(const uint8_t *a, const uint8_t *b, size_t all) {
+    size_t off = 0;
+    for (size_t p = 0; p < all * 4; p += 4) off += MAX(MAX(abs(a[p] - b[p]), abs(a[p + 1] - b[p + 1])), abs(a[p + 2] - b[p + 2])) > 6;
+    return (double)off / all;
+}
+
+static double lit(const uint8_t *px, size_t all) {
+    size_t n = 0;
+    for (size_t p = 0; p < all * 4; p += 4) n += px[p] + px[p + 1] + px[p + 2] > 0;
+    return (double)n / all;
+}
+
+// How many colours there are at the right edge, where nothing but the wallpaper shows. Before it has arrived there is one.
+static int wallpaper(const uint32_t *px, size_t across, size_t down, double scale) {
+    static bool seen[4096];
+    memset(seen, 0, sizeof seen);
+    int n = 0;
+    for (size_t y = 100 * scale; y < down - 40 * scale; y++) {
+        uint32_t p = px[y * across + (size_t)(1173 * scale)];
+        int colour = (p >> 20 & 15) << 8 | (p >> 12 & 15) << 4 | (p >> 4 & 15);
+        n += !seen[colour];
+        seen[colour] = true;
     }
+    return n;
+}
+
+static void save(NSData *px, size_t across, size_t down, NSString *to) {
+    CGContextRef c = CGBitmapContextCreate((void *)px.bytes, across, down, 8, across * 4, NSColorSpace.sRGBColorSpace.CGColorSpace, kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+    CGImageRef image = CGBitmapContextCreateImage(c);
+    [[[[NSBitmapImageRep alloc] initWithCGImage:image] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:to atomically:YES];
+    CGImageRelease(image);
+    CGContextRelease(c);
+}
+
+// For each picture: when, the share that is new, the share that shows anything, and how far it is from the finished window and
+// from the last picture. Then what is wrong with them, if anything is.
+static NSString *tell(Eye *eye, NSString *kind, NSString *ref, NSString *other, NSString *pic, double from) {
+    if (eye->lost) return @"more pictures than can be kept";
+    if (eye->count < 2) return @"nothing was seen";
+    size_t all = eye->across * eye->down;
+    NSData *end = eye->pictures[eye->count - 1], *known;
+    printf("wallpaper %d\n", wallpaper(end.bytes, eye->across, eye->down, eye->scale));
+    char size[16] = "";
+    snprintf(size, sizeof size, "%zu %zu", eye->across, eye->down);
+    NSData *head = [NSData dataWithBytes:size length:sizeof size];
+    NSData *(^picture)(NSString *) = ^NSData *(NSString *path) {
+        NSData *file = [NSData dataWithContentsOfFile:path];
+        return file.length == head.length + all * 4 && !memcmp(file.bytes, head.bytes, head.length) ? [file subdataWithRange:NSMakeRange(head.length, all * 4)] : nil;
+    };
+    if ([kind hasPrefix:@"ref"]) {
+        NSMutableData *file = [head mutableCopy];
+        [file appendData:end];
+        if (![file writeToFile:ref atomically:YES]) return @"the finished window can't be written";
+    }
+    known = ref ? picture(ref) : end;
+    if (!known) return @"no picture of the finished window in this size";
+    if (other) {
+        NSData *before = picture(other);
+        double differ = before ? apart(end.bytes, before.bytes, all) : 0;
+        printf("differs %.6f\n", differ);
+        if (differ < .01) return @"the click changed nothing";
+    }
+    bool early = false;
+    for (int i = 0; i < eye->count; i++) {
+        const uint8_t *px = eye->pictures[i].bytes;
+        double some = lit(px, all);
+        if (eye->shown[i] <= from && some > SAME) early = true;
+        printf("seen %.4f %.6f %.6f %.6f %.6f\n", eye->shown[i], (double)eye->changed[i] / all, some, apart(px, known.bytes, all), apart(px, end.bytes, all));
+    }
+    if (pic) for (int i = 0; i < eye->count; i++) if (lit(eye->pictures[i].bytes, all) > .5) save(eye->pictures[i], eye->across, eye->down, [NSString stringWithFormat:@"%@-%d.png", pic, i]);
+    if (early) return @"something was there before Ding was opened";
+    return apart(end.bytes, known.bytes, all) > SAME ? @"the window didn't end up looking as it should" : nil;
 }
 
 // MARK: one launch
 
-static void print_usage(const char *what, pid_t pid) {
+static bool usage(const char *what, pid_t pid) {
     struct rusage_info_v6 u = { 0 };
-    proc_pid_rusage(pid, RUSAGE_INFO_V6, (rusage_info_t *)&u);
-    printf("%s %.4f %llu %llu %.4f %llu\n", what, now(), u.ri_phys_footprint, u.ri_lifetime_max_phys_footprint,
-        in_ms(u.ri_user_time + u.ri_system_time), u.ri_interrupt_wkups + u.ri_pkg_idle_wkups);
+    if (proc_pid_rusage(pid, RUSAGE_INFO_V6, (rusage_info_t *)&u)) return false;
+    printf("%s %.4f %llu %llu %.4f\n", what, now(), u.ri_phys_footprint, u.ri_lifetime_max_phys_footprint, in_ms(u.ri_user_time + u.ri_system_time));
+    return true;
+}
+static double spent(pid_t pid) {
+    struct rusage_info_v6 u = { 0 };
+    return proc_pid_rusage(pid, RUSAGE_INFO_V6, (rusage_info_t *)&u) ? 0 : in_ms(u.ri_user_time + u.ri_system_time);
 }
 
-// Whoever stops the test doesn't want a Ding left over.
-static volatile pid_t opened_pid;
+// Whoever stops the test doesn't want a Ding left over. Only the one this program opened, and only once that is certain.
 static void stop(int signal) {
-    if (opened_pid) kill(opened_pid, SIGKILL);
+    if (opened) kill(opened, SIGKILL);
     _exit(130);
+}
+
+static bool is_ours(pid_t pid, NSString *exe, double since) {
+    char path[PROC_PIDPATHINFO_MAXSIZE] = "";
+    struct proc_bsdinfo it;
+    if (proc_pidpath(pid, path, sizeof path) <= 0 || proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &it, sizeof it) != sizeof it) return false;
+    return [@(path).stringByResolvingSymlinksInPath isEqual:exe] && it.pbi_start_tvsec * 1000. + it.pbi_start_tvusec / 1000. >= since;
+}
+
+static int refuse(int why, NSString *what) {
+    printf("refused %s\n", what.UTF8String);
+    fprintf(stderr, "%s\n", what.UTF8String);
+    return why;
+}
+
+static int launch(NSDictionary<NSString *, NSString *> *ask) {
+    NSString *kind = ask[@"kind"], *log = ask[@"log"], *listener = ask[@"listener"];
+    bool trial = getenv("DING_SPEED_TRIAL");
+    printf("attempt %s\nkind %s\nseed %s\n", ask[@"id"].UTF8String, kind.UTF8String, ask[@"seed"].UTF8String);
+    if (!can_see()) return refuse(LOCKED, @"The screen is locked or asleep, so nothing opened now would be in front.");
+    if (dings()) return refuse(RUNNING, @"Ding is running.");
+    if (idle() < 10) return refuse(USED, @"Somebody is using this Mac.");
+    if (log && !access(log.fileSystemRepresentation, F_OK)) return refuse(WRONG, @"There are notes from another launch under this name.");
+    IOPMAssertionID awake;
+    IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep, kIOPMAssertionLevelOn, CFSTR("Speed test of Ding"), &awake);
+
+    NSURL *app = [NSURL fileURLWithPath:ask[@"app"]].URLByResolvingSymlinksInPath;
+    NSString *exe = [app URLByAppendingPathComponent:@"Contents/MacOS/ding"].path;
+    double x = 0, y = 0, w = 0, h = 0;
+    NSMutableDictionary *env = [@{ @"DING_HOME": ask[@"home"] } mutableCopy];
+    if (listener) [env addEntriesFromDictionary:@{ @"DING_SPEED": kind, @"DING_SPEED_ID": ask[@"id"], @"DING_SPEED_LOG": log, @"DING_SPEED_SEED": ask[@"seed"], @"DYLD_INSERT_LIBRARIES": listener }];
+
+    Eye *eye;
+    SCStream *stream;
+    NSMutableSet *known = [NSMutableSet new];
+    if ([@[@"ref", @"launch", @"film", @"ref-first", @"first", @"clock"] containsObject:kind]) {
+        if (sscanf(ask[@"at"].UTF8String ?: "", "%lf,%lf,%lf,%lf", &x, &y, &w, &h) != 4) return 64;
+        SCContentFilter *only = only_new(known);
+        eye = [Eye new];
+        eye->scale = ask[@"scale"].doubleValue ?: .5;
+        eye->codes = [kind isEqual:@"clock"];
+        stream = only ? watch(eye, only, CGRectMake(x, y, w, h)) : nil;
+        if (!stream) return refuse(BLIND, @"The screen can't be captured. Allow it for your terminal in System Settings, Privacy & Security, Screen Recording.");
+        printf("display %u %s\nscale %.2f\n", CGMainDisplayID(), display().UTF8String, eye->scale);
+    }
+    // Whatever the launch before set in motion comes to rest, and shows whether anything else is going on.
+    reasons = [NSMutableOrderedSet new];
+    watch_out();
+    Ticks a = ticks();
+    double at = now();
+    usleep(500000);
+    double beside = cores(a, ticks(), now() - at, 0);
+    bool busy;
+    @synchronized (reasons) { busy = !trial && (reasons.count || beside > most_beside()); }
+    printf("before %.3f %.2f %s\n", beside, load_now(), [reasons.array componentsJoinedByString:@","].UTF8String);
+    if (busy) return refuse(BUSY, [NSString stringWithFormat:@"Something else keeps this Mac busy: %.1f processors %@", beside, [reasons.array componentsJoinedByString:@","]]);
+
+    NSWorkspaceOpenConfiguration *how = [NSWorkspaceOpenConfiguration configuration];
+    how.activates = YES;
+    how.addsToRecentItems = NO;
+    // Never one that is already there, which might be somebody's own.
+    how.createsNewApplicationInstance = YES;
+    how.environment = env;
+    __block NSRunningApplication *ding;
+    __block NSError *trouble;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    struct timeval clock;
+    gettimeofday(&clock, NULL);
+    double since = clock.tv_sec * 1000. + clock.tv_usec / 1000., from = now();
+    a = ticks();
+    [NSWorkspace.sharedWorkspace openApplicationAtURL:app configuration:how completionHandler:^(NSRunningApplication *it, NSError *error) {
+        ding = it;
+        trouble = error;
+        dispatch_semaphore_signal(done);
+    }];
+    dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC));
+    if (!ding) return refuse(CLOSED, [NSString stringWithFormat:@"Ding didn't open: %@", trouble.localizedDescription]);
+    pid_t pid = ding.processIdentifier;
+    // Not ours means hands off, whatever it is.
+    if (!is_ours(pid, exe, since)) return refuse(STRANGE, [NSString stringWithFormat:@"macOS gave us process %d, which isn't the Ding we asked for. It was left alone.", pid]);
+    opened = pid;
+    printf("request %.4f\npid %d\nexe %s\n", from, pid, exe.UTF8String);
+
+    NSString *wrong;
+    if ([kind isEqual:@"rest"]) {
+        for (int i = 0; i <= 120; i++) {
+            wait_until(from + i * 250);
+            if (!usage("rest", pid)) { wrong = @"macOS doesn't say how much memory Ding uses"; break; }
+        }
+    } else if (listener) {
+        NSData *before;
+        NSString *still_file = [log stringByAppendingString:@".still"];
+        while (access(log.fileSystemRepresentation, F_OK) && !kill(pid, 0) && now() < from + 70000) {
+            if (!before && !access(still_file.fileSystemRepresentation, F_OK)) before = still(pid);
+            usleep(20000);
+        }
+        if (access(log.fileSystemRepresentation, F_OK)) wrong = @"the listener wrote nothing";
+        else if ([kind isEqual:@"scroll"]) {
+            NSData *after = still(pid);
+            size_t n = MIN(before.length, after.length), differ = 0;
+            for (size_t i = 0; i + 3 < n; i += 4) differ += abs(((uint8_t *)before.bytes)[i + 1] - ((uint8_t *)after.bytes)[i + 1]) > 6;
+            printf("moved %.6f\n", n ? (double)differ * 4 / n : 0);
+        }
+    }
+    wait_until(from + 1200);
+    if (stream && !eye->codes) {
+        // Until nothing has changed for a while, however long it takes to get there.
+        __block double last;
+        do { usleep(50000); dispatch_sync(eye->queue, ^{ last = eye->last_change; }); } while ((last < from || now() - last < 600) && now() < from + 8000);
+        if (last < from || now() - last < 600) wrong = wrong ?: @"the window didn't come to rest within eight seconds";
+        printf("still %.4f\n", now() - last);
+    }
+    if (!usage("end", pid)) wrong = wrong ?: @"Ding was gone at the end";
+    double lasted = now() - from;
+    beside = cores(a, ticks(), lasted, spent(pid));
+    if (idle() * 1000 < lasted) { @synchronized (reasons) { [reasons addObject:@"used"]; } }
+
+    // Is it in front, and where? The windows come from front to back; layer 0 leaves out what is always on top.
+    bool front = true, seen = false;
+    for (NSDictionary *window in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID))) {
+        CGRect r;
+        CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)window[(id)kCGWindowBounds], &r);
+        pid_t owner = [window[(id)kCGWindowOwnerPID] intValue];
+        // The eye leaves out every program that was there before, so only a new one could be taken for Ding.
+        if (stream && owner != pid && ![known containsObject:@(owner)] && owner != getpid() && CGRectIntersectsRect(r, CGRectMake(x, y, w, h)))
+            @synchronized (reasons) { [reasons addObject:[NSString stringWithFormat:@"window-of:%@", [window[(id)kCGWindowOwnerName] stringByReplacingOccurrencesOfString:@" " withString:@"-"]]]; }
+        if ([window[(id)kCGWindowLayer] intValue]) continue;
+        if (owner == pid && !seen) {
+            seen = true;
+            printf("front %d %.0f,%.0f,%.0f,%.0f\n", front, r.origin.x, r.origin.y, r.size.width, r.size.height);
+            if (!front) wrong = wrong ?: @"Ding wasn't in front";
+            if (stream && !CGRectEqualToRect(r, CGRectMake(x, y, w, h))) wrong = wrong ?: @"the window came up somewhere else";
+        }
+        front = false;
+    }
+    if (!seen) wrong = wrong ?: @"Ding had no window";
+    if (stream) {
+        [stream stopCaptureWithCompletionHandler:^(NSError *error) { dispatch_semaphore_signal(done); }];
+        dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+        if (!eye->codes) {
+            bool always = [kind isEqual:@"film"] || [kind hasPrefix:@"ref"];
+            NSString *more = tell(eye, kind, ask[@"ref"], ask[@"other"], always || wrong ? ask[@"pic"] : nil, from);
+            wrong = wrong ?: more;
+        } else if (eye->code_count > CODES) wrong = wrong ?: @"more pictures than can be noted";
+    }
+    dispatch_source_cancel(guard);
+    // Work beside it only shows in full at the end.
+    if (beside > most_beside()) [reasons addObject:@"processors"];
+    printf("beside %.3f %.2f\ndisturbed %s\n", beside, load_now(), [reasons.array componentsJoinedByString:@","].UTF8String);
+
+    // Asked to quit as from the Dock. Only this one process, never another Ding.
+    [ding terminate];
+    for (int i = 0; i < 250 && !kill(pid, 0); i++) usleep(20000);
+    if (is_ours(pid, exe, since)) { printf("killed 1\n"); kill(pid, SIGKILL); usleep(300000); }
+    opened = 0;
+    for (int i = 0; i < 100 && dings(); i++) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+    IOPMAssertionRelease(awake);
+    if (reasons.count && !trial) return refuse([reasons containsObject:@"used"] ? USED : BUSY, [reasons.array componentsJoinedByString:@","]);
+    return wrong ? refuse(WRONG, wrong) : 0;
 }
 
 int main(int count, char **args) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         if (count == 2 && !strcmp(args[1], "state")) return state();
-        if (count != 8) return 64;
-        if (!can_see()) { fprintf(stderr, "The screen is locked or asleep, so nothing opened now would be in front.\n"); return 3; }
-        if (is_running()) { fprintf(stderr, "Ding is running. Quit it first, or the two get in each other's way.\n"); return 4; }
-        if (idle() < 10) { fprintf(stderr, "Somebody is using this Mac.\n"); return 7; }
-        IOPMAssertionID awake;
-        IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep, kIOPMAssertionLevelOn, CFSTR("Speed test of Ding"), &awake);
-
+        if (count < 3 || strcmp(args[1], "run")) return 64;
+        NSMutableDictionary *ask = [NSMutableDictionary new];
+        for (int i = 2; i < count; i++) {
+            NSString *pair = @(args[i]);
+            NSUInteger cut = [pair rangeOfString:@"="].location;
+            if (cut == NSNotFound) return 64;
+            if (cut + 1 < pair.length) ask[[pair substringToIndex:cut]] = [pair substringFromIndex:cut + 1];
+        }
+        for (NSString *name in @[@"id", @"app", @"home", @"kind", @"seed"]) if (!ask[name]) return 64;
         signal(SIGINT, stop);
         signal(SIGTERM, stop);
-        NSString *kind = @(args[3]), *log = @(args[4]);
-        double x, y, w, h;
-        if (sscanf(args[6], "%lf,%lf,%lf,%lf", &x, &y, &w, &h) != 4) return 64;
-        bool listener = strcmp(args[7], "-"), film = [kind isEqual:@"film"];
-        NSMutableDictionary *env = [@{ @"DING_HOME": @(args[2]) } mutableCopy];
-        if (listener) [env addEntriesFromDictionary:@{ @"DING_SPEED": kind, @"DING_SPEED_LOG": log, @"DING_SPEED_SEED": @(args[5]), @"DYLD_INSERT_LIBRARIES": @(args[7]) }];
-
-        Eye *eye = [Eye new];
-        SCStream *stream;
-        if ([@[@"launch", @"film", @"input-seen"] containsObject:kind]) {
-            stream = watch(eye, CGRectMake(x, y, w, h), film ? 2 : .5);
-            if (!stream) { fprintf(stderr, "The screen can't be captured. Allow it for your terminal in System Settings, Privacy & Security, Screen Recording.\n"); return 6; }
-        }
-        // Whatever the launch before set in motion comes to rest, and shows whether anything else is going on.
-        busy();
-        use();
-        usleep(500000);
-        NSString *others = busy();
-        double load = use();
-        // A trial run says so beforehand and is never published.
-        bool trial = getenv("DING_SPEED_TRIAL");
-        if (!trial && (others.length || load > .15)) { fprintf(stderr, "Something else keeps this Mac busy: %.0f %% %s\n", load * 100, others.UTF8String); return 8; }
-
-        NSWorkspaceOpenConfiguration *how = [NSWorkspaceOpenConfiguration configuration];
-        how.activates = YES;
-        how.addsToRecentItems = NO;
-        how.environment = env;
-        __block NSRunningApplication *ding;
-        __block NSError *trouble;
-        dispatch_semaphore_t opened = dispatch_semaphore_create(0);
-        double from = now();
-        [NSWorkspace.sharedWorkspace openApplicationAtURL:[NSURL fileURLWithPath:@(args[1])] configuration:how completionHandler:^(NSRunningApplication *it, NSError *error) {
-            ding = it;
-            trouble = error;
-            dispatch_semaphore_signal(opened);
-        }];
-        dispatch_semaphore_wait(opened, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC));
-        if (!ding) { fprintf(stderr, "Ding didn't open: %s\n", trouble.localizedDescription.UTF8String); return 5; }
-        pid_t pid = opened_pid = ding.processIdentifier;
-        printf("request %.4f\n", from);
-
-        if ([kind isEqual:@"rest"]) {
-            for (int i = 0; i <= 60; i++) {
-                wait_until(from + i * 500);
-                print_usage("rest", pid);
-            }
-        } else if (listener) {
-            while (access(log.fileSystemRepresentation, F_OK) && !kill(pid, 0) && now() < from + 70000) usleep(20000);
-        }
-        wait_until(from + 1200);
-        print_usage("end", pid);
-        // Ding itself is new since then, so only the others count here.
-        others = busy();
-        double loads[1] = { 0 };
-        getloadavg(loads, 1);
-        printf("disturbed %d\nuse %.3f %.3f %.2f\n", !trial && others.length > 0, load, use(), loads[0]);
-        printf("touched %d\n", idle() * 1000 < now() - from);
-        // Is it in front, and where? The windows come from front to back; layer 0 leaves out what is always on top.
-        bool front = true;
-        for (NSDictionary *window in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID))) {
-            if ([window[(id)kCGWindowLayer] intValue]) continue;
-            CGRect at;
-            CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)window[(id)kCGWindowBounds], &at);
-            if ([window[(id)kCGWindowOwnerPID] intValue] == pid) printf("front %d %.0f,%.0f,%.0f,%.0f\n", front, at.origin.x, at.origin.y, at.size.width, at.size.height);
-            front = false;
-        }
-        if (stream) {
-            dispatch_semaphore_t done = dispatch_semaphore_create(0);
-            [stream stopCaptureWithCompletionHandler:^(NSError *error) { dispatch_semaphore_signal(done); }];
-            dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
-            tell(eye, film ? log : nil);
-        }
-
-        // Asked to quit as from the Dock. Only this one process, never another Ding.
-        [ding terminate];
-        for (int i = 0; i < 250 && !kill(pid, 0); i++) usleep(20000);
-        if (!kill(pid, 0)) { printf("killed 1\n"); kill(pid, SIGKILL); usleep(300000); }
-        IOPMAssertionRelease(awake);
+        return launch(ask);
     }
-    return 0;
 }

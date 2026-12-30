@@ -2,6 +2,8 @@
 // DYLD_INSERT_LIBRARIES loads it beside the very program people download. It notes when things happen and, in some runs,
 // sends keys, clicks and scrolling. Notes stay in memory and are written once at the end, so that writing costs no time in between.
 // Every time is in ms on the clock that Metal, too, uses for when a frame was shown. Compiled without ARC.
+// DING_SPEED says what to do: launch only takes notes, first also clicks as soon as there is a window, input and scroll do what
+// their names say, and clock does some of both and numbers each picture, so that the eye in speed_open.m can tell them apart.
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
@@ -17,14 +19,14 @@
 #include <sys/time.h>
 
 // The size of Ding's wallpaper, WALL_W and WALL_H in host.blood. It is the last picture to arrive.
-enum { WALL_W = 1600, WALL_H = 1000, FRAMES = 8192, EVENTS = 4096, MARKS = 32 };
+enum { WALL_W = 1600, WALL_H = 1000, FRAMES = 8192, EVENTS = 4096, MARKS = 32, BEATS = 8192 };
 
 typedef struct {
     double asked, got, committed, cpu, shown, gpu_from, gpu_to;
 } Frame;
 typedef struct {
     const char *what;
-    double due, taken, cpu;
+    double due, posted, taken, cpu;
 } Event;
 typedef struct {
     const char *name;
@@ -34,9 +36,10 @@ typedef struct {
 static Frame frames[FRAMES];
 static Event events[EVENTS];
 static Mark marks[MARKS];
-static _Atomic int frame_count, mark_count;
-static int event_count, foreign, complete = -1;
-static bool wall, listening, planned, input, scroll;
+static double beats[BEATS];
+static _Atomic int frame_count, mark_count, beat_count, event_count;
+static int foreign, complete = -1;
+static bool wall, listening, planned, first, input, scroll, numbered;
 static CAMetalLayer *surface;
 static os_log_t signposts;
 
@@ -89,6 +92,24 @@ INTERPOSE(see_spawn, posix_spawnp);
 
 // MARK: calls to AppKit and Metal
 
+typedef struct {
+    const char *what;
+    double at;
+    double x, y;
+    const char *text;
+    int key, wheel;
+} Step;
+static Step steps[EVENTS];
+static int step_count;
+static NSWindow *aim;
+static NSInteger number;
+static double tall;
+static NSWindow *main_window(void);
+static double click(const char *what, double at, double x, double y);
+static void press_button(Step *s);
+static void post_step(int i, double due);
+static void finish_up(void);
+
 static IMP swap(Class class, SEL name, IMP ours) { return method_setImplementation(class_getInstanceMethod(class, name), ours); }
 
 static void (*finish)(id, SEL);
@@ -101,6 +122,15 @@ static void (*order)(id, SEL, id);
 static void see_order(NSWindow *window, SEL name, id sender) {
     ONCE("window");
     order(window, name, sender);
+    if (!first || planned || window != main_window()) return;
+    // The earliest click there can be, on All. It waits until Ding is ready for it.
+    planned = true;
+    aim = window;
+    number = window.windowNumber;
+    tall = window.contentView.bounds.size.height;
+    click("first", 0, 90, 193);
+    press_button(&steps[0]);
+    post_step(0, now());
 }
 
 static id (*texture)(id, SEL, MTLTextureDescriptor *);
@@ -116,6 +146,40 @@ static void (*set_device)(id, SEL, id);
 static void see_device(CAMetalLayer *layer, SEL name, id<MTLDevice> device) {
     if (device && !texture) texture = (void *)swap(object_getClass(device), @selector(newTextureWithDescriptor:), (IMP)see_texture);
     set_device(layer, name, device);
+}
+
+// Eighteen squares of 8 points at (24, 500) say which picture this is: white, black, then its number in 16 bits.
+static id<MTLRenderPipelineState> paint;
+static void (*present)(id, SEL, id);
+static void see_present(id<MTLCommandBuffer> buffer, SEL name, id<CAMetalDrawable> it) {
+    if (it.texture.width >= 1500 && paint) {
+        int number = ((frame_count - 1) & 0xffff) | 2 << 16;
+        MTLRenderPassDescriptor *how = [MTLRenderPassDescriptor renderPassDescriptor];
+        how.colorAttachments[0].texture = it.texture;
+        how.colorAttachments[0].loadAction = MTLLoadActionLoad;
+        how.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> pen = [buffer renderCommandEncoderWithDescriptor:how];
+        [pen setRenderPipelineState:paint];
+        for (int i = 0; i < 18; i++) {
+            float light = number >> (17 - i) & 1;
+            [pen setScissorRect:(MTLScissorRect){ (24 + i * 8) * 2, 1000, 16, 16 }];
+            [pen setFragmentBytes:&light length:sizeof light atIndex:0];
+            [pen drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        }
+        [pen endEncoding];
+    }
+    present(buffer, name, it);
+}
+static void get_paint(void) {
+    NSString *code = @"using namespace metal;"
+        "vertex float4 v(uint i [[vertex_id]]) { return float4(float2(i == 1 ? 3 : -1, i == 2 ? 3 : -1), 0, 1); }"
+        "fragment float4 f(constant float &light [[buffer(0)]]) { return float4(float3(light), 1); }";
+    id<MTLLibrary> library = [surface.device newLibraryWithSource:[@"#include <metal_stdlib>\n" stringByAppendingString:code] options:nil error:nil];
+    MTLRenderPipelineDescriptor *how = [[MTLRenderPipelineDescriptor new] autorelease];
+    how.vertexFunction = [[library newFunctionWithName:@"v"] autorelease];
+    how.fragmentFunction = [[library newFunctionWithName:@"f"] autorelease];
+    how.colorAttachments[0].pixelFormat = surface.pixelFormat;
+    paint = [surface.device newRenderPipelineStateWithDescriptor:how error:nil];
 }
 
 static id (*drawable)(id, SEL);
@@ -161,23 +225,12 @@ static NSWindow *main_window(void) {
 }
 
 // macOS looks for the window under a wheel event by where the pointer really is.
-static NSWindow *aim;
 static NSWindow *(*window_of)(id, SEL);
 static NSInteger (*number_of)(id, SEL);
 static NSPoint (*place_of)(id, SEL);
 static NSWindow *see_window(NSEvent *e, SEL name) { return e.type == NSEventTypeScrollWheel ? aim : window_of(e, name); }
 static NSInteger see_number(NSEvent *e, SEL name) { return e.type == NSEventTypeScrollWheel ? aim.windowNumber : number_of(e, name); }
 static NSPoint see_place(NSEvent *e, SEL name) { return e.type == NSEventTypeScrollWheel ? NSMakePoint(500, 350) : place_of(e, name); }
-
-typedef struct {
-    const char *what;
-    double at;
-    double x, y;
-    const char *text;
-    int key, wheel;
-} Step;
-static Step steps[EVENTS];
-static int step_count;
 
 static double chance(double most) { return drand48() * most; }
 static double click(const char *what, double at, double x, double y) {
@@ -191,24 +244,25 @@ static double press(const char *what, double at, const char *text, int key) {
 
 // The moment something is due has nothing to do with the refresh of the display, nor with whether Ding is done
 // with what came before. Otherwise a frozen window would be asked fewer questions.
-static void plan_input(void) {
-    double t = click("focus", 100, 500, 71) + 400;
-    for (int round = 0; round < 8; round++) {
+static double plan_input(double t, int rounds) {
+    t = click("focus", t, 500, 71) + 400;
+    for (int round = 0; round < rounds; round++) {
         for (int i = 0; i < 3; i++) t = press("letter", t, (const char *[]){ "t", "e", "a" }[i], (int[]){ 17, 14, 0 }[i]) + 180 + chance(50);
         t = press("add", t, "\r", 36) + 300 + chance(50);
     }
     // A ticked to-do stays for a moment before it leaves the list, and the next one moves up.
-    for (int i = 0; i < 8; i++) t = click("tick", t, 265, 120) + 1200 + chance(50);
+    for (int i = 0; i < rounds; i++) t = click("tick", t, 265, 120) + 1200 + chance(50);
     t = press("find", t, "f", 3) + 400;
-    for (int round = 0; round < 3; round++) {
+    for (int round = 0; round < (rounds + 1) / 2; round++) {
         for (int i = 0; i < 4; i++) t = press("search", t, (const char *[]){ "m", "i", "l", "k" }[i], (int[]){ 46, 34, 37, 40 }[i]) + 220 + chance(50);
         for (int i = 0; i < 4; i++) t = press("clear", t, "\x7f", 51) + 180 + chance(50);
     }
+    return t;
 }
-// Five seconds through All, back and forth: 240 small steps a second, so that every frame has something new to show.
-static void plan_scroll(void) {
-    double t = click("all", 100, 90, 193) + 900;
-    for (int i = 0; i < 1200; i++) steps[step_count++] = (Step){ .what = "wheel", .at = t + i / 0.24, .wheel = i / 240 % 2 ? 5 : -5 };
+// Through All, back and forth, a second each way: 240 small steps a second, so that every frame has something new to show.
+static void plan_scroll(double t, int seconds) {
+    t = click("all", t, 90, 193) + 1500;
+    for (int i = 0; i < seconds * 240; i++) steps[step_count++] = (Step){ .what = "wheel", .at = t + i / 0.24, .wheel = i / 240 % 2 ? 5 : -5 };
 }
 
 static void wait_until(double ms) {
@@ -235,34 +289,72 @@ static void post(Step *s, double due, NSInteger number, double tall) {
     }
 }
 
-static void finish_up(void);
-static NSInteger number;
-static double tall;
+
+static void post_step(int i, double due) {
+    events[i].what = steps[i].what;
+    events[i].due = due;
+    events[i].posted = now();
+    event_count = i + 1;
+    post(&steps[i], due, number, tall);
+}
+static void press_button(Step *s) {
+    [NSApp postEvent:[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSMakePoint(s->x, tall - s->y) modifierFlags:0
+        timestamp:now() / 1000 windowNumber:number context:nil eventNumber:0 clickCount:1 pressure:1] atStart:NO];
+}
 
 // On a thread of its own: were the main thread busy, a timer there would come late and hide just that.
 static void *play(void *_) {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     double from = now();
+    bool still = scroll && !input;
     for (int i = 0; i < step_count; i++) {
         @autoreleasepool {
             Step *s = &steps[i];
             double due = from + s->at;
+            if (still && s->wheel) {
+                // The list has come to rest: time for a picture of it, from outside.
+                still = false;
+                wait_until(due - 900);
+                char path[1024];
+                snprintf(path, sizeof path, "%s.still", getenv("DING_SPEED_LOG"));
+                close(open(path, O_CREAT | O_WRONLY, 0644));
+            }
             if (!s->wheel && !s->text) {
                 // A finger holds the button for a moment. What counts is when it lets go.
                 wait_until(due - 60);
-                [NSApp postEvent:[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSMakePoint(s->x, tall - s->y) modifierFlags:0
-                    timestamp:now() / 1000 windowNumber:number context:nil eventNumber:0 clickCount:1 pressure:1] atStart:NO];
+                press_button(s);
             }
             wait_until(due);
-            events[i].what = s->what;
-            events[i].due = due;
-            event_count = i + 1;
-            post(s, due, number, tall);
+            post_step(i, due);
         }
     }
     wait_until(now() + 1200);
     dispatch_async(dispatch_get_main_queue(), ^{ finish_up(); });
     return NULL;
+}
+
+// When the display takes each picture it could have, whether or not Ding has one for it.
+@interface Beat : NSObject
+@end
+@implementation Beat
+- (void)beat:(CADisplayLink *)link {
+    int i = atomic_fetch_add(&beat_count, 1);
+    if (i < BEATS) beats[i] = link.targetTimestamp * 1000;
+}
+@end
+static void *count_beats(void *screen) {
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    @autoreleasepool {
+        CADisplayLink *link = [(NSScreen *)screen displayLinkWithTarget:[Beat new] selector:@selector(beat:)];
+        [link addToRunLoop:NSRunLoop.currentRunLoop forMode:NSRunLoopCommonModes];
+        CFRunLoopRun();
+    }
+    return NULL;
+}
+static void spawn(void *(*what)(void *), void *with) {
+    pthread_t thread;
+    pthread_create(&thread, NULL, what, with);
+    pthread_detach(thread);
 }
 
 static void start(void) {
@@ -273,6 +365,12 @@ static void start(void) {
     // Only now, because it isn't needed for the launch and would cost it time.
     id<MTLCommandBuffer> buffer = [[surface.device newCommandQueue] commandBuffer];
     commit = (void *)swap(object_getClass(buffer), @selector(commit), (IMP)see_commit);
+    if (numbered) {
+        get_paint();
+        present = (void *)swap(object_getClass(buffer), @selector(presentDrawable:), (IMP)see_present);
+    }
+    double t = 100;
+    if (input) t = plan_input(t, numbered ? 3 : 8) + 400;
     if (scroll) {
         CGEventRef raw = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, 1);
         Class class = object_getClass([NSEvent eventWithCGEvent:raw]);
@@ -280,11 +378,10 @@ static void start(void) {
         window_of = (void *)swap(class, @selector(window), (IMP)see_window);
         number_of = (void *)swap(class, @selector(windowNumber), (IMP)see_number);
         place_of = (void *)swap(class, @selector(locationInWindow), (IMP)see_place);
-        plan_scroll();
-    } else plan_input();
-    pthread_t thread;
-    pthread_create(&thread, NULL, play, NULL);
-    pthread_detach(thread);
+        plan_scroll(t, numbered ? 2 : 5);
+        spawn(count_beats, aim.screen);
+    }
+    spawn(play, NULL);
 }
 
 // MARK: the loop of Ding
@@ -296,7 +393,7 @@ static NSEvent *see_next(NSApplication *app, SEL name, NSEventMask mask, NSDate 
     if (!listening && complete >= 0 && app.active && app.keyWindow) {
         listening = true;
         mark("listening", now());
-        after(700, ^{ if (input || scroll) start(); else finish_up(); });
+        after(first ? 1500 : 700, ^{ if (input || scroll) start(); else finish_up(); });
     }
     NSEvent *e = next(app, name, mask, until, mode, take);
     if (!e || !planned) return e;
@@ -320,18 +417,25 @@ static void finish_up(void) {
     const char *log = getenv("DING_SPEED_LOG");
     char part[1024];
     snprintf(part, sizeof part, "%s.part", log);
-    FILE *f = fopen(part, "w");
+    // The display goes on while this is written.
+    int all_frames = frame_count, all_beats = beat_count;
+    // Notes of another launch are never written over.
+    int file = open(part, O_CREAT | O_EXCL | O_WRONLY, 0644);
+    FILE *f = file < 0 ? NULL : fdopen(file, "w");
     if (!f) return;
+    fprintf(f, "attempt %s\npid %d\nkind %s\nseed %s\n", getenv("DING_SPEED_ID"), getpid(), getenv("DING_SPEED"), getenv("DING_SPEED_SEED"));
+    fprintf(f, "asked %d %d %d\n", step_count, all_frames, all_beats);
     NSWindow *window = main_window();
     fprintf(f, "window %d %d %d %d %.0f %.0f %ld\n", NSApp.active, window.isKeyWindow, (window.occlusionState & NSWindowOcclusionStateVisible) != 0,
         foreign, surface.drawableSize.width, surface.drawableSize.height, (long)window.screen.maximumFramesPerSecond);
     for (int i = 0; i < MIN(mark_count, MARKS); i++) fprintf(f, "mark %s %.4f\n", marks[i].name, marks[i].at);
-    int count = MIN(frame_count, FRAMES);
+    int count = MIN(all_frames, FRAMES);
     for (int i = 0; i < count; i++) {
         Frame *x = &frames[i];
         fprintf(f, "frame %d %.4f %.4f %.4f %.4f %.4f %.4f %.4f\n", i, x->asked, x->got, x->committed, x->cpu, x->gpu_from, x->gpu_to, x->shown);
     }
-    for (int i = 0; i < event_count; i++) fprintf(f, "event %s %.4f %.4f %.4f\n", events[i].what, events[i].due, events[i].taken, events[i].cpu);
+    for (int i = 0; i < event_count; i++) fprintf(f, "event %s %.4f %.4f %.4f %.4f\n", events[i].what, events[i].due, events[i].posted, events[i].taken, events[i].cpu);
+    for (int i = 0; i < MIN(all_beats, BEATS); i++) fprintf(f, "beat %.4f\n", beats[i]);
     fprintf(f, "end %.4f\n", now());
     fclose(f);
     rename(part, log);
@@ -339,7 +443,7 @@ static void finish_up(void) {
 
 __attribute__((constructor)) static void load(void) {
     const char *kind = getenv("DING_SPEED");
-    if (!kind || !getenv("DING_SPEED_LOG") || !getenv("DING_HOME")) return;
+    if (!kind || !getenv("DING_SPEED_LOG") || !getenv("DING_SPEED_ID") || !getenv("DING_HOME")) return;
     double at = now();
     // Ding's own child processes start without it.
     unsetenv("DYLD_INSERT_LIBRARIES");
@@ -352,8 +456,10 @@ __attribute__((constructor)) static void load(void) {
         mark("process", same - ((wall_now.tv_sec - (double)me.pbi_start_tvsec) * 1000 + (wall_now.tv_usec - (double)me.pbi_start_tvusec) / 1000));
     }
     mark("loaded", at);
-    input = strstr(kind, "input");
-    scroll = strstr(kind, "scroll");
+    first = strstr(kind, "first");
+    numbered = !strcmp(kind, "clock");
+    input = numbered || !strcmp(kind, "input");
+    scroll = numbered || !strcmp(kind, "scroll");
     srand48(atol(getenv("DING_SPEED_SEED") ?: "1"));
 
     finish = (void *)swap(NSApplication.class, @selector(finishLaunching), (IMP)see_finish);
