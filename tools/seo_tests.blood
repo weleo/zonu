@@ -1,0 +1,342 @@
+/// The website as it is published, made from site/ and a release that is made up, and then with one thing broken at a time.
+/// Each has to stop the publication.
+namespace zonu.seo_tests
+
+pub fn listing() -> zonu.releases.Listing {
+    let none = zonu.changelog.Section {}.notes()
+    let r = zonu.releases.Release { version: "0.2.0", channel: "stable", date: "2027-02-01T12:00:00Z", commit: "0000000000000000000000000000000000000000", tag: .Some("v0.2.0"), build: 1, arch: "arm64", min_macos: "15.0", url: "https://zo.nu/downloads/Zonu-0.2.0.dmg", size_bytes: 2_600_000, sha256: std.text.repeat("2", 64), notes: move none, benchmarks: .None, yanked: false }
+    zonu.releases.Listing { schema: 1, last_build: 1, latest: zonu.releases.Latest { stable: .Some("0.2.0"), nightly: .None }, releases: [move r] }
+}
+
+pub fn source(repository: str) -> zonu.pages.Source fails { zonu.changelog.Bad } {
+    zonu.pages.Source { book: listing(), log: zonu.changelog.read("## [Unreleased]\n## [0.2.0] - 2027-02-01\n### Added\n- A bell.")?, repository: repository.clone() }
+}
+
+fn put(dir: str, file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic(std.path.join(dir, file), text)? }
+fn get(dir: str, file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text(std.path.join(dir, file))? }
+
+/// The finished website in `dir`, by the same steps as in site/stamp.sh, only without its stamps, and without the page about
+/// speed, as if nothing were measured. tools/speed_page_tests.blood has that one.
+pub fn make(dir: str, s: zonu.pages.Source) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound } {
+    for f in zonu.sitemap.files("site")? {
+        if f.starts_with("speed/") { continue }
+        let to = std.path.join(dir, f)
+        std.sys.Fs.make_dir_all((try std.path.parent(to)).ok() ?? dir)?
+        std.sys.Fs.write_atomic(to, std.sys.Fs.read(std.path.join("site", f))?)?
+    }
+    std.sys.Fs.make_dir_all(std.path.join(dir, "downloads"))?
+    for f in ["Zonu.dmg", "downloads/Zonu-0.2.0.dmg"] { put(dir, f, "zonu")? }
+    let home = get(dir, "index.html")?
+    put(dir, "index.html", zonu.pages.home_page(home, s)?)?
+    put(dir, "releases/index.html", zonu.pages.release_page(get(dir, "releases/index.html")?, home, s)?)?
+    put(dir, "changelog/index.html", zonu.pages.changelog_page(get(dir, "changelog/index.html")?, s)?)?
+    put(dir, "404.html", zonu.pages.lost_page(get(dir, "404.html")?, s)?)?
+    put(dir, "changelog.xml", zonu.pages.feed(s))?
+    put(dir, "sitemap.xml", zonu.sitemap.make(zonu.sitemap.pages(dir)?, s.book))?
+}
+
+fn wrong(dir: str) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } { std.text.join(zonu.seo.look(dir, listing(), "")?.wrong, "\n") }
+
+/// One break: in `file`, `from` becomes `to`, and then `says` has to be among what is wrong. An empty `from` is the whole file.
+struct Break { file: str, from: str = "", to: str = "", says: str }
+
+/// Breaks one thing after the other, and mends it again. `from` has to be there, or the test would prove nothing.
+fn each(breaks: Vec<Break>) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, zonu.changelog.Bad } {
+    let t = std.test.TempDir.new()?
+    defer std.test.TempDir.close_quiet(move t)
+    let dir = t.path()
+    make(dir, source("")?)?
+    assert wrong(dir)? == ""
+    for b in breaks {
+        let whole = get(dir, b.file)?
+        assert whole.contains(b.from)
+        put(dir, b.file, if b.from.is_empty() { b.to.clone() } else { whole.replace(b.from, b.to) })?
+        let said = wrong(dir)?
+        if !said.contains(b.says) { dbg("${b.file}: ${b.from} => ${b.to} says: $said") }
+        assert said.contains(b.says)
+        put(dir, b.file, whole)?
+    }
+    assert wrong(dir)? == ""
+}
+
+const HOME: str = "index.html"
+const TITLE: str = "<title>Zonu: a tiny, fast to-do list for the Mac</title>"
+const OWN: str = "<link rel=\"canonical\" href=\"https://zo.nu/\">"
+
+test "the website as it is has nothing wrong and nothing doubtful, with and without its source" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        make(dir, source("")?)?
+        let said = zonu.seo.look(dir, listing(), "")?
+        assert said.wrong == [] && said.doubts == []
+        for page in zonu.sitemap.pages(dir)? { assert !get(dir, if page.at == "/404.html" { "404.html" } else { "${page.at[1..page.at.len()]}index.html" })?.contains("Source</a>") }
+    }
+}
+
+test "once the code can be seen, every page leads there and search engines hear of it" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        let code = "https://github.com/weleo/zonu"
+        make(dir, source(code)?)?
+        let said = zonu.seo.look(dir, listing(), code)?
+        assert said.wrong == []
+        for f in ["index.html", "releases/index.html", "changelog/index.html", "404.html"] {
+            let page = get(dir, f)?
+            assert page.contains("<a href=\"$code\">Source</a>, under the MIT licence")
+            assert zonu.links.names_repository(page) && !zonu.links.names_another(page, code)
+            assert zonu.links.names_another("$page https://github.com/other", code)
+        }
+        let home = get(dir, HOME)?
+        for words in ["\"sameAs\": \"$code\"", "\"codeRepository\": \"$code\"", "\"license\": \"https://opensource.org/license/mit\""] { assert home.contains(words) }
+        // Not before.
+        assert wrong(dir)?.contains("tells search engines \"$code\" as sameAs")
+    }
+}
+
+test "a title or description that is missing, empty, there twice or the same as elsewhere" {
+    provide { std.sys.Host } {
+        let words = "<meta name=\"description\" content=\"Zonu is"
+        let feed = "<meta name=\"description\" content=\"Every change you’d notice in Zonu, the to-do list for the Mac, newest version first.\">"
+        each([
+            .{ file: HOME, from: TITLE, says: "/ has no title" },
+            .{ file: HOME, from: TITLE, to: "<!-- $TITLE -->", says: "/ has no title" },
+            .{ file: HOME, from: TITLE, to: "<title> </title>", says: "/ has an empty title" },
+            .{ file: HOME, from: TITLE, to: "$TITLE$TITLE", says: "/ has 2 of title" },
+            .{ file: HOME, from: TITLE, to: "<title>What’s new in Zonu: the  changelog</title>", says: "/changelog/ has the same title as /" },
+            .{ file: HOME, from: words, to: "<meta name=\"other\" content=\"Zonu is", says: "/ has no description" },
+            .{ file: "changelog/index.html", from: feed.clone(), to: "<meta name=\"description\" content=\"\">", says: "/changelog/ has an empty description" },
+            .{ file: "changelog/index.html", from: feed.clone(), to: "$feed$feed", says: "/changelog/ has 2 of description" },
+            .{ file: "releases/index.html", from: "content=\"The current version of Zonu for the Mac, with its size, requirements and checksum, how to open it the first time, and earlier versions.\"", to: "content=\"Every change you’d notice in Zonu, the to-do list for the Mac, newest version first.\"", says: "/releases/ has the same description as /changelog/" },
+        ])?
+    }
+}
+
+test "a page that says something else about itself than was decided" {
+    provide { std.sys.Host } {
+        let breaks: Vec<Break> = [
+            .{ file: HOME, from: TITLE, to: "<title>Other: a tiny, fast to-do list for the Mac</title>", says: "/ says \"Other: a tiny, fast to-do list for the Mac\" as its title" },
+            .{ file: HOME, from: "content=\"Zonu is a tiny", to: "content=\"Other is a tiny", says: "/ says \"Other is a tiny" },
+            // Both at once, so that they agree with each other.
+            .{ file: HOME, from: "title\" content=\"Zonu\"", to: "title\" content=\"Other\"", says: "/ says \"Other\" as its og:title, and not \"Zonu\"" },
+            .{ file: HOME, from: "content=\"A tiny, fast to-do list", to: "content=\"A list", says: "as its og:description" },
+            .{ file: "404.html", from: "<title>Zonu", to: "<title>Other", says: "/404.html says \"Other: page not found\" as its title" },
+            .{ file: "releases/index.html", from: "<title>Download Zonu for Mac</title>", to: "<title>Download Zonu for Mac: stable and nightly versions</title>", says: "/releases/ promises nightly versions" },
+        ]
+        for (file, at) in [("releases/index.html", "/releases/"), ("changelog/index.html", "/changelog/")] {
+            breaks.push(.{ file: file.clone(), from: "<title>", to: "<title>Old ", says: "$at says \"Old " })
+            for key in ["description", "og:title", "og:description", "og:image:alt"] { breaks.push(.{ file: file.clone(), from: "\"$key\" content=\"", to: "\"$key\" content=\"Old ", says: "$at says \"Old " }) }
+        }
+        each(breaks)?
+    }
+}
+
+test "the title of the releases may name nightly versions once there is one" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        make(dir, source("")?)?
+        let b = listing()
+        let night = listing().releases[0].clone()
+        night.version = "0.3.0-nightly.20270202.1"
+        night.channel = "nightly"
+        b.releases = [move night, listing().releases[0].clone()]
+        b.latest.nightly = .Some("0.3.0-nightly.20270202.1")
+        let page = get(dir, "releases/index.html")?
+        for title in ["Download Zonu for Mac", "Download Zonu for Mac: stable and nightly versions"] {
+            put(dir, "releases/index.html", page.replace("<title>Download Zonu for Mac</title>", "<title>$title</title>"))?
+            assert !zonu.seo.look(dir, b, "")?.wrong.any({ x => x.contains("title") })
+        }
+    }
+}
+
+test "a canonical address that is missing, there twice, relative or another one" {
+    provide { std.sys.Host } {
+        each([
+            .{ file: HOME, from: OWN, says: "/ has no canonical address" },
+            .{ file: HOME, from: OWN, to: "$OWN$OWN", says: "/ has 2 of canonical address" },
+            .{ file: HOME, from: OWN, to: "<link rel=\"canonical\" href=\"/\">", says: "/ says its address is /, and not https://zo.nu/" },
+            .{ file: HOME, from: OWN, to: "<link rel=\"canonical\" href=\"http://zo.nu/\">", says: "says its address is http://zo.nu/" },
+            .{ file: HOME, from: OWN, to: "<link rel=\"canonical\" href=\"https://zonu.vercel.app/\">", says: "says its address is https://zonu.vercel" },
+            .{ file: "releases/index.html", from: "rel=\"canonical\" href=\"https://zo.nu/releases/\"", to: "rel=\"canonical\" href=\"https://zo.nu/\"", says: "/releases/ says its address is https://zo.nu/, and" },
+            .{ file: "releases/index.html", from: "rel=\"canonical\" href=\"https://zo.nu/releases/\"", to: "rel=\"canonical\" href=\"https://zo.nu/releases\"", says: "says its address is https://zo.nu/releases, and" },
+            .{ file: HOME, from: "og:url\" content=\"https://zo.nu/\"", to: "og:url\" content=\"https://zo.nu/releases/\"", says: "/ says https://zo.nu/releases/ as og:url" },
+        ])?
+    }
+}
+
+test "structured data that is missing, broken, made up or not what the list of releases says" {
+    provide { std.sys.Host } {
+        let last = "\"isAccessibleForFree\": true,"
+        each([
+            .{ file: HOME, from: "application/ld+json", to: "text/plain", says: "/ describes the website 0 times" },
+            .{ file: "releases/index.html", from: "application/ld+json", to: "text/plain", says: "/releases/ describes the app 0 times" },
+            .{ file: HOME, from: "\"@graph\": [", to: "\"@graph\": [,", says: "/ has structured data that can't be read" },
+            .{ file: HOME, from: "\"@type\": \"WebSite\"", to: "\"@type\": \"Thing\"", says: "/ describes the website 0 times" },
+            .{ file: HOME, from: "\"alternateName\": \"zo.nu\"", to: "\"alternateName\": \"Other\"", says: "\"Other\" as alternateName" },
+            .{ file: HOME, from: "\"softwareVersion\": \"0.2.0\"", to: "\"softwareVersion\": \"0.3.0\"", says: "0.3.0 as softwareVersion, and not 0.2.0" },
+            .{ file: HOME, from: "\"softwareVersion\": \"0.2.0\",", says: "nothing as softwareVersion" },
+            .{ file: HOME, from: "\"fileSize\": \"2.6 MB\"", to: "\"fileSize\": \"2.7 MB\"", says: "2.7 MB as fileSize" },
+            .{ file: HOME, from: "\"dateModified\": \"2027-02-01\"", to: "\"dateModified\": \"2027-02-02\"", says: "2027-02-02 as dateModified" },
+            .{ file: "releases/index.html", from: "/changelog/#0.2.0\",", to: "/changelog/\",", says: "as releaseNotes" },
+            .{ file: "releases/index.html", from: "\"@id\": \"https://zo.nu/#app\"", to: "\"@id\": \"https://zo.nu/releases/#app\"", says: "as @id of the SoftwareApplication" },
+            .{ file: "releases/index.html", from: "\"description\": \"A tiny, fast", to: "\"description\": \"A fast", says: "/releases/ tells search engines something else about the app than /" },
+            .{ file: HOME, from: last.clone(), to: "$last \"aggregateRating\": { \"ratingValue\": 5 },", says: "/ has aggregateRating in its structured data" },
+            .{ file: HOME, from: last.clone(), to: "$last \"review\": [{ \"@type\": \"Review\" }],", says: "/ has Review in its structured data" },
+            .{ file: HOME, from: last.clone(), to: "$last \"potentialAction\": { \"@type\": \"SearchAction\" },", says: "/ has SearchAction in" },
+            .{ file: HOME, from: "\"price\": 0", to: "\"price\": \"4.99\"", says: "that Zonu costs \"4.99\"" },
+            .{ file: HOME, from: "\"price\": 0", to: "\"price\": 4.99", says: "that Zonu costs 4.99" },
+            .{ file: HOME, from: "\"price\": 0", to: "\"price\": null", says: "/ doesn't tell search engines that Zonu is free" },
+            .{ file: HOME, from: "\"price\": 0, ", says: "/ doesn't tell search engines that Zonu is free" },
+            .{ file: "releases/index.html", from: "\"price\": 0, ", says: "/releases/ doesn't tell search engines that Zonu is free" },
+            .{ file: HOME, from: "\"offers\"", to: "\"offer\"", says: "/ doesn't tell search engines that Zonu is free" },
+            .{ file: HOME, from: ", \"priceCurrency\": \"USD\"", says: "/ doesn't tell search engines that Zonu is free" },
+            .{ file: HOME, from: last.clone(), to: "\"isAccessibleForFree\": false,", says: "/ doesn't tell search engines that Zonu is free" },
+            .{ file: HOME, from: "\"description\": \"A tiny, fast", to: "\"description\": \"A fast", says: "as description of the SoftwareApplication" },
+            .{ file: HOME, from: "https://zo.nu/img/week.webp\"]", to: "https://zo.nu/img/gone.webp\"]", says: "search engines of https://zo.nu/img/gone.webp, which isn't there" },
+        ])?
+    }
+}
+
+test "link previews with something missing or untrue" {
+    provide { std.sys.Host } {
+        let breaks: Vec<Break> = []
+        // Every tag there is, on a page that isn't the first.
+        for key in ["og:site_name", "og:title", "og:description", "og:type", "og:url", "og:image", "og:image:type", "og:image:width", "og:image:height", "og:image:alt", "twitter:card", "twitter:title", "twitter:description", "twitter:image", "twitter:image:alt"] {
+            breaks.push(.{ file: "changelog/index.html", from: "=\"$key\"", to: "=\"x\"", says: "/changelog/ has no $key" })
+        }
+        breaks.push(.{ file: HOME, from: "summary_large_image", to: "summary", says: "a card called summary" })
+        breaks.push(.{ file: HOME, from: "twitter:title\" content=\"Zonu\"", to: "twitter:title\" content=\"Other\"", says: "something else as twitter:title" })
+        breaks.push(.{ file: HOME, from: "https://zo.nu/img/preview.jpg", to: "https://zo.nu/img/gone.jpg", says: "previews https://zo.nu/img/gone.jpg, which isn't there" })
+        breaks.push(.{ file: HOME, from: "https://zo.nu/img/preview.jpg", to: "/img/preview.jpg", says: "which has to begin with" })
+        breaks.push(.{ file: HOME, from: "content=\"1200\"", to: "content=\"1280\"", says: "/ says 1280 as og:image:width, but the picture has 1200" })
+        breaks.push(.{ file: HOME, from: "https://zo.nu/img/preview.jpg", to: "https://zo.nu/img/icon-512.png", says: "but the picture has image/png" })
+        each(breaks)?
+
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        make(dir, source("")?)?
+        put(dir, "img/preview.jpg", "not a picture")?
+        assert wrong(dir)?.contains("previews https://zo.nu/img/preview.jpg, which is no picture")
+        std.sys.Fs.remove(std.path.join(dir, "robots.txt"))?
+        assert wrong(dir)?.contains("/robots.txt is missing")
+    }
+}
+
+test "a page that asks not to be found, and the one that has to" {
+    provide { std.sys.Host } {
+        let said = "/ tells search engines to leave it out"
+        each([
+            .{ file: HOME, from: "content=\"max-image-preview:large\"", to: "content=\"NoIndex\"", says: said.clone() },
+            .{ file: HOME, from: "content=\"max-image-preview:large\"", to: "content=\"max-image-preview:large,none\"", says: said.clone() },
+            .{ file: HOME, from: "</head>", to: "<meta name=\"googlebot\" content=\"noindex\"></head>", says: said.clone() },
+            .{ file: "404.html", from: "content=\"noindex\"", to: "content=\"all\"", says: "/404.html has to say noindex" },
+            .{ file: "404.html", from: "</head>", to: "$OWN</head>", says: "it can't have a canonical one" },
+            .{ file: "404.html", from: "href=\"/style.css\"", to: "href=\"style.css\"", says: "/404.html leads to \"style.css\", which depends on where the page is" },
+            .{ file: "404.html", from: "href=\"/\"", to: "href=\"/releases/\"", says: "/404.html doesn't lead to the opening page" },
+        ])?
+    }
+}
+
+test "a sitemap that isn't one, or doesn't fit the pages" {
+    provide { std.sys.Host } {
+        let one = "<loc>https://zo.nu/changelog/</loc>"
+        let end = "</urlset>"
+        each([
+            .{ file: "sitemap.xml", to: "<bad/>", says: "/sitemap.xml isn't a sitemap" },
+            .{ file: "sitemap.xml", from: end.clone(), says: "/sitemap.xml isn't sound XML" },
+            .{ file: "sitemap.xml", from: one.clone(), to: "<loc>https://zo.nu/other/</loc>", says: "/sitemap.xml doesn't list https://zo.nu/changelog/" },
+            .{ file: "sitemap.xml", from: one.clone(), to: "<loc>https://zo.nu/changelog</loc>", says: "lists \"https://zo.nu/changelog\", which is no page" },
+            .{ file: "sitemap.xml", from: end.clone(), to: "<url><loc>https://zo.nu/404.html</loc></url>$end", says: "lists \"https://zo.nu/404.html\", which is no page" },
+            .{ file: "sitemap.xml", from: end.clone(), to: "<url><loc>https://zo.nu/</loc></url>$end", says: "lists https://zo.nu/ twice" },
+            .{ file: "sitemap.xml", from: "2027-02-01T12:00:00Z", to: "2027-03-01T12:00:00Z", says: "changed at 2027-03-01T12:00:00Z, which nothing here says" },
+            .{ file: "sitemap.xml", from: "/img/week-1200.webp", to: "/img/preview.jpg", says: "lists https://zo.nu/img/preview.jpg, which / doesn't show" },
+        ])?
+    }
+}
+
+test "robots.txt that is missing, keeps robots out or doesn't say where the sitemap is" {
+    provide { std.sys.Host } {
+        each([
+            .{ file: "robots.txt", from: "Allow: /", to: "Disallow: /", says: "/robots.txt keeps robots out of /" },
+            .{ file: "robots.txt", from: "User-agent: *", to: "User-agent: Googlebot", says: "says nothing to every robot" },
+            .{ file: "robots.txt", from: "Sitemap: https://zo.nu/sitemap.xml", says: "/robots.txt has to name" },
+            .{ file: "robots.txt", from: "https://zo.nu/sitemap.xml", to: "https://zonu.vercel.app/sitemap.xml", says: "/robots.txt has to name" },
+            .{ file: "robots.txt", to: "<html>", says: "a line that means nothing" },
+        ])?
+    }
+}
+
+test "links, places, pictures and the way to the feed" {
+    provide { std.sys.Host } {
+        let to = "<a href=\"/releases/\">All versions</a>"
+        each([
+            .{ file: HOME, from: to.clone(), to: "<a href=\"/release/\">All</a>", says: "/ leads to \"/release/\", which isn't there" },
+            .{ file: HOME, from: to.clone(), to: "<a href=\"/releases\">All</a>", says: "which is forwarded: it lacks the /" },
+            .{ file: HOME, from: to.clone(), to: "<a href=\"/releases/index.html\">All</a>", says: "which is forwarded: leave out index.html" },
+            .{ file: HOME, from: to.clone(), to: "<a href=\"http://zo.nu/releases/\">All</a>", says: "isn't written as https://zo.nu/" },
+            .{ file: HOME, from: to.clone(), to: "<a href=\"/releases/#old\">All</a>", says: "which names a place that page doesn't have" },
+            .{ file: HOME, from: "id=\"steps\"", to: "id=\"step\"", says: "/ leads to \"#steps\", which names a place" },
+            .{ file: HOME, from: "/img/week-1600.webp 1600w", to: "/img/week-1700.webp 1600w", says: "\"/img/week-1700.webp\", which isn't there" },
+            .{ file: HOME, from: " alt=\"Zonu’s Week view in dark mode, with to-dos grouped by day, from Overdue to next Monday.\"", says: "without an alt" },
+            .{ file: HOME, from: "width=\"2360\" ", says: "without its width" },
+            .{ file: HOME, from: "type=\"application/atom+xml\"", to: "type=\"text/xml\"", says: "/ doesn't lead feed readers to /changelog.xml" },
+            .{ file: "changelog.xml", from: "/changelog/#0.2.0\"", to: "/changelog/#0.3.0\"", says: "/changelog.xml leads to" },
+            .{ file: "changelog.xml", from: "</feed>", says: "/changelog.xml isn't sound XML" },
+        ])?
+    }
+}
+
+test "rules at Vercel that would hide zo.nu, or let browsers keep what changes" {
+    provide { std.sys.Host } {
+        let only = "\"has\": [{ \"type\": \"host\", \"value\": \".*\\\\.vercel\\\\.app\" }], "
+        let hides = "to search engines for /(.*), also at https://zo.nu"
+        each([
+            .{ file: "vercel.json", from: only, says: hides.clone() },
+            .{ file: "vercel.json", from: "\".*\\\\.vercel\\\\.app\"", to: "\".*\"", says: hides.clone() },
+            .{ file: "vercel.json", from: "\"has\": [{ \"type\": \"host\"", to: "\"missing\": [{ \"type\": \"host\"", says: hides.clone() },
+            .{ file: "vercel.json", from: "\"value\": \"noindex\"", to: "\"value\": \"noindex, nofollow\"", says: "and not noindex" },
+            .{ file: "vercel.json", from: "X-Robots-Tag", to: "X-Other", says: "doesn't keep search engines away from the copies" },
+            .{ file: "vercel.json", from: "\"/((?:img|fonts)/.*|.*\\\\.(?:css|js))\"", to: "\"/(.*)\"", says: "lets browsers keep /(.*) for long" },
+            .{ file: "vercel.json", from: "\"has\": [{ \"type\": \"query\", \"key\": \"v\" }], ", says: "for long, though it can change" },
+            .{ file: "vercel.json", from: "application/atom+xml; charset=utf-8", to: "application/xml", says: "doesn't call the feed" },
+            .{ file: "vercel.json", from: "\"trailingSlash\": true,", says: "has to have trailingSlash" },
+            .{ file: "vercel.json", from: "\"trailingSlash\": true,", to: "\"trailingSlash\": true, \"cleanUrls\": true,", says: "can't have cleanUrls" },
+            .{ file: "vercel.json", from: "\"destination\": \"/\", \"permanent\": true", to: "\"destination\": \"/\", \"permanent\": false", says: "only for now" },
+            .{ file: "vercel.json", from: "\"/index.html\"", to: "\"/start.html\"", says: "doesn't forward /index.html to /" },
+            .{ file: "vercel.json", from: "\"nosniff\"", to: "\"\"", says: "lacks x-content-type-options" },
+            .{ file: "vercel.json", from: "{", to: "", says: "vercel.json isn't JSON" },
+        ])?
+    }
+}
+
+test "a new page has to be as complete as the others, and only its looks are a matter of taste" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        let s = source("")?
+        make(dir, s)?
+        let page = get(dir, "changelog/index.html")?.replace("https://zo.nu/changelog/", "https://zo.nu/speed/").replace("What’s new in Zonu: the changelog", "Speed").replace("Every change you’d notice in Zonu, the to-do list for the Mac, newest version first.", "Too short.").replace("<h1>", "<h4>").replace("</h1>", "</h4>")
+        std.sys.Fs.make_dir_all(std.path.join(dir, "speed"))?
+        put(dir, "speed/index.html", page)?
+        assert wrong(dir)? == "/sitemap.xml doesn't list https://zo.nu/speed/\n/sitemap.xml doesn't list https://zo.nu/img/week-1200.webp, which /speed/ shows" || wrong(dir)? == "/sitemap.xml doesn't list https://zo.nu/speed/"
+        put(dir, "sitemap.xml", zonu.sitemap.make(zonu.sitemap.pages(dir)?, s.book))?
+        let said = zonu.seo.look(dir, listing(), "")?
+        assert said.wrong == []
+        assert said.doubts.any({ x => x == "/speed/ has a title of 5 letters" })
+        assert said.doubts.any({ x => x == "/speed/ has a description of 10 letters" })
+        assert said.doubts.any({ x => x == "/speed/ has 0 h1" })
+        assert said.doubts.any({ x => x == "/speed/ goes from nothing to an h4: What’s new in Zonu" })
+        // An address without a folder would be a second one, and nobody may call Zonu open source yet.
+        put(dir, "speed.html", page)?
+        assert wrong(dir)?.contains("/speed.html has to be a folder")
+        put(dir, "speed.html", "<p>Open-source</p>")?
+        assert wrong(dir)?.contains("/speed.html calls Zonu open source")
+    }
+}

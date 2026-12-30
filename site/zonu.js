@@ -75,7 +75,7 @@ for (const list of document.querySelectorAll('.todos')) {
 
 const boxes = [...document.querySelectorAll('.demo input')]
 const stars = document.querySelectorAll('.demo .star')
-const title = document.querySelector('.bar h2')
+const title = document.querySelector('.bar .title')
 const reset = document.querySelector('.reset')
 
 function updateList() {

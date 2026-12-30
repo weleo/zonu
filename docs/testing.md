@@ -14,6 +14,8 @@ Once the repository is public, the same commands and `./mac/bundle.sh` run on Gi
 changing one of those: they take a few seconds and about half a minute.
 `./tools/speed_test.sh` does the same for the parts of the speed test that aren't written in Blood, in a few seconds.
 
+`./site/rehearse.sh` tries the rules of the website, `site/vercel.json` and `releases/old-address/vercel.json`, on this Mac: [seo.md](seo.md).
+
 ## A scratch folder
 
 Zonu keeps its to-dos in `~/Library/Application Support/Zonu`. **While working on Zonu, always start it with another folder**, or you test on your own to-dos:
