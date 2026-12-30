@@ -61,9 +61,8 @@ mkdir "$notes"
 # released, or else built here from a clean copy of the commit. Image and app are kept in build/speed/kept. Any step that fails
 # ends the test, which it wouldn't inside of $(...).
 # The app may have another name by now. What it is called and where its program is, it says itself.
-key() { plutil -extract "$2" raw -o - "$1/Contents/Info.plist" 2>/dev/null || true; }
 unpack() { # now or before, commit or nothing, image or nothing
-  local commit=$2 image=$3 source=built to=$work/kept/$1-$seed from at app heard exe version said
+  local commit=$2 image=$3 source=built to=$work/kept/$1-$seed from at app heard exe version='' said
   mkdir -p "$to"
   if [ -n "$image" ]; then
     source=released
@@ -91,6 +90,7 @@ unpack() { # now or before, commit or nothing, image or nothing
   hdiutil detach -quiet "$at"
   app=$to/$app
   codesign --verify --strict "$app"
+  [ -z "$image" ] || is_release "$app" "$version" "$commit"
   # A browser marks what it loads, and macOS would ask about the first launch, which isn't measured. This is one of our own releases.
   [ "$source" = built ] || xattr -dr com.apple.quarantine "$app" 2>/dev/null || true
   exe=$(key "$app" CFBundleExecutable)

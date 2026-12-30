@@ -18,6 +18,7 @@ static void again(const char *home) {
     made_up = real = false;
     have_scratch = !stat(home, &scratch);
     unlink(in("log.strange"));
+    make("log.clear");
 }
 static bool alarmed(void) { return !access(in("log.strange"), F_OK); }
 static bool open_one(const char *path) {
@@ -51,6 +52,12 @@ static int books(void) {
     SURE(!fchdir(own) && open_one("zonu.json") && real && !may_type());
     close(home);
     close(own);
+
+    // On a full disk no alarm could be made. A folder in its place keeps it from being made here.
+    again(in("home"));
+    SURE(open_one(in("home/zonu.json")) && !access(in("log.clear"), F_OK) && !mkdir(in("log.strange"), 0755));
+    SURE(open_one(in("own/zonu.json")) && real && !may_type() && access(in("log.clear"), F_OK));
+    rmdir(in("log.strange"));
 
     // Somebody's own, under any name and by any way.
     for (int i = 0; i < 6; i++) {
@@ -122,7 +129,7 @@ int main(void) {
         setenv("ZONU_SPEED_LOG", in("log"), 1);
         int result = books() ?: keys();
         // Only what was made here.
-        for (int i = 0; i < 11; i++) unlink(in((const char *[]){ "home/zonu.json", "own/zonu.json", "own/zonu.json.new", "own/other.json", "way", "link", "leads/zonu.json", "twice/zonu.json", "twice/other.json", "log.strange", "log.part" }[i]));
+        for (int i = 0; i < 12; i++) unlink(in((const char *[]){ "home/zonu.json", "own/zonu.json", "own/zonu.json.new", "own/other.json", "way", "link", "leads/zonu.json", "twice/zonu.json", "twice/other.json", "log.strange", "log.clear", "log.part" }[i]));
         for (int i = 0; i < 4; i++) rmdir(in((const char *[]){ "home", "own", "leads", "twice" }[i]));
         rmdir(top);
         if (!result) puts("ok");

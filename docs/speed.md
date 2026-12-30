@@ -55,8 +55,8 @@ scratch folder.
   method that is still the same. And it has to agree: each summary with its samples, the samples with the launches, and those
   with what became of them. A comparison has to follow from its two medians and may only be called sure if its interval leaves
   out zero. The estimate of each launch has to be what was seen plus the allowance. The archive has to be readable to its end,
-  with no line or file in it that isn't named above and exactly the pictures of the film that is published. What is *on* those
-  pictures nobody checks but you. `site/stamp.sh` asks it.
+  with the notes of every launch, no line or file that isn't named above, and exactly the pictures of the film that is published. What is *on* those
+  pictures nobody checks but you. Once the website has a page about speed, which is a change of its own, `site/stamp.sh` asks it.
 - `--again docs/speed/…/notes.tar.xz` works out all numbers once more from the notes, without opening anything.
 
 ## Rules
