@@ -5,7 +5,13 @@ Zonu was called Ding until 0.1.0, and Ding had an address of its own. `vercel.js
 what it always was and is never replaced by Zonu's. Any other address still doesn't exist: a 404 is the truth, and a redirect to
 the opening page wouldn't be.
 
-Nothing uses this yet, and no script does it. It goes online by hand, once zo.nu works and Leonard says so.
+The live old address keeps the path and query when it forwards, except for the original `/Ding.dmg`.
+On zo.nu the rules for `index.html`, missing slashes, `/ding.js` and `/img/ding.m4a` take visitors the rest of the way.
+Unknown paths reach a 404 there. `./site/live.sh --old` checks each hop and the original disk image.
+
+Only the old project can remove those extra hops and return a 404 directly. To do that, replace its catch-all
+redirect with the explicit list in this folder and keep the original image. The rehearsal requires these
+one-step rules. Changing the old project is a separate, manually approved publication.
 
 1. `./site/rehearse.sh` tries these rules on this Mac, together with those of the new website.
 2. Make an empty folder **outside of this repository**, so that no link to the old Vercel project is left in here. Put this
