@@ -24,3 +24,4 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 - Put new logic in a new file and add only short arms to `App.update` in `core/app.blood`. That is where branches meet.
 - Small commits. Push your branch, never `main`. Merges into `main` happen one at a time, with all checks run after each.
 - Pushing never publishes the website. Only `./site/deploy.sh` does, from `main`.
+- A new version goes online only with `./releases/release.sh`, when Leonard says so.

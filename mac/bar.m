@@ -15,11 +15,12 @@ void ding_round_bar(void) {
         }];
 }
 
-// Whether another app keeps ⌃⌥ with this key for itself. macOS tells only those who ask for the same, and
-// lets all others share a key without a word.
-uint32_t ding_key_taken(uint32_t key) {
+// Whether another app keeps this key for itself, together with `mods`: 1 for ⌘, 2 for ⇧, 4 for ⌥, 8 for ⌃.
+// macOS tells only those who ask for the same, and lets all others share a key without a word.
+uint32_t ding_key_taken(uint32_t key, uint32_t mods) {
+    UInt32 held = (mods & 1 ? cmdKey : 0) | (mods & 2 ? shiftKey : 0) | (mods & 4 ? optionKey : 0) | (mods & 8 ? controlKey : 0);
     EventHotKeyRef mine = NULL;
-    OSStatus answer = RegisterEventHotKey(key, controlKey | optionKey, (EventHotKeyID){ 'Ding', 0 }, GetApplicationEventTarget(),
+    OSStatus answer = RegisterEventHotKey(key, held, (EventHotKeyID){ 'Ding', 0 }, GetApplicationEventTarget(),
                                           kEventHotKeyExclusive, &mine);
     if (mine) UnregisterEventHotKey(mine);
     return answer == eventHotKeyExistsErr;
