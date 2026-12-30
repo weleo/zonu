@@ -6,9 +6,11 @@
 `blood test core/dates.blood` runs the tests around one file, `blood test -k repeat` those with a word in their name. Tests are in files
 ending in `_tests.blood`, beside what they test. `blood guide testing` explains the rest.
 
-Follow [How much to test](../AGENTS.md#how-much-to-test) locally. [GitHub's check](../.github/workflows/check.yml) runs the full suite with `blood test` and the shell scripts.
-For bundle changes run `./mac/bundle_test.sh`. For release changes run the affected trials with `./releases/release_test.sh NAME`.
-Both use stand-ins for everything real.
+Follow [How much to test](../AGENTS.md#how-much-to-test) locally. [GitHub's check](../.github/workflows/check.yml) runs
+`blood check`, `blood lint` and `blood test`. To try one release scenario, run `./releases/release_test.sh NAME`.
+
+[Stable publishing](releasing.md) runs `./mac/bundle_test.sh` and all of `./releases/release_test.sh` on the Mac.
+Both use stand-ins for everything real. Nightlies and dry runs skip these two suites.
 
 `./site/rehearse.sh` tries the rules of the website, `site/vercel.json` and `releases/old-address/vercel.json`, on this Mac: [seo.md](seo.md).
 

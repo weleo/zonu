@@ -17,8 +17,12 @@ Run `blood guide` for syntax/laws, `blood guide std` for typed stdlib signatures
 ## How much to test
 
 - Run `blood check`, `blood lint` (0 findings) and the tests that cover the change. Get one review, then merge.
-- Always run targeted tests for changes to data safety or update security. GitHub's check runs the full suite.
-- Save local speed, memory and stress tests and the full release trials for one run before each release.
+- GitHub runs `blood check`, `blood lint` and `blood test`. Stable publishing runs the bundle and release trials on the Mac.
+  Run speed, memory and stress tests once before a stable release.
+- Write and run targeted tests for performance, security (including updates and signing) and anything that could lose or
+  damage to-dos. Reviewers should only ask for new tests in these areas.
+- Routine UI changes, wording and small fixes need no new tests. Ship and fix problems promptly as they turn up.
+- Keep quick tests. Remove a test if it becomes slow or flaky or just repeats the implementation.
 
 ## Several people or agents at once
 

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Tries release.sh, site/deploy.sh and nightly/run.sh in everything that may go wrong: ./releases/release_test.sh [NAME]
 # Nothing real is touched. The repository, GitHub, the website, Vercel, the compiler and the app are stand-ins in a
-# scratch folder, and only the keeper of the list is the real one. Takes under a minute.
+# scratch folder, and only the keeper of the list is the real one.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 here=$PWD
@@ -142,6 +142,9 @@ world() {
   unset ZONU_LOCK ZONU_RELEASES_FILE ZONU_HOME ZONU_NIGHTLY_HOME ZONU_SIGN ZONU_NOTARY ZONU_RUNTIME
   cd "$W/repo"
   mkdir -p site mac core releases
+  # A stable publish runs these stand-ins so a trial can never start the suite again.
+  printf '#!/bin/bash\nexit 0\n' | tee mac/bundle_test.sh > releases/release_test.sh
+  chmod +x mac/bundle_test.sh releases/release_test.sh
   cp "$here"/site/{deploy.sh,stamp.sh,vercel.json} site/; cp -R "$here"/releases/{release.sh,shared.sh,fetch.sh,nightly} releases/
   printf '<p>Version 0.0.0 · 0.0 MB</p>\n<!-- checksum: -->\n' > site/index.html; echo Licence | tee LICENSE > THIRD_PARTY_NOTICES.md; touch site/style.css site/zonu.js site/quick.js CHANGELOG.md core/build.blood
   printf '/build/\n.vercel\n' > .gitignore; echo "$app" > mac/app; echo "$bundle" > mac/bundle.sh; chmod +x mac/bundle.sh
