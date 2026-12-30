@@ -2,16 +2,15 @@
 
     blood check      # types and effects
     blood lint       # style and likely mistakes: 0 findings before a commit
-    blood test       # all tests, without opening a window
 
 `blood test core/dates.blood` runs the tests around one file, `blood test -k repeat` those with a word in their name. Tests are in files
 ending in `_tests.blood`, beside what they test. `blood guide testing` explains the rest.
 
-Once the repository is public, the same commands and `./mac/bundle.sh` run on GitHub for every change:
-[check.yml](../.github/workflows/check.yml).
+Follow [How much to test](../AGENTS.md#how-much-to-test) locally. [GitHub's check](../.github/workflows/check.yml) runs
+`blood check`, `blood lint` and `blood test`. To try one release scenario, run `./releases/release_test.sh NAME`.
 
-`./mac/bundle_test.sh` and `./releases/release_test.sh` try the scripts that build and publish, with stand-ins for everything real. Run them after
-changing one of those: they take a few seconds and about half a minute.
+[Stable publishing](releasing.md) runs `./mac/bundle_test.sh` and all of `./releases/release_test.sh` on the Mac.
+Both use stand-ins for everything real. Nightlies and dry runs skip these two suites.
 
 `./site/rehearse.sh` tries the rules of the website, `site/vercel.json` and `releases/old-address/vercel.json`, on this Mac: [seo.md](seo.md).
 
@@ -68,13 +67,12 @@ These draw pictures without opening a window. The to-dos in them are made up. Ea
 
 To see what a change does to the look, write the pictures before and after it into two folders and compare them: `diff -rq before after`.
 
-`blood run --release zonu.pace.main` times the slow parts of the code, for comparing two states of it on one Mac. Published numbers are
-another matter: [benchmarks.md](benchmarks.md).
+Before a release, use `blood run --release zonu.pace.main` to compare two states on one Mac. See [benchmarks.md](benchmarks.md) for published numbers.
 
 ## By hand
 
-The headless tests don't reach what belongs to macOS: menus, the print dialog, dropping files, notifications, input methods, sound. After a change to
-`mac/` or to one of the files in the root, try it in the app. Notifications only work from `Zonu.app`, so build it with `./mac/bundle.sh` first and start it with
+The headless tests don't reach what belongs to macOS: menus, the print dialog, dropping files, notifications, input methods, sound. When a change affects
+one of these, try it in the app. Notifications only work from `Zonu.app`, so build it with `./mac/bundle.sh` first and start it with
 
     build/Zonu.app/Contents/MacOS/zonu
 
