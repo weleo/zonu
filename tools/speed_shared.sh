@@ -24,17 +24,34 @@ fetch_list() {
   git show FETCH_HEAD:releases/releases.json > "$1"
 }
 
-# Which commit a released image is from, by a list as ./releases/release.sh keeps it, in the file $2. Sets $commit. A signature proves
-# nothing here, and neither does what is written into the app. With an empty list no image is opened at all.
+# Which commit and version a released image is, by a list as ./releases/release.sh keeps it, in the file $2. Sets $commit and $version.
+# The whole list has to be sound, by the same rules as for a release: tools/releases.blood. A signature proves nothing here, and
+# neither does what is written into the app. With an empty list no image is opened at all.
 approve() { # image list
-  local sum entry channel version
+  local sum entry channel
+  ZONU_RELEASES_FILE=$2 blood run zonu.release.main -- check >&2 || { echo "The list of releases on GitHub's main isn't sound. The image wasn't opened." >&2; return 1; }
   sum=$(shasum -a 256 "$1" | cut -d ' ' -f 1)
-  entry=$(jq -r --arg sum "$sum" '[.releases[] | select(.sha256 == $sum and (.yanked | not))] | if length == 1 then .[0] | "\(.channel) \(.version) \(.commit)" else empty end' "$2") || entry=
+  entry=$(jq -r --arg sum "$sum" '[.releases[] | select(.sha256 == $sum and .yanked == false)] | if length == 1 then .[0] | "\(.channel) \(.version) \(.commit)" else empty end' "$2") || entry=
   [ -n "$entry" ] || { echo "No release in releases/releases.json on GitHub's main has the SHA-256 $sum. The image wasn't opened. For a version that isn't released use --commit." >&2; return 1; }
   read -r channel version commit <<< "$entry"
   # A nightly has a folder of its own, which ZONU_HOME doesn't move.
   [ "$channel" = stable ] || { echo "$version is a $channel. This test knows the made-up to-dos of the stable Zonu only." >&2; return 1; }
   [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "The list doesn't say which commit $version is from." >&2; return 1; }
+}
+
+# What the app $1 says of itself as $2, or nothing.
+key() { plutil -extract "$2" raw -o - "$1/Contents/Info.plist" 2>/dev/null || true; }
+
+# Whether the app $1 out of a released image is the version $2 of the commit $3, as the list has it, and the stable Zonu.
+is_release() { # app version commit
+  local name want has
+  while read -r name want; do
+    has=$(key "$1" "$name")
+    [ "$has" = "$want" ] || { echo "The app says \"$has\" as its $name, and the list of releases \"$want\". It wasn't opened." >&2; return 1; }
+  done <<< "CFBundleIdentifier nu.zo.app
+ZonuChannel stable
+ZonuVersion $2
+ZonuCommit $3"
 }
 
 # Whether the app $1 has Apple's hardened runtime, under which macOS doesn't load the listener.

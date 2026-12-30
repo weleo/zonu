@@ -74,7 +74,11 @@ static void raise_alarm(void) {
     if (atomic_exchange(&real, true)) return;
     const char *log = getenv("ZONU_SPEED_LOG");
     char path[PATH_MAX];
-    if (log && snprintf(path, sizeof path, "%s.strange", log) < (int)sizeof path) close(open(path, O_CREAT | O_WRONLY, 0644));
+    if (!log) return;
+    // Either of the two is the alarm. The second needs no room on the disk.
+    int fd = snprintf(path, sizeof path, "%s.strange", log) < (int)sizeof path ? open(path, O_CREAT | O_WRONLY, 0644) : -1;
+    if (fd >= 0) close(fd);
+    if (snprintf(path, sizeof path, "%s.clear", log) < (int)sizeof path) unlink(path);
 }
 
 // Looks at a file that is open, whatever it was called when it was asked for: by a relative name, through a folder that was opened

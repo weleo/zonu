@@ -37,20 +37,54 @@ ZONU_OUT=$top/elsewhere ZONU_VERSION=9.9.9 ZONU_COMMIT=abc ZONU_BUILD=99 ZONU_SI
 
 image=$top/image; echo image > "$image"
 sum=$(shasum -a 256 "$image" | cut -d ' ' -f 1); from=0123456789012345678901234567890123456789
-list() { echo "{\"releases\":[$1]}" > "$top/list"; }
-entry() { echo "{\"version\":\"0.2.0\",\"channel\":\"$1\",\"commit\":\"$2\",\"sha256\":\"$3\",\"yanked\":$4}"; }
+# A sound list with this image in it, and then with one thing changed by the words for jq.
+list() { jq --arg sum "$sum" --arg from $from "$whole | $1" <<< null > "$top/list"; }
+whole='{ version: "0.2.0", channel: "stable", date: "2027-02-01T12:00:00Z", commit: $from, tag: "v0.2.0", build: 2, minMacOS: "15.0", arch: "arm64",
+  url: "https://zo.nu/downloads/Zonu-0.2.0.dmg", sizeBytes: 6, sha256: $sum, benchmarks: null, yanked: false,
+  notes: { added: ["A bell."], changed: [], fixed: [], removed: [], deprecated: [], security: [] } } as $new
+  | { schema: 1, lastBuild: 2, latest: { stable: "0.2.0", nightly: null }, releases: [$new] }'
 no() { if approve "$image" "$top/list" 2> /dev/null; then fail "$1"; fi; }
-list ""; no "with no releases no image is opened"
-cp releases/releases.json "$top/list"; no "the real list doesn't have this one"
-list "$(entry stable $from "${sum/[0-9]/x}" false)"; no "another image isn't opened"
-list "$(entry nightly $from "$sum" false)"; no "a nightly isn't opened"
-list "$(entry stable $from "$sum" true)"; no "one that was withdrawn isn't opened"
-list "$(entry stable "" "$sum" false)"; no "one without a commit isn't opened"
+# One that a sound list has, but that isn't to be opened.
+sound() { ZONU_RELEASES_FILE=$top/list blood run zonu.release.main -- check > /dev/null || fail "the list is sound: $1"; no "$1"; }
+list .; commit='' version=''
+approve "$image" "$top/list" || fail "a release is opened"
+[ "$commit $version" = "$from 0.2.0" ] || fail "commit and version are those in the list"
+list '.releases = [] | .latest.stable = null'; sound "with no releases no image is opened"
+list '.releases[0].sha256 = ("0" * 64)'; sound "another image isn't opened"
+list '.releases[0].yanked = true | .latest.stable = null'; sound "one that was withdrawn isn't opened"
+list '.releases[0] += { version: "0.2.0-nightly.20270201+0123456", channel: "nightly", tag: null, url: "https://zo.nu/downloads/Zonu-Nightly-0.2.0-nightly.20270201-0123456.dmg" }
+  | .latest = { stable: null, nightly: .releases[0].version }'; sound "a nightly isn't opened"
+for name in version channel commit sha256 yanked build url tag; do list "del(.releases[0].$name)"; no "a release without its $name isn't opened"; done
+for other in null '"false"' 0; do list ".releases[0].yanked = $other"; no "yanked has to be false, and not $other"; done
+list '.releases[0].commit = "0123456"'; no "one with half a commit isn't opened"
+list '.releases += .releases'; no "one that is there twice isn't opened"
+list '.releases += [{}]'; no "nor any out of a list with something broken in it"
+list 'del(.latest)'; no "nor out of half a list"
 echo "not a list" > "$top/list"; no "without a list nothing is opened"
 rm "$top/list"; no "nor without the file"
-list "$(entry stable $from "$sum" false)"; commit=
-approve "$image" "$top/list" || fail "a release is opened"
-[ "$commit" = $from ] || fail "the commit is the one in the list"
+
+# What such an app has to say of itself.
+said=$top/said/Zonu.app; mkdir -p "$said/Contents"
+says() { # one key and what it says instead, or nothing
+  local plist=$said/Contents/Info.plist name want
+  plutil -create xml1 "$plist"
+  while read -r name want; do plutil -insert "$name" -string "$want" "$plist"; done <<< "CFBundleIdentifier nu.zo.app
+ZonuChannel stable
+ZonuVersion 0.2.0
+ZonuCommit $from"
+  [ $# = 0 ] || if [ -n "$2" ]; then plutil -replace "$1" -string "$2" "$plist"; else plutil -remove "$1" "$plist"; fi
+}
+says; is_release "$said" 0.2.0 $from || fail "an app that says what the list says is opened"
+while read -r name other; do
+  says "$name" "$other"; if is_release "$said" 0.2.0 $from 2> /dev/null; then fail "an app that says \"$other\" as its $name isn't opened"; fi
+done <<< "CFBundleIdentifier nu.zo.app.nightly
+CFBundleIdentifier
+ZonuChannel nightly
+ZonuChannel
+ZonuVersion 0.2.1
+ZonuVersion
+ZonuCommit ${from%?}0
+ZonuCommit"
 
 # ---- An app that lets nobody in
 

@@ -44,8 +44,9 @@ fn complete() -> zonu.speed.Results {
                 let add = if what.starts_with("launch.") && !what.ends_with(".seen") { run.offset.mid } else { 0.0 }
                 let groups: Vec<Vec<f64>> = []
                 for i in 0..p.launches { groups.push(Vec.filled(each, 200.0 + add + (i * 7 % 11).to_f64())) }
-                // The arithmetic is tried elsewhere, and ten thousand rounds of this many would take their time.
-                let n = zonu.speed.number(what, "now", todos, zonu.speed.unit_of(what), some(200.0, p.launches), [], 0, 1)
+                // The arithmetic is tried elsewhere, and ten thousand rounds of this many would take their time. So it gets one launch.
+                let n = zonu.speed.number(what, "now", todos, zonu.speed.unit_of(what), some(200.0, 1), [], 0, 1)
+                n.launches = p.launches
                 let xs = zonu.speed.sorted(pile(groups))
                 n.n = xs.len()
                 n.min = xs[0]
@@ -53,7 +54,7 @@ fn complete() -> zonu.speed.Results {
                 n.p50 = zonu.speed.quantile(xs, 0.5)
                 n.q3 = zonu.speed.quantile(xs, 0.75)
                 n.max = xs[xs.len() - 1]
-                n.p95 = if n.p95 is .Some(_) { .Some(zonu.speed.quantile(xs, 0.95)) } else { .None }
+                n.p95 = if zonu.speed.can_tell(p.launches, 0.95) { .Some(zonu.speed.quantile(xs, 0.95)) } else { .None }
                 n.lo = n.min
                 n.hi = n.max
                 n.values = move xs
@@ -70,8 +71,8 @@ fn complete() -> zonu.speed.Results {
         }
         run.scrolls.push(zonu.speed.Scroll { build: "now", todos, step: 8.33, stayed: Vec.filled(500, 8.33), scrolls: 12, pictures: 12 * 501, late: 0 })
         run.traces.push(zonu.speed.Trace { build: "now", todos, step: zonu.speed.APART, mb: Vec.filled(zonu.speed.LOOKS, 91.0) })
-        run.watching.push(zonu.speed.cost("listener", "now", todos, some(200.0, 60), some(200.0, 40), (60, 40), (0, 0), zonu.speed.COST, 1))
-        run.watching.push(zonu.speed.cost("eye", "now", todos, some(200.0, 39), some(200.0, 39), (40, 40), (1, 1), zonu.speed.COST, 1))
+        run.watching.push(zonu.speed.cost("listener", "now", todos, some(200.0, 1), some(200.0, 1), (60, 40), (0, 0), zonu.speed.COST, 1))
+        run.watching.push(zonu.speed.cost("eye", "now", todos, some(200.0, 1), some(200.0, 1), (40, 40), (1, 1), zonu.speed.COST, 1))
     }
     zonu.speed.Results { runs: [move run] }
 }
@@ -286,6 +287,25 @@ test "a comparison has to be of the numbers beside it" {
     assert says(all, "the comparison is missing") && says(all, "before, 100 to-dos: launch.ready is missing")
 }
 
+test "a run of one build compares nothing and says nothing of another one" {
+    assert spoilt("it compares launch.ready, but there is only one build", { r => r.gains.push(gain()) })
+    assert spoilt("of a build that wasn't there", { r => {
+        let n = r.numbers[0].clone()
+        n.build = "before"
+        r.numbers.push(move n)
+    } })
+    assert spoilt("of a build that wasn't there", { r => r.traces.push(zonu.speed.Trace { build: "older", todos: 100, step: zonu.speed.APART, mb: [91.0] }) })
+}
+
+test "a comparison is in the unit of what it compares" {
+    let g = gain()
+    assert zonu.speed.agrees(g, 12, 12)
+    for unit in ["s", "MB", ""] {
+        g.unit = unit.clone()
+        assert !zonu.speed.agrees(g, 12, 12)
+    }
+}
+
 test "a results file that lacks a field isn't one" {
     let text = std.json.encode(complete())
     assert (try { std.json.decode<zonu.speed.Results>(text)?.runs.len() } catch { std.json.Bad { .. } => 0 }) == 1
@@ -330,6 +350,18 @@ test "what the notes say is looked at, and which launch was filmed" {
     assert zonu.speed.unfit([("jobs.txt", "1300 now launch 100 0 ok\n")], film) == ["1300-1.png isn't from a launch that was filmed"]
 }
 
+test "an archive has the notes of every launch and what it was compared with" {
+    let jobs = "1001 now launch 100 0 ok\n1002 before first 5000 1 ok\n1003 now launch 100 1 failed it ended\n"
+    let all: [str; 8] = ["about.txt", "1001.out", "0-100.ref", "1002.out", "1002.log", "1-5000.ref", "1-5000-all.ref", "1003.out"]
+    assert zonu.speed.gaps(jobs, all) == []
+    for i in 1..all.len() {
+        let some = [x.clone() for x in all if x != all[i]]
+        assert zonu.speed.gaps(jobs, some) == ["${all[i]} is missing"]
+    }
+    assert zonu.speed.gaps("1001 now rest 100 0 ok\n", ["1001.out", "1004.log"]) == ["1004.log is of no launch"]
+    assert zonu.speed.gaps("", []) == ["it has no launches"]
+}
+
 test "packing leaves everything beside the notes alone, and what comes out passes" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("zonu-speed")?
@@ -341,8 +373,10 @@ test "packing leaves everything beside the notes alone, and what comes out passe
         std.sys.write_text(std.path.join(beside, "mine.txt"), "mine")?
         for (name, text) in [
             ("about.txt", "seed 1\n"), ("tools.txt", "harness abc\nhome /Users/somebody\n"), ("jobs.txt", "1001 now film 100 0 ok\n")
-            ("1001.out", "attempt 1001\nprivate Mail was in front\n"), ("1001.err", "Mail"), ("1001-1.png", "film"), ("1000-7.png", "somebody's window")
+            ("1001.out", "attempt 1001\nprivate Mail was in front\n"), ("1001.err", "Mail"), ("1000-7.png", "somebody's window")
         ] { std.sys.write_text(std.path.join(dir, name), text)? }
+        let picture = image.png_encode(image.Image { w: 2, h: 2, pixels: Vec.filled(16, 255u8) })?
+        std.sys.Fs.write(std.path.join(dir, "1001-1.png"), picture)?
         let to = std.path.join(top, "notes.tar.xz")
         let film: [str; 1] = ["1001-1.png"]
         zonu.speed.pack(dir, film, to)?
@@ -355,6 +389,13 @@ test "packing leaves everything beside the notes alone, and what comes out passe
             _ => ?
         }) == "failed"
         assert std.sys.Fs.read_text(std.path.join(beside, "mine.txt"))? == "mine"
+        // A picture that is none any more, and one that breaks off.
+        let broken: Vec<Vec<u8>> = [std.bytes.of_str("film").clone(), [picture[i] for i in 0..picture.len() - 20]]
+        for bad in broken {
+            std.sys.Fs.write(std.path.join(dir, "1001-1.png"), bad)?
+            zonu.speed.pack(dir, film, to)?
+            assert zonu.speed.look_into(to, film)? == ["1001-1.png is no picture"]
+        }
         // An archive that breaks off, whatever it lists until then, and one that isn't there.
         let whole = std.sys.Fs.read(to)?
         let half: Vec<u8> = []
