@@ -52,3 +52,71 @@ test "each app has a folder of its own, and DING_HOME counts for both" {
         assert ding.store.folder(.Stable) == "/d" && ding.store.folder(.Nightly) == "/d"
     }
 }
+
+/// Whether a nightly refuses `dir` while `home` is the home folder.
+fn barred(home: str, dir: str) -> bool needs { std.sys.Fs } {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", home)
+        assert ding.store.barred(.Stable, dir) is .None
+        ding.store.barred(.Nightly, dir) is .Some(_)
+    }
+}
+
+test "a nightly refuses the real folder by whatever way it is reached" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ding-home")?
+        defer std.r#test.TempDir.close(move t)?
+        let (home, root) = (t.join("home")?, t.path())
+        let support = "$home/Library/Application Support"
+        // First on a Mac where Ding has never run, then with its folder there.
+        for made in [false, true] {
+            if made { std.sys.Fs.make_dir_all("$support/Ding/deeper")? }
+            for dir in ["$support/Ding", "$support/Ding/", "$support//./Ding", "$support/DING", "$home/library/APPLICATION SUPPORT/ding", "$support/Ding/deeper", "$support/ding/new/one"] {
+                assert barred(home, dir)
+            }
+            for dir in ["$support/Ding Nightly", "$support/Ding2", "$support/", "$root/scratch", "$root/Ding"] { assert !barred(home, dir) }
+        }
+        assert barred(home, "$support/Ding/deeper/..") && barred(home, "$root/../${std.path.file_name(root)?}/home/Library/Application Support/Ding")
+        // Links: to the folder, to one above it, to another link, and to a place in it that isn't there yet.
+        for (to, link) in [("$support/Ding", "a"), ("$home/", "b"), ("$root/a", "c"), ("$support/Ding/later", "d")] { std.sys.Fs.symlink(to, "$root/$link")? }
+        for dir in ["a", "a/", "a/deeper", "b/Library/Application Support/Ding", "c", "d"] { assert barred(home, "$root/$dir") }
+        // Another home doesn't open it either.
+        assert barred("$root/elsewhere", "$support/Ding") && barred("$root/elsewhere", "$root/a")
+        // Nothing was made by asking.
+        assert !std.sys.Fs.exists("$support/Ding Nightly")? && !std.sys.Fs.exists("$support/Ding/later")? && std.sys.Fs.list("$support/Ding")?.len() == 1
+    }
+}
+
+test "a nightly refuses the real folder where it was moved to, and its file" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ding-home")?
+        defer std.r#test.TempDir.close(move t)?
+        let (home, root) = (t.join("home")?, t.path())
+        let support = "$home/Library/Application Support"
+        std.sys.Fs.make_dir_all(support)?
+        // Ding's folder is a link to another disk, which isn't always there.
+        std.sys.Fs.symlink("$root/disk/Things", "$support/Ding")?
+        for made in [false, true] {
+            if made { std.sys.Fs.make_dir_all("$root/disk/Things/deeper")? }
+            for dir in ["$root/disk/Things", "$root/disk/THINGS", "$root/Disk/things/deeper", "$root/disk/things/new"] { assert barred(home, dir) }
+            assert !barred(home, "$root/disk") && !barred(home, "$root/disk/Other")
+        }
+        // A folder of its own, but the file in it is the real one.
+        std.sys.Fs.write_atomic("$root/disk/Things/ding.json", "{}")?
+        std.sys.Fs.make_dir_all("$root/own")?
+        assert !barred(home, "$root/own")
+        std.sys.Fs.symlink("$root/disk/Things/ding.json", "$root/own/ding.json")?
+        assert barred(home, "$root/own")
+    }
+}
+
+test "a nightly stays away from a folder it can't find out about" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ding-home")?
+        defer std.r#test.TempDir.close(move t)?
+        let root = t.path()
+        std.sys.Fs.symlink("$root/round", "$root/round")?
+        std.sys.Fs.write_atomic("$root/file", "x")?
+        for dir in ["$root/round", "$root/file/in", "$root/missing/../x"] { assert barred(root, dir) }
+    }
+}
