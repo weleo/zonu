@@ -1,89 +1,154 @@
 #!/bin/bash
-# Publishes the website with the downloads that are recorded in releases/releases.json. It builds no app and never
-# changes what a download serves: a new version goes online with ./releases/release.sh, which calls this.
-# With --dry-run everything happens except publishing.
+# Makes the website what GitHub's main says: its pages, and the downloads that releases/releases.json lists there. It
+# builds no app. What a download serves never changes: a new version goes online with ./releases/release.sh, which
+# records it and then calls this.
+#
+#   ./site/deploy.sh [--dry-run]    with --dry-run everything happens except publishing
+#
 # The first time: cd site && vercel link --project ding
 #
-# For release.sh: DING_MOVES names the channel whose latest version may change. With --as-live the pages stay as they
-# are online and only the downloads change, so that a nightly doesn't also publish what is new on the website.
+# For release.sh: with --as-live the pages stay as they are online and only the downloads change, so that a nightly
+# doesn't also publish what is new on the website. A new stable version does bring the pages of main along.
+# --at COMMIT takes that commit for main's.
+#
+# It uploads first, looks at what arrived, and only then lets people have it, if nobody else published meanwhile.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. releases/shared.sh
 # Another address is for rehearsals, with a stand-in for vercel.
 site=${DING_SITE:-https://ding-gules.vercel.app}
-dry=; as_live=
-for arg in "$@"; do case $arg in
+usage() { echo "usage: ./site/deploy.sh [--dry-run]" >&2; exit 2; }
+dry=; as_live=; at=
+while [ $# -gt 0 ]; do case $1 in
   --dry-run) dry=1 ;;
   --as-live) as_live=1 ;;
-  *) echo "usage: ./site/deploy.sh [--dry-run]" >&2; exit 2 ;;
-esac; done
-# In a dry run, what would stop the real one is only mentioned.
-stop() { if [ -n "$dry" ]; then echo "Would stop: $1"; else echo "$1" >&2; exit 1; fi; }
+  --at) shift; at=${1:-}; [ -n "$at" ] || usage ;;
+  *) usage ;;
+esac; shift; done
+fail() { echo "$1" >&2; exit 1; }
+# In a dry run, what would stop the real one is only mentioned, and the exit code says so at the end.
+would=
+stop() { if [ -n "$dry" ]; then echo "Would stop: $1"; would=1; else fail "$1"; fi; }
 
-# What is online now. Only a clear "not found" counts as none.
-live=$(mktemp -d)
-trap 'rm -rf "$live"' EXIT
+lock
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+trap 'exit 130' INT TERM
+export VERCEL_TELEMETRY_DISABLED=1
+
+# ---- What is online now ----
+
+link=$work/link; mkdir "$link" "$work/live"
+if [ -d site/.vercel ]; then cp -R site/.vercel "$link/"
+else [ -n "${VERCEL_PROJECT_ID:-}" ] || stop "Not linked to Vercel yet: cd site && vercel link --project ding"; fi
+# Vercel's name for a deployment, given its address.
+name_of() { (cd "$link" && vercel inspect "$1" --json 2>/dev/null) | jq -er .id; }
+# First of all, so that whatever anybody publishes from here on is noticed.
+[ -n "$dry" ] || before=$(name_of "${site#*://}") || fail "Vercel doesn't say which deployment is online."
+
+# Only a clear "not found" counts as none.
+get() { curl -sS --max-time 120 -o "$2" -w '%{http_code}' "$site/$1?now=$RANDOM$RANDOM"; }
 online() { # PATH FILE
   local code
-  code=$(curl -sS --max-time 60 -o "$2" -w '%{http_code}' "$site/$1?now=$(date +%s)") || { echo "Can't reach $site." >&2; exit 1; }
-  case $code in 200) ;; 404) rm -f "$2" ;; *) echo "$site/$1 answers with $code." >&2; exit 1 ;; esac
+  code=$(get "$1" "$2") || fail "Can't reach $site."
+  case $code in 200) ;; 404) rm -f "$2" ;; *) fail "$site/$1 answers with $code." ;; esac
 }
-online releases.json "$live/releases.json"
-online commit.txt "$live/commit.txt"
+for file in releases.json commit.txt; do
+  online $file "$work/live/$file"
+  # If it got lost there, what was last seen online counts.
+  if [ ! -f "$work/live/$file" ] && [ -f "$store/online/$file" ]; then cp "$store/online/$file" "$work/live/"; fi
+done
 
-[ -d site/.vercel ] || [ -n "${VERCEL_PROJECT_ID:-}" ] || stop "Not linked to Vercel yet: cd site && vercel link --project ding"
-if [ -z "$as_live" ]; then
-  git fetch -q origin main
-  [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || stop "This isn't origin/main. Publish from an up-to-date main."
-  [ -z "$(git status --porcelain -- . ':!releases/releases.json')" ] || stop "There are changes that aren't committed."
-  [ -n "${DING_MOVES:-}" ] || [ -z "$(git status --porcelain)" ] || stop "releases/releases.json has changes that aren't committed."
+# ---- What should be ----
+
+git fetch -q origin main
+if [ -z "$at" ]; then
+  at=origin/main
+  why=$(not_main)
+  if [ -n "$why" ]; then stop "$why"; at=HEAD; fi
 fi
+at=$(git rev-parse "$at^{commit}")
+git show "$at:$list" > "$work/releases.json"
+export DING_RELEASES_FILE=$work/releases.json
 
-# The downloads that are online must be the ones listed here, except in the channel that is being released.
-facts='[.releases[] | select(.channel != $but) | {version, sha256, yanked}], (.latest | del(.[$but]))'
-if [ -f "$live/releases.json" ]; then
-  if [ "$(jq -c --arg but "${DING_MOVES:-}" "$facts" "$live/releases.json")" != "$(jq -c --arg but "${DING_MOVES:-}" "$facts" releases/releases.json)" ]; then
-    stop "The downloads online aren't the ones in releases/releases.json. Pull main; a new version goes online with ./releases/release.sh."
-  fi
-elif [ "${DING_MOVES:-}" != stable ]; then
-  # Before there was a list there was only Ding.dmg.
-  online Ding.dmg "$live/Ding.dmg"
-  sum=$(jq -r '.latest.stable as $v | .releases[] | select(.version == $v) | .sha256' releases/releases.json)
-  [ "$(shasum -a 256 "$live/Ding.dmg" | cut -d ' ' -f 1)" = "$sum" ] || stop "The Ding.dmg online isn't the one in releases/releases.json."
-fi
-
-from=$PWD
-if [ -n "$as_live" ]; then
-  if [ -f "$live/commit.txt" ]; then
-    commit=$(tr -d '[:space:]' < "$live/commit.txt")
-    from=$live/pages
-    mkdir "$from"
-    git archive "$commit" | tar -x -C "$from"
-    cp releases/releases.json "$from/releases/releases.json"
-    [ ! -d site/.vercel ] || cp -R site/.vercel "$from/site/"
-  else
-    stop "The website doesn't say yet which commit it shows. Run ./site/deploy.sh once first."
-    commit=$(git rev-parse HEAD)
-  fi
+new_stable=
+if [ -f "$work/live/releases.json" ]; then
+  # No download that is out may change, vanish or go back, whatever main says.
+  keeper moves "$work/live/releases.json" "$work/releases.json" >&2 || stop "What is online can't become what is on main."
+  [ -z "$(jq -r --slurpfile live "$work/live/releases.json" '[.releases[] | select(.channel == "stable") | .version] - [$live[0].releases[].version] | .[]' "$work/releases.json")" ] || new_stable=1
 else
-  commit=$(git rev-parse HEAD)
+  # Before there was a list there was only Ding.dmg.
+  keeper check >&2 || stop "Something is wrong with $list on main."
+  online Ding.dmg "$work/live/Ding.dmg"
+  if [ -f "$work/live/Ding.dmg" ]; then
+    sum=$(sum_of "$work/live/Ding.dmg")
+    jq -e --arg sum "$sum" 'any(.releases[]; .sha256 == $sum)' "$work/releases.json" > /dev/null || stop "The Ding.dmg online isn't in $list on main."
+    jq -e --arg sum "$sum" '.latest.stable as $v | any(.releases[]; .version == $v and .sha256 == $sum)' "$work/releases.json" > /dev/null || new_stable=1
+  fi
 fi
 
+pages=$at
+if [ -n "$as_live" ] && [ -z "$new_stable" ]; then
+  if [ -f "$work/live/commit.txt" ]; then pages=$(tr -d '[:space:]' < "$work/live/commit.txt")
+  else stop "The website doesn't say yet which commit it shows. Run ./site/deploy.sh once first."; fi
+fi
+
+from=$work/pages; mkdir "$from"
+git archive "$pages" | tar -x -C "$from"
+cp "$work/releases.json" "$from/$list"
+[ ! -d site/.vercel ] || cp -R site/.vercel "$from/site/"
 "$from/site/stamp.sh"
-echo "$commit" > "$from/build/site/commit.txt"
+built=$from/build/site
+echo "$pages" > "$built/commit.txt"
 # Vercel's free plan takes 100 MB at a time.
-[ "$(du -sm "$from/build/site" | cut -f 1)" -lt 95 ] || stop "The site is over 95 MB, and Vercel takes 100. Old stable versions need another place now: releases/README.md."
+[ "$(du -sm "$built" | cut -f 1)" -lt 95 ] || stop "The site is over 95 MB, and Vercel takes 100. Old stable versions need another place now: releases/README.md."
+
 if [ -n "$dry" ]; then
-  [ "$from" = "$PWD" ] || { rm -rf build/site; mkdir -p build; cp -R "$from/build/site" build/site; }
-  echo "Dry run: nothing was published. It's all in build/site, the pages from $commit."
+  rm -rf build/site; mkdir -p build; cp -R "$built" build/site
+  echo "Dry run: nothing was published. It's all in build/site, the pages from ${pages:0:7}."
+  [ -z "$would" ] || { echo "The real one would stop, see above."; exit 1; }
   exit
 fi
-(cd "$from/build/site" && vercel deploy --prod --yes)
 
-# Vercel says it's done. See for yourself: what people get now has to be what is recorded.
-for channel in stable:Ding nightly:Ding-Nightly; do
-  sum=$(jq -r --arg c "${channel%:*}" '.latest[$c] as $v | .releases[] | select(.version == $v) | .sha256' releases/releases.json)
-  [ -n "$sum" ] || continue
-  online "${channel#*:}.dmg" "$live/check.dmg"
-  [ "$(shasum -a 256 "$live/check.dmg" | cut -d ' ' -f 1)" = "$sum" ] || { echo "$site/${channel#*:}.dmg isn't the recorded version. Run this again; if it stays so: cd site && vercel rollback" >&2; exit 1; }
+# What matters most: the record, the commit, and each file that people download.
+must=$(cd "$built" && ls releases.json commit.txt ./*.dmg downloads/*.dmg | sed 's|^\./||')
+
+# Whether people get exactly those files. Names the ones that aren't right.
+served() {
+  local file got=$work/got; rm -rf "$got"; mkdir -p "$got/downloads"
+  for file in $must; do
+    { [ "$(get "$file" "$got/$file" 2>/dev/null)" = 200 ] && cmp -s "$got/$file" "$built/$file"; } || echo "$file" >> "$got/wrong" &
+  done
+  wait
+  [ ! -f "$got/wrong" ]
+}
+remember() { mkdir -p "$store/online"; cp "$built/releases.json" "$built/commit.txt" "$store/online/"; }
+
+if cmp -s "$work/live/releases.json" "$built/releases.json" && cmp -s "$work/live/commit.txt" "$built/commit.txt" && served; then
+  remember
+  echo "Online already, and every download matches its checksum."; exit
+fi
+
+# ---- Upload, look, and only then let people have it ----
+
+(cd "$built" && vercel deploy --prod --skip-domain --yes) > "$work/deployed" || { cat "$work/deployed" >&2; fail "The upload failed. The website is as it was."; }
+staged=$(grep -o 'https://[a-z0-9.-]*\.vercel\.app' "$work/deployed" | head -1) || fail "Vercel doesn't say where the upload is. The website is as it was."
+id=$(name_of "$staged") || fail "Vercel doesn't know $staged. The website is as it was."
+
+# Vercel lists each file it has with its SHA-1.
+(cd "$link" && vercel api "/v6/deployments/$id/files" --raw) > "$work/files.json" || fail "Vercel doesn't list what was uploaded. The website is as it was."
+jq -r 'def flat($in): if .type == "directory" then ($in + .name + "/") as $in | .children[] | flat($in) else "\(.uid)  \($in)\(.name)" end;
+  .[] | select(.name == "src") | .children[] | flat("")' "$work/files.json" > "$work/arrived"
+for file in $must; do grep -q "  $file\$" "$work/arrived" || fail "$file didn't arrive at Vercel. The website is as it was."; done
+(cd "$built" && shasum -a 1 -c "$work/arrived") > "$work/compared" 2>&1 || { grep -v ': OK$' "$work/compared" >&2; fail "What arrived at Vercel is something else. The website is as it was."; }
+
+[ "$(name_of "${site#*://}")" = "$before" ] || fail "Somebody else published meanwhile. The website is as they left it. Run this again."
+(cd "$link" && vercel promote "$staged" --yes) >&2 || echo "Vercel reports a failure. Looking at what is online:" >&2
+
+# See for yourself: what people get now has to be what is recorded.
+for wait in ${DING_WAITS:-0 2 4 8 16}; do
+  sleep "$wait"
+  if served; then remember; echo "Online, and every download matches its checksum."; exit; fi
 done
-echo "Online, and the downloads match their checksums."
+echo "Not online as recorded:" >&2; cat "$work/got/wrong" >&2
+fail "Run this again. If it stays so: cd site && vercel rollback"

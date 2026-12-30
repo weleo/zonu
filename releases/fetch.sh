@@ -12,6 +12,8 @@ out=${1:?Say where to: ./releases/fetch.sh DIR}
 matches() { [ -f "$1" ] && [ "$(stat -f %z "$1")" = "$2" ] && [ "$(shasum -a 256 "$1" | cut -d ' ' -f 1)" = "$3" ]; }
 
 mkdir -p "$kept" "$out/downloads"
+part=$(mktemp "$kept/.part.XXXXXX")
+trap 'rm -f "$part"' EXIT
 jq -r '.releases[] | [.version, .url, .sizeBytes, .sha256] | @tsv' "$list" | while IFS=$'\t' read -r version url size sum; do
   file=$kept/${url##*/}
   if [ -f "$file" ] && ! matches "$file" "$size" "$sum"; then
@@ -20,10 +22,9 @@ jq -r '.releases[] | [.version, .url, .sizeBytes, .sha256] | @tsv' "$list" | whi
   # 0.1.0 was online as Ding.dmg before it had an address of its own.
   for from in "$url" "$site/Ding.dmg"; do
     [ -f "$file" ] && break
-    curl -fs --max-time 300 -o "$file.part" "$from" || continue
-    if matches "$file.part" "$size" "$sum"; then mv "$file.part" "$file"; else rm -f "$file.part"; fi
+    if curl -fs --max-time 300 -o "$part" "$from" && matches "$part" "$size" "$sum"; then cp "$part" "$file.part"; mv "$file.part" "$file"; fi
   done
-  [ -f "$file" ] || { echo "Ding $version is neither in $kept nor online with the recorded checksum." >&2; exit 1; }
+  [ -f "$file" ] || { echo "Ding $version is neither in $kept nor online with the recorded checksum. releases/README.md says what to do." >&2; exit 1; }
   cp "$file" "$out/downloads/"
 done
 
