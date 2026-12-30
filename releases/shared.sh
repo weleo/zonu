@@ -16,7 +16,7 @@ lock() {
 # the list is always taken from GitHub's main, never from this folder.
 not_main() {
   git merge-base --is-ancestor HEAD origin/main || { echo "There are commits here that aren't on GitHub's main."; return; }
-  git diff --quiet HEAD origin/main -- . ":!$list" || { echo "This isn't the newest main. Pull first."; return; }
+  git diff --quiet HEAD origin/main -- . ":!$list" ":!releases/updates/*.txt" || { echo "This isn't the newest main. Pull first."; return; }
   [ -z "$(git status --porcelain)" ] || echo "There are changes that aren't committed."
 }
 

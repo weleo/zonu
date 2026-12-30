@@ -5,6 +5,7 @@
 # byte for byte what is recorded, so nothing else can ever be published.
 set -euo pipefail
 list="$(cd "$(dirname "$0")" && pwd)/releases.json"
+list=${2:-$list}
 kept="${ZONU_RELEASES:-$HOME/.zonu-releases}/dmg"
 out=${1:?Say where to: ./releases/fetch.sh DIR}
 
@@ -13,7 +14,7 @@ matches() { [ -f "$1" ] && [ "$(stat -f %z "$1")" = "$2" ] && [ "$(shasum -a 256
 mkdir -p "$kept" "$out/downloads"
 part=$(mktemp "$kept/.part.XXXXXX")
 trap 'rm -f "$part"' EXIT
-jq -r '.releases[] | [.version, .url, .sizeBytes, .sha256] | @tsv' "$list" | while IFS=$'\t' read -r version url size sum; do
+jq -r '.releases[] | [.version, .url, .sizeBytes, .sha256], (select(.update) | [.version, .update.url, .update.sizeBytes, .update.sha256]) | @tsv' "$list" | while IFS=$'\t' read -r version url size sum; do
   file=$kept/${url##*/}
   if [ -f "$file" ] && ! matches "$file" "$size" "$sum"; then
     echo "$file isn't the Zonu $version that was recorded. Move it away and try again." >&2; exit 1
