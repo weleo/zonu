@@ -413,7 +413,7 @@ ZONU_RELEASES="$T/store" ./releases/release.sh publish stable v0.2.0 --dry-run
 2 docs/open-source-checklist.md
 2 docs/releasing.md
 1 releases/README.md
-11 releases/release_test.sh
+12 releases/release_test.sh
 <!-- end of allowed -->
 ```
 
