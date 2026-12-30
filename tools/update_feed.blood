@@ -1,0 +1,65 @@
+/// The bytes following the signature line. The keeper adds the final newline.
+namespace zonu.releases
+
+const LIMIT: u64 = 2_147_483_647
+const LIFE: u64 = 60 * 86400
+
+@derive(Eq, std.Json)
+pub struct Archive {
+    pub url: str
+    @std.Json(rename: "sizeBytes") pub size_bytes: u64
+    pub sha256: str
+    pub unpacked: u64
+    pub entries: u64
+    @std.Json(rename: "buildTime") pub build_time: u64
+}
+
+fn can_update(v: Version) -> bool { v.major > 0 || v.minor >= 3 }
+
+fn archive(n: std.json.DocNode, at: str, file: str, mut bad: Vec<str>) -> Archive {
+    let where = "$at update"
+    has_shape(n, where, ["url", "sizeBytes", "sha256", "unpacked", "entries", "buildTime"], mut bad)
+    let a = Archive {
+        url: text(n, "url", where, mut bad), size_bytes: count(n, "sizeBytes", where, mut bad)
+        sha256: text(n, "sha256", where, mut bad), unpacked: count(n, "unpacked", where, mut bad)
+        entries: count(n, "entries", where, mut bad), build_time: count(n, "buildTime", where, mut bad)
+    }
+    if a.url != "https://zo.nu/downloads/${file.replace(".dmg", ".aar")}" { bad.push("$where: wrong archive address") }
+    if !is_hex(a.sha256, 64, 64) { bad.push("$where: invalid SHA-256") }
+    if a.size_bytes > 33_554_432 || a.unpacked > 134_217_728 || a.entries > 4096 { bad.push("$where: archive too large") }
+    if a.build_time > 9_999_999_999 { bad.push("$where: invalid build time") }
+    a
+}
+
+@derive(std.Json)
+struct Target { build: u64, version: str, macos: str, url: str, size: u64, sha256: str, unpacked: u64, entries: u64 }
+
+@derive(std.Json)
+struct Payload { schema: u64, channel: str, id: str, issued: u64, expires: u64, withdrawn: Vec<u64>, offer: Option<Target> }
+
+fn Listing.has_updates(l: Listing, channel: str) -> bool { l.releases.any({ r => r.channel == channel && r.update.is_some() }) }
+
+/// Always reconstruct from the listing, including when checking an existing signature.
+pub fn Listing.feed(l: Listing, channel: str, issued: u64) -> str fails { Refused } {
+    if !l.has_updates(channel) { fail Refused { why: "No signed releases on $channel." } }
+    if issued == 0 || issued > 9_999_999_999 - LIFE { fail Refused { why: "Invalid time of issue." } }
+    let latest = l.latest_of(channel)
+    if latest != l.newest(channel) { fail Refused { why: "The feed must follow the newest usable release." } }
+    let withdrawn = if channel == "nightly" { l.retired.clone() } else { Vec.new<u64>() }
+    let offer: Option<Target> = .None
+    for r in l.releases {
+        if r.channel != channel { continue }
+        if r.yanked { withdrawn.push(r.build) }
+        let .Some(a) = r.update else { continue }
+        if issued < a.build_time { fail Refused { why: "The feed predates build ${r.build}." } }
+        if latest is .Some(v) && v == r.version {
+            offer = .Some(Target { build: r.build, version: r.version.clone(), macos: r.min_macos.clone(), url: a.url.clone()
+                size: a.size_bytes, sha256: a.sha256.clone(), unpacked: a.unpacked, entries: a.entries })
+        }
+    }
+    withdrawn.sort()
+    let id = if channel == "stable" { "nu.zo.app" } else { "nu.zo.app.nightly" }
+    let body = std.json.encode(Payload { schema: 1, channel: channel.clone(), id: move id, issued, expires: issued + LIFE, withdrawn: move withdrawn, offer: move offer })
+    if body.len() + 97 > 65536 { fail Refused { why: "Update feed exceeds 64 KiB." } }
+    body
+}
