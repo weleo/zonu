@@ -19,7 +19,7 @@ if [ "$1" = build ]; then
   if [ -e "$BOX/$RUN.wait" ]; then until [ -e "$BOX/$RUN.go" ]; do sleep 0.05; done; fi
   [ ! -e "$BOX/$RUN.breaks" ] || exit 7
   while [ "$1" != -o ]; do shift; done
-  grep '^pub const' core/build.blood > "$2"; ls -A > "$BOX/$RUN.source"
+  grep '^pub const' core/build.blood > "$2"; LC_ALL=C ls -A > "$BOX/$RUN.source"
 else mkdir -p "$5/Zonu.iconset"; echo "$6" > "$5/Zonu.iconset/icon"; fi
 END
 cat > "$box/bin/iconutil" <<'END'
