@@ -41,8 +41,7 @@ No milliseconds here: the Mac and the method wouldn't be next to them.
 
 ### Top
 
-Navigation: **Zonu** · Features · Speed · Install · Deutsch · Sound. "Speed" is only there when the speed section is. A phone has no room for Install, and nothing to
-install.
+Navigation: **Zonu** · Features · Speed · Install · Deutsch · Sound. "Speed" is only there when the speed section is.
 
 > # Open in *no time.*
 >
@@ -247,6 +246,7 @@ approved. The rest is waiting for Leonard to read it. How the pages work: [websi
 
 - **zo.nu** and **Zonu** as in English. A to-do is **das To-do**, and you **hakst** it **ab**. Quick Add is **die Schnelleingabe**, the Inbox **der Eingang**, a
   subtask **ein Schritt**, a star **ein Stern**. The app uses the same words.
+- What one clicks is **der Knopf**. **Die Tasten** are those of the keyboard.
 - What macOS says is quoted from the German macOS: Fertig, In den Papierkorb legen, Datenschutz & Sicherheit, Dennoch öffnen.
 - Days are 30. Dezember 2026, times 17:00, and sizes 2.6 MB, with the point that Swiss Macs show.
 - The notes of each version stay in English, and the pages say so.
@@ -254,13 +254,13 @@ approved. The rest is waiting for Leonard to read it. How the pages work: [websi
 | Where | Text |
 | --- | --- |
 | Page title | Zonu: die kleine, schnelle To-do-Liste für den Mac |
-| Meta description | Zonu ist eine kleine, schnelle To-do-Liste für den Mac. Notier aus jeder App, hak ab, und eine Glocke läutet. Gratis, ohne Konto, und alles bleibt auf deinem Mac. |
+| Meta description | Zonu ist eine kleine, schnelle To-do-Liste für den Mac. Notier aus jeder App ein To-do, hak es ab, und eine Glocke läutet. Gratis, ohne Konto, nur auf deinem Mac. |
 | `og:description` | Eine kleine, schnelle To-do-Liste für den Mac. Gratis, ohne Konto, und deine To-dos bleiben auf deinem Mac. |
 | `og:image:alt` | Im Nu offen. Das Fenster von Zonu mit einer To-do-Liste, vor einem See bei Nacht. |
 | JSON-LD description | Eine kleine, schnelle To-do-Liste für den Mac. |
 | Share sheet title | Zonu für den Mac |
-| Releases: title, description | Zonu für den Mac laden · Die aktuelle Version von Zonu für den Mac: wie gross sie ist, was sie braucht, ihre Prüfsumme, der erste Start und alle früheren Versionen. |
-| Changelog: title, description | Neu in Zonu: alle Änderungen · Jede Änderung an Zonu, der To-do-Liste für den Mac, die du bemerken würdest. Die neuste Version steht zuoberst. |
+| Releases: title, description | Zonu für den Mac laden: stabile und Nightly-Versionen. Without a nightly: Zonu für den Mac laden · Die aktuelle Version von Zonu für den Mac: wie gross sie ist, was sie braucht, ihre Prüfsumme, der erste Start und alle früheren Versionen. |
+| Changelog: title, description | Neu in Zonu: alle Änderungen · Zonu, die To-do-Liste für den Mac: jede Änderung, die du bemerken würdest. Die neuste Version steht zuoberst. |
 
 ### Top
 
@@ -281,7 +281,7 @@ On a phone: **Link an deinen Mac schicken**, and below it: Zonu läuft nur auf d
 By hand: **Erledigt klingt gut.** · Drück sie, oder klick! · Tipp mal drauf!
 
 > ☐ Hak das hier ab und hör hin ★
-> ☐ Pflanzen giessen (every week)
+> ☐ Pflanzen giessen (wiederholt sich)
 > ☐ Grosi anrufen (17:00)
 > ☐ Sonnenuntergang anschauen
 
@@ -290,7 +290,7 @@ Alpenmorgen, Föhrennebel, Dünen, Werkbank.
 
 ### Features
 
-> ## Tippe einfach «morgen»
+> ## Tipp einfach «morgen»
 >
 > Schreib «Zahnarzt morgen um 10 Uhr», und Zonu merkt sich Tag und Zeit. «Fenster putzen alle 2 Wochen» kommt von selbst wieder.
 >
@@ -298,20 +298,22 @@ Alpenmorgen, Föhrennebel, Dünen, Werkbank.
 >
 > ## Deine Woche auf einen Blick
 >
-> «Heute» und «Woche» zeigen dir, was ansteht, egal aus welcher Liste. Gib einem To-do einen Stern, damit es oben bleibt. Oder schreib einen #hashtag
+> «Heute» und «Woche» zeigen dir, was ansteht, egal aus welcher Liste. Gib einem To-do einen Stern, damit es oben bleibt. Oder schreib einen #Hashtag
 > dazu: Ein Klick darauf, und du siehst alle anderen, die ihn auch haben.
 >
 > Listen passen in Ordner, und ein To-do ziehst du einfach dorthin, wo du es haben willst. Und wird dein Mac dunkel, wird es Zonu auch.
 >
 > ## Kurz notiert. Weiter im Text.
 >
-> Mitten im Satz fällt dir das Brot ein. Drück **⌃ ⌥ W**, tippe «Brot kaufen morgen», dann die Eingabetaste. Und zurück zu deinem Satz.
+> Mitten im Satz fällt dir das Brot ein. Drück **⌃ ⌥ W**, tipp «Brot kaufen morgen», dann die Eingabetaste. Und zurück zu deinem Satz.
 >
 > Das ist die Schnelleingabe. Sie geht in jeder App und findet deine To-dos auch wieder.
 >
 > ## Flink mit den Tasten
 >
 > To-dos aufschreiben, finden und abhaken, ganz ohne Maus. Keine Animation hält dich länger als 200 Millisekunden auf.
+
+⌘ N Neues To-do · ⌘ L Neue Liste · ⌘ F Suchen · ⌘ D Abhaken
 
 "Weiter im Text" is what one says after an interruption, and here it is meant word for word. The day stands at the end in every example, because 0.2.0 reads
 it only there. In the list to try are Paket abholen and Tisch für sechs reservieren ★.
@@ -331,18 +333,18 @@ it only there. In the list to try are Paket abholen and Tisch für sechs reservi
 > 3. **Erlaub es.** Öffne in den Systemeinstellungen **Datenschutz & Sicherheit**, scroll nach unten und klick auf **Dennoch öffnen**. macOS warnt dich noch
 >    einmal und fragt dann nach deinem Passwort oder nach Touch ID. Danach öffnet sich Zonu wie jede andere App.
 >
-> Die Taste verschwindet nach etwa einer Stunde. Ist sie weg, öffne Zonu noch einmal. [Die Anleitung von Apple]
+> Der Knopf verschwindet nach etwa einer Stunde. Ist er weg, öffne Zonu noch einmal. [Die Anleitung von Apple]
 >
-> **Nur auf deinem Mac.** Deine To-dos liegen dort in einer Datei. Darum gibt es keinen Abgleich, kein Teilen und keine App fürs Handy.
+> **Nur auf deinem Mac.** Deine To-dos liegen dort in einer Datei. Darum gibt es keine Synchronisierung, kein Teilen und keine App fürs Handy.
 >
 > **Lass es laufen.** Erinnerungen und Schnelleingabe gehen nur, solange Zonu läuft. Das Fenster darfst du schliessen, aber mit ⌘ Q ist auch für sie Schluss.
 >
 > **Neues holst du selbst.** Zonu sucht nicht nach neuen Versionen. Gibt es eine, steht sie bei den [Änderungen].
 >
-> **Vorerst auf Englisch.** Menüs und Tasten der App sind im Moment nur englisch. Heute heisst dort Today, und die Schnelleingabe Quick Add. Ein Datum versteht
-> Zonu auch auf Deutsch.
+> **Vorerst auf Englisch.** Menüs und Knöpfe der App sind im Moment noch auf Englisch. «Heute» heisst dort «Today» und die Schnelleingabe
+> «Quick Add». Datum und Zeit versteht Zonu aber auch auf Deutsch.
 
-The last one goes once the app speaks German.
+The last one goes by itself with the first version whose notes say that Zonu speaks German.
 
 ### Releases, changelog, not found
 
@@ -358,7 +360,7 @@ The last one goes once the app speaks German.
 >
 > - **Es kann etwas kaputt sein.** Niemand hat diese Version lange benutzt. Verlass dich nicht auf sie, wenn es darauf ankommt.
 > - **Sie hat ihre eigenen To-dos.** Deine in Zonu bleiben, wo sie sind, und tauchen hier nicht auf.
-> - **Sie hat neben Zonu Platz.** Sie ist eine eigene App. Du kannst beide haben und sie jederzeit wieder wegwerfen. Ihre Schnelleingabe öffnest du mit ⌃⌥⇧W.
+> - **Sie hat neben Zonu Platz.** Sie ist eine eigene App. Du kannst beide haben und die Nightly jederzeit wieder wegwerfen. Ihre Schnelleingabe öffnest du mit ⌃⌥⇧W.
 > - **Ihr Buchzeichen ist blau und läuft spitz zu.** So verwechselst du die beiden im Dock nicht.
 >
 > Im Moment gibt es keine Nightly zum Ausprobieren. Sobald es eine gibt, findest du sie hier.
@@ -367,19 +369,19 @@ The last one goes once the app speaks German.
 >
 > Jede Änderung, die du bemerken würdest, die neuste zuoberst. Die einzelnen Einträge stehen auf Englisch.
 >
-> Zonu sucht nicht selbst nach neuen Versionen. Willst du davon hören, nimm den [englischen Feed](/changelog.xml) in deinen Feedreader auf.
+> Zonu sucht nicht selbst nach neuen Versionen. Willst du davon erfahren, nimm den [englischen Feed](/changelog.xml) in deinen Feedreader auf.
 
 On the page for addresses that don't exist, below the English: Steht nicht auf der Liste: Diese Seite gibt es nicht. [Zu zo.nu auf Deutsch]
 
 ### How it got its name: a draft
 
 **Draft for Leonard. Not approved, and on no page.** Only the English story is approved, so `/de/` has no such section until these words are. To publish them, put the
-section into `site/de/index.html`, take the two "only here" comments out of `site/index.html`, and take out the test "the story in German is a draft".
+section into `site/de/index.html`, take the two "only here" comments out of `site/index.html`, and take the two "draft" comments out here, with the test "the story in German is a draft".
 
 <!-- draft -->
 > Die App hiess zuerst Ding, weil ich den Ton so mochte, wenn ich etwas abhakte. Als sie ein Zuhause brauchte, hatte ich längst eine Adresse, an der ich hing. Nimm den Punkt aus zo.nu, und du hast Zonu.
 >
-> Dass darin «im Nu» mitklingt, ist Zufall. Aber ein schöner, für eine kleine Mac-App, die ich immer noch schneller machen will.
+> Dass darin «im Nu» mitklingt, ist Zufall. Aber ein schöner, für eine kleine Mac-App, die ich immer schneller machen will.
 >
 > Die Glocke habe ich behalten.
 <!-- /draft -->

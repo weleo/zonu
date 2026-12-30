@@ -17,10 +17,10 @@ window.deutsch = (() => {
   const OFFEN = /(?:^|\s)(?:ab|alle|als|am|bis|das|de[mnrs]|die|diese[nr]|eine?|eine[mnr]|für|gegen|guten?|ist|jede[nrs]?|letzte[nrs]?|meine?|mit|nicht|oder|ohne|seit|um|und|vo[mnr]|war|zu[mr])$/i
   // "Training jeden Werktag" and then a time: half of it would be worse than nothing.
   const HALB = /(?:^|\s)(?:jede[nrs]?|alle)(?: \S+){0,2} (?:\S*tage?|mittwoch|wochen?|wochenende|monate?|jahre?|stunden?|minuten?|morgen|abend)$/i
-  const SPANNE = new RegExp(`(?:^|${tage}|\\d\\S*)\\s*[-–—]$`, 'i')
-  // A date that only the app can read, and then a time: "Zahnarzt am 3. Januar um 9".
-  const DATUM = /(?:\d\.|\d-\d\d|\d{4}|januar|februar|märz|april|mai|juni|juli|august|september|oktober|november|dezember|in \S+ (?:monat|jahr)(?:e?n)?)$/i
-  const WOCHENTAG = new RegExp(`(?:^|\\s)(?:${tage})$`, 'i')
+  const SPANNE = new RegExp(`(?:^|${tage}|\\d\\S*)\\s*[-\u2013\u2014]$`, 'i')
+  // A date that only the app can read, and then something this page can: "Zahnarzt am 24.12.27 um 9", "Anruf am Mo um 10".
+  const DATUM = /(?:\d\.\s?(?:\d*\.?\d*|(?:jan|feb|mär|apr|jun|jul|aug|sept?|okt|nov|dez)\.?)|\d[-\/]\d+|\d{4}|januar|februar|märz|april|mai|juni|juli|august|september|oktober|november|dezember|in \S+ (?:tag|woche|monat|jahr)(?:e?n)?)$/i
+  const WOCHENTAG = new RegExp(`(?:^|[\\s-])(?:${tage}|mo|di|mi|do|fr|sa|so)\\.?$`, 'i')
   const zahlen = wort => ZAHLEN.indexOf(wort) + 1 || Number(wort)
 
   return {
@@ -34,9 +34,9 @@ window.deutsch = (() => {
       const year = due.getFullYear() === new Date().getFullYear() ? undefined : 'numeric'
       return due.toLocaleDateString('de-CH', { weekday: 'short', day: 'numeric', month: 'short', year })
     },
-    stands(title, { day, time }) {
+    stands(title) {
       if (OFFEN.test(title) || HALB.test(title) || SPANNE.test(title)) return false
-      return !(day?.named && WOCHENTAG.test(title) || time && !day && DATUM.test(title))
+      return !WOCHENTAG.test(title) && !DATUM.test(title)
     },
     // The same as `phrase` in quick.js.
     phrase(rest, today) {

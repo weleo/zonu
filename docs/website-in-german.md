@@ -8,8 +8,9 @@ Every page is there twice, as plain HTML. People choose by the link at the top. 
 | `site/index.html` | `site/de/index.html` |
 | `site/releases/`, `site/changelog/` | `site/de/releases/`, `site/de/changelog/` |
 | what `tools/pages.blood` writes: `s.lang.say("…", "…")` | the second of the two |
-| the list and Quick Add to try: `site/zonu.js`, `site/quick.js` | their words and dates: `site/deutsch.js`, which only `/de/` loads |
+| the list and Quick Add to try: `site/zonu.js`, `site/quick.js` | their words and dates: `site/deutsch.js`, which only `/de/` loads. `tools/dates.mjs` compares both readers with the app's own tests |
 | `site/fonts/caveat.woff2`, `site/img/preview.jpg` | `caveat-de.woff2`, `preview-de.jpg`, from `art/letters.sh` and `art/pictures.sh` |
+| `site/manifest.webmanifest` | `manifest-de.webmanifest`, so that a kept page starts at `/de/` |
 
 There is one page for addresses that don't exist, because Vercel can only show one. It says so in both languages.
 
@@ -19,7 +20,9 @@ The German is written afresh, not translated word by word. All of it is in [copy
 
 Change both. `./site/stamp.sh` compares the finished pages (`tools/twins.blood`) and publishes nothing if
 
-- a page is missing in one language, or the two have different headings, pictures, buttons or lists
+- a page is missing in one language, or the two have different headings, paragraphs, pictures, links, buttons or labels, or one of them is empty
+- a page loads the words, the preview picture or the manifest of the other language
+- a sentence of a draft is in any finished file. Drafts stand in `copy.md` between `<!-- draft -->` and `<!-- /draft -->`
 - something on the German page is still the English text, also in an `alt` or `aria-label`, or has a ß or “ ”
 - `lang`, `hreflang`, the canonical address, the preview's language or the link to the other language is missing or leads elsewhere
 - another link leads out of the language
@@ -36,11 +39,15 @@ New titles and descriptions also go into `DECIDED` in `tools/seo.blood`.
 - **The notes of each version**, and the feed. The frame of both pages is German, and says so before the notes begin. Each release would otherwise wait for
   a translation, and `CHANGELOG.md`, `releases.json` and the feed would need a second language that has to agree. In the HTML the notes have `lang="en"`.
 - **The pictures of the window**, because the app looks like that. Their `alt` says so.
-- **The app itself**, up to 0.2.0. Until a German version is the current one, `/de/` has the note "Vorerst auf Englisch" and `/de/releases/` a line about it.
+- **The app itself**, up to 0.2.0. `/de/` has the note "Vorerst auf Englisch" for that, and `/de/releases/` a line.
 
 ## Once the app speaks German
 
-1. `GERMAN_SINCE` in `tools/languages.blood` becomes the first stable version with German menus, such as `"0.3.0"`. The two notes then go by themselves,
-   on the day that version is the current one, and come back if it is withdrawn.
-2. Draw the window in German, use those pictures on `/de/` and take "noch auf Englisch" out of their `alt`.
-3. Compare the words with the app's: Eingang, Heute, Woche, Schnelleingabe, Schritte, Stern, and the names of the pictures.
+The two notes go by themselves. The website says that the app is in English until the current version, or one before it, has "Zonu speaks German" in its
+notes, and then "Deutsch und Englisch" beside the download. If that version is withdrawn, the notes are back. A test makes sure that `CHANGELOG.md` has
+those words as soon as the app has `core/words.blood`.
+
+By hand:
+
+1. Draw the window in German, use those pictures on `/de/` and take "hier auf Englisch" out of their `alt`.
+2. Compare the words with the app's: Eingang, Heute, Woche, Schnelleingabe, Schritte, Stern, and the names of the pictures.

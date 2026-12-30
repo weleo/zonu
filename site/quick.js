@@ -23,18 +23,24 @@ const EVERY = new RegExp(`^every (?:(?:(other|[1-9]\\d?) )?(?:(day|week|month|ye
 const AHEAD = /^(?:next (week)|in (a|[1-9]\d?) (day|week)s?)(?= |$)/
 const TIME = /^(?:(at|by) )?(?:(noon)|(\d\d?)(?::([0-5]\d))? ?(am|pm)?)(?= |$)/
 // The date behind one of these belongs to the title: "Prepare for Monday", "Work from 9 to 5pm".
-const OPEN = /(?:^|\s)(?:a|about|after|an|and|are|around|as|at|before|between|each|every|for|from|his|her|is|its|last|my|next|no|not|of|or|our|past|per|since|starting|than|that|the|their|this|through|till|to|until|versus|vs|was|were|when|with|without|your|[&+/=])$/i
+const OPEN = /(?:^|\s)(?:a|about|after|am|an|and|are|around|as|at|before|between|each|every|for|from|his|her|is|its|last|my|next|no|not|of|or|our|past|per|since|starting|than|that|the|their|this|through|till|to|until|versus|vs|was|were|when|with|without|your|[&+/=])$/i
 // "Standup every weekday" and then a time: half of it would be worse than nothing.
 const HALF = /\bevery(?: \S+){0,2} (?:\S*day|weekend|(?:day|week|month|year|hour|minute)s?|morning|afternoon|evening|night)$/i
 const FEAST = new RegExp(`(?:^|\\s)(?:${DAYS.join('|')}|ash|black|bloody|blue|cyber|easter|fat|freaky|good|palm|ruby|super)$`, 'i')
+
+// A date that only the app can read, and then something this page can: "Dentist 3 Jan at 9". Better none than a wrong one.
+const MONTH = '(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*'
+const DATED = new RegExp(`(?:^|\\s)(?:\\d\\S* ${MONTH}(?:,? \\d{4})?|${MONTH}\\.? \\d\\S*(?: \\d{4})?|\\d+[./-]\\d\\S*|next week|${DAYS.join('|')})[.,]?$`, 'i')
+const SHORT = /(?:^|\s)(?:mon|tues?|wed|thu|thurs?|fri|sat|sun)[.,]?$/i
 
 // Whether the words in front of a date can stand without it.
 function stands(title, found) {
   const { day, time, repeat } = found
   if (deutsch && !deutsch.stands(title, found)) return false
   if (OPEN.test(title) || HALF.test(title)) return false
+  if (DATED.test(title) || !day && SHORT.test(title)) return false
   // "Monday - Friday" and "5pm - 6pm" are spans; "Call Mum - tomorrow" isn't one.
-  if (/(?:^|day|\b\d\S*)\s*[-–—]$/i.test(title)) return false
+  if (/(?:^|day|\b\d\S*)\s*[-\u2013\u2014]$/i.test(title)) return false
   if (day?.named && FEAST.test(title)) return false
   // "Buy 2 at 3"
   return !(time?.bare && !day && !repeat && /(?:^|\s)\d\S*$/.test(title))
@@ -51,7 +57,7 @@ function understand(text, now = new Date()) {
     if (!found) continue
     const title = text.slice(0, index).trim()
     const when = title && stands(title.replace(/[,;!]$/, ''), found) && settle(found, now)
-    return when ? { title: title.replace(/\s*[,;:–—-]$/, ''), from: index, ...when } : null
+    return when ? { title: title.replace(/\s*[,;:\u2013\u2014-]$/, ''), from: index, ...when } : null
   }
   return null
 }
