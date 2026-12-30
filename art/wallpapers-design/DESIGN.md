@@ -1,18 +1,25 @@
 # Zonu wallpaper shortlist
 
-Six retained scenes and one open decision. Night lake remains the default. Dusk uses a new ID and temporarily shows A in the app so the candidate can be tried without moving any saved choice. Only one variant will stay if selected.
+Night lake remains the default. Dusk uses ID 14 and now paints the refined left-hand tree from B. The earlier A, B and C studies remain in the review folder only.
 
 ## Dusk / Abendrot · ID 14
 
-| Print | In the app | Composition |
+[Refined B, 1920 × 1200](dusk/dusk.png) · [Original B](dusk/variants/variant-b.png)
+
+The leaning oak has a flared foot and a broken spur. Each bough tapers through unequal forks. Fine twigs support small, irregular fans of leaves, with open sky between the sprays. A lighter wash separates the far hills. The middle keeps B’s open view into the valley.
+
+| Real app window | Short list | Longer list |
 |---|---|---|
-| [A](dusk/variants/variant-a.png) | [Window A](dusk/variants/window-variant-a.png) | Broad old oak on the right, with the last gold showing through the fork. |
-| [B](dusk/variants/variant-b.png) | [Window B](dusk/variants/window-variant-b.png) | Left ridge, wind-bent trunk and crown leaning across a long valley. |
-| [C](dusk/variants/variant-c.png) | [Window C](dusk/variants/window-variant-c.png) | Smaller, almost bare tree below a wide rose sky, with the sun touching a distant hill. |
+| Light, 1180 × 760 pt | [One task](dusk/window-light-short.png) | [Eight open, one completed](dusk/window-light-long.png) |
+| Dark, 1180 × 760 pt | [One task](dusk/window-dark-short.png) | [Eight open, one completed](dusk/window-dark-long.png) |
+
+[Smallest, 900 × 520 pt](dusk/window-minimum.png) · [Wide, 1750 × 620 pt](dusk/window-wide.png)
+
+I checked all six headless captures with the same 1600 × 1000 wall and scratch book. Both size checks have two tasks. The wide crop leaves a gap between the top of the tree and the second row. On a long list the upper crown goes behind the rows while the fork and lower branches remain visible.
 
 The palette comes from the refreshed city print in `02472f3`. Sample colours include #2d2c57 at the top, #713d60, #a1506c and #be6f77 in the mid sky, #fdd599 in the glow and #281935 near the foot. The new painting uses linear-light sky blends, thin clouds, successively darker hills and an irregular fringe of grass. The main limbs are placed by hand. Unequal forks split into finer twigs and broken sprays of leaves.
 
-The three 1920 × 1200 prints share the same 1180 × 760 pt headless window setup, two real task rows, light appearance and a 1600 × 1000 wallpaper. See [Dusk review copies](dusk/b64/MANIFEST.txt) and the [website inventory](dusk/DROPPED-WEBSITE.md). No website changes.
+See [Dusk review copies](dusk/b64/MANIFEST.txt) and the [website inventory](dusk/DROPPED-WEBSITE.md). No website changes.
 
 ## Retained prints
 
@@ -23,7 +30,7 @@ The three 1920 × 1200 prints share the same 1180 × 760 pt headless window setu
 | 3 | [Night lake](scenes/scene-3.png) | See bei Nacht | A softly mottled moon, high wisps and a broken path of light sit over the familiar skyline, fir belt and shore. |
 | 4 | [Dunes](scenes/scene-4.png) | Dünen | Dust catches the low sun. Wind ripples and narrow lit crests separate the four folds of warm sand. |
 | 12 | [Linen](scenes/scene-12.png) | Leinen | Irregular strands of flax catch the light in short slubs over a warm, softly shaded ground. |
-| 13 | [Graphite](scenes/scene-13.png) | Graphit | Fine mineral flecks and faint, broken planes of slate sit over a deep cloudy ground. |
+| 13 | [Graphite](scenes/scene-13.png) | Graphit | Fine mineral grain sits over a soft, cloudy slate ground. |
 
 The four earlier prints remain in [before](before/). Retired IDs 0 and 5, prototype IDs 6–11 and unknown numbers resolve to Night lake (3) when a book opens, when a choice arrives or when a painter is called directly. Both channels use the same book repair. The 680 pt picker shows four tiles above three. The thumbnail array uses dense positions, while the selected value, exports and paint calls use saved IDs. The review names include Swiss German. This checkout’s picker uses English.
 
@@ -31,38 +38,47 @@ The four earlier prints remain in [before](before/). Retired IDs 0 and 5, protot
 
 [Enlarged Linen](crops/centre-12-2x.png) · [Enlarged Graphite](crops/centre-13-2x.png) · [Linen window](windows/linen.png)
 
-The painters now scatter independent marks in continuous space. Each fibre has its own centre, length, direction, bend, width, slub position and strength. Graphite builds cloudy stone from overlapping soft spots at different scales plus broken oblique seams. Both use a separate counter mixer for fine grain. The first byte of each output pixel accumulates tone before colouring, with no extra canvas. No repeating tile or grid of noise samples is involved.
+Linen keeps the accepted short, angled fibres, each with its own length, direction, bend, width and slub. The full and review renders match the previous PNGs byte for byte.
 
-I inspected both old and new lossless 400 × 300 centre crops at 2× nearest neighbour. The committed crops come directly from the 1920 × 1200 singles at (760, 450). The 800 × 600 versions copy each source pixel into a 2 × 2 square. I also inspected the 1800 × 1125 review renders. I see irregular short fibres and soft diagonal stone grain, with no regular mesh.
+Graphite now uses only noise over a soft light gradient. Three independent white-noise streams pass through horizontal and vertical exponential filters with lengths of about 125, 24 and 5 pixels at 1000 px height. Two further independent samples supply triangular grain. The painter has no cell centres, texture tiles or stamped marks. Three floats per column hold its state.
 
-| Single, compared with 02472f3 | Strongest off-centre luma | Strongest axis luma | Strongest off-centre edge |
-|---|---:|---:|---:|
-| [Linen](crops/centre-12.png) | 5.08× → 4.15× | 4.08× → 3.44× | 5.13× → 4.37× |
-| [Graphite](crops/centre-13.png) | 5.10× → 4.45× | 3.10× → 3.06× | 4.29× → 4.34× |
+### Graphite measurements
 
-These are peak magnitudes relative to the local median. Use sRGB luma (0.2126 R + 0.7152 G + 0.0722 B) and separately its absolute x and y first differences. Subtract the mean, apply a separable Hann window, take the 2D FFT before enlargement and search frequencies ≥ 0.02 cycles/pixel. The reference is a 15 × 15 neighbourhood excluding its inner 5 × 5. The edge column gives the larger of the two edge maxima.
+I inspected the old and new lossless 400 × 300 centre crops at 2× nearest neighbour, including a contrast-amplified view. The [source crop](crops/centre-13.png) begins at (760, 450) on the 1920 × 1200 print. The [enlargement](crops/centre-13-2x.png) copies each pixel into a 2 × 2 square. I also inspected the crop from the direct 1800 × 1125 review render. I see soft cloud and fine grain without a staggered diamond pattern.
 
-The old singles shared the strongest luma bin (84, 114). The new maxima at (56, −19) and (65, 9) are off-axis and do not coincide. No sharp common peak or series of grid harmonics stands out. The slight increase in Graphite’s edge maximum is off-axis. At the previous review size of 1800 px, the strongest lossless luma peaks fall from 5.78× to 4.24× and 5.43× to 4.73× respectively. JPEG quality 99 introduced axial edge peaks up to 8.00×, so the material reviews and crops use lossless PNG.
+| 400 × 300 lossless crop, before enlargement | Previous Graphite (6dc7d28) | Refined |
+|---|---:|---:|
+| Largest normalised autocorrelation outside the origin | 0.6056 at (1, 0) | 0.2657 at (0, −1) |
+| Largest separate local maximum outside the origin | 0.2853 at (31, 0) | 0.2370 at (0, −7) |
+| Largest nonzero correlation after removing the lighting slope | 0.4534 | 0.0754 |
+| Largest separate local maximum after removing the slope | 0.1077 at (22, −14) | 0.0620 at (5, 0) |
+| Strongest off-centre FFT magnitude relative to local background | 4.45× at (65, 9) | 4.34× at (17, −80) |
+
+Autocorrelation uses mean-subtracted sRGB luma (0.2126 R + 0.7152 G + 0.0722 B). Invert the squared FFT magnitudes, divide by the zero-lag value and search all nonzero circular shifts. The first row includes neighbouring pixels in the central lobe. Separate peaks must also exceed or equal their eight neighbours. For the additional slope check, subtract the least-squares plane before computing correlation. The largest separate peak then falls from a diagonal lag to 0.062 at a short horizontal lag. I found no recurring family of diamond peaks. These statistics describe the sampled crops.
+
+For the magnitude check use the same luma, subtract the mean, apply a separable Hann window and scan frequencies ≥ 0.02 cycles/pixel. Divide each magnitude by the median of its 15 × 15 neighbourhood excluding the inner 5 × 5. The separate 1800 px review PNGs give 4.73× → 4.41× for Graphite.
+
+High-quality JPEGs are available for [Linen](review/scene-12.jpg) and [Graphite](review/scene-13.jpg). Both use quality 100 at 1800 × 1125. Use the lossless PNGs for texture judgement. The Graphite JPEG still shows a weak eight-pixel signal in its vertical edge spectrum.
 
 The Linen light-mode bar uses a darker backing, leaving the wallpaper untouched. Its Add hint measured **8.12∶1**, previously 4.86∶1. For each x from 518 through 838, compare the brightest stroke at y=128…158 with the bar at y=119 using linearised sRGB relative luminance and a 0.05 offset. Take the 90th percentile. This estimates strong strokes in this capture. Antialiasing and font choices affect individual pixels.
 
 ## Provisional release cost
 
-One arm64 release comparison at the decision point. Current main (`72c12c9`) contains backup work absent from this branch. The common base (`7855174`) is the better measure of wallpaper cost alone.
+Historical arm64 release comparison from `6dc7d28`, before refining B and replacing Graphite. No release profiling was repeated. The main checkout at that point (`72c12c9`) contains backup work absent from this branch. The common base (`7855174`) is the better measure of wallpaper cost alone.
 
-| Bytes | Common base, earlier reading | Current main | Design branch |
+| Bytes | Common base, earlier reading | Main then | Design then |
 |---|---:|---:|---:|
 | Release executable | 4,386,161 | 4,518,993 | 4,435,889 |
 | gzip -9nc | 2,203,647 | 2,277,301 | 2,235,125 |
 | Estimated compressed download | 2,636,599 | 2,710,253 | 2,668,077 |
 
-The design executable is 83,104 bytes smaller than current main and 49,728 bytes larger than its own base. The estimated download is 42,176 bytes below current main. Budget **+31,478 bytes** for the wallpapers on an otherwise equivalent build, or approximately **2,741,731 bytes** with current main’s other changes. The estimate adds compressed executable differences to the 0.2.0 manifest’s DMG size. Packaging and signing may change it. No DMG was made. Only the Blood painters ship. Their combined source including the catalogue is 47,475 bytes.
+The measured design executable was 83,104 bytes smaller than that main build and 49,728 bytes larger than its own base. The estimated download is 42,176 bytes below the measured main build. Budget **+31,478 bytes** for the wallpapers on an otherwise equivalent build, or approximately **2,741,731 bytes** with the measured main build’s other changes. The estimate adds compressed executable differences to the 0.2.0 manifest’s DMG size. Packaging and signing may change it. No DMG was made. Only the Blood painters ship. Their combined source including the catalogue is 48,934 bytes after the refinements.
 
 One sample of macOS physical footprint per scratch launch, 2.5 seconds after starting each release executable on its default window, gave 90,178,568 bytes (86.00 MiB) on main and 87,639,072 bytes (83.58 MiB) here. This is a single observation on different code bases. The predictable saving is the 1.566 MiB of previously permanent previews.
 
 ## Memory and framing
 
-Keep one 1600 × 1000 wall, painted on the launch fork. Only the selected scene paints at launch. Opening the picker adds seven 216 × 126 RGBA previews of 108,864 bytes each, totalling 0.727 MiB. Dismissal releases all seven. Only one preview is painted at a time. The two materials use no separate scratch array. At width 1600 the tree uses 32,000 bytes of hill profiles, Night lake 38,400 bytes and Dunes up to 243,200 bytes.
+Keep one 1600 × 1000 wall, painted on the launch fork. Only the selected scene paints at launch. Opening the picker adds seven 216 × 126 RGBA previews of 108,864 bytes each, totalling 0.727 MiB. Dismissal releases all seven. Only one preview is painted at a time. Linen uses no separate scratch array. Graphite uses 19,200 bytes at width 1600. At width 1600 the tree uses 32,000 bytes of hill profiles, Night lake 38,400 bytes and Dunes up to 243,200 bytes.
 
 | Resolution | Wall MiB | Lake scratch | Max scratch | Wall + picker | Change with picker |
 |---|---:|---:|---:|---:|---:|
@@ -73,7 +89,7 @@ Keep one 1600 × 1000 wall, painted on the launch fork. Only the selected scene 
 | 6016 × 3384 native 6K | 77.660 | 0.138 | 0.872 | 78.387 | 156.919 |
 | 6016 × 3760 proof | 86.289 | 0.138 | 0.872 | 87.016 | 174.177 |
 
-The last column includes the old texture, new CPU output, maximum scratch and previews. A driver may retain the old texture through upload and add a further wall temporarily. The table excludes compositor caches, backing stores and allocator overhead. The image covers the page around the subject. Tall views anchor the lake at 65.625% and provisional A at 69%. Wide views crop the lake vertically around 31% and other scenes around 52%.
+The last column includes the old texture, new CPU output, maximum scratch and previews. A driver may retain the old texture through upload and add a further wall temporarily. The table excludes compositor caches, backing stores and allocator overhead. The image covers the page around the subject. Tall views anchor the lake at 65.625% and Dusk at 33%. Wide views crop the lake vertically around 31%, Dusk around 59% and other scenes around 52%.
 
 ### Options
 
@@ -83,7 +99,7 @@ The last column includes the old texture, new CPU output, maximum scratch and pr
 
 ## Next decision
 
-Choose A, B or C, or keep the six. Then refine the selected tree only, finalise the framing and picker, and remove unused variant paths. Website work, localisation and release checks remain separate.
+Leonard can judge the refined Dusk and the two materials in this review. Website work, localisation and release checks remain separate.
 
 ## Reproduction and provenance
 
@@ -93,9 +109,9 @@ The original four landscapes come from Zonu at `7855174`. The lake builds on Ast
 tmp=$(mktemp -d)
 export ZONU_HOME="$tmp/stable" ZONU_NIGHTLY_HOME="$tmp/nightly"
 mkdir -p "$ZONU_HOME" "$ZONU_NIGHTLY_HOME"
-blood run --release zonu.proofs.main -- "$tmp/variants" dusk
+blood run --release zonu.proofs.main -- "$tmp/dusk" dusk
 blood run --release zonu.proofs.main -- "$tmp/windows" linen
 blood run --release zonu.plates.main -- "$tmp/materials" materials
 ```
 
-See the [main manifest](b64/MANIFEST.txt) and [variant manifest](dusk/b64/MANIFEST.txt). Join matching parts in filename order, decode base64 once and compare byte count and SHA-256. The two full material review PNGs are rendered directly at 1800 × 1125. Their numbering starts at 000. Other files start at 00.
+See the [main manifest](b64/MANIFEST.txt) and [Dusk manifest](dusk/b64/MANIFEST.txt). Join matching parts in filename order, decode base64 once and compare byte count and SHA-256. The two full material review PNGs are rendered directly at 1800 × 1125. The PNG and JPEG material singles start at part 000. All other files start at 00.
