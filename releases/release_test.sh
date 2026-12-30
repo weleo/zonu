@@ -1,7 +1,7 @@
 #!/bin/bash
 # Tries release.sh, site/deploy.sh and nightly/run.sh in everything that may go wrong: ./releases/release_test.sh [NAME]
 # Nothing real is touched. The repository, GitHub, the website, Vercel, the compiler and the app are stand-ins in a
-# scratch folder, and only the keeper of the list is the real one.
+# scratch folder. The keeper, verifier and Apple Archive are real.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 here=$PWD
@@ -9,11 +9,21 @@ top=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$top"' EXIT
 [ -n "${KEEPER:-}" ] || { KEEPER=$top/keeper; blood build zonu.release.main -o "$KEEPER" > "$top/log" 2>&1 || { cat "$top/log"; exit 1; }; }
 export KEEPER
+# Compile once before the stand-ins take over. Only test keys, in this private
+# scratch directory outside every test repository. No production signer here.
+if [ -z "${TEST_VERIFIER:-}" ]; then
+  export TEST_VERIFIER=$top/verifier TEST_SIGNER=$top/signer
+  swiftc -target arm64-apple-macosx15.0 tools/update_key.swift -o "$TEST_VERIFIER" || exit 1
+  swiftc releases/test-key.swift -o "$TEST_SIGNER" || exit 1
+fi
 
 # ---- Stand-ins ----
 
 bin=$top/bin; mkdir "$bin"
 tool() { { echo '#!/bin/bash'; cat; } > "$bin/$1"; chmod +x "$bin/$1"; }
+tool swiftc <<< 'cp "$TEST_VERIFIER" "${!#}"'
+tool otool <<< 'if [ -f "$W/http" ]; then echo "http://localhost"; fi'
+tool nm <<< 'echo " T _up_get"; if [ -f "$W/trial" ]; then echo " T _up_die"; fi'
 tool blood <<END
 case "\$1 \${2:-}" in
   "run zonu.release.main") shift 3; exec "$KEEPER" "\$@" ;;
@@ -54,6 +64,8 @@ case $1 in
     [ ! -f "$W/no_upload" ] || { echo "Error: pretend failure" >&2; exit 1; }
     id=$(($(ls "$W/web" | sort -n | tail -1) + 1)); cp -R . "$W/web/$id"; rm -rf "$W/web/$id/.vercel"
     [ ! -f "$W/first_in_front" ] || [ -f "$W/current" ] || echo $id > "$W/current"
+    [ ! -f "$W/lose_feed" ] || rm -rf "$W/web/$id/updates"
+    [ ! -f "$W/lose_archive" ] || rm -f "$W/web/$id/downloads/"*.aar
     [ ! -f "$W/lose" ] || rm -rf "$W/web/$id/downloads"
     echo "https://zonu-$id-somebody.vercel.app"
     if [ -f "$W/wait" ]; then touch "$W/waiting"; for ((i = 0; i < 400; i++)); do [ -f "$W/wait" ] || break; sleep 0.05; done; fi ;;
@@ -62,6 +74,7 @@ case $1 in
       jq -n --arg f "$f" --arg s "$(shasum "$f" | cut -d ' ' -f 1)" 'reduce ($f | split("/") | reverse[1:][]) as $d ({type: "file", name: ($f | split("/") | last), uid: $s}; {type: "directory", name: $d, children: [.]})'
     done | jq -s '[{type: "directory", name: "src", children: .}]' ;;
   promote) id=${2#https://zonu-}; echo "${id%%-*}" > "$W/current"
+    [ ! -f "$W/lose_after" ] || rm -f "$W/web/$(cat "$W/current")/updates/stable.txt"
     [ ! -f "$W/kill_after" ] || { rm "$W/kill_after"; kill -9 "$(cat "$W/pid")"; sleep 0.2; }
     [ ! -f "$W/unwell_after" ] || mv "$W/unwell_after" "$W/unwell" ;;
 esac
@@ -74,7 +87,10 @@ END
 tool codesign <<'END'
 case "$1 $2" in
   "-d --entitlements") cat "$W/entitlements" 2>/dev/null || true ;;
-  -d*" "*) echo "Identifier=$(plutil -extract CFBundleIdentifier raw "${!#}/Contents/Info.plist")" >&2
+  -d*" "*) if [ "$1" = -dvv ] && { [[ ${!#} = *.dylib ]] || [ -d "${!#}/Contents/Frameworks" ]; }; then
+      printf 'flags=0x10000(runtime)\nTimestamp=today\nTeamIdentifier=TEAM123456\n' >&2; exit 0
+    fi
+    echo "Identifier=$(plutil -extract CFBundleIdentifier raw "${!#}/Contents/Info.plist")" >&2
     if [ "$1" = -dvv ]; then
       if [ -f "$W/signature" ]; then cat "$W/signature"
       elif [ -s "${!#}/Contents/signed" ]; then printf 'CodeDirectory v=20500 size=9 flags=0x10000(runtime) hashes=9+7 location=embedded\nTimestamp=30 Dec 2026 at 12:00:00\nTeamIdentifier=TEAM\n'
@@ -90,7 +106,8 @@ case "$1 $2" in
     echo "{\"id\":\"submission-1\",\"status\":\"$(cat "$W/apple" 2>/dev/null || echo Accepted)\"}" ;;
   "notarytool log") echo "the reasons Apple gives" ;;
   "stapler staple") [ ! -f "$W/no_ticket" ] || exit 65; echo "ticket from Apple" >> "$3" ;;
-  "stapler validate") [ "$(tail -n 1 "$3" | tr -d '\0')" = "ticket from Apple" ] || { echo "does not have a ticket stapled to it" >&2; exit 65; } ;;
+  "stapler validate") if [ -d "$3" ]; then [ -f "$3/Contents/ticket" ] && [ ! -f "$W/no_app_ticket" ]; exit; fi
+    [ "$(tail -n 1 "$3" | tr -d '\0')" = "ticket from Apple" ] || { echo "does not have a ticket stapled to it" >&2; exit 65; } ;;
 esac
 END
 tool spctl <<'END'
@@ -101,6 +118,7 @@ tool lipo <<< 'echo arm64'
 tool vtool <<< 'echo "    minos 15.0"'
 tool sandbox-exec <<< 'shift 2; exec "$@"'
 tool git <<'END'
+if [ "$1" = archive ] && [ -f "$W/watch_archive" ]; then touch "$W/archived"; fi
 # Pushing to main can be made to fail, before or after it arrived there.
 if [ "$1" = push ] && [ -f "$W/no_push" ]; then exit 17; fi
 /usr/bin/git "$@"; code=$?
@@ -124,6 +142,20 @@ echo "${ZONU_SIGN:-}" | grep . > "$at/signed" || true; cp mac/app "$at/MacOS/$pr
 jq -n --arg id $id --arg name "$name" --arg v "$ZONU_VERSION" --arg b "$ZONU_BUILD" --arg c "$1" --arg m "$ZONU_COMMIT" --arg p $program \
   "{CFBundleIdentifier: \$id, CFBundleDisplayName: \$name, CFBundleShortVersionString: (\$v | split(\"-\")[0]), CFBundleVersion: \$b, ZonuVersion: \$v, ZonuChannel: \$c, ZonuCommit: \$m, CFBundleExecutable: \$p}" > "$at/i.json"
 plutil -convert xml1 -o "$at/Info.plist" "$at/i.json"; rm "$at/i.json"
+if [ -s "$at/signed" ] && [[ $ZONU_VERSION != 0.[012].* ]]; then
+  keys=releases/updates/$1.keys
+  mkdir "$at/Frameworks"
+  echo library > "$at/Frameworks/libzonu-update-$ZONU_BUILD.dylib"
+  plutil -insert ZonuUpdateKey -string "$(head -1 "$keys")" "$at/Info.plist"
+  plutil -insert ZonuRecoveryKey -string "$(tail -1 "$keys")" "$at/Info.plist"
+  plutil -insert ZonuUpdateTeam -string TEAM123456 "$at/Info.plist"
+  plutil -insert ZonuBuildTime -string "$(date +%s)" "$at/Info.plist"
+  plutil -insert LSMinimumSystemVersion -string 15.0 "$at/Info.plist"
+  if [ -n "${ZONU_NOTARY:-}" ]; then touch "$W/bundle-sent" "$at/ticket"; fi
+  if [ -f "$W/link" ]; then ln -s signed "$at/link"; fi
+  cp -R "build/x/$name.app" build/
+  if [ -f "$W/other" ]; then echo changed >> "$at/stamp"; fi
+fi
 ln -s /Applications build/x/Applications
 tar -cf "build/$image.dmg" -C build/x .'
 
@@ -145,7 +177,7 @@ world() {
   # A stable publish runs these stand-ins so a trial can never start the suite again.
   printf '#!/bin/bash\nexit 0\n' | tee mac/bundle_test.sh > releases/release_test.sh
   chmod +x mac/bundle_test.sh releases/release_test.sh
-  cp "$here"/site/{deploy.sh,stamp.sh,vercel.json} site/; cp -R "$here"/releases/{release.sh,shared.sh,fetch.sh,nightly} releases/
+  cp "$here"/site/{deploy.sh,stamp.sh,vercel.json} site/; cp -R "$here"/releases/{release.sh,shared.sh,archive.sh,feeds.sh,deploy-updates.sh,fetch.sh,nightly} releases/
   printf '<p>Version 0.0.0 · 0.0 MB</p>\n<!-- checksum: -->\n' > site/index.html; echo Licence | tee LICENSE > THIRD_PARTY_NOTICES.md; touch site/style.css site/zonu.js site/quick.js CHANGELOG.md core/build.blood
   printf '/build/\n.vercel\n' > .gitignore; echo "$app" > mac/app; echo "$bundle" > mac/bundle.sh; chmod +x mac/bundle.sh
   jq -n '{LSMinimumSystemVersion: "15.0"}' > mac/i.json; plutil -convert xml1 -o mac/Info.plist mac/i.json
@@ -186,7 +218,7 @@ yes() { # WHAT COMMAND…
 }
 no() { local what=$1; shift; if "$@" > /dev/null 2>&1; then echo "  NOT: $what" >&2; bad=1; fi; }
 same() { if [ "$2" != "$3" ]; then echo "  $1: \"$2\", not \"$3\"" >&2; bad=1; fi; }
-says() { grep -qF -- "$1" "$W/log" || { echo "  doesn't say \"$1\"" >&2; bad=1; }; }
+says() { grep -qF -- "$1" "$W/log" || { echo "  doesn't say \"$1\"" >&2; tail -6 "$W/log" >&2; bad=1; }; }
 # What has to be true whenever nothing is half done.
 sound() {
   same "record online" "$(web releases.json | jq -c '[.lastBuild, .latest, .releases[].version]')" "$(main | jq -c '[.lastBuild, .latest, .releases[].version]')"; yes "record online" cmp <(web releases.json) <(main)
@@ -249,6 +281,31 @@ try_main_moved() {
   no "over somebody's push" release publish nightly; says "Nothing was published"; same online "$(latest nightly)" null
   git pull -q origin main; yes "then it works" release publish nightly; sound
 }
+try_stable_gate() {
+  # Fail either stand-in on demand, without changing the checkout after tagging.
+  printf '#!/bin/bash\n[ ! -f "$W/fail-bundle" ]\n' > mac/bundle_test.sh
+  printf '#!/bin/bash\n[ ! -f "$W/fail-release" ]\n' > releases/release_test.sh
+  package 0.2.0
+  touch "$W/no_upload"
+  no "finishes without upload" release publish stable v0.2.0
+  says "not online yet"
+  rm "$W/no_upload"
+  local head=$(head_of_main) attempts=$(uploads)
+  touch "$W/fail-bundle" "$W/fail-release"
+  no "resumes with broken bundle tests" release publish stable v0.2.0
+  says "Bundle tests failed"
+  yes "dry resume skips suites" release publish stable v0.2.0 --dry-run
+  rm "$W/fail-bundle"
+  no "resumes with broken release trials" release publish stable v0.2.0
+  says "Release trials failed"
+  same "unchanged record" "$(head_of_main)" "$head"
+  same "no further upload" "$(uploads)" "$attempts"
+  same "still online" "$(latest stable)" 0.1.0
+  rm "$W/fail-release"
+  yes "resumes after both pass" release publish stable v0.2.0
+  same "record resumed" "$(latest stable)" 0.2.0
+  sound
+}
 try_upload_refused() {
   change; touch "$W/no_upload"; no "says it's done" release publish nightly; says "not online yet"; same online "$(latest nightly)" null
   no "says there's nothing to do" release publish nightly
@@ -309,6 +366,17 @@ try_lost_files() {
 }
 try_fetches_back() { change; yes "nightly" release publish nightly; rm -rf "$W/store/dmg"; change; yes "without the copies" release publish nightly; sound; same "copies again" "$(ls "$W/store/dmg" | wc -l | tr -d ' ')" 3; }
 # Only what is recorded on GitHub's main goes online, whoever calls and with whatever commit.
+try_live_commit() {
+  local other value
+  other=$(git commit-tree HEAD^{tree} -p HEAD -m Local) || exit 1
+  touch "$W/watch_archive"
+  for value in HEAD "$other"; do
+    echo "$value" > "$W/web/1/commit.txt"
+    if ./site/deploy.sh --as-live --dry-run > "$W/log" 2>&1; then bad=1; fi
+    says "Invalid live commit."
+    no "archived pages" test -f "$W/archived"
+  done
+}
 try_at_unrecorded() {
   package 0.2.0; release build stable v0.2.0; cp "$W"/store/builds/0.2.0/*.dmg "$W/store/dmg/"
   # A branch that lists a stable version nobody released, then the same list committed right on top of main.
@@ -468,7 +536,7 @@ try_notarised() {
   same "sent" "$(grep submit "$W/xcrun.log" | sed 's|/.*/||')" "notarytool submit Zonu-0.2.0.dmg --keychain-profile profile --wait --output-format json"; same tickets "$(asked "stapler staple")" 1
   yes "looks at it later" release verify stable v0.2.0; says "Notarised by Apple"
   # Built, and taken again: Apple isn't asked twice.
-  change; yes "a nightly" release build nightly; yes "goes out" release publish nightly; says "Built already"; same "sent" "$(asked "notarytool submit")" 2; sound
+  package 0.2.1; yes "a nightly" release build nightly; yes "goes out" release publish nightly; says "Built already"; same "sent" "$(asked "notarytool submit")" 2; sound
   unset ZONU_SIGN ZONU_NOTARY; rm "$W/xcrun.log"; yes "without them it's only compared" release verify stable v0.2.0
   package 0.3.0; yes "without them, later" release publish stable v0.3.0; no "asks Apple without being told to" [ -f "$W/xcrun.log" ]
   export ZONU_SIGN=x ZONU_NOTARY=profile; no "one that never had a ticket" release verify stable v0.3.0; says "has no ticket from Apple"
@@ -534,6 +602,7 @@ try_arguments() {
   for args in "publish stable v0.2.0 --dryrun" "publish stable v0.2.0 --push" "rollback stable --dryrun" "rollback stable" "publish stable v0.2.0 v0.2.1" "publish nightly v0.2.0" "publish stable" "publish stable 0.2" "publish" "" "-n publish nightly" "publish nightly dry-run"; do
     no "takes: $args" release $args
   done
+  no "trial without dry run" ./site/deploy.sh --trial stable unused
   no "deploy --dryrun" ./site/deploy.sh --dryrun; no "deploy with a word" ./site/deploy.sh now; no "run.sh with a word" ./releases/nightly/run.sh --dry-run
   same uploads "$(uploads)" 0; no "a store" [ -d "$W/store/builds" ]; same online "$(latest stable)" 0.1.0
 }
@@ -557,7 +626,7 @@ try_retention() {
   same nightlies "$(main | jq '[.releases[] | select(.channel == "nightly")] | length')" 7
   same "images kept" "$(ls "$W/store/dmg" | wc -l | tr -d ' ')" 8; same "builds kept" "$(ls "$W/store/builds" | wc -l | tr -d ' ')" 0; sound
   # A patch for the stable version doesn't lead nightlies backwards.
-  local before=$(latest nightly); package 0.1.2; yes "patch" release publish stable v0.1.2; change; yes "nightly after it" release publish nightly; sound
+  local before=$(latest nightly); package 0.1.2; checked_release publish stable v0.1.2 || return; change; checked_release publish nightly || return; sound
   no "the pointer stayed" [ "$(latest nightly)" = "$before" ]
 }
 # What tools/final.blood and tools/seo.blood find in the finished website stops everything, whoever publishes.
@@ -569,6 +638,335 @@ try_unsound_website() {
 }
 try_checks_fail() { change; touch "$W/tests_fail"; no "goes out untested" release publish nightly; same online "$(latest nightly)" null; same uploads "$(uploads)" 0; }
 
+updates() {
+  export ZONU_SIGN="Developer ID Application: NAME (TEAM123456)" ZONU_NOTARY=profile ZONU_LAUNCH=8
+  mkdir -p releases/updates "$HOME/Applications/Zonu Update Key.app/Contents/MacOS"
+  cp "$TEST_SIGNER" "$HOME/Applications/Zonu Update Key.app/Contents/MacOS/update-key"
+  for c in stable nightly; do "$TEST_SIGNER" fixture "$c" "releases/updates/$c.keys" || exit 1; done
+  package 0.3.0
+}
+feed() { web "updates/$1.txt" | tail -n +2; }
+checked_release() {
+  if ! release "$@"; then tail -20 "$W/log" >&2; bad=1; return 1; fi
+}
+served_feed() {
+  local path=updates/$1.txt
+  yes "serves the record's $1 feed" cmp <(web "$path") <(git -C "$W/origin.git" show "main:releases/$path")
+  yes "valid $1 signature" "$TEST_VERIFIER" verify "releases/updates/$1.keys" "$W/web/$(cat "$W/current")/$path"
+  same "offer and ledger" "$(feed "$1" | jq -r .offer.version)" "$(latest "$1")"
+  same "archive digest" "$(web "downloads/$(feed "$1" | jq -r '.offer.url | split("/") | last')" | shasum -a 256 | cut -d ' ' -f 1)" "$(feed "$1" | jq -r .offer.sha256)"
+}
+try_updates() {
+  updates
+  checked_release publish stable v0.3.0 --dry-run || return
+  no "uses the signer in a dry run" test -f "$W/sign-called"
+  no "sends the dry app to Apple" test -f "$W/bundle-sent"
+  no "signs the rehearsal with release keys" "$TEST_VERIFIER" verify releases/updates/stable.keys build/site/updates/stable.txt
+  touch "$W/unsound"
+  no "publishes with broken pages" release publish stable v0.3.0
+  no "signs before website tests pass" test -f "$W/sign-called"
+  rm "$W/unsound"
+  checked_release publish stable v0.3.0 || return
+  served_feed stable; sound
+  says "Sign Zonu stable 0.3.0 (build $(feed stable | jq .offer.build), SHA-256 $(feed stable | jq -r '.offer.sha256[:12]')"
+  feed stable > "$W/body"
+  no "wrong channel prompt" "$TEST_VERIFIER" summary nightly "$W/body"
+  feed stable | jq '.offer.version += "\nSign something else"' > "$W/body"
+  no "untrusted prompt text" "$TEST_VERIFIER" summary stable "$W/body"
+  local pages=$(web commit.txt) first=$(feed stable | jq .issued)
+  yes "both in one commit" git diff --quiet origin/main^ origin/main -- . ':!releases/releases.json' ':!releases/updates/stable.txt'
+  checked_release verify stable v0.3.0
+  change
+  checked_release refresh stable --recovery=/Volumes/Test || return
+  same "refresh retains pages" "$(web commit.txt)" "$pages"
+  yes "time increased" test "$(feed stable | jq .issued)" -gt "$first"
+  served_feed stable
+  package 0.3.1; checked_release publish stable v0.3.1 || return
+  pages=$(web commit.txt); local build=$(feed stable | jq .offer.build)
+  change; checked_release rollback stable v0.3.1 || return
+  same "rollback retains pages" "$(web commit.txt)" "$pages"
+  served_feed stable; same "fallback" "$(latest stable)" 0.3.0
+  same "withdrawn build" "$(feed stable | jq -c .withdrawn)" "[$build]"
+  checked_release rollback stable v0.3.0 || return
+  says "Sign Zonu stable with no update offer"
+  same "legacy fallback" "$(feed stable | jq -c .offer)" null
+  same "both withdrawn" "$(feed stable | jq '.withdrawn | length')" 2
+  same "human download" "$(latest stable)" 0.1.0
+  sound
+}
+try_update_nightly() {
+  # Simulate the live checkout from before signed updates and its strict reader.
+  git rm -q releases/feeds.sh
+  sed -i '' '/^out=build/i\
+jq -e '"'"'all(.releases[]; has("update") | not)'"'"' releases/releases.json >/dev/null
+' site/stamp.sh
+  git commit -qam Legacy; git rev-parse HEAD > "$W/web/1/commit.txt"
+  git restore --source=HEAD^ releases/feeds.sh site/stamp.sh
+  updates
+  local pages=$(web commit.txt)
+  checked_release publish nightly || return
+  says "Sign Zonu nightly $(latest nightly) (build $(feed nightly | jq .offer.build), SHA-256 $(feed nightly | jq -r '.offer.sha256[:12]')"
+  served_feed nightly; same "pages stay" "$(web commit.txt)" "$pages"
+  checked_release publish stable v0.3.0 || return
+  served_feed stable; served_feed nightly
+  pages=$(web commit.txt)
+  change; checked_release publish nightly || return
+  local bad_night=$(latest nightly) build=$(feed nightly | jq .offer.build)
+  checked_release rollback nightly "$bad_night" || return
+  same "nightly rollback retains pages" "$(web commit.txt)" "$pages"
+  served_feed stable; served_feed nightly
+  same "nightly withdrawn" "$(feed nightly | jq -c .withdrawn)" "[$build]"
+  checked_release publish nightly
+  says "Nothing new on main"
+  rm -rf "$W/store/dmg"; checked_release refresh nightly || return
+  served_feed nightly
+  yes "website alone" ./site/deploy.sh
+  served_feed stable; served_feed nightly
+  checked_release rollback nightly "$(latest nightly)" || return
+  same "first signed Nightly can be withdrawn" "$(feed nightly | jq -c .offer)" null
+  same "no nightly alias" "$(latest nightly)" null
+  no "still available at alias" web Zonu-Nightly.dmg
+}
+try_update_checks() {
+  updates
+  ZONU_NOTARY= no "no notary" release publish stable v0.3.0
+  ZONU_SIGN="Developer ID Application: NAME (WRONG12345)" no "wrong team" release build stable v0.3.0
+  says "Team is"
+  rm -rf "$W/store/builds"
+  touch "$W/link"; no "links" release build stable v0.3.0; rm "$W/link"
+  touch "$W/other"; no "different apps" release build stable v0.3.0; rm "$W/other"
+  rm -rf "$W/store/builds"
+  checked_release build stable v0.3.0 || return
+  touch "$W/http"; no "HTTP exception" release verify stable v0.3.0; says "Trial update"; rm "$W/http"
+  touch "$W/trial"; no "trial library" release verify stable v0.3.0; says "Trial update"; rm "$W/trial"
+  touch "$W/no_app_ticket"; no "missing app ticket" release verify stable v0.3.0; says "archived app has no ticket"; rm "$W/no_app_ticket"
+  echo com.apple.security.cs.disable-library-validation > "$W/entitlements"
+  no "entitlements" release verify stable v0.3.0; says "no entitlements"; rm "$W/entitlements"
+  echo x >> "$W/store/builds/0.3.0/Zonu-0.3.0.aar"
+  no "bad archive" release publish stable v0.3.0; says "Archive size"
+  no "ever signed" test -f "$W/sign-called"
+  same uploads "$(uploads)" 0
+}
+try_update_upload() {
+  updates
+  touch "$W/lose_feed"; no "missing uploaded feed" release publish stable v0.3.0; says "updates/stable.txt didn't arrive"
+  rm "$W/lose_feed"; touch "$W/lose_archive"
+  no "missing uploaded archive" release publish stable v0.3.0; says "Zonu-0.3.0.aar didn't arrive"
+  rm "$W/lose_archive"; touch "$W/lose_after"
+  no "missing live feed" release publish stable v0.3.0; says "Not online as recorded"
+  rm "$W/lose_after"; checked_release publish stable v0.3.0 || return; served_feed stable
+  git pull -q --ff-only origin main; local earlier=$(git rev-parse HEAD)
+  checked_release refresh stable || return
+  no "an older refresh with the same ledger" ./site/deploy.sh --at "$earlier"
+  no "stale feed even in rehearsal" ./site/deploy.sh --dry-run --at "$earlier"
+  git pull -q --ff-only origin main
+  echo changed >> releases/updates/stable.txt; change
+  no "changed signed bytes" ./site/deploy.sh
+  feed stable | jq -c '.offer = null | .issued += 1 | .expires += 1' > "$W/fake"
+  "$TEST_SIGNER" sign stable unused "$W/fake" releases/updates/stable.txt; change
+  no "signed but different from ledger" ./site/deploy.sh
+}
+try_update_rotation() {
+  updates
+  checked_release publish stable v0.3.0 || return
+  cp releases/updates/stable.keys "$W/first.keys"
+  "$TEST_SIGNER" rotate stable releases/updates/stable.keys || exit 1
+  package 0.3.1
+  no "new primary strands old builds" release publish stable v0.3.1
+  says "0.3.0 cannot verify"
+  checked_release publish stable v0.3.1 --recovery=/Volumes/Test || return
+  served_feed stable
+  yes "old client accepts transition" "$TEST_VERIFIER" verify "$W/first.keys" "$W/web/$(cat "$W/current")/updates/stable.txt"
+  local head=$(head_of_main)
+  rm "$W/sign-called"
+  no "plain refresh after rotation" release refresh stable
+  says "0.3.0 cannot verify"
+  no "missed in rehearsal" release refresh stable --dry-run
+  no "wrong version" release refresh stable --abandon=0.3.1
+  no "duplicate" release refresh stable --abandon=0.3.0 --abandon=0.3.0
+  no "wildcard" release refresh stable '--abandon=*'
+  no "asked for signature" test -f "$W/sign-called"
+  # The primary is valid for 0.3.1. A signer that uses it despite the request for
+  # recovery must still fail verification against 0.3.0 before anything is recorded.
+  touch "$W/force-primary"
+  no "signer used the wrong key" release refresh stable --recovery=/Volumes/Test
+  says "0.3.0 cannot verify"
+  yes "reached signer" test -f "$W/sign-called"
+  rm "$W/force-primary"
+  same "record unchanged" "$(head_of_main)" "$head"
+  checked_release refresh stable --recovery=/Volumes/Test || return
+  checked_release refresh stable --abandon=0.3.0 || return
+  served_feed stable
+  no "old client can still verify" "$TEST_VERIFIER" verify "$W/first.keys" "$W/web/$(cat "$W/current")/updates/stable.txt"
+  change
+  yes "website can redeploy that record" ./site/deploy.sh
+  no "exception persists on next signature" release refresh stable
+  says "0.3.0 cannot verify"
+  checked_release refresh stable --recovery=/Volumes/Test || return
+  yes "old client accepts later recovery" "$TEST_VERIFIER" verify "$W/first.keys" "$W/web/$(cat "$W/current")/updates/stable.txt"
+}
+
+# Exercise the comparison after signature verification, without signing any files.
+try_update_comparison() {
+  . releases/feeds.sh
+  . releases/deploy-updates.sh
+  local work=$W store=$W/store cache=$W/store/online/updates/stable.txt
+  mkdir -p "$(dirname "$cache")"
+  fail() { echo "$1" >&2; exit 1; }
+  release_keys() { [ "$1" = "$work/main.json" ] || fail "Expected main's record"; }
+  verifier() { return 0; }
+  compare_live() ( set -e; compare_feed stable "$work/main-stable.txt" "$W/live" "$W/previous" live )
+  echo '{"releases":[]}' > "$W/previous"
+  echo '{"releases":[{"channel":"stable","update":{}}]}' > "$W/main.json"
+  printf 'checked\n{"issued":30,"withdrawn":[1]}\n' > "$W/main-stable.txt"
+  cp "$W/main-stable.txt" "$W/live"
+  yes "current feed with an older list" compare_live
+  printf 'checked\n{"issued":20,"withdrawn":[1]}\n' > "$cache"
+  cp "$cache" "$W/live"
+  compare_live > "$W/log" 2>&1 || bad=1
+  no "routine change warns" grep -q 'older than main' "$W/log"
+  printf 'checked\n{"issued":10,"withdrawn":[]}\n' > "$W/live"
+  compare_live > "$W/log" 2>&1 || bad=1
+  says "Warning: live stable feed is older than main"
+  rm "$cache"
+  compare_live > "$W/log" 2>&1 || bad=1
+  says "Warning: live stable feed is older than main"
+  printf 'checked\n{"issued":10,"withdrawn":[2]}\n' > "$W/live"
+  no "missing withdrawal on main" compare_live
+  for issued in 30 40; do
+    printf 'checked\n{"issued":%s,"withdrawn":[]}\n' "$issued" > "$W/live"
+    no "different feed at $issued" compare_live
+  done
+}
+
+try_update_lists() {
+  package 0.2.0
+  checked_release publish stable v0.2.0 || return
+  local base=$(head_of_main) live=$W/web/$(cat "$W/current") cache=$W/store/online
+  mkdir -p "$live/updates" "$cache/updates"
+  echo extra > "$live/updates/nightly.txt"
+  cp "$live/updates/nightly.txt" "$cache/updates/"
+  no "unexpected cached feed" release rollback stable v0.2.0 --dry-run
+  says "Cannot remove the nightly update feed"
+  rm "$cache/updates/nightly.txt"
+  checked_release rollback stable v0.2.0 --dry-run || return
+  says "omitting unexpected live nightly feed"
+  cp "$W/web/1/releases.json" "$live/releases.json"
+  checked_release rollback stable v0.2.0 --dry-run || return
+  main | jq '.lastBuild += 100' > "$live/releases.json"
+  no "later list without confirmation" release rollback stable v0.2.0 --dry-run
+  checked_release rollback stable v0.2.0 --dry-run --repair-list="$base" || return
+  echo damaged > "$live/releases.json"
+  no "unconfirmed list repair" release rollback stable v0.2.0
+  no "wrong confirmation" release rollback stable v0.2.0 --repair-list="$(git rev-parse HEAD^)"
+  says "Confirm the main commit"
+  mv "$cache/releases.json" "$W/saved"
+  cp "$W/web/1/releases.json" "$cache/releases.json"
+  no "stale cache" release rollback stable v0.2.0 --repair-list="$base"
+  says "Cached release list differs"
+  mv "$W/saved" "$cache/releases.json"
+  same "still unrecorded" "$(head_of_main)" "$base"
+  touch "$W/no_upload"
+  no "interrupted upload" release rollback stable v0.2.0 --repair-list="$base"
+  says "Recorded, but not online yet"
+  rm "$W/no_upload"
+  local recorded=$(head_of_main)
+  checked_release rollback stable v0.2.0 --repair-list="$base" || return
+  same "finished the same withdrawal" "$(head_of_main)" "$recorded"
+  says "using the confirmed cached release list"
+  says "omitting unexpected live nightly feed"
+  no "extra feed retained" test -f "$W/web/$(cat "$W/current")/updates/nightly.txt"
+  same "withdrawn" "$(latest stable)" 0.1.0
+  sound
+}
+
+try_update_repair() {
+  updates
+  checked_release publish stable v0.3.0 || return
+  local first=$(head_of_main) path=updates/stable.txt
+  checked_release refresh stable || return
+  no "warning during routine refresh" grep -q 'older than main' "$W/log"
+  local head=$(head_of_main) live=$W/web/$(cat "$W/current")/$path
+  ZONU_RELEASES_FILE=$W/store/online/releases.json "$KEEPER" feed stable "$(($(date +%s) + 600))" > "$W/newer" || exit 1
+  "$TEST_SIGNER" sign stable unused "$W/newer" "$live" || exit 1
+  yes "valid newer feed" "$TEST_VERIFIER" verify releases/updates/stable.keys "$live"
+  no "overwrite newer live feed" ./site/deploy.sh
+  no "withdraw over newer live feed" release rollback stable v0.3.0
+  says "Stale stable feed"
+  same "no withdrawal recorded" "$(head_of_main)" "$head"
+  mv "$W/store/online/$path" "$W/good"
+  cp "$live" "$W/store/online/$path"
+  echo damage > "$live"
+  no "repair ignores newer cache" ./site/deploy.sh
+  mv "$W/store/online" "$W/aside"
+  no "repair without cache ignores main" ./site/deploy.sh --at "$first" --dry-run
+  mv "$W/aside" "$W/store/online"
+  mv "$W/good" "$W/store/online/$path"
+  ./site/deploy.sh > "$W/log" 2>&1 || { bad=1; return; }
+  says "Warning: invalid live stable feed signature"
+  served_feed stable
+  web "$path" > "$W/old-feed"
+  echo damage > "$W/web/$(cat "$W/current")/$path"
+  ZONU_SIGN= ZONU_NOTARY= no "withdrawal without signer" release rollback stable v0.3.0
+  says "Use ZONU_SIGN"
+  checked_release rollback stable v0.3.0 || return
+  says "Warning: invalid live stable feed signature"
+  same "withdrawal survives damage" "$(feed stable | jq -c .withdrawn)" "[2]"
+  same "manual fallback" "$(feed stable | jq -c .offer)" null
+  yes "valid repair" "$TEST_VERIFIER" verify releases/updates/stable.keys "$W/web/$(cat "$W/current")/$path"
+  sound
+
+  # Replay a real, now withdrawn offer beside the current list of releases.
+  package 0.3.1
+  checked_release publish stable v0.3.1 || return
+  no "warning during routine publication" grep -q 'older than main' "$W/log"
+  local build=$(feed stable | jq -er .offer.build)
+  live=$W/web/$(cat "$W/current")/$path
+  cp "$W/web/1/releases.json" "$(dirname "$live")/../releases.json"
+  checked_release rollback stable v0.3.1 --dry-run || return
+  main > "$(dirname "$live")/../releases.json"
+  feed stable | jq -c '.offer = null' > "$W/conflict"
+  "$TEST_SIGNER" sign stable unused "$W/conflict" "$live" || exit 1
+  yes "valid conflicting signature" "$TEST_VERIFIER" verify releases/updates/stable.keys "$live"
+  no "overwrite different feed at the same time" ./site/deploy.sh
+  no "withdraw over same-time conflict" release rollback stable v0.3.1
+  says "differs at the same issue time"
+  cp "$W/old-feed" "$live"
+  yes "valid older signature" "$TEST_VERIFIER" verify releases/updates/stable.keys "$live"
+  mv "$W/store/online/$path" "$W/good"
+  cp "$live" "$W/store/online/$path"
+  no "ignore a replay in the cache" ./site/deploy.sh
+  mv "$W/good" "$W/store/online/$path"
+  ./site/deploy.sh > "$W/log" 2>&1 || { bad=1; return; }
+  says "Warning: live stable feed is older than main"
+  served_feed stable
+  cp "$W/old-feed" "$W/web/$(cat "$W/current")/$path"
+  checked_release rollback stable v0.3.1 || return
+  says "Warning: live stable feed is older than main"
+  same "both withdrawals survive replay" "$(feed stable | jq -c '.withdrawn | sort')" "[2,$build]"
+  same "no withdrawn offer" "$(feed stable | jq -c .offer)" null
+  yes "serves the signed withdrawal" cmp <(web "$path") <(git -C "$W/origin.git" show "main:releases/$path")
+  sound
+}
+
+try_update_keys() {
+  updates
+  no "scheduled signed nightly" ./releases/nightly/run.sh
+  cp releases/updates/stable.keys "$W/good.keys"
+  head -1 "$W/good.keys" > releases/updates/stable.keys
+  no "single key" "$TEST_VERIFIER" keys releases/updates/stable.keys
+  head -1 "$W/good.keys" >> releases/updates/stable.keys
+  no "duplicate keys" "$TEST_VERIFIER" keys releases/updates/stable.keys
+  cp "$W/good.keys" releases/updates/stable.keys
+  no "signer in verifier" "$TEST_VERIFIER" sign stable "$W/good.keys" unused unused
+  mv "$W/test-stable" "$W/old"; cp "$W/test-nightly" "$W/test-stable"
+  no "different signing key" release publish stable v0.3.0; says "Invalid stable feed signature."
+  same uploads "$(uploads)" 0
+  mv "$W/old" "$W/test-stable"
+  checked_release publish stable v0.3.0 || return
+  served_feed stable
+}
+
 # ---- Run them, some side by side. The long ones first ----
 
 if [ -n "${1:-}" ]; then
@@ -577,6 +975,6 @@ if [ -n "${1:-}" ]; then
   exit
 fi
 names=$(declare -F | sed -n 's/^declare -f try_//p')
-first="retention domains ordinary other_project other_team signature_changed notarised notary_refuses dry_run first_stable verify_recorded nightly_runner fetches_back"
+first="retention updates update_nightly update_rotation update_repair update_upload update_checks domains ordinary other_project other_team signature_changed notarised notary_refuses dry_run first_stable verify_recorded nightly_runner fetches_back"
 { echo "$first"; echo "$names" | grep -vxE "${first// /|}"; } | tr ' ' '\n' | xargs -P 8 -n 1 "$here/releases/release_test.sh" \
   && echo "ok: $(echo "$names" | wc -l | tr -d ' ') trials" || { echo "Some failed."; exit 1; }

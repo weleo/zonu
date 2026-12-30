@@ -14,3 +14,6 @@ There are two release channels, stable and nightly, with [semantic versioning](h
 | The channels, and how a version is built, checked, published and withdrawn | [releases/README.md](../releases/README.md) |
 | Every version that can be downloaded, with size, SHA-256 and commit | [releases/releases.json](../releases/releases.json) |
 | What changed | [CHANGELOG.md](../CHANGELOG.md) |
+
+Zonu 0.2.0 has no update archive. Install the first update-capable version manually.
+Nightly automation stays off. See [Update keys for Leonard](update-keys.md) for signing, backups and recovery.

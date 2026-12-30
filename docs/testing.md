@@ -90,3 +90,8 @@ same scratch folder. Pick the newest **Before restore** copy to return to “Sec
 To try recovery, quit and put a broken file in that same scratch folder. Zonu should offer the latest good
 copy on opening and keep the broken bytes under a new name. The automated drills in `backups_tests.blood`
 also interrupt writes and simulate a disk that fills up partway through a copy.
+
+The [updater proof](updates.md) pauses a backup on each channel after writing its temporary file.
+It stages an update, asks Zonu to quit and holds the copy past the updater’s shutdown timeout.
+The app must stay in place until the backup has finished and the book lock has been released.
+The test checks the completed copy against the staged bytes and the original book.

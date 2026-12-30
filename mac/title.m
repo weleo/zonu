@@ -2,10 +2,8 @@
 // the tall kind of bar with 52 points; Zonu's have the compact one with 40. That puts the window's buttons on
 // the middle line and makes all of the bar move the window.
 #import <AppKit/AppKit.h>
-#import <QuartzCore/QuartzCore.h>
 
 static NSString *main_title;
-static __weak NSWindow *settings;
 
 // Once, before there is a window, with the `name` in the title of the main one. The bar is put right when its
 // window gets its size, so before it is seen.
@@ -22,7 +20,6 @@ void zonu_slim_title(const uint8_t *name, size_t length) {
             window.toolbarStyle = NSWindowToolbarStyleUnifiedCompact;
             [window setFrame:frame display:NO];
             if (!first) {
-                settings = window;
                 window.styleMask &= ~(NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable);
                 window.collectionBehavior = NSWindowCollectionBehaviorFullScreenAuxiliary;
             }
@@ -30,30 +27,12 @@ void zonu_slim_title(const uint8_t *name, size_t length) {
         }];
 }
 
-// The Settings window is reused. While it is ordered out, let Core Animation retire its
-// full-size drawables. Restore at the current backing scale before Blood paints for reveal.
-// Never clear layer.contents, which would detach Metal's presentation queue.
-uint32_t zonu_settings_surface(uint32_t open) {
-    NSWindow *window = settings;
-    if (!window || window.visible) return window.visible;
-    for (NSView *view in window.contentView.subviews) {
-        if (![view.layer isKindOfClass:CAMetalLayer.class]) continue;
-        CAMetalLayer *layer = (CAMetalLayer *)view.layer;
-        CGSize size = open ? [view convertRectToBacking:view.bounds].size : CGSizeMake(1, 1);
-        if (size.width && size.height && !CGSizeEqualToSize(size, layer.drawableSize)) {
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            layer.drawableSize = size;
-            [CATransaction commit];
-        }
-        break;
-    }
-    return 0;
-}
-
 // In full screen it has no toolbar.
 static NSWindow *main_window(void) {
-    for (NSWindow *window in NSApp.windows) if (window.visible && [window.title isEqualToString:main_title]) return window;
+    // Blood pumps events in its own pools. Don't let the windows array keep closed windows alive.
+    @autoreleasepool {
+        for (NSWindow *window in NSApp.windows) if (window.visible && [window.title isEqualToString:main_title]) return window;
+    }
     return nil;
 }
 
