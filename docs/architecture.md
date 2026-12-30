@@ -70,4 +70,4 @@ These are in [AGENTS.md](../AGENTS.md), for people and for coding agents alike:
 - What belongs to the system follows the macOS Zonu runs on. [parity.md](parity.md) records the design of the rest.
 - An older `zonu.json` must always open: new saved fields need a default.
 - New logic goes in a new file, with only short arms in `App.update`.
-- Before every commit: `blood check`, `blood lint` with 0 findings, `blood test`. See [testing.md](testing.md).
+- Run `blood check`, `blood lint` with 0 findings and the tests that cover the change. Get one review before merging. See [How much to test](../AGENTS.md#how-much-to-test).

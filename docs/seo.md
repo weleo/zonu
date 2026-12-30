@@ -51,12 +51,10 @@ Two choices in `vercel.json`:
 - [Bing Webmaster Tools](https://www.bing.com/webmasters): "Import from Google Search Console", or the same sitemap by hand.
 - [Rich Results Test](https://search.google.com/test/rich-results) for `/`. It may miss a rating. Zonu has none, and none is made up for it.
 
-## When the repository is public
+## Public repository
 
-Not before, since until then nobody can follow the link or check the words. In a pull request of its own:
+`REPOSITORY` in `tools/links.blood` now points to <https://github.com/weleo/zonu>. The stamped pages link to the source
+under the MIT licence and the bug and idea forms. The home page says “Free and open source”. The structured data includes
+`sameAs`, `license` and a `SoftwareSourceCode` entry with `codeRepository` on the home page.
 
-1. `REPOSITORY` in `tools/links.blood` becomes `"https://github.com/weleo/zonu"`. That alone puts "Source, under the MIT licence" at the foot of every page,
-   and `sameAs`, `license` and a `SoftwareSourceCode` with `codeRepository` into the structured data. The check then allows links to that repository, and to no
-   other, and the words "open source".
-2. Say "open source" where [copy.md](zonu/copy.md) wants it.
-3. Publish the website, then `./site/live.sh`.
+After the next website publication, run `./site/live.sh`.

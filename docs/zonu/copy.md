@@ -1,7 +1,7 @@
 # Zonu: the copy
 
 Every text a person meets, ready to paste in Stage B. Texts are in English unless marked. `{like this}` is filled in by the release
-and speed tools, never by hand. **When public** marks words that are only true once the repository can be seen.
+and speed tools, never by hand.
 
 ## How to write it
 
@@ -51,7 +51,7 @@ Navigation: **Zonu** · Features · Speed · Install · Deutsch · Sound. "Speed
 >
 > The first time, macOS wants one extra step. [See how](#steps)
 >
-> Free · M1 or later, not Intel · macOS 15 or later
+> Free and open source · M1 or later, not Intel · macOS 15 or later
 
 The extra step comes right under the button, before the small print. With a real run for this release, one line follows it:
 
@@ -186,8 +186,10 @@ In HTML, *im Nu* is `<i lang="de">im Nu</i>`, so that a screen reader says it in
 > **zo.nu** · Small, fast, and yours.
 >
 > Made by [Leonard Weise](https://www.leowe.com) · Written in [Blood](https://blood-lang.org) · [Speed] · [Releases] · [Changelog]
+>
+> [Source](https://github.com/weleo/zonu), under the MIT licence · [Report a bug](https://github.com/weleo/zonu/issues/new?template=bug.yml) · [Suggest an idea](https://github.com/weleo/zonu/issues/new?template=idea.yml)
 
-The address is the signature: Figtree, with the dot in #C6372C on paper. **When public**, add: [Source], under the MIT licence.
+The address is the signature, set in Figtree with the dot in #C6372C on paper.
 
 ## Speed page
 
@@ -274,7 +276,7 @@ Navigation: **Zonu** · Funktionen · Installieren · English · Ton.
 >
 > Beim ersten Mal will macOS einen Schritt mehr. [So geht’s](#steps)
 >
-> Gratis · M1 oder neuer, nicht Intel · macOS 15 oder neuer
+> Gratis und Open Source · M1 oder neuer, nicht Intel · macOS 15 oder neuer
 
 On a phone: **Link an deinen Mac schicken**, and below it: Zonu läuft nur auf dem Mac. [Trotzdem laden]
 
@@ -370,6 +372,14 @@ The last one goes by itself with the first version whose notes say that Zonu spe
 > Jede Änderung, die du bemerken würdest, die neuste zuoberst. Die einzelnen Einträge stehen auf Englisch.
 >
 > Zonu sucht nicht selbst nach neuen Versionen. Willst du davon erfahren, nimm den [englischen Feed](/changelog.xml) in deinen Feedreader auf.
+
+At the foot of every page:
+
+> **zo.nu** · Klein, schnell und deins.
+>
+> Von [Leonard Weise](https://www.leowe.com) · Geschrieben in [Blood](https://blood-lang.org) · [Versionen] · [Änderungen]
+>
+> [Quellcode](https://github.com/weleo/zonu), unter der MIT-Lizenz · [Fehler melden](https://github.com/weleo/zonu/issues/new?template=bug.yml) · [Idee vorschlagen](https://github.com/weleo/zonu/issues/new?template=idea.yml)
 
 On the page for addresses that don't exist, below the English: Steht nicht auf der Liste: Diese Seite gibt es nicht. [Zu zo.nu auf Deutsch]
 
@@ -473,5 +483,4 @@ Until Zonu has a run of its own, the second sentence is "No numbers are publishe
 ## Not in the copy
 
 - **No contact address.** Bugs and ideas go to GitHub issues, security to GitHub's private report.
-- **"Open source"** and links to the code wait for the day the repository is public. Until then "free" is true and "open source" can't be checked.
 - **No announcement of the new name** on the page beyond the story. Whoever comes from Ding finds it there.
