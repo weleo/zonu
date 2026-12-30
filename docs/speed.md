@@ -9,8 +9,8 @@ Zonu's speed comes from it.
 
 `--dmg` takes a disk image that was released, a file or an https address, and measures that very image. `--before` takes an
 image or a commit. To measure something that isn't released yet, use `--commit COMMIT` instead: the image is then built from
-a clean copy of that commit. The first run of Zonu has no `--before`: what came earlier was called Ding, keeps its to-dos in
-another folder and is refused. The build gets no variables of this shell that a release would set, so it can't write over
+a clean copy of that commit. The first run has no `--before`: what came before 0.2.0
+had another name, keeps its to-dos in another folder and is refused. The build gets no variables of this shell that a release would set, so it can't write over
 another build or pass for one.
 
 **The test ticks off to-dos, so they must never be somebody's real ones.**
