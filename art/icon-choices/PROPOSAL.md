@@ -1,5 +1,7 @@
 # Zonu icon choices · B · Astra
 
+This is the first round, preserved at `42641a9`. See the [final selection](final/FINAL.md) for the current drawings and regeneration instructions.
+
 [Large sheet](out/contact-large.png) · [Light and dark Docks at actual size](out/contact-small.png)
 
 I’d put **Sail** next to **Night lake** in the picker. You get the same lake in full daylight. The white sailcloth turns the tick dark, so even a tiny Dock icon feels different. **Graphite** is my pick for a quiet Dock.
@@ -33,7 +35,7 @@ Seven additional complete ICNS files total **2,045,402 bytes (2,045.402 KB)** be
 
 I’d keep the default ICNS and render a chosen alternate on demand. The 21 SVG drawings for the seven alternates together measure **7,458 bytes (7.458 KB)** with four-byte length prefixes and one zlib level 9 stream. The repeated geometry compresses together. That measures the art payload only. Runtime integration and its effect on the DMG remain unmeasured. This design branch adds no picker, resources to the app bundle or release changes.
 
-From the repository root on a Mac with Blood, uv and iconutil, run `uv run art/icon-choices/proofs.py`. The script renders all seven pixel sizes in a temporary folder, measures the ICNS files and compressed drawings, then writes the review PNGs.
+At commit `42641a9`, from the repository root on a Mac with Blood, uv and iconutil, run `uv run art/icon-choices/proofs.py`. The script renders all seven pixel sizes in a temporary folder, measures the ICNS files and compressed drawings, then writes the review PNGs.
 
 - [art/icon_choices.blood](../icon_choices.blood) draws the alternates.
 - [art/icon-choices/render.blood](render.blood) renders with Blood’s SVG and PNG libraries. [proof_tests.blood](proof_tests.blood) checks the silhouettes.

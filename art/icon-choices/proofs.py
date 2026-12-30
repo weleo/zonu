@@ -11,13 +11,18 @@ import os
 import zlib
 
 from fontTools.ttLib import TTFont
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[2]
-OUT = ROOT / "art/icon-choices/out"
-NAMES = ["Night lake", "Alpenglow", "Pines", "Sail", "Dunes", "Chime", "Starred", "Graphite"]
+OUT = ROOT / "art/icon-choices/final"
+NAMES = ["Night lake", "Alpenglow", "Pines", "Sail", "Belfry", "Fireflies", "Paper", "Graphite"]
 INK = "#12234c"
 PAPER = "#f7f7f5"
+
+
+def filename(i, px):
+    slug = NAMES[i].lower().replace(" ", "-")
+    return OUT / f"{i+1:02}-{slug}-{px}.png"
 
 
 def font(size, weight=700):
@@ -47,12 +52,12 @@ def sheets():
         for i in range(8):
             y = 154 + i * 75
             for offset, px in [(36, 64), (102, 32), (158, 16)]:
-                icon = Image.open(OUT / f"{i+1:02}-{px}.png").convert("RGBA")
+                icon = Image.open(filename(i, px)).convert("RGBA")
                 small.paste(icon, (x + offset - px // 2, y - px // 2), icon)
 
     for i, name in enumerate(NAMES):
         x, y = 181 + (i % 2) * 318, 169 + (i // 2) * 346
-        icon = Image.open(OUT / f"{i+1:02}-512.png").convert("RGBA").resize((310, 310), Image.Resampling.LANCZOS)
+        icon = Image.open(filename(i, 512)).convert("RGBA").resize((310, 310), Image.Resampling.LANCZOS)
         big.paste(icon, (x - 155, y - 155), icon)
         length = b.textlength(name, label)
         b.text((x - length / 2 + 20, y + 161), name, INK, label, anchor="lm")
@@ -61,15 +66,23 @@ def sheets():
         s.text((52, 154 + i * 75), name, INK, font(19), anchor="lm")
     big.save(OUT / "contact-large.png", optimize=True)
     small.save(OUT / "contact-small.png", optimize=True)
+    small.convert("L").save(OUT / "contact-grey.png", optimize=True)
 
 
 def collect(work):
     OUT.mkdir(exist_ok=True)
     total, vectors = 0, bytearray()
+    # Check the complete Apple size range, including the 256 and 1024 px proofs.
+    for px in [16, 32, 64, 128, 256, 512, 1024]:
+        mask = Image.open(work / f"choice.lake-{px}.png").getchannel("A").point(lambda a: 255 if a else 0)
+        for path in work.glob(f"choice.*-{px}.png"):
+            layer = Image.open(path).getchannel("A")
+            if ImageChops.subtract(layer, mask).getbbox():
+                raise ValueError(f"{path.name} extends beyond the original tile")
     for number, name in enumerate(NAMES, 1):
         key = "choice." + ("lake" if number == 1 else name.lower())
         for px in [16, 32, 64, 128, 512]:
-            copyfile(work / f"{key}-{px}.png", OUT / f"{number:02}-{px}.png")
+            copyfile(work / f"{key}-{px}.png", filename(number - 1, px))
         folder = work / f"{key}.iconset"
         folder.mkdir(exist_ok=True)
         for pt in [16, 32, 128, 256, 512]:
@@ -86,6 +99,8 @@ def collect(work):
                 vectors.extend(len(svg).to_bytes(4, "big"))
                 vectors.extend(svg)
     print(f"Alternates: {total} bytes in ICNS or {len(zlib.compress(vectors, 9))} bytes of compressed SVG")
+    source = (ROOT / "art/icon_choices.blood").read_bytes()
+    print(f"Blood source: {len(source)} bytes, {len(zlib.compress(source, 9))} bytes compressed")
     sheets()
 
 
