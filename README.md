@@ -59,6 +59,9 @@ going somewhere else is instant.
 image, adds it to the site and publishes both. The image isn't in Git, so a deploy from the repository would
 replace the site with one that has no download. `vercel.json` in the root turns those deploys off.
 
+`blood run --release ding.artwork.main -- DIR` draws the site's icons, and `./art/preview.sh` the picture that links to it
+show. A new domain has to be written into `index.html`, `robots.txt` and `sitemap.xml`.
+
 ## Known limits
 
 - Ding isn't notarised, because that needs an Apple Developer ID. macOS blocks the first start until it's
