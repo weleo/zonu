@@ -3,6 +3,11 @@
 For whoever does the rename ("Stage B"): one branch, one pull request, after the open pull requests have merged. You need nothing else than this
 file, [copy.md](copy.md) for the texts and [README.md](README.md) for the icon. Nothing here publishes anything; what does is in part 6 and waits for Leonard.
 
+**Where it stands.** Done on 30 December 2026, before #9 and #7 had merged, so part 1 went another way: both were merged into the branch first, and
+`bring.sh` brings in what changes in them later. All steps are in except 8, which needs #10 and #8, and the parts of 12 that only a person at the Mac can do.
+What was decided differently: #9's rules for the licences were there already (step 5), `docs/benchmarks.md` stays until #8 replaces it (step 9), and
+`art/pictures.sh` now holds the recipe for every picture (step 10).
+
 **How sure is this?** Everything was read in the code on 30 December 2026. Line numbers belong to these states and will shift:
 
 | Short | Branch | State read |
