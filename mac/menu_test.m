@@ -3,6 +3,17 @@
 
 void zonu_menu(const uint8_t *sheet, size_t length);
 
+void zonu_menu_state(uint64_t, uint64_t, uint64_t, uint64_t);
+void zonu_menu_dock(const uint8_t *sheet, size_t length);
+uint32_t zonu_menu_next(void);
+uint32_t zonu_menu_custom(uint64_t n);
+uint32_t zonu_menu_next(void);
+
+@interface Helper : NSObject <NSApplicationDelegate>
+@end
+@implementation Helper
+@end
+
 static int bad;
 static void same(NSString *what, NSString *is, NSString *should) {
     if ([is isEqualToString:should]) return;
@@ -39,19 +50,61 @@ int main(void) {
             NSMenu *edit = add(@"Editing", @[@"Copy it", @"copy:", @"Select Everything", @"selectAll:"]);
             NSMenu *window = add(@"Windows", @[@"Close it", @"performClose:"]);
             if (german) put(@"=hide:\tZonu ausblenden\n=copy:\tKopieren\n=selectAll:\tAlles auswählen\n=performClose:\tSchliessen\n=closeAll:\tAlle schliessen\n"
-                             ">Zonu\thide:\t0\n1\tEinstellungen\t,\t1\n>Ablage\t\t0\n2\tDrucken\tp\t1\n>Bearbeiten\tselectAll:\t1\n0\n3\tSuchen\tf\t1\n"
-                             ">Fenster\tperformClose:\t1\n4\tHauptfenster\t0\t1\n>Hilfe\t\t0\n5\tZonu im Web\t\t1\n");
-            else put(@">Zonu\thide:\t0\n1\tSettings\t,\t1\n>File\t\t0\n2\tPrint\tp\t1\n>Edit\tselectAll:\t1\n0\n3\tFind\tf\t1\n"
-                      ">Window\tperformClose:\t1\n4\tMain Window\t0\t1\n>Help\t\t0\n5\tZonu Website\t\t1\n");
+                             ">Zonu\thide:\t0\n1\tEinstellungen\t,\t1\n>Ablage\t\t0\n2\tDrucken\tp\t1\n>Bearbeiten\tselectAll:\t1\n0\n3\tSuchen\tf\t1\n0\tMarkdown\t\t0\n4\tFett\tb\t33\n"
+                             ">Fenster\tperformClose:\t1\n5\tHauptfenster\t0\t1\n>Hilfe\t\t0\n6\tZonu im Web\t\t1\n");
+            else put(@">Zonu\thide:\t0\n1\tSettings\t,\t1\n>File\t\t0\n2\tPrint\tp\t1\n>Edit\tselectAll:\t1\n0\n3\tFind\tf\t1\n0\tMarkdown\t\t0\n4\tBold\tb\t33\n"
+                      ">Window\tperformClose:\t1\n5\tMain Window\t0\t1\n>Help\t\t0\n6\tZonu Website\t\t1\n");
             NSMutableArray *bar = [NSMutableArray new];
             for (NSMenuItem *top in NSApp.mainMenu.itemArray) [bar addObject:top.submenu.title];
             same(@"the menu bar", [bar componentsJoinedByString:@"|"], german ? @"Zonu|Ablage|Bearbeiten|Fenster|Hilfe" : @"Zonu|File|Edit|Window|Help");
             same(@"the app menu", titles(app), german ? @"Einstellungen|Zonu ausblenden" : @"Settings|Hide Zonu");
-            same(@"the Edit menu", titles(edit), german ? @"Kopieren|Alles auswählen|-|Suchen" : @"Copy it|Select Everything|-|Find");
+            same(@"the Edit menu", titles(edit), german ? @"Kopieren|Alles auswählen|-|Suchen|Markdown" : @"Copy it|Select Everything|-|Find|Markdown");
+            NSMenu *marks = edit.itemArray.lastObject.submenu;
+            same(@"Edit → Markdown", titles(marks), german ? @"Fett" : @"Bold");
+            if (marks.itemArray.firstObject.keyEquivalentModifierMask != NSEventModifierFlagCommand) same(@"its key", @"?", @"⌘B");
+            NSMenuItem *find = edit.itemArray[3];
+            put(@"0\tMarkdown\t\t0\n4\tBold\ti\t33\n");
+            same(@"changed nested shortcut", marks.itemArray.firstObject.keyEquivalent, @"i");
+            put(@"3\tFind\tj\t5\n");
+            same(@"changed shortcut", find.keyEquivalent, @"j");
+            if (zonu_menu_custom(3) || find.keyEquivalentModifierMask != (NSEventModifierFlagCommand | NSEventModifierFlagOption)) bad = 1;
+            put(@"3\tFind\t\t1\n");
+            same(@"removed shortcut", find.keyEquivalent, @"");
+            // The second word must not alias the first.
+            NSUInteger original = find.tag;
+            find.tag = 67;
+            zonu_menu_state(0, 8, 0, 8);
+            [edit update];
+            if (!find.enabled || find.state != NSControlStateValueOn) bad = 1;
+            zonu_menu_state(8, 0, 8, 0);
+            [edit update];
+            if (find.enabled || find.state != NSControlStateValueOff) bad = 1;
+            find.tag = original;
+            // A disabled note command must not swallow the to-do's shortcut, or vice versa.
+            put(@"4\tComplete Task\tk\t97\n5\tComplete\tk\t1\n");
+            NSEvent *k = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:NSEventModifierFlagCommand
+                timestamp:0 windowNumber:0 context:nil characters:@"k" charactersIgnoringModifiers:@"k" isARepeat:NO keyCode:40];
+            for (int tag = 5; tag >= 4; tag--) {
+                zonu_menu_state(1ULL << tag, 0, 0, 0);
+                if (![NSApp.mainMenu performKeyEquivalent:k] || zonu_menu_next() != tag || zonu_menu_next()) bad = 1;
+            }
             // macOS adds this one when it likes.
             [window insertItemWithTitle:german ? @"Alle schließen" : @"Close All" action:NSSelectorFromString(@"closeAll:") keyEquivalent:@"" atIndex:1];
             same(@"the Window menu", titles(window), german ? @"Schliessen|Alle schliessen|Hauptfenster" : @"Close it|Close All|Main Window");
         }
+        // The Dock menu brings the window up first, except for what doesn't need it.
+        Helper *helper = [Helper new];
+        NSApp.delegate = helper;
+        const char *rows = "3\tQuick\t0\n\n5\tToday\t1";
+        zonu_menu_dock((const uint8_t *)rows, strlen(rows));
+        NSMenu *dock = [helper applicationDockMenu:NSApp];
+        same(@"the Dock menu", titles(dock), @"Quick|-|Today");
+        zonu_menu_state(1 << 3 | 1 << 5, 0, 0, 0);
+        [dock update];
+        [dock performActionForItemAtIndex:0];
+        [dock performActionForItemAtIndex:2];
+        uint32_t first = zonu_menu_next(), second = zonu_menu_next(), third = zonu_menu_next();
+        same(@"what was chosen in it", ([NSString stringWithFormat:@"%u %u %u %u", first, second, third, zonu_menu_next()]), @"3 127 5 0");
         if (!bad) puts("ok: mac/menu.m");
         return bad;
     }

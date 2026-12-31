@@ -13,10 +13,26 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ### Added
 
+- Reminders come even when Zonu isn’t running. Zonu hands the next 64 to macOS ahead of time.
+- A reminder’s notification has buttons: complete the to-do, or be reminded again in 15 minutes, in one or three hours, or tomorrow.
+- Select text in another app and choose Services → Add to Zonu. It becomes a to-do in your Inbox, with a link to where it’s
+  from if that app gives one, as Safari does.
+- Share to-dos with other apps through the Mac’s share menu: right-click them, or choose File → Share….
+- Control-click Zonu in the Dock for Quick Add, a new to-do, and Today, Inbox and Week.
+- Choose what the number on the Dock icon counts in Settings → Notifications: Today, overdue, Today and Inbox, or nothing.
 - Copy Link, in the Edit menu and in the menu of a to-do or list, gives you a link that opens it again from a note or
   another app.
 - Other apps can search, add and change to-dos through `zonu:///` links once you turn that on in Settings → Links.
   Changes need the token shown there.
+- Notes show Markdown as you type: headings, bold, italic, strikethrough, highlights, quotes, lists, tasks, code, links
+  and dividers. The text stays as you wrote it. Edit → Markdown has every format with its shortcut, and so does a
+  right-click in the note. Change the keys in Settings → Shortcuts.
+- In a list, Return starts the next item and ends the list on an empty one. Click the box of a task in a note to tick it.
+- Notes and comments also recognise email, phone, Things and Obsidian links. A file is only shown in the Finder.
+
+### Changed
+
+- A click on a link in a note opens it. To place the text cursor in a link, hold Option while you click, or use the arrow keys.
 
 ## [0.3.0] - 2026-12-31
 

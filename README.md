@@ -9,7 +9,7 @@ A tiny, fast to-do list for the Mac. Zonu lives at [zo.nu](https://zo.nu).
   <img src="docs/zonu.png" alt="Zonu with a to-do open">
 </picture>
 
-You’re halfway through a sentence when you remember the bread. Press ⌃⌥W, type "Buy bread tomorrow" and hit Return. Back to your sentence.
+You’re halfway through a sentence when you remember the bread. Press ⌃Space, type "Buy bread tomorrow" and hit Return. Back to your sentence.
 When the bread is bought, tick it off and a bell rings.
 
 There are lists and folders, an Inbox, and smart lists for Starred, Today, Week, All and Completed. To-dos have a due date, repeats, a
@@ -66,7 +66,8 @@ and Apple's Command Line Tools.
   Zonu checks zo.nu about once a day and installs verified updates when you quit. Turn that off to check only when you ask.
   The server sees the IP address, time, channel and requested file. Zonu sends no to-dos, account or device identifier.
   [How updates work](docs/updates.md) explains the checks and limits.
-- Links open in your browser and mails in your mail app when you ask.
+- Notes and comments link to the web, email, phone numbers, and items in Zonu, Things and Obsidian.
+  Clicking a file link only reveals the file in the Finder.
 - **They are yours to take along.** Copy and paste lists as text, print them or save them as a PDF, mail them, or copy the file, which is plain JSON:
   [docs/data-format.md](docs/data-format.md).
 - Set `ZONU_HOME` to use another folder, which is the safe way to try things out. For Zonu Nightly that is `ZONU_NIGHTLY_HOME`;
@@ -82,7 +83,7 @@ More about each part: [architecture](docs/architecture.md), [building](docs/buil
 | `core/` | To-dos, dates, the quick-add parser, app state and every action, and all texts in English and German (`words.blood`). No window |
 | `view/` | What is drawn. Colours, sizes and motion are in `look.blood`                  |
 | `art/`  | The icon, the wallpapers and the sounds, all made in code                     |
-| `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the title bar and accent colour, menus, Quick Add's corners, the print dialog, files dropped on the window, photos made small, sounds played at once |
+| `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the title bar and accent colour, menus, Quick Add's corners, the print dialog, files dropped on the window, photos made small, sounds played at once, reminders, the Services and share menus |
 | `site/` | The website                                                                   |
 | `tools/`| `zonu.shot.main` draws screenshots and `zonu.quick_shot.main` those of Quick Add, `zonu.paper.main` writes a printed list as a PDF, `zonu.pace.main` times the slow parts, `zonu.artwork.main` writes the artwork, `zonu.pages.main` fills the release page and the changelog, `zonu.release.main` keeps `releases/releases.json` |
 | `docs/` | What we build towards, and the pictures above                                 |
@@ -90,7 +91,8 @@ More about each part: [architecture](docs/architecture.md), [building](docs/buil
 `main.blood` ties it together: windows, menus, saving, sound and reminders. Which action makes which sound is in
 `core/sounds.blood`. `finder.blood` chooses and opens files,
 `drops.blood` takes those dropped on the window, `previews.blood` makes small pictures of them on a thread of
-its own, and `handout.blood` copies, prints and mails. `pen.blood` connects the note with the clipboard, the
+its own, and `handout.blood` copies, prints, mails and shares. `remind.blood` hands reminders to macOS ahead of time, and
+`services.blood` is the Services menu. `pen.blood` connects the note with the clipboard, the
 browser, input methods and the pointer.
 
 Two rules for anything that moves: it is over within 200 ms (a test checks this for the detail panel), and
@@ -145,12 +147,14 @@ and can be installed beside it. `./releases/release.sh` builds, checks, publishe
 - Zonu isn't notarised, because that needs an Apple Developer ID. macOS blocks the first start until it's
   allowed in System Settings → Privacy & Security.
 - Zonu runs only on Macs with Apple silicon, not on those with an Intel processor.
-- No sync or sharing.
+- No sync or shared lists. The Share menu sends a copy as text.
 - Buttons, switches, sheets and popovers are drawn after those of macOS 27. On an older macOS they look the same,
   next to that system's own menus and window buttons.
 - Files on a to-do are remembered by where they are. One that is moved or renamed has to be added again.
-- Reminders and Quick Add need Zonu to be running. Closing the window leaves it running, ⌘Q doesn't.
-- ⌃⌥W means the key where W is on a US keyboard, and can't be changed yet.
+- Quick Add and the number on the Dock icon need Zonu to be running. Closing the window leaves it running, ⌘Q doesn't.
+- Zonu gives macOS the next 64 reminders to show while Zonu is closed. Later ones are handed over when Zonu runs again.
+- macOS shows reminders only once you allow it. Without an Apple Developer ID it may ask again after an update.
+- If macOS uses ⌃Space to switch keyboards, choose a different Quick Add key in Settings → Shortcuts. The Classic set uses ⌃⌥W.
 
 ## Taking part
 

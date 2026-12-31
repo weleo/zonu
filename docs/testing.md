@@ -24,6 +24,7 @@ Follow [How much to test](../AGENTS.md#how-much-to-test) locally. [GitHub's chec
 [Stable publishing](releasing.md) runs `./mac/bundle_test.sh` and all of `./releases/release_test.sh` on the Mac.
 Both use stand-ins for everything real. Nightlies and dry runs skip these two suites.
 Run `./mac/menu_test.sh` after changing `mac/menu.m`. It takes a second and tries it on a made-up menu bar.
+Run `./mac/remind_test.sh` after changing `mac/remind.m`. It takes a second, uses a stand-in for the Notification Center and asks nothing.
 Run `./tools/check_test.sh` after changing `tools/check.sh`. It takes a few seconds and uses a stand-in for Blood.
 Run `./tools/speed_test.sh` after changing `tools/speed.sh` or `mac/speed_*.m`. It takes a few seconds, opens no Zonu and times nothing.
 
@@ -84,12 +85,12 @@ These draw pictures without opening a window. The to-dos in them are made up. Ea
 
 To see what a change does to the look, write the pictures before and after it into two folders and compare them: `diff -rq before after`.
 
-Before a release, use `blood run --release zonu.pace.main` to compare two states on one Mac. See [benchmarks.md](benchmarks.md) for published numbers.
+Before a release, use `blood run --release zonu.pace.main` to compare two states on one Mac, and `zonu.note_pace.main` for a note of 10,000 lines. See [benchmarks.md](benchmarks.md) for published numbers.
 
 ## By hand
 
 The headless tests don't reach what belongs to macOS: menus, the print dialog, dropping files, notifications, input methods, sound. When a change affects
-one of these, try it in the app. Notifications only work from `Zonu.app`, so build it with `./mac/bundle.sh` first and start it with
+one of these, try it in the app. Notifications only work from `Zonu.app`, and not in a temporary folder such as `/tmp`, so build it with `./mac/bundle.sh` first and start it with
 
     build/Zonu.app/Contents/MacOS/zonu
 
