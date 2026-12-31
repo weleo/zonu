@@ -53,7 +53,7 @@ priv fn Desk.grant(mut d: Desk, mut p: zonu.sync_pane.Pane, wish: zonu.sync_pane
     let .Some(secret) = p.secret else { return }
     match wish {
         .Code => p.draws(zonu.sync.code_of(secret))
-        .Save => if save(l, secret, today) is .Some(ok) { p.done(if ok { .Saved } else { .SaveFailed }) }
+        .Save => if save(l, secret, today) is .Some(said) { p.done(said) }
         .Print => if zonu.sync.print_number(l, secret, today) { p.done(.Printed) }
         .Copy => {
             let ok = zonu.sync.Pair.copy(std.bytes.of_str(zonu.sync.format_number(secret)), []) == 1
@@ -125,19 +125,25 @@ fn picture(l: zonu.Lang) -> Option<str> needs { ui.desktop.Host } {
 /// What the file says: the number, when it was made, and what it is for.
 pub fn file_text(l: zonu.Lang, secret: [u8; 16], today: i64) -> str { "${l.sync_paper_title()}\n\n${zonu.sync.format_number(secret)}\n\n${l.sync_paper(zonu.sync.date_of(l, today))}\n" }
 
-/// Nothing if somebody cancelled.
-fn save(l: zonu.Lang, secret: [u8; 16], today: i64) -> Option<bool> needs { std.sys.Fs, ui.desktop.Host } {
+/// What to say of it. Nothing if somebody cancelled.
+fn save(l: zonu.Lang, secret: [u8; 16], today: i64) -> Option<zonu.sync_pane.Said> needs { zonu.sync.Pair, std.sys.Fs, ui.desktop.Host } {
     let what = ui.desktop.SaveFileOptions { default_name: .Some("${l.sync_paper_title()}.txt"), allowed_extensions: ["txt"] }
-    match try ui.desktop.save_file(what) {
-        .Ok(.Some(path)) => .Some((try write_private(path, file_text(l, secret, today))).is_ok())
-        .Ok(.None) => .None
-        .Err(_) => .Some(false)
+    let .Ok(path) = (try ui.desktop.save_file(what)) else { return .Some(.SaveFailed) }
+    let path = path?
+    try { write_private(path, file_text(l, secret, today))? } catch {
+        std.sys.IoError { .. } => return .Some(.SaveFailed)
+        Exposed { .. } => return .Some(.Exposed)
     }
+    .Some(.Saved)
 }
+
+/// Others could read a file in this place.
+@derive(Show)
+struct Exposed { path: str }
 
 /// Only for this user, and on the drive before Zonu calls it saved: what depends on it can't be made again. It is written
 /// beside `path` and then takes its place. So nothing goes into a file that others can read, or to where a link leads.
-fn write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+fn write_private(path: str, text: str) needs { zonu.sync.Pair, std.sys.Fs } fails { std.sys.IoError, Exposed } {
     let dir = (try std.path.parent(path)).ok() ?? ""
     let (pid, nonce) = std.sys.Fs.temp_seed(path)
     let made = std.path.join(dir, ".zonu-$pid-$nonce")
@@ -145,6 +151,12 @@ fn write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoEr
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(made), .CreateNew, 384)?
     // Nothing with the number in it stays behind.
     errdefer { let _ = try std.sys.Fs.remove(made) }
+    // The folder may give everything in it more readers than the mode says. A file in memory has none.
+    let is_ours = std.sys.Fs.native_fd(fd) is .None || zonu.sync.Pair.own(fd.borrow().raw_fd()) == 1
+    if !is_ours {
+        std.sys.Fs.close(move fd)?
+        fail Exposed { path: path.clone() }
+    }
     let wrote = try write_down(fd, text)
     std.sys.Fs.close(move fd)?
     wrote?

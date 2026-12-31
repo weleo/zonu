@@ -1,11 +1,15 @@
 // The Swift library of sync, see mac/sync.swift and mac/pair.swift. No Swift code is loaded at launch, nor ever without sync.
 // Only a complete table of its functions can be used.
 #include <dlfcn.h>
+#include <errno.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/acl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 typedef const uint8_t *T;
 
@@ -59,4 +63,23 @@ uint32_t zonu_sync_load(T path, size_t n) {
     bool ok = loaded;
     pthread_mutex_unlock(&gate);
     return ok;
+}
+
+// Makes a new file readable for this user alone, also if its folder gives everything in it other readers, and gives 1 only if
+// it really is. Not every drive knows such lists, and then there is none.
+uint32_t zonu_sync_own(int32_t fd) {
+    acl_t none = acl_init(1);
+    if (none) acl_set_fd_np(fd, none, ACL_TYPE_EXTENDED);
+    acl_free(none);
+    fchmod(fd, S_IRUSR | S_IWUSR);
+    errno = 0;
+    acl_t left = acl_get_fd_np(fd, ACL_TYPE_EXTENDED);
+    if (left) {
+        acl_entry_t entry;
+        bool empty = acl_get_entry(left, ACL_FIRST_ENTRY, &entry) != 0;
+        acl_free(left);
+        if (!empty) return 0;
+    } else if (errno != ENOENT && errno != ENOTSUP && errno != EOPNOTSUPP) return 0;
+    struct stat now;
+    return fstat(fd, &now) == 0 && S_ISREG(now.st_mode) && now.st_uid == geteuid() && now.st_nlink == 1 && !(now.st_mode & (S_IRWXG | S_IRWXO));
 }
