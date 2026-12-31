@@ -166,6 +166,7 @@ pub struct App {
     /// The caret is in the comment field.
     pub comment_on: bool = false
     pub blank: Option<zonu.Blank> = .None
+    pub checklist: zonu.Checklist = zonu.Checklist {}
     pub step_drag: Option<zonu.StepDrag> = .None
 
     pub popup: zonu.Popup = .None
@@ -229,6 +230,8 @@ pub struct App {
     /// Local snoozes for repeating reminders. The book keeps the time of the series.
     pub put_off: Vec<zonu.PutOff> = []
     pub want_paste: bool = false
+    /// Quick Add wants the clipboard there.
+    pub entry_wants: Option<zonu.EntrySpot> = .None
     /// A row to bring into view, or 0.
     pub reveal_row: u64 = 0
     /// Only a new focus should scroll a list. A wheel scroll afterwards is deliberate.
@@ -242,6 +245,10 @@ pub struct App {
 
     /// Quick Add. See core/bar.blood.
     pub bar: zonu.Bar = zonu.Bar {}
+    /// The rest of its draft. See core/entry.blood.
+    pub entry: zonu.Entry = zonu.Entry {}
+    /// The app in front should be asked for a link.
+    pub want_capture: bool = false
     /// Quick Add was called; `main` knows the screens and says where it goes.
     pub want_bar: bool = false
     /// Whether the main window is open. Zonu keeps running without it.
@@ -348,12 +355,12 @@ pub enum Msg {
 
     StepDraft { text: str }
     StepAdd
-    StepText { id: u64, text: str }
+    StepText { id: u64, text: str = "", change: Option<zonu.title.Change> = .None }
     StepDone { id: u64 }
-    StepDelete { id: u64 }
+    StepDelete { id: u64, cut: bool = false, written: Option<zonu.StepCut> = .None }
     StepNext { id: u64 }
     StepBack { id: u64 }
-    StepLeave { id: u64 }
+    StepFocus { id: u64, on: bool = true, grip: Option<zonu.How> = .None }
     StepMove { drag: Option<zonu.StepDrag> }
     StepDrop { drag: zonu.StepDrag }
     /// Turns a subtask into a to-do.
@@ -390,6 +397,7 @@ pub enum Msg {
     Scene { scene: u64 }
     Sound { ring: zonu.Ring }
     AddOnTop
+    QuickToday { on: bool }
     StarOnTop
     Notify
     Badge { what: zonu.Badge }
@@ -528,6 +536,7 @@ fn App.show(mut a: zonu.App, id: u64) {
     a.comment_on = false
     a.blank = .None
     a.step_drag = .None
+    a.checklist = zonu.Checklist {}
     a.reveal = ui.NO_KEY
     a.panel = .None
     let .Some(i) = a.book.todo_ix(id) else {
@@ -568,7 +577,7 @@ pub fn App.go(mut a: zonu.App, to: zonu.Place) {
 }
 
 /// Makes a to-do of what was typed, for the add bar and Quick Add alike.
-fn App.put_new(mut a: zonu.App, move p: zonu.quick.Parsed, starred: bool, place: zonu.Place, start: zonu.Dates = zonu.Dates {}) {
+fn App.put_new(mut a: zonu.App, move p: zonu.quick.Parsed, starred: bool, place: zonu.Place, start: zonu.Dates = zonu.Dates {}) -> u64 {
     let t = zonu.Todo { id: 0, list: zonu.INBOX, title: move p.title, created: a.minute, starred, due: p.due, remind: p.remind }
     let id = a.book.add(move t)
     let at = if a.book.prefs.add_on_top { 0u64 } else { a.book.todos.len() - 1 }
@@ -578,6 +587,7 @@ fn App.put_new(mut a: zonu.App, move p: zonu.quick.Parsed, starred: bool, place:
     if a.ax { a.speech = zonu.ax_words.added(a.lang, a.book, id) }
     a.hear(.Added)
     a.dirty = true
+    id
 }
 
 priv fn App.add(mut a: zonu.App) {
@@ -709,7 +719,9 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .Focus { id } => cmds.focus(id)
         .Cycle { back } => a.cycle = .Some(back)
         .Escape => {
-            if a.carry is .Some(_) {
+            if a.step_drag.is_some() || !a.checklist.picks.ids.is_empty() && a.popup is .None {
+                a.cancel_steps(mut cmds)
+            } else if a.carry is .Some(_) {
                 a.give_up()
             } else if a.popup is .When { page: .Repeats } {
                 a.popup = .When { page: .Due }
@@ -813,7 +825,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             a.show_done = !a.show_done
         }
 
-        .Title { act } => a.title_act(act, mut cmds)
+        .Title { act } => a.title_act(move act, mut cmds)
         .DetailScroll { down } => a.detail_scroll = if down { 1 } else { -1 }
         .Panel { to } => {
             a.panel = if a.panel == to { .None } else { to }
@@ -865,23 +877,18 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             a.hear(.Added)
             a.reveal = zonu.new_step_row(a.open)
         }
-        .StepText { id, text } => a.step_text(id, text)
+        .StepText { id, text, change } => if move change is .Some(c) { a.edit_step(id, move c, mut cmds) } else { a.step_text(id, text) }
         .StepDone { id } => a.step_done(id)
-        .StepDelete { id } => {
-            a.popup = .None
-            a.step_delete(id)
-        }
+        .StepDelete { id, cut, written } => a.step_delete(id, cut, written, mut cmds)
         .StepNext { id } => a.step_next(id, mut cmds)
         .StepBack { id } => a.step_back(id, mut cmds)
-        .StepLeave { id } => a.step_leave(id)
-        .StepMove { drag } => {
-            a.blank = .None
-            a.step_drag = drag
-        }
-        .StepDrop { drag } => a.step_drop(drag.id, drag.dy)
+        .StepFocus { id, on, grip } => a.step_focus(id, on, grip, mut cmds)
+        .StepMove { drag } => a.step_move(drag)
+        .StepDrop { drag } => a.step_drop(drag)
         .StepOut { id } => {
             a.popup = .None
             if a.book.step_out(a.open, id, a.minute) is .Some(title) {
+                a.checklist.picks.ids.remove(id)
                 a.dirty = true
                 a.hear(.Placed)
                 a.say(a.lang.said_step_out(title), .None, mut cmds)
@@ -963,6 +970,10 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             a.dirty = true
         }
         .Sound { ring } => a.toggle_sound(ring)
+        .QuickToday { on } => {
+            a.book.prefs.quick_today = on
+            a.dirty = true
+        }
         .AddOnTop => {
             a.book.prefs.add_on_top = !a.book.prefs.add_on_top
             a.dirty = true
