@@ -5,7 +5,11 @@ namespace zonu.store
 const AUTO: u64 = 12
 // Two undo copies each for populated books and for empty books.
 const UNDO_END: u64 = AUTO + 2
-const SLOTS: u64 = UNDO_END + 2
+const EMPTY_END: u64 = UNDO_END + 2
+// More automatic copies. They came later, and 0.3.0 leaves them alone.
+const SLOTS: u64 = EMPTY_END + 4
+/// The newest copy on each of this many days is never replaced to make room.
+const DAYS: u64 = 10
 const PART: str = ".copy.part"
 const LIVE: str = "zonu.json"
 
@@ -105,7 +109,7 @@ pub struct Copy {
     pub seal: str
 }
 
-pub fn Copy.before(c: Copy) -> bool { c.slot >= AUTO }
+pub fn Copy.before(c: Copy) -> bool { c.slot >= AUTO && c.slot < EMPTY_END }
 
 fn name(slot: u64) -> str { "copy-$slot.zonu" }
 
@@ -182,7 +186,7 @@ fn verified(owner: str, slot: u64, data: str) -> Option<(Copy, u64)> {
 
 fn unpack(owner: str, slot: u64, data: str) -> Option<(Copy, zonu.Book)> {
     let (copy, at) = verified(owner, slot, data)?
-    let book = checked(data[at..], slot >= UNDO_END)?
+    let book = checked(data[at..], slot >= UNDO_END && slot < EMPTY_END)?
     copy.count = book.todos.len()
     .Some((move copy, move book))
 }
@@ -220,7 +224,7 @@ fn ignore_browsing(mut b: zonu.Book) {
     b.seen_day = .None
 }
 
-/// Rotation checks the sealed bytes without decoding twelve books again.
+/// Rotation checks the sealed bytes without decoding every book again.
 /// The picker counts to-dos and a restore looks for the same work after mending.
 fn scan(dir: std.os.DirFd, owner: str, picker: bool, current: Option<view zonu.Book> = .None) -> Catalog needs { std.os.Libc, std.sys.Fs } {
     let out = Catalog { blocked: Set.new<u64>() }
@@ -252,17 +256,19 @@ pub fn Source.copies(h: Source) -> Vec<Copy> needs { std.os.Libc, std.sys.Fs } f
     scan(d, owner, true).copies
 }
 
-/// Use free space first. Among twelve automatic copies protect the newest on each of
-/// the last seven days represented, then replace the oldest of the rest.
-fn next_slot(catalog: Catalog, first: u64, end: u64, keep: Option<u64>) -> Option<u64> {
-    for slot in first..end {
+fn automatic() -> Vec<u64> { [slot for slot in 0..SLOTS if slot < AUTO || slot >= EMPTY_END] }
+
+/// Use free space first. Among the copies in `slots` protect the newest on each of the last `protect` days
+/// represented, then replace the oldest of the rest.
+fn next_slot(catalog: Catalog, slots: [u64], protect: u64, keep: Option<u64>) -> Option<u64> {
+    for slot in slots {
         if !catalog.blocked.contains(slot) && !catalog.copies.any({ c => c.slot == slot }) { return .Some(slot) }
     }
     let days = Set.new<i64>()
     let oldest: Option<u64> = .None
     for c in catalog.copies {
-        if c.slot < first || c.slot >= end || keep == .Some(c.slot) { continue }
-        if first == 0 && days.len() < 7 && days.insert(c.minute / 1440) { continue }
+        if !slots.any({ s => s == c.slot }) || keep == .Some(c.slot) { continue }
+        if days.len() < protect && days.insert(c.minute / 1440) { continue }
         oldest = .Some(c.slot)
     }
     oldest
@@ -308,7 +314,7 @@ pub fn Source.backup(h: Source, minute: i64) -> Next needs { std.os.Libc, std.sy
         if same { return Next { at: minute } }
         break
     }
-    let .Some(slot) = next_slot(catalog, 0, AUTO, .None) else { fail std.sys.io(.Invalid, owner) }
+    let .Some(slot) = next_slot(catalog, automatic(), DAYS, .None) else { fail std.sys.io(.Invalid, owner) }
     put_copy(d, owner, catalog.copies, minute, text, slot)?
     Next { at: minute + 60 }
 }
@@ -343,7 +349,7 @@ pub fn Source.restore(h: Source, choice: Copy, current: zonu.Book, minute: i64) 
     let catalog = scan(d, owner, false, .Some(normalized))
     if !catalog.already_kept {
         let first = if current.todos.is_empty() { UNDO_END } else { AUTO }
-        let .Some(slot) = next_slot(catalog, first, first + 2, .Some(choice.slot)) else { fail std.sys.io(.Invalid, owner) }
+        let .Some(slot) = next_slot(catalog, [first, first + 1], 0, .Some(choice.slot)) else { fail std.sys.io(.Invalid, owner) }
         put_copy(d, owner, catalog.copies, minute, std.json.encode(current), slot)?
     }
     let (_, book) = move pair

@@ -4,6 +4,7 @@
 static NSSize across(NSPrintInfo *info) { return NSMakeSize(info.paperSize.width - info.leftMargin - info.rightMargin, 1); }
 
 @interface ZonuPage : NSTextView
+@property(copy) NSString *name;
 @end
 
 @implementation ZonuPage
@@ -26,6 +27,25 @@ static NSSize across(NSPrintInfo *info) { return NSMakeSize(info.paperSize.width
     [self sizeToFit];
     return [super knowsPageRange:range];
 }
+
+static NSAttributedString *small(NSString *words) {
+    NSMutableParagraphStyle *middle = [NSMutableParagraphStyle new];
+    middle.alignment = NSTextAlignmentCenter;
+    middle.lineBreakMode = NSLineBreakByTruncatingTail;
+    return [[NSAttributedString alloc] initWithString:words attributes:@{
+        NSFontAttributeName: [NSFont systemFontOfSize:9], NSForegroundColorAttributeName: NSColor.darkGrayColor, NSParagraphStyleAttributeName: middle}];
+}
+
+// The first page starts with the title itself.
+- (NSAttributedString *)pageHeader {
+    return small(NSPrintOperation.currentOperation.currentPage > 1 ? self.name : @"");
+}
+- (NSAttributedString *)pageFooter {
+    NSPrintOperation *job = NSPrintOperation.currentOperation;
+    NSRange all = NSMakeRange(1, 1);
+    [super knowsPageRange:&all];
+    return small([NSString stringWithFormat:@"%ld / %lu", (long)job.currentPage, (unsigned long)NSMaxRange(all) - 1]);
+}
 @end
 
 // With a `file` the pages go there as a PDF, without a dialog and without a printer.
@@ -39,18 +59,20 @@ uint32_t zonu_print(const uint8_t *rtf, size_t rtf_len, const uint8_t *title, si
         info.topMargin = info.bottomMargin = info.leftMargin = info.rightMargin = 56;
         info.verticallyCentered = NO;
         info.horizontallyCentered = NO;
+        info.dictionary[NSPrintHeaderAndFooter] = @YES;
         ZonuPage *page = [[ZonuPage alloc] initWithFrame:(NSRect){NSZeroPoint, across(info)}];
         page.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
         page.textContainer.lineFragmentPadding = 0;
         page.textContainerInset = NSZeroSize;
         [page.textStorage setAttributedString:text];
+        page.name = [[NSString alloc] initWithBytes:title length:title_len encoding:NSUTF8StringEncoding];
         if (file_len) {
             info.jobDisposition = NSPrintSaveJob;
             NSString *path = [[NSString alloc] initWithBytes:file length:file_len encoding:NSUTF8StringEncoding];
             info.dictionary[NSPrintJobSavingURL] = [NSURL fileURLWithPath:path];
         }
         NSPrintOperation *job = [NSPrintOperation printOperationWithView:page printInfo:info];
-        job.jobTitle = [[NSString alloc] initWithBytes:title length:title_len encoding:NSUTF8StringEncoding];
+        job.jobTitle = page.name;
         job.showsPrintPanel = job.showsProgressPanel = !file_len;
         // The dialog handles its own errors. Cancel also returns NO, but a file job has no dialog.
         BOOL success = [job runOperation];

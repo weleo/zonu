@@ -161,8 +161,8 @@ Editing a to-do, including changing its reminder time, counts as new work.
 The time shown is the local time when the copy was made.
 
 Zonu looks for changes after the window opens and as you work. A separate thread reads the last saved file.
-It makes at most one automatic copy an hour, skips unchanged or empty books and keeps up to twelve.
-When space is needed it saves the newest copy on each of the last seven days with backups and replaces the
+It makes at most one automatic copy an hour, skips unchanged or empty books and keeps up to sixteen.
+When space is needed it saves the newest copy on each of the last ten days with backups and replaces the
 oldest of the rest. It skips slots it can’t read. It keeps up to two more copies from just before restores. Empty lists of to-dos have two
 separate restore slots so they never push out a populated book.
 
@@ -195,9 +195,33 @@ middle of it is safe. A new folder still starts with examples.
 To try a repair by hand, quit Zonu and work on a **copy** of the damaged file. Try the repaired
 one as `zonu.json` in a [scratch folder](testing.md#a-scratch-folder) before using it.
 
+## Import and export
+
+**File → Export…** writes everything to one file, either as Zonu's own JSON, which is `zonu.json` as described above, or as
+Markdown for reading elsewhere. Attached files aren't in it, only where they are. Zonu refuses to export into its own folder.
+
+**File → Import…** takes one or more files, says what is in them and asks. Then it adds that to what is there. Undo takes it
+out again. The kind of file goes by its ending:
+
+| File | What becomes what |
+| --- | --- |
+| `.json` from Zonu | Everything except settings, the Trash, templates of whole projects, the order of Today and what a later version added |
+| `.json` in the [format of Things](https://culturedcode.com/things/support/articles/2803573/) | Projects, areas, headings, to-dos with checklists, notes, tags, start, deadline, reminder, and when they were made and finished. Things writes no such file itself, but scripts can. Its database isn't read, because its layout isn't documented |
+| `.csv` in the [format of Todoist](https://www.todoist.com/help/articles/format-a-csv-file-to-import-into-todoist) | A list named after the file, with sections as headings and labels as tags. A date becomes the start; a repeating one the deadline, since only that repeats. Priority 1 gets a star, the others are left out. A subtask with a date, note or label of its own becomes a to-do |
+| Other `.csv` and `.tsv` | The names in the first line decide: title, notes, due date, start date, list, folder, section, tags, completed, created and starred, in English or German. Zonu names the columns it leaves out |
+| `.txt` and `.md` | A to-do on each line. What follows a tab is the note, `# ` starts a list, `## ` a heading. Boxes, subtasks and `>` are as in pasted text, but words like "tomorrow" stay in the title |
+
+- A tag that already exists under that name is used. A list is always added as a new one, even if there is one of the same name.
+- A date Zonu can't read for certain, such as 3/4/2027, goes into the note as it was written.
+- A reminder from the past doesn't ring.
+- A file is taken whole or not at all. Zonu refuses one that is damaged, isn't text, is larger than 32 MB, or holds more than
+  50,000 to-dos and subtasks or 2,000 lists. If one of several files is refused, none is imported.
+- The readers are in `core/import*.blood`. Each builds a book of its own, `finish` limits every value to what Zonu itself could
+  have written, and only then does `merge` add it, all with new numbers.
+
 ## Out and in as text
 
-There is no import or export of files. Text does both. ⌘C outside a text field (also ⇧⌘C with Classic) copies the picked to-dos, or the whole
+⌘C outside a text field (also ⇧⌘C with Classic) copies the picked to-dos, or the whole
 page if none are picked:
 
 ```text

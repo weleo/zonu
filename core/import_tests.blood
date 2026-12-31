@@ -1,0 +1,377 @@
+/// Files from elsewhere can say anything. What they bring must be right, and what is there already must stay.
+namespace zonu.import_tests
+
+// Thursday 10 December 2015, 09:41.
+const TODAY: i64 = 16779
+const NOW: i64 = 16779 * 1440 + 581
+
+fn here() -> zonu.import.Here { zonu.import.Here { lang: .En, now: zonu.dates.Now { minute: NOW }, ahead: 60 } }
+
+fn read(name: str, text: str) -> zonu.import.Found fails { zonu.import.Refusal } { zonu.import.read(name, std.bytes.of_str(text), here())? }
+
+fn refused(name: str, text: str) -> Option<zonu.import.Refusal> { (try read(name, text)).err() }
+
+fn list(b: zonu.Book, name: str) -> u64 {
+    let i = b.lists.find_index({ l => l.name == name }) ?? 999
+    b.lists[i].id
+}
+
+fn todo(b: zonu.Book, title: str) -> zonu.Todo {
+    let i = b.todos.find_index({ t => t.title == title }) ?? 999_999
+    b.todos[i].clone()
+}
+
+fn tags(b: zonu.Book, ids: [u64]) -> Vec<str> { [b.tags[b.tags.find_index({ t => t.id == id }) ?? 999].name.clone() for id in ids] }
+
+/// A book in use, with something of everything.
+fn mine() -> zonu.Book {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let home = b.add_folder("Home")
+    let work = b.add_list("Work")
+    let garden = b.add_list("Garden")
+    b.place(garden, zonu.Slot { folder: home })
+    let errand = b.fresh_id()
+    b.tags.push(zonu.Tag { id: errand, name: "Errand", key: "e" })
+    let phase = b.fresh_id()
+    b.headings.push(zonu.Heading { id: phase, list: work, title: "Phase 1" })
+    b.add(zonu.Todo { id: 0, list: work, title: "Plan", heading: .Some(phase), tags: [errand], due: .Some(TODAY), repeat: .Some(zonu.Repeat { every: .Week }) })
+    b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Milk", steps: [zonu.Step { id: b.fresh_id(), title: "Oat" }], when: .Some(.Day { day: TODAY, evening: true }) })
+    b.add(zonu.Todo { id: 0, list: garden, title: "Rake", done_at: .Some(NOW - 5), note: "Leaves\n\nand twigs" })
+    let _ = b.set_done([b.todos[0].id], true, TODAY, NOW)
+    b.templates.todos.push(zonu.TodoTemplate { next: .Some(TODAY + 7), todo: zonu.Todo { id: b.fresh_id(), list: work, title: "Review", repeat: .Some(zonu.Repeat { every: .Month }), when: .Some(.Someday) } })
+    b.mend()
+    b
+}
+
+/// Everything in `old` is in `new` as it was, and every number in `new` is used once and leads somewhere.
+fn holds(new: zonu.Book, old: zonu.Book) -> bool {
+    for t in old.todos { if !new.todos.contains(t) { return false } }
+    for l in old.lists { if !new.lists.contains(l) { return false } }
+    for f in old.folders { if !new.folders.contains(f) { return false } }
+    for t in old.tags { if !new.tags.contains(t) { return false } }
+    for h in old.headings { if !new.headings.contains(h) { return false } }
+    for t in old.templates.todos { if !new.templates.todos.contains(t) { return false } }
+    let again = new.clone()
+    again.mend()
+    new.prefs == old.prefs && new.trash == old.trash && again == new
+}
+
+/// Imports into `mine` and takes it back. Returns the book in between.
+fn taken(move f: zonu.import.Found) -> zonu.Book {
+    let old = mine()
+    let b = old.clone()
+    let n = f.todos()
+    let undo = zonu.import.merge(mut b, move f)
+    assert holds(b, old) && !undo.is_empty()
+    assert b.todos.len() + b.templates.todos.len() == old.todos.len() + old.templates.todos.len() + n
+    assert (try std.json.decode<zonu.Book>(std.json.encode(b))).ok() == .Some(b.clone())
+    let back = b.clone()
+    back.restore(move undo)
+    back.next_id = old.next_id
+    assert back == old
+    b
+}
+
+// ---- Adding ----
+
+test "an import only adds, leads nowhere else and can be taken back" {
+    let from = mine()
+    // The numbers are the same as in the book it goes into, and the text of the to-dos, too.
+    let b = taken(read("Zonu.json", std.json.encode(from))?)
+    assert b.lists.len() == 5 && b.folders.len() == 2 && b.headings.len() == 2
+    // A tag of the same name is the same tag.
+    assert b.tags.len() == 1
+    let plans = [t.clone() for t in b.todos if t.title == "Plan"]
+    assert plans.len() == 4 && plans[2].list != plans[0].list && plans[2].tags == plans[0].tags
+    // The series goes on among the new ones, and still knows that nobody has changed the next one.
+    let first = plans[3].clone()
+    let next = b.todos[b.todo_ix(first.next) ?? 999].clone()
+    assert next.is_as_made() && next.list == first.list && next.heading == first.heading && next.heading != plans[0].heading
+    let newer = b.templates.todos[1].todo.clone()
+    assert newer.title == "Review" && newer.list == first.list && b.templates.todos[1].next == .Some(TODAY + 7)
+    // The to-dos of its Inbox go to the Inbox.
+    assert b.todos.filter({ t => t.list == zonu.INBOX && t.title == "Milk" && t.when == .Some(.Day { day: TODAY, evening: true }) }).len() == 2
+}
+
+test "taking an import back keeps what was put there since" {
+    let b = mine()
+    let undo = zonu.import.merge(mut b, read("Trip.txt", "- Pack\n- Book the train")?)
+    let trip = list(b, "Trip")
+    b.add(zonu.Todo { id: 0, list: trip, title: "Written since" })
+    let _ = b.move_all_to_list([todo(b, "Milk").id], trip)
+    b.restore(move undo)
+    assert b.lists.len() == 3 && todo(b, "Written since").list == zonu.INBOX && todo(b, "Milk").list == zonu.INBOX
+    assert !b.todos.any({ t => t.title == "Pack" })
+}
+
+test "tags with one name become one, also when that ties them in a knot" {
+    let b = zonu.Book.new()
+    b.tags = [zonu.Tag { id: 2, name: "a", parent: .Some(3) }, zonu.Tag { id: 3, name: "b", parent: .Some(4) }, zonu.Tag { id: 4, name: "A" }]
+    b.next_id = 5
+    b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "x", tags: [2, 3, 4] })
+    let into = taken(read("a.json", std.json.encode(b))?)
+    assert tags(into, todo(into, "x").tags) == ["a", "b"]
+}
+
+// ---- Things ----
+
+const THINGS: str = r#"[
+  {"type": "project", "attributes": {"title": "Holiday", "area": "Family", "notes": "Two weeks\nin May", "when": "anytime", "deadline": "2016-05-01", "tags": ["Travel"],
+    "creation-date": "2015-01-02T23:30:00Z", "items": [
+      {"type": "to-do", "attributes": {"title": "Choose dates", "completed": true, "completion-date": "2015-12-01T10:00:00Z"}},
+      {"type": "heading", "attributes": {"title": "Sights", "archived": true}},
+      {"type": "to-do", "attributes": {"title": "Vatican", "canceled": true, "completed": true}},
+      {"type": "heading", "attributes": {"title": "Flights", "archived": true}},
+      {"type": "to-do", "attributes": {"title": "Compare", "when": "2015-12-24@18:30", "tags": ["travel", "Web"], "checklist-items": [
+        {"type": "checklist-item", "attributes": {"title": "Train", "completed": true}},
+        {"type": "checklist-item", "attributes": {"title": "Plane", "canceled": true}},
+        {"type": "checklist-item", "attributes": {"title": "Car"}}]}}]}},
+  {"type": "to-do", "operation": "create", "attributes": {"title": "Buy milk", "when": "evening", "deadline": "tomorrow", "notes": null}},
+  {"type": "to-do", "attributes": {"title": "One day", "when": "someday", "list": "Ideas"}},
+  {"type": "to-do", "attributes": {"title": "Odd", "when": "when pigs fly", "deadline": "31/31/2016"}},
+  {"type": "to-do", "attributes": {"title": "Late", "when": "2014-01-01@9:30PM", "creation-date": "2999-01-01T00:00:00Z"}}
+]"#
+
+test "projects, headings, dates, tags and checklists come from the JSON of Things" {
+    let f = read("things.json", THINGS)?
+    assert f.kind is .Things && f.todos() == 7 && f.unread == 2
+    let b = taken(move f)
+    let l = b.lists[b.list_ix(list(b, "Holiday")) ?? 99].clone()
+    assert b.folders[b.folder_ix(l.folder) ?? 9].name == "Family" && l.note == "Two weeks\nin May" && l.when == .Some(.Anytime)
+    // 23:30 in London is the next day here.
+    assert l.due == .Some(TODAY + 143) && tags(b, l.tags) == ["Travel"] && l.created == .Some((TODAY - 341) * 1440 + 30)
+    let done = todo(b, "Choose dates")
+    assert done.state() == .Done { at: (TODAY - 9) * 1440 + 660 } && done.heading is .None
+    assert todo(b, "Vatican").state() is .Canceled { .. }
+    let compare = todo(b, "Compare")
+    assert compare.when == .Some(.Day { day: TODAY + 14 }) && compare.remind == .Some((TODAY + 14) * 1440 + 1110) && !compare.reminded
+    assert compare.steps.len() == 3 && compare.steps[0].done && compare.steps[1].canceled is .Some(_) && !compare.steps[2].done
+    assert tags(b, compare.tags) == ["Travel", "Web"]
+    // Only the heading without anything open is put away.
+    let heads = [(h.title.clone(), h.archived is .Some(_)) for h in b.headings if h.list == l.id]
+    assert heads == [("Sights", true), ("Flights", false)] && compare.heading == .Some(b.headings[2].id)
+    let milk = todo(b, "Buy milk")
+    assert milk.when == .Some(.Day { day: TODAY, evening: true }) && milk.due == .Some(TODAY + 1) && milk.list == zonu.INBOX && milk.note.is_empty()
+    assert todo(b, "One day").when == .Some(.Someday) && todo(b, "One day").list == list(b, "Ideas")
+    assert todo(b, "Odd").note == "When: when pigs fly\n\nDeadline: 31/31/2016"
+    // An old reminder doesn't ring now, and nothing was made in the future.
+    let late = todo(b, "Late")
+    assert late.reminded && late.created == NOW && b.take_reminders(NOW).is_empty()
+}
+
+test "JSON that isn't what it should be is refused as a whole" {
+    let good = r#"{"type": "to-do", "attributes": {"title": "Fine"}}"#
+    for bad in [
+        r#"{"type": "to-do"}"#, r#"{"type": "to-do", "attributes": []}"#, r#"{"attributes": {"title": "x"}}"#, "7", "null", "[]"
+        r#"{"type": "to-do", "attributes": {"title": 7}}"#, r#"{"type": "to-do", "attributes": {"title": "x", "completed": "yes"}}"#
+        r#"{"type": "to-do", "attributes": {"title": "x", "tags": "home"}}"#, r#"{"type": "to-do", "attributes": {"title": "x", "tags": [1]}}"#
+        r#"{"type": "to-do", "attributes": {"title": "x", "checklist-items": [{"type": "to-do", "attributes": {}}]}}"#
+        r#"{"type": "to-do", "operation": "update", "id": "x", "attributes": {"title": "x"}}"#
+        r#"{"type": "project", "attributes": {"title": "x", "items": [{"type": "project", "attributes": {}}]}}"#
+        r#"{"type": "to-do", "attributes": {"title": "\ud800"}}"#
+    ] { assert refused("a.json", "[$good, $bad]") is .Some(_) }
+    for bad in ["[$good,]", "[$good", "[$good] x", "{}", "[]", "\"x\"", "{\"lists\": 1, \"todos\": 2}", "{\"todos\": []}"] { assert refused("a.json", bad) is .Some(_) }
+    assert refused("a.json", "[\n$good,\n!]") == .Some(.Broken { line: 3 })
+    let deep = ""
+    for _ in 0..200_000 { deep.push("[") }
+    assert refused("a.json", deep) is .Some(.Broken { .. })
+}
+
+// ---- Zonu's own file ----
+
+test "a file of Zonu brings only values that Zonu could have written" {
+    let text = r#"{"version":1,"next_id":4,"lists":[{"id":1,"name":"Inbox"},{"id":2,"name":" a\nb ","due":9000000000000000000,"note":"x\u0007y"}],"todos":[
+        {"id":3,"list":2,"title":"far","due":-9223372036854775808,"repeat":{"every":"Day","n":18446744073709551615,"anchor":255},"remind":9223372036854775807,"created":9223372036854775807,"done_at":-5,
+         "files":[{"id":3,"name":"","path":"-rf"},{"id":4,"name":"","path":"/tmp/a.txt"}],"steps":[{"id":3,"title":""},{"id":3,"title":"s"}],"tags":[99],"heading":77,"next":3},
+        {"id":3,"list":99,"title":"twin","when":{"Day":{"day":9000000000000000000}},"mood":"calm"}]}"#
+    let f = read("a.json", text)?
+    assert f.unread == 5
+    let b = taken(move f)
+    let far = todo(b, "far")
+    assert far.due is .None && far.repeat is .None && far.remind is .None && far.created == NOW && far.done_at == .Some(0)
+    assert far.files.len() == 1 && far.files[0].name == "a.txt" && far.steps.len() == 1 && far.tags.is_empty() && far.heading is .None
+    assert b.lists[b.list_ix(far.list) ?? 9].name == "a b" && b.lists[b.list_ix(far.list) ?? 9].note == "xy"
+    let twin = todo(b, "twin")
+    assert twin.list == zonu.INBOX && twin.when is .None && twin.more is .None && twin.id != far.id
+}
+
+test "a file of Zonu that is damaged, newer or numbered to the end is refused" {
+    let text = std.json.encode(mine())
+    assert refused("a.json", text.replace("\"version\":1", "\"version\":2")) == .Some(.Newer)
+    assert refused("a.json", text.replace("\"version\":1", "\"version\":\"1\"")) is .Some(_)
+    assert refused("a.json", text.replace("\"next_id\":", "\"next_id\":184467440737095516")) is .Some(_)
+    assert refused("a.json", text.replace("\"Someday\"", "\"Never\"")) is .Some(_)
+    assert refused("a.json", "{\"lists\":[{\"id\":18446744073709551615,\"name\":\"x\"}],\"todos\":[]}") is .Some(_)
+    assert refused("a.json", "{\"lists\":[{\"id\":1,\"name\":\"Inbox\"}],\"todos\":[]}") == .Some(.Empty)
+}
+
+test "settings, Trash and what a later Zonu wrote stay behind" {
+    let from = mine()
+    from.prefs.sound = false
+    from.prefs.scene = 3
+    from.calendars = ["secret"]
+    from.trash.todos.push(zonu.TrashedTodo { at: NOW, todo: zonu.Todo { id: from.fresh_id(), list: 1, title: "Gone" } })
+    from.today = [from.todos[0].id]
+    let b = taken(read("a.json", std.json.encode(from))?)
+    assert b.calendars.is_empty() && b.today.is_empty() && b.trash.todos.is_empty() && b.prefs == mine().prefs
+}
+
+// ---- Tables ----
+
+const TODOIST: str = "TYPE,CONTENT,DESCRIPTION,PRIORITY,INDENT,AUTHOR,RESPONSIBLE,DATE,DATE_LANG,TIMEZONE,DURATION,DURATION_UNIT,DEADLINE,DEADLINE_LANG,meta\r\n,,,,,,,,,,,,,,view_style=board\r\nnote,\"About, the \"\"project\"\"\",,,,,,,,,,,,,\r\ntask,Call Anna @phone @Work,\"Ask\nabout\n\nMay\",1,1,Me (1),,2015-12-24,en,Europe/Zurich,,,2015-12-31,en,\r\ntask,Find the number,,4,2,,,,,,,,,,\r\nnote,It is new,,,,,,,,,,,,,\r\ntask,Plain part,,4,2,,,,,,,,,,\r\nsection,Later,,,,,,,,,,,,,\r\ntask,* Water plants,,4,1,,,every 2 weeks,en,,,,,,\r\ntask,Mail joe@example.com about @x now,,4,1,,,whenever,en,,,,,,\r\n"
+
+test "a project from Todoist keeps sections, labels, dates, comments and subtasks" {
+    let f = read("Home [220474322].csv", "\u{feff}$TODOIST")?
+    assert f.kind is .Todoist && f.unread == 1
+    let b = taken(move f)
+    let home = b.lists[b.list_ix(list(b, "Home")) ?? 99].clone()
+    assert home.note == "About, the \"project\""
+    let call = todo(b, "Call Anna")
+    assert call.starred && call.note == "Ask\nabout\n\nMay" && call.when == .Some(.Day { day: TODAY + 14 }) && call.due == .Some(TODAY + 21)
+    assert tags(b, call.tags) == ["phone", "Work"]
+    // A subtask with a comment needs a place for it, so it is a to-do. The next one goes on below that.
+    let find = todo(b, "Find the number")
+    assert call.steps.is_empty() && find.comments[0].text == "It is new" && find.steps[0].title == "Plain part"
+    let water = todo(b, "Water plants")
+    assert water.repeat is .Some(r) && r.every is .Week && r.n == 2 && water.due is .Some(_) && water.when is .None
+    assert water.heading == .Some(b.headings[1].id) && b.headings[1].title == "Later"
+    let mail = todo(b, "Mail joe@example.com about @x now")
+    assert mail.note == "When: whenever" && mail.tags.is_empty()
+}
+
+test "other tables go by the names at the top" {
+    let text = "Exported by an app\nTitle;List Name;Due Date;Start Date;Tags;Status;Notes;Weight\n\"Buy; milk\";Shop;2015-12-24;2015-12-20 08:15;a, b;0;;3\nOld;Shop;24.12.2014;;;Completed;x;\nLoose;;3/4/2016;2016-01-02T00:00:00;;;;\n"
+    let f = read("tasks.csv", text)?
+    assert f.kind is .Table && f.unread == 1 && f.unused == ["Weight"]
+    let b = taken(move f)
+    let milk = todo(b, "Buy; milk")
+    assert milk.list == list(b, "Shop") && milk.due == .Some(TODAY + 14) && milk.when == .Some(.Day { day: TODAY + 10 })
+    assert milk.remind == .Some((TODAY + 10) * 1440 + 495) && tags(b, milk.tags) == ["a", "b"] && !milk.is_done()
+    assert todo(b, "Old").is_done() && todo(b, "Old").due == .Some(TODAY - 351)
+    let loose = todo(b, "Loose")
+    assert loose.list == zonu.INBOX && loose.due is .None && loose.note == "Deadline: 3/4/2016" && loose.remind is .None
+    // Without a column for the list, all of it is one.
+    let one = taken(read("Films.csv", "Name\nHeat\nAlien")?)
+    assert todo(one, "Heat").list == list(one, "Films")
+}
+
+test "a table that is broken is refused, and says where" {
+    assert refused("a.csv", "Title,Notes\nfine,x\n\"open,y\nz,1\n") == .Some(.Broken { line: 3 })
+    assert refused("a.csv", "Title,Notes\n\"a\"b,x\n") == .Some(.Broken { line: 2 })
+    assert refused("a.csv", "Title,Notes\nfine,x\none, two,x\n") == .Some(.Broken { line: 3 })
+    assert refused("a.csv", "Color,Size\nred,3\n") == .Some(.Unknown)
+    assert refused("a.csv", "Title,Notes\n") == .Some(.Empty)
+    assert refused("a.csv", TODOIST.replace("section,", "gadget,")) is .Some(.Broken { .. })
+    for depth in ["0", "-1", "999", "x", "99999999999999999999999"] {
+        assert refused("a.csv", "TYPE,CONTENT,INDENT\ntask,a,$depth\n") == .Some(.Broken { line: 2 })
+    }
+    // Excel reads such a cell as a formula. Here it is a title.
+    assert todo(taken(read("a.csv", "Title\n=HYPERLINK(1)\n")?), "=HYPERLINK(1)").note.is_empty()
+}
+
+// ---- Text ----
+
+test "a text file has a to-do on each line, with its note behind a tab" {
+    let b = taken(read("Shopping.txt", "Milk\r\nBread\tthe dark one, tomorrow\r\n\r\n  - [x] sliced\nCall Anna tomorrow at 5\n[x] Eggs\n---\n3. Third (due 24 Dec 2015)")?)
+    let shop = list(b, "Shopping")
+    let these = [t.clone() for t in b.todos if t.list == shop]
+    assert [t.title.clone() for t in these] == ["Milk", "Bread", "Call Anna tomorrow at 5", "Eggs", "Third"]
+    assert these[1].note == "the dark one, tomorrow" && these[1].steps[0].done
+    // Nobody knows which day "tomorrow" was.
+    assert these[2].due is .None && these[3].is_done() && these[4].due == .Some(TODAY + 14)
+}
+
+test "what goes out as text comes back with lists, headings, titles, notes and deadlines" {
+    let from = mine()
+    from.lists[1].note = "About work"
+    from.add(zonu.Todo { id: 0, list: from.lists[1].id, title: "# [x] - Tidy (due 3 Jan)", note: "> a\n\n# b" })
+    for l in [zonu.Lang.En, zonu.Lang.De] {
+        let f = read("Zonu.md", zonu.share.whole(l, from))?
+        assert f.todos() == from.todos.len()
+        let b = taken(move f)
+        for t in from.todos {
+            let i = b.todos.view_of()[mine().todos.len()..b.todos.len()].find_index({ x => x.title == t.title && x.due == t.due && x.is_done() == t.is_done() }) ?? 999
+            let x = b.todos[mine().todos.len() + i].clone()
+            assert x.steps.len() == t.steps.len() && x.note.contains(t.note)
+            assert b.list_name(x.list) == from.list_name(t.list) && x.heading.is_some() == t.heading.is_some()
+        }
+        assert b.lists.any({ x => x.note.contains("About work") })
+    }
+}
+
+// ---- Bytes ----
+
+test "only text is read, in UTF-8 or as marked" {
+    let little: Vec<u8> = [0xff, 0xfe]
+    let big: Vec<u8> = [0xfe, 0xff]
+    for u in std.utf16.utf8_to_utf16("Zürich 🎂") {
+        little.push((u & 0xff).to_u8())
+        little.push((u >> 8).to_u8())
+        big.push((u >> 8).to_u8())
+        big.push((u & 0xff).to_u8())
+    }
+    assert zonu.import.read("a.txt", little, here())?.book.todos[0].title == "Zürich 🎂"
+    assert zonu.import.read("a.txt", big, here())?.book.todos[0].title == "Zürich 🎂"
+    little.push(0x20)
+    big.push(0xd8)
+    big.push(0x00)
+    let latin: Vec<u8> = ['Z', 0xfc, 'r', 'i']
+    let zip: Vec<u8> = ['P', 'K', 3, 4, 0, 0, 'x']
+    for bytes in [move little, move big, move latin, move zip] { assert (try zonu.import.read("a.txt", bytes, here())).err() == .Some(.Binary) }
+    assert refused("a.txt", "") == .Some(.Empty) && refused("a.txt", " \n\t\r\n") == .Some(.Empty) && refused("a.sqlite", "x") == .Some(.Unknown)
+}
+
+test "too much is refused, and one very long line keeps its text" {
+    let many = "Title\n"
+    for _ in 0..zonu.import.MOST_TODOS + 1 { many.push("a\n") }
+    assert refused("a.csv", many) == .Some(.Many) && refused("a.txt", many) == .Some(.Many)
+    let lists = ""
+    for i in 0..zonu.import.MOST_LISTS + 2 { lists.push("# $i\n") }
+    assert refused("a.md", lists) == .Some(.Many)
+    assert (try zonu.import.read("a.txt", Vec.filled<u8>(zonu.import.MOST_BYTES + 1, 'a'), here())).err() == .Some(.Big)
+    let long = ""
+    for _ in 0..3000 { long.push("Zürich ") }
+    let f = read("a.txt", long)?
+    let t = f.book.todos[0].clone()
+    assert f.cut == 1 && t.title.len() <= zonu.share.LONGEST_LINE && t.note == long.trim() && t.note.starts_with(t.title)
+}
+
+test "no file cut short or changed anywhere stops Zonu or touches what is there" {
+    let old = mine()
+    let samples = [("a.json", THINGS.clone()), ("b.json", std.json.encode(mine())), ("c.csv", TODOIST.clone()), ("d.md", zonu.share.whole(.En, mine()))]
+    // A small generator that always gives the same numbers.
+    let seed: u64 = 7
+    let came: u64 = 0
+    for (name, text) in samples {
+        for round in 0..400u64 {
+            let bytes = std.bytes.of_str(text)
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            let at = seed / 64 % bytes.len()
+            match round % 4 {
+                0 => bytes.truncate(at)
+                1 => bytes[at] = (seed / 1024 % 256).to_u8()
+                2 => bytes[at] = ("\"{}[],:\\0@#".byte(seed / 1024 % 11))
+                _ => {
+                    // The same piece twice.
+                    let to = std.num.min(at + seed / 4096 % 60, bytes.len())
+                    let piece = bytes.slice(at, to)
+                    let tail = bytes.slice(at, bytes.len())
+                    bytes.truncate(at)
+                    bytes.append_move(move piece)
+                    bytes.append_move(move tail)
+                }
+            }
+            if (try zonu.import.read(name, bytes, here())) is .Ok(f) {
+                let b = old.clone()
+                let undo = zonu.import.merge(mut b, f.clone())
+                assert holds(b, old)
+                b.restore(move undo)
+                b.next_id = old.next_id
+                assert b == old
+                came += 1
+            }
+        }
+    }
+    assert came > 200
+}
