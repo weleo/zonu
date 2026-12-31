@@ -1,0 +1,189 @@
+/// Drops over the sidebar. The first test lets everything go everywhere and counts what is there afterwards.
+namespace zonu.land_tests
+
+const TODAY: i64 = 16779
+const NOW: i64 = TODAY * 1440 + 581
+
+fn tell(mut a: zonu.App, move msg: zonu.Msg) { zonu.app_tests.tell(mut a, move msg) }
+
+fn id(a: zonu.App, title: str) -> u64 {
+    for t in a.book.todos { if t.title == title { return t.id } }
+    for x in a.book.trash.todos { if x.todo.title == title { return x.todo.id } }
+    0
+}
+
+fn get(a: zonu.App, title: str) -> zonu.Todo { a.book.todos[a.book.todos.find_index({ t => t.title == title }) ?? 999].clone() }
+
+/// The numbers of all to-dos, wherever they are, in order. One that is there twice shows up twice.
+fn all_ids(b: zonu.Book) -> Vec<u64> {
+    let out = [t.id for t in b.todos]
+    for x in b.trash.todos { out.push(x.todo.id) }
+    for x in b.trash.lists { for t in x.it.todos { out.push(t.id) } }
+    for x in b.templates.todos { out.push(x.todo.id) }
+    out.sort()
+    out
+}
+
+fn all_lists(b: zonu.Book) -> Vec<u64> {
+    let out = [l.id for l in b.lists if l.loose.is_none()]
+    for x in b.trash.lists { out.push(x.it.list.id) }
+    out.sort()
+    out
+}
+
+/// "plain" and "inbox" in the Inbox, the others in Garden, a project of the area Home: "ring" has a reminder on its day,
+/// "head" stands under a heading, "done" is completed. "gone" and the project Old are in the Trash, with "deep" in it.
+fn start() -> zonu.App {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let home = b.add_folder("Home")
+    let garden = b.add_list("Garden")
+    b.place(garden, zonu.Slot { folder: home })
+    b.add_list("Work")
+    let old = b.add_list("Old")
+    let head = b.new_heading(garden, "Beds")
+    for title in ["plain", "inbox"] { b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: title.clone() }) }
+    b.add(zonu.Todo { id: 0, list: garden, title: "ring", when: .Some(.Day { day: TODAY + 2 }), due: .Some(TODAY + 9), remind: .Some((TODAY + 2) * 1440 + 540) })
+    b.add(zonu.Todo { id: 0, list: garden, title: "head", heading: head })
+    b.add(zonu.Todo { id: 0, list: garden, title: "done", done_at: .Some(NOW - 9) })
+    b.add(zonu.Todo { id: 0, list: garden, title: "gone", when: .Some(.Someday) })
+    b.add(zonu.Todo { id: 0, list: old, title: "deep" })
+    let gone = b.todos[5].id
+    let _ = b.trash_all([gone, old], NOW - 5)
+    zonu.App { book: move b, today: TODAY, minute: NOW, place: .List { id: garden } }
+}
+
+fn list(a: zonu.App, name: str) -> u64 {
+    for l in a.book.lists { if l.name == name { return l.id } }
+    for x in a.book.trash.lists { if x.it.list.name == name { return x.it.list.id } }
+    0
+}
+
+fn places(a: zonu.App) -> Vec<zonu.Place> {
+    [
+        .List { id: zonu.INBOX }, .List { id: list(a, "Garden") }, .List { id: list(a, "Work") }, .List { id: 999 }
+        .Area { id: a.book.folders[0].id }, .Area { id: 999 }
+        .Today, .Upcoming, .Anytime, .Someday, .Logbook, .Trash, .Starred, .Tomorrow, .Deadlines, .Repeating, .AllProjects, .LaterProjects, .LoggedProjects
+    ]
+}
+
+fn let_go(mut a: zonu.App, id: u64, place: zonu.Place) { tell(mut a, .Hand { act: .Let { id, to: .Place { place } } }) }
+
+/// Yes to whatever is asked.
+fn agree(mut a: zonu.App) {
+    if a.popup is .DateAsk { tell(mut a, .Dates { act: .Sure }) }
+    if a.question.is_some() { tell(mut a, .Project { act: .Yes { cancel: false } }) }
+}
+
+test "whatever is dropped wherever, nothing is lost and nothing is there twice" {
+    let before = start()
+    let (ids, lists) = (all_ids(before.book), all_lists(before.book))
+    let from: Vec<(zonu.Place, u64)> = [
+        (.List { id: zonu.INBOX }, id(before, "plain")), (before.place, id(before, "ring")), (before.place, id(before, "head"))
+        (.Logbook, id(before, "done")), (.Trash, id(before, "gone")), (.Trash, list(before, "Old"))
+        (.Today, list(before, "Garden")), (.Today, list(before, "Work")), (.Today, before.book.folders[0].id), (.Today, 999)
+    ]
+    for (page, id) in from {
+        // Looking at a page can write down that it was seen.
+        let seen = zonu.App { book: before.book.clone(), today: TODAY, minute: NOW, place: page }
+        tell(mut seen, .PickNone)
+        for place in places(before) {
+            for sure in [false, true] {
+                let a = zonu.App { book: seen.book.clone(), today: TODAY, minute: NOW, place: page }
+                let takes = a.land_for(id, .Place { place }) is .Place { .. }
+                let_go(mut a, id, place)
+                let asked = a.popup is .DateAsk || a.question.is_some()
+                // A question alone changes nothing, but for what it asks about it may have been put back.
+                if !takes || asked && page != .Trash { assert a.book == seen.book }
+                if sure { agree(mut a) }
+                assert all_ids(a.book) == ids && all_lists(a.book) == lists
+                // And it opens again as it was saved.
+                assert zonu.store.parse(std.json.encode(a.book)) is .Some(b) && all_ids(b) == ids
+            }
+        }
+    }
+}
+
+test "a start set by a drop keeps the deadline and asks before a reminder goes" {
+    let a = start()
+    let ring = id(a, "ring")
+    let_go(mut a, ring, .Today)
+    assert get(a, "ring").when == .Some(.Day { day: TODAY }) && get(a, "ring").due == .Some(TODAY + 9)
+    assert get(a, "ring").remind == .Some(TODAY * 1440 + 540)
+    a = start()
+    let_go(mut a, ring, .Someday)
+    assert a.popup is .DateAsk && get(a, "ring").remind.is_some()
+    agree(mut a)
+    assert get(a, "ring").when == .Some(.Someday) && get(a, "ring").remind.is_none() && get(a, "ring").due == .Some(TODAY + 9)
+}
+
+test "the Inbox asks before it clears a start, and keeps the deadline" {
+    let a = start()
+    let ring = id(a, "ring")
+    let was = a.book.clone()
+    let_go(mut a, ring, .List { id: zonu.INBOX })
+    assert a.question == .Some(.ToInbox { ids: [ring], clears: 1 }) && a.book == was
+    tell(mut a, .Project { act: .No })
+    assert a.book == was
+    let_go(mut a, ring, .List { id: zonu.INBOX })
+    agree(mut a)
+    let t = get(a, "ring")
+    assert t.list == zonu.INBOX && t.when.is_none() && t.remind.is_none() && t.due == .Some(TODAY + 9)
+}
+
+test "an entry of the Trash goes back to the place it is dropped on" {
+    let a = start()
+    a.go(.Trash)
+    let gone = id(a, "gone")
+    let_go(mut a, gone, .List { id: list(a, "Work") })
+    assert get(a, "gone").list == list(a, "Work") && get(a, "gone").when == .Some(.Someday)
+    a = start()
+    a.go(.Trash)
+    let_go(mut a, gone, .List { id: zonu.INBOX })
+    assert a.question.is_some() && a.book.trashed_at(gone).is_some()
+    agree(mut a)
+    assert get(a, "gone").list == zonu.INBOX && get(a, "gone").when.is_none()
+    a = start()
+    a.go(.Trash)
+    let old = list(a, "Old")
+    let_go(mut a, old, .Area { id: a.book.folders[0].id })
+    assert a.book.lists[a.book.list_ix(old) ?? 99].folder == a.book.folders[0].id && get(a, "deep").list == old
+}
+
+test "a drop only ever completes and stars, and all that is picked goes along" {
+    let a = start()
+    a.show_done = true
+    a.picked = [id(a, "head"), id(a, "done")]
+    let_go(mut a, id(a, "head"), .Logbook)
+    assert get(a, "head").is_done() && get(a, "done").is_done()
+    let_go(mut a, id(a, "head"), .Logbook)
+    assert get(a, "head").is_done()
+    a = start()
+    a.picked = [id(a, "head"), id(a, "ring")]
+    let_go(mut a, id(a, "ring"), .Starred)
+    let_go(mut a, id(a, "ring"), .Starred)
+    assert get(a, "head").starred && get(a, "ring").starred
+    let_go(mut a, id(a, "ring"), .Area { id: a.book.folders[0].id })
+    let loose = a.book.loose_id(a.book.folders[0].id) ?? 0
+    assert get(a, "head").list == loose && get(a, "ring").list == loose && get(a, "head").heading.is_none()
+}
+
+test "a project carried up to Someday goes there and keeps its place among the lists" {
+    let a = start()
+    a.window = true
+    let work = list(a, "Work")
+    let order = a.book.order.clone()
+    let places = a.smart()
+    let y: f32 = zonu.LINE_H
+    for i in 0..places.len() {
+        if zonu.gap_above(places, i) { y += zonu.GROUP_GAP }
+        if places[i] is .Someday { break }
+        y += zonu.LINE_H
+    }
+    let to = zonu.Carry { id: work, x: 20.0, y: y + 5.0, left: 0.0, top: 0.0, wide: 200.0, origin: 0.0 }
+    a.carry = .Some(to)
+    tell(mut a, .Carry { to })
+    assert a.lights(.Someday) && a.lines().any({ l => l.id == work && l.held })
+    tell(mut a, .CarryDrop { to })
+    assert a.book.lists[a.book.list_ix(work) ?? 99].when == .Some(.Someday) && a.book.order == order && a.carry.is_none()
+}
