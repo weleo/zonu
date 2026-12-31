@@ -150,8 +150,16 @@ copied from as parent ID, a zero target, occurrence 0 and the name `copy D`, whe
 project that goes for its headings and to-dos too, and in a to-do for its steps and files. Write what the template gave with
 the stamp HLC 1 and node 1, only into registers that are absent, and no defaults. Never write alive over a stored alive=0 that way. What
 differs from the template is an edit with a usual stamp. If a visible object has the ID already, draw a random one.
-When the app itself moves a template on by k turns, stamp only the changed registers of the rule and 33 with the
-greatest HLC among 9, 23–29 and 33, plus k, and node 1.
+If the previous copy was deleted locally between observations, record its deletion before reusing the ID.
+An automatic copy appearing outside the Trash does not count as a restore. If a person edited the replacement,
+keep those edits on the derived ID. For a project with an unchanged template layout the order of the allocated
+numbers identifies even a child that was renamed or removed before its first observation.
+
+When the app moves a template on by k turns, write the whole rule and 33 with the greatest HLC among
+9, 23–29 and 33 plus k, and the advancing device’s node. Reserve room for automatic advances before stamping
+a person’s edits. On observing a changed series, the edit stamp is at least that prior greatest HLC plus
+2 × FAR + 2 (8,000,002 ticks), capped at MAX_CLOCK. A clock correction thus cannot put a manual edit behind
+a device catching up with the previous schedule.
 
 Write done_at (7) and canceled (16) of a list or to-do together whenever either changes, and likewise done (5) and
 canceled (16) of a step. Do not write them for a new object that has neither. When the finish minute changes or

@@ -247,7 +247,9 @@ only rule: a snapshot is merged by it too, and nothing is ever deleted because i
 
 A stamp is a *hybrid logical clock*: milliseconds since 1970 and a counter in one number, then the 8-byte node id of the
 installation to break ties. A device takes its own clock, or one more than the greatest stamp it has seen, whichever is
-greater. So an edit made after seeing another is always later, whatever the clocks say.
+greater. A change to a repeat series reserves up to 8,000,002 ticks (about 122 ms) above the previous rule for
+automatic advances. That keeps a manual edit ahead of another device catching up on the old schedule even after
+a clock correction. So an edit made after seeing another is always later, whatever the clocks say.
 
 Should two values ever carry the same stamp, as after copying a sync file to another Mac, all devices still have to pick the same
 one: "nothing" loses against everything, then the greater type number wins, then the greater encoded value, byte by byte.

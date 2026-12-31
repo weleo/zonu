@@ -22,8 +22,10 @@ fn copy_id(kind: u8, of: zonu.sync.Id, day: i64) -> zonu.sync.Id { member_id(kin
 
 /// Finds the copies made since the last look and gives them their ids. Returns them as their templates made them, under
 /// the numbers they have in the book.
-fn Replica.claim_lists(mut r: Replica, b: zonu.Book, away: zonu.Book, mut p: Pen) -> zonu.Book needs { Vault } fails { NoVault } {
+fn Replica.claim_lists(mut r: Replica, b: zonu.Book, away: zonu.Book, mut p: Pen) -> (zonu.Book, Set<u64>) needs { Vault } fails { NoVault } {
     let given = zonu.Book {}
+    let stable = Set.new<u64>()
+    let checked = Set.new<u64>()
     let new: Vec<(u64, u64)> = []
     for l in b.lists { if r.is_new_copy(l.id, l.template, l.made_for) { new.push((l.id, l.template ?? 0)) } }
     for l in away.lists { if r.is_new_copy(l.id, l.template, l.made_for) { new.push((l.id, l.template ?? 0)) } }
@@ -38,22 +40,62 @@ fn Replica.claim_lists(mut r: Replica, b: zonu.Book, away: zonu.Book, mut p: Pen
         let number = id
         let w = x.give(turn, minute / 1440, minute, mut number)
         w.list.reminded = if l.reminded is .Some(_) && l.remind == w.list.remind { l.reminded } else { w.list.reminded }
-        if !r.claim(LIST, id, from, day, l == w.list) { continue }
+        if !r.claim(LIST, id, from, day, l == w.list, b, away, mut p) { continue }
+        if checked.insert(template) && r.same_layout(from, x.it) { stable.insert(template) }
+        let known = id > template && stable.contains(template)
         given.lists.push(move w.list)
         for k in 0..w.headings.len() {
             let h = w.headings[k]
-            let same = if b.heading_ix(h.id) is .Some(i) { b.headings[i].title == h.title } else { away.headings.any({ y => y.id == h.id && y.title == h.title }) }
-            if !same { continue }
+            let .Some(now) = heading(b, away, h.id) else {
+                if known { r.missing_copy(HEADING, x.it.headings[k].id, day, mut p) }
+                continue
+            }
+            if now.list != id || !known && now.title != h.title { continue }
             let master = r.seat(HEADING, x.it.headings[k].id, 0, x.it.headings[k].title, .None, mut p)?
-            if r.claim(HEADING, h.id, master, day, true) { given.headings.push(h.clone()) }
+            if r.claim(HEADING, h.id, master, day, now == h, b, away, mut p) { given.headings.push(h.clone()) }
         }
         given.todos.append_move(move w.todos)
     }
-    given
+    (move given, move stable)
+}
+
+priv fn heading(b: zonu.Book, away: zonu.Book, id: u64) -> Option<zonu.Heading> {
+    if b.heading_ix(id) is .Some(i) { return .Some(b.headings[i].clone()) }
+    .Some(away.headings[away.heading_ix(id)?].clone())
+}
+
+/// Headings and to-dos get consecutive numbers in the order of the template. A rename or deletion right
+/// after a copy was made doesn't change which one it was. Only rely on that order if it is still the one
+/// we saw last time. A template whose contents changed meanwhile might have given another set of numbers.
+priv fn Replica.same_layout(r: Replica, from: u64, w: zonu.Whole) -> bool {
+    let list = r.state.all[from]
+    if !list.flag(MASTER, false) { return false }
+    let headings: Vec<u64> = []
+    let todos: Vec<u64> = []
+    for i in 0..r.state.all.len() {
+        let e = r.state.all[i]
+        if !e.shown || !(e.kind == HEADING || e.kind == TODO) || ref_in(e.based(PARENT)) != .Some(list.id) { continue }
+        if e.kind == HEADING { headings.push(i) } else { todos.push(i) }
+    }
+    if headings.len() != w.headings.len() || todos.len() != w.todos.len() { return false }
+    r.state.sort(mut headings)
+    r.state.sort(mut todos)
+    for k in 0..headings.len() { if r.state.all[headings[k]].local != w.headings[k].id { return false } }
+    for k in 0..todos.len() { if r.state.all[todos[k]].local != w.todos[k].id { return false } }
+    true
+}
+
+priv fn Replica.missing_copy(mut r: Replica, kind: u8, master: u64, day: i64, mut p: Pen) {
+    let .Some(from) = r.locals.lookup(master) else { return }
+    let id = copy_id(kind, r.state.all[from].id, day)
+    let i = r.state.claim(kind, id)
+    if !r.state.all[i].shown && (!r.state.all[i].has(ALIVE) || r.state.all[i].is_alive()) {
+        r.state.all[i].write(ALIVE, flag(false), mut p)
+    }
 }
 
 /// The same for to-dos, once all lists have their place. What is in `given` from a project stays only if it is a copy.
-fn Replica.claim_todos(mut r: Replica, b: zonu.Book, away: zonu.Book, mut given: zonu.Book, mut p: Pen) needs { Vault } fails { NoVault } {
+fn Replica.claim_todos(mut r: Replica, b: zonu.Book, away: zonu.Book, mut given: zonu.Book, stable: Set<u64>, mut p: Pen) needs { Vault } fails { NoVault } {
     let new: Vec<zonu.Todo> = []
     for t in b.todos { if r.is_new_copy(t.id, t.template, t.made_for) { new.push(t.clone()) } }
     for t in away.todos { if r.is_new_copy(t.id, t.template, t.made_for) { new.push(t.clone()) } }
@@ -71,11 +113,16 @@ fn Replica.claim_todos(mut r: Replica, b: zonu.Book, away: zonu.Book, mut given:
             at.insert(t.list, k + 1)
             let .Some(l) = given.list_ix(t.list) else { continue }
             let .Some(.List { at: m }) = b.master(given.lists[l].template ?? 0) else { continue }
-            // One that somebody took away or renamed at once is no copy any more.
-            if !(rows.lookup(t.id) is .Some(now) && now.title == t.title && now.created == t.created) { continue }
-            let .Some(now) = rows.lookup(t.id) else { continue }
-            let master = r.seat_master(b.templates.lists[m].it.todos[k], mut p)?
-            if r.claim(TODO, t.id, master, given.lists[l].made_for ?? 0, now == t) { given.todos.push(t.clone()) }
+            let w = b.templates.lists[m].it
+            let day = given.lists[l].made_for ?? 0
+            let known = t.list > w.list.id && stable.contains(w.list.id)
+            let .Some(now) = rows.lookup(t.id) else {
+                if known { r.missing_copy(TODO, w.todos[k].id, day, mut p) }
+                continue
+            }
+            if now.created != t.created || !known && now.title != t.title { continue }
+            let master = r.seat_master(w.todos[k], mut p)?
+            if r.claim(TODO, t.id, master, day, now == t, b, away, mut p) { given.todos.push(t.clone()) }
         }
     }
     for t in new {
@@ -88,7 +135,7 @@ fn Replica.claim_todos(mut r: Replica, b: zonu.Book, away: zonu.Book, mut given:
         as_made.reminded = t.reminded
         // The app leaves out a heading that is gone.
         if t.heading is .None { as_made.heading = .None }
-        if r.claim(TODO, t.id, from, day, t == as_made) { given.todos.push(move as_made) }
+        if r.claim(TODO, t.id, from, day, t == as_made, b, away, mut p) { given.todos.push(move as_made) }
     }
 }
 
@@ -116,17 +163,36 @@ priv fn Replica.turn_of(r: Replica, template: u64, now: Option<zonu.repeat.Serie
     zonu.repeat.Turn { day, start: day - s.early(), due: if s.rule.sets is .Start { .None } else { .Some(day) } }
 }
 
+priv fn contains_copy(b: zonu.Book, kind: u8, id: u64) -> bool {
+    match kind {
+        LIST => b.list_ix(id) is .Some(_)
+        HEADING => b.heading_ix(id) is .Some(_)
+        _ => b.todo_ix(id) is .Some(_)
+    }
+}
+
 /// Gives a copy the id that every device gives it. Not if that one is taken, or if somebody would lose something: a copy
 /// that was thrown away elsewhere stays away, unless there is something in this one.
-priv fn Replica.claim(mut r: Replica, kind: u8, local: u64, from: u64, day: i64, is_untouched: bool) -> bool {
+priv fn Replica.claim(mut r: Replica, kind: u8, local: u64, from: u64, day: i64, is_untouched: bool, b: zonu.Book, away: zonu.Book, mut p: Pen) -> bool {
     let id = copy_id(kind, r.state.all[from].id, day)
     if r.state.find(kind, id) is .Some(i) {
         let e = r.state.all[i]
-        if e.shown || e.made is .Some(_) { return false }
-        if !is_untouched && (i < r.pair_limit || !e.is_alive()) { return false }
-        // Joining with an older book, which has it on purpose.
-        if i < r.pair_limit && !e.is_alive() { return false }
-        if e.local != 0 { r.locals.remove(e.local) }
+        if e.made is .Some(_) || i < r.pair_limit && (!is_untouched || !e.is_alive()) { return false }
+        let old = e.local
+        if e.shown {
+            // Someone may have emptied the Trash and the app made the same day again between looks.
+            // Record that deletion before giving its id to the new copy, as miss would have done.
+            if contains_copy(b, kind, old) || contains_copy(away, kind, old) { return false }
+            r.state.all[i].shown = false
+            if r.state.all[i].is_alive() { r.state.all[i].write(ALIVE, flag(false), mut p) }
+        }
+        if old != 0 { r.locals.remove(old) }
+        // A newly made copy starts outside the Trash. That alone isn't a Put Back.
+        if r.state.all[i].has(TRASHED) { r.state.all[i].show_instead(TRASHED, .Null) }
+        if !is_untouched && !r.state.all[i].is_alive() {
+            r.state.all[i].write(ALIVE, flag(true), mut p)
+            if r.state.all[i].has(TRASHED) { r.state.all[i].write(TRASHED, .Null, mut p) }
+        }
     }
     let i = r.state.claim(kind, id)
     r.state.all[i].local = local
@@ -214,7 +280,6 @@ priv fn Replica.go_on(mut r: Replica, local: u64, series: Option<zonu.repeat.Ser
     let s = now.clone()
     s.rule.more = .None
     if was == s { return }
-    let .Some(steps) = was.leads_to(s) else { return }
     let hlc: u64 = 0
     // Somebody changed it elsewhere, and the book doesn't have that yet. Then that is what counts.
     let q = quiet()
@@ -224,9 +289,16 @@ priv fn Replica.go_on(mut r: Replica, local: u64, series: Option<zonu.repeat.Ser
         hlc = std.num.max(hlc, g.stamp.hlc)
         if g.base is .Some(_) { any = true }
     }
-    if !any { q = Pen { stamp: zonu.sync.Stamp { hlc: std.num.min(hlc + steps, p.stamp.hlc), node: BY_ITSELF } } }
+    // Leave enough ticks for every possible day of the old schedule before a person's edit, even
+    // if this Mac's clock has gone back. Do this before any other edits are written with p.
+    let after = std.num.min(MAX_CLOCK, hlc + 2 * zonu.FAR.to_u64() + 2)
+    p.stamp.hlc = std.num.max(after, p.stamp.hlc)
+    let .Some(steps) = was.leads_to(s) else { return }
+    // Two devices can advance different rules the same number of steps. Their stamps must still differ.
+    if !any { q = Pen { stamp: zonu.sync.Stamp { hlc: std.num.min(hlc + steps, MAX_CLOCK), node: r.node } } }
     r.state.all[i].hold_rule(.Some(move s.rule), mut q)
     r.state.all[i].hold_maybe(NEXT_DAY, s.next, mut q)
+    if !any { r.state.all[i].join_rule(mut q) }
     p.used = true
 }
 
