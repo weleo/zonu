@@ -2,6 +2,9 @@
 // Raw text + array mode gives exactly one row with one JSON string.
 const query = 'select zonu.run($1::text, $2::jsonb, $3::jsonb, $4::boolean)::text'
 const statuses = new Set([200, 204, 404, 409, 410, 412, 413, 422, 428, 507])
+// A commit can clear a full book. Allow for a cold primary and the book
+// lock, leaving 5 s for Redis and 5 s for transport in the Mac's 30 s.
+const commitTimeout = 20000
 
 function encode(key, value) {
   if (typeof value === 'bigint') return String(value)
@@ -35,7 +38,7 @@ export class Neon {
       JSON.stringify({ quota, records, receiptMs, stagingMs }), String(create)]
     const res = await this.fetch(this.url, {
       method: 'POST', headers: this.headers, body: JSON.stringify({ query, params }),
-      redirect: 'error', signal: AbortSignal.timeout(10000)
+      redirect: 'error', signal: AbortSignal.timeout(op.type === 'commit' ? commitTimeout : 10000)
     })
     if (!res.ok) {
       await res.body?.cancel()

@@ -107,6 +107,39 @@ test('deletion wins between admission check and first push', async () => {
   assert.deepEqual(db.store.load(keys.book), { deleted: true })
 })
 
+test('only a snapshot commit can take over 10 seconds, and a timed-out commit can be retried', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  // Node's native AbortSignal.timeout uses an internal clock.
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(), ms)
+    return controller.signal
+  })
+  const db = backend()
+  const serve = db.instance()
+  const delayed = ms => db.instance(async (url, init) => {
+    const response = await db.request(url, init)
+    if (url.endsWith('/sql')) {
+      t.mock.timers.tick(ms)
+      init.signal.throwIfAborted()
+    }
+    return response
+  })
+  const change = record()
+  const response = await status(send(serve, { body: api.push([change]) }), 200)
+  const { head, epoch } = api.parseResponse(await response.bytes(), 0n)
+  await status(send(delayed(11000)), 503)
+  const path = '/snapshots/' + id() + '/'
+  await status(send(serve, { method: 'PUT', path: path+0, body: api.upload(record(256,2)) }), 204)
+  const commit = { path: path+'commit', body: api.commit(head, 1, epoch) }
+  await status(send(delayed(21000), commit), 503)
+  await status(send(delayed(11000), commit), 204)
+  const replay = await status(send(serve, { path: '/sync?since=1', body: api.push([change]) }), 200)
+  const result = api.parseResponse(await replay.bytes(), 1n)
+  assert.equal(result.floor, head)
+  assert.deepEqual(result.acks, [1n])
+})
+
 test('lost SQL response, concurrent replay and lost wake-up leave one committed edit', async () => {
   const db = backend()
   const write = { body: api.push([record()]) }
