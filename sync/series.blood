@@ -15,6 +15,17 @@ fn Id.before(id: zonu.sync.Id) -> zonu.sync.Id {
     zonu.sync.Id { hi: if id.hi > 0 { id.hi - 1 } else { std.u64.MAX }, lo: std.u64.MAX }
 }
 
+/// The to-do that `i` came from by being completed, if it is known.
+@overflow(wrap)
+priv fn State.before(s: State, i: u64) -> Option<u64> {
+    let was = s.all[i].id.before()
+    for n in 0..BRANCHES {
+        // See `Id.branch`.
+        if s.find(TODO, zonu.sync.Id { hi: was.hi ^ n * 0x9e37_79b9_7f4a_7c15, lo: was.lo }) is .Some(p) { return .Some(p) }
+    }
+    .None
+}
+
 priv fn Entity.stamp_of(e: Entity, no: u32) -> Option<zonu.sync.Stamp> { if e.has(no) { .Some(e.regs[e.slot(no)].stamp) } else { .None } }
 
 /// The to-do that was reopened when `i` was withdrawn, and when that was.
@@ -52,15 +63,13 @@ priv fn Entity.vouched(e: Entity) -> Vec<zonu.sync.Stamp> {
 priv fn counts(no: u32) -> bool { !(no is ALIVE | POS | DONE_AT | NEXT | WITHDRAWN | CANCELED | PENDING | CHANGED | FRESH | TRASHED) }
 
 /// Whether somebody did something to it since completing the one before made it, that whoever withdrew it hadn't seen.
-/// All that came with it has the same stamp as the time when it was made. If two devices made it, the later one wrote all
-/// of that once more, so what the other wrote in it can be older than that and is still no part of it. `inside` says whether that holds for its
-/// subtasks, comments and files.
+/// All that came with it is a copy, see `Stamp`. `inside` says whether that holds for its subtasks, comments and files.
 priv fn State.is_touched(s: State, i: u64, inside: bool) -> bool {
     let e = s.all[i]
-    let .Some(made) = e.stamp_of(CREATED) else { return true }
+    if !e.has(CREATED) { return true }
     if inside || !e.long.is_empty() || e.int(DONE_AT) is .Some(_) || e.link(NEXT) is .Some(_) { return true }
     let seen = e.vouched()
-    e.regs.any({ g => g.stamp != made && counts(g.no) && !seen.contains(g.stamp) })
+    e.regs.any({ g => !g.stamp.is_copy() && counts(g.no) && !seen.contains(g.stamp) })
 }
 
 /// Which of `these` have something in them that somebody wrote or deleted, in the same sense.
@@ -75,8 +84,7 @@ priv fn State.stirred_in(s: State, these: [u64]) -> Vec<bool> {
         if e.kind <= TODO || e.kind == TODAY || !is_known(e.kind) { continue }
         let .Some(id) = e.link(PARENT) else { continue }
         let .Some(k) = rows.lookup(id) else { continue }
-        let .Some(made) = s.all[these[k]].stamp_of(CREATED) else { continue }
-        if !e.long.is_empty() || e.regs.any({ g => g.stamp != made && !seen[k].contains(g.stamp) }) { out[k] = true }
+        if !e.long.is_empty() || e.regs.any({ g => !g.stamp.is_copy() && !seen[k].contains(g.stamp) }) { out[k] = true }
     }
     out
 }
@@ -85,12 +93,11 @@ priv fn State.stirred_in(s: State, these: [u64]) -> Vec<bool> {
 /// isn't in the book yet isn't among them, and the book may be a while behind: see `Worker`.
 priv fn State.seen_in(s: State, i: u64) -> Vec<zonu.sync.Stamp> {
     let out: Vec<zonu.sync.Stamp> = []
-    let .Some(made) = s.all[i].stamp_of(CREATED) else { return out }
     if s.all[i].local == 0 { return out }
-    for g in s.all[i].regs { if g.stamp != made && counts(g.no) && g.base is .None && !out.contains(g.stamp) { out.push(g.stamp) } }
+    for g in s.all[i].regs { if !g.stamp.is_copy() && counts(g.no) && g.base is .None && !out.contains(g.stamp) { out.push(g.stamp) } }
     for e in s.all {
         if e.kind <= TODO || !is_known(e.kind) || e.link(PARENT) != .Some(s.all[i].id) || e.fresh && !e.shown { continue }
-        for g in e.regs { if g.stamp != made && g.base is .None && !out.contains(g.stamp) { out.push(g.stamp) } }
+        for g in e.regs { if !g.stamp.is_copy() && g.base is .None && !out.contains(g.stamp) { out.push(g.stamp) } }
     }
     out.sort_unstable()
     out
@@ -102,7 +109,7 @@ priv fn State.ends_at(s: State, p: u64) -> bool {
     let e = s.all[p]
     if !e.is_alive() { return s.withdrawn(p) is .None }
     if e.int(TRASHED) is .Some(_) { return true }
-    if !(e.value(REPEAT) is .Some(.B { .. })) || e.int(DUE) is .None { return true }
+    if !e.repeats() || e.int(DUE) is .None { return true }
     e.int(DONE_AT) is .Some(_) && !(e.link(NEXT) is .Some(id) && s.find(TODO, id) is .Some(n) && s.all[n].is_alive() && s.all[n].int(TRASHED) is .None)
 }
 
@@ -111,7 +118,7 @@ priv fn State.ends_here(s: State, p: u64) -> bool {
     let e = s.all[p]
     if !e.shown { return s.withdrawn(p) is .None }
     if e.based(TRASHED) is .Some(.I { .. }) { return true }
-    if !(e.based(REPEAT) is .Some(.B { .. })) || !(e.based(DUE) is .Some(.I { .. })) { return true }
+    if !e.based_repeats() || !(e.based(DUE) is .Some(.I { .. })) { return true }
     e.based(DONE_AT) is .Some(.I { .. }) && !(ref_in(e.based(NEXT)) is .Some(id) && s.find(TODO, id) is .Some(n) && s.all[n].shown && !(s.all[n].based(TRASHED) is .Some(.I { .. })))
 }
 
@@ -140,25 +147,12 @@ fn Replica.mend_series(mut r: Replica) {
             let .Some((p, at)) = r.state.withdrawn(i) else { continue }
             if !r.state.is_touched(i, inside[k]) && (!r.state.ends_at(p) || r.state.is_homeless(i)) { continue }
             r.derive(i, ALIVE, flag(true), at)
-            r.stop_at(p, at)
+            // The series goes on in the next one again, and not in `p`, unless somebody gave it a repeat again since.
+            r.derive(p, STOPPED, flag(true), at)
             any = true
         }
         if !any { return }
     }
-}
-
-/// The series goes on in the next one again, so `p` has none any more. Unless somebody gave it a new repeat since.
-priv fn Replica.stop_at(mut r: Replica, p: u64, at: zonu.sync.Stamp) {
-    let e = r.state.all[p]
-    let .Some(was) = e.stamp_of(REPEAT) else { return }
-    if !(e.value(REPEAT) is .Some(.B { .. })) { return }
-    if was < at {
-        r.derive(p, REPEAT, zonu.sync.Value.Null, at)
-        return
-    }
-    // It was made anew in the meantime, and the repeat only came with that. This has to win, on every device in the same
-    // way, and still lose against whatever anybody writes later.
-    if e.stamp_of(CREATED) == .Some(was) { r.derive(p, REPEAT, zonu.sync.Value.Null, zonu.sync.Stamp { hlc: was.hlc, node: std.u64.MAX }) }
 }
 
 /// Writes what follows from what others wrote, and sends it along.
@@ -224,7 +218,8 @@ fn Replica.end_series(mut r: Replica, reopened: [(u64, zonu.sync.Id)], mut p: Pe
 /// `from` leads from each next one that is new to the one that was completed. Both are written with the same stamp, even
 /// if that one was reopened and completed again in the same minute. So whoever reopens it elsewhere wins or loses both.
 /// Somebody may have changed the next one before it is looked at for the first time, or before sync was switched on.
-/// Then only the time when it was made, or that it came back, gets the older stamp `first`, see `State.is_touched`.
+/// Then what differs from what completing gives is theirs and no copy, see `Replica.sign`. That it came back gets the older
+/// stamp `first`, or that would count as a part of it.
 fn Replica.note_made(mut r: Replica, b: zonu.Book, places: [u64], from: Map<u64, u64>, first: u64, mut p: Pen) {
     if from.is_empty() { return }
     for k in 0..places.len() {
@@ -236,13 +231,85 @@ fn Replica.note_made(mut r: Replica, b: zonu.Book, places: [u64], from: Map<u64,
             r.state.all[source].write(no, move same, mut p)
         }
         if b.todos[k].is_as_made() { continue }
-        for no in [CREATED, WITHDRAWN] {
-            if r.state.all[places[k]].stamp_of(no) != .Some(p.stamp) { continue }
-            let at = r.state.all[places[k]].slot(no)
-            r.state.all[places[k]].regs[at].stamp.hlc = first
-        }
+        let was = for n in 0..places.len() { if places[n] == source { break b.todos[n].occurrence(b.todos[k].created.div_floor(1440), b.todos[k].created) } } else { Option<zonu.Todo>.None }
+        r.sign(places[k], b.todos[k], source, was, mut p)
+        if r.state.all[places[k]].stamp_of(WITHDRAWN) != .Some(p.stamp) { continue }
+        let at = r.state.all[places[k]].slot(WITHDRAWN)
+        r.state.all[places[k]].regs[at].stamp.hlc = first
     }
 }
+
+/// Everything in which `t` isn't `was`, what completing the one before gave, was changed by somebody.
+priv fn Replica.sign(mut r: Replica, i: u64, t: zonu.Todo, source: u64, was: Option<zonu.Todo>, mut p: Pen) {
+    let any = false
+    if was is .Some(x) {
+        for (no, same) in [
+            (NAME, t.title == x.title), (STARRED, t.starred == x.starred), (NOTE, t.note == x.note), (DUE, t.due == x.due)
+            (REMIND, t.remind == x.remind), (WHEN, t.when == x.when), (PARENT, t.list == x.list), (UNDER, t.heading == x.heading)
+            (REPEAT, t.repeat == x.repeat && t.rule == x.rule)
+        ] {
+            if same { continue }
+            r.state.all[i].sign(no, mut p)
+            if no == REPEAT { for of in RULE..MOVED + 1 { if r.state.all[i].has(of) { r.state.all[i].sign(of, mut p) } } }
+            any = true
+        }
+        for n in 0..r.state.all[i].kids.len() {
+            let k = r.state.all[i].kids[n]
+            let e = r.state.all[k]
+            let same = match e.kind {
+                STEP => match (t.steps.find_index({ s => s.id == e.local }), x.steps.find_index({ s => s.id == e.local })) { (.Some(a), .Some(b)) => t.steps[a] == x.steps[b], _ => true }
+                FILE => match (t.files.find_index({ f => f.id == e.local }), x.files.find_index({ f => f.id == e.local })) { (.Some(a), .Some(b)) => t.files[a] == x.files[b], _ => true }
+                _ => true
+            }
+            if !same { r.state.all[k].sign_all(mut p); any = true }
+        }
+        for id in t.tags {
+            if x.tags.contains(id) { continue }
+            let .Some(tag) = r.link_to(id, TAG_KIND) else { continue }
+            if r.state.find(TAGGING, member_id(TODO, r.state.all[i].id, tag, "", 0)) is .Some(k) { r.state.all[k].sign_all(mut p); any = true }
+        }
+        // What was taken out never got here, but another device may have copied it.
+        let id = r.state.all[i].id
+        let n = r.state.all[source].id.branch_to(id) ?? 0
+        for a in 0..r.state.all[source].kids.len() {
+            let e = r.state.all[r.state.all[source].kids[a]]
+            let is_out = e.kind == STEP && x.steps.any({ s => s.id == e.local }) && !t.steps.any({ s => s.id == e.local }) ||
+                e.kind == FILE && x.files.any({ f => f.id == e.local }) && !t.files.any({ f => f.id == e.local })
+            if is_out { r.leave_out(e.kind, e.id.branch(n), id, .None, mut p); any = true }
+        }
+        for tag in x.tags {
+            if t.tags.contains(tag) { continue }
+            let .Some(to) = r.link_to(tag, TAG_KIND) else { continue }
+            r.leave_out(TAGGING, member_id(TODO, id, to, "", 0), id, .Some(to), mut p)
+            any = true
+        }
+    }
+    // Nobody knows what it was. So it counts as changed.
+    if !any { r.state.all[i].sign_all(mut p) }
+}
+
+/// Something that completing would have copied into the to-do `home`.
+priv fn Replica.leave_out(mut r: Replica, kind: u8, id: zonu.sync.Id, home: zonu.sync.Id, tag: Option<zonu.sync.Id>, mut p: Pen) {
+    let k = r.state.claim(kind, id)
+    if !r.state.all[k].regs.is_empty() { return }
+    r.state.all[k].write(PARENT, ref_value(.Some(home)), mut p)
+    if tag is .Some(to) {
+        r.state.all[k].write(OWNER_KIND, zonu.sync.Value.I { n: TODO.to_i64() }, mut p)
+        r.state.all[k].write(TARGET, ref_value(.Some(to)), mut p)
+    }
+    r.state.all[k].write(ALIVE, flag(false), mut p)
+}
+
+/// The field is an edit, even if it is empty now.
+priv fn Entity.sign(mut e: Entity, no: u32, mut p: Pen) {
+    let i = e.slot(no)
+    if e.has(no) { if e.regs[i].stamp == p.stamp.as_copy() { e.regs[i].stamp = p.stamp }; return }
+    let copied = std.mem.replace(mut e.copied, false)
+    e.write(no, blank(e.kind, no), mut p)
+    e.copied = copied
+}
+
+priv fn Entity.sign_all(mut e: Entity, mut p: Pen) { for g in mut e.regs { if g.stamp == p.stamp.as_copy() { g.stamp = p.stamp } } }
 
 /// The next ones that are about to be put into the book, and those whose one before is.
 fn Replica.arrivals(r: Replica) -> Vec<u64> {
@@ -250,7 +317,7 @@ fn Replica.arrivals(r: Replica) -> Vec<u64> {
     for i in 0..r.state.all.len() {
         let e = r.state.all[i]
         if e.kind != TODO || !e.is_alive() || !(e.fresh || e.stirred) { continue }
-        if r.state.find(TODO, e.id.before()) is .Some(_) { out.push(i) }
+        if r.state.before(i) is .Some(_) { out.push(i) }
         if e.link(NEXT) is .Some(id) && r.state.find(TODO, id) is .Some(n) && !r.state.all[n].fresh && !r.state.all[n].stirred { out.push(n) }
     }
     out
@@ -258,8 +325,8 @@ fn Replica.arrivals(r: Replica) -> Vec<u64> {
 
 /// Whether the one before could carry the series on if it was reopened.
 priv fn State.can_return(s: State, i: u64) -> bool {
-    let .Some(p) = s.find(TODO, s.all[i].id.before()) else { return false }
-    s.all[p].value(REPEAT) is .Some(.B { .. }) && s.all[p].int(DUE) is .Some(_)
+    let .Some(p) = s.before(i) else { return false }
+    s.all[p].repeats() && s.all[p].int(DUE) is .Some(_)
 }
 
 /// Completing the one before makes `i` again, although it is there still or was only withdrawn. Somebody may have written
@@ -267,19 +334,19 @@ priv fn State.can_return(s: State, i: u64) -> bool {
 /// was. Whether it could.
 fn Replica.bring_back(mut r: Replica, i: u64) -> bool {
     let e = r.state.all[i]
-    let .Some(made) = e.stamp_of(CREATED) else { return false }
+    if !e.has(CREATED) { return false }
     let seen = if e.is_alive() { if e.shown { r.state.seen_in(i) } else { [] } } else if r.state.withdrawn(i) is .Some(_) { e.vouched() } else { return false }
     if e.returned() is .Some(at) { seen.push(at) }
     let id = e.id
     r.state.all[i].back = true
-    r.state.all[i].keeps = [g.no for g in r.state.all[i].regs if g.no == CREATED || g.stamp != made && counts(g.no) && !seen.contains(g.stamp)]
+    r.state.all[i].keeps = [g.no for g in r.state.all[i].regs if g.no == CREATED || !g.stamp.is_copy() && counts(g.no) && !seen.contains(g.stamp)]
     r.state.all[i].fresh = true
     r.state.all[i].stirred = true
     for n in 0..r.state.all.len() {
         let e = r.state.all[n]
         if e.kind <= TODO || !is_known(e.kind) || e.link(PARENT) != .Some(id) { continue }
         // Its place in Today is a place like any other.
-        let keeps = if e.kind == TODAY { [] } else { [g.no for g in e.regs if g.stamp != made && !seen.contains(g.stamp)] }
+        let keeps = if e.kind == TODAY { [] } else { [g.no for g in e.regs if !g.stamp.is_copy() && !seen.contains(g.stamp)] }
         // What was in one that went isn't in the book either, even if it counts as shown.
         let is_new = e.is_alive() && !(e.shown && r.state.all[i].shown)
         // One that isn't in the new one goes, unless somebody else had a hand in it.

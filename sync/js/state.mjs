@@ -30,10 +30,21 @@ function edge(neighbor, step) {
   return neighbor.slice(0, i) + counter.toString(16).padStart(8, '0') + '80'
 }
 
-export function nextId(previous, linked, isLive = () => false, fresh = randomId) {
+// The ID after `previous` in the series number `n` that starts there.
+const BRANCHES = 16
+function branch(previous, n) {
   check(raw(previous).length === 16)
-  let candidate = BigInt.asUintN(128, BigInt('0x' + previous) + 1n).toString(16).padStart(32, '0')
-  if (candidate !== linked) while (isLive(candidate)) candidate = fresh()
+  const turn = BigInt.asUintN(64, BigInt(n) * 0x9e3779b97f4a7c15n) << 64n
+  return BigInt.asUintN(128, (BigInt('0x' + previous) ^ turn) + 1n).toString(16).padStart(32, '0')
+}
+
+export function nextId(previous, linked, isLive = () => false, fresh = randomId) {
+  for (let n = 0; n < BRANCHES; n++) {
+    const candidate = branch(previous, n)
+    if (candidate === linked || !isLive(candidate)) return candidate
+  }
+  let candidate
+  do candidate = fresh(); while (isLive(candidate))
   return candidate
 }
 
@@ -174,8 +185,11 @@ export const decodeBatch = data => read(data, r => ({
 
 export const keyOf = e => e.kind + e.id
 
+// The node of what was only copied into the next occurrence. Any edit is later.
+export const NOBODY = '0'.repeat(16)
+
 export function wins(f, prev) {
-  return !prev || (compare(BigInt(f.hlc), BigInt(prev.hlc)) ||
+  return !prev || (compare(f.node !== NOBODY, prev.node !== NOBODY) || compare(BigInt(f.hlc), BigInt(prev.hlc)) ||
     compare(f.node, prev.node) || valueOrder(f, prev)) > 0
 }
 
@@ -272,12 +286,13 @@ export function occurrence(state, previous, fields, children) {
   // A peer may already have completed this occurrence and linked the next.
   fields = fields.filter(f => f.number !== 7 && f.number !== 13 && f.number !== 16 && f.number !== 36)
   const writes = [{ kind:3, id:previous, fields:[ref(13,id)] }, { kind:3, id, fields }]
+  const series = Math.max(0, Array.from({ length: BRANCHES }, (_, n) => branch(previous, n)).indexOf(id))
   const keep = new Set()
   for (const source of children) {
     const kind = source.kind
     check(kind >= 4 && kind <= 6)
-    const childId = nextId(source.id, null, candidate =>
-      alive(kind + candidate) && state.get(kind + candidate).fields.get(2)?.value !== id)
+    let childId = branch(source.id, series)
+    while (alive(kind + childId) && state.get(kind + childId).fields.get(2)?.value !== id) childId = randomId()
     keep.add(kind + childId)
     writes.push({ kind, id:childId, fields:source.fields.map(f => f.number === 2 ? ref(2,id) : f) })
   }

@@ -93,7 +93,8 @@ and bytes respectively. Reject trailing bytes, truncation and any non-canonical 
   Record key = HKDF-SHA256(K0, salt = the 16 bytes of the record ID, info "zonu-sync-record-v1"), 32 bytes.
 - HLC = U of UTC milliseconds × 65536 + counter. Receive takes max(last, remote).
   Clamp pre-1970 wall time to zero. Tick takes max(last + 1, now × 65536).
-  Compare stamps by HLC, then node. Change the installation node ID only on receiving
+  Node 0 means nobody: the value was only copied into the next occurrence of a repeating to-do. A stamp
+  with node 0 is below every other one. Otherwise compare stamps by HLC, then node. No client may use node 0 as its own. Change the installation node ID only on receiving
   its own ID with HLC above the highest it issued. Repairs can return older stamps.
   Maximum HLC is 0xbfffffffffffffff (13835058055282163711). Reject larger stamps in
   batches and states as damage. If a tick would exceed it, report a clock error without
@@ -112,7 +113,7 @@ always present, named locally. Other entity IDs are random except as described b
 | all | 1 alive bool, 2 parent reference?, 3 pos B |
 | 1 folder | 4 name S, 5 reserved |
 | 2 list | 4 name S |
-| 3 to-do | 4 title S, 5 starred bool, 6 created I, 7 done_at I?, 8 due I?, 9 repeat B?, 10 remind I?, 11 reserved, 12 note S, 13 next reference?, 14 withdrawn by B? |
+| 3 to-do | 4 title S, 5 starred bool, 6 created I, 7 done_at I?, 8 due I?, 9 repeat B?, 10 remind I?, 11 reserved, 12 note S, 13 next reference?, 14 withdrawn by B?, 37 stopped bool |
 | 4 step | 4 title S, 5 done bool |
 | 5 comment | 4 text S, 5 at I |
 | 6 file | 4 name S, 5 path S |
@@ -158,25 +159,30 @@ Parent gives folder of list, list of to-do or to-do of child. Top level has null
 Local IDs, next_id, version and the preferences present in 0.3.0 stay local. File contents stay local.
 Folder open, to-do reminded, made and starter stay local. Never originate folder 5 or to-do 11.
 If received, preserve and pass through these registers like unknown ones. Never display them.
-A client without repeats passes to-do 14 through in the same way, as the JavaScript one does.
+A client without repeats passes to-do 14 and 37 through in the same way, as the JavaScript one does.
 Reopening a repeating to-do deletes an untouched next occurrence: write alive = false and
 withdrawn by = the reopened to-do, both with one stamp. The value is its 16-byte ID, then 16 bytes
 (HLC and node, both u64 big-endian) for each stamp of an edit in the occurrence, its children or
-tags that this client had shown. An edit has another stamp than created has, earlier or later, and
+tags that this client had shown. An edit is any register whose stamp has another node than 0 and
 isn't on that list. When completing again brings the occurrence back, write alive = true and withdrawn
 by = absent with one stamp. Other fields written with that stamp are no edits, and fields others edited
 stay as they are. A client making an occurrence for the first time writes no empty fields.
+Write what completing copies into an occurrence, its children and its tags with node 0, in a change of
+its own. The exceptions carry the client's node: alive and withdrawn by of the to-do, and any register
+that already has an edit known to the client and now gets another value. Leave a register with the same value alone.
+A repeating to-do shows without its repeat while stopped (37) is true. Write stopped = true when reopening
+a to-do whose next occurrence stays, and false only when the user gives it a repeat after it showed none.
 At the head, a withdrawn occurrence that was changed or completed elsewhere, or whose reopened to-do can't carry the series on,
-returns: write alive = true on it and an absent repeat on the reopened one, both with that same
-stamp. If the reopened one was created anew since, so that its repeat has the stamp of its created,
-the absent repeat gets that time with node 2^64 - 1 instead. Recompute reminded locally when a remote reminder changes, including reminders already past.
-For a repeating to-do use (previous ID + 1) modulo 2^128, big-endian. If a live to-do
-other than the linked next already uses it, draw a fresh unused random ID.
+returns: write alive = true on it and stopped = true on the reopened one, both with that same
+stamp. Recompute reminded locally when a remote reminder changes, including reminders already past.
+For a repeating to-do use (previous ID + 1) modulo 2^128, big-endian. If the book shows a live to-do
+other than the linked next under it, try n = 1 to 15 in turn: XOR the upper 64 bits of the previous ID with
+n × 9e3779b97f4a7c15 (hex) modulo 2^64, then add one as before. After those draw a fresh unused random ID.
 Key local children by parent, kind and local number. For each copied child of the next
-occurrence add one to the previous child ID by the same rule, within its kind.
+occurrence derive the ID from the previous child ID by the same rule with the n of the to-do, within its kind.
 Reuse a live child ID if its parent is the new occurrence. A live collision under a
-different parent needs a fresh unused ID. When copying a to-do to its derived ID, write all synced
-fields including defaults, nulls and alive except done_at (7), canceled (16), pending (36) and next (13). Leave those
+different parent needs a fresh unused ID. When an ID is reused, every synced
+field gets the value of the copy, including defaults, nulls and alive, except done_at (7), canceled (16), pending (36) and next (13). Leave those
 four registers alone even on first creation. Absent means empty. If later occurrences
 were completed and deleted, reuse can bring back a completed to-do and end the series.
 Write alive=0 for known children omitted from the new copy.

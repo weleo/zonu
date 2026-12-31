@@ -1,0 +1,160 @@
+/// The draft of Quick Add, and what of it reaches the book.
+namespace zonu.entry_tests
+
+const TODAY: i64 = 16779
+
+fn start() -> zonu.App { zonu.App { book: zonu.Book.new(), today: TODAY, minute: TODAY * 1440 + 600 } }
+
+fn found(url: str, title: str) -> zonu.EntryAct {
+    .Answer { answer: zonu.capture.Answer { status: .Found, app: "Safari", items: [zonu.capture.Item { url: url.clone(), title: title.clone() }] } }
+}
+
+test "a draft is saved whole, and its checklist under ids of the book" {
+    let a = start()
+    let work = a.book.add_list("Work")
+    a.bar.text = "Report tomorrow"
+    a.bar.list = work
+    a.entry_act(.Note { act: .Type { text: "First line" } })
+    a.entry_act(.When { to: .Some(.Day { day: TODAY + 3, evening: false }) })
+    let .Step { id } = a.entry_act(.NewStep) else { assert false; return }
+    let .Step { id: last } = a.entry_act(.Pasted { from: 0, to: 0, into: .Step { id }, text: "- [ ] One\n\n  2. Two\nThree\n" }) else { assert false; return }
+    // Return behind the last line starts another, which is left empty.
+    assert a.entry_act(.StepNext { id: last }) is .Step { .. } && a.entry.steps.len() == 4
+    assert a.book.todos.is_empty() && a.has_entry()
+    assert a.entry_save() && a.dirty
+    let t = a.book.todos[0]
+    assert t.title == "Report" && t.list == work && t.note == "First line"
+    // A date in the title is the deadline, whatever was picked for When.
+    assert t.due == .Some(TODAY + 1) && t.when == .Some(.Day { day: TODAY + 3, evening: false })
+    assert [s.title.clone() for s in t.steps] == ["One", "Two", "Three"]
+    let ids = zonu.set_of([s.id for s in t.steps])
+    assert ids.len() == 3 && !ids.contains(t.id) && !ids.contains(work)
+    zonu.app_tests.tell(mut a, .Undo)
+    assert a.book.todos.is_empty() && a.book.named_list(work) && !a.can_undo()
+}
+
+test "undo after Quick Add can't erase a newer edit" {
+    let a = start()
+    a.bar.text = "Paint"
+    zonu.app_tests.tell(mut a, .Bar { act: .Enter })
+    assert a.can_undo() && a.book.todos.len() == 1
+    zonu.app_tests.tell(mut a, .Star { id: a.book.todos[0].id })
+    assert !a.can_undo()
+    zonu.app_tests.tell(mut a, .Undo)
+    assert a.book.todos.len() == 1 && a.book.todos[0].starred
+}
+
+test "nothing at all is not saved, and a link lends its title" {
+    let a = start()
+    a.entry_act(.NewStep)
+    a.entry_act(.Note { act: .Type { text: " \n" } })
+    assert !a.entry_save() && a.book.todos.is_empty()
+    a.entry = zonu.Entry {}
+    a.entry_act(.Capture)
+    a.entry_act(found("https://a.bc/x", "How to [paint]"))
+    assert a.want_bar && a.entry.note == "[How to \\[paint\\]](https://a.bc/x)" && a.entry_save()
+    assert a.book.todos[0].title == "How to [paint]" && a.book.todos[0].note == a.entry.note
+}
+
+test "a late link goes behind what was written, and none comes into a bar that was put away" {
+    let a = start()
+    a.entry_act(.Capture)
+    assert a.want_bar && a.entry.awaits
+    a.entry_act(.Note { act: .Type { text: "Mine" } })
+    a.entry_act(found("https://a.bc/", ""))
+    assert a.entry.note == "Mine\nhttps://a.bc/" && !a.entry.awaits && a.entry.pen.caret == 4
+    // Undoing goes on with what was typed before.
+    a.entry_act(.Note { act: .Undo })
+    assert a.entry.note == "\nhttps://a.bc/"
+    let b = start()
+    b.entry_act(.Capture)
+    b.want_bar = false
+    b.entry_rest()
+    b.entry_act(found("https://a.bc/", ""))
+    assert b.entry.note.is_empty() && !b.want_bar && !b.has_entry()
+    // An address that isn't safe is left out, and the bar opens all the same.
+    b.entry_act(.Capture)
+    b.entry_act(found("javascript:alert(1)", "Click"))
+    assert b.entry.note.is_empty() && b.entry.hint is .Nothing && b.want_bar
+}
+
+test "only a link that fits behind the draft can name it" {
+    let a = start()
+    let items: Vec<zonu.capture.Item> = [zonu.capture.Item { url: "javascript:x", title: "Wrong" }, zonu.capture.Item { url: "https://a.bc/", title: "Right" }]
+    let link = "[Right](https://a.bc/)"
+    for extra in 0..2 {
+        a.entry = zonu.Entry { note: "ä".repeat(10_000 - link.len() - extra) }
+        let before = a.entry.note.clone()
+        a.entry_act(.Capture)
+        a.entry_act(.Answer { answer: zonu.capture.Answer { status: .Found, items: items.clone() } })
+        if extra == 0 {
+            assert a.entry.note == before && a.entry.name.is_empty() && a.entry.hint is .Nothing
+        } else {
+            assert a.entry.note == "$before\n$link" && a.entry.name == "Right"
+        }
+    }
+}
+
+test "switching back, cancelling a search or opening a result keeps the whole draft" {
+    let a = start()
+    let spot = zonu.BarSpot { x: 0.0, top: 700.0, wide: 800.0 }
+    let work = a.book.add_list("Work")
+    let id = a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Milk", created: a.minute })
+    a.bar = zonu.Bar { text: "Paint", star: true, day: .Some(TODAY + 3), list: work }
+    a.entry_act(.Note { act: .Type { text: "Blue" } })
+    for finish in [zonu.BarAct.Find { on: false }, .Escape, .Enter] {
+        zonu.app_tests.tell(mut a, .Bar { act: .Show { spot } })
+        zonu.app_tests.tell(mut a, .Bar { act: .Find { on: true } })
+        zonu.app_tests.tell(mut a, .Bar { act: .Text { text: "Milk" } })
+        zonu.app_tests.tell(mut a, .Bar { act: .Call })
+        zonu.app_tests.tell(mut a, .Bar { act: .Show { spot } })
+        assert a.bar.hits == [id]
+        zonu.app_tests.tell(mut a, .Bar { act: finish.clone() })
+        assert !a.bar.find && a.bar.text == "Paint" && a.bar.star && a.bar.day == .Some(TODAY + 3)
+        assert a.bar.list == work && a.entry.note == "Blue" && a.book.todos.len() == 1
+    }
+    assert a.open == id && a.bar.up is .None
+    a.comment_draft = "In progress"
+    zonu.app_tests.tell(mut a, .Bar { act: .Show { spot } })
+    zonu.app_tests.tell(mut a, .Bar { act: .Find { on: true } })
+    zonu.app_tests.tell(mut a, .Bar { act: .Text { text: "Milk" } })
+    zonu.app_tests.tell(mut a, .Bar { act: .Enter })
+    assert a.comment_draft == "In progress" && a.bar.find && a.want_front
+}
+
+test "a new to-do starts in the Inbox or in Today, as the settings say" {
+    let a = start()
+    assert a.entry_when() is .None
+    a.book.prefs.quick_today = true
+    assert a.entry_when() == .Some(.Day { day: TODAY, evening: false })
+    // Taken away by hand, or with a list of its own, it is not for today.
+    zonu.app_tests.tell(mut a, .Bar { act: .Drop { to: .Lists } })
+    zonu.app_tests.tell(mut a, .Bar { act: .Pick { at: 0 } })
+    assert a.entry_when() is .None
+    a.entry = zonu.Entry {}
+    a.bar.list = a.book.add_list("Work")
+    assert a.entry_when() is .None
+    a.entry_act(.Later { days: -7 })
+    assert a.entry_when() == .Some(.Day { day: TODAY, evening: false })
+    a.entry_act(.Later { days: 1 })
+    assert a.entry_when() == .Some(.Day { day: TODAY + 1, evening: false }) && a.bar_parsed().due is .None
+    // With a start it leaves the Inbox, for the list of what has no project.
+    a.bar.list = zonu.INBOX
+    a.bar.text = "Paint"
+    assert a.entry_target() == "Upcoming" && a.entry_save()
+    assert a.book.todos[0].list != zonu.INBOX && a.book.loose_id(0) == .Some(a.book.todos[0].list)
+}
+
+test "checklist paste never leaves a partial block or overwrites a newer edit" {
+    let a = start()
+    let .Step { id } = a.entry_act(.NewStep) else { assert false; return }
+    let into = zonu.EntrySpot.Step { id }
+    for text in ["Row\n".repeat(101), "Row\n${"ä".repeat(5001)}"] {
+        a.entry_act(.Pasted { from: 0, to: 0, into, text: text.clone() })
+        assert a.entry.hint is .TooMuch && a.entry.steps.len() == 1 && a.entry.steps[0].title.is_empty()
+    }
+    a.entry_act(.Pasted { from: 0, to: 0, into, text: "Row\n".repeat(100) })
+    assert a.entry.hint is .None && a.entry.steps.len() == 100
+    a.entry_act(.Pasted { from: 0, to: 99, into, text: "Other" })
+    assert a.entry.steps[0].title == "Row"
+}
