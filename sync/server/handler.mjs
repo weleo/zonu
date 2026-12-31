@@ -5,7 +5,8 @@ import { MemoryStore } from './store.mjs'
 
 export const defaults = {
   bytes: api.MAX_BYTES, records: api.MAX_RECORDS, envelope: 262144,
-  quota: 64 * 1024 * 1024, book: [200, 100], ip: [400, 200], heartbeat: 15000
+  quota: 64 * 1024 * 1024, stagingMs: 86400000, receiptMs: 30 * 86400000,
+  book: [200, 100], ip: [400, 200], heartbeat: 15000
 }
 
 const fail = (status, headers) => { throw new Response(null, { status, headers }) }
@@ -100,52 +101,80 @@ function sync(book, since, pushed, limits, save) {
   return result
 }
 
-function stage(book, id, index, record, limits, save) {
+// Expire on first access, before admitting requests or charging quota. One
+// deadline per compacted prefix avoids storing a timestamp with every receipt.
+function expire(book, now) {
+  let next = book
+  const pending = book.pending
+  if (pending && [...pending.values()].some(x => x.expires <= now)) {
+    next = { ...book, pending: new Map([...pending].filter(([, x]) => x.expires > now)) }
+  }
+  if (book.receipts?.[0]?.expires <= now) {
+    let end = 1
+    while (book.receipts[end]?.expires <= now) end++
+    const through = book.receipts[end - 1].through
+    const ids = new Map([...book.ids].filter(([, seq]) => seq > through))
+    next = { ...next, ids, used: book.used - (book.ids.size - ids.size) * 24,
+      receipts: book.receipts.slice(end) }
+  }
+  return next
+}
+
+function stage(book, id, index, record, limits, save, now) {
   if (index >= api.MAX_CHUNKS) fail(400)
   if (book.snapshot?.id === id) {
     const old = book.snapshot.chunks.get(index)
     if (old && same(old, record)) return empty()
     fail(409)
   }
-  let used = book.used
-  let chunks = book.pending?.chunks
-  if (book.pending?.id !== id) {
-    if (index !== 0) fail(409)
-    if (chunks) for (const rec of chunks.values()) used -= size(rec)
-    chunks = new Map()
-  }
+  const pending = new Map(book.pending)
+  const upload = pending.get(id)
+  if (!upload && index !== 0) fail(409)
+  const chunks = new Map(upload?.chunks)
   if (chunks.has(index)) {
     if (!same(chunks.get(index), record)) fail(409)
     return empty()
   }
-  used += size(record)
-  if (used > limits.quota) fail(507)
-  save({ ...book, used, pending: { id, chunks: new Map(chunks).set(index, record) } })
+  let total = size(record)
+  for (const item of pending.values()) total += item.used
+  if (total > limits.quota) fail(507)
+  chunks.set(index, record)
+  pending.set(id, { chunks, expires: upload?.expires ?? now + limits.stagingMs,
+    used: (upload?.used ?? 0) + size(record) })
+  save({ ...book, pending })
   return empty()
 }
 
-function publish(book, id, { covers, count }, save) {
+function publish(book, id, { covers, count }, limits, save, now) {
   if (book.snapshot?.id === id && covers === book.floor && book.snapshot.chunks.size === count)
     return empty()
-  const pending = book.pending
-  if (covers <= book.floor || covers > book.head ||
-      pending?.id !== id || pending.chunks.size !== count) fail(409)
-  for (let n = 0; n < count; n++) if (!pending.chunks.has(n)) fail(409)
-  let used = book.used
+  const pending = new Map(book.pending)
+  const upload = pending.get(id)
+  if (!upload) fail(409)
+  pending.delete(id)
+  if (covers <= book.floor) {
+    save({ ...book, pending })
+    fail(409)
+  }
+  if (covers > book.head || upload.chunks.size !== count) fail(409)
+  for (let n = 0; n < count; n++) if (!upload.chunks.has(n)) fail(409)
+  let used = book.used + upload.used
   if (book.snapshot) for (const rec of book.snapshot.chunks.values()) used -= size(rec)
   const drop = Number(covers - book.floor)
-  // Retain the 24-byte record ID -> seq receipt across compaction.
   for (let n = 0; n < drop; n++) used -= book.log[n].blob.length
-  save({ ...book, used, log: book.log.slice(drop), floor: covers, snapshot: pending, pending: undefined })
+  if (used > limits.quota) fail(507)
+  const receipts = [...(book.receipts ?? []), { through: covers, expires: now + limits.receiptMs }]
+  save({ ...book, used, receipts, log: book.log.slice(drop), floor: covers,
+    snapshot: { id, chunks: upload.chunks }, pending })
   return empty()
 }
 
-function events(listeners, book, since, head, signal, heartbeat) {
+function events(listeners, book, since, readHead, signal, heartbeat) {
   let stop
   const stream = new ReadableStream({
     start(controller) {
       let sent = since
-      let latest = head
+      let latest = since
       let queued = false
       const send = () => {
         queued = false
@@ -173,6 +202,13 @@ function events(listeners, book, since, head, signal, heartbeat) {
         queued = true
       }
       subscribers.add(notify)
+      try {
+        latest = readHead()
+        if (since > latest) fail(409)
+      } catch (err) {
+        stop()
+        throw err
+      }
       signal.addEventListener('abort', close, { once: true })
       if (signal.aborted) close()
       else send()
@@ -213,14 +249,21 @@ export function handler({ store = new MemoryStore(), now = Date.now, ...options 
 
       // No await between reading the current head and committing the result.
       const notify = head => listeners.get(name)?.forEach(send => send(head))
-      let book = store.load(name)
-      if (book?.deleted) fail(410)
+      const load = () => {
+        const stored = store.load(name) ?? fresh()
+        if (stored.deleted) fail(410)
+        const book = expire(stored, now())
+        if (book !== stored) store.save(name, book)
+        return book
+      }
+      if (method === 'GET' && path === '/v1/events')
+        return events(listeners, name, cursor(url), () => load().head, request.signal, limits.heartbeat)
+      const book = load()
       if (method === 'DELETE' && path === '/v1/book') {
         store.save(name, { deleted: true })
         notify(null)
         return empty()
       }
-      book ??= fresh()
       const save = next => {
         store.save(name, next)
         if (next.head > book.head) notify(next.head)
@@ -230,18 +273,13 @@ export function handler({ store = new MemoryStore(), now = Date.now, ...options 
         if (records.length > limits.records) fail(413)
         return sync(book, cursor(url), records.map(rec => envelope(rec, limits)), limits, save)
       }
-      if (method === 'GET' && path === '/v1/events') {
-        const since = cursor(url)
-        if (since > book.head) fail(409)
-        return events(listeners, name, since, book.head, request.signal, limits.heartbeat)
-      }
       const match = path.match(/^\/v1\/snapshots\/([0-9a-f]{32})\/(commit|0|[1-9]\d{0,3})$/)
       if (!match) fail(404)
       const [, id, part] = match
-      if (method === 'POST' && part === 'commit') return publish(book, id, api.parseCommit(data), save)
+      if (method === 'POST' && part === 'commit') return publish(book, id, api.parseCommit(data), limits, save, now())
       const index = Number(part)
       if (method === 'PUT' && part !== 'commit')
-        return stage(book, id, index, envelope(api.parseUpload(data), limits), limits, save)
+        return stage(book, id, index, envelope(api.parseUpload(data), limits), limits, save, now())
       if (method === 'GET' && book.snapshot?.id === id && book.snapshot.chunks.has(index))
         return binary(api.upload(book.snapshot.chunks.get(index)))
       fail(404)

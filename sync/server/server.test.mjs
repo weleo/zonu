@@ -134,7 +134,11 @@ test('reject malformed bodies, over-limit counts, sizes and quota atomically', a
   assert.equal((await send(route,api.push([record(),record()]))).status,507)
   assert.equal((await round(send)).head,0n)
   await round(send,[record()])
-  assert.equal((await send('/v1/snapshots/'+id()+'/0',api.upload(record(2)),'PUT')).status,507)
+  const path = '/v1/snapshots/'+id()+'/'
+  for (const n of [0,1]) assert.equal((await send(path+n,api.upload(record(2)),'PUT')).status,204)
+  assert.equal((await send(path+2,api.upload(record(2)),'PUT')).status,507)
+  assert.equal((await send(path+'commit',api.commit(1,2))).status,507)
+  assert.equal((await round(send)).records.length,1)
 })
 
 test('IP and book buckets refill independently', async () => {
@@ -164,4 +168,46 @@ test('1 MiB pull limit includes response framing and permits progress', async ()
   const last = await round(send,[],3n)
   assert.deepEqual(last.records.map(r=>r.seq),[4n])
   assert.equal(last.more,false)
+})
+
+test('independent staging, expiry and receipt lifetime start at the right transitions', async () => {
+  let time = 0
+  const day = 86400000
+  const store = new MemoryStore()
+  const send = setup({store,now:()=>time,quota:600})
+  const a = record()
+  await round(send,[a])
+  time += 31 * day
+  assert.deepEqual((await round(send,[a])).acks,[1n])
+  const expired = '/v1/snapshots/'+id()+'/'
+  const good = '/v1/snapshots/'+id()+'/'
+  const blob = api.upload(record(2))
+  assert.equal((await send(expired+0,blob,'PUT')).status,204)
+  time += day-1
+  assert.equal((await send(expired+0,blob,'PUT')).status,204)
+  assert.equal((await send(good+0,api.upload(record(2)),'PUT')).status,204)
+  time++
+  assert.equal((await send(expired+'commit',api.commit(1,1))).status,409)
+  assert.equal((await send(good+'commit',api.commit(1,1))).status,204)
+  assert.equal(store.load(keys.book).used,296)
+  time += 30*day - 1
+  assert.deepEqual((await round(send,[a],1n)).acks,[1n])
+  time++
+  assert.deepEqual((await round(send,[a],1n)).acks,[2n])
+  assert.equal(store.load(keys.book).used,552)
+})
+
+test('higher snapshot wins in either commit order', async () => {
+  for (const first of [1,2]) {
+    const send = setup({})
+    await round(send,[record(),record()])
+    const paths = [null,'/v1/snapshots/'+id()+'/', '/v1/snapshots/'+id()+'/']
+    const commit = n => send(paths[n]+'commit',api.commit(n,1))
+    for (const n of [2,1]) assert.equal((await send(paths[n]+0,api.upload(record(2)),'PUT')).status,204)
+    assert.equal((await commit(first)).status,204)
+    assert.equal((await commit(3-first)).status,first === 1 ? 204 : 409)
+    assert.equal((await round(send)).floor,2n)
+    assert.equal((await send(paths[1]+0,undefined,'GET')).status,404)
+    assert.equal((await send(paths[2]+0,undefined,'GET')).status,200)
+  }
 })
