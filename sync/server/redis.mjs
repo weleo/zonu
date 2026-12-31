@@ -1,0 +1,154 @@
+import { randomUUID } from 'node:crypto'
+import { MAX } from '../js/wire.mjs'
+
+// One timestamp per bucket: the instant it will next be full. Charge in
+// order so an exhausted IP can't create keys for arbitrarily many books.
+const limit = `
+local now = tonumber(ARGV[1])
+for i, key in ipairs(KEYS) do
+  local capacity = tonumber(ARGV[2*i])
+  local step = 1000 / tonumber(ARGV[2*i+1])
+  local full = tonumber(redis.call('GET', key) or '0')
+  local nextFull = math.max(now, full) + step
+  local wait = nextFull - now - capacity * step
+  if wait > 0 then return math.ceil(wait / 1000) end
+  redis.call('SET', key, string.format('%.3f', nextFull), 'PX', math.ceil(nextFull - now))
+end
+return 0`
+
+// A stream holds a unique lease in both sets. Check both limits before
+// inserting anything. On process death the next admission sweeps old leases.
+const acquire = `
+local now = tonumber(ARGV[1])
+local ttl = tonumber(ARGV[2])
+for i, key in ipairs(KEYS) do
+  redis.call('ZREMRANGEBYSCORE', key, '-inf', now)
+  if redis.call('ZCARD', key) >= tonumber(ARGV[i+3]) then return 0 end
+end
+for _, key in ipairs(KEYS) do
+  redis.call('ZADD', key, now + ttl, ARGV[3])
+  redis.call('PEXPIRE', key, ttl)
+end
+return 1`
+
+const release = `
+for _, key in ipairs(KEYS) do redis.call('ZREM', key, ARGV[1]) end
+return 1`
+
+const channel = 'zonu-v1'
+const message = 'message,' + channel + ','
+const timeout = 5000
+
+export class Redis {
+  constructor({ url, token, fetch = globalThis.fetch, now = Date.now }) {
+    const endpoint = new URL(url)
+    if (endpoint.protocol !== 'https:' || endpoint.href !== endpoint.origin + '/' || !token)
+      throw new Error('Invalid Redis configuration')
+    this.url = endpoint.origin
+    this.headers = { Authorization: 'Bearer ' + token }
+    this.fetch = fetch
+    this.now = now
+  }
+
+  async command(...args) {
+    const response = await this.fetch(this.url, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeout),
+      headers: { ...this.headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify(args.map(String))
+    })
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw new Error('Redis unavailable')
+    }
+    const { result, error } = await response.json()
+    if (error || !Number.isSafeInteger(result) || result < 0) throw new Error('Redis command failed')
+    return result
+  }
+
+  limit(buckets) {
+    const keys = buckets.map(([key]) => 'zonu:v1:rate:' + key)
+    return this.command('EVAL', limit, keys.length, ...keys, this.now(),
+      ...buckets.flatMap(([, capacity, rate]) => [capacity, rate]))
+  }
+
+  async acquire(buckets, leaseMs) {
+    const id = randomUUID()
+    const keys = buckets.map(([key]) => 'zonu:v1:live:' + key)
+    const ok = await this.command('EVAL', acquire, keys.length, ...keys, this.now(), leaseMs, id,
+      ...buckets.map(([, capacity]) => capacity))
+    if (!ok) return null
+    if (ok !== 1) throw new Error('Invalid Redis lease')
+    return () => this.command('EVAL', release, keys.length, ...keys, id)
+  }
+
+  publish(book, head) {
+    return this.command('PUBLISH', channel, book + ':' + (head ?? 'deleted'))
+  }
+
+  // All the clients on one instance share a single upstream connection.
+  // Register before waiting for SUBSCRIBE, and read Neon only after it.
+  async subscribe(book, notify) {
+    const connection = this.connection ??= {
+      abort: new AbortController(), ready: Promise.withResolvers(), books: new Map()
+    }
+    const first = !connection.books.size
+    const listeners = connection.books.get(book) ?? new Set()
+    connection.books.set(book, listeners)
+    listeners.add(notify)
+    if (first) this.listen(connection)
+    await connection.ready.promise
+    return () => {
+      if (!listeners.delete(notify)) return
+      if (!listeners.size) connection.books.delete(book)
+      if (!connection.books.size) {
+        if (this.connection === connection) this.connection = undefined
+        connection.abort.abort()
+      }
+    }
+  }
+
+  async listen(connection) {
+    const { ready, abort, books } = connection
+    const timer = setTimeout(() => abort.abort(), timeout)
+    let subscribed = false
+    try {
+      const response = await this.fetch(this.url + '/subscribe/' + channel, {
+        method: 'POST', headers: { ...this.headers, Accept: 'text/event-stream' },
+        signal: abort.signal, redirect: 'error'
+      })
+      if (!response.ok || !response.headers.get('content-type')?.startsWith('text/event-stream')) return
+      // Upstash sends one ASCII data line per event. HTTP chunks can end
+      // anywhere, including inside the acknowledgement or a CRLF.
+      let tail = ''
+      for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+        const lines = (tail + chunk).split('\n')
+        tail = lines.pop()
+        if (tail.length > 1024) return
+        for (const line of lines) {
+          if (!line.startsWith('data:')) continue
+          const data = line.slice(5).trim()
+          if (data === 'subscribe,' + channel + ',1') {
+            subscribed = true
+            clearTimeout(timer)
+            ready.resolve()
+            continue
+          }
+          if (!subscribed || !data.startsWith(message)) continue
+          const match = data.slice(message.length).match(/^([0-9a-f]{64}):(deleted|\d{1,20})$/)
+          if (!match) continue
+          const head = match[2] === 'deleted' ? null : BigInt(match[2])
+          if (head === null || head <= MAX) books.get(match[1])?.forEach(notify => notify(head))
+        }
+      }
+    } catch {
+      // Aborted, connection lost or setup failed. Never log provider responses.
+    } finally {
+      clearTimeout(timer)
+      abort.abort()
+      if (this.connection === connection) this.connection = undefined
+      if (!subscribed) ready.reject(new Error('Redis subscription failed'))
+      // Force reconnect + pull instead of continuing to heartbeat a deaf stream.
+      else for (const listeners of books.values()) listeners.forEach(notify => notify(null))
+    }
+  }
+}
