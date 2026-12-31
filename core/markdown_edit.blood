@@ -88,7 +88,8 @@ pub fn Doc.takes(d: zonu.markdown.Doc, anchor: u64, caret: u64, mark: zonu.markd
 
 /// The first and the last line of a selection. One that ends where a line starts doesn't have that line.
 priv fn Doc.held(d: zonu.markdown.Doc, anchor: u64, caret: u64) -> (zonu.markdown.Place, zonu.markdown.Place) {
-    let (from, to) = (std.num.min(anchor, caret), std.num.max(anchor, caret))
+    // Never beyond the text, should the two have come apart.
+    let (from, to) = (std.num.min(std.num.min(anchor, caret), d.text.len()), std.num.min(std.num.max(anchor, caret), d.text.len()))
     let first = d.find(from)
     let last = d.find(if to > from && d.text.byte(to - 1) == '\n' { to - 1 } else { to })
     (first, last)
@@ -263,7 +264,9 @@ priv fn run_before(b: [u8], from: u64, at: u64, c: u8) -> u64 {
 priv fn is_letter(c: u8) -> bool { c >= 128 || std.text.is_ascii_alnum(c) }
 
 /// The signs around `from..to`, each of them selected or not: how many to take away, and where the words are.
-priv fn wrapped(b: [u8], start: u64, end: u64, from: u64, to: u64, mark: zonu.markdown.Mark) -> Option<(u64, u64, u64)> {
+priv fn Doc.wrapped(d: zonu.markdown.Doc, q: (u64, u64, u64, u64), mark: zonu.markdown.Mark) -> Option<(u64, u64, u64)> {
+    let b: [u8] = d.text
+    let (start, end, from, to) = q
     let (first, second, want) = pair(mark)
     let line = b[0..end]
     for c in [first, second] {
@@ -274,7 +277,9 @@ priv fn wrapped(b: [u8], start: u64, end: u64, from: u64, to: u64, mark: zonu.ma
         if !has(left, c, want) || !has(right, c, want) { continue }
         let n = if c == '`' { std.num.min(left, right) } else { want }
         let words = from + if in_left { 0 } else { n }
-        if words + (if in_right { 0 } else { n }) < to { return .Some((n, words, if in_right { to } else { to - n })) }
+        let last = if in_right { to } else { to - n }
+        // The first and the last sign of "**a** b **c**" belong to different words.
+        if words < last && words + (if in_right { 0 } else { n }) < to && d.is_all(words, last, style_of(mark)) { return .Some((n, words, last)) }
     }
     .None
 }
@@ -287,13 +292,14 @@ priv fn Doc.around(d: zonu.markdown.Doc, anchor: u64, caret: u64, mark: zonu.mar
     if anchor == caret {
         let p = d.find(caret)
         let r = d.rows[p.row]
-        if r.block is .Code | .Fence | .Rule { return .None }
+        if r.block is .Code | .Fence { return .None }
         let (start, end) = (p.start, p.start + r.len)
         let (left, right) = (run_before(b, start, caret, c), run(b[0..end], caret, c))
         // Between a pair with nothing in it: the same key takes it away again.
-        if left == want && right == want {
+        if left == want && right == want && (r.block is .Rule || d.styles_at(p, caret) & SIGN == 0) {
             return .Some(zonu.markdown.Change { from: caret - want, to: caret + want, put: "", anchor: caret - want, caret: caret - want })
         }
+        if r.block is .Rule { return .None }
         // At the end of the words: the same key goes on behind them.
         if right >= want && d.styles_at(p, caret) & style_of(mark) != 0 {
             return .Some(zonu.markdown.Change { from: caret, to: caret, put: "", anchor: caret + want, caret: caret + want })
@@ -325,15 +331,15 @@ priv fn Doc.around(d: zonu.markdown.Doc, anchor: u64, caret: u64, mark: zonu.mar
     }
     if parts.is_empty() { return .None }
     let off = true
-    for q in parts { off = off && wrapped(b, q.0, q.1, q.2, q.3, mark) is .Some(_) }
+    for q in parts { off = off && d.wrapped(q, mark) is .Some(_) }
     let put = ""
     let q = parts[0]
-    let base = if off && wrapped(b, q.0, q.1, q.2, q.3, mark) is .Some(w) { w.1 - w.0 } else { q.2 }
+    let base = if off && d.wrapped(q, mark) is .Some(w) { w.1 - w.0 } else { q.2 }
     let done = base
     let (left, right) = (base, base)
     for k in 0..parts.len() {
         let q = parts[k]
-        let known = wrapped(b, q.0, q.1, q.2, q.3, mark)
+        let known = d.wrapped(q, mark)
         let (from, to, end) = match known {
             .Some(w) => if off { (w.1, w.2, w.2 + w.0) } else { (q.2, q.3, q.3) }
             .None => (q.2, q.3, q.3)
@@ -341,17 +347,18 @@ priv fn Doc.around(d: zonu.markdown.Doc, anchor: u64, caret: u64, mark: zonu.mar
         let start = if off && known is .Some(w) { w.1 - w.0 } else { from }
         put.push(d.text[done..start])
         let add = !off && known is .None
-        let more = if add && c == '`' && d.text[from..to].contains("`") { "``" } else { sign.clone() }
+        let words = if add { d.without(from, to, mark) } else { d.text[from..to].clone() }
+        let more = if add && c == '`' && words.contains("`") { "``" } else { sign.clone() }
         if add { put.push(more) }
         if k == 0 { left = base + put.len() }
-        put.push(d.text[from..to])
+        put.push(words)
         right = base + put.len()
         if add { put.push(more) }
         done = end
     }
     let (new_anchor, new_caret) = if anchor == caret {
         let q = parts[0]
-        let at = left + caret - (if off && wrapped(b, q.0, q.1, q.2, q.3, mark) is .Some(w) { w.1 } else { q.2 })
+        let at = left + caret - (if off && d.wrapped(q, mark) is .Some(w) { w.1 } else { q.2 })
         (at, at)
     } else if anchor < caret { (left, right) } else { (right, left) }
     .Some(zonu.markdown.Change { from: base, to: done, put: move put, anchor: new_anchor, caret: new_caret })
@@ -359,6 +366,44 @@ priv fn Doc.around(d: zonu.markdown.Doc, anchor: u64, caret: u64, mark: zonu.mar
 
 priv fn style_of(mark: zonu.markdown.Mark) -> u16 {
     match mark { .Bold => BOLD, .Italic => ITALIC, .Strike => STRIKE, .Highlight => MARK, _ => CODE }
+}
+
+/// Whether everything in `from..to`, which is on one line, has `style`.
+priv fn Doc.is_all(d: zonu.markdown.Doc, from: u64, to: u64, style: u16) -> bool {
+    let p = d.find(from)
+    let at = from
+    for k in p.span..p.span + d.rows[p.row].spans {
+        let s = d.spans[k]
+        if p.start + s.to <= at { continue }
+        if p.start + s.from > at || s.style & style == 0 { return false }
+        at = p.start + s.to
+        if at >= to { return true }
+    }
+    false
+}
+
+/// `from..to` without the signs of `mark` around single words in it, which would end the new ones. They stay if one of a
+/// pair lies outside.
+priv fn Doc.without(d: zonu.markdown.Doc, from: u64, to: u64, mark: zonu.markdown.Mark) -> str {
+    let (first, second, want) = pair(mark)
+    let b: [u8] = d.text
+    let p = d.find(from)
+    let signs: Vec<(u64, u64)> = []
+    for k in p.span..p.span + d.rows[p.row].spans {
+        let s = d.spans[k]
+        let (a, z) = (p.start + s.from, p.start + s.to)
+        if a < from || z > to || s.style & SIGN == 0 || s.style & style_of(mark) == 0 || z - a != want { continue }
+        if b[a] == first || b[a] == second { signs.push((a, z)) }
+    }
+    if signs.len() % 2 == 1 { return d.text[from..to].clone() }
+    let out = ""
+    let at = from
+    for s in signs {
+        out.push(d.text[at..s.0])
+        at = s.1
+    }
+    out.push(d.text[at..to])
+    out
 }
 
 /// What the character at `at` is.
@@ -427,10 +472,12 @@ pub fn Doc.next_line(d: zonu.markdown.Doc, caret: u64) -> Option<zonu.markdown.C
     let p = d.find(caret)
     let r = d.rows[p.row]
     let end = p.start + r.len
+    // A line break of Windows isn't words.
+    if r.len > r.lead && d.text.byte(end - 1) == '\r' { end -= 1 }
     if !(r.block is .Bullet | .Number | .Task { .. } | .Quote) || caret < p.start + r.lead { return .None }
     let b: [u8] = d.text
     let line = b[p.start..end]
-    if r.lead + indent(line[r.lead..]) == r.len {
+    if r.lead + indent(line[r.lead..]) == line.len() {
         return .Some(zonu.markdown.Change { from: p.start, to: end, put: "", anchor: p.start, caret: p.start })
     }
     let signs = d.text[p.start..p.start + r.lead].clone()
