@@ -19,6 +19,12 @@ Zonu was called Ding until 0.1.0. What that version had is in
   and pulling a list down with the trackpad open it too.
 - ⇧⌘O shows all lists to go to, ⌘← goes back to where you were, and ⌃⌥⌘↑ and ⌃⌥⌘↓ go to the list above or below. Page Up,
   Page Down, Home and End scroll the list.
+- Repeats have a dialog of their own (⇧⌘R): on several weekdays, on dates, the last day or the third Tuesday of a month,
+  regularly or counted from when you were done, with an end, a deadline, a reminder and the next dates to check. Or type it:
+  “Back up the Mac every month on the last Friday at 9am”.
+- A repeating to-do now comes on its day, whether or not you did the last one. View → Repeating shows them all, to pause,
+  resume, stop, move or make the next one early. Whole lists can repeat too. Repeats you already have go on as before until
+  you change them in the new dialog.
 - Reminders come even when Zonu isn’t running. Zonu hands the next 64 to macOS ahead of time.
 - A reminder’s notification has buttons: complete the to-do, or be reminded again in 15 minutes, in one or three hours, or tomorrow.
 - Select text in another app and choose Services → Add to Zonu. It becomes a to-do in your Inbox, with a link to where it’s
