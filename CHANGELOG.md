@@ -63,6 +63,9 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Over the to-dos of a page stand the tags they have. Click one to see only what has it, ⌘-click for several, or No Tag for
   the rest. ⌃Escape shows everything again.
 - Window → Tags (⌃⌘T) shows all tags as a tree. Rename, move, nest and delete them there; to-dos keep up with every change.
+- Give a tag a letter or digit in Window → Tags: right-click it and choose Set key…. ⌃ with that key gives the tag to
+  what you selected or takes it away, and ⌃⌥ with it shows only what has the tag.
+- AppleScript renames tags as the Tags window does, also where Trash or a repeating to-do has them.
 - After an update Zonu tells you once and links to what is new. Help → What’s New opens it any time.
 - Type “settings” in Quick Search and press Return to open Settings.
 
