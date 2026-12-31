@@ -947,7 +947,7 @@ command](https://upstash.com/docs/redis/commands/pub-sub/subscribe) says it does
 | Someone with `T` alone | Can fetch sealed blobs, add junk, delete the book | Content |
 | Someone with an unlocked device | Everything. `zonu.json` isn't encrypted; FileVault protects a Mac that is off | |
 | **Someone with the Sync ID** | **Everything, from anywhere, unnoticed:** read, also what was deleted, change, delete | |
-| Someone who mistypes a number | An empty book, if the check digit fits by chance | Another person's book: the chance is about that of guessing a key |
+| Someone who mistypes a number | An empty book, if the check fits by chance | Another person's book: the chance is about that of guessing a key |
 
 A leaked number can't be blocked. The way out is [a new book](#a-new-book). It protects what is written from then on. What was
 in the old one, deleted to-dos included, may have been read.
