@@ -1,0 +1,265 @@
+/// Additions to schema 1. A field number is permanent within its kind.
+/// All references use sync IDs, including those inside Trash and templates.
+namespace zonu.sync
+
+const TAG_KIND: u8 = 7
+const HEADING: u8 = 8
+const BOOK: u8 = 9
+const TAGGING: u8 = 10
+const TODAY: u8 = 11
+const CALENDAR: u8 = 12
+
+const KEY: u32 = 5
+const ARCHIVED: u32 = 5
+const OWNER_KIND: u32 = 5
+const TARGET: u32 = 6
+
+// Shared by projects and to-dos where applicable. 11 and 14 remain reserved on to-dos.
+const WHEN: u32 = 15
+const CANCELED: u32 = 16
+const CHANGED: u32 = 17
+const UNDER: u32 = 18
+const FRESH: u32 = 19
+const TEMPLATE: u32 = 20
+const LOOSE: u32 = 21
+const REMINDED: u32 = 22
+const RULE: u32 = 23
+const DAYS: u32 = 24
+const FROM: u32 = 25
+const ENDS: u32 = 26
+const SETS: u32 = 27
+const PAUSED: u32 = 28
+const MOVED: u32 = 29
+const RULE_MORE: u32 = 30
+const TRASHED: u32 = 31
+const MASTER: u32 = 32
+const NEXT_DAY: u32 = 33
+const WRAPPER: u32 = 34
+const MORE: u32 = 35
+
+// One book, even if the devices first wrote to it offline.
+const SEEN_DAY: u32 = 5
+const LOGGED: u32 = 6
+const REMINDERS: u32 = 7
+const LOG: u32 = 8
+const GROUP: u32 = 9
+const BADGE: u32 = 10
+const THEME: u32 = 11
+const TEXT_SIZE: u32 = 12
+const WEEK_START: u32 = 13
+const NEXT_STEPS: u32 = 14
+const PREFS_MORE: u32 = 15
+const TRASH_MORE: u32 = 16
+const TEMPLATES_MORE: u32 = 17
+
+fn child(kind: u8) -> bool { kind >= STEP && kind <= FILE }
+fn numbered(kind: u8) -> bool { kind >= FOLDER && kind <= TODO || kind == TAG_KIND || kind == HEADING }
+
+fn Entity.extended(e: Entity) -> bool {
+    e.kind >= TAG_KIND || !e.long.is_empty() || !e.regs.is_empty() && e.regs[e.regs.len() - 1].no >= WHEN
+}
+
+fn extra_shape(kind: u8, no: u32) -> Shape {
+    if kind == EXTENSION && (no == OWNER_KIND || no == SCOPE) { return .Int }
+    if kind == TODO || kind == LIST {
+        match no {
+            WHEN | DAYS | FROM | ENDS | SETS => return .Text
+            CANCELED | RULE | PAUSED | MASTER => return .Bool
+            CHANGED | MOVED | TRASHED | NEXT_DAY => return .IntOrNull
+            TEMPLATE => return .RefOrNull
+            _ => ()
+        }
+    }
+    match (kind, no) {
+        (LIST, CREATED | DONE_AT | DUE | REMIND) | (HEADING, ARCHIVED) | (BOOK, SEEN_DAY | LOGGED) => .IntOrNull
+        (LIST, REPEAT) => .RepeatOrNull
+        (LIST, NOTE) | (TAG_KIND, KEY) => .Text
+        (LIST, LOOSE | REMINDED) | (TODO, FRESH) | (STEP, CANCELED) => .Bool
+        (TODO, UNDER) | (TAGGING, TARGET) => .RefOrNull
+        (TAGGING | TODAY, OWNER_KIND) => .Int
+        (BOOK, _) => if no >= REMINDERS && no <= NEXT_STEPS { .Text } else { .Unknown }
+        _ => .Unknown
+    }
+}
+
+fn Entity.mark(e: Entity, no: u32) -> Option<zonu.Mark> {
+    if e.flag(no, false) { .Some(.Yes) } else { .None }
+}
+
+/// The book holds what the text means to this version. Another client may write the same in other words, and a newer one
+/// something that shows as the default here. Neither is an edit of somebody here, so it isn't written over.
+fn Entity.hold_json<T: std.Json + Eq>(mut e: Entity, no: u32, value: T, fallback: T, mut p: Pen) {
+    let s = if value == fallback { "" } else { std.json.encode(value) }
+    if !e.anew && e.long.is_empty() && e.based(no) is .Some(.B { data }) && !data.is_empty() && !std.bytes.eq(data, s) {
+        let same = match try std.json.decode_bytes<T>(data) { .Ok(x) => x == value, .Err(_) => s.is_empty() }
+        if same { return }
+    }
+    e.hold_text(no, s, mut p)
+}
+
+fn Entity.read_json<T: std.Json>(e: Entity, no: u32, move fallback: T) -> T {
+    let s = e.shown_text(no)
+    if s.is_empty() { return move fallback }
+    std.json.decode<T>(s) ?? move fallback
+}
+
+fn Entity.hold_rule(mut e: Entity, rule: Option<zonu.Rule>, mut p: Pen) {
+    e.hold_flag(RULE, rule is .Some(_), mut p)
+    let .Some(x) = rule else {
+        if !e.has(DAYS) && !e.has(FROM) && !e.has(ENDS) && !e.has(SETS) && !e.has(PAUSED) && !e.has(MOVED) && e.long.is_empty() { return }
+        e.hold_text(DAYS, "", mut p)
+        e.hold_text(FROM, "", mut p)
+        e.hold_text(ENDS, "", mut p)
+        e.hold_text(SETS, "", mut p)
+        e.hold_flag(PAUSED, false, mut p)
+        e.hold_maybe(MOVED, .None, mut p)
+        return
+    }
+    e.hold_json(DAYS, x.on, [], mut p)
+    e.hold_json(FROM, x.from, .Schedule, mut p)
+    e.hold_json(ENDS, x.ends, .Never, mut p)
+    e.hold_json(SETS, x.sets, .Deadline { early: 0 }, mut p)
+    e.hold_flag(PAUSED, x.paused, mut p)
+    e.hold_maybe(MOVED, x.moved, mut p)
+}
+
+fn Entity.rule(e: Entity, repeat: Option<zonu.Repeat>) -> Option<zonu.Rule> {
+    if repeat is .None || !e.flag(RULE, false) { return .None }
+    .Some(zonu.Rule {
+        on: e.read_json<Vec<zonu.On>>(DAYS, []), from: e.read_json<zonu.From>(FROM, .Schedule)
+        ends: e.read_json<zonu.End>(ENDS, .Never), sets: e.read_json<zonu.Sets>(SETS, .Deadline { early: 0 })
+        paused: e.flag(PAUSED, false), moved: e.int(MOVED)
+    })
+}
+
+fn Entity.repeat(e: Entity) -> Option<zonu.Repeat> {
+    if e.value(REPEAT) is .Some(.B { data }) { repeat_of(data) } else { .None }
+}
+
+/// Suppress impossible combinations in the book without stamping them as local edits.
+fn Entity.settle_status(mut e: Entity, done: bool, repeat: Option<zonu.Repeat>) {
+    if !done { e.settle(CANCELED, .Some(flag(false))) }
+    if repeat is .None || !e.flag(RULE, false) {
+        for no in RULE..MOVED + 1 { e.settle(no, .Some(blank(e.kind, no))) }
+    }
+}
+
+/// Whether this look wrote the field.
+fn Entity.wrote(e: Entity, no: u32, p: Pen) -> bool {
+    let i = e.slot(no)
+    i < e.regs.len() && e.regs[i].no == no && e.regs[i].sent is .Pending && e.regs[i].stamp == p.stamp
+}
+
+/// When it was finished and whether it was canceled is one answer. So whoever gives one half gives the other, too. Or
+/// ticking it off here and canceling it elsewhere would mix, and a cancel that is hidden while it is open would come back.
+fn Entity.hold_state(mut e: Entity, done_at: Option<i64>, canceled: bool, mut p: Pen) {
+    e.hold_maybe(DONE_AT, done_at, mut p)
+    e.hold_flag(CANCELED, canceled, mut p)
+    // Nobody else can know a new one yet, and what a next one was made as leaves both alone.
+    if e.anew || !e.has(CANCELED) && e.wrote(ALIVE, p) { return }
+    let (when, how) = (e.wrote(DONE_AT, p), e.wrote(CANCELED, p))
+    if when && !how { e.write(CANCELED, flag(canceled), mut p) }
+    if how && !when { e.write(DONE_AT, match done_at { .Some(n) => zonu.sync.Value.I { n }, .None => zonu.sync.Value.Null }, mut p) }
+}
+
+/// The same for a subtask.
+fn Entity.hold_step(mut e: Entity, s: zonu.Step, mut p: Pen) {
+    let canceled = s.canceled is .Some(_)
+    e.hold_flag(STEP_DONE, s.done, mut p)
+    e.hold_flag(CANCELED, canceled, mut p)
+    if !e.has(CANCELED) && e.wrote(ALIVE, p) { return }
+    let (when, how) = (e.wrote(STEP_DONE, p), e.wrote(CANCELED, p))
+    if when && !how { e.write(CANCELED, flag(canceled), mut p) }
+    if how && !when { e.write(STEP_DONE, flag(s.done), mut p) }
+}
+
+/// The book leaves some fields out while another one doesn't allow them. Once somebody changes that one, what the book
+/// says about them counts as said, and doesn't turn up again on the other devices only.
+fn Entity.uncover(mut e: Entity, from: u32, to: u32) { for g in mut e.regs { if g.no >= from && g.no <= to { g.base = .None } } }
+
+/// The repeat, and what it hides.
+fn Entity.hold_series(mut e: Entity, x: Option<zonu.Repeat>, mut p: Pen) {
+    e.hold_repeat(x, mut p)
+    if e.wrote(REPEAT, p) { e.uncover(RULE, MOVED) }
+}
+
+fn Entity.hold_list(mut e: Entity, l: zonu.List, template: Option<zonu.sync.Id>, mut p: Pen) {
+    e.hold_maybe(CREATED, l.created, mut p)
+    e.hold_state(l.done_at, l.canceled is .Some(_), mut p)
+    e.hold_maybe(DUE, l.due, mut p)
+    e.hold_series(l.repeat, mut p)
+    e.hold_maybe(REMIND, l.remind, mut p)
+    e.hold_text(NOTE, l.note, mut p)
+    e.hold_json(WHEN, l.when, .None, mut p)
+    e.hold_maybe(CHANGED, l.changed, mut p)
+    e.hold_ref(TEMPLATE, template, mut p)
+    e.hold_flag(LOOSE, l.loose is .Some(_), mut p)
+    e.hold_flag(REMINDED, l.reminded is .Some(_), mut p)
+    e.hold_rule(l.rule, mut p)
+}
+
+fn Entity.fill_list(mut e: Entity, mut l: zonu.List) {
+    l.created = e.int(CREATED)
+    l.done_at = e.int(DONE_AT)
+    l.due = e.int(DUE)
+    l.repeat = e.repeat()
+    l.remind = e.int(REMIND)
+    l.note = e.shown_text(NOTE)
+    l.when = e.read_json<Option<zonu.When>>(WHEN, .None)
+    l.canceled = if l.done_at is .Some(_) { e.mark(CANCELED) } else { .None }
+    l.changed = e.int(CHANGED)
+    l.loose = e.mark(LOOSE)
+    l.reminded = e.mark(REMINDED)
+    l.rule = e.rule(l.repeat)
+    e.settle_status(l.done_at is .Some(_), l.repeat)
+}
+
+/// On first joining, empty settings here mean we have never set them. They
+/// mustn't clear the settings that have just arrived from another device.
+fn Replica.singleton(mut r: Replica, kind: u8, mut p: Pen) -> u64 {
+    let i = r.state.claim(kind, INBOX)
+    if !r.state.all[i].shown {
+        for g in mut r.state.all[i].regs { g.base = .Some(blank(kind, g.no)) }
+        r.state.all[i].local = zonu.INBOX
+    }
+    r.state.all[i].greet(r.turn, mut p)
+    i
+}
+
+fn Replica.hold_book(mut r: Replica, b: zonu.Book, mut p: Pen) {
+    let x = b.prefs
+    if b.seen_day is .None && b.logged is .None && b.reminders is .None && b.more is .None && b.prefs_more is .None &&
+        b.trash.more is .None && b.templates.more is .None && x.log is .AtOnce && x.group_today && x.badge is .Today &&
+        x.theme is .System && x.text_size == 0 && x.week_start is .None && x.next_steps == 0 && r.state.find(BOOK, INBOX) is .None { return }
+    let i = r.singleton(BOOK, mut p)
+    r.state.all[i].hold_maybe(SEEN_DAY, b.seen_day, mut p)
+    r.state.all[i].hold_maybe(LOGGED, b.logged, mut p)
+    r.state.all[i].hold_json(REMINDERS, b.reminders, .None, mut p)
+    r.state.all[i].hold_json(LOG, x.log, .AtOnce, mut p)
+    r.state.all[i].hold_json(GROUP, x.group_today, true, mut p)
+    r.state.all[i].hold_json(BADGE, x.badge, .Today, mut p)
+    r.state.all[i].hold_json(THEME, x.theme, .System, mut p)
+    r.state.all[i].hold_json(TEXT_SIZE, x.text_size, 0, mut p)
+    r.state.all[i].hold_json(WEEK_START, x.week_start, .None, mut p)
+    r.state.all[i].hold_json(NEXT_STEPS, x.next_steps, 0, mut p)
+    if b.prefs_more is .Some(m) { r.hold_members(i, PREFS_MORE, m.text, mut p) }
+    r.hold_more(i, b.trash.more, mut p, TRASH_MORE)
+    r.hold_more(i, b.templates.more, mut p, TEMPLATES_MORE)
+    r.hold_more(i, b.more, mut p)
+}
+
+fn Entity.fill_book(mut e: Entity, mut b: zonu.Book) {
+    b.seen_day = e.int(SEEN_DAY)
+    b.logged = e.int(LOGGED)
+    b.reminders = e.read_json<Option<str>>(REMINDERS, .None)
+    b.prefs.log = e.read_json<zonu.Log>(LOG, .AtOnce)
+    b.prefs.group_today = e.read_json<bool>(GROUP, true)
+    b.prefs.badge = e.read_json<zonu.Badge>(BADGE, .Today)
+    b.prefs.theme = e.read_json<zonu.Theme>(THEME, .System)
+    b.prefs.text_size = e.read_json<i64>(TEXT_SIZE, 0)
+    b.prefs.week_start = e.read_json<Option<u8>>(WEEK_START, .None)
+    b.prefs.next_steps = e.read_json<u64>(NEXT_STEPS, 0)
+    e.local = zonu.INBOX
+    e.shown = true
+    e.settle_all()
+}

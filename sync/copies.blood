@@ -1,0 +1,119 @@
+/// Matching a complete copy on join. Local numbers can differ, children even
+/// share them between occurrences. Compare every reference after numbering the
+/// two books in the same order. If anything differs, fall back to individual twins.
+namespace zonu.sync
+
+struct Numbers {
+    old: Vec<u64> = [0, zonu.INBOX]
+    by: Map<u64, u64> = Map.new<u64, u64>()
+}
+
+fn Numbers.add(mut n: Numbers, mut id: u64) {
+    n.by.insert(id, n.old.len())
+    n.kid(mut id)
+}
+
+fn Numbers.kid(mut n: Numbers, mut id: u64) {
+    n.old.push(id)
+    id = n.old.len() - 1
+}
+
+fn Numbers.ref(n: Numbers, id: u64) -> u64 { if id == zonu.INBOX { zonu.INBOX } else { n.by.lookup(id) ?? 0 } }
+
+fn Numbers.todo(mut n: Numbers, mut t: zonu.Todo) {
+    n.add(mut t.id)
+    for s in mut t.steps { n.kid(mut s.id) }
+    for c in mut t.comments { n.kid(mut c.id) }
+    for f in mut t.files { n.kid(mut f.id) }
+    t.reminded = false
+    t.made = ""
+    t.starter = .None
+}
+
+fn Numbers.whole(mut n: Numbers, mut w: zonu.Whole) {
+    n.add(mut w.list.id)
+    for h in mut w.headings { n.add(mut h.id) }
+    for t in mut w.todos { n.todo(mut t) }
+}
+
+fn Numbers.fix_list(n: Numbers, mut l: zonu.List) {
+    l.folder = n.ref(l.folder)
+    for id in mut l.tags { id = n.ref(id) }
+    if l.template is .Some(id) { l.template = n.by.lookup(id) }
+}
+
+fn Numbers.fix_todo(n: Numbers, mut t: zonu.Todo) {
+    t.list = n.ref(t.list)
+    t.next = n.ref(t.next)
+    for id in mut t.tags { id = n.ref(id) }
+    if t.heading is .Some(id) { t.heading = n.by.lookup(id) }
+    if t.template is .Some(id) { t.template = n.by.lookup(id) }
+}
+
+fn Numbers.fix_whole(n: Numbers, mut w: zonu.Whole) {
+    n.fix_list(mut w.list)
+    for h in mut w.headings { h.list = n.ref(h.list) }
+    for t in mut w.todos { n.fix_todo(mut t) }
+}
+
+/// Device-only fields and the interleaving of different lists don't count.
+fn renumber(mut b: zonu.Book) -> Vec<u64> {
+    let n = Numbers {}
+    b.next_id = 2
+    b.prefs = zonu.Prefs { log: b.prefs.log, group_today: b.prefs.group_today, badge: b.prefs.badge, theme: b.prefs.theme, text_size: b.prefs.text_size, week_start: b.prefs.week_start, next_steps: b.prefs.next_steps }
+    // Where a loose list stands means nothing, only which folder it belongs to.
+    let loose = zonu.set_of([l.id for l in b.lists if l.loose is .Some(_)])
+    b.order.retain { id => !loose.contains(id) }
+    let order = Map.new<u64, u64>()
+    for id in b.order { order.insert(id, order.len() + 1) }
+    b.folders.sort_by({ (x: zonu.Folder, y: zonu.Folder) -> Ordering => (order.lookup(x.id) ?? 0).cmp(order.lookup(y.id) ?? 0) })
+    b.lists.sort_by({ (x: zonu.List, y: zonu.List) -> Ordering => (if x.loose is .Some(_) { 1 + (order.lookup(x.folder) ?? 0) } else { 0 }).cmp(if y.loose is .Some(_) { 1 + (order.lookup(y.folder) ?? 0) } else { 0 }) })
+    for l in mut b.lists { if l.id == zonu.INBOX { l.name = "" } else { n.add(mut l.id) } }
+    for f in mut b.folders { n.add(mut f.id); f.open = true }
+    for tag in mut b.tags { n.add(mut tag.id) }
+    for h in mut b.headings { n.add(mut h.id) }
+    b.todos.sort_by({ (x: zonu.Todo, y: zonu.Todo) -> Ordering => n.ref(x.list).cmp(n.ref(y.list)) })
+    for t in mut b.todos { n.todo(mut t) }
+    for x in mut b.trash.todos { n.todo(mut x.todo) }
+    for x in mut b.trash.lists { n.whole(mut x.it) }
+    for x in mut b.templates.todos { n.todo(mut x.todo) }
+    for x in mut b.templates.lists { n.whole(mut x.it) }
+    for id in mut b.order { id = n.ref(id) }
+    for id in mut b.today { id = n.ref(id) }
+    for tag in mut b.tags { if tag.parent is .Some(id) { tag.parent = n.by.lookup(id) } }
+    for h in mut b.headings { h.list = n.ref(h.list) }
+    for f in mut b.folders { for id in mut f.tags { id = n.ref(id) } }
+    for l in mut b.lists { n.fix_list(mut l) }
+    for t in mut b.todos { n.fix_todo(mut t) }
+    for x in mut b.trash.todos { n.fix_todo(mut x.todo) }
+    for x in mut b.trash.lists { n.fix_whole(mut x.it) }
+    for x in mut b.templates.todos { n.fix_todo(mut x.todo) }
+    for x in mut b.templates.lists { n.fix_whole(mut x.it) }
+    move n.old
+}
+
+fn Replica.match_copy(mut r: Replica, b: zonu.Book) -> bool {
+    if !r.state.all.any({ e => e.extended() }) || b.next_id <= 2 { return false }
+    let next = r.next_id
+    let projected = zonu.Book.new()
+    r.reserve(mut projected)
+    let _ = r.place(mut projected, 0)
+    r.next_id = next
+    let ours = b.clone()
+    let a = renumber(mut projected)
+    let z = renumber(mut ours)
+    if projected != ours {
+        r.part_all()
+        return false
+    }
+    let numbers = Map.new<u64, u64>()
+    for k in 0..a.len() { numbers.insert(a[k], z[k]) }
+    for e in mut r.state.all {
+        e.local = numbers.lookup(e.local) ?? 0
+        // Children of a tombstone weren't in the visible copy. They still
+        // need numbers for any later undo, including after a restart.
+        if child(e.kind) && e.is_alive() && e.local == 0 { e.fresh = true }
+    }
+    r.relocate()
+    true
+}

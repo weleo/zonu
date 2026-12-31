@@ -104,10 +104,15 @@ test "two engines and the real server" (seed: u64) {
                 let engine = provide { Folder(dir, 0) } { Engine.open(secret)? }
                 all.push(Device { dir: move dir, book: move book, engine: move engine, now: NOW })
             }
+            let full = seed % 2 == 1
+            if full {
+                all[0].book = zonu.keep_tests.full()
+                assert all[0].real(address) is .Done && all[1].real(address) is .Done
+            }
             let undo: Vec<Option<zonu.Book>> = [.None, .None]
             for n in 0..60u64 {
                 let i = l.to(2)
-                if l.to(5) == 0 { assert all[i].real(address) is .Done } else { all[i].act(mut l, mut undo[i]) }
+                if l.to(5) == 0 { assert all[i].real(address) is .Done } else { all[i].edit(mut l, mut undo[i], full) }
                 if n % 20 == 19 && all[i].engine.replica.is_complete() { let _ = all[i].engine.publish()? }
             }
             for _ in 0..3u64 { for i in 0..2u64 {
@@ -126,6 +131,8 @@ test "two engines and the real server" (seed: u64) {
             let engine = provide { Folder(dir, 0) } { Engine.open(secret)? }
             let c = Device { dir: move dir, book: zonu.Book.new(), engine: move engine, now: NOW }
             assert c.real(address) is .Done && tell(c.book) == tell(all[0].book) && c.engine.replica.floor == floor
+
+            if full { assert comparable(c.book) == comparable(all[0].book) && comparable(c.book) == comparable(all[1].book) }
 
             // Word of an edit arrives by itself.
             let signer = c.engine.keys.signer.clone()
@@ -150,5 +157,47 @@ test "nothing leaves this Mac without TLS" {
         for address in ["http://example.com", "http://127.0.0.1.example.com", "ftp://127.0.0.1", "http://me@127.0.0.1", "http://:word@127.0.0.1", "https://127.0.0.1/?a", "nonsense", ""] {
             assert (provide { Remote(address) } { Line.send(ask_for("GET", "/v1/sync"), [7u8; 32]) }).status == 0
         }
+    } }
+}
+
+test "quitting doesn't wait for a server that says nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Shim } { if has_shim() {
+        let t = std.r#test.TempDir.with_prefix("zonu-sync")?
+        defer std.r#test.TempDir.close(move t)?
+        let dir = t.path()
+        zonu.store.save(dir, zonu.Book.new(), false)?
+        // Takes everybody in, and never answers.
+        let mute = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move mute)
+        let address = "http://127.0.0.1:${std.sys.Net.local_port(mute)?}"
+        let inbox = std.sync.Channel.unbounded<Note>()
+        let news = std.sync.Channel.unbounded<News>()
+        let from: u64 = 0
+        scope {
+            let worker = fork {
+                provide { Apple, Folder(dir, 0), Remote(address), Stream(address), Silent } { let _ = try run(SECRET, zonu.Book.new(), inbox, news) }
+            }
+            // Now the request is on its way.
+            let asker: Option<std.os.Fd> = try std.sys.Net.accept(mute)
+            let book = zonu.Book.new()
+            let _ = book.add(todo("typed last"))
+            let ours = Ours {}
+            ours.edited(book, inbox)
+            from = std.sys.Clock.now()
+            let _ = inbox.send(.Leave)
+            worker.join_ok()
+            if move asker is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+        }
+        // The request alone would wait for half a minute.
+        assert std.sys.Clock.now() - from < 5_000_000_000
+        // A listen already in the queue when the worker quits can reach the library after hush.
+        assert Shim.listen(std.bytes.of_str("$address/v1/events"), [7u8; 32], 1) == 0
+        assert Shim.heard(0) == -1
+        Shim.halt(0)
+        let last = news.recv_timeout(0).ok()
+        assert last is .Some(.Gone { saved: true })
+        std.sync.Channel.release(move inbox)
+        std.sync.Channel.release(move news)
+        assert std.sys.Fs.read_text(zonu.store.file(dir))?.contains("typed last")
     } }
 }

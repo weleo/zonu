@@ -61,15 +61,31 @@ const common = ['bool', 'id?', 'pos']
 const schema = [
   [],
   ['str'],
-  ['str'],
+  ['str', null, 'i?', 'i?', 'i?', 'repeat?', 'i?', null, 'str'],
   ['str', 'bool', 'i', 'i?', 'i?', 'repeat?', 'i?', null, 'str', 'id?'],
   ['str', 'bool'],
   ['str', 'i'],
-  ['str', 'str']
+  ['str', 'str'],
+  ['str', 'str'],
+  ['str', 'i?'],
+  ['str', 'i?', 'i?', ...Array(8).fill('str')],
+  ['str', 'i', 'id?'],
+  ['str', 'i'],
+  ['str'],
+  ['str', 'i', 'i']
 ]
+for (const kind of [2, 3]) {
+  // 15–33, keeping the holes for fields that belong only to one kind.
+  const todo = kind === 3
+  const added = ['str', 'bool', 'i?', todo ? 'id?' : null, todo ? 'bool' : null, 'id?',
+    todo ? null : 'bool', todo ? null : 'bool', 'bool', 'str', 'str', 'str', 'str',
+    'bool', 'i?', null, 'i?', 'bool', 'i?']
+  added.forEach((type, i) => { schema[kind][15 - 4 + i] = type })
+}
+schema[4][16 - 4] = 'bool'
 
 export const reserved = (kind, n) => (kind === 1 && n === 5) || (kind === 3 && (n === 11 || n === 14))
-const known = kind => kind >= 1 && kind <= 6
+const known = kind => kind >= 1 && kind < schema.length
 
 function validate(kind, { number, wire, value }) {
   check(Number.isInteger(number) && number > 0 && number <= 536870911)
@@ -212,6 +228,15 @@ export function show(state, kind, id) {
   const alive = (k, ref) => state.get(k + ref)?.fields.get(1)?.value === '1'
   if (kind === 2 && id === INBOX) return { visible: true, parent: null }
   let parent = state.get(kind + id)?.fields.get(2)?.value ?? null
+  if (kind > 6) {
+    const owner = Number(state.get(kind + id)?.fields.get(5)?.value)
+    const present = (k, ref) => (k === 2 && ref === INBOX) || alive(k, ref)
+    if (kind === 7 && !alive(7, parent)) parent = null
+    if (kind === 8 && !present(2, parent)) parent = INBOX
+    const linked = kind === 10 || kind === 11 || kind === 13
+    const tagged = kind !== 10 || alive(7, state.get(kind + id)?.fields.get(6)?.value)
+    return { visible: alive(kind, id) && (!linked || present(owner, parent)) && tagged, parent }
+  }
   if (kind === 3 && !alive(2, parent)) parent = INBOX
   if (kind === 2 && !alive(1, parent)) parent = null
   return { visible: alive(kind, id) && (kind < 4 || alive(3, parent)), parent }
@@ -238,9 +263,11 @@ export function occurrence(state, previous, fields, children) {
   const id = nextId(previous, linked, candidate => alive(3 + candidate))
   const ref = (number, value) => ({ number, wire:2, value })
   const expected = [1,2,3,4,5,6,7,8,9,10,12,13]
-  check(fields.length === expected.length && fields.every((f,i) => f.number === expected[i]))
+  check(expected.every((n,i) => fields[i]?.number === n))
+  check(fields.slice(expected.length).every((f,i) =>
+    f.number >= 15 && f.number > fields[expected.length + i - 1].number))
   // A peer may already have completed this occurrence and linked the next.
-  fields = fields.filter(f => f.number !== 7 && f.number !== 13)
+  fields = fields.filter(f => f.number !== 7 && f.number !== 13 && f.number !== 16)
   const writes = [{ kind:3, id:previous, fields:[ref(13,id)] }, { kind:3, id, fields }]
   const keep = new Set()
   for (const source of children) {

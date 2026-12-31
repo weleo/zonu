@@ -204,6 +204,22 @@ private final class Loader: Safe, @unchecked Sendable {
     }
 }
 
+/// The app has one sender. The trial runs two of them in the same process.
+private struct Line: ~Copyable {
+    var halted = false
+    var tasks = [Int: URLSessionDataTask]()
+    var listener: Listener?
+}
+private let line = Mutex(Line())
+
+/// Zonu quits: nothing is worth waiting for any more. Whatever was sent may still arrive.
+@c(sync_halt) public func halt(_ on: UInt32) {
+    line.withLock { l in
+        l.halted = on != 0
+        if l.halted { for task in l.tasks.values { task.cancel() } }
+    }
+}
+
 /// Gives the length of the answer. `about` gets the status, or 0 if nothing whole came back, and the seconds to wait.
 @c(sync_send) public func send(_ method: UnsafePointer<UInt8>, _ m: Int, _ address: UnsafePointer<UInt8>, _ u: Int,
                                _ signer: UnsafePointer<UInt8>, _ s: Int, _ body: UnsafePointer<UInt8>, _ n: Int,
@@ -222,6 +238,13 @@ private final class Loader: Safe, @unchecked Sendable {
         }
         let loader = Loader(room), task = session.dataTask(with: r)
         task.delegate = loader
+        let id = task.taskIdentifier
+        let goes = line.withLock { l in
+            if !l.halted { l.tasks[id] = task }
+            return !l.halted
+        }
+        guard goes else { task.cancel(); return 0 }
+        defer { line.withLock { $0.tasks[id] = nil } }
         task.resume()
         if loader.done.wait(timeout: .now() + 120) == .timedOut { task.cancel(); return 0 }
         guard loader.status != 0 else { return 0 }
@@ -270,8 +293,6 @@ private final class Listener: Safe, @unchecked Sendable {
     }
 }
 
-private let listener = Mutex<Listener?>(nil)
-
 /// `since` is what this device has already. The server isn't told.
 @c(sync_listen) public func listen(_ address: UnsafePointer<UInt8>, _ u: Int, _ signer: UnsafePointer<UInt8>, _ s: Int, _ since: UInt64) -> UInt32 {
     guard u >= 0, s == 32,
@@ -280,7 +301,14 @@ private let listener = Mutex<Listener?>(nil)
     let new = Listener(since), task = session.dataTask(with: r)
     task.delegate = new
     new.task = task
-    let old = listener.withLock { l in let old = l; l = new; return old }
+    // A queued listen can arrive even after halt and hush. Publish it under the same lock as halt.
+    let (goes, old) = line.withLock { l -> (Bool, Listener?) in
+        guard !l.halted else { return (false, nil) }
+        let old = l.listener
+        l.listener = new
+        return (true, old)
+    }
+    guard goes else { task.cancel(); return 0 }
     old?.task?.cancel()
     task.resume()
     return 1
@@ -289,7 +317,7 @@ private let listener = Mutex<Listener?>(nil)
 /// Waits for news. Gives the newest number, 0 if there was none in that time, or -1 if the stream has ended. Then
 /// somebody has to pull and listen again.
 @c(sync_heard) public func heard(_ ms: UInt32) -> Int64 {
-    guard let l = listener.withLock({ $0 }) else { return -1 }
+    guard let l = line.withLock({ $0.listener }) else { return -1 }
     l.changed.lock()
     defer { l.changed.unlock() }
     let until = Date(timeIntervalSinceNow: Double(ms) / 1000)
@@ -302,7 +330,7 @@ private let listener = Mutex<Listener?>(nil)
 }
 
 @c(sync_hush) public func hush() {
-    let old = listener.withLock { l in let old = l; l = nil; return old }
+    let old = line.withLock { l in let old = l.listener; l.listener = nil; return old }
     old?.task?.cancel()
     old?.changed.withLock { old?.closed = true; old?.changed.broadcast() }
 }

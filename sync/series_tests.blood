@@ -1,0 +1,275 @@
+/// Reopening a repeating to-do does on several devices what it does on one.
+namespace zonu.sync
+
+const MONDAY: i64 = 20_724
+const NOON: i64 = 29_843_280
+
+/// Two devices that both have "Water" of Monday, done, and the next one, open.
+fn watered(mut s: Server) -> (Device, Device) needs { std.sys.Fs, Vault, std.r#test.Asserts } fails { NoVault, std.sys.IoError, std.Malformed } {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let _ = b.add(zonu.Todo { due: .Some(MONDAY), repeat: .Some(zonu.Repeat { every: .Week }), steps: [zonu.Step { id: 90, title: "Balcony" }], ..todo("Water") })
+    b.mend()
+    let x = device("x", move b)?
+    x.done(mut s)?
+    let y = device("y", zonu.Book.new())?
+    y.done(mut s)?
+    x.tick(0)
+    x.done(mut s)?
+    y.done(mut s)?
+    (move x, move y)
+}
+
+/// The to-dos of the series by their due dates.
+fn Device.nth(d: Device, n: u64) -> u64 {
+    let day = MONDAY + 7 * n.to_i64()
+    d.book.todos.find_index({ t => t.due == .Some(day) }) ?? 999
+}
+
+fn Device.tick(mut d: Device, n: u64) {
+    let id = d.book.todos[d.nth(n)].id
+    d.book.toggle_done(id, MONDAY + 7 * n.to_i64(), NOON + n.to_i64())
+}
+
+fn Device.drop_one(mut d: Device, n: u64) { let _ = d.book.remove_todos([d.book.todos[d.nth(n)].id]) }
+
+/// What is there of the series: open or done, and whether it goes on from there.
+fn Device.series(d: Device) -> str {
+    let out = std.bytes.Bytes.new()
+    for n in 0..9u64 {
+        if d.nth(n) == 999 { continue }
+        let t = d.book.todos[d.nth(n)]
+        out.push_str("$n ${if t.is_done() { "done" } else if t.repeat is .Some(_) { "repeats" } else { "once" }}${if t.note.is_empty() { "" } else { " ${t.note}" }}. ")
+    }
+    std.bytes.to_str(out) ?? ""
+}
+
+/// Both do something offline, then they meet, whoever comes first. Gives the series that both end up with.
+fn meet(x_does: (mut Device) -> (), y_does: (mut Device) -> ()) -> str needs { std.r#test.Asserts } fails { NoVault, std.sys.IoError, std.Malformed } {
+    let out = ""
+    for order in 0..4u64 {
+        provide { std.sys.MemFs, Pretend(order) } {
+            let s = Server { page: 1 + order }
+            let (x, y) = watered(mut s)?
+            x_does(mut x)
+            y_does(mut y)
+            // One of them may also have edited later than the other.
+            if order >= 2 { x.now += 3_600_000 }
+            if order % 2 == 0 { x.done(mut s)?; y.done(mut s)? } else { y.done(mut s)?; x.done(mut s)? }
+            for _ in 0..2u64 { x.done(mut s)?; y.done(mut s)? }
+            let head = s.head
+            x.done(mut s)?
+            y.done(mut s)?
+            assert tell(x.book) == tell(y.book) && s.head == head && is_sound(x.book) && is_sound(y.book)
+            // Somebody new sees the same and has nothing to add.
+            let z = device("z", zonu.Book.new())?
+            z.done(mut s)?
+            assert z.series() == x.series() && s.head == head
+            if order > 0 { assert x.series() == out }
+            out = x.series()
+        }
+    }
+    out
+}
+
+test "reopened on either device, the next one is gone on both, and ticking it off again makes it anew" {
+    for other in [false, true] {
+        provide { std.sys.MemFs, Pretend(1) } {
+            let s = Server {}
+            let (x, y) = watered(mut s)?
+            assert x.series() == "0 done. 1 repeats. " && y.series() == x.series()
+            let (a, b) = if other { (move y, move x) } else { (move x, move y) }
+            for _ in 0..3u64 {
+                a.tick(0)
+                a.done(mut s)?
+                b.done(mut s)?
+                assert a.series() == "0 repeats. " && b.series() == a.series()
+                b.tick(0)
+                b.done(mut s)?
+                a.done(mut s)?
+                assert a.series() == "0 done. 1 repeats. " && b.series() == a.series()
+                assert a.book.todos[a.nth(1)].steps.len() == 1 && b.book.todos[b.nth(1)].steps.len() == 1
+            }
+        }
+    }
+}
+
+test "one reopens while the other does something" {
+    assert meet({ mut d => d.tick(0) }, { mut d => d.tick(0) })? == "0 repeats. "
+    // Whoever touched the next one keeps it, and it carries the series on.
+    assert meet({ mut d => d.tick(0) }, { mut d => d.book.todos[d.nth(1)].note = "mine" })? == "0 once. 1 repeats mine. "
+    assert meet({ mut d => d.tick(0) }, { mut d => d.book.todos[d.nth(1)].steps[0].done = true })? == "0 once. 1 repeats. "
+    assert meet({ mut d => d.tick(0) }, { mut d => d.tick(1) })? == "0 once. 1 done. 2 repeats. "
+    // The other one ends the series there.
+    assert meet({ mut d => d.tick(0) }, { mut d => d.book.todos[d.nth(1)].repeat = .None })? == "0 once. 1 once. "
+    assert meet({ mut d => d.tick(0) }, { mut d => d.drop_one(1) })? == "0 repeats. "
+    // The first one can't carry it any more.
+    assert meet({ mut d => d.tick(0) }, { mut d => d.drop_one(0) })? == "1 repeats. "
+    assert meet({ mut d => d.tick(0) }, { mut d => d.book.todos[d.nth(0)].repeat = .None })? == "0 once. 1 repeats. "
+    // Moving it around in the list isn't touching it.
+    assert meet({ mut d => d.tick(0) }, { mut d => let first = d.book.todos[0].id; let _ = d.book.move_all_before([first], 0) })? == "0 repeats. "
+}
+
+test "a series that somebody ends after reopening stays ended" {
+    for how in 0..3u64 { for late in [false, true] {
+        provide { std.sys.MemFs, Pretend(1) } {
+            let s = Server {}
+            let (x, y) = watered(mut s)?
+            x.tick(0)
+            x.done(mut s)?
+            if late { y.done(mut s)? }
+            match how {
+                0 => x.drop_one(0)
+                1 => x.book.todos[x.nth(0)].repeat = .None
+                _ => { let id = x.book.todos[x.nth(0)].id; x.book.set_due(id, .None) }
+            }
+            for _ in 0..2u64 { x.done(mut s)?; y.done(mut s)? }
+            assert tell(x.book) == tell(y.book) && x.book.todos.len() == (if how == 0 { 0 } else { 1 })
+            assert !x.book.todos.any({ t => t.repeat is .Some(_) })
+        }
+    } }
+    // The same without a look in between.
+    assert meet({ mut d => d.tick(0); d.book.todos[d.nth(0)].repeat = .None }, { mut _ => () })? == "0 once. "
+}
+
+test "several of a series are reopened one after the other" {
+    for edits in [false, true] {
+        provide { std.sys.MemFs, Pretend(1) } {
+            let s = Server {}
+            let (x, y) = watered(mut s)?
+            x.tick(1)
+            for _ in 0..2u64 { x.done(mut s)?; y.done(mut s)? }
+            assert y.series() == "0 done. 1 done. 2 repeats. "
+            // `y` heard of all of them and made none.
+            if edits { x.book.todos[x.nth(2)].note = "mine" }
+            y.tick(1)
+            y.done(mut s)?
+            assert y.series() == (if edits { "0 done. 1 repeats. " } else { "0 done. 1 repeats. " })
+            y.tick(0)
+            y.done(mut s)?
+            assert y.series() == "0 repeats. "
+            for _ in 0..2u64 { x.done(mut s)?; y.done(mut s)? }
+            assert tell(x.book) == tell(y.book)
+            // As if somebody had first edited the last one and then reopened the others.
+            assert x.series() == (if edits { "0 once. 1 once. 2 repeats mine. " } else { "0 repeats. " })
+        }
+    }
+}
+
+test "a next one that was changed before sync knew of it stays" {
+    for joins in [false, true] {
+        provide { std.sys.MemFs, Pretend(1) } {
+            let s = Server {}
+            let b = zonu.Book.new()
+            let id = b.add(zonu.Todo { due: .Some(MONDAY), repeat: .Some(zonu.Repeat { every: .Week }), ..todo("Water") })
+            let x = device("x", move b)?
+            if joins { x.done(mut s)? }
+            x.tick(0)
+            x.book.todos[x.nth(1)].title = "Water the cactus"
+            x.done(mut s)?
+            let y = device("y", zonu.Book.new())?
+            y.done(mut s)?
+            // On the way, its place changes, so it is written again.
+            y.book.todos[y.nth(1)].starred = true
+            y.book.todos[y.nth(1)].starred = false
+            y.tick(0)
+            y.done(mut s)?
+            x.done(mut s)?
+            assert x.series() == "0 once. 1 repeats. " && tell(x.book) == tell(y.book) && x.has("Water the cactus")
+            assert x.book.todo_ix(id) is .Some(_)
+        }
+    }
+}
+
+test "taking the reopening back brings the next one back everywhere" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let (x, y) = watered(mut s)?
+        let id = x.book.todos[x.nth(0)].id
+        let was = x.book.set_done([id], false, MONDAY, NOON)
+        x.done(mut s)?
+        y.done(mut s)?
+        assert y.series() == "0 repeats. "
+        x.book.restore(move was)
+        x.done(mut s)?
+        y.done(mut s)?
+        assert x.series() == "0 done. 1 repeats. " && tell(x.book) == tell(y.book)
+        y.tick(0)
+        y.done(mut s)?
+        x.done(mut s)?
+        assert x.series() == "0 repeats. " && y.series() == x.series()
+    }
+}
+
+/// What the worker does with an edit while there is no network.
+fn Device.glance(mut d: Device) needs { std.sys.Fs, Vault, std.r#test.Asserts } {
+    d.now += 1000
+    provide { Folder(d.dir, 0) } {
+        assert d.engine.look(mut d.book, .Ask, d.now, d.minute()) is .On
+        assert d.engine.keep(d.book)
+    }
+}
+
+test "whatever two devices do with one series, there is one left" (seed: u64) {
+    for n in 0..30u64 {
+        provide { std.sys.Host } { provide { std.sys.MemFs, Pretend(seed * 100 + n) } {
+            let l = Luck { state: seed * 100 + n }
+            let s = Server { page: 1 + l.to(4) }
+            let (x, y) = watered(mut s)?
+            let all: Vec<Device> = [move x, move y]
+            let told = ""
+            for _ in 0..12u64 {
+                let i = l.to(2)
+                all[i].now += l.to(100_000)
+                let there = [t.id for t in all[i].book.todos]
+                let id = there[l.to(there.len())]
+                let k = all[i].book.todo_ix(id) ?? 0
+                match l.to(6) {
+                    0 | 1 | 2 => {
+                        // Offline, each does one thing. Only then is there an order in which one could have done all.
+                        told.push(" ${all[i].dir} ticks ${(all[i].book.todos[k].due ?? 0) - MONDAY}")
+                        all[i].book.toggle_done(id, all[i].book.todos[k].due ?? MONDAY, NOON + n.to_i64())
+                    }
+                    3 => { told.push(" ${all[i].dir} notes ${(all[i].book.todos[k].due ?? 0) - MONDAY}"); all[i].book.todos[k].note = "n" }
+                    _ => ()
+                }
+                told.push(" [${all[i].series()}]\n")
+                // Sync looks after every edit, with or without a network. Once in a while it is late.
+                if l.to(12) > 0 { all[i].glance() }
+                if l.to(3) > 0 { all[i].done(mut s)? } else { told.push(","); continue }
+                all[1 - i].done(mut s)?
+                all[i].done(mut s)?
+            }
+            for _ in 0..3u64 { for i in 0..2u64 { all[i].done(mut s)? } }
+            let count = [1u64 for t in all[0].book.todos if !t.is_done() && t.repeat is .Some(_)].len()
+            if count != 1 { std.sys.Stdio.eprintln("series ${seed * 100 + n}:$told\n${all[0].series()}") }
+            assert count == 1 && tell(all[0].book) == tell(all[1].book)
+        } }
+    }
+}
+
+test "a tagged one that is reopened takes its untouched next one along, and tags given since keep it" {
+    for given in [false, true] { provide { std.sys.MemFs, Pretend(4) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 1)?
+        let ids = [a.book.fresh_id(), a.book.fresh_id()]
+        for id in ids { a.book.tags.push(zonu.Tag { id, name: "tag $id" }) }
+        a.book.set_repeat(a.book.todos[0].id, .Some(zonu.Repeat { every: .Day }), 20_000)
+        a.book.todos[0].tags = [ids[0]]
+        a.book.todos[0].rule = .Some(zonu.Rule {})
+        a.agree(mut b, mut s)?
+        a.finish("0")
+        a.agree(mut b, mut s)?
+        assert a.book.todos.len() == 2 && b.book.todos.len() == 2
+        if given {
+            let k = b.book.todos.find_index({ t => !t.is_done() }) ?? 9
+            b.book.todos[k].tags.push(b.book.tags[1].id)
+            b.done(mut s)?
+        }
+        let k = a.book.todos.find_index({ t => t.is_done() }) ?? 9
+        a.book.toggle_done(a.book.todos[k].id, 20_000, a.minute())
+        a.agree(mut b, mut s)?
+        assert b.book.todos.len() == (if given { 2 } else { 1 }) && [1u64 for t in b.book.todos if t.repeat is .Some(_)].len() == 1
+        assert !given || b.book.todos.any({ t => t.tags.len() == 2 })
+    } }
+}
