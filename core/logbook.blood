@@ -1,0 +1,203 @@
+/// Canceling, and what finished things do from then on: when they leave their list, and how the Logbook shows them.
+namespace zonu
+
+/// Everything about the Logbook, the Trash and canceling that can be asked for.
+@derive(Copy, Eq, Show)
+pub enum LogAct {
+    /// Cancels all of `App.targets()`, or opens them again if all are canceled.
+    Cancel
+    /// The same for one to-do, with ⌥ on its box.
+    CancelOne { id: u64 }
+    /// The same for a subtask of the open to-do.
+    CancelStep { id: u64 }
+    /// Shows what an entry of the Trash says.
+    Look { id: u64 }
+    PutBack { id: u64 }
+    /// Asks whether to empty the Trash.
+    AskEmpty
+    Empty
+    /// Shows a finished project with what is in it.
+    Project { id: u64 }
+}
+
+pub fn App.log_act(mut a: zonu.App, act: zonu.LogAct, mut cmds: ui.Cmds<zonu.Msg>) {
+    match act {
+        .Cancel => a.cancel(a.targets(), mut cmds)
+        .CancelOne { id } => a.cancel([id], mut cmds)
+        .CancelStep { id } => a.step_cancel(id)
+        .Look { id } => if a.book.trashed_at(id).is_some() { a.popup = .Trashed { id } }
+        .PutBack { id } => a.put_back(id, mut cmds)
+        .AskEmpty => {
+            a.erasing = [x.id for x in a.book.trashed()]
+            a.popup = if a.erasing.is_empty() { .None } else { .EmptyTrash }
+        }
+        .Empty => a.empty_trash(mut cmds)
+        .Project { id } => {
+            a.go(.List { id })
+            a.show_done = true
+        }
+    }
+}
+
+// ---- Canceling ----
+
+/// Cancels to-dos. A completed one keeps the minute in which it was. For a repeating one it is like completing it: the
+/// next one follows, once.
+pub fn Book.cancel(mut b: zonu.Book, ids: [u64], today: i64, minute: i64) -> zonu.Removed {
+    let these = set_of(ids)
+    let open = [t.id for t in b.todos if these.contains(t.id) && !t.is_done()]
+    let r = b.set_done(open, true, today, minute)
+    let now = set_of(open)
+    for t in mut b.todos {
+        if !these.contains(t.id) { continue }
+        let .Done { at } = t.state() else { continue }
+        if !now.contains(t.id) { r.was.push(zonu.Was { id: t.id, what: t.was_done() }) }
+        t.set_state(.Canceled { at })
+    }
+    r
+}
+
+/// Whether canceling `ids` would cancel any, and not open them again.
+pub fn App.will_cancel(a: zonu.App, ids: [u64]) -> bool {
+    let these = set_of(ids)
+    a.book.todos.any({ t => these.contains(t.id) && !(t.state() is .Canceled { .. }) }) ||
+        a.book.lists.any({ l => these.contains(l.id) && l.done_at.is_some() && l.canceled.is_none() })
+}
+
+fn App.cancel(mut a: zonu.App, ids: [u64], mut cmds: ui.Cmds<zonu.Msg>) {
+    a.popup = .None
+    if !a.will_cancel(ids) { return a.act(ids, .Done, mut cmds) }
+    let lists = a.book.set_projects(ids, true)
+    let r = a.book.cancel(ids, a.today, a.minute)
+    let these = [w.id for w in r.was]
+    let n = these.len()
+    a.linger(move these, mut cmds)
+    if lists > 0 {
+        a.dirty = true
+        a.hear(.Placed)
+        return a.say(a.lang.said_canceled_items(n + lists), .None, mut cmds)
+    }
+    a.did(n, false, .Placed, a.lang.said_canceled(n), move r, mut cmds)
+    // Unlike completing one, this rings no bell.
+    if a.ax && n == 1 { a.speech = a.lang.said_canceled(1) }
+}
+
+/// Keeps rows where they are for a moment, so that the mark in the box can be seen.
+fn App.linger(mut a: zonu.App, move ids: Vec<u64>, mut cmds: ui.Cmds<zonu.Msg>) {
+    if ids.is_empty() { return }
+    let these = set_of(ids)
+    a.lingering.retain { x => !these.contains(x) }
+    a.lingering.append_copy(ids)
+    cmds.after(std.time.millis(180), .SettleAll { ids: move ids })
+}
+
+/// Cancels a subtask of the open to-do, or opens it again.
+fn App.step_cancel(mut a: zonu.App, id: u64) {
+    let .Some(i) = a.book.todo_ix(a.open) else { return }
+    let .Some(k) = a.book.todos[i].step_ix(id) else { return }
+    let on = a.book.todos[i].steps[k].canceled.is_none()
+    a.book.todos[i].steps[k].done = on
+    a.book.todos[i].steps[k].canceled = if on { .Some(.Yes) } else { .None }
+    a.hear(if on { .Placed } else { .Reopened })
+    a.dirty = true
+}
+
+// ---- Finished projects ----
+
+pub fn List.state(l: zonu.List) -> zonu.State {
+    match l.done_at {
+        .None => .Open
+        .Some(at) => if l.canceled.is_some() { .Canceled { at } } else { .Done { at } }
+    }
+}
+
+/// Opens the finished projects among `ids` again, or marks the completed ones as canceled. What is in them stays as
+/// it is. Returns how many changed.
+fn Book.set_projects(mut b: zonu.Book, ids: [u64], cancel: bool) -> u64 {
+    let these = set_of(ids)
+    let n: u64 = 0
+    for l in mut b.lists {
+        if !these.contains(l.id) { continue }
+        match l.state() {
+            .Open => continue
+            .Canceled { .. } => if cancel { continue } else { l.set_state(.Open) }
+            .Done { at } => l.set_state(if cancel { .Canceled { at } } else { .Open })
+        }
+        n += 1
+    }
+    n
+}
+
+/// Opens or deletes projects that are picked in the Logbook, with the to-dos picked beside them. False if there are none.
+fn App.act_on_projects(mut a: zonu.App, ids: [u64], what: zonu.Act, mut cmds: ui.Cmds<zonu.Msg>) -> bool {
+    if !(what is .Done | .Delete) || !ids.any({ id => a.book.list_ix(id).is_some() }) { return false }
+    if what is .Delete {
+        let r = a.book.trash_all(ids, a.minute)
+        if r.is_empty() { a.say(a.lang.cant_trash_project(), .None, mut cmds); return true }
+        let n = ids.len
+        a.did(n, true, .Removed, a.lang.said_deleted_items(n), move r, mut cmds)
+        return true
+    }
+    if a.will_complete(ids) { return false }
+    let n = a.book.set_projects(ids, false)
+    n += a.book.set_done(ids, false, a.today, a.minute).was.len()
+    a.dirty = true
+    a.hear(.Reopened)
+    a.say(a.lang.said_reopened_items(n), .None, mut cmds)
+    true
+}
+
+fn App.trash_project(mut a: zonu.App, id: u64, mut cmds: ui.Cmds<zonu.Msg>) {
+    if id == INBOX || !a.book.named_list(id) { return }
+    let r = a.book.trash_all([id], a.minute)
+    if r.is_empty() { return a.say(a.lang.cant_trash_project(), .None, mut cmds) }
+    if (a.place == .List { id }) { a.go(.List { id: INBOX }) }
+    if a.book.todo_ix(a.open) is .None { a.show(0) }
+    a.dirty = true
+    a.hear(.Removed)
+    let name = if a.book.trashed_at(id) is .Some(x) { a.book.trash.lists[x.ix].it.list.name.clone() } else { "" }
+    a.say(a.lang.said_deleted_list(name, r.spots.len()), .Some(move r), mut cmds)
+}
+
+// ---- The Trash on screen ----
+
+fn App.put_back(mut a: zonu.App, id: u64, mut cmds: ui.Cmds<zonu.Msg>) {
+    a.popup = .None
+    let .Some(x) = a.book.trashed_at(id) else { return }
+    let title = if x.is_list { a.book.trash.lists[x.ix].it.list.name.clone() } else { a.book.trash.todos[x.ix].todo.title.clone() }
+    let said = match a.book.put_back_from_trash(id, a.minute, a.lang) {
+        .In { id: to } => {
+            a.dirty = true
+            a.hear(.Placed)
+            let done = if x.is_list { a.book.lists.any({ l => l.id == id && l.done_at.is_some() }) } else { a.book.todos.any({ t => t.id == id && t.is_done() }) }
+            if done { a.lang.said_back_in(title, a.lang.place(.Logbook)) }
+            else if x.is_list { a.lang.said_back(title) }
+            else if to == INBOX { a.lang.said_back_in(title, a.lang.inbox()) }
+            else if a.book.list_name(to).is_empty() { a.lang.said_back_in(title, a.lang.no_project()) }
+            else { a.lang.said_back_in(title, a.book.list_name(to)) }
+        }
+        .Extra => a.lang.cant_put_back_extra(title)
+        .Gone | .Taken | .Clears => a.lang.cant_put_back(title)
+    }
+    a.say(move said, .None, mut cmds)
+}
+
+/// Erases what was in the Trash when it was asked. Nothing can bring that back, so nothing offers to.
+fn App.empty_trash(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
+    let ids = std.mem.take(mut a.erasing)
+    if !(a.popup is .EmptyTrash) { return }
+    a.popup = .None
+    let n = a.book.erase(ids)
+    if n == 0 { return }
+    a.dirty = true
+    a.forget_past()
+    a.hear(.Removed)
+    a.say(a.lang.said_erased(n), .None, mut cmds)
+}
+
+/// Ends everything that could be taken back.
+fn App.forget_past(mut a: zonu.App) {
+    a.quiet = .None
+    a.parted = []
+    if a.toast is .Some(t) && t.undo.is_some() { a.toast = .None }
+}

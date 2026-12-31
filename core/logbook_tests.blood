@@ -1,0 +1,77 @@
+namespace zonu.logbook_tests
+
+const TODAY: i64 = 16779
+const NOW: i64 = TODAY * 1440 + 581
+
+fn tell(mut a: zonu.App, move msg: zonu.Msg) {
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    a.update(move msg, mut cmds)
+}
+
+fn ix(b: zonu.Book, title: str) -> u64 { b.todos.find_index({ t => t.title == title }) ?? 999 }
+fn state(b: zonu.Book, title: str) -> zonu.State { b.todos[ix(b, title)].state() }
+
+fn start(words: str) -> zonu.App {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    for w in words.split(" ") { b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: w.clone(), created: NOW - 9 }) }
+    zonu.App { book: move b, today: TODAY, minute: NOW }
+}
+
+test "canceling keeps the minute of what was completed, and opens what is all canceled again" {
+    let a = start("a b c")
+    let (x, y) = (a.book.todos[0].id, a.book.todos[1].id)
+    let _ = a.book.set_done([x], true, TODAY, NOW - 100)
+    let was = a.book.clone()
+    a.book.todos[1].fresh = .Some(.Yes)
+    let r = a.book.cancel([x, y], TODAY, NOW)
+    assert state(a.book, "a") == .Canceled { at: NOW - 100 } && state(a.book, "b") == .Canceled { at: NOW } && state(a.book, "c") is .Open
+    assert a.book.todos[1].fresh.is_none()
+    a.book.restore(move r)
+    assert a.book == was
+
+    tell(mut a, .Pick { id: y, how: .One })
+    tell(mut a, .Log { act: .Cancel })
+    assert state(a.book, "b") == .Canceled { at: NOW } && !a.rings.contains(.Done)
+    // ⌘K opens a canceled one again as well, and the box doesn't complete it.
+    tell(mut a, .Done { id: y })
+    assert state(a.book, "b") is .Open
+    tell(mut a, .Log { act: .CancelOne { id: y } })
+    tell(mut a, .Log { act: .CancelOne { id: y } })
+    assert state(a.book, "b") is .Open
+}
+
+test "either way of finishing makes one next to-do, and changing the way makes none" {
+    let a = start("water")
+    let id = a.book.todos[0].id
+    a.book.todos[0].due = .Some(TODAY)
+    a.book.todos[0].repeat = .Some(zonu.Repeat { every: .Day })
+    let was = a.book.clone()
+    let r = a.book.cancel([id], TODAY, NOW)
+    assert a.book.todos.len() == 2
+    a.book.restore(move r)
+    a.book.next_id = was.next_id
+    assert a.book == was
+    let _ = a.book.set_done([id], true, TODAY, NOW)
+    let _ = a.book.cancel([id], TODAY, NOW + 5)
+    assert a.book.todos.len() == 2 && a.book.todos[a.book.todo_ix(id) ?? 0].state() == .Canceled { at: NOW }
+    // Reopening takes the untouched one away, and keeps one that was changed.
+    let kept = a.book.clone()
+    let _ = a.book.set_done([id], false, TODAY, NOW)
+    assert a.book.todos.len() == 1 && a.book.todos[0].repeat.is_some()
+    let next = kept.todos[kept.todo_ix(id) ?? 0].next
+    kept.todos[kept.todo_ix(next) ?? 0].note = "mine"
+    let _ = kept.set_done([id], false, TODAY, NOW)
+    assert kept.todos.len() == 2 && [t.id for t in kept.todos if t.repeat.is_some()].len() == 1
+}
+
+test "a canceled subtask is done as well, and opens as a whole" {
+    let a = start("a")
+    let id = a.book.todos[0].id
+    a.book.todos[0].steps.push(zonu.Step { id: 90, title: "s" })
+    tell(mut a, .Open { id })
+    tell(mut a, .Log { act: .CancelStep { id: 90 } })
+    assert a.book.todos[0].steps[0].done && a.book.todos[0].steps[0].canceled.is_some()
+    tell(mut a, .StepDone { id: 90 })
+    assert !a.book.todos[0].steps[0].done && a.book.todos[0].steps[0].canceled.is_none()
+}
