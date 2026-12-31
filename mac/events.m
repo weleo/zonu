@@ -184,9 +184,9 @@ static NSDictionary *entry(EKReminder *it) {
     out[@"repeats"] = @(it.hasRecurrenceRules);
     out[@"people"] = @(it.hasAttendees);
     out[@"link"] = @(it.URL != nil);
-    out[@"priority"] = @(it.priority != 0);
+    out[@"priority"] = @(it.priority);
     // Whatever is changed also changes this date, even what can't be read.
-    NSData *whole = json(@[out, @(it.lastModifiedDate.timeIntervalSince1970), sound(it.URL.absoluteString), @(it.priority)]);
+    NSData *whole = json(@[out, @(it.lastModifiedDate.timeIntervalSince1970), sound(it.URL.absoluteString)]);
     uint8_t digest[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(whole.bytes, (CC_LONG)whole.length, digest);
     out[@"stamp"] = whole ? [[NSData dataWithBytes:digest length:sizeof digest] base64EncodedStringWithOptions:0] : @"";
