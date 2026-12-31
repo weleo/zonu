@@ -1,0 +1,204 @@
+/// The Tags window with keys and pointer. No window is opened.
+namespace zonu.tags_view_tests
+
+/// Home (Kitchen), Work and Idle. Three to-dos: one has Kitchen, one Work, and one says #work.
+fn start() -> (zonu.App, ui.Scene<zonu.Msg>) {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let home = b.make_tag("Home") ?? 0
+    let kitchen = b.make_tag("Kitchen", home) ?? 0
+    let work = b.make_tag("Work") ?? 0
+    let _ = b.make_tag("Idle") ?? 0
+    b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Pan", tags: [kitchen] })
+    b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Mail", tags: [work] })
+    b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Call #work" })
+    let a = zonu.App { book: move b, today: 16779, minute: 16779 * 1440 + 600 }
+    let w = ui.Scene.open<zonu.Msg>(1024, zonu.tags_view.WIDE, zonu.tags_view.TALL)
+    w.prefer(.Instant)
+    let cmds = zonu.tagpicker_tests.none()
+    a.update(.Tag { act: .Board { act: .Show { open: true } } }, mut cmds)
+    settle(mut w, a)
+    (a, w)
+}
+
+fn settle(mut w: ui.Scene<zonu.Msg>, a: zonu.App) {
+    let shell = ui.FakeShell {}
+    for _ in 0..3 { w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => zonu.tags_view.draw(a, mut v) }) }
+}
+
+fn put(mut w: ui.Scene<zonu.Msg>, mut a: zonu.App, move e: ui.Input) {
+    w.input_with(mut a, e, { a, mut v => zonu.tags_view.draw(a, mut v) }, zonu.view_tests.on)
+    settle(mut w, a)
+}
+
+fn key(mut w: ui.Scene<zonu.Msg>, mut a: zonu.App, k: ui.KeyIn) { put(mut w, mut a, .Key { key: k, mods: ui.Mods {} }) }
+
+/// ">Home /Kitchen Work": a slash for each tag it is under, and `>` before the chosen one.
+fn shown(a: zonu.App) -> str {
+    let out: Vec<str> = []
+    for r in a.board_rows() {
+        let s = if r.id == a.board.at { ">" } else { "" }
+        for _ in 0..r.depth { s.push("/") }
+        s.push(a.book.tag_name(r.id))
+        out.push(move s)
+    }
+    std.text.join(out, " ")
+}
+
+fn does(mut a: zonu.App, move act: zonu.tags.Edit) {
+    let cmds = zonu.tagpicker_tests.none()
+    a.update(.Tag { act: .Board { act: move act } }, mut cmds)
+}
+
+fn id(a: zonu.App, name: str) -> u64 { a.book.tag_called(name) ?? 0 }
+
+test "the tree is walked, folded, named and added to with the keyboard alone" {
+    let (a, w) = start()
+    assert a.board.open && a.board.want && shown(a) == "Home /Kitchen Work Idle"
+    key(mut w, mut a, .Down)
+    key(mut w, mut a, .Left)
+    assert shown(a) == ">Home Work Idle"
+    key(mut w, mut a, .Right)
+    key(mut w, mut a, .Right)
+    assert shown(a) == "Home >/Kitchen Work Idle"
+    key(mut w, mut a, .Enter)
+    assert w.focused() == zonu.tags_view.name_field(id(a, "Kitchen")) && a.board.text == "Kitchen"
+    does(mut a, .Type { text: "Idle" })
+    settle(mut w, a)
+    key(mut w, mut a, .Enter)
+    // The name is taken. It stays to be corrected, and nothing has changed.
+    assert !a.board.notice.is_empty() && a.board.naming is .Some(_) && shown(a) == "Home >/Kitchen Work Idle"
+    key(mut w, mut a, .Escape)
+    assert a.board.open && a.board.naming is .None && !a.dirty
+    does(mut a, .New)
+    does(mut a, .Type { text: "Bath" })
+    does(mut a, .Save)
+    assert shown(a) == "Home /Kitchen >/Bath Work Idle" && a.dirty
+    settle(mut w, a)
+    key(mut w, mut a, .Escape)
+    assert !a.board.open
+}
+
+test "deleting asks when something has the tag, and leaves nothing of it behind" {
+    let (a, w) = start()
+    for _ in 0..4 { key(mut w, mut a, .Down) }
+    key(mut w, mut a, .Backspace)
+    assert a.board.ask == 0 && shown(a) == "Home /Kitchen >Work"
+    let work = id(a, "Work")
+    a.filter.ids = [work]
+    a.draft_tags = [work]
+    a.query = "#Work"
+    settle(mut w, a)
+    key(mut w, mut a, .Backspace)
+    assert a.board.ask == work && a.book.tag_ix(work) is .Some(_)
+    a.board.ask = 0
+    does(mut a, .Sure { id: work })
+    assert shown(a) == "Home >/Kitchen" && a.filter.is_off() && a.draft_tags.is_empty() && a.query.is_empty()
+    assert [t.title.clone() for t in a.book.todos] == ["Pan", "Mail", "Call"] && a.book.todos[1].tags.is_empty() && a.book.todos[2].tags.is_empty()
+}
+
+test "a new name reaches titles, the open to-do and the search" {
+    let (a, _) = start()
+    a.open_row(a.book.todos[2].id)
+    a.query = "#work"
+    does(mut a, .Rename { id: id(a, "Work") })
+    does(mut a, .Type { text: "Office" })
+    does(mut a, .Blur { id: id(a, "Work") })
+    assert a.query == "#Office" && a.title.field.value == "Call" && a.book.todos[2].tags == [id(a, "Office")]
+}
+
+test "a tag in hand goes between two or into one, but never into itself" {
+    let (a, _) = start()
+    let (home, idle) = (id(a, "Home"), id(a, "Idle"))
+    does(mut a, .Drop { id: home, at: 1.5 })
+    assert shown(a) == "Home /Kitchen Work Idle" && !a.dirty
+    // Above Kitchen, which is under Home.
+    does(mut a, .Drop { id: idle, at: 0.9 })
+    assert shown(a) == "Home /Idle /Kitchen Work"
+    does(mut a, .Drop { id: home, at: 3.5 })
+    assert shown(a) == "Work /Home //Idle //Kitchen"
+    does(mut a, .Drop { id: idle, at: 9.0 })
+    assert shown(a) == "Work /Home //Kitchen Idle"
+    does(mut a, .Drop { id: idle, at: 0.1 })
+    assert shown(a) == "Idle Work /Home //Kitchen"
+}
+
+test "undoing a to-do deletion respects a subsequent rename or subtree deletion" {
+    for remove in [true, false] {
+        let (a, _) = start()
+        let kitchen = id(a, "Kitchen")
+        let todo = a.book.todos[0].id
+        a.book.todos[0].title = "Pan #kitchen"
+        let cmds = zonu.tagpicker_tests.none()
+        a.update(.Delete { id: todo }, mut cmds)
+        assert a.can_undo()
+        if remove {
+            does(mut a, .Sure { id: id(a, "Home") })
+        } else {
+            does(mut a, .Rename { id: kitchen })
+            does(mut a, .Type { text: "Cooking" })
+            does(mut a, .Save)
+        }
+        a.update(.ToastUndo, mut cmds)
+        let .Some(i) = a.book.todo_ix(todo) else { assert false; return }
+        assert a.book.todos[i].title == "Pan"
+        if remove { assert a.book.todos[i].tags.is_empty() }
+        else { assert a.book.todos[i].tags == [kitchen] && a.book.tag_name(kitchen) == "Cooking" }
+    }
+}
+
+test "what happens to a tag leaves a title that is being typed alone, but for the word of that tag" {
+    for how in 0..3u64 {
+        let (a, _) = start()
+        let cmds = zonu.tagpicker_tests.none()
+        a.book.todos[1].title = "#work"
+        a.update(.Open { id: a.book.todos[0].id }, mut cmds)
+        a.update(.Title { act: .Focus { on: true } }, mut cmds)
+        let text = if how == 2 { " #fresh #work" } else { " #fresh" }
+        a.update(.Title { act: .Change { change: zonu.title.Change { op: .Type, anchor: 3, caret: 3, text } } }, mut cmds)
+        if how == 0 {
+            // It can't be deleted, as a title would be empty.
+            does(mut a, .Sure { id: id(a, "Work") })
+            assert !a.board.notice.is_empty()
+        } else if how == 1 {
+            does(mut a, .Delete { id: id(a, "Idle") })
+        } else {
+            a.book.todos[1].title = "Mail"
+            does(mut a, .Rename { id: id(a, "Work") })
+            does(mut a, .Type { text: "Job" })
+            does(mut a, .Save)
+        }
+        assert a.book.todos[0].title == "Pan #fresh" && a.title.on && !a.book.tags.any({ t => t.name == "fresh" })
+        a.update(.Title { act: .Focus { on: false } }, mut cmds)
+        assert a.book.todos[0].title == "Pan" && a.book.todos[0].tags.contains(id(a, "fresh"))
+    }
+}
+
+test "a title goes on where it was when another tag is deleted or renamed" {
+    for drop in [true, false] {
+        let (a, _) = start()
+        let cmds = zonu.tagpicker_tests.none()
+        a.update(.Open { id: a.book.todos[0].id }, mut cmds)
+        a.update(.Title { act: .Focus { on: true } }, mut cmds)
+        a.update(.Title { act: .Change { change: zonu.title.Change { op: .Type, anchor: 3, caret: 3, text: " #fresh " } } }, mut cmds)
+        a.update(.Title { act: .Composing { text: "漢" } }, mut cmds)
+        if drop { does(mut a, .Delete { id: id(a, "Idle") }) } else {
+            does(mut a, .Rename { id: id(a, "Idle") })
+            does(mut a, .Type { text: "Away" })
+            does(mut a, .Save)
+        }
+        assert a.title.shown() == "Pan #fresh 漢" && a.title.field.value == "Pan #fresh "
+    }
+}
+
+test "a title that was cleared for a new one is not put back when another tag changes" {
+    let (a, _) = start()
+    let cmds = zonu.tagpicker_tests.none()
+    a.update(.Open { id: a.book.todos[0].id }, mut cmds)
+    a.update(.Title { act: .Focus { on: true } }, mut cmds)
+    a.update(.Title { act: .Change { change: zonu.title.Change { op: .Backspace, anchor: 0, caret: 3 } } }, mut cmds)
+    a.update(.Title { act: .Composing { text: "漢" } }, mut cmds)
+    does(mut a, .Delete { id: id(a, "Idle") })
+    a.update(.Close, mut cmds)
+    assert a.book.todos[0].title == "漢"
+}
