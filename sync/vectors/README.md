@@ -160,7 +160,8 @@ keep those edits on the derived ID. For a project with an unchanged template lay
 numbers identifies even a child that was renamed or removed before its first observation.
 
 If the rule counts after completion (25), the ID has the ID of the copy before it as target and the name `after` instead, also for
-what is in it. The copy before is the last one that nothing follows yet; if none is left in the book, the deleted one with the
+what is in it. If the ID is reserved or belongs to an unrelated live row (its predecessor is different or absent),
+try occurrence 1, 2 and so on with the same target. Use that occurrence for the contents too. The copy before is the last one that nothing follows yet; if none is left in the book, the deleted one with the
 greatest 38, then ID. If the ID that this gives belongs to a copy that was deleted, or that the book has already, take that as the
 copy before and go on. Without any copy before, use `copy D`. Register 39 names the copy before. It counts only with 20, and stays as
 it is when 20 is cleared. Show the nearest one along 39 that is alive.
