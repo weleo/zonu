@@ -26,8 +26,14 @@ const COMMANDS: Vec<Command> = [
 pub struct Query {
     pub commands: Vec<Command>
     pub words: Vec<str>
-    /// The saved tag that is the whole search, with what carries it.
-    tagged: Option<zonu.command.TagFilter> = .None
+    /// The saved tags among the words, each with what carries it.
+    tags: Vec<Named> = []
+}
+
+/// A saved tag that is searched for. Its name may be several words, each of which has a bit.
+struct Named {
+    bits: u64
+    by: zonu.command.TagFilter
 }
 
 pub fn read(text: str) -> Query {
@@ -43,13 +49,27 @@ pub fn read(text: str) -> Query {
     q
 }
 
-/// With "#" and the name of a saved tag as `text`, `q` also finds to-dos that don't have it in their title.
-fn Query.use_tag(mut q: Query, a: zonu.App, text: str) {
-    let line = text.trim()
-    if !line.starts_with("#") || a.book.tags.is_empty() { return }
-    let name = fold(line[1..])
-    for i in 0..a.book.tags.len() {
-        if fold(a.book.tags[i].name) == name { q.tagged = .Some(zonu.command.tag_filter(a.book, zonu.command.saved_tag(a.book, i))); return }
+/// "#" and the name of a saved tag in `q` also find to-dos that don't have it in their title.
+fn Query.use_tags(mut q: Query, b: zonu.Book) {
+    if b.tags.is_empty() { return }
+    let most = std.num.min(q.words.len(), 64)
+    let from: u64 = 0
+    while from < most {
+        let next = from + 1
+        if q.words[from].starts_with("#") {
+            // "#phone call" is the tag "Phone call" rather than "Phone".
+            for left in 0..most - from {
+                let to = most - left
+                let name = std.text.join([w.clone() for w in q.words[from..to]], " ")
+                let .Some(i) = b.tags.find_index({ t => fold(t.name) == name[1..] }) else { continue }
+                let bits: u64 = 0
+                for w in from..to { bits = bits | 1u64 << w }
+                q.tags.push(Named { bits, by: zonu.command.tag_filter(b, zonu.command.saved_tag(b, i)) })
+                next = to
+                break
+            }
+        }
+        from = next
     }
 }
 
@@ -150,7 +170,9 @@ fn whole_tag(text: str, word: str) -> bool {
 /// How far down the to-do one has to look until every word has turned up, or `.None`.
 fn rank(q: Query, t: zonu.Todo, mut room: std.bytes.Bytes) -> Option<u64> {
     let all = if q.words.len() >= 64 { std.u64.MAX } else { (1u64 << q.words.len()) - 1 }
-    let missing = left(q, t.title, all, mut room)
+    let missing = all
+    for x in q.tags { if x.by.has(t) { missing = missing & ~x.bits } }
+    missing = left(q, t.title, missing, mut room)
     if missing == 0 { return .Some(0) }
     missing = left(q, t.note, missing, mut room)
     if missing == 0 { return .Some(1) }
@@ -173,14 +195,13 @@ pub struct Hit {
 @inline
 fn look(a: zonu.App, q: Query, t: zonu.Todo, open: bool, mut room: std.bytes.Bytes) -> Option<Hit> {
     if !allowed(q, t, open, a.today) { return .None }
-    if q.tagged is .Some(f) && f.has(t) { return .Some(Hit { id: t.id, list: t.list, rank: 0, open }) }
     .Some(Hit { id: t.id, list: t.list, rank: rank(q, t, mut room)?, open })
 }
 
 /// Whether `text` finds anything at all.
 pub fn has_match(a: zonu.App, text: str) -> bool {
     let q = read(text)
-    q.use_tag(a, text)
+    q.use_tags(a.book)
     let lingering = zonu.set_of(a.lingering)
     let room = std.bytes.Bytes.with_capacity(1024)
     for t in a.book.todos { if look(a, q, t, t.is_open(lingering), mut room) is .Some(_) { return true } }
@@ -191,7 +212,7 @@ pub fn has_match(a: zonu.App, text: str) -> bool {
 /// equals what is still open before what is done. No more than `most`.
 pub fn find(a: zonu.App, text: str, most: u64 = std.u64.MAX) -> Vec<Hit> {
     let q = read(text)
-    q.use_tag(a, text)
+    q.use_tags(a.book)
     let lingering = zonu.set_of(a.lingering)
     let room = std.bytes.Bytes.with_capacity(1024)
     let all: Vec<Hit> = []
