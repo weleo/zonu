@@ -6,6 +6,7 @@ void zonu_menu(const uint8_t *sheet, size_t length);
 void zonu_menu_state(uint64_t, uint64_t, uint64_t, uint64_t);
 void zonu_menu_dock(const uint8_t *sheet, size_t length);
 uint32_t zonu_menu_next(void);
+void zonu_menu_history(const uint8_t *text, size_t length);
 uint32_t zonu_menu_custom(uint64_t n);
 uint32_t zonu_menu_next(void);
 
@@ -105,6 +106,12 @@ int main(void) {
                 same(@"Undo and Redo", ([NSString stringWithFormat:@"%d %d", history.itemArray[0].enabled, history.itemArray[1].enabled]),
                      ([NSString stringWithFormat:@"%d %d", has & 1, has >> 1]));
             }
+            zonu_menu_history((const uint8_t *)"Undo Star\nRedo", 14);
+            [history update];
+            same(@"what they are called", titles(history), @"Undo Star|Redo");
+            zonu_menu_history((const uint8_t *)"Undo\nRedo Star", 14);
+            [history update];
+            same(@"what they are called later", titles(history), @"Undo|Redo Star");
             zonu_menu_state(0, 0, 0, 0);
             Hearer *hearer = [Hearer new];
             NSApp.delegate = hearer;

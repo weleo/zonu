@@ -12,6 +12,8 @@ static NSMutableArray<NSMenuItem *> *commands;
 static uint64_t can[2], on[2];
 static NSMenuItem *shared;
 static NSString *sharedKey;
+// What Undo and Redo are called for Zonu, and for a panel of macOS.
+static NSArray<NSString *> *titles, *plain;
 
 static BOOL bit(const uint64_t words[2], NSInteger tag) {
     return tag > 0 && tag < DOCK && (words[tag / 64] >> (tag % 64) & 1);
@@ -58,8 +60,11 @@ static void choose(NSInteger number) {
     if (item.tag == UNDO || item.tag == REDO) {
         // A panel of macOS knows by itself. It gets a copy, as it may write what it would undo into the title.
         id to = [NSApp targetForAction:item.action to:nil from:item];
-        if (to && ![to isKindOfClass:NSClassFromString(@"UiMetalView")])
-            return ![to respondsToSelector:@selector(validateMenuItem:)] || [to validateMenuItem:[item copy]];
+        BOOL ours = !to || [to isKindOfClass:NSClassFromString(@"UiMetalView")];
+        NSArray<NSString *> *names = ours && titles.count == 2 ? titles : plain;
+        NSString *title = names[item.tag == REDO];
+        if (![item.title isEqualToString:title]) item.title = title;
+        if (!ours) return ![to respondsToSelector:@selector(validateMenuItem:)] || [to validateMenuItem:[item copy]];
         // macOS swallows the key of a grey item. The window has to hear ⌘Z all the same: it knows what the keyboard is in.
         NSEvent *now = NSApp.currentEvent;
         return (now.type == NSEventTypeKeyDown && now.modifierFlags & NSEventModifierFlagCommand) || bit(can, item.tag);
@@ -74,6 +79,11 @@ static void choose(NSInteger number) {
 @end
 
 static ZonuMenu *target;
+
+// What Undo and Redo do now, one on each line. They are put into the menu when it opens.
+void zonu_menu_history(const uint8_t *text, size_t length) {
+    titles = [[[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding] componentsSeparatedByString:@"\n"];
+}
 
 static NSMenu *dockMenu(id self, SEL command, NSApplication *app) { return dock; }
 
@@ -173,6 +183,7 @@ void zonu_menu(const uint8_t *sheet, size_t length) {
     }
     for (NSMenuItem *top in NSApp.mainMenu.itemArray) for (NSMenuItem *item in top.submenu.itemArray) name(item);
     NSMenuItem *undo = itemDoing(@"undo:"), *redo = itemDoing(@"redo:");
+    plain = @[undo.title ?: @"", redo.title ?: @""];
     undo.target = redo.target = target;
     undo.tag = UNDO;
     redo.tag = REDO;
