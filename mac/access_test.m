@@ -253,6 +253,13 @@ static void inspect(void) {
             require(quick.elements.count && !quick.ring);
             require(findControl(quick, NSAccessibilityTextFieldRole, nil));
             require(findControl(quick, NSAccessibilityCheckBoxRole, nil));
+            closed = quick.window;
+            choose(de ? @"Schnelleingabe" : @"Quick Add");
+            quick = nil;
+            break;
+        case 13:
+            // Keeping the panel hidden would leave the app polling after Quick Add.
+            require(!closed);
             fprintf(stderr, "AppKit accessibility checks passed\n");
             _Exit(0);
     }
