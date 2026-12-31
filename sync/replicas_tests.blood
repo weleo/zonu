@@ -120,13 +120,14 @@ fn Device.settles(mut d: Device, mut s: Server, seed: u64) needs { std.sys.Fs, V
     assert step is .Done
 }
 
-fn story(seed: u64, steps: u64) needs { std.sys.Fs, Vault, std.sys.Stdio, std.r#test.Asserts } fails { NoVault, std.sys.IoError, std.Malformed } {
+fn story(seed: u64, steps: u64, full: bool = false) needs { std.sys.Fs, Vault, std.sys.Stdio, std.r#test.Asserts } fails { NoVault, std.sys.IoError, std.Malformed } {
     let l = Luck { state: seed }
     let s = Server { page: 1 + l.to(5) }
     let all: Vec<Device> = []
     let undo: Vec<Option<zonu.Book>> = []
     for i in 0..3u64 {
-        let d = device("d$i", zonu.Book.new())?
+        let d = device("d$i", if full && i == 0 { zonu.keep_tests.full() } else { zonu.Book.new() })?
+        if full { d.done(mut s)? }
         // One clock is hours ahead, one behind.
         d.now = NOW + l.to(8 * 3_600_000)
         all.push(move d)
@@ -147,7 +148,7 @@ fn story(seed: u64, steps: u64) needs { std.sys.Fs, Vault, std.sys.Stdio, std.r#
                 // And something else may write the file before Zonu is back.
                 if l.to(3) == 0 && zonu.store.parse(std.sys.Fs.read_text(zonu.store.file(all[i].dir))?) is .Some(b) {
                     all[i].book = move b
-                    all[i].act(mut l, mut undo[i])
+                    all[i].edit(mut l, mut undo[i], full)
                     zonu.store.save(all[i].dir, all[i].book, false)?
                 }
                 all[i].restart()?
@@ -161,7 +162,7 @@ fn story(seed: u64, steps: u64) needs { std.sys.Fs, Vault, std.sys.Stdio, std.r#
                 all[i].restart()?
                 undo[i] = .None
             }
-            _ => all[i].act(mut l, mut undo[i])
+            _ => all[i].edit(mut l, mut undo[i], full)
         }
     }
     for _ in 0..3u64 { for i in 0..3u64 { all[i].settles(mut s, seed)? } }
@@ -170,6 +171,7 @@ fn story(seed: u64, steps: u64) needs { std.sys.Fs, Vault, std.sys.Stdio, std.r#
         all[i].settles(mut s, seed)?
         // Print the story that failed, so that it can be told again.
         if tell(all[i].book) != tell(all[0].book) { std.sys.Stdio.eprintln("story $seed, device $i:\n${tell(all[i].book)}\ndevice 0:\n${tell(all[0].book)}") }
+        if all[i].engine.replica.state.encode() != all[0].engine.replica.state.encode() { std.sys.Stdio.eprintln("different stamps in story $seed d$i") }
         assert all[i].engine.replica.state.encode() == all[0].engine.replica.state.encode()
         assert tell(all[i].book) == tell(all[0].book)
         if !is_sound(all[i].book) {
@@ -183,6 +185,27 @@ fn story(seed: u64, steps: u64) needs { std.sys.Fs, Vault, std.sys.Stdio, std.r#
     assert s.head == head
     let last = device("new", zonu.Book.new())?
     assert last.sync(mut s)? is .Done
+    // With so little going on, nothing heals by chance what one device shows and the others don't.
+    if full { for _ in 0..6u64 {
+        let i = l.to(3)
+        all[i].edit(mut l, mut undo[i], true)
+        for _ in 0..2u64 { for k in 0..3u64 { all[k].settles(mut s, seed)? } }
+        for d in all {
+            let (got, expected) = (comparable(d.book), comparable(all[0].book))
+            if got != expected { std.sys.Stdio.eprintln("story $seed after ${all[i].dir}, ${d.dir}\n${std.json.encode(got)}\n${std.json.encode(expected)}") }
+            assert got == expected
+        }
+    } }
+    if full {
+        assert last.sync(mut s)? is .Done
+        head = s.head
+        let expected = comparable(last.book)
+        for d in all {
+            let got = comparable(d.book)
+            if got != expected { std.sys.Stdio.eprintln("story $seed ${d.dir}\n${std.json.encode(got)}\n${std.json.encode(expected)}") }
+            assert got == expected
+        }
+    }
     assert tell(last.book) == tell(all[0].book) && s.head == head
 }
 
