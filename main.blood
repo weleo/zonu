@@ -129,6 +129,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         let troubles = zonu.trouble.Troubles {}
         let writable = true
         let recovery = ""
+        let had_book = std.sys.Fs.exists(zonu.store.file(dir)) ?? false
         let book = match home.load(lang, today, minute) {
             .Book { book } => book
             .Repaired { book } => {
@@ -158,9 +159,13 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         defer std.sync.Channel.close_drain(move early) { move wall => zonu.wall.discard(move wall) }
         let painter = fork { zonu.wall.prepare(scene, early) }
         defer std.tasks.Task.join_ok(move painter)
-        let a = zonu.App { book: move book, lang, today, minute, month: zonu.dates.first_of_month(today), colors: zonu.host.colors(), home: zonu.tilde(dir, std.sys.home_dir() ?? "") }
+        let a = zonu.App { book: move book, lang, today, minute, month: zonu.dates.first_of_month(today), home: zonu.tilde(dir, std.sys.home_dir() ?? "") }
+        zonu.host.theme(a.book.prefs.theme)
+        a.colors = zonu.host.colors()
+        a.system_week = zonu.host.Mac.week_start().to_i64()
         a.keys = zonu.keys.Editor { map: home.load_keys().checked(), native: true }
         a.updates.can_install = intact
+        if intact && zonu.CHANNEL is .Stable { a.news = home.updated(zonu.VERSION, had_book) }
         zonu.link.Mac.begin()
         let link_budget = zonu.link.Budget {}
 
@@ -217,6 +222,11 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         let set = false
         let dock = zonu.icon.Choice.Lake
         let badge: u64 = 0
+        let theme = a.book.prefs.theme
+        // How large the main window draws everything so far.
+        let scale: f32 = 1.0
+        // A window that starts with another size of text is shown once it has it.
+        let zoomed = a.scale() == 1.0
         let open = true
         // The menus and any pictures still missing follow the first turn. Don't wait for input.
         r.wake_now()
@@ -224,7 +234,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         while zonu.access.next(mut r, mut a,
             { mut runner, state => access.presented(mut runner, state) },
             { a, mut sh =>
-                sh.window_with(.Main, zonu.CHANNEL.name(), zonu.host.window(a))
+                sh.window_with(.Main, zonu.CHANNEL.name(), zonu.host.window(a, zoomed))
                 // Closing it leaves Zonu running, for Quick Add and reminders. ⌘Q quits.
                 sh.on_close(.Window { open: false })
                 // A second window, even hidden, makes Blood poll every 16 ms.
@@ -262,7 +272,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                         }
                         // Closing Settings can return focus during reconciliation. Paint the active title
                         // on this frame instead of immediately asking Metal for another full-size drawable.
-                        if !a.settings && a.title_bar.settings && !a.title_bar.front { a.title_bar = zonu.host.title_bar(a.title_bar) }
+                        if !a.settings && a.title_bar.settings && !a.title_bar.front { a.title_bar = zonu.host.title_bar(a.title_bar, a.scale()) }
                         zonu.draw(a, mut v)
                         zonu.quick_view.hotkey(mut v)
                     }
@@ -290,8 +300,21 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 r.restore_slot(slot, move w)
                 if again { r.invalidate(.Settings) }
             } else { shortcut_focus = ui.NO_KEY }
-            let (colors, title) = (zonu.host.colors(), zonu.host.title_bar(a.title_bar))
-            if colors != a.colors || title != a.title_bar {
+            if a.book.prefs.theme != theme {
+                theme = a.book.prefs.theme
+                zonu.host.theme(theme)
+            }
+            if a.scale() != scale {
+                let to = a.scale()
+                if zonu.host.zoom(mut r, .Main, to) {
+                    scale = to
+                    zoomed = true
+                }
+            }
+            let (colors, title) = (zonu.host.colors(), zonu.host.title_bar(a.title_bar, scale))
+            let week = zonu.host.Mac.week_start().to_i64()
+            if colors != a.colors || title != a.title_bar || week != a.system_week {
+                a.system_week = week
                 a.colors = colors
                 a.title_bar = title
                 r.invalidate_all()
@@ -313,7 +336,8 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                             _ => (0.0, 0.0, 0)
                         }
                     }
-                    let msg = zonu.host.pop(a, x, y, how)
+                    let k = if win is .Main { scale } else { 1.0 }
+                    let msg = zonu.host.pop(a, x * k, y * k, how)
                     r.send(mut a, win, move msg, { mut a, move msg, mut c => a.update(move msg, mut c) })
                 }
             } else { lit = false }
@@ -481,7 +505,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
             for ring in move std.mem.take(mut a.rings) { if a.book.prefs.rings(ring) { zonu.host.play(ring) } }
             for spot in move std.mem.take(mut a.visits) {
                 try {
-                    match spot { .Site => ui.desktop.open_url(zonu.SITE)?, .Home => ui.desktop.reveal_file(zonu.store.file(dir))? }
+                    match spot { .Site => ui.desktop.open_url(zonu.SITE)?, .News => ui.desktop.open_url("${zonu.SITE}/changelog")?, .Home => ui.desktop.reveal_file(zonu.store.file(dir))? }
                 } catch { e => std.sys.Stdio.eprintln("zonu: can't open it: $e") }
             }
             zonu.drops.turn(mut r, .Main, mut a)

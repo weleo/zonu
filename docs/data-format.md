@@ -13,6 +13,8 @@ Copy the attachments separately. Zonu remembers only where they are.
 The [link switch and authorization token](url-scheme.md) stay in a separate private file, `.zonu-links`, outside book backups.
 None of these files is encrypted.
 
+Which version of Zonu ran last stands in `version`, so that an update can be mentioned once. It can be deleted.
+
 The shortcut set and individual changes live beside the book in `shortcuts.json`. Copy this file too if you want the same
 keys on another Mac. Restoring a backup leaves the keys alone. A missing or unreadable file gives you the default set.
 If a single saved key is no longer free, only that command goes back to its preset.
