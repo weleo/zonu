@@ -47,6 +47,11 @@ says() { # WHAT EXPECTED GOT
 ./tools/check.sh broken > "$box/log" 2>&1; says "a failing test fails" 1 $?
 CDPATH=$box/elsewhere ./tools/check.sh broken > "$box/log" 2>&1; says "a failing test fails with CDPATH set" 1 $?
 [ "$(cat build/check/package.blood)" = broken ]; says "package.blood is the one of the merge" 0 $?
+# Links to files that aren't there: writing through one would make that file, outside of build/check.
+mkdir "$box/outside" && ln -sf "$box/outside/package" build/check/package.blood && ./tools/check.sh broken > "$box/log" 2>&1
+kept=$([ ! -L build/check/package.blood ] && cat build/check/package.blood)
+ln -sf "$box/outside/lock" build/check.lock; ./tools/check.sh broken > "$box/log" 2>&1; rm build/check.lock
+says "links lead to nothing written outside" "broken, outside:" "$kept, outside:$(ls -A "$box/outside" | tr '\n' ' ')"
 ./tools/check.sh bare > "$box/log" 2>&1; says "a merge without package.blood is refused" 1 $?
 ./tools/check.sh hidden > "$box/log" 2>&1; says "a failing test fails when archives leave it out" 1 $?
 git config core.sparseCheckout true && printf '/*\n!/broken_tests.blood\n' > .git/info/sparse-checkout

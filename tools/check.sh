@@ -52,7 +52,8 @@ if [ -n "${1:-}" ]; then
   git merge-tree --write-tree --name-only "$main" "$commit" > "$box/merge" 2>&1 ||
     { echo "${commit:0:7} doesn't merge into main ${main:0:7}:"; sed -n '2,/^$/p' "$box/merge" | sed '/^$/d; s/^/  /'; exit 1; }
   # One at a time in there. The lock goes with this process, however it ends.
-  [ ! -L build ] && [ ! -L build/check ] || { echo "build and build/check have to be folders, not links." >&2; exit 2; }
+  [ ! -L build ] && [ ! -L build/check ] && [ ! -L build/check.lock ] ||
+    { echo "build, build/check and build/check.lock can't be links." >&2; exit 2; }
   mkdir -p build && exec 9>> build/check.lock || exit 1
   /usr/bin/lockf -s -t 0 9 || { echo "Another check of a commit is at work in build/check." >&2; exit 2; }
   # Emptied and not made anew: Blood knows it by its number on the disk, not only by its name.
@@ -60,8 +61,10 @@ if [ -n "${1:-}" ]; then
   # Only package.blood is always there: without it Blood takes the rest for a part of this folder, and refuses both.
   tree=$(head -n 1 "$box/merge")
   git cat-file -e "$tree:package.blood" || exit 1
-  mkdir -p build/check && { [ -e build/check/package.blood ] || cp package.blood build/check/; } &&
-    find build/check -mindepth 1 ! -path build/check/package.blood -delete && [ "$(ls -A build/check)" = package.blood ] ||
+  # A link in its place goes first: cp would write to wherever that leads.
+  kept=build/check/package.blood
+  mkdir -p build/check && { [ -f $kept ] && [ ! -L $kept ] || { rm -rf $kept && cp package.blood $kept; }; } &&
+    find build/check -mindepth 1 ! -path $kept -delete && [ "$(ls -A build/check)" = package.blood ] ||
     { echo "build/check can't be emptied." >&2; exit 1; }
   # A checkout with an index of its own, and not an archive: that leaves out what is marked export-ignore.
   GIT_INDEX_FILE=$box/index GIT_WORK_TREE=build/check \
