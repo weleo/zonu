@@ -11,23 +11,34 @@ fn off(todos: u64) -> zonu.App {
     let b = zonu.Book.new()
     for i in 0..todos { b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "$i" }) }
     let a = zonu.App { book: move b, minute: NOW, sync: zonu.sync_pane.open(true), settings: true, tab: .Sync }
-    a.sync_hear(0, .Off)
+    late(mut a, 0, .Off)
     a
 }
 
 /// The same with a number, after `step`.
 fn on(step: zonu.sync.Step) -> zonu.App {
     let a = off(3)
-    a.sync_hear(0, .Running { synced: .None })
+    a = zonu.App { book: a.book.clone(), minute: NOW, sync: zonu.sync_pane.open(true), settings: true, tab: .Sync }
+    late(mut a, 0, .Running { synced: .None })
     stands(mut a, step)
     a
 }
 
 /// The answer to the last order.
-fn hear(mut a: zonu.App, news: zonu.sync.seam.News) { a.sync_hear(turn(a), news) }
+fn hear(mut a: zonu.App, news: zonu.sync.seam.News) { late(mut a, turn(a), news) }
+
+/// The newest word, but about the order `turn`. Nobody clicks before it was read.
+fn late(mut a: zonu.App, turn: u64, news: zonu.sync.seam.News) {
+    a.sync_hear(zonu.sync.seam.Word { turn, no: heard(a) + 1, news })
+    with(mut a) { mut p => p.rest() }
+}
+fn heard(a: zonu.App) -> u64 { if a.sync is .Some(p) { p.heard ?? 0 } else { 0 } }
+fn done(a: zonu.App) -> zonu.sync.seam.News { .Step { problem: zonu.sync.seam.Problem { step: .Done }, at_s: a.minute * 60 } }
 fn stands(mut a: zonu.App, step: zonu.sync.Step) { hear(mut a, .Step { problem: zonu.sync.seam.Problem { step }, at_s: NOW * 60 }) }
 fn turn(a: zonu.App) -> u64 { if a.sync is .Some(p) { p.turn } else { 0 } }
 fn status(a: zonu.App) -> zonu.sync_pane.Status { if a.sync is .Some(p) { p.status } else { .Syncing } }
+
+fn copy(a: zonu.App) -> zonu.App { zonu.App { book: a.book.clone(), minute: a.minute, sync: a.sync.clone(), settings: true, tab: .Sync } }
 
 /// Closes the settings and opens them again.
 fn reopen(mut a: zonu.App) { for open in [false, true] { a.update(.Settings { open }, mut ui.Cmds.new<zonu.Msg>()) } }
@@ -64,7 +75,7 @@ test "without sync there is no page, no state and nothing to order" {
     let cmds = ui.Cmds.new<zonu.Msg>()
     a.update(.Tab { to: .Sync }, mut cmds)
     a.update(.Sync { act: .Start }, mut cmds)
-    a.sync_hear(0, .Running { synced: .None })
+    late(mut a, 0, .Running { synced: .None })
     assert a.tab is .General && a.sync is .None
 }
 
@@ -156,7 +167,7 @@ test "a number that was looked up for one book is never joined with another" {
         zonu.restore.replace(mut a, zonu.Book.new())
         a.update(.Settings { open: true }, mut ui.Cmds.new<zonu.Msg>())
         a.update(.Tab { to: .Sync }, mut ui.Cmds.new<zonu.Msg>())
-        a.sync_hear(turn, .Found { todos: 0 })
+        late(mut a, turn, .Found { todos: 0 })
         act(mut a, [.Merge { mine: 42, theirs: 0 }, .Merge { mine: 0, theirs: 0 }])
         assert page(a) is .Off && orders(a) == [.Look { secret: secret() }]
     }
@@ -224,7 +235,7 @@ test "trying again after a refused change promises nothing, and refused again it
     let before = turn(a)
     act(mut a, [.Retry])
     // Something from before the order, and a request in between.
-    a.sync_hear(before, .Step { problem: zonu.sync.seam.Problem { step: refused }, at_s: NOW * 60 })
+    late(mut a, before, .Step { problem: zonu.sync.seam.Problem { step: refused }, at_s: NOW * 60 })
     stands(mut a, .On)
     assert status(a) is .Trying && page(a) is .On
     stands(mut a, refused)
@@ -241,19 +252,19 @@ test "an answer only ends what it belongs to" {
     act(mut a, [.Retry])
     let retry = turn(a)
     act(mut a, [.Leave, .Ask { what: .Erase }, .Sure { what: .Erase }])
-    for late in [zonu.sync.seam.News.Running { synced: .None }, .Off, .Locked, .Left, .Unleft, .Unkept, .Nothing, .Found { todos: 1 }] {
+    for other in [zonu.sync.seam.News.Running { synced: .None }, .Locked, .Left, .Unleft, .Unkept, .Nothing, .Found { todos: 1 }] {
         let b = on(.Done)
         act(mut b, [.Retry, .Leave, .Ask { what: .Erase }, .Sure { what: .Erase }])
         // Not even with the right turn, unless it answers the question.
-        b.sync_hear(retry, late)
-        if !(late is .Off | .Left | .Unleft) { hear(mut b, late) }
+        late(mut b, retry, other)
+        if !(other is .Left | .Unleft) { hear(mut b, other) }
         act(mut b, [.Sure { what: .Erase }, .Leave, .Ask { what: .Erase }])
         assert page(b) is .Wait { what: .Leave } && orders(b) == [.Retry, .Erase]
     }
     hear(mut a, .Left)
     // Whatever is still said of the number that is gone.
-    a.sync_hear(retry, .Running { synced: .None })
-    a.sync_hear(retry + 1, .Running { synced: .None })
+    late(mut a, retry, .Running { synced: .None })
+    late(mut a, retry + 1, .Running { synced: .None })
     assert page(a) is .Off && a.sync is .Some(p) && !p.on
 }
 
@@ -276,22 +287,151 @@ test "what somebody decides is about what they read, and nothing that came after
         act(mut a, [.Sure { what: .Pass }])
         assert page(a) is .On && orders(a).is_empty()
         act(mut a, [.Ask { what: .Pass }, .Sure { what: .Pass }])
-        assert orders(a) == [.Decide { choice: .Pass, about: two }]
+        assert orders(a) == [.Decide { choice: .Pass, about: two, book: 0 }]
     }
     // The same for changes made outside of Zonu.
     let a = on(.Changed { added: 1, changed: 0, deleted: 0 })
-    let read = status(a)
     let now = zonu.sync.Step.Changed { added: 1, changed: 0, deleted: 42 }
+    let read: zonu.sync_pane.Last = .Send { added: 1, changed: 0, deleted: 0 }
+    act(mut a, [.Ask { what: read }])
+    assert page(a) == (.Sure { what: read }) && orders(a).is_empty()
     stands(mut a, now)
-    act(mut a, [.Decide { choice: .Send, about: read }])
+    act(mut a, [.Sure { what: read }, .Ask { what: read }, .Sure { what: read }])
+    assert page(a) is .On && orders(a).is_empty()
+    act(mut a, [.Ask { what: .Fetch }])
     assert orders(a).is_empty()
-    act(mut a, [.Decide { choice: .Join, about: status(a) }])
-    assert orders(a) == [.Decide { choice: .Join, about: zonu.sync.seam.Problem { step: now } }]
+    act(mut a, [.Sure { what: .Fetch }])
+    assert orders(a) == [.Decide { choice: .Join, about: zonu.sync.seam.Problem { step: now }, book: 0 }]
+    // A new number for a book that is well again would be a loss.
+    let c = on(.Full)
+    act(mut c, [.Renew, .Understood])
+    with(mut c) { mut p => p.fresh(.Some(secret()), .None) }
+    stands(mut c, .Done)
+    act(mut c, [.Noted, .Continue])
+    assert page(c) is .On && orders(c).is_empty()
     // And a number that is asked for once is asked for once.
     let b = on(.Done)
     act(mut b, [.Reveal, .Reveal, .Leave, .Back, .Reveal])
-    b.sync_hear(1, .Recalled { stored: .There { secret: secret() } })
+    late(mut b, 1, .Recalled { stored: .There { secret: secret() } })
     assert page(b) is .On && orders(b) == [.Recall, .Recall]
+}
+
+/// Every state that waits, with the order it waits for.
+fn waiting() -> Vec<zonu.App> {
+    let start = zonu.App { book: zonu.Book.new(), minute: NOW, sync: zonu.sync_pane.open(true), settings: true, tab: .Sync }
+    let locked = copy(start)
+    late(mut locked, 0, .Locked)
+    act(mut locked, [.Retry])
+    let create = numbered()
+    act(mut create, [.Noted, .Continue])
+    let look = off(3)
+    act(mut look, [.Start, .Have])
+    paste(mut look, NUMBER)
+    act(mut look, [.Continue])
+    let join = off(3)
+    act(mut join, [.Start, .Have])
+    paste(mut join, NUMBER)
+    act(mut join, [.Continue])
+    hear(mut join, .Found { todos: 2 })
+    act(mut join, [.Merge { mine: 3, theirs: 2 }])
+    let leave = on(.Done)
+    act(mut leave, [.Leave, .Ask { what: .Off }, .Sure { what: .Off }])
+    [move start, move locked, move create, move look, move join, move leave]
+}
+
+test "a page that waits ends with every answer to its order, and with nothing else" {
+    let kinds: Vec<zonu.sync.seam.Kind> = [.Start, .Retry, .Create, .Look, .Join, .Leave]
+    let all: Vec<zonu.sync.seam.News> = [
+        .Off, .Running { synced: .None }, .Locked, .Unkept, .Nothing, .Found { todos: 1 }, .Unasked { step: .Later { status: 0, wait_s: 0 } }
+        .Recalled { stored: .Unavailable }, .Step { problem: zonu.sync.seam.Problem { step: .Done }, at_s: NOW * 60 }, .Left, .Unleft
+    ]
+    for news in all {
+        for i in 0..kinds.len() {
+            let a = copy(waiting()[i])
+            assert page(a) is .Wait { .. }
+            // This one also says that there is a number, so nobody has to type one.
+            if news is .Step { .. } && kinds[i] is .Look { continue }
+            hear(mut a, news)
+            assert (page(a) is .Wait { .. }) != kinds[i].is_ended_by(news)
+        }
+    }
+    // The one that was seen before: the Keychain is open again, and all is well.
+    let a = copy(waiting()[1])
+    hear(mut a, done(a))
+    assert page(a) is .On && status(a) is .Synced
+}
+
+test "nobody has to wait for ever, and what they no longer wait for still counts" {
+    for w in waiting() {
+        let a = copy(w)
+        act(mut a, [.Stop])
+        assert page(a) is .Wait { .. }
+        with(mut a) { mut p => p.late = true }
+        let n = orders(a).len()
+        act(mut a, [.Stop])
+        assert page(a) is .Locked | .Off | .Join | .On && orders(a).len() == n
+    }
+    let all = waiting()
+    let (create, leave) = (copy(all[2]), copy(all[5]))
+    with(mut create) { mut p => p.late = true }
+    with(mut leave) { mut p => p.late = true }
+    act(mut create, [.Stop])
+    act(mut leave, [.Stop])
+    assert create.sync is .Some(p) && p.said is .Unfinished && leave.sync is .Some(q) && q.said is .Unfinished
+    // Somebody has begun something else meanwhile.
+    act(mut create, [.Start, .Have])
+    hear(mut create, .Running { synced: .None })
+    assert page(create) is .On
+    act(mut leave, [.Leave])
+    hear(mut leave, .Left)
+    assert page(leave) is .Off
+}
+
+test "older news never replaces newer news, and a book that was deleted stays deleted" {
+    let a = on(.Later { status: 0, wait_s: 0 })
+    let no = heard(a)
+    a.sync_hear(zonu.sync.seam.Word { turn: 0, no: no - 1, news: done(a) })
+    a.sync_hear(zonu.sync.seam.Word { turn: 0, no, news: done(a) })
+    assert status(a) is .Offline
+    act(mut a, [.Reveal])
+    late(mut a, 0, .Step { problem: zonu.sync.seam.Problem { step: .Deleted }, at_s: NOW * 60 })
+    late(mut a, 0, done(a))
+    hear(mut a, done(a))
+    assert status(a) is .Deleted
+    // But another number is another book.
+    act(mut a, [.Renew, .Understood])
+    with(mut a) { mut p => p.fresh(.Some(secret()), .None) }
+    act(mut a, [.Noted, .Continue])
+    let b = copy(a)
+    hear(mut a, .Running { synced: .None })
+    hear(mut a, done(a))
+    assert page(a) is .On && status(a) is .Synced
+    // Also if nobody waited for it.
+    with(mut b) { mut p => p.late = true }
+    act(mut b, [.Stop])
+    hear(mut b, done(b))
+    assert page(b) is .On && status(b) is .Synced
+}
+
+test "after a backup was restored nothing is ordered that somebody agreed to before" {
+    let a = copy(waiting()[4])
+    assert orders(a).len() == 2
+    zonu.restore.replace(mut a, zonu.Book.new())
+    assert orders(a) == [.Look { secret: secret() }] && page(a) is .Off && a.sync is .Some(p) && p.said is .Replaced && p.book == 1
+    // The same for a decision, and what is said from then on is still heard.
+    let b = on(.Changed { added: 1, changed: 0, deleted: 2 })
+    act(mut b, [.Ask { what: .Fetch }, .Sure { what: .Fetch }])
+    zonu.restore.replace(mut b, zonu.Book.new())
+    assert orders(b).is_empty() && !(status(b) is .Trying { .. })
+    late(mut b, 0, done(b))
+    assert status(b) is .Synced
+    // If it is on its way already, the answer says so.
+    let c = copy(waiting()[4])
+    with(mut c) { mut p => p.orders.clear() }
+    zonu.restore.replace(mut c, zonu.Book.new())
+    assert page(c) is .Wait { what: .Begin }
+    hear(mut c, .Unkept)
+    assert page(c) is .Off && c.sync is .Some(q) && q.said is .Replaced
 }
 
 test "a number is looked up first, and joined only after the counts were seen" {
@@ -304,7 +444,7 @@ test "a number is looked up first, and joined only after the counts were seen" {
     assert page(a) is .Empty
     act(mut a, [.Back, .Continue])
     // Late, and about the number before.
-    a.sync_hear(1, .Found { todos: 5 })
+    late(mut a, 1, .Found { todos: 5 })
     assert page(a) is .Wait { what: .Look }
     hear(mut a, .Found { todos: 120 })
     assert page(a) == (.Merge { theirs: 120 }) && orders(a).len() == 2
@@ -313,7 +453,7 @@ test "a number is looked up first, and joined only after the counts were seen" {
     act(mut a, [.Merge { mine: 42, theirs: 120 }, .Merge { mine: 43, theirs: 5 }])
     assert orders(a).len() == 2
     act(mut a, [.Merge { mine: 43, theirs: 120 }])
-    assert orders(a)[2] == .Join { secret: secret() }
+    assert orders(a)[2] == .Join { secret: secret(), book: 0 }
     // Also with nothing on one side, or on both.
     for (mine, theirs) in [(0u64, 120u64), (42, 0), (0, 0)] {
         let b = off(mine)
@@ -323,7 +463,7 @@ test "a number is looked up first, and joined only after the counts were seen" {
         hear(mut b, .Found { todos: theirs })
         assert page(b) is .Merge { .. } && orders(b).len() == 1
         act(mut b, [.Merge { mine, theirs }])
-        assert orders(b)[1] == .Join { secret: secret() }
+        assert orders(b)[1] == .Join { secret: secret(), book: 0 }
     }
 }
 
@@ -333,9 +473,7 @@ test "the camera only runs while its step is on screen" {
     ]
     for end in ends {
         let a = off(0)
-        act(mut a, [.Start, .Have])
-        assert wishes(a).is_empty()
-        act(mut a, [.Scan])
+        act(mut a, [.Start, .Have, .Scan])
         assert a.sync is .Some(p) && p.camera is .Starting
         a.update(end.clone(), mut ui.Cmds.new<zonu.Msg>())
         assert a.sync is .Some(q) && q.camera is .Off && !(page(a) is .Scan)
