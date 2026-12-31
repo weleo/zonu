@@ -594,7 +594,7 @@ honest restore makes new ones. If one of that happens, the device remembers it f
 rejoining and repairing are safe. What this doesn't find is under [Threats](#what-a-bad-server-can-do).
 
 **A limit for beginning again.** A server that names another epoch or snapshot every time could keep a device busy forever. After
-eight in a row without getting to the head the device gives up for now, as with any passing fault.
+eight in one round the device gives up for now, as with any passing fault.
 
 ### A damaged record
 
@@ -622,7 +622,7 @@ them on one device. By the rules above, the other device then repairs the rest. 
 device stops and asks for an update, and never replaces it.
 
 Version and key id are readable before anything is checked, so a flipped bit could make damage look like something newer, and a
-device would wait for an update that never comes. Therefore a device first tries such a record as if it had the usual header.
+device would wait for an update that never comes. Zeros are always damage, as there never was a version 0. Otherwise a device first tries such a record as if it had the usual header.
 If the tag fits, only the header was damaged, and the rules above apply. A server that rewrites the rest too can still pose as newer
 and stop a device at that record. It could as well hold the record back. No edit is lost, the device goes on sending its own, and
 [a new book](#a-new-book) on another server is the way out.
@@ -1052,7 +1052,7 @@ with [what the devices still have](#the-devices-are-the-truth).
 | Leave a number out of a page | Noticed as a gap |
 | Hand out a snapshot with a part missing or from another one | Noticed before anything is merged |
 | Go back in time so that a device's cursor is ahead | Noticed. The device rejoins and sends what is missing |
-| Send another epoch | The device rejoins. That costs time and traffic, no to-dos. After eight in a row it pauses |
+| Send another epoch | The device rejoins. That costs time and traffic, no to-dos. After eight in one round it pauses |
 | Go back to an older state with the old epoch, or to an epoch from before | Noticed by every device that had seen more, also after a restart. It tells the app and sends what is missing |
 | Say that the book was deleted, when it wasn't | Believed: it can also really delete it. The to-dos stay on the devices |
 

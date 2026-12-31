@@ -115,7 +115,10 @@ export function handler({ store = new MemoryStore(), now = Date.now, redis, ...o
   async function dispatch(request, ip) {
     const { method } = request
     const { pathname } = new URL(request.url)
-    const claim = await verify(request.headers.get('authorization'), method, pathname)
+    let target, refused
+    try { target = route(method, pathname, limits) } catch (err) { refused = err }
+    // An address that doesn't exist is still counted below, but isn't worth checking a signature.
+    const claim = refused ? undefined : await verify(request.headers.get('authorization'), method, pathname)
     const time = Math.floor(now() / 1000)
     const fresh = claim && Math.abs(time - claim.time) <= WINDOW
     // Only whoever has the key can use up the limits of a book.
@@ -129,9 +132,10 @@ export function handler({ store = new MemoryStore(), now = Date.now, redis, ...o
       byIP(ip)
       if (name) byBook(name)
     }
+    if (refused) throw refused
     // With the time a device whose clock is wrong can sign again. Nobody else learns why.
     if (!name) fail(401, claim && { 'Zonu-Time': String(time) })
-    const { most, parse } = route(method, pathname, limits)
+    const { most, parse } = target
     const data = await body(request, most)
     if (base64(await sha256(data)) !== claim.digest) fail(401)
     let op

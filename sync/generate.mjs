@@ -146,6 +146,8 @@ const damaged = blob => ({ kind: 1, id: change.id, blob })
 const badEnvelopes = [
   damaged(change.blob.with(0, 2)), damaged(change.blob.with(4, 1)), damaged(change.blob.with(1, 128)),
   damaged(raw('')), damaged(raw('02')), damaged(change.blob.slice(0, 255)),
+  // Zeros are no newer version, whatever their number.
+  damaged(change.blob.with(0, 0)), damaged(new Uint8Array(256)), damaged(new Uint8Array(100)),
   damaged(Uint8Array.of(1, 0, 0, 0, 1, ...new Uint8Array(252))),
   { kind: 2, id: change.id, blob: change.blob },
   { kind: 1, id: todo, blob: change.blob },

@@ -768,6 +768,22 @@ test('a server that starts over with every answer is given up for now', async ()
   }
 })
 
+test('a server that takes one batch at a time and then starts anew is given up for now', async () => {
+  let epoch = id(), pushes = 0
+  async function transport(url, { body }) {
+    const { since, records } = parsePush(body)
+    if (since) epoch = id()
+    else if (records.length) pushes++
+    const head = BigInt(records.length)
+    return new Response(response({epoch,head:since ? 1n : head,acks:records.map((_,i) => BigInt(i+1)),records:[],more:false,floor:0n}))
+  }
+  const a = await Client.create('http://127.0.0.1',random(16),{transport})
+  for (let i=0; i<12; i++) a.queue(3,id(),[title('x'.repeat(200000))])
+  await assert.rejects(a.sync(),{retry:true})
+  assert.ok(pushes > 1 && pushes < 12)
+  assert.equal(a.restarts,0)
+})
+
 test('a server that goes back within an epoch, or to an old one, is noticed even across a restart', async t => {
   for (const change of ['head','epoch']) {
     const store = new MemoryStore(), reports = []

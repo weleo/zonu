@@ -11,7 +11,8 @@ export const statement = (method, path, time, digest) =>
   utf8(['zonu-sync-v1 request', method, path, time, digest].join('\n'))
 
 export async function sign({ signer, publicKey }, method, path, body = new Uint8Array(), now = Date.now()) {
-  const time = Math.floor(now / 1000)
+  // A clock before 1970 still has to make a well-formed request, or it never hears the right time.
+  const time = Math.min(Math.max(Math.floor(now / 1000), 0), 999999999999)
   const digest = base64(await sha256(body))
   const signature = await subtle.sign('Ed25519', signer, statement(method, path, time, digest))
   return `Zonu ${publicKey}.${time}.${digest}.${base64(new Uint8Array(signature))}`

@@ -84,7 +84,7 @@ pub struct Engine {
     priv dirty: bool = false
     /// A part of a snapshot or an answer made no sense and is fetched once more.
     priv again: bool = false
-    /// How often in a row this device began from the start with the server, or with another snapshot.
+    /// How often in this round the device began from the start with the server, or with another snapshot.
     priv rejoined: u64 = 0
     /// No snapshot was accepted here, so the next one waits for more changes.
     priv tried: u64 = 0
@@ -341,12 +341,19 @@ pub fn Engine.take(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u64,
             // Whatever came was no answer of a server like ours. A part may just have been cut off.
             e.phase = .Pull
             e.again = !e.again
-            if e.again { return .On }
-            if fetching is .Some((id, floor)) { return e.refuse(id, floor, .Broken) }
-            return .Later { status: answer.status, wait_s: 0 }
+            if e.again {
+                .On
+            } else if fetching is .Some((id, floor)) {
+                e.refuse(id, floor, .Broken)
+            } else {
+                .Later { status: answer.status, wait_s: 0 }
+            }
         }
     }
-    if step is .Deleted { let _ = e.save(b) }
+    if step is .On { return .On }
+    // The round ends here. What it learned about the server must not wait for the next one.
+    e.rejoined = 0
+    if step is .Deleted || e.dirty && !e.waits { let _ = e.save(b) }
     step
 }
 
@@ -366,7 +373,7 @@ priv fn Engine.is_past(e: Engine, floor: u64) -> bool { e.replica.joined && e.re
 priv fn Engine.digest(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u64, minute: i64) -> Step
     needs { Vault, Shelf } fails { NoVault, NoClock, std.Malformed }
 {
-    // Anything on the way can say 410, and this is for good. Only the server itself knows which book it means.
+    // This is for good, and a host or a proxy can say 410 by itself. Ours also says which book it means.
     if answer.status == 410 && answer.body == e.keys.book {
         e.replica.deleted = true
         e.phase = .Pull
@@ -375,7 +382,7 @@ priv fn Engine.digest(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
     let is_fine = answer.status >= 200 && answer.status < 300
     if e.phase is .Pull {
         // It knows less than this device has seen from it.
-        if answer.status == 409 { return e.rejoin(answer) }
+        if answer.status == 409 { return e.rejoin() }
         // Another record goes by the same id. That never happens by chance, so something is broken, here or there. Nothing
         // more is sent, and not after a restart either.
         if answer.status == 422 {
@@ -423,30 +430,30 @@ priv fn Engine.digest(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
 fn is_passing(status: u64) -> bool { status == 0 || status == 410 || status == 429 || status >= 500 && status != 507 }
 
 /// Begins from the start with the server. One that asks for that again and again is broken.
-priv fn Engine.rejoin(mut e: Engine, answer: Answer) -> Step {
+priv fn Engine.rejoin(mut e: Engine) -> Step {
     e.replica.rejoin()
     e.bad = .None
     e.passes = false
     e.stuck = .None
     e.dirty = true
-    e.start_over(answer)
+    e.start_over()
 }
 
-/// A server that never lets a device get to the head is asked again later.
-priv fn Engine.start_over(mut e: Engine, answer: Answer) -> Step {
+/// A server that never lets a device get done is asked again later. Its answers were fine by themselves, so this counts
+/// like one that couldn't be reached.
+priv fn Engine.start_over(mut e: Engine) -> Step {
     e.rejoined += 1
     if e.rejoined <= 8 { return .On }
-    e.rejoined = 0
     e.phase = .Pull
-    .Later { status: answer.status, wait_s: answer.wait_s }
+    .Later { status: 0, wait_s: 0 }
 }
 
 priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u64, minute: i64) -> Step
     needs { Vault, Shelf } fails { NoVault, NoClock, std.Malformed }
 {
     let reply = Reply.decode(answer.body, e.replica.cursor)?
-    e.replica.witness(reply)
-    if (e.replica.cursor > 0 || e.replica.epoch != NONE) && reply.epoch != e.replica.epoch { return e.rejoin(answer) }
+    if e.replica.witness(reply) { e.dirty = true }
+    if (e.replica.cursor > 0 || e.replica.epoch != NONE) && reply.epoch != e.replica.epoch { return e.rejoin() }
     // What somebody did in the meantime comes first. Otherwise it would be written over.
     if e.replica.joined && !e.waits { e.heed(mut b, now_ms)? }
     e.replica.current = match reply.snapshot { .Some((id, _)) => id, .None => NONE }
@@ -465,19 +472,20 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
             // A decision about this snapshot must expire on restore, even at cursor zero.
             e.replica.epoch = reply.epoch
             e.phase = .Fetch { epoch: reply.epoch, id, count, floor: reply.floor, got: [], index: 0 }
-            return e.start_over(answer)
+            // Fetching may take long, and be cut short.
+            if e.dirty && !e.waits && !e.save(b) { return .Trouble }
+            return e.start_over()
         }
     }
     if reply.floor > e.replica.cursor { fail std.Malformed { at: 0 } }
     // That something has arrived, or that there was nothing, needn't be saved at once: if it is lost, the same is sent
-    // and asked again. So looking for news writes nothing.
+    // and asked again. So looking for news writes nothing. Only what `witness` saw is kept, or a server could go back unseen.
     let is_quiet = reply.records.is_empty() && e.replica.joined && !e.replica.checks && reply.epoch == e.replica.epoch
     let heard = e.replica.absorb(e.keys, reply)?
     e.stuck = match heard { .Stuck { seq, id, why: .Broken } => .Some(Skip { seq, id }), _ => .None }
     if !is_quiet { e.dirty = true }
     e.again = false
     if heard is .More { return .On }
-    e.rejoined = 0
     if !e.replica.joined {
         if heard is .Stuck { seq, why, .. } { return .Stuck { seq, why } }
         try { Shelf.set_aside(b)? } catch { std.sys.IoError { .. } => return .Trouble }

@@ -84,6 +84,9 @@ test('a signature holds for one method, path, time and body of one key', async (
   for (const bad of [null, '', header + '=', header.replace('Zonu', 'Bearer'), header.replace('.5.', '.05.')])
     assert.equal(await verify(bad, 'POST', '/v1/sync'), undefined)
   for (const key of [keys.signer, keys.key]) assert.equal(key.extractable, false)
+  // Well formed even by an absurd clock, so that the server can answer with the time.
+  for (const [now, time] of [[-1e15, 0], [1e18, 999999999999]])
+    assert.equal((await verify(await sign(keys, 'GET', '/v1/events', undefined, now), 'GET', '/v1/events')).time, time)
 })
 
 test('counter carry and dense byte order', () => {

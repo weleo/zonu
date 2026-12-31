@@ -189,8 +189,9 @@ values need no such limit.
 
 On opening:
 
-- Fewer than 16 bytes, or version 1 with a length that is no bucket, is damage.
-- With another version or key id, try the v1 header in its place, for the key, nonce and AAD. If the tag fits, only the
+- Fewer than 16 bytes, version 0, or version 1 with a length that is no bucket, is damage. There never was a
+  version 0, and zeros are what a broken disk gives back.
+- With a version above 1 or another key id, try the v1 header in its place, for the key, nonce and AAD. If the tag fits, only the
   header was damaged, so it is damage. Otherwise it is newer. Any length that is no bucket is newer without trying.
 - With version 1 and key id 0, a tag that doesn't fit is damage.
 - An authentic envelope with a well-formed schema other than 1 is newer. A malformed schema or padding is damage.
@@ -214,7 +215,7 @@ Unix seconds as a minimal decimal. The signed statement is ASCII, with single LF
   off. Compare the digest once the body is there, before anything is done with it (401 too). Only a validly signed request
   counts towards the limits of its book.
 - If only TIME is wrong, the 401 carries `Zonu-Time: SECONDS`. The client corrects its idea of the time and
-  retries once. It never sets the clock of the device or a stamp by it.
+  retries once. A clock before 1970 signs with 0, so that it gets this answer. It never sets the clock of the device or a stamp by it.
 - The path has no query. The server neither reads nor signs one, since a proxy may add its own. The host isn't
   signed: use another Sync ID for another service. A copied request can be repeated within the window. Each
   repeat asks for the same thing, and all of them are idempotent.
@@ -237,11 +238,12 @@ Record = ID, kind byte, B envelope. No more than 256 records or 1048576 bytes pe
   Persist epoch with cursor. On mismatch or cursor-ahead 409 keep local state and outbox,
   rejoin at 0, read through head and repair. A 410 whose body is the 32 bytes of the book stops sync permanently.
   Any other 410 is a passing fault.
-- Remember the last 8 epochs with the greatest head and floor of each, across rejoins and restarts. Within
+- Remember the last 8 epochs with the greatest head and floor of each, across rejoins and restarts. Save them before
+  the round ends or a snapshot is fetched. Within
   an epoch neither shrinks, and an epoch once left never returns. Otherwise tell the app once that the server went back,
   keep that and carry on: merging and repair stay safe. Skip the zero epoch.
-- Count what begins again without reaching the head: epoch change, 409, 404 for a part, another snapshot. After 8 in a row
-  stop with a passing fault.
+- Count what begins again: epoch change, 409, 404 for a part, another snapshot. After 8 in one round stop with a
+  passing fault. Getting to the head doesn't reset the count while something is still to be sent.
 - Whenever the current ID is new to this device, including its own upload and even
   at or past the floor, fetch and
   inspect it before publishing. Merge, read the tail again from floor through head and

@@ -78,7 +78,7 @@ const savedFields = ['node','issued','last','state','pending','before','flight',
   'cursor','epoch','inspected','unknown','waived','damaged','damagedId','damagedSnapshot','fullAt',
   'marks','wentBack']
 
-// So often in a row the server may make a device start over or change its snapshot.
+// So often in one sync the server may make a device start over or change its snapshot.
 const RESTARTS = 8
 const MARKS = 8
 // Worth trying again after a pause.
@@ -152,7 +152,7 @@ export class Client {
       }
       const err = Object.assign(new Error('sync HTTP ' + r.status), { status: r.status })
       if (r.status === 410) {
-        // Any proxy can say 410. Only our server knows which book it means.
+        // A host or a proxy can say 410 by itself. Our server also says which book it means.
         if (hex(await r.bytes()) === this.keys.book) this.stopped = err
         else passing(err)
       }
@@ -181,7 +181,6 @@ export class Client {
 
   startOver() {
     if (++this.restarts <= RESTARTS) return true
-    this.restarts = 0
     throw passing(new Error('the server keeps starting over'))
   }
 
@@ -264,6 +263,7 @@ export class Client {
       if (compacted && err.status === 507) this.fullAt = compacted
       throw err
     } finally {
+      this.restarts = 0
       this.running = undefined
     }
   }
@@ -369,7 +369,6 @@ export class Client {
       })
       this.remote = undefined
     }
-    if (!reply.more) this.restarts = 0
     return reply.more
   }
 

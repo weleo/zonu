@@ -66,13 +66,16 @@ else
     cat > "$work/serve.mjs" <<'END'
 const { listen } = await import(process.argv[2])
 // No limits per second, or the tests would measure those.
-console.log((await listen({ book: [1e9, 1e9], ip: [1e9, 1e9] })).url)
+const limits = { book: [1e9, 1e9], ip: [1e9, 1e9] }
+console.log((await listen(limits)).url)
+// Its clock is a day ahead.
+console.log((await listen({ ...limits, now: () => Date.now() + 864e5 })).url)
 END
     node "$work/serve.mjs" "$PWD/sync/server/main.mjs" > "$work/url" &
     server=$!
-    for _ in {1..100}; do [[ -s "$work/url" ]] && break; sleep 0.05; done
-    ZONU_SYNC_SERVER=$(cat "$work/url")
-    if [[ -z "$ZONU_SYNC_SERVER" ]]; then echo "The trial server didn't start." >&2; exit 1; fi
+    for _ in {1..100}; do [[ $(wc -l < "$work/url") -ge 2 ]] && break; sleep 0.05; done
+    { read -r ZONU_SYNC_SERVER; read -r ahead; } < "$work/url" || true
+    if [[ -z "$ahead" ]]; then echo "The trial server didn't start." >&2; exit 1; fi
     export ZONU_SYNC_SERVER
 
     # What is shipped doesn't even speak to this Mac without TLS.
@@ -83,18 +86,24 @@ int main(int argc, char **argv) {
     static uint8_t out[1024];
     uint8_t seed[32] = {1};
     uint64_t about[2] = {0};
+    uint8_t nothing[2] = {0};
     // Before the library is there, every call fails and none crashes.
     if (argc != 3 || zonu_sync_fill(out, 1) || zonu_sync_heard(0) != -1 || zonu_sync_forget(seed, 1) != -25291) return 2;
     if (!zonu_sync_load((T)argv[1], strlen(argv[1]))) return 2;
-    zonu_sync_send((T)"GET", 3, (T)argv[2], strlen(argv[2]), seed, 32, seed, 0, out, sizeof out, about, 2);
+    // A key of another length is refused before it is read.
+    zonu_sync_send((T)"POST", 4, (T)argv[2], strlen(argv[2]), seed, 31, nothing, 2, out, sizeof out, about, 2);
+    if (about[0]) return 2;
+    zonu_sync_send((T)"POST", 4, (T)argv[2], strlen(argv[2]), seed, 32, nothing, 2, out, sizeof out, about, 2);
     printf("%llu\n", about[0]);
 }
 END
     xcrun clang -std=c2x -I. "$work/plain.c" -o "$work/plain"
-    for lib in "$shipped" "$ZONU_SYNC_LIB"; do "$work/plain" "$lib" "$ZONU_SYNC_SERVER/v1/book"; done > "$work/plain.txt"
-    if [[ "$(head -1 "$work/plain.txt")" != 0 || "$(tail -1 "$work/plain.txt")" == 0 ]]; then
-        echo "The library that is shipped spoke without TLS, or the one for the tests didn't:" >&2
-        cat "$work/plain.txt" >&2
+    # The last one learns the time from the server and signs again.
+    said=$("$work/plain" "$shipped" "$ZONU_SYNC_SERVER/v1/sync"
+        "$work/plain" "$ZONU_SYNC_LIB" "$ZONU_SYNC_SERVER/v1/sync"
+        "$work/plain" "$ZONU_SYNC_LIB" "$ahead/v1/sync")
+    if [[ "$said" != $'0\n200\n200' ]]; then
+        echo "Expected no answer without TLS, then 200 from both servers, but got:" $said >&2
         exit 1
     fi
 fi

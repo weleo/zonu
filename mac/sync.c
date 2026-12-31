@@ -22,16 +22,16 @@ typedef const uint8_t *T;
     X(uint32_t, open, (T key, size_t k, T record, size_t r, T nonce, size_t o, T aad, size_t a, T sealed, size_t n, uint8_t *out, size_t m), (key, k, record, r, nonce, o, aad, a, sealed, n, out, m)) \
     X(int64_t, send, (T method, size_t m, T url, size_t u, T signer, size_t s, T body, size_t n, uint8_t *out, size_t o, uint64_t *about, size_t two), (method, m, url, u, signer, s, body, n, out, o, about, two)) \
     X(uint32_t, listen, (T url, size_t u, T signer, size_t s, uint64_t since), (url, u, signer, s, since)) \
-    X(int64_t, heard, (uint32_t ms), (ms)) \
-    X(void, hush, (void), ())
+    X(int64_t, heard, (uint32_t ms), (ms))
 
 #define FIELD(R, NAME, TAKES, GIVES) R (*call_##NAME) TAKES;
-static struct { CALLS(FIELD) } api;
+static struct { CALLS(FIELD) FIELD(void, hush, (void), ()) } api;
 static atomic_bool loaded;
 // Without the library every call fails: 0, no Keychain (errSecNotAvailable) or a stream that has ended.
-#define FAILS(R) _Generic((R *)0, uint32_t *: 0, int32_t *: -25291, int64_t *: -1, void *: 0)
+#define FAILS(R) _Generic((R *)0, uint32_t *: 0, int32_t *: -25291, int64_t *: -1)
 #define FORWARD(R, NAME, TAKES, GIVES) R zonu_sync_##NAME TAKES { if (!loaded) return (R)FAILS(R); return api.call_##NAME GIVES; }
 CALLS(FORWARD)
+void zonu_sync_hush(void) { if (loaded) api.call_hush(); }
 
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
 
@@ -40,6 +40,7 @@ static bool resolve(const char *path) {
     if (!lib) return false;
 #define RESOLVE(R, NAME, TAKES, GIVES) if (!(api.call_##NAME = dlsym(lib, "sync_" #NAME))) { dlclose(lib); return false; }
     CALLS(RESOLVE)
+    RESOLVE(void, hush, (void), ())
     return true;
 }
 

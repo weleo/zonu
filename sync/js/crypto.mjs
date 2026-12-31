@@ -131,8 +131,8 @@ export async function seal(keys, kind, id, body, iv = random(12)) {
 export async function open(keys, kind, id, blob) {
   const fits = isBucket(blob.length)
   const known = HEADER.every((x, i) => blob[i] === x)
-  // Too short for any version, or not a size of this one.
-  check(blob.length >= 16 && (fits || blob[0] !== 1))
+  // Too short for any version, zeros where there never was a version 0, or not a size of this one.
+  check(blob.length >= 16 && blob[0] !== 0 && (fits || blob[0] !== 1))
   let plain
   if (fits) {
     const key = await recordKey(keys.key, id, 'decrypt')
@@ -142,6 +142,7 @@ export async function open(keys, kind, id, blob) {
   }
   if (known) return unpad(plain)
   // The tag covers the header we would have written. If it fits, only the header was damaged.
+  plain?.fill(0)
   check(!plain, 'damaged header')
   throw new UpgradeRequiredError('envelope requires upgrade')
 }

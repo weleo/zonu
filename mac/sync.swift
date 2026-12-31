@@ -155,10 +155,11 @@ private let ahead = Atomic<Int>(0)
 private func clock() -> Int { Int(Date().timeIntervalSince1970) }
 
 /// Signed for this method, path and body, and for a few minutes. See sync/vectors/README.md.
-private func request(_ method: String, _ address: String, _ seed: UnsafeRawBufferPointer, _ body: Data) -> URLRequest? {
+private func request(_ method: String, _ address: String, _ seed: UnsafeRawBufferPointer, _ body: Data, _ skew: Int) -> URLRequest? {
     guard let url = URL(string: address), let host = url.host(), isAllowed(url, host), url.user() == nil, url.password() == nil,
           url.query() == nil, url.fragment() == nil, let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: seed) else { return nil }
-    let time = clock() + ahead.load(ordering: .relaxed), digest = base64url(SHA256.hash(data: body))
+    // A clock before 1970 still has to make a well-formed request, or it never hears the right time.
+    let time = min(max(clock() + skew, 0), 999_999_999_999), digest = base64url(SHA256.hash(data: body))
     let statement = "zonu-sync-v1 request\n\(method)\n\(url.path())\n\(time)\n\(digest)"
     guard let signature = try? key.signature(for: Data(statement.utf8)) else { return nil }
     var r = URLRequest(url: url)
@@ -190,7 +191,7 @@ private final class Loader: Safe, @unchecked Sendable {
         guard let http = r as? HTTPURLResponse, r.expectedContentLength <= most else { completionHandler(.cancel); return }
         status = http.statusCode
         wait = min(max(Int(http.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 0, 0), 86_400)
-        time = http.value(forHTTPHeaderField: "Zonu-Time").flatMap(Int.init).flatMap { (0..<1 << 40).contains($0) ? $0 : nil }
+        time = http.value(forHTTPHeaderField: "Zonu-Time").flatMap(Int.init).flatMap { (0...999_999_999_999).contains($0) ? $0 : nil }
         completionHandler(.allow)
     }
     func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
@@ -207,13 +208,14 @@ private final class Loader: Safe, @unchecked Sendable {
 @c(sync_send) public func send(_ method: UnsafePointer<UInt8>, _ m: Int, _ address: UnsafePointer<UInt8>, _ u: Int,
                                _ signer: UnsafePointer<UInt8>, _ s: Int, _ body: UnsafePointer<UInt8>, _ n: Int,
                                _ out: UnsafeMutablePointer<UInt8>, _ room: Int, _ about: UnsafeMutablePointer<UInt64>, _ two: Int) -> Int64 {
-    guard two == 2 else { return 0 }
+    guard two == 2, m >= 0, u >= 0, s == 32, n >= 0, room >= 0 else { return 0 }
     about[0] = 0
     about[1] = 0
     let method = string(method, m), address = string(address, u)
     let hasBody = method == "POST" || method == "PUT", body = hasBody ? data(body, n) : Data()
+    var skew = ahead.load(ordering: .relaxed)
     for isFirst in [true, false] {
-        guard var r = request(method, address, view(signer, s), body) else { return 0 }
+        guard var r = request(method, address, view(signer, s), body, skew) else { return 0 }
         if hasBody {
             r.httpBody = body
             r.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
@@ -225,7 +227,8 @@ private final class Loader: Safe, @unchecked Sendable {
         guard loader.status != 0 else { return 0 }
         if isFirst, loader.status == 401, let time = loader.time {
             // Only the clock was wrong. Once more by the server's.
-            ahead.store(time - clock(), ordering: .relaxed)
+            skew = time - clock()
+            ahead.store(skew, ordering: .relaxed)
             continue
         }
         about[0] = UInt64(loader.status)
@@ -271,7 +274,8 @@ private let listener = Mutex<Listener?>(nil)
 
 /// `since` is what this device has already. The server isn't told.
 @c(sync_listen) public func listen(_ address: UnsafePointer<UInt8>, _ u: Int, _ signer: UnsafePointer<UInt8>, _ s: Int, _ since: UInt64) -> UInt32 {
-    guard var r = request("GET", string(address, u), view(signer, s), Data()) else { return 0 }
+    guard u >= 0, s == 32,
+          var r = request("GET", string(address, u), view(signer, s), Data(), ahead.load(ordering: .relaxed)) else { return 0 }
     r.setValue("text/event-stream", forHTTPHeaderField: "Accept")
     let new = Listener(since), task = session.dataTask(with: r)
     task.delegate = new

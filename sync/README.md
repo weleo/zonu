@@ -53,7 +53,7 @@ Keep the Sync ID private. Anyone who knows it can read, change and delete the bo
   uploads, even at head. Verify all chunks, merge, then reread the tail from the floor.
   Send missing or losing server fields with the original writers and clocks, including
   wins at equal stamps. An epoch change or a cursor ahead of head (409) starts a rejoin
-  from zero, at most eight times in a row. Deleting even an unwritten book permanently retires its name.
+  from zero, at most eight times in one sync. Deleting even an unwritten book permanently retires its name.
   A 410 that names the book sets `client.stopped` and keeps local data. Start anew with another Sync ID.
 - Every request is signed with a key made from the Sync ID. See the wire rules. Pass `onRollback` to
   hear once that the server showed less than before or an epoch from the past. `client.wentBack` stays set.

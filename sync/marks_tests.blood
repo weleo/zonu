@@ -39,10 +39,62 @@ test "a server with ever new epochs is asked again later" {
                 assert asked < 20
                 step = a.engine.take(mut a.book, Answer { status: 409 }, a.now, a.minute())
             }
-            assert step is .Later { .. } && asked == 9
+            assert step is .Later { status, .. } && is_passing(status) && asked == 9
         }
         a.done(mut s)?
         assert a.has("0")
+    }
+}
+
+test "a server that takes one batch at a time and then starts anew can't keep a device busy" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let (a, _) = two(mut s, 0)?
+        // More than one request has room for.
+        for i in 0..12u64 {
+            let t = todo("$i")
+            t.note = "x".repeat(200_000)
+            let _ = a.book.add(move t)
+        }
+        provide { Folder(a.dir, a.minute()) } {
+            let step = a.engine.look(mut a.book, .Ask, a.now, a.minute())
+            let asked: u64 = 0
+            while step is .On {
+                let .Some(ask) = a.engine.ask(a.book) else { assert false; return }
+                asked += 1
+                assert asked < 100
+                let answer = s.answer(ask)?
+                step = a.engine.take(mut a.book, answer, a.now, a.minute())
+                if a.engine.replica.cursor > 0 && a.engine.replica.has_more() { s = Server { epoch: s.epoch + 1 } }
+            }
+            assert step is .Later { status, .. } && is_passing(status)
+        }
+        a.done(mut s)?
+    }
+}
+
+test "what was seen of a server is on the disk before the round ends, or a snapshot is fetched" {
+    for how in ["floor", "fetch"] {
+        provide { std.sys.MemFs, Pretend(1) } {
+            let s = Server {}
+            let (a, _) = two(mut s, 2)?
+            assert a.engine.publish()? is .On
+            a.done(mut s)?
+            let floor = s.floor
+            assert floor > 0
+            if how == "floor" {
+                // Nothing else is new.
+                s.floor = floor - 1
+                a.done(mut s)?
+            } else {
+                s.floor = floor - 1
+                s.checkpoint_id = fresh_id()?.hex()
+                // Cut short while the part is on its way.
+                assert a.sync(mut s, 2)? is .Later { .. }
+            }
+            a.restart()?
+            assert a.engine.replica.went_back
+        }
     }
 }
 
