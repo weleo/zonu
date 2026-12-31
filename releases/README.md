@@ -186,7 +186,7 @@ The scripts would have to learn that first: today a `url` is always under `/down
 ### Copies on GitHub
 
 **Off until set up.** Once, publish a pre-release in `weleo/zonu` with the tag `zonu-files` on
-`main`. Label it as file storage and point people to zo.nu for downloads. It must allow adding assets.
+`main`. Label it as file storage and point people to zo.nu for downloads. It must allow adding and renaming assets.
 On the release Mac, check that `gh` is signed into GitHub with write access to this repository.
 Enable it for the publishing account, including on a replacement Mac, with
 
@@ -198,16 +198,15 @@ tag. Each new publish saves the DMG and, when present, the update archive as `SH
 using each file’s own lowercase checksum. They are **public** as soon as uploaded, even if recording or
 deployment later fails. Only the same files intended for the website go there. Dry runs never upload.
 
-The release command downloads each asset and checks its size and checksum before pushing the record. It stops
-on failure. Retry the same command to reuse verified assets. It never replaces or deletes a complete one. Earlier releases
-are not copied retroactively.
+Each file is uploaded under a temporary name, `upload-SHA256-…`, downloaded again and compared. Only then does it get its
+checksum name, and the command downloads it once more from its public address before pushing the record. It stops on
+failure. Retry the same command: it reuses verified assets, also an upload that is complete and only lacks its checksum
+name. Earlier releases are not copied retroactively.
 
-An upload that breaks off can leave an empty or partial asset that keeps the name. The next try removes it, but only
-under that exact name, only if the account signed into `gh` uploaded it, and only if it is shorter than our file and
-either empty or byte for byte the beginning of it. One that GitHub calls `starter`,
-[an upload that never finished](https://docs.github.com/en/rest/releases/assets#upload-a-release-asset), must also be
-unchanged for ten minutes. Right before removing it, the command reads it again and stops if anything changed.
-Anything else stays: the command says what it found and stops. Then wait or look at the asset by hand, as it says.
+The scripts never remove or replace an asset. An upload that breaks off leaves its temporary name behind, which is in
+nobody's way, and the retry uses a new one. When no release is running, `upload-…` assets can be removed by hand. If
+something incomplete or with other bytes has a checksum name, the command says so and stops. Look at it, and remove it by
+hand only if its bytes really don't match its name.
 
 Plan another storage release before reaching
 [GitHub’s 1,000 assets per release](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#storage-and-bandwidth-quotas).
