@@ -212,7 +212,8 @@ one as `zonu.json` in a [scratch folder](testing.md#a-scratch-folder) before usi
 **File → Export…** writes a complete copy of `zonu.json` or a Markdown document for reading elsewhere.
 Markdown covers the current lists, including completed to-dos. Comments before headings distinguish the Inbox,
 an area’s own to-dos and those in no project from projects with the same names when Zonu reads them back.
-Only JSON keeps the Trash, templates and repeat rules.
+If you write a note with `>` directly under a marked Inbox or No Project heading, Zonu keeps it on a separate
+to-do in that place. Only JSON keeps the Trash, templates and repeat rules.
 Attached files aren't in either format, only where they are. Zonu refuses to export into either app's data folder.
 
 **File → Import…** takes one or more files, says what is in them and asks. Then it adds that to what is there. Undo takes it
