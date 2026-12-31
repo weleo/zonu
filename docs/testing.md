@@ -48,7 +48,8 @@ The main window starts with a hit test and Settings with a focus query. The prob
 If the panel has already received a query, it also checks the first request for children on a fresh group.
 It checks focus ring geometry and colour, selection, the list rotor and note ranges through the app's own NSAccessibility
 methods. It reports whether it also got to check application focus in a key window. It needs no Accessibility
-permission. The probe is never compiled into a normal build.
+permission. At the end it makes the scratch folder read-only, changes a to-do and quits: Zonu has to ask, stay open
+after Cancel, and save once it can. The probe is never compiled into a normal build.
 
 To inspect keyboard focus, pass an existing folder to `./tools/access.sh DIR`. It runs the probe in both appearances
 and writes `focus-star-light.png` and `focus-star-dark.png`. These combine the window's Metal output with the actual

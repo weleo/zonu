@@ -104,7 +104,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         let sounds = fork { zonu.host.sounds() }
         let (today, minute) = zonu.host.clock()
         let lang = zonu.Lang.of(zonu.host.Mac.language())
-        let trouble = ""
+        let troubles = zonu.trouble.Troubles {}
         let writable = true
         let recovery = ""
         let book = match home.load(lang, today, minute) {
@@ -118,7 +118,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 zonu.Book.new()
             }
             .Closed { why } => {
-                trouble = lang.trouble_closed(why)
+                troubles.closed(lang.trouble_closed(why))
                 writable = false
                 zonu.Book.new()
             }
@@ -152,6 +152,8 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         let busy = false
         zonu.host.Mac.slim_title(std.bytes.of_str(zonu.CHANNEL.name()))
         let r = ui.app.Runner.open<zonu.host.Win, zonu.Msg>()
+        // Quitting waits for the last save, below.
+        r.set_quit_policy(.Explicit)
         defer r.close()
         zonu.host.tune(std.tasks.Task.join_ok(move sounds))
         let desk = zonu.finder.Desk.new(lang)
@@ -162,6 +164,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         let loose = false
         // Frames spent waiting for something new in the panel.
         let reveals: u64 = 0
+        // The minute of the last save that worked.
         let synced = minute
         let retry = zonu.store.SaveRetry {}
         let crept: u64 = 0
@@ -301,7 +304,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 zonu.host.Mac.round_bar(std.bytes.of_str(lang.quick_add()))
                 let taken = false
                 r.with_window(.Main) { mut w => taken = !zonu.host.call_by_key(mut w) }
-                if taken { trouble = lang.trouble_keys(zonu.CHANNEL.call_keys().replace(" ", "")) }
+                if taken { troubles.note(lang.trouble_keys(zonu.CHANNEL.call_keys().replace(" ", ""))) }
             }
             let (can, on) = zonu.menu.state(a)
             zonu.host.Mac.menu_state(can, on)
@@ -413,8 +416,10 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
             }
             if desk.is_waiting() { r.wake_now() }
             zonu.previews.turn(mut r, .Main, mut a, mut busy, jobs, made)
-            if writable && retry.due(a.dirty || loose && a.minute != synced) {
-                let sure = !a.dirty
+            let leaving = r.quit_requested()
+            // Quitting doesn't wait for the next attempt.
+            if writable && (retry.due(a.dirty || loose && a.minute != synced) || leaving && (a.dirty || loose)) {
+                let sure = leaving || !a.dirty
                 match try home.save(a.book, sure) {
                     .Ok(_) => {
                         retry = zonu.store.SaveRetry {}
@@ -422,24 +427,25 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                         a.dirty = false
                         loose = !sure
                         synced = a.minute
+                        if troubles.saved(mut a) { r.invalidate(.Main) }
                     }
                     .Err(e) => {
                         retry.failed()
-                        if trouble.is_empty() && synced != a.minute {
-                            trouble = lang.trouble_save(zonu.CHANNEL.name(), "${e.kind}")
-                            synced = a.minute
-                        }
+                        troubles.failed(lang.trouble_save(zonu.CHANNEL.name(), "${e.kind}"), a.minute)
                     }
                 }
             }
-            if !schedule.finish(done, a.minute, restore) && trouble.is_empty() { trouble = lang.backup_failed(zonu.CHANNEL.name()) }
+            if leaving && (!(a.dirty || loose) || zonu.trouble.quits_anyway(lang, zonu.CHANNEL.name(), troubles.failing)) { break }
+            if !schedule.finish(done, a.minute, restore) { troubles.note(lang.backup_failed(zonu.CHANNEL.name())) }
             if restore {
                 restore = false
                 if !writable || a.dirty {
-                    trouble = lang.backup_unsaved(zonu.CHANNEL.name())
+                    troubles.note(lang.backup_unsaved(zonu.CHANNEL.name()))
                 } else if zonu.restore.offer(source, mut a, recovery) {
                     retry = zonu.store.SaveRetry {}
                     loose = false
+                    let _ = troubles.saved(mut a)
+                    access.forget(mut r)
                     r.invalidate_all()
                     r.wake_now()
                 }
@@ -468,9 +474,8 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
             }
             // After saving, because the print dialog keeps everything waiting.
             zonu.handout.run(mut r, .Main, mut a)
-            if !trouble.is_empty() {
-                let text = std.mem.replace(mut trouble, "")
-                r.send(mut a, .Main, .Trouble { text: move text }, { mut a, move msg, mut c => a.update(move msg, mut c) })
+            if troubles.next(a, r.now_ns()) is .Some(text) {
+                if r.send(mut a, .Main, .Trouble { text: move text }, { mut a, move msg, mut c => a.update(move msg, mut c) }) { troubles.said(a) }
             }
         }
         if !zonu.UPDATE_KEY.is_empty() { zonu.updates.Up.cancel(std.u64.MAX) }

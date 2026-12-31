@@ -23,7 +23,8 @@ this page says how the parts work together and which rules hold.
 3. `App.update` changes the state. What has to happen outside is only noted there: `dirty` for saving, `rings` for sounds,
    `jobs` for the clipboard, printing and mail.
 4. `view/` draws the new state.
-5. `main.blood` works off the notes and saves.
+5. `main.blood` works off the notes and saves. `trouble.blood` decides which problem is said first: to-dos that aren't
+   being saved come before anything else.
 
 So nearly everything can be tested without a window, a disk or a clock. [data-format.md](data-format.md) says how to-dos are saved.
 
@@ -68,7 +69,7 @@ waiting for slides to settle while still following scrolling. `view/access.blood
 their states and useful groups, including only the active sheet when one is open. Long lists keep the nearby rows
 that the view draws. Moving focus brings the next rows into reach.
 
-`mac/access.m` keeps the same NSAccessibilityElement for a control until it disappears. It posts notifications
+`mac/access.m` keeps the same NSAccessibilityElement for a control until it disappears or a backup is restored. It posts notifications
 after installing the snapshot, and queues focus, press and menu requests for the next turn. The app handles them
 like keyboard input. AppKit sends hit tests and focus queries straight to the toolkit's Metal view. Before the first
 draw, that instance gets a subclass with no extra storage that forwards those two methods and the child list.
