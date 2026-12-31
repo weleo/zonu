@@ -1,0 +1,328 @@
+/// The card of the open to-do on its own, driven with a keyboard but no window.
+namespace zonu.card_view_tests
+
+const TODAY: i64 = 16779
+const WIDE: f32 = 640.0
+
+/// With the keys of the window around it.
+fn draw(a: zonu.App, mut v: ui.View<zonu.Msg>) {
+    v.stack("root", ui.Box { h: .Fill }) { mut v =>
+        v.row("frame", ui.Box { h: .Fill }) { mut v =>
+            v.stack("main", ui.Box { w: zonu.look.fixed(WIDE), h: .Fill }) { mut v =>
+                v.col("page", ui.Box { h: .Fill }) { mut v =>
+                    zonu.card_view.find_bar(a, mut v)
+                    v.col_at("place", a.place_key(), ui.Box { h: .Fill }) { mut v => v.scroll("rows", ui.Box { h: .Fill }) { mut v => zonu.card_view.row(a, mut v, WIDE) } }
+                }
+            }
+        }
+        zonu.popups.draw(a, mut v)
+    }
+    zonu.shortcuts.window(a, mut v)
+}
+
+fn settle(mut w: ui.Scene<zonu.Msg>, a: zonu.App) {
+    let shell = ui.FakeShell {}
+    for _ in 0..4 { w.step_with(a, mut shell, ui.OutlineText {}, draw) }
+}
+
+/// What `main` does between two messages, too: it gives the keyboard to the paper of the note.
+fn after(mut w: ui.Scene<zonu.Msg>, mut a: zonu.App) {
+    settle(mut w, a)
+    let pen = zonu.pen.Pen.new()
+    for _ in 0..3 {
+        let (paper, body) = (a.note_paper(), a.note_scroll())
+        pen.track(mut a.note, mut a.note_focus, paper, body, mut w)
+        w.invalidate()
+        settle(mut w, a)
+    }
+}
+
+fn press(mut w: ui.Scene<zonu.Msg>, mut a: zonu.App, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) {
+    w.input_with(mut a, .Key { key, mods }, draw, zonu.view_tests.on)
+    after(mut w, mut a)
+}
+
+fn click(mut w: ui.Scene<zonu.Msg>, mut a: zonu.App, id: ui.Id) {
+    w.input_with(mut a, .Activate { id }, draw, zonu.view_tests.on)
+    after(mut w, mut a)
+}
+
+/// A field takes the keyboard from the pointer.
+fn tap(mut w: ui.Scene<zonu.Msg>, mut a: zonu.App, id: ui.Id) {
+    w.invalidate()
+    settle(mut w, a)
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    for ev in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] { w.input_with(mut a, ev, draw, zonu.view_tests.on) }
+    after(mut w, mut a)
+}
+
+fn start(move t: zonu.Todo) -> zonu.App {
+    let b = zonu.Book.new()
+    b.next_id = 500
+    b.add(zonu.Todo { list: zonu.INBOX, created: TODAY * 1440, ..move t })
+    zonu.App { book: move b, today: TODAY, minute: TODAY * 1440 + 600, month: zonu.dates.first_of_month(TODAY) }
+}
+
+fn opened(mut a: zonu.App) -> ui.Scene<zonu.Msg> {
+    a.update(.Open { id: a.book.todos[0].id }, mut ui.Cmds.new<zonu.Msg>())
+    let w = ui.Scene.open<zonu.Msg>(1024, 1180.0, 1200.0)
+    w.prefer(.Instant)
+    after(mut w, mut a)
+    w
+}
+
+fn full() -> zonu.Todo {
+    zonu.Todo {
+        id: 0, list: zonu.INBOX, title: "Paint walls", note: "First line\nSecond line", due: .Some(TODAY), remind: .Some((TODAY + 1) * 1440 + 540)
+        steps: [zonu.Step { id: 100, title: "Tape", done: true }, zonu.Step { id: 101, title: "Roller" }]
+        comments: [zonu.Comment { id: 110, text: "Matt", at: TODAY * 1440 }], files: [zonu.File { id: 120, path: "/d/plan.pdf", name: "plan.pdf" }]
+    }
+}
+
+fn card(a: zonu.App) -> ui.Id { a.card_id() }
+
+test "Tab walks the card from top to bottom, and ⇧Tab the same way back" {
+    let a = start(full())
+    let w = opened(mut a)
+    w.input_with(mut a, .Focus { id: zonu.title_field(a) }, draw, zonu.view_tests.on)
+    after(mut w, mut a)
+    press(mut w, mut a, .Tab, ui.Mods { shift: true })
+    assert w.focused() == card(a).child("head").child("check")
+    let seen: Vec<ui.Id> = []
+    let y: f32 = 0.0
+    while seen.len() < 60 {
+        let id = w.focused()
+        if id.is_none() || seen.contains(id) { break }
+        let .Some(r) = w.rect_of(id) else { assert false; return }
+        // Controls on one line stand side by side.
+        assert r.y + r.h > y
+        y = std.f32.max(y, r.y)
+        seen.push(id)
+        press(mut w, mut a, .Tab)
+    }
+    for id in [zonu.title_field(a), a.note_paper(), zonu.new_step_row(a).child("field"), zonu.detail_body(a).child("p1").child("due"),
+        zonu.comment_field(a), card(a).child("foot").index(0).child("file"), card(a).child("foot").index(0).child("delete")] { assert seen.contains(id) }
+    // The card itself comes last, as every row is a stop.
+    assert seen[seen.len() - 2] == card(a).child("foot").index(0).child("delete") && seen[seen.len() - 1] == card(a)
+    // From the first control again.
+    for i in 0..seen.len() {
+        press(mut w, mut a, .Tab, ui.Mods { shift: true })
+        assert w.focused() == seen[seen.len() - 1 - i]
+    }
+}
+
+test "the arrow keys go from the title into the note and back, and keep their place on the line" {
+    let a = start(full())
+    let w = opened(mut a)
+    tap(mut w, mut a, zonu.title_field(a))
+    assert a.title.on && a.title.field.selection.caret == 11
+    press(mut w, mut a, .Down)
+    assert a.note_focus && w.focused() == a.note_paper()
+    // The letters of the title are larger, and the words of the note start further in.
+    let there = a.note.caret
+    assert there > 3 && there < 10 && a.note.is_empty()
+    press(mut w, mut a, .Down)
+    assert a.note.caret == there + 11
+    press(mut w, mut a, .Up)
+    assert a.note.caret == there
+    press(mut w, mut a, .Up)
+    assert a.title.on && w.focused() == zonu.title_field(a)
+    assert a.title.field.selection.is_empty() && a.title.field.selection.caret > 9
+    assert a.book.todos[0].note == "First line\nSecond line"
+    // ⇧ selects in the note and stays there.
+    press(mut w, mut a, .Down)
+    press(mut w, mut a, .Up, ui.Mods { shift: true })
+    assert a.note_focus && a.note.caret == 0
+}
+
+test "a button at the foot opens its field and gives it the keyboard" {
+    let a = start(zonu.Todo { id: 0, list: zonu.INBOX, title: "Paint" })
+    let w = opened(mut a)
+    let foot = card(a).child("foot").index(0)
+    assert w.rect_of(zonu.comment_field(a)) is .None && w.rect_of(zonu.detail_body(a).child("p1")) is .None
+    click(mut w, mut a, foot.child("steps"))
+    assert a.blank is .Some(b) && w.focused() == zonu.step_row(a, b.step.id).child("title")
+    assert a.book.todos[0].steps.is_empty()
+    for (key, kind) in [("start", zonu.DateKind.When), ("due", .Deadline)] {
+        click(mut w, mut a, foot.child(key))
+        // Its row is there as long as the picker is.
+        let row = zonu.date_row(a, kind)
+        assert a.popup == .Dates { at: row.bits } && w.focused() == zonu.date_field() && w.rect_of(row) is .Some(_)
+        press(mut w, mut a, .Escape)
+        assert a.popup is .None && a.open != 0 && w.rect_of(row) is .None && w.focused() == zonu.title_field(a)
+    }
+    click(mut w, mut a, foot.child("remind"))
+    assert a.panel is .Remind && a.book.todos[0].remind.is_some()
+    click(mut w, mut a, foot.child("comment"))
+    assert w.focused() == zonu.comment_field(a)
+    assert w.rect_of(foot.child("comment")) is .None && w.rect_of(foot.child("due")) is .Some(_)
+}
+
+test "Find has the keyboard, Return goes on, and Escape goes back to what was found" {
+    let a = start(full())
+    let w = opened(mut a)
+    a.update(.Card { act: .Find { act: .Open { swaps: true } } }, mut ui.Cmds.new<zonu.Msg>())
+    tap(mut w, mut a, zonu.find_field())
+    w.input_with(mut a, .Commit { text: "li" }, draw, zonu.view_tests.on)
+    after(mut w, mut a)
+    assert a.found().len() == 2 && a.card.find.at is .Some(h) && h.from == 6
+    assert w.rect_of(zonu.found_mark(a)) is .Some(_)
+    press(mut w, mut a, .Enter)
+    assert a.card.find.at is .Some(h) && h.from == 18
+    press(mut w, mut a, .Enter, ui.Mods { shift: true })
+    assert a.card.find.at is .Some(h) && h.from == 6 && w.focused() == zonu.find_field()
+    press(mut w, mut a, .Escape)
+    assert !a.card.find.on && a.open != 0 && w.focused() == a.note_paper() && a.note.span() == (6, 8)
+}
+
+test "accessibility of the card: what it is, that it is open, and what each control does" {
+    let a = start(full())
+    a.ax = true
+    let w = opened(mut a)
+    assert w.a11y.speak(card(a)).contains("To-do details") && w.a11y.speak(card(a)).contains("expanded")
+    assert w.a11y.speak(zonu.detail_body(a).child("p2").child("steps")).contains("1 of 2 completed")
+    assert w.a11y.speak(zonu.detail_body(a).child("p1").child("due")).contains("Due today")
+    assert w.a11y.speak(card(a).child("foot").index(0).child("file")).contains("File")
+    assert w.a11y.speak(card(a).child("head").child("side").child("star")).contains("Star")
+    a.update(.Card { act: .Find { act: .Open { swaps: false } } }, mut ui.Cmds.new<zonu.Msg>())
+    w.invalidate()
+    settle(mut w, a)
+    let look = ui.key("root").child("frame").child("main").child("page").child("find").child("sheet").child("look")
+    assert w.a11y.speak(look.child("next")).contains("Next match") && w.a11y.speak(look.child("next")).contains("dimmed")
+    assert w.a11y.speak(look.child("case")).contains("Match case")
+}
+
+test "a new to-do that isn't in the book has its card, and a long title and a long note fit into it" {
+    let a = start(zonu.Todo { id: 0, list: zonu.INBOX, title: "Paint" })
+    let w = opened(mut a)
+    a.update(.Card { act: .Insert { at: .Page } }, mut ui.Cmds.new<zonu.Msg>())
+    w.invalidate()
+    after(mut w, mut a)
+    assert a.book.todos.len() == 1 && w.rect_of(zonu.title_field(a)) is .Some(_)
+    let .Some(small) = w.rect_of(card(a)) else { assert false; return }
+    a.update(.Open { id: a.book.todos[0].id }, mut ui.Cmds.new<zonu.Msg>())
+    a.book.todos[0].note = "word ".repeat(400)
+    w.invalidate()
+    after(mut w, mut a)
+    let (.Some(box), .Some(paper)) = (w.rect_of(card(a)), w.rect_of(a.note_paper())) else { assert false; return }
+    assert box.h > small.h + 400.0 && std.f32.abs(box.w - WIDE) < 0.5
+    assert paper.x > box.x && paper.x + paper.w < box.x + box.w && paper.y + paper.h < box.y + box.h
+}
+
+// ---- Escape and the checklist ----
+
+fn words(a: zonu.App) -> Vec<str> { [s.title.clone() for s in a.book.todos[a.book.todo_ix(a.open) ?? 0].steps] }
+
+/// Sends `msg` and lets the keyboard follow, with what a field says when it gets it.
+fn send(mut w: ui.Scene<zonu.Msg>, mut a: zonu.App, move msg: zonu.Msg) {
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    a.update(move msg, mut cmds)
+    w.invalidate()
+    settle(mut w, a)
+    while cmds.pop() is .Some(c) { if c is .Focus { key } { w.input_with(mut a, .Focus { id: key }, draw, zonu.view_tests.on) } }
+    after(mut w, mut a)
+}
+
+fn mark(mut w: ui.Scene<zonu.Msg>, mut a: zonu.App, id: u64, how: zonu.How) { send(mut w, mut a, .StepFocus { id, grip: .Some(how) }) }
+
+/// What Escape still has to leave, innermost first.
+fn left(a: zonu.App) -> str {
+    let all = [("drag", a.step_drag.is_some()), ("popup", !(a.popup is .None)), ("mark", !a.title.marked.is_empty())
+        ("panel", !(a.panel is .None)), ("find", a.card.find.on), ("picks", a.checklist.picks.ids.len() == 2)]
+    std.text.join([x.0.clone() for x in all if x.1], " ")
+}
+
+test "Escape leaves the innermost thing first, then closes the card and keeps the changes" {
+    let a = start(full())
+    let w = opened(mut a)
+    mark(mut w, mut a, 100, .One)
+    mark(mut w, mut a, 101, .Toggle)
+    a.update(.Card { act: .Find { act: .Open { swaps: false } } }, mut ui.Cmds.new<zonu.Msg>())
+    a.update(.Panel { to: .Due }, mut ui.Cmds.new<zonu.Msg>())
+    a.update(.Popup { to: .Step { id: 100, x: 20.0, y: 20.0 } }, mut ui.Cmds.new<zonu.Msg>())
+    a.title.marked = "に"
+    a.update(.StepMove { drag: .Some(zonu.StepDrag { id: 100, dy: 40.0 }) }, mut ui.Cmds.new<zonu.Msg>())
+    w.invalidate()
+    after(mut w, mut a)
+    assert left(a) == "drag popup mark panel find picks"
+    for now in ["popup mark panel find picks", "mark panel find picks", "panel find picks", "find picks", "picks", ""] {
+        a.update(.Escape, mut ui.Cmds.new<zonu.Msg>())
+        assert left(a) == now && a.open != 0
+    }
+    assert words(a) == ["Tape", "Roller"]
+    w.invalidate()
+    after(mut w, mut a)
+    // From a field it is one key as well.
+    tap(mut w, mut a, zonu.step_field(a, 101))
+    w.input_with(mut a, .Commit { text: "s" }, draw, zonu.view_tests.on)
+    press(mut w, mut a, .Escape)
+    assert a.open == 0 && a.book.todos[0].steps[1].title == "Rollers"
+}
+
+test "marked subtasks move, are copied and are cut in the card, and the last one leaves the keyboard in the empty row" {
+    let a = start(full())
+    a.book.todos[0].steps.push(zonu.Step { id: 102, title: "Old brush", done: true, canceled: .Some(.Yes) })
+    let w = opened(mut a)
+    let cmd = ui.Mods { cmd: true }
+    mark(mut w, mut a, 100, .One)
+    mark(mut w, mut a, 101, .Range)
+    assert w.focused() == zonu.step_row(a, 101)
+    press(mut w, mut a, .Down, cmd)
+    assert words(a) == ["Old brush", "Tape", "Roller"]
+    press(mut w, mut a, .Char { ch: 'a' }, cmd)
+    a.jobs = []
+    press(mut w, mut a, .Char { ch: 'c' }, cmd)
+    assert a.jobs == [zonu.share.Job.Write { text: "- [ ] Old brush\n- [x] Tape\n- [ ] Roller" }]
+    assert a.checklist.picks.ids.len() == 3 && words(a).len() == 3
+    press(mut w, mut a, .Char { ch: 'x' }, cmd)
+    let .Some(cut) = a.checklist.cut.clone() else { assert false; return }
+    assert words(a).len() == 3
+    send(mut w, mut a, .StepDelete { id: 0, written: .Some(move cut) })
+    assert words(a).is_empty() && w.focused() == zonu.step_field(a, 0)
+    w.input_with(mut a, .Commit { text: "New" }, draw, zonu.view_tests.on)
+    after(mut w, mut a)
+    assert words(a) == ["New"]
+}
+
+test "a new to-do with nothing but pasted subtasks is kept, and one with only a blank row is not" {
+    let a = start(zonu.Todo { id: 0, list: zonu.INBOX, title: "Paint" })
+    let w = opened(mut a)
+    let was = a.book.clone()
+    for text in ["", "- [x] one\ntwo"] {
+        a.update(.Card { act: .Insert { at: .Page } }, mut ui.Cmds.new<zonu.Msg>())
+        w.invalidate()
+        after(mut w, mut a)
+        send(mut w, mut a, .Card { act: .Begin { what: .Steps } })
+        assert a.blank is .Some(b) && a.checklist.editing == .Some(b.step.id)
+        assert a.book == was
+        press(mut w, mut a, .Char { ch: 'v' }, ui.Mods { cmd: true })
+        let .Some(p) = std.mem.replace(mut a.checklist.read, .None) else { assert false; return }
+        if zonu.detail.paste_at(w, a, p, text.clone()) is .Some(m) { a.update(move m, mut ui.Cmds.new<zonu.Msg>()) }
+        let id = a.open
+        a.update(.Escape, mut ui.Cmds.new<zonu.Msg>())
+        assert a.open == 0
+        if text.is_empty() { assert a.book == was; continue }
+        let .Some(i) = a.book.todo_ix(id) else { assert false; return }
+        assert [(s.title.clone(), s.done) for s in a.book.todos[i].steps] == [("one", true), ("two", false)]
+        let ids = zonu.set_of([s.id for s in a.book.todos[i].steps])
+        assert ids.len() == 2 && !ids.contains(id) && a.book.todos[i].steps.all({ s => s.id < a.book.next_id })
+    }
+}
+
+test "replacing in marked subtasks keeps them marked, and a cut that was under way leaves them alone" {
+    let a = start(full())
+    let w = opened(mut a)
+    mark(mut w, mut a, 100, .One)
+    mark(mut w, mut a, 101, .Toggle)
+    a.update(.StepDelete { id: 0, cut: true }, mut ui.Cmds.new<zonu.Msg>())
+    let .Some(cut) = a.checklist.cut.clone() else { assert false; return }
+    for act in [zonu.find.Act.Open { swaps: true }, .Query { text: "e" }, .With { text: "é" }, .SwapAll] {
+        a.update(.Card { act: .Find { act: act.clone() } }, mut ui.Cmds.new<zonu.Msg>())
+    }
+    assert words(a) == ["Tapé", "Rollér"] && a.checklist.picks.ids.len() == 2
+    a.update(.StepDelete { id: 0, written: .Some(move cut) }, mut ui.Cmds.new<zonu.Msg>())
+    assert words(a).len() == 2
+    a.update(.Card { act: .Find { act: .Close } }, mut ui.Cmds.new<zonu.Msg>())
+    assert a.checklist.picks.ids.len() == 2
+}
