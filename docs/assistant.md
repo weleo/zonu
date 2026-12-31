@@ -6,7 +6,8 @@ as shown below.
 
 **What an assistant reads becomes part of its conversation.** Most assistants send that to the company that runs them, and may keep it.
 Zonu itself sends nothing anywhere. An assistant can read everything in the book: notes, comments, the Logbook and the Trash. Of
-attached files it only sees how many there are.
+attached files it only sees how many there are. While access is on, an assistant can also ask which rows you have selected
+in the window. Opening a card or project alone does not select it.
 
 ## Set up an app
 
