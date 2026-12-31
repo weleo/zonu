@@ -87,12 +87,15 @@ private func pasteboard(_ name: String) -> NSPasteboard { name.isEmpty ? .genera
 /// Copies for this Mac only, not for the clipboard shared with other devices, and asks clipboard managers not to keep it.
 /// `board` is empty but in tests.
 @c(sync_copy) public func copy(_ text: UnsafePointer<UInt8>, _ n: Int, _ board: UnsafePointer<UInt8>, _ b: Int) -> UInt32 {
-    let to = pasteboard(string(board, b)), hidden = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
-    to.prepareForNewContents(with: .currentHostOnly)
-    to.addTypes([.string, hidden], owner: nil)
-    guard to.setString(string(text, n), forType: .string) else { return 0 }
-    to.setString("", forType: hidden)
-    copied.withLock { $0 = (to.name, to.changeCount) }
+    // Publish one item with both marks already on it. Concealed asks for secrecy, Transient for no history.
+    let item = NSPasteboardItem()
+    guard item.setString("", forType: .init("org.nspasteboard.ConcealedType")),
+          item.setString("", forType: .init("org.nspasteboard.TransientType")),
+          item.setString(string(text, n), forType: .string) else { return 0 }
+    let to = pasteboard(string(board, b))
+    let count = to.prepareForNewContents(with: .currentHostOnly)
+    guard to.writeObjects([item]) else { return 0 }
+    copied.withLock { $0 = (to.name, count) }
     return 1
 }
 
