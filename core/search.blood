@@ -26,13 +26,26 @@ const COMMANDS: Vec<Command> = [
 pub struct Query {
     pub commands: Vec<Command>
     pub words: Vec<str>
-    /// The saved tag that is the whole search, with what carries it.
-    tagged: Option<zonu.command.TagFilter> = .None
+    /// The saved tags among the words, each with what carries it.
+    tags: Vec<Named> = []
+    only: Option<zonu.command.TagFilter> = .None
+}
+
+/// A saved tag that is searched for. Its name may be several words, each of which has a bit.
+struct Named {
+    bits: u64
+    /// More than one when only accents tell their names apart, and none of them is spelled as it was typed.
+    by: Vec<zonu.command.TagFilter>
 }
 
 pub fn read(text: str) -> Query {
     let q = Query { commands: [], words: [] }
-    for word in fold(text).split(" ") {
+    q.take(fold(text))
+    q
+}
+
+priv fn Query.take(mut q: Query, text: str) {
+    for word in text.split(" ") {
         if word.is_empty() { continue }
         // What isn't a command is a word like any other, "/usr/bin" for one.
         match command(word) {
@@ -40,22 +53,64 @@ pub fn read(text: str) -> Query {
             .None => q.words.push(word.clone())
         }
     }
+}
+
+/// A chip or script selects an ID. Typing the same text is an ordinary search, including notes.
+fn prepared(a: zonu.App, text: str) -> Query {
+    if a.query_tag != 0 && text == a.query && a.book.tag_ix(a.query_tag) is .Some(i) {
+        return Query { commands: [], words: [], only: .Some(zonu.command.tag_filter(a.book, zonu.command.saved_tag(a.book, i))) }
+    }
+    read_in(a.book, text)
+}
+
+/// The same, with "#" and the name of a saved tag also finding to-dos that don't have it in their title. The name counts
+/// as it is, with several words, spaces or even a command in it: "#phone call" is the tag "Phone call" rather than "Phone".
+fn read_in(b: zonu.Book, text: str) -> Query {
+    if b.tags.is_empty() || !text.contains("#") { return read(text) }
+    let q = Query { commands: [], words: [] }
+    let names = [fold(t.name) for t in b.tags]
+    let all = fold(text)
+    // The same text with its accents, in which the signs stand in the same order.
+    let plain = std.text.lower(text)
+    let (done, from, near): (u64, u64, u64) = (0, 0, 0)
+    while from < all.len() {
+        let .Ok(at) = try { std.text.find_from(all, "#", from)? } else { break }
+        let .Ok(there) = try { std.text.find_from(plain, "#", near)? } else { break }
+        from = at + 1
+        near = there + 1
+        // A damaged book can have another '#' inside the name we just consumed.
+        if at < done || at > 0 && all.byte(at - 1) != ' ' { continue }
+        let long: u64 = 0
+        for n in names { if n.len() > long && begins(all[from..], n) { long = n.len() } }
+        if long == 0 { continue }
+        q.take(all[done..at].clone())
+        let first = q.words.len()
+        done = from + long
+        for w in all[at..done].clone().split(" ") { if !w.is_empty() { q.words.push(w.clone()) } }
+        // Keep commands inside names literal, but build no membership index for ignored words.
+        if first >= 64 { continue }
+        let same = [i for i in 0..names.len() if names[i].len() == long && begins(all[from..], names[i])]
+        let exact = [i for i in same if begins(plain[near..], std.text.lower(b.tags[i].name))]
+        let bits: u64 = 0
+        for w in first..std.num.min(q.words.len(), 64) { bits = bits | 1u64 << w }
+        q.tags.push(Named { bits, by: [zonu.command.tag_filter(b, zonu.command.saved_tag(b, i)) for i in if exact.is_empty() { same } else { exact }] })
+    }
+    q.take(all[done..].clone())
     q
 }
 
-/// A chosen tag keeps its spelling. Only fall back to folding when there is no literal match.
-fn tag_index(b: zonu.Book, text: str) -> Option<u64> {
-    let line = text.trim()
-    if !line.starts_with("#") || b.tags.is_empty() { return .None }
-    let name = line[1..]
-    if b.tags.find_index({ t => t.name == name }) is .Some(i) { return .Some(i) }
-    let plain = fold(name)
-    b.tags.find_index({ t => fold(t.name) == plain })
-}
+/// Whether `name` stands at the start of `text` as a whole.
+priv fn begins(text: str, name: str) -> bool { text.starts_with(name) && (text.len() == name.len() || text.byte(name.len()) == ' ') }
 
-/// With "#" and the name of a saved tag as `text`, `q` also finds to-dos that don't have it in their title.
-fn Query.use_tag(mut q: Query, a: zonu.App, text: str) {
-    if tag_index(a.book, text) is .Some(i) { q.tagged = .Some(zonu.command.tag_filter(a.book, zonu.command.saved_tag(a.book, i))) }
+/// The saved tag that is the whole search. One that was chosen counts by its id, a typed one first as it is spelled.
+fn tag_index(a: zonu.App) -> Option<u64> {
+    if a.query_tag != 0 && a.book.tag_ix(a.query_tag) is .Some(i) { return .Some(i) }
+    let line = a.query.trim()
+    if !line.starts_with("#") || a.book.tags.is_empty() { return .None }
+    let name = line[1..]
+    if a.book.tags.find_index({ t => t.name == name }) is .Some(i) { return .Some(i) }
+    let plain = fold(name)
+    a.book.tags.find_index({ t => fold(t.name) == plain })
 }
 
 /// The command a folded word stands for, in whichever language it is typed.
@@ -146,7 +201,9 @@ fn whole_tag(text: str, word: str) -> bool {
 /// How far down the to-do one has to look until every word has turned up, or `.None`.
 fn rank(q: Query, t: zonu.Todo, mut room: std.bytes.Bytes) -> Option<u64> {
     let all = if q.words.len() >= 64 { std.u64.MAX } else { (1u64 << q.words.len()) - 1 }
-    let missing = left(q, t.title, all, mut room)
+    let missing = all
+    for x in q.tags { if x.by.any({ f => f.has(t) }) { missing = missing & ~x.bits } }
+    missing = left(q, t.title, missing, mut room)
     if missing == 0 { return .Some(0) }
     missing = left(q, t.note, missing, mut room)
     if missing == 0 { return .Some(1) }
@@ -168,15 +225,14 @@ pub struct Hit {
 
 @inline
 fn look(a: zonu.App, q: Query, t: zonu.Todo, open: bool, mut room: std.bytes.Bytes) -> Option<Hit> {
+    if q.only is .Some(f) && !f.has(t) { return .None }
     if !allowed(q, t, open, a.today) { return .None }
-    if q.tagged is .Some(f) && f.has(t) { return .Some(Hit { id: t.id, list: t.list, rank: 0, open }) }
     .Some(Hit { id: t.id, list: t.list, rank: rank(q, t, mut room)?, open })
 }
 
 /// Whether `text` finds anything at all.
 pub fn has_match(a: zonu.App, text: str) -> bool {
-    let q = read(text)
-    q.use_tag(a, text)
+    let q = prepared(a, text)
     let shelf = a.shelf()
     let room = std.bytes.Bytes.with_capacity(1024)
     for t in a.book.todos { if look(a, q, t, shelf.keeps(t), mut room) is .Some(_) { return true } }
@@ -186,8 +242,7 @@ pub fn has_match(a: zonu.App, text: str) -> bool {
 /// Everything `text` finds, best first: titles before notes, subtasks, comments and files, and among
 /// equals what is still open before what is done. No more than `most`.
 pub fn find(a: zonu.App, text: str, most: u64 = std.u64.MAX) -> Vec<Hit> {
-    let q = read(text)
-    q.use_tag(a, text)
+    let q = prepared(a, text)
     let shelf = a.shelf()
     let room = std.bytes.Bytes.with_capacity(1024)
     let all: Vec<Hit> = []
@@ -245,8 +300,7 @@ pub fn sections(a: zonu.App) -> Vec<zonu.Section> {
         }
         out[i].ids.push(h.id)
     }
-    let q = read(a.query)
-    q.use_tag(a, a.query)
+    let q = prepared(a, a.query)
     let projects = logged_projects(a, q)
     if !projects.is_empty() { projects.append_copy(logged); logged = move projects }
     if !logged.is_empty() { out.push(zonu.Section { title: a.lang.place(.Logbook), ids: move logged, to: .Some(.Logbook) }) }
