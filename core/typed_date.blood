@@ -1,0 +1,523 @@
+/// Reads what is typed into the When and Deadline pickers. Everything there is meant as a date, so beginnings of words
+/// count and what is unclear is offered as a choice. Titles go through the stricter `zonu.quick.parse`.
+namespace zonu.typed
+
+/// What the reader has to know about this person's Mac.
+@derive(Copy, Eq, Show)
+pub struct Ask {
+    pub now: zonu.dates.Now
+    pub lang: zonu.Lang = .En
+    /// "10-3" is 10 March and not 3 October.
+    pub day_first: bool = true
+    /// "9" may be in the evening, too.
+    pub half_day: bool = false
+    /// A deadline has no evening, no time and no "someday".
+    pub deadline: bool = false
+}
+
+/// One thing that the words can mean.
+@derive(Copy, Eq, Show)
+pub enum Hit {
+    /// `time` is in minutes since midnight.
+    Day { day: i64, evening: bool = false, time: Option<i64> = .None }
+    Someday
+}
+
+/// As many choices as fit under the field.
+pub const MOST: u64 = 6
+/// No choice is later than this: the last day of 2199.
+const LAST: i64 = 84005
+
+// ---- Words ----
+
+@derive(Copy, Eq)
+enum Is { Word, Number, Date, Clock, Plus }
+
+struct Token {
+    is: Is
+    low: str = ""
+    /// The number, the numbers of a date in the order they stand in, or the hour and the minute.
+    a: i64 = 0
+    b: i64 = 0
+    c: Option<i64> = .None
+    /// "3rd" and "3."
+    nth: bool = false
+    /// "09"
+    zero: bool = false
+    mark: u8 = 0
+}
+
+fn digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+fn number(text: str) -> Option<i64> {
+    if text.is_empty() || text.len() > 4 { return .None }
+    .Some((try std.num.parse_i64(text)).ok()?)
+}
+
+/// "jul9" and "17d" are two words each, "10-3" and "9:30" one. Nothing if a sign makes no sense in a date.
+fn split(text: str) -> Option<Vec<Token>> {
+    let out: Vec<Token> = []
+    // A space typed with ⌥ held down is U+00A0.
+    let s = std.text.lower(text).replace("’", "'").replace("\u{A0}", " ")
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if digit(b) {
+            let from = i
+            let ends: Vec<(u64, u64)> = []
+            let mark: u8 = 0
+            while true {
+                let start = i
+                while i < s.len() && digit(s.byte(i)) { i += 1 }
+                ends.push((start, i))
+                if ends.len() == 3 || i + 1 >= s.len() || !digit(s.byte(i + 1)) { break }
+                let m = s.byte(i)
+                if !(m == '-' || m == '/' || m == '.' || m == ':') || mark != 0 && m != mark { break }
+                mark = m
+                i += 1
+            }
+            let n: Vec<i64> = [number(s[e.0..e.1])? for e in ends]
+            let zero = s.byte(from) == '0'
+            if n.len() == 1 {
+                let nth = false
+                for tail in ["st", "nd", "rd", "th", "."] {
+                    if s[i..s.len()].starts_with(tail) && (i + tail.len() == s.len() || !letter(s.byte(i + tail.len()))) {
+                        nth = true
+                        i += tail.len()
+                        break
+                    }
+                }
+                out.push(Token { is: .Number, a: n[0], nth, zero })
+            } else if mark == ':' {
+                if n.len() > 2 || ends[1].1 - ends[1].0 != 2 { return .None }
+                out.push(Token { is: .Clock, a: n[0], b: n[1], zero })
+            } else {
+                // The dot behind "24.12."
+                if n.len() == 2 && mark == '.' && i < s.len() && s.byte(i) == '.' { i += 1 }
+                out.push(Token { is: .Date, a: n[0], b: n[1], c: if n.len() == 3 { .Some(n[2]) } else { .None }, zero, mark })
+            }
+            continue
+        }
+        if b == '+' { out.push(Token { is: .Plus }); i += 1; continue }
+        if letter(b) {
+            let from = i
+            while i < s.len() && (letter(s.byte(i)) || s.byte(i) == '\'' || s.byte(i) == '.' && i + 1 < s.len() && letter(s.byte(i + 1))) { i += 1 }
+            // "a.m." is "am".
+            let raw = s[from..i].clone()
+            out.push(Token { is: .Word, low: raw.replace(".", "") })
+            continue
+        }
+        if !(b == ' ' || b == ',' || b == '.' || b == '@') { return .None }
+        i += 1
+    }
+    .Some(move out)
+}
+
+/// Also every part of a letter such as ä.
+fn letter(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= 0x80 }
+
+/// How far a word is from the one it stands for. The lower, the further up its choice goes.
+const EXACT: u64 = 0
+const FOREIGN: u64 = 1
+const PART: u64 = 2
+const FAR_OFF: u64 = 4
+
+/// Which of `words` the word is or begins, each with its distance.
+fn fits(w: str, words: [str], short: [str], own: bool) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for i in 0..words.len() {
+        let brief = i < short.len() && short[i] == w
+        // "so" and "do" are ordinary words in English.
+        if words[i] == w || brief && (own || w.len() > 2) { out.push((i, if own { EXACT } else { FOREIGN })) }
+        else if brief || words[i].starts_with(w) { out.push((i, if own { PART } else { FAR_OFF })) }
+    }
+    out
+}
+
+/// The same in both languages, each word once.
+fn either(w: str, en: [str], en_short: [str], de: [str], de_short: [str], german: bool) -> Vec<(u64, u64)> {
+    let out = fits(w, en, en_short, !german)
+    for f in fits(w, de, de_short, german) {
+        if out.find_index({ x => x.0 == f.0 }) is .Some(i) { out[i].1 = std.num.min(out[i].1, f.1) } else { out.push(f) }
+    }
+    out
+}
+
+/// One letter alone says too little.
+fn weekdays(w: str, german: bool) -> Vec<(u64, u64)> {
+    if w.len() < 2 { return [] }
+    if w == "tues" { return [(1, EXACT)] }
+    if w == "weds" { return [(2, EXACT)] }
+    if w == "thur" || w == "thurs" { return [(3, EXACT)] }
+    either(w, zonu.quick.DAYS, zonu.quick.DAYS_SHORT, zonu.quick.TAGE, zonu.quick.TAGE_SHORT, german)
+}
+
+fn months(w: str, german: bool) -> Vec<(u64, u64)> {
+    if w.len() < 2 { return [] }
+    if w == "sept" { return [(8, EXACT)] }
+    either(w, zonu.quick.MONTHS, zonu.quick.MONTHS_SHORT, zonu.quick.MONATE, zonu.quick.MONATE_SHORT, german)
+}
+
+@derive(Copy, Eq)
+enum Unit { Day, Week, Month, Year, Hour, Minute }
+
+const UNITS: [Unit; 6] = [.Day, .Week, .Month, .Year, .Hour, .Minute]
+
+fn units(w: str, ask: Ask) -> Vec<(Unit, u64)> {
+    let found = either(w, ["days", "weeks", "months", "years", "hours", "minutes"], ["d", "w", "mo", "y", "h", "min"],
+        ["tage", "wochen", "monate", "jahre", "stunden", "minuten"], ["t", "w", "mo", "j", "std", "min"], ask.lang is .De)
+    // Their other endings.
+    if w == "tagen" { found.push((0, EXACT)) }
+    if w == "monaten" { found.push((2, EXACT)) }
+    if w == "jahren" { found.push((3, EXACT)) }
+    if w == "woche" { found[0].1 = EXACT }
+    [(UNITS[f.0], f.1) for f in found if !ask.deadline || f.0 < 4]
+}
+
+// ---- What they mean ----
+
+/// What was read up to the word `next`.
+@derive(Copy)
+struct Reading {
+    next: u64
+    cost: u64
+    hit: Hit
+}
+
+fn on(day: i64) -> Hit { .Day { day } }
+
+const FILLERS: [str; 12] = ["on", "by", "am", "bis", "the", "der", "den", "dem", "zum", "due", "until", "till"]
+
+struct Reader {
+    ask: Ask
+    t: Vec<Token>
+    today: i64
+    german: bool
+}
+
+fn Reader.word(r: Reader, i: u64) -> str { if i < r.t.len() && r.t[i].is is .Word { r.t[i].low.clone() } else { "" } }
+
+fn Reader.year(r: Reader, i: u64) -> Option<i64> {
+    if i < r.t.len() && r.t[i].is is .Number && r.t[i].a >= 1970 && r.t[i].a <= 2199 { .Some(r.t[i].a) } else { .None }
+}
+
+/// "today", "this evening", "nächste Woche". Words at the end may still be missing.
+fn Reader.phrases(r: Reader, at: u64, mut out: Vec<Reading>) {
+    let week = zonu.dates.next_week(r.today, r.ask.now.week_start)
+    let (month, year) = (zonu.dates.add_months(r.today, 1, 0), zonu.dates.add_months(r.today, 12, 0))
+    let evening = Hit.Day { day: r.today, evening: true }
+    let known: [(str, bool, Hit); 18] = [
+        ("today", false, on(r.today)), ("heute", true, on(r.today))
+        ("this evening", false, evening), ("tonight", false, evening), ("heute abend", true, evening)
+        ("tomorrow", false, on(r.today + 1)), ("morgen", true, on(r.today + 1))
+        ("day after tomorrow", false, on(r.today + 2)), ("übermorgen", true, on(r.today + 2))
+        ("next week", false, on(week)), ("nächste woche", true, on(week))
+        ("next month", false, on(month)), ("nächsten monat", true, on(month))
+        ("next year", false, on(year)), ("nächstes jahr", true, on(year))
+        ("someday", false, .Someday), ("some day", false, .Someday), ("irgendwann", true, .Someday)
+    ]
+    for k in known {
+        if r.ask.deadline && !(k.2 is .Day { evening: false, .. }) { continue }
+        let i = at
+        let cost: u64 = 0
+        let miss = false
+        for w in k.0.split(" ") {
+            if i == r.t.len() && i > at { cost += PART; break }
+            let f = fits(r.word(i), [w.clone()], [], k.1 == r.german)
+            if r.word(i).is_empty() || f.is_empty() { miss = true; break }
+            cost += f[0].1
+            i += 1
+        }
+        if !miss { out.push(Reading { next: i, cost, hit: k.2 }) }
+    }
+}
+
+/// Days of that weekday in the next such month, or in that of the year. `nth` is one of them, 0 for the last.
+fn Reader.weekday_in(r: Reader, wd: i64, month: i64, year: Option<i64>, nth: Option<i64>) -> Vec<i64> {
+    let this = year ?? zonu.dates.civil(r.today).year.to_i64()
+    for y in this..this + (if year is .Some(_) { 1 } else { 2 }) {
+        let first = zonu.dates.add_months(std.time.days_from_civil(std.time.Date { year: 2000, month: 1, day: 1 }), (y - 2000) * 12 + month - 1, 1)
+        let end = zonu.dates.add_months(first, 1, 0)
+        let start = first + (wd - zonu.dates.weekday(first) + 7) % 7
+        let all: Vec<i64> = [start + 7 * k for k in 0..5i64 if start + 7 * k < end]
+        let last = all[all.len() - 1]
+        match nth {
+            .None => {
+                let left = [d for d in all if d >= r.today]
+                if !left.is_empty() { return left }
+            }
+            .Some(n) => {
+                let day = if n == 0 { last } else { start + 7 * (n - 1) }
+                if day > last { if end > r.today { return [] } else { continue } }
+                if day >= r.today { return [day] }
+            }
+        }
+    }
+    []
+}
+
+/// "3rd", "third", "last" before a weekday. 0 stands for the last.
+fn Reader.ordinal(r: Reader, i: u64) -> Option<i64> {
+    if i >= r.t.len() { return .None }
+    let t = r.t[i]
+    if t.is is .Number { return if t.a >= 1 && t.a <= 5 { .Some(t.a) } else { .None } }
+    if !(t.is is .Word) { return .None }
+    if ["last", "letzte", "letzter", "letzten", "letztes"].any({ w => w == t.low }) { return .Some(0) }
+    for list in [["first", "second", "third", "fourth", "fifth"], ["erster", "zweiter", "dritter", "vierter", "fünfter"], ["ersten", "zweiten", "dritten", "vierten", "fünften"]] {
+        if list.find_index({ w => w == t.low }) is .Some(n) { return .Some(n.to_i64() + 1) }
+    }
+    .None
+}
+
+/// Whether a number among those words can be the day of a month.
+fn Reader.has_day(r: Reader, from: u64, to: u64) -> bool {
+    for t in r.t[from..to] { if t.is is .Date || !(t.is is .Word) && t.a <= 31 { return true } }
+    false
+}
+
+/// Weekdays, alone or with a month, and days of a month.
+fn Reader.named(r: Reader, at: u64, mut out: Vec<Reading>) {
+    // "3rd wed jul 2027", "last fri jul"
+    if r.ordinal(at) is .Some(n) {
+        for d in weekdays(r.word(at + 1), r.german) {
+            let i = if r.word(at + 2) == "of" || r.word(at + 2) == "im" { at + 3 } else { at + 2 }
+            if r.word(at + 1).is_empty() || r.word(i).is_empty() { continue }
+            for m in months(r.word(i), r.german) {
+                let year = r.year(i + 1)
+                for day in r.weekday_in(d.0.to_i64(), m.0.to_i64() + 1, year, .Some(n)) {
+                    out.push(Reading { next: if year is .Some(_) { i + 2 } else { i + 1 }, cost: d.1 + m.1, hit: on(day) })
+                }
+            }
+        }
+    }
+    let w = r.word(at)
+    if !w.is_empty() {
+        for d in weekdays(w, r.german) {
+            let wd = d.0.to_i64()
+            out.push(Reading { next: at + 1, cost: d.1, hit: on(zonu.quick.coming(wd, r.today)) })
+            // "wed jul": every one of them is a choice.
+            if !r.word(at + 1).is_empty() {
+                for m in months(r.word(at + 1), r.german) {
+                    let year = r.year(at + 2)
+                    for day in r.weekday_in(wd, m.0.to_i64() + 1, year, .None) {
+                        out.push(Reading { next: if year is .Some(_) { at + 3 } else { at + 2 }, cost: d.1 + m.1, hit: on(day) })
+                    }
+                }
+            }
+            // "Wed, 3 Oct" has to be a Wednesday.
+            let dates: Vec<Reading> = []
+            r.day_of_month(at + 1, mut dates)
+            r.numeric(at + 1, mut dates)
+            // "wed jul" was read above.
+            for x in dates { if r.has_day(at + 1, x.next) && x.hit is .Day { day, .. } && zonu.dates.weekday(day) == wd { out.push(Reading { cost: x.cost + d.1, ..x }) } }
+        }
+        let next = zonu.quick.NEXT.any({ x => x == w })
+        if next || ["this", "diesen", "dieser", "dieses"].any({ x => x == w }) {
+            for d in weekdays(r.word(at + 1), r.german) {
+                if r.word(at + 1).is_empty() { break }
+                let wd = d.0.to_i64()
+                let day = if next { zonu.quick.next_week(wd, r.today, r.ask.now.week_start) } else { zonu.quick.coming(wd, r.today - 1) }
+                out.push(Reading { next: at + 2, cost: d.1, hit: on(day) })
+            }
+        }
+    }
+    r.day_of_month(at, mut out)
+}
+
+/// "jul9", "9 jul 2027", "the 9th" and "aug", which begins on its first.
+fn Reader.day_of_month(r: Reader, at: u64, mut out: Vec<Reading>) {
+    if at >= r.t.len() { return }
+    let t = r.t[at]
+    if t.is is .Number {
+        if t.a < 1 || t.a > 31 { return }
+        let i = if r.word(at + 1) == "of" { at + 2 } else { at + 1 }
+        if !r.word(i).is_empty() {
+            for m in months(r.word(i), r.german) {
+                let year = r.year(i + 1)
+                if zonu.quick.month_day(m.0.to_i64() + 1, t.a, year, r.today) is .Some(day) {
+                    out.push(Reading { next: if year is .Some(_) { i + 2 } else { i + 1 }, cost: m.1, hit: on(day) })
+                }
+            }
+        }
+        if zonu.quick.next_nth(t.a, r.today) is .Some(day) { out.push(Reading { next: at + 1, cost: if t.nth { EXACT } else { PART }, hit: on(day) }) }
+        return
+    }
+    if !(t.is is .Word) { return }
+    for m in months(t.low, r.german) {
+        let month = m.0.to_i64() + 1
+        if at + 1 < r.t.len() && r.t[at + 1].is is .Number && r.t[at + 1].a <= 31 {
+            let year = r.year(at + 2)
+            if zonu.quick.month_day(month, r.t[at + 1].a, year, r.today) is .Some(day) {
+                out.push(Reading { next: if year is .Some(_) { at + 3 } else { at + 2 }, cost: m.1, hit: on(day) })
+            }
+            continue
+        }
+        let year = r.year(at + 1)
+        if zonu.quick.month_day(month, 1, year, r.today) is .Some(day) {
+            out.push(Reading { next: if year is .Some(_) { at + 2 } else { at + 1 }, cost: m.1, hit: on(day) })
+        }
+    }
+}
+
+/// "2027-07-09", "10-3" in the order of the Mac, and "24.12.", which is always the day first.
+fn Reader.numeric(r: Reader, at: u64, mut out: Vec<Reading>) {
+    if at >= r.t.len() || !(r.t[at].is is .Date) { return }
+    let t = r.t[at]
+    let (y, m, d): (Option<i64>, i64, i64) = if t.a > 99 {
+        let .Some(last) = t.c else { return }
+        (.Some(t.a), t.b, last)
+    } else {
+        let year: Option<i64> = if t.c is .Some(c) { .Some(if c < 100 { 2000 + c } else { c }) } else { .None }
+        if t.mark == '.' || r.ask.day_first { (year, t.b, t.a) } else { (year, t.a, t.b) }
+    }
+    if y is .Some(x) && (x < 1970 || x > 2199) { return }
+    if zonu.quick.month_day(m, d, y, r.today) is .Some(day) { out.push(Reading { next: at + 1, cost: EXACT, hit: on(day) }) }
+}
+
+/// "17d", "in four weeks" and "in fou", which can still become days, weeks, months or years.
+fn Reader.spans(r: Reader, at: u64) -> Vec<(u64, u64, i64, Unit)> {
+    let out: Vec<(u64, u64, i64, Unit)> = []
+    let ahead = r.word(at) == "in"
+    let i = if ahead { at + 1 } else { at }
+    if i >= r.t.len() { return out }
+    let counts: Vec<(i64, u64)> = []
+    let t = r.t[i]
+    if t.is is .Number && !t.nth && t.a >= 1 && t.a <= 999 { counts.push((t.a, EXACT)) }
+    if t.is is .Word {
+        if ["a", "an", "eine", "einem", "einer"].any({ w => w == t.low }) { counts.push((1, EXACT)) }
+        else { for n in either(t.low, zonu.quick.NUMBERS, [], zonu.quick.ZAHLEN, [], r.german) { counts.push((n.0.to_i64() + 1, n.1)) } }
+    }
+    for n in counts {
+        let w = r.word(i + 1)
+        if !w.is_empty() { for u in units(w, r.ask) { out.push((i + 2, n.1 + u.1, n.0, u.0)) } }
+        else if ahead && i + 1 == r.t.len() { for u in UNITS { if !(u is .Hour | .Minute) { out.push((i + 1, n.1 + PART, n.0, u)) } } }
+    }
+    out
+}
+
+fn after(day: i64, n: i64, u: Unit) -> i64 {
+    match u {
+        .Day => day + n
+        .Week => day + 7 * n
+        .Month => zonu.dates.add_months(day, n, 0)
+        .Year => zonu.dates.add_months(day, 12 * n, 0)
+        .Hour | .Minute => day
+    }
+}
+
+/// Everything a day can be called, with what is counted from it: "jul9 + 17d" and "17d from jul9".
+fn Reader.days(r: Reader, from: u64) -> Vec<Reading> {
+    let at = from
+    while FILLERS.any({ f => f == r.word(at) }) && at + 1 < r.t.len() { at += 1 }
+    let plain: Vec<Reading> = []
+    r.phrases(at, mut plain)
+    r.numeric(at, mut plain)
+    r.named(at, mut plain)
+    let out: Vec<Reading> = []
+    for x in plain {
+        out.push(x)
+        if x.next < r.t.len() && r.t[x.next].is is .Plus && x.hit is .Day { day, evening: false, .. } {
+            for s in r.spans(x.next + 1) { if !(s.3 is .Hour | .Minute) { out.push(Reading { next: s.0, cost: x.cost + s.1, hit: on(after(day, s.2, s.3)) }) } }
+        }
+    }
+    for s in r.spans(at) {
+        if s.3 is .Hour | .Minute {
+            let to = r.ask.now.later(s.2 * if s.3 is .Hour { 60 } else { 1 })
+            out.push(Reading { next: s.0, cost: s.1, hit: .Day { day: to / 1440, time: .Some(to % 1440) } })
+            continue
+        }
+        out.push(Reading { next: s.0, cost: s.1, hit: on(after(r.today, s.2, s.3)) })
+        if ["from", "after", "ab", "nach", "von"].any({ w => w == r.word(s.0) }) {
+            for x in r.days(s.0 + 1) {
+                if x.hit is .Day { day, evening: false, time: .None } { out.push(Reading { next: x.next, cost: s.1 + x.cost, hit: on(after(day, s.2, s.3)) }) }
+            }
+        }
+    }
+    out
+}
+
+// ---- Times ----
+
+/// What an hour can mean, the likelier first.
+struct Hours { next: u64, cost: u64, at: Vec<i64> }
+
+/// `alone` is true where no day stands before it.
+fn Reader.hours(r: Reader, from: u64, alone: bool) -> Vec<Hours> {
+    let out: Vec<Hours> = []
+    if r.ask.deadline { return out }
+    let led = ["at", "um", "gegen", "ab"].any({ w => w == r.word(from) })
+    let at = if led { from + 1 } else { from }
+    if at >= r.t.len() { return out }
+    let t = r.t[at]
+    if t.is is .Word {
+        for noon in ["noon", "midday", "mittag"] { if t.low == noon { out.push(Hours { next: at + 1, cost: EXACT, at: [720] }) } }
+        return out
+    }
+    let dotted = t.is is .Date && t.mark == '.' && t.c is .None && t.b < 60
+    if !(t.is is .Number && !t.nth || t.is is .Clock || dotted) { return out }
+    let m = if t.is is .Number { 0 } else { t.b }
+    if t.a > 23 || m > 59 { return out }
+    let cost = if dotted { PART } else if t.is is .Number && alone && !led { FAR_OFF } else { EXACT }
+    let mark = r.word(at + 1)
+    let late = ["p", "pm"].any({ w => w == mark })
+    if late || ["a", "am"].any({ w => w == mark }) {
+        if t.a >= 1 && t.a <= 12 { out.push(Hours { next: at + 2, cost: EXACT, at: [(t.a % 12 + if late { 12 } else { 0 }) * 60 + m] }) }
+        return out
+    }
+    let clear = ["uhr", "h", "o'clock", "oclock"].any({ w => w == mark })
+    let next = if clear { at + 2 } else { at + 1 }
+    let early = t.a % 12 * 60 + m
+    let both = r.ask.half_day && t.a >= 1 && t.a <= 12 && !t.zero && mark != "uhr"
+    out.push(Hours { next, cost: if clear { EXACT } else { cost }, at: if !both { [t.a * 60 + m] } else if t.a >= 7 && t.a < 12 { [early, early + 720] } else { [early + 720, early] } })
+    out
+}
+
+/// The hits with an hour on that day. One that is still to come goes before one that is over.
+fn Reader.with_hour(r: Reader, hit: Hit, hours: Hours) -> Vec<Hit> {
+    let .Day { day, evening, time: .None } = hit else { return [] }
+    let at = hours.at.clone()
+    // "tonight at 8"
+    if evening && at.any({ m => m >= 720 }) { at.retain { m => m >= 720 } }
+    let there = [m for m in at if day * 1440 + m > r.ask.now.minute]
+    let over = [m for m in at if day * 1440 + m <= r.ask.now.minute]
+    let out: Vec<Hit> = [.Day { day, evening, time: .Some(m) } for m in there]
+    for m in over { out.push(.Day { day, evening, time: .Some(m) }) }
+    out
+}
+
+/// The next time the clock shows them, the sooner first.
+fn Reader.next_hours(r: Reader, hours: Hours) -> Vec<Hit> {
+    let at = [if r.today * 1440 + m > r.ask.now.minute { r.today * 1440 + m } else { (r.today + 1) * 1440 + m } for m in hours.at]
+    at.sort_by({ (x: i64, y: i64) -> Ordering => x.cmp(y) })
+    [.Day { day: x / 1440, time: .Some(x % 1440) } for x in at]
+}
+
+/// What `text` can mean, the likeliest first. Nothing if it is no date, or one that is over.
+pub fn read(text: str, ask: Ask) -> Vec<Hit> {
+    // Bound normalization and token storage before working through a paste. Even twelve
+    // spelled-out date words with punctuation fit comfortably.
+    if text.len() > 512 { return [] }
+    let .Some(words) = split(text) else { return [] }
+    let n = words.len()
+    if n == 0 || n > 12 { return [] }
+    let r = Reader { ask, t: move words, today: ask.now.today(), german: ask.lang is .De }
+    let found: Vec<(u64, Hit)> = []
+    for x in r.days(0) {
+        if x.next == n { found.push((x.cost, x.hit)) }
+        for h in r.hours(x.next, false) { if h.next == n { for hit in r.with_hour(x.hit, h) { found.push((x.cost + h.cost, hit)) } } }
+    }
+    for h in r.hours(0, true) {
+        if h.next == n { for hit in r.next_hours(h) { found.push((h.cost, hit)) } }
+        else if !(r.t[0].is is .Number && h.next == 1) { for x in r.days(h.next) { if x.next == n { for hit in r.with_hour(x.hit, h) { found.push((x.cost + h.cost, hit)) } } } }
+    }
+    let order = [(found[i].0, i) for i in 0..found.len()]
+    order.sort_by({ (x: (u64, u64), y: (u64, u64)) -> Ordering => if x.0 == y.0 { x.1.cmp(y.1) } else { x.0.cmp(y.0) } })
+    let out: Vec<Hit> = []
+    for o in order {
+        let hit = found[o.1].1
+        if hit is .Day { day, .. } && (day < r.today || day > LAST) || out.any({ x => x == hit }) { continue }
+        out.push(hit)
+        if out.len() == MOST { break }
+    }
+    out
+}
