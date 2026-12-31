@@ -1,0 +1,156 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { setImmediate } from 'node:timers/promises'
+import { backend } from './testing/hosted.mjs'
+import { derive } from '../js/crypto.mjs'
+import { id, random } from '../js/wire.mjs'
+import * as api from '../js/api.mjs'
+
+const keys = await derive(random(16))
+const token = () => random(32).toBase64({ alphabet: 'base64url', omitPadding: true })
+const record = (size = 256, kind = 1) => ({ id: id(), kind, blob: new Uint8Array(size) })
+const sync = '/sync?since=0', stream = '/events?since=0'
+function send(handle, { path = sync, auth = keys.bearer, ip = '192.0.2.1',
+  headers = {}, method = 'POST', body = method === 'POST' ? api.push([]) : undefined, signal } = {}) {
+  return handle(new Request('https://sync.invalid/v1' + path, {
+    method, body, duplex: 'half', signal,
+    headers: { authorization: 'Bearer ' + auth, 'x-vercel-forwarded-for': ip, ...headers }
+  }))
+}
+async function status(request, expected) {
+  const response = await request
+  assert.equal(response.status, expected)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  if (expected >= 400) assert.equal(await response.text(), '')
+  return response
+}
+
+test('only the canonical token hash addresses books and neither provider receives the bearer', async () => {
+  const db = backend()
+  const sent = []
+  const serve = db.instance((url, init) => {
+    sent.push(JSON.stringify([url,init.headers,init.body]))
+    return db.request(url, init)
+  })
+  await status(send(serve, { body: api.push([record()]) }), 200)
+  assert.ok(sent.every(x => !x.includes(keys.bearer) && !x.includes('192.0.2.1')))
+  assert.ok(db.calls.every(call => call.name === keys.book))
+  assert.ok(sent.some(x => x.includes('book:' + keys.book)))
+  await status(send(serve, { auth: token() + '=' }), 401)
+  await status(send(serve, { ip: '192.0.2.1, 192.0.2.2' }), 503)
+  assert.equal(db.store.books.size, 1)
+})
+
+test('rotating tokens and spoofed XFF cannot bypass admission, deletion and address limits', async () => {
+  const db = backend({ creates: [1, 1/60], deletes: [1, 1/60] })
+  const a = db.instance(), b = db.instance()
+  const write = { body: api.push([record()]) }
+  const spoof = { auth: token(), headers: { 'x-forwarded-for': '192.0.2.2' } }
+  await status(send(a, write), 200)
+  await status(send(b, spoof), 200)
+  await status(send(b, { ...write, ...spoof }), 429)
+  const upload = { method: 'PUT', path: '/snapshots/' + id() + '/0', body: api.upload(record(256,2)) }
+  const denied = await status(send(b, { ...upload, ...spoof }), 429)
+  assert.equal(denied.headers.get('retry-after'), '60')
+  await status(send(b, { body: api.push([record()]) }), 200)
+  assert.equal(db.store.books.size, 1)
+  const del = { path: '/book', method: 'DELETE' }
+  await status(send(a, { ...del, ...spoof }), 204)
+  await status(send(b, { ...del, auth: token() }), 429)
+  assert.equal(db.store.books.size, 2)
+  const closed = db.instance(undefined, { ZONU_CLOSE_SIGNUPS: '1' })
+  await status(send(closed, { ...write, auth: token() }), 503)
+  await status(send(closed, write), 200)
+  const strict = backend({ ip: [1, 1] }).instance()
+  await status(send(strict, { auth: '' }), 401)
+  await status(send(strict, spoof), 429)
+})
+
+test('declared and streamed oversize requests stop before SQL, and a full page still progresses', async () => {
+  const db = backend(), serve = db.instance()
+  await status(send(serve, { headers: { 'content-length': '1048577' } }), 413)
+  let reads = 0
+  const body = new ReadableStream({ pull(c) { reads++; c.enqueue(new Uint8Array(65536)) } })
+  await status(send(serve, { body }), 413)
+  assert.ok(reads <= 18)
+  assert.equal(db.calls.length, 0)
+  const records = [262144,262144,262144,196608,32768,16384,8192,4096,2048,1024,512,256].map(n => record(n))
+  const bytes = api.push(records)
+  assert.ok(bytes.length > 1048500 && bytes.length <= api.MAX_BYTES)
+  await status(send(serve, { body: bytes }), 200)
+  const reply = await status(send(serve), 200)
+  const page = api.parseResponse(await reply.bytes(), 0n)
+  assert.ok(page.more)
+  assert.equal(page.records.length, records.length-1)
+  assert.ok(Math.max(...db.calls.flatMap(c => [c.in, c.out])) < 1450000)
+  const path = '/snapshots/' + id() + '/'
+  const chunk = api.upload(record(262144, 2))
+  await status(send(serve, { method: 'PUT', path: path+0, body: chunk }), 204)
+  await status(send(serve, { path: path+'commit', body: api.commit(page.head, 1, page.epoch) }), 204)
+  const got = await status(send(serve, { path: path+0, method: 'GET' }), 200)
+  assert.deepEqual(await got.bytes(), chunk)
+})
+
+test('deletion wins between admission check and first push', async () => {
+  const db = backend(), other = db.instance()
+  const serve = db.instance(async (url, init) => {
+    const res = await db.request(url,init)
+    if (url.endsWith('/sql') && db.calls.at(-1).status === 428)
+      await status(send(other, { path: '/book', method: 'DELETE' }), 204)
+    return res
+  })
+  await status(send(serve, { body: api.push([record()]) }), 410)
+  assert.deepEqual(db.store.load(keys.book), { deleted: true })
+})
+
+test('lost SQL response, concurrent replay and lost wake-up leave one committed edit', async () => {
+  const db = backend()
+  const write = { body: api.push([record()]) }
+  const lost = db.instance(async (url, init) => {
+    const res = await db.request(url,init)
+    if (url.endsWith('/sql') && db.calls.at(-1).status === 200) throw new Error('lost')
+    return res
+  })
+  await status(send(lost, write), 503)
+  assert.ok(!db.redis.calls.includes('PUBLISH'))
+  const replicas = Array.from({length:4}, () => db.instance())
+  const replies = await Promise.all(Array.from({length:64}, (_,i) => send(replicas[i%4], write)))
+  for (const reply of replies) assert.deepEqual(api.parseResponse(await reply.bytes(), 0n).acks, [1n])
+  const outage = db.instance((url,init) => init.body?.startsWith('["PUBLISH"')
+    ? new Response(null,{status:500}) : db.request(url,init))
+  await status(send(outage, { body: api.push([record()]) }), 200)
+  const reply = await send(replicas[0])
+  assert.equal(api.parseResponse(await reply.bytes(), 0n).head, 2n)
+  const down = db.instance(async () => new Response('private provider error', { status: 401 }))
+  await status(send(down, write), 503)
+})
+
+test('subscribe before reading, retain newer hints during head read, release on abort and timeout',
+  { timeout: 3000 }, async () => {
+    const db = backend({ streams: { book: 1, ip: 1 } })
+    const other = db.instance()
+    const serve = db.instance(async (url, init) => {
+      const res = await db.request(url,init)
+      if (url.endsWith('/sql')) {
+        assert.equal(db.redis.subscribers.size, 1)
+        await status(send(other, { body: api.push([record()]) }), 200)
+        await setImmediate()
+      }
+      return res
+    })
+    const abort = new AbortController()
+    const req = { path: stream, method: 'GET' }
+    const response = await status(send(serve, { ...req, signal: abort.signal }), 200)
+    const reader = response.body.getReader()
+    assert.equal(new TextDecoder().decode((await reader.read()).value), 'data: 1\n\n')
+    await status(send(other, { ...req, ip: '192.0.2.2' }), 429)
+    await status(send(other, { ...req, auth: token() }), 429)
+    abort.abort()
+    assert.ok((await reader.read()).done)
+    assert.equal(db.redis.subscribers.size, 0)
+    const short = backend({ duration: 10 })
+    const timed = await status(send(short.instance(), req), 200)
+    assert.equal(await timed.text(), ': open\n\n')
+    assert.equal(short.redis.subscribers.size, 0)
+    for (const group of short.redis.leases.values()) assert.equal(group.size, 0)
+  })
