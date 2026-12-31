@@ -126,8 +126,9 @@ test "saving over a file that is there neither keeps its permissions nor follows
     }
 }
 
-/// Counts how often the clipboard was emptied and how the camera was switched.
-layer Counted: Pair {
+/// Counts how often the clipboard was emptied and how the camera was switched, which `says` what mac/pair.swift would, or
+/// reads the number if that is more than 0.
+layer Counted(says: i64): Pair {
     let emptied: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     let camera: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     fn code(_text: [u8], mut _out: [u8]) -> u32 { 0 }
@@ -136,7 +137,11 @@ layer Counted: Pair {
     fn uncopy() { let _ = emptied.fetch_add(1, .Relaxed) }
     fn print(_words: [u8], _file: [u8]) -> u32 { 0 }
     fn scan(on: u32) { camera.store(on.to_u64(), .Relaxed) }
-    fn scanned(mut _out: [u8]) -> i64 { -3 }
+    fn scanned(mut out: [u8]) -> i64 {
+        let text = std.bytes.of_str(code_text(SECRET))
+        if says > 0 { for i in 0..text.len() { out[i] = text[i] } }
+        if says > 0 { text.len().to_i64() } else { says }
+    }
     fn frame(mut _out: [u8]) -> u32 { 0 }
 }
 
@@ -149,9 +154,9 @@ fn seen() -> i64 needs { Pair } {
 fn do_all(mut a: zonu.App, acts: Vec<zonu.sync_pane.Act>) { for x in acts { a.update(.Sync { act: x.clone() }, mut ui.Cmds.new<zonu.Msg>()) } }
 
 test "after a minute the clipboard is emptied, printing in vain doesn't count, and the camera goes off with its step" {
-    provide { std.sys.MemFs, ui.desktop.Host.Memory, Pretend(1), Counted } {
+    provide { std.sys.MemFs, ui.desktop.Host.Memory, Pretend(1), Counted(-3) } {
         let a = zonu.sync_shot.start(.En)
-        a.sync_hear(.Off)
+        a.sync_hear(0, .Off)
         let desk = zonu.sync.desk.Desk.new()
         do_all(mut a, [.Start, .First, .Understood])
         let _ = desk.turn(mut a, 5)
@@ -165,7 +170,8 @@ test "after a minute the clipboard is emptied, printing in vain doesn't count, a
         let _ = desk.turn(mut a, 60_000_000_005)
         let _ = desk.turn(mut a, 60_000_000_006)
         assert seen() == 10
-        do_all(mut a, [.Back, .Back, .Have])
+        a.update(.Settings { open: true }, mut ui.Cmds.new<zonu.Msg>())
+        do_all(mut a, [.Start, .Have])
         let _ = desk.turn(mut a, 60_000_000_007)
         assert seen() == 10
         do_all(mut a, [.Scan])
@@ -175,4 +181,30 @@ test "after a minute the clipboard is emptied, printing in vain doesn't count, a
         let _ = desk.turn(mut a, 60_000_000_009)
         assert seen() == 10
     }
+}
+
+/// The page after one turn with the camera on, which `says` this, and whether the camera is still on after that same turn.
+fn scanned_once(says: i64) -> (zonu.App, bool) {
+    let a = zonu.sync_shot.start(.En)
+    a.sync_hear(0, .Off)
+    let on = true
+    provide { std.sys.MemFs, ui.desktop.Host.Memory, Pretend(1), Counted(says) } {
+        let desk = zonu.sync.desk.Desk.new()
+        do_all(mut a, [.Start, .Have, .Scan])
+        let _ = desk.turn(mut a, 5)
+        on = seen() % 10 == 1
+    }
+    (move a, on)
+}
+
+test "the camera goes off in the same turn in which it read a number or was interrupted" {
+    let (a, still) = scanned_once(1)
+    assert !still && a.sync is .Some(p) && p.page is .Wait { what: .Look } && p.wishes.is_empty()
+    let (b, on) = scanned_once(-4)
+    assert !on && b.sync is .Some(q) && q.page is .Scan && q.camera is .Stopped
+    // Only somebody can start it again.
+    do_all(mut b, [.Scan])
+    assert b.sync is .Some(r) && r.camera is .Starting && r.wishes == [.Camera { on: true }]
+    let (_, runs) = scanned_once(-3)
+    assert runs
 }

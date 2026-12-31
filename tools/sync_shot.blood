@@ -8,14 +8,16 @@ pub const NUMBER: str = "CAM1 KVDC 8YQW 5VNM BB3W 94W7 KMJ4"
 
 pub enum Do {
     Act { act: zonu.sync_pane.Act }
-    /// As the thread that syncs would say it.
+    /// As the thread that syncs would answer the last order.
     Hear { news: zonu.sync.seam.News }
     Step { step: zonu.sync.Step }
-    /// The same for the number that is being looked up.
-    Found { todos: Option<u64> }
+    /// This Mac has no to-dos.
+    Bare
     Type { text: str }
     See { seen: zonu.sync_pane.Seen }
     Camera { camera: zonu.sync_pane.Camera }
+    /// The next step, but this Mac can't make a number.
+    Fail
     /// From the start: before anything is heard, with sync off, or on.
     Open
     Off
@@ -48,8 +50,8 @@ pub fn scenes() -> Vec<(str, Vec<Do>)> {
         ("18-scan-another-code", [.See { seen: .Code { text: "https://example.com" } }])
         ("19-scan-not-allowed", [.Act { act: .Back }, .Act { act: .Scan }, .Camera { camera: .Denied }])
         ("20-looking-up", [.Act { act: .Back }, .Type { text: NUMBER.clone() }, .Act { act: .Continue }])
-        ("21-nothing-there", [.Found { todos: .None }])
-        ("22-join-counts", [.Act { act: .Back }, .Act { act: .Continue }, .Found { todos: .Some(120) }])
+        ("21-nothing-there", [.Hear { news: .Nothing }])
+        ("22-join-counts", [.Act { act: .Back }, .Act { act: .Continue }, .Hear { news: .Found { todos: 120 } }])
         ("23-up-to-date", [.On { ago: 0 }, .Step { step: .Done }])
         ("24-syncing", [.On { ago: 4 }, .Step { step: .On }])
         ("25-offline", [.On { ago: 180 }, .Step { step: .Later { status: 0, wait_s: 0 } }])
@@ -74,13 +76,23 @@ pub fn scenes() -> Vec<(str, Vec<Do>)> {
         ("44-leave", [.Act { act: .Leave }])
         ("45-leave-turn-off", [.Act { act: .Ask { what: .Off } }])
         ("46-leave-delete", [.Act { act: .Back }, .Act { act: .Ask { what: .Erase } }])
-        ("47-leave-failed", [.Act { act: .Sure }, .Hear { news: .Unleft }])
+        ("47-leave-failed", [.Act { act: .Sure { what: .Erase } }, .Hear { news: .Unleft }])
         ("48-keychain-locked", [.Open, .Hear { news: .Locked }])
+        ("49-join-nothing-there-yet", [.Off, .Act { act: .Start }, .Act { act: .Have }, .Type { text: NUMBER.clone() }, .Act { act: .Continue }, .Hear { news: .Found { todos: 0 } }])
+        ("50-join-nothing-here-yet", [.Bare, .Act { act: .Back }, .Act { act: .Continue }, .Hear { news: .Found { todos: 120 } }])
+        ("51-join-both-empty", [.Act { act: .Back }, .Act { act: .Continue }, .Hear { news: .Found { todos: 0 } }])
+        ("52-trying-again", [.On { ago: 180 }, .Step { step: .Later { status: 422, wait_s: 0 } }, .Act { act: .Retry }])
+        ("53-rate-limited-tomorrow", [.Step { step: .Later { status: 429, wait_s: 86_400 } }])
+        ("54-rate-limited-seconds", [.Step { step: .Later { status: 429, wait_s: 5 } }])
+        ("55-another-server", [.Step { step: .Later { status: 302, wait_s: 0 } }])
+        ("56-server-full", [.Step { step: .Later { status: 507, wait_s: 0 } }])
+        ("57-scan-stopped", [.Off, .Act { act: .Start }, .Act { act: .Have }, .Act { act: .Scan }, .Camera { camera: .Stopped }])
+        ("59-no-new-number", [.Off, .Act { act: .Start }, .Act { act: .First }, .Fail])
     ]
 }
 
 /// The ones that are drawn in German too. The rest is measured by view/sync_pane_tests.blood.
-const GERMAN: [str; 12] = ["01-", "02-", "03-", "04-", "13-", "22-", "23-", "31-", "32-", "42-", "44-", "46-"]
+const GERMAN: [str; 16] = ["01-", "02-", "03-", "04-", "13-", "22-", "23-", "31-", "32-", "42-", "44-", "46-", "49-", "52-", "53-", "57-"]
 
 /// The number is always the same. Nothing is encrypted here.
 pub layer Steady: zonu.sync.Vault {
@@ -107,6 +119,9 @@ pub layer Stage(loaded: bool): zonu.sync.Pair needs { zonu.sync.PairShim } {
     fn frame(mut _out: [u8]) -> u32 { 0 }
 }
 
+/// Says something as the answer to the last order.
+pub fn answer(mut a: zonu.App, news: zonu.sync.seam.News) { if a.sync is .Some(p) { a.sync_hear(p.turn, news) } }
+
 /// Plays one thing, and lets the desk grant what comes of it. Files are only written in memory.
 pub fn play(mut a: zonu.App, mut desk: zonu.sync.desk.Desk, what: Do) needs { zonu.sync.Pair } {
     provide { std.sys.MemFs, ui.desktop.Host.Memory, Steady } {
@@ -114,13 +129,19 @@ pub fn play(mut a: zonu.App, mut desk: zonu.sync.desk.Desk, what: Do) needs { zo
         ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some(["picture.png"]))
         match what {
             .Open => a.sync = zonu.sync_pane.open(true)
-            .Off => { a.sync = zonu.sync_pane.open(true); a.sync_hear(.Off) }
-            .On { ago } => { a.sync = zonu.sync_pane.open(true); a.sync_hear(.Running { synced: .Some(a.minute - ago) }) }
+            .Off => { a.sync = zonu.sync_pane.open(true); answer(mut a, .Off) }
+            .On { ago } => { a.sync = zonu.sync_pane.open(true); answer(mut a, .Running { synced: .Some(a.minute - ago) }) }
             .Act { act } => a.update(.Sync { act: act.clone() }, mut ui.Cmds.new<zonu.Msg>())
-            .Hear { news } => a.sync_hear(news)
-            .Step { step } => a.sync_hear(.Step { step })
-            // Each number that is looked up has its own turn.
-            .Found { todos } => for turn in 1..4u64 { a.sync_hear(if todos is .Some(n) { .Found { turn, todos: n } } else { .Nothing { turn } }) }
+            .Hear { news } => answer(mut a, news)
+            .Step { step } => answer(mut a, .Step { problem: zonu.sync.seam.Problem { step }, at_s: a.minute * 60 })
+            .Bare => a.book.todos.clear()
+            .Fail => {
+                a.update(.Sync { act: .Understood }, mut ui.Cmds.new<zonu.Msg>())
+                let .Some(p) = std.mem.replace(mut a.sync, .None) else { return }
+                p.wishes.clear()
+                p.fresh(.None, .None)
+                a.sync = .Some(move p)
+            }
             .Type { .. } | .See { .. } | .Camera { .. } => {
                 let .Some(p) = std.mem.replace(mut a.sync, .None) else { return }
                 match what {
