@@ -44,18 +44,18 @@ test "the preview follows every change" {
     let d = plan(book(zonu.Todo { id: 1, list: zonu.INBOX, title: "Water" }), .Todo { id: 1 })
     change(mut d, [.Weekday { day: 0 }, .Weekday { day: 3 }, .Weekday { day: 0 }])
     assert said(d) == "every week on Mon: 4 11 18"
-    change(mut d, [.N { n: 2 }, .Add, .Deadline { on: true }, .Early { days: 1 }])
+    change(mut d, [.N { n: 2 }, .Weekday { day: 1 }, .Deadline { on: true }, .Early { days: 1 }])
     assert said(d) == "every 2 weeks on Mon and Tue: 3/4 4/5 17/18"
     // A day that the rule doesn't name takes the rule along.
     change(mut d, [.Day { day: TODAY + 6 }])
     assert said(d) == "every 2 weeks on Tue and Wed: 5/6 18/19 19/20"
-    change(mut d, [.Deadline { on: false }, .Every { every: .Month }, .Put { at: 0, on: .Day { day: 0 } }])
+    change(mut d, [.Deadline { on: false }, .Every { every: .Month }, .Date { day: 0 }, .Date { day: 6 }])
     assert said(d) == "every 2 months on the last day: 0 59 120"
     change(mut d, [.Ends { ends: .After { left: 2 } }])
     assert said(d) == "every 2 months on the last day: 0 59"
     change(mut d, [.Ends { ends: .On { day: TODAY - 1 } }])
     assert !d.is_ready(TODAY)
-    change(mut d, [.From { from: .Completion }, .Remove { at: 0 }, .Ends { ends: .After { left: 0 } }])
+    change(mut d, [.From { from: .Completion }, .Date { day: 3 }, .Ends { ends: .After { left: 0 } }])
     assert said(d) == "2 months after completion: 0" && d.ends is .Never && d.is_ready(TODAY)
 }
 
@@ -63,16 +63,15 @@ test "saving makes a template and leaves the to-do as its first copy" {
     let b = book(zonu.Todo { id: 1, list: zonu.INBOX, title: "Water", note: "Slowly" })
     let d = plan(b, .Todo { id: 1 })
     change(mut d, [.Day { day: TODAY + 1 }, .Remind { at: .Some(480) }])
-    let id = b.save_repeat(d, TODAY, NOW) ?? 0
+    let id = b.save_repeat(d, "", false, TODAY, NOW) ?? 0
     let t = b.todos[0]
     assert t.id == 1 && t.note == "Slowly" && t.template == .Some(id) && t.when == .Some(.Day { day: TODAY + 1 })
     assert t.remind == .Some((TODAY + 1) * 1440 + 480) && t.repeat is .None
     // The copy opens the dialog of its template, which shows the one after it.
     assert said(plan(b, .Todo { id: 1 })) == "every week on Fri: 8 15 22"
     let new = plan(b, .New { list: zonu.INBOX })
-    assert !new.is_ready(TODAY)
-    new.title = " Pay\nrent "
-    assert b.save_repeat(new, TODAY, NOW) is .Some(_) && b.templates.todos.len() == 2
+    assert b.save_repeat(new, " ", false, TODAY, NOW) is .None
+    assert b.save_repeat(new, " Pay\nrent ", false, TODAY, NOW) is .Some(_) && b.templates.todos.len() == 2
     assert b.todos.any({ x => x.title == "Pay rent" && x.template is .Some(_) })
 }
 
@@ -80,7 +79,7 @@ test "a to-do that repeats by itself gets a template only when it is saved here"
     let b = book(zonu.Todo { id: 1, list: zonu.INBOX, title: "Rent", due: .Some(TODAY), repeat: .Some(zonu.Repeat { every: .Month, anchor: 31 }) })
     let d = plan(b, .Todo { id: 1 })
     assert said(d) == "every month on the 31st: 0/0 31/31 59/59" && b.templates.todos.is_empty()
-    assert b.save_repeat(d, TODAY, NOW) is .Some(_) && b.todos.len() == 1
+    assert b.save_repeat(d, "", false, TODAY, NOW) is .Some(_) && b.todos.len() == 1
     assert b.todos[0].repeat is .None && b.todos[0].due == .Some(TODAY)
 }
 
@@ -88,7 +87,7 @@ test "a template keeps its place unless its days change" {
     let b = book(zonu.Todo { id: 1, list: zonu.INBOX, title: "Water" })
     let first = plan(b, .Todo { id: 1 })
     change(mut first, [.Day { day: TODAY }])
-    let id = b.save_repeat(first, TODAY, NOW) ?? 0
+    let id = b.save_repeat(first, "", false, TODAY, NOW) ?? 0
     let s = b.series(id) ?? zonu.repeat.begin(zonu.Repeat { every: .Day }, zonu.Rule {}, 0)
     // The next one, moved by itself from next Thursday to Saturday, and the series on pause.
     s.move_next(TODAY + 9)
@@ -96,7 +95,7 @@ test "a template keeps its place unless its days change" {
     b.set_series(id, s.clone())
     let d = plan(b, .Template { id })
     assert d.series(TODAY) == s
-    assert b.save_repeat(d, TODAY, NOW) == .Some(id) && b.series(id) == .Some(s.clone())
+    assert b.save_repeat(d, "", false, TODAY, NOW) == .Some(id) && b.series(id) == .Some(s.clone())
     change(mut d, [.Ends { ends: .After { left: 2 } }])
     assert said(d) == "every week on Thu: 9 14"
     // Another rule starts afresh from its next day, and the pause stays.
@@ -110,15 +109,41 @@ test "after completion a template waits for its copy" {
     let b = book(zonu.Todo { id: 1, list: zonu.INBOX, title: "Filter" })
     let d = plan(b, .Todo { id: 1 })
     change(mut d, [.From { from: .Completion }, .Deadline { on: true }, .Early { days: 10 }])
-    let id = b.save_repeat(d, TODAY, NOW) ?? 0
+    let id = b.save_repeat(d, "", false, TODAY, NOW) ?? 0
     let e = plan(b, .Template { id })
     assert said(e) == "a week after completion: " && e.is_ready(TODAY)
     // Changed while it waits, it still comes only when the copy is done, and not before that day.
     change(mut e, [.N { n: 2 }])
-    let _ = b.save_repeat(e, TODAY, NOW)
+    let _ = b.save_repeat(e, "", false, TODAY, NOW)
     let _ = b.repeat_until(TODAY, NOW, Set.new<u64>())
     assert b.todos.len() == 1 && b.series(id) is .Some(s) && s.next is .None
     b.todos[0].set_state(.Done { at: NOW })
     let _ = b.repeat_until(TODAY, NOW, Set.new<u64>())
     assert b.series(id) is .Some(s2) && s2.next == .Some(TODAY + 4)
+}
+
+test "the days of a month or year are what is lit in the dialog" {
+    let d = plan(book(zonu.Todo { id: 1, list: zonu.INBOX, title: "Water" }), .Todo { id: 1 })
+    change(mut d, [.Every { every: .Month }, .Weekdays { on: true }, .Nth { nth: 0 }, .Nth { nth: 5 }, .Weekday { day: 0 }])
+    assert said(d) == "every month on the last Monday and last Thursday: 0 25 28"
+    change(mut d, [.Weekdays { on: false }, .Date { day: 1 }])
+    assert said(d) == "every month on the 1st and 31st: 0 1 31"
+    change(mut d, [.Every { every: .Year }, .Month { month: 2 }, .Date { day: 0 }, .Date { day: 31 }])
+    assert said(d) == "every year on the last day of February and last day of December: 0 59 365"
+}
+
+test "another day for the next one asks whether the rest move along" {
+    let b = book(zonu.Todo { id: 1, list: zonu.INBOX, title: "Water" })
+    let id = b.save_repeat(plan(b, .Todo { id: 1 }), "", false, TODAY, NOW) ?? 0
+    let d = plan(b, .Template { id })
+    change(mut d, [.Day { day: TODAY + 9 }])
+    assert d.hop == .Some(TODAY + 9)
+    let c = b.clone()
+    let _ = c.save_repeat(d, "", true, TODAY, NOW)
+    assert said(plan(c, .Template { id })) == "every week on Thu: 9 14 21"
+    let _ = b.save_repeat(d, "", false, TODAY, NOW)
+    assert said(plan(b, .Template { id })) == "every week on Sat: 9 16 23"
+    // With another rule there is nothing to ask.
+    change(mut d, [.N { n: 2 }])
+    assert d.hop is .None
 }
