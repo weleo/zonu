@@ -36,6 +36,9 @@ pub enum Popup {
     AppMenu { x: f32, y: f32 }
     /// The calendar for the new to-do.
     When { page: zonu.PlanPage }
+    /// The picker for a start day or a deadline, and the question before a reminder is lost. See core/dating.blood.
+    Dates { at: u64 }
+    DateAsk
     Scenes
     /// The menu of a smart list in the window with the settings.
     Shown { place: zonu.Place }
@@ -116,6 +119,8 @@ pub struct App {
     pub clocks: zonu.dates.Change = zonu.dates.Change {}
     /// The day weeks start on where this Mac is set up for, 0 for Monday to 6 for Sunday. Also set by `main`.
     pub system_week: i64 = 0
+    /// 1 if dates begin with the day here, plus 2 for a clock of twelve hours. Also set by `main`.
+    pub date_style: u32 = 1
 
     pub place: zonu.Place = .List { id: zonu.INBOX }
     pub query: str = ""
@@ -144,6 +149,17 @@ pub struct App {
     pub plan: Option<zonu.Plan> = .None
     /// The plan as it was when the calendar opened, for Cancel.
     pub plan_was: zonu.PlanWas = zonu.PlanWas {}
+    /// The start chosen for it, apart from the plan.
+    pub draft_dates: zonu.Dates = zonu.Dates {}
+    pub dates: Option<zonu.DatePick> = .None
+    /// Where the view is that the picker belongs to. Filled in by `main`, which knows where things are.
+    pub date_rect: Option<ui.Rect> = .None
+    pub date_ask: Option<zonu.DateAsk> = .None
+    /// What has left the Inbox while it was on screen, and what was in it before. See core/departed.blood.
+    pub departed: Vec<u64> = []
+    pub inbox_was: Option<Vec<u64>> = .None
+    /// The last day whose arrivals in Today were marked. See core/arrivals.blood.
+    pub arrived: Option<i64> = .None
     pub step_draft: str = ""
     pub comment_draft: str = ""
     pub title: zonu.title.Title = zonu.title.Title {}
@@ -262,6 +278,7 @@ pub struct App {
 pub enum Msg {
     Keys { act: zonu.keys.Edit }
     MenuKey { item: zonu.menu.Item }
+    Dates { act: zonu.DateAct }
     Tick
     /// Something was chosen in the notification of a reminder.
     Notice { id: u64, at: i64, created: i64 = 0, act: zonu.NoticeAct }
@@ -469,6 +486,8 @@ pub struct Section {
     pub ids: Vec<u64>
     /// Where a click on the title leads.
     pub to: Option<zonu.Place> = .None
+    /// Before the title.
+    pub symbol: str = ""
 }
 
 /// Shown as still open: not done, or done so recently that the tick is still being enjoyed.
@@ -553,7 +572,7 @@ fn App.show(mut a: zonu.App, id: u64) {
 
 /// Navigating away would discard work in progress.
 pub fn App.has_draft(a: zonu.App) -> bool {
-    a.card.fresh is .Some(f) && !f.kept || !a.draft.is_empty() || a.plan.is_some() || !a.comment_draft.is_empty() || !a.step_draft.is_empty() ||
+    a.card.fresh is .Some(f) && !f.kept || !a.draft.is_empty() || a.plan.is_some() || a.draft_dates.when.is_some() || !a.comment_draft.is_empty() || !a.step_draft.is_empty() ||
         !a.title.marked.is_empty() || !a.note.mark.is_empty() || a.blank.is_some()
 }
 
@@ -567,18 +586,22 @@ pub fn App.go(mut a: zonu.App, to: zonu.Place) {
     a.draft_star = false
     a.draft_plain = false
     a.plan = .None
+    a.draft_dates = zonu.Dates {}
     a.lingering = []
+    a.departed = []
+    a.inbox_was = .None
     a.clear_picks()
     a.show(0)
 }
 
 /// Makes a to-do of what was typed, for the add bar and Quick Add alike.
-fn App.put_new(mut a: zonu.App, move p: zonu.quick.Parsed, starred: bool, place: zonu.Place) -> u64 {
+fn App.put_new(mut a: zonu.App, move p: zonu.quick.Parsed, starred: bool, place: zonu.Place, start: zonu.Dates = zonu.Dates {}) -> u64 {
     let t = zonu.Todo { id: 0, list: zonu.INBOX, title: move p.title, created: a.minute, starred, due: p.due, remind: p.remind }
     let id = a.book.add(move t)
     let at = if a.book.prefs.add_on_top { 0u64 } else { a.book.todos.len() - 1 }
     a.book.place_new(at, place, a.today, a.lang)
     if p.repeat is .Some(r) { a.book.set_repeat(id, .Some(r), a.today) }
+    a.start_new(id, start)
     if a.ax { a.speech = zonu.ax_words.added(a.lang, a.book, id) }
     a.hear(.Added)
     a.dirty = true
@@ -590,7 +613,7 @@ priv fn App.add(mut a: zonu.App) {
     let p = a.draft_parsed()
     if p.title.is_empty() { return }
     let plan = a.draft_plan()
-    a.put_new(zonu.quick.Parsed { title: move p.title, due: plan.due, repeat: plan.repeat, remind: plan.remind }, a.draft_star, a.place)
+    a.put_new(zonu.quick.Parsed { title: move p.title, due: plan.due, repeat: plan.repeat, remind: plan.remind }, a.draft_star, a.place, std.mem.replace(mut a.draft_dates, zonu.Dates {}))
     a.draft = ""
     a.draft_star = false
     a.draft_plain = false
@@ -645,7 +668,9 @@ priv fn App.respond(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.
     let follow = !a.focused_row.is_none() && zonu.rows.may_remove(msg)
     let rows = if a.cursor == 0 && !follow { [] } else { a.visible() }
     let before: zonu.Popup = if !(a.popup is .None) && zonu.dismisses_sheet(msg) { a.popup } else { .None }
+    a.watch_inbox()
     a.handle(move msg, mut cmds)
+    if a.dirty { a.note_departed() }
     if a.popup is .None && !(before is .None) { a.after_sheet(before, mut cmds) }
     a.keep_picks(rows)
     if follow { zonu.rows.after_change(mut a, rows, mut cmds) }
@@ -660,6 +685,8 @@ pub fn App.type_in(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
 priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Msg>) {
     match move msg {
         .Tick => {
+            a.arrivals()
+            a.saw_today()
             for title in a.ring_due() { a.say(a.lang.said_reminder(title), .None, mut cmds) }
         }
         .Notice { id, at, created, act } => {
@@ -980,6 +1007,13 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         }
         .MenuKey { item } => a.keys.pending = .Some(item)
         .Keys { act } => a.keys.edit(move act, a.lang)
+        .Dates { act } => {
+            let opens = act is .Open { .. } || act is .Call { .. }
+            let words = a.date_act(move act)
+            if !words.is_empty() { a.say(move words, .None, mut cmds) }
+            if opens { cmds.focus(zonu.date_field()) }
+            if a.popup is .DateAsk && a.date_ask is .Some(ask) { cmds.focus(zonu.dialog("ask").child("foot").child(if ask.can() { "sure" } else { "ok" })) }
+        }
         .CopyLink => zonu.copy_link.copy(mut a, mut cmds)
         .Links { action } => a.links.ask(action)
         .Settings { open } => { a.links.hide(); a.show_settings(open) }
