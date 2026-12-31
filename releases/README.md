@@ -9,7 +9,7 @@ There are two versions of Zonu to download.
 | Version       | `0.2.0`                                 | `0.2.0-nightly.20261230+abc1234`, before `0.2.0`  |
 | Identifier    | `nu.zo.app`                             | `nu.zo.app.nightly`                               |
 | To-dos        | `~/Library/Application Support/Zonu`    | `~/Library/Application Support/Zonu Nightly`      |
-| Quick Add     | ⌃⌥W                                     | ⌃⌥⇧W                                              |
+| Quick Add     | ⌃Space, in Classic ⌃⌥W                  | ⌃⇧Space, in Classic ⌃⌥⇧W                          |
 | Always newest | `/Zonu.dmg`                             | `/Zonu-Nightly.dmg`                               |
 | This version  | `/downloads/Zonu-0.2.0.dmg`             | `/downloads/Zonu-Nightly-0.2.0-nightly.20261230-abc1234.dmg` |
 

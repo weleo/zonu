@@ -56,12 +56,13 @@ only in the web client of 2015, whose sizes match the Mac wherever both are know
 | Edit List as a sheet | yes | yes |
 | Files on a to-do, dropped anywhere on the detail | yes | yes |
 | Yellow note; selecting text in it; a small arrow opens it large | yes | yes |
-| Quick Add from any app with ⌃⌥W: plus and magnifier switch between adding and searching, understood dates turn blue while typing, a list picker | yes | yes |
+| Quick Add from any app with ⌃⌥W: plus and magnifier switch between adding and searching, understood dates turn blue while typing, a list picker | yes | yes, ⌃Space by default and ⌃⌥W in Classic |
 | `/today`, `/tomorrow`, `/overdue`, `/completed`, `/starred` in search | yes | yes |
 | "Monday at 5pm" also sets a reminder | yes | yes |
 | Copy, paste, print and mail a list or search results | yes | yes |
 | Menus File, Edit, Window, Help (Zonu adds View and To-Do); number on the Dock icon | yes | yes |
-| Mini window (⌘3); changeable shortcuts; date words kept in the title if wished | yes | not yet |
+| Changeable shortcuts | yes | yes, in Settings → Shortcuts |
+| Mini window and keeping date words in the title | yes | not yet |
 | Sharing, assigning, publishing, chat between people, sync | yes | no: needs accounts and a server |
 
 Shortcuts then: ⌘N to-do, ⌘L list, ⌘F search, ⌘D complete, ⌘⌫ delete, ⌘A pick all, ⌘E mail, ⌃⌥W Quick Add,

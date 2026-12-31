@@ -9,7 +9,7 @@ A tiny, fast to-do list for the Mac. Zonu lives at [zo.nu](https://zo.nu).
   <img src="docs/zonu.png" alt="Zonu with a to-do open">
 </picture>
 
-You’re halfway through a sentence when you remember the bread. Press ⌃⌥W, type "Buy bread tomorrow" and hit Return. Back to your sentence.
+You’re halfway through a sentence when you remember the bread. Press ⌃Space, type "Buy bread tomorrow" and hit Return. Back to your sentence.
 When the bread is bought, tick it off and a bell rings.
 
 There are lists and folders, an Inbox, and smart lists for Starred, Today, Week, All and Completed. To-dos have a due date, repeats, a
@@ -28,6 +28,9 @@ start, because Zonu isn't notarised yet: allow it in System Settings → Privacy
 That is the stable version. **Zonu Nightly** is for trying what comes next: built from the newest state of `main`, with an icon and to-dos of its
 own, so it can be installed beside Zonu. The first nightly isn't out yet. Version 0.2.0 needs a manual download. In builds with an updater, each app follows its own channel.
 [CHANGELOG.md](CHANGELOG.md) says what changes, and [docs/releasing.md](docs/releasing.md) where all versions are listed.
+
+Use **Edit → Copy Link** to open a to-do or list from somewhere else. [Zonu links](docs/url-scheme.md) also let
+other apps search, add and update to-dos with your permission.
 
 ## Speed
 
@@ -147,7 +150,7 @@ and can be installed beside it. `./releases/release.sh` builds, checks, publishe
   next to that system's own menus and window buttons.
 - Files on a to-do are remembered by where they are. One that is moved or renamed has to be added again.
 - Reminders and Quick Add need Zonu to be running. Closing the window leaves it running, ⌘Q doesn't.
-- ⌃⌥W means the key where W is on a US keyboard, and can't be changed yet.
+- If macOS uses ⌃Space to switch keyboards, choose a different Quick Add key in Settings → Shortcuts. The Classic set uses ⌃⌥W.
 
 ## Taking part
 
