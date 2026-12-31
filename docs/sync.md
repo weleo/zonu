@@ -179,10 +179,26 @@ Everything is an *entity*: a kind, a 16-byte id and numbered fields. Three field
 | 4 subtask | 4 title, 5 done | to-do |
 | 5 comment | 4 text, 5 at | to-do |
 | 6 file | 4 name, 5 path | to-do |
+| 7 tag | name and shortcut | tag or none |
+| 8 heading | title and archive time | list |
+| 9 book | Today and Logbook dates, Reminders list and the seven preferences added after 0.3.0 | none |
+| 10 tag assignment | kind of owner, tag | folder, list or to-do |
+| 11 place in Today | kind of owner | list or to-do |
+| 12 calendar | identifier | none |
+| 13 field from a newer saved file | original member, kind of owner and scope | object containing the field |
+
+The [wire table](../sync/vectors/README.md#fields) gives the added fields on kinds 1–6 as well. A start choice, a
+deadline and the parts of a repeat rule can change independently. Each tag assignment and each place in Today has
+its own position and deletion stamp. A project in the Trash still has its own ID, as do its headings and to-dos.
+An edit on another device reaches it there. Restoring clears the deletion time. Emptying the Trash writes tombstones.
+Templates also keep their contents as separate entities. A template can itself be in the Trash.
+
+New settings sync individually, including the selected calendar identifiers and Reminders list. Access to those
+sources stays with each device. A project’s reminder flag is separate from the device-only flag on a to-do.
 
 The meaning is that of [data-format.md](data-format.md). Times stay local minutes and `due` stays days. So a reminder for 17:00
 rings at 17:00 wherever the device is. The Inbox has the same fixed id everywhere (fifteen zero bytes and a one), always exists
-and is named by each device in its own language. All other ids are random, with [one exception](#repeating-to-dos).
+and is named by each device in its own language. The book uses that ID in its own kind. Memberships have derived IDs, as do [repeat occurrences](#repeating-to-dos). Other IDs are random.
 
 Three numbers are reserved, because what they stand for belongs to one device: folder 5 (open in the sidebar), to-do 11
 (`reminded`) and to-do 14 (`made`). No device writes them. One that receives them keeps them and passes them on, like a field it
@@ -373,7 +389,7 @@ The id can also come up a second time: tick off, delete the next one, reopen, ta
 next one then comes back to life. The device writes its fields anew, as for any new one, and marks every subtask, comment and
 file it knows of and that isn't in the new copy as deleted. Otherwise the subtask would be back too.
 
-**Two fields are never written for such a next one: `done at` and `next`**, neither the first time nor when the id comes up again.
+**Three fields are never written for such a next one: `done at`, `canceled` and `next`**, neither the first time nor when the id comes up again.
 Missing already means "open" and "none". Another device may be further along, and this one can't know:
 
 | Mac (offline) | iPhone | Everyone ends up with |
@@ -684,7 +700,7 @@ Clock and unsent changes are always written before anything is sent.
 | --- | --- |
 | `prefs`: wallpaper, sounds, Dock icon, which smart lists show, hidden sidebar | A matter of the device |
 | Whether a folder is open | Opening one on the phone shouldn't open it on the Mac |
-| `reminded` | Each device rings by itself. One that receives a reminder already past stays quiet, as today |
+| To-do `reminded` | Each device rings by itself. One that receives a reminder already past stays quiet, as today |
 | `made` | It contains local numbers, and is [kept empty](#repeating-to-dos) while sync is on |
 | `version`, `next_id`, all local numbers | Bookkeeping |
 | The Inbox's name | Follows the device's language |
@@ -705,7 +721,7 @@ Both turn sync on with the same number. The first uploads its book. The second j
 | The same file copied to both Macs earlier | Exact twins become one: created in the same minute, with the same title, the same list and everything else the same, subtasks included. One to one, so two equal to-dos stay two. Whatever isn't clear stays separate |
 | Two lists of the same name that have such a twin in common | Become one |
 | Examples of two fresh installs | Are there twice, unless both were made in the same minute ([open point 1](#open-points)) |
-| Settings | Each Mac keeps its own |
+| Settings | Each Mac keeps the settings from 0.3.0. The later settings merge one field at a time |
 
 Before joining, Zonu makes a backup of the book as it is.
 

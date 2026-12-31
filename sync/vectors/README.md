@@ -78,7 +78,7 @@ Key = U of 8 × number + wire. Number 1..536870911. Wires 0 U (including bool), 
 (including S and references), 3 null (no payload). Only ? fields take null. Omission leaves the
 register alone. Preserve unknown fields in these wires. JSON fields use number, wire and value
 (raw bytes for wire 2, even for S). References are B of one ID. Inbox = 00000000000000000000000000000001,
-always present, named locally. Other entity IDs are random.
+always present, named locally. Other entity IDs are random except as described below.
 
 | Kind | Fields |
 | --- | --- |
@@ -89,11 +89,46 @@ always present, named locally. Other entity IDs are random.
 | 4 step | 4 title S, 5 done bool |
 | 5 comment | 4 text S, 5 at I |
 | 6 file | 4 name S, 5 path S |
+| 7 tag | 4 name S, 5 key S, parent is another tag or null |
+| 8 heading | 4 title S, 5 archived I?, parent is a list |
+| 9 book, ID = Inbox | 5 seen_day I?, 6 logged I?, 7 reminders J, 8 log J, 9 group_today J, 10 badge J, 11 theme J, 12 text_size J, 13 week_start J, 14 next_steps J |
+| 10 tag assignment | 5 parent kind I, 6 tag reference? |
+| 11 Today entry | 5 parent kind I |
+| 12 calendar | 4 identifier S |
+| 13 saved extension | 4 one comma-prefixed JSON member S, 5 parent kind I, 6 scope I |
+
+Additional registers, with the same per-field stamps and default omission as above
+
+| Kind | Fields |
+| --- | --- |
+| 2 | 6 created I?, 7 done_at I?, 8 due I?, 9 repeat B?, 10 remind I?, 12 note S, 21 loose bool, 22 reminded bool |
+| 3 | 18 heading reference?, 19 fresh bool |
+| 4 | 16 canceled bool |
+| 2, 3 | 15 when J, 16 canceled bool, 17 changed I?, 20 template reference? of the same kind |
+| 2, 3 | 23 has rule bool, 24 on J, 25 from J, 26 ends J, 27 sets J, 28 paused bool, 29 moved I? |
+| 2, 3 | 31 trashed I?, 32 is template bool, 33 next template day I? |
+
+J is S containing the JSON encoding of one [saved field](../../docs/data-format.md), or the empty string
+for its default. Extensions are the comma-prefixed unknown members of that object in saved order, including
+repeated names. A project in Trash or templates still owns its headings and to-dos. Its position is among
+the other projects in that collection. A separate trashed to-do may have null parent. Only permanent removal
+sets alive to false.
+
+Within each of kinds 10–13 the ID is the first 16 bytes of BLAKE3 over the one-byte parent kind,
+parent ID, 16-byte target, U occurrence and name as raw UTF-8 without length. Order each row by pos then ID.
+
+- Tag assignments use the tag ID as target. Today and calendars use a zero target.
+- Calendars use the list kind and Inbox ID in the hash, with the identifier as name.
+- Extensions use the decoded member name and the scope as a big-endian 128-bit target.
+  Scope 35 is the object itself, 30 its rule, 34 its Trash or template wrapper,
+  15 the book’s prefs, 16 its Trash and 17 its templates.
+- The name is empty where unused. Occurrence counts earlier instances of the same name
+  in the same row, starting at zero, so repeated names and calendar identifiers stay distinct.
 
 Repeat payload = U every (Day 0, Week 1, Month 2, Year 3), U n (1..999), U anchor (0..31).
 Times are local minutes, due is days, both since 1970. Null maps to absent, folder 0 or next 0.
 Parent gives folder of list, list of to-do or to-do of child. Top level has null parent.
-Local IDs, next_id, version and prefs stay local. File contents stay local.
+Local IDs, next_id, version and the preferences present in 0.3.0 stay local. File contents stay local.
 Folder open, to-do reminded and made stay local. Never originate folder 5 or to-do 11 or 14.
 If received, preserve and pass through these registers like unknown ones. Never display them.
 While syncing, keep `made` empty so reopening a repeating to-do keeps the next occurrence
@@ -105,8 +140,8 @@ Key local children by parent, kind and local number. For each copied child of th
 occurrence add one to the previous child ID by the same rule, within its kind.
 Reuse a live child ID if its parent is the new occurrence. A live collision under a
 different parent needs a fresh unused ID. When copying a to-do to its derived ID, write all synced
-fields including defaults, nulls and alive except done_at (7) and next (13). Leave those
-two registers alone even on first creation. Absent means empty. If later occurrences
+fields including defaults, nulls and alive except done_at (7), canceled (16) and next (13). Leave those
+three registers alone even on first creation. Absent means empty. If later occurrences
 were completed and deleted, reuse can bring back a completed to-do and end the series.
 Write alive=0 for known children omitted from the new copy.
 

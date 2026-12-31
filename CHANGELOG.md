@@ -17,6 +17,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
   another app.
 - Other apps can search, add and change to-dos through `zonu:///` links once you turn that on in Settings → Links.
   Changes need the token shown there.
+- Prepared sync to keep start dates, tags, headings, Trash and repeat rules across devices. Sync is still off.
 - Notes show Markdown as you type: headings, bold, italic, strikethrough, highlights, quotes, lists, tasks, code, links
   and dividers. The text stays as you wrote it. Edit → Markdown has every format with its shortcut, and so does a
   right-click in the note. Change the keys in Settings → Shortcuts.
