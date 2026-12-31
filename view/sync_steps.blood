@@ -141,9 +141,7 @@ pub enum Said {
     /// The number isn't copied out of the field it is typed into.
     Uncopied
     Unleft
-    /// Somebody no longer waits.
-    Unfinished
-    /// A backup was restored, so there was no joining.
+    /// A backup was restored, so there was no joining and no new number.
     Replaced
     /// The file would have been readable for others.
     Exposed
@@ -216,6 +214,9 @@ pub struct Pane {
     pub camera: Camera = .Off
     /// Counts the books: it goes up when a backup is restored.
     pub book: u64 = 0
+    /// Counts the numbers of this Mac: it goes up when another one is set, and when it is gone. Whatever somebody is asked about
+    /// "this number" is about that one.
+    pub number: u64 = 0
     /// What news changed can't be clicked yet, or a click that was meant for what stood there before would hit it.
     pub held: bool = false
     /// Something has changed since the desk looked last, or was clicked in vain.
@@ -314,7 +315,7 @@ pub fn Pane.replace(mut p: Pane) {
     p.book += 1
     let left: Vec<zonu.sync.seam.Errand> = []
     let gone: Vec<u64> = []
-    for e in std.mem.take(mut p.orders) { if e.order is .Join { .. } | .Decide { .. } { gone.push(e.turn) } else { left.push(e.clone()) } }
+    for e in std.mem.take(mut p.orders) { if e.order is .Create { .. } | .Join { .. } | .Decide { .. } { gone.push(e.turn) } else { left.push(e.clone()) } }
     p.orders = move left
     p.given.retain { g => !gone.contains(g.turn) }
     if p.page is .Wait { what: .Begin } && gone.contains(p.turn) { p.home(); p.said = .Replaced }
@@ -323,8 +324,23 @@ pub fn Pane.replace(mut p: Pane) {
     while gone.contains(p.since) { p.since -= 1 }
 }
 
+/// What is still being done to the number of this Mac, also if somebody no longer waits for it. Nothing that goes against it is
+/// offered until its answer is there.
+pub fn Pane.pending(p: Pane) -> Option<zonu.sync.seam.Kind> {
+    let i = p.given.find_index({ g => g.kind.is_about_number() })?
+    .Some(p.given[i].kind)
+}
+
+/// Another number, or none any more. Whatever was asked or shown about the one before is over.
+priv fn Pane.renumber(mut p: Pane) {
+    p.number += 1
+    p.asked = .None
+    if p.page is .Leave | .Sure { .. } | .Shown | .Warn | .Number { p.home() }
+}
+
 /// What somebody can do about how things stand, if anything.
 pub fn Pane.ways(p: Pane) -> Vec<Act> {
+    if p.pending() is .Some(_) { return [] }
     match p.status {
         .Trying { .. } => if p.late { [.Retry] } else { [] }
         .Syncing | .Synced | .Busy { .. } | .Paused | .Newer => []
@@ -340,6 +356,7 @@ pub fn Pane.ways(p: Pane) -> Vec<Act> {
 pub fn Pane.act(mut p: Pane, move act: Act) {
     // Typing goes on. A key that is held down has to be let go first.
     if p.held && !(act is .Typed { .. } | .Clip) { p.stirred = true; return }
+    if p.pending() is .Some(_) && (act is .Start | .First | .Have | .Understood | .Continue | .Merge { .. } | .Leave | .Ask { .. } | .Sure { .. } | .Renew || act is .Retry && p.page is .On) { return }
     match move act {
         .Start => if p.page is .Off { p.go(.Ways) }
         .First => if p.page is .Ways | .Empty { p.drop_number(); p.go(.Warn); p.asks = p.problem }
@@ -367,7 +384,7 @@ pub fn Pane.act(mut p: Pane, move act: Act) {
             .Number => if p.is_kept() && p.secret is .Some(secret) {
                 p.makes = true
                 p.go(.Wait { what: .Begin })
-                p.order(.Create { secret }, true)
+                p.order(.Create { secret, book: p.book }, true)
             }
             .Join => p.look()
             _ => {}
@@ -406,7 +423,8 @@ pub fn Pane.act(mut p: Pane, move act: Act) {
                 return
             }
             p.go(.Wait { what: .Leave })
-            p.order(match what { .Erase => .Erase, .Keep => .Keep, _ => .Leave }, false)
+            let number = p.number
+            p.order(match what { .Erase => .Erase { number }, .Keep => .Keep { number }, _ => .Leave { number } }, false)
         }
         .Retry => if p.page is .Locked {
             p.go(.Wait { what: .Start })
@@ -424,7 +442,7 @@ pub fn Pane.act(mut p: Pane, move act: Act) {
             match what {
                 .Look => { p.secret = .None; p.go(.Join) }
                 .Start => p.go(.Locked)
-                _ => { p.home(); p.said = .Unfinished }
+                _ => p.home()
             }
         }
     }
@@ -565,10 +583,10 @@ pub fn Pane.rest(mut p: Pane) { p.held = false; p.stirred = false }
 
 /// See sync/seam.blood for what is taken as the answer to what.
 pub fn Pane.hear(mut p: Pane, word: zonu.sync.seam.Word) {
-    let (page, ways) = (p.page, p.ways())
+    let (page, ways, pending) = (p.page, p.ways(), p.pending())
     p.heed(word)
     // The same place may do something else now.
-    if p.page != page || p.page is .On && p.ways() != ways { p.held = true; p.stirred = true }
+    if p.page != page || p.pending() != pending || p.page is .On && p.ways() != ways { p.held = true; p.stirred = true }
 }
 
 priv fn Pane.heed(mut p: Pane, word: zonu.sync.seam.Word) {
@@ -585,16 +603,18 @@ priv fn Pane.heed(mut p: Pane, word: zonu.sync.seam.Word) {
         p.heard = .Some(word.no)
     }
     if found is .Some(_) { p.given.retain { g => g.turn != turn } }
+    let was = p.on
     if news is .Off | .Left {
         p.on = false
         p.synced = .None
         p.problem = .None
     } else if news is .Running { .. } | .Step { .. } { p.on = true }
+    if p.on != was || is_new && news is .Running { .. } | .Step { .. } { p.renumber() }
     match news {
         .Off | .Locked if turn < p.since => {}
         .Off => if p.page is .Wait { .. } | .Locked { p.home() }
         .Running { synced } => if turn >= p.since {
-            if !(p.status is .Trying { .. }) || is_it || is_new { p.status = .Syncing }
+            p.status = .Syncing
             p.synced = synced
             if is_it || p.page is .Locked { p.home() }
         }

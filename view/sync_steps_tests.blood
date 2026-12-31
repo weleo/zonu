@@ -91,7 +91,7 @@ test "a new number goes nowhere before it is saved, printed or ticked" {
         if way == 0 { with(mut a) { mut p => p.done(.Saved) } } else if way == 1 { with(mut a) { mut p => p.done(.Printed) } } else { act(mut a, [.Noted]) }
         assert orders(a).is_empty()
         act(mut a, [.Continue, .Continue])
-        assert orders(a) == [.Create { secret: secret() }]
+        assert orders(a) == [.Create { secret: secret(), book: 0 }]
         // The number is let go of once it is in the Keychain.
         hear(mut a, .Running { synced: .None })
         assert page(a) is .On && a.sync is .Some(p) && p.secret is .None && p.code is .None
@@ -207,10 +207,10 @@ test "no way out after a refused change touches a to-do, and none starts by itse
     let refused: zonu.sync.Step = .Later { status: 422, wait_s: 0 }
     let ways: Vec<(Vec<zonu.sync_pane.Act>, Vec<zonu.sync.seam.Order>)> = [
         ([.Retry], [.Retry])
-        ([.Ask { what: .Keep }], []), ([.Ask { what: .Keep }, .Sure { what: .Keep }], [.Keep]), ([.Ask { what: .Keep }, .Back, .Sure { what: .Keep }], [])
+        ([.Ask { what: .Keep }], []), ([.Ask { what: .Keep }, .Sure { what: .Keep }], [.Keep { number: 1 }]), ([.Ask { what: .Keep }, .Back, .Sure { what: .Keep }], [])
         ([.Renew], []), ([.Renew, .Understood, .Continue], [])
-        ([.Leave, .Ask { what: .Off }], []), ([.Leave, .Ask { what: .Off }, .Sure { what: .Off }], [.Leave])
-        ([.Leave, .Ask { what: .Erase }], []), ([.Leave, .Ask { what: .Erase }, .Sure { what: .Erase }], [.Erase])
+        ([.Leave, .Ask { what: .Off }], []), ([.Leave, .Ask { what: .Off }, .Sure { what: .Off }], [.Leave { number: 1 }])
+        ([.Leave, .Ask { what: .Erase }], []), ([.Leave, .Ask { what: .Erase }, .Sure { what: .Erase }], [.Erase { number: 1 }])
     ]
     for w in ways {
         let a = on(refused)
@@ -259,7 +259,7 @@ test "an answer only ends what it belongs to" {
         late(mut b, retry, other)
         if !(other is .Left | .Unleft) { hear(mut b, other) }
         act(mut b, [.Sure { what: .Erase }, .Leave, .Ask { what: .Erase }])
-        assert page(b) is .Wait { what: .Leave } && orders(b) == [.Retry, .Erase]
+        assert page(b) is .Wait { what: .Leave } && orders(b) == [.Retry, .Erase { number: 1 }]
     }
     hear(mut a, .Left)
     // Whatever is still said of the number that is gone.
@@ -359,6 +359,15 @@ test "a page that waits ends with every answer to its order, and with nothing el
     let a = copy(waiting()[1])
     hear(mut a, done(a))
     assert page(a) is .On && status(a) is .Synced
+    // On the page with the status too, and only if something is known.
+    for news in [zonu.sync.seam.News.Running { synced: .None }, done(a)] {
+        let b = on(.Clock)
+        act(mut b, [.Retry])
+        stands(mut b, .On)
+        assert b.sync is .Some(p) && p.waits() == .Some(1)
+        hear(mut b, news)
+        assert b.sync is .Some(q) && q.waits() is .None && !(status(b) is .Trying { .. })
+    }
 }
 
 test "nobody has to wait for ever, and what they no longer wait for still counts" {
@@ -377,12 +386,9 @@ test "nobody has to wait for ever, and what they no longer wait for still counts
     with(mut leave) { mut p => p.late = true }
     act(mut create, [.Stop])
     act(mut leave, [.Stop])
-    assert create.sync is .Some(p) && p.said is .Unfinished && leave.sync is .Some(q) && q.said is .Unfinished
-    // Somebody has begun something else meanwhile.
-    act(mut create, [.Start, .Have])
+    assert create.sync is .Some(p) && p.pending() == .Some(.Create) && leave.sync is .Some(q) && q.pending() == .Some(.Leave)
     hear(mut create, .Running { synced: .None })
     assert page(create) is .On
-    act(mut leave, [.Leave])
     hear(mut leave, .Left)
     assert page(leave) is .Off
 }
@@ -418,6 +424,10 @@ test "after a backup was restored nothing is ordered that somebody agreed to bef
     assert orders(a).len() == 2
     zonu.restore.replace(mut a, zonu.Book.new())
     assert orders(a) == [.Look { secret: secret() }] && page(a) is .Off && a.sync is .Some(p) && p.said is .Replaced && p.book == 1
+    // A new number that nobody has seen to yet is one for the book before.
+    let d = copy(waiting()[2])
+    zonu.restore.replace(mut d, zonu.Book.new())
+    assert orders(d).is_empty() && page(d) is .Off && d.sync is .Some(r) && r.said is .Replaced && r.pending() is .None
     // The same for a decision, and what is said from then on is still heard.
     let b = on(.Changed { added: 1, changed: 0, deleted: 2 })
     act(mut b, [.Ask { what: .Fetch }, .Sure { what: .Fetch }])
@@ -562,5 +572,72 @@ test "neither the book nor a backup knows anything of the number" {
             assert !bytes.is_empty()
             for part in forbidden { assert std.bytes.find(bytes, 0, bytes.len(), part) == bytes.len() }
         }
+    }
+}
+
+/// A book that is full, and a new number for it that nobody waits for any more.
+fn replaced() -> zonu.App {
+    let a = on(.Full)
+    act(mut a, [.Renew, .Understood])
+    with(mut a) { mut p => p.fresh(.Some(secret()), .None) }
+    act(mut a, [.Noted, .Continue])
+    with(mut a) { mut p => p.late = true }
+    act(mut a, [.Stop])
+    a
+}
+
+/// Whatever could be clicked anywhere, one after the other and from the start of each way.
+fn others() -> Vec<Vec<zonu.sync_pane.Act>> {
+    let out: Vec<Vec<zonu.sync_pane.Act>> = [
+        [.Start, .First, .Understood, .Noted, .Continue], [.Start, .Have, .Continue], [.Renew, .Understood, .Noted, .Continue], [.Retry], [.Merge { mine: 0, theirs: 0 }], [.Continue]
+    ]
+    for what in [zonu.sync_pane.Last.Off, .Erase, .Keep, .Pass, .Fetch, .Send { added: 1, changed: 0, deleted: 2 }] {
+        out.push([.Leave, .Ask { what }, .Sure { what }])
+        out.push([.Ask { what }, .Sure { what }])
+    }
+    out
+}
+
+test "after somebody stopped waiting nothing else can be ordered until it is known" {
+    let left = copy(waiting()[5])
+    let first = copy(waiting()[2])
+    let joined = copy(waiting()[4])
+    let refused = on(.Later { status: 422, wait_s: 0 })
+    act(mut refused, [.Ask { what: .Keep }, .Sure { what: .Keep }])
+    let erased = on(.Changed { added: 1, changed: 0, deleted: 2 })
+    act(mut erased, [.Leave, .Ask { what: .Erase }, .Sure { what: .Erase }])
+    for w in [replaced(), left, first, joined, refused, erased] {
+        let a = copy(w)
+        with(mut a) { mut p => p.late = true }
+        act(mut a, [.Stop])
+        let n = orders(a).len()
+        assert page(a) is .On | .Off && a.sync is .Some(p) && p.pending() is .Some(_) && p.ways().is_empty()
+        for way in others() {
+            act(mut a, way)
+            assert orders(a).len() == n && page(a) is .On | .Off
+        }
+        // Then it goes on.
+        let begins = a.sync is .Some(q) && q.pending() is .Some(.Create | .Join)
+        hear(mut a, if begins { .Unkept } else { .Unleft })
+        assert a.sync is .Some(r) && r.pending() is .None
+        act(mut a, if page(a) is .On { [.Leave] } else { [.Start] })
+        assert page(a) is .Leave | .Ways
+    }
+}
+
+test "a question about this number is never about another one" {
+    let a = replaced()
+    act(mut a, [.Leave, .Ask { what: .Erase }])
+    hear(mut a, .Running { synced: .None })
+    act(mut a, [.Sure { what: .Erase }])
+    assert !orders(a).any({ o => o is .Erase { .. } }) && a.sync is .Some(p) && p.number == 2
+    act(mut a, [.Leave, .Ask { what: .Erase }, .Sure { what: .Erase }])
+    assert orders(a).any({ o => o == .Erase { number: 2 } })
+    // Whatever is open when another number is in use closes, however it came to be open.
+    for open in [zonu.sync_pane.Page.Leave, .Sure { what: .Off }, .Sure { what: .Erase }, .Sure { what: .Keep }, .Shown, .Warn, .Number] {
+        let b = replaced()
+        with(mut b) { mut p => p.page = open }
+        hear(mut b, .Running { synced: .None })
+        assert page(b) is .On && b.sync is .Some(q) && q.number == 2
     }
 }
