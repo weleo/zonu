@@ -1,0 +1,862 @@
+/// The speed test: opens Zonu many times and measures it. ./tools/speed.sh prepares everything and runs this.
+///   zonu.speed.main -- run DIR SEED full|quick           launches the versions in DIR/builds.json, and keeps in DIR what was seen
+///   zonu.speed.main -- read DIR RESULTS                  works out the numbers and adds them to RESULTS
+///   zonu.speed.main -- check RESULTS                     whether everything in RESULTS is fit to be published
+namespace zonu.speed
+
+/// One launch: what is opened, with how many to-dos, and what is watched. The kinds are those of mac/speed_open.m.
+pub struct Job { pub build: u64, pub kind: str, pub todos: u64, pub listener: bool }
+
+/// One version as tools/speed.sh prepared it. "now" comes first, then "before", if there is one. `source` is built or released.
+/// `heard` is the app that launches with the listener open: `app` itself, or a copy that macOS lets it into.
+@derive(std.Json)
+pub struct Version { pub name: str, pub version: str, pub commit: str, pub date: str, pub app: str, pub heard: str, pub image: str, pub exe: str, pub source: str }
+
+pub const BOOKS: [u64; 2] = [100, 5000]
+
+const WARM: u64 = 3
+/// Programs waiting for a processor on average over the last minute, above which the Mac counts as busy.
+const QUIET: f64 = 5.0
+/// What watching may add to a launch, in ms: one refresh of the display, which can't show less. Set before measuring.
+pub const COST: f64 = 8.3
+/// How often one launch may go wrong in a row before the run ends.
+const TRIES: u64 = 5
+/// Pictures with a number that the eye may miss, and those that may be more than 1 ms off, in %.
+pub const MISSED: u64 = 10
+pub const OFF: u64 = 20
+
+fn repeat(mut to: Vec<zonu.speed.Job>, times: u64, build: u64, kind: str, todos: u64, listener: bool) {
+    for _ in 0..times { to.push(zonu.speed.Job { build, kind: kind.clone(), todos, listener }) }
+}
+
+/// A book with `n` made-up to-dos, the same every time but for the day. An Inbox and lists with a bit of everything, and no reminder.
+/// Settings are as Zonu comes, only that ticking off a hundred to-dos needn't ring: `quiet` turns the sound off.
+pub fn book(n: u64, today: i64, quiet: bool) -> zonu.Book {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let lists = ["Groceries", "Home", "Work", "Reading", "Trips", "Garden", "Gifts", "Films", "Recipes", "Money", "Music", "Health", "Car", "School", "Friends", "Letters", "Repairs", "Photos", "Ideas"]
+    let count = if n <= 100 { 4 } else { lists.len() }
+    for i in 0..count { b.add_list(lists[i]) }
+    let titles = [
+        "Buy oat milk and bread", "Call the landlord about the boiler", "Küche streichen, zweimal weiß", "Answer Jonas about the offsite #work", "Book the ferry to Cacilhas"
+        "Water the plants", "Return the library books", "Plan the week", "Bring the bike to the workshop", "Write to Aunt Rosa"
+        "Pick up the parcel", "Renew the passport", "Bake a cake for Mia", "Clean the windows", "Pay the electricity bill"
+        "Find a present for Tom", "Take the coats to the cleaner's", "Print the holiday photos", "Order new filters", "Ask about the piano lessons"
+    ]
+    for i in 0..n {
+        let title = if i < titles.len() { titles[i].clone() } else { "${titles[i * 7 % titles.len()]} ${i / titles.len() + 1}" }
+        let t = zonu.Todo { id: 0, list: i % (count + 1) + 1, title: move title, starred: i % 9 == 2, created: today * 1440 - 10 - i.to_i64() }
+        if i % 3 == 0 { t.due = .Some(today - 2 + (i % 59).to_i64()) }
+        if i % 7 == 6 { t.done_at = .Some(today * 1440 - i.to_i64()) }
+        if i % 4 == 0 { t.note = "Two coats, matt white. The good roller is in the cellar, behind the bikes, next to the box with the brushes and the café's old ladder." }
+        if i % 5 == 0 { for s in 0..4u64 { t.steps.push(zonu.Step { id: 0, title: "Tape the skirting boards $s" }) } }
+        if i % 10 == 0 { t.comments.push(zonu.Comment { id: 0, text: "The shop on the corner mixes colours until six.", at: today * 1440 }) }
+        b.add(move t)
+    }
+    b.prefs = zonu.store.starter(.En, .Stable, today, 0).prefs
+    b.prefs.sound = !quiet
+    b
+}
+
+// ---- Launching
+
+fn ask(program: str, args: [str]) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args { cmd.args.push(a.clone()) }
+    match try std.sys.Process.run_status(cmd) {
+        .Ok(out) => out.stdout.trim()
+        .Err(_) => ""
+    }
+}
+
+/// The same, where going on without it would hide something.
+fn must(program: str, args: [str]) needs { std.sys.Process } fails { std.sys.IoError, zonu.speed.Trouble } {
+    let cmd = std.sys.command(program)
+    for a in args { cmd.args.push(a.clone()) }
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status != (std.sys.Exit.Code { code: 0 }) { fail zonu.speed.Trouble { what: "$program didn't work: ${out.stderr.trim()}" } }
+}
+
+fn state(dir: str, builds: [zonu.speed.Version]) -> str needs { std.sys.Process } {
+    let args: Vec<str> = ["state"]
+    for b in builds { args.push(b.app.clone()) }
+    ask(std.path.join(dir, "../open"), args)
+}
+
+fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+/// Waits until nobody has touched the Mac for `seconds` and nothing is being built on it, so that no test window comes up
+/// under anyone's hands and no other work is measured along with Zonu. The display has to be as it was when the run began.
+fn wait_for_quiet(tour: zonu.speed.Tour, seconds: f64) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let told = false
+    while true {
+        let now = state(tour.dir, tour.builds)
+        let busy = value(now, "busy")
+        let same = value(now, "display") == tour.display && value(now, "refresh") == tour.refresh
+        if same && num(value(now, "idle")) >= seconds && value(now, "running") == "0" && (tour.quick || busy == "" && num(value(now, "load")) < QUIET) { return }
+        if !told { say("Waiting: nobody may use this Mac for ${seconds.to_u64()} seconds, no other Zonu may be open, nothing else may keep it busy (load ${value(now, "load")} $busy), and the display has to stay as it was (${tour.display}, now ${value(now, "display")}). Zonu will open in front again and again.") }
+        told = true
+        std.sys.Clock.sleep(std.time.seconds(5))
+    }
+}
+
+@derive(Show) pub struct Trouble { pub what: str }
+
+/// The run so far. Each attempt has a number of its own and is never overwritten, whatever came of it.
+/// `quick`, `display` and `refresh` hold for all of it, and each attempt is told.
+struct Tour { dir: str, quick: bool, display: str, refresh: str, at: str, builds: Vec<zonu.speed.Version>, books: Vec<str>, updaters: Vec<bool> = [], tried: u64 = 0, wrong: u64 = 0, list: str = "" }
+
+/// The exit codes of mac/speed_open.m. "failed" is Zonu's doing and a result. All others are not, and that launch is done again.
+fn verdict(status: std.sys.Exit) -> str {
+    match status {
+        .Code { code: 3 } => "locked"
+        .Code { code: 4 } => "running"
+        .Code { code: 5 } => "closed"
+        .Code { code: 6 } => "blind"
+        .Code { code: 7 } => "used"
+        .Code { code: 8 } => "busy"
+        .Code { code: 9 } => "strange"
+        .Code { code: 11 } => "failed"
+        _ => "wrong"
+    }
+}
+
+/// Opens Zonu once and keeps what was seen. Returns what became of it: "ok", or a word of verdict() and why. A model may be told to
+/// look `like` an earlier one.
+fn launch(mut tour: zonu.speed.Tour, job: zonu.speed.Job, seed: u64, like: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, zonu.speed.Trouble } {
+    tour.tried += 1
+    let id = "${1000 + tour.tried}"
+    let path = std.path.join(tour.dir, id)
+    let home = std.path.join(tour.dir, "home")
+    // Quiet ones for the launches in which something is ticked off.
+    let book = if job.todos == BOOKS[0] { 0 } else { 1 } + if job.kind == "input" || job.kind == "clock" { 2 } else { 0 }
+    std.sys.Fs.make_dir_all(home)?
+    std.sys.Fs.write_atomic(std.path.join(home, "zonu.json"), tour.books[book])?
+    // An empty one each time, so that no launch finds what the updater of the one before left there.
+    let user = std.path.join(tour.dir, "user")
+    if std.sys.Fs.exists(user)? { std.sys.Fs.remove_tree(user)? }
+    std.sys.Fs.make_dir_all(user)?
+    let cmd = std.sys.command(std.path.join(tour.dir, "../open"))
+    let (rest, all) = (model_of(tour, "ref", job), model_of(tour, "ref-first", job))
+    cmd.args = ["run", "id=$id", "app=${if job.listener { tour.builds[job.build].heard } else { tour.builds[job.build].app }}", "home=$home", "user=$user", "kind=${job.kind}", "seed=$seed", "at=${tour.at}", "pic=$path", "log=$path.log", "display=${tour.display}", "refresh=${tour.refresh}"]
+    if tour.quick { cmd.args.push("trial=1") }
+    if job.listener { cmd.args.push("listener=${std.path.join(tour.dir, "../watch.dylib")}") }
+    if job.kind == "launch" { cmd.args.push("ref=$rest") }
+    if job.kind == "first" { cmd.args.push("ref=$all") }
+    if job.kind == "ref-first" || job.kind == "first" { cmd.args.push("other=$rest") }
+    if job.kind.starts_with("ref") { cmd.args.push("model=$path.ref") }
+    if like != "" { cmd.args.push("ref=$like") }
+    if job.kind == "film" { cmd.args.push("scale=2") }
+    // The listener takes this file away if it sees other to-dos, which works even on a full disk, where it couldn't make one.
+    if job.listener { std.sys.Fs.write_atomic("$path.log.clear", "")? }
+    let out = std.sys.Process.run_status(cmd)?
+    std.sys.Fs.write_atomic("$path.out", out.stdout)?
+    if out.stderr != "" { std.sys.Fs.write_atomic("$path.err", out.stderr)? }
+    let fine = out.status == (std.sys.Exit.Code { code: 0 })
+    let refused = value(out.stdout, "refused")
+    let alarm = (std.sys.Fs.exists("$path.log.strange") ?? true) || !(std.sys.Fs.exists("$path.log.clear") ?? false)
+    let strange = job.listener && is_strange(std.sys.Fs.read_text("$path.log") ?? "", alarm)
+    let result = if strange { "strange Zonu opened other to-dos than the made-up ones" } else if fine { check(tour, job, id, out.stdout) } else { "${verdict(out.status)} ${if refused == "" { "it ended without a word" } else { refused }}" }
+    tour.list.push("$id ${tour.builds[job.build].name} ${job.kind} ${job.todos} ${if job.listener { "1" } else { "0" }} $result\n")
+    std.sys.Fs.write_atomic(std.path.join(tour.dir, "jobs.txt"), tour.list)?
+    for bad in ["locked", "closed", "blind", "strange"] { if result.starts_with("$bad ") { fail zonu.speed.Trouble { what: "$id: $result" } } }
+    if result.starts_with("wrong ") {
+        tour.wrong += 1
+        if tour.wrong > TRIES && tour.wrong * 20 > tour.tried { fail zonu.speed.Trouble { what: "Too many launches went wrong. The last, $id: $result" } }
+    }
+    result
+}
+
+/// Where the picture of the finished window is that others are compared with.
+fn model_of(tour: zonu.speed.Tour, kind: str, job: zonu.speed.Job) -> str { std.path.join(tour.dir, "${job.build}-${job.todos}${if kind == "ref" { "" } else { "-all" }}.ref") }
+
+/// Makes it, from two launches that both count and end up looking the same. Each leaves its picture under its own number. Only then
+/// does the first of them become the model. If they differ, nobody knows which is right, and both are dropped.
+fn agree(mut tour: zonu.speed.Tour, job: zonu.speed.Job) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, zonu.speed.Trouble } {
+    for _ in 0..TRIES {
+        insist(mut tour, job, 0, true)?
+        let first = std.path.join(tour.dir, "${1000 + tour.tried}.ref")
+        // As often as something from outside comes up. That says nothing about the first.
+        while true {
+            let result = launch(mut tour, job, 0, first)?
+            if result == "ok" {
+                std.sys.Fs.rename(first, model_of(tour, job.kind, job))?
+                return
+            }
+            say("Again: $result")
+            wait_for_quiet(tour, 30.0)
+            if result.starts_with("wrong ") || result.starts_with("failed ") { break }
+        }
+        std.sys.Fs.remove(first)?
+    }
+    fail zonu.speed.Trouble { what: "No two launches of the kind ${job.kind} ended up looking the same." }
+}
+
+/// Where the updater of a Zonu keeps its files that takes `user` for the home folder: update_worker.blood.
+pub fn updates_in(user: str) -> str { std.path.join(user, "Library/Application Support/nu.zo.app/Updates") }
+
+pub fn has_mark(log: str, name: str) -> bool { rows(log, "mark").any({ w => w.len() == 3 && w[1] == name }) }
+
+/// What there is of a version, by its checksums: the program, the one for the listener, and the image.
+fn sums(b: zonu.speed.Version) -> (str, str, str) needs { std.sys.Process } {
+    (hash(std.path.join(b.app, "Contents/MacOS/${b.exe}")), hash(std.path.join(b.heard, "Contents/MacOS/${b.exe}")), hash(b.image))
+}
+
+/// Whether the notes belong to this launch and Zonu did what it was asked to. First what is the test's fault, then what is Zonu's.
+fn check(tour: zonu.speed.Tour, job: zonu.speed.Job, id: str, out: str) -> str needs { std.sys.Fs } {
+    if value(out, "attempt") != id || value(out, "kind") != job.kind { return "wrong the notes belong to another launch" }
+    // The updater makes its folder as soon as Zonu runs. If it isn't in ours, it may be in somebody's own.
+    if tour.updaters[job.build] && !(std.sys.Fs.exists(updates_in(std.path.join(tour.dir, "user"))) ?? false) { return "strange the updater didn't use its scratch folder" }
+    if (job.kind == "launch" || job.kind == "first" || job.kind == "film") && seen(out) is .None { return "wrong the window was never seen finished" }
+    if late(out) { return "failed the window was finished only after eight seconds" }
+    if job.kind == "rest" {
+        match try rested(out) {
+            .Ok(_) => {}
+            .Err(e) => return "wrong ${e.what}"
+        }
+    }
+    if !job.listener { return "ok" }
+    let log = std.sys.Fs.read_text(std.path.join(tour.dir, "$id.log")) ?? ""
+    if value(log, "attempt") != id || value(log, "pid") != value(out, "pid") { return "wrong the listener's notes belong to another launch" }
+    // It typed nothing then. No other launch may try.
+    if value(log, "book") != "1" { return "strange Zonu didn't open the made-up to-dos" }
+    let w = words(value(log, "window"))
+    let kept = words(value(log, "asked"))
+    if w.len() < 7 || kept.len() < 3 { return "wrong the listener's notes aren't complete" }
+    // The eye judges whether the window was finished. Without this mark the listener looked past it, and all it says is worth nothing.
+    if !has_mark(log, "draw-complete") { return "wrong the listener never saw the wallpaper drawn" }
+    if w[3] != "0" { return "used keys or clicks came from somebody else" }
+    if whole(kept[1]) != shots(log).len() || whole(kept[2]) != rows(log, "beat").len() { return "wrong more happened than the listener can note" }
+    if job.kind == "scroll" && !pace(beats(log), num(words(tour.display)[2])).steady { return "wrong the display didn't keep its refresh rate" }
+    if w[0] != "1" || w[1] != "1" || w[2] != "1" { return "failed Zonu wasn't active, or couldn't be seen" }
+    if !has_mark(log, "listening") { return "wrong the listener never saw Zonu wait for keys" }
+    if whole(kept[0]) != keys(log).len() && job.kind != "launch" { return "failed Zonu didn't live to see all keys and clicks" }
+    for what in INPUTS { if keys(log).filter({ k => k.what == what }).len() != sent(job.kind, what) { return "wrong the listener sends something else than is planned" } }
+    if job.kind.starts_with("first") && !keys(log).any({ k => k.taken > 0.0 }) { return "failed Zonu never took the first click" }
+    if job.kind == "scroll" && hitched(log, pace(beats(log), 0.0).step) is .None { return "failed Zonu showed fewer than two pictures while scrolling" }
+    if job.kind == "input" || job.kind == "clock" {
+        // Every Return and every click has to have done something.
+        let after = std.json.decode<zonu.Book>(std.sys.Fs.read_text(std.path.join(tour.dir, "home/zonu.json")) ?? "") ?? zonu.Book.new()
+        let done = after.todos.filter({ t => t.done_at is .Some(_) }).len()
+        let typed = after.todos.filter({ t => t.title == "tea" }).len()
+        let rounds = sent(job.kind, "add")
+        // book() has every seventh done.
+        let was = job.todos / 7
+        if after.todos.len() != job.todos + rounds || typed != rounds || done != was + rounds { return "failed ${after.todos.len()} to-dos, $typed called tea and $done ticked afterwards" }
+    }
+    "ok"
+}
+
+/// Tries until nothing from outside and no fault of the test spoils it, waiting for quiet in between. If Zonu itself fails, that is
+/// the result and nothing takes its place. Only what the run can't go on without (`needed`) is tried a few times more.
+fn insist(mut tour: zonu.speed.Tour, job: zonu.speed.Job, seed: u64, needed: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, zonu.speed.Trouble } {
+    let tries: u64 = 0
+    while true {
+        let result = launch(mut tour, job, seed, "")?
+        if result == "ok" { return }
+        if !needed && result.starts_with("failed ") {
+            say("${1000 + tour.tried}: $result. That counts.")
+            return
+        }
+        if result.starts_with("failed ") || result.starts_with("wrong ") { tries += 1 }
+        if tries == TRIES { fail zonu.speed.Trouble { what: "${job.kind} didn't work $TRIES times. The last time, ${1000 + tour.tried}: $result" } }
+        say("Again: $result")
+        wait_for_quiet(tour, 30.0)
+    }
+}
+
+fn run(args: [str]) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, zonu.speed.Trouble } {
+    // Without any link in it: the updater refuses a folder that is reached by one.
+    let dir = std.sys.Fs.resolve(args[0])?
+    let seed = whole(args[1])
+    // This word alone decides whether it is a trial: how often things are opened, what is let pass, and that it is never published.
+    let quick = args[2] == "quick"
+    if !quick && args[2] != "full" { fail zonu.speed.Trouble { what: "A run is full or quick, and not ${args[2]}." } }
+    let plan = planned(quick)
+    let builds = try { std.json.decode<Vec<zonu.speed.Version>>(std.sys.Fs.read_text(std.path.join(dir, "builds.json"))?)? } catch {
+        std.sys.IoError { path, kind, .. } => fail zonu.speed.Trouble { what: "$path: $kind" }
+        _ => fail zonu.speed.Trouble { what: "builds.json isn't what tools/speed.sh writes." }
+    }
+    if builds.len() == 0 || builds[0].name != "now" { fail zonu.speed.Trouble { what: "There is nothing to measure." } }
+    let now = state(dir, builds)
+    if value(now, "seen") != "1" { fail zonu.speed.Trouble { what: "The screen is locked or asleep." } }
+    if value(now, "capture") != "1" { fail zonu.speed.Trouble { what: "Your terminal may not record the screen, which is how Zonu's window is timed. See System Settings, Privacy & Security." } }
+    if value(now, "running") != "0" { fail zonu.speed.Trouble { what: "Zonu is running. Quit it first." } }
+    if value(now, "mains") != "1" || value(now, "saving") != "0" { fail zonu.speed.Trouble { what: "Plug the Mac in and turn Low Power Mode off." } }
+    if value(now, "thermal") != "0" { fail zonu.speed.Trouble { what: "The Mac is hot. Let it cool down." } }
+    let (today, _) = zonu.host.clock()
+    let rng = std.rand.seeded(seed)
+    let began = std.sys.Clock.now()
+    let about = ""
+    for (name, text) in [
+        ("seed", "$seed"), ("mode", args[2].clone()), ("date", std.time.format_date(std.time.civil_from_days(today))), ("method", "$METHOD")
+        ("model", ask("/usr/sbin/sysctl", ["-n", "hw.model"])), ("chip", ask("/usr/sbin/sysctl", ["-n", "machdep.cpu.brand_string"]))
+        ("cores", ask("/usr/sbin/sysctl", ["-n", "hw.ncpu"])), ("memory", ask("/usr/sbin/sysctl", ["-n", "hw.memsize"]))
+        ("macos", "${ask("/usr/bin/sw_vers", ["-productVersion"])} (${ask("/usr/bin/sw_vers", ["-buildVersion"])})")
+        ("hardware", hardware(ask("/usr/sbin/system_profiler", ["SPHardwareDataType"]))), ("display", value(now, "display")), ("refresh", value(now, "refresh"))
+    ] { about.push("$name $text\n") }
+    for p in plan { about.push("plan ${p.kind} ${if p.listener { "1" } else { "0" }} ${p.launches}\n") }
+    // Hashed now, so that the notes alone are enough to work out everything again.
+    let before: Vec<(str, str, str)> = []
+    for b in builds {
+        let (exe, heard, dmg) = sums(b)
+        let it = zonu.speed.Build {
+            name: b.name.clone(), version: b.version.clone(), commit: b.commit.clone(), date: b.date.clone(), source: b.source.clone()
+            exe_sha256: exe.clone(), heard_sha256: heard.clone(), dmg_sha256: dmg.clone()
+            dmg_bytes: whole(ask("/usr/bin/stat", ["-f", "%z", b.image.clone()])), app_bytes: bytes_in(ask("/usr/bin/find", [b.app.clone(), "-type", "f", "-exec", "/usr/bin/stat", "-f", "%z", "{}", ";"]))
+        }
+        about.push("build ${std.json.encode(it)}\n")
+        before.push((exe, heard, dmg))
+    }
+    let tour = zonu.speed.Tour { dir: dir.clone(), quick, display: value(now, "display"), refresh: value(now, "refresh"), at: "0,0,0,0", builds: move builds, books: [] }
+    for b in tour.builds { tour.updaters.push(ask("/usr/bin/find", [b.app.clone(), "-name", "libzonu-update-*.dylib"]) != "") }
+    for quiet in [false, true] { for n in BOOKS { tour.books.push(std.json.encode(book(n, today, quiet))) } }
+
+    // Warm up. The first launch also says where the window comes up, and then each version shows what it looks like when it's finished.
+    wait_for_quiet(tour, if quick { 15.0 } else { 30.0 })
+    for b in 0..tour.builds.len() {
+        for i in 0..WARM {
+            insist(mut tour, zonu.speed.Job { build: b, kind: "warm", todos: BOOKS[i % 2], listener: false }, 0, true)?
+            tour.at = words(value(std.sys.Fs.read_text(std.path.join(dir, "${1000 + tour.tried}.out")) ?? "", "front"))[1].clone()
+        }
+        // A copy for the listener has never been open either.
+        if tour.builds[b].heard != tour.builds[b].app { for i in 0..WARM { insist(mut tour, zonu.speed.Job { build: b, kind: "warm", todos: BOOKS[i % 2], listener: true }, 0, true)? } }
+        for todos in BOOKS {
+            agree(mut tour, zonu.speed.Job { build: b, kind: "ref", todos, listener: false })?
+            agree(mut tour, zonu.speed.Job { build: b, kind: "ref-first", todos, listener: true })?
+        }
+    }
+
+    let jobs: Vec<zonu.speed.Job> = []
+    for b in 0..tour.builds.len() {
+        for todos in BOOKS { for p in plan { repeat(mut jobs, p.launches, b, p.kind, todos, p.listener) } }
+    }
+    rng.shuffle(mut jobs)
+    repeat(mut jobs, 1, 0, "film", BOOKS[0], false)
+    for i in 0..jobs.len() {
+        insist(mut tour, jobs[i], rng.next() % 1_000_000, jobs[i].kind == "film")?
+        if (i + 1) % 20 == 0 { say("${i + 1} of ${jobs.len()}") }
+    }
+    // An updater replaces the app when it quits. What was measured has to be what was hashed, and both whole.
+    for i in 0..tour.builds.len() {
+        let b: view zonu.speed.Version = tour.builds[i]
+        if sums(b) != before[i] { fail zonu.speed.Trouble { what: "The Zonu of ${b.commit} isn't the one the run began with. Its numbers mean nothing." } }
+        for app in [b.app.clone(), b.heard.clone()] { must("/usr/bin/codesign", ["--verify", "--strict", app.clone()])? }
+    }
+    about.push("minutes ${(std.sys.Clock.now() - began) / 60_000_000_000}\n")
+    std.sys.Fs.write_atomic(std.path.join(dir, "about.txt"), about)?
+}
+
+fn hash(path: str) -> str needs { std.sys.Process } {
+    let w = words(ask("/usr/bin/shasum", ["-a", "256", path.clone()]))
+    if w.len() == 0 { "" } else { w[0].clone() }
+}
+
+fn hardware(text: str) -> str {
+    for line in text.lines() { if line.contains("Model Name:") { return line.split(":")[1].trim() } }
+    "Mac"
+}
+
+// ---- Reading
+
+pub const INPUTS: [str; 5] = ["letter", "add", "tick", "search", "clear"]
+
+/// Samples by what was measured, build and book, in one pile per launch.
+struct Heap { cells: std.OrderedMap<str, Vec<Vec<f64>>>, raw: str }
+
+fn put(mut heap: zonu.speed.Heap, job: [str], what: str, xs: [f64]) {
+    if xs.len() == 0 { return }
+    let cell = "$what ${job[1]} ${job[3]}"
+    let had = heap.cells.get_cloned(cell) ?? []
+    had.push(sorted(xs))
+    heap.cells.insert(move cell, move had)
+    for x in xs { heap.raw.push("${job[0]},${job[1]},${job[2]},${job[3]},${job[4]},$what,${round(x)}\n") }
+}
+
+fn cell(heap: zonu.speed.Heap, what: str, build: str, todos: u64) -> Vec<Vec<f64>> { heap.cells.get_cloned("$what $build $todos") ?? [] }
+
+/// A million bytes, as the Finder counts.
+const MB: f64 = 1000000.0
+
+pub fn unit_of(what: str) -> str {
+    if what.starts_with("memory") { "MB" } else if what == "cpu.idle" { "%" } else if what == "scroll.hitch" { "ms/s" } else { "ms" }
+}
+
+fn by_name(a: zonu.speed.Mark, b: zonu.speed.Mark) -> Ordering { if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { .Equal } }
+
+/// The versions the notes are of.
+pub fn builds_in(about: str) -> Vec<zonu.speed.Build> fails { zonu.speed.Trouble } {
+    let all: Vec<zonu.speed.Build> = []
+    for line in about.lines() {
+        if !line.starts_with("build ") { continue }
+        match try std.json.decode<zonu.speed.Build>(line[6..line.len()]) {
+            .Ok(b) => all.push(move b)
+            .Err(_) => fail zonu.speed.Trouble { what: "The notes don't say which versions they are of." }
+        }
+    }
+    if all.len() == 0 { fail zonu.speed.Trouble { what: "The notes are of no version." } }
+    all
+}
+
+/// Every kind that was planned, for each build and book, from the notes of the run.
+fn expected(about: str, builds: [zonu.speed.Build]) -> Vec<zonu.speed.Outcome> {
+    let all: Vec<zonu.speed.Outcome> = []
+    for b in builds {
+        for todos in BOOKS {
+            for p in rows(about, "plan") {
+                all.push(zonu.speed.Outcome { kind: p[1].clone(), build: b.name.clone(), todos, listener: p[2] == "1", planned: whole(p[3]), launches: 0, failed: 0, timeouts: 0, why: [] })
+            }
+        }
+    }
+    all
+}
+
+/// Warm-ups, models and the film aren't part of the plan, but if Zonu fails there, that is told as well.
+fn count(mut all: Vec<zonu.speed.Outcome>, job: [str], late: bool) {
+    let failed = job[5] == "failed"
+    let rest: Vec<str> = []
+    for i in 6..job.len() { rest.push(job[i].clone()) }
+    let why = std.text.join(rest, " ")
+    for o in mut all {
+        if o.kind != job[2] || o.build != job[1] || o.todos != whole(job[3]) || o.listener != (job[4] == "1") { continue }
+        o.launches += 1
+        if failed { o.failed += 1 }
+        if failed && late { o.timeouts += 1 }
+        if failed && !o.why.contains(why) { o.why.push(why) }
+        return
+    }
+    if failed { all.push(zonu.speed.Outcome { kind: job[2].clone(), build: job[1].clone(), todos: whole(job[3]), listener: job[4] == "1", planned: 0, launches: 1, failed: 1, timeouts: if late { 1 } else { 0 }, why: [why] }) }
+}
+
+/// The launches behind a number that failed.
+fn failures(all: [zonu.speed.Outcome], what: str, build: str, todos: u64) -> u64 {
+    let (kind, listener) = kind_of(what)
+    let n: u64 = 0
+    for o in all { if o.kind == kind && o.listener == listener && o.build == build && o.todos == todos { n += o.failed } }
+    n
+}
+
+/// How many launches with and without the eye there were, and in how many nobody knows when the first click was answered.
+fn clicks(all: [zonu.speed.Answered], kind: str, build: str, todos: u64) -> (u64, u64) {
+    for a in all { if a.what == kind && a.build == build && a.todos == todos { return (a.planned, a.missing + a.unseen) } }
+    (0, 0)
+}
+
+/// Adds what became of the keys and clicks of one launch.
+pub fn tally(mut all: Vec<zonu.speed.Answered>, one: zonu.speed.Answered) {
+    for s in mut all {
+        if s.what != one.what || s.build != one.build || s.todos != one.todos { continue }
+        s.planned += one.planned
+        s.asked += one.asked
+        s.unseen += one.unseen
+        s.missing += one.missing
+        s.shared += one.shared
+        s.passed += one.passed
+        return
+    }
+    all.push(one.clone())
+}
+
+/// Nothing for something that never happened.
+fn since(at: f64, due: f64) -> str { if at == 0.0 { "" } else { "${round(at - due)}" } }
+
+/// How far Metal's times are from the eye's, or why that can't be said.
+fn offset(dir: str, jobs: [Vec<str>], mut raw: str) -> (zonu.speed.Offset, Vec<Vec<f64>>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, zonu.speed.Trouble } {
+    let groups: Vec<Vec<f64>> = []
+    let sessions: Vec<zonu.speed.Session> = []
+    let missing: u64 = 0
+    for job in jobs {
+        if job[2] != "clock" || job[5] != "ok" { continue }
+        let log = std.sys.Fs.read_text(std.path.join(dir, "${job[0]}.log"))?
+        let p = pairs(std.sys.Fs.read_text(std.path.join(dir, "${job[0]}.out"))?, shots(log), keys(log)[0].due)
+        if p.apart.len() == 0 { fail zonu.speed.Trouble { what: "${job[0]}: the eye read no number off any picture." } }
+        for x in p.apart { raw.push("${job[0]},${job[1]},${job[2]},${job[3]},${job[4]},offset,${round(x)}\n") }
+        missing += p.missing
+        sessions.push(zonu.speed.Session { launch: whole(job[0]), build: job[1].clone(), todos: whole(job[3]), mid: round(median(p.apart)), n: p.apart.len(), missing: p.missing })
+        groups.push(p.apart.clone())
+    }
+    if groups.len() == 0 { fail zonu.speed.Trouble { what: "No launch measured how far the two clocks are apart." } }
+    // Launch by launch, so that a long one says no more than a short one.
+    let middles = mids(groups)
+    let mid = median(middles)
+    let (lo, hi) = interval(middles.map({ x => Vec.filled(1, x) }), [], 1)
+    let n: u64 = 0
+    let same: u64 = 0
+    for g in groups {
+        n += g.len()
+        same += g.filter({ x => std.f64.abs(x - mid) <= 1.0 }).len()
+    }
+    let all = "$same of $n pictures within 1 ms of ${round(mid)} ms, $missing without a match"
+    if missing * 100 > (n + missing) * MISSED || same * 100 < n * (100 - OFF) { fail zonu.speed.Trouble { what: "The two clocks don't agree well enough: $all." } }
+    if mid <= 0.0 { fail zonu.speed.Trouble { what: "Metal's time lies before the eye's, which can't be: $all." } }
+    for s in sessions { if std.f64.abs(s.mid - mid) > 1.0 { fail zonu.speed.Trouble { what: "${s.launch}: the two clocks are ${s.mid} ms apart there and ${round(mid)} elsewhere." } } }
+    (zonu.speed.Offset { mid: round(mid), lo: round(lo), hi: round(hi), n, missing, same, sessions: move sessions, early: [] }, move groups)
+}
+
+fn read(dir: str, to: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, zonu.speed.Trouble } {
+    let about = std.sys.Fs.read_text(std.path.join(dir, "about.txt"))?
+    let tools = std.sys.Fs.read_text(std.path.join(dir, "tools.txt"))?
+    if value(about, "method") != "$METHOD" { fail zonu.speed.Trouble { what: "These notes were taken with method ${value(about, "method")}. This is $METHOD." } }
+    let quick = value(about, "mode") == "quick"
+    if !quick && value(about, "mode") != "full" { fail zonu.speed.Trouble { what: "The notes don't say whether this was a trial." } }
+    if quick && to.ends_with("docs/speed.json") { fail zonu.speed.Trouble { what: "This was a trial. It has no place in docs/speed.json." } }
+    let seed = whole(value(about, "seed"))
+    // Its width and height in pixels, and how often it is refreshed in a second.
+    let screen = words(value(about, "display"))
+    let heap = zonu.speed.Heap { cells: std.OrderedMap.new(), raw: "launch,build,kind,todos,listener,what,value\n" }
+    let events = "launch,build,todos,what,due,posted,taken,begun,handed_over,graphics_done,shown,work,picture,shared,passed,missing\n"
+    let scrolls: Vec<zonu.speed.Scroll> = []
+    let traces: Vec<zonu.speed.Trace> = []
+    let answered: Vec<zonu.speed.Answered> = []
+    let phases: Vec<u64> = Vec.filled(8, 0)
+    let given: Vec<(str, f64, f64, f64)> = []
+    let marks: Vec<(u64, f64, Vec<zonu.speed.Mark>)> = []
+    let stills: Vec<zonu.speed.Still> = []
+    let filmed = 0.0
+    let excluded: Vec<zonu.speed.Excluded> = []
+    let (beside, loads, steps, seconds): (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) = ([], [], [], [0.0])
+    let builds = builds_in(about)?
+    let outcomes = expected(about, builds)
+    let changed: Vec<zonu.speed.Changed> = []
+    let attempts: u64 = 0
+
+    let jobs: Vec<Vec<str>> = []
+    for line in std.sys.Fs.read_text(std.path.join(dir, "jobs.txt"))?.lines() {
+        let job = words(line)
+        if job.len() < 6 { continue }
+        attempts += 1
+        let out = std.sys.Fs.read_text(std.path.join(dir, "${job[0]}.out"))?
+        if value(out, "trial") != (if quick { "1" } else { "0" }) { fail zonu.speed.Trouble { what: "${job[0]}: it was opened by other rules than the rest of the run." } }
+        if job[5] == "ok" || job[5] == "failed" {
+            count(mut outcomes, job, late(out))
+            jobs.push(move job)
+            continue
+        }
+        let known = false
+        let failed: u64 = if value(out, "failed") == "" { 0 } else { 1 }
+        for e in mut excluded {
+            if e.why != job[5] { continue }
+            known = true
+            e.n += 1
+            e.failed += failed
+        }
+        if !known { excluded.push(zonu.speed.Excluded { why: job[5].clone(), n: 1, failed }) }
+    }
+    let (offset, shift) = offset(dir, jobs, mut heap.raw)?
+    for job in jobs {
+        let out = std.sys.Fs.read_text(std.path.join(dir, "${job[0]}.out"))?
+        let ok = job[5] == "ok"
+        // A Zonu that hung or crashed leaves none.
+        let there = job[4] == "1" && (ok || std.sys.Fs.exists(std.path.join(dir, "${job[0]}.log"))?)
+        let log = if there { std.sys.Fs.read_text(std.path.join(dir, "${job[0]}.log"))? } else { "" }
+        if value(out, "attempt") != job[0] || there && value(log, "pid") != value(out, "pid") { fail zonu.speed.Trouble { what: "${job[0]}: the notes belong to another launch." } }
+        let todos = whole(job[3])
+        let from = num(value(out, "request"))
+        let kind = job[2].clone()
+        let use = words(value(out, "beside"))
+        beside.push(num(use[0]))
+        loads.push(num(use[1]))
+        seconds.push(num(use[2]))
+        for (what, x) in [("mac.beside", num(use[0])), ("mac.load", num(use[1]))] { heap.raw.push("${job[0]},${job[1]},$kind,${job[3]},${job[4]},$what,${round(x)}\n") }
+        if ok && late(out) { fail zonu.speed.Trouble { what: "${job[0]}: it took longer than allowed and still counts as one that worked." } }
+        if !ok && kind != "input" {
+            // A launch that failed gets the penalty. Of the other kinds only the number of failures is known.
+            let whats: Vec<str> = if kind == "launch" && job[4] == "0" { ["launch.first", "launch.ready"] } else if kind == "launch" { ["listened.ready"] } else if kind == "first" { ["launch.answer"] } else { [] }
+            for what in whats { put(mut heap, job, what, [LIMIT]) }
+            if kind.starts_with("first") { tally(mut answered, zonu.speed.Answered { what: kind.clone(), build: job[1].clone(), todos, planned: 1, asked: 0, unseen: 1, missing: 0, shared: 0, passed: 0 }) }
+            continue
+        }
+        if kind == "clock" {
+            let found = answers(keys(log), shots(log))
+            for what in INPUTS {
+                let c = changes(out, found, what)
+                let known = false
+                for s in mut changed {
+                    if s.what != what || s.build != job[1] || s.todos != todos { continue }
+                    known = true
+                    s.least = if s.n == 0 { c.least } else if c.n == 0 { s.least } else { std.num.min(s.least, c.least) }
+                    s.n += c.n
+                    s.changed += c.changed
+                }
+                if !known { changed.push(zonu.speed.Changed { what: what.clone(), build: job[1].clone(), todos, n: c.n, changed: c.changed, least: c.least }) }
+            }
+        } else if kind == "launch" {
+            let s = seen(out) ?? zonu.speed.Seen { first: 0.0, ready: 0.0 }
+            if s.ready <= 0.0 { fail zonu.speed.Trouble { what: "${job[0]}: the window was never seen finished." } }
+            if job[4] == "0" {
+                put(mut heap, job, "launch.first", [s.first])
+                put(mut heap, job, "launch.ready", [s.ready])
+                continue
+            }
+            put(mut heap, job, "listened.ready", [s.ready])
+            let path: Vec<zonu.speed.Mark> = []
+            for w in rows(log, "mark") { path.push(zonu.speed.Mark { name: w[1].clone(), at: round(num(w[2]) - from) }) }
+            for m in path { put(mut heap, job, "mark.${m.name}", [m.at]) }
+            path.push(zonu.speed.Mark { name: "first", at: round(s.first + offset.mid) })
+            path.push(zonu.speed.Mark { name: "ready", at: round(s.ready + offset.mid) })
+            path.sort_by({ (a: zonu.speed.Mark, b: zonu.speed.Mark) -> Ordering => by_name(a, b) })
+            if job[1] == "now" && todos == BOOKS[0] { marks.push((whole(job[0]), s.ready, move path)) }
+        } else if kind.starts_with("first") {
+            // The click waits from the moment there is a window. Metal times its answer with and without the eye.
+            let a = answers(keys(log), shots(log))
+            // So early Metal sometimes has no time for the answer. The eye does.
+            let timed = !a[0].missing
+            tally(mut answered, zonu.speed.Answered { what: kind.clone(), build: job[1].clone(), todos, planned: 1, asked: 1, unseen: 0, missing: if timed { 0 } else { 1 }, shared: 0, passed: a[0].passed })
+            if timed { put(mut heap, job, if kind == "first" { "eye.on" } else { "eye.off" }, [a[0].shot.shown - from]) }
+            if kind == "first" {
+                let s = seen(out) ?? zonu.speed.Seen { first: 0.0, ready: 0.0 }
+                put(mut heap, job, "launch.answer", [s.ready])
+                if timed { offset.early.push(round(a[0].shot.shown - from - s.ready)) }
+            }
+        } else if kind == "input" {
+            let found = answers(keys(log), shots(log))
+            for what in INPUTS {
+                let (total, work): (Vec<f64>, Vec<f64>) = ([], [])
+                let sum = zonu.speed.Answered { what: what.clone(), build: job[1].clone(), todos, planned: sent(kind, what), asked: 0, unseen: 0, missing: 0, shared: 0, passed: 0 }
+                for i in 0..found.len() {
+                    let a: view zonu.speed.Answer = found[i]
+                    if a.what != what { continue }
+                    sum.asked += 1
+                    sum.passed += a.passed
+                    if a.missing { sum.missing += 1 }
+                    if a.shared { sum.shared += 1 }
+                    events.push("${job[0]},${job[1]},$todos,$what,0,${since(a.posted, a.due)},${since(a.taken, a.due)},${since(a.shot.asked, a.due)},${since(a.shot.committed, a.due)},${since(a.shot.done, a.due)},${since(a.shot.shown, a.due)},${round(a.work)},${a.shot.nth},${a.shared},${a.passed},${a.missing}\n")
+                    if a.missing { continue }
+                    total.push(a.shot.shown - a.due)
+                    work.push(a.work)
+                    given.push(("$what ${job[1]} $todos", a.taken - a.due, a.shot.committed - a.taken, a.shot.shown - a.shot.committed))
+                    if num(screen[2]) <= 0.0 { continue }
+                    let part = (a.shot.shown - a.due) * num(screen[2]) / 1000.0
+                    let eighth = std.num.min(((part - std.f64.floor(part)) * 8.0).to_u64(), 7)
+                    phases[eighth] += 1
+                }
+                sum.unseen = sum.planned - std.num.min(sum.asked, sum.planned)
+                put(mut heap, job, "input.$what", total)
+                put(mut heap, job, "input.$what.work", work)
+                tally(mut answered, sum)
+            }
+            if ok { put(mut heap, job, "memory.typed", [num(words(value(out, "end"))[1]) / MB]) }
+        } else if kind == "scroll" {
+            let beat = pace(beats(log), num(screen[2]))
+            if !beat.steady { fail zonu.speed.Trouble { what: "${job[0]}: the display didn't keep one refresh rate while scrolling (${beat.n} refreshes)." } }
+            steps.push(beat.step)
+            match hitched(log, beat.step) {
+                .None => fail zonu.speed.Trouble { what: "${job[0]}: fewer than two pictures while scrolling." }
+                .Some((all, h)) => {
+                    let shown = all.shown.clone()
+                    put(mut heap, job, "scroll.start", [all.start])
+                    put(mut heap, job, "scroll.hitch", [h.ratio])
+                    let stayed: Vec<f64> = []
+                    for i in 1..shown.len() { stayed.push(round(shown[i] - shown[i - 1])) }
+                    put(mut heap, job, "scroll.frame", stayed)
+                    let known = false
+                    for s in mut scrolls {
+                        if s.build != job[1] || s.todos != todos { continue }
+                        known = true
+                        s.scrolls += 1
+                        s.pictures += shown.len()
+                        s.late += h.late
+                    }
+                    if !known { scrolls.push(zonu.speed.Scroll { build: job[1].clone(), todos, step: round(beat.step), stayed: move stayed, scrolls: 1, pictures: shown.len(), late: h.late }) }
+                }
+            }
+            put(mut heap, job, "memory.scrolled", [num(words(value(out, "end"))[1]) / MB])
+        } else if kind == "rest" {
+            let r = try { rested(out)? } catch { zonu.speed.Trouble { what } => fail zonu.speed.Trouble { what: "${job[0]}: $what" } }
+            for w in rows(out, "rest") { heap.raw.push("${job[0]},${job[1]},$kind,$todos,0,memory.at.${std.f64.round(num(w[1]) - from).to_u64()},${round(num(w[2]) / MB)}\n") }
+            put(mut heap, job, "memory.idle", [median(r.late)])
+            put(mut heap, job, "memory.spike", [quantile(sorted(r.late), 1.0)])
+            put(mut heap, job, "memory.peak", [r.peak])
+            put(mut heap, job, "cpu.idle", [r.cpu])
+            if !traces.any({ t => t.build == job[1] && t.todos == todos }) { traces.push(zonu.speed.Trace { build: job[1].clone(), todos, step: APART, mb: r.mb.clone() }) }
+        } else if kind == "film" {
+            let i: u64 = 0
+            for w in rows(out, "seen") {
+                if num(w[3]) > 0.5 { stills.push(zonu.speed.Still { at: round(num(w[1]) - from + offset.mid), image: "", shot: "${job[0]}-$i.png" }) }
+                i += 1
+            }
+            match seen(out) {
+                .Some(s) => { filmed = round(s.ready + offset.mid) }
+                .None => {}
+            }
+        }
+    }
+
+    let numbers: Vec<zonu.speed.Number> = []
+    let gains: Vec<zonu.speed.Gain> = []
+    let watching: Vec<zonu.speed.Cost> = []
+    let splits: Vec<zonu.speed.Split> = []
+    heap.cells.for_each({ name, groups =>
+        let w = words(name)
+        if !w[0].starts_with("eye.") && w[0] != "listened.ready" {
+            // Only what the eye timed needs the offset.
+            let lost = failures(outcomes, w[0], w[1], whole(w[2]))
+            if w[0].starts_with("launch.") {
+                numbers.push(number(w[0], w[1], whole(w[2]), "ms", groups, shift, lost, seed))
+                numbers.push(number("${w[0]}.seen", w[1], whole(w[2]), "ms", groups, [], lost, seed))
+            } else { numbers.push(number(w[0], w[1], whole(w[2]), unit_of(w[0]), groups, [], lost, seed)) }
+        }
+    })
+    for a in answered {
+        let parts = given.filter({ g => g.0 == "${a.what} ${a.build} ${a.todos}" })
+        parts.sort_by({ (a: (str, f64, f64, f64), b: (str, f64, f64, f64)) -> Ordering => {
+            let (x, y) = (a.1 + a.2 + a.3, b.1 + b.2 + b.3)
+            if x < y { .Less } else if x > y { .Greater } else { .Equal }
+        } })
+        let (lo, hi) = (parts.len() * 2 / 5, std.num.max(parts.len() * 3 / 5, parts.len() * 2 / 5 + 1))
+        if parts.len() == 0 { continue }
+        let (queue, own, mac): (f64, f64, f64) = (0.0, 0.0, 0.0)
+        for i in lo..hi {
+            queue += parts[i].1
+            own += parts[i].2
+            mac += parts[i].3
+        }
+        let n = (hi - lo).to_f64()
+        splits.push(zonu.speed.Split { what: a.what.clone(), build: a.build.clone(), todos: a.todos, n: hi - lo, queue: round(queue / n), own: round(own / n), mac: round(mac / n) })
+    }
+    for todos in BOOKS {
+        for n in numbers {
+            if n.build != "now" || n.todos != todos || n.what.starts_with("mark.") || n.what.ends_with(".seen") || n.what == "scroll.frame" { continue }
+            let was = cell(heap, n.what, "before", todos)
+            let now = cell(heap, n.what, "now", todos)
+            if was.len() > 0 { gains.push(if n.what.starts_with("launch.") { compare(n.what, todos, n.unit, was, now, shift, seed) } else { compare(n.what, todos, n.unit, was, now, [], seed) }) }
+        }
+        for b in builds {
+            // Launches that failed are among the samples, with the penalty.
+            let (without, with) = (cell(heap, "launch.ready", b.name, todos), cell(heap, "listened.ready", b.name, todos))
+            let lost = (failures(outcomes, "launch.ready", b.name, todos), failures(outcomes, "listened.ready", b.name, todos))
+            watching.push(cost("listener", b.name, todos, without, with, (without.len(), with.len()), lost, COST, seed))
+            // Launches that failed, and those in which Metal had no time for the answer.
+            let (off, on) = (clicks(answered, "first-blind", b.name, todos), clicks(answered, "first", b.name, todos))
+            watching.push(cost("eye", b.name, todos, cell(heap, "eye.off", b.name, todos), cell(heap, "eye.on", b.name, todos), (off.0, on.0), (off.1, on.1), COST, seed))
+        }
+    }
+    marks.sort_by({ (a: (u64, f64, Vec<zonu.speed.Mark>), b: (u64, f64, Vec<zonu.speed.Mark>)) -> Ordering => if a.1 < b.1 { .Less } else if a.1 > b.1 { .Greater } else { .Equal } })
+    // If every launch with the listener failed, there is none to show, and `check` says so.
+    let replay = zonu.speed.Replay { todos: BOOKS[0] }
+    if marks.len() > 0 {
+        let typical: view (u64, f64, Vec<zonu.speed.Mark>) = marks[(marks.len() - 1) / 2]
+        replay.launch = typical.0
+        replay.marks = typical.2.clone()
+    }
+    let public: Vec<str> = []
+    for s in stills { public.push(s.shot.clone()) }
+
+    let results = try { std.json.decode<zonu.speed.Results>(std.sys.Fs.read_text(to)?)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => zonu.speed.Results {}
+        std.json.Bad { .. } => fail zonu.speed.Trouble { what: "$to isn't a results file." }
+        e => fail e
+    }
+    let id = "${builds[0].version}-${builds[0].commit}"
+    let name = "speed/$id-$seed"
+    let folder = std.path.join(std.path.parent(to) ?? ".", name)
+    std.sys.Fs.make_dir_all(folder)?
+    for i in 0..stills.len() {
+        let file = "window-$i.avif"
+        must("/usr/bin/sips", ["-s", "format", "avif", "--resampleWidth", "1600", std.path.join(dir, stills[i].shot), "--out", std.path.join(folder, file)])?
+        stills[i].image = "$name/$file"
+    }
+    replay.stills = move stills
+    replay.ready = filmed
+    let run = zonu.speed.Run {
+        id
+        experiment: "$seed"
+        date: value(about, "date")
+        placeholder: quick
+        seed
+        method: METHOD
+        minutes: whole(value(about, "minutes"))
+        machine: zonu.speed.Machine {
+            model: value(about, "model"), name: value(about, "hardware"), chip: value(about, "chip"), cores: whole(value(about, "cores"))
+            memory_gb: whole(value(about, "memory")) / 1_073_741_824, macos: value(about, "macos"), display: "${screen[0]} × ${screen[1]}", hz: whole(screen[2]), step: round(median(steps))
+        }
+        tools: zonu.speed.Tools { harness: value(tools, "harness"), blood: value(tools, "blood"), clang: value(tools, "clang"), sdk: value(tools, "sdk"), build: value(tools, "build") }
+        builds: move builds
+        numbers: move numbers
+        gains: move gains
+        splits: move splits
+        answered: move answered
+        outcomes: move outcomes
+        changes: move changed
+        phases: if num(screen[2]) > 0.0 { move phases } else { [] }
+        replay: move replay
+        scrolls: move scrolls
+        traces: move traces
+        watching: move watching
+        offset: move offset
+        quiet: zonu.speed.Quiet {
+            launches: jobs.len(), attempts
+            beside_mid: round(median(beside)), beside_most: round(quantile(sorted(beside), 1.0)), beside_second: round(quantile(sorted(seconds), 1.0)), load_mid: round(median(loads)), load_most: round(quantile(sorted(loads), 1.0))
+        }
+        excluded: move excluded
+        files: ["$name/samples.csv", "$name/events.csv", "$name/notes.tar.xz"]
+    }
+    let experiment = run.experiment.clone()
+    results.runs.retain({ r => r.experiment != experiment })
+    let known = run.numbers.filter({ n => n.what == "launch.ready" }).map({ n => "${n.build}, ${n.todos} to-dos: ${n.p50} ms [${n.lo}, ${n.hi}], ${n.n} launches" })
+    let costly = run.watching.filter({ w => !w.within }).map({ w => "The ${w.what} costs ${w.diff} ms [${w.lo}, ${w.hi}] with ${w.todos} to-dos (${w.build}), not surely less than ${w.bound}" })
+    let broken = run.outcomes.filter({ o => o.failed > 0 }).map({ o => "${o.build}, ${o.todos} to-dos: ${o.failed} of ${o.launches} launches failed (${o.kind}): ${std.text.join(o.why, "; ")}" })
+    let blunt = run.numbers.filter({ n => n.what == "launch.ready" && !n.sharp }).map({ n => "${n.build}, ${n.todos} to-dos: not within 5 %" })
+    results.runs.push(move run)
+    std.sys.Fs.write_atomic(std.path.join(folder, "samples.csv"), heap.raw)?
+    std.sys.Fs.write_atomic(std.path.join(folder, "events.csv"), events)?
+    pack(dir, public, std.path.join(folder, "notes.tar.xz"))?
+    std.sys.Fs.write_atomic(to, "${std.json.encode(results)}\n")?
+    for lines in [known, broken, costly, blunt] { for k in lines { std.sys.Stdio.write_out("$k\n")? } }
+}
+
+/// Whether RESULTS can be published. Says everything that speaks against it.
+fn inspect(path: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed, zonu.speed.Trouble } {
+    let results = try { std.json.decode<zonu.speed.Results>(std.sys.Fs.read_text(path)?)? } catch {
+        std.json.Bad { .. } => fail zonu.speed.Trouble { what: "$path isn't a results file, or something in it is missing or of another kind." }
+        e => fail e
+    }
+    let found = flaws(results)
+    for run in results.runs {
+        for file in run.files { if !filled(std.path.join(std.path.parent(path) ?? ".", file))? { found.push("${run.id}: $file is missing or empty") } }
+        for file in run.files {
+            if !file.ends_with("/notes.tar.xz") { continue }
+            for why in look_into(std.path.join(std.path.parent(path) ?? ".", file), run.replay.stills.map({ s => s.shot.clone() }))? { found.push("${run.id}: $file: $why") }
+        }
+        for s in run.replay.stills { if !filled(std.path.join(std.path.parent(path) ?? ".", s.image))? { found.push("${run.id}: ${s.image} is missing or empty") } }
+    }
+    for f in found { say(f) }
+    if found.len() > 0 { fail zonu.speed.Trouble { what: "$path must not be published." } }
+}
+
+fn filled(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { return false }
+    std.sys.Fs.read(path)?.len() > 0
+}
+
+fn bytes_in(sizes: str) -> u64 {
+    let all: u64 = 0
+    for s in sizes.lines() { all += whole(s.trim()) }
+    all
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, zonu.host.Mac } {
+        let args = std.os.args()
+        try {
+            if args.len() == 4 && args[0] == "run" { run(args.view_of()[1..args.len()])? } else if args.len() == 3 && args[0] == "read" { read(args[1], args[2])? } else if args.len() == 2 && args[0] == "check" { inspect(args[1])? } else {
+                say("How to use it is at the top of tools/speed.blood. Most of the time ./tools/speed.sh is what you want.")
+                return 64
+            }
+            0
+        } catch {
+            zonu.speed.Trouble { what } => {
+                say(what)
+                1
+            }
+            std.sys.IoError { path, kind, .. } => {
+                say("$path: $kind")
+                1
+            }
+            std.Malformed { .. } => {
+                say("Something in the notes isn't text.")
+                1
+            }
+        }
+    }
+}
