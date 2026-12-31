@@ -89,6 +89,12 @@ pub struct Engine {
     priv tried: u64 = 0
     /// Whether the book in memory follows from the one that was last looked at.
     priv known: bool = true
+    /// What was to be known once a book was written, when neither that one nor the one before is there.
+    priv plan: Option<Replica> = .None
+    priv is_weighed: bool = false
+    /// Somebody decided to send what is in such a book. What others did comes first, and until then nothing is sent or
+    /// saved: only what is left then is an edit.
+    priv waits: bool = false
     /// The server had no room. Then a snapshot may make some, once.
     priv full: bool = false
     priv relieved: bool = false
@@ -105,11 +111,39 @@ struct Bad { id: zonu.sync.Id, why: Shut }
 /// What this device knows about the book with this Sync ID. Without the file it joins as a new one.
 pub fn Engine.open(secret: [u8; 16]) -> Engine needs { Vault, Shelf } fails { NoVault } {
     let keys = Keys.of(secret)?
-    if Shelf.read() is .Some(data) && (try Replica.decode(data, keys.book)) is .Ok((r, seal)) {
-        let known = !r.joined || seal == Shelf.seal()
-        return Engine { replica: move r, keys: move keys, known }
+    let there = Shelf.seal()
+    let plan: Option<Replica> = .None
+    if Shelf.read_plan() is .Some(data) && (try Replica.decode(data, keys.book)) is .Ok((r, after)) {
+        // The new book had been written, and only the last step is missing.
+        if after == there {
+            let done = (try Shelf.commit()) is .Ok(_)
+            return Engine { replica: move r, keys: move keys, dirty: !done }
+        }
+        plan = .Some(move r)
     }
-    Engine { replica: Replica { node: fresh_node()? }, keys: move keys }
+    if Shelf.read() is .Some(data) && (try Replica.decode(data, keys.book)) is .Ok((r, before)) {
+        if before == there {
+            // Nothing had been written, so it is as if the plan had never been.
+            Shelf.drop_plan()
+            return Engine { replica: move r, keys: move keys }
+        }
+        let known = !r.joined
+        return Engine { replica: move r, keys: move keys, known, plan: move plan }
+    }
+    Engine { replica: Replica { node: fresh_node()? }, keys: move keys, plan: move plan }
+}
+
+/// The file with the to-dos is neither the one before nor the one after, so something else has written it. It is compared
+/// with what was known before, and nothing is sent or written until somebody has said what to do.
+priv fn Engine.weigh(mut e: Engine, b: zonu.Book) {
+    if e.is_weighed { return }
+    e.is_weighed = true
+    if e.plan is .Some(r) {
+        if e.replica.joined { e.replica.recall(r, b) }
+        // Whatever comes of it, the plan is history then.
+        e.owes = true
+        e.dirty = true
+    }
 }
 
 /// Finds what somebody did to the book. It has to be called once at the start, before anybody edits, and then after
@@ -121,34 +155,47 @@ pub fn Engine.look(mut e: Engine, mut b: zonu.Book, choice: Choice, now_ms: u64,
         if e.stuck != 0 { e.replica.pass_over(e.stuck); e.dirty = true }
         e.stuck = 0
     }
+    if e.replica.deleted { return .Deleted }
+    e.weigh(b)
     if !e.known {
+        // The app may go on meanwhile, see `forget_made`.
+        forget_made(mut b)
         match choice {
             .Ask | .Pass => {
                 let news = e.strange(b, now_ms) catch { NoVault { .. } | std.Malformed { .. } => return .Trouble, NoClock { .. } => return .Clock }
                 if news is .Some(step) { return step }
             }
-            .Send => ()
+            .Send => e.waits = true
             .Join => {
                 e.replica.part_all()
+                e.plan = .None
+                e.owes = true
                 e.dirty = true
             }
         }
+        // What the plan had put into the book is no edit either.
+        if e.plan is .Some(_) { e.waits = true }
         e.known = true
     }
-    if !e.replica.joined { return .On }
+    if !e.replica.joined || e.waits { return .On }
     e.heed(mut b, now_ms) catch { NoVault { .. } => return .Trouble, NoClock { .. } => return .Clock }
     if !e.settle(mut b, minute) { return .Trouble }
-    if e.replica.deleted { .Deleted } else { .On }
+    .On
 }
 
 /// What is different in a book that somebody else may have written. This only looks.
 priv fn Engine.strange(e: Engine, b: zonu.Book, now_ms: u64) -> Option<Step> needs { Vault } fails { NoVault, NoClock, std.Malformed } {
     let (r, _) = Replica.decode(e.replica.encode(e.keys.book, []), e.keys.book)?
+    if e.plan is .Some(p) {
+        let (plan, _) = Replica.decode(p.encode(e.keys.book, []), e.keys.book)?
+        r.excuse(mut plan, b, now_ms)?
+    }
     let book = b.clone()
     if !r.observe(mut book, now_ms)? { return .None }
     let counts: [u64; 3] = [0; 3]
     let seen = Set.new<u64>()
     for i in 0..r.state.all.len() {
+        if r.issued == e.replica.issued && r.node == e.replica.node { break }
         let x = r.state.all[i]
         if !x.regs.any({ g => g.stamp == r.last() }) && !x.long.any({ l => l.stamp == r.last() }) { continue }
         let top = if x.owner != 0 { x.owner - 1 } else { i }
@@ -160,33 +207,67 @@ priv fn Engine.strange(e: Engine, b: zonu.Book, now_ms: u64) -> Option<Step> nee
     .Some(.Changed { added: counts[0], changed: counts[1], deleted: counts[2] })
 }
 
+/// Reopening a repeating to-do takes the next one away on the device that made it, which `made` tells it, and nowhere
+/// else. Two devices would end up with no series or with two. So while this one syncs nobody made anything: the next one
+/// stays and carries the series on, on every device. It is no edit, and nothing is sent.
+fn forget_made(mut b: zonu.Book) { for t in mut b.todos { if !t.made.is_empty() { t.made = "" } } }
+
 priv fn Engine.heed(mut e: Engine, mut b: zonu.Book, now_ms: u64) needs { Vault } fails { NoVault, NoClock } {
+    forget_made(mut b)
     if !e.replica.observe(mut b, now_ms)? { return }
     // The app may not have saved it yet.
     e.owes = true
     e.dirty = true
 }
 
-/// Puts what others did into the book. Before that everything about it is saved: the changes, what the book had, and
-/// the numbers it will give out. So wherever this is cut short, the next look finds out what was done and does the rest.
+/// Puts what others did into the book. If this is cut short, the next start finds either the book from before, and
+/// fetches the same again, or the new one and all that goes with it.
 priv fn Engine.settle(mut e: Engine, mut b: zonu.Book, minute: i64) -> bool needs { Shelf } {
     e.replica.wake()
     if e.replica.has_news() {
-        e.replica.reserve(mut b)
-        if !e.save(b) { return false }
-        let _ = e.replica.place(mut b, minute)
+        // What somebody did here is safe before anything else is.
+        if e.owes && !e.save(b) { return false }
+        let new = b.clone()
+        e.replica.reserve(mut new)
+        let _ = e.replica.place(mut new, minute)
+        // If that can't even be planned, the book stays as it is, and so does what is known about it.
+        let is_planned = e.intend(new)
+        if !is_planned && e.reload() { return false }
+        b = move new
         e.owes = true
         e.dirty = true
+        return is_planned && e.finish(b)
     }
     !e.dirty || e.save(b)
 }
 
-/// First the book, then what is known about it.
+/// Goes back to what is on the disk. Every edit is in there, and what others did comes again.
+priv fn Engine.reload(mut e: Engine) -> bool needs { Shelf } {
+    let .Some(data) = Shelf.read() else { return false }
+    let .Ok((r, _)) = (try Replica.decode(data, e.keys.book)) else { return false }
+    e.replica = move r
+    e.dirty = false
+    true
+}
+
 priv fn Engine.save(mut e: Engine, b: zonu.Book) -> bool needs { Shelf } {
+    if e.owes { return e.intend(b) && e.finish(b) }
+    Shelf.write(e.replica.encode(e.keys.book, Shelf.seal())) catch { std.sys.IoError { .. } => return false }
+    e.dirty = false
+    true
+}
+
+/// Writes down what will be known once `b` is on the disk.
+priv fn Engine.intend(e: Engine, b: zonu.Book) -> bool needs { Shelf } {
+    (try Shelf.plan(e.replica.encode(e.keys.book, Shelf.foresee(b)))) is .Ok(_)
+}
+
+/// Writes the book, and then the plan comes true.
+priv fn Engine.finish(mut e: Engine, b: zonu.Book) -> bool needs { Shelf } {
     try {
-        if e.owes { Shelf.keep(b)? }
+        Shelf.keep(b)?
+        Shelf.commit()?
         e.owes = false
-        Shelf.write(e.replica.encode(e.keys.book, Shelf.seal()))?
         e.dirty = false
         true
     } catch { std.sys.IoError { .. } => false }
@@ -196,10 +277,12 @@ priv fn Engine.save(mut e: Engine, b: zonu.Book) -> bool needs { Shelf } {
 pub fn Engine.ask(mut e: Engine, b: zonu.Book) -> Option<Ask> needs { Vault, Shelf } {
     if e.replica.deleted || !e.known { return .None }
     if e.phase is .Pull {
-        let packed = e.replica.pack(e.keys) catch { NoVault { .. } => return .None }
-        if packed { e.dirty = true }
-        if e.dirty && !e.save(b) { return .None }
-        let (since, body) = e.replica.request(e.full)
+        if !e.waits {
+            let packed = e.replica.pack(e.keys) catch { NoVault { .. } => return .None }
+            if packed { e.dirty = true }
+            if e.dirty && !e.save(b) { return .None }
+        }
+        let (since, body) = e.replica.request(e.full || e.waits)
         return .Some(Ask { method: "POST", path: "/v1/sync?since=$since", body: move body })
     }
     match e.phase {
@@ -310,7 +393,7 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
     let reply = Reply.decode(answer.body, e.replica.cursor)?
     if e.replica.cursor > 0 && reply.epoch != e.replica.epoch { return e.rejoin(answer) }
     // What somebody did in the meantime comes first. Otherwise it would be written over.
-    if e.replica.joined { e.heed(mut b, now_ms)? }
+    if e.replica.joined && !e.waits { e.heed(mut b, now_ms)? }
     e.replica.current = match reply.snapshot { .Some((id, _)) => id, .None => NONE }
     if reply.snapshot is .Some((id, count)) && id != e.replica.inspected {
         let why: Option<Shut> = match e.bad { .Some(bad) if bad.id == id => .Some(bad.why), _ => .None }
@@ -343,6 +426,13 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
         try { Shelf.set_aside(b)? } catch { std.sys.IoError { .. } => return .Trouble }
         e.replica.pair(b)
         e.replica.joined = true
+        e.heed(mut b, now_ms)?
+    }
+    if e.waits {
+        let plan = std.mem.replace(mut e.plan, .None)
+        if move plan is .Some(r) { e.replica.excuse(mut r, b, now_ms)? }
+        e.waits = false
+        e.owes = true
         e.heed(mut b, now_ms)?
     }
     if !e.settle(mut b, minute) { return .Trouble }
@@ -393,7 +483,7 @@ priv fn Engine.fetched(mut e: Engine, mut b: zonu.Book, body: [u8], now_ms: u64)
         return .On
     }
     let state = decode_state(got)?
-    if e.replica.joined { e.heed(mut b, now_ms)? }
+    if e.replica.joined && !e.waits { e.heed(mut b, now_ms)? }
     e.replica.recover(state, floor)?
     if e.replica.replay <= floor { e.replica.replay = 0 }
     e.replica.inspected = id

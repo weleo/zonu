@@ -3,7 +3,6 @@
 namespace zonu.sync
 
 /// Gives what is new here its number in the book and tells each to-do about its subtasks, comments and files.
-/// The numbers are saved before the book is. So after a crash in between, what the book already has is known.
 pub fn Replica.reserve(mut r: Replica, mut b: zonu.Book) {
     b.next_id = std.num.max(b.next_id, r.next_id)
     for i in 0..r.state.all.len() {
@@ -333,6 +332,108 @@ priv fn Replica.after_in(r: Replica, x: u64, y: u64) -> Ordering {
         (.Some(i), .Some(k)) => r.state.rank(i, k)
         _ => .Equal
     }
+}
+
+/// For a book that something else has written while `plan` was to come true. That is dropped, and what it had comes
+/// again. Only, a book with something from the plan in it, by its number and date, or by its name where there is no date,
+/// has the very same. Otherwise that would be sent as a second one.
+fn Replica.recall(mut r: Replica, plan: Replica, b: zonu.Book) {
+    r.next_id = std.num.max(r.next_id, plan.next_id)
+    r.clock = std.num.max(r.clock, plan.clock)
+    if r.node == plan.node { r.issued = std.num.max(r.issued, plan.issued) }
+    for f in b.folders { r.graft(plan, plan.knows(FOLDER, f.id, 0, f.name), f.name, .None) }
+    for l in b.lists { r.graft(plan, plan.knows(LIST, l.id, 0, l.name), l.name, .None) }
+    for t in b.todos {
+        let .Some(i) = plan.knows(TODO, t.id, t.created, t.title) else { continue }
+        r.graft(plan, .Some(i), "", .None)
+        for s in t.steps { r.graft(plan, plan.kid(i, STEP, s.id), s.title, .Some(i)) }
+        for c in t.comments { if plan.kid(i, COMMENT, c.id) is .Some(k) && plan.state.all[k].is_same(COMMENT, c.at, c.text) { r.graft(plan, .Some(k), "", .Some(i)) } }
+        for f in t.files { r.graft(plan, plan.kid(i, FILE, f.id), f.name, .Some(i)) }
+    }
+}
+
+/// What the plan had already put into the book is no edit, even if something newer has come since: wherever the book
+/// still has just that, it counts as what the book had. `plan` is used up.
+fn Replica.excuse(mut r: Replica, mut plan: Replica, b: zonu.Book, now_ms: u64) needs { Vault } fails { NoVault, NoClock } {
+    let book = b.clone()
+    let rows = Map.with_capacity<u64, u64>(b.todos.len())
+    for k in 0..b.todos.len() { rows.insert(b.todos[k].id, k) }
+    let own = if plan.observe(mut book, now_ms)? { Option.Some(plan.last()) } else { Option<zonu.sync.Stamp>.None }
+    for e in plan.state.all {
+        let .Some(i) = r.state.find(e.kind, e.id) else { continue }
+        if !r.state.all[i].shown { continue }
+        if !e.shown {
+            let k = e.slot(ALIVE)
+            if e.has(ALIVE) && own != .Some(e.regs[k].stamp) && !r.is_in(i, b, rows) {
+                r.state.all[i].shown = false
+                r.state.all[i].fresh = true
+            }
+            continue
+        }
+        for g in e.regs {
+            if g.no == ALIVE || own == .Some(g.stamp) { continue }
+            let k = r.state.all[i].slot(g.no)
+            if !r.state.all[i].has(g.no) {
+                zonu.put(mut r.state.all[i].regs, k, Reg { no: g.no, value: g.value.clone(), stamp: g.stamp, base: g.base.clone(), sent: g.sent })
+                if g.sent is .Pending { r.state.all[i].unsent = true }
+                continue
+            }
+            let had = if g.base is .Some(x) { x.clone() } else { g.value.clone() }
+            let is_it = had == r.state.all[i].regs[k].value
+            r.state.all[i].regs[k].base = if is_it { .None } else { .Some(move had) }
+            if !is_it { r.state.all[i].fresh = true }
+        }
+    }
+}
+
+/// Whether the book has something under the number of `i`. `rows` leads to its to-dos.
+priv fn Replica.is_in(r: Replica, i: u64, b: zonu.Book, rows: Map<u64, u64>) -> bool {
+    let e = r.state.all[i]
+    match e.kind {
+        FOLDER => b.folder_ix(e.local) is .Some(_)
+        LIST => b.list_ix(e.local) is .Some(_)
+        TODO => rows.contains(e.local)
+        _ => {
+            if e.owner == 0 { return false }
+            let .Some(k) = rows.lookup(r.state.all[e.owner - 1].local) else { return false }
+            let t = b.todos[k]
+            t.steps.any({ s => s.id == e.local }) || t.comments.any({ c => c.id == e.local }) || t.files.any({ f => f.id == e.local })
+        }
+    }
+}
+
+/// Takes over one thing that only the plan has had in the book. With `name`, only if it is called that.
+priv fn Replica.graft(mut r: Replica, plan: Replica, there: Option<u64>, name: str, home: Option<u64>) {
+    let .Some(k) = there else { return }
+    let e = plan.state.all[k]
+    if !e.shown || !name.is_empty() && e.shown_text(NAME) != name { return }
+    let owner: u64 = 0
+    if home is .Some(h) {
+        let .Some(i) = r.state.find(TODO, plan.state.all[h].id) else { return }
+        owner = i + 1
+    }
+    let i = r.state.claim(e.kind, e.id)
+    if r.state.all[i].shown { return }
+    if owner == 0 {
+        // A number belongs to one thing. Something deleted may still have this one.
+        if r.locals.lookup(e.local) is .Some(other) && other != i {
+            if r.state.all[other].shown { return }
+            r.part(other)
+        }
+        r.locals.remove(r.state.all[i].local)
+    }
+    if r.state.all[i].owner != 0 {
+        let old = r.state.all[i].owner - 1
+        r.state.all[old].kids.retain { n => n != i }
+    }
+    r.state.all[i].regs = [Reg { no: g.no, value: g.value.clone(), stamp: g.stamp, base: g.base.clone(), sent: g.sent } for g in e.regs]
+    r.state.all[i].long = [Long { no: x.no, text: x.text.clone(), stamp: x.stamp } for x in e.long]
+    r.state.all[i].local = e.local
+    r.state.all[i].owner = owner
+    r.state.all[i].shown = true
+    r.state.all[i].fresh = false
+    r.state.all[i].unsent = e.unsent
+    if owner != 0 { r.state.all[owner - 1].kids.push(i) } else { r.locals.insert(e.local, i) }
 }
 
 /// Forgets which number is what, as if this device were new. The book and what sync knows are joined again by
