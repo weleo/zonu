@@ -390,10 +390,7 @@ fn steps(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo) {
             for s in rows { step_row(a, mut v, s) }
             v.row("new", ui.Box { h: zonu.look.fixed(zonu.STEP_H - 1.0), gap: GAP, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
                 mark(mut v, "plus", 13.0, a.colors.soft())
-                let field = plain_field(mut v, 28.0, ui.Font.sized(SIZE, ui.FACE_REGULAR), a.colors.typed(a.step_draft))
-                v.field("field", a.lang.add_step(), a.step_draft, ui.FieldSpec { h: zonu.look.fixed(28.0), style: field }, { move x => zonu.Msg.StepDraft { text: move x } })
-                v.on_key(.Enter, ui.Mods {}, .StepAdd)
-                v.on_key(.Escape, ui.Mods {}, .Blur)
+                step_input(a, mut v, 0, a.step_draft, a.colors.typed(a.step_draft))
             }
         }
         carried(a, mut v, t)
@@ -402,9 +399,11 @@ fn steps(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo) {
 
 fn step_row(a: zonu.App, mut v: ui.View<zonu.Msg>, s: zonu.Step) {
     let id = s.id
-    v.row_at("step", id, ui.Box { h: zonu.look.fixed(zonu.STEP_H), align: .Center, style: moving(mut v) }) { mut v =>
+    let picked = a.checklist.picks.ids.contains(id)
+    let style = if picked { v.style(ui.Style { bg: .Some(a.colors.picked()) }) } else { moving(mut v) }
+    v.row_at("step", id, ui.Box { h: zonu.look.fixed(zonu.STEP_H), align: .Center, style }) { mut v =>
         // While it is carried around, its place is empty.
-        if a.step_drag is .Some(d) && d.id == id {
+        if a.step_drag.is_some() && picked {
             let hole = v.style(ui.Style { bg: .Some(a.colors.ground()) })
             v.rect("hole", ui.Box { h: zonu.look.fixed(zonu.STEP_H - 1.0), style: hole })
             return
@@ -412,19 +411,9 @@ fn step_row(a: zonu.App, mut v: ui.View<zonu.Msg>, s: zonu.Step) {
         zonu.look.checkbox(mut v, a.lang, a.colors, "check", s.done, 15.0, MARK_W, zonu.STEP_H - 1.0, .StepDone { id })
         if a.ax { v.describe_label(a.lang.ax_step_done(s.title)) }
         v.spacer("gap", zonu.look.fixed(GAP), zonu.look.fixed(1.0))
-        let field = plain_field(mut v, 28.0, ui.Font.sized(SIZE, ui.FACE_REGULAR), if s.title.is_empty() { a.colors.soft() } else if s.done { a.colors.faint() } else { a.colors.ink() })
-        v.field("title", a.lang.step(), s.title, ui.FieldSpec { h: zonu.look.fixed(28.0), style: field }, { move x => zonu.Msg.StepText { id, text: move x } })
-        if a.ax { v.describe(zonu.access.CONTEXT, "") }
-        v.on_key(.Enter, ui.Mods {}, .StepNext { id })
-        v.on_key(.Escape, ui.Mods {}, .Blur)
-        if s.title.is_empty() { v.on_key(.Backspace, ui.Mods {}, .StepBack { id }) }
-        v.on_input_masked(ui.InputMask.of(.Blur).with(.Key), { move e =>
-            if e.kind is .Blur { return .Send(zonu.Msg.StepLeave { id }) }
-            if zonu.popups.menu_key(a, e) { return .Send(zonu.Msg.Popup { to: .Step { id, x: e.rect.x, y: e.rect.y + e.rect.h } }) }
-            .Pass
-        })
+        step_input(a, mut v, id, s.title, if s.title.is_empty() { a.colors.soft() } else if s.done { a.colors.faint() } else { a.colors.ink() })
         // Keep the cross itself focusable and let its own focus reveal it.
-        let quiet = v.style(quiet_style())
+        let quiet = v.style(if picked { ui.Style {} } else { quiet_style() })
         v.row("tools", ui.Box { w: .Hug, h: zonu.look.fixed(zonu.STEP_H - 1.0), align: .Center, pad: ui.Insets { left: 2.0, top: 0.0, right: cross_gap(1.0), bottom: 0.0 } }) { mut v =>
             v.row("grip", ui.Box { w: zonu.look.fixed(20.0), justify: .Center, style: quiet }) { mut v => zonu.look.symbol(mut v, "i", "line.3.horizontal", 10.0, a.colors.faint()) }
             quiet_cross(mut v, a.colors, if a.ax { a.lang.ax_drop_step(s.title) } else { "" }, .StepDelete { id })
@@ -432,36 +421,28 @@ fn step_row(a: zonu.App, mut v: ui.View<zonu.Msg>, s: zonu.Step) {
     }
     if a.ax {
         v.describe_label(a.lang.ax_edit_step(s.title))
-        v.describe(zonu.access.CONTEXT, "")
+        v.describe(zonu.access.CONTEXT | ui.SELECTABLE | (if picked { ui.SELECTED } else { 0 }), "")
     }
-    v.on_click(.Focus { id: zonu.step_row(a.open, id).child("title") })
-    zonu.shortcuts.bind(a, mut v, "up", .StepDrop { drag: zonu.StepDrag { id, dy: -zonu.STEP_H } }, true)
-    zonu.shortcuts.bind(a, mut v, "down", .StepDrop { drag: zonu.StepDrag { id, dy: zonu.STEP_H } }, true)
-    v.on_drag({ e =>
-        let drag = zonu.StepDrag { id, dy: e.dy }
-        match e.kind {
-            .Start => .None
-            .Move => if a.step_drag is .Some(_) || std.f32.abs(e.dy) > 4.0 { .Some(zonu.Msg.StepMove { drag: .Some(drag) }) } else { .None }
-            .End => if a.step_drag is .Some(_) { .Some(zonu.Msg.StepDrop { drag }) } else { .None }
-            .Cancel => .Some(zonu.Msg.StepMove { drag: .None })
-        }
-    })
-    zonu.popups.right_click(a, mut v, { x, y => zonu.Popup.Step { id, x, y } })
+    step_grip(a, mut v, id)
 }
 
 /// The subtask under the pointer during a drag.
 fn carried(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo) {
     let .Some(d) = a.step_drag else { return }
     let .Some(from) = t.step_ix(d.id) else { return }
-    let s = t.steps[from].clone()
-    let last = t.steps.len().to_f32() * zonu.STEP_H
-    let top = std.f32.clamp(from.to_f32() * zonu.STEP_H + d.dy, 0.0, last)
+    let ids = a.checklist.picks.ids
+    let before = [s.id for s in t.steps[0..from] if !ids.contains(s.id)].len()
+    let last = (t.steps.len() - std.num.min(ids.len(), t.steps.len())).to_f32() * zonu.STEP_H
+    let top = std.f32.clamp(before.to_f32() * zonu.STEP_H + d.dy, 0.0, last)
     v.col("carried", ui.Box { pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0 } }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(a.colors.float()), radius: 3.0, border_w: 1.0, border: .Some(a.colors.hairline()), shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.25, transition: .Snap })
-        v.row("row", ui.Box { h: zonu.look.fixed(zonu.STEP_H - 1.0), align: .Center, style: st }) { mut v =>
-            zonu.look.checkbox(mut v, a.lang, a.colors, "check", s.done, 15.0, MARK_W, zonu.STEP_H - 1.0, .StepDone { id: d.id })
-            v.spacer("gap", zonu.look.fixed(GAP), zonu.look.fixed(1.0))
-            zonu.look.line(mut v, "t", s.title, zonu.look.label_style(SIZE, ui.FACE_REGULAR, if s.done { a.colors.faint() } else { a.colors.ink() }), INNER - 2.0 - MARK_W - GAP - 10.0)
+        for s in t.steps {
+            if !ids.contains(s.id) { continue }
+            v.row_at("row", s.id, ui.Box { h: zonu.look.fixed(zonu.STEP_H), align: .Center, style: st }) { mut v =>
+                zonu.look.checkbox(mut v, a.lang, a.colors, "check", s.done, 15.0, MARK_W, zonu.STEP_H - 1.0, .StepDone { id: s.id })
+                v.spacer("gap", zonu.look.fixed(GAP), zonu.look.fixed(1.0))
+                zonu.look.line(mut v, "t", s.title, zonu.look.label_style(SIZE, ui.FACE_REGULAR, if s.done { a.colors.faint() } else { a.colors.ink() }), INNER - 2.0 - MARK_W - GAP - 10.0)
+            }
         }
     }
 }
