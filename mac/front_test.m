@@ -81,6 +81,19 @@ int main(void) {
         };
         NSArray *some = ask(@"com.apple.finder");
         CHECK(some.count == most && [some[0] isEqual:(@{@"url": @"file:///tmp/a%20b", @"title": @"a b"})] && [heard isEqual:@[@"sele"]]);
+        // fileURLValue would turn a broken escape into %25, or hide a control in an escape.
+        for (NSString *url in @[@"file:///tmp/a%zz", @"file:///tmp/a\nb", @"file:///tmp/a b"]) {
+            say = ^(NSString *what) {
+                return [NSAppleEventDescriptor descriptorWithDescriptorType:typeFileURL data:[url dataUsingEncoding:NSUTF8StringEncoding]];
+            };
+            CHECK(ask(@"com.apple.finder").count == 0);
+        }
+        // Do not rewrite %00 into %2500. The note will refuse it as it stands.
+        say = ^(NSString *what) {
+            return [NSAppleEventDescriptor descriptorWithDescriptorType:typeFileURL data:[@"file:///tmp/a%00b" dataUsingEncoding:NSUTF8StringEncoding]];
+        };
+        NSArray *nul = ask(@"com.apple.finder");
+        CHECK(!nul.count || [nul.firstObject[@"url"] isEqual:@"file:///tmp/a%00b"]);
 
         say = ^(NSString *what) { return [what hasPrefix:@"ppth"] ? str(@"/tmp/a b") : nil; };
         CHECK([ask(@"com.apple.TextEdit") isEqual:(@[@{@"url": @"file:///tmp/a%20b", @"title": @"a b"}])]);
@@ -98,10 +111,10 @@ int main(void) {
         CHECK(NSProcessInfo.processInfo.systemUptime - start < patience + 0.4);
         delay = 0;
 
-        // Slow opens the panel, the answer may follow once, and nothing comes for a panel that is gone.
+        // Permission may be requested, the answer may follow once, and nothing comes for a panel that is gone.
         void (^turn)(void) = ^{ [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]]; };
         answers = [NSMutableArray new]; answered = NO; current = 7;
-        answer(7, @"Slow", @"Safari", nil); answer(7, @"Found", @"Safari", zonu); answer(7, @"Nothing", @"Safari", nil); answer(6, @"Found", @"Old", zonu);
+        answer(7, @"Asking", @"Safari", nil); answer(7, @"Found", @"Safari", zonu); answer(7, @"Nothing", @"Safari", nil); answer(6, @"Found", @"Old", zonu);
         for (int i = 0; i < 5; i++) turn();
         CHECK(answers.count == 2);
         uint8_t raw[4096];

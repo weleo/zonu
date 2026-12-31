@@ -6,8 +6,8 @@
 
 void zonu_wake(void);
 
-// All questions to one app together, and when the panel opens without waiting for the rest.
-static const NSTimeInterval patience = 0.5, soon = 0.25;
+// All questions to one app together. The panel opens without waiting for them.
+static const NSTimeInterval patience = 0.5;
 static const NSUInteger most = 100, longest = 8192;
 
 // Main thread only.
@@ -17,13 +17,14 @@ static BOOL answered;
 static int busy;
 
 static void answer(uint64_t turn, NSString *status, NSString *app, NSArray *items) {
+    if (app.length > 1000) app = nil;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"status": status, @"app": app ?: @"", @"items": items ?: @[]} options:0 error:NULL];
+    // Malformed Unicode must end the request too.
+    if (!data) data = [@"{}" dataUsingEncoding:NSUTF8StringEncoding];
     dispatch_async(dispatch_get_main_queue(), ^{
         // Called again since, or the last word about this one has been said.
         if (turn != current || answered) return;
-        if ([status isEqualToString:@"Slow"] && answers.count) return;
-        answered = !([status isEqualToString:@"Slow"] || [status isEqualToString:@"Asking"]);
-        NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"status": status, @"app": app ?: @"", @"items": items ?: @[]} options:0 error:NULL];
-        if (!data) return;
+        answered = ![status isEqualToString:@"Asking"];
         [answers addObject:data];
         zonu_wake();
     });
@@ -89,9 +90,18 @@ static NSArray<NSAppleEventDescriptor *> *each(NSAppleEventDescriptor *it) {
 
 static void add(NSMutableArray *to, NSDictionary *one) { if (one) [to addObject:one]; }
 
+// NSURL can silently fix malformed escapes, controls and spaces. Never give the note a repaired address.
+static NSURL *file_url(NSAppleEventDescriptor *one) {
+    if (one.descriptorType == typeFileURL && one.data.length > longest) return nil;
+    NSURL *file = one.fileURLValue;
+    if (!file.isFileURL) return nil;
+    if (one.descriptorType == typeFileURL && ![one.data isEqual:[file.absoluteString dataUsingEncoding:NSUTF8StringEncoding]]) return nil;
+    return file;
+}
+
 static void add_file(NSMutableArray *to, NSURL *file) {
     // The Finder's stand-ins for files by number lead nowhere tomorrow.
-    file = file.filePathURL;
+    if (file.isFileReferenceURL) file = file.filePathURL;
     add(to, item(file.absoluteString, file.lastPathComponent));
 }
 
@@ -107,7 +117,9 @@ static NSArray *messages(Asked who) {
     NSMutableCharacterSet *plain = [NSMutableCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"];
     for (NSAppleEventDescriptor *one in each(get(who, property(nil, 'slct'), 0))) {
         if (one.descriptorType != typeObjectSpecifier) continue;
-        NSString *name = [text(get(who, property(one, 'meid'), 0)) stringByAddingPercentEncodingWithAllowedCharacters:plain];
+        NSString *message = text(get(who, property(one, 'meid'), 0));
+        if (message.length > longest) continue;
+        NSString *name = [message stringByAddingPercentEncodingWithAllowedCharacters:plain];
         if (name) add(found, item([NSString stringWithFormat:@"message://%%3C%@%%3E", name], text(get(who, property(one, 'subj'), 0))));
     }
     return found;
@@ -115,7 +127,7 @@ static NSArray *messages(Asked who) {
 
 static NSArray *files(Asked who) {
     NSMutableArray *found = [NSMutableArray new];
-    for (NSAppleEventDescriptor *one in each(get(who, property(nil, 'sele'), 'alst'))) add_file(found, one.fileURLValue);
+    for (NSAppleEventDescriptor *one in each(get(who, property(nil, 'sele'), 'alst'))) add_file(found, file_url(one));
     return found;
 }
 
@@ -123,10 +135,10 @@ static NSArray *files(Asked who) {
 static NSArray *document(Asked who) {
     NSMutableArray *found = [NSMutableArray new];
     NSAppleEventDescriptor *it = first(cDocument);
-    NSURL *file = get(who, property(it, 'file'), 0).fileURLValue;
+    NSURL *file = file_url(get(who, property(it, 'file'), 0));
     if (!file) {
         NSString *path = text(get(who, property(it, 'ppth'), 0));
-        if (path.isAbsolutePath) file = [NSURL fileURLWithPath:path];
+        if (path.length <= longest && [path hasPrefix:@"/"]) file = [NSURL fileURLWithPath:path isDirectory:NO];
     }
     if (file.isFileURL) add_file(found, file);
     return found;
@@ -145,7 +157,9 @@ static NSArray *look(Asked who, NSString *app) {
 }
 
 static BOOL scriptable(NSRunningApplication *app) {
-    NSDictionary *info = [NSBundle bundleWithURL:app.bundleURL].infoDictionary;
+    NSURL *url = app.bundleURL;
+    if (!url) return NO;
+    NSDictionary *info = [NSBundle bundleWithURL:url].infoDictionary;
     id on = info[@"NSAppleScriptEnabled"];
     // Some write it as a word.
     return info[@"OSAScriptingDefinition"] || ([on respondsToSelector:@selector(boolValue)] && [on boolValue]);
@@ -166,12 +180,11 @@ void zonu_front_ask(void) {
     NSString *name = app.localizedName, *id = app.bundleIdentifier;
     pid_t pid = app.processIdentifier;
     // Questions that macOS or a stuck app still holds on to don't pile up.
-    if (!app || !id || pid == getpid() || busy >= 4 || !scriptable(app)) { answer(turn, @"Nothing", name, nil); return; }
+    if (!app || !id || pid <= 0 || pid == getpid() || busy >= 4) { answer(turn, @"Nothing", name, nil); return; }
     busy++;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(soon * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ answer(turn, @"Slow", name, nil); });
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
-            OSStatus may = allowed(pid, NO);
+            OSStatus may = scriptable(app) ? allowed(pid, NO) : errAENoSuchObject;
             if (may == errAEEventWouldRequireUserConsent) {
                 answer(turn, @"Asking", name, nil);
                 may = allowed(pid, YES);
