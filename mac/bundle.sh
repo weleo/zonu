@@ -103,7 +103,7 @@ while IFS= read -r line; do
 done <<< "$lines"
 
 (cd "$work/source" && exec blood build --release --target macos-arm64 -o "$work/$exe") & building=$!
-(cd "$work/source" && exec blood run --release zonu.artwork.main -- "$work/art" "$channel") & drawing=$!
+(cd "$work/source" && exec blood run --release zonu.iconset.main -- "$work/art" "$channel") & drawing=$!
 wait $building; wait $drawing
 
 app="$work/image/$name.app"

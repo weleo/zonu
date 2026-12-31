@@ -34,9 +34,11 @@ pub fn parts(a: zonu.App) -> Vec<zonu.Section> {
             for id in done { all[0].ids.push(id) }
         }
     }
+    if a.picked.is_empty() { return all }
+    let picked = zonu.set_of(a.picked)
     let some: Vec<zonu.Section> = []
     for p in all {
-        let ids = [id for id in p.ids if a.picked.contains(id)]
+        let ids = [id for id in p.ids if picked.contains(id)]
         if !ids.is_empty() { some.push(zonu.Section { title: p.title.clone(), ids: move ids }) }
     }
     if some.is_empty() { all } else { some }
@@ -49,7 +51,8 @@ pub fn has_parts(a: zonu.App) -> bool {
     if a.place is .Done { return a.book.todos.any({ t => t.is_done() }) }
     // Only a plain list shows its completed to-dos.
     let done = a.show_done && a.place is .List { .. }
-    a.book.todos.any({ t => a.here(t) && (done || a.is_open(t)) })
+    let lingering = zonu.set_of(a.lingering)
+    a.book.todos.any({ t => a.here(t) && (done || t.is_open(lingering)) })
 }
 
 priv fn count(parts: Vec<zonu.Section>) -> u64 {
@@ -88,14 +91,14 @@ pub fn print(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
 
 pub fn mail(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
     let .Some(p) = some_parts(mut a, a.lang.none_to_mail(), mut cmds) else { return }
-    let (address, cut) = mail_address(a.lang, a.heading(), lines(a.lang, a.heading(), p, a.book, a.today))
+    let (address, cut) = mail_address(a.lang, a.heading(), lines(a.lang, a.heading(), p, a.book, a.today, false))
     a.jobs.push(.Mail { address: move address })
     if cut { a.say(a.lang.mail_too_long(), .None, mut cmds) }
 }
 
 /// Adds the to-dos in `text` to the page on screen, by the same rules as typing them there.
 pub fn paste(mut a: zonu.App, text: str, mut cmds: ui.Cmds<zonu.Msg>) {
-    let found = read(text, a.today, a.minute)
+    let found = read(text, a.now())
     if found.todos.is_empty() {
         a.say(a.lang.none_to_paste(), .None, mut cmds)
         return
@@ -153,8 +156,11 @@ pub fn duplicate(mut a: zonu.App, id: u64, mut cmds: ui.Cmds<zonu.Msg>) {
     let fresh = Map.new<u64, u64>()
     for t in twins { fresh.insert(t.id, a.book.fresh_id()) }
     for t in mut twins {
+        let as_made = t.is_as_made()
         t.id = fresh.lookup(t.id) ?? 0
         t.list = list
+        // In another list the old one would fit again as soon as the copy is moved back.
+        t.made = if as_made { t.imprint() } else { "" }
         // A series goes on in the copy, not in the list it came from.
         t.next = fresh.lookup(t.next) ?? 0
         for s in mut t.steps { s.id = a.book.fresh_id() }
@@ -191,22 +197,34 @@ pub fn one_line(s: str) -> str {
 }
 
 /// The to-dos as text, line by line. `read` turns it back into the same to-dos.
-pub fn lines(l: zonu.Lang, title: str, parts: Vec<zonu.Section>, book: zonu.Book, today: i64) -> Vec<str> {
-    let out: Vec<str> = [named(l, title)]
+pub fn lines(l: zonu.Lang, title: str, parts: Vec<zonu.Section>, book: zonu.Book, today: i64, clipboard: bool = true) -> Vec<str> {
+    let out: Vec<str> = [heading(l, title, clipboard)]
     let at = places(book)
     for p in parts {
         out.push("")
-        if !p.title.is_empty() { out.push(named(l, p.title)) }
+        if !p.title.is_empty() { out.push(heading(l, p.title, clipboard)) }
         for id in p.ids {
             let .Some(i) = at.lookup(id) else { continue }
             let t = book.todos[i]
             let due = due_words(l, t, today)
-            out.push("- ${box(t.is_done())} ${named(l, t.title)}${if due.is_empty() { "" } else { " ($due)" }}")
+            let name = named(l, t.title)
+            if clipboard && due.is_empty() && suffix(name, zonu.dates.Now { minute: today * 1440 }) is .Some(hit) {
+                // Quote a literal date, including one that already has backslashes before it.
+                name = "${name[0..hit.0]}\\${name[hit.0..name.len()]}"
+            }
+            out.push("- ${box(t.is_done())} $name${if due.is_empty() { "" } else { " ($due)" }}")
             for s in t.steps { if !one_line(s.title).is_empty() { out.push("  - ${box(s.done)} ${one_line(s.title)}") } }
             for n in note_lines(t.note) { out.push(if n.is_empty() { "  >" } else { "  > $n" }) }
         }
     }
     out
+}
+
+/// A heading that looks like a task must stay a heading, even to an older reader.
+priv fn heading(l: zonu.Lang, title: str, clipboard: bool) -> str {
+    let s = named(l, title)
+    if clipboard && marked(s, 0, 0).0 is .Bullet | .Open | .Done { return "\\$s" }
+    s
 }
 
 priv fn box(done: bool) -> str { if done { "[x]" } else { "[ ]" } }
@@ -266,7 +284,7 @@ priv struct Row {
 
 /// Every line becomes a to-do, indented ones a subtask of the to-do above. Dates are understood
 /// as in the add bar, except in text that Zonu wrote: there a title is a title.
-pub fn read(text: str, today: i64, minute: i64) -> Found {
+pub fn read(text: str, now: zonu.dates.Now) -> Found {
     let cutting = split(text, MOST_LINES, LONGEST_LINE)
     let rows: Vec<Row> = []
     let gap = false
@@ -290,9 +308,9 @@ pub fn read(text: str, today: i64, minute: i64) -> Found {
         if r.text.is_empty() && !(r.mark is .Quote) { continue }
         // One space more is a slip, not a level.
         if r.depth < least + 2 || out.is_empty() {
-            let t = titled(r.text, ours, today, zonu.dates.Now { minute })
-            t.created = minute
-            if r.mark is .Done { t.done_at = .Some(minute) }
+            let t = titled(r.text, ours, now)
+            t.created = now.minute
+            if r.mark is .Done { t.done_at = .Some(now.minute) }
             out.push(move t)
             noted = false
             continue
@@ -323,6 +341,7 @@ priv fn split(text: str, most: u64, longest: u64) -> Split {
     let full: u64 = 0
     let blank = true
     let after_return = false
+    let clipped = false
     for c in text.chars() {
         let paired = after_return && c == '\n'
         after_return = c == '\r'
@@ -330,6 +349,7 @@ priv fn split(text: str, most: u64, longest: u64) -> Split {
         if is_break(c) {
             if !blank { full += 1 }
             blank = true
+            clipped = false
             out.lines.push(std.mem.replace(mut line, ""))
             continue
         }
@@ -341,7 +361,14 @@ priv fn split(text: str, most: u64, longest: u64) -> Split {
             }
             blank = false
         }
-        if line.len() < longest { line.push_scalar(c) } else { out.long = true }
+        if clipped { continue }
+        line.push_scalar(c)
+        if line.len() > longest {
+            // The first scalar over the limit may still belong to the last character.
+            line = line[0..std.text.prev_grapheme(line, line.len())].clone()
+            clipped = true
+            out.long = true
+        }
     }
     out.lines.push(move line)
     out
@@ -414,16 +441,41 @@ priv fn is_ours(rows: Vec<Row>, cut: bool) -> bool {
     true
 }
 
-/// A to-do from its title and the date and time behind it.
-priv fn titled(text: str, literal: bool, today: i64, now: zonu.dates.Now) -> zonu.Todo {
+/// The words of a date before deciding which calendar day they stand for.
+@derive(Copy)
+priv struct Due {
+    day: u64
+    month: u64
+    year: Option<i64> = .None
+    repeat: Option<zonu.Repeat> = .None
+}
+
+/// Where a possible date starts and what it says. Escape by spelling alone:
+/// whether "29 Feb" is a date can change between copying and pasting.
+priv fn suffix(text: str, now: zonu.dates.Now) -> Option<(u64, Due)> {
+    if !text.ends_with(")") { return .None }
+    let at = (try std.text.rfind(text, "(")).ok()?
+    let from = at
+    while from > 0 && text.byte(from - 1) == '\\' { from -= 1 }
+    if from < 2 || text.byte(from - 1) != ' ' { return .None }
     // It may come from somebody whose Zonu speaks another language.
     for l in [zonu.Lang.En, zonu.Lang.De] {
-        let lead = " (${l.shared_due("")}"
-        if !text.ends_with(")") { break }
-        let .Some(at) = (try std.text.rfind(text, lead)).ok() else { continue }
-        if due_read(l, text[at + lead.len()..text.len() - 1], today, now) is .Some(hit) {
-            let title = text[0..at].trim()
-            if !title.is_empty() { return dated(title, .Some(hit.0), hit.1) }
+        let lead = l.shared_due("")
+        if std.text.matches_at(text, at + 1, lead) {
+            let due = due_read(l, text[at + 1 + lead.len()..text.len() - 1], now)?
+            return .Some((at, due))
+        }
+    }
+    .None
+}
+
+/// A to-do from its title and the date and time behind it.
+priv fn titled(text: str, literal: bool, now: zonu.dates.Now) -> zonu.Todo {
+    if suffix(text, now) is .Some((at, due)) {
+        if text.byte(at - 1) == '\\' {
+            if literal { return dated("${text[0..at - 1]}${text[at..text.len()]}", .None, .None) }
+        } else if due.resolve(now.today()) is .Some(day) {
+            return dated(text[0..at].trim(), .Some(day), due.repeat)
         }
     }
     if literal { return dated(text.clone(), .None, .None) }
@@ -435,28 +487,30 @@ priv fn titled(text: str, literal: bool, today: i64, now: zonu.dates.Now) -> zon
 
 priv fn dated(move title: str, due: Option<i64>, repeat: Option<zonu.Repeat>) -> zonu.Todo {
     let t = zonu.Todo { id: 0, list: zonu.INBOX, title: move title, due }
-    if due is .Some(d) && repeat is .Some(r) { t.repeat = .Some(zonu.Repeat { anchor: zonu.dates.day_of_month(d), ..r }) }
+    if due is .Some(d) && repeat is .Some(r) { t.repeat = .Some(r.starting_on(d)) }
     t
 }
 
 /// Reads what `due_words` writes after "due" in this language.
-priv fn due_read(l: zonu.Lang, words: str, today: i64, now: zonu.dates.Now) -> Option<(i64, Option<zonu.Repeat>)> {
-    let w = words.split(", ")
-    let due = day_read(l, w[0], today)?
-    if w.len() == 1 { return .Some((due, .None)) }
-    let r = zonu.quick.parse("x ${w[1]}", now).repeat?
-    if w.len() == 2 { .Some((due, .Some(r))) } else { .None }
-}
-
-/// The day `day_words` meant. Without a year it's the one closest to today.
-priv fn day_read(l: zonu.Lang, words: str, today: i64) -> Option<i64> {
-    let w = words.split(" ")
+priv fn due_read(l: zonu.Lang, words: str, now: zonu.dates.Now) -> Option<Due> {
+    let parts = words.split(", ")
+    if parts.len() > 2 { return .None }
+    let w = parts[0].split(" ")
     if w.len() < 2 || w.len() > 3 { return .None }
     let day = (try std.num.parse_u64(if l is .De && w[0].ends_with(".") { w[0][0..w[0].len() - 1] } else { w[0] })).ok()?
     let month: u64 = 0
     for m in 1..=12 { if l.month_short(std.time.Month(m.to_u8())) == w[1] { month = m } }
     if month == 0 { return .None }
-    if w.len() == 3 { return day_of((try std.num.parse_i64(w[2])).ok()?, month, day) }
+    let due = Due { day, month }
+    if w.len() == 3 { due.year = .Some((try std.num.parse_i64(w[2])).ok()?) }
+    if parts.len() == 2 { due.repeat = .Some(zonu.quick.parse("x ${parts[1]}", now).repeat?) }
+    .Some(due)
+}
+
+/// The day `day_words` meant. Without a year it's the one closest to today.
+priv fn Due.resolve(due: Due, today: i64) -> Option<i64> {
+    let (month, day) = (due.month, due.day)
+    if due.year is .Some(y) { return day_of(y, month, day) }
     let year = zonu.dates.civil(today).year.to_i64()
     let best: Option<i64> = .None
     for y in [year - 1, year, year + 1] {
@@ -485,25 +539,27 @@ pub fn mail_address(l: zonu.Lang, title: str, lines: Vec<str>) -> (str, bool) {
     std.url.encode_component(mut end, l.mail_cut(zonu.CHANNEL.name()))
     let room = LONGEST_MAIL - end.len()
     for i in 0..lines.len() {
-        let next = if i == 0 { "" } else { "%0D%0A" }
+        let gap = if i == 0 { "" } else { "%0D%0A" }
+        let next = gap.clone()
         std.url.encode_component(mut next, lines[i])
         if out.len() + next.len() <= (if i + 1 == lines.len() { LONGEST_MAIL } else { room }) {
             out.push(next)
             continue
         }
         // Whole lines only, unless this one alone would take up most of the mail.
-        if next.len() > LONGEST_MAIL / 4 {
-            out.push("%0D%0A")
+        let dots = "%E2%80%A6"
+        if next.len() > LONGEST_MAIL / 4 && out.len() + gap.len() + dots.len() <= room {
+            out.push(gap)
             let at: u64 = 0
             while at < lines[i].len() {
                 let to = std.text.next_grapheme(lines[i], at)
                 let sign = ""
                 std.url.encode_component(mut sign, lines[i][at..to])
-                if out.len() + sign.len() + 9 > room { break }
+                if out.len() + sign.len() + dots.len() > room { break }
                 out.push(sign)
                 at = to
             }
-            std.url.encode_component(mut out, "…")
+            out.push(dots)
         }
         out.push(end)
         return (move out, true)

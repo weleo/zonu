@@ -44,6 +44,14 @@ not_main() {
   [ -z "$(git status --porcelain)" ] || echo "There are changes that aren't committed."
 }
 
+# Puts the files of a commit into an empty folder. Not through a pipe: tar stops reading at the end mark, and if git is
+# still writing the padding after it, git dies of SIGPIPE. With pipefail that ended everything without a word.
+unpack() { # COMMIT FOLDER
+  git archive --format=tar -o "$2.tar" "$1" || { echo "Git can't pack the files of ${1:0:7}, see above." >&2; return 1; }
+  tar -xf "$2.tar" -C "$2" || { echo "The files of ${1:0:7} can't be unpacked into $2, see above." >&2; return 1; }
+  rm "$2.tar"
+}
+
 # Reads and changes the list in ZONU_RELEASES_FILE. 9>&- so that nothing Blood leaves running can keep the lock.
 keeper() { ZONU_RELEASES_FILE=$ZONU_RELEASES_FILE blood run zonu.release.main -- "$@" 9>&-; }
 sum_of() { shasum -a 256 "$1" | cut -d ' ' -f 1; }

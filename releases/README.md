@@ -103,8 +103,31 @@ and then run plain `rollback`. First rule out a later release, feed or withdrawa
 against the last verified page commit. Stop if they differ or if the deployment is unavailable.
 Never restore an older feed over a newer one.
 
-1. In the `zonu` project, use [Instant Rollback](https://vercel.com/docs/instant-rollback) to restore that
-   exact deployment. Check that zo.nu serves those good files again.
+1. Bring that exact deployment back. Nothing is rebuilt. Vercel's team `weleo` is on the Pro plan (checked on
+   2026-12-30 with `vercel teams ls`), where [Instant Rollback](https://vercel.com/docs/instant-rollback) reaches every
+   deployment that was on zo.nu before and still exists, not only the previous one. In the dashboard that is "Choose
+   another deployment". Or take its address from `vercel ls zonu --environment production --scope weleo`, look at it once
+   more, and use it for `DEPLOYMENT`:
+
+       vercel inspect DEPLOYMENT --scope weleo
+       vercel rollback DEPLOYMENT --scope weleo
+       vercel rollback status zonu --scope weleo
+
+   Three cases are different:
+
+   - **It never was on zo.nu**, because a publish stopped between upload and promotion. Vercel calls it "Staged", and
+     Instant Rollback can't reach it. After the same checks: `vercel promote DEPLOYMENT --scope weleo`. Promote only that
+     exact production deployment. Promoting a preview would build something new. A deployment that was promoted before
+     [can't be promoted again](https://vercel.com/docs/deployments/promoting-a-deployment#production-deployment-state),
+     says Vercel, only rolled back to.
+   - **It was deleted.** Vercel keeps production deployments of `zonu` for 30 days, and on Pro the latest 20 finished ones
+     beyond that. A deleted one can be [restored](https://vercel.com/docs/deployment-retention#restoring-a-deleted-deployment)
+     for a while in the project's Settings → Security → Recently Deleted Deployments. Then roll back to it.
+   - **The team is on the Hobby plan by then.** Instant Rollback reaches only the deployment right before the current one
+     there. For an older one that was online before, the way is an upgrade to Pro.
+
+   Check that zo.nu serves those good files again. Until the next promotion, Vercel no longer gives new production
+   deployments the domains by itself. Step 2 promotes one, which ends that.
 2. Run `./releases/release.sh rollback stable vX.Y.Z` (or `rollback nightly VERSION`) without
    `--repair-list`. Verify the withdrawal, feeds and downloads against the new record.
 
@@ -163,7 +186,7 @@ The scripts would have to learn that first: today a `url` is always under `/down
 ### Copies on GitHub
 
 **Off until set up.** Once, publish a pre-release in `weleo/zonu` with the tag `zonu-files` on
-`main`. Label it as file storage and point people to zo.nu for downloads. It must allow adding assets.
+`main`. Label it as file storage and point people to zo.nu for downloads. It must allow adding and renaming assets.
 On the release Mac, check that `gh` is signed into GitHub with write access to this repository.
 Enable it for the publishing account, including on a replacement Mac, with
 
@@ -175,9 +198,17 @@ tag. Each new publish saves the DMG and, when present, the update archive as `SH
 using each file’s own lowercase checksum. They are **public** as soon as uploaded, even if recording or
 deployment later fails. Only the same files intended for the website go there. Dry runs never upload.
 
-The release command downloads each asset and checks its size and checksum before pushing the record. It stops
-on failure. Retry the same command to reuse verified assets. It never replaces or deletes one. Earlier releases
-are not copied retroactively. Plan another storage release before reaching
+Each file is uploaded under a temporary name, `upload-SHA256-…`, downloaded again and compared. Only then does it get its
+checksum name, and the command downloads it once more from its public address before pushing the record. It stops on
+failure. Retry the same command: it reuses verified assets, also an upload that is complete and only lacks its checksum
+name. Earlier releases are not copied retroactively.
+
+The scripts never remove or replace an asset. An upload that breaks off leaves its temporary name behind, which is in
+nobody's way, and the retry uses a new one. When no release is running, `upload-…` assets can be removed by hand. If
+something incomplete or with other bytes has a checksum name, the command says so and stops. Look at it, and remove it by
+hand only if its bytes really don't match its name.
+
+Plan another storage release before reaching
 [GitHub’s 1,000 assets per release](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#storage-and-bandwidth-quotas).
 
 ## releases.json
