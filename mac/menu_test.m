@@ -2,6 +2,13 @@
 #import <AppKit/AppKit.h>
 
 void zonu_menu(const uint8_t *sheet, size_t length);
+void zonu_menu_input(uint64_t, uint32_t, uint32_t, uint32_t);
+static int64_t routed;
+uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
+    if (host != 71 || kind != 11 || mods || b) return 0;
+    routed = a;
+    return 1;
+}
 
 void zonu_menu_state(uint64_t, uint64_t, uint64_t, uint64_t);
 void zonu_menu_dock(const uint8_t *sheet, size_t length);
@@ -80,6 +87,13 @@ int main(void) {
             [edit update];
             if (find.enabled || find.state != NSControlStateValueOff) bad = 1;
             find.tag = original;
+            // Find reaches the input queue once, ahead of any text the user enters in the same turn.
+            zonu_menu_input(71, 11, 3, 6);
+            routed = 0;
+            [edit update];
+            [edit performActionForItemAtIndex:3];
+            if (routed != 3 || zonu_menu_next()) bad = 1;
+            zonu_menu_input(0, 11, 3, 6);
             // A disabled note command must not swallow the to-do's shortcut, or vice versa.
             put(@"4\tComplete Task\tk\t97\n5\tComplete\tk\t1\n");
             NSEvent *k = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:NSEventModifierFlagCommand

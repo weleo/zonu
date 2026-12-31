@@ -106,7 +106,7 @@ Additional registers, with the same per-field stamps and default omission as abo
 | 4 | 16 canceled bool |
 | 2, 3 | 15 when J, 16 canceled bool, 17 changed I?, 20 template reference? of the same kind |
 | 2, 3 | 23 has rule bool, 24 on J, 25 from J, 26 ends J, 27 sets J, 28 paused bool, 29 moved I? |
-| 2, 3 | 31 trashed I?, 32 is template bool, 33 next template day I?, 36 pending bool, 37 day the template made it for I? |
+| 2, 3 | 31 trashed I?, 32 is template bool, 33 next template day I?, 36 pending bool, 38 day the template made it for I? |
 
 J is S containing the JSON encoding of one [saved field](../../docs/data-format.md), or the empty string
 for its default. Extensions are the comma-prefixed unknown members of that object in saved order, including
@@ -146,7 +146,7 @@ were completed and deleted, reuse can bring back a completed to-do and end the s
 Write alive=0 for known children omitted from the new copy.
 
 A copy that a template gives has the ID of a kind 10–13 member with the copy's own kind as parent kind, the ID of what it was
-copied from as parent ID, a zero target, occurrence 0 and the name `copy D`, where D is register 37 in decimal. In a
+copied from as parent ID, a zero target, occurrence 0 and the name `copy D`, where D is register 38 in decimal. In a
 project that goes for its headings and to-dos too, and in a to-do for its steps and files. Write what the template gave with
 the stamp HLC 1 and node 1, only into registers that are absent, and no defaults. Never write alive over a stored alive=0 that way. What
 differs from the template is an edit with a usual stamp. If a visible object has the ID already, draw a random one.

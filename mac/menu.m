@@ -32,7 +32,21 @@ static void bindKey(NSMenuItem *item, NSString *key, NSInteger keys) {
 }
 static NSMenu *dock;
 
+// Find and Go To must reach the window before the next text or Return in the same poll.
+extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
+static uint64_t inputHost;
+static uint32_t hotkeyEvent, findItem, goToItem;
+
+void zonu_menu_input(uint64_t host, uint32_t kind, uint32_t find, uint32_t goTo) {
+    inputHost = host;
+    hotkeyEvent = kind;
+    findItem = find;
+    goToItem = goTo;
+}
+
 static void choose(NSInteger number) {
+    if (inputHost && (number == findItem || number == goToItem) &&
+        blood_ui_post_event(inputHost, hotkeyEvent, 0, number, 0)) return;
     [chosen addObject:@(number)];
     // The loop sleeps until something happens in the window; an empty event counts.
     [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0

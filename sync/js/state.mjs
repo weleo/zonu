@@ -82,7 +82,7 @@ for (const kind of [2, 3]) {
     'bool', 'i?', null, 'i?', 'bool', 'i?']
   added.forEach((type, i) => { schema[kind][15 - 4 + i] = type })
   schema[kind][36 - 4] = 'bool' // pending
-  schema[kind][37 - 4] = 'i?' // made_for
+  schema[kind][38 - 4] = 'i?' // made_for
 }
 schema[4][16 - 4] = 'bool'
 schema[9][18 - 4] = 'str' // someday_shut
