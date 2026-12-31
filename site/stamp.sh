@@ -29,12 +29,15 @@ else
   perl -0pi -e 's/ *<!-- speed.*?-->\n//gs' "$out/index.html"
 fi
 
-# Fill the release pages and get the size from the same release list they use.
+# Fill the release pages in both languages, and the feed, and get the size from the same release list they use.
 size=$(blood run zonu.pages.main -- "$out" --size)
-SAYS="Version $version · $size" perl -0pi -e 's{Version \d[^ ]* · [\d.]+ MB}{$ENV{SAYS}} or die "no place for the version\n"' "$out/index.html"
+SAYS="Version $version · $size" perl -0pi -e 's{Version \d[^ ]* · [\d.]+ MB}{$ENV{SAYS}} or die "no place for the version\n"' "$out/index.html" "$out/de/index.html"
 SUM=$sum perl -0pi -e 's{<!-- checksum:.*?-->}{<details class="sum"><summary>Check the download</summary>
           <p>Run <kbd>shasum -a 256 ~/Downloads/Zonu.dmg</kbd> in Terminal. You should see:</p>
           <code>$ENV{SUM}</code></details>}s or die "no place for the checksum\n"' "$out/index.html"
+SUM=$sum perl -0pi -e 's{<!-- checksum:.*?-->}{<details class="sum"><summary>Download prüfen</summary>
+          <p>Gib im Terminal <kbd>shasum -a 256 ~/Downloads/Zonu.dmg</kbd> ein. Dann sollte das hier stehen:</p>
+          <code>$ENV{SUM}</code></details>}s or die "no place for the checksum\n"' "$out/de/index.html"
 
 # What a file names is stamped before the file itself: pictures and fonts, then the style and scripts, then the pages.
 cd "$out"
@@ -47,7 +50,7 @@ stamp() {
 }
 stamp *.css *.js
 [ ! -d speed ] || stamp speed/*.css speed/*.js
-stamp *.html */index.html
+stamp *.html */index.html de/*/index.html
 cd - > /dev/null
 
 # Make the sitemap with the finished addresses, then check the files on disk.
