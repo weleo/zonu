@@ -109,9 +109,19 @@ test "vectors: changes, states and chunks" {
         let ops = [op_at(o, .Some(node)) for o in items(batch, "ops")]
         assert encode_change(node, ops) == data(v, "bytes") && decode_change(data(v, "bytes"))? == ops
         for b in items(v, "badBatches") { assert (try decode_change(raw(b.as_str() ?? ""))).is_err() }
+        for b in items(v, "badStates") { assert (try decode_state(raw(b.as_str() ?? ""))).is_err() }
+        for b in items(v, "badChunks") { assert (try Chunk.decode(raw(b.as_str() ?? ""))).is_err() }
+        assert decode_change(data(v, "emptyBatch"))?.is_empty() && Chunk.decode(data(v, "emptySlice"))?.slice.is_empty()
+        // Fields that stay on the device are passed on, but no more than that.
+        let reserved = decode_change(data(v, "reservedBatch"))?
+        assert encode_change(reserved[0].fields[0].stamp.node, reserved) == data(v, "reservedBatch")
+        let single = at(v, "singleValue")
+        assert MAX_VALUE == number(single, "payloadBytes") && MAX_CLOCK == number(single, "hlc") && MAX_BODY == number(single, "bodyBytes")
+        let long = zonu.sync.Op { kind: TODO, id: INBOX, fields: [zonu.sync.Field { no: NOTE, value: .B { data: Vec.filled(MAX_VALUE, 'a') }, stamp: zonu.sync.Stamp { hlc: MAX_CLOCK, node: 1 } }] }
+        assert encode_change(1, [long]).len() == MAX_BODY
         let state = State {}
         for e in items(v, "entities") { state.merge(op_at(e, .None)) }
-        assert state.encode(.None) == data(v, "state")
+        assert state.encode() == data(v, "state")
         let whole: Vec<u8> = []
         for c in items(v, "chunks") {
             let chunk = Chunk.decode(data(c, "bytes"))?
@@ -123,28 +133,21 @@ test "vectors: changes, states and chunks" {
         assert whole == data(v, "state")
         let again = State {}
         for op in decode_state(whole)? { again.merge(op) }
-        assert again.encode(.None) == whole
+        assert again.encode() == whole
     }
 }
 
 test "vectors: merging" {
     provide { std.sys.Host } {
         for c in items(vectors("merge")?, "") {
-            let whole = !items(c, "ops").any({ o => o.get_view("snapshotAt") is .Some(_) })
             // Any order gives the same, and so does getting everything twice.
-            for turn in 0..(if whole { 4u64 } else { 1u64 }) {
+            for turn in 0..4u64 {
                 let ops = items(c, "ops")
                 let s = State {}
                 if turn > 1 { for o in ops { s.merge(op_at(o, .Some(node_at(o, "node")))) } }
                 if turn % 2 == 1 { ops.reverse() }
-                for o in ops {
-                    if o.get_view("snapshotAt") is .Some(_) {
-                        let next = State {}
-                        for op in decode_state(s.encode(.Some(number(o, "snapshotAt"))))? { next.merge(op) }
-                        s = move next
-                    } else { s.merge(op_at(o, .Some(node_at(o, "node")))) }
-                }
-                assert s.encode(.None) == data(c, "state")
+                for o in ops { s.merge(op_at(o, .Some(node_at(o, "node")))) }
+                assert s.encode() == data(c, "state")
             }
         }
     }
@@ -155,9 +158,12 @@ test "vectors: clock and positions" {
         let v = vectors("order")?
         let last: u64 = 0
         for c in items(v, "clock") {
-            last = if c.get_view("remote") is .Some(_) { std.num.max(last, number(c, "remote")) } else { tick(last, number(c, "now")) }
+            last = if c.get_view("remote") is .Some(_) { std.num.max(last, number(c, "remote")) } else { tick(last, number(c, "now"))? }
             assert last == number(c, "last")
         }
+        let ceiling = at(v, "ceiling")
+        assert MAX_CLOCK == number(ceiling, "max") && (try tick(0, number(ceiling, "badNow"))).is_err() && (try tick(MAX_CLOCK, 1)).is_err()
+        assert tick(MAX_CLOCK - 1, 1)? == MAX_CLOCK
         for p in items(v, "positions") {
             let want: Option<Vec<u8>> = if at(p, "between").is_null() { .None } else { .Some(data(p, "between")) }
             assert between(data(p, "left"), data(p, "right")) == want
@@ -174,6 +180,7 @@ test "vectors: clock and positions" {
             let got = if taken && !linked { id_at(n, "random") } else { id_at(n, "previous").next() }
             assert got == id_at(n, "next")
         }
+        for c in items(v, "copiedChildren") { assert id_at(c, "previous").next() == id_at(c, "next") && id_at(c, "parent").next() == id_at(c, "nextParent") }
     }
 }
 
@@ -187,5 +194,27 @@ test "vectors: padding" {
         }
         for b in items(v, "buckets") { assert bucket(number(b, "first")) == number(b, "size") && bucket(number(b, "last")) == number(b, "size") }
         for x in items(v, "badPadding") { assert (try unpad(raw(x.as_str() ?? ""))).is_err() }
+    }
+}
+
+test "vectors: requests and answers" {
+    provide { std.sys.Host } {
+        let v = vectors("api")?
+        for q in items(v, "requests") {
+            let r = Replica { flight: [Record { id: id_at(x, "id"), blob: data(x, "blob") } for x in items(q, "records")] }
+            assert r.request().1 == data(q, "bytes")
+        }
+        for c in items(v, "replies") {
+            let want = at(c, "reply")
+            let got = Reply.decode(data(c, "bytes"), number(c, "since"))?
+            assert got.epoch == id_at(want, "epoch") && got.head == number(want, "head") && got.floor == number(want, "floor")
+            assert got.more == (at(want, "more").as_bool() ?? false) && got.acks == [std.num.parse_u64(a.as_str() ?? "") ?? 0 for a in items(want, "acks")]
+            assert got.records == [Pulled { seq: number(x, "seq"), kind: number(x, "kind").to_u8(), record: Record { id: id_at(x, "id"), blob: data(x, "blob") } } for x in items(want, "records")]
+            if want.get_view("snapshot") is .Some(s) { assert got.snapshot == .Some((id_at(s, "id"), number(s, "count"))) } else { assert got.is_whole(number(c, "since")) }
+        }
+        for c in items(v, "badReplies") {
+            let since = number(c, "since")
+            assert match move try Reply.decode(data(c, "bytes"), since) { .Ok(got) => !got.is_whole(since), .Err(_) => true }
+        }
     }
 }

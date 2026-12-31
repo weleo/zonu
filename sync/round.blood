@@ -1,0 +1,352 @@
+/// Talking to the server, without a network in sight: what to ask, and what to make of the answer.
+/// Sending something twice does no harm, so after any trouble the same request is simply made again.
+namespace zonu.sync
+
+/// One sealed envelope and the random id it goes by.
+@derive(Eq)
+pub struct Record {
+    pub id: zonu.sync.Id
+    pub blob: Vec<u8>
+}
+
+const MAX_REQUEST: u64 = 1_048_576
+const MAX_RECORDS: u64 = 256
+/// The id, kind and length in front of an envelope.
+const FRAME: u64 = 20
+/// So many changes make a snapshot worth it.
+pub const PILE: u64 = 1000
+/// What fits into a part of a snapshot next to its head.
+const SLICE: u64 = MAX_BODY - 40
+/// The longest single value that fits into an envelope whatever else is in there, by the rule of the format.
+pub const MAX_VALUE: u64 = 262069
+
+// ---- Out ----
+
+/// One entity on its way out, or a part of it.
+struct Load { bytes: std.bytes.Bytes, numbers: Vec<u32> }
+
+/// The next records to send, if none are waiting for an answer. Of a field written twice only the last value is left.
+/// They have to be saved before they are sent.
+fn Replica.pack(mut r: Replica, keys: Keys) -> bool needs { Vault } fails { NoVault } {
+    if !r.flight.is_empty() || !r.joined { return false }
+    for e in mut r.state.all { if e.unsent { e.hold_back() } }
+    let whole: u64 = 2
+    // A change carries the id of one node. What others wrote goes out in their name, see `Replica.mend`.
+    while r.next_node() is .Some(node) {
+        if r.flight.len() == MAX_RECORDS { break }
+        let body = std.bytes.Bytes.with_capacity(256)
+        let count: u64 = 0
+        // What goes in: the place of each entity and the numbers of its fields.
+        let took: Vec<(u64, Vec<u32>)> = []
+        for i in 0..r.state.all.len() {
+            if !r.state.all[i].unsent { continue }
+            if body.len() + 64 > MAX_BODY { break }
+            for load in r.state.all[i].loads(node) {
+                if 8 + u_len(count + 1) + body.len() + load.bytes.len() > MAX_BODY { continue }
+                body.push_bytes(load.bytes)
+                count += 1
+                took.push((i, load.numbers.clone()))
+            }
+        }
+        let change = std.bytes.Bytes.with_capacity(body.len() + 12)
+        change.push_u64_be(node)
+        put_u(mut change, count)
+        change.push_bytes(body)
+        whole += FRAME + bucket(change.len())
+        if whole > MAX_REQUEST { break }
+        let id = r.dice.id()?
+        let blob = keys.seal(CHANGE, id, change)?
+        for (i, numbers) in took {
+            for no in numbers {
+                let k = r.state.all[i].slot(no)
+                r.state.all[i].regs[k].sent = .Flying
+            }
+            r.state.all[i].recount()
+        }
+        r.flight.push(Record { id, blob: move blob })
+    }
+    !r.flight.is_empty()
+}
+
+priv fn Entity.recount(mut e: Entity) { e.unsent = e.regs.any({ g => g.sent is .Pending }) }
+
+priv fn Replica.next_node(r: Replica) -> Option<u64> {
+    let own = false
+    for e in r.state.all {
+        if !e.unsent { continue }
+        for g in e.regs { if g.sent is .Pending { if g.stamp.node != r.node { return .Some(g.stamp.node) } else { own = true } } }
+    }
+    if own { .Some(r.node) } else { .None }
+}
+
+/// What is unsent of an entity, one op for each moment. One that is too long for an envelope is cut into its fields.
+priv fn Entity.loads(e: Entity, node: u64) -> Vec<Load> {
+    let out: Vec<Load> = []
+    let done: Vec<u64> = []
+    for g in e.regs {
+        if !(g.sent is .Pending) || g.stamp.node != node || done.contains(g.stamp.hlc) { continue }
+        done.push(g.stamp.hlc)
+        let numbers = [h.no for h in e.regs if h.sent is .Pending && h.stamp == g.stamp]
+        let all = e.load(numbers)
+        if all.bytes.len() + 9 <= MAX_BODY {
+            out.push(move all)
+            continue
+        }
+        for no in numbers { out.push(e.load([no])) }
+    }
+    out
+}
+
+priv fn Entity.load(e: Entity, numbers: [u32]) -> Load {
+    let op = zonu.sync.Op { kind: e.kind, id: e.id, fields: [zonu.sync.Field { no: h.no, value: h.value.clone(), stamp: h.stamp } for h in e.regs if numbers.any({ n => n == h.no })] }
+    let bytes = std.bytes.Bytes.new()
+    put_op(mut bytes, op)
+    Load { bytes: move bytes, numbers: numbers.to_vec() }
+}
+
+priv fn Reg.is_too_long(g: Reg) -> bool {
+    match g.value { .B { data } => data.len() + u_len(g.no.to_u64() << 3) - 1 > MAX_VALUE, _ => false }
+}
+
+/// What is too long for any envelope stays on this device.
+priv fn Entity.hold_back(mut e: Entity) {
+    for g in mut e.regs { if g.sent is .Pending && g.is_too_long() { g.sent = .TooBig } }
+    e.recount()
+}
+
+/// The to-dos with a text so long that it can't be sent. It stays as it is on this device, and everything else syncs.
+pub fn Replica.too_long(r: Replica) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for e in r.state.all {
+        if !e.is_alive() || !e.regs.any({ g => g.sent is .TooBig }) { continue }
+        let n = if e.owner != 0 { r.state.all[e.owner - 1].local } else { e.local }
+        if !out.contains(n) { out.push(n) }
+    }
+    out
+}
+
+/// Gives up on the records that were to be sent, but not on what is in them.
+fn Replica.reseal(mut r: Replica) {
+    r.flight = []
+    for e in mut r.state.all { for g in mut e.regs { if g.sent is .Flying { g.sent = .Pending; e.unsent = true } } }
+}
+
+/// Whether something still has to be sent.
+fn Replica.has_more(r: Replica) -> bool { !r.flight.is_empty() || r.state.all.any({ e => e.unsent }) }
+
+/// The body of the next request, and the cursor it goes with.
+fn Replica.request(mut r: Replica) -> (u64, Vec<u8>) {
+    if r.cursor == 0 && !r.checks { r.check() }
+    let b = std.bytes.Bytes.with_capacity(1024)
+    r.asked = r.flight.len()
+    put_u(mut b, r.asked)
+    for f in r.flight { put_record(mut b, CHANGE, f) }
+    (r.cursor, b.into_vec())
+}
+
+fn put_record(mut b: std.bytes.Bytes, kind: u8, f: Record) {
+    put_id(mut b, f.id)
+    b.push_byte(kind)
+    put_bytes(mut b, f.blob)
+}
+
+fn get_record(mut r: std.bytes.Reader) -> (u8, Record) fails { std.Malformed } {
+    let id = get_id(mut r)?
+    let kind = get_byte(mut r)?
+    (kind, Record { id, blob: get_bytes(mut r)?.to_vec() })
+}
+
+// ---- In ----
+
+@derive(Eq)
+struct Pulled { seq: u64, kind: u8, record: Record }
+
+@derive(Eq)
+struct Reply {
+    epoch: zonu.sync.Id
+    head: u64
+    acks: Vec<u64>
+    records: Vec<Pulled>
+    more: bool
+    floor: u64
+    /// Only if the cursor is below the floor: the snapshot to fetch, and in how many parts it comes.
+    snapshot: Option<(zonu.sync.Id, u64)>
+}
+
+fn Reply.decode(data: [u8], since: u64) -> Reply fails { std.Malformed } {
+    let r = std.bytes.Reader.new(data)
+    let epoch = get_id(mut r)?
+    let head = get_u(mut r)?
+    let acks: Vec<u64> = []
+    for _ in 0..get_count(mut r, MAX_RECORDS)? {
+        let seq = get_u(mut r)?
+        if seq == 0 || seq > head { fail bad(r) }
+        acks.push(seq)
+    }
+    let last = since
+    let records: Vec<Pulled> = []
+    for _ in 0..get_count(mut r, MAX_RECORDS)? {
+        let seq = get_u(mut r)?
+        if seq <= last || seq > head { fail bad(r) }
+        last = seq
+        let (kind, record) = get_record(mut r)?
+        records.push(Pulled { seq, kind, record: move record })
+    }
+    let more = get_bool(mut r)?
+    let floor = get_u(mut r)?
+    if head < since || head < floor || more && (records.is_empty() || last >= head) { fail bad(r) }
+    let snapshot: Option<(zonu.sync.Id, u64)> = .None
+    if since < floor {
+        if !acks.is_empty() || !records.is_empty() || more { fail bad(r) }
+        let id = get_id(mut r)?
+        let count = get_u(mut r)?
+        if count == 0 || count > MAX_CHUNKS { fail bad(r) }
+        snapshot = .Some((id, count))
+    }
+    finish(r)?
+    Reply { epoch, head, acks: move acks, records: move records, more, floor, snapshot }
+}
+
+/// How far an answer leads.
+fn Reply.end(p: Reply) -> u64 { if p.more { p.records[p.records.len() - 1].seq } else { p.head } }
+
+/// Whether every number from the cursor on is there, as a record or as one of our own. Otherwise the server left
+/// something out, and going on would lose it.
+fn Reply.is_whole(p: Reply, since: u64) -> bool {
+    let end = p.end()
+    let all = Vec.with_capacity<u64>(p.acks.len() + p.records.len())
+    for seq in p.acks { if seq > since && seq <= end { all.push(seq) } }
+    for x in p.records { all.push(x.seq) }
+    all.sort_unstable()
+    let at = since
+    for seq in all {
+        if seq > at + 1 { return false }
+        at = seq
+    }
+    at == end
+}
+
+@derive(Copy, Eq, Show)
+enum Heard {
+    /// This device has everything there is.
+    AtHead
+    /// There is more to fetch.
+    More
+    /// The record `seq` can't be read, so the cursor stays before it.
+    Stuck { seq: u64, why: Shut }
+}
+
+/// Takes over an answer that isn't about a snapshot.
+fn Replica.absorb(mut r: Replica, keys: Keys, reply: Reply) -> Heard needs { Vault } fails { std.Malformed, NoVault } {
+    if reply.acks.len() != r.asked || !reply.is_whole(r.cursor) { fail std.Malformed { at: 0 } }
+    if r.asked > 0 {
+        // What the snapshot stands for has to be in there. Then it isn't enough that the server once took it.
+        let held = reply.acks.all({ seq => seq > r.floor })
+        for e in mut r.state.all { for g in mut e.regs { if g.sent is .Flying { g.sent = .Clean; g.held = held } } }
+        r.flight = []
+        r.asked = 0
+    }
+    for p in reply.records {
+        if p.kind != CHANGE {
+            if r.replay == 0 { r.replay = p.seq }
+            continue
+        }
+        if p.seq == r.pass { continue }
+        let ops = try { decode_change(keys.open(CHANGE, p.record.id, p.record.blob)?)? } catch {
+            std.Malformed { .. } => {
+                r.cursor = p.seq - 1
+                return .Stuck { seq: p.seq, why: .Broken }
+            }
+            Shut.Newer => {
+                r.cursor = p.seq - 1
+                return .Stuck { seq: p.seq, why: .Newer }
+            }
+            Shut.Broken => {
+                r.cursor = p.seq - 1
+                return .Stuck { seq: p.seq, why: .Broken }
+            }
+        }
+        for op in ops { r.accept(op)? }
+    }
+    r.cursor = reply.end()
+    r.floor = std.num.max(r.floor, reply.floor)
+    r.epoch = reply.epoch
+    if reply.more { return .More }
+    if r.checks { r.mend() }
+    .AtHead
+}
+
+/// Merges what another device wrote. If that one goes by the same node id, because one is a copy of the other, this
+/// one takes a new id.
+fn Replica.accept(mut r: Replica, op: zonu.sync.Op) needs { Vault } fails { NoVault } {
+    for f in op.fields { r.clock = std.num.max(r.clock, f.stamp.hlc) }
+    let is_news = r.state.merge(op)
+    if r.checks {
+        let i = r.state.claim(op.kind, op.id)
+        for f in op.fields {
+            let k = r.state.all[i].slot(f.no)
+            if r.state.all[i].regs[k].stamp == f.stamp && r.state.all[i].regs[k].value == f.value { r.state.all[i].regs[k].held = true }
+        }
+    }
+    if is_news && r.joined && op.fields.any({ f => f.stamp.node == r.node }) { r.node = fresh_node()? }
+}
+
+// ---- Together again ----
+
+/// From here on, what the server has is compared with what is here.
+fn Replica.check(mut r: Replica) {
+    r.checks = true
+    for e in mut r.state.all { for g in mut e.regs { g.held = false } }
+}
+
+/// Sends what the server doesn't have or only has older, as it once was written. With a new stamp it would win over
+/// what another device wrote later. So a server that lost something gets it back from any device.
+priv fn Replica.mend(mut r: Replica) {
+    r.checks = false
+    for e in mut r.state.all {
+        for g in mut e.regs {
+            if g.held || !(g.sent is .Clean) { continue }
+            g.sent = .Pending
+            e.unsent = true
+        }
+    }
+}
+
+/// The server isn't the one that `cursor` counts for, or it knows less than before. Everything here stays, and this
+/// device begins from the start with it.
+fn Replica.rejoin(mut r: Replica) {
+    r.cursor = 0
+    r.floor = 0
+    r.replay = 0
+    r.checks = false
+}
+
+/// Goes on without the damaged record `seq`. Only if somebody decided so: whatever was in it is lost to this device.
+pub fn Replica.pass_over(mut r: Replica, seq: u64) { r.pass = seq }
+
+// ---- Snapshots ----
+
+/// Takes over a snapshot that stands for everything up to `floor`. It has all there ever was, so it is merged like any
+/// other change. Neither what it lacks nor what is still to be sent is touched.
+fn Replica.recover(mut r: Replica, state: [zonu.sync.Op], floor: u64) needs { Vault } fails { NoVault } {
+    r.check()
+    for op in state { r.accept(op)? }
+    r.cursor = floor
+    r.floor = floor
+    if r.replay <= floor { r.replay = 0 }
+}
+
+/// Whether this device has everything, so that a snapshot from here can stand for it.
+pub fn Replica.is_complete(r: Replica) -> bool {
+    r.joined && !r.deleted && !r.checks && r.replay == 0 && r.cursor > 0 && !r.has_more()
+}
+
+/// Whether so many changes have piled up that a snapshot is worth it.
+pub fn Replica.wants_snapshot(r: Replica) -> bool { r.is_complete() && r.cursor - r.floor >= PILE }
+
+/// The parts of a snapshot of all this device knows.
+fn Replica.snapshot(r: Replica, id: zonu.sync.Id) -> Vec<Vec<u8>> {
+    let state = r.state.encode()
+    let count = (state.len() + SLICE - 1) / SLICE
+    [Chunk { snapshot: id, index: i, count, covers: r.cursor, slice: state[i * SLICE..std.num.min((i + 1) * SLICE, state.len())].to_vec() }.encode() for i in 0..count]
+}

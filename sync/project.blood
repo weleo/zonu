@@ -1,0 +1,337 @@
+/// What others did, put into the book. The book keeps its own numbers, and nothing in it moves without need.
+/// `Replica.observe` has to come first, or what somebody did here in the meantime would be written over.
+namespace zonu.sync
+
+/// Gives what is new here its number in the book and tells each to-do about its subtasks, comments and files.
+/// The numbers are saved before the book is. So after a crash in between, what the book already has is known.
+pub fn Replica.reserve(mut r: Replica, mut b: zonu.Book) {
+    b.next_id = std.num.max(b.next_id, r.next_id)
+    for i in 0..r.state.all.len() {
+        if !r.state.all[i].fresh || !is_known(r.state.all[i].kind) { continue }
+        if r.state.all[i].kind > TODO {
+            r.house(i, mut b)
+        } else if r.state.all[i].local == 0 && r.state.all[i].is_alive() && r.state.all[i].id != INBOX {
+            r.state.all[i].local = b.fresh_id()
+            r.locals.insert(r.state.all[i].local, i)
+        }
+    }
+    r.next_id = b.next_id
+}
+
+/// Finds the to-do that a subtask, comment or file is in.
+priv fn Replica.house(mut r: Replica, i: u64, mut b: zonu.Book) {
+    let home: Option<u64> = if r.state.all[i].link(PARENT) is .Some(id) { r.state.find(TODO, id) } else { .None }
+    let owner = r.state.all[i].owner
+    let now = match home { .Some(h) => h + 1, .None => owner }
+    if owner != 0 { r.state.all[owner - 1].stirred = true }
+    if now != owner {
+        if owner != 0 { r.state.all[owner - 1].kids.retain { k => k != i } }
+        r.state.all[i].owner = now
+        r.state.all[i].local = 0
+        r.state.all[i].shown = false
+        r.state.all[now - 1].kids.push(i)
+    }
+    if now == 0 { return }
+    r.state.all[now - 1].stirred = true
+    if r.state.all[i].local == 0 && r.state.all[i].is_alive() { r.state.all[i].local = b.fresh_id() }
+}
+
+/// The book has what the field says, or `other` if it shows something else.
+fn Entity.settle(mut e: Entity, no: u32, other: Option<zonu.sync.Value>) {
+    let i = e.slot(no)
+    if i == e.regs.len() || e.regs[i].no != no { return }
+    e.regs[i].base = if other is .Some(o) && o != e.regs[i].value { .Some(o.clone()) } else { .None }
+}
+
+fn Entity.settle_all(mut e: Entity) { for g in mut e.regs { g.base = .None } }
+
+/// The number of an entity that shows in the sidebar, or 0.
+priv fn Replica.number_of(r: Replica, kind: u8, id: Option<zonu.sync.Id>) -> u64 {
+    let .Some(id) = id else { return 0 }
+    let .Some(i) = r.state.find(kind, id) else { return 0 }
+    if r.state.all[i].is_alive() { r.state.all[i].local } else { 0 }
+}
+
+/// The list a to-do shows in. If its own is gone, that is the Inbox.
+priv fn Replica.list_of(r: Replica, i: u64) -> u64 {
+    let n = r.number_of(LIST, r.state.all[i].link(PARENT))
+    if n == 0 { zonu.INBOX } else { n }
+}
+
+/// Puts everything new into the book. Whether anything was.
+pub fn Replica.place(mut r: Replica, mut b: zonu.Book, minute: i64) -> bool {
+    if !r.has_news() { return false }
+    let sidebar = r.state.all.any({ e => e.fresh && (e.kind == FOLDER || e.kind == LIST) })
+    if sidebar { r.place_sidebar(mut b) }
+    r.place_todos(mut b, sidebar, minute)
+    for i in 0..r.state.all.len() {
+        let e = r.state.all[i]
+        if !e.fresh { continue }
+        r.state.all[i].fresh = e.waits()
+    }
+    true
+}
+
+/// Whether something still has to go into the book.
+fn Replica.has_news(r: Replica) -> bool { r.state.all.any({ e => e.stirred || e.fresh && !e.waits() }) }
+
+/// Something in a to-do that hasn't come yet waits for it.
+priv fn Entity.waits(e: Entity) -> bool { e.kind > TODO && is_known(e.kind) && e.is_alive() && e.owner == 0 }
+
+/// The way from numbers to places, anew.
+fn Replica.relocate(mut r: Replica) {
+    r.locals = Map.with_capacity<u64, u64>(r.state.all.len())
+    for i in 0..r.state.all.len() {
+        let e = r.state.all[i]
+        if e.local != 0 && e.kind <= TODO && is_known(e.kind) { r.locals.insert(e.local, i) }
+    }
+}
+
+/// Whether what stands under this number in the book is still to be there.
+priv fn Replica.stays(r: Replica, local: u64) -> bool {
+    match r.locals.lookup(local) { .Some(i) => r.state.all[i].is_alive(), .None => true }
+}
+
+priv fn Replica.place_sidebar(mut r: Replica, mut b: zonu.Book) {
+    b.folders.retain { f => r.stays(f.id) }
+    b.lists.retain { l => l.id == zonu.INBOX || r.stays(l.id) }
+    for i in 0..r.state.all.len() {
+        let kind = r.state.all[i].kind
+        if kind != FOLDER && kind != LIST || r.state.all[i].id == INBOX { continue }
+        let local = r.state.all[i].local
+        if !r.state.all[i].is_alive() {
+            r.state.all[i].shown = false
+            continue
+        }
+        let name = r.state.all[i].text(NAME)
+        if kind == FOLDER {
+            match b.folder_ix(local) {
+                .Some(k) => b.folders[k].name = move name
+                .None => b.folders.push(zonu.Folder { id: local, name: move name })
+            }
+            r.state.all[i].settle_all()
+        } else {
+            let folder = r.number_of(FOLDER, r.state.all[i].link(PARENT))
+            match b.list_ix(local) {
+                .Some(k) => {
+                    b.lists[k].name = move name
+                    b.lists[k].folder = folder
+                }
+                .None => b.lists.push(zonu.List { id: local, name: move name, folder })
+            }
+            r.state.all[i].settle_all()
+            if folder == 0 { r.state.all[i].settle(PARENT, .Some(.Null)) }
+        }
+        r.state.all[i].shown = true
+    }
+    // Folders and the lists beside them share one order. Those in a folder follow that of the lists.
+    let row: Vec<u64> = []
+    for f in b.folders { if r.locals.lookup(f.id) is .Some(i) { row.push(i) } }
+    for l in b.lists { if r.locals.lookup(l.id) is .Some(i) { row.push(i) } }
+    r.state.sort(mut row)
+    let place = Map.with_capacity<u64, u64>(row.len())
+    b.order = []
+    for i in row {
+        place.insert(r.state.all[i].local, place.len() + 1)
+        b.order.push(r.state.all[i].local)
+    }
+    b.lists.sort_by({ (x: zonu.List, y: zonu.List) -> Ordering => (place.lookup(x.id) ?? 0).cmp(place.lookup(y.id) ?? 0) })
+    b.settle()
+}
+
+/// Siblings go by position and then by id.
+fn State.sort(s: State, mut row: Vec<u64>) {
+    row.sort_by({ (x: u64, y: u64) -> Ordering => s.rank(x, y) })
+}
+
+fn State.rank(s: State, x: u64, y: u64) -> Ordering {
+    let by = std.bytes.cmp(s.all[x].pos(), s.all[y].pos())
+    if by is .Equal { s.all[x].id.cmp(s.all[y].id) } else { by }
+}
+
+priv fn Replica.place_todos(mut r: Replica, mut b: zonu.Book, sidebar: bool, minute: i64) {
+    // The lists whose order may have changed.
+    let lists = Set.new<u64>()
+    let leaves = false
+    for t in mut b.todos {
+        let .Some(i) = r.locals.lookup(t.id) else { continue }
+        if !r.state.all[i].fresh && !r.state.all[i].stirred && !sidebar { continue }
+        if !r.state.all[i].is_alive() {
+            leaves = true
+            continue
+        }
+        if r.state.all[i].fresh || r.list_of(i) != t.list {
+            r.fill(mut t, i, minute)
+            r.state.all[i].shown = true
+            lists.insert(t.list)
+        }
+        if r.state.all[i].stirred { r.fill_kids(mut t, i) }
+    }
+    if leaves { b.todos.retain { t => r.stays(t.id) } }
+    let new: Vec<zonu.Todo> = []
+    for i in 0..r.state.all.len() {
+        if r.state.all[i].kind != TODO { continue }
+        let fresh = r.state.all[i].fresh
+        r.state.all[i].stirred = false
+        if !fresh { continue }
+        if !r.state.all[i].is_alive() {
+            r.state.all[i].shown = false
+            continue
+        }
+        if r.state.all[i].shown { continue }
+        let t = zonu.Todo { id: r.state.all[i].local, list: zonu.INBOX, title: "" }
+        r.fill(mut t, i, minute)
+        r.fill_kids(mut t, i)
+        r.state.all[i].shown = true
+        lists.insert(t.list)
+        new.push(move t)
+    }
+    if !lists.is_empty() { r.line_up(mut b, move new, lists) }
+}
+
+/// Writes the fields of a to-do.
+priv fn Replica.fill(mut r: Replica, mut t: zonu.Todo, i: u64, minute: i64) {
+    let e = r.state.all[i]
+    t.list = r.list_of(i)
+    t.title = e.text(NAME)
+    t.starred = e.flag(STARRED, false)
+    t.created = e.int(CREATED) ?? 0
+    t.done_at = e.int(DONE_AT)
+    t.due = e.int(DUE)
+    // Without a due date nothing can repeat, whatever two devices made of it together.
+    let repeat: Option<zonu.Repeat> = if e.value(REPEAT) is .Some(.B { data }) { repeat_of(data) } else { .None }
+    t.repeat = if t.due is .None { .None } else { repeat }
+    let remind = e.int(REMIND)
+    if remind != t.remind {
+        t.remind = remind
+        // Every device rings by itself, but not for what is over already.
+        t.reminded = remind is .Some(at) && at <= minute
+    }
+    t.note = e.text(NOTE)
+    let next = if e.link(NEXT) is .Some(id) && r.state.find(TODO, id) is .Some(n) { r.state.all[n].local } else { 0 }
+    let linked = next != 0 || !(e.link(NEXT) is .Some(_))
+    t.next = next
+    let list = r.list_ref(t.list)
+    let of_repeat = repeat_value(t.repeat)
+    r.state.all[i].settle_all()
+    r.state.all[i].settle(PARENT, .Some(ref_value(.Some(list))))
+    r.state.all[i].settle(REPEAT, .Some(move of_repeat))
+    if !linked { r.state.all[i].settle(NEXT, .Some(.Null)) }
+}
+
+/// Writes the subtasks, comments and files of a to-do. One that sync doesn't know stays at the end.
+priv fn Replica.fill_kids(mut r: Replica, mut t: zonu.Todo, i: u64) {
+    let rows: Vec<Vec<u64>> = [[], [], []]
+    for n in 0..r.state.all[i].kids.len() {
+        let k = r.state.all[i].kids[n]
+        let e = r.state.all[k]
+        let shows = e.is_alive() && e.local != 0
+        r.state.all[k].shown = shows
+        if !shows { continue }
+        r.state.all[k].settle_all()
+        rows[(r.state.all[k].kind - STEP).to_u64()].push(k)
+    }
+    for row in mut rows { r.state.sort(mut row) }
+    let steps = [zonu.Step { id: r.state.all[k].local, title: r.state.all[k].text(NAME), done: r.state.all[k].flag(STEP_DONE, false) } for k in rows[0]]
+    for s in move std.mem.take(mut t.steps) { if r.kid(i, STEP, s.id) is .None { steps.push(move s) } }
+    t.steps = move steps
+    let comments = [zonu.Comment { id: r.state.all[k].local, text: r.state.all[k].text(NAME), at: r.state.all[k].int(COMMENT_AT) ?? 0 } for k in rows[1]]
+    for c in move std.mem.take(mut t.comments) { if r.kid(i, COMMENT, c.id) is .None { comments.push(move c) } }
+    t.comments = move comments
+    let files = [zonu.File { id: r.state.all[k].local, name: r.state.all[k].text(NAME), path: r.state.all[k].text(FILE_PATH) } for k in rows[2]]
+    for f in move std.mem.take(mut t.files) { if r.kid(i, FILE, f.id) is .None { files.push(move f) } }
+    t.files = move files
+}
+
+/// Puts the to-dos of `lists` in order and the new ones between them. The others stay where they are, and so does
+/// what lies between lists, which only shows where to-dos of several are mixed.
+priv fn Replica.line_up(mut r: Replica, mut b: zonu.Book, move new: Vec<zonu.Todo>, lists: Set<u64>) {
+    let slots = Map.with_capacity<u64, u64>(lists.len())
+    for list in lists.items_view() { slots.insert(list, slots.len()) }
+    let rows: Vec<Vec<u64>> = [[] for _ in 0..lists.len()]
+    for k in 0..b.todos.len() { if slots.lookup(b.todos[k].list) is .Some(s) { rows[s].push(k) } }
+    for row in rows {
+        let sorted = true
+        for n in 1..std.num.max(row.len(), 1) { if r.after_in(b.todos[row[n - 1]].id, b.todos[row[n]].id) is .Greater { sorted = false; break } }
+        if sorted { continue }
+        let order = row.clone()
+        order.sort_by({ (x: u64, y: u64) -> Ordering => r.after_in(b.todos[x].id, b.todos[y].id) })
+        let moved = [b.todos[k].clone() for k in order]
+        let n: u64 = 0
+        for t in move moved {
+            b.todos[row[n]] = move t
+            n += 1
+        }
+    }
+    if new.is_empty() { return }
+    // Each new one goes right before the next one of its list that is there already, or behind the last.
+    let places = Vec.with_capacity<(u64, u64)>(new.len())
+    for n in 0..new.len() {
+        let at = b.todos.len()
+        if slots.lookup(new[n].list) is .Some(s) && rows[s].len() > 0 {
+            let row = rows[s]
+            let lo: u64 = 0
+            let hi = row.len()
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if r.after_in(b.todos[row[mid]].id, new[n].id) is .Greater { hi = mid } else { lo = mid + 1 }
+            }
+            at = if lo < row.len() { row[lo] } else { row[lo - 1] + 1 }
+        }
+        places.push((at, n))
+    }
+    places.sort_by({ (x: (u64, u64), y: (u64, u64)) -> Ordering =>
+        if x.0 != y.0 { x.0.cmp(y.0) }
+        else if new[x.1].list != new[y.1].list { new[x.1].list.cmp(new[y.1].list) }
+        else { r.after_in(new[x.1].id, new[y.1].id) }
+    })
+    let waiting: Vec<Option<zonu.Todo>> = []
+    for t in move new { waiting.push(.Some(move t)) }
+    let out = Vec.with_capacity<zonu.Todo>(b.todos.len() + places.len())
+    let n: u64 = 0
+    let k: u64 = 0
+    for t in move std.mem.take(mut b.todos) {
+        while n < places.len() && places[n].0 == k {
+            let one = std.mem.replace(mut waiting[places[n].1], .None)
+            if move one is .Some(x) { out.push(move x) }
+            n += 1
+        }
+        out.push(move t)
+        k += 1
+    }
+    while n < places.len() {
+        let one = std.mem.replace(mut waiting[places[n].1], .None)
+        if move one is .Some(x) { out.push(move x) }
+        n += 1
+    }
+    b.todos = move out
+}
+
+/// How two to-dos of one list stand to each other, by their numbers in the book.
+priv fn Replica.after_in(r: Replica, x: u64, y: u64) -> Ordering {
+    match (r.locals.lookup(x), r.locals.lookup(y)) {
+        (.Some(i), .Some(k)) => r.state.rank(i, k)
+        _ => .Equal
+    }
+}
+
+/// The book was damaged or lost, and what is there now is a backup or nothing. The state knows better in every field,
+/// so it goes into the book, and what only the book has stays. Nothing counts as deleted.
+pub fn Replica.relearn(mut r: Replica, mut b: zonu.Book, minute: i64) {
+    b.next_id = std.num.max(b.next_id, r.next_id)
+    for e in mut r.state.all {
+        e.shown = false
+        e.fresh = true
+        for g in mut e.regs { g.base = .None }
+    }
+    for t in b.todos { r.know_again(TODO, t.id, t.created, t.title) }
+    for l in b.lists { if l.id != zonu.INBOX { r.know_again(LIST, l.id, 0, l.name) } }
+    for f in b.folders { r.know_again(FOLDER, f.id, 0, f.name) }
+    r.reserve(mut b)
+    let _ = r.place(mut b, minute)
+}
+
+priv fn Replica.know_again(mut r: Replica, kind: u8, local: u64, made: i64, name: str) {
+    let .Some(i) = r.locals.lookup(local) else { return }
+    if r.state.all[i].is_same(kind, made, name) { r.state.all[i].shown = true } else { r.part(i) }
+}

@@ -1,0 +1,173 @@
+/// The file in which sync keeps what it knows, beside `zonu.json`. Without sync it is never made. If it is lost or
+/// damaged, this device joins again as if it were new, and no to-do depends on it.
+namespace zonu.sync
+
+const MAGIC: str = "zonusync"
+const LAYOUT: u8 = 1
+/// Goes up when Zonu learns to read a new kind of record.
+const READS: u64 = 1
+
+pub fn file(dir: str) -> str { std.path.join(dir, "zonu-sync.bin") }
+
+/// Everything about `r`. `book` is the server's name for the book, so that another Sync ID never meets an old file.
+fn Replica.encode(r: Replica, book: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(256 + r.state.all.len() * 160)
+    b.push_str(MAGIC)
+    b.push_byte(LAYOUT)
+    b.push_bytes([0u8; 32])
+    let start = b.len()
+    put_bytes(mut b, book)
+    b.push_u64_be(r.node)
+    // A comparison with the server that was cut short begins again.
+    let cursor = if r.checks { 0 } else { r.cursor }
+    let floor = if r.checks { 0 } else { r.floor }
+    put_id(mut b, r.epoch)
+    for n in [r.clock, r.next_id, cursor, floor, r.replay, READS] { put_u(mut b, n) }
+    put_bool(mut b, r.joined)
+    put_bool(mut b, r.deleted)
+    put_u(mut b, r.flight.len())
+    for f in r.flight {
+        put_id(mut b, f.id)
+        put_bytes(mut b, f.blob)
+    }
+    // Few devices wrote all the fields.
+    let nodes = Map.new<u64, u64>()
+    for e in r.state.all { for g in e.regs { if !nodes.contains(g.stamp.node) { nodes.insert(g.stamp.node, nodes.len()) } } }
+    put_u(mut b, nodes.len())
+    for n in nodes.keys_view() { b.push_u64_be(n) }
+    put_u(mut b, r.state.all.len())
+    for e in r.state.all {
+        b.push_byte(e.kind)
+        put_id(mut b, e.id)
+        put_u(mut b, e.local)
+        put_u(mut b, e.owner)
+        b.push_byte(if e.shown { 1 } else { 0 })
+        put_u(mut b, e.regs.len())
+        for g in e.regs {
+            put_reg(mut b, g.no, g.value)
+            put_u(mut b, g.stamp.hlc)
+            put_u(mut b, nodes.lookup(g.stamp.node) ?? 0)
+            let sent: u8 = match g.sent { .Clean => 0, .Pending => 1, .Flying => 2, .TooBig => 3 }
+            b.push_byte(if g.base is .Some(_) { sent | 4 } else { sent })
+            if g.base is .Some(v) { put_reg(mut b, g.no, v) }
+        }
+    }
+    let sum = std.hash.blake3(b.view_range(start, b.len()))
+    for i in 0..32u64 { b.set(start - 32 + i, sum[i]) }
+    b.into_vec()
+}
+
+fn get_reg(mut r: std.bytes.Reader) -> (u32, zonu.sync.Value) fails { std.Malformed } {
+    let key = get_u(mut r)?
+    if key >> 3 == 0 || key >> 3 > MAX_NUMBER { fail bad(r) }
+    ((key >> 3).to_u32(), get_value(mut r, key & 7)?)
+}
+
+/// What `Replica.encode` wrote. Anything else is refused as a whole.
+fn Replica.decode(data: [u8], book: [u8]) -> Replica fails { std.Malformed } {
+    let r = std.bytes.Reader.new(data)
+    let head = MAGIC.len() + 33
+    if data.len() < head || !std.bytes.eq(data[0..MAGIC.len()], MAGIC) || data[MAGIC.len()] != LAYOUT { fail bad(r) }
+    if !std.bytes.eq(std.hash.blake3(data[head..data.len()]), data[MAGIC.len() + 1..head]) { fail bad(r) }
+    let _ = r.skip(head)
+    if !std.bytes.eq(get_bytes(mut r)?, book) { fail bad(r) }
+    let out = Replica { node: get_word(mut r)? }
+    out.epoch = get_id(mut r)?
+    out.clock = get_u(mut r)?
+    out.next_id = get_u(mut r)?
+    out.cursor = get_u(mut r)?
+    out.floor = get_u(mut r)?
+    out.replay = get_u(mut r)?
+    let reads = get_u(mut r)?
+    out.joined = get_bool(mut r)?
+    out.deleted = get_bool(mut r)?
+    for _ in 0..get_count(mut r, 256)? {
+        let id = get_id(mut r)?
+        out.flight.push(Record { id, blob: get_bytes(mut r)?.to_vec() })
+    }
+    let nodes: Vec<u64> = []
+    for _ in 0..get_count(mut r, std.u64.MAX)? { nodes.push(get_word(mut r)?) }
+    let count = get_count(mut r, std.u64.MAX)?
+    for i in 0..count {
+        let kind = get_byte(mut r)?
+        let id = get_id(mut r)?
+        // Every entity stands there once, so each gets the next place.
+        if out.state.claim(kind, id) != i { fail bad(r) }
+        let e = Entity { kind, id, local: get_u(mut r)?, owner: get_u(mut r)? }
+        if e.owner > count { fail bad(r) }
+        e.shown = get_bool(mut r)?
+        let last: u32 = 0
+        let regs = get_count(mut r, MAX_NUMBER)?
+        e.regs = Vec.with_capacity<Reg>(std.num.min(regs, 16))
+        for _ in 0..regs {
+            let (no, value) = get_reg(mut r)?
+            if no <= last { fail bad(r) }
+            last = no
+            let hlc = get_u(mut r)?
+            let node = get_u(mut r)?
+            if node >= nodes.len() { fail bad(r) }
+            let how = get_byte(mut r)?
+            if how > 7 { fail bad(r) }
+            let sent = match how & 3 { 0 => Sent.Clean, 1 => Sent.Pending, 2 => Sent.Flying, _ => Sent.TooBig }
+            let g = Reg { no, value: move value, stamp: zonu.sync.Stamp { hlc, node: nodes[node] }, sent }
+            if how & 4 != 0 {
+                let (same, base) = get_reg(mut r)?
+                if same != no { fail bad(r) }
+                g.base = .Some(move base)
+                e.fresh = true
+            }
+            if sent is .Pending { e.unsent = true }
+            e.regs.push(move g)
+        }
+        if e.shown != e.is_alive() { e.fresh = true }
+        out.state.all[i] = move e
+    }
+    finish(r)?
+    // This version may understand what an older one had to leave out.
+    if out.replay != 0 && reads < READS {
+        out.cursor = std.num.min(out.cursor, out.replay - 1)
+        out.replay = 0
+    }
+    for i in 0..count {
+        let owner = out.state.all[i].owner
+        if owner == 0 { continue }
+        out.state.all[owner - 1].kids.push(i)
+        if out.state.all[i].fresh { out.state.all[owner - 1].stirred = true }
+    }
+    out.relocate()
+    out
+}
+
+/// Where the book and what sync knows about it are kept.
+pub shareable service Shelf {
+    /// Saves the book.
+    fn keep(book: zonu.Book) fails { std.sys.IoError }
+    /// Makes a backup of the book as it is, before sync takes something out of it.
+    fn set_aside(book: zonu.Book) fails { std.sys.IoError }
+    /// The file of sync, if there is one.
+    fn read() -> Option<Vec<u8>>
+    /// Writes the file of sync in one step. First the book has to have reached the disk: if the power fails, this file
+    /// must never know of a to-do that the book doesn't have, which would look like a delete.
+    fn write(data: [u8]) fails { std.sys.IoError }
+}
+
+/// The folder with `zonu.json`.
+pub layer Folder(dir: str, minute: i64): Shelf needs { std.sys.Fs } {
+    fn keep(book: zonu.Book) fails { std.sys.IoError } { zonu.store.save(dir, book, false)? }
+
+    fn set_aside(book: zonu.Book) fails { std.sys.IoError } {
+        std.sys.Fs.write_durable(std.path.join(dir, "zonu-before-sync-$minute.json"), std.bytes.of_str(std.json.encode(book)), .Ordered)?
+    }
+
+    fn read() -> Option<Vec<u8>> { (try std.sys.Fs.read(file(dir))).ok() }
+
+    fn write(data: [u8]) fails { std.sys.IoError } {
+        let path = zonu.store.file(dir)
+        if std.sys.Fs.exists(path)? {
+            let fd = std.sys.Fs.open(path, .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.sync(fd, .Ordered)?
+        }
+        std.sys.Fs.write_durable(file(dir), data, .Ordered)?
+    }
+}

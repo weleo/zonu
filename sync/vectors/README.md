@@ -2,18 +2,33 @@
 
 ## Changes
 
-Revision 2 replaces the initial examples at 740c975. Envelope and schema versions remain 1.
-These decisions amend the seed.
+Revision 4 supersedes 14320d7. Schema and envelope versions remain 1.
 
-- O1, O9: count at open ends to keep positions short. Equal positions give null.
-- O3, O4: bound GC by server Date. Back up before dropping stale copies and protect recent ones.
-- O5: break identical stamps by encoded value so copied node IDs cannot stop sync.
-- O6, O12: reserve to-do 11 and folder 5 for device-local state. Regenerate dependent bytes.
-- O7: derive the next repeating to-do ID so offline completions agree.
-- O8: omit and restore children with their to-do.
-- O10: retain deleted book hashes for 90 days. Stop on deleted books and cursors ahead.
-- O11: preserve unknown entities and skip unknown record kinds for forward compatibility.
-- O15: bound response pages to keep large pulls within 1 MiB.
+- S1–S2: prepend a book epoch to sync replies to detect restores even after head catches up.
+  Rejoin on epoch change or cursor ahead. Repair missing and older registers with original stamps.
+- S3: overwrite the entire next occurrence on ID reuse and retire omitted children.
+- S4–S5: bind receipts to the blob hash, distinguish conflicts and allow snapshot replacement
+  at the same floor so a damaged checkpoint can be repaired.
+- S6–S8: retain good prefixes on damage, bound HLC, pass reserved fields through and pin
+  invalid encodings and empty cases. Split large edits by value. Distinguish oversized snapshots.
+- S10–S11: no marker for an absent book. Flush the containing directory after a file rename.
+
+Revision 3 superseded 8a2ff6d.
+
+- F1–F3: keep tombstones, all fields and all children forever within a book. Plain LWW
+  snapshot merge prevents stale retries and offline copies from reviving deleted work.
+  Compacted receipts may expire after 30 days.
+- F4–F5: stop on damaged records, remember skipped sequences, check gapless coverage and
+  the whole snapshot manifest before advancing. Added invalid replies and mixed acks.
+- F7: derive copied child IDs to prevent duplicates. Reserve to-do 14 because made uses local IDs.
+- F9: remember deleted book hashes permanently to prevent accidental recreation.
+- F10–F11: define the single-value limit, separate staging allowance, expiry, concurrent
+  commits and retry rules. This keeps a large edit or interrupted upload from blocking sync.
+- F12: subscribe before reading head. Reconnect on silence and pull periodically to catch missed events.
+
+Revision 2 introduced counted open ends, tied positions, byte tie-breaking, local-only folder 5
+and to-do 11, derived next IDs, future kinds, cursor and deletion errors and bounded pull pages.
+The rules below replace all earlier versions.
 
 Run `node sync/generate.mjs` from the root. JSON uses lower-case hex for bytes, decimal strings for
 64-bit integers. Fixed secrets and nonces are for tests only. All counts and lengths count items
@@ -31,6 +46,9 @@ and bytes respectively. Reject trailing bytes, truncation and any non-canonical 
   Book = SHA-256(token). Strings here are ASCII. Bearer = unpadded base64url of token.
 - HLC = U of UTC milliseconds × 65536 + counter. Receive takes max(last, remote).
   Tick takes max(last + 1, now × 65536). Compare stamps by HLC, then node.
+  Maximum HLC is 0xbfffffffffffffff (13835058055282163711). Reject larger stamps in
+  batches and states as damage. If a tick would exceed it, report a clock error without
+  updating last. The addition itself always fits u64.
 
 ## Fields
 
@@ -45,7 +63,7 @@ always present, named locally. Other entity IDs are random.
 | all | 1 alive bool, 2 parent reference?, 3 pos B |
 | 1 folder | 4 name S, 5 reserved |
 | 2 list | 4 name S |
-| 3 to-do | 4 title S, 5 starred bool, 6 created I, 7 done_at I?, 8 due I?, 9 repeat B?, 10 remind I?, 11 reserved, 12 note S, 13 next reference?, 14 made S |
+| 3 to-do | 4 title S, 5 starred bool, 6 created I, 7 done_at I?, 8 due I?, 9 repeat B?, 10 remind I?, 11 reserved, 12 note S, 13 next reference?, 14 reserved |
 | 4 step | 4 title S, 5 done bool |
 | 5 comment | 4 text S, 5 at I |
 | 6 file | 4 name S, 5 path S |
@@ -54,10 +72,16 @@ Repeat payload = U every (Day 0, Week 1, Month 2, Year 3), U n (1..999), U ancho
 Times are local minutes, due is days, both since 1970. Null maps to absent, folder 0 or next 0.
 Parent gives folder of list, list of to-do or to-do of child. Top level has null parent.
 Local IDs, next_id, version and prefs stay local. File contents stay local.
-Folder open and to-do reminded stay local. Never send folder 5 or to-do 11. Recompute
+Folder open, to-do reminded and made stay local. Never originate folder 5 or to-do 11 or 14.
+If received, preserve and pass through these registers like unknown ones. Never display them.
+Leave made empty on devices that did not create the occurrence. Recompute
 reminded locally when a remote reminder changes, including reminders already past.
 For a repeating to-do use (previous ID + 1) modulo 2^128, big-endian. If a live to-do
 other than the linked next already uses it, draw a fresh unused random ID.
+Key local children by parent, kind and local number. For each copied child of the next
+occurrence add one to the previous child ID by the same rule, within its kind.
+On reuse, write all synced fields of the next occurrence (including defaults, nulls and
+alive). Write alive=0 for each known child of that occurrence absent from the new copy.
 
 Array and sidebar order use sibling pos then ID. Positions are nonempty and never end in zero.
 - With neither bound use 80 (hex). Two equal positions give null (no room). Reposition
@@ -77,24 +101,21 @@ Array and sidebar order use sibling pos then ID. Positions are nonempty and neve
 
 - Change = node, U op count, then each op in delivery order as kind byte, ID, U HLC,
   U field count, fields (key then payload) in strictly increasing number order.
-  Each op has at least one field. Unknown entity kinds (any other byte)
+  Zero ops is valid. Each op has at least one field. Unknown entity kinds (any other byte)
   have self-describing fields. Preserve them without interpreting or displaying them, including
   in snapshots. Sort kinds numerically.
 - State = U entity count, then each entity as kind byte, ID, U field count, fields in the same
   order, each field immediately followed by its U HLC and node. Entities strictly increasing
   by (kind, ID), no empty entities. Digest = SHA-256 of state.
 - Chunk = snapshot ID, U index (zero based), U count (1..4096), U covers_seq, B slice.
-  Concatenate slices in index order to get state. Check every header against the same manifest.
+  An empty slice is valid. Concatenate slices in index order to get state. Check every header against the same manifest.
 - Keep the greatest stamp per field. On exact ties choose the greater encoded value
   bytewise. Null is below everything. Otherwise compare wire byte then canonical payload
   (including the length for B). Only alive=1 shows. Edits leave alive alone, undo writes 1.
   Show orphans in Inbox, hide children of absent or dead to-dos. Keep original references.
-  At snapshot time omit known entities with alive=0 older than 90 × 86400000 ms by its HLC.
-  Use the earlier of local time and server Date. Omit steps, comments and files whose to-do
-  is omitted or absent. In merge.json, snapshotAt is the effective time in milliseconds.
-  On recovery back up before dropping anything. Drop absent local entities only after more
-  than 90 days away and when covers_seq ≥ local cursor. Always keep pending edits. Resend
-  retained missing entities in full, including alive. A full to-do takes its children along.
+  Every snapshot includes every entity and register, including deleted entities and their
+  children. Merge by the same rule. Absence never deletes a local register.
+  After merging a snapshot and its tail to head, repair as described below.
 
 ## Envelope
 
@@ -102,27 +123,72 @@ Header = byte 1, U key id (only 0), random 12-byte nonce. Append AES-256-GCM cip
 and 16-byte tag. AAD = raw ASCII "zonu-sync", byte 1, U key id, kind byte (1 change, 2 chunk),
 record ID. Cleartext = U 1, B body, zero bytes to the smallest envelope bucket that fits.
 Buckets are powers of two from 256 through 65536, then multiples of 65536 through 262144.
-Maximum body 262110 bytes. Check bucket and every pad byte.
+Maximum body 262110 bytes. Check bucket and every pad byte. The v1 sending limit for one
+B or S payload is **262069 bytes**. A one-field batch needs 8 node + 1 count + 1 kind +
+16 ID + 10 HLC + 1 count + 1 key + 3 length = 41 bytes at maximum HLC. Use this fixed limit
+even with shorter stamps. Larger keys need their extra bytes too. Split batches as needed.
+Keep a larger value local, report entity and field, and sync the rest. Never truncate it.
+State can span chunks, so snapshot values need no such limit.
 
 ## HTTP
 
-All requests carry Authorization: Bearer as above. Binary bodies, U sequences starting at 1,
-cursor 0 before the first record. Every answer carries Date (HTTP date). Paths use lower-case hex IDs and unsigned decimal numbers.
+All requests carry Authorization: Bearer as above. Binary bodies, gapless U sequences per book starting at 1,
+cursor 0 before the first record. Paths use lower-case hex IDs and unsigned decimal numbers.
 Record = ID, kind byte, B envelope. No more than 256 records or 1048576 bytes per request.
 
-- POST /v1/sync?since=C sends U count then change records. Reply = U head, U ack count,
+- POST /v1/sync?since=C sends U count then change records. Reply = epoch ID, U head, U ack count,
   U seq per input in order, U pull count, then (U seq, record) pairs in increasing order
   after C excluding pushed IDs, bool more, U floor. When more, continue from the last returned
   pair, otherwise from head. **If C < floor**, no writes, both counts and more zero, append
   snapshot ID and U chunk count. Recover at floor and retry. C > head returns 409.
-  Each response fits 1048576 bytes. Return at least one eligible record if any remain,
-  with more set if some were deferred. Consume unknown record kinds without opening them.
-  Advance over their sequences even when they end a page. api.json pages assume C and floor
-  zero, no push, sequential records starting at 1 and head equal to their count.
-- GET /v1/events?since=C streams SSE `data: N\n\n` for heads above C with comment heartbeats.
-- PUT /v1/snapshots/ID/index sends one chunk record. POST /v1/snapshots/ID/commit sends
-  U covers_seq, U count. Publish all chunks and compact through covers_seq atomically.
-  GET /v1/snapshots/ID/index returns one committed record. If superseded, pull again.
-- DELETE /v1/book removes the book. Retain only its hash and expiry. For 90 days all
-  subsequent requests for it get 410. On 410 or a cursor-ahead 409 stop sync, report the
-  status and keep local data. Error bodies are empty. Successful writes other than sync return 204.
+  Epoch is 16 raw bytes, zero for an unwritten book. Choose a random nonzero epoch at
+  first write. After restoring storage, replace every live epoch before serving requests.
+  Persist epoch with cursor. On mismatch or cursor-ahead 409 keep local state and outbox,
+  rejoin at 0, read through head and repair. A 410 stops sync permanently.
+- Repair by comparing the server state (checkpoint plus tail, or entire log) with local
+  state. Send each missing or losing remote register as an ordinary change using the
+  original winning HLC and node. Group by writing node. Never restamp. Include tombstones.
+- Each response fits 1048576 bytes. Return at least one eligible record if any remain,
+  with more set if some were deferred. api.json pages assume C and floor zero, no push,
+  sequential records starting at 1 and head equal to their count.
+- Before advancing from C to D, require one ack per input. The union of acks and returned
+  records must cover every sequence in (C,D]. Ignore acks outside this interval for coverage.
+  Duplicate inputs can share an ack. No pushed sequence may also appear as a pulled record.
+  On a gap fail without advancing. The server can still withhold history, roll back, fork
+  views or falsely acknowledge writes.
+- Authentication or decoding failure for a known record fails the round. Report
+  `damaged record at seq N`. Apply the good prefix and advance only to N−1. Allow further
+  pushes. Recover from a healthy snapshot covering N. Only an explicit human choice can
+  skip that damaged sequence and permit compaction over it.
+  Consume an unknown kind without opening it. Remember the lowest skipped sequence, resume
+  from one before it on upgrade and never publish a snapshot covering a skipped record.
+- GET /v1/events?since=C subscribes before reading head. Stream SSE `data: N\n\n` for
+  heads above C with comment heartbeats. Pull on connect, reconnect, notification and every
+  15 minutes while connected. Reconnect after two heartbeat intervals without activity.
+- PUT /v1/snapshots/ID/index sends one chunk record, starting at 0. POST /v1/snapshots/ID/commit
+  sends U covers_seq, U count. Require every index exactly once (identical retries allowed)
+  and floor ≤ covers_seq ≤ head. Publish and compact atomically. Different IDs can stage
+  concurrently. A higher coverage supersedes a lower commit in either arrival order. At equal
+  coverage a replacement is allowed. An identical current commit succeeds again. Discard stale commits with 409.
+- GET /v1/snapshots/ID/index returns one committed record. Below floor, authenticate all
+  chunks before merging. Verify the same snapshot ID, count and covers_seq = floor in
+  every header, and exactly one of each index 0..count−1 at the requested index. Decode
+  the entire state before merging and advancing to floor. On supersession (404) pull again.
+- DELETE /v1/book removes the book. For an existing book keep only its hash forever.
+  Deleting an absent book returns 204 without writing a marker. All later requests get 410.
+  Use a new Sync ID for a new book. Successful writes other than sync return 204.
+
+## Trial defaults and retries
+
+- Keep the same ID and bytes across retries. Seal once. Store SHA-256 of the exact envelope
+  in the receipt. Identical retries return the original sequence. Different bytes for
+  the same live receipt fail the whole push with 422, including after compaction.
+  Keep receipts as long as the record exists and for 30 days after compaction. A later retry
+  may get a new sequence. LWW still makes it harmless.
+- Allow 64 MiB per book plus 64 MiB shared by its uncommitted uploads. Staging expires 24 hours
+  after its first chunk. An upload or commit exceeding the quota on its own gets 413.
+  Aggregate storage or staging pressure gets 507. SSE heartbeat every 15 seconds.
+- Retry transient network errors and 5xx with backoff, except 507 (free space first). For 429
+  wait Retry-After seconds. On snapshot conflict (409) refresh and restart if needed.
+  On 410 keep local data and report the status. Other 4xx errors
+  need correction before retry. Error bodies are empty.

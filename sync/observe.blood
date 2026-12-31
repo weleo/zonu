@@ -1,0 +1,548 @@
+/// What somebody did to the book, found by comparing it with what it held when it was last looked at.
+/// Nothing in the app has to report its edits. So those of a Zonu without sync count as well, and so does a crash
+/// between saving the book and saving what sync knows.
+namespace zonu.sync
+
+pub struct Replica {
+    pub state: State = State {}
+    /// Folders, lists and to-dos: from the number in the book to the place in `state.all`.
+    priv locals: Map<u64, u64> = Map.new<u64, u64>()
+    /// The book's next free number, which must never go back: a number belongs to one thing forever.
+    priv next_id: u64 = 0
+    /// The last stamp given or seen. Never goes back either.
+    pub clock: u64 = 0
+    /// 8 random bytes that stand for this device.
+    pub node: u64 = 0
+    /// Everything on the server up to here is in `state`.
+    pub cursor: u64 = 0
+    pub floor: u64 = 0
+    /// The first record of a kind that this version doesn't know, or 0. A newer version starts again from there, and
+    /// until then no snapshot from here may stand for it.
+    pub replay: u64 = 0
+    /// Which life of the book on the server `cursor` counts in. If the server loses something and gets it back from an
+    /// older copy, it takes a new one. Zero before the first answer.
+    pub epoch: zonu.sync.Id = zonu.sync.Id { hi: 0, lo: 0 }
+    /// Somebody deleted the book on the server. That is for good: sync stops, and the to-dos stay.
+    pub deleted: bool = false
+    /// Whether what comes from the server is compared with what is here, to send it what it lacks.
+    priv checks: bool = false
+    /// Somebody decided to go on without this damaged record.
+    priv pass: u64 = 0
+    /// How many records the last request had.
+    priv asked: u64 = 0
+    /// Whether the first pull is complete. Until then the book stays as it is.
+    pub joined: bool = false
+    /// The records that were sent and not confirmed yet. They are sent again as they are.
+    priv flight: Vec<Record> = []
+    priv dice: Dice = Dice {}
+    /// Counts the looks at the book since Zonu started.
+    priv turn: u64 = 0
+}
+
+/// What the app knows about the book that is to be looked at.
+@derive(Copy)
+pub struct Look {
+    /// Somebody chose to go back to a backup. What it doesn't have is to go everywhere, however little is left.
+    pub restored: bool = false
+    /// Somebody has said yes to deleting this many.
+    pub sure: bool = false
+    /// The book was damaged or missing, and this one is a stand-in. Nothing it lacks was deleted.
+    pub lost: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum Found {
+    Nothing
+    Edits
+    /// So many of all to-dos would be deleted everywhere that somebody has to say yes first. Nothing was written down.
+    Held { gone: u64, of: u64 }
+    /// Nothing of what was in the book is there. It must have been lost, see `Replica.relearn`. Nothing was written down.
+    Lost
+}
+
+/// More to-dos than this, and more than half of them, are never deleted without asking.
+const MANY: u64 = 20
+
+/// Random ids in batches: asking the system for each one costs more than all the rest.
+struct Dice { priv raw: Vec<u8> = [], priv at: u64 = 0 }
+
+fn Dice.id(mut d: Dice) -> zonu.sync.Id needs { Vault } fails { NoVault } {
+    loop {
+        if d.at == d.raw.len() {
+            d.raw = Vec.filled(1024u64, 0u8)
+            d.at = 0
+            if !Vault.fill(mut d.raw) { d.at = d.raw.len(); fail NoVault { what: "random" } }
+        }
+        let id = Id.from_bytes(d.raw[d.at..d.at + 16]) ?? INBOX
+        d.at += 16
+        // No luck is that bad, but the Inbox must never be anything else.
+        if id != INBOX { return id }
+    }
+}
+
+/// Everything found in one look is written with one stamp.
+struct Pen { stamp: zonu.sync.Stamp, used: bool = false }
+
+fn Entity.write(mut e: Entity, no: u32, move value: zonu.sync.Value, mut p: Pen) {
+    let i = e.slot(no)
+    let reg = Reg { no, value: move value, stamp: p.stamp, sent: .Pending }
+    if i < e.regs.len() && e.regs[i].no == no { e.regs[i] = move reg } else { zonu.put(mut e.regs, i, move reg) }
+    e.unsent = true
+    p.used = true
+}
+
+/// Writes a field if the book holds something else than it did. `is` says whether a value is what the book holds,
+/// `is_blank` whether that is what a missing field stands for, and `make` gives the value.
+fn Entity.hold(mut e: Entity, no: u32, is_blank: bool, mut p: Pen, is: (zonu.sync.Value) -> bool, make: () -> zonu.sync.Value) {
+    if e.anew {
+        e.write(no, make(), mut p)
+        return
+    }
+    let i = e.slot(no)
+    if i == e.regs.len() || e.regs[i].no != no {
+        if !is_blank { e.write(no, make(), mut p) }
+        return
+    }
+    if e.regs[i].base is .Some(b) {
+        if is(b) { return }
+        // The change has reached the book already, only the note about that was lost.
+        if is(e.regs[i].value) {
+            e.regs[i].base = .None
+            return
+        }
+    } else if is(e.regs[i].value) { return }
+    e.write(no, make(), mut p)
+}
+
+fn Entity.hold_text(mut e: Entity, no: u32, s: str, mut p: Pen) {
+    e.hold(no, s.is_empty(), mut p, { v => v is .B { data } && std.bytes.eq(data, s) }, { => text(s) })
+}
+
+fn Entity.hold_flag(mut e: Entity, no: u32, on: bool, mut p: Pen) {
+    e.hold(no, !on, mut p, { v => v is .U { n } && (n == 1) == on }, { => flag(on) })
+}
+
+fn Entity.hold_int(mut e: Entity, no: u32, n: i64, mut p: Pen) {
+    e.hold(no, n == 0, mut p, { v => v is .I { n: m } && m == n }, { => zonu.sync.Value.I { n } })
+}
+
+fn Entity.hold_maybe(mut e: Entity, no: u32, n: Option<i64>, mut p: Pen) {
+    e.hold(no, n is .None, mut p, { v => match (v, n) { (.I { n: m }, .Some(n)) => m == n, (.Null, .None) => true, _ => false } }, { =>
+        match n { .Some(n) => zonu.sync.Value.I { n }, .None => zonu.sync.Value.Null }
+    })
+}
+
+fn Entity.hold_ref(mut e: Entity, no: u32, to: Option<zonu.sync.Id>, mut p: Pen) {
+    e.hold(no, to is .None, mut p, { v => ref_in(.Some(v)) == to }, { => ref_value(to) })
+}
+
+fn Entity.hold_repeat(mut e: Entity, x: Option<zonu.Repeat>, mut p: Pen) {
+    e.hold(REPEAT, x is .None, mut p, { v => match v { .B { data } => repeat_of(data) == x, _ => x is .None } }, { => repeat_value(x) })
+}
+
+fn ref_value(to: Option<zonu.sync.Id>) -> zonu.sync.Value {
+    match to { .Some(id) => .B { data: id.to_vec() }, .None => .Null }
+}
+
+fn repeat_value(x: Option<zonu.Repeat>) -> zonu.sync.Value {
+    match x { .Some(r) => .B { data: repeat_bytes(r) }, .None => .Null }
+}
+
+/// Whether this can still be what the book has under its number. After an older book was put in place, a number may
+/// have been given to something new.
+fn Entity.is_same(e: Entity, kind: u8, made: i64, name: str) -> bool {
+    if e.kind != kind { return false }
+    let no = match kind { TODO => CREATED, COMMENT => COMMENT_AT, _ => 0 }
+    if no != 0 { return (match e.based(no) { .Some(.I { n }) => n, _ => 0 }) == made }
+    // It was given a number here, and it is open whether it ever reached the book.
+    if e.shown || !e.is_alive() { return true }
+    e.text(NAME) == name || e.based(NAME) is .Some(.B { data }) && std.bytes.eq(data, name)
+}
+
+/// The number in the book now means something else. What the book had under it is gone from there, so it was deleted.
+priv fn Replica.give_up(mut r: Replica, i: u64, mut p: Pen) {
+    if r.state.all[i].shown && r.state.all[i].is_alive() { r.state.all[i].write(ALIVE, flag(false), mut p) }
+    r.part(i)
+}
+
+/// Takes its number away. If it still is to be in the book, it gets another one.
+fn Replica.part(mut r: Replica, i: u64) {
+    let kids = std.mem.take(mut r.state.all[i].kids)
+    kids.push(i)
+    for k in kids {
+        if r.state.all[k].kind <= TODO { r.locals.remove(r.state.all[k].local) }
+        r.state.all[k].local = 0
+        r.state.all[k].owner = 0
+        r.state.all[k].shown = false
+        r.state.all[k].fresh = true
+        for g in mut r.state.all[k].regs { g.base = .None }
+    }
+}
+
+/// The book has it. If it was deleted, somebody took that back, and what others wrote into it since comes with it.
+fn Entity.greet(mut e: Entity, turn: u64, mut p: Pen) {
+    e.seen = turn
+    if e.shown { return }
+    e.shown = true
+    if e.is_alive() { return }
+    if !e.regs.is_empty() {
+        e.fresh = true
+        e.stirred = e.kind == TODO
+    }
+    e.write(ALIVE, flag(true), mut p)
+}
+
+/// Whether the book still has what it had under this number.
+fn Replica.knows(r: Replica, kind: u8, local: u64, made: i64, name: str) -> Option<u64> {
+    let i = r.locals.lookup(local)?
+    if r.state.all[i].is_same(kind, made, name) { .Some(i) } else { .None }
+}
+
+/// The place of a folder, list or to-do of the book.
+priv fn Replica.seat(mut r: Replica, kind: u8, local: u64, made: i64, name: str, wish: Option<zonu.sync.Id>, mut p: Pen) -> u64 needs { Vault } fails { NoVault } {
+    let i = match r.knows(kind, local, made, name) {
+        .Some(i) => i
+        .None => {
+            if r.locals.lookup(local) is .Some(old) { r.give_up(old, mut p) }
+            let i = r.claim_new(kind, wish)?
+            if r.state.all[i].local != 0 { r.locals.remove(r.state.all[i].local) }
+            r.state.all[i].local = local
+            r.locals.insert(local, i)
+            i
+        }
+    }
+    r.state.all[i].greet(r.turn, mut p)
+    i
+}
+
+/// A place for something new. `wish` is the id it should get, so that another device that made the same gives it the
+/// same. Only what lives under another number already keeps it from that.
+priv fn Replica.claim_new(mut r: Replica, kind: u8, wish: Option<zonu.sync.Id>) -> u64 needs { Vault } fails { NoVault } {
+    if wish is .Some(id) && id != INBOX {
+        let i = r.state.claim(kind, id)
+        let e = r.state.all[i]
+        // Completed, reopened and completed again: the same id, but a new to-do.
+        if e.local == 0 || !e.is_alive() || e.seen != r.turn {
+            r.state.all[i].anew = true
+            for n in 0..r.state.all[i].kids.len() {
+                let k = r.state.all[i].kids[n]
+                if r.state.all[k].is_alive() { r.state.all[k].shown = true }
+            }
+            return i
+        }
+    }
+    r.state.claim(kind, r.dice.id()?)
+}
+
+/// The to-dos of the book. One that completing another made gets its id from that one.
+priv fn Replica.seat_todos(mut r: Replica, b: zonu.Book, mut p: Pen) -> (Vec<u64>, Map<u64, u64>) needs { Vault } fails { NoVault } {
+    let seats = Vec.with_capacity<u64>(b.todos.len())
+    let new: Vec<u64> = []
+    for k in 0..b.todos.len() {
+        let t = b.todos[k]
+        if r.knows(TODO, t.id, t.created, t.title) is .Some(_) {
+            seats.push(r.seat(TODO, t.id, t.created, t.title, .None, mut p)?)
+        } else {
+            seats.push(0)
+            new.push(k)
+        }
+    }
+    // From the new one to the one it came from, both by their place in the state.
+    let from = Map.new<u64, u64>()
+    if new.is_empty() { return (move seats, move from) }
+    let is_new = Set.with_capacity<u64>(new.len())
+    for k in new { is_new.insert(k) }
+    let numbers = Map.with_capacity<u64, u64>(new.len())
+    for k in new { numbers.insert(b.todos[k].id, k) }
+    let before = Map.new<u64, u64>()
+    for k in 0..b.todos.len() { if b.todos[k].next != 0 && numbers.lookup(b.todos[k].next) is .Some(n) && n != k { before.insert(n, k) } }
+    for first in new {
+        // Several in a row may be new, and each needs the id of the one before.
+        let row: Vec<u64> = []
+        let k = first
+        while is_new.remove(k) {
+            row.push(k)
+            k = before.lookup(k) ?? k
+        }
+        while (try row.pop()) is .Ok(k) {
+            let t = b.todos[k]
+            let was = if before.lookup(k) is .Some(w) && !is_new.contains(w) && !row.contains(w) { Option.Some(seats[w]) } else { Option<u64>.None }
+            let wish = if was is .Some(w) { Option.Some(r.state.all[w].id.next()) } else { Option<zonu.sync.Id>.None }
+            seats[k] = r.seat(TODO, t.id, t.created, t.title, wish, mut p)?
+            if was is .Some(w) { from.insert(seats[k], w) }
+        }
+    }
+    (move seats, move from)
+}
+
+/// Something in the to-do at `todo`. Its number is unique only in there.
+fn Replica.kid(r: Replica, todo: u64, kind: u8, local: u64) -> Option<u64> {
+    for i in r.state.all[todo].kids { if r.state.all[i].kind == kind && r.state.all[i].local == local { return .Some(i) } }
+    .None
+}
+
+/// The place of something in a to-do. `from` is the to-do this one was made of, whose subtasks it took over.
+priv fn Replica.seat_in(mut r: Replica, todo: u64, from: Option<u64>, kind: u8, local: u64, made: i64, name: str, mut p: Pen) -> u64 needs { Vault } fails { NoVault } {
+    let anew = r.state.all[todo].anew
+    if r.kid(todo, kind, local) is .Some(i) {
+        if r.state.all[i].is_same(kind, made, name) {
+            r.state.all[i].anew = anew
+            r.state.all[i].greet(r.turn, mut p)
+            return i
+        }
+        r.state.all[todo].kids.retain { k => k != i }
+        r.give_up(i, mut p)
+    }
+    let wish: Option<zonu.sync.Id> = .None
+    if from is .Some(f) && r.kid(f, kind, local) is .Some(k) { wish = .Some(r.state.all[k].id.next()) }
+    let i = r.claim_new(kind, wish)?
+    if r.state.all[i].owner != 0 {
+        let owner = r.state.all[i].owner - 1
+        r.state.all[owner].kids.retain { k => k != i }
+    }
+    r.state.all[i].local = local
+    r.state.all[i].owner = todo + 1
+    r.state.all[todo].kids.push(i)
+    r.state.all[i].greet(r.turn, mut p)
+    let parent = r.state.all[todo].id
+    r.state.all[i].hold_ref(PARENT, .Some(parent), mut p)
+    i
+}
+
+/// What stands for the list with this number.
+fn Replica.list_ref(r: Replica, local: u64) -> zonu.sync.Id {
+    if local == zonu.INBOX { return INBOX }
+    match r.locals.lookup(local) { .Some(i) => r.state.all[i].id, .None => INBOX }
+}
+
+fn Replica.link_to(r: Replica, local: u64, kind: u8) -> Option<zonu.sync.Id> {
+    if local == 0 { return .None }
+    let .Some(i) = r.locals.lookup(local) else { return .None }
+    if r.state.all[i].kind == kind { .Some(r.state.all[i].id) } else { .None }
+}
+
+/// Whether the book is one that must not be compared just like that.
+priv fn Replica.doubt(r: Replica, b: zonu.Book, how: Look) -> Option<Found> {
+    let had: u64 = 0
+    let had_todos: u64 = 0
+    for e in r.state.all {
+        if !e.shown || e.kind > TODO { continue }
+        had += 1
+        if e.kind == TODO { had_todos += 1 }
+    }
+    if had == 0 { return .None }
+    if how.lost { return .Some(.Lost) }
+    let todos: u64 = 0
+    for t in b.todos { if r.knows(TODO, t.id, t.created, t.title) is .Some(i) && r.state.all[i].shown { todos += 1 } }
+    let rest: u64 = 0
+    for l in b.lists { if r.knows(LIST, l.id, 0, l.name) is .Some(i) && r.state.all[i].shown { rest += 1 } }
+    for f in b.folders { if r.knows(FOLDER, f.id, 0, f.name) is .Some(i) && r.state.all[i].shown { rest += 1 } }
+    // A damaged or missing file may have been replaced by the first book with its examples.
+    if r.turn == 0 && !how.restored && !how.sure && (if had_todos > 0 { todos } else { rest }) == 0 { return .Some(.Lost) }
+    let gone = had_todos - std.num.min(todos, had_todos)
+    if how.sure || gone <= MANY || gone * 2 <= had_todos { return .None }
+    .Some(.Held { gone, of: had_todos })
+}
+
+/// Finds what changed in the book since the last look and writes it down, to be sent.
+/// The only thing it changes in the book is its next free number, if that went back.
+pub fn Replica.observe(mut r: Replica, mut b: zonu.Book, how: Look, now_ms: u64) -> Found needs { Vault } fails { NoVault, NoClock } {
+    if r.doubt(b, how) is .Some(found) { return found }
+    let p = Pen { stamp: zonu.sync.Stamp { hlc: tick(r.clock, now_ms)?, node: r.node } }
+    b.next_id = std.num.max(b.next_id, r.next_id)
+    r.next_id = b.next_id
+    r.turn += 1
+
+    // First everything gets its place, then the fields can refer to each other.
+    let folders = Vec.with_capacity<u64>(b.folders.len())
+    for f in b.folders { folders.push(r.seat(FOLDER, f.id, 0, f.name, .None, mut p)?) }
+    let lists = Vec.with_capacity<u64>(b.lists.len())
+    for l in b.lists { lists.push(if l.id == zonu.INBOX { 0 } else { r.seat(LIST, l.id, 0, l.name, .None, mut p)? }) }
+    let (todos, from) = r.seat_todos(b, mut p)?
+
+    for k in 0..folders.len() {
+        r.state.all[folders[k]].hold_text(NAME, b.folders[k].name, mut p)
+    }
+    for k in 0..lists.len() {
+        let l = b.lists[k]
+        if l.id == zonu.INBOX { continue }
+        let folder = r.link_to(l.folder, FOLDER)
+        r.state.all[lists[k]].hold_text(NAME, l.name, mut p)
+        r.state.all[lists[k]].hold_ref(PARENT, folder, mut p)
+    }
+    for k in 0..todos.len() { r.compare(b.todos[k], todos[k], from.lookup(todos[k]), mut p)? }
+
+    r.arrange_sidebar(b, mut p)
+    r.arrange_todos(b, todos, mut p)
+    r.miss(mut p)
+    if !p.used { return .Nothing }
+    r.clock = p.stamp.hlc
+    .Edits
+}
+
+priv fn Replica.compare(mut r: Replica, t: zonu.Todo, i: u64, from: Option<u64>, mut p: Pen) needs { Vault } fails { NoVault } {
+    let list = r.list_ref(t.list)
+    let anew = r.state.all[i].anew
+    let next = r.link_to(t.next, TODO)
+    r.state.all[i].hold_ref(PARENT, .Some(list), mut p)
+    r.state.all[i].hold_text(NAME, t.title, mut p)
+    r.state.all[i].hold_flag(STARRED, t.starred, mut p)
+    r.state.all[i].hold_int(CREATED, t.created, mut p)
+    r.state.all[i].hold_maybe(DONE_AT, t.done_at, mut p)
+    r.state.all[i].hold_maybe(DUE, t.due, mut p)
+    r.state.all[i].hold_repeat(t.repeat, mut p)
+    r.state.all[i].hold_maybe(REMIND, t.remind, mut p)
+    r.state.all[i].hold_text(NOTE, t.note, mut p)
+    r.state.all[i].hold_ref(NEXT, next, mut p)
+    let row: Vec<u64> = []
+    for s in t.steps {
+        let k = r.seat_in(i, from, STEP, s.id, 0, s.title, mut p)?
+        r.state.all[k].hold_text(NAME, s.title, mut p)
+        r.state.all[k].hold_flag(STEP_DONE, s.done, mut p)
+        row.push(k)
+    }
+    r.arrange(row, mut p)
+    row.clear()
+    for c in t.comments {
+        let k = r.seat_in(i, from, COMMENT, c.id, c.at, c.text, mut p)?
+        r.state.all[k].hold_text(NAME, c.text, mut p)
+        r.state.all[k].hold_int(COMMENT_AT, c.at, mut p)
+        row.push(k)
+    }
+    r.arrange(row, mut p)
+    row.clear()
+    for f in t.files {
+        let k = r.seat_in(i, from, FILE, f.id, 0, f.name, mut p)?
+        r.state.all[k].hold_text(NAME, f.name, mut p)
+        r.state.all[k].hold_text(FILE_PATH, f.path, mut p)
+        row.push(k)
+    }
+    r.arrange(row, mut p)
+    if !anew { return }
+    r.fulfil(i, mut p)
+    for n in 0..r.state.all[i].kids.len() {
+        let k = r.state.all[i].kids[n]
+        if r.state.all[k].seen == r.turn { r.fulfil(k, mut p) }
+    }
+}
+
+/// The place counts as a field, too, even if it is where it was.
+priv fn Replica.fulfil(mut r: Replica, i: u64, mut p: Pen) {
+    r.state.all[i].anew = false
+    r.state.all[i].write(ALIVE, flag(true), mut p)
+    let pos = r.state.all[i].based_pos().to_vec()
+    if !pos.is_empty() { r.state.all[i].write(POS, .B { data: move pos }, mut p) }
+}
+
+/// What isn't in the book any more was deleted.
+priv fn Replica.miss(mut r: Replica, mut p: Pen) {
+    for i in 0..r.state.all.len() {
+        if !r.state.all[i].shown || r.state.all[i].seen == r.turn { continue }
+        let owner = r.state.all[i].owner
+        // What is in a deleted to-do goes with it, and comes back with it.
+        if r.state.all[i].kind > TODO && owner != 0 && r.state.all[owner - 1].seen != r.turn { continue }
+        r.state.all[i].shown = false
+        if r.state.all[i].is_alive() { r.state.all[i].write(ALIVE, flag(false), mut p) }
+    }
+}
+
+// ---- Order ----
+
+/// Whether `i` comes after `last` (a place plus 1, or 0 for none) by the positions the book had them at.
+priv fn State.follows(s: State, last: u64, i: u64) -> bool {
+    let pos = s.all[i].based_pos()
+    if pos.is_empty() { return false }
+    if last == 0 { return true }
+    match std.bytes.cmp(s.all[last - 1].based_pos(), pos) {
+        .Less => true
+        .Greater => false
+        .Equal => s.all[last - 1].id < s.all[i].id
+    }
+}
+
+priv fn Replica.arrange_sidebar(mut r: Replica, b: zonu.Book, mut p: Pen) {
+    let row: Vec<u64> = []
+    for id in b.top() { if r.locals.lookup(id) is .Some(i) { row.push(i) } }
+    r.arrange(row, mut p)
+    for f in b.folders {
+        row.clear()
+        for id in b.inside(f.id) { if r.locals.lookup(id) is .Some(i) { row.push(i) } }
+        r.arrange(row, mut p)
+    }
+}
+
+/// The to-dos of all lists stand in one row in the book, and only the order within a list means something.
+priv fn Replica.arrange_todos(mut r: Replica, b: zonu.Book, places: [u64], mut p: Pen) {
+    let slots = Map.with_capacity<u64, u64>(b.lists.len())
+    for l in b.lists { slots.insert(l.id, slots.len()) }
+    let last = Vec.filled(b.lists.len(), 0u64)
+    let is_off = Vec.filled(b.lists.len(), false)
+    let any = false
+    for k in 0..places.len() {
+        let .Some(s) = slots.lookup(b.todos[k].list) else { continue }
+        if !r.state.follows(last[s], places[k]) {
+            is_off[s] = true
+            any = true
+        }
+        last[s] = places[k] + 1
+    }
+    if !any { return }
+    let rows: Vec<Vec<u64>> = [[] for _ in 0..b.lists.len()]
+    for k in 0..places.len() { if slots.lookup(b.todos[k].list) is .Some(s) && is_off[s] { rows[s].push(places[k]) } }
+    for row in rows { r.arrange(row, mut p) }
+}
+
+/// Gives new positions to as few of `row` as possible, so that it is in order.
+fn Replica.arrange(mut r: Replica, row: [u64], mut p: Pen) {
+    let last: u64 = 0
+    let is_fine = true
+    for i in row {
+        if !r.state.follows(last, i) { is_fine = false; break }
+        last = i + 1
+    }
+    if is_fine { return }
+    let stays = r.state.rising(row)
+    let left: Vec<u8> = []
+    let k: u64 = 0
+    while k < row.len() {
+        if stays[k] {
+            left = r.state.all[row[k]].based_pos().to_vec()
+            k += 1
+            continue
+        }
+        // Two devices may have chosen the same position. Then there is no room between them, and the second moves, too.
+        let end = k
+        while end < row.len() && (!stays[end] || !has_room(left, r.state.all[row[end]].based_pos())) { end += 1 }
+        let right = if end < row.len() { r.state.all[row[end]].based_pos().to_vec() } else { [] }
+        for pos in move spread(left, right, end - k) {
+            left = pos.clone()
+            r.state.all[row[k]].write(POS, .B { data: move pos }, mut p)
+            k += 1
+        }
+    }
+}
+
+/// The longest part of `row` that is in order already.
+priv fn State.rising(s: State, row: [u64]) -> Vec<bool> {
+    // `tops[n]` is where the best sequence of n + 1 ends, `back` leads from each one to the one before.
+    let tops: Vec<u64> = []
+    let back = Vec.filled(row.len(), 0u64)
+    for k in 0..row.len() {
+        if s.all[row[k]].based_pos().is_empty() { continue }
+        let lo: u64 = 0
+        let hi = tops.len()
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if s.follows(row[tops[mid]] + 1, row[k]) { lo = mid + 1 } else { hi = mid }
+        }
+        back[k] = if lo == 0 { 0 } else { tops[lo - 1] + 1 }
+        if lo == tops.len() { tops.push(k) } else { tops[lo] = k }
+    }
+    let out = Vec.filled(row.len(), false)
+    let k = if tops.is_empty() { 0 } else { tops[tops.len() - 1] + 1 }
+    while k != 0 {
+        out[k - 1] = true
+        k = back[k - 1]
+    }
+    out
+}
