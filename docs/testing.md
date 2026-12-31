@@ -1,7 +1,19 @@
 # Testing
 
+    ./tools/check.sh             # check, lint and test side by side, before a commit
+    ./tools/check.sh origin/NAME # the same for main with that branch merged into it, before a merge
+
+It says one line for each part that is fine, and shows what Blood said about one that isn't. There is no log to open. It sets scratch folders
+for the to-dos itself. The second one works in `build/check` and leaves your files alone. Run `git fetch` first.
+
+One at a time, that is:
+
     blood check      # types and effects
     blood lint       # style and likely mistakes: 0 findings before a commit
+    blood test
+
+Blood remembers results for each folder on the disk. A new copy of Zonu, or a folder deleted and made again, starts from nothing: a check
+of a merge took 40 to 53 s that way, and 20 s in a folder that was only emptied. To try several states, empty and refill one folder.
 
 `blood test core/dates.blood` runs the tests around one file, `blood test -k repeat` those with a word in their name. Tests are in files
 ending in `_tests.blood`, beside what they test. `blood guide testing` explains the rest.
