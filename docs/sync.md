@@ -1260,6 +1260,10 @@ in a book of 200 took the engine 3.0 ms in memory (p50) and 3.6 ms (p95), the fi
 40 ms. An edit between two JavaScript clients took 0.9 ms (p50) and 2.0 ms (p95), and 1,957 bytes instead of 1,695, nearly all of it the
 signature. The tables above have yet to be measured again on a quiet Mac.
 
+Since then the sender also saves the sync file once more after each push, for the [high-water marks](#the-devices-are-the-truth). In this trial
+one engine waits for the other, so that adds about 1.5 ms to an edit in a book of 200 and about 4 ms in one of 10,000. Between two
+real devices the other one has already been told by then.
+
 This shows that the format and the protocol are light. It says nothing about a disk, a database or a real network. The upload
 sends changes. As a *snapshot* the same 10,000 to-dos are 2,878,892 bytes before padding, about 288 each, because every field
 carries its stamp.
