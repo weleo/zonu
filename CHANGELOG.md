@@ -53,8 +53,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Monthly repeats return to their usual day after a shorter month. One on the 31st could get stuck on the 28th after
   February.
 - “Choir every week next Tuesday at 7pm”, typed on a Tuesday, starts a week later and no longer the same day.
-- A pasted line such as “Oven in 2 hours” reminds you at the right time even if the clocks change in between. It could be
-  an hour off.
+- Pasted reminders such as “Oven in 2 hours” now account for clock changes just like typed reminders.
 - A reminder you move to today late in the evening stays on today. It could end up at midnight or early the next morning.
 - After you switch lists or change the search, ⇧-click starts afresh. It could select to-dos you didn’t mean.
 - Copying and pasting a list keeps titles like “Report (due 3 Jan)” intact.
@@ -62,7 +61,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - “Call Mum - tomorrow” no longer colours the dash in Quick Add, only the date.
 - “Zahnarzt um 5 am nächsten Dienstag” means the afternoon, and “Zahnarzt Dienstag 9.00 Uhr” keeps its Tuesday.
 - Long lists with headings, such as Completed, scroll smoothly down to the last to-do.
-- If your to-dos can’t be saved, Zonu tells you right away and asks before quitting would lose them:
+- If your to-dos can’t be saved, Zonu tells you and asks before quitting would lose them:
   “If you quit now, your latest changes will be lost.” The warning could be missing, and quitting didn’t ask.
 - After a failed save, Zonu tries again within a few seconds, even if you do nothing in the meantime.
 - A damaged to-do file that uses the same internal number twice opens safely and keeps every to-do.
