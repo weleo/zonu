@@ -755,6 +755,7 @@ The five tags of a fresh book get their ids from the mark `first` (1 to 5): the 
 out those that nothing uses here. One that is in use becomes the tag with that id, called as it is there. A to-do
 that only names it as a `#word` in its title gets the tag, as the word may no longer fit. If either was renamed, they stay two:
 the others may mean something else by it. Renaming takes the mark away, even if the new name is one of Zonu's in another language.
+On the server a renamed one is known by its name, which has another stamp than the rest of it.
 
 ### A device that lost its sync file
 
