@@ -310,8 +310,8 @@ the Trash. Until it does, `match_copy` takes a copy with such a number for anoth
 
 Sync the number alongside `TRASHED` as one change with the actual deletion minute. Clear both on restore. A new number must
 renew `alive` for the item and its contents even if the minute is unchanged. Empty Trash may erase only the deletion it saw.
-An entry without a number counts as a deletion that can't be told apart. Update both codecs, the sidecar and the test vectors
-together.
+An entry without a number counts as a deletion that can't be told apart. In JavaScript the number must be a decimal string or
+a BigInt, because a plain number loses digits above 2^53. Update both codecs, the sidecar and the test vectors together.
 
 Reproduce this with `two_binned` in `sync/purge_tests.blood` before enabling sync.
 
