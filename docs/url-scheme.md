@@ -88,7 +88,7 @@ to-do templates. The copy starts open. Inbox cannot be changed as a project.
   The sidebar IDs are `inbox`, `today`, `upcoming`, `anytime`, `someday`, `logbook`, `trash` and `starred`.
   You can also open `tomorrow`, `deadlines`, `repeating`, `all-projects`, `later-projects` and `logged-projects` directly.
   Older links still work. `week` opens Upcoming, `all` opens Anytime and `completed` opens Logbook.
-- `search` opens search with the optional `query`, including search commands.
+- `search` shows the results for `query`, including search commands. Without one it opens Quick Search.
 - `version` takes no command parameters. Use a success callback to receive the versions.
 
 ## JSON batches
