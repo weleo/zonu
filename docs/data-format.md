@@ -138,7 +138,8 @@ The rules for a change to the file:
    choice. A Zonu that doesn't know it couldn't read the file or would drop it. Add a field beside it.
 3. In what there can be thousands of, a field is left out while it is empty.
 4. Whatever has an `id` of its own also has to be known to `Book.mend`, `mend_ids`, `checked` in `backups.blood`,
-   `duplicate` in `core/share.blood` and undo in `core/many.blood`.
+   `duplicate` in `core/share.blood`. A new collection in the book also belongs into `look` and `Change` in `core/undo.blood`,
+   and its things get an `Item` there. New fields need nothing: undo compares whole things.
 5. Put the new field into `full` in `core/keep_tests.blood`. The tests fail without it.
 
 ## Going back to an older version
