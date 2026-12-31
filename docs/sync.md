@@ -152,7 +152,7 @@ split over several records.
 A longer note is possible in Zonu, by pasting. It is *held back*: it stays on this device in full, also across restarts,
 everything else syncs, and the app is told which to-do it is. Nothing is cut. It keeps the time of its edit and competes like
 any other: a newer note from another device replaces it, an older one doesn't. Snapshots and repairs carry the note as last
-synced, never the one held back.
+synced, never the one held back. The limit is for sending only: a longer value that arrives in a snapshot is taken as it is.
 
 ### Values
 
@@ -213,8 +213,8 @@ doesn't know, and never shows them.
 - Unknown fields are kept in the sync file with their stamps. They survive merging and go into snapshots, so an old Mac doesn't
   erase what a new iPhone wrote.
 - Entities of an unknown kind are kept in the same way, unseen, and go into snapshots.
-- A *record* of an unknown kind is stepped over. The device remembers the first one it skipped, at seq N, and after an update
-  pulls again from N − 1. Until then it writes no snapshot that would cover it.
+- A *record* of an unknown kind is stepped over. The device remembers each one it skipped, and after an update pulls again from
+  just before the earliest. Until then it writes no snapshot, unless it has inspected and verified one that covers them.
 - A record of a known kind that is **damaged** is never skipped by itself. See [below](#a-damaged-record). A part of a snapshot
   among the changes counts as damaged too.
 
@@ -369,9 +369,9 @@ comments and files get theirs plus one in the same way, each within its kind.
 If a living to-do that isn't this one's next already has that id, the new one gets a random id. The same goes for a copied
 subtask if its id belongs to a living one of another to-do.
 
-The id can also come up a second time: tick off, reopen, take out a subtask, tick off again. The deleted next one then comes
-back to life. The device writes its fields anew, as for any new one, and marks every subtask, comment and file it knows of and
-that isn't in the new copy as deleted. Otherwise the subtask would be back too.
+The id can also come up a second time: tick off, delete the next one, reopen, take out a subtask, tick off again. The deleted
+next one then comes back to life. The device writes its fields anew, as for any new one, and marks every subtask, comment and
+file it knows of and that isn't in the new copy as deleted. Otherwise the subtask would be back too.
 
 **Two fields are never written for such a next one: `done at` and `next`**, neither the first time nor when the id comes up again.
 Missing already means "open" and "none". Another device may be further along, and this one can't know:
@@ -387,8 +387,29 @@ Two things follow from this and are accepted:
 - **A series can end.** Tick off Monday's and Tuesday's, delete Tuesday's and Wednesday's, then reopen Monday's and tick it off
   again: Tuesday's comes back as it was, done, and nothing is open. Reopening it goes on with the series.
 
-`made`, the fingerprint by which Zonu takes an untouched next one away again, contains local numbers and stays on the device that
-made it. Reopening the earlier to-do on *another* device therefore leaves the next one standing. One too many is the safe side.
+**Reopening keeps the next one.** Without sync, reopening a repeating to-do takes its next one away again if nobody has touched
+that. Zonu knows this by `made`, a fingerprint that stays on the device that made it. With sync, one device would then take the
+next one away and another would keep it, and the series would be lost or run twice. So **while sync is on, the engine keeps
+`made` empty**, and every device does the same: the next one stays and carries the series on, and the reopened one becomes a
+to-do that doesn't repeat.
+
+Both devices reopen it. "Water plants" was ticked off on Monday, which made next Monday's, and both have that:
+
+| Mac (offline) | iPhone (offline) | Everyone ends up with |
+| --- | --- | --- |
+| Reopens this Monday's | | |
+| | Reopens this Monday's | This Monday's open, once only. Next Monday's open and repeating. One series |
+
+One reopens while the other goes on:
+
+| Mac (offline) | iPhone (offline) | Everyone ends up with |
+| --- | --- | --- |
+| Reopens this Monday's | | |
+| | Ticks off next Monday's, which makes the one after | This Monday's open, once only. Next Monday's done. The one after open and repeating. One series |
+
+**The price:** whoever ticks off a repeating to-do by mistake and unticks it has the next one in the list as well, and the first no
+longer repeats. One of the two has to be deleted by hand, and if that is the next one, the first needs its repeat set again. Without
+sync nothing changes. A later version can take the next one back on all devices, with a rule of its own.
 
 ### Tidying up isn't an edit
 
@@ -531,23 +552,24 @@ to-do as short as that one:
 
 | | At the start | After 1 year | After 5 years | After 10 years | 64 MiB is full after |
 | --- | --- | --- | --- | --- | --- |
-| 200 to-dos, 1 new a day | 0.1 MB | 0.2 MB | 0.6 MB | 1.1 MB | 600 years |
-| 1,000 to-dos, 5 new a day | 0.3 MB | 0.8 MB | 2.9 MB | 5.5 MB | 127 years |
-| 10,000 to-dos, 20 new a day | 2.9 MB | 5.0 MB | 13.4 MB | 23.9 MB | 30 years |
-| The same, each with a note of 2,000 bytes | 22.9 MB | 39.6 MB | 106 MB | 190 MB | 2.6 years |
+| 200 to-dos, 1 new a day | 0.1 MB | 0.2 MB | 0.6 MB | 1.1 MB | 637.9 years |
+| 1,000 to-dos, 5 new a day | 0.3 MB | 0.8 MB | 2.9 MB | 5.5 MB | 127.1 years |
+| 10,000 to-dos, 20 new a day | 2.9 MB | 5.0 MB | 13.4 MB | 23.9 MB | 30.6 years |
+| The same, each with a note of 2,000 bytes | 22.9 MB | 39.6 MB | 106 MB | 190 MB | 2.65 years |
 
-64 MiB is what the test server allows. With the [32 MiB proposed for the start](#a-free-service-without-accounts) it is about half
-the time, and the last row is full within the first year. So short to-dos fit for decades, but long notes, or a program that
-writes to-dos, can fill a book. That is why there has to be a way out.
+64 MiB is what the test server allows. The years are before overhead such as padding, waiting changes and receipts. With the
+[32 MiB proposed for the start](#a-free-service-without-accounts) it is about half the time, and the last row is full within the
+first year. So short to-dos fit for decades, but long notes, or a program that writes to-dos, can fill a book. That is why there
+has to be a way out.
 
 ### When the book is full
 
 The server answers 507 to a push. The device then:
 
-1. stops sending, and says so. Its own changes wait and aren't lost,
+1. stops sending, and says that syncing isn't complete. Its changes wait and aren't lost,
 2. pulls up to the head without sending anything,
 3. writes a snapshot if it [may](#who-may-write-one). Uncommitted parts have room of their own, and the changes it covers are
-   freed. Its own waiting changes may be in it, texts held back never,
+   freed. Its own waiting changes may be in it, so another device can have them already. Texts held back never are,
 4. tries again, once. If that fails as well, the app is told.
 
 If the snapshot alone is larger than the quota, this doesn't help. **Deleting to-dos frees nothing in v1.** Only
@@ -587,8 +609,9 @@ Two details of the numbers in `zonu.json`:
 
 - Subtasks, comments and files can have the same number in two to-dos, because the next one of a repeating to-do copies them. So
   the engine knows them by their to-do, their kind *and* their number.
-- A number means the same to-do only while `created` is the same. Otherwise the engine sees one deleted and one new. An unrelated
-  `zonu.json` put in place can't turn "Buy bread" into someone else's to-do.
+- A number means the same to-do only while `created` is the same. Otherwise the engine sees one deleted and one new. That
+  is a second line and no proof: two unrelated to-dos can share a number and a minute. What protects against another `zonu.json`
+  put in place is the [seal and the person's choice](#not-deleting-everything-by-mistake).
 
 ### Two files and a crash
 
@@ -597,21 +620,29 @@ what it is going to do:
 
 | Step | If it stops right after |
 | --- | --- |
-| 1. A *journal* goes into the sync file and is flushed to the disk: each field with its value before and after, the local numbers, `next_id` afterwards | The journal is applied at the next start |
-| 2. `zonu.json` is saved **and flushed to the disk** | The same |
+| 1. A *journal* goes into the sync file and is flushed to the disk: the hash of `zonu.json` as it is, the hash of the exact bytes about to be written, the local numbers given out, and what is needed to finish | `zonu.json` is still the old one |
+| 2. `zonu.json` is saved **and flushed to the disk** | `zonu.json` is the new one |
 | 3. Shadow, cursor and seal go into the sync file, and the journal is cleared, in one step | Done |
 
 **The order on the disk counts, not the order of the calls.** Zonu normally lets a save rest in memory for up to a minute. If
 step 3 survived a power cut and step 2 didn't, a to-do that had arrived would look deleted and would be deleted everywhere. So
 the journal is never cleared while the book may still be only in memory.
 
-At the start, a waiting journal comes before any comparison. It is applied field by field:
+A start that finds a journal comes to it before any comparison. It looks at the file as a whole, not at single fields:
 
-| `zonu.json` has | Then |
+| `zonu.json` is | Then |
 | --- | --- |
-| The value from before | The new one is set |
-| The new one already | Nothing |
-| Something else | It stays. Somebody edited it in between, and the next comparison finds it |
+| The file **after** | Step 3 is done now |
+| The file **before** | Nothing was written. The journal is dropped, and the changes are pulled again from the old cursor |
+| **A third one** | Somebody changed it outside Zonu in between. Nothing is applied and nothing is sent. The [question](#not-deleting-everything-by-mistake) comes, as for any change from outside |
+
+With a third file the engine keeps the journal's local numbers as hints: what stands under one of them, with the same kind and
+the same `created`, is what had arrived.
+
+**The limit:** if such a to-do is missing from the third file, the engine can't tell "never written" from "written, then deleted
+outside". It doesn't count as deleted and comes back with the next pull. So a to-do that arrived in exactly that moment, and was
+then deleted by a Zonu without sync, comes back once. The same is true if the change from outside happens to restore the old
+file byte by byte.
 
 The user's own edits need no journal: a difference that is found twice is the same difference. Clock and unsent changes are saved
 before anything is sent.
@@ -623,7 +654,7 @@ before anything is sent.
 | `prefs`: wallpaper, sounds, Dock icon, which smart lists show, hidden sidebar | A matter of the device |
 | Whether a folder is open | Opening one on the phone shouldn't open it on the Mac |
 | `reminded` | Each device rings by itself. One that receives a reminder already past stays quiet, as today |
-| `made` | It contains local numbers |
+| `made` | It contains local numbers, and is [kept empty](#repeating-to-dos) while sync is on |
 | `version`, `next_id`, all local numbers | Bookkeeping |
 | The Inbox's name | Follows the device's language |
 | What is in attached files | Zonu never had it |
@@ -718,8 +749,8 @@ HTTPS, binary bodies, `Authorization: Bearer` on every request. A record is an i
 | --- | --- |
 | `POST /v1/sync?since=C` | Push and pull in one. Sends up to 256 changes, or none. The answer has the newest seq (the *head*), the seq of each change sent, a page of changes after `C`, whether there are more, and the floor. It begins with the [epoch](#the-devices-are-the-truth) and ends with the id of the current snapshot, all zero if there is none, otherwise followed by its number of parts |
 | `GET /v1/events?since=C` | Stays open and says `data: 43` when there is something newer than `C`. Never any content |
-| `PUT /v1/snapshots/ID/index` | Uploads one part, starting with 0 |
-| `POST /v1/snapshots/ID/commit` | Makes the snapshot valid and moves the floor, in one step, [if nothing has changed underneath](#who-may-write-one). Sends `covers_seq`, the number of parts, the epoch, and the id of the snapshot it replaces or zeros |
+| `PUT /v1/snapshots/ID/index` | Uploads one part, starting with 0. Each upload has a new random id, never all zero |
+| `POST /v1/snapshots/ID/commit` | Makes the snapshot valid and moves the floor, in one step, [if nothing has changed underneath](#who-may-write-one). Sends `covers_seq`, the number of parts, the epoch, and the id of the snapshot it replaces or zeros. The server also checks that `covers_seq` is neither below the floor nor above the head |
 | `GET /v1/snapshots/ID/index` | Fetches one part |
 | `DELETE /v1/book` | Removes everything under this number, for good |
 
@@ -746,7 +777,7 @@ HTTPS, binary bodies, `Authorization: Bearer` on every request. A record is an i
 | 404 for a part | There is a newer snapshot | Pulls again |
 | 409 for `since` | The device is ahead of the server, which must have lost something | [Rejoins](#the-devices-are-the-truth) |
 | 409 for a snapshot | The upload doesn't fit any more, for example because its parts have expired | Pulls, starts again if still needed |
-| 412 for a snapshot | Another was faster, or the epoch is another. The uploaded parts are gone. Repeating a commit that has already succeeded is fine and isn't refused | Pulls, inspects the current one, starts again if still needed |
+| 412 for a snapshot | Another was faster, or the epoch is another. The uploaded parts are gone. Repeating the commit of the *current* snapshot in the same epoch succeeds again. Once another has replaced it, it gets 412 too | Pulls, inspects the current one, starts again if still needed |
 | 410 | The book was deleted | Stops, keeps all to-dos, tells the app |
 | 413 for a snapshot | This one alone is larger than a book may be | Keeps syncing without it, tells the app |
 | 422 | This record id was used with other bytes. The whole push is refused | Doesn't repeat it, tells the app. It is a bug |
@@ -761,7 +792,7 @@ The first three are part of the format. The others are **trial defaults of the l
 | Limit | Value |
 | --- | --- |
 | Envelope | 262,144 bytes |
-| Request, and answer of `POST /v1/sync` | 256 records and 1,048,576 bytes. An answer always has at least one record if there is one to send, meaning after `C` and not from this very push |
+| Request, and answer of `POST /v1/sync` | At most 256 records and at most 1,048,576 bytes, each of the two. An answer always has at least one record if there is one to send, meaning after `C` and not from this very push |
 | Snapshot | 4,096 parts |
 | Storage per book (trial) | 64 MiB, and as much again for parts not yet committed. A receipt counts 56 bytes: id, seq and hash |
 | Requests per book (trial) | 200 at once, 100 more per second |
@@ -967,7 +998,7 @@ A proposal, in the style of `core/words.blood`:
 | Changed while Zonu wasn't looking | Your to-dos were changed outside of Zonu: 3 new, 1 changed, 42 deleted. Should your other devices get that too? | Deine To-dos wurden ausserhalb von Zonu geändert: 3 neu, 1 geändert, 42 gelöscht. Sollen deine anderen Geräte das übernehmen? |
 | The two buttons | Send These Changes · Get Everything Back | Änderungen übernehmen · Alles zurückholen |
 | Lost sync file | Zonu has to compare this Mac with your other devices again. Some to-dos may be there twice, and deleted ones may come back. | Zonu muss diesen Mac neu mit deinen anderen Geräten abgleichen. Einzelne To-dos können doppelt da sein, gelöschte können zurückkommen. |
-| Book full | There is no room left for syncing. New changes stay on this Mac. Deleting to-dos doesn't help, starting over with a new number does. | Der Platz zum Synchronisieren ist voll. Neue Änderungen bleiben auf diesem Mac. To-dos zu löschen hilft nicht, ein Neuanfang mit neuer Nummer schon. |
+| Book full | Syncing isn't complete: there is no room left, and changes are still waiting. Deleting to-dos doesn't help, starting over with a new number does. | Die Synchronisierung ist nicht vollständig: Der Platz ist voll, und Änderungen warten noch. To-dos zu löschen hilft nicht, ein Neuanfang mit neuer Nummer schon. |
 | Service paused | Sync is taking a break. Your to-dos are safe on this Mac, and changes are sent later. | Die Synchronisierung macht Pause. Deine To-dos sind sicher auf diesem Mac, Änderungen werden später gesendet. |
 | A note that is too long | This note is too long to sync. It stays on this Mac. | Diese Notiz ist zu lang zum Synchronisieren. Sie bleibt auf diesem Mac. |
 | Turn off | Turn off on this device. Your to-dos stay here. | Auf diesem Gerät ausschalten. Deine To-dos bleiben hier. |
@@ -1253,6 +1284,7 @@ every change and devices that check it, and a separate key for each list an agen
 | 8 | Should a reminder that rang on the Mac stay quiet on the iPhone? | No. Each device rings. It is being built that way |
 | 9 | Sync only in builds with a Developer ID? | Yes |
 | 10 | Deleted to-dos stay in the encrypted book until the book is deleted. Is that acceptable for now? | Yes for v1. It is what keeps deleted things deleted. With 5 new to-dos a day a book has about 3 MB after five years. Anyone with the number can read the deleted ones, and a full book needs a new number. The warning says so |
+| 11 | With sync on, unticking a repeating to-do leaves the next one in the list, and the unticked one no longer repeats. [Is that acceptable for now?](#repeating-to-dos) | Yes for v1. Otherwise two devices can lose the series or have it twice. Without sync nothing changes |
 
 ## Open points
 
