@@ -77,6 +77,19 @@ test('only token hash and opaque data reach storage, books isolated', async () =
   assert.equal(api.parseResponse(await other.bytes(),0n).head,0n)
 })
 
+test('a first chunk at an unknown book creates a fresh epoch and rejects a stale commit', async () => {
+  const send = setup({})
+  const path = '/v1/snapshots/'+id()+'/'
+  assert.equal((await send(path+0,api.upload(record(2)),'PUT')).status,204)
+  assert.equal((await send(path+'commit',api.commit(1,1,id()))).status,412)
+  assert.notEqual((await round(send)).epoch,api.NONE)
+})
+
+test('a reply with a positive head requires a nonzero epoch', () => {
+  const reply = api.response({epoch:api.NONE,head:1n,acks:[1n],records:[],more:false,floor:0n})
+  assert.throws(()=>api.parseResponse(reply,0n),RangeError)
+})
+
 test('file restart, incomplete and superseded snapshots, receipts, delete', async t => {
   const dir = mkdtempSync(join(tmpdir(),'zonu-sync-'))
   t.after(() => rmSync(dir,{recursive:true,force:true}))

@@ -74,7 +74,7 @@ function repairs(local, remote, onOversize) {
 }
 
 const savedFields = ['node','issued','last','state','pending','before','flight','held',
-  'cursor','epoch','inspected','unknown','waived','damaged','damagedId','damagedSnapshot']
+  'cursor','epoch','inspected','unknown','waived','damaged','damagedId','damagedSnapshot','fullAt']
 
 export class Client {
   state = new Map()
@@ -187,21 +187,29 @@ export class Client {
   }
 
   async drain() {
+    let compacted
     try {
-      let more, compacted = false
+      let more
       do {
         try {
           more = await this.round()
         } catch (err) {
           if (!err.pushFull || compacted) throw err
-          compacted = true
           await this.pullToHead()
           if (!this.cursor || this.skipped) throw err
+          // A second 507 means this snapshot did not free enough space.
+          // Keep pulling, but only upload again after a local edit or a new head.
+          const { epoch, head, issued, fullAt } = this
+          if (fullAt?.epoch === epoch && fullAt.head === head && fullAt.issued === issued) throw err
+          compacted = { epoch, head, issued }
           await this.#publish()
           await this.pullToHead() // Inspect even if the retry will fail.
           more = true
         }
       } while (more || this.flight.length || this.pending.size)
+    } catch (err) {
+      if (compacted && err.status === 507) this.fullAt = compacted
+      throw err
     } finally {
       this.running = undefined
     }
@@ -314,7 +322,7 @@ export class Client {
     this.remote = new Map()
     this.inspected = api.NONE
     this.cursor = 0n
-    this.damaged = this.damagedSnapshot = undefined
+    this.missing = this.damaged = this.damagedSnapshot = undefined
   }
 
   skipDamagedSnapshot(id) {

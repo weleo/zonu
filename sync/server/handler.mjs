@@ -285,12 +285,12 @@ export function handler({ store = new MemoryStore(), now = Date.now, ...options 
       }
       const match = path.match(/^\/v1\/snapshots\/([0-9a-f]{32})\/(commit|0|[1-9]\d{0,3})$/)
       if (!match) fail(404)
-      const [, id, part] = match
-      if (method === 'POST' && part === 'commit') return publish(book, id, api.parseCommit(data), limits, save, now())
+      const [, snapshotId, part] = match
+      if (method === 'POST' && part === 'commit') return publish(book, snapshotId, api.parseCommit(data), limits, save, now())
       const index = Number(part)
       if (method === 'PUT' && part !== 'commit')
-        return stage(book, id, index, envelope(api.parseUpload(data), limits), limits, save, now())
-      if (method === 'GET' && book.snapshot?.id === id && book.snapshot.chunks.has(index))
+        return stage(book, snapshotId, index, envelope(api.parseUpload(data), limits), limits, save, now())
+      if (method === 'GET' && book.snapshot?.id === snapshotId && book.snapshot.chunks.has(index))
         return binary(api.upload(book.snapshot.chunks.get(index)))
       fail(404)
     } catch (err) {

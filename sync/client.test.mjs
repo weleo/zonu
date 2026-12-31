@@ -692,6 +692,8 @@ test('a full book compacts once without dropping the outbox or a peer’s tail',
     if (quota === 680) {
       await assert.rejects(edit,{status:507})
       assert.equal(a.flight.length,1)
+      await assert.rejects(a.sync(),{status:507})
+      assert.equal(commits,1)
     } else {
       await edit
       assert.equal(a.flight.length,0)
@@ -702,6 +704,10 @@ test('a full book compacts once without dropping the outbox or a peer’s tail',
     assert.equal(b.state.get(3+item).fields.get(4).value,title('Third').value)
     assert.equal(a.state.get(3+item).fields.get(5).value,'1')
     assert.equal(await digest(a.state),await digest(b.state))
+    if (quota === 680) {
+      await assert.rejects(a.edit(3,item,[title('Fourth')]),{status:507})
+      assert.equal(commits,2)
+    }
   }
 })
 

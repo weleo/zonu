@@ -53,6 +53,7 @@ export const parseResponse = (data, since) => read(data, r => {
   check(data.length <= MAX_BYTES)
   const epoch = r.id()
   const head = r.u()
+  check(epoch !== NONE || head === 0n)
   const acks = r.list(r => r.u(), MAX_RECORDS)
   let prev = BigInt(since)
   const records = r.list(r => {
