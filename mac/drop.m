@@ -35,20 +35,20 @@ static uint64_t things;
     return NSMakePoint(at.x, self.bounds.size.height - at.y);
 }
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)drag {
-    if (drag.draggingSource) return NSDragOperationNone;
+    if (things || drag.draggingSource) return NSDragOperationNone;
     files = zonu_drag_read(drag.draggingPasteboard, nil) ? FILES : 0;
     return [self draggingUpdated:drag];
 }
 // Comes again and again while something is held over the window, so the answer is never old.
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)drag {
     // Zonu's own to-dos are moved without the Mac's help.
-    if (drag.draggingSource) return NSDragOperationNone;
+    if (things || drag.draggingSource) return NSDragOperationNone;
     [self tell:HOVERING at:[self place:drag]];
     if (!welcome) return NSDragOperationNone;
     NSDragOperation can = drag.draggingSourceOperationMask;
     return can & NSDragOperationCopy ? NSDragOperationCopy : can & NSDragOperationLink ? NSDragOperationLink : can & NSDragOperationGeneric;
 }
-- (void)draggingExited:(id<NSDraggingInfo>)drag { [self tell:NOTHING at:NSZeroPoint]; }
+- (void)draggingExited:(id<NSDraggingInfo>)drag { if (!things) [self tell:NOTHING at:NSZeroPoint]; }
 - (void)draggingEnded:(id<NSDraggingInfo>)drag { if (state == HOVERING) [self tell:NOTHING at:NSZeroPoint]; }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)drag {
     if (drag.draggingSource) return NO;

@@ -1,5 +1,6 @@
 // Run with ./mac/drag_test.sh. Another process offers something on a pasteboard of its own and is slow, or gives far too much.
 #import "drop.m"
+#import "board.m"
 #include <assert.h>
 #include <mach/mach.h>
 #include <mach-o/dyld.h>
@@ -81,6 +82,21 @@ static uint32_t wait_for(uint64_t read, double most) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
+        // Run the actual spawn and pipe path, including failures after a partial response.
+        if (argc == 5 && !strcmp(argv[1], FLAG)) {
+            if (!strcmp(argv[4], "closed")) { close(1); sleep(8); _exit(0); }
+            if (!strcmp(argv[4], "killed")) { kill(getpid(), SIGKILL); _exit(1); }
+            if (!strcmp(argv[4], "partial")) { write(1, "Tea", 3); _exit(1); }
+            if (!strcmp(argv[4], "large")) {
+                char bytes[65536] = {};
+                for (int i = 0; i < 62; i++) if (write(1, bytes, sizeof bytes) < 0) break;
+                _exit(0);
+            }
+            if (!strcmp(argv[4], "inherited")) {
+                if (getenv("ZONU_TEST_SECRET") || fcntl(77, F_GETFD) != -1) _exit(1);
+                _exit(0);
+            }
+        }
         zonu_board_serve();
         if (argc == 4 && !strcmp(argv[1], "offer")) return offer(argv[3]);
         zone = [[ZonuZone alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)];
@@ -92,9 +108,31 @@ int main(int argc, char **argv) {
         [board clearContents];
         assert([board setString:@"Tea" forType:NSPasteboardTypeString]);
         let_go(board, &took);
+        // The pointer can leave before the app has taken the pending drop.
+        [zone draggingExited:nil];
+        check(state == DROPPED);
         uint64_t read = zonu_drop_take();
         check(took && wait_for(read, 5) == 1 && zonu_board_take(read, out, sizeof out) == 6 && !memcmp(out, "tTea\0", 6));
         check(!zonu_board_take(read, out, sizeof out) && !zonu_drop_take());
+
+        // An already completed clipboard read can wait behind a dialog.
+        read = begin(board, "t");
+        check(wait_for(read, 5) == 1);
+        [board clearContents];
+        assert([board setString:@"Tea" forType:NSPasteboardTypeString]);
+        check(zonu_board_state(read) == FAILED);
+        zonu_board_take(read, out, sizeof out);
+
+        assert(setenv("ZONU_TEST_SECRET", "test", 1) == 0 && dup2(0, 77) == 77);
+        read = begin(board, "inherited");
+        check(wait_for(read, 5) == WHOLE);
+        zonu_board_take(read, out, sizeof out);
+        close(77);
+        for (NSString *kind in @[@"partial", @"large", @"killed", @"closed"]) {
+            read = begin(board, kind.UTF8String);
+            check(read && wait_for(read, 6) == FAILED);
+            check(!zonu_board_take(read, out, sizeof out));
+        }
 
         // A slow one keeps nothing waiting and still arrives.
         NSTask *app = hostile(@"slow", board);
@@ -109,14 +147,16 @@ int main(int argc, char **argv) {
         let_go(board, &took);
         [board clearContents];
         assert([board setString:@"Other" forType:NSPasteboardTypeString]);
-        check(wait_for(zonu_drop_take(), 6) == 2);
+        read = zonu_drop_take();
+        check(wait_for(read, 6) == 2 && !zonu_board_take(read, out, sizeof out));
         [app terminate];
 
         // One that never answers is given up.
         app = hostile(@"never", board);
         double start = now();
         check(let_go(board, &took) < 1 && took);
-        check(wait_for(zonu_drop_take(), 8) == 2 && now() - start < 7);
+        read = zonu_drop_take();
+        check(wait_for(read, 8) == 2 && now() - start < 7 && !zonu_board_take(read, out, sizeof out));
         [app terminate];
 
         // Far too much never gets into this process.
@@ -131,6 +171,13 @@ int main(int argc, char **argv) {
         count = TASK_VM_INFO_COUNT;
         task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count);
         check(info.ledger_phys_footprint_peak - before < 8 << 20);
+        [app terminate];
+        // Quitting while the promise is still pending must reap the child.
+        app = hostile(@"never", board);
+        read = begin(board, "t");
+        check(read && !zonu_board_state(read));
+        zonu_board_stop();
+        check(!reads.count);
         [app terminate];
         [board releaseGlobally];
     }
