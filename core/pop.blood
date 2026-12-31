@@ -26,6 +26,8 @@ pub enum Spot {
 
 fn line(symbol: str, title: str, move msg: zonu.Msg) -> Line { Line { title: title.clone(), symbol: symbol.clone(), msg: .Some(move msg) } }
 
+fn board(move act: zonu.tags.Edit) -> zonu.Msg { .Tag { act: .Board { act: move act } } }
+
 fn bound(a: zonu.App, id: str, symbol: str, title: str, move msg: zonu.Msg) -> Line {
     Line { chord: a.keys.map.get(id), ..line(symbol, title, move msg) }
 }
@@ -33,7 +35,7 @@ fn bound(a: zonu.App, id: str, symbol: str, title: str, move msg: zonu.Msg) -> L
 /// Which menu is open and where, if any is.
 pub fn spot(popup: zonu.Popup) -> Option<zonu.pop.Spot> {
     match popup {
-        .Todo { x, y, .. } | .List { x, y, .. } | .Folder { x, y, .. } | .File { x, y, .. } | .Step { x, y, .. } | .AppMenu { x, y } | .Note { x, y } => .Some(.At { x, y })
+        .Todo { x, y, .. } | .List { x, y, .. } | .Folder { x, y, .. } | .File { x, y, .. } | .Step { x, y, .. } | .AppMenu { x, y } | .Note { x, y } | .Filter { x, y } | .Tag { x, y, .. } => .Some(.At { x, y })
         .Sort { x, y } | .More { x, y } => .Some(.Over { x, y })
         .Shown { place } => .Some(.On { id: zonu.shown_button(place) })
         .Badges => .Some(.On { id: zonu.badge_button() })
@@ -50,15 +52,29 @@ pub fn lines(a: zonu.App) -> Vec<Line> {
         .Todo { id, .. } => if a.book.todo_ix(id) is .Some(_) { todo(a) } else if a.book.trashed_at(id).is_some() { trashed(a, id) } else { logged(a, id) }
         .List { id, .. } => [
             line("pencil", l.pop_edit_list(), .EditList { id })
+            line("tag", l.menu_tags(), .Tag { act: .Pick { owners: [.List { id }] } })
             bound(a, "copy-link", "link", l.copy_link(1), .CopyLink)
             bound(a, "up", "arrow.up", l.pop_up(), .ListNudge { id, down: false })
             bound(a, "down", "arrow.down", l.pop_down(), .ListNudge { id, down: true })
             Line {}
             line("trash", l.delete_list(), .ListDelete { id })
         ]
+        .Tag { id, .. } => {
+            let row = zonu.tags.siblings(a.book.tags, id)
+            let at = row.find_index({ x => x == id }) ?? 0
+            let out = [line("pencil", l.rename_tag(), board(.Rename { id }))]
+            if at > 0 { out.push(bound(a, "up", "arrow.up", l.pop_up(), board(.Nudge { id, down: false }))) }
+            if at + 1 < row.len() { out.push(bound(a, "down", "arrow.down", l.pop_down(), board(.Nudge { id, down: true }))) }
+            if at > 0 { out.push(line("increase.indent", l.tag_inside(a.book.tag_name(row[at - 1])), board(.Shift { id, inside: true }))) }
+            if a.book.tag_parent(id) != 0 { out.push(line("decrease.indent", l.tag_outside(a.book.tag_name(a.book.tag_parent(id))), board(.Shift { id, inside: false }))) }
+            out.push(Line {})
+            out.push(line("trash", l.delete_tag(), board(.Delete { id })))
+            out
+        }
         .Folder { id, .. } => [
             line("folder", l.show_area(), .Go { to: .Area { id } })
             line("pencil", l.pop_edit_folder(), .EditFolder { id })
+            line("tag", l.menu_tags(), .Tag { act: .Pick { owners: [.Folder { id }] } })
             bound(a, "up", "arrow.up", l.pop_up(), .ListNudge { id, down: false })
             bound(a, "down", "arrow.down", l.pop_down(), .ListNudge { id, down: true })
             Line {}
@@ -84,6 +100,7 @@ pub fn lines(a: zonu.App) -> Vec<Line> {
             side(a)
         ]
         .Note { .. } => note(a)
+        .Filter { .. } => filters(a)
         .Shown { place } => [
             Line { title: l.shown(s), on: s == a.book.prefs.smart.shown(place), msg: .Some(.Smart { place, shown: s }) } for s in zonu.choices_for(place)
         ]
@@ -121,6 +138,7 @@ fn todo(a: zonu.App) -> Vec<Line> {
         bound(a, "due-tomorrow", "calendar", l.pop_due_tomorrow(), .Act { what: .Due { day: .Some(a.today + 1) } })
         bound(a, "no-due", "calendar.badge.minus", l.pop_no_due(), .Act { what: .Due { day: .None } })
         Line {}
+        bound(a, "edit-tags", "tag", l.menu_tags(), .Tag { act: .Pick { owners: [] } })
         bound(a, "copy-link", "link", l.copy_link(ids.len()), .CopyLink)
         Line { title: l.pop_move(), symbol: "arrow.right.square" }
     ]
@@ -226,8 +244,22 @@ fn more(a: zonu.App) -> Vec<Line> {
     if a.can_reorder() && a.place is .List { id } && id != 0 && id != zonu.INBOX {
         out.push(Line {})
         out.push(line("pencil", l.pop_edit(), .EditList { id }))
+        out.push(line("tag", l.menu_tags(), .Tag { act: .Pick { owners: [.List { id }] } }))
         out.push(line("trash", l.pop_delete_list(), .ListDelete { id }))
     }
+    out
+}
+
+/// Every tag of the page to filter by. One that is chosen goes, any other comes on top.
+fn filters(a: zonu.App) -> Vec<Line> {
+    let out: Vec<Line> = [Line { title: a.lang.all_tags(), on: a.filter.is_off(), msg: .Some(.Tag { act: .Unfilter }) }, Line {}]
+    for id in a.bar_tags() {
+        let path = a.book.tag_path(id)
+        let name = a.book.tag_name(id)
+        out.push(Line { title: if path.is_empty() { move name } else { "$path › $name" }, on: a.filter.ids.contains(id), msg: .Some(.Tag { act: .Filter { id, more: true } }) })
+    }
+    out.push(Line {})
+    out.push(Line { title: a.lang.no_tag(), on: a.filter.none, msg: .Some(.Tag { act: .Filter { id: 0 } }) })
     out
 }
 
