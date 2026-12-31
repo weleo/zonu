@@ -1,0 +1,89 @@
+/// Opening a book gives everything a lower number that had one too close to those of the loose lists, see `Book.first_free`.
+/// It is still the same to everybody else. Without this, two devices that both open such a book would each delete all of it
+/// and make it anew, and then have it twice.
+namespace zonu.sync
+
+priv struct Row { kind: u8, id: u64, made: i64, name: str }
+
+priv fn rows(b: zonu.Book) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for t in b.tags { out.push(Row { kind: TAG_KIND, id: t.id, made: 0, name: t.name.clone() }) }
+    for f in b.folders { out.push(Row { kind: FOLDER, id: f.id, made: 0, name: f.name.clone() }) }
+    // A loose list follows its folder, see `Replica.seat_loose`.
+    for l in b.lists { if l.id != zonu.INBOX && l.loose.is_none() { out.push(Row { kind: LIST, id: l.id, made: 0, name: l.name.clone() }) } }
+    for h in b.headings { out.push(Row { kind: HEADING, id: h.id, made: 0, name: h.title.clone() }) }
+    for t in b.todos { out.push(Row { kind: TODO, id: t.id, made: t.created, name: t.title.clone() }) }
+    out
+}
+
+/// What the book had as its name.
+priv fn Entity.name_there(e: Entity) -> str {
+    if e.long.any({ x => x.no == NAME }) { return e.shown_text(NAME) }
+    match e.based(NAME) { .Some(.B { data }) => std.bytes.to_str(data) ?? "", _ => "" }
+}
+
+/// What one is recognised by without its number.
+priv fn key(kind: u8, made: i64, name: str) -> str { "$kind $made $name" }
+
+/// 0 stands for several that look the same. Those count as new, which never loses one.
+priv fn only(mut m: Map<str, u64>, move key: str, value: u64) { let n = if m.contains(key) { 0 } else { value }; m.insert(move key, n) }
+
+/// Finds what has a lower number in the book now, and forgets the high numbers that nothing there has any more.
+fn Replica.follow(mut r: Replica, b: zonu.Book, mut p: Pen) {
+    let whole = b.clone()
+    unpack(mut whole)
+    let there = rows(whole)
+    let ids = zonu.set_of([l.id for l in whole.lists])
+    for x in there { ids.insert(x.id) }
+
+    let gone = Map.new<str, u64>()
+    for i in 0..r.state.all.len() {
+        let e = r.state.all[i]
+        if !numbered(e.kind) || !e.shown || !e.is_alive() || e.local <= zonu.INBOX || ids.contains(e.local) || r.is_loose(i) { continue }
+        let made = if e.kind == TODO && e.based(CREATED) is .Some(.I { n }) { n } else { 0 }
+        only(mut gone, key(e.kind, made, e.name_there()), i + 1)
+    }
+    let new = Map.new<str, u64>()
+    for x in there { if r.knows(x.kind, x.id, x.made, x.name) is .None { only(mut new, key(x.kind, x.made, x.name), x.id) } }
+    for (k, id) in new.entries() {
+        let i = gone.lookup(k) ?? 0
+        if id == 0 || i == 0 { continue }
+        if r.locals.lookup(id) is .Some(old) { r.give_up(old, mut p) }
+        r.renumber(i - 1, id)
+    }
+    let inside = Set.new<u64>()
+    for t in whole.todos {
+        let .Some(i) = r.locals.lookup(t.id) else { continue }
+        for s in t.steps { if r.follow_kid(i, STEP, s.id, s.title) is .Some(k) { inside.insert(k) } }
+        for c in t.comments { if r.follow_kid(i, COMMENT, c.id, c.text) is .Some(k) { inside.insert(k) } }
+        for f in t.files { if r.follow_kid(i, FILE, f.id, f.name) is .Some(k) { inside.insert(k) } }
+    }
+
+    let top: u64 = zonu.INBOX
+    for i in 0..r.state.all.len() {
+        let e = r.state.all[i]
+        if !zonu.crowded(e.local) {
+            top = std.num.max(top, e.local)
+            continue
+        }
+        if numbered(e.kind) && ids.contains(e.local) || inside.contains(i) || r.is_loose(i) { continue }
+        let owner = e.owner
+        if owner != 0 { r.state.all[owner - 1].kids.retain { k => k != i } }
+        r.give_up(i, mut p)
+    }
+    r.next_id = top + 1
+}
+
+/// Subtasks, comments and files are told apart by what they say. Of two that say the same, the first is taken first.
+/// Returns which one it is.
+priv fn Replica.follow_kid(mut r: Replica, todo: u64, kind: u8, local: u64, name: str) -> Option<u64> {
+    if r.kid(todo, kind, local) is .Some(k) { return .Some(k) }
+    for n in 0..r.state.all[todo].kids.len() {
+        let k = r.state.all[todo].kids[n]
+        let e = r.state.all[k]
+        if e.kind != kind || !e.shown || !zonu.crowded(e.local) || e.name_there() != name { continue }
+        r.state.all[k].local = local
+        return .Some(k)
+    }
+    .None
+}
