@@ -247,8 +247,7 @@ build() {
   # other is built, and without both there is no release.
   local jobs=() job bad=
   mkdir "$src" "$trash/checked"
-  git archive "$commit" | tar -x -C "$src"
-  git archive "$commit" | tar -x -C "$trash/checked"
+  unpack "$commit" "$src" && unpack "$commit" "$trash/checked" || fail "Nothing was built."
   (cd "$src" && { [ -z "$dry" ] || unset ZONU_NOTARY; } && ZONU_VERSION=$version ZONU_COMMIT=$commit ZONU_BUILD=$number ./mac/bundle.sh "$channel") > "$trash/build.log" 2>&1 9>&- & jobs+=("build:$!")
   (cd "$trash/checked" && blood check) > "$trash/check.log" 2>&1 9>&- & jobs+=("check:$!")
   (cd "$trash/checked" && blood lint && grep -q '^ok: 0 lint findings' "$trash/lint.log") > "$trash/lint.log" 2>&1 9>&- & jobs+=("lint:$!")
