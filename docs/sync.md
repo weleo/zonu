@@ -1325,12 +1325,12 @@ every change and devices that check it, and a separate key for each list an agen
 
 ## What stage 2 needs
 
-- **Before enabling sync**, fix [a second deletion in the same minute](#edit-against-delete) for projects and to-dos.
 - **App:** settings, pairing, the warning, [a new book](#a-new-book), the question after a change from outside, a small sign
   when something is wrong (damaged record, book full, note too long, service paused), a rule for a field that changes while
   somebody types in it.
 - **Saving:** while sync is on, the app lets the engine save the book. If the app saves it first, the engine has to
   [wait for the drive](#two-files-and-a-crash) before it sends each of these edits.
+- **Before enabling sync**, fix [a second deletion in the same minute](#edit-against-delete) for projects and to-dos.
 - **A way out after a 422:** from then on the device sends nothing more, also after a restart, and only receives. The app has to say
   so and offer something, such as [a new book](#a-new-book). Until then edits wait on the device.
 - **iPhone:** the same engine. Background time is short there, so the pull on opening counts most.
