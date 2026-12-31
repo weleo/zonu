@@ -31,6 +31,7 @@ fn apart(b: zonu.Book) -> zonu.Book {
 }
 
 /// Whether this look took it out of the Trash.
+/// A changed deletion minute also means it came out and went back between looks.
 fn Replica.container(mut r: Replica, i: u64, master: bool, at: Option<i64>, next: Option<i64>, more: Option<zonu.keep.More>, mut p: Pen) -> bool {
     let was = r.state.all[i].based(TRASHED) is .Some(.I { .. })
     r.state.all[i].hold_maybe(TRASHED, at, mut p)
@@ -42,7 +43,7 @@ fn Replica.container(mut r: Replica, i: u64, master: bool, at: Option<i64>, next
     r.state.all[i].hold_flag(MASTER, master, mut p)
     r.state.all[i].hold_maybe(NEXT_DAY, next, mut p)
     r.hold_more(i, more, mut p, WRAPPER)
-    was && at is .None
+    was && (at is .None || r.state.all[i].wrote(TRASHED, p))
 }
 
 fn Replica.ordinary(mut r: Replica, local: u64, mut p: Pen) -> bool {
@@ -73,11 +74,54 @@ fn Replica.put_back(mut r: Replica, headings: [zonu.Heading], todos: [zonu.Todo]
     for i in all.items_view() { r.state.all[i].write(ALIVE, flag(true), mut p) }
 }
 
+/// A restored project's children can move elsewhere before this look. They still came back with it.
+/// The project itself may already have been observed in this pass.
+fn Replica.hold_home(mut r: Replica, i: u64, home: Option<zonu.sync.Id>, mut p: Pen) {
+    let old = ref_in(r.state.all[i].based(PARENT))
+    r.state.all[i].hold_ref(PARENT, home, mut p)
+    if !r.state.all[i].wrote(PARENT, p) || r.state.all[i].based(TRASHED) is .Some(.I { .. }) { return }
+    let .Some(id) = old else { return }
+    let .Some(l) = r.state.find(LIST, id) else { return }
+    if r.state.all[l].based(TRASHED) is .Some(.I { .. }) || r.state.all[l].wrote(TRASHED, p) && r.state.all[l].int(TRASHED).is_none() {
+        r.state.all[i].write(ALIVE, flag(true), mut p)
+    }
+}
+
+/// Emptying the Trash erases what this device saw in it. Whoever puts something back elsewhere means to have it, even if
+/// that comes to light only later. So the erasure counts from the moment of the deletion and not from now: it is later
+/// than all that was there, and earlier than any restoring. False if `i` wasn't in the Trash.
+/// Before enabling sync, repeat the unseen restore test in purge_tests.blood at the original deletion minute.
+/// It still loses the second entry because container sees no change to TRASHED. See docs/sync.md, Edit against delete.
+fn Replica.purge(mut r: Replica, i: u64, mut p: Pen) -> bool {
+    let e = r.state.all[i]
+    let c = if e.based(TRASHED) is .Some(.I { .. }) { i } else {
+        let .Some(home) = ref_in(e.based(PARENT)) else { return false }
+        let .Some(l) = r.state.find(LIST, home) else { return false }
+        if e.kind != TODO && e.kind != HEADING || !(r.state.all[l].based(TRASHED) is .Some(.I { .. })) { return false }
+        l
+    }
+    r.state.all[i].shown = false
+    if r.state.all[c].is_hidden(TRASHED) {
+        // Another device restored it or deleted it again. The book hasn't seen that change yet.
+        r.state.all[i].settle_all()
+        r.state.all[i].fresh = true
+        return true
+    }
+    if !r.state.all[i].is_alive() { return true }
+    let binned = r.state.all[c]
+    let at = binned.regs[binned.slot(TRASHED)].stamp.hlc
+    let lived = r.state.all[i].regs[r.state.all[i].slot(ALIVE)].stamp.hlc
+    let q = Pen { stamp: zonu.sync.Stamp { hlc: std.num.max(at, lived), node: std.u64.MAX } }
+    r.state.all[i].write(ALIVE, flag(false), mut q)
+    p.used = true
+    true
+}
+
 fn Replica.hold_collections(mut r: Replica, b: zonu.Book, mut p: Pen) {
     let row: Vec<u64> = []
     for x in b.trash.todos {
         let .Some(i) = r.locals.lookup(x.todo.id) else { continue }
-        let _ = r.container(i, false, .Some(x.at), .None, x.more, mut p)
+        if r.container(i, false, .Some(x.at), .None, x.more, mut p) { r.state.all[i].write(ALIVE, flag(true), mut p) }
         row.push(i)
     }
     r.arrange(row, mut p)
@@ -91,8 +135,8 @@ fn Replica.hold_collections(mut r: Replica, b: zonu.Book, mut p: Pen) {
     row.clear()
     for x in b.trash.lists {
         let .Some(i) = r.locals.lookup(x.it.list.id) else { continue }
-        let _ = r.container(i, false, .Some(x.at), .None, x.more, mut p)
-        r.whole(x.it, false, mut p)
+        let back = r.container(i, false, .Some(x.at), .None, x.more, mut p)
+        r.whole(x.it, back, mut p)
         row.push(i)
     }
     r.arrange(row, mut p)
