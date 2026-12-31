@@ -40,10 +40,10 @@ pub enum Step {
     /// Somebody deleted the book on the server. Sync has stopped for good.
     Deleted
     /// The record `seq` was damaged, or made by a newer Zonu. What is here was still sent, but nothing after it can be
-    /// taken over.
+    /// taken over. Somebody may decide to do without a damaged one, see `Choice.Pass`.
     Stuck { seq: u64, why: Shut }
     /// The snapshot on the server is damaged, or made by a newer Zonu. If this device `needs` it, nothing goes on until
-    /// somebody decides to do without it, see `Engine.pass_snapshot`. Otherwise everything else is done, and a damaged
+    /// somebody decides to do without it, see `Choice.Pass`. Otherwise everything else is done, and a damaged
     /// one has been replaced if that was possible.
     BadSnapshot { why: Shut, needs: bool }
     /// The clock of this device is so wrong that edits can't be written down.
@@ -52,15 +52,17 @@ pub enum Step {
     Trouble
 }
 
-/// What is to become of changes that were made while sync didn't look.
+/// What somebody decided.
 @derive(Copy, Eq, Show)
 pub enum Choice {
-    /// Nothing yet: say what there is.
+    /// Nothing yet: if there is something to decide, say so.
     Ask
-    /// They are edits like any other, and go to all devices.
+    /// The changes that were made while sync didn't look are edits like any other, and go to all devices.
     Send
     /// The file is a stranger. This device joins as if it were new: both have what the other lacks, nothing is deleted.
     Join
+    /// To go on without the damaged record or snapshot of the last answer. What nobody else has any more is lost with it.
+    Pass
 }
 
 enum Phase {
@@ -93,6 +95,8 @@ pub struct Engine {
     /// The snapshot that couldn't be read, and whether somebody decided to go on without it.
     priv bad: Option<Bad> = .None
     priv passes: bool = false
+    /// The damaged record that nothing goes past, or 0.
+    priv stuck: u64 = 0
 }
 
 @derive(Copy, Eq)
@@ -112,9 +116,14 @@ pub fn Engine.open(secret: [u8; 16]) -> Engine needs { Vault, Shelf } fails { No
 /// every edit. What somebody does in Zonu is sent without a question, even if that is going back to a backup.
 /// `now_ms` is the clock of this device and `minute` its local time.
 pub fn Engine.look(mut e: Engine, mut b: zonu.Book, choice: Choice, now_ms: u64, minute: i64) -> Step needs { Vault, Shelf } {
+    if choice is .Pass {
+        e.passes = match e.bad { .Some(bad) => bad.why is .Broken, .None => false }
+        if e.stuck != 0 { e.replica.pass_over(e.stuck); e.dirty = true }
+        e.stuck = 0
+    }
     if !e.known {
         match choice {
-            .Ask => {
+            .Ask | .Pass => {
                 let news = e.strange(b, now_ms) catch { NoVault { .. } | std.Malformed { .. } => return .Trouble, NoClock { .. } => return .Clock }
                 if news is .Some(step) { return step }
             }
@@ -140,14 +149,13 @@ priv fn Engine.strange(e: Engine, b: zonu.Book, now_ms: u64) -> Option<Step> nee
     let counts: [u64; 3] = [0; 3]
     let seen = Set.new<u64>()
     for i in 0..r.state.all.len() {
-        let e = r.state.all[i]
-        if !e.regs.any({ g => g.stamp == r.last() }) && !e.long.any({ x => x.stamp == r.last() }) { continue }
-        let top = if e.owner != 0 { e.owner - 1 } else { i }
+        let x = r.state.all[i]
+        if !x.regs.any({ g => g.stamp == r.last() }) && !x.long.any({ l => l.stamp == r.last() }) { continue }
+        let top = if x.owner != 0 { x.owner - 1 } else { i }
         if !seen.insert(top) { continue }
-        let e = r.state.all[top]
-        let k = e.slot(ALIVE)
-        let turned = k < e.regs.len() && e.regs[k].no == ALIVE && e.regs[k].stamp == r.last()
-        counts[if !turned { 1 } else if e.is_alive() { 0 } else { 2 }] += 1
+        let k = r.state.all[top].slot(ALIVE)
+        let turned = r.state.all[top].has(ALIVE) && r.state.all[top].regs[k].stamp == r.last()
+        counts[if !turned { 1 } else if r.state.all[top].is_alive() { 0 } else { 2 }] += 1
     }
     .Some(.Changed { added: counts[0], changed: counts[1], deleted: counts[2] })
 }
@@ -274,7 +282,7 @@ priv fn Engine.digest(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
             return .On
         }
         if !is_fine { return .Later { status: answer.status, wait_s: answer.wait_s } }
-        return e.fetched(mut b, answer.body, now_ms, minute)?
+        return e.fetched(mut b, answer.body, now_ms)?
     }
     if !is_fine {
         // Another device was quicker, or this is no time for it. The changes themselves are all there.
@@ -321,8 +329,12 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
         }
     }
     if reply.floor > e.replica.cursor { fail std.Malformed { at: 0 } }
+    // That something has arrived, or that there was nothing, needn't be saved at once: if it is lost, the same is sent
+    // and asked again. So looking for news writes nothing.
+    let is_quiet = reply.records.is_empty() && e.replica.joined && !e.replica.checks && reply.epoch == e.replica.epoch
     let heard = e.replica.absorb(e.keys, reply)?
-    e.dirty = true
+    e.stuck = match heard { .Stuck { seq, why: .Broken } => seq, _ => 0 }
+    if !is_quiet { e.dirty = true }
     e.again = false
     if heard is .More { return .On }
     e.rejoined = 0
@@ -359,8 +371,8 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
     .Done
 }
 
-priv fn Engine.fetched(mut e: Engine, mut b: zonu.Book, body: [u8], now_ms: u64, minute: i64) -> Step
-    needs { Vault, Shelf } fails { NoVault, NoClock, std.Malformed }
+priv fn Engine.fetched(mut e: Engine, mut b: zonu.Book, body: [u8], now_ms: u64) -> Step
+    needs { Vault } fails { NoVault, NoClock, std.Malformed }
 {
     let .Fetch { epoch, id, count, floor, got, index } = std.mem.replace(mut e.phase, .Pull) else { return .On }
     let r = std.bytes.Reader.new(body)
@@ -390,10 +402,6 @@ priv fn Engine.fetched(mut e: Engine, mut b: zonu.Book, body: [u8], now_ms: u64,
     e.dirty = true
     .On
 }
-
-/// Goes on without the snapshot that `BadSnapshot` was about, and replaces it with one from here. Only if somebody
-/// decided so: what no other device has any more is lost with it.
-pub fn Engine.pass_snapshot(mut e: Engine) { e.passes = true }
 
 /// Uploads a snapshot, so that the server can forget the changes that led to it.
 pub fn Engine.publish(mut e: Engine) -> Step needs { Vault } fails { NoVault } {

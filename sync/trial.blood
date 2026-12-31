@@ -124,6 +124,11 @@ fn with_server(address: str, mut a: Desk, mut b: Desk) needs { std.sys.Fs, std.s
     let step = b.sync(address)
     row("First sync on an empty device, download ($step)", ms(t))
     row("Both hold ${a.book.todos.len()} and ${b.book.todos.len()} to-dos", "")
+    edits(address, mut a, mut b)
+}
+
+/// One edit after the other on `a`, each until `b` has it. Then the book on the server is deleted.
+fn edits(address: str, mut a: Desk, mut b: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Shim, Vault } {
     let bearer = b.engine.keys.bearer()
     if Shim.listen(std.bytes.of_str("$address/v1/events?since=${b.engine.replica.cursor}"), std.bytes.of_str(bearer)) != 1 { return }
     let took: Vec<u64> = []
@@ -140,9 +145,13 @@ fn with_server(address: str, mut a: Desk, mut b: Desk) needs { std.sys.Fs, std.s
         took.push(ns)
     }
     Shim.hush()
+    let left = a.engine.replica.too_long().len() + b.engine.replica.too_long().len()
+    if left > 0 { row("To-dos that couldn't be sent", "$left") }
+    provide { Remote(address) } { let _ = Line.send(Engine.farewell(), bearer) }
     took.sort_unstable()
-    row("From an edit until the other engine has it in its book and on its disk, 200 times, p50", ms_of(took[99]))
-    row("p95", ms_of(took[189]))
+    let what = "Edit in a book of ${a.book.todos.len()}, until the other engine has it in its book and on its disk, 200 times"
+    row("$what, p50", ms_of(took[99]))
+    row("$what, p95", ms_of(took[189]))
 }
 
 pub fn main() {
@@ -156,13 +165,19 @@ pub fn main() {
         defer std.sys.Fs.remove_tree(root) ?? ()
         std.sys.Stdio.write_out("$MANY_TODOS to-dos in 20 lists\n\n| | |\n| --- | --- |\n") ?? ()
         try {
-            let secret = new_secret()?
+            // The way it takes through the hands of a person.
+            let .Some(secret) = parse_number(format_number(new_secret()?)) else { fail NoVault { what: "number" } }
             let .Some(a) = desk("$root/a", busy(MANY_TODOS), lib, secret) else { fail NoVault { what: "desk" } }
             alone(mut a)?
             let .Some(address) = std.sys.Env.var_non_empty("ZONU_SYNC_SERVER") else { return }
             let .Some(a) = desk("$root/b", busy(MANY_TODOS), lib, secret) else { fail NoVault { what: "desk" } }
             let .Some(b) = desk("$root/c", zonu.Book.new(), lib, secret) else { fail NoVault { what: "desk" } }
             with_server(address, mut a, mut b)
+            let other = new_secret()?
+            let .Some(a) = desk("$root/d", busy(200), lib, other) else { fail NoVault { what: "desk" } }
+            let .Some(b) = desk("$root/e", zonu.Book.new(), lib, other) else { fail NoVault { what: "desk" } }
+            if !(a.sync(address) is .Done) || !(b.sync(address) is .Done) { return }
+            edits(address, mut a, mut b)
         } catch { _ => std.sys.Stdio.eprintln("The trial failed.") }
     }
 }
