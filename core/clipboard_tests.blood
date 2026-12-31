@@ -1,0 +1,135 @@
+/// Copy, paste and Move Here inside Zonu: everything comes along, and nothing is moved or doubled by mistake.
+namespace zonu.clipboard_tests
+
+const TODAY: i64 = 16779
+const NOW: i64 = TODAY * 1440 + 581
+
+fn tell(mut a: zonu.App, move msg: zonu.Msg) { zonu.app_tests.tell(mut a, move msg) }
+fn at(a: zonu.App, title: str) -> u64 { a.book.todos.find_index({ t => t.title == title }) ?? 999 }
+fn count(a: zonu.App, title: str) -> u64 { [t.id for t in a.book.todos if t.title == title].len() }
+
+/// "full" in Garden has something in every field and repeats, "next" stands below it, "end" is in Work.
+fn start() -> zonu.App {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let garden = b.add_list("Garden")
+    let work = b.add_list("Work")
+    b.tags.push(zonu.Tag { id: b.fresh_id(), name: "Errand" })
+    let tag = b.tags[b.tags.len() - 1].id
+    let head = b.new_heading(garden, "Beds")
+    b.add(zonu.Todo {
+        id: 0, list: garden, title: "full", starred: true, due: .Some(TODAY + 9), when: .Some(.Day { day: TODAY + 2 }), remind: .Some((TODAY + 2) * 1440 + 540)
+        note: "[Zonu](https://zonu.app)", tags: [tag, 777], heading: head, repeat: .Some(zonu.Repeat { every: .Week, n: 1 }), next: 900, made: "x", template: .Some(901), changed: .Some(5)
+        steps: [zonu.Step { id: 800, title: "One", done: true }], comments: [zonu.Comment { id: 801, text: "Hm", at: 7 }], files: [zonu.File { id: 802, name: "a.pdf", path: "/a.pdf" }]
+    })
+    b.add(zonu.Todo { id: 0, list: garden, title: "next" })
+    b.add(zonu.Todo { id: 0, list: work, title: "end" })
+    zonu.App { book: move b, today: TODAY, minute: NOW, place: .List { id: garden } }
+}
+
+fn list(a: zonu.App, name: str) -> u64 { a.book.lists[a.book.lists.find_index({ l => l.name == name }) ?? 999].id }
+
+/// Copies these and returns what the clipboard has then.
+fn copy(mut a: zonu.App, titles: str) -> str {
+    a.picked = if titles.is_empty() { [] } else { [a.book.todos[at(a, t)].id for t in titles.split(" ")] }
+    tell(mut a, .Copy)
+    let jobs = std.mem.take(mut a.jobs)
+    if jobs[jobs.len() - 1] is .Write { text } { text.clone() } else { "" }
+}
+
+fn go(mut a: zonu.App, name: str) { tell(mut a, .Go { to: .List { id: list(a, name) } }) }
+
+test "a pasted to-do has everything of the original but its numbers and its series" {
+    let a = start()
+    let text = copy(mut a, "full")
+    let was = a.book.clone()
+    go(mut a, "Work")
+    tell(mut a, .PasteText { text: text.clone() })
+    assert a.book.todos.len() == was.todos.len() + 1 && count(a, "full") == 2 && a.book.todos[at(a, "full")] == was.todos[at(a, "full")]
+    let old = was.todos[at(a, "full")]
+    let t = a.book.todos[a.book.todos.len() - 1].clone()
+    assert t.title == "full" && t.starred && t.due == old.due && t.when == old.when && t.remind == old.remind && t.note == old.note
+    assert t.tags == [a.book.tags[a.book.tags.len() - 1].id] && t.heading.is_none() && t.list == list(a, "Work")
+    assert t.steps.len() == 1 && t.steps[0].done && t.comments[0].text == "Hm" && t.files[0].path == "/a.pdf"
+    assert t.repeat.is_none() && t.next == 0 && t.made.is_empty() && t.template.is_none()
+    // No number is there twice.
+    let ids: Vec<u64> = []
+    for t in a.book.todos {
+        ids.push(t.id)
+        for s in t.steps { ids.push(s.id) }
+        for c in t.comments { ids.push(c.id) }
+        for f in t.files { ids.push(f.id) }
+    }
+    assert zonu.set_of(ids).len() == ids.len()
+}
+
+test "once something else is on the clipboard only its text counts" {
+    let a = start()
+    let _ = copy(mut a, "full")
+    go(mut a, "Work")
+    tell(mut a, .PasteText { text: "full" })
+    let t = a.book.todos[a.book.todos.len() - 1].clone()
+    assert t.title == "full" && t.note.is_empty() && !t.starred && t.files.is_empty()
+    let was = a.book.clone()
+    tell(mut a, .Hand { act: .Here { text: "full" } })
+    assert a.book == was
+}
+
+test "a pasted project page brings its headings, and the Inbox takes no start" {
+    let a = start()
+    let text = copy(mut a, "")
+    go(mut a, "Work")
+    tell(mut a, .PasteText { text: text.clone() })
+    let own = [h.clone() for h in a.book.headings if h.list == list(a, "Work")]
+    assert own.len() == 1 && own[0].title == "Beds"
+    assert a.book.todos.any({ t => t.title == "full" && t.heading == .Some(own[0].id) && t.list == list(a, "Work") })
+    assert a.book.todos.any({ t => t.title == "next" && t.heading.is_none() && t.list == list(a, "Work") })
+    tell(mut a, .Go { to: .List { id: zonu.INBOX } })
+    tell(mut a, .PasteText { text: text.clone() })
+    assert a.book.todos.any({ t => t.title == "full" && t.list == zonu.INBOX && t.when.is_none() && t.remind.is_none() && t.due == .Some(TODAY + 9) })
+    assert zonu.store.parse(std.json.encode(a.book)) is .Some(_)
+}
+
+test "a paste goes behind what is picked and under its heading" {
+    let a = start()
+    go(mut a, "Work")
+    let text = copy(mut a, "end")
+    go(mut a, "Garden")
+    a.picked = [a.book.todos[at(a, "full")].id]
+    tell(mut a, .PasteText { text: text.clone() })
+    assert a.book.todos[1].title == "end" && a.book.todos[1].heading == a.book.todos[0].heading && count(a, "end") == 2
+}
+
+test "Move Here moves the originals once and leaves nothing behind" {
+    let a = start()
+    let text = copy(mut a, "full next")
+    let ids = [a.book.todos[0].id, a.book.todos[1].id]
+    go(mut a, "Work")
+    a.picked = [a.book.todos[at(a, "end")].id]
+    tell(mut a, .Hand { act: .Here { text: text.clone() } })
+    // As they stood on the page, where what starts later comes last.
+    assert [t.id for t in a.book.todos if t.list == list(a, "Work")] == [a.book.todos[at(a, "end")].id, ids[1], ids[0]]
+    assert a.book.todos.len() == 3 && a.book.todos[at(a, "full")].starred
+    assert a.book.todos[at(a, "full")].heading.is_none()
+    let was = a.book.clone()
+    go(mut a, "Garden")
+    tell(mut a, .Hand { act: .Here { text: text.clone() } })
+    assert a.book == was
+    // Pasting still makes copies.
+    tell(mut a, .PasteText { text: text.clone() })
+    assert count(a, "full") == 2
+}
+
+test "Move Here leaves out what was deleted and asks before the Inbox clears a start" {
+    let a = start()
+    let text = copy(mut a, "full next")
+    let next = a.book.todos[at(a, "next")].id
+    tell(mut a, .Pick { id: next, how: .One })
+    tell(mut a, .Act { what: .Delete })
+    tell(mut a, .Go { to: .List { id: zonu.INBOX } })
+    let was = a.book.clone()
+    tell(mut a, .Hand { act: .Here { text: text.clone() } })
+    assert a.question.is_some() && a.book == was
+    tell(mut a, .Project { act: .Yes { cancel: false } })
+    assert a.book.todos[at(a, "full")].list == zonu.INBOX && a.book.trash.todos.len() == 1 && a.book.todos.len() == 2
+}

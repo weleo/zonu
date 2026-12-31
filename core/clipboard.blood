@@ -1,0 +1,192 @@
+/// What was copied, with everything the text on the clipboard can't say. It stays in memory and counts only while the
+/// clipboard still has the very text that was written then. Nothing but text is ever read from outside.
+namespace zonu
+
+/// The to-dos of one section as they were when they were copied.
+@derive(Eq)
+pub struct Kept {
+    /// Of the heading they stood under, if the whole project was copied.
+    pub heading: Option<str> = .None
+    pub todos: Vec<zonu.Todo> = []
+}
+
+@derive(Eq)
+pub struct Clip {
+    pub text: str
+    pub parts: Vec<zonu.Kept>
+    /// What Move Here would move. Empty once it did.
+    pub from: Vec<u64>
+}
+
+/// Remembers `parts`, which went to the clipboard as `text`.
+pub fn App.keep_clip(mut a: zonu.App, text: str, parts: [zonu.Section]) {
+    let at = a.book.sources(parts)
+    let kept: Vec<zonu.Kept> = []
+    let from: Vec<u64> = []
+    for p in parts {
+        let todos: Vec<zonu.Todo> = []
+        for id in p.ids {
+            let .Some(source) = at.lookup(id) else { continue }
+            todos.push(a.book.at_source(source).to_owned())
+            if source is .Live { .. } { from.push(id) }
+        }
+        kept.push(zonu.Kept { heading: if p.heading.is_some() { .Some(p.title.clone()) } else { .None }, todos: move todos })
+    }
+    a.clip = .Some(zonu.Clip { text: text.clone(), parts: move kept, from: move from })
+}
+
+/// Makes a copy a to-do of its own: with fresh numbers for all in it, and part of no series.
+fn Book.renew(mut b: zonu.Book, mut t: zonu.Todo, minute: i64) {
+    t.id = b.fresh_id()
+    t.created = minute
+    t.changed = .None
+    t.once()
+    t.next = 0
+    t.made = ""
+    t.fresh = .None
+    t.template = .None
+    t.reminded = t.remind is .Some(at) && at <= minute
+    for s in mut t.steps { s.id = b.fresh_id() }
+    for c in mut t.comments { c.id = b.fresh_id() }
+    for f in mut t.files { f.id = b.fresh_id() }
+}
+
+/// Where pasted to-dos go on this page: behind the last picked one, or 0 for none.
+priv fn App.beside(a: zonu.App) -> u64 {
+    let .List { id: list } = a.place else { return 0 }
+    let ids = a.targets()
+    if ids.is_empty() { return 0 }
+    let last = ids[ids.len() - 1]
+    if a.book.todo_ix(last) is .Some(i) && a.book.todos[i].list == list && !a.book.todos[i].is_done() { last } else { 0 }
+}
+
+/// Pastes what was copied here if `text` is still that. Says whether it did.
+pub fn App.paste_clip(mut a: zonu.App, text: str, mut cmds: ui.Cmds<zonu.Msg>) -> bool {
+    let parts: Vec<zonu.Kept> = match a.clip {
+        .Some(c) if c.text == text => c.parts.clone()
+        _ => return false
+    }
+    if !parts.any({ p => !p.todos.is_empty() }) { return false }
+    if !a.can_add() { a.update(.Go { to: .List { id: zonu.INBOX } }, mut cmds) }
+    let beside = a.beside()
+    let under: Option<u64> = if a.book.todo_ix(beside) is .Some(i) { a.book.todos[i].heading } else { .None }
+    let project: Option<u64> = if a.place is .List { id } && a.book.takes(.Project { id }) { .Some(id) } else { .None }
+    let shelf = a.book.shelf()
+    let tags = zonu.set_of([t.id for t in a.book.tags])
+    let added: Vec<u64> = []
+    let block: Vec<zonu.Todo> = []
+    for p in move parts {
+        let zonu.Kept { heading, todos } = move p
+        let home = under
+        if move heading is .Some(title) && project is .Some(list) {
+            let id = a.book.fresh_id()
+            a.book.headings.push(zonu.Heading { id, list, title: move title })
+            added.push(id)
+            home = .Some(id)
+        }
+        for t in move todos {
+            a.book.renew(mut t, a.minute)
+            t.pending = shelf.mark(t.state())
+            t.tags.retain { x => tags.contains(x) }
+            t.heading = if project.is_some() { home } else { .None }
+            added.push(t.id)
+            block.push(move t)
+        }
+    }
+    let made = [t.id for t in block]
+    let at = if a.book.todo_ix(beside) is .Some(i) { i + 1 } else if a.book.prefs.add_on_top { 0 } else { a.book.todos.len() }
+    a.book.put_in(at, move block, made)
+    for id in made { if a.book.todo_ix(id) is .Some(i) { a.settle_in(i) } }
+    a.book.leave_archived()
+    a.dirty = true
+    a.hear(.Added)
+    let seen = zonu.set_of(a.selectable())
+    a.picked = [id for id in made if seen.contains(id)]
+    if !a.picked.is_empty() {
+        a.anchor = a.picked[0]
+        a.cursor = a.picked[a.picked.len() - 1]
+        a.reveal_row = a.anchor
+        if a.open != 0 { a.show(0) }
+    }
+    a.say(a.lang.said_pasted(made.len()), .Some(zonu.Removed { label: "", added: move added }), mut cmds)
+    true
+}
+
+/// Gives a pasted to-do what this page stands for, and leaves it everything else. On a page by date it stays in its own
+/// project if that is still open.
+priv fn App.settle_in(mut a: zonu.App, i: u64) {
+    let minute = a.minute
+    let list = a.book.todos[i].list
+    match a.place {
+        .List { id } => {
+            a.book.todos[i].list = id
+            // The Inbox is for what is still undecided. The original has kept its dates.
+            if id == INBOX {
+                a.book.todos[i].when = .None
+                a.book.todos[i].remind = .None
+                a.book.todos[i].reminded = false
+            }
+        }
+        .Area { id } => a.book.todos[i].list = a.book.loose_list(id, a.lang)
+        _ => {
+            if !(a.book.list_ix(list) is .Some(k) && a.book.lists[k].done_at.is_none()) { a.book.todos[i].list = INBOX }
+            let planned = a.book.todos[i].when
+            let day: Option<zonu.When> = match a.place {
+                .Today => .Some(.Day { day: a.today })
+                .Upcoming => if planned is .Some(.Day { day, .. }) && day > a.today { planned } else { .Some(.Day { day: a.today + 1 }) }
+                .Tomorrow => .Some(.Day { day: a.today + 1 })
+                .Anytime => .Some(.Anytime)
+                .Someday => .Some(.Someday)
+                _ => .None
+            }
+            if day is .Some(to) {
+                let dates = a.book.todos[i].dates().after(.Start { to: .Some(to) }, minute)
+                a.book.todos[i].remind = dates.remind
+                a.book.todos[i].reminded = dates.reminded
+                a.book.set_when_at(i, .Some(to), a.lang)
+            } else if a.book.todos[i].list == INBOX && planned.is_some() { a.book.set_when_at(i, planned, a.lang) }
+            if a.place is .Starred { a.book.todos[i].starred = true }
+            if a.place is .Deadlines && a.book.todos[i].due.is_none() { a.book.todos[i].due = .Some(a.today) }
+        }
+    }
+}
+
+/// Moves what was copied to the page on screen, behind what is picked there, if the clipboard still has it.
+pub fn App.move_here(mut a: zonu.App, text: str, mut cmds: ui.Cmds<zonu.Msg>) {
+    let from: Vec<u64> = match a.clip {
+        .Some(c) if c.text == text => [id for id in c.from if a.book.todo_ix(id).is_some()]
+        _ => []
+    }
+    let taken = !from.is_empty() && a.query.is_empty() && a.takes_moved(from)
+    if !taken { return a.say(a.lang.none_to_move(), .None, mut cmds) }
+    let beside = a.beside()
+    if from.contains(beside) { beside = 0 }
+    if beside != 0 { a.move_beside(from, beside, mut cmds) } else { a.land_todos(from, a.place, mut cmds) }
+    if a.question.is_some() || a.popup is .DateAsk { return }
+    let clip = std.mem.replace(mut a.clip, .None)
+    if move clip is .Some(c) { a.clip = .Some(zonu.Clip { from: [], ..move c }) }
+}
+
+/// The Logbook and the Trash are for commands that say so.
+priv fn App.takes_moved(a: zonu.App, ids: [u64]) -> bool {
+    if !a.can_add() { return false }
+    match a.place {
+        .List { id } => id == INBOX || a.book.takes(.Project { id })
+        .Area { .. } | .Starred => true
+        .Today | .Upcoming | .Anytime | .Someday => a.will_complete(ids)
+        _ => false
+    }
+}
+
+/// Into the project or the Inbox on screen, right behind one of its to-dos and under the same heading.
+priv fn App.move_beside(mut a: zonu.App, ids: [u64], beside: u64, mut cmds: ui.Cmds<zonu.Msg>) {
+    let .Some(i) = a.book.todo_ix(beside) else { return }
+    let (list, under) = (a.book.todos[i].list, a.book.todos[i].heading)
+    if list == INBOX && a.book.undecides(ids) > 0 { return a.land_todos(ids.to_vec(), a.place, mut cmds) }
+    let _ = a.book.move_all_to_list(ids, list, a.lang)
+    let before = a.book.behind(beside, zonu.set_of(ids))
+    if !a.book.move_under(ids, under, before) { return }
+    a.dirty = true
+    a.hear(.Placed)
+    a.say(a.lang.said_moved(ids.len), .None, mut cmds)
+}
