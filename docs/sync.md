@@ -1016,31 +1016,39 @@ steps, `view/sync_pane.blood` draws them and `core/sync_words.blood` has the wor
 
 1. **Settings → Sync → Turn on sync.** Two ways: *This is my first device* and *I already have a number*.
 2. **First device:** the warning, then the number with a code to scan. **Continue** works once the number has been saved or
-   printed, or the box is ticked. Copying isn't enough, as the clipboard is emptied. Only after Continue does anything leave
-   the Mac.
+   printed, or the box is ticked. Copying isn't enough, as the clipboard is emptied. What was done to keep a number counts for
+   that number only, and only until its page is left. Only after Continue does anything leave the Mac.
 3. **Another device:** scan the code inside Zonu, choose a picture or PDF of it, or type or paste the 28 characters. They are
    put into groups of four, and Zonu names what is wrong: how many are missing, which character can't be, or that the check
    fails. If there is nothing under the number, Zonu says so and creates nothing.
-4. If both have to-dos, Zonu shows how many there are on each side before it puts them together. Untouched examples don't
-   count.
+4. Zonu shows how many to-dos there are on each side and joins only after **Join**. It asks even if one side is empty, and
+   then says that all to-dos of this Mac are uploaded under the number, or that all of the others come here. If the counts
+   change meanwhile, the click doesn't count. Untouched examples don't count either.
+
+Closing the settings, going to another page of them or restoring a backup ends all of this: the number, the counts and the
+question are gone, and a late answer is ignored. The button that agrees to something never lies where the one before it was,
+so that a double click agrees to nothing.
 
 The code holds only the 28 characters, in capitals and without spaces, and no web address, so that a camera app can't send
 the number to a website or into its history. They fit into 25 × 25 squares with error correction level Q, which stands a
 quarter of them being unreadable. The camera goes on only after **Scan**, and off as soon as a number is read or the step is
-left. Its picture is never kept.
+left. If another app or the system takes the camera away, scanning stops until somebody starts it again. Its picture is never
+kept.
 
 The number is hidden in the settings until asked for. A copied number stays on this Mac, asks clipboard managers not to keep
-it, and is cleared after a minute if it is still there.
+it, and is cleared after a minute if it is still there. Nothing is copied out of the field a number is typed into.
 
 **Save** writes a text file with the number, the date and what it is for, readable only for this user and on the drive before
-it counts as saved. **Print** puts the number and the code on one page.
+it counts as saved. It is always a new file that takes the place of an older one. So it never has the permissions of that one
+and never follows a link. **Print** puts the number and the code on one page.
 
 **Leaving** has two buttons, each with a question before it. *Turn off on this device* forgets the number and the sync file
 and keeps the to-dos. *Delete from the server* also removes the book there, for good: the number can't be used again. The
 other devices then stop syncing and keep their to-dos.
 
 **After a change that was refused** (422) nothing is lost or given up by itself. There are four ways: try again, keep this
-Mac's copy (a backup, then sync goes off here), a new number, or leave.
+Mac's copy (a backup, then sync goes off here), a new number, or leave. Trying again promises nothing: the page says that the
+server may refuse again, and if it does, the same ways are there as before.
 
 ### What the page needs from the runner
 
@@ -1052,26 +1060,39 @@ everything that goes between it and the thread that syncs. Nothing calls it yet.
    window, first)` for the settings window while it is open. If either gives true, draw that window anew. While the page has
    a camera the library wakes the window itself. Call `Desk.close()` before quitting. The desk needs `Pairing`, `Apple`, the
    disk and the dialogs, and never the Keychain.
-3. Take all of `App.sync.orders` in their order, empty it, and hand them to **another thread**. Each call of `Keychain` can
-   wait for a dialog of macOS, so it must never run on the thread that draws.
-4. Give each `News` that comes back to `App.sync_hear` on the thread of the window.
+3. After each turn, take all of `App.sync.orders` in their order, empty it, and hand them to **another thread**. Each call of
+   `Keychain` can wait for a dialog of macOS, so it must never run on the thread that draws.
+4. Give each `News` that comes back to `App.sync_hear(turn, news)` on the thread of the window.
+
+**Every order has a turn, and every order needs an answer with the same turn.** What is said without having been asked, as most
+of `Step` is, gets the turn of the last order that was carried out before it, or 0. The page drops what answers something else
+than it waits for, and what was said of the syncing before the last `Create`, `Join`, `Retry` or `Decide`. Without the right
+turn, a page waits forever.
 
 | Order | What to do | News |
 | --- | --- | --- |
 | (at the start) | Read the Keychain | `Off`, `Running` or `Locked` |
 | `Create` | Put the number into the Keychain, only then begin with an empty book on the server. An old number stays until the new one is kept | `Running`, or `Unkept` if it wasn't kept |
-| `Look` | Ask what is under the number. Keep and write nothing. No book is one whose epoch is all zeros | `Nothing`, `Found` or `Unasked`, with the same `turn` |
-| `Join` | Put the number into the Keychain, then join | `Running` or `Unkept` |
+| `Look` | Ask what is under the number. Keep and write nothing. No book is one whose epoch is all zeros | `Nothing`, `Found` or `Unasked` |
+| `Join` | Put the number into the Keychain, then join. If a backup was restored since the order, don't, as somebody agreed for the other book | `Running` or `Unkept` |
 | `Recall` | Read the Keychain | `Recalled` |
-| `Retry` | Ask the Keychain or the server now | `Running`, `Locked` or `Step` |
-| `Decide` | Pass the `Choice` to the engine | `Step` |
+| `Retry` | Ask the Keychain or the server now. After a 422, send the refused change again | `Running`, `Locked` or `Step` |
+| `Decide` | Pass the `Choice` to the engine, but only if what it is stuck at is still the `Problem` in the order | `Step`, of the new problem if it is another |
 | `Leave` | Stop, delete the sync file, then the number | `Left` or `Unleft` |
 | `Erase` | Delete the book on the server, then as `Leave` | `Left` or `Unleft` |
 | `Keep` | Write a backup of the to-dos, then as `Leave` | `Left` or `Unleft` |
 
-After every step of the engine, `Step` says how things stand. `status_of` turns each into one status on the page. Two things
-are still missing in the engine: a way to send again after a 422, since `replica.refused` otherwise stays until the device
-rejoins, and the examples that nobody has touched, for which `seam.examples` stands in.
+After every step of the engine, `Step` says how things stand, and when the answer came, in local seconds. From that the page
+tells when it goes on after a 429. `status_of` turns each step into one status on the page. Where that says that Zonu tries
+again by itself, `is_passing` is true, and the runner has to.
+
+Three things are still missing in the engine:
+
+- **A way to send again after a 422.** `Retry` needs it: `replica.refused` has to be cleared and the change resent. Today it
+  stays until the device rejoins, so the page goes back to "The server refused a change".
+- **The id of what is damaged**, for `Problem.which`: `Skip.id` of a `Stuck` and `Bad.id` of a `BadSnapshot`, which the engine
+  keeps to itself. Two damaged snapshots look the same without it, and `Pass` could go to the wrong one.
+- The examples that nobody has touched, for which `seam.examples` stands in.
 
 Before the first build with sync, the app also needs the library in its bundle and, with Apple's hardened runtime, the
 entitlement `com.apple.security.device.camera`. `releases/archive.sh` and the release checks refuse an app with entitlements
@@ -1093,6 +1114,8 @@ A proposal. What the page of sync says is in `core/sync_words.blood`, and the ma
 | Nothing found | Nothing under this number yet. Check the number, or start on your first device. Nothing was made or changed. | Unter dieser Nummer ist noch nichts. Prüfe die Nummer, oder fang auf deinem ersten Gerät an. Es wurde nichts angelegt oder geändert. |
 | Typing mistake | One character is wrong or two are swapped. Compare it with your number once more. | Ein Zeichen ist falsch oder zwei sind vertauscht. Vergleiche es nochmals mit deiner Nummer. |
 | Joining | This Mac has 42 to-dos, the other devices have 120. Zonu keeps them all. | Auf diesem Mac sind 42 To-dos, auf den anderen Geräten 120. Zonu behält alle. |
+| Joining, nothing there yet | There are no to-dos under this number yet. This Mac has 42 to-dos. If you join, they are encrypted and uploaded under this number, and every device that has it gets them. | Unter dieser Nummer sind noch keine To-dos. Auf diesem Mac: 42 To-dos. Wenn du verbindest, werden sie verschlüsselt unter dieser Nummer hochgeladen, und jedes Gerät mit ihr bekommt sie. |
+| Change refused | Since then nothing is sent from this Mac. You can try again, but the server may refuse it again. Nothing is lost either way: your changes stay here, whatever you choose. | Seither wird von diesem Mac nichts mehr gesendet. Du kannst es nochmals versuchen, doch vielleicht lehnt der Server wieder ab. So oder so geht nichts verloren: Deine Änderungen bleiben hier, was immer du wählst. |
 | Restore | This changes your other devices too. What they add later still arrives. | Das ändert auch deine anderen Geräte. Was dort noch dazukommt, trifft trotzdem ein. |
 | Changed while Zonu wasn't looking | Your to-dos were changed outside of Zonu: 3 new, 1 changed, 42 deleted. Should your other devices get that too? | Deine To-dos wurden ausserhalb von Zonu geändert: 3 neu, 1 geändert, 42 gelöscht. Sollen deine anderen Geräte das übernehmen? |
 | The two buttons | Send these changes · Get everything back | Änderungen übernehmen · Alles zurückholen |
