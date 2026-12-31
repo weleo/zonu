@@ -1,6 +1,8 @@
-// Two things about Quick Add that the toolkit can't do: round corners, and noticing that its keys are taken.
+// The corners of Quick Add and the parts of keyboard shortcuts that need the Mac.
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
+
+void zonu_wake(void);
 
 // Round the panel when it gets the keyboard and refresh its shadow whenever it changes size.
 // `title` is what its window is called.
@@ -25,4 +27,111 @@ uint32_t zonu_key_taken(uint32_t key, uint32_t mods) {
                                           kEventHotKeyExclusive, &mine);
     if (mine) UnregisterEventHotKey(mine);
     return answer == eventHotKeyExistsErr;
+}
+
+// Carbon registers a position. Keep the same character as the window when the keyboard changes.
+uint32_t zonu_keys_layout_changed(void) {
+    static BOOL listening, changed;
+    if (!listening) {
+        listening = YES;
+        [NSDistributedNotificationCenter.defaultCenter addObserverForName:(__bridge NSString *)kTISNotifySelectedKeyboardInputSourceChanged
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *) {
+                changed = YES;
+                zonu_wake();
+            }];
+    }
+    BOOL result = changed;
+    changed = NO;
+    return result;
+}
+
+static const unichar named[128] = {
+    [kVK_Escape] = 27, [kVK_Delete] = '\b', [kVK_Return] = '\r', [kVK_Space] = ' ',
+    [kVK_UpArrow] = 0x2191, [kVK_DownArrow] = 0x2193, [kVK_LeftArrow] = 0x2190, [kVK_RightArrow] = 0x2192,
+    [kVK_F1] = NSF1FunctionKey, [kVK_F2] = NSF2FunctionKey, [kVK_F3] = NSF3FunctionKey,
+    [kVK_F4] = NSF4FunctionKey, [kVK_F5] = NSF5FunctionKey, [kVK_F6] = NSF6FunctionKey,
+    [kVK_F7] = NSF7FunctionKey, [kVK_F8] = NSF8FunctionKey, [kVK_F9] = NSF9FunctionKey,
+    [kVK_F10] = NSF10FunctionKey, [kVK_F11] = NSF11FunctionKey, [kVK_F12] = NSF12FunctionKey
+};
+
+uint32_t zonu_keys_code(uint32_t ch) {
+    for (unsigned i = 0; i < 128; i++) if (named[i] == ch) return i;
+    TISInputSourceRef source = TISCopyCurrentKeyboardLayoutInputSource();
+    if (!source) return UINT32_MAX;
+    CFDataRef data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
+    const UCKeyboardLayout *layout = data ? (const void *)CFDataGetBytePtr(data) : NULL;
+    uint32_t result = UINT32_MAX;
+    UInt32 type = LMGetKbdType();
+    if (layout) for (unsigned i = 0; i < 128; i++) {
+        UInt32 state = 0;
+        UniCharCount count = 0;
+        UniChar text[4];
+        if (UCKeyTranslate(layout, i, kUCKeyActionDown, 0, type, kUCKeyTranslateNoDeadKeysMask,
+                           &state, 4, &count, text) == noErr && count == 1 && text[0] == ch) {
+            result = i;
+            break;
+        }
+    }
+    CFRelease(source);
+    return result;
+}
+
+// While Blood's view has focus it dispatches keys straight to the menus. A temporary first
+// responder beside it lets AppKit see the next key first. It takes no space or mouse events.
+@interface ZonuRecorder : NSView
+@end
+@implementation ZonuRecorder
+- (BOOL)acceptsFirstResponder { return YES; }
+@end
+
+static ZonuRecorder *recorder;
+static __weak NSResponder *previous;
+static uint32_t recorded;
+static uint64_t modifiers;
+
+void zonu_keys_record(uint32_t on) {
+    static id monitor;
+    if (!on) {
+        if (monitor) [NSEvent removeMonitor:monitor];
+        monitor = nil;
+        if (recorder && recorder.window.firstResponder == recorder) [recorder.window makeFirstResponder:previous];
+        [recorder removeFromSuperview];
+        recorder = nil;
+        recorded = 0;
+        return;
+    }
+    if (monitor) return;
+    NSWindow *window = NSApp.keyWindow;
+    // Only Settings has a toolbar and no minimise button (mac/title.m).
+    if (!window.toolbar || (window.styleMask & NSWindowStyleMaskMiniaturizable)) {
+        recorded = 27;
+        return;
+    }
+    previous = window.firstResponder;
+    recorder = [ZonuRecorder new];
+    [window.contentView addSubview:recorder];
+    [window makeFirstResponder:recorder];
+    monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {
+        if (!recorder.window.keyWindow || e.window != recorder.window || e.window.firstResponder != recorder) return e;
+        if (recorded || e.isARepeat) return nil;
+        NSEventModifierFlags flags = e.modifierFlags;
+        modifiers = (flags & NSEventModifierFlagCommand ? 1 : 0) | (flags & NSEventModifierFlagShift ? 2 : 0)
+                  | (flags & NSEventModifierFlagOption ? 4 : 0) | (flags & NSEventModifierFlagControl ? 8 : 0);
+        recorded = e.keyCode < 128 ? named[e.keyCode] : 0;
+        if (!recorded) {
+            NSString *base = [e charactersByApplyingModifiers:0].lowercaseString;
+            unichar c = base.length == 1 ? [base characterAtIndex:0] : 0;
+            recorded = c >= 32 && c < 0xf700 && !CFStringIsSurrogateHighCharacter(c) && !CFStringIsSurrogateLowCharacter(c) ? c : 27;
+        }
+        zonu_wake();
+        return nil;
+    }];
+}
+
+uint32_t zonu_keys_recorded(uint64_t *mods) {
+    BOOL lost = recorder && (!recorder.window.keyWindow || recorder.window.firstResponder != recorder);
+    *mods = lost || recorded == 27 ? 0 : modifiers;
+    uint32_t result = lost ? 27 : recorded;
+    recorded = 0;
+    return result;
 }

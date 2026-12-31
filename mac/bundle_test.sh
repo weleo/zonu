@@ -89,6 +89,7 @@ scheme=CFBundleURLTypes.0.CFBundleURLSchemes.0
 for part in LICENSE THIRD_PARTY_NOTICES.md; do cmp -s $part "$app/Contents/Resources/$part" || fail "no $part in the app"; done
 [ "$(key "$app" CFBundleIdentifier) $(key "$app" CFBundleShortVersionString) $(key "$app" CFBundleVersion) $(key "$app" ZonuVersion)" = \
   "nu.zo.app.nightly 0.2.0 42 0.2.0-nightly.20261230+abc1234" ] || fail "wrong Info.plist"
+[ "$(key out/two/Zonu.app ZonuServicePort) $(key "$app" ZonuServicePort)" = "nu.zo.app nu.zo.app.nightly" ] || fail "wrong service ports"
 [ "$(LC_ALL=C ls -A out/one) / $(LC_ALL=C ls -A out/two)" = "Zonu Nightly.app
 Zonu-Nightly.dmg / Zonu.app
 Zonu.dmg" ] || fail "something else in ZONU_OUT"
