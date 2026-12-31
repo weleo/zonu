@@ -75,6 +75,11 @@ like keyboard input. AppKit sends hit tests and focus queries straight to the to
 draw, that instance gets a subclass with no extra storage that forwards those two methods and the child list.
 When updating the toolkit, check the view class and node layout and run `./tools/access.sh` on a Mac.
 
+`core/markdown.blood` reads the Markdown of a note and knows nothing about macOS or drawing. After a change it reads only
+the lines that changed, and those after them while code blocks open or close. `core/markdown_edit.blood` holds the
+formatting commands. Their keys in `core/keys.blood` are shared by both menus, the note and Settings. The saved note is always the plain
+text. Which addresses may be opened is decided in `goes` alone.
+
 For an open note, `view/note_access.blood` uses the editor's wrapping and character widths. It maps graphemes
 to UTF-16 offsets for AppKit. `mac/access_text.m` answers queries about lines, ranges and screen positions from
 that snapshot, including soft wraps and an empty line after a final newline.
