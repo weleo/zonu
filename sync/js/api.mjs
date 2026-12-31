@@ -38,8 +38,8 @@ export function page(records, offset, skip, ackCount, limit = MAX_RECORDS) {
   return { records: selected, more: false }
 }
 
-export function response({ head, acks, records, more, floor, snapshot }) {
-  const w = new Writer().u(head).u(acks.length)
+export function response({ epoch, head, acks, records, more, floor, snapshot }) {
+  const w = new Writer().id(epoch).u(head).u(acks.length)
   for (const seq of acks) w.u(seq)
   w.u(records.length)
   for (const rec of records) writeRecord(w.u(rec.seq), rec)
@@ -50,6 +50,7 @@ export function response({ head, acks, records, more, floor, snapshot }) {
 
 export const parseResponse = (data, since) => read(data, r => {
   check(data.length <= MAX_BYTES)
+  const epoch = r.id()
   const head = r.u()
   const acks = r.list(r => r.u(), MAX_RECORDS)
   let prev = BigInt(since)
@@ -63,7 +64,7 @@ export const parseResponse = (data, since) => read(data, r => {
   const floor = r.u()
   check(head >= since && head >= floor && acks.every(seq => seq > 0n && seq <= head))
   check(!more || (records.length && prev < head))
-  const result = { head, acks, records, more, floor }
+  const result = { epoch, head, acks, records, more, floor }
   if (since < floor) {
     check(!acks.length && !records.length && !more)
     result.snapshot = { id: r.id(), count: r.number(MAX_CHUNKS) }

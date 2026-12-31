@@ -14,6 +14,7 @@ function save(file, obj) {
   else writeFileSync(path, data)
 }
 
+const epoch = 'ef'.repeat(16)
 const A = '0102030405060708', B = '1011121314151617'
 const todo = '22'.repeat(16), list = '33'.repeat(16), snap = '44'.repeat(16)
 const secret = '000102030405060708090a0b0c0d0e0f'
@@ -78,13 +79,26 @@ const chunks = [encoded.slice(0,100), encoded.slice(100)].map((slice, index) => 
   return { chunk, bytes }
 })
 const prefix = A+'0103'+todo+'01'
-const badBatches = [hex(bytes)+'00', ...['00','010802','0208010801','01120100','012201ff',
-  '010c','014a03010000','021a01800801'].map(x => prefix+x)]
+const above = hex(new Writer().u(s.MAX_HLC+1n).finish())
+const badBatches = [A+'0103'+todo+above+'010801', hex(bytes)+'00', ...['00','010802','0208010801','01120100','012201ff',
+  '011a00','011a028000','0123','010c','014a03010000','021a01800801'].map(x => prefix+x)]
 for (const x of badBatches) assert.throws(() => s.decodeBatch(raw(x)))
-const singleValue = {hlc:String((1n<<64n)-1n), number:12, payloadBytes:s.MAX_VALUE, bodyBytes:c.MAX_BODY}
+const entry = id => '03'+id+'01080101'+A
+const badStates = ['02'+entry(list)+entry(todo), '02'+entry(todo)+entry(todo),
+  '0103'+todo+'010801'+above+A]
+const badChunks = [snap+'01010100',snap+'00000100',snap+'0081200100']
+for (const x of badStates) assert.throws(()=>s.decodeState(raw(x)))
+for (const x of badChunks) assert.throws(()=>s.decodeChunk(raw(x)))
+const emptyBatch = s.encodeBatch({node:A,ops:[]})
+const emptySlice = s.encodeChunk({id:snap,index:0,count:1,covers:1,slice:raw('')})
+assert.equal(s.decodeBatch(emptyBatch).ops.length,0)
+assert.equal(s.decodeChunk(emptySlice).slice.length,0)
+const reservedBatch = s.encodeBatch({node:A,ops:[op(1,[u(11,1),str(14,'opaque')])]})
+assert.deepEqual(s.encodeBatch(s.decodeBatch(reservedBatch)),reservedBatch)
+const singleValue = {hlc:String(s.MAX_HLC), number:12, payloadBytes:s.MAX_VALUE, bodyBytes:c.MAX_BODY}
 const maxOp = op(singleValue.hlc,[b(12,'61'.repeat(singleValue.payloadBytes))])
 assert.equal(s.encodeBatch({node:A,ops:[maxOp]}).length,singleValue.bodyBytes)
-save('records', { batch, bytes, badBatches, singleValue, entities: s.entities(state), state: encoded,
+save('records', { batch, bytes, badBatches, badStates, badChunks, emptyBatch, emptySlice, reservedBatch, singleValue, entities: s.entities(state), state: encoded,
   digest: await s.digest(state), chunks })
 
 const key = await c.aes(keys.key)
@@ -105,7 +119,14 @@ assert.throws(() => c.bucket(c.MAX_BODY+1))
 const badPadding = ['0100'+'00'.repeat(223)+'01', '0100'+'00'.repeat(480),
   '018000'+'00'.repeat(223), '01ff01'+'00'.repeat(223), '0200'+'00'.repeat(224)]
 for (const x of badPadding) assert.throws(() => c.unpad(raw(x)))
-save('envelope', { key: keys.key, keyId: 0, change, chunk, buckets, badPadding })
+const badEnvelopes = [
+  {kind:1,id:change.id,blob:change.blob.with(0,2)},
+  {kind:1,id:change.id,blob:change.blob.with(1,1)},
+  {kind:2,id:change.id,blob:change.blob},
+  {kind:1,id:todo,blob:change.blob}
+]
+for (const x of badEnvelopes) await assert.rejects(c.open(key,x.kind,x.id,x.blob))
+save('envelope', { badEnvelopes, key: keys.key, keyId: 0, change, chunk, buckets, badPadding })
 
 let last = 0n
 const clock = [{ now: 10 }, { now: 10 }, { now: 8 }, { remote: '1' }, { remote: '6553599' },
@@ -130,7 +151,10 @@ const copiedChildren = [4,6].map(kind => {
   const previous = batch.ops.find(x=>x.kind === kind).id
   return {kind, previous, parent:todo, next:s.nextId(previous), nextParent:s.nextId(todo)}
 })
-save('order', { clock, positions, openEnds:{inserts:10000,first,end}, nextIds, copiedChildren })
+const ceiling = {max:s.MAX_HLC, reject:s.MAX_HLC+1n, badNow:Number((s.MAX_HLC>>16n)+1n)}
+assert.throws(()=>s.tick(0n,ceiling.badNow))
+assert.throws(()=>s.receive(0n,ceiling.reject))
+save('order', { clock, ceiling, positions, openEnds:{inserts:10000,first,end}, nextIds, copiedChildren })
 
 const edit = op(65539,[str(4,'Coffee')])
 const del = op(65538,[u(1,0)])
@@ -161,6 +185,22 @@ await scenario('clock skew',[start,{node:A,...op(1n<<60n,[str(4,'Ahead')])},othe
 await scenario('orphan',[start,{node:A,...op(65537,[u(1,0)],2,list)}])
 const children = batch.ops.filter(x => x.kind >= 4 && x.kind <= 6).map(x => ({node:A,...x}))
 await scenario('deleted to-do retains all fields and children',[start,...children,deleted,other,start])
+const steps = ['Kitchen','Bath'].map((label,n)=>op(2,[born,b(2,todo),b(3,n?'a0':'80'),
+  str(4,label),u(5,0)],4,(n?'66':'55').repeat(16)))
+const original = [start,...steps.map(x=>({node:A,...x}))]
+const fresh = [...base.fields,u(5,0),i(6,123),nil(7),i(8,20000),b(9,'000101'),nil(10),str(12,''),nil(13)]
+function complete(history,node,time,copy) {
+  const state = new Map()
+  for (const event of history) s.apply(state,{node:event.node,ops:[event]})
+  return [{node,...op(time,[i(7,123)])}, ...s.occurrence(state,todo,fresh,copy)
+    .map(write=>({node,...write,hlc:String(time)}))]
+}
+const once = complete(original,A,70000,steps)
+await scenario('two devices complete offline',[...original,...once,...complete(original,B,70000,steps)])
+const again = [...original,...once,{node:A,...op(70001,[nil(7),nil(13)])},
+  {node:A,...op(70001,[u(1,0)],3,s.nextId(todo))},{node:A,...op(70002,[u(1,0)],4,steps[1].id)}]
+await scenario('complete, reopen, remove a step, complete again',
+  [...again,...complete(again,A,70003,steps.slice(0,1))])
 save('merge', cases)
 
 const rec = ({id, kind, blob}) => ({id, kind, blob})
@@ -172,7 +212,7 @@ const replies = [
     {seq:2n,...rec(change)}],more:false,floor:0n},
   {head:3n,acks:[1n,3n,3n],records:[{seq:2n,...rec(change)}],more:false,floor:0n},
   {head:130n,acks:[],records:[],more:false,floor:128n,snapshot:{id:snap,count:2}}
-].map(reply => ({since:0n,reply,bytes:api.response(reply)}))
+].map(x => ({epoch,...x})).map(reply => ({since:0n,reply,bytes:api.response(reply)}))
 for (const x of requests) assert.deepEqual(api.parsePush(x.bytes),x.records)
 for (const x of replies) assert.deepEqual(api.parseResponse(x.bytes,x.since),x.reply)
 const upload = api.upload(chunk)
@@ -181,19 +221,21 @@ assert.deepEqual(api.parseUpload(upload),rec(chunk))
 assert.deepEqual(api.parseCommit(commit),{covers:128n,count:2})
 const errors = [
   {name:'cursor ahead',since:3n,head:2n,status:409,bytes:''},
+  {name:'record id conflict',status:422,bytes:''},
+  {name:'snapshot too large',status:413,bytes:''},
   {name:'deleted',status:410,bytes:''}
 ]
 const pages = [[262144,262144,262144,262144],[262144],[256,256]].map(lengths => {
   const records = lengths.map((n,i) => ({seq:BigInt(i+1),kind:1,id:String(i).repeat(32),blob:new Uint8Array(n)}))
   const page = api.page(records,0,new Set(),0)
-  const bytes = api.response({head:BigInt(lengths.length),acks:[],floor:0n,...page})
+  const bytes = api.response({epoch,head:BigInt(lengths.length),acks:[],floor:0n,...page})
   assert.ok(bytes.length <= api.MAX_BYTES)
   return {lengths, returned:page.records.length, more:page.more, responseLength:bytes.length}
 })
 const badReplies = [
-  {since:1n,bytes:api.response({head:2n,acks:[],records:[],more:false,floor:0n})},
-  {since:0n,bytes:api.response({head:3n,acks:[1n,1n,3n],records:[],more:false,floor:0n})},
-  {since:0n,bytes:api.response({head:3n,acks:[],records:[{seq:2n,...rec(change)}],more:true,floor:0n})}
+  {since:1n,bytes:api.response({epoch,head:2n,acks:[],records:[],more:false,floor:0n})},
+  {since:0n,bytes:api.response({epoch,head:3n,acks:[1n,1n,3n],records:[],more:false,floor:0n})},
+  {since:0n,bytes:api.response({epoch,head:3n,acks:[],records:[{seq:2n,...rec(change)}],more:true,floor:0n})}
 ]
 for (const x of badReplies) assert.throws(()=>api.parseResponse(x.bytes,x.since), /sequence gap/)
 save('api', { requests, replies, badReplies, errors, pages, uploadAndDownload:{record:rec(chunk),bytes:upload},

@@ -1,5 +1,6 @@
 import { hash } from '../js/crypto.mjs'
-import { MAX, utf8 } from '../js/wire.mjs'
+import { createHash } from 'node:crypto'
+import { MAX, utf8, id } from '../js/wire.mjs'
 import * as api from '../js/api.mjs'
 import { MemoryStore } from './store.mjs'
 
@@ -14,7 +15,7 @@ const empty = () => new Response(null, { status: 204 })
 const binary = bytes => new Response(bytes, {
   headers: { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' }
 })
-const fresh = () => ({ head: 0n, floor: 0n, ids: new Map(), log: [], used: 0 })
+const fresh = () => ({ epoch:'0'.repeat(32), head: 0n, floor: 0n, ids: new Map(), log: [], used: 0 })
 const size = record => record.blob.length + 16
 const same = (a, b) => a.id === b.id && a.blob.length === b.blob.length &&
   a.blob.every((x, i) => x === b.blob[i])
@@ -73,30 +74,33 @@ function cursor(url) {
 function sync(book, since, pushed, limits, save) {
   if (since > book.head) fail(409)
   if (since < book.floor) return binary(api.response({
-    head: book.head, floor: book.floor, acks: [], records: [], more: false,
+    epoch:book.epoch, head: book.head, floor: book.floor, acks: [], records: [], more: false,
     snapshot: { id: book.snapshot.id, count: book.snapshot.chunks.size }
   }))
 
   const next = pushed.length ? { ...book, ids: new Map(book.ids), log: book.log.slice() } : book
+  if (pushed.length && next.epoch === '0'.repeat(32)) next.epoch = id()
   const skip = new Set()
   const acks = []
   for (const record of pushed) {
-    let seq = next.ids.get(record.id)
+    const digest = createHash('sha256').update(record.blob).digest('hex')
+    const receipt = next.ids.get(record.id)
+    let seq = receipt?.seq
     if (!seq) {
       seq = ++next.head
-      next.used += size(record) + 8
+      next.used += size(record) + 40
       if (next.used > limits.quota) fail(507)
-      next.ids.set(record.id, seq)
+      next.ids.set(record.id, {seq,digest})
       next.log.push({ ...record, seq })
-    } else if (seq > next.floor && !same(next.log[Number(seq - next.floor - 1n)], record)) {
-      fail(409)
+    } else if (receipt.digest !== digest) {
+      fail(422)
     }
     skip.add(seq)
     acks.push(seq)
   }
 
   const page = api.page(next.log, Number(since - next.floor), skip, acks.length, limits.records)
-  const result = binary(api.response({ head: next.head, floor: next.floor, acks, ...page }))
+  const result = binary(api.response({ epoch:next.epoch, head: next.head, floor: next.floor, acks, ...page }))
   if (next.head !== book.head) save(next)
   return result
 }
@@ -113,8 +117,8 @@ function expire(book, now) {
     let end = 1
     while (book.receipts[end]?.expires <= now) end++
     const through = book.receipts[end - 1].through
-    const ids = new Map([...book.ids].filter(([, seq]) => seq > through))
-    next = { ...next, ids, used: book.used - (book.ids.size - ids.size) * 24,
+    const ids = new Map([...book.ids].filter(([, receipt]) => receipt.seq > through))
+    next = { ...next, ids, used: book.used - (book.ids.size - ids.size) * 56,
       receipts: book.receipts.slice(end) }
   }
   return next
@@ -135,6 +139,7 @@ function stage(book, id, index, record, limits, save, now) {
     if (!same(chunks.get(index), record)) fail(409)
     return empty()
   }
+  if ((upload?.used ?? 0) + size(record) > limits.quota) fail(413)
   let total = size(record)
   for (const item of pending.values()) total += item.used
   if (total > limits.quota) fail(507)
@@ -152,18 +157,20 @@ function publish(book, id, { covers, count }, limits, save, now) {
   const upload = pending.get(id)
   if (!upload) fail(409)
   pending.delete(id)
-  if (covers <= book.floor) {
+  if (covers < book.floor) {
     save({ ...book, pending })
     fail(409)
   }
   if (covers > book.head || upload.chunks.size !== count) fail(409)
   for (let n = 0; n < count; n++) if (!upload.chunks.has(n)) fail(409)
+  if (upload.used > limits.quota) fail(413)
   let used = book.used + upload.used
   if (book.snapshot) for (const rec of book.snapshot.chunks.values()) used -= size(rec)
   const drop = Number(covers - book.floor)
   for (let n = 0; n < drop; n++) used -= book.log[n].blob.length
   if (used > limits.quota) fail(507)
-  const receipts = [...(book.receipts ?? []), { through: covers, expires: now + limits.receiptMs }]
+  const receipts = [...(book.receipts ?? [])]
+  if (drop) receipts.push({ through: covers, expires: now + limits.receiptMs })
   save({ ...book, used, receipts, log: book.log.slice(drop), floor: covers,
     snapshot: { id, chunks: upload.chunks }, pending })
   return empty()
@@ -260,11 +267,13 @@ export function handler({ store = new MemoryStore(), now = Date.now, ...options 
         return events(listeners, name, cursor(url), () => load().head, request.signal, limits.heartbeat)
       const book = load()
       if (method === 'DELETE' && path === '/v1/book') {
+        if (!book.head && !book.pending?.size && !book.snapshot) return empty()
         store.save(name, { deleted: true })
         notify(null)
         return empty()
       }
       const save = next => {
+        if (next.epoch === '0'.repeat(32)) next.epoch = id()
         store.save(name, next)
         if (next.head > book.head) notify(next.head)
       }

@@ -267,11 +267,12 @@ test('local-only fields never leave a client, future entities survive compaction
 })
 
 test('a skipped record advances the cursor but cannot be compacted away', async () => {
+  const itemEpoch = id()
   const record = {seq:1n,kind:19,id:id(),blob:random(256)}
   const transport = async url => {
     const since = new URL(url).searchParams.get('since')
     const records = since === '0' ? [record] : []
-    return new Response(response({head:1n,acks:[],records,more:false,floor:0n}),
+    return new Response(response({epoch:itemEpoch,head:1n,acks:[],records,more:false,floor:0n}),
       { headers:{ Date:new Date().toUTCString() } })
   }
   const a = await Client.create('http://127.0.0.1',random(16),{transport})

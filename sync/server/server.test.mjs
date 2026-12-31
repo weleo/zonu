@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { id, random } from '../js/wire.mjs'
-import { derive } from '../js/crypto.mjs'
+import { derive, hash } from '../js/crypto.mjs'
 import * as api from '../js/api.mjs'
 import { MemoryStore, FileStore } from './store.mjs'
 import { handler } from './handler.mjs'
@@ -41,7 +41,7 @@ test('lost response, duplicate in request, conflicts and paginated cursor', asyn
   assert.equal(next.more, false)
   assert.equal((await send('/v1/sync?since=5',api.push([]))).status,409)
   a.blob[0] = 3
-  assert.equal((await send(route, api.push([record(),a]))).status,409)
+  assert.equal((await send(route, api.push([record(),a]))).status,422)
   assert.equal((await round(send)).head,4n)
 })
 
@@ -70,7 +70,8 @@ test('only token hash and opaque data reach storage, books isolated', async () =
   await round(send,[a])
   assert.deepEqual([...store.books.keys()], [keys.book])
   assert.deepEqual(store.load(keys.book), {
-    head:1n, floor:0n, ids:new Map([[a.id,1n]]), log:[{...a, seq:1n}], used:280
+    epoch:store.load(keys.book).epoch, head:1n, floor:0n,
+    ids:new Map([[a.id,{seq:1n,digest:await hash(a.blob)}]]), log:[{...a, seq:1n}], used:312
   })
   const other = await send(route,api.push([]),'POST','Bearer '+'A'.repeat(43))
   assert.equal(api.parseResponse(await other.bytes(),0n).head,0n)
@@ -136,7 +137,7 @@ test('reject malformed bodies, over-limit counts, sizes and quota atomically', a
   await round(send,[record()])
   const path = '/v1/snapshots/'+id()+'/'
   for (const n of [0,1]) assert.equal((await send(path+n,api.upload(record(2)),'PUT')).status,204)
-  assert.equal((await send(path+2,api.upload(record(2)),'PUT')).status,507)
+  assert.equal((await send(path+2,api.upload(record(2)),'PUT')).status,413)
   assert.equal((await send(path+'commit',api.commit(1,2))).status,507)
   assert.equal((await round(send)).records.length,1)
 })
@@ -160,7 +161,7 @@ test('1 MiB pull limit includes response framing and permits progress', async ()
   for (let n=0; n<4; n++) await round(send,[record(1,262144)],BigInt(n))
   const res = await send(route,api.push([]))
   const bytes = await res.bytes()
-  assert.equal(bytes.length,786500)
+  assert.equal(bytes.length,786516)
   assert.ok(bytes.length <= api.MAX_BYTES)
   const page = api.parseResponse(bytes,0n)
   assert.equal(page.more,true)
@@ -174,7 +175,7 @@ test('independent staging, expiry and receipt lifetime start at the right transi
   let time = 0
   const day = 86400000
   const store = new MemoryStore()
-  const send = setup({store,now:()=>time,quota:600})
+  const send = setup({store,now:()=>time,quota:650})
   const a = record()
   await round(send,[a])
   time += 31 * day
@@ -189,12 +190,12 @@ test('independent staging, expiry and receipt lifetime start at the right transi
   time++
   assert.equal((await send(expired+'commit',api.commit(1,1))).status,409)
   assert.equal((await send(good+'commit',api.commit(1,1))).status,204)
-  assert.equal(store.load(keys.book).used,296)
+  assert.equal(store.load(keys.book).used,328)
   time += 30*day - 1
   assert.deepEqual((await round(send,[a],1n)).acks,[1n])
   time++
   assert.deepEqual((await round(send,[a],1n)).acks,[2n])
-  assert.equal(store.load(keys.book).used,552)
+  assert.equal(store.load(keys.book).used,584)
 })
 
 test('higher snapshot wins in either commit order', async () => {

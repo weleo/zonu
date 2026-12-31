@@ -1,16 +1,23 @@
-import { check, Writer, read, raw, hex, text, MAX, id as randomId } from './wire.mjs'
+import { check, Writer, read, raw, hex, text, id as randomId } from './wire.mjs'
 import { hash } from './crypto.mjs'
 
 export const INBOX = '0'.repeat(31) + '1'
+export const MAX_HLC = 0xbfffffffffffffffn
 export const MAX_VALUE = 262069 // one byte field key, ten byte HLC
+
+function clock(value) {
+  const hlc = BigInt(value)
+  check(hlc >= 0n && hlc <= MAX_HLC, 'HLC outside v1 range')
+  return hlc
+}
 
 export function tick(last, now = Date.now()) {
   const wall = BigInt(now) << 16n
   const next = wall > last ? wall : last + 1n
-  check(wall >= 0n && next <= MAX)
-  return next
+  clock(wall)
+  return clock(next)
 }
-export const receive = (last, remote) => last > BigInt(remote) ? last : BigInt(remote)
+export const receive = (last, remote) => last > clock(remote) ? last : BigInt(remote)
 export const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0
 
 // Count in 32-bit big-endian blocks. Keep saturated blocks unchanged.
@@ -91,7 +98,7 @@ function payload(w, f) {
   return w
 }
 
-function valueOrder(a, b) {
+export function valueOrder(a, b) {
   if (a.wire !== b.wire) return compare(a.wire === 3 ? -1 : a.wire, b.wire === 3 ? -1 : b.wire)
   if (a.value === b.value) return 0
   return compare(hex(payload(new Writer(), a).finish()), hex(payload(new Writer(), b).finish()))
@@ -101,7 +108,7 @@ function writeEntity(w, entity, stamped) {
   const { kind, id, fields } = entity
   check(fields.length)
   w.byte(kind).id(id)
-  if (!stamped) w.u(entity.hlc)
+  if (!stamped) w.u(clock(entity.hlc))
   w.u(fields.length)
   let last = 0
   for (const f of fields) {
@@ -110,14 +117,14 @@ function writeEntity(w, entity, stamped) {
     last = f.number
     w.u(f.number * 8 + f.wire)
     payload(w, f)
-    if (stamped) w.u(f.hlc).id(f.node, 8)
+    if (stamped) w.u(clock(f.hlc)).id(f.node, 8)
   }
 }
 
 function readEntity(r, stamped) {
   const kind = r.byte()
   const entity = { kind, id: r.id() }
-  if (!stamped) entity.hlc = String(r.u())
+  if (!stamped) entity.hlc = String(clock(r.u()))
   let last = 0
   entity.fields = r.list(() => {
     const key = r.number(0xffffffff)
@@ -129,7 +136,7 @@ function readEntity(r, stamped) {
       wire === 2 ? hex(r.bytes()) : null
     const f = { number, wire, value }
     validate(kind, f)
-    if (stamped) Object.assign(f, { hlc: String(r.u()), node: r.id(8) })
+    if (stamped) Object.assign(f, { hlc: String(clock(r.u())), node: r.id(8) })
     return f
   })
   check(entity.fields.length)
@@ -218,3 +225,30 @@ export const decodeChunk = data => read(data, r => {
   check(index < count)
   return { id, index, count, covers: r.u(), slice: r.bytes() }
 })
+
+// The caller supplies all synced fields of the new occurrence and the children
+// to copy (source IDs, with their new values). Parent references are derived.
+export function occurrence(state, previous, fields, children) {
+  const linked = state.get(3 + previous)?.fields.get(13)?.value
+  const alive = key => state.get(key)?.fields.get(1)?.value === '1'
+  const id = nextId(previous, linked, candidate => alive(3 + candidate))
+  const ref = (number, value) => ({ number, wire:2, value })
+  const expected = [1,2,3,4,5,6,7,8,9,10,12,13]
+  check(fields.length === expected.length && fields.every((f,i) => f.number === expected[i]))
+  const writes = [{ kind:3, id:previous, fields:[ref(13,id)] }, { kind:3, id, fields }]
+  const keep = new Set()
+  for (const source of children) {
+    const kind = source.kind
+    check(kind >= 4 && kind <= 6)
+    const childId = nextId(source.id, null, candidate =>
+      alive(kind + candidate) && state.get(kind + candidate).fields.get(2)?.value !== id)
+    keep.add(kind + childId)
+    writes.push({ kind, id:childId, fields:source.fields.map(f => f.number === 2 ? ref(2,id) : f) })
+  }
+  for (const entity of state.values()) {
+    if (entity.kind < 4 || entity.kind > 6 || entity.fields.get(2)?.value !== id) continue
+    if (!keep.has(keyOf(entity))) writes.push({ kind:entity.kind, id:entity.id,
+      fields:[{ number:1, wire:0, value:'0' }] })
+  }
+  return writes
+}
