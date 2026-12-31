@@ -1210,10 +1210,16 @@ and file stores for one process. `neon.mjs` sends a parameterised SQL statement 
 adapter can call the same function. Sequence numbers travel as decimal strings even past JavaScript's exact number range.
 
 `server/001-sync.sql` takes a transaction lock for that book, even when it doesn't exist yet. Different books can proceed
-independently. Indexes find a receipt by id and a page by sequence. A rejected push rolls back as a whole. A snapshot
-commit checks the epoch and prior snapshot, replaces the parts and compacts the log together. A stale commit drops only
-its own staging. Deletion cascades to records and parts and leaves just the hash in `zonu.retired`. Expired staging and
-receipts are reclaimed on next access. A partially uploaded snapshot can still occupy its allowance for a day.
+independently. Indexes find a receipt by id and a page by sequence. A rejected push rolls back as a whole. Deletion
+cascades to receipts, payloads and parts and leaves just the hash in `zonu.retired`. Expired staging and receipts are
+reclaimed on next access. A partially uploaded snapshot can still occupy its allowance for a day.
+
+Each PUT stores one part. Commit checks the epoch, prior snapshot and up to 4,096 part numbers, then promotes the upload
+in place. A stale commit drops only its own staging. In the same transaction Postgres deletes the covered payloads
+and marks just the last covered receipt with the expiry for that whole prefix. Replacing a snapshot at the same floor
+leaves the deadline alone. At 64 MiB, even the smallest changes (256 bytes plus a 56-byte receipt) give at most 215,092
+live payloads. The Function allows 20 seconds for this Neon request and 10 seconds for other requests. That leaves
+5 seconds for the Redis limit check and 5 for transport before the Mac's 30-second timeout.
 
 The calculations for other hosts are in the
 [history of this page](https://github.com/weleo/zonu/blob/4156fdfede2195ea3f9a21db0949255997536f8d/docs/sync.md#hosting-and-cost).
@@ -1248,9 +1254,15 @@ client suites run against the reference server and through the Function. The dou
 Neon's raw text rows and Upstash's REST results and split event frames. They use the local transactions in place of
 Postgres and model the rate scripts in memory. **They don't execute SQL or Lua.**
 
-In review the same code also ran against a local Postgres 18.4 and Redis 7.2, with a runtime role that may only call `zonu.run`.
-The Blood sync tests passed. Over 100,000 random operations gave the same answers as the reference store. Racing first writes, publications
-and deletions over up to 64 connections lost nothing and left no gaps. A push into a book with 400,000 receipts took about 1 ms.
+The original schema and scripts also ran against local Postgres 18.4 and Redis 7.2 in review. Over 100,000 random operations
+gave the same answers as the reference store. Racing first writes, publications and deletions over up to 64 connections
+lost nothing and left no gaps. A push into a book with 400,000 receipts took about 1 ms.
+
+With separate payloads and renewable leases, all 80 Blood sync tests passed locally through the Function using the same
+database versions and a role that may only call `zonu.run`. Another 21,448 operations matched the reference store.
+In 20 races over 48 database connections, one snapshot won each time and all concurrent edits arrived once.
+Two local instances handled 32 rapid reconnects. Eight listeners kept their places past the first expiry, a ninth
+was refused and all eight received the next change. Closing them released all places and subscriptions.
 
 - In 100 edits of a star, both servers took **2 requests and 1,692 bytes per edit** on average over loopback HTTP/1.1.
   One writer pushed, one listening device received the event and pulled. Three warm sockets including the stream.
@@ -1265,6 +1277,22 @@ and deletions over up to 64 connections lost nothing and left no gaps. A push in
   a delete during admission, a wake-up during a head read, oversized and streaming bodies, a near-1 MiB push and
   paged pull, a 262,144-byte part, token rotation, spoofed addresses, full quotas and provider failures.
 
+### Time a full snapshot
+
+After deployment, use a **scratch sync host with its own stores** and the trial limits. From the repository root run
+
+    node sync/bench/snapshot.mjs --scratch https://SCRATCH-SYNC-HOST
+
+The script generates its own token and uses the public API. It makes about 5,000 requests and sends about 90 MiB.
+It fills the book, checks that one more change gets 507 and uploads 4,096 parts of 8 KiB each. It times just the
+commit and an identical retry over HTTP, then verifies the floor, the first receipt and the last part. It requests
+deletion on exit, including on Ctrl-C. The permanent deletion mark remains. Hosted runs incur usage.
+
+On local Postgres 18.4 the median commit of 215,092 changes fell from 1,436 ms to 100 ms over three runs of each
+schema. Filling the book in batches of 256 took 3.57 seconds instead of 2.98. These are direct database timings.
+The HTTP script took 100 ms for the commit and 1 ms for the retry over loopback with local Postgres and Redis.
+Repeat it on the intended Neon size to measure the hosted path.
+
 ### Restore with the service stopped
 
 1. Stop requests, drain writes and end all streams. Export all hashes in `zonu.retired` from the latest primary
@@ -1278,8 +1306,7 @@ and deletions over up to 64 connections lost nothing and left no gaps. A push in
 ### Before a public server
 
 - On a scratch Neon branch run the migration and `sync/server/testing/transactions.sql` with errors fatal. The trial rolls back.
-  Try a restore with a newer deletion mark and check the largest SQL request and reply. Measure a snapshot that clears a full
-  book: 210,000 changes took 2.5 seconds on a Mac. The Function gives up after 10, and the smallest Neon size is slower.
+  Try a restore with a newer deletion mark, check the largest SQL request and reply and [time a full snapshot](#time-a-full-snapshot).
 - On Vercel, disconnect and reconnect more than eight times within 45 seconds. Check that places are returned promptly
   and an active stream still holds both places after several renewals.
 - On the actual hosts check proxy headers, route rewrites, cancellation, the Redis scripts and subscription lifetime,
