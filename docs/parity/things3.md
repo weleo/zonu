@@ -23,7 +23,7 @@ where Zonu is going, this one is newer.
 
 - [Scorecard](#scorecard)
 - [How to read the tables](#how-to-read-the-tables)
-- [Decisions to make first](#decisions-to-make-first)
+- [Decisions](#decisions)
 - The tables: [Lists and views](#lists-and-views) · [Areas, projects, headings and tags](#areas-projects-headings-and-tags) · [To-dos, dates and repeats](#to-dos-dates-and-repeats) · [Quick Entry, navigation and windows](#quick-entry-navigation-and-windows) · [Keyboard shortcuts](#keyboard-shortcuts) · [Automation and system integration](#automation-and-system-integration) · [Settings, appearance, import, export and print](#settings-appearance-import-export-and-print) · [iPhone, iPad, Watch and Vision](#iphone-ipad-watch-and-vision)
 - [Where Zonu has more](#where-zonu-has-more)
 - [Candidates to leave out](#candidates-to-leave-out)
@@ -77,23 +77,23 @@ developed with ad hoc signing, though macOS may ask for permission again after a
 
 Code is named as `file:line`, as it was at the commit above.
 
-## Decisions to make first
+## Decisions
 
-These change what several chunks build. Each has a recommendation; none is decided.
+These change what several chunks build. Decisions 1 to 10 were taken on 31 December 2026. Decision 11 is open.
 
-| # | Question | Recommendation | Why |
+| # | Question | Decision | Why |
 | --- | --- | --- | --- |
 | 1 | Zonu has one date, `due`. Things has two: When (the day to start) and Deadline (the day it must be done). Which of them is `due`? | `due` stays the **Deadline**, and a new field holds When. A to-do that is due today still appears in Today, as a Deadline does in Things | [data-format.md](../data-format.md) promises that a saved field never changes its meaning, and the sync format can't change one either. Version 0.3.0 keeps showing existing to-dos correctly. An item in the Edit menu can turn the due dates of the picked to-dos into start dates for whoever used them that way |
-| 2 | Six of Zonu's shortcuts mean something else in Things: ⌘1 and ⌘2 (sidebar; there Inbox and Today), ⌘D (complete; there duplicate), ⌘E (mail; there This Evening), ⌘L (new list; there Show in Project), ⇧⌘C (copy the list; there a new checklist item) | Take the keys of Things as the default set, keep today's as a second set called Classic in Settings → Shortcuts, and let single keys be changed | Parity of the hands is the point of the exercise. One table of keys ([chunk 01](#the-chunks)) makes both sets and changeable keys cheap: today the keys are written in three files. ⌘D then does nothing until duplicating exists, so that an old habit doesn't make copies. ⌘3, which [parity.md](../parity.md) keeps for a mini window, goes to Upcoming. [Keys that collide](#keys-that-collide) has all thirteen cases |
-| 3 | A to-do opens in a panel at the right. In Things it opens in place, inside the list | Open in place ([chunk 13](#the-chunks)). Files and comments, which Things doesn't have, move into the opened to-do. The panel goes | Opening in place is the centre of how Things feels, and a narrow window ([chunk 26](#the-chunks)) has no room for a panel |
+| 2 | Six of Zonu's shortcuts mean something else in Things: ⌘1 and ⌘2 (sidebar; there Inbox and Today), ⌘D (complete; there duplicate), ⌘E (mail; there This Evening), ⌘L (new list; there Show in Project), ⇧⌘C (copy the list; there a new checklist item) | The keys of Things are the default set. Today's stay as a second set called Classic in Settings → Shortcuts, and single keys can be changed | Parity of the hands is the point of the exercise. One table of keys ([chunk 01](#the-chunks)) makes both sets and changeable keys cheap: today the keys are written in three files. ⌘D then does nothing until duplicating exists, so that an old habit doesn't make copies. ⌘3, which [parity.md](../parity.md) keeps for a mini window, goes to Upcoming. [Keys that collide](#keys-that-collide) has all thirteen cases |
+| 3 | A to-do opens in a panel at the right. In Things it opens in place, inside the list | The to-do opens in place ([chunk 13](#the-chunks)). Files and comments, which Things doesn't have, move into the opened to-do. The panel goes | Opening in place is the centre of how Things feels, and a narrow window ([chunk 26](#the-chunks)) has no room for a panel |
 | 4 | Folders and lists, or areas and projects? | A folder becomes an area and a list becomes a project that may never be completed. Both keep their place in the saved file | Nothing has to be converted, and 0.3.0 still reads the file. An area needs one thing a folder lacks: to-dos of its own. They live in a list of the area that the sidebar doesn't show |
-| 5 | The star and the Starred list have no counterpart in Things | Keep both as Zonu's own, with Starred hidden until something is starred | It is part of where Zonu comes from, and it costs nothing |
+| 5 | The star and the Starred list have no counterpart in Things | Both stay as Zonu's own, with Starred hidden until something is starred | It is part of where Zonu comes from, and it costs nothing |
 | 6 | `#words` in a title are Zonu's tags. Things has tags as data: named once, nested, on projects and areas too | Tags become data ([chunk 11](#the-chunks)). Typing `#word` in a title stays as the quick way to give one, and the word then leaves the title | Renaming, nesting and inheritance need tags that exist apart from a title |
-| 7 | Zonu reads "tomorrow at 5" in the title. Things reads dates only in its When and Deadline fields | Keep reading the title, and read the same words in the new When and Deadline fields | Reviews name the missing title parsing as a weakness of Things ([PCMag](https://au.pcmag.com/productivity/95231/things-3)) |
-| 8 | Colours. Controls take the Mac's accent colour and dates, links and tags are a fixed blue (`view/look.blood:106`, `:157`). The brief for this work asks for warm neutral grounds and a purple accent | Decide before [chunk 24](#the-chunks): purple for what acts and what Zonu understood (typed dates, found tags), the Mac's accent only where a control belongs to the system | It changes every picture of the app, so it should change once |
-| 9 | Version 0.3.0 opens a newer file, but drops what it doesn't know the next time it saves | Say so in the notes of the first release with new fields, and consider a 0.3.1 that keeps unknown fields | Going back to an older version would otherwise lose start dates, tags and headings without a word. See [Additions to the saved file](#additions-to-the-saved-file) |
-| 10 | Names. Some of Things' names are ordinary words (Inbox, Today, Upcoming, Anytime, Someday, Logbook, Trash, area, project, heading, tag, deadline). Others were coined for it (Magic Plus, Type Travel, Jump Start, Slim Mode, Things Cloud, Mail to Things) | Use the ordinary words. Give the coined ones names of Zonu's own; Quick Add keeps its name | Their names are theirs |
-| 11 | The [candidates to leave out](#candidates-to-leave-out) | Go through the list once | Each is one line |
+| 7 | Zonu reads "tomorrow at 5" in the title. Things reads dates only in its When and Deadline fields | Zonu keeps reading the title, and reads the same words in the new When and Deadline fields | Reviews name the missing title parsing as a weakness of Things ([PCMag](https://au.pcmag.com/productivity/95231/things-3)) |
+| 8 | Colours. Controls take the Mac's accent colour and dates, links and tags are a fixed blue (`view/look.blood:106`, `:157`). The brief for this work asks for warm neutral grounds and a purple accent | Purple for what acts and for what Zonu understood (typed dates, found tags). Controls that belong to the system keep the Mac's accent. [Chunk 24](#the-chunks) applies it | It changes every picture of the app, so it changes once |
+| 9 | Version 0.3.0 opens a newer file, but drops what it doesn't know the next time it saves | From [chunk 02](#the-chunks) on, Zonu keeps the fields it doesn't know and writes them back unchanged. 0.3.0 itself still drops them: whether that gets a note in the release notes or a 0.3.1 that keeps them too is decided at the first release with new fields | Going back to an older version would otherwise lose start dates, tags and headings without a word. See [Additions to the saved file](#additions-to-the-saved-file) |
+| 10 | Names. Some of Things' names are ordinary words (Inbox, Today, Upcoming, Anytime, Someday, Logbook, Trash, area, project, heading, tag, deadline). Others were coined for it (Magic Plus, Type Travel, Jump Start, Slim Mode, Things Cloud, Mail to Things) | Zonu uses the ordinary words. The coined ones get names of Zonu's own; Quick Add keeps its name | Their names are theirs |
+| 11 | The [candidates to leave out](#candidates-to-leave-out) | **Open.** To go through the list once | Each is one line |
 
 ## Lists and views
 
@@ -1677,7 +1677,7 @@ foundations have few rows of their own: they are what the others stand on.
 | # | Chunk | What it delivers | Main files | Depends on | Size | Rows |
 | --- | --- | --- | --- | --- | --- | --- |
 | 01 | **Ground** | The shared lines that every later branch would fight over, written once: C symbols and empty native files in `package.blood`, the two lists of services in `main.blood`, keys per channel in `Info.plist` and `bundle.sh`, lists whose length is part of their type. One table of keys read by the window, the menu and the settings; the key set of Things for what Zonu already does; a second set with today's keys; changeable keys. A block in `core/words.blood` for each chunk. A test that keeps the toolkit out of new files in `core/` | `package.blood:7-8`, `main.blood:58,87`, `mac/Info.plist`, `mac/bundle.sh:109-139`, `mac/bundle_test.sh`, new `core/keys.blood`, `view/window.blood:39-71`, `core/menu.blood:42-97`, `view/settings.blood:197-205`, `core/settings.blood:11-15`, `core/words.blood`, `tools/shot.blood` | Decision 2. Keep the sync entries added in #66 | M | 21 |
-| 02 | **Model** | Every new saved field in one branch, so that the file changes once: start date, evening, someday, canceled, changed-at, tags, headings, the fields of a project and an area, trash, the extended repeat rule, new settings. Repair, backup checks, duplicate and undo know them. Tests with a 0.3.0 file, and for what 0.3.0 does with a new one | `core/model.blood`, `core/mend.blood`, `backups.blood:116-123`, `store_tests.blood`, `core/many.blood` (`Before`, `Removed`), `core/share.blood:138`, `docs/data-format.md` | Decisions 1, 4, 6 | M | 1 |
+| 02 | **Model** | Every new saved field in one branch, so that the file changes once: start date, evening, someday, canceled (also for a subtask), changed-at, tags, headings, the fields of a project (with its reminder) and an area, to-dos in no project that have left the Inbox, trash, the extended repeat rule, repeat templates that stand apart from their copies, new settings. Fields that this Zonu doesn't know are kept and written back (decision 9). Repair, backup checks, duplicate and undo know them. Tests with a 0.3.0 file, and for what 0.3.0 does with a new one | `core/model.blood`, `core/mend.blood`, new `core/keep.blood`, `store.blood`, `backups.blood:116-123`, `store_tests.blood`, `core/many.blood` (`Before`, `Removed`), `core/share.blood:138`, `docs/data-format.md` | Decisions 1, 4, 6, 9 | M | 1 |
 | 03 | **Places** | One function that says which to-do belongs to which list, in place of the five copies of that rule. The new places as stubs: Upcoming, Anytime, Someday, Logbook, Trash, an area's page, and the lists reached by name (Tomorrow, Deadlines, Repeating, All Projects, Logged Projects). Keys ⌘1 to ⌘6 | new `core/places.blood`, `core/app.blood:6-13,388-530`, `core/pick.blood:53`, `core/share.blood:48,663`, `core/counts.blood`, `core/settings.blood:15-46`, `view/symbols.blood`, `view/sidebar.blood`, `core/menu.blood:73-78` | 02 | M | 3 |
 | 04 | **Rows** | A list made of rows of several kinds and heights: to-do, heading, project, date, calendar event, "show more". A slot above the rows for a page header. Dragging, keyboard scrolling and VoiceOver work with it. Row height leaves `core/` | `view/rows.blood`, `view/page.blood:245-400`, `core/pick.blood:321-363`, `core/app.blood:381`, `view/access.blood` | 02. May run beside 03: 03 owns `core/app.blood`, 04 owns `view/rows.blood`, `view/page.blood` and the landing code in `core/pick.blood` | L | 1 |
 | 05 | **Undo** | Undo and redo without a time limit, for every action: also a single completion, a date, a move, subtasks, lists | `core/many.blood`, `core/app.blood:68,541,797`, `core/pick.blood:283-298`, `core/steps.blood`, `core/arrange.blood`, `core/menu.blood` | 02. After 03, because both change `core/app.blood` | M | 1 |
@@ -1688,8 +1688,8 @@ foundations have few rows of their own: they are what the others stand on.
 | --- | --- | --- | --- | --- | --- | --- |
 | 06 | **When and Deadline** | Start date and deadline apart, everywhere. Today's rule, This Evening, to-dos that roll over without turning red, the mark for "new today". One When popover with typed dates, for rows, picks and the opened to-do; a Deadline popover; every date key; days left; a reminder that belongs to the start date | new `core/when.blood`, `view/when.blood`, `core/draft.blood`, `core/quick.blood`, `core/dates.blood`, `core/clock.blood`, `view/page.blood:411-441`, `main.blood:354` | 02, 03 | L | 51 |
 | 07 | **Upcoming, Anytime, Someday** | The three lists with their grouping: days, then months; by area and project; later items folded away. Order by hand in Today and This Evening. The lists reached by name | new `core/upcoming.blood`, `core/anytime.blood`, `core/places.blood`, `view/page.blood` (sections) | 03, 04, 06 | L | 20 |
-| 08 | **Logbook, Trash, canceled** | When completed to-dos leave their list (at once, daily, by hand) and the command that logs them. Canceled as a state of its own. Deleting goes to a Trash that can put things back and be emptied | new `core/logbook.blood`, new `core/trash.blood`, `core/many.blood:94-103`, `core/pick.blood:218`, `core/pop.blood`, `view/look.blood` (tick box), `view/settings.blood` | 02, 03, 05 | M | 21 |
-| 09 | **Areas and Projects** | Areas that hold projects and to-dos, with a page of their own. A project page with a header: title, note, tags, When, Deadline, progress, menu. Progress in the sidebar. Completing and canceling a project and what happens to its open to-dos. A Move popover with search. Duplicate. Convert a to-do to a project. Show in Project | `core/arrange.blood`, `view/sidebar.blood`, new `core/project.blood`, new `view/header.blood`, new `view/move.blood`, `core/counts.blood`, `view/symbols.blood`, `core/pop.blood:42-158`, `core/share.blood:138` | 02, 03, 04 | XL | 47 |
+| 08 | **Logbook, Trash, canceled** | When completed to-dos leave their list (at once, daily, by hand) and the command that logs them. Canceled as a state of its own. Deleting goes to a Trash that can put things back and be emptied | new `core/logbook.blood`, new `core/trash.blood`, `core/many.blood:94-103`, `core/pick.blood:218`, `core/pop.blood:96-120` (the menu of a to-do), `view/look.blood` (tick box), `view/settings.blood` | 02, 03, 05. In `core/pop.blood` before 09 | M | 21 |
+| 09 | **Areas and Projects** | Areas that hold projects and to-dos, with a page of their own. A project page with a header: title, note, tags, When, Deadline, progress, menu. Progress in the sidebar. Completing and canceling a project and what happens to its open to-dos. A Move popover with search. Duplicate. Convert a to-do to a project. Show in Project | `core/arrange.blood`, `view/sidebar.blood`, new `core/project.blood`, new `view/header.blood`, new `view/move.blood`, `core/counts.blood`, `view/symbols.blood`, `core/pop.blood` (the menus of lists and areas, then its lines in the menu of a to-do), `core/share.blood:138` | 02, 03, 04. Its pull request for `core/pop.blood` waits until 08 is merged | XL | 47 |
 | 10 | **Headings** | Headings in a project: make, rename, drag with their to-dos, put away when done, turn into a project, move to another project; in copied and pasted text | new `core/headings.blood`, `view/page.blood`, `core/pick.blood:321-363`, `core/share.blood:282` | 04, 09 | M | 19 |
 | 11 | **Tags** | Tags as data: a window to manage them, nesting, tags of a project or area counting for its to-dos, a popover to give them, a filter bar under the title with several tags and "no tag", a key per tag, tags in search. `#word` in a title gives a tag | `core/tags.blood`, new `view/tagbar.blood`, new `view/tags.blood`, `core/search.blood:97-114`, `view/hints.blood` | 02, 04 (the header slot) | L | 28 |
 | 12 | **Repeats** | Every rule: fixed days of the week, the nth weekday, the last day, every n; after completion; reminders and deadlines that repeat along; end by date or count; pause; one exception or a changed rule; the next copy early; repeating projects; what is still to come, shown in Upcoming | new `core/repeat.blood`, `core/dates.blood:30-44`, `core/model.blood:224-279`, `core/quick.blood` (repeat words), new `view/repeat.blood`, `core/pick_tests.blood:426-746` | 02, 06 | L | 24 |
@@ -1697,27 +1697,27 @@ foundations have few rows of their own: they are what the others stand on.
 | 14 | **Markdown notes** | Markdown shown while typing, its shortcuts, lists that continue, links to the web, to mail and to items in Zonu | new `core/markdown.blood`, `core/note.blood`, `view/note.blood`, `view/note_access.blood`, `pen.blood` | 01 | L | 40 |
 | 15 | **Quick Add, complete** | The panel takes a note, tags, subtasks, When, Deadline and a place, with the keys of the main window. A second shortcut adds a link to the frontmost item in the notes. Settings for both | `core/bar.blood`, `view/quick.blood`, `host.blood:27-37,117-134`, new `mac/front.m`, new `front.blood`, `core/build.blood:26-29` | 01. The fields after 06, 11 and 13, whose parts it shows. Filling in from other apps is `apple-later` | L | 15 |
 | 16 | **Type to go and Quick Find** | Typing anywhere goes to a list, project, area, tag or to-do. Quick Find as a panel over the page, with lists and tags as results, recent places, and the search continued into the Logbook. A popover to go anywhere when the sidebar is hidden. Back, and into a project | new `core/travel.blood`, new `view/travel.blood`, `core/search.blood`, `view/window.blood:39-71`, `core/app.blood:575` | 03. Better after 09 and 11, whose things it finds | M | 32 |
-| 17 | **Drag and drop, selection, moving** | Drops on every list of the sidebar, on areas, projects and days. Text, links, mail and files dragged in from other apps become to-dos. To-dos dragged out as text. Copy, paste and move of whole to-dos. Every selection and reorder key. Swipes on a row with the trackpad | `core/pick.blood`, `main.blood:5-38`, `drops.blood`, `mac/drop.m:65`, new `mac/drag.m`, `view/page.blood:365-401`, `view/sidebar.blood:328-420` | 09, 10, 13. It shares `core/pick.blood` with 10: one after the other | L | 26 |
+| 17 | **Drag and drop, selection, moving** | Drops on every list of the sidebar, on areas, projects and days. Text, links, mail and files dragged in from other apps become to-dos. To-dos dragged out as text. Copy, paste and move of whole to-dos. Every selection and reorder key. Swipes on a row with the trackpad | `core/pick.blood`, `main.blood:5-38`, `drops.blood`, `mac/drop.m:65`, new `mac/drag.m`, `view/page.blood:365-401`, `view/sidebar.blood:328-420` | 09, 10, 13. In `core/pick.blood` after 10. In `view/page.blood` and `view/sidebar.blood` before the final pass of 24 | L | 26 |
 | 18 | **URL scheme and links** | Zonu's own scheme with every command (add, add a project, update, show, search, version, JSON), a token for changes, answers to the caller, a link to any item, a switch in the settings. One layer of commands in `core/` that scripting and later interfaces share | `mac/link.m`, new `link.blood`, new `core/link.blood`, new `core/command.blood`, `mac/Info.plist`, `core/note.blood:70-90` | 01. Parameters for new things follow 06, 09, 10, 11 | L | 100 |
-| 19 | **AppleScript** | A scripting dictionary: to-dos, projects, areas, tags, lists; make, change, move, schedule, complete, show, and the smaller commands | `mac/script.m`, new `mac/Zonu.sdef`, new `script.blood`, `core/command.blood`, `mac/bundle.sh` | 18 (the command layer) | L | 30 |
+| 19 | **AppleScript** | A scripting dictionary: to-dos, projects, areas, tags, lists; make, change, move, schedule, complete, show, and the smaller commands | `mac/script.m`, new `mac/Zonu.sdef`, new `script.blood`, `core/command.blood`, `mac/bundle.sh` | 18 (the command layer). Before 29, which changes the same two shared files | L | 30 |
 | 20 | **Services and sharing** | The picked to-dos offered to the Services menu as text. The Mac's share menu for to-dos and lists. And, as a stand-in until a share extension is possible, a Services entry in other apps that makes a to-do from the selected text | `mac/services.m`, `mac/share.m`, `handout.blood`, `core/share.blood:72-95` | 01 | S | 4 |
 | 21 | **Reminders and notifications** | Reminders handed to macOS in advance, so that they come when Zonu isn't running. Complete and snooze in the notification; a click opens the to-do. What the Dock badge counts. New To-Do in the Dock menu | `mac/remind.m`, new `remind.blood`, `main.blood:205,354-360,409-415`, `core/clock.blood`, `core/model.blood:415`, `view/settings.blood:140` | 01. The tie to the start date after 06 | M | 7 |
-| 22 | **Calendar events and import from Reminders** | Events of chosen calendars in Today and Upcoming. A list of Apple Reminders shown in the Inbox, to take over | `mac/events.m`, new `events.blood`, new `core/events.blood`, `view/page.blood`, `view/settings.blood`, `mac/Info.plist` | 04, 07. `apple-later` | M | 18 |
+| 22 | **Calendar events and import from Reminders** | Events of chosen calendars in Today and Upcoming. A list of Apple Reminders shown in the Inbox, to take over | `mac/events.m`, new `events.blood`, new `core/events.blood`, new `view/events.blood`, `view/settings.blood`, `mac/Info.plist` | 04, 07. `apple-later`. It doesn't change `view/page.blood`: it draws the calendar-event row that 04 leaves | M | 18 |
 | 23 | **Import, export, print, settings** | Import from files and from other apps' exports. Export of everything. Print options. Every setting that no other chunk owns; light, dark or as the Mac; text size | new `core/import.blood`, new `core/export.blood`, `finder.blood`, `core/share.blood:580`, `mac/print.m`, `view/settings.blood`, `core/settings.blood` | 02 | M | 11 |
-| 24 | **Look** (visible design) | The page as a calm document: title, type and distance scales, rows, sidebar, symbols, empty pages, the first project, the accent, how the wallpaper shows | `view/look.blood`, `view/page.blood`, `view/sidebar.blood`, `view/symbols.blood`, `art/`, `tools/shot.blood` | Decision 8. Two passes: the scales early, beside 04; the final pass after 09, 10 and 13 | L | 2 |
-| 25 | **Motion** (visible design) | Completing, opening and closing in place, lifting and landing a drag, inserting, Quick Add appearing | `view/look.blood:57-64`, `view/page.blood:336-346`, `view/card.blood`, `view/quick.blood`, `core/pick.blood:235` | 13, 17 | M | 1 |
+| 24 | **Look** (visible design) | The page as a calm document: title, type and distance scales, rows, sidebar, symbols, empty pages, the first project, the accent, how the wallpaper shows | `view/look.blood`, `view/page.blood`, `view/sidebar.blood`, `view/symbols.blood`, `art/`, `tools/shot.blood` | Decision 8. Two passes: the scales early, beside 04, in `view/look.blood` alone; the final pass after 09, 10, 13 and 17, when nobody else is in `view/page.blood` or `view/sidebar.blood` | L | 2 |
+| 25 | **Motion** (visible design) | Completing, opening and closing in place, lifting and landing a drag, inserting, Quick Add appearing | `view/look.blood:57-64`, `view/page.blood:336-346`, `view/card.blood`, `view/quick.blood`, `core/pick.blood:235` | 13, 17, and the final pass of 24 | M | 1 |
 | 26 | **Narrow window and window memory** | The sidebar hidden into a narrow window showing one list, its edge dragged to any width; the toolbar at the foot with what Things has in it, shown or hidden; the window's place and size remembered; full screen and split view below today's smallest width of 900 points | `view/window.blood:6-20`, `host.blood:93-125`, `core/model.blood:103`, `mac/title.m`, `view/tools.blood` | 13 | M | 9 |
 | 27 | **Several windows** | A new window; a list or project in its own window; drags between windows | `host.blood:25`, `main.blood` (it names the one window about 30 times), `core/app.blood:88-220` (split into what belongs to the book and what to a window), `access.blood`, `pen.blood`, `drops.blood`, `turn.blood`, `mac/title.m`, `mac/menu.m` | Everything else in `view/`. Alone, never beside other interface work. A second window makes the toolkit poll every 16 ms today (`main.blood:196`): solve that first | XL | 13 |
 | 28 | **Languages** | More languages for the interface and for typed dates | `core/lang.blood`, `core/words.blood`, `core/quick.blood`, `core/share.blood`, `view/fits_tests.blood` | The shape of the word table changes in 01; the words come last, when the texts are stable | L | 2 |
-| 29 | **Assistant access** | A command-line tool and a local server for the Model Context Protocol, so that assistants on the same Mac can read and change to-dos when the person switches it on | new `zonu.cli` entry, `core/command.blood`, `mac/bundle.sh` | 18 | M | 2 |
+| 29 | **Assistant access** | A command-line tool and a local server for the Model Context Protocol, so that assistants on the same Mac can read and change to-dos when the person switches it on | new `zonu.cli` entry, `core/command.blood`, `mac/bundle.sh` | 18, and after 19 is merged | M | 2 |
 
 ### Order
 
 ```text
-decisions 1–4, 6, 8
+decisions 1–10: taken
       │
-     01 Ground ──────────────┬── 14 Markdown ── 20 Services ── 21 Notifications ── 18 URL scheme ── 19 AppleScript
-      │                      │                                                          └── 29 Assistant access
+     01 Ground ─── 14 Markdown ‖ 20 Services ‖ 21 Notifications ‖ 18 URL scheme ── 19 AppleScript ── 29 Assistant access
+      │
      02 Model ── 23 Import, export, settings
       │
   03 Places ‖ 04 Rows ‖ 24 Look (scales)
@@ -1728,20 +1728,26 @@ decisions 1–4, 6, 8
       │
   07 Upcoming ‖ 12 Repeats ‖ 10 Headings ‖ 16 Type to go ‖ 15 Quick Add
       │
-  17 Drag and drop ‖ 22 Calendar ‖ 26 Narrow window ‖ 24 Look (final pass) ‖ 28 Languages
+  17 Drag and drop ‖ 22 Calendar ‖ 26 Narrow window ‖ 28 Languages
+      │
+     24 Look (final pass)
       │
      25 Motion
       │
      27 Several windows
 ```
 
+**Where the work stands on 31 December 2026:** 01, 02, 14, 18, and 20 with 21 in one branch, are in progress.
+
 1. **First, one at a time:** 01, 02, then 03 beside 04, then 05. Until 02 is merged nobody else adds a saved field.
 2. **From the day 01 is merged**, without waiting for the model: 14, 18, 20, 21, the scales of 24. Coordinate changes to
    `core/note.blood` (14 and 18) and `core/share.blood` (02 and 20).
-3. **After the foundations, up to five at once:** 06, 08, 09, 11, 13.
-4. **Then:** 07 and 12 (both need 06), 10 (needs 09), 15 and 16, 19 and 29 (need 18), 23.
-5. **Then:** 17, 22, 26, the final pass of 24, the remaining parameters of 18 and 19 for headings, tags and dates, 28.
-6. **After 17 and the final pass of 24**, do 25.
+3. **After the foundations, up to five at once:** 06, 08, 09, 11, 13. In `core/pop.blood` 08 goes before 09, and in
+   `view/page.blood` 06 before 13.
+4. **Then:** 07 and 12 (both need 06), 10 (needs 09), 15 and 16, 19 (needs 18) and after it 29, 23. In
+   `view/page.blood` 07 goes before 10.
+5. **Then:** 17, 22, 26, the remaining parameters of 18 and 19 for headings, tags and dates, 28.
+6. **After 17:** the final pass of 24, and after that 25.
 7. **Last interface change, alone:** 27. The window commands in 19 (A-108e) follow it.
 
 Covering every P0 row requires the foundations and work in 06 through 11, 13 and 15 through 17. That includes
@@ -1754,9 +1760,11 @@ the tag picker (K-80), Quick Add (Q-02 to Q-03), Quick Find (Q-07 to Q-10) and a
 | `core/app.blood` | `Msg` has 118 cases, `App.handle` is one match with 168 arms, and `Place` is matched in a dozen places, three of them with a catch-all that the compiler can't check (`sections`, `on_page`, `heading`) | One nested case and one arm per chunk. Only 03 changes `Place`. Replace the three catch-alls in 03, so that a forgotten place fails to compile |
 | `core/model.blood` | Every saved type on 400 lines | Only 02 adds fields. A later chunk that needs one adds it in a pull request of its own, first |
 | `core/words.blood` | Every text, English and German on one line | 01 gives each chunk a block. Append inside your block |
-| `core/menu.blood`, `core/pop.blood` | Some commands appear in both. The menu bar has room for 62 numbered commands (one bit each in a `u64`, with 63 reserved for the Dock); the commands of Things come close to the limit | 01 moves the keys out. Widen the state to two words in 01, before the limit is hit |
+| `core/menu.blood`, `core/pop.blood` | Some commands appear in both. The menu bar has room for 62 numbered commands (one bit each in a `u64`, with 63 reserved for the Dock); the commands of Things come close to the limit | 01 moves the keys out. Widen the state to two words in 01, before the limit is hit. In `core/pop.blood` each menu is one function: 08 writes the menu of a to-do first, 09 follows with the menus of lists and areas and with its own lines for a to-do |
 | `core/pick.blood` | Selection, acting on several, and the arithmetic of a drop | 04, then 10, then 17, never two at once |
-| `view/page.blood`, `view/rows.blood` | Everything that is drawn in the list | 04 first. Then each chunk draws its row kind in a file of its own and adds one line to the page |
+| `view/page.blood`, `view/rows.blood` | Everything that is drawn in the list | One at a time, in this order: 04, 06, 13, 07, 10, 17, the final pass of 24, 25. Everyone else draws in a file of their own, into the header slot and the row kinds that 04 leaves: 09 in `view/header.blood`, 11 in `view/tagbar.blood`, 22 in `view/events.blood` |
+| `view/sidebar.blood` | The places, areas with their progress, what can be dropped where, the look | 03, then 09, then 17, then the final pass of 24, as their dependencies already order them |
+| `core/command.blood`, and `mac/bundle.sh` once 01 is merged | The commands that links, scripting and assistants share, and the script that puts files into the bundle | 18 owns `core/command.blood`. After it 19, then 29, then the later parameters of 18 and 19, never two at once. In `mac/bundle.sh` 19 adds the scripting dictionary, and 29 the command-line tool after it |
 | `view/look.blood` | All colours and sizes | 24 owns it. Others add a named value at the end, never change one |
 | `tools/shot.blood`, `view/fits_tests.blood` | 78 states drawn one after another, each built on the one before | Add states at the end only |
 | `package.blood:7-8`, `main.blood:58,87`, `mac/Info.plist`, `mac/bundle.sh` | Two long lines and two lists that every native file must be added to | 01 reserves them, keeping the sync entries in `package.blood` |
@@ -1789,16 +1797,22 @@ So the rules for chunk 02 are:
    old one.
 3. **A project stays an entry in `lists`, an area an entry in `folders`,** each with new fields. Every to-do keeps a
    `list` that 0.3.0 knows. To-dos that belong to an area directly live in a list of that area which the sidebar hides;
-   0.3.0 shows it as an ordinary list in the folder.
+   0.3.0 shows it as an ordinary list in the folder. Open to-dos in no project and no area that have left the Inbox live
+   in one such list outside every folder.
 4. **New fields of a to-do are left out of the file while empty.** A to-do that uses none of them is then written exactly
    as before, which keeps the fingerprint (`made`) of repeating to-dos valid (`core/model.blood:247`).
-5. **Canceled is `done_at` plus a mark,** so that 0.3.0 shows a canceled to-do as completed and not as open.
+5. **Canceled is `done_at` plus a mark,** so that 0.3.0 shows a canceled to-do as completed and not as open. A canceled
+   subtask is `done` plus a mark, for the same reason.
 6. **Trash is a list of its own at the top level,** not a mark on a to-do, so that 0.3.0 doesn't show deleted to-dos as
    live ones.
 7. **`Prefs` can't hold lists** (it is copied by value). Changed keys, chosen calendars and the order of Today live
    beside it.
+8. **From chunk 02 on, Zonu keeps what it doesn't know** (decision 9). A field that a later version added stays with
+   what it is on and is written back unchanged. 0.3.0 and older still drop it.
 
-Proposed fields. The names are a proposal for chunk 02 to settle; `due` keeps its name and its meaning.
+Proposed fields. `due` keeps its name and its meaning. Chunk 02 is in progress and settles the other names and their
+shapes: once it is merged, [data-format.md](../data-format.md) is what holds, and this table is the list of what it had
+to cover.
 
 | Where | Field | Holds | Default | For chunk |
 | --- | --- | --- | --- | --- |
@@ -1810,12 +1824,16 @@ Proposed fields. The names are a proposal for chunk 02 to settle; `due` keeps it
 | to-do | `tags` | ids of tags | empty | 11 |
 | to-do | `heading` | id of its heading | none | 10 |
 | to-do | `rule` | the repeat rule beyond `repeat`: days of the week as bits, nth weekday, after completion, end, pause, days of lead for a deadline. `repeat` keeps the nearest plain rule for 0.3.0 | none | 12 |
+| subtask | `canceled` | a checklist item that was canceled; `done` is set as well, which is all 0.3.0 knows | none | 08, 18 |
 | to-do | `fresh` | became due but wasn't looked at yet ("new today") | none | 06 |
 | list (project) | `note`, `tags`, `when`, `evening`, `someday`, `due`, `created`, `changed`, `done_at`, `canceled`, `repeat`, `rule` | as for a to-do | empty or none | 09, 12 |
+| list (project) | `remind`, `reminded` | a project's reminder, as in a to-do | none | 09, 21 |
 | list | `loose` | this list holds the to-dos of its area and isn't shown in the sidebar | none | 09 |
+| list | `loose`, with no folder | the one list for open to-dos in no project and no area that have left the Inbox: they show in Today, Upcoming, Anytime or Someday only. 0.3.0 shows it as an ordinary list | none | 03, 09 |
 | folder (area) | `tags` | ids of tags | empty | 11 |
 | top level | `tags` | `id`, `name`, `parent`, `key` | empty | 11 |
 | top level | `headings` | `id`, `list`, `title`, `archived`; their order in a project is their order here | empty | 10 |
+| top level | `templates` | repeating to-dos and projects as templates that stand apart from their copies: what to copy, its `repeat` and `rule`, and the day of the next copy. A copy is an ordinary to-do that names its template. Whether a copy still carries `repeat` for 0.3.0 is for chunk 02 to settle | empty | 12 |
 | top level | `trash` | deleted to-dos and lists, each with the minute it was deleted | empty | 08 |
 | top level | `today`, `tonight` | the order by hand of Today and This Evening, as ids | empty | 07 |
 | top level | `keys` | changed shortcuts | empty | 01 |
@@ -1826,11 +1844,12 @@ Each new list of things with an `id` also has to be known to `Book.mend`, `mend_
 and undo. Forgetting one loses to-dos or stops backups, so 02 does all of them at once and tests each.
 
 Sync, which is built separately and isn't part of this plan, gives every saved field a number that can never be reused
-(`docs/sync.md`). Each field above needs one there before it can travel between devices. That is one more reason to settle
-decision 1 before either ships.
+(`docs/sync.md`). Each field above needs one there before it can travel between devices. Decision 1 settles what `due`
+means before either ships.
 
 **What a person loses by going back to 0.3.0:** everything in the table above, at 0.3.0's next save, without a message.
-The to-dos themselves stay. Backups made by the newer version still hold the new fields.
+The to-dos themselves stay. Backups made by the newer version still hold the new fields. Going back to any version from
+chunk 02 on loses nothing (rule 8).
 
 ### Parked: waits for the Apple developer account
 
