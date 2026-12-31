@@ -506,6 +506,11 @@ After merging, a book can have something the app doesn't allow: a to-do in a del
 device tidies what it *shows*, by fixed rules: orphans show in the Inbox, subtasks of a deleted to-do are hidden. The original
 stays in the sync file. This must never be sent as a change, or two devices could correct each other forever.
 
+The list for to-dos without a project is one of these cases. Two devices can each make one offline, and there may be only one
+outside all areas and one in each. All devices show the first one, by position and then by id, with the to-dos of both. The other
+stays in the sync file. If it has something of its own, like a note, it shows as a project. In the same way, a to-do with a start
+that ends up in the Inbox shows without a project. Whoever then changes its start also sends the place where they saw it.
+
 ## Snapshots and clearing up
 
 The server gives every change of a book a number, its *seq*: 1, 2, 3, without gaps. A device remembers the last one it has: its
