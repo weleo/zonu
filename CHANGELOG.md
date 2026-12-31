@@ -14,6 +14,11 @@ Zonu was called Ding until 0.1.0. What that version had is in
 ### Added
 
 - Plan to-dos in Today, Upcoming, Anytime or Someday, and use ⌘1 to ⌘6 to jump from Inbox through Logbook.
+- Just start typing to go somewhere: Quick Search opens over the page and finds lists, areas, headings, tags and to-dos by
+  name, forgives a slip, and takes you there with Return. Before you type it shows where you were last. ⌘F, the search box
+  and pulling a list down with the trackpad open it too.
+- ⇧⌘O shows all lists to go to, ⌘← goes back to where you were, and ⌃⌥⌘↑ and ⌃⌥⌘↓ go to the list above or below. Page Up,
+  Page Down, Home and End scroll the list.
 - Reminders come even when Zonu isn’t running. Zonu hands the next 64 to macOS ahead of time.
 - A reminder’s notification has buttons: complete the to-do, or be reminded again in 15 minutes, in one or three hours, or tomorrow.
 - Select text in another app and choose Services → Add to Zonu. It becomes a to-do in your Inbox, with a link to where it’s
@@ -55,10 +60,12 @@ Zonu was called Ding until 0.1.0. What that version had is in
   what you selected or takes it away, and ⌃⌥ with it shows only what has the tag.
 - AppleScript renames tags as the Tags window does, also where Trash or a repeating to-do has them.
 - After an update Zonu tells you once and links to what is new. Help → What’s New opens it any time.
-- Type “settings” in Search and press Return to open Settings.
+- Type “settings” in Quick Search and press Return to open Settings.
 
 ### Changed
 
+- The page stays as it is while you search. Choose Continue Search for all results, now with sections for the Logbook and
+  the Trash. In Today, Anytime and other lists, a click on the name of a project goes there.
 - To-dos now show checklist progress, notes and reminders at a glance, with a separate flag for deadlines.
 - A click on a link in a note opens it. To place the text cursor in a link, hold Option while you click, or use the arrow keys.
 - A calmer, warmer look: paper-like greys instead of cold ones, rounder cards, and purple for what you chose and what Zonu

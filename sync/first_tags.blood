@@ -1,0 +1,94 @@
+/// The five tags of a fresh book. Every device makes them for itself, so their ids come from which one it is, and two
+/// devices have five together and not ten. The mark `Tag.first` says which one it is, never the name alone.
+/// One that somebody renamed is a tag of its own: another device may mean something else by the old name.
+namespace zonu.sync
+
+const FIRST: u64 = 5
+
+fn first_id(n: u64) -> zonu.sync.Id {
+    let digest = std.hash.blake3(std.bytes.of_str("zonu first tag $n"))
+    Id.from_bytes(digest[0..16]) ?? NONE
+}
+
+const FIRST_IDS: [zonu.sync.Id; 5] = [first_id(1), first_id(2), first_id(3), first_id(4), first_id(5)]
+
+/// Which of the first tags has this id. So the mark comes back with a tag from another device.
+fn first_of(id: zonu.sync.Id) -> Option<u64> {
+    for n in 0..FIRST { if FIRST_IDS[n] == id { return .Some(n + 1) } }
+    .None
+}
+
+/// Whether the first tag `n` is called like this in any language.
+priv fn is_first_name(n: u64, name: str) -> bool { [zonu.Lang.En, zonu.Lang.De].any({ l => l.first_tags()[n - 1] == name }) }
+
+/// The mark, as long as nobody gave the tag another name.
+priv fn first_mark(t: zonu.Tag) -> Option<u64> {
+    let n = t.first?
+    if n >= 1 && n <= FIRST && is_first_name(n, t.name) { .Some(n) } else { .None }
+}
+
+/// The id for a first tag that is new to sync, as long as nothing has it.
+fn Replica.first_wish(r: Replica, t: zonu.Tag) -> Option<zonu.sync.Id> {
+    let id = FIRST_IDS[first_mark(t)? - 1]
+    if r.state.find(TAG_KIND, id) is .Some(_) { .None } else { .Some(id) }
+}
+
+/// The first tags of a device that meets a book others use already. The same one there and here becomes one, called as it
+/// is there. Any other goes, like the examples, if nobody has used it. `away` is what is in the Trash and in templates.
+fn Replica.meet_first_tags(mut r: Replica, mut b: zonu.Book, away: zonu.Book) {
+    if r.cursor == 0 { return }
+    let new = [k for k in 0..b.tags.len() if first_mark(b.tags[k]) is .Some(_) && !r.locals.contains(b.tags[k].id)]
+    if new.is_empty() { return }
+    let rows: Vec<u64> = []
+    let seats: Vec<u64> = []
+    let gone = Set.new<u64>()
+    let used = used_tags(b, away)
+    for k in new {
+        let t = b.tags[k]
+        let n = first_mark(t) ?? 1
+        if r.state.find(TAG_KIND, FIRST_IDS[n - 1]) is .Some(i) && r.state.all[i].is_alive() && r.state.all[i].local == 0 && !seats.contains(i) && is_first_name(n, r.state.all[i].text(NAME)) {
+            rows.push(k)
+            seats.push(i)
+        } else if t.key.is_empty() && t.parent is .None && t.more is .None && !used.contains(t.id) { gone.insert(t.id) }
+    }
+    // They stand in the order of the others, or joining would move them there.
+    let order = seats.clone()
+    r.state.sort(mut order)
+    let row: Vec<zonu.Tag> = []
+    for i in order { if seats.find_index({ s => s == i }) is .Some(x) { row.push(b.tags[rows[x]].clone()) } }
+    for x in 0..row.len() {
+        let t = row[x].clone()
+        let i = order[x]
+        r.state.all[i].local = t.id
+        r.state.all[i].shown = true
+        r.state.all[i].fresh = true
+        // What the book has until now is no edit. A key or a parent that only this device gave it is.
+        r.state.all[i].settle(NAME, .Some(text(t.name)))
+        if t.key.is_empty() { r.state.all[i].settle(KEY, .Some(text(""))) }
+        if t.parent is .None { r.state.all[i].settle(PARENT, .Some(.Null)) }
+        r.locals.insert(t.id, i)
+        b.tags[rows[x]] = move t
+    }
+    if !gone.is_empty() { b.tags.retain { t => !gone.contains(t.id) } }
+}
+
+/// Every tag that something has, that another one is under, or that a title names.
+priv fn used_tags(b: zonu.Book, away: zonu.Book) -> Set<u64> {
+    let used = Set.new<u64>()
+    let named = Map.new<str, u64>()
+    for t in b.tags {
+        if t.parent is .Some(id) { used.insert(id) }
+        if t.first is .Some(_) { named.insert(std.text.lower(t.name), t.id) }
+    }
+    for f in b.folders { for id in f.tags { used.insert(id) } }
+    for l in b.lists { for id in l.tags { used.insert(id) } }
+    for l in away.lists { for id in l.tags { used.insert(id) } }
+    for todos in [b.todos.view_of(), away.todos.view_of()] {
+        for t in todos {
+            for id in t.tags { used.insert(id) }
+            if !t.title.contains("#") { continue }
+            for at in zonu.tags.find(t.title) { if named.lookup(std.text.lower(t.title[at.0 + 1..at.1])) is .Some(id) { used.insert(id) } }
+        }
+    }
+    used
+}
