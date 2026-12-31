@@ -2,8 +2,7 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 
-// Once. The panel is made anew each time, so this waits for it to get the keyboard, before it is seen,
-// and for every change of its height, because the shadow follows the shape only when told.
+// Round the panel when it gets the keyboard and refresh its shadow whenever it changes size.
 // `title` is what its window is called.
 void zonu_round_bar(const uint8_t *title, size_t length) {
     NSString *name_of_bar = [[NSString alloc] initWithBytes:title length:length encoding:NSUTF8StringEncoding];
