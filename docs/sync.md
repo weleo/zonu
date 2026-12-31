@@ -456,7 +456,8 @@ A device writes a snapshot only if
 
 - it has everything up to the head,
 - it has inspected the current snapshot, or found it [damaged](#a-damaged-record),
-- and it has skipped no record of an unknown kind that no inspected snapshot covers.
+- it has skipped no record of an unknown kind that no inspected snapshot covers,
+- and the server hasn't [refused](#what-follows-what) one of its records with 422. A snapshot would have those edits in it.
 
 The server takes it **only if nothing has changed underneath**. The commit names the [epoch](#the-devices-are-the-truth) and the
 snapshot it replaces, both as they were before the upload began. If either isn't the server's any more, the answer is 412 and the

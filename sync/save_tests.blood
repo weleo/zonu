@@ -188,3 +188,32 @@ test "a batch that couldn't be sealed whole isn't sent in part" {
         }
     }
 }
+
+test "what the server refused doesn't reach it in a snapshot either" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 1)?
+        let _ = a.book.add(todo("refused"))
+        let told = Step.Later { status: 422, wait_s: 0 }
+        assert a.refused(mut s, "POST /v1/sync", Answer { status: 422 })? == told
+        a.restart()?
+        let _ = a.book.add(todo("since then"))
+        assert a.sync(mut s)? == told
+        let other = device("other", zonu.Book.new())?
+        other.done(mut s)?
+        // Somebody else publishes one, and that is damaged. Any other device would replace it.
+        assert b.engine.publish()? is .On
+        b.done(mut s)?
+        s.checkpoint[0][60] = s.checkpoint[0][60] ^ 1
+        let id = s.checkpoint_id.clone()
+        for _ in 0..2u64 { assert a.sync(mut s)? == told }
+        assert a.engine.publish()? is .Done && s.checkpoint_id == id
+        // One that isn't refused does.
+        assert other.sync(mut s)? == .BadSnapshot { why: .Broken, needs: false }
+        assert s.checkpoint_id != id
+        assert a.sync(mut s)? == told
+        let c = device("z", zonu.Book.new())?
+        c.done(mut s)?
+        assert c.has("0") && !c.has("refused") && !c.has("since then")
+    }
+}
