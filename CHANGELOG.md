@@ -11,10 +11,6 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ## [Unreleased]
 
-### Added
-
-- The website in German, too. The link at the top of each page takes you there and back.
-
 ## [0.3.0] - 2026-12-31
 
 ### Added
