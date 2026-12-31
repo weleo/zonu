@@ -15,6 +15,8 @@ pub struct Entry {
     /// Numbered for themselves. They get ids of the book when they are saved.
     pub steps: Vec<zonu.Step> = []
     last: u64 = 0
+    /// Where the pasted text ends, before any suffix in the field.
+    pub pasted: Option<(zonu.EntrySpot, u64)> = .None
     /// Picked by hand. Until then the settings decide.
     pub chosen: bool = false
     pub when: Option<zonu.When> = .None
@@ -63,7 +65,7 @@ pub enum EntryAct {
     DueLater { days: i64 }
     /// Asks for the clipboard. `Pasted` is the answer.
     Paste { into: zonu.EntrySpot }
-    Pasted { into: zonu.EntrySpot, text: str }
+    Pasted { into: zonu.EntrySpot, from: u64, to: u64, text: str }
     Save
 }
 
@@ -120,6 +122,7 @@ priv fn Entry.step(mut e: zonu.Entry, at: u64, title: str) -> u64 {
 /// Puts the draft away until the bar comes back.
 fn App.entry_rest(mut a: zonu.App) {
     if a.entry.pen.settle_mark(mut a.entry.note) { a.entry.pen.doc.sync(a.entry.note) }
+    a.entry.pasted = .None
     a.entry.writing = false
     a.entry.pen.grab = false
     a.entry.awaits = false
@@ -144,7 +147,7 @@ fn App.entry_save(mut a: zonu.App) -> bool {
         let title = s.title.trim().clone()
         if title.is_empty() { continue }
         let step = a.book.fresh_id()
-        a.book.todos[i].steps.push(zonu.Step { id: step, title: move title })
+        a.book.todos[i].steps.push(zonu.Step { id: step, title: move title, done: s.done })
     }
     if when is .Some(_) {
         let lang = a.lang
@@ -157,18 +160,17 @@ fn App.entry_save(mut a: zonu.App) -> bool {
 }
 
 /// Takes in what the clipboard held. Several lines become a title with a note, or several lines of the checklist.
-priv fn App.entry_paste(mut a: zonu.App, into: zonu.EntrySpot, text: str) -> zonu.EntryCaret {
-    // Only empty fields ask for the clipboard. Typing may have continued before the reply.
-    if a.bar.find { return .Stay }
+priv fn App.entry_paste(mut a: zonu.App, into: zonu.EntrySpot, from: u64, to: u64, text: str) -> zonu.EntryCaret {
+    if a.bar.find || text.is_empty() { return .Stay }
     if a.entry.hint is .TooMuch { a.entry.hint = .None }
     match into {
         .Title => {
-            if !a.bar.text.is_empty() { return .Stay }
-            let all = zonu.note.clean(text).trim().clone()
-            let end = all.find("\n") ?? all.len()
-            a.bar.text = all[0..end].trim().clone()
-            let rest = all[end..all.len()].trim().clone()
-            if !rest.is_empty() { a.entry.append(rest) }
+            if from > to || to > a.bar.text.len() || !a.bar.text.is_char_boundary(from) || !a.bar.text.is_char_boundary(to) { return .Stay }
+            let (line, rest) = zonu.paste.title(text, a.entry.note)
+            if line.is_empty() { return .Stay }
+            a.bar.text = zonu.note.splice(a.bar.text, from, to, line)
+            a.entry.pasted = .Some((.Title, from + line.len()))
+            if !rest.is_empty() { a.entry.append(rest, false) }
             .Title
         }
         .Note => {
@@ -177,26 +179,29 @@ priv fn App.entry_paste(mut a: zonu.App, into: zonu.EntrySpot, text: str) -> zon
         }
         .Step { id } => {
             let .Some(at) = a.entry.step_ix(id) else { return .Stay }
-            if !a.entry.steps[at].title.is_empty() { return .Stay }
-            let .Some(lines) = zonu.share.entry_lines(text, MOST_STEPS + 1 - a.entry.steps.len()) else {
+            let block = zonu.paste.steps(a.entry.steps[at], from, to, text)
+            if block.cut || block.long || a.entry.steps.len() + block.rows.len() > MOST_STEPS + 1 {
                 if !(a.entry.hint is .Asking) { a.entry.hint = .TooMuch }
                 return .Stay
             }
-            if lines.is_empty() { return .Stay }
-            a.entry.steps[at].title = lines[0].clone()
+            if block.rows.is_empty() { return .Stay }
+            a.entry.steps[at] = block.rows[0].clone()
             let on = id
-            for n in 1..lines.len() {
-                on = a.entry.step(at + n, lines[n])
+            for n in 1..block.rows.len() {
+                on = a.entry.step(at + n, block.rows[n].title)
+                a.entry.steps[at + n].done = block.rows[n].done
             }
+            a.entry.pasted = .Some((.Step { id: on }, block.caret))
             .Step { id: on }
         }
     }
 }
 
 /// Behind what is already in the note, so nothing that was written moves.
-priv fn Entry.append(mut e: zonu.Entry, text: str) {
+priv fn Entry.append(mut e: zonu.Entry, text: str, newline: bool = true) {
     e.pen.settle_mark(mut e.note)
-    if e.note.is_empty() { e.note = text.clone() } else { e.note = "${e.note}\n$text" }
+    if newline && !e.note.is_empty() { e.note.push("\n") }
+    e.note.push(text)
     e.open = true
     let _ = e.pen.doc.sync(e.note)
 }
@@ -299,7 +304,7 @@ fn App.entry_act(mut a: zonu.App, move act: zonu.EntryAct) -> zonu.EntryCaret {
         .Due { day } => a.bar_due(day)
         .DueLater { days } => a.bar_due(.Some(a.moved_day(a.bar_parsed().due, days)))
         .Paste { into } => a.entry_wants = .Some(into)
-        .Pasted { into, text } => return a.entry_paste(into, text)
+        .Pasted { into, from, to, text } => return a.entry_paste(into, from, to, text)
         .Save => {}
     }
     .Stay
