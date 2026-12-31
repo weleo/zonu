@@ -198,7 +198,7 @@ sources stays with each device. A project’s reminder flag is separate from the
 
 The meaning is that of [data-format.md](data-format.md). Times stay local minutes and `due` stays days. So a reminder for 17:00
 rings at 17:00 wherever the device is. The Inbox has the same fixed id everywhere (fifteen zero bytes and a one), always exists
-and is named by each device in its own language. The book uses that ID in its own kind. Memberships have derived IDs, as do [repeat occurrences](#repeating-to-dos). Other IDs are random.
+and is named by each device in its own language. The book uses that ID in its own kind. Memberships have derived IDs, as do loose lists (from their folder) and [repeat occurrences](#repeating-to-dos). Other IDs are random.
 
 Three numbers are reserved, because what they stand for belongs to one device: folder 5 (open in the sidebar), to-do 11
 (`reminded`) and to-do 14 (`made`). No device writes them. One that receives them keeps them and passes them on, like a field it
@@ -677,6 +677,9 @@ Two details of the numbers in `zonu.json`:
   is a second line and no proof: two unrelated to-dos can share a number and a minute. What protects against another `zonu.json`
   put in place is the [seal and the person's choice](#not-deleting-everything-by-mistake).
 
+A loose list has a number like any other. Only its ID follows from its folder. If 0.3.0 drops `loose`, the list in the file becomes a
+project with an ID of its own, and the loose list stays what it is on the other devices.
+
 ### Two files and a crash
 
 The book and what the engine knows about it are two files, and the Mac can stop between any two steps. So every change to the
@@ -813,7 +816,8 @@ So the app can't promise "everything as on Monday, everywhere". It says that the
 what they add later still arrives. What the Mac had before is in the copy **Before restore**.
 
 The comparison runs right after the restore, before the next edit. The restored book would hand out numbers again that the sync
-file already knows, so `next_id` is raised above all of them.
+file already knows, so restoring keeps `next_id` at least as high as in the book it replaces, and comparing raises it above all numbers
+that sync knows.
 
 ### Not deleting everything by mistake
 
@@ -840,6 +844,19 @@ deleted, and waits for one of two answers:
 
 This holds for one deleted to-do as well as for all of them. An earlier draft asked only above 20 to-dos and half of the book, and
 would have let the loss of 20 out of 20 through. The check of `created` [above](#from-todays-zonujson) stays as a second line.
+
+**Before switching sync on**, keep an older file that somebody put back by hand from passing on edits to the wrong thing. The same goes for a
+backup that is restored after a damaged file was set aside. Such a file counts on from a lower `next_id` than the sync file has. What is
+made there before the engine looks gets numbers that already mean something else. A list, area, heading or tag is then taken for the one
+that had the number, and so is a to-do of the same minute. **Join** is safe, **Send** isn't.
+
+Reproduce this with two devices from `sync/world_tests.blood`:
+
+1. A's book has “Kept”. Keep a copy of it. Then A gets the list “Work” and the to-do “Tuesday”, and both devices sync.
+2. In the copy, add the list “Home” and the to-do “New”, created in the same minute as “Tuesday”. Save it as A's `zonu.json` and restart A.
+3. B adds “For work” to “Work”, writes the note “for Tuesday” on “Tuesday”, and syncs.
+4. A asks. Choose **Send**, and sync both twice. Now “New” has the note “for Tuesday”, and “For work” is in “Home”. Instead, “New” must have
+   no note and “For work” must not be in “Home”. It may stay in “Work” or go to the Inbox, and something may be there twice.
 
 An interrupted restore needs nothing special. Either the restored `zonu.json` is there, and doesn't match the seal, or it isn't.
 
