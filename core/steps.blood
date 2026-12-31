@@ -8,6 +8,7 @@ pub const STEP_H: f32 = 34.0
 pub struct StepDrag {
     pub id: u64
     pub dy: f32
+    pub key: bool = false
 }
 
 /// A subtask that has no words yet, or just lost its last one. It has a row to type in but isn't
@@ -17,6 +18,8 @@ pub struct Blank {
     pub step: zonu.Step
     /// The subtask it stands under, or 0 at the top.
     pub after: u64
+    /// An unused ID for focus. Reserve it in the book only on the first real edit.
+    pub fresh: bool = false
 }
 
 // ---- Where things are in the window. Whoever moves the panel changes `detail_panel` only. ----
@@ -38,7 +41,7 @@ pub fn found_mark(todo: u64) -> ui.Id { detail_body(todo).child("p3").child("not
 pub fn Todo.step_ix(t: zonu.Todo, id: u64) -> Option<u64> { t.steps.find_index({ s => s.id == id }) }
 
 /// Where a subtask goes that stands under `after`.
-priv fn slot_under(t: zonu.Todo, after: u64) -> u64 {
+fn slot_under(t: zonu.Todo, after: u64) -> u64 {
     if after == 0 { return 0 }
     match t.step_ix(after) {
         .Some(i) => i + 1
@@ -57,35 +60,126 @@ pub fn step_landing(from: u64, dy: f32, count: u64) -> u64 {
 /// already where it would land.
 pub fn App.step_rows(a: zonu.App, t: zonu.Todo) -> Vec<zonu.Step> {
     let rows = t.steps.clone()
-    if a.blank is .Some(b) { zonu.put(mut rows, slot_under(t, b.after), b.step.clone()) }
+    if a.blank is .Some(b) && b.step.id != 0 { zonu.put(mut rows, slot_under(t, b.after), b.step.clone()) }
     let .Some(d) = a.step_drag else { return rows }
     let .Some(from) = rows.find_index({ s => s.id == d.id }) else { return rows }
-    let to = step_landing(from, d.dy, rows.len())
-    if zonu.pull(mut rows, from) is .Some(s) { zonu.put(mut rows, to, move s) }
+    let gap = d.gap(a.checklist.picks, rows, from)
+    a.checklist.picks.place(mut rows, gap)
     rows
 }
 
 priv fn App.is_blank(a: zonu.App, id: u64) -> bool { a.blank is .Some(b) && b.step.id == id }
 
-// ---- Acting on it ----
+/// While editing, only one field needs a caret and undo history. Zero is the add control.
+pub struct Checklist {
+    pub editing: Option<u64> = .None
+    pub line: zonu.title.Title = zonu.title.Title {}
+    pub picks: zonu.StepSelection = zonu.StepSelection {}
+    pub read: Option<zonu.FieldPaste> = .None
+    pub cut: Option<zonu.StepCut> = .None
+    pub canceled: bool = false
+}
+
+fn step_field(todo: u64, id: u64) -> ui.Id {
+    if id == 0 { new_step_row(todo).child("field") } else { step_row(todo, id).child("title") }
+}
+
+fn App.step_focus(mut a: zonu.App, id: u64, on: bool, grip: Option<zonu.How>, mut cmds: ui.Cmds<zonu.Msg>) {
+    if !on {
+        if a.is_blank(id) { a.blank = .None }
+        if a.checklist.editing == .Some(id) { a.checklist.editing = .None; a.checklist.line.on = false }
+        return
+    }
+    let .Some(i) = a.book.todo_ix(a.open) else { return }
+    if grip is .Some(how) {
+        if id != 0 && a.book.todos[i].step_ix(id).is_none() { return }
+        a.blank = .None
+        a.checklist.picks.pick(a.book.todos[i], id, how)
+        if id != 0 { cmds.focus(step_row(a.open, id)) }
+        return
+    }
+    a.checklist.picks = zonu.StepSelection {}
+    if a.checklist.editing == .Some(id) { return }
+    if id == 0 {
+        let n = a.book.todos[i].steps.len()
+        let after = if n == 0 { 0 } else { a.book.todos[i].steps[n - 1].id }
+        a.blank = .Some(zonu.Blank { step: zonu.Step { id: 0, title: a.step_draft.clone() }, after, fresh: true })
+    }
+    let .Some(s) = a.step_for_edit(a.book.todos[i], id) else { return }
+    a.checklist.start(s)
+}
+
+fn Checklist.start(mut c: zonu.Checklist, s: zonu.Step) {
+    c.editing = .Some(s.id)
+    c.line.load(s.title)
+    c.line.on = true
+}
+
+/// With the words as the field shows them: an imported step may have tabs or line breaks.
+fn App.step_for_edit(a: zonu.App, t: zonu.Todo, id: u64) -> Option<zonu.Step> {
+    let s = if a.blank is .Some(b) && b.step.id == id { b.step.clone() } else { t.steps[t.step_ix(id)?].clone() }
+    s.title = ui.field_single_line(s.title)
+    .Some(move s)
+}
+
+fn App.edit_step(mut a: zonu.App, id: u64, move c: zonu.title.Change, mut cmds: ui.Cmds<zonu.Msg>) {
+    let .Some(i) = a.book.todo_ix(a.open) else { return }
+    let .Some(s) = a.step_for_edit(a.book.todos[i], id) else { return }
+    if a.checklist.editing != .Some(id) { return }
+    // Sync or a script got there first. Show its words instead of refusing every key from now on.
+    if a.checklist.line.field.value != s.title { a.checklist.start(s); return }
+    if c.op is .Read {
+        a.checklist.read = .Some(a.checklist.line.request(a.open, .Some(id)))
+        return
+    }
+    if c.op is .Paste {
+        if c.basis is .Some(rev) && rev != a.checklist.line.field.rev { return }
+        let parsed = zonu.paste.steps(s, std.num.min(c.anchor, c.caret), std.num.max(c.anchor, c.caret), c.text)
+        if parsed.cut { a.say(a.lang.steps_short(zonu.share.MOST_LINES), .None, mut cmds) }
+        else if parsed.long { a.say(a.lang.step_short(), .None, mut cmds) }
+        if parsed.rows.len() == 1 && parsed.rows[0].title.trim().is_empty() {
+            // A literal paste of spaces can erase the last word, just like typing.
+            a.step_text(id, parsed.rows[0].title)
+            a.checklist.start(parsed.rows[0])
+            a.checklist.line.field.select(parsed.caret, parsed.caret)
+            return
+        }
+        let from = std.num.min(c.anchor, c.caret)
+        let one = if parsed.rows.len() == 1 { parsed.rows[0].title[from..parsed.caret].clone() } else { "" }
+        let .Some(last) = a.put_steps(i, id, move parsed.rows) else { return }
+        let .Some(k) = a.book.todos[i].step_ix(last) else { return }
+        if last == id && !one.is_empty() {
+            // Still the same line, so the field keeps its undo history.
+            let _ = a.checklist.line.act(.Change { change: zonu.title.Change { op: .Paste, anchor: c.anchor, caret: c.caret, text: move one, ns: c.ns } })
+            if a.checklist.line.field.value == a.book.todos[i].steps[k].title { return }
+        }
+        a.checklist.start(a.book.todos[i].steps[k])
+        a.checklist.line.field.select(parsed.caret, parsed.caret)
+        a.reveal = step_row(a.open, last)
+        cmds.focus(step_field(a.open, last))
+        return
+    }
+    if !a.checklist.line.act(.Change { change: move c }) { return }
+    let text = a.checklist.line.field.value.clone()
+    if a.is_blank(id) && !text.trim().is_empty() {
+        let .Some(fresh) = a.put_steps(i, id, [zonu.Step { title: move text, ..s }]) else { return }
+        if id == 0 { a.hear(.Added) }
+        if id != fresh {
+            a.checklist.editing = .Some(fresh)
+            cmds.focus(step_field(a.open, fresh))
+        }
+    } else { a.step_text(id, text) }
+}
 
 /// Takes in what was typed. The first word makes a blank row a subtask, and deleting the last one
 /// makes it blank again, in the same place and under the same id, so typing never skips a beat.
 pub fn App.step_text(mut a: zonu.App, id: u64, text: str) {
     let .Some(i) = a.book.todo_ix(a.open) else { return }
     let empty = text.trim().is_empty()
-    if a.is_blank(id) {
-        let was = std.mem.replace(mut a.blank, .None)
-        let .Some(b) = move was else { return }
-        let zonu.Blank { step, after } = move b
-        step.title = text.clone()
-        if empty {
-            a.blank = .Some(zonu.Blank { step: move step, after })
-            return
-        }
-        let at = slot_under(a.book.todos[i], after)
-        zonu.put(mut a.book.todos[i].steps, at, move step)
-        a.dirty = true
+    if a.blank is .Some(b) && b.step.id == id {
+        let step = zonu.Step { title: text.clone(), ..b.step.clone() }
+        if empty { a.blank = .Some(zonu.Blank { step: move step, ..b.clone() }) }
+        else { a.put_steps(i, id, [move step]) }
         return
     }
     let .Some(k) = a.book.todos[i].step_ix(id) else { return }
@@ -105,11 +199,13 @@ pub fn App.step_text(mut a: zonu.App, id: u64, text: str) {
 pub fn App.step_next(mut a: zonu.App, id: u64, mut cmds: ui.Cmds<zonu.Msg>) {
     if a.is_blank(id) {
         a.blank = .None
-        cmds.focus(new_step_row(a.open).child("field"))
+        cmds.focus(ui.NO_KEY)
         return
     }
-    let fresh = a.book.fresh_id()
-    a.blank = .Some(zonu.Blank { step: zonu.Step { id: fresh, title: "" }, after: id })
+    let .Some(i) = a.book.todo_ix(a.open) else { return }
+    if a.book.todos[i].step_ix(id).is_none() { return }
+    let fresh = a.book.next_id
+    a.blank = .Some(zonu.Blank { step: zonu.Step { id: fresh, title: "" }, after: id, fresh: true })
     a.reveal = step_row(a.open, fresh)
     cmds.focus(step_row(a.open, fresh).child("title"))
 }
@@ -118,12 +214,10 @@ pub fn App.step_next(mut a: zonu.App, id: u64, mut cmds: ui.Cmds<zonu.Msg>) {
 pub fn App.step_back(mut a: zonu.App, id: u64, mut cmds: ui.Cmds<zonu.Msg>) {
     let after: u64 = 0
     if a.blank is .Some(b) && b.step.id == id { after = b.after } else { return }
+    if id == 0 && after == 0 { return }
     a.blank = .None
     cmds.focus(if after == 0 { new_step_row(a.open).child("field") } else { step_row(a.open, after).child("title") })
 }
-
-/// The caret left this row. A blank one has no reason to stay.
-pub fn App.step_leave(mut a: zonu.App, id: u64) { if a.is_blank(id) { a.blank = .None } }
 
 pub fn App.step_done(mut a: zonu.App, id: u64) {
     let .Some(i) = a.book.todo_ix(a.open) else { return }
@@ -135,24 +229,63 @@ pub fn App.step_done(mut a: zonu.App, id: u64) {
     a.dirty = true
 }
 
-pub fn App.step_delete(mut a: zonu.App, id: u64) {
-    a.step_leave(id)
+/// Only the clipboard's successful reply can remove a cut. Recheck the complete
+/// selection, including text and checkmarks, in case another edit got there first.
+fn App.step_delete(mut a: zonu.App, id: u64, cut: bool, written: Option<zonu.StepCut>, mut cmds: ui.Cmds<zonu.Msg>) {
+    a.popup = .None
     let .Some(i) = a.book.todo_ix(a.open) else { return }
-    if a.book.todos[i].step_ix(id) is .None { return }
-    a.book.todos[i].steps.retain { s => s.id != id }
+    if a.is_blank(id) && id != 0 { a.step_back(id, mut cmds); return }
+    if cut {
+        let taken = a.checklist.picks.snapshot(a.book.todos[i])
+        if !taken.steps.is_empty() { a.checklist.cut = .Some(move taken) }
+        return
+    }
+    if written is .Some(taken) && taken != a.checklist.picks.snapshot(a.book.todos[i]) { return }
+    let p = if id == 0 { a.checklist.picks.clone() } else { zonu.StepSelection { ids: zonu.set_of([id]) } }
+    let .Some(next) = p.remove(mut a.book.todos[i]) else { return }
+    a.checklist.picks = zonu.StepSelection {}
+    a.step_drag = .None
     a.hear(.Removed)
     a.dirty = true
+    cmds.focus(step_field(a.open, next))
 }
 
-pub fn App.step_drop(mut a: zonu.App, id: u64, dy: f32) {
-    a.step_drag = .None
+fn App.cancel_steps(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
+    if a.step_drag.is_some() {
+        a.step_drag = .None
+        a.checklist.canceled = true
+    } else {
+        a.checklist.picks = zonu.StepSelection {}
+        cmds.focus(ui.NO_KEY)
+    }
+}
+
+fn App.step_move(mut a: zonu.App, drag: Option<zonu.StepDrag>) {
+    let .Some(d) = drag else { a.step_drag = .None; a.checklist.canceled = false; return }
+    if a.checklist.canceled { return }
     let .Some(i) = a.book.todo_ix(a.open) else { return }
-    let .Some(from) = a.book.todos[i].step_ix(id) else { return }
-    let to = step_landing(from, dy, a.book.todos[i].steps.len())
-    if to == from { return }
-    if zonu.pull(mut a.book.todos[i].steps, from) is .Some(s) { zonu.put(mut a.book.todos[i].steps, to, move s) }
+    if a.book.todos[i].step_ix(d.id).is_none() { return }
+    if !a.checklist.picks.ids.contains(d.id) { a.checklist.picks.pick(a.book.todos[i], d.id, .One) }
+    a.blank = .None
+    a.step_drag = drag
+}
+
+fn StepDrag.gap(d: zonu.StepDrag, p: zonu.StepSelection, rows: [zonu.Step], from: u64) -> u64 {
+    let at = step_landing(from, d.dy, rows.len())
+    p.gap(rows, if at > from { at + 1 } else { at }, if d.key { .Some(d.dy > 0.0) } else { .None })
+}
+
+fn App.step_drop(mut a: zonu.App, d: zonu.StepDrag) {
+    a.step_drag = .None
+    if std.mem.replace(mut a.checklist.canceled, false) && !d.key { return }
+    let .Some(i) = a.book.todo_ix(a.open) else { return }
+    let .Some(from) = a.book.todos[i].step_ix(d.id) else { return }
+    let p = if a.checklist.picks.ids.contains(d.id) { a.checklist.picks.clone() } else { zonu.StepSelection { ids: zonu.set_of([d.id]) } }
+    let gap = d.gap(p, a.book.todos[i].steps, from)
+    if !p.place(mut a.book.todos[i].steps, gap) { return }
     a.hear(.Placed)
     a.dirty = true
+    a.reveal = step_row(a.open, d.id)
 }
 
 /// Takes a subtask out and puts it right behind its to-do, in the same list. Returns its title.
