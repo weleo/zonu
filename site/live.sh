@@ -18,7 +18,7 @@ esac; shift; done
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 bad=0 count=0
 wrong() { echo "WRONG $1" >&2; bad=$((bad + 1)); }
-same() { count=$((count + 1)); [ "$2" = "$3" ] || wrong "$1: \"$2\", not \"$3\""; }
+same() { if [ "$2" = "$3" ]; then count=$((count + 1)); else wrong "$1: \"$2\", not \"$3\""; fi; }
 
 # Asks once, follows nothing: ask ADDRESS. Then $code, head NAME and $work/body are what came back.
 ask() {
@@ -76,10 +76,12 @@ ask "$home/"; for file in $(grep -oE '/(img|fonts)?/?[a-z0-9.-]+\.(css|js|webp|w
   ask "$home$file"; same "$file" "$code" 200; case $(head cache-control) in *max-age=31536000*immutable*) ;; *) wrong "$file isn't kept: \"$(head cache-control)\"" ;; esac
 done
 ask "$home/releases.json"; same releases.json "$code" 200; fresh releases.json; cp "$work/body" "$work/releases.json"
+jq -r '.latest as $l | (([$l.stable, $l.nightly | values] - [.releases[].version])[] | error("latest names \(.), which is not listed")), (.releases[] | select(.version == $l.stable or .version == $l.nightly) | . as $r | (.url | sub("https://[^/]*"; "")), (if .channel == "stable" then "/Zonu.dmg" else "/Zonu-Nightly.dmg" end) | "\(.) \($r.sizeBytes)")' "$work/releases.json" > "$work/images" || wrong "releases.json can't be followed to every disk image"
+[ -s "$work/images" ] || wrong "releases.json leads to no disk image"
 while read -r file size; do
   ask "$home$file"; same "$file" "$code" 200; same "$file has its size" "$(stat -f %z "$work/body")" "$size"; same "$file is" "$(head content-type)" application/x-apple-diskimage
   case $file in /downloads/*) ;; *) fresh "$file" ;; esac
-done < <(jq -r '.latest as $l | .releases[] | select(.version == $l.stable or .version == $l.nightly) | . as $r | (.url | sub("https://[^/]*"; "")), (if .channel == "stable" then "/Zonu.dmg" else "/Zonu-Nightly.dmg" end) | "\(.) \($r.sizeBytes)"' "$work/releases.json")
+done < "$work/images"
 
 # ---- Other addresses ----
 
@@ -94,6 +96,7 @@ if [ -n "$old" ]; then
   before=https://ding-gules.vercel.app list=releases/old-address/vercel.json
   # Rehearse the one-step rules strictly. The existing host also forwards paths
   # verbatim. In that case verify the exact second hop, never an arbitrary chain.
+  jq -r '.redirects[] | [.source, .destination] | @tsv' $list > "$work/redirects" && [ -s "$work/redirects" ] || wrong "$list can't be read"
   while IFS=$'\t' read -r from to; do
     ask "$before$from"
     if [ -z "$via" ] && [ "$home$from" != "$to" ] && [ "$(head location)" = "$home$from" ]; then
@@ -103,7 +106,7 @@ if [ -n "$old" ]; then
       forwarded "$before$from" "$to"
     fi
     ask "$to"; same "$to" "$code" 200
-  done < <(jq -r '.redirects[] | [.source, .destination] | @tsv' $list)
+  done < "$work/redirects"
   leads "$before/?a=1" "$home/?a=1"
   ask "$before/Ding.dmg"; same Ding.dmg "$code" 200; same "Ding.dmg is the original" "$(shasum -a 256 "$work/body" | cut -d ' ' -f 1)" "${ZONU_OLD_SUM:-bab7ac9cbc9bf573f9575923f011cda91bccca861609fd809cea6372f008ddf1}"
   for path in /there-is-no-such-page /releases/other /img/other.webp /Ding.dmg/x; do
