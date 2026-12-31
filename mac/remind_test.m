@@ -1,0 +1,175 @@
+// Tries mac/remind.m on a made-up Notification Center, so that nothing is asked and nothing rings: ./mac/remind_test.sh
+#import <AppKit/AppKit.h>
+#import <UserNotifications/UserNotifications.h>
+
+@interface Settings : NSObject
+@property UNAuthorizationStatus authorizationStatus;
+@property UNNotificationSetting soundSetting;
+@end
+@implementation Settings
+@end
+
+@interface Shown : NSObject
+@property UNNotificationRequest *request;
+@end
+@implementation Shown
+@end
+
+@interface Center : NSObject
+@property (weak) id delegate;
+@property Settings *settings;
+@property NSMutableDictionary<NSString *, UNNotificationRequest *> *waiting, *shown;
+@property int asked, added;
+@end
+@implementation Center
+- (void)setNotificationCategories:(NSSet *)all {}
+- (void)getNotificationSettingsWithCompletionHandler:(void (^)(id))then { then(self.settings); }
+- (void)requestAuthorizationWithOptions:(UNAuthorizationOptions)options completionHandler:(void (^)(BOOL, NSError *))then {
+    self.asked++;
+    self.settings.authorizationStatus = UNAuthorizationStatusAuthorized;
+    then(YES, nil);
+}
+- (void)getPendingNotificationRequestsWithCompletionHandler:(void (^)(id))then { then(self.waiting.allValues); }
+- (void)getDeliveredNotificationsWithCompletionHandler:(void (^)(id))then {
+    NSMutableArray *all = [NSMutableArray new];
+    for (UNNotificationRequest *one in self.shown.allValues) { Shown *it = [Shown new]; it.request = one; [all addObject:it]; }
+    then(all);
+}
+- (void)removePendingNotificationRequestsWithIdentifiers:(NSArray *)names { [self.waiting removeObjectsForKeys:names]; }
+- (void)removeDeliveredNotificationsWithIdentifiers:(NSArray *)names { [self.shown removeObjectsForKeys:names]; }
+- (void)addNotificationRequest:(UNNotificationRequest *)one withCompletionHandler:(void (^)(NSError *))then {
+    self.added++;
+    (one.trigger ? self.waiting : self.shown)[one.identifier] = one;
+    then(nil);
+}
+@end
+
+@interface Record : NSObject
+@property NSMutableDictionary *all;
+@end
+@implementation Record
+- (NSArray *)arrayForKey:(NSString *)key { return self.all[key]; }
+- (void)setObject:(id)it forKey:(NSString *)key { self.all[key] = it; }
+@end
+
+static Center *center;
+static Record *record;
+#define TESTING
+#define CENTER center
+#define RECORD record
+#include "remind.m"
+
+void zonu_wake(void) {}
+
+static int bad;
+static void same(NSString *what, id is, id should) {
+    if ([is isEqual:should]) return;
+    fprintf(stderr, "failed: %s is %s, not %s\n", what.UTF8String, [is description].UTF8String, [should description].UTF8String);
+    bad = 1;
+}
+
+static NSString *names(NSDictionary *all) { return [[all.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@" "]; }
+
+// `next`, `late` and `due` as ID@MINUTE=TITLE.
+static NSArray *list(NSString *line) {
+    NSMutableArray *out = [NSMutableArray new];
+    for (NSString *one in [line componentsSeparatedByString:@" "]) {
+        if (!one.length) continue;
+        NSArray<NSString *> *half = [one componentsSeparatedByString:@"="], *part = [half[0] componentsSeparatedByString:@"@"];
+        [out addObject:@{@"id": @(part[0].longLongValue), @"at": @(part[1].longLongValue), @"title": half.count > 1 ? half[1] : @"", @"note": @""}];
+    }
+    return out;
+}
+
+static void settle(void) {
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:5];
+    while (busy && end.timeIntervalSinceNow > 0) [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    if (busy) { fprintf(stderr, "failed: the plan was never handed over\n"); exit(1); }
+}
+
+static void plan(NSString *next, NSString *late, NSString *due) {
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"on": @YES, @"sound": @YES, @"next": list(next), @"late": list(late), @"due": list(due)} options:0 error:nil];
+    zonu_remind_plan(json.bytes, json.length);
+    settle();
+}
+
+static void start(void) {
+    const char *buttons = "Complete\nIn 15 Minutes\nIn 1 Hour\nIn 3 Hours\nTomorrow";
+    zonu_remind_start((const uint8_t *)"me", 2, (const uint8_t *)buttons, strlen(buttons));
+}
+
+int main(void) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        center = [Center new];
+        center.settings = [Settings new];
+        center.settings.soundSetting = UNNotificationSettingEnabled;
+        center.waiting = [NSMutableDictionary new];
+        center.shown = [NSMutableDictionary new];
+        record = [Record new];
+        record.all = [NSMutableDictionary new];
+        // 2100-01-01 09:00 on the wall.
+        const long at = 68374620;
+        NSString *(^of)(NSString *) = ^(NSString *line) { return [line stringByReplacingOccurrencesOfString:@"T" withString:@(at).stringValue]; };
+        start();
+
+        plan(@"", @"", @"");
+        same(@"asking without a reminder", @(center.asked), @0);
+        plan(of(@"1@T=Milk 2@T=Bread"), @"", @"");
+        same(@"asking with the first", @(center.asked), @1);
+        same(@"what waits", names(center.waiting), of(@"me.1.T me.2.T"));
+        NSDateComponents *when = [(UNCalendarNotificationTrigger *)center.waiting[of(@"me.1.T")].trigger dateComponents];
+        same(@"the time on the wall", ([NSString stringWithFormat:@"%ld-%ld-%ld %ld:%ld", when.year, when.month, when.day, when.hour, when.minute]), @"2100-1-1 9:0");
+        same(@"a time zone", @(when.timeZone == nil), @YES);
+
+        // The same again costs nothing, another title replaces, a missing one goes. Those of another folder stay.
+        int before = center.added;
+        center.waiting[@"other.1.5"] = center.waiting[of(@"me.1.T")];
+        center.waiting[@"other.1.5"] = [UNNotificationRequest requestWithIdentifier:@"other.1.5" content:[UNNotificationContent new] trigger:center.waiting[of(@"me.1.T")].trigger];
+        plan(of(@"1@T=Milk 2@T=Bread"), @"", @"");
+        same(@"handed over twice", @(center.added), @(before));
+        plan(of(@"1@T=Oat"), @"", @"");
+        same(@"the new title", center.waiting[of(@"me.1.T")].content.title, @"Oat");
+        same(@"what still waits", names(center.waiting), of(@"me.1.T other.1.5"));
+
+        // It came while Zonu wasn't running and was dismissed: not again. One macOS never had comes late, once.
+        [center.waiting removeObjectForKey:of(@"me.1.T")];
+        start();
+        plan(@"", of(@"1@T=Oat 3@7=Tea"), of(@"1@T 3@7"));
+        same(@"what is shown", names(center.shown), @"me.3.7");
+        [center.shown removeAllObjects];
+        start();
+        plan(@"", of(@"1@T=Oat 3@7=Tea"), of(@"1@T 3@7"));
+        same(@"what is shown again", names(center.shown), @"");
+
+        // Done in Zonu: its notification goes, that of another folder doesn't.
+        center.shown[@"me.3.7"] = [UNNotificationRequest requestWithIdentifier:@"me.3.7" content:[UNNotificationContent new] trigger:nil];
+        center.shown[@"other.3.7"] = [UNNotificationRequest requestWithIdentifier:@"other.3.7" content:[UNNotificationContent new] trigger:nil];
+        plan(@"", @"", @"");
+        same(@"what is left", names(center.shown), @"other.3.7");
+
+        // Not allowed: nothing is handed over, and nothing counts as shown.
+        center.settings.authorizationStatus = UNAuthorizationStatusDenied;
+        before = center.added;
+        plan(of(@"4@T=Rice"), @"5@8=Late", @"5@8");
+        same(@"handed over though denied", @(center.added), @(before));
+        same(@"the record", record.all[@"ZonuReminders.me"], @[]);
+
+        // Allowed in System Settings meanwhile: handed over when Zonu comes to the front.
+        center.settings.authorizationStatus = UNAuthorizationStatusAuthorized;
+        [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidBecomeActiveNotification object:nil];
+        settle();
+        same(@"what waits once allowed", names(center.waiting), of(@"me.4.T other.1.5"));
+
+        // What was chosen, only for this folder.
+        tell(DONE, @"other.9.9");
+        tell(QUARTER, @"me.4.99");
+        uint64_t id = 0; int64_t minute = 0;
+        same(@"the choice", @(zonu_remind_next(&id, &minute)), @(QUARTER));
+        same(@"its to-do", @(id), @4);
+        same(@"its minute", @(minute), @99);
+        same(@"the next choice", @(zonu_remind_next(&id, &minute)), @(NOTHING));
+        if (!bad) puts("ok: mac/remind.m");
+        return bad;
+    }
+}

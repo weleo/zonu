@@ -43,6 +43,7 @@ Written without line breaks; shown here with some, and with one to-do:
 | `todos` | In the order they are shown within each list |
 | `order` | The sidebar from top to bottom: folders, and lists in none of them |
 | `prefs` | The settings. Shortened above |
+| `prefs.badge` | What the number on the Dock icon counts: 0 Today, 1 overdue, 2 Today and Inbox, 3 nothing. Missing or unknown numbers mean Today |
 | `prefs.dock_icon` | 0 Night lake, 1 Alpenglow, 2 Sail, 3 Paper, 4 Graphite. Missing or unknown numbers show Night lake. Zonu Nightly ignores this setting |
 
 `prefs.scene` stores a stable wallpaper ID. Dusk is 14. Moving a tile in the picker leaves this number unchanged.

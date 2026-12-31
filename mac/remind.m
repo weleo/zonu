@@ -21,11 +21,13 @@ static NSMutableArray<NSArray<NSNumber *> *> *chosen;
 static NSDictionary *wanted;
 // Due ones that wait for the next hand-over.
 static NSMutableArray<NSDictionary *> *overdue;
-static BOOL busy, stale, rings;
+static BOOL busy, stale, rings, refused;
 
 static void on_main(void (^block)(void)) {
     if (NSThread.isMainThread) block(); else dispatch_async(dispatch_get_main_queue(), block);
 }
+
+static void hand_over(void);
 
 static NSString *name_of(NSDictionary *alarm) { return [NSString stringWithFormat:@"%@.%@.%@", scope, alarm[@"id"], alarm[@"at"]]; }
 
@@ -77,6 +79,10 @@ uint32_t zonu_remind_start(const uint8_t *folder, size_t folder_length, const ui
             [buttons addObject:[UNNotificationAction actionWithIdentifier:name title:label[buttons.count] options:UNNotificationActionOptionNone]];
         [CENTER setNotificationCategories:[NSSet setWithObject:[UNNotificationCategory categoryWithIdentifier:@"reminder" actions:buttons
             intentIdentifiers:@[] options:UNNotificationCategoryOptionNone]]];
+        // It may have been allowed in System Settings meanwhile.
+        [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+            if (refused && wanted && !busy) hand_over();
+        }];
         return 1;
     }
 }
@@ -109,8 +115,6 @@ static BOOL ours(NSString *name) { return [name hasPrefix:[scope stringByAppendi
 
 // The reminders macOS has taken, so that none is shown again that was dismissed while Zonu wasn't running.
 static NSString *record_name(void) { return [@"ZonuReminders." stringByAppendingString:scope]; }
-
-static void hand_over(void);
 
 static void finish(void) {
     busy = NO;
@@ -169,6 +173,7 @@ static void compare(NSDictionary *plan, NSArray<UNNotificationRequest *> *waitin
 static void allowed(NSDictionary *plan, UNNotificationSettings *now) {
     BOOL yes = now.authorizationStatus == UNAuthorizationStatusAuthorized || now.authorizationStatus == UNAuthorizationStatusProvisional;
     rings = now.authorizationStatus == UNAuthorizationStatusAuthorized && now.soundSetting == UNNotificationSettingEnabled && [plan[@"sound"] boolValue];
+    refused = !yes;
     if (!yes) {
         // Nothing waits any more. If it is allowed again, what is due then is shown late rather than never.
         if ([RECORD arrayForKey:record_name()].count) [RECORD setObject:@[] forKey:record_name()];

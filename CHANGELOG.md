@@ -11,6 +11,16 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ## [Unreleased]
 
+### Added
+
+- Reminders come even when Zonu isn’t running. Zonu hands the next 64 to macOS ahead of time.
+- A reminder’s notification has buttons: complete the to-do, or be reminded again in 15 minutes, in one or three hours, or tomorrow.
+- Select text in another app and choose Services → Add to Zonu. It becomes a to-do in your Inbox, with a link to where it’s
+  from if that app gives one, as Safari does.
+- Share to-dos with other apps through the Mac’s share menu: right-click them, or choose File → Share….
+- Control-click Zonu in the Dock for Quick Add, a new to-do, and Today, Inbox and Week.
+- Choose what the number on the Dock icon counts in Settings → Notifications: Today, overdue, Today and Inbox, or nothing.
+
 ## [0.3.0] - 2026-12-31
 
 ### Added
