@@ -73,6 +73,7 @@ priv fn Todo.come(mut t: zonu.Todo, template: u64, turn: zonu.repeat.Turn, minut
     let evening = t.when is .Some(.Day { day, evening: true }) && day == turn.start
     t.template = .Some(template)
     t.made_for = .Some(turn.day)
+    t.follows = .None
     t.when = .Some(.Day { day: turn.start, evening })
     t.due = turn.due
     t.remind = ringing(t.remind, turn.start)
@@ -84,6 +85,7 @@ priv fn List.come(mut l: zonu.List, template: u64, turn: zonu.repeat.Turn, minut
     l.rule = .None
     l.template = .Some(template)
     l.made_for = .Some(turn.day)
+    l.follows = .None
     l.when = .Some(.Day { day: turn.start })
     l.due = turn.due
     l.remind = ringing(l.remind, turn.start)
@@ -115,6 +117,7 @@ pub fn Todo.strip(mut t: zonu.Todo) {
     t.remind = .None
     t.template = .None
     t.made_for = .None
+    t.follows = .None
 }
 
 /// Whether `strip` would take something that somebody put there.
@@ -170,6 +173,8 @@ pub struct Came {
     /// The new copies.
     pub todos: Vec<u64> = []
     pub lists: Vec<u64> = []
+    /// Copies that were taken back, see core/successors.blood.
+    pub gone: Vec<u64> = []
     /// Whether anything in the book is different.
     pub changed: bool = false
     /// Templates that had more to make up for than anybody misses. The rest waits, so that a clock that is years ahead
@@ -178,23 +183,27 @@ pub struct Came {
 }
 
 /// The copies of one template that there are.
-priv struct Copies {
+struct Copies {
     /// The days of the rule they were made for.
     days: Set<i64> = Set.new<i64>()
     is_open: bool = false
     /// The minute in which the last one was finished or thrown away.
     ended: Option<i64> = .None
+    /// Which one came after which. Only kept for a template that waits for completion.
+    links: Vec<zonu.Link> = []
+    is_chain: bool = false
 }
 
 /// Of every template, by its number.
-priv struct Tally {
+struct Tally {
     at: Map<u64, u64> = Map.new<u64, u64>()
     all: Vec<Copies> = []
 }
 
-priv fn Tally.note(mut y: Tally, template: Option<u64>, day: Option<i64>, ended: Option<i64>) {
+priv fn Tally.note(mut y: Tally, template: Option<u64>, day: Option<i64>, ended: Option<i64>, link: zonu.Link) {
     let .Some(id) = template else { return }
     let .Some(i) = y.at.lookup(id) else { return }
+    if y.all[i].is_chain { y.all[i].links.push(zonu.Link { is_open: ended is .None, ..link }) }
     if day is .Some(d) { y.all[i].days.insert(d) }
     match ended {
         .None => y.all[i].is_open = true
@@ -202,17 +211,23 @@ priv fn Tally.note(mut y: Tally, template: Option<u64>, day: Option<i64>, ended:
     }
 }
 
-/// Copies in the Trash count as finished in the moment they were thrown away.
+priv fn Todo.chained(t: zonu.Todo) -> zonu.Link { zonu.Link { id: t.id, follows: t.follows, created: t.created } }
+
+priv fn List.chained(l: zonu.List) -> zonu.Link { zonu.Link { id: l.id, follows: l.follows, created: l.created ?? 0 } }
+
+priv fn chains(rule: Option<zonu.Rule>) -> bool { rule is .Some(r) && r.from is .Completion }
+
+/// Copies in the Trash count as finished in the moment they were thrown away, unless they were before.
 priv fn Book.tally(b: zonu.Book) -> Tally {
     let y = Tally {}
-    for x in b.templates.todos { y.at.insert(x.todo.id, y.all.len()); y.all.push(Copies {}) }
-    for x in b.templates.lists { y.at.insert(x.it.list.id, y.all.len()); y.all.push(Copies {}) }
-    for t in b.todos { y.note(t.template, t.made_for, t.done_at) }
-    for l in b.lists { y.note(l.template, l.made_for, l.done_at) }
-    for x in b.trash.todos { y.note(x.todo.template, x.todo.made_for, .Some(x.todo.done_at ?? x.at)) }
+    for x in b.templates.todos { y.at.insert(x.todo.id, y.all.len()); y.all.push(Copies { is_chain: chains(x.todo.rule) }) }
+    for x in b.templates.lists { y.at.insert(x.it.list.id, y.all.len()); y.all.push(Copies { is_chain: chains(x.it.list.rule) }) }
+    for t in b.todos { y.note(t.template, t.made_for, t.done_at, t.chained()) }
+    for l in b.lists { y.note(l.template, l.made_for, l.done_at, l.chained()) }
+    for x in b.trash.todos { y.note(x.todo.template, x.todo.made_for, .Some(std.num.min(x.todo.done_at ?? x.at, x.at)), x.todo.chained()) }
     for x in b.trash.lists {
-        y.note(x.it.list.template, x.it.list.made_for, .Some(x.it.list.done_at ?? x.at))
-        for t in x.it.todos { y.note(t.template, t.made_for, .Some(t.done_at ?? x.at)) }
+        y.note(x.it.list.template, x.it.list.made_for, .Some(std.num.min(x.it.list.done_at ?? x.at, x.at)), x.it.list.chained())
+        for t in x.it.todos { y.note(t.template, t.made_for, .Some(std.num.min(t.done_at ?? x.at, x.at)), t.chained()) }
     }
     y
 }
@@ -275,6 +290,7 @@ pub fn Book.repeat_until(mut b: zonu.Book, today: i64, minute: i64, held: Set<u6
     if !b.templates.todos.any({ x => x.trashed is .None && may_change(x.series(), today) }) &&
         !b.templates.lists.any({ x => x.trashed is .None && may_change(x.series(), today) }) { return came }
     let y = b.tally()
+    if b.take_back_extra(y, mut came) { y = b.tally() }
     let new: Vec<zonu.Todo> = []
     let todos = std.mem.take(mut b.templates.todos)
     for x in mut todos {
@@ -296,6 +312,7 @@ pub fn Book.repeat_until(mut b: zonu.Book, today: i64, minute: i64, held: Set<u6
             for turn in turns {
                 let t = x.give(turn, today, minute)
                 t.id = b.fresh_id()
+                t.follows = y.all[i].last_finished()
                 b.fit(mut t)
                 came.todos.push(t.id)
                 new.push(move t)
@@ -319,7 +336,11 @@ pub fn Book.repeat_until(mut b: zonu.Book, today: i64, minute: i64, held: Set<u6
         if s.rule.paused { s.skip_to(today) } else {
             let (turns, more) = come_round(mut s, mut y.all[i], today, importing)
             if more { came.held.push(id) }
-            for turn in turns { came.lists.push(b.add_whole(x.give(turn, today, minute, mut b.next_id))) }
+            for turn in turns {
+                let w = x.give(turn, today, minute, mut b.next_id)
+                w.list.follows = y.all[i].last_finished()
+                came.lists.push(b.add_whole(move w))
+            }
         }
         if s != was {
             x.set_series(move s)
@@ -479,14 +500,12 @@ pub fn Book.stop_repeat(mut b: zonu.Book, ids: [u64]) {
 
 priv fn Todo.part_from(mut t: zonu.Todo, these: Set<u64>) {
     if !(t.template is .Some(id) && these.contains(id)) { return }
-    t.template = .None
-    t.made_for = .None
+    t.detach()
 }
 
 priv fn List.part_from(mut l: zonu.List, these: Set<u64>) {
     if !(l.template is .Some(id) && these.contains(id)) { return }
-    l.template = .None
-    l.made_for = .None
+    l.detach()
 }
 
 /// Deleting an open copy ends it at the time of deletion. Without the entry, an earlier completion
@@ -564,12 +583,14 @@ fn Book.copy_now(mut b: zonu.Book, id: u64, start: Option<i64>, today: i64, minu
             t.id = made
             // It is there because somebody asked for it.
             t.fresh = .None
+            t.follows = y.all[c].last_finished()
             b.fit(mut t)
             b.add_copies([move t])
         }
         .List { at } => {
             if b.templates.lists[at].trashed is .Some(_) { return .None }
             let w = b.templates.lists[at].give(turn, today, minute, mut b.next_id)
+            w.list.follows = y.all[c].last_finished()
             made = b.add_whole(move w)
             b.settle()
         }

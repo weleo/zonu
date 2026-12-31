@@ -1,0 +1,153 @@
+/// Copies that come because another was finished, and what happens when that is taken back.
+namespace zonu.successors_tests
+
+/// Thursday, 31 December 2026.
+const TODAY: i64 = 20818
+const NOW: i64 = 20818 * 1440 + 600
+
+fn tell(mut a: zonu.App, move msg: zonu.Msg) {
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    a.update(move msg, mut cmds)
+}
+
+/// "Plants" with a note and a subtask, due today, weekly after completion and shown ten days ahead. So the next one comes
+/// the moment this one is done.
+fn plants(early: u64 = 10) -> (zonu.App, u64) {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let home = b.add_list("Home")
+    let id = b.add(zonu.Todo { id: 0, list: home, title: "Plants", note: "Balcony, too", created: NOW - 9000, steps: [zonu.Step { id: 700, title: "Water" }] })
+    b.next_id = 1000
+    let template = b.start_repeat(id, zonu.Repeat { every: .Week }, zonu.Rule { from: .Completion, sets: .Deadline { early } }, TODAY, TODAY, NOW) ?? 0
+    (zonu.App { book: move b, today: TODAY, minute: NOW }, template)
+}
+
+fn open(a: zonu.App) -> Vec<u64> { [t.id for t in a.book.todos if !t.is_done()] }
+
+test "undo brings a stopped template back with its place, its rule and its copies" {
+    let (a, id) = plants()
+    let other = a.book.add(zonu.Todo { id: 0, list: a.book.lists[1].id, title: "Bins" })
+    let _ = a.book.start_repeat(other, zonu.Repeat { every: .Day }, zonu.Rule {}, TODAY, TODAY, NOW)
+    tell(mut a, .Tick)
+    let before = a.book.clone()
+    tell(mut a, .Repeat { act: .Stop { id } })
+    assert a.book.templates.todos.len() == 1 && a.book.todos[0].template is .None
+    tell(mut a, .Undo)
+    assert a.book == before
+    // One that was deleted for good meanwhile stays away, and one that repeats anew keeps that.
+    let kept = a.book.stop_for_now([id])
+    a.book.todos[0].repeat = .Some(zonu.Repeat { every: .Year })
+    a.book.repeat_again(move kept)
+    assert a.book.templates.todos.len() == 2 && a.book.todos[0].template is .None
+}
+
+test "undo brings a stopped project back" {
+    let b = zonu.Book.new()
+    let list = b.add_list("Trip")
+    let _ = b.add(zonu.Todo { id: 0, list, title: "Pack" })
+    let id = b.start_project_repeat(list, zonu.Repeat { every: .Month }, zonu.Rule {}, TODAY, TODAY, NOW) ?? 0
+    let a = zonu.App { book: move b, today: TODAY, minute: NOW }
+    tell(mut a, .Tick)
+    let before = a.book.clone()
+    tell(mut a, .Repeat { act: .Stop { id } })
+    assert a.book.templates.lists.is_empty() && a.book.lists[1].template is .None
+    tell(mut a, .Undo)
+    assert a.book == before
+}
+
+test "taking back a deletion takes the next one back, too" {
+    for early in [10u64, 0] {
+        let (a, _) = plants(early)
+        let id = a.book.todos[0].id
+        tell(mut a, .Tick)
+        let before = a.book.todos.clone()
+        tell(mut a, .Delete { id })
+        assert open(a).len() == (if early == 10 { 1 } else { 0 }) && !open(a).contains(id)
+        tell(mut a, .Undo)
+        assert a.book.todos == before && a.book.trash.todos.is_empty()
+        // It goes on from there as if nothing had been.
+        a.book.toggle_done(id, TODAY, NOW)
+        a.dirty = true
+        a.today += 7
+        a.minute += 7 * 1440
+        tell(mut a, .Tick)
+        assert open(a).len() == 1 && a.book.todos[1].follows == .Some(id)
+    }
+}
+
+test "a next one that somebody has worked on stays as an ordinary to-do" {
+    let change: Vec<fn(mut zonu.Todo) -> ()> = [
+        { t => t.note = "mine" }, { t => t.steps[0].done = true }, { t => t.starred = true }, { t => t.due = .Some(TODAY + 30) }
+        { t => t.comments.push(zonu.Comment { id: 990, text: "hm", at: NOW }) }, { t => t.when = .Some(.Someday) }
+        { t => t.files.push(zonu.File { id: 991, name: "a", path: "/a" }) }, { t => t.title = "Trees" }
+    ]
+    for act in change {
+        let (a, template) = plants()
+        let id = a.book.todos[0].id
+        tell(mut a, .Tick)
+        tell(mut a, .Delete { id })
+        let next = open(a)[0]
+        let i = a.book.todo_ix(next) ?? 9
+        act(mut a.book.todos[i])
+        let mine = a.book.todos[i].clone()
+        tell(mut a, .Undo)
+        assert [t.id for t in a.book.todos if t.template == .Some(template)] == [id]
+        assert a.book.todos[a.book.todo_ix(next) ?? 9] == zonu.Todo { template: .None, made_for: .None, follows: .None, ..mine }
+    }
+}
+
+test "reopening one that others came after leaves only that one" {
+    let (a, _) = plants()
+    let first = a.book.todos[0].id
+    for _ in 0..3u64 {
+        a.book.toggle_done(open(a)[0], a.today, a.minute)
+        a.bring_repeats(true)
+        a.minute += 1
+    }
+    assert a.book.todos.len() == 4 && open(a).len() == 1
+    a.show(open(a)[0])
+    a.book.toggle_done(first, a.today, a.minute)
+    a.bring_repeats(true)
+    assert open(a) == [first] && a.book.todos.len() == 3 && a.open == 0
+    // The next one still comes after the last that there was, even if one in between has gone for good.
+    let gone = a.book.todos[1].id
+    a.book.todos.retain { t => t.id != gone }
+    a.book.toggle_done(first, a.today, a.minute)
+    a.bring_repeats(true)
+    assert open(a).len() == 1 && a.book.todos.len() == 3
+    let _ = a.book.set_done([first], false, a.today, a.minute)
+    a.bring_repeats(true)
+    assert open(a) == [first]
+}
+
+test "a project that is back takes the next one with it unless somebody has worked on that" {
+    for touched in [false, true] {
+        let b = zonu.Book.new()
+        let list = b.add_list("Round")
+        let h = b.fresh_id()
+        b.headings.push(zonu.Heading { id: h, list, title: "Out" })
+        for title in ["Bins", "Post"] { let _ = b.add(zonu.Todo { id: 0, list, heading: .Some(h), title: title.clone() }) }
+        let _ = b.start_project_repeat(list, zonu.Repeat { every: .Week }, zonu.Rule { from: .Completion, sets: .Deadline { early: 10 } }, TODAY, TODAY, NOW)
+        let a = zonu.App { book: move b, today: TODAY, minute: NOW }
+        tell(mut a, .Tick)
+        let before = a.book.clone()
+        tell(mut a, .ListDelete { id: list })
+        assert a.book.lists.len() == 2 && a.book.lists[1].follows == .Some(list) && a.book.todos.len() == 2
+        if touched { a.book.todos[0].title = "Bins and glass" }
+        tell(mut a, .Undo)
+        assert a.book.lists.len() == (if touched { 3 } else { 2 }) && [1u64 for l in a.book.lists if l.template is .Some(_)].len() == 1
+        if touched { assert a.book.todos.any({ t => t.title == "Bins and glass" }) && a.book.headings.len() == 2 }
+        else { assert a.book.lists == before.lists && a.book.todos.len() == 2 && a.book.headings.len() == 1 }
+    }
+}
+
+test "a copy that was asked for beside an open one stays" {
+    let (a, template) = plants()
+    tell(mut a, .Tick)
+    tell(mut a, .Repeat { act: .Next { id: template } })
+    assert open(a).len() == 2 && a.book.todos.all({ t => t.follows is .None })
+    let id = a.book.todos[0].id
+    tell(mut a, .Delete { id })
+    tell(mut a, .Undo)
+    assert open(a).len() == 2
+}
