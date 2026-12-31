@@ -79,7 +79,8 @@ zonu:///update-project?id=7&title=Summer%20trip&area-id=3&auth-token=TOKEN
 Projects are currently lists and areas are folders. `add-project` takes `title` (defaults to Untitled),
 `area-id` or `area`, `to-dos` (one title per line) and `reveal`. `update-project` requires `id`
 and accepts `title`, `area-id` or `area`, `duplicate` and `reveal`. An empty area moves the project
-to the top level. Duplicating includes the project's to-dos. Inbox cannot be changed as a project.
+to the top level. Duplicating copies the project's note, dates, tags, headings, to-dos and active
+to-do templates. The copy starts open. Inbox cannot be changed as a project.
 
 ## Show, search and version
 
@@ -136,6 +137,6 @@ token, Zonu asks before opening another app's callback. `x-source` does not auth
 
 ## Current limits
 
-When (start date), stored tags and tag filters, headings, cancellation, project notes and project
-dates need fields the current book does not have. Commands reject these parameters. An area can
-contain projects but cannot yet be opened as a page or hold a to-do directly.
+URL commands still reject parameters for start dates, tags, tag filters, headings, cancellation,
+project notes and project dates. An area can contain projects but cannot yet be opened as a page
+or hold a to-do directly through a URL.
