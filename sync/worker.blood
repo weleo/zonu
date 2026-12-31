@@ -71,6 +71,8 @@ pub struct Worker {
     /// These wait until it has.
     priv held: Option<Answer> = .None
     priv chosen: Option<(Choice, Problem)> = .None
+    /// A failed comparison has to finish before a reply may change the book.
+    priv needs_look: bool = false
     /// A request is on its way.
     priv asked: bool = false
     /// What the server said it has, and what it had said when it was last asked. If it doesn't give that, asking again
@@ -133,13 +135,12 @@ pub fn Worker.hear(mut w: Worker, move note: Note, m: Moment) needs { Vault, She
         .Woke => {
             w.fails = 0
             w.lost = 0
-            w.quiet_until = 0
             if !w.listens { w.listen_at = m.at }
-            w.ask(m)
+            if w.needs_look { w.ask_at = 0; w.go_on(m) } else { w.ask(m) }
         }
         .Answered { answer } => {
             w.asked = false
-            if w.open { w.held = .Some(move answer) } else { w.take(answer, m) }
+            if w.open || w.needs_look { w.held = .Some(move answer) } else { w.take(answer, m) }
         }
         .Heard { head } => {
             w.head = std.num.max(w.head, head)
@@ -175,15 +176,15 @@ pub fn Worker.due(w: Worker) -> Option<u64> {
 pub fn Worker.tick(mut w: Worker, m: Moment) needs { Vault, Shelf } {
     if w.listen_at != 0 && w.listen_at <= m.at && !w.listens {
         w.listen_at = 0
-        if w.engine.replica.joined && !(w.problem.step is .Deleted) {
+        if m.at < w.quiet_until { w.listen_at = w.quiet_until }
+        else if w.engine.replica.joined && !(w.problem.step is .Deleted) {
             w.listens = true
             w.listen = .Some(w.engine.replica.cursor)
         }
     }
     if w.ask_at != 0 && w.ask_at <= m.at {
         w.ask_at = 0
-        // What the disk or the clock had against it may be over.
-        if w.problem.step is .Trouble || w.problem.step is .Clock { if !w.open { w.look(.Ask, m) } } else { w.ask(m) }
+        if w.needs_look { w.go_on(m) } else { w.ask(m) }
     }
     if w.save_at != 0 && w.save_at <= m.at || w.flush_at != 0 && w.flush_at <= m.at { w.save(m) }
 }
@@ -218,7 +219,9 @@ pub fn Worker.save(mut w: Worker, m: Moment) needs { Shelf } {
 /// What had to wait for the window.
 priv fn Worker.go_on(mut w: Worker, m: Moment) needs { Vault, Shelf } {
     if !w.open && std.mem.replace(mut w.chosen, .None) is .Some((choice, about)) { w.decide(choice, about, m) }
-    if w.open { return }
+    // A retry that came due while the window was deciding runs as soon as it answers.
+    if !w.open && w.needs_look && w.ask_at == 0 { w.look(.Ask, m) }
+    if w.open || w.needs_look { return }
     let held = std.mem.replace(mut w.held, .None)
     if move held is .Some(answer) { w.take(answer, m) }
 }
@@ -229,14 +232,18 @@ priv fn Worker.decide(mut w: Worker, choice: Choice, about: Problem, m: Moment) 
 
 priv fn Worker.look(mut w: Worker, choice: Choice, m: Moment) needs { Vault, Shelf } {
     let step = w.engine.look(mut w.book, choice, m.wall_ms, m.minute)
+    w.needs_look = false
     w.show()
     // Not everything that somebody does is for the others, and then there is nothing to ask.
-    if step is .On && choice is .Ask && w.engine.is_level() { return }
+    if step is .On && choice is .Ask && w.problem.step is .Done && w.engine.is_level() { w.report_long(); return }
     w.after(step, m)
 }
 
 priv fn Worker.take(mut w: Worker, answer: Answer, m: Moment) needs { Vault, Shelf } {
+    let epoch = w.engine.replica.epoch
     let step = w.engine.take(mut w.book, answer, m.wall_ms, m.minute)
+    // Sequence numbers from the old server have no meaning after a restore.
+    if epoch != NONE && epoch != w.engine.replica.epoch { w.head = 0; w.seen = 0 }
     w.show()
     w.after(step, m)
 }
@@ -249,6 +256,14 @@ priv fn Worker.show(mut w: Worker) {
     w.news.push(.Book { book: w.book.clone(), id: w.placed, turn: w.turn })
 }
 
+priv fn Worker.report_long(mut w: Worker) {
+    let long = w.engine.replica.too_long()
+    if long != w.long {
+        w.news.push(.TooLong { todos: long.clone() })
+        w.long = move long
+    }
+}
+
 priv fn Worker.after(mut w: Worker, step: Step, m: Moment) needs { Vault, Shelf } {
     w.plan_flush(m)
     if w.engine.is_behind() && !w.engine.typed && w.save_fails == 0 {
@@ -259,11 +274,7 @@ priv fn Worker.after(mut w: Worker, step: Step, m: Moment) needs { Vault, Shelf 
         w.ask(m)
         return
     }
-    let long = w.engine.replica.too_long()
-    if long != w.long {
-        w.news.push(.TooLong { todos: long.clone() })
-        w.long = move long
-    }
+    w.report_long()
     let problem = w.engine.problem(step)
     if problem != w.problem { w.news.push(.Stands { problem }) }
     w.problem = problem
@@ -276,6 +287,7 @@ priv fn Worker.after(mut w: Worker, step: Step, m: Moment) needs { Vault, Shelf 
             return
         }
         .Trouble | .Clock => {
+            w.needs_look = true
             w.fails += 1
             w.ask_at = m.at + w.pause(w.fails)
             return
@@ -300,7 +312,7 @@ priv fn Worker.is_behind_server(w: Worker) -> bool { w.head > w.engine.replica.c
 
 priv fn Worker.ask(mut w: Worker, m: Moment) needs { Vault, Shelf } {
     // An answer brings everything, also what was sealed in the meantime.
-    if w.asked || w.held is .Some(_) || w.ends || w.problem.step is .Deleted { return }
+    if w.asked || w.held is .Some(_) || w.needs_look || w.ends || w.problem.step is .Deleted { return }
     if m.at < w.quiet_until {
         w.ask_at = w.quiet_until
         return

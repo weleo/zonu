@@ -325,6 +325,31 @@ test "quitting reports a failed flush even if the file was written" {
     }
 }
 
+test "a reply waits for a failed comparison to catch the edit" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 1)?
+        a.book.todos[0].starred = true
+        a.done(mut s)?
+        let d = mac_from(b.dir, NOW + 600_000)?
+        d.arrive(mut s)?
+        d.book.todos[0].title = "typed here"
+        d.edited()
+        let m = d.moment()
+        m.wall_ms = (MAX_CLOCK >> 16) + 1
+        let .Some(edit) = zonu.pull(mut d.inbox, 0) else { assert false; return }
+        provide { Folder(d.dir, 0) } { d.worker.hear(move edit, m) }
+        assert d.worker.problem.step is .Clock
+        d.answered()
+        d.work()
+        assert d.worker.book.todos[0].title == "typed here"
+        d.now += 2000
+        d.run_on(mut s)?
+        a.done(mut s)?
+        assert a.has("typed here") && a.book.todos[0].starred && tell(a.book) == tell(d.book)
+    }
+}
+
 test "a server that can't be reached is asked again, but not all the time" {
     provide { std.sys.MemFs, Pretend(1) } {
         let s = Server {}
@@ -349,6 +374,8 @@ test "a server that can't be reached is asked again, but not all the time" {
         d.work()
         let _ = d.book.add(todo("new"))
         d.edited()
+        d.work()
+        d.inbox.push(.Woke)
         d.work()
         assert d.ask is .None && d.worker.due() is .Some(_)
         d.now += 600_000
@@ -414,6 +441,19 @@ test "news may wait for the disk, but what somebody types then doesn't, and a re
         d.work()
         d.look()
         assert d.told.step == .Later { status: 422, wait_s: 0 } && d.ask is .None
+        let first = d.told
+        d.inbox.push(.Chose { choice: .Retry, about: first })
+        d.work()
+        assert d.ask is .Some(_)
+        d.ask = .None
+        d.inbox.push(.Answered { answer: Answer { status: 422 } })
+        d.work()
+        d.look()
+        // Same error, different records. A second click for the first refusal must not resend them.
+        assert d.told.step == first.step && d.told.which != first.which
+        d.inbox.push(.Chose { choice: .Retry, about: first })
+        d.work()
+        assert d.ask is .None
         d.inbox.push(.Chose { choice: .Retry, about: d.told })
         let all: Vec<Mac> = [move d]
         settle_all(mut all, mut s)?
@@ -467,6 +507,9 @@ test "a text that is too long is told, and told again once it isn't" {
         let s = Server {}
         let d = mac("d", zonu.Book.new())?
         let id = d.book.add(todo("long"))
+        d.edited()
+        d.run_on(mut s)?
+        // Now the only change is one that stays here. No reply will come to trigger the warning.
         d.book.todos[0].note = std.text.repeat("x", MAX_VALUE + 1)
         d.edited()
         d.run_on(mut s)?
