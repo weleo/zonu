@@ -34,6 +34,7 @@ A name must be unique within the collection. Positions start at 1 and can change
   `projects of list "Trash"` and pass a returned reference to `restore`. Restore a project
   to bring back the to-dos inside it. If you deleted a to-do separately, restore its project first.
   Without its project the to-do keeps its start, or returns to the Inbox if it had none.
+- Renaming a tag reaches everything that has it, also in Trash. Its hashtags in titles become the tag itself.
 - Stored tags and hashtags in titles appear together. Changing `tag names` can remove hashtags
   from the title. Use `delete tag "Shopping" of seeds` to remove one assignment.
 - `parse quicksilver input "Order seeds #home [Garden] ::Red beans >+2"` adds a to-do with
