@@ -1,0 +1,98 @@
+/// The open to-do among the others: what is drawn, where the page stands, and what can only be read.
+namespace zonu.pick_view_tests
+
+/// As `main` does after every frame.
+fn follow(mut w: ui.Scene<zonu.Msg>, mut a: zonu.App) {
+    for _ in 0..6 {
+        let again = zonu.rows.follow(mut a, mut w)
+        if a.open != 0 && zonu.detail.follow(mut a, mut w) { again = true }
+        if zonu.date_picker.follow(mut a, w) { again = true }
+        if again { w.invalidate() }
+        settle(mut w, a)
+    }
+}
+
+fn twice(mut w: ui.Scene<zonu.Msg>, mut a: zonu.App, id: ui.Id) {
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    for _ in 0..2 { zonu.view_tests.click(mut w, mut a, r.x + 300.0, r.y + 18.0) }
+    follow(mut w, mut a)
+}
+
+test "a tall card in a long list leaves no gap, and only what is near the window is drawn" {
+    let a = start(5000)
+    let ids = a.visible()
+    a.book.todos[2500].note = "A line that is there to be long.\n".repeat(200)
+    a.book.todos[2500].steps = [zonu.Step { id: 900_000 + i, title: "Step" } for i in 0..60u64]
+    let w = open(a)
+    zonu.view_tests.send(mut w, mut a, .Open { id: ids[2500] })
+    follow(mut w, mut a)
+    let (.Some(page), .Some(card)) = (w.rect_of(a.rows_id()), w.rect_of(a.card_id())) else { assert false; return }
+    // Its top is in view, whatever its height.
+    assert card.h > 5000.0 && card.y >= page.y && card.y < page.y + page.h / 2.0
+    assert w.node_count() < 4000
+    let .Some(range) = w.scroll_range_of(a.rows_id()) else { assert false; return }
+    assert std.f32.abs(range.most + range.height - (4999.0 * zonu.ROW_STEP + card.h + 14.0 + zonu.look.LIST_END)) < 1.0
+    scroll(mut w, mut a, card.h)
+    follow(mut w, mut a)
+    let (.Some(end), .Some(next)) = (w.rect_of(a.card_id()), w.rect_of(a.row_id(ids[2501]))) else { assert false; return }
+    assert std.f32.abs(next.y - (end.y + end.h + zonu.look.TIGHT)) < 0.5
+    // Far away the card stays, with what is being typed in it, and nothing else does.
+    scroll(mut w, mut a, -900_000.0)
+    assert w.rect_of(a.card_id()) is .Some(_) && w.rect_of(a.row_id(ids[2502])) is .None && w.rect_of(a.row_id(ids[0])) is .Some(_)
+    assert w.node_count() < 4000
+}
+
+test "opening scrolls no further than the toolbar asks for, a press on another row leaves that one where it is, and ⌘Return closes" {
+    let a = start(40)
+    let ids = a.visible()
+    let w = open(a)
+    let .Some(page) = w.rect_of(a.rows_id()) else { assert false; return }
+    let last = 0u64
+    for i in 0..ids.len() { if in_view(w, a, i) { last = i } }
+    twice(mut w, mut a, a.row_id(ids[last]))
+    let .Some(card) = w.rect_of(a.card_id()) else { assert false; return }
+    assert a.open == ids[last] && std.f32.abs(card.y + card.h - (page.y + page.h - zonu.look.LIST_END)) < 1.0
+    press(mut w, mut a, .Enter, CMD)
+    assert a.open == 0 && a.picked == [ids[last]] && w.focused() == a.row_id(ids[last])
+    twice(mut w, mut a, a.row_id(ids[last - 4]))
+    let .Some(below) = w.rect_of(a.row_id(ids[last - 3])) else { assert false; return }
+    zonu.view_tests.click(mut w, mut a, below.x + 300.0, below.y + 18.0)
+    follow(mut w, mut a)
+    let .Some(now) = w.rect_of(a.row_id(ids[last - 3])) else { assert false; return }
+    assert a.open == 0 && a.picked == [ids[last - 3]] && std.f32.abs(now.y - below.y) < 1.0
+}
+
+test "a date key brings the row for it into view, and Escape gives the keyboard back" {
+    let a = start(3)
+    a.book.todos[0].note = "Line\n".repeat(80)
+    let w = open(a)
+    let id = a.book.todos[0].id
+    zonu.view_tests.send(mut w, mut a, .Open { id })
+    follow(mut w, mut a)
+    zonu.view_tests.send(mut w, mut a, .Dates { act: .Call { kind: .When } })
+    follow(mut w, mut a)
+    let (.Some(row), .Some(page)) = (w.rect_of(zonu.date_row(a, .When)), w.rect_of(a.rows_id())) else { assert false; return }
+    assert row.y >= page.y && row.y + row.h <= page.y + page.h && a.date_rect == .Some(row)
+}
+
+test "a to-do in the Trash opens to be read, and nothing changes it" {
+    let a = start(1)
+    let t = zonu.Todo { id: 700, list: zonu.INBOX, title: "Sell the sofa", note: "Ask *Jonas*", steps: [zonu.Step { id: 701, title: "Photos" }], due: .Some(TODAY) }
+    a.book.trash.todos.push(zonu.TrashedTodo { at: a.minute, todo: move t })
+    a.book.trash.todos.push(zonu.TrashedTodo { at: a.minute, todo: zonu.Todo { id: 710, list: zonu.INBOX, title: "Lamp" } })
+    let before = a.book.clone()
+    a.place = .Trash
+    let w = open(a)
+    let row = a.rows_id().child("entry").index(700)
+    twice(mut w, mut a, row)
+    assert a.card.look == 700 && a.open == 0 && w.rect_of(row.child("note")) is .Some(_) && w.rect_of(row.child("steps")) is .Some(_)
+    assert w.focused() == row
+    write(mut w, mut a, "x")
+    press(mut w, mut a, .Backspace, ui.Mods {})
+    press(mut w, mut a, .Escape, ui.Mods {})
+    assert a.card.look == 0 && w.focused() == row
+    press(mut w, mut a, .Enter, ui.Mods {})
+    assert a.card.look == 700
+    zonu.view_tests.send(mut w, mut a, .Go { to: .List { id: zonu.INBOX } })
+    assert a.card.look == 0 && a.book == before
+}
