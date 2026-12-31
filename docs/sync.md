@@ -295,7 +295,9 @@ the project, its headings and its to-dos:
 | 10:00 empties the Trash with "Garden" in it | | |
 | | 10:05 restores "Garden" | "Garden" is back with all that was in it |
 
-The other way round, with the Trash emptied last, "Garden" is gone, also if it was restored elsewhere in the meantime.
+The other way round it is the same. With "Garden" restored at 10:00 and the Trash emptied at 10:05, on a Mac that hadn't heard of
+that yet, "Garden" stays. So emptying writes `alive` not with the time it happens but with that of the deletion it saw, and the
+highest node. That is later than everything written before "Garden" went into the Trash, and earlier than any restoring.
 
 ### Fields that are one answer
 

@@ -1,0 +1,220 @@
+namespace zonu.trash_tests
+
+const TODAY: i64 = 16779
+const NOW: i64 = TODAY * 1440 + 581
+
+fn tell(mut a: zonu.App, move msg: zonu.Msg) { zonu.app_tests.tell(mut a, move msg) }
+
+fn todo(b: zonu.Book, title: str) -> zonu.Todo { b.todos[b.todos.find_index({ t => t.title == title }) ?? 999].clone() }
+fn id(b: zonu.Book, title: str) -> u64 { todo(b, title).id }
+fn names(b: zonu.Book) -> str { std.text.join([t.title.clone() for t in b.todos], " ") }
+fn saved(b: zonu.Book) -> zonu.Book { zonu.store.parse(std.json.encode(b)) ?? zonu.Book {} }
+
+/// "a" and "b" in the Inbox, "c" and "d" in the project Garden of the area Home, "d" under a heading, and "e" in Work.
+fn start() -> zonu.App {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let home = b.add_folder("Home")
+    let garden = b.add_list("Garden")
+    b.lists[1].folder = home
+    let work = b.add_list("Work")
+    b.settle()
+    let head = b.fresh_id()
+    b.headings.push(zonu.Heading { id: head, list: garden, title: "Beds" })
+    for (title, list) in [("a", zonu.INBOX), ("b", zonu.INBOX), ("c", garden), ("d", garden), ("e", work)] {
+        b.add(zonu.Todo { id: 0, list, title: title.clone(), created: NOW })
+    }
+    b.todos[3].heading = .Some(head)
+    b.todos[2].set_state(.Canceled { at: NOW - 5 })
+    zonu.App { book: move b, today: TODAY, minute: NOW }
+}
+
+test "deleting and undoing brings back everything where it was, also after saving" {
+    let a = start()
+    let was = a.book.clone()
+    let garden = a.book.lists[1].id
+    tell(mut a, .ListDelete { id: garden })
+    assert names(a.book) == "a b e" && a.book.headings.is_empty() && a.book.trash.lists.len() == 1 && a.book.trash.todos.is_empty()
+    a.book = saved(a.book)
+    let it = a.book.trash.lists[0].it.clone()
+    assert it.list.name == "Garden" && it.todos.len() == 2 && it.headings.len() == 1 && it.todos[0].state() is .Canceled { .. }
+    tell(mut a, .Undo)
+    assert a.book == was
+
+    tell(mut a, .Pick { id: id(a.book, "b"), how: .One })
+    tell(mut a, .Act { what: .Delete })
+    assert names(a.book) == "a c d e" && a.book.trash.todos[0].at == NOW
+    tell(mut a, .Undo)
+    assert a.book == was
+}
+
+test "each record goes once, and the Inbox and loose lists never go" {
+    let a = start()
+    let b = a.book.clone()
+    let garden = b.lists[1].id
+    let loose = b.loose_list(0, .En)
+    b.todos[4].list = loose
+    let ids = [garden, id(b, "c"), id(b, "a"), garden, zonu.INBOX, loose]
+    let was = b.clone()
+    let r = b.trash_all(ids, NOW)
+    assert names(b) == "b e" && b.trash.lists.len() == 1 && b.trash.todos.len() == 1 && b.trash.lists[0].it.todos.len() == 2
+    assert b.list_ix(zonu.INBOX).is_some() && b.list_ix(loose).is_some() && !b.order.contains(garden)
+    b.restore(move r)
+    assert b == was
+    // Two projects at once come back to their places as well.
+    let two = b.trash_all([b.lists[2].id, garden], NOW)
+    assert b.trash.lists.len() == 2 && names(b) == "a b e"
+    b.restore(move two)
+    assert b == was
+    // An entry has no room for templates.
+    b.templates.todos.push(zonu.TodoTemplate { todo: zonu.Todo { id: b.fresh_id(), list: garden, title: "water" } })
+    assert b.trash_all([garden], NOW).is_empty() && b.list_ix(garden).is_some()
+}
+
+test "the latest comes first, and entries of the same minute keep their order" {
+    let b = start().book
+    let _ = b.trash_all([id(b, "a"), id(b, "b")], NOW)
+    let _ = b.trash_all([b.lists[1].id], NOW)
+    let _ = b.trash_all([id(b, "e")], NOW + 1)
+    let rows = b.trashed()
+    assert rows.len() == 4 && b.trash_count() == 4
+    assert [r.is_list for r in rows] == [false, false, false, true]
+    assert std.text.join([b.trash.todos[r.ix].todo.title.clone() for r in rows if !r.is_list], " ") == "e a b"
+}
+
+test "a to-do goes back where it was, or where one like it belongs" {
+    let b = start().book
+    let garden = b.lists[1].id
+    b.todos[3].files.push(zonu.File { id: b.fresh_id(), name: "plan.pdf", path: "/plan.pdf" })
+    b.todos[3].more = .Some(zonu.keep.More { text: ",\"later\":1" })
+    let d = todo(b, "d")
+    let _ = b.trash_all([d.id], NOW)
+    assert b.put_back_from_trash(d.id, NOW, .En) == .In { id: garden } && todo(b, "d") == d && b.trash_count() == 0
+
+    // Its project is gone or finished, and the heading with it.
+    for gone in [true, false] {
+        for (when, remind, inbox) in [
+            (Option<zonu.When>.None, Option<i64>.None, true), (.Some(.Anytime), .None, false), (.Some(.Someday), .None, false)
+            (.Some(.Day { day: TODAY + 3 }), .None, false), (.None, .Some(NOW + 60), false), (.None, .Some(NOW - 60), false)
+        ] {
+            let x = b.clone()
+            x.todos[x.todo_ix(d.id) ?? 0].when = when
+            x.todos[x.todo_ix(d.id) ?? 0].remind = remind
+            let _ = x.trash_all([d.id], NOW)
+            if gone { let _ = x.trash_all([garden], NOW) } else { x.lists[1].set_state(.Done { at: NOW }) }
+            let .In { id: to } = x.put_back_from_trash(d.id, NOW, .En) else { assert false; return }
+            let t = todo(x, "d")
+            assert t.list == to && t.heading.is_none() && t.when == when && t.remind == remind && t.files == d.files && t.more == d.more
+            assert (to == zonu.INBOX) == inbox && (inbox || x.loose_id(0) == .Some(to))
+            // What went by in the Trash doesn't ring now.
+            assert t.reminded == (remind == .Some(NOW - 60))
+        }
+    }
+}
+
+test "a project goes back whole, without an area if that is gone, and after saving" {
+    let b = start().book
+    let garden = b.lists[1].clone()
+    let was = b.clone()
+    let _ = b.trash_all([garden.id], NOW)
+    b = saved(b)
+    let gone = b.clone()
+    assert b.put_back_from_trash(garden.id, NOW, .En) == .In { id: garden.folder }
+    assert b.lists[b.list_ix(garden.id) ?? 0] == garden && b.headings == was.headings && todo(b, "d") == todo(was, "d") && todo(b, "c") == todo(was, "c")
+    let _ = gone.remove_folder(garden.folder, .En)
+    assert gone.put_back_from_trash(garden.id, NOW, .En) == .In { id: 0 } && gone.order.contains(garden.id)
+}
+
+test "nothing is overwritten or lost when something can't go back" {
+    let b = start().book
+    let (a, garden) = (id(b, "a"), b.lists[1].id)
+    let _ = b.trash_all([a, garden], NOW)
+    let clean = b.clone()
+    b.trash.todos[0].more = .Some(zonu.keep.More { text: ",\"later\":1" })
+    b.trash.lists[0].more = .Some(zonu.keep.More { text: ",\"later\":1" })
+    let was = b.clone()
+    assert b.put_back_from_trash(a, NOW, .En) is .Extra && b.put_back_from_trash(garden, NOW, .En) is .Extra && b == was
+    b = clean.clone()
+    b.todos[0].id = a
+    b.todos[1].id = b.trash.lists[0].it.todos[1].id
+    was = b.clone()
+    assert b.put_back_from_trash(a, NOW, .En) is .Taken && b.put_back_from_trash(garden, NOW, .En) is .Taken && b == was
+    // To the Inbox, it would lose its start.
+    b = clean.clone()
+    b.trash.todos[0].todo.when = .Some(.Someday)
+    was = b.clone()
+    assert b.put_back_from_trash(a, NOW, .En, .Some(zonu.INBOX)) is .Clears && b.put_back_from_trash(a, NOW, .En, .Some(999)) is .Gone && b == was
+    assert b.put_back_from_trash(a, NOW, .En, .Some(zonu.INBOX), true) == .In { id: zonu.INBOX } && todo(b, "a").when.is_none()
+}
+
+test "an empty new to-do doesn't go into the Trash with its project" {
+    let a = start()
+    let was = a.book.clone()
+    let garden = a.book.lists[1].id
+    tell(mut a, .Go { to: .List { id: garden } })
+    tell(mut a, .Card { act: .Insert { at: .Page } })
+    assert a.open != 0 && a.book == was
+    tell(mut a, .ListDelete { id: garden })
+    assert a.open == 0 && a.book.trash.lists[0].it.todos.len() == 2
+    tell(mut a, .Undo)
+    assert a.book == was
+}
+
+test "emptying erases what was asked about, and undo brings none of it back" {
+    let a = start()
+    a.book.trash.more = .Some(zonu.keep.More { text: ",\"later\":1" })
+    tell(mut a, .ListDelete { id: a.book.lists[1].id })
+    tell(mut a, .Pick { id: id(a.book, "a"), how: .One })
+    tell(mut a, .Act { what: .Delete })
+    tell(mut a, .Log { act: .AskEmpty })
+    assert a.popup is .EmptyTrash
+    let full = a.book.clone()
+    tell(mut a, .Escape)
+    tell(mut a, .Log { act: .Empty })
+    assert a.book == full && a.popup is .None
+
+    tell(mut a, .Log { act: .AskEmpty })
+    // This one comes while the question is open, so nobody was asked about it.
+    let _ = a.book.trash_all([id(a.book, "b")], NOW)
+    tell(mut a, .Log { act: .Empty })
+    assert a.book.trash_count() == 1 && a.book.trash.todos[0].todo.title == "b" && a.book.trash.more == full.trash.more
+    let left = a.book.clone()
+    tell(mut a, .Undo)
+    tell(mut a, .ToastUndo)
+    assert a.book == left && names(a.book) == "e"
+}
+
+// ---- Series ----
+
+/// A to-do due today that repeats every day, and the next one it made when it was completed.
+fn series() -> (zonu.Book, u64, u64) {
+    let b = zonu.Book.new()
+    let x = b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "water", due: .Some(TODAY), repeat: .Some(zonu.Repeat { every: .Day }) })
+    let _ = b.set_done([x], true, TODAY, NOW)
+    let next = b.todos[b.todo_ix(x) ?? 0].next
+    (move b, x, next)
+}
+
+fn repeating(b: zonu.Book) -> u64 { [t.id for t in b.todos if !t.is_done() && t.repeat.is_some()].len() }
+
+test "a series goes on once, however its to-dos go into the Trash and come back" {
+    let (b, x, next) = series()
+    // The next one is deleted, the one before it opened again, and then the next one put back.
+    let _ = b.trash_all([next], NOW)
+    let _ = b.set_done([x], false, TODAY, NOW)
+    assert repeating(b) == 1
+    assert b.put_back_from_trash(next, NOW, .En) is .In { .. }
+    assert repeating(b) == 1 && b.todos.len() == 2
+
+    // The next one was completed, so the series goes on in the third, whether or not the second is in the Trash.
+    let (c, first, second) = series()
+    let _ = c.set_done([second], true, TODAY + 1, NOW + 1440)
+    let _ = c.trash_all([second], NOW)
+    let _ = c.set_done([first], false, TODAY, NOW)
+    assert repeating(c) == 1 && c.todos.len() == 2
+    // Deleting makes no next one, and neither does erasing.
+    let (d, one, two) = series()
+    let _ = d.trash_all([one, two], NOW)
+    assert d.todos.is_empty() && d.erase([two]) == 1
+    assert d.put_back_from_trash(one, NOW, .En) is .In { .. } && d.todos[0].next == 0 && d.todos[0].is_done()
+}
