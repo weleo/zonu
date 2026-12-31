@@ -22,13 +22,19 @@ pub struct Replica {
     pub replay: u64 = 0
     /// Which life of the book on the server `cursor` counts in. If the server loses something and gets it back from an
     /// older copy, it takes a new one. Zero before the first answer.
-    pub epoch: zonu.sync.Id = zonu.sync.Id { hi: 0, lo: 0 }
+    pub epoch: zonu.sync.Id = NONE
     /// Somebody deleted the book on the server. That is for good: sync stops, and the to-dos stay.
     pub deleted: bool = false
+    /// The last snapshot that was looked into. One that is new is always fetched: this device may know better.
+    pub inspected: zonu.sync.Id = NONE
+    /// The snapshot that the server has.
+    priv current: zonu.sync.Id = NONE
     /// Whether what comes from the server is compared with what is here, to send it what it lacks.
     priv checks: bool = false
-    /// Somebody decided to go on without this damaged record.
-    priv pass: u64 = 0
+    /// The snapshot that is damaged beyond doubt. One from here may take its place.
+    priv broken: zonu.sync.Id = NONE
+    /// Somebody decided to go on without these damaged records.
+    priv passed: Vec<u64> = []
     /// How many records the last request had.
     priv asked: u64 = 0
     /// Whether the first pull is complete. Until then the book stays as it is.
@@ -39,30 +45,6 @@ pub struct Replica {
     /// Counts the looks at the book since Zonu started.
     priv turn: u64 = 0
 }
-
-/// What the app knows about the book that is to be looked at.
-@derive(Copy)
-pub struct Look {
-    /// Somebody chose to go back to a backup. What it doesn't have is to go everywhere, however little is left.
-    pub restored: bool = false
-    /// Somebody has said yes to deleting this many.
-    pub sure: bool = false
-    /// The book was damaged or missing, and this one is a stand-in. Nothing it lacks was deleted.
-    pub lost: bool = false
-}
-
-@derive(Copy, Eq, Show)
-pub enum Found {
-    Nothing
-    Edits
-    /// So many of all to-dos would be deleted everywhere that somebody has to say yes first. Nothing was written down.
-    Held { gone: u64, of: u64 }
-    /// Nothing of what was in the book is there. It must have been lost, see `Replica.relearn`. Nothing was written down.
-    Lost
-}
-
-/// More to-dos than this, and more than half of them, are never deleted without asking.
-const MANY: u64 = 20
 
 /// Random ids in batches: asking the system for each one costs more than all the rest.
 struct Dice { priv raw: Vec<u8> = [], priv at: u64 = 0 }
@@ -81,6 +63,9 @@ fn Dice.id(mut d: Dice) -> zonu.sync.Id needs { Vault } fails { NoVault } {
     }
 }
 
+/// The stamp of the last look that found something.
+fn Replica.last(r: Replica) -> zonu.sync.Stamp { zonu.sync.Stamp { hlc: r.issued, node: r.node } }
+
 /// Everything found in one look is written with one stamp.
 struct Pen { stamp: zonu.sync.Stamp, used: bool = false }
 
@@ -95,11 +80,12 @@ fn Entity.write(mut e: Entity, no: u32, move value: zonu.sync.Value, mut p: Pen)
 /// Writes a field if the book holds something else than it did. `is` says whether a value is what the book holds,
 /// `is_blank` whether that is what a missing field stands for, and `make` gives the value.
 fn Entity.hold(mut e: Entity, no: u32, is_blank: bool, mut p: Pen, is: (zonu.sync.Value) -> bool, make: () -> zonu.sync.Value) {
-    if e.anew {
+    let i = e.slot(no)
+    // Another device may have completed the same one already. So these two are only written if they are more than empty.
+    if e.anew && !(e.kind == TODO && (no == DONE_AT || no == NEXT)) {
         e.write(no, make(), mut p)
         return
     }
-    let i = e.slot(no)
     if i == e.regs.len() || e.regs[i].no != no {
         if !is_blank { e.write(no, make(), mut p) }
         return
@@ -116,13 +102,23 @@ fn Entity.hold(mut e: Entity, no: u32, is_blank: bool, mut p: Pen, is: (zonu.syn
 }
 
 fn Entity.hold_text(mut e: Entity, no: u32, s: str, mut p: Pen) {
-    if s.len() > MAX_VALUE {
-        if !e.long.contains(no) { e.long.push(no) }
-        return
+    if e.long.find_index({ x => x.no == no }) is .Some(n) {
+        if e.long[n].text == s { return }
+        e.long.retain { x => x.no != no }
+        if s.len() <= MAX_VALUE {
+            e.write(no, text(s), mut p)
+            return
+        }
+    } else if s.len() > MAX_VALUE {
+        // Another device wrote something later, and that is still on its way into the book.
+        let i = e.slot(no)
+        if i < e.regs.len() && e.regs[i].no == no && e.regs[i].base is .Some(.B { data }) && std.bytes.eq(data, s) { return }
     }
-    if e.long.contains(no) {
-        e.long.retain { n => n != no }
-        e.write(no, text(s), mut p)
+    if s.len() > MAX_VALUE {
+        e.long.push(Long { no, text: s.clone(), stamp: p.stamp })
+        let i = e.slot(no)
+        if i < e.regs.len() && e.regs[i].no == no { e.regs[i].base = .None }
+        p.used = true
         return
     }
     e.hold(no, s.is_empty(), mut p, { v => v is .B { data } && std.bytes.eq(data, s) }, { => text(s) })
@@ -225,6 +221,14 @@ priv fn Replica.seat(mut r: Replica, kind: u8, local: u64, made: i64, name: str,
     i
 }
 
+/// Another device may have completed this one already and made the next. That stays, and the book learns of it.
+priv fn Entity.spare(mut e: Entity, no: u32) {
+    let i = e.slot(no)
+    if i == e.regs.len() || e.regs[i].no != no { return }
+    e.regs[i].base = if e.regs[i].value is .Null { .None } else { .Some(zonu.sync.Value.Null) }
+    e.fresh = true
+}
+
 /// A place for something new. `wish` is the id it should get, so that another device that made the same gives it the
 /// same. Only what lives under another number already keeps it from that.
 priv fn Replica.claim_new(mut r: Replica, kind: u8, wish: Option<zonu.sync.Id>) -> u64 needs { Vault } fails { NoVault } {
@@ -234,6 +238,8 @@ priv fn Replica.claim_new(mut r: Replica, kind: u8, wish: Option<zonu.sync.Id>) 
         // Completed, reopened and completed again: the same id, but a new to-do.
         if e.local == 0 || !e.is_alive() || e.seen != r.turn {
             r.state.all[i].anew = true
+            r.state.all[i].spare(DONE_AT)
+            r.state.all[i].spare(NEXT)
             for n in 0..r.state.all[i].kids.len() {
                 let k = r.state.all[i].kids[n]
                 if r.state.all[k].is_alive() { r.state.all[k].shown = true }
@@ -312,7 +318,12 @@ priv fn Replica.seat_in(mut r: Replica, todo: u64, from: Option<u64>, kind: u8, 
         if !r.state.all[k].shown { r.state.all[k].fresh = true }
     }
     let wish: Option<zonu.sync.Id> = .None
-    if from is .Some(f) && r.kid(f, kind, local) is .Some(k) { wish = .Some(r.state.all[k].id.next()) }
+    if from is .Some(f) && r.kid(f, kind, local) is .Some(k) {
+        let id = r.state.all[k].id.next()
+        // It may be in use in another to-do.
+        let is_free = match r.state.find(kind, id) { .Some(x) => !r.state.all[x].is_alive() || r.state.all[x].link(PARENT) == .Some(r.state.all[todo].id), .None => true }
+        if is_free { wish = .Some(id) }
+    }
     let i = r.claim_new(kind, wish)?
     if r.state.all[i].owner != 0 {
         let owner = r.state.all[i].owner - 1
@@ -339,33 +350,9 @@ fn Replica.link_to(r: Replica, local: u64, kind: u8) -> Option<zonu.sync.Id> {
     if r.state.all[i].kind == kind { .Some(r.state.all[i].id) } else { .None }
 }
 
-/// Whether the book is one that must not be compared just like that.
-priv fn Replica.doubt(r: Replica, b: zonu.Book, how: Look) -> Option<Found> {
-    let had: u64 = 0
-    let had_todos: u64 = 0
-    for e in r.state.all {
-        if !e.shown || e.kind > TODO { continue }
-        had += 1
-        if e.kind == TODO { had_todos += 1 }
-    }
-    if had == 0 { return .None }
-    if how.lost { return .Some(.Lost) }
-    let todos: u64 = 0
-    for t in b.todos { if r.knows(TODO, t.id, t.created, t.title) is .Some(i) && r.state.all[i].shown { todos += 1 } }
-    let rest: u64 = 0
-    for l in b.lists { if r.knows(LIST, l.id, 0, l.name) is .Some(i) && r.state.all[i].shown { rest += 1 } }
-    for f in b.folders { if r.knows(FOLDER, f.id, 0, f.name) is .Some(i) && r.state.all[i].shown { rest += 1 } }
-    // A damaged or missing file may have been replaced by the first book with its examples.
-    if r.turn == 0 && !how.restored && !how.sure && (if had_todos > 0 { todos } else { rest }) == 0 { return .Some(.Lost) }
-    let gone = had_todos - std.num.min(todos, had_todos)
-    if how.sure || gone <= MANY || gone * 2 <= had_todos { return .None }
-    .Some(.Held { gone, of: had_todos })
-}
-
-/// Finds what changed in the book since the last look and writes it down, to be sent.
+/// Finds what changed in the book since the last look and writes it down, to be sent. Whether anything did.
 /// The only thing it changes in the book is its next free number, if that went back.
-pub fn Replica.observe(mut r: Replica, mut b: zonu.Book, how: Look, now_ms: u64) -> Found needs { Vault } fails { NoVault, NoClock } {
-    if r.doubt(b, how) is .Some(found) { return found }
+pub fn Replica.observe(mut r: Replica, mut b: zonu.Book, now_ms: u64) -> bool needs { Vault } fails { NoVault, NoClock } {
     let p = Pen { stamp: zonu.sync.Stamp { hlc: tick(r.clock, now_ms)?, node: r.node } }
     b.next_id = std.num.max(b.next_id, r.next_id)
     r.next_id = b.next_id
@@ -393,10 +380,10 @@ pub fn Replica.observe(mut r: Replica, mut b: zonu.Book, how: Look, now_ms: u64)
     r.arrange_sidebar(b, mut p)
     r.arrange_todos(b, todos, mut p)
     r.miss(mut p)
-    if !p.used { return .Nothing }
+    if !p.used { return false }
     r.clock = p.stamp.hlc
     r.issued = p.stamp.hlc
-    .Edits
+    true
 }
 
 priv fn Replica.compare(mut r: Replica, t: zonu.Todo, i: u64, from: Option<u64>, mut p: Pen) needs { Vault } fails { NoVault } {

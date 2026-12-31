@@ -63,6 +63,8 @@ struct Server {
     /// So many records at most are in one answer.
     page: u64 = 256
     asked: u64 = 0
+    /// Only so many changes have room, until a snapshot takes their place.
+    room: u64 = 1_000_000
 }
 
 fn check_sum(data: [u8]) -> u64 {
@@ -70,6 +72,16 @@ fn check_sum(data: [u8]) -> u64 {
     let out: u64 = 0
     for i in 0..8u64 { out = out << 8 | sum[i].to_u64() }
     out
+}
+
+fn Server.put_end(s: Server, mut b: std.bytes.Bytes) {
+    put_u(mut b, s.floor)
+    if s.checkpoint.is_empty() {
+        put_id(mut b, NONE)
+        return
+    }
+    b.push_bytes(raw(s.checkpoint_id))
+    put_u(mut b, s.checkpoint.len())
 }
 
 /// What the real server does, without its limits.
@@ -85,12 +97,11 @@ fn Server.answer(mut s: Server, ask: Ask) -> Answer fails { std.Malformed } {
         if since < s.floor {
             put_u(mut b, s.head)
             b.push_bytes([0, 0, 0])
-            put_u(mut b, s.floor)
-            b.push_bytes(raw(s.checkpoint_id))
-            put_u(mut b, s.checkpoint.len())
+            s.put_end(mut b)
             return Answer { status: 200, body: b.into_vec() }
         }
         let r = std.bytes.Reader.new(ask.body)
+        if s.log.len() >= s.room && ask.body[0] != 0 { return Answer { status: 507 } }
         let acks: Vec<u64> = []
         for _ in 0..get_count(mut r, MAX_RECORDS)? {
             let (kind, record) = get_record(mut r)?
@@ -120,7 +131,7 @@ fn Server.answer(mut s: Server, ask: Ask) -> Answer fails { std.Malformed } {
             put_record(mut whole, s.log[i].kind, s.log[i].record)
         }
         put_bool(mut whole, count < rows.len())
-        put_u(mut whole, s.floor)
+        s.put_end(mut whole)
         return Answer { status: 200, body: whole.into_vec() }
     }
     let rest = ask.path["/v1/snapshots/".len()..]
@@ -139,7 +150,11 @@ fn Server.answer(mut s: Server, ask: Ask) -> Answer fails { std.Malformed } {
     }
     let r = std.bytes.Reader.new(ask.body)
     let covers = get_u(mut r)?
-    if id != s.staged_id || covers < s.floor || covers > s.head || get_u(mut r)? != s.staged.len() { return Answer { status: 409 } }
+    let count = get_u(mut r)?
+    let epoch = get_id(mut r)?
+    let was = Id.from_bytes(raw(s.checkpoint_id)) ?? NONE
+    if epoch.hi != s.epoch || get_id(mut r)? != was { return Answer { status: 412 } }
+    if id != s.staged_id || covers < s.floor || covers > s.head || count != s.staged.len() { return Answer { status: 409 } }
     s.floor = covers
     s.checkpoint = std.mem.take(mut s.staged)
     s.checkpoint_id = std.mem.take(mut s.staged_id)
@@ -148,7 +163,7 @@ fn Server.answer(mut s: Server, ask: Ask) -> Answer fails { std.Malformed } {
 }
 
 /// A device: what is in its memory, and the folder that is all it has left after a crash.
-struct Device { dir: str, book: zonu.Book, engine: Engine, now: u64, look: Look = Look {} }
+struct Device { dir: str, book: zonu.Book, engine: Engine, now: u64, choice: Choice = .Ask }
 
 const SECRET: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
 /// Some day in 2026.
@@ -174,15 +189,15 @@ fn Device.sync(mut d: Device, mut s: Server, lose: u64 = 0) -> Step needs { std.
     let minute = d.minute()
     let n: u64 = 0
     provide { Folder(d.dir, minute) } {
-        let step = d.engine.look(mut d.book, d.look, d.now, minute)
-        d.look = Look {}
+        let step = d.engine.look(mut d.book, d.choice, d.now, minute)
+        d.choice = .Ask
         while step is .On {
             let .Some(ask) = d.engine.ask(d.book) else { return .Trouble }
             n += 1
             let answer = s.answer(ask)?
             if n == lose { answer = Answer {} }
             assert n < 2000
-            step = d.engine.take(mut d.book, answer, Look {}, d.now, minute)
+            step = d.engine.take(mut d.book, answer, d.now, minute)
         }
         step
     }

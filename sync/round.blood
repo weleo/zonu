@@ -118,7 +118,7 @@ priv fn Entity.hold_back(mut e: Entity) {
 pub fn Replica.too_long(r: Replica) -> Vec<u64> {
     let out: Vec<u64> = []
     for e in r.state.all {
-        if !e.shown || e.long.is_empty() { continue }
+        if !e.shown || e.long.is_empty() || e.kind < TODO { continue }
         let n = if e.owner != 0 { r.state.all[e.owner - 1].local } else { e.local }
         if !out.contains(n) { out.push(n) }
     }
@@ -134,13 +134,13 @@ fn Replica.reseal(mut r: Replica) {
 /// Whether something still has to be sent.
 fn Replica.has_more(r: Replica) -> bool { !r.flight.is_empty() || r.state.all.any({ e => e.unsent }) }
 
-/// The body of the next request, and the cursor it goes with.
-fn Replica.request(mut r: Replica) -> (u64, Vec<u8>) {
+/// The body of the next request, and the cursor it goes with. With `mute` it only asks for news.
+fn Replica.request(mut r: Replica, mute: bool = false) -> (u64, Vec<u8>) {
     if r.cursor == 0 && !r.checks { r.check() }
     let b = std.bytes.Bytes.with_capacity(1024)
-    r.asked = r.flight.len()
+    r.asked = if mute { 0 } else { r.flight.len() }
     put_u(mut b, r.asked)
-    for f in r.flight { put_record(mut b, CHANGE, f) }
+    for f in r.flight[0..r.asked] { put_record(mut b, CHANGE, f) }
     (r.cursor, b.into_vec())
 }
 
@@ -169,7 +169,7 @@ struct Reply {
     records: Vec<Pulled>
     more: bool
     floor: u64
-    /// Only if the cursor is below the floor: the snapshot to fetch, and in how many parts it comes.
+    /// The snapshot that stands for everything up to the floor, and in how many parts it comes.
     snapshot: Option<(zonu.sync.Id, u64)>
 }
 
@@ -195,14 +195,14 @@ fn Reply.decode(data: [u8], since: u64) -> Reply fails { std.Malformed } {
     let more = get_bool(mut r)?
     let floor = get_u(mut r)?
     if head < since || head < floor || more && (records.is_empty() || last >= head) { fail bad(r) }
+    let id = get_id(mut r)?
     let snapshot: Option<(zonu.sync.Id, u64)> = .None
-    if since < floor {
-        if !acks.is_empty() || !records.is_empty() || more { fail bad(r) }
-        let id = get_id(mut r)?
+    if id != NONE {
         let count = get_u(mut r)?
         if count == 0 || count > MAX_CHUNKS { fail bad(r) }
         snapshot = .Some((id, count))
-    }
+    } else if floor > 0 { fail bad(r) }
+    if since < floor && (!acks.is_empty() || !records.is_empty() || more) { fail bad(r) }
     finish(r)?
     Reply { epoch, head, acks: move acks, records: move records, more, floor, snapshot }
 }
@@ -216,7 +216,11 @@ fn Reply.is_whole(p: Reply, since: u64) -> bool {
     let end = p.end()
     let all = Vec.with_capacity<u64>(p.acks.len() + p.records.len())
     for seq in p.acks { if seq > since && seq <= end { all.push(seq) } }
-    for x in p.records { all.push(x.seq) }
+    for x in p.records {
+        // What was just sent never comes back.
+        if p.acks.contains(x.seq) { return false }
+        all.push(x.seq)
+    }
     all.sort_unstable()
     let at = since
     for seq in all {
@@ -247,11 +251,12 @@ fn Replica.absorb(mut r: Replica, keys: Keys, reply: Reply) -> Heard needs { Vau
         r.asked = 0
     }
     for p in reply.records {
-        if p.kind != CHANGE {
+        if p.kind != CHANGE && p.kind != CHUNK {
             if r.replay == 0 { r.replay = p.seq }
             continue
         }
-        if p.seq == r.pass { continue }
+        if r.passed.contains(p.seq) { continue }
+        // A part of a snapshot has no business here, and doesn't open as a change.
         let ops = try { decode_change(keys.open(CHANGE, p.record.id, p.record.blob)?)? } catch {
             std.Malformed { .. } => {
                 r.cursor = p.seq - 1
@@ -321,31 +326,32 @@ fn Replica.rejoin(mut r: Replica) {
     r.cursor = 0
     r.floor = 0
     r.replay = 0
+    r.inspected = NONE
+    r.passed = []
     r.checks = false
 }
 
 /// Goes on without the damaged record `seq`. Only if somebody decided so: whatever was in it is lost to this device.
-pub fn Replica.pass_over(mut r: Replica, seq: u64) { r.pass = seq }
+pub fn Replica.pass_over(mut r: Replica, seq: u64) { if !r.passed.contains(seq) { r.passed.push(seq) } }
 
 // ---- Snapshots ----
 
 /// Takes over a snapshot that stands for everything up to `floor`. It has all there ever was, so it is merged like any
-/// other change. Neither what it lacks nor what is still to be sent is touched.
+/// other change. Neither what it lacks nor what is still to be sent is touched. Until what it lacks is ready to be sent,
+/// the file of sync says that this device begins from the start.
 fn Replica.recover(mut r: Replica, state: [zonu.sync.Op], floor: u64) needs { Vault } fails { NoVault } {
     r.check()
     for op in state { r.accept(op)? }
     r.cursor = floor
     r.floor = floor
-    if r.replay <= floor { r.replay = 0 }
+    r.passed.retain { seq => seq > floor }
 }
 
-/// Whether this device has everything, so that a snapshot from here can stand for it.
-pub fn Replica.is_complete(r: Replica) -> bool {
-    r.joined && !r.deleted && !r.checks && r.replay == 0 && r.cursor > 0 && !r.has_more()
-}
+/// Whether this device has everything the server has, so that a snapshot from here can stand for it.
+pub fn Replica.is_complete(r: Replica) -> bool { r.joined && !r.deleted && !r.checks && r.replay == 0 && r.cursor > 0 && (r.inspected == r.current || r.broken == r.current) }
 
 /// Whether so many changes have piled up that a snapshot is worth it.
-pub fn Replica.wants_snapshot(r: Replica) -> bool { r.is_complete() && r.cursor - r.floor >= PILE }
+pub fn Replica.wants_snapshot(r: Replica) -> bool { r.is_complete() && !r.has_more() && r.cursor - r.floor >= PILE }
 
 /// The parts of a snapshot of all this device knows.
 fn Replica.snapshot(r: Replica, id: zonu.sync.Id) -> Vec<Vec<u8>> {

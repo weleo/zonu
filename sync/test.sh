@@ -43,4 +43,4 @@ END
     if [[ -z "${ZONU_SYNC_SERVER:-}" ]]; then echo "No trial server found, so nothing with a server runs." >&2; fi
 fi
 
-if [[ "${1:-}" == trial ]]; then blood run --release zonu.sync.trial; else blood test --release sync/*_tests.blood; fi
+if [[ "${1:-}" == trial ]]; then blood run --release zonu.sync.main; else blood test --release sync/*_tests.blood; fi

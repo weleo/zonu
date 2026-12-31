@@ -124,9 +124,7 @@ priv fn Replica.place_sidebar(mut r: Replica, mut b: zonu.Book) {
             r.state.all[i].shown = false
             continue
         }
-        let was = if kind == FOLDER { b.folders.find_index({ f => f.id == local }) } else { b.lists.find_index({ l => l.id == local }) }
-        let now = if was is .Some(k) { if kind == FOLDER { b.folders[k].name.clone() } else { b.lists[k].name.clone() } } else { "" }
-        let name = r.state.all[i].shown_text(NAME, now)
+        let name = r.state.all[i].shown_text(NAME)
         if kind == FOLDER {
             match b.folder_ix(local) {
                 .Some(k) => b.folders[k].name = move name
@@ -203,7 +201,6 @@ priv fn Replica.place_todos(mut r: Replica, mut b: zonu.Book, sidebar: bool, min
         }
         if r.state.all[i].shown { continue }
         let t = zonu.Todo { id: r.state.all[i].local, list: zonu.INBOX, title: "" }
-        r.state.all[i].long = []
         r.fill(mut t, i, minute)
         r.fill_kids(mut t, i)
         r.state.all[i].shown = true
@@ -217,7 +214,7 @@ priv fn Replica.place_todos(mut r: Replica, mut b: zonu.Book, sidebar: bool, min
 priv fn Replica.fill(mut r: Replica, mut t: zonu.Todo, i: u64, minute: i64) {
     let e = r.state.all[i]
     t.list = r.list_of(i)
-    t.title = e.shown_text(NAME, t.title)
+    t.title = e.shown_text(NAME)
     t.starred = e.flag(STARRED, false)
     t.created = e.int(CREATED) ?? 0
     t.done_at = e.int(DONE_AT)
@@ -231,7 +228,7 @@ priv fn Replica.fill(mut r: Replica, mut t: zonu.Todo, i: u64, minute: i64) {
         // Every device rings by itself, but not for what is over already.
         t.reminded = remind is .Some(at) && at <= minute
     }
-    t.note = e.shown_text(NOTE, t.note)
+    t.note = e.shown_text(NOTE)
     let next = if e.link(NEXT) is .Some(id) && r.state.find(TODO, id) is .Some(n) { r.state.all[n].local } else { 0 }
     let linked = next != 0 || !(e.link(NEXT) is .Some(_))
     t.next = next
@@ -250,30 +247,19 @@ priv fn Replica.fill_kids(mut r: Replica, mut t: zonu.Todo, i: u64) {
         let k = r.state.all[i].kids[n]
         let e = r.state.all[k]
         let shows = e.is_alive() && e.local != 0
-        if !e.shown { r.state.all[k].long = [] }
         r.state.all[k].shown = shows
         if !shows { continue }
         r.state.all[k].settle_all()
         rows[(r.state.all[k].kind - STEP).to_u64()].push(k)
     }
     for row in mut rows { r.state.sort(mut row) }
-    let steps: Vec<zonu.Step> = []
-    for k in rows[0] {
-        let e = r.state.all[k]
-        let now = if t.steps.find_index({ x => x.id == e.local }) is .Some(n) { t.steps[n].title.clone() } else { "" }
-        steps.push(zonu.Step { id: e.local, title: e.shown_text(NAME, now), done: e.flag(STEP_DONE, false) })
-    }
+    let steps = [zonu.Step { id: r.state.all[k].local, title: r.state.all[k].shown_text(NAME), done: r.state.all[k].flag(STEP_DONE, false) } for k in rows[0]]
     for s in move std.mem.take(mut t.steps) { if r.kid(i, STEP, s.id) is .None { steps.push(move s) } }
     t.steps = move steps
-    let comments: Vec<zonu.Comment> = []
-    for k in rows[1] {
-        let e = r.state.all[k]
-        let now = if t.comments.find_index({ x => x.id == e.local }) is .Some(n) { t.comments[n].text.clone() } else { "" }
-        comments.push(zonu.Comment { id: e.local, text: e.shown_text(NAME, now), at: e.int(COMMENT_AT) ?? 0 })
-    }
+    let comments = [zonu.Comment { id: r.state.all[k].local, text: r.state.all[k].shown_text(NAME), at: r.state.all[k].int(COMMENT_AT) ?? 0 } for k in rows[1]]
     for c in move std.mem.take(mut t.comments) { if r.kid(i, COMMENT, c.id) is .None { comments.push(move c) } }
     t.comments = move comments
-    let files = [zonu.File { id: r.state.all[k].local, name: r.state.all[k].text(NAME), path: r.state.all[k].text(FILE_PATH) } for k in rows[2]]
+    let files = [zonu.File { id: r.state.all[k].local, name: r.state.all[k].shown_text(NAME), path: r.state.all[k].shown_text(FILE_PATH) } for k in rows[2]]
     for f in move std.mem.take(mut t.files) { if r.kid(i, FILE, f.id) is .None { files.push(move f) } }
     t.files = move files
 }
@@ -350,23 +336,18 @@ priv fn Replica.after_in(r: Replica, x: u64, y: u64) -> Ordering {
     }
 }
 
-/// The book was damaged or lost, and what is there now is a backup or nothing. The state knows better in every field,
-/// so it goes into the book, and what only the book has stays. Nothing counts as deleted.
-pub fn Replica.relearn(mut r: Replica, mut b: zonu.Book, minute: i64) {
-    b.next_id = std.num.max(b.next_id, r.next_id)
+/// Forgets which number is what, as if this device were new. The book and what sync knows are joined again by
+/// `Replica.pair`, and both keep what the other lacks. Nothing that wasn't sent yet is lost.
+pub fn Replica.part_all(mut r: Replica) {
+    r.joined = false
+    r.locals = Map.new<u64, u64>()
     for e in mut r.state.all {
+        e.local = 0
+        e.owner = 0
+        e.kids = []
         e.shown = false
         e.fresh = true
+        e.stirred = false
         for g in mut e.regs { g.base = .None }
     }
-    for t in b.todos { r.know_again(TODO, t.id, t.created, t.title) }
-    for l in b.lists { if l.id != zonu.INBOX { r.know_again(LIST, l.id, 0, l.name) } }
-    for f in b.folders { r.know_again(FOLDER, f.id, 0, f.name) }
-    r.reserve(mut b)
-    let _ = r.place(mut b, minute)
-}
-
-priv fn Replica.know_again(mut r: Replica, kind: u8, local: u64, made: i64, name: str) {
-    let .Some(i) = r.locals.lookup(local) else { return }
-    if r.state.all[i].is_same(kind, made, name) { r.state.all[i].shown = true } else { r.part(i) }
 }

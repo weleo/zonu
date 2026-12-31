@@ -37,6 +37,7 @@ test "a crash at any point while remote changes go into the book" {
             if app_saves { zonu.store.save("y", b.book, false)? }
             b.restart()?
             // Somebody goes on before the server is there again.
+            b.choice = .Send
             if writes % 2 == 0 { let _ = b.book.add(todo("later")) }
             b.done(mut s)?
             a.done(mut s)?
@@ -69,48 +70,71 @@ test "sending or fetching again changes nothing" {
     }
 }
 
-test "deleting most to-dos waits for a yes" {
+/// Zonu saves the book, but the power fails before sync has looked at it.
+fn Device.unseen(mut d: Device) needs { std.sys.Fs, Vault } fails { NoVault, std.sys.IoError, std.Malformed } {
+    zonu.store.save(d.dir, d.book, false)?
+    d.restart()?
+}
+
+test "what changed while sync didn't look waits for somebody to decide" {
+    for choice in [Choice.Send, .Join] {
+        provide { std.sys.MemFs, Pretend(1) } {
+            let s = Server {}
+            let (a, b) = two(mut s, 5)?
+            a.book.todos.truncate(2)
+            a.book.todos[0].title = "zero"
+            let _ = a.book.add(todo("new"))
+            a.unseen()?
+            let before = std.sys.Fs.read(file("x"))?
+            let asked = s.asked
+            // Again and again, and nothing leaves this device or is written down.
+            for _ in 0..2u64 { assert a.sync(mut s)? == .Changed { added: 1, changed: 1, deleted: 3 } }
+            a.restart()?
+            assert a.sync(mut s)? == .Changed { added: 1, changed: 1, deleted: 3 }
+            assert s.asked == asked && std.sys.Fs.read(file("x"))? == before
+            a.choice = choice
+            a.done(mut s)?
+            b.done(mut s)?
+            assert tell(a.book) == tell(b.book) && b.has("new") && b.has("zero") && b.has("1") && is_sound(a.book)
+            // Joining brings everything back, and the one that was changed is there twice.
+            assert b.book.todos.len() == (if choice is .Send { 3 } else { 7 }) && b.has("0") == (choice is .Join)
+            a.unseen()?
+            a.done(mut s)?
+        }
+    }
+}
+
+test "in Zonu, deleting is no question" {
     provide { std.sys.MemFs, Pretend(1) } {
         let s = Server {}
         let (a, b) = two(mut s, 50)?
-        a.book.todos.truncate(20)
-        assert a.sync(mut s)? == .Held { gone: 30, of: 50 }
-        // Nothing happens in the meantime, not even after a restart.
-        zonu.store.save("x", a.book, false)?
-        a.restart()?
-        assert a.sync(mut s)? == .Held { gone: 30, of: 50 }
-        b.done(mut s)?
-        assert b.book.todos.len() == 50
-        a.look = Look { sure: true }
-        a.done(mut s)?
-        b.done(mut s)?
-        assert b.book.todos.len() == 20
-        // A few are no question.
         a.book.todos.truncate(1)
         a.done(mut s)?
         b.done(mut s)?
         assert b.book.todos.len() == 1
+        // Settings aren't synced, so they are no change either.
+        a.book.prefs.sound = false
+        a.unseen()?
+        a.done(mut s)?
     }
 }
 
 test "a lost book deletes nothing" {
-    for told in [false, true] {
-        provide { std.sys.MemFs, Pretend(1) } {
-            let s = Server {}
-            let (a, b) = two(mut s, 5)?
-            b.book.todos[0].note = "not sent"
-            assert b.stumble(mut s, 3, 1)? is .Later { .. }
-            // The app may begin with its examples, and they use the same numbers.
-            let start = zonu.store.starter(.En, .Stable, 20_000, 28_800_000)
-            zonu.store.save("y", start, false)?
-            b.restart()?
-            if told { b.look = Look { lost: true } }
-            b.done(mut s)?
-            a.done(mut s)?
-            std.r#test.assert_eq("lost", tell(b.book), tell(a.book))
-            assert a.book.todos.len() == 5 + start.todos.len()
-            assert a.book.todos[a.ix("0")].note == "not sent" && is_sound(b.book)
-        }
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 5)?
+        b.book.todos[0].note = "not sent"
+        assert b.stumble(mut s, 3, 1)? is .Later { .. }
+        // The app may begin with its examples, and they use the same numbers.
+        let start = zonu.store.starter(.En, .Stable, 20_000, 28_800_000)
+        b.book = start.clone()
+        b.unseen()?
+        assert b.sync(mut s)? is .Changed { deleted, .. } && deleted >= 5
+        b.choice = .Join
+        b.done(mut s)?
+        a.done(mut s)?
+        assert tell(a.book) == tell(b.book) && a.book.todos.len() == 5 + start.todos.len()
+        assert a.book.todos[a.ix("0")].note == "not sent" && is_sound(b.book)
     }
 }
 
@@ -124,7 +148,6 @@ test "going back to a backup goes everywhere, and its numbers are safe" {
         a.done(mut s)?
         b.done(mut s)?
         a.book = move monday
-        a.look = Look { restored: true }
         // The number of "Tuesday" is given out again before anybody looks.
         let _ = a.book.add(zonu.Todo { created: 29_000_777, ..todo("Wednesday") })
         a.done(mut s)?
@@ -187,6 +210,36 @@ test "two devices complete the same repeating to-do" {
         assert tell(x.book) == tell(y.book) && y.count("Clean") == 2
         for t in y.book.todos { assert t.steps.len() == 1 && t.steps[0].title == "Kitchen" }
         assert is_sound(x.book) && is_sound(y.book)
+    }
+}
+
+test "the next one was completed elsewhere before this one was completed again" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let b = zonu.Book.new()
+        let _ = b.add(zonu.Todo { due: .Some(20_000), repeat: .Some(zonu.Repeat { every: .Week }), ..todo("Clean") })
+        let x = device("x", move b)?
+        x.finish("Clean")
+        x.done(mut s)?
+        let y = device("y", zonu.Book.new())?
+        y.done(mut s)?
+        // There, the second one is done, and there is a third.
+        let open = y.book.todos.find_index({ t => !t.is_done() }) ?? 0
+        let id = y.book.todos[open].id
+        y.book.toggle_done(id, 20_007, 28_810_000)
+        assert y.count("Clean") == 3
+        // Here, somebody reopens the first and completes it again.
+        let first = x.book.todos.find_index({ t => t.is_done() }) ?? 0
+        let id = x.book.todos[first].id
+        x.book.toggle_done(id, 20_000, 28_800_010)
+        let _ = x.engine.replica.observe(mut x.book, x.now)?
+        x.book.toggle_done(id, 20_000, 28_800_011)
+        let _ = x.engine.replica.observe(mut x.book, x.now)?
+        y.done(mut s)?
+        x.done(mut s)?
+        y.done(mut s)?
+        assert tell(x.book) == tell(y.book) && x.count("Clean") == 3
+        assert [1u64 for t in x.book.todos if !t.is_done()].len() == 1
     }
 }
 
@@ -263,6 +316,28 @@ test "a server that went back in time gets everything again, as it was written" 
             c.done(mut old)?
             assert tell(c.book) == tell(b.book) && c.engine.replica.state.encode() == a.engine.replica.state.encode()
         }
+    }
+}
+
+test "a comparison with the server that was cut short begins again" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let (a, _) = two(mut s, 3)?
+        a.book.todos[0].title = "zero"
+        a.done(mut s)?
+        // The server lost everything, and this device stops at each step on the way back.
+        for lose in 1..5u64 { for writes in 0..5u64 {
+            let empty = Server { epoch: 9 }
+            let other = device("other$lose$writes", zonu.Book.new())?
+            let _ = other.book.add(todo("other"))
+            other.done(mut empty)?
+            let _ = a.stumble(mut empty, writes, lose)?
+            a.restart()?
+            a.done(mut empty)?
+            other.done(mut empty)?
+            assert a.has("other") && other.has("zero") && tell(a.book) == tell(other.book) && !a.engine.replica.checks
+            s = move empty
+        } }
     }
 }
 
@@ -345,6 +420,105 @@ test "a damaged record stops at its number, and a new kind is passed" {
     }
 }
 
+test "a device that needs a damaged snapshot stops until somebody decides" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 2)?
+        a.book.todos[0].note = "before"
+        a.done(mut s)?
+        assert a.engine.publish()? is .On
+        a.done(mut s)?
+        a.book.todos[0].note = "after"
+        a.done(mut s)?
+        s.checkpoint[0][60] = s.checkpoint[0][60] ^ 1
+        let _ = b.book.add(todo("mine"))
+        for _ in 0..2u64 { assert b.sync(mut s)? == .BadSnapshot { why: .Broken, needs: true } }
+        assert b.engine.replica.has_more()
+        b.engine.pass_snapshot()
+        b.done(mut s)?
+        assert b.book.todos[b.ix("0")].note == "after"
+        a.done(mut s)?
+        let c = device("z", zonu.Book.new())?
+        c.done(mut s)?
+        assert a.has("mine") && tell(a.book) == tell(b.book) && tell(c.book) == tell(b.book)
+    }
+}
+
+test "a device that is up to date replaces a damaged snapshot, but never one of a newer Zonu" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 2)?
+        assert a.engine.publish()? is .On
+        a.done(mut s)?
+        let good = s.checkpoint[0].clone()
+        // The first byte of the envelope, after the id, the kind and the length, is its version.
+        assert good[19] == VERSION
+        s.checkpoint[0][19] = 9
+        let _ = b.book.add(todo("mine"))
+        let id = s.checkpoint_id.clone()
+        for _ in 0..2u64 { assert b.sync(mut s)? == .BadSnapshot { why: .Newer, needs: false } }
+        assert !b.engine.replica.has_more() && !b.engine.replica.is_complete() && s.checkpoint_id == id
+        a.done(mut s)?
+        assert a.has("mine")
+
+        s.checkpoint[0] = move good
+        s.checkpoint[0][60] = s.checkpoint[0][60] ^ 1
+        b.restart()?
+        let _ = b.book.add(todo("too"))
+        assert b.sync(mut s)? == .BadSnapshot { why: .Broken, needs: false }
+        assert s.checkpoint_id != id
+        b.done(mut s)?
+        a.done(mut s)?
+        let c = device("z", zonu.Book.new())?
+        c.done(mut s)?
+        assert c.has("too") && tell(a.book) == tell(b.book) && tell(c.book) == tell(b.book)
+    }
+}
+
+test "a device looks into its own snapshot, too" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let (a, _) = two(mut s, 2)?
+        let empty = device("empty", zonu.Book.new())?
+        empty.engine.replica.cursor = s.head
+        assert a.engine.publish()? is .On
+        provide { Folder(a.dir, 0) } {
+            while s.checkpoint.is_empty() {
+                let .Some(ask) = a.engine.ask(a.book) else { break }
+                let _ = a.engine.take(mut a.book, s.answer(ask)?, a.now, 0)
+            }
+        }
+        // What arrived has nothing in it.
+        let .Some(id) = Id.from_bytes(raw(s.checkpoint_id)) else { return }
+        let b = std.bytes.Bytes.new()
+        put_record(mut b, CHUNK, Record { id, blob: a.engine.keys.seal(CHUNK, id, empty.engine.replica.snapshot(id)[0])? })
+        s.checkpoint = [b.into_vec()]
+        a.done(mut s)?
+        let c = device("z", zonu.Book.new())?
+        c.done(mut s)?
+        assert c.book.todos.len() == 2 && tell(c.book) == tell(a.book)
+    }
+}
+
+test "a full server gets room from a snapshot" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 2)?
+        s.room = s.log.len()
+        let _ = b.book.add(todo("new"))
+        b.done(mut s)?
+        a.done(mut s)?
+        assert a.has("new") && s.floor > 0
+        s.room = 0
+        let _ = b.book.add(todo("more"))
+        assert b.sync(mut s)? is .Full && b.engine.replica.has_more()
+        s.room = 9
+        b.done(mut s)?
+        a.done(mut s)?
+        assert a.has("more")
+    }
+}
+
 test "somebody decides to go on without a damaged record" {
     provide { std.sys.MemFs, Pretend(1) } {
         let s = Server {}
@@ -372,25 +546,37 @@ test "a text too long to send stays here, and everything else syncs" {
         assert a.engine.replica.too_long() == [a.book.todos[0].id]
         b.done(mut s)?
         assert b.has("zero") && b.book.todos[0].note.is_empty()
-        // Neither a snapshot nor an edit from elsewhere changes that.
+        // A snapshot doesn't have it either, and it is still here after a restart.
         assert a.engine.publish()? is .On
         a.done(mut s)?
         let c = device("z", zonu.Book.new())?
         c.done(mut s)?
         assert tell(c.book) == tell(b.book)
-        b.book.todos[0].note = "short"
+        a.unseen()?
         b.book.todos[0].starred = true
         b.done(mut s)?
         a.done(mut s)?
         assert a.book.todos[0].starred && a.book.todos[0].note == long
-        a.restart()?
-        a.done(mut s)?
-        assert a.book.todos[0].note == long
         // Shorter again, it is an edit like any other.
         a.book.todos[0].note = long[0..MAX_VALUE].clone()
         a.done(mut s)?
         b.done(mut s)?
         assert b.book.todos[0].note.len() == MAX_VALUE && a.engine.replica.too_long().is_empty()
+        // It competes like any other edit: what somebody writes later wins, what was written earlier doesn't.
+        b.now += 600_000
+        b.book.todos[1].note = "earlier"
+        let _ = b.stumble(mut s, 9, 1)?
+        a.now += 1_200_000
+        a.book.todos[1].note = long.clone()
+        a.done(mut s)?
+        b.done(mut s)?
+        a.done(mut s)?
+        assert a.book.todos[1].note == long && b.book.todos[1].note == "earlier"
+        b.now += 6_000_000
+        b.book.todos[1].note = "later"
+        b.done(mut s)?
+        a.done(mut s)?
+        assert a.book.todos[1].note == "later" && a.engine.replica.too_long().is_empty()
     }
 }
 
@@ -419,6 +605,7 @@ test "a copied device takes a new name" {
         let c = device("copy", a.book.clone())?
         std.sys.Fs.write(file("copy"), std.sys.Fs.read(file("x"))?)?
         c.restart()?
+        c.choice = .Send
         let node = a.engine.replica.node
         assert c.engine.replica.node == node
         c.book.todos[1].title = "one"
@@ -486,7 +673,7 @@ test "one edit is one field" {
                 1 => { let _ = a.book.move_all_before([a.book.todos[150].id], a.book.todos[3].id) }
                 _ => { let _ = a.book.move_all_before([a.book.todos[0].id], a.book.todos[199].id) }
             }
-            let _ = a.engine.replica.observe(mut a.book, Look {}, a.now)?
+            let _ = a.engine.replica.observe(mut a.book, a.now)?
             let written: u64 = 0
             for e in a.engine.replica.state.all { for g in e.regs { if g.sent is .Pending { written += 1 } } }
             assert written == 1
@@ -501,8 +688,8 @@ test "what sync knows is refused when damaged or for another book" {
         let (a, _) = two(mut s, 3)?
         let data = std.sys.Fs.read(file("x"))?
         let book = Keys.of(SECRET)?.book
-        let r = Replica.decode(data, book)?
-        assert r.encode(book) == data && r.state.encode() == a.engine.replica.state.encode()
+        let (r, seal) = Replica.decode(data, book)?
+        assert r.encode(book, seal) == data && r.state.encode() == a.engine.replica.state.encode()
         for i in 0..data.len() / 7 {
             let bad = data.clone()
             bad[i * 7] = bad[i * 7] ^ 4

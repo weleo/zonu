@@ -2,7 +2,27 @@
 
 ## Changes
 
-Revision 4 supersedes 14320d7. Schema and envelope versions remain 1.
+Revision 5 corrections to f537b48. No layout changes.
+
+- A, E: inspect even your own snapshot and save repair owed on every merge.
+- B: omit completion and next on first creation too. A later offline copy must not
+  reopen a peer’s completed occurrence. Update merge.json and add this example.
+- C, D: allow replacement after reported damage at or past the floor and after an
+  explicit record skip. Protect unknown versions, key IDs and kinds from replacement.
+
+Revision 5 supersedes 5ec3279. Schema and envelope versions remain 1.
+
+- R1–R3: name the snapshot in every reply and condition commits on epoch and prior ID.
+  Inspect even at head and block publication over gaps to prevent losing a peer's repairs.
+- R4: save repair owed with the cursor so a restart cannot cancel repair.
+- R6: leave completion and next link intact on occurrence reuse to protect later completions.
+- R7: retire even an unwritten book to close the race with its first push.
+- R8–R9: include equal-stamp winners in repair, retain held edits with stamps and pull
+  before compacting a full book so a blocked outbox can retry.
+- T3, T6–T7: define explicit damaged snapshot recovery, node reuse, child collisions,
+  kind 2 in the log and pre-1970 clocks. Add invalid replies. Retry failed reconnect pulls.
+
+Revision 4 superseded 14320d7.
 
 - S1–S2: prepend a book epoch to sync replies to detect restores even after head catches up.
   Rejoin on epoch change or cursor ahead. Repair missing and older registers with original stamps.
@@ -45,7 +65,9 @@ and bytes respectively. Reject trailing bytes, truncation and any non-canonical 
 - HKDF-SHA256(secret, salt "zonu-sync-v1", info "token" or "key/0"), 32 bytes each.
   Book = SHA-256(token). Strings here are ASCII. Bearer = unpadded base64url of token.
 - HLC = U of UTC milliseconds × 65536 + counter. Receive takes max(last, remote).
-  Tick takes max(last + 1, now × 65536). Compare stamps by HLC, then node.
+  Clamp pre-1970 wall time to zero. Tick takes max(last + 1, now × 65536).
+  Compare stamps by HLC, then node. Change the installation node ID only on receiving
+  its own ID with HLC above the highest it issued. Repairs can return older stamps.
   Maximum HLC is 0xbfffffffffffffff (13835058055282163711). Reject larger stamps in
   batches and states as damage. If a tick would exceed it, report a clock error without
   updating last. The addition itself always fits u64.
@@ -80,8 +102,12 @@ For a repeating to-do use (previous ID + 1) modulo 2^128, big-endian. If a live 
 other than the linked next already uses it, draw a fresh unused random ID.
 Key local children by parent, kind and local number. For each copied child of the next
 occurrence add one to the previous child ID by the same rule, within its kind.
-On reuse, write all synced fields of the next occurrence (including defaults, nulls and
-alive). Write alive=0 for each known child of that occurrence absent from the new copy.
+Reuse a live child ID if its parent is the new occurrence. A live collision under a
+different parent needs a fresh unused ID. When copying a to-do to its derived ID, write all synced
+fields including defaults, nulls and alive except done_at (7) and next (13). Leave those
+two registers alone even on first creation. Absent means empty. If later occurrences
+were completed and deleted, reuse can bring back a completed to-do and end the series.
+Write alive=0 for known children omitted from the new copy.
 
 Array and sidebar order use sibling pos then ID. Positions are nonempty and never end in zero.
 - With neither bound use 80 (hex). Two equal positions give null (no room). Reposition
@@ -128,7 +154,9 @@ B or S payload is **262069 bytes**. A one-field batch needs 8 node + 1 count + 1
 16 ID + 10 HLC + 1 count + 1 key + 3 length = 41 bytes at maximum HLC. Use this fixed limit
 even with shorter stamps. Larger keys need their extra bytes too. Split batches as needed.
 Keep a larger value local, report entity and field, and sync the rest. Never truncate it.
-State can span chunks, so snapshot values need no such limit.
+Retain its edit stamp locally. Compare it by normal LWW on receive. Use only the last
+synced register in snapshots and repairs. State can span chunks, so received snapshot
+values need no such limit.
 
 ## HTTP
 
@@ -138,16 +166,25 @@ Record = ID, kind byte, B envelope. No more than 256 records or 1048576 bytes pe
 
 - POST /v1/sync?since=C sends U count then change records. Reply = epoch ID, U head, U ack count,
   U seq per input in order, U pull count, then (U seq, record) pairs in increasing order
-  after C excluding pushed IDs, bool more, U floor. When more, continue from the last returned
-  pair, otherwise from head. **If C < floor**, no writes, both counts and more zero, append
-  snapshot ID and U chunk count. Recover at floor and retry. C > head returns 409.
+  after C excluding pushed IDs, bool more, U floor, snapshot ID. **Always** include the
+  16-byte ID. All zero means no snapshot and requires floor zero. Only a nonzero ID is
+  followed by U chunk count (1..4096). When more, continue from the last returned pair,
+  otherwise from head. If C < floor, no writes, both counts and more zero. Recover at floor
+  and retry. C > head returns 409.
   Epoch is 16 raw bytes, zero for an unwritten book. Choose a random nonzero epoch at
-  first write. After restoring storage, replace every live epoch before serving requests.
+  first write. After restoring storage, replace every live epoch and drop staging before
+  serving requests.
   Persist epoch with cursor. On mismatch or cursor-ahead 409 keep local state and outbox,
   rejoin at 0, read through head and repair. A 410 stops sync permanently.
+- Whenever the current ID is new to this device, including its own upload and even
+  at or past the floor, fetch and
+  inspect it before publishing. Merge, read the tail again from floor through head and
+  repair. Persist repair owed with the cursor at the start of rejoin or snapshot merge.
+  Clear only when repairs are saved in the outbox. Restart at cursor 0 if still owed.
 - Repair by comparing the server state (checkpoint plus tail, or entire log) with local
   state. Send each missing or losing remote register as an ordinary change using the
-  original winning HLC and node. Group by writing node. Never restamp. Include tombstones.
+  original winning HLC and node. Include winners at equal stamps by the value tie rule.
+  Group by writing node. Never restamp. Include tombstones.
 - Each response fits 1048576 bytes. Return at least one eligible record if any remain,
   with more set if some were deferred. api.json pages assume C and floor zero, no push,
   sequential records starting at 1 and head equal to their count.
@@ -158,24 +195,32 @@ Record = ID, kind byte, B envelope. No more than 256 records or 1048576 bytes pe
   views or falsely acknowledge writes.
 - Authentication or decoding failure for a known record fails the round. Report
   `damaged record at seq N`. Apply the good prefix and advance only to N−1. Allow further
-  pushes. Recover from a healthy snapshot covering N. Only an explicit human choice can
-  skip that damaged sequence and permit compaction over it.
-  Consume an unknown kind without opening it. Remember the lowest skipped sequence, resume
-  from one before it on upgrade and never publish a snapshot covering a skipped record.
+  pushes. Kind 2 in the change log is damage. Only an explicit human choice can skip a
+  damaged sequence. Consume unknown kinds without opening them. Retain skipped sequences.
+  Resume from one before the earliest unknown on upgrade. A skipped unknown kind blocks
+  publication until recovered by replay or covered by a verified snapshot. An explicit
+  skip of a damaged record allows publication.
 - GET /v1/events?since=C subscribes before reading head. Stream SSE `data: N\n\n` for
   heads above C with comment heartbeats. Pull on connect, reconnect, notification and every
   15 minutes while connected. Reconnect after two heartbeat intervals without activity.
-- PUT /v1/snapshots/ID/index sends one chunk record, starting at 0. POST /v1/snapshots/ID/commit
-  sends U covers_seq, U count. Require every index exactly once (identical retries allowed)
-  and floor ≤ covers_seq ≤ head. Publish and compact atomically. Different IDs can stage
-  concurrently. A higher coverage supersedes a lower commit in either arrival order. At equal
-  coverage a replacement is allowed. An identical current commit succeeds again. Discard stale commits with 409.
-- GET /v1/snapshots/ID/index returns one committed record. Below floor, authenticate all
-  chunks before merging. Verify the same snapshot ID, count and covers_seq = floor in
-  every header, and exactly one of each index 0..count−1 at the requested index. Decode
-  the entire state before merging and advancing to floor. On supersession (404) pull again.
-- DELETE /v1/book removes the book. For an existing book keep only its hash forever.
-  Deleting an absent book returns 204 without writing a marker. All later requests get 410.
+- Publish only at head after inspecting the current snapshot and with no unresolved skips.
+  PUT /v1/snapshots/ID/index sends one chunk record, starting at 0. Use a fresh nonzero ID.
+  POST /v1/snapshots/ID/commit sends U covers_seq, U count, epoch ID, previous snapshot ID
+  (all zero for none). Freeze both IDs before upload. Require every index exactly once
+  (identical retries allowed) and floor ≤ covers_seq ≤ head. Compare epoch and previous ID
+  with the current pair and publish and compact in one transaction. A mismatch drops that
+  upload and returns 412. An identical retry of the current commit succeeds again. Concurrent
+  uploads can stage together. After a competing commit, refresh and start over.
+- GET /v1/snapshots/ID/index returns one committed record. Authenticate every chunk before
+  merging. Verify the same snapshot ID, count and covers_seq = floor in every header, and
+  exactly one of each index 0..count−1 at its requested index. Decode the entire state
+  before merging and advancing to floor. On supersession (404) pull again. Report damage. In the
+  same epoch at or past floor, continue and allow replacement naming that ID. Below
+  floor, on join or rejoin, stop. Only on explicit human choice treat it as empty,
+  pull from floor, repair and allow replacement. This cannot fill earlier skipped gaps.
+  An unknown envelope version or key ID requires an upgrade. Never replace it.
+- DELETE /v1/book permanently retires the hash even if the book is absent. All later
+  requests get 410.
   Use a new Sync ID for a new book. Successful writes other than sync return 204.
 
 ## Trial defaults and retries
@@ -188,7 +233,11 @@ Record = ID, kind byte, B envelope. No more than 256 records or 1048576 bytes pe
 - Allow 64 MiB per book plus 64 MiB shared by its uncommitted uploads. Staging expires 24 hours
   after its first chunk. An upload or commit exceeding the quota on its own gets 413.
   Aggregate storage or staging pressure gets 507. SSE heartbeat every 15 seconds.
-- Retry transient network errors and 5xx with backoff, except 507 (free space first). For 429
-  wait Retry-After seconds. On snapshot conflict (409) refresh and restart if needed.
+- Retry transient network errors and 5xx with backoff, except 507. For 429
+  wait Retry-After seconds. On snapshot conflict (409 or 412) refresh and restart if needed.
+  On push 507 keep the outbox, pull to head without pushing, publish if eligible to free
+  space, then retry once. The snapshot may include unsent edits but never held values.
+  Report another 507 to the caller. If a snapshot alone is too large, more room or a new book is needed.
+  Deleting to-dos frees nothing.
   On 410 keep local data and report the status. Other 4xx errors
   need correction before retry. Error bodies are empty.

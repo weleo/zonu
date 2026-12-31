@@ -9,22 +9,26 @@ const READS: u64 = 1
 
 pub fn file(dir: str) -> str { std.path.join(dir, "zonu-sync.bin") }
 
-/// Everything about `r`. `book` is the server's name for the book, so that another Sync ID never meets an old file.
-fn Replica.encode(r: Replica, book: [u8]) -> Vec<u8> {
+/// Everything about `r`. `seal` is what the file with the to-dos hashes to now. `book` is the server's name for the book, so that another Sync ID never meets an old file.
+fn Replica.encode(r: Replica, book: [u8], seal: [u8]) -> Vec<u8> {
     let b = std.bytes.Bytes.with_capacity(256 + r.state.all.len() * 160)
     b.push_str(MAGIC)
     b.push_byte(LAYOUT)
     b.push_bytes([0u8; 32])
     let start = b.len()
     put_bytes(mut b, book)
+    put_bytes(mut b, seal)
     b.push_u64_be(r.node)
     // A comparison with the server that was cut short begins again.
     let cursor = if r.checks { 0 } else { r.cursor }
     let floor = if r.checks { 0 } else { r.floor }
     put_id(mut b, r.epoch)
+    put_id(mut b, if r.checks { NONE } else { r.inspected })
     for n in [r.clock, r.issued, r.next_id, cursor, floor, r.replay, READS] { put_u(mut b, n) }
     put_bool(mut b, r.joined)
     put_bool(mut b, r.deleted)
+    put_u(mut b, r.passed.len())
+    for seq in r.passed { put_u(mut b, seq) }
     put_u(mut b, r.flight.len())
     for f in r.flight {
         put_id(mut b, f.id)
@@ -43,7 +47,12 @@ fn Replica.encode(r: Replica, book: [u8]) -> Vec<u8> {
         put_u(mut b, e.owner)
         b.push_byte(if e.shown { 1 } else { 0 })
         put_u(mut b, e.long.len())
-        for no in e.long { put_u(mut b, no.to_u64()) }
+        for x in e.long {
+            put_u(mut b, x.no.to_u64())
+            put_bytes(mut b, std.bytes.of_str(x.text))
+            put_u(mut b, x.stamp.hlc)
+            b.push_u64_be(x.stamp.node)
+        }
         put_u(mut b, e.regs.len())
         for g in e.regs {
             put_reg(mut b, g.no, g.value)
@@ -65,16 +74,18 @@ fn get_reg(mut r: std.bytes.Reader) -> (u32, zonu.sync.Value) fails { std.Malfor
     ((key >> 3).to_u32(), get_value(mut r, key & 7)?)
 }
 
-/// What `Replica.encode` wrote. Anything else is refused as a whole.
-fn Replica.decode(data: [u8], book: [u8]) -> Replica fails { std.Malformed } {
+/// What `Replica.encode` wrote, and the seal. Anything else is refused as a whole.
+fn Replica.decode(data: [u8], book: [u8]) -> (Replica, Vec<u8>) fails { std.Malformed } {
     let r = std.bytes.Reader.new(data)
     let head = MAGIC.len() + 33
     if data.len() < head || !std.bytes.eq(data[0..MAGIC.len()], MAGIC) || data[MAGIC.len()] != LAYOUT { fail bad(r) }
     if !std.bytes.eq(std.hash.blake3(data[head..data.len()]), data[MAGIC.len() + 1..head]) { fail bad(r) }
     let _ = r.skip(head)
     if !std.bytes.eq(get_bytes(mut r)?, book) { fail bad(r) }
+    let seal = get_bytes(mut r)?.to_vec()
     let out = Replica { node: get_word(mut r)? }
     out.epoch = get_id(mut r)?
+    out.inspected = get_id(mut r)?
     out.clock = get_u(mut r)?
     out.issued = get_u(mut r)?
     out.next_id = get_u(mut r)?
@@ -84,6 +95,7 @@ fn Replica.decode(data: [u8], book: [u8]) -> Replica fails { std.Malformed } {
     let reads = get_u(mut r)?
     out.joined = get_bool(mut r)?
     out.deleted = get_bool(mut r)?
+    for _ in 0..get_count(mut r, std.u64.MAX)? { out.passed.push(get_u(mut r)?) }
     for _ in 0..get_count(mut r, 256)? {
         let id = get_id(mut r)?
         out.flight.push(Record { id, blob: get_bytes(mut r)?.to_vec() })
@@ -99,7 +111,7 @@ fn Replica.decode(data: [u8], book: [u8]) -> Replica fails { std.Malformed } {
         let e = Entity { kind, id, local: get_u(mut r)?, owner: get_u(mut r)? }
         if e.owner > count { fail bad(r) }
         e.shown = get_bool(mut r)?
-        for _ in 0..get_count(mut r, 8)? { e.long.push(get_u(mut r)?.to_u32()) }
+        for _ in 0..get_count(mut r, 8)? { e.long.push(Long { no: get_u(mut r)?.to_u32(), text: get_text(mut r)?, stamp: zonu.sync.Stamp { hlc: get_u(mut r)?, node: get_word(mut r)? } }) }
         let last: u32 = 0
         let regs = get_count(mut r, MAX_NUMBER)?
         e.regs = Vec.with_capacity<Reg>(std.num.min(regs, 16))
@@ -139,7 +151,7 @@ fn Replica.decode(data: [u8], book: [u8]) -> Replica fails { std.Malformed } {
         if out.state.all[i].fresh { out.state.all[owner - 1].stirred = true }
     }
     out.relocate()
-    out
+    (move out, move seal)
 }
 
 /// Where the book and what sync knows about it are kept.
@@ -148,6 +160,8 @@ pub shareable service Shelf {
     fn keep(book: zonu.Book) fails { std.sys.IoError }
     /// Makes a backup of the book as it is, before sync takes something out of it.
     fn set_aside(book: zonu.Book) fails { std.sys.IoError }
+    /// What the file with the to-dos hashes to, or nothing if it isn't there. This only tells whether it was changed.
+    fn seal() -> Vec<u8>
     /// The file of sync, if there is one.
     fn read() -> Option<Vec<u8>>
     /// Writes the file of sync in one step. First the book has to have reached the disk: if the power fails, this file
@@ -161,6 +175,11 @@ pub layer Folder(dir: str, minute: i64): Shelf needs { std.sys.Fs } {
 
     fn set_aside(book: zonu.Book) fails { std.sys.IoError } {
         std.sys.Fs.write_durable(std.path.join(dir, "zonu-before-sync-$minute.json"), std.bytes.of_str(std.json.encode(book)), .Ordered)?
+    }
+
+    fn seal() -> Vec<u8> {
+        let whole = std.sys.Fs.read(zonu.store.file(dir)) catch { std.sys.IoError { .. } => return [] }
+        std.hash.blake3(whole).to_vec()
     }
 
     fn read() -> Option<Vec<u8>> { (try std.sys.Fs.read(file(dir))).ok() }

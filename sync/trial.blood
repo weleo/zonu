@@ -1,0 +1,168 @@
+/// How long sync takes, with Apple's cryptography, the disk and, if there is one, the trial server on this Mac:
+/// `sync/test.sh trial`.
+namespace zonu.sync
+
+const MANY_TODOS: u64 = 10_000
+
+fn row(what: str, value: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("| $what | $value |\n") ?? () }
+
+fn ms(from: u64, times: u64 = 1) -> str needs { std.sys.Clock } { ms_of((std.sys.Clock.now() - from) / times) }
+
+fn ms_of(ns: u64) -> str {
+    let hundredths = (ns + 5000) / 10_000
+    "${hundredths / 100}.${hundredths / 10 % 10}${hundredths % 10} ms"
+}
+
+/// To-dos in 20 lists with as much in them as people write.
+fn busy(n: u64) -> zonu.Book {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    for i in 0..19u64 { let _ = b.add_list("List $i") }
+    let titles = ["Buy oat milk and bread", "Call the landlord about the boiler", "Küche streichen, zweimal weiß", "Answer Jonas about the offsite #work", "Book the ferry to Cacilhas"]
+    for i in 0..n {
+        let t = zonu.Todo { id: 0, list: i % 20 + 1, title: "${titles[i % 5]} $i", starred: i % 9 == 0, created: 29_000_000 + i.to_i64() }
+        if i % 3 == 0 { t.due = .Some(20_000 + (i % 60).to_i64()) }
+        if i % 4 == 0 { t.note = "Two coats, matt white. The good roller is in the cellar, behind the bikes, next to the box with the brushes and the café's old ladder." }
+        if i % 5 == 0 { for s in 0..4u64 { t.steps.push(zonu.Step { id: s + 1, title: "Tape the skirting boards $s" }) } }
+        if i % 10 == 0 { t.comments.push(zonu.Comment { id: 5, text: "The shop on the corner mixes colours until six.", at: 29_000_000 }) }
+        let _ = b.add(move t)
+    }
+    b
+}
+
+fn now_ms() -> u64 needs { std.sys.Clock } { std.time.wall_ns().to_u64() / 1_000_000 }
+
+/// A device in a folder of its own.
+struct Desk { dir: str, book: zonu.Book, engine: Engine }
+
+fn desk(dir: str, move book: zonu.Book, lib: str, secret: [u8; 16]) -> Option<Desk> needs { std.sys.Fs, Shim, Vault } {
+    std.sys.Fs.make_dir_all(dir) ?? ()
+    zonu.store.save(dir, book, false) ?? ()
+    let engine = provide { Folder(dir, 0) } { open(lib, secret, true)? }
+    .Some(Desk { dir: dir.clone(), book: move book, engine: move engine })
+}
+
+fn Desk.sync(mut d: Desk, address: str) -> Step needs { std.sys.Fs, std.sys.Clock, Shim, Vault } {
+    let now = now_ms()
+    let minute = (now / 60_000).to_i64()
+    provide { Folder(d.dir, minute), Remote(address) } { d.engine.round(mut d.book, .Ask, now, minute) }
+}
+
+fn alone(mut d: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Vault } fails { NoVault, NoClock, std.Malformed, Shut, std.sys.IoError } {
+    let r = Replica { node: 1, joined: true }
+    let _ = r.observe(mut d.book, now_ms())?
+    row("fields, subtasks and comments included", "${r.state.all.fold(0u64, { sum, e => sum + e.regs.len() })}")
+
+    let t = std.sys.Clock.now()
+    for _ in 0..20u64 { let _ = r.observe(mut d.book, now_ms())? }
+    row("Compare the book with what is known, nothing changed", ms(t, 20))
+    let t = std.sys.Clock.now()
+    for i in 0..20u64 {
+        d.book.todos[i * 400].title = "Changed $i"
+        let _ = r.observe(mut d.book, now_ms())?
+    }
+    row("The same with one title changed", ms(t, 20))
+
+    let t = std.sys.Clock.now()
+    let whole = r.state.encode()
+    row("Encode the whole state, ${whole.len()} bytes", ms(t))
+    let t = std.sys.Clock.now()
+    let ops = decode_state(whole)?
+    row("Decode it", ms(t))
+    let new = Replica { node: 2 }
+    let t = std.sys.Clock.now()
+    new.recover(ops, 1)?
+    row("Merge it as a snapshot on a device with nothing", ms(t))
+    let book = zonu.Book.new()
+    let t = std.sys.Clock.now()
+    new.reserve(mut book)
+    let _ = new.place(mut book, 0)
+    row("Put all of it into an empty book", ms(t))
+    let t = std.sys.Clock.now()
+    new.recover(ops, 1)?
+    row("Merge the same snapshot again", ms(t))
+
+    let keys = d.engine.keys
+    let t = std.sys.Clock.now()
+    let data = r.encode(keys.book, [])
+    row("Encode the file of sync, ${data.len()} bytes", ms(t))
+    let t = std.sys.Clock.now()
+    provide { Folder(d.dir, 0) } { Shelf.write(data)? }
+    row("Write it to the disk, in order", ms(t))
+    let t = std.sys.Clock.now()
+    let _ = Replica.decode(data, keys.book)?
+    row("Read it back", ms(t))
+
+    // As chunks of a snapshot: encoding, padding and sealing in one.
+    let bytes: u64 = 0
+    let blobs: Vec<(zonu.sync.Id, Vec<u8>)> = []
+    let t = std.sys.Clock.now()
+    for _ in 0..10u64 { for part in r.snapshot(INBOX) {
+        let id = r.dice.id()?
+        bytes += part.len()
+        blobs.push((id, keys.seal(CHUNK, id, part)?))
+    } }
+    let ns = std.sys.Clock.now() - t
+    row("Encode, pad and encrypt the state ten times, ${bytes / 1_000_000} MB", "${bytes * 1000 / ns} MB/s")
+    let t = std.sys.Clock.now()
+    for (id, blob) in blobs { let _ = keys.open(CHUNK, id, blob)? }
+    row("Decrypt and check that", "${bytes * 1000 / (std.sys.Clock.now() - t)} MB/s")
+
+    // Everything so far counts as sent.
+    for e in mut r.state.all { e.unsent = false; for g in mut e.regs { g.sent = .Clean } }
+    d.book.todos[7].starred = !d.book.todos[7].starred
+    let _ = r.observe(mut d.book, now_ms())?
+    let _ = r.pack(keys)?
+    row("One star: sealed, then with the frame of the request", "${r.flight[0].blob.len()}, ${r.request().1.len()} bytes")
+}
+
+fn with_server(address: str, mut a: Desk, mut b: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Shim, Vault } {
+    let t = std.sys.Clock.now()
+    let step = a.sync(address)
+    row("First sync of the book, upload ($step)", ms(t))
+    let t = std.sys.Clock.now()
+    let step = b.sync(address)
+    row("First sync on an empty device, download ($step)", ms(t))
+    row("Both hold ${a.book.todos.len()} and ${b.book.todos.len()} to-dos", "")
+    let bearer = b.engine.keys.bearer()
+    if Shim.listen(std.bytes.of_str("$address/v1/events?since=${b.engine.replica.cursor}"), std.bytes.of_str(bearer)) != 1 { return }
+    let took: Vec<u64> = []
+    for i in 0..200u64 {
+        let k = i * 37 % a.book.todos.len()
+        let title = "Edit $i"
+        a.book.todos[k].title = title.clone()
+        let id = a.engine.replica.state.all[a.engine.replica.locals.lookup(a.book.todos[k].id) ?? 0].id
+        let t = std.sys.Clock.now()
+        if !(a.sync(address) is .Done) || Shim.heard(10_000) <= 0 || !(b.sync(address) is .Done) { row("Edit $i didn't arrive", ""); return }
+        let ns = std.sys.Clock.now() - t
+        let there = b.engine.replica.state.all[b.engine.replica.state.find(TODO, id) ?? 0].local
+        if !b.book.todos.any({ x => x.id == there && x.title == title }) { row("Edit $i isn't there", ""); return }
+        took.push(ns)
+    }
+    Shim.hush()
+    took.sort_unstable()
+    row("From an edit until the other engine has it in its book and on its disk, 200 times, p50", ms_of(took[99]))
+    row("p95", ms_of(took[189]))
+}
+
+pub fn main() {
+    provide { std.sys.Host, Shim, Apple } {
+        let .Some(lib) = std.sys.Env.var_non_empty("ZONU_SYNC_LIB") else {
+            std.sys.Stdio.eprintln("Start it with sync/test.sh trial")
+            return
+        }
+        if !is_loaded(lib) { std.sys.Stdio.eprintln("The library of sync can't be loaded."); return }
+        let root = std.path.join(std.sys.temp_dir(), "zonu-sync-trial-${now_ms()}")
+        defer std.sys.Fs.remove_tree(root) ?? ()
+        std.sys.Stdio.write_out("$MANY_TODOS to-dos in 20 lists\n\n| | |\n| --- | --- |\n") ?? ()
+        try {
+            let secret = new_secret()?
+            let .Some(a) = desk("$root/a", busy(MANY_TODOS), lib, secret) else { fail NoVault { what: "desk" } }
+            alone(mut a)?
+            let .Some(address) = std.sys.Env.var_non_empty("ZONU_SYNC_SERVER") else { return }
+            let .Some(a) = desk("$root/b", busy(MANY_TODOS), lib, secret) else { fail NoVault { what: "desk" } }
+            let .Some(b) = desk("$root/c", zonu.Book.new(), lib, secret) else { fail NoVault { what: "desk" } }
+            with_server(address, mut a, mut b)
+        } catch { _ => std.sys.Stdio.eprintln("The trial failed.") }
+    }
+}
