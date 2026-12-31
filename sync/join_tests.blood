@@ -1,0 +1,52 @@
+/// A copy can bring a whole series with it. Only the occurrences that still match are twins.
+namespace zonu.sync
+
+test "joining a stale copy keeps both successors and their children" {
+    provide { std.sys.MemFs, Pretend(123) } {
+        let s = Server {}
+        let book = zonu.Book.new()
+        let step = book.fresh_id()
+        let id = book.add(zonu.Todo { due: .Some(20_000), repeat: .Some(zonu.Repeat { every: .Week }), steps: [zonu.Step { id: step, title: "Bath" }], ..todo("Clean") })
+        book.toggle_done(id, 20_000, 29_000_005)
+        let a = device("a", book.clone())?
+        a.done(mut s)?
+        let next = a.book.todos[a.book.todo_ix(id) ?? 9].next
+        let k = a.book.todo_ix(next) ?? 9
+        a.book.todos[k].note = "keep"
+        a.book.todos[k].steps[0].title = "Kitchen"
+        a.done(mut s)?
+        let b = device("b", move book)?
+        b.done(mut s)?
+        a.done(mut s)?
+        let c = device("c", zonu.Book.new())?
+        c.done(mut s)?
+        assert tell(a.book) == tell(b.book) && tell(b.book) == tell(c.book)
+        assert a.count("Clean") == 3 && a.book.todos[a.book.todo_ix(id) ?? 9].next == next
+        for t in c.book.todos {
+            assert t.steps.len() == 1
+            assert t.steps[0].title == (if t.note == "keep" { "Kitchen" } else { "Bath" })
+        }
+        assert c.book.todos.any({ t => t.note == "keep" })
+    }
+}
+
+test "a live derived id is reusable only if linked" {
+    for linked in [false, true] {
+        provide { std.sys.MemFs, Pretend(1) } {
+            let s = Server {}
+            let (a, _) = two(mut s, 1)?
+            let r = a.engine.replica
+            let first = r.state.all[0].id
+            let id = first.next()
+            let stamp = zonu.sync.Stamp { hlc: r.clock + 1, node: 12 }
+            // A pull has arrived, but its new to-do has no local number yet.
+            r.accept(zonu.sync.Op { kind: TODO, id, fields: [zonu.sync.Field { no: ALIVE, value: flag(true), stamp }] })?
+            if linked { r.accept(zonu.sync.Op { kind: TODO, id: first, fields: [zonu.sync.Field { no: NEXT, value: ref_value(.Some(id)), stamp }] })? }
+            let book = a.book
+            let n = book.add(todo("new"))
+            book.todos[0].next = n
+            assert r.observe(mut book, NOW)?
+            assert (r.link_to(n, TODO) == .Some(id)) == linked
+        }
+    }
+}

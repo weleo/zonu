@@ -42,6 +42,8 @@ pub struct Replica {
     /// The records that were sent and not confirmed yet. They are sent again as they are.
     priv flight: Vec<Record> = []
     priv dice: Dice = Dice {}
+    /// During the first look, only exact twins may take the ids already in the state.
+    priv pair_limit: u64 = 0
     /// Counts the looks at the book since Zonu started.
     priv turn: u64 = 0
 }
@@ -231,13 +233,13 @@ priv fn Entity.spare(mut e: Entity, no: u32) {
 }
 
 /// A place for something new. `wish` is the id it should get, so that another device that made the same gives it the
-/// same. Only what lives under another number already keeps it from that.
+/// same. Never take an unmatched id while joining, or one already in use in this book.
 priv fn Replica.claim_new(mut r: Replica, kind: u8, wish: Option<zonu.sync.Id>) -> u64 needs { Vault } fails { NoVault } {
     if wish is .Some(id) && id != INBOX {
         let i = r.state.claim(kind, id)
         let e = r.state.all[i]
         // Completed, reopened and completed again: the same id, but a new to-do.
-        if e.local == 0 || !e.is_alive() || e.seen != r.turn {
+        if i >= r.pair_limit && (e.local == 0 || !e.is_alive() || e.seen != r.turn) {
             r.state.all[i].anew = true
             r.state.all[i].spare(DONE_AT)
             r.state.all[i].spare(NEXT)
@@ -248,7 +250,10 @@ priv fn Replica.claim_new(mut r: Replica, kind: u8, wish: Option<zonu.sync.Id>) 
             return i
         }
     }
-    r.state.claim(kind, r.dice.id()?)
+    loop {
+        let id = r.dice.id()?
+        if r.state.find(kind, id) is .None { return r.state.claim(kind, id) }
+    }
 }
 
 /// The to-dos of the book. One that completing another made gets its id from that one.
@@ -284,7 +289,12 @@ priv fn Replica.seat_todos(mut r: Replica, b: zonu.Book, mut p: Pen) -> (Vec<u64
         while (try row.pop()) is .Ok(k) {
             let t = b.todos[k]
             let was = if before.lookup(k) is .Some(w) && !is_new.contains(w) && !row.contains(w) { Option.Some(seats[w]) } else { Option<u64>.None }
-            let wish = if was is .Some(w) { Option.Some(r.state.all[w].id.next()) } else { Option<zonu.sync.Id>.None }
+            let wish: Option<zonu.sync.Id> = .None
+            if was is .Some(w) {
+                let id = r.state.all[w].id.next()
+                let live = r.state.find(TODO, id) is .Some(i) && r.state.all[i].is_alive()
+                if !live || r.state.all[w].link(NEXT) == .Some(id) { wish = .Some(id) }
+            }
             seats[k] = r.seat(TODO, t.id, t.created, t.title, wish, mut p)?
             // One that got another id shares nothing with the one before, so what is in it gets other ids, too.
             if was is .Some(w) && wish == .Some(r.state.all[seats[k]].id) { from.insert(seats[k], w) }
@@ -381,6 +391,7 @@ pub fn Replica.observe(mut r: Replica, mut b: zonu.Book, now_ms: u64) -> bool ne
     r.arrange_sidebar(b, mut p)
     r.arrange_todos(b, todos, mut p)
     r.miss(mut p)
+    r.pair_limit = 0
     if !p.used { return false }
     r.clock = p.stamp.hlc
     r.issued = p.stamp.hlc
@@ -400,7 +411,11 @@ priv fn Replica.compare(mut r: Replica, t: zonu.Todo, i: u64, from: Option<u64>,
     r.state.all[i].hold_repeat(t.repeat, mut p)
     r.state.all[i].hold_maybe(REMIND, t.remind, mut p)
     r.state.all[i].hold_text(NOTE, t.note, mut p)
-    r.state.all[i].hold_ref(NEXT, next, mut p)
+    // A twin may lead to two different copies. Keep the original link and show it here too.
+    if i < r.pair_limit && r.state.all[i].link(NEXT) != next {
+        r.state.all[i].settle(NEXT, .Some(ref_value(next)))
+        r.state.all[i].fresh = true
+    } else { r.state.all[i].hold_ref(NEXT, next, mut p) }
     let row: Vec<u64> = []
     for s in t.steps {
         let k = r.seat_in(i, from, STEP, s.id, 0, s.title, mut p)?
