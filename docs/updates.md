@@ -8,7 +8,8 @@ settings, feeds and signing keys. Neither can install the other.
 ## What leaves the Mac
 
 When **Settings → General → Update automatically** is on, Zonu checks after launch when due, then about daily.
-It waits 30–90 seconds at first and retries after one, six and 24 hours on failure. Automatic requests avoid Low
+It waits 30–90 seconds at first and retries after one, six and 24 hours on failure. After a relaunch, a download that
+never finished is retried an hour after its check. Automatic requests avoid Low
 Data Mode. The menu lets you check immediately. With updates off, checking and downloading require separate
 clicks, and only **Restart to update** installs the download. Switching off cancels work and invalidates anything waiting.
 
@@ -32,7 +33,7 @@ preference, cookie or identifier is attached. There is no tracking, user account
    earlier builds need it to verify the feed.
 4. Blood checks schema, channel, identifier, dates, cumulative withdrawals, build, version, minimum macOS and
    the exact versioned download URL. `seen.json` records the signed text and signature, issue and check times,
-   preference change and any refused build. A lower issue time, different text for the same time, a dropped
+   preference change, the build offered and any refused build. A lower issue time, different text for the same time, a dropped
    withdrawal, or a feed predating the build fails closed. Feeds expire at 60 days even if signed for longer.
    No validity interval above 90 days is accepted. The clock cannot go below the build time.
    Only a fresh check can recover from a missing, damaged or retired-key receipt. It first removes staged
