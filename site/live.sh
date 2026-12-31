@@ -76,7 +76,7 @@ ask "$home/"; for file in $(grep -oE '/(img|fonts)?/?[a-z0-9.-]+\.(css|js|webp|w
   ask "$home$file"; same "$file" "$code" 200; case $(head cache-control) in *max-age=31536000*immutable*) ;; *) wrong "$file isn't kept: \"$(head cache-control)\"" ;; esac
 done
 ask "$home/releases.json"; same releases.json "$code" 200; fresh releases.json; cp "$work/body" "$work/releases.json"
-jq -r '.latest as $l | (([$l.stable, $l.nightly | values] - [.releases[].version])[] | error("latest names \(.), which is not listed")), (.releases[] | select(.version == $l.stable or .version == $l.nightly) | . as $r | (.url | sub("https://[^/]*"; "")), (if .channel == "stable" then "/Zonu.dmg" else "/Zonu-Nightly.dmg" end) | "\(.) \($r.sizeBytes)")' "$work/releases.json" > "$work/images" || wrong "releases.json can't be followed to every disk image"
+jq -r '.latest as $l | (([$l | {stable, nightly} | to_entries[] | select(.value) | [.key, .value]] - [.releases[] | [.channel, .version]])[] | error("latest \(.[0]) names \(.[1]), which is not listed as one")), (.releases[] | select(.version == $l[.channel]) | . as $r | (.url | sub("https://[^/]*"; "")), (if .channel == "stable" then "/Zonu.dmg" else "/Zonu-Nightly.dmg" end) | "\(.) \($r.sizeBytes)")' "$work/releases.json" > "$work/images" || wrong "releases.json can't be followed to every disk image"
 [ -s "$work/images" ] || wrong "releases.json leads to no disk image"
 while read -r file size; do
   ask "$home$file"; same "$file" "$code" 200; same "$file has its size" "$(stat -f %z "$work/body")" "$size"; same "$file is" "$(head content-type)" application/x-apple-diskimage
