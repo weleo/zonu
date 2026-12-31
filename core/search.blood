@@ -102,6 +102,17 @@ fn read_in(b: zonu.Book, text: str) -> Query {
 /// Whether `name` stands at the start of `text` as a whole.
 priv fn begins(text: str, name: str) -> bool { text.starts_with(name) && (text.len() == name.len() || text.byte(name.len()) == ' ') }
 
+/// The saved tag that is the whole search. One that was chosen counts by its id, a typed one first as it is spelled.
+fn tag_index(a: zonu.App) -> Option<u64> {
+    if a.query_tag != 0 && a.book.tag_ix(a.query_tag) is .Some(i) { return .Some(i) }
+    let line = a.query.trim()
+    if !line.starts_with("#") || a.book.tags.is_empty() { return .None }
+    let name = line[1..]
+    if a.book.tags.find_index({ t => t.name == name }) is .Some(i) { return .Some(i) }
+    let plain = fold(name)
+    a.book.tags.find_index({ t => fold(t.name) == plain })
+}
+
 /// The command a folded word stands for, in whichever language it is typed.
 fn command(word: str) -> Option<Command> {
     if !word.starts_with("/") { return .None }
@@ -126,15 +137,6 @@ pub fn suggest(l: zonu.Lang, text: str) -> Vec<Hint> {
     let had = read(text[0..at]).commands
     if command(start) is .Some(_) { return [] }
     [Hint { command: l.command(c), about: l.about_command(c) } for c in COMMANDS if fold(l.command(c)).starts_with(start) && !had.contains(c)]
-}
-
-/// Whether someone who types this is likely looking for the settings, in either language. "Set" and "eins" are words of to-dos.
-pub fn settings(text: str) -> bool {
-    let words = text.trim_view()
-    if words.len() < 5 || words.len() > 14 { return false }
-    let start = fold(words)
-    for name in ["settings", "preferences", "einstellungen"] { if name.starts_with(start) { return true } }
-    false
 }
 
 /// `text` with the command at its end written out, ready for the next word.
@@ -234,7 +236,7 @@ pub fn has_match(a: zonu.App, text: str) -> bool {
     let lingering = zonu.set_of(a.lingering)
     let room = std.bytes.Bytes.with_capacity(1024)
     for t in a.book.todos { if look(a, q, t, t.is_open(lingering), mut room) is .Some(_) { return true } }
-    false
+    !trashed(a, q, 1).is_empty()
 }
 
 /// Everything `text` finds, best first: titles before notes, subtasks, comments and files, and among
@@ -261,23 +263,47 @@ pub fn find(a: zonu.App, text: str, most: u64 = std.u64.MAX) -> Vec<Hit> {
     out
 }
 
-/// The results for the page, by list. The list with the best one comes first.
+/// What `q` finds in the Trash, up to `most`. A command is about what there is to do, so then nothing there counts.
+fn trashed(a: zonu.App, q: Query, most: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if !q.commands.is_empty() { return out }
+    let room = std.bytes.Bytes.with_capacity(1024)
+    for x in a.book.trash.todos {
+        if out.len() == most { return out }
+        if look(a, q, x.todo, true, mut room) is .Some(_) { out.push(x.todo.id) }
+    }
+    for l in a.book.trash.lists {
+        for t in l.it.todos {
+            if out.len() == most { return out }
+            if look(a, q, t, true, mut room) is .Some(_) { out.push(t.id) }
+        }
+    }
+    out
+}
+
+/// The results for the page: what is open by list, the list with the best one first, then the Logbook and the Trash.
 pub fn sections(a: zonu.App) -> Vec<zonu.Section> {
     let lists: Vec<u64> = []
     let loose = a.book.loose_id(0)
     let out: Vec<zonu.Section> = []
+    let logged: Vec<u64> = []
     for h in find(a, a.query) {
+        if !h.open { logged.push(h.id); continue }
         let i = match lists.find_index({ l => l == h.list }) {
             .Some(i) => i
             .None => {
                 lists.push(h.list)
                 let title = if loose == .Some(h.list) { a.lang.no_project() } else { a.book.list_name(h.list) }
-                out.push(zonu.Section { title: move title, ids: [] })
+                out.push(zonu.Section { title: move title, ids: [], to: if a.book.list_ix(h.list) is .Some(k) { a.book.page_of(k) } else { .None } })
                 lists.len() - 1
             }
         }
         out[i].ids.push(h.id)
     }
+    if !logged.is_empty() { out.push(zonu.Section { title: a.lang.place(.Logbook), ids: move logged, to: .Some(.Logbook) }) }
+    let q = prepared(a, a.query)
+    let gone = trashed(a, q, std.u64.MAX)
+    if !gone.is_empty() { out.push(zonu.Section { title: a.lang.place(.Trash), ids: move gone, to: .Some(.Trash) }) }
     out
 }
 
