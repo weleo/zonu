@@ -10,25 +10,31 @@ pub enum DateKind { When, Deadline }
 pub enum DateFor {
     Todos { ids: Vec<u64> }
     Project { id: u64 }
+    /// The to-do that is being typed in the add bar.
+    Draft
 }
 
-/// The picker while it is open.
+/// The picker while `App.popup` is `.Dates`. The month it shows is `App.month`.
 @derive(Eq)
 pub struct DatePick {
     pub kind: zonu.DateKind = .When
     pub what: zonu.DateFor
     /// As typed.
     pub text: str = ""
-    /// The first day of the month it shows.
-    pub month: i64 = 0
     /// What Return takes: a day, or with something typed one of the choices.
     pub day: i64 = 0
     /// The day still is this evening, as it was before.
     pub evening: bool = false
+    /// Follow today across midnight only for a new deadline.
+    pub new_due: bool = false
     pub hit: u64 = 0
     pub time: zonu.AtTime = .Keep
     /// The time as typed, while its field is there.
     pub clock: Option<str> = .None
+    /// The time it opened with. Left as it is, nobody chose it.
+    pub had: Option<str> = .None
+    /// The part of a month that was scrolled so far.
+    pub rolled: f32 = 0.0
 }
 
 /// A change that waits for a yes.
@@ -78,21 +84,43 @@ pub fn DateKey.change(k: zonu.DateKey, today: i64) -> zonu.DateChange {
     }
 }
 
+/// The same for the draft of Quick Add. It has nothing to convert.
+fn DateKey.on_draft(k: zonu.DateKey, today: i64) -> Option<zonu.BarAct> {
+    let act: zonu.EntryAct = match k {
+        .Start { by } => .Later { days: by }
+        .Due { by } => .DueLater { days: by }
+        .Convert => return .None
+        _ => match k.change(today) { .Start { to, .. } => .When { to }, _ => return .None }
+    }
+    .Some(.Entry { act: move act })
+}
+
 @derive(Eq)
 pub enum DateAct {
-    Open { kind: zonu.DateKind, what: zonu.DateFor }
+    /// Opens the picker next to the view with the id `at`, which gets the keyboard back if `what` has no row on the page.
+    Open { kind: zonu.DateKind, what: zonu.DateFor, at: u64 = 0 }
+    /// The same for whatever has the keyboard, is picked or is open.
+    Call { kind: zonu.DateKind }
     Type { text: str }
-    /// By months.
-    Turn { by: i64 }
     /// The arrow keys: by days in the calendar, by choices below what was typed.
     Step { by: i64 }
+    /// A day reached with an arrow while the calendar has focus.
+    Walk { day: i64 }
+    /// By parts of a month with a wheel, or whole months with the buttons (zero jumps to today).
+    Scroll { by: f32, button: bool = false }
     Enter
-    Take { hit: zonu.typed.Hit }
+    /// One of the choices below what was typed.
+    Choose { n: u64 }
+    Day { day: i64 }
+    /// One of the lines around the calendar, with the time that was set.
+    Quick { key: zonu.DateKey }
     Clear
-    /// The field for the time, `None` to put it away.
-    Clock { text: Option<str> }
+    /// The field for the time.
+    Clock { text: str }
     /// Removes the time and keeps the day.
     NoTime
+    /// One change without the picker.
+    Put { what: zonu.DateFor, change: zonu.DateChange }
     /// For whatever is picked or open.
     Key { key: zonu.DateKey }
     /// Yes to the question.
@@ -101,7 +129,7 @@ pub enum DateAct {
 
 /// The same dates for all of them, or not.
 @derive(Eq, Show)
-pub enum DatesShown { None, All { dates: zonu.Dates }, Mixed }
+pub enum DatesShown { None, All { dates: zonu.Dates }, Mixed { start: Option<zonu.When> = .None } }
 
 // ---- One change ----
 
@@ -154,10 +182,14 @@ fn Book.redate_project(mut b: zonu.Book, id: u64, change: zonu.DateChange, minut
 }
 
 /// The dates of all that can still be changed.
-fn Book.dates_of(b: zonu.Book, what: zonu.DateFor, off: [zonu.PutOff] = []) -> Vec<zonu.Dates> {
+fn App.dates_of(a: zonu.App, what: zonu.DateFor) -> Vec<zonu.Dates> {
+    let b = a.book
     match what {
         .Todos { ids } => {
+            // Between messages an untouched card lives outside the book.
+            if a.card.fresh is .Some(f) && f.out && ids == [f.todo.id] { return [f.todo.dates()] }
             let these = zonu.set_of(ids)
+            let off = a.put_off
             let snoozes = snooze_index(off)
             let out: Vec<zonu.Dates> = []
             for t in b.todos {
@@ -172,23 +204,36 @@ fn Book.dates_of(b: zonu.Book, what: zonu.DateFor, off: [zonu.PutOff] = []) -> V
             .Some(i) => {
                 let l = b.lists[i]
                 if l.done_at.is_some() { return [] }
-                [zonu.Dates { snoozed: if off.any({ p => p.matches_list(l) }) { l.alarm_time(off) } else { .None }, ..l.dates() }]
+                [zonu.Dates { snoozed: if a.put_off.any({ p => p.matches_list(l) }) { l.alarm_time(a.put_off) } else { .None }, ..l.dates() }]
             }
             .None => []
+        }
+        .Draft => {
+            let plan = a.draft_plan()
+            [zonu.Dates { due: plan.due, series: plan.repeat.is_some(), ..a.draft_dates.clone() }]
         }
     }
 }
 
-pub fn Book.dates_shown(b: zonu.Book, what: zonu.DateFor) -> zonu.DatesShown {
-    let all = b.dates_of(what)
+pub fn App.dates_shown(a: zonu.App, what: zonu.DateFor, kind: zonu.DateKind = .When) -> zonu.DatesShown {
+    let all = a.dates_of(what)
     if all.is_empty() { return .None }
-    for d in all { if d.when != all[0].when || d.due != all[0].due || d.remind != all[0].remind { return .Mixed } }
+    let mixed_times = false
+    for d in all {
+        if kind is .Deadline {
+            if d.due != all[0].due { return .Mixed {} }
+        } else {
+            if d.when != all[0].when { return .Mixed {} }
+            if d.start_time() != all[0].start_time() { mixed_times = true }
+        }
+    }
+    if mixed_times { return .Mixed { start: all[0].when } }
     .All { dates: all[0].clone() }
 }
 
 /// What has to be asked before the change, if anything.
-pub fn Book.date_ask(b: zonu.Book, what: zonu.DateFor, change: zonu.DateChange, minute: i64, off: [zonu.PutOff] = []) -> Option<zonu.DateAsk> {
-    let before = b.dates_of(what, off)
+pub fn App.date_question(a: zonu.App, what: zonu.DateFor, change: zonu.DateChange, minute: i64) -> Option<zonu.DateAsk> {
+    let before = a.dates_of(what)
     let ask = zonu.DateAsk { what: what.clone(), change, today: minute / 1440 }
     for d in before {
         if d.loses_reminder(change, minute) { ask.reminders += 1 }
@@ -239,7 +284,7 @@ pub fn App.date_keys(a: zonu.App) -> bool {
 
 /// Makes the change, or first asks. Returns what to say.
 priv fn App.redate(mut a: zonu.App, what: zonu.DateFor, change: zonu.DateChange) -> str {
-    a.date_ask = a.book.date_ask(what, change, a.minute, a.put_off)
+    a.date_ask = a.date_question(what, change, a.minute)
     if a.date_ask.is_some() {
         a.popup = .DateAsk
         return ""
@@ -249,10 +294,9 @@ priv fn App.redate(mut a: zonu.App, what: zonu.DateFor, change: zonu.DateChange)
 
 priv fn App.redate_now(mut a: zonu.App, what: zonu.DateFor, change: zonu.DateChange) -> str {
     a.popup = .None
-    a.dates = .None
     a.date_ask = .None
     let kept = 0u64
-    if change is .Due { to: .None } { for d in a.book.dates_of(what) { if d.series && d.due.is_some() { kept += 1 } } }
+    if change is .Due { to: .None } { for d in a.dates_of(what) { if d.series && d.due.is_some() { kept += 1 } } }
     let n = 0u64
     match what {
         .Todos { ids } => {
@@ -263,6 +307,10 @@ priv fn App.redate_now(mut a: zonu.App, what: zonu.DateFor, change: zonu.DateCha
             }
         }
         .Project { id } => if a.book.redate_project(id, change, a.minute) { n += 1 }
+        .Draft => if change is .Due { to } {
+            let plan = a.draft_plan()
+            if to != plan.due && kept == 0 { a.set_plan(zonu.Plan { due: to, ..plan }) }
+        } else { a.draft_dates = a.draft_dates.after(change, a.minute) }
     }
     if n > 0 {
         a.dirty = true
@@ -280,68 +328,154 @@ pub fn App.date_hits(a: zonu.App, p: zonu.DatePick) -> Vec<zonu.typed.Hit> {
 }
 
 /// The time that goes with the chosen day, or nothing if what is typed is no time.
-priv fn DatePick.at_time(p: zonu.DatePick, hit: Option<i64>) -> Option<zonu.AtTime> {
+priv fn DatePick.at_time(p: zonu.DatePick, hit: Option<i64> = .None) -> Option<zonu.AtTime> {
     if hit is .Some(time) { return .Some(.Set { time }) }
     let .Some(text) = p.clock else { return .Some(p.time) }
+    if text.len() > 512 { return .None }
     if text.trim().is_empty() { return .Some(p.time) }
+    if p.clock == p.had { return .Some(.Keep) }
     .Some(.Set { time: zonu.clock.read(text)? })
+}
+
+/// Whether what stands in the field for the time can be used.
+pub fn DatePick.reads(p: zonu.DatePick) -> bool { p.at_time().is_some() }
+
+priv fn DatePick.takes(p: zonu.DatePick, hit: zonu.typed.Hit, today: i64) -> Option<zonu.DateChange> {
+    match hit {
+        .Someday => if p.kind is .When { .Some(.Start { to: .Some(.Someday) }) } else { .None }
+        .Day { day, evening, time } => {
+            if p.kind is .Deadline { return .Some(.Due { to: .Some(day) }) }
+            // Nothing can begin on a day that is over.
+            if day < today { return .None }
+            .Some(.Start { to: .Some(.Day { day, evening }), time: p.at_time(time)? })
+        }
+    }
+}
+
+priv fn App.open_dates(mut a: zonu.App, kind: zonu.DateKind, move what: zonu.DateFor, at: u64) {
+    let shown = a.dates_shown(what, kind)
+    a.popup = .None
+    if shown is .None { return }
+    let (day, evening, clock) = (a.today, false, "")
+    let new_due = kind is .Deadline && !(shown is .All { dates } && dates.due.is_some())
+    if shown is .Mixed { start: .Some(.Day { day: common, evening: late }) } {
+        day = std.num.max(common, a.today)
+        evening = late && common == a.today
+    }
+    if shown is .All { dates } {
+        day = if kind is .When { std.num.max(dates.start_day() ?? a.today, a.today) } else { dates.due ?? a.today }
+        evening = kind is .When && dates.when == .Some(.Day { day: a.today, evening: true })
+        if kind is .When && dates.start_time() is .Some(time) { clock = zonu.dates.clock(time) }
+    }
+    a.month = zonu.dates.first_of_month(day)
+    a.dates = .Some(zonu.DatePick { kind, what: move what, day, evening, new_due, had: if clock.is_empty() { .None } else { .Some(clock.clone()) }, clock: if clock.is_empty() { .None } else { .Some(clock) } })
+    a.date_rect = .None
+    a.popup = .Dates { at }
 }
 
 /// Everything about dates that a person does. Returns words for the toast, or none.
 pub fn App.date_act(mut a: zonu.App, move act: zonu.DateAct) -> str {
-    if act is .Key { key } {
-        let ids = a.targets()
-        if ids.is_empty() { return "" }
-        return a.redate(.Todos { ids: move ids }, key.change(a.today))
+    match act {
+        .Key { key } => {
+            let ids = a.targets()
+            return if ids.is_empty() { "" } else { a.redate(.Todos { ids: move ids }, key.change(a.today)) }
+        }
+        .Put { what, change } => return a.redate(what, change)
+        .Sure => {
+            if !(a.popup is .DateAsk) { return "" }
+            let .Some(ask) = std.mem.take(mut a.date_ask) else { return "" }
+            if a.today != ask.today || a.dates_of(ask.what) != ask.before { return a.redate(ask.what, ask.change) }
+            return a.redate_now(ask.what, ask.change)
+        }
+        .Open { kind, what, at } => {
+            a.open_dates(kind, what.clone(), at)
+            return ""
+        }
+        .Call { kind } => {
+            if a.popup is .None && (!a.title.marked.is_empty() || !a.note.mark.is_empty()) { return "" }
+            if a.add_focus && a.can_add() && a.popup is .None {
+                a.open_dates(kind, .Draft, zonu.start_button(kind).bits)
+                return ""
+            }
+            let ids = a.targets()
+            if ids.is_empty() { return "" }
+            // In the card of the open one, or under the first row that is on the page.
+            let rows = a.visible()
+            let at = if a.picked.is_empty() && ids[0] == a.open { zonu.start_setting(a.open).bits }
+                else if ids.find({ id => rows.contains(id) }) is .Some(id) { a.row_id(id).bits } else { 0 }
+            a.open_dates(kind, .Todos { ids: move ids }, at)
+            return ""
+        }
+        _ => {}
     }
-    if act is .Sure {
-        if !(a.popup is .DateAsk) { return "" }
-        let .Some(ask) = std.mem.take(mut a.date_ask) else { return "" }
-        if a.today != ask.today || a.book.dates_of(ask.what, a.put_off) != ask.before { return a.redate(ask.what, ask.change) }
-        return a.redate_now(ask.what, ask.change)
-    }
-    if act is .Open { kind, what } {
-        let shown = a.book.dates_shown(what)
-        if shown is .None { return "" }
-        let was: Option<i64> = if shown is .All { dates } { if kind is .When { dates.start_day() } else { dates.due } } else { .None }
-        let day = std.num.max(was ?? a.today, a.today)
-        let evening = kind is .When && shown is .All { dates } && dates.when == .Some(.Day { day: a.today, evening: true })
-        a.dates = .Some(zonu.DatePick { kind, what: what.clone(), day, evening, month: zonu.dates.first_of_month(day) })
-        a.popup = .Dates
-        return ""
-    }
+    // Something may still be on its way from a picker that has just closed.
+    if !(a.popup is .Dates { .. }) { return "" }
     let .Some(p) = std.mem.take(mut a.dates) else { return "" }
+    let today = a.today
     // The day may have changed since it was opened.
-    p.day = std.num.max(p.day, a.today)
-    let take: Option<zonu.typed.Hit> = match act {
-        .Take { hit } => .Some(hit)
-        .Enter => if p.text.trim().is_empty() { .Some(.Day { day: p.day, evening: p.evening && p.day == a.today }) } else { a.date_hits(p).get_cloned(p.hit) }
+    if p.new_due && p.day != today || p.kind is .When && p.day < today { p.day = today; p.evening = false; a.month = zonu.dates.first_of_month(today) }
+    let typed = !p.text.trim().is_empty()
+    let change: Option<zonu.DateChange> = match act {
+        .Day { day } => p.takes(.Day { day }, today)
+        .Choose { n } => if a.date_hits(p).get_cloned(n) is .Some(hit) { p.takes(hit, today) } else { .None }
+        .Enter => if !typed { p.takes(.Day { day: p.day, evening: p.evening && p.day == today }, today) }
+            else if a.date_hits(p).get_cloned(p.hit) is .Some(hit) { p.takes(hit, today) } else { .None }
+        .Quick { key } => match key.change(today) {
+            .Start { to: .Some(.Day { day, evening }), .. } => p.takes(.Day { day, evening }, today)
+            other => .Some(other)
+        }
+        .Clear => .Some(if p.kind is .When { .Start { to: .None } } else { .Due { to: .None } })
         _ => .None
     }
-    if take is .Some(hit) {
-        let change: Option<zonu.DateChange> = match hit {
-            .Someday => if p.kind is .When { .Some(.Start { to: .Some(.Someday) }) } else { .None }
-            .Day { day, evening, time } => if day < a.today { .None } else if p.kind is .Deadline { .Some(.Due { to: .Some(day) }) }
-                else if p.at_time(time) is .Some(time) { .Some(.Start { to: .Some(.Day { day, evening }), time }) } else { .None }
-        }
-        if change is .Some(change) { return a.redate(p.what, change) }
-    }
     match act {
-        .Clear => return a.redate(p.what, if p.kind is .When { .Start { to: .None } } else { .Due { to: .None } })
         .Type { text } => { p.text = text.clone(); p.hit = 0 }
-        .Turn { by } => p.month = std.num.max(zonu.dates.add_months(p.month, by, 1), zonu.dates.first_of_month(a.today))
-        .Step { by } => if p.text.trim().is_empty() {
-            p.day = std.num.max(p.day + by, a.today)
-            p.evening = false
-            p.month = zonu.dates.first_of_month(p.day)
-        } else {
+        .Step { by } => if typed {
             let last = std.num.max(a.date_hits(p).len(), 1) - 1
             p.hit = if by > 0 { std.num.min(p.hit + 1, last) } else if p.hit > 0 { p.hit - 1 } else { 0 }
+        } else {
+            p.day = if p.kind is .Deadline { p.day + by } else { std.num.max(p.day + by, today) }
+            p.new_due = false
+            p.evening = false
+            a.month = zonu.dates.first_of_month(p.day)
         }
-        .Clock { text } => p.clock = text.clone()
+        .Walk { day } => {
+            p.day = day
+            p.evening = false
+            p.new_due = false
+            a.month = zonu.dates.first_of_month(day)
+        }
+        .Scroll { by, button } => {
+            p.rolled = if button { by } else { p.rolled + by }
+            let whole = p.rolled.to_i64()
+            p.rolled -= whole.to_f32()
+            if whole != 0 || button {
+                p.day = if by == 0.0 { today } else { zonu.dates.add_months(p.day, whole, 0) }
+                if p.kind is .When { p.day = std.num.max(p.day, today) }
+                p.evening = false
+                p.new_due = false
+                a.month = zonu.dates.first_of_month(p.day)
+            }
+        }
+        .Clock { text } => {
+            // Emptied by hand, it takes the time away.
+            if text.trim().is_empty() && p.clock is .Some(was) && !was.trim().is_empty() { p.time = .Drop }
+            p.clock = .Some(text.clone())
+        }
         .NoTime => { p.time = .Drop; p.clock = .None }
         _ => {}
     }
+    let what = p.what.clone()
     a.dates = .Some(move p)
-    ""
+    if change is .Some(change) { a.redate(what, change) } else { "" }
+}
+
+/// Gives a new to-do the start that was chosen for it in the add bar.
+fn App.start_new(mut a: zonu.App, id: u64, start: zonu.Dates) {
+    let .Some(i) = a.book.todo_ix(id) else { return }
+    if start.when.is_none() { return }
+    a.book.set_when_at(i, start.when, a.lang)
+    if start.remind.is_some() {
+        a.book.todos[i].remind = start.remind
+        a.book.todos[i].reminded = start.reminded
+    }
 }
