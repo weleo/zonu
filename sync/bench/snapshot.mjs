@@ -77,6 +77,21 @@ try {
   assert.deepEqual(await (await request(path + (parts - 1), 'GET')).bytes(), last)
   console.log('Verified the floor, receipt and last part')
 } finally {
-  assert.equal((await request('book', 'DELETE')).status, 204)
-  console.log('Deleted the scratch book')
+  // A commit that timed out can still hold the book's lock. Try again, and
+  // never let a failed deletion hide what went wrong before it.
+  for (let left = 3; left; left--) {
+    try {
+      // 410 means an earlier try got through and only its reply was lost.
+      await request('book', 'DELETE').catch(err => { if (err.status !== 410) throw err })
+      console.log('Deleted the scratch book')
+      break
+    } catch (err) {
+      console.error('Deleting the scratch book failed: %s', err.message)
+      if (left > 1) await pause(5000)
+      else {
+        console.error('It may still be there. Clear the scratch store by hand.')
+        process.exitCode = 1
+      }
+    }
+  }
 }

@@ -199,7 +199,7 @@ test('Vercel waits for release even on disconnect during acquisition', { timeout
   const db = backend()
   for (const duringSetup of [false, true]) {
     const abort = new AbortController()
-    const gate = Promise.withResolvers()
+    const gate = Promise.withResolvers(), releasing = Promise.withResolvers()
     const pending = []
     let registered, finished = false, releases = 0
     globalThis[symbol] = { get: () => ({ waitUntil(p) { pending.push(p.then(() => { finished = true })) } }) }
@@ -210,6 +210,7 @@ test('Vercel waits for release even on disconnect during acquisition', { timeout
       }
       if (init.body?.includes("'ZREM'")) {
         releases++
+        releasing.resolve()
         await gate.promise
       }
       return db.request(url, init)
@@ -220,6 +221,7 @@ test('Vercel waits for release even on disconnect during acquisition', { timeout
       delete globalThis[symbol] // The abort callback no longer has the request context.
       abort.abort()
     }
+    await releasing.promise
     await setImmediate()
     assert.equal(registered, 1)
     assert.equal(releases, 1)
