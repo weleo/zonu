@@ -97,10 +97,10 @@ going somewhere else is instant.
 
 `site/` is plain HTML, CSS and a little JavaScript, hosted on Vercel. `./site/deploy.sh` publishes it, from `main`,
 together with the disk images that `releases/releases.json` lists. It builds none, and stops if one of them isn't the
-recorded one. In between, `site/stamp.sh` copies everything to `build/site`, writes version, size and checksum into the
-page and gives each file an address that changes with it, so that browsers can keep it. The images aren't in Git, so a
-deploy from the repository would replace the site with one that has no download. `vercel.json` in the root turns those
-deploys off.
+recorded one. In between, `site/stamp.sh` copies everything to `build/site`, writes version, size and checksum and what
+`docs/speed.json` says into the page and gives each file an address that changes with it, so that browsers can keep it.
+The images aren't in Git, so a deploy from the repository would replace the site with one that has no download.
+`vercel.json` in the root turns those deploys off.
 
 The demo opens on Night lake. The first button restores the wide or tall crop for the screen. The other
 buttons load their pictures on demand. Run `./art/pictures.sh` after a wallpaper change to refresh the demo scenes

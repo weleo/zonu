@@ -3,6 +3,8 @@
 # - the disk images are the recorded ones, checked against their checksums. Nothing is built here
 # - the page shows version, size and checksum of the latest stable Zonu
 # - every file the page loads gets an address that changes with it, so browsers can keep it for a year
+# - what is said about speed comes from docs/speed.json, if that is fit to be published. Without a measurement, nothing is said and
+#   there is no page about it. The download is only promised a speed if it has the measured program in it
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -16,6 +18,17 @@ cp releases/releases.json "$out/releases.json"
 
 IFS=$'\t' read -r version sum < <(jq -r '.latest.stable as $v | .releases[] | select(.version == $v) | [.version, .sha256] | @tsv' releases/releases.json) ||
   { echo "There is no stable version in releases/releases.json to make the website for." >&2; exit 1; }
+# The page about speed, and what the first page says of it. First, as the release page only leads there if it's there.
+if [ -f docs/speed.json ]; then
+  cp docs/speed.json "$out/"
+  cp -R docs/speed/. "$out/speed/"
+  # Whatever Blood leaves running mustn't keep the lock of a deployment.
+  blood run --release zonu.speed_page.main -- "$out" 9>&-
+else
+  rm -rf "$out/speed"
+  perl -0pi -e 's/ *<!-- speed.*?-->\n//gs' "$out/index.html"
+fi
+
 # Fill the release pages and get the size from the same release list they use.
 size=$(blood run zonu.pages.main -- "$out" --size)
 SAYS="Version $version · $size" perl -0pi -e 's{Version \d[^ ]* · [\d.]+ MB}{$ENV{SAYS}} or die "no place for the version\n"' "$out/index.html"
@@ -29,10 +42,11 @@ stamp() {
   perl -MDigest::SHA -pi -e '
     sub mark { my $f = shift; -f ".$f" or die "$ARGV names $f, which is missing\n"; Digest::SHA->new(256)->addfile(".$f")->hexdigest =~ /^(.{10})/; "$f?v=$1" }
     next if /rel="(?:icon|apple-touch-icon|manifest)"/;
-    s{(?<=["\x27(\s])(/(?:(?:img|fonts)/[\w.-]+|\w+\.(?:css|js)))(?:\?v=\w+)?(?=["\x27)\s])}{mark($1)}ge
+    s{(?<=["\x27(\s])(/(?:(?:img|fonts)/[\w.-]+|(?:speed/)?\w+\.(?:css|js)))(?:\?v=\w+)?(?=["\x27)\s])}{mark($1)}ge
   ' "$@"
 }
 stamp *.css *.js
+[ ! -d speed ] || stamp speed/*.css speed/*.js
 stamp *.html */index.html
 cd - > /dev/null
 

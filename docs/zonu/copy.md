@@ -50,7 +50,7 @@ No milliseconds here: the Mac and the method wouldn't be next to them.
 
 ### Top
 
-Navigation: **Zonu** · Features · Speed · Install · Sound. "Speed" is only there when the speed section is.
+Navigation: **Zonu** · Features · Speed · Install · Sound. "Speed" is only there when the speed section is, and not on phones under 386 px.
 
 > # Open in *no time.*
 >
@@ -131,24 +131,27 @@ and whose program is the released one, by checksum and commit. No grey box and n
 >
 > [the chart]
 >
-> Each dot is one launch, and the slow ones are here, too. The bookmark marks the median: half were faster, half were slower.
+> Each dot is one successful launch, and the slow ones are here, too. The bookmark marks the median: half were faster, half were slower. {failed}
 >
 > **{letter} ms** from a key to the letter on the display
 > **{search} ms** to search 5,000 to-dos as you type
 > **{slow} ms** to open Zonu with 5,000 to-dos
 >
-> Medians of Zonu {version} on a {mac} with macOS {macos}, measured {date}. The dots are {n} warm launches with 100 to-dos: Zonu opened in
-> front and had been open before. An older Mac takes longer. [See every launch, and how we measure](/speed/)
+> Medians of Zonu {version} on a {mac} and macOS {macos}, measured {date}. The launches are warm ones with 100 to-dos: Zonu
+> opened in front and had been open before. We add {allowance} ms to what macOS says, so the times are more likely too long than too short. [See every launch, and how we measure](/speed/)
 
-{progress} may follow the first sentence, under the rule #8 already has: both versions in the same run, and an interval without zero.
+{failed} is "All {n} launches worked." or "Of {n} launches, {worked} worked. The {failures} crosses are those that failed. For the median, each counts
+as eight seconds." What an older Mac takes is only said once one has been measured. {progress} may follow the first sentence, under the rule #8 already has: both versions in the same run, and an interval without zero.
 
 **The chart.** Night lake, cut at the shore. The waterline is the ruler: "You open Zonu" at the left end is 0, "1 second" at the right.
-A tick every 100 ms. One dot per launch of `launch.ready` with 100 to-dos stands on the water at its time; equal times pile up. If a launch took
-longer than a second the ruler ends at the next full second, and nothing is cut off. The red bookmark hangs at the median, its ends on the line,
+A tick every 100 ms. One dot per launch of `launch.ready` with 100 to-dos that worked stands on the water at its time. Times too close to stand
+side by side pile up, so that no dot lies on another, on a phone neither. If a launch took longer than a second the ruler ends at the next full
+second, and nothing is cut off. A launch that failed has no time and is a cross above the lake, with "{failures} failed" beside them. The red bookmark hangs at the median, its ends on the line,
 with "Median {ready} ms" beside it. On a narrow screen the label goes above and the ruler keeps its full width. The dots are the light colour of
 the moon and the bookmark has its label, so nothing depends on seeing red. Where text or a marker stands on paper, the red is #C6372C.
 
-As text, for those who don't see it: "{n} launches between {fastest} and {slowest} ms. The median is {ready} ms." The numbers are also in a
+As text, for those who don't see it: "{n} launches between {fastest} and {slowest} ms. The median is {ready} ms." With failures: "{n}
+launches. {worked} worked, between {fastest} and {slowest} ms. {failures} failed. The median of all {n} is {ready} ms, with each failed one counted as eight seconds." The numbers are also in a
 table on /speed/. Nothing moves by itself.
 
 ### Put Zonu on your Mac
@@ -208,7 +211,7 @@ The address is the signature, set in Figtree with the dot in #C6372C on paper.
 | Description | How long Zonu takes to open, to answer a key and to scroll, measured on a real Mac. With every sample, the method and what wasn’t measured. |
 | First words | Zonu opens in {ready} ms. That’s the median of {n} warm launches in front, from asking macOS to open Zonu until its finished window is on the display. |
 | Replay | Pictures from one launch, shown at the measured times of a launch, as closely as your display can. |
-| Dots | A median hides the slow ones, so here is each launch as a dot. No launch was left out for being slow. |
+| Dots | A median hides the slow ones. Each successful launch appears as a dot. Failed launches are counted separately. No launch was left out for being slow. |
 | What it can’t say | It’s one Mac, and a fast one. We don’t know how long anything takes on another. |
 
 The rest of #8's page keeps its words, with the name changed. Measurements of Ding stay labelled as Ding's and are not Zonu's numbers.
