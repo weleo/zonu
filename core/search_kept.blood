@@ -1,0 +1,98 @@
+/// What the last search came upon, so that drawing its page again, or typing one more letter, doesn't read every to-do
+/// again. These are only the ones that can match: each is still looked at as it is now. Nothing here is used while a
+/// message is handled, so what is picked, moved or deleted always comes from the whole book.
+namespace zonu.search
+
+/// A to-do or a list, and where it stood.
+@derive(Copy)
+struct Spot { ix: u64, id: u64 }
+
+@derive(Copy, Eq)
+struct Size { todos: u64 = 0, lists: u64 = 0, next: u64 = 0 }
+
+pub struct Kept {
+    on: bool = false
+    text: str = ""
+    tag: u64 = 0
+    commands: Vec<Command> = []
+    words: Vec<str> = []
+    today: i64 = 0
+    /// To-dos, lists and the next number in the book it was made from.
+    size: Size = Size {}
+    todos: Vec<Spot> = []
+    projects: Vec<Spot> = []
+    /// Whether something in the Trash matches.
+    gone: bool = false
+    /// How many to-dos and finished projects were read for it.
+    read: u64 = 0
+}
+
+fn size(b: zonu.Book) -> Size { Size { todos: b.todos.len(), lists: b.lists.len(), next: b.next_id } }
+
+/// The chosen tag counts only for the search on the page.
+fn tag_of(a: zonu.App, text: str) -> u64 { if text == a.query { a.query_tag } else { 0 } }
+
+/// Whether the book is still the one it was made from, as far as that can be seen here. `App.update` drops it as soon
+/// as anything changes.
+fn Kept.holds(k: Kept, a: zonu.App) -> bool {
+    let b = a.book
+    k.on && k.today == a.today && k.size == size(b)
+        && k.todos.all({ s => s.ix < b.todos.len() && b.todos[s.ix].id == s.id })
+        && k.projects.all({ s => s.ix < b.lists.len() && b.lists[s.ix].id == s.id })
+}
+
+/// Whether it was made for this very search.
+fn Kept.knows(k: Kept, a: zonu.App, text: str) -> bool { k.on && k.text == text && k.tag == tag_of(a, text) && k.holds(a) }
+
+/// Whether `q` can only find what is here already: the same commands, and every word still there, with or without more
+/// letters. Not with "#", for "#work" finds what "#wor" doesn't.
+fn Kept.narrows(k: Kept, text: str, q: Query) -> bool {
+    if k.tag != 0 || k.text.contains("#") || text.contains("#") { return false }
+    if k.words.len() > 64 || q.words.len() > 64 || k.commands.len() != q.commands.len() { return false }
+    k.commands.all({ c => q.commands.contains(c) }) && k.words.all({ w => q.words.any({ x => x.contains(w) }) })
+}
+
+/// What can match `text`, looked for only in `was` where that is enough.
+fn keep(a: zonu.App, text: str, was: Kept) -> Kept {
+    let q = prepared(a, text)
+    let tag = tag_of(a, text)
+    let near = tag == 0 && was.holds(a) && was.narrows(text, q)
+    let out = Kept { on: true, text: text.clone(), tag, today: a.today, size: size(a.book) }
+    let room = std.bytes.Bytes.with_capacity(1024)
+    // Which finished ones have gone to the Logbook changes by itself after a moment, so nothing is left out for that.
+    let n = if near { was.todos.len() } else { a.book.todos.len() }
+    for k in 0..n {
+        let ix = if near { was.todos[k].ix } else { k }
+        if look(a, q, a.book.todos[ix], true, mut room) is .Some(h) { out.todos.push(Spot { ix, id: h.id }) }
+    }
+    out.read = n
+    if q.commands.is_empty() || q.commands.contains(.Completed) {
+        let n = if near { was.projects.len() } else { a.book.lists.len() }
+        for k in 0..n {
+            let ix = if near { was.projects[k].ix } else { k }
+            if a.book.lists[ix].done_at.is_none() || a.book.lists[ix].loose.is_some() { continue }
+            out.read += 1
+            if project(a, q, a.book.lists[ix], mut room) is .Some(h) { out.projects.push(Spot { ix, id: h.id }) }
+        }
+    }
+    out.gone = (!near || was.gone) && !trashed(a, q, 1).is_empty()
+    out.commands = move q.commands
+    out.words = move q.words
+    out
+}
+
+/// Whether what is kept for the page can be used to show it.
+fn on_page(a: zonu.App) -> bool { !a.card.busy && a.found.knows(a, a.query) }
+
+namespace zonu
+
+/// After a message: what the page needs to be drawn, and drawn again.
+fn App.keep_found(mut a: zonu.App) {
+    if a.query.is_empty() {
+        if a.found.on { a.found = zonu.search.Kept {} }
+        return
+    }
+    let was = std.mem.replace(mut a.found, zonu.search.Kept {})
+    if a.dirty { was = zonu.search.Kept {} }
+    a.found = if was.knows(a, a.query) { move was } else { zonu.search.keep(a, a.query, was) }
+}
