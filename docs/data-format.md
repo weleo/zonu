@@ -7,8 +7,11 @@ Your to-dos are in one JSON file.
 Set `ZONU_HOME` to keep it in another folder. Zonu Nightly uses `Zonu Nightly` or the folder named by `ZONU_NIGHTLY_HOME`.
 A file called `.zonu-nightly` marks that folder so neither app opens the other's to-dos.
 
-Quit Zonu (⌘Q) before you put another `zonu.json` in its place. The file isn't encrypted. A button in Settings shows it in the Finder.
+Quit Zonu (⌘Q) before you put another `zonu.json` in its place. A button in Settings shows it in the Finder.
 Copy the attachments separately. Zonu remembers only where they are.
+
+The [link switch and authorization token](url-scheme.md) stay in a separate private file, `.zonu-links`, outside book backups.
+None of these files is encrypted.
 
 The shortcut set and individual changes live beside the book in `shortcuts.json`. Copy this file too if you want the same
 keys on another Mac. Restoring a backup leaves the keys alone. A missing or unreadable file gives you the default set.
