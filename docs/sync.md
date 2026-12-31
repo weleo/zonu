@@ -203,7 +203,7 @@ and is named by each device in its own language. The book uses that ID in its ow
 Two numbers are reserved, because what they stand for belongs to one device: folder 5 (open in the sidebar) and to-do 11
 (`reminded`). No device writes them. One that receives them keeps them and passes them on, like a field it doesn't know, and
 never shows them. To-do 14 was reserved for `made` and is now *withdrawn by*, which only a next one that went or came back has.
-To-do 36 is *stopped*, for one whose series goes on in the next one. The [section on repeats](#repeating-to-dos) says what for.
+To-do 37 is *stopped*, for one whose series goes on in the next one. The [section on repeats](#repeating-to-dos) says what for.
 
 ### The three things that are encrypted
 
@@ -466,7 +466,7 @@ It does the same after an edit here, as the window may have been behind.
 "Changed" means: there is something in it that isn't a copy and not among those stamps. Later or earlier doesn't matter, as one
 of the clocks can be slow.
 
-**That a series no longer goes on here has a field of its own**, 36 *stopped*. Whoever reopens a to-do whose next one stays writes
+**That a series no longer goes on here has a field of its own**, 37 *stopped*. Whoever reopens a to-do whose next one stays writes
 it, and so does the device that brings a next one back. The repeat alone can't say it: changing the date writes the repeat as
 well, on a device that doesn't know of the reopening, and that would start the series a second time. Only somebody who sees the
 to-do without a repeat and gives it one takes *stopped* back.

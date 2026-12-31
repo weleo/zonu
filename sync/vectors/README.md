@@ -86,7 +86,7 @@ always present, named locally. Other entity IDs are random except as described b
 | all | 1 alive bool, 2 parent reference?, 3 pos B |
 | 1 folder | 4 name S, 5 reserved |
 | 2 list | 4 name S |
-| 3 to-do | 4 title S, 5 starred bool, 6 created I, 7 done_at I?, 8 due I?, 9 repeat B?, 10 remind I?, 11 reserved, 12 note S, 13 next reference?, 14 withdrawn by B?, 36 stopped bool |
+| 3 to-do | 4 title S, 5 starred bool, 6 created I, 7 done_at I?, 8 due I?, 9 repeat B?, 10 remind I?, 11 reserved, 12 note S, 13 next reference?, 14 withdrawn by B?, 37 stopped bool |
 | 4 step | 4 title S, 5 done bool |
 | 5 comment | 4 text S, 5 at I |
 | 6 file | 4 name S, 5 path S |
@@ -132,7 +132,7 @@ Parent gives folder of list, list of to-do or to-do of child. Top level has null
 Local IDs, next_id, version and the preferences present in 0.3.0 stay local. File contents stay local.
 Folder open, to-do reminded, made and starter stay local. Never originate folder 5 or to-do 11.
 If received, preserve and pass through these registers like unknown ones. Never display them.
-A client without repeats passes to-do 14 and 36 through in the same way, as the JavaScript one does.
+A client without repeats passes to-do 14 and 37 through in the same way, as the JavaScript one does.
 Reopening a repeating to-do deletes an untouched next occurrence: write alive = false and
 withdrawn by = the reopened to-do, both with one stamp. The value is its 16-byte ID, then 16 bytes
 (HLC and node, both u64 big-endian) for each stamp of an edit in the occurrence, its children or
@@ -143,7 +143,7 @@ stay as they are. A client making an occurrence for the first time writes no emp
 Write what completing copies into an occurrence, its children and its tags with node 0, in a change of
 its own. The exceptions carry the client's node: alive and withdrawn by of the to-do, and any register
 that already has an edit known to the client and now gets another value. Leave a register with the same value alone.
-A repeating to-do shows without its repeat while stopped (36) is true. Write stopped = true when reopening
+A repeating to-do shows without its repeat while stopped (37) is true. Write stopped = true when reopening
 a to-do whose next occurrence stays, and false only when the user gives it a repeat after it showed none.
 At the head, a withdrawn occurrence that was changed or completed elsewhere, or whose reopened to-do can't carry the series on,
 returns: write alive = true on it and stopped = true on the reopened one, both with that same
