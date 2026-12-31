@@ -623,6 +623,100 @@ test "undoing a reopening leaves one series each when one was completed again" {
     }
 }
 
+test "the next one in the copy of a list stays once it was moved" {
+    let a = two_series()
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    a.book.move_all_to_list([t.id for t in a.book.todos], 2)
+    zonu.share.duplicate(mut a, 2, mut cmds)
+    // The copies of "a" are the first two in the new list. Back in the Inbox, its next one is not as it was.
+    let copies = [t.id for t in a.book.todos if t.list > 3]
+    let (next, first) = (copies[0], copies[1])
+    tell(mut a, .Move { id: next, list: zonu.INBOX })
+    a.book = std.json.decode<zonu.Book>(std.json.encode(a.book))?
+    tell(mut a, .Done { id: first })
+    assert a.book.todo_ix(next) is .Some(_) && a.book.todos.len() == 8
+}
+
+test "an older undo leaves one series each" {
+    // The next one was deleted, and the first one reopened before that is undone.
+    for again in [false, true] {
+        let a = two_series()
+        let before = a.book.clone()
+        let (next, first) = (a.book.todos[0].id, a.book.todos[1].id)
+        tell(mut a, .Delete { id: next })
+        tell(mut a, .Done { id: first })
+        if again { tell(mut a, .Done { id: first }) }
+        tell(mut a, .ToastUndo)
+        assert repeating(a) == 2 && a.book.todos[a.book.todo_ix(next) ?? 99] == before.todos[0]
+        if again { assert a.book.todos == before.todos }
+    }
+    // The same with the one before taken away, too, by reopening the first of three.
+    let d = two_series()
+    let (second, start) = (d.book.todos[0].id, d.book.todos[1].id)
+    tell(mut d, .Done { id: second })
+    tell(mut d, .Delete { id: d.book.todos[0].id })
+    tell(mut d, .Done { id: second })
+    tell(mut d, .Done { id: start })
+    assert d.book.todo_ix(second) is .None
+    tell(mut d, .ToastUndo)
+    assert repeating(d) == 2
+    // Both were completed, and one of them reopened and completed again.
+    let b = two_series()
+    let first = b.book.todos[1].id
+    b.book.todos[0].note = "Bring the blue can"
+    tell(mut b, .Done { id: first })
+    tell(mut b, .Done { id: first })
+    tell(mut b, .ToastUndo)
+    assert repeating(b) == 2 && b.book.todos.any({ t => t.note == "Bring the blue can" })
+    // Both lost or changed their date, and one of them was reopened.
+    let days: [Option<i64>; 2] = [.None, .Some(TODAY + 3)]
+    for day in days {
+        let c = two_series()
+        let first = c.book.todos[1].id
+        c.book.todos[0].starred = true
+        tell(mut c, .ShowDone)
+        tell(mut c, .PickNone)
+        for t in c.finished() { tell(mut c, .Pick { id: t, how: .Toggle }) }
+        tell(mut c, .Act { what: .Due { day } })
+        assert c.toast is .Some(_)
+        tell(mut c, .Done { id: first })
+        tell(mut c, .ToastUndo)
+        assert repeating(c) == 2 && c.book.todos[c.book.todo_ix(first) ?? 99].due == .Some(TODAY)
+    }
+}
+
+test "the undo without a word ends with the next change" {
+    let changes: Vec<zonu.Msg> = [
+        .Note { act: .Put { text: "Bring the blue can" } }
+        .StepAdd
+        .CommentAdd
+        .Repeat { repeat: .None }
+        .Remind { at: .Some(NOW + 60) }
+        .Add
+    ]
+    for change in changes {
+        let a = two_series()
+        a.toast = .None
+        let first = a.book.todos[1].id
+        tell(mut a, .Open { id: first })
+        tell(mut a, .StepDraft { text: "Ivy" })
+        tell(mut a, .CommentDraft { text: "Half done" })
+        tell(mut a, .Draft { text: "Something else" })
+        tell(mut a, .Done { id: first })
+        a.dirty = false
+        // Looking around and a reminder that goes off change nothing about it.
+        tell(mut a, .Tick)
+        tell(mut a, .Pick { id: first, how: .One })
+        assert a.can_undo() && !a.dirty
+        let before = a.book.clone()
+        tell(mut a, change.clone())
+        assert a.book != before && a.dirty && !a.can_undo()
+        let after = a.book.clone()
+        tell(mut a, .Undo)
+        assert a.book == after
+    }
+}
+
 test "deleting the open one among many closes the panel" {
     let a = start("a b c")
     tell(mut a, .Open { id: id(a, "b") })
