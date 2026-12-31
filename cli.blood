@@ -1,0 +1,106 @@
+/// `zonu-cli`: the to-dos of the running Zonu for a terminal, and for assistants over the Model Context Protocol. It only
+/// ever talks to the app. It never opens zonu.json, never starts anything and has no way to the network.
+namespace zonu.cli
+
+/// Longer than the app itself takes at most, so what it says always comes first.
+const ANSWER_NS: u64 = 45_000_000_000
+const ASK_NS: u64 = 5_000_000_000
+
+fn switch() -> zonu.assistant.Settings needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { zonu.assistant.Fault } {
+    let dir = std.os.DirFd.open_dir(zonu.store.folder(zonu.CHANNEL)) catch { _ => fail zonu.assistant.Fault { code: .NotRunning } }
+    defer std.os.DirFd.close_quiet(move dir)
+    // A file that others can read or a link lead to is as good as none.
+    let s = zonu.assistant.read_switch(dir) catch { _ => fail zonu.assistant.Fault { code: .Off } }
+    if !s.enabled { fail zonu.assistant.Fault { code: .Off } }
+    s
+}
+
+/// One connection for one request, so it doesn't matter whether Zonu was restarted in between. Once the request may have
+/// arrived it is never sent again.
+fn ask(tool: str, arguments: str) -> zonu.assistant.Answer needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.os.Libc } fails { zonu.assistant.Fault } {
+    let s = switch()?
+    let call = zonu.assistant.Call { token: s.token, tool: tool.clone(), arguments: arguments.clone() }.write()
+    if call.len() > zonu.assistant.MOST_ASKED { fail zonu.assistant.Fault { code: .TooLong } }
+    let fd = std.os.unix_connect(std.path.join(zonu.store.folder(zonu.CHANNEL), zonu.assistant.SOCKET)) catch { _ => fail zonu.assistant.Fault { code: .NotRunning } }
+    defer std.os.close_quiet(move fd)
+    // The token is only for the app of this user.
+    if !zonu.assistant.is_me(fd) || (try std.sys.Net.set_nonblocking(fd, true)).is_err() { fail zonu.assistant.Fault { code: .NotRunning } }
+    let sent = zonu.assistant.deliver(fd, call, std.sys.Clock.now() + ASK_NS)
+    let reply = if sent { zonu.assistant.receive(fd, zonu.assistant.MOST_ANSWERED, std.sys.Clock.now() + ANSWER_NS) } else { Option<str>.None }
+    if reply is .Some(text) && zonu.assistant.answer(text) is .Some(a) { return a }
+    fail zonu.assistant.Fault { code: .Unanswered }
+}
+
+fn answered(tool: str, arguments: str) -> zonu.assistant.Answer needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.os.Libc } {
+    ask(tool, arguments) catch { f => zonu.assistant.Answer { fault: .Some(f) } }
+}
+
+/// As the terminal is set up. The app itself follows the Mac.
+fn language() -> zonu.Lang needs { std.sys.Env } {
+    for name in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if std.sys.Env.var_non_empty(name) is .Some(s) { return if s.starts_with("de") { .De } else { .En } }
+    }
+    .En
+}
+
+fn say(line: str) -> bool needs { std.sys.Stdio } { (try std.sys.Stdio.write_out(std.bytes.of_str("$line\n"))).is_ok() }
+
+/// Serves one client until it closes its end. Only messages of the protocol go to standard output.
+fn serve() needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+    let session = zonu.mcp.Session {}
+    let room = std.bytes.Bytes.with_capacity(65_536)
+    // A line that is too long is skipped to its end without being kept.
+    let skipping = false
+    while true {
+        let from = room.len()
+        if (std.sys.Stdio.read_in(mut room) ?? 0) == 0 { return }
+        let start = 0u64
+        for i in from..room.len() {
+            if room.view_of()[i] != '\n' { continue }
+            let step: zonu.mcp.Step = if skipping || i - start > zonu.mcp.MOST_LINE { .Say { line: zonu.mcp.too_long() } }
+                else if (try std.text.from_utf8_slice(room.view_of()[start..i])).ok() is .Some(text) { session.take(text) }
+                else { .Say { line: zonu.mcp.problem("", -32700, zonu.mcp.MALFORMED) } }
+            skipping = false
+            start = i + 1
+            let ok = match step {
+                .Silent => true
+                .Say { line } => say(line)
+                .Ask { ask } => say(ask.answer(answered(ask.tool, ask.arguments)))
+            }
+            if !ok { return }
+        }
+        let rest = room.view_of()[start..].to_vec()
+        room.clear()
+        if skipping || rest.len() > zonu.mcp.MOST_LINE { skipping = true } else { room.push_bytes(rest) }
+    }
+}
+
+fn run(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+    let l = language()
+    let tool = zonu.assistant.tool_name()
+    match parse(args) {
+        .Help => { say(l.cli_usage(zonu.CHANNEL.name(), tool)); 0 }
+        .Version => { say("$tool ${zonu.VERSION} (${zonu.BUILD})"); 0 }
+        .Mcp => { serve(); 0 }
+        .Wrong { word } => {
+            std.sys.Stdio.eprintln("$tool: ${clean(word)}?\n\n${l.cli_usage(zonu.CHANNEL.name(), tool)}")
+            2
+        }
+        .Ask { tool: name, arguments, json } => {
+            let a = answered(name, arguments)
+            if a.fault is .Some(f) {
+                if json { say("{\"error\":${f.write()[1..]}}") } else { std.sys.Stdio.eprintln("$tool: ${l.assistant_fault(f)}") }
+                return 1
+            }
+            say(if json { a.result.clone() } else { show(l, name, a.result) })
+            0
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc } {
+        let args = std.os.args()
+        run(args[std.num.min(1, args.len())..])
+    }
+}
