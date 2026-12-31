@@ -131,13 +131,14 @@ set_key CFBundleVersion "$number"
 set_key ZonuChannel "$channel"
 set_key ZonuVersion "$version"
 set_key ZonuCommit "$commit"
-# Each app has its own entry in the Services menu, in both languages, and only hears what is meant for it.
+# Each app has its own entry in the Services menu, in every language, and only hears what is meant for it.
 set_key NSServices.0.NSPortName "$id"
 set_key NSServices.0.NSMenuItem.default "Add to $name"
 mkdir "$app/Contents/Resources/de.lproj"
 printf '"Add to %s" = "Zu %s hinzufügen";\n' "$name" "$name" > "$app/Contents/Resources/de.lproj/ServicesMenu.strings"
 set_key NSAppleEventsUsageDescription "$name asks for a link to what you have open when you call Quick Add with a link."
 printf 'NSAppleEventsUsageDescription = "%s fragt nach einem Link zu dem, was du offen hast, wenn du die Schnelleingabe mit Link aufrufst.";\n' "$name" > "$app/Contents/Resources/de.lproj/InfoPlist.strings"
+"$work/source/mac/lproj.sh" "$name" "$app/Contents/Resources"
 # macOS rings with it when a reminder comes while Zonu isn't running.
 cp "$work/art/Reminder.wav" "$app/Contents/Resources/"
 if [ -n "$updates" ]; then
