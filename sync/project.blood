@@ -60,7 +60,7 @@ fn Replica.list_of(r: Replica, i: u64) -> u64 {
 /// Puts everything new into the book. Whether anything was.
 pub fn Replica.place(mut r: Replica, mut b: zonu.Book, minute: i64) -> bool {
     if !r.has_news() { return false }
-    let extra = has_collections(b) || r.state.all.any({ e => e.extended() })
+    let extra = (has_collections(b) || r.state.all.any({ e => e.extended() })) && !r.is_plain()
     if extra {
         unpack(mut b)
         if r.state.find(BOOK, INBOX) is .Some(i) { r.state.all[i].fill_book(mut b) }
@@ -83,20 +83,56 @@ pub fn Replica.place(mut r: Replica, mut b: zonu.Book, minute: i64) -> bool {
     true
 }
 
+/// Whether all that is new is in the fields of to-dos that stay where they are, as most of the time. Then the sidebar,
+/// tags, headings, Trash and templates stand as they do, and needn't be put together again.
+priv fn Replica.is_plain(r: Replica) -> bool {
+    for i in 0..r.state.all.len() {
+        let e = r.state.all[i]
+        // What a newer Zonu wrote into a subtask or rule is only put back with everything else.
+        if e.kind == EXTENSION { return false }
+        if !e.fresh && !e.stirred || r.state.waits(e) { continue }
+        if child(e.kind) {
+            if e.owner == 0 || !r.is_here(e.owner - 1) { return false }
+            continue
+        }
+        if e.kind != TODO || !e.shown || !r.is_here(i) || e.flag(RULE, false) { return false }
+        if e.regs.any({ g => g.base is .Some(_) && (g.no <= POS || g.no >= UNDER && g.no != FRESH) }) { return false }
+    }
+    true
+}
+
 /// The book shows a to-do without its repeat while it has no due date, and without its next one until that is there.
-/// Once that has changed, the to-do has to be written again.
+/// Once that has changed, the to-do has to be written again. The same goes for what others put on something that wasn't
+/// there, like a tag on a project that was in the Trash.
 fn Replica.wake(mut r: Replica) {
     for i in 0..r.state.all.len() {
         let e = r.state.all[i]
-        if e.kind != TODO || e.fresh || !e.shown { continue }
-        let repeats = e.is_hidden(REPEAT) && e.int(DUE) is .Some(_)
+        if e.kind > BOOK && e.kind != CALENDAR && is_known(e.kind) && !e.shown && !e.fresh && r.has_place(i) {
+            r.state.all[i].fresh = true
+            continue
+        }
+        if e.kind != TODO && e.kind != LIST || e.fresh || !e.shown || !e.regs.any({ g => g.base is .Some(_) }) { continue }
+        let copies = e.is_hidden(TEMPLATE) && e.link(TEMPLATE) is .Some(id) && r.state.find(e.kind, id) is .Some(m) &&
+            r.state.all[m].is_alive() && r.state.all[m].flag(MASTER, false)
+        if copies {
+            r.state.all[i].fresh = true
+            continue
+        }
+        if e.kind == LIST { continue }
+        let repeats = e.is_hidden(REPEAT) && e.visible_repeat() is .Some(_)
         let follows = e.is_hidden(NEXT) && e.link(NEXT) is .Some(id) && r.state.find(TODO, id) is .Some(n) && r.state.all[n].local != 0
-        if repeats || follows { r.state.all[i].fresh = true }
+        // Its heading came to its list, and not the other way round.
+        let stands = e.is_hidden(UNDER) && e.link(UNDER) is .Some(id) && r.state.find(HEADING, id) is .Some(h) &&
+            r.state.all[h].is_alive() && r.state.all[h].local != 0 && r.list_of(h) == r.list_of(i)
+        // A single one in the Trash or a template can't be shown in the template of a project, but in that project.
+        let returns = e.is_hidden(PARENT) && e.link(PARENT) is .Some(id) && r.state.find(LIST, id) is .Some(l) &&
+            r.state.all[l].is_alive() && !r.state.all[l].flag(MASTER, false)
+        if repeats || follows || stands || returns { r.state.all[i].fresh = true }
     }
 }
 
 /// Whether the book has something else in this field than it should.
-priv fn Entity.is_hidden(e: Entity, no: u32) -> bool {
+fn Entity.is_hidden(e: Entity, no: u32) -> bool {
     let i = e.slot(no)
     i < e.regs.len() && e.regs[i].no == no && e.regs[i].base is .Some(_)
 }
@@ -266,6 +302,7 @@ priv fn Replica.fill(mut r: Replica, mut t: zonu.Todo, i: u64, minute: i64) {
     r.state.all[i].settle(REPEAT, .Some(move of_repeat))
     if r.state.all[i].extended() { r.state.all[i].settle_status(t.done_at is .Some(_), t.repeat) }
     if !linked { r.state.all[i].settle(NEXT, .Some(.Null)) }
+    r.settle_todo(t)
 }
 
 /// Writes the subtasks, comments and files of a to-do. One that sync doesn't know stays at the end.
@@ -367,23 +404,31 @@ fn Replica.after_in(r: Replica, x: u64, y: u64) -> Ordering {
 /// For a book that something else has written while `plan` was to come true. That is dropped, and what it had comes
 /// again. Only, a book with something from the plan in it, by its number and date, or by its name where there is no date,
 /// has the very same. Otherwise that would be sent as a second one.
-fn Replica.recall(mut r: Replica, plan: Replica, b: zonu.Book) {
+/// `seen` is a copy of the plan after it has looked at the book. A tag on something, a place in Today, a calendar or a
+/// member from a newer Zonu has no number, so only that tells whether the book has it. If it doesn't, then the plan never
+/// came true, and taking it over would look like somebody here had removed it. Settings and what is said about the Inbox
+/// need nothing: a book without them has just not set them yet, see `Replica.singleton`.
+fn Replica.recall(mut r: Replica, plan: Replica, seen: Replica, b: zonu.Book) {
     r.next_id = std.num.max(r.next_id, plan.next_id)
     r.clock = std.num.max(r.clock, plan.clock)
     if r.node == plan.node { r.issued = std.num.max(r.issued, plan.issued) }
     for f in b.folders { r.graft(plan, plan.knows(FOLDER, f.id, 0, f.name), f.name, .None) }
     for t in b.tags { r.graft(plan, plan.knows(TAG_KIND, t.id, 0, t.name), t.name, .None) }
-    for k in 0..plan.state.all.len() {
-        let e = plan.state.all[k]
-        if e.kind == BOOK || e.kind == LIST && e.id == INBOX || e.kind >= TAGGING && e.kind <= EXTENSION {
-            r.graft(plan, .Some(k), "", .None)
-        }
-    }
     r.recall_items(plan, b)
     if has_collections(b) {
         let away = zonu.Book { trash: b.trash.clone(), templates: b.templates.clone() }
         unpack(mut away)
         r.recall_items(plan, away)
+    }
+    for k in 0..plan.state.all.len() {
+        let e = plan.state.all[k]
+        if e.kind < TAGGING || e.kind > EXTENSION || seen.state.all[k].seen != seen.turn { continue }
+        let home = plan.state.extension_owner(k)
+        if home is .Some(h) && plan.state.all[h].id != INBOX {
+            let there = r.state.find(plan.state.all[h].kind, plan.state.all[h].id)
+            if !(there is .Some(i) && r.state.all[i].shown) { continue }
+        }
+        r.graft(plan, .Some(k), "", .None)
     }
 }
 

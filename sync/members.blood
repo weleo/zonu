@@ -31,7 +31,10 @@ fn Replica.hold_tags(mut r: Replica, owner: u64, tags: [u64], mut p: Pen) {
     if tags.is_empty() { return }
     let row: Vec<u64> = []
     for id in tags {
-        if r.link_to(id, TAG_KIND) is .Some(tag) { row.push(r.member(TAGGING, owner, tag, "", mut p)) }
+        let .Some(tag) = r.link_to(id, TAG_KIND) else { continue }
+        let i = r.member(TAGGING, owner, tag, "", mut p)
+        // One thing can't be at two places in a row. Every look would move it.
+        if !row.contains(i) { row.push(i) }
     }
     r.arrange(row, mut p)
 }
@@ -39,7 +42,9 @@ fn Replica.hold_tags(mut r: Replica, owner: u64, tags: [u64], mut p: Pen) {
 fn Replica.hold_rows(mut r: Replica, b: zonu.Book, mut p: Pen) {
     let row: Vec<u64> = []
     for id in b.today {
-        if id == zonu.INBOX || r.locals.contains(id) { row.push(r.member(TODAY, id, NONE, "", mut p)) }
+        if id != zonu.INBOX && !r.locals.contains(id) { continue }
+        let i = r.member(TODAY, id, NONE, "", mut p)
+        if !row.contains(i) { row.push(i) }
     }
     r.arrange(row, mut p)
     row.clear()
@@ -61,6 +66,13 @@ fn Replica.hold_rows(mut r: Replica, b: zonu.Book, mut p: Pen) {
         row.push(i)
     }
     r.arrange(row, mut p)
+    // Where tags are under each other in a circle, the book leaves one link out, and which one depends on the others.
+    // Whoever moves a tag has seen it without that link, so it goes for good, and not another one elsewhere.
+    if !row.any({ i => r.state.all[i].wrote(PARENT, p) || r.state.all[i].wrote(POS, p) }) { return }
+    for i in row {
+        let e = r.state.all[i]
+        if e.is_hidden(PARENT) && e.based(PARENT) is .Some(.Null) && r.number_of(TAG_KIND, e.link(PARENT)) != 0 { r.state.all[i].write(PARENT, zonu.sync.Value.Null, mut p) }
+    }
 }
 
 fn Replica.hold_headings(mut r: Replica, headings: [zonu.Heading], mut p: Pen) {
@@ -83,6 +95,21 @@ fn Replica.member_owner(r: Replica, i: u64) -> u64 {
     if kind < 1 || kind > 3 { return 0 }
     if kind == 2 && e.link(PARENT) == .Some(INBOX) { return zonu.INBOX }
     r.number_of(kind.to_u8(), e.link(PARENT))
+}
+
+/// Whether the book can show this tag on something, place in Today or member from a newer Zonu.
+fn Replica.has_place(r: Replica, i: u64) -> bool {
+    let e = r.state.all[i]
+    if !e.is_alive() { return false }
+    match e.kind {
+        TODAY => {
+            let id = r.member_owner(i)
+            id != 0 && match r.locals.lookup(id) { .Some(k) => r.is_here(k), .None => id == zonu.INBOX }
+        }
+        TAGGING => r.member_owner(i) != 0 && r.number_of(TAG_KIND, e.link(TARGET)) != 0
+        EXTENSION => r.scope_of(i) is .Some(_)
+        _ => true
+    }
 }
 
 fn Replica.tags_for(r: Replica, ix: Map<u64, u64>, rows: Vec<Vec<u64>>, id: u64) -> Vec<u64> {
@@ -109,12 +136,12 @@ fn Replica.place_rows(mut r: Replica, mut b: zonu.Book) {
                 HEADING => headings.push(i)
                 CALENDAR => calendars.push(i)
                 TODAY => {
-                    shown = r.member_owner(i) != 0
+                    shown = r.has_place(i)
                     if shown { today.push(i) }
                 }
                 TAGGING => {
                     let id = r.member_owner(i)
-                    shown = id != 0 && r.number_of(TAG_KIND, e.link(TARGET)) != 0
+                    shown = r.has_place(i)
                     if shown {
                         if ix.lookup(id) is .Some(k) { rows[k].push(i) }
                         else { ix.insert(id, rows.len()); rows.push([i]) }

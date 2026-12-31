@@ -255,6 +255,10 @@ priv fn Replica.claim_new(mut r: Replica, kind: u8, wish: Option<zonu.sync.Id>) 
                 let k = r.state.all[i].kids[n]
                 if r.state.all[k].is_alive() { r.state.all[k].shown = true }
             }
+            // The tags it had once count as shown for the same reason: those it isn't made with now go.
+            if !r.state.all[i].regs.is_empty() { for k in 0..r.state.all.len() {
+                if r.state.all[k].kind > BOOK && r.state.all[k].is_alive() && r.state.extension_owner(k) == .Some(i) { r.state.all[k].shown = true }
+            } }
             return i
         }
     }
@@ -403,11 +407,13 @@ pub fn Replica.observe(mut r: Replica, mut b: zonu.Book, now_ms: u64) -> bool ne
     }
     r.compare_lists(b, mut p)
     r.compare_lists(away, mut p)
-    for l in b.lists { r.ordinary(l.id, mut p) }
+    let back = Set.new<u64>()
+    for l in b.lists { if r.ordinary(l.id, mut p) { back.insert(l.id) } }
     for k in 0..todos.len() {
         r.compare(b.todos[k], todos[k], from.lookup(todos[k]), mut p)?
-        if r.state.all[todos[k]].extended() { r.ordinary(b.todos[k].id, mut p) }
+        if r.state.all[todos[k]].extended() && r.ordinary(b.todos[k].id, mut p) { back.insert(b.todos[k].id) }
     }
+    if !back.is_empty() { r.put_back(b.headings, b.todos, back, mut p) }
     for k in 0..others.len() { r.compare(away.todos[k], others[k], earlier.lookup(others[k]), mut p)? }
     r.arrange_sidebar(b, mut p)
     r.arrange_todos(b, todos, mut p)
@@ -450,20 +456,20 @@ priv fn Replica.compare(mut r: Replica, t: zonu.Todo, i: u64, from: Option<u64>,
     let anew = r.state.all[i].anew
     let next = r.link_to(t.next, TODO)
     r.state.all[i].hold_ref(PARENT, if t.list == 0 { .None } else { .Some(list) }, mut p)
+    if r.state.all[i].wrote(PARENT, p) { r.state.all[i].uncover(UNDER, UNDER) }
     r.state.all[i].hold_text(NAME, t.title, mut p)
     r.state.all[i].hold_flag(STARRED, t.starred, mut p)
     r.state.all[i].hold_int(CREATED, t.created, mut p)
-    r.state.all[i].hold_maybe(DONE_AT, t.done_at, mut p)
+    r.state.all[i].hold_state(t.done_at, t.canceled is .Some(_), mut p)
     r.state.all[i].hold_maybe(DUE, t.due, mut p)
-    r.state.all[i].hold_repeat(t.repeat, mut p)
+    r.state.all[i].hold_series(t.repeat, mut p)
     r.state.all[i].hold_maybe(REMIND, t.remind, mut p)
     r.state.all[i].hold_text(NOTE, t.note, mut p)
     if t.when is .Some(_) || t.canceled is .Some(_) || t.changed is .Some(_) || t.heading is .Some(_) ||
         t.fresh is .Some(_) || t.template is .Some(_) || t.rule is .Some(_) || t.more is .Some(_) || anew || r.state.all[i].extended() {
         let heading = r.link_to(t.heading ?? 0, HEADING)
         let template = r.link_to(t.template ?? 0, TODO)
-        r.state.all[i].hold_json(WHEN, t.when, t.when is .None, mut p)
-        r.state.all[i].hold_flag(CANCELED, t.canceled is .Some(_), mut p)
+        r.state.all[i].hold_json(WHEN, t.when, .None, mut p)
         r.state.all[i].hold_maybe(CHANGED, t.changed, mut p)
         r.state.all[i].hold_ref(UNDER, heading, mut p)
         r.state.all[i].hold_flag(FRESH, t.fresh is .Some(_), mut p)
@@ -482,8 +488,7 @@ priv fn Replica.compare(mut r: Replica, t: zonu.Todo, i: u64, from: Option<u64>,
     for s in t.steps {
         let k = r.seat_in(i, from, STEP, s.id, 0, s.title, mut p)?
         r.state.all[k].hold_text(NAME, s.title, mut p)
-        r.state.all[k].hold_flag(STEP_DONE, s.done, mut p)
-        if s.canceled is .Some(_) || r.state.all[k].extended() || anew { r.state.all[k].hold_flag(CANCELED, s.canceled is .Some(_), mut p) }
+        r.state.all[k].hold_step(s, mut p)
         r.hold_more(k, s.more, mut p)
         row.push(k)
     }
@@ -526,9 +531,10 @@ priv fn Replica.fulfil(mut r: Replica, i: u64, mut p: Pen) {
 priv fn Replica.miss(mut r: Replica, mut p: Pen) {
     for i in 0..r.state.all.len() {
         if !r.state.all[i].shown || r.state.all[i].seen == r.turn { continue }
-        if r.state.all[i].kind == EXTENSION && r.state.extension_owner(i) is .Some(k) && r.state.all[k].seen != r.turn { continue }
         let owner = r.state.all[i].owner
-        // What is in a deleted to-do goes with it, and comes back with it.
+        // What is in a deleted to-do goes with it, and comes back with it. So do tags, a place in Today and what a newer
+        // Zonu wrote.
+        if r.state.all[i].kind > BOOK && r.state.extension_owner(i) is .Some(k) && r.state.all[k].id != INBOX && r.state.all[k].seen != r.turn { continue }
         if child(r.state.all[i].kind) && owner != 0 && r.state.all[owner - 1].seen != r.turn { continue }
         r.state.all[i].shown = false
         if r.state.all[i].is_alive() { r.state.all[i].write(ALIVE, flag(false), mut p) }
