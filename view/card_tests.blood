@@ -47,6 +47,7 @@ fn insert(mut a: zonu.App, id: u64, below: bool) -> u64 {
 
 test "a new to-do with nothing in it never gets into the book" {
     let a = start()
+    a.book.seen_day = .Some(a.today)
     let one = put(mut a, "one", 2, bare())
     put(mut a, "two", 2, bare())
     for place in [zonu.Place.List { id: 2 }, .Today, .Anytime, .Someday, .Starred, .Upcoming, .Area { id: 4 }] {
@@ -60,7 +61,8 @@ test "a new to-do with nothing in it never gets into the book" {
         // Neither does looking around in it, or taking away what it got from its place.
         tell(mut a, .Title { act: .Focus { on: true } })
         tell(mut a, .Tick)
-        tell(mut a, .Panel { to: .Due })
+        tell(mut a, .Repeat { act: .Open { of: .Todo { id: a.open } } })
+        tell(mut a, .Popup { to: .None })
         assert a.book == was && !a.dirty
         act(mut a, .Commit)
         assert a.open == 0 && a.book == was && !a.dirty
@@ -508,4 +510,169 @@ test "insert below the last selection in ten thousand rows" {
     act(mut a, .Below)
     write(mut a, "new")
     assert a.book.todos[9999].title == "new" && a.book.todos.len() == 10_001
+}
+
+// ---- Its place on the page ----
+
+fn shown(a: zonu.App) -> str {
+    let parts: Vec<str> = []
+    for s in a.page_sections() {
+        let names: Vec<str> = []
+        for id in s.ids { names.push(if a.book.todo_ix(id) is .Some(i) { a.book.todos[i].title.clone() } else { "new" }) }
+        parts.push("${s.title}: ${std.text.join(names, " ")}")
+    }
+    std.text.join(parts, " | ")
+}
+
+test "the open to-do keeps its row, once, when an edit, a search or midnight takes it off the page" {
+    let a = start()
+    let day = zonu.Todo { when: .Some(.Day { day: TODAY }), ..bare() }
+    let one = put(mut a, "one", 2, day.clone())
+    let two = put(mut a, "two", 2, day.clone())
+    put(mut a, "three", 2, day.clone())
+    tell(mut a, .Go { to: .Today })
+    tell(mut a, .Open { id: two })
+    let i = a.book.todo_ix(two) ?? 99
+    a.book.todos[i].when = .Some(.Someday)
+    assert shown(a) == "Work: one two three"
+    // The row above goes as well.
+    a.book.todos[a.book.todo_ix(one) ?? 99].when = .Some(.Someday)
+    assert shown(a) == "Work: two three"
+    act(mut a, .Commit)
+    assert shown(a) == "Work: three"
+    // Alone in its part of the page.
+    tell(mut a, .Search { text: "three" })
+    tell(mut a, .Open { id: a.book.todos[2].id })
+    a.book.todos[2].title = "four"
+    assert shown(a) == "Work: four"
+    a.book.todos.truncate(2)
+    assert shown(a) == ""
+}
+
+test "a new to-do has its row before it is in the book" {
+    let a = start()
+    let one = put(mut a, "one", 2, bare())
+    put(mut a, "two", 2, bare())
+    tell(mut a, .Go { to: .List { id: 2 } })
+    insert(mut a, one, true)
+    assert a.book.todos.len() == 2 && shown(a) == ": one new two"
+    write(mut a, "x")
+    assert shown(a) == ": one x two"
+    act(mut a, .Commit)
+    insert(mut a, one, false)
+    assert shown(a) == ": new one x two"
+}
+
+test "a deferred note paste cannot reach another to-do" {
+    let a = start()
+    let one = put(mut a, "A", zonu.INBOX, bare())
+    let two = put(mut a, "B", zonu.INBOX, bare())
+    tell(mut a, .Open { id: one })
+    tell(mut a, .Note { act: .Paste })
+    assert a.want_paste
+    tell(mut a, .Open { id: two })
+    if a.want_paste { tell(mut a, .Note { act: .Put { text: "private" } }) }
+    assert at(a, two).note.is_empty()
+}
+
+test "date words exposed by edits stay literal" {
+    let a = start()
+    let id = put(mut a, "Prepare for Monday", zonu.INBOX, bare())
+    tell(mut a, .Open { id })
+    tell(mut a, .Title { act: .Focus { on: true } })
+    write(mut a, "Prepare Monday")
+    tell(mut a, .Title { act: .Focus { on: false } })
+    assert at(a, id).title == "Prepare Monday" && at(a, id).due.is_none()
+}
+
+test "an installed title is literal even with the editor open" {
+    let a = start()
+    let id = put(mut a, "Paint", zonu.INBOX, bare())
+    tell(mut a, .Open { id })
+    tell(mut a, .Title { act: .Focus { on: true } })
+    let b = a.book.clone()
+    b.todos[0].title = "Paint tomorrow"
+    zonu.link.install(mut a, b.clone(), [id])
+    assert a.book == b
+}
+
+test "title tags and dates are accepted together exactly once on blur or close" {
+    for blur in [true, false] {
+        let a = start()
+        let id = put(mut a, "Paint", zonu.INBOX, bare())
+        tell(mut a, .Open { id })
+        tell(mut a, .Title { act: .Focus { on: true } })
+        write(mut a, "Paint tomorrow #hall")
+        assert at(a, id).title == "Paint tomorrow #hall" && at(a, id).due.is_none() && a.book.tags.is_empty()
+        if blur { tell(mut a, .Title { act: .Focus { on: false } }) } else { tell(mut a, .Close) }
+        assert at(a, id).due == .Some(TODAY + 1) && at(a, id).title == "Paint" && a.book.names_of(at(a, id).tags) == ["hall"]
+        let was = a.book.clone()
+        tell(mut a, .Open { id })
+        tell(mut a, .Title { act: .Focus { on: true } })
+        tell(mut a, .Title { act: .Focus { on: false } })
+        tell(mut a, .Close)
+        assert a.book == was
+    }
+}
+
+test "the last note composition goes to Trash and back with its to-do" {
+    let a = start()
+    let id = put(mut a, "Paint", zonu.INBOX, bare())
+    tell(mut a, .Open { id })
+    tell(mut a, .Note { act: .Compose { text: "壁", caret: 3 } })
+    assert a.note.mark == "壁"
+    tell(mut a, .Delete { id })
+    assert a.book.trash.todos[0].todo.note == "壁"
+    tell(mut a, .Undo)
+    assert at(a, id).note == "壁"
+}
+
+test "a button on a discarded draft cannot act on the new owner of its number" {
+    for action in 0..5u64 {
+        let a = start()
+        tell(mut a, .Go { to: .List { id: 2 } })
+        act(mut a, .Insert { at: .Page })
+        let id = a.open
+        tell(mut a, .Title { act: .Composing { text: "壁" } })
+        let other = put(mut a, "Incoming", 2, bare())
+        assert other == id
+        let b = a.book.clone()
+        tell(mut a, match action {
+            0 => .Delete { id }
+            1 => .Done { id }
+            2 => .Star { id }
+            3 => .Log { act: .CancelOne { id } }
+            _ => .File { act: .Add { todo: id, paths: ["/old.pdf"] } }
+        })
+        assert a.open == 0 && a.book == b
+    }
+}
+
+test "a repeat typed into the title makes one template, and the to-do is its first copy" {
+    let a = start()
+    let id = put(mut a, "Bins", 2, zonu.Todo { note: "Blue one", ..bare() })
+    tell(mut a, .Go { to: .List { id: 2 } })
+    tell(mut a, .Open { id })
+    tell(mut a, .Title { act: .Focus { on: true } })
+    write(mut a, "Bins every Monday")
+    tell(mut a, .Title { act: .Focus { on: false } })
+    act(mut a, .Commit)
+    assert a.book.templates.todos.len() == 1 && a.book.todos.len() == 1
+    let t = at(a, id)
+    assert t.title == "Bins" && t.template == .Some(a.book.templates.todos[0].todo.id) && t.repeat is .None && t.due == .Some(TODAY + 4)
+    assert t.course(a.book, .En) == .Some("every week") && a.book.templates.todos[0].todo.note == "Blue one"
+}
+
+test "the Repeat dialog of a new to-do never saves into another one that got its number" {
+    let a = start()
+    tell(mut a, .Go { to: .List { id: 2 } })
+    act(mut a, .Insert { at: .Page })
+    let id = a.open
+    tell(mut a, .Repeat { act: .Open { of: .Todo { id } } })
+    assert a.popup is .Repeat && a.book.todo_ix(id).is_none()
+    // Something else was saved in between, as sync does.
+    assert a.book.add(zonu.Todo { id: 0, list: 2, title: "Rent" }) == id
+    let was = a.book.clone()
+    tell(mut a, .Repeat { act: .Save })
+    assert a.popup is .None && a.repeats.draft is .None && a.book == was
 }
