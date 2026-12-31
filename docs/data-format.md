@@ -75,6 +75,10 @@ In a to-do:
 For a repeating to-do, `remind` keeps the usual time of the series. Snoozing changes just this occurrence.
 The Mac remembers the snooze separately for each to-do folder. A backup carries the usual time only.
 
+Whom a reminder belongs to isn't saved, it follows from the dates. On the day in `when` it is the start's: it moves with the
+start, keeps its time of day, and goes when the start does. On any other day, or without a start day, it stands on its own and
+changes to the start leave it alone. A start given on the very day of such a reminder adopts it.
+
 ### Added after 0.3.0
 
 The file can hold these, but Zonu doesn't show most of them yet. In a to-do, list, folder, subtask, tag or heading, a field is
