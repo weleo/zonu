@@ -204,14 +204,15 @@ out again. The kind of file goes by its ending:
 | `.json` from Zonu | Everything except settings, the Trash, templates of whole projects, the order of Today and what a later version added |
 | `.json` in the [format of Things](https://culturedcode.com/things/support/articles/2803573/) | Projects, areas, headings, to-dos with checklists, notes, tags, start, deadline, reminder, and when they were made and finished. Things writes no such file itself, but scripts can. Its database isn't read, because its layout isn't documented |
 | `.csv` in the [format of Todoist](https://www.todoist.com/help/articles/format-a-csv-file-to-import-into-todoist) | A list named after the file, with sections as headings and labels as tags. A date becomes the start; a repeating one the deadline, since only that repeats. Priority 1 gets a star, the others are left out. A subtask with a date, note or label of its own becomes a to-do |
-| Other `.csv` and `.tsv` | The names in the first line decide: title, notes, due date, start date, list, folder, section, tags, completed, created and starred, in English or German. Zonu names the columns it leaves out |
+| Other `.csv` and `.tsv` | The names in the first line decide: title, notes, due date, start date, list, folder, section, tags, completed, created and starred, in English or German. The time of a due date becomes a reminder. Zonu names the columns it leaves out |
 | `.txt` and `.md` | A to-do on each line. What follows a tab is the note, `# ` starts a list, `## ` a heading. Boxes, subtasks and `>` are as in pasted text, but words like "tomorrow" stay in the title |
 
 - A tag that already exists under that name is used. A list is always added as a new one, even if there is one of the same name.
-- A date Zonu can't read for certain, such as 3/4/2027, goes into the note as it was written.
+- A date Zonu can't read for certain, such as 3/4/2027, goes into the note as it was written. So does a state it doesn't know.
+- A time with a zone is turned into what the clock here showed, or will show, at that moment. Files may name days from 1900 to 2199.
 - A reminder from the past doesn't ring.
 - A file is taken whole or not at all. Zonu refuses one that is damaged, isn't text, is larger than 32 MB, or holds more than
-  50,000 to-dos and subtasks or 2,000 lists. If one of several files is refused, none is imported.
+  50,000 to-dos and subtasks, 2,000 lists, or 500 columns or tags on one to-do. If one of several files is refused, none is imported.
 - The readers are in `core/import*.blood`. Each builds a book of its own, `finish` limits every value to what Zonu itself could
   have written, and only then does `merge` add it, all with new numbers.
 

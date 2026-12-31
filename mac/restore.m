@@ -7,7 +7,8 @@
 uint64_t zonu_restore(const uint8_t *bytes, size_t length) {
     @autoreleasepool {
         NSString *text = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
-        NSArray<NSString *> *lines = [text componentsSeparatedByString:@"\n"];
+        // By character: as strings, a line break and an accent behind it are one.
+        NSArray<NSString *> *lines = [text componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"\n"]];
         NSAlert *alert = [NSAlert new];
         alert.messageText = lines[0];
         alert.informativeText = lines[1];
@@ -25,7 +26,8 @@ uint64_t zonu_restore(const uint8_t *bytes, size_t length) {
         NSMutableArray<NSArray<NSView *> *> *rows = [NSMutableArray new];
         NSUInteger at = 5;
         for (NSInteger n = lines[4].integerValue; n > 0; n--) {
-            NSUInteger count = lines[at].integerValue;
+            NSUInteger count = at < lines.count ? lines[at].integerValue : 0;
+            if (!count || at + 2 + count > lines.count) return 0;
             NSPopUpButton *picker = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
             NSString *about = lines[at + 1];
             picker.accessibilityLabel = about.length ? about : lines[0];
