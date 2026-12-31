@@ -165,6 +165,13 @@ the current state is backed up. A leftover `.copy.part` is never offered as a ba
 
 ## When the file is damaged
 
+If an optional field added after 0.3.0 has the wrong type, Zonu opens the file with that field’s default
+and shows a note. At the next save it keeps the unreadable value on the same object with a `?` before the
+name. For example, `"when":42` becomes `"?when":42`. Repair the value and remove the prefix to use it again.
+Names like `+` and `+prefs` belong to the file like any other unknown names, even if repeated.
+Backups wait for a readable save.
+
+Broken JSON, unreadable old fields and damaged collections that could contain to-dos still need recovery.
 If the file’s contents don’t make sense, Zonu puts it aside as `zonu-damaged-….json`, adding a number
 if needed. It offers the newest automatic backup with to-dos first, then the copies from before restores.
 Cancel leaves the original aside and opens an empty Inbox. The File menu still has the other copies.
