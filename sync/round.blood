@@ -108,9 +108,9 @@ priv fn Reg.is_too_long(g: Reg) -> bool {
     match g.value { .B { data } => data.len() + u_len(g.no.to_u64() << 3) - 1 > MAX_VALUE, _ => false }
 }
 
-/// What is too long for any envelope stays on this device.
+/// What is too long for any envelope can only have come with a snapshot, so no change can carry it.
 priv fn Entity.hold_back(mut e: Entity) {
-    for g in mut e.regs { if g.sent is .Pending && g.is_too_long() { g.sent = .TooBig } }
+    for g in mut e.regs { if g.sent is .Pending && g.is_too_long() { g.sent = .Clean } }
     e.recount()
 }
 
@@ -118,7 +118,7 @@ priv fn Entity.hold_back(mut e: Entity) {
 pub fn Replica.too_long(r: Replica) -> Vec<u64> {
     let out: Vec<u64> = []
     for e in r.state.all {
-        if !e.is_alive() || !e.regs.any({ g => g.sent is .TooBig }) { continue }
+        if !e.shown || e.long.is_empty() { continue }
         let n = if e.owner != 0 { r.state.all[e.owner - 1].local } else { e.local }
         if !out.contains(n) { out.push(n) }
     }
@@ -276,11 +276,11 @@ fn Replica.absorb(mut r: Replica, keys: Keys, reply: Reply) -> Heard needs { Vau
     .AtHead
 }
 
-/// Merges what another device wrote. If that one goes by the same node id, because one is a copy of the other, this
-/// one takes a new id.
+/// Merges what another device wrote. A stamp in this one's name that it never gave comes from a copy of it, so this one
+/// takes a new name. Older ones are its own edits, which somebody else may have sent for it.
 fn Replica.accept(mut r: Replica, op: zonu.sync.Op) needs { Vault } fails { NoVault } {
     for f in op.fields { r.clock = std.num.max(r.clock, f.stamp.hlc) }
-    let is_news = r.state.merge(op)
+    r.state.merge(op)
     if r.checks {
         let i = r.state.claim(op.kind, op.id)
         for f in op.fields {
@@ -288,7 +288,10 @@ fn Replica.accept(mut r: Replica, op: zonu.sync.Op) needs { Vault } fails { NoVa
             if r.state.all[i].regs[k].stamp == f.stamp && r.state.all[i].regs[k].value == f.value { r.state.all[i].regs[k].held = true }
         }
     }
-    if is_news && r.joined && op.fields.any({ f => f.stamp.node == r.node }) { r.node = fresh_node()? }
+    if op.fields.any({ f => f.stamp.node == r.node && f.stamp.hlc > r.issued }) {
+        r.node = fresh_node()?
+        r.issued = 0
+    }
 }
 
 // ---- Together again ----

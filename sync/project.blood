@@ -67,16 +67,37 @@ pub fn Replica.place(mut r: Replica, mut b: zonu.Book, minute: i64) -> bool {
     for i in 0..r.state.all.len() {
         let e = r.state.all[i]
         if !e.fresh { continue }
-        r.state.all[i].fresh = e.waits()
+        r.state.all[i].fresh = r.state.waits(e)
     }
     true
 }
 
+/// The book shows a to-do without its repeat while it has no due date, and without its next one until that is there.
+/// Once that has changed, the to-do has to be written again.
+fn Replica.wake(mut r: Replica) {
+    for i in 0..r.state.all.len() {
+        let e = r.state.all[i]
+        if e.kind != TODO || e.fresh || !e.shown { continue }
+        let repeats = e.is_hidden(REPEAT) && e.int(DUE) is .Some(_)
+        let follows = e.is_hidden(NEXT) && e.link(NEXT) is .Some(id) && r.state.find(TODO, id) is .Some(n) && r.state.all[n].local != 0
+        if repeats || follows { r.state.all[i].fresh = true }
+    }
+}
+
+/// Whether the book has something else in this field than it should.
+priv fn Entity.is_hidden(e: Entity, no: u32) -> bool {
+    let i = e.slot(no)
+    i < e.regs.len() && e.regs[i].no == no && e.regs[i].base is .Some(_)
+}
+
 /// Whether something still has to go into the book.
-fn Replica.has_news(r: Replica) -> bool { r.state.all.any({ e => e.stirred || e.fresh && !e.waits() }) }
+fn Replica.has_news(r: Replica) -> bool { r.state.all.any({ e => e.stirred || e.fresh && !r.state.waits(e) }) }
 
 /// Something in a to-do that hasn't come yet waits for it.
-priv fn Entity.waits(e: Entity) -> bool { e.kind > TODO && is_known(e.kind) && e.is_alive() && e.owner == 0 }
+priv fn State.waits(s: State, e: Entity) -> bool {
+    if e.kind <= TODO || !is_known(e.kind) || e.owner != 0 { return false }
+    match e.link(PARENT) { .Some(id) => s.find(TODO, id) is .None, .None => true }
+}
 
 /// The way from numbers to places, anew.
 fn Replica.relocate(mut r: Replica) {
@@ -103,7 +124,9 @@ priv fn Replica.place_sidebar(mut r: Replica, mut b: zonu.Book) {
             r.state.all[i].shown = false
             continue
         }
-        let name = r.state.all[i].text(NAME)
+        let was = if kind == FOLDER { b.folders.find_index({ f => f.id == local }) } else { b.lists.find_index({ l => l.id == local }) }
+        let now = if was is .Some(k) { if kind == FOLDER { b.folders[k].name.clone() } else { b.lists[k].name.clone() } } else { "" }
+        let name = r.state.all[i].shown_text(NAME, now)
         if kind == FOLDER {
             match b.folder_ix(local) {
                 .Some(k) => b.folders[k].name = move name
@@ -180,6 +203,7 @@ priv fn Replica.place_todos(mut r: Replica, mut b: zonu.Book, sidebar: bool, min
         }
         if r.state.all[i].shown { continue }
         let t = zonu.Todo { id: r.state.all[i].local, list: zonu.INBOX, title: "" }
+        r.state.all[i].long = []
         r.fill(mut t, i, minute)
         r.fill_kids(mut t, i)
         r.state.all[i].shown = true
@@ -193,7 +217,7 @@ priv fn Replica.place_todos(mut r: Replica, mut b: zonu.Book, sidebar: bool, min
 priv fn Replica.fill(mut r: Replica, mut t: zonu.Todo, i: u64, minute: i64) {
     let e = r.state.all[i]
     t.list = r.list_of(i)
-    t.title = e.text(NAME)
+    t.title = e.shown_text(NAME, t.title)
     t.starred = e.flag(STARRED, false)
     t.created = e.int(CREATED) ?? 0
     t.done_at = e.int(DONE_AT)
@@ -207,7 +231,7 @@ priv fn Replica.fill(mut r: Replica, mut t: zonu.Todo, i: u64, minute: i64) {
         // Every device rings by itself, but not for what is over already.
         t.reminded = remind is .Some(at) && at <= minute
     }
-    t.note = e.text(NOTE)
+    t.note = e.shown_text(NOTE, t.note)
     let next = if e.link(NEXT) is .Some(id) && r.state.find(TODO, id) is .Some(n) { r.state.all[n].local } else { 0 }
     let linked = next != 0 || !(e.link(NEXT) is .Some(_))
     t.next = next
@@ -226,16 +250,27 @@ priv fn Replica.fill_kids(mut r: Replica, mut t: zonu.Todo, i: u64) {
         let k = r.state.all[i].kids[n]
         let e = r.state.all[k]
         let shows = e.is_alive() && e.local != 0
+        if !e.shown { r.state.all[k].long = [] }
         r.state.all[k].shown = shows
         if !shows { continue }
         r.state.all[k].settle_all()
         rows[(r.state.all[k].kind - STEP).to_u64()].push(k)
     }
     for row in mut rows { r.state.sort(mut row) }
-    let steps = [zonu.Step { id: r.state.all[k].local, title: r.state.all[k].text(NAME), done: r.state.all[k].flag(STEP_DONE, false) } for k in rows[0]]
+    let steps: Vec<zonu.Step> = []
+    for k in rows[0] {
+        let e = r.state.all[k]
+        let now = if t.steps.find_index({ x => x.id == e.local }) is .Some(n) { t.steps[n].title.clone() } else { "" }
+        steps.push(zonu.Step { id: e.local, title: e.shown_text(NAME, now), done: e.flag(STEP_DONE, false) })
+    }
     for s in move std.mem.take(mut t.steps) { if r.kid(i, STEP, s.id) is .None { steps.push(move s) } }
     t.steps = move steps
-    let comments = [zonu.Comment { id: r.state.all[k].local, text: r.state.all[k].text(NAME), at: r.state.all[k].int(COMMENT_AT) ?? 0 } for k in rows[1]]
+    let comments: Vec<zonu.Comment> = []
+    for k in rows[1] {
+        let e = r.state.all[k]
+        let now = if t.comments.find_index({ x => x.id == e.local }) is .Some(n) { t.comments[n].text.clone() } else { "" }
+        comments.push(zonu.Comment { id: e.local, text: e.shown_text(NAME, now), at: e.int(COMMENT_AT) ?? 0 })
+    }
     for c in move std.mem.take(mut t.comments) { if r.kid(i, COMMENT, c.id) is .None { comments.push(move c) } }
     t.comments = move comments
     let files = [zonu.File { id: r.state.all[k].local, name: r.state.all[k].text(NAME), path: r.state.all[k].text(FILE_PATH) } for k in rows[2]]

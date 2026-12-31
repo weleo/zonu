@@ -48,7 +48,7 @@ pub enum Step {
 enum Phase {
     Pull
     /// Fetching the snapshot `id`, with what is there of it so far.
-    Fetch { id: zonu.sync.Id, count: u64, floor: u64, got: Vec<u8>, index: u64 }
+    Fetch { epoch: zonu.sync.Id, id: zonu.sync.Id, count: u64, floor: u64, got: Vec<u8>, index: u64 }
     /// Uploading one of our own.
     Put { id: zonu.sync.Id, parts: Vec<Vec<u8>>, index: u64, covers: u64 }
 }
@@ -107,6 +107,7 @@ priv fn Engine.heed(mut e: Engine, mut b: zonu.Book, how: Look, now_ms: u64, min
 /// Puts what others did into the book. Before that everything about it is saved: the changes, what the book had, and
 /// the numbers it will give out. So wherever this is cut short, the next look finds out what was done and does the rest.
 priv fn Engine.settle(mut e: Engine, mut b: zonu.Book, minute: i64) -> bool needs { Shelf } {
+    e.replica.wake()
     if e.replica.has_news() {
         e.replica.reserve(mut b)
         if !e.save(b) { return false }
@@ -224,7 +225,7 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, how: Look
     // What somebody did in the meantime comes first. Otherwise it would be written over.
     if e.replica.joined && e.heed(mut b, how, now_ms, minute)? is .Held { gone, of } { return .Held { gone, of } }
     if reply.snapshot is .Some((id, count)) {
-        e.phase = .Fetch { id, count, floor: reply.floor, got: [], index: 0 }
+        e.phase = .Fetch { epoch: reply.epoch, id, count, floor: reply.floor, got: [], index: 0 }
         return .On
     }
     let heard = e.replica.absorb(e.keys, reply)?
@@ -249,7 +250,7 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, how: Look
 priv fn Engine.fetched(mut e: Engine, mut b: zonu.Book, body: [u8], how: Look, now_ms: u64, minute: i64) -> Step
     needs { Vault, Shelf } fails { NoVault, NoClock, std.Malformed }
 {
-    let .Fetch { id, count, floor, got, index } = std.mem.replace(mut e.phase, .Pull) else { return .On }
+    let .Fetch { epoch, id, count, floor, got, index } = std.mem.replace(mut e.phase, .Pull) else { return .On }
     let r = std.bytes.Reader.new(body)
     let (kind, record) = get_record(mut r)?
     finish(r)?
@@ -262,12 +263,13 @@ priv fn Engine.fetched(mut e: Engine, mut b: zonu.Book, body: [u8], how: Look, n
     if part.snapshot != id || part.count != count || part.index != index || part.covers != floor { fail std.Malformed { at: 0 } }
     got.append_move(move part.slice)
     if index + 1 < count {
-        e.phase = .Fetch { id, count, floor, got: move got, index: index + 1 }
+        e.phase = .Fetch { epoch, id, count, floor, got: move got, index: index + 1 }
         return .On
     }
     let state = decode_state(got)?
     if e.replica.joined && e.heed(mut b, how, now_ms, minute)? is .Held { gone, of } { return .Held { gone, of } }
     e.replica.recover(state, floor)?
+    e.replica.epoch = epoch
     e.dirty = true
     .On
 }

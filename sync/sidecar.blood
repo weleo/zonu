@@ -22,7 +22,7 @@ fn Replica.encode(r: Replica, book: [u8]) -> Vec<u8> {
     let cursor = if r.checks { 0 } else { r.cursor }
     let floor = if r.checks { 0 } else { r.floor }
     put_id(mut b, r.epoch)
-    for n in [r.clock, r.next_id, cursor, floor, r.replay, READS] { put_u(mut b, n) }
+    for n in [r.clock, r.issued, r.next_id, cursor, floor, r.replay, READS] { put_u(mut b, n) }
     put_bool(mut b, r.joined)
     put_bool(mut b, r.deleted)
     put_u(mut b, r.flight.len())
@@ -42,12 +42,14 @@ fn Replica.encode(r: Replica, book: [u8]) -> Vec<u8> {
         put_u(mut b, e.local)
         put_u(mut b, e.owner)
         b.push_byte(if e.shown { 1 } else { 0 })
+        put_u(mut b, e.long.len())
+        for no in e.long { put_u(mut b, no.to_u64()) }
         put_u(mut b, e.regs.len())
         for g in e.regs {
             put_reg(mut b, g.no, g.value)
             put_u(mut b, g.stamp.hlc)
             put_u(mut b, nodes.lookup(g.stamp.node) ?? 0)
-            let sent: u8 = match g.sent { .Clean => 0, .Pending => 1, .Flying => 2, .TooBig => 3 }
+            let sent: u8 = match g.sent { .Clean => 0, .Pending => 1, .Flying => 2 }
             b.push_byte(if g.base is .Some(_) { sent | 4 } else { sent })
             if g.base is .Some(v) { put_reg(mut b, g.no, v) }
         }
@@ -74,6 +76,7 @@ fn Replica.decode(data: [u8], book: [u8]) -> Replica fails { std.Malformed } {
     let out = Replica { node: get_word(mut r)? }
     out.epoch = get_id(mut r)?
     out.clock = get_u(mut r)?
+    out.issued = get_u(mut r)?
     out.next_id = get_u(mut r)?
     out.cursor = get_u(mut r)?
     out.floor = get_u(mut r)?
@@ -96,6 +99,7 @@ fn Replica.decode(data: [u8], book: [u8]) -> Replica fails { std.Malformed } {
         let e = Entity { kind, id, local: get_u(mut r)?, owner: get_u(mut r)? }
         if e.owner > count { fail bad(r) }
         e.shown = get_bool(mut r)?
+        for _ in 0..get_count(mut r, 8)? { e.long.push(get_u(mut r)?.to_u32()) }
         let last: u32 = 0
         let regs = get_count(mut r, MAX_NUMBER)?
         e.regs = Vec.with_capacity<Reg>(std.num.min(regs, 16))
@@ -107,8 +111,8 @@ fn Replica.decode(data: [u8], book: [u8]) -> Replica fails { std.Malformed } {
             let node = get_u(mut r)?
             if node >= nodes.len() { fail bad(r) }
             let how = get_byte(mut r)?
-            if how > 7 { fail bad(r) }
-            let sent = match how & 3 { 0 => Sent.Clean, 1 => Sent.Pending, 2 => Sent.Flying, _ => Sent.TooBig }
+            if how > 6 { fail bad(r) }
+            let sent = match how & 3 { 0 => Sent.Clean, 1 => Sent.Pending, 2 => Sent.Flying, _ => fail bad(r) }
             let g = Reg { no, value: move value, stamp: zonu.sync.Stamp { hlc, node: nodes[node] }, sent }
             if how & 4 != 0 {
                 let (same, base) = get_reg(mut r)?
