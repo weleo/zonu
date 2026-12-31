@@ -29,7 +29,7 @@ static NSSize across(NSPrintInfo *info) { return NSMakeSize(info.paperSize.width
 @end
 
 // With a `file` the pages go there as a PDF, without a dialog and without a printer.
-// Returns 0 if `rtf` makes no sense. Main thread only.
+// Returns 0 if `rtf` makes no sense or a file job fails. Main thread only.
 uint32_t zonu_print(const uint8_t *rtf, size_t rtf_len, const uint8_t *title, size_t title_len, const uint8_t *file, size_t file_len) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -52,7 +52,8 @@ uint32_t zonu_print(const uint8_t *rtf, size_t rtf_len, const uint8_t *title, si
         NSPrintOperation *job = [NSPrintOperation printOperationWithView:page printInfo:info];
         job.jobTitle = [[NSString alloc] initWithBytes:title length:title_len encoding:NSUTF8StringEncoding];
         job.showsPrintPanel = job.showsProgressPanel = !file_len;
-        [job runOperation];
-        return 1;
+        // The dialog handles its own errors. Cancel also returns NO, but a file job has no dialog.
+        BOOL success = [job runOperation];
+        return success || !file_len;
     }
 }

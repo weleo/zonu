@@ -115,9 +115,9 @@ function settle({ day, part, time, repeat, nextWeek }, now) {
       else if (day) return
       else days = 1
     }
-    if (at === 1440) {
+    if (at >= 1440) {
       days += 1
-      at = 0
+      at -= 1440
     }
   }
   return { due: new Date(now.getFullYear(), now.getMonth(), now.getDate() + days), days, at, repeat }
