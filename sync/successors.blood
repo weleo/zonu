@@ -170,3 +170,44 @@ fn Replica.finished_since(r: Replica, i: u64, old: Replica) -> bool {
     }
     false
 }
+
+/// One device may have finished earlier without making the copy yet, while another already
+/// made it for the later day. Give the copy the earlier pending turn, just as if both had made it.
+/// Only the app's own dates can move. The note and anything dated by a person stay as they are.
+fn Replica.align_successors(mut r: Replica) {
+    for i in 0..r.state.all.len() {
+        let e = r.state.all[i]
+        if !(e.kind == TODO || e.kind == LIST) || !e.is_alive() || !e.has(FOLLOWS) || e.int(DONE_AT).is_some() || e.int(TRASHED).is_some() { continue }
+        let .Some(master) = e.link(TEMPLATE) else { continue }
+        let .Some(m) = r.state.find(e.kind, master) else { continue }
+        let x = r.state.all[m]
+        let .Some(next) = x.int(NEXT_DAY) else { continue }
+        if !x.is_alive() || !x.flag(MASTER, false) || x.int(TRASHED).is_some() { continue }
+        let .Some(last) = e.link(FOLLOWS) else { continue }
+        let .Some(k) = r.state.find(e.kind, last) else { continue }
+        let prev = r.state.all[k]
+        if !(e.fresh || x.fresh || prev.fresh) || prev.link(TEMPLATE) != .Some(master) { continue }
+        let .Some(at) = prev.int(DONE_AT) else { continue }
+        let .Some(rep) = x.repeat() else { continue }
+        let .Some(rule) = x.rule(.Some(rep)) else { continue }
+        if !(rule.from is .Completion) { continue }
+        let s = zonu.repeat.Series { repeat: rep, rule: move rule }
+        s.finished(at / 1440, at / 1440)
+        let .Some(turn) = s.turn() else { continue }
+        if turn.start != next || turn.day >= (e.int(MADE_FOR) ?? turn.day) { continue }
+        let when: Option<zonu.When> = .Some(.Day { day: next })
+        let q = app_pen(.Some(prev.local), when)
+        if e.counts_more(MADE_FOR, q) { continue }
+        let ring = e.int(REMIND)
+        let automatic = !e.counts_more(WHEN, q)
+        r.state.all[i].write(MADE_FOR, .I { n: turn.day }, mut q)
+        if automatic {
+            r.state.all[i].write(WHEN, text(std.json.encode(when)), mut q)
+            if ring is .Some(t) && !r.state.all[i].counts_more(REMIND, q) {
+                r.state.all[i].write(REMIND, .I { n: next * 1440 + (t % 1440 + 1440) % 1440 }, mut q)
+            }
+        }
+        if turn.due is .Some(d) && !r.state.all[i].counts_more(DUE, q) { r.state.all[i].write(DUE, .I { n: d }, mut q) }
+        r.state.all[i].fresh = true
+    }
+}

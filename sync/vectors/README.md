@@ -173,6 +173,8 @@ S(day) = 65,536 − day, with the day limited to 0–65,535. For such copies:
   of an edit now, and the device's node. If another device's finish has come but isn't in the book yet, keep that if its day is the
   same or earlier. Otherwise leave its S out of the greatest HLC first.
 - When the template moves on, k is S(next day) if it has one.
+- If the earlier completion has a pending turn and only the later completion produced a copy, apply the earlier turn
+  to that open successor with the same automatic stamp as if both devices had made it. Preserve explicit date edits.
 
 When the app moves a template on by k turns, write the whole rule and 33 with the greatest HLC among
 9, 23–29 and 33 plus k, and the advancing device’s node. Reserve room for automatic advances before stamping
