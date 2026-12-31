@@ -7,9 +7,9 @@ pub fn Replica.reserve(mut r: Replica, mut b: zonu.Book) {
     b.next_id = std.num.max(b.next_id, r.next_id)
     for i in 0..r.state.all.len() {
         if !r.state.all[i].fresh || !is_known(r.state.all[i].kind) { continue }
-        if r.state.all[i].kind > TODO {
+        if child(r.state.all[i].kind) {
             r.house(i, mut b)
-        } else if r.state.all[i].local == 0 && r.state.all[i].is_alive() && r.state.all[i].id != INBOX {
+        } else if numbered(r.state.all[i].kind) && r.state.all[i].local == 0 && r.state.all[i].is_alive() && r.state.all[i].id != INBOX {
             r.state.all[i].local = b.fresh_id()
             r.locals.insert(r.state.all[i].local, i)
         }
@@ -45,14 +45,14 @@ fn Entity.settle(mut e: Entity, no: u32, other: Option<zonu.sync.Value>) {
 fn Entity.settle_all(mut e: Entity) { for g in mut e.regs { g.base = .None } }
 
 /// The number of an entity that shows in the sidebar, or 0.
-priv fn Replica.number_of(r: Replica, kind: u8, id: Option<zonu.sync.Id>) -> u64 {
+fn Replica.number_of(r: Replica, kind: u8, id: Option<zonu.sync.Id>) -> u64 {
     let .Some(known) = id else { return 0 }
     let .Some(i) = r.state.find(kind, known) else { return 0 }
     if r.state.all[i].is_alive() { r.state.all[i].local } else { 0 }
 }
 
 /// The list a to-do shows in. If its own is gone, that is the Inbox.
-priv fn Replica.list_of(r: Replica, i: u64) -> u64 {
+fn Replica.list_of(r: Replica, i: u64) -> u64 {
     let n = r.number_of(LIST, r.state.all[i].link(PARENT))
     if n == 0 { zonu.INBOX } else { n }
 }
@@ -60,9 +60,21 @@ priv fn Replica.list_of(r: Replica, i: u64) -> u64 {
 /// Puts everything new into the book. Whether anything was.
 pub fn Replica.place(mut r: Replica, mut b: zonu.Book, minute: i64) -> bool {
     if !r.has_news() { return false }
-    let sidebar = r.state.all.any({ e => e.fresh && (e.kind == FOLDER || e.kind == LIST) })
+    let extra = (has_collections(b) || r.state.all.any({ e => e.extended() })) && !r.is_plain()
+    if extra {
+        unpack(mut b)
+        if r.state.find(BOOK, INBOX) is .Some(i) { r.state.all[i].fill_book(mut b) }
+    }
+    let sidebar = extra || r.state.all.any({ e => e.fresh && (e.kind == FOLDER || e.kind == LIST) })
     if sidebar { r.place_sidebar(mut b) }
     r.place_todos(mut b, sidebar, minute)
+    if extra {
+        r.place_rows(mut b)
+        let extras = r.place_extensions(mut b)
+        r.pack_collections(mut b, extras)
+        b.mend()
+        r.settle_links(b)
+    }
     for i in 0..r.state.all.len() {
         let e = r.state.all[i]
         if !e.fresh { continue }
@@ -71,20 +83,56 @@ pub fn Replica.place(mut r: Replica, mut b: zonu.Book, minute: i64) -> bool {
     true
 }
 
+/// Whether all that is new is in the fields of to-dos that stay where they are, as most of the time. Then the sidebar,
+/// tags, headings, Trash and templates stand as they do, and needn't be put together again.
+priv fn Replica.is_plain(r: Replica) -> bool {
+    for i in 0..r.state.all.len() {
+        let e = r.state.all[i]
+        // What a newer Zonu wrote into a subtask or rule is only put back with everything else.
+        if e.kind == EXTENSION { return false }
+        if !e.fresh && !e.stirred || r.state.waits(e) { continue }
+        if child(e.kind) {
+            if e.owner == 0 || !r.is_here(e.owner - 1) { return false }
+            continue
+        }
+        if e.kind != TODO || !e.shown || !r.is_here(i) || e.flag(RULE, false) { return false }
+        if e.regs.any({ g => g.base is .Some(_) && (g.no <= POS || g.no >= UNDER && g.no != FRESH) }) { return false }
+    }
+    true
+}
+
 /// The book shows a to-do without its repeat while it has no due date, and without its next one until that is there.
-/// Once that has changed, the to-do has to be written again.
+/// Once that has changed, the to-do has to be written again. The same goes for what others put on something that wasn't
+/// there, like a tag on a project that was in the Trash.
 fn Replica.wake(mut r: Replica) {
     for i in 0..r.state.all.len() {
         let e = r.state.all[i]
-        if e.kind != TODO || e.fresh || !e.shown { continue }
-        let repeats = e.is_hidden(REPEAT) && e.int(DUE) is .Some(_)
+        if e.kind > BOOK && e.kind != CALENDAR && is_known(e.kind) && !e.shown && !e.fresh && r.has_place(i) {
+            r.state.all[i].fresh = true
+            continue
+        }
+        if e.kind != TODO && e.kind != LIST || e.fresh || !e.shown || !e.regs.any({ g => g.base is .Some(_) }) { continue }
+        let copies = e.is_hidden(TEMPLATE) && e.link(TEMPLATE) is .Some(id) && r.state.find(e.kind, id) is .Some(m) &&
+            r.state.all[m].is_alive() && r.state.all[m].flag(MASTER, false)
+        if copies {
+            r.state.all[i].fresh = true
+            continue
+        }
+        if e.kind == LIST { continue }
+        let repeats = e.is_hidden(REPEAT) && e.visible_repeat() is .Some(_)
         let follows = e.is_hidden(NEXT) && e.link(NEXT) is .Some(id) && r.state.find(TODO, id) is .Some(n) && r.state.all[n].local != 0
-        if repeats || follows { r.state.all[i].fresh = true }
+        // Its heading came to its list, and not the other way round.
+        let stands = e.is_hidden(UNDER) && e.link(UNDER) is .Some(id) && r.state.find(HEADING, id) is .Some(h) &&
+            r.state.all[h].is_alive() && r.state.all[h].local != 0 && r.list_of(h) == r.list_of(i)
+        // A single one in the Trash or a template can't be shown in the template of a project, but in that project.
+        let returns = e.is_hidden(PARENT) && e.link(PARENT) is .Some(id) && r.state.find(LIST, id) is .Some(l) &&
+            r.state.all[l].is_alive() && !r.state.all[l].flag(MASTER, false)
+        if repeats || follows || stands || returns { r.state.all[i].fresh = true }
     }
 }
 
 /// Whether the book has something else in this field than it should.
-priv fn Entity.is_hidden(e: Entity, no: u32) -> bool {
+fn Entity.is_hidden(e: Entity, no: u32) -> bool {
     let i = e.slot(no)
     i < e.regs.len() && e.regs[i].no == no && e.regs[i].base is .Some(_)
 }
@@ -94,7 +142,7 @@ fn Replica.has_news(r: Replica) -> bool { r.state.all.any({ e => e.stirred || e.
 
 /// Something in a to-do that hasn't come yet waits for it.
 priv fn State.waits(s: State, e: Entity) -> bool {
-    if e.kind <= TODO || !is_known(e.kind) || e.owner != 0 { return false }
+    if !child(e.kind) || e.owner != 0 { return false }
     match e.link(PARENT) { .Some(id) => s.find(TODO, id) is .None, .None => true }
 }
 
@@ -103,7 +151,7 @@ fn Replica.relocate(mut r: Replica) {
     r.locals = Map.with_capacity<u64, u64>(r.state.all.len())
     for i in 0..r.state.all.len() {
         let e = r.state.all[i]
-        if e.local != 0 && e.kind <= TODO && is_known(e.kind) { r.locals.insert(e.local, i) }
+        if e.local != 0 && numbered(e.kind) && e.id != INBOX { r.locals.insert(e.local, i) }
     }
 }
 
@@ -117,7 +165,16 @@ priv fn Replica.place_sidebar(mut r: Replica, mut b: zonu.Book) {
     b.lists.retain { l => l.id == zonu.INBOX || r.stays(l.id) }
     for i in 0..r.state.all.len() {
         let kind = r.state.all[i].kind
-        if kind != FOLDER && kind != LIST || r.state.all[i].id == INBOX { continue }
+        if kind != FOLDER && kind != LIST { continue }
+        if r.state.all[i].id == INBOX {
+            if kind == LIST && b.list_ix(zonu.INBOX) is .Some(k) {
+                r.state.all[i].local = zonu.INBOX
+                r.state.all[i].shown = true
+                r.state.all[i].settle_all()
+                r.state.all[i].fill_list(mut b.lists[k])
+            }
+            continue
+        }
         let local = r.state.all[i].local
         if !r.state.all[i].is_alive() {
             r.state.all[i].shown = false
@@ -140,6 +197,7 @@ priv fn Replica.place_sidebar(mut r: Replica, mut b: zonu.Book) {
                 .None => b.lists.push(zonu.List { id: local, name: move name, folder })
             }
             r.state.all[i].settle_all()
+            if b.list_ix(local) is .Some(k) { r.state.all[i].fill_list(mut b.lists[k]) }
             if folder == 0 { r.state.all[i].settle(PARENT, .Some(.Null)) }
         }
         r.state.all[i].shown = true
@@ -218,9 +276,15 @@ priv fn Replica.fill(mut r: Replica, mut t: zonu.Todo, i: u64, minute: i64) {
     t.created = e.int(CREATED) ?? 0
     t.done_at = e.int(DONE_AT)
     t.due = e.int(DUE)
-    // Without a due date nothing can repeat, whatever two devices made of it together.
-    let repeat: Option<zonu.Repeat> = if e.value(REPEAT) is .Some(.B { data }) { repeat_of(data) } else { .None }
-    t.repeat = if t.due is .None { .None } else { repeat }
+    // Older plain repeats need a deadline. Templates and start-based rules do not.
+    t.repeat = e.visible_repeat()
+    if e.extended() {
+        t.when = e.read_json<Option<zonu.When>>(WHEN, .None)
+        t.changed = e.int(CHANGED)
+        t.canceled = if t.done_at is .Some(_) { e.mark(CANCELED) } else { .None }
+        t.fresh = e.mark(FRESH)
+        t.rule = e.rule(t.repeat)
+    }
     let remind = e.int(REMIND)
     if remind != t.remind {
         t.remind = remind
@@ -236,7 +300,9 @@ priv fn Replica.fill(mut r: Replica, mut t: zonu.Todo, i: u64, minute: i64) {
     r.state.all[i].settle_all()
     r.state.all[i].settle(PARENT, .Some(ref_value(.Some(list))))
     r.state.all[i].settle(REPEAT, .Some(move of_repeat))
+    if r.state.all[i].extended() { r.state.all[i].settle_status(t.done_at is .Some(_), t.repeat) }
     if !linked { r.state.all[i].settle(NEXT, .Some(.Null)) }
+    r.settle_todo(t)
 }
 
 /// Writes the subtasks, comments and files of a to-do. One that sync doesn't know stays at the end.
@@ -249,10 +315,11 @@ priv fn Replica.fill_kids(mut r: Replica, mut t: zonu.Todo, i: u64) {
         r.state.all[k].shown = shows
         if !shows { continue }
         r.state.all[k].settle_all()
+        if r.state.all[k].kind == STEP && !r.state.all[k].flag(STEP_DONE, false) { r.state.all[k].settle(CANCELED, .Some(flag(false))) }
         rows[(r.state.all[k].kind - STEP).to_u64()].push(k)
     }
     for row in mut rows { r.state.sort(mut row) }
-    let steps = [zonu.Step { id: r.state.all[k].local, title: r.state.all[k].shown_text(NAME), done: r.state.all[k].flag(STEP_DONE, false) } for k in rows[0]]
+    let steps = [zonu.Step { id: r.state.all[k].local, title: r.state.all[k].shown_text(NAME), done: r.state.all[k].flag(STEP_DONE, false), canceled: if r.state.all[k].flag(STEP_DONE, false) { r.state.all[k].mark(CANCELED) } else { .None } } for k in rows[0]]
     for s in move std.mem.take(mut t.steps) { if r.kid(i, STEP, s.id) is .None { steps.push(move s) } }
     t.steps = move steps
     let comments = [zonu.Comment { id: r.state.all[k].local, text: r.state.all[k].shown_text(NAME), at: r.state.all[k].int(COMMENT_AT) ?? 0 } for k in rows[1]]
@@ -327,7 +394,7 @@ priv fn Replica.line_up(mut r: Replica, mut b: zonu.Book, move new: Vec<zonu.Tod
 }
 
 /// How two to-dos of one list stand to each other, by their numbers in the book.
-priv fn Replica.after_in(r: Replica, x: u64, y: u64) -> Ordering {
+fn Replica.after_in(r: Replica, x: u64, y: u64) -> Ordering {
     match (r.locals.lookup(x), r.locals.lookup(y)) {
         (.Some(i), .Some(k)) => r.state.rank(i, k)
         _ => .Equal
@@ -337,11 +404,36 @@ priv fn Replica.after_in(r: Replica, x: u64, y: u64) -> Ordering {
 /// For a book that something else has written while `plan` was to come true. That is dropped, and what it had comes
 /// again. Only, a book with something from the plan in it, by its number and date, or by its name where there is no date,
 /// has the very same. Otherwise that would be sent as a second one.
-fn Replica.recall(mut r: Replica, plan: Replica, b: zonu.Book) {
+/// `seen` is a copy of the plan after it has looked at the book. A tag on something, a place in Today, a calendar or a
+/// member from a newer Zonu has no number, so only that tells whether the book has it. If it doesn't, then the plan never
+/// came true, and taking it over would look like somebody here had removed it. Settings and what is said about the Inbox
+/// need nothing: a book without them has just not set them yet, see `Replica.singleton`.
+fn Replica.recall(mut r: Replica, plan: Replica, seen: Replica, b: zonu.Book) {
     r.next_id = std.num.max(r.next_id, plan.next_id)
     r.clock = std.num.max(r.clock, plan.clock)
     if r.node == plan.node { r.issued = std.num.max(r.issued, plan.issued) }
     for f in b.folders { r.graft(plan, plan.knows(FOLDER, f.id, 0, f.name), f.name, .None) }
+    for t in b.tags { r.graft(plan, plan.knows(TAG_KIND, t.id, 0, t.name), t.name, .None) }
+    r.recall_items(plan, b)
+    if has_collections(b) {
+        let away = zonu.Book { trash: b.trash.clone(), templates: b.templates.clone() }
+        unpack(mut away)
+        r.recall_items(plan, away)
+    }
+    for k in 0..plan.state.all.len() {
+        let e = plan.state.all[k]
+        if e.kind < TAGGING || e.kind > EXTENSION || seen.state.all[k].seen != seen.turn { continue }
+        let home = plan.state.extension_owner(k)
+        if home is .Some(h) && plan.state.all[h].id != INBOX {
+            let there = r.state.find(plan.state.all[h].kind, plan.state.all[h].id)
+            if !(there is .Some(i) && r.state.all[i].shown) { continue }
+        }
+        r.graft(plan, .Some(k), "", .None)
+    }
+}
+
+priv fn Replica.recall_items(mut r: Replica, plan: Replica, b: zonu.Book) {
+    for h in b.headings { r.graft(plan, plan.knows(HEADING, h.id, 0, h.title), h.title, .None) }
     for l in b.lists { r.graft(plan, plan.knows(LIST, l.id, 0, l.name), l.name, .None) }
     for t in b.todos {
         let .Some(i) = plan.knows(TODO, t.id, t.created, t.title) else { continue }
@@ -358,15 +450,16 @@ fn Replica.recall(mut r: Replica, plan: Replica, b: zonu.Book) {
 /// `plan` is used up.
 fn Replica.excuse(mut r: Replica, mut plan: Replica, b: zonu.Book, now_ms: u64) needs { Vault } fails { NoVault, NoClock } {
     let book = b.clone()
-    let rows = Map.with_capacity<u64, u64>(b.todos.len())
-    for k in 0..b.todos.len() { rows.insert(b.todos[k].id, k) }
     let own = if plan.observe(mut book, now_ms)? { Option.Some(plan.last()) } else { Option<zonu.sync.Stamp>.None }
+    unpack(mut book)
+    let rows = Map.with_capacity<u64, u64>(book.todos.len())
+    for k in 0..book.todos.len() { rows.insert(book.todos[k].id, k) }
     for e in plan.state.all {
         let .Some(i) = r.state.find(e.kind, e.id) else { continue }
         if !r.state.all[i].shown { continue }
         if !e.shown {
             let k = e.slot(ALIVE)
-            if e.has(ALIVE) && own != .Some(e.regs[k].stamp) && !r.is_in(i, b, rows) {
+            if e.has(ALIVE) && own != .Some(e.regs[k].stamp) && !r.is_in(i, book, rows) {
                 r.state.all[i].keep_own(e.regs[k])
                 r.state.all[i].shown = false
                 r.state.all[i].fresh = true
@@ -429,6 +522,9 @@ priv fn Replica.is_in(r: Replica, i: u64, b: zonu.Book, rows: Map<u64, u64>) -> 
         FOLDER => b.folder_ix(e.local) is .Some(_)
         LIST => b.list_ix(e.local) is .Some(_)
         TODO => rows.contains(e.local)
+        TAG_KIND => b.tags.any({ t => t.id == e.local })
+        HEADING => b.headings.any({ h => h.id == e.local })
+        BOOK => true
         _ => {
             if e.owner == 0 { return false }
             let .Some(k) = rows.lookup(r.state.all[e.owner - 1].local) else { return false }
@@ -450,7 +546,8 @@ priv fn Replica.graft(mut r: Replica, plan: Replica, there: Option<u64>, name: s
     }
     let i = r.state.claim(e.kind, e.id)
     if r.state.all[i].shown { return }
-    if owner == 0 {
+    let has_number = numbered(e.kind) && e.id != INBOX
+    if owner == 0 && has_number {
         // A number belongs to one thing. Something deleted may still have this one.
         if r.locals.lookup(e.local) is .Some(other) && other != i {
             if r.state.all[other].shown { return }
@@ -469,7 +566,7 @@ priv fn Replica.graft(mut r: Replica, plan: Replica, there: Option<u64>, name: s
     r.state.all[i].shown = true
     r.state.all[i].fresh = false
     r.state.all[i].unsent = r.state.all[i].regs.any({ g => g.sent is .Pending })
-    if owner != 0 { r.state.all[owner - 1].kids.push(i) } else { r.locals.insert(e.local, i) }
+    if owner != 0 { r.state.all[owner - 1].kids.push(i) } else if has_number { r.locals.insert(e.local, i) }
 }
 
 /// Forgets which number is what, as if this device were new. The book and what sync knows are joined again by
@@ -486,4 +583,8 @@ pub fn Replica.part_all(mut r: Replica) {
         e.stirred = false
         for g in mut e.regs { g.base = .None }
     }
+}
+
+fn Entity.visible_repeat(e: Entity) -> Option<zonu.Repeat> {
+    if e.int(DUE) is .Some(_) || e.flag(MASTER, false) || e.flag(RULE, false) || !e.text(WHEN).is_empty() { e.repeat() } else { .None }
 }
