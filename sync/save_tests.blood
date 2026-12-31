@@ -1,4 +1,4 @@
-/// What must be on the disk, and when.
+/// What must be on the disk and when, and what the server refuses.
 namespace zonu.sync
 
 test "what somebody had typed before a crash is sent with the rest" {
@@ -49,5 +49,98 @@ test "one edit is saved once, sealed, before it is sent" {
         a.done(mut s)?
         b.done(mut s)?
         assert s.head == head + 1 && tell(a.book) == tell(b.book)
+    }
+}
+
+/// Like `Device.sync`, but every request whose method and path begin like this gets `answer`.
+fn Device.refused(mut d: Device, mut s: Server, what: str, answer: Answer) -> Step needs { std.sys.Fs, Vault } fails { std.Malformed } {
+    d.now += 60_000
+    let minute = d.minute()
+    provide { Folder(d.dir, minute) } {
+        let step = d.engine.look(mut d.book, .Ask, d.now, minute)
+        for _ in 0..50u64 {
+            if !(step is .On) { break }
+            let .Some(ask) = d.engine.ask(d.book) else { return .Trouble }
+            let got = if "${ask.method} ${ask.path}".starts_with(what) { Answer { status: answer.status, wait_s: answer.wait_s } } else { s.answer(ask)? }
+            step = d.engine.take(mut d.book, got, d.now, minute)
+        }
+        step
+    }
+}
+
+test "why a snapshot was refused, and how long to wait, is told" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 2)?
+        // The request, the first part or the last word. What may be better later is tried again, the rest isn't.
+        for what in ["PUT /v1/snapshots/", "POST /v1/snapshots/"] {
+            for (status, wait_s) in [(0u64, 0u64), (429, 39), (500, 0), (503, 7), (413, 0), (507, 0), (401, 0)] {
+                let _ = a.book.add(todo("$what $status"))
+                a.done(mut s)?
+                assert a.engine.publish()? is .On
+                assert a.refused(mut s, what, Answer { status, wait_s })? == .Later { status, wait_s }
+                assert a.engine.phase is .Pull && s.floor == 0
+                assert (a.engine.tried == a.engine.replica.cursor) == (status == 413 || status == 507 || status == 401)
+                // Everything else goes on.
+                b.done(mut s)?
+                assert b.has("$what $status")
+            }
+        }
+        // Another one was quicker: that is looked into at once.
+        for status in [409u64, 412] {
+            assert a.engine.publish()? is .On
+            assert a.refused(mut s, "PUT /v1/snapshots/", Answer { status })? is .Done
+        }
+    }
+}
+
+test "a full server that also refuses the snapshot for now is asked again" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 2)?
+        s.room = s.log.len()
+        let _ = b.book.add(todo("new"))
+        assert b.refused(mut s, "PUT /v1/snapshots/", Answer { status: 429, wait_s: 39 })? == .Later { status: 429, wait_s: 39 }
+        assert b.engine.replica.has_more()
+        let _ = b.book.add(todo("more"))
+        assert b.refused(mut s, "PUT /v1/snapshots/", Answer { status: 507 })? is .Full
+        s.room = 9
+        b.done(mut s)?
+        a.done(mut s)?
+        assert a.has("new") && a.has("more")
+    }
+}
+
+test "a full server gets its snapshot after the wait" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 2)?
+        s.room = s.log.len()
+        let _ = b.book.add(todo("new"))
+        assert b.refused(mut s, "PUT /v1/snapshots/", Answer { status: 429, wait_s: 39 })? is .Later { .. }
+        b.done(mut s)?
+        a.done(mut s)?
+        assert a.has("new") && s.floor > 0
+    }
+}
+
+test "a record that the server has under the same id is told, and goes out as a new one" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 1)?
+        let _ = a.book.add(todo("new"))
+        let head = s.head
+        let was = provide { Folder(a.dir, 0) } {
+            assert a.engine.look(mut a.book, .Ask, a.now, 0) is .On && a.engine.ask(a.book) is .Some(_)
+            let id = a.engine.replica.flight[0].id
+            assert a.engine.take(mut a.book, Answer { status: 422 }, a.now, 0) == .Later { status: 422, wait_s: 0 }
+            id
+        }
+        assert s.head == head && a.engine.replica.has_more()
+        // Once is enough: if that happens again and again, making new ones is no help.
+        assert a.refused(mut s, "POST /v1/sync", Answer { status: 422 })? == .Later { status: 422, wait_s: 0 }
+        a.done(mut s)?
+        b.done(mut s)?
+        assert s.head == head + 1 && b.has("new") && !s.receipts.contains(was)
     }
 }

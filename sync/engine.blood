@@ -30,7 +30,8 @@ pub enum Step {
     On
     /// This device and the server have the same.
     Done
-    /// The server couldn't be reached or has too much to do. Nothing is lost, and it is worth trying again.
+    /// The server couldn't be reached or didn't do it. Nothing is lost. If `is_passing(status)`, it is worth trying
+    /// again, but not before `wait_s`. Anything else was refused for good, and somebody should hear of it.
     Later { status: u64, wait_s: u64 }
     /// The file with the to-dos was changed while sync didn't look, by something or somebody. So many to-dos, lists and
     /// folders are new, different or missing in it. Nothing happens until somebody has decided, see `Choice`.
@@ -350,11 +351,11 @@ priv fn Engine.digest(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
     if e.phase is .Pull {
         // It knows less than this device has seen from it.
         if answer.status == 409 { return e.rejoin(answer) }
-        // Another record goes by the same id, so what was sent never arrived. It is sent as a new one.
+        // Another record goes by the same id, so what was sent never arrived. It will be sent as a new one. But that
+        // never happens by chance, so somebody should hear of it.
         if answer.status == 422 && !e.again {
             e.again = true
             e.replica.reseal()
-            return .On
         }
         if answer.status == 507 && !e.full {
             e.full = true
@@ -374,15 +375,25 @@ priv fn Engine.digest(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
         return e.fetched(mut b, answer.body, now_ms)?
     }
     if !is_fine {
-        // Another device was quicker, or this is no time for it. The changes themselves are all there.
+        // The changes themselves are all there. What they were to make room for still waits.
         e.phase = .Pull
+        let was_full = std.mem.replace(mut e.full, false)
+        if is_passing(answer.status) {
+            e.relieved = false
+            return .Later { status: answer.status, wait_s: answer.wait_s }
+        }
+        // The same again would be refused again.
         e.tried = e.replica.cursor
-        if e.full { e.full = false; return .Full }
-        // The other one's has to be looked into.
-        return if answer.status == 409 || answer.status == 412 { .On } else { .Done }
+        if was_full { return .Full }
+        // Another device was quicker, and its snapshot has to be looked into.
+        if answer.status == 409 || answer.status == 412 { return .On }
+        return .Later { status: answer.status, wait_s: answer.wait_s }
     }
     e.stored()
 }
+
+/// Whether the same request may do better in a while. A server without room (507) doesn't get any from waiting.
+fn is_passing(status: u64) -> bool { status == 0 || status == 429 || status >= 500 && status != 507 }
 
 /// Begins from the start with the server. One that asks for that again and again is broken.
 priv fn Engine.rejoin(mut e: Engine, answer: Answer) -> Step {
