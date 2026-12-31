@@ -22,6 +22,20 @@ pub extern service Events {
     fn finish() = "zonu_events_finish"
 }
 
+/// What taking entries over needs of the Mac. A test puts something else in its place.
+service Outbox {
+    /// Whether they may be deleted from Reminders, asked once.
+    fn confirm(l: zonu.Lang, app: str) -> bool
+    fn keep(record: Record)
+    fn remove(taking: Vec<Taking>)
+}
+
+layer Mac: Outbox needs { Events, zonu.restore.Dialog } {
+    fn confirm(l: zonu.Lang, app: str) -> bool { zonu.restore.ask(l, zonu.restore.Question { title: l.take_ask(), detail: l.take_what(app), yes: l.take_yes() }, []) is .Some(_) }
+    fn keep(record: Record) { Events.save(std.bytes.of_str(std.json.encode(record))) }
+    fn remove(taking: Vec<Taking>) { Events.remove(std.bytes.of_str(std.json.encode(taking))) }
+}
+
 pub struct Desk {
     priv on: bool = false
     priv want: Want = Want {}
@@ -68,28 +82,27 @@ priv fn Desk.removed(mut d: Desk, mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>,
 }
 
 /// Saves the to-dos first. Until that has worked nothing has changed, here or in Reminders.
-priv fn Desk.take_over(mut d: Desk, mut a: zonu.App, home: zonu.store.Home, ids: Vec<str>) -> bool needs { Events, zonu.restore.Dialog, std.sys.Fs, std.os.Libc } {
-    let entries = [e.clone() for e in a.feed.entries if ids.contains(e.id) && !d.record.holds(e)]
+fn take_over(mut record: Record, mut a: zonu.App, home: zonu.store.Home, ids: Vec<str>) -> bool needs { Outbox, std.sys.Fs, std.os.Libc } {
+    let entries = [e.clone() for e in a.feed.entries if ids.contains(e.id) && !record.holds(e)]
     if entries.is_empty() { return false }
-    let l = a.lang
-    if !d.record.warned {
-        if zonu.restore.ask(l, zonu.restore.Question { title: l.take_ask(), detail: l.take_what(a.channel.name()), yes: l.take_yes() }, []) is .None { return false }
-        d.record.warned = true
+    if !record.warned {
+        if !Outbox.confirm(a.lang, a.channel.name()) { return false }
+        record.warned = true
     }
-    let next = zonu.events.take(a.book, entries, a.minute, l)
+    let next = zonu.events.take(a.book, entries, a.minute, a.lang)
     // Known before the book is saved: if Zonu ends in between, the next start sees which of the two happened.
-    d.record.taking.append_move([x.clone() for x in next.taking])
-    d.keep()
+    record.taking.append_move([x.clone() for x in next.taking])
+    Outbox.keep(record)
     if (try home.save(next.book, true)).is_err() {
-        d.record.taking.retain { x => !next.taking.any({ y => y == x }) }
-        d.keep()
+        record.taking.retain { x => !next.taking.any({ y => y == x }) }
+        Outbox.keep(record)
         // Perhaps it did get to the disk. What is on screen is saved again, and that says what is wrong.
         a.dirty = true
         return false
     }
-    let gone = std.json.encode(next.taking)
+    let gone = [x.clone() for x in next.taking]
     a.take_in(move next)
-    Events.remove(std.bytes.of_str(gone))
+    Outbox.remove(gone)
     true
 }
 
@@ -181,7 +194,7 @@ needs { ui.WindowHost, Events, zonu.restore.Dialog, ui.desktop.Host, std.sys.Fs,
             .Show { day } => Events.show(day)
             .Take { ids } => {
                 // An unsaved change is saved in the same turn, just before. If that failed, the window says so already.
-                if ready && !a.dirty && d.take_over(mut a, home, ids) { changed = true }
+                if ready && !a.dirty && (provide { Mac } { take_over(mut d.record, mut a, home, ids) }) { changed = true }
                 r.invalidate_all()
                 r.wake_now()
             }

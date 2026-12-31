@@ -46,6 +46,12 @@ pub enum Popup {
     Badges
     /// The lists of Reminders, in the same window. See core/events.blood.
     RemindLists
+    /// When finished things go to the Logbook, in the window with the settings.
+    LogWhen
+    /// What something in the Trash says, to read only.
+    Trashed { id: u64 }
+    /// Whether to empty the Trash, or with `App.erasing` what of it.
+    EmptyTrash
     EditList
     Step { id: u64, x: f32, y: f32 }
     EditFolder { id: u64 }
@@ -190,6 +196,8 @@ pub struct App {
     /// First day of the month the calendar shows.
     pub month: i64 = 0
     pub drag: Option<zonu.Drag> = .None
+    /// What was in the Trash when it was asked whether to empty it. Only that goes.
+    pub erasing: Vec<u64> = []
     pub note: zonu.note.Editor = zonu.note.Editor.new()
     /// The list or folder being moved in the sidebar.
     pub carry: Option<zonu.Carry> = .None
@@ -452,6 +460,8 @@ pub enum Msg {
 
     Bar { act: zonu.BarAct }
     Window { open: bool }
+    /// The Logbook, the Trash and canceling: core/logbook.blood.
+    Log { act: zonu.LogAct }
 }
 
 pub fn add_field() -> ui.Id { ui.key("root").child("frame").child("main").child("page").child("add").child("bar").child("field") }
@@ -460,7 +470,7 @@ pub fn search_field() -> ui.Id { ui.key("root").child("bar").child("tools").chil
 /// Where the rows of the place on screen are drawn, and one of them. Each place is a page of its own.
 pub fn App.rows_id(a: zonu.App) -> ui.Id { ui.key("root").child("frame").child("main").child("page").child("place").index(a.place_key()).child("rows") }
 pub fn App.row_id(a: zonu.App, id: u64) -> ui.Id {
-    a.rows_id().child(if a.place is .Trash && a.query.is_empty() { "entry" } else { "todo" }).index(id)
+    a.rows_id().child(if a.in_trash() { "entry" } else { "todo" }).index(id)
 }
 pub fn App.place_key(a: zonu.App) -> u64 {
     if !a.query.is_empty() { return 1 }
@@ -494,8 +504,6 @@ pub struct Section {
     pub to: Option<zonu.Place> = .None
 }
 
-/// Shown as still open: not done, or done so recently that the tick is still being enjoyed.
-pub fn Todo.is_open(t: zonu.Todo, lingering: Set<u64>) -> bool { !t.is_done() || lingering.contains(t.id) }
 
 /// Every row on screen from top to bottom.
 pub fn App.visible(a: zonu.App) -> Vec<u64> {
@@ -671,7 +679,7 @@ priv fn App.respond(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.
     }
     a.picks_day = a.today
     let follow = !a.focused_row.is_none() && zonu.rows.may_remove(msg)
-    let rows = if a.cursor == 0 && !follow { [] } else { a.visible() }
+    let rows = if a.cursor == 0 && !follow { [] } else { a.entries() }
     let before: zonu.Popup = if !(a.popup is .None) && zonu.dismisses_sheet(msg) { a.popup } else { .None }
     let cancelled = msg is .Escape | .Popup { to: .None }
     a.watch_inbox()
@@ -705,6 +713,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
     match move msg {
         .Tick => {
             for title in a.ring_due() { a.say(a.lang.said_reminder(title), .None, mut cmds) }
+            a.log_yesterday()
         }
         .Notice { id, at, created, act } => {
             if !a.is_noticed(id, at, created) { return }
@@ -1068,14 +1077,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .ListSave => a.save_list()
         .ListDelete { id } => {
             a.popup = .None
-            let gone = a.book.remove_list(id)
-            if move gone is .Some(r) {
-                if (a.place == .List { id }) { a.go(.List { id: zonu.INBOX }) }
-                if a.book.todo_ix(a.open) is .None { a.show(0) }
-                a.dirty = true
-                a.hear(.Removed)
-                a.say(a.lang.said_deleted_list(r.label, r.todos.len()), .Some(move r), mut cmds)
-            }
+            a.report(a.trash_project(id), mut cmds)
         }
         .DuplicateList { id } => zonu.share.duplicate(mut a, id, mut cmds)
         .ListNudge { id, down } => {
@@ -1147,5 +1149,6 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             a.window = open
             a.want_front = open
         }
+        .Log { act } => a.report(a.log_act(act), mut cmds)
     }
 }

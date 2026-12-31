@@ -21,6 +21,7 @@ Scripts can use either language for Inbox (Eingang), Today (Heute), Upcoming (Ge
 Anytime (Jederzeit), Someday (Irgendwann), Logbook (Logbuch), Trash (Papierkorb) and
 Starred (Mit Stern). Each list returns its to-dos in page order. Older scripts can still use
 Week, Woche or Demnächst for Upcoming, All or Alle for Anytime and Completed or Erledigt for Logbook.
+A finished project in the Logbook is one of its `projects`, not of its `to dos`.
 With no to-do selected in a project, the selection includes the project itself.
 
 Keep the reference returned by `make` or use `to do id "42"` with an ID from this book.

@@ -1,0 +1,71 @@
+namespace zonu.events_tests
+
+const TODAY: i64 = 20000
+const NOW: i64 = 20000 * 1440 + 600
+
+fn entry(id: str, title: str) -> zonu.events.Entry { zonu.events.Entry { id: id.clone(), title: title.clone(), stamp: "s-$id", created: .Some(NOW - 500) } }
+
+fn offered(b: zonu.Book, move entries: Vec<zonu.events.Entry>) -> zonu.App {
+    let a = zonu.App { book: b.clone(), today: TODAY, minute: NOW }
+    a.heard(zonu.events.Told { kind: "now", from: TODAY, reminder_access: 2, entries: move entries }, zonu.events.Record {})
+    a
+}
+
+/// Notes in `dir` what would have been asked, remembered and deleted, and what stood in Zonu's own file at that moment.
+layer Pretend(dir: str, yes: bool): zonu.events.Outbox needs { std.sys.Fs } {
+    fn confirm(l: zonu.Lang, app: str) -> bool {
+        note("$dir/asked", l.take_what(app))
+        yes
+    }
+    fn keep(record: zonu.events.Record) { note("$dir/record", std.json.encode(record)) }
+    fn remove(taking: Vec<zonu.events.Taking>) {
+        note("$dir/deleted", std.json.encode(taking))
+        note("$dir/by-then", (try std.sys.Fs.read_text("$dir/zonu.json")).ok() ?? "")
+    }
+}
+
+/// Saving the book ends with a full disk.
+layer Full: std.sys.Fs needs { std.sys.Fs } {
+    fn write(path: str, bytes: Vec<u8>) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSPC, path) }
+    ..
+}
+
+fn note(path: str, text: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.write_atomic(path, text) }
+
+test "the to-do is on the disk before its entry goes, and without that nothing goes" {
+    provide { std.sys.Host, std.os.Libc } {
+        let t = std.r#test.TempDir.with_prefix("zonu-events")?
+        defer std.r#test.TempDir.close(move t)?
+        let dir = t.path()
+        let h = zonu.store.Home.enter(.Stable, dir)?
+        defer zonu.store.Home.leave(move h)
+        let a = offered(zonu.Book.new(), move [entry("a", "Milk tomorrow"), entry("b", "Bread")])
+        h.save(a.book, true)?
+        let was = a.book.clone()
+        let record = zonu.events.Record {}
+        // The first time it has to be said that entries are deleted, and Cancel leaves all as it is.
+        provide { Pretend(dir, false) } { assert !zonu.events.take_over(mut record, mut a, h, ["a"]) }
+        assert std.sys.Fs.read_text("$dir/asked")?.contains("deleted from Reminders") && !record.warned
+        assert a.book == was && a.feed.entries.len() == 2 && !std.sys.Fs.exists("$dir/deleted")?
+        provide { Pretend(dir, true) } {
+            // A full disk. The attempt that failed leaves no trace, and the entries are still on offer.
+            provide { Full } { assert !zonu.events.take_over(mut record, mut a, h, ["a"]) }
+            assert a.book == was && a.dirty && a.feed.entries.len() == 2 && record.taking.is_empty()
+            assert !std.sys.Fs.exists("$dir/deleted")?
+            a.dirty = false
+            std.sys.Fs.remove("$dir/asked")?
+            assert zonu.events.take_over(mut record, mut a, h, ["a"])
+            assert !std.sys.Fs.exists("$dir/asked")?
+        }
+        assert std.sys.Fs.read_text("$dir/deleted")?.contains("\"a\"") && std.sys.Fs.read_text("$dir/by-then")?.contains("Milk tomorrow")
+        // Taken literally, once, and with no way back that would lose it.
+        assert a.book.todos.len() == 1 && a.book.todos[0].title == "Milk tomorrow" && a.book.todos[0].due is .None
+        assert a.toast is .None && a.quiet is .None && [e.id.clone() for e in a.feed.entries] == ["b"]
+        provide { Pretend(dir, true) } { assert !zonu.events.take_over(mut record, mut a, h, ["a"]) }
+        // Until Reminders has deleted it, it isn't offered again, unless it says something else by now.
+        a.heard(zonu.events.Told { kind: "now", from: TODAY, reminder_access: 2, entries: [entry("a", "Milk tomorrow"), entry("b", "Bread")] }, record)
+        assert [e.id.clone() for e in a.feed.entries] == ["b"]
+        a.heard(zonu.events.Told { kind: "now", from: TODAY, reminder_access: 2, entries: [zonu.events.Entry { stamp: "new", ..entry("a", "Milk and eggs") }] }, record)
+        assert a.feed.entries.len() == 1
+    }
+}

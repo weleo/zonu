@@ -1,0 +1,112 @@
+namespace zonu.events
+
+const TODAY: i64 = 20000
+const NOW: i64 = 20000 * 1440 + 600
+
+fn one(id: str, from: i64, to: i64, all_day: bool = false) -> Event { Event { id: id.clone(), title: id.clone(), from, to, all_day } }
+
+fn on(f: Feed, day: i64) -> Vec<str> {
+    let (from, to) = f.on(day)
+    [f.events[x.event].title.clone() for x in f.lines.view_of()[from..to]]
+}
+
+test "events stand on each of their days, whole days first, and one that ends at midnight not on the next" {
+    let day = TODAY * 1440
+    let events: Vec<Event> = [
+        one("late", day + 1200, day + 1440), one("early", day + 540, day + 600), one("also early", day + 540, day + 541)
+        one("trip", day - 3000, day + 2 * 1440 + 300), one("holiday", day, day + 1439, true), one("moment", day + 1440, day + 1440)
+        Event { declined: true, ..one("no thanks", day, day + 60) }, one("gone", day - 1440, day), one("far", day + 9 * 1440, day + 9 * 1440 + 60)
+    ]
+    let f = Feed { lines: lines(events, TODAY), events: move events }
+    assert on(f, TODAY) == ["holiday", "trip", "also early", "early", "late"]
+    assert on(f, TODAY + 1) == ["trip", "moment"] && on(f, TODAY + 2) == ["trip"] && on(f, TODAY + 3).is_empty()
+    assert on(f, TODAY - 1).is_empty() && on(f, TODAY + 9).is_empty()
+    let keys = Set.new<u64>()
+    for x in f.lines { assert keys.insert(x.key) }
+}
+
+test "nothing is offered that would lose something" {
+    let good = Entry { id: "a", title: "Milk", stamp: "s" }
+    assert good.fits()
+    for bad in [
+        Entry { place: true, ..good.clone() }, Entry { repeats: true, ..good.clone() }, Entry { people: true, ..good.clone() }
+        Entry { link: true, ..good.clone() }, Entry { done: .Some(1), ..good.clone() }, Entry { stamp: "", ..good.clone() }
+    ] { assert !bad.fits() }
+}
+
+test "an entry keeps its words, its day and all its times" {
+    let t = Entry { id: "a", title: "Call\u{202e} Ana tomorrow #home", note: "zonu:///add\nsecond line", due: .Some(NOW + 1500), timed: true, alarms: [NOW + 1440], stamp: "s" }.todo(.En, NOW)
+    assert t.title.ends_with("Ana tomorrow #home") && t.due is .None && t.when == .Some(.Day { day: TODAY + 1 }) && t.remind == .Some(NOW + 1440)
+    assert t.note.starts_with("zonu:///add\nsecond line\n\nReminder: ") && t.note.ends_with("11:00")
+    let old = Entry { id: "a", title: "", due: .Some(NOW - 1440), timed: true, stamp: "s" }.todo(.En, NOW)
+    assert old.reminded && old.title == "Untitled"
+}
+
+test "one with a date leaves the Inbox, and what a start finds unsaved is offered again" {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = true
+    let entries = [Entry { id: "a", title: "One", stamp: "1" }, Entry { id: "b", title: "Two", stamp: "2", due: .Some(TODAY * 1440) }, Entry { id: "c", title: "Three", stamp: "3" }]
+    let next = take(b, entries, NOW, .En)
+    assert b.todos.is_empty() && [t.title.clone() for t in next.book.todos] == ["One", "Two", "Three"]
+    let a = zonu.App { book: move b, today: TODAY, minute: NOW }
+    let record = Record { warned: true, taking: [x.clone() for x in next.taking] }
+    // Zonu ended before the book was saved.
+    let lost = record.clone()
+    lost.settle(a.book)
+    assert lost.taking.is_empty() && lost.warned
+    a.take_in(move next)
+    assert a.departed.len() == 1 && a.book.todos[1].list != zonu.INBOX && a.book.todos[0].list == zonu.INBOX
+    // It ended after that, before Reminders had deleted them. Changing or trashing a to-do makes no difference.
+    a.book.todos[0].title = "Changed"
+    record.settle(a.book)
+    assert record.taking.len() == 3
+    let id = a.book.todos[1].id
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    a.update(.Delete { id }, mut cmds)
+    assert a.book.trash.todos.len() == 1
+    record.settle(a.book)
+    assert record.taking.len() == 3
+    assert a.book.put_back_from_trash(id, NOW, .En) is .In { .. }
+    record.settle(a.book)
+    assert record.taking.len() == 3 && [t.id for t in a.book.todos if t.title == "Two"].len() == 1
+    for x in record.taking { assert record.holds(Entry { id: x.entry.clone(), stamp: x.stamp.clone() }) }
+}
+
+test "everything in Reminders comes as one import that can be undone" {
+    let a = zonu.App { book: zonu.Book.new(), today: TODAY, minute: NOW }
+    a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Mine" })
+    let was = [x.clone() for x in a.book.todos]
+    let told = Told {
+        lists: [Source { id: "l", title: "Shopping" }, Source { id: "m", title: "Empty" }]
+        entries: [
+            Entry { id: "a", list: "l", title: "Milk", repeats: true, due: .Some(NOW + 1440), timed: true, stamp: "s" }
+            Entry { id: "b", list: "l", title: "Bread", done: .Some(NOW - 90), stamp: "s" }
+        ]
+    }
+    assert told.left_out() == 1
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    a.update(.Exchange { act: .Take { found: [library(told, zonu.import.Here { lang: .En, now: a.now() })?] } }, mut cmds)
+    assert a.book.todos.len() == 3 && a.book.lists.any({ x => x.name == "Shopping" }) && !a.book.lists.any({ x => x.name == "Empty" })
+    let .Some(i) = a.book.todos.find_index({ x => x.title == "Milk" }) else { assert false; return }
+    assert a.book.todos[i].when == .Some(.Day { day: TODAY + 1 }) && a.book.todos[i].remind == .Some(NOW + 1440) && a.book.todos[i].repeat is .None
+    assert a.book.todos.any({ x => x.title == "Bread" && x.done_at == .Some(NOW - 90) })
+    a.update(.Undo, mut cmds)
+    assert a.book.todos == was && !a.book.lists.any({ x => x.name == "Shopping" })
+}
+
+test "Reminders can't bring more than a file may" {
+    let here = zonu.import.Here { lang: .En, now: zonu.dates.Now { minute: NOW } }
+    assert (try library(Told {}, here)) is .Err(.Empty)
+    let told = Told { lists: [Source { id: "$i", title: "x" } for i in 0..zonu.import.MOST_LISTS + 1] }
+    assert (try library(told, here)) is .Err(.Many)
+    told = Told { lists: [Source { id: "l", title: "x" }], entries: [Entry { id: "$i", list: "l", title: "x", stamp: "s" } for i in 0..zonu.import.MOST_TODOS + 1] }
+    assert (try library(told, here)) is .Err(.Many)
+}
+
+test "the Dock counts what the Inbox offers only together with the Inbox" {
+    let a = zonu.App { book: zonu.Book.new(), today: TODAY, minute: NOW }
+    a.heard(Told { from: TODAY, reminder_access: 2, entries: [Entry { id: "a", title: "x", stamp: "s" }], events: [one("e", NOW, NOW + 60)] }, Record {})
+    assert a.badge() == 0
+    a.book.prefs.badge = .TodayAndInbox
+    assert a.badge() == 1
+}
