@@ -412,7 +412,6 @@ uint64_t zonu_script_take(uint8_t *out, size_t room) {
 // This menu is opt-in. Only a user action runs a script. Script paths are
 // never supplied by Apple events, URLs or a restored book.
 // TODO(sandbox): use NSApplicationScriptsDirectory for sandboxed builds.
-// Autofill from another app also waits for outbound Automation entitlements.
 static BOOL owned(NSURL *url, BOOL directory) {
     struct stat st;
     return lstat(url.fileSystemRepresentation, &st) == 0 && st.st_uid == getuid() &&

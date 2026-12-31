@@ -181,7 +181,7 @@ Everything is an *entity*: a kind, a 16-byte id and numbered fields. Three field
 | 6 file | 4 name, 5 path | to-do |
 | 7 tag | name and shortcut | tag or none |
 | 8 heading | title and archive time | list |
-| 9 book | Today and Logbook dates, Reminders list and the seven preferences added after 0.3.0 | none |
+| 9 book | Today and Logbook dates, Reminders list and the preferences added after 0.3.0 | none |
 | 10 tag assignment | kind of owner, tag | folder, list or to-do |
 | 11 place in Today | kind of owner | list or to-do |
 | 12 calendar | identifier | none |
@@ -300,6 +300,8 @@ The other way round, with the Trash emptied last, "Garden" is gone, also if it w
 ### Fields that are one answer
 
 Done and canceled exclude each other, so whoever changes one writes both. The later answer then wins as a whole, also in a subtask.
+A new finish time or reopening also writes the pending mark on a to-do or project. Logging can clear that mark
+independently, without changing the finish time or undoing a cancellation from another device.
 
 A repeat rule is one answer too, together with the next day of its template. Whoever changes a part writes all of it, so two
 devices never make a rule together that nobody chose:
@@ -420,7 +422,7 @@ The id can also come up a second time: tick off, delete the next one, reopen, ta
 next one then comes back to life. The device writes its fields anew, as for any new one, and marks every subtask, comment and
 file it knows of and that isn't in the new copy as deleted. Otherwise the subtask would be back too.
 
-**Three fields are never written for such a next one: `done at`, `canceled` and `next`**, neither the first time nor when the id comes up again.
+Making a successor leaves **`done_at`, `canceled`, `pending` and `next`** alone, both the first time and when the id comes up again.
 Missing already means "open" and "none". Another device may be further along, and this one can't know:
 
 | Mac (offline) | iPhone | Everyone ends up with |

@@ -36,7 +36,7 @@ const MASTER: u32 = 32
 const NEXT_DAY: u32 = 33
 const WRAPPER: u32 = 34
 const MORE: u32 = 35
-/// 36 belongs to `pending`.
+const PENDING: u32 = 36
 const MADE_FOR: u32 = 37
 
 // One book, even if the devices first wrote to it offline.
@@ -53,6 +53,8 @@ const NEXT_STEPS: u32 = 14
 const PREFS_MORE: u32 = 15
 const TRASH_MORE: u32 = 16
 const TEMPLATES_MORE: u32 = 17
+const SOMEDAY_SHUT: u32 = 18
+const QUICK_TODAY: u32 = 19
 
 fn child(kind: u8) -> bool { kind >= STEP && kind <= FILE }
 fn numbered(kind: u8) -> bool { kind >= FOLDER && kind <= TODO || kind == TAG_KIND || kind == HEADING }
@@ -66,7 +68,7 @@ fn extra_shape(kind: u8, no: u32) -> Shape {
     if kind == TODO || kind == LIST {
         match no {
             WHEN | DAYS | FROM | ENDS | SETS => return .Text
-            CANCELED | RULE | PAUSED | MASTER => return .Bool
+            CANCELED | RULE | PAUSED | MASTER | PENDING => return .Bool
             CHANGED | MOVED | TRASHED | NEXT_DAY | MADE_FOR => return .IntOrNull
             TEMPLATE => return .RefOrNull
             _ => ()
@@ -79,6 +81,7 @@ fn extra_shape(kind: u8, no: u32) -> Shape {
         (LIST, LOOSE | REMINDED) | (TODO, FRESH) | (STEP, CANCELED) => .Bool
         (TODO, UNDER) | (TAGGING, TARGET) => .RefOrNull
         (TAGGING | TODAY, OWNER_KIND) => .Int
+        (BOOK, SOMEDAY_SHUT | QUICK_TODAY) => .Text
         (BOOK, _) => if no >= REMINDERS && no <= NEXT_STEPS { .Text } else { .Unknown }
         _ => .Unknown
     }
@@ -140,7 +143,10 @@ fn Entity.repeat(e: Entity) -> Option<zonu.Repeat> {
 
 /// Suppress impossible combinations in the book without stamping them as local edits.
 fn Entity.settle_status(mut e: Entity, done: bool, repeat: Option<zonu.Repeat>) {
-    if !done { e.settle(CANCELED, .Some(flag(false))) }
+    if !done {
+        e.settle(CANCELED, .Some(flag(false)))
+        e.settle(PENDING, .Some(flag(false)))
+    }
     if repeat is .None || !e.flag(RULE, false) {
         for no in RULE..MOVED + 1 { e.settle(no, .Some(blank(e.kind, no))) }
     }
@@ -154,12 +160,16 @@ fn Entity.wrote(e: Entity, no: u32, p: Pen) -> bool {
 
 /// When it was finished and whether it was canceled is one answer. So whoever gives one half gives the other, too. Or
 /// ticking it off here and canceling it elsewhere would mix, and a cancel that is hidden while it is open would come back.
-fn Entity.hold_state(mut e: Entity, done_at: Option<i64>, canceled: bool, mut p: Pen) {
+fn Entity.hold_state(mut e: Entity, done_at: Option<i64>, cancel: Option<zonu.Mark>, wait: Option<zonu.Mark>, mut p: Pen) {
+    let (canceled, pending) = (cancel is .Some(_), wait is .Some(_))
     e.hold_maybe(DONE_AT, done_at, mut p)
     e.hold_flag(CANCELED, canceled, mut p)
-    // Nobody else can know a new one yet, and what a next one was made as leaves both alone.
+    e.hold_flag(PENDING, pending, mut p)
+    // Nobody else can know a new one yet, and making a repeat successor leaves its finish alone.
     if e.anew || !e.has(CANCELED) && e.wrote(ALIVE, p) { return }
     let (when, how) = (e.wrote(DONE_AT, p), e.wrote(CANCELED, p))
+    // A new finish or reopening replaces the old finish's mark. Logging alone only writes the mark.
+    if when && !e.wrote(PENDING, p) { e.write(PENDING, flag(pending), mut p) }
     if when && !how { e.write(CANCELED, flag(canceled), mut p) }
     if how && !when { e.write(DONE_AT, match done_at { .Some(n) => zonu.sync.Value.I { n }, .None => zonu.sync.Value.Null }, mut p) }
 }
@@ -187,7 +197,7 @@ fn Entity.hold_series(mut e: Entity, x: Option<zonu.Repeat>, mut p: Pen) {
 
 fn Entity.hold_list(mut e: Entity, l: zonu.List, template: Option<zonu.sync.Id>, mut p: Pen) {
     e.hold_maybe(CREATED, l.created, mut p)
-    e.hold_state(l.done_at, l.canceled is .Some(_), mut p)
+    e.hold_state(l.done_at, l.canceled, l.pending, mut p)
     e.hold_maybe(DUE, l.due, mut p)
     e.hold_series(l.repeat, mut p)
     e.hold_maybe(REMIND, l.remind, mut p)
@@ -211,6 +221,7 @@ fn Entity.fill_list(mut e: Entity, mut l: zonu.List) {
     l.note = e.shown_text(NOTE)
     l.when = e.read_json<Option<zonu.When>>(WHEN, .None)
     l.canceled = if l.done_at is .Some(_) { e.mark(CANCELED) } else { .None }
+    l.pending = if l.done_at is .Some(_) { e.mark(PENDING) } else { .None }
     l.changed = e.int(CHANGED)
     l.loose = e.mark(LOOSE)
     l.reminded = e.mark(REMINDED)
@@ -235,7 +246,8 @@ fn Replica.hold_book(mut r: Replica, b: zonu.Book, mut p: Pen) {
     let x = b.prefs
     if b.seen_day is .None && b.logged is .None && b.reminders is .None && b.more is .None && b.prefs_more is .None &&
         b.trash.more is .None && b.templates.more is .None && x.log is .AtOnce && x.group_today && x.badge is .Today &&
-        x.theme is .System && x.text_size == 0 && x.week_start is .None && x.next_steps == 0 && r.state.find(BOOK, INBOX) is .None { return }
+        x.theme is .System && x.text_size == 0 && x.week_start is .None && x.next_steps == 0 && !x.someday_shut && !x.quick_today &&
+        r.state.find(BOOK, INBOX) is .None { return }
     let i = r.singleton(BOOK, mut p)
     r.state.all[i].hold_maybe(SEEN_DAY, b.seen_day, mut p)
     r.state.all[i].hold_maybe(LOGGED, b.logged, mut p)
@@ -247,6 +259,8 @@ fn Replica.hold_book(mut r: Replica, b: zonu.Book, mut p: Pen) {
     r.state.all[i].hold_json(TEXT_SIZE, x.text_size, 0, mut p)
     r.state.all[i].hold_json(WEEK_START, x.week_start, .None, mut p)
     r.state.all[i].hold_json(NEXT_STEPS, x.next_steps, 0, mut p)
+    r.state.all[i].hold_json(SOMEDAY_SHUT, x.someday_shut, false, mut p)
+    r.state.all[i].hold_json(QUICK_TODAY, x.quick_today, false, mut p)
     if b.prefs_more is .Some(m) { r.hold_members(i, PREFS_MORE, m.text, mut p) }
     r.hold_more(i, b.trash.more, mut p, TRASH_MORE)
     r.hold_more(i, b.templates.more, mut p, TEMPLATES_MORE)
@@ -264,6 +278,8 @@ fn Entity.fill_book(mut e: Entity, mut b: zonu.Book) {
     b.prefs.text_size = e.read_json<i64>(TEXT_SIZE, 0)
     b.prefs.week_start = e.read_json<Option<u8>>(WEEK_START, .None)
     b.prefs.next_steps = e.read_json<u64>(NEXT_STEPS, 0)
+    b.prefs.someday_shut = e.read_json<bool>(SOMEDAY_SHUT, false)
+    b.prefs.quick_today = e.read_json<bool>(QUICK_TODAY, false)
     e.local = zonu.INBOX
     e.shown = true
     e.settle_all()
