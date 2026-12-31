@@ -18,6 +18,11 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Other apps can search, add and change to-dos through `zonu:///` links once you turn that on in Settings → Links.
   Changes need the token shown there.
 
+### Changed
+
+- A calmer, warmer look: paper-like greys instead of cold ones, rounder cards, and purple for what you chose and what Zonu
+  understood, such as dates, tags and links. Buttons and switches keep the accent colour of your Mac.
+
 ## [0.3.0] - 2026-12-31
 
 ### Added
