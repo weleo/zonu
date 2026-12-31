@@ -88,6 +88,8 @@ private func item(_ service: UnsafePointer<UInt8>, _ n: Int, adding: Bool = fals
     query[kSecReturnData] = true
     var result: CFTypeRef?
     let status = SecItemCopyMatching(query as CFDictionary, &result)
+    // A search that fails also says "not found". Only a keychain that is still unlocked makes that mean "no number".
+    if status == errSecItemNotFound && item(service, n) == nil { return errSecNotAvailable }
     guard status == errSecSuccess else { return status }
     guard let bytes = result as? Data, bytes.count == room else { return errSecDecode }
     bytes.copyBytes(to: out, count: room)
