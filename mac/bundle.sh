@@ -119,6 +119,9 @@ set_key CFBundleIdentifier "$id"
 set_key CFBundleName "$name"
 set_key CFBundleDisplayName "$name"
 set_key CFBundleExecutable "$exe"
+# Links and Services must reach the right app even with both installed.
+set_key ZonuURLScheme "$exe"
+set_key ZonuServicePort "$id"
 # Apple allows three numbers and nothing else.
 set_key CFBundleShortVersionString "${version%%[-+]*}"
 set_key CFBundleVersion "$number"

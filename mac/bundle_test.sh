@@ -87,6 +87,8 @@ grep -q '= .Stable$' out/two/Zonu.app/Contents/MacOS/zonu || fail "Zonu was comp
 for part in LICENSE THIRD_PARTY_NOTICES.md; do cmp -s $part "$app/Contents/Resources/$part" || fail "no $part in the app"; done
 [ "$(key "$app" CFBundleIdentifier) $(key "$app" CFBundleShortVersionString) $(key "$app" CFBundleVersion) $(key "$app" ZonuVersion)" = \
   "nu.zo.app.nightly 0.2.0 42 0.2.0-nightly.20261230+abc1234" ] || fail "wrong Info.plist"
+[ "$(key out/two/Zonu.app ZonuURLScheme) $(key out/two/Zonu.app ZonuServicePort)" = "zonu nu.zo.app" ] || fail "wrong stable names"
+[ "$(key "$app" ZonuURLScheme) $(key "$app" ZonuServicePort)" = "zonu-nightly nu.zo.app.nightly" ] || fail "wrong nightly names"
 [ "$(LC_ALL=C ls -A out/one) / $(LC_ALL=C ls -A out/two)" = "Zonu Nightly.app
 Zonu-Nightly.dmg / Zonu.app
 Zonu.dmg" ] || fail "something else in ZONU_OUT"
