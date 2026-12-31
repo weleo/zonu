@@ -248,7 +248,8 @@ build() {
   local jobs=() job bad=
   mkdir "$src" "$trash/checked"
   unpack "$commit" "$src" && unpack "$commit" "$trash/checked" || fail "Nothing was built."
-  (cd "$src" && { [ -z "$dry" ] || unset ZONU_NOTARY; } && ZONU_VERSION=$version ZONU_COMMIT=$commit ZONU_BUILD=$number ./mac/bundle.sh "$channel") > "$trash/build.log" 2>&1 9>&- & jobs+=("build:$!")
+  # An inherited ZONU_OUT would put the app and the image outside of the copy, over whatever is there.
+  (cd "$src" && unset ZONU_OUT && { [ -z "$dry" ] || unset ZONU_NOTARY; } && ZONU_VERSION=$version ZONU_COMMIT=$commit ZONU_BUILD=$number ./mac/bundle.sh "$channel") > "$trash/build.log" 2>&1 9>&- & jobs+=("build:$!")
   (cd "$trash/checked" && blood check) > "$trash/check.log" 2>&1 9>&- & jobs+=("check:$!")
   (cd "$trash/checked" && blood lint && grep -q '^ok: 0 lint findings' "$trash/lint.log") > "$trash/lint.log" 2>&1 9>&- & jobs+=("lint:$!")
   (cd "$trash/checked" && blood test) > "$trash/test.log" 2>&1 9>&- & jobs+=("test:$!")
@@ -261,8 +262,10 @@ build() {
   # The notes are written by hand in CHANGELOG.md. A nightly has those of what comes next, if there are any.
   local notes='{"added":[],"changed":[],"fixed":[],"removed":[],"deprecated":[],"security":[]}'
   local part=unreleased; [ "$channel" = nightly ] || part=$version
-  if [ -f "$src/CHANGELOG.md" ] && (cd "$src" && blood run zonu.changelog.main -- notes "$part" 9>&-) > "$trash/notes"; then
-    notes=$(cat "$trash/notes")
+  local code=1
+  if [ -f "$src/CHANGELOG.md" ]; then code=0; (cd "$src" && blood run zonu.changelog.main -- notes "$part" 9>&-) > "$trash/notes" || code=$?; fi
+  if [ $code = 0 ]; then notes=$(cat "$trash/notes")
+  elif [ $code = 3 ]; then fail "The notes couldn't be written. Nothing was built."
   elif [ "$channel" = stable ]; then fail "CHANGELOG.md at $tag has no notes for $version."
   else echo "No notes for this nightly."; fi
 

@@ -200,8 +200,8 @@ async function show() {
     await wait(70)
   }
   await wait(130)
-  for (const cap of caps) cap.classList.remove('down')
   if (taken) return
+  release()
   open()
   type.classList.add('ghost')
   said.textContent = 'Buy bread tomorrow'
@@ -217,7 +217,16 @@ async function show() {
   add()
 }
 
+// Control, Option and W, as they are on the desk.
+let held = [false, false, false]
+
+// Lets go of the keys on the page, except for those that somebody holds.
+function release() {
+  caps.forEach((cap, i) => cap.classList.toggle('down', held[i]))
+}
+
 function take() {
+  if (!taken) release()
   taken = true
   type.classList.remove('ghost')
 }
@@ -264,18 +273,20 @@ new IntersectionObserver(([entry]) => {
 
 // The real keys work, too, and go down on the page as they do on the desk.
 function press(event) {
-  if (!near) return
   const down = event.type === 'keydown'
   const w = event.code === 'KeyW'
-  caps[0].classList.toggle('down', event.ctrlKey)
-  caps[1].classList.toggle('down', event.altKey)
-  if (w) caps[2].classList.toggle('down', down)
+  held = [event.ctrlKey, event.altKey, w ? down : held[2]]
+  if (!near) return
+  release()
   if (!down || !w || !event.ctrlKey || !event.altKey || event.repeat) return
   event.preventDefault()
   call()
 }
 addEventListener('keydown', press)
 addEventListener('keyup', press)
-addEventListener('blur', () => { for (const cap of caps) cap.classList.remove('down') })
+addEventListener('blur', () => {
+  held = [false, false, false]
+  release()
+})
 
 keys.hidden = false
