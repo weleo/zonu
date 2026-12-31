@@ -5,6 +5,10 @@ namespace zonu.host
 pub extern service Mac {
     fn dock_icon(rgba: [u8]) = "zonu_dock_icon"
     fn appearance() -> u32 = "zonu_appearance"
+    /// 0 for what macOS uses, 1 for light, 2 for dark, in everything of Zonu's.
+    fn theme(which: u32) = "zonu_theme"
+    /// 0 for Monday to 6 for Sunday, as set in System Settings.
+    fn week_start() -> u32 = "zonu_week_start"
     fn menu(sheet: [u8]) = "zonu_menu"
     fn menu_custom(n: u64) -> u32 = "zonu_menu_custom"
     fn menu_next() -> u32 = "zonu_menu_next"
@@ -72,12 +76,37 @@ pub fn colors() -> zonu.look.Colors needs { Mac } {
     appearance(Mac.appearance(), Mac.system_color(0), Mac.system_color(1))
 }
 
+/// Everything in the main window is drawn `scale` times as large, but its title bar stays that of the Mac.
 /// The title bar of the main window, and whether the windows are in front. In full screen there is none of the Mac's, and Zonu's stays as tall as it was.
-pub fn title_bar(before: zonu.look.TitleBar) -> zonu.look.TitleBar needs { Mac } {
+pub fn title_bar(before: zonu.look.TitleBar, scale: f32) -> zonu.look.TitleBar needs { Mac } {
     let (tall, buttons) = (Mac.title_size(0), Mac.title_size(1))
     let settings = Mac.title_size(3) == 1
     if buttons < 0 { return zonu.look.TitleBar { settings, ..before } }
-    zonu.look.TitleBar { tall: if tall > 0 { tall.to_f32() } else { before.tall }, buttons: buttons.to_f32(), front: Mac.title_size(2) == 1, settings }
+    zonu.look.TitleBar { tall: if tall > 0 { tall.to_f32() / scale } else { before.tall }, buttons: buttons.to_f32() / scale, front: Mac.title_size(2) == 1, settings }
+}
+
+/// Light or dark also for what macOS draws: title bars, menus, sheets and dialogs.
+pub fn theme(to: zonu.Theme) needs { Mac } { Mac.theme(match to { .System => 0, .Light => 1, .Dark => 2 }) }
+
+/// The main window needs less of its own points when they are larger, so that it still fits a small screen.
+const SMALLEST_W: f32 = 1280.0
+pub fn min_w(scale: f32) -> f32 { std.f32.min(MIN_W, SMALLEST_W / scale) }
+
+/// Draws all of the main window `scale` times as large. The window itself keeps its size, unless it would be too small.
+pub fn zoom<Win: std.Copy + std.Eq + std.Storable>(mut r: ui.app.Runner<Win, zonu.Msg>, win: Win, scale: f32) -> bool needs { ui.WindowHost } {
+    let .Some(slot) = r.find_slot(win) else { return false }
+    let .Some(w) = r.take_slot(slot) else { return false }
+    let was = w.sh.ui_scale()
+    // The window grows first where it has to, since only a change of the scale tells it its new size.
+    let _ = w.sh.set_min_size(min_w(scale) * scale / was, MIN_H * scale / was)
+    let _ = w.sh.set_ui_scale(std.f32.round(scale * 1000.0).to_u64())
+    let _ = w.sh.set_min_size(min_w(scale), MIN_H)
+    // The new size arrives as an event. Until then a frame or two would be laid out for the old one.
+    w.session.scene.slab.v.vw = std.f32.max(w.session.scene.slab.v.vw * was / scale, min_w(scale))
+    w.session.scene.slab.v.vh = std.f32.max(w.session.scene.slab.v.vh * was / scale, MIN_H)
+    r.restore_slot(slot, move w)
+    r.invalidate(win)
+    true
 }
 
 /// Shows the open menu and waits until it is gone. What was chosen, or what leaving it means.
@@ -114,13 +143,17 @@ pub fn clocks() -> zonu.dates.Change needs { std.sys.Clock } {
 pub const WALL_W: u64 = 1600
 pub const WALL_H: u64 = 1000
 
-pub fn window(a: zonu.App) -> ui.app.WindowSpec {
+const MIN_W: f32 = 900.0
+pub const MIN_H: f32 = 520.0
+
+/// `ready` once it draws in the size that was chosen.
+pub fn window(a: zonu.App, ready: bool = true) -> ui.app.WindowSpec {
     ui.app.WindowSpec {
         kind: .Standard {
             initial_size: ui.Size { w: 1180.0, h: 760.0 }
-            min: .Some(ui.Size { w: 900.0, h: 520.0 })
+            min: .Some(ui.Size { w: MIN_W, h: MIN_H })
             toolbar: .Unified {}
-            visible: a.window
+            visible: a.window && ready
         }
         theme: if a.colors.dark { .Dark } else { .Light }
         motion: a.colors.motion()
