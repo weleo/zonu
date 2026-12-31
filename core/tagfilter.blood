@@ -1,0 +1,183 @@
+/// The page narrowed to what has certain tags. A to-do has its own, the `#words` in its title and those of its project
+/// and area, and with a tag also the ones that is under. The bar with them is drawn by view/tagbar.blood.
+namespace zonu.tags
+
+/// All of `ids` have to be there. `none` is for what has no tag, and stands alone.
+@derive(Eq)
+pub struct Filter {
+    pub ids: Vec<u64> = []
+    pub none: bool = false
+}
+
+pub fn Filter.is_off(f: Filter) -> bool { f.ids.is_empty() && !f.none }
+
+/// Looks up the tags of many to-dos. `given` are those the page has anyway, being about one project or area.
+struct Kin {
+    names: Map<str, u64> = Map.new<str, u64>()
+    lists: Map<u64, Vec<u64>> = Map.new<u64, Vec<u64>>()
+    given: Set<u64> = Set.new<u64>()
+}
+
+/// Adds the tags of `t` to `out`, some perhaps twice.
+fn Kin.of(k: Kin, t: zonu.Todo, mut out: Vec<u64>) {
+    out.append_copy(t.tags)
+    if (try k.lists.get(t.list)) is .Ok(ids) { out.append_copy(ids) }
+    if !t.title.contains("#") { return }
+    for at in zonu.tags.find(t.title) {
+        // Zero stands for a legacy word that has no saved ID, or that two tags are called like. It still rules out No Tag.
+        out.push(k.names.lookup(std.text.lower(t.title[at.0 + 1..at.1])) ?? 0)
+    }
+}
+
+/// Which to-dos the filter lets through, prepared once for all of them.
+struct Sieve {
+    by: Vec<zonu.command.TagFilter> = []
+    kin: Option<Kin> = .None
+}
+
+fn Sieve.lets(s: Sieve, t: zonu.Todo) -> bool {
+    for f in s.by { if !f.has(t) { return false } }
+    let .Some(k) = s.kin else { return true }
+    let ids: Vec<u64> = []
+    k.of(t, mut ids)
+    !ids.any({ id => !k.given.contains(id) })
+}
+
+/// A finished project stands for itself among to-dos, with its own tags and those of its area.
+fn Sieve.lets_list(s: Sieve, id: u64) -> bool { s.lets(zonu.Todo { id: 0, list: id, title: "" }) }
+
+namespace zonu
+
+fn App.kin(a: zonu.App) -> zonu.tags.Kin {
+    let k = zonu.tags.Kin {}
+    for t in a.book.tags {
+        let name = std.text.lower(t.name)
+        let id = if k.names.contains(name) { 0 } else { t.id }
+        k.names.insert(name, id)
+    }
+    let areas = Map.new<u64, Vec<u64>>()
+    for f in a.book.folders { if !f.tags.is_empty() { areas.insert(f.id, f.tags.clone()) } }
+    for l in a.book.lists {
+        let ids = l.tags.clone()
+        if (try areas.get(l.folder)) is .Ok(more) { ids.append_copy(more) }
+        if !ids.is_empty() { k.lists.insert(l.id, move ids) }
+    }
+    let own: Vec<u64> = match a.place {
+        .List { id } => if (try k.lists.get(id)) is .Ok(ids) { ids.clone() } else { [] }
+        .Area { id } => if (try areas.get(id)) is .Ok(ids) { ids.clone() } else { [] }
+        _ => []
+    }
+    for id in own {
+        k.given.insert(id)
+        for up in zonu.tags.above(a.book.tags, id) { k.given.insert(up) }
+    }
+    k
+}
+
+fn App.sieve(a: zonu.App) -> zonu.tags.Sieve {
+    if a.filter.none { return zonu.tags.Sieve { kin: .Some(a.kin()) } }
+    zonu.tags.Sieve { by: [zonu.command.tag_filter(a.book, zonu.command.saved_tag(a.book, i)) for id in a.filter.ids if a.book.tag_ix(id) is .Some(i)] }
+}
+
+/// The rows of the page from top to bottom, without what the filter leaves out.
+pub fn App.sections(a: zonu.App) -> Vec<zonu.Section> {
+    let all = a.all_sections()
+    if a.filter.is_off() || !a.query.is_empty() { return all }
+    let s = a.sieve()
+    let at = a.book.sources(all)
+    let projects = zonu.set_of(a.logged_projects())
+    let out: Vec<zonu.Section> = []
+    for part in move all {
+        let ids = [id for id in part.ids if projects.contains(id) || at.lookup(id) is .Some(from) && s.lets(a.book.at_source(from))]
+        if !ids.is_empty() || part.fold.is_some() { out.push(zonu.Section { ids: move ids, ..part }) }
+    }
+    out
+}
+
+/// The same for what is folded at the foot of a project.
+pub fn App.foot(a: zonu.App) -> Vec<zonu.Section> {
+    let all = a.all_foot()
+    if all.is_empty() || a.filter.is_off() { return all }
+    let s = a.sieve()
+    let index = Map.new<u64, u64>()
+    for i in 0..a.book.todos.len() { index.insert(a.book.todos[i].id, i) }
+    let out: Vec<zonu.Section> = []
+    for part in move all {
+        let ids = [id for id in part.ids if index.lookup(id) is .Some(i) && s.lets(a.book.todos[i])]
+        if !ids.is_empty() { out.push(zonu.Section { title: part.title.clone(), ids: move ids }) }
+    }
+    out
+}
+
+/// The tags to filter by here, in the order of the tree: those that something on the page has, and what they are under.
+/// Nothing when no tag would make a difference.
+pub fn App.tags_here(a: zonu.App) -> Vec<u64> {
+    if a.book.tags.is_empty() || !a.query.is_empty() || a.place is .Trash { return [] }
+    let k = a.kin()
+    let index = a.book.list_index()
+    let shelf = a.shelf()
+    let used = Set.new<u64>()
+    let ids: Vec<u64> = []
+    for t in a.book.todos {
+        // Most have none, and then where they are doesn't matter.
+        if t.tags.is_empty() && !k.lists.contains(t.list) && !t.title.contains("#") { continue }
+        if !a.on_page(t, a.keeps(shelf, t), index) { continue }
+        ids.clear()
+        k.of(t, mut ids)
+        for id in ids { used.insert(id) }
+    }
+    // The finished projects of the Logbook, which none of its to-dos stands for.
+    if a.place is .Logbook | .LoggedProjects {
+        let log = a.book.shelf()
+        for l in a.book.lists { if log.has_list(l) && (try k.lists.get(l.id)) is .Ok(more) { for id in more { used.insert(id) } } }
+    }
+    for x in a.book.templates.todos {
+        if !a.place.includes_template(x, a.today) { continue }
+        ids.clear()
+        k.of(x.todo, mut ids)
+        for id in ids { used.insert(id) }
+    }
+    if used.is_empty() { return [] }
+    let tree = zonu.tags.tree(a.book.tags)
+    // From the bottom up, so that each one hands on what it got from those under it. `need` has a place for every depth.
+    let need = Vec.filled<bool>(tree.len() + 1, false)
+    for k in 0..tree.len() {
+        let t = tree[tree.len() - 1 - k]
+        let id = a.book.tags[t.ix].id
+        if need[t.depth + 1] { used.insert(id) }
+        need[t.depth + 1] = false
+        if used.contains(id) { need[t.depth] = true }
+    }
+    [a.book.tags[t.ix].id for t in tree if used.contains(a.book.tags[t.ix].id) && !k.given.contains(a.book.tags[t.ix].id)]
+}
+
+/// Active filters stay accessible in the overflow menu after the last match disappears.
+pub fn App.bar_tags(a: zonu.App) -> Vec<u64> {
+    let ids = a.tags_here()
+    for id in a.filter.ids { if !ids.contains(id) && a.book.tag_ix(id).is_some() { ids.push(id) } }
+    ids
+}
+
+fn App.open_matches(a: zonu.App) -> bool {
+    a.open != 0 && (a.filter.is_off() || a.book.todo_ix(a.open) is .Some(i) && a.sieve().lets(a.book.todos[i]))
+}
+
+/// A click on a tag in the bar shows only what has it, a second one everything again. With `more` it is added to those
+/// that are chosen, or taken from them. 0 stands for what has no tag.
+fn App.filter_by(mut a: zonu.App, id: u64, more: bool) {
+    let f = std.mem.replace(mut a.filter, zonu.tags.Filter {})
+    if id == 0 {
+        if !f.none { a.filter = zonu.tags.Filter { none: true } }
+    } else if a.book.tag_ix(id) is .Some(_) {
+        let had = f.ids.contains(id)
+        a.filter.ids = if more { [x for x in f.ids if x != id] } else { [] }
+        if !had || !more && f.ids.len() > 1 { a.filter.ids.push(id) }
+    }
+    if a.ax { a.speech = if a.filter.is_off() { a.lang.all_tags() } else { a.lang.todos(a.visible().len()) } }
+}
+
+/// Shows everything again where the filter would hide this to-do, just made or looked for.
+fn App.let_in(mut a: zonu.App, id: u64) {
+    if a.filter.is_off() { return }
+    if a.book.todo_ix(id) is .Some(i) && a.on_page(a.book.todos[i], true, a.book.list_index()) && !a.sieve().lets(a.book.todos[i]) { a.filter = zonu.tags.Filter {} }
+}
