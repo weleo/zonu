@@ -89,3 +89,45 @@ test "layout one opens without granting an unidentified skip" {
     let (r, seal) = Replica.decode(data, [9])?
     assert r.joined && r.node == 5 && r.epoch == INBOX && seal == [8u8] && r.passed.is_empty()
 }
+
+/// Records are damaged, and the server is replaced by another one twice, while somebody passes whatever is asked.
+fn harm(seed: u64) needs { std.sys.Fs, Vault, std.sys.Stdio, std.r#test.Asserts } fails { NoVault, std.sys.IoError, std.Malformed } {
+    let l = Luck { state: seed }
+    let c = device("c", zonu.Book.new())?
+    for life in 0..3u64 {
+        let s = Server { epoch: 7 + life, page: 1 + l.to(4) }
+        let a = device("a$life", zonu.Book.new())?
+        for i in 0..2 + l.to(4) { let _ = a.book.add(todo("$life.$i")); a.done(mut s)? }
+        let is_harmed = [l.to(3) == 0 for _ in s.log]
+        for i in 0..s.log.len() { if is_harmed[i] { s.log[i].record.blob[40] = s.log[i].record.blob[40] ^ 1 } }
+        for _ in 0..l.to(6) {
+            c.choice = if l.to(2) == 0 { .Pass } else { .Ask }
+            let step = c.sync(mut s, l.to(3))?
+            assert !(step is .Trouble)
+            if l.to(3) == 0 { c.restart()? }
+        }
+        if life < 2 { continue }
+        for _ in 0..12u64 {
+            let step = c.sync(mut s)?
+            if step is .Done { break }
+            assert step is .Stuck { .. }
+            c.choice = .Pass
+        }
+        c.done(mut s)?
+        for i in 0..is_harmed.len() {
+            if !is_harmed[i] && !c.has("$life.$i") { std.sys.Stdio.eprintln("harm story $seed: $life.$i is lost") }
+            assert is_harmed[i] || c.has("$life.$i")
+        }
+        let _ = c.engine.publish()?
+        c.done(mut s)?
+        let d = device("d", zonu.Book.new())?
+        d.done(mut s)?
+        assert tell(d.book) == tell(c.book)
+    }
+}
+
+test "nothing but what is damaged is ever passed" (seed: u64) {
+    provide { std.sys.Host } {
+        for n in 0..10u64 { provide { std.sys.MemFs, Pretend(seed * 1000 + n) } { harm(seed * 1000 + n)? } }
+    }
+}
