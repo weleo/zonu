@@ -71,7 +71,31 @@ priv fn List.mend_inside(mut l: zonu.List) {
     if l.repeat is .None { l.rule = .None }
 }
 
-/// Tags, headings, the Trash and the order of Today: everything that 0.3.0 didn't have yet. Its to-dos and
+/// Returns the numbers that its headings had, with those they have now.
+priv fn Whole.mend_whole(mut w: zonu.Whole, tags: Map<u64, u64>, folders: Map<u64, u64>, first_fresh: u64, mut used: Set<u64>, mut next: u64) -> Map<u64, u64> {
+    let id = claim(w.list.id, mut used, mut next)
+    w.list.id = id
+    w.list.folder = folders.lookup(w.list.folder) ?? 0
+    w.list.mend_inside()
+    mend_tags(mut w.list.tags, tags)
+    let inside = Map.new<u64, u64>()
+    for h in mut w.headings {
+        let old = h.id
+        h.id = claim(old, mut used, mut next)
+        h.list = id
+        if !inside.contains(old) { inside.insert(old, h.id) }
+    }
+    for t in mut w.todos {
+        t.id = claim(t.id, mut used, mut next)
+        t.list = id
+        t.mend_inside(first_fresh, mut next)
+        mend_tags(mut t.tags, tags)
+        if t.heading is .Some(h) { t.heading = inside.lookup(h) }
+    }
+    inside
+}
+
+/// Tags, headings, templates, the Trash and the order of Today: everything that 0.3.0 didn't have yet. Its to-dos and
 /// lists have their numbers already and keep them.
 priv fn Book.mend_marks(mut b: zonu.Book, lists: Map<u64, u64>, folders: Map<u64, u64>, first_fresh: u64, mut used: Set<u64>) {
     let tags = Map.new<u64, u64>()
@@ -99,45 +123,55 @@ priv fn Book.mend_marks(mut b: zonu.Book, lists: Map<u64, u64>, folders: Map<u64
     }
     for t in mut b.todos {
         mend_tags(mut t.tags, tags)
-        if t.heading is .Some(old) {
-            let h = headings.lookup(old) ?? 0
-            t.heading = if homes.lookup(h) == .Some(t.list) { .Some(h) } else { .None }
-        }
+        t.mend_heading(headings, homes)
     }
+    let templates = Map.new<u64, u64>()
     let gone = Map.new<u64, u64>()
-    for x in mut b.trash.lists {
-        let old = x.list.id
-        x.list.id = claim(old, mut used, mut b.next_id)
-        if !gone.contains(old) { gone.insert(old, x.list.id) }
-        x.list.folder = folders.lookup(x.list.folder) ?? 0
-        x.list.mend_inside()
-        mend_tags(mut x.list.tags, tags)
-        let inside = Map.new<u64, u64>()
-        for h in mut x.headings {
-            let old = h.id
-            h.id = claim(old, mut used, mut b.next_id)
-            h.list = x.list.id
-            if !inside.contains(old) { inside.insert(old, h.id) }
-        }
-        for t in mut x.todos {
-            t.id = claim(t.id, mut used, mut b.next_id)
-            t.list = x.list.id
-            t.mend_inside(first_fresh, mut b.next_id)
-            mend_tags(mut t.tags, tags)
-            if t.heading is .Some(h) { t.heading = inside.lookup(h) }
-        }
+    for x in mut b.templates.lists {
+        let old = x.it.list.id
+        let _ = x.it.mend_whole(tags, folders, first_fresh, mut used, mut b.next_id)
+        if !templates.contains(old) { templates.insert(old, x.it.list.id) }
     }
+    for x in mut b.trash.lists {
+        let old = x.it.list.id
+        // A single to-do in the Trash, or a template, can stand under a heading that went with its list.
+        for (from, to) in x.it.mend_whole(tags, folders, first_fresh, mut used, mut b.next_id).entries() {
+            homes.insert(to, x.it.list.id)
+            if !headings.contains(from) { headings.insert(from, to) }
+        }
+        if !gone.contains(old) { gone.insert(old, x.it.list.id) }
+    }
+    for x in mut b.templates.todos {
+        let old = x.todo.id
+        x.todo.id = claim(old, mut used, mut b.next_id)
+        if !templates.contains(old) { templates.insert(old, x.todo.id) }
+        // Its list can be in the Trash and come back. If it is gone for good, the copies go to the Inbox.
+        x.todo.list = lists.lookup(x.todo.list) ?? (gone.lookup(x.todo.list) ?? INBOX)
+        x.todo.mend_inside(first_fresh, mut b.next_id)
+        mend_tags(mut x.todo.tags, tags)
+        x.todo.mend_heading(headings, homes)
+    }
+    for t in mut b.todos { if t.template is .Some(id) { t.template = templates.lookup(id) } }
+    for l in mut b.lists { if l.template is .Some(id) { l.template = templates.lookup(id) } }
     for x in mut b.trash.todos {
         x.todo.id = claim(x.todo.id, mut used, mut b.next_id)
         x.todo.list = lists.lookup(x.todo.list) ?? (gone.lookup(x.todo.list) ?? 0)
         x.todo.mend_inside(first_fresh, mut b.next_id)
         mend_tags(mut x.todo.tags, tags)
-        if x.todo.heading is .Some(h) { x.todo.heading = headings.lookup(h) }
+        x.todo.mend_heading(headings, homes)
+        if x.todo.template is .Some(id) { x.todo.template = templates.lookup(id) }
     }
     if b.today.is_empty() { return }
     let here = zonu.set_of([t.id for t in b.todos])
     for l in b.lists { here.insert(l.id) }
     b.today.retain { id => here.remove(id) }
+}
+
+/// A heading counts only in its own list.
+priv fn Todo.mend_heading(mut t: zonu.Todo, headings: Map<u64, u64>, homes: Map<u64, u64>) {
+    let .Some(old) = t.heading else { return }
+    let h = headings.lookup(old) ?? 0
+    t.heading = if homes.lookup(h) == .Some(t.list) { .Some(h) } else { .None }
 }
 
 /// Leaves out tags that are gone and those given twice.

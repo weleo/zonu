@@ -69,12 +69,13 @@ The file can hold these, but Zonu doesn't show most of them yet. In a to-do, lis
 
 | Where | Field | Meaning |
 | --- | --- | --- |
-| To-do, list | `when` | When it is to be started: `{"Day":{"day":20800,"evening":false}}` or `"Someday"`. Missing: anytime. `evening` counts on that day only |
+| To-do, list | `when` | When it is to be started: `{"Day":{"day":20800,"evening":false}}`, `"Anytime"` or `"Someday"`. Missing: not decided, which in a project is anytime. `evening` counts on that day only. List 1 holds the Inbox and also what is in no project and no area: a to-do there is in the Inbox as long as it has no `when` |
 | To-do, list | `canceled` | `"Yes"`: canceled, and not completed, at the minute in `done_at` |
 | To-do, list | `changed` | The minute of the last change by a person |
 | To-do, list, folder | `tags` | The `id`s of its tags |
 | To-do | `heading` | The `id` of its heading, which is in the same list |
 | To-do, list | `rule` | What a repeat says beyond `repeat`, see below |
+| To-do, list | `template` | The `id` of the template it was made from |
 | To-do | `fresh` | `"Yes"`: it came into Today by itself and nobody has looked at it yet |
 | Subtask | `canceled` | `"Yes"`, with `done` set as well |
 | List | `note`, `due`, `remind`, `reminded`, `created`, `done_at`, `repeat` | As in a to-do. `reminded` is `"Yes"` or missing. `done_at` says when a project was finished |
@@ -82,6 +83,7 @@ The file can hold these, but Zonu doesn't show most of them yet. In a to-do, lis
 | Book | `tags` | `id`, `name`, `parent` (the tag it is under) and `key`, in the order they are shown |
 | Book | `headings` | `id`, `list`, `title` and `archived`, the minute it was put away. Their order here is their order in the list |
 | Book | `trash` | `todos`: each with `at`, the minute it was deleted, and `todo`. `lists`: each with `at`, `list` and its `headings` and `todos` |
+| Book | `templates` | What gives a copy each time a rule says so, and is never done itself. `todos`: each with `next`, the day of the next copy or `null`, `trashed`, the minute it was deleted, and `todo`, whose `repeat` and `rule` count. `lists`: the same with `list`, `headings` and `todos`. A to-do with a `repeat` in `todos` needs none: completing it makes the next one, as in 0.3.0 |
 | Book | `today` | The order by hand of Today and This Evening: the `id`s of to-dos and lists |
 | Book | `seen_day`, `logged` | The last day on which Today was looked at. The minute up to which what is finished is in the Logbook |
 | Book | `calendars`, `reminders` | The calendars that are shown, and the list of Reminders that is offered in the Inbox |
@@ -119,10 +121,11 @@ The rules for a change to the file:
 
 **From this version on, what a later Zonu adds isn't lost.** Fields it doesn't know, in the book, `prefs`, a list, a to-do or anything else
 but the closed ones of rule 2, stay with what they are on and are written back unchanged, at the end of their object
-([core/keep.blood](../core/keep.blood)). They go along when it is moved, undone or repeated.
+([core/keep.blood](../core/keep.blood)). They go along when it is moved, undone
+or repeated. Only a subtask that is turned into a to-do starts without them.
 
-**0.3.0 and older drop them.** They open the file, but leave out what they don't know when they save next: start days, tags, headings, the
-Trash and everything else [added since](#added-after-030). To-dos, lists, deadlines and settings from before stay. A canceled to-do looks
+**0.3.0 and older drop them.** They open the file, but leave out what they don't know when they save next: start days, tags, headings,
+templates, the Trash and everything else [added since](#added-after-030). To-dos, lists, deadlines and settings from before stay. A canceled to-do looks
 completed there. Backups made by the later version still have everything. `version` stays 1 because 0.3.0 would open a file with another
 number, but stop making backups of it.
 

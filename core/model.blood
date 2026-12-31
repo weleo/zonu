@@ -16,9 +16,11 @@ pub const INBOX: u64 = 1
 @derive(Copy, Eq, Show, std.Json, std.JsonSchema)
 pub enum Mark { Yes }
 
-/// When a to-do or project is to be started. Without one that is anytime.
+/// When a to-do or project is to be started. Without one nobody has decided. In a project that is anytime, too.
+/// List 1 holds the Inbox and what is in no project and no area: a to-do there is in the Inbox as long as it has none.
 @derive(Copy, Eq, Show, std.Json, std.JsonSchema)
 pub enum When {
+    Anytime
     /// Days since 1970. `evening` counts on that day only: a day later it is an ordinary to-do of Today.
     Day { day: i64, evening: bool = false }
     Someday
@@ -113,6 +115,9 @@ pub struct List {
     pub repeat: Option<zonu.Repeat> = .None
     @std.Json(omit_empty)
     pub rule: Option<zonu.Rule> = .None
+    /// The template it was made from.
+    @std.Json(omit_empty)
+    pub template: Option<u64> = .None
     @std.Json(omit_empty, rename: "+")
     pub more: Option<zonu.keep.More> = .None
 }
@@ -256,8 +261,19 @@ pub struct Todo {
     /// Came into Today by itself, and nobody has said yes to it.
     @std.Json(omit_empty)
     pub fresh: Option<zonu.Mark> = .None
+    /// The template it was made from. One made by completing another has none, and repeats by itself.
+    @std.Json(omit_empty)
+    pub template: Option<u64> = .None
     @std.Json(omit_empty, rename: "+")
     pub more: Option<zonu.keep.More> = .None
+}
+
+/// A list that stands apart from the others, with everything in it.
+@derive(Eq, std.Json, std.JsonSchema)
+pub struct Whole {
+    pub list: zonu.List
+    pub headings: Vec<zonu.Heading> = []
+    pub todos: Vec<zonu.Todo> = []
 }
 
 /// A to-do in the Trash. Its list may be gone or in the Trash as well. Then it is 0 or that one.
@@ -274,9 +290,8 @@ pub struct TrashedTodo {
 @derive(Eq, std.Json, std.JsonSchema)
 pub struct TrashedList {
     pub at: i64
-    pub list: zonu.List
-    pub headings: Vec<zonu.Heading> = []
-    pub todos: Vec<zonu.Todo> = []
+    @std.Json(flatten)
+    pub it: zonu.Whole
     @std.Json(omit_empty, rename: "+")
     pub more: Option<zonu.keep.More> = .None
 }
@@ -301,6 +316,41 @@ pub struct Smart {
     pub week: zonu.Shown = .Always
     pub all: zonu.Shown = .Always
     pub done: zonu.Shown = .Always
+}
+
+/// A to-do that is never done itself: `repeat` and `rule` in it say when it gives a copy, which names it in
+/// `template`. Changing a copy changes only that one.
+@derive(Eq, std.Json, std.JsonSchema)
+pub struct TodoTemplate {
+    /// The day of the next copy. None while it waits for the last one to be completed, or has come to its end.
+    pub next: Option<i64> = .None
+    /// The local minute in which it was deleted. Until the Trash is emptied it can be put back.
+    @std.Json(omit_empty)
+    pub trashed: Option<i64> = .None
+    pub todo: zonu.Todo
+    @std.Json(omit_empty, rename: "+")
+    pub more: Option<zonu.keep.More> = .None
+}
+
+/// The same for a project with everything in it.
+@derive(Eq, std.Json, std.JsonSchema)
+pub struct ListTemplate {
+    pub next: Option<i64> = .None
+    @std.Json(omit_empty)
+    pub trashed: Option<i64> = .None
+    @std.Json(flatten)
+    pub it: zonu.Whole
+    @std.Json(omit_empty, rename: "+")
+    pub more: Option<zonu.keep.More> = .None
+}
+
+/// Like the Trash, apart from what there is to do.
+@derive(Eq, std.Json, std.JsonSchema)
+pub struct Templates {
+    pub todos: Vec<zonu.TodoTemplate> = []
+    pub lists: Vec<zonu.ListTemplate> = []
+    @std.Json(omit_empty, rename: "+")
+    pub more: Option<zonu.keep.More> = .None
 }
 
 /// When what is finished leaves its list for the Logbook.
@@ -362,6 +412,7 @@ pub struct Book {
     /// In the order they have within their project.
     pub headings: Vec<zonu.Heading> = []
     pub trash: zonu.Trash = zonu.Trash {}
+    pub templates: zonu.Templates = zonu.Templates {}
     /// The order by hand of Today and This Evening: to-dos and projects. It may name what isn't there any more.
     pub today: Vec<u64> = []
     /// The last day on which Today was looked at.
@@ -401,11 +452,9 @@ pub fn Book.mend(mut b: zonu.Book) {
     for h in b.headings { top = std.num.max(top, h.id) }
     for t in b.todos { top = std.num.max(top, t.top()) }
     for x in b.trash.todos { top = std.num.max(top, x.todo.top()) }
-    for x in b.trash.lists {
-        top = std.num.max(top, x.list.id)
-        for h in x.headings { top = std.num.max(top, h.id) }
-        for t in x.todos { top = std.num.max(top, t.top()) }
-    }
+    for x in b.templates.todos { top = std.num.max(top, x.todo.top()) }
+    for x in b.trash.lists { top = std.num.max(top, x.it.top()) }
+    for x in b.templates.lists { top = std.num.max(top, x.it.top()) }
     if !has_inbox { zonu.put(mut b.lists, 0, zonu.List { id: INBOX, name: "Inbox" }) }
     // A damaged id must reach the loader without overflowing here.
     b.next_id = if top == std.u64.MAX { top } else { std.num.max(b.next_id, top + 1) }
@@ -420,6 +469,13 @@ priv fn Todo.top(t: zonu.Todo) -> u64 {
     for s in t.steps { top = std.num.max(top, s.id) }
     for c in t.comments { top = std.num.max(top, c.id) }
     for f in t.files { top = std.num.max(top, f.id) }
+    top
+}
+
+priv fn Whole.top(w: zonu.Whole) -> u64 {
+    let top = w.list.id
+    for h in w.headings { top = std.num.max(top, h.id) }
+    for t in w.todos { top = std.num.max(top, t.top()) }
     top
 }
 
@@ -498,6 +554,9 @@ pub fn Book.toggle_done(mut b: zonu.Book, id: u64, today: i64, minute: i64) {
     let _ = b.set_done([id], !b.todos[i].is_done(), today, minute)
 }
 
+/// More days than anybody plans ahead, about 11,000 years. A file changed by hand can say anything.
+const FAR: i64 = 4_000_000
+
 /// The next one of a repeating to-do that has just been completed. It has no id yet.
 pub fn Todo.occurrence(t: zonu.Todo, today: i64, minute: i64) -> Option<zonu.Todo> {
     let (.Some(due), .Some(rep)) = (t.due, t.repeat) else { return .None }
@@ -515,7 +574,7 @@ pub fn Todo.occurrence(t: zonu.Todo, today: i64, minute: i64) -> Option<zonu.Tod
     }
     copy.reminded = false
     // It is as long before the deadline as it was.
-    if copy.when is .Some(.Day { day, evening }) { copy.when = .Some(.Day { day: day + next_due - due, evening }) }
+    if copy.when is .Some(.Day { day, evening }) { copy.when = .Some(.Day { day: std.num.clamp(day, -FAR, FAR) + next_due - due, evening }) }
     copy.comments = []
     copy.next = 0
     for s in mut copy.steps {
