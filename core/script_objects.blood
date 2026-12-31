@@ -35,16 +35,22 @@ struct Object {
     id: u64 = 0
     key: str = ""
     ix: u64 = 0
+    trashed: bool = false
 }
 
 fn reference(kind: str, id: u64) -> Answer { Answer { type: "ref", kind: kind.clone(), text: "$id" } }
 
 fn Object.ref(o: Object) -> Answer {
+    if o.trashed { return Answer { type: "ref", kind: o.kind.clone(), text: "trash:${o.id}" } }
+    if o.kind == "tag" && o.id != 0 { return reference("tag", o.id) }
     if o.key.is_empty() { return reference(o.kind, o.id) }
     Answer { type: "ref", kind: o.kind.clone(), text: o.key.clone() }
 }
 
 fn Object.name(o: Object, a: zonu.App) -> str {
+    if o.trashed {
+        return if o.kind == "todo" { a.book.trash.todos[o.ix].todo.title.clone() } else { a.book.trash.lists[o.ix].it.list.name.clone() }
+    }
     match o.kind {
         "todo" => a.book.todos[o.ix].title.clone()
         "project" => a.book.lists[o.ix].name.clone()
@@ -52,7 +58,7 @@ fn Object.name(o: Object, a: zonu.App) -> str {
         "list" => {
             if o.key == "inbox" { return a.lang.inbox() }
             if show(a.book, o.key, false) is .Some(.Page { place }) { return a.lang.place(place) }
-            ""
+            a.lang.script_list(o.key)
         }
         _ => o.key.clone()
     }
@@ -63,43 +69,114 @@ fn Object.read(o: Object, a: zonu.App, key: str) -> Option<Answer> {
     if key == "class" { return .Some(Answer { type: "class", text: o.kind.clone() }) }
     if key == "id" { return .Some(Answer { type: "text", text: o.ref().text }) }
     if key == "name" { return .Some(Answer { type: "text", text: o.name(a) }) }
+    let b = a.book
     if key == "properties" {
         let answer = Answer { type: "record" }
         let keys: Vec<str> = ["name", "id"]
-        if o.kind == "project" { keys.push("area") }
-        if o.kind == "todo" {
-            for k in ["notes", "status", "created", "finished", "due", "starred", "tagNames", "project", "area"] { keys.push(k.clone()) }
+        if o.kind == "tag" { keys.push("parent") }
+        if o.kind == "todo" || o.kind == "project" {
+            for k in ["notes", "status", "created", "changed", "finished", "canceled", "due", "start"] { keys.push(k.clone()) }
+            if !o.trashed { keys.push("area") }
         }
+        if o.kind == "todo" {
+            keys.push("starred")
+            if !o.trashed { keys.push("project") }
+        }
+        if !o.trashed && (o.kind == "area" || o.kind == "project" || o.kind == "todo") { keys.push("tagNames") }
         for k in keys { answer.fields.insert(k.clone(), o.read(a, k)?) }
         return .Some(move answer)
     }
-    if key == "area" && (o.kind == "project" || o.kind == "todo") {
-        let ix = if o.kind == "project" { o.ix } else { a.book.list_ix(a.book.todos[o.ix].list)? }
-        let id = a.book.lists[ix].folder
+    if o.kind == "tag" && key == "parent" {
+        if o.id != 0 && b.tags[o.ix].parent is .Some(id) { return .Some(reference("tag", id)) }
+        return .Some(Answer {})
+    }
+    if !o.trashed && (key == "tagNames" || key == "tags") && (o.kind == "area" || o.kind == "project" || o.kind == "todo") {
+        let tags = script_tags(b, o.kind, o.ix)
+        if key == "tags" { return .Some(Answer { type: "list", items: [t.ref() for t in tags] }) }
+        return .Some(Answer { type: "text", text: std.text.join([t.key.clone() for t in tags], ", ") })
+    }
+    if !o.trashed && key == "area" && (o.kind == "project" || o.kind == "todo") {
+        let ix = if o.kind == "project" { o.ix } else { b.list_ix(b.todos[o.ix].list)? }
+        let id = b.lists[ix].folder
         return .Some(if id == 0 { Answer {} } else { reference("area", id) })
     }
+    if o.kind == "project" {
+        let l = if o.trashed { b.trash.lists[o.ix].it.list } else { b.lists[o.ix] }
+        return metadata(key, l.note, l.when, l.due, l.created, l.changed, l.done_at, l.canceled)
+    }
     if o.kind != "todo" { return .None }
-    let t = a.book.todos[o.ix]
+    let t = if o.trashed { b.trash.todos[o.ix].todo } else { b.todos[o.ix] }
+    if !o.trashed && key == "project" {
+        let l = b.lists[b.list_ix(t.list)?]
+        return .Some(if l.id == zonu.INBOX || l.loose.is_some() { Answer {} } else { reference("project", l.id) })
+    }
+    if key == "starred" { return .Some(Answer { type: "bool", text: "${t.starred}" }) }
+    metadata(key, t.note, t.when, t.due, .Some(t.created), t.changed, t.done_at, t.canceled)
+}
+
+fn date_answer(value: Option<i64>, kind: str = "minute") -> Answer {
+    if value is .Some(n) { return Answer { type: kind.clone(), text: "$n" } }
+    Answer {}
+}
+
+fn metadata(key: str, notes: str, when: Option<zonu.When>, due: Option<i64>, created: Option<i64>, changed: Option<i64>,
+    done: Option<i64>, canceled: Option<zonu.Mark>) -> Option<Answer> {
     match key {
-        "project" => .Some(if t.list == zonu.INBOX { Answer {} } else { reference("project", t.list) })
-        "notes" => .Some(Answer { type: "text", text: t.note.clone() })
-        "status" => .Some(Answer { type: "status", text: if t.is_done() { "completed" } else { "open" } })
-        "starred" => .Some(Answer { type: "bool", text: "${t.starred}" })
-        "created" => .Some(Answer { type: "minute", text: "${t.created}" })
-        "finished" => .Some(if t.done_at is .Some(n) { Answer { type: "minute", text: "$n" } } else { Answer {} })
-        "due" => .Some(if t.due is .Some(n) { Answer { type: "day", text: "$n" } } else { Answer {} })
-        "tagNames" => .Some(Answer { type: "text", text: std.text.join(tag_names(t.title), ", ") })
-        "tags" => .Some(Answer { type: "list", items: [Answer { type: "ref", kind: "tag", text: name.clone() } for name in tag_names(t.title)] })
+        "notes" => .Some(Answer { type: "text", text: notes.clone() })
+        "status" => .Some(Answer { type: "status", text: if done.is_none() { "open" } else if canceled.is_some() { "canceled" } else { "completed" } })
+        "created" => .Some(date_answer(created))
+        "changed" => .Some(date_answer(changed))
+        "finished" => .Some(date_answer(if canceled.is_none() { done } else { .None }))
+        "canceled" => .Some(date_answer(if canceled.is_some() { done } else { .None }))
+        "due" => .Some(date_answer(due, "day"))
+        "start" => .Some(if when is .Some(.Day { day, .. }) { date_answer(.Some(day), "day") } else { Answer {} })
         _ => .None
     }
 }
 
+fn in_schedule(key: str, when: Option<zonu.When>, done: Option<i64>, today: i64) -> bool {
+    if done.is_some() { return false }
+    match when {
+        .Some(.Day { day, .. }) => if day > today { key == "upcoming" } else { key == "today" || key == "anytime" }
+        .Some(.Someday) => key == "someday"
+        _ => key == "anytime"
+    }
+}
+
+fn deleted(b: zonu.Book, kind: str) -> Vec<Object> {
+    let out: Vec<Object> = []
+    if kind == "todo" {
+        for i in 0..b.trash.todos.len() { out.push(Object { kind: "todo", id: b.trash.todos[i].todo.id, ix: i, trashed: true }) }
+    } else if kind == "project" {
+        for i in 0..b.trash.lists.len() { out.push(Object { kind: "project", id: b.trash.lists[i].it.list.id, ix: i, trashed: true }) }
+    }
+    move out
+}
+
 /// Use the page's own order, including hidden completed rows at the end of a project.
 fn ordered(a: zonu.App, parent: Object) -> Option<Vec<u64>> {
+    if parent.kind == "list" && scheduled(parent.key) {
+        let rows: Vec<(i64, u64)> = []
+        for t in a.book.todos {
+            if !in_schedule(parent.key, t.when, t.done_at, a.today) { continue }
+            if parent.key == "anytime" && t.list == zonu.INBOX { continue }
+            let at = if parent.key == "upcoming" && t.when is .Some(.Day { day, .. }) { day } else { 0i64 }
+            rows.push((at, t.id))
+        }
+        rows.sort_by({ (x: (i64, u64), y: (i64, u64)) -> Ordering => x.0.cmp(y.0) })
+        return .Some([r.1 for r in rows])
+    }
     let to = if parent.kind == "project" { Destination.Page { place: .List { id: parent.id } } } else { show(a.book, parent.key, false)? }
     let .Page { place } = to else { return .None }
     let page = zonu.App { book: a.book.clone(), place, today: a.today, show_done: true }
-    .Some(page.visible())
+    let rows = page.visible()
+    if place is .Today {
+        let visible = zonu.set_of(rows)
+        for t in a.book.todos {
+            if !visible.contains(t.id) && in_schedule("today", t.when, t.done_at, a.today) { rows.push(t.id) }
+        }
+    }
+    .Some(move rows)
 }
 
 // Context-menu targets can differ from the actual selection.
@@ -110,12 +187,16 @@ fn selected(a: zonu.App) -> Vec<u64> {
     move ids
 }
 
+fn scheduled(key: str) -> bool { key == "anytime" || key == "someday" || key == "upcoming" }
+
 fn objects(a: zonu.App, parent: Object, kind: str) -> Option<Vec<Object>> {
     let out: Vec<Object> = []
     let root = parent.kind.is_empty()
     let b = a.book
+    if parent.trashed { return .None }
+    if parent.kind == "list" && parent.key == "trash" && (kind == "todo" || kind == "project") { return .Some(deleted(b, kind)) }
     if root && kind == "list" {
-        for key in ["inbox", "starred", "today", "week", "all", "completed"] { out.push(Object { kind: "list", key: key.clone() }) }
+        for key in ["inbox", "starred", "today", "week", "all", "completed", "anytime", "upcoming", "someday", "trash"] { out.push(Object { kind: "list", key: key.clone() }) }
     } else if root && kind == "area" {
         for id in b.top() {
             if b.folder_ix(id) is .Some(ix) { out.push(Object { kind: "area", id, ix }) }
@@ -128,25 +209,30 @@ fn objects(a: zonu.App, parent: Object, kind: str) -> Option<Vec<Object>> {
         }
         for i in 0..b.lists.len() {
             let l = b.lists[i]
-            if l.id == zonu.INBOX { continue }
-            if root || parent.kind == "area" && l.folder == parent.id || included.contains(l.id) {
+            if l.id == zonu.INBOX || l.loose.is_some() { continue }
+            let own = parent.kind == "list" && (in_schedule(parent.key, l.when, l.done_at, a.today) || parent.key == "completed" && l.done_at.is_some())
+            if root || parent.kind == "area" && l.folder == parent.id || included.contains(l.id) || own {
                 out.push(Object { kind: "project", id: l.id, ix: i })
             }
         }
-    } else if kind == "tag" && (root || parent.kind == "todo") {
-        let names = if root { [t.name.clone() for t in a.tags()] } else { tag_names(b.todos[parent.ix].title) }
-        for name in names { out.push(Object { kind: "tag", key: name.clone() }) }
-    } else if kind == "todo" && (root || parent.kind == "tag" || parent.kind == "area") {
+    } else if kind == "tag" && (root || parent.kind == "todo" || parent.kind == "project" || parent.kind == "area") {
+        return .Some(script_tags(b, parent.kind, parent.ix))
+    } else if kind == "todo" && parent.kind == "tag" {
+        let filter = tag_filter(b, parent)
+        for i in 0..b.todos.len() {
+            if filter.has(b.todos[i]) { out.push(Object { kind: "todo", id: b.todos[i].id, ix: i }) }
+        }
+    } else if kind == "todo" && (root || parent.kind == "area") {
         let projects = zonu.set_of(b.inside(parent.id))
         for i in 0..b.todos.len() {
             let t = b.todos[i]
-            if root || parent.kind == "tag" && zonu.tags.has(t.title, "#${parent.key}") || parent.kind == "area" && projects.contains(t.list) {
+            if root || projects.contains(t.list) {
                 out.push(Object { kind: "todo", id: t.id, ix: i })
             }
         }
     } else if kind == "todo" && (parent.kind == "list" || parent.kind == "project") || root && kind == "selected" {
         let ids = if kind == "selected" { selected(a) } else { ordered(a, parent)? }
-        if kind == "selected" && ids.is_empty() && a.query.is_empty() && a.place is .List { id } && id != zonu.INBOX {
+        if kind == "selected" && ids.is_empty() && a.query.is_empty() && a.place is .List { id } && id != zonu.INBOX && b.lists[b.list_ix(id)?].loose.is_none() {
             out.push(Object { kind: "project", id, ix: b.list_ix(id)? })
         }
         let index = Map.new<u64, u64>()
@@ -157,6 +243,11 @@ fn objects(a: zonu.App, parent: Object, kind: str) -> Option<Vec<Object>> {
 }
 
 fn one(a: zonu.App, parent: Object, s: Selector) -> Option<Object> {
+    if s.form == "parent" && s.kind == "tag" {
+        let ref = parent.read(a, "parent")?
+        if ref.type != "ref" { return .None }
+        return one(a, Object {}, Selector { kind: "tag", form: "id", key: ref.text.clone() })
+    }
     if s.form == "parent" && (s.kind == "project" || s.kind == "area") {
         let ref = parent.read(a, s.kind)?
         if ref.type != "ref" { return .None }
@@ -164,9 +255,15 @@ fn one(a: zonu.App, parent: Object, s: Selector) -> Option<Object> {
     }
     // Returned object IDs are by far the most common write target.
     if s.form == "id" && parent.kind.is_empty() && (s.kind == "todo" || s.kind == "project" || s.kind == "area") {
+        if s.key.starts_with("trash:") {
+            let id = number(s.key[6..])?
+            for o in deleted(a.book, s.kind) { if id == o.id { return .Some(o.clone()) } }
+            return .None
+        }
         let id = number(s.key)?
         if id == zonu.INBOX { return .None }
         let ix = if s.kind == "todo" { a.book.todo_ix(id)? } else if s.kind == "project" { a.book.list_ix(id)? } else { a.book.folder_ix(id)? }
+        if s.kind == "project" && a.book.lists[ix].loose.is_some() { return .None }
         return .Some(Object { kind: s.kind.clone(), id, ix })
     }
     let rows = objects(a, parent, s.kind)?
@@ -187,7 +284,7 @@ fn one(a: zonu.App, parent: Object, s: Selector) -> Option<Object> {
     let found: Option<Object> = .None
     for o in rows {
         if s.form == "id" {
-            if o.ref().text == s.key || o.kind == "tag" && std.text.eq_fold(o.key, s.key) { return .Some(o.clone()) }
+            if o.ref().text == s.key || o.kind == "tag" && o.id == 0 && std.text.eq_fold(o.key, s.key) { return .Some(o.clone()) }
         } else if s.form == "name" {
             if !std.text.eq_fold(o.name(a), s.key) && !(o.kind == "list" && (std.text.eq_fold(o.key, s.key) ||
                 o.key == "completed" && std.text.eq_fold(s.key, "logbook"))) { continue }

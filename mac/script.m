@@ -14,6 +14,7 @@ static const Term classes[] = {
 static const Term properties[] = {
     {'ID  ', @"id"}, {'pnam', @"name"}, {'vers', @"version"}, {'pALL', @"properties"}, {'pcls', @"class"},
     {'Znts', @"notes"}, {'Zsts', @"status"}, {'Zstr', @"starred"}, {'Zdue', @"due"}, {'Ztgn', @"tagNames"},
+    {'Zact', @"start"}, {'asmo', @"changed"}, {'Zcan', @"canceled"}, {'Zpar', @"parent"},
     {'ascd', @"created"}, {'Zfin', @"finished"}, {'Zprj', @"project"}, {'Zare', @"area"}, {'Ztag', @"tags"}, {0}
 };
 static const Term core[] = {
@@ -21,6 +22,7 @@ static const Term core[] = {
     {'crel', @"make"}, {'move', @"move"}, {'delo', @"delete"}, {0}
 };
 static const Term custom[] = {
+    {'Zsch', @"schedule"}, {'Zlog', @"log"}, {'Zrst', @"restore"},
     {'Zdon', @"complete"}, {'Zshw', @"show"}, {'Zedt', @"edit"}, {'Zqck', @"quick"}, {'Zprs', @"parse"}, {0}
 };
 
@@ -98,6 +100,7 @@ static NSMutableArray *path(AE *d, NSMutableDictionary *request) {
                 request[@"property"] = property;
                 continue;
             } else if (prop == 'Zprj' || prop == 'Zare') step = selector(nameOf(classes, prop), @"parent", @"");
+            else if (prop == 'Zpar') step = selector(@"tag", @"parent", @"");
             else return nil;
         } else step = element(nameOf(classes, want), form, key);
         if (!step) return nil;
@@ -127,7 +130,7 @@ static NSCalendar *calendar(void) {
 static NSString *field(NSMutableDictionary *r, OSType prop, AE *d) {
     switch (prop) {
         case 'pnam': case 'Znts': case 'Ztgn': return text(d);
-        case 'Zprj': case 'Zare':
+        case 'Zprj': case 'Zare': case 'Zpar':
             if (d.descriptorType == typeObjectSpecifier) {
                 NSArray *parent = path(d, nil);
                 if (!parent.count || r[@"value"]) return nil;
@@ -135,7 +138,7 @@ static NSString *field(NSMutableDictionary *r, OSType prop, AE *d) {
                 return @"";
             }
             return [text(d) isEqual:@""] || code(d, typeType) == 'msng' ? @"" : nil;
-        case 'Zdue': {
+        case 'Zdue': case 'Zact': {
             if ([text(d) isEqual:@""] || code(d, typeType) == 'msng') return @"";
             if (d.descriptorType != typeLongDateTime || AEGetDescDataSize(d.aeDesc) != 8) return nil;
             NSDate *date = d.dateValue;
@@ -159,6 +162,7 @@ static NSString *field(NSMutableDictionary *r, OSType prop, AE *d) {
             switch (code(d, typeEnumerated)) {
                 case 'Zopn': return @"open";
                 case 'Zcmp': return @"completed";
+                case 'Zcld': return @"canceled";
                 default: return nil;
             }
         default: return nil;
@@ -175,6 +179,8 @@ static BOOL fields(NSMutableDictionary *r, AE *record) {
         if (!key || !value || out[key]) return NO;
         out[key] = value;
     }
+    // A reference belongs to exactly one parent field.
+    if (out[@"project"] && out[@"area"]) return NO;
     r[@"fields"] = out;
     return YES;
 }
@@ -191,6 +197,7 @@ static NSDictionary *decode(AE *event) {
     AE *props = [event paramDescriptorForKeyword:'prdt'];
     // Count consumed parameters, including optional ones. Never discard a partial edit.
     NSInteger n = event.numberOfItems;
+    if (op == 'Zlog') return n == 0 ? r : nil;
     if (op == 'crel' || op == 'Zqck') {
         if (op == 'crel') {
             r[@"kind"] = nameOf(classes, code(kind, typeType));
@@ -218,6 +225,11 @@ static NSDictionary *decode(AE *event) {
         NSString *item = type == 'Zsel' ? @"selected" : nameOf(classes, type);
         if (!item || r[@"property"]) return nil;
         [steps addObject:selector(item, @"all", @"")];
+        --n;
+    } else if (op == 'Zsch') {
+        NSString *date = field(r, 'Zact', [event paramDescriptorForKeyword:'Zfor']);
+        if (!date.length) return nil;
+        r[@"fields"] = @{@"start": date};
         --n;
     } else if (op == 'move') {
         if (!at || !location(r, at)) return nil;
@@ -259,7 +271,11 @@ static AE *encode(NSDictionary *value) {
     if ([type isEqual:@"bool"]) return [AE descriptorWithBoolean:[s isEqual:@"true"]];
     if ([type isEqual:@"number"]) return [AE descriptorWithInt32:s.intValue];
     if ([type isEqual:@"minute"] || [type isEqual:@"day"]) return dateReply(s, [type isEqual:@"day"]);
-    if ([type isEqual:@"status"]) return [AE descriptorWithEnumCode:[s isEqual:@"completed"] ? 'Zcmp' : 'Zopn'];
+    if ([type isEqual:@"status"]) {
+        if ([s isEqual:@"completed"]) return [AE descriptorWithEnumCode:'Zcmp'];
+        if ([s isEqual:@"canceled"]) return [AE descriptorWithEnumCode:'Zcld'];
+        return [s isEqual:@"open"] ? [AE descriptorWithEnumCode:'Zopn'] : nil;
+    }
     if ([type isEqual:@"class"]) return [AE descriptorWithTypeCode:[s isEqual:@"application"] ? 'capp' : codeOf(classes, s)];
     if ([type isEqual:@"ref"]) {
         OSType kind = codeOf(classes, value[@"kind"]);

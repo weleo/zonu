@@ -1,18 +1,64 @@
 namespace zonu.command
 
-test "script tag names round trip and protect ordinary title text" {
-    let title = "Call (#Mum), learn C# #Haus #haus"
-    assert tag_names(title) == ["Mum", "Haus"]
-    assert tagged(title, "Mum, Haus") == .Some(title.clone())
-    assert tagged("Call #Mum and #home", "Zürich,買い物") == .Some("Call and #Zürich #買い物")
-    assert tagged("Learn C# #home #Home", "") == .Some("Learn C#")
-    assert tagged("#home", "work") == .Some("#work")
-    assert tagged("#home", "").is_none()
-    assert tagged("Keep #one#two", "").is_none()
-    for names in ["#a", "a,b,", "a,,b", "a,A", "a b", "123", "abc\nd", "a,b!"] {
-        assert tagged(title, names).is_none()
+test "script tag names merge title words and saved IDs, including when tags are removed" {
+    let b = zonu.Book.new()
+    let id = b.add(zonu.Todo { id: 0, list: 1, title: "Call (#Mum), learn C# #Haus #haus" })
+    assert [t.key.clone() for t in script_tags(b, "todo", 0)] == ["Mum", "Haus"]
+    assert assign_tags(mut b, "todo", id, "Mum, Haus, Phone call")
+    assert b.todos[0].title == "Call (#Mum), learn C# #Haus #haus"
+    assert b.todos[0].tags == [3u64, 4, 5] && b.tags[2].name == "Phone call"
+    assert [t.id for t in script_tags(b, "", 0)] == [3u64, 4, 5]
+    assert assign_tags(mut b, "todo", id, "mum, Zürich")
+    assert b.todos[0].title == "Call (#Mum), learn C#" && b.todos[0].tags == [3u64, 6]
+    let before = b.clone()
+    for names in ["#a", "a,b,", "a,,b", "a,A", "abc\nd"] {
+        assert !assign_tags(mut b, "todo", id, names) && b == before
     }
-    assert tagged(std.text.join(["a" for _ in 0..4000], ""), "b").is_none()
+    b.todos[0].title = "#home"
+    assert !assign_tags(mut b, "todo", id, "")
+    b.todos[0].title = "Keep #one#two"
+    assert !assign_tags(mut b, "todo", id, "")
+    b.next_id = std.u64.MAX - 2
+    assert !assign_tags(mut b, "todo", id, "one, red, blue") && b.tags == before.tags
+}
+
+test "script stored tags retain identity, reject cycles and find inherited and nested tags" {
+    let now = zonu.dates.Now { minute: 10 }
+    let .Some(made) = new_tag(zonu.Book.new(), "Home", 0) else { assert false; return }
+    let .Some(parent) = made.book else { assert false; return }
+    let .Some(child) = new_tag(parent, "Kitchen", 2) else { assert false; return }
+    let .Some(b) = child.book else { assert false; return }
+    assert new_tag(b, "kitchen", 0) is .Some(same) && same.book.is_none() && same.result.ids == [3u64]
+    assert new_tag(b, "loop", 44).is_none() && new_tag(b, "Kitchen", 3).is_none()
+    assert !set_tag_parent(mut b, 2, 3) && !set_tag_parent(mut b, 3, 3) && !set_tag_parent(mut b, 3, 999)
+    assert set_tag_parent(mut b, 3, 0) && b.tags[1].parent.is_none()
+    assert set_tag_parent(mut b, 3, 2)
+    let folder = b.add_folder("House")
+    let project = b.add_list("Renovate")
+    b.lists[1].folder = folder
+    let id = b.add(zonu.Todo { id: 0, list: project, title: "Clean" })
+    let home = script_tags(b, "", 0)[0]
+    assert assign_tags(mut b, "area", folder, "Kitchen")
+    assert tag_filter(b, home).has(b.todos[0]) && script_tags(b, "todo", 0).is_empty()
+    assert assign_tags(mut b, "area", folder, "") && !tag_filter(b, home).has(b.todos[0])
+    assert assign_tags(mut b, "project", project, "Kitchen") && tag_filter(b, home).has(b.todos[0])
+    let .Some(scoped) = change_tag(b, "Kitchen", "", now, project) else { assert false; return }
+    assert scoped.book is .Some(p) && p.lists[1].tags.is_empty() && p.tags == b.tags
+    assert assign_tags(mut b, "project", project, "")
+    b.todos[0].title = "Clean #Kitchen"
+    assert tag_filter(b, home).has(b.todos[0]) && script_tags(b, "todo", 0)[0].id == 3
+    assert assign_tags(mut b, "todo", id, "Kitchen")
+    assert change_tag(b, "Kitchen", "Home", now).is_none()
+    assert change_tag(b, "Kitchen", "", now).is_none()
+    let .Some(rename) = change_tag(b, "Kitchen", "Cooking", now) else { assert false; return }
+    let .Some(after) = rename.book else { assert false; return }
+    assert after.tags[1].id == 3 && after.tags[1].name == "Cooking" && after.tags[1].parent == .Some(2)
+    assert after.todos[0].title == "Clean #Cooking" && after.todos[0].tags == [3u64]
+    let .Some(removal) = change_tag(after, "Cooking", "", now, id) else { assert false; return }
+    let .Some(clean) = removal.book else { assert false; return }
+    assert clean.todos[0].title == "Clean" && clean.todos[0].tags.is_empty() && clean.tags == after.tags
+    let .Some(label) = change_tag(clean, "Cooking", "For dinner", now) else { assert false; return }
+    assert label.book is .Some(saved) && saved.tags[1].name == "For dinner" && saved.tags[1].id == 3
 }
 
 test "script renames a tag everywhere but removes it only from its addressed to-do" {

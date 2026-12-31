@@ -1,0 +1,128 @@
+/// A move between the live book and Trash is one candidate and one save.
+/// Keep IDs, headings, attachments, dates and unknown fields on their owners.
+namespace zonu.command
+
+priv fn independent(t: zonu.Todo) -> bool {
+    t.next == 0 && t.made.is_empty() && t.repeat.is_none() && t.rule.is_none() && t.template.is_none()
+}
+
+priv fn independent_project(l: zonu.List) -> bool {
+    l.id != zonu.INBOX && l.repeat.is_none() && l.rule.is_none() && l.template.is_none()
+}
+
+// Older occurrences can still point to a to-do even after its own repeat has stopped.
+priv fn predecessor(b: zonu.Book, ids: Set<u64>) -> bool {
+    b.todos.any({ t => ids.contains(t.next) }) || b.trash.todos.any({ x => ids.contains(x.todo.next) }) ||
+        b.trash.lists.any({ x => x.it.todos.any({ t => ids.contains(t.next) }) }) ||
+        b.templates.todos.any({ x => ids.contains(x.todo.next) }) ||
+        b.templates.lists.any({ x => x.it.todos.any({ t => ids.contains(t.next) }) })
+}
+
+priv fn in_trash(mut b: zonu.Book, id: u64, minute: i64) -> Option<bool> {
+    let zonu.Removed { list, headings, todos, .. } = b.remove_list(id)?
+    let .Some(l) = move list else { return .None }
+    if l.loose.is_some() {
+        // Direct area children have no project to restore. A generated holder
+        // with metadata of its own is not safe to discard.
+        let holder = zonu.List { id, name: l.name.clone(), folder: l.folder, loose: l.loose, created: l.created, changed: l.changed }
+        if !headings.is_empty() || l != holder { return .None }
+        for t in move todos {
+            t.list = 0
+            b.trash.todos.push(zonu.TrashedTodo { at: minute, todo: move t })
+        }
+        for x in mut b.trash.todos { if x.todo.list == id { x.todo.list = 0 } }
+    } else {
+        let it = zonu.Whole { list: move l, headings: move headings, todos: move todos }
+        b.trash.lists.push(zonu.TrashedList { at: minute, it: move it })
+    }
+    .Some(true)
+}
+
+fn trash(b: zonu.Book, kind: str, id: u64, minute: i64) -> Option<Applied> {
+    if id <= zonu.INBOX { return .None }
+    let ids: Vec<u64> = [id]
+    let projects: Vec<u64> = []
+    match kind {
+        "todo" => if !independent(b.todos[b.todo_ix(id)?]) { return .None }
+        "project" => {
+            if b.lists[b.list_ix(id)?].loose.is_some() { return .None }
+            projects.push(id)
+        }
+        "area" => {
+            // There is no folder slot in Trash. Never silently discard tags or
+            // fields we cannot interpret, nor detach a repeating template.
+            let f = b.folders[b.folder_ix(id)?]
+            if !f.tags.is_empty() || f.more.is_some() || b.templates.lists.any({ x => x.it.list.folder == id }) { return .None }
+            projects = b.inside(id)
+            if projects.len() >= 250 { return .None }
+            ids.append_copy(projects)
+        }
+        _ => return .None
+    }
+    if !projects.is_empty() {
+        let inside = zonu.set_of(projects)
+        for list in b.lists { if inside.contains(list.id) && !independent_project(list) { return .None } }
+        if b.templates.todos.any({ x => inside.contains(x.todo.list) }) { return .None }
+        for h in b.headings {
+            if !inside.contains(h.list) { continue }
+            if ids.len() >= 250 { return .None }
+            ids.push(h.id)
+        }
+        for t in b.todos {
+            if !inside.contains(t.list) { continue }
+            if ids.len() >= 250 || !independent(t) { return .None }
+            ids.push(t.id)
+        }
+    }
+    let taking = zonu.set_of(ids)
+    if predecessor(b, taking) { return .None }
+    let next = b.clone()
+    if kind == "todo" {
+        let todo = zonu.pull(mut next.todos, b.todo_ix(id)?)?
+        next.trash.todos.push(zonu.TrashedTodo { at: minute, todo: move todo })
+    } else {
+        for project in projects { let _ = in_trash(mut next, project, minute)? }
+        if kind == "area" {
+            let _ = next.remove_folder(id)?
+            for x in mut next.trash.lists { if x.it.list.folder == id { x.it.list.folder = 0 } }
+        } else { next.settle() }
+    }
+    next.today.retain { x => !taking.contains(x) }
+    .Some(Applied { book: .Some(move next), result: ResultData { count: ids.len(), ids: move ids } })
+}
+
+fn restore_trash(b: zonu.Book, kind: str, id: u64, minute: i64) -> Option<Applied> {
+    let _ = minute // Restoring preserves even the original modification date.
+    if id <= zonu.INBOX { return .None }
+    let ids: Vec<u64> = [id]
+    let next = b.clone()
+    if kind == "todo" {
+        let at = b.trash.todos.find_index({ x => x.todo.id == id })?
+        let zonu.TrashedTodo { todo, more, .. } = zonu.pull(mut next.trash.todos, at)?
+        if more.is_some() || !independent(todo) || b.todo_ix(id).is_some() { return .None }
+        if b.list_ix(todo.list).is_none() { todo.list = zonu.INBOX }
+        if todo.heading is .Some(h) && !b.headings.any({ x => x.id == h && x.list == todo.list }) { todo.heading = .None }
+        next.todos.push(move todo)
+    } else if kind == "project" {
+        let at = b.trash.lists.find_index({ x => x.it.list.id == id })?
+        let zonu.TrashedList { it, more, .. } = zonu.pull(mut next.trash.lists, at)?
+        let zonu.Whole { list, todos, headings } = move it
+        if more.is_some() || !independent_project(list) || list.loose.is_some() || b.list_ix(id).is_some() { return .None }
+        if todos.len() + headings.len() >= 250 || b.templates.todos.any({ x => x.todo.list == id }) { return .None }
+        for h in headings {
+            if h.list != id || b.heading_ix(h.id).is_some() { return .None }
+            ids.push(h.id)
+        }
+        for t in todos {
+            if t.list != id || !independent(t) || b.todo_ix(t.id).is_some() { return .None }
+            ids.push(t.id)
+        }
+        if b.folder_ix(list.folder).is_none() { list.folder = 0 }
+        next.lists.push(move list)
+        next.headings.append_move(move headings)
+        next.todos.append_move(move todos)
+        next.settle()
+    } else { return .None }
+    if predecessor(b, zonu.set_of(ids)) { return .None }
+    .Some(Applied { book: .Some(move next), result: ResultData { count: ids.len(), ids: move ids } })
+}
