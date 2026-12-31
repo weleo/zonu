@@ -1,16 +1,70 @@
-/// The numbers of many lists at once, for the sidebar.
+/// Counts used for visibility and for the badges. Never count a tick that is still fading.
 namespace zonu
 
-/// `lists`, and for each what `App.count` says about it. This looks at every to-do once and not once for
-/// each list.
-pub fn App.list_counts(a: zonu.App, lists: Vec<u64>) -> Vec<(u64, (u64, u64))> {
-    let out: Vec<(u64, (u64, u64))> = [(id, (0, 0)) for id in lists]
-    if lists.is_empty() { return out }
+pub const BUILTINS: Vec<zonu.Place> = [.Today, .Upcoming, .Anytime, .Someday, .Logbook, .Trash, .Starred]
+
+pub struct Counts {
+    pub lists: Vec<(u64, (u64, u64))>
+    pub rows: Vec<(zonu.Place, (u64, u64))> = []
+}
+
+@inline
+priv fn count_one(mut n: (u64, u64), late: bool) {
+    n.0 += 1
+    if late { n.1 += 1 }
+}
+
+/// Trash counts deleted projects once each, including empty ones.
+priv fn Book.trash_count(b: zonu.Book) -> u64 { b.trash.todos.len() + b.trash.lists.len() }
+
+/// All built-ins in one pass. A hidden badge can still have a count for the Auto setting.
+pub fn App.builtins(a: zonu.App) -> zonu.Counts {
+    let index = a.book.list_index()
+    let lists = [(l.id, (0u64, 0u64)) for l in a.book.lists]
+    let today = (0u64, 0u64)
+    let starred = (0u64, 0u64)
+    let (upcoming, anytime, someday, logged) = (0u64, 0u64, 0u64, 0u64)
     for t in a.book.todos {
-        if t.is_done() { continue }
-        let .Some(i) = lists.find_index({ id => id == t.list }) else { continue }
-        out[i].1.0 += 1
-        if t.is_overdue(a.today) { out[i].1.1 += 1 }
+        let .Some(i) = index.lookup(t.list) else { continue }
+        let open = !t.is_done()
+        if zonu.Place.Logbook.includes(t, a.book.lists[i], a.today, open) { logged += 1; continue }
+        let late = t.is_overdue(a.today)
+        if (zonu.Place.List { id: t.list }).includes(t, a.book.lists[i], a.today, open) { count_one(mut lists[i].1, late) }
+        if zonu.Place.Today.includes(t, a.book.lists[i], a.today, open) { count_one(mut today, late) }
+        if zonu.Place.Upcoming.includes(t, a.book.lists[i], a.today, open) { upcoming += 1 }
+        if zonu.Place.Anytime.includes(t, a.book.lists[i], a.today, open) { anytime += 1 }
+        if zonu.Place.Someday.includes(t, a.book.lists[i], a.today, open) { someday += 1 }
+        if zonu.Place.Starred.includes(t, a.book.lists[i], a.today, open) { count_one(mut starred, late) }
+    }
+    let out = zonu.Counts { lists: move lists, rows: [
+        (.Today, today), (.Upcoming, (upcoming, 0)), (.Anytime, (anytime, 0)), (.Someday, (someday, 0))
+        (.Logbook, (logged, 0)), (.Trash, (a.book.trash_count(), 0)), (.Starred, starred)
+    ] }
+    out.rows.retain { row =>
+        let (p, n) = row
+        let shown = a.book.prefs.smart.shown(p)
+        if p is .Starred && n.0 == 0 { return false }
+        a.place == p || shown != .Never && (n.0 > 0 || shown == .Always)
     }
     out
+}
+
+/// The number of members, and how many are late. Only some places show these in the sidebar.
+pub fn App.count(a: zonu.App, place: zonu.Place) -> (u64, u64) {
+    if place is .Trash { return (a.book.trash_count(), 0) }
+    let n = (0u64, 0u64)
+    for x in a.book.templates.todos {
+        if place.includes_template(x, a.today) { count_one(mut n, x.todo.is_overdue(a.today)) }
+    }
+    let index = a.book.list_index()
+    for t in a.book.todos {
+        let .Some(i) = index.lookup(t.list) else { continue }
+        if place.includes(t, a.book.lists[i], a.today, !t.is_done()) { count_one(mut n, t.is_overdue(a.today)) }
+    }
+    n
+}
+
+pub fn Counts.for_list(c: zonu.Counts, id: u64) -> (u64, u64) {
+    for row in c.lists { if row.0 == id { return row.1 } }
+    (0, 0)
 }
