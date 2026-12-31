@@ -1,0 +1,156 @@
+/// Reminders on their way to the Mac, and what the buttons of a notification do. What is handed over is worked out
+/// here; `remind.blood` hands it over, so that reminders also come while Zonu isn't running.
+namespace zonu
+
+/// A reminder as the Mac needs it to show one.
+@derive(Eq, std.Json)
+pub struct Alarm {
+    pub id: u64
+    pub created: i64
+    /// Local minutes since 1970.
+    pub at: i64
+    pub title: str
+    /// The first lines of the note.
+    pub note: str = ""
+}
+
+/// A reminder that is over, by its to-do and its minute.
+@derive(Copy, Eq, std.Json)
+pub struct Rung { pub id: u64, pub at: i64, pub created: i64 }
+
+/// Everything the Mac should know about at the moment. It replaces what it knew before.
+@derive(Eq, std.Json)
+pub struct Alarms {
+    /// Without it nothing is shown, and what waits is taken back.
+    pub on: bool = false
+    pub sound: bool = false
+    /// Still to come, soonest first.
+    pub next: Vec<zonu.Alarm> = []
+    /// Due, and not handed over in time: these are shown at once.
+    pub late: Vec<zonu.Alarm> = []
+    /// Due ones of open to-dos. Notifications of all others are out of date and go away.
+    pub due: Vec<zonu.Rung> = []
+}
+
+/// A reminder that was put off to `at`. It was set for `usual`.
+@derive(Copy, Eq, std.Json)
+pub struct PutOff { pub id: u64, pub created: i64, pub at: i64, pub usual: i64 }
+
+fn PutOff.matches(p: zonu.PutOff, t: zonu.Todo) -> bool {
+    t.id == p.id && t.created == p.created && t.remind == .Some(p.usual)
+}
+
+/// A snooze changes this occurrence only. Even without the Mac's local record the series stays intact.
+pub fn Todo.alarm_time(t: zonu.Todo, off: [zonu.PutOff]) -> Option<i64> {
+    if t.remind.is_some() && !t.is_done() {
+        for p in off { if p.matches(t) { return .Some(p.at) } }
+    }
+    t.remind
+}
+
+pub fn App.trim_snoozes(mut a: zonu.App) {
+    if a.put_off.is_empty() { return }
+    let off = std.mem.take(mut a.put_off)
+    off.retain { p =>
+        if a.book.todo_ix(p.id) is .Some(i) { !a.book.todos[i].is_done() && p.matches(a.book.todos[i]) } else { false }
+    }
+    a.put_off = move off
+}
+
+/// What was chosen in a notification.
+@derive(Copy, Eq, Show)
+pub enum NoticeAct {
+    Show
+    Done
+    Later { minutes: i64 }
+    /// At the same time tomorrow.
+    Tomorrow
+}
+
+/// Hand over this many pending requests. Later ones follow when Zonu runs again.
+pub const MOST_ALARMS: u64 = 64
+const NOTE_LINES: u64 = 3
+const NOTE_LINE: u64 = 120
+
+/// The most of `s` that fits into `most` bytes, up to the end of a word if one ends near there.
+pub fn cut(s: str, most: u64) -> str {
+    if s.len() <= most { return s.clone() }
+    let end = most
+    while end > 0 && s.byte(end) & 0xc0 == 0x80 { end -= 1 }
+    let at = end
+    while at > most / 2 && s.byte(at) != ' ' { at -= 1 }
+    s[0..if at > most / 2 { at } else { end }].trim().clone()
+}
+
+pub fn Todo.alarm(t: zonu.Todo, at: i64) -> zonu.Alarm {
+    let note: Vec<str> = []
+    for line in t.note.lines() {
+        if note.len() == NOTE_LINES { break }
+        let line = zonu.share.one_line(line)
+        if !line.is_empty() { note.push(if line.len() > NOTE_LINE { "${zonu.cut(line, NOTE_LINE)} …" } else { move line }) }
+    }
+    zonu.Alarm { id: t.id, created: t.created, at, title: zonu.share.one_line(t.title), note: std.text.join(note, "\n") }
+}
+
+/// What the Mac should know, with `late` as those that have just come due.
+pub fn App.alarms(a: zonu.App, move late: Vec<zonu.Alarm>) -> zonu.Alarms {
+    let out = zonu.Alarms { on: a.book.prefs.notify, sound: a.book.prefs.rings(.Reminder), late: move late }
+    if !out.on { return zonu.Alarms {} }
+    let next: Vec<(i64, u64)> = []
+    for i in 0..a.book.todos.len() {
+        let t = a.book.todos[i]
+        let .Some(at) = t.alarm_time(a.put_off) else { continue }
+        if t.is_done() { continue }
+        // One that has rung stays rung, even if the clock goes back behind it.
+        if at > a.minute && !t.reminded { next.push((at, i)) } else { out.due.push(zonu.Rung { id: t.id, created: t.created, at }) }
+    }
+    next.sort_by({ (x: (i64, u64), y: (i64, u64)) -> Ordering => if x.0 == y.0 { x.1.cmp(y.1) } else { x.0.cmp(y.0) } })
+    // Only pending requests are capped. A 65th due at the same minute still needs to ring late.
+    next.truncate(MOST_ALARMS)
+    out.next = [a.book.todos[n.1].alarm(n.0) for n in next]
+    out
+}
+
+/// Marks the reminders that have come due and returns their titles, to be said in the window. The Mac may already show them.
+pub fn App.ring_due(mut a: zonu.App) -> Vec<str> {
+    let out: Vec<str> = []
+    for due in a.book.take_reminders(a.minute, a.put_off) {
+        a.dirty = true
+        a.hear(.Reminder)
+        if a.book.todo_ix(due.0) is .Some(i) { a.notices.push(a.book.todos[i].alarm(a.book.todos[i].alarm_time(a.put_off) ?? a.minute)) }
+        out.push(due.1.clone())
+    }
+    out
+}
+
+/// Whether the notification of to-do `id` for `at` still says something true. If its reminder was moved, or the to-do is done
+/// or another one by now, its buttons do nothing.
+pub fn App.is_noticed(a: zonu.App, id: u64, at: i64, created: i64) -> bool {
+    if !a.book.prefs.notify { return false }
+    match a.book.todo_ix(id) {
+        .Some(i) => a.book.todos[i].created == created && !a.book.todos[i].is_done() && a.book.todos[i].alarm_time(a.put_off) == .Some(at)
+        .None => false
+    }
+}
+
+/// Lets a reminder that went off at `at` come again, and says when.
+pub fn App.snooze(mut a: zonu.App, id: u64, at: i64, act: zonu.NoticeAct) -> i64 {
+    let to = match act {
+        .Later { minutes } => a.now().later(minutes)
+        _ => (a.today + 1) * 1440 + at % 1440
+    }
+    let .Some(i) = a.book.todo_ix(id) else { return at }
+    a.put_off.retain { p => p.id != id }
+    if a.book.todos[i].repeat.is_some() {
+        let t = a.book.todos[i]
+        a.put_off.push(zonu.PutOff { id, created: t.created, at: to, usual: t.remind ?? at })
+        // Reopening its predecessor must not discard an occurrence someone explicitly snoozed.
+        a.book.todos[i].made = ""
+        a.book.todos[i].reminded = false
+    } else {
+        a.book.set_reminder(id, .Some(to))
+    }
+    a.dirty = true
+    if a.open == id { a.clock_tidy() }
+    to
+}

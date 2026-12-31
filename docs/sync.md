@@ -682,7 +682,7 @@ Clock and unsent changes are always written before anything is sent.
 
 | Not synced | Why |
 | --- | --- |
-| `prefs`: wallpaper, sounds, Dock icon, which smart lists show, hidden sidebar | A matter of the device |
+| `prefs`: wallpaper, sounds, Dock icon and its number, which smart lists show, hidden sidebar | A matter of the device |
 | Whether a folder is open | Opening one on the phone shouldn't open it on the Mac |
 | `reminded` | Each device rings by itself. One that receives a reminder already past stays quiet, as today |
 | `made` | It contains local numbers, and is [kept empty](#repeating-to-dos) while sync is on |
