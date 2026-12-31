@@ -82,13 +82,13 @@ fn other_app(board: str, put: Option<str>) -> str needs { std.sys.Process } {
 }
 
 test "a saved number is whole, and no other user of this Mac can read it" {
-    provide { std.sys.Host, ui.desktop.Host.Memory } {
+    provide { std.sys.Host, PairShim, Pairing, ui.desktop.Host.Memory } {
         let t = std.r#test.TempDir.with_prefix("zonu-saved")?
         defer std.r#test.TempDir.close(move t)?
         let path = "${t.path()}/number.txt"
         for l in [zonu.Lang.En, .De] {
             ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some(path.clone()))
-            assert zonu.sync.desk.save(l, SECRET, 20818) == .Some(true)
+            assert zonu.sync.desk.save(l, SECRET, 20818) == .Some(.Saved)
             let text = std.sys.Fs.read_text(path)?
             assert text.contains("\n${format_number(SECRET)}\n") && text.contains(if l is .De { "31. Dezember 2026" } else { "31 December 2026" })
             assert std.sys.Fs.stat(path)?.mode & 511 == 384
@@ -97,12 +97,12 @@ test "a saved number is whole, and no other user of this Mac can read it" {
         ui.desktop.MemoryDesktopCtrl.push_save_reply(.None)
         assert zonu.sync.desk.save(.En, SECRET, 20818) is .None
         ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("${t.path()}/no folder/number.txt"))
-        assert zonu.sync.desk.save(.En, SECRET, 20818) == .Some(false)
+        assert zonu.sync.desk.save(.En, SECRET, 20818) == .Some(.SaveFailed)
     }
 }
 
 test "saving over a file that is there neither keeps its permissions nor follows a link" {
-    provide { std.sys.Host, ui.desktop.Host.Memory } {
+    provide { std.sys.Host, PairShim, Pairing, ui.desktop.Host.Memory } {
         let t = std.r#test.TempDir.with_prefix("zonu-over")?
         defer std.r#test.TempDir.close(move t)?
         let (old, link, other) = ("${t.path()}/old.txt", "${t.path()}/link.txt", "${t.path()}/other.txt")
@@ -113,7 +113,7 @@ test "saving over a file that is there neither keeps its permissions nor follows
         std.sys.Fs.symlink(other, link)?
         for path in [old.clone(), link.clone()] {
             ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some(path.clone()))
-            assert zonu.sync.desk.save(.En, SECRET, 20818) == .Some(true)
+            assert zonu.sync.desk.save(.En, SECRET, 20818) == .Some(.Saved)
             let now = std.sys.Fs.stat(path)?
             assert now.kind is .File && now.mode & 511 == 384 && std.sys.Fs.read_text(path)?.contains(format_number(SECRET))
         }
@@ -121,13 +121,52 @@ test "saving over a file that is there neither keeps its permissions nor follows
         // A folder can't be replaced, and nothing with the number is left behind.
         std.sys.Fs.create_dir_mode("${t.path()}/folder", 448)?
         ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("${t.path()}/folder"))
-        assert zonu.sync.desk.save(.En, SECRET, 20818) == .Some(false)
+        assert zonu.sync.desk.save(.En, SECRET, 20818) == .Some(.SaveFailed)
         assert std.sys.Fs.list(t.path())?.len() == 4
     }
 }
 
+/// What macOS says about who may use a file beyond its mode, line by line.
+fn list_of(path: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("/bin/ls")
+    cmd.args = ["-lde", path.clone()]
+    let done: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if done is .Some(d) { d.stdout.clone() } else { "?" }
+}
+
+test "a folder that lets others read what is in it doesn't hand on the number" {
+    provide { std.sys.Host, PairShim, ui.desktop.Host.Memory } {
+        let t = std.r#test.TempDir.with_prefix("zonu-shared")?
+        defer std.r#test.TempDir.close(move t)?
+        let cmd = std.sys.command("/bin/chmod")
+        cmd.args = ["+a", "everyone allow read,file_inherit", t.path().clone()]
+        let _ = std.sys.Process.run(cmd)?
+        // So it goes for any other file.
+        let (plain, path) = ("${t.path()}/plain.txt", "${t.path()}/number.txt")
+        std.sys.Fs.write(plain, std.bytes.of_str("plain"))?
+        assert list_of(plain).contains("everyone")
+        provide { Pairing } {
+            // Also over a file that others can read.
+            for _ in 0..2u64 {
+                ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some(path.clone()))
+                assert zonu.sync.desk.save(.En, SECRET, 20818) == .Some(.Saved)
+                assert list_of(path).contains("number.txt") && !list_of(path).contains("allow") && std.sys.Fs.stat(path)?.mode & 511 == 384
+                assert std.sys.Fs.read_text(path)?.contains(format_number(SECRET))
+                std.sys.Fs.remove(path)?
+                std.sys.Fs.write(path, std.bytes.of_str("before"))?
+            }
+        }
+        // If that can't be had, nothing is written at all, and what was there stays.
+        provide { Counted(-3) } {
+            ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some(path.clone()))
+            assert zonu.sync.desk.save(.En, SECRET, 20818) == .Some(.Exposed)
+        }
+        assert std.sys.Fs.read_text(path)? == "before" && std.sys.Fs.list(t.path())?.len() == 2
+    }
+}
+
 /// Counts how often the clipboard was emptied and how the camera was switched, which `says` what mac/pair.swift would, or
-/// reads the number if that is more than 0.
+/// reads the number if that is more than 0. Every file is open to others.
 layer Counted(says: i64): Pair {
     let emptied: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     let camera: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
@@ -143,6 +182,7 @@ layer Counted(says: i64): Pair {
         if says > 0 { text.len().to_i64() } else { says }
     }
     fn frame(mut _out: [u8]) -> u32 { 0 }
+    fn own(_fd: i32) -> u32 { 0 }
 }
 
 /// Ten for each time the clipboard was emptied, and one while the camera is on.
