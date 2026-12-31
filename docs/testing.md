@@ -85,7 +85,7 @@ These draw pictures without opening a window. The to-dos in them are made up. Ea
 
 To see what a change does to the look, write the pictures before and after it into two folders and compare them: `diff -rq before after`.
 
-Before a release, use `blood run --release zonu.pace.main` to compare two states on one Mac. See [benchmarks.md](benchmarks.md) for published numbers.
+Before a release, use `blood run --release zonu.pace.main` to compare two states on one Mac, and `zonu.note_pace.main` for a note of 10,000 lines. See [benchmarks.md](benchmarks.md) for published numbers.
 
 ## By hand
 
