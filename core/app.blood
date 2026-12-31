@@ -197,7 +197,7 @@ pub struct App {
     pub rings: Vec<zonu.Ring> = []
     /// Reminders that have just come due. See core/remind.blood.
     pub notices: Vec<zonu.Alarm> = []
-    /// Reminders that were put off since Zonu started. See `App.set_done`.
+    /// Local snoozes for repeating reminders. The book keeps the time of the series.
     pub put_off: Vec<zonu.PutOff> = []
     pub want_paste: bool = false
     /// A row to bring into view, or 0.
@@ -234,7 +234,7 @@ pub enum Msg {
     MenuKey { item: zonu.menu.Item }
     Tick
     /// Something was chosen in the notification of a reminder.
-    Notice { id: u64, at: i64, act: zonu.NoticeAct }
+    Notice { id: u64, at: i64, created: i64 = 0, act: zonu.NoticeAct }
     /// Text that was selected in another app, and where it comes from if that is known.
     Caught { text: str, link: str }
     Go { to: zonu.Place }
@@ -593,6 +593,12 @@ fn App.show(mut a: zonu.App, id: u64) {
     a.look_at_files(id)
 }
 
+/// Navigating away would discard work in progress.
+pub fn App.has_draft(a: zonu.App) -> bool {
+    !a.draft.is_empty() || a.plan.is_some() || !a.comment_draft.is_empty() || !a.step_draft.is_empty() ||
+        !a.title.marked.is_empty() || !a.note.mark.is_empty() || a.blank.is_some()
+}
+
 pub fn App.go(mut a: zonu.App, to: zonu.Place) {
     a.place = to
     a.query = ""
@@ -692,15 +698,23 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .Tick => {
             for title in a.ring_due() { a.say(a.lang.said_reminder(title), .None, mut cmds) }
         }
-        .Notice { id, at, act } => match act {
-            .Show => a.reveal(id, mut cmds)
-            .Done => if a.book.is_noticed(id, at) {
-                // It has nothing to do with a dialog that may be open.
-                let popup = a.popup
-                a.act([id], .Done, mut cmds)
-                a.popup = popup
+        .Notice { id, at, created, act } => {
+            if !a.is_noticed(id, at, created) { return }
+            match act {
+                .Show => if a.has_draft() || !(a.popup is .None) || a.drag.is_some() || a.carry.is_some() || a.step_drag.is_some() {
+                    a.update(.Window { open: true }, mut cmds)
+                } else { a.reveal(id, mut cmds) }
+                .Done => {
+                    let popup = a.popup
+                    a.act([id], .Done, mut cmds)
+                    a.popup = popup
+                }
+                _ => {
+                    let to = a.snooze(id, at, act)
+                    a.hear(.Placed)
+                    a.say(zonu.clock.remind(a.lang, to, a.today), .None, mut cmds)
+                }
             }
-            _ => if a.later(id, at, act) is .Some(said) { a.say(said, .None, mut cmds) }
         }
         .Caught { text, link } => if a.catch_text(text, link) is .Some((id, title)) {
             a.say(a.lang.said_caught(title), .Some(zonu.Removed { label: "", added: [id] }), mut cmds)
@@ -850,7 +864,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             }
             a.clock_tidy()
             // The calendar opens on the day it is about.
-            let day = if a.panel is .Remind { (a.book.todos[i].remind ?? a.minute) / 1440 } else { due ?? a.today }
+            let day = if a.panel is .Remind { (a.remind_now() ?? a.minute) / 1440 } else { due ?? a.today }
             a.month = zonu.dates.first_of_month(day)
         }
         .Month { by } => a.month = if by == 0 { zonu.dates.first_of_month(a.today) } else { zonu.dates.add_months(a.month, by, 0) }

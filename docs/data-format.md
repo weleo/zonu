@@ -70,6 +70,9 @@ In a to-do:
 | `next` | The next one of a repeating to-do, made when this one was done, or 0 |
 | `made` | Set in a to-do that completing a repeating one made: a fingerprint of what a person can change about it. While it still fits, reopening the one before takes this one away again. Empty in all others and in older files, where the next one stays |
 
+For a repeating to-do, `remind` keeps the usual time of the series. Snoozing changes just this occurrence.
+The Mac remembers the snooze separately for each to-do folder. A backup carries the usual time only.
+
 ### Added after 0.3.0
 
 The file can hold these, but Zonu doesn't show most of them yet. In a to-do, list, folder, subtask, tag or heading, a field is

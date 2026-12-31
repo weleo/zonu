@@ -54,6 +54,7 @@
 @property NSMutableDictionary *all;
 @end
 @implementation Record
+- (NSData *)dataForKey:(NSString *)key { return self.all[key]; }
 - (NSArray *)arrayForKey:(NSString *)key { return self.all[key]; }
 - (void)setObject:(id)it forKey:(NSString *)key { self.all[key] = it; }
 @end
@@ -82,7 +83,7 @@ static NSArray *list(NSString *line) {
     for (NSString *one in [line componentsSeparatedByString:@" "]) {
         if (!one.length) continue;
         NSArray<NSString *> *half = [one componentsSeparatedByString:@"="], *part = [half[0] componentsSeparatedByString:@"@"];
-        [out addObject:@{@"id": @(part[0].longLongValue), @"at": @(part[1].longLongValue), @"title": half.count > 1 ? half[1] : @"", @"note": @""}];
+        [out addObject:@{@"id": @(part[0].longLongValue), @"created": @42, @"at": @(part[1].longLongValue), @"title": half.count > 1 ? half[1] : @"", @"note": @""}];
     }
     return out;
 }
@@ -127,11 +128,11 @@ int main(void) {
         same(@"asking without a reminder", @(center.asked), @0);
         plan(of(@"1@T=Milk 2@T=Bread"), @"", @"");
         same(@"asking with the first", @(center.asked), @1);
-        same(@"what waits", names(center.waiting), of(@"me.1.T me.2.T"));
-        NSDateComponents *when = [(UNCalendarNotificationTrigger *)center.waiting[of(@"me.1.T")].trigger dateComponents];
+        same(@"what waits", names(center.waiting), of(@"me.1.T.42 me.2.T.42"));
+        NSDateComponents *when = [(UNCalendarNotificationTrigger *)center.waiting[of(@"me.1.T.42")].trigger dateComponents];
         same(@"the time on the wall", ([NSString stringWithFormat:@"%ld-%ld-%ld %ld:%ld", when.year, when.month, when.day, when.hour, when.minute]), @"2100-1-1 9:0");
         // It stays nine o'clock on a journey.
-        UNCalendarNotificationTrigger *nine = (id)center.waiting[of(@"me.1.T")].trigger;
+        UNCalendarNotificationTrigger *nine = (id)center.waiting[of(@"me.1.T.42")].trigger;
         NSTimeZone *home = NSTimeZone.defaultTimeZone;
         NSTimeInterval gap = 0;
         for (NSString *place in @[@"Europe/Berlin", @"America/New_York"]) {
@@ -143,26 +144,25 @@ int main(void) {
 
         // The same again costs nothing, another title replaces, a missing one goes. Those of another folder stay.
         int before = center.added;
-        center.waiting[@"other.1.5"] = center.waiting[of(@"me.1.T")];
-        center.waiting[@"other.1.5"] = [UNNotificationRequest requestWithIdentifier:@"other.1.5" content:[UNNotificationContent new] trigger:center.waiting[of(@"me.1.T")].trigger];
+        center.waiting[@"other.1.5"] = [UNNotificationRequest requestWithIdentifier:@"other.1.5" content:[UNNotificationContent new] trigger:center.waiting[of(@"me.1.T.42")].trigger];
         plan(of(@"1@T=Milk 2@T=Bread"), @"", @"");
         same(@"handed over twice", @(center.added), @(before));
         plan(of(@"1@T=Oat"), @"", @"");
-        same(@"the new title", center.waiting[of(@"me.1.T")].content.title, @"Oat");
-        same(@"what still waits", names(center.waiting), of(@"me.1.T other.1.5"));
+        same(@"the new title", center.waiting[of(@"me.1.T.42")].content.title, @"Oat");
+        same(@"what still waits", names(center.waiting), of(@"me.1.T.42 other.1.5"));
 
         // It came while Zonu wasn't running and was dismissed: not again. One macOS never had comes late, once.
-        [center.waiting removeObjectForKey:of(@"me.1.T")];
+        [center.waiting removeObjectForKey:of(@"me.1.T.42")];
         start();
         plan(@"", of(@"1@T=Oat 3@7=Tea"), of(@"1@T 3@7"));
-        same(@"what is shown", names(center.shown), @"me.3.7");
+        same(@"what is shown", names(center.shown), @"me.3.7.42");
         [center.shown removeAllObjects];
         start();
         plan(@"", of(@"1@T=Oat 3@7=Tea"), of(@"1@T 3@7"));
         same(@"what is shown again", names(center.shown), @"");
 
         // Done in Zonu: its notification goes, that of another folder doesn't.
-        center.shown[@"me.3.7"] = [UNNotificationRequest requestWithIdentifier:@"me.3.7" content:[UNNotificationContent new] trigger:nil];
+        center.shown[@"me.3.7.42"] = [UNNotificationRequest requestWithIdentifier:@"me.3.7.42" content:[UNNotificationContent new] trigger:nil];
         center.shown[@"other.3.7"] = [UNNotificationRequest requestWithIdentifier:@"other.3.7" content:[UNNotificationContent new] trigger:nil];
         plan(@"", @"", @"");
         same(@"what is left", names(center.shown), @"other.3.7");
@@ -178,7 +178,7 @@ int main(void) {
         center.settings.authorizationStatus = UNAuthorizationStatusAuthorized;
         [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidBecomeActiveNotification object:nil];
         settle();
-        same(@"what waits once allowed", names(center.waiting), of(@"me.4.T other.1.5"));
+        same(@"what waits once allowed", names(center.waiting), of(@"me.4.T.42 other.1.5"));
 
         // It comes due while macOS still asks: shown once that is allowed.
         center.settings.authorizationStatus = UNAuthorizationStatusNotDetermined;
@@ -189,29 +189,45 @@ int main(void) {
         same(@"what is shown before the answer", names(center.shown), @"");
         center.answer();
         settle();
-        same(@"what is shown after it", names(center.shown), @"me.6.9");
+        same(@"what is shown after it", names(center.shown), @"me.6.9.42");
         // Its minute begins before macOS has it: not counted as handed over, so that it comes late.
         plan(@"7@9=Now", @"", @"");
-        same(@"what never fires", @([record.all[@"ZonuReminders.me"] containsObject:@"me.7.9"]), @NO);
+        same(@"what never fires", @([record.all[@"ZonuReminders.me"] containsObject:@"me.7.9.42"]), @NO);
         plan(@"", @"7@9=Now", @"7@9");
-        same(@"what is shown late", names(center.shown), @"me.7.9");
+        same(@"what is shown late", names(center.shown), @"me.7.9.42");
 
         // macOS confirms it and doesn't keep it: shown late instead.
         center.forgets = YES;
         plan(of(@"8@T=Lost"), @"", @"");
         center.forgets = NO;
-        same(@"what macOS lost", @([record.all[@"ZonuReminders.me"] containsObject:of(@"me.8.T")]), @NO);
+        same(@"what macOS lost", @([record.all[@"ZonuReminders.me"] containsObject:of(@"me.8.T.42")]), @NO);
         plan(@"", of(@"8@T=Lost"), of(@"8@T"));
-        same(@"what is shown instead", @([names(center.shown) containsString:of(@"me.8.T")]), @YES);
+        same(@"what is shown instead", @([names(center.shown) containsString:of(@"me.8.T.42")]), @YES);
+
+        // Quit immediately after a change, then reopen with the local snooze intact.
+        const uint8_t snooze[] = "[1]";
+        zonu_remind_save(snooze, sizeof snooze);
+        offer(of(@"9@T=Eggs"), @"", @"");
+        zonu_remind_finish();
+        same(@"finished handing over before quitting", @(busy), @NO);
+        [center.waiting removeAllObjects];
+        start();
+        uint8_t restored[sizeof snooze] = {};
+        same(@"local record size", @(zonu_remind_load(NULL, 0)), @(sizeof snooze));
+        zonu_remind_load(restored, sizeof restored);
+        same(@"local record", @(memcmp(snooze, restored, sizeof snooze)), @0);
+        plan(of(@"9@T=Eggs"), @"", @"");
+        same(@"missing at restart", names(center.waiting), of(@"me.9.T.42"));
 
         // What was chosen, only for this folder.
-        tell(DONE, @"other.9.9");
-        tell(QUARTER, @"me.4.99");
-        uint64_t id = 0; int64_t minute = 0;
-        same(@"the choice", @(zonu_remind_next(&id, &minute)), @(QUARTER));
+        tell(DONE, @"other.9.9.42");
+        tell(QUARTER, @"me.4.99.42");
+        uint64_t id = 0; int64_t minute = 0, created = 0;
+        same(@"the choice", @(zonu_remind_next(&id, &minute, &created)), @(QUARTER));
         same(@"its to-do", @(id), @4);
         same(@"its minute", @(minute), @99);
-        same(@"the next choice", @(zonu_remind_next(&id, &minute)), @(NOTHING));
+        same(@"when made", @(created), @42);
+        same(@"the next choice", @(zonu_remind_next(&id, &minute, &created)), @(NOTHING));
         if (!bad) puts("ok: mac/remind.m");
         return bad;
     }

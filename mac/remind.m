@@ -14,7 +14,7 @@ void zonu_wake(void);
 
 enum { NOTHING, SHOW, DONE, QUARTER, HOUR, THREE_HOURS, TOMORROW, FIRED };
 
-// Identifiers are SCOPE.ID.MINUTE. The scope stands for the folder with the to-dos: a trial copy with another folder
+// Identifiers are SCOPE.ID.MINUTE.CREATED. The scope stands for the folder with the to-dos: a trial copy with another folder
 // leaves the reminders of the real one alone.
 static NSString *scope;
 static NSMutableArray<NSArray<NSNumber *> *> *chosen;
@@ -29,13 +29,13 @@ static void on_main(void (^block)(void)) {
 
 static void hand_over(void);
 
-static NSString *name_of(NSDictionary *alarm) { return [NSString stringWithFormat:@"%@.%@.%@", scope, alarm[@"id"], alarm[@"at"]]; }
+static NSString *name_of(NSDictionary *alarm) { return [NSString stringWithFormat:@"%@.%@.%@.%@", scope, alarm[@"id"], alarm[@"at"], alarm[@"created"]]; }
 
 static void tell(uint32_t what, NSString *name) {
     NSArray<NSString *> *part = [name componentsSeparatedByString:@"."];
-    if (part.count != 3 || ![part[0] isEqualToString:scope]) return;
+    if (part.count != 4 || ![part[0] isEqualToString:scope]) return;
     on_main(^{
-        [chosen addObject:@[@(what), @(part[1].longLongValue), @(part[2].longLongValue)]];
+        [chosen addObject:@[@(what), @(strtoull(part[1].UTF8String, NULL, 10)), @(part[2].longLongValue), @(part[3].longLongValue)]];
         zonu_wake();
     });
 }
@@ -117,6 +117,26 @@ static BOOL ours(NSString *name) { return [name hasPrefix:[scope stringByAppendi
 
 // The reminders macOS has taken, so that none is shown again that was dismissed while Zonu wasn't running.
 static NSString *record_name(void) { return [@"ZonuReminders." stringByAppendingString:scope]; }
+
+// The time of a snoozed occurrence belongs to this Mac, alongside its list of handed-over reminders.
+static NSString *snooze_name(void) { return [@"ZonuSnoozes." stringByAppendingString:scope]; }
+
+uint64_t zonu_remind_load(uint8_t *out, size_t room) {
+    NSData *data = [RECORD dataForKey:snooze_name()];
+    if (data.length && room >= data.length) [data getBytes:out length:data.length];
+    return data.length;
+}
+
+void zonu_remind_save(const uint8_t *json, size_t length) {
+    [RECORD setObject:[NSData dataWithBytes:json length:length] forKey:snooze_name()];
+}
+
+// Let a final hand-over finish when quitting right after an edit. Never wait indefinitely for permission.
+void zonu_remind_finish(void) {
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:0.5];
+    while (busy && end.timeIntervalSinceNow > 0)
+        [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+}
 
 static void finish(void) {
     busy = NO;
@@ -234,12 +254,13 @@ void zonu_remind_plan(const uint8_t *json, size_t length) {
 }
 
 // What was chosen longest ago, and for which reminder. NOTHING if there is no more.
-uint32_t zonu_remind_next(uint64_t *id, int64_t *at) {
+uint32_t zonu_remind_next(uint64_t *id, int64_t *at, int64_t *created) {
     NSArray<NSNumber *> *first = chosen.firstObject;
     if (!first) return NOTHING;
     [chosen removeObjectAtIndex:0];
     *id = first[1].unsignedLongLongValue;
     *at = first[2].longLongValue;
+    *created = first[3].longLongValue;
     return first[0].unsignedIntValue;
 }
 

@@ -53,9 +53,17 @@ test "a repeating to-do that was put off keeps its usual time" {
     a.snooze(id, NOW - 1, .Later { minutes: 180 })
     // And again when it comes back.
     let to = a.snooze(id, NOW + 180, .Tomorrow)
-    a.set_done([id], true)
+    // Quit and launch again. Only the local notification record knows about the snooze.
+    let book = std.json.decode<zonu.Book>(std.json.encode(a.book))?
+    let put_off = std.json.decode<Vec<zonu.PutOff>>(std.json.encode(a.put_off))?
+    a = zonu.App { book: move book, put_off: move put_off, today: TODAY, minute: NOW }
+    assert a.ring_due().is_empty() && a.alarms([]).next[0].at == to
+    assert !a.is_noticed(id, NOW - 1, 0) && a.is_noticed(id, to, 0)
+    a.minute = to
+    assert a.ring_due().len() == 1 && a.notices[0].at == to && a.ring_due().is_empty()
+    let _ = a.book.set_done([id], true, to / 1440, to)
     let .Some(i) = a.book.todo_ix(id) else { assert false; return }
-    assert a.book.todos[i].remind == .Some(to)
+    assert a.book.todos[i].remind == .Some(NOW - 1)
     let .Some(k) = a.book.todo_ix(a.book.todos[i].next) else { assert false; return }
     assert a.book.todos[k].remind == .Some(NOW - 1 + 1440)
 }
@@ -66,4 +74,29 @@ test "a reminder that has rung stays when the clock goes back" {
     a.minute = NOW - 30
     let now = a.alarms([])
     assert now.next.is_empty() && [x.at for x in now.due] == [NOW]
+}
+
+test "the first unscheduled reminder is still eligible to ring with the other 64" {
+    let a = fresh(Vec.filled(65, NOW + 1))
+    let id = a.book.todos[64].id
+    assert a.alarms([]).next.len() == 64
+    a.minute += 1
+    let _ = a.ring_due()
+    let plan = a.alarms(std.mem.take(mut a.notices))
+    assert plan.due.any({ x => x.id == id }) && plan.late.any({ x => x.id == id })
+}
+
+test "reopening yesterday cannot discard today's snoozed occurrence" {
+    let a = fresh([NOW - 1440])
+    let id = a.book.todos[0].id
+    a.book.todos[0].due = .Some(TODAY - 1)
+    a.book.todos[0].repeat = .Some(zonu.Repeat { every: .Day })
+    let _ = a.book.set_done([id], true, TODAY, NOW)
+    let next = a.book.todos[0].id
+    a.snooze(next, NOW, .Later { minutes: 15 })
+    let _ = a.book.set_done([id], false, TODAY, NOW)
+    assert a.book.todos.len() == 2 && a.is_noticed(next, NOW + 15, NOW)
+    a.open = next
+    a.remind_at(.Some(NOW + 60))
+    assert !a.is_noticed(next, NOW + 15, NOW) && a.remind_now() == .Some(NOW + 60)
 }
