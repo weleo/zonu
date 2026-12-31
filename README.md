@@ -13,7 +13,7 @@ You’re halfway through a sentence when you remember the bread. Press ⌃⌥W, 
 When the bread is bought, tick it off and a bell rings.
 
 There are lists and folders, an Inbox, and smart lists for Starred, Today, Week, All and Completed. To-dos have a due date, repeats, a
-reminder, subtasks, a note, files and comments. Six wallpapers, all drawn by code. Light or dark with the Mac.
+reminder, subtasks, a note, files and comments. Choose a wallpaper drawn by code. Light or dark with the Mac.
 
 Zonu is inspired by Wunderlist 3. It isn't affiliated with Microsoft or Wunderlist and uses none of their code, pictures, sounds or logos.
 [docs/parity.md](docs/parity.md) records which parts of that design Zonu follows and where it stands.
@@ -26,7 +26,7 @@ Download Zonu from [zo.nu](https://zo.nu). It needs a Mac with Apple silicon and
 start, because Zonu isn't notarised yet: allow it in System Settings → Privacy & Security. The website shows how.
 
 That is the stable version. **Zonu Nightly** is for trying what comes next: built from the newest state of `main`, with an icon and to-dos of its
-own, so it can be installed beside Zonu. The first nightly isn't out yet. Neither of the two updates itself.
+own, so it can be installed beside Zonu. The first nightly isn't out yet. Version 0.2.0 needs a manual download. In builds with an updater, each app follows its own channel.
 [CHANGELOG.md](CHANGELOG.md) says what changes, and [docs/releasing.md](docs/releasing.md) where all versions are listed.
 
 ## Speed
@@ -59,7 +59,11 @@ and Apple's Command Line Tools.
 ## Privacy
 
 - **Your to-dos stay on your Mac**, in `~/Library/Application Support/Zonu/zonu.json`. No account, no sync, no statistics.
-- **Zonu has no network client.** It doesn't look for updates. Links open in your browser and mails in your mail app, when you ask for it.
+- **Version 0.2.0 and builds without Developer ID make no update requests.** If Settings → General has **Update automatically**,
+  Zonu checks zo.nu about once a day and installs verified updates when you quit. Turn that off to check only when you ask.
+  The server sees the IP address, time, channel and requested file. Zonu sends no to-dos, account or device identifier.
+  [How updates work](docs/updates.md) explains the checks and limits.
+- Links open in your browser and mails in your mail app when you ask.
 - **They are yours to take along.** Copy and paste lists as text, print them or save them as a PDF, mail them, or copy the file, which is plain JSON:
   [docs/data-format.md](docs/data-format.md).
 - Set `ZONU_HOME` to use another folder, which is the safe way to try things out. For Zonu Nightly that is `ZONU_NIGHTLY_HOME`;

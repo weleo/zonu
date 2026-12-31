@@ -36,7 +36,7 @@ fn copied(mut a: zonu.App) -> str {
     }
 }
 
-fn read(text: str) -> Vec<zonu.Todo> { zonu.share.read(text, TODAY, NOW).todos }
+fn read(text: str) -> Vec<zonu.Todo> { zonu.share.read(text, zonu.dates.Now { minute: NOW }).todos }
 
 fn titles(text: str) -> Vec<str> { [t.title.clone() for t in read(text)] }
 
@@ -62,6 +62,12 @@ test "copying writes the list as text anybody can read" {
     tell(mut a, .ShowDone)
     assert copied(mut a).ends_with("weeks)\n- [x] Order internet")
     assert said(a) == "Copied “Inbox” with 3 to-dos"
+    let plain = fresh()
+    for title in ["Cancelled (due to rain)", "Essay (due soon)", "Refund (due 12)", "Brief (fällig nächste Woche)", "Tax (due 3 Jan soon)", "Rent (due 1 Jan, never)"] {
+        add(mut plain, title)
+    }
+    let text = copied(mut plain)
+    for t in plain.book.todos { assert text.contains("- [ ] ${t.title}") }
 }
 
 test "picked to-dos go instead of the list, and an open one doesn't count" {
@@ -181,7 +187,9 @@ fn same(x: zonu.Todo, y: zonu.Todo) -> bool {
 test "what Zonu copied comes back the same" {
     let a = furnished()
     // Words that would be a date, a mark or a heading if somebody had typed them.
-    for title in ["Watch Tomorrow", "Rent every month", "- dash", "[x] cross", "1. first", "> quoted", "(due)", "a (due soon)", "Inbox"] { add(mut a, title) }
+    for title in ["Watch Tomorrow", "Rent every month", "- dash", "[x] cross", "1. first", "> quoted", "(due)", "a (due soon)", "Inbox", "Report (due 3 Jan)", "Report \\(due 3 Jan)", "Bericht (fällig 9. März)"] { add(mut a, title) }
+    add(mut a, "Tax (due 3 Jan 2028, every year)")
+    add(mut a, "Miete (fällig 1. Jan., alle 2 Monate)")
     a.book.todos[4].steps = [zonu.Step { id: 95, title: "> not a note" }, zonu.Step { id: 96, title: "today" }]
     a.book.todos[5].note = "- [ ] not a subtask\n> twice\n"
     a.book.set_due(a.book.todos[6].id, .Some(TODAY - 400))
@@ -195,6 +203,15 @@ test "what Zonu copied comes back the same" {
     for i in 0..order.len() { assert same(a.book.todos[a.book.todo_ix(order[i]) ?? 99], b.book.todos[i]) }
     b.show_done = true
     assert copied(mut b) == text
+}
+
+test "a literal leap day stays literal across New Year" {
+    let a = fresh()
+    a.today = std.time.days_from_civil(std.time.parse_date("2026-12-31")?)
+    a.minute = a.today * 1440
+    add(mut a, "Report (due 29 Feb)")
+    let back = zonu.share.read(copied(mut a), zonu.dates.Now { minute: a.minute + 1440 })
+    assert back.todos[0].title == "Report (due 29 Feb)" && back.todos[0].due is .None
 }
 
 test "hostile titles survive" (seed: u64) {
@@ -214,7 +231,7 @@ test "hostile titles survive" (seed: u64) {
     }
     let text = copied(mut a)
     for c in text.chars() { assert c >= 0x20 && c != 0x7f && c != 0x85 && c != 0xfeff || c == '\n' || c == '\t' }
-    let back = zonu.share.read(text, TODAY, NOW)
+    let back = zonu.share.read(text, zonu.dates.Now { minute: NOW })
     let want = std.num.min(back.todos.len(), 40)
     assert want > 20
     for i in 0..want - 1 {
@@ -256,7 +273,7 @@ test "dates in pasted lines are understood" {
     assert got[3].due == .Some(TODAY - 1)
     assert got[4].due == .Some(TODAY + 21) && got[4].repeat == .Some(zonu.Repeat { every: .Year, anchor: 31 })
     // Read around New Year, the day still belongs to the year it was meant for.
-    assert zonu.share.read("x (due 31 Dec)", TODAY + 25, NOW).todos[0].due == .Some(TODAY + 21)
+    assert zonu.share.read("x (due 31 Dec)", zonu.dates.Now { minute: NOW + 25 * 1440 }).todos[0].due == .Some(TODAY + 21)
     assert titles("a (due 31 Feb)\nb (due 1 Jan, never)\n(due 3 Jan)") == ["a (due 31 Feb)", "b (due 1 Jan, never)", "(due 3 Jan)"]
 }
 
@@ -275,6 +292,15 @@ test "a pasted line keeps its time as a reminder" {
     assert a.book.todos[2].repeat is .Some(_)
 }
 
+test "pasted hours cross a clock change while a calendar day keeps its time" {
+    let a = fresh()
+    a.minute = TODAY * 1440 + 90
+    a.clocks = zonu.dates.Change { at: TODAY * 1440 + 120, by: 60 }
+    tell(mut a, .PasteText { text: "Oven in 2 hours\nTea in 1 day at 9am" })
+    assert a.book.todos[0].remind == .Some(TODAY * 1440 + 270)
+    assert a.book.todos[1].remind == .Some((TODAY + 1) * 1440 + 540)
+}
+
 test "indented lines become subtasks" {
     let got = read("Shop\n  milk\n\t- eggs\n      1. brown\n  [x] tea tomorrow\n one space\nHome")
     assert got.len() == 3
@@ -284,6 +310,18 @@ test "indented lines become subtasks" {
     // A block that is indented as a whole has no subtasks.
     assert titles("    one\n    two\n\u{a0}\u{a0}\u{a0}\u{a0}three") == ["one", "two", "three"]
     assert titles("  - first\nsecond") == ["first", "second"]
+}
+
+test "list and section headings that look like tasks stay headings" {
+    let a = fresh()
+    let work = a.book.add_list("- Home")
+    a.book.add(zonu.Todo { id: 0, list: work, title: "Milk tomorrow" })
+    tell(mut a, .Go { to: .List { id: work } })
+    assert titles(copied(mut a)) == ["Milk tomorrow"]
+    a.book.lists[1].name = "[x] Done"
+    tell(mut a, .Go { to: .All })
+    assert titles(copied(mut a)) == ["Milk tomorrow"]
+    assert titles("- Home\n\n- [ ] Milk") == ["Home", "Milk"]
 }
 
 test "a line is left out as a heading only in text that Zonu wrote" {
@@ -308,6 +346,9 @@ test "a paste stops at 500 lines and says so" {
     tell(mut a, .PasteText { text: std.text.repeat("ä", 6000) })
     assert a.book.todos[500].title.len() == zonu.share.LONGEST_LINE
     assert said(a) == "Pasted 1 to-do and cut off a very long line"
+    let prefix = std.text.repeat("a", zonu.share.LONGEST_LINE - 1)
+    let back = zonu.share.read("$prefix🎂x\n${prefix}e\u{301}\nlast", zonu.dates.Now { minute: NOW })
+    assert back.long && [t.title.clone() for t in back.todos] == [prefix.clone(), prefix.clone(), "last"]
 }
 
 test "pasted to-dos keep their order, belong to the page and go with one undo" {
@@ -379,6 +420,8 @@ test "a mail that would be too long ends with a line that says so" {
     // One endless line is cut between two characters.
     let (_, one, short) = mailed(std.text.repeat("👩‍👩‍👧", 500), ["Title", std.text.repeat("👩‍👩‍👧", 5000)])
     assert short && one.contains("👩‍👩‍👧…\r\n\r\n[")
+    // A whole line can leave no room for even the ellipsis before the notice.
+    assert mailed("Inbox", [std.text.repeat("a", 7743), std.text.repeat("b", 2100)]).2
     // Exactly full is not too long.
     let fits = zonu.share.LONGEST_MAIL - "mailto:?subject=T&body=".len()
     assert !mailed("T", [std.text.repeat("a", fits)]).2

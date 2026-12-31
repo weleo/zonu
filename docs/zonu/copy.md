@@ -178,7 +178,7 @@ Once Zonu is notarised, steps 2 and 3 and the line under the first button go.
 >
 > **Keep it running.** Reminders and Quick Add work while Zonu is running. You can close its window, but ⌘ Q ends them, too.
 >
-> **No updates by itself.** Zonu doesn’t look for new versions. When there is one, you’ll find it in the [changelog](/changelog/).
+> **Getting updates.** Check the [changelog](/changelog/) for new versions, then download them here.
 
 ### How it got its name
 
@@ -196,7 +196,7 @@ In HTML, *im Nu* is `<i lang="de">im Nu</i>`, so that a screen reader says it in
 
 > **zo.nu** · Small, fast, and yours.
 >
-> Made by [Leonard Weise](https://www.leowe.com) · Written in [Blood](https://blood-lang.org) · [Speed] · [Releases] · [Changelog]
+> Made by [Leonard Weise](https://www.leowe.com) · Written in [Blood](https://blood-lang.org) · [Releases](/releases/) · [Changelog](/changelog/) · [RSS](/changelog.xml)
 >
 > [Source](https://github.com/weleo/zonu), under the MIT licence · [Report a bug](https://github.com/weleo/zonu/issues/new?template=bug.yml) · [Suggest an idea](https://github.com/weleo/zonu/issues/new?template=idea.yml)
 
@@ -223,9 +223,6 @@ The rest of #8's page keeps its words, with the name changed. Measurements of Di
 | Description | The current version of Zonu for the Mac, with its size, requirements and checksum, how to open it the first time, and earlier versions. |
 
 > ## Get Zonu
->
-> This is the version for every day. Zonu doesn’t update itself, so come back here for the next one, or let the
-> [feed](/changelog.xml) tell you.
 
 > ### Zonu Nightly
 >
@@ -241,6 +238,12 @@ as that is switched off.
 
 Changelog: title "What’s new in Zonu: the changelog", heading "What’s new in Zonu", first line "Every change you’d notice, newest version
 first."
+
+> [RSS](/changelog.xml)
+>
+> For release notes, add this link to your feed reader.
+
+Both here and in the footer, the accessible name of the RSS link is “RSS feed for new versions”.
 
 ## Not found
 
@@ -439,6 +442,22 @@ In German:
 
 Einkauf (Brot, Kaffeebohnen, Äpfel), Filme für später (Paddington 2, Good Bye, Lenin!), Arbeit (Die Woche planen).
 
+### Scene / Bild
+
+The button and picker use “Scene” in English and «Bild» in German. VoiceOver reads the same names as the tiles.
+
+| English | Deutsch |
+| --- | --- |
+| Alpine dawn | Alpenmorgen |
+| Pine mist | Föhrennebel |
+| Night lake | See bei Nacht |
+| Dunes | Dünen |
+| Linen | Leinen |
+| Graphite | Graphit |
+| Dusk | Abendrot |
+
+Linen, Graphite and Dusk are new wallpaper choices. Fernsehturm and Workbench have been removed. Anyone who used either now sees Night lake.
+
 ### About
 
 > [icon]
@@ -486,7 +505,7 @@ In a nightly, "Zonu" in these is "Zonu Nightly".
 > When the bread is bought, tick it off and a bell rings.
 >
 > There are lists and folders, an Inbox, and smart lists for Starred, Today, Week, All and Completed. To-dos have a due date, repeats, a
-> reminder, subtasks, a note, files and comments. Six wallpapers, all drawn by code. Light or dark with the Mac.
+> reminder, subtasks, a note, files and comments. Choose a wallpaper drawn by code. Light or dark with the Mac.
 >
 > Zonu is inspired by Wunderlist 3. It isn't affiliated with Microsoft or Wunderlist and uses none of their code, pictures, sounds or logos.
 > [docs/parity.md](docs/parity.md) records which parts of that design Zonu follows and where it stands.

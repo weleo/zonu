@@ -10,7 +10,6 @@ pub extern service Mac {
     /// Which of its languages the Mac prefers for Zonu: 0 for English, 1 for German.
     fn language() -> u32 = "zonu_language"
     fn round_bar(title: [u8]) = "zonu_round_bar"
-    fn settings_surface(open: u32) -> u32 = "zonu_settings_surface"
     fn slim_title(name: [u8]) = "zonu_slim_title"
     fn title_size(which: u32) -> i32 = "zonu_title_size"
     fn system_color(which: u32) -> u32 = "zonu_system_color"
@@ -72,6 +71,14 @@ pub fn clock() -> (i64, i64) needs { std.sys.Clock } {
     (minute / 1440, minute)
 }
 
+/// Use the offset at the time of the check, even if the clocks changed since.
+pub fn set_checked(mut u: zonu.Updates, seconds: i64) needs { std.sys.Clock } {
+    u.checked = seconds
+    u.offset = if seconds > 0 && seconds <= 9_223_372_036 {
+        (try std.sys.Clock.zone_offset(std.time.Timestamp { ns: seconds * 1_000_000_000 })).ok()
+    } else { .None }
+}
+
 /// The next change between summer and winter time, if it is less than six weeks away.
 pub fn clocks() -> zonu.dates.Change needs { std.sys.Clock } {
     zonu.dates.next_change(std.time.wall_ns() / 60_000_000_000, { minute =>
@@ -92,22 +99,21 @@ pub fn window(a: zonu.App) -> ui.app.WindowSpec {
         }
         theme: if a.colors.dark { .Dark } else { .Light }
         motion: a.colors.motion()
-        capacity: 1024
+        capacity: 4096
     }
 }
 
-/// The settings. `mac/title.m` sees to it that their size stays as it is. Closed, they are only hidden: a window
-/// that is really closed still takes room in memory, a new one each time.
+/// Only declare Settings while open so Blood releases its renderer on close.
 pub fn settings_window(a: zonu.App) -> ui.app.WindowSpec {
     let size = ui.Size { w: zonu.settings_view.WIDE, h: zonu.settings_view.TALL }
     ui.app.WindowSpec {
-        kind: .Standard { initial_size: size, min: .Some(size), toolbar: .Unified {}, visible: a.settings }
+        kind: .Standard { initial_size: size, min: .Some(size), toolbar: .Unified {}, visible: true }
         theme: if a.colors.dark { .Dark } else { .Light }
         motion: a.colors.motion()
     }
 }
 
-/// Quick Add. Like the settings it is only hidden when it is done. It takes the keyboard without bringing Zonu forward, so the app before never lost its turn.
+/// Quick Add takes the keyboard without bringing Zonu forward, so the app before never lost its turn.
 pub fn quick_window(a: zonu.App, spot: zonu.BarSpot) -> ui.app.WindowSpec {
     let h = a.bar_height()
     ui.app.WindowSpec {
@@ -125,11 +131,24 @@ pub fn quick_spot(w: ui.Window) -> zonu.BarSpot needs { ui.WindowHost } {
     zonu.BarSpot { x: std.f32.round(s[0] + (s[2] - wide) / 2.0), top: std.f32.round(s[1] + s[3] * 0.78), wide }
 }
 
-/// Uploads what never changes: the icon, the ribbon and the small pictures of the scenes.
+/// Uploads what never changes: the icon and the ribbon.
 pub fn hang_pictures(mut w: ui.Window, mut p: zonu.Pictures) needs { ui.WindowHost } {
     if zonu.brand.pixels(zonu.icon.draw(.Small, zonu.CHANNEL), 88, 88) is .Some(px) { p.mark = w.upload_image(px, 88, 88) }
     if zonu.brand.pixels(zonu.brand.RIBBON, 80, 144) is .Some(px) { p.ribbon = w.upload_image(px, 80, 144) }
-    for i in 0..zonu.scenes.COUNT { p.thumbs.push(w.upload_image(zonu.scenes.paint(i, 342, 200), 342, 200)) }
+}
+
+/// Two pixels per point for the 150 × 88 pt picker tiles.
+pub const THUMB_W: u64 = 300
+pub const THUMB_H: u64 = 176
+
+/// All tiles are visible together. Keep their textures only while the sheet is open.
+pub fn thumbnails(mut w: ui.Window, mut p: zonu.Pictures, open: bool) needs { ui.WindowHost } {
+    if !open {
+        for id in p.thumbs { w.release_image(id) }
+        p.thumbs.clear()
+        return
+    }
+    for i in p.thumbs.len()..zonu.scenes.COUNT { p.thumbs.push(w.upload_image(zonu.scenes.paint(zonu.scenes.IDS[i], THUMB_W, THUMB_H), THUMB_W, THUMB_H)) }
 }
 
 /// The icon again, for the settings: every window keeps its own pictures.
@@ -142,8 +161,17 @@ pub fn hang_wall(mut w: ui.Window, mut p: zonu.Pictures, scene: u64) needs { ui.
     p.wall = w.replace_image(p.wall, zonu.scenes.paint(scene, WALL_W, WALL_H), WALL_W, WALL_H)
 }
 
-/// Makes all sounds and gives them to macOS, which keeps them ready.
-pub fn tune() needs { Mac } { for ring in zonu.RINGS { Mac.sound_load(ring.ix().to_u32(), zonu.chime.draw(ring)) } }
+/// Only the samples are made off the main thread.
+pub fn sounds() -> Vec<Vec<u8>> {
+    let waves: Vec<Vec<u8>> = []
+    for ring in zonu.RINGS { waves.push(zonu.chime.draw(ring)) }
+    waves
+}
+
+/// Queue every load before the first turn can ask for playback.
+pub fn tune(waves: Vec<Vec<u8>>) needs { Mac } {
+    for i in 0..waves.len() { Mac.sound_load(i.to_u32(), waves[i]) }
+}
 
 /// Rings without waiting for the sound to end.
 pub fn play(ring: zonu.Ring) needs { Mac } { Mac.sound_play(ring.ix().to_u32()) }

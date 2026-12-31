@@ -20,7 +20,10 @@ if [ "$1" = build ]; then
   [ ! -e "$BOX/$RUN.breaks" ] || exit 7
   while [ "$1" != -o ]; do shift; done
   grep '^pub const' core/build.blood > "$2"; LC_ALL=C ls -A > "$BOX/$RUN.source"
-else mkdir -p "$5/Zonu.iconset"; echo "$6" > "$5/Zonu.iconset/icon"; fi
+else
+  [ "$1 $2 $3 $4" = "run --release zonu.iconset.main --" ] || exit 1
+  mkdir -p "$5/Zonu.iconset"; echo "$6" > "$5/Zonu.iconset/icon"
+fi
 END
 cat > "$box/bin/iconutil" <<'END'
 #!/bin/bash
@@ -29,6 +32,7 @@ END
 cat > "$box/bin/hdiutil" <<'END'
 #!/bin/bash
 while [ "$1" != -srcfolder ]; do shift; done
+if [ -n "${ZONU_NOTARY:-}" ]; then [ -f "$2/$TEST_NAME.app/ticket" ] || exit 1; fi
 LC_ALL=C ls "$2" > "${!#}"
 END
 # Notes what it's called with, one call a line, and of each path only the end.
@@ -36,10 +40,30 @@ cat > "$box/bin/codesign" <<'END'
 #!/bin/bash
 for arg in "$@"; do case $arg in /*) arg=${arg##*/} ;; esac; printf '[%s]' "$arg"; done >> "$BOX/$RUN.codesign"
 echo >> "$BOX/$RUN.codesign"
+if [ "$1" = -dvv ]; then echo "TeamIdentifier=${TEST_TEAM:-ABC1234567}" >&2; fi
+if [[ $* = *' -R '* && $RUN = wrong-id ]]; then exit 1; fi
+END
+cat > "$box/bin/swiftc" <<'END'
+#!/bin/bash
+[[ $* = *' -target arm64-apple-macos15.0 '* && $* != *TRIAL* ]] || exit 1
+touch "${!#}"
+END
+cat > "$box/bin/strip" <<'END'
+#!/bin/bash
+[ -f "$2" ]
+END
+cat > "$box/bin/xcrun" <<'END'
+#!/bin/bash
+case "$1 $2" in
+  'notarytool submit') [ -s "$3" ] || exit 1; printf '{"status":"%s"}\n' "${TEST_RESULT:-Accepted}" ;;
+  'stapler staple') touch "$3/ticket" ;;
+  'stapler validate') [ -f "$3/ticket" ] ;;
+  *) exit 1 ;;
+esac
 END
 chmod +x "$box/bin/"*
 export BOX=$box PATH="$box/bin:$PATH" TMPDIR="$box/tmp"
-unset ZONU_VERSION ZONU_COMMIT ZONU_BUILD ZONU_OUT ZONU_SIGN ZONU_RUNTIME
+unset ZONU_VERSION ZONU_COMMIT ZONU_BUILD ZONU_OUT ZONU_SIGN ZONU_RUNTIME ZONU_NOTARY TEST_TEAM TEST_RESULT
 cd "$box/repo"
 # What must be the same after every build: all files and what is in them.
 sums() { find . -type f -not -path './out/*' -not -path './Zonu*' -exec shasum {} + | sort; }
@@ -55,7 +79,7 @@ RUN=two ZONU_OUT=out/two ./mac/bundle.sh stable > "$box/two.log" & two=$!
 until_there "$box/two.started"
 touch "$box/one.go"; wait $one; touch "$box/two.go"; wait $two
 app="out/one/Zonu Nightly.app"
-[ "$(cat "$app/Contents/MacOS/zonu-nightly")" = 'pub const CHANNEL: zonu.Channel = .Nightly
+[ "$(grep -E '^pub const (CHANNEL|VERSION|COMMIT):' "$app/Contents/MacOS/zonu-nightly")" = 'pub const CHANNEL: zonu.Channel = .Nightly
 pub const VERSION: str = "0.2.0-nightly.20261230+abc1234"
 pub const COMMIT: str = "abc1234def"' ] || fail "the nightly was compiled as something else"
 grep -q '= .Stable$' out/two/Zonu.app/Contents/MacOS/zonu || fail "Zonu was compiled as something else"
@@ -81,7 +105,7 @@ signed two '[--force][--sign][-][Zonu.app]
 RUN=hard ZONU_OUT=out/hard ZONU_RUNTIME=1 ./mac/bundle.sh stable > /dev/null
 signed hard '[--force][--sign][-][--options][runtime][Zonu.app]
 [--verify][--strict][Zonu.app]'
-RUN=apple ZONU_OUT=out/apple ZONU_SIGN="Developer ID Application: NAME (TEAM)" ./mac/bundle.sh nightly > /dev/null
+RUN=apple ZONU_OUT=out/apple ZONU_VERSION=0.2.0 ZONU_SIGN="Developer ID Application: NAME (TEAM)" ./mac/bundle.sh nightly > /dev/null
 signed apple '[--force][--sign][Developer ID Application: NAME (TEAM)][--options][runtime][--timestamp][Zonu Nightly.app]
 [--verify][--strict][Zonu Nightly.app]
 [--force][--timestamp][--sign][Developer ID Application: NAME (TEAM)][Zonu-Nightly.dmg]'
@@ -113,5 +137,46 @@ for signal in INT:130 TERM:143; do
   ! kill -0 "$(cat "$box/$run.pid")" 2>/dev/null || fail "$run left the compiler running"
   [ ! -e out/cut ] || fail "$run left results"
   unchanged "$run"
+done
+
+# Public pin fixtures are random strings. This never signs a feed or touches the keychain.
+no_update() {
+  [ ! -e "$1/Contents/Frameworks" ] || fail "an updater was bundled in $1"
+  ! key "$1" ZonuUpdateKey > /dev/null 2>&1 || fail "a key was bundled in $1"
+  grep -qx 'pub const UPDATE_KEY: str = ""' "$1/Contents/MacOS/$2" || fail "the updater was enabled in $1"
+}
+no_update "out/apple/Zonu Nightly.app" zonu-nightly
+export ZONU_VERSION=0.3.0 ZONU_BUILD=417 ZONU_OUT=out/check
+RUN=manual ZONU_RUNTIME=1 ./mac/bundle.sh > /dev/null
+no_update out/check/Zonu.app zonu
+export ZONU_SIGN="Developer ID Application: NAME (TEAM)"
+refuse() { ! RUN="$1" ./mac/bundle.sh > /dev/null 2>&1 || fail "accepted $1"; no_update out/check/Zonu.app zonu; }
+refuse missing-keys
+mkdir -p releases/updates
+pins=releases/updates
+for channel in stable nightly; do
+  { head -c 32 /dev/urandom | base64; head -c 32 /dev/urandom | base64; } > "$pins/$channel.keys"
+done
+cp "$pins/stable.keys" "$box/pins"
+cp "$pins/nightly.keys" "$pins/stable.keys"; refuse shared-keys
+sed '1s/=$//' "$box/pins" > "$pins/stable.keys"; refuse bad-key
+cp "$box/pins" "$pins/stable.keys"
+ZONU_BUILD=2147483648 refuse huge-build
+TEST_TEAM=bad refuse no-team
+refuse wrong-id
+export ZONU_NOTARY=profile
+TEST_RESULT=Rejected refuse refused-by-apple
+for channel in stable nightly; do
+  if [ "$channel" = stable ]; then name=Zonu; exe=zonu; else name="Zonu Nightly"; exe=zonu-nightly; fi
+  RUN=$channel TEST_NAME="$name" ./mac/bundle.sh "$channel" > /dev/null
+  app="$ZONU_OUT/$name.app"
+  [ -f "$app/Contents/Frameworks/libzonu-update-417.dylib" ] || fail "no build-specific library"
+  [ "$(key "$app" ZonuUpdateTeam)" = ABC1234567 ] || fail "wrong team"
+  [ "$(key "$app" ZonuUpdateKey)" = "$(sed -n 1p "$pins/$channel.keys")" ] || fail "wrong public key"
+  [ "$(key "$app" ZonuRecoveryKey)" = "$(sed -n 2p "$pins/$channel.keys")" ] || fail "wrong recovery key"
+  [ "$(key "$app" ZonuBuildTime)" -gt 0 ] || fail "missing build time"
+  grep -qxF "pub const BUILT: i64 = $(key "$app" ZonuBuildTime)" "$app/Contents/MacOS/$exe" || fail "different time in app"
+  grep -qxF "pub const UPDATE_KEY: str = \"$(key "$app" ZonuUpdateKey)\"" "$app/Contents/MacOS/$exe" || fail "different key in app"
+  [[ $(head -1 "$box/$channel.codesign") = *'[--options][runtime][--timestamp][libzonu-update-417.dylib]' ]] || fail "library wasn't signed first"
 done
 echo "ok: mac/bundle.sh"
