@@ -25,6 +25,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ### Changed
 
+- To-dos now show checklist progress, notes and reminders at a glance, with a separate flag for deadlines.
 - A click on a link in a note opens it. To place the text cursor in a link, hold Option while you click, or use the arrow keys.
 
 ## [0.3.0] - 2026-12-31
