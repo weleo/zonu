@@ -137,11 +137,13 @@ const nice = (v, to) => Math.ceil(v / to) * to
 // ---- The charts
 
 function replay() {
-  const { stills } = run.replay
+  const shot = run.replay.stills
   const film = $('.film'), clock = $('.clock'), strip = $('.strip')
-  if (!stills.length) return $('#replay').hidden = true
-  // One launch that was filmed, with its own times. Nothing is moved to fit the median.
-  const ready = stills.at(-1).at
+  if (!shot.length) return $('#replay').hidden = true
+  // One launch that was filmed, with its own times. Nothing is moved to fit the median. It's finished with the first picture that looks
+  // like the window at rest, as any launch here. The film may go on after that.
+  const end = shot.findIndex(s => Math.abs(s.at - run.replay.ready) < .02), more = shot.length - 1 - end
+  const stills = shot.slice(0, end + 1), ready = stills.at(-1).at
   const images = stills.map(s => make('img', { src: `/${s.image}`, alt: '', width: 1600, height: 1030 }))
   images.at(-1).alt = 'Zonu’s window with a list of made-up to-dos'
   film.replaceChildren(...images)
@@ -168,7 +170,7 @@ function replay() {
   strip.replaceChildren(
     make('li', {}, make('div'), make('b', {}, '0 ms'), 'You open Zonu'),
     ...stills.map((s, i) => make('li', {}, make('div', {}, make('img', { src: `/${s.image}`, alt: '' })), make('b', {}, `${Math.round(s.at)} ms`), i === stills.length - 1 ? 'Finished, wallpaper and all' : 'The window is there')))
-  $('[data-fill=replay]').textContent = `This one took ${plain(ready)} ms, and the median is ${plain(number('launch.ready', 100).p50)}.`
+  $('[data-fill=replay]').textContent = `This one took ${plain(ready)} ms, and the median is ${plain(number('launch.ready', 100).p50)}.${more ? ` The film goes on until ${plain(shot.at(-1).at)} ms, but by then the window counts as finished.` : ''}`
 }
 
 function scale(plot) {
