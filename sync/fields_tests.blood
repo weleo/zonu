@@ -61,15 +61,39 @@ fn comparable(b: zonu.Book) -> zonu.Book {
     c
 }
 
+/// The file of sync as a version with READS 1 left it.
+fn as_reads_1(r: Replica, data: [u8]) -> Vec<u8> {
+    let start = MAGIC.len() + 33
+    let front = std.bytes.Bytes.new()
+    put_bytes(mut front, [9])
+    put_bytes(mut front, [])
+    front.push_u64_be(r.node)
+    put_id(mut front, r.epoch)
+    put_id(mut front, r.inspected)
+    for n in [r.clock, r.issued, r.next_id, r.cursor, r.floor, r.replay] { put_u(mut front, n) }
+    let out = data.to_vec()
+    assert out[start + front.len()] == READS.to_u8()
+    out[start + front.len()] = 1
+    let sum = std.hash.blake3(out[start..out.len()])
+    for i in 0..32u64 { out[start - 32 + i] = sum[i] }
+    out
+}
+
 test "upgrading a READS 1 sync file keeps fields the older book could not show" {
-    // Layout 2, READS 1. Project P and to-do T finished at 5. Both pending and both preferences on.
-    let data = raw("7a6f6e7573796e63027f0444f06c5395e626057f4a29b24e3354271ef02293c3a3ad3015f7976a33d201090108000000000000000100000000000000000000000000000000000000000000000000000000000000008080048080040400000001010000000001000000000000000103027e1d834da10da26796cfe880a11cd82c0200010005080180800400001a018080800400002201508080040000390a8080040000a00201808004000003cb96fc4e24d408ab95db3445d80cf9ca03000100060801808004000012107e1d834da10da26796cfe880a11cd82c80800400001a018080800400002201548080040000390a8080040000a00201808004000009000000000000000000000000000000010100010003080180800400009201047472756580800400009a0104747275658080040000")
     provide { Pretend(31) } {
-        let (r, _) = Replica.decode(data, [9])?
         let b = zonu.Book.new()
         let id = b.add_list("P")
         b.lists[1].set_state(.Done { at: 5 })
         let _ = b.add(zonu.Todo { id: 0, list: id, title: "T", done_at: .Some(5) })
+        let newer = b.clone()
+        newer.lists[1].pending = .Some(.Yes)
+        newer.todos[0].pending = .Some(.Yes)
+        newer.prefs.someday_shut = true
+        newer.prefs.quick_today = true
+        let had = Replica { node: 7 }
+        assert had.observe(mut newer, NOW)?
+        // The older Zonu got all of that, but its book has none of it.
+        let (r, _) = Replica.decode(as_reads_1(had, had.encode([9], [])), [9])?
         assert !r.observe(mut b, NOW)?
         assert r.place(mut b, 10)
         assert b.lists[1].pending is .Some(_) && b.todos[0].pending is .Some(_)
