@@ -21,7 +21,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
   and dividers. The text stays as you wrote it. Edit → Markdown has every format with its shortcut, and so does a
   right-click in the note.
 - In a list, Return starts the next item and ends the list on an empty one. Click the box of a task in a note to tick it.
-- Notes and comments also find addresses of mails and of other apps. A file is only shown in the Finder.
+- Notes and comments also recognise email, phone, Things and Obsidian links. A file is only shown in the Finder.
 
 ### Changed
 
