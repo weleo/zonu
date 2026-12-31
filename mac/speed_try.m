@@ -113,9 +113,8 @@ static int keys(void) {
     return 0;
 }
 
-// A frame that draws a picture of this size, onto nothing anybody sees.
+// Draws `it` into `onto`, as one step of a command buffer.
 static void draw_one(id<MTLCommandQueue> queue, id<MTLTexture> onto, id<MTLTexture> it) {
-    frames[atomic_fetch_add(&frame_count, 1)].asked = now();
     id<MTLCommandBuffer> buffer = [queue commandBuffer];
     MTLRenderPassDescriptor *how = [MTLRenderPassDescriptor renderPassDescriptor];
     how.colorAttachments[0].texture = onto;
@@ -126,27 +125,91 @@ static void draw_one(id<MTLCommandQueue> queue, id<MTLTexture> onto, id<MTLTextu
     [buffer commit];
     [buffer waitUntilCompleted];
 }
+// A window that never comes up, with a layer to draw into. The bundle of this test is called Try, see ./tools/speed_test.sh.
+static CAMetalLayer *window_with(NSString *title, double scale, id<MTLDevice> device) {
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1180, 760) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:YES];
+    window.releasedWhenClosed = NO;
+    window.title = title;
+    window.contentView.wantsLayer = YES;
+    CAMetalLayer *layer = [CAMetalLayer layer];
+    layer.device = device;
+    layer.framebufferOnly = NO;
+    layer.contentsScale = scale;
+    layer.drawableSize = CGSizeMake(1180 * scale, 760 * scale);
+    [window.contentView.layer addSublayer:layer];
+    return layer;
+}
+static bool marked(const char *name) {
+    for (int i = 0; i < mark_count; i++) if (!strcmp(marks[i].name, name)) return true;
+    return false;
+}
+static void (*hand_over)(id, SEL, id);
+static void nothing(id _, SEL name, id it) {}
 static int wallpaper(void) {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     // Without graphics there is no Zonu either.
     if (!device) return 0;
-    see_device(device);
-    id<MTLCommandQueue> queue = [device newCommandQueue];
     id<MTLTexture> (^sized)(NSUInteger, NSUInteger) = ^(NSUInteger w, NSUInteger h) {
         MTLTextureDescriptor *how = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:w height:h mipmapped:NO];
         how.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
         return [device newTextureWithDescriptor:how];
     };
-    // It is there from the start, and still nothing is finished before a frame draws it.
-    id<MTLTexture> onto = sized(64, 64), icon = sized(36, 36), painting = sized(WALL_W, WALL_H);
+    id<MTLTexture> unseen = sized(64, 64), icon = sized(36, 36), painting = sized(WALL_W, WALL_H);
+    swap(CAMetalLayer.class, @selector(nextDrawable), (IMP)see_drawable, &drawable);
+
+    // Another window counts for nothing, however large. The main one counts on a display with one pixel a point as well.
+    CAMetalLayer *other = window_with(@"Other", 2, device), *mine = window_with(@"Try", 1, device);
+    SURE([other nextDrawable].texture.width == 2360 && !frame_count && !surface);
+    // One above the main layer, as Blood puts it there, is asked after it.
+    CAMetalLayer *above = window_with(@"Above", 1, device);
+    [mine.superlayer addSublayer:above];
+    id<CAMetalDrawable> one = [mine nextDrawable];
+    SURE(one.texture.width == 1180 && frame_count == 1 && surface == mine && marked("draw"));
+    SURE([above nextDrawable] && [other nextDrawable] && frame_count == 1);
+
+    // A hook that is missing leaves no mark, and never a wrong one.
+    draw_one([device newCommandQueue], one.texture, painting);
+    SURE(complete == -1 && !marked("draw-complete"));
+
+    // Many at once, the first time each class shows itself. Nobody may get past a hook that is only half there.
+    see_device(device);
+    dispatch_apply(32, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
+        @autoreleasepool { see_device(device); draw_one([device newCommandQueue], sized(64, 64), icon); }
+    });
+    SURE(get_queue && get_buffer && get_pen && draw_with && get_pen != (void *)see_pen && draw_with != (void *)see_draw_with && complete == -1);
+
+    // The wallpaper drawn into something else says nothing, though a frame is under way. Neither does anything else drawn into the frame.
+    id<MTLCommandQueue> queue = [device newCommandQueue];
+    id<CAMetalDrawable> two = [mine nextDrawable];
+    SURE(two && frame_count == 2);
+    draw_one(queue, unseen, painting);
+    draw_one(queue, two.texture, icon);
+    SURE(complete == -1 && !marked("draw-complete"));
+    // It counts for the frame it is drawn into, and that needn't be the last one.
+    draw_one(queue, one.texture, painting);
+    SURE(complete == 0 && marked("draw-complete") && marks[mark_count - 1].at == frames[0].asked);
     int before = mark_count;
-    SURE(complete == -1);
-    draw_one(queue, onto, icon);
-    SURE(complete == -1);
-    draw_one(queue, onto, painting);
-    SURE(complete == 1 && mark_count == before + 1 && !strcmp(marks[before].name, "draw-complete") && marks[before].at == frames[1].asked);
-    draw_one(queue, onto, painting);
-    SURE(complete == 1 && mark_count == before + 1);
+    draw_one(queue, two.texture, painting);
+    SURE(complete == 0 && mark_count == before);
+
+    // The number stands in the same place whatever the scale is.
+    get_paint();
+    SURE(paint);
+    id<MTLCommandBuffer> buffer = [queue commandBuffer];
+    hand_over = present;
+    present = nothing;
+    see_present(buffer, @selector(presentDrawable:), two);
+    present = hand_over;
+    id<MTLBuffer> seen = [device newBufferWithLength:1180 * 760 * 4 options:MTLResourceStorageModeShared];
+    id<MTLBlitCommandEncoder> copy = [buffer blitCommandEncoder];
+    [copy copyFromTexture:two.texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(1180, 760, 1)
+        toBuffer:seen destinationOffset:0 destinationBytesPerRow:1180 * 4 destinationBytesPerImage:1180 * 760 * 4];
+    [copy endEncoding];
+    [buffer commit];
+    [buffer waitUntilCompleted];
+    int found = 0;
+    for (int k = 0; k < 18; k++) found = found << 1 | (((uint8_t *)seen.contents)[(504 * 1180 + 24 + k * 8 + 4) * 4] > 127);
+    SURE(found == (2 << 16 | 1));
     return 0;
 }
 

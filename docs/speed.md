@@ -125,6 +125,13 @@ hour.
   notes the steps, as signposts too, sends keys, clicks and scrolling, and asks Metal when each picture was presented. The
   schedule has nothing to do with the refresh of the display and doesn't wait for answers. So a freeze makes all keys late
   that were due during it. One picture may answer several, and a key without an answer is counted as such.
+  It knows the main window by its layer, whatever size that has, and counts the wallpaper from the frame it is drawn into. If it
+  misses that or never sees Zonu wait for keys, it is at fault and not Zonu, and the launch is done again.
+- **Nothing of anybody's is in reach.** Besides `ZONU_HOME` each launch gets an empty `HOME` of its own, because Zonu's updater
+  keeps its files there and not beside the to-dos. Right after opening Zonu the eye asks macOS what the process was told. If
+  either folder is another one, Zonu is stopped at once and the run ends. It ends as well if a Zonu with an updater doesn't use
+  that home. After the last launch the checksums of program and image have to be what they were before the first, and the
+  signatures have to hold.
 - **Every launch has a number**, which stands in the notes of both along with the process, and they are only read together.
   Notes are never written over. The Zonu that is opened is always a new one, and only that process, checked by path and start
   time, is ever quit.
@@ -140,7 +147,7 @@ There are three cases, and they aren't treated alike.
 | What | Then |
 | --- | --- |
 | **Something from outside**: a person, a build, heat, another display mode, busy processors | The launch is done again. `excluded` counts it, and says in how many of them Zonu had failed as well |
-| **The test itself** didn't work: no listener, no picture, a display that changed its rate while scrolling | Done again and counted as `wrong`. The run ends after five in a row, or once it is more than five and more than 5 % |
+| **The test itself** didn't work: no listener, one that missed the wallpaper or never saw Zonu wait for keys, no picture, a display that changed its rate while scrolling | Done again and counted as `wrong`. The run ends after five in a row, or once it is more than five and more than 5 % |
 | **Zonu failed**: its window was finished or came to rest only after 8 seconds, crashed, hung for 70, wasn't in front, left a key without effect, scrolled nothing, or looks wrong in the end | That is the result. The launch isn't done again. `outcomes` has for each kind how many were planned, failed and timed out, and why |
 
 The 8 seconds go by the times at which the pictures were on the display. With a listener the test itself often gets round to

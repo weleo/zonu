@@ -75,6 +75,10 @@ unpack() { # now or before, commit or nothing, image or nothing
   fi
   # In our own source, and not in a program that could say anything. The listener looks once more before it types.
   git grep -q '"ZONU_HOME"' "$commit" -- store.blood || { echo "The Zonu of $commit doesn't know ZONU_HOME, so it would open somebody's real to-dos. It wasn't opened." >&2; exit 1; }
+  # The updater has a folder of its own, by the home folder it is told. mac/speed_open.m tells it one, and looks whether that arrived.
+  if git cat-file -e "$commit:update_worker.blood" 2> /dev/null && ! git grep -q 'std.sys.home_dir()' "$commit" -- update_worker.blood; then
+    echo "The updater of $commit doesn't go by HOME, so it could reach somebody's real updates. It wasn't opened." >&2; exit 1
+  fi
   if [ -z "$image" ]; then
     from=$work/checkout-$commit
     rm -rf "$from"; mkdir -p "$from"
