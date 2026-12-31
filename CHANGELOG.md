@@ -25,7 +25,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ### Changed
 
-- A click on a link in a note opens it. To place the text cursor in a link, click with Shift or use the arrow keys.
+- A click on a link in a note opens it. To place the text cursor in a link, hold Option while you click, or use the arrow keys.
 
 ## [0.3.0] - 2026-12-31
 
