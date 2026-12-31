@@ -170,7 +170,7 @@ private final class Scanner: NSObject, AVCaptureVideoDataOutputSampleBufferDeleg
     enum State: Int64 { case starting = 0, denied = -1, missing = -2, running = -3, stopped = -4 }
     let session = AVCaptureSession(), queue = DispatchQueue(label: "nu.zo.scan", qos: .userInitiated), context = CIContext()
     let lock = NSLock()
-    var state = State.starting, over = false, found: String?, last: String?, picture: [UInt8]?, drawn = DispatchTime(uptimeNanoseconds: 0), watches: [NSObjectProtocol] = []
+    var state = State.starting, over = false, found: String?, last: String?, picture: [UInt8]?, drawn = DispatchTime(uptimeNanoseconds: 0), watches: [(NotificationCenter, NSObjectProtocol)] = []
     weak var window: NSWindow?
 
     func wake() {
@@ -183,10 +183,12 @@ private final class Scanner: NSObject, AVCaptureVideoDataOutputSampleBufferDeleg
     func become(_ s: State) { lock.withLock { if !over { state = s } }; wake() }
 
     func start() {
-        // Hidden or closed, nobody sees that it runs. The library stops it by itself then, as Zonu may not get a turn.
+        // Hidden, closed, asleep or with somebody else at the Mac, nobody sees that it runs. The library stops it by itself then, as
+        // Zonu may not get a turn.
         window = NSApp?.keyWindow
         listen([(NSApplication.didHideNotification, nil), (NSApplication.willTerminateNotification, nil)]
             + (window.map { [(NSWindow.didMiniaturizeNotification, $0), (NSWindow.willCloseNotification, $0)] } ?? []))
+        listen([(NSWorkspace.willSleepNotification, nil), (NSWorkspace.sessionDidResignActiveNotification, nil)], NSWorkspace.shared.notificationCenter)
         AVCaptureDevice.requestAccess(for: .video) { yes in
             guard yes else { return self.become(.denied) }
             self.queue.async(execute: self.open)
@@ -213,21 +215,21 @@ private final class Scanner: NSObject, AVCaptureVideoDataOutputSampleBufferDeleg
             + (camera.map { [(AVCaptureDevice.wasDisconnectedNotification, $0)] } ?? []))
     }
     /// Ends with the first of these.
-    func listen(_ events: [(Notification.Name, Any?)]) {
-        let all = events.map { name, from in NotificationCenter.default.addObserver(forName: name, object: from, queue: nil) { [weak self] _ in self?.end(.stopped) } }
+    func listen(_ events: [(Notification.Name, Any?)], _ center: NotificationCenter = .default) {
+        let all = events.map { name, from in (center, center.addObserver(forName: name, object: from, queue: nil) { [weak self] _ in self?.end(.stopped) }) }
         // Whoever left in the meantime has nothing to hear.
-        if lock.withLock({ if !over { watches += all }; return over }) { all.forEach(NotificationCenter.default.removeObserver) }
+        if lock.withLock({ if !over { watches += all }; return over }) { all.forEach { $0.removeObserver($1) } }
     }
     /// Lets go of the camera and of all it saw but `reading`, which somebody still has to fetch. Only the first end counts.
     func end(_ s: State, reading: String? = nil) {
-        let old: [NSObjectProtocol]? = lock.withLock {
+        let old: [(NotificationCenter, NSObjectProtocol)]? = lock.withLock {
             if over { return nil }
             (over, state, found, last, picture) = (true, s, reading, nil, nil)
             defer { watches = [] }
             return watches
         }
         guard let old else { return }
-        old.forEach(NotificationCenter.default.removeObserver)
+        old.forEach { $0.removeObserver($1) }
         // Not at once: the session waits for its last picture, and that one may be what called.
         queue.async { if self.session.isRunning { self.session.stopRunning() } }
         wake()
