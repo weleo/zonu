@@ -353,7 +353,9 @@ fn Replica.recall(mut r: Replica, plan: Replica, b: zonu.Book) {
 }
 
 /// What the plan had already put into the book is no edit, even if something newer has come since: wherever the book
-/// still has just that, it counts as what the book had. `plan` is used up.
+/// still has just that, it counts as what the book had. But the plan may also have what somebody did here and nobody else
+/// has yet. That is still to be sent, with the moment it was written, and what others wrote later wins.
+/// `plan` is used up.
 fn Replica.excuse(mut r: Replica, mut plan: Replica, b: zonu.Book, now_ms: u64) needs { Vault } fails { NoVault, NoClock } {
     let book = b.clone()
     let rows = Map.with_capacity<u64, u64>(b.todos.len())
@@ -365,6 +367,7 @@ fn Replica.excuse(mut r: Replica, mut plan: Replica, b: zonu.Book, now_ms: u64) 
         if !e.shown {
             let k = e.slot(ALIVE)
             if e.has(ALIVE) && own != .Some(e.regs[k].stamp) && !r.is_in(i, b, rows) {
+                r.state.all[i].keep_own(e.regs[k])
                 r.state.all[i].shown = false
                 r.state.all[i].fresh = true
             }
@@ -374,16 +377,48 @@ fn Replica.excuse(mut r: Replica, mut plan: Replica, b: zonu.Book, now_ms: u64) 
             if g.no == ALIVE || own == .Some(g.stamp) { continue }
             let k = r.state.all[i].slot(g.no)
             if !r.state.all[i].has(g.no) {
-                zonu.put(mut r.state.all[i].regs, k, Reg { no: g.no, value: g.value.clone(), stamp: g.stamp, base: g.base.clone(), sent: g.sent })
-                if g.sent is .Pending { r.state.all[i].unsent = true }
+                zonu.put(mut r.state.all[i].regs, k, g.taken())
+                if !(g.sent is .Clean) { r.state.all[i].unsent = true }
                 continue
             }
+            r.state.all[i].keep_own(g)
             let had = if g.base is .Some(x) { x.clone() } else { g.value.clone() }
             let is_it = had == r.state.all[i].regs[k].value
             r.state.all[i].regs[k].base = if is_it { .None } else { .Some(move had) }
             if !is_it { r.state.all[i].fresh = true }
         }
+        for x in e.long { if own != .Some(x.stamp) { r.state.all[i].keep_long(x) } }
     }
+}
+
+/// Takes over what somebody wrote here and the server doesn't have, unless something later is known.
+priv fn Entity.keep_own(mut e: Entity, g: Reg) {
+    let k = e.slot(g.no)
+    if g.sent is .Clean || !beats(zonu.sync.Field { no: g.no, value: g.value.clone(), stamp: g.stamp }, e.regs[k]) { return }
+    e.regs[k].value = g.value.clone()
+    e.regs[k].stamp = g.stamp
+    e.regs[k].sent = .Pending
+    e.unsent = true
+}
+
+/// The same for a text that is too long to be sent.
+priv fn Entity.keep_long(mut e: Entity, x: Long) {
+    let k = e.slot(x.no)
+    let has = e.has(x.no)
+    if e.long.any({ y => y.no == x.no && y.stamp >= x.stamp }) { return }
+    if has && e.regs[k].stamp > x.stamp {
+        e.regs[k].base = .Some(text(x.text))
+        e.fresh = true
+        return
+    }
+    e.long.retain { y => y.no != x.no }
+    e.long.push(Long { no: x.no, text: x.text.clone(), stamp: x.stamp })
+    if has { e.regs[k].base = .None }
+}
+
+/// As the plan has it. No record of the plan ever left this device, so what was in one goes out in another.
+priv fn Reg.taken(g: Reg) -> Reg {
+    Reg { no: g.no, value: g.value.clone(), stamp: g.stamp, base: g.base.clone(), sent: if g.sent is .Clean { .Clean } else { .Pending } }
 }
 
 /// Whether the book has something under the number of `i`. `rows` leads to its to-dos.
@@ -426,13 +461,13 @@ priv fn Replica.graft(mut r: Replica, plan: Replica, there: Option<u64>, name: s
         let old = r.state.all[i].owner - 1
         r.state.all[old].kids.retain { n => n != i }
     }
-    r.state.all[i].regs = [Reg { no: g.no, value: g.value.clone(), stamp: g.stamp, base: g.base.clone(), sent: g.sent } for g in e.regs]
+    r.state.all[i].regs = [g.taken() for g in e.regs]
     r.state.all[i].long = [Long { no: x.no, text: x.text.clone(), stamp: x.stamp } for x in e.long]
     r.state.all[i].local = e.local
     r.state.all[i].owner = owner
     r.state.all[i].shown = true
     r.state.all[i].fresh = false
-    r.state.all[i].unsent = e.unsent
+    r.state.all[i].unsent = r.state.all[i].regs.any({ g => g.sent is .Pending })
     if owner != 0 { r.state.all[owner - 1].kids.push(i) } else { r.locals.insert(e.local, i) }
 }
 
