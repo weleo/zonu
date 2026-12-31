@@ -107,7 +107,7 @@ buttons load their pictures on demand. Run `./art/pictures.sh` after a wallpaper
 and thumbnails. The link preview uses the wide crop in `site/img/night-lake-2080.webp`.
 
 `./art/pictures.sh` draws the site's icons, the pictures of the app, also those above, and the one that links to the site show.
-`./art/letters.sh` cuts the handwriting font down to the letters in use. The opening picture is the app's Night lake, painted 3600 × 2250 and cut twice as `site/img/night-lake-*.webp`: wide
+`./art/letters.sh` cuts the handwriting font down to the letters in use, once for each language. The opening picture is the app's Night lake, painted 3600 × 2250 and cut twice as `site/img/night-lake-*.webp`: wide
 with the moon beside the headline, and tall without it for phones. A new domain has to be written into the pages, `robots.txt` and
 `tools/links.blood`. How the site is found, and what is checked for that before each publication: [docs/seo.md](docs/seo.md).
 
@@ -118,7 +118,7 @@ use Zonu and only if they would notice. For a release that part gets the version
 notes 0.2.0` prints it the way `releases/releases.json` keeps it, next to size, checksum and address of the download.
 
 `/releases/`, `/changelog/` and the feed are made from these two files by `zonu.pages.main`, which `site/stamp.sh` calls. Their
-frames are in `site/releases/` and `site/changelog/`. The opening page gets the macOS it asks for from there too. `blood test`
+frames are in `site/releases/` and `site/changelog/`, and those of the German website in `site/de/` ([docs/website-in-german.md](docs/website-in-german.md)). The opening page gets the macOS it asks for from there too. `blood test`
 fails, and nothing is published, if a stable release has no notes (a nightly may have none) or the two files disagree.
 Only a nightly or a way back puts a newer list into the pages that are online already, and then its notes are shown.
 

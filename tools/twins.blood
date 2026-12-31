@@ -1,0 +1,361 @@
+/// Whether every page is there in both languages, and whether the two say the same. tools/seo.blood asks before every
+/// publication, tools/twins_tests.blood with one thing broken at a time. docs/website-in-german.md says how to change a page.
+namespace zonu.twins
+
+/// Pages that are there once for everybody. A page that should stay English only, such as one about measurements, goes here.
+const ALONE: [str; 1] = ["/404.html"]
+/// Where a line may break, what is set in italics and which word is in another language depends on the words. Everything else a page has as often as its twin, in
+/// the same order.
+const FREE: [str; 4] = ["wbr", "br", "em", "i"]
+/// The words for zonu.js and quick.js on the German pages.
+const WORDS: str = "/deutsch.js"
+/// What people read or hear without it being the text of a tag, such as what stands in a field before they type.
+const SPOKEN: [str; 10] = ["alt", "aria-label", "title", "placeholder", "value", "label", "aria-description", "aria-valuetext", "aria-placeholder", "aria-roledescription"]
+/// The headlines and introductions that were decided on, tag by tag. A part of one that is gone would still look like a sentence.
+const SAID: [(str, str, str); 6] = [
+    ("/", "h1", "Open in no time."),
+    ("/", "p", "A tiny, fast to-do list for the Mac. No account needed, and your to-dos stay on your Mac."),
+    ("/", "p", "zo . nu Small, fast, and yours."),
+    ("/de/", "h1", "Im Nu offen."),
+    ("/de/", "p", "Eine kleine, schnelle To-do-Liste für den Mac. Ohne Konto, und deine To-dos bleiben auf deinem Mac."),
+    ("/de/", "p", "zo . nu Klein, schnell und deins."),
+]
+/// What is the same in every language: names, and words that German has too.
+const SAME: [str; 14] = ["Zonu", "Nightly", "Leonard", "Weise", "Blood", "Mac", "Chip", "Version", "Download", "System", "SHA-256", "RSS", "control", "option"]
+
+/// Whether there is no text between the tag at `at` and the one that closes it. A tag that nothing closes can't have any.
+priv fn is_empty(bits: Vec<zonu.html.Bit>, at: u64) -> bool {
+    if !bits[at].text.trim().is_empty() { return false }
+    let shut = "/${bits[at].name}"
+    let deep: u64 = 1
+    for i in at + 1..bits.len() {
+        if bits[i].name == bits[at].name { deep += 1 }
+        if bits[i].name == shut { deep -= 1 }
+        if deep == 0 { return true }
+        if !bits[i].text.trim().is_empty() { return false }
+    }
+    false
+}
+
+/// The next part of a page from `from` on: where it is, and it with its place, what is said of it, and whether it has words, as
+/// in "button aria-label", "h2 #steps" or "p without words". Nothing at the end. What only one language has on purpose is
+/// passed over. It stands between two comments, `<!-- only here -->`, with the reason behind a colon, and `<!-- /only here -->`.
+priv fn part(bits: Vec<zonu.html.Bit>, from: u64) -> (u64, str) {
+    let away = false
+    for i in from..bits.len() {
+        let b = bits[i]
+        if b.name.starts_with("!only here") { away = true }
+        if b.name == "!/only here" { away = false }
+        if away || b.name.is_empty() || b.name.starts_with("/") || b.name.starts_with("!") { continue }
+        let id = b.get("id") ?? ""
+        let free = FREE.any({ x => x == b.name }) || b.name == "span" && b.get("lang") is .Some(_)
+        if id.is_empty() && free && !SPOKEN.any({ key => b.get(key) is .Some(_) }) { continue }
+        // Only the German pages load the words for their scripts. check_scripts looks at that.
+        if b.name == "script" && b.get("src") is .Some(src) && src.starts_with(WORDS) { continue }
+        let line = if id.is_empty() { b.name.clone() } else { "${b.name} #$id" }
+        for key in SPOKEN { if b.get(key) is .Some(v) { line.push(if v.trim().is_empty() { " with an empty $key" } else { " $key" }) } }
+        if is_empty(bits, i) { line.push(" without words") }
+        return (i, move line)
+    }
+    (bits.len(), "")
+}
+
+/// `text` as a person reads it, without the signs around it.
+priv fn plain(text: str) -> str { std.text.join(zonu.html.words(text.replace("&amp;", "&")), " ") }
+
+/// Whether anything in `text` could be translated: a word of three letters or more that isn't the same everywhere.
+priv fn has_words(text: str) -> bool {
+    zonu.html.words(text).any({ w => w.len() > 2 && !SAME.any({ s => s == zonu.claims.bare(w) }) && std.bytes.of_str(w).any({ b => std.text.is_ascii_lower(std.text.ascii_lower(b)) }) && !w.contains(".dmg") })
+}
+
+/// Everything a page says in its own language: no notes in another one, no keys, code or checksums.
+priv fn says(bits: Vec<zonu.html.Bit>, own: str) -> Vec<str> {
+    let out: Vec<str> = []
+    // The tag whose words are in another language, and how many of the same name are open in it.
+    let foreign = ""
+    let deep: u64 = 0
+    for i in 0..bits.len() {
+        let b = bits[i]
+        if !foreign.is_empty() {
+            if b.name == foreign { deep += 1 }
+            if b.name == "/$foreign" { deep -= 1 }
+            if deep > 0 { continue }
+            foreign = ""
+        } else if i > 0 && b.name != "html" && b.get("lang") is .Some(l) && l != own { foreign = b.name.clone(); deep = 1; continue }
+        for key in SPOKEN { if b.get(key) is .Some(v) { out.push(plain(v)) } }
+        if ["script", "style", "kbd", "code", "time"].any({ x => x == b.name }) { continue }
+        out.push(plain(b.text))
+    }
+    [x.clone() for x in out if has_words(x)]
+}
+
+priv fn page(all: Vec<zonu.sitemap.Page>, at: str) -> Option<u64> { all.find_index({ p => p.at == at }) }
+
+/// What a page says of itself and of the other language, in its head and in its link.
+priv fn check_head(p: zonu.sitemap.Page, mut out: Vec<str>) {
+    let at = p.at
+    let l = zonu.languages.at(at)
+    let html = [b.get("lang") ?? "" for b in p.bits if b.name == "html"]
+    if html != [l.tag()] { out.push("$at has to say <html lang=\"${l.tag()}\">") }
+
+    let english = if l is .De { zonu.languages.twin(at) } else { at.clone() }
+    // Both pages have the same three, so each names itself and the other one. Whoever reads neither gets the English one.
+    let want = ["en ${zonu.links.SITE}$english", "de ${zonu.links.SITE}${zonu.languages.twin(english)}", "x-default ${zonu.links.SITE}$english"]
+    let has: Vec<str> = []
+    let body = false
+    let ways: u64 = 0
+    for i in 0..p.bits.len() {
+        let b = p.bits[i]
+        if b.name == "body" { body = true }
+        if b.name == "link" && b.has("rel", "alternate") && b.get("hreflang") is .Some(to) {
+            if body { out.push("$at names its other language outside of the head, where nobody looks") }
+            has.push("$to ${b.get("href") ?? ""}")
+        }
+        if b.name != "a" || b.get("hreflang") != .Some(l.other().code()) { continue }
+        ways += 1
+        if b.get("href") != .Some(zonu.languages.twin(at)) { out.push("$at leads to \"${b.get("href") ?? ""}\" for the other language, and not to ${zonu.languages.twin(at)}") }
+        if b.get("lang") != .Some(l.other().tag()) || zonu.html.inside(p.bits, i) != l.say("Deutsch", "English") { out.push("$at has to call the other language by its own name, with lang=\"${l.other().tag()}\"") }
+    }
+    for w in want { if [1u8 for x in has if x == w].len() != 1 { out.push("$at has to have hreflang ${w.split(" ")[0]} with ${w.split(" ")[1]}, once") } }
+    if has.len() != want.len() { out.push("$at has ${has.len()} hreflang, and not ${want.len()}") }
+    if ways != 1 { out.push("$at has $ways links to itself in the other language, and not one") }
+    for (key, value) in [("og:locale", l.locale()), ("og:locale:alternate", l.other().locale())] {
+        let said = [b.get("content") ?? "" for b in p.bits if b.name == "meta" && b.get("property") == .Some(key.clone())]
+        if said != [value.clone()] { out.push("$at has to say $value as $key, once") }
+    }
+}
+
+/// Whether the links of a page stay in its language, wherever there is a page to stay in.
+priv fn check_links(p: zonu.sitemap.Page, all: Vec<zonu.sitemap.Page>, mut out: Vec<str>) {
+    let l = zonu.languages.at(p.at)
+    for b in p.bits {
+        let to = (b.get("href") ?? "").replace(zonu.links.SITE, "")
+        // The link to the other language says so.
+        if b.name != "a" || !to.starts_with("/") || b.get("hreflang") is .Some(_) { continue }
+        let target = to.split("#")[0].split("?")[0].clone()
+        if zonu.languages.at(target) != l && page(all, zonu.languages.twin(target)) is .Some(_) { out.push("${p.at} leads to $to, which is in the other language") }
+    }
+}
+
+priv fn meta(bits: Vec<zonu.html.Bit>, kind: str, key: str) -> Vec<str> { [m.get("content") ?? "" for m in bits if m.name == "meta" && m.get(kind) == .Some(key.clone())] }
+
+/// The scripts and pictures of a page that depend on its language.
+priv fn check_scripts(p: zonu.sitemap.Page, mut out: Vec<str>) {
+    let at = p.at
+    let german = zonu.languages.at(at) is .De
+    let words: u64 = 0
+    // Whether a script that needs them was there already.
+    let late = false
+    let needed = false
+    for b in p.bits {
+        if b.name != "script" { continue }
+        let src = (b.get("src") ?? "").split("?")[0].clone()
+        if src == WORDS {
+            words += 1
+            if late { out.push("$at loads $WORDS after what needs it") }
+            // Those two wait for the page. Anything else would come before or after them by chance.
+            if b.get("defer") is .None || b.get("async") is .Some(_) { out.push("$at has to load $WORDS with defer") }
+        }
+        if src == "/zonu.js" || src == "/quick.js" { late = true; needed = true }
+    }
+    let due: u64 = if german && needed { 1 } else { 0 }
+    if words != due { out.push("$at loads $WORDS $words times, and not $due") }
+}
+
+/// The address of a German picture or file beside the English one: "/img/preview-de.jpg" for "/img/preview.jpg".
+priv fn german(file: str) -> str {
+    let path = file.split("?")[0].clone()
+    let .Some(dot) = (try path.rfind(".")).ok() else { return path }
+    "${path[0..dot]}-de${path[dot..path.len()]}"
+}
+
+/// Compares the German page with the English one.
+priv fn check_pair(en: zonu.sitemap.Page, de: zonu.sitemap.Page, mut out: Vec<str>) {
+    // One part of each at a time, so that no page has to be there twice.
+    let (a, b) = (part(en.bits, 0), part(de.bits, 0))
+    let last = "the beginning"
+    while !a.1.is_empty() && a.1 == b.1 {
+        last = a.1.clone()
+        a = part(en.bits, a.0 + 1)
+        b = part(de.bits, b.0 + 1)
+    }
+    if a.1 != b.1 {
+        out.push("${de.at} isn't built like ${en.at}: after $last comes ${if b.1.is_empty() { "nothing" } else { b.1.clone() }}, and there ${if a.1.is_empty() { "nothing" } else { a.1.clone() }}. What is only in one of them stands between <!-- only here --> and <!-- /only here -->")
+    }
+    let known = says(en.bits, "en")
+    let told: Vec<str> = []
+    for x in says(de.bits, "de-CH") {
+        if x.contains("ß") { out.push("${de.at} has a ß, which is ss in Switzerland: $x") }
+        if x.contains("“") || x.contains("”") || x.contains("„") { out.push("${de.at} has other quotation marks than « »: $x") }
+        if !known.contains(x) || told.contains(x) { continue }
+        out.push("${de.at} still says in English: $x")
+        told.push(x.clone())
+    }
+    for (k, key) in [("property", "og:image"), ("name", "twitter:image")] {
+        let want = [german(x) for x in meta(en.bits, k, key)]
+        let has = [x.split("?")[0].clone() for x in meta(de.bits, k, key)]
+        if has != want { out.push("${de.at} has ${std.text.join(has, " and ")} as $key, and not the German ${std.text.join(want, " and ")}") }
+    }
+    let start = [german(b.get("href") ?? "") for b in en.bits if b.has("rel", "manifest")]
+    if [b.get("href") ?? "" for b in de.bits if b.has("rel", "manifest")] != start { out.push("${de.at} has to name ${std.text.join(start, "")}, or a German who keeps the page starts in English") }
+    // Titles, descriptions and previews, which nobody sees on the page.
+    for (k, key) in [("name", "description"), ("property", "og:description"), ("property", "og:image:alt")] {
+        let words = meta(en.bits, k, key)
+        if !words.is_empty() && words == meta(de.bits, k, key) { out.push("${de.at} has the English $key") }
+    }
+}
+
+/// Everything that is wrong between the languages.
+pub fn look(all: Vec<zonu.sitemap.Page>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..all.len() {
+        let at = all[i].at.clone()
+        if ALONE.any({ x => x == at }) {
+            if [b.get("lang") ?? "" for b in all[i].bits if b.name == "html"] != ["en"] { out.push("$at has to say <html lang=\"en\">") }
+            continue
+        }
+        for (on, tag, words) in SAID {
+            if on == at && ![1u8 for k in 0..all[i].bits.len() if all[i].bits[k].name == tag && zonu.html.inside(all[i].bits, k) == words].any({ _ => true }) { out.push("$at has to say: $words") }
+        }
+        check_head(all[i], mut out)
+        check_scripts(all[i], mut out)
+        check_links(all[i], all, mut out)
+        let .Some(other) = page(all, zonu.languages.twin(at)) else { out.push("$at isn't there in ${zonu.languages.at(at).say("German", "English")}, which would be ${zonu.languages.twin(at)}"); continue }
+        if zonu.languages.at(at) is .De { check_pair(all[other], all[i], mut out) }
+    }
+    out
+}
+
+/// Whether a script or a page would choose the language for people. They choose it, by the link.
+pub fn chooses(text: str) -> bool {
+    let t = std.text.lower(text)
+    ["navigator.language", "navigator.userlanguage", "http-equiv=\"refresh\"", "accept-language", "x-vercel-ip"].any({ x => t.contains(x) })
+}
+
+// ---- Drafts ----
+
+/// How many words in a row give a draft away. Fewer could be in any text, and more would miss a sentence that was changed.
+const ROW: u64 = 5
+/// No tag is longer. What looks like one and goes on for longer is a sign in a script, as in `i < n`.
+const TAG: u64 = 600
+
+/// The number that `text` is, or 128 for all that is no ASCII. Zeros may stand in front of it.
+priv fn number(text: str, base: i64) -> i64 {
+    let out: i64 = 0
+    for c in std.bytes.of_str(text) {
+        let b = std.text.ascii_lower(c)
+        out = std.num.min(out * base + (if b >= 'a' { b.to_i64() - 87 } else { b.to_i64() - 48 }), 128)
+    }
+    out
+}
+
+priv fn is_hex(b: u8) -> bool { let l = std.text.ascii_lower(b); l >= '0' && l <= '9' || l >= 'a' && l <= 'f' }
+
+/// The sign at `at` and where the next one begins, also if it is written as a code: `&lt;`, `&#68;`, `&#x44`, `\u003c`, `\n`,
+/// `%44`. What isn't ASCII is 0.
+priv fn sign(text: str, at: u64) -> (u8, u64) {
+    let b = text.byte(at)
+    let i = at + 1
+    let base: i64 = 16
+    // How many digits the code has at most, and whether something closes it.
+    let most: u64 = 2
+    let close: u8 = 0
+    if b == '&' {
+        // The feed has codes of codes.
+        while text[i..].starts_with("amp;") { i += 4 }
+        if text[i..].starts_with("lt;") { return ('<', i + 3) }
+        if text[i..].starts_with("gt;") { return ('>', i + 3) }
+        if !text[i..].starts_with("#") {
+            // A letter with a name, such as &uuml;, is none of ours.
+            let end = i
+            while end < text.len() && end < i + 8 && std.text.is_ascii_alnum(text.byte(end)) { end += 1 }
+            return if end > i && end < text.len() && text.byte(end) == ';' { (0, end + 1) } else { (b, at + 1) }
+        }
+        i += 1
+        if text[i..].starts_with("x") || text[i..].starts_with("X") { i += 1 } else { base = 10 }
+        most = 40
+        close = ';'
+    } else if b == '\\' && i < text.len() {
+        let kind = text.byte(i)
+        if kind != 'u' && kind != 'x' { return (0, if std.bytes.of_str("nrtbfv0").any({ x => x == kind }) { i + 1 } else { i }) }
+        i += 1
+        if kind == 'u' { most = 4 }
+        if kind == 'u' && text[i..].starts_with("{") { i += 1; most = 40; close = '}' }
+    } else if b != '%' { return (if b < 128 { b } else { 0 }, i) }
+    let end = i
+    while end < text.len() && end < i + most && is_hex(text.byte(end)) && (base == 16 || text.byte(end) <= '9') { end += 1 }
+    if end == i || b == '%' && end < i + 2 { return (0, i) }
+    let n = number(text[i..end], base)
+    // Browsers also read a code that nothing closes.
+    (if n < 128 { n.to_u8() } else { 0 }, if close != 0 && end < text.len() && text.byte(end) == close { end + 1 } else { end })
+}
+
+/// Where the tag that begins with the `<` before `from` is over. `from` if it is only a sign.
+priv fn behind(text: str, from: u64) -> u64 {
+    if from >= text.len() || !(std.text.is_ascii_alnum(text.byte(from)) || text.byte(from) == '/' || text.byte(from) == '!') { return from }
+    let i = from
+    while i < text.len() && i < from + TAG {
+        let (b, next) = sign(text, i)
+        if b == '>' { return next }
+        i = next
+    }
+    from
+}
+
+/// Whether the letters of `text` from `at` on are `want`, whatever tags, codes and signs stand between them.
+priv fn follows(text: str, at: u64, want: str) -> bool {
+    let i = at
+    let k: u64 = 0
+    while k < want.len() {
+        if i >= text.len() { return false }
+        let (b, next) = sign(text, i)
+        i = if b == '<' { behind(text, next) } else { next }
+        if !std.text.is_ascii_alnum(b) { continue }
+        if std.text.ascii_lower(b) != want.byte(k) { return false }
+        k += 1
+    }
+    true
+}
+
+/// `text` as only its ASCII letters and digits. Umlauts may be written in many ways, and nothing hangs on them.
+priv fn letters(text: str) -> str {
+    let out = str.with_capacity(text.len())
+    for b in std.bytes.of_str(text) { if std.text.is_ascii_alnum(b) { out.push_byte(std.text.ascii_lower(b)) } }
+    out
+}
+
+/// The sentences of docs/zonu/copy.md that nobody approved yet. They stand between `<!-- draft -->` and `<!-- /draft -->`.
+pub fn drafts(copy: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = copy.split("<!-- draft -->")
+    for i in 1..parts.len() {
+        let words = std.text.join([std.text.strip_prefix(x.trim(), ">") ?? x.clone() for x in parts[i].split("<!-- /draft -->")[0].split("\n")], " ")
+        for s in words.split(". ") { if letters(s).len() >= 15 { out.push(s.trim().clone()) } }
+    }
+    out
+}
+
+/// What gives `draft` away: every five words in a row, or all of it when it is shorter.
+priv fn rows(draft: str) -> Vec<str> {
+    let words = [letters(w) for w in zonu.html.words(draft) if !letters(w).is_empty()]
+    if words.len() <= ROW { return [std.text.join(words, "")] }
+    let all = [std.text.join([words[k].clone() for k in i..i + ROW], "") for i in 0..words.len() - ROW + 1]
+    [x.clone() for x in all if x.len() >= 15]
+}
+
+/// Which of `drafts` are in `text`, however it is written there: also in a script, with tags inside or with a word changed.
+/// Every place in `text` is looked at on its own, so that nothing before it can hide it.
+pub fn leaked(text: str, drafts: Vec<str>) -> Vec<str> {
+    [d.clone() for d in drafts if rows(d).any({ row => is_in(text, row) })]
+}
+
+priv fn is_in(text: str, row: str) -> bool {
+    let first = row.byte(0)
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        // The first letter may be a code, too.
+        if b == '&' || b == '\\' || b == '%' { b = sign(text, i).0 }
+        if std.text.ascii_lower(b) == first && follows(text, i, row) { return true }
+    }
+    false
+}
