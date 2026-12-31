@@ -320,7 +320,7 @@ says "Local build".
 | --- | --- |
 | Menu, title bar, Dock, notification title | Zonu, or Zonu Nightly |
 | Help menu | Zonu Website |
-| Notification settings | Reminders arrive while Zonu is running, and always show at the bottom of its window. If the Mac shows none, allow Zonu in System Settings → Notifications. |
+| Notification settings | Notifications come even when Zonu isn’t running. If the Mac shows none, allow Zonu in System Settings → Notifications. |
 | Couldn’t save | Couldn’t save your to-dos ({kind}). Zonu keeps trying. |
 | Quitting when changes couldn’t be saved, below the same message | If you quit now, your latest changes will be lost. |
 | A mail that is too long | [The list is too long for a mail and ends here. Copy it in Zonu with ⌘C and paste it into this mail to send all of it.] |
