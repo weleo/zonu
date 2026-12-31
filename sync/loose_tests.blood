@@ -1,4 +1,121 @@
+/// Two devices make the list with the to-dos in no project without knowing of each other, and it has to be one.
 namespace zonu.sync
+
+/// Every to-do once, with the folder of the loose list it is in.
+fn homes(b: zonu.Book) -> str {
+    let out: Vec<str> = []
+    for t in b.todos {
+        let l = b.lists[b.list_ix(t.list) ?? 999]
+        let place = if l.id == zonu.INBOX { "Inbox" } else if l.loose.is_none() { "list ${l.name}" }
+            else if b.folder_ix(l.folder) is .Some(f) { "in ${b.folders[f].name}" } else { "nowhere" }
+        out.push("${t.title} $place")
+    }
+    out.sort()
+    std.text.join(out, ", ")
+}
+
+fn loose_count(b: zonu.Book) -> u64 { [l.id for l in b.lists if l.loose.is_some()].len() }
+
+fn all_done(mut s: Server, mut a: Device, mut b: Device) needs { std.sys.Fs, Vault, std.r#test.Asserts } fails { std.Malformed } {
+    for _ in 0..3u64 { a.done(mut s)?; b.done(mut s)? }
+    let head = s.head
+    a.done(mut s)?
+    b.done(mut s)?
+    // Nobody corrects the other for ever.
+    assert s.head == head && is_sound(a.book) && is_sound(b.book)
+    assert homes(a.book) == homes(b.book)
+}
+
+test "two devices that make a loose list offline have made the same one" {
+    provide { std.sys.MemFs, Pretend(31) } {
+        let s = Server {}
+        let start = zonu.Book.new()
+        // The folder gets another number on each device.
+        for n in 0..5u64 { let _ = start.add_list("List $n") }
+        let area = start.add_folder("Home")
+        let a = device("a", move start)?
+        a.done(mut s)?
+        let b = device("b", zonu.Book.new())?
+        b.done(mut s)?
+        let there = b.book.folders[0].id
+        assert there != area
+        for folder in [area, 0] { let list = a.book.loose_list(folder, .En); a.book.add(zonu.Todo { list, ..todo("A$folder") }) }
+        for folder in [there, 0] { let list = b.book.loose_list(folder, .De); b.book.add(zonu.Todo { list, ..todo("B$folder") }) }
+        all_done(mut s, mut a, mut b)?
+        assert homes(a.book) == "A0 nowhere, A$area in Home, B0 nowhere, B$there in Home"
+        assert loose_count(a.book) == 2 && loose_count(b.book) == 2
+        assert a.book.loose_id(area) == .Some(zonu.loose_number(area)) && b.book.loose_id(there) == .Some(zonu.loose_number(there))
+        // The third one learns of it all at once, and so does one that starts over.
+        let c = device("c", zonu.Book.new())?
+        c.done(mut s)?
+        assert homes(c.book) == homes(a.book) && loose_count(c.book) == 2 && is_sound(c.book)
+        b.restart()?
+        all_done(mut s, mut a, mut b)?
+    }
+}
+
+test "books that each made a loose list with an ordinary number become one, with every to-do once" {
+    for seed in 0..4u64 { provide { std.sys.MemFs, Pretend(40 + seed) } {
+        let s = Server {}
+        let made: Vec<Device> = []
+        for name in ["a", "b"] {
+            let old = zonu.Book.new()
+            // Written before the number followed from the folder.
+            for _ in 0..if name == "a" { 2u64 } else { 6u64 } { let _ = old.fresh_id() }
+            let id = old.fresh_id()
+            old.lists.push(zonu.List { id, name: if seed == 0 { "No Project" } else { "Kein Projekt $name" }, loose: .Some(.Yes) })
+            old.add(zonu.Todo { list: id, when: .Some(.Anytime), ..todo("Only $name") })
+            if seed > 1 { old.add(zonu.Todo { list: id, when: .Some(.Anytime), ..todo("Both") }) }
+            // Without `mend`, as the file is on the disk. `restart` opens it.
+            let d = device(name, move old)?
+            d.restart()?
+            made.push(move d)
+        }
+        made[0].done(mut s)?
+        made[1].done(mut s)?
+        for _ in 0..3u64 { made[0].done(mut s)?; made[1].done(mut s)? }
+        let want = if seed > 1 { "Both nowhere, Only a nowhere, Only b nowhere" } else { "Only a nowhere, Only b nowhere" }
+        for d in made { assert homes(d.book) == want && loose_count(d.book) == 1 && is_sound(d.book) }
+    } }
+}
+
+test "a loose list that sync knew under a random ID becomes the right one on both devices" {
+    provide { std.sys.MemFs, Pretend(51) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 1)?
+        // An ordinary list that was synced already, and only then turns out to be loose.
+        let list = a.book.add_list("No Project")
+        a.book.add(zonu.Todo { list, ..todo("Old") })
+        all_done(mut s, mut a, mut b)?
+        a.book.lists[a.book.list_ix(list) ?? 9].loose = .Some(.Yes)
+        a.book.mend()
+        let there = b.book.lists[1].id
+        b.book.add(zonu.Todo { list: there, ..todo("Meanwhile") })
+        all_done(mut s, mut a, mut b)?
+        assert loose_count(a.book) == 1 && loose_count(b.book) == 1
+        assert a.count("Old") == 1 && a.count("Meanwhile") == 1 && b.count("Meanwhile") == 1
+    }
+}
+
+test "an area that goes while another device puts something into it loses none of its to-dos" {
+    provide { std.sys.MemFs, Pretend(61) } {
+        let s = Server {}
+        let start = zonu.Book.new()
+        let area = start.add_folder("Home")
+        let own = start.loose_list(area, .En)
+        start.add(zonu.Todo { list: own, ..todo("Sweep") })
+        let a = device("a", move start)?
+        a.done(mut s)?
+        let b = device("b", zonu.Book.new())?
+        b.done(mut s)?
+        let there = b.book.loose_list(b.book.folders[0].id, .En)
+        b.book.add(zonu.Todo { list: there, ..todo("Dust") })
+        let _ = a.book.remove_folder(area)
+        all_done(mut s, mut a, mut b)?
+        assert a.book.folders.is_empty() && a.count("Sweep") == 1 && a.count("Dust") == 1
+        assert b.count("Sweep") == 1 && b.count("Dust") == 1 && loose_count(b.book) <= 1
+    }
+}
 
 test "two devices make a loose list offline and settle without further edits" {
     provide { std.sys.MemFs, Pretend(77) } {
@@ -80,5 +197,54 @@ test "three devices make loose lists inside and outside two areas in different o
             }
             assert d.loose_ids() == all[0].loose_ids() && comparable(d.book) == comparable(all[0].book)
         }
+    }
+}
+
+test "the same to-do in an area is a twin even when the names for No Project differ" {
+    provide { std.sys.MemFs, Pretend(333) } {
+        let s = Server {}
+        let start = zonu.Book.new()
+        let area = start.add_folder("Home")
+        let list = start.add_list("Chores")
+        start.place(list, zonu.Slot { folder: area })
+        start.add(zonu.Todo { list, ..todo("Paint") })
+        let a = device("a", start.clone())?
+        let b = device("b", move start)?
+        let la = a.book.loose_list(area, .En)
+        let lb = b.book.loose_list(area, .De)
+        a.book.add(zonu.Todo { list: la, ..todo("Shared") })
+        b.book.add(zonu.Todo { list: lb, ..todo("Shared") })
+        a.book.add(zonu.Todo { list: la, ..todo("Only A") })
+        b.book.add(zonu.Todo { list: lb, ..todo("Only B") })
+        all_done(mut s, mut a, mut b)?
+        assert homes(a.book) == "Only A in Home, Only B in Home, Paint list Chores, Shared in Home" && loose_count(a.book) == 1
+    }
+}
+
+test "a to-do sent to the old loose list while offline finds the new one" {
+    provide { Pretend(134) } {
+        let b = zonu.Book.new()
+        let area = b.add_folder("Home")
+        let list = b.loose_list(area, .En)
+        let r = Replica { node: 1 }
+        let _ = r.observe(mut b, NOW)?
+        let folder = r.link_to(area, FOLDER)
+        // The old list was retired when the other device migrated.
+        let old = zonu.sync.Id { hi: 2, lo: 3 }
+        let row = zonu.sync.Id { hi: 2, lo: 4 }
+        let stamp = zonu.sync.Stamp { hlc: 10, node: 2 }
+        let _ = r.state.merge(Op { kind: LIST, id: old, fields: [
+            Field { no: ALIVE, value: flag(false), stamp }, Field { no: LOOSE, value: flag(true), stamp },
+            Field { no: PARENT, value: ref_value(folder), stamp }
+        ] })
+        let _ = r.state.merge(Op { kind: TODO, id: row, fields: [
+            Field { no: ALIVE, value: flag(true), stamp }, Field { no: NAME, value: text("Meanwhile"), stamp },
+            Field { no: PARENT, value: ref_value(.Some(old)), stamp }
+        ] })
+        r.reserve(mut b)
+        let _ = r.place(mut b, 0)
+        assert homes(b) == "Meanwhile in Home" && b.todos[0].list == list
+        let _ = r.observe(mut b, NOW + 1)?
+        assert r.state.all[r.state.find(TODO, row) ?? 999].link(PARENT) == .Some(loose_id(folder))
     }
 }

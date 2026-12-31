@@ -198,7 +198,7 @@ sources stays with each device. A project’s reminder flag is separate from the
 
 The meaning is that of [data-format.md](data-format.md). Times stay local minutes and `due` stays days. So a reminder for 17:00
 rings at 17:00 wherever the device is. The Inbox has the same fixed id everywhere (fifteen zero bytes and a one), always exists
-and is named by each device in its own language. The book uses that ID in its own kind. Memberships have derived IDs, as do [repeat occurrences](#repeating-to-dos). Other IDs are random.
+and is named by each device in its own language. The book uses that ID in its own kind. Memberships have derived IDs, as do loose lists (from their folder) and [repeat occurrences](#repeating-to-dos). Other IDs are random.
 
 Three numbers are reserved, because what they stand for belongs to one device: folder 5 (open in the sidebar), to-do 11
 (`reminded`) and to-do 14 (`made`). No device writes them. One that receives them keeps them and passes them on, like a field it

@@ -1,0 +1,76 @@
+namespace zonu.move_tests
+
+const NOW: i64 = 20800 * 1440 + 600
+
+@derive(Copy)
+struct Ids { family: u64, party: u64, food: u64, work: u64, trip: u64, a: u64, b: u64, c: u64 }
+
+/// The area Family with the project Farewell and its heading Preparation, the empty area Work, and the project Trip in none.
+fn start() -> (zonu.Book, Ids) {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let family = b.add_folder("Family")
+    let party = b.add_list("Farewell")
+    b.place(party, zonu.Slot { folder: family })
+    let work = b.add_folder("Work")
+    let trip = b.add_list("Trip")
+    let food = b.fresh_id()
+    b.headings.push(zonu.Heading { id: food, list: party, title: "Preparation" })
+    let one = b.add(zonu.Todo { id: 0, list: trip, title: "a", when: .Some(.Someday), due: .Some(20900), remind: .Some(NOW + 50) })
+    let two = b.add(zonu.Todo { id: 0, list: party, title: "b", heading: .Some(food) })
+    let three = b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "c" })
+    (move b, Ids { family, party, food, work, trip, a: one, b: two, c: three })
+}
+
+fn names(a: zonu.App, query: str, projects: bool = false) -> Vec<str> {
+    [if g.home.is_empty() { g.name.clone() } else { "${g.home}/${g.name}" } for g in a.goals(query, projects)]
+}
+
+fn order(b: zonu.Book, list: u64) -> Vec<u64> { [t.id for t in b.todos if t.list == list] }
+
+test "the list of places narrows down by every word, accents and case aside" {
+    let (b, _) = start()
+    let a = zonu.App { book: move b }
+    assert names(a, "") == ["Inbox", "No Project", "Family", "Family/Farewell", "Work", "Trip"]
+    assert names(a, "FÄR prep") == ["Farewell/Preparation"] && names(a, "far") == ["Family/Farewell"]
+    assert names(a, "fam") == ["Family", "Family/Farewell"] && names(a, "", true) == ["No Area", "Family", "Work"]
+    assert a.goals(" Boat \n trip ", false) == [zonu.Goal { to: .New { name: "Boat trip" }, name: "Boat trip" }]
+    assert names(a, "trip") == ["Trip"]
+    assert a.goals("Boat", true).is_empty()
+    a.book.headings[0].archived = .Some(1)
+    assert names(a, "far prep") == ["far prep"]
+    a.book.lists[1].done_at = .Some(1)
+    assert names(a, "far") == ["far"]
+}
+
+test "moving keeps the order picked, skips what is there and only clears what the Inbox can't have" {
+    let (b, i) = start()
+    assert b.undecides([i.a, i.b, i.c]) == 1
+    let c = b.clone()
+    assert c.move_todos([i.a, i.b, i.c], .Inbox, NOW, .En) == 2 && order(c, zonu.INBOX) == [i.a, i.b, i.c]
+    let t = c.todos[0].clone()
+    assert t.when.is_none() && t.remind.is_none() && t.due == .Some(20900) && c.todos[1].heading.is_none()
+    // Out of the heading, though not out of the project.
+    let d = b.clone()
+    assert d.move_todos([i.b], .Project { id: i.party }, NOW, .En) == 1 && d.todos[1].heading.is_none()
+    assert d.move_todos([i.b], .Project { id: i.party }, NOW, .En) == 0
+    assert d.move_todos([i.c, i.a], .Heading { id: i.food }, NOW, .En) == 2 && order(d, i.party) == [i.c, i.a, i.b]
+    assert d.todos[1].when == .Some(.Someday) && d.todos[1].remind.is_some() && d.todos[1].heading == .Some(i.food)
+    let e = b.clone()
+    assert e.move_todos([i.a, i.c], .Area { id: i.work }, NOW, .En) == 2 && order(e, zonu.loose_number(i.work)) == [i.a, i.c]
+    assert e.move_todos([i.a, i.c], .Area { id: 0 }, NOW, .En) == 2 && order(e, zonu.loose_number(0)) == [i.a, i.c]
+    assert e.todos[1].when == .Some(.Anytime)
+    let lists = e.lists.len()
+    assert e.move_todos([i.b], .New { name: "Boat" }, NOW, .En) == 1 && e.lists.len() == lists + 1
+    assert e.move_todos([999], .New { name: "Car" }, NOW, .En) == 0 && e.lists.len() == lists + 1
+    for x in [c, d, e] { assert zonu.store.parse(std.json.encode(x)) == .Some(x.clone()) }
+    // The target went away while the list was open.
+    assert b.move_todos([i.a], .Area { id: 999 }, NOW, .En) == 0 && b.move_todos([i.a], .Heading { id: 999 }, NOW, .En) == 0
+}
+
+test "projects go into an area, and out of one" {
+    let (b, i) = start()
+    assert b.move_projects([i.trip, i.party, i.family, zonu.INBOX], i.work) == 2 && b.inside(i.work) == [i.trip, i.party]
+    assert b.move_projects([i.trip], i.work) == 0 && b.move_projects([i.trip], 999) == 0
+    assert b.move_projects([i.party], 0) == 1 && b.top().contains(i.party) && b.todos[1].heading == .Some(i.food)
+}

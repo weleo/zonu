@@ -358,6 +358,7 @@ fn finish(mut f: Found, here: Here) fails { Refusal } {
     if !totals.include(f.book) { fail .Many }
     // Only a valid start should move a row out of the Inbox during repair.
     for t in mut f.book.todos { t.when = checked_when(t.when, mut f.unread) }
+    if f.book.next_id > std.u64.MAX / 2 { fail .Broken { line: 0 } }
     f.book.mend()
     if f.book.lists.len() + f.book.trash.lists.len() + f.book.templates.lists.len() > MOST_LISTS + 1 { fail .Many }
     if f.book.next_id > std.u64.MAX / 2 { fail .Broken { line: 0 } }
@@ -572,10 +573,11 @@ priv fn zonu.Todo.tidy(mut t: zonu.Todo, l: zonu.Lang, minute: i64, mut doubt: u
 /// Adds everything in `found` and returns what takes it out again. Nothing that is in `b` changes, except that a tag with
 /// the same name is used and not made twice.
 pub fn merge(mut b: zonu.Book, move found: Vec<Found>) -> zonu.Removed {
+    let had_loose = b.loose_id(0).is_some()
     let from = b.next_id
     for f in move found { append(mut b, move f) }
     b.mend()
-    zonu.Removed { label: "", import_from: from, import_to: b.next_id }
+    zonu.Removed { label: "", import_from: from, import_to: b.next_id, import_loose: !had_loose && b.loose_id(0).is_some() }
 }
 
 /// For a group of files, mend the combined sidebar and tag tree once at the end.
@@ -609,12 +611,9 @@ priv fn append(mut b: zonu.Book, move f: Found) {
     let to = Numbers { tags: move tags }
     to.lists.insert(zonu.INBOX, zonu.INBOX)
     for x in new.folders { to.folders.insert(x.id, b.fresh_id()) }
-    let loose = b.loose_id(0)
     for x in new.lists {
         if x.id == zonu.INBOX { continue }
-        if x.folder == 0 && x.loose.is_some() && loose is .Some(id) {
-            to.lists.insert(x.id, id)
-        } else { to.lists.insert(x.id, b.fresh_id()) }
+        to.lists.insert(x.id, if x.loose.is_some() { zonu.loose_number(to.folders.lookup(x.folder) ?? 0) } else { b.fresh_id() })
     }
     for h in new.headings { to.headings.insert(h.id, b.fresh_id()) }
     for t in new.todos { to.todos.insert(t.id, b.fresh_id()) }
@@ -639,7 +638,7 @@ priv fn append(mut b: zonu.Book, move f: Found) {
     }
     for x in move new.lists {
         to.project(mut x)
-        if x.id >= from { b.lists.push(move x) }
+        if b.list_ix(x.id) is .None { b.lists.push(move x) }
     }
     for h in move new.headings {
         to.heading(mut h)
@@ -731,25 +730,26 @@ priv fn zonu.Book.number(mut b: zonu.Book, mut t: zonu.Todo, to: Numbers, templa
 }
 
 /// Takes out what came with an import: everything with a number from `from` up to `to`. What was put there since stays.
-pub fn take_back(mut b: zonu.Book, from: u64, to: u64) {
+pub fn take_back(mut b: zonu.Book, from: u64, to: u64, import_loose: bool) {
     if from >= to { return }
     b.todos.retain { t => !came(t.id, from, to) }
     b.templates.todos.retain { x => !came(x.todo.id, from, to) }
     b.templates.lists.retain { x => !came(x.it.list.id, from, to) }
     b.trash.todos.retain { x => !came(x.todo.id, from, to) }
     b.trash.lists.retain { x => !came(x.it.list.id, from, to) }
-    // A start may have been cleared since the import. Its loose list still records
-    // that the row left the Inbox. mend folds a removed area's list into the global one.
-    let occupied = Set.new<u64>()
-    for t in b.todos { if came(t.list, from, to) { occupied.insert(t.list) } }
-    for x in b.templates.todos { if came(x.todo.list, from, to) { occupied.insert(x.todo.list) } }
-    for x in b.trash.todos { if came(x.todo.list, from, to) { occupied.insert(x.todo.list) } }
-    b.lists.retain { l => !came(l.id, from, to) || l.loose.is_some() && occupied.contains(l.id) }
+    // Leave a pre-existing loose list alone, even when it has no to-dos.
+    b.headings.retain { h => !came(h.id, from, to) }
+    let used = zonu.set_of([t.list for t in b.todos])
+    for h in b.headings { used.insert(h.list) }
+    for x in b.trash.todos { used.insert(x.todo.list) }
+    for x in b.templates.todos { used.insert(x.todo.list) }
+    b.lists.retain { l => !came(l.id, from, to) && !(l.loose.is_some() && !used.contains(l.id) && (l.folder == 0 && import_loose || came(l.folder, from, to))) }
+    // A start may have been cleared since the import. The loose list still records that the row left the Inbox. mend folds
+    // a removed area's list into the global one, for which it brings nothing of its own.
     for l in mut b.lists {
-        if came(l.id, from, to) { l = zonu.List { id: l.id, name: l.name.clone(), loose: .Some(.Yes), folder: l.folder } }
+        if l.loose.is_some() && came(l.folder, from, to) { l = zonu.List { id: l.id, name: l.name.clone(), loose: .Some(.Yes), folder: l.folder } }
     }
     b.folders.retain { f => !came(f.id, from, to) }
-    b.headings.retain { h => !came(h.id, from, to) }
     b.tags.retain { t => !came(t.id, from, to) }
     // This looks after everything that named one of them.
     b.mend()
