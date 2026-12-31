@@ -51,6 +51,8 @@ pub struct Replica {
     priv pair_limit: u64 = 0
     /// Counts the looks at the book since Zonu started.
     priv turn: u64 = 0
+    /// The templates whose copies follow each other, by their place in `state.all`. See sync/successors.blood.
+    chains: Set<u64> = Set.new<u64>()
 }
 
 /// Random ids in batches: asking the system for each one costs more than all the rest.
@@ -94,7 +96,7 @@ fn Entity.write(mut e: Entity, no: u32, move value: zonu.sync.Value, mut p: Pen)
 /// `is_blank` whether that is what a missing field stands for, and `make` gives the value.
 fn Entity.hold(mut e: Entity, no: u32, is_blank: bool, mut p: Pen, is: (zonu.sync.Value) -> bool, make: () -> zonu.sync.Value) {
     let i = e.slot(no)
-    if p.quiet && i < e.regs.len() && e.regs[i].no == no {
+    if p.quiet && e.counts_more(no, p) {
         e.show_instead(no, make())
         return
     }
@@ -120,7 +122,7 @@ fn Entity.hold(mut e: Entity, no: u32, is_blank: bool, mut p: Pen, is: (zonu.syn
 
 fn Entity.hold_text(mut e: Entity, no: u32, s: str, mut p: Pen) {
     let limit = MAX_VALUE + 1 - u_len(no.to_u64() << 3)
-    if p.quiet && e.has(no) {
+    if p.quiet && e.counts_more(no, p) {
         e.show_instead(no, text(s))
         return
     }
@@ -411,6 +413,7 @@ pub fn Replica.observe(mut r: Replica, mut b: zonu.Book, now_ms: u64) -> bool ne
         unpack(mut away)
     }
     r.advance(b, mut p)
+    r.find_chains(b)
     for t in b.tags { let _ = r.seat(TAG_KIND, t.id, 0, t.name, .None, mut p)? }
     for f in b.folders { let _ = r.seat(FOLDER, f.id, 0, f.name, .None, mut p)? }
     let (given, stable) = r.claim_lists(b, away, mut p)?
@@ -447,6 +450,7 @@ pub fn Replica.observe(mut r: Replica, mut b: zonu.Book, now_ms: u64) -> bool ne
     if !given.lists.is_empty() || !given.todos.is_empty() { for e in mut r.state.all { e.made = .None } }
     r.pair_limit = 0
     if !p.used { return false }
+    r.mend_chains()
     r.clock = p.stamp.hlc
     r.issued = p.stamp.hlc
     true
@@ -470,7 +474,10 @@ fn Replica.compare_lists(mut r: Replica, b: zonu.Book, mut p: Pen) {
             k
         }
         let template = r.link_to(l.template ?? 0, LIST)
-        r.state.all[i].hold_list(l, template, mut p)
+        let q = r.finish_pen(i, DONE_AT, l.done_at, p)
+        r.state.all[i].hold_list(l, template, mut p, mut q)
+        p.used = p.used || q.used
+        r.hold_follows(i, l.follows, l.template, LIST, mut p)
         r.hold_more(i, l.more, mut p)
         if l.rule is .Some(x) { r.hold_more(i, x.more, mut p, RULE_MORE) }
         r.hold_tags(l.id, l.tags, mut p)
@@ -486,13 +493,15 @@ fn Replica.compare(mut r: Replica, t: zonu.Todo, i: u64, from: Option<u64>, mut 
     r.state.all[i].hold_text(NAME, t.title, mut p)
     r.state.all[i].hold_flag(STARRED, t.starred, mut p)
     r.state.all[i].hold_int(CREATED, t.created, mut p)
-    r.state.all[i].hold_state(t.done_at, t.canceled, t.pending, mut p)
+    let q = r.finish_pen(i, DONE_AT, t.done_at, p)
+    r.state.all[i].hold_state(t.done_at, t.canceled, t.pending, mut q)
+    p.used = p.used || q.used
     r.state.all[i].hold_maybe(DUE, t.due, mut p)
     r.state.all[i].hold_series(t.repeat, mut p)
     r.state.all[i].hold_maybe(REMIND, t.remind, mut p)
     r.state.all[i].hold_text(NOTE, t.note, mut p)
     if t.when is .Some(_) || t.canceled is .Some(_) || t.changed is .Some(_) || t.heading is .Some(_) ||
-        t.fresh is .Some(_) || t.template is .Some(_) || t.made_for is .Some(_) || t.rule is .Some(_) || t.more is .Some(_) || anew || r.state.all[i].extended() {
+        t.fresh is .Some(_) || t.template is .Some(_) || t.made_for is .Some(_) || t.follows is .Some(_) || t.rule is .Some(_) || t.more is .Some(_) || anew || r.state.all[i].extended() {
         let heading = r.link_to(t.heading ?? 0, HEADING)
         let template = r.link_to(t.template ?? 0, TODO)
         r.state.all[i].hold_json(WHEN, t.when, .None, mut p)
@@ -502,6 +511,7 @@ fn Replica.compare(mut r: Replica, t: zonu.Todo, i: u64, from: Option<u64>, mut 
         r.state.all[i].hold_ref(TEMPLATE, template, mut p)
         r.state.all[i].hold_rule(t.rule, mut p)
         r.state.all[i].hold_maybe(MADE_FOR, t.made_for, mut p)
+        r.hold_follows(i, t.follows, t.template, TODO, mut p)
         if t.rule is .Some(x) { r.hold_more(i, x.more, mut p, RULE_MORE) }
         r.hold_more(i, t.more, mut p)
     }

@@ -467,7 +467,8 @@ sync nothing changes. A later version can take the next one back on all devices,
 A template gives a copy when its day has come, on every device by itself. That is nobody's edit, so two things make sure that it
 is there once and never wins over a person:
 
-- **Its id follows from the template and the day**, and so do the ids of what is in it.
+- **Its id follows from the template and the day**, or from the copy before it if the rule counts
+  [after completion](#after-completion), and so do the ids of what is in it.
 - **What the template gave carries the oldest stamp there is**, and only fields that nobody has written are written. Whatever
   somebody did to the copy on another device counts, also if this one made its own only days later.
 
@@ -486,8 +487,30 @@ of two devices the one that is further on wins, and a rule that somebody changed
 | Monday: changes "every day" to "every Friday" | | |
 | | Tuesday to Thursday: three more copies come by the old rule | Every Friday. The three copies stay |
 
-After completion the next day depends on when somebody finished the last copy. If two devices finish it offline on different days,
-each makes a next one, and both stay.
+#### After completion
+
+The next day depends on when somebody finished the last copy, and two devices can do that offline on different days. Then the next
+one is still the same one: **its id follows from the template and the copy before it**, not from the day. **The earlier day
+counts**, for when the copy was finished and for the dates of the next one:
+
+| Mac | iPhone (offline) | Everyone ends up with |
+| --- | --- | --- |
+| Monday: finishes "Change the filter", every week after completion | | |
+| | Wednesday: finishes the same one, and writes a note into the next one | Finished on Monday. One next one, for the Monday after, with the note |
+
+No device has to compare days for that. The stamps settle it, as they do everything else. S is 65,536 minus the days since 1970, so
+an earlier day has a greater one, and all of it is about a millisecond:
+
+- Finishing such a copy, or putting it in the Trash, is stamped S ticks after what the fields for it had. So reopening it later
+  counts as usual, and so does finishing it again.
+- What the template gave the next copy is stamped 1 + S. Any edit still wins over it.
+- The next day of the template is stamped S ticks after its rule.
+
+`follows` names the copy before. If that was deleted for good, the book names the nearest one before it that is still there, and
+sync keeps the real one. If somebody reopens a copy, or takes it back out of the Trash, the next one goes again. One that somebody
+has worked on stays, as an ordinary to-do.
+
+If one device changes the rule while another still goes by the old one, both can make a copy for the same day. Both stay.
 
 ### Tidying up isn't an edit
 

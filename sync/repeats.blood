@@ -8,15 +8,24 @@ const BY_ITSELF: u64 = 1
 /// The parts of a rule. Together they are one answer, see `Entity.join_rule`.
 const RULE_PARTS: [u32; 8] = [REPEAT, RULE, DAYS, FROM, ENDS, SETS, PAUSED, MOVED]
 
-/// What a copy was made of: the place of the template in the state, and the day.
+/// What a copy was made of: the place of the template in the state, and what for.
 @derive(Copy, Eq)
-struct Made { from: u64, day: i64 }
+struct Made { from: u64, cue: Cue }
+
+/// What tells a copy apart from the others of its template: its day, or the copy whose completion made it come.
+@derive(Copy, Eq)
+enum Cue { Day { day: i64 }, After { id: zonu.sync.Id } }
 
 /// Older than any edit.
 fn quiet() -> Pen { Pen { stamp: zonu.sync.Stamp { hlc: 1, node: BY_ITSELF }, quiet: true } }
 
-/// The id of the copy that a template, or something in it, gives for a day.
-fn copy_id(kind: u8, of: zonu.sync.Id, day: i64) -> zonu.sync.Id { member_id(kind, of, NONE, "copy $day", 0) }
+/// The id of the copy that a template, or something in it, gives.
+fn copy_id(kind: u8, of: zonu.sync.Id, cue: Cue) -> zonu.sync.Id {
+    match cue {
+        .Day { day } => member_id(kind, of, NONE, "copy $day", 0)
+        .After { id } => member_id(kind, of, id, "after", 0)
+    }
+}
 
 // ---- Copies ----
 
@@ -29,6 +38,8 @@ fn Replica.claim_lists(mut r: Replica, b: zonu.Book, away: zonu.Book, mut p: Pen
     let new: Vec<(u64, u64)> = []
     for l in b.lists { if r.is_new_copy(l.id, l.template, l.made_for) { new.push((l.id, l.template ?? 0)) } }
     for l in away.lists { if r.is_new_copy(l.id, l.template, l.made_for) { new.push((l.id, l.template ?? 0)) } }
+    // The one before gets its id first.
+    new.sort_unstable()
     for (id, template) in new {
         let .Some(.List { at }) = b.master(template) else { continue }
         let x = b.templates.lists[at]
@@ -36,23 +47,25 @@ fn Replica.claim_lists(mut r: Replica, b: zonu.Book, away: zonu.Book, mut p: Pen
         let day = l.made_for ?? 0
         let from = r.seat(LIST, template, 0, x.it.list.name, .None, mut p)?
         let minute = l.created ?? 0
-        let turn = r.turn_of(from, x.series(), day, l.when, l.due)
+        let turn = r.turn_of(from, x.series(), l.changed, day, l.when, l.due)
         let number = id
         let w = x.give(turn, minute / 1440, minute, mut number)
+        w.list.follows = l.follows
+        let cue = r.cue(LIST, from, l.id, l.follows, day, b, away, mut p)
         w.list.reminded = if l.reminded is .Some(_) && l.remind == w.list.remind { l.reminded } else { w.list.reminded }
-        if !r.claim(LIST, id, from, day, l == w.list, b, away, mut p) { continue }
+        if !r.claim(LIST, id, from, cue, l == w.list, b, away, mut p) { continue }
         if checked.insert(template) && r.same_layout(from, x.it) { stable.insert(template) }
         let known = id > template && stable.contains(template)
         given.lists.push(move w.list)
         for k in 0..w.headings.len() {
             let h = w.headings[k]
             let .Some(now) = heading(b, away, h.id) else {
-                if known { r.missing_copy(HEADING, x.it.headings[k].id, day, mut p) }
+                if known { r.missing_copy(HEADING, x.it.headings[k].id, cue, mut p) }
                 continue
             }
             if now.list != id || !known && now.title != h.title { continue }
             let master = r.seat(HEADING, x.it.headings[k].id, 0, x.it.headings[k].title, .None, mut p)?
-            if r.claim(HEADING, h.id, master, day, now == h, b, away, mut p) { given.headings.push(h.clone()) }
+            if r.claim(HEADING, h.id, master, cue, now == h, b, away, mut p) { given.headings.push(h.clone()) }
         }
         given.todos.append_move(move w.todos)
     }
@@ -85,9 +98,9 @@ priv fn Replica.same_layout(r: Replica, from: u64, w: zonu.Whole) -> bool {
     true
 }
 
-priv fn Replica.missing_copy(mut r: Replica, kind: u8, master: u64, day: i64, mut p: Pen) {
+priv fn Replica.missing_copy(mut r: Replica, kind: u8, master: u64, cue: Cue, mut p: Pen) {
     let .Some(from) = r.locals.lookup(master) else { return }
-    let id = copy_id(kind, r.state.all[from].id, day)
+    let id = copy_id(kind, r.state.all[from].id, cue)
     let i = r.state.claim(kind, id)
     if !r.state.all[i].shown && (!r.state.all[i].has(ALIVE) || r.state.all[i].is_alive()) {
         r.state.all[i].write(ALIVE, flag(false), mut p)
@@ -114,28 +127,31 @@ fn Replica.claim_todos(mut r: Replica, b: zonu.Book, away: zonu.Book, mut given:
             let .Some(l) = given.list_ix(t.list) else { continue }
             let .Some(.List { at: m }) = b.master(given.lists[l].template ?? 0) else { continue }
             let w = b.templates.lists[m].it
-            let day = given.lists[l].made_for ?? 0
+            let .Some(cue) = r.cue_of(given.lists[l].id) else { continue }
             let known = t.list > w.list.id && stable.contains(w.list.id)
             let .Some(now) = rows.lookup(t.id) else {
-                if known { r.missing_copy(TODO, w.todos[k].id, day, mut p) }
+                if known { r.missing_copy(TODO, w.todos[k].id, cue, mut p) }
                 continue
             }
             if now.created != t.created || !known && now.title != t.title { continue }
             let master = r.seat_master(w.todos[k], mut p)?
-            if r.claim(TODO, t.id, master, day, now == t, b, away, mut p) { given.todos.push(t.clone()) }
+            if r.claim(TODO, t.id, master, cue, now == t, b, away, mut p) { given.todos.push(t.clone()) }
         }
     }
+    new.sort_by({ (x: zonu.Todo, y: zonu.Todo) -> Ordering => x.id.cmp(y.id) })
     for t in new {
         let .Some(.Todo { at }) = b.master(t.template ?? 0) else { continue }
         let .Some(from) = r.locals.lookup(t.template ?? 0) else { continue }
         let x = b.templates.todos[at]
         let day = t.made_for ?? 0
-        let as_made = x.give(r.turn_of(from, x.series(), day, t.when, t.due), t.created / 1440, t.created)
+        let as_made = x.give(r.turn_of(from, x.series(), t.changed, day, t.when, t.due), t.created / 1440, t.created)
         as_made.id = t.id
         as_made.reminded = t.reminded
+        as_made.follows = t.follows
+        let cue = r.cue(TODO, from, t.id, t.follows, day, b, away, mut p)
         // The app leaves out a heading that is gone.
         if t.heading is .None { as_made.heading = .None }
-        if r.claim(TODO, t.id, from, day, t == as_made, b, away, mut p) { given.todos.push(move as_made) }
+        if r.claim(TODO, t.id, from, cue, t == as_made, b, away, mut p) { given.todos.push(move as_made) }
     }
 }
 
@@ -152,18 +168,18 @@ priv fn Replica.seat_master(mut r: Replica, t: zonu.Todo, mut p: Pen) -> u64 nee
 }
 
 /// When the copy for `day` was to start and be due, before somebody moved it.
-priv fn Replica.turn_of(r: Replica, template: u64, now: Option<zonu.repeat.Series>, day: i64, when: Option<zonu.When>, due: Option<i64>) -> zonu.repeat.Turn {
+priv fn Replica.turn_of(r: Replica, template: u64, now: Option<zonu.repeat.Series>, changed: Option<i64>, day: i64, when: Option<zonu.When>, due: Option<i64>) -> zonu.repeat.Turn {
     let as_is = zonu.repeat.Turn { day, start: if when is .Some(.Day { day: start, .. }) { start } else { day }, due }
     let .Some(s) = now else { return as_is }
     // After completion the day depends on when somebody completed the one before.
-    if s.rule.from is .Completion { return as_is }
+    if s.rule.from is .Completion && changed is .None { return as_is }
     if r.state.all[template].shown_series() is .Some(was) {
         for turn in was.ahead(day, zonu.MOST_MISSED + 1) { if turn.day == day { return turn } }
     }
     zonu.repeat.Turn { day, start: day - s.early(), due: if s.rule.sets is .Start { .None } else { .Some(day) } }
 }
 
-priv fn contains_copy(b: zonu.Book, kind: u8, id: u64) -> bool {
+fn contains_copy(b: zonu.Book, kind: u8, id: u64) -> bool {
     match kind {
         LIST => b.list_ix(id) is .Some(_)
         HEADING => b.heading_ix(id) is .Some(_)
@@ -173,8 +189,8 @@ priv fn contains_copy(b: zonu.Book, kind: u8, id: u64) -> bool {
 
 /// Gives a copy the id that every device gives it. Not if that one is taken, or if somebody would lose something: a copy
 /// that was thrown away elsewhere stays away, unless there is something in this one.
-priv fn Replica.claim(mut r: Replica, kind: u8, local: u64, from: u64, day: i64, is_untouched: bool, b: zonu.Book, away: zonu.Book, mut p: Pen) -> bool {
-    let id = copy_id(kind, r.state.all[from].id, day)
+priv fn Replica.claim(mut r: Replica, kind: u8, local: u64, from: u64, cue: Cue, is_untouched: bool, b: zonu.Book, away: zonu.Book, mut p: Pen) -> bool {
+    let id = copy_id(kind, r.state.all[from].id, cue)
     if r.state.find(kind, id) is .Some(i) {
         let e = r.state.all[i]
         if e.made is .Some(_) || i < r.pair_limit && (!is_untouched || !e.is_alive()) { return false }
@@ -196,7 +212,7 @@ priv fn Replica.claim(mut r: Replica, kind: u8, local: u64, from: u64, day: i64,
     }
     let i = r.state.claim(kind, id)
     r.state.all[i].local = local
-    r.state.all[i].made = .Some(Made { from, day })
+    r.state.all[i].made = .Some(Made { from, cue })
     // Where it stands follows from the others here.
     if r.state.all[i].has(POS) {
         let k = r.state.all[i].slot(POS)
@@ -213,15 +229,25 @@ priv fn Replica.claim(mut r: Replica, kind: u8, local: u64, from: u64, day: i64,
 /// Whatever somebody has done to them since is found by comparing them as usual afterwards.
 fn Replica.write_copies(mut r: Replica, given: zonu.Book, mut p: Pen) needs { Vault } fails { NoVault } {
     if given.lists.is_empty() && given.todos.is_empty() { return }
-    let q = quiet()
     // Nobody has seen this in the book yet. So what is missing there now was taken out.
     r.turn -= 1
-    r.compare_lists(given, mut q)
-    r.hold_headings(given.headings, mut q)
-    for t in given.todos { if r.locals.lookup(t.id) is .Some(i) { r.compare(t, i, .None, mut q)? } }
     for l in given.lists {
-        let row = [r.locals.lookup(t.id) ?? 0 for t in given.todos if t.list == l.id]
+        let q = app_pen(l.follows, l.when)
+        r.compare_lists(zonu.Book { lists: [l.clone()] }, mut q)
+        r.hold_headings([h.clone() for h in given.headings if h.list == l.id], mut q)
+        let row: Vec<u64> = []
+        for t in given.todos {
+            if t.list != l.id { continue }
+            let .Some(i) = r.locals.lookup(t.id) else { continue }
+            r.compare(t, i, .None, mut q)?
+            row.push(i)
+        }
         r.arrange(row, mut q)
+    }
+    for t in given.todos {
+        if given.list_ix(t.list) is .Some(_) { continue }
+        let q = app_pen(t.follows, t.when)
+        if r.locals.lookup(t.id) is .Some(i) { r.compare(t, i, .None, mut q)? }
     }
     r.turn += 1
     p.used = true
@@ -231,7 +257,7 @@ fn Replica.write_copies(mut r: Replica, given: zonu.Book, mut p: Pen) needs { Va
 fn Replica.kid_id(r: Replica, todo: u64, kind: u8, local: u64) -> Option<zonu.sync.Id> {
     let made = r.state.all[todo].made?
     let k = r.kid(made.from, kind, local)?
-    let id = copy_id(kind, r.state.all[k].id, made.day)
+    let id = copy_id(kind, r.state.all[k].id, made.cue)
     if r.state.find(kind, id) is .Some(i) && r.state.all[i].shown { .None } else { .Some(id) }
 }
 
@@ -294,6 +320,8 @@ priv fn Replica.go_on(mut r: Replica, local: u64, series: Option<zonu.repeat.Ser
     let after = std.num.min(MAX_CLOCK, hlc + 2 * zonu.FAR.to_u64() + 2)
     p.stamp.hlc = std.num.max(after, p.stamp.hlc)
     let .Some(steps) = was.leads_to(s) else { return }
+    // Finished on two days, the last copy gives two next days. The earlier one counts.
+    if s.rule.from is .Completion && s.next is .Some(day) { steps = sooner(day) }
     // Two devices can advance different rules the same number of steps. Their stamps must still differ.
     if !any { q = Pen { stamp: zonu.sync.Stamp { hlc: std.num.min(hlc + steps, MAX_CLOCK), node: r.node } } }
     r.state.all[i].hold_rule(.Some(move s.rule), mut q)

@@ -106,7 +106,7 @@ Additional registers, with the same per-field stamps and default omission as abo
 | 4 | 16 canceled bool |
 | 2, 3 | 15 when J, 16 canceled bool, 17 changed I?, 20 template reference? of the same kind |
 | 2, 3 | 23 has rule bool, 24 on J, 25 from J, 26 ends J, 27 sets J, 28 paused bool, 29 moved I? |
-| 2, 3 | 31 trashed I?, 32 is template bool, 33 next template day I?, 36 pending bool, 38 day the template made it for I? |
+| 2, 3 | 31 trashed I?, 32 is template bool, 33 next template day I?, 36 pending bool, 38 day the template made it for I?, 39 copy it follows reference? of the same kind |
 
 J is S containing the JSON encoding of one [saved field](../../docs/data-format.md), or the empty string
 for its default. Extensions are the comma-prefixed unknown members of that object in saved order, including
@@ -154,6 +154,20 @@ If the previous copy was deleted locally between observations, record its deleti
 An automatic copy appearing outside the Trash does not count as a restore. If a person edited the replacement,
 keep those edits on the derived ID. For a project with an unchanged template layout the order of the allocated
 numbers identifies even a child that was renamed or removed before its first observation.
+
+If the rule counts after completion (25), the ID has the ID of the copy before it as target and the name `after` instead, also for
+what is in it. The copy before is the last one that nothing follows yet; if none is left in the book, the deleted one with the
+greatest 38, then ID. If the ID that this gives belongs to a copy that was deleted, or that the book has already, take that as the
+copy before and go on. Without any copy before, use `copy D`. Register 39 names the copy before. It counts only with 20, and stays as
+it is when 20 is cleared. Show the nearest one along 39 that is alive.
+
+S(day) = 65,536 − day, with the day limited to 0–65,535. For such copies:
+
+- What the template gave has the stamp HLC 1 + S(start day) and node 1. It also replaces what is there with a lesser stamp.
+- Finishing (7, 16 and 36) or trashing (31) one that was open has the greatest HLC among those registers plus S(day), at most that
+  of an edit now, and the device's node. If another device's finish has come but isn't in the book yet, keep that if its day is the
+  same or earlier. Otherwise leave its S out of the greatest HLC first.
+- When the template moves on, k is S(next day) if it has one.
 
 When the app moves a template on by k turns, write the whole rule and 33 with the greatest HLC among
 9, 23–29 and 33 plus k, and the advancing device’s node. Reserve room for automatic advances before stamping
