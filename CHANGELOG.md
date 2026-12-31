@@ -15,6 +15,14 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 - Plan to-dos in Today, Upcoming, Anytime or Someday, and use ⌘1 to ⌘6 to jump from Inbox through Logbook.
 - ⌘D duplicates the selected to-dos right below the originals. A copy starts open, without the repeat.
+- Drop to-dos on any list in the sidebar: Today, Someday, an area, the Trash and all the others. Projects go there too, and
+  what is in the Trash comes back out that way.
+- Drop text, links, messages and files from other apps between two to-dos, on a list or, for files, on Zonu in the Dock.
+  They become new to-dos. A file dropped on a to-do is still added to it.
+- Copied to-dos keep everything when you paste them in Zonu: dates, tags, stars, notes, comments and files. ⌥⌘V moves them
+  instead.
+- ⌥↑ and ⌥↓ go to the first and last to-do, ⌥⌘↑ and ⌥⌘↓ move to-dos to the top or bottom, and ⌘A picks the section before
+  the whole page.
 - ⌘L shows the selected to-do in its project or area.
 - Copy a project and paste it into another: its headings come along with their to-dos.
 - Just start typing to go somewhere: Quick Search opens over the page and finds lists, areas, headings, tags and to-dos by
