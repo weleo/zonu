@@ -1,4 +1,4 @@
-/// The saved tags as a tree, and every change to the tags themselves. What has them is in core/tagged.blood.
+/// The saved tags as a tree, and making one. What has them is in core/tagged.blood.
 namespace zonu.tags
 
 /// A tag where it stands in the tree: its place in `Book.tags`, and how many it is under.
@@ -36,22 +36,6 @@ fn tree(tags: [zonu.Tag]) -> Vec<Twig> {
     out
 }
 
-/// A tag and all that are under it, from top to bottom.
-fn branch(tags: [zonu.Tag], id: u64) -> Vec<u64> {
-    let out: Vec<u64> = []
-    let depth: Option<u64> = .None
-    for t in tree(tags) {
-        if depth is .Some(d) {
-            if t.depth <= d { break }
-            out.push(tags[t.ix].id)
-        } else if tags[t.ix].id == id {
-            out.push(id)
-            depth = .Some(t.depth)
-        }
-    }
-    out
-}
-
 /// What a tag is under, the nearest first.
 fn above(tags: [zonu.Tag], id: u64) -> Vec<u64> {
     let out: Vec<u64> = []
@@ -65,19 +49,11 @@ fn above(tags: [zonu.Tag], id: u64) -> Vec<u64> {
     out
 }
 
-/// Those with the same parent, itself included, in their order.
-fn siblings(tags: [zonu.Tag], id: u64) -> Vec<u64> {
-    let .Some(i) = tags.find_index({ t => t.id == id }) else { return [] }
-    [t.id for t in tags if t.parent == tags[i].parent]
-}
-
 /// Why something can't be done to a tag.
 @derive(Copy, Eq, Show)
 pub enum Snag {
     /// Empty, or with a comma, a `#` or a line break in it.
     Name
-    /// Another tag is called that, or a `#word` that is in a title.
-    Taken
     /// Two tags are called that, so nobody knows which one is meant.
     Twice
     /// So many titles are nothing without their `#word`.
@@ -105,145 +81,6 @@ fn Book.make_tag(mut b: zonu.Book, name: str, parent: u64 = 0) -> u64 fails { zo
     let id = b.fresh_id()
     b.tags.push(zonu.Tag { id, name: name.trim().clone(), parent: if b.tag_ix(parent) is .Some(_) { .Some(parent) } else { .None } })
     id
-}
-
-/// Gives a tag another name, wherever it is. Where a title has the old one as a `#word`, the to-do gets the tag instead.
-/// Nothing is changed when it fails.
-fn Book.rename_tag(mut b: zonu.Book, id: u64, name: str) fails { zonu.tags.Snag } {
-    let to = name.trim().clone()
-    let .Some(i) = b.tag_ix(id) else { fail .Name }
-    if !zonu.command.tag_name(to) { fail .Name }
-    let old = b.tags[i].name.clone()
-    if to == old { return }
-    if !std.text.eq_fold(old, to) {
-        // A word in a title would be this tag all at once, without anybody having said so.
-        if b.tags.any({ t => std.text.eq_fold(t.name, to) }) || b.any_todo({ t => zonu.tags.has(t.title, "#$to") }) { fail .Taken }
-        b.settle_words([old], id)?
-    }
-    b.tags[i].name = move to
-}
-
-/// Takes a tag away, with all that are under it, from everything that has them, also in the Trash and in templates.
-/// Nothing is changed when it fails.
-fn Book.delete_tag(mut b: zonu.Book, id: u64) fails { zonu.tags.Snag } {
-    let gone = zonu.set_of(zonu.tags.branch(b.tags, id))
-    if gone.is_empty() { return }
-    b.settle_words([t.name.clone() for t in b.tags if gone.contains(t.id)], 0)?
-    b.each_todo({ mut t =>
-        if !t.tags.any({ x => gone.contains(x) }) { return }
-        let made = t.is_as_made()
-        t.tags.retain { x => !gone.contains(x) }
-        // Nobody changed this one.
-        if made { t.made = t.imprint() }
-    })
-    b.each_holder({ mut tags => tags.retain { x => !gone.contains(x) } })
-    b.tags.retain { t => !gone.contains(t.id) }
-}
-
-/// How many tags go with `id`, itself included, and how many to-dos, projects and areas have one of them.
-fn Book.tag_uses(b: zonu.Book, id: u64) -> (u64, u64) {
-    let gone = zonu.set_of(zonu.tags.branch(b.tags, id))
-    let words = ["#${t.name}" for t in b.tags if gone.contains(t.id)]
-    let n: u64 = 0
-    let _ = b.any_todo({ t =>
-        if t.tags.any({ x => gone.contains(x) }) || t.title.contains("#") && words.any({ w => zonu.tags.has(t.title, w) }) { n += 1 }
-        false
-    })
-    for tags in b.holders() { if tags.any({ x => gone.contains(x) }) { n += 1 } }
-    (gone.len(), n)
-}
-
-/// Puts a tag under `parent`, or at the top with 0, right before its sibling `before`, or last with 0. What is under it
-/// comes along. False when it can't go there, or is there already.
-fn Book.move_tag(mut b: zonu.Book, id: u64, parent: u64, before: u64) -> bool {
-    if id == before || before != 0 && !b.tags.any({ t => t.id == before && (t.parent ?? 0) == parent }) { return false }
-    let was = zonu.tags.siblings(b.tags, id)
-    if !zonu.command.set_tag_parent(mut b, id, parent) { return false }
-    let .Some(from) = b.tag_ix(id) else { return false }
-    // Only its own place in the row changes, so that the others keep theirs on every device.
-    let row = [t.id for t in b.tags if (t.parent ?? 0) == parent]
-    let at = row.find_index({ x => x == id }) ?? 0
-    let next = if at + 1 < row.len() { row[at + 1] } else { 0 }
-    if next == before { return was != row }
-    let .Some(t) = zonu.pull(mut b.tags, from) else { return false }
-    zonu.put(mut b.tags, if b.tag_ix(before) is .Some(to) { to } else { b.tags.len() }, move t)
-    true
-}
-
-/// One step up or down among its siblings.
-fn Book.nudge_tag(mut b: zonu.Book, id: u64, down: bool) -> bool {
-    let row = zonu.tags.siblings(b.tags, id)
-    let .Some(at) = row.find_index({ x => x == id }) else { return false }
-    if if down { at + 1 >= row.len() } else { at == 0 } { return false }
-    let before = if !down { row[at - 1] } else if at + 2 < row.len() { row[at + 2] } else { 0 }
-    b.move_tag(id, b.tag_parent(id), before)
-}
-
-/// Under the tag before it, or out from under its parent and right behind that.
-fn Book.shift_tag(mut b: zonu.Book, id: u64, inside: bool) -> bool {
-    let row = zonu.tags.siblings(b.tags, id)
-    let .Some(at) = row.find_index({ x => x == id }) else { return false }
-    if inside { return at > 0 && b.move_tag(id, row[at - 1], 0) }
-    let parent = b.tag_parent(id)
-    if parent == 0 { return false }
-    let above = zonu.tags.siblings(b.tags, parent)
-    let behind = (above.find_index({ x => x == parent }) ?? 0) + 1
-    b.move_tag(id, b.tag_parent(parent), if behind < above.len() { above[behind] } else { 0 })
-}
-
-fn Book.tag_parent(b: zonu.Book, id: u64) -> u64 { if b.tag_ix(id) is .Some(i) { b.tags[i].parent ?? 0 } else { 0 } }
-
-/// Every to-do there is, also those in the Trash and in templates, until `f` says yes.
-fn Book.any_todo(b: zonu.Book, f: (zonu.Todo) -> bool) -> bool {
-    b.todos.any({ t => f(t) }) || b.trash.todos.any({ x => f(x.todo) }) || b.templates.todos.any({ x => f(x.todo) }) ||
-        b.trash.lists.any({ x => x.it.todos.any({ t => f(t) }) }) || b.templates.lists.any({ x => x.it.todos.any({ t => f(t) }) })
-}
-
-fn Book.each_todo(mut b: zonu.Book, f: (mut zonu.Todo) -> ()) {
-    for t in mut b.todos { f(mut t) }
-    for x in mut b.trash.todos { f(mut x.todo) }
-    for x in mut b.templates.todos { f(mut x.todo) }
-    for x in mut b.trash.lists { for t in mut x.it.todos { f(mut t) } }
-    for x in mut b.templates.lists { for t in mut x.it.todos { f(mut t) } }
-}
-
-/// The tags of every project and area, also in the Trash and in templates.
-fn Book.holders(b: zonu.Book) -> Vec<Vec<u64>> {
-    let out = [f.tags.clone() for f in b.folders]
-    for l in b.lists { out.push(l.tags.clone()) }
-    for x in b.trash.lists { out.push(x.it.list.tags.clone()) }
-    for x in b.templates.lists { out.push(x.it.list.tags.clone()) }
-    out
-}
-
-priv fn Book.each_holder(mut b: zonu.Book, f: (mut Vec<u64>) -> ()) {
-    for x in mut b.folders { f(mut x.tags) }
-    for x in mut b.lists { f(mut x.tags) }
-    for x in mut b.trash.lists { f(mut x.it.list.tags) }
-    for x in mut b.templates.lists { f(mut x.it.list.tags) }
-}
-
-/// Takes the `#words` in `names` out of all titles. With an `id`, the to-dos get that tag for them.
-priv fn Book.settle_words(mut b: zonu.Book, names: [str], id: u64) fails { zonu.tags.Snag } {
-    let stuck: u64 = 0
-    let some = false
-    let _ = b.any_todo({ t =>
-        if t.title.contains("#") && names.any({ n => zonu.tags.has(t.title, "#$n") }) {
-            some = true
-            if without_words(t.title, names) is .None { stuck += 1 }
-        }
-        false
-    })
-    if stuck > 0 { fail .Titles { n: stuck } }
-    if !some { return }
-    b.each_todo({ mut t =>
-        if !t.title.contains("#") || !names.any({ n => zonu.tags.has(t.title, "#$n") }) { return }
-        let .Some(title) = without_words(t.title, names) else { return }
-        let made = t.is_as_made()
-        t.title = move title
-        if id != 0 && !t.tags.contains(id) { t.tags.push(id) }
-        if made { t.made = t.imprint() }
-    })
 }
 
 /// Nothing when no title would be left, or when text that was no tag would become one.
