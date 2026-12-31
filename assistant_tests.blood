@@ -362,3 +362,53 @@ test "assistant access leaves an active editor alone between keystrokes" {
         }
     }
 }
+
+test "Undo of an import cannot erase a later assistant edit" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.new_in(NEAR, "zonu")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let home = zonu.store.Home.enter(.Stable, tmp.path())?
+        defer zonu.store.Home.leave(move home)
+        let a = zonu.App { book: zonu.Book.new(), assistant: save(home.source(), true)? }
+        let cmds = ui.Cmds.new<zonu.Msg>()
+        let incoming = zonu.Book.new()
+        incoming.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Imported" })
+        a.update(.Exchange { act: .Take { found: [zonu.import.Found { kind: .Zonu, book: move incoming }] } }, mut cmds)
+        home.save(a.book, false)?
+        a.dirty = false
+        let id = a.book.todos[0].id
+        assert a.can_undo()
+        let call = Call { token: a.assistant.token.clone(), tool: "update_todo", arguments: "{\"id\":$id,\"title\":\"Changed\"}" }
+        let r = ui.app.Runner.open_headless<zonu.host.Win, zonu.Msg>()
+        defer r.close()
+        let budget = zonu.link.Budget {}
+        let _ = handle(mut r, mut a, home, mut budget, call, true)?
+        assert a.book.todos[0].title == "Changed"
+        a.update(.Undo, mut cmds)
+        assert a.book.todos.len() == 1 && a.book.todos[0].title == "Changed"
+    }
+}
+
+test "logging through an assistant retires the conflicting completion undo" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.new_in(NEAR, "zonu")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let home = zonu.store.Home.enter(.Stable, tmp.path())?
+        defer zonu.store.Home.leave(move home)
+        let a = zonu.App { book: zonu.Book.new(), assistant: save(home.source(), true)? }
+        let cmds = ui.Cmds.new<zonu.Msg>()
+        a.book.prefs.log = .ByHand
+        let ids = [a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: name.clone() }) for name in ["A", "B"]]
+        a.act(ids, .Done, mut cmds)
+        home.save(a.book, false)?
+        a.dirty = false
+        assert a.can_undo() && a.book.has_waiting()
+        let call = Call { token: a.assistant.token.clone(), tool: "log_completed" }
+        let r = ui.app.Runner.open_headless<zonu.host.Win, zonu.Msg>()
+        defer r.close()
+        let budget = zonu.link.Budget {}
+        let _ = handle(mut r, mut a, home, mut budget, call, true)?
+        a.update(.Undo, mut cmds)
+        assert a.book.todos.all({ t => a.book.shelf().has(t) }) && a.lingering.is_empty()
+    }
+}

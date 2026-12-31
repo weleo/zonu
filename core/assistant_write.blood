@@ -323,14 +323,22 @@ priv fn batch(a: zonu.App, n: std.json.DocNode, local: std.time.Timestamp -> i64
 }
 
 /// Both Log Completed and a change of preference can move a whole shelf in one operation.
-priv fn log_count(before: zonu.Book, after: zonu.Book, settings: bool) -> u64 fails { Fault } {
+priv fn logged(before: zonu.Book, after: zonu.Book, settings: bool) -> zonu.command.ResultData fails { Fault } {
     let was = before.shelf()
     let now = after.shelf()
-    let n = if settings { 1u64 } else { 0u64 }
-    for i in 0..before.todos.len() { if !was.has(before.todos[i]) && now.has(after.todos[i]) { n += 1 } }
-    for i in 0..before.lists.len() { if !was.has_list(before.lists[i]) && now.has_list(after.lists[i]) { n += 1 } }
-    if n > MOST_ITEMS { fail Fault { code: .TooMany } }
-    std.num.max(1u64, n)
+    // install needs every changed ID to retire conflicting undo and lingering rows.
+    let ids: Vec<u64> = []
+    for i in 0..before.todos.len() {
+        if !was.has(before.todos[i]) && now.has(after.todos[i]) { ids.push(before.todos[i].id) }
+        if ids.len() > MOST_ITEMS { fail Fault { code: .TooMany } }
+    }
+    for i in 0..before.lists.len() {
+        if !was.has_list(before.lists[i]) && now.has_list(after.lists[i]) { ids.push(before.lists[i].id) }
+        if ids.len() > MOST_ITEMS { fail Fault { code: .TooMany } }
+    }
+    let count = if settings { ids.len() + 1 } else { std.num.max(1u64, ids.len()) }
+    if count > MOST_ITEMS { fail Fault { code: .TooMany } }
+    zonu.command.ResultData { count, ids: move ids }
 }
 
 priv fn update_settings(a: zonu.App, n: std.json.DocNode) -> Change fails { Fault } {
@@ -369,8 +377,8 @@ priv fn update_settings(a: zonu.App, n: std.json.DocNode) -> Change fails { Faul
         next.prefs = p
         // What is finished may have to move with it.
         next.set_log(log, a.today)
-        let changes = if log != p.log { log_count(a.book, next, true)? } else { 1u64 }
-        out.applied = zonu.command.Applied { book: .Some(move next), result: zonu.command.ResultData { count: changes } }
+        let result = if log != p.log { logged(a.book, next, true)? } else { zonu.command.ResultData { count: 1 } }
+        out.applied = zonu.command.Applied { book: .Some(move next), result: move result }
     }
     out
 }
@@ -430,7 +438,7 @@ pub fn run(a: zonu.App, tool: str, arguments: str, local: std.time.Timestamp -> 
             expect(n, [])?
             let .Some(r) = zonu.command.script(a, zonu.command.Request { verb: "log" }) else { fail Fault { code: .Refused } }
             let zonu.command.Response { applied, .. } = move r
-            if applied.book is .Some(next) { applied.result.count = log_count(a.book, next, false)? }
+            if applied.book is .Some(next) { applied.result = logged(a.book, next, false)? }
             Change { answer: "{\"logged\":true}", applied: move applied }
         }
         "batch_json" => batch(a, n, local, l)?
