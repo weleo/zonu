@@ -26,7 +26,7 @@ Written without line breaks; shown here with some, and with one to-do:
     "id": 3, "list": 2, "title": "Water the plants", "starred": false,
     "created": 29700000, "done_at": null,
     "due": 20800, "repeat": { "every": "Week", "n": 1, "anchor": 13 },
-    "remind": null, "reminded": false,
+    "remind": null, "reminded": false, "put_off": null,
     "note": "", "steps": [], "comments": [], "files": [], "next": 0, "made": ""
   }],
   "order": [2],
@@ -57,6 +57,7 @@ In a to-do:
 | `created`, `done_at`, `remind`, and `at` of a comment | Minutes since 1970 in **local time**, not UTC |
 | `repeat` | `every` is `Day`, `Week`, `Month` or `Year`, `n` how many of them, `anchor` the day of the month the series began on |
 | `reminded` | The reminder is over: it has been shown, or it was already in the past when it was set in an open to-do, which stays quiet |
+| `put_off` | When the reminder was set for, in the same minutes, if it was put off in its notification since. Otherwise `null`. The next one of a repeating to-do goes by it |
 | `steps` | Subtasks: `id`, `title`, `done` |
 | `comments` | `id`, `text`, `at` |
 | `files` | `id`, `name`, `path`. Only where the file is, never what is in it |

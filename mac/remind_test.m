@@ -20,14 +20,18 @@
 @property Settings *settings;
 @property NSMutableDictionary<NSString *, UNNotificationRequest *> *waiting, *shown;
 @property int asked, added;
+// Set while the question stands on the screen.
+@property BOOL hold;
+@property (copy) void (^answer)(void);
 @end
 @implementation Center
 - (void)setNotificationCategories:(NSSet *)all {}
 - (void)getNotificationSettingsWithCompletionHandler:(void (^)(id))then { then(self.settings); }
 - (void)requestAuthorizationWithOptions:(UNAuthorizationOptions)options completionHandler:(void (^)(BOOL, NSError *))then {
     self.asked++;
-    self.settings.authorizationStatus = UNAuthorizationStatusAuthorized;
-    then(YES, nil);
+    Settings *now = self.settings;
+    self.answer = ^{ now.authorizationStatus = UNAuthorizationStatusAuthorized; then(YES, nil); };
+    if (!self.hold) self.answer();
 }
 - (void)getPendingNotificationRequestsWithCompletionHandler:(void (^)(id))then { then(self.waiting.allValues); }
 - (void)getDeliveredNotificationsWithCompletionHandler:(void (^)(id))then {
@@ -87,9 +91,13 @@ static void settle(void) {
     if (busy) { fprintf(stderr, "failed: the plan was never handed over\n"); exit(1); }
 }
 
-static void plan(NSString *next, NSString *late, NSString *due) {
+static void offer(NSString *next, NSString *late, NSString *due) {
     NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"on": @YES, @"sound": @YES, @"next": list(next), @"late": list(late), @"due": list(due)} options:0 error:nil];
     zonu_remind_plan(json.bytes, json.length);
+}
+
+static void plan(NSString *next, NSString *late, NSString *due) {
+    offer(next, late, due);
     settle();
 }
 
@@ -120,7 +128,16 @@ int main(void) {
         same(@"what waits", names(center.waiting), of(@"me.1.T me.2.T"));
         NSDateComponents *when = [(UNCalendarNotificationTrigger *)center.waiting[of(@"me.1.T")].trigger dateComponents];
         same(@"the time on the wall", ([NSString stringWithFormat:@"%ld-%ld-%ld %ld:%ld", when.year, when.month, when.day, when.hour, when.minute]), @"2100-1-1 9:0");
-        same(@"a time zone", @(when.timeZone == nil), @YES);
+        // It stays nine o'clock on a journey.
+        UNCalendarNotificationTrigger *nine = (id)center.waiting[of(@"me.1.T")].trigger;
+        NSTimeZone *home = NSTimeZone.defaultTimeZone;
+        NSTimeInterval gap = 0;
+        for (NSString *place in @[@"Europe/Berlin", @"America/New_York"]) {
+            NSTimeZone.defaultTimeZone = [NSTimeZone timeZoneWithName:place];
+            gap = nine.nextTriggerDate.timeIntervalSinceReferenceDate - gap;
+        }
+        NSTimeZone.defaultTimeZone = home;
+        same(@"hours between nine in Berlin and in New York", @(gap / 3600), @6);
 
         // The same again costs nothing, another title replaces, a missing one goes. Those of another folder stay.
         int before = center.added;
@@ -160,6 +177,22 @@ int main(void) {
         [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidBecomeActiveNotification object:nil];
         settle();
         same(@"what waits once allowed", names(center.waiting), of(@"me.4.T other.1.5"));
+
+        // It comes due while macOS still asks: shown once that is allowed.
+        center.settings.authorizationStatus = UNAuthorizationStatusNotDetermined;
+        center.hold = YES;
+        [center.shown removeAllObjects];
+        offer(@"6@9=Soon", @"", @"");
+        offer(@"", @"6@9=Soon", @"6@9");
+        same(@"what is shown before the answer", names(center.shown), @"");
+        center.answer();
+        settle();
+        same(@"what is shown after it", names(center.shown), @"me.6.9");
+        // Its minute begins before macOS has it: not counted as handed over, so that it comes late.
+        plan(@"7@9=Now", @"", @"");
+        same(@"what never fires", @([record.all[@"ZonuReminders.me"] containsObject:@"me.7.9"]), @NO);
+        plan(@"", @"7@9=Now", @"7@9");
+        same(@"what is shown late", names(center.shown), @"me.7.9");
 
         // What was chosen, only for this folder.
         tell(DONE, @"other.9.9");

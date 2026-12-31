@@ -95,9 +95,11 @@ static NSDateComponents *moment(int64_t at) {
     NSDateComponents *parts = [plain components:units fromDate:[NSDate dateWithTimeIntervalSince1970:at * 60.0]];
     NSCalendar *here = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
     NSDate *date = [here dateFromComponents:parts];
-    parts = date ? [here components:units fromDate:date] : parts;
-    parts.calendar = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
-    return parts;
+    if (!date) return parts;
+    // Without a calendar of its own, which would tie it to the time zone of today, the trigger goes by the user's calendar.
+    NSCalendar *theirs = NSCalendar.currentCalendar;
+    if (![theirs.calendarIdentifier isEqualToString:NSCalendarIdentifierGregorian]) units |= NSCalendarUnitEra;
+    return [theirs components:units fromDate:date];
 }
 
 static UNNotificationRequest *request(NSDictionary *alarm, BOOL now, BOOL sound) {
@@ -121,7 +123,10 @@ static void finish(void) {
     if (stale) hand_over();
 }
 
-static void compare(NSDictionary *plan, NSArray<UNNotificationRequest *> *waiting, NSArray<UNNotification *> *shown) {
+static void compare(NSArray<UNNotificationRequest *> *waiting, NSArray<UNNotification *> *shown) {
+    // The newest plan: macOS may have asked for a long time, and reminders came due meanwhile.
+    NSDictionary *plan = wanted;
+    stale = NO;
     NSArray<NSString *> *before = [RECORD arrayForKey:record_name()] ?: @[];
     NSMutableDictionary<NSString *, UNNotificationRequest *> *old = [NSMutableDictionary new];
     for (UNNotificationRequest *one in waiting) if (ours(one.identifier)) old[one.identifier] = one;
@@ -131,6 +136,11 @@ static void compare(NSDictionary *plan, NSArray<UNNotificationRequest *> *waitin
     for (NSDictionary *alarm in plan[@"next"]) {
         UNNotificationRequest *new = request(alarm, NO, sound), *was = old[new.identifier];
         [keep addObject:new.identifier];
+        // Its minute has just begun, so macOS would never show it. The next plan has it among the late ones.
+        if (![(UNCalendarNotificationTrigger *)new.trigger nextTriggerDate]) {
+            if (was || [before containsObject:new.identifier]) [taken addObject:new.identifier];
+            continue;
+        }
         // The minute is in the identifier. A clock that was changed since can't be: the trigger follows it by itself.
         if (was && [was.content.title isEqualToString:new.content.title] && [was.content.body isEqualToString:new.content.body]
             && !was.content.sound == !new.content.sound) [taken addObject:new.identifier];
@@ -170,9 +180,9 @@ static void compare(NSDictionary *plan, NSArray<UNNotificationRequest *> *waitin
     });
 }
 
-static void allowed(NSDictionary *plan, UNNotificationSettings *now) {
+static void allowed(UNNotificationSettings *now) {
     BOOL yes = now.authorizationStatus == UNAuthorizationStatusAuthorized || now.authorizationStatus == UNAuthorizationStatusProvisional;
-    rings = now.authorizationStatus == UNAuthorizationStatusAuthorized && now.soundSetting == UNNotificationSettingEnabled && [plan[@"sound"] boolValue];
+    rings = now.authorizationStatus == UNAuthorizationStatusAuthorized && now.soundSetting == UNNotificationSettingEnabled && [wanted[@"sound"] boolValue];
     refused = !yes;
     if (!yes) {
         // Nothing waits any more. If it is allowed again, what is due then is shown late rather than never.
@@ -183,7 +193,7 @@ static void allowed(NSDictionary *plan, UNNotificationSettings *now) {
     }
     [CENTER getPendingNotificationRequestsWithCompletionHandler:^(NSArray<UNNotificationRequest *> *waiting) {
         [CENTER getDeliveredNotificationsWithCompletionHandler:^(NSArray<UNNotification *> *shown) {
-            on_main(^{ compare(plan, waiting, shown); });
+            on_main(^{ compare(waiting, shown); });
         }];
     }];
 }
@@ -192,16 +202,15 @@ static void allowed(NSDictionary *plan, UNNotificationSettings *now) {
 static void hand_over(void) {
     busy = YES;
     stale = NO;
-    NSDictionary *plan = wanted;
-    BOOL any = [plan[@"next"] count] || overdue.count;
+    BOOL any = [wanted[@"next"] count] || overdue.count;
     [CENTER getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *now) {
         // macOS asks the first time there is something to remind of, not at the start.
         if (now.authorizationStatus != UNAuthorizationStatusNotDetermined || !any) {
-            on_main(^{ allowed(plan, now); });
+            on_main(^{ allowed(now); });
             return;
         }
         [CENTER requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound completionHandler:^(BOOL yes, NSError *error) {
-            [CENTER getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *then) { on_main(^{ allowed(plan, then); }); }];
+            [CENTER getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *then) { on_main(^{ allowed(then); }); }];
         }];
     }];
 }
