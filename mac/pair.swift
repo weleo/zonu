@@ -167,10 +167,10 @@ private let wide = 480, high = 300
 
 /// Looks for a code in what the camera sees. Nothing of it is kept but the last small picture, and that only while it runs.
 private final class Scanner: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
-    enum State: Int64 { case starting = 0, denied = -1, missing = -2, running = -3 }
+    enum State: Int64 { case starting = 0, denied = -1, missing = -2, running = -3, stopped = -4 }
     let session = AVCaptureSession(), queue = DispatchQueue(label: "nu.zo.scan", qos: .userInitiated), context = CIContext()
     let lock = NSLock()
-    var state = State.starting, over = false, found: String?, last: String?, picture: [UInt8]?, drawn = DispatchTime(uptimeNanoseconds: 0)
+    var state = State.starting, over = false, found: String?, last: String?, picture: [UInt8]?, drawn = DispatchTime(uptimeNanoseconds: 0), watches: [NSObjectProtocol] = []
 
     func wake() {
         DispatchQueue.main.async {
@@ -179,7 +179,7 @@ private final class Scanner: NSObject, AVCaptureVideoDataOutputSampleBufferDeleg
             app.postEvent(event, atStart: false)
         }
     }
-    func become(_ s: State) { lock.withLock { state = s }; wake() }
+    func become(_ s: State) { lock.withLock { if !over { state = s } }; wake() }
 
     func start() {
         AVCaptureDevice.requestAccess(for: .video) { yes in
@@ -198,12 +198,35 @@ private final class Scanner: NSObject, AVCaptureVideoDataOutputSampleBufferDeleg
         session.sessionPreset = .high
         session.addInput(input)
         session.addOutput(output)
+        watch(camera)
         session.startRunning()
-        become(session.isRunning ? .running : .missing)
+        if session.isRunning { become(.running) } else { end(.missing) }
+    }
+    /// Another app, the lid or a pulled cable may end it at any time. It doesn't start again by itself.
+    func watch(_ camera: AVCaptureDevice?) {
+        let events: [(Notification.Name, Any?)] = [(AVCaptureSession.wasInterruptedNotification, session), (AVCaptureSession.runtimeErrorNotification, session)]
+            + (camera.map { [(AVCaptureDevice.wasDisconnectedNotification, $0)] } ?? [])
+        let all = events.map { name, from in NotificationCenter.default.addObserver(forName: name, object: from, queue: nil) { [weak self] _ in self?.end(.stopped) } }
+        // Whoever left in the meantime has nothing to hear.
+        if lock.withLock({ if !over { watches = all }; return over }) { all.forEach(NotificationCenter.default.removeObserver) }
+    }
+    /// Lets go of the camera and of all it saw but `reading`, which somebody still has to fetch. Only the first end counts.
+    func end(_ s: State, reading: String? = nil) {
+        let old: [NSObjectProtocol]? = lock.withLock {
+            if over { return nil }
+            (over, state, found, last, picture) = (true, s, reading, nil, nil)
+            defer { watches = [] }
+            return watches
+        }
+        guard let old else { return }
+        old.forEach(NotificationCenter.default.removeObserver)
+        // Not at once: the session waits for its last picture, and that one may be what called.
+        queue.async { if self.session.isRunning { self.session.stopRunning() } }
+        wake()
     }
     func stop() {
-        lock.withLock { over = true; picture = nil; found = nil }
-        queue.async { if self.session.isRunning { self.session.stopRunning() } }
+        end(.stopped)
+        lock.withLock { found = nil }
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
@@ -212,6 +235,8 @@ private final class Scanner: NSObject, AVCaptureVideoDataOutputSampleBufferDeleg
         request.symbologies = [.qr]
         try? VNImageRequestHandler(cvPixelBuffer: buffer).perform([request])
         let text = request.results?.compactMap(\.payloadStringValue).first
+        // This may be a number, so nothing more has to be seen. Any other code is only told.
+        if let text, text.filter({ $0 != " " && $0 != "-" }).utf8.count == 28 { return end(.stopped, reading: text) }
         let now = DispatchTime.now(), due = now.uptimeNanoseconds - drawn.uptimeNanoseconds > 60_000_000
         let small = due ? shrink(CIImage(cvPixelBuffer: buffer)) : nil
         if due { drawn = now }
@@ -245,7 +270,7 @@ private let scanner = Mutex<Scanner?>(nil)
 }
 
 /// The length of a code that has just been seen. Otherwise 0 while the camera starts, -1 if Zonu may not use it, -2 if there is
-/// none, and -3 while it runs.
+/// none, -3 while it runs, and -4 once it was stopped: by a code that may be a number, or by something else.
 @c(sync_scanned) public func scanned(_ out: UnsafeMutablePointer<UInt8>, _ room: Int) -> Int64 {
     guard let s = scanner.withLock({ $0 }) else { return -2 }
     let (state, found) = s.lock.withLock { let f = s.found; s.found = nil; return (s.state, f) }
