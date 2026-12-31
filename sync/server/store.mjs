@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync, renameSync, openSync, closeSync, fsyncSync, readdirSync } from 'node:fs'
+import { id } from '../js/wire.mjs'
 import { join } from 'node:path'
 
 // A single local Node process owns the store. Transactions are synchronous from
@@ -7,7 +8,7 @@ export class MemoryStore {
   books = new Map()
   load(book) { return this.books.get(book) }
   save(book, value) { this.books.set(book, value) }
-  delete(book) { this.books.delete(book) }
+  rotateEpochs() { rotate(this, this.books.keys()) }
 }
 
 function encode(_, value) {
@@ -41,10 +42,16 @@ export class FileStore {
     const dest = this.path(book)
     writeFileSync(dest + '.part', JSON.stringify(value, encode), { mode: 0o600, flush: true })
     renameSync(dest + '.part', dest)
+    const directory = openSync(this.dir, 'r')
+    try { fsyncSync(directory) } finally { closeSync(directory) }
   }
-  delete(book) {
-    const dest = this.path(book)
-    rmSync(dest + '.part', { force: true })
-    rmSync(dest, { force: true })
+  rotateEpochs() { rotate(this, readdirSync(this.dir).filter(x => /^[a-f0-9]{64}$/.test(x))) }
+}
+
+// Run offline on a restored store before accepting any connections.
+function rotate(store, books) {
+  for (const name of books) {
+    const book = store.load(name)
+    if (!book.deleted) store.save(name, { ...book, epoch: id(), pending: undefined })
   }
 }

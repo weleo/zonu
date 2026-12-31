@@ -212,3 +212,22 @@ test('higher snapshot wins in either commit order', async () => {
     assert.equal((await send(paths[2]+0,undefined,'GET')).status,200)
   }
 })
+
+test('a conflicting retry is never acknowledged even after equal-floor replacement', async () => {
+  const store = new MemoryStore()
+  const send = setup({store})
+  assert.equal((await send('/v1/book',undefined,'DELETE')).status,204)
+  assert.equal(store.books.size,0)
+  const a = record(), conflict = {...a,blob:a.blob.with(14,1)}
+  await round(send,[a])
+  for (const n of [0,1,2]) {
+    if (n) {
+      const path = '/v1/snapshots/'+id()+'/'
+      await send(path+0,api.upload(record(2)),'PUT')
+      assert.equal((await send(path+'commit',api.commit(1,1))).status,204)
+    }
+    const res = await send('/v1/sync?since=1',api.push([conflict]))
+    assert.equal(res.status,422)
+    assert.deepEqual((await round(send,[a],1n)).acks,[1n])
+  }
+})

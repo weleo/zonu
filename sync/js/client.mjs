@@ -2,7 +2,7 @@
 // node, clock, state, cursor and unacknowledged records together.
 import { check, random, id, hex, Writer } from './wire.mjs'
 import { derive, aes, seal, open, MAX_BODY } from './crypto.mjs'
-import { apply, tick, receive, keyOf, merge, reserved, encodeBatch, decodeBatch, encodeState, decodeState,
+import { apply, tick, receive, keyOf, merge, reserved, MAX_VALUE, encodeBatch, decodeBatch, encodeState, decodeState,
   encodeChunk, decodeChunk } from './state.mjs'
 import * as api from './api.mjs'
 
@@ -30,9 +30,15 @@ function pack(node, pending) {
   const batches = []
   let ops = []
   let size = 0
-  for (const op of operations(pending)) {
+  function add(op) {
     const length = encodeBatch({ node, ops: [op] }).length - 9
-    check(length + 9 <= MAX_BODY, 'single edit too large')
+    if (length + 9 > MAX_BODY) {
+      check(op.fields.length > 1, 'single field too large to repair')
+      const mid = op.fields.length >> 1
+      add({ ...op, fields: op.fields.slice(0, mid) })
+      add({ ...op, fields: op.fields.slice(mid) })
+      return
+    }
     if (ops.length && size + length + 11 > MAX_BODY) {
       batches.push(ops)
       ops = []
@@ -41,13 +47,33 @@ function pack(node, pending) {
     ops.push(op)
     size += length
   }
+  for (const op of operations(pending)) add(op)
   if (ops.length) batches.push(ops)
-  return batches.map(ops => ({ ops, id: id() }))
+  return batches.map(ops => ({ node, ops, id: id() }))
+}
+
+// Local has already absorbed the complete remote state, so a differing
+// register is necessarily the local winner. Keep both halves of its stamp.
+function repairs(local, remote) {
+  const byNode = new Map()
+  for (const [key, entity] of local) {
+    const peer = remote.get(key)
+    for (const field of entity.fields.values()) {
+      const f = peer?.fields.get(field.number)
+      if (f && f.node === field.node && f.hlc === field.hlc &&
+          f.wire === field.wire && f.value === field.value) continue
+      const { node, hlc, ...value } = field
+      if (!byNode.has(node)) byNode.set(node, new Map())
+      coalesce(byNode.get(node), { ...entity, hlc, fields:[value] })
+    }
+  }
+  return [...byNode].flatMap(([node, pending]) => pack(node, pending))
 }
 
 export class Client {
   state = new Map()
   pending = new Map()
+  held = new Map()
   flight = []
   cursor = 0n
   last = 0n
@@ -58,8 +84,8 @@ export class Client {
     return new Client(url, bearer, await aes(key), options)
   }
 
-  constructor(url, bearer, key, { node = hex(random(8)), now = Date.now, transport = fetch } = {}) {
-    Object.assign(this, { url, bearer, key, node, now, transport })
+  constructor(url, bearer, key, { node = hex(random(8)), now = Date.now, transport = fetch, onHeld = () => {} } = {}) {
+    Object.assign(this, { url, bearer, key, node, now, transport, onHeld })
   }
 
   async request(path, method, body, signal) {
@@ -69,8 +95,8 @@ export class Client {
       { method, headers, body, signal, redirect: 'error', cache: 'no-store' })
     if (!r.ok) {
       const err = Object.assign(new Error('sync HTTP ' + r.status), { status: r.status })
-      if (r.status === 410 || (r.status === 409 && !path.startsWith('snapshots/')))
-        this.stopped = err
+      if (r.status === 410) this.stopped = err
+      if (r.status === 429) err.retryAfter = Number(r.headers.get('Retry-After')) * 1000
       throw err
     }
     return r
@@ -82,7 +108,23 @@ export class Client {
     const stamp = tick(this.last, this.now())
     const op = { kind, id, fields, hlc: String(stamp) }
     const batch = { node: this.node, ops: [op] }
-    check(encodeBatch(batch).length <= MAX_BODY, 'single edit too large')
+    encodeBatch(batch) // Validate all fields before changing local state.
+    op.fields = fields.filter(f => {
+      const key = kind + id + '/' + f.number
+      if (f.wire === 2 && f.value.length > 2 * (MAX_VALUE - 4)) {
+        const limit = MAX_VALUE + 1 - new Writer().u(f.number * 8 + f.wire).length
+        if (f.value.length > 2 * limit) {
+          const held = { kind, id, ...f, limit }
+          this.held.set(key, held)
+          this.pending.get(kind + id)?.fields.delete(f.number)
+          this.onHeld(held)
+          return false
+        }
+      }
+      if (this.held.size) this.held.delete(key)
+      return true
+    })
+    if (!op.fields.length) return false
     this.last = stamp
     apply(this.state, batch)
     coalesce(this.pending, op)
@@ -116,7 +158,7 @@ export class Client {
     let bytes = 2
     for (const item of this.flight) {
       if (!item.blob) {
-        const body = encodeBatch({ node: this.node, ops: item.ops })
+        const body = encodeBatch(item)
         item.blob = await seal(this.key, 1, item.id, body)
       }
       bytes += 20 + item.blob.length
@@ -124,39 +166,80 @@ export class Client {
       records.push({ id: item.id, kind: 1, blob: item.blob })
     }
 
-    const res = await this.request('sync?since=' + this.cursor, 'POST', api.push(records))
+    let res
+    try {
+      res = await this.request('sync?since=' + this.cursor, 'POST', api.push(records))
+    } catch (err) {
+      if (err.status !== 409 || !this.cursor) throw err
+      this.rejoin()
+      return true
+    }
     const reply = api.parseResponse(await res.bytes(), this.cursor)
+    if (this.epoch && this.epoch !== reply.epoch) {
+      this.rejoin()
+      return true
+    }
+    this.epoch = reply.epoch
     if (reply.snapshot) {
       try { await this.recover(reply.snapshot, reply.floor) }
       catch (err) {
-        if (err.status !== 404) throw err // Superseded while downloading. Ask for the new floor.
+        if (err.status !== 404 || this.missing === reply.snapshot.id) throw err
+        this.missing = reply.snapshot.id // Superseded. Request the current manifest.
       }
       return true
     }
+
     check(reply.acks.length === records.length)
-    await this.mergeRecords(this.state, reply)
-    this.flight.splice(0, records.length)
+    // Coverage is verified. These pushes succeeded even if an unrelated pull
+    // is damaged. Do not let a bad record starve subsequent outgoing changes.
+    for (const [i, item] of this.flight.splice(0, records.length).entries()) {
+      if (this.remote && reply.acks[i] > reply.floor) apply(this.remote, item)
+    }
+    await this.mergeRecords(reply.records)
     this.cursor = reply.more ? reply.records.at(-1).seq : reply.head
+    if (this.remote && !reply.more && !this.flight.length && !this.pending.size) {
+      this.flight = repairs(this.state, this.remote)
+      this.remote = undefined
+    }
     return reply.more
   }
 
-  async mergeRecords(state, reply) {
-    // A skipped record still advances the cursor. Do not compact data we cannot read.
-    const known = []
-    for (const rec of reply.records) {
-      if (rec.kind === 1) known.push(rec)
-      else if (rec.seq > this.skipped) this.skipped = rec.seq
+  rejoin() {
+    this.epoch = undefined
+    this.cursor = this.skipped = 0n
+    this.damaged = undefined
+    this.remote = new Map()
+  }
+
+  replay() {
+    check(!this.running)
+    if (this.skipped) {
+      this.cursor = this.skipped - 1n
+      this.skipped = 0n
     }
-    const changes = await Promise.all(known.map(async rec =>
-      decodeBatch(await open(this.key, 1, rec.id, rec.blob))))
-    for (const batch of changes) {
-      for (const op of batch.ops) {
-        this.last = receive(this.last, op.hlc)
-        op.fields = op.fields.filter(f => !reserved(op.kind, f.number))
+    return this.sync()
+  }
+
+  async mergeRecords(records) {
+    for (const rec of records) {
+      if (rec.kind !== 1 && rec.kind !== 2) {
+        if (!this.skipped) this.skipped = rec.seq
+        continue
       }
-      batch.ops = batch.ops.filter(op => op.fields.length)
-      apply(state, batch)
+      let batch
+      try {
+        check(rec.kind === 1, 'snapshot chunk in change log')
+        batch = decodeBatch(await open(this.key, 1, rec.id, rec.blob))
+      } catch (cause) {
+        this.cursor = rec.seq - 1n
+        this.damaged = rec.seq
+        throw new Error('damaged record at seq ' + rec.seq, { cause })
+      }
+      for (const op of batch.ops) this.last = receive(this.last, op.hlc)
+      apply(this.state, batch)
+      if (this.remote) apply(this.remote, batch)
     }
+    this.damaged = undefined
   }
 
   async snapshot() {
@@ -193,11 +276,13 @@ export class Client {
     // live map. Concurrent edits, pending operations and retry IDs stay intact.
     const restored = decodeState(state.finish())
     for (const entity of restored.values()) {
-      const fields = [...entity.fields.values()].filter(f => !reserved(entity.kind, f.number))
+      const fields = [...entity.fields.values()]
       for (const f of fields) this.last = receive(this.last, f.hlc)
       if (fields.length) merge(this.state, { ...entity, fields })
     }
-    if (this.skipped <= floor) this.skipped = 0n
+    this.remote = restored
+    this.missing = this.damaged = undefined
+    this.skipped = 0n
     this.cursor = floor
   }
 

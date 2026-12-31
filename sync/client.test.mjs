@@ -2,9 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { random, id, hex, utf8 } from './js/wire.mjs'
 import { Client } from './js/client.mjs'
-import { apply, digest, show, INBOX, decodeBatch } from './js/state.mjs'
-import { open } from './js/crypto.mjs'
-import { parsePush, response } from './js/api.mjs'
+import { apply, digest, show, INBOX, decodeBatch, occurrence, nextId, encodeBatch, encodeChunk, MAX_HLC, MAX_VALUE } from './js/state.mjs'
+import { open, seal } from './js/crypto.mjs'
+import { parsePush, response, upload } from './js/api.mjs'
+import { MemoryStore } from './server/store.mjs'
 import { listen } from './server/main.mjs'
 
 const bool = (value, number = 1) => ({ number, wire:0, value:String(+value) })
@@ -217,34 +218,60 @@ test('corrupt snapshot cannot advance the cursor or discard the outbox', async t
   assert.equal(await digest(a.state),await digest(b.state))
 })
 
-test('absence in a faulty checkpoint never deletes or restamps a local entity', async t => {
-  const [a,b] = await clients(t,{}, {},{})
+test('repair a faulty checkpoint with original stamps from multiple nodes', async t => {
+  const [a,b,c] = await clients(t,{}, {},{},{})
   const item = id()
   await a.edit(3,item,created('Tea'))
   await b.sync()
+  await b.edit(3,item,[title('Note',12)])
   const before = await digest(b.state)
-  await a.edit(3,item,[title('More tea')])
-  a.state.clear()
+  await a.sync()
+  await a.edit(3,id(),created('Another'))
+  a.state.delete(3+item)
   await a.snapshot()
   await b.sync()
-  assert.equal(await digest(b.state),before)
-  assert.equal(b.cursor,2n)
+  await c.sync()
+  const copy = c.state.get(3+item)
+  assert.equal(copy.fields.get(4).node,a.node)
+  assert.equal(copy.fields.get(12).node,b.node)
+  assert.equal(await digest(new Map([[3+item,copy]])),before)
+  assert.equal(await digest(b.state),await digest(c.state))
 })
 
-test('409 and 410 stop a replica without losing local data', async t => {
-  for (const status of [409,410]) {
-    let requests = 0
-    const [a,b] = await clients(t,{}, {},{ transport:(...args) => { requests++; return fetch(...args) } })
-    await b.edit(3,id(),created('Keep'))
-    if (status === 410) await a.request('book','DELETE')
-    else b.cursor++
-    const before = await digest(b.state)
-    await assert.rejects(b.sync(),{status})
-    await assert.rejects(b.sync(),{status})
-    assert.equal(requests,2)
-    assert.equal(b.stopped.status,status)
-    assert.equal(await digest(b.state),before)
+test('epoch change repairs rollback even after head catches up', async t => {
+  for (const caughtUp of [false,true]) {
+    const store = new MemoryStore()
+    const [a,b,c] = await clients(t,{store},{},{},{})
+    await a.edit(3,id(),created('First'))
+    const saved = new Map(store.books)
+    await a.edit(3,id(),created('Second'))
+    await a.edit(3,id(),created('Third'))
+    await b.sync()
+    store.books = saved
+    store.rotateEpochs()
+    if (caughtUp) {
+      for (let n=0;n<3;n++) await c.edit(3,id(),created('Remote '+n))
+    }
+    await b.sync()
+    await a.sync()
+    await c.sync()
+    assert.equal(a.state.size,caughtUp ? 6 : 3)
+    assert.equal(await digest(a.state),await digest(b.state))
+    assert.equal(await digest(a.state),await digest(c.state))
   }
+})
+
+test('410 stops a replica without losing local data', async t => {
+  let requests = 0
+  const [a,b] = await clients(t,{}, {},{ transport:(...args) => { requests++; return fetch(...args) } })
+  await b.edit(3,id(),created('Keep'))
+  await a.request('book','DELETE')
+  const before = await digest(b.state)
+  await assert.rejects(b.sync(),{status:410})
+  await assert.rejects(b.sync(),{status:410})
+  assert.equal(requests,2)
+  assert.equal(b.stopped.status,410)
+  assert.equal(await digest(b.state),before)
 })
 
 test('local-only fields never leave a client, future entities survive compaction', async t => {
@@ -280,4 +307,127 @@ test('a skipped record advances the cursor but cannot be compacted away', async 
   assert.equal(a.cursor,1n)
   assert.equal(a.state.size,0)
   await assert.rejects(a.snapshot(),/unknown record/)
+})
+
+test('offline repeat completions agree and a removed step stays gone on reuse', async t => {
+  const [a,b] = await clients(t,{}, {},{})
+  const item = id(), next = nextId(item)
+  const fields = [...created('Clean'),bool(false,5),{number:6,wire:1,value:'1'},
+    ...[7,8,9,10].map(number=>({number,wire:3,value:null})),title('',12),{number:13,wire:3,value:null}]
+  fields.splice(2,0,{number:3,wire:2,value:'80'})
+  const steps = ['Kitchen','Bath'].map(s=>({kind:4,id:id(),fields:[bool(true),parent(item),title(s)]}))
+  function write(client,ops) {
+    for (const op of ops) client.queue(op.kind,op.id,op.fields)
+  }
+  a.queue(3,item,fields)
+  write(a,steps)
+  await a.sync()
+  await b.sync()
+  for (const client of [a,b]) write(client,occurrence(client.state,item,fields,steps))
+  await a.sync()
+  await b.sync()
+  await a.sync()
+  assert.equal(a.state.size,6)
+  const removed = nextId(steps[1].id)
+  assert.deepEqual(show(a.state,4,removed),{visible:true,parent:next})
+  a.queue(3,next,[bool(false)])
+  a.queue(4,steps[1].id,[bool(false)])
+  write(a,occurrence(a.state,item,fields,steps.slice(0,1)))
+  await a.sync()
+  await b.sync()
+  assert.equal(show(b.state,4,removed).visible,false)
+  assert.equal(show(b.state,4,nextId(steps[0].id)).visible,true)
+})
+
+test('a lost create ack cannot undo a deletion after receipt expiry', async t => {
+  let time = 1000000000000
+  let lose = true
+  async function transport(url,init) {
+    const res = await fetch(url,init)
+    if (lose) {
+      lose = false
+      await res.bytes()
+      throw new Error('lost')
+    }
+    return res
+  }
+  const [a,b,c] = await clients(t,{now:()=>time},{transport},{},{})
+  const item = id()
+  await assert.rejects(a.edit(3,item,created('Lost')),/lost/)
+  await b.sync()
+  await b.edit(3,item,[bool(false)])
+  await b.snapshot()
+  time += 31 * 86400000
+  await a.sync()
+  await c.sync()
+  assert.equal(show(c.state,3,item).visible,false)
+  assert.equal(await digest(a.state),await digest(c.state))
+})
+
+test('damaged record preserves the good prefix, permits pushes and heals via checkpoint', async t => {
+  const store = new MemoryStore()
+  const [a,b,c] = await clients(t,{store},{},{},{})
+  await a.edit(3,id(),created('Good'))
+  await a.edit(3,id(),created('Damaged'))
+  const book = [...store.books.values()][0]
+  book.log[1].blob[14] ^= 1
+  await assert.rejects(b.sync(),/damaged record at seq 2/)
+  assert.equal(b.state.size,1)
+  assert.equal(b.cursor,1n)
+  await assert.rejects(b.edit(3,id(),created('Still pushing')),/damaged record at seq 2/)
+  assert.equal([...store.books.values()][0].head,3n)
+  await a.snapshot()
+  await b.sync()
+  await c.sync()
+  assert.equal(b.state.size,3)
+  assert.equal(await digest(b.state),await digest(c.state))
+})
+
+test('oversized fields stay local, other fields in the same edit split and sync', async t => {
+  const warnings = []
+  const [a,b] = await clients(t,{}, {onHeld:f=>warnings.push(f)}, {})
+  const item = id()
+  const tooBig = title('z'.repeat(MAX_VALUE+1),12)
+  await a.edit(3,item,[...created('Keep'),tooBig])
+  assert.equal(warnings[0].id,item)
+  assert.equal(warnings[0].number,12)
+  assert.equal([...a.held.values()][0].value,tooBig.value)
+  await a.snapshot()
+  await b.sync()
+  assert.equal(b.state.get(3+item).fields.has(12),false)
+  const ok = title('a'.repeat(MAX_VALUE))
+  await a.edit(3,item,[ok,title('b'.repeat(200000),12)])
+  assert.equal(a.held.size,0)
+  await b.sync()
+  assert.equal(b.cursor,3n)
+  assert.equal(b.state.get(3+item).fields.get(4).value,ok.value)
+  assert.equal(await digest(a.state),await digest(b.state))
+})
+
+test('authenticated chunks with wrong manifest cannot replace local state', async () => {
+  const snapshot = id()
+  const a = await Client.create('http://127.0.0.1',random(16))
+  a.queue(3,id(),created('Local'))
+  const before = await digest(a.state)
+  for (const invalid of [{id:id()},{index:1},{count:3},{covers:7n}]) {
+    const record = id()
+    const bytes = encodeChunk({id:snapshot,index:0,count:2,covers:2n,slice:Uint8Array.of(0),...invalid})
+    const blob = await seal(a.key,2,record,bytes)
+    a.transport = async () => new Response(upload({id:record,kind:2,blob}))
+    await assert.rejects(a.recover({id:snapshot,count:2},2n))
+    assert.equal(a.cursor,0n)
+    assert.equal(await digest(a.state),before)
+  }
+})
+
+test('clock beyond ceiling is a local error, reserved registers survive receiving', async () => {
+  const node = '12'.repeat(8), item = id()
+  const a = await Client.create('http://127.0.0.1',random(16),{now:()=>Number(MAX_HLC>>16n)+1})
+  assert.throws(()=>a.queue(3,item,created('Clock')),/HLC/)
+  assert.equal(a.last,0n)
+  const batch = {node,ops:[{kind:3,id:item,hlc:'2',fields:[title('hidden',14)]}]}
+  const record = id()
+  const blob = await seal(a.key,1,record,encodeBatch(batch))
+  await a.mergeRecords([{id:record,seq:1n,kind:1,blob}])
+  assert.equal(a.state.get(3+item).fields.get(14).value,title('hidden').value)
 })
