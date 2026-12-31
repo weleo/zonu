@@ -8,9 +8,10 @@ function writeRecord(w, { id, kind, blob }) {
   w.id(id).byte(kind).bytes(blob)
 }
 
-function record(r, kind) {
+function record(r, expected) {
   const id = r.id()
-  check(r.byte() === kind)
+  const kind = r.byte()
+  check(expected === undefined || kind === expected)
   return { id, kind, blob: r.bytes() }
 }
 
@@ -20,6 +21,22 @@ export function push(records) {
   return w.finish()
 }
 export const parsePush = data => read(data, r => r.list(r => record(r, 1), MAX_RECORDS))
+
+// Upper bounds for fixed framing, ack varints and per-record framing.
+// Admission is conservative so no page can exceed the byte budget.
+export function page(records, offset, skip, ackCount, limit = MAX_RECORDS) {
+  const selected = []
+  let bytes = 64 + 10 * ackCount
+  for (let i = offset; i < records.length; i++) {
+    const record = records[i]
+    if (skip.has(record.seq)) continue
+    bytes += 30 + record.blob.length
+    if (selected.length && (selected.length >= limit || bytes > MAX_BYTES))
+      return { records: selected, more: true }
+    selected.push(record)
+  }
+  return { records: selected, more: false }
+}
 
 export function response({ head, acks, records, more, floor, snapshot }) {
   const w = new Writer().u(head).u(acks.length)
@@ -39,7 +56,7 @@ export const parseResponse = (data, since) => read(data, r => {
     const seq = r.u()
     check(seq > prev && seq <= head)
     prev = seq
-    return { seq, ...record(r, 1) }
+    return { seq, ...record(r) }
   }, MAX_RECORDS)
   const more = r.bool()
   const floor = r.u()

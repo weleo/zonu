@@ -1,4 +1,4 @@
-import { check, Writer, read, raw, hex, text, MAX } from './wire.mjs'
+import { check, Writer, read, raw, hex, text, MAX, id as randomId } from './wire.mjs'
 import { hash } from './crypto.mjs'
 
 export const INBOX = '0'.repeat(31) + '1'
@@ -13,12 +13,33 @@ export function tick(last, now = Date.now()) {
 export const receive = (last, remote) => last > BigInt(remote) ? last : BigInt(remote)
 export const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0
 
+// Count in 32-bit big-endian blocks. Keep saturated blocks unchanged.
+function edge(neighbor, step) {
+  let i = 0
+  const limit = step > 0 ? 'ffffffff' : '00000000'
+  while (neighbor.slice(i, i + 8) === limit) i += 8
+  const block = neighbor.slice(i, i + 8).padEnd(8, '0')
+  const counter = parseInt(block, 16) + step
+  return neighbor.slice(0, i) + counter.toString(16).padStart(8, '0') + '80'
+}
+
+export function nextId(previous, linked, isLive, fresh = randomId) {
+  check(raw(previous).length === 16)
+  let candidate = BigInt.asUintN(128, BigInt('0x' + previous) + 1n).toString(16).padStart(32, '0')
+  if (candidate !== linked) while (isLive(candidate)) candidate = fresh()
+  return candidate
+}
+
 // Lexicographic order on lower-case hex is byte order.
 export function between(left = null, right = null) {
   const a = left === null ? [] : raw(left)
   let b = right === null ? [] : raw(right)
   check((left === null || a.at(-1)) && (right === null || b.at(-1)))
-  check(left === null || right === null || left < right)
+  if (left === null && right === null) return '80'
+  if (left === right) return null
+  if (left === null) return edge(right, -1)
+  if (right === null) return edge(left, 1)
+  check(left < right)
   const out = []
   for (let i = 0; ; i++) {
     const lo = a[i] ?? 0
@@ -32,18 +53,22 @@ export function between(left = null, right = null) {
 const common = ['bool', 'id?', 'pos']
 const schema = [
   [],
-  ['str', 'bool'],
   ['str'],
-  ['str', 'bool', 'i', 'i?', 'i?', 'repeat?', 'i?', 'bool', 'str', 'id?', 'str'],
+  ['str'],
+  ['str', 'bool', 'i', 'i?', 'i?', 'repeat?', 'i?', null, 'str', 'id?', 'str'],
   ['str', 'bool'],
   ['str', 'i'],
   ['str', 'str']
 ]
 
+export const reserved = (kind, n) => (kind === 1 && n === 5) || (kind === 3 && n === 11)
+const known = kind => kind >= 1 && kind <= 6
+
 function validate(kind, { number, wire, value }) {
   check(Number.isInteger(number) && number > 0 && number <= 536870911)
   check([0, 1, 2, 3].includes(wire))
   if (wire === 3) check(value === null)
+  if (!known(kind)) return
   const type = number <= 3 ? common[number - 1] : schema[kind][number - 4]
   if (!type || (type.endsWith('?') && wire === 3)) return
   if (type === 'bool') return check(wire === 0 && (value === '0' || value === '1'))
@@ -59,9 +84,22 @@ function validate(kind, { number, wire, value }) {
   })
 }
 
+function payload(w, f) {
+  if (f.wire === 0) w.u(f.value)
+  if (f.wire === 1) w.i(f.value)
+  if (f.wire === 2) w.bytes(raw(f.value))
+  return w
+}
+
+function valueOrder(a, b) {
+  if (a.wire !== b.wire) return compare(a.wire === 3 ? -1 : a.wire, b.wire === 3 ? -1 : b.wire)
+  if (a.value === b.value) return 0
+  return compare(hex(payload(new Writer(), a).finish()), hex(payload(new Writer(), b).finish()))
+}
+
 function writeEntity(w, entity, stamped) {
   const { kind, id, fields } = entity
-  check(kind >= 1 && kind <= 6 && fields.length)
+  check(fields.length)
   w.byte(kind).id(id)
   if (!stamped) w.u(entity.hlc)
   w.u(fields.length)
@@ -71,16 +109,13 @@ function writeEntity(w, entity, stamped) {
     check(f.number > last)
     last = f.number
     w.u(f.number * 8 + f.wire)
-    if (f.wire === 0) w.u(f.value)
-    if (f.wire === 1) w.i(f.value)
-    if (f.wire === 2) w.bytes(raw(f.value))
+    payload(w, f)
     if (stamped) w.u(f.hlc).id(f.node, 8)
   }
 }
 
 function readEntity(r, stamped) {
   const kind = r.byte()
-  check(kind >= 1 && kind <= 6)
   const entity = { kind, id: r.id() }
   if (!stamped) entity.hlc = String(r.u())
   let last = 0
@@ -120,8 +155,7 @@ export function merge(state, entity) {
   for (const f of entity.fields) {
     const prev = fields.get(f.number)
     const order = prev ? compare(BigInt(f.hlc), BigInt(prev.hlc)) || compare(f.node, prev.node) : 1
-    if (order > 0) fields.set(f.number, f)
-    if (!order) check(prev.wire === f.wire && prev.value === f.value, 'conflicting stamp')
+    if (order > 0 || (!order && valueOrder(f, prev) > 0)) fields.set(f.number, f)
   }
 }
 
@@ -133,15 +167,25 @@ export function apply(state, { node, ops }) {
   return state
 }
 
+const entityOrder = (a, b) => compare(a.kind, b.kind) || compare(a.id, b.id)
+export const child = kind => kind >= 4 && kind <= 6
+
 export function entities(state, now) {
   const out = []
-  for (const { kind, id, fields } of state.values()) {
-    const alive = fields.get(1)
-    if (now !== undefined && alive?.value === '0' &&
-        Number(BigInt(alive.hlc) >> 16n) < now - HORIZON) continue
+  const expired = entity => {
+    const alive = entity?.fields.get(1)
+    return alive?.value === '0' && Number(BigInt(alive.hlc) >> 16n) < now - HORIZON
+  }
+  for (const entity of state.values()) {
+    const { kind, id, fields } = entity
+    if (now !== undefined && known(kind)) {
+      if (expired(entity)) continue
+      if (child(kind) && !state.has(3 + fields.get(2)?.value)) continue
+      if (child(kind) && expired(state.get(3 + fields.get(2)?.value))) continue
+    }
     out.push({ kind, id, fields: [...fields.values()].sort((a, b) => a.number - b.number) })
   }
-  return out.sort((a, b) => compare(keyOf(a), keyOf(b)))
+  return out.sort(entityOrder)
 }
 
 export function encodeState(state, now) {
@@ -154,16 +198,17 @@ export function encodeState(state, now) {
 export const digest = state => hash(encodeState(state))
 export const decodeState = data => read(data, r => {
   const state = new Map()
-  let last = ''
+  let last
   for (const entity of r.list(r => readEntity(r, true))) {
-    check(keyOf(entity) > last)
-    last = keyOf(entity)
+    check(!last || entityOrder(entity, last) > 0)
+    last = entity
     merge(state, entity)
   }
   return state
 })
 
 export function show(state, kind, id) {
+  if (!known(kind)) return { visible: false, parent: null }
   const alive = (k, ref) => state.get(k + ref)?.fields.get(1)?.value === '1'
   if (kind === 2 && id === INBOX) return { visible: true, parent: null }
   let parent = state.get(kind + id)?.fields.get(2)?.value ?? null

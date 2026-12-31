@@ -59,3 +59,18 @@ test('counter carry and dense byte order', () => {
     else hi = mid
   }
 })
+
+test('open ends stay compact and tied siblings have no room', () => {
+  assert.equal(between('80','80'),null)
+  let first = null, last = null
+  for (let i = 0; i < 10000; i++) {
+    const before = between(null,first)
+    const after = between(last,null)
+    assert.ok(!i || (before < first && after > last))
+    assert.ok(before.length <= 10 && after.length <= 10)
+    first = before
+    last = after
+  }
+  assert.equal(between('ffffffff',null),'ffffffff0000000180')
+  assert.equal(between(null,'0000000001'),'0000000000ffffff80')
+})
