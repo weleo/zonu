@@ -194,7 +194,7 @@ bundle='#!/bin/bash
 set -eu
 cd "$(dirname "$0")/.."
 name=Zonu image=Zonu id=nu.zo.app program=zonu; [ "$1" = stable ] || { name="Zonu Nightly" image=Zonu-Nightly id=$id.nightly program=zonu-nightly; }
-at=build/x/$name.app/Contents; mkdir -p "$at/MacOS" "$at/Resources"; cp LICENSE THIRD_PARTY_NOTICES.md "$at/Resources/"
+out=${ZONU_OUT:-build}; at=$out/x/$name.app/Contents; mkdir -p "$at/MacOS" "$at/Resources"; cp LICENSE THIRD_PARTY_NOTICES.md "$at/Resources/"
 echo "${ZONU_SIGN:-}" | grep . > "$at/signed" || true; cp mac/app "$at/MacOS/$program"; chmod +x "$at/MacOS/$program"; date +%s%N > "$at/stamp"; echo $RANDOM$RANDOM >> "$at/stamp"
 jq -n --arg id $id --arg name "$name" --arg v "$ZONU_VERSION" --arg b "$ZONU_BUILD" --arg c "$1" --arg m "$ZONU_COMMIT" --arg p $program \
   "{CFBundleIdentifier: \$id, CFBundleDisplayName: \$name, CFBundleShortVersionString: (\$v | split(\"-\")[0]), CFBundleVersion: \$b, ZonuVersion: \$v, ZonuChannel: \$c, ZonuCommit: \$m, CFBundleExecutable: \$p}" > "$at/i.json"
@@ -210,11 +210,11 @@ if [ -s "$at/signed" ] && [[ $ZONU_VERSION != 0.[012].* ]]; then
   plutil -insert LSMinimumSystemVersion -string 15.0 "$at/Info.plist"
   if [ -n "${ZONU_NOTARY:-}" ]; then touch "$W/bundle-sent" "$at/ticket"; fi
   if [ -f "$W/link" ]; then ln -s signed "$at/link"; fi
-  cp -R "build/x/$name.app" build/
+  cp -R "$out/x/$name.app" "$out/"
   if [ -f "$W/other" ]; then echo changed >> "$at/stamp"; fi
 fi
-ln -s /Applications build/x/Applications
-tar -cf "build/$image.dmg" -C build/x .'
+ln -s /Applications "$out/x/Applications"
+tar -cf "$out/$image.dmg" -C "$out/x" .'
 
 # ---- One world for each trial ----
 
@@ -314,7 +314,8 @@ try_ordinary() {
 # Finding 2.
 try_overlap() {
   package 0.2.0; touch "$W/wait"; ./site/deploy.sh > "$W/site.log" 2>&1 & local site=$!
-  while [ ! -f "$W/waiting" ]; do sleep 0.05; done
+  while [ ! -f "$W/waiting" ] && kill -0 $site 2>/dev/null; do sleep 0.05; done
+  [ -f "$W/waiting" ] || { echo "  NOT: the website gets as far as Vercel" >&2; cat "$W/site.log" >&2; bad=1; return; }
   no "a release while the website goes out" release publish stable v0.2.0; says "at work"
   no "a second website" ./site/deploy.sh
   # Somebody on another Mac, where this lock isn't.
@@ -782,7 +783,8 @@ try_arguments() {
 everything() { (cd "$W"; find store web origin.git/refs current repo/releases -type f ! -name lock -exec shasum {} + 2>/dev/null | sort); }
 try_dry_run() {
   package 0.2.0; local before; mkdir -p "$W/store/builds" "$W/store/dmg"; before=$(everything)
-  yes "cold" release publish stable v0.2.0 --dry-run; says "Starts, and stays open"; says "nothing was published"; same "all as before" "$(everything)" "$before"
+  ZONU_OUT=$W/outside yes "cold" release publish stable v0.2.0 --dry-run; says "Starts, and stays open"; says "nothing was published"; same "all as before" "$(everything)" "$before"
+  no "builds outside its folder" [ -e "$W/outside" ]
   yes "plan" release build stable v0.2.0 --dry-run; says "nothing was built"; same "all as before" "$(everything)" "$before"
   release build stable v0.2.0; before=$(everything)
   yes "warm" release publish stable v0.2.0 --dry-run; yes "warm verify" release verify stable v0.2.0 --dry-run; same "all as before" "$(everything)" "$before"
@@ -1175,7 +1177,10 @@ try_update_keys() {
 
 if [ -n "${1:-}" ]; then
   declare -F "try_$1" >/dev/null || { echo "Unknown trial: $1" >&2; exit 1; }
-  if ( world "$1" && "try_$1"; [ -n "${ZONU_NOTARY:-}" ] || no "asks Apple without being told to" [ -f "$W/xcrun.log" ]; [ $bad = 0 ] || { sed 's/^/    | /' "$W/log" | tail -15; exit 1; } ) > "$top/out" 2>&1; then echo "ok   $1"
+  # Not as a condition: bash ignores set -e in one, and a world that is only half there would pass.
+  ( set -e; world "$1"; set +e; "try_$1" || { echo "  NOT: the last step (exit $?)" >&2; bad=1; }
+    [ -n "${ZONU_NOTARY:-}" ] || no "asks Apple without being told to" [ -f "$W/xcrun.log" ]; [ $bad = 0 ] || { sed 's/^/    | /' "$W/log" | tail -15; exit 1; } ) > "$top/out" 2>&1
+  if [ $? = 0 ]; then echo "ok   $1"
   else echo "FAIL $1"; cat "$top/out"; exit 1; fi
   exit
 fi

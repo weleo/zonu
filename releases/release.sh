@@ -248,7 +248,8 @@ build() {
   local jobs=() job bad=
   mkdir "$src" "$trash/checked"
   unpack "$commit" "$src" && unpack "$commit" "$trash/checked" || fail "Nothing was built."
-  (cd "$src" && { [ -z "$dry" ] || unset ZONU_NOTARY; } && ZONU_VERSION=$version ZONU_COMMIT=$commit ZONU_BUILD=$number ./mac/bundle.sh "$channel") > "$trash/build.log" 2>&1 9>&- & jobs+=("build:$!")
+  # An inherited ZONU_OUT would put the app and the image outside of the copy, over whatever is there.
+  (cd "$src" && unset ZONU_OUT && { [ -z "$dry" ] || unset ZONU_NOTARY; } && ZONU_VERSION=$version ZONU_COMMIT=$commit ZONU_BUILD=$number ./mac/bundle.sh "$channel") > "$trash/build.log" 2>&1 9>&- & jobs+=("build:$!")
   (cd "$trash/checked" && blood check) > "$trash/check.log" 2>&1 9>&- & jobs+=("check:$!")
   (cd "$trash/checked" && blood lint && grep -q '^ok: 0 lint findings' "$trash/lint.log") > "$trash/lint.log" 2>&1 9>&- & jobs+=("lint:$!")
   (cd "$trash/checked" && blood test) > "$trash/test.log" 2>&1 9>&- & jobs+=("test:$!")
