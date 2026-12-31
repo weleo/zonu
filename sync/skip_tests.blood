@@ -1,0 +1,91 @@
+namespace zonu.sync
+
+test "a first pull can pass damage after a good prefix" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let (a, _) = two(mut s, 1)?
+        for title in ["bad", "good"] {
+            let _ = a.book.add(todo(title))
+            a.done(mut s)?
+        }
+        s.log[1].record.blob[40] = s.log[1].record.blob[40] ^ 1
+        let c = device("c", zonu.Book.new())?
+        assert c.sync(mut s)? == .Stuck { seq: 2, why: .Broken }
+        c.choice = .Pass
+        c.done(mut s)?
+        assert c.has("0") && c.has("good") && !c.has("bad")
+    }
+}
+
+test "a pass follows only the same damaged record in the same epoch across restart" {
+    for change in ["epoch", "id", "fixed", "newer", "same"] {
+        provide { std.sys.MemFs, Pretend(2) } {
+            let s = Server {}
+            let (a, _) = two(mut s, 1)?
+            let good = s.log[0].record.blob.clone()
+            s.log[0].record.blob[40] = s.log[0].record.blob[40] ^ 1
+            let c = device("c", zonu.Book.new())?
+            assert c.sync(mut s)? == .Stuck { seq: 1, why: .Broken }
+            c.choice = .Pass
+            // The decision was saved, but the next answer never arrived.
+            assert c.sync(mut s, 1)? is .Later { .. }
+            c.restart()?
+            if change == "epoch" { s.epoch += 1 }
+            if change == "id" { s.log[0].record.id = fresh_id()? }
+            if change == "fixed" { s.log[0].record.blob = move good }
+            if change == "newer" { s.log[0].record.blob[0] = 2 }
+            let result = c.sync(mut s)?
+            if change == "same" || change == "fixed" {
+                assert result is .Done && c.has("0") == (change == "fixed")
+            } else {
+                assert result == .Stuck { seq: 1, why: if change == "newer" { .Newer } else { .Broken } }
+            }
+        }
+    }
+}
+
+test "a restored server can reuse a sequence without losing the replacement to a skip" {
+    provide { std.sys.MemFs, Pretend(3) } {
+        let s = Server {}
+        let (_, _) = two(mut s, 1)?
+        s.log[0].record.blob[40] = s.log[0].record.blob[40] ^ 1
+        let c = device("c", zonu.Book.new())?
+        assert c.sync(mut s)? is .Stuck { seq: 1, .. }
+        let restored = Server { epoch: 8 }
+        let b = device("b", zonu.Book.new())?
+        let _ = b.book.add(todo("survive"))
+        b.done(mut restored)?
+        c.choice = .Pass
+        c.done(mut restored)?
+        assert c.engine.publish()? is .On
+        c.done(mut restored)?
+        let d = device("d", zonu.Book.new())?
+        d.done(mut restored)?
+        assert d.has("survive")
+    }
+}
+
+test "a pass for a broken snapshot expires on restore even if its id stays" {
+    provide { std.sys.MemFs, Pretend(4) } {
+        let s = Server {}
+        let (a, _) = two(mut s, 1)?
+        assert a.engine.publish()? is .On
+        a.done(mut s)?
+        let good = s.checkpoint[0].clone()
+        s.checkpoint[0][60] = s.checkpoint[0][60] ^ 1
+        let c = device("c", zonu.Book.new())?
+        assert c.sync(mut s)? == .BadSnapshot { why: .Broken, needs: true }
+        s.epoch += 1
+        s.checkpoint[0] = move good
+        c.choice = .Pass
+        c.done(mut s)?
+        assert c.has("0")
+    }
+}
+
+test "layout one opens without granting an unidentified skip" {
+    // Written by layout 1 with a pass for sequence 1, before record ids were saved.
+    let data = raw("7a6f6e7573796e6301ac27427d82252cb689d276c1f3947ad541edeb75e4b60b7a92c8aae3d159104d01090108000000000000000500000000000000000000000000000001000000000000000000000000000000000000000000000101000101000000")
+    let (r, seal) = Replica.decode(data, [9])?
+    assert r.joined && r.node == 5 && r.epoch == INBOX && seal == [8u8] && r.passed.is_empty()
+}
