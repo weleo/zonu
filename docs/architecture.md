@@ -101,6 +101,10 @@ something and erasing it again is no step. The whole book is compared when the v
 - A snooze is kept outside the book. It ends in the same step as its to-do or reminder, so it comes back with them.
 - The history isn't saved. It ends when another book takes the place of this one, as when a backup is restored.
 - What changes the book without a message goes through `install` in `core/link.blood`: each `zonu:///` and each AppleScript command is one step.
+- An import is one step. What was put into an imported list since goes back first, each to where it was, so no to-do is left without a list.
+- Sync isn't connected yet (`sync/flag.blood`). Whoever connects it has to tell the history first: what another device changed must cut it,
+  or else it would go into the next step and ⌘Z would take it back.
+- An empty add bar where nothing was typed passes ⌘Z on. Every other line of text keeps it for its own words.
 - `core/random_tests.blood` makes up books and has every action. `Book.same` there says what undo promises. A new action belongs into `edits`: a test compares
   them with the messages in `App.deed`.
 
