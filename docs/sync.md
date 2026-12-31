@@ -295,7 +295,29 @@ the project, its headings and its to-dos:
 | 10:00 empties the Trash with "Garden" in it | | |
 | | 10:05 restores "Garden" | "Garden" is back with all that was in it |
 
-The other way round, with the Trash emptied last, "Garden" is gone, also if it was restored elsewhere in the meantime.
+The other way round it is the same. With "Garden" restored at 10:00 and the Trash emptied at 10:05, on a Mac that hadn't heard of
+that yet, "Garden" stays. So emptying writes `alive` not with the time it happens but with that of the deletion it saw, and the
+highest node. That is later than everything written before "Garden" went into the Trash, and earlier than any restoring.
+
+**Before switching sync on**, distinguish two deletions of the same item at the same local minute, also after a clock
+change. If B puts it back and deletes it again between two looks, the saved book can be identical. Even if B edited a note,
+that edit alone cannot tell us whether the item ever left the Trash. A device that saw only the first deletion can still
+erase the second one.
+
+Give each trip to the Trash a fresh ID unique across devices and restarts, for example a device ID and a durable counter.
+Save it on `TrashedTodo` and `TrashedList` (absent in older books). Sync it alongside `TRASHED` as one change with the
+actual deletion minute. Clear both on restore. A new ID must renew `alive` for the item and its contents even if the minute
+is unchanged. Empty Trash may erase only the deletion it saw. Update both codecs, the sidecar and the test vectors together.
+
+Reproduce this with `two_binned` in `sync/purge_tests.blood` before enabling sync.
+
+1. A and B both have the project Garden and the separate to-do “0” in the Trash. Record their deletion minute.
+2. A empties the Trash and syncs. B is offline and has yet to see that.
+3. B puts both back, edits the notes on Garden’s child “1” and on “0”, then deletes Garden and “0” again at the
+   recorded minute. Do not let the engine look between putting back and deleting.
+4. Sync B then A, twice. Both Trash folders are now empty. Both must instead contain Garden with its children and “0”,
+   with both edited notes intact. Repeat without edits. As a control, if B only edits a note while the item stays in the
+   Trash, both devices must end up with an empty Trash.
 
 ### Fields that are one answer
 
@@ -749,6 +771,13 @@ Both turn sync on with the same number. The first uploads its book. The second j
 | Settings | Each Mac keeps the settings from 0.3.0. The later settings merge one field at a time |
 
 Before joining, Zonu makes a backup of the book as it is.
+
+The five tags of a fresh book get their ids from the mark `first` (1 to 5): the first 16 bytes of the BLAKE3 hash of
+`zonu first tag 3`, for example. So two fresh devices have five together, whatever their languages. A device that joins leaves
+out those that nothing uses here. One that is in use becomes the tag with that id, called as it is there. A to-do
+that only names it as a `#word` in its title gets the tag, as the word may no longer fit. If either was renamed, they stay two:
+the others may mean something else by it. Renaming takes the mark away, even if the new name is one of Zonu's in another language.
+On the server a renamed one is known by its name, which has another stamp than the rest of it.
 
 ### A device that lost its sync file
 
@@ -1313,6 +1342,7 @@ every change and devices that check it, and a separate key for each list an agen
   so and offer something, such as [a new book](#a-new-book). Until then edits wait on the device.
 - **iPhone:** the same engine. Background time is short there, so the pull on opening counts most.
 - **Web:** the JavaScript codec, a place for the number in the browser, and an honest word about trusting the page.
+- **Before enabling sync**, fix [a second deletion in the same minute](#edit-against-delete) for projects and to-dos.
 - **Server:** [the plain module, the adapters for Neon and Redis, and the entry points](#portable-in-code), limits, spending caps, [what has to be
   tried first](#before-a-public-server), monitoring without content.
 - **Text:** the README's Privacy section, the website's privacy page, [data-format.md](data-format.md). IP addresses are
