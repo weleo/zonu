@@ -10,6 +10,7 @@ const keys = await derive(random(16))
 const token = () => random(32).toBase64({ alphabet: 'base64url', omitPadding: true })
 const record = (size = 256, kind = 1) => ({ id: id(), kind, blob: new Uint8Array(size) })
 const sync = '/sync?since=0', stream = '/events?since=0'
+const listen = { path: stream, method: 'GET' }
 function send(handle, { path = sync, auth = keys.bearer, ip = '192.0.2.1',
   headers = {}, method = 'POST', body = method === 'POST' ? api.push([]) : undefined, signal } = {}) {
   return handle(new Request('https://sync.invalid/v1' + path, {
@@ -143,18 +144,90 @@ test('subscribe before reading, retain newer hints during head read, release on 
       return res
     })
     const abort = new AbortController()
-    const req = { path: stream, method: 'GET' }
-    const response = await status(send(serve, { ...req, signal: abort.signal }), 200)
+    const response = await status(send(serve, { ...listen, signal: abort.signal }), 200)
     const reader = response.body.getReader()
     assert.equal(new TextDecoder().decode((await reader.read()).value), 'data: 1\n\n')
-    await status(send(other, { ...req, ip: '192.0.2.2' }), 429)
-    await status(send(other, { ...req, auth: token() }), 429)
+    await status(send(other, { ...listen, ip: '192.0.2.2' }), 429)
+    await status(send(other, { ...listen, auth: token() }), 429)
     abort.abort()
     assert.ok((await reader.read()).done)
     assert.equal(db.redis.subscribers.size, 0)
     const short = backend({ duration: 10 })
-    const timed = await status(send(short.instance(), req), 200)
+    const timed = await status(send(short.instance(), listen), 200)
     assert.equal(await timed.text(), ': open\n\n')
     assert.equal(short.redis.subscribers.size, 0)
     for (const group of short.redis.leases.values()) assert.equal(group.size, 0)
   })
+
+test('Vercel waits for release even on disconnect during acquisition', { timeout: 3000 }, async t => {
+  const symbol = Symbol.for('@vercel/request-context')
+  const original = globalThis[symbol]
+  t.after(() => { if (original) globalThis[symbol] = original; else delete globalThis[symbol] })
+  const db = backend()
+  for (const duringSetup of [false, true]) {
+    const abort = new AbortController()
+    const gate = Promise.withResolvers()
+    const pending = []
+    let registered, finished = false, releases = 0
+    globalThis[symbol] = { get: () => ({ waitUntil(p) { pending.push(p.then(() => { finished = true })) } }) }
+    const serve = db.instance(async (url, init) => {
+      if (init.body?.includes("'ZADD'")) {
+        registered = pending.length
+        if (duringSetup) abort.abort()
+      }
+      if (init.body?.includes("'ZREM'")) {
+        releases++
+        await gate.promise
+      }
+      return db.request(url, init)
+    })
+    const open = send(serve, { ...listen, signal: abort.signal })
+    if (!duringSetup) {
+      await status(open, 200)
+      delete globalThis[symbol] // The abort callback no longer has the request context.
+      abort.abort()
+    }
+    await setImmediate()
+    assert.equal(registered, 1)
+    assert.equal(releases, 1)
+    assert.equal(finished, false)
+    gate.resolve()
+    await Promise.all([open, ...pending])
+    assert.equal(finished, true)
+    assert.equal(db.redis.subscribers.size, 0)
+    for (const group of db.redis.leases.values()) assert.equal(group.size, 0)
+  }
+})
+
+test('a healthy stream renews both places and a lost lease closes it', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] })
+  const db = backend({ streams: { book: 1, ip: 1 } })
+  const active = await status(send(db.instance(), listen), 200)
+  const other = db.instance()
+  t.mock.timers.tick(30000)
+  await setImmediate()
+  t.mock.timers.tick(20000)
+  await status(send(other, { ...listen, ip: '192.0.2.2' }), 429)
+  await status(send(other, { ...listen, auth: token() }), 429)
+  for (const [key, leases] of db.redis.leases) if (key.includes(':ip:')) leases.clear()
+  t.mock.timers.tick(10000)
+  await setImmediate()
+  assert.equal(db.redis.subscribers.size, 0)
+  for (const group of db.redis.leases.values()) assert.equal(group.size, 0)
+  assert.match(await active.text(), /: open/)
+  await (await status(send(other, listen), 200)).body.cancel()
+})
+
+test('even eight failed releases leave room to reconnect after 45 seconds', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] })
+  const db = backend()
+  const down = db.instance((url, init) => init.body?.includes("'ZREM'")
+    ? new Response(null, { status: 503 }) : db.request(url, init))
+  const other = db.instance()
+  for (let i=0; i<8; i++) await (await status(send(down, listen), 200)).body.cancel()
+  t.mock.timers.tick(44999)
+  await status(send(other, listen), 429)
+  t.mock.timers.tick(1)
+  await (await status(send(other, listen), 200)).body.cancel()
+  for (const group of db.redis.leases.values()) assert.equal(group.size, 0)
+})

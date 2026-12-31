@@ -28,20 +28,26 @@ test('one IP cannot open unlimited book buckets on different instances', async (
   assert.equal(await b.limit(limits(other)), 0)
 })
 
-test('stream leases are atomic, expire after a crash and tolerate late release', async () => {
+test('renew only a live lease in both sets, never a replacement or a released lease', async () => {
   const { a, b, advance } = setup()
   const limits = [[book, 1], ['ip', 1]]
-  const [release, refused] = await Promise.all([a.acquire(limits, 1000), b.acquire(limits, 1000)])
+  const [first, refused] = await Promise.all([a.acquire(limits, 1000), b.acquire(limits, 1000)])
   assert.equal(refused, null)
+  advance(600)
+  assert.equal(await first.renew(), true)
+  advance(400)
+  assert.equal(await b.acquire([[book, 1], ['ip2', 1]], 1000), null)
   assert.equal(await b.acquire([[other, 1], ['ip', 1]], 1000), null)
   const independent = await b.acquire([[other, 1], ['ip2', 1]], 1000)
-  await independent()
-  advance(1000)
+  await independent.release()
+  assert.equal(await independent.renew(), false)
+  advance(600)
+  assert.equal(await first.renew(), false)
   const newer = await b.acquire(limits, 1000)
-  await release()
+  await first.release()
   assert.equal(await a.acquire(limits, 1000), null)
-  await newer()
-  await (await a.acquire(limits, 1000))()
+  await newer.release()
+  await (await a.acquire(limits, 1000)).release()
 })
 
 test('shared subscriptions demultiplex split data across instances until last cancellation', async () => {

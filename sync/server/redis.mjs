@@ -16,17 +16,23 @@ for i, key in ipairs(KEYS) do
 end
 return 0`
 
-// A stream holds a unique lease in both sets. Check both limits before
-// inserting anything. On process death the next admission sweeps old leases.
-const acquire = `
-local now = tonumber(ARGV[1])
-local ttl = tonumber(ARGV[2])
+// Check both sets before writing either. Use one clock across instances.
+// A renewal (no capacities) may never recreate an expired or released id.
+const lease = `
+local time = redis.call('TIME')
+local now = time[1] * 1000 + math.floor(time[2] / 1000)
+local ttl = tonumber(ARGV[1])
+local id = ARGV[2]
 for i, key in ipairs(KEYS) do
-  redis.call('ZREMRANGEBYSCORE', key, '-inf', now)
-  if redis.call('ZCARD', key) >= tonumber(ARGV[i+3]) then return 0 end
+  if #ARGV == 2 then
+    if tonumber(redis.call('ZSCORE', key, id) or '0') <= now then return 0 end
+  else
+    redis.call('ZREMRANGEBYSCORE', key, '-inf', now)
+    if redis.call('ZCARD', key) >= tonumber(ARGV[i+2]) then return 0 end
+  end
 end
 for _, key in ipairs(KEYS) do
-  redis.call('ZADD', key, now + ttl, ARGV[3])
+  redis.call('ZADD', key, now + ttl, id)
   redis.call('PEXPIRE', key, ttl)
 end
 return 1`
@@ -75,11 +81,14 @@ export class Redis {
   async acquire(buckets, leaseMs) {
     const id = randomUUID()
     const keys = buckets.map(([key]) => 'zonu:v1:live:' + key)
-    const ok = await this.command('EVAL', acquire, keys.length, ...keys, this.now(), leaseMs, id,
-      ...buckets.map(([, capacity]) => capacity))
+    const claim = (...capacities) => this.command('EVAL', lease, keys.length, ...keys, leaseMs, id, ...capacities)
+    const ok = await claim(...buckets.map(([, capacity]) => capacity))
     if (!ok) return null
     if (ok !== 1) throw new Error('Invalid Redis lease')
-    return () => this.command('EVAL', release, keys.length, ...keys, id)
+    return {
+      renew: async () => await claim() === 1,
+      release: () => this.command('EVAL', release, keys.length, ...keys, id)
+    }
   }
 
   publish(book, head) {

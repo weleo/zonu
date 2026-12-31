@@ -48,7 +48,7 @@ export class FakeRedis {
     if (command === 'EVAL') {
       const keys = params.slice(0, +n), args = params.slice(+n)
       if (value.includes("'GET'")) return Response.json({ result: this.limit(keys, args) })
-      if (value.includes("'ZADD'")) return Response.json({ result: this.acquire(keys, args) })
+      if (value.includes("'ZADD'")) return Response.json({ result: this.lease(keys, args) })
       if (value.includes("'ZREM'")) {
         for (const key of keys) this.leases.get(key)?.delete(args[0])
         this.billed += keys.length
@@ -74,18 +74,25 @@ export class FakeRedis {
     return 0
   }
 
-  acquire(keys, [time, ttl, id, ...capacities]) {
+  lease(keys, [ttl, id, ...capacities]) {
+    this.billed++
+    const time = this.now()
     for (const [i, key] of keys.entries()) {
-      this.billed += 2
       const leases = this.leases.get(key)
+      if (!capacities.length) {
+        this.billed++
+        if (!(leases?.get(id) > time)) return 0
+        continue
+      }
+      this.billed += 2
       if (!leases) continue
-      for (const [name, expires] of leases) if (expires <= +time) leases.delete(name)
+      for (const [name, expires] of leases) if (expires <= time) leases.delete(name)
       if (leases.size >= +capacities[i]) return 0
     }
     for (const key of keys) {
       this.billed += 2
       const leases = this.leases.get(key) ?? new Map()
-      leases.set(id, +time + +ttl)
+      leases.set(id, time + +ttl)
       this.leases.set(key, leases)
     }
     return 1

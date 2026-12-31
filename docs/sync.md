@@ -831,7 +831,7 @@ The first three are part of the format. The others are **trial defaults shared b
 | Requests per IP address (trial) | 400 at once, 200 more per second |
 | First writes per address, including a first snapshot part (Function trial) | 5 at once, 1 more per minute. The first write is checked again under lock after admission |
 | Deletions per address (Function trial) | A separate 5 at once, 1 more per minute, even for books that never existed |
-| Open event streams (Function trial) | 8 per book and 32 per address. Release on close, expire after 800 seconds if the instance dies |
+| Open event streams (Function trial) | 8 per book and 32 per address. Release on close, renew every 30 seconds and expire after 45 seconds without renewal |
 | Heartbeat of the event stream (trial) | 15 seconds |
 | Uncommitted parts, receipts (trial) | Kept for 24 hours, and for 30 days after clearing up |
 
@@ -914,6 +914,12 @@ to `zonu-v1` between all its listeners. It waits for the subscription acknowledg
 Each message carries only `B` and the head, or a deletion hint. The Function forwards only matching heads, in increasing order.
 Deletion or a broken subscription closes the affected device streams. Closing the last stream closes the subscription.
 Node's `fetch` ends a response after 300 seconds without a byte, so every instance that listens publishes a `ping` every two minutes.
+
+Before reserving a place, the Function registers a promise with [Vercel's
+`waitUntil`](https://vercel.com/docs/functions/functions-api-reference#cancel-requests) through the
+[request context](https://github.com/vercel/vercel/blob/main/packages/functions/src/get-context.ts). Even if the device
+disconnects during setup, that promise waits for the release attempt. Redis checks both places together on its own clock.
+A failed renewal closes the stream. A late renewal cannot bring a released or expired place back.
 
 This worked across simulated instances. Confirm it with Upstash before launch as the [command
 page](https://upstash.com/docs/redis/commands/pub-sub/subscribe) and the REST page disagree. A failed publish does not
@@ -1169,8 +1175,8 @@ rules of their own for logs and backups. Those have to be read before the privac
 | Vercel, memory of the instances that hold streams | $22 | $22 to $36 | $46 to $365 |
 | Vercel, CPU, calls, CDN and traffic | under $1 | $2 | $19 |
 | Neon, awake all month | $19 | $19 | $20 to $39 |
-| Upstash | under $1 | $8 | $10 |
-| **Together, about** | **$42** | **$51 to $65** | **$94 to $432** |
+| Upstash | $6 | $10 | $10 |
+| **Together, about** | **$48** | **$53 to $67** | **$94 to $432** |
 
 Assumed for each user: two devices, ten hours connected a day between them, 30 pushes a day, 1.2 MB after a year. A month has 30 days
 and about 4,570 requests: 900 pushes, 900 pulls after a wake-up, 1,385 opened streams, as each ends after 780 seconds, and a pull
@@ -1189,10 +1195,10 @@ after each of those.
   smallest size, a quarter unit, is $19.08 for 720 hours. For 1,000 users we allow up to half a unit. At 10 users, asleep for eight hours
   a night, it would be about $13. The history for restoring is left out, a matter of cents.
 - **[Upstash](https://upstash.com/docs/redis/overall/billing)**, pay-as-you-go at $0.20 per 100,000 commands. Each ordinary
-  request costs 5 commands including the calls inside the Lua script. Add 1 per new push and 12 for acquiring and releasing
-  each stream, plus a subscription when an instance gets its first listener. That gives about 40,370 to 41,755 commands a
-  month per user before retries, extra deliveries and new books. At about 120 users the $10 fixed plan becomes cheaper.
-  Recheck plans, subscription traffic and provider billing before launch.
+  request costs 5 commands including the calls inside the Lua script. Add 1 per push, 13 to acquire and release each stream
+  and 8 per renewal (25 renewals in 780 seconds). That gives about 320,000 commands per user per month before retries,
+  subscriptions, pings, extra deliveries and new books. At about 16 users the $10 fixed plan becomes cheaper. Check its
+  bandwidth limit, the CPU cost of renewals and actual billing before launch.
 
 Hosting is looked at again at 1,000 users.
 
@@ -1251,9 +1257,9 @@ and deletions over up to 64 connections lost nothing and left no gaps. A push in
   Counts include client headers and framing both ways, exclude setup, TCP and TLS. Both clients ended with the same state.
 - Per edit the Function made **2 SQL requests** (about 1,978 bytes of simulated JSON in both directions together) and
   **3 REST requests** (two limit checks and one publish, 11 commands). A first write takes an extra SQL call and
-  an admission check. There is no open SQL connection per listener and heartbeats make no provider requests.
+  an admission check. There is no open SQL connection per listener. A lease renewal makes one Redis request.
 - 1,000 idle device streams held across four simulated instances used **4 subscriptions**, 1,000 head reads and
-  3,004 Redis requests including closing, or 17,004 modelled commands. All leases were released. This measures
+  3,004 Redis requests including closing before the first renewal, or 18,004 modelled commands. All leases were released. This measures
   fan-out in one Node process. It cannot tell us how Vercel packs instances.
 - Trials also cover a lost response followed by 64 concurrent retries, a conflicting replay after compaction,
   a delete during admission, a wake-up during a head read, oversized and streaming bodies, a near-1 MiB push and
@@ -1274,9 +1280,8 @@ and deletions over up to 64 connections lost nothing and left no gaps. A push in
 - On a scratch Neon branch run the migration and `sync/server/testing/transactions.sql` with errors fatal. The trial rolls back.
   Try a restore with a newer deletion mark and check the largest SQL request and reply. Measure a snapshot that clears a full
   book: 210,000 changes took 2.5 seconds on a Mac. The Function gives up after 10, and the smallest Neon size is slower.
-- When a device disconnects, Vercel [can end the call](https://vercel.com/docs/functions/functions-api-reference) before the
-  stream's place is given back, unless `waitUntil` holds it. Then the place stays taken for up to 800 seconds, and a device
-  that reconnects often meets the limit of 8. Pass the release to `waitUntil`, and try it on the host.
+- On Vercel, disconnect and reconnect more than eight times within 45 seconds. Check that places are returned promptly
+  and an active stream still holds both places after several renewals.
 - On the actual hosts check proxy headers, route rewrites, cancellation, the Redis scripts and subscription lifetime,
   cross-instance delivery, packing of idle streams, CPU and bytes charged. Measure the delay of waking Neon from
   [sleep](https://neon.com/docs/introduction/scale-to-zero) before deciding whether to keep it awake.
