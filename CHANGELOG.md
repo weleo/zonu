@@ -36,8 +36,14 @@ Zonu was called Ding until 0.1.0. What that version had is in
   Markdown files. File → Export… writes everything to a Zonu file or as text. Before printing you choose which to-dos and
   how much of their notes; pages have numbers. Automatic backups now cover the last ten days with changes.
 
+- Settings → Appearance: keep Zonu light or dark whatever your Mac does, choose from 14 text sizes, and say on which day
+  weeks start. Without a choice Zonu follows your Mac, whose first weekday now also counts in calendars and for “next week”.
+- After an update Zonu tells you once and links to what is new. Help → What’s New opens it any time.
+- Type “settings” in Search and press Return to open Settings.
+
 ### Changed
 
+- To-dos now show checklist progress, notes and reminders at a glance, with a separate flag for deadlines.
 - A click on a link in a note opens it. To place the text cursor in a link, hold Option while you click, or use the arrow keys.
 - A calmer, warmer look: paper-like greys instead of cold ones, rounder cards, and purple for what you chose and what Zonu
   understood, such as dates, tags and links. Buttons and switches keep the accent colour of your Mac.
