@@ -1,130 +1,30 @@
 /// Repair ids before the sidebar orders lists or undo looks up a to-do by id.
 namespace zonu
 
-/// Opening a book leaves at least this many numbers in a row free from `next_id` on, more than one sitting and one import can
-/// use up. So nobody has to look for a free number while the book is only half there.
-pub const SPARE: u64 = 1 << 30
-/// New numbers only go up. Where nobody knows any more how far they had come, they go on at the start of the next block of
-/// this size, above everything that is there. So a number that was given once never belongs to anything else, and the block
-/// that `next_id` is in tells whether two books were numbered alike, see `Book.counts_like`.
-const BLOCK: u64 = 1 << 32
-/// Whatever has a number from here on when a book is opened gets another one. So there is always room to count up.
-const TOP: u64 = LOOSE / 2
-
-@derive(Copy, Eq)
-pub enum Thing { List, Folder, Tag, Heading, Todo, Step, Comment, File }
-
-/// What got another number because its own was too high. `todo` is the one that a subtask, comment or file is
-/// in, by its number now, and 0 for everything else.
-@derive(Copy, Eq)
-pub struct Moved { pub kind: Thing, pub todo: u64 = 0, pub from: u64, pub to: u64 }
-
-/// While a book gets its numbers. New ones start at `first`, and none from `cut` on stays. `high`
-/// says whether there is one.
-struct Repair { first: u64, next: u64, cut: u64, high: bool, priv moved: Vec<Moved> = [] }
-
-fn block(n: u64) -> u64 { n / BLOCK }
-
-/// Decides which numbers stay and where new ones start. `top` is the highest in the book, and new ones for what had one too
-/// high start above `past`.
-fn Book.make_room(mut b: zonu.Book, top: u64, past: u64) -> Repair {
-    let all = if top < TOP { [] } else { b.numbers() }
-    let cut = TOP
-    loop {
-        let low = if top < cut { top } else { all.fold(INBOX, { (n: u64, id: u64) -> u64 => if id < cut { std.num.max(n, id) } else { n } }) }
-        let next = std.num.max(low + 1, if b.next_id < cut { b.next_id } else { 0 })
-        // Something else counted on from too high up. Where Zonu had been before that is lost.
-        if top >= cut || b.next_id >= cut { next = (block(std.num.max(next, past)) + 1) * BLOCK }
-        if next <= (if past == 0 { cut } else { LOOSE }) - SPARE {
-            b.next_id = next
-            return Repair { first: next, next, cut, high: top >= cut }
-        }
-        // Something stands right below. It takes a file made on purpose to come here at all, and one with something below
-        // every power of two to find no room in the end.
-        cut /= 2
-        if cut < BLOCK {
-            b.next_id = std.u64.MAX
-            return Repair { first: std.u64.MAX, next: std.u64.MAX, cut, high: false }
-        }
-    }
+/// New numbers start above every stored id, including those of subtasks and files.
+/// Leave exhaustion for the loader to quarantine.
+priv fn claim(id: u64, mut used: Set<u64>, mut next: u64) -> u64 {
+    if id != 0 && used.insert(id) { return id }
+    let fresh = next
+    if next < std.u64.MAX { next += 1 }
+    fresh
 }
 
-/// Whether `next` comes from the same counting. If not, the same thing can have different numbers in the two, but one number
-/// never means two things.
-pub fn Book.counts_like(b: zonu.Book, next: u64) -> bool { block(b.next_id) == block(next) }
-
-/// Goes on from `next`, so that no number is given a second time. If that is from another counting, a new one begins.
-pub fn Book.count_from(mut b: zonu.Book, next: u64) {
-    if next == 0 || next >= LOOSE { return }
-    let high = std.num.max(b.next_id, next)
-    b.next_id = if b.counts_like(next) { high } else { (block(high) + 1) * BLOCK }
-}
-
-/// Numbers everything in the order in which it stands, so that two books can be compared whatever numbers they have.
-pub fn Book.number_anew(mut b: zonu.Book) { let _ = b.put_right(Repair { first: INBOX + 1, next: INBOX + 1, cut: INBOX + 1, high: true }) }
-
-/// Every number in the book, those in a to-do included, but without those that belong to loose lists.
-pub fn Book.numbers(b: zonu.Book) -> Vec<u64> {
-    let all = [l.id for l in b.lists if !l.is_home()]
-    for f in b.folders { all.push(f.id) }
-    for t in b.tags { all.push(t.id) }
-    for h in b.headings { all.push(h.id) }
-    for t in b.todos { t.numbers(mut all) }
-    for x in b.trash.todos { x.todo.numbers(mut all) }
-    for x in b.templates.todos { x.todo.numbers(mut all) }
-    for x in b.trash.lists { x.it.numbers(mut all) }
-    for x in b.templates.lists { x.it.numbers(mut all) }
-    all
-}
-
-priv fn Todo.numbers(t: zonu.Todo, mut all: Vec<u64>) {
-    all.push(t.id)
-    for s in t.steps { all.push(s.id) }
-    for c in t.comments { all.push(c.id) }
-    for f in t.files { all.push(f.id) }
-}
-
-priv fn Whole.numbers(w: zonu.Whole, mut all: Vec<u64>) {
-    all.push(w.list.id)
-    for h in w.headings { all.push(h.id) }
-    for t in w.todos { t.numbers(mut all) }
-}
-
-/// Keeps the number if it can stay. Leave exhaustion for the loader to quarantine.
-priv fn claim(kind: Thing, todo: u64, id: u64, mut used: Set<u64>, mut r: Repair) -> u64 {
-    if id != 0 && id < r.cut && used.insert(id) { return id }
-    let to = r.next
-    if r.next < std.u64.MAX { r.next += 1 }
-    if id >= r.cut { r.moved.push(Moved { kind, todo, from: id, to }) }
-    to
-}
-
-/// Remembers the new number of a to-do that had one too high. If two had the same, no link says which one it means.
-priv fn follow(mut successors: Map<u64, u64>, old: u64, id: u64, r: Repair) {
-    if old >= r.cut { successors.insert(old, if successors.contains(old) { 0 } else { id }) }
-}
-
-/// A broken link must not pick up a newly assigned number.
-priv fn Todo.mend_next(mut t: zonu.Todo, successors: Map<u64, u64>, used: Set<u64>, r: Repair) {
-    if t.next == 0 { return }
-    t.next = successors.lookup(t.next) ?? (if t.next < r.cut && (t.next < r.first || used.contains(t.next)) { t.next } else { 0 })
-}
-
-fn Book.mend_ids(mut b: zonu.Book, move r: Repair) -> Vec<Moved> {
+fn Book.mend_ids(mut b: zonu.Book) {
+    let first_fresh = b.next_id
     let used = Set.with_capacity<u64>(b.lists.len() + b.folders.len() + b.todos.len())
     // Keep the first list or folder with each number as the home of its contents.
     // A list and a folder can share a damaged number, but their references are distinct.
     let lists = Map.new<u64, u64>()
     for l in mut b.lists {
         let old = l.id
-        // A second one with the number of the first is only extra.
-        if !l.is_home() { l.id = claim(.List, 0, old, mut used, mut r) } else if !used.insert(old) { l.id = claim(.List, 0, 0, mut used, mut r) }
+        l.id = claim(old, mut used, mut b.next_id)
         if !lists.contains(old) { lists.insert(old, l.id) }
     }
     let folders = Map.new<u64, u64>()
     for f in mut b.folders {
         let old = f.id
-        f.id = claim(.Folder, 0, old, mut used, mut r)
+        f.id = claim(old, mut used, mut b.next_id)
         if !folders.contains(old) { folders.insert(old, f.id) }
     }
     for l in mut b.lists {
@@ -134,31 +34,34 @@ fn Book.mend_ids(mut b: zonu.Book, move r: Repair) -> Vec<Moved> {
     b.order = [folders.lookup(id) ?? (lists.lookup(id) ?? 0) for id in b.order]
     let successors = Map.new<u64, u64>()
     for t in mut b.todos {
-        t.rehome(lists.lookup(t.list) ?? INBOX)
+        t.list = lists.lookup(t.list) ?? INBOX
         let old = t.id
-        t.id = claim(.Todo, 0, old, mut used, mut r)
+        t.id = claim(old, mut used, mut b.next_id)
         if old != t.id && old != 0 {
             // A collision with a list or folder still leaves a unique successor.
             // Two to-dos with this id make it unsafe to retract either of them.
-            let unique = (old >= r.cut || lists.contains(old) || folders.contains(old)) && !successors.contains(old)
+            let unique = (lists.contains(old) || folders.contains(old)) && !successors.contains(old)
             successors.insert(old, if unique { t.id } else { 0 })
         }
-        t.mend_inside(mut r)
+        t.mend_inside(first_fresh, mut b.next_id)
     }
-    b.mend_marks(lists, folders, mut successors, mut used, mut r)
-    b.next_id = r.next
-    move r.moved
+    if !successors.is_empty() {
+        for t in mut b.todos { t.next = successors.lookup(t.next) ?? t.next }
+    }
+    b.mend_marks(lists, folders, first_fresh, mut used)
 }
 
-priv fn Todo.mend_inside(mut t: zonu.Todo, mut r: Repair) {
+priv fn Todo.mend_inside(mut t: zonu.Todo, first_fresh: u64, mut next: u64) {
+    // A broken link must not pick up a newly assigned id.
+    if t.next >= first_fresh { t.next = 0 }
     // Repeating to-dos can share children, but not within one occurrence.
     let children = Set.new<u64>()
     for s in mut t.steps {
-        s.id = claim(.Step, t.id, s.id, mut children, mut r)
+        s.id = claim(s.id, mut children, mut next)
         if !s.done { s.canceled = .None }
     }
-    for c in mut t.comments { c.id = claim(.Comment, t.id, c.id, mut children, mut r) }
-    for f in mut t.files { f.id = claim(.File, t.id, f.id, mut children, mut r) }
+    for c in mut t.comments { c.id = claim(c.id, mut children, mut next) }
+    for f in mut t.files { f.id = claim(f.id, mut children, mut next) }
     if t.done_at is .None { t.set_state(.Open) }
     if t.repeat is .None { t.rule = .None }
 }
@@ -169,27 +72,23 @@ priv fn List.mend_inside(mut l: zonu.List) {
 }
 
 /// Returns the numbers that its headings had, with those they have now.
-priv fn Whole.mend_whole(mut w: zonu.Whole, tags: Map<u64, u64>, folders: Map<u64, u64>, mut successors: Map<u64, u64>, mut used: Set<u64>, mut r: Repair) -> Map<u64, u64> {
-    let id = claim(.List, 0, w.list.id, mut used, mut r)
+priv fn Whole.mend_whole(mut w: zonu.Whole, tags: Map<u64, u64>, folders: Map<u64, u64>, first_fresh: u64, mut used: Set<u64>, mut next: u64) -> Map<u64, u64> {
+    let id = claim(w.list.id, mut used, mut next)
     w.list.id = id
-    // Only the book itself has loose lists.
-    w.list.loose = .None
     if w.list.folder != 0 { w.list.folder = folders.lookup(w.list.folder) ?? 0 }
     w.list.mend_inside()
     mend_tags(mut w.list.tags, tags)
     let inside = Map.new<u64, u64>()
     for h in mut w.headings {
         let old = h.id
-        h.id = claim(.Heading, 0, old, mut used, mut r)
+        h.id = claim(old, mut used, mut next)
         h.list = id
         if !inside.contains(old) { inside.insert(old, h.id) }
     }
     for t in mut w.todos {
-        let old = t.id
-        t.id = claim(.Todo, 0, old, mut used, mut r)
-        follow(mut successors, old, t.id, r)
+        t.id = claim(t.id, mut used, mut next)
         t.list = id
-        t.mend_inside(mut r)
+        t.mend_inside(first_fresh, mut next)
         mend_tags(mut t.tags, tags)
         if t.heading is .Some(h) { t.heading = inside.lookup(h) }
     }
@@ -198,11 +97,11 @@ priv fn Whole.mend_whole(mut w: zonu.Whole, tags: Map<u64, u64>, folders: Map<u6
 
 /// Tags, headings, templates, the Trash and the order of Today: everything that 0.3.0 didn't have yet. Its to-dos and
 /// lists have their numbers already and keep them.
-priv fn Book.mend_marks(mut b: zonu.Book, lists: Map<u64, u64>, folders: Map<u64, u64>, mut successors: Map<u64, u64>, mut used: Set<u64>, mut r: Repair) {
+priv fn Book.mend_marks(mut b: zonu.Book, lists: Map<u64, u64>, folders: Map<u64, u64>, first_fresh: u64, mut used: Set<u64>) {
     let tags = Map.new<u64, u64>()
     for t in mut b.tags {
         let old = t.id
-        t.id = claim(.Tag, 0, old, mut used, mut r)
+        t.id = claim(old, mut used, mut b.next_id)
         if !tags.contains(old) { tags.insert(old, t.id) }
     }
     for t in mut b.tags { if t.parent is .Some(p) { t.parent = tags.lookup(p) } }
@@ -217,7 +116,7 @@ priv fn Book.mend_marks(mut b: zonu.Book, lists: Map<u64, u64>, folders: Map<u64
     let headings = Map.new<u64, u64>()
     for h in mut b.headings {
         let old = h.id
-        h.id = claim(.Heading, 0, old, mut used, mut r)
+        h.id = claim(old, mut used, mut b.next_id)
         h.list = lists.lookup(h.list) ?? INBOX
         homes.insert(h.id, h.list)
         if !headings.contains(old) { headings.insert(old, h.id) }
@@ -233,13 +132,13 @@ priv fn Book.mend_marks(mut b: zonu.Book, lists: Map<u64, u64>, folders: Map<u64
     let gone = Map.new<u64, u64>()
     for x in mut b.templates.lists {
         let old = x.it.list.id
-        let _ = x.it.mend_whole(tags, folders, mut successors, mut used, mut r)
+        let _ = x.it.mend_whole(tags, folders, first_fresh, mut used, mut b.next_id)
         if !projects.contains(old) { projects.insert(old, x.it.list.id) }
     }
     for x in mut b.trash.lists {
         let old = x.it.list.id
         // A single to-do in the Trash, or a template, can stand under a heading that went with its list.
-        for (from, to) in x.it.mend_whole(tags, folders, mut successors, mut used, mut r).entries() {
+        for (from, to) in x.it.mend_whole(tags, folders, first_fresh, mut used, mut b.next_id).entries() {
             homes.insert(to, x.it.list.id)
             if !headings.contains(from) { headings.insert(from, to) }
         }
@@ -247,11 +146,11 @@ priv fn Book.mend_marks(mut b: zonu.Book, lists: Map<u64, u64>, folders: Map<u64
     }
     for x in mut b.templates.todos {
         let old = x.todo.id
-        x.todo.id = claim(.Todo, 0, old, mut used, mut r)
+        x.todo.id = claim(old, mut used, mut b.next_id)
         if !templates.contains(old) { templates.insert(old, x.todo.id) }
         // Its list can be in the Trash and come back. If it is gone for good, the copies go to the Inbox.
         x.todo.list = lists.lookup(x.todo.list) ?? (gone.lookup(x.todo.list) ?? INBOX)
-        x.todo.mend_inside(mut r)
+        x.todo.mend_inside(first_fresh, mut b.next_id)
         mend_tags(mut x.todo.tags, tags)
         x.todo.mend_heading(headings, homes)
     }
@@ -267,30 +166,14 @@ priv fn Book.mend_marks(mut b: zonu.Book, lists: Map<u64, u64>, folders: Map<u64
     }
     for x in mut b.templates.todos { if x.todo.template is .Some(id) { x.todo.template = templates.lookup(id) } }
     for x in mut b.trash.todos {
-        let old = x.todo.id
-        x.todo.id = claim(.Todo, 0, old, mut used, mut r)
-        follow(mut successors, old, x.todo.id, r)
+        x.todo.id = claim(x.todo.id, mut used, mut b.next_id)
         x.todo.list = lists.lookup(x.todo.list) ?? (gone.lookup(x.todo.list) ?? 0)
-        x.todo.mend_inside(mut r)
+        x.todo.mend_inside(first_fresh, mut b.next_id)
         mend_tags(mut x.todo.tags, tags)
         x.todo.mend_heading(headings, homes)
         if x.todo.template is .Some(id) { x.todo.template = templates.lookup(id) }
     }
-    // A deleted row can still be named in Today or by its predecessor. Don't let a row that just
-    // took its number inherit either link. Reopening the predecessor could delete the wrong to-do.
-    if !r.moved.is_empty() {
-        let taken = zonu.set_of([m.to for m in r.moved if m.kind is .Todo | .List])
-        b.today.retain { id => id >= r.cut || !taken.contains(id) }
-        for id in taken.items_view() { if id < r.cut { successors.insert(id, 0) } }
-    }
-    // What was completed can have its next one in the Trash, or the other way round.
-    for t in mut b.todos { t.mend_next(successors, used, r) }
-    for x in mut b.trash.todos { x.todo.mend_next(successors, used, r) }
-    for x in mut b.templates.todos { x.todo.mend_next(successors, used, r) }
-    for x in mut b.trash.lists { for t in mut x.it.todos { t.mend_next(successors, used, r) } }
-    for x in mut b.templates.lists { for t in mut x.it.todos { t.mend_next(successors, used, r) } }
     if b.today.is_empty() { return }
-    for id in mut b.today { if id >= r.cut { id = successors.lookup(id) ?? (lists.lookup(id) ?? 0) } }
     let here = zonu.set_of([t.id for t in b.todos])
     for l in b.lists { here.insert(l.id) }
     b.today.retain { id => here.remove(id) }

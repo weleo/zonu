@@ -127,30 +127,11 @@ A `rule` never stands without a `repeat`, which holds the nearest plain rule for
 | `sets` | What the day of the rule is: `{"Deadline":{"early":3}}`, with the start that many days before, or `"Start"` |
 | `paused`, `moved` | No new ones for now. The day by the rule, if just this one was moved |
 
-A **loose list** (`loose: "Yes"`) has the number 2^52 plus that of its folder, so 2^52 itself outside all folders. There is
-therefore one such list for each place, whoever makes it and wherever. `Book.loose_list` finds or makes it. A file from before may
-have ordinary numbers there, or two for one place: `Book.mend` gives them the right number and takes along to-dos, headings,
-templates, the Trash and the order.
+There is only one **loose list** (`loose: "Yes"`) for each place, that is one for each folder and one outside all of them.
+`Book.loose_list` finds or makes it, and `Book.mend` puts what is in a second one into the first. Its number is one like any other.
 
-**Everything else is numbered below 2^52, and new numbers only go up.** A number that was given once is never given to anything else, also
-after an import, an undo or a restore. But 0.3.0 can go higher: it opens such a file, drops `loose`, and counts on from the highest
-number it finds. It doesn't offer a backup that has one of these numbers. When this version opens a book in which something other than a
-loose list has a number from 2^51 on:
-
-- Only that gets another number: the next one after a jump. The jump goes to the next multiple of 2^32 above everything that stays,
-  because 0.3.0 leaves no trace of how far the numbers had come before. If something also stands within 2^30 below 2^51, the same
-  goes for everything from 2^50 on, and so forth.
-- Every link follows: in Today, the Trash, templates, both orders, headings, tags, subtasks and `next`. A repeating to-do that
-  nobody had touched still counts as untouched (`made`).
-- A list that lost its `loose` is an ordinary project from then on.
-- `Book.repair` returns the old and new numbers, and sync changes its own with them ([sync.md](sync.md#from-todays-zonujson)).
-
-`next_id` is always above every other number. A backup from before such a jump gets numbers above those of the book it replaces, so the same
-to-do can have different numbers in two backups, but one number never means two to-dos. After restoring one from another counting
-`next_id` jumps again. `Book.counts_like` tells by that whether two books were numbered alike.
-
-What is outside the book doesn't follow: a `zonu:///` link or a script with the number of something that got another one finds
-nothing any more. A reminder of a repeating one that was put off on this Mac comes at its usual time, or at once if that is over.
+New numbers only go up. Restoring a backup keeps `next_id` at least as high as in the book it replaces, so a number that was given
+once doesn't come to mean something else.
 
 The definition is `Book` in [core/model.blood](../core/model.blood).
 
@@ -295,6 +276,7 @@ On pages without an add bar, including search results, Logbook and Trash, Zonu o
 - A monthly or yearly repeat starts over from the date in the text. A series on the 31st that is due on 28 February when it is copied stays on the 28th.
 - Pasting into a list or checklist takes up to 100 nonblank lines, each up to 10,000 bytes. Zonu says when it left something out.
 - In a blank subtask or a paste of several lines, bullets, numbers and boxes work as above. Dates stay as text.
+- Marked subtasks are copied and cut as lines with a box. A canceled one goes out as open, as there is no box for it.
 - In a title, the first nonblank line goes into the title. The remaining lines go at the end of the note, with Markdown intact.
 
 Text carries title, due date, repeat, subtasks, note and whether it is done. Start days, stars, reminders, comments, files, lists and folders are **not** in it,

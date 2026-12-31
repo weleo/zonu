@@ -6,21 +6,9 @@ pub fn Book.loose_id(b: zonu.Book, folder: u64) -> Option<u64> {
     .None
 }
 
-/// Numbers from here on belong to loose lists, and no other ever does. JavaScript and other readers of JSON keep whole
-/// numbers exactly up to 2^53, so the highest one still fits.
-pub const LOOSE: u64 = 1 << 52
-
-/// The number of the loose list of a folder, or of the one outside all folders for 0. It follows from the folder, so there
-/// can't be two for the same place. Sync derives its ID in the same way, see `Replica.seat_loose`. Only a file can have a
-/// folder with a number from `LOOSE` on, and `Book.mend` replaces it.
-pub fn loose_number(folder: u64) -> u64 { LOOSE + if folder < LOOSE { folder } else { 0 } }
-
-/// Whether it is a loose list under the number that follows from its folder.
-fn List.is_home(l: zonu.List) -> bool { l.loose.is_some() && l.id == loose_number(l.folder) }
-
 pub fn Book.loose_list(mut b: zonu.Book, folder: u64, lang: zonu.Lang) -> u64 {
     if b.loose_id(folder) is .Some(id) { return id }
-    let id = loose_number(folder)
+    let id = b.fresh_id()
     b.lists.push(zonu.List { id, folder, name: lang.no_project(), loose: .Some(.Yes) })
     id
 }
@@ -50,51 +38,28 @@ fn Todo.rehome(mut t: zonu.Todo, list: u64) {
     if as_made { t.made = t.imprint() }
 }
 
-/// Which to-dos nobody has changed since another made them, those in the Trash after those in the book.
-fn Book.as_made(b: zonu.Book) -> Vec<bool> {
-    let out = [t.is_as_made() for t in b.todos]
-    for x in b.trash.todos { out.push(x.todo.is_as_made()) }
-    for x in b.trash.lists { for t in x.it.todos { out.push(t.is_as_made()) } }
-    out
-}
-
-/// New numbers for their lists, headings and tags are no change to them either. This needs the order of `as_made`.
-fn Book.keep_made(mut b: zonu.Book, was: [bool]) {
-    let n: u64 = 0
-    for t in mut b.todos { if was[n] { t.made = t.imprint() }; n += 1 }
-    for x in mut b.trash.todos { if was[n] { x.todo.made = x.todo.imprint() }; n += 1 }
-    for x in mut b.trash.lists { for t in mut x.it.todos { if was[n] { t.made = t.imprint() }; n += 1 } }
-}
-
-/// Leaves one loose list for each folder that has any, under the number that follows from the folder. What was in others
-/// goes there. Until now they had ordinary numbers, and two devices could each make one.
 fn Book.mend_loose(mut b: zonu.Book) {
-    let homes = Set.new<u64>()
+    let first = Map.new<u64, u64>()
+    let twins = Map.new<u64, u64>()
     for l in mut b.lists {
         if l.id == INBOX { l.loose = .None; l.folder = 0 }
-        if l.loose.is_some() && l.id == loose_number(l.folder) { homes.insert(l.folder) }
+        if l.loose.is_none() { continue }
+        if first.lookup(l.folder) is .Some(id) { twins.insert(l.id, id) }
+        else { first.insert(l.folder, l.id) }
     }
-    let to = Map.new<u64, u64>()
-    for l in mut b.lists {
-        let n = loose_number(l.folder)
-        if l.loose.is_none() || l.id == n { continue }
-        to.insert(l.id, n)
-        if homes.insert(l.folder) { l.id = n }
-    }
-    if !to.is_empty() {
-        for t in mut b.todos { t.rehome(to.lookup(t.list) ?? t.list) }
-        for h in mut b.headings { h.list = to.lookup(h.list) ?? h.list }
-        for x in mut b.trash.todos { x.todo.rehome(to.lookup(x.todo.list) ?? x.todo.list) }
-        for x in mut b.templates.todos { x.todo.rehome(to.lookup(x.todo.list) ?? x.todo.list) }
-        for id in mut b.order { id = to.lookup(id) ?? id }
-        b.today.retain { id => !to.contains(id) }
-        // Keep any extra data on a duplicate as a regular project.
+    if !twins.is_empty() {
+        for t in mut b.todos { t.rehome(twins.lookup(t.list) ?? t.list) }
+        for h in mut b.headings { h.list = twins.lookup(h.list) ?? h.list }
+        for x in mut b.trash.todos { x.todo.rehome(twins.lookup(x.todo.list) ?? x.todo.list) }
+        for x in mut b.templates.todos { x.todo.rehome(twins.lookup(x.todo.list) ?? x.todo.list) }
+        b.today.retain { id => !twins.contains(id) }
+        // Keep any extra data on a damaged duplicate as a regular project.
         for l in mut b.lists {
-            if to.contains(l.id) && l != (zonu.List { id: l.id, name: l.name.clone(), folder: l.folder, loose: .Some(.Yes) }) {
+            if twins.contains(l.id) && l != (zonu.List { id: l.id, name: l.name.clone(), folder: l.folder, loose: .Some(.Yes) }) {
                 l.loose = .None
             }
         }
-        b.lists.retain { l => l.loose.is_none() || !to.contains(l.id) }
+        b.lists.retain { l => l.loose.is_none() || !twins.contains(l.id) }
     }
     // mend_ids sent orphans to the Inbox. A saved start still tells us that they had left it.
     for i in 0..b.todos.len() {
