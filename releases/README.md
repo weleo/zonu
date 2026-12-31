@@ -203,10 +203,11 @@ on failure. Retry the same command to reuse verified assets. It never replaces o
 are not copied retroactively.
 
 An upload that breaks off can leave an empty or partial asset that keeps the name. The next try removes it, but only
-under that exact name, only if the account signed into `gh` uploaded it, and only if GitHub gives its state as `starter`,
-[an upload that never finished](https://docs.github.com/en/rest/releases/assets#upload-a-release-asset), or if it is
-shorter than our file and all its bytes are the beginning of it. Anything else stays: the command says what it found and
-stops. Then look at the asset by hand.
+under that exact name, only if the account signed into `gh` uploaded it, and only if it is shorter than our file and
+either empty or byte for byte the beginning of it. One that GitHub calls `starter`,
+[an upload that never finished](https://docs.github.com/en/rest/releases/assets#upload-a-release-asset), must also be
+unchanged for ten minutes. Right before removing it, the command reads it again and stops if anything changed.
+Anything else stays: the command says what it found and stops. Then wait or look at the asset by hand, as it says.
 
 Plan another storage release before reaching
 [GitHub’s 1,000 assets per release](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#storage-and-bandwidth-quotas).

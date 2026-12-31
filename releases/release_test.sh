@@ -48,24 +48,32 @@ tool gh <<'END'
   [ ! -f "$W/api_down" ] || { echo "gh: HTTP 502" >&2; exit 1; }
   # Its number is its checksum's first digits, as a decimal.
   number() { echo $((16#$(basename "$1" | cut -c 1-8))); }
+  about() { # FILE
+    state=uploaded; sum=sha256:$(shasum -a 256 "$1" | cut -d ' ' -f 1)
+    case $1 in "$W"/starter/*) state=starter; sum= ;; esac
+    [ ! -f "$W/no_digest" ] || sum=
+    jq -nc --arg name "${1##*/}" --arg state "$state" --arg sum "$sum" --arg who "$(cat "$W/uploader" 2>/dev/null || echo us)" \
+      --argjson id "$(number "$1")" --argjson size "$(stat -f %z "$1")" --argjson age "$(cat "$W/age" 2>/dev/null || echo 3600)" \
+      '{id: $id, name: $name, state: $state, size: $size, digest: (if $sum == "" then null else $sum end), uploader: {login: $who},
+        updated_at: ($now - $age | todate)}' --argjson now "$(cat "$W/clock" 2>/dev/null || date +%s | tee "$W/clock")"
+  }
   case "$method $path" in
     "GET user") echo '{"login":"us"}' | jq -r "$how" ;;
     "GET repos/weleo/zonu/releases/tags/zonu-files") echo '{"id":7}' | jq -r "$how" ;;
     "GET repos/weleo/zonu/releases/7/assets"*)
       for file in "$W"/github/* "$W"/starter/*; do
-        [ -f "$file" ] || continue
-        state=uploaded; sum=sha256:$(shasum -a 256 "$file" | cut -d ' ' -f 1)
-        case $file in "$W"/starter/*) state=starter; sum= ;; esac
-        [ ! -f "$W/no_digest" ] || sum=
-        jq -nc --arg name "${file##*/}" --arg state "$state" --arg sum "$sum" --arg who "$(cat "$W/uploader" 2>/dev/null || echo us)" \
-          --argjson id "$(number "$file")" --argjson size "$(stat -f %z "$file")" \
-          '{id: $id, name: $name, state: $state, size: $size, digest: (if $sum == "" then null else $sum end), uploader: {login: $who}}'
+        [ ! -f "$file" ] || about "$file"
       done | jq -s . | jq -rc "$how" ;;
     *" repos/weleo/zonu/releases/assets/"*)
       for file in "$W"/github/* "$W"/starter/*; do
         [ -f "$file" ] && [ "$(number "$file")" = "${path##*/}" ] || continue
         case $method in
-          GET) [ -n "$raw" ] || exit 1; if [ -f "$W/cut_short" ]; then head -c 1 "$file"; else cat "$file"; fi ;;
+          GET)
+            if [ -z "$raw" ]; then
+              # An upload that was still under way after all.
+              if [ -f "$W/finishes" ]; then mv "$W/finishes" "$W/github/${file##*/}"; rm "$file"; file=$W/github/${file##*/}; fi
+              about "$file" | jq -rc "$how"
+            elif [ -f "$W/cut_short" ]; then head -c 1 "$file"; else cat "$file"; fi ;;
           DELETE) echo "${file##*/}" >> "$W/deleted"; rm "$file" ;;
         esac
         exit
@@ -79,6 +87,7 @@ tool gh <<'END'
 file=$W/github/${4##*/}
 [ ! -e "$file" ] && [ ! -e "$W/starter/${4##*/}" ] && [ ! -f "$W/refuse-${4##*.}" ] || exit 1
 if [ -f "$W/fail_starter" ]; then mkdir -p "$W/starter"; : > "$W/starter/${4##*/}"; exit 1; fi
+if [ -f "$W/fail_empty" ]; then : > "$file"; exit 1; fi
 if [ -f "$W/fail_partial" ]; then head -c 3 "$4" > "$file"; exit 1; fi
 cp "$4" "$file" || exit 1
 if [ -f "$W/damage" ]; then echo damaged > "$file"; fi
@@ -497,12 +506,12 @@ try_asset_partial() {
   mkdir -p "$W/github" "$HOME/.zonu-releases" "$W/files"
   touch "$HOME/.zonu-releases/github"; lock
   echo a disk image > "$W/files/test.dmg"
-  local sum=$(sum_of "$W/files/test.dmg") file fault size=13
+  local sum=$(sum_of "$W/files/test.dmg") file half fault size=13
   file=$W/github/$sum.dmg
   jq -n --arg d "$sum" '{version:"1",url:"https://site.test/test.dmg",sizeBytes:13,sha256:$d}' > "$W/entry"
   store_it() { save_assets "$W/entry" "$W/files" "$W" > "$W/log" 2>&1; }
   gone() { same "removed ($1)" "$(cat "$W/deleted" 2>/dev/null)" "$2"; rm -f "$W/deleted"; }
-  for fault in fail_starter fail_partial; do
+  for fault in fail_starter fail_empty fail_partial; do
     touch "$W/$fault"; no "$fault" store_it; rm "$W/$fault"
     yes "retry after $fault" store_it
     gone $fault "$sum.dmg"
@@ -522,6 +531,16 @@ try_asset_partial() {
   echo them > "$W/uploader"; stays "somebody else's" "Nothing was removed"; rm "$W/uploader"
   touch "$W/cut_short"; stays "can't be read whole" "Nothing was removed"; rm "$W/cut_short"
   touch "$W/api_down"; stays "GitHub doesn't say" "Nothing was removed"; rm "$W/api_down"
+  # "starter" alone proves nothing: it may be all there, belong to something else, or still be on its way.
+  rm "$file"; half=$W/starter/$sum.dmg
+  cp "$W/files/test.dmg" "$half"; stays "unfinished, but as long as ours" "Nothing was removed"
+  printf 'b d' > "$half"; stays "unfinished, with other bytes" "Nothing was removed"
+  : > "$half"; echo 60 > "$W/age"; stays "unfinished, but new" "Nothing was removed"; rm "$W/age"
+  cp "$W/files/test.dmg" "$W/finishes"; stays "finished meanwhile" "Nothing was removed"
+  yes "is complete" cmp "$W/files/test.dmg" "$file"
+  yes "uses what finished" store_it; gone finished ""
+  rm "$file"; printf 'a d' > "$half"; yes "unfinished beginning of ours" store_it; gone half "$sum.dmg"
+  printf 'a d' > "$file"
   no "a download never removes" asset "$W/out" $size "$sum" dmg; gone download ""
   yes "after all that" store_it; gone partial "$sum.dmg"
 }
