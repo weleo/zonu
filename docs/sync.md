@@ -1037,15 +1037,17 @@ clicks and Return don't count until a double click would be over. So neither a d
 agrees to anything.
 
 **Nobody waits for ever.** After five seconds the page says that this takes longer than usual, and somebody can stop waiting.
-That takes nothing back, and the page says that it may still be completed. What comes of it is shown when it is known.
+That takes nothing back, and the page names what may still finish. Until its answer is there, it offers nothing that goes
+against it: no leaving, no deleting, no new number and no joining. A question about "this number" also closes when this Mac
+has another one by then.
 
 The code holds only the 28 characters, in capitals and without spaces, and no web address, so that a camera app can't send
 the number to a website or into its history. They fit into 25 × 25 squares with error correction level Q, which stands a
 quarter of them being unreadable. The camera goes on only after **Scan**, and off as soon as a number is read. It runs only
 while its step is on the screen: not once the step, the tab or the settings are left, and not while Zonu is hidden. This is
-found out anew in each turn, and the library also stops it by itself when Zonu is hidden or quits or the window closes. If
-another app or the system takes the camera away, scanning stops too. It only starts again when somebody wants it to. Its
-picture is never kept.
+found out anew in each turn, before any dialog opens. The library also stops it by itself when Zonu is hidden or quits, the
+window closes, the Mac goes to sleep or another user takes over. If another app or the system takes the camera away, scanning
+stops too. It only starts again when somebody wants it to. Its picture is never kept.
 
 The number is hidden in the settings until asked for. A copied number stays on this Mac, asks clipboard managers not to keep
 it, and is cleared after a minute if it is still there. Nothing is copied out of the field a number is typed into. That field
@@ -1055,9 +1057,9 @@ or hear 28 characters to check them, and dots would make that harder.
 **Save** writes a text file with the number, the date and what it is for, readable only for this user and on the drive before
 it counts as saved. It is always a new file that takes the place of an older one. So it never has the permissions of that one
 and never follows a link. A folder can also give others access to every file in it, whatever the mode of the file (an access
-control list). Zonu takes that off the new file before anything is written, and looks whether it is gone. If it isn't,
-nothing is saved, and the page says so. A drive that knows no owners, like many USB sticks, can't keep others out. **Print**
-puts the number and the code on one page.
+control list). macOS is told not to hand that on when the file is made, so there is no moment in which others could open it.
+Zonu still looks before anything is written. If others could read it, nothing is saved, and the page says so. A drive that
+knows no owners, like many USB sticks, can't keep others out. **Print** puts the number and the code on one page.
 
 **Leaving** has two buttons, each with a question before it. *Turn off on this device* forgets the number and the sync file
 and keeps the to-dos. *Delete from the server* also removes the book there, for good: the number can't be used again. The
@@ -1091,26 +1093,33 @@ order, and the page takes nothing else for an answer. It also drops what was sai
 runner has to count where it says things, not where they arrive. A book that was deleted stays deleted on the page, whatever
 a step from before still says, until there is another number.
 
-**`Join` and `Decide` say for which `book` they were given.** `Pane.book` goes up with each backup that is restored. What
-still waits in `App.sync.orders` is dropped by itself then. For what is already taken, the runner compares the two on the
-thread of the window, right before the first step.
+**`Create`, `Join` and `Decide` say for which `book` they were given.** `Pane.book` goes up with each backup that is
+restored. What still waits in `App.sync.orders` is dropped by itself then. For what is already taken, the runner compares the
+two on the thread of the window, right before the first step.
 
 | Order | What to do | News that end it |
 | --- | --- | --- |
 | (at the start) | Read the Keychain | `Off`, `Running`, `Step` or `Locked` |
-| `Create` | Put the number into the Keychain, only then begin with an empty book on the server. An old number stays until the new one is kept | `Running` or `Step`, or `Unkept` if it wasn't kept |
+| `Create` | If `book` is another one by now, don't. Put the number into the Keychain, only then begin with an empty book on the server. An old number stays until the new one is kept | `Running` or `Step`, or `Unkept` if it wasn't kept or not begun |
 | `Look` | Ask what is under the number. Keep and write nothing. No book is one whose epoch is all zeros | `Nothing`, `Found` or `Unasked` |
 | `Join` | Put the number into the Keychain, then join. If `book` is another one by now, don't, as somebody agreed for the one before | `Running`, `Step` or `Unkept` |
 | `Recall` | Read the Keychain | `Recalled` |
 | `Retry` | Whatever helps with what is the matter, see below | `Step`, `Running`, `Off` or `Locked` |
 | `Decide` | Pass the `Choice` to the engine, but only if it is still about the `Problem` and the `book` in the order | `Step`, of the new problem if it is another |
-| `Leave` | Stop, delete the sync file, then the number | `Left` or `Unleft` |
-| `Erase` | Delete the book on the server, then as `Leave` | `Left` or `Unleft` |
-| `Keep` | Write a backup of the to-dos, then as `Leave` | `Left` or `Unleft` |
+| `Leave` | If `number` is another one by now, don't. Stop, delete the sync file, then the number | `Left` or `Unleft` |
+| `Erase` | If `number` is another one by now, don't. Delete the book on the server, then as `Leave` | `Left` or `Unleft` |
+| `Keep` | If `number` is another one by now, don't. Write a backup of the to-dos, then as `Leave` | `Left` or `Unleft` |
 
 After every step of the engine, `Step` says how things stand, and when the answer came, in local seconds. From that the page
 tells when it goes on after a 429. `status_of` turns each step into one status on the page. Where that says that Zonu tries
 again by itself, `is_passing` is true, and the runner has to.
+
+**`Leave`, `Erase` and `Keep` say for which `number` they were given.** `Pane.number` goes up when this Mac gets another
+number or has none any more. The runner compares it in the same way, after the page has heard everything from before.
+
+**`Create`, `Join`, `Leave`, `Erase` and `Keep` always have to end.** Nothing else can be done here until then, so the runner
+has to give up at some point and say `Unkept` or `Unleft`. `Step.On` only says that the engine is still at it. It ends
+neither a `Retry` nor a `Decide`, so another step has to follow.
 
 What **Try again** means, and so `Retry`:
 
@@ -1154,6 +1163,7 @@ A proposal. What the page of sync says is in `core/sync_words.blood`, and the ma
 | Nothing found | Nothing under this number yet. Check the number, or start on your first device. Nothing was made or changed. | Unter dieser Nummer ist noch nichts. Prüfe die Nummer, oder fang auf deinem ersten Gerät an. Es wurde nichts angelegt oder geändert. |
 | Typing mistake | One character is wrong or two are swapped. Compare it with your number once more. | Ein Zeichen ist falsch oder zwei sind vertauscht. Vergleiche es nochmals mit deiner Nummer. |
 | Joining | This Mac has 42 to-dos, the other devices have 120. Zonu keeps them all. | Auf diesem Mac sind 42 To-dos, auf den anderen Geräten 120. Zonu behält alle. |
+| Joining, what is there twice | To-dos that are exactly the same on both sides become one. Others that only look alike stay separate. | To-dos, die auf beiden Seiten genau gleich sind, werden zu einem. Andere, die nur ähnlich sind, bleiben getrennt. |
 | Joining, nothing there yet | There are no to-dos under this number yet. This Mac has 42 to-dos. If you join, they are encrypted and uploaded under this number, and every device that has it gets them. | Unter dieser Nummer sind noch keine To-dos. Auf diesem Mac: 42 To-dos. Wenn du verbindest, werden sie verschlüsselt unter dieser Nummer hochgeladen, und jedes Gerät mit ihr bekommt sie. |
 | Change refused | Since then nothing is sent from this Mac. You can try again, but the server may refuse it again. Nothing is lost either way: your changes stay here, whatever you choose. | Seither wird von diesem Mac nichts mehr gesendet. Du kannst es nochmals versuchen, doch vielleicht lehnt der Server wieder ab. So oder so geht nichts verloren: Deine Änderungen bleiben hier, was immer du wählst. |
 | Restore | This changes your other devices too. What they add later still arrives. | Das ändert auch deine anderen Geräte. Was dort noch dazukommt, trifft trotzdem ein. |
@@ -1162,6 +1172,7 @@ A proposal. What the page of sync says is in `core/sync_words.blood`, and the ma
 | The question before sending | 3 new, 1 changed and 42 deleted here: your other devices get all of that. What was deleted disappears there too, and sync can’t bring it back. | 3 neu, 1 geändert und 42 gelöscht: Deine anderen Geräte übernehmen das alles. Was hier gelöscht wurde, verschwindet auch dort, und Sync kann es nicht zurückholen. |
 | The question before getting back | Nothing on this Mac is deleted. What your other devices still have comes back, also what was deleted here. Some to-dos may be there twice afterwards. | Auf diesem Mac wird nichts gelöscht. Was deine anderen Geräte noch haben, kommt zurück, auch was hier gelöscht wurde. Einzelne To-dos sind danach vielleicht doppelt da. |
 | A long wait | This is taking longer than usual. Even if you don’t wait, it may still be completed. | Das dauert länger als sonst. Auch wenn du nicht wartest, kann es noch zu Ende gehen. |
+| No longer waiting | Turning off on this Mac may still finish. You can go on here once Zonu knows. | Das Ausschalten auf diesem Mac läuft vielleicht noch. Hier geht es weiter, sobald Zonu mehr weiss. |
 | The same, after a crash | Changes from your other devices were just arriving. Please check afterwards whether everything is as you left it. | Gerade kamen Änderungen von deinen anderen Geräten an. Schau danach bitte nach, ob alles so ist, wie du es gelassen hast. |
 | Lost sync file | Zonu has to compare this Mac with your other devices again. Some to-dos may be there twice, and deleted ones may come back. | Zonu muss diesen Mac neu mit deinen anderen Geräten abgleichen. Einzelne To-dos können doppelt da sein, gelöschte können zurückkommen. |
 | Book full | Syncing isn't complete: there is no room left, and changes are still waiting. Deleting to-dos doesn't help, starting over with a new number does. | Die Synchronisierung ist nicht vollständig: Der Platz ist voll, und Änderungen warten noch. To-dos zu löschen hilft nicht, ein Neuanfang mit neuer Nummer schon. |
