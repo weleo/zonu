@@ -1,9 +1,9 @@
 /// Quick Add: the small bar that opens over any app. It adds a to-do, or finds one.
 namespace zonu
 
-/// What is unfolded under the bar.
+/// What is unfolded under the bar: the lists, the days for the deadline, or when to do it.
 @derive(Copy, Eq, Show)
-pub enum Drop { None, Lists, Days }
+pub enum Drop { None, Lists, Days, When }
 
 /// Where the bar goes: its left edge and its top edge, counted from the bottom of the screen the way
 /// macOS does, and its width.
@@ -12,6 +12,9 @@ pub struct BarSpot {
     pub x: f32
     pub top: f32
     pub wide: f32
+    /// The part of the screen it may stand on: its lower edge and its height.
+    pub low: f32 = 0.0
+    pub tall: f32 = 900.0
 }
 
 @derive(Eq)
@@ -34,7 +37,7 @@ pub struct Bar {
     pub at: u64 = 0
     /// The to-dos that were found, best first.
     pub hits: Vec<u64> = []
-    /// How far the lines are scrolled.
+    /// How far the lines are scrolled, in lines.
     pub roll: f32 = 0.0
 }
 
@@ -50,23 +53,24 @@ pub enum BarAct {
     Star
     Drop { to: zonu.Drop }
     Step { down: bool }
-    Roll { dy: f32 }
+    Roll { by: f32 }
     Pick { at: u64 }
     Enter
     Escape
+    /// The panel was dragged there.
+    Moved { spot: zonu.BarSpot }
+    /// The note, the checklist and the other keys. See core/entry.blood.
+    Entry { act: zonu.EntryAct }
 }
 
-pub const BAR_W: f32 = 766.0
-pub const BAR_H: f32 = 66.0
-/// What is unfolded has a heading, then its lines.
-pub const BAR_HEAD: f32 = 30.0
-pub const BAR_LINE: f32 = 46.0
 const LINES_SHOWN: u64 = 8
 const MOST_HITS: u64 = 50
-/// With more lines than that, half of the next one shows.
-const BAR_PEEK: f32 = 23.0
 
 pub fn bar_field() -> ui.Id { ui.key("quick").child("bar").child("type").child("field") }
+/// What scrolls between the bar and its foot: the note and the checklist.
+pub fn entry_body() -> ui.Id { ui.key("quick").child("more") }
+pub fn entry_paper() -> ui.Id { entry_body().child("paper").child("note") }
+pub fn entry_step(id: u64) -> ui.Id { entry_body().child("steps").child("step").index(id) }
 
 /// The commands a "/st" at the end of the text may become.
 pub fn App.bar_hints(a: zonu.App) -> Vec<zonu.search.Hint> { if a.bar.find { zonu.search.suggest(a.lang, a.bar.text) } else { [] } }
@@ -85,32 +89,18 @@ pub fn App.bar_count(a: zonu.App) -> u64 {
         return if hints > 0 { hints } else { a.bar.hits.len() }
     }
     match a.bar.drop {
-        .None => 0
+        .None => a.entry_tags().len()
         .Lists => a.book.lists.len()
         .Days => a.bar_days().len()
+        .When => a.entry_whens().len()
     }
 }
 
 /// Searched, and nothing there.
 pub fn App.bar_empty(a: zonu.App) -> bool { a.bar.find && !a.bar.text.trim().is_empty() && a.bar_count() == 0 }
 
-pub fn App.bar_height(a: zonu.App) -> f32 {
-    let n = if a.bar_empty() { 1 } else { a.bar_count() }
-    if n == 0 { BAR_H } else { BAR_H + BAR_HEAD + lines_view(n) }
-}
-
-/// Height of `n` lines, or of the part of them that shows.
-priv fn lines_view(n: u64) -> f32 {
-    if n > LINES_SHOWN { LINES_SHOWN.to_f32() * BAR_LINE + BAR_PEEK } else { n.to_f32() * BAR_LINE }
-}
-
-/// The lines that show, and where the first of them starts.
-pub fn App.bar_window(a: zonu.App) -> ui.ListAt {
-    let n = a.bar_count()
-    let first = (a.bar.roll / BAR_LINE).to_u64()
-    let end = std.num.min(((a.bar.roll + lines_view(n)) / BAR_LINE).to_u64() + 1, n)
-    ui.ListAt { first, end, anchor: first, top: first.to_f32() * BAR_LINE - a.bar.roll, sticky: .None, count: n }
-}
+/// How many of `n` lines show. When there are more, half of the next one does too.
+pub fn lines_shown(n: u64) -> f32 { if n > LINES_SHOWN { LINES_SHOWN.to_f32() + 0.5 } else { n.to_f32() } }
 
 /// What the text means, with the day from the calendar over the one that was typed.
 pub fn App.bar_parsed(a: zonu.App) -> zonu.quick.Parsed {
@@ -136,6 +126,7 @@ priv fn App.unfold(mut a: zonu.App, to: zonu.Drop) {
     a.bar.at = match to {
         .Lists => a.book.list_ix(a.bar.list) ?? 0
         .Days => a.bar_days().find_index({ d => d == a.bar_parsed().due }) ?? 0
+        .When => a.entry_whens().find_index({ w => w == a.entry_when() }) ?? 0
         .None => 0
     }
     a.bar.roll = 0.0
@@ -144,13 +135,13 @@ priv fn App.unfold(mut a: zonu.App, to: zonu.Drop) {
 
 priv fn App.roll_to(mut a: zonu.App, y: f32) {
     let n = a.bar_count()
-    a.bar.roll = std.f32.clamp(y, 0.0, n.to_f32() * BAR_LINE - lines_view(n))
+    a.bar.roll = std.f32.clamp(y, 0.0, n.to_f32() - lines_shown(n))
 }
 
 /// Scrolls the highlighted line into sight, with one more on either side.
 priv fn App.sight(mut a: zonu.App) {
-    let y = a.bar.at.to_f32() * BAR_LINE
-    a.roll_to(std.f32.clamp(a.bar.roll, y - (LINES_SHOWN - 2).to_f32() * BAR_LINE, y - BAR_LINE))
+    let y = a.bar.at.to_f32()
+    a.roll_to(std.f32.clamp(a.bar.roll, y - (LINES_SHOWN - 2).to_f32(), y - 1.0))
 }
 
 /// Puts the bar away. What was typed stays only when the bar was left, not when it was used.
@@ -159,6 +150,24 @@ priv fn App.bar_close(mut a: zonu.App, keep: bool) {
     a.bar = if keep {
         zonu.Bar { text: a.bar.text.clone(), star: a.bar.star, day: a.bar.day, plain: a.bar.plain, list: a.bar.list, find: a.bar.find }
     } else { zonu.Bar {} }
+    if keep { a.entry_rest() } else { a.entry = zonu.Entry {} }
+}
+
+/// Adds the to-do and puts the bar away. A draft without a word stays open.
+priv fn App.bar_save(mut a: zonu.App) { if a.entry_save() { a.bar_close(false) } }
+
+/// Gives the keyboard to that part of the draft.
+priv fn App.bar_caret(mut a: zonu.App, to: zonu.EntryCaret, mut cmds: ui.Cmds<zonu.Msg>) {
+    match to {
+        .Stay => {}
+        .Title => cmds.focus(zonu.bar_field())
+        // The paper takes the keyboard once it has been drawn. See pen.blood.
+        .Note => {
+            a.entry.pen.grab = true
+            a.entry.pen.moves += 1
+        }
+        .Step { id } => cmds.focus(zonu.entry_step(id).child("title"))
+    }
 }
 
 /// Shows a to-do in the main window, in its list.
@@ -185,15 +194,16 @@ priv fn App.bar_pick(mut a: zonu.App, at: u64, mut cmds: ui.Cmds<zonu.Msg>) {
         return
     }
     match a.bar.drop {
-        .None => return
+        .None => {
+            let tags = a.entry_tags()
+            if at >= tags.len() { return }
+            a.bar.text = zonu.tags.complete(a.bar.text, tags[at].name)
+        }
+        .When => if a.entry_whens().get_cloned(at) is .Some(to) { a.entry_act(.When { to }) }
         .Lists => if at < a.book.lists.len() { a.bar.list = a.book.lists[at].id }
         .Days => {
             let days = a.bar_days()
-            if at < days.len() {
-                a.bar.day = days[at]
-                // "No date" is also said about a date in the text.
-                a.bar.plain = days[at] is .None
-            }
+            if at < days.len() { a.bar_due(days[at]) }
         }
     }
     a.unfold(.None)
@@ -215,12 +225,14 @@ pub fn App.bar_act(mut a: zonu.App, move act: zonu.BarAct, mut cmds: ui.Cmds<zon
         }
         .Find { on } => {
             a.bar.find = on
+            a.entry.writing = false
             a.unfold(.None)
             cmds.focus(zonu.bar_field())
         }
         .Text { text } => {
             if text.is_empty() { a.bar.plain = false }
             a.bar.text = move text
+            a.entry.untagged = false
             a.unfold(.None)
         }
         .Star => {
@@ -236,10 +248,7 @@ pub fn App.bar_act(mut a: zonu.App, move act: zonu.BarAct, mut cmds: ui.Cmds<zon
         .Step { down } => {
             let n = a.bar_count()
             if n == 0 {
-                if down && !a.bar.find {
-                    a.unfold(.Lists)
-                    if a.ax { a.speech = zonu.ax_words.choice(a) }
-                }
+                if down && !a.bar.find { a.bar_caret(a.entry_act(.ToNote), mut cmds) }
                 return
             }
             let before = a.bar.at
@@ -247,21 +256,34 @@ pub fn App.bar_act(mut a: zonu.App, move act: zonu.BarAct, mut cmds: ui.Cmds<zon
             a.sight()
             if a.ax && before != a.bar.at { a.speech = zonu.ax_words.choice(a) }
         }
-        .Roll { dy } => a.roll_to(a.bar.roll + dy)
+        .Roll { by } => a.roll_to(a.bar.roll + by)
         .Pick { at } => {
             a.bar_pick(at, mut cmds)
             if a.bar.up is .Some(_) { cmds.focus(zonu.bar_field()) }
         }
         .Enter => {
-            if a.bar.find || !(a.bar.drop is .None) {
-                a.bar_pick(a.bar.at, mut cmds)
-            } else {
-                let p = a.bar_parsed()
-                if p.title.is_empty() { return }
-                a.put_new(move p, a.bar.star, .List { id: a.bar.list })
-                a.bar_close(false)
+            if a.bar.find || a.bar_count() > 0 { a.bar_pick(a.bar.at, mut cmds) }
+            // With more than a title, Return goes on to it. ⌘Return and Save finish.
+            else if a.entry.open && !a.entry.note.trim_view().is_empty() { a.bar_caret(.Note, mut cmds) }
+            else if !a.entry.steps.is_empty() { a.bar_caret(a.entry_act(.ToSteps), mut cmds) }
+            else { a.bar_save() }
+        }
+        .Escape => if !(a.bar.drop is .None) { a.unfold(.None) } else if !a.entry_tags().is_empty() { a.entry.untagged = true } else { a.bar_close(false) }
+        .Moved { spot } => if a.bar.up is .Some(_) { a.bar.up = .Some(spot) }
+        .Entry { act: what } => {
+            if what is .Save {
+                if a.bar.up is .Some(_) && !a.bar.find { a.bar_save() }
+                return
+            }
+            // The second hotkey puts the bar away like the first.
+            if what is .Capture && a.bar.up is .Some(_) { a.bar_close(true); return }
+            // A key changes what the open drawer shows.
+            let folds = what is .When { .. } | .Later { .. } | .Due { .. } | .DueLater { .. }
+            a.bar_caret(a.entry_act(move what), mut cmds)
+            if folds {
+                let drop = a.bar.drop
+                a.unfold(drop)
             }
         }
-        .Escape => if a.bar.drop is .None { a.bar_close(false) } else { a.unfold(.None) }
     }
 }
