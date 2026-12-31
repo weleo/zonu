@@ -79,7 +79,7 @@ test "an import only adds, leads nowhere else and can be taken back" {
     let from = mine()
     // The numbers are the same as in the book it goes into, and the text of the to-dos, too.
     let b = taken(read("Zonu.json", std.json.encode(from))?)
-    assert b.lists.len() == 5 && b.folders.len() == 2 && b.headings.len() == 2
+    assert b.lists.len() == 6 && b.choices().len() == 5 && b.folders.len() == 2 && b.headings.len() == 2
     // A tag of the same name is the same tag.
     assert b.tags.len() == 1
     let plans = [t.clone() for t in b.todos if t.title == "Plan"]
@@ -90,8 +90,9 @@ test "an import only adds, leads nowhere else and can be taken back" {
     assert next.is_as_made() && next.list == first.list && next.heading == first.heading && next.heading != plans[0].heading
     let newer = b.templates.todos[1].todo.clone()
     assert newer.title == "Review" && newer.list == first.list && b.templates.todos[1].next == .Some(TODAY + 7)
-    // The to-dos of its Inbox go to the Inbox.
-    assert b.todos.filter({ t => t.list == zonu.INBOX && t.title == "Milk" && t.when == .Some(.Day { day: TODAY, evening: true }) }).len() == 2
+    // Both evening to-dos share one loose list.
+    let .Some(loose) = b.loose_id(0) else { assert false; return }
+    assert b.todos.filter({ t => t.list == loose && t.title == "Milk" && t.when == .Some(.Day { day: TODAY, evening: true }) }).len() == 2
 }
 
 test "taking an import back keeps what was put there since" {
@@ -101,7 +102,8 @@ test "taking an import back keeps what was put there since" {
     b.add(zonu.Todo { id: 0, list: trip, title: "Written since" })
     let _ = b.move_all_to_list([todo(b, "Milk").id], trip)
     b.restore(move undo)
-    assert b.lists.len() == 3 && todo(b, "Written since").list == zonu.INBOX && todo(b, "Milk").list == zonu.INBOX
+    assert b.lists.len() == 4 && b.choices().len() == 3 && todo(b, "Written since").list == zonu.INBOX
+    assert b.loose_id(0) == .Some(todo(b, "Milk").list) && todo(b, "Milk").when == .Some(.Day { day: TODAY, evening: true })
     assert !b.todos.any({ t => t.title == "Pack" })
 }
 
@@ -152,7 +154,7 @@ test "projects, headings, dates, tags and checklists come from the JSON of Thing
     let heads = [(h.title.clone(), h.archived is .Some(_)) for h in b.headings if h.list == l.id]
     assert heads == [("Sights", true), ("Flights", false)] && compare.heading == .Some(b.headings[2].id)
     let milk = todo(b, "Buy milk")
-    assert milk.when == .Some(.Day { day: TODAY, evening: true }) && milk.due == .Some(TODAY + 1) && milk.list == zonu.INBOX && milk.note.is_empty()
+    assert milk.when == .Some(.Day { day: TODAY, evening: true }) && milk.due == .Some(TODAY + 1) && b.loose_id(0) == .Some(milk.list) && milk.note.is_empty()
     assert todo(b, "One day").when == .Some(.Someday) && todo(b, "One day").list == list(b, "Ideas")
     assert todo(b, "Odd").note == "When: when pigs fly\n\nDeadline: 31/31/2016"
     // An old reminder doesn't ring now, and nothing was made in the future.
@@ -308,7 +310,8 @@ test "other tables go by the names at the top" {
     assert milk.remind == .Some((TODAY + 10) * 1440 + 495) && tags(b, milk.tags) == ["a", "b"] && !milk.is_done()
     assert todo(b, "Old").is_done() && todo(b, "Old").due == .Some(TODAY - 351)
     let loose = todo(b, "Loose")
-    assert loose.list == zonu.INBOX && loose.due is .None && loose.note == "Deadline: 3/4/2016" && loose.remind is .None
+    assert b.loose_id(0) == .Some(loose.list) && loose.when == .Some(.Day { day: TODAY + 23 })
+    assert loose.due is .None && loose.note == "Deadline: 3/4/2016" && loose.remind is .None
     // Without a column for the list, all of it is one.
     let one = taken(read("Films.csv", "Name\nHeat\nAlien")?)
     assert todo(one, "Heat").list == list(one, "Films")
@@ -396,6 +399,11 @@ test "a text file has a to-do on each line, with its note behind a tab" {
 test "what goes out as text comes back with lists, headings, titles, notes and deadlines" {
     let from = mine()
     from.lists[1].note = "About work"
+    let area = from.loose_list(from.folders[0].id, .En)
+    let project = from.add_list("No Project")
+    from.add(zonu.Todo { id: 0, list: area, title: "Area work" })
+    from.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Unplanned" })
+    from.add(zonu.Todo { id: 0, list: project, title: "Named" })
     from.add(zonu.Todo { id: 0, list: from.lists[1].id, title: "# [x] - Tidy (due 3 Jan)", note: "> a\n\n# b" })
     for l in [zonu.Lang.En, zonu.Lang.De] {
         let f = read("Zonu.md", zonu.share.whole(l, from))?
@@ -408,6 +416,8 @@ test "what goes out as text comes back with lists, headings, titles, notes and d
             assert b.list_name(x.list) == from.list_name(t.list) && x.heading.is_some() == t.heading.is_some()
         }
         assert b.lists.any({ x => x.note.contains("About work") })
+        assert todo(b, "Unplanned").list == zonu.INBOX && b.named_list(todo(b, "Named").list)
+        assert b.loose_id(b.folders[1].id) == .Some(todo(b, "Area work").list)
     }
 }
 
@@ -487,4 +497,21 @@ test "no file cut short or changed anywhere stops Zonu or touches what is there"
         }
     }
     assert came > 200
+}
+
+test "a projectless import shows the new rows and never creates a visible project" {
+    let rows = read("Tasks.csv", "Title,Area,Due,Start\nA,Home,,\nB,Home,,2016-01-02\nC,,2016-01-02,")?
+    let b = taken(move rows)
+    let area = b.folders[1].id
+    assert b.loose_id(area) == .Some(todo(b, "A").list) && b.loose_id(area) == .Some(todo(b, "B").list)
+    assert todo(b, "C").list == zonu.INBOX && todo(b, "C").due == .Some(TODAY + 23)
+    let a = zonu.App { book: zonu.Book.new(), today: TODAY, minute: NOW }
+    let old = a.book.clone()
+    let only = read("Things.json", r#"[{"type":"to-do","attributes":{"title":"Outside","when":"someday"}}]"#)?
+    let .Some(taken) = a.exchange(.Take { found: [move only] }) else { assert false; return }
+    a.go(taken.place)
+    assert a.place == .Someday && a.visible() == [todo(a.book, "Outside").id] && a.book.choices().len() == 1
+    a.book.restore(move taken.undo)
+    a.book.next_id = old.next_id
+    assert a.book == old
 }
