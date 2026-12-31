@@ -28,6 +28,7 @@ pub struct Query {
     pub words: Vec<str>
     /// The saved tags among the words, each with what carries it.
     tags: Vec<Named> = []
+    only: Option<zonu.command.TagFilter> = .None
 }
 
 /// A saved tag that is searched for. Its name may be several words, each of which has a bit.
@@ -54,6 +55,14 @@ priv fn Query.take(mut q: Query, text: str) {
     }
 }
 
+/// A chip or script selects an ID. Typing the same text is an ordinary search, including notes.
+fn prepared(a: zonu.App, text: str) -> Query {
+    if a.query_tag != 0 && text == a.query && a.book.tag_ix(a.query_tag) is .Some(i) {
+        return Query { commands: [], words: [], only: .Some(zonu.command.tag_filter(a.book, zonu.command.saved_tag(a.book, i))) }
+    }
+    read_in(a.book, text)
+}
+
 /// The same, with "#" and the name of a saved tag also finding to-dos that don't have it in their title. The name counts
 /// as it is, with several words, spaces or even a command in it: "#phone call" is the tag "Phone call" rather than "Phone".
 fn read_in(b: zonu.Book, text: str) -> Query {
@@ -69,19 +78,22 @@ fn read_in(b: zonu.Book, text: str) -> Query {
         let .Ok(there) = try { std.text.find_from(plain, "#", near)? } else { break }
         from = at + 1
         near = there + 1
-        if at > 0 && all.byte(at - 1) != ' ' { continue }
+        // A damaged book can have another '#' inside the name we just consumed.
+        if at < done || at > 0 && all.byte(at - 1) != ' ' { continue }
         let long: u64 = 0
         for n in names { if n.len() > long && begins(all[from..], n) { long = n.len() } }
         if long == 0 { continue }
-        let same = [i for i in 0..names.len() if names[i].len() == long && begins(all[from..], names[i])]
-        let exact = [i for i in same if begins(plain[near..], std.text.lower(b.tags[i].name))]
         q.take(all[done..at].clone())
         let first = q.words.len()
-        for w in all[at..from + long].clone().split(" ") { if !w.is_empty() { q.words.push(w.clone()) } }
+        done = from + long
+        for w in all[at..done].clone().split(" ") { if !w.is_empty() { q.words.push(w.clone()) } }
+        // Keep commands inside names literal, but build no membership index for ignored words.
+        if first >= 64 { continue }
+        let same = [i for i in 0..names.len() if names[i].len() == long && begins(all[from..], names[i])]
+        let exact = [i for i in same if begins(plain[near..], std.text.lower(b.tags[i].name))]
         let bits: u64 = 0
         for w in first..std.num.min(q.words.len(), 64) { bits = bits | 1u64 << w }
         q.tags.push(Named { bits, by: [zonu.command.tag_filter(b, zonu.command.saved_tag(b, i)) for i in if exact.is_empty() { same } else { exact }] })
-        done = from + long
     }
     q.take(all[done..].clone())
     q
@@ -211,13 +223,14 @@ pub struct Hit {
 
 @inline
 fn look(a: zonu.App, q: Query, t: zonu.Todo, open: bool, mut room: std.bytes.Bytes) -> Option<Hit> {
+    if q.only is .Some(f) && !f.has(t) { return .None }
     if !allowed(q, t, open, a.today) { return .None }
     .Some(Hit { id: t.id, list: t.list, rank: rank(q, t, mut room)?, open })
 }
 
 /// Whether `text` finds anything at all.
 pub fn has_match(a: zonu.App, text: str) -> bool {
-    let q = read_in(a.book, text)
+    let q = prepared(a, text)
     let lingering = zonu.set_of(a.lingering)
     let room = std.bytes.Bytes.with_capacity(1024)
     for t in a.book.todos { if look(a, q, t, t.is_open(lingering), mut room) is .Some(_) { return true } }
@@ -227,7 +240,7 @@ pub fn has_match(a: zonu.App, text: str) -> bool {
 /// Everything `text` finds, best first: titles before notes, subtasks, comments and files, and among
 /// equals what is still open before what is done. No more than `most`.
 pub fn find(a: zonu.App, text: str, most: u64 = std.u64.MAX) -> Vec<Hit> {
-    let q = read_in(a.book, text)
+    let q = prepared(a, text)
     let lingering = zonu.set_of(a.lingering)
     let room = std.bytes.Bytes.with_capacity(1024)
     let all: Vec<Hit> = []
