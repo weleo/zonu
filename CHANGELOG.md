@@ -16,6 +16,11 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Plan to-dos in Today, Upcoming, Anytime or Someday, and use ⌘1 to ⌘6 to jump from Inbox through Logbook.
 - ⌘D duplicates the selected to-dos right below the originals. A copy starts open, without the repeat.
 - ⌘L shows the selected to-do in its project or area.
+- Just start typing to go somewhere: Quick Search opens over the page and finds lists, areas, headings, tags and to-dos by
+  name, forgives a slip, and takes you there with Return. Before you type it shows where you were last. ⌘F, the search box
+  and pulling a list down with the trackpad open it too.
+- ⇧⌘O shows all lists to go to, ⌘← goes back to where you were, and ⌃⌥⌘↑ and ⌃⌥⌘↓ go to the list above or below. Page Up,
+  Page Down, Home and End scroll the list.
 - Reminders come even when Zonu isn’t running. Zonu hands the next 64 to macOS ahead of time.
 - A reminder’s notification has buttons: complete the to-do, or be reminded again in 15 minutes, in one or three hours, or tomorrow.
 - Select text in another app and choose Services → Add to Zonu. It becomes a to-do in your Inbox, with a link to where it’s
@@ -24,6 +29,11 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Control-click Zonu in the Dock for Quick Add, a new to-do, and Today, Inbox and Upcoming.
 - Choose what the number on the Dock icon counts in Settings → Notifications: Today, overdue, Today and Inbox, or nothing.
 - AppleScript can create, schedule, complete and restore to-dos and projects, organise folders and tags, and show items.
+- Quick Add takes everything at once: press the down arrow for a note, ⇧⌘C for a checklist and ⌘S to say when. ⌘Return
+  saves. It suggests your tags, can be dragged by its upper edge, and starts in the Inbox or in Today, as you set it in
+  Settings → General.
+- Press ⌃⌥Space in another app to open Quick Add with a link to the web page, email or file you are looking at. macOS asks
+  for permission the first time. Change or clear the keys in Settings → Shortcuts.
 - Copy Link, in the Edit menu and in the menu of a to-do or list, gives you a link that opens it again from a note or
   another app.
 - Other apps can search, add and change to-dos through `zonu:///` links once you turn that on in Settings → Links.
@@ -42,10 +52,12 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Settings → Appearance: keep Zonu light or dark whatever your Mac does, choose from 14 text sizes, and say on which day
   weeks start. Without a choice Zonu follows your Mac, whose first weekday now also counts in calendars and for “next week”.
 - After an update Zonu tells you once and links to what is new. Help → What’s New opens it any time.
-- Type “settings” in Search and press Return to open Settings.
+- Type “settings” in Quick Search and press Return to open Settings.
 
 ### Changed
 
+- The page stays as it is while you search. Choose Continue Search for all results, now with sections for the Logbook and
+  the Trash. In Today, Anytime and other lists, a click on the name of a project goes there.
 - To-dos now show checklist progress, notes and reminders at a glance, with a separate flag for deadlines.
 - A click on a link in a note opens it. To place the text cursor in a link, hold Option while you click, or use the arrow keys.
 - A calmer, warmer look: paper-like greys instead of cold ones, rounder cards, and purple for what you chose and what Zonu
