@@ -79,9 +79,17 @@ fn Replica.last(r: Replica) -> zonu.sync.Stamp { zonu.sync.Stamp { hlc: r.issued
 @derive(Copy)
 struct Pen { stamp: zonu.sync.Stamp, used: bool = false }
 
+/// What only came with a new next one is a copy, unless it takes the place of something a person wrote that was known
+/// here. That a next one is there is never a copy: somebody completed the one before.
+priv fn Entity.stamp_for(e: Entity, no: u32, p: Pen) -> zonu.sync.Stamp {
+    if !e.copied || e.kind == TODO && (no == ALIVE || no == WITHDRAWN) { return p.stamp }
+    let i = e.slot(no)
+    if i < e.regs.len() && e.regs[i].no == no && !e.regs[i].stamp.is_copy() { p.stamp } else { p.stamp.as_copy() }
+}
+
 fn Entity.write(mut e: Entity, no: u32, move value: zonu.sync.Value, mut p: Pen) {
     let i = e.slot(no)
-    let reg = Reg { no, value: move value, stamp: p.stamp, sent: .Pending }
+    let reg = Reg { no, value: move value, stamp: e.stamp_for(no, p), sent: .Pending }
     if i < e.regs.len() && e.regs[i].no == no { e.regs[i] = move reg } else { zonu.put(mut e.regs, i, move reg) }
     e.unsent = true
     p.used = true
@@ -98,7 +106,8 @@ fn Entity.hold(mut e: Entity, no: u32, is_blank: bool, mut p: Pen, is: (zonu.syn
     }
     // Another device may have completed the same one already. So these are only written if they are more than empty.
     if e.anew && !(e.kind == TODO && (no == DONE_AT || no == NEXT || no == CANCELED)) {
-        e.write(no, make(), mut p)
+        // What says the same already stays as it was written, or it would win over an edit that is yet to come.
+        if i < e.regs.len() && e.regs[i].no == no && is(e.regs[i].value) { e.regs[i].base = .None } else { e.write(no, make(), mut p) }
         return
     }
     if i == e.regs.len() || e.regs[i].no != no {
@@ -131,7 +140,7 @@ fn Entity.hold_text(mut e: Entity, no: u32, s: str, mut p: Pen) {
         if e.based(no) is .Some(.B { data }) && std.bytes.eq(data, s) { return }
     }
     if s.len() > limit {
-        e.long.push(Long { no, text: s.clone(), stamp: p.stamp })
+        e.long.push(Long { no, text: s.clone(), stamp: e.stamp_for(no, p) })
         let i = e.slot(no)
         if i < e.regs.len() && e.regs[i].no == no { e.regs[i].base = .None }
         p.used = true
@@ -325,14 +334,21 @@ priv fn Replica.seat_todos(mut r: Replica, b: zonu.Book, mut p: Pen) -> (Vec<u64
             let was = if before.lookup(k) is .Some(w) && !is_new.contains(w) && !row.contains(w) { Option.Some(seats[w]) } else { Option<u64>.None }
             let wish: Option<zonu.sync.Id> = .None
             if was is .Some(w) {
-                let id = r.state.all[w].id.next()
-                // One that went and came back, which the book here doesn't show yet, is the same one.
-                let live = r.state.find(TODO, id) is .Some(i) && r.state.all[i].is_alive() && (r.state.all[i].shown || !r.state.all[i].has(WITHDRAWN))
-                if !live || r.state.all[w].link(NEXT) == .Some(id) { wish = .Some(id) }
+                for n in 0..BRANCHES {
+                    let id = r.state.all[w].id.branch(n)
+                    // One that the book doesn't show yet was made elsewhere, and is the same one.
+                    let taken = r.state.find(TODO, id) is .Some(i) && r.state.all[i].is_alive() && r.state.all[i].shown
+                    if taken && r.state.all[w].link(NEXT) != .Some(id) { continue }
+                    wish = .Some(id)
+                    break
+                }
             }
             seats[k] = r.seat(TODO, t.id, t.created, t.title, wish, mut p)?
             // One that got another id shares nothing with the one before, so what is in it gets other ids, too.
-            if was is .Some(w) && wish == .Some(r.state.all[seats[k]].id) { from.insert(seats[k], w) }
+            if was is .Some(w) && wish == .Some(r.state.all[seats[k]].id) {
+                from.insert(seats[k], w)
+                r.state.all[seats[k]].copied = true
+            }
         }
     }
     (move seats, move from)
@@ -347,9 +363,11 @@ fn Replica.kid(r: Replica, todo: u64, kind: u8, local: u64) -> Option<u64> {
 /// The place of something in a to-do. `from` is the to-do this one was made of, whose subtasks it took over.
 priv fn Replica.seat_in(mut r: Replica, todo: u64, from: Option<u64>, kind: u8, local: u64, made: i64, name: str, mut p: Pen) -> u64 needs { Vault } fails { NoVault } {
     let anew = r.state.all[todo].anew
+    let source = if from is .Some(f) { r.kid(f, kind, local) } else { Option<u64>.None }
     if r.kid(todo, kind, local) is .Some(i) {
         if r.state.all[i].is_same(kind, made, name) {
             r.state.all[i].anew = anew
+            r.state.all[i].copied = source is .Some(_)
             r.state.all[i].greet(r.turn, mut p)
             return i
         }
@@ -364,8 +382,9 @@ priv fn Replica.seat_in(mut r: Replica, todo: u64, from: Option<u64>, kind: u8, 
         if !r.state.all[k].shown { r.state.all[k].fresh = true }
     }
     let wish: Option<zonu.sync.Id> = .None
-    if from is .Some(f) && r.kid(f, kind, local) is .Some(k) {
-        let id = r.state.all[k].id.next()
+    if from is .Some(f) && source is .Some(k) {
+        // In the same series as the to-do.
+        let id = r.state.all[k].id.branch(r.state.all[f].id.branch_to(r.state.all[todo].id) ?? 0)
         // It may be in use in another to-do.
         let is_free = match r.state.find(kind, id) { .Some(x) => !r.state.all[x].is_alive() || r.state.all[x].link(PARENT) == .Some(r.state.all[todo].id), .None => true }
         if is_free { wish = .Some(id) }
@@ -375,6 +394,7 @@ priv fn Replica.seat_in(mut r: Replica, todo: u64, from: Option<u64>, kind: u8, 
         let owner = r.state.all[i].owner - 1
         r.state.all[owner].kids.retain { k => k != i }
     }
+    r.state.all[i].copied = source is .Some(_)
     r.state.all[i].local = local
     r.state.all[i].owner = todo + 1
     r.state.all[todo].kids.push(i)
@@ -449,7 +469,10 @@ pub fn Replica.observe(mut r: Replica, mut b: zonu.Book, now_ms: u64) -> bool ne
     r.hold_collections(b, mut p)
     r.miss(mut p)
     r.end_series(reopened, mut p)
-    for e in mut r.state.all { if e.back { e.back = false; e.keeps = [] } }
+    for e in mut r.state.all {
+        if e.back { e.back = false; e.keeps = [] }
+        e.copied = false
+    }
     r.pair_limit = 0
     if !p.used { return false }
     r.clock = p.stamp.hlc
@@ -491,6 +514,7 @@ priv fn Replica.compare(mut r: Replica, t: zonu.Todo, i: u64, from: Option<u64>,
     r.state.all[i].hold_text(NAME, t.title, mut p)
     r.state.all[i].hold_flag(STARRED, t.starred, mut p)
     r.state.all[i].hold_int(CREATED, t.created, mut p)
+    r.state.all[i].hold_stop(t.repeat is .Some(_), t.is_done(), mut p)
     r.state.all[i].hold_state(t.done_at, t.canceled is .Some(_), mut p)
     r.state.all[i].hold_maybe(DUE, t.due, mut p)
     r.state.all[i].hold_series(t.repeat, mut p)
@@ -545,18 +569,19 @@ priv fn Replica.compare(mut r: Replica, t: zonu.Todo, i: u64, from: Option<u64>,
     if r.state.all[i].back { r.came_back(i, mut p) }
     if !anew { return }
     r.fulfil(i, mut p)
+    r.came_back(i, mut p)
     for n in 0..r.state.all[i].kids.len() {
         let k = r.state.all[i].kids[n]
         if r.state.all[k].seen == r.turn { r.fulfil(k, mut p) }
     }
 }
 
-/// The place counts as a field, too, even if it is where it was.
+/// The place counts as a field, too.
 priv fn Replica.fulfil(mut r: Replica, i: u64, mut p: Pen) {
     r.state.all[i].anew = false
-    r.state.all[i].write(ALIVE, flag(true), mut p)
+    if !r.state.all[i].is_alive() { r.state.all[i].write(ALIVE, flag(true), mut p) }
     let pos = r.state.all[i].based_pos().to_vec()
-    if !pos.is_empty() { r.state.all[i].write(POS, .B { data: move pos }, mut p) }
+    if !pos.is_empty() && r.state.all[i].is_hidden(POS) { r.state.all[i].write(POS, .B { data: move pos }, mut p) }
 }
 
 /// What isn't in the book any more was deleted.

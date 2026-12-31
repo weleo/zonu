@@ -124,8 +124,7 @@ test "whatever somebody wrote in the next one stays, whether it is unticked or t
     } } }
 }
 
-/// Neither knows what the other did a moment ago, and a window can be behind its own worker. With many clicks in a row, one
-/// series too many can be left, see "Repeating to-dos" in docs/sync.md. What somebody wrote is always there.
+/// Neither knows what the other did a moment ago, and a window can be behind its own worker.
 test "whatever two windows do with one series, there is one left and no comment gets lost" (seed: u64) {
     for n in 0..30u64 {
         provide { std.sys.Host } { provide { std.sys.MemFs, Pretend(seed * 100 + n) } {
@@ -135,7 +134,6 @@ test "whatever two windows do with one series, there is one left and no comment 
             let all: Vec<Mac> = [mac_from(x.dir, NOW + 600_000)?, mac_from(y.dir, NOW + 600_000)?]
             let wrote: Vec<str> = []
             let clicks = 2 + l.to(8)
-            let is_calm = clicks < 5
             let told = ""
             for k in 0..150u64 {
                 let i = l.to(2)
@@ -162,9 +160,180 @@ test "whatever two windows do with one series, there is one left and no comment 
             for t in all[0].book.todos { for c in t.comments { there.push(c.text.clone()) } }
             let lost = wrote.filter({ w => !there.contains(w) })
             let open = all[0].book.todos.filter({ t => !t.is_done() && t.repeat is .Some(_) }).len()
-            if !lost.is_empty() || is_calm && open != 1 || tell(all[0].book) != tell(all[1].book) { std.sys.Stdio.eprintln("windows ${seed * 100 + n}, lost ${lost.len()}:\n$told\n${tell(all[0].book)}\n${tell(all[1].book)}") }
-            assert lost.is_empty() && (open == 1 || !is_calm) && tell(all[0].book) == tell(all[1].book)
+            if !lost.is_empty() || open != 1 || tell(all[0].book) != tell(all[1].book) { std.sys.Stdio.eprintln("windows ${seed * 100 + n}, lost ${lost.len()}:\n$told\n${tell(all[0].book)}\n${tell(all[1].book)}") }
+            assert lost.is_empty() && open == 1 && tell(all[0].book) == tell(all[1].book)
         } }
+    }
+}
+
+/// The same with everything that completing copies. Of what each device wrote last in a field, one has to be there.
+test "whatever two windows write in one series, all of it stays and the series is there once" (seed: u64) {
+    for n in 0..30u64 {
+        provide { std.sys.Host } { provide { std.sys.MemFs, Pretend(seed * 100 + n) } {
+            let l = Luck { state: seed * 100 + n }
+            let s = Server { page: 1 + l.to(4) }
+            let b = zonu.Book.new()
+            let _ = b.add(zonu.Todo { due: .Some(MONDAY), note: "old", remind: .Some(MONDAY * 1440 + 600), repeat: .Some(zonu.Repeat { every: .Week }), steps: [zonu.Step { id: 90, title: "Balcony" }], ..todo("Water") })
+            b.mend()
+            let x = device("x", move b)?
+            x.done(mut s)?
+            let y = device("y", zonu.Book.new())?
+            y.done(mut s)?
+            // The clocks may be hours apart.
+            let all: Vec<Mac> = [mac_from(x.dir, NOW + 600_000)?, mac_from(y.dir, NOW + 600_000 + l.to(3) * 3_600_000)?]
+            // By week, field and device.
+            let last = Map.new<(u64, u64, u64), str>()
+            let told = ""
+            let pause = 6 + l.to(30)
+            for k in 0..150u64 {
+                let i = l.to(2)
+                all[i].now += l.to(400)
+                let what = l.to(pause)
+                if what > 2 { chance(mut all[i], mut s, mut l)?; continue }
+                let t = l.to(all[i].book.todos.len())
+                let (id, week) = (all[i].book.todos[t].id, week_of(all[i].book.todos[t]))
+                if what < 2 {
+                    told.push(" $k: $i ticks $week\n")
+                    all[i].book.toggle_done(id, all[i].book.todos[t].due ?? MONDAY, NOON + k.to_i64())
+                } else {
+                    let f = l.to(5)
+                    let had = part_of(all[i].book.todos[t], f)
+                    match f {
+                        0 => all[i].book.todos[t].title = "t$k"
+                        1 => all[i].book.todos[t].note = if l.to(4) == 0 { "" } else { "n$k" }
+                        2 => all[i].book.set_due(id, .Some(MONDAY + 7 * week.to_i64() + l.to(4).to_i64()))
+                        3 => all[i].book.todos[t].steps[0].title = "s$k"
+                        _ => all[i].book.todos[t].remind = .Some(k.to_i64())
+                    }
+                    let now = part_of(all[i].book.todos[t], f)
+                    told.push(" $k: $i writes $now in $week\n")
+                    if now != had { last.insert((week, f, i), now) }
+                    // Who takes all of it back by hand has one that nobody changed.
+                    if all[i].book.todos[t].is_as_made() { for g in 0..5u64 { if last.contains((week, g, i)) { last.insert((week, g, i), "*") } } }
+                }
+                all[i].edited()
+            }
+            for _ in 0..2u64 { settle_all(mut all, mut s)? }
+            let lost: Vec<str> = []
+            for key in last.keys_view() {
+                let (week, f, _) = key
+                let either = [last.lookup((week, f, i)) ?? "" for i in 0..2u64 if last.contains((week, f, i))]
+                if !either.contains("*") && !all[0].book.todos.any({ t => week_of(t) == week && either.contains(part_of(t, f)) }) { lost.push("${either[0]} in $week") }
+            }
+            let open = all[0].book.todos.filter({ t => !t.is_done() && t.repeat is .Some(_) }).len()
+            let z = device("z", zonu.Book.new())?
+            z.done(mut s)?
+            let is_same = tell(all[0].book) == tell(all[1].book) && tell(all[0].book) == tell(z.book)
+            if !lost.is_empty() || open != 1 || !is_same { std.sys.Stdio.eprintln("writing ${seed * 100 + n}, lost $lost:\n$told\n${tell(all[0].book)}\n${tell(all[1].book)}") }
+            assert lost.is_empty() && open == 1 && is_same
+        } }
+    }
+}
+
+fn week_of(t: zonu.Todo) -> u64 { (((t.due ?? MONDAY) - MONDAY) / 7).to_u64() }
+
+fn part_of(t: zonu.Todo, f: u64) -> str {
+    match f { 0 => t.title.clone(), 1 => "note ${t.note}", 2 => "day ${((t.due ?? MONDAY) - MONDAY) % 7}", 3 => t.steps[0].title.clone(), _ => "at ${t.remind}" }
+}
+
+test "a stale tick changes nothing that somebody wrote in the next one" {
+    for what in 0..7u64 { for known in [false, true] { provide { std.sys.MemFs, Pretend(7) } {
+        let s = Server {}
+        let (a, b) = watered(mut s)?
+        a.book.todos[a.nth(1)].note = "old note"
+        let tag = a.book.fresh_id()
+        a.book.tags.push(zonu.Tag { id: tag, name: "Balcony" })
+        a.book.todos[a.nth(1)].tags = [tag]
+        a.agree(mut b, mut s)?
+        a.tick(1)
+        if known { a.done(mut s)? }
+        let k = a.nth(2)
+        match what {
+            0 => a.book.todos[k].note = "revised note"
+            1 => a.book.todos[k].note = ""
+            2 => a.book.todos[k].title = "Water the cactus"
+            3 => a.book.set_due(a.book.todos[k].id, .Some(MONDAY + 16))
+            4 => a.book.set_repeat(a.book.todos[k].id, .None, MONDAY)
+            5 => a.book.todos[k].steps = []
+            _ => a.book.todos[k].tags = []
+        }
+        a.done(mut s)?
+        a.restart()?
+        let there = tell(a.book)
+        let tags = [t.tags.len() for t in a.book.todos]
+        b.now = a.now + 120_000
+        b.book.toggle_done(b.book.todos[b.nth(1)].id, MONDAY + 7, NOON + 1)
+        b.glance()
+        b.agree(mut a, mut s)?
+        let z = device("fresh", zonu.Book.new())?
+        z.done(mut s)?
+        for d in [a.book.clone(), b.book.clone(), z.book.clone()] { assert tell(d) == there && [t.tags.len() for t in d.todos] == tags }
+    } } }
+}
+
+test "four ordinary taps leave exactly one repeating occurrence" {
+    provide { std.sys.MemFs, Pretend(5) } {
+        let s = Server {}
+        let (a, b) = watered(mut s)?
+        a.tick(1)
+        a.glance()
+        a.tick(2)
+        a.glance()
+        let id = a.book.fresh_id()
+        a.book.todos[a.nth(3)].comments.push(zonu.Comment { id, text: "on this one", at: NOON })
+        a.glance()
+        a.tick(2)
+        a.glance()
+        assert a.series() == "0 done. 1 done. 2 once. 3 repeats. "
+        b.now += 120_000
+        b.tick(1)
+        b.glance()
+        a.agree(mut b, mut s)?
+        a.restart()?
+        a.done(mut s)?
+        let z = device("z", zonu.Book.new())?
+        z.done(mut s)?
+        assert a.series() == "0 done. 1 done. 2 once. 3 repeats. " && b.series() == a.series() && z.series() == a.series()
+        assert z.book.todos[z.nth(3)].comments.len() == 1
+    }
+}
+
+test "ticking off a next one that just went elsewhere shows it again at once, and not the series twice" {
+    provide { std.sys.MemFs, Pretend(4) } {
+        let s = Server {}
+        let (x, y) = watered(mut s)?
+        x.tick(0)
+        x.done(mut s)?
+        let d = mac_from(y.dir, NOW + 600_000)?
+        d.arrive(mut s)?
+        d.answered()
+        d.work()
+        d.book.toggle_done(d.book.todos[y.nth(1)].id, MONDAY + 7, NOON)
+        d.edited()
+        // The first book is from before the edit.
+        for _ in 0..3u64 { d.work(); d.look() }
+        assert d.book.todos.len() == 3 && [t.due for t in d.book.todos if t.repeat is .Some(_) && !t.is_done()] == [.Some(MONDAY + 14)]
+    }
+}
+
+test "what one changed before sync looked and what the other wrote both stay in the next one" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let b = zonu.Book.new()
+        let _ = b.add(zonu.Todo { due: .Some(MONDAY), note: "old", repeat: .Some(zonu.Repeat { every: .Week }), ..todo("Water") })
+        let x = device("x", move b)?
+        x.done(mut s)?
+        let y = device("y", zonu.Book.new())?
+        y.done(mut s)?
+        y.tick(0)
+        y.glance()
+        y.book.todos[y.nth(1)].note = "mine"
+        y.glance()
+        x.now += 600_000
+        x.tick(0)
+        x.book.todos[x.nth(1)].title = "Water the cactus"
+        x.agree(mut y, mut s)?
+        assert x.series() == "0 done old. 1 repeats mine. " && x.has("Water the cactus") && tell(x.book) == tell(y.book)
     }
 }
 

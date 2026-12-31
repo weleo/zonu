@@ -144,9 +144,10 @@ for (let n = 0; n < 10000; n++) {
 }
 const nextIds = [
   { previous:todo }, { previous:'11'.repeat(14)+'ffff' }, { previous:'ff'.repeat(16) },
-  { previous:todo, live:['22'.repeat(15)+'23'], random:'ab'.repeat(16) },
-  { previous:todo, live:['22'.repeat(15)+'23'], linked:'22'.repeat(15)+'23' }
-].map(x => ({...x, next:s.nextId(x.previous,x.linked,v=>x.live?.includes(v),()=>x.random)}))
+  { previous:todo, live:['22'.repeat(15)+'23'] },
+  { previous:todo, live:['22'.repeat(15)+'23'], linked:'22'.repeat(15)+'23' },
+  { previous:'ff'.repeat(16), live:['00'.repeat(16)] }
+].map(x => ({...x, next:s.nextId(x.previous,x.linked,v=>x.live?.includes(v))}))
 const copiedChildren = [4,6].map(kind => {
   const previous = batch.ops.find(x=>x.kind === kind).id
   return {kind, previous, parent:todo, next:s.nextId(previous), nextParent:s.nextId(todo)}
@@ -210,6 +211,13 @@ await scenario('offline first creation preserves a peer’s later completion and
 const chain = [...again,...later]
 await scenario('reuse preserves a completion and the next link',
   [...chain,...complete(chain,A,70003,steps.slice(0,1))])
+// A device that completes the same to-do later copies what the next one starts with, and no edit in it may go.
+const nobody = s.NOBODY
+const copy = {node:nobody,...op(70000,[str(4,'Milk'),i(8,20007),b(9,'010100'),str(12,'old')],3,second)}
+const edits = {node:B,...op(69000,[str(4,'Rye'),nil(9),str(12,'new')],3,second)}
+const later2 = {node:nobody,...op(90000,[str(4,'Milk'),i(8,20014),b(9,'010100'),str(12,'old')],3,second)}
+await scenario('what was only copied never beats an edit',[copy,edits,later2])
+await scenario('what was only copied never beats an edit, reverse',[later2,edits,copy])
 save('merge', cases)
 
 const rec = ({id, kind, blob}) => ({id, kind, blob})
