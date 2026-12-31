@@ -87,6 +87,19 @@ that snapshot, including soft wraps and an empty line after a final newline.
 Spoken words are in `core/words.blood` with all others, and `view/ax_words.blood` puts them together. Where possible
 the controls use their existing captions and announcements use the same words as the undo message.
 
+## Undo and redo
+
+`App.update` is the one gate. `App.deed` in `core/deeds.blood` says of every message whether it is a step, typing, something that
+only looks, or something Zonu does by itself, so a new `Msg` doesn't compile until it is sorted there. After a step, `core/undo.blood`
+compares the book with a copy of how the last step left it, and keeps what differs. Nobody writes down how to take an action back, and
+nothing else may do so. Typing costs no comparison until the visit to the title or note ends.
+
+- Taking back and bringing back change only what the step changed. Settings, open folders and reminders that went off stay as they are by now.
+- If the book isn't what the last step left, it stays as it is and the history ends. A to-do is never guessed at.
+- The history isn't saved. It ends when another book takes the place of this one, as when a backup is restored.
+- What changes the book without a message, as links do, goes through `App.take_over`.
+- `core/random_tests.blood` makes up books and has every action. `Book.same` there says what undo promises. A new action belongs into `edits`.
+
 ## Rules
 
 These are in [AGENTS.md](../AGENTS.md), for people and for coding agents alike:

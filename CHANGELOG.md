@@ -31,6 +31,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
   right-click in the note. Change the keys in Settings → Shortcuts.
 - In a list, Return starts the next item and ends the list on an empty one. Click the box of a task in a note to tick it.
 - Notes and comments also recognise email, phone, Things and Obsidian links. A file is only shown in the Finder.
+- Undo with ⌘Z and redo with ⇧⌘Z as many steps as you like, for everything you do to to-dos and lists, until you quit Zonu.
 
 ### Changed
 
