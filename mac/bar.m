@@ -92,6 +92,34 @@ static const unichar named[128] = {
     [kVK_F10] = NSF10FunctionKey, [kVK_F11] = NSF11FunctionKey, [kVK_F12] = NSF12FunctionKey
 };
 
+// Blood binds individual characters. Ask the active layout which ones a key can type
+// without Command, Control or Option, including Shift and Caps Lock.
+uint64_t zonu_keys_letters(uint32_t *out, size_t capacity) {
+    TISInputSourceRef source = TISCopyCurrentKeyboardLayoutInputSource();
+    if (!source) return 0;
+    CFDataRef data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
+    const UCKeyboardLayout *layout = data ? (const void *)CFDataGetBytePtr(data) : NULL;
+    UInt32 type = LMGetKbdType();
+    size_t n = 0;
+    const UInt32 mods[] = {0, shiftKey, alphaLock, shiftKey | alphaLock};
+    if (layout) for (unsigned i = 0; i < 128; i++) {
+        if (named[i]) continue;
+        for (unsigned m = 0; m < 4 && n < capacity; m++) {
+            UInt32 state = 0;
+            UniCharCount count = 0;
+            UniChar text[8];
+            if (UCKeyTranslate(layout, i, kUCKeyActionDown, mods[m] >> 8, type, 0,
+                               &state, 8, &count, text) != noErr || !count || state) continue;
+            if (CFStringIsSurrogateHighCharacter(text[0])) {
+                if (count > 1 && CFStringIsSurrogateLowCharacter(text[1]))
+                    out[n++] = CFStringGetLongCharacterForSurrogatePair(text[0], text[1]);
+            } else if (!CFStringIsSurrogateLowCharacter(text[0])) out[n++] = text[0];
+        }
+    }
+    CFRelease(source);
+    return n;
+}
+
 uint32_t zonu_keys_code(uint32_t ch) {
     for (unsigned i = 0; i < 128; i++) if (named[i] == ch) return i;
     TISInputSourceRef source = TISCopyCurrentKeyboardLayoutInputSource();
