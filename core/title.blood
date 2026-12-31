@@ -11,13 +11,13 @@ pub struct Title {
     pub late: bool = false
     /// An accent or a word still being composed. Not part of the title yet.
     pub marked: str = ""
-    /// The words were changed since it was loaded.
-    pub typed: bool = false
+    /// What it said when it was loaded. Only what somebody has typed since then can become a tag.
+    pub was: str = ""
 }
 
 /// `ui.FieldOperation` and `ui.FieldChange`, but comparable like every other message.
 @derive(Copy, Eq, Show)
-pub enum Op { Select, Type, Commit, Paste, Backspace, ForwardDelete, Cut, Undo, Redo }
+pub enum Op { Select, Type, Commit, Read, Paste, Backspace, ForwardDelete, Cut, Undo, Redo }
 
 @derive(Eq)
 pub struct Change {
@@ -58,6 +58,16 @@ pub fn Change.from_field(c: ui.FieldChange) -> zonu.title.Change {
     zonu.title.Change { op, anchor: c.selection.anchor, caret: c.selection.caret, text: c.text.clone(), ns: c.time_ns, basis: c.basis }
 }
 
+/// The host reads before the single-line field can flatten the line breaks.
+pub fn Title.request(t: Title, todo: u64, step: Option<u64>) -> zonu.FieldPaste {
+    let s = t.field.selection
+    zonu.FieldPaste { todo, step, change: Change { op: .Paste, anchor: s.anchor, caret: s.caret, basis: .Some(t.field.rev) } }
+}
+
+pub fn Title.accepts_paste(t: Title, c: Change) -> bool {
+    t.on && t.marked.is_empty() && c.basis == .Some(t.field.rev) && c.anchor == t.field.selection.anchor && c.caret == t.field.selection.caret
+}
+
 /// Does to the field what the toolkit asked for.
 priv fn Title.apply(mut t: Title, c: zonu.title.Change) {
     // Worked out for words that have changed since.
@@ -66,6 +76,7 @@ priv fn Title.apply(mut t: Title, c: zonu.title.Change) {
     // Selecting ends a run of typing in the undo history, so only when something else is selected.
     if t.field.selection.anchor != c.anchor || t.field.selection.caret != c.caret { t.field.select(c.anchor, c.caret) }
     let operation: ui.FieldOperation = match c.op {
+        .Read => return
         .Select => .Select
         .Type => .Type
         .Commit => .Commit
@@ -85,7 +96,7 @@ pub fn Title.load(mut t: Title, text: str) {
     t.on = false
     t.late = false
     t.marked = ""
-    t.typed = false
+    t.was = text.clone()
 }
 
 /// What stands there now, including what is being composed.
@@ -136,16 +147,30 @@ namespace zonu
 
 /// An empty title is only a pause in typing: the last real one stays saved, and comes back when
 /// the caret leaves.
-pub fn App.title_act(mut a: zonu.App, act: zonu.title.Act, mut cmds: ui.Cmds<zonu.Msg>) {
+pub fn App.title_act(mut a: zonu.App, move act: zonu.title.Act, mut cmds: ui.Cmds<zonu.Msg>) {
     let .Some(i) = a.book.todo_ix(a.open) else { return }
-    if a.title.act(act) {
+    let edit = move act
+    if edit is .Change { change } {
+        if change.op is .Read { a.checklist.read = .Some(a.title.request(a.open, .None)); return }
+        if change.op is .Paste {
+            if change.basis is .Some(rev) && rev != a.title.field.rev { return }
+            let (first, add) = zonu.paste.title(change.text, a.book.todos[i].note)
+            if first.is_empty() { return }
+            if !add.is_empty() {
+                a.book.todos[i].note.push(add)
+                a.note.doc.sync(a.book.todos[i].note)
+                a.dirty = true
+            }
+            edit = .Change { change: zonu.title.Change { op: .Paste, anchor: change.anchor, caret: change.caret, text: move first, ns: change.ns, basis: change.basis } }
+        }
+    }
+    if a.title.act(edit) {
         let clean = a.title.field.value.trim().clone()
         if !clean.is_empty() {
             a.book.todos[i].title = move clean
-            a.title.typed = true
             a.dirty = true
         }
     }
-    if act is .Focus { on: false } && a.title.field.value.trim().is_empty() { a.title.load(a.book.todos[i].title) }
-    if act is .Finish { cmds.focus(ui.NO_KEY) }
+    if edit is .Focus { on: false } && a.title.field.value.trim().is_empty() { a.title.load(a.book.todos[i].title) }
+    if edit is .Finish { cmds.focus(ui.NO_KEY) }
 }
