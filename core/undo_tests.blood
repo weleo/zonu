@@ -125,8 +125,58 @@ test "one thing that comes, goes or moves gets back to its place, wherever that 
     }
 }
 
+/// Those messages that `App.deed` calls a step, as they are written there. They are read from the source, so a new one is
+/// here without anybody thinking of it.
+fn steps_in_deed() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<str> = []
+    let inside = false
+    // `.Note { act } => match act {` goes before the names in it, and an arm can have several lines.
+    let outer = ""
+    let arm = ""
+    for raw in std.sys.Fs.read_text("core/deeds.blood")?.lines() {
+        if raw.starts_with("pub fn App.deed(") { inside = true; continue }
+        if raw == "}" { inside = false }
+        let line = raw.trim()
+        if !inside || line.starts_with("//") { continue }
+        if line == "}" { outer = ""; continue }
+        if !line.contains(" => ") { arm.push(line); continue }
+        arm.push(line.split(" => ")[0])
+        let names = [word_of(x.trim()) for x in arm.split("|") if x.trim().starts_with(".")]
+        arm = ""
+        if line.ends_with("=> match act {") { outer = "${names[0]}."; continue }
+        if line.contains(".Do {") || line.contains(".Type {") { for x in names { out.push("$outer$x") } }
+    }
+    out
+}
+
+/// "Note" of ".Note { act }".
+fn word_of(s: str) -> str { s.split(" ")[0].split(".")[1].clone() }
+
+/// What `steps_in_deed` calls `m`. One that is missing here is missing in the test as well.
+fn name_of(m: zonu.Msg) -> str {
+    match m {
+        .Notice { act, .. } => match act { .Done => "Notice.Done", .Later { .. } => "Notice.Later", .Tomorrow => "Notice.Tomorrow", _ => "" }
+        .Bar { act } => if act is .Enter { "Bar.Enter" } else { "" }
+        .Title { act } => if act is .Change { .. } { "Title.Change" } else { "" }
+        .Note { act } => match act {
+            .Type { .. } => "Note.Type", .Break => "Note.Break", .Mark { .. } => "Note.Mark", .Compose { .. } => "Note.Compose", .Erase { .. } => "Note.Erase"
+            .Cut => "Note.Cut", .Put { .. } => "Note.Put", .Undo => "Note.Undo", .Redo => "Note.Redo", .Check { .. } => "Note.Check", _ => ""
+        }
+        .File { act } => match act { .Add { .. } => "File.Add", .Remove { .. } => "File.Remove", _ => "" }
+        .Caught { .. } => "Caught", .Add => "Add", .Act { .. } => "Act", .Done { .. } => "Done", .Star { .. } => "Star", .Delete { .. } => "Delete", .Due { .. } => "Due"
+        .Move { .. } => "Move", .DropOn { .. } => "DropOn", .RowNudge { .. } => "RowNudge", .Sort { .. } => "Sort", .Repeat { .. } => "Repeat", .PasteText { .. } => "PasteText"
+        .Panel { .. } => "Panel", .Remind { .. } => "Remind", .RemindDay { .. } => "RemindDay", .RemindStep { .. } => "RemindStep", .ClockText { .. } => "ClockText"
+        .StepText { .. } => "StepText", .StepAdd => "StepAdd", .StepDone { .. } => "StepDone", .StepDelete { .. } => "StepDelete", .StepDrop { .. } => "StepDrop", .StepOut { .. } => "StepOut"
+        .CommentAdd => "CommentAdd", .CommentDelete { .. } => "CommentDelete", .ListSave => "ListSave", .ListDelete { .. } => "ListDelete", .DuplicateList { .. } => "DuplicateList"
+        .FolderSave { .. } => "FolderSave", .FolderDelete { .. } => "FolderDelete", .ListNudge { .. } => "ListNudge", .CarryDrop { .. } => "CarryDrop"
+        _ => ""
+    }
+}
+
 test "every action can be taken back and brought back" {
     let seen: Vec<zonu.What> = []
+    // The messages that really changed something, and what was done to titles.
+    let sent = Set.new<str>()
     for seed in 0..4u64 {
         let book = zonu.random.book(seed)
         assert is_sound(book)
@@ -140,11 +190,15 @@ test "every action can be taken back and brought back" {
             tell(mut a, e.msg.clone())
             // A menu that was still open would keep ⌘Z to itself.
             tell(mut a, .Popup { to: .None })
+            // What an input method shows is part of the note only when that is left.
+            if e.msg is .Note { act } && act is .Compose { .. } { tell(mut a, .Close) }
             let after = a.book.clone()
             assert is_sound(after)
             assert a.can_undo() == !after.same(book)
             if !a.can_undo() { continue }
             if !seen.contains(what) { seen.push(what) }
+            sent.insert(name_of(e.msg))
+            if e.msg is .Title { act } && act is .Change { change } { sent.insert("${change.op}") }
             assert a.past.next(false) == .Some(what) && a.past.len() == 1
             for _ in 0..2u64 {
                 back(mut a)
@@ -155,6 +209,12 @@ test "every action can be taken back and brought back" {
         }
     }
     for w in WHATS { if !(w is .Link | .Script | .Other) && !seen.contains(w) { let _ = dbg(w); assert false } }
+    let all = provide { std.sys.Host } { steps_in_deed()? }
+    assert all.len() > 45 && all.contains("Note.Redo") && all.contains("CarryDrop") && !all.contains("Tick") && !all.contains("Note.Go")
+    for op in [zonu.title.Op.Type, .Commit, .Paste, .Backspace, .ForwardDelete, .Cut, .Undo, .Redo] { all.push("$op") }
+    let missing: Vec<str> = [x.clone() for x in all if !sent.contains(x)]
+    if !missing.is_empty() { let _ = dbg(missing.clone()) }
+    assert missing.is_empty()
 }
 
 /// Remembers the book after a new step. Those that were taken back before it are gone for good.
