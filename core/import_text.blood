@@ -1,0 +1,104 @@
+/// Text files with a to-do on each line, and Markdown.
+namespace zonu.share
+
+/// Every line becomes a to-do, as in `read`. Other than there a title is taken as it is, since "tomorrow" in an old
+/// file means some other day; only "(due 3 Jan)" at its end counts, which is what Zonu writes. A line that starts with
+/// "# " names a list, one with more of them a heading in it, and what follows a tab is the note.
+pub fn file(all: str, title: str, here: zonu.import.Here) -> zonu.import.Found fails { zonu.import.Refusal } {
+    let f = zonu.import.Found { kind: .Text, book: zonu.Book.new() }
+    let list: u64 = 0
+    let under: Option<u64> = .None
+    // The to-do that indented lines go to.
+    let last: Option<u64> = .None
+    let noted = false
+    let offset: u64 = 0
+    let steps: u64 = 0
+    while offset < all.len() {
+        let l = file_line(all, mut offset)
+        let (depth, from) = indent(l)
+        if from == l.len() { continue }
+        if depth < 2 && header(l, from) is .Some((level, name)) {
+            last = .None
+            if level == 1 {
+                list = zonu.import.add_list(mut f.book, name, 0)?
+                under = .None
+            } else {
+                if list == 0 { list = zonu.import.add_list(mut f.book, title, 0)? }
+                under = .Some(zonu.import.add_heading(mut f.book, list, name)?)
+            }
+            continue
+        }
+        if depth < 2 && is_rule(l[from..l.len()]) { continue }
+        if list == 0 { list = zonu.import.add_list(mut f.book, title, 0)? }
+        // Right under its name a list says what it is about.
+        if depth < 2 && last is .None && under is .None && l.byte(from) == '>' {
+            // It is the one that was made last.
+            let i = f.book.lists.len() - 1
+            if !f.book.lists[i].note.is_empty() { f.book.lists[i].note.push("\n") }
+            f.book.lists[i].note.push(l[from + 1..l.len()].trim())
+            continue
+        }
+        let (mark, at) = marked(l, from, depth)
+        if depth >= 2 && last is .Some(i) {
+            if mark is .Quote {
+                if noted { f.book.todos[i].note.push("\n") } else if !f.book.todos[i].note.is_empty() { f.book.todos[i].note.push("\n\n") }
+                f.book.todos[i].note.push(l[at..l.len()])
+                noted = true
+            } else {
+                steps += 1
+                if steps + f.book.todos.len() > zonu.import.MOST_TODOS { fail .Many }
+                f.book.todos[i].steps.push(zonu.Step { id: f.book.fresh_id(), title: one_line(l[at..l.len()]), done: mark is .Done })
+            }
+            continue
+        }
+        let words = l[at..l.len()]
+        let tab = words.find("\t") ?? words.len()
+        let t = as_written(one_line(words[0..tab]), here.now)
+        t.list = list
+        t.heading = under
+        t.created = here.now.minute
+        if tab < words.len() { t.note = words[tab + 1..words.len()].trim() }
+        if one_line(t.title).is_empty() && t.note.is_empty() { continue }
+        if mark is .Done { t.done_at = .Some(here.now.minute) }
+        if steps + f.book.todos.len() >= zonu.import.MOST_TODOS { fail .Many }
+        last = .Some(zonu.import.add(mut f.book, move t)?)
+        noted = false
+    }
+    f
+}
+
+/// Like the clipboard reader, but skip blank lines without keeping a string for each one.
+priv fn file_line(all: str, mut offset: u64) -> str {
+    let line = ""
+    while offset < all.len() {
+        let c = std.text.decode_char(all, offset)
+        offset += c.len
+        if is_break(c.c) {
+            if !line.is_empty() { break }
+        } else if !is_control(c.c) || c.c == '\t' { line.push_scalar(c.c) }
+    }
+    line
+}
+
+/// How many "#" a line starts with, and the words behind them.
+priv fn header(l: str, from: u64) -> Option<(u64, str)> {
+    let at = std.text.skip_bytes(l, from, { b => b == '#' })
+    if at == from || at - from > 6 || at == l.len() || l.byte(at) != ' ' && l.byte(at) != '\t' { return .None }
+    let name = one_line(l[at..l.len()])
+    if name.is_empty() { .None } else { .Some((at - from, move name)) }
+}
+
+/// A line across the page, or under a title.
+priv fn is_rule(s: str) -> bool {
+    let t = s.trim()
+    t.len() >= 3 && ["-", "*", "_", "="].any({ c => t.replace(c, "").is_empty() })
+}
+
+/// The title as it is, except for the date that Zonu puts behind it.
+priv fn as_written(text: str, now: zonu.dates.Now) -> zonu.Todo {
+    if suffix(text, now) is .Some((at, due)) {
+        if text.byte(at - 1) == '\\' { return dated("${text[0..at - 1]}${text[at..text.len()]}", .None, .None) }
+        if resolve(due, now.today()) is .Some(day) { return dated(text[0..at].trim(), .Some(day), due.repeat) }
+    }
+    dated(text.clone(), .None, .None)
+}

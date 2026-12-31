@@ -31,6 +31,10 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - In a list, Return starts the next item and ends the list on an empty one. Click the box of a task in a note to tick it.
 - Notes and comments also recognise email, phone, Things and Obsidian links. A file is only shown in the Finder.
 
+- File → Import… brings in to-dos from Zonu exports, JSON written for Things, Todoist and other CSV files, and text or
+  Markdown files. File → Export… writes everything to a Zonu file or as text. Before printing you choose which to-dos and
+  how much of their notes; pages have numbers. Automatic backups now cover the last ten days with changes.
+
 ### Changed
 
 - To-dos now show checklist progress, notes and reminders at a glance, with a separate flag for deadlines.
