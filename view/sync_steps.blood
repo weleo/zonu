@@ -1,0 +1,540 @@
+/// The page of sync in the settings: at which step somebody is, what they typed and what was heard. Nothing here touches the
+/// disk, the Keychain, the camera or the network. Two lists say what should happen: `wishes`, which sync/desk.blood grants on the
+/// thread of the window, and `orders` for what does the syncing on another one, see sync/seam.blood.
+///
+/// The number is only held while a step needs it. Nothing here is saved, and nothing that holds it can be shown as text.
+namespace zonu.sync_pane
+
+@derive(Copy, Eq, Show)
+pub enum Page {
+    /// Something was asked, and the answer is still to come.
+    Wait { what: Wait }
+    Off
+    Ways
+    Warn
+    Number
+    Join
+    Scan
+    Empty
+    /// Both have to-dos. `theirs` are on the other devices.
+    Merge { mine: u64, theirs: u64 }
+    On
+    /// The number, while sync is on.
+    Shown
+    Leave
+    Sure { what: Last }
+    Locked
+}
+
+@derive(Copy, Eq, Show)
+pub enum Wait { Start, Look, Begin, Leave }
+
+/// What is asked once more before it happens.
+@derive(Copy, Eq, Show)
+pub enum Last {
+    Off
+    Erase
+    /// After a change that was refused: keep what is on this Mac and stop.
+    Keep
+    /// Go on without a damaged record or snapshot.
+    Pass
+}
+
+/// How sync stands, as the page says it.
+@derive(Copy, Eq, Show)
+pub enum Status {
+    Syncing
+    Synced
+    Offline
+    /// Something answered, but not as the server should.
+    Unreachable
+    /// Too many requests. It goes on at this local minute.
+    Busy { until: i64 }
+    Paused
+    Full
+    /// The server refused a change for good.
+    Refused
+    /// The server doesn't take this number.
+    Rejected
+    Fault { code: u64 }
+    Deleted
+    Changed { added: u64, changed: u64, deleted: u64 }
+    /// Something was made by a newer Zonu.
+    Newer
+    Damaged
+    ClockWrong
+    Trouble
+}
+
+/// Every step of the engine as one status. `now` is the local minute.
+pub fn status_of(step: zonu.sync.Step, now: i64) -> Status {
+    match step {
+        .On => .Syncing
+        .Done => .Synced
+        .Later { status, wait_s } => match status {
+            0 => .Offline
+            401 | 403 => .Rejected
+            410 => .Deleted
+            422 => .Refused
+            // At least a minute, or it would already be over when somebody reads it.
+            429 => .Busy { until: now + std.num.max((std.num.min(wait_s, 604_800) + 59) / 60, 1).to_i64() }
+            503 => .Paused
+            507 => .Full
+            // Below 400 it wasn't our server that answered, but perhaps the page of a hotel.
+            _ => if status < 400 || status >= 500 { .Unreachable } else { .Fault { code: status } }
+        }
+        .Changed { added, changed, deleted } => .Changed { added, changed, deleted }
+        .Full => .Full
+        .Deleted => .Deleted
+        .Stuck { why, .. } | .BadSnapshot { why, needs: true } => if why is .Newer { .Newer } else { .Damaged }
+        // Everything else is done, and nobody can do anything about it.
+        .BadSnapshot { needs: false, .. } => .Synced
+        .Clock => .ClockWrong
+        .Trouble => .Trouble
+    }
+}
+
+/// The squares of a QR code, row by row, without a margin.
+pub struct Code { pub side: u64, pub dark: Vec<bool> }
+
+/// What was in a picture, a PDF or in front of the camera.
+@derive(Eq)
+pub enum Seen { Code { text: str }, Nothing, Unreadable }
+
+@derive(Copy, Eq, Show)
+pub enum Camera { Off, Starting, On, Denied, Missing }
+
+/// A word on what was just done, under what it belongs to.
+@derive(Copy, Eq, Show)
+pub enum Said {
+    Nothing
+    Saved
+    SaveFailed
+    Printed
+    Copied
+    CopyFailed
+    /// A code that isn't a number of Zonu.
+    Foreign
+    NoCode
+    Unreadable
+    NoKeychain
+    NoNumber
+    Unleft
+    /// The number couldn't be looked up.
+    Unasked { status: Status }
+}
+
+/// Something on this Mac that the thread of the window may do, for sync/desk.blood.
+@derive(Copy, Eq, Show)
+pub enum Wish {
+    /// A new number.
+    Fresh
+    Save
+    Print
+    Copy
+    /// The code of the number at hand.
+    Code
+    Camera { on: bool }
+    /// A picture or PDF with the code.
+    Pick
+}
+
+/// What somebody did on the page.
+@derive(Eq)
+pub enum Act {
+    Start
+    First
+    Have
+    Back
+    Understood
+    Noted
+    Save
+    Print
+    Copy
+    Continue
+    Typed { typed: zonu.Typed }
+    Scan
+    Pick
+    Merge
+    Reveal
+    Leave
+    Ask { what: Last }
+    Sure
+    Retry
+    /// Another number for a book that is full, or that the server won't go on with.
+    Renew
+    Decide { choice: zonu.sync.Choice }
+}
+
+pub struct Pane {
+    pub page: Page = .Wait { what: .Start }
+    /// Whether this Mac has a number.
+    pub on: bool = false
+    pub status: Status = .Syncing
+    /// The local minute at which this Mac last had the same as the server.
+    pub synced: Option<i64> = .None
+    pub secret: Option<[u8; 16]> = .None
+    pub code: Option<Code> = .None
+    /// What somebody did to keep the new number. One of them is needed.
+    pub saved: bool = false
+    pub printed: bool = false
+    pub noted: bool = false
+    pub typed: ui.TextField = ui.TextField {}
+    /// Somebody wanted to go on with what is typed.
+    pub tried: bool = false
+    pub said: Said = .Nothing
+    pub camera: Camera = .Off
+    /// The newest picture of the camera, while it runs.
+    pub picture: ui.ImageId = ui.ImageId.none()
+    /// Counts the numbers that were looked up, so that a late answer for an earlier one isn't taken for this one.
+    priv turn: u64 = 0
+    /// Somebody still waits to see the number.
+    priv asked: bool = false
+    /// Whether the number at hand is new or was typed.
+    priv makes: bool = false
+    pub wishes: Vec<Wish> = []
+    pub orders: Vec<zonu.sync.seam.Order> = []
+}
+
+/// The state for `App.sync`. Without sync there is none, and so neither a page nor anything that could give an order.
+pub fn open(on: bool = zonu.sync.ON) -> Option<Pane> { if on { .Some(Pane {}) } else { .None } }
+
+pub fn field() -> ui.Id { zonu.prefs_page(.Sync).child("sync").child("typing").child("number") }
+
+/// How many to-dos of `b` count when two sides meet.
+pub fn counted(b: zonu.Book) -> u64 { b.todos.len() - std.num.min(zonu.sync.seam.examples(b).len(), b.todos.len()) }
+
+/// Whether the new number was kept somewhere. Copying it isn't enough: the clipboard is emptied after a minute.
+pub fn Pane.is_kept(p: Pane) -> bool { p.secret is .Some(_) && (p.saved || p.printed || p.noted) }
+
+priv fn Pane.go(mut p: Pane, to: Page) {
+    if p.page is .Scan && !(to is .Scan) {
+        p.camera = .Off
+        p.wishes.push(.Camera { on: false })
+    }
+    p.page = to
+    p.said = .Nothing
+    p.asked = false
+}
+
+/// Lets go of the number, however it came here.
+priv fn Pane.drop_number(mut p: Pane) {
+    p.secret = .None
+    p.code = .None
+    p.saved = false
+    p.printed = false
+    p.noted = false
+    p.typed.set("")
+    p.tried = false
+}
+
+priv fn Pane.home(mut p: Pane) {
+    p.drop_number()
+    p.go(if p.on { .On } else { .Off })
+}
+
+/// The settings were closed or show another page. The camera goes off, and nothing stays open that shows the number of a book in
+/// use or could end sync. Somebody in the middle of making or typing a number finds it as it was.
+pub fn Pane.hide(mut p: Pane) {
+    match p.page {
+        .Scan => p.go(.Join)
+        .Shown | .Leave | .Sure { .. } => p.home()
+        _ => { p.said = .Nothing; p.asked = false }
+    }
+}
+
+pub fn Pane.act(mut p: Pane, move act: Act) {
+    match move act {
+        .Start => if p.page is .Off { p.go(.Ways) }
+        .First => if p.page is .Ways | .Empty { p.drop_number(); p.go(.Warn) }
+        .Have => if p.page is .Ways { p.go(.Join) }
+        .Back => match p.page {
+            .Ways | .Shown | .Leave => p.home()
+            .Warn => if p.on { p.home() } else { p.drop_number(); p.go(.Ways) }
+            // The number stays, as it may be on paper by now.
+            .Number => p.go(.Warn)
+            .Join => { p.drop_number(); p.go(.Ways) }
+            .Scan | .Empty | .Merge { .. } => { p.secret = .None; p.go(.Join) }
+            .Sure { what } => if what is .Off | .Erase { p.go(.Leave) } else { p.home() }
+            .Wait { what } => if what is .Look { p.secret = .None; p.go(.Join) }
+            .Off | .On | .Locked => {}
+        }
+        .Understood => if p.page is .Warn {
+            p.go(.Number)
+            if p.secret is .None { p.wishes.push(.Fresh) }
+        }
+        .Noted => if p.page is .Number { p.noted = !p.noted }
+        .Save => p.wish(.Save)
+        .Print => p.wish(.Print)
+        .Copy => p.wish(.Copy)
+        .Continue => match p.page {
+            .Number => if p.is_kept() && p.secret is .Some(secret) {
+                p.makes = true
+                p.go(.Wait { what: .Begin })
+                p.orders.push(.Create { secret })
+            }
+            .Join => p.look()
+            _ => {}
+        }
+        .Typed { typed } => if p.page is .Join { p.type_in(typed) }
+        .Scan => if p.page is .Join {
+            p.go(.Scan)
+            p.camera = .Starting
+            p.wishes.push(.Camera { on: true })
+        }
+        .Pick => if p.page is .Join | .Scan { p.go(.Join); p.wishes.push(.Pick) }
+        .Merge => if p.page is .Merge { .. } { p.join() }
+        .Reveal => if p.page is .On { p.said = .Nothing; p.asked = true; p.orders.push(.Recall) }
+        .Leave => if p.page is .On { p.go(.Leave) }
+        .Ask { what } => if p.page is .On | .Leave { p.go(.Sure { what }) }
+        .Sure => if p.page is .Sure { what } {
+            if what is .Pass {
+                p.home()
+                p.status = .Syncing
+                p.orders.push(.Decide { choice: .Pass })
+                return
+            }
+            p.go(.Wait { what: .Leave })
+            p.orders.push(match what { .Erase => .Erase, .Keep => .Keep, _ => .Leave })
+        }
+        .Retry => if p.page is .Locked {
+            p.go(.Wait { what: .Start })
+            p.orders.push(.Retry)
+        } else if p.on {
+            p.said = .Nothing
+            p.status = .Syncing
+            p.orders.push(.Retry)
+        }
+        .Renew => if p.on { p.drop_number(); p.go(.Warn) }
+        .Decide { choice } => if p.on && p.status is .Changed { .. } {
+            p.status = .Syncing
+            p.orders.push(.Decide { choice })
+        }
+    }
+}
+
+/// Only with a number at hand.
+priv fn Pane.wish(mut p: Pane, what: Wish) {
+    if p.secret is .Some(_) && p.page is .Number | .Shown { p.said = .Nothing; p.wishes.push(what) }
+}
+
+// ---- Typing ----
+
+/// The characters of the number in what was typed so far, as they are written.
+fn plain(typed: str) -> str {
+    let out = ""
+    for u in typed.chars() {
+        let c: u32 = u
+        if c == 32 || c == '-' || c >= 9 && c <= 13 || c == 0xa0 { continue }
+        let up = if c >= 97 && c <= 122 { c - 32 } else { c }
+        // O is a zero, and I and L are a one.
+        out.push_scalar(if up == 79 { 48 } else if up == 73 || up == 76 { 49 } else { up })
+    }
+    out
+}
+
+/// In fours. What doesn't belong there stays, so that it can be pointed at.
+pub fn grouped(typed: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in plain(typed).chars() {
+        // Nobody types that much. It came from a clipboard with something else in it.
+        if n == 64 { break }
+        if n > 0 && n % 4 == 0 { out.push(" ") }
+        out.push_scalar(c)
+        n += 1
+    }
+    out
+}
+
+/// Where the caret stands behind the first `n` characters of the number in `text`.
+fn after(text: str, n: u64) -> u64 {
+    let at: u64 = 0
+    let seen: u64 = 0
+    while at < text.len() && seen < n {
+        let c = std.text.decode_char(text, at)
+        if text.byte(at) != ' ' { seen += 1 }
+        at += c.len
+    }
+    at
+}
+
+priv fn Pane.type_in(mut p: Pane, typed: zonu.Typed) {
+    let _ = p.typed.apply_change(typed.change)
+    p.said = .Nothing
+    p.regroup()
+}
+
+/// Writes what is typed in fours, and leaves the caret behind the same character.
+fn Pane.regroup(mut p: Pane) {
+    // Not while something is being put together from several keys.
+    if !p.typed.marked_line.is_empty() { return }
+    let was = p.typed.value.clone()
+    let now = grouped(was)
+    if now != was {
+        let n = std.text.char_count(plain(was[0..p.typed.selection.caret]))
+        p.typed.set(now)
+        let at = after(now, n)
+        p.typed.select(at, at)
+    }
+    if p.typed.value.is_empty() { p.tried = false }
+}
+
+/// What is wrong with what is typed, or nothing if it is a number. While somebody is still typing, a short one isn't wrong.
+pub fn Pane.wrong(p: Pane) -> Option<zonu.sync.Wrong> { zonu.sync.parse_number(p.typed.value).err() }
+
+/// In which group of four the byte `at` of what is typed stands, from 1.
+pub fn group_at(typed: str, at: u64) -> u64 { std.text.char_count(plain(typed[0..at])) / 4 + 1 }
+
+priv fn Pane.look(mut p: Pane) {
+    p.tried = true
+    let .Ok(secret) = zonu.sync.parse_number(p.typed.value) else { return }
+    p.secret = .Some(secret)
+    p.turn += 1
+    p.go(.Wait { what: .Look })
+    p.orders.push(.Look { turn: p.turn, secret })
+}
+
+priv fn Pane.join(mut p: Pane) {
+    let .Some(secret) = p.secret else { return }
+    p.makes = false
+    p.go(.Wait { what: .Begin })
+    p.orders.push(.Join { secret })
+}
+
+// ---- What this Mac answered ----
+
+pub fn Pane.fresh(mut p: Pane, secret: Option<[u8; 16]>, move code: Option<Code>) {
+    if !(p.page is .Number) { return }
+    p.secret = secret
+    p.code = move code
+    if secret is .None { p.said = .NoNumber }
+}
+
+pub fn Pane.draws(mut p: Pane, move code: Option<Code>) { if p.page is .Shown { p.code = move code } }
+
+pub fn Pane.done(mut p: Pane, said: Said) {
+    if !(p.page is .Number | .Shown) { return }
+    match said {
+        .Saved => p.saved = true
+        .Printed => p.printed = true
+        _ => {}
+    }
+    p.said = said
+}
+
+/// Something with or without a code was held in front of the camera or chosen as a file.
+pub fn Pane.saw(mut p: Pane, seen: Seen) {
+    if !(p.page is .Join | .Scan) { return }
+    let said: Said = match seen {
+        .Nothing => .NoCode
+        .Unreadable => .Unreadable
+        .Code { text } => {
+            if zonu.sync.parse_number(text) is .Ok(_) {
+                p.typed.set(grouped(text))
+                p.look()
+                return
+            }
+            .Foreign
+        }
+    }
+    p.said = said
+}
+
+pub fn Pane.watch(mut p: Pane, camera: Camera) { if p.page is .Scan { p.camera = camera } }
+
+// ---- What is heard of the syncing ----
+
+/// `book` is this Mac's, and `now` the local minute.
+pub fn Pane.hear(mut p: Pane, news: zonu.sync.seam.News, book: zonu.Book, now: i64) {
+    match news {
+        .Off => {
+            p.on = false
+            p.synced = .None
+            if p.page is .Wait { what: .Start } | .Locked | .On { p.home() }
+        }
+        .Running { synced } => {
+            p.on = true
+            p.status = .Syncing
+            p.synced = synced
+            if p.page is .Wait { .. } | .Locked | .Off { p.home() }
+        }
+        .Locked => if p.page is .Wait { what: .Start } { p.go(.Locked) }
+        .Unkept => if p.page is .Wait { what: .Begin } {
+            if !p.makes { p.secret = .None }
+            p.go(if p.makes { .Number } else { .Join })
+            p.said = .NoKeychain
+        }
+        .Nothing { turn } => if p.waits_for(turn) { p.secret = .None; p.go(.Empty) }
+        .Found { turn, todos } => if p.waits_for(turn) {
+            let mine = counted(book)
+            // Nothing to weigh up if one side is empty.
+            if mine == 0 || todos == 0 { p.join() } else { p.go(.Merge { mine, theirs: todos }) }
+        }
+        .Unasked { turn, step } => if p.waits_for(turn) {
+            p.secret = .None
+            p.go(.Join)
+            p.said = .Unasked { status: status_of(step, now) }
+        }
+        // Not if the page was left in the meantime. A dialog of macOS may take its time.
+        .Recalled { stored } => if p.page is .On && p.asked {
+            p.asked = false
+            if stored is .There { secret } {
+                p.go(.Shown)
+                p.secret = .Some(secret)
+                p.wishes.push(.Code)
+            } else { p.said = .NoKeychain }
+        }
+        .Step { step } => {
+            p.status = status_of(step, now)
+            if p.status is .Synced { p.synced = .Some(now) }
+        }
+        .Left => {
+            p.on = false
+            p.synced = .None
+            // Another number may be in the making.
+            if !(p.page is .Warn | .Number) { p.home() }
+        }
+        .Unleft => if p.page is .Wait { what: .Leave } { p.home(); p.said = .Unleft }
+    }
+}
+
+priv fn Pane.waits_for(p: Pane, turn: u64) -> bool { p.page is .Wait { what: .Look } && p.turn == turn }
+
+// ---- In the app ----
+
+namespace zonu
+
+pub fn App.sync_act(mut a: zonu.App, move act: zonu.sync_pane.Act, mut cmds: ui.Cmds<zonu.Msg>) {
+    let .Some(p) = std.mem.replace(mut a.sync, .None) else { return }
+    let before = p.page
+    p.act(move act)
+    if p.page is .Join && !(before is .Join) { cmds.focus(zonu.sync_pane.field()) }
+    a.sync = .Some(move p)
+}
+
+pub fn App.sync_hear(mut a: zonu.App, news: zonu.sync.seam.News) {
+    let .Some(p) = std.mem.replace(mut a.sync, .None) else { return }
+    p.hear(news, a.book, a.minute)
+    a.sync = .Some(move p)
+}
+
+/// The settings were closed or show another page.
+pub fn App.sync_hide(mut a: zonu.App) {
+    let .Some(p) = std.mem.replace(mut a.sync, .None) else { return }
+    p.hide()
+    a.sync = .Some(move p)
+}
+
+/// The pages of the settings that are there, in their order.
+pub fn App.tabs(a: zonu.App) -> Vec<zonu.Tab> {
+    let out: Vec<zonu.Tab> = []
+    for t in zonu.TABS {
+        if t is .Icon {
+            if a.sync is .Some(_) { out.push(.Sync) }
+            if a.channel is .Nightly { continue }
+        }
+        out.push(t)
+    }
+    out
+}
