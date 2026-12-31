@@ -60,7 +60,7 @@ const batch = { node: A, ops: [
   op(1, [born, nil(2), str(4,'Home')], 1, '11'.repeat(16)),
   op(2, [born, b(2,'11'.repeat(16)), str(4,'Food')], 2, list),
   base, op(65537, [u(5,0), i(6,29700000), nil(7), i(8,-3), b(9,'01020d'), i(10,0),
-    str(12,'Grün 🍋'), b(13,'99'.repeat(16)), str(14,''), b(100,'ff'), nil(101)]),
+    str(12,'Grün 🍋'), b(13,'99'.repeat(16)), b(100,'ff'), nil(101)]),
   op(65538, [born, b(2,todo), str(4,'Pick'), u(5,0)], 4, '55'.repeat(16)),
   op(65539, [born, b(2,todo), str(4,'Yes'), i(5,-1)], 5, '66'.repeat(16)),
   op(65540, [born, b(2,todo), str(4,'a'), str(5,'/a')], 6, '77'.repeat(16)),
@@ -81,7 +81,10 @@ const prefix = A+'0103'+todo+'01'
 const badBatches = [hex(bytes)+'00', ...['00','010802','0208010801','01120100','012201ff',
   '010c','014a03010000','021a01800801'].map(x => prefix+x)]
 for (const x of badBatches) assert.throws(() => s.decodeBatch(raw(x)))
-save('records', { batch, bytes, badBatches, entities: s.entities(state), state: encoded,
+const singleValue = {hlc:String((1n<<64n)-1n), number:12, payloadBytes:s.MAX_VALUE, bodyBytes:c.MAX_BODY}
+const maxOp = op(singleValue.hlc,[b(12,'61'.repeat(singleValue.payloadBytes))])
+assert.equal(s.encodeBatch({node:A,ops:[maxOp]}).length,singleValue.bodyBytes)
+save('records', { batch, bytes, badBatches, singleValue, entities: s.entities(state), state: encoded,
   digest: await s.digest(state), chunks })
 
 const key = await c.aes(keys.key)
@@ -123,20 +126,22 @@ const nextIds = [
   { previous:todo, live:['22'.repeat(15)+'23'], random:'ab'.repeat(16) },
   { previous:todo, live:['22'.repeat(15)+'23'], linked:'22'.repeat(15)+'23' }
 ].map(x => ({...x, next:s.nextId(x.previous,x.linked,v=>x.live?.includes(v),()=>x.random)}))
-save('order', { clock, positions, openEnds:{inserts:10000,first,end}, nextIds })
+const copiedChildren = [4,6].map(kind => {
+  const previous = batch.ops.find(x=>x.kind === kind).id
+  return {kind, previous, parent:todo, next:s.nextId(previous), nextParent:s.nextId(todo)}
+})
+save('order', { clock, positions, openEnds:{inserts:10000,first,end}, nextIds, copiedChildren })
 
 const edit = op(65539,[str(4,'Coffee')])
 const del = op(65538,[u(1,0)])
 const start = { node:A, ...base }
 const other = { node:B, ...edit }
 const deleted = { node:A, ...del }
-const expired = 1 + s.HORIZON + 1
 const cases = []
 async function scenario(name, ops) {
   let state = new Map()
   for (const event of ops) {
-    if (event.snapshotAt) state = s.decodeState(s.encodeState(state,event.snapshotAt))
-    else s.apply(state,{node:event.node,ops:[event]})
+    s.apply(state,{node:event.node,ops:[event]})
   }
   cases.push({ name, ops, entities: s.entities(state), state: s.encodeState(state),
     digest: await s.digest(state), todo: s.show(state,3,todo) })
@@ -154,14 +159,8 @@ await scenario('delete then edit',[start,deleted,other])
 await scenario('undo',[start,deleted,other,{node:A,...op(65540,[born])}])
 await scenario('clock skew',[start,{node:A,...op(1n<<60n,[str(4,'Ahead')])},other])
 await scenario('orphan',[start,{node:A,...op(65537,[u(1,0)],2,list)}])
-await scenario('at horizon',[start,deleted,{ snapshotAt: expired-1 }])
-await scenario('expired',[start,deleted,{ snapshotAt: expired }])
-await scenario('resurrection',[start,deleted,{ snapshotAt: expired },
-  {node:B,...op(65540,[...base.fields.slice(0,3),str(4,'Coffee')])}])
-const children = batch.ops.filter(x => s.child(x.kind)).map(x => ({node:A,...x}))
-await scenario('expired with children',[start,...children,deleted,{snapshotAt:expired}])
-await scenario('resend with children',[start,...children,deleted,{snapshotAt:expired},
-  {node:B,...op(65541,base.fields)},...children.map(x=>({...x,node:B,hlc:'65542'}))])
+const children = batch.ops.filter(x => x.kind >= 4 && x.kind <= 6).map(x => ({node:A,...x}))
+await scenario('deleted to-do retains all fields and children',[start,...children,deleted,other,start])
 save('merge', cases)
 
 const rec = ({id, kind, blob}) => ({id, kind, blob})
@@ -171,6 +170,7 @@ const replies = [
   {head:2n,acks:[],records:[{seq:1n,...rec(change)}],more:true,floor:0n},
   {head:2n,acks:[],records:[{seq:1n,id:'dd'.repeat(16),kind:17,blob:new Uint8Array(256)},
     {seq:2n,...rec(change)}],more:false,floor:0n},
+  {head:3n,acks:[1n,3n,3n],records:[{seq:2n,...rec(change)}],more:false,floor:0n},
   {head:130n,acks:[],records:[],more:false,floor:128n,snapshot:{id:snap,count:2}}
 ].map(reply => ({since:0n,reply,bytes:api.response(reply)}))
 for (const x of requests) assert.deepEqual(api.parsePush(x.bytes),x.records)
@@ -181,7 +181,7 @@ assert.deepEqual(api.parseUpload(upload),rec(chunk))
 assert.deepEqual(api.parseCommit(commit),{covers:128n,count:2})
 const errors = [
   {name:'cursor ahead',since:3n,head:2n,status:409,bytes:''},
-  {name:'deleted',deletedMsAgo:s.HORIZON-1,status:410,bytes:''}
+  {name:'deleted',status:410,bytes:''}
 ]
 const pages = [[262144,262144,262144,262144],[262144],[256,256]].map(lengths => {
   const records = lengths.map((n,i) => ({seq:BigInt(i+1),kind:1,id:String(i).repeat(32),blob:new Uint8Array(n)}))
@@ -190,5 +190,11 @@ const pages = [[262144,262144,262144,262144],[262144],[256,256]].map(lengths => 
   assert.ok(bytes.length <= api.MAX_BYTES)
   return {lengths, returned:page.records.length, more:page.more, responseLength:bytes.length}
 })
-save('api', { requests, replies, errors, pages, uploadAndDownload:{record:rec(chunk),bytes:upload},
+const badReplies = [
+  {since:1n,bytes:api.response({head:2n,acks:[],records:[],more:false,floor:0n})},
+  {since:0n,bytes:api.response({head:3n,acks:[1n,1n,3n],records:[],more:false,floor:0n})},
+  {since:0n,bytes:api.response({head:3n,acks:[],records:[{seq:2n,...rec(change)}],more:true,floor:0n})}
+]
+for (const x of badReplies) assert.throws(()=>api.parseResponse(x.bytes,x.since), /sequence gap/)
+save('api', { requests, replies, badReplies, errors, pages, uploadAndDownload:{record:rec(chunk),bytes:upload},
   commit:{covers:128n,count:2,bytes:commit}, event: utf8('data: 130\n\n') })

@@ -1,5 +1,4 @@
 import { hash } from '../js/crypto.mjs'
-import { HORIZON } from '../js/state.mjs'
 import { MAX, utf8 } from '../js/wire.mjs'
 import * as api from '../js/api.mjs'
 import { MemoryStore } from './store.mjs'
@@ -215,13 +214,9 @@ export function handler({ store = new MemoryStore(), now = Date.now, ...options 
       // No await between reading the current head and committing the result.
       const notify = head => listeners.get(name)?.forEach(send => send(head))
       let book = store.load(name)
-      if (book?.deletedUntil !== undefined) {
-        if (now() < book.deletedUntil) fail(410)
-        store.delete(name)
-        book = undefined
-      }
+      if (book?.deleted) fail(410)
       if (method === 'DELETE' && path === '/v1/book') {
-        store.save(name, { deletedUntil: now() + HORIZON })
+        store.save(name, { deleted: true })
         notify(null)
         return empty()
       }

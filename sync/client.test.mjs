@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { random, id, hex, utf8 } from './js/wire.mjs'
 import { Client } from './js/client.mjs'
-import { apply, digest, show, HORIZON, INBOX, decodeBatch, decodeState } from './js/state.mjs'
+import { apply, digest, show, INBOX, decodeBatch } from './js/state.mjs'
 import { open } from './js/crypto.mjs'
 import { parsePush, response } from './js/api.mjs'
 import { listen } from './server/main.mjs'
@@ -93,35 +93,31 @@ test('multi-chunk recovery retains edits during download, then pulls tail', asyn
   assert.equal(await digest(a.state),await digest(c.state))
 })
 
-test('expired deletion drops stale clean copies, pending edit resends whole entity', async t => {
-  let time = 100
+test('compaction retains tombstones, hidden children and independent offline edits', async t => {
+  let time = 1000000000000
   const now = () => time
-  const [a,b,c,d] = await clients(t,{now}, {now},{now},{now},{now})
-  const todo = id(), other = id()
-  a.queue(3,other,created('Other'))
-  await a.edit(3,todo,created('First'))
-  await Promise.all([b.sync(),c.sync(),d.sync()])
-  time++
-  a.queue(3,other,[bool(false)])
-  await a.edit(3,todo,[bool(false)])
-  time += HORIZON
+  const [a,b,c,d] = await clients(t,{now},{now},{now},{now},{now})
+  const item = id(), step = id()
+  a.queue(3,item,created('Tea'))
+  await a.edit(4,step,[bool(true),parent(item),title('Water')])
+  await Promise.all([b.sync(),c.sync()])
+  a.queue(3,item,[bool(false)])
+  time += 400 * 86400000
+  b.queue(3,item,[title('Note',12)])
+  c.queue(3,item,[title('Coffee')])
   await a.snapshot()
-  b.queue(3,todo,[title('Inside horizon')])
   await b.sync()
-  assert.equal(show(b.state,3,todo).visible,false)
-  time += 1000
-  await a.snapshot()
-  await d.sync()
-  assert.equal(d.state.size,0)
-  assert.equal(decodeState(d.backup.state).size,2)
-  c.queue(3,todo,[title('Outside horizon')])
   await c.sync()
   await Promise.all([a.sync(),b.sync(),d.sync()])
-  for (const client of [a,b,c,d]) {
-    assert.deepEqual(show(client.state,3,todo),{visible:true,parent:INBOX})
-    assert.equal(client.state.get(3+todo).fields.get(4).value,title('Outside horizon').value)
-    assert.equal(show(client.state,3,other).visible,false)
-  }
+  const fields = d.state.get(3+item).fields
+  assert.equal(fields.get(4).value,title('Coffee').value)
+  assert.equal(fields.get(12).value,title('Note').value)
+  assert.equal(show(d.state,3,item).visible,false)
+  assert.equal(show(d.state,4,step).visible,false)
+  assert.equal(d.state.size,2)
+  for (const client of [a,b,c]) assert.equal(await digest(client.state),await digest(d.state))
+  await d.edit(3,item,[bool(true)])
+  assert.equal(show(d.state,4,step).visible,true)
 })
 
 test('children hide with dead parent and references survive orphan display', () => {
@@ -221,58 +217,18 @@ test('corrupt snapshot cannot advance the cursor or discard the outbox', async t
   assert.equal(await digest(a.state),await digest(b.state))
 })
 
-test('a clock ahead cannot expire a recent server tombstone', async t => {
-  const serverTime = 1000000000000
-  let time = serverTime
-  const [a,b] = await clients(t,{now:()=>serverTime},{now:()=>time},{})
+test('absence in a faulty checkpoint never deletes or restamps a local entity', async t => {
+  const [a,b] = await clients(t,{}, {},{})
   const item = id()
-  await a.edit(3,item,created('Keep'))
-  await a.edit(3,item,[bool(false)])
-  time += HORIZON * 2
-  await a.snapshot()
+  await a.edit(3,item,created('Tea'))
   await b.sync()
-  assert.equal(b.state.get(3+item).fields.get(1).value,'0')
-})
-
-test('a recent device resends a missing clean to-do and its children', async t => {
-  let local = 1000000000000
-  const [a,b,c] = await clients(t,{}, {},{now:()=>local},{})
-  const item = id(), step = id()
-  a.queue(3,item,created('Tea'))
-  await a.edit(4,step,[bool(true),parent(item),title('Boil water')])
-  await b.sync()
-  // Simulate a faulty publisher with an incomplete checkpoint.
-  local += 2 * HORIZON
+  const before = await digest(b.state)
   await a.edit(3,item,[title('More tea')])
   a.state.clear()
   await a.snapshot()
   await b.sync()
-  await c.sync()
-  assert.equal(c.state.size,2)
-  assert.equal(show(c.state,4,step).parent,item)
-  assert.equal(await digest(b.state),await digest(c.state))
-})
-
-test('after the horizon, editing a missing child restores its whole family', async t => {
-  let time = 1000000000000
-  const now = () => time
-  const [a,b,c] = await clients(t,{now},{now},{now},{now})
-  const item = id(), step = id(), file = id()
-  a.queue(3,item,created('Tea'))
-  a.queue(4,step,[bool(true),parent(item),title('Boil water')])
-  await a.edit(6,file,[bool(true),parent(item),title('Photo')])
-  await b.sync()
-  await a.edit(3,item,[bool(false)])
-  time += HORIZON + 1000
-  await a.snapshot()
-  await c.sync()
-  assert.equal(c.state.size,0)
-  await b.edit(4,step,[title('Fill kettle')])
-  await c.sync()
-  assert.equal(c.state.size,3)
-  assert.equal(show(c.state,6,file).visible,true)
-  assert.equal(c.state.get(4+step).fields.get(4).value,title('Fill kettle').value)
-  assert.equal(await digest(c.state),await digest(b.state))
+  assert.equal(await digest(b.state),before)
+  assert.equal(b.cursor,2n)
 })
 
 test('409 and 410 stop a replica without losing local data', async t => {
@@ -295,7 +251,7 @@ test('local-only fields never leave a client, future entities survive compaction
   const [a,b] = await clients(t,{}, {},{})
   const folder = id(), item = id(), unknown = id()
   a.queue(1,folder,[bool(true),title('Folder'),bool(true,5)])
-  a.queue(3,item,[...created('Tea'),bool(true,11)])
+  a.queue(3,item,[...created('Tea'),bool(true,11),title('private',14)])
   a.queue(17,unknown,[title('Opaque',1)])
   await a.sync()
   await a.edit(3,item,[bool(false,11)])
@@ -304,6 +260,7 @@ test('local-only fields never leave a client, future entities survive compaction
   await b.sync()
   assert.equal(b.state.get(1+folder).fields.has(5),false)
   assert.equal(b.state.get(3+item).fields.has(11),false)
+  assert.equal(b.state.get(3+item).fields.has(14),false)
   assert.equal(show(b.state,17,unknown).visible,false)
   assert.equal(b.state.get(17+unknown).fields.get(1).value,title('Opaque').value)
   assert.equal(await digest(b.state),await digest(a.state))

@@ -2,7 +2,7 @@
 // node, clock, state, cursor and unacknowledged records together.
 import { check, random, id, hex, Writer } from './wire.mjs'
 import { derive, aes, seal, open, MAX_BODY } from './crypto.mjs'
-import { apply, tick, receive, keyOf, child, reserved, HORIZON, encodeBatch, decodeBatch, encodeState, decodeState,
+import { apply, tick, receive, keyOf, merge, reserved, encodeBatch, decodeBatch, encodeState, decodeState,
   encodeChunk, decodeChunk } from './state.mjs'
 import * as api from './api.mjs'
 
@@ -127,7 +127,7 @@ export class Client {
     const res = await this.request('sync?since=' + this.cursor, 'POST', api.push(records))
     const reply = api.parseResponse(await res.bytes(), this.cursor)
     if (reply.snapshot) {
-      try { await this.recover(reply.snapshot, reply.floor, Date.parse(res.headers.get('Date'))) }
+      try { await this.recover(reply.snapshot, reply.floor) }
       catch (err) {
         if (err.status !== 404) throw err // Superseded while downloading. Ask for the new floor.
       }
@@ -137,8 +137,6 @@ export class Client {
     await this.mergeRecords(this.state, reply)
     this.flight.splice(0, records.length)
     this.cursor = reply.more ? reply.records.at(-1).seq : reply.head
-    this.serverDate = Date.parse(res.headers.get('Date'))
-    this.lastSync = this.now()
     return reply.more
   }
 
@@ -166,8 +164,7 @@ export class Client {
     check(!this.running && !this.pending.size && this.cursor > 0n)
     const covers = this.cursor
     check(!this.skipped, 'unknown record needs a newer snapshot')
-    check(Number.isFinite(this.serverDate), 'missing server Date')
-    const state = encodeState(this.state, Math.min(this.now(), this.serverDate))
+    const state = encodeState(this.state)
     const snapshot = id()
     const capacity = MAX_BODY - 40
     const count = Math.ceil(state.length / capacity)
@@ -183,7 +180,7 @@ export class Client {
     return { id: snapshot, count, covers }
   }
 
-  async recover({ id, count }, floor, serverDate) {
+  async recover({ id, count }, floor) {
     const state = new Writer()
     for (let i = 0; i < count; i++) {
       const res = await this.request('snapshots/' + id + '/' + i, 'GET')
@@ -192,66 +189,16 @@ export class Client {
       check(chunk.id === id && chunk.index === i && chunk.count === count && chunk.covers === floor)
       state.raw(chunk.slice)
     }
+    // Check the entire manifest and decode every register before touching the
+    // live map. Concurrent edits, pending operations and retry IDs stay intact.
     const restored = decodeState(state.finish())
-    for (const [key, entity] of restored) {
-      for (const f of entity.fields.values()) {
-        this.last = receive(this.last, f.hlc)
-        if (reserved(entity.kind, f.number)) entity.fields.delete(f.number)
-      }
-      if (!entity.fields.size) restored.delete(key)
-    }
-
-    // A lost push response can leave our own creation in the tail. Catch up
-    // before deciding which entities really disappeared at the horizon.
-    let cursor = floor
-    if (this.state.size) {
-      for (;;) {
-        const res = await this.request('sync?since=' + cursor, 'POST', api.push([]))
-        const reply = api.parseResponse(await res.bytes(), cursor)
-        if (reply.snapshot) return // Superseded. Retry from the original cursor.
-        await this.mergeRecords(restored, reply)
-        cursor = reply.more ? reply.records.at(-1).seq : reply.head
-        if (!reply.more) break
-      }
-    }
-
-    // Work queued during download is included. Preserve the original flight
-    // for identical retries, even if its acknowledgement was lost.
-    const changed = new Set(this.pending.keys())
-    for (const item of this.flight) for (const op of item.ops) changed.add(keyOf(op))
-    // A local clock jump alone is insufficient evidence of a long absence.
-    const mayDrop = floor >= this.cursor && this.now() - this.lastSync > HORIZON &&
-      serverDate - this.serverDate > HORIZON
-    const resend = new Set()
-    for (const [key, copy] of this.state) {
-      if (restored.has(key) || (mayDrop && !changed.has(key))) continue
-      resend.add(key)
-      if (child(copy.kind)) {
-        const parent = 3 + copy.fields.get(2)?.value
-        if (!restored.has(parent) && this.state.has(parent)) resend.add(parent)
-      }
-    }
-    for (const [key, copy] of this.state) {
-      if (child(copy.kind) && resend.has(3 + copy.fields.get(2)?.value) && !restored.has(key))
-        resend.add(key)
-    }
-    if ([...this.state.keys()].some(key => !restored.has(key) && !resend.has(key)))
-      this.backup = { cursor: this.cursor, state: encodeState(this.state) }
-
-    for (const item of this.flight) apply(restored, { node: this.node, ops: item.ops })
-    apply(restored, { node: this.node, ops: operations(this.pending) })
-    for (const key of resend) {
-      const copy = this.state.get(key)
-      for (const { number, wire, value } of copy.fields.values()) {
-        this.last = tick(this.last, this.now())
-        const op = { kind: copy.kind, id: copy.id, fields: [{number, wire, value}], hlc: String(this.last) }
-        coalesce(this.pending, op)
-        apply(restored, { node: this.node, ops: [op] })
-      }
+    for (const entity of restored.values()) {
+      const fields = [...entity.fields.values()].filter(f => !reserved(entity.kind, f.number))
+      for (const f of fields) this.last = receive(this.last, f.hlc)
+      if (fields.length) merge(this.state, { ...entity, fields })
     }
     if (this.skipped <= floor) this.skipped = 0n
-    this.state = restored
-    this.cursor = cursor
+    this.cursor = floor
   }
 
   async *events(signal) {

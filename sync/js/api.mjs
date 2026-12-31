@@ -49,6 +49,7 @@ export function response({ head, acks, records, more, floor, snapshot }) {
 }
 
 export const parseResponse = (data, since) => read(data, r => {
+  check(data.length <= MAX_BYTES)
   const head = r.u()
   const acks = r.list(r => r.u(), MAX_RECORDS)
   let prev = BigInt(since)
@@ -67,6 +68,16 @@ export const parseResponse = (data, since) => read(data, r => {
     check(!acks.length && !records.length && !more)
     result.snapshot = { id: r.id(), count: r.number(MAX_CHUNKS) }
     check(result.snapshot.count > 0)
+  } else {
+    // Count distinct sequences in the advanced interval. Never loop to an
+    // untrusted head, which may be up to 2^64 - 1.
+    const through = more ? prev : head
+    const seen = new Set(acks.filter(seq => seq > since && seq <= through))
+    for (const { seq } of records) {
+      check(!seen.has(seq), 'duplicate sequence')
+      seen.add(seq)
+    }
+    check(BigInt(seen.size) === through - BigInt(since), 'sequence gap')
   }
   return result
 })

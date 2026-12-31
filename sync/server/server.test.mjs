@@ -4,7 +4,6 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { id, random } from '../js/wire.mjs'
-import { HORIZON } from '../js/state.mjs'
 import { derive } from '../js/crypto.mjs'
 import * as api from '../js/api.mjs'
 import { MemoryStore, FileStore } from './store.mjs'
@@ -111,9 +110,9 @@ test('file restart, incomplete and superseded snapshots, receipts, delete', asyn
   assert.equal((await send(newer+'commit',api.commit(2,1))).status,204)
   assert.equal((await send(path+0,undefined,'GET')).status,404)
   assert.equal((await send('/v1/book',undefined,'DELETE')).status,204)
-  assert.deepEqual(new FileStore(dir).load(keys.book),{deletedUntil:time+HORIZON})
+  assert.deepEqual(new FileStore(dir).load(keys.book),{deleted:true})
   send = restart()
-  time += HORIZON - 1
+  time += 1000 * 86400000
   for (const [path,method,body] of [[route,'POST',api.push([record()])],
     ['/v1/events?since=0','GET'], [newer+0,'GET'],[newer+0,'PUT',chunk],
     [newer+'commit','POST',api.commit(2,1)], ['/v1/book','DELETE']]) {
@@ -121,9 +120,7 @@ test('file restart, incomplete and superseded snapshots, receipts, delete', asyn
     assert.equal(res.status,410)
     assert.equal(res.headers.get('Date'),new Date(time).toUTCString())
   }
-  time++
-  assert.equal((await round(send)).head,0n)
-  assert.deepEqual(readdirSync(dir),[])
+
 })
 
 test('reject malformed bodies, over-limit counts, sizes and quota atomically', async () => {

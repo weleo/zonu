@@ -2,7 +2,7 @@ import { check, Writer, read, raw, hex, text, MAX, id as randomId } from './wire
 import { hash } from './crypto.mjs'
 
 export const INBOX = '0'.repeat(31) + '1'
-export const HORIZON = 90 * 86400000
+export const MAX_VALUE = 262069 // one byte field key, ten byte HLC
 
 export function tick(last, now = Date.now()) {
   const wall = BigInt(now) << 16n
@@ -23,7 +23,7 @@ function edge(neighbor, step) {
   return neighbor.slice(0, i) + counter.toString(16).padStart(8, '0') + '80'
 }
 
-export function nextId(previous, linked, isLive, fresh = randomId) {
+export function nextId(previous, linked, isLive = () => false, fresh = randomId) {
   check(raw(previous).length === 16)
   let candidate = BigInt.asUintN(128, BigInt('0x' + previous) + 1n).toString(16).padStart(32, '0')
   if (candidate !== linked) while (isLive(candidate)) candidate = fresh()
@@ -55,13 +55,13 @@ const schema = [
   [],
   ['str'],
   ['str'],
-  ['str', 'bool', 'i', 'i?', 'i?', 'repeat?', 'i?', null, 'str', 'id?', 'str'],
+  ['str', 'bool', 'i', 'i?', 'i?', 'repeat?', 'i?', null, 'str', 'id?'],
   ['str', 'bool'],
   ['str', 'i'],
   ['str', 'str']
 ]
 
-export const reserved = (kind, n) => (kind === 1 && n === 5) || (kind === 3 && n === 11)
+export const reserved = (kind, n) => (kind === 1 && n === 5) || (kind === 3 && (n === 11 || n === 14))
 const known = kind => kind >= 1 && kind <= 6
 
 function validate(kind, { number, wire, value }) {
@@ -168,28 +168,17 @@ export function apply(state, { node, ops }) {
 }
 
 const entityOrder = (a, b) => compare(a.kind, b.kind) || compare(a.id, b.id)
-export const child = kind => kind >= 4 && kind <= 6
 
-export function entities(state, now) {
+export function entities(state) {
   const out = []
-  const expired = entity => {
-    const alive = entity?.fields.get(1)
-    return alive?.value === '0' && Number(BigInt(alive.hlc) >> 16n) < now - HORIZON
-  }
-  for (const entity of state.values()) {
-    const { kind, id, fields } = entity
-    if (now !== undefined && known(kind)) {
-      if (expired(entity)) continue
-      if (child(kind) && !state.has(3 + fields.get(2)?.value)) continue
-      if (child(kind) && expired(state.get(3 + fields.get(2)?.value))) continue
-    }
+  for (const { kind, id, fields } of state.values()) {
     out.push({ kind, id, fields: [...fields.values()].sort((a, b) => a.number - b.number) })
   }
   return out.sort(entityOrder)
 }
 
-export function encodeState(state, now) {
-  const sorted = entities(state, now)
+export function encodeState(state) {
+  const sorted = entities(state)
   const w = new Writer().u(sorted.length)
   for (const entity of sorted) writeEntity(w, entity, true)
   return w.finish()
