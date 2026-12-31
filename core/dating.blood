@@ -42,6 +42,8 @@ pub struct DatePick {
 pub struct DateAsk {
     pub what: zonu.DateFor
     pub change: zonu.DateChange
+    /// Which reminders count as still to come today can change even without a delivery.
+    pub today: i64
     /// A notification can change a target while the question is on screen.
     pub before: Vec<zonu.Dates> = []
     /// So many reminders would go.
@@ -49,6 +51,8 @@ pub struct DateAsk {
     /// So many that would still have rung today move to this day. With deadlines each has its own day.
     pub later: u64 = 0
     pub day: i64 = 0
+    pub different_days: bool = false
+    pub past: u64 = 0
     /// Only for deadlines into start dates.
     pub moved: u64 = 0
     pub replaced: u64 = 0
@@ -74,7 +78,7 @@ pub fn DateKey.change(k: zonu.DateKey, today: i64) -> zonu.DateChange {
         .Evening => .Start { to: .Some(.Day { day: today, evening: true }) }
         .Anytime => .Start { to: .Some(.Anytime) }
         .Someday => .Start { to: .Some(.Someday) }
-        .Start { by } => .MoveStart { by }
+        .Start { by } => .MoveStart { by, from: today }
         .Due { by } => .MoveDue { by }
         .Convert => .Convert
     }
@@ -129,8 +133,15 @@ pub enum DatesShown { None, All { dates: zonu.Dates }, Mixed }
 
 // ---- One change ----
 
+priv fn snooze_index(off: [zonu.PutOff]) -> Map<u64, u64> {
+    let by_id = Map.new<u64, u64>()
+    for i in 0..off.len { by_id.insert(off[i].id, i) }
+    by_id
+}
+
 /// Whether anything changed. Only open ones have dates that still matter.
-fn Book.redate(mut b: zonu.Book, i: u64, change: zonu.DateChange, minute: i64, lang: zonu.Lang) -> bool {
+fn Book.redate(mut b: zonu.Book, i: u64, change: zonu.DateChange, minute: i64, lang: zonu.Lang,
+    mut off: Vec<zonu.PutOff>, snoozes: Map<u64, u64>) -> bool {
     if b.todos[i].is_done() { return false }
     let before = b.todos[i].dates()
     let after = before.after(change, minute)
@@ -139,6 +150,13 @@ fn Book.redate(mut b: zonu.Book, i: u64, change: zonu.DateChange, minute: i64, l
     // Saying today again to one that came by itself is an answer, too.
     let answer = change is .Start { to: .Some(.Day { day, .. }), .. } && day == minute / 1440 && b.todos[i].fresh.is_some()
     if before == after && !answer { return false }
+    // Moving the start onto the day of a pending snooze must not cancel it, even if the usual hour has passed.
+    if !before.reminded && before.remind != after.remind && !(change is .Start { time: .Set { .. }, .. }) &&
+        after.remind is .Some(at) && snoozes.lookup(b.todos[i].id) is .Some(k) &&
+        off[k].matches(b.todos[i]) && off[k].at / 1440 == at / 1440 {
+        off[k].usual = at
+        after.reminded = false
+    }
     if before.when != after.when { b.set_when_at(i, after.when, lang) }
     if before.due != after.due { b.todos[i].set_due(after.due) }
     b.todos[i].remind = after.remind
@@ -169,7 +187,16 @@ fn App.dates_of(a: zonu.App, what: zonu.DateFor) -> Vec<zonu.Dates> {
     match what {
         .Todos { ids } => {
             let these = zonu.set_of(ids)
-            [t.dates() for t in b.todos if these.contains(t.id) && !t.is_done()]
+            let off = a.put_off
+            let snoozes = snooze_index(off)
+            let out: Vec<zonu.Dates> = []
+            for t in b.todos {
+                if !these.contains(t.id) || t.is_done() { continue }
+                let d = t.dates()
+                if snoozes.lookup(t.id) is .Some(k) && off[k].matches(t) { d.snoozed = .Some(off[k].at) }
+                out.push(move d)
+            }
+            out
         }
         .Project { id } => match b.list_ix(id) {
             .Some(i) => if b.lists[i].done_at.is_none() { [b.lists[i].dates()] } else { [] }
@@ -196,10 +223,15 @@ pub fn App.dates_shown(a: zonu.App, what: zonu.DateFor, kind: zonu.DateKind = .W
 /// What has to be asked before the change, if anything.
 pub fn App.date_question(a: zonu.App, what: zonu.DateFor, change: zonu.DateChange, minute: i64) -> Option<zonu.DateAsk> {
     let before = a.dates_of(what)
-    let ask = zonu.DateAsk { what: what.clone(), change }
+    let ask = zonu.DateAsk { what: what.clone(), change, today: minute / 1440 }
     for d in before {
         if d.loses_reminder(change, minute) { ask.reminders += 1 }
-        if d.moves_reminder(change, minute) is .Some(day) { ask.later += 1; ask.day = day }
+        if d.moves_reminder(change, minute) is .Some(day) {
+            if ask.later > 0 && ask.day != day { ask.different_days = true }
+            if day < ask.today { ask.past += 1 }
+            ask.later += 1
+            ask.day = day
+        }
         if !(change is .Convert) || d.due.is_none() { continue }
         if d.series { ask.series += 1; continue }
         ask.moved += 1
@@ -258,8 +290,9 @@ priv fn App.redate_now(mut a: zonu.App, what: zonu.DateFor, change: zonu.DateCha
     match what {
         .Todos { ids } => {
             let these = zonu.set_of(ids)
+            let snoozes = snooze_index(a.put_off)
             for i in 0..a.book.todos.len() {
-                if these.contains(a.book.todos[i].id) && a.book.redate(i, change, a.minute, a.lang) { n += 1 }
+                if these.contains(a.book.todos[i].id) && a.book.redate(i, change, a.minute, a.lang, mut a.put_off, snoozes) { n += 1 }
             }
         }
         .Project { id } => if a.book.redate_project(id, change, a.minute) { n += 1 }
@@ -336,7 +369,7 @@ pub fn App.date_act(mut a: zonu.App, move act: zonu.DateAct) -> str {
         .Sure => {
             if !(a.popup is .DateAsk) { return "" }
             let .Some(ask) = std.mem.take(mut a.date_ask) else { return "" }
-            if a.dates_of(ask.what) != ask.before { return a.redate(ask.what, ask.change) }
+            if a.today != ask.today || a.dates_of(ask.what) != ask.before { return a.redate(ask.what, ask.change) }
             return a.redate_now(ask.what, ask.change)
         }
         .Open { kind, what, at } => {
