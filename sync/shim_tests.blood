@@ -72,7 +72,7 @@ test "nothing about an envelope can be changed" {
                     assert (try keys.open(CHANGE, id, bad)) is .Err(.Broken)
                 }
             }
-            assert (try keys.open(CHUNK, id, blob)).is_err() && (try keys.open(CHANGE, id.next(), blob)).is_err()
+            assert (try keys.open(CHUNK, id, blob)).is_err() && (try keys.open(CHANGE, id.branch(0), blob)).is_err()
             assert (try other.open(CHANGE, id, blob)).is_err() && (try keys.open(CHANGE, id, blob[0..end - 1])).is_err()
         }
     } } }
@@ -148,6 +148,56 @@ test "two engines and the real server" (seed: u64) {
             assert (provide { Remote(address) } { Line.send(Engine.farewell(), signer) }).status == 204
             let _ = c.book.add(todo("alone"))
             assert c.real(address) is .Deleted && c.has("alone") && c.has("news")
+        }
+    } }
+}
+
+test "what the worker sends and listens to carries a signature that the real server takes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Shim } { if server_here() is .Some(address) {
+        let t = std.r#test.TempDir.with_prefix("zonu-sync")?
+        defer std.r#test.TempDir.close(move t)?
+        provide { Apple } {
+            let secret = new_secret()?
+            let dirs = [t.join("a")?, t.join("b")?, t.join("c")?]
+            for dir in dirs { std.sys.Fs.make_dir_all(dir)?; zonu.store.save(dir, zonu.Book.new(), false)? }
+            let to_a = std.sync.Channel.unbounded<Note>()
+            let from_a = std.sync.Channel.unbounded<News>()
+            let to_b = std.sync.Channel.unbounded<Note>()
+            let from_b = std.sync.Channel.unbounded<News>()
+            let came = false
+            scope {
+                // Only one of them can have the stream. It is the one that hears of the other.
+                let first = fork {
+                    provide { Folder(dirs[0], 0), Remote(address), Deaf, Silent } { let _ = try run(secret, zonu.Book.new(), to_a, from_a) }
+                }
+                let second = fork {
+                    provide { Folder(dirs[1], 0), Remote(address), Stream(address), Silent } { let _ = try run(secret, zonu.Book.new(), to_b, from_b) }
+                }
+                let a = Pane { book: zonu.Book.new() }
+                let b = Pane { book: zonu.Book.new() }
+                let _ = a.book.add(todo("by the worker"))
+                a.ours.edited(a.book, to_a)
+                let until = std.sys.Clock.now() + 10_000_000_000
+                while !came && b.next(to_b, from_b, until) is .Some(_) { came = b.book.todos.any({ x => x.title == "by the worker" }) }
+                let _ = to_a.send(.Leave)
+                let _ = to_b.send(.Leave)
+                first.join_ok()
+                second.join_ok()
+            }
+            std.sync.Channel.release(move to_a)
+            std.sync.Channel.release(move from_a)
+            std.sync.Channel.release(move to_b)
+            std.sync.Channel.release(move from_b)
+            assert came
+            // Another device with the same number can read it, one with another number finds an empty book.
+            Shim.halt(0)
+            for (own, count) in [(secret, 1u64), (new_secret()?, 0)] {
+                forget_files(dirs[2])?
+                let engine = provide { Folder(dirs[2], 0) } { Engine.open(own)? }
+                let c = Device { dir: dirs[2].clone(), book: zonu.Book.new(), engine: move engine, now: NOW }
+                assert c.real(address) is .Done && c.book.todos.len() == count
+                assert (provide { Remote(address) } { Line.send(Engine.farewell(), c.engine.keys.signer) }).status == 204
+            }
         }
     } }
 }

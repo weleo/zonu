@@ -25,7 +25,7 @@ pub fn App.is_picked(a: zonu.App, id: u64) -> bool { a.picked.contains(id) }
 pub fn App.targets(a: zonu.App) -> Vec<u64> {
     if a.popup is .Todo { id, .. } && !a.is_picked(id) { return [id] }
     let ids = a.in_order(a.picked)
-    if ids.is_empty() && a.open != 0 { return [a.open] }
+    if ids.is_empty() && a.open_matches() { return [a.open] }
     ids
 }
 
@@ -36,19 +36,20 @@ pub fn App.targets_by_book(a: zonu.App) -> Vec<u64> {
     let ids: Vec<u64> = []
     if !a.picked.is_empty() {
         let these = zonu.set_of(a.picked)
-        let lingering = zonu.set_of(a.lingering)
+        let shelf = a.shelf()
         let index = if a.query.is_empty() { a.book.list_index() } else { Map.new<u64, u64>() }
-        let q = zonu.search.read(a.query)
+        let sieve = a.sieve()
+        let q = zonu.search.prepared(a, a.query)
         let room = std.bytes.Bytes.with_capacity(1024)
-        q.use_tag(a, a.query)
         for t in a.book.todos {
             if !these.contains(t.id) { continue }
-            let open = t.is_open(lingering)
-            let here = if a.query.is_empty() { a.on_page(t, open, index) } else { zonu.search.look(a, q, t, open, mut room) is .Some(_) }
+            let open = shelf.keeps(t)
+            let here = if a.query.is_empty() { a.on_page(t, open, index) && sieve.lets(t) } else { zonu.search.look(a, q, t, open, mut room) is .Some(_) }
             if here { ids.push(t.id) }
         }
+        for id in a.logged_projects() { if these.contains(id) { ids.push(id) } }
     }
-    if ids.is_empty() && a.open != 0 { return [a.open] }
+    if ids.is_empty() && a.open_matches() { return [a.open] }
     ids
 }
 
@@ -144,6 +145,11 @@ pub fn App.walk(mut a: zonu.App, down: bool, how: zonu.How, mut cmds: ui.Cmds<zo
 }
 
 pub fn App.walk_from(mut a: zonu.App, id: u64, down: bool, how: zonu.How, mut cmds: ui.Cmds<zonu.Msg>) {
+    if a.in_trash() {
+        let to = a.next_entry(id, down)
+        if to != 0 { a.reveal_row = to; cmds.focus(a.row_id(to)) }
+        return
+    }
     let rows = a.selectable()
     if rows.is_empty() { return }
     let last = rows.len() - 1
@@ -173,7 +179,7 @@ pub fn App.keeps_rows(a: zonu.App, msg: zonu.Msg) -> bool {
     // A new day can take rows away by itself.
     if a.picks_day != a.today { return false }
     match msg {
-        .Draft { .. } | .DraftStar | .AddFocus { .. } | .TagWalk { .. } => true
+        .Draft { .. } | .DraftStar | .AddFocus { .. } | .TagWalk { .. } | .Tag { act: .Find { .. } | .Walk { .. } } => true
         .Travel { act } => act is .Open { .. } | .Text { .. } | .Step { .. } | .Finish | .Scroll { .. } | .Pull { .. }
         .StepDraft { .. } | .CommentDraft { .. } | .CommentFocus { .. } | .Naming { .. } | .ListNewFolder { .. } => true
         .DragMove { .. } | .DetailScroll { .. } | .Still | .Creep => true
@@ -211,6 +217,8 @@ pub fn App.keep_picks(mut a: zonu.App, before: [u64]) {
 /// Does `what` to all of `ids`. More than one is one step to undo, and says so.
 pub fn App.act(mut a: zonu.App, ids: [u64], what: zonu.Act, mut cmds: ui.Cmds<zonu.Msg>) {
     a.popup = .None
+    let projects = a.act_on_projects(ids, what)
+    if move projects is .Some(r) { return a.report(move r, mut cmds) }
     let said = ""
     let ring: zonu.Ring = .Done
     let undo = match what {
@@ -244,9 +252,9 @@ pub fn App.act(mut a: zonu.App, ids: [u64], what: zonu.Act, mut cmds: ui.Cmds<zo
             r
         }
         .Delete => {
-            let r = a.book.remove_todos(ids)
+            let r = a.book.trash_all(ids, a.minute)
             ring = .Removed
-            said = if r.todos.len() == 1 { a.lang.said_deleted(r.label) } else { a.lang.said_deleted_many(r.todos.len()) }
+            said = if r.spots.len() == 1 { a.lang.said_deleted(r.label) } else { a.lang.said_deleted_many(r.spots.len()) }
             r
         }
         .Due { day } => {
@@ -287,6 +295,20 @@ priv fn App.did(mut a: zonu.App, n: u64, offer_undo: bool, ring: zonu.Ring, move
         a.quiet = .Some(zonu.Toast { text: "", seq: a.seq, undo: .Some(move undo) })
         cmds.after(zonu.UNDO_TIME, .ToastGone { seq: a.seq })
     }
+}
+
+/// Says and shows what core/logbook.blood did.
+fn App.report(mut a: zonu.App, move r: zonu.Report, mut cmds: ui.Cmds<zonu.Msg>) {
+    let zonu.Report { said, undo, lingers, reopens } = move r
+    if !reopens.is_empty() { return a.act(reopens, .Done, mut cmds) }
+    if !lingers.is_empty() {
+        let these = zonu.set_of(lingers)
+        a.lingering.retain { x => !these.contains(x) }
+        a.lingering.append_copy(lingers)
+        cmds.after(std.time.millis(180), .SettleAll { ids: move lingers })
+    }
+    if !said.is_empty() { a.say(move said, move undo, mut cmds) }
+    a.opens_sheet(mut cmds)
 }
 
 /// Whether ⌘Z has something to take back.

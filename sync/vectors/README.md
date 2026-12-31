@@ -14,10 +14,14 @@ earlier revision can be read. Sync was never switched on, so versions stay at 1.
 - M5: the cursor moves from the query into the body. Events take no cursor.
 - H1: keep high-water marks per epoch, report a server that went back, bound restarts.
 
-Revision 6 changes only the written form of the Sync ID. Keys, envelope and schema are unchanged.
+Revision 6 changes the written form of the Sync ID and how next occurrences get their IDs. Keys and envelope are unchanged.
+Nobody has used an earlier one, as sync has never been switched on.
 
 - Write the same 16 bytes in 28 base32 characters with a check. Update id.json with typing
   variants and reasons for refusing an input.
+- Next occurrences and copied children: hash the previous ID instead of counting up, so two series can't meet under one ID.
+  Update order.json and merge.json.
+- Add to-do 40 (previous), since that can't be told from the ID, and 41 (repeat day) for projects and to-dos.
 
 Revision 5 corrections to f537b48. No layout changes.
 
@@ -113,7 +117,7 @@ always present, named locally. Other entity IDs are random except as described b
 | all | 1 alive bool, 2 parent reference?, 3 pos B |
 | 1 folder | 4 name S, 5 reserved |
 | 2 list | 4 name S |
-| 3 to-do | 4 title S, 5 starred bool, 6 created I, 7 done_at I?, 8 due I?, 9 repeat B?, 10 remind I?, 11 reserved, 12 note S, 13 next reference?, 14 withdrawn by B?, 37 stopped bool |
+| 3 to-do | 4 title S, 5 starred bool, 6 created I, 7 done_at I?, 8 due I?, 9 repeat B?, 10 remind I?, 11 reserved, 12 note S, 13 next reference?, 14 withdrawn by B?, 37 stopped bool, 40 previous reference? |
 | 4 step | 4 title S, 5 done bool |
 | 5 comment | 4 text S, 5 at I |
 | 6 file | 4 name S, 5 path S |
@@ -134,7 +138,7 @@ Additional registers, with the same per-field stamps and default omission as abo
 | 4 | 16 canceled bool |
 | 2, 3 | 15 when J, 16 canceled bool, 17 changed I?, 20 template reference? of the same kind |
 | 2, 3 | 23 has rule bool, 24 on J, 25 from J, 26 ends J, 27 sets J, 28 paused bool, 29 moved I? |
-| 2, 3 | 31 trashed I?, 32 is template bool, 33 next template day I?, 36 pending bool |
+| 2, 3 | 31 trashed I?, 32 is template bool, 33 next template day I?, 36 pending bool, 41 repeat day I? |
 
 J is S containing the JSON encoding of one [saved field](../../docs/data-format.md), or the empty string
 for its default. Extensions are the comma-prefixed unknown members of that object in saved order, including
@@ -154,12 +158,14 @@ parent ID, 16-byte target, U occurrence and name as raw UTF-8 without length. Or
   in the same row, starting at zero, so repeated names and calendar identifiers stay distinct.
 
 Repeat payload = U every (Day 0, Week 1, Month 2, Year 3), U n (1..999), U anchor (0..31).
+If repeat day (41) is there and not null, it counts in place of that anchor. Write it when only the anchor changes, and repeat (9)
+only when every or n does. So a new date never takes an older repeat along.
 Times are local minutes, due is days, both since 1970. Null maps to absent, folder 0 or next 0.
 Parent gives folder of list, list of to-do or to-do of child. Top level has null parent.
 Local IDs, next_id, version and the preferences present in 0.3.0 stay local. File contents stay local.
 Folder open, to-do reminded, made and starter stay local. Never originate folder 5 or to-do 11.
 If received, preserve and pass through these registers like unknown ones. Never display them.
-A client without repeats passes to-do 14 and 37 through in the same way, as the JavaScript one does.
+A client without repeats passes to-do 14, 37, 40 and 41 through in the same way, as the JavaScript one does.
 Reopening a repeating to-do deletes an untouched next occurrence: write alive = false and
 withdrawn by = the reopened to-do, both with one stamp. The value is its 16-byte ID, then 16 bytes
 (HLC and node, both u64 big-endian) for each stamp of an edit in the occurrence, its children or
@@ -175,11 +181,14 @@ a to-do whose next occurrence stays, and false only when the user gives it a rep
 At the head, a withdrawn occurrence that was changed or completed elsewhere, or whose reopened to-do can't carry the series on,
 returns: write alive = true on it and stopped = true on the reopened one, both with that same
 stamp. Recompute reminded locally when a remote reminder changes, including reminders already past.
-For a repeating to-do use (previous ID + 1) modulo 2^128, big-endian. If the book shows a live to-do
-other than the linked next under it, try n = 1 to 15 in turn: XOR the upper 64 bits of the previous ID with
-n × 9e3779b97f4a7c15 (hex) modulo 2^64, then add one as before. After those draw a fresh unused random ID.
-Key local children by parent, kind and local number. For each copied child of the next
-occurrence derive the ID from the previous child ID by the same rule with the n of the to-do, within its kind.
+For a repeating to-do the ID is the first 16 bytes of SHA-256 over the ASCII label `zonu-sync-v1/next`, the previous
+ID and U n, with n = 0. If the book shows a live to-do other than the linked next under it, try n = 1 to 15 in turn.
+After those draw a fresh unused random ID. Write previous (40) = the previous ID with it, as a copy.
+Key local children by parent, kind and local number. For each copied child of the next occurrence the ID is the first
+16 bytes of SHA-256 over the ASCII label `zonu-sync-v1/copy`, the kind as one byte, the ID of the next occurrence and
+that of the child it was copied from.
+Only what a person changed in the next occurrence before the client first compared it is an edit, field by field and
+child by child. Never give a copied register the client's node because another one was edited.
 Reuse a live child ID if its parent is the new occurrence. A live collision under a
 different parent needs a fresh unused ID. When an ID is reused, every synced
 field gets the value of the copy, including defaults, nulls and alive, except done_at (7), canceled (16), pending (36) and next (13). Leave those

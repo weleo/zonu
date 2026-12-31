@@ -65,8 +65,8 @@ fn comparable(b: zonu.Book) -> zonu.Book {
     c
 }
 
-/// The file of sync as a version with READS 1 left it.
-fn as_reads_1(r: Replica, data: [u8]) -> Vec<u8> {
+/// The file of sync as a version with a lower READS left it.
+fn as_reads(old: u8, r: Replica, data: [u8]) -> Vec<u8> {
     let start = MAGIC.len() + 33
     let front = std.bytes.Bytes.new()
     put_bytes(mut front, [9])
@@ -77,7 +77,7 @@ fn as_reads_1(r: Replica, data: [u8]) -> Vec<u8> {
     for n in [r.clock, r.issued, r.next_id, r.cursor, r.floor, r.replay] { put_u(mut front, n) }
     let out = data.to_vec()
     assert out[start + front.len()] == READS.to_u8()
-    out[start + front.len()] = 1
+    out[start + front.len()] = old
     let sum = std.hash.blake3(out[start..out.len()])
     for i in 0..32u64 { out[start - 32 + i] = sum[i] }
     out
@@ -97,12 +97,41 @@ test "upgrading a READS 1 sync file keeps fields the older book could not show" 
         let had = Replica { node: 7 }
         assert had.observe(mut newer, NOW)?
         // The older Zonu got all of that, but its book has none of it.
-        let (r, _) = Replica.decode(as_reads_1(had, had.encode([9], [])), [9])?
+        let (r, _) = Replica.decode(as_reads(1, had, had.encode([9], [])), [9])?
         assert !r.observe(mut b, NOW)?
         assert r.place(mut b, 10)
         assert b.lists[1].pending is .Some(_) && b.todos[0].pending is .Some(_)
         assert b.prefs.someday_shut && b.prefs.quick_today
         assert !r.observe(mut b, NOW)?
+    }
+}
+
+test "each older sync file learns what came after it, and nothing twice" {
+    provide { Pretend(32) } {
+        for old in [1u8, 2, 3] {
+            let b = zonu.Book.new()
+            let id = b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Rent", due: .Some(20_089), repeat: .Some(zonu.Repeat { every: .Month, anchor: 1 }) })
+            let done = b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Done", done_at: .Some(5), pending: .Some(.Yes) })
+            let had = Replica { node: 7 }
+            assert had.observe(mut b, NOW)?
+            // Somebody else moved the day. An older Zonu kept field 41 without showing it.
+            let newer = b.clone()
+            newer.todos[newer.todo_ix(id) ?? 99].repeat = .Some(zonu.Repeat { every: .Month, anchor: 3 })
+            assert had.observe(mut newer, NOW + 60_000)?
+            // Whoever knew `pending` has also shown it, so this was done by a person. To READS 1 it is news.
+            b.todos[b.todo_ix(done) ?? 99].pending = .None
+            let (r, _) = Replica.decode(as_reads(old, had, had.encode([9], [])), [9])?
+            assert r.observe(mut b, NOW + 120_000)? == (old > 1)
+            let _ = r.place(mut b, 10)
+            let day = b.todos[b.todo_ix(id) ?? 99].repeat
+            assert day is .Some(x) && x.anchor == (if old < 3 { 3 } else { 1 })
+            assert (b.todos[b.todo_ix(done) ?? 99].pending is .Some(_)) == (old == 1)
+            assert !r.observe(mut b, NOW + 180_000)?
+        }
+        // Layout 2, of `main` and of the engine alone, belongs to a book with another name. So the device joins again.
+        let data = Replica { node: 7 }.encode([9], [])
+        data[MAGIC.len()] = 2
+        assert (try Replica.decode(data, [9])).is_err()
     }
 }
 

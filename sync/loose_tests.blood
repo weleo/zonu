@@ -111,3 +111,54 @@ test "that two lists show as one is no edit, and a start that is taken back move
         assert s.head == head && a.book.todos.all({ t => t.list != zonu.INBOX })
     }
 }
+
+/// Makes a loose list as a newer device does, with the id that follows from its folder.
+fn Device.loose_as_new(mut d: Device, folder: u64) -> u64 fails { NoClock } {
+    let list = d.book.loose_list(folder, .En)
+    let i = d.engine.replica.state.claim(LIST, loose_id(d.engine.replica.link_to(folder, FOLDER)))
+    let p = Pen { stamp: zonu.sync.Stamp { hlc: tick(d.engine.replica.clock, d.now)?, node: d.engine.replica.node } }
+    d.engine.replica.state.all[i].write(ALIVE, flag(true), mut p)
+    d.engine.replica.state.all[i].local = list
+    d.engine.replica.state.all[i].shown = true
+    d.engine.replica.locals.insert(list, i)
+    list
+}
+
+test "loose lists with random ids fold into the one whose id follows from its folder, and no to-do is lost" {
+    for seed in 0..8u64 { for known in [false, true] {
+        provide { std.sys.MemFs, Pretend(80 + seed) } {
+            let s = Server {}
+            let all = [device("a", zonu.Book.new())?, device("b", zonu.Book.new())?, device("c", zonu.Book.new())?]
+            all[0].book.add_folder("Home")
+            for i in 0..3u64 { all[i].done(mut s)? }
+            for i in 0..3u64 { for area in 0..2u64 {
+                let folder = if area == 0 { 0 } else { all[i].book.folders[0].id }
+                let list = if i == 2 { all[i].loose_as_new(folder)? } else { all[i].book.loose_list(folder, .De) }
+                all[i].book.add(zonu.Todo { list, ..todo("$i/$area") })
+            } }
+            // The other two may have had theirs for long, and shown them.
+            if known { for _ in 0..3u64 { for i in 0..2u64 { all[i].done(mut s)? } } }
+            let order: [u64; 3] = if seed % 2 == 0 { [0, 1, 2] } else { [2, 1, 0] }
+            for _ in 0..4u64 { for i in order { all[i].done(mut s)? } }
+            // One that goes on in what it shows does so in the right list.
+            for area in 0..2u64 { let list = all[0].book.todos[all[0].ix("0/$area")].list; all[0].book.add(zonu.Todo { list, ..todo("3/$area") }) }
+            for _ in 0..4u64 { for i in order { all[i].done(mut s)? } }
+            let head = s.head
+            for i in 0..3u64 { all[i].done(mut s)? }
+            assert s.head == head
+            for d in all {
+                let r = d.engine.replica
+                let home = d.book.folders[0].id
+                let want = [loose_id(.None), loose_id(r.link_to(home, FOLDER))]
+                let has = d.loose_ids()
+                assert has.len() == 2 && want.all({ id => has.contains(id) }) && d.book.todos.len() == 8
+                for area in 0..2u64 { for i in 0..4u64 {
+                    let t = d.book.todos[d.ix("$i/$area")]
+                    assert d.book.loose_id(if area == 0 { 0 } else { home }) == .Some(t.list)
+                } }
+                for area in 0..2u64 { assert r.state.all[r.locals.lookup(d.book.todos[d.ix("3/$area")].id) ?? 0].link(PARENT) == .Some(want[area]) }
+            }
+            assert comparable(all[0].book) == comparable(all[1].book) && comparable(all[0].book) == comparable(all[2].book)
+        }
+    } }
+}

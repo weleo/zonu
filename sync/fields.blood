@@ -40,6 +40,12 @@ const PENDING: u32 = 36
 /// The series goes on in the next one and no longer here. The repeat has a field of its own, because changing the date
 /// writes that as well, and must not start a second series.
 const STOPPED: u32 = 37
+// 38 and 39 belong to the copies of templates (#106): the day one was made for, and the copy that it follows.
+/// The to-do that this one is the next one of. It can't be told from the id.
+const PREVIOUS: u32 = 40
+/// The day of the month that a repeat goes by, once somebody moved the due date. In the repeat itself it would take the
+/// rest of that along, over what another device changed there.
+const ANCHOR: u32 = 41
 
 // One book, even if the devices first wrote to it offline.
 const SEEN_DAY: u32 = 5
@@ -62,7 +68,11 @@ fn child(kind: u8) -> bool { kind >= STEP && kind <= FILE }
 fn numbered(kind: u8) -> bool { kind >= FOLDER && kind <= TODO || kind == TAG_KIND || kind == HEADING }
 
 fn Entity.extended(e: Entity) -> bool {
-    e.kind >= TAG_KIND || !e.long.is_empty() || !e.regs.is_empty() && e.regs[e.regs.len() - 1].no >= WHEN
+    if e.kind >= TAG_KIND || !e.long.is_empty() { return true }
+    let k = e.regs.len()
+    // Those are read with the fields that every to-do has.
+    while k > 0 && (e.regs[k - 1].no is STOPPED | ANCHOR | PREVIOUS) { k -= 1 }
+    k > 0 && e.regs[k - 1].no >= WHEN
 }
 
 fn extra_shape(kind: u8, no: u32) -> Shape {
@@ -71,7 +81,7 @@ fn extra_shape(kind: u8, no: u32) -> Shape {
         match no {
             WHEN | DAYS | FROM | ENDS | SETS => return .Text
             CANCELED | RULE | PAUSED | MASTER | PENDING => return .Bool
-            CHANGED | MOVED | TRASHED | NEXT_DAY => return .IntOrNull
+            CHANGED | MOVED | TRASHED | NEXT_DAY | ANCHOR => return .IntOrNull
             TEMPLATE => return .RefOrNull
             _ => ()
         }
@@ -81,7 +91,7 @@ fn extra_shape(kind: u8, no: u32) -> Shape {
         (LIST, REPEAT) => .RepeatOrNull
         (LIST, NOTE) | (TAG_KIND, KEY) => .Text
         (LIST, LOOSE | REMINDED) | (TODO, FRESH) | (STEP, CANCELED) => .Bool
-        (TODO, UNDER) | (TAGGING, TARGET) => .RefOrNull
+        (TODO, UNDER | PREVIOUS) | (TAGGING, TARGET) => .RefOrNull
         (TODO, STOPPED) => .Bool
         (TAGGING | TODAY, OWNER_KIND) => .Int
         (BOOK, SOMEDAY_SHUT | QUICK_TODAY) => .Text
@@ -140,8 +150,27 @@ fn Entity.rule(e: Entity, repeat: Option<zonu.Repeat>) -> Option<zonu.Rule> {
     })
 }
 
-fn Entity.repeat(e: Entity) -> Option<zonu.Repeat> {
-    if e.value(REPEAT) is .Some(.B { data }) { repeat_of(data) } else { .None }
+fn Entity.repeat(e: Entity) -> Option<zonu.Repeat> { anchored(e.value(REPEAT), e.value(ANCHOR)) }
+
+/// What two values of `REPEAT` and `ANCHOR` say together.
+priv fn anchored(repeat: Option<view zonu.sync.Value>, anchor: Option<view zonu.sync.Value>) -> Option<zonu.Repeat> {
+    let .Some(.B { data }) = repeat else { return .None }
+    let r = repeat_of(data)?
+    .Some(if anchor is .Some(.I { n }) { zonu.Repeat { anchor: std.num.clamp(n, 0, 31).to_u8(), ..r } } else { r })
+}
+
+/// Which day it goes by is a field of its own, and written only where that changes.
+fn Entity.hold_repeat(mut e: Entity, x: Option<zonu.Repeat>, mut p: Pen) {
+    let had = anchored(e.based(REPEAT), e.based(ANCHOR))
+    e.hold(REPEAT, x is .None, mut p, { v => match v { .B { data } => repeat_of(data) is .Some(r) && x is .Some(y) && r.every == y.every && r.n == y.n, _ => x is .None } }, { => repeat_value(x) })
+    let .Some(r) = x else { return }
+    let is_known = had is .None || had is .Some(y) && y.anchor == r.anchor
+    e.hold(ANCHOR, is_known, mut p, { v => match v { .I { n } => n == r.anchor.to_i64(), _ => is_known } }, { => zonu.sync.Value.I { n: r.anchor.to_i64() } })
+}
+
+/// The book has this repeat, whatever the fields say.
+fn Entity.settle_repeat(mut e: Entity, x: Option<zonu.Repeat>) {
+    if x is .None { e.settle(REPEAT, .Some(.Null)) } else { e.settle(REPEAT, .None) }
 }
 
 /// Suppress impossible combinations in the book without stamping them as local edits.

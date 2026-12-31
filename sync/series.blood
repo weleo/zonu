@@ -9,22 +9,8 @@ namespace zonu.sync
 /// The to-do that was reopened when this one went. `made` was to have this number, but stays on the device.
 const WITHDRAWN: u32 = 14
 
-/// The id that `Id.next` leads from.
-fn Id.before(id: zonu.sync.Id) -> zonu.sync.Id {
-    if id.lo > 0 { return zonu.sync.Id { hi: id.hi, lo: id.lo - 1 } }
-    zonu.sync.Id { hi: if id.hi > 0 { id.hi - 1 } else { std.u64.MAX }, lo: std.u64.MAX }
-}
-
 /// The to-do that `i` came from by being completed, if it is known.
-@overflow(wrap)
-priv fn State.before(s: State, i: u64) -> Option<u64> {
-    let was = s.all[i].id.before()
-    for n in 0..BRANCHES {
-        // See `Id.branch`.
-        if s.find(TODO, zonu.sync.Id { hi: was.hi ^ n * 0x9e37_79b9_7f4a_7c15, lo: was.lo }) is .Some(p) { return .Some(p) }
-    }
-    .None
-}
+priv fn State.before(s: State, i: u64) -> Option<u64> { s.find(TODO, s.all[i].link(PREVIOUS)?) }
 
 priv fn Entity.stamp_of(e: Entity, no: u32) -> Option<zonu.sync.Stamp> { if e.has(no) { .Some(e.regs[e.slot(no)].stamp) } else { .None } }
 
@@ -60,7 +46,7 @@ priv fn Entity.vouched(e: Entity) -> Vec<zonu.sync.Stamp> {
 }
 
 /// Whether a field says that somebody did something to a next one, apart from moving it around in its list.
-priv fn counts(no: u32) -> bool { !(no is ALIVE | POS | DONE_AT | NEXT | WITHDRAWN | CANCELED | PENDING | CHANGED | FRESH | TRASHED) }
+priv fn counts(no: u32) -> bool { !(no is ALIVE | POS | DONE_AT | NEXT | WITHDRAWN | CANCELED | PENDING | CHANGED | FRESH | TRASHED | PREVIOUS) }
 
 /// Whether somebody did something to it since completing the one before made it, that whoever withdrew it hadn't seen.
 /// All that came with it is a copy, see `Stamp`. `inside` says whether that holds for its subtasks, comments and files.
@@ -220,7 +206,7 @@ fn Replica.end_series(mut r: Replica, reopened: [(u64, zonu.sync.Id)], mut p: Pe
 /// Somebody may have changed the next one before it is looked at for the first time, or before sync was switched on.
 /// Then what differs from what completing gives is theirs and no copy, see `Replica.sign`. That it came back gets the older
 /// stamp `first`, or that would count as a part of it.
-fn Replica.note_made(mut r: Replica, b: zonu.Book, places: [u64], from: Map<u64, u64>, first: u64, mut p: Pen) {
+fn Replica.note_made(mut r: Replica, b: zonu.Book, places: [u64], from: Map<u64, u64>, were: Map<u64, zonu.Todo>, first: u64, mut p: Pen) {
     if from.is_empty() { return }
     for k in 0..places.len() {
         let .Some(source) = from.lookup(places[k]) else { continue }
@@ -231,67 +217,272 @@ fn Replica.note_made(mut r: Replica, b: zonu.Book, places: [u64], from: Map<u64,
             r.state.all[source].write(no, move same, mut p)
         }
         if b.todos[k].is_as_made() { continue }
-        let was = for n in 0..places.len() { if places[n] == source { break b.todos[n].occurrence(b.todos[k].created.div_floor(1440), b.todos[k].created) } } else { Option<zonu.Todo>.None }
-        r.sign(places[k], b.todos[k], source, was, mut p)
+        for n in 0..places.len() {
+            if places[n] != source { continue }
+            let (own, was) = changes(b.todos[k], b.todos[n], were.get_view(places[k]))
+            r.sign(places[k], b.todos[k], source, was, own, mut p)
+        }
         if r.state.all[places[k]].stamp_of(WITHDRAWN) != .Some(p.stamp) { continue }
         let at = r.state.all[places[k]].slot(WITHDRAWN)
         r.state.all[places[k]].regs[at].stamp.hlc = first
     }
 }
 
-/// Everything in which `t` isn't `was`, what completing the one before gave, was changed by somebody.
-priv fn Replica.sign(mut r: Replica, i: u64, t: zonu.Todo, source: u64, was: Option<zonu.Todo>, mut p: Pen) {
-    let any = false
-    if was is .Some(x) {
-        for (no, same) in [
-            (NAME, t.title == x.title), (STARRED, t.starred == x.starred), (NOTE, t.note == x.note), (DUE, t.due == x.due)
-            (REMIND, t.remind == x.remind), (WHEN, t.when == x.when), (PARENT, t.list == x.list), (UNDER, t.heading == x.heading)
-            (REPEAT, t.repeat == x.repeat && t.rule == x.rule)
-        ] {
-            if same { continue }
-            r.state.all[i].sign(no, mut p)
-            if no == REPEAT { for of in RULE..MOVED + 1 { if r.state.all[i].has(of) { r.state.all[i].sign(of, mut p) } } }
-            any = true
-        }
-        for n in 0..r.state.all[i].kids.len() {
-            let k = r.state.all[i].kids[n]
-            let e = r.state.all[k]
-            let same = match e.kind {
-                STEP => match (t.steps.find_index({ s => s.id == e.local }), x.steps.find_index({ s => s.id == e.local })) { (.Some(a), .Some(b)) => t.steps[a] == x.steps[b], _ => true }
-                FILE => match (t.files.find_index({ f => f.id == e.local }), x.files.find_index({ f => f.id == e.local })) { (.Some(a), .Some(b)) => t.files[a] == x.files[b], _ => true }
-                _ => true
-            }
-            if !same { r.state.all[k].sign_all(mut p); any = true }
-        }
-        for id in t.tags {
-            if x.tags.contains(id) { continue }
-            let .Some(tag) = r.link_to(id, TAG_KIND) else { continue }
-            if r.state.find(TAGGING, member_id(TODO, r.state.all[i].id, tag, "", 0)) is .Some(k) { r.state.all[k].sign_all(mut p); any = true }
-        }
-        // What was taken out never got here, but another device may have copied it.
-        let id = r.state.all[i].id
-        let n = r.state.all[source].id.branch_to(id) ?? 0
-        for a in 0..r.state.all[source].kids.len() {
-            let e = r.state.all[r.state.all[source].kids[a]]
-            let is_out = e.kind == STEP && x.steps.any({ s => s.id == e.local }) && !t.steps.any({ s => s.id == e.local }) ||
-                e.kind == FILE && x.files.any({ f => f.id == e.local }) && !t.files.any({ f => f.id == e.local })
-            if is_out { r.leave_out(e.kind, e.id.branch(n), id, .None, mut p); any = true }
-        }
-        for tag in x.tags {
-            if t.tags.contains(tag) { continue }
-            let .Some(to) = r.link_to(tag, TAG_KIND) else { continue }
-            r.leave_out(TAGGING, member_id(TODO, id, to, "", 0), id, .Some(to), mut p)
-            any = true
+/// One thing in which a next one isn't as completing made it. `id` is the number of a tag, subtask or file.
+@derive(Copy, Eq)
+priv struct Gap { what: What, id: u64 = 0 }
+
+@derive(Copy, Eq)
+priv enum What {
+    Title, Starred, Note, Due, Remind, When, Home, Heading, Repeat, Rule
+    TagIn, TagOrder
+    StepIn, StepTitle, StepState, StepOrder
+    FileIn, FileName, FilePath, FileOrder
+}
+
+/// How many can be told apart. Each doubles the work.
+const MOST_GAPS: u64 = 10
+
+/// Everything in which the two differ, as finely as sync merges it.
+priv fn gaps(t: zonu.Todo, x: zonu.Todo) -> Vec<Gap> {
+    let out: Vec<Gap> = []
+    for (what, same) in [
+        (What.Title, t.title == x.title), (.Starred, t.starred == x.starred), (.Note, t.note == x.note), (.Due, t.due == x.due)
+        (.Remind, t.remind == x.remind), (.When, t.when == x.when), (.Home, t.list == x.list), (.Heading, t.heading == x.heading)
+        (.Repeat, t.repeat == x.repeat), (.Rule, t.rule == x.rule)
+    ] { if !same { out.push(Gap { what }) } }
+    let (a, b) = (t.tags.clone(), x.tags.clone())
+    for id in odd(a, b) { out.push(Gap { what: .TagIn, id }) }
+    if !in_order(a, b) { out.push(Gap { what: .TagOrder }) }
+    a = [s.id for s in t.steps]
+    b = [s.id for s in x.steps]
+    for id in odd(a, b) { out.push(Gap { what: .StepIn, id }) }
+    if !in_order(a, b) { out.push(Gap { what: .StepOrder }) }
+    for s in t.steps {
+        let .Some(k) = x.steps.find_index({ y => y.id == s.id }) else { continue }
+        if s.title != x.steps[k].title { out.push(Gap { what: .StepTitle, id: s.id }) }
+        if s.done != x.steps[k].done || s.canceled != x.steps[k].canceled { out.push(Gap { what: .StepState, id: s.id }) }
+    }
+    a = [f.id for f in t.files]
+    b = [f.id for f in x.files]
+    for id in odd(a, b) { out.push(Gap { what: .FileIn, id }) }
+    if !in_order(a, b) { out.push(Gap { what: .FileOrder }) }
+    for f in t.files {
+        let .Some(k) = x.files.find_index({ y => y.id == f.id }) else { continue }
+        if f.name != x.files[k].name { out.push(Gap { what: .FileName, id: f.id }) }
+        if f.path != x.files[k].path { out.push(Gap { what: .FilePath, id: f.id }) }
+    }
+    out
+}
+
+/// What is in only one of them.
+priv fn odd(a: [u64], b: [u64]) -> Vec<u64> {
+    let (left, right) = (zonu.set_of(a), zonu.set_of(b))
+    let out: Vec<u64> = [n for n in a if !right.contains(n)]
+    for n in b { if !left.contains(n) { out.push(n) } }
+    out
+}
+
+/// Whether what is in both comes in the same order.
+priv fn in_order(a: [u64], b: [u64]) -> bool {
+    let (left, right) = (zonu.set_of(a), zonu.set_of(b))
+    let x: Vec<u64> = [n for n in a if right.contains(n)]
+    let y: Vec<u64> = [n for n in b if left.contains(n)]
+    x == y
+}
+
+/// Makes `x` as `t` in this one thing.
+priv fn zonu.Todo.close(mut x: zonu.Todo, t: zonu.Todo, g: Gap) {
+    match g.what {
+        .Title => x.title = t.title.clone()
+        .Starred => x.starred = t.starred
+        .Note => x.note = t.note.clone()
+        .Due => x.due = t.due
+        .Remind => x.remind = t.remind
+        .When => x.when = t.when
+        .Home => x.list = t.list
+        .Heading => x.heading = t.heading
+        .Repeat => x.repeat = t.repeat
+        .Rule => x.rule = t.rule.clone()
+        .TagIn => put_or_take(mut x.tags, t.tags, g.id, { id => id })
+        .TagOrder => line_up_like(mut x.tags, t.tags, { id => id })
+        .StepIn => put_or_take(mut x.steps, t.steps, g.id, { s => s.id })
+        .StepOrder => line_up_like(mut x.steps, t.steps, { s => s.id })
+        .StepTitle => for s in mut x.steps { if s.id == g.id { for y in t.steps { if y.id == g.id { s.title = y.title.clone() } } } }
+        .StepState => for s in mut x.steps { if s.id == g.id { for y in t.steps { if y.id == g.id { s.done = y.done; s.canceled = y.canceled } } } }
+        .FileIn => put_or_take(mut x.files, t.files, g.id, { f => f.id })
+        .FileOrder => line_up_like(mut x.files, t.files, { f => f.id })
+        .FileName => for f in mut x.files { if f.id == g.id { for y in t.files { if y.id == g.id { f.name = y.name.clone() } } } }
+        .FilePath => for f in mut x.files { if f.id == g.id { for y in t.files { if y.id == g.id { f.path = y.path.clone() } } } }
+    }
+}
+
+/// Takes `id` out of `row`, or puts it where it is in `like`.
+priv fn put_or_take<T: Clone>(mut row: Vec<T>, like: [T], id: u64, key: (T) -> u64) {
+    let had = row.len()
+    row.retain { x => key(x) != id }
+    if row.len() != had { return }
+    let after: u64 = 0
+    for y in like {
+        if key(y) == id { zonu.put(mut row, after, y.clone()); return }
+        if row.find_index({ x => key(x) == key(y) }) is .Some(k) { after = k + 1 }
+    }
+}
+
+/// Puts what is in both in the order of `like`.
+priv fn line_up_like<T: Clone>(mut row: Vec<T>, like: [T], key: (T) -> u64) {
+    let sorted: Vec<T> = []
+    for y in like { if row.find_index({ x => key(x) == key(y) }) is .Some(k) { sorted.push(row[k].clone()) } }
+    let n: u64 = 0
+    for x in mut row {
+        if !like.any({ y => key(y) == key(x) }) { continue }
+        x = sorted[n].clone()
+        n += 1
+    }
+}
+
+/// The next one as completing `source` gives it. If that has no date or no repeat any more, those are taken from `t`.
+priv fn made_of(source: zonu.Todo, t: zonu.Todo) -> zonu.Todo {
+    if source.occurrence(t.created.div_floor(1440), t.created) is .Some(x) { return x.clone() }
+    let x = source.clone()
+    x.due = .Some(0)
+    x.repeat = .Some(zonu.Repeat { every: .Day })
+    let y = x.occurrence(0, t.created) ?? t.clone()
+    for what in [What.Due, .Remind, .When, .Repeat, .Rule] { y.close(t, Gap { what }) }
+    y
+}
+
+/// What somebody did to `t` since completing `source` made it, and how it was then. But `source` may have been changed
+/// since or just before as well. So `then`, how it was at the last look, counts too. `made` tells what fits: some of what
+/// differs may be from `source`, and without the rest, `t` is as it was made.
+priv fn changes(t: zonu.Todo, source: zonu.Todo, then: Option<view zonu.Todo>) -> (Vec<Gap>, zonu.Todo) {
+    let was: Vec<zonu.Todo> = [made_of(source, t)]
+    if then is .Some(x) { was.push(made_of(x, t)) }
+    for x in was {
+        if t.made.is_empty() { break }
+        let all = gaps(t, x)
+        for mask in 0..if all.len() > MOST_GAPS { 1 } else { 1u64 << all.len() } {
+            let y = x.clone()
+            for k in 0..all.len() { if mask >> k & 1 == 1 { y.close(t, all[k]) } }
+            if y.imprint() != t.made { continue }
+            let own = gaps(t, y)
+            return (move own, move y)
         }
     }
-    // Nobody knows what it was. So it counts as changed.
-    if !any { r.state.all[i].sign_all(mut p) }
+    (gaps(t, was[0]), was[0].clone())
+}
+
+/// How the book had those that were completed when it was last looked at, by the place of the next one. Only where that one
+/// was changed right away.
+fn Replica.sources(r: Replica, b: zonu.Book, places: [u64], from: Map<u64, u64>) -> Map<u64, zonu.Todo> {
+    let out = Map.new<u64, zonu.Todo>()
+    if from.is_empty() { return out }
+    for k in 0..places.len {
+        if from.lookup(places[k]) is .Some(i) && r.state.all[i].has(CREATED) && !b.todos[k].is_as_made() { out.insert(places[k], r.as_seen(i)) }
+    }
+    out
+}
+
+/// The to-do as the book had it, as far as the next one takes after it.
+priv fn Replica.as_seen(r: Replica, i: u64) -> zonu.Todo {
+    let e = r.state.all[i].as_based()
+    let list = if e.link(PARENT) is .Some(id) { if id == INBOX { zonu.INBOX } else { r.number_at(LIST, id) } } else { 0 }
+    let repeat = e.repeat()
+    let t = zonu.Todo {
+        id: e.local, list, title: e.shown_text(NAME), starred: e.flag(STARRED, false), note: e.shown_text(NOTE), due: e.int(DUE), remind: e.int(REMIND)
+        when: e.read_json<Option<zonu.When>>(WHEN, .None), repeat, rule: e.rule(repeat)
+        heading: if e.link(UNDER) is .Some(id) { optional_id(r.number_at(HEADING, id)) } else { .None }
+        template: if e.link(TEMPLATE) is .Some(id) { optional_id(r.number_at(TODO, id)) } else { .None }
+    }
+    let kids: Vec<Entity> = [r.state.all[k].as_based() for k in r.state.all[i].kids if r.state.all[k].shown]
+    for x in r.state.all { if x.kind == TAGGING && x.shown && x.link(PARENT) == .Some(e.id) && x.int(OWNER_KIND) == .Some(TODO.to_i64()) { kids.push(x.as_based()) } }
+    kids.sort_by({ (x: Entity, y: Entity) -> Ordering => if std.bytes.cmp(x.pos(), y.pos()) is .Equal { x.id.cmp(y.id) } else { std.bytes.cmp(x.pos(), y.pos()) } })
+    for x in kids {
+        match x.kind {
+            STEP => t.steps.push(zonu.Step { id: x.local, title: x.shown_text(NAME) })
+            FILE => t.files.push(zonu.File { id: x.local, name: x.shown_text(NAME), path: x.shown_text(FILE_PATH) })
+            TAGGING => if x.link(TARGET) is .Some(id) { t.tags.push(r.number_at(TAG_KIND, id)) }
+            _ => ()
+        }
+    }
+    t
+}
+
+priv fn Replica.number_at(r: Replica, kind: u8, id: zonu.sync.Id) -> u64 { if r.state.find(kind, id) is .Some(i) { r.state.all[i].local } else { 0 } }
+
+/// With what the book had in each field.
+priv fn Entity.as_based(e: Entity) -> Entity {
+    let regs = [Reg { no: g.no, value: if g.base is .Some(b) { b.clone() } else { g.value.clone() }, stamp: g.stamp } for g in e.regs]
+    Entity { kind: e.kind, id: e.id, local: e.local, regs: move regs, long: [Long { no: x.no, text: x.text.clone(), stamp: x.stamp } for x in e.long] }
+}
+
+/// What somebody changed is theirs and no copy, and nothing else is. Saying so of more would write over what another device
+/// changed there. `x` is the next one as completing made it.
+priv fn Replica.sign(mut r: Replica, i: u64, t: zonu.Todo, source: u64, x: zonu.Todo, own: [Gap], mut p: Pen) {
+    let id = r.state.all[i].id
+    for g in own {
+        match g.what {
+            .Title => r.state.all[i].sign(NAME, mut p)
+            .Starred => r.state.all[i].sign(STARRED, mut p)
+            .Note => r.state.all[i].sign(NOTE, mut p)
+            .Due => r.state.all[i].sign(DUE, mut p)
+            .Remind => r.state.all[i].sign(REMIND, mut p)
+            .When => r.state.all[i].sign(WHEN, mut p)
+            .Home => r.state.all[i].sign(PARENT, mut p)
+            .Heading => r.state.all[i].sign(UNDER, mut p)
+            .Repeat => {
+                let same = t.repeat is .Some(a) && x.repeat is .Some(b) && a.every == b.every && a.n == b.n
+                if !same { r.state.all[i].sign(REPEAT, mut p) }
+                // The repeat has a day of its own as long as there is nothing in the field.
+                if t.repeat is .Some(a) && x.repeat is .Some(b) && a.anchor != b.anchor { r.state.all[i].write_own(ANCHOR, .I { n: a.anchor.to_i64() }, mut p) }
+            }
+            .Rule => {
+                let (a, b) = (t.rule.clone() ?? zonu.Rule {}, x.rule.clone() ?? zonu.Rule {})
+                for (no, same) in [
+                    (RULE, t.rule.is_some() == x.rule.is_some()), (DAYS, a.on == b.on), (FROM, a.from == b.from), (ENDS, a.ends == b.ends)
+                    (SETS, a.sets == b.sets), (PAUSED, a.paused == b.paused), (MOVED, a.moved == b.moved)
+                ] { if !same { r.state.all[i].sign(no, mut p) } }
+            }
+            .StepTitle => r.sign_kid(i, STEP, g.id, NAME, mut p)
+            .StepState => { r.sign_kid(i, STEP, g.id, STEP_DONE, mut p); r.sign_kid(i, STEP, g.id, CANCELED, mut p) }
+            .StepOrder => for s in t.steps { r.sign_kid(i, STEP, s.id, POS, mut p) }
+            .FileName => r.sign_kid(i, FILE, g.id, NAME, mut p)
+            .FilePath => r.sign_kid(i, FILE, g.id, FILE_PATH, mut p)
+            .FileOrder => for f in t.files { r.sign_kid(i, FILE, f.id, POS, mut p) }
+            // One that is new is an edit already. One that was taken out never got here, but another device may have copied it.
+            .StepIn => if x.steps.any({ y => y.id == g.id }) { r.leave_kid(source, STEP, g.id, id, mut p) }
+            .FileIn => if x.files.any({ y => y.id == g.id }) { r.leave_kid(source, FILE, g.id, id, mut p) }
+            .TagIn => r.sign_tag(id, g.id, t.tags.contains(g.id), [ALIVE, POS], mut p)
+            .TagOrder => for tag in t.tags { r.sign_tag(id, tag, true, [POS], mut p) }
+        }
+    }
+}
+
+priv fn Replica.sign_kid(mut r: Replica, i: u64, kind: u8, local: u64, no: u32, mut p: Pen) {
+    if r.kid(i, kind, local) is .Some(k) { r.state.all[k].sign(no, mut p) }
+}
+
+/// `is_in` says whether the to-do `home` has the tag.
+priv fn Replica.sign_tag(mut r: Replica, home: zonu.sync.Id, tag: u64, is_in: bool, these: [u32], mut p: Pen) {
+    let .Some(to) = r.link_to(tag, TAG_KIND) else { return }
+    let id = member_id(TODO, home, to, "", 0)
+    if !is_in { r.leave_out(TAGGING, id, home, .Some(to), mut p) }
+    else if r.state.find(TAGGING, id) is .Some(k) { for no in these { r.state.all[k].sign(no, mut p) } }
+}
+
+priv fn Replica.leave_kid(mut r: Replica, source: u64, kind: u8, local: u64, home: zonu.sync.Id, mut p: Pen) {
+    let .Some(k) = r.kid(source, kind, local) else { return }
+    r.leave_out(kind, r.state.all[k].id.copied_to(kind, home), home, .None, mut p)
 }
 
 /// Something that completing would have copied into the to-do `home`.
 priv fn Replica.leave_out(mut r: Replica, kind: u8, id: zonu.sync.Id, home: zonu.sync.Id, tag: Option<zonu.sync.Id>, mut p: Pen) {
     let k = r.state.claim(kind, id)
-    if !r.state.all[k].regs.is_empty() { return }
+    if !r.state.all[k].regs.is_empty() {
+        // The copy of another device is here already, and nobody has shown it yet.
+        if r.state.all[k].is_alive() { r.state.all[k].write(ALIVE, flag(false), mut p) }
+        return
+    }
     r.state.all[k].write(PARENT, ref_value(.Some(home)), mut p)
     if tag is .Some(to) {
         r.state.all[k].write(OWNER_KIND, zonu.sync.Value.I { n: TODO.to_i64() }, mut p)
@@ -300,16 +491,25 @@ priv fn Replica.leave_out(mut r: Replica, kind: u8, id: zonu.sync.Id, home: zonu
     r.state.all[k].write(ALIVE, flag(false), mut p)
 }
 
-/// The field is an edit, even if it is empty now.
+/// What the book has in this field is an edit, even if that is nothing. If another device wrote there and the book doesn't
+/// show it yet, this one is later.
 priv fn Entity.sign(mut e: Entity, no: u32, mut p: Pen) {
+    if e.long.find_index({ x => x.no == no }) is .Some(n) {
+        if e.long[n].stamp.is_copy() { e.long[n].stamp = p.stamp }
+        return
+    }
     let i = e.slot(no)
-    if e.has(no) { if e.regs[i].stamp == p.stamp.as_copy() { e.regs[i].stamp = p.stamp }; return }
-    let copied = std.mem.replace(mut e.copied, false)
-    e.write(no, blank(e.kind, no), mut p)
-    e.copied = copied
+    if e.has(no) && !e.is_hidden(no) && !e.regs[i].stamp.is_copy() { return }
+    let value = if !e.has(no) { blank(e.kind, no) } else if e.regs[i].base is .Some(b) { b.clone() } else { e.regs[i].value.clone() }
+    e.write_own(no, move value, mut p)
 }
 
-priv fn Entity.sign_all(mut e: Entity, mut p: Pen) { for g in mut e.regs { if g.stamp == p.stamp.as_copy() { g.stamp = p.stamp } } }
+/// Writes it as an edit, also in one that is a copy.
+priv fn Entity.write_own(mut e: Entity, no: u32, move value: zonu.sync.Value, mut p: Pen) {
+    let copied = std.mem.replace(mut e.copied, false)
+    e.write(no, move value, mut p)
+    e.copied = copied
+}
 
 /// The next ones that are about to be put into the book, and those whose one before is.
 fn Replica.arrivals(r: Replica) -> Vec<u64> {

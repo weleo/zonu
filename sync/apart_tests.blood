@@ -1,0 +1,300 @@
+/// What two devices do to different things, or to different fields of one thing, has nothing to do with each other.
+namespace zonu.sync
+
+/// What the test below changes in a to-do, each for itself.
+const PLACES: u64 = 20
+
+/// Writes something that `n` tells apart. Steps and files go by their place, which no device changes.
+fn put_part(mut b: zonu.Book, id: u64, part: u64, n: u64, extra: u64) {
+    let .Some(k) = b.todo_ix(id) else { return }
+    match part {
+        0 => b.todos[k].title = "title $n"
+        1 => b.todos[k].note = if n % 5 == 0 { "" } else { "note $n" }
+        2 => b.todos[k].starred = true
+        3 => b.set_due(id, .Some(MONDAY + 40 + n.to_i64()))
+        4 => b.todos[k].remind = .Some(MONDAY * 1440 + 90_000 + n.to_i64())
+        5 => if b.todos[k].repeat is .Some(r) { b.todos[k].repeat = .Some(zonu.Repeat { every: .Month, n: 2 + n, anchor: r.anchor }) }
+        6 => b.todos[k].when = if n % 3 == 0 { .Some(.Someday) } else { .Some(.Day { day: MONDAY + n.to_i64() }) }
+        7 => b.todos[k].list = b.lists[b.lists.find_index({ l => l.name == "Other" }) ?? 0].id
+        8 => { let two = b.tags[1].id; b.todos[k].tags.push(two) }
+        9 => { let one = b.tags[0].id; b.todos[k].tags.retain { t => t != one } }
+        10 => b.todos[k].steps[0].title = "step $n"
+        11 => b.todos[k].steps[0].done = true
+        12 => b.todos[k].steps[1].title = "other $n"
+        13 => { b.todos[k].steps[1].done = true; b.todos[k].steps[1].canceled = .Some(.Yes) }
+        14 => b.todos[k].steps.retain { s => s.title != "goes" }
+        15 => b.todos[k].steps.push(zonu.Step { id: extra, title: "new" })
+        16 => b.todos[k].comments.push(zonu.Comment { id: extra, text: "comment $n", at: NOON })
+        17 => b.todos[k].files[0].name = "file $n"
+        18 => b.todos[k].files[0].path = "/$n"
+        _ => b.todos[k].files.push(zonu.File { id: extra, name: "new", path: "/new" })
+    }
+}
+
+fn read_part(b: zonu.Book, t: zonu.Todo, part: u64) -> str {
+    match part {
+        0 => t.title.clone(), 1 => t.note.clone(), 2 => "${t.starred}", 3 => "${t.due} ${if t.repeat is .Some(r) { r.anchor } else { 0 }}", 4 => "${t.remind}"
+        5 => if t.repeat is .Some(r) { "${r.every} ${r.n}" } else { "none" }
+        6 => "${t.when}", 7 => b.list_name(t.list), 8 => "${t.tags.any({ x => b.tags.any({ y => y.id == x && y.name == "two" }) })}"
+        9 => "${t.tags.any({ x => b.tags.any({ y => y.id == x && y.name == "one" }) })}"
+        10 => t.steps[0].title.clone(), 11 => "${t.steps[0].done}", 12 => t.steps[1].title.clone(), 13 => "${t.steps[1].done} ${t.steps[1].canceled}"
+        14 => "${t.steps.any({ s => s.title == "goes" })}", 15 => "${t.steps.filter({ s => s.title == "new" }).len()}"
+        16 => "${[c.text.clone() for c in t.comments]}", 17 => t.files[0].name.clone(), 18 => t.files[0].path.clone()
+        _ => "${t.files.filter({ f => f.name == "new" }).len()}"
+    }
+}
+
+/// What device `i` does, or only the next thing. Whether there was one.
+fn carry_out(mut b: zonu.Book, mut at: u64, first: [u64], plan: [(u64, u64, u64)], i: u64, one: bool) -> bool {
+    if at == 0 {
+        for n in 0..2u64 { b.toggle_done(first[n], MONDAY, NOON + i.to_i64()) }
+        at = 1
+        if one { return true }
+    }
+    while at <= plan.len {
+        let (of, part, who) = plan[at - 1]
+        at += 1
+        if who != i { continue }
+        let id = if of < 3 { first[of] } else { b.todos[b.todo_ix(first[of - 3]) ?? 0].next }
+        let extra = b.fresh_id()
+        put_part(mut b, id, part, at + 100 * i, extra)
+        if one { return true }
+    }
+    false
+}
+
+/// Of three to-dos, two get their next one on both devices before anybody can know of the other's. Every field of all is
+/// changed on one device or on none.
+test "whatever two devices change apart from each other, all of it is there" (seed: u64) {
+    for round in 0..4u64 {
+        provide { std.sys.Host } { provide { std.sys.MemFs, Pretend(seed * 100 + round) } {
+            let l = Luck { state: seed * 100 + round }
+            let s = Server { page: 1 + l.to(6) }
+            let b = zonu.Book.new()
+            let home = b.add_list("Home")
+            let _ = b.add_list("Other")
+            for name in ["one", "two"] { let id = b.fresh_id(); b.tags.push(zonu.Tag { id, name: name.clone() }) }
+            for name in ["A", "B", "C"] {
+                let id = b.add(zonu.Todo {
+                    due: .Some(MONDAY), note: "old", remind: .Some(MONDAY * 1440 + 600), repeat: .Some(zonu.Repeat { every: .Week, anchor: 7 }), tags: [b.tags[0].id]
+                    steps: [zonu.Step { id: 901, title: "first" }, zonu.Step { id: 902, title: "second" }, zonu.Step { id: 903, title: "goes" }]
+                    files: [zonu.File { id: 904, name: "file", path: "/file" }], created: 29_000_000 + b.todos.len().to_i64(), ..todo(name)
+                })
+                b.todos[b.todo_ix(id) ?? 0].list = home
+            }
+            b.mend()
+            let x = device("x", move b)?
+            x.done(mut s)?
+            let y = device("y", zonu.Book.new())?
+            y.done(mut s)?
+            y.now += l.to(200_000)
+            let all: Vec<Device> = [move x, move y]
+            // The to-do, its part and who changes it. 0 to 2 are the ones there now, 3 and 4 the next ones of 0 and 1.
+            let plan: Vec<(u64, u64, u64)> = []
+            let few: u64 = if l.to(2) == 0 { 4 } else { 24 }
+            for of in 0..5u64 { for part in 0..PLACES {
+                let who = l.to(few)
+                // What was the same in the next one and is changed in both at once can't be told from a copy.
+                if who < 2 && !(of > 2 && plan.any({ p => p == (of - 3, part, who) })) { plan.push((of, part, who)) }
+            } }
+            for n in 0..plan.len() { let k = l.to(plan.len()); let one = plan[n]; plan[n] = plan[k]; plan[k] = one }
+            let told = ""
+            for i in 0..2u64 {
+                // Before sync looks, only so many changes can be told apart, see `changes`.
+                let how = if i == 1 && l.to(3) == 0 { 4 } else if few == 4 { 2 + l.to(2) } else { l.to(4) }
+                told.push("${all[i].dir} how $how")
+                let first = [all[i].book.todos[all[i].ix(name)].id for name in ["A", "B", "C"]]
+                let at: u64 = 0
+                if how == 4 {
+                    // All of the other one has arrived, but the window doesn't show it yet.
+                    all[0].done(mut s)?
+                    let d = mac_from(all[1].dir, all[1].now + 600_000)?
+                    for _ in 0..12u64 { d.arrive(mut s)?; d.answered(); d.work() }
+                    while carry_out(mut d.book, mut at, first, plan, i, true) {
+                        d.edited()
+                        while !d.inbox.is_empty() && (few == 4 || l.to(2) == 0) { d.work() }
+                    }
+                    all[1].now = d.now + 60_000_000
+                    let one: Vec<Mac> = [move d]
+                    settle_all(mut one, mut s)?
+                    all[1].restart()?
+                } else if how == 0 {
+                    // Zonu without sync, or another program.
+                    all[i].outside({ mut book => let from: u64 = 0; let _ = carry_out(mut book, mut from, first, plan, i, false) })?
+                    all[i].restart()?
+                    all[i].choice = .Send
+                } else {
+                    while carry_out(mut all[i].book, mut at, first, plan, i, how != 1) { if l.to(how) == 0 { all[i].glance() } }
+                    if l.to(2) == 0 { all[i].glance(); all[i].restart()? }
+                }
+                told.push("\n")
+            }
+            let want: Vec<(u64, u64, str)> = []
+            for (of, part, who) in plan {
+                let b = if all[who].choice is .Send { zonu.store.parse(std.sys.Fs.read_text(zonu.store.file(all[who].dir))?) ?? zonu.Book.new() } else { all[who].book.clone() }
+                let rows = in_turn(b)
+                want.push((of, part, read_part(b, b.todos[rows[of]], part)))
+            }
+            for _ in 0..3u64 { all[0].done(mut s)?; all[1].done(mut s)? }
+            let z = device("z", zonu.Book.new())?
+            z.done(mut s)?
+            assert tell(z.book) == tell(all[0].book) && tell(z.book) == tell(all[1].book)
+            assert comparable(all[0].book) == comparable(all[1].book)
+            assert z.book.todos.len() == 5
+            let rows = in_turn(z.book)
+            for w in want {
+                let has = read_part(z.book, z.book.todos[rows[w.0]], w.1)
+                if has != w.2 { std.sys.Stdio.eprintln("apart ${seed * 100 + round}: to-do ${w.0} part ${w.1} has $has, not ${w.2}\n$told$plan\n${tell(z.book)}") }
+                assert has == w.2
+            }
+            for of in 0..5u64 { for part in 0..PLACES {
+                if plan.any({ p => p.0 == of && p.1 == part }) { continue }
+                let has = read_part(z.book, z.book.todos[rows[of]], part)
+                let fine = !has.contains("title ") && !has.contains("note ") && !has.contains("step ")
+                assert fine
+            } }
+        } }
+    }
+}
+
+/// A, B and C by when they were made, and the next ones of A and B.
+fn in_turn(b: zonu.Book) -> Vec<u64> {
+    let rows = [k for k in 0..b.todos.len() if !b.todos.any({ t => t.next == b.todos[k].id })]
+    rows.sort_by({ (x: u64, y: u64) -> Ordering => b.todos[x].created.cmp(b.todos[y].created) })
+    for n in 0..2u64 { rows.push(b.todo_ix(b.todos[rows[n]].next) ?? 0) }
+    rows
+}
+
+fn token_of(t: zonu.Todo, field: u64) -> str {
+    match field {
+        0 => t.title.clone(), 1 => t.note.clone(), 2 => "${t.due}", 3 => t.steps[0].title.clone(), 4 => t.steps[1].title.clone(), 5 => "${t.remind}"
+        _ => if t.repeat is .Some(r) { "${r.n}" } else { "none" }
+    }
+}
+
+/// Series are ticked, reopened, split and started again while the windows are behind. Every comment stays, and of what
+/// each device wrote last in a field, one is there. Two that share an id would lose one of theirs.
+test "whatever two windows do with several series, none takes anything from another" (seed: u64) {
+    for round in 0..4u64 {
+        provide { std.sys.Host } { provide { std.sys.MemFs, Pretend(seed * 100 + round) } {
+            let l = Luck { state: seed * 100 + round }
+            let s = Server { page: 1 + l.to(4) }
+            let b = zonu.Book.new()
+            for name in ["A", "B", "C"] {
+                let _ = b.add(zonu.Todo {
+                    due: .Some(MONDAY), repeat: .Some(zonu.Repeat { every: .Week }), steps: [zonu.Step { id: 901, title: "first" }, zonu.Step { id: 902, title: "second" }]
+                    created: 29_000_000 + b.todos.len().to_i64(), ..todo(name)
+                })
+            }
+            b.mend()
+            let x = device("x", move b)?
+            x.done(mut s)?
+            let y = device("y", zonu.Book.new())?
+            y.done(mut s)?
+            let all: Vec<Mac> = [mac_from(x.dir, NOW + 600_000)?, mac_from(y.dir, NOW + 600_000 + l.to(3) * 3_600_000)?]
+            // By to-do, field and device.
+            let last = Map.new<(zonu.sync.Id, u64, u64), (str, u64)>()
+            let said: Vec<str> = []
+            let told = ""
+            let pause = 8 + l.to(20)
+            for k in 0..200u64 {
+                let i = l.to(2)
+                all[i].now += l.to(400)
+                let what = l.to(pause)
+                if what > 5 { chance(mut all[i], mut s, mut l)?; continue }
+                let t = l.to(all[i].book.todos.len())
+                let id = all[i].book.todos[t].id
+                let field: Option<u64> = .None
+                let was = ""
+                match what {
+                    0 | 1 | 2 => all[i].book.toggle_done(id, MONDAY, NOON + k.to_i64())
+                    3 => {
+                        let one = all[i].book.fresh_id()
+                        all[i].book.todos[t].comments.push(zonu.Comment { id: one, text: "c$k", at: NOON })
+                        said.push("c$k")
+                    }
+                    _ => {
+                        let f = l.to(8)
+                        field = .Some(std.num.min(f, 6))
+                        was = token_of(all[i].book.todos[t], std.num.min(f, 6))
+                        match f {
+                            0 => all[i].book.todos[t].title = "t$k"
+                            1 => all[i].book.todos[t].note = "n$k"
+                            2 => all[i].book.set_due(id, .Some(MONDAY + 500 + k.to_i64()))
+                            3 | 4 => all[i].book.todos[t].steps[f - 3].title = "s$k"
+                            5 => all[i].book.todos[t].remind = .Some(k.to_i64())
+                            // Also starts a series again in one that no longer has one.
+                            _ => all[i].book.set_repeat(id, .Some(zonu.Repeat { every: .Week, n: 2 + k }), MONDAY)
+                        }
+                    }
+                }
+                all[i].edited()
+                while !all[i].inbox.is_empty() { all[i].work() }
+                let place = all[i].worker.engine.replica.link_to(id, TODO)
+                told.push(" $k: $i does $what $field to ${if place is .Some(x) { x.hex() } else { "" }}\n")
+                // The date that it had anyway is no edit.
+                if place is .Some(at) && field is .Some(f) && token_of(all[i].book.todos[t], f) != was { last.insert((at, f, i), (token_of(all[i].book.todos[t], f), id)) }
+            }
+            for _ in 0..2u64 { settle_all(mut all, mut s)? }
+            let z = device("z", zonu.Book.new())?
+            z.done(mut s)?
+            let lost: Vec<str> = []
+            for c in said { if z.book.todos.fold(0u64, { n, t => n + t.comments.filter({ y => y.text == c }).len() }) != 1 { lost.push(c.clone()) } }
+            for key in last.keys_view() {
+                let (at, f, _) = key
+                let now = if z.engine.replica.state.find(TODO, at) is .Some(n) && z.book.todo_ix(z.engine.replica.state.all[n].local) is .Some(k) { token_of(z.book.todos[k], f) } else { "gone" }
+                // Reopening one whose next one stays ends its repeat.
+                if f == 6 && now == "none" { continue }
+                // One that went elsewhere while somebody wrote in it here stays under another id. The window knows it by its number.
+                let is_there = [0u64, 1].any({ i => last.lookup((at, f, i)) is .Some((own, id)) && (own == now || all[i].book.todo_ix(id) is .Some(k) && token_of(all[i].book.todos[k], f) == own) })
+                if !is_there { lost.push("${at.hex()} field $f: $now") }
+            }
+            let is_same = tell(all[0].book) == tell(all[1].book) && tell(all[0].book) == tell(z.book)
+            if !lost.is_empty() || !is_same { std.sys.Stdio.eprintln("several ${seed * 100 + round}, lost $lost:\n$told\n${tell(z.book)}\n${tell(all[1].book)}") }
+            assert lost.is_empty() && is_same
+        } }
+    }
+}
+
+test "a new date leaves the repeat that another device changed" {
+    for repeats in [zonu.Repeat { every: .Month, n: 2 }, zonu.Repeat { every: .Year }] { for first in [false, true] {
+        provide { std.sys.MemFs, Pretend(21) } {
+            let s = Server {}
+            let (a, b) = watered(mut s)?
+            let day = MONDAY + 7
+            let (i, k) = (a.nth(1), b.nth(1))
+            a.book.set_due(a.book.todos[i].id, .Some(day))
+            a.agree(mut b, mut s)?
+            a.book.set_repeat(a.book.todos[i].id, .Some(repeats), day)
+            b.book.set_due(b.book.todos[k].id, .Some(day + 3))
+            // The date comes later, or earlier.
+            if first { a.now += 600_000 } else { b.now += 600_000 }
+            a.glance()
+            b.glance()
+            a.agree(mut b, mut s)?
+            assert b.book.todos[k].due == .Some(day + 3)
+            assert b.book.todos[k].repeat is .Some(x) && x.every == repeats.every && x.n == repeats.n && x.anchor == zonu.dates.day_of_month(day + 3)
+            assert a.book.todos[i].repeat == b.book.todos[k].repeat
+        }
+    } }
+}
+
+test "planning a to-do leaves it in the list that another device moved it to" {
+    provide { std.sys.MemFs, Pretend(22) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 1)?
+        let home = a.book.add_list("Home")
+        a.book.todos[0].list = home
+        a.done(mut s)?
+        // It has arrived, but the window doesn't show it yet.
+        let d = mac_from(b.dir, NOW + 600_000)?
+        for _ in 0..6u64 { d.arrive(mut s)?; d.answered(); d.work() }
+        assert d.book.todos[0].list == zonu.INBOX && d.worker.book.lists.any({ l => l.name == "Home" })
+        d.book.todos[0].when = .Some(.Someday)
+        d.edited()
+        let all: Vec<Mac> = [move d]
+        settle_all(mut all, mut s)?
+        a.done(mut s)?
+        assert a.book.todos[0].when is .Some(.Someday) && a.book.list_name(a.book.todos[0].list) == "Home"
+    }
+}

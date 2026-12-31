@@ -75,6 +75,11 @@ In a to-do:
 For a repeating to-do, `remind` keeps the usual time of the series. Snoozing changes just this occurrence.
 The Mac remembers the snooze separately for each to-do folder. A backup carries the usual time only.
 
+The saved dates determine whether a reminder belongs to the start. If `remind` falls on the day in `when`,
+it moves with the start at its usual local time and goes when the start does. Otherwise it stands on its own
+until a start on its day adopts it. A snooze affects which reminders are still due today when Zonu asks
+before a move. It leaves the usual time and ownership unchanged.
+
 ### Added after 0.3.0
 
 The file can hold these, but Zonu doesn't show most of them yet. In a to-do, list, folder, subtask, tag or heading, a field is
@@ -95,7 +100,7 @@ The file can hold these, but Zonu doesn't show most of them yet. In a to-do, lis
 | Subtask | `canceled` | `"Yes"`, with `done` set as well |
 | List | `note`, `due`, `remind`, `reminded`, `created`, `done_at`, `repeat` | As in a to-do. `reminded` is `"Yes"` or missing. `done_at` says when a project was finished |
 | List | `loose` | `"Yes"`: it holds to-dos in no project. With a folder they belong directly to that area. The one loose list with `folder: 0` holds those that have left the Inbox and belong to no area. 0.3.0 shows it as an ordinary list |
-| Book | `tags` | `id`, `name`, `parent` (the tag it is under) and `key`, in the order they are shown |
+| Book | `tags` | `id`, `name`, `parent` (the tag it is under), `key` and `first` (which of the five tags of a fresh book it is, from 1 on), in the order they are shown |
 | Book | `headings` | `id`, `list`, `title` and `archived`, the minute it was put away. Their order here is their order in the list |
 | Book | `trash` | `todos`: each with `at`, the minute it was deleted, and `todo`. `lists`: each with `at`, `list` and its `headings` and `todos` |
 | Book | `templates` | What gives a copy each time a rule says so, and is never done itself. `todos`: each with `next`, the day of the next copy or `null`, `trashed`, the minute it was deleted, and `todo`, whose `repeat` and `rule` count. `lists`: the same with `list`, `headings` and `todos`. A to-do with a `repeat` in `todos` needs none: completing it makes the next one, as in 0.3.0 |
