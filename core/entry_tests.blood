@@ -15,7 +15,7 @@ test "a draft is saved whole, and its checklist under ids of the book" {
     a.bar.text = "Report tomorrow"
     a.bar.list = work
     a.entry_act(.Note { act: .Type { text: "First line" } })
-    a.entry_act(.When { to: .Some(.Day { day: TODAY + 3, evening: false }) })
+    a.entry_act(.Date { change: .Start { to: .Some(.Day { day: TODAY + 3 }) } })
     let .Step { id } = a.entry_act(.NewStep) else { assert false; return }
     let .Step { id: last } = a.entry_act(.Pasted { from: 0, to: 0, into: .Step { id }, text: "- [ ] One\n\n  2. Two\nThree\n" }) else { assert false; return }
     // Return behind the last line starts another, which is left empty.
@@ -148,15 +148,64 @@ test "a new to-do starts in the Inbox or in Today, as the settings say" {
     a.entry = zonu.Entry {}
     a.bar.list = a.book.add_list("Work")
     assert a.entry_when() is .None
-    a.entry_act(.Later { days: -7 })
-    assert a.entry_when() == .Some(.Day { day: TODAY, evening: false })
-    a.entry_act(.Later { days: 1 })
+    a.entry_act(.Date { change: .MoveStart { by: -7, from: TODAY } })
+    assert a.entry_when() is .None && !a.entry.chosen
+    a.entry_act(.Date { change: .MoveStart { by: 1, from: TODAY } })
     assert a.entry_when() == .Some(.Day { day: TODAY + 1, evening: false }) && a.bar_parsed().due is .None
     // With a start it leaves the Inbox, for the list of what has no project.
     a.bar.list = zonu.INBOX
     a.bar.text = "Paint"
     assert a.entry_target() == "Upcoming" && a.entry_save()
     assert a.book.todos[0].list != zonu.INBOX && a.book.loose_id(0) == .Some(a.book.todos[0].list)
+}
+
+test "a reminder is typed where the start is chosen, goes along with it and is saved" {
+    let a = start()
+    let spot = zonu.BarSpot { x: 0.0, top: 700.0, wide: 800.0 }
+    zonu.app_tests.tell(mut a, .Bar { act: .Show { spot } })
+    // The time in the title belongs to the deadline there, until one is picked.
+    zonu.app_tests.tell(mut a, .Bar { act: .Text { text: "Paint tomorrow at 5pm" } })
+    assert a.entry_remind() == .Some((TODAY + 1) * 1440 + 1020) && a.entry.remind is .None
+    zonu.app_tests.tell(mut a, .Bar { act: .Drop { to: .When } })
+    zonu.app_tests.tell(mut a, .Bar { act: .Seek { text: "in 3 days" } })
+    zonu.app_tests.tell(mut a, .Bar { act: .Enter })
+    assert a.entry_when() == .Some(.Day { day: TODAY + 3 }) && a.bar.drop is .None && a.bar.up is .Some(_)
+    // A time alone is one for the chosen day.
+    zonu.app_tests.tell(mut a, .Bar { act: .Drop { to: .When } })
+    zonu.app_tests.tell(mut a, .Bar { act: .Seek { text: "9:30" } })
+    zonu.app_tests.tell(mut a, .Bar { act: .Enter })
+    assert a.entry_when() == .Some(.Day { day: TODAY + 3 }) && a.entry_remind() == .Some((TODAY + 3) * 1440 + 570)
+    // The keys of the menu reach the draft while the panel is up.
+    for m in zonu.menu.msgs(a, .Date { key: .Start { by: 1 } }) { zonu.app_tests.tell(mut a, m.clone()) }
+    assert a.entry_remind() == .Some((TODAY + 4) * 1440 + 570) && a.bar_parsed().due == .Some(TODAY + 1)
+    let n = zonu.menu.number(.Date { key: .Start { by: 1 } })
+    let (can, _) = zonu.menu.state(a)
+    assert can[n / 64] & (1u64 << (n % 64)) != 0
+    a.entry_act(.Save)
+    zonu.app_tests.tell(mut a, .Bar { act: .Entry { act: .Save } })
+    let t = a.book.todos[0]
+    assert t.when == .Some(.Day { day: TODAY + 4 }) && t.due == .Some(TODAY + 1) && t.remind == .Some((TODAY + 4) * 1440 + 570) && !t.reminded
+    // Without a day there is nothing left to remind of.
+    a.entry_act(.Date { change: .Start { to: .Some(.Day { day: TODAY + 2 }), time: .Set { time: 600 } } })
+    a.entry_act(.Date { change: .Start { to: .Some(.Someday) } })
+    assert a.entry_when() == .Some(.Someday) && a.entry_remind() is .None
+}
+
+test "a reminder that was taken away doesn't come back from the title" {
+    for change in [zonu.DateChange.Start { to: .Some(.Day { day: TODAY + 3 }), time: .Drop }, .Start { to: .Some(.Someday) }] {
+        let a = start()
+        a.bar.text = "Paint tomorrow at 5pm"
+        a.entry_act(.Date { change: .Start { to: .Some(.Day { day: TODAY + 3 }), time: .Set { time: 570 } } })
+        a.entry_act(.Date { change })
+        assert a.entry_remind() is .None
+        // Another change leaves it at that, and a time typed afterwards counts again.
+        a.entry_act(.Date { change: .Start { to: .Some(.Day { day: TODAY + 4 }) } })
+        assert a.entry_remind() is .None
+        a.bar.text = "Paint tomorrow at 6pm"
+        assert a.entry_remind() == .Some((TODAY + 1) * 1440 + 1080)
+        a.bar.text = "Paint tomorrow at 5pm"
+        assert a.entry_save() && a.book.todos[0].remind is .None && a.book.todos[0].due == .Some(TODAY + 1)
+    }
 }
 
 test "checklist paste never leaves a partial block or overwrites a newer edit" {
@@ -171,4 +220,57 @@ test "checklist paste never leaves a partial block or overwrites a newer edit" {
     assert a.entry.hint is .None && a.entry.steps.len() == 100
     a.entry_act(.Pasted { from: 0, to: 99, into, text: "Other" })
     assert a.entry.steps[0].title == "Row"
+}
+
+test "Quick Add keeps the selected day and its reminder when it becomes tomorrow" {
+    for drop in [zonu.Drop.When, zonu.Drop.Days] {
+        let a = start()
+        a.bar.text = "Plan"
+        let day = TODAY + 2
+        a.entry_act(.Date { change: .Start { to: .Some(.Day { day }), time: .Set { time: 570 } } })
+        a.entry_act(.Date { change: .Due { to: .Some(day) } })
+        zonu.app_tests.tell(mut a, .Bar { act: .Drop { to: drop } })
+        a.today += 1
+        a.minute = a.today * 1440
+        zonu.app_tests.tell(mut a, .Tick)
+        zonu.app_tests.tell(mut a, .Bar { act: .Enter })
+        assert a.entry_save()
+        let t = a.book.todos[0]
+        assert t.when == .Some(.Day { day }) && t.remind == .Some(day * 1440 + 570) && t.due == .Some(day)
+    }
+}
+
+test "Quick Add bounds drawer text without using a long paste as a date or a list" {
+    let a = start()
+    a.bar.text = "Plan"
+    for drop in [zonu.Drop.Lists, zonu.Drop.When, zonu.Drop.Days] {
+        zonu.app_tests.tell(mut a, .Bar { act: .Drop { to: drop } })
+        zonu.app_tests.tell(mut a, .Bar { act: .Seek { text: "tomorrow${" ".repeat(503)}🌳" } })
+        assert a.bar.seek.len() <= 512 && a.bar_empty()
+        zonu.app_tests.tell(mut a, .Bar { act: .Enter })
+        assert a.bar.drop == drop && a.bar.text == "Plan" && a.book.todos.is_empty()
+    }
+}
+
+test "Quick Add with a start honours the German date ahead of a possible clock time" {
+    let a = start()
+    a.lang = .De
+    a.date_style = 1
+    a.book.prefs.quick_today = true
+    a.minute = TODAY * 1440 + 480
+    a.bar.text = "Plan"
+    zonu.app_tests.tell(mut a, .Bar { act: .Drop { to: .When } })
+    zonu.app_tests.tell(mut a, .Bar { act: .Seek { text: "9.3" } })
+    let .Some(.Day { day, time: .None, .. }) = a.date_hits(zonu.DatePick { kind: .When, what: .Draft, text: "9.3" }).get_cloned(0) else { assert false; return }
+    zonu.app_tests.tell(mut a, .Bar { act: .Enter })
+    assert a.entry_save()
+    assert a.book.todos[0].when == .Some(.Day { day }) && a.book.todos[0].remind is .None
+}
+
+test "looking at the calendar alone leaves no Quick Add draft after hiding" {
+    let a = start()
+    for act in [zonu.BarAct.Show { spot: zonu.BarSpot { x: 0.0, top: 700.0, wide: 800.0 } }, .Drop { to: .When }, .Escape, .Call] {
+        zonu.app_tests.tell(mut a, .Bar { act: act.clone() })
+    }
+    assert !a.has_entry()
 }
