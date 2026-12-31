@@ -13,8 +13,12 @@ pub struct Card {
     pub busy: bool = false
     /// The field for a comment was asked for. It is there anyway once there are comments.
     pub say: bool = false
-    /// The card shows the open to-do, not the side panel. Until the list draws it, only the pictures and tests say so.
-    pub live: bool = false
+    /// How high the card was when it was last drawn. Zero until then.
+    pub tall: f32 = 0.0
+    /// The row that was pressed when the card closed, and where it stood. It stays under the pointer.
+    pub hold: Option<(u64, f32)> = .None
+    /// The title as it was when the caret came into it.
+    pub title_was: Option<str> = .None
     /// Where its row was when it was opened.
     pub spot: zonu.card.Spot = zonu.card.Spot {}
     /// Skip numbers already handed to an editor, even if its draft was never saved.
@@ -40,7 +44,7 @@ pub enum Focus {
 
 /// What a button at the foot of the card starts. Once there is something of it, it has a place of its own.
 @derive(Copy, Eq, Show)
-pub enum Part { Steps, Due, Remind, Comment }
+pub enum Part { Steps, Remind, Comment }
 
 /// A new to-do. As long as there is nothing in it, it is in the book only while `App.update` works. Between two
 /// messages it is kept here, so it is never saved, and giving it up changes nothing.
@@ -79,6 +83,8 @@ pub enum Act {
     Insert { at: Target }
     Find { act: zonu.find.Act }
     Begin { what: Part }
+    /// A press on another row: the card closes, and the page scrolls so that the row stays at `y`.
+    Aside { id: u64, y: f32 }
     /// The arrow keys lead from the title into the note below it and back, to a place in the text there.
     ToNote { at: u64, late: bool }
     ToTitle { at: u64 }
@@ -103,6 +109,11 @@ pub fn App.card_act(mut a: zonu.App, move act: zonu.card.Act) {
             a.insert(at)
         }
         .Insert { at } => a.insert(at)
+        .Aside { id, y } => {
+            if a.open != 0 { a.card.hold = .Some((id, y)) }
+            a.set_aside()
+            a.pick(id, .One)
+        }
         .Find { act: what } => a.find_act(move what)
         .Begin { what } => a.begin(what)
         .ToNote { at, late } => {
@@ -135,16 +146,48 @@ priv fn App.begin(mut a: zonu.App, what: zonu.card.Part) {
             }
             if a.blank is .Some(b) {
                 a.card.focus = .Step { id: b.step.id }
-                a.reveal = if b.step.id == 0 { zonu.new_step_row(a.open) } else { zonu.step_row(a.open, b.step.id) }
+                a.reveal = if b.step.id == 0 { zonu.new_step_row(a) } else { zonu.step_row(a, b.step.id) }
             }
         }
         .Comment => {
             a.card.say = true
             a.card.focus = .Comment
         }
-        .Due => a.card.focus = .Due
         .Remind => a.card.focus = .Remind
     }
+}
+
+// ---- Its dates ----
+
+/// The picker that is open for the to-do in the card, also while it asks whether a reminder may go.
+pub fn App.card_date(a: zonu.App) -> Option<zonu.DateKind> {
+    if a.open == 0 || !(a.popup is .Dates { .. } | .DateAsk) { return .None }
+    let .Some(p) = a.dates else { return .None }
+    if p.what is .Todos { ids } && ids == [a.open] { .Some(p.kind) } else { .None }
+}
+
+/// Which rows for dates the card has: for the start, the deadline and the reminder. What is being chosen has one, too.
+pub fn App.date_rows(a: zonu.App, t: zonu.Todo) -> (bool, bool, bool) {
+    let now = a.card_date()
+    (t.when.is_some() || now is .Some(.When), t.due.is_some() || now is .Some(.Deadline), t.remind.is_some() || a.panel is .Remind)
+}
+
+/// A date that was typed into the title of a to-do without a deadline becomes its deadline once the caret leaves, as in
+/// the add bar. Words that already stood there when the caret came mean what they say.
+fn App.accept_title(mut a: zonu.App) {
+    let .Some(was) = std.mem.take(mut a.card.title_was) else { return }
+    let .Some(i) = a.book.todo_ix(a.open) else { return }
+    if was == a.book.todos[i].title || a.book.todos[i].due.is_some() || a.book.todos[i].is_done() { return }
+    let p = zonu.quick.parse(a.book.todos[i].title, a.now())
+    if p.title.is_empty() || p.due.is_none() { return }
+    let before = zonu.quick.parse(was, a.now())
+    if before.due == p.due && before.repeat == p.repeat && before.remind == p.remind { return }
+    a.book.todos[i].title = p.title.clone()
+    a.book.todos[i].set_due(p.due)
+    if p.remind.is_some() && a.book.todos[i].remind.is_none() { a.book.todos[i].remind = p.remind }
+    if p.repeat is .Some(r) { a.book.set_repeat(a.open, .Some(r), a.today) }
+    a.title.load(p.title)
+    a.dirty = true
 }
 
 // ---- Closing ----
@@ -179,6 +222,17 @@ priv fn App.commit(mut a: zonu.App) {
     a.reveal_row = to
 }
 
+/// Closes the card because of something else on the page. Its row counts as picked, so ⌘ and ⇧ go on from it.
+pub fn App.set_aside(mut a: zonu.App) {
+    let id = a.open
+    if id == 0 { return }
+    a.show(0)
+    if !a.picked.is_empty() || !a.selectable().contains(id) { return }
+    a.picked = [id]
+    a.anchor = id
+    a.cursor = id
+}
+
 /// Before the card turns to the to-do `next`, or closes.
 fn App.leave_card(mut a: zonu.App, next: u64) {
     if a.open == 0 { return }
@@ -191,9 +245,11 @@ fn App.leave_card(mut a: zonu.App, next: u64) {
             a.dirty = true
         }
     }
+    a.accept_title()
     if a.comment_draft.trim().is_empty() { let _ = a.card.unsent.remove(a.open) } else { a.card.unsent.insert(a.open, a.comment_draft.clone()) }
     if next == a.open { return }
     a.card.say = false
+    a.card.tall = 0.0
     a.card.find.on = false
     a.card.find.at = .None
     a.draft_out()

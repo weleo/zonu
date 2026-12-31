@@ -8,29 +8,24 @@ pub fn follow(mut a: zonu.App, mut w: ui.Scene<zonu.Msg>) -> bool {
     let page = std.mem.replace(mut a.detail_scroll, 0)
     let before = std.mem.replace(mut a.detail_focus, id)
     if page == 0 && (id == before || id.is_none() || w.eph.pointer_focus) { return false }
-    let body = if a.note.large { a.note_body() } else { zonu.detail_body(a.open) }
-    let (.Some(view), .Some(range)) = (w.rect_of(body), w.scroll_range_of(body)) else { return false }
-    if page != 0 { return w.eph.scroll_by(body, page.to_f32() * view.h * 0.8, range.most, w.now_ns) }
-    let card = zonu.detail_panel().child("todo").index(a.open)
-    if id == card.child("head").child("side").child("star") {
-        return w.eph.scroll_by(body, -range.most, range.most, w.now_ns)
-    }
-    if id == card.child("say").child("box").child("clip") {
-        return w.eph.scroll_by(body, range.most, range.most, w.now_ns)
-    }
+    let at = a.note_scroll()
+    let (.Some(view), .Some(range)) = (w.rect_of(at.0), w.scroll_range_of(at.0)) else { return false }
+    if page != 0 { return w.eph.scroll_by(at.0, page.to_f32() * view.h * 0.8, range.most, w.now_ns) }
+    let card = a.card_id()
     let d = w.slab.v.decl
-    let (.Some(root), .Some(i), .Some(box)) = (d.find(body), d.find(id), w.rect_of(id)) else { return false }
+    let (.Some(root), .Some(i), .Some(box)) = (d.find(card), d.find(id), w.rect_of(id)) else { return false }
     if i <= root || i >= d.end[root.to_u64()] { return false }
+    let was = w.scroll_of(at.0)
+    // The card opens with the caret in its title, and scrolls no further than it has to.
+    if id == zonu.title_field(a) { return reveal(mut w, at, id) && w.scroll_of(at.0) != was }
     // Tab jumps over the days in one step. Keep both ends of the grid within reach.
-    if !(a.panel is .None) {
-        let dates = body.child("p1")
-        let panel = if a.panel is .Due { dates } else { dates.child("remind") }
-        let grid = panel.child("unfold").child("month_grid")
+    if a.panel is .Remind {
+        let grid = zonu.detail_body(a).child("p1").child("remind").child("unfold").child("month_grid")
         if d.find(grid) is .Some(g) && i >= g && i < d.end[g.to_u64()] && w.rect_of(grid) is .Some(r) && r.h < view.h {
             let extra = std.f32.min(38.0, (view.h - r.h) / 2.0)
             let y = r.y - view.y
             let delta = y - std.f32.clamp(y, extra, view.h - r.h - extra)
-            return delta != 0.0 && w.eph.scroll_by(body, delta, range.most, w.now_ns)
+            return delta != 0.0 && w.eph.scroll_by(at.0, delta, range.most, w.now_ns)
         }
     }
     let edge = std.f32.min(view.h * 0.3, 160.0)
@@ -38,7 +33,7 @@ pub fn follow(mut a: zonu.App, mut w: ui.Scene<zonu.Msg>) -> bool {
     let bottom = y + box.h
     if y >= edge && bottom <= view.h - edge { return false }
     let delta = y - std.f32.max(0.0, (view.h - box.h) / 2.0)
-    w.eph.scroll_by(body, delta, range.most, w.now_ns)
+    w.eph.scroll_by(at.0, delta, range.most, w.now_ns)
 }
 
 /// Treat the days as one Tab stop. Arrow keys move focus, Space or Return commits a choice.
@@ -58,9 +53,6 @@ fn day_key(move e: ui.InputEvent, grid: ui.Id, at: i64, count: i64, next: ui.Id)
 
 fn day_id(grid: ui.Id, at: i64) -> ui.Id { grid.child("week").index((at / 7).to_u64()).child("d${at % 7}") }
 
-/// What Escape does in a field. In the panel it only takes the caret out.
-pub fn leave(a: zonu.App) -> zonu.Msg { if a.card.live { .Escape } else { .Blur } }
-
 /// The focused step owns its selection so a multiline paste can leave the caret
 /// in another row. Give a click on a resting field the revision it will have on focus.
 fn step_input(a: zonu.App, mut v: ui.View<zonu.Msg>, id: u64, text: str, color: ui.Color) {
@@ -78,7 +70,7 @@ fn step_input(a: zonu.App, mut v: ui.View<zonu.Msg>, id: u64, text: str, color: 
     if a.ax && id != 0 { v.describe(zonu.access.CONTEXT, "") }
     zonu.shortcuts.bind(a, mut v, "paste", .StepText { id, change: .Some(zonu.title.Change { op: .Read, anchor: 0, caret: 0 }) }, true)
     v.on_key(.Enter, ui.Mods {}, .StepNext { id })
-    v.on_key(.Escape, ui.Mods {}, leave(a))
+    v.on_key(.Escape, ui.Mods {}, .Escape)
     if text.is_empty() { v.on_key(.Backspace, ui.Mods {}, .StepBack { id }) }
     v.on_key(.Backspace, ui.Mods { cmd: true }, if id == 0 { .Blur } else { .StepDelete { id } })
     v.on_input_masked(ui.InputMask.focus_change().with(.Key), { move e =>
@@ -127,7 +119,7 @@ fn step_grip(a: zonu.App, mut v: ui.View<zonu.Msg>, id: u64) {
 pub fn paste_at(w: ui.Scene<zonu.Msg>, a: zonu.App, p: zonu.FieldPaste, move text: str) -> Option<zonu.Msg> {
     if w.eph.preedit.is_some() { return .None }
     let field = w.focused()
-    if p.step is .Some(id) && field != zonu.step_field(p.todo, id) { return .None }
+    if p.step is .Some(id) && field != zonu.step_field(a, id) { return .None }
     let span: Option<(u64, u64)> = if w.eph.selection is .Some(s) && s.field == field {
         .Some((s.anchor.to_u64(), s.head.to_u64()))
     } else if w.eph.caret is .Some(k) && k.field == field {
