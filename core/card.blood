@@ -13,6 +13,10 @@ pub struct Card {
     pub busy: bool = false
     /// The field for a comment was asked for. It is there anyway once there are comments.
     pub say: bool = false
+    /// Skip numbers already handed to an editor, even if its draft was never saved.
+    pub reserved: u64 = 0
+    /// The book's own counter when the draft was last set aside.
+    pub saved_next: u64 = 0
 }
 
 @derive(Copy, Eq, Show)
@@ -40,6 +44,8 @@ pub struct Fresh {
     /// As it was made, with what it got from its place.
     pub was: zonu.Todo
     pub out: bool = false
+    /// Whether the row belonged to the saved book after the previous message.
+    pub kept: bool = false
     /// Where in the book it goes.
     pub stood: zonu.Stood
     /// The hidden list that was made for it, or 0, and that list while it is kept here as well.
@@ -154,7 +160,10 @@ priv fn App.commit(mut a: zonu.App) {
         if i < at { above = before[i] } else if below == 0 { below = before[i] }
     }
     // A new one that was given up leads back to the row it was put under.
-    let to = if rows.contains(id) { id } else if above != 0 && (fresh || below == 0) { above } else { below }
+    let to = if rows.contains(id) { id }
+        else if !before.contains(id) && rows.contains(a.cursor) { a.cursor }
+        else if above != 0 && (fresh || below == 0) { above }
+        else { below }
     a.clear_picks()
     a.card.focus = if to == 0 { .Nowhere } else { .Row { id: to } }
     if to == 0 { return }
@@ -168,9 +177,13 @@ priv fn App.commit(mut a: zonu.App) {
 fn App.leave_card(mut a: zonu.App, next: u64) {
     if a.open == 0 { return }
     // What an input method is composing becomes text, as in the note.
-    if !a.title.marked.is_empty() && a.book.todo_ix(a.open) is .Some(i) {
-        a.book.todos[i].title = a.title.shown().trim().clone()
-        a.dirty = true
+    if !a.title.marked.is_empty() {
+        let title = a.title.shown().trim().clone()
+        a.title.marked = ""
+        if !title.is_empty() && a.book.todo_ix(a.open) is .Some(i) && a.book.todos[i].title != title {
+            a.book.todos[i].title = move title
+            a.dirty = true
+        }
     }
     if a.comment_draft.trim().is_empty() { let _ = a.card.unsent.remove(a.open) } else { a.card.unsent.insert(a.open, a.comment_draft.clone()) }
     if next == a.open { return }
@@ -184,15 +197,20 @@ fn App.leave_card(mut a: zonu.App, next: u64) {
 // ---- A new to-do ----
 
 /// Puts the new to-do back into the book for as long as a message is handled.
-fn App.draft_in(mut a: zonu.App) {
-    if !(a.card.fresh is .Some(f) && f.out) { return }
-    let .Some(f) = std.mem.replace(mut a.card.fresh, .None) else { return }
-    let id = f.was.id
-    // Another book has taken the place of the one it was meant for.
-    if id >= a.book.next_id || a.book.todo_ix(id).is_some() {
-        if a.open == id { a.open = 0 }
+fn App.draft_in(mut a: zonu.App, msg: zonu.Msg) {
+    // A book installed between messages may already have used the draft's numbers.
+    if a.card.fresh is .Some(f) && f.out && (a.book.next_id != a.card.saved_next || a.book.todo_ix(f.was.id).is_some()) {
+        a.card.fresh = .None
+        a.open = 0
         return
     }
+    // Borrow the numbers for this message. Return them unless something was saved or allocated.
+    a.book.next_id = std.num.max(a.book.next_id, a.card.reserved)
+    if !(a.card.fresh is .Some(f) && f.out) { return }
+    // A deletion must not put an empty draft in the undo record.
+    if msg is .Delete { id } && id == a.open { return }
+    if msg is .Act { what: .Delete } && (a.targets().contains(a.open) || a.picked.contains(a.open)) { return }
+    let .Some(f) = std.mem.replace(mut a.card.fresh, .None) else { return }
     if std.mem.replace(mut f.shelf, .None) is .Some(l) {
         if a.book.loose_id(l.folder) is .Some(other) {
             f.todo.list = other
@@ -212,6 +230,13 @@ fn App.draft_in(mut a: zonu.App) {
     a.card.fresh = .Some(move f)
 }
 
+fn App.finish_card(mut a: zonu.App, next: u64) {
+    a.draft_out()
+    if a.book.next_id == a.card.reserved { a.book.next_id = next }
+    a.card.saved_next = a.book.next_id
+    a.card.busy = false
+}
+
 /// Takes the new to-do out of the book again if there is still nothing in it.
 fn App.draft_out(mut a: zonu.App) {
     if !(a.card.fresh is .Some(f) && !f.out) { return }
@@ -219,7 +244,12 @@ fn App.draft_out(mut a: zonu.App) {
     // One that was deleted stays away.
     let .Some(i) = a.book.todo_ix(f.was.id) else { return }
     let unsent = a.open == f.was.id && !a.comment_draft.trim().is_empty()
-    if unsent || zonu.card.is_touched(a.book.todos[i], f.was) {
+    let keep = unsent || zonu.card.is_touched(a.book.todos[i], f.was)
+    // Typing in the comment field alone normally has nothing to save. Here it can add or remove the row.
+    if keep != f.kept { a.dirty = true }
+    f.kept = keep
+    if keep {
+        a.card.reserved = 0
         f.made = 0
         a.card.fresh = .Some(move f)
         return
@@ -230,6 +260,8 @@ fn App.draft_out(mut a: zonu.App) {
     if made != 0 && !a.book.todos.any({ t => t.list == made }) && !a.book.headings.any({ h => h.list == made }) {
         if a.book.list_ix(made) is .Some(k) { f.shelf = zonu.pull(mut a.book.lists, k) }
     }
+    // A blank checklist row also lives outside the book until it has words.
+    if a.blank is .Some(b) && b.step.id == a.card.reserved && a.book.next_id == b.step.id + 1 { a.card.reserved = a.book.next_id }
     f.out = true
     a.card.fresh = .Some(move f)
 }
@@ -237,12 +269,13 @@ fn App.draft_out(mut a: zonu.App) {
 /// Under the last picked row, or under the one the keyboard is on. Completed rows below the list have an order of
 /// their own, so from there it goes to the end of the open ones.
 priv fn App.below(a: zonu.App) -> zonu.card.Target {
-    let rows: Vec<u64> = []
-    for s in a.sections() { for id in s.ids { if a.book.todo_ix(id).is_some() { rows.push(id) } } }
+    if !a.can_add() { return .Page }
+    let rows = a.selectable()
+    let end = if a.show_done { rows.len() - a.finished().len() } else { rows.len() }
     let these = if a.picked.is_empty() { zonu.set_of([a.cursor]) } else { zonu.set_of(a.picked) }
     let last: u64 = 0
-    for id in rows { if these.contains(id) { last = id } }
-    if last == 0 && !rows.is_empty() && a.finished().any({ id => these.contains(id) }) { last = rows[rows.len() - 1] }
+    for id in rows[0..end] { if these.contains(id) { last = id } }
+    if last == 0 && end > 0 && rows[end..].any({ id => these.contains(id) }) { last = rows[end - 1] }
     if last == 0 { .Page } else { .Row { id: last, below: true } }
 }
 
@@ -256,7 +289,8 @@ pub fn App.can_insert(a: zonu.App, at: zonu.card.Target) -> bool {
         .Page => a.can_add()
         .Place { to } => match to {
             .List { id } => a.book.named_list(id)
-            .Area { id } => a.book.folder_ix(id).is_some()
+            // In the sidebar an area takes a new project (09). Only its page takes a loose to-do.
+            .Area { .. } => false
             .Today | .Upcoming | .Tomorrow | .Anytime | .Someday | .Starred => true
             .Deadlines | .Logbook | .Trash | .Repeating | .AllProjects | .LaterProjects | .LoggedProjects => false
         }
@@ -291,6 +325,7 @@ fn App.insert(mut a: zonu.App, at: zonu.card.Target) {
         }
     }
     let made = if a.book.lists.len() > lists { a.book.lists[lists].id } else { 0 }
+    a.card.reserved = a.book.next_id
     let was = a.book.todos[i].clone()
     a.card.fresh = .Some(zonu.card.Fresh { todo: was.clone(), was: move was, stood: zonu.Stood { id, at: i, after: 0 }, made })
     a.clear_picks()
@@ -302,7 +337,7 @@ fn App.insert(mut a: zonu.App, at: zonu.card.Target) {
 
 /// Gives `t` what one beside the to-do at `k` has to have on this page, and says when it starts. Without a list, a start
 /// takes it to the hidden list for to-dos with no project.
-priv fn App.stand_beside(a: zonu.App, mut t: zonu.Todo, k: u64) -> Option<zonu.When> {
+priv fn App.stand_beside(mut a: zonu.App, mut t: zonu.Todo, k: u64) -> Option<zonu.When> {
     let x = a.book.todos[k]
     match a.place {
         .List { id } => {
@@ -310,8 +345,8 @@ priv fn App.stand_beside(a: zonu.App, mut t: zonu.Todo, k: u64) -> Option<zonu.W
             if a.book.has_heading(x.heading, id) { t.heading = x.heading }
             .None
         }
-        .Area { .. } => {
-            t.list = x.list
+        .Area { id } => {
+            t.list = a.book.loose_list(id, a.lang)
             .None
         }
         .Starred => {
