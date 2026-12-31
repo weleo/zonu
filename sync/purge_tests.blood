@@ -1,0 +1,149 @@
+/// Emptying the Trash on one device while another one puts something back.
+namespace zonu.sync
+
+/// Two devices with the to-do "0" and the project "Garden" with "1" and "2", of which "2" stands under a heading. All of
+/// it is in the Trash of both.
+fn two_binned(mut s: Server) -> (Device, Device) needs { std.sys.Fs, Vault, std.r#test.Asserts } fails { NoVault, std.sys.IoError, std.Malformed } {
+    let (a, b) = two(mut s, 3)?
+    let garden = a.book.add_list("Garden")
+    let head = a.book.fresh_id()
+    a.book.headings.push(zonu.Heading { id: head, list: garden, title: "Beds" })
+    for i in 1..3u64 { a.book.todos[i].list = garden }
+    a.book.todos[2].heading = .Some(head)
+    a.done(mut s)?
+    b.done(mut s)?
+    let _ = a.book.trash_all([a.book.todos[0].id, garden], a.minute())
+    a.done(mut s)?
+    b.done(mut s)?
+    assert b.book.todos.is_empty() && b.book.trash.todos.len() == 1 && b.book.trash.lists.len() == 1
+    (move a, move b)
+}
+
+fn empty(mut d: Device) { let _ = d.book.erase([x.id for x in d.book.trashed()]) }
+
+fn restore(mut d: Device) { for x in d.book.trashed() { let _ = d.book.put_back_from_trash(x.id, d.minute(), .En) } }
+
+/// Notes down what was done, without reaching the server.
+fn Device.offline(mut d: Device) needs { std.sys.Fs, Vault } {
+    d.now += 60_000
+    let minute = d.minute()
+    provide { Folder(d.dir, minute) } { let _ = d.engine.look(mut d.book, .Ask, d.now, minute) }
+}
+
+fn Device.is_whole(d: Device) -> bool {
+    d.book.trash_count() == 0 && d.book.todos.len() == 3 && d.book.lists.len() == 2 && d.book.lists[1].name == "Garden" &&
+        d.book.headings.len() == 1 && d.book.todos[d.ix("2")].heading == .Some(d.book.headings[0].id) && d.book.todos[d.ix("1")].list == d.book.lists[1].id
+}
+
+test "what another device put back survives an emptied Trash, whichever came first and whoever syncs first" {
+    for (i, n) in [(0u64, 11u64), (1, 12), (2, 13), (3, 14)] {
+        provide { std.sys.MemFs, Pretend(n) } {
+            let s = Server {}
+            let (a, b) = two_binned(mut s)?
+            // Offline, one empties the Trash and the other puts everything back, in either order.
+            if i % 2 == 0 {
+                restore(mut b)
+                b.offline()
+                a.now += 600_000
+                empty(mut a)
+                a.offline()
+            } else {
+                empty(mut a)
+                a.offline()
+                b.now += 600_000
+                restore(mut b)
+                b.offline()
+            }
+            if i < 2 { a.done(mut s)?; b.done(mut s)? } else { b.done(mut s)?; a.done(mut s)? }
+            for _ in 0..2u64 { a.done(mut s)?; b.done(mut s)? }
+            assert a.is_whole() && b.is_whole()
+        }
+    }
+}
+
+test "an emptied Trash is empty everywhere, also for one who edited or deleted something in the meantime" {
+    provide { std.sys.MemFs, Pretend(21) } {
+        let s = Server {}
+        let (a, b) = two_binned(mut s)?
+        b.book.trash.todos[0].todo.note = "more"
+        b.offline()
+        empty(mut a)
+        a.done(mut s)?
+        for _ in 0..2u64 { b.done(mut s)?; a.done(mut s)? }
+        for d in [a.book.clone(), b.book.clone()] { assert d.trash_count() == 0 && d.todos.is_empty() && d.headings.is_empty() && d.lists.len() == 1 }
+    }
+}
+
+test "putting back after the other one emptied the Trash still brings everything back" {
+    provide { std.sys.MemFs, Pretend(22) } {
+        let s = Server {}
+        let (a, b) = two_binned(mut s)?
+        empty(mut a)
+        a.done(mut s)?
+        b.now += 600_000
+        restore(mut b)
+        for _ in 0..2u64 { b.done(mut s)?; a.done(mut s)? }
+        assert a.is_whole() && b.is_whole()
+        // What is deleted and erased once more is gone for good.
+        let _ = a.book.trash_all([a.book.lists[1].id], a.minute())
+        a.done(mut s)?
+        b.done(mut s)?
+        empty(mut b)
+        for _ in 0..2u64 { b.done(mut s)?; a.done(mut s)? }
+        assert a.book.todos.len() == 1 && b.book.todos.len() == 1 && a.book.trash_count() == 0 && b.book.trash_count() == 0
+    }
+}
+
+test "an unseen restore followed by another deletion survives the earlier purge" {
+    for seen in [false, true] {
+        provide { std.sys.MemFs, Pretend(43) } {
+            let s = Server {}
+            let (a, b) = two_binned(mut s)?
+            empty(mut a)
+            a.done(mut s)?
+            restore(mut b)
+            if seen { b.offline() }
+            b.book.todos[b.ix("1")].note = "changed"
+            let _ = b.book.trash_all([b.book.lists[1].id, b.book.todos[b.ix("0")].id], b.minute() + 100)
+            for _ in 0..2u64 { b.done(mut s)?; a.done(mut s)? }
+            assert a.book.trash_count() == 2 && b.book.trash_count() == 2
+            restore(mut a)
+            assert a.is_whole() && a.book.todos[a.ix("1")].note == "changed"
+        }
+    }
+}
+
+test "one restore and an edited project meet an empty Trash on a third device" {
+    provide { std.sys.MemFs, Pretend(49) } {
+        let s = Server {}
+        let (a, b) = two_binned(mut s)?
+        let c = device("third", zonu.Book.new())?
+        c.done(mut s)?
+        assert c.book.put_back_from_trash(c.book.trash.todos[0].todo.id, c.minute(), .En) is .In { .. }
+        c.book.todos[0].title = "changed"
+        c.offline()
+        assert b.book.put_back_from_trash(b.book.trash.lists[0].it.list.id, b.minute(), .En) is .In { .. }
+        b.book.todos[b.ix("2")].note = "other"
+        b.offline()
+        empty(mut a)
+        for _ in 0..3u64 { a.done(mut s)?; b.done(mut s)?; c.done(mut s)? }
+        assert a.is_whole() && b.is_whole() && c.is_whole()
+        assert a.has("changed") && a.book.todos[a.ix("2")].note == "other"
+    }
+}
+
+test "a to-do moved out of a restored project before the next sync survives an unseen purge" {
+    provide { std.sys.MemFs, Pretend(54) } {
+        let s = Server {}
+        let (a, b) = two_binned(mut s)?
+        empty(mut a)
+        a.done(mut s)?
+        assert b.book.put_back_from_trash(b.book.trash.lists[0].it.list.id, b.minute(), .En) is .In { .. }
+        let other = b.book.add_list("Other")
+        b.book.headings[0].list = other
+        let _ = b.book.move_all_to_list([b.book.todos[b.ix("2")].id], zonu.INBOX)
+        for _ in 0..2u64 { b.done(mut s)?; a.done(mut s)? }
+        assert a.book.headings.len() == 1 && b.book.headings.len() == 1
+        assert a.has("2") && b.has("2") && a.book.todos[a.ix("2")].list == zonu.INBOX
+    }
+}
