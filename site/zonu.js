@@ -50,14 +50,11 @@ if (matchMedia('(hover: none)').matches) addEventListener('load', () => load('do
 for (const gesture of ['pointerdown', 'keydown']) addEventListener(gesture, wake, { once: true })
 sound.hidden = !Audio
 const first = document.querySelector('.demo .what')
-const loud = first.textContent
-// The German pages load deutsch.js before this.
-const starred = title => window.deutsch?.star(title) ?? `Star ${title}`
 sound.addEventListener('click', () => {
   const on = sound.ariaPressed !== 'true'
   sound.ariaPressed = on
-  first.textContent = on ? loud : window.deutsch?.quiet ?? 'Tick this box'
-  first.closest('li').querySelector('.star').ariaLabel = starred(first.textContent)
+  first.textContent = on ? 'Tick this box and listen' : 'Tick this box'
+  first.closest('li').querySelector('.star').ariaLabel = `Star ${first.textContent}`
   if (on) ring('done')
 })
 
@@ -82,7 +79,7 @@ const title = document.querySelector('.bar .title')
 const reset = document.querySelector('.reset')
 
 function updateList() {
-  title.textContent = boxes.every(box => box.checked) ? window.deutsch?.done ?? 'All done!' : window.deutsch?.today ?? 'Today'
+  title.textContent = boxes.every(box => box.checked) ? 'All done!' : 'Today'
 }
 
 for (const box of boxes) {
