@@ -12,18 +12,16 @@ cd "$(dirname "$0")/.." || exit 1
 [ $# = 0 ] || { [ $# = 1 ] && [[ $1 = [!-]* ]]; } || { echo "usage: ./tools/check.sh [COMMIT]" >&2; exit 2; }
 
 box='' parts=''
-# Every process of the parts, given their groups. Blood puts each one it starts in a group of its own, so this follows
-# parents and groups alike.
+# Every process of the parts, given their sessions. Each part has one of its own. What it starts stays in there, also in a
+# group of its own, as Blood makes them, and after its parent has ended. ps can't tell the session here, so getsid (310) does.
+# A part that was started just now is still in the session of this script, and known as its child.
 ours() {
-  ps -axo pid=,ppid=,pgid= | awk -v groups="$(echo $1)" '
-    BEGIN { n = split(groups, g); for (i = 1; i <= n; i++) group[g[i]] }
-    { parent[$1] = $2; of[$1] = $3 }
-    END {
-      do { more = 0
-        for (p in of) if (!(p in found) && (of[p] in group || parent[p] in found)) { found[p]; group[of[p]]; more = 1 }
-      } while (more)
-      for (p in found) print p
-    }' | sort
+  ps -axo pid=,ppid= | /usr/bin/perl -e '
+    my ($script, %seen) = (shift, map { $_ => 1 } @ARGV);
+    my %parent = map { split } <STDIN>;
+    my %found = map { $_ => 1 } grep { $seen{syscall(310, $_ + 0)} || $seen{$_} && $parent{$_} == $script } keys %parent;
+    while (my @more = grep { !$found{$_} && $found{$parent{$_}} } keys %parent) { @found{@more} = (1) x @more }
+    print "$_\n" for sort keys %found' $$ $1
 }
 # Whoever stops this also stops all it started, before its folder goes. Asking twice doesn't cut that short.
 # All are held still until no new one turns up, and only then ended: one that runs on could start another meanwhile.
@@ -69,19 +67,26 @@ if [ -n "${1:-}" ]; then
   # A checkout with an index of its own, and not an archive: that leaves out what is marked export-ignore.
   GIT_INDEX_FILE=$box/index GIT_WORK_TREE=build/check \
     git read-tree --reset -u --no-sparse-checkout "$tree" || exit 1
+  # Where Name and name are one file, git writes both and only the last one stays.
+  (
+    export LC_ALL=C
+    git ls-tree -r -z --name-only "$tree" | tr '\0' '\n' | sort > "$box/files" &&
+      find build/check ! -type d | sed 's|^build/check/||' | sort | comm -23 "$box/files" - > "$box/missing"
+  ) || exit 1
+  [ ! -s "$box/missing" ] ||
+    { echo "Not all of the merge fits into build/check. Another name there differs only in upper and lower case, or the like:"
+      sed 's/^/  /' "$box/missing"; exit 1; }
   echo "main ${main:0:7} with ${commit:0:7}"
   cd ./build/check || exit 1
 fi
 
-run() { # WHAT: its exit code and how long it took, beside what it said
-  local code=0 began=$SECONDS
-  blood "$1" > "$box/$1.log" 2>&1 < /dev/null 9>&- || code=$?
-  echo "$code $((SECONDS - began))" > "$box/$1.end"
-}
-# With -m each part gets a group of its own, by which clean finds it.
-set -m
-for part in check lint test; do run $part & parts="$parts $!"; done
-set +m
+# A session for each part, by which clean finds it. INT and QUIT are as usual in there: bash ignores them for what it puts
+# in the background. Leaves its exit code and how long it took beside what it said.
+for part in check lint test; do
+  /usr/bin/perl -MPOSIX=setsid -e '@SIG{"INT", "QUIT"} = ("DEFAULT") x 2; setsid or die "setsid: $!\n"; exec @ARGV' \
+    /bin/bash -c 'blood "$1" > "$2/$1.log" 2>&1 < /dev/null; echo "$? $SECONDS" > "$2/$1.end"' run $part "$box" 9>&- &
+  parts="$parts $!"
+done
 wait
 
 bad=0

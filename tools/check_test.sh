@@ -10,13 +10,14 @@ mkdir -p "$box/bin" "$box/zonu/tools" "$box/elsewhere/build/check" "$box/tmp" ||
 cp check.sh "$box/zonu/tools/" || exit 1
 export TMPDIR=$box/tmp PATH=$box/bin:$PATH GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 
-# Fails if the failing test is there. With `slow` it starts others as Blood does, each in a group of its own, and one
-# whose parent is gone already.
+# Fails if the failing test is there. Always leaves one behind in a group of its own, whose parent is gone then. With `slow`
+# it starts others as Blood does, each in a group of its own, and stays.
 cat > "$box/bin/blood" <<'END'
 #!/bin/bash
+set -m
+"${0%/*}/helper" &
 if [ -e "$SLOW" ]; then
   ("${0%/*}/helper" &)
-  set -m
   "${0%/*}/helper" deeper & "${0%/*}/helper" &
   wait
 fi
@@ -38,12 +39,18 @@ git init -q -b main && echo /build/ > .gitignore && echo main > package.blood &&
   git checkout -qb broken && echo > broken_tests.blood && echo broken > package.blood && save "A failing test" &&
   git checkout -qb hidden && echo 'broken_tests.blood export-ignore' > .gitattributes && save "Left out of archives" &&
   git checkout -qb bare && git rm -q package.blood && save "No package" && git checkout -q hidden || exit 1
+# Two names that are one file on a Mac's disk. Only git's own tools can make that here.
+blob=$(git rev-parse main:package.blood) &&
+  tree=$({ git ls-tree main; printf "100644 blob $blob\t%s\n" Case_tests.blood case_tests.blood; } | git mktree) &&
+  git branch twice "$(git -c user.name=Test -c user.email=test@example.com commit-tree -p main -m "Two names" "$tree")" || exit 1
 
 bad=0
 says() { # WHAT EXPECTED GOT
   if [ "$2" = "$3" ]; then echo "ok: $1"; else echo "FAILED: $1 (expected $2, got $3)"; bad=1; fi
 }
 ./tools/check.sh main > "$box/log" 2>&1; says "a merge that is fine passes" 0 $?
+says "a check that ends leaves nothing running" 0 $(pgrep -f "$box/bin/" | wc -l)
+./tools/check.sh twice > "$box/log" 2>&1; says "a merge that loses a file on this disk fails" "1, 1 named" "$?, $(grep -ci '^  case_tests.blood$' "$box/log") named"
 ./tools/check.sh broken > "$box/log" 2>&1; says "a failing test fails" 1 $?
 CDPATH=$box/elsewhere ./tools/check.sh broken > "$box/log" 2>&1; says "a failing test fails with CDPATH set" 1 $?
 [ "$(cat build/check/package.blood)" = broken ]; says "package.blood is the one of the merge" 0 $?
