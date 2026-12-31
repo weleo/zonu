@@ -50,7 +50,8 @@ for P-32, P-33, T-101, K-06 and K-07.
   Canceling or leaving the title blank reverts creation and assignments together.
 - **Repeating to-dos under headings (T-101).** Ordinary repeating to-dos and 12’s templates preserve
   `Todo.heading` so each generated copy lands under the same heading; if the heading is later
-  archived or removed, clear `heading` to `.None` on the template/copy.
+  archived or removed, clear `heading` to `.None` on the template and on open copies. Logged copies stay
+  under an archived heading.
 
 ## Selection and dragging
 
@@ -93,12 +94,15 @@ P-38 and Q-25c.
   preserving `more`. Logged children stay with the original only (exact Things 3 handling of logged
   children on heading duplicate is [unverified]).
 - **Convert to Project (P-38).** Creates a new open project directly after the source project in the
-  same area (`folder = source.folder`, `name = heading.title`, `created = now`), moves all to-dos of
+  same area (`Book.place` with `Book.spot_of`, `name = heading.title`, `created = now`), moves all to-dos of
   the heading into it with `heading = .None`, removes the heading, and opens the new project. Guard
   unknown `Heading.more` that cannot move cleanly by explaining before mutating.
 - **Copy and paste (P-37a, P-37b).** Copying a selected heading (`⌘C`) writes its title and children
-  in Zonu’s text format (`core/share.blood`, using a distinct `## Heading` line that `read` recognizes
-  for Zonu clipboard text without colliding with project titles). Pasting into a project recreates
+  in Zonu’s text format (`core/share.blood`) as a `## Heading` line after a blank one, the spelling that
+  #83’s `core/export.blood` and `core/import_text.blood` use. Teach `is_ours` and `read` that line, also
+  for a heading with nothing under it, and escape a page or section title that starts with `## `. Older
+  versions skip the line when to-dos follow it. Update
+  [the format guide](../../data-format.md#out-and-in-as-text). Pasting into a project recreates
   the heading and its to-dos; pasting into a non-project flattens to-dos without headings. With a
   heading selected, ⌘V / ⇧⌘V of plain or checklist lines inserts the new to-dos directly under that
   heading (`heading = .Some(h.id)`), keeping Zonu’s taken decision that dates typed/pasted in plain
@@ -116,12 +120,13 @@ See [headings](https://culturedcode.com/things/support/articles/2803577/),
   09’s project-finish dialog (Mark Open To-Dos as Completed, Mark as Canceled, or Cancel; guard
   unresolved repeating work until 12 handles it). Reopening a logged to-do under an archived heading
   detaches it (`heading = .None`) into the active project so an archived heading never holds open work.
-- **Delete (P-40).** In Things 3, Shortcuts deletes open to-dos with a heading while archived headings
-  keep logged to-dos; the Mac confirmation dialog is [unverified]. In Zonu: deleting an empty heading
-  removes it at once (undoable). Deleting a heading with open to-dos asks once: **Delete Heading &
-  To-Dos** (moves open to-dos to 08’s Trash, keeps logged to-dos in Logbook with `heading = .None`,
-  removes the heading), **Remove Heading Only** (clears `heading = .None` on all its to-dos), or
-  **Cancel**. Deleting an archived heading removes only the heading label, keeping logged to-dos.
+- **Delete (P-40).** In Things 3, Shortcuts deletes open to-dos with a heading while archived headings keep
+  logged to-dos; the Mac confirmation dialog is [unverified]. In Zonu: deleting a heading with no open
+  to-dos removes it at once (undoable) and keeps logged ones with `heading = .None`. Deleting a heading with
+  open to-dos asks once: **Delete Heading & To-Dos** (moves open to-dos to 08’s Trash, keeps logged to-dos
+  in Logbook with `heading = .None`, removes the heading), **Remove Heading Only** (clears `heading = .None`
+  on all its to-dos), or **Cancel**. Deleting an archived heading removes only the heading label, keeping
+  logged to-dos.
 
 ## Acceptance checks
 

@@ -17,22 +17,25 @@ signing and verify Automation permission across two builds.
   star, Autofill note payload, Find mode) without adding `ui.` or screen-point geometry. Reuse
   `core/caught.blood` and `core/markdown.blood` (`goes`) for link validation. Keep `App.update`’s
   existing `.Bar { act }` arm. Add English/German strings in 15’s block of `core/words.blood`.
-  Activate `capture` (`⌃⌥Space` Stable, `⌃⌥⇧Space` Nightly, K-09) beside `quick` in `core/keys.blood`,
-  updating `core/build.blood` channel presets as needed.
+  Replace the reservation `capture` in `core/keys.blood` with a row beside `quick` that depends on the
+  channel in the same way (`⌃⌥Space` Stable, `⌃⌥⇧Space` Nightly, K-09).
 - **`view/`.** Grow `view/quick.blood` into an auto-sizing floating card (moving `BAR_W`/`BAR_H`
   layout math out of `core/bar.blood`) that embeds 06’s When/Deadline pickers, 09’s Move popover,
   11’s Tag picker, 13’s checklist editor and #74’s Markdown note editor. Add Quick Add settings in
   `view/settings.blood`. Append named light/dark values only in `view/look.blood`.
-- **`mac/` and host glue.** Implement `zonu_front_*` in `mac/front.m` and wrap it in a new
-  `front.blood` (`extern service Front`, enabled in `main.blood`’s two service lists). Register a
-  second global hotkey (`HOTKEY_CAPTURE = 2` beside `HOTKEY = 1`) in `host.blood` with
-  `zonu_key_taken` clash detection. Add `NSAppleEventsUsageDescription` to `mac/Info.plist` (check
-  channel wording in `mac/bundle.sh`) and top-edge drag movement in `mac/bar.m`.
-- **Saved fields.** `#73` has no field for Quick Add’s default destination (Q-02f) or an Autofill
-  toggle (Q-05a). Land a small prerequisite model PR per the
-  [saved-file rules](../things3.md#additions-to-the-saved-file) adding `Prefs.quick_today: bool = false`
-  (default Inbox) and `Prefs.autofill: bool = true` (or keep Autofill per-Mac outside `zonu.json`;
-  see open question). Skip a separate Helper app (Q-05a): unsandboxed Zonu queries apps directly.
+- **`mac/` and host glue.** Implement `zonu_front_*` in `mac/front.m` and wrap it in a new `front.blood`
+  (`extern service Front`, enabled in `main.blood`’s two service lists). Register a second global hotkey
+  (`HOTKEY_CAPTURE = 2` beside `HOTKEY = 1`) in `host.blood`, with `call_by_key` and its `zonu_key_taken`
+  clash check taking either. Add `NSAppleEventsUsageDescription` to `mac/Info.plist` (check channel wording
+  in `mac/bundle.sh`) and top-edge drag movement in `mac/bar.m`. A later Developer ID build needs an
+  entitlement for Apple Events, which `releases/archive.sh` refuses today: leave that to
+  [the parked work](../things3.md#parked-waits-for-the-apple-developer-account).
+- **Saved fields.** `#73` has no field for Quick Add’s default destination (Q-02f). First land
+  `Prefs.quick_today: bool = false` (Inbox) in a small model PR per the
+  [saved-file rules](../things3.md#additions-to-the-saved-file), with `core/repair.blood`,
+  `docs/data-format.md` and a sync number beside #82’s other settings. Autofill needs no switch of its
+  own (Q-05a): clearing its shortcut in Settings → Shortcuts turns it off. No separate Helper app either,
+  since unsandboxed Zonu asks the other apps itself.
 
 ## Panel behaviour and saving
 
@@ -87,22 +90,22 @@ and K-09.
 - **Hotkey (Q-05, K-09).** `capture` (`⌃⌥Space` Stable, `⌃⌥⇧Space` Nightly, changeable in Settings →
   Shortcuts with `zonu_key_taken` warning) queries the frontmost app before opening Quick Add, places
   a link to the current item in the note, and focuses the empty title so the user types the action.
-  Disabled gracefully when `Prefs.autofill` is off (opens plain Quick Add).
+  Without a shortcut it is off. When nothing can be read, the panel opens as plain Quick Add.
 - **Supported sources (Q-06, Q-06a, Q-06b).** Query `NSWorkspace.frontmostApplication` via bounded
   Apple Events (≤ 500 ms timeout, never blocking the render loop):
-  - **Safari & Chromium browsers** (Chrome, Brave, Arc, Edge, Vivaldi, Opera, Orion, etc.): active tab
+  - **Safari and the browsers the Mac notes name** (one script for those built on Chromium): active tab
     URL + title formatted as `[Title](url)` (or bare URL if untitled).
   - **Apple Mail:** selected message subject + `message://` deep link (opened by #74’s `.Open`).
   - **Finder:** selected file/folder `file:///` link(s) (revealed by #74’s `.Show`).
   - **Mail, note & research apps** (MailMate, DEVONthink, Obsidian, NetNewsWire, Drafts, etc.):
-    standard Apple Events where exposed; unsupported apps (e.g. Firefox without AppleScript tab hooks)
-    or denied Automation permission still open Quick Add cleanly with a non-blocking hint.
-- **Security & automation.** Sanitize every captured URL and label through `core/markdown.blood:goes`
-  and `core/caught.blood` rules: allow only safe schemes (`https`, `http`, `message`, `file`, `zonu`,
-  `zonu-nightly`, `things`, `obsidian`), reject `javascript:`/`data:`, strip bidi/control characters,
-  escape Markdown brackets/parens in titles, and cap note text at 10,000 characters. Once 15 lands,
-  extend `core/command.blood` (`A-22`) and `core/script.blood` (`A-111a`/`A-111b`) to prefill all
-  Quick Add fields.
+    standard Apple Events where exposed. What each app offers is [unverified]. Unsupported apps or a
+    denied Automation permission still open Quick Add, with a hint that blocks nothing.
+- **Security & automation.** Check every captured URL with `core/markdown.blood:goes` and by the rules of
+  `core/caught.blood`: allow only safe schemes (`https`, `http`, `message`, `file`, `zonu`,
+  `zonu-nightly`, `things`, `obsidian`), reject everything else and any URL with
+  bidi or control characters, never repair one. Strip those characters from titles, escape Markdown
+  brackets and parentheses there, and cap the note at 10,000 characters. Leave `core/command.blood`
+  (A-22) and `core/script.blood` (A-111a, A-111b) to 18 and 19, which fill these fields once 15 lands.
 
 ## Acceptance checks
 

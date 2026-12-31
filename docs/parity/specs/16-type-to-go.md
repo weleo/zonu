@@ -1,9 +1,9 @@
 # 16 · Type to go and Quick Find
 
-Use the 32 IDs below to look up the Source column in [the comparison](../things3.md#type-travel-and-quick-find).
-Per decision 10, Zonu keeps Things 3’s interaction model under plain names of its own (**Type to go**,
-**Quick Search** / **Schnellsuche**, **Go To** / **Gehe zu**). Ranking weights, typo bounds and Zonu’s
-`/` commands below are Zonu’s.
+Use the 32 IDs below to look up the Source column in
+[the comparison](../things3.md#type-travel-and-quick-find). Per decision 10, Zonu keeps Things 3’s interaction
+model under plain names of its own (**Type to go**, **Quick Search** / **Schnellsuche**, **Go To** / **Gehe
+zu**). Ranking weights, typo bounds and Zonu’s `/` commands below are Zonu’s.
 
 ## Build order and split
 
@@ -12,10 +12,11 @@ full coverage after 07, 08, 09, 10, 11 and 12 land their lists, projects, areas,
 templates.
 
 - **`core/` (portable).** Add `core/travel.blood` (no `ui.` or screen points) for Quick Find ranking,
-  typo-tolerant matching, Recents, Back history snapshots, reveal-with-unfold plans, sidebar stepping
-  and `A-85` place resolution. Extend `core/search.blood` (reusing `zonu.search.fold` and `/` search
-  commands) for Continue Search across notes, checklists, comments, files, Logbook and Trash. Keep
-  one nested message and short arm in `core/app.blood` and English/German text in 16’s block of
+  typo-tolerant matching, Recents, Back history snapshots, reveal-with-unfold plans, sidebar stepping and
+  `A-85` place resolution. `core/search.blood` already finds words in titles, notes, checklists, comments
+  and file names in one pass: split off a pass over titles for the popover, keep the full one for Continue
+  Search and add the Trash. Reuse `zonu.search.fold`, `zonu.search.settings` and the `/` commands. Keep one
+  nested message and short arm in `core/app.blood` and English/German text in 16’s block of
   `core/words.blood`.
 - **`view/`.** Add `view/travel.blood` for the Quick Find and Navigation popover floating over the
   page. Update `view/window.blood` for printable-key Type to go, `⌘F`, `⇧⌘O`, `⌘←`/`⌘→`,
@@ -68,7 +69,7 @@ K-74–K-78.
      the Settings window).
   2. **Special lists by name (Q-09d).** `Tomorrow` (`Tomo…`, K-74), `Deadlines` (`Dead…`, K-75),
      `Repeating` (`Repe…`, K-76), `All Projects` (`Proj…`, K-77) and `Logged Projects` (`Logg…`,
-     K-78), matched in both English and German and also listed under View → Go To.
+     K-78), matched in both English and German. 03 (#84) already lists them in the View menu.
   3. **Areas, projects, headings and tags (Q-09, Q-09a, Q-09b, P-41).** Active and later areas and
      projects, unarchived headings (showing parent project subtitle), and saved tags (with ancestry).
   4. **Open to-dos by title (Q-09).** Showing parent project or list subtitle.

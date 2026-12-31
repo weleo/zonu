@@ -7,13 +7,13 @@ below are Zonu’s.
 ## Build order and split
 
 After 01–06 (and 09/10 for projects and headings), put portable rule evaluation, template spawning,
-exception logic and read-only projections in new `core/repeat.blood`. Extend `core/dates.blood`
-(nth weekday, last day, multi-date stepping) and `core/quick.blood` (English/German multi-weekday
-and nth-weekday phrases). Add the repeat dialog/popover in new `view/repeat.blood`. Keep one nested
-message and short arm in `core/app.blood`, English/German strings in 12’s block of `core/words.blood`,
-and named light/dark values appended only in `view/look.blood`. Keep `core/repeat.blood` free of
-`ui.` and screen points (pass `today`, `minute`, `week_start`). No `mac/` code is needed; alarms use
-#76’s `core/remind.blood` and `remind.blood`.
+exception logic and read-only projections in new `core/repeat.blood`. Extend `core/dates.blood` (nth
+weekday, last day, multi-date stepping) and `core/quick.blood` (English/German multi-weekday and nth-weekday
+phrases, which `core/quick_tests.blood` lists as refused today). Add the repeat dialog/popover in new
+`view/repeat.blood`. Keep one nested message and short arm in `core/app.blood`, English/German strings in
+12’s block of `core/words.blood`, and named light/dark values appended only in `view/look.blood`. Keep
+`core/repeat.blood` free of `ui.` and screen points (pass `today`, `minute`, `week_start`). No `mac/` code
+is needed; alarms use #76’s `core/remind.blood` and `remind.blood`.
 
 - Follow the [shared-file order](../things3.md#shared-files-and-how-to-stay-out-of-each-others-way).
   Only 03 changes `Place`. Activate `repeat` (⇧⌘R, K-45) in `core/keys.blood`, honouring Classic and
@@ -41,10 +41,15 @@ T-81, T-94, T-95 and T-99.
 - **Spawning (T-83, T-77).** On launch, wake and local day change in `main.blood`, every active
   unpaused template with `next == .Some(d)` and `d <= today` spawns a copy with fresh IDs for itself
   and all children, `template = .Some(template_id)`, `created = minute`, `fresh = .Some(.Yes)` when
-  landing in Today, open steps, and `when`/`due` from `Rule.sets`. If the template has `remind`,
+  landing in Today, open steps, and `when`/`due` from `Rule.sets`. Leave `repeat`, `rule`, `next` and
+  `made` empty on the copy: a to-do with a `repeat` makes its own successor when completed, so the series
+  would run twice. If the template has `remind`,
   transfer its time-of-day (`remind % 1440`) onto the copy’s start day (`start_day * 1440 + tod`,
   marking past times already delivered per 06); templates display a bell badge (T-77) and never fire
   alarms themselves. Reconcile macOS notifications via `core/remind.blood`.
+- **Two devices.** Both may spawn the same date. Before templates work with sync switched on, their copies
+  need an ID derived from template and rule date, like the
+  [next one of a series](../../sync.md#repeating-to-dos). Agree on it with sync’s owner. No saved field.
 - **Copy sign and links (T-81, T-94, T-95).** Copies show a muted repeat symbol and, when open, a
   link jumping straight to the template. On a template: **Create Next Copy** (T-94) spawns the next
   occurrence immediately (so notes/checklist can be prepared early), advances `next` (or waits if
@@ -59,14 +64,14 @@ See [repeat patterns](https://culturedcode.com/things/support/articles/3743733/)
 [Mac notes](https://culturedcode.com/things/support/articles/1100684/) and
 [iPhone notes](https://culturedcode.com/things/support/articles/2409121/) for T-82–T-90a and K-45.
 
-Open with ⇧⌘R, Items → Repeat…, File → New Repeating To-Do, or the card control (T-82, K-45). Show a
+Open with ⇧⌘R, To-Do → Repeat…, File → New Repeating To-Do, or the card control (T-82, K-45). Show a
 live preview of the next scheduled start and deadline dates before saving.
 
 | Setting | Rules and edge cases |
 | --- | --- |
 | **Regularly** (`From.Schedule`, T-83) | Spawns on every rule date whether or not earlier copies were finished; missed copies pile up in Today. Cap catch-up at 365 occurrences per launch with a notice if a clock/file jumped years. |
-| **After Completion** (`From.Completion`, T-84) | `next` stays `.None` while an open copy exists; finishing (complete or cancel) sets `next = today + interval`. Supports **Start Early** up to 100 days (T-90a): copy spawns `early` days before its deadline, clamped to `>= today`. |
-| **Daily / Weekly** (T-86) | Every `n` (`1..=999`) days, or every `n` weeks on one or more weekdays (`On.Weekday { day: 0..6 }`, Monday 0; UI starts on `Prefs.week_start`). |
+| **After Completion** (`From.Completion`, T-84) | `next` stays `.None` while an open copy exists; finishing (complete or cancel) counts the interval from that day, clamping month ends, and sets `next`. Supports **Start Early** up to 100 days (T-90a): `next` is `early` days before the deadline, never before today. |
+| **Daily / Weekly** (T-86) | Every `n` (`1..=999`) days, or every `n` weeks on one or more weekdays (`On.Weekday { day: 0..6 }`, Monday 0). The dialog starts on `App.week_start()`, but `n` counts weeks from Monday, so that this setting never shifts a series. |
 | **Monthly** (T-87) | Every `n` months on one or more days (`On.Day { day: 1..31, month: 0 }`, clamping 29–31 to month end, or `day: 0` for last day) or `On.Nth { nth: 1..5 or 0 for last, weekday, month: 0 }` (skip months lacking a 5th weekday, [unverified]). |
 | **Yearly** (T-88) | Every `n` years on one or more `(month, day)` dates (including last day of month `day: 0`) or `On.Nth` with `month: 1..12`. |
 | **Ends** (T-89, Regular only) | `End.Never`, `End.On { day }`, or `End.After { left }`. Decrement `left` on each spawn; once `left == 0` or next date `> day`, set `next = .None` and keep the template ended until edited or deleted. |
@@ -110,7 +115,7 @@ See [repeating](https://culturedcode.com/things/support/articles/2803564/),
   the area vanished). Child to-dos inside a repeating project template cannot hold `when`, `due`,
   `remind`, `repeat`/`rule` or finished states (T-103): disable those controls there, and confirm
   before stripping them when moving existing to-dos in.
-- **Repeating list (L-17, L-38, id `repeating`).** Special list reached via View → Go To, 16 and 18.
+- **Repeating list (L-17, L-38, id `repeating`).** Special list reached from the View menu (03), 16 and 18.
   Lists loose templates first, then grouped by area and project in sidebar order; within each group,
   order soonest `next` first with paused and waiting-after-completion templates last, showing each
   template beside its active copies. Supply read-only `project_upcoming` and `project_deadlines`
