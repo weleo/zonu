@@ -56,7 +56,8 @@ the next steps in Today, when to log, and the Dock number.
 
 - Deleting moves to the Trash. An assistant can't empty the Trash.
 - Dates, place and state of what repeats can only be changed in Zonu. So can anything that would lose a reminder.
-- A project with open to-dos can't be completed or canceled.
+- A project with open to-dos, or something in it that repeats, can't be completed or canceled. Nothing can be moved into a finished one.
+- A to-do that has a start can't be moved to the Inbox, where the start would be lost. The assistant has to clear it first.
 - It can't switch on access, run anything, open an address, or read a file. Titles and notes are only ever text.
 - While you are in the middle of typing something, a change is refused as `busy` instead of getting in your way.
 - At most 250 changes in ten seconds, and 250 in one request. A request of several changes is saved as a whole or not at all.
