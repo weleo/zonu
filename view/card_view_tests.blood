@@ -1,0 +1,187 @@
+/// The card of the open to-do on its own, driven with a keyboard but no window.
+namespace zonu.card_view_tests
+
+const TODAY: i64 = 16779
+const WIDE: f32 = 640.0
+
+fn draw(a: zonu.App, mut v: ui.View<zonu.Msg>) { zonu.shot.card(a, mut v, WIDE) }
+
+fn settle(mut w: ui.Scene<zonu.Msg>, a: zonu.App) {
+    let shell = ui.FakeShell {}
+    for _ in 0..4 { w.step_with(a, mut shell, ui.OutlineText {}, draw) }
+}
+
+/// What `main` does between two messages, too: it gives the keyboard to the paper of the note.
+fn after(mut w: ui.Scene<zonu.Msg>, mut a: zonu.App) {
+    settle(mut w, a)
+    let pen = zonu.pen.Pen.new()
+    for _ in 0..3 {
+        pen.track(mut a, mut w)
+        w.invalidate()
+        settle(mut w, a)
+    }
+}
+
+fn press(mut w: ui.Scene<zonu.Msg>, mut a: zonu.App, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) {
+    w.input_with(mut a, .Key { key, mods }, draw, zonu.view_tests.on)
+    after(mut w, mut a)
+}
+
+fn click(mut w: ui.Scene<zonu.Msg>, mut a: zonu.App, id: ui.Id) {
+    w.input_with(mut a, .Activate { id }, draw, zonu.view_tests.on)
+    after(mut w, mut a)
+}
+
+/// A field takes the keyboard from the pointer.
+fn tap(mut w: ui.Scene<zonu.Msg>, mut a: zonu.App, id: ui.Id) {
+    w.invalidate()
+    settle(mut w, a)
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    for ev in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] { w.input_with(mut a, ev, draw, zonu.view_tests.on) }
+    after(mut w, mut a)
+}
+
+fn start(move t: zonu.Todo) -> zonu.App {
+    let b = zonu.Book.new()
+    b.next_id = 500
+    b.add(zonu.Todo { list: zonu.INBOX, created: TODAY * 1440, ..move t })
+    zonu.App { book: move b, today: TODAY, minute: TODAY * 1440 + 600, month: zonu.dates.first_of_month(TODAY) }
+}
+
+fn opened(mut a: zonu.App) -> ui.Scene<zonu.Msg> {
+    a.update(.Open { id: a.book.todos[0].id }, mut ui.Cmds.new<zonu.Msg>())
+    let w = ui.Scene.open<zonu.Msg>(1024, 1180.0, 1200.0)
+    w.prefer(.Instant)
+    after(mut w, mut a)
+    w
+}
+
+fn full() -> zonu.Todo {
+    zonu.Todo {
+        id: 0, list: zonu.INBOX, title: "Paint walls", note: "First line\nSecond line", due: .Some(TODAY), remind: .Some((TODAY + 1) * 1440 + 540)
+        steps: [zonu.Step { id: 100, title: "Tape", done: true }, zonu.Step { id: 101, title: "Roller" }]
+        comments: [zonu.Comment { id: 110, text: "Matt", at: TODAY * 1440 }], files: [zonu.File { id: 120, path: "/d/plan.pdf", name: "plan.pdf" }]
+    }
+}
+
+fn card(a: zonu.App) -> ui.Id { zonu.detail_panel().child("todo").index(a.open) }
+
+test "Tab walks the card from top to bottom, and ⇧Tab the same way back" {
+    let a = start(full())
+    let w = opened(mut a)
+    press(mut w, mut a, .Tab)
+    assert w.focused() == card(a).child("head").child("check")
+    let seen: Vec<ui.Id> = []
+    let y: f32 = 0.0
+    while seen.len() < 60 {
+        let id = w.focused()
+        if id.is_none() || seen.contains(id) { break }
+        let .Some(r) = w.rect_of(id) else { assert false; return }
+        // Controls on one line stand side by side.
+        assert r.y + r.h > y
+        y = std.f32.max(y, r.y)
+        seen.push(id)
+        press(mut w, mut a, .Tab)
+    }
+    for id in [zonu.title_field(a.open), a.note_paper(), zonu.new_step_row(a.open).child("field"), zonu.detail_body(a.open).child("p1").child("due"),
+        zonu.comment_field(a.open), card(a).child("foot").index(0).child("file"), card(a).child("foot").index(0).child("delete")] { assert seen.contains(id) }
+    assert seen[seen.len() - 1] == card(a).child("foot").index(0).child("delete")
+    // From the first control again.
+    for i in 0..seen.len() {
+        press(mut w, mut a, .Tab, ui.Mods { shift: true })
+        assert w.focused() == seen[seen.len() - 1 - i]
+    }
+}
+
+test "the arrow keys go from the title into the note and back, and keep their place on the line" {
+    let a = start(full())
+    let w = opened(mut a)
+    tap(mut w, mut a, zonu.title_field(a.open))
+    assert a.title.on && a.title.field.selection.caret == 11
+    press(mut w, mut a, .Down)
+    assert a.note_focus && w.focused() == a.note_paper()
+    // The letters of the title are larger, and the words of the note start further in.
+    let there = a.note.caret
+    assert there > 3 && there < 10 && a.note.is_empty()
+    press(mut w, mut a, .Down)
+    assert a.note.caret == there + 11
+    press(mut w, mut a, .Up)
+    assert a.note.caret == there
+    press(mut w, mut a, .Up)
+    assert a.title.on && w.focused() == zonu.title_field(a.open)
+    assert a.title.field.selection.is_empty() && a.title.field.selection.caret > 9
+    assert a.book.todos[0].note == "First line\nSecond line"
+    // ⇧ selects in the note and stays there.
+    press(mut w, mut a, .Down)
+    press(mut w, mut a, .Up, ui.Mods { shift: true })
+    assert a.note_focus && a.note.caret == 0
+}
+
+test "a button at the foot opens its field and gives it the keyboard" {
+    let a = start(zonu.Todo { id: 0, list: zonu.INBOX, title: "Paint" })
+    let w = opened(mut a)
+    let foot = card(a).child("foot").index(0)
+    assert w.rect_of(zonu.comment_field(a.open)) is .None && w.rect_of(zonu.detail_body(a.open).child("p1")) is .None
+    click(mut w, mut a, foot.child("steps"))
+    assert a.blank is .Some(b) && w.focused() == zonu.step_row(a.open, b.step.id).child("title")
+    assert a.book.todos[0].steps.is_empty()
+    click(mut w, mut a, foot.child("due"))
+    assert a.panel is .Due && w.focused() == zonu.detail_body(a.open).child("p1").child("due")
+    click(mut w, mut a, foot.child("remind"))
+    assert a.panel is .Remind && a.book.todos[0].remind.is_some()
+    click(mut w, mut a, foot.child("comment"))
+    assert w.focused() == zonu.comment_field(a.open)
+    assert w.rect_of(foot.child("comment")) is .None && w.rect_of(foot.child("due")) is .Some(_)
+}
+
+test "Find has the keyboard, Return goes on, and Escape goes back to what was found" {
+    let a = start(full())
+    let w = opened(mut a)
+    a.update(.Card { act: .Find { act: .Open { swaps: true } } }, mut ui.Cmds.new<zonu.Msg>())
+    tap(mut w, mut a, zonu.find_field(a.open))
+    w.input_with(mut a, .Commit { text: "li" }, draw, zonu.view_tests.on)
+    after(mut w, mut a)
+    assert a.found().len() == 2 && a.card.find.at is .Some(h) && h.from == 6
+    assert w.rect_of(zonu.found_mark(a.open)) is .Some(_)
+    press(mut w, mut a, .Enter)
+    assert a.card.find.at is .Some(h) && h.from == 18
+    press(mut w, mut a, .Enter, ui.Mods { shift: true })
+    assert a.card.find.at is .Some(h) && h.from == 6 && w.focused() == zonu.find_field(a.open)
+    press(mut w, mut a, .Escape)
+    assert !a.card.find.on && a.open != 0 && w.focused() == a.note_paper() && a.note.span() == (6, 8)
+}
+
+test "accessibility of the card: what it is, that it is open, and what each control does" {
+    let a = start(full())
+    a.ax = true
+    let w = opened(mut a)
+    assert w.a11y.speak(card(a)).contains("To-do details") && w.a11y.speak(card(a)).contains("expanded")
+    assert w.a11y.speak(zonu.detail_body(a.open).child("p2").child("steps")).contains("1 of 2 completed")
+    assert w.a11y.speak(zonu.detail_body(a.open).child("p1").child("due")).contains("Due today")
+    assert w.a11y.speak(card(a).child("foot").index(0).child("file")).contains("File")
+    assert w.a11y.speak(card(a).child("head").child("side").child("star")).contains("Star")
+    a.update(.Card { act: .Find { act: .Open { swaps: false } } }, mut ui.Cmds.new<zonu.Msg>())
+    w.invalidate()
+    settle(mut w, a)
+    let look = card(a).child("find").child("look")
+    assert w.a11y.speak(look.child("next")).contains("Next match") && w.a11y.speak(look.child("next")).contains("dimmed")
+    assert w.a11y.speak(look.child("case")).contains("Match case")
+}
+
+test "a new to-do that isn't in the book has its card, and a long title and a long note fit into it" {
+    let a = start(zonu.Todo { id: 0, list: zonu.INBOX, title: "Paint" })
+    let w = opened(mut a)
+    a.update(.Card { act: .Insert { at: .Page } }, mut ui.Cmds.new<zonu.Msg>())
+    w.invalidate()
+    after(mut w, mut a)
+    assert a.book.todos.len() == 1 && w.rect_of(zonu.title_field(a.open)) is .Some(_)
+    let .Some(small) = w.rect_of(card(a)) else { assert false; return }
+    a.update(.Open { id: a.book.todos[0].id }, mut ui.Cmds.new<zonu.Msg>())
+    a.book.todos[0].note = "word ".repeat(400)
+    w.invalidate()
+    after(mut w, mut a)
+    let (.Some(box), .Some(paper)) = (w.rect_of(card(a)), w.rect_of(a.note_paper())) else { assert false; return }
+    assert box.h > small.h + 400.0 && std.f32.abs(box.w - WIDE) < 0.5
+    assert paper.x > box.x && paper.x + paper.w < box.x + box.w && paper.y + paper.h < box.y + box.h
+}
