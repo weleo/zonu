@@ -94,6 +94,13 @@ items go there at once, daily or by hand, and wait in their lists until then. De
 until it is emptied, which can't be undone and also ends undo for everything before. Of [this part](parity/specs/08-logbook-trash.md),
 undo for Put Back and for reopening or canceling a project is still missing.
 
+Events of the calendars chosen in the settings stand above the to-dos of Today and Tomorrow, in the colour of their calendar, darker
+by day or lighter at night where it would be hard to see. They are only read and never saved. The Inbox offers the entries of one list
+of Reminders. Import saves the to-do first and only then deletes the entry, if it hasn't changed since. What macOS says a to-do can't
+keep, such as a repeat, a place or people, is not offered. macOS tells no app about tags, subtasks or pictures in Reminders, so the
+question before the first import names them. Of [this part](parity/specs/22-calendar.md), events in Upcoming are still missing.
+EventKit is loaded only once someone has chosen something: linked, it cost every start about 1 ms.
+
 ## Sources
 
 Pictures: [MacUpdate](https://www.macupdate.com/app/mac/35862/wunderlist) ·
