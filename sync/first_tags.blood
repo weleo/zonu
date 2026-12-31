@@ -21,6 +21,13 @@ fn first_of(id: zonu.sync.Id) -> Option<u64> {
 /// Whether the first tag `n` is called like this in any language.
 priv fn is_first_name(n: u64, name: str) -> bool { [zonu.Lang.En, zonu.Lang.De].any({ l => l.first_tags()[n - 1] == name }) }
 
+/// Whether somebody gave it a name after it was made, even one that Zonu has in another language. Everything that a tag
+/// is made with has one stamp.
+priv fn Entity.is_renamed(e: Entity) -> bool {
+    let (name, alive) = (e.slot(NAME), e.slot(ALIVE))
+    name < e.regs.len() && alive < e.regs.len() && e.regs[name].no == NAME && e.regs[alive].no == ALIVE && e.regs[name].stamp != e.regs[alive].stamp
+}
+
 /// The mark, as long as nobody gave the tag another name.
 priv fn first_mark(t: zonu.Tag) -> Option<u64> {
     let n = t.first?
@@ -35,11 +42,10 @@ fn Replica.first_wish(r: Replica, t: zonu.Tag) -> Option<zonu.sync.Id> {
 
 /// The first tags of a device that meets a book others use already. The same one there and here becomes one, called as it
 /// is there. Any other goes, like the examples, if nobody has used it. `away` is what is in the Trash and in templates.
-/// Whether a to-do was changed.
-fn Replica.meet_first_tags(mut r: Replica, mut b: zonu.Book, away: zonu.Book) -> bool {
-    if r.cursor == 0 { return false }
+fn Replica.meet_first_tags(mut r: Replica, mut b: zonu.Book, away: zonu.Book) {
+    if r.cursor == 0 { return }
     let new = [k for k in 0..b.tags.len() if first_mark(b.tags[k]) is .Some(_) && !r.locals.contains(b.tags[k].id)]
-    if new.is_empty() { return false }
+    if new.is_empty() { return }
     let rows: Vec<u64> = []
     let seats: Vec<u64> = []
     let gone = Set.new<u64>()
@@ -47,7 +53,7 @@ fn Replica.meet_first_tags(mut r: Replica, mut b: zonu.Book, away: zonu.Book) ->
     for k in new {
         let t = b.tags[k]
         let n = first_mark(t) ?? 1
-        if r.state.find(TAG_KIND, FIRST_IDS[n - 1]) is .Some(i) && r.state.all[i].is_alive() && r.state.all[i].local == 0 && !seats.contains(i) && is_first_name(n, r.state.all[i].text(NAME)) {
+        if r.state.find(TAG_KIND, FIRST_IDS[n - 1]) is .Some(i) && r.state.all[i].is_alive() && r.state.all[i].local == 0 && !seats.contains(i) && is_first_name(n, r.state.all[i].text(NAME)) && !r.state.all[i].is_renamed() {
             rows.push(k)
             seats.push(i)
         } else if t.key.is_empty() && t.parent is .None && t.more is .None && !used.contains(t.id) { gone.insert(t.id) }
@@ -56,13 +62,10 @@ fn Replica.meet_first_tags(mut r: Replica, mut b: zonu.Book, away: zonu.Book) ->
     let order = seats.clone()
     r.state.sort(mut order)
     let row: Vec<zonu.Tag> = []
-    let words: Vec<(str, u64)> = []
     for i in order { if seats.find_index({ s => s == i }) is .Some(x) { row.push(b.tags[rows[x]].clone()) } }
     for x in 0..row.len() {
         let t = row[x].clone()
         let i = order[x]
-        // It will have the name it has there. A title with the one from here as a `#word` wouldn't mean it any more.
-        if !std.text.eq_fold(t.name, r.state.all[i].text(NAME)) && !b.tags.any({ o => o.id != t.id && std.text.eq_fold(o.name, t.name) }) { words.push(("#${t.name}", t.id)) }
         r.state.all[i].local = t.id
         r.state.all[i].shown = true
         r.state.all[i].fresh = true
@@ -74,6 +77,21 @@ fn Replica.meet_first_tags(mut r: Replica, mut b: zonu.Book, away: zonu.Book) ->
         b.tags[rows[x]] = move t
     }
     if !gone.is_empty() { b.tags.retain { t => !gone.contains(t.id) } }
+}
+
+/// The book can still have the name a first tag got here, while the others call it something else. When it takes that
+/// name, a `#word` in a title wouldn't mean the tag any more, so the to-do gets the tag itself. This is found anew in
+/// every look until the book has the other name: somebody may go on in the book from before. Whether anything changed.
+fn Replica.keep_words(r: Replica, mut b: zonu.Book) -> bool {
+    let words: Vec<(str, u64)> = []
+    for id in FIRST_IDS {
+        let .Some(i) = r.state.find(TAG_KIND, id) else { continue }
+        let e = r.state.all[i]
+        let .Some(t) = b.tags.find({ t => t.id == e.local }) else { continue }
+        if !(e.based(NAME) is .Some(.B { data }) && std.bytes.eq(data, t.name)) || std.text.eq_fold(t.name, e.text(NAME)) { continue }
+        // Where two are called like that, the word is neither of them.
+        if !b.tags.any({ o => o.id != t.id && std.text.eq_fold(o.name, t.name) }) { words.push(("#${t.name}", t.id)) }
+    }
     if words.is_empty() { return false }
     let any = false
     b.each_todo({ mut t =>
