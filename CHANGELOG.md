@@ -59,6 +59,10 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 - Settings → Appearance: keep Zonu light or dark whatever your Mac does, choose from 14 text sizes, and say on which day
   weeks start. Without a choice Zonu follows your Mac, whose first weekday now also counts in calendars and for “next week”.
+- Tags of their own: press ⇧⌘T, or choose Tags… in the menu of a to-do, list or folder, to find, create, add and remove
+  tags for everything you selected. Rows show the tags of a to-do. What’s in a tagged list or folder is found by that tag, too.
+- Type `#home` in a title and it becomes the tag “home” when you’re done, no longer part of the title. Older titles stay as
+  they are until you edit them. Searching for `#home` finds both, and works together with words and commands such as `/today`.
 - After an update Zonu tells you once and links to what is new. Help → What’s New opens it any time.
 - Type “settings” in Quick Search and press Return to open Settings.
 
