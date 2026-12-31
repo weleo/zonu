@@ -13,19 +13,15 @@ submits anything or changes a setting.
 - structured data: valid, the same app everywhere, version, size and day as in `releases/releases.json`, free, no ratings or reviews
 - `sitemap.xml`, `robots.txt`, the feed, links, places on pages, and `alt`, `width` and `height` of pictures
 - a page that asks not to be found, and rules in `vercel.json` that would hide zo.nu or let browsers keep what changes
-- both languages: every page in English and German, each naming itself and the other one by `hreflang`, and nothing left untranslated
-  ([website-in-german.md](website-in-german.md))
 
 Lengths and the order of headings are only mentioned ("worth a look"): Google has no fixed limits. `tools/seo_tests.blood` breaks each of these once.
 
-**A new page** is a folder with an `index.html`, such as `site/speed/`. It needs the same tags as the others and a German twin, `site/de/speed/`, or an entry in
-`ALONE` in `tools/twins.blood`, and the check names whichever is missing. `sitemap.xml` is made from the finished pages by `tools/sitemap.blood`, so nothing has to be added there. Only pages about the
+**A new page** is a folder with an `index.html`, such as `site/speed/`. It needs the same tags as the others, and the check names whichever
+is missing. `sitemap.xml` is made from the finished pages by `tools/sitemap.blood`, so nothing has to be added there. Only pages about the
 releases have a day in it, that of the newest one. The others have none, because nobody records when they changed.
 
 `./site/rehearse.sh` then tries the rules in `vercel.json` and those of the old address on this Mac. Vercel's own program translates them, without a
 sign-in, and `site/live.sh` asks for every address. Run it after changing one of the two files. It needs `vercel` and `node`.
-
-`hreflang` stands in the pages only. The sitemap could say the same once more, and then there would be two places to keep right.
 
 Two choices in `vercel.json`:
 
