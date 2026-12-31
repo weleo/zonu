@@ -87,7 +87,7 @@ test "script smart lists use display order and empty selection falls back to the
     let id = a.book.add_list("Things to pack")
     a.book.prefs.add_on_top = false
     a.book.add(zonu.Todo { id: 0, list: id, title: "Later", due: .Some(12) })
-    a.book.add(zonu.Todo { id: 0, list: 1, title: "Earlier", due: .Some(10) })
+    a.book.add(zonu.Todo { id: 0, list: 1, title: "Earlier", due: .Some(11) })
     let .Some(rows) = ask(a, r#"{"verb":"get","path":[{"kind":"list","form":"name","key":"Woche"},{"kind":"todo","form":"all"}],"property":"name"}"#) else { assert false; return }
     assert [v.text.clone() for v in rows.answer.items] == ["Earlier", "Later"]
     a.go(.List { id })
@@ -110,7 +110,8 @@ test "script preserves deadlines on schedule, cancellation, logging and reversib
     assert perform(mut a, r#"{"verb":"set","path":[{"kind":"project","form":"first"}],"property":"status","fields":{"status":"canceled"}}"#) == "2"
     assert a.book.lists[1].canceled.is_some() && a.book.lists[1].done_at == .Some(a.minute)
     assert perform(mut a, r#"{"verb":"get","path":[{"kind":"project","form":"first"}],"property":"finished"}"#) == ""
-    assert perform(mut a, r#"{"verb":"log"}"#) == "" && a.book.logged == .Some(a.minute)
+    a.book.lists[1].pending = .Some(.Yes)
+    assert perform(mut a, r#"{"verb":"log"}"#) == "" && a.book.logged == .Some(a.minute) && a.book.lists[1].pending is .None
     let before = a.book.clone()
     assert perform(mut a, r#"{"verb":"delete","path":[{"kind":"project","form":"first"}]}"#) == ""
     assert a.book.todos.is_empty() && a.book.trash.lists[0].it.todos[0].title == "Read"
@@ -118,4 +119,33 @@ test "script preserves deadlines on schedule, cancellation, logging and reversib
     assert ask(a, r#"{"verb":"complete","path":[{"kind":"project","form":"id","key":"trash:2"}]}"#).is_none()
     assert perform(mut a, r#"{"verb":"restore","path":[{"kind":"project","form":"id","key":"trash:2"}]}"#) == "2"
     assert a.book == before
+}
+
+test "script built-in lists have one name each and read exactly the rows on the page" {
+    let a = zonu.App { book: zonu.keep_tests.full(), today: 20818, minute: 20818 * 1440 }
+    a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Due", due: .Some(a.today), starred: true })
+    a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Later", due: .Some(a.today + 2) })
+    let loose = a.book.loose_list(0, .En)
+    a.book.add(zonu.Todo { id: 0, list: loose, title: "Start", when: .Some(.Day { day: a.today + 1 }) })
+    a.book.add(zonu.Todo { id: 0, list: loose, title: "Ready" })
+    let places: Vec<zonu.Place> = [.List { id: zonu.INBOX }, .Today, .Upcoming, .Anytime, .Someday, .Logbook, .Trash, .Starred]
+    for lang in [zonu.Lang.En, .De] {
+        a.lang = lang
+        let names = [if p is .List { .. } { lang.inbox() } else { lang.place(p) } for p in places]
+        let .Some(all) = ask(a, r#"{"verb":"get","path":[{"kind":"list","form":"all"}],"property":"name"}"#) else { assert false; return }
+        assert [v.text.clone() for v in all.answer.items] == names
+        a.lang = if lang is .En { .De } else { .En }
+        for i in 0..places.len() {
+            let place = places[i]
+            let list = Selector { kind: "list", form: "name", key: names[i].clone() }
+            let .Some(showing) = script(a, Request { verb: "show", path: [list.clone()] }) else { assert false; return }
+            assert showing.applied.result.destination == Destination.Page { place }
+            let q = Request { verb: "get", path: [move list, Selector { kind: "todo", form: "all" }], property: "id" }
+            let .Some(rows) = script(a, move q) else { assert false; return }
+            a.go(place)
+            let expected = [if place is .Trash { "trash:$id" } else { "$id" } for id in a.visible()]
+            assert !expected.is_empty() && [v.text.clone() for v in rows.answer.items] == expected
+        }
+    }
+    assert perform(mut a, r#"{"verb":"get","path":[{"kind":"list","form":"id","key":"trash"},{"kind":"todo","form":"last"}],"property":"name"}"#) == a.book.trash.lists[0].it.todos[0].title
 }

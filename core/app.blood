@@ -5,11 +5,20 @@ namespace zonu
 @derive(Copy, Eq, Show)
 pub enum Place {
     List { id: u64 }
+    Area { id: u64 }
     Today
-    Week
+    Upcoming
+    Anytime
+    Someday
+    Logbook
+    Trash
     Starred
-    All
-    Done
+    Tomorrow
+    Deadlines
+    Repeating
+    AllProjects
+    LaterProjects
+    LoggedProjects
 }
 
 /// A menu or dialog floating over the window. `x` and `y` are where a menu's corner goes; for the
@@ -417,11 +426,19 @@ pub fn App.place_key(a: zonu.App) -> u64 {
     if !a.query.is_empty() { return 1 }
     match a.place {
         .Today => 2
-        .Week => 3
-        .Starred => 4
-        .All => 5
-        .Done => 6
-        .List { id } => id + 10
+        .Upcoming => 3
+        .Anytime => 4
+        .Someday => 5
+        .Logbook => 6
+        .Trash => 7
+        .Starred => 8
+        .Tomorrow => 9
+        .Deadlines => 10
+        .Repeating => 11
+        .AllProjects => 12
+        .LoggedProjects => 13
+        .LaterProjects => 14
+        .List { id } | .Area { id } => 15 + id % (std.u64.MAX - 14)
     }
 }
 
@@ -436,77 +453,6 @@ pub struct Section {
 /// Shown as still open: not done, or done so recently that the tick is still being enjoyed.
 pub fn Todo.is_open(t: zonu.Todo, lingering: Set<u64>) -> bool { !t.is_done() || lingering.contains(t.id) }
 
-priv fn Place.includes(place: zonu.Place, t: zonu.Todo, today: i64) -> bool {
-    match place {
-        .List { id } => t.list == id
-        .Today => t.due is .Some(d) && d <= today
-        .Week => t.due is .Some(d) && d < today + 7
-        .Starred => t.starred
-        .All | .Done => true
-    }
-}
-
-pub fn App.here(a: zonu.App, t: zonu.Todo) -> bool { a.place.includes(t, a.today) }
-
-pub fn App.heading(a: zonu.App) -> str {
-    if !a.query.is_empty() { return a.lang.results(a.query) }
-    match a.place {
-        .List { id } => a.book.list_name(id)
-        _ => a.lang.place(a.place)
-    }
-}
-
-priv fn by_list(a: zonu.App, keep: (zonu.Todo) -> bool) -> Vec<zonu.Section> {
-    let out: Vec<zonu.Section> = []
-    for l in a.book.lists {
-        let ids: Vec<u64> = []
-        for t in a.book.todos { if t.list == l.id && keep(t) { ids.push(t.id) } }
-        if !ids.is_empty() { out.push(zonu.Section { title: l.name.clone(), ids: move ids }) }
-    }
-    out
-}
-
-/// The rows of the current page from top to bottom.
-pub fn App.sections(a: zonu.App) -> Vec<zonu.Section> {
-    if !a.query.is_empty() { return zonu.search.sections(a) }
-    let lingering = zonu.set_of(a.lingering)
-    match a.place {
-        .List { id } => {
-            let ids = [t.id for t in a.book.todos if t.list == id && t.is_open(lingering)]
-            if ids.is_empty() { return [] }
-            [zonu.Section { title: "", ids: move ids }]
-        }
-        .Week => {
-            let out: Vec<zonu.Section> = []
-            let late = [t.id for t in a.book.todos if t.due is .Some(d) && d < a.today && t.is_open(lingering)]
-            if !late.is_empty() { out.push(zonu.Section { title: a.lang.overdue(), ids: move late }) }
-            for day in a.today..a.today + 7 {
-                let ids = [t.id for t in a.book.todos if t.due == .Some(day) && t.is_open(lingering)]
-                if ids.is_empty() { continue }
-                out.push(zonu.Section { title: zonu.dates.heading(a.lang, day, a.today), ids: move ids })
-            }
-            out
-        }
-        .Done => {
-            let rows = [(t.done_at ?? 0, t.id) for t in a.book.todos if t.is_done()]
-            rows.sort_by({ (x: (i64, u64), y: (i64, u64)) -> Ordering => y.0.cmp(x.0) })
-            let out: Vec<zonu.Section> = []
-            let last = std.i64.MIN
-            for r in rows {
-                let day = r.0 / 1440
-                if day != last {
-                    out.push(zonu.Section { title: zonu.dates.heading(a.lang, day, a.today), ids: [] })
-                    last = day
-                }
-                let n = out.len() - 1
-                out[n].ids.push(r.1)
-            }
-            out
-        }
-        _ => by_list(a, { t => t.is_open(lingering) && a.here(t) })
-    }
-}
-
 /// Every row on screen from top to bottom.
 pub fn App.visible(a: zonu.App) -> Vec<u64> {
     let out: Vec<u64> = []
@@ -515,38 +461,12 @@ pub fn App.visible(a: zonu.App) -> Vec<u64> {
     out
 }
 
-/// Completed to-dos of the list on screen, latest first.
-pub fn App.finished(a: zonu.App) -> Vec<u64> {
-    let .List { id } = a.place else { return [] }
-    if !a.query.is_empty() { return [] }
-    let lingering = zonu.set_of(a.lingering)
-    let rows = [(t.done_at ?? 0, t.id) for t in a.book.todos if t.list == id && !t.is_open(lingering)]
-    rows.sort_by({ (x: (i64, u64), y: (i64, u64)) -> Ordering => y.0.cmp(x.0) })
-    [r.1 for r in rows]
-}
-
-/// How many open to-dos `place` holds, and how many of them are late.
-pub fn App.count(a: zonu.App, place: zonu.Place) -> (u64, u64) {
-    if place is .Done { return (0, 0) }
-    let open: u64 = 0
-    let late: u64 = 0
-    for t in a.book.todos {
-        if t.is_done() || !place.includes(t, a.today) { continue }
-        open += 1
-        if t.is_overdue(a.today) { late += 1 }
-    }
-    (open, late)
-}
-
 pub fn App.now(a: zonu.App) -> zonu.dates.Now { zonu.dates.Now { minute: a.minute, clocks: a.clocks, week_start: a.week_start() } }
 
 pub fn App.draft_parsed(a: zonu.App) -> zonu.quick.Parsed {
     if a.draft_plain { return zonu.quick.Parsed { title: a.draft.trim().clone() } }
     zonu.quick.parse(a.draft, a.now())
 }
-
-/// New to-dos can be typed everywhere except among finished ones and search results.
-pub fn App.can_add(a: zonu.App) -> bool { a.query.is_empty() && !(a.place is .Done) }
 
 /// Rows can be dragged into a new order only where the order is theirs: in their own list.
 pub fn App.can_reorder(a: zonu.App) -> bool { a.query.is_empty() && a.place is .List { .. } }
@@ -575,7 +495,10 @@ priv fn App.take_back(mut a: zonu.App, move was: Option<zonu.Toast>, move parted
     a.book.restore(move r)
     a.lingering = []
     a.hear(.Undone)
-    if a.place is .List { id } && a.book.list_ix(id) is .None { a.go(.List { id: back }) }
+    if a.place is .List { id } && a.book.list_ix(id) is .None ||
+        a.place is .Area { id: folder } && a.book.folder_ix(folder).is_none() {
+        a.go(.List { id: back })
+    }
     a.dirty = true
 }
 
@@ -625,8 +548,9 @@ pub fn App.go(mut a: zonu.App, to: zonu.Place) {
 /// Makes a to-do of what was typed, for the add bar and Quick Add alike.
 fn App.put_new(mut a: zonu.App, move p: zonu.quick.Parsed, starred: bool, place: zonu.Place) {
     let t = zonu.Todo { id: 0, list: zonu.INBOX, title: move p.title, created: a.minute, starred, due: p.due, remind: p.remind }
-    place_new(mut t, place, a.today)
     let id = a.book.add(move t)
+    let at = if a.book.prefs.add_on_top { 0u64 } else { a.book.todos.len() - 1 }
+    a.book.place_new(at, place, a.today, a.lang)
     if p.repeat is .Some(r) { a.book.set_repeat(id, .Some(r), a.today) }
     if a.ax { a.speech = zonu.ax_words.added(a.lang, a.book, id) }
     a.hear(.Added)
@@ -634,6 +558,7 @@ fn App.put_new(mut a: zonu.App, move p: zonu.quick.Parsed, starred: bool, place:
 }
 
 priv fn App.add(mut a: zonu.App) {
+    if !a.can_add() { return }
     let p = a.draft_parsed()
     if p.title.is_empty() { return }
     let plan = a.draft_plan()
@@ -969,8 +894,8 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .Print => zonu.share.print(mut a, mut cmds)
         .Exchange { act } => {
             let .Some(taken) = a.exchange(move act) else { return }
-            let zonu.exchange.Taken { said, undo, list } = move taken
-            a.update(.Go { to: .List { id: list } }, mut cmds)
+            let zonu.exchange.Taken { said, undo, place } = move taken
+            a.update(.Go { to: place }, mut cmds)
             a.say(move said, .Some(move undo), mut cmds)
         }
         .Appearance { act } => a.appearance(act)
@@ -1056,7 +981,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         }
         .EditList { id } => {
             let .Some(i) = a.book.list_ix(id) else { return }
-            if id == zonu.INBOX { return }
+            if id == zonu.INBOX || a.book.lists[i].loose.is_some() { return }
             a.list_draft = zonu.ListDraft { id, folder: a.book.lists[i].folder }
             a.start_naming(a.book.lists[i].name.clone())
             a.popup = .EditList
@@ -1096,10 +1021,11 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         }
         .FolderDelete { id } => {
             a.popup = .None
-            let gone = a.book.remove_folder(id)
+            let gone = a.book.remove_folder(id, a.lang)
             if move gone is .Some(r) {
                 a.dirty = true
                 a.hear(.Removed)
+                if a.place == (.Area { id }) { a.go(.Anytime) }
                 a.say(a.lang.said_removed_folder(r.label), .Some(move r), mut cmds)
             }
         }
