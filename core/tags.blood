@@ -84,9 +84,20 @@ pub fn list(todos: [zonu.Todo]) -> Vec<zonu.tags.Tag> {
 }
 
 priv fn most_used(mut out: Vec<zonu.tags.Tag>) {
-    out.sort_by({ (x: zonu.tags.Tag, y: zonu.tags.Tag) -> Ordering =>
-        if x.count == y.count { std.text.lower(x.name).cmp(std.text.lower(y.name)) } else { y.count.cmp(x.count) }
+    let keyed = [(std.text.lower(t.name), move t) for t in move std.mem.take(mut out)]
+    keyed.sort_by({ (x: (str, Tag), y: (str, Tag)) -> Ordering =>
+        if x.1.count == y.1.count { x.0.cmp(y.0) } else { y.1.count.cmp(x.1.count) }
     })
+    for pair in move keyed { out.push(move pair.1) }
+}
+
+/// The same equality as eq_fold, for looking up a name once instead of comparing every pair.
+fn key(name: str) -> str {
+    let b: [u8] = name
+    if std.bytes.find_non_ascii(b, 0, b.len()) == b.len() { return std.text.lower(name) }
+    let out = std.bytes.Bytes.with_capacity(name.len())
+    for c in name.chars() { let _ = out.push_scalar(std.text.fold_char(c)) }
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 /// Where the tag being typed at the end of `text` starts, if there is one. A `#` alone is enough.
@@ -116,11 +127,17 @@ pub fn App.tags(a: zonu.App) -> Vec<zonu.tags.Tag> {
     let out = zonu.tags.list(a.book.todos)
     let counts = Map.new<u64, u64>()
     for t in a.book.todos { for id in t.tags { counts.insert(id, (counts.lookup(id) ?? 0) + 1) } }
+    let seen = Map.with_capacity<str, u64>(out.len() + a.book.tags.len())
+    for i in 0..out.len() { seen.insert(zonu.tags.key(out[i].name), i) }
     for tag in a.book.tags {
         let count = counts.lookup(tag.id) ?? 0
-        match out.find_index({ t => std.text.eq_fold(t.name, tag.name) }) {
+        let key = zonu.tags.key(tag.name)
+        match seen.lookup(key) {
             .Some(i) => { out[i].count += count; out[i].name = tag.name.clone() }
-            .None => out.push(zonu.tags.Tag { name: tag.name.clone(), count })
+            .None => {
+                seen.insert(move key, out.len())
+                out.push(zonu.tags.Tag { name: tag.name.clone(), count })
+            }
         }
     }
     zonu.tags.most_used(mut out)
@@ -132,9 +149,19 @@ pub fn App.tags(a: zonu.App) -> Vec<zonu.tags.Tag> {
 pub fn App.tag_hints(a: zonu.App, text: str, beside: [u64] = []) -> Vec<zonu.tags.Tag> {
     let .Some(at) = zonu.tags.typing(text) else { return [] }
     let begun = std.text.lower(text[at + 1..])
-    let hints = [t for t in move a.tags() if std.text.lower(t.name).starts_with(begun) && !zonu.tags.has(text, "#${t.name}") &&
-        !beside.any({ id => a.book.tag_name(id) == t.name })]
-    hints.truncate(5)
+    let used = Set.new<str>()
+    for span in zonu.tags.find(text) { used.insert(zonu.tags.key(text[span.0 + 1..span.1])) }
+    if beside.len > 0 {
+        let picked = Set.new<u64>()
+        for id in beside { picked.insert(id) }
+        for tag in a.book.tags { if picked.contains(tag.id) { used.insert(zonu.tags.key(tag.name)) } }
+    }
+    let hints: Vec<zonu.tags.Tag> = []
+    for t in move a.tags() {
+        if !std.text.lower(t.name).starts_with(begun) || used.contains(zonu.tags.key(t.name)) { continue }
+        hints.push(move t)
+        if hints.len() == 5 { break }
+    }
     hints
 }
 
