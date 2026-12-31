@@ -1149,6 +1149,16 @@ Encryption at rest, an uptime guarantee and failover across data centres come on
 month](https://upstash.com/docs/redis/overall/enterprise). We can do without the first, because all to-dos arrive encrypted end to end.
 Without the other two, sync can stop for a while.
 
+**Redis as the only store holds on one condition.** A trial before going public has to show that the server can confirm a push, a
+snapshot commit and a deletion only once the write is safe on the second copy, in a time we can accept ([why](#before-a-public-server)).
+It can't be tried yet, because nothing may be created yet.
+
+If that fails, changes, receipts, snapshots and the marks of deleted books move to an SQL database from the Marketplace, behind the same
+storage interface, and Redis keeps only limits and wake-ups. The best candidate is [Neon Postgres](https://vercel.com/marketplace/neon),
+which counts a write only once [several storage servers have it](https://neon.com/docs/introduction/architecture-overview): about [$19 a
+month more](https://neon.com/docs/introduction/plans) at small scale, an estimate for its smallest size around the clock, and each push
+then goes to two services instead of one, which is slower.
+
 **What "Frankfurt" means:** the region where the functions run and the Redis database is. It doesn't promise that all traffic, logs
 and backups stay there. Vercel's network takes a request at the place nearest to the device, and Vercel and Upstash have rules of
 their own for logs and backups. Those have to be read before the privacy page says anything about them.
@@ -1189,7 +1199,7 @@ Devices only ever speak plain HTTP and Server-Sent Events to our own address, so
 - **Stage 2 builds** the rules as a plain module without any Vercel API, a small storage interface, the adapter for Upstash Redis with
   its scripts, and the entry points for Vercel Functions. The memory store and Redis have to pass the same tests.
 
-Should the data outgrow Redis prices, changes and snapshots move to an SQL database from the Marketplace behind the same interface.
+Should the data outgrow Redis prices, the move to [an SQL database](#hosting-vercel) helps there too.
 The calculations for other hosts are in the
 [history of this page](https://github.com/weleo/zonu/blob/4156fdfede2195ea3f9a21db0949255997536f8d/docs/sync.md#hosting-and-cost).
 
@@ -1201,7 +1211,7 @@ The local server is for tests. Known work, found in review:
 | --- | --- |
 | Index the receipts | The test server copies them all on each push. In review one push took 0.03 ms with none, 3.4 ms with 100,000 and 19.3 ms with 400,000, and all other books waited |
 | The atomic script for a push, and one for a commit | Loading and saving is only safe within one process. Two at once could lose a change. Redis doesn't undo a script that fails halfway, so it has to check everything before it writes. By default a script also locks the whole database while it runs, so stage 2 has to use [the option to lock only its own keys](https://upstash.com/docs/redis/features/key-locking) |
-| Confirm a push only once the second copy has it | Upstash copies writes to its replica [a moment later](https://upstash.com/docs/redis/features/consistency). If the primary fails in between, a confirmed change is gone and its seq is given out again, in the same epoch. Try [`WAIT`](https://upstash.com/docs/redis/commands/generic/wait) in the same round trip, and answer 503 if it isn't confirmed |
+| Confirm a push, a commit or a deletion only once the second copy has it | Upstash copies writes to its replica [a moment later](https://upstash.com/docs/redis/features/consistency). If the primary fails in between, a confirmed change is gone and its seq is given out again, in the same epoch. Try [`WAIT`](https://upstash.com/docs/redis/commands/generic/wait) in the same round trip, and answer 503 if it isn't confirmed. Devices repair most of this at the next snapshot, but that can take weeks. Until then each can miss a change of the other. A lost deletion is never repaired |
 | Never read an old state | Upstash may answer a read from a replica that is behind. Pulls and the head for a stream have to come from the primary |
 | A limit on new and deleted books per address | Any random token opens a book and gets the full quota, and each `DELETE` leaves 32 bytes forever |
 | A limit on open streams per book and address | One token could hold 3,000 of them |
@@ -1281,6 +1291,7 @@ every change and devices that check it, and a separate key for each list an agen
 | 9 | Sync only in builds with a Developer ID? | Yes |
 | 10 | Deleted to-dos stay in the encrypted book until the book is deleted. Is that acceptable for now? | Yes for v1. It is what keeps deleted things deleted. With 5 new to-dos a day a book has about 3 MB after five years. Anyone with the number can read the deleted ones, and a full book needs a new number. The warning says so |
 | 11 | With sync on, unticking a repeating to-do leaves the next one in the list, and the unticked one no longer repeats. [Is that acceptable for now?](#repeating-to-dos) | Yes for v1. Otherwise two devices can lose the series or have it twice. Without sync nothing changes |
+| 12 | **Open:** Redis as the only store, or an SQL database from the start? | Redis: cheapest and simplest, [if the trial shows that no confirmed write gets lost](#hosting-vercel). Neon Postgres from the start would be about $19 a month more, and a push would be slower |
 
 ## Open points
 
