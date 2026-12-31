@@ -13,12 +13,13 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ### Added
 
+- Plan to-dos in Today, Upcoming, Anytime or Someday, and use ⌘1 to ⌘6 to jump from Inbox through Logbook.
 - Reminders come even when Zonu isn’t running. Zonu hands the next 64 to macOS ahead of time.
 - A reminder’s notification has buttons: complete the to-do, or be reminded again in 15 minutes, in one or three hours, or tomorrow.
 - Select text in another app and choose Services → Add to Zonu. It becomes a to-do in your Inbox, with a link to where it’s
   from if that app gives one, as Safari does.
 - Share to-dos with other apps through the Mac’s share menu: right-click them, or choose File → Share….
-- Control-click Zonu in the Dock for Quick Add, a new to-do, and Today, Inbox and Week.
+- Control-click Zonu in the Dock for Quick Add, a new to-do, and Today, Inbox and Upcoming.
 - Choose what the number on the Dock icon counts in Settings → Notifications: Today, overdue, Today and Inbox, or nothing.
 - AppleScript can create, schedule, complete and restore to-dos and projects, organise folders and tags, and show items.
 - Copy Link, in the Edit menu and in the menu of a to-do or list, gives you a link that opens it again from a note or
