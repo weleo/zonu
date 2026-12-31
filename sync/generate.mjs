@@ -142,16 +142,22 @@ for (let n = 0; n < 10000; n++) {
   first = s.between(null,first)
   end = s.between(end,null)
 }
-const nextIds = [
+const taken = await s.branch(todo,0)
+const nextIds = []
+for (const x of [
   { previous:todo }, { previous:'11'.repeat(14)+'ffff' }, { previous:'ff'.repeat(16) },
-  { previous:todo, live:['22'.repeat(15)+'23'] },
-  { previous:todo, live:['22'.repeat(15)+'23'], linked:'22'.repeat(15)+'23' },
-  { previous:'ff'.repeat(16), live:['00'.repeat(16)] }
-].map(x => ({...x, next:s.nextId(x.previous,x.linked,v=>x.live?.includes(v))}))
-const copiedChildren = [4,6].map(kind => {
+  { previous:todo, live:[taken] },
+  { previous:todo, live:[taken], linked:taken },
+  { previous:todo, live:[taken, await s.branch(todo,1)] },
+  // The same steps in another order lead elsewhere.
+  { previous:taken, live:[await s.branch(taken,0)] }, { previous:await s.branch(todo,1) }
+]) nextIds.push({...x, next:await s.nextId(x.previous,x.linked,v=>x.live?.includes(v))})
+const copiedChildren = []
+for (const kind of [4,6]) for (const branch of [0,1]) {
   const previous = batch.ops.find(x=>x.kind === kind).id
-  return {kind, previous, parent:todo, next:s.nextId(previous), nextParent:s.nextId(todo)}
-})
+  const nextParent = await s.branch(todo,branch)
+  copiedChildren.push({kind, previous, parent:todo, branch, next:await s.childId(kind,previous,nextParent), nextParent})
+}
 const ceiling = {max:s.MAX_HLC, reject:s.MAX_HLC+1n, badNow:Number((s.MAX_HLC>>16n)+1n)}
 assert.throws(()=>s.tick(0n,ceiling.badNow))
 assert.throws(()=>s.receive(0n,ceiling.reject))
@@ -190,27 +196,27 @@ const steps = ['Kitchen','Bath'].map((label,n)=>op(2,[born,b(2,todo),b(3,n?'a0':
   str(4,label),u(5,0)],4,(n?'66':'55').repeat(16)))
 const original = [start,...steps.map(x=>({node:A,...x}))]
 const fresh = [...base.fields,u(5,0),i(6,123),nil(7),i(8,20000),b(9,'000101'),nil(10),str(12,''),nil(13)]
-function complete(history,node,time,copy) {
+async function complete(history,node,time,copy) {
   const state = new Map()
   for (const event of history) s.apply(state,{node:event.node,ops:[event]})
-  return [{node,...op(time,[i(7,123)])}, ...s.occurrence(state,todo,fresh,copy)
+  return [{node,...op(time,[i(7,123)])}, ...(await s.occurrence(state,todo,fresh,copy))
     .map(write=>({node,...write,hlc:String(time)}))]
 }
-const once = complete(original,A,70000,steps)
-await scenario('two devices complete offline',[...original,...once,...complete(original,B,70000,steps)])
+const once = await complete(original,A,70000,steps)
+await scenario('two devices complete offline',[...original,...once,...await complete(original,B,70000,steps)])
 const again = [...original,...once,{node:A,...op(70001,[nil(7),nil(13)])},
-  {node:A,...op(70001,[u(1,0)],3,s.nextId(todo))},{node:A,...op(70002,[u(1,0)],4,steps[1].id)}]
+  {node:A,...op(70001,[u(1,0)],3,await s.nextId(todo))},{node:A,...op(70002,[u(1,0)],4,steps[1].id)}]
 await scenario('complete, reopen, remove a step, complete again',
-  [...again,...complete(again,A,70003,steps.slice(0,1))])
-const second = s.nextId(todo)
-const third = s.nextId(second)
+  [...again,...await complete(again,A,70003,steps.slice(0,1))])
+const second = await s.nextId(todo)
+const third = await s.nextId(second)
 const later = [{node:B,...op(70002,[i(7,200),b(13,third)],3,second)},
   {node:B,...op(70002,fresh.filter(f => f.number !== 7 && f.number !== 13),3,third)}]
 await scenario('offline first creation preserves a peer’s later completion and link',
-  [...original,...complete(original,B,70000,steps),...later,...complete(original,A,70003,steps)])
+  [...original,...await complete(original,B,70000,steps),...later,...await complete(original,A,70003,steps)])
 const chain = [...again,...later]
 await scenario('reuse preserves a completion and the next link',
-  [...chain,...complete(chain,A,70003,steps.slice(0,1))])
+  [...chain,...await complete(chain,A,70003,steps.slice(0,1))])
 // A device that completes the same to-do later copies what the next one starts with, and no edit in it may go.
 const nobody = s.NOBODY
 const copy = {node:nobody,...op(70000,[str(4,'Milk'),i(8,20007),b(9,'010100'),str(12,'old')],3,second)}

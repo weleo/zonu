@@ -381,3 +381,111 @@ fn untick(mut d: Mac, again: bool) {
     d.edited()
     if again { d.book.toggle_done(id, MONDAY, NOON + 1); d.edited() }
 }
+
+/// What the third review found: an edit that took what it hadn't touched along, and two series that met under one id.
+test "Send keeps an offline note when the other device added only a comment" {
+    provide { std.sys.MemFs, Pretend(7) } {
+        let s = Server { page: 1 }
+        let (a, b) = watered(mut s)?
+        a.book.todos[a.nth(1)].note = "old"
+        a.agree(mut b, mut s)?
+        a.tick(1)
+        a.glance()
+        a.book.todos[a.nth(2)].note = "new"
+        a.glance()
+        a.restart()?
+        assert a.book.todos[a.nth(2)].note == "new"
+        b.now = a.now + 120_000
+        let prev = b.book.todos[b.nth(1)].id
+        b.outside({ mut book =>
+            book.toggle_done(prev, MONDAY + 7, NOON + 2)
+            let next = book.todos.find_index({ t => !t.is_done() }) ?? 999
+            let id = book.fresh_id()
+            book.todos[next].comments.push(zonu.Comment { id, text: "comment", at: NOON + 3 })
+        })?
+        b.restart()?
+        assert b.sync(mut s)? is .Changed { .. }
+        b.choice = .Send
+        b.agree(mut a, mut s)?
+        let z = device("z", zonu.Book.new())?
+        z.done(mut s)?
+        assert tell(z.book) == tell(a.book) && tell(a.book) == tell(b.book)
+        assert z.book.todos[z.nth(2)].comments[0].text == "comment"
+        assert z.book.todos[z.nth(2)].note == "new"
+    }
+}
+
+test "checking a step before first observation leaves its independently edited title alone" {
+    provide { std.sys.MemFs, Pretend(7) } {
+        let s = Server {}
+        let (a, b) = watered(mut s)?
+        a.tick(1)
+        a.glance()
+        a.book.todos[a.nth(2)].steps[0].title = "Take the stairs"
+        a.done(mut s)?
+        b.now = a.now + 120_000
+        b.tick(1)
+        b.book.todos[b.nth(2)].steps[0].done = true
+        b.glance()
+        b.agree(mut a, mut s)?
+        let z = device("z", zonu.Book.new())?
+        z.done(mut s)?
+        assert tell(z.book) == tell(a.book) && tell(a.book) == tell(b.book)
+        assert z.book.todos[z.nth(2)].steps[0].done
+        assert z.book.todos[z.nth(2)].steps[0].title == "Take the stairs"
+    }
+}
+
+test "a second branch of the first occurrence and the first branch of the second stay distinct" {
+    for offline in [false, true] { provide { std.sys.Host } { provide { std.sys.MemFs, Pretend(53) } {
+        let s = Server { page: 1 }
+        let (a, b) = watered(mut s)?
+        let first = a.book.todos[a.nth(0)].id
+        let second = a.book.todos[a.nth(1)].id
+        let week = zonu.Repeat { every: .Week }
+        // Split off Tulips. Restart Water. This gives two independent open series.
+        a.book.todos[a.nth(1)].title = "Tulips"
+        a.book.set_due(second, .Some(MONDAY + 8))
+        a.agree(mut b, mut s)?
+        a.tick(0)
+        a.agree(mut b, mut s)?
+        a.book.set_repeat(first, .Some(week), MONDAY)
+        a.agree(mut b, mut s)?
+        a.tick(0)
+        a.agree(mut b, mut s)?
+        // Split off Daisies from Tulips in the same way.
+        a.book.toggle_done(second, MONDAY + 8, NOON + 4)
+        a.agree(mut b, mut s)?
+        let third = a.book.todos.find_index({ t => t.due == .Some(MONDAY + 15) }) ?? 999
+        a.book.todos[third].title = "Daisies"
+        a.agree(mut b, mut s)?
+        a.book.toggle_done(second, MONDAY + 8, NOON + 6)
+        a.agree(mut b, mut s)?
+        a.book.set_repeat(second, .Some(week), MONDAY + 8)
+        a.agree(mut b, mut s)?
+        assert a.book.todos.len() == 4 && a.book.todos.filter({ t => !t.is_done() && t.repeat is .Some(_) }).len() == 3
+        // Both are up to date. One tick per device, on different series.
+        a.book.toggle_done(second, MONDAY + 8, NOON + 7)
+        a.glance()
+        let aa = a.book.todos.find_index({ t => t.title == "Tulips" && !t.is_done() }) ?? 999
+        a.book.todos[aa].note = "one bulb"
+        a.glance()
+        let aid = a.engine.replica.link_to(a.book.todos[aa].id, TODO)
+        if !offline { a.agree(mut b, mut s)? }
+        b.tick(1)
+        b.glance()
+        b.book.todos[b.nth(2)].note = "two cans"
+        b.glance()
+        let bid = b.engine.replica.link_to(b.book.todos[b.nth(2)].id, TODO)
+        a.agree(mut b, mut s)?
+        a.restart()?
+        a.done(mut s)?
+        let z = device("z", zonu.Book.new())?
+        z.done(mut s)?
+        assert tell(z.book) == tell(a.book) && tell(a.book) == tell(b.book)
+        let kept = [t.note.clone() for t in z.book.todos if !t.note.is_empty()]
+        std.sys.Stdio.eprintln("offline=$offline sameId=${aid == bid} rows=${z.book.todos.len()} notes=$kept")
+        assert kept.contains("one bulb") && kept.contains("two cans")
+        assert aid != bid && z.book.todos.len() == 6 && z.book.todos.filter({ t => !t.is_done() && t.repeat is .Some(_) }).len() == 3
+    } } }
+}
