@@ -20,6 +20,27 @@ pub struct Layout {
     pub slots: Vec<zonu.rows.Slot> = []
     pub height: f32 = 0.0
     pub count: u64 = 0
+    /// The entries of the Trash, on its page.
+    pub gone: Vec<zonu.Trashed> = []
+    /// How many to-dos are in each project of the Logbook.
+    pub held: Map<u64, u64> = Map.new<u64, u64>()
+}
+
+/// `pinned`, also for finished projects and what is in the Trash.
+fn Layout.pins(p: zonu.rows.Layout, a: zonu.App, r: zonu.rows.Row, base: ui.Id) -> bool {
+    if zonu.rows.pinned(a, r, base) { return true }
+    let id = p.id(a, r)
+    id != 0 && (id == a.cursor || base.index(id) == a.focused_row)
+}
+
+/// The to-do, project or entry of the Trash in row `r`, or 0 for anything else.
+fn Layout.id(p: zonu.rows.Layout, a: zonu.App, r: zonu.rows.Row) -> u64 {
+    match r.kind {
+        .Todo => a.book.todos[r.ix].id
+        .Logged => a.book.lists[r.ix].id
+        .Trashed => p.gone[r.ix].id
+        .Heading | .Project | .Date | .More | .Fold | .Header | .Tags | .Event | .Past | .Gone => 0
+    }
 }
 
 @inline
@@ -42,6 +63,8 @@ pub fn todo_height(a: zonu.App, t: zonu.Todo) -> f32 {
 struct Index {
     next: u64 = 0
     by_id: Map<u64, u64> = Map.new<u64, u64>()
+    /// The finished projects that stand among the to-dos.
+    lists: Map<u64, u64> = Map.new<u64, u64>()
 }
 
 fn Layout.todos(mut p: zonu.rows.Layout, a: zonu.App, mut index: Index, ids: [u64]) {
@@ -60,14 +83,31 @@ fn Layout.todos(mut p: zonu.rows.Layout, a: zonu.App, mut index: Index, ids: [u6
     }
     for i in at..ids.len {
         if index.by_id.lookup(ids[i]) is .Some(ix) { p.add(.Todo, ix, todo_height(a, b.todos[ix])) }
+        else if index.lists.lookup(ids[i]) is .Some(ix) { p.add(.Logged, ix, zonu.look.ROW_H + zonu.look.ROW_DETAIL_H) }
     }
 }
 
-pub fn layout(a: zonu.App, sections: [zonu.Section], done: [u64], preview: bool) -> zonu.rows.Layout {
-    let n = if a.show_done { done.len } else { 0 }
+/// The page of the Trash: one row for each entry, whatever is in it.
+fn gone(a: zonu.App) -> zonu.rows.Layout {
+    let p = zonu.rows.Layout { gone: a.book.trashed() }
+    p.count = p.gone.len()
+    for i in 0..p.gone.len() { p.add(.Trashed, i, zonu.look.ROW_H + zonu.look.ROW_DETAIL_H) }
+    p
+}
+
+pub fn layout(a: zonu.App, sections: [zonu.Section], foot: [zonu.Section], preview: bool) -> zonu.rows.Layout {
+    if a.in_trash() { return gone(a) }
+    let done: u64 = 0
+    for s in foot { done += s.ids.len() + if s.title.is_empty() { 0 } else { 1 } }
+    let n = if a.show_done { done } else { 0 }
     for s in sections { n += s.ids.len() }
     let p = zonu.rows.Layout { count: n, rows: Vec.with_capacity<zonu.rows.Row>(n + sections.len + 1) }
     let index = Index {}
+    for id in a.logged_projects() { p.held.insert(id, 0) }
+    if p.held.len() > 0 {
+        for i in 0..a.book.lists.len() { if p.held.contains(a.book.lists[i].id) { index.lists.insert(a.book.lists[i].id, i) } }
+        for t in a.book.todos { if p.held.lookup(t.list) is .Some(k) { p.held.insert(t.list, k + 1) } }
+    }
     p.header(a)
     p.events(a, .None)
     for s in 0..sections.len {
@@ -81,9 +121,13 @@ pub fn layout(a: zonu.App, sections: [zonu.Section], done: [u64], preview: bool)
             p.todos(a, mut index, a.arranged(sections[s].ids))
         } else { p.todos(a, mut index, sections[s].ids) }
     }
-    if done.len > 0 {
-        p.add(.More, done.len, zonu.look.ROW_H)
-        if a.show_done { p.todos(a, mut index, done) }
+    if done > 0 {
+        p.add(.More, done, zonu.look.ROW_H)
+        for i in 0..foot.len {
+            if !a.show_done { break }
+            if !foot[i].title.is_empty() { p.slot(zonu.rows.Slot { kind: .Past, key: i, title: foot[i].title.clone() }) }
+            p.todos(a, mut index, foot[i].ids)
+        }
     }
     p
 }
@@ -104,7 +148,8 @@ pub fn Layout.end(p: zonu.rows.Layout, i: u64) -> f32 {
 }
 
 pub fn Layout.find(p: zonu.rows.Layout, a: zonu.App, id: u64) -> Option<u64> {
-    p.rows.find_index({ r => r.kind is .Todo && a.book.todos[r.ix].id == id })
+    if id == 0 { return .None }
+    p.rows.find_index({ r => p.id(a, r) == id })
 }
 
 /// Compare with the original order, never with the gap in the animated preview.

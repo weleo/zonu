@@ -94,6 +94,11 @@ notes, comments and files, are behind Continue Search. The `/` commands work in 
 Small things still missing: complete, star and delete for picked to-dos in the More menu (the keys and the right-click menu
 have them), "every weekday" as a repeat, and keeping a heading from standing alone at the foot of a printed page.
 
+Completed and canceled are two states. The Logbook shows Today and then months, each finished project as one row. Finished
+items go there at once, daily or by hand, and wait in their lists until then. Deleted to-dos and projects stay in the Trash
+until it is emptied, which can't be undone and also ends undo for everything before. Of [this part](parity/specs/08-logbook-trash.md),
+undo for Put Back and for reopening or canceling a project is still missing.
+
 ## Sources
 
 Pictures: [MacUpdate](https://www.macupdate.com/app/mac/35862/wunderlist) ·
