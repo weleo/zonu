@@ -66,62 +66,6 @@ pub fn word_at(text: str, at: u64) -> (u64, u64) {
     (from + a, from + b)
 }
 
-/// Where the web addresses and item links in `from..to` of `text` start and end.
-pub fn links(text: str, from: u64, to: u64) -> Vec<(u64, u64)> {
-    let out: Vec<(u64, u64)> = []
-    let i = from
-    while i + 3 <= to {
-        if text.byte(i) != ':' || text.byte(i + 1) != '/' || text.byte(i + 2) != '/' { i += 1; continue }
-        let start = i
-        while start > from && std.text.is_ascii_alnum(text.byte(start - 1)) { start -= 1 }
-        let end = i + 3
-        while end < to && !ends_link(text, end) { end = after(text, end) }
-        end = trim_link(text, i + 3, end)
-        if end > i + 3 && is_web(text[start..end]) { out.push((start, end)) }
-        else {
-            // Nightly has a hyphen in its scheme.
-            while start > from && (std.text.is_ascii_alnum(text.byte(start - 1)) || text.byte(start - 1) == '-') { start -= 1 }
-            if zonu.copy_link.is_item(text[start..end]) { out.push((start, end)) }
-        }
-        i = std.num.max(end, i + 3)
-    }
-    out
-}
-
-/// The only addresses a note hands to the browser.
-pub fn is_web(url: str) -> bool {
-    let head = std.text.lower(url[0..url.floor_char_boundary(std.num.min(url.len(), 8))])
-    head.starts_with("http://") && url.len() > 7 || head == "https://" && url.len() > 8
-}
-
-priv fn ends_link(text: str, at: u64) -> bool {
-    let b = text.byte(at)
-    if b <= 32 || b == '<' || b == '>' || b == '"' || b == 127 { return true }
-    if b < 128 { return false }
-    let c = std.text.decode_char(text, at).c
-    // Spaces, line breaks and quotation marks from outside ASCII.
-    c < 0xa1 || c == 0xab || c == 0xbb || c >= 0x2000 && c <= 0x206f || c == 0x3000
-}
-
-/// Drops the punctuation that belongs to the sentence around a link, and a bracket opened before it.
-priv fn trim_link(text: str, from: u64, to: u64) -> u64 {
-    let end = to
-    while end > from {
-        let b = text.byte(end - 1)
-        let open: u8 = if b == ')' { '(' } else if b == ']' { '[' } else { 0 }
-        if open != 0 {
-            let depth: i64 = 0
-            for i in from..end {
-                if text.byte(i) == open { depth += 1 }
-                if text.byte(i) == b { depth -= 1 }
-            }
-            if depth >= 0 { break }
-        } else if !(b == '.' || b == ',' || b == ';' || b == ':' || b == '!' || b == '?' || b == '\'' || b == '*') { break }
-        end -= 1
-    }
-    end
-}
-
 // ---- Lines ----
 
 /// One visual line, `from..to`, without the space or line break that ended it. In a word too long for
@@ -130,6 +74,10 @@ priv fn trim_link(text: str, from: u64, to: u64) -> u64 {
 pub struct Line {
     pub from: u64
     pub to: u64
+    /// How far in it starts: the lines after the first of a list stand under its words.
+    pub left: f32 = 0.0
+    /// Which line of the text it belongs to.
+    pub row: u64 = 0
 }
 
 /// Breaks `text` to `width`. `wide` gives the width of the character that starts at an offset.
@@ -137,35 +85,59 @@ pub struct Line {
 pub fn wrap(text: str, width: f32, wide: (u64) -> f32) -> Vec<zonu.note.Line> {
     let out: Vec<zonu.note.Line> = []
     let from: u64 = 0
+    let row: u64 = 0
+    while true {
+        let to = paragraph(text, from).1
+        wrap_row(mut out, text, from, to, from, row, width, { i, _ => wide(i) })
+        if to == text.len() { return out }
+        from = to + 1
+        row += 1
+    }
+    out
+}
+
+/// Breaks line `row`, which is `from..to` without its end. All but its first visual line start where `hang` is on that one.
+@inline
+pub fn wrap_row(mut out: Vec<zonu.note.Line>, text: str, start: u64, stop: u64, hang: u64, row: u64, width: f32, wide: (u64, u64) -> f32) {
+    let b: [u8] = text
+    // A line break of Windows.
+    let end = if stop < b.len() && stop > start && b[stop - 1] == '\r' { stop - 1 } else { stop }
+    let from = start
+    let left: f32 = 0.0
+    let inner: f32 = 0.0
     let used: f32 = 0.0
     // The last place on this line where it may break, how much of it stays, and the width up to there.
-    let gap: u64 = 0
-    let gap_to: u64 = 0
+    let gap = start
+    let gap_to = start
     let gap_used: f32 = 0.0
-    let i: u64 = 0
-    while i < text.len() {
-        let c = text.byte(i)
-        let next = after(text, i)
-        if c == '\n' || c == '\r' {
-            out.push(zonu.note.Line { from, to: i })
+    let i = start
+    while i < end {
+        let c = b[i]
+        // Two plain letters in a row never belong together.
+        let next = if c < 128 && c != '\r' && (i + 1 == end || b[i + 1] < 128) { i + 1 } else { after(text, i) }
+        if c == '\r' {
+            out.push(zonu.note.Line { from, to: i, left, row })
             from = next
             gap = next
             used = 0.0
+            left = 0.0
             i = next
             continue
         }
-        let w = wide(i)
+        if i == hang && from == start { inner = std.f32.min(used, width * 0.5) }
+        let w = wide(i, next)
         let blank = c == ' ' || c == '\t'
         if used + w > width && i > from && !blank {
             if gap > from {
-                out.push(zonu.note.Line { from, to: gap_to })
+                out.push(zonu.note.Line { from, to: gap_to, left, row })
                 from = gap
-                used -= gap_used
+                used = used - gap_used + inner
             } else {
-                out.push(zonu.note.Line { from, to: i })
+                out.push(zonu.note.Line { from, to: i, left, row })
                 from = i
-                used = 0.0
+                used = inner
             }
+            left = inner
             gap = from
         }
         used += w
@@ -176,8 +148,7 @@ pub fn wrap(text: str, width: f32, wide: (u64) -> f32) -> Vec<zonu.note.Line> {
         }
         i = next
     }
-    out.push(zonu.note.Line { from, to: text.len() })
-    out
+    out.push(zonu.note.Line { from, to: end, left, row })
 }
 
 /// Dashes, and the scripts that put no spaces between words.
@@ -207,7 +178,7 @@ pub fn is_late(lines: Vec<zonu.note.Line>, n: u64, at: u64) -> bool {
 @inline
 pub fn offset_at(text: str, line: zonu.note.Line, x: f32, wide: (u64) -> f32) -> u64 {
     let i = line.from
-    let at: f32 = 0.0
+    let at = line.left
     while i < line.to {
         let next = after(text, i)
         let w = wide(i)
@@ -226,15 +197,24 @@ pub enum Act {
     Focus { on: bool }
     Leave
     /// The pointer goes down, and moves while it is down.
-    Press { at: u64, late: bool, clicks: u32, extend: bool }
+    /// `link` is opened if the button comes up without having taken words.
+    Press { at: u64, late: bool, clicks: u32, extend: bool, link: Option<str> }
     Pull { at: u64, late: bool }
     Release
-    /// The pointer is over this visual line, and with ⌘ held over a link on it.
+    /// The pointer is over this visual line, and over a link or a box to tick on it.
     Over { line: u64, link: bool }
     /// The text cursor goes to `to`. Up and Down also say which `column` to come back to.
     Go { to: u64, late: bool, extend: bool, column: Option<f32> }
     All
     Type { text: str }
+    /// Return: a new line, which goes on with a list.
+    Break
+    /// One of the commands for Markdown.
+    Mark { how: zonu.markdown.Mark }
+    /// A click on the box of the task at `at`. The text cursor stays where it is.
+    Check { at: u64 }
+    /// A right click there, at `x` and `y` in the window.
+    Menu { at: u64, x: f32, y: f32 }
     /// What an input method shows before it is certain, with its own text cursor.
     Compose { text: str, caret: u64 }
     /// Erases the selection or, without one, everything between the text cursor and `to`.
@@ -266,6 +246,8 @@ priv struct Step {
     // The selection to come back to.
     anchor: u64
     caret: u64
+    // A command can leave the selection somewhere other than the end of its replacement.
+    after: Option<(u64, u64)> = .None
 }
 
 /// The text cursor, selection and history of the note that is open. The text itself is in the to-do.
@@ -286,7 +268,11 @@ pub struct Editor {
     pub on_link: bool = false
     /// Whether the note lies over the page, with room to write.
     pub large: bool = false
+    /// What Markdown finds in the note.
+    pub doc: zonu.markdown.Doc = zonu.markdown.Doc.new()
     pub pressed: bool = false
+    /// The link the button went down on. The panel may scroll before it comes up.
+    pub aim: Option<str> = .None
 
     // Left for `main`.
     pub copied: Option<str> = .None
@@ -357,7 +343,8 @@ pub fn Editor.act(mut e: Editor, mut text: str, move act: Act) -> bool {
             e.joins = false
             e.pressed = false
         }
-        .Press { at, late, clicks, extend } => {
+        .Press { at, late, clicks, extend, link } => {
+            e.aim = move link
             e.press(text, settle(text, at), clicks, extend)
             e.late = late && e.caret == at
             e.pressed = true
@@ -390,6 +377,30 @@ pub fn Editor.act(mut e: Editor, mut text: str, move act: Act) -> bool {
             e.mark_caret = ui.edit_snap(e.mark, 0, e.mark.len(), caret)
             e.moves += 1
         }
+        .Break => {
+            e.doc.sync(text)
+            let (from, to) = e.span()
+            let next: Option<zonu.markdown.Change> = if from == to { e.doc.next_line(to) } else { .None }
+            if next is .Some(c) { return e.change(mut text, c) || changed }
+            return e.put(mut text, from, to, "\n", .Typed)
+        }
+        .Mark { how } => {
+            e.doc.sync(text)
+            if e.doc.change(e.anchor, e.caret, how) is .Some(c) { return e.change(mut text, c) || changed }
+        }
+        .Check { at } => {
+            e.doc.sync(text)
+            if e.doc.change(at, at, .Tick) is .Some(c) {
+                // The new sign is as long as the old one.
+                let tick = zonu.markdown.Change { anchor: e.anchor, caret: e.caret, ..c.clone() }
+                return e.change(mut text, tick) || changed
+            }
+        }
+        .Menu { at, .. } => {
+            let (from, to) = e.span()
+            let at = settle(text, at)
+            if at < from || at > to || from == to { e.place(at, at) }
+        }
         .Erase { to, one } => {
             let (from, end) = e.span()
             if from != end { return e.put(mut text, from, end, "", .Whole) }
@@ -407,11 +418,16 @@ pub fn Editor.act(mut e: Editor, mut text: str, move act: Act) -> bool {
             let (from, to) = e.span()
             let with = clean(pasted)
             // An empty clipboard must not erase what is selected.
-            if !with.is_empty() { return e.put(mut text, from, to, with, .Whole) }
+            if with.is_empty() { return changed }
+            e.doc.sync(text)
+            return e.put(mut text, if from == to { e.doc.paste_at(from, with) } else { from }, to, with, .Whole)
         }
         .Undo => return e.step_back(mut text) || changed
         .Redo => return e.step_on(mut text) || changed
-        .Open { url } => if is_web(url) { e.links.push(move url) }
+        .Open { url } => {
+            e.pressed = false
+            if zonu.markdown.goes(url) is .Open | .Show { e.links.push(move url) }
+        }
         .Large { on } => {
             e.grab = e.grab || e.large != on
             e.large = on
@@ -507,6 +523,15 @@ priv fn Editor.put(mut e: Editor, mut text: str, from: u64, to: u64, with: str, 
     true
 }
 
+/// Does what a command asks for as one step.
+priv fn Editor.change(mut e: Editor, mut text: str, c: zonu.markdown.Change) -> bool {
+    let changed = e.put(mut text, c.from, c.to, c.put, .Whole)
+    e.place(settle(text, c.anchor), settle(text, c.caret))
+    if changed { e.undo[e.undo.len() - 1].after = .Some((e.anchor, e.caret)) }
+    e.moves += 1
+    changed
+}
+
 /// Whether `next` starts a new word or line after `typed`.
 priv fn starts_word(typed: str, next: str) -> bool {
     if typed.is_empty() || next.is_empty() { return false }
@@ -560,7 +585,8 @@ priv fn Editor.step_on(mut e: Editor, mut text: str) -> bool {
     }
     text = splice(text, s.at, s.at + s.out.len(), s.put)
     let at = settle(text, s.at + s.put.len())
-    e.place(at, at)
+    let (anchor, caret) = s.after ?? (at, at)
+    e.place(anchor, caret)
     e.moves += 1
     e.undo.push(move s)
     true
@@ -572,15 +598,23 @@ pub fn App.write_note(mut a: zonu.App, move act: zonu.note.Act, mut cmds: ui.Cmd
     match act {
         .Focus { on } => a.note_focus = on
         .Leave => cmds.focus(ui.Id.none())
-        .Paste => a.want_paste = true
+        .Paste => {
+            a.want_paste = true
+            if a.popup is .Note { .. } { a.popup = .None }
+        }
+        .Menu { x, y, .. } => {
+            a.popup = .Note { x, y }
+            a.note.grab = a.note.grab || !a.note_focus
+        }
+        .Cut | .Copy | .Mark { .. } => if a.popup is .Note { .. } { a.popup = .None }
         _ => {}
     }
     let .Some(i) = a.book.todo_ix(a.open) else { return }
     if act is .Open { url } && zonu.copy_link.is_item(url) {
         a.links.local = url.clone()
-        return
     }
     if a.note.act(mut a.book.todos[i].note, move act) { a.dirty = true }
+    let _ = a.note.doc.sync(a.book.todos[i].note)
 }
 
 /// Before the panel turns to another to-do or closes.
