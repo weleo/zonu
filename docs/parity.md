@@ -33,7 +33,7 @@ only in the web client of 2015, whose sizes match the Mac wherever both are know
 | To-dos | One every 38 pt: 36 pt high, 2 pt apart, radius 3. Box 16 pt, 10 pt in. 13 pt title at 34 pt. Bubble and paperclip in grey, date in blue, repeat arrow in blue after the date, star outline. Picked or open: the whole card `#e0f2fd` |
 | Ribbon | 20 × 33 pt, 6 pt from the edge, hanging from the top of the card, `#e22c24`, small white star, shallow notch |
 | Group headers | Dark pill in CAPITALS, letterspaced 11 pt, 22 pt high, 15 pt above and 6 pt below. Week: "TODAY, 20 JULY"; its rows show their list's name in blue instead of the date (*web*) |
-| Hashtags | `#words` in a title are blue; clicking one lists every to-do that has it |
+| Hashtags | `#words` in a title are blue; clicking one lists every to-do that has it. In Zonu a word typed today becomes a tag under the title |
 | Completed | The same pill, at the left, 16 pt under the list: "7 COMPLETED ITEMS". Finished rows at 60 %, struck through, with a small second line "a few seconds ago" (*web*) |
 | Toolbar | A box of 220 × 44 pt in the middle of the list area, 20 pt from the bottom, `#fdfdfd`: symbol over a 10 pt label. Buttons that don't apply stay, faded. The list ends 72 pt above the bottom so nothing hides behind it. Menus grow upward out of the box |
 | Detail | A card of its own: 340 pt wide, radius 4, with 14 pt of picture above, right and below; add bar and rows get narrower beside it. Header 59 pt with box, 16 pt bold title over up to two lines, star. Ground `#eaf0f3` |
