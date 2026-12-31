@@ -1,0 +1,81 @@
+/// Reads the clipboard without waiting for the app that offers it.
+namespace zonu.board
+
+/// `mac/board.m`
+pub extern service Board {
+    /// Before anything else in main. Returns only if this process isn't one that reads for another.
+    fn serve() = "zonu_board_serve"
+    fn text() -> u64 = "zonu_board_text"
+    fn state(read: u64) -> u32 = "zonu_board_state"
+    fn take(read: u64, mut out: [u8]) -> u64 = "zonu_board_take"
+}
+
+const READING: u32 = 0
+const WHOLE: u32 = 1
+
+pub fn is_reading(read: u64) -> bool needs { Board } { Board.state(read) == READING }
+
+/// What was read, once. None if it took too long or was too much.
+pub fn fetch(read: u64) -> Option<Vec<u8>> needs { Board } {
+    let whole = Board.state(read) == WHOLE
+    let all: Vec<u8> = []
+    all = Vec.filled(Board.take(read, mut all), 0u8)
+    if !all.is_empty() { Board.take(read, mut all) }
+    if whole { .Some(move all) } else { .None }
+}
+
+struct Paste {
+    read: u64
+    into: zonu.PasteInto
+    late: bool = false
+}
+
+/// What was asked of the clipboard and isn't there yet.
+pub struct Desk { pastes: Vec<Paste> = [] }
+
+/// Usually answers at once, so that what is typed next comes after it.
+pub fn Desk.ask(mut d: Desk, mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, move into: zonu.PasteInto) needs { ui.WindowHost, Board } {
+    d.pastes.push(Paste { read: Board.text(), into: move into })
+    d.turn(mut r, mut a)
+}
+
+pub fn Desk.turn(mut d: Desk, mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App) needs { ui.WindowHost, Board } {
+    for p in move std.mem.take(mut d.pastes) {
+        // New to-dos wait until a menu or a question is answered.
+        if is_reading(p.read) || p.into is .Page { .. } && !(a.popup is .None) {
+            let Paste { read, into, .. } = move p
+            d.pastes.push(Paste { read, into: move into, late: true })
+            continue
+        }
+        let text: Option<str> = .None
+        if fetch(p.read) is .Some(all) { text = (try std.text.from_utf8_slice(all)).ok() }
+        let win: zonu.host.Win = if p.into is .Bar { .. } { .Quick } else { .Main }
+        let msg: Option<zonu.Msg> = .None
+        let fits = a.can_paste(p.into)
+        let failed = text.is_none()
+        if fits && move text is .Some(s) { msg = reply(mut r, win, a, p.into, move s) }
+        if failed || p.late && msg.is_none() { win = .Main; msg = .Some(.Trouble { text: a.lang.trouble_paste() }) }
+        if move msg is .Some(m) { let _ = r.send(mut a, win, move m, { mut a, move msg, mut c => a.update(move msg, mut c) }) }
+    }
+}
+
+priv fn reply(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, win: zonu.host.Win, a: zonu.App, into: zonu.PasteInto, move text: str) -> Option<zonu.Msg> needs { ui.WindowHost } {
+    match into {
+        .Page { .. } => .Some(.PasteText { text: move text })
+        .Note { .. } => .Some(.Note { act: .Put { text: move text } })
+        .Field { paste } => {
+            let .Some(slot) = r.find_slot(win) else { return .None }
+            let .Some(w) = r.take_slot(slot) else { return .None }
+            let msg = zonu.detail.paste_at(w.session.scene, a, paste, move text)
+            r.restore_slot(slot, move w)
+            msg
+        }
+        .Bar { into: spot } => {
+            let .Some(slot) = r.find_slot(win) else { return .None }
+            let .Some(w) = r.take_slot(slot) else { return .None }
+            let msg = zonu.quick_view.paste_at(w.session.scene, spot, move text)
+            r.restore_slot(slot, move w)
+            msg
+        }
+    }
+}
