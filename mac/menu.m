@@ -92,7 +92,6 @@ static void name(NSMenuItem *item) {
 
 // Install once after the first window. When a shortcut changes, keep the same items and queue.
 void zonu_menu(const uint8_t *sheet, size_t length) {
-    static ZonuMenu *target;
     NSString *text = [[NSString alloc] initWithBytes:sheet length:length encoding:NSUTF8StringEncoding];
     static __weak NSMenu *installed;
     if (target && installed == NSApp.mainMenu) {
