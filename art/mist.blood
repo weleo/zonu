@@ -1,0 +1,177 @@
+/// Pine mist. Paint density first. Each new wood stands in front of its own bank of fog.
+namespace zonu.scenes
+
+/// R and G hold the 16-bit underpainting until the last pass. No second picture.
+fn mist_density(field: [u8], p: u64) -> f32 {
+    (field[p].to_f32() * 256.0 + field[p + 1].to_f32()) / 65535.0
+}
+
+fn mist_put(mut field: Vec<u8>, p: u64, t: f32) {
+    let v = (unit(t) * 65535.0 + 0.5).to_u32()
+    field[p] = (v >> 8).to_u8()
+    field[p + 1] = (v & 255).to_u8()
+}
+
+/// A vertical brush stroke. Thin sprays at the ends of the branches should vanish at thumbnail size.
+fn mist_stroke(mut field: Vec<u8>, w: u64, band: Band, x: i64, a: f32, b: f32, tone: f32) {
+    if b <= a || x < 0 || x >= w.to_i64() { return }
+    let start = std.num.clamp(a.to_i64(), band.first.to_i64(), band.end.to_i64()).to_u64()
+    let end = std.num.clamp((b + 1.0).to_i64(), band.first.to_i64(), band.end.to_i64()).to_u64()
+    for y in start..end {
+        let p = ((y - band.first) * w + x.to_u64()) * 4
+        let k = unit(std.f32.min(y.to_f32() + 1.0, b) - std.f32.max(y.to_f32(), a))
+        let v = if k == 1.0 { tone } else { glide(mist_density(field, p), tone, k) }
+        mist_put(mut field, p, v)
+    }
+}
+
+/// Each tier has independent droop, reach and sprays on either side of the trunk.
+fn mist_fir(mut field: Vec<u8>, w: u64, band: Band, seed: u32, x: f32, root: f32, size: f32, tone: f32) {
+    let top = root - size
+    if root + size * 0.5 < band.first.to_f32() || top - size * 0.5 >= band.end.to_f32() { return }
+    let bend = size * 0.047 * (hash(seed, 1, 1) - 0.5)
+    let width = size * (0.108 + hash(seed, 1, 2) * 0.074)
+    // Individual tiers only resolve in the nearer trees.
+    if size < 43.0 {
+        let radius = width.to_i64()
+        for col in (0 - radius)..(radius + 1) {
+            let u = std.f32.abs(col.to_f32()) / width
+            let rise = u * (0.76 + hash(seed, col.to_i32(), 1) * 0.45)
+            mist_stroke(mut field, w, band, x.to_i64() + col, top + rise * size, root, tone)
+        }
+        return
+    }
+    let length = (size * 0.002).to_i64()
+    for col in (x.to_i64() - length)..(x.to_i64() + length + 1) {
+        mist_stroke(mut field, w, band, col, top + size * 0.32 * std.f32.abs((col - x.to_i64()).to_f32()), root, tone)
+    }
+    let count = std.num.min(26 + (hash(seed, 1, 3) * 14.0).to_i32(), (size * 0.32).to_i32())
+    for side in 0..2i32 {
+        let s = seed + side.to_u32()
+        let sign: i64 = if side == 0 { -1 } else { 1 }
+        for j in 0..count {
+            let t = (j.to_f32() + 0.15 + hash(s, j, 10) * 0.86) / count.to_f32()
+            let span = width * (0.018 + t * (1.38 - t * 0.35)) * (0.33 + 0.86 * hash(s, j, 11))
+            let drop = hash(s, j, 12) * 0.43 + 0.57 * t - 0.01
+            let depth = (0.009 + 0.052 * t) * size
+            // Skip boughs beyond this strip before generating their individual needles.
+            // u is in [0,1], rag <= 1.35 and the outer fleck reaches 1.41 pixels.
+            let centre = top + t * size
+            if centre + span + 2.1 * depth + 2.0 < band.first.to_f32() ||
+                centre - 0.28 * span - depth - 2.0 > band.end.to_f32() { continue }
+            let start = (x + bend * t * t).to_i64()
+            let light = tone + hash(s, j, 13) * 0.018
+            for col in 0..(span.to_i64() + 1) {
+                let u = col.to_f32() / span
+                let tip = top + t * size + span * (u * drop - u * u * u * 0.26)
+                if tip + 2.1 * depth + 2.0 < band.first.to_f32() || tip - depth - 2.0 > band.end.to_f32() { continue }
+                let stroke = j.to_f32() * 95.0
+                let rag = 0.32 + 0.68 * noise(s + 5, stroke + u * 16.0) + 0.35 * noise(s + 6, stroke + u * 51.0)
+                let fleck = hash(s, j, col.to_i32()) * std.f32.min(size * 0.0009, 0.47) * 3.0
+                let mass = (1.0 - u * 0.88) * rag * depth
+                mist_stroke(mut field, w, band, start + sign * col, tip - mass * 0.59 - fleck, tip + mass * 1.48 + fleck, light)
+            }
+        }
+    }
+}
+
+fn mist_hill(seed: u32, x: f32) -> f32 {
+    (fractal(seed, x * 2.6, 4) - 0.5) * 0.18 + pool((x - 0.58) * 4.0) * 0.065
+}
+
+@derive(Copy)
+struct Wood { seed: u32, foot: f32, tall: f32, shade: f32 }
+
+const WOODS: [Wood; 5] = [
+    Wood { seed: 29, foot: 0.457, tall: 0.036, shade: 0.906 }
+    Wood { seed: 5, foot: 0.556, tall: 0.098, shade: 0.76 }
+    Wood { seed: 16, foot: 0.696, tall: 0.165, shade: 0.50 }
+    Wood { seed: 27, foot: 0.884, tall: 0.236, shade: 0.22 }
+    Wood { seed: 38, foot: 1.049, tall: 0.342, shade: 0.015 }
+]
+
+fn mist_banks(w: u64, h: u64) -> Vec<f32> {
+    let banks = Vec.with_capacity<f32>(w * WOODS.len())
+    for wood in WOODS {
+        for xx in 0..w { banks.push(wood.foot + mist_hill(wood.seed, xx.to_f32() / h.to_f32())) }
+    }
+    banks
+}
+
+fn mist_wood(mut field: Vec<u8>, w: u64, h: u64, band: Band, wood: Wood, banks: [f32]) {
+    let Wood { seed, foot, tall, shade } = wood
+    let fh = h.to_f32()
+    let step = tall * 0.087
+    let count = (w.to_f32() / (step * fh)).to_u64() + 6
+    for n in 0..count {
+        let i = n.to_i32()
+        let x = (n.to_f32() - 3.0 + hash(seed, i, 1)) * step
+        let ground = foot + mist_hill(seed, x)
+        let size = tall * (0.61 + 0.55 * hash(seed, i, 3)) * (0.69 + 0.54 * noise(seed, x * 8.0))
+        let color = shade + (0.97 - shade) * 0.15 * hash(seed, i, 4)
+        mist_fir(mut field, w, band, seed * 5000 + n.to_u32() * 2, x * fh, ground * fh, size * fh, color)
+    }
+    let start = (std.f32.max(0.0, foot - tall - 0.09) * fh).to_u64()
+    // The fog varies slowly. Interpolate two scanlines of vapour, rolling them as we descend.
+    let stride = std.num.max(2u64, h / 200)
+    let cols = w / stride + 2
+    let vapor = Vec.with_capacity<f32>(cols * 2)
+    for _ in 0..(cols * 2) { vapor.push(0.0) }
+    // Reconstruct the two haze samples bracketing the first visible row.
+    let visible = std.num.max(start, band.first)
+    let prior = start + std.num.max(1u64, (visible - start) / stride) * stride - stride
+    for yy in prior..band.end {
+        let y = yy.to_f32() / fh
+        let row = (yy - start) % stride
+        if row == 0 {
+            for i in 0..cols {
+                let x = (i * stride).to_f32() / fh
+                let v = y + stride.to_f32() / fh - x * 0.037
+                let curl = noise2(seed, x * 5.0, v * 19.0) - 0.5
+                let haze = noise2(seed + 1, x * 16.0, v * 45.0 + curl) - 0.5
+                let cloud = curl * 0.64 + haze * 0.32 + (noise2(seed + 2, x * 43.0, v * 95.0 + haze) - 0.5) * 0.15
+                vapor[i] = vapor[cols + i]
+                vapor[cols + i] = cloud
+            }
+        }
+        if yy < visible { continue }
+        let t = row.to_f32() / stride.to_f32()
+        for i in 0..(cols - 1) {
+            let a = glide(vapor[i], vapor[cols + i], t)
+            let b = glide(vapor[i + 1], vapor[cols + i + 1], t)
+            let edge = i * stride
+            for xx in edge..std.num.min(w, edge + stride) {
+                let p = ((yy - band.first) * w + xx) * 4
+                let cloud = glide(a, b, (xx - edge).to_f32() / stride.to_f32())
+                let bank = y - (0.47 * banks[xx] + 0.53 * foot) + tall * (0.42 + cloud * 0.64)
+                let fog = ease(unit(0.48 + bank / (tall * 0.66 + 0.032)))
+                let limit = unit((banks[xx] - y) / tall * 3.5 - 0.36)
+                let color = std.f32.min(mist_density(field, p), shade + (1.0 - shade) * limit)
+                mist_put(mut field, p, glide(color, 0.97 + cloud * 0.21 - tall * 1.15, fog * unit(1.15 - tall * 1.87)))
+            }
+        }
+    }
+}
+
+fn mist(w: u64, h: u64, band: Band, banks: [f32], mut field: Vec<u8>) {
+    for _ in 0..(w * (band.end - band.first) * 4) { field.push(255) }
+    for i in 0..WOODS.len() {
+        mist_wood(mut field, w, h, band, WOODS[i], banks[i * w..(i + 1) * w])
+    }
+    for yy in band.first..band.end {
+        let y = yy.to_f32() / h.to_f32()
+        let sky = linear(ink(0x739597), ink(0xe0e7df), ease(unit(y * 2.2)))
+        for xx in 0..w {
+            let x = xx.to_f32() / h.to_f32()
+            let light = 1.0 / (1.0 + square((x - 0.41) * 3.8) + square((y - 0.315) * 5.9))
+            let air = mix(sky, ink(0xfff7d7), light * 0.72)
+            let p = ((yy - band.first) * w + xx) * 4
+            let t = mist_density(field, p)
+            let c = if t < 0.48 { mix(ink(0x102f30), ink(0x648f86), t / 0.48) } else { mix(ink(0x648f86), air, (t - 0.48) / 0.52) }
+            let g = grain(xx, yy)
+            field[p] = (c.r + g).to_u8()
+            field[p + 1] = (c.g + g).to_u8()
+            field[p + 2] = (c.b + g).to_u8()
+        }
+    }
+}

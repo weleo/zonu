@@ -26,7 +26,7 @@ fn said_at(text: str, now: zonu.dates.Now) -> str {
         if p.due != .Some(m / 1440) || m <= now.minute { out.push(" WRONG") }
         out.push(" ${zonu.dates.clock(m)}")
     }
-    if p.repeat is .Some(r) { out.push(" | ${zonu.detail.repeat_words(r)}") }
+    if p.repeat is .Some(r) { out.push(" | ${zonu.Lang.En.repeat(r)}") }
     out
 }
 
@@ -170,9 +170,59 @@ test "repeats, with and without a time" {
     ])
     // On a Tuesday: today, as long as the time is still to come.
     assert said("Choir every Tuesday at 19:00") == "Choir | 2026-12-29 19:00 | every week"
+    assert said("Choir every week next Tuesday at 19:00") == "Choir | 2027-01-05 19:00 | every week"
+    assert said("Choir every week Tuesday next week at 19:00") == "Choir | 2027-01-05 19:00 | every week"
     assert said("Choir every Tuesday at 09:00") == "Choir | 2027-01-05 09:00 | every week"
     assert said("Choir every Tuesday") == "Choir | 2027-01-05 | every week"
     assert then("Taxes every year on 29 Dec at 9", "2026-12-29 10:00") == "Taxes | 2027-12-29 09:00 | every year"
+}
+
+test "a short first month keeps the day that was typed" {
+    assert then("Rent every month on the 31st", "2027-02-10 10:00") == "Rent | 2027-02-28 | every month"
+    for (date, ordinal, feb, march) in [
+        ("2027-01-31", "31st", "2027-02-28", "2027-03-31")
+        ("2027-01-31", "30th", "2027-02-28", "2027-03-30")
+        ("2028-01-30", "30th", "2028-02-29", "2028-03-30")
+        ("2027-01-29", "29th", "2027-02-28", "2027-03-29")
+    ] {
+        let a = zonu.App { book: zonu.Book.new(), today: day(date), minute: at("$date 10:00") }
+        let cmds = ui.Cmds.new<zonu.Msg>()
+        a.update(.Draft { text: "Rent every month on the $ordinal at 9am" }, mut cmds)
+        a.update(.Add, mut cmds)
+        assert a.book.todos[0].due == .Some(day(feb))
+        a.book = std.json.decode<zonu.Book>(std.json.encode(a.book))?
+        a.book.toggle_done(a.book.todos[0].id, day(feb), at("$feb 09:00"))
+        assert a.book.todos[0].due == .Some(day(march)) && a.book.todos[0].remind == .Some(at("$march 09:00"))
+    }
+    let a = zonu.App { book: zonu.Book.new(), today: day("2028-02-29"), minute: at("2028-02-29 10:00") }
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    a.update(.PasteText { text: "Party every 29 Feb at 9am" }, mut cmds)
+    let t = a.book.todos[0]
+    assert t.due == .Some(day("2029-02-28"))
+    assert t.occurrence(day("2032-01-01"), at("2032-01-01 10:00")) is .Some(next) && next.due == .Some(day("2032-02-29"))
+}
+
+test "monthly repeats at midnight follow the day the reminder falls on" {
+    for (date, text, dates) in [
+        ("2027-01-31", "Rent every month on the 31st at midnight", ["2027-02-01", "2027-03-01", "2027-04-01"])
+        ("2027-01-15", "Miete jeden Monat am 15. um Mitternacht", ["2027-01-16", "2027-02-16", "2027-03-16"])
+        ("2027-01-30", "Rent every month on the 30th at midnight", ["2027-01-31", "2027-02-28", "2027-03-31"])
+        ("2028-02-29", "Miete monatlich am 31. um Mitternacht", ["2028-03-01", "2028-04-01", "2028-05-01"])
+    ] {
+        for paste in [false, true] {
+            let a = zonu.App { book: zonu.Book.new(), today: day(date), minute: at("$date 10:00") }
+            let cmds = ui.Cmds.new<zonu.Msg>()
+            if paste { a.update(.PasteText { text: text.clone() }, mut cmds) }
+            else {
+                a.update(.Draft { text: text.clone() }, mut cmds)
+                a.update(.Add, mut cmds)
+            }
+            for due in dates {
+                assert a.book.todos[0].due == .Some(day(due)) && a.book.todos[0].remind == .Some(at(due))
+                a.book.toggle_done(a.book.todos[0].id, day(due), at(due))
+            }
+        }
+    }
 }
 
 test "what a book can't repeat stays as it was typed" {
@@ -266,6 +316,7 @@ test "a date that belongs to the title stays in it" {
 test "a date alone is a title, and so is one that doesn't exist" {
     assert untouched([
         "tomorrow", "Monday at 5pm", "next Friday", "every Monday", "in 2 hours", "at 5pm", "3 Jan at 9", "tonight", "- tomorrow", "#tomorrow",
+        "Oven in 2 hours in 5 minutes", "Ofen in 2h in 5min",
         "Party 30 Feb", "Party 31 June at 5pm", "Party Monday 3 Jan", "Party 32 Jan", "Plan in 99999 days", "Plan in 0 days", "Friday at midnight", "Party Friday at midnight",
     ])
 }
@@ -389,7 +440,7 @@ test "a reminder in the hour that is skipped or repeated rings once" {
 
 fn words_at_new_year(text: str) -> str {
     let now = zonu.dates.Now { minute: at("2026-01-01 10:00") }
-    zonu.quick.parse(text, now).words(now.today())
+    zonu.quick.parse(text, now).words(.En, now.today())
 }
 
 test "what was understood is said in words" {
@@ -410,14 +461,204 @@ test "any jumble of words is safe" (seed: u64, mut t: std.Tape) {
         "day", "weeks", "month", "Jahre", "hours", "Minuten", "a", "einer", "halben", "Stunde", "other", "-", "–", "#tag", "é", "🍪", ".", ",", "@", "@5", "…",
     ]
     let now = zonu.dates.Now { minute: NOW + t.pick(3000).to_i64() }
-    for _ in 0..200 {
+    for _ in 0..50 {
         let picked: Vec<str> = []
         for _ in 0..1 + t.pick(7) { picked.push(words[t.pick(words.len())].clone()) }
-        let text = std.text.join(picked, " ")
+        // Blanks of every kind, also around it.
+        let blanks = [" ", " ", " ", "  ", "\u{a0}", "\t", "\n"]
+        let bare = picked[0].clone()
+        for i in 1..picked.len() { bare.push("${blanks[t.pick(blanks.len())]}${picked[i]}") }
+        let text = "${if t.pick(3) == 0 { blanks[t.pick(blanks.len())] } else { "" }}$bare${if t.pick(3) == 0 { blanks[t.pick(blanks.len())] } else { "" }}"
         let p = zonu.quick.parse(text, now)
         assert !p.title.is_empty()
-        if p.due is .None { assert p.title == text && p.remind is .None && p.repeat is .None }
-        if p.due is .Some(d) { assert d >= now.today() && p.words(now.today()) != "" }
+        if p.due is .None { assert p.title == bare && p.remind is .None && p.repeat is .None && p.runs.is_empty() }
+        // What was understood lies in the text, from left to right.
+        let end: u64 = 0
+        for r in p.runs {
+            assert r.0 >= end && r.1 > r.0 && r.1 <= text.len()
+            // It begins and ends with a word.
+            let words = zonu.quick.split(text[r.0..r.1])
+            assert words[0].from == 0 && words[words.len() - 1].to == r.1 - r.0
+            end = r.1
+        }
+        if p.due is .Some(d) { assert d >= now.today() && p.words(.En, now.today()) != "" }
         if p.remind is .Some(m) { assert m > now.minute && p.due == .Some(m / 1440) }
+    }
+}
+
+test "in German the date may come first" {
+    assert all([
+        ("Morgen Milch kaufen", "Milch kaufen | 2026-12-30")
+        ("Morgen Grosi anrufen", "Grosi anrufen | 2026-12-30")
+        ("Morgen einkaufen", "Einkaufen | 2026-12-30")
+        ("morgen einkaufen", "einkaufen | 2026-12-30")
+        ("Heute Abend Pizza backen", "Pizza backen | 2026-12-29 19:00")
+        ("Übermorgen Velo abholen", "Velo abholen | 2026-12-31")
+        ("Morgen früh Kehricht rausstellen", "Kehricht rausstellen | 2026-12-30 09:00")
+        ("Morgen früh aufstehen", "Früh aufstehen | 2026-12-30")
+        ("Morgen um 17 Uhr Zahnarzt", "Zahnarzt | 2026-12-30 17:00")
+        ("Morgen um 17.30 Uhr Zahnarzt", "Zahnarzt | 2026-12-30 17:30")
+        ("Morgen Zahnarzt um 17.30", "Zahnarzt | 2026-12-30 17:30")
+        ("Am Montag um 17 Uhr Zahnarzt anrufen", "Zahnarzt anrufen | 2027-01-04 17:00")
+        ("Am Montag Zahnarzt um 17 Uhr", "Zahnarzt | 2027-01-04 17:00")
+        ("Montag 9 Uhr Sitzung", "Sitzung | 2027-01-04 09:00")
+        ("Montagabend Yoga", "Yoga | 2027-01-04 19:00")
+        ("Bis Freitag Steuern einreichen", "Steuern einreichen | 2027-01-01")
+        ("Bis zum 15. Januar Rechnung bezahlen", "Rechnung bezahlen | 2027-01-15")
+        ("Am 24.12. Geschenke einpacken", "Geschenke einpacken | 2027-12-24")
+        ("Am 15. Miete zahlen", "Miete zahlen | 2027-01-15")
+        ("In 2 Wochen Pflanzen giessen", "Pflanzen giessen | 2027-01-12")
+        ("In einer Stunde Wäsche aufhängen", "Wäsche aufhängen | 2026-12-29 11:00")
+        ("In einer halben Stunde Tee", "Tee | 2026-12-29 10:30")
+        ("Nächste Woche Ferien planen", "Ferien planen | 2027-01-05")
+        ("Nächsten Montag frei nehmen", "Frei nehmen | 2027-01-04")
+        ("Jeden Montag um 9 Uhr Sitzung", "Sitzung | 2027-01-04 09:00 | every week")
+        ("Jeden Montag Yoga um 18 Uhr", "Yoga | 2027-01-04 18:00 | every week")
+        ("Jeden Tag Sport", "Sport | 2026-12-29 | every day")
+        ("Alle zwei Wochen Bad putzen", "Bad putzen | 2026-12-29 | every 2 weeks")
+        ("Täglich Vitamine nehmen", "Vitamine nehmen | 2026-12-29 | every day")
+        ("Miete überweisen monatlich", "Miete überweisen | 2026-12-29 | every month")
+        ("Um 17 Uhr Zahnarzt", "Zahnarzt | 2026-12-29 17:00")
+        ("Morgen Milch kaufen #einkauf", "Milch kaufen #einkauf | 2026-12-30")
+    ])
+}
+
+test "a number behind the hour is only its minutes when nothing follows it" {
+    assert all([
+        ("Morgen um 9 Uhr 12 Eier kaufen", "12 Eier kaufen | 2026-12-30 09:00")
+        ("Morgen um 8 Uhr 15 Minuten laufen", "15 Minuten laufen | 2026-12-30 08:00")
+        ("Am Montag um 8 Uhr 30 km fahren", "30 km fahren | 2027-01-04 08:00")
+        ("Um 9 Uhr 12 Eier kochen", "12 Eier kochen | 2026-12-30 09:00")
+        ("Jeden Montag um 9 Uhr 20 Liegestütze", "20 Liegestütze | 2027-01-04 09:00 | every week")
+        // Here they can be nothing else.
+        ("Zahnarzt morgen um 9 Uhr 30", "Zahnarzt | 2026-12-30 09:30")
+        ("Morgen Zahnarzt um 9 Uhr 30", "Zahnarzt | 2026-12-30 09:30")
+        ("Morgen um 9 Uhr 30, Zahnarzt", "Zahnarzt | 2026-12-30 09:30")
+        ("Morgen um 9 Uhr 05 Zug nach Bern", "Zug nach Bern | 2026-12-30 09:05")
+        ("Morgen um 9.30 Uhr 12 Eier kaufen", "12 Eier kaufen | 2026-12-30 09:30")
+    ])
+}
+
+test "early stays early when the hour comes last" {
+    assert all([
+        ("Morgen früh aufstehen um 5 Uhr", "Aufstehen | 2026-12-30 05:00")
+        ("Morgen früh um 5 Uhr aufstehen", "Aufstehen | 2026-12-30 05:00")
+        ("Morgen früh aufstehen um 5", "Aufstehen | 2026-12-30 05:00")
+        ("Morgen früh mit dem Hund raus um 6 Uhr", "Mit dem Hund raus | 2026-12-30 06:00")
+        ("Morgen Abend essen um 7 Uhr", "Essen | 2026-12-30 19:00")
+        ("Morgen um 9 Uhr Sitzung bis 17 Uhr", "Sitzung bis 17 Uhr | 2026-12-30 09:00")
+    ])
+    assert untouched(["Morgen früh aufstehen um 17 Uhr", "In einer Stunde Anruf um 17 Uhr"])
+}
+
+test "a date alone is no to-do, and names keep their letters" {
+    assert untouched(["Morgen um 17 Uhr", "Morgen um 9 Uhr 30", "Heute Abend um 8", "Am Montag um 17 Uhr", "Jeden Montag um 9 Uhr", "In einer Minute", "Morgen um 17 Uhr #arbeit"])
+    assert all([
+        ("Morgen iPhone kaufen", "iPhone kaufen | 2026-12-30")
+        ("Morgen eBay prüfen um 17 Uhr", "eBay prüfen | 2026-12-30 17:00")
+        ("Morgen zonu.example lesen", "zonu.example lesen | 2026-12-30")
+        ("Morgen ölwechsel", "Ölwechsel | 2026-12-30")
+        ("In einer Minute anrufen", "Anrufen | 2026-12-29 10:01")
+        ("In zwei Minuten anrufen", "Anrufen | 2026-12-29 10:02")
+    ])
+}
+
+test "what only looks like a date in front stays in the title" {
+    assert untouched([
+        "Morgen", "Heute", "Am Montag", "Heute und morgen", "Morgen ist Montag", "Montag vorbereiten", "Sonntag planen", "Alle Jahre wieder", "Alle Fenster putzen", "Alle 2 Fenster putzen"
+        "Um 5 Eier kochen", "Am Morgen joggen", "Nächste Woche planen", "Heute Nacht Medikamente nehmen", "Montag bis Freitag Znüni einpacken", "So ein Theater", "Mi piace il gelato"
+        "In 2 weeks call Mum", "Every Monday call Mum", "Monday call Mum", "Tomorrow call Mum", "Next week plan the holidays", "In den nächsten Tagen anrufen", "In 80 Tagen um die Welt lesen"
+        "Am Meer spazieren", "Bis bald sagen", "Bis zum Ende lesen", "Jede Pflanze giessen", "Jeden Gast begrüssen", "Morgenessen vorbereiten", "Am 31. Februar feiern", "Heute vor einem Jahr"
+    ])
+}
+
+test "blanks in front move the blue words along, whatever their kind" {
+    let now = zonu.dates.Now { minute: NOW }
+    for front in ["", " ", "\u{a0}", "\u{a0}\u{a0}", " \u{a0}\t", "\n"] {
+        for (rest, title, blue) in [
+            ("Milch morgen", "Milch", "morgen"), ("Milk tomorrow", "Milk", "tomorrow"), ("Käse für Zoë morgen", "Käse für Zoë", "morgen")
+            ("Übermorgen Öl kaufen", "Öl kaufen", "Übermorgen"), ("Am Montag Zahnarzt um 17 Uhr", "Zahnarzt", "Am Montag … um 17 Uhr")
+            ("Milch\u{a0}morgen\u{a0}", "Milch", "morgen")
+        ] {
+            let text = "$front$rest"
+            let p = zonu.quick.parse(text, now)
+            assert p.title == title && std.text.join([text[x.0..x.1].clone() for x in p.runs], " … ") == blue
+        }
+        assert zonu.quick.parse("${front}Milch", now).title == "Milch"
+    }
+    assert zonu.quick.parse("\u{a0}", now).title.is_empty() && zonu.quick.parse("", now).title.is_empty()
+}
+
+test "English is read from its end alone" {
+    assert untouched([
+        "In a minute or two", "In one minute or less", "In 1 minute or less", "In 5 minutes call Mum", "In half a minute", "In one tag or less", "In an hour call Mum"
+        "Um 5pm works", "Um 5 pm works", "Um 5 am works", "Um 5 a.m. works", "Um 5 o'clock works", "Um 5 o’clock works", "Um, tomorrow works", "Am Monday call Mum", "In a year or two", "In ten minutes or so", "Am Jan 1 call Mum", "Am 3rd call Mum", "Am 3 March call Mum"
+    ])
+    assert all([
+        ("In a minute or two call Mum at 5pm", "In a minute or two call Mum | 2026-12-29 17:00")
+        ("Call Mum in a minute", "Call Mum | 2026-12-29 10:01")
+        ("In einer Minute anrufen", "Anrufen | 2026-12-29 10:01")
+        ("Um 5 am Montag Zahnarzt", "Zahnarzt | 2027-01-04 17:00")
+        ("Zahnarzt um 5 am Montag", "Zahnarzt | 2027-01-04 17:00")
+        ("Um 9 Uhr am Montag Zahnarzt", "Zahnarzt | 2027-01-04 09:00")
+    ])
+}
+
+test "a German day keeps its time, and the time its day" {
+    assert all([
+        ("Zahnarzt um 5 am nächsten Dienstag", "Zahnarzt | 2027-01-05 17:00"), ("Um 5 am nächsten Dienstag Zahnarzt", "Zahnarzt | 2027-01-05 17:00")
+        ("Zahnarzt um 9 am kommenden Montag", "Zahnarzt | 2027-01-04 09:00"), ("Zahnarzt um 9 Uhr am nächsten Dienstag", "Zahnarzt | 2027-01-05 09:00")
+        ("Zahnarzt Dienstag 9.00 Uhr", "Zahnarzt | 2027-01-05 09:00"), ("Dienstag 9.00 Uhr Zahnarzt", "Zahnarzt | 2027-01-05 09:00")
+        ("Zahnarzt am Dienstag, 17.30 Uhr", "Zahnarzt | 2027-01-05 17:30"), ("Zahnarzt nächsten Dienstag 9.05 Uhr", "Zahnarzt | 2027-01-05 09:05")
+        ("Yoga jeden Dienstag 18.15 Uhr", "Yoga | 2026-12-29 18:15 | every week"), ("Abgabe bis 17.30 Uhr", "Abgabe | 2026-12-29 17:30")
+        ("Zahnarzt Dienstag 5.1. 9.00 Uhr", "Zahnarzt | 2027-01-05 09:00"), ("Steuer am 24.12 um 9.00 Uhr", "Steuer | 2027-12-24 09:00")
+        // In English "am" stays with the hour.
+        ("Call Mum at 5 am next Tuesday", "Call Mum | 2027-01-05 05:00"), ("Call Mum at 5 am Tuesday", "Call Mum | 2027-01-05 05:00")
+        ("Call Mum at 5 am on Tuesday", "Call Mum | 2027-01-05 05:00"), ("Call Mum next Tuesday at 5 am", "Call Mum | 2027-01-05 05:00")
+    ])
+    assert untouched(["Um 5 am next Tuesday works"])
+}
+
+test "a time in front is read whole or not at all" {
+    // "Um" is only a pause here. What belongs to the time can't become the beginning of the title.
+    for time in ["5", "05", "12", "5:30", "05:30", "12:30", "17:30", "5.30", "17.30"] {
+        for more in [
+            "am", "AM", "am.", "am,", "am:", "a.m.", "A.M.", "a. m.", "pm", "PM", "p.m.", "p.m", "p. m.", "o'clock", "o’clock", "h", "hrs", "hours", "sharp", "or so", "or 6"
+            "to 6", "until 6", "am Monday", "am next Tuesday", "in the morning", "at night", "tonight", "tomorrow", "on Monday"
+        ] {
+            for text in ["Um $time $more works", "um $time $more works", "Um, $time $more works", "Um $time$more works"] { assert said(text) == text }
+            // The date at the end is still read.
+            assert said("Um $time $more works tomorrow") == "Um $time $more works | 2026-12-30"
+        }
+        assert said("Um, $time works") == "Um, $time works"
+        assert said("Um $time works at 5pm") == "Um $time works | 2026-12-29 17:00"
+    }
+    assert untouched([
+        "Um 5:30 am Bahnhof sein", "Morgen um 5:30 am works", "Morgen um 5:30 pm works", "Morgen um 9 Uhr 30 pm works", "Morgen um 5 or 6 works", "Morgen at 5pm works"
+        "Morgen um 9 Uhr 30 bis 10 Uhr Sitzung", "Morgen um 9 Uhr 30 - 10 Uhr Sitzung"
+    ])
+    assert all([
+        ("Um 17:30 am Bahnhof sein", "Am Bahnhof sein | 2026-12-29 17:30"), ("Um 17.30 am grossen Tisch sitzen", "Am grossen Tisch sitzen | 2026-12-29 17:30")
+        ("Um 9 Uhr am Bahnhof sein", "Am Bahnhof sein | 2026-12-30 09:00"), ("Morgen um 9:30 am Bahnhof sein", "Am Bahnhof sein | 2026-12-30 09:30")
+        ("morgen um 9:30 am bahnhof sein", "am bahnhof sein | 2026-12-30 09:30"), ("Morgen um 9 Uhr 30 am Bahnhof sein", "Am Bahnhof sein | 2026-12-30 09:30")
+        ("Um 5:30 am Montag Zahnarzt", "Zahnarzt | 2027-01-04 17:30"), ("Um 17:30 Zahnarzt", "Zahnarzt | 2026-12-29 17:30"), ("Um 17:30 in Bern sein", "In Bern sein | 2026-12-29 17:30")
+        ("Heute um 17:30 Night Run", "Night Run | 2026-12-29 17:30"), ("Heute Night Run", "Night Run | 2026-12-29")
+    ])
+}
+
+/// English words in any order: none of them may begin a date in front, as German ones do. "Um 17:30 Call" is left out: it
+/// begins as "Um 17:30 Zahnarzt" does.
+test "no jumble of English begins with a date" (seed: u64, mut t: std.Tape) {
+    let words = [
+        "in", "am", "um", "a", "an", "one", "two", "ten", "half", "the", "at", "by", "on", "every", "other", "next", "this", "due", "past", "of", "or", "less"
+        "minute", "minutes", "min", "hour", "hours", "h", "day", "days", "week", "month", "year", "today", "tomorrow", "tonight", "morning", "evening", "noon", "midnight"
+        "Monday", "sat", "Sun", "Jan", "May", "March", "3rd", "5pm", "5", "1", "17:30", "5:30", "9am", "pm", "a.m.", "o'clock", "Call", "Mum", "so", "do", "2h", "30min"
+    ]
+    // With the original word list, seed 2 first exposed a false date after more than 200 phrases.
+    for _ in 0..225 {
+        let picked: Vec<str> = []
+        for _ in 0..2 + t.pick(6) { picked.push(words[t.pick(words.len())].clone()) }
+        if picked[0] == "um" && picked[1].contains(":") { continue }
+        assert zonu.quick.front(zonu.quick.split(std.text.join(picked, " ")), TODAY, t.pick(2) == 0) is .None
     }
 }

@@ -193,11 +193,11 @@ function scale(plot) {
 }
 
 function phases(plot, place) {
-  const steps = []
+  const steps = [], known = run.replay.marks.filter(m => STEPS[m.name])
   let from = 0
-  for (const m of run.replay.marks) {
+  for (const m of known) {
     // Steps too short to see are drawn with the next one.
-    if (m.at - from >= 2 || m === run.replay.marks.at(-1)) { steps.push({ ...m, from }); from = m.at }
+    if (m.at - from >= 2 || m === known.at(-1)) { steps.push({ ...m, from }); from = m.at }
   }
   legend(plot, [['mac', 'macOS starts the program'], ['own', 'Zonu, and macOS on its behalf'], ['wait', 'On the way to the display']])
   const to = nice(from, 50), each = 44

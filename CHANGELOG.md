@@ -11,6 +11,43 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ## [Unreleased]
 
+### Added
+
+- Three new wallpapers, Linen, Graphite and Dusk.
+- Zonu speaks German: menus, settings, messages and the first to-dos. It follows your Mac’s language, or the one you
+  choose for Zonu in System Settings → General → Language & Region.
+- Dates in German may also come first, and repeats have more words: “Morgen Grosi anrufen”, “Jeden Montag Pflanzen
+  giessen”, “Am Montag Zahnarzt um 17 Uhr”.
+- Zonu keeps backups on your Mac. Choose File → Restore from Backup… to bring back your lists and settings.
+  It keeps a copy of what you have now, so you can go back.
+- If your to-do file is damaged, Zonu keeps it aside and offers the latest good automatic backup.
+- VoiceOver can read lists and to-dos, change checkboxes and stars, and tell you when you add, complete or delete a to-do.
+  Use the rotor to jump between lists or text fields.
+- A visible keyboard focus. Tab moves between controls, F6 between areas, and Shift takes you back. Control-Return opens
+  the menu for a to-do, list or folder.
+- Zonu follows Reduce Motion, Increase Contrast and Reduce Transparency as you change them on the Mac.
+
+### Changed
+
+- Alpine dawn, Pine mist, Night lake and Dunes have more detail. The picture stays centred on its subject as you resize the window.
+- Switching to another wallpaper is much faster.
+
+### Removed
+
+- Fernsehturm and Workbench. If you used either wallpaper, Zonu opens on Night lake.
+
+### Fixed
+
+- A reminder in another year shows its time again. The line was too long and lost its end.
+- Monthly repeats return to their usual day after a shorter month.
+- Copying and pasting a list keeps titles like “Report (due 3 Jan)” intact.
+- Long messages at the bottom of the window go on over more lines instead of being cut off, also in a narrow window.
+- “Call Mum - tomorrow” no longer colours the dash in Quick Add, only the date.
+- “Zahnarzt um 5 am nächsten Dienstag” means the afternoon, and “Zahnarzt Dienstag 9.00 Uhr” keeps its Tuesday.
+- Long lists with headings, such as Completed, scroll smoothly down to the last to-do.
+- If your to-dos can’t be saved, Zonu tells you right away and asks before quitting would lose them.
+- A note with a very long run of spaces no longer slows Zonu down.
+
 ## [0.2.0] - 2026-12-30
 
 The first version of Zonu. It needs a Mac with Apple silicon, so an M1 or later.

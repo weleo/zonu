@@ -1,7 +1,7 @@
 # Zonu: the copy
 
 Every text a person meets, ready to paste in Stage B. Texts are in English unless marked. `{like this}` is filled in by the release
-and speed tools, never by hand. **When public** marks words that are only true once the repository can be seen.
+and speed tools, never by hand.
 
 ## How to write it
 
@@ -14,13 +14,25 @@ and speed tools, never by hand. **When public** marks words that are only true o
   rule for animations. It never stands next to a measured time.
 - Nothing about focus as health or getting more done. Quick Add gives you your sentence back, that's all.
 
-| | English | German, for later |
+| | English | German |
 | --- | --- | --- |
 | Headline | Open in no time. | Im Nu offen. |
 | Strapline | A tiny, fast to-do list for the Mac. | |
 | Tagline | Small, fast, and yours. | Klein, schnell und deins. |
 
-German is kept here only. There is no German site or app.
+The app speaks German since the version after 0.2.0; the site doesn't yet. The headline and the tagline stand on the site only, so their German
+waits here.
+
+### German
+
+Every text of the app stands in `core/words.blood`, the English and the German on one line. German is written anew, not translated word for word.
+
+- Swiss Standard German: always **ss**, quotes like «this», a space that doesn't break before "…", 5’000, 17:30.
+- **du**, never "Sie". Short, warm, and how people talk: "Hak das hier ab und hör hin".
+- A to-do is a **To-do**, plural **To-dos**. You **hakst** one **ab**; it's then **erledigt**. A subtask is a **Schritt**, the Inbox the
+  **Eingang**, a star a **Stern**, Quick Add the **Schnelleingabe**. A backup is a **Backup**, and what is kept
+  before a restore is called **Vor dem Wiederherstellen**.
+- Menus and buttons take Apple's own words where it has some: Ablage, Widerrufen, Einsetzen, Einstellungen.
 
 ## Search and link preview
 
@@ -41,7 +53,7 @@ No milliseconds here: the Mac and the method wouldn't be next to them.
 
 ### Top
 
-Navigation: **Zonu** · Features · Speed · Install · Sound. "Speed" is only there when the speed section is.
+Navigation: **Zonu** · Features · Speed · Install · Sound. "Speed" is only there when the speed section is, and not on phones under 386 px.
 
 > # Open in *no time.*
 >
@@ -51,7 +63,7 @@ Navigation: **Zonu** · Features · Speed · Install · Sound. "Speed" is only t
 >
 > The first time, macOS wants one extra step. [See how](#steps)
 >
-> Free · M1 or later, not Intel · macOS 15 or later
+> Free and open source · M1 or later, not Intel · macOS 15 or later
 
 The extra step comes right under the button, before the small print. With a real run for this release, one line follows it:
 
@@ -122,16 +134,17 @@ and whose program is the released one, by checksum and commit. No grey box and n
 >
 > [the chart]
 >
-> Each dot is one launch, and the slow ones are here, too. The bookmark marks the median: half were faster, half were slower.
+> Each dot is one launch, and the slow ones are here, too. The bookmark marks the median: half were faster, half were slower. {failed}
 >
 > **{letter} ms** from a key to the letter on the display
 > **{search} ms** to search 5,000 to-dos as you type
 > **{slow} ms** to open Zonu with 5,000 to-dos
 >
-> Medians of Zonu {version} on a {mac} with macOS {macos}, measured {date}. The dots are {n} warm launches with 100 to-dos: Zonu opened in
-> front and had been open before. An older Mac takes longer. [See every launch, and how we measure](/speed/)
+> Medians of Zonu {version} on a {mac} and macOS {macos}, measured {date}. The dots are {n} warm launches with 100 to-dos: Zonu opened in
+> front and had been open before. We add {allowance} ms to what macOS says, so the times are more likely too long than too short. An older Mac
+> takes longer. [See every launch, and how we measure](/speed/)
 
-{progress} may follow the first sentence, under the rule #8 already has: both versions in the same run, and an interval without zero.
+{failed} is "None of them failed.", or says how many did. {progress} may follow the first sentence, under the rule #8 already has: both versions in the same run, and an interval without zero.
 
 **The chart.** Night lake, cut at the shore. The waterline is the ruler: "You open Zonu" at the left end is 0, "1 second" at the right.
 A tick every 100 ms. One dot per launch of `launch.ready` with 100 to-dos stands on the water at its time; equal times pile up. If a launch took
@@ -167,7 +180,7 @@ Once Zonu is notarised, steps 2 and 3 and the line under the first button go.
 >
 > **Keep it running.** Reminders and Quick Add work while Zonu is running. You can close its window, but ⌘ Q ends them, too.
 >
-> **No updates by itself.** Zonu doesn’t look for new versions. When there is one, you’ll find it in the [changelog](/changelog/).
+> **Getting updates.** Check the [changelog](/changelog/) for new versions, then download them here.
 
 ### How it got its name
 
@@ -185,9 +198,11 @@ In HTML, *im Nu* is `<i lang="de">im Nu</i>`, so that a screen reader says it in
 
 > **zo.nu** · Small, fast, and yours.
 >
-> Made by [Leonard Weise](https://www.leowe.com) · Written in [Blood](https://blood-lang.org) · [Speed] · [Releases] · [Changelog]
+> Made by [Leonard Weise](https://www.leowe.com) · Written in [Blood](https://blood-lang.org) · [Releases](/releases/) · [Changelog](/changelog/) · [RSS](/changelog.xml)
+>
+> [Source](https://github.com/weleo/zonu), under the MIT licence · [Report a bug](https://github.com/weleo/zonu/issues/new?template=bug.yml) · [Suggest an idea](https://github.com/weleo/zonu/issues/new?template=idea.yml)
 
-The address is the signature: Figtree, with the dot in #C6372C on paper. **When public**, add: [Source], under the MIT licence.
+The address is the signature, set in Figtree with the dot in #C6372C on paper.
 
 ## Speed page
 
@@ -210,9 +225,6 @@ The rest of #8's page keeps its words, with the name changed. Measurements of Di
 | Description | The current version of Zonu for the Mac, with its size, requirements and checksum, how to open it the first time, and earlier versions. |
 
 > ## Get Zonu
->
-> This is the version for every day. Zonu doesn’t update itself, so come back here for the next one, or let the
-> [feed](/changelog.xml) tell you.
 
 > ### Zonu Nightly
 >
@@ -228,6 +240,12 @@ as that is switched off.
 
 Changelog: title "What’s new in Zonu: the changelog", heading "What’s new in Zonu", first line "Every change you’d notice, newest version
 first."
+
+> [RSS](/changelog.xml)
+>
+> For release notes, add this link to your feed reader.
+
+Both here and in the footer, the accessible name of the RSS link is “RSS feed for new versions”.
 
 ## Not found
 
@@ -258,6 +276,32 @@ A new book opens in the Inbox with Night lake behind it. No welcome window.
 - It takes the place of "Drag a to-do onto a list on the left to move it", which people find out by themselves.
 
 Lists stay: Groceries (Bread, Coffee beans, Apples), Movies to watch (Paddington 2, Good Bye, Lenin!), Work (Plan the week).
+
+In German:
+
+1. Hak das hier ab und hör hin
+2. Tipp oben «Morgen Grosi anrufen» ein ★
+3. Doppelklick auf ein To-do: für Datum, Schritte oder Notiz *(due today)*
+4. Drück ⌃⌥W in einer anderen App und schreib ein To-do auf
+5. Such dir unten bei «Bild» ein anderes aus
+
+Einkauf (Brot, Kaffeebohnen, Äpfel), Filme für später (Paddington 2, Good Bye, Lenin!), Arbeit (Die Woche planen).
+
+### Scene / Bild
+
+The button and picker use “Scene” in English and «Bild» in German. VoiceOver reads the same names as the tiles.
+
+| English | Deutsch |
+| --- | --- |
+| Alpine dawn | Alpenmorgen |
+| Pine mist | Föhrennebel |
+| Night lake | See bei Nacht |
+| Dunes | Dünen |
+| Linen | Leinen |
+| Graphite | Graphit |
+| Dusk | Abendrot |
+
+Linen, Graphite and Dusk are new wallpaper choices. Fernsehturm and Workbench have been removed. Anyone who used either now sees Night lake.
 
 ### About
 
@@ -306,7 +350,7 @@ In a nightly, "Zonu" in these is "Zonu Nightly".
 > When the bread is bought, tick it off and a bell rings.
 >
 > There are lists and folders, an Inbox, and smart lists for Starred, Today, Week, All and Completed. To-dos have a due date, repeats, a
-> reminder, subtasks, a note, files and comments. Six wallpapers, all drawn by code. Light or dark with the Mac.
+> reminder, subtasks, a note, files and comments. Choose a wallpaper drawn by code. Light or dark with the Mac.
 >
 > Zonu is inspired by Wunderlist 3. It isn't affiliated with Microsoft or Wunderlist and uses none of their code, pictures, sounds or logos.
 > [docs/parity.md](docs/parity.md) records which parts of that design Zonu follows and where it stands.
@@ -324,5 +368,4 @@ Until Zonu has a run of its own, the second sentence is "No numbers are publishe
 ## Not in the copy
 
 - **No contact address.** Bugs and ideas go to GitHub issues, security to GitHub's private report.
-- **"Open source"** and links to the code wait for the day the repository is public. Until then "free" is true and "open source" can't be checked.
 - **No announcement of the new name** on the page beyond the story. Whoever comes from Ding finds it there.

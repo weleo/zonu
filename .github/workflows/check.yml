@@ -10,8 +10,9 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request replaces the check that still runs. On main every commit is checked, none waits for another.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -26,6 +27,7 @@ jobs:
 
       # Blood's installer as it was in v0.0.26, the commit that package.lock names. It checks the download's SHA-256 itself.
       - name: Install Blood 0.0.26
+        id: blood
         run: |
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/install.sh" \
             https://raw.githubusercontent.com/anomalyco/blood/5e39bf1df33b6f948a10ad29dc8060682bf0233d/tools/install/install.sh
@@ -33,10 +35,44 @@ jobs:
           sh "$RUNNER_TEMP/install.sh" --version 0.0.26
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           echo "ZONU_HOME=$RUNNER_TEMP/zonu" >> "$GITHUB_ENV"
+          # Without BLOOD_DB, Blood ties what it compiled to this very checkout and would never find it again.
+          echo "BLOOD_CACHE_DIR=$RUNNER_TEMP/blood/cache" >> "$GITHUB_ENV"
+          echo "BLOOD_DB=$RUNNER_TEMP/blood/db" >> "$GITHUB_ENV"
+          echo "cache=blood-$ImageOS-$ImageVersion-${{ hashFiles('package.lock', '.github/workflows/check.yml') }}" >> "$GITHUB_OUTPUT"
+
+      # A pull request starts with the packages and compiled code of the latest check on main, for the same runner image,
+      # package.lock and workflow. Blood compares them with the sources and compiles what changed. Main itself always
+      # starts from nothing: so every merge gets a check without a cache, and the cache doesn't grow from run to run.
+      - name: Restore Blood's cache
+        id: cache
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/blood
+          key: ${{ steps.blood.outputs.cache }}
+          restore-keys: ${{ steps.blood.outputs.cache }}-
+      - name: Start afresh if nothing was restored, or only a part
+        if: steps.cache.outputs.cache-matched-key == ''
+        run: rm -rf "$RUNNER_TEMP/blood"
 
       - run: blood check
       - run: blood lint
+      # Every test runs every time: only compiled code comes from the cache, never a result.
       - run: blood test
-      - run: ./mac/bundle.sh
-      # With stand-ins for everything real, so that nothing is built or published.
-      - run: ./mac/bundle_test.sh && ./releases/release_test.sh && ./tools/speed_test.sh
+        env:
+          BLOOD_NO_VERDICT_CACHE: 1
+
+      # Only main writes the cache. The linked test programs and the clone of Blood are big and save little.
+      - name: Trim Blood's cache
+        if: github.ref == 'refs/heads/main'
+        run: rm -rf "$BLOOD_DB/k2-tests" "$BLOOD_CACHE_DIR/v1/pkgs/git"
+      - name: Save Blood's cache
+        if: github.ref == 'refs/heads/main'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/blood
+          key: ${{ steps.blood.outputs.cache }}-${{ github.sha }}

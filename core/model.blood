@@ -45,12 +45,20 @@ pub struct File {
 @derive(Copy, Eq, Show, std.Json)
 pub enum Every { Day, Week, Month, Year }
 
+/// Quick Add accepts up to three digits for a repeat interval.
+pub const MAX_REPEAT: u64 = 999
+
 @derive(Copy, Eq, Show, std.Json)
 pub struct Repeat {
     pub every: zonu.Every
     pub n: u64 = 1
     /// Day of the month the series started on, so Jan 31 comes back to the 31st after February.
     pub anchor: u8 = 0
+}
+
+/// The first visible occurrence may already have been shortened by February.
+pub fn Repeat.starting_on(r: zonu.Repeat, day: i64) -> zonu.Repeat {
+    if r.anchor != 0 { r } else { zonu.Repeat { anchor: zonu.dates.day_of_month(day), ..r } }
 }
 
 @derive(Eq, std.Json)
@@ -74,6 +82,8 @@ pub struct Todo {
     pub files: Vec<zonu.File> = []
     /// The next occurrence made when this one was completed, or 0.
     pub next: u64 = 0
+    /// What this one was when completing another made it: its `imprint` then. Empty when nobody knows.
+    pub made: str = ""
 }
 
 /// When a smart list stands in the sidebar. `Auto` hides it while it is empty.
@@ -91,7 +101,7 @@ pub struct Smart {
 
 @derive(Copy, Eq, std.Json)
 pub struct Prefs {
-    pub scene: u64 = 0
+    pub scene: u64 = zonu.scenes.DEFAULT
     /// The bell when a to-do is completed.
     pub sound: bool = true
     /// The sound of a reminder. Not set in files from before it had a switch of its own: then it follows `sound`.
@@ -134,6 +144,7 @@ pub fn Book.fresh_id(mut b: zonu.Book) -> u64 {
 
 /// Repairs a book read from disk so every id is unique and every reference lands somewhere.
 pub fn Book.mend(mut b: zonu.Book) {
+    b.prefs.scene = zonu.scenes.resolve(b.prefs.scene)
     let has_inbox = false
     let top: u64 = INBOX
     for l in b.lists {
@@ -148,15 +159,10 @@ pub fn Book.mend(mut b: zonu.Book) {
         for f in t.files { top = std.num.max(top, f.id) }
     }
     if !has_inbox { zonu.put(mut b.lists, 0, zonu.List { id: INBOX, name: "Inbox" }) }
-    b.next_id = std.num.max(b.next_id, top + 1)
-    let folders = [f.id for f in b.folders]
-    for l in mut b.lists {
-        if l.folder != 0 && !folders.contains(l.folder) { l.folder = 0 }
-    }
-    let lists = [l.id for l in b.lists]
-    for t in mut b.todos {
-        if !lists.contains(t.list) { t.list = INBOX }
-    }
+    // A damaged id must reach the loader without overflowing here.
+    b.next_id = if top == std.u64.MAX { top } else { std.num.max(b.next_id, top + 1) }
+    b.mend_ids()
+    if b.next_id == std.u64.MAX { return }
     b.settle()
 }
 
@@ -239,8 +245,30 @@ pub fn Todo.occurrence(t: zonu.Todo, today: i64, minute: i64) -> Option<zonu.Tod
     copy.comments = []
     copy.next = 0
     for s in mut copy.steps { s.done = false }
+    copy.made = copy.imprint()
     .Some(move copy)
 }
+
+/// A short stand-in for everything a person can change about a to-do, to tell later whether they did.
+/// Whatever field is added later counts, too. Left out are its place in the list and what the app sets
+/// by itself: ids, links, when it was made and whether its reminder went off.
+pub fn Todo.imprint(t: zonu.Todo) -> str {
+    let c = t.clone()
+    c.id = 0
+    c.next = 0
+    c.created = 0
+    c.reminded = false
+    c.made = ""
+    for s in mut c.steps { s.id = 0 }
+    for x in mut c.comments { x.id = 0 }
+    for f in mut c.files { f.id = 0 }
+    let whole = std.enc.hex_32(std.hash.blake3(std.bytes.of_str(std.json.encode(c))))
+    whole[0..32].clone()
+}
+
+/// Whether completing another made this one, and nobody has changed it since. Not so for those made
+/// before this was remembered.
+pub fn Todo.is_as_made(t: zonu.Todo) -> bool { !t.made.is_empty() && t.made == t.imprint() }
 
 /// Sets or clears the due date. A to-do without one can't repeat.
 pub fn Book.set_due(mut b: zonu.Book, id: u64, due: Option<i64>) {
@@ -263,7 +291,7 @@ pub fn Book.set_repeat(mut b: zonu.Book, id: u64, repeat: Option<zonu.Repeat>, t
         .Some(r) => {
             let due = b.todos[i].due ?? today
             b.todos[i].due = .Some(due)
-            b.todos[i].repeat = .Some(zonu.Repeat { anchor: zonu.dates.day_of_month(due), ..r })
+            b.todos[i].repeat = .Some(r.starting_on(due))
         }
     }
 }
@@ -350,6 +378,13 @@ pub struct Was {
     pub what: zonu.Before
 }
 
+/// `next` was the next one of `id` until `id` was reopened.
+@derive(Copy, Eq)
+pub struct Parted {
+    pub id: u64
+    pub next: u64
+}
+
 /// What an action took away or changed, kept so it can be undone. See core/many.blood.
 @derive(Eq)
 pub struct Removed {
@@ -369,6 +404,8 @@ pub struct Removed {
     /// What changed on the ones that stayed.
     pub was: Vec<zonu.Was> = []
     pub file: Option<zonu.LostFile> = .None
+    /// Repeating to-dos that were reopened since. Filled in when this is undone.
+    pub parted: Vec<zonu.Parted> = []
     /// To-dos that were added instead. Undoing takes them away again.
     pub added: Vec<u64> = []
     /// A list that was added, or 0, and the one to show again when it goes.
@@ -380,6 +417,7 @@ pub fn Book.remove_list(mut b: zonu.Book, id: u64) -> Option<zonu.Removed> {
     if id == INBOX { return .None }
     let .Some(at) = b.list_ix(id) else { return .None }
     let r = b.remove_todos([t.id for t in b.todos if t.list == id])
+    if b.lists[at].folder == 0 { r.order = b.top() }
     let .Some(l) = zonu.pull(mut b.lists, at) else { return .None }
     r.label = l.name.clone()
     r.list = .Some(move l)

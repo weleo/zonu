@@ -29,7 +29,10 @@ void zonu_slim_title(const uint8_t *name, size_t length) {
 
 // In full screen it has no toolbar.
 static NSWindow *main_window(void) {
-    for (NSWindow *window in NSApp.windows) if (window.visible && [window.title isEqualToString:main_title]) return window;
+    // Blood pumps events in its own pools. Don't let the windows array keep closed windows alive.
+    @autoreleasepool {
+        for (NSWindow *window in NSApp.windows) if (window.visible && [window.title isEqualToString:main_title]) return window;
+    }
     return nil;
 }
 

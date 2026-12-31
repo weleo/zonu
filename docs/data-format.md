@@ -27,10 +27,10 @@ Written without line breaks; shown here with some, and with one to-do:
     "created": 29700000, "done_at": null,
     "due": 20800, "repeat": { "every": "Week", "n": 1, "anchor": 13 },
     "remind": null, "reminded": false,
-    "note": "", "steps": [], "comments": [], "files": [], "next": 0
+    "note": "", "steps": [], "comments": [], "files": [], "next": 0, "made": ""
   }],
   "order": [2],
-  "prefs": { "scene": 0, "sound": true }
+  "prefs": { "scene": 3, "sound": true }
 }
 ```
 
@@ -38,11 +38,14 @@ Written without line breaks; shown here with some, and with one to-do:
 | --- | --- |
 | `version` | 1. Written, not yet looked at when reading |
 | `next_id` | The next free number. Lists, folders, to-dos, subtasks, comments and files share one row of numbers |
-| `lists` | `folder` is the folder's `id`, or 0. List 1 is the Inbox and always exists |
+| `lists` | `folder` is the folder's `id`, or 0. List 1 is the Inbox and always exists. Its name is set at every start, in the language of the Mac |
 | `folders` | `id`, `name`, and `open` in the sidebar |
 | `todos` | In the order they are shown within each list |
 | `order` | The sidebar from top to bottom: folders, and lists in none of them |
 | `prefs` | The settings. Shortened above |
+
+`prefs.scene` stores a stable wallpaper ID. Dusk is 14. Moving a tile in the picker leaves this number unchanged.
+Missing or unknown IDs and retired choices such as Fernsehturm (0) and Workbench (5) open on Night lake (3).
 
 In a to-do:
 
@@ -56,6 +59,7 @@ In a to-do:
 | `comments` | `id`, `text`, `at` |
 | `files` | `id`, `name`, `path`. Only where the file is, never what is in it |
 | `next` | The next one of a repeating to-do, made when this one was done, or 0 |
+| `made` | Set in a to-do that completing a repeating one made: a fingerprint of what a person can change about it. While it still fits, reopening the one before takes this one away again. Empty in all others and in older files, where the next one stays |
 
 The definition is `Book` in [core/model.blood](../core/model.blood).
 
@@ -74,21 +78,43 @@ reached the disk itself. If saving fails, it says so and keeps trying.
 
 Only one Zonu can use a folder. A second one ends at once.
 
+## Backups on this Mac
+
+Choose **File → Restore from Backup…**. Pick a date, check the number of to-dos and click Restore.
+This brings back lists, to-dos and settings together. If your work isn’t already in a verified copy,
+Zonu saves it as **Before restore** first. To go back, pick that copy or the date you started from.
+You can try several copies without losing the work you started with. Receiving a reminder, opening a
+folder or changing the sidebar, smart list visibility or background doesn’t use another restore slot.
+Editing a to-do, including changing its reminder time, counts as new work.
+The time shown is the local time when the copy was made.
+
+Zonu looks for changes after the window opens and as you work. A separate thread reads the last saved file.
+It makes at most one automatic copy an hour, skips unchanged or empty books and keeps up to twelve.
+When space is needed it saves the newest copy on each of the last seven days with backups and replaces the
+oldest of the rest. It skips slots it can’t read. It keeps up to two more copies from just before restores. Empty lists of to-dos have two
+separate restore slots so they never push out a populated book.
+
+The copies live beside `zonu.json`, in `Backups` for Zonu and `Nightly Backups` in the nightly’s own folder.
+They are local, unencrypted and contain the paths to attachments, never the attachments themselves.
+A lost Mac or a failed disk would take these copies with it. Keep a separate backup of the Mac as well.
+
+Each `copy-*.zonu` holds a BLAKE3 checksum on the first line, then the folder name, slot, sequence number
+and local minute on one line each, then the JSON. The checksum covers everything after the first line.
+A copy has to pass the checksum and open as a book before it is offered. Zonu writes a temporary file,
+flushes and reads it back, renames it in one step and flushes the directory. A restore waits until
+the current state is backed up. A leftover `.copy.part` is never offered as a backup.
+
 ## When the file is damaged
 
-| What is wrong | What Zonu does |
-| --- | --- |
-| There is no file | Starts with a few example to-dos |
-| It can be read but makes no sense | Renames it to `zonu-damaged-….json`, with the current minute as a number, starts afresh and says so |
-| It is there but can't be read, or can't be renamed | Opens empty, says so, and **saves nothing**, so that the file stays as it is |
+If the file’s contents don’t make sense, Zonu puts it aside as `zonu-damaged-….json`, adding a number
+if needed. It offers the newest automatic backup with to-dos first, then the copies from before restores.
+Cancel leaves the original aside and opens an empty Inbox. The File menu still has the other copies.
+If the Mac won’t let Zonu read the file or put it aside safely, Zonu leaves it alone and stops saving.
+A missing file with backups also brings up recovery, so quitting in the
+middle of it is safe. A new folder still starts with examples.
 
-**Don't rely on the renamed file as your only copy.** If a second damaged file is found within the same minute, it takes the same name and
-replaces the first. To rescue your to-dos:
-
-1. Quit Zonu, and don't start it again yet.
-2. Copy `zonu-damaged-….json` to another folder. Leave that copy as it is.
-3. Repair the JSON in a second copy.
-4. Try the repaired one in a [scratch folder](testing.md#a-scratch-folder), as `zonu.json`. Only when everything is there, put it in Zonu's folder.
+To try a repair by hand, quit Zonu and work on a **copy** of the damaged file. Try the repaired
+one as `zonu.json` in a [scratch folder](testing.md#a-scratch-folder) before using it.
 
 ## Out and in as text
 

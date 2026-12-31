@@ -7,7 +7,11 @@
 #                                                               and puts it online
 #   ./releases/release.sh rollback stable vX.Y.Z | nightly VERSION   withdraws that version for the one before it
 #
-#   --dry-run   build: only says what would be built. The others: everything except publishing and recording, in a
+#   ./releases/release.sh refresh  stable | nightly                 renews the signed feed for 60 days
+#   --recovery=/Volumes/NAME   use the offline recovery key to sign
+#   --abandon=VERSION   expressly leave this version unable to verify this feed (repeat for each)
+#   --repair-list=COMMIT   rollback only, confirm the last deployment against this pre-withdrawal commit
+#   --dry-run   build: only says what would be built. The others skip the shell suites, publishing and recording, using a
 #               scratch copy of ~/.zonu-releases that is thrown away
 #
 # Off unless they are set, for an app that Apple has looked at (releases/README.md):
@@ -18,6 +22,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . releases/shared.sh
+. releases/feeds.sh
+. releases/archive.sh
+. releases/assets.sh
 
 site=https://zo.nu
 # A week of nightlies, and every stable version. Vercel takes 100 MB at a time.
@@ -31,17 +38,21 @@ would=
 stop() { if [ -n "$dry" ]; then echo "Would stop: $1"; would=1; else fail "$1"; fi; }
 
 # Nothing is guessed here: a mistyped --dry-run must not become a release.
-dry=; words=()
+dry=; recovery=; repair=; abandon=(); words=()
 for arg in "$@"; do case $arg in
   --dry-run) dry=1 ;;
+  --recovery=/Volumes/?*) recovery=${arg#*=} ;;
+  --abandon=?*) abandon+=("${arg#*=}") ;;
+  --repair-list=?*) [ -z "$repair" ] || usage; repair=${arg#*=} ;;
   -*) echo "There is no $arg." >&2; usage ;;
   *) words+=("$arg") ;;
 esac; done
 does=${words[0]:-}; channel=${words[1]:-}; tag=${words[2]:-}
+[ -z "$repair" ] || [ "$does" = rollback ] || usage
 case "$does $channel ${#words[@]}" in
   "build stable 3" | "verify stable 3" | "publish stable 3" | "rollback stable 3")
     [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$tag isn't a version like v0.2.0." ;;
-  "build nightly 2" | "verify nightly 2" | "publish nightly 2" | "rollback nightly 3") ;;
+  "refresh stable 2" | "refresh nightly 2" | "build nightly 2" | "verify nightly 2" | "publish nightly 2" | "rollback nightly 3") ;;
   "build stable 2" | "verify stable 2" | "publish stable 2" | "rollback stable 2" | "rollback nightly 2")
     fail "Which version? ./releases/release.sh $does $channel $([ "$channel" = stable ] && echo vX.Y.Z || echo VERSION)" ;;
   *) usage ;;
@@ -62,6 +73,13 @@ tidy() {
 }
 trap tidy EXIT
 trap 'exit 130' INT TERM
+
+touch "$trash/abandon"
+for v in ${abandon[@]+"${abandon[@]}"}; do
+  [[ $v =~ ^[0-9]+[.][0-9]+[.][0-9]+(-nightly[.][0-9]+([.][0-9]+)?[+][a-f0-9]+)?$ ]] || fail "Expected --abandon=VERSION."
+  case $does in build|verify) usage ;; esac
+  printf '%s\n' "$v" >> "$trash/abandon"
+done
 
 mkdir -p "$store/builds" "$store/dmg"
 if [ -n "$dry" ]; then
@@ -138,7 +156,7 @@ done_before() {
   else
     last=$(jq -r '[.releases[] | select(.channel == "nightly")][0].commit // empty' "$ZONU_RELEASES_FILE")
     # Recording a release changes the list and nothing else. That's no reason for another nightly.
-    [ -n "$last" ] && git diff --quiet "$last" "$main" -- . ":!$list" || return 0
+    [ -n "$last" ] && git diff --quiet "$last" "$main" -- . ":!$list" ":!releases/updates/*.txt" || return 0
     version=$(jq -r '[.releases[] | select(.channel == "nightly")][0].version' "$ZONU_RELEASES_FILE")
     say "Nothing new on main since Zonu $version."
   fi
@@ -149,20 +167,35 @@ done_before() {
   exit
 }
 
+deploy() {
+  if [ -n "$repair" ]; then set -- "$@" --repair-list "$repair" "$channel" "${tag#v}"; fi
+  ./site/deploy.sh --as-live "$@"
+}
+
 # Recorded isn't online yet, if somebody pulled the plug in between.
 catch_up() {
-  ./site/deploy.sh --as-live --at "$main" ${dry:+--dry-run}
+  deploy --at "$main" ${dry:+--dry-run}
   if [ -z "$dry" ]; then sweep; elif [ -n "$would" ]; then fail "The real one would stop, see above."; fi
 }
 
-# Takes a version from the list, and its image from here or else from the website.
+# Takes a version from the list, and its files from here or a verified download.
 recorded() { # VERSION
   local file url
   build=$trash/recorded; mkdir "$build"
   jq --arg v "$1" '.releases[] | select(.version == $v)' "$ZONU_RELEASES_FILE" > "$build/entry.json"
   commit=$(fact .commit); url=$(fact .url); file=$(file_of)
   if [ -f "$store/dmg/${file##*/}" ]; then cp "$store/dmg/${file##*/}" "$file"
-  else curl -fsS --max-time 300 -o "$file" "$url" || fail "The image of $name $1 is neither in $store/dmg nor at $url."; fi
+  else recover "$file" "$url" "$(fact .sizeBytes)" "$(fact .sha256)" ||
+    fail "The image of $name $1 is neither in $store/dmg nor available online."; fi
+  if [ "$(fact .update)" != null ]; then
+    file=${file%.dmg}.aar
+    if [ -f "$store/dmg/${file##*/}" ]; then cp "$store/dmg/${file##*/}" "$file"
+    else recover "$file" "$(fact .update.url)" "$(fact .update.sizeBytes)" "$(fact .update.sha256)" ||
+      fail "Missing archive."; fi
+    git show "$main:releases/updates/$channel.txt" > "$trash/recorded.txt"
+    release_keys "$ZONU_RELEASES_FILE" "$channel" "$trash/recorded.keys"
+    check_feed "$trash" "$channel" "$trash/recorded.keys" "$trash/recorded.txt" "$ZONU_RELEASES_FILE"
+  fi
 }
 
 # ---- Build ----
@@ -186,6 +219,9 @@ notarise() { # IMAGE
   echo "  Accepted, and the ticket is on the image"
 }
 
+# Nightly versions use the three numbers before -nightly.
+updating() { [ "${ZONU_SIGN:--}" != - ] && [[ $1 != 0.[012].* ]]; }
+
 unsent=
 build() {
   if [ -n "$build" ]; then look; echo "Built already: $(file_of)"; return; fi
@@ -198,6 +234,12 @@ build() {
   file=$image-${version/+/-}.dmg
   echo "$name $version, build $number, from ${commit:0:7}"
   if [ "$does" = build ] && [ -n "$dry" ]; then echo "Dry run: nothing was built."; exit; fi
+  if updating "$version"; then
+    identity_team >/dev/null
+    [ -n "${ZONU_NOTARY:-}" ] || fail "A signed update needs ZONU_NOTARY."
+    git show "$commit:releases/updates/$channel.keys" > "$trash/source.keys" || fail "Missing $channel update keys."
+    verifier "$trash" keys "$trash/source.keys"
+  fi
   # Nobody else gets this number, whatever becomes of this build.
   echo "$number" > "$store/build"
 
@@ -205,9 +247,8 @@ build() {
   # other is built, and without both there is no release.
   local jobs=() job bad=
   mkdir "$src" "$trash/checked"
-  git archive "$commit" | tar -x -C "$src"
-  git archive "$commit" | tar -x -C "$trash/checked"
-  (cd "$src" && ZONU_VERSION=$version ZONU_COMMIT=$commit ZONU_BUILD=$number ./mac/bundle.sh "$channel") > "$trash/build.log" 2>&1 9>&- & jobs+=("build:$!")
+  unpack "$commit" "$src" && unpack "$commit" "$trash/checked" || fail "Nothing was built."
+  (cd "$src" && { [ -z "$dry" ] || unset ZONU_NOTARY; } && ZONU_VERSION=$version ZONU_COMMIT=$commit ZONU_BUILD=$number ./mac/bundle.sh "$channel") > "$trash/build.log" 2>&1 9>&- & jobs+=("build:$!")
   (cd "$trash/checked" && blood check) > "$trash/check.log" 2>&1 9>&- & jobs+=("check:$!")
   (cd "$trash/checked" && blood lint && grep -q '^ok: 0 lint findings' "$trash/lint.log") > "$trash/lint.log" 2>&1 9>&- & jobs+=("lint:$!")
   (cd "$trash/checked" && blood test) > "$trash/test.log" 2>&1 9>&- & jobs+=("test:$!")
@@ -220,7 +261,7 @@ build() {
   # The notes are written by hand in CHANGELOG.md. A nightly has those of what comes next, if there are any.
   local notes='{"added":[],"changed":[],"fixed":[],"removed":[],"deprecated":[],"security":[]}'
   local part=unreleased; [ "$channel" = nightly ] || part=$version
-  if [ -f "$src/CHANGELOG.md" ] && (cd "$src" && blood run zonu.changelog.main -- notes "$part") > "$trash/notes"; then
+  if [ -f "$src/CHANGELOG.md" ] && (cd "$src" && blood run zonu.changelog.main -- notes "$part" 9>&-) > "$trash/notes"; then
     notes=$(cat "$trash/notes")
   elif [ "$channel" = stable ]; then fail "CHANGELOG.md at $tag has no notes for $version."
   else echo "No notes for this nightly."; fi
@@ -241,6 +282,11 @@ build() {
     --argjson size "$(stat -f %z "$build.part/$file")" --arg sum "$(sum_of "$build.part/$file")" --argjson notes "$notes" \
     '{version: $version, channel: $channel, date: null, commit: $commit, tag: (if $tag == "" then null else $tag end), build: $build,
       minMacOS: $min, arch: "arm64", url: $url, sizeBytes: $size, sha256: $sum, notes: $notes, benchmarks: null, yanked: false}' > "$build.part/entry.json"
+  if updating "$version"; then
+    pack_update "$src/build/$name.app" "$build.part/${file%.dmg}.aar"
+    jq --slurpfile a "$trash/update.json" '.update = $a[0]' "$build.part/entry.json" > "$trash/updated"
+    mv "$trash/updated" "$build.part/entry.json"
+  fi
   rm -rf "$build"; mv "$build.part" "$build"
   say "Built in $((SECONDS - began)) s: $build/$file"
   look
@@ -255,7 +301,7 @@ is() { [ "$2" = "$3" ] || fail "$1 is \"$2\" and should be \"$3\"."; echo "  $1:
 launch() {
   local log=$1 tenths=${ZONU_LAUNCH:-60}; shift
   local rules="(version 1)(allow default)(deny file-read-data file-write* (subpath \"$HOME/Library/Application Support/Zonu\"))"
-  env "$@" sandbox-exec -p "$rules" "$app/Contents/MacOS/$program" > "$log" 2>&1 & started=$!
+  env "$@" sandbox-exec -p "$rules" "$app/Contents/MacOS/$program" > "$log" 2>&1 9>&- & started=$!
   for ((i = 0; i < tenths; i++)); do kill -0 "$started" 2>/dev/null || break; sleep 0.1; done
   if kill -0 "$started" 2>/dev/null; then
     kill "$started"; wait "$started" 2>/dev/null || true; started=; return 0
@@ -297,7 +343,7 @@ look() {
   [ "$(readlink "$mounted/Applications")" = /Applications ] || fail "The image has no link to Applications."
   codesign --verify --strict --deep "$app" || fail "The signature doesn't fit the app."
   if [ -n "$unsent" ]; then echo "  Not seen by Apple, because this is a dry run"
-  elif [ -n "${ZONU_NOTARY:-}" ] || [ -f "$build/notarised" ]; then seen_by_apple "$file"; fi
+  elif [ -n "${ZONU_NOTARY:-}" ] || [ -f "$build/notarised" ] || [ "$(fact .update)" != null ]; then seen_by_apple "$file"; fi
   plist() { plutil -extract "$1" raw "$app/Contents/Info.plist"; }
   want_id=nu.zo.app; [ "$channel" = stable ] || want_id=nu.zo.app.nightly
   is Identifier "$(plist CFBundleIdentifier)" "$want_id"
@@ -312,6 +358,18 @@ look() {
   program=$(plist CFBundleExecutable)
   is Processor "$(lipo -archs "$app/Contents/MacOS/$program")" arm64
   is "Built for macOS" "$(vtool -show-build "$app/Contents/MacOS/$program" | awk '$1 == "minos" { print $2 }')" "$(fact .minMacOS)"
+  if [ "$(fact .update)" != null ]; then
+    if [ "$build" != "$trash/recorded" ]; then
+      updating "$(fact .version)" && [ -n "${ZONU_NOTARY:-}" ] || fail "A signed update needs Developer ID and notarisation."
+      [ -n "$unsent" ] || [ -f "$build/notarised" ] || fail "Missing notarisation record."
+    fi
+    check_archive "$file"
+  elif [ "$build" != "$trash/recorded" ] && updating "$(fact .version)"; then
+    fail "This build lacks the required update archive."
+  elif plutil -extract ZonuUpdateKey raw "$app/Contents/Info.plist" >/dev/null 2>&1 ||
+       [ -n "$(find "$app" -name 'libzonu-update*.dylib' -print -quit)" ]; then
+    fail "Updater in a manual-only release."
+  fi
 }
 
 verify() {
@@ -350,8 +408,13 @@ verify() {
 # Records the list on GitHub's main and then makes the website what it says. In this order, whatever is cut off or
 # fails in between can always be finished: the website is only behind, and what is online is never without a record.
 out() { # MESSAGE
-  local blob record
-  # A commit on top of main, made without touching this folder.
+  local blob record trial=()
+  if has_updates "$ZONU_RELEASES_FILE" "$channel"; then
+    plan_feed
+    trial=(--trial "$channel" "$trash")
+  elif [ -s "$trash/abandon" ]; then fail "No signed release to abandon."
+  elif [ "$does" = refresh ]; then fail "There is no $channel feed to refresh."; fi
+  # A rehearsal commit on top of main, made without touching this folder.
   blob=$(git hash-object -w "$ZONU_RELEASES_FILE")
   export GIT_INDEX_FILE=$trash/index
   git read-tree "$main"
@@ -361,18 +424,32 @@ out() { # MESSAGE
   git diff --stat "$main" "$record"
 
   say "Rehearse"
-  if ! ./site/deploy.sh --as-live --at "$record" --dry-run; then [ -n "$dry" ] || fail "Nothing was published."; would=1; fi
+  if ! deploy --at "$record" --dry-run ${trial[@]+"${trial[@]}"}; then [ -n "$dry" ] || fail "Nothing was published."; would=1; fi
   if [ -n "$dry" ]; then
     [ -z "$would" ] || fail "The real one would stop, see above."
     exit 0
   fi
 
+  if [ -f "$trash/payload" ]; then
+    sign_feed
+    export GIT_INDEX_FILE=$trash/index
+    blob=$(git hash-object -w "$trash/feed")
+    git update-index --add --cacheinfo "100644,$blob,releases/updates/$channel.txt"
+    # Scope exceptions to the one signed record, including retries of that deployment.
+    { printf '%s\n\n' "$1"; sed "s/^/Zonu-Abandon-$channel: /" "$trash/abandon"; } > "$trash/message"
+    record=$(git commit-tree "$(git write-tree)" -p "$main" -F "$trash/message")
+    unset GIT_INDEX_FILE
+  fi
+  if [ "$does" = publish ]; then
+    save_assets "$trash/entry.json" "$store/dmg" "$trash" || fail "Could not verify the GitHub copies. Nothing was recorded."
+  fi
   say "$1"
   # GitHub only takes it if main is still where it was.
+  check_lock
   git push -q origin "$record:refs/heads/main" || echo "GitHub reports a failure. Looking at main there:" >&2
   git fetch -q origin main || fail "Can't see whether GitHub's main has it. Run this again."
   git merge-base --is-ancestor "$record" origin/main || fail "It isn't on GitHub's main. Nothing was published. Did somebody push meanwhile? Then run this again."
-  ./site/deploy.sh --as-live --at "$record" || fail "Recorded, but not online yet. Run this again, or ./site/deploy.sh."
+  deploy --at "$record" || fail "Recorded, but not online yet. Run this again, or ./site/deploy.sh."
   sweep
   echo "$1: recorded on GitHub's main, and online."
 }
@@ -385,8 +462,8 @@ sweep() {
   for entry in "$store"/builds/*/entry.json; do
     if [ -f "$entry" ] && [ "$(jq .build "$entry")" -le "$last" ]; then rm -rf "$(dirname "$entry")"; fi
   done
-  for file in "$store"/dmg/Zonu-Nightly-*.dmg; do
-    if [ -f "$file" ] && ! jq -e --arg f "/${file##*/}" 'any(.releases[]; .url | endswith($f))' "$ZONU_RELEASES_FILE" > /dev/null; then rm "$file"; fi
+  for file in "$store"/dmg/Zonu-Nightly-*.{dmg,aar}; do
+    if [ -f "$file" ] && ! jq -e --arg f "/${file##*/}" 'any(.releases[]; (.url | endswith($f)) or ((.update.url // "" ) | endswith($f)))' "$ZONU_RELEASES_FILE" > /dev/null; then rm "$file"; fi
   done
 }
 
@@ -398,11 +475,22 @@ case $does in
     done_before; choose; [ -n "$build" ] || fail "Not built yet: ./releases/release.sh build $channel${tag:+ $tag}"
     verify ;;
   publish)
-    ready; done_before; choose; build; verify
+    ready
+    # An interrupted publish can go online in done_before, even without another build.
+    if [ "$channel" = stable ] && [ -z "$dry" ]; then
+      say "Test the bundle and release scripts"
+      ./mac/bundle_test.sh 9>&- || fail "Bundle tests failed. Nothing was published."
+      ./releases/release_test.sh 9>&- || fail "Release trials failed. Nothing was published."
+    fi
+    done_before; choose; build; verify
     listed || fail "Nothing was published."
     # Before it's recorded, so that a record without its image can't be. Nothing recorded has this name, see done_before.
     cp "$(file_of)" "$store/dmg/"
+    if [ "$(fact .update)" != null ]; then file=$(file_of); cp "${file%.dmg}.aar" "$store/dmg/"; fi
     out "Publish $name $(fact .version)" ;;
+  refresh)
+    ready
+    out "Refresh the $name update feed" ;;
   rollback)
     ready
     version=${tag#v}

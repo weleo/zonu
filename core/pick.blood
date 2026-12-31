@@ -28,6 +28,38 @@ pub fn App.targets(a: zonu.App) -> Vec<u64> {
     ids
 }
 
+/// The same in the order of the book, for the menu bar, which asks after every turn. This goes through all
+/// to-dos once, but finds out only for the picked ones whether they are on the page, and puts nothing in
+/// the order of the page. Only for when `popup` is `.None`.
+pub fn App.targets_by_book(a: zonu.App) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    if !a.picked.is_empty() {
+        let these = zonu.set_of(a.picked)
+        let lingering = zonu.set_of(a.lingering)
+        let q = zonu.search.read(a.query)
+        let room = std.bytes.Bytes.with_capacity(1024)
+        for t in a.book.todos {
+            if !these.contains(t.id) { continue }
+            let open = t.is_open(lingering)
+            let here = if a.query.is_empty() { a.on_page(t, open) } else { zonu.search.look(a, q, t, open, mut room) is .Some(_) }
+            if here { ids.push(t.id) }
+        }
+    }
+    if ids.is_empty() && a.open != 0 { return [a.open] }
+    ids
+}
+
+/// Whether `t` has a row on the page, when nothing is searched. `App.visible` lists them all.
+priv fn App.on_page(a: zonu.App, t: zonu.Todo, open: bool) -> bool {
+    match a.place {
+        .List { id } => t.list == id && (a.show_done || open)
+        .Done => t.is_done()
+        .Week => open && a.here(t)
+        // These go by list.
+        _ => open && a.here(t) && a.book.list_ix(t.list) is .Some(_)
+    }
+}
+
 /// Those of `ids` that are on screen, from top to bottom.
 priv fn App.in_order(a: zonu.App, ids: [u64]) -> Vec<u64> {
     if ids.len == 0 { return [] }
@@ -60,6 +92,13 @@ pub fn App.shared_list(a: zonu.App, ids: [u64]) -> u64 {
 }
 
 // ---- Picking ----
+
+/// A range belongs to the list or search it began in.
+fn App.clear_picks(mut a: zonu.App) {
+    a.picked = []
+    a.cursor = 0
+    a.anchor = 0
+}
 
 pub fn App.pick(mut a: zonu.App, id: u64, how: zonu.How) {
     let rows = a.visible()
@@ -109,12 +148,20 @@ pub fn App.pick_all(mut a: zonu.App) {
 /// Goes one row up or down and picks that one, or with `.Range` all from the anchor to it.
 /// The keyboard goes along, so that Return opens it.
 pub fn App.walk(mut a: zonu.App, down: bool, how: zonu.How, mut cmds: ui.Cmds<zonu.Msg>) {
+    a.walk_from(0, down, how, mut cmds)
+}
+
+pub fn App.walk_from(mut a: zonu.App, id: u64, down: bool, how: zonu.How, mut cmds: ui.Cmds<zonu.Msg>) {
     let rows = a.visible()
     if rows.is_empty() { return }
     let last = rows.len() - 1
+    if id != 0 && id != a.cursor {
+        a.cursor = id
+        if a.picked.is_empty() { a.anchor = id }
+    }
     let at = rows.find_index({ x => x == a.cursor })
     // The picked one went away, and the one at the cursor took its place.
-    let resting = at is .Some(_) && a.picked.is_empty() && a.open != a.cursor
+    let resting = id == 0 && at is .Some(_) && a.picked.is_empty() && a.open != a.cursor
     let to = match if at is .Some(_) { at } else { rows.find_index({ x => x == a.open }) } {
         .Some(i) if resting => i
         .Some(i) => if down { std.num.min(i + 1, last) } else if i == 0 { 0 } else { i - 1 }
@@ -123,10 +170,28 @@ pub fn App.walk(mut a: zonu.App, down: bool, how: zonu.How, mut cmds: ui.Cmds<zo
     a.pick(rows[to], how)
     if a.open != 0 && a.open != rows[to] { a.show(rows[to]) }
     a.reveal_row = rows[to]
-    // The keyboard can only go to a row that is drawn, and one far away isn't yet.
-    let y = to.to_f32() * zonu.ROW_STEP
-    if std.f32.abs(y - a.scrolled) > 800.0 { a.scrolled = y }
+    // The cursor keeps this row drawn until the window brings it into view.
     cmds.focus(a.row_id(rows[to]))
+}
+
+/// Whether `msg` leaves the rows on screen and the picks as they are, so `App.update` needn't go through all
+/// to-dos to compare them. These come with every letter typed and every move of the pointer. What isn't
+/// listed here is taken to change something.
+pub fn App.keeps_rows(a: zonu.App, msg: zonu.Msg) -> bool {
+    // A new day can take rows away by itself.
+    if a.picks_day != a.today { return false }
+    match msg {
+        .Draft { .. } | .DraftStar | .AddFocus { .. } | .TagWalk { .. } | .SearchFocus { .. } => true
+        .StepDraft { .. } | .CommentDraft { .. } | .CommentFocus { .. } | .Naming { .. } | .ListNewFolder { .. } => true
+        .DragMove { .. } | .DetailScroll { .. } | .Still | .Creep => true
+        // A search looks into titles, notes and subtasks.
+        .Title { .. } | .Note { .. } | .StepText { .. } => a.query.is_empty()
+        .Bar { act } => match act {
+            .Ready | .Held { .. } | .Find { .. } | .Text { .. } | .Star | .Drop { .. } | .Step { .. } | .Roll { .. } => true
+            _ => false
+        }
+        _ => false
+    }
 }
 
 /// Lets go of what is no longer on screen. `before` is what was there before the last message.
@@ -158,11 +223,13 @@ pub fn App.act(mut a: zonu.App, ids: [u64], what: zonu.Act, mut cmds: ui.Cmds<zo
         .Done => {
             let on = a.will_complete(ids)
             let r = a.book.set_done(ids, on, a.today, a.minute)
+            // What the toast takes back later has to know where a series goes on by now.
+            if !on { a.parted.append_move(r.partings()) }
             let these = [w.id for w in r.was]
             let changed = zonu.set_of(these)
             a.lingering.retain { x => !changed.contains(x) }
             if !on { ring = .Reopened }
-            said = "${if on { "Completed" } else { "Reopened" }} ${zonu.how_many(these.len())}"
+            said = if on { a.lang.said_done(these.len()) } else { a.lang.said_reopened(these.len()) }
             if on && !these.is_empty() {
                 a.lingering.append_copy(these)
                 let pause = std.time.millis(180)
@@ -179,21 +246,21 @@ pub fn App.act(mut a: zonu.App, ids: [u64], what: zonu.Act, mut cmds: ui.Cmds<zo
                 a.rising.append_copy(up)
                 cmds.after(std.time.millis(140), .Risen { ids: move up })
             }
-            said = "${if on { "Starred" } else { "Removed the star from" }} ${zonu.how_many(r.was.len())}"
+            said = if on { a.lang.said_starred(r.was.len()) } else { a.lang.said_unstarred(r.was.len()) }
             r
         }
         .Delete => {
             let r = a.book.remove_todos(ids)
             ring = .Removed
-            said = if r.todos.len() == 1 { "Deleted “${r.label}”" } else { "Deleted ${r.label}" }
+            said = if r.todos.len() == 1 { a.lang.said_deleted(r.label) } else { a.lang.said_deleted_many(r.todos.len()) }
             r
         }
         .Due { day } => {
             let r = a.book.set_all_due(ids, day)
             ring = .Placed
             said = match day {
-                .Some(d) => "${zonu.how_many(ids.len)} are now due ${when(d, a.today)}"
-                .None => "Removed the due date from ${zonu.how_many(r.was.len())}"
+                .Some(d) => a.lang.said_due(ids.len, zonu.dates.within(a.lang, d, a.today), zonu.dates.is_near(d, a.today))
+                .None => a.lang.said_no_due(r.was.len())
             }
             if ids.any({ id => id == a.open }) {
                 if day is .Some(d) { a.month = zonu.dates.first_of_month(d) }
@@ -205,15 +272,11 @@ pub fn App.act(mut a: zonu.App, ids: [u64], what: zonu.Act, mut cmds: ui.Cmds<zo
             a.drag = .None
             let r = a.book.move_all_to_list(ids, list)
             ring = .Placed
-            said = "Moved ${zonu.how_many(r.was.len())} to “${a.book.list_name(list)}”"
+            said = a.lang.said_moved_to(r.was.len(), a.book.list_name(list))
             r
         }
     }
     a.did(ids.len, what is .Delete, ring, move said, move undo, mut cmds)
-}
-
-priv fn when(day: i64, today: i64) -> str {
-    if day == today { "today" } else if day == today + 1 { "tomorrow" } else { "on ${zonu.dates.short(day, today)}" }
 }
 
 /// Says what was done to `n` to-dos. A change to a single one shows for itself, unless it is gone.
@@ -221,8 +284,18 @@ priv fn App.did(mut a: zonu.App, n: u64, gone: bool, ring: zonu.Ring, move said:
     if undo.is_empty() { return }
     a.hear(ring)
     a.dirty = true
-    if n > 1 || gone { a.say(move said, .Some(move undo), mut cmds) }
+    if n > 1 || gone { return a.say(move said, .Some(move undo), mut cmds) }
+    if a.ax && (ring is .Done || ring is .Reopened) { a.speech = move said }
+    // What bringing back a repeating one does to its series doesn't show, so ⌘Z takes that back.
+    if ring is .Reopened && undo.was.any({ w => w.what is .Done { next, repeat, .. } && (next != 0 || repeat is .Some(_)) }) {
+        a.seq += 1
+        a.quiet = .Some(zonu.Toast { text: "", seq: a.seq, undo: .Some(move undo) })
+        cmds.after(zonu.UNDO_TIME, .ToastGone { seq: a.seq })
+    }
 }
+
+/// Whether ⌘Z has something to take back.
+pub fn App.can_undo(a: zonu.App) -> bool { a.quiet is .Some(_) || a.toast is .Some(t) && t.undo is .Some(_) }
 
 // ---- Dragging them ----
 
@@ -270,25 +343,21 @@ pub fn App.arranged(a: zonu.App, ids: Vec<u64>) -> Vec<u64> {
     out
 }
 
-/// Where a drag by `dy` would land: the to-do to stand in front of, 0 for the end, or `id` itself
-/// when nothing moves.
-pub fn App.drop_before(a: zonu.App, id: u64, dy: f32) -> u64 {
+/// The open rows being dragged and the row to stand before, 0 for the end.
+/// Completed rows have an order of their own.
+pub fn App.drop_plan(a: zonu.App, id: u64, dy: f32) -> Option<(Vec<u64>, u64)> {
     let rows = a.sections()
-    if rows.is_empty() { return id }
-    let .Some(plan) = a.landing(rows[0].ids, id, dy) else { return id }
-    if plan.2 < plan.1.len() { plan.1[plan.2] } else { 0 }
+    if rows.is_empty() { return .None }
+    let (block, rest, at) = a.landing(rows[0].ids, id, dy)?
+    .Some((move block, if at < rest.len() { rest[at] } else { 0 }))
 }
 
 /// Lets the dragged rows go: over `list` of the sidebar, or `dy` further down in their own.
 pub fn App.drop(mut a: zonu.App, id: u64, list: u64, dy: f32, mut cmds: ui.Cmds<zonu.Msg>) {
     a.drag = .None
-    let ids = a.along(id)
-    if list != 0 { return a.act(ids, .Move { list }, mut cmds) }
+    if list != 0 { return a.act(a.along(id), .Move { list }, mut cmds) }
     if !a.can_reorder() { return }
-    let before = a.drop_before(id, dy)
-    if before == id { return }
-    // Completed ones have an order of their own.
-    let open = [x for x in ids if a.book.todo_ix(x) is .Some(i) && a.is_open(a.book.todos[i])]
+    let .Some((open, before)) = a.drop_plan(id, dy) else { return }
     let undo = a.book.move_all_before(open, before)
-    a.did(open.len(), false, .Placed, "Moved ${zonu.how_many(open.len())}", move undo, mut cmds)
+    a.did(open.len(), false, .Placed, a.lang.said_moved(open.len()), move undo, mut cmds)
 }
