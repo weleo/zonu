@@ -28,6 +28,20 @@ test "undo regression keeps the snooze on undoing only a reminder change" {
     assert !a.book.todos[0].reminded && a.alarms([]).next.len() == 1
 }
 
+test "undo regression an unchanged reminder must not undo the preceding star under its name" {
+    let a = zonu.random.app(zonu.Book.new())
+    a.book.add(zonu.Todo { id: 0, list: 1, title: "Call", remind: .Some(NOW + 15) })
+    send(mut a, .Star { id: 2 })
+    send(mut a, .Open { id: 2 })
+    send(mut a, .Panel { to: .Remind })
+    send(mut a, .RemindStep { later: true })
+    send(mut a, .RemindStep { later: false })
+    assert a.book.todos[0].remind == .Some(NOW + 15)
+    let label = a.past.next(false)
+    back(mut a)
+    assert label != .Some(.Reminder) || a.book.todos[0].starred
+}
+
 test "undo regression snooze changed back to the original minute can still be undone" {
     let a = alarm()
     send(mut a, .Open { id: 2 })
@@ -35,6 +49,15 @@ test "undo regression snooze changed back to the original minute can still be un
     assert a.put_off.is_empty()
     back(mut a)
     assert a.book.todos[0].alarm_time(a.put_off) == .Some(NOW + 15)
+}
+
+test "undo regression unannounced changes to other records during a title visit are not discarded" {
+    let a = small()
+    send(mut a, .Open { id: 2 })
+    type_run(mut a, 0)
+    a.book.todos[1].title = "independent change"
+    back(mut a)
+    assert a.book.todos[1].title == "independent change"
 }
 
 test "undo regression a snooze ends with the to-do that is completed, and comes back with it" {
@@ -51,4 +74,51 @@ test "undo regression a snooze ends with the to-do that is completed, and comes 
         redo(mut a)
         assert a.put_off.is_empty()
     }
+}
+
+test "undo regression what is typed and erased again is no step, whatever came before it" {
+    let a = small()
+    send(mut a, .Star { id: 2 })
+    send(mut a, .Star { id: 3 })
+    back(mut a)
+    send(mut a, .Open { id: 2 })
+    let end = a.title.field.value.len()
+    send(mut a, .Title { act: .Change { change: zonu.title.Change { op: .Type, anchor: end, caret: end, text: "x" } } })
+    assert a.past.next(false) == .Some(.Title) && !a.can_redo()
+    send(mut a, .Title { act: .Change { change: zonu.title.Change { op: .Backspace, anchor: end + 1, caret: end + 1 } } })
+    // The caret is still in the title. The menu goes on with what is really next, both ways.
+    assert a.past.next(false) == .Some(.Star) && a.past.next(true) == .Some(.Star)
+    redo(mut a)
+    assert a.book.todos[1].starred && !a.can_redo()
+    back(mut a)
+    back(mut a)
+    assert !a.book.todos[0].starred && !a.can_undo()
+}
+
+test "undo regression changes beside a run are a step of their own, before the one of the run" {
+    let a = alarm()
+    a.book.add(zonu.Todo { id: 0, list: 1, title: "Tea" })
+    a.past.clear()
+    let before = a.book.clone()
+    send(mut a, .Open { id: 2 })
+    send(mut a, .Remind { at: .Some(NOW + 40) })
+    send(mut a, .Panel { to: .Remind })
+    send(mut a, .RemindStep { later: true })
+    // The same to-do, another one and one that is new.
+    let i = a.book.todo_ix(2) ?? 9
+    a.book.todos[i].note = "note"
+    a.book.todos[1 - i].title = "Coffee"
+    a.book.add(zonu.Todo { id: 0, list: 1, title: "Late" })
+    let after = a.book.clone()
+    send(mut a, .Close)
+    assert a.book.same(after) && a.past.len() == 3
+    back(mut a)
+    let k = a.book.todo_ix(2) ?? 9
+    assert a.book.todos.len() == 3 && a.book.todos[k].note == "note" && a.book.todos[k].remind == .Some(NOW + 40)
+    back(mut a)
+    assert a.book.todos.len() == 2 && a.book.todos[a.book.todo_ix(2) ?? 9].note == ""
+    back(mut a)
+    assert a.book.same(before) && a.book.todos[a.book.todo_ix(2) ?? 9].alarm_time(a.put_off) == .Some(NOW + 15)
+    for _ in 0..3u64 { redo(mut a) }
+    assert a.book.same(after) && a.put_off.is_empty() && !a.can_redo()
 }

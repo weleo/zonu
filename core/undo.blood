@@ -446,9 +446,81 @@ struct Step {
     weight: u64
 }
 
-/// Something that is being typed, or set bit by bit. All of it is one step, which is made when it ends.
+/// Something that is being typed, or set bit by bit. All of it is one step, which is made when it ends. It is about one
+/// field of the to-do that is open in `here`, or about its subtask `id`.
 @derive(Copy, Eq)
 struct Run { what: zonu.What, id: u64, here: Here }
+
+/// Whether the field that `r` is about says the same in both.
+fn Run.is_same(r: Run, x: zonu.Todo, y: zonu.Todo) -> bool {
+    match r.what {
+        .Title => x.title == y.title
+        .Note => x.note == y.note
+        .Reminder => x.remind == y.remind
+        // Without its last letter a subtask is gone, and with the next one it is back.
+        .StepText => match (x.step_ix(r.id), y.step_ix(r.id)) {
+            (.Some(i), .Some(k)) => i == k && x.steps[i].title == y.steps[k].title
+            (.None, .None) => true
+            _ => false
+        }
+        _ => true
+    }
+}
+
+/// Gives `x` that field as it is in `from`.
+fn Run.give(r: Run, mut x: zonu.Todo, from: zonu.Todo) {
+    match r.what {
+        .Title => x.title = from.title.clone()
+        .Note => x.note = from.note.clone()
+        .Reminder => {
+            x.remind = from.remind
+            x.reminded = from.reminded
+        }
+        .StepText => {
+            x.steps.retain { s => s.id != r.id }
+            if from.step_ix(r.id) is .Some(i) { zonu.put(mut x.steps, std.num.min(i, x.steps.len()), from.steps[i].clone()) }
+        }
+        _ => {}
+    }
+}
+
+fn snoozes_of(off: Vec<zonu.PutOff>, id: u64) -> Vec<zonu.PutOff> { [p for p in off if p.id == id] }
+fn snoozes_but(off: Vec<zonu.PutOff>, id: u64) -> Vec<zonu.PutOff> { [p for p in off if p.id != id] }
+
+/// Makes that field in `b`, and the snooze that goes with a reminder, what it was in `kept`.
+fn Run.take_out(r: Run, mut b: zonu.Book, mut off: Vec<zonu.PutOff>, kept: zonu.Book, was: Vec<zonu.PutOff>) {
+    let id = r.here.open
+    let (.Some(i), .Some(k)) = (kept.todo_ix(id), b.todo_ix(id)) else { return }
+    r.give(mut b.todos[k], kept.todos[i])
+    if !(r.what is .Reminder) { return }
+    let others = snoozes_but(off, id)
+    if others == snoozes_but(was, id) { off = was.clone(); return }
+    others.append_move(snoozes_of(was, id))
+    off = move others
+}
+
+/// Whether the book says something else in that field than it did when the run began. Asked after every letter, so it
+/// looks at nothing but this to-do.
+fn Run.changed(r: Run, kept: zonu.Book, was: Vec<zonu.PutOff>, now: zonu.Book, off: Vec<zonu.PutOff>) -> bool {
+    let id = r.here.open
+    let (.Some(i), .Some(k)) = (kept.todo_ix(id), now.todo_ix(id)) else { return false }
+    !r.is_same(kept.todos[i], now.todos[k]) || r.what is .Reminder && snoozes_of(was, id) != snoozes_of(off, id)
+}
+
+/// Whether what changed is that field and nothing else.
+fn Run.is_all(r: Run, changes: Vec<Change>, was: Vec<zonu.PutOff>, now: zonu.Book, off: Vec<zonu.PutOff>) -> bool {
+    let id = r.here.open
+    if !(if r.what is .Reminder { snoozes_but(was, id) == snoozes_but(off, id) } else { was == off }) { return false }
+    if changes.is_empty() { return true }
+    if changes.len() != 1 { return false }
+    let .Todos { p } = changes[0] else { return false }
+    if !p.spots.is_empty() || !p.fresh.is_empty() || p.values.len() != 1 || p.values[0].id != id { return false }
+    let .Some(k) = now.todo_ix(id) else { return false }
+    let x = p.values[0].clone()
+    r.give(mut x, now.todos[k])
+    Item.own(mut x, now.todos[k])
+    x == now.todos[k]
+}
 
 /// What was taken back, or done again.
 @derive(Copy, Eq, Show)
@@ -463,7 +535,7 @@ pub struct History {
     priv back: Vec<Step> = []
     priv on: Vec<Step> = []
     priv run: Option<Run> = .None
-    /// Something in this run changed the book.
+    /// What this run is about is something else now than when it began.
     priv typed: bool = false
 }
 
@@ -544,21 +616,33 @@ pub fn History.start(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>, what: 
     made
 }
 
-/// Something changed the book that belongs to the run. False if there is none.
-pub fn History.type_on(mut h: History) -> bool {
-    if h.run is .None { return false }
-    h.typed = true
-    true
+/// After something in a run changed the book. False if there is no run, or if it is back where it began: then nothing
+/// is there to be taken back, and what was taken back before it can still be brought back.
+pub fn History.type_on(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>) -> bool {
+    let .Some(r) = h.run else { return false }
+    h.typed = r.changed(h.kept, h.off, b, off)
+    h.typed
 }
 
 /// What is being typed, and where that is, or nothing.
 pub fn History.typing(h: History) -> Option<Trace> { if h.run is .Some(r) { .Some(Trace { what: r.what, here: r.here }) } else { .None } }
 
-/// Ends the run. True if it made a step: one that ended where it began didn't.
+/// Ends the run. True if it made a step: one that ended where it began doesn't.
 pub fn History.finish(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>) -> bool {
-    let typed = std.mem.replace(mut h.typed, false)
+    h.typed = false
     let .Some(r) = std.mem.replace(mut h.run, .None) else { return false }
-    typed && h.see(b, off, r.what, r.here)
+    let changes = look(mut h.kept, b)
+    if r.is_all(changes, h.off, b, off) { return h.add(move changes, off, r.what, r.here) }
+    // Something else changed meanwhile. That is a step of its own and comes first, so taking back what was typed leaves it.
+    if !apply(mut h.kept, move changes) {
+        h.clear()
+        return false
+    }
+    let between = b.clone()
+    let snoozes = off.clone()
+    r.take_out(mut between, mut snoozes, h.kept, h.off)
+    let first = h.see(between, snoozes, .Other, r.here)
+    h.see(b, off, r.what, r.here) || first
 }
 
 /// Takes the last step back, or with `on` brings the last one taken back again. If the book isn't what that step left, it
