@@ -12,8 +12,10 @@ A tiny, fast to-do list for the Mac. Zonu lives at [zo.nu](https://zo.nu).
 You’re halfway through a sentence when you remember the bread. Press ⌃Space, type "Buy bread tomorrow" and hit Return. Back to your sentence.
 When the bread is bought, tick it off and a bell rings.
 
-There are lists and folders, an Inbox, and smart lists for Starred, Today, Week, All and Completed. To-dos have a due date, repeats, a
-reminder, subtasks, a note, files and comments. Choose from seven wallpapers drawn by code. Light or dark with the Mac.
+Collect to-dos in the Inbox, plan them in Today, Upcoming, Anytime or Someday, and find finished ones in the Logbook.
+The sidebar also shows Trash and your lists and folders. Star a to-do and Starred appears there too.
+To-dos can have a deadline, repeats, a reminder, subtasks, a note, files and comments.
+Choose from seven wallpapers drawn by code. Light or dark with the Mac.
 
 Zonu is inspired by Wunderlist 3. It isn't affiliated with Microsoft or Wunderlist and uses none of their code, pictures, sounds or logos.
 [docs/parity.md](docs/parity.md) records which parts of that design Zonu follows and where it stands.
@@ -83,7 +85,7 @@ More about each part: [architecture](docs/architecture.md), [building](docs/buil
 | `core/` | To-dos, dates, the quick-add parser, app state and every action, and all texts in English and German (`words.blood`). No window |
 | `view/` | What is drawn. Colours, sizes and motion are in `look.blood`                  |
 | `art/`  | The icon, the wallpapers and the sounds, all made in code                     |
-| `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the title bar and accent colour, menus, Quick Add's corners, the print dialog, files dropped on the window, photos made small, sounds played at once, reminders, the Services and share menus, AppleScript |
+| `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the title bar and accent colour, menus, Quick Add's corners and how it is dragged, the link to what the app in front shows, the print dialog, files dropped on the window, photos made small, sounds played at once, reminders, the Services and share menus, AppleScript |
 | `site/` | The website                                                                   |
 | `tools/`| `zonu.shot.main` draws screenshots and `zonu.quick_shot.main` those of Quick Add, `zonu.paper.main` writes a printed list as a PDF, `zonu.pace.main` times the slow parts, `zonu.artwork.main` writes the artwork, `zonu.pages.main` fills the release page and the changelog, `zonu.release.main` keeps `releases/releases.json` |
 | `docs/` | What we build towards, and the pictures above                                 |
@@ -92,7 +94,7 @@ More about each part: [architecture](docs/architecture.md), [building](docs/buil
 `core/sounds.blood`. `finder.blood` chooses and opens files, `exchange.blood` imports and exports them,
 `drops.blood` takes those dropped on the window, `previews.blood` makes small pictures of them on a thread of
 its own, and `handout.blood` copies, prints, mails and shares. `remind.blood` hands reminders to macOS ahead of time, and
-`services.blood` is the Services menu. `script.blood` answers AppleScript. `pen.blood` connects the note with the clipboard, the
+`services.blood` is the Services menu. `front.blood` asks the app in front for a link while Quick Add opens. `script.blood` answers AppleScript. `pen.blood` connects the note with the clipboard, the
 browser, input methods and the pointer.
 
 Two rules for anything that moves: it is over within 200 ms (a test checks this for the detail panel), and
@@ -155,6 +157,8 @@ and can be installed beside it. `./releases/release.sh` builds, checks, publishe
 - Zonu gives macOS the next 64 reminders to show while Zonu is closed. Later ones are handed over when Zonu runs again.
 - macOS shows reminders only once you allow it. Without an Apple Developer ID it may ask again after an update.
 - If macOS uses ⌃Space to switch keyboards, choose a different Quick Add key in Settings → Shortcuts. The Classic set uses ⌃⌥W.
+- Quick Add with a link works with apps that answer AppleScript, such as Safari, Mail and the Finder. macOS asks once for each
+  app, and may ask again after an update as long as Zonu has no Apple Developer ID. Other apps open Quick Add without a link.
 
 ## Taking part
 

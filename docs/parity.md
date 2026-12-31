@@ -51,12 +51,12 @@ only in the web client of 2015, whose sizes match the Mac wherever both are know
 | Hashtags, suggested while typing | yes | yes |
 | Floating toolbar with Sort and More; More also duplicates a list | yes | yes |
 | Folder made by dropping one list on another; lists and folders dragged into order | yes | yes |
-| Each smart list Auto, Visible or Hidden | yes | yes |
+| Each smart list Auto, Visible or Hidden | yes | Someday and Trash have no switch. Starred stays hidden while empty. |
 | Settings with the pages General, Shortcuts, Smart Lists, Notifications, Dock Icon and About (Wunderlist had Account in place of About and no Dock Icon page) | yes | yes |
 | Edit List as a sheet | yes | yes |
 | Files on a to-do, dropped anywhere on the detail | yes | yes |
 | Yellow note; selecting text in it; a small arrow opens it large | yes | yes |
-| Quick Add from any app with ⌃⌥W: plus and magnifier switch between adding and searching, understood dates turn blue while typing, a list picker | yes | yes, ⌃Space by default and ⌃⌥W in Classic |
+| Quick Add from any app with ⌃⌥W: plus and magnifier switch between adding and searching, understood dates turn blue while typing, a list picker | yes | yes, ⌃Space by default and ⌃⌥W in Classic. Zonu adds a note, a checklist, When and a link to what is in front |
 | `/today`, `/tomorrow`, `/overdue`, `/completed`, `/starred` in search | yes | yes |
 | "Monday at 5pm" also sets a reminder | yes | yes |
 | Copy, paste, print and mail a list or search results | yes | yes |
@@ -73,6 +73,10 @@ On purpose different: nothing moves longer than 200 ms (the web client took 300 
 Since the work towards [Things 3](parity/things3.md), the greys are warm, cards have corners of 6 pt, and what was blue is purple: the
 chosen row, dates, tags and links. The scales of type, distances, heights and corners are at the top of `view/look.blood`.
 Quick Add also says which list a to-do it found is in.
+
+The window measurements above use Wunderlist’s original names. Zonu has Upcoming in place of Week, Anytime in place of All
+and Logbook in place of Completed. Upcoming includes future starts and deadlines beyond the next week. The default shortcuts
+⌘1 through ⌘6 open Inbox, Today, Upcoming, Anytime, Someday and Logbook in that order.
 
 Small things still missing: complete, star and delete for picked to-dos in the More menu (the keys and the right-click menu
 have them), "every weekday" as a repeat, and keeping a heading from standing alone at the foot of a printed page.
