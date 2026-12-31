@@ -1128,44 +1128,66 @@ This shows that the format and the protocol are light. It says nothing about a d
 sends changes. As a *snapshot* the same 10,000 to-dos are 2,878,892 bytes before padding, about 288 each, because every field
 carries its stamp.
 
-## Hosting and cost
+## Hosting: Vercel
 
-**What "Frankfurt" means:** the region where the functions run and the database is. It doesn't promise that all traffic, logs
-and backups stay there. Vercel's network takes a request at the place nearest to the device, and Vercel, Neon and Upstash have
-rules of their own for logs and backups. Those have to be read before the privacy page says anything about them.
+Decided by Leonard on 31 December 2026: sync runs on Vercel, with Vercel's own products and its Marketplace only. **Nothing of this
+exists yet.** The plan is one Vercel project of its own at an address like `sync.zo.nu`, apart from the website, so that neither can
+take the other down:
 
-The plan: one Vercel project of its own at an address like `sync.zo.nu`, separate from the website, so that neither can take the
-other down. Region Frankfurt. Changes, snapshots and seqs in Neon Postgres in the same region, Redis from Upstash for messages
-and limits. Nothing of this exists yet.
+| Product | What it does for us |
+| --- | --- |
+| [Vercel Functions](https://vercel.com/docs/functions) with [Fluid compute](https://vercel.com/docs/fluid-compute), Pro plan, Frankfurt (`fra1`) | Answers every request and holds the [event streams](#in-real-time) |
+| [Upstash Redis](https://vercel.com/marketplace/upstash) from the Vercel Marketplace, Frankfurt (`eu-central-1`) | The only store: changes, receipts, snapshots and their uploads, marks of deleted books, limits, and wake-ups between instances |
 
-**The simplest start is to keep a plain event stream open while Zonu runs.** An edit reaches the other Mac
-even with its window closed.
+We talk to Redis by its [REST API](https://upstash.com/docs/redis/features/restapi) with plain `fetch`, so there is no package to
+install. A push is [one script](https://upstash.com/docs/redis/commands/scripting/eval) that runs as a single step: limits, receipts,
+next seqs, append, wake-up. That takes one round trip.
 
-All costs below are **monthly estimates** before tax from list prices read on **31 December 2026**. We haven't
-measured usage on a public server. At **100 users**, allow **about $53** for a 30-day month.
+**What "Frankfurt" means:** the region where the functions run and the Redis database is. It doesn't promise that all traffic, logs
+and backups stay there. Vercel's network takes a request at the place nearest to the device, and Vercel and Upstash have rules of
+their own for logs and backups. Those have to be read before the privacy page says anything about them.
 
-- About $24 on Vercel. One 2 GB [function instance](https://vercel.com/docs/functions/usage-and-pricing) for 720 hours at
-  [Frankfurt rates](https://vercel.com/docs/pricing/regional-pricing/fra1) costs $22 in memory. Allow $2 for CPU,
-  requests and traffic. The website may already pay for [Pro](https://vercel.com/docs/plans/pro-plan). Its $20 fee
-  includes $20 of usage, counted once here.
-- About $19 for [Neon Postgres](https://neon.com/pricing) at 0.25 CU around the clock.
-- $10 for the smallest paid [fixed Redis plan](https://upstash.com/docs/redis/overall/billing).
+### What it costs a month
 
-Assume two devices per user, ten hours connected between them and 30 pushes a day. Budget for one instance awake
-all month. At an assumed 100 streams per instance, the work including short requests first exceeds those 720 hours
-at **239 users**. At 100 users, closing streams in the background would save about $1 a month on renewals and traffic.
+**Estimates, never measured**, before tax, from list prices read on 31 December 2026:
 
-### Revisit hosting at 1,000 users
+| | 10 users | 100 users | 1,000 users |
+| --- | ---: | ---: | ---: |
+| Vercel, memory of the instances that hold streams | $22 | $22 to $36 | $46 to $365 |
+| Vercel, CPU, requests and traffic | under $1 | $2 | $19 |
+| Upstash, pay-as-you-go | $1 | $6 | $65 |
+| **Together, about** | **$23** | **$30 to $45** | **$130 to $450** |
 
-At that size the same setup comes to **about $145 a month**. Three alternatives cost less.
+- **Assumed:** per user two devices, ten hours connected a day between them, 30 pushes a day and 1.2 MB after a year, or 1.6 MB if
+  Redis has to keep it as base64. That makes about 4,600 requests a month, at 10 ms of CPU each. A month has 30 days.
+- **Memory** is $0.0152 per GB and hour [in Frankfurt](https://vercel.com/docs/pricing/regional-pricing/fra1), and an instance has 2 GB.
+  Vercel bills it [while any stream is open](https://vercel.com/docs/functions/usage-and-pricing). One instance awake all month is $22.
+- **The range** comes from how many idle streams share an instance, which Vercel doesn't publish. The low end assumes 200, the high
+  end 25.
+- **[Pro](https://vercel.com/docs/plans/pro-plan)** costs $20 and includes $20 of usage, so it is in these sums already. The website may
+  already pay for it. Then only what goes beyond the shared $20 is extra.
+- **Upstash** takes [$0.20 per 100,000 commands](https://upstash.com/docs/redis/overall/billing), and a script counts as one plus one for
+  each call inside it. We allow 11 for a push and 6 for a pull or for opening a stream, about 32,000 a month per user.
 
-- Open the [Vercel stream](https://vercel.com/docs/functions/usage-and-pricing) only while Zonu is visible and for five minutes after, about **$66** at 1½ hours a day. In the background a change can take 15 minutes to arrive.
-- A [Cloudflare Worker](https://developers.cloudflare.com/workers/platform/pricing/) and [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) with hibernating WebSockets, about **$5.45**. Leaving means rewriting storage and sockets.
-- One [Hetzner CPX12 in Germany](https://www.hetzner.com/cloud/regular-performance/) with [daily backups](https://docs.hetzner.com/cloud/billing/faq/), about **€14**. We have to run and restore it ourselves.
+Take pay-as-you-go from the first real user. The free tier stops at 500,000 commands a month, about 15 users, and [deletes a database
+that nobody used for about 30 days](https://upstash.com/docs/redis/help/faq). The fixed plan for $10 becomes cheaper at about 155 users,
+but its 250 MB are full at about the same size. The one for $20 holds 1 GB, and the next costs $100. Hosting is looked at again at
+1,000 users.
 
-Keep the protocol plain HTTP and Server-Sent Events so the server can move. The calculations are in the
-[earlier design](https://github.com/weleo/zonu/blob/554177792c957b7243c2d37db6d50890150cadd3/docs/sync.md#hosting-and-cost)
-and the [comparison in PR #64](https://github.com/weleo/zonu/blob/4156fdfede2195ea3f9a21db0949255997536f8d/docs/sync.md#hosting-and-cost).
+### Portable in code
+
+Devices only ever speak plain HTTP and Server-Sent Events to our own address, so the server can move without a new Zonu.
+
+- **Today** `sync/server/handler.mjs` has the rules, the limits and the streams in one module. It takes a web `Request` and returns a
+  `Response`, and knows nothing of Vercel. `store.mjs` keeps books in memory for the tests, or in files for trying things out. Both
+  load and save a whole book at once, which is only safe within one process.
+- **Stage 2 builds** the rules as a plain module without any Vercel API, a small storage interface with one operation for each step
+  that must not be split, the adapter for Upstash Redis, and the entry points for Vercel Functions. The script is part of that
+  adapter and repeats some of the rules, so the memory store and Redis have to pass the same tests.
+
+Should the data outgrow Redis prices, changes and snapshots move to an SQL database from the Marketplace behind the same interface.
+The calculations for other hosts are in the
+[history of this page](https://github.com/weleo/zonu/blob/4156fdfede2195ea3f9a21db0949255997536f8d/docs/sync.md#hosting-and-cost).
 
 ### Before a public server
 
@@ -1174,14 +1196,18 @@ The local server is for tests. Known work, found in review:
 | What | Why |
 | --- | --- |
 | Index the receipts | The test server copies them all on each push. In review one push took 0.03 ms with none, 3.4 ms with 100,000 and 19.3 ms with 400,000, and all other books waited |
-| One transaction, or compare-and-swap, across processes | Loading and saving is only safe within one process. Two at once could lose a change |
+| The atomic script for a push, and one for a commit | Loading and saving is only safe within one process. Two at once could lose a change. Redis doesn't undo a script that fails halfway, so it has to check everything before it writes |
+| Confirm a push only once the second copy has it | Upstash copies writes to its replica [a moment later](https://upstash.com/docs/redis/features/consistency). If the primary fails in between, a confirmed change is gone and its seq is given out again, in the same epoch. Try [`WAIT`](https://upstash.com/docs/redis/commands/generic/wait) in the same round trip, and answer 503 if it isn't confirmed |
+| Never read an old state | Upstash may answer a read from a replica that is behind. Pulls and the head for a stream have to come from the primary |
 | A limit on new and deleted books per address | Any random token opens a book and gets the full quota, and each `DELETE` leaves 32 bytes forever |
 | A limit on open streams per book and address | One token could hold 3,000 of them |
 | The right IP address behind a proxy | Otherwise all people share one limit |
-| A written procedure for restoring | New epochs for all books, and uploads in progress dropped. The marks of deleted books have to be kept apart from the backup, or books deleted since then come back |
+| A written procedure for restoring | New epochs for all books, and uploads in progress dropped. The marks of deleted books have to survive it, or books deleted since then come back. [A restore in Upstash](https://upstash.com/docs/redis/features/backup) first deletes what is there, so restore into a second database and copy the marks over |
 | Clear up an abandoned upload | One of more than half the room for uncommitted parts can block the next for up to 24 hours |
 | Spread out repairs | After a restore all devices repair at once and may send the same. That is harmless but multiplies the traffic. A random wait, and a look at what has arrived meanwhile, would avoid it |
-| Load test with idle streams | Check [how many streams share an instance](#hosting-and-cost) before opening to the public |
+| Load test with idle streams | How many share an instance decides [the cost](#what-it-costs-a-month) |
+| Try how wake-ups cross instances | Upstash's own pages disagree on it, see [Between instances](#between-instances) |
+| Try the largest push, page and part | Upstash takes [10 MB per request and 100 MB per record](https://upstash.com/docs/redis/overall/billing), and Vercel [4.5 MB per request](https://vercel.com/docs/functions/limitations#request-body-size). Our 1 MiB fits, about 1.4 MB as base64. To be tried: whether Redis can keep the plain bytes, and how a full book of 32 MiB behaves |
 
 ## Later: AI
 
