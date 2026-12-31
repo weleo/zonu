@@ -26,7 +26,8 @@ pub const LONGEST_MAIL: u64 = 8000
 // ---- Commands ----
 
 /// What a command is about: the picked to-dos if there are any, otherwise the page as it is on screen.
-pub fn parts(a: zonu.App) -> Vec<zonu.Section> {
+/// Share and Services never fall back to sending the whole page when a selection has gone away.
+pub fn parts(a: zonu.App, fallback: bool = true) -> Vec<zonu.Section> {
     let all = a.sections()
     if a.show_done {
         let done = a.finished()
@@ -43,7 +44,7 @@ pub fn parts(a: zonu.App) -> Vec<zonu.Section> {
         let ids = [id for id in p.ids if picked.contains(id)]
         if !ids.is_empty() { some.push(zonu.Section { title: p.title.clone(), ids: move ids }) }
     }
-    if some.is_empty() { all } else { some }
+    if fallback && some.is_empty() { all } else { some }
 }
 
 /// Whether `parts` has any to-do. One is enough to know, so this neither groups nor sorts the page.
@@ -93,7 +94,7 @@ pub fn print(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
 
 pub fn mail(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
     let .Some(p) = some_parts(mut a, a.lang.none_to_mail(), mut cmds) else { return }
-    let (address, cut) = mail_address(a.lang, a.heading(), lines(a.lang, a.heading(), p, a.book, a.today, false))
+    let (address, cut) = mail_address(a.lang, a.heading(), lines(a.lang, a.heading(), p, a.book, a.today, .Message))
     a.jobs.push(.Mail { address: move address })
     if cut { a.say(a.lang.mail_too_long(), .None, mut cmds) }
 }
@@ -108,9 +109,16 @@ pub fn hand_over(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
     let one: Option<u64> = if a.popup is .Todo { id, .. } && !a.picked.contains(id) { .Some(id) } else { .None }
     a.popup = .None
     let p: Vec<zonu.Section> = []
-    if one is .Some(id) { p.push(zonu.Section { title: "", ids: [id] }) } else {
-        let .Some(all) = some_parts(mut a, a.lang.none_to_share(), mut cmds) else { return }
-        p = move all
+    if one is .Some(id) {
+        if a.visible().contains(id) { p.push(zonu.Section { title: "", ids: [id] }) }
+    } else { p = parts(a, false) }
+    if count(p) == 0 { return a.say(a.lang.none_to_share(), .None, mut cmds) }
+    // Even a list of one is a list. Only explicitly chosen to-dos carry their notes and subtasks.
+    if one.is_none() && a.picked.is_empty() {
+        let title = one_line(a.heading())
+        let text = std.text.join(lines(a.lang, title, p, a.book, a.today, .Titles), "\n")
+        a.jobs.push(.Share { text: move text, title: move title, at })
+        return
     }
     let title = title_of(a, p)
     a.jobs.push(.Share { text: words(a, p), title: move title, at })
@@ -125,12 +133,14 @@ priv fn title_of(a: zonu.App, parts: Vec<zonu.Section>) -> str {
 /// The picked to-dos as text for the Services menu, or nothing.
 pub fn picked_text(a: zonu.App) -> str {
     if a.picked.is_empty() { return "" }
-    words(a, parts(a))
+    let p = parts(a, false)
+    if p.is_empty() { return "" }
+    words(a, p)
 }
 
 /// `parts` for another app. A to-do alone needs no headings and no box.
 priv fn words(a: zonu.App, parts: Vec<zonu.Section>) -> str {
-    if count(parts) != 1 { return std.text.join(lines(a.lang, a.heading(), parts, a.book, a.today, false), "\n") }
+    if count(parts) != 1 { return std.text.join(lines(a.lang, a.heading(), parts, a.book, a.today, .Message), "\n") }
     let .Some(i) = a.book.todo_ix(parts[0].ids[0]) else { return "" }
     let t = a.book.todos[i]
     let due = due_words(a.lang, t, a.today)
@@ -273,8 +283,12 @@ pub fn one_line(s: str) -> str {
     out.trim()
 }
 
-/// The to-dos as text, line by line. `read` turns it back into the same to-dos.
-pub fn lines(l: zonu.Lang, title: str, parts: Vec<zonu.Section>, book: zonu.Book, today: i64, clipboard: bool = true) -> Vec<str> {
+/// Only the clipboard format has to round-trip through `read`.
+@derive(Copy)
+pub enum Format { Clipboard, Message, Titles }
+
+pub fn lines(l: zonu.Lang, title: str, parts: Vec<zonu.Section>, book: zonu.Book, today: i64, format: Format = .Clipboard) -> Vec<str> {
+    let clipboard = format is .Clipboard
     let out: Vec<str> = [heading(l, title, clipboard)]
     let at = places(book)
     for p in parts {
@@ -283,8 +297,12 @@ pub fn lines(l: zonu.Lang, title: str, parts: Vec<zonu.Section>, book: zonu.Book
         for id in p.ids {
             let .Some(i) = at.lookup(id) else { continue }
             let t = book.todos[i]
-            let due = due_words(l, t, today)
             let name = named(l, t.title)
+            if format is .Titles {
+                out.push("- ${box(t.is_done())} $name")
+                continue
+            }
+            let due = due_words(l, t, today)
             if clipboard && due.is_empty() && suffix(name, zonu.dates.Now { minute: today * 1440 }) is .Some(hit) {
                 // Quote a literal date, including one that already has backslashes before it.
                 name = "${name[0..hit.0]}\\${name[hit.0..name.len()]}"

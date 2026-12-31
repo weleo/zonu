@@ -13,13 +13,16 @@ static NSString *source(NSPasteboard *board) {
     NSString *link = [board stringForType:NSPasteboardTypeURL] ?: [board stringForType:@"org.chromium.source-url"];
     if (!link) {
         NSData *archive = [board dataForType:@"com.apple.webarchive"];
-        id plist = archive ? [NSPropertyListSerialization propertyListWithData:archive options:0 format:NULL error:nil] : nil;
+        id plist = archive.length && archive.length <= 1024 * 1024 ? [NSPropertyListSerialization propertyListWithData:archive options:0 format:NULL error:nil] : nil;
         id main = [plist isKindOfClass:NSDictionary.class] ? plist[@"WebMainResource"] : nil;
         id url = [main isKindOfClass:NSDictionary.class] ? main[@"WebResourceURL"] : nil;
         if ([url isKindOfClass:NSString.class]) link = url;
     }
-    // Others lead nowhere, such as about:blank.
-    return [@[@"http", @"https", @"message"] containsObject:[NSURL URLWithString:link ?: @""].scheme.lowercaseString ?: @""] ? link : @"";
+    // The first line is reserved for the source. Never repair a malformed URL or let it inject text.
+    if (!link.length || link.length > 8192 || [link rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return @"";
+    NSURL *url = [NSURL URLWithString:link encodingInvalidCharacters:NO];
+    if (!url || url.user || url.password) return @"";
+    return url.host.length || [url.scheme.lowercaseString isEqualToString:@"message"] ? link : @"";
 }
 
 @interface ZonuServices : NSObject <NSServicesMenuRequestor>
@@ -28,11 +31,16 @@ static NSString *source(NSPasteboard *board) {
 @implementation ZonuServices
 // The name stands in mac/Info.plist.
 - (void)addToZonu:(NSPasteboard *)board userData:(NSString *)data error:(NSString **)error {
+    if (caught.count >= 16) return;
     NSString *text = [board stringForType:NSPasteboardTypeString] ?: @"";
+    // Bound the copy before UTF-8 conversion. Leave a split surrogate out.
+    if (text.length > 100000) text = [text substringToIndex:100000 - CFStringIsSurrogateHighCharacter([text characterAtIndex:99999])];
     NSString *link = source(board);
     if (!text.length && !link.length) return;
     // The link is on the first line, which may be empty.
-    [caught addObject:[[NSString stringWithFormat:@"%@\n%@", link, text] dataUsingEncoding:NSUTF8StringEncoding]];
+    NSData *bytes = [[NSString stringWithFormat:@"%@\n%@", link, text] dataUsingEncoding:NSUTF8StringEncoding];
+    if (!bytes.length) return;
+    [caught addObject:bytes];
     zonu_wake();
 }
 - (BOOL)writeSelectionToPasteboard:(NSPasteboard *)board types:(NSArray<NSPasteboardType> *)types {

@@ -147,12 +147,12 @@ and can be installed beside it. `./releases/release.sh` builds, checks, publishe
 - Zonu isn't notarised, because that needs an Apple Developer ID. macOS blocks the first start until it's
   allowed in System Settings → Privacy & Security.
 - Zonu runs only on Macs with Apple silicon, not on those with an Intel processor.
-- No sync or sharing.
+- No sync or shared lists. The Share menu sends a copy as text.
 - Buttons, switches, sheets and popovers are drawn after those of macOS 27. On an older macOS they look the same,
   next to that system's own menus and window buttons.
 - Files on a to-do are remembered by where they are. One that is moved or renamed has to be added again.
 - Quick Add and the number on the Dock icon need Zonu to be running. Closing the window leaves it running, ⌘Q doesn't.
-- macOS keeps the next 64 reminders and shows them without Zonu. Later ones are handed over when Zonu runs again.
+- Zonu gives macOS the next 64 reminders to show while Zonu is closed. Later ones are handed over when Zonu runs again.
 - macOS shows reminders only once you allow it. Without an Apple Developer ID it may ask again after an update.
 - If macOS uses ⌃Space to switch keyboards, choose a different Quick Add key in Settings → Shortcuts. The Classic set uses ⌃⌥W.
 
