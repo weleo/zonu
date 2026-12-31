@@ -19,6 +19,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - What you planned for later folds up at the end of a list. Click “Show later items” or press ⇧⌘E to see it.
 - See only the next steps of each project in Anytime: View → Next Action Steps.
 - Today can be one list in an order of your own, or grouped by project and area. Choose in Settings → General.
+- ⌘D duplicates the selected to-dos right below the originals. A copy starts open, without the repeat.
+- ⌘L shows the selected to-do in its project or area.
 - Just start typing to go somewhere: Quick Search opens over the page and finds lists, areas, headings, tags and to-dos by
   name, forgives a slip, and takes you there with Return. Before you type it shows where you were last. ⌘F, the search box
   and pulling a list down with the trackpad open it too.
