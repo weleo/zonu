@@ -208,7 +208,9 @@ test('corrupt snapshot cannot advance the cursor or discard the outbox', async t
   await a.edit(3,item,created('One'))
   await a.snapshot()
   b.queue(3,id(),created('Offline'))
-  await assert.rejects(b.sync(),{name:'OperationError'})
+  await assert.rejects(b.sync(),/damaged snapshot/)
+  assert.equal(b.damagedSnapshot.id,a.inspected)
+  assert.equal(b.flight.length,1)
   assert.equal(b.cursor,0n)
   assert.equal(b.state.size,1)
   corrupt = false
@@ -529,4 +531,211 @@ test('held edits cannot leak through checkpoints or original-stamp repair', asyn
   await a.sync()
   await d.sync()
   assert.deepEqual(d.state.get(3+item).fields.get(4),before)
+})
+
+const bookOf = store => [...store.books.values()][0]
+const restart = client => new Client(client.url,client.bearer,client.key,{saved:client.checkpoint()})
+
+test('a restore before chunk zero rejects an old publication even at the same head', async t => {
+  const store = new MemoryStore()
+  const [a,b,c] = await clients(t,{store},{},{},{})
+  await a.edit(3,id(),created('First'))
+  const backup = new Map(store.books)
+  await a.edit(3,id(),created('Before restore'))
+  const after = id()
+  a.transport = async (url,init) => {
+    if (init.method === 'PUT') {
+      store.books = backup
+      store.rotateEpochs()
+      await b.edit(3,after,created('After restore'))
+      assert.equal(bookOf(store).head,a.cursor)
+    }
+    return fetch(url,init)
+  }
+  await assert.rejects(a.snapshot(),{status:412})
+  assert.equal(bookOf(store).pending.size,0)
+  assert.equal(bookOf(store).floor,0n)
+  await a.sync()
+  await c.sync()
+  assert.ok(c.state.has(3+after))
+  assert.equal(c.state.size,3)
+  assert.equal(await digest(a.state),await digest(c.state))
+})
+
+test('restart after rejoin and after snapshot inspection still repairs missing fields', async t => {
+  const store = new MemoryStore()
+  const [a,b,c] = await clients(t,{store},{},{},{})
+  await a.edit(3,id(),created('First'))
+  const backup = new Map(store.books)
+  await a.edit(3,id(),created('Second'))
+  store.books = backup
+  store.rotateEpochs()
+  await b.snapshot()
+  await a.round()
+  assert.equal(a.checkpoint().repairOwed,true)
+  const joined = restart(a)
+  assert.equal(joined.cursor,0n)
+  await joined.round() // Observe the new epoch after the initial 409.
+  assert.equal(joined.cursor,0n)
+  await joined.round() // Merge the checkpoint, before reading its tail.
+  assert.equal(joined.cursor,1n)
+  assert.equal(joined.checkpoint().repairOwed,true)
+  const inspected = restart(joined)
+  assert.equal(inspected.cursor,0n)
+  await inspected.sync()
+  assert.equal(inspected.checkpoint().repairOwed,false)
+  await c.sync()
+  assert.equal(c.state.size,2)
+  assert.equal(await digest(a.state),await digest(c.state))
+})
+
+test('publisher checks its own upload and repairs an equal-stamp loser at head', async t => {
+  const [a,b] = await clients(t,{}, {},{})
+  const item = id()
+  await a.edit(3,item,created('Z'))
+  const field = a.state.get(3+item).fields.get(4)
+  field.value = title('A').value
+  a.transport = (url,init) => {
+    // Simulate an encoder dropping a winner. The local register is still Z.
+    if (init.method === 'PUT') field.value = title('Z').value
+    return fetch(url,init)
+  }
+  const snap = await a.snapshot()
+  assert.equal(a.inspected,snap.id)
+  assert.equal(a.cursor,2n)
+  await b.sync()
+  assert.deepEqual(b.state.get(3+item).fields.get(4),field)
+})
+
+test('damaged snapshot at the floor is reported and can be replaced automatically', async t => {
+  const store = new MemoryStore(), reports = []
+  const [a,b,c] = await clients(t,{store},{},{onDamage:x=>reports.push(x)},{})
+  await a.edit(3,id(),created('Good'))
+  await b.sync()
+  const snap = await a.snapshot()
+  bookOf(store).snapshot.chunks.get(0).blob[14] ^= 1
+  await b.edit(3,id(),created('After damage'))
+  assert.equal(reports.length,1)
+  assert.equal(reports[0].id,snap.id)
+  await b.snapshot()
+  await c.sync()
+  assert.equal(c.state.size,2)
+  assert.equal(await digest(b.state),await digest(c.state))
+})
+
+test('after a restore, going past a damaged snapshot needs an explicit choice', async t => {
+  const store = new MemoryStore()
+  const [a,b,c] = await clients(t,{store},{},{},{})
+  await a.edit(3,id(),created('Good'))
+  const snap = await a.snapshot()
+  await b.sync()
+  bookOf(store).snapshot.chunks.get(0).blob[14] ^= 1
+  store.rotateEpochs()
+  await assert.rejects(b.sync(),/damaged snapshot/)
+  assert.throws(()=>b.skipDamagedSnapshot(id()))
+  await b.skipDamagedSnapshot(snap.id)
+  assert.equal(b.cursor,2n)
+  await b.snapshot()
+  await c.sync()
+  assert.equal(c.state.size,1)
+  assert.equal(await digest(b.state),await digest(c.state))
+})
+
+test('an unknown version or key cannot be waived or replaced even at head', async t => {
+  const store = new MemoryStore()
+  const [a,b] = await clients(t,{store},{},{})
+  await a.edit(3,id(),created('Good'))
+  await b.sync()
+  const snap = await a.snapshot()
+  const blob = bookOf(store).snapshot.chunks.get(0).blob
+  for (const i of [0,1]) {
+    blob[i] ^= 2
+    await assert.rejects(b.snapshot(),/requires upgrade/)
+    assert.throws(()=>b.skipDamagedSnapshot(snap.id))
+    assert.equal(bookOf(store).snapshot.id,snap.id)
+    blob[i] ^= 2
+  }
+})
+
+test('after a manual skip both publication orders preserve a peer’s repair', async t => {
+  for (const goodFirst of [false,true]) {
+    const store = new MemoryStore()
+    const [a,b,c] = await clients(t,{store},{},{},{})
+    await a.edit(3,id(),created('Good'))
+    bookOf(store).log[0].blob[14] ^= 1
+    await assert.rejects(b.snapshot(),/damaged record/)
+    b.skipDamaged(1n)
+    if (goodFirst) await a.snapshot()
+    await b.snapshot()
+    assert.equal(b.state.size,Number(goodFirst))
+    await a.sync()
+    await c.sync()
+    assert.equal(c.state.size,1)
+    assert.equal(await digest(a.state),await digest(c.state))
+  }
+})
+
+test('a full book compacts once without dropping the outbox or a peer’s tail', async t => {
+  for (const quota of [1000,680]) {
+    const store = new MemoryStore()
+    const [a,b] = await clients(t,{store,quota},{},{})
+    const item = id()
+    await a.edit(3,item,created('First'))
+    if (quota === 1000) await a.edit(3,item,[title('Second')])
+    await b.edit(3,item,[bool(true,5)])
+    let commits = 0
+    a.transport = (url,init) => {
+      if (url.endsWith('/commit')) commits++
+      return fetch(url,init)
+    }
+    const edit = a.edit(3,item,[title('Third')])
+    if (quota === 680) {
+      await assert.rejects(edit,{status:507})
+      assert.equal(a.flight.length,1)
+    } else {
+      await edit
+      assert.equal(a.flight.length,0)
+    }
+    assert.equal(commits,1)
+    assert.equal(a.inspected,bookOf(store).snapshot.id)
+    await b.sync()
+    assert.equal(b.state.get(3+item).fields.get(4).value,title('Third').value)
+    assert.equal(a.state.get(3+item).fields.get(5).value,'1')
+    assert.equal(await digest(a.state),await digest(b.state))
+  }
+})
+
+test('held edits retain their stamp across restart and lose only to newer writes', async t => {
+  let clock = 1
+  const [a,b] = await clients(t,{}, {now:()=>2},{now:()=>clock})
+  const item = id()
+  a.queue(3,item,[title('x'.repeat(MAX_VALUE+1))])
+  const resumed = restart(a)
+  await b.edit(3,item,created('Older'))
+  await resumed.sync()
+  assert.equal([...resumed.held.values()][0].hlc,String(2 << 16))
+  clock = 3
+  await b.edit(3,item,[title('Newer')])
+  await b.snapshot()
+  await resumed.sync()
+  assert.equal(resumed.held.size,0)
+  assert.equal(await digest(resumed.state),await digest(b.state))
+})
+
+test('watch reconnects after a 409 followed by a network failure', {timeout:3000}, async () => {
+  const stop = new AbortController()
+  let streams = 0, pulls = 0
+  async function transport(url) {
+    if (url.includes('/events?')) {
+      if (++streams === 1) return new Response(null,{status:409})
+      return new Response('')
+    }
+    if (++pulls === 1) throw new TypeError('offline')
+    stop.abort()
+    return new Response(response({epoch:id(),head:0n,acks:[],records:[],more:false,floor:0n}))
+  }
+  const a = await Client.create('http://127.0.0.1',random(16),{transport})
+  await a.watch(stop.signal,{retry:1})
+  assert.equal(streams,2)
+  assert.equal(pulls,2)
 })

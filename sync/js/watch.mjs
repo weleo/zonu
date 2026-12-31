@@ -52,8 +52,10 @@ export async function watch(client, signal, { heartbeat = 15000, poll = 900000, 
     if (signal.aborted) return
     if (failure?.status === 409) {
       // A stream opened with a cursor beyond head. Sync performs the rejoin.
-      await client.sync()
-    } else if (failure && !(failure instanceof TypeError) && failure.status !== 429 &&
+      try { await client.sync(); failure = undefined }
+      catch (err) { failure = err }
+    }
+    if (failure && !(failure instanceof TypeError) && failure.status !== 429 &&
         !(failure.status >= 500 && failure.status !== 507)) {
       throw failure
     }

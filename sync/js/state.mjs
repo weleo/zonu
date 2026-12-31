@@ -155,14 +155,18 @@ export const decodeBatch = data => read(data, r => ({
 
 export const keyOf = e => e.kind + e.id
 
+export function wins(f, prev) {
+  return !prev || (compare(BigInt(f.hlc), BigInt(prev.hlc)) ||
+    compare(f.node, prev.node) || valueOrder(f, prev)) > 0
+}
+
 export function merge(state, entity) {
   const key = keyOf(entity)
   if (!state.has(key)) state.set(key, { kind: entity.kind, id: entity.id, fields: new Map() })
   const fields = state.get(key).fields
   for (const f of entity.fields) {
     const prev = fields.get(f.number)
-    const order = prev ? compare(BigInt(f.hlc), BigInt(prev.hlc)) || compare(f.node, prev.node) : 1
-    if (order > 0 || (!order && valueOrder(f, prev) > 0)) fields.set(f.number, f)
+    if (wins(f, prev)) fields.set(f.number, f)
   }
 }
 

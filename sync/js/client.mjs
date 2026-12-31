@@ -1,8 +1,9 @@
 // In-memory reference for interoperability tests. A real device also persists its
-// node, highest issued stamp, clock, state, cursor and unacknowledged records together.
+// node, highest issued stamp, clock, state, held edits, cursor, epoch, inspected ID,
+// skips, repair owed and outbox together. Restart at zero if repair is owed.
 import { check, random, id, hex, Writer } from './wire.mjs'
 import { derive, aes, seal, open, MAX_BODY } from './crypto.mjs'
-import { apply, tick, receive, keyOf, merge, reserved, MAX_VALUE, encodeBatch, decodeBatch, encodeState, decodeState,
+import { apply, tick, receive, keyOf, merge, wins, reserved, MAX_VALUE, encodeBatch, decodeBatch, encodeState, decodeState,
   encodeChunk, decodeChunk } from './state.mjs'
 import { watch } from './watch.mjs'
 import * as api from './api.mjs'
@@ -72,6 +73,9 @@ function repairs(local, remote, onOversize) {
   return [...byNode].flatMap(([node, pending]) => pack(node, pending, onOversize))
 }
 
+const savedFields = ['node','issued','last','state','pending','before','flight','held',
+  'cursor','epoch','inspected','unknown','waived','damaged','damagedId','damagedSnapshot']
+
 export class Client {
   state = new Map()
   pending = new Map()
@@ -81,16 +85,37 @@ export class Client {
   cursor = 0n
   last = 0n
   issued = 0n
-  skipped = 0n
   inspected = api.NONE
+  unknown = new Set()
+  waived = new Map()
+
+  get skipped() {
+    let first = 0n
+    for (const seq of this.unknown) if (!first || seq < first) first = seq
+    return first
+  }
+
+  get repairOwed() { return !!this.remote }
 
   static async create(url, secret, options = {}) {
     const { bearer, key } = await derive(secret)
     return new Client(url, bearer, await aes(key), options)
   }
 
-  constructor(url, bearer, key, { node = hex(random(8)), now = Date.now, transport = fetch, onHeld = () => {} } = {}) {
-    Object.assign(this, { url, bearer, key, node, now, transport, onHeld })
+  constructor(url, bearer, key, { node = hex(random(8)), now = Date.now, transport = fetch,
+    onHeld = () => {}, onDamage = () => {}, saved } = {}) {
+    Object.assign(this, { url, bearer, key, node, now, transport, onHeld, onDamage })
+    if (saved) {
+      const copy = structuredClone(saved)
+      for (const field of savedFields) this[field] = copy[field]
+      if (copy.repairOwed) this.rejoin()
+    }
+  }
+
+  checkpoint() {
+    const saved = { repairOwed:this.repairOwed }
+    for (const field of savedFields) saved[field] = this[field]
+    return structuredClone(saved)
   }
 
   async request(path, method, body, signal) {
@@ -114,12 +139,13 @@ export class Client {
     const op = { kind, id, fields, hlc: String(stamp) }
     const batch = { node: this.node, ops: [op] }
     encodeBatch(batch) // Validate all fields before changing local state.
+    this.last = this.issued = stamp
     op.fields = fields.filter(f => {
       const key = kind + id + '/' + f.number
       if (f.wire === 2 && f.value.length > 2 * (MAX_VALUE - 4)) {
         const limit = MAX_VALUE + 1 - new Writer().u(f.number * 8 + f.wire).length
         if (f.value.length > 2 * limit) {
-          const held = { kind, id, ...f, limit }
+          const held = { kind, id, ...f, limit, hlc:op.hlc, node:this.node }
           this.held.set(key, held)
           // The unsendable edit may supersede an earlier unsent edit.
           // Restore the register as it was without the pending writes.
@@ -146,7 +172,6 @@ export class Client {
     const previous = this.state.get(kind + id)
     if (!this.pending.has(kind + id) && previous)
       this.before.set(kind + id, { kind, id, fields: new Map(previous.fields) })
-    this.last = this.issued = stamp
     apply(this.state, batch)
     coalesce(this.pending, op)
     return true
@@ -163,11 +188,27 @@ export class Client {
 
   async drain() {
     try {
-      let more
-      do { more = await this.round() } while (more || this.flight.length || this.pending.size)
+      let more, compacted = false
+      do {
+        try {
+          more = await this.round()
+        } catch (err) {
+          if (!err.pushFull || compacted) throw err
+          compacted = true
+          await this.pullToHead()
+          if (!this.cursor || this.skipped) throw err
+          await this.#publish()
+          await this.pullToHead() // Inspect even if the retry will fail.
+          more = true
+        }
+      } while (more || this.flight.length || this.pending.size)
     } finally {
       this.running = undefined
     }
+  }
+
+  async pullToHead() {
+    while (await this.round(true)) { /* keep the outbox intact */ }
   }
 
   freezePending() {
@@ -188,11 +229,20 @@ export class Client {
     }
   }
 
-  async round() {
-    if (!this.flight.length) this.freezePending()
+  reconcileHeld(entity, node) {
+    if (!this.held.size) return
+    for (const f of entity.fields) {
+      const key = keyOf(entity) + '/' + f.number
+      const held = this.held.get(key)
+      if (held && wins(node ? { ...f, node, hlc:entity.hlc } : f, held)) this.held.delete(key)
+    }
+  }
+
+  async round(pullOnly = false) {
+    if (!pullOnly && !this.flight.length) this.freezePending()
     const records = []
     let bytes = 2
-    for (const item of this.flight) {
+    for (const item of pullOnly ? [] : this.flight) {
       if (!item.blob) {
         const body = encodeBatch(item)
         item.blob = await seal(this.key, 1, item.id, body)
@@ -206,21 +256,37 @@ export class Client {
     try {
       res = await this.request('sync?since=' + this.cursor, 'POST', api.push(records))
     } catch (err) {
+      if (err.status === 507 && records.length) err.pushFull = true
       if (err.status !== 409 || !this.cursor) throw err
       this.rejoin()
       return true
     }
     const reply = api.parseResponse(await res.bytes(), this.cursor)
     if (this.epoch && this.epoch !== reply.epoch) {
+      this.unknown.clear()
+      this.waived.clear()
       this.rejoin()
+      this.epoch = reply.epoch
       return true
     }
+    const needsSnapshot = !this.epoch || !this.cursor || this.cursor < reply.floor
     this.epoch = reply.epoch
+    this.head = reply.head
+    this.current = reply.snapshot?.id ?? api.NONE
     if (reply.snapshot && (reply.snapshot.id !== this.inspected || this.cursor < reply.floor)) {
+      this.damagedSnapshot = undefined
       try { await this.recover(reply.snapshot, reply.floor) }
       catch (err) {
-        if (err.status !== 404 || this.missing === reply.snapshot.id) throw err
-        this.missing = reply.snapshot.id // Superseded. Request the current manifest.
+        if (err.status === 404 && this.missing !== reply.snapshot.id) {
+          this.missing = reply.snapshot.id // Superseded. Refresh the manifest once.
+          return true
+        }
+        if (!err.damage && err.status !== 404) throw err
+        this.damagedSnapshot = { ...reply.snapshot, floor:reply.floor, epoch:reply.epoch }
+        this.onDamage(this.damagedSnapshot)
+        if (needsSnapshot) throw new Error('damaged snapshot ' + reply.snapshot.id, { cause:err })
+        // This replica already has the covered prefix. Keep it and read the tail.
+        this.inspected = reply.snapshot.id
       }
       return true
     }
@@ -245,25 +311,33 @@ export class Client {
   }
 
   rejoin() {
-    this.inspected = api.NONE
-    this.epoch = undefined
-    this.cursor = this.skipped = 0n
-    this.damaged = undefined
     this.remote = new Map()
+    this.inspected = api.NONE
+    this.cursor = 0n
+    this.damaged = this.damagedSnapshot = undefined
+  }
+
+  skipDamagedSnapshot(id) {
+    const report = this.damagedSnapshot
+    check(!this.running && report && this.inspected !== id &&
+      report.id === id && report.epoch === this.epoch)
+    this.remote = new Map()
+    this.inspected = id
+    this.cursor = report.floor
+    this.damagedSnapshot = this.damaged = undefined
+    return this.sync()
   }
 
   replay() {
     check(!this.running)
-    if (this.skipped) {
-      this.cursor = this.skipped - 1n
-      this.skipped = 0n
-    }
+    if (this.skipped) this.cursor = this.skipped - 1n
     return this.sync()
   }
 
   // Only after the caller has obtained an explicit choice to lose this record.
   skipDamaged(seq) {
     check(!this.running && this.damaged === seq && seq === this.cursor + 1n)
+    this.waived.set(seq, this.damagedId)
     this.cursor = seq
     this.damaged = undefined
   }
@@ -271,19 +345,29 @@ export class Client {
   async mergeRecords(records) {
     for (const rec of records) {
       if (rec.kind !== 1 && rec.kind !== 2) {
-        if (!this.skipped) this.skipped = rec.seq
+        this.unknown.add(rec.seq)
         continue
+      }
+      if (rec.kind === 1 && rec.blob.length >= 2 && (rec.blob[0] !== 1 || rec.blob[1] !== 0)) {
+        this.cursor = rec.seq - 1n
+        this.damaged = undefined
+        throw new Error('change at seq ' + rec.seq + ' requires upgrade')
       }
       let batch
       try {
         check(rec.kind === 1, 'snapshot chunk in change log')
         batch = decodeBatch(await open(this.key, 1, rec.id, rec.blob))
       } catch (cause) {
+        if (this.waived.get(rec.seq) === rec.id) continue
         this.cursor = rec.seq - 1n
+        this.damagedId = rec.id
         this.damaged = rec.seq
         throw new Error('damaged record at seq ' + rec.seq, { cause })
       }
+      this.unknown.delete(rec.seq)
+      this.waived.delete(rec.seq)
       for (const op of batch.ops) {
+        this.reconcileHeld(op, batch.node)
         this.observe(batch.node, op.hlc)
         if (this.pending.has(keyOf(op))) apply(this.before, { node:batch.node, ops:[op] })
       }
@@ -295,7 +379,14 @@ export class Client {
 
   async snapshot() {
     await this.sync()
-    check(!this.running && !this.pending.size && this.cursor > 0n)
+    check(!this.running && !this.pending.size)
+    const manifest = await this.#publish()
+    await this.sync() // Check our own work too, including any omitted winners.
+    return manifest
+  }
+
+  async #publish() {
+    check(this.cursor > 0n && this.cursor === this.head && this.inspected === this.current && !this.damaged)
     const covers = this.cursor
     const epoch = this.epoch, previous = this.inspected
     check(!this.skipped, 'unknown record needs a newer snapshot')
@@ -319,24 +410,36 @@ export class Client {
     const state = new Writer()
     for (let i = 0; i < count; i++) {
       const res = await this.request('snapshots/' + id + '/' + i, 'GET')
-      const rec = api.parseUpload(await res.bytes())
-      const chunk = decodeChunk(await open(this.key, 2, rec.id, rec.blob))
-      check(chunk.id === id && chunk.index === i && chunk.count === count && chunk.covers === floor)
-      state.raw(chunk.slice)
+      const bytes = await res.bytes()
+      try {
+        const rec = api.parseUpload(bytes)
+        check(rec.blob.length >= 2)
+        if (rec.blob[0] !== 1 || rec.blob[1] !== 0) throw new Error('snapshot requires upgrade')
+        const chunk = decodeChunk(await open(this.key, 2, rec.id, rec.blob))
+        check(chunk.id === id && chunk.index === i && chunk.count === count && chunk.covers === floor)
+        state.raw(chunk.slice)
+      } catch (err) {
+        if (err instanceof RangeError || err.name === 'OperationError') err.damage = true
+        throw err
+      }
     }
     // Check the entire manifest and decode every register before touching the
     // live map. Concurrent edits, pending operations and retry IDs stay intact.
-    const restored = decodeState(state.finish())
+    let restored
+    try { restored = decodeState(state.finish()) }
+    catch (err) { err.damage = true; throw err }
+    this.remote = restored
     for (const entity of restored.values()) {
       const fields = [...entity.fields.values()]
+      this.reconcileHeld({ ...entity, fields })
       for (const f of fields) this.observe(f.node, f.hlc)
       if (this.pending.has(keyOf(entity))) merge(this.before, { ...entity, fields })
       merge(this.state, { ...entity, fields })
     }
     this.inspected = id
-    this.remote = restored
-    this.missing = this.damaged = undefined
-    this.skipped = 0n
+    this.missing = this.damaged = this.damagedSnapshot = undefined
+    for (const seq of this.unknown) if (seq <= floor) this.unknown.delete(seq)
+    for (const seq of this.waived.keys()) if (seq <= floor) this.waived.delete(seq)
     this.cursor = floor
   }
 
