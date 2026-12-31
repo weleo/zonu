@@ -90,6 +90,13 @@ pub struct Engine {
     priv tried: u64 = 0
     /// Whether the book in memory follows from the one that was last looked at.
     priv known: bool = true
+    /// The book on the disk may be older than what is known about it. If the power failed, it would stay, and the ids and
+    /// stamps of what is in it would be gone. Sent before that, all of it would count as new once more. So before
+    /// anything is sent, everything has to be on the drive for good. An edit that sync itself saves needs none of that:
+    /// its book is written after what is known about it, and can't stay without that.
+    priv loose: bool = true
+    /// The file with the to-dos as sync wrote it last, see `Shelf.mark`. If it is another one, somebody saved it first.
+    priv mark: str = ""
     /// What was to be known once a book was written, when neither that one nor the one before is there.
     priv plan: Option<Replica> = .None
     priv is_weighed: bool = false
@@ -273,13 +280,23 @@ priv fn Engine.intend(e: Engine, b: zonu.Book) -> Option<str> needs { Shelf } {
 
 /// Writes the book, and then the plan comes true.
 priv fn Engine.finish(mut e: Engine, text: str) -> bool needs { Shelf } {
+    if Shelf.mark() != e.mark { e.loose = true }
     try {
         Shelf.keep(text)?
         Shelf.commit()?
+        e.mark = Shelf.mark()
         e.owes = false
         e.dirty = false
         true
     } catch { std.sys.IoError { .. } => false }
+}
+
+/// Makes sure that no power cut can take back what is known about the book.
+priv fn Engine.firm_up(mut e: Engine) -> bool needs { Shelf } {
+    if !e.loose { return true }
+    try { Shelf.flush()? } catch { std.sys.IoError { .. } => return false }
+    e.loose = false
+    true
 }
 
 /// The next thing to ask the server. What goes out has been saved before.
@@ -292,11 +309,14 @@ pub fn Engine.ask(mut e: Engine, b: zonu.Book) -> Option<Ask> needs { Vault, She
             if e.dirty && !e.save(b) { return .None }
         }
         let (since, body) = e.replica.request(e.full || e.waits)
+        if e.replica.asked > 0 && !e.firm_up() { return .None }
         return .Some(Ask { method: "POST", path: "/v1/sync?since=$since", body: move body })
     }
     match e.phase {
         .Fetch { id, index, .. } => .Some(Ask { method: "GET", path: "/v1/snapshots/${id.hex()}/$index" })
         .Put { epoch, replaces, id, parts, index, covers } => {
+            // What wasn't sent yet may be in there, too.
+            if !e.firm_up() { return .None }
             if index < parts.len() { return .Some(Ask { method: "PUT", path: "/v1/snapshots/${id.hex()}/$index", body: parts[index].clone() }) }
             let end = std.bytes.Bytes.new()
             put_u(mut end, covers)
@@ -451,6 +471,7 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
         try { Shelf.set_aside(b)? } catch { std.sys.IoError { .. } => return .Trouble }
         e.replica.pair(b)
         e.replica.joined = true
+        e.loose = true
         e.heed(mut b, now_ms)?
     }
     if e.waits {
@@ -458,6 +479,7 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
         if move plan is .Some(r) { e.replica.excuse(mut r, b, now_ms)? }
         e.waits = false
         e.owes = true
+        e.loose = true
         e.heed(mut b, now_ms)?
     }
     if !e.settle(mut b, minute) { return .Trouble }
