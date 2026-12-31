@@ -37,7 +37,7 @@ Keep the Sync ID private. Anyone who knows it can read, change and delete the bo
 - `edit` starts a push at once. `queue` records an offline edit. `sync` drains the outbox
   and pulls through the last page. Retry transient failures on the same client. Sealed
   records keep their exact bytes until acknowledged. Large edits span envelopes.
-  One synced value can carry up to 262069 bytes with a one-byte key. Larger values
+  One synced value can carry up to 262066 bytes with a one-byte key. Larger values
   stay in `client.held`. Pass `onHeld` to receive the entity, field and value.
   Keep the held edit’s stamp. A newer remote write displaces it. Snapshots and repairs
   use the last synced register. They never include a held edit.
@@ -53,8 +53,10 @@ Keep the Sync ID private. Anyone who knows it can read, change and delete the bo
   uploads, even at head. Verify all chunks, merge, then reread the tail from the floor.
   Send missing or losing server fields with the original writers and clocks, including
   wins at equal stamps. An epoch change or a cursor ahead of head (409) starts a rejoin
-  from zero. Deleting even an unwritten book permanently retires its token hash.
-  A 410 sets `client.stopped` and keeps local data. Start anew with another Sync ID.
+  from zero, at most eight times in a row. Deleting even an unwritten book permanently retires its name.
+  A 410 that names the book sets `client.stopped` and keeps local data. Start anew with another Sync ID.
+- Every request is signed with a key made from the Sync ID. See the wire rules. Pass `onRollback` to
+  hear once that the server showed less than before or an epoch from the past. `client.wentBack` stays set.
 - To simulate a restart, pass `{ saved: client.checkpoint() }` to `Client.create` with
   the same secret. Keep the outbox, held edits, local state, node, clocks, epoch,
   inspected ID, skips and repair owed with the cursor. Set repair owed on every rejoin
@@ -115,7 +117,7 @@ of 30 requests and 10 more each second. Rate limits apply to opening a stream to
 A sync response fits 1 MiB including framing. A snapshot has 1 to 4096 chunks.
 Count padded blobs, 16 bytes per chunk ID and 56 per change receipt (ID, sequence,
 SHA-256 of blob). The store drops expired receipts and staged uploads on next access.
-Correct malformed requests (400), bad bearer syntax (401), oversized bodies or snapshots
+Correct malformed requests (400), a missing or wrong signature (401), oversized bodies or snapshots
 (413) and reused record IDs with different bytes (422) before retry. Refresh a missing
 chunk (404) by pulling again. Respect Retry-After on 429. On a full book (507),
 pull to head with an empty push, compact with a snapshot if eligible and retry once.
@@ -125,7 +127,7 @@ or a new book.
 
 These are local trial defaults. Hosting still needs indexed receipts, transactional
 storage across processes, limits on book creation and concurrent streams, and a
-trusted source of client addresses behind a proxy. Today any fresh token can start
+trusted source of client addresses behind a proxy. Today any fresh key can start
 a book or leave a deletion marker. An abandoned upload over half the staging quota can
 block another for up to 24 hours. A push copies the receipt map and log, and the file
 store rewrites the book.

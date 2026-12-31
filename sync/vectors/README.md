@@ -2,6 +2,18 @@
 
 ## Changes
 
+Revision 7 follows the review of the encryption. It changes keys, envelope and requests, and nothing written by an
+earlier revision can be read. Sync was never switched on, so versions stay at 1.
+
+- M1: sign every request with an Ed25519 key instead of sending a bearer token. Book = SHA-256 of the public key.
+  A 410 only counts with the book in its body.
+- M3, M4, L4: key id has a fixed width of four bytes. Each record has its own AES key, derived from its ID.
+  AAD ends with the book. Bodies and values get three bytes less.
+- M2, H2: say what is damage and what is newer. A damaged header no longer passes for a newer one. A newer
+  schema inside an authentic envelope is newer and not damage. Add newerEnvelopes to envelope.json.
+- M5: the cursor moves from the query into the body. Events take no cursor.
+- H1: keep high-water marks per epoch, report a server that went back, bound restarts.
+
 Revision 6 changes only the written form of the Sync ID. Keys, envelope and schema are unchanged.
 
 - Write the same 16 bytes in 28 base32 characters with a check. Update id.json with typing
@@ -76,8 +88,9 @@ and bytes respectively. Reject trailing bytes, truncation and any non-canonical 
   with `have` = count below 28, `long` above 28). Refuse with `check` unless N mod 4093 = 1
   **and** N mod 4096 < 4093. Otherwise c + 4093 could spell the same secret when c ≤ 2.
   Recover S = floor(N / 4096) as exactly 16 bytes. Derive keys from these bytes alone.
-- HKDF-SHA256(secret, salt "zonu-sync-v1", info "token" or "key/0"), 32 bytes each.
-  Book = SHA-256(token). Strings here are ASCII. Bearer = unpadded base64url of token.
+- HKDF-SHA256(secret, salt "zonu-sync-v1", info "auth" or "key/0"), 32 bytes each. Strings here are ASCII.
+  "auth" gives the seed of an Ed25519 key (RFC 8032). "key/0" gives K0. Book = SHA-256 of the raw public key.
+  Record key = HKDF-SHA256(K0, salt = the 16 bytes of the record ID, info "zonu-sync-record-v1"), 32 bytes.
 - HLC = U of UTC milliseconds × 65536 + counter. Receive takes max(last, remote).
   Clamp pre-1970 wall time to zero. Tick takes max(last + 1, now × 65536).
   Compare stamps by HLC, then node. Change the installation node ID only on receiving
@@ -160,12 +173,13 @@ Array and sidebar order use sibling pos then ID. Positions are nonempty and neve
 
 ## Envelope
 
-Header = byte 1, U key id (only 0), random 12-byte nonce. Append AES-256-GCM ciphertext
-and 16-byte tag. AAD = raw ASCII "zonu-sync", byte 1, U key id, kind byte (1 change, 2 chunk),
-record ID. Cleartext = U 1, B body, zero bytes to the smallest envelope bucket that fits.
+Header = byte 1, key id as four bytes big-endian (only 0), random 12-byte nonce. Append AES-256-GCM
+ciphertext under the record key and the 16-byte tag. AAD = raw ASCII "zonu-sync", the first five header bytes,
+kind byte (1 change, 2 chunk), record ID, book. Cleartext = U schema (only 1), B body, zero bytes to the smallest
+envelope bucket that fits.
 Buckets are powers of two from 256 through 65536, then multiples of 65536 through 262144.
-Maximum body 262110 bytes. Check bucket and every pad byte. The v1 sending limit for one
-B or S payload is **262069 bytes**. A one-field batch needs 8 node + 1 count + 1 kind +
+Maximum body 262107 bytes. Check bucket and every pad byte. The v1 sending limit for one
+B or S payload is **262066 bytes**. A one-field batch needs 8 node + 1 count + 1 kind +
 16 ID + 10 HLC + 1 count + 1 key + 3 length = 41 bytes at maximum HLC. Use this fixed limit
 even with shorter stamps. Larger keys need their extra bytes too. Split batches as needed.
 Keep a larger value local, report entity and field, and sync the rest. Never truncate it.
@@ -173,13 +187,44 @@ Retain its edit stamp locally. Compare it by normal LWW on receive. Use only the
 synced register in snapshots and repairs. State can span chunks, so received snapshot
 values need no such limit.
 
+On opening:
+
+- Fewer than 16 bytes, or version 1 with a length that is no bucket, is damage.
+- With another version or key id, try the v1 header in its place, for the key, nonce and AAD. If the tag fits, only the
+  header was damaged, so it is damage. Otherwise it is newer. Any length that is no bucket is newer without trying.
+- With version 1 and key id 0, a tag that doesn't fit is damage.
+- An authentic envelope with a well-formed schema other than 1 is newer. A malformed schema or padding is damage.
+
+A header isn't authentic until a key fits. So the server can make any record look newer and stop a device there. It can
+as well send nothing, and no edit gets lost. Never treat newer as damage to get past it.
+
 ## HTTP
 
-All requests carry Authorization: Bearer as above. Binary bodies, gapless U sequences per book starting at 1,
+Every request carries `Authorization: Zonu PUBLIC.TIME.DIGEST.SIGNATURE`. PUBLIC is the raw public key, DIGEST the
+SHA-256 of the body (of nothing without one) and SIGNATURE Ed25519, all in unpadded canonical base64url. TIME is
+Unix seconds as a minimal decimal. The signed statement is ASCII, with single LF between the lines and none at the end:
+
+    zonu-sync-v1 request
+    METHOD
+    /v1/path
+    TIME
+    DIGEST
+
+- Refuse with 401 before reading the body, unless the form is exact, the signature fits and TIME is at most 300 seconds
+  off. Compare the digest once the body is there, before anything is done with it (401 too). Only a validly signed request
+  counts towards the limits of its book.
+- If only TIME is wrong, the 401 carries `Zonu-Time: SECONDS`. The client corrects its idea of the time and
+  retries once. It never sets the clock of the device or a stamp by it.
+- The path has no query. The server neither reads nor signs one, since a proxy may add its own. The host isn't
+  signed: use another Sync ID for another service. A copied request can be repeated within the window. Each
+  repeat asks for the same thing, and all of them are idempotent.
+- Signatures may be randomised, as CryptoKit's are. Verify the examples in api.json, don't compare them.
+
+Binary bodies, gapless U sequences per book starting at 1,
 cursor 0 before the first record. Paths use lower-case hex IDs and unsigned decimal numbers.
 Record = ID, kind byte, B envelope. No more than 256 records or 1048576 bytes per request.
 
-- POST /v1/sync?since=C sends U count then change records. Reply = epoch ID, U head, U ack count,
+- POST /v1/sync sends U cursor C, U count then change records. Reply = epoch ID, U head, U ack count,
   U seq per input in order, U pull count, then (U seq, record) pairs in increasing order
   after C excluding pushed IDs, bool more, U floor, snapshot ID. **Always** include the
   16-byte ID. All zero means no snapshot and requires floor zero. Only a nonzero ID is
@@ -190,7 +235,13 @@ Record = ID, kind byte, B envelope. No more than 256 records or 1048576 bytes pe
   is above zero. Choose a random nonzero epoch at first write. After restoring storage,
   replace every live epoch and drop staging before serving requests.
   Persist epoch with cursor. On mismatch or cursor-ahead 409 keep local state and outbox,
-  rejoin at 0, read through head and repair. A 410 stops sync permanently.
+  rejoin at 0, read through head and repair. A 410 whose body is the 32 bytes of the book stops sync permanently.
+  Any other 410 is a passing fault.
+- Remember the last 8 epochs with the greatest head and floor of each, across rejoins and restarts. Within
+  an epoch neither shrinks, and an epoch once left never returns. Otherwise tell the app once that the server went back,
+  keep that and carry on: merging and repair stay safe. Skip the zero epoch.
+- Count what begins again without reaching the head: epoch change, 409, 404 for a part, another snapshot. After 8 in a row
+  stop with a passing fault.
 - Whenever the current ID is new to this device, including its own upload and even
   at or past the floor, fetch and
   inspect it before publishing. Merge, read the tail again from floor through head and
@@ -217,8 +268,8 @@ Record = ID, kind byte, B envelope. No more than 256 records or 1048576 bytes pe
   publication until recovered by replay or covered by a verified snapshot. An explicit
   skip of a damaged record allows publication. On an epoch change forget that choice
   and ask again if the record is still damaged.
-- GET /v1/events?since=C subscribes before reading head. Stream SSE `data: N\n\n` for
-  heads above C with comment heartbeats. Pull on connect, reconnect, notification and every
+- GET /v1/events subscribes before reading head. Stream SSE `data: N\n\n`, first for the head if there is one, then for
+  each later head, with comment heartbeats. The client drops heads it has already. Pull on connect, reconnect, notification and every
   15 minutes while connected. Reconnect after two heartbeat intervals without activity.
 - Publish only at head after inspecting the current snapshot and with no unresolved skips.
   PUT /v1/snapshots/ID/index sends one chunk record, starting at 0. Use a fresh nonzero ID.
@@ -237,7 +288,7 @@ Record = ID, kind byte, B envelope. No more than 256 records or 1048576 bytes pe
   pull from floor, repair and allow replacement. This cannot fill earlier skipped gaps.
   An unknown envelope version or key ID requires an upgrade. Never replace it.
 - DELETE /v1/book permanently retires the hash even if the book is absent. All later
-  requests get 410.
+  requests get 410 with the book as body.
   Use a new Sync ID for a new book. Successful writes other than sync return 204.
 
 ## Trial defaults and retries
@@ -257,4 +308,4 @@ Record = ID, kind byte, B envelope. No more than 256 records or 1048576 bytes pe
   Report another 507 to the caller. If a snapshot alone is too large, more room or a new book is needed.
   Deleting to-dos frees nothing.
   On 410 keep local data and report the status. Other 4xx errors
-  need correction before retry. Error bodies are empty.
+  need correction before retry. Error bodies are empty except for 410.
