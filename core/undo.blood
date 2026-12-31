@@ -1,0 +1,522 @@
+/// Undo and redo, as far back as the session goes. Nobody writes down how to take an action back: the history keeps a
+/// second copy of the book as it was after the last step, and what differs from it afterwards is the next one. Only what
+/// was there before is kept, and taking a step back finds the way forward again by the same comparison.
+///
+/// Steps are only ever taken back in turn, the latest one first, so none of them can meet a book it doesn't know.
+namespace zonu.undo
+
+/// So many steps are kept, or as many as need this much memory. The oldest go first, and the latest always stays.
+pub const MOST_STEPS: u64 = 5000
+pub const MOST_BYTES: u64 = 16_000_000
+
+// ---- One collection ----
+
+/// Something in a book that has a number of its own.
+trait Item {
+    fn key(x: Self) -> u64
+    /// Gives `x` what the app itself keeps on it, from the same thing as it is `now`. No step changes that.
+    fn own(mut x: Self, now: Self)
+    /// About how much memory it needs, for the limit.
+    fn weight(x: Self) -> u64
+}
+
+/// Where something stood in its collection.
+@derive(Copy)
+struct Spot { id: u64, at: u64 }
+
+/// What to do to a collection to get back what it was.
+struct Part<T> {
+    /// What was changed or taken out, as it was.
+    values: Vec<T> = []
+    /// What was taken out or moved, from top to bottom.
+    spots: Vec<zonu.undo.Spot> = []
+    /// What wasn't there yet.
+    fresh: Vec<u64> = []
+    /// How many there were.
+    count: u64 = 0
+}
+
+/// Which of the numbers in `row` belong to a longest run that only rises. Those are the things that stayed where they
+/// were when some others moved.
+fn rising(row: [u64]) -> Vec<bool> {
+    // The end of the best run of each length, and for each number the one before it, plus one.
+    let ends: Vec<u64> = []
+    let back = Vec.filled<u64>(row.len, 0)
+    for k in 0..row.len {
+        let lo: u64 = 0
+        let hi = ends.len()
+        if hi > 0 && row[ends[hi - 1]] < row[k] { lo = hi }
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if row[ends[mid]] < row[k] { lo = mid + 1 } else { hi = mid }
+        }
+        back[k] = if lo == 0 { 0 } else { ends[lo - 1] + 1 }
+        if lo == ends.len() { ends.push(k) } else { ends[lo] = k }
+    }
+    let out = Vec.filled<bool>(row.len, false)
+    let k = if ends.is_empty() { 0 } else { ends[ends.len() - 1] + 1 }
+    while k != 0 {
+        out[k - 1] = true
+        k = back[k - 1]
+    }
+    out
+}
+
+/// Brings `kept` up to date with `now` and returns what gives the old one again, or nothing if they were the same.
+fn part<T: Item + std.Eq + std.Clone + std.Storable>(mut kept: Vec<T>, now: Vec<T>) -> Option<Part<T>> {
+    let p = Part<T> { count: kept.len() }
+    let n = std.num.min(kept.len(), now.len())
+    // Nearly always only one thing changed, or a few that stand together. The rest is passed without a table.
+    let from: u64 = 0
+    while from < n && Item.key(kept[from]) == Item.key(now[from]) {
+        turn(mut p, mut kept[from], now[from])
+        from += 1
+    }
+    if from == kept.len() && from == now.len() { return if p.values.is_empty() { .None } else { .Some(move p) } }
+    let tail: u64 = 0
+    while tail < n - from && Item.key(kept[kept.len() - 1 - tail]) == Item.key(now[now.len() - 1 - tail]) {
+        turn(mut p, mut kept[kept.len() - 1 - tail], now[now.len() - 1 - tail])
+        tail += 1
+    }
+    let (end, stop) = (kept.len() - tail, now.len() - tail)
+    let place = Map.with_capacity<u64, u64>(stop - from)
+    for j in from..stop { place.insert(Item.key(now[j]), j) }
+    // Where those that are still there stand now, from top to bottom as they stood.
+    let here: Vec<u64> = []
+    let whose: Vec<u64> = []
+    let known = Vec.filled<bool>(stop - from, false)
+    for i in from..end {
+        if place.lookup(Item.key(kept[i])) is .Some(j) { here.push(j); whose.push(i); known[j - from] = true }
+    }
+    for j in from..stop { if !known[j - from] { p.fresh.push(Item.key(now[j])) } }
+    let stays = rising(here)
+    let rests = Vec.filled<bool>(end - from, false)
+    for k in 0..here.len() { if stays[k] { rests[whose[k] - from] = true } }
+    for i in from..end { if !rests[i - from] { p.spots.push(Spot { id: Item.key(kept[i]), at: i }) } }
+    // Those in between, in the order they have now.
+    let slots: Vec<Option<T>> = [.None for _ in from..stop]
+    let out = Vec.with_capacity<T>(now.len())
+    let rest: Vec<T> = []
+    let i: u64 = 0
+    for x in move std.mem.take(mut kept) {
+        if i < from { out.push(move x) }
+        else if i >= end { rest.push(move x) }
+        else if place.lookup(Item.key(x)) is .Some(j) { slots[j - from] = .Some(move x) }
+        else { p.values.push(move x) }
+        i += 1
+    }
+    let j = from
+    for s in move slots {
+        match move s {
+            .Some(x) => {
+                turn(mut p, mut x, now[j])
+                out.push(move x)
+            }
+            .None => out.push(now[j].clone())
+        }
+        j += 1
+    }
+    out.append_move(move rest)
+    kept = move out
+    .Some(move p)
+}
+
+/// Makes `x` what it is `now`, and keeps what it was if a person changed it.
+fn turn<T: Item + std.Eq + std.Clone + std.Storable>(mut p: Part<T>, mut x: T, now: T) {
+    Item.own(mut x, now)
+    if x != now { p.values.push(std.mem.replace(mut x, now.clone())) }
+}
+
+/// Undoes what `part` found. `v` has to be what it was then, and it is wrong if that can't be.
+fn put_back<T: Item + std.Storable>(mut v: Vec<T>, move p: Part<T>) -> bool {
+    let Part { values, spots, fresh, count } = move p
+    let was = Map.with_capacity<u64, u64>(values.len())
+    for i in 0..values.len() { was.insert(Item.key(values[i]), i) }
+    let old: Vec<Option<T>> = [.Some(move x) for x in move values]
+    if spots.is_empty() && fresh.is_empty() {
+        for x in mut v { if was.lookup(Item.key(x)) is .Some(i) { swap(mut x, mut old[i]) } }
+        return v.len() == count
+    }
+    let place = Map.with_capacity<u64, u64>(spots.len())
+    for i in 0..spots.len() { place.insert(spots[i].id, i) }
+    let gone = zonu.set_of(fresh)
+    let back: Vec<Option<T>> = [.None for _ in 0..spots.len()]
+    let rest = Vec.with_capacity<T>(v.len())
+    for x in move std.mem.take(mut v) {
+        let id = Item.key(x)
+        if gone.contains(id) { continue }
+        if was.lookup(id) is .Some(i) { swap(mut x, mut old[i]) }
+        if place.lookup(id) is .Some(i) { back[i] = .Some(move x) } else { rest.push(move x) }
+    }
+    // Those that were taken out.
+    for x in move old { if move x is .Some(t) { if place.lookup(Item.key(t)) is .Some(i) { back[i] = .Some(move t) } } }
+    let out = Vec.with_capacity<T>(rest.len() + spots.len())
+    let k: u64 = 0
+    for x in move rest {
+        while k < spots.len() && spots[k].at == out.len() { give(mut out, mut back[k]); k += 1 }
+        out.push(move x)
+    }
+    while k < spots.len() { give(mut out, mut back[k]); k += 1 }
+    v = move out
+    v.len() == count
+}
+
+/// Puts the old one in the place of `x`. What the app keeps on it stays.
+fn swap<T: Item + std.Storable>(mut x: T, mut old: Option<T>) {
+    if std.mem.replace(mut old, .None) is .Some(t) {
+        Item.own(mut t, x)
+        x = move t
+    }
+}
+
+fn give<T: std.Storable>(mut out: Vec<T>, mut x: Option<T>) { if std.mem.replace(mut x, .None) is .Some(t) { out.push(move t) } }
+
+fn weigh<T: Item>(p: Part<T>) -> u64 {
+    let n = 16 * p.spots.len() + 8 * p.fresh.len()
+    for x in p.values { n += Item.weight(x) }
+    n
+}
+
+// ---- What is in a book ----
+
+fn text_of(m: Option<zonu.keep.More>) -> u64 { if m is .Some(x) { x.text.len() } else { 0 } }
+
+impl Item for zonu.Todo {
+    fn key(x: Self) -> u64 { x.id }
+    /// A reminder that went off since doesn't go off again. Set to another minute, it is another one.
+    fn own(mut x: Self, now: Self) { if x.remind == now.remind { x.reminded = now.reminded } }
+    fn weight(x: Self) -> u64 {
+        let n = std.mem.size_of<zonu.Todo>() + x.title.len() + x.note.len() + x.made.len() + 8 * x.tags.len() + text_of(x.more)
+        for s in x.steps { n += std.mem.size_of<zonu.Step>() + s.title.len() + text_of(s.more) }
+        for c in x.comments { n += std.mem.size_of<zonu.Comment>() + c.text.len() + text_of(c.more) }
+        for f in x.files { n += std.mem.size_of<zonu.File>() + f.name.len() + f.path.len() + text_of(f.more) }
+        n
+    }
+}
+
+impl Item for zonu.List {
+    fn key(x: Self) -> u64 { x.id }
+    fn own(mut x: Self, now: Self) { if x.remind == now.remind { x.reminded = now.reminded } }
+    fn weight(x: Self) -> u64 { std.mem.size_of<zonu.List>() + x.name.len() + x.note.len() + 8 * x.tags.len() + text_of(x.more) }
+}
+
+impl Item for zonu.Folder {
+    fn key(x: Self) -> u64 { x.id }
+    fn own(mut x: Self, now: Self) { x.open = now.open }
+    fn weight(x: Self) -> u64 { std.mem.size_of<zonu.Folder>() + x.name.len() + 8 * x.tags.len() + text_of(x.more) }
+}
+
+impl Item for zonu.Tag {
+    fn key(x: Self) -> u64 { x.id }
+    fn own(mut _: Self, _: Self) {}
+    fn weight(x: Self) -> u64 { std.mem.size_of<zonu.Tag>() + x.name.len() + x.key.len() + text_of(x.more) }
+}
+
+impl Item for zonu.Heading {
+    fn key(x: Self) -> u64 { x.id }
+    fn own(mut _: Self, _: Self) {}
+    fn weight(x: Self) -> u64 { std.mem.size_of<zonu.Heading>() + x.title.len() + text_of(x.more) }
+}
+
+fn weight_of(w: zonu.Whole) -> u64 {
+    let n = Item.weight(w.list)
+    for h in w.headings { n += Item.weight(h) }
+    for t in w.todos { n += Item.weight(t) }
+    n
+}
+
+// The clock has no business in the Trash or with a template, so all of these is a person's.
+
+impl Item for zonu.TrashedTodo {
+    fn key(x: Self) -> u64 { x.todo.id }
+    fn own(mut _: Self, _: Self) {}
+    fn weight(x: Self) -> u64 { 64 + Item.weight(x.todo) + text_of(x.more) }
+}
+
+impl Item for zonu.TrashedList {
+    fn key(x: Self) -> u64 { x.it.list.id }
+    fn own(mut _: Self, _: Self) {}
+    fn weight(x: Self) -> u64 { 64 + weight_of(x.it) + text_of(x.more) }
+}
+
+impl Item for zonu.TodoTemplate {
+    fn key(x: Self) -> u64 { x.todo.id }
+    fn own(mut _: Self, _: Self) {}
+    fn weight(x: Self) -> u64 { 64 + Item.weight(x.todo) + text_of(x.more) }
+}
+
+impl Item for zonu.ListTemplate {
+    fn key(x: Self) -> u64 { x.it.list.id }
+    fn own(mut _: Self, _: Self) {}
+    fn weight(x: Self) -> u64 { 64 + weight_of(x.it) + text_of(x.more) }
+}
+
+/// What there is only one of. Together it is small, so it is kept as one.
+@derive(Eq)
+struct Rest {
+    version: u64
+    logged: Option<i64>
+    calendars: Vec<str>
+    reminders: Option<str>
+    more: Option<zonu.keep.More>
+    trash: Option<zonu.keep.More>
+    templates: Option<zonu.keep.More>
+}
+
+fn rest_of(b: zonu.Book) -> Rest {
+    Rest {
+        version: b.version, logged: b.logged, calendars: b.calendars.clone(), reminders: b.reminders.clone()
+        more: b.more.clone(), trash: b.trash.more.clone(), templates: b.templates.more.clone()
+    }
+}
+
+/// What to do to one part of the book.
+enum Change {
+    Todos { p: Part<zonu.Todo> }
+    Lists { p: Part<zonu.List> }
+    Folders { p: Part<zonu.Folder> }
+    Tags { p: Part<zonu.Tag> }
+    Headings { p: Part<zonu.Heading> }
+    TrashedTodos { p: Part<zonu.TrashedTodo> }
+    TrashedLists { p: Part<zonu.TrashedList> }
+    TodoTemplates { p: Part<zonu.TodoTemplate> }
+    ListTemplates { p: Part<zonu.ListTemplate> }
+    Order { ids: Vec<u64> }
+    Today { ids: Vec<u64> }
+    Rest { it: Rest }
+}
+
+fn Change.weight(c: Change) -> u64 {
+    std.mem.size_of<Change>() + match c {
+        .Todos { p } => weigh(p)
+        .Lists { p } => weigh(p)
+        .Folders { p } => weigh(p)
+        .Tags { p } => weigh(p)
+        .Headings { p } => weigh(p)
+        .TrashedTodos { p } => weigh(p)
+        .TrashedLists { p } => weigh(p)
+        .TodoTemplates { p } => weigh(p)
+        .ListTemplates { p } => weigh(p)
+        .Order { ids } | .Today { ids } => 8 * ids.len()
+        .Rest { it } => std.mem.size_of<Rest>() + text_of(it.more) + text_of(it.trash) + text_of(it.templates)
+    }
+}
+
+/// Brings `kept` up to date with `now` and returns what gives the old one again. What isn't looked at here is what no
+/// step changes: `Book.bare` says what that is.
+fn look(mut kept: zonu.Book, now: zonu.Book) -> Vec<Change> {
+    let out: Vec<Change> = []
+    if part(mut kept.todos, now.todos) is .Some(p) { out.push(.Todos { p: move p }) }
+    if part(mut kept.lists, now.lists) is .Some(p) { out.push(.Lists { p: move p }) }
+    if part(mut kept.folders, now.folders) is .Some(p) { out.push(.Folders { p: move p }) }
+    if part(mut kept.tags, now.tags) is .Some(p) { out.push(.Tags { p: move p }) }
+    if part(mut kept.headings, now.headings) is .Some(p) { out.push(.Headings { p: move p }) }
+    if part(mut kept.trash.todos, now.trash.todos) is .Some(p) { out.push(.TrashedTodos { p: move p }) }
+    if part(mut kept.trash.lists, now.trash.lists) is .Some(p) { out.push(.TrashedLists { p: move p }) }
+    if part(mut kept.templates.todos, now.templates.todos) is .Some(p) { out.push(.TodoTemplates { p: move p }) }
+    if part(mut kept.templates.lists, now.templates.lists) is .Some(p) { out.push(.ListTemplates { p: move p }) }
+    if kept.order != now.order { out.push(.Order { ids: std.mem.replace(mut kept.order, now.order.clone()) }) }
+    if kept.today != now.today { out.push(.Today { ids: std.mem.replace(mut kept.today, now.today.clone()) }) }
+    let rest = rest_of(now)
+    let was = rest_of(kept)
+    if was != rest {
+        out.push(.Rest { it: move was })
+        put_rest(mut kept, move rest)
+    }
+    out
+}
+
+fn put_rest(mut b: zonu.Book, move r: Rest) {
+    let Rest { version, logged, calendars, reminders, more, trash, templates } = move r
+    b.version = version
+    b.logged = logged
+    b.calendars = move calendars
+    b.reminders = move reminders
+    b.more = move more
+    b.trash.more = move trash
+    b.templates.more = move templates
+}
+
+/// Whether all of it fitted.
+fn apply(mut b: zonu.Book, move changes: Vec<Change>) -> bool {
+    let fits = true
+    for c in move changes {
+        fits = (match move c {
+            .Todos { p } => put_back(mut b.todos, move p)
+            .Lists { p } => put_back(mut b.lists, move p)
+            .Folders { p } => put_back(mut b.folders, move p)
+            .Tags { p } => put_back(mut b.tags, move p)
+            .Headings { p } => put_back(mut b.headings, move p)
+            .TrashedTodos { p } => put_back(mut b.trash.todos, move p)
+            .TrashedLists { p } => put_back(mut b.trash.lists, move p)
+            .TodoTemplates { p } => put_back(mut b.templates.todos, move p)
+            .ListTemplates { p } => put_back(mut b.templates.lists, move p)
+            .Order { ids } => { b.order = move ids; true }
+            .Today { ids } => { b.today = move ids; true }
+            .Rest { it } => { put_rest(mut b, move it); true }
+        }) && fits
+    }
+    fits
+}
+
+/// Takes over what the app itself keeps on things that are in both.
+fn own_all<T: Item>(mut kept: Vec<T>, now: Vec<T>) {
+    let place = Map.new<u64, u64>()
+    for i in 0..kept.len() {
+        if i < now.len() && Item.key(now[i]) == Item.key(kept[i]) { Item.own(mut kept[i], now[i]); continue }
+        if place.is_empty() { for j in 0..now.len() { place.insert(Item.key(now[j]), j) } }
+        if place.lookup(Item.key(kept[i])) is .Some(j) { Item.own(mut kept[i], now[j]) }
+    }
+}
+
+// ---- The history ----
+
+/// Where someone was when they did something.
+@derive(Copy, Eq, Show)
+pub struct Here { pub place: zonu.Place, pub open: u64 }
+
+struct Step {
+    what: zonu.What
+    here: Here
+    changes: Vec<Change>
+    /// The reminders that were put off, if that is another list now. They are kept outside the book.
+    off: Option<Vec<zonu.PutOff>>
+    weight: u64
+}
+
+/// Something that is being typed, or set bit by bit. All of it is one step, which is made when it ends.
+@derive(Copy, Eq)
+struct Run { what: zonu.What, id: u64, here: Here }
+
+/// What was taken back, or done again.
+@derive(Copy, Eq, Show)
+pub struct Trace { pub what: zonu.What, pub here: Here }
+
+/// Everything that can be taken back. It belongs to the book and not to a window, and is never saved.
+pub struct History {
+    /// The book after the last step. It is copied right before the first change, so opening Zonu costs nothing.
+    priv kept: zonu.Book = zonu.Book {}
+    priv is_on: bool = false
+    priv off: Vec<zonu.PutOff> = []
+    priv back: Vec<Step> = []
+    priv on: Vec<Step> = []
+    priv run: Option<Run> = .None
+    /// Something in this run changed the book.
+    priv typed: bool = false
+}
+
+pub fn History.can_undo(h: History) -> bool { h.typed || !h.back.is_empty() }
+pub fn History.can_redo(h: History) -> bool { !h.typed && !h.on.is_empty() }
+pub fn History.new() -> History { History {} }
+
+/// Forgets everything. For whoever puts another book in the place of this one, or erases something for good.
+pub fn History.clear(mut h: History) { h = History {} }
+
+/// Before something may change the book.
+pub fn History.ready(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>) {
+    if h.is_on { return }
+    h.is_on = true
+    h.kept = b.clone()
+    h.off = off.clone()
+}
+
+/// The app changed something of its own, which is no step. Whoever gets back a to-do that is gone now gets it with that.
+pub fn History.own(mut h: History, b: zonu.Book) {
+    if !h.is_on { return }
+    own_all(mut h.kept.todos, b.todos)
+    own_all(mut h.kept.lists, b.lists)
+    own_all(mut h.kept.folders, b.folders)
+}
+
+/// Makes a step of what changed since the last one. True if there was anything.
+pub fn History.see(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>, what: zonu.What, here: Here) -> bool {
+    if !h.is_on { return false }
+    let changes = look(mut h.kept, b)
+    let was: Option<Vec<zonu.PutOff>> = if h.off == off { .None } else { .Some(std.mem.replace(mut h.off, off.clone())) }
+    // Zonu itself forgets reminders put off long ago.
+    if changes.is_empty() && (was is .None || !(what is .Snooze)) { return false }
+    h.on = []
+    push(mut h.back, what, here, move changes, move was)
+    true
+}
+
+fn push(mut to: Vec<Step>, what: zonu.What, here: Here, move changes: Vec<Change>, move off: Option<Vec<zonu.PutOff>>) {
+    let weight = std.mem.size_of<Step>()
+    for c in changes { weight += c.weight() }
+    to.push(Step { what, here, changes: move changes, off: move off, weight })
+    let all: u64 = 0
+    for s in to { all += s.weight }
+    let over: u64 = 0
+    while over + 1 < to.len() && (to.len() - over > MOST_STEPS || all > MOST_BYTES) {
+        all -= to[over].weight
+        over += 1
+    }
+    if over > 0 {
+        let rest: Vec<Step> = []
+        let i: u64 = 0
+        for s in move std.mem.take(mut to) {
+            if i >= over { rest.push(move s) }
+            i += 1
+        }
+        to = move rest
+    }
+}
+
+/// Goes on with a run of typing, or begins one. True if that ended another one with a step.
+pub fn History.start(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>, what: zonu.What, id: u64, here: Here) -> bool {
+    if h.run is .Some(r) && r.what == what && r.id == id { return false }
+    let made = h.finish(b, off)
+    h.ready(b, off)
+    h.run = .Some(Run { what, id, here })
+    made
+}
+
+/// Something changed the book that belongs to the run. False if there is none.
+pub fn History.type_on(mut h: History) -> bool {
+    if h.run is .None { return false }
+    h.typed = true
+    true
+}
+
+/// What is being typed, and where that is, or nothing.
+pub fn History.typing(h: History) -> Option<Trace> { if h.run is .Some(r) { .Some(Trace { what: r.what, here: r.here }) } else { .None } }
+
+/// Ends the run. True if it made a step: one that ended where it began didn't.
+pub fn History.finish(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>) -> bool {
+    let typed = std.mem.replace(mut h.typed, false)
+    let .Some(r) = std.mem.replace(mut h.run, .None) else { return false }
+    typed && h.see(b, off, r.what, r.here)
+}
+
+/// Takes the last step back, or with `on` brings the last one taken back again. If the book isn't what that step left, it
+/// stays as it is and the history ends.
+pub fn History.walk(mut h: History, on: bool, mut b: zonu.Book, mut off: Vec<zonu.PutOff>, minute: i64) -> Option<Trace> {
+    let _ = h.finish(b, off)
+    if (if on { h.on.is_empty() } else { h.back.is_empty() }) { return .None }
+    if !look(mut h.kept, b).is_empty() {
+        h.clear()
+        return .None
+    }
+    let last = if on { (try h.on.pop()).ok() } else { (try h.back.pop()).ok() }
+    let .Some(s) = move last else { return .None }
+    let Step { what, here, changes, off: put_off, .. } = move s
+    if !apply(mut b, move changes) {
+        // `kept` is still the book as it was.
+        b = zonu.Book { next_id: b.next_id, prefs: b.prefs, prefs_more: b.prefs_more.clone(), seen_day: b.seen_day, ..h.kept.clone() }
+        h.clear()
+        return .None
+    }
+    let was: Option<Vec<zonu.PutOff>> = .None
+    if move put_off is .Some(o) {
+        // The time of these is another one again. What is over by now isn't said once more.
+        for t in mut b.todos {
+            let (x, y) = (t.alarm_time(off), t.alarm_time(o))
+            if x != y && y is .Some(at) { t.reminded = at <= minute }
+        }
+        h.off = o.clone()
+        was = .Some(std.mem.replace(mut off, move o))
+    }
+    let back = look(mut h.kept, b)
+    if on { push(mut h.back, what, here, move back, move was) } else { push(mut h.on, what, here, move back, move was) }
+    .Some(Trace { what, here })
+}
