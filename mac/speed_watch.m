@@ -25,6 +25,8 @@ enum { WALL_W = 1600, WALL_H = 1000, FRAMES = 8192, EVENTS = 4096, MARKS = 32, B
 
 typedef struct {
     double asked, got, committed, cpu, shown, gpu_from, gpu_to;
+    // The texture it is drawn into, only to tell it from others. It may long have been let go.
+    const void *onto;
 } Frame;
 typedef struct {
     const char *what;
@@ -41,7 +43,9 @@ static Mark marks[MARKS];
 static double beats[BEATS][2];
 static _Atomic int frame_count, mark_count, beat_count, event_count;
 static int foreign, complete = -1, notes = -1;
-static bool wall, listening, planned, first, input, scroll, numbered;
+static _Atomic bool wall;
+static bool listening, planned, first, input, scroll, numbered;
+// The layer of the main window. Quick Add has one of its own, and there may be a transparent one above this one.
 static CAMetalLayer *surface;
 static os_log_t signposts;
 
@@ -159,7 +163,14 @@ static bool press_button(Step *s);
 static bool post_step(int i, double due);
 static void finish_up(void);
 
-static IMP swap(Class class, SEL name, IMP ours) { return method_setImplementation(class_getInstanceMethod(class, name), ours); }
+// Puts ours in the place of a method. What was there is kept in `theirs` before, because another thread may call it at any moment.
+// It must be done once for each. Where several threads could come by, dispatch_once lets the others wait until it is done.
+static void swap(Class class, SEL name, IMP ours, void *theirs) {
+    Method method = class_getInstanceMethod(class, name);
+    if (!method) return;
+    __atomic_store_n((IMP *)theirs, method_getImplementation(method), __ATOMIC_RELEASE);
+    method_setImplementation(method, ours);
+}
 
 static void (*finish)(id, SEL);
 static void see_finish(id app, SEL name) {
@@ -181,39 +192,62 @@ static void see_order(NSWindow *window, SEL name, id sender) {
     if (press_button(&steps[0])) post_step(0, now());
 }
 
-// The wallpaper counts from the frame that draws it. Its texture is there long before, while other cores still paint into it. From
-// the queue to what draws, each class shows itself the first time it is used. Once the wallpaper is found, drawing is left alone.
+// Which frame is drawn into this texture, or -1 if it isn't one of the main window. Metal uses the same few textures in turn, so the
+// last one with it is meant.
+static int frame_into(id<MTLTexture> onto) {
+    int n = MIN(frame_count, FRAMES);
+    for (int i = n - 1; onto && i >= 0 && i >= n - 8; i--) if (frames[i].onto == onto) return i;
+    return -1;
+}
+// Command buffers and pens carry the number of the frame they are for, counted from 1.
+static char belongs;
+static void belong(id it, int frame) { objc_setAssociatedObject(it, &belongs, @(frame + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+static int frame_of(id it) { return [objc_getAssociatedObject(it, &belongs) intValue] - 1; }
+
+// The wallpaper counts from the frame that draws it. Its texture is there long before, while other cores still paint into it, and it
+// may be drawn into something nobody sees. From the queue to what draws, each class shows itself the first time it is used. Once the
+// wallpaper is found, drawing is left alone. If any of this doesn't take hold, there is no draw-complete, and tools/speed.blood
+// takes that for a fault of the test.
 static void (*draw_with)(id, SEL, id, NSUInteger);
 static void see_draw_with(id<MTLRenderCommandEncoder> pen, SEL name, id<MTLTexture> it, NSUInteger where) {
-    if (!wall && frame_count && it.width == WALL_W && it.height == WALL_H) {
-        wall = true;
-        complete = MIN(frame_count, FRAMES) - 1;
-        mark("draw-complete", frames[complete].asked);
-        swap(object_getClass(pen), name, (IMP)draw_with);
+    if (!wall && it.width == WALL_W && it.height == WALL_H) {
+        int i = frame_of(pen);
+        if (i >= 0 && !atomic_exchange(&wall, true)) {
+            complete = i;
+            mark("draw-complete", frames[i].asked);
+            method_setImplementation(class_getInstanceMethod(object_getClass(pen), name), (IMP)draw_with);
+        }
     }
     draw_with(pen, name, it, where);
 }
 static id (*get_pen)(id, SEL, id);
-static id see_pen(id<MTLCommandBuffer> buffer, SEL name, id how) {
+static id see_pen(id<MTLCommandBuffer> buffer, SEL name, MTLRenderPassDescriptor *how) {
     id pen = get_pen(buffer, name, how);
-    if (pen && !draw_with) draw_with = (void *)swap(object_getClass(pen), @selector(setFragmentTexture:atIndex:), (IMP)see_draw_with);
+    int i = frame_into(how.colorAttachments[0].texture);
+    if (i >= 0) belong(buffer, i);
+    if (!pen || wall) return pen;
+    belong(pen, i);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ swap(object_getClass(pen), @selector(setFragmentTexture:atIndex:), (IMP)see_draw_with, &draw_with); });
     return pen;
 }
 static id (*get_buffer)(id, SEL);
 static id see_buffer(id<MTLCommandQueue> queue, SEL name) {
     id buffer = get_buffer(queue, name);
-    if (buffer && !get_pen) get_pen = (void *)swap(object_getClass(buffer), @selector(renderCommandEncoderWithDescriptor:), (IMP)see_pen);
+    static dispatch_once_t once;
+    if (buffer) dispatch_once(&once, ^{ swap(object_getClass(buffer), @selector(renderCommandEncoderWithDescriptor:), (IMP)see_pen, &get_pen); });
     return buffer;
 }
 static id (*get_queue)(id, SEL);
 static id see_queue(id<MTLDevice> device, SEL name) {
     id queue = get_queue(device, name);
-    if (queue && !get_buffer) get_buffer = (void *)swap(object_getClass(queue), @selector(commandBuffer), (IMP)see_buffer);
+    static dispatch_once_t once;
+    if (queue) dispatch_once(&once, ^{ swap(object_getClass(queue), @selector(commandBuffer), (IMP)see_buffer, &get_buffer); });
     return queue;
 }
 static void see_device(id<MTLDevice> device) {
-    static atomic_flag done = ATOMIC_FLAG_INIT;
-    if (device && !atomic_flag_test_and_set(&done)) get_queue = (void *)swap(object_getClass(device), @selector(newCommandQueue), (IMP)see_queue);
+    static dispatch_once_t once;
+    if (device) dispatch_once(&once, ^{ swap(object_getClass(device), @selector(newCommandQueue), (IMP)see_queue, &get_queue); });
 }
 // Blood asks for all of them, and for the usual one if there are several.
 static NSArray<id<MTLDevice>> *see_devices(void) {
@@ -233,17 +267,20 @@ INTERPOSE(see_usual, MTLCreateSystemDefaultDevice);
 static id<MTLRenderPipelineState> paint;
 static void (*present)(id, SEL, id);
 static void see_present(id<MTLCommandBuffer> buffer, SEL name, id<CAMetalDrawable> it) {
-    if (it.texture.width >= 1500 && paint) {
-        int number = ((frame_count - 1) & 0xffff) | 2 << 16;
+    int i = frame_into(it.texture);
+    if (i >= 0 && paint) {
+        int number = (i & 0xffff) | 2 << 16;
+        // 2 pixels a point on most displays, and 1 on others.
+        double scale = surface.contentsScale;
         MTLRenderPassDescriptor *how = [MTLRenderPassDescriptor renderPassDescriptor];
         how.colorAttachments[0].texture = it.texture;
         how.colorAttachments[0].loadAction = MTLLoadActionLoad;
         how.colorAttachments[0].storeAction = MTLStoreActionStore;
         id<MTLRenderCommandEncoder> pen = [buffer renderCommandEncoderWithDescriptor:how];
         [pen setRenderPipelineState:paint];
-        for (int i = 0; i < 18; i++) {
-            float light = number >> (17 - i) & 1;
-            [pen setScissorRect:(MTLScissorRect){ (24 + i * 8) * 2, 1000, 16, 16 }];
+        for (int k = 0; k < 18; k++) {
+            float light = number >> (17 - k) & 1;
+            [pen setScissorRect:(MTLScissorRect){ (24 + k * 8) * scale, 500 * scale, 8 * scale, 8 * scale }];
             [pen setFragmentBytes:&light length:sizeof light atIndex:0];
             [pen drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         }
@@ -263,15 +300,22 @@ static void get_paint(void) {
     paint = [surface.device newRenderPipelineStateWithDescriptor:how error:nil];
 }
 
+// Whether this is the layer of the main window. Its own is asked before the one above it, so the first in that window is the right one.
+// Whatever size it has: the same window is half as many pixels wide on some displays.
+static bool is_main(CAMetalLayer *layer) {
+    if (surface || !pthread_main_np()) return surface && layer == surface;
+    CALayer *root = main_window().contentView.layer;
+    for (CALayer *it = root ? layer : nil; it; it = it.superlayer) if (it == root) surface = layer;
+    return surface;
+}
 static id (*drawable)(id, SEL);
 static id see_drawable(CAMetalLayer *layer, SEL name) {
     double asked = now();
     id<CAMetalDrawable> it = drawable(layer, name);
-    // Only the main window. Quick Add stays closed and is much smaller.
-    if (!it || it.texture.width < 1500) return it;
+    if (!it || !is_main(layer)) return it;
     int i = atomic_fetch_add(&frame_count, 1);
     if (i >= FRAMES) return it;
-    surface = layer;
+    frames[i].onto = it.texture;
     frames[i].asked = asked;
     frames[i].got = now();
     if (i == 0) mark("draw", asked);
@@ -282,8 +326,8 @@ static id see_drawable(CAMetalLayer *layer, SEL name) {
 
 static void (*commit)(id, SEL);
 static void see_commit(id<MTLCommandBuffer> buffer, SEL name) {
-    int i = frame_count - 1;
-    if (pthread_main_np() && i >= 0 && i < FRAMES) {
+    int i = frame_of(buffer);
+    if (pthread_main_np() && i >= 0) {
         [buffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
             frames[i].gpu_from = done.GPUStartTime * 1000;
             frames[i].gpu_to = done.GPUEndTime * 1000;
@@ -454,10 +498,10 @@ static void start(void) {
     tall = aim.contentView.bounds.size.height;
     // Only now, because it isn't needed for the launch and would cost it time.
     id<MTLCommandBuffer> buffer = [[surface.device newCommandQueue] commandBuffer];
-    commit = (void *)swap(object_getClass(buffer), @selector(commit), (IMP)see_commit);
+    swap(object_getClass(buffer), @selector(commit), (IMP)see_commit, &commit);
     if (numbered) {
         get_paint();
-        present = (void *)swap(object_getClass(buffer), @selector(presentDrawable:), (IMP)see_present);
+        swap(object_getClass(buffer), @selector(presentDrawable:), (IMP)see_present, &present);
     }
     double t = 100;
     if (input) t = plan_input(t, numbered ? 3 : 8) + 400;
@@ -465,9 +509,9 @@ static void start(void) {
         CGEventRef raw = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, 1);
         Class class = object_getClass([NSEvent eventWithCGEvent:raw]);
         CFRelease(raw);
-        window_of = (void *)swap(class, @selector(window), (IMP)see_window);
-        number_of = (void *)swap(class, @selector(windowNumber), (IMP)see_number);
-        place_of = (void *)swap(class, @selector(locationInWindow), (IMP)see_place);
+        swap(class, @selector(window), (IMP)see_window, &window_of);
+        swap(class, @selector(windowNumber), (IMP)see_number, &number_of);
+        swap(class, @selector(locationInWindow), (IMP)see_place, &place_of);
         plan_scroll(t, numbered ? 2 : 5);
         spawn(count_beats, aim.screen);
     }
@@ -559,10 +603,10 @@ __attribute__((constructor)) static void load(void) {
     scroll = numbered || !strcmp(kind, "scroll");
     srand48(atol(getenv("ZONU_SPEED_SEED") ?: "1"));
 
-    finish = (void *)swap(NSApplication.class, @selector(finishLaunching), (IMP)see_finish);
-    next = (void *)swap(NSApplication.class, @selector(nextEventMatchingMask:untilDate:inMode:dequeue:), (IMP)see_next);
-    order = (void *)swap(NSWindow.class, @selector(makeKeyAndOrderFront:), (IMP)see_order);
-    drawable = (void *)swap(CAMetalLayer.class, @selector(nextDrawable), (IMP)see_drawable);
+    swap(NSApplication.class, @selector(finishLaunching), (IMP)see_finish, &finish);
+    swap(NSApplication.class, @selector(nextEventMatchingMask:untilDate:inMode:dequeue:), (IMP)see_next, &next);
+    swap(NSWindow.class, @selector(makeKeyAndOrderFront:), (IMP)see_order, &order);
+    swap(CAMetalLayer.class, @selector(nextDrawable), (IMP)see_drawable, &drawable);
     // Should anything never happen, the notes still get out.
     after(input || scroll ? 60000 : 8000, ^{ finish_up(); });
     mark("zonu", now());

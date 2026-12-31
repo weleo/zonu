@@ -2,6 +2,7 @@
 // from outside. It isn't part of Zonu; ./tools/speed.sh builds it. What it prints is described in docs/speed.md.
 //   speed_open state APP ..          what this Mac is doing right now, and whether one of these or any other Zonu is open
 //   speed_open run NAME=VALUE ..     one launch
+//     user=                          an empty folder that Zonu takes for the home folder of whoever uses this Mac. Required, too
 //     id, app, home, kind, seed      required, as are display and refresh. The id is in the notes of the listener as well, so that the two can't be mixed up
 //     at=X,Y,W,H                     where the window comes up, needed to watch it
 //     listener=, log=                the library loaded beside Zonu, and where it writes its notes
@@ -24,6 +25,7 @@
 #include <libproc.h>
 #include <mach/mach_time.h>
 #include <sys/proc.h>
+#include <sys/sysctl.h>
 #include <sys/time.h>
 
 // Why there is no result. Something from outside came up (USED, BUSY, another Zonu RUNNING): the launch is done again. The test
@@ -518,6 +520,17 @@ static bool is_ours(pid_t pid, NSString *exe, double since) {
     return [@(path).stringByResolvingSymlinksInPath isEqual:exe] && it.pbi_start_tvsec * 1000. + it.pbi_start_tvusec / 1000. >= since;
 }
 
+// What a process was told as `name` when it began, as macOS keeps it.
+static NSString *told(pid_t pid, const char *name) {
+    int what[] = { CTL_KERN, KERN_PROCARGS2, pid };
+    NSMutableData *all = [NSMutableData dataWithLength:1 << 20];
+    size_t n = all.length - 1, length = strlen(name);
+    char *text = all.mutableBytes;
+    if (sysctl(what, 3, text, &n, NULL, 0) || n <= sizeof(int)) return nil;
+    for (size_t i = sizeof(int); i < n; i += strlen(text + i) + 1) if (!strncmp(text + i, name, length) && text[i + length] == '=') return @(text + i + length + 1);
+    return nil;
+}
+
 static int refuse(int why, NSString *what) {
     printf("refused %s\n", what.UTF8String);
     fprintf(stderr, "%s\n", what.UTF8String);
@@ -544,7 +557,7 @@ static int launch(NSDictionary<NSString *, NSString *> *ask) {
     work = [NSMutableDictionary new];
     windows = [NSMutableDictionary new];
     known = [NSMutableSet new];
-    NSMutableDictionary *env = [@{ @"ZONU_HOME": ask[@"home"] } mutableCopy];
+    NSMutableDictionary *env = [@{ @"HOME": ask[@"user"], @"ZONU_HOME": ask[@"home"] } mutableCopy];
     if (listener) [env addEntriesFromDictionary:@{ @"ZONU_SPEED": kind, @"ZONU_SPEED_ID": ask[@"id"], @"ZONU_SPEED_LOG": log, @"ZONU_SPEED_SEED": ask[@"seed"], @"DYLD_INSERT_LIBRARIES": listener }];
 
     Eye *eye;
@@ -602,6 +615,12 @@ static int launch(NSDictionary<NSString *, NSString *> *ask) {
     pid_t pid = zonu.processIdentifier;
     // Not ours means hands off, whatever it is.
     if (!is_ours(pid, exe, since)) return refuse(STRANGE, [NSString stringWithFormat:@"macOS gave us process %d, which isn't the Zonu we asked for. It was left alone.", pid]);
+    // The to-dos and the updater go by these two. Without them Zonu would reach for somebody's own, so it is stopped at once, without
+    // the chance to do anything while it quits. It asks for updates half a minute after the start at the earliest.
+    if (!([told(pid, "HOME") isEqual:ask[@"user"]] && [told(pid, "ZONU_HOME") isEqual:ask[@"home"]]) && is_ours(pid, exe, since)) {
+        kill(pid, SIGKILL);
+        return refuse(STRANGE, @"Zonu wasn't told about its scratch folders. It was stopped.");
+    }
     NSString *ours = key_of(pid);
     dispatch_sync(guards, ^{ requested = from; opened = pid; });
     printf("request %.4f\npid %d\nexe %s\n", from, pid, exe.UTF8String);
@@ -737,6 +756,9 @@ static int try_out(void) {
     SURE(!others(@{ key(7, 100): @"zonu" }, key(7, 100)).count);
     SURE(key_of(getpid()) && [key_of(getpid()) isEqual:key_of(getpid())] && alive(getpid()));
 
+    // What a process was told, and not what it is called.
+    SURE([told(getpid(), "HOME") isEqual:@(getenv("HOME"))] && !told(getpid(), "HOM") && !told(getpid(), "ZONU_NOBODY_SAID_THIS") && !told(-1, "HOME"));
+
     // The guard says nothing more once it was stopped.
     reasons = [NSMutableOrderedSet new];
     work = [NSMutableDictionary new];
@@ -820,7 +842,7 @@ int main(int count, char **args) {
             if (cut == NSNotFound) return 64;
             if (cut + 1 < pair.length) ask[[pair substringToIndex:cut]] = [pair substringFromIndex:cut + 1];
         }
-        for (NSString *name in @[@"id", @"app", @"home", @"kind", @"seed", @"display", @"refresh"]) if (!ask[name]) return 64;
+        for (NSString *name in @[@"id", @"app", @"home", @"user", @"kind", @"seed", @"display", @"refresh"]) if (!ask[name]) return 64;
         signal(SIGINT, stop);
         signal(SIGTERM, stop);
         return launch(ask);

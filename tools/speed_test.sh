@@ -11,10 +11,12 @@ fail() { echo "NOT: $1" >&2; exit 1; }
 
 # ---- What decides during a launch
 
-clang -std=c23 -O2 -Wall -mmacosx-version-min=15.0 -arch arm64 mac/speed_try.m -o "$top/try" -framework AppKit -framework Metal -framework QuartzCore & listener=$!
+# The listener knows the main window by the name of the app.
+plutil -create xml1 "$top/try.plist"; plutil -insert CFBundleName -string Try "$top/try.plist"
+clang -std=c23 -O2 -Wall -mmacosx-version-min=15.0 -arch arm64 mac/speed_try.m -o "$top/try" -Wl,-sectcreate,__TEXT,__info_plist,"$top/try.plist" -framework AppKit -framework Metal -framework QuartzCore & listener=$!
 helpers "$top"
 wait $listener
-"$top/try" > /dev/null || fail "the listener types only into the made-up to-dos"
+"$top/try" > /dev/null || fail "the listener types only into the made-up to-dos, and knows the main window and its wallpaper"
 "$top/open" try > /dev/null || fail "the eye decides as it should"
 
 # ---- Building beside a release

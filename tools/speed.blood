@@ -104,7 +104,7 @@ fn wait_for_quiet(tour: zonu.speed.Tour, seconds: f64) needs { std.sys.Process, 
 
 /// The run so far. Each attempt has a number of its own and is never overwritten, whatever came of it.
 /// `quick`, `display` and `refresh` hold for all of it, and each attempt is told.
-struct Tour { dir: str, quick: bool, display: str, refresh: str, at: str, builds: Vec<zonu.speed.Version>, books: Vec<str>, tried: u64 = 0, wrong: u64 = 0, list: str = "" }
+struct Tour { dir: str, quick: bool, display: str, refresh: str, at: str, builds: Vec<zonu.speed.Version>, books: Vec<str>, updaters: Vec<bool> = [], tried: u64 = 0, wrong: u64 = 0, list: str = "" }
 
 /// The exit codes of mac/speed_open.m. "failed" is Zonu's doing and a result. All others are not, and that launch is done again.
 fn verdict(status: std.sys.Exit) -> str {
@@ -132,9 +132,13 @@ fn launch(mut tour: zonu.speed.Tour, job: zonu.speed.Job, seed: u64, like: str) 
     let book = if job.todos == BOOKS[0] { 0 } else { 1 } + if job.kind == "input" || job.kind == "clock" { 2 } else { 0 }
     std.sys.Fs.make_dir_all(home)?
     std.sys.Fs.write_atomic(std.path.join(home, "zonu.json"), tour.books[book])?
+    // An empty one each time, so that no launch finds what the updater of the one before left there.
+    let user = std.path.join(tour.dir, "user")
+    if std.sys.Fs.exists(user)? { std.sys.Fs.remove_tree(user)? }
+    std.sys.Fs.make_dir_all(user)?
     let cmd = std.sys.command(std.path.join(tour.dir, "../open"))
     let (rest, all) = (model_of(tour, "ref", job), model_of(tour, "ref-first", job))
-    cmd.args = ["run", "id=$id", "app=${if job.listener { tour.builds[job.build].heard } else { tour.builds[job.build].app }}", "home=$home", "kind=${job.kind}", "seed=$seed", "at=${tour.at}", "pic=$path", "log=$path.log", "display=${tour.display}", "refresh=${tour.refresh}"]
+    cmd.args = ["run", "id=$id", "app=${if job.listener { tour.builds[job.build].heard } else { tour.builds[job.build].app }}", "home=$home", "user=$user", "kind=${job.kind}", "seed=$seed", "at=${tour.at}", "pic=$path", "log=$path.log", "display=${tour.display}", "refresh=${tour.refresh}"]
     if tour.quick { cmd.args.push("trial=1") }
     if job.listener { cmd.args.push("listener=${std.path.join(tour.dir, "../watch.dylib")}") }
     if job.kind == "launch" { cmd.args.push("ref=$rest") }
@@ -188,9 +192,21 @@ fn agree(mut tour: zonu.speed.Tour, job: zonu.speed.Job) needs { std.sys.Process
     fail zonu.speed.Trouble { what: "No two launches of the kind ${job.kind} ended up looking the same." }
 }
 
+/// Where the updater of a Zonu keeps its files that takes `user` for the home folder: update_worker.blood.
+pub fn updates_in(user: str) -> str { std.path.join(user, "Library/Application Support/nu.zo.app/Updates") }
+
+pub fn has_mark(log: str, name: str) -> bool { rows(log, "mark").any({ w => w.len() == 3 && w[1] == name }) }
+
+/// What there is of a version, by its checksums: the program, the one for the listener, and the image.
+fn sums(b: zonu.speed.Version) -> (str, str, str) needs { std.sys.Process } {
+    (hash(std.path.join(b.app, "Contents/MacOS/${b.exe}")), hash(std.path.join(b.heard, "Contents/MacOS/${b.exe}")), hash(b.image))
+}
+
 /// Whether the notes belong to this launch and Zonu did what it was asked to. First what is the test's fault, then what is Zonu's.
 fn check(tour: zonu.speed.Tour, job: zonu.speed.Job, id: str, out: str) -> str needs { std.sys.Fs } {
     if value(out, "attempt") != id || value(out, "kind") != job.kind { return "wrong the notes belong to another launch" }
+    // The updater makes its folder as soon as Zonu runs. If it isn't in ours, it may be in somebody's own.
+    if tour.updaters[job.build] && !(std.sys.Fs.exists(updates_in(std.path.join(tour.dir, "user"))) ?? false) { return "strange the updater didn't use its scratch folder" }
     if (job.kind == "launch" || job.kind == "first") && seen(out) is .None { return "wrong the window was never seen finished" }
     if late(out) { return "failed the window was finished only after eight seconds" }
     if job.kind == "rest" {
@@ -207,10 +223,13 @@ fn check(tour: zonu.speed.Tour, job: zonu.speed.Job, id: str, out: str) -> str n
     let w = words(value(log, "window"))
     let kept = words(value(log, "asked"))
     if w.len() < 7 || kept.len() < 3 { return "wrong the listener's notes aren't complete" }
+    // The eye judges whether the window was finished. Without this mark the listener looked past it, and all it says is worth nothing.
+    if !has_mark(log, "draw-complete") { return "wrong the listener never saw the wallpaper drawn" }
     if w[3] != "0" { return "used keys or clicks came from somebody else" }
     if whole(kept[1]) != shots(log).len() || whole(kept[2]) != rows(log, "beat").len() { return "wrong more happened than the listener can note" }
     if job.kind == "scroll" && !pace(beats(log), num(words(tour.display)[2])).steady { return "wrong the display didn't keep its refresh rate" }
     if w[0] != "1" || w[1] != "1" || w[2] != "1" { return "failed Zonu wasn't active, or couldn't be seen" }
+    if !has_mark(log, "listening") { return "wrong the listener never saw Zonu wait for keys" }
     if whole(kept[0]) != keys(log).len() && job.kind != "launch" { return "failed Zonu didn't live to see all keys and clicks" }
     for what in INPUTS { if keys(log).filter({ k => k.what == what }).len() != sent(job.kind, what) { return "wrong the listener sends something else than is planned" } }
     if job.kind.starts_with("first") && !keys(log).any({ k => k.taken > 0.0 }) { return "failed Zonu never took the first click" }
@@ -247,7 +266,8 @@ fn insist(mut tour: zonu.speed.Tour, job: zonu.speed.Job, seed: u64, needed: boo
 }
 
 fn run(args: [str]) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, zonu.speed.Trouble } {
-    let dir = args[0].clone()
+    // Without any link in it: the updater refuses a folder that is reached by one.
+    let dir = std.sys.Fs.resolve(args[0])?
     let seed = whole(args[1])
     // This word alone decides whether it is a trial: how often things are opened, what is let pass, and that it is never published.
     let quick = args[2] == "quick"
@@ -277,15 +297,19 @@ fn run(args: [str]) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.s
     ] { about.push("$name $text\n") }
     for p in plan { about.push("plan ${p.kind} ${if p.listener { "1" } else { "0" }} ${p.launches}\n") }
     // Hashed now, so that the notes alone are enough to work out everything again.
+    let before: Vec<(str, str, str)> = []
     for b in builds {
+        let (exe, heard, dmg) = sums(b)
         let it = zonu.speed.Build {
             name: b.name.clone(), version: b.version.clone(), commit: b.commit.clone(), date: b.date.clone(), source: b.source.clone()
-            exe_sha256: hash(std.path.join(b.app, "Contents/MacOS/${b.exe}")), heard_sha256: hash(std.path.join(b.heard, "Contents/MacOS/${b.exe}")), dmg_sha256: hash(b.image)
+            exe_sha256: exe.clone(), heard_sha256: heard.clone(), dmg_sha256: dmg.clone()
             dmg_bytes: whole(ask("/usr/bin/stat", ["-f", "%z", b.image.clone()])), app_bytes: bytes_in(ask("/usr/bin/find", [b.app.clone(), "-type", "f", "-exec", "/usr/bin/stat", "-f", "%z", "{}", ";"]))
         }
         about.push("build ${std.json.encode(it)}\n")
+        before.push((exe, heard, dmg))
     }
     let tour = zonu.speed.Tour { dir: dir.clone(), quick, display: value(now, "display"), refresh: value(now, "refresh"), at: "0,0,0,0", builds: move builds, books: [] }
+    for b in tour.builds { tour.updaters.push(ask("/usr/bin/find", [b.app.clone(), "-name", "libzonu-update-*.dylib"]) != "") }
     for quiet in [false, true] { for n in BOOKS { tour.books.push(std.json.encode(book(n, today, quiet))) } }
 
     // Warm up. The first launch also says where the window comes up, and then each version shows what it looks like when it's finished.
@@ -312,6 +336,12 @@ fn run(args: [str]) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.s
     for i in 0..jobs.len() {
         insist(mut tour, jobs[i], rng.next() % 1_000_000, jobs[i].kind == "film")?
         if (i + 1) % 20 == 0 { say("${i + 1} of ${jobs.len()}") }
+    }
+    // An updater replaces the app when it quits. What was measured has to be what was hashed, and both whole.
+    for i in 0..tour.builds.len() {
+        let b: view zonu.speed.Version = tour.builds[i]
+        if sums(b) != before[i] { fail zonu.speed.Trouble { what: "The Zonu of ${b.commit} isn't the one the run began with. Its numbers mean nothing." } }
+        for app in [b.app.clone(), b.heard.clone()] { must("/usr/bin/codesign", ["--verify", "--strict", app.clone()])? }
     }
     about.push("minutes ${(std.sys.Clock.now() - began) / 60_000_000_000}\n")
     std.sys.Fs.write_atomic(std.path.join(dir, "about.txt"), about)?
