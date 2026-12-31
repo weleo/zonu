@@ -32,9 +32,11 @@ check and write backups, and play sounds. In builds with automatic updates, a se
 and prepares the next version. On quit, Zonu saves any pending changes and joins the backup worker before
 releasing the book lock. Only then can it replace the app.
 
-The selected wallpaper goes to one shared 1600 × 1000 Metal texture in 32-row strips. The painter computes the
-landscape profiles once per frame. Night lake keeps a rolling window of rows for its reflection. The Scene picker
-loads its 300 × 176 previews when it opens and releases them when it closes.
+The selected wallpaper goes to one shared 1600 × 1000 Metal texture in 32-row strips, painted on up to eight cores
+and copied one at a time. The strips share the landscape's profiles, worked out once. Night lake paints its shore
+first and keeps the rows that its water mirrors, about 3 MB, until the water is done. Graphite stays on one core,
+because each pixel follows from the one above it. The Scene picker loads its 300 × 176 previews when it opens and
+releases them when it closes.
 
 ## Languages
 

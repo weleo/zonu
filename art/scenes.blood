@@ -34,65 +34,108 @@ pub fn dusk(scene: u64) -> f32 {
 @derive(Copy)
 struct Band { first: u64, end: u64 }
 
-/// Ordinary images and the fallback upload paint one band spanning the entire image.
-pub fn paint(scene: u64, w: u64, h: u64) -> Vec<u8> {
-    let out = Vec.with_capacity<u8>(w * h * 4)
-    rows(scene, w, h, h, mut out, { _, _ => })
-    out
+/// What all strips of a painting share, worked out once.
+enum Land {
+    Blank
+    Lake { line: Vec<Contour> }
+    Dawn { line: Vec<DawnRange> }
+    Mist { banks: Vec<f32> }
+    Dunes { waves: Vec<DuneProfile> }
+    Linen
+    Graphite
+    Dusk { hills: Vec<[f32; 5]> }
 }
 
-/// Prepare the selected landscape once. All its strips share the same column profiles.
-pub fn rows(scene: u64, w: u64, h: u64, height: u64, mut out: Vec<u8>, send: (u64, [u8]) -> ()) {
-    if w == 0 || h == 0 || height == 0 { return }
-    if h < 8 {
-        bands(h, height, mut out, send) { band, mut pixels =>
-            for _ in 0..(w * (band.end - band.first) * 4) { pixels.push(255) }
-        }
-        return
-    }
+fn survey(scene: u64, w: u64, h: u64) -> Land {
+    if h < 8 { return .Blank }
+    let px = 1.0 / h.to_f32()
     match scene {
         1 => {
-            let px = 1.0 / h.to_f32()
             let line = Vec.with_capacity<DawnRange>(w)
             for xx in 0..w { line.push(dawn_range(xx.to_f32() * px)) }
-            bands(h, height, mut out, send) { band, mut pixels => dawn(w, h, band, line, mut pixels) }
+            .Dawn { line: move line }
         }
-        2 => {
-            let banks = mist_banks(w, h)
-            bands(h, height, mut out, send) { band, mut pixels => mist(w, h, band, banks, mut pixels) }
-        }
-        4 => {
-            let land = dune_profiles(w, h)
-            bands(h, height, mut out, send) { band, mut pixels => dunes(w, h, band, land, mut pixels) }
-        }
-        12 => bands(h, height, mut out, send) { band, mut pixels => linen(w, h, band, mut pixels) }
-        13 => {
-            let down = Vec.filled<[f32; 3]>(w, [0.0, 0.0, 0.0])
-            bands(h, height, mut out, send) { band, mut pixels => graphite(w, h, band, mut pixels, mut down) }
-        }
-        14 => {
-            let hills = pasture_hills(w, h)
-            bands(h, height, mut out, send) { band, mut pixels => sunset(w, h, band, hills, mut pixels) }
-        }
+        2 => .Mist { banks: mist_banks(w, h) }
+        4 => .Dunes { waves: dune_profiles(w, h) }
+        12 => .Linen
+        13 => .Graphite
+        14 => .Dusk { hills: pasture_hills(w, h) }
         _ => {
-            let px = 1.0 / h.to_f32()
             let line = Vec.with_capacity<Contour>(w)
             for xx in 0..w { line.push(trace(xx.to_f32() * px)) }
-            let source = reflections(w, h, height)
-            bands(h, height, mut out, send) { band, mut pixels => lake(w, h, band, line, mut source, mut pixels) }
+            .Lake { line: move line }
         }
     }
 }
 
-fn bands(h: u64, height: u64, mut out: Vec<u8>, send: (u64, [u8]) -> (), draw: (Band, mut Vec<u8>) -> ()) {
-    let first = 0u64
-    while first < h {
-        out.clear()
-        let band = Band { first, end: first + std.num.min(height, h - first) }
-        draw(band, mut out)
-        send(first, out)
-        first = band.end
+/// Paints rows that need no others. The lake has its water still to come, and Graphite only starts at the top.
+fn ground(land: Land, w: u64, h: u64, band: Band, mut out: Vec<u8>) {
+    match land {
+        .Blank => for _ in 0..(w * (band.end - band.first) * 4) { out.push(255) }
+        .Lake { line } => above_water(w, h, band, line, mut out)
+        .Dawn { line } => dawn(w, h, band, line, mut out)
+        .Mist { banks } => mist(w, h, band, banks, mut out)
+        .Dunes { waves } => dunes(w, h, band, waves, mut out)
+        .Linen => linen(w, h, band, mut out)
+        .Graphite => {
+            let down = Vec.filled<[f32; 3]>(w, [0.0, 0.0, 0.0])
+            graphite(w, h, band, mut out, mut down)
+        }
+        .Dusk { hills } => sunset(w, h, band, hills, mut out)
     }
+}
+
+/// The whole picture in one piece, on this thread: previews, files and the fallback upload.
+pub fn paint(scene: u64, w: u64, h: u64) -> Vec<u8> {
+    let land = survey(scene, w, h)
+    let end = if land is .Lake { .. } { waterline(h) } else { h }
+    let out = Vec.with_capacity<u8>(w * h * 4)
+    ground(land, w, h, Band { first: 0, end }, mut out)
+    if end == h { return out }
+    let low = Vec.with_capacity<u8>(w * (h - end) * 4)
+    let shore: Vec<Vec<u8>> = [move out]
+    water(w, h, Band { first: end, end: h }, shore, end, mut low)
+    let whole = shore.pop() ?? []
+    whole.append_move(move low)
+    whole
+}
+
+/// Where finished rows go. They come once each and in any order, from several threads but never two at a time.
+pub shareable service Canvas { fn rows(y: u64, pixels: [u8]) -> bool }
+
+/// The same picture for a canvas, `height` rows at a time on up to `cores` cores. How many rows it took.
+pub fn strips(scene: u64, w: u64, h: u64, height: u64, cores: u64) -> u64 needs { Canvas, std.tasks.Tasks } {
+    let land = survey(scene, w, h)
+    if land is .Graphite {
+        // Every pixel follows from the one above it: one core, from top to bottom.
+        let down = Vec.filled<[f32; 3]>(w, [0.0, 0.0, 0.0])
+        let out = Vec.with_capacity<u8>(w * std.num.min(h, height) * 4)
+        let (first, taken) = (0u64, 0u64)
+        while first < h {
+            out.clear()
+            let band = Band { first, end: std.num.min(h, first + height) }
+            graphite(w, h, band, mut out, mut down)
+            if Canvas.rows(first, out) { taken += band.end - first }
+            first = band.end
+        }
+        return taken
+    }
+    let taken = std.sync.Mutex.new(0u64)
+    // The lake mirrors its shore, so the whole shore comes first. Keep only the strips the water looks at.
+    let end = if land is .Lake { .. } { waterline(h) } else { h }
+    let mirrored = if end < h { mirrored_from(h) } else { h }
+    let shore: Vec<Vec<u8>> = []
+    for (from, to) in [(0u64, end), (end, h)] {
+        let made = std.tasks.for_n_bounded((to - from + height - 1) / height, cores) { n =>
+            let band = Band { first: from + n * height, end: std.num.min(to, from + (n + 1) * height) }
+            let out = Vec.with_capacity<u8>(w * (band.end - band.first) * 4)
+            if from == 0 { ground(land, w, h, band, mut out) } else { water(w, h, band, shore, height, mut out) }
+            taken.with { mut rows => if Canvas.rows(band.first, out) { rows += band.end - band.first } }
+            if from == 0 && band.end > mirrored { out } else { [] }
+        }
+        if from == 0 { shore = move made }
+    }
+    std.sync.Mutex.into_inner(move taken)
 }
 
 @derive(Copy)
@@ -119,12 +162,19 @@ fn hash(seed: u32, x: i32, y: i32) -> f32 {
     (h & 0xffffff).to_f32() / 16777215.0
 }
 
+/// `std.f32.lerp` for finite numbers and `t` from 0 to 1, without its care for infinities.
+@inline
+fn glide(a: f32, b: f32, t: f32) -> f32 {
+    let from = a.to_f64()
+    (from + t.to_f64() * (b.to_f64() - from)).to_f32()
+}
+
 fn ease(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
 
 fn noise(seed: u32, x: f32) -> f32 {
     let f = std.f32.floor(x)
     let i = f.to_i32()
-    std.f32.lerp(hash(seed, i, 0), hash(seed, i + 1, 0), ease(x - f))
+    glide(hash(seed, i, 0), hash(seed, i + 1, 0), ease(x - f))
 }
 
 fn noise2(seed: u32, x: f32, y: f32) -> f32 {
@@ -133,9 +183,9 @@ fn noise2(seed: u32, x: f32, y: f32) -> f32 {
     let i = fx.to_i32()
     let j = fy.to_i32()
     let u = ease(x - fx)
-    let a = std.f32.lerp(hash(seed, i, j), hash(seed, i + 1, j), u)
-    let b = std.f32.lerp(hash(seed, i, j + 1), hash(seed, i + 1, j + 1), u)
-    std.f32.lerp(a, b, ease(y - fy))
+    let a = glide(hash(seed, i, j), hash(seed, i + 1, j), u)
+    let b = glide(hash(seed, i, j + 1), hash(seed, i + 1, j + 1), u)
+    glide(a, b, ease(y - fy))
 }
 
 fn fractal(seed: u32, x: f32, octaves: u32) -> f32 {
@@ -157,7 +207,7 @@ fn pool(t: f32) -> f32 { 1.0 / (1.0 + t * t) }
 /// Broken edges, with straight cuts between the vertices.
 fn stone(seed: u32, x: f32) -> f32 {
     let i = std.f32.floor(x)
-    std.f32.lerp(hash(seed, i.to_i32(), 0), hash(seed, i.to_i32() + 1, 0), x - i) - 0.5
+    glide(hash(seed, i.to_i32(), 0), hash(seed, i.to_i32() + 1, 0), x - i) - 0.5
 }
 
 fn read_ink(out: [u8], p: u64) -> Ink {
@@ -178,7 +228,7 @@ fn light(value: f32) -> f32 {
 }
 
 fn channel(a: f32, b: f32, k: f32) -> f32 {
-    let v = std.f32.lerp(light(a), light(b), k)
+    let v = glide(light(a), light(b), k)
     255.0 * (if v <= 0.0031308 { 12.92 * v } else { 1.055 * std.f32.pow(v, 1.0 / 2.4) - 0.055 })
 }
 
