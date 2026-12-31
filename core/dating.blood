@@ -105,8 +105,15 @@ pub enum DatesShown { None, All { dates: zonu.Dates }, Mixed }
 
 // ---- One change ----
 
+priv fn snooze_index(off: [zonu.PutOff]) -> Map<u64, u64> {
+    let by_id = Map.new<u64, u64>()
+    for i in 0..off.len { by_id.insert(off[i].id, i) }
+    by_id
+}
+
 /// Whether anything changed. Only open ones have dates that still matter.
-fn Book.redate(mut b: zonu.Book, i: u64, change: zonu.DateChange, minute: i64, lang: zonu.Lang) -> bool {
+fn Book.redate(mut b: zonu.Book, i: u64, change: zonu.DateChange, minute: i64, lang: zonu.Lang,
+    mut off: Vec<zonu.PutOff>, snoozes: Map<u64, u64>) -> bool {
     if b.todos[i].is_done() { return false }
     let before = b.todos[i].dates()
     let after = before.after(change, minute)
@@ -115,6 +122,13 @@ fn Book.redate(mut b: zonu.Book, i: u64, change: zonu.DateChange, minute: i64, l
     // Saying today again to one that came by itself is an answer, too.
     let answer = change is .Start { to: .Some(.Day { day, .. }), .. } && day == minute / 1440 && b.todos[i].fresh.is_some()
     if before == after && !answer { return false }
+    // Moving the start onto the day of a pending snooze must not cancel it, even if the usual hour has passed.
+    if !before.reminded && before.remind != after.remind && !(change is .Start { time: .Set { .. }, .. }) &&
+        after.remind is .Some(at) && snoozes.lookup(b.todos[i].id) is .Some(k) &&
+        off[k].matches(b.todos[i]) && off[k].at / 1440 == at / 1440 {
+        off[k].usual = at
+        after.reminded = false
+    }
     if before.when != after.when { b.set_when_at(i, after.when, lang) }
     if before.due != after.due { b.todos[i].set_due(after.due) }
     b.todos[i].remind = after.remind
@@ -144,13 +158,12 @@ fn Book.dates_of(b: zonu.Book, what: zonu.DateFor, off: [zonu.PutOff] = []) -> V
     match what {
         .Todos { ids } => {
             let these = zonu.set_of(ids)
-            let snoozes = Map.new<u64, zonu.PutOff>()
-            for p in off { snoozes.insert(p.id, p) }
+            let snoozes = snooze_index(off)
             let out: Vec<zonu.Dates> = []
             for t in b.todos {
                 if !these.contains(t.id) || t.is_done() { continue }
                 let d = t.dates()
-                if snoozes.lookup(t.id) is .Some(p) && p.matches(t) { d.snoozed = .Some(p.at) }
+                if snoozes.lookup(t.id) is .Some(k) && off[k].matches(t) { d.snoozed = .Some(off[k].at) }
                 out.push(move d)
             }
             out
@@ -240,8 +253,9 @@ priv fn App.redate_now(mut a: zonu.App, what: zonu.DateFor, change: zonu.DateCha
     match what {
         .Todos { ids } => {
             let these = zonu.set_of(ids)
+            let snoozes = snooze_index(a.put_off)
             for i in 0..a.book.todos.len() {
-                if these.contains(a.book.todos[i].id) && a.book.redate(i, change, a.minute, a.lang) { n += 1 }
+                if these.contains(a.book.todos[i].id) && a.book.redate(i, change, a.minute, a.lang, mut a.put_off, snoozes) { n += 1 }
             }
         }
         .Project { id } => if a.book.redate_project(id, change, a.minute) { n += 1 }
