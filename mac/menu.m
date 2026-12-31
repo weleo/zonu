@@ -135,6 +135,11 @@ void zonu_menu(const uint8_t *sheet, size_t length) {
                                                    forEventClass:kCoreEventClass andEventID:kAEReopenApplication];
 }
 
+// Window fallbacks must not keep a key replaced in System Settings.
+uint32_t zonu_menu_custom(uint64_t n) {
+    return n && n <= commands.count && commands[n - 1].userKeyEquivalent.length != 0;
+}
+
 // The number chosen longest ago, or 0.
 uint32_t zonu_menu_next(void) {
     NSNumber *first = chosen.firstObject;

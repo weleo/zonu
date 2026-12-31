@@ -123,7 +123,7 @@ one as `zonu.json` in a [scratch folder](testing.md#a-scratch-folder) before usi
 
 ## Out and in as text
 
-There is no import or export of files. Text does both. ⇧⌘C (or ⌘C while no text is selected) copies the picked to-dos, or the whole
+There is no import or export of files. Text does both. ⌘C outside a text field (also ⇧⌘C with Classic) copies the picked to-dos, or the whole
 page if none are picked:
 
 ```text
