@@ -1,0 +1,141 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { id, random } from '../js/wire.mjs'
+import { derive } from '../js/crypto.mjs'
+import * as api from '../js/api.mjs'
+import { MemoryStore, FileStore } from './store.mjs'
+import { handler } from './handler.mjs'
+import { listen } from './main.mjs'
+
+const keys = await derive(random(16))
+const auth = 'Bearer ' + keys.bearer
+const record = (kind = 1, size = 256) => ({ id: id(), kind, blob: new Uint8Array(size) })
+const route = '/v1/sync?since=0'
+
+function setup(options) {
+  const handle = handler(options)
+  return (path, body, method = 'POST', authorization = auth, ip) =>
+    handle(new Request('http://localhost' + path, { method, headers: { authorization }, body }), ip)
+}
+
+async function round(send, records = [], since = 0n) {
+  const res = await send('/v1/sync?since=' + since, api.push(records))
+  assert.equal(res.status, 200)
+  return api.parseResponse(await res.bytes(), since)
+}
+
+test('lost response, duplicate in request, conflicts and paginated cursor', async () => {
+  const send = setup({ records: 2 })
+  const a = record(), b = record(), c = record(), d = record()
+  await round(send, [a, a])
+  assert.deepEqual((await round(send, [a,b])).acks, [1n,2n])
+  await round(send, [c])
+  const page = await round(send,[d])
+  assert.equal(page.more, true)
+  assert.deepEqual(page.records.map(r => r.seq), [1n,2n])
+  const next = await round(send, [], page.records.at(-1).seq)
+  assert.deepEqual(next.records.map(r => r.seq), [3n,4n])
+  assert.equal(next.more, false)
+  assert.equal((await send('/v1/sync?since=5',api.push([]))).status,409)
+  a.blob[0] = 3
+  assert.equal((await send(route, api.push([record(),a]))).status,409)
+  assert.equal((await round(send)).head,4n)
+})
+
+test('concurrent loopback pushes have one total order', async t => {
+  const { server, url } = await listen()
+  t.after(() => { server.close(); server.closeAllConnections() })
+  const send = (path,body) => fetch(url + path, { method:'POST', headers:{ authorization:auth }, body })
+  const a = record(), b = record()
+  const results = await Promise.all([round(send,[a]),round(send,[b]),round(send,[a])])
+  const all = await round(send)
+  assert.deepEqual(all.records.map(r => r.seq), [1n,2n])
+  for (const [i, r] of results.entries()) {
+    assert.equal(all.records[Number(r.acks[0])-1].id, i === 1 ? b.id : a.id)
+    assert.ok(r.records.every(x => x.seq !== r.acks[0]))
+  }
+})
+
+test('only token hash and opaque data reach storage, books isolated', async () => {
+  const store = new MemoryStore()
+  const send = setup({store})
+  for (const authorization of ['', 'Basic foo', auth+'=', 'Bearer '+'A'.repeat(42)+'B']) {
+    assert.equal((await send(route,api.push([]),'POST',authorization)).status,401)
+  }
+  assert.equal(store.books.size,0)
+  const a = record()
+  await round(send,[a])
+  assert.deepEqual([...store.books.keys()], [keys.book])
+  assert.deepEqual(store.load(keys.book), {
+    head:1n, floor:0n, ids:new Map([[a.id,1n]]), log:[{...a, seq:1n}], used:280
+  })
+  const other = await send(route,api.push([]),'POST','Bearer '+'A'.repeat(43))
+  assert.equal(api.parseResponse(await other.bytes(),0n).head,0n)
+})
+
+test('file restart, incomplete and superseded snapshots, receipts, delete', async t => {
+  const dir = mkdtempSync(join(tmpdir(),'zonu-sync-'))
+  t.after(() => rmSync(dir,{recursive:true,force:true}))
+  const restart = () => setup({store:new FileStore(dir)})
+  let send = restart()
+  const a = record(), b = record()
+  await round(send,[a,b])
+  assert.deepEqual(readdirSync(dir),[keys.book])
+  assert.ok(!readFileSync(join(dir,keys.book),'utf8').includes(keys.bearer))
+  const path = '/v1/snapshots/'+id()+'/'
+  const chunk = api.upload(record(2))
+  const commit = () => send(path+'commit',api.commit(1,2))
+  assert.equal((await send(path+0,chunk,'PUT')).status,204)
+  assert.equal((await send(path+0,undefined,'GET')).status,404)
+  assert.equal((await commit()).status,409)
+  assert.equal((await round(send)).records.length,2)
+  assert.equal((await send(path+1,api.upload(record(2)),'PUT')).status,204)
+  assert.equal((await send(path+'commit',api.commit(3,2))).status,409)
+  assert.equal((await commit()).status,204)
+  send = restart()
+  assert.equal((await commit()).status,204)
+  assert.deepEqual(await (await send(path+0,undefined,'GET')).bytes(),chunk)
+  const stale = await round(send,[record()])
+  assert.equal(stale.snapshot.count,2)
+  assert.deepEqual(stale.acks,[])
+  const replay = await round(send,[a],1n)
+  assert.deepEqual(replay.acks,[1n])
+  assert.deepEqual(replay.records,[{...b,seq:2n}])
+  const newer = '/v1/snapshots/'+id()+'/'
+  await send(newer+0,api.upload(record(2)),'PUT')
+  assert.equal((await send(newer+'commit',api.commit(2,1))).status,204)
+  assert.equal((await send(path+0,undefined,'GET')).status,404)
+  assert.equal((await send('/v1/book',undefined,'DELETE')).status,204)
+  assert.deepEqual(readdirSync(dir),[])
+})
+
+test('reject malformed bodies, over-limit counts, sizes and quota atomically', async () => {
+  const send = setup({quota:550})
+  for (const data of [api.push([record(2)]), api.push([record(1,257)]),
+    api.push(Array.from({length:257},()=>record())), Uint8Array.of(0,0)]) {
+    assert.equal((await send(route,data)).status,400)
+  }
+  for (const data of [new Uint8Array(1048577),api.push([record(1,262145)])])
+    assert.equal((await send(route,data)).status,413)
+  assert.equal((await send(route,api.push([record(),record()]))).status,507)
+  assert.equal((await round(send)).head,0n)
+  await round(send,[record()])
+  assert.equal((await send('/v1/snapshots/'+id()+'/0',api.upload(record(2)),'PUT')).status,507)
+})
+
+test('IP and book buckets refill independently', async () => {
+  for (const bucket of ['ip','book']) {
+    let time = 0
+    const send = setup({[bucket]:[1,0.5],now:()=>time})
+    await round(send)
+    const res = await send(route,api.push([]),'POST',bucket === 'ip' ? 'Bearer '+'A'.repeat(43) : auth,
+      bucket === 'ip' ? undefined : '127.0.0.2')
+    assert.equal(res.status,429)
+    assert.equal(res.headers.get('Retry-After'),'2')
+    time += 2000
+    await round(send)
+  }
+})

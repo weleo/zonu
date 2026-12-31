@@ -1,0 +1,257 @@
+import { hash } from '../js/crypto.mjs'
+import { MAX, utf8 } from '../js/wire.mjs'
+import * as api from '../js/api.mjs'
+import { MemoryStore } from './store.mjs'
+
+export const defaults = {
+  bytes: api.MAX_BYTES, records: api.MAX_RECORDS, envelope: 262144,
+  quota: 64 * 1024 * 1024, book: [200, 100], ip: [400, 200], heartbeat: 15000
+}
+
+const fail = (status, headers) => { throw new Response(null, { status, headers }) }
+const empty = () => new Response(null, { status: 204 })
+const binary = bytes => new Response(bytes, {
+  headers: { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' }
+})
+const fresh = () => ({ head: 0n, floor: 0n, ids: new Map(), log: [], used: 0 })
+const size = record => record.blob.length + 16
+const same = (a, b) => a.id === b.id && a.blob.length === b.blob.length &&
+  a.blob.every((x, i) => x === b.blob[i])
+
+function limiter([capacity, perSecond], now) {
+  const buckets = new Map()
+  return key => {
+    const t = now()
+    const prev = buckets.get(key) ?? { t, left: capacity }
+    const left = Math.min(capacity, prev.left + Math.max(0, t - prev.t) * perSecond / 1000)
+    if (left < 1) fail(429, { 'Retry-After': String(Math.ceil((1 - left) / perSecond)) })
+    buckets.delete(key)
+    buckets.set(key, { t, left: left - 1 })
+    for (const [k, v] of buckets) {
+      if ((t - v.t) * perSecond < capacity * 1000) break
+      buckets.delete(k)
+    }
+  }
+}
+
+async function body(request, max) {
+  if (Number(request.headers.get('content-length')) > max) fail(413)
+  if (!request.body) return new Uint8Array()
+  const parts = []
+  let length = 0
+  for await (const part of request.body) {
+    length += part.length
+    if (length > max) fail(413)
+    parts.push(part)
+  }
+  const out = new Uint8Array(length)
+  let start = 0
+  for (const part of parts) {
+    out.set(part, start)
+    start += part.length
+  }
+  return out
+}
+
+function envelope(record, limits) {
+  const n = record.blob.length
+  if (n > limits.envelope) fail(413)
+  if (n < 256 || (n <= 65536 ? n & (n - 1) : n % 65536)) fail(400)
+  // Do not retain the rest of the request through a subarray.
+  record.blob = record.blob.slice()
+  return record
+}
+
+function cursor(url) {
+  const s = url.searchParams.get('since')
+  if (!s || !/^(0|[1-9]\d{0,19})$/.test(s) || BigInt(s) > MAX ||
+      url.searchParams.getAll('since').length !== 1) fail(400)
+  return BigInt(s)
+}
+
+function sync(book, since, pushed, limits, save) {
+  if (since > book.head) fail(409)
+  if (since < book.floor) return binary(api.response({
+    head: book.head, floor: book.floor, acks: [], records: [], more: false,
+    snapshot: { id: book.snapshot.id, count: book.snapshot.chunks.size }
+  }))
+
+  const next = pushed.length ? { ...book, ids: new Map(book.ids), log: book.log.slice() } : book
+  const skip = new Set()
+  const acks = []
+  for (const record of pushed) {
+    let seq = next.ids.get(record.id)
+    if (!seq) {
+      seq = ++next.head
+      next.used += size(record) + 8
+      if (next.used > limits.quota) fail(507)
+      next.ids.set(record.id, seq)
+      next.log.push({ ...record, seq })
+    } else if (seq > next.floor && !same(next.log[Number(seq - next.floor - 1n)], record)) {
+      fail(409)
+    }
+    skip.add(seq)
+    acks.push(seq)
+  }
+
+  const records = []
+  let more = false
+  let bytes = 64 + 10 * acks.length
+  for (let j = Number(since - next.floor); j < next.log.length; j++) {
+    const record = next.log[j]
+    if (skip.has(record.seq)) continue
+    bytes += size(record) + 14
+    if (records.length >= limits.records || (records.length && bytes > api.MAX_BYTES)) {
+      more = true
+      break
+    }
+    records.push(record)
+  }
+  const result = binary(api.response({ ...next, snapshot: undefined, acks, records, more }))
+  if (next.head !== book.head) save(next)
+  return result
+}
+
+function stage(book, id, index, record, limits, save) {
+  if (index >= api.MAX_CHUNKS) fail(400)
+  if (book.snapshot?.id === id) {
+    const old = book.snapshot.chunks.get(index)
+    if (old && same(old, record)) return empty()
+    fail(409)
+  }
+  let used = book.used
+  let chunks = book.pending?.chunks
+  if (book.pending?.id !== id) {
+    if (index !== 0) fail(409)
+    if (chunks) for (const rec of chunks.values()) used -= size(rec)
+    chunks = new Map()
+  }
+  if (chunks.has(index)) {
+    if (!same(chunks.get(index), record)) fail(409)
+    return empty()
+  }
+  used += size(record)
+  if (used > limits.quota) fail(507)
+  save({ ...book, used, pending: { id, chunks: new Map(chunks).set(index, record) } })
+  return empty()
+}
+
+function publish(book, id, { covers, count }, save) {
+  if (book.snapshot?.id === id && covers === book.floor && book.snapshot.chunks.size === count)
+    return empty()
+  const pending = book.pending
+  if (covers <= book.floor || covers > book.head ||
+      pending?.id !== id || pending.chunks.size !== count) fail(409)
+  for (let n = 0; n < count; n++) if (!pending.chunks.has(n)) fail(409)
+  let used = book.used
+  if (book.snapshot) for (const rec of book.snapshot.chunks.values()) used -= size(rec)
+  const drop = Number(covers - book.floor)
+  // Retain the 24-byte record ID -> seq receipt across compaction.
+  for (let n = 0; n < drop; n++) used -= book.log[n].blob.length
+  save({ ...book, used, log: book.log.slice(drop), floor: covers, snapshot: pending, pending: undefined })
+  return empty()
+}
+
+function events(listeners, book, since, head, signal, heartbeat) {
+  let stop
+  const stream = new ReadableStream({
+    start(controller) {
+      let sent = since
+      let latest = head
+      let queued = false
+      const send = () => {
+        queued = false
+        if (latest > sent && controller.desiredSize > 0) {
+          sent = latest
+          controller.enqueue(utf8('data: ' + sent + '\n\n'))
+        }
+      }
+      const timer = setInterval(() => {
+        if (controller.desiredSize > 0) controller.enqueue(utf8(': ping\n\n'))
+      }, heartbeat)
+      const subscribers = listeners.get(book) ?? new Set()
+      listeners.set(book, subscribers)
+      stop = () => {
+        clearInterval(timer)
+        subscribers.delete(notify)
+        if (!subscribers.size) listeners.delete(book)
+        signal.removeEventListener('abort', close)
+      }
+      function close() { stop(); controller.close() }
+      function notify(seq) {
+        if (seq === null) return close()
+        latest = seq
+        if (!queued) queueMicrotask(send)
+        queued = true
+      }
+      subscribers.add(notify)
+      signal.addEventListener('abort', close, { once: true })
+      if (signal.aborted) close()
+      else send()
+      this.send = send
+    },
+    pull() { this.send() },
+    cancel() { stop() }
+  })
+  return new Response(stream, { headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' } })
+}
+
+export function handler({ store = new MemoryStore(), now = Date.now, ...options } = {}) {
+  const limits = { ...defaults, ...options }
+  const byIP = limiter(limits.ip, now)
+  const byBook = limiter(limits.book, now)
+  const listeners = new Map()
+
+  return async function handle(request, ip = '127.0.0.1') {
+    try {
+      byIP(ip)
+      const auth = request.headers.get('authorization')?.match(/^Bearer ([\w-]{43})$/)
+      if (!auth) fail(401)
+      const token = Uint8Array.fromBase64(auth[1], { alphabet: 'base64url' })
+      if (token.toBase64({ alphabet: 'base64url', omitPadding: true }) !== auth[1]) fail(401)
+      const name = await hash(token)
+      byBook(name)
+      const url = new URL(request.url)
+      const path = url.pathname
+      const method = request.method
+      const data = await body(request, limits.bytes)
+
+      // No await between reading the current head and committing the result.
+      const notify = head => listeners.get(name)?.forEach(send => send(head))
+      if (method === 'DELETE' && path === '/v1/book') {
+        store.delete(name)
+        notify(null)
+        return empty()
+      }
+      const book = store.load(name) ?? fresh()
+      const save = next => {
+        store.save(name, next)
+        if (next.head > book.head) notify(next.head)
+      }
+      if (method === 'POST' && path === '/v1/sync') {
+        const records = api.parsePush(data)
+        if (records.length > limits.records) fail(413)
+        return sync(book, cursor(url), records.map(rec => envelope(rec, limits)), limits, save)
+      }
+      if (method === 'GET' && path === '/v1/events') {
+        const since = cursor(url)
+        if (since > book.head) fail(409)
+        return events(listeners, name, since, book.head, request.signal, limits.heartbeat)
+      }
+      const match = path.match(/^\/v1\/snapshots\/([0-9a-f]{32})\/(commit|0|[1-9]\d{0,3})$/)
+      if (!match) fail(404)
+      const [, id, part] = match
+      if (method === 'POST' && part === 'commit') return publish(book, id, api.parseCommit(data), save)
+      const index = Number(part)
+      if (method === 'PUT' && part !== 'commit')
+        return stage(book, id, index, envelope(api.parseUpload(data), limits), limits, save)
+      if (method === 'GET' && book.snapshot?.id === id && book.snapshot.chunks.has(index))
+        return binary(api.upload(book.snapshot.chunks.get(index)))
+      fail(404)
+    } catch (err) {
+      if (err instanceof Response) return err
+      if (err instanceof RangeError) return new Response(null, { status: 400 })
+      throw err
+    }
+  }
+}
