@@ -35,8 +35,9 @@ IDs without leading zeroes. For a destination, an ID takes precedence over a nam
 when several projects or areas have the same name.
 
 Commands accept at most 32 parameters and 256 KiB for the entire encoded URL. A title, checklist
-entry or search can have 4,000 Unicode characters. A note can have 10,000 after edits. Unknown
-parameters, duplicate keys, malformed escapes, invalid UTF-8, blank titles and invalid dates fail.
+entry or search can have 4,000 Unicode characters. A note can have 10,000 after edits, and every
+kind of line break in it becomes a newline. Unknown parameters, duplicate keys, malformed escapes,
+invalid UTF-8, blank titles and invalid dates fail.
 The limit is 250 to-dos and projects in a rolling ten seconds, counting nested items and copies.
 Zonu applies a batch in order and saves it together. A failed operation leaves the book unchanged.
 

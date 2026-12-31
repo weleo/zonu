@@ -11,6 +11,13 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ## [Unreleased]
 
+### Added
+
+- Copy Link, in the Edit menu and in the menu of a to-do or list, gives you a link that opens it again from a note or
+  another app.
+- Other apps can search, add and change to-dos through `zonu:///` links once you turn that on in Settings → Links.
+  Changes need the token shown there.
+
 ## [0.3.0] - 2026-12-31
 
 ### Added
