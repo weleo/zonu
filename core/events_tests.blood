@@ -109,3 +109,86 @@ test "the Dock counts what the Inbox offers only together with the Inbox" {
     a.book.prefs.badge = .TodayAndInbox
     assert a.badge() == 1
 }
+
+test "copying Reminders twice skips live and trashed copies until undone" {
+    for top in [false, true] {
+        let a = zonu.App { book: zonu.Book.new(), today: TODAY, minute: NOW }
+        a.book.prefs.add_on_top = top
+        a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Milk" })
+        let here = zonu.import.Here { lang: .En, now: a.now() }
+        let told = Told {
+            lists: [Source { id: "shop", title: "Shopping" }]
+            entries: [Entry { id: id.clone(), list: "shop", title: "Milk", stamp: "s" } for id in ["a", "b"]]
+        }
+        let r = Record {}
+        for pass in 0..2u64 {
+            let all = told.clone()
+            r.new_entries(a.book, mut all)
+            let from = a.book.next_id
+            let found = library(all, here)?
+            zonu.app_tests.tell(mut a, .Exchange { act: .Take { found: [move found] } })
+            assert a.book.todos.len() == 3 && a.book.lists.len() == 2
+            assert r.copied(a.book, from, all)
+            r = std.json.decode<Record>(std.json.encode(r))?
+            let again = told.clone()
+            r.new_entries(a.book, mut again)
+            assert (try library(again, here)) is .Err(.Empty)
+            if pass == 1 {
+                let _ = a.book.trash_all([r.copies[0].todo], NOW)
+                let _ = a.book.trash_all([a.book.lists[1].id], NOW)
+                let extra = told.clone()
+                extra.entries.push(Entry { id: "c", list: "shop", title: "Milk" })
+                r.new_entries(a.book, mut extra)
+                assert extra.entries.len() == 1 && extra.entries[0].id == "c" && r.taking.is_empty()
+                break
+            }
+            zonu.app_tests.tell(mut a, .Undo)
+            assert a.book.todos.len() == 1 && a.book.lists.len() == 1
+        }
+    }
+}
+
+test "imported notes cannot make links, tasks or commands, even through a closing fence" {
+    let raw = "[open](https://example.org/)\n````\n````\n- [ ] call\nzonu:///show?id=1\nzonu:///add?title=Oops"
+    let t = Entry { note: raw.clone(), title: "Mo\0r\u{202e}gen\u{200b} #Haus", stamp: "s" }.todo(.De, NOW)
+    let doc = zonu.markdown.read(t.note)
+    assert doc.links.is_empty() && !doc.rows.any({ r => r.block is .Task { .. } }) && t.note.contains(raw)
+    assert t.title == "Morgen #Haus" && t.due.is_none()
+}
+
+test "a date that cannot be kept is never offered for deletion" {
+    let e = Entry { id: "a", title: "Call", stamp: "s", due: .Some((zonu.import.LAST_DAY + 1) * 1440) }
+    assert !e.fits()
+}
+
+test "one reminder makes one to-do with the saved tag, without parsing its date words" {
+    let b = zonu.Book.new()
+    let tag = b.make_tag("Home")?
+    let e = Entry { id: "a", title: "Tomorrow #home", stamp: "s" }
+    let a = zonu.App { book: move b, minute: NOW }
+    a.heard(Told { reminder_access: 2, entries: [e.clone(), e.clone()] }, Record {})
+    let result = take(a.book, a.feed.entries, NOW, .En)
+    assert result.book.todos.len() == 1 && result.book.todos[0].tags == [tag]
+    assert result.book.todos[0].title == e.title && result.book.todos[0].due.is_none()
+}
+
+test "recovery cannot delete a reminder for an unrelated to-do with the same number and minute" {
+    let b = zonu.Book.new()
+    let x = take(b, [Entry { id: "a", title: "Keep this", stamp: "s" }], NOW, .En)
+    let r = Record { warned: true, taking: move x.taking }
+    b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Unrelated", created: NOW })
+    assert r.settle(b).is_empty()
+}
+
+test "a synced calendar id alone never enables a calendar on this Mac" {
+    let a = zonu.App { book: zonu.Book.new(), today: TODAY }
+    a.book.calendars = ["remote"]
+    assert a.wants().calendars.is_empty() && !a.shows_events()
+    a.outside(.Events { on: true })
+    a.outside(.Calendar { id: "local" })
+    assert a.wants().calendars == ["local"]
+    a.heard(Told { from: TODAY, calendar_access: 2, events: [Event { source: "remote", title: "Private", from: NOW, to: NOW + 1 }] }, Record {})
+    assert a.feed.events.is_empty() && !std.json.encode(a.book).contains("Private")
+    a.outside(.Events { on: false })
+    assert a.book.calendars == ["remote"] && a.wants().calendars.is_empty()
+}
