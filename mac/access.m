@@ -191,15 +191,19 @@ static BOOL noteQuery(SEL sel);
     }
     return [super isAccessibilitySelectorAllowed:sel];
 }
-- (BOOL)send:(uint8_t)action {
+// Asked when an action comes in and again when its turn comes: much can happen in between.
+- (BOOL)takes:(uint8_t)action {
     ZonuSurface *s = self.surface;
-    // A restore can replace the book and reuse IDs before the queue drains.
     NSWindow *modal = NSApp.modalWindow;
-    if (modal && modal != s.window) return NO;
+    if (!s || (modal && modal != s.window)) return NO;
     SEL selector = action == MenuAction ? @selector(accessibilityPerformShowMenu) :
         action == PressAction ? @selector(accessibilityPerformPress) : @selector(setAccessibilityFocused:);
-    if (![self isAccessibilitySelectorAllowed:selector] ||
-        !s.window.visible || !self.isAccessibilityEnabled || s.elements[@(self.key)] != self) return NO;
+    return [self isAccessibilitySelectorAllowed:selector] && s.window.visible &&
+        self.isAccessibilityEnabled && s.elements[@(self.key)] == self;
+}
+- (BOOL)send:(uint8_t)action {
+    if (![self takes:action]) return NO;
+    ZonuSurface *s = self.surface;
     [s.queue addObject:self];
     [s.actions addObject:@(action)];
     zonu_wake();
@@ -289,9 +293,33 @@ uint64_t zonu_ax_action(uint64_t handle, uint8_t *action) {
         *action = s.actions.firstObject.unsignedCharValue;
         [s.queue removeObjectAtIndex:0];
         [s.actions removeObjectAtIndex:0];
-        if (s.elements[@(el.key)] == el && el.isAccessibilityEnabled) return el.key;
+        if ([el takes:*action]) return el.key;
     }
     return 0;
+}
+
+static void leave(ZonuElement *el) {
+    el.surface = nil;
+    el.accessibilityParent = nil;
+    NSAccessibilityPostNotification(el, NSAccessibilityUIElementDestroyedNotification);
+}
+
+// The restored book uses the same keys for other to-dos. Whoever still holds an element of
+// the old one must not reach them with it, so the next tree starts from new elements.
+void zonu_ax_forget(void) {
+    @autoreleasepool {
+        for (ZonuSurface *s in surfaces.objectEnumerator.allObjects) {
+            [s.queue removeAllObjects];
+            [s.actions removeAllObjects];
+            NSArray<ZonuElement *> *old = s.order;
+            if (s.focused && NSApp.accessibilityApplicationFocusedUIElement == s.focused)
+                NSApp.accessibilityApplicationFocusedUIElement = nil;
+            s.elements = nil;
+            s.order = s.roots = nil;
+            s.focused = nil;
+            for (ZonuElement *el in old) leave(el);
+        }
+    }
 }
 
 static NSAccessibilityRole role(uint8_t kind) {
@@ -402,12 +430,7 @@ void zonu_ax_show(uint64_t handle, const Node *nodes, size_t count, const uint8_
     s.order = order;
     s.roots = children[@0] ?: @[];
     s.focused = next[@(focus)];
-    for (NSNumber *key in old) if (!next[key]) {
-        ZonuElement *gone = old[key];
-        gone.surface = nil;
-        gone.accessibilityParent = nil;
-        NSAccessibilityPostNotification(gone, NSAccessibilityUIElementDestroyedNotification);
-    }
+    for (NSNumber *key in old) if (!next[key]) leave(old[key]);
     if (layout) NSAccessibilityPostNotification(s, NSAccessibilityLayoutChangedNotification);
     for (id el in picks) NSAccessibilityPostNotification(el, NSAccessibilitySelectedChildrenChangedNotification);
     for (id el in names) NSAccessibilityPostNotification(el, NSAccessibilityTitleChangedNotification);
