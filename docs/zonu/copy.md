@@ -7,7 +7,7 @@ and speed tools, never by hand.
 
 - **Zonu** in sentences, menus and the Dock. **zo.nu**, always lowercase, for the address. Never "Zonu." as a logo, "ZoNu" or "Zo.nu".
 - The other app is **Zonu Nightly**, both words, everywhere.
-- To-dos are **to-dos**. You **tick** one **off**; the menu says **Complete** and the list **Completed**.
+- To-dos are **to-dos**. You **tick** one **off**. The menu says **Complete** and the list is the **Logbook**.
 - The layers of the name are there to be found. Speed has the headline, focus has Quick Add, *im Nu* has the origin story. No page explains
   all three, and none gets a second pun.
 - Speed is said with a number, the Mac and the method, or not at all. Not "instant", not "fastest", no other apps. The 200 ms limit is a
@@ -90,14 +90,14 @@ With the sound off, the first one reads "Tick this box". Pictures: "Change the s
 Picture: The Zonu window with a list called New flat. Paint the hallway is open beside it, with its due date, reminder, subtasks, note and
 comment.
 
-### Your week in one place
+### Today and what’s next
 
-> Today and Week gather what’s due across your lists. Star a to-do to keep it close, or put a #hashtag in it and click that to see all the
-> others that have it.
+> Today gathers what’s planned or due by today across your lists. Upcoming shows future starts and deadlines.
+> Star a to-do to keep it close, or put a #hashtag in it and click that to see all the others that have it.
 >
 > Group lists into folders. Drag a to-do to move it between lists or reorder it within one. And when your Mac goes dark, so does Zonu.
 
-Picture: Zonu’s Week view in dark mode, with to-dos grouped by day, from Overdue to next Monday.
+Picture: Upcoming in dark mode, with to-dos grouped by day, starting tomorrow.
 
 ### Quick Add
 
@@ -346,8 +346,10 @@ In a nightly, "Zonu" in these is "Zonu Nightly".
 > You’re halfway through a sentence when you remember the bread. Press ⌃⌥W, type "Buy bread tomorrow" and hit Return. Back to your sentence.
 > When the bread is bought, tick it off and a bell rings.
 >
-> There are lists and folders, an Inbox, and smart lists for Starred, Today, Week, All and Completed. To-dos have a due date, repeats, a
-> reminder, subtasks, a note, files and comments. Choose a wallpaper drawn by code. Light or dark with the Mac.
+> Collect to-dos in the Inbox, plan them in Today, Upcoming, Anytime or Someday, and find finished ones in the Logbook.
+> The sidebar also shows Trash and your lists and folders. Star a to-do and Starred appears there too.
+> To-dos can have a deadline, repeats, a reminder, subtasks, a note, files and comments.
+> Choose a wallpaper drawn by code. Light or dark with the Mac.
 >
 > Zonu is inspired by Wunderlist 3. It isn't affiliated with Microsoft or Wunderlist and uses none of their code, pictures, sounds or logos.
 > [docs/parity.md](docs/parity.md) records which parts of that design Zonu follows and where it stands.

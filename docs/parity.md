@@ -51,7 +51,7 @@ only in the web client of 2015, whose sizes match the Mac wherever both are know
 | Hashtags, suggested while typing | yes | yes |
 | Floating toolbar with Sort and More; More also duplicates a list | yes | yes |
 | Folder made by dropping one list on another; lists and folders dragged into order | yes | yes |
-| Each smart list Auto, Visible or Hidden | yes | yes |
+| Each smart list Auto, Visible or Hidden | yes | Someday and Trash have no switch. Starred stays hidden while empty. |
 | Settings with the pages General, Shortcuts, Smart Lists, Notifications, Dock Icon and About (Wunderlist had Account in place of About and no Dock Icon page) | yes | yes |
 | Edit List as a sheet | yes | yes |
 | Files on a to-do, dropped anywhere on the detail | yes | yes |
@@ -70,6 +70,10 @@ Shortcuts then: ⌘N to-do, ⌘L list, ⌘F search, ⌘D complete, ⌘⌫ delete
 
 On purpose different: nothing moves longer than 200 ms (the web client took 300 to 400), and dark mode, which didn't exist.
 Quick Add also says which list a to-do it found is in.
+
+The window measurements above use Wunderlist’s original names. Zonu has Upcoming in place of Week, Anytime in place of All
+and Logbook in place of Completed. Upcoming includes future starts and deadlines beyond the next week. The default shortcuts
+⌘1 through ⌘6 open Inbox, Today, Upcoming, Anytime, Someday and Logbook in that order.
 
 Small things still missing: complete, star and delete for picked to-dos in the More menu (the keys and the right-click menu
 have them), "every weekday" as a repeat, and keeping a heading from standing alone at the foot of a printed page.

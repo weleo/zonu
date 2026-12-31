@@ -205,15 +205,17 @@ New flat
 - [ ] Water the plants (due 30 Dec, every week)
 ```
 
-⇧⌘V, or ⌘V outside of a text field, adds the lines of any text as to-dos to the page on screen. On Today and Week, those without a date are due today; on
-Starred they get a star. Search results and Completed take no new to-dos, so there Zonu goes to the Inbox and pastes into that.
+⇧⌘V, or ⌘V outside of a text field, adds the lines of any text as to-dos to the page on screen. In Today they start today.
+In Upcoming and Tomorrow they start tomorrow. In Anytime and Someday they get the corresponding start. A date in the text
+sets a separate deadline. In Deadlines, lines without a date are due today. In Starred they get a star and stay in the Inbox.
+On pages without an add bar, including search results, Logbook and Trash, Zonu opens the Inbox and pastes there.
 
 - Bullets, numbers and Markdown boxes are understood. Lines set in by two spaces or more become subtasks, those with `>` the note.
 - In text copied from Zonu, a title stays a title. In any other text, dates are read as in the add bar: "Call Grandma tomorrow".
 - A monthly or yearly repeat starts over from the date in the text. A series on the 31st that is due on 28 February when it is copied stays on the 28th.
 - One paste takes up to 500 lines, each up to 10,000 bytes. Zonu says when it left something out.
 
-Text carries title, due date, repeat, subtasks, note and whether it is done. Stars, reminders, comments, files, lists and folders are **not** in it,
+Text carries title, due date, repeat, subtasks, note and whether it is done. Start days, stars, reminders, comments, files, lists and folders are **not** in it,
 and neither is when something was added or done: that becomes the moment of pasting.
 
 To-dos can also be printed, or saved as a PDF from the Mac's print dialog, and mailed. A mail is handed over as an address (`mailto:`) of at most
