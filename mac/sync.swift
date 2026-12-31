@@ -111,6 +111,18 @@ private final class Loader: Safe, @unchecked Sendable {
     }
 }
 
+/// The request that is under way. Only one thread sends.
+private struct Line: ~Copyable { var halted = false, task: URLSessionDataTask? }
+private let line = Mutex(Line())
+
+/// Zonu quits: nothing is worth waiting for any more. Whatever was sent may still arrive.
+@c(sync_halt) public func halt(_ on: UInt32) {
+    line.withLock { l in
+        l.halted = on != 0
+        if l.halted { l.task?.cancel() }
+    }
+}
+
 /// Gives the length of the answer. `about` gets the status, or 0 if nothing whole came back, and the seconds to wait.
 @c(sync_send) public func send(_ method: UnsafePointer<UInt8>, _ m: Int, _ address: UnsafePointer<UInt8>, _ u: Int,
                                _ bearer: UnsafePointer<UInt8>, _ b: Int, _ body: UnsafePointer<UInt8>, _ n: Int,
@@ -126,6 +138,12 @@ private final class Loader: Safe, @unchecked Sendable {
     }
     let loader = Loader(room), task = session.dataTask(with: r)
     task.delegate = loader
+    let goes = line.withLock { l in
+        if !l.halted { l.task = task }
+        return !l.halted
+    }
+    guard goes else { return 0 }
+    defer { line.withLock { $0.task = nil } }
     task.resume()
     if loader.done.wait(timeout: .now() + 120) == .timedOut { task.cancel(); return 0 }
     guard loader.status != 0 else { return 0 }

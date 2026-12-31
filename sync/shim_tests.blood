@@ -151,3 +151,41 @@ test "nothing leaves this Mac without TLS" {
         }
     } }
 }
+
+test "quitting doesn't wait for a server that says nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Shim } { if has_shim() {
+        let t = std.r#test.TempDir.with_prefix("zonu-sync")?
+        defer std.r#test.TempDir.close(move t)?
+        let dir = t.path()
+        zonu.store.save(dir, zonu.Book.new(), false)?
+        // Takes everybody in, and never answers.
+        let mute = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move mute)
+        let address = "http://127.0.0.1:${std.sys.Net.local_port(mute)?}"
+        let inbox = std.sync.Channel.unbounded<Note>()
+        let news = std.sync.Channel.unbounded<News>()
+        let from: u64 = 0
+        scope {
+            let worker = fork {
+                provide { Apple, Folder(dir, 0), Remote(address), Stream(address), Silent } { let _ = try run(SECRET, zonu.Book.new(), inbox, news) }
+            }
+            // Now the request is on its way.
+            let asker: Option<std.os.Fd> = try std.sys.Net.accept(mute)
+            let book = zonu.Book.new()
+            let _ = book.add(todo("typed last"))
+            let ours = Ours {}
+            ours.edited(book, inbox)
+            from = std.sys.Clock.now()
+            let _ = inbox.send(.Leave)
+            worker.join_ok()
+            if move asker is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+        }
+        // The request alone would wait for half a minute.
+        assert std.sys.Clock.now() - from < 5_000_000_000
+        let last = news.recv_timeout(0).ok()
+        assert last is .Some(.Gone { saved: true })
+        std.sync.Channel.release(move inbox)
+        std.sync.Channel.release(move news)
+        assert std.sys.Fs.read_text(zonu.store.file(dir))?.contains("typed last")
+    } }
+}

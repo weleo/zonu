@@ -184,9 +184,10 @@ The meaning is that of [data-format.md](data-format.md). Times stay local minute
 rings at 17:00 wherever the device is. The Inbox has the same fixed id everywhere (fifteen zero bytes and a one), always exists
 and is named by each device in its own language. All other ids are random, with [one exception](#repeating-to-dos).
 
-Three numbers are reserved, because what they stand for belongs to one device: folder 5 (open in the sidebar), to-do 11
-(`reminded`) and to-do 14 (`made`). No device writes them. One that receives them keeps them and passes them on, like a field it
-doesn't know, and never shows them.
+Two numbers are reserved, because what they stand for belongs to one device: folder 5 (open in the sidebar) and to-do 11
+(`reminded`). No device writes them. One that receives them keeps them and passes them on, like a field it doesn't know, and
+never shows them. To-do 14 was reserved for `made` and is now *withdrawn by*, which only a deleted to-do has. The
+[section on repeats](#repeating-to-dos) says what for.
 
 ### The three things that are encrypted
 
@@ -387,29 +388,39 @@ Two things follow from this and are accepted:
 - **A series can end.** Tick off Monday's and Tuesday's, delete Tuesday's and Wednesday's, then reopen Monday's and tick it off
   again: Tuesday's comes back as it was, done, and nothing is open. Reopening it goes on with the series.
 
-**Reopening keeps the next one.** Without sync, reopening a repeating to-do takes its next one away again if nobody has touched
-that. Zonu knows this by `made`, a fingerprint that stays on the device that made it. With sync, one device would then take the
-next one away and another would keep it, and the series would be lost or run twice. So **while sync is on, the engine keeps
-`made` empty**, and every device does the same: the next one stays and carries the series on, and the reopened one becomes a
-to-do that doesn't repeat.
+**Reopening takes the next one back, as without sync.** Whoever unticks a repeating to-do doesn't want the next one as well. It
+goes again as long as nobody has changed or completed it. Otherwise it stays and carries the series on, and the reopened one no
+longer repeats. Without sync Zonu knows this by `made`, a fingerprint of the next one. That stays on each device, and the engine
+sets it on those that receive the pair. So it doesn't matter on which one somebody unticks.
 
-Both devices reopen it. "Water plants" was ticked off on Monday, which made next Monday's, and both have that:
+A device that is offline can't know whether somebody has touched the next one elsewhere. So it says why that one went: it writes
+`alive` = no and field 14, *withdrawn by*, which names the reopened to-do. Both have the same stamp. When a device has everything
+the server has, it looks at all that were withdrawn. If somebody had changed or completed one, or if the one before can't carry
+the series on, then
+
+- the next one is back, with what was done to it,
+- and the reopened one doesn't repeat any more.
+
+Both are written **with the stamp of the reopening**, as if whoever did it had known. So every device writes the same, and any later
+edit wins. Moving the next one within its list isn't a change here. A subtask, comment or file added to it is.
 
 | Mac (offline) | iPhone (offline) | Everyone ends up with |
 | --- | --- | --- |
-| Reopens this Monday's | | |
-| | Reopens this Monday's | This Monday's open, once only. Next Monday's open and repeating. One series |
+| Reopens this Monday's | Reopens this Monday's | This Monday's open and repeating. No next one |
+| Reopens this Monday's | Ticks off next Monday's, which makes the one after | This Monday's open, once only. Next Monday's done. The one after open and repeating |
+| Reopens this Monday's | Writes a note in next Monday's | This Monday's open, once only. Next Monday's open and repeating, with the note |
+| Reopens this Monday's and ticks it off again | Does nothing, or the same | This Monday's done, next Monday's open and repeating, there once |
+| Reopens this Monday's, then deletes it | Writes a note in next Monday's | Next Monday's open and repeating |
 
-One reopens while the other goes on:
+One series is left each time, never two and never none, unless somebody ended it. Random runs with two devices check this.
 
-| Mac (offline) | iPhone (offline) | Everyone ends up with |
-| --- | --- | --- |
-| Reopens this Monday's | | |
-| | Ticks off next Monday's, which makes the one after | This Monday's open, once only. Next Monday's done. The one after open and repeating. One series |
+What stays open is rare and accepted:
 
-**The price:** whoever ticks off a repeating to-do by mistake and unticks it has the next one in the list as well, and the first no
-longer repeats. One of the two has to be deleted by hand, and if that is the next one, the first needs its repeat set again. Without
-sync nothing changes. A later version can take the next one back on all devices, with a rule of its own.
+- A next one with a random id, because its own was taken, can't be found from the one before. If somebody touches it elsewhere
+  while the one before is reopened here, it is deleted all the same.
+- Whoever deletes this Monday's **and** next Monday's while another device unticks this one has ended the series.
+- With three devices doing three different things to one series at once, a to-do can be left that doesn't repeat, or one too many.
+  Nothing of what somebody typed is lost.
 
 ### Tidying up isn't an edit
 
@@ -635,6 +646,14 @@ What is left is always one of the three cases below.
 The next pull brings it. If its stamp is greater than any the device remembers giving out, the device takes a new node id, by
 [the rule for copies](#merging).
 
+**An edit goes out before it is saved here.** Saving a book of 10,000 to-dos takes longer than everything else together, and the
+other devices needn't wait for it. The worker sends first and saves right after, normally within a few milliseconds. If Zonu
+crashes in between, there are two ways it can go. If the edit reached the server, the next pull brings it back. If it didn't, it is
+gone, as without sync when the Mac stops before the file is written. This is only allowed where the file on the disk is the one
+that sync wrote last. Then what is known about an edit can't be lost without the edit itself.
+
+What came from other devices is on the server, so it is saved once nothing more has come for 250 ms, after two seconds at the latest.
+
 **Sometimes the order isn't enough, and the engine waits for the drive.** That is where the book on the disk is older than what the
 engine knows about it. After a power cut the book would still have the edits, but their ids and stamps would be gone. They would
 count as new once more: a new to-do would be there twice, and an old title would beat a later one from another device. There are
@@ -648,6 +667,19 @@ five such cases:
 
 There the book, the sync file and their folder are flushed before the first request that carries anything, be it a change or a
 snapshot. The engine knows such a book because it isn't the file it wrote last. It also does this once after every start, before the first such request.
+
+**What a power cut can cost.** A crash of Zonu costs nothing that was saved. If the power fails, the drive may not have the last
+saves yet, though never a part of one without what came before. The engine therefore also flushes everything to the drive within
+60 seconds after a save, and when Zonu quits. Without sync Zonu doesn't do that. The choices, for Leonard:
+
+| Way | A power cut costs at most | Price |
+| --- | --- | --- |
+| **Barrier at every save, a flush within 60 s and on quitting (built, recommended)** | The edits of the last minute that didn't reach the server. Online that is practically none | None that anybody notices |
+| A flush at every save | The edit that is being saved | The drive has to finish each time. The window doesn't wait for it, but news from other devices can |
+| Only the barrier, as in stage 1 | What the drive hadn't written yet, for however long it takes | None |
+
+Recommended because an online edit is on the server within milliseconds, and offline a minute is little. If that is still too much,
+the time can be shortened with one constant (`FLUSH` in `sync/worker.blood`).
 
 A start that finds a journal comes to it before any comparison. It looks at the file as a whole, not at single fields:
 
@@ -685,7 +717,7 @@ Clock and unsent changes are always written before anything is sent.
 | `prefs`: wallpaper, sounds, Dock icon and its number, which smart lists show, hidden sidebar | A matter of the device |
 | Whether a folder is open | Opening one on the phone shouldn't open it on the Mac |
 | `reminded` | Each device rings by itself. One that receives a reminder already past stays quiet, as today |
-| `made` | It contains local numbers, and is [kept empty](#repeating-to-dos) while sync is on |
+| `made` | It contains local numbers. Each device [sets it for itself](#repeating-to-dos) |
 | `version`, `next_id`, all local numbers | Bookkeeping |
 | The Inbox's name | Follows the device's language |
 | What is in attached files | Zonu never had it |
@@ -704,7 +736,7 @@ Both turn sync on with the same number. The first uploads its book. The second j
 | Two lists called "Groceries" with nothing in common | Stay two lists. Merging them is quickly done by hand and hard to undo |
 | The same file copied to both Macs earlier | Exact twins become one: created in the same minute, with the same title, the same list and everything else the same, subtasks included. One to one, so two equal to-dos stay two. Whatever isn't clear stays separate |
 | Two lists of the same name that have such a twin in common | Become one |
-| Examples of two fresh installs | Are there twice, unless both were made in the same minute ([open point 1](#open-points)) |
+| The examples of a fresh install | Go before anything is sent, if the number already has a book. One that somebody ticked off, moved, renamed or added to is theirs and stays. Whoever starts a new book keeps the examples, and they sync like any to-do |
 | Settings | Each Mac keeps its own |
 
 Before joining, Zonu makes a backup of the book as it is.
@@ -1266,10 +1298,10 @@ every change and devices that check it, and a separate key for each list an agen
 - **App:** settings, pairing, the warning, [a new book](#a-new-book), the question after a change from outside, a small sign
   when something is wrong (damaged record, book full, note too long, service paused), a rule for a field that changes while
   somebody types in it.
-- **Saving:** while sync is on, the app lets the engine save the book. If the app saves it first, the engine has to
-  [wait for the drive](#two-files-and-a-crash) before it sends each of these edits.
+- **Plugging in the engine**, which is built and tested but not called by the app yet: [below](#the-engine-beside-the-window).
 - **A way out after a 422:** from then on the device sends nothing more, also after a restart, and only receives. The app has to say
-  so and offer something, such as [a new book](#a-new-book). Until then edits wait on the device.
+  so. `Choice.Retry` packs what was refused into new records and sends it again, which does no harm if some of it had arrived.
+  If it is refused once more, things are as before, and what is left is [a new book](#a-new-book). Edits wait on the device.
 - **iPhone:** the same engine. Background time is short there, so the pull on opening counts most.
 - **Web:** the JavaScript codec, a place for the number in the browser, and an honest word about trusting the page.
 - **Server:** [the plain module, the adapters for Neon and Redis, and the entry points](#portable-in-code), limits, spending caps, [what has to be
@@ -1277,6 +1309,41 @@ every change and devices that check it, and a separate key for each list an agen
 - **Text:** the README's Privacy section, the website's privacy page, [data-format.md](data-format.md). IP addresses are
   personal data under the GDPR, so the page has to name the hosts.
 - **A review of the cryptography** by someone who hasn't built it.
+
+### The engine beside the window
+
+`run` in `sync/worker.blood` is all of sync: it compares, encrypts, merges and saves on a thread of its own, and waits for the server
+on two more. The window never waits for any of them. The two talk over two channels:
+
+| From the window (`Note`) | When |
+| --- | --- |
+| `Edited`, by `Ours.edited` | After every change to the book, also after undo and **Restore from Backup**. It copies the book, which takes less than a millisecond with 10,000 to-dos |
+| `Took`, by `Ours.took` | By itself, when the window takes over a book |
+| `Chose` | Somebody answered a question (`Choice`) |
+| `Woke` | The Mac woke up or has a network again |
+| `Leave` | Zonu quits or sync is switched off. The window waits for `Gone` and saves by itself again after that |
+
+| To the window (`News`) | What to do |
+| --- | --- |
+| `Book` | `Ours.took`. It says whether the book is another one now |
+| `Stands` | Show how things stand (`Step`) |
+| `Saves` | Say that saving fails, or works again |
+| `Gone` | Go on quitting. If `saved` is false, save the book in the window |
+
+**No edit is ever written over.** The window counts its edits and names the count with each. The worker names, with each book it
+sends, the last edit in it. If somebody has typed since, the numbers differ and the window drops that book. Its edit is on the way
+then. When it arrives, the worker takes the news out of what it knows, finds the edit, and puts the news in anew. The window must
+send its edits before it looks at what the worker sent, in the same turn of its loop.
+
+What the app still has to do:
+
+1. Start `run` on a thread, with the secret from the Keychain, the book as it was just read from the disk, and the layers `Apple`,
+   `Folder`, `Remote` and `Stream`. Its `Bell` is one line that wakes the main loop, like the other threads of Zonu do.
+2. **Stop saving by itself** while `run` is running. Only the worker writes `zonu.json` then. If the app wrote it too, nothing would be
+   lost, but the engine would have to wait for the drive before each edit.
+3. Load the library, and fall back to life without sync if that fails.
+4. Say what `Step` means. The worker tries again by itself, waits longer each time and does what the server asks. It never answers a
+   question for somebody.
 
 ### Decisions for Leonard
 
