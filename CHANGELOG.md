@@ -36,6 +36,10 @@ Zonu was called Ding until 0.1.0. What that version had is in
   another app.
 - Other apps can search, add and change to-dos through `zonu:///` links once you turn that on in Settings → Links.
   Changes need the token shown there.
+- Cancel a to-do or subtask with ⌥⌘K or by holding Option while you click its box, and complete selected subtasks with
+  ⌘K. The Logbook shows what you finished by month, and Settings → General says when it goes there: at once, daily, or
+  when you choose Log Completed. What you delete now goes to the Trash. Look at it there, put it back, or empty the
+  Trash.
 - Prepared sync to keep start dates, tags, headings, Trash and repeat rules across devices. Sync is still off.
 - Notes show Markdown as you type: headings, bold, italic, strikethrough, highlights, quotes, lists, tasks, code, links
   and dividers. The text stays as you wrote it. Edit → Markdown has every format with its shortcut, and so does a
@@ -49,6 +53,10 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 - Settings → Appearance: keep Zonu light or dark whatever your Mac does, choose from 14 text sizes, and say on which day
   weeks start. Without a choice Zonu follows your Mac, whose first weekday now also counts in calendars and for “next week”.
+- Tags of their own: press ⇧⌘T, or choose Tags… in the menu of a to-do, list or folder, to find, create, add and remove
+  tags for everything you selected. Rows show the tags of a to-do. What’s in a tagged list or folder is found by that tag, too.
+- Type `#home` in a title and it becomes the tag “home” when you’re done, no longer part of the title. Older titles stay as
+  they are until you edit them. Searching for `#home` finds both, and works together with words and commands such as `/today`.
 - After an update Zonu tells you once and links to what is new. Help → What’s New opens it any time.
 - Type “settings” in Quick Search and press Return to open Settings.
 

@@ -1,0 +1,137 @@
+/// The tags of a fresh book, when several devices bring them.
+namespace zonu.sync
+
+fn fresh_device(dir: str, l: zonu.Lang) -> Device needs { std.sys.Fs, Vault } fails { NoVault, std.sys.IoError } {
+    device(dir, zonu.store.starter(l, .Stable, 20_700, 29_808_123))?
+}
+
+fn tag_names(b: zonu.Book) -> str { std.text.join([t.name.clone() for t in b.tags], " ") }
+
+fn tag_of(b: zonu.Book, title: str) -> str {
+    let .Some(i) = b.todos.find_index({ t => t.title == title }) else { return "?" }
+    std.text.join(b.names_of(b.todos[i].tags), " ")
+}
+
+test "two fresh books that join have five tags, in any language" {
+    for l in [zonu.Lang.En, .De] {
+        provide { std.sys.MemFs, Pretend(1) } {
+            let s = Server {}
+            let a = fresh_device("a", l)?
+            let was = a.book.tags.clone()
+            a.done(mut s)?
+            let b = fresh_device("b", .En)?
+            b.done(mut s)?
+            a.done(mut s)?
+            assert a.book.tags == was && was.len() == 5 && tag_names(b.book) == tag_names(a.book)
+            // Nothing is ambiguous, and a tag that is given arrives as the same one.
+            let _ = b.book.add(zonu.Todo { tags: [b.book.tags[2].id], ..todo("Post") })
+            b.done(mut s)?
+            a.done(mut s)?
+            assert tag_of(a.book, "Post") == a.book.tags[2].name
+            b.restart()?
+            b.done(mut s)?
+            a.done(mut s)?
+            assert a.book.tags == was && b.book.tags.len() == 5
+        }
+    }
+}
+
+test "a first tag that is in use becomes the one of the others, with what has it" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let a = fresh_device("a", .De)?
+        // The others have them in another order.
+        a.book.tags.reverse()
+        a.done(mut s)?
+        let b = fresh_device("b", .En)?
+        let (home, errand) = (b.book.tags[0].id, b.book.tags[2].id)
+        let _ = b.book.add(zonu.Todo { tags: [errand, home], ..todo("Post") })
+        b.book.tags[0].key = "h"
+        b.done(mut s)?
+        a.done(mut s)?
+        assert tag_names(a.book) == "Wartend Wichtig Besorgung Büro Zuhause" && tag_names(b.book) == tag_names(a.book)
+        assert tag_of(a.book, "Post") == "Besorgung Zuhause" && a.book.tags[4].key == "h"
+    }
+}
+
+test "a first tag that was renamed or deleted elsewhere is not taken for the one here" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let a = fresh_device("a", .En)?
+        let _ = a.book.add(zonu.Todo { tags: [a.book.tags[2].id], ..todo("Rake") })
+        a.done(mut s)?
+        a.book.tags[2].name = "Garden"
+        a.book.tags = [t.clone() for t in a.book.tags if t.name != "Pending" && t.name != "Office"]
+        a.done(mut s)?
+        let b = fresh_device("b", .En)?
+        let _ = b.book.add(zonu.Todo { tags: [b.book.tags[2].id, b.book.tags[1].id], ..todo("Post") })
+        b.done(mut s)?
+        a.done(mut s)?
+        // Pending is gone and nothing had it here. Errand and Office are in use, so they stay, apart from Garden.
+        assert tag_of(a.book, "Rake") == "Garden" && tag_of(a.book, "Post") == "Office Errand"
+        assert a.book.tags.len() == 5 && !tag_names(a.book).contains("Pending") && tell(a.book) == tell(b.book)
+    }
+}
+
+test "a book from before the mark opens, and its tags stay what they are" {
+    let b = zonu.store.starter(.En, .Stable, 20_700, 29_808_123)
+    let old = std.json.encode(b)
+    for n in 1..6u64 { old = old.replace(",\"first\":$n", "") }
+    let .Some(read) = zonu.store.parse(old) else { assert false; return }
+    assert tag_names(read) == tag_names(b) && read.tags.all({ t => t.first is .None })
+    let .Some(bad) = zonu.store.parse(std.json.encode(b).replace("\"first\":3", "\"first\":\"x\"")) else { assert false; return }
+    assert tag_names(bad) == tag_names(b) && bad.tags[2].first is .None && bad.tags[3].first == .Some(4)
+}
+
+test "a word in a title keeps its tag when that is called something else on the others" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let a = fresh_device("a", .De)?
+        a.done(mut s)?
+        let b = fresh_device("b", .En)?
+        let _ = b.book.add(todo("Call #Home"))
+        b.book.trash.todos.push(zonu.TrashedTodo { at: 29_806_000, todo: zonu.Todo { id: b.book.fresh_id(), ..todo("Ring #home") } })
+        b.done(mut s)?
+        a.done(mut s)?
+        for x in [a.book, b.book] {
+            assert x.tags.len() == 5 && tag_of(x, "Call #Home") == "Zuhause"
+            assert x.names_of(x.trash.todos[0].todo.tags) == ["Zuhause"]
+        }
+    }
+}
+
+test "a first tag that somebody named like the same one in another language stays one of its own" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let a = fresh_device("a", .En)?
+        let _ = a.book.add(zonu.Todo { tags: [a.book.tags[0].id], ..todo("Paint") })
+        a.done(mut s)?
+        let b = fresh_device("b", .En)?
+        let _ = b.book.add(zonu.Todo { tags: [b.book.tags[0].id], ..todo("Move") })
+        let .Some(out) = zonu.command.change_tag(b.book, "Home", "Zuhause", zonu.dates.Now { minute: 10 }) else { assert false; return }
+        let .Some(next) = out.book else { assert false; return }
+        b.book = move next
+        b.done(mut s)?
+        a.done(mut s)?
+        assert tag_of(a.book, "Paint") == "Home" && tag_of(a.book, "Move") == "Zuhause" && a.book.tags.len() == 6
+    }
+}
+
+test "a first tag that somebody renamed on the others is not taken for the one here either" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let a = fresh_device("a", .En)?
+        let _ = a.book.add(zonu.Todo { tags: [a.book.tags[0].id], ..todo("Paint") })
+        a.done(mut s)?
+        let .Some(out) = zonu.command.change_tag(a.book, "Home", "Zuhause", zonu.dates.Now { minute: 10 }) else { assert false; return }
+        let .Some(next) = out.book else { assert false; return }
+        a.book = move next
+        assert a.book.tags[0].first.is_none()
+        a.done(mut s)?
+        let b = fresh_device("b", .En)?
+        let _ = b.book.add(zonu.Todo { tags: [b.book.tags[0].id], ..todo("Move") })
+        b.done(mut s)?
+        a.done(mut s)?
+        assert tag_of(a.book, "Paint") == "Zuhause" && tag_of(a.book, "Move") == "Home" && a.book.tags.len() == 6
+    }
+}

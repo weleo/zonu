@@ -1,0 +1,155 @@
+/// Which to-dos, projects and areas have a tag, and giving it to them or taking it away.
+namespace zonu.tags
+
+/// What can have tags.
+@derive(Copy, Eq, Show)
+pub enum Owner {
+    Todo { id: u64 }
+    List { id: u64 }
+    Folder { id: u64 }
+}
+
+/// How many of those that are chosen have a tag.
+@derive(Copy, Eq, Show)
+pub enum Tagged { None, Some, All }
+
+/// How many of some to-dos, projects and areas have each tag, counted once for all tags.
+struct Tally {
+    n: u64 = 0
+    had: Map<u64, u64> = Map.new<u64, u64>()
+}
+
+fn Tally.of(t: Tally, tag: u64) -> Tagged {
+    let n = t.had.lookup(tag) ?? 0
+    if n == 0 { .None } else if n == t.n { .All } else { .Some }
+}
+
+namespace zonu
+
+/// The names of these tags, in the order of the book.
+pub fn Book.names_of(b: zonu.Book, ids: [u64]) -> Vec<str> { if ids.len == 0 { [] } else { [t.name.clone() for t in b.tags if ids.any({ id => id == t.id })] } }
+
+priv fn Book.tag_index(b: zonu.Book, owners: [zonu.tags.Owner]) -> Map<u64, u64> {
+    let index = Map.new<u64, u64>()
+    if owners.len > 1 { for i in 0..b.todos.len() { index.insert(b.todos[i].id, i) } }
+    index
+}
+
+/// Which tags `owners` have themselves. A `#word` in the title is one, too. What a list or an area hands down is not.
+fn Book.tally(b: zonu.Book, owners: [zonu.tags.Owner]) -> zonu.tags.Tally {
+    let out = zonu.tags.Tally {}
+    let named = Map.new<str, u64>()
+    // A name that two tags have says nothing about either.
+    for t in b.tags {
+        let name = std.text.lower(t.name)
+        let twice = named.lookup(name) is .Some(_)
+        named.insert(move name, if twice { 0 } else { t.id })
+    }
+    let index = b.tag_index(owners)
+    let ids: Vec<u64> = []
+    for o in owners {
+        ids.clear()
+        match o {
+            .Todo { id } => {
+                let .Some(i) = (if owners.len > 1 { index.lookup(id) } else { b.todo_ix(id) }) else { continue }
+                let t = b.todos[i]
+                ids.append_copy(t.tags)
+                if t.title.contains("#") {
+                    for at in zonu.tags.find(t.title) { if named.lookup(std.text.lower(t.title[at.0 + 1..at.1])) is .Some(x) { ids.push(x) } }
+                }
+            }
+            .List { id } => {
+                let .Some(i) = b.list_ix(id) else { continue }
+                if id == zonu.INBOX || b.lists[i].loose.is_some() { continue }
+                ids.append_copy(b.lists[i].tags)
+            }
+            .Folder { id } => {
+                let .Some(i) = b.folder_ix(id) else { continue }
+                ids.append_copy(b.folders[i].tags)
+            }
+        }
+        out.n += 1
+        for i in 0..ids.len() {
+            let x = ids[i]
+            // Its own and the one in its title may be the same.
+            if x == 0 || ids[0..i].any({ y => y == x }) { continue }
+            out.had.insert(x, (out.had.lookup(x) ?? 0) + 1)
+        }
+    }
+    out
+}
+
+fn Book.tagged(b: zonu.Book, owners: [zonu.tags.Owner], tag: u64) -> zonu.tags.Tagged { b.tally(owners).of(tag) }
+
+/// How a title says that it has the tag. Empty when another tag has the same name, so nobody knows which one is meant.
+priv fn Book.tag_word(b: zonu.Book, tag: u64) -> str {
+    let name = b.tag_name(tag)
+    if zonu.command.tag_slot(b, name) is .Some(i) && i < b.tags.len() { "#$name" } else { "" }
+}
+
+/// Gives a tag to all `owners` that don't have it yet, and says how many those were. A `#word` in a title stays.
+fn Book.give_tag(mut b: zonu.Book, owners: [zonu.tags.Owner], tag: u64) -> u64 {
+    if b.tag_ix(tag) is .None { return 0 }
+    let index = b.tag_index(owners)
+    let n: u64 = 0
+    for o in owners {
+        if b.has_tag(o, tag, "", index) != .Some(false) { continue }
+        n += 1
+        match o {
+            .Todo { id } => if b.owner_ix(id, index) is .Some(i) { b.todos[i].tags.push(tag) }
+            .List { id } => if b.list_ix(id) is .Some(i) { b.lists[i].tags.push(tag) }
+            .Folder { id } => if b.folder_ix(id) is .Some(i) { b.folders[i].tags.push(tag) }
+        }
+    }
+    n
+}
+
+/// Takes a tag away from all `owners`, out of their titles as well, and says how many had it. Nothing is changed when it
+/// fails.
+fn Book.take_tag(mut b: zonu.Book, owners: [zonu.tags.Owner], tag: u64) -> u64 fails { zonu.tags.Snag } {
+    let index = b.tag_index(owners)
+    let names = [b.tag_name(tag)]
+    let word = b.tag_word(tag)
+    let titles = Map.new<u64, str>()
+    let stuck: u64 = 0
+    for o in owners {
+        let .Todo { id } = o else { continue }
+        let .Some(i) = b.owner_ix(id, index) else { continue }
+        if word.is_empty() || !zonu.tags.has(b.todos[i].title, word) { continue }
+        if without_words(b.todos[i].title, names) is .Some(title) { titles.insert(id, title) } else { stuck += 1 }
+    }
+    if stuck > 0 { fail .Titles { n: stuck } }
+    let n: u64 = 0
+    for o in owners {
+        if b.has_tag(o, tag, word, index) != .Some(true) { continue }
+        n += 1
+        match o {
+            .Todo { id } => if b.owner_ix(id, index) is .Some(i) {
+                b.todos[i].tags.retain { x => x != tag }
+                if titles.remove(id) is .Some(title) { b.todos[i].title = move title }
+            }
+            .List { id } => if b.list_ix(id) is .Some(i) { b.lists[i].tags.retain { x => x != tag } }
+            .Folder { id } => if b.folder_ix(id) is .Some(i) { b.folders[i].tags.retain { x => x != tag } }
+        }
+    }
+    n
+}
+
+/// `word` is what says so in a title, if that counts. Nothing for what isn't there or can't have tags: the Inbox, and the list of an area's own to-dos.
+priv fn Book.has_tag(b: zonu.Book, o: zonu.tags.Owner, tag: u64, word: str, index: Map<u64, u64>) -> Option<bool> {
+    match o {
+        .Todo { id } => {
+            let t = b.todos[b.owner_ix(id, index)?]
+            .Some(t.tags.contains(tag) || !word.is_empty() && zonu.tags.has(t.title, word))
+        }
+        .List { id } => {
+            let l = b.lists[b.list_ix(id)?]
+            if id == zonu.INBOX || l.loose.is_some() { .None } else { .Some(l.tags.contains(tag)) }
+        }
+        .Folder { id } => .Some(b.folders[b.folder_ix(id)?].tags.contains(tag))
+    }
+}
+
+priv fn Book.owner_ix(b: zonu.Book, id: u64, index: Map<u64, u64>) -> Option<u64> {
+    if index.is_empty() { b.todo_ix(id) } else { index.lookup(id) }
+}
