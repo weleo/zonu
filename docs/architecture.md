@@ -105,8 +105,12 @@ something and erasing it again is no step. The whole book is compared when the v
 - Sync isn't connected yet (`sync/flag.blood`). Whoever connects it has to tell the history first: what another device changed must cut it,
   or else it would go into the next step and ⌘Z would take it back.
 - Moving, cutting, deleting or pasting several subtasks is one step. So is pasting several lines into a title, which puts all but the first into the note.
-- The add bar, a title and a subtask pass ⌘Z on while nothing was typed there since they got the caret or since such a paste. Every other line of text keeps it
-  for its own words.
+- Find and Replace is one step, in the note and all subtasks together.
+- The add bar, a title, a subtask and a note pass ⌘Z on while nothing was typed there since they were opened or since such a paste or replacement. Every other
+  line of text keeps it for its own words.
+- An empty new to-do is in the book only while a message is handled (`core/card.blood`), and the history looks before and after that. So opening and closing
+  one is no step. What is first put into it is the step that adds it, with the hidden list it may need. ⌘Z closes one that is still empty.
+- Undo always gives back a whole book as it once was. So no to-do comes back into a list that is gone, and nothing has to look for another place for it.
 - `core/random_tests.blood` makes up books and has every action. `Book.same` there says what undo promises. A new action belongs into `edits`: a test compares
   them with the messages in `App.deed`.
 

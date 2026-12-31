@@ -24,6 +24,8 @@ pub enum What {
     StepText
     StepDone
     DeleteStep
+    /// Find and Replace, in the note and the subtasks.
+    Replace
     MoveStep
     /// Several at once, like the next two.
     MoveSteps
@@ -90,7 +92,8 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
         .Caught { .. } | .Add => .Do { what: .Add }
         .Bar { act } => match act {
             .Enter => .Do { what: .Add }
-            .Call | .Show { .. } | .Ready | .Held { .. } | .Find { .. } | .Text { .. } | .Star | .Drop { .. } | .Step { .. } | .Roll { .. } | .Pick { .. } | .Escape => .Look
+            .Entry { act: what } => if what is .Save { .Do { what: .Add } } else { .Look }
+            .Moved { .. } | .Call | .Show { .. } | .Ready | .Held { .. } | .Find { .. } | .Text { .. } | .Star | .Drop { .. } | .Step { .. } | .Roll { .. } | .Pick { .. } | .Escape => .Look
         }
 
         .Act { what } => .Do { what: match what { .Done => .Complete, .Star => .Star, .Delete => .Delete, .Due { .. } => .Due, .Move { .. } => .Move } }
@@ -116,7 +119,9 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
             .Press { .. } | .Drag { .. } | .Release | .Place { .. } | .Composing { .. } | .Finish => .Look
         }
         .Note { act } => match act {
-            .Type { .. } | .Break | .Mark { .. } | .Compose { .. } | .Erase { .. } | .Cut | .Put { .. } | .Undo | .Redo => .Type { what: .Note, id: a.open }
+            .Type { .. } | .Break | .Mark { .. } | .Compose { .. } | .Erase { .. } | .Cut | .Put { .. } => .Type { what: .Note, id: a.open }
+            // A note that has nothing of its own to take back passes these on.
+            .Undo | .Redo => if a.note.passes_undo() { .Past } else { .Type { what: .Note, id: a.open } }
             .Check { .. } => .Do { what: .Note }
             .Focus { on } => if on { .Look } else { .Leave }
             .Leave => .Leave
@@ -143,12 +148,22 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
         .StepBack { .. } => .Leave
         // The first letter in the row for a new step makes one and takes the caret there. That is no end of typing.
         .StepFocus { id, on, .. } => if on || a.checklist.editing != .Some(id) { .Look } else { .Leave }
+        // An unsent comment is enough to keep a new to-do.
+        .CommentDraft { .. } => if a.new_todo() != 0 { .Type { what: .Add, id: a.open } } else { .Look }
         .CommentAdd => .Do { what: .AddComment }
         .CommentDelete { .. } => .Do { what: .DeleteComment }
         .File { act } => match act {
             .Add { .. } => .Do { what: .AddFile }
             .Remove { .. } => .Do { what: .RemoveFile }
             .Choose | .Open { .. } | .Show { .. } | .Seen { .. } | .Ended { .. } => .Look
+        }
+
+        .Card { act } => match act {
+            .Commit | .Below | .Insert { .. } => .Leave
+            .Find { act: what } => match what {
+                .Swap | .SwapAll => .Do { what: .Replace }
+                .Open { .. } | .Close | .Query { .. } | .With { .. } | .Exact | .Go { .. } => .Look
+            }
         }
 
         .Exchange { act } => match act {
@@ -163,17 +178,17 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
         .FolderDelete { .. } => .Do { what: .DeleteFolder }
         .ListNudge { .. } | .CarryDrop { .. } => .Do { what: .Arrange }
 
-        .FolderOpen { .. } | .FolderPeek { .. } | .Side { .. } | .Scene { .. } | .Sound { .. } | .AddOnTop | .StarOnTop | .Notify | .Badge { .. }
+        .FolderOpen { .. } | .FolderPeek { .. } | .Side { .. } | .Scene { .. } | .Sound { .. } | .AddOnTop | .QuickToday { .. } | .StarOnTop | .Notify | .Badge { .. }
         | .Smart { .. } | .DockIcon { .. } | .Appearance { .. } => .Own
 
         .Past { .. } => .Past
 
-        .Keys { .. } | .MenuKey { .. } | .Go { .. } | .Search { .. } | .SearchFocus { .. } | .Complete { .. } | .FocusAdd | .FocusSearch | .Blur
+        .Keys { .. } | .MenuKey { .. } | .Go { .. } | .Search { .. } | .Travel { .. } | .FocusAdd | .Blur
         | .Focus { .. } | .Cycle { .. } | .Escape | .Draft { .. } | .DraftStar | .DraftPlain | .Plan { .. } | .PlanRepeat { .. } | .PlanCancel
         | .AddFocus { .. } | .DraftTag { .. } | .TagWalk { .. } | .Pick { .. } | .PickAll | .PickNone | .ClickBeside | .Still | .Open { .. }
         | .Walk { .. } | .RowStep { .. } | .Extend { .. } | .Close | .Settle { .. } | .SettleAll { .. } | .Risen { .. } | .ToastGone { .. }
         | .Trouble { .. } | .ShowDone | .DetailScroll { .. } | .Month { .. } | .ClockTidy | .StepDraft { .. } | .StepNext { .. } | .StepMove { .. }
-        | .CommentDraft { .. } | .CommentFocus { .. } | .Copy | .Paste | .Print | .Mail | .Share | .News { .. } | .Popup { .. } | .CopyLink | .Links { .. }
+        | .CommentFocus { .. } | .Copy | .Paste | .Print | .Mail | .Share | .News { .. } | .Popup { .. } | .CopyLink | .Links { .. }
         | .Settings { .. } | .Updates { .. } | .Tab { .. } | .Visit { .. } | .NewList | .EditList { .. } | .Naming { .. } | .ListFolder { .. }
         | .ListNewFolder { .. } | .EditFolder { .. } | .Carry { .. } | .CarryFrom { .. } | .CarryCancel | .Creep | .DragMove { .. }
         | .DragOver { .. } | .Drop { .. } | .DragCancel | .Window { .. } => .Look
@@ -187,16 +202,29 @@ priv fn App.step_typing(a: zonu.App, id: u64) -> zonu.Deed {
     .Type { what: if fresh || a.past.is_typing(.AddStep, own) { .AddStep } else { .StepText }, id: own }
 }
 
+/// The number of the new to-do in the open card, or 0 once its first step is made. An empty one isn't in the book.
+priv fn App.new_todo(a: zonu.App) -> u64 {
+    let .Some(f) = a.card.fresh else { return 0 }
+    if f.was.id == a.open && (!f.kept || a.past.is_typing(.Add, f.was.id)) { f.was.id } else { 0 }
+}
+
+/// The same as `deed`, but whatever is first written into a new to-do makes it, and is one step with that.
+priv fn App.deed_now(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
+    let deed = a.deed(msg)
+    if deed is .Type { .. } && a.new_todo() != 0 { .Type { what: .Add, id: a.open } } else { deed }
+}
+
 // ---- The gate ----
 
 /// What `App.update` has to know after a message that it knew before.
-@derive(Copy)
 struct Turn {
     deed: zonu.Deed
     here: zonu.undo.Here
     /// The toast that was up.
     seq: u64
     unsaved: bool
+    /// An empty new to-do, which isn't in the book, or 0. What brings it there is the step that adds it.
+    draft: u64
 }
 
 fn App.here(a: zonu.App) -> zonu.undo.Here { zonu.undo.Here { place: a.place, open: a.open } }
@@ -204,10 +232,10 @@ fn App.here(a: zonu.App) -> zonu.undo.Here { zonu.undo.Here { place: a.place, op
 /// Nothing for a message that another one sent on its way: both are one step.
 fn App.begin(mut a: zonu.App, msg: zonu.Msg) -> Option<zonu.Turn> {
     if a.in_turn { return .None }
-    let deed = a.deed(msg)
+    let deed = a.deed_now(msg)
     a.begin_deed(deed)
     a.in_turn = true
-    .Some(zonu.Turn { deed, here: a.here(), seq: a.seq, unsaved: std.mem.replace(mut a.dirty, false) })
+    .Some(zonu.Turn { deed, here: a.here(), seq: a.seq, unsaved: std.mem.replace(mut a.dirty, false), draft: if a.card.fresh is .Some(f) && !f.kept { f.was.id } else { 0 } })
 }
 
 priv fn App.begin_deed(mut a: zonu.App, deed: zonu.Deed) {
@@ -225,17 +253,18 @@ priv fn App.begin_deed(mut a: zonu.App, deed: zonu.Deed) {
     if made { a.drop_offer(a.seq) }
 }
 
-fn App.end(mut a: zonu.App, t: zonu.Turn) {
+fn App.end(mut a: zonu.App, move t: zonu.Turn) {
     a.in_turn = false
     let news = false
     if a.dirty {
         // Deleting or completing something ends its snooze. That belongs to the same step, so it comes back with it.
         if !(t.deed is .Type { .. }) { a.trim_snoozes() }
+        let made = t.draft != 0 && a.book.todo_ix(t.draft).is_some()
         news = match t.deed {
-            .Do { what } => a.past.see(a.book, a.put_off, what, t.here)
+            .Do { what } => a.past.see(a.book, a.put_off, if made { .Add } else { what }, t.here)
             .Type { .. } => a.past.type_on(a.book, a.put_off)
             // Words that were still being composed become part of the note when it closes. Anything else ends the run.
-            .Look | .Leave => a.past.type_on(a.book, a.put_off) || a.past.finish(a.book, a.put_off) || a.past.see(a.book, a.put_off, .Other, t.here)
+            .Look | .Leave => a.past.type_on(a.book, a.put_off) || a.past.finish(a.book, a.put_off) || a.past.see(a.book, a.put_off, if made { .Add } else { .Other }, t.here)
             .Own => {
                 a.past.own(a.book)
                 false
