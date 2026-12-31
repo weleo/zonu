@@ -99,7 +99,8 @@ links, messages and files from other apps become new to-dos where they are let g
 icon. Copied to-dos keep everything when they are pasted, and Move Here moves them instead. Of
 [this part](parity/specs/17-drag-and-drop.md), still missing are: opening a list by waiting over it during a drag, drops on a
 day in Upcoming, between Today and This Evening and under headings, dragging headings to another project, picking several
-lines in the sidebar, dropping text into an open to-do, dragging out as text, and swipes.
+lines in the sidebar, dropping to-dos on a tag and tags on a to-do, dropping text into an open to-do, dragging out as text,
+and swipes.
 
 ## Sources
 

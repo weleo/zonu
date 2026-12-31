@@ -21,6 +21,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
   They become new to-dos. A file dropped on a to-do is still added to it.
 - Copied to-dos keep everything when you paste them in Zonu: dates, tags, stars, notes, comments and files. ⌥⌘V moves them
   instead.
+- To-dos planned for later can be dragged into order too, by themselves or together with others.
 - ⌥↑ and ⌥↓ go to the first and last to-do, ⌥⌘↑ and ⌥⌘↓ move to-dos to the top or bottom, and ⌘A picks the section before
   the whole page.
 - ⌘L shows the selected to-do in its project or area.
