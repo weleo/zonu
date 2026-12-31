@@ -77,7 +77,7 @@ When updating the toolkit, check the view class and node layout and run `./tools
 
 `core/markdown.blood` reads the Markdown of a note and knows nothing about macOS or drawing. After a change it reads only
 the lines that changed, and those after them while code blocks open or close. `core/markdown_edit.blood` holds the
-formatting commands and their keys, which Edit → Markdown, the note's own menu and the note share. The saved note is always the plain
+formatting commands. Their keys in `core/keys.blood` are shared by both menus, the note and Settings. The saved note is always the plain
 text. Which addresses may be opened is decided in `goes` alone.
 
 For an open note, `view/note_access.blood` uses the editor's wrapping and character widths. It maps graphemes
