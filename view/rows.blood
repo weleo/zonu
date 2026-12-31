@@ -9,9 +9,9 @@ const GAP: f32 = zonu.look.ROW_GAP
 
 @derive(Copy)
 pub struct Row {
-    pub kind: zonu.rows.Kind
     /// Index in the book, the sections, or the extra slots, according to kind.
     pub ix: u64
+    pub kind: zonu.rows.Kind
     pub top: f32
 }
 
@@ -22,11 +22,13 @@ pub struct Layout {
     pub count: u64 = 0
 }
 
+@inline
 fn Layout.add(mut p: zonu.rows.Layout, kind: zonu.rows.Kind, ix: u64, h: f32) {
     p.rows.push(zonu.rows.Row { kind, ix, top: p.height })
     p.height += h + GAP
 }
 
+@inline
 pub fn todo_height(t: zonu.Todo) -> f32 {
     if t.is_done() || !t.steps.is_empty() || t.when is .Some(.Day { .. }) || t.when is .Some(.Someday) {
         return zonu.look.ROW_H + zonu.look.ROW_EXTRA
@@ -47,16 +49,20 @@ struct Index {
 }
 
 fn Layout.todos(mut p: zonu.rows.Layout, b: zonu.Book, mut index: Index, ids: [u64]) {
-    for id in ids {
-        if index.by_id.len() == 0 {
-            while index.next < b.todos.len() && b.todos[index.next].id != id { index.next += 1 }
-            if index.next == b.todos.len() {
-                for i in 0..b.todos.len() { index.by_id.insert(b.todos[i].id, i) }
-            }
-        }
-        let ix = if index.next < b.todos.len() { index.next } else { index.by_id.lookup(id) ?? continue }
+    let at: u64 = 0
+    while at < ids.len && index.next < b.todos.len() {
+        let ix = index.next
+        index.next += 1
+        if b.todos[ix].id != ids[at] { continue }
         p.add(.Todo, ix, todo_height(b.todos[ix]))
-        if index.next < b.todos.len() { index.next += 1 }
+        at += 1
+    }
+    if at == ids.len { return }
+    if index.by_id.len() == 0 {
+        for i in 0..b.todos.len() { index.by_id.insert(b.todos[i].id, i) }
+    }
+    for i in at..ids.len {
+        if index.by_id.lookup(ids[i]) is .Some(ix) { p.add(.Todo, ix, todo_height(b.todos[ix])) }
     }
 }
 
@@ -66,10 +72,12 @@ pub fn layout(a: zonu.App, sections: [zonu.Section], done: [u64], preview: bool)
     let p = zonu.rows.Layout { count: n, rows: Vec.with_capacity<zonu.rows.Row>(n + sections.len + 1) }
     let index = Index {}
     p.header(a)
+    p.events(a, .None)
     for s in 0..sections.len {
         if !sections[s].title.is_empty() {
             p.add(zonu.page.section_kind(a), s, heading_height(p.rows.is_empty()))
         }
+        p.events(a, .Some(s))
         if preview && s == 0 && a.drag is .Some(d) && d.moved != 0 && d.over == 0 && a.can_reorder() {
             p.todos(a.book, mut index, a.arranged(sections[s].ids))
         } else { p.todos(a.book, mut index, sections[s].ids) }
@@ -105,17 +113,25 @@ pub fn Layout.find(p: zonu.rows.Layout, a: zonu.App, id: u64) -> Option<u64> {
 pub fn Layout.crossed(p: zonu.rows.Layout, a: zonu.App, id: u64, top: f32) -> i64 {
     let .Some(from) = p.find(a, id) else { return 0 }
     let down = top > p.rows[from].top
-    let edge = if down { top + p.end(from) - p.rows[from].top } else { top }
+    // The carried block moves past the remaining rows. Companions gather
+    // above and below the grabbed row without using any of its travel.
+    let together = a.picked.len() > 1 && a.is_picked(id)
+    let picked = if together { zonu.set_of(a.picked) } else { Set.new<u64>() }
+    let travel = std.f32.abs(top - p.rows[from].top)
     let moved: i64 = 0
     let i = from
     while if down { i + 1 < p.rows.len() } else { i > 0 } {
         i = if down { i + 1 } else { i - 1 }
         let row = p.rows[i]
         if row.kind is .More { break }
-        if !(row.kind is .Todo) { continue }
-        let middle = (row.top + p.end(i)) / 2.0
-        if if down { edge < middle } else { edge > middle } { break }
-        moved += if down { 1 } else { -1 }
+        let pitch = p.end(i) - row.top
+        if row.kind is .Todo {
+            if together && picked.contains(a.book.todos[row.ix].id) { continue }
+            if travel < pitch / 2.0 { break }
+            moved += if down { 1 } else { -1 }
+        }
+        travel -= pitch
+        if travel <= 0.0 { break }
     }
     moved
 }

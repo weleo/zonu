@@ -83,7 +83,7 @@ pub fn draw(a: zonu.App, mut v: ui.View<zonu.Msg>, width: f32, height: f32) {
     let layout = zonu.rows.layout(a, sections, done, true)
     let some = !sections.is_empty() || a.show_done && !done.is_empty()
     v.stack("main", ui.Box { w: zonu.look.fixed(width), h: .Fill, style: edge }) { mut v =>
-        if layout.height > 0.0 { paper(a, mut v, std.f32.min(height, layout.height)) }
+        if layout.height > 0.0 { paper(a, mut v, layout.height, height) }
         v.col("page", ui.Box { h: .Fill }) { mut v =>
             if a.can_add() { add_bar(a, mut v, width - 2.0 * MARGIN) }
             // Each place is a page of its own, so going there is instant and it keeps its own scroll.
@@ -211,12 +211,14 @@ pub fn section_kind(a: zonu.App) -> zonu.rows.Kind {
 }
 
 /// One sheet behind the rows, with the wallpaper visible below short lists.
-fn paper(a: zonu.App, mut v: ui.View<zonu.Msg>, height: f32) {
-    let y = MARGIN + if a.can_add() { MARGIN + zonu.look.ADD_H } else { 0.0 }
+fn paper(a: zonu.App, mut v: ui.View<zonu.Msg>, content: f32, height: f32) {
+    let start = if a.can_add() { MARGIN + zonu.look.ADD_H } else { 0.0 }
+    let scrolls = start + MARGIN + content - zonu.look.ROW_GAP + zonu.look.LIST_END > height
+    let y = if scrolls { start } else { start + MARGIN }
     let inset = ui.Insets { left: MARGIN, top: y, right: MARGIN, bottom: 0.0 }
     v.col("ground", ui.Box { pad: inset }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(a.colors.row_page()), radius: zonu.look.ROW_R })
-        v.rect("sheet", ui.Box { h: zonu.look.fixed(height), style: st })
+        v.rect("sheet", ui.Box { h: zonu.look.fixed(if scrolls { height - start } else { content }), style: st })
         v.decorative()
     }
 }
@@ -316,7 +318,7 @@ fn todo_row(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, width: f32) {
     let id = t.id
     let done = t.is_done()
     let held = a.is_carried(id)
-    let on = a.open == id || a.is_picked(id)
+    let on = if a.picked.is_empty() { a.open == id } else { a.is_picked(id) }
     // Results follow the typing at once.
     let searching = !a.query.is_empty()
     // Only a row that is about to go fades out. If all could, a list would linger over the next one.
@@ -352,7 +354,7 @@ fn todo_row(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, width: f32) {
     v.on_drag({ e =>
         let moved = if a.drag is .Some(d) && d.id == id { d.moved } else { 0 }
         let drag = zonu.Drag { id, moved, x: e.x, y: e.y, dy: e.dy, dx: e.dx, left: e.rect.x, top: e.rect.y, wide: e.rect.w }
-        let far = std.f32.abs(e.dx) + std.f32.abs(e.dy) > 6.0
+        let far = std.f32.abs(e.dx) + std.f32.abs(e.dy) > 6.0 || a.drag is .Some(d) && d.id == id
         match e.kind {
             // Picked as soon as the button goes down. One of several stays among them, in case all are dragged.
             .Start => if a.is_picked(id) { .None } else { .Some(zonu.Msg.Pick { id, how: .One }) }
@@ -391,19 +393,10 @@ pub fn press(id: u64, clicks: u32, mods: ui.Mods) -> Option<zonu.Msg> {
     if clicks == 2 { .Some(.Open { id }) } else { .None }
 }
 
-/// A start date is a plan, even if it was yesterday. Only a missed deadline turns red.
-pub fn start_words(a: zonu.App, t: zonu.Todo) -> str {
-    match t.when {
-        .Some(.Day { day, evening }) => if evening && day == a.today { a.lang.row_evening() } else { zonu.dates.friendly(a.lang, std.num.max(day, a.today), a.today) }
-        .Some(.Someday) => a.lang.row_someday()
-        _ => ""
-    }
-}
-
 fn details(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, room: f32) {
     let c = a.colors
     let style = zonu.look.label_style(zonu.look.ROW_SMALL, ui.FACE_REGULAR, c.soft())
-    let plan = if t.done_at is .Some(at) { zonu.dates.ago(a.lang, at, a.minute) } else { start_words(a, t) }
+    let plan = if t.done_at is .Some(at) { zonu.dates.ago(a.lang, at, a.minute) } else { t.plan_words(a.lang, a.today) }
     v.row("details", ui.Box { w: zonu.look.fixed(room), h: zonu.look.fixed(zonu.look.ROW_EXTRA), gap: STAR_GAP, align: .Center }) { mut v =>
         let left = room
         if !t.steps.is_empty() {
@@ -453,18 +446,25 @@ pub fn row_inside(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, width: f3
     room -= n.to_f32() * (SIGN + STAR_GAP)
     v.stack("in", ui.Box { h: .Fill }) { mut v =>
         v.row("line", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: TITLE_X, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            v.col("words", ui.Box { w: .Hug, h: .Hug }) { mut v =>
-                title(a, mut v, t, if done { c.soft() } else { c.ink() }, room)
-                if h > zonu.look.ROW_H { details(a, mut v, t, room) }
+            if h == zonu.look.ROW_H && !t.title.contains("#") && v.measure_text(t.title, ui.Font.sized(zonu.look.ROW_TYPE, ui.FACE_REGULAR)) <= room {
+                let plain = v.style(zonu.look.label_style(zonu.look.ROW_TYPE, ui.FACE_REGULAR, c.ink()))
+                v.text_box("words", t.title, zonu.look.fixed(room), zonu.look.fixed(zonu.look.ROW_TITLE_H), plain)
+            } else {
+                v.col("words", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                    title(a, mut v, t, if done { c.soft() } else { c.ink() }, room)
+                    if h > zonu.look.ROW_H { details(a, mut v, t, room) }
+                }
             }
             v.space()
-            v.row("signs", ui.Box { w: .Hug, h: .Fill, gap: STAR_GAP, align: .Center }) { mut v =>
-                for i in 0..n { v.system_symbol(signs[i].0, signs[i].1, SIGN, 11.0, 1, .Color { color: c.soft() }) }
-                let ink = if done || from { c.soft() } else if t.is_overdue(a.today) { c.alarm() } else { c.row_accent() }
-                if flag { v.system_symbol("deadline", "flag", SIGN, 10.5, 1, .Color { color: ink }) }
-                if !shown.is_empty() {
-                    let w = v.style(zonu.look.label_style(zonu.look.ROW_SMALL, ui.FACE_MEDIUM, ink))
-                    v.text("when", shown, w)
+            if n != 0 || !shown.is_empty() {
+                v.row("signs", ui.Box { w: .Hug, h: .Fill, gap: STAR_GAP, align: .Center }) { mut v =>
+                    for i in 0..n { v.system_symbol(signs[i].0, signs[i].1, SIGN, 11.0, 1, .Color { color: c.soft() }) }
+                    let ink = if done || from { c.soft() } else if t.is_overdue(a.today) { c.alarm() } else { c.row_accent() }
+                    if flag { v.system_symbol("deadline", "flag", SIGN, 10.5, 1, .Color { color: ink }) }
+                    if !shown.is_empty() {
+                        let w = v.style(zonu.look.label_style(zonu.look.ROW_SMALL, ui.FACE_MEDIUM, ink))
+                        v.text("when", shown, w)
+                    }
                 }
             }
             v.spacer("gap", zonu.look.fixed(STAR_GAP), .Fill)
@@ -503,7 +503,7 @@ fn title(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, ink: ui.Color, roo
     let tall = zonu.look.ROW_TITLE_H
     let tags = zonu.tags.find(t.title)
     let shown = zonu.look.fit(mut v, t.title, look.font, room)
-    if tags.is_empty() && !t.is_done() {
+    if tags.is_empty() && shown == t.title && !t.is_done() {
         let plain = v.style(look)
         v.text_box("title", shown, zonu.look.fixed(room), zonu.look.fixed(tall), plain)
         return
@@ -513,7 +513,7 @@ fn title(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, ink: ui.Color, roo
     let parts = pieces(len, tags)
     if !whole { parts.push(zonu.page.Piece { from: len, to: shown.len(), tag: false }) }
     let plain = v.style(look)
-    let blue = v.style(ui.Style { color: .Some(a.colors.row_accent()), ..look })
+    let accent = v.style(ui.Style { color: .Some(a.colors.row_accent()), ..look })
     // Each piece stands where it would in one run of text.
     v.stack("title", ui.Box { w: zonu.look.fixed(room), h: zonu.look.fixed(tall) }) { mut v =>
         for i in 0..parts.len() {
@@ -525,7 +525,7 @@ fn title(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, ink: ui.Color, roo
                     return
                 }
                 let lit = v.style(ui.Style { bg: .Some(zonu.look.clear()), hover_bg: .Some(a.colors.row_accent().with_alpha(0.14)), radius: 3.0 })
-                v.row("tag", ui.Box { w: .Hug, h: .Fill, align: .Center, style: lit }) { mut v => v.text("t", shown[p.from..p.to], blue) }
+                v.row("tag", ui.Box { w: .Hug, h: .Fill, align: .Center, style: lit }) { mut v => v.text("t", shown[p.from..p.to], accent) }
                 v.on_click(.Search { text: t.title[p.from..tags[tag_at(tags, p.from)].1].clone() })
                 if a.ax { v.describe_label(a.lang.with_tag(shown[p.from..p.to])) }
             }
