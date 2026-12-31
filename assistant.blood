@@ -19,14 +19,24 @@ fn tool_name() -> str { if zonu.CHANNEL is .Nightly { "zonu-nightly-cli" } else 
 
 // ---- The switch ----
 
+/// Nobody else may replace entries in this folder. Existing homes may be readable by others.
+fn safe_folder(dir: std.os.DirFd) needs { std.os.Libc } fails { std.sys.IoError } {
+    let st = dir.fstatat(".", 0) catch { e => fail zonu.nightly.said(e) }
+    if std.os.current_euid() != .Some(std.sys.stat_uid(st)) || std.sys.stat_mode(st) & 0o022 != 0 {
+        fail std.sys.io(.NotPermitted, ".")
+    }
+}
+
 /// Like the token of links (link.blood): this home only, outside the book, backups and exports. Without a file it is off.
 fn read_switch(dir: std.os.DirFd) -> Settings needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     let there = zonu.nightly.plain(dir, FILE) catch { zonu.nightly.Refused { .. } => fail std.sys.io(.NotPermitted, FILE), std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
     if !there { return Settings {} }
+    safe_folder(dir)?
     let fd = dir.open_at_bytes(std.bytes.of_str(FILE), std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow(), 0) catch { e => fail zonu.nightly.said(e) }
     defer std.os.close_quiet(move fd)
-    let stat = std.sys.Fs.stat_fd(fd)?
-    if stat.nlink != 1 || (stat.mode & 63) != 0 { fail std.sys.io(.NotPermitted, FILE) }
+    let st = fd.fstat() catch { e => fail zonu.nightly.said(e) }
+    let stat = std.sys.stat_meta(st)
+    if std.os.current_euid() != .Some(std.sys.stat_uid(st)) || stat.nlink != 1 || stat.mode != 0o100600 { fail std.sys.io(.NotPermitted, FILE) }
     let token = std.sys.Fs.read_regular_bounded_fd(fd, 32)?.to_str() ?? ""
     if token == "off" { return Settings {} }
     if token.len() != 32 { fail std.sys.io(.Invalid, FILE) }
@@ -44,6 +54,7 @@ fn load(source: zonu.store.Source) -> Settings needs { std.sys.Fs, std.os.Libc }
 fn save(source: zonu.store.Source, enable: bool) -> Settings needs { std.sys.Fs, std.os.Libc, std.sys.Random } fails { std.sys.IoError } {
     let dir = zonu.store.root(source)?
     defer std.os.DirFd.close_quiet(move dir)
+    safe_folder(dir)?
     let token = ""
     if enable {
         let bytes = std.sys.Random.bytes(16) catch { e => fail zonu.nightly.said(e) }
@@ -62,14 +73,21 @@ fn save(source: zonu.store.Source, enable: bool) -> Settings needs { std.sys.Fs,
 // ---- The socket ----
 
 /// Whether something is there that a Zonu that was cut off left behind. Anything else in its place stays.
-fn stale(dir: std.os.DirFd) -> bool needs { std.os.Libc } fails { std.sys.IoError } {
-    let .Some(s) = zonu.nightly.look(dir, SOCKET, std.os.AT_SYMLINK_NOFOLLOW)? else { return false }
-    if s.mode & 0xf000 != 0xc000 { fail std.sys.io(.Exists, SOCKET) }
-    true
+fn endpoint(dir: std.os.DirFd) -> Option<std.sys.FileId> needs { std.os.Libc } fails { std.sys.IoError } {
+    safe_folder(dir)?
+    let st = dir.fstatat(SOCKET, std.os.AT_SYMLINK_NOFOLLOW) catch { e => {
+        if e.code == std.os.ENOENT { return .None }
+        fail zonu.nightly.said(e)
+    } }
+    let s = std.sys.stat_meta(st)
+    if std.os.current_euid() != .Some(std.sys.stat_uid(st)) || s.mode != 0o140600 || s.nlink != 1 || s.file_id().is_none() {
+        fail std.sys.io(.Exists, SOCKET)
+    }
+    s.file_id()
 }
 
 fn clear(dir: std.os.DirFd) needs { std.os.Libc } fails { std.sys.IoError } {
-    if stale(dir)? { dir.unlink_at(SOCKET, 0) catch { e => fail zonu.nightly.said(e) } }
+    if endpoint(dir)?.is_some() { dir.unlink_at(SOCKET, 0) catch { e => fail zonu.nightly.said(e) } }
 }
 
 /// The lock on the to-dos is ours, so a socket that is there belongs to nobody any more. `path` is the folder as it is
@@ -81,9 +99,7 @@ fn listen(source: zonu.store.Source, path: str) -> std.os.Fd needs { std.sys.Fs,
     let at = std.path.join(path, SOCKET)
     let fd = std.os.unix_listen_with_mode(at, 16, OWNER_ONLY) catch { e => fail zonu.nightly.said(e) }
     errdefer { std.os.close_quiet(move fd) }
-    let mine = zonu.nightly.look(dir, SOCKET, std.os.AT_SYMLINK_NOFOLLOW)?
-    if mine is .Some(s) && s.mode & 0xf1ff == 0xc180 { return move fd }
-    std.os.unlink(at) catch { e => fail zonu.nightly.said(e) }
+    if endpoint(dir)?.is_some() { return move fd }
     fail std.sys.io(.NotPermitted, SOCKET)
 }
 
@@ -303,6 +319,9 @@ fn handle(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, home: 
 needs { ui.WindowHost, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { Fault } {
     if !a.assistant.enabled || !zonu.link.authorized(a.assistant.token, call.token) { fail Fault { code: .Unauthorized } }
     if !ready { fail Fault { code: .Busy } }
+    // A caller may have kept a token after the switch was removed, replaced or made public.
+    let .Ok(live) = try load(home.source()) else { fail Fault { code: .Unauthorized } }
+    if !live.enabled || !zonu.link.authorized(live.token, call.token) { fail Fault { code: .Unauthorized } }
     let (today, minute) = zonu.host.clock()
     a.today = today
     a.minute = minute
@@ -310,7 +329,8 @@ needs { ui.WindowHost, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { Fault } 
     let zonu.command.Applied { book, result } = move applied
     let reply = "+$answer"
     if book.is_none() && result.destination is .Stay { return (reply, false) }
-    if a.dirty || zonu.link.busy(a, result) { fail Fault { code: .Busy } }
+    // A save between keystrokes clears dirty, but an editor can still own its contents.
+    if a.dirty || a.has_draft() || a.title.on || a.note_focus || a.checklist.editing.is_some() || zonu.link.busy(a, result) { fail Fault { code: .Busy } }
     // An older undo could put a to-do back into a project that has just gone. Leave it its few seconds.
     if removes && (a.toast is .Some(t) && t.undo.is_some() || a.quiet is .Some(q) && q.undo.is_some()) { fail Fault { code: .Busy } }
     if move book is .Some(next) { commit(mut r, mut a, home, mut budget, move next, result)? }

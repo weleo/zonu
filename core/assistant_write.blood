@@ -48,6 +48,11 @@ priv fn repeats(b: zonu.Book, kind: str, id: u64) -> bool {
     t.repeat.is_some() || t.rule.is_some() || t.template.is_some() || t.next != 0 || !t.made.is_empty() || b.todos.any({ x => x.next == id })
 }
 
+/// A reminder moved into the past is marked as already delivered.
+priv fn loses(before: zonu.Dates, after: zonu.Dates) -> bool {
+    before.remind.is_some() && !before.reminded && (after.remind.is_none() || after.reminded)
+}
+
 /// A start as the pickers set it, with the reminder that belongs to that day. They ask before one is lost. Nobody can be
 /// asked here.
 priv fn put_start(mut b: zonu.Book, kind: str, id: u64, when: Option<zonu.When>, a: zonu.App, lang: zonu.Lang) fails { Fault } {
@@ -55,8 +60,8 @@ priv fn put_start(mut b: zonu.Book, kind: str, id: u64, when: Option<zonu.When>,
     if kind == "project" {
         let .Some(i) = b.list_ix(id) else { fail Fault { code: .Refused } }
         let before = b.lists[i].dates()
-        if before.loses_reminder(change, a.minute) { fail Fault { code: .Reminder, at: "when" } }
         let after = before.after(change, a.minute)
+        if loses(before, after) { fail Fault { code: .Reminder, at: "when" } }
         b.lists[i].when = if before.when.is_none() && after.when is .Some(.Anytime) { .None } else { after.when }
         b.lists[i].remind = after.remind
         b.lists[i].reminded = if after.reminded { .Some(.Yes) } else { .None }
@@ -66,7 +71,7 @@ priv fn put_start(mut b: zonu.Book, kind: str, id: u64, when: Option<zonu.When>,
     let before = b.todos[i].dates()
     let after = before.after(change, a.minute)
     let snoozed = after.remind != before.remind && a.put_off.any({ p => p.id == id })
-    if snoozed || before.loses_reminder(change, a.minute) { fail Fault { code: .Reminder, at: "when" } }
+    if snoozed || loses(before, after) { fail Fault { code: .Reminder, at: "when" } }
     if before.when.is_none() && after.when is .Some(.Anytime) && b.todos[i].list != zonu.INBOX { after.when = .None }
     if after.when != before.when && zonu.command.set_start(mut b, i, after.when, lang).is_none() { fail Fault { code: .Refused } }
     b.todos[i].fresh = .None
@@ -276,7 +281,7 @@ priv fn move_items(a: zonu.App, n: std.json.DocNode, lang: zonu.Lang) -> Change 
 /// Whether the edit, or one inside of it, touches what is refused for a series everywhere else: its dates, place and state.
 /// A copy would begin a second series.
 priv fn breaks(b: zonu.Book, e: zonu.command.Edit) -> bool {
-    let touches = e.duplicate || e.deadline.is_some() || e.completed.is_some() || e.finished.is_some() || !(e.parent is .Same)
+    let touches = e.duplicate || e.created.is_some() || e.deadline.is_some() || e.completed.is_some() || e.finished.is_some() || !(e.parent is .Same)
     e.id != 0 && touches && repeats(b, if e.project { "project" } else { "todo" }, e.id) || e.children.any({ x => breaks(b, x) })
 }
 
@@ -290,18 +295,36 @@ priv fn batch(a: zonu.App, n: std.json.DocNode, local: std.time.Timestamp -> i64
     let input = zonu.command.Input { name: "json" }
     input.fields.insert("data", move data)
     let .Some(cmd) = zonu.command.parse(move input, a.now(), local, lang) else { fail bad("items") }
-    let edits: Vec<zonu.command.Edit> = if cmd is .Write { edits, .. } { edits.clone() } else { [] }
-    if edits.any({ e => breaks(a.book, e) }) { fail Fault { code: .Repeats, at: "items" } }
+    let moves = false
+    if cmd is .Write { edits, .. } {
+        if edits.any({ e => breaks(a.book, e) }) { fail Fault { code: .Repeats, at: "items" } }
+        // Copying a project would also copy templates and reminders. The tool offers creates and updates only.
+        if edits.any({ e => e.duplicate }) { fail Fault { code: .Refused, at: "items" } }
+        moves = edits.any({ e => e.id != 0 && !(e.parent is .Same) })
+    }
     let .Some(applied) = zonu.command.apply(a.book, cmd, a.minute) else { fail Fault { code: .Refused, at: "items" } }
     // Leaving for the Inbox takes the start away, and with it a reminder of that day.
-    if applied.book is .Some(next) {
-        for t in a.book.todos {
-            if t.remind.is_none() || t.when.is_none() { continue }
-            if next.todo_ix(t.id) is .Some(i) && next.todos[i].when.is_none() { fail Fault { code: .Reminder, at: "items" } }
+    if moves && applied.book is .Some(next) {
+        for id in applied.result.ids {
+            let .Some(j) = a.book.todo_ix(id) else { continue }
+            let t = a.book.todos[j]
+            if t.when.is_none() || t.remind.is_none() && !a.put_off.any({ p => p.id == id }) { continue }
+            if next.todo_ix(id) is .Some(i) && next.todos[i].when.is_none() { fail Fault { code: .Reminder, at: "items" } }
         }
     }
     let ids = applied.result.ids.clone()
-    many(move applied, ids, edits.any({ e => e.id != 0 && !(e.parent is .Same) }))
+    many(move applied, ids, moves)
+}
+
+/// Both Log Completed and a change of preference can move a whole shelf in one operation.
+priv fn log_count(before: zonu.Book, after: zonu.Book, settings: bool) -> u64 fails { Fault } {
+    let was = before.shelf()
+    let now = after.shelf()
+    let n = if settings { 1u64 } else { 0u64 }
+    for i in 0..before.todos.len() { if !was.has(before.todos[i]) && now.has(after.todos[i]) { n += 1 } }
+    for i in 0..before.lists.len() { if !was.has_list(before.lists[i]) && now.has_list(after.lists[i]) { n += 1 } }
+    if n > MOST_ITEMS { fail Fault { code: .TooMany } }
+    std.num.max(1u64, n)
 }
 
 priv fn update_settings(a: zonu.App, n: std.json.DocNode) -> Change fails { Fault } {
@@ -340,7 +363,8 @@ priv fn update_settings(a: zonu.App, n: std.json.DocNode) -> Change fails { Faul
         next.prefs = p
         // What is finished may have to move with it.
         next.set_log(log, a.today)
-        out.applied = zonu.command.Applied { book: .Some(move next), result: zonu.command.ResultData { count: 1 } }
+        let changes = if log != p.log { log_count(a.book, next, true)? } else { 1u64 }
+        out.applied = zonu.command.Applied { book: .Some(move next), result: zonu.command.ResultData { count: changes } }
     }
     out
 }
@@ -400,6 +424,7 @@ pub fn run(a: zonu.App, tool: str, arguments: str, local: std.time.Timestamp -> 
             expect(n, [])?
             let .Some(r) = zonu.command.script(a, zonu.command.Request { verb: "log" }) else { fail Fault { code: .Refused } }
             let zonu.command.Response { applied, .. } = move r
+            if applied.book is .Some(next) { applied.result.count = log_count(a.book, next, false)? }
             Change { answer: "{\"logged\":true}", applied: move applied }
         }
         "batch_json" => batch(a, n, local, l)?

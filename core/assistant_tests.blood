@@ -210,3 +210,53 @@ test "10,000 to-dos come whole, in pages and within the limit" {
     let part = ask(mut a, "list_items", r#"{"limit":10000}"#)
     assert part.len() < MOST_ROWS + 200 && part.contains(r#""next_offset":"#) && part.contains(r#""total":10000"#)
 }
+
+test "assistant access counts the items moved to the Logbook" {
+    let a = start()
+    a.book.prefs.log = .ByHand
+    for i in 0..251 { a.book.add(zonu.Todo { id: 0, list: 1, title: "$i", done_at: .Some(a.minute), pending: .Some(.Yes) }) }
+    assert ask(mut a, "log_completed", "{}") == "too_many"
+    assert ask(mut a, "update_settings", r#"{"log":"at_once"}"#) == "too_many"
+    assert a.book.has_waiting()
+}
+
+test "assistant access keeps series and reminders safe in a batch" {
+    let a = start()
+    let list = a.book.add_list("Garden")
+    let rep = a.book.add(zonu.Todo { id: 0, list, title: "Daily", due: .Some(DAY), repeat: .Some(zonu.Repeat { every: .Day }) })
+    let bell = a.book.add(zonu.Todo { id: 0, list, title: "Bell", when: .Some(.Day { day: DAY + 1 }), remind: .Some((DAY + 1) * 1440 + 540) })
+    for (id, why) in [(rep, "repeats items"), (bell, "reminder items")] {
+        assert ask(mut a, "batch_json", "{\"items\":[{\"type\":\"to-do\",\"operation\":\"update\",\"id\":$id,\"attributes\":{\"list-id\":\"\"}}]}") == why
+    }
+    assert a.book.todos.all({ t => t.list == list })
+}
+
+test "assistant access never moves a pending alarm into the past silently" {
+    let a = start()
+    let id = a.book.add(zonu.Todo { id: 0, list: 1, title: "Bell", when: .Some(.Day { day: DAY + 1 }), remind: .Some((DAY + 1) * 1440 + 540) })
+    assert ask(mut a, "update_todo", "{\"id\":$id,\"when\":\"today\"}") == "reminder when"
+}
+
+test "assistant access cannot duplicate a whole project with active repeats" {
+    let a = start()
+    let id = a.book.add_list("Garden")
+    a.book.add(zonu.Todo { id: 0, list: id, title: "Daily", due: .Some(DAY), repeat: .Some(zonu.Repeat { every: .Day }) })
+    assert ask(mut a, "batch_json", "{\"items\":[{\"type\":\"project\",\"operation\":\"update\",\"id\":$id,\"attributes\":{\"duplicate\":true}}]}") == "refused items"
+}
+
+test "assistant access page has room for its envelope and an oversized row cannot loop" {
+    let p = Page {}
+    let x = Item { id: "2", kind: "to-do", title: "", status: "open" }
+    x.title = "a".repeat(MOST_ROWS - std.json.encode(x).len() - 1)
+    p.push(x)
+    let s = p.write(DAY, "items", 2, 0)
+    assert s.len() <= MOST_ROWS
+    let stuck = Page { full: true }
+    assert !stuck.write(DAY, "items", 1, 0).contains("next_offset")
+}
+
+test "assistant search cannot confirm an attachment name" {
+    let a = start()
+    a.book.add(zonu.Todo { id: 0, list: 1, title: "Ordinary", files: [zonu.File { id: 90, name: "private.pdf", path: "/tmp/private.pdf" }] })
+    assert ask(mut a, "search_items", r#"{"query":"private.pdf"}"#).contains(r#""total":0"#)
+}
