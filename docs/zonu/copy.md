@@ -134,7 +134,7 @@ and whose program is the released one, by checksum and commit. No grey box and n
 >
 > [the chart]
 >
-> Each dot is one launch that worked, and the slow ones are here, too. The bookmark marks the median: half were faster, half were slower. {failed}
+> Each dot is one successful launch, and the slow ones are here, too. The bookmark marks the median: half were faster, half were slower. {failed}
 >
 > **{letter} ms** from a key to the letter on the display
 > **{search} ms** to search 5,000 to-dos as you type
@@ -214,7 +214,7 @@ The address is the signature, set in Figtree with the dot in #C6372C on paper.
 | Description | How long Zonu takes to open, to answer a key and to scroll, measured on a real Mac. With every sample, the method and what wasn’t measured. |
 | First words | Zonu opens in {ready} ms. That’s the median of {n} warm launches in front, from asking macOS to open Zonu until its finished window is on the display. |
 | Replay | Pictures from one launch, shown at the measured times of a launch, as closely as your display can. |
-| Dots | A median hides the slow ones, so here is each launch as a dot. No launch was left out for being slow. |
+| Dots | A median hides the slow ones. Each successful launch appears as a dot. Failed launches are counted separately. No launch was left out for being slow. |
 | What it can’t say | It’s one Mac, and a fast one. We don’t know how long anything takes on another. |
 
 The rest of #8's page keeps its words, with the name changed. Measurements of Ding stay labelled as Ding's and are not Zonu's numbers.
