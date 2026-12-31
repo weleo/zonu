@@ -45,7 +45,7 @@ only in the web client of 2015, whose sizes match the Mac wherever both are know
 
 | Feature | Then | Zonu |
 | --- | --- | --- |
-| One click picks a to-do, a double click opens it; an open panel follows the pick; a click on the picture closes it | yes | yes |
+| One click picks a to-do, a double click opens it; an open panel follows the pick; a click on the picture closes it | yes | yes, but it opens in its list and not in a panel |
 | Picking several with ⌘ and ⇧, ⌘A, then acting on all of them | yes | yes |
 | Calendar in the add bar: due date, reminder, repeat | yes | yes |
 | Hashtags, suggested while typing | yes | yes |
@@ -54,9 +54,9 @@ only in the web client of 2015, whose sizes match the Mac wherever both are know
 | Each smart list Auto, Visible or Hidden | yes | Someday and Trash have no switch. Starred stays hidden while empty. |
 | Settings with the pages General, Shortcuts, Smart Lists, Notifications, Dock Icon and About (Wunderlist had Account in place of About and no Dock Icon page) | yes | yes |
 | Edit List as a sheet | yes | yes |
-| Files on a to-do, dropped anywhere on the detail | yes | yes |
+| Files on a to-do, dropped anywhere on the detail | yes | yes, on the open to-do |
 | Yellow note; selecting text in it; a small arrow opens it large | yes | yes |
-| Quick Add from any app with ⌃⌥W: plus and magnifier switch between adding and searching, understood dates turn blue while typing, a list picker | yes | yes, ⌃Space by default and ⌃⌥W in Classic. Zonu adds a note, a checklist, When and a link to what is in front |
+| Quick Add from any app with ⌃⌥W: plus and magnifier switch between adding and searching, understood dates turn blue while typing, a list picker | yes | yes, ⌃Space by default and ⌃⌥W in Classic. Zonu adds a note, a checklist, When with a reminder, a calendar and a link to what is in front |
 | `/today`, `/tomorrow`, `/overdue`, `/completed`, `/starred` in search | yes | yes |
 | "Monday at 5pm" also sets a reminder | yes | yes |
 | Copy, paste, print and mail a list or search results | yes | yes |
@@ -86,6 +86,11 @@ What is planned for later stands apart. Upcoming has the next seven days, then w
 months (`core/upcoming.blood`). In a list or area it is behind “Show later items”, and in Someday what belongs to active
 projects is behind a line of its own (`core/anytime.blood`, `view/folds.blood`). Only the page folds: counts, scripts and
 search see everything. Today by project is a setting; as one list it has an order of its own (`core/today.blood`).
+
+An open to-do has no panel either. It opens as a card in its list (`view/card.blood`), its neighbours stay around it, and the page
+scrolls no further than it has to. Return or a double-click opens it with the caret in the title; Escape, ⌘Return, a click beside it or
+the arrow keys close it and keep what was written. What it doesn't have yet waits as a small button at its foot. In the Trash it opens
+to be read only (`view/preview.blood`).
 
 Search differs from Wunderlist's on purpose. The box in the title bar opens Quick Search over the page (`core/travel.blood`,
 `view/travel.blood`), as typing anywhere does, and the page changes only when something is chosen. All results, also from
