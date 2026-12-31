@@ -125,6 +125,10 @@ parent ID, 16-byte target, U occurrence and name as raw UTF-8 without length. Or
 - The name is empty where unused. Occurrence counts earlier instances of the same name
   in the same row, starting at zero, so repeated names and calendar identifiers stay distinct.
 
+A loose list (kind 2, field 21 true) has the ID that the same hash gives for parent kind 1, its folder's ID (sixteen zero
+bytes outside all folders), a zero target, occurrence 0 and the name `loose`. A device never draws a random ID for one, so
+two that were offline write the same list. If a list with another ID arrives as loose, its to-dos move to the derived one.
+
 Repeat payload = U every (Day 0, Week 1, Month 2, Year 3), U n (1..999), U anchor (0..31).
 Times are local minutes, due is days, both since 1970. Null maps to absent, folder 0 or next 0.
 Parent gives folder of list, list of to-do or to-do of child. Top level has null parent.
