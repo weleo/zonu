@@ -2,7 +2,7 @@
 # Tries the rules of vercel.json, and those of the old address, on this Mac: ./site/rehearse.sh [DIR]
 # DIR is a finished copy of the website, build/site if nothing is said: ./site/deploy.sh --dry-run makes one.
 # Vercel's own program turns the rules into what its servers follow. That needs no sign-in and no network, and nothing is
-# uploaded or changed. Then site/live.sh asks what it asks the real website.
+# uploaded or changed. Then site/live.sh asks what it asks the real website, and tools/dates.mjs tries the dates in Quick Add.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 built=${1:-build/site}
@@ -31,4 +31,5 @@ done
 port=${ZONU_PORT:-4177}
 node site/rehearse.mjs "$port" "ding-gules.vercel.app=$work/ding" "zo.nu|zonu.vercel.app=$work/zonu" & server=$!
 for _ in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null "http://127.0.0.1:$port/" && break; sleep 0.2; done
+node tools/dates.mjs
 ZONU_VIA=127.0.0.1:$port ./site/live.sh --old --other zonu.vercel.app
