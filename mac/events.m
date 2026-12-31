@@ -44,6 +44,12 @@ static NSString *sound(NSString *s) {
     return whole;
 }
 
+// Bound the work even if an invitation has an enormous title or a long run of broken characters.
+static NSString *shown(NSString *s) {
+    if (s.length <= 400) return sound(s);
+    return sound([s substringToIndex:[s rangeOfComposedCharacterSequenceAtIndex:400].location]);
+}
+
 static NSData *json(id it) { return [NSJSONSerialization dataWithJSONObject:it options:NSJSONWritingSortedKeys error:NULL]; }
 
 static void tell(NSData *data) {
@@ -56,7 +62,7 @@ static void tell(NSData *data) {
 
 // ---- Time: local days and minutes since 1970, as Zonu has them ----
 
-static int64_t minute(NSDate *date) { return (int64_t)floor((date.timeIntervalSince1970 + [NSTimeZone.localTimeZone secondsFromGMTForDate:date]) / 60.0); }
+static int64_t minute(NSDate *date) { return (int64_t)floor((date.timeIntervalSince1970 + [NSTimeZone.defaultTimeZone secondsFromGMTForDate:date]) / 60.0); }
 
 static NSCalendar *gregorian(NSTimeZone *zone) {
     NSCalendar *it = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
@@ -68,7 +74,7 @@ static NSDate *date(int64_t day, NSInteger hour) {
     NSDateComponents *parts = [gregorian([NSTimeZone timeZoneForSecondsFromGMT:0]) components:NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay
         fromDate:[NSDate dateWithTimeIntervalSince1970:day * 86400.0]];
     parts.hour = hour;
-    return [gregorian(NSTimeZone.localTimeZone) dateFromComponents:parts];
+    return [gregorian(NSTimeZone.defaultTimeZone) dateFromComponents:parts];
 }
 
 // A date without a time is the same day everywhere.
@@ -81,7 +87,7 @@ static NSNumber *moment(NSDateComponents *parts, BOOL *timed) {
         NSDate *at = [gregorian([NSTimeZone timeZoneForSecondsFromGMT:0]) dateFromComponents:day];
         return at ? @((int64_t)floor(at.timeIntervalSince1970 / 60.0)) : nil;
     }
-    NSDate *at = [gregorian(parts.timeZone ?: NSTimeZone.localTimeZone) dateFromComponents:parts];
+    NSDate *at = [gregorian(parts.timeZone ?: NSTimeZone.defaultTimeZone) dateFromComponents:parts];
     if (!at) return nil;
     *timed = YES;
     return @(minute(at));
@@ -127,10 +133,13 @@ static uint32_t color(EKCalendar *from) {
     return r << 16 | g << 8 | b;
 }
 
-static NSArray<NSDictionary *> *sources(NSArray<EKCalendar *> *from) {
+static NSArray<NSDictionary *> *sources(NSArray<EKCalendar *> *from, NSMutableDictionary *answer) {
     NSMutableArray *all = [NSMutableArray new];
-    for (EKCalendar *one in from)
-        [all addObject:@{@"id": sound(one.calendarIdentifier), @"title": sound(one.title), @"account": sound(one.source.title), @"color": @(color(one))}];
+    for (EKCalendar *one in from) {
+        if (all.count == 2000) { answer[@"too_many"] = @YES; break; }
+        if (one.calendarIdentifier.length > 400 || one.title.length > 4096) { answer[@"too_many"] = @YES; continue; }
+        [all addObject:@{@"id": sound(one.calendarIdentifier), @"title": sound(one.title), @"account": shown(one.source.title), @"color": @(color(one))}];
+    }
     [all sortUsingComparator:^(NSDictionary *a, NSDictionary *b) {
         NSComparisonResult by = [a[@"account"] localizedStandardCompare:b[@"account"]];
         if (!by) by = [a[@"title"] localizedStandardCompare:b[@"title"]];
@@ -146,21 +155,27 @@ static BOOL declined(EKEvent *it) {
     return NO;
 }
 
-static NSArray<NSDictionary *> *events(NSArray<EKCalendar *> *in, int64_t from, int64_t days) {
+static NSArray<NSDictionary *> *events(NSArray<EKCalendar *> *in, int64_t from, int64_t days, NSMutableDictionary *answer) {
     NSMutableArray *all = [NSMutableArray new];
     if (!in.count) return all;
     NSPredicate *range = [store predicateForEventsWithStartDate:date(from, 0) endDate:date(from + days, 0) calendars:in];
-    for (EKEvent *one in [store eventsMatchingPredicate:range]) {
-        if (!one.startDate || !one.endDate) continue;
-        NSString *title = sound(one.title);
-        if (title.length > 400) title = [title substringToIndex:[title rangeOfComposedCharacterSequenceAtIndex:400].location];
-        [all addObject:@{@"id": sound(one.calendarItemIdentifier), @"title": title, @"source": sound(one.calendar.calendarIdentifier), @"color": @(color(one.calendar)),
+    [store enumerateEventsMatchingPredicate:range usingBlock:^(EKEvent *one, BOOL *stop) {
+        if (all.count == 10000) { answer[@"too_many"] = @YES; *stop = YES; return; }
+        if (!one.startDate || !one.endDate) return;
+        [all addObject:@{@"id": shown(one.calendarItemIdentifier), @"title": shown(one.title), @"source": shown(one.calendar.calendarIdentifier), @"color": @(color(one.calendar)),
                          @"from": @(minute(one.startDate)), @"to": @(minute(one.endDate)), @"all_day": @(one.allDay), @"declined": @(declined(one))}];
-    }
+    }];
     return all;
 }
 
+// Keep the stamp independent of the Mac's current time zone, including for floating dates.
+static NSArray *components(NSDateComponents *d) {
+    return d ? @[@(d.year), @(d.month), @(d.day), @(d.hour), @(d.minute), @(d.second), @(d.nanosecond), d.timeZone.name ?: @""] : @[];
+}
+
 static NSDictionary *entry(EKReminder *it) {
+    if (it.calendarItemIdentifier.length > 400 || it.calendar.calendarIdentifier.length > 400 ||
+        it.title.length > 1024 * 1024 || it.notes.length > 1024 * 1024 || it.alarms.count > 500) return nil;
     BOOL timed = NO, other = NO, place = NO;
     NSMutableDictionary *out = [NSMutableDictionary new];
     out[@"id"] = sound(it.calendarItemIdentifier);
@@ -170,12 +185,24 @@ static NSDictionary *entry(EKReminder *it) {
     out[@"due"] = moment(it.dueDateComponents, &timed);
     out[@"start"] = moment(it.startDateComponents, &other);
     out[@"timed"] = @(timed);
-    NSDate *due = timed ? [gregorian(it.dueDateComponents.timeZone ?: NSTimeZone.localTimeZone) dateFromComponents:it.dueDateComponents] : nil;
+    NSDate *due = timed ? [gregorian(it.dueDateComponents.timeZone ?: NSTimeZone.defaultTimeZone) dateFromComponents:it.dueDateComponents] : nil;
+    // A broken string may still be copied, but it must never be offered for deletion.
+    BOOL safe = it.lastModifiedDate && [out[@"id"] isEqual:it.calendarItemIdentifier] && [out[@"list"] isEqual:it.calendar.calendarIdentifier] &&
+        (!it.title || [out[@"title"] isEqual:it.title]) && (!it.notes || [out[@"note"] isEqual:it.notes]) &&
+        ![it.title containsString:@"\0"] && ![it.notes containsString:@"\0"] &&
+        (!it.dueDateComponents || out[@"due"]) && (!it.startDateComponents || out[@"start"]);
     NSMutableSet<NSNumber *> *alarms = [NSMutableSet new];
+    NSMutableArray *absolute = [NSMutableArray new], *relative = [NSMutableArray new];
     for (EKAlarm *one in it.alarms) {
+        if (one.type == EKAlarmTypeProcedure || one.type == EKAlarmTypeEmail) safe = NO;
         if (one.structuredLocation || one.proximity != EKAlarmProximityNone) place = YES;
-        else if (one.absoluteDate) [alarms addObject:@(minute(one.absoluteDate))];
-        else if (due) [alarms addObject:@(minute([due dateByAddingTimeInterval:one.relativeOffset]))];
+        else if (one.absoluteDate) {
+            [alarms addObject:@(minute(one.absoluteDate))];
+            [absolute addObject:@(one.absoluteDate.timeIntervalSince1970)];
+        } else if (due && isfinite(one.relativeOffset) && fabs(one.relativeOffset) < 1e10) {
+            [alarms addObject:@(minute([due dateByAddingTimeInterval:one.relativeOffset]))];
+            [relative addObject:@(one.relativeOffset)];
+        } else safe = NO;
     }
     out[@"alarms"] = [alarms.allObjects sortedArrayUsingSelector:@selector(compare:)];
     if (it.creationDate) out[@"created"] = @(minute(it.creationDate));
@@ -186,16 +213,27 @@ static NSDictionary *entry(EKReminder *it) {
     out[@"link"] = @(it.URL != nil);
     out[@"priority"] = @(it.priority);
     // Whatever is changed also changes this date, even what can't be read.
-    NSData *whole = json(@[out, @(it.lastModifiedDate.timeIntervalSince1970), sound(it.URL.absoluteString)]);
+    [absolute sortUsingSelector:@selector(compare:)];
+    [relative sortUsingSelector:@selector(compare:)];
+    NSData *whole = safe && !place && !it.location.length && !it.hasRecurrenceRules && !it.hasAttendees && !it.URL ?
+        json(@[out[@"id"], out[@"list"], out[@"title"], out[@"note"], out[@"priority"], components(it.dueDateComponents),
+               components(it.startDateComponents), absolute, relative, @(it.completed), @(it.creationDate.timeIntervalSince1970), @(it.lastModifiedDate.timeIntervalSince1970)]) : nil;
     uint8_t digest[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(whole.bytes, (CC_LONG)whole.length, digest);
     out[@"stamp"] = whole ? [[NSData dataWithBytes:digest length:sizeof digest] base64EncodedStringWithOptions:0] : @"";
     return out;
 }
 
-static NSArray<NSDictionary *> *entries(NSArray<EKReminder *> *from) {
+// Match core/import.blood before handing a large reply to the main thread. Never offer half a list for Import All.
+static NSArray<NSDictionary *> *entries(NSArray<EKReminder *> *from, NSMutableDictionary *answer) {
+    if (from.count > 50000) { answer[@"too_many"] = @YES; return @[]; }
+    NSUInteger bytes = json(answer[@"lists"] ?: @[]).length;
     NSMutableArray *all = [NSMutableArray new];
-    for (EKReminder *one in from) @autoreleasepool { [all addObject:entry(one)]; }
+    for (EKReminder *one in from) @autoreleasepool {
+        NSDictionary *it = entry(one);
+        if (!it || (bytes += json(it).length + 1) > 32 * 1024 * 1024) { answer[@"too_many"] = @YES; return @[]; }
+        [all addObject:it];
+    }
     // As they came, whatever order EventKit has today.
     [all sortUsingComparator:^(NSDictionary *a, NSDictionary *b) {
         NSComparisonResult by = [a[@"created"] ?: @0 compare:b[@"created"] ?: @0];
@@ -214,12 +252,16 @@ static void read_all(void) {
     NSSet *chosen = [NSSet setWithArray:want[@"calendars"]];
     if (may[0] == GRANTED && (chosen.count || [want[@"all_calendars"] boolValue])) {
         NSArray<EKCalendar *> *all = [store calendarsForEntityType:EKEntityTypeEvent];
-        now[@"calendars"] = sources(all);
+        now[@"calendars"] = sources(all, now);
         NSMutableArray *in = [NSMutableArray new];
         for (EKCalendar *one in all) if ([chosen containsObject:one.calendarIdentifier]) [in addObject:one];
-        now[@"events"] = events(in, [want[@"from"] longLongValue], [want[@"days"] longLongValue]);
+        now[@"events"] = events(in, [want[@"from"] longLongValue], [want[@"days"] longLongValue], now);
     }
     void (^done)(void) = ^{
+        if (access_to(EKEntityTypeEvent) != [now[@"calendar_access"] intValue] || access_to(EKEntityTypeReminder) != [now[@"reminder_access"] intValue]) {
+            soon();
+            return;
+        }
         NSData *data = json(now);
         if ([data isEqual:last]) return;
         last = data;
@@ -235,14 +277,14 @@ static void read_all(void) {
         [lists addObject:one];
         if ([one.calendarIdentifier isEqualToString:list]) from = one;
     }
-    now[@"lists"] = sources(lists);
+    now[@"lists"] = sources(lists, now);
     if (!from) { done(); return; }
-    EKEventStore *used = store;
+    __weak EKEventStore *used = store;
     [store fetchRemindersMatchingPredicate:[store predicateForIncompleteRemindersWithDueDateStarting:nil ending:nil calendars:@[from]] completion:^(NSArray<EKReminder *> *found) {
         dispatch_async(line, ^{
             // The entries only live as long as the store they are from.
-            if (turn != look || used != store) return;
-            now[@"entries"] = entries(found);
+            if (turn != look || !used || used != store) return;
+            if (access_to(EKEntityTypeReminder) == GRANTED) now[@"entries"] = entries(found, now);
             done();
         });
     }];
@@ -298,14 +340,16 @@ uint64_t zonu_events_take(uint8_t *out, size_t room) {
 
 // Asks if nobody has yet, and goes on with `then` once there is an answer.
 static void ask(EKEntityType type, void (^then)(void)) {
-    static EKEventStore *asking;
+    static EKEventStore *asking[2];
+    int which = type == EKEntityTypeReminder;
+    if (asking[which]) return;
     int now[2];
     look_again(now);
-    if (now[type == EKEntityTypeReminder] != UNASKED) { then(); return; }
-    asking = STORE;
-    void (^answered)(BOOL, NSError *) = ^(BOOL yes, NSError *error) { dispatch_async(line, ^{ @autoreleasepool { then(); } }); };
-    if (type == EKEntityTypeEvent) [asking requestFullAccessToEventsWithCompletion:answered];
-    else [asking requestFullAccessToRemindersWithCompletion:answered];
+    if (now[which] != UNASKED) { then(); return; }
+    asking[which] = STORE;
+    void (^answered)(BOOL, NSError *) = ^(BOOL yes, NSError *error) { dispatch_async(line, ^{ @autoreleasepool { asking[which] = nil; then(); } }); };
+    if (type == EKEntityTypeEvent) [asking[which] requestFullAccessToEventsWithCompletion:answered];
+    else [asking[which] requestFullAccessToRemindersWithCompletion:answered];
 }
 
 void zonu_events_allow(uint32_t which) {
@@ -321,13 +365,12 @@ void zonu_events_allow(uint32_t which) {
 static NSString *delete_one(NSString *id, NSString *stamp) {
     EKCalendarItem *it = [store calendarItemWithIdentifier:id];
     // Read anew: someone may have changed it a second ago, on this Mac or on a phone.
-    if (it && ![it refresh]) it = [store calendarItemWithIdentifier:id];
-    if (!it) return @"gone";
+    if (!it) return access_to(EKEntityTypeReminder) == GRANTED ? @"gone" : @"failed";
+    if (![it refresh]) return @"failed";
     if (![it isKindOfClass:NSClassFromString(@"EKReminder")]) return @"failed";
-    if (![entry((EKReminder *)it)[@"stamp"] isEqualToString:stamp]) return @"changed";
-    NSError *error = nil;
-    if ([store removeReminder:(EKReminder *)it commit:YES error:&error]) return @"gone";
-    NSLog(@"Reminders didn't delete an entry: %@ %ld", error.domain, (long)error.code);
+    if (!stamp.length || [(EKReminder *)it isCompleted] || ![entry((EKReminder *)it)[@"stamp"] isEqualToString:stamp]) return @"changed";
+    if (!it.calendar.allowsContentModifications || access_to(EKEntityTypeReminder) != GRANTED) return @"failed";
+    if ([store removeReminder:(EKReminder *)it commit:YES error:NULL]) return @"gone";
     [store reset];
     return @"failed";
 }
@@ -351,28 +394,26 @@ void zonu_events_delete(const uint8_t *bytes, size_t length) {
 // Everything in Reminders, to be copied.
 void zonu_events_library(uint32_t done) {
     dispatch_async(line, ^{ @autoreleasepool {
-        ask(EKEntityTypeReminder, ^{
-            uint64_t turn = ++reading;
-            int may[2];
-            look_again(may);
-            NSMutableDictionary *answer = [@{@"kind": @"library", @"reminder_access": @(may[1])} mutableCopy];
-            // Whoever allowed it now may also have chosen a list.
-            last = nil;
-            read_all();
-            if (may[1] != GRANTED) { tell(json(answer)); return; }
-            answer[@"lists"] = sources([store calendarsForEntityType:EKEntityTypeReminder]);
-            NSPredicate *which = done ? [store predicateForRemindersInCalendars:nil] : [store predicateForIncompleteRemindersWithDueDateStarting:nil ending:nil calendars:nil];
-            EKEventStore *used = store;
-            [used fetchRemindersMatchingPredicate:which completion:^(NSArray<EKReminder *> *found) {
-                dispatch_async(line, ^{ @autoreleasepool {
-                    if (turn != reading) return;
-                    // Keeps the store of these entries alive until they are read.
-                    (void)used;
-                    answer[@"entries"] = entries(found);
-                    tell(json(answer));
-                } });
-            }];
-        });
+        uint64_t turn = ++reading;
+        int may[2];
+        look_again(may);
+        NSMutableDictionary *answer = [@{@"kind": @"library", @"reminder_access": @(may[1])} mutableCopy];
+        // Whoever allowed it now may also have chosen a list.
+        last = nil;
+        read_all();
+        if (may[1] != GRANTED) { tell(json(answer)); return; }
+        answer[@"lists"] = sources([store calendarsForEntityType:EKEntityTypeReminder], answer);
+        NSPredicate *which = done ? [store predicateForRemindersInCalendars:nil] : [store predicateForIncompleteRemindersWithDueDateStarting:nil ending:nil calendars:nil];
+        __weak EKEventStore *used = store;
+        [used fetchRemindersMatchingPredicate:which completion:^(NSArray<EKReminder *> *found) {
+            dispatch_async(line, ^{ @autoreleasepool {
+                if (turn != reading) return;
+                if (used && used == store && access_to(EKEntityTypeReminder) == GRANTED) answer[@"entries"] = entries(found, answer);
+                if (!answer[@"entries"] || access_to(EKEntityTypeReminder) != GRANTED)
+                    tell(json(@{@"kind": @"library", @"reminder_access": @(REFUSED)}));
+                else tell(json(answer));
+            } });
+        }];
     } });
 }
 
@@ -413,10 +454,10 @@ uint64_t zonu_events_load(uint8_t *out, size_t room) {
     return data.length;
 }
 
-void zonu_events_save(const uint8_t *bytes, size_t length) {
+uint32_t zonu_events_save(const uint8_t *bytes, size_t length) {
     [RECORD setObject:[NSData dataWithBytes:bytes length:length] forKey:record_name()];
     // It has to be out of this process before the book is saved.
-    [RECORD synchronize];
+    return [RECORD synchronize] ? 1 : 0;
 }
 
 // Whatever isn't done by then is done at the next start.

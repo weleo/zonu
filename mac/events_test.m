@@ -5,7 +5,12 @@
 @property NSString *calendarIdentifier, *calendarItemIdentifier, *title, *notes, *location;
 @property id source, calendar;
 @property CGColorRef CGColor;
-@property BOOL allowsContentModifications, hasAttendees, hasRecurrenceRules, stays;
+@property BOOL allowsContentModifications, hasAttendees, hasRecurrenceRules, stays, stale;
+@property EKAlarmType type;
+@property EKAlarmProximity proximity;
+@property id structuredLocation;
+@property NSDate *absoluteDate;
+@property NSTimeInterval relativeOffset;
 @property (getter=isAllDay) BOOL allDay;
 @property (getter=isCompleted) BOOL completed;
 @property NSArray *attendees, *alarms;
@@ -17,12 +22,12 @@
 @end
 @implementation Thing
 - (BOOL)isKindOfClass:(Class)it { return it == NSClassFromString(@"EKReminder") || [super isKindOfClass:it]; }
-- (BOOL)refresh { return YES; }
+- (BOOL)refresh { return !self.stale; }
 @end
 
 static EKAuthorizationStatus may[2];
 static int opened, asked, read_events;
-static BOOL yes;
+static BOOL yes, denyOnRead, full;
 static NSMutableDictionary<NSString *, Thing *> *reminders;
 static NSArray<Thing *> *calendars, *lists, *dates;
 
@@ -32,17 +37,25 @@ static NSArray<Thing *> *calendars, *lists, *dates;
 - (instancetype)init { opened++; return [super init]; }
 - (NSArray *)calendarsForEntityType:(EKEntityType)type { return type == EKEntityTypeEvent ? calendars : lists; }
 - (NSPredicate *)predicateForEventsWithStartDate:(NSDate *)a endDate:(NSDate *)b calendars:(NSArray *)in { return [NSPredicate predicateWithBlock:^(Thing *it, id _) { return [in containsObject:it.calendar]; }]; }
-- (NSArray *)eventsMatchingPredicate:(NSPredicate *)which { read_events++; return [dates filteredArrayUsingPredicate:which]; }
+- (void)enumerateEventsMatchingPredicate:(NSPredicate *)which usingBlock:(EKEventSearchCallback)block {
+    read_events++;
+    BOOL stop = NO;
+    for (Thing *it in dates) {
+        if ([which evaluateWithObject:it]) block((EKEvent *)it, &stop);
+        if (stop) break;
+    }
+}
 - (NSPredicate *)predicateForIncompleteRemindersWithDueDateStarting:(NSDate *)a ending:(NSDate *)b calendars:(NSArray *)in { return [NSPredicate predicateWithBlock:^(Thing *it, id _) { return (BOOL)(!it.completed && (!in || [in containsObject:it.calendar])); }]; }
 - (NSPredicate *)predicateForRemindersInCalendars:(NSArray *)in { return [NSPredicate predicateWithValue:YES]; }
 - (id)fetchRemindersMatchingPredicate:(NSPredicate *)which completion:(void (^)(NSArray *))then {
     NSArray *found = [reminders.allValues filteredArrayUsingPredicate:which];
+    if (denyOnRead) may[1] = EKAuthorizationStatusRestricted;
     dispatch_async(dispatch_get_global_queue(0, 0), ^{ then(found); });
     return nil;
 }
 - (id)calendarItemWithIdentifier:(NSString *)id { return reminders[id]; }
 - (BOOL)removeReminder:(Thing *)it commit:(BOOL)now error:(NSError **)error {
-    if (it.stays) { *error = [NSError errorWithDomain:@"EKErrorDomain" code:6 userInfo:nil]; return NO; }
+    if (it.stays) { if (error) *error = [NSError errorWithDomain:@"EKErrorDomain" code:6 userInfo:nil]; return NO; }
     [reminders removeObjectForKey:it.calendarItemIdentifier];
     return YES;
 }
@@ -62,7 +75,7 @@ static NSArray<Thing *> *calendars, *lists, *dates;
 @implementation Record
 - (NSData *)dataForKey:(NSString *)key { return self.all[key]; }
 - (void)setObject:(id)it forKey:(NSString *)key { self.all[key] = it; }
-- (BOOL)synchronize { return YES; }
+- (BOOL)synchronize { return !full; }
 @end
 
 static Record *record;
@@ -127,6 +140,10 @@ int main(void) { @autoreleasepool {
 
     CHECK(zonu_events_start((const uint8_t *)"test", 4) == 1);
     CHECK(next() == nil && opened == 0);
+    // Even File > Import must leave the first permission question to Settings.
+    zonu_events_library(0);
+    NSDictionary *unasked = next();
+    CHECK([unasked[@"kind"] isEqual:@"library"] && [unasked[@"reminder_access"] intValue] == UNASKED && asked == 0);
     // Refused or not asked yet: an answer, no store, and no question unless someone wants it.
     NSDictionary *wanted = @{@"calendars": @[@"work"], @"list": @"shop", @"from": @20000, @"days": @8, @"all_calendars": @YES, @"all_lists": @YES};
     may[0] = EKAuthorizationStatusDenied;
@@ -142,6 +159,12 @@ int main(void) { @autoreleasepool {
     it = next();
     CHECK([it[@"kind"] isEqual:@"library"] && !it[@"entries"] && asked == 1);
 
+    may[0] = EKAuthorizationStatusWriteOnly;
+    may[1] = EKAuthorizationStatusRestricted;
+    pass(zonu_events_want, wanted);
+    it = next();
+    CHECK([it[@"calendar_access"] intValue] == REFUSED && [it[@"reminder_access"] intValue] == REFUSED && opened == 1 && asked == 1);
+
     // Allowed in System Settings meanwhile.
     may[0] = may[1] = EKAuthorizationStatusFullAccess;
     pass(zonu_events_want, wanted);
@@ -155,6 +178,34 @@ int main(void) { @autoreleasepool {
     int before = read_events;
     for (int n = 0; n < 50; n++) [NSNotificationCenter.defaultCenter postNotificationName:@"EKEventStoreChangedNotification" object:nil];
     CHECK(next() == nil && read_events <= before + 2);
+
+    // Unreadable text and an alarm without a time must not qualify a reminder for deletion.
+    Thing *bad = reminder(@"bad", @"Milk", shop);
+    bad.notes = [NSString stringWithCharacters:(unichar[]){0xD800, 'a', 0xDC00} length:3];
+    CHECK([entry((EKReminder *)bad)[@"stamp"] length] == 0);
+    bad.notes = @"first\0last";
+    CHECK([entry((EKReminder *)bad)[@"stamp"] length] == 0);
+    bad.notes = [@"" stringByPaddingToLength:1024 * 1024 withString:@"a" startingAtIndex:0];
+    CHECK([entry((EKReminder *)bad)[@"note"] length] == 1024 * 1024);
+    bad.notes = [bad.notes stringByAppendingString:@"x"];
+    NSMutableDictionary *large = [NSMutableDictionary new];
+    CHECK(entries((id)@[bad], large).count == 0 && [large[@"too_many"] boolValue]);
+    bad.notes = nil;
+    bad.alarms = @[[Thing new]];
+    CHECK([entry((EKReminder *)bad)[@"stamp"] length] == 0);
+    bad.alarms = nil;
+    bad.stale = YES;
+    CHECK(![delete_one(@"bad", entry((EKReminder *)bad)[@"stamp"]) isEqual:@"gone"] && reminders[@"bad"]);
+    [reminders removeObjectForKey:@"bad"];
+
+    // A time zone change alone must not offer a saved reminder for a second takeover.
+    NSTimeZone *zone = NSTimeZone.defaultTimeZone;
+    [NSTimeZone setDefaultTimeZone:[NSTimeZone timeZoneWithName:@"Europe/Zurich"]];
+    NSDictionary *there = entry((EKReminder *)reminders[@"a"]);
+    [NSTimeZone setDefaultTimeZone:[NSTimeZone timeZoneWithName:@"America/New_York"]];
+    NSDictionary *here = entry((EKReminder *)reminders[@"a"]);
+    CHECK(![there[@"created"] isEqual:here[@"created"]] && [there[@"stamp"] isEqual:here[@"stamp"]]);
+    [NSTimeZone setDefaultTimeZone:zone];
 
     // Changed on a phone a moment ago, already gone, not to be deleted, and as it was taken.
     reminders[@"b"].notes = @"Rye";
@@ -173,6 +224,22 @@ int main(void) { @autoreleasepool {
     CHECK([it[@"entries"] count] == 3 && reminders.count == 3);
     while (next()) {}
 
+    // Revoked between the request and the reply. Never send the stale copy to Zonu.
+    denyOnRead = YES;
+    NSMutableDictionary *only = [wanted mutableCopy];
+    only[@"list"] = @"";
+    pass(zonu_events_want, only);
+    CHECK([next()[@"kind"] isEqual:@"now"]);
+    zonu_events_library(1);
+    it = next();
+    if ([it[@"kind"] isEqual:@"now"]) it = next();
+    CHECK([it[@"kind"] isEqual:@"library"] && [it[@"reminder_access"] intValue] == REFUSED && !it[@"entries"] && !it[@"lists"]);
+    may[1] = EKAuthorizationStatusFullAccess;
+    pass(zonu_events_want, wanted);
+    it = next();
+    CHECK([it[@"reminder_access"] intValue] == REFUSED && !it[@"entries"]);
+    denyOnRead = NO;
+
     // Taken back while Zonu runs: nothing is shown any more, and nothing deleted.
     may[0] = may[1] = EKAuthorizationStatusDenied;
     pass(zonu_events_delete, @[@{@"entry": @"c", @"stamp": stamps[@"c"]}]);
@@ -183,7 +250,10 @@ int main(void) { @autoreleasepool {
     // What isn't JSON is no reason to stop.
     zonu_events_want((const uint8_t *)"{", 1);
     zonu_events_delete((const uint8_t *)"{", 1);
-    zonu_events_save((const uint8_t *)"abc", 3);
+    full = YES;
+    CHECK(!zonu_events_save((const uint8_t *)"abc", 3));
+    full = NO;
+    CHECK(zonu_events_save((const uint8_t *)"abc", 3));
     uint8_t kept[3];
     CHECK(zonu_events_load(kept, 3) == 3 && !memcmp(kept, "abc", 3));
     zonu_events_finish();
