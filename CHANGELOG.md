@@ -35,6 +35,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
   Settings → General.
 - In Quick Add, ⌘S and ⇧⌘D open a calendar for the start or the deadline, or you type “fri 5pm”, which also sets a
   reminder. Type to find a list, too. The panel grows smoothly unless your Mac is set to reduce motion.
+- ⇧⌘T in Quick Add finds, makes and removes tags for the new to-do. Quick Add also has the text size you chose in
+  Settings → Appearance.
 - Press ⌃⌥Space in another app to open Quick Add with a link to the web page, email or file you are looking at. macOS asks
   for permission the first time. Change or clear the keys in Settings → Shortcuts.
 - Copy Link, in the Edit menu and in the menu of a to-do or list, gives you a link that opens it again from a note or
