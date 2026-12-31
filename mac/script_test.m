@@ -1,5 +1,4 @@
 // Local descriptors only. Never send an event or launch an app.
-// clang -std=c23 -fobjc-arc -framework AppKit mac/script_test.m -o "$ZONU_HOME/script_test" && "$ZONU_HOME/script_test"
 #import "script.m"
 #include <assert.h>
 
@@ -46,5 +45,14 @@ int main(void) {
             ref = outer;
         }
         assert(!path(ref, nil));
+
+        // A command whose script gave up waiting is dropped, not done late.
+        uint8_t out[1];
+        pending = [NSData dataWithBytes:"x" length:1];
+        arrived = NSProcessInfo.processInfo.systemUptime;
+        patience = 60;
+        assert(zonu_script_take(out, 0) == 1 && pending);
+        arrived -= 61;
+        assert(zonu_script_take(out, 1) == 0 && !pending);
     }
 }

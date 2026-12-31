@@ -323,6 +323,7 @@ static void reject(AE *reply, int32_t error, NSString *message) {
 // Just one in flight, on the main thread. Never enter the model recursively
 // from a nested event loop in a sheet, and never build a backlog of stale edits.
 static NSData *pending;
+static NSTimeInterval arrived, patience;
 static NSAppleEventManagerSuspensionID suspended;
 
 @interface ZonuScripts : NSObject
@@ -345,6 +346,10 @@ static NSAppleEventManagerSuspensionID suspended;
     suspended = [NSAppleEventManager.sharedAppleEventManager suspendCurrentAppleEvent];
     if (!suspended) { reject(reply, errAEEventNotHandled, nil); return; }
     pending = bytes;
+    arrived = NSProcessInfo.processInfo.systemUptime;
+    // In ticks. macOS waits two minutes unless the script says otherwise.
+    int32_t ticks = [event attributeDescriptorForKeyword:keyTimeoutAttr].int32Value;
+    patience = ticks > 0 ? MIN(ticks / 60., 60) : 60;
     // Wake after returning to AppKit. A synchronous send can consume an
     // immediate wake itself and leave the request waiting for the next tick.
     dispatch_async(dispatch_get_main_queue(), ^{ zonu_wake(); });
@@ -363,15 +368,6 @@ void zonu_script_begin(void) {
     for (const Term *t = custom; t->code; t++)
         [NSAppleEventManager.sharedAppleEventManager setEventHandler:handler andSelector:@selector(receive:reply:)
                                                       forEventClass:'Zonu' andEventID:t->code];
-}
-
-uint64_t zonu_script_take(uint8_t *out, size_t room) {
-    size_t n = pending.length;
-    if (n && n <= room) {
-        [pending getBytes:out length:n];
-        pending = nil;
-    }
-    return n;
 }
 
 void zonu_script_reply(const uint8_t *bytes, size_t length, int32_t error) {
@@ -396,6 +392,21 @@ void zonu_script_reply(const uint8_t *bytes, size_t length, int32_t error) {
         suspended = NULL;
         [manager resumeWithSuspensionID:done];
     }
+}
+
+uint64_t zonu_script_take(uint8_t *out, size_t room) {
+    // It waited behind an open menu or dialog until the script gave up. Doing it now would surprise, or do it twice.
+    if (pending && NSProcessInfo.processInfo.systemUptime - arrived > patience) {
+        pending = nil;
+        const char *busy = zonu_language() ? "Zonu ist beschäftigt." : "Zonu is busy.";
+        zonu_script_reply((const uint8_t *)busy, strlen(busy), errAEEventNotHandled);
+    }
+    size_t n = pending.length;
+    if (n && n <= room) {
+        [pending getBytes:out length:n];
+        pending = nil;
+    }
+    return n;
 }
 
 // This menu is opt-in. Only a user action runs a script. Script paths are
