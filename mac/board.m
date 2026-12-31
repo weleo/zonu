@@ -53,8 +53,12 @@ void zonu_board_serve(void) {
         // Something else may be on it by now, or while it is read.
         NSInteger expected = strtoll(argv[3], NULL, 10);
         if (board.changeCount != expected || !board.types || !limit()) _exit(3);
-        NSData *all = *argv[4] == 't' ? [[board stringForType:NSPasteboardTypeString] dataUsingEncoding:NSUTF8StringEncoding]
-                                      : zonu_drag_pack(board);
+        BOOL text = *argv[4] == 't';
+        BOOL offered = text && [board availableTypeFromArray:@[NSPasteboardTypeString]];
+        NSString *words = offered ? [board stringForType:NSPasteboardTypeString] : nil;
+        // There is some, but it didn't fit.
+        if (offered && !words) _exit(3);
+        NSData *all = text ? [words dataUsingEncoding:NSUTF8StringEncoding] : zonu_drag_pack(board);
         if (all.length > MOST_BYTES || board.changeCount != expected) _exit(3);
         const char *at = all.bytes;
         for (size_t left = all.length; left;) {

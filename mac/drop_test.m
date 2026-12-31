@@ -127,7 +127,7 @@ int main(int argc, char **argv) {
         uint64_t before = info.ledger_phys_footprint_peak;
         let_go(board, &took);
         read = zonu_drop_take();
-        check(!read || wait_for(read, 8) == 2);
+        check(!read || (wait_for(read, 8) && !zonu_board_take(read, out, sizeof out)));
         count = TASK_VM_INFO_COUNT;
         task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count);
         check(info.ledger_phys_footprint_peak - before < 8 << 20);
