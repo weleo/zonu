@@ -1,0 +1,62 @@
+/// Hands reminders to the Mac, so that they also come while Zonu isn't running, and passes on what is chosen in them.
+namespace zonu.remind
+
+/// `mac/remind.m`
+pub extern service Notify {
+    /// `scope` keeps the reminders of different folders apart, `labels` are those of the buttons, a line each.
+    fn start(scope: [u8], labels: [u8]) -> u32 = "zonu_remind_start"
+    fn plan(json: [u8]) = "zonu_remind_plan"
+    fn next(mut id: u64, mut at: i64) -> u32 = "zonu_remind_next"
+    fn rings() -> u32 = "zonu_remind_rings"
+}
+
+pub struct Desk {
+    /// Without a bundle macOS has no notifications. The window still says when something is due.
+    priv on: bool = false
+    priv told: Option<zonu.Alarms> = .None
+}
+
+/// Before the first window opens, or a click that started Zonu is lost. `dir` is the folder with the to-dos.
+pub fn open(dir: str, l: zonu.Lang) -> Desk needs { Notify } {
+    let scope = std.enc.hex_32(std.hash.blake3(std.bytes.of_str(dir)))
+    let labels = std.text.join([l.notice_done(), l.notice_quarter(), l.notice_hour(), l.notice_hours(), l.tomorrow()], "\n")
+    Desk { on: Notify.start(std.bytes.of_str(scope[0..12]), std.bytes.of_str(labels)) == 1 }
+}
+
+/// Another book is open. What the Mac knows has to be compared with it, even if nothing else changes.
+pub fn Desk.forget(mut d: Desk) { d.told = .None }
+
+/// What a number from `mac/remind.m` stands for. The last one says that a reminder has just been shown.
+priv fn message(what: u32, id: u64, at: i64) -> zonu.Msg {
+    let act: zonu.NoticeAct = match what {
+        1 => .Show
+        2 => .Done
+        3 => .Later { minutes: 15 }
+        4 => .Later { minutes: 60 }
+        5 => .Later { minutes: 180 }
+        6 => .Tomorrow
+        _ => return .Tick
+    }
+    .Notice { id, at, act }
+}
+
+/// Goes before saving, which forgets that something has changed, and before the sounds.
+pub fn Desk.turn<Win: std.Copy + std.Eq + std.Storable>(mut d: Desk, mut r: ui.app.Runner<Win, zonu.Msg>, win: Win, mut a: zonu.App) needs { ui.WindowHost, Notify } {
+    let late = std.mem.take(mut a.notices)
+    if !d.on { return }
+    while true {
+        let id: u64 = 0
+        let at: i64 = 0
+        let what = Notify.next(mut id, mut at)
+        if what == 0 { break }
+        r.send(mut a, win, message(what, id, at), { mut a, move msg, mut c => a.update(move msg, mut c) })
+        late.append_move(std.mem.take(mut a.notices))
+    }
+    if Notify.rings() == 1 { a.rings.retain { x => x != .Reminder } }
+    if !a.dirty && late.is_empty() && d.told is .Some(_) { return }
+    let now = a.alarms(move late)
+    if d.told is .Some(was) && was == now { return }
+    Notify.plan(std.bytes.of_str(std.json.encode(now)))
+    now.late = []
+    d.told = .Some(move now)
+}

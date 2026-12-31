@@ -30,6 +30,8 @@ pub enum Popup {
     Scenes
     /// The menu of a smart list in the window with the settings.
     Shown { place: zonu.Place }
+    /// What the number on the Dock icon counts, in the same window.
+    Badges
     EditList
     Step { id: u64, x: f32, y: f32 }
     EditFolder { id: u64 }
@@ -189,7 +191,8 @@ pub struct App {
     // Left for `main`.
     pub dirty: bool = false
     pub rings: Vec<zonu.Ring> = []
-    pub notices: Vec<str> = []
+    /// Reminders that have just come due. See core/remind.blood.
+    pub notices: Vec<zonu.Alarm> = []
     pub want_paste: bool = false
     /// A row to bring into view, or 0.
     pub reveal_row: u64 = 0
@@ -222,6 +225,10 @@ pub struct App {
 @derive(Eq)
 pub enum Msg {
     Tick
+    /// Something was chosen in the notification of a reminder.
+    Notice { id: u64, at: i64, act: zonu.NoticeAct }
+    /// Text that was selected in another app, and where it comes from if that is known.
+    Caught { text: str, link: str }
     Go { to: zonu.Place }
     Search { text: str }
     SearchFocus { on: bool }
@@ -325,6 +332,7 @@ pub enum Msg {
     PasteText { text: str }
     Print
     Mail
+    Share
 
     Popup { to: zonu.Popup }
     Settings { open: bool }
@@ -336,6 +344,7 @@ pub enum Msg {
     AddOnTop
     StarOnTop
     Notify
+    Badge { what: zonu.Badge }
     Smart { place: zonu.Place, shown: zonu.Shown }
     DockIcon { which: zonu.icon.Choice }
     Tab { to: zonu.Tab }
@@ -658,6 +667,22 @@ priv fn App.respond(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.
     if follow { zonu.rows.after_change(mut a, rows, mut cmds) }
 }
 
+/// A button in a notification was clicked, or the notification itself.
+priv fn App.on_notice(mut a: zonu.App, id: u64, at: i64, act: zonu.NoticeAct, mut cmds: ui.Cmds<zonu.Msg>) {
+    if act is .Show { a.reveal(id, mut cmds); return }
+    if !a.book.is_noticed(id, at) { return }
+    if act is .Done {
+        // It has nothing to do with a dialog that may be open.
+        let popup = a.popup
+        a.act([id], .Done, mut cmds)
+        a.popup = popup
+        return
+    }
+    let to = a.snooze(id, at, act)
+    a.hear(.Placed)
+    a.say(zonu.clock.remind(a.lang, to, a.today), .None, mut cmds)
+}
+
 /// Puts the caret in the add bar, or in the search field. The fields report that only with the next
 /// thing that happens, so it is noted here at once.
 pub fn App.type_in(mut a: zonu.App, adding: bool, mut cmds: ui.Cmds<zonu.Msg>) {
@@ -669,12 +694,11 @@ pub fn App.type_in(mut a: zonu.App, adding: bool, mut cmds: ui.Cmds<zonu.Msg>) {
 priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Msg>) {
     match move msg {
         .Tick => {
-            for due in a.book.take_reminders(a.minute) {
-                a.dirty = true
-                a.hear(.Reminder)
-                a.notices.push(due.1.clone())
-                a.say(a.lang.said_reminder(due.1), .None, mut cmds)
-            }
+            for title in a.ring_due() { a.say(a.lang.said_reminder(title), .None, mut cmds) }
+        }
+        .Notice { id, at, act } => a.on_notice(id, at, act, mut cmds)
+        .Caught { text, link } => if a.catch_text(text, link) is .Some((id, title)) {
+            a.say(a.lang.said_caught(title), .Some(zonu.Removed { label: "", added: [id] }), mut cmds)
         }
         .Go { to } => a.go(to)
         .Search { text } => {
@@ -920,6 +944,8 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             zonu.share.mail(mut a, mut cmds)
         }
 
+        .Share => zonu.share.hand_over(mut a, mut cmds)
+
         .Popup { to } => {
             if to is .When { page } {
                 a.open_plan(page)
@@ -956,6 +982,11 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         }
         .Notify => {
             a.book.prefs.notify = !a.book.prefs.notify
+            a.dirty = true
+        }
+        .Badge { what } => {
+            a.popup = .None
+            a.book.prefs.badge = what.saved()
             a.dirty = true
         }
         .Smart { place, shown } => {

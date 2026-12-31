@@ -55,7 +55,7 @@ fn creep(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, x: f32, y: f32, last: u6
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.WindowHost, ui.MacUnsafeHost, zonu.wall.Metal, ui.desktop.Host.Live, zonu.host.Mac, zonu.handout.Paper, zonu.previews.Lens, zonu.drops.Zone, zonu.restore.Dialog, zonu.access.Mac, zonu.updates.Up } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.WindowHost, ui.MacUnsafeHost, zonu.wall.Metal, ui.desktop.Host.Live, zonu.host.Mac, zonu.handout.Paper, zonu.previews.Lens, zonu.drops.Zone, zonu.restore.Dialog, zonu.access.Mac, zonu.updates.Up, zonu.services.Services, zonu.share.Share, zonu.remind.Notify } {
         let input = std.sync.Channel.new<zonu.updates.Request>(0)
         defer std.sync.Channel.release(move input)
         let out = std.sync.Channel.new<zonu.updates.Reply>(0)
@@ -84,7 +84,7 @@ pub fn main() -> u8 {
 }
 
 fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu.updates.Reply>) -> u8 needs {
-    std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.MacUnsafeHost, zonu.wall.Metal, ui.desktop.Host, zonu.host.Mac, zonu.handout.Paper, zonu.previews.Lens, zonu.drops.Zone, zonu.restore.Dialog, zonu.access.Mac, zonu.updates.Up
+    std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.MacUnsafeHost, zonu.wall.Metal, ui.desktop.Host, zonu.host.Mac, zonu.handout.Paper, zonu.previews.Lens, zonu.drops.Zone, zonu.restore.Dialog, zonu.access.Mac, zonu.updates.Up, zonu.services.Services, zonu.share.Share, zonu.remind.Notify
 } {
     let jobs = std.sync.Channel.new<zonu.previews.Job>(1)
     defer std.sync.Channel.release(move jobs)
@@ -151,6 +151,8 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         defer jobs.close()
         let busy = false
         zonu.host.Mac.slim_title(std.bytes.of_str(zonu.CHANNEL.name()))
+        let reminders = zonu.remind.open(dir, lang)
+        let services = zonu.services.Desk {}
         let r = ui.app.Runner.open<zonu.host.Win, zonu.Msg>()
         // Quitting waits for the last save, below.
         r.set_quit_policy(.Explicit)
@@ -264,7 +266,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                     r.wake_now()
                 } else {
                     lit = false
-                    let win: zonu.host.Win = if a.popup is .Shown { .. } { .Settings } else { .Main }
+                    let win: zonu.host.Win = if a.popup is .Shown { .. } | .Badges { .Settings } else { .Main }
                     let (x, y, how): (f32, f32, u32) = match spot {
                         .At { x, y } => (x, y, 0)
                         .Over { x, y } => (x, y, 1)
@@ -304,6 +306,8 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                     let _ = input.try_send(zonu.updates.Request { ticket, action: .None, automatic: true })
                 }
                 zonu.host.Mac.menu(std.bytes.of_str(zonu.menu.sheet(lang, zonu.CHANNEL)))
+                zonu.host.Mac.menu_dock(std.bytes.of_str(zonu.menu.dock(lang)))
+                zonu.services.Services.start(std.bytes.of_str(lang.menu_services()))
                 zonu.host.Mac.round_bar(std.bytes.of_str(lang.quick_add()))
                 let taken = false
                 r.with_window(.Main) { mut w => taken = !zonu.host.call_by_key(mut w) }
@@ -351,7 +355,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 // Blood reveals a new window after its first frame. Only raise one already open.
                 r.with_window(.Settings) { mut w => w.set_visible(true) }
             }
-            let due = a.count(.Today).0
+            let due = a.badge()
             if due != badge {
                 badge = due
                 try { ui.desktop.set_dock_badge(if due == 0 { .None } else { .Some("$due") })? } catch {
@@ -400,18 +404,14 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
             }
             zonu.access.turn(mut r, mut a)
             pen.turn(mut a, mut r)
+            services.turn(mut r, .Main, mut a)
+            // Without the to-dos, nothing is known about their reminders.
+            if writable && !restore { reminders.turn(mut r, .Main, mut a) }
             for ring in move std.mem.take(mut a.rings) { if a.book.prefs.rings(ring) { zonu.host.play(ring) } }
             for spot in move std.mem.take(mut a.visits) {
                 try {
                     match spot { .Site => ui.desktop.open_url(zonu.SITE)?, .Home => ui.desktop.reveal_file(zonu.store.file(dir))? }
                 } catch { e => std.sys.Stdio.eprintln("zonu: can't open it: $e") }
-            }
-            for title in move std.mem.take(mut a.notices) {
-                if !a.book.prefs.notify { continue }
-                // Works only from the bundled app; the message inside the window is there either way.
-                try { ui.desktop.notify(ui.desktop.Notification { title: zonu.CHANNEL.name(), body: move title })? } catch {
-                    e => std.sys.Stdio.eprintln("zonu: no notification: $e")
-                }
             }
             zonu.drops.turn(mut r, .Main, mut a)
             for msg in move desk.turn(std.mem.take(mut a.file_wishes)) {
@@ -450,6 +450,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                     loose = false
                     let _ = troubles.saved(mut a)
                     access.forget(mut r)
+                    reminders.forget()
                     r.invalidate_all()
                     r.wake_now()
                 }

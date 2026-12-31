@@ -1,12 +1,14 @@
 // Puts Zonu's items into the menu bar the toolkit makes, and keeps the number of the chosen one until
 // Blood asks for it. What the items say and do is in core/menu.blood.
 #import <AppKit/AppKit.h>
+#import <objc/runtime.h>
 
 enum { DOCK = 63 };
 
 static NSMutableArray<NSNumber *> *chosen;
 static NSMutableArray<NSMenuItem *> *alternatives;
 static uint64_t can, on;
+static NSMenu *dock;
 
 static void choose(NSInteger number) {
     [chosen addObject:@(number)];
@@ -21,8 +23,13 @@ static void choose(NSInteger number) {
 
 @implementation ZonuMenu
 - (void)choose:(NSMenuItem *)item { choose(item.tag); }
+// From the Dock menu, which doesn't bring the app forward by itself.
+- (void)chooseInFront:(NSMenuItem *)item {
+    choose(DOCK);
+    choose(item.tag);
+}
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
-    item.state = on >> item.tag & 1 ? NSControlStateValueOn : NSControlStateValueOff;
+    item.state = item.menu != dock && on >> item.tag & 1 ? NSControlStateValueOn : NSControlStateValueOff;
     // ⌘⌫ also erases words. The window knows whether a field has the keyboard, so the key stays its own.
     if ([item.keyEquivalent isEqualToString:@"\b"] && NSApp.currentEvent.type == NSEventTypeKeyDown) return NO;
     return can >> item.tag & 1;
@@ -30,6 +37,25 @@ static void choose(NSInteger number) {
 // A click on the Dock icon. The toolkit hears of it but doesn't pass it on.
 - (void)reopen:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply { choose(DOCK); }
 @end
+
+static ZonuMenu *target;
+
+static NSMenu *dockMenu(id self, SEL command, NSApplication *app) { return dock; }
+
+// The menu on the icon in the Dock: `number⇥title⇥1 if it needs the window`, or an empty line to part two groups. macOS
+// asks the delegate of the app for it, and the toolkit's has none.
+void zonu_menu_dock(const uint8_t *sheet, size_t length) {
+    dock = [NSMenu new];
+    NSString *text = [[NSString alloc] initWithBytes:sheet length:length encoding:NSUTF8StringEncoding];
+    for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+        NSArray<NSString *> *part = [line componentsSeparatedByString:@"\t"];
+        if (part.count != 3) { [dock addItem:NSMenuItem.separatorItem]; continue; }
+        NSMenuItem *item = [dock addItemWithTitle:part[1] action:part[2].boolValue ? @selector(chooseInFront:) : @selector(choose:) keyEquivalent:@""];
+        item.target = target;
+        item.tag = part[0].integerValue;
+    }
+    class_addMethod([(id)NSApp.delegate class], @selector(applicationDockMenu:), (IMP)dockMenu, "@@:@");
+}
 
 static NSMenuItem *itemDoing(NSString *what) {
     for (NSMenuItem *top in NSApp.mainMenu.itemArray)
@@ -47,7 +73,6 @@ static void name(NSMenuItem *item) {
 
 // Once, after the first window: that is when the toolkit makes its menus.
 void zonu_menu(const uint8_t *sheet, size_t length) {
-    static ZonuMenu *target;
     target = [ZonuMenu new];
     chosen = [NSMutableArray new];
     alternatives = [NSMutableArray new];
