@@ -33,9 +33,15 @@ static dispatch_group_t deleting;
 
 static NSString *sound(NSString *s) {
     if (!s) return @"";
-    // Half a character would make the whole answer unreadable.
-    if ([s canBeConvertedToEncoding:NSUTF8StringEncoding]) return s;
-    return [[NSString alloc] initWithData:[s dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:YES] ?: NSData.data encoding:NSUTF8StringEncoding] ?: @"";
+    // Half a character would make the whole answer unreadable, and canBeConvertedToEncoding: doesn't mind it.
+    if ([s dataUsingEncoding:NSUTF8StringEncoding]) return s;
+    NSMutableString *whole = [s mutableCopy];
+    for (NSUInteger i = 0; i < whole.length; i++) {
+        unichar c = [whole characterAtIndex:i];
+        if (CFStringIsSurrogateHighCharacter(c) && i + 1 < whole.length && CFStringIsSurrogateLowCharacter([whole characterAtIndex:i + 1])) i++;
+        else if (CFStringIsSurrogateHighCharacter(c) || CFStringIsSurrogateLowCharacter(c)) [whole replaceCharactersInRange:NSMakeRange(i, 1) withString:@"\uFFFD"];
+    }
+    return whole;
 }
 
 static NSData *json(id it) { return [NSJSONSerialization dataWithJSONObject:it options:NSJSONWritingSortedKeys error:NULL]; }
@@ -350,6 +356,9 @@ void zonu_events_library(uint32_t done) {
             int may[2];
             look_again(may);
             NSMutableDictionary *answer = [@{@"kind": @"library", @"reminder_access": @(may[1])} mutableCopy];
+            // Whoever allowed it now may also have chosen a list.
+            last = nil;
+            read_all();
             if (may[1] != GRANTED) { tell(json(answer)); return; }
             answer[@"lists"] = sources([store calendarsForEntityType:EKEntityTypeReminder]);
             NSPredicate *which = done ? [store predicateForRemindersInCalendars:nil] : [store predicateForIncompleteRemindersWithDueDateStarting:nil ending:nil calendars:nil];
@@ -363,9 +372,6 @@ void zonu_events_library(uint32_t done) {
                     tell(json(answer));
                 } });
             }];
-            // Whoever allowed it now may also have chosen a list.
-            last = nil;
-            read_all();
         });
     } });
 }
