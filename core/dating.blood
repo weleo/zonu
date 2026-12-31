@@ -1,0 +1,246 @@
+/// Gives to-dos and projects their dates: the date keys, the pickers for When and Deadline, and the question before a
+/// reminder is lost. What a change means for the dates themselves is in core/when.blood.
+namespace zonu
+
+@derive(Copy, Eq, Show)
+pub enum DateKind { When, Deadline }
+
+/// What gets the date. IDs stay right while the list behind the picker changes.
+@derive(Eq, Show)
+pub enum DateFor {
+    Todos { ids: Vec<u64> }
+    Project { id: u64 }
+}
+
+/// The picker while it is open.
+@derive(Eq)
+pub struct DatePick {
+    pub kind: zonu.DateKind = .When
+    pub what: zonu.DateFor
+    /// As typed.
+    pub text: str = ""
+    /// The first day of the month it shows.
+    pub month: i64 = 0
+    /// What Return takes: a day, or with something typed one of the choices.
+    pub day: i64 = 0
+    /// The day still is this evening, as it was before.
+    pub evening: bool = false
+    pub hit: u64 = 0
+    pub time: zonu.AtTime = .Keep
+    /// The time as typed, while its field is there.
+    pub clock: Option<str> = .None
+}
+
+/// A change that waits for a yes.
+@derive(Eq)
+pub struct DateAsk {
+    pub what: zonu.DateFor
+    pub change: zonu.DateChange
+    /// So many reminders would go.
+    pub reminders: u64 = 0
+    /// Only for deadlines into start dates.
+    pub moved: u64 = 0
+    pub replaced: u64 = 0
+    pub series: u64 = 0
+}
+
+@derive(Eq)
+pub enum DateAct {
+    Open { kind: zonu.DateKind, what: zonu.DateFor }
+    Type { text: str }
+    /// By months.
+    Turn { by: i64 }
+    /// The arrow keys: by days in the calendar, by choices below what was typed.
+    Step { by: i64 }
+    Enter
+    Take { hit: zonu.typed.Hit }
+    Clear
+    /// The field for the time, `None` to put it away.
+    Clock { text: Option<str> }
+    /// Removes the time and keeps the day.
+    NoTime
+    /// The keys and the menu, for whatever is picked or open.
+    Now { change: zonu.DateChange }
+    /// Yes to the question.
+    Sure
+}
+
+/// The same dates for all of them, or not.
+@derive(Copy, Eq, Show)
+pub enum DatesShown { None, All { dates: zonu.Dates }, Mixed }
+
+// ---- One change ----
+
+/// Whether anything changed. Only open ones have dates that still matter.
+fn Book.redate(mut b: zonu.Book, id: u64, change: zonu.DateChange, minute: i64, lang: zonu.Lang) -> bool {
+    let .Some(i) = b.todo_ix(id) else { return false }
+    if b.todos[i].is_done() { return false }
+    let before = b.todos[i].dates()
+    let after = before.after(change, minute)
+    // Outside the Inbox an undecided one is available anyway. In it, Anytime is a decision.
+    if before.when.is_none() && after.when is .Some(.Anytime) && b.todos[i].list != INBOX { after.when = .None }
+    // Saying today again to one that came by itself is an answer, too.
+    let answer = change is .Start { .. } && b.todos[i].fresh.is_some()
+    if before == after && !answer { return false }
+    if before.when != after.when { b.set_when_at(i, after.when, lang) }
+    if before.due != after.due { b.todos[i].set_due(after.due) }
+    b.todos[i].remind = after.remind
+    b.todos[i].reminded = after.reminded
+    b.todos[i].fresh = .None
+    b.todos[i].changed = .Some(minute)
+    true
+}
+
+fn Book.redate_project(mut b: zonu.Book, id: u64, change: zonu.DateChange, minute: i64) -> bool {
+    let .Some(i) = b.list_ix(id) else { return false }
+    if id == INBOX || b.lists[i].loose.is_some() || b.lists[i].done_at.is_some() { return false }
+    let before = b.lists[i].dates()
+    let after = before.after(change, minute)
+    if before.when.is_none() && after.when is .Some(.Anytime) { after.when = .None }
+    if before == after { return false }
+    b.lists[i].when = after.when
+    b.lists[i].due = after.due
+    b.lists[i].remind = after.remind
+    b.lists[i].reminded = if after.reminded { .Some(.Yes) } else { .None }
+    b.lists[i].changed = .Some(minute)
+    true
+}
+
+/// The dates of all that can still be changed.
+fn Book.dates_of(b: zonu.Book, what: zonu.DateFor) -> Vec<zonu.Dates> {
+    match what {
+        .Todos { ids } => {
+            let out: Vec<zonu.Dates> = []
+            for id in ids { if b.todo_ix(id) is .Some(i) && !b.todos[i].is_done() { out.push(b.todos[i].dates()) } }
+            out
+        }
+        .Project { id } => match b.list_ix(id) {
+            .Some(i) => if b.lists[i].done_at.is_none() { [b.lists[i].dates()] } else { [] }
+            .None => []
+        }
+    }
+}
+
+pub fn Book.dates_shown(b: zonu.Book, what: zonu.DateFor) -> zonu.DatesShown {
+    let all = b.dates_of(what)
+    if all.is_empty() { return .None }
+    for d in all { if d.when != all[0].when || d.due != all[0].due || d.start_time() != all[0].start_time() { return .Mixed } }
+    .All { dates: all[0] }
+}
+
+/// What has to be asked before the change, if anything.
+pub fn Book.date_ask(b: zonu.Book, what: zonu.DateFor, change: zonu.DateChange, minute: i64) -> Option<zonu.DateAsk> {
+    let ask = zonu.DateAsk { what: what.clone(), change }
+    for d in b.dates_of(what) {
+        if d.loses_reminder(change, minute) { ask.reminders += 1 }
+        if !(change is .Convert) || d.due.is_none() { continue }
+        if d.series { ask.series += 1; continue }
+        ask.moved += 1
+        let after = d.after(change, minute)
+        if d.when != after.when && (d.when is .Some(.Day { .. }) || d.when is .Some(.Someday)) { ask.replaced += 1 }
+    }
+    if ask.reminders > 0 || ask.moved > 0 || ask.series > 0 { .Some(move ask) } else { .None }
+}
+
+// ---- The app ----
+
+/// Makes the change, or first asks. Returns what to say.
+priv fn App.redate(mut a: zonu.App, what: zonu.DateFor, change: zonu.DateChange) -> str {
+    a.date_ask = a.book.date_ask(what, change, a.minute)
+    if a.date_ask.is_some() {
+        a.popup = .DateAsk
+        return ""
+    }
+    a.redate_now(what, change)
+}
+
+priv fn App.redate_now(mut a: zonu.App, what: zonu.DateFor, change: zonu.DateChange) -> str {
+    a.popup = .None
+    a.dates = .None
+    a.date_ask = .None
+    let kept = 0u64
+    if change is .Due { to: .None } { for d in a.book.dates_of(what) { if d.series && d.due.is_some() { kept += 1 } } }
+    let n = 0u64
+    match what {
+        .Todos { ids } => for id in ids { if a.book.redate(id, change, a.minute, a.lang) { n += 1 } }
+        .Project { id } => if a.book.redate_project(id, change, a.minute) { n += 1 }
+    }
+    if n > 0 {
+        a.dirty = true
+        a.hear(.Placed)
+        a.trim_snoozes()
+    }
+    if kept > 0 { a.lang.series_kept(kept) } else if n > 1 { a.lang.said_dates(n) } else { "" }
+}
+
+/// The choices below what is typed.
+pub fn App.date_hits(a: zonu.App, p: zonu.DatePick) -> Vec<zonu.typed.Hit> {
+    zonu.typed.read(p.text, zonu.typed.Ask {
+        now: a.now(), lang: a.lang, day_first: a.date_style & 1 != 0, half_day: a.date_style & 2 != 0, deadline: p.kind is .Deadline
+    })
+}
+
+/// The time that goes with the chosen day, or nothing if what is typed is no time.
+priv fn DatePick.at_time(p: zonu.DatePick, hit: Option<i64>) -> Option<zonu.AtTime> {
+    if hit is .Some(time) { return .Some(.Set { time }) }
+    let .Some(text) = p.clock else { return .Some(p.time) }
+    if text.trim().is_empty() { return .Some(p.time) }
+    .Some(.Set { time: zonu.clock.read(text)? })
+}
+
+/// Everything about dates that a person does. Returns words for the toast, or none.
+pub fn App.date_act(mut a: zonu.App, move act: zonu.DateAct) -> str {
+    if act is .Now { change } {
+        let ids = a.targets()
+        if ids.is_empty() { return "" }
+        return a.redate(.Todos { ids: move ids }, change)
+    }
+    if act is .Sure {
+        let .Some(ask) = std.mem.take(mut a.date_ask) else { return "" }
+        return a.redate_now(ask.what, ask.change)
+    }
+    if act is .Open { kind, what } {
+        let shown = a.book.dates_shown(what)
+        if shown is .None { return "" }
+        let was: Option<i64> = if shown is .All { dates } { if kind is .When { dates.start_day() } else { dates.due } } else { .None }
+        let day = std.num.max(was ?? a.today, a.today)
+        let evening = kind is .When && shown is .All { dates } && dates.when == .Some(.Day { day: a.today, evening: true })
+        a.dates = .Some(zonu.DatePick { kind, what: what.clone(), day, evening, month: zonu.dates.first_of_month(day) })
+        a.popup = .Dates
+        return ""
+    }
+    let .Some(p) = std.mem.take(mut a.dates) else { return "" }
+    // The day may have changed since it was opened.
+    p.day = std.num.max(p.day, a.today)
+    let take: Option<zonu.typed.Hit> = match act {
+        .Take { hit } => .Some(hit)
+        .Enter => if p.text.trim().is_empty() { .Some(.Day { day: p.day, evening: p.evening && p.day == a.today }) } else { a.date_hits(p).get_cloned(p.hit) }
+        _ => .None
+    }
+    if take is .Some(hit) {
+        let change: Option<zonu.DateChange> = match hit {
+            .Someday => if p.kind is .When { .Some(.Start { to: .Some(.Someday) }) } else { .None }
+            .Day { day, evening, time } => if day < a.today { .None } else if p.kind is .Deadline { .Some(.Due { to: .Some(day) }) }
+                else if p.at_time(time) is .Some(time) { .Some(.Start { to: .Some(.Day { day, evening }), time }) } else { .None }
+        }
+        if change is .Some(change) { return a.redate(p.what, change) }
+    }
+    match act {
+        .Clear => return a.redate(p.what, if p.kind is .When { .Start { to: .None } } else { .Due { to: .None } })
+        .Type { text } => { p.text = text.clone(); p.hit = 0 }
+        .Turn { by } => p.month = std.num.max(zonu.dates.add_months(p.month, by, 1), zonu.dates.first_of_month(a.today))
+        .Step { by } => if p.text.trim().is_empty() {
+            p.day = std.num.max(p.day + by, a.today)
+            p.evening = false
+            p.month = zonu.dates.first_of_month(p.day)
+        } else {
+            let last = std.num.max(a.date_hits(p).len(), 1) - 1
+            p.hit = if by > 0 { std.num.min(p.hit + 1, last) } else if p.hit > 0 { p.hit - 1 } else { 0 }
+        }
+        .Clock { text } => p.clock = text.clone()
+        .NoTime => { p.time = .Drop; p.clock = .None }
+        _ => {}
+    }
+    a.dates = .Some(move p)
+    ""
+}
