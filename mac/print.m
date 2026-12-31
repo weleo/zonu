@@ -5,6 +5,7 @@ static NSSize across(NSPrintInfo *info) { return NSMakeSize(info.paperSize.width
 
 @interface ZonuPage : NSTextView
 @property(copy) NSString *name;
+@property NSUInteger pages;
 @end
 
 @implementation ZonuPage
@@ -25,7 +26,9 @@ static NSSize across(NSPrintInfo *info) { return NSMakeSize(info.paperSize.width
     [text endEditing];
     [self.layoutManager ensureLayoutForTextContainer:self.textContainer];
     [self sizeToFit];
-    return [super knowsPageRange:range];
+    BOOL known = [super knowsPageRange:range];
+    if (known && range) self.pages = NSMaxRange(*range) - 1;
+    return known;
 }
 
 static NSAttributedString *small(NSString *words) {
@@ -42,9 +45,7 @@ static NSAttributedString *small(NSString *words) {
 }
 - (NSAttributedString *)pageFooter {
     NSPrintOperation *job = NSPrintOperation.currentOperation;
-    NSRange all = NSMakeRange(1, 1);
-    [super knowsPageRange:&all];
-    return small([NSString stringWithFormat:@"%ld / %lu", (long)job.currentPage, (unsigned long)NSMaxRange(all) - 1]);
+    return small([NSString stringWithFormat:@"%ld / %lu", (long)job.currentPage, (unsigned long)self.pages]);
 }
 @end
 

@@ -5,14 +5,17 @@ namespace zonu.import
 /// A line of a table and where in the file it starts.
 priv struct Line { cells: Vec<str>, at: u64 }
 
-/// Takes a table apart by RFC 4180. A quote where none may be means that something is missing, and then every
-/// cell behind it would be in the wrong place.
-priv fn cells(all: str, by: u8) -> Vec<Line> fails { Refusal } {
-    let out: Vec<Line> = []
+/// Read one row at a time. Even a small file can contain millions of empty cells.
+@derive(Copy)
+priv struct Rows { by: u8, offset: u64 = 0, line: u64 = 1, count: u64 = 0 }
+
+/// Takes a table apart by RFC 4180. Only the first quote of a cell can open it.
+priv fn Rows.next(mut rows: Rows, all: str) -> Option<Line> fails { Refusal } {
+    let by = rows.by
     let row: Vec<str> = []
-    let line: u64 = 1
-    let began: u64 = 1
-    let i: u64 = 0
+    let line = rows.line
+    let began = line
+    let i = rows.offset
     let n = all.len()
     let quote: u8 = '"'
     while i < n {
@@ -34,12 +37,14 @@ priv fn cells(all: str, by: u8) -> Vec<Line> fails { Refusal } {
         } else {
             let from = i
             while i < n && all.byte(i) != by && all.byte(i) != '\n' && all.byte(i) != '\r' {
+                if all.byte(i) == quote { fail .Broken { line } }
                 i += 1
             }
             cell.push(all[from..i])
         }
         row.push(move cell)
         if i < n && all.byte(i) == by {
+            if row.len() >= MOST_COLUMNS { fail .Many }
             i += 1
             // Nothing follows the last separator of the file.
             if i == n { row.push("") }
@@ -49,14 +54,17 @@ priv fn cells(all: str, by: u8) -> Vec<Line> fails { Refusal } {
         if i < n && all.byte(i) == '\r' { i += 1; if i < n && all.byte(i) == '\n' { i += 1 } }
         else if i < n { i += 1 }
         line += 1
-        let whole = std.mem.take(mut row)
-        if whole.any({ c => !c.trim().is_empty() }) {
-            if out.len() > MOST_TODOS * 2 { fail .Many }
-            out.push(Line { cells: move whole, at: began })
+        if row.any({ c => !c.trim().is_empty() }) {
+            if rows.count > MOST_TODOS * 2 { fail .Many }
+            rows.count += 1
+            rows.offset = i
+            rows.line = line
+            return .Some(Line { cells: move row, at: began })
         }
+        row.clear()
         began = line
     }
-    out
+    .None
 }
 
 /// What a column is about.
@@ -64,7 +72,7 @@ priv fn cells(all: str, by: u8) -> Vec<Line> fails { Refusal } {
 priv enum Col { Title, Note, Due, Start, List, Folder, Heading, Tags, Done, Finished, Created, Starred }
 
 priv fn column(name: str) -> Option<Col> {
-    match std.text.lower(zonu.share.one_line(name)) {
+    match std.text.lower(name) {
         "title" | "task" | "task name" | "name" | "to-do" | "todo" | "subject" | "titel" | "aufgabe" | "betreff" => .Some(.Title)
         "note" | "notes" | "description" | "content" | "notiz" | "notizen" | "beschreibung" => .Some(.Note)
         "due" | "due date" | "deadline" | "due_date" | "fällig" | "fällig am" | "fälligkeitsdatum" | "frist" => .Some(.Due)
@@ -85,20 +93,33 @@ fn table(all: str, title: str, here: Here) -> Found fails { Refusal } {
     // The separator is the one that makes the names at the top make sense.
     let broken: Option<Refusal> = .None
     let separators: [u8; 3] = [',', ';', '\t']
+    // Prefer the earliest header, so data containing "Title,Notes" cannot hide a TSV header above it.
+    let best: Option<(Rows, Line, bool)> = .None
+    let limit: u64 = 12
     for by in separators {
-        let rows = cells(all, by) catch { e => {
-            // Only a separator that fits can say where a file is broken.
-            if broken is .None && fits(all, by) { broken = .Some(e) }
-            continue
-        } }
-        // Some apps write a few lines about themselves first.
-        for i in 0..std.num.min(rows.len(), 12) {
-            let names = [std.text.lower(c.trim()) for c in rows[i].cells]
-            if names.contains("type") && names.contains("content") && names.contains("indent") { return todoist(rows, i, title, here)? }
-            let known = [column(c) for c in rows[i].cells]
-            let titles = known.any({ c => c == .Some(.Title) })
-            if titles && (i == 0 || known.filter({ c => c is .Some(_) }).len() > 1) { return columns(rows, i, known, title, here)? }
+        let rows = Rows { by }
+        for i in 0..limit {
+            let next = rows.next(all) catch { e => {
+                if broken is .None && fits(all, by) { broken = .Some(e) }
+                break
+            } }
+            let .Some(top) = move next else { break }
+            // Column labels may be copied into every note. Drop hidden characters before matching or using them.
+            for c in mut top.cells { c = zonu.share.one_line(c) }
+            let names = [std.text.lower(c) for c in top.cells]
+            let special = names.contains("type") && names.contains("content") && names.contains("indent")
+            let known = [column(c) for c in top.cells]
+            let titles = known.contains(.Some(.Title))
+            if special || titles && (i == 0 || known.filter({ c => c is .Some(_) }).len() > 1) {
+                best = .Some((rows, move top, special))
+                limit = i
+                break
+            }
         }
+    }
+    if move best is .Some((rows, top, special)) {
+        if special { return todoist(all, mut rows, top, title, here)? }
+        return columns(all, mut rows, top, title, here)?
     }
     fail broken ?? Refusal.Unknown
 }
@@ -124,17 +145,16 @@ priv fn checked_line(row: Line, wide: u64) fails { Refusal } {
     for i in wide..std.num.max(wide, row.cells.len()) { if !row.cells[i].trim().is_empty() { fail .Broken { line: row.at } } }
 }
 
-priv fn columns(rows: Vec<Line>, top: u64, known: Vec<Option<Col>>, title: str, here: Here) -> Found fails { Refusal } {
+priv fn columns(all: str, mut rows: Rows, top: Line, title: str, here: Here) -> Found fails { Refusal } {
     let f = Found { kind: .Table, book: zonu.Book.new() }
     let names = Names.new()
-    if known.len() > MOST_COLUMNS { fail .Many }
+    let known = [column(c) for c in top.cells]
     let (titles, notes, dues, starts, lists, folders) = (place(known, .Title), place(known, .Note), place(known, .Due), place(known, .Start), place(known, .List), place(known, .Folder))
     let (headings, tags, dones, finished, created, starred) = (place(known, .Heading), place(known, .Tags), place(known, .Done), place(known, .Finished), place(known, .Created), place(known, .Starred))
     let used: Vec<Option<u64>> = [titles, notes, dues, starts, lists, folders, headings, tags, dones, finished, created, starred]
     // Which columns something stands in.
     let filled = [false for _ in known]
-    for r in top + 1..rows.len() {
-        let row = rows[r]
+    while rows.next(all)? is .Some(row) {
         checked_line(row, known.len())?
         for i in 0..std.num.min(known.len(), row.cells.len()) { if !filled[i] && !row.cells[i].trim().is_empty() { filled[i] = true } }
         let folder = names.folder(mut f.book, cell(row, folders))?
@@ -144,16 +164,16 @@ priv fn columns(rows: Vec<Line>, top: u64, known: Vec<Option<Col>>, title: str, 
         if t.title.is_empty() && t.note.is_empty() { continue }
         t.heading = names.heading(mut f.book, list, cell(row, headings))?
         // The Inbox has no headings.
-        if t.heading is .None { keep(mut t.note, rows[top], row, headings) }
+        if t.heading is .None { keep(mut t.note, top, row, headings) }
         if moment(cell(row, created), here) is .Some((day, at)) { t.created = at ?? day * 1440 }
-        else if keep(mut t.note, rows[top], row, created) { f.unread += 1 }
-        names.tagged(mut f.book, mut t, cell(row, tags).split(","))?
+        else if keep(mut t.note, top, row, created) { f.unread += 1 }
+        names.tagged(mut f.book, mut t, cell(row, tags), ",")?
         // Some write when it was done where others only say that it was.
         let said = state(cell(row, dones))
         let dated = moment(cell(row, dones), here)
         let ended = moment(cell(row, finished), here)
-        if ended is .None && keep(mut t.note, rows[top], row, finished) { f.unread += 1 }
-        if said is .None && dated is .None && keep(mut t.note, rows[top], row, dones) { f.unread += 1 }
+        if ended is .None && keep(mut t.note, top, row, finished) { f.unread += 1 }
+        if said is .None && dated is .None && keep(mut t.note, top, row, dones) { f.unread += 1 }
         let at = match (ended, dated) { (.Some((day, m)), _) | (.None, .Some((day, m))) => m ?? day * 1440, _ => here.now.minute }
         if said is .Some(.Canceled) { t.set_state(.Canceled { at }) }
         else if said is .Some(.Done) || dated is .Some(_) || !cell(row, finished).is_empty() { t.set_state(.Done { at }) }
@@ -182,7 +202,7 @@ priv fn columns(rows: Vec<Line>, top: u64, known: Vec<Option<Col>>, title: str, 
     }
     for i in 0..known.len() {
         if !filled[i] || used.contains(.Some(i)) { continue }
-        let name = zonu.share.one_line(rows[top].cells[i])
+        let name = zonu.share.one_line(top.cells[i])
         if !name.is_empty() && !f.unused.contains(name) { f.unused.push(move name) }
     }
     f
@@ -222,18 +242,17 @@ priv struct Task {
 
 /// One project, in the shape that Todoist describes for importing from and exporting to CSV
 /// (https://www.todoist.com/help/articles/format-a-csv-file-to-import-into-todoist).
-priv fn todoist(rows: Vec<Line>, top: u64, title: str, here: Here) -> Found fails { Refusal } {
+priv fn todoist(all: str, mut rows: Rows, top: Line, title: str, here: Here) -> Found fails { Refusal } {
     let f = Found { kind: .Todoist, book: zonu.Book.new() }
     let names = Names.new()
-    let heads = [std.text.lower(c.trim()) for c in rows[top].cells]
+    let heads = [std.text.lower(c.trim()) for c in top.cells]
     let (types, contents, texts, priorities, indents) = (named_place(heads, "type"), named_place(heads, "content"), named_place(heads, "description"), named_place(heads, "priority"), named_place(heads, "indent"))
     let (dates, deadlines) = (named_place(heads, "date"), named_place(heads, "deadline"))
     let list = add_list(mut f.book, title, 0)?
     let about = ""
     let under: Option<u64> = .None
     let tasks: Vec<Task> = []
-    for r in top + 1..rows.len() {
-        let row = rows[r]
+    while rows.next(all)? is .Some(row) {
         checked_line(row, heads.len())?
         let content = cell(row, contents)
         match std.text.lower(cell(row, types)) {
@@ -246,7 +265,7 @@ priv fn todoist(rows: Vec<Line>, top: u64, title: str, here: Here) -> Found fail
             "task" => {
                 let (words, labels) = labelled(content)
                 let t = zonu.Todo { id: 0, list, heading: under, title: move words, note: cell(row, texts), created: here.now.minute, starred: cell(row, priorities) == "1" }
-                names.tagged(mut f.book, mut t, labels)?
+                names.tagged(mut f.book, mut t, labels, " @")?
                 let (date, deadline) = (cell(row, dates), cell(row, deadlines))
                 if !date.is_empty() && !scheduled(mut t, date, here) {
                     f.unread += 1
@@ -293,21 +312,21 @@ priv fn todoist(rows: Vec<Line>, top: u64, title: str, here: Here) -> Found fail
 }
 
 /// The words of a task and the labels behind them: "Call Anna @phone @work". An @ further in front may be anything.
-priv fn labelled(content: str) -> (str, Vec<str>) {
+priv fn labelled(content: str) -> (str, str) {
     // Todoist marks a task that can't be checked off with a star.
     let s = zonu.share.one_line(if content.starts_with("* ") { content[2..content.len()] } else { content[0..content.len()] })
-    let labels: Vec<str> = []
-    // Between words there is one space.
+    // Find the suffix without collecting a string for each repeated label.
     let end = s.len()
     while true {
         let at = end
         while at > 0 && s.byte(at - 1) != ' ' { at -= 1 }
         if at == 0 || end - at < 2 || s.byte(at) != '@' { break }
-        labels.push(s[at + 1..end].clone())
         end = at - 1
+        while end > 0 && s.byte(end - 1) == ' ' { end -= 1 }
     }
-    labels.reverse()
-    (s[0..end].clone(), move labels)
+    if end == s.len() { return (move s, "") }
+    let first = std.text.skip_bytes(s, end, { b => b == ' ' })
+    (s[0..end].clone(), s[first + 1..s.len()].clone())
 }
 
 /// Todoist's date says when to do something. Only a deadline can repeat here, so a repeating one becomes that.

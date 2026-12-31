@@ -62,7 +62,7 @@ fn taken(move f: zonu.import.Found) -> zonu.Book {
     let old = mine()
     let b = old.clone()
     let n = f.todos()
-    let undo = zonu.import.merge(mut b, move f)
+    let undo = zonu.import.merge(mut b, [move f])
     assert holds(b, old) && !undo.is_empty()
     assert b.todos.len() + b.templates.todos.len() == old.todos.len() + old.templates.todos.len() + n
     assert (try std.json.decode<zonu.Book>(std.json.encode(b))).ok() == .Some(b.clone())
@@ -96,7 +96,7 @@ test "an import only adds, leads nowhere else and can be taken back" {
 
 test "taking an import back keeps what was put there since" {
     let b = mine()
-    let undo = zonu.import.merge(mut b, read("Trip.txt", "- Pack\n- Book the train")?)
+    let undo = zonu.import.merge(mut b, [read("Trip.txt", "- Pack\n- Book the train")?])
     let trip = list(b, "Trip")
     b.add(zonu.Todo { id: 0, list: trip, title: "Written since" })
     let _ = b.move_all_to_list([todo(b, "Milk").id], trip)
@@ -168,6 +168,7 @@ test "a to-do beside its project goes into it" {
 test "JSON that isn't what it should be is refused as a whole" {
     let good = r#"{"type": "to-do", "attributes": {"title": "Fine"}}"#
     for bad in [
+        r#"{"type":"to-do","attributes":{"title":"first","title":"second"}}"#
         r#"{"type": "to-do"}"#, r#"{"type": "to-do", "attributes": []}"#, r#"{"attributes": {"title": "x"}}"#, "7", "null", "[]"
         r#"{"type": "to-do", "attributes": {"title": 7}}"#, r#"{"type": "to-do", "attributes": {"title": "x", "completed": "yes"}}"#
         r#"{"type": "to-do", "attributes": {"title": "x", "tags": "home"}}"#, r#"{"type": "to-do", "attributes": {"title": "x", "tags": [1]}}"#
@@ -211,15 +212,67 @@ test "a file of Zonu that is damaged, newer or numbered to the end is refused" {
     assert refused("a.json", "{\"lists\":[{\"id\":1,\"name\":\"Inbox\"}],\"todos\":[]}") == .Some(.Empty)
 }
 
-test "settings, Trash and what a later Zonu wrote stay behind" {
-    let from = mine()
-    from.prefs.sound = false
-    from.prefs.scene = 3
-    from.calendars = ["secret"]
-    from.trash.todos.push(zonu.TrashedTodo { at: NOW, todo: zonu.Todo { id: from.fresh_id(), list: 1, title: "Gone" } })
-    from.today = [from.todos[0].id]
-    let b = taken(read("a.json", std.json.encode(from))?)
-    assert b.calendars.is_empty() && b.today.is_empty() && b.trash.todos.is_empty() && b.prefs == mine().prefs
+test "native import keeps the whole project graph, repeats and Trash, also on a second import" {
+    let from = zonu.keep_tests.full()
+    from.folders[0].open = false
+    from.templates.todos[0].trashed = .Some(100)
+    from.trash.todos[0].todo.list = from.trash.lists[0].it.list.id
+    from.trash.todos[0].todo.heading = .Some(from.trash.lists[0].it.headings[0].id)
+    from.todos[1].repeat = .Some(zonu.Repeat { every: .Month })
+    from.todos[1].rule = .Some(zonu.Rule { sets: .Start })
+    let h = zonu.import.Here { lang: .En, now: zonu.dates.Now { minute: 21000 * 1440 } }
+    let bytes = std.bytes.of_str(std.json.encode(from))
+    let f = zonu.import.read("Zonu.json", bytes, h)?
+    assert f.book == from
+    let b = mine()
+    let old = b.clone()
+    let first = zonu.import.merge(mut b, [f.clone()])
+    let flat = b.lists[b.list_ix(list(b, "New flat")) ?? 99].clone()
+    let t = todo(b, "Hallway")
+    let area = b.folders[1].clone()
+    assert !area.open && tags(b, area.tags) == ["home"] && tags(b, flat.tags) == ["home", "kitchen"]
+    assert b.tags[2].parent == .Some(b.tags[1].id) && b.tags[2].key == "k"
+    assert t.list == flat.id && t.when == from.todos[0].when && t.rule == from.todos[0].rule
+    assert t.heading == .Some(b.headings[1].id) && b.headings[2].archived == from.headings[1].archived
+    assert t.steps[0].canceled.is_some() && t.canceled.is_some() && t.fresh.is_some()
+    assert t.template == .Some(b.templates.todos[1].todo.id) && b.templates.todos[1].trashed == .Some(100)
+    let later = todo(b, "One day")
+    assert later.when == .Some(.Someday) && later.rule == from.todos[1].rule
+    assert b.lists[b.list_ix(later.list) ?? 99].folder == area.id && b.today == [later.id, flat.id, t.id]
+    let project = b.templates.lists[0].it.clone()
+    assert flat.template == .Some(project.list.id) && project.list.rule == from.templates.lists[0].it.list.rule
+    assert project.todos[0].list == project.list.id && project.todos[0].heading == .Some(project.headings[0].id)
+    let gone = b.trash.lists[0].it.clone()
+    assert b.trash.todos[0].todo.list == gone.list.id && b.trash.todos[0].todo.heading == .Some(gone.headings[0].id)
+    assert gone.todos[0].heading == .Some(gone.headings[0].id) && tags(b, gone.todos[0].tags) == ["kitchen"]
+    assert b.calendars == old.calendars && b.reminders == old.reminders && b.prefs == old.prefs && b.logged == old.logged
+    assert zonu.store.parse(std.json.encode(b)) == .Some(b.clone())
+    let once = b.clone()
+    let second = zonu.import.merge(mut b, [move f])
+    assert b.tags == once.tags && b.trash.lists.len() == 2 && b.templates.lists.len() == 2
+    assert b.lists.filter({ x => x.folder == 0 && x.loose.is_some() }).len() == 1
+    assert b.trash.todos[1].todo.list == b.trash.lists[1].it.list.id && b.trash.todos[1].todo.list != gone.list.id
+    b.restore(move second)
+    b.next_id = once.next_id
+    assert b == once
+    b.restore(move first)
+    b.next_id = old.next_id
+    assert b == old
+}
+
+test "a Trash-only file keeps deleted items separate and checks their values" {
+    let from = zonu.Book.new()
+    let t = zonu.Todo { id: 2, list: 0, title: "Gone", due: .Some(std.i64.MAX), files: [zonu.File { id: 3, name: "x", path: "-rf" }] }
+    from.trash.todos.push(zonu.TrashedTodo { at: NOW, todo: move t })
+    let b = mine()
+    let old = b.clone()
+    let undo = zonu.import.merge(mut b, [read("a.json", std.json.encode(from))?])
+    assert b.todos == old.todos && b.trash.todos.len() == 1
+    let x = b.trash.todos[0].todo.clone()
+    assert x.list == 0 && x.due.is_none() && x.files.is_empty()
+    b.restore(move undo)
+    b.next_id = old.next_id
+    assert b == old
 }
 
 // ---- Tables ----
@@ -424,7 +477,7 @@ test "no file cut short or changed anywhere stops Zonu or touches what is there"
             }
             if (try zonu.import.read(name, bytes, here())) is .Ok(f) {
                 let b = old.clone()
-                let undo = zonu.import.merge(mut b, f.clone())
+                let undo = zonu.import.merge(mut b, [f.clone()])
                 assert holds(b, old)
                 b.restore(move undo)
                 b.next_id = old.next_id
