@@ -161,8 +161,8 @@ Editing a to-do, including changing its reminder time, counts as new work.
 The time shown is the local time when the copy was made.
 
 Zonu looks for changes after the window opens and as you work. A separate thread reads the last saved file.
-It makes at most one automatic copy an hour, skips unchanged or empty books and keeps up to twelve.
-When space is needed it saves the newest copy on each of the last seven days with backups and replaces the
+It makes at most one automatic copy an hour, skips unchanged or empty books and keeps up to sixteen.
+When space is needed it saves the newest copy on each of the last ten days with backups and replaces the
 oldest of the rest. It skips slots it can’t read. It keeps up to two more copies from just before restores. Empty lists of to-dos have two
 separate restore slots so they never push out a populated book.
 
@@ -195,9 +195,38 @@ middle of it is safe. A new folder still starts with examples.
 To try a repair by hand, quit Zonu and work on a **copy** of the damaged file. Try the repaired
 one as `zonu.json` in a [scratch folder](testing.md#a-scratch-folder) before using it.
 
+## Import and export
+
+**File → Export…** writes a complete copy of `zonu.json` or a Markdown document for reading elsewhere.
+Markdown covers the current lists, including completed to-dos. Only JSON keeps the Trash, templates and repeat rules.
+Attached files aren't in either format, only where they are. Zonu refuses to export into either app's data folder.
+
+**File → Import…** takes one or more files, says what is in them and asks. Then it adds that to what is there. Undo takes it
+out again. The kind of file goes by its ending:
+
+| File | What becomes what |
+| --- | --- |
+| `.json` from Zonu | Projects, areas, tags, headings, to-dos, repeat rules, templates and Trash. Imported Today entries keep their order after yours. Settings, calendar and Reminders choices, Logbook and Today cutoffs and unknown fields stay out of the import |
+| `.json` in the [format of Things](https://culturedcode.com/things/support/articles/2803573/) | Projects, areas, headings, to-dos with checklists, notes, tags, start, deadline, reminder, and when they were made and finished. Things writes no such file itself, but scripts can. Its database isn't read, because its layout isn't documented |
+| `.csv` in the [format of Todoist](https://www.todoist.com/help/articles/format-a-csv-file-to-import-into-todoist) | A list named after the file, with sections as headings and labels as tags. A date becomes the start; a repeating one the deadline, since only that repeats. Priority 1 gets a star, the others are left out. A subtask with a date, note or label of its own becomes a to-do |
+| Other `.csv` and `.tsv` | The names in the first line decide: title, notes, due date, start date, list, folder, section, tags, completed, created and starred, in English or German. The time of a due date becomes a reminder. Zonu names the columns it leaves out |
+| `.txt` and `.md` | A to-do on each line. What follows a tab is the note, `# ` starts a list, `## ` a heading. Boxes, subtasks and `>` are as in pasted text, but words like "tomorrow" stay in the title |
+
+- Importing the same file again adds another copy of its projects and to-dos. Undo removes just that import.
+  Tags of the same name, the Inbox and the list for unfiled to-dos outside any area are shared.
+- A date Zonu can't read for certain, such as 3/4/2027, goes into the note as it was written. So does a state it doesn't know.
+- A time with a zone is turned into what the clock here showed, or will show, at that moment. Files may name days from 1900 to 2199.
+- A reminder from the past doesn't ring.
+- The entire selection must fit within 32 MiB, 50,000 to-dos and subtasks, 50,000 comments and file references, and 2,000
+  each of lists, areas, headings and tags. These counts include the Trash and templates. A table can have up to 500 columns
+  and a to-do up to 500 tags. If any file is damaged or exceeds a limit, nothing is imported.
+- Export has no such size limits. To move a complete book, including settings, follow the instructions at the top of this page.
+- The readers are in `core/import*.blood`. Each builds a book of its own, `finish` limits every value to what Zonu itself could
+  have written, and only then does `merge` add it, all with new numbers.
+
 ## Out and in as text
 
-There is no import or export of files. Text does both. ⌘C outside a text field (also ⇧⌘C with Classic) copies the picked to-dos, or the whole
+⌘C outside a text field (also ⇧⌘C with Classic) copies the picked to-dos, or the whole
 page if none are picked:
 
 ```text

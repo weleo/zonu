@@ -1,0 +1,275 @@
+/// JSON files: those of Zonu itself, and the format that Things describes for adding to-dos to it
+/// (https://culturedcode.com/things/support/articles/2803573/). Things has no export of its own; scripts write this one.
+namespace zonu.import
+
+/// How deep things may be nested. Zonu's file goes to 8, a project in the other one to 7.
+const DEEPEST: u64 = 24
+
+fn json(all: str, here: Here) -> Found fails { Refusal } {
+    let options = std.json.ParseOptions { max_depth: DEEPEST, surrogates: .Reject }
+    let doc = std.json.Doc.parse_with(all, options) catch { e => fail .Broken { line: line_at(all, e.at) } }
+    let root = doc.root()
+    if root.is_array() { return things(root, here)? }
+    if !root.is_object() || root.get("lists") is .None || root.get("todos") is .None { fail .Unknown }
+    ours(all, root)?
+}
+
+priv fn line_at(all: str, at: u64) -> u64 {
+    let n: u64 = 1
+    for i in 0..std.num.min(at, all.len()) { if all.byte(i) == '\n' { n += 1 } }
+    n
+}
+
+/// Decode strictly. The repair path is for opening an existing book, never for an import.
+priv fn ours(all: str, root: std.json.DocNode) -> Found fails { Refusal } {
+    if root.get("version") is .Some(v) && v.as_u64() != .Some(1) { fail if (v.as_u64() ?? 0) > 1 { Refusal.Newer } else { Refusal.Broken { line: 0 } } }
+    limits(root)?
+    let book = std.json.decode<zonu.Book>(all) catch { e => fail .Broken { line: line_at(all, e.at) } }
+    Found { kind: .Zonu, book: move book }
+}
+
+// ---- Things ----
+
+/// A value of that name, or nothing if it is missing or null. Any other kind of value is an error.
+priv fn string(n: std.json.DocNode, key: str) -> Option<str> fails { Refusal } {
+    let .Some(v) = n.get(key) else { return .None }
+    if v.is_null() { return .None }
+    let .Some(s) = v.as_str() else { fail .Broken { line: 0 } }
+    .Some(s.clone())
+}
+
+priv fn flag(n: std.json.DocNode, key: str) -> bool fails { Refusal } {
+    let .Some(v) = n.get(key) else { return false }
+    if v.is_null() { return false }
+    let .Some(on) = v.as_bool() else { fail .Broken { line: 0 } }
+    on
+}
+
+/// The list of that name.
+priv fn parts(n: std.json.DocNode, key: str) -> Option<std.json.DocNode> from { n } fails { Refusal } {
+    let .Some(v) = n.get(key) else { return .None }
+    if v.is_null() { return .None }
+    if !v.is_array() { fail .Broken { line: 0 } }
+    .Some(v)
+}
+
+/// Doc.get takes the last value. Two titles or two sets of items would silently lose the first.
+priv fn unambiguous(n: std.json.DocNode) fails { Refusal } {
+    if !n.is_object() { fail .Broken { line: 0 } }
+    if n.len() > MOST_COLUMNS { fail .Many }
+    let seen = Set.new<str>()
+    let fields = n.fields()
+    while fields.next(n) is .Some(field) {
+        if !seen.insert(field.key_str()) { fail .Broken { line: 0 } }
+    }
+}
+
+/// What kind of thing this is, and what is said about it.
+priv fn thing(n: std.json.DocNode) -> (str, std.json.DocNode) from { n } fails { Refusal } {
+    unambiguous(n)?
+    // Changing what is there already needs the numbers of another app.
+    if (string(n, "operation")? ?? "create") != "create" { fail .Unknown }
+    let .Some(kind) = string(n, "type")? else { fail .Unknown }
+    let .Some(about) = n.get("attributes") else { fail .Broken { line: 0 } }
+    unambiguous(about)?
+    (move kind, about)
+}
+
+priv fn things(root: std.json.DocNode, here: Here) -> Found fails { Refusal } {
+    let f = Found { kind: .Things, book: zonu.Book.new() }
+    let names = Names.new()
+    // To-dos beside the projects may name one of them, so those come first.
+    let first = root.elems()
+    while first.next(root) is .Some(n) {
+        let (kind, x) = thing(n)?
+        match kind {
+            "project" => project(mut f, mut names, x, here)?
+            "to-do" => {}
+            _ => fail .Unknown
+        }
+    }
+    let it = root.elems()
+    while it.next(root) is .Some(n) {
+        let (kind, x) = thing(n)?
+        match kind {
+            "to-do" => {
+                let folder = names.folder(mut f.book, string(x, "area")? ?? "")?
+                let list = names.list(mut f.book, string(x, "list")? ?? "", folder)?
+                let heading = names.heading(mut f.book, list, string(x, "heading")? ?? "")?
+                todo(mut f, mut names, x, list, heading, here)?
+            }
+            _ => {}
+        }
+    }
+    // To-dos may come after their project. Only now do we know which projects and headings can be closed.
+    let open = Set.new<u64>()
+    for t in f.book.todos {
+        if t.is_done() { continue }
+        open.insert(t.list)
+        if t.heading is .Some(h) { open.insert(h) }
+    }
+    for l in mut f.book.lists { if open.contains(l.id) { l.set_state(.Open) } }
+    for h in mut f.book.headings { if open.contains(h.id) { h.archived = .None } }
+    f
+}
+
+priv fn project(mut f: Found, mut names: Names, x: std.json.DocNode, here: Here) fails { Refusal } {
+    let folder = names.folder(mut f.book, string(x, "area")? ?? "")?
+    // Two projects with one name are two projects.
+    let id = add_list(mut f.book, string(x, "title")? ?? "", folder)?
+    names.found(f.book.lists[f.book.lists.len() - 1])
+    let note = string(x, "notes")? ?? ""
+    let (when, remind) = start(mut f, string(x, "when")?, mut note, here)
+    let due = deadline(mut f, string(x, "deadline")?, mut note, here)
+    let tags = labels(mut f, mut names, x)?
+    let state = ending(x, here)?
+    let created = instant(string(x, "creation-date")?, here)
+
+    let under: Option<u64> = .None
+    if parts(x, "items")? is .Some(items) {
+        let it = items.elems()
+        while it.next(items) is .Some(n) {
+            let (kind, y) = thing(n)?
+            match kind {
+                "heading" => {
+                    let title = string(y, "title")? ?? ""
+                    let h = add_heading(mut f.book, id, title)?
+                    under = .Some(h)
+                    // Beside the project, a name refers to the first heading with that name.
+                    let key = "$id/${zonu.share.one_line(title)}"
+                    if !names.headings.contains(key) { names.headings.insert(move key, h) }
+                    if flag(y, "archived")? { f.book.headings[f.book.headings.len() - 1].archived = .Some(here.now.minute) }
+                }
+                "to-do" => todo(mut f, mut names, y, id, under, here)?
+                _ => fail .Unknown
+            }
+        }
+    }
+    let last = f.book.lists.len() - 1
+    let i = f.book.list_ix(id) ?? last
+    let l = f.book.lists[i].clone()
+    l.note = move note
+    l.when = when
+    l.remind = remind
+    l.due = due
+    l.tags = move tags
+    l.created = created
+    l.set_state(state)
+    f.book.lists[i] = move l
+}
+
+priv fn todo(mut f: Found, mut names: Names, x: std.json.DocNode, list: u64, heading: Option<u64>, here: Here) fails { Refusal } {
+    let note = string(x, "notes")? ?? ""
+    let (when, remind) = start(mut f, string(x, "when")?, mut note, here)
+    let due = deadline(mut f, string(x, "deadline")?, mut note, here)
+    let t = zonu.Todo {
+        id: 0, list, heading, when, remind, due, title: string(x, "title")? ?? ""
+        created: instant(string(x, "creation-date")?, here) ?? here.now.minute, tags: labels(mut f, mut names, x)?
+    }
+    t.set_state(ending(x, here)?)
+    if parts(x, "checklist-items")? is .Some(items) {
+        let it = items.elems()
+        while it.next(items) is .Some(n) {
+            let (kind, y) = thing(n)?
+            if kind != "checklist-item" { fail .Unknown }
+            if t.steps.len() >= MOST_TODOS { fail .Many }
+            let canceled = flag(y, "canceled")?
+            let done = flag(y, "completed")? || canceled
+            t.steps.push(zonu.Step { id: f.book.fresh_id(), title: string(y, "title")? ?? "", done, canceled: if canceled { .Some(.Yes) } else { .None } })
+        }
+    }
+    t.note = move note
+    let _ = add(mut f.book, move t)?
+}
+
+priv fn labels(mut f: Found, mut names: Names, x: std.json.DocNode) -> Vec<u64> fails { Refusal } {
+    let out: Vec<u64> = []
+    if parts(x, "tags")? is .Some(given) {
+        let it = given.elems()
+        while it.next(given) is .Some(n) {
+            let .Some(s) = n.as_str() else { fail .Broken { line: 0 } }
+            if names.tag(mut f.book, s)? is .Some(id) && !out.contains(id) {
+                if out.len() >= MOST_COLUMNS { fail .Many }
+                out.push(id)
+            }
+        }
+    }
+    out
+}
+
+priv fn ending(x: std.json.DocNode, here: Here) -> zonu.State fails { Refusal } {
+    let at = instant(string(x, "completion-date")?, here) ?? here.now.minute
+    let done = flag(x, "completed")?
+    if flag(x, "canceled")? { .Canceled { at } } else if done { .Done { at } } else { .Open }
+}
+
+/// A local minute from a moment such as "2026-03-10T14:30:00Z".
+priv fn instant(words: Option<str>, here: Here) -> Option<i64> {
+    let .Some(s) = words else { return .None }
+    let (day, minute) = moment(s, here)?
+    .Some(minute ?? day * 1440)
+}
+
+/// When something is to be started, and the reminder that belongs to it.
+priv fn start(mut f: Found, words: Option<str>, mut note: str, here: Here) -> (Option<zonu.When>, Option<i64>) {
+    let .Some(s) = words else { return (.None, .None) }
+    let today = here.now.today()
+    match std.text.lower(s.trim()) {
+        "" => return (.None, .None)
+        "anytime" => return (.Some(.Anytime), .None)
+        "someday" => return (.Some(.Someday), .None)
+        "today" => return (.Some(.Day { day: today }), .None)
+        "evening" | "tonight" => return (.Some(.Day { day: today, evening: true }), .None)
+        "tomorrow" => return (.Some(.Day { day: today + 1 }), .None)
+        _ => {}
+    }
+    if day_and_time(s, here) is .Some((day, at)) { return (.Some(.Day { day }), at) }
+    f.unread += 1
+    also(mut note, here.lang.import_when(s))
+    (.None, .None)
+}
+
+priv fn deadline(mut f: Found, words: Option<str>, mut note: str, here: Here) -> Option<i64> {
+    let .Some(s) = words else { return .None }
+    if s.trim().is_empty() { return .None }
+    let today = here.now.today()
+    match std.text.lower(s.trim()) {
+        "today" => return .Some(today)
+        "tomorrow" => return .Some(today + 1)
+        _ => {}
+    }
+    if day_and_time(s, here) is .Some((day, _)) { return .Some(day) }
+    f.unread += 1
+    also(mut note, here.lang.import_due(s))
+    .None
+}
+
+/// "2026-02-25", "2026-02-25@14:00", "today@9:30PM", or words as in the add bar.
+priv fn day_and_time(s: str, here: Here) -> Option<(i64, Option<i64>)> {
+    if (try std.text.rfind(s, "@")).ok() is .Some(i) {
+        let at = time(s[i + 1..s.len()].trim())?
+        let today = here.now.today()
+        let day = match std.text.lower(s[0..i].trim()) {
+            "today" => today
+            "tomorrow" => today + 1
+            _ => day_and_time_words(s[0..i], here)?.0
+        }
+        return .Some((day, .Some(day * 1440 + at)))
+    }
+    day_and_time_words(s, here)
+}
+
+fn day_and_time_words(s: str, here: Here) -> Option<(i64, Option<i64>)> {
+    if moment(s, here) is .Some(found) { return .Some(found) }
+    let p = spoken(s, here)?
+    if p.repeat is .Some(_) { return .None }
+    .Some((p.due?, p.remind))
+}
+
+/// Words that the add bar takes for a date from the first to the last.
+fn spoken(s: str, here: Here) -> Option<zonu.quick.Parsed> {
+    if s.len() > 100 { return .None }
+    let p = zonu.quick.parse("x ${s.trim()}", here.now)
+    if p.title != "x" || p.due is .None { return .None }
+    .Some(move p)
+}
