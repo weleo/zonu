@@ -51,3 +51,95 @@ test "script saves before replying and preserves drafts, data and IDs on failure
         assert !blocked.changed && blocked.error != 0 && std.json.encode(a.book) == saved_project && budget.times.len() == 5
     }
 }
+
+fn past(mut a: zonu.App, act: zonu.PastAct) { zonu.app_tests.tell(mut a, .Past { act }) }
+
+test "every script command is one step that goes back and forth, among those of the window, and nothing is lost" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("zonu-script-undo")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let path = tmp.path()
+        let home = zonu.store.Home.enter(.Stable, path)?
+        defer zonu.store.Home.leave(move home)
+        let a = zonu.App { book: zonu.keep_tests.full(), window: true }
+        let r = ui.app.Runner.open_headless<zonu.host.Win, zonu.Msg>()
+        defer r.close()
+        let budget = zonu.link.Budget {}
+        let hers = a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Written in the window" })
+        let plain = a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Order seeds", note: "Red beans" })
+        let id = "$plain"
+        let commands = [
+            r#"{"verb":"make","kind":"todo","fields":{"name":"Water the roses","notes":"twice","tagNames":"Garden, Summer"}}"#
+            "{\"verb\":\"set\",\"path\":[{\"kind\":\"todo\",\"form\":\"id\",\"key\":\"$id\"}],\"property\":\"properties\",\"fields\":{\"name\":\"Order bulbs\",\"notes\":\"\",\"starred\":\"true\"}}"
+            "{\"verb\":\"complete\",\"path\":[{\"kind\":\"todo\",\"form\":\"id\",\"key\":\"$id\"}]}"
+            "{\"verb\":\"delete\",\"path\":[{\"kind\":\"todo\",\"form\":\"id\",\"key\":\"$id\"}]}"
+            "{\"verb\":\"restore\",\"path\":[{\"kind\":\"todo\",\"form\":\"id\",\"key\":\"trash:$id\"}]}"
+            r#"{"verb":"make","kind":"project","fields":{"name":"Balcony","notes":"South side"}}"#
+            r#"{"verb":"log"}"#
+        ]
+        let books: Vec<zonu.Book> = [a.book.clone()]
+        for i in 0..commands.len {
+            // Something from the window in between. Its toast offers to take that back, which doesn't hold up the script.
+            zonu.app_tests.tell(mut a, if i == 2 { .Delete { id: hers } } else { .Star { id: a.book.todos[0].id } })
+            books.push(a.book.clone())
+            a.dirty = false
+            let out = run(mut r, mut a, home, mut budget, commands[i], true)
+            assert out.changed && out.error == 0
+            assert a.toast.is_none() || i != 2
+            assert a.lang.past(false, a.past.next(false)) == "Undo Script Command"
+            books.push(a.book.clone())
+        }
+        let last = books.len() - 1
+        assert last == 14
+        for _ in 0..2u64 {
+            for k in 1..=last {
+                past(mut a, .Back)
+                assert a.book.same(books[last - k]) && a.dirty
+                // It survives being saved and read again, wherever one stops.
+                assert zonu.store.parse(std.json.encode(a.book)) is .Some(b) && b.same(a.book)
+            }
+            assert !a.can_undo()
+            for k in 1..=last {
+                past(mut a, .On)
+                assert a.book.same(books[k])
+            }
+            assert !a.can_redo()
+        }
+    }
+}
+
+test "Trash gives back what a script deleted, also after undo and redo" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("zonu-script-trash")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let path = tmp.path()
+        let home = zonu.store.Home.enter(.Stable, path)?
+        defer zonu.store.Home.leave(move home)
+        let a = zonu.App { book: zonu.Book.new() }
+        let r = ui.app.Runner.open_headless<zonu.host.Win, zonu.Msg>()
+        defer r.close()
+        let budget = zonu.link.Budget {}
+        let garden = a.book.add_list("Garden")
+        let h = a.book.fresh_id()
+        a.book.headings.push(zonu.Heading { id: h, list: garden, title: "Order" })
+        let seeds = a.book.add(zonu.Todo { id: 0, list: garden, title: "Seeds", note: "Red", heading: .Some(h) })
+        let whole = a.book.clone()
+        let drop = r#"{"verb":"delete","path":[{"kind":"project","form":"first"}]}"#
+        let back = r#"{"verb":"restore","path":[{"kind":"list","form":"id","key":"trash"},{"kind":"project","form":"first"}]}"#
+        assert run(mut r, mut a, home, mut budget, drop, true).changed && a.book.todos.is_empty()
+        let gone = a.book.clone()
+        past(mut a, .Back)
+        // Back where it was, and no longer in Trash as well.
+        assert a.book.same(whole) && a.book.trash.lists.is_empty()
+        a.dirty = false
+        assert run(mut r, mut a, home, mut budget, back, true).error != 0 && a.can_redo()
+        past(mut a, .On)
+        assert a.book.same(gone) && a.book.trash.lists[0].it.todos[0].id == seeds
+        a.dirty = false
+        assert run(mut r, mut a, home, mut budget, back, true).changed && a.book.same(whole)
+        past(mut a, .Back)
+        assert a.book.same(gone)
+        past(mut a, .Back)
+        assert a.book.same(whole) && !a.can_undo()
+    }
+}
