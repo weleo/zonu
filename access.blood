@@ -1,0 +1,168 @@
+/// AppKit asks for a window's children or queues an action. Only the main loop
+/// ever reads or changes the book. AppKit gets an immutable snapshot between turns.
+namespace zonu.access
+
+pub extern service Mac {
+    fn attach(handle: u64) = "zonu_ax_attach"
+    fn asked() -> bool = "zonu_ax_asked"
+    fn forget() = "zonu_ax_forget"
+    fn wanted(handle: u64) -> bool = "zonu_ax_wanted"
+    fn action(handle: u64, mut action: u8) -> u64 = "zonu_ax_action"
+    fn ring(handle: u64, x: f32, y: f32, w: f32, h: f32, width: f32, edge: f32, radius: f32) = "zonu_ax_ring"
+    fn show(handle: u64, nodes: [ui.engine.A11yNode], bytes: [u8], focus: u64, start: u64, end: u64, stops: [zonu.note.AXStop], line_height: f32) = "zonu_ax_show"
+}
+
+@derive(Copy)
+struct Surface {
+    ring: ui.Rect = ui.Rect.zero()
+    shown: Option<u64> = .None
+}
+
+pub struct Windows {
+    priv main: Surface = Surface {}
+    priv quick: Surface = Surface {}
+    priv settings: Surface = Surface {}
+}
+
+pub fn Windows.new() -> Windows { Windows {} }
+
+pub fn Windows.presented(mut s: Windows, mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, a: zonu.App) needs { Mac, ui.WindowHost } {
+    s.main.refresh(mut r, a, .Main)
+    if a.bar.up is .Some(_) { s.quick.refresh(mut r, a, .Quick) } else { s.quick = Surface {} }
+    if a.settings { s.settings.refresh(mut r, a, .Settings) } else { s.settings = Surface {} }
+}
+
+/// After a restore an id can belong to another to-do. Drop what was asked of the old ones, and publish
+/// nothing until the restored ones are drawn.
+pub fn Windows.forget(mut s: Windows, mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>) needs { Mac, ui.WindowHost } {
+    Mac.forget()
+    s.main.skip(mut r, .Main)
+    s.quick.skip(mut r, .Quick)
+    s.settings.skip(mut r, .Settings)
+}
+
+priv fn Surface.skip(mut s: Surface, mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, win: zonu.host.Win) needs { ui.WindowHost } {
+    let .Some(slot) = r.find_slot(win) else { return }
+    let .Some(live) = r.take_slot(slot) else { return }
+    s.shown = .Some(live.session.scene.shown_ns)
+    r.restore_slot(slot, move live)
+}
+
+priv fn Surface.refresh(mut s: Surface, mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, a: zonu.App, win: zonu.host.Win) needs { Mac, ui.WindowHost } {
+    let .Some(slot) = r.find_slot(win) else { return }
+    let .Some(live) = r.take_slot(slot) else { return }
+    let handle = live.sh.host_handle()
+    let box = focus_box(live.session.scene)
+    if box != s.ring {
+        s.ring = box
+        Mac.ring(handle, box.x, box.y, box.w, box.h, zonu.look.RING_W, zonu.look.RING_EDGE, zonu.look.RING_R)
+    }
+    if a.ax && Mac.wanted(handle) {
+        let now = live.session.scene.shown_ns
+        if s.shown != .Some(now) && (s.shown is .None || !in_motion(live.session.scene)) {
+            s.shown = .Some(now)
+            present(a, win, handle, mut live.session.scene)
+        }
+    }
+    r.restore_slot(slot, move live)
+}
+
+/// Defer intermediate frames of slides and spring animations. A changing
+/// scroll position remains navigable, including during continuous wheel input.
+pub fn in_motion(w: ui.Scene<zonu.Msg>) -> bool {
+    !w.slab.shown.scrolling && (w.slab.shown.moving || w.slab.v.springs.moving || w.draft.springs.moving) && w.wants_frame_now()
+}
+
+pub fn turn(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App) needs { Mac, ui.WindowHost } {
+    if !a.ax && Mac.asked() {
+        a.ax = true
+        r.invalidate_all()
+        r.wake_now()
+        return
+    }
+    if !a.ax && a.cycle is .None { return }
+    dispatch(mut r, mut a, .Main)
+    if a.bar.up is .Some(_) { dispatch(mut r, mut a, .Quick) }
+    if a.settings { dispatch(mut r, mut a, .Settings) }
+    if !a.speech.is_empty() {
+        let text = std.mem.take(mut a.speech)
+        let _ = r.with_window(if a.bar.up is .Some(_) { .Quick } else { .Main }) { mut w => let _ = w.a11y_announce(text, true) }
+    }
+}
+
+priv fn dispatch(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, win: zonu.host.Win) needs { Mac, ui.WindowHost } {
+    let .Some(slot) = r.find_slot(win) else { return }
+    let .Some(live) = r.take_slot(slot) else { return }
+    let handle = live.sh.host_handle()
+    let jump = ui.NO_KEY
+    if win is .Main && a.cycle is .Some(back) {
+        a.cycle = .None
+        jump = area(a, live.session.scene, back)
+    }
+    let acted = false
+    if a.ax && Mac.wanted(handle) {
+        let action = 0u8
+        let id = ui.Id { bits: Mac.action(handle, mut action) }
+        if !id.is_none() {
+            route(mut live.session.scene, mut a, win, id, match action { 1 => .Press, 2 => .Menu, _ => .Focus })
+            acted = true
+        }
+    }
+    r.restore_slot(slot, move live)
+    if acted { r.invalidate_all(); r.wake_now() }
+    if !jump.is_none() {
+        let _ = r.send(mut a, win, .Focus { id: jump }, { mut a, move m, mut c => a.update(move m, mut c) })
+    }
+}
+
+pub fn focus_box(w: ui.Scene<zonu.Msg>) -> ui.Rect {
+    // Search has a round border of its own. Quick Add opens with a caret.
+    if w.eph.pointer_focus || !w.focus_visible() { return ui.Rect.zero() }
+    if w.focused() == zonu.search_field() || w.focused() == zonu.bar_field() { return ui.Rect.zero() }
+    let .Some(rect) = w.rect_of(w.focused()) else { return ui.Rect.zero() }
+    let .Some(i) = w.slab.v.decl.find(w.focused()) else { return ui.Rect.zero() }
+    let clip = w.slab.shown.clip[i.to_u64()]
+    if ui.engine.is_no_clip(clip) { rect } else { ui.engine.clip_to(clip, rect) }
+}
+
+@derive(Copy)
+pub enum Action { Focus, Press, Menu }
+
+/// The same inputs the toolkit uses for native focus and press. A field only needs focus.
+pub fn route(mut w: ui.Scene<zonu.Msg>, mut a: zonu.App, win: zonu.host.Win, id: ui.Id, action: Action) {
+    for activate in [false, true] {
+        if activate && action is .Focus { break }
+        let event: ui.Input = if !activate { .Focus { id } }
+            else if action is .Menu { .Key { key: .Enter, mods: ui.Mods { ctrl: true } } }
+            else { .Activate { id } }
+        w.input_with(mut a, event, { a, mut v =>
+            match win {
+                .Main => { zonu.draw(a, mut v); zonu.quick_view.hotkey(mut v) }
+                .Settings => zonu.settings_view.draw(a, mut v)
+                .Quick => zonu.quick_view.draw(a, mut v)
+            }
+        }, { mut a, move m, move c =>
+            let cmds = move c
+            a.update(move m, mut cmds)
+            cmds
+        })
+    }
+}
+
+pub fn sync(mut w: ui.Scene<zonu.Msg>) {
+    let old = w.a11y.swap_defer_sync(false)
+    w.a11y.begin()
+    w.a11y.sync(w.slab.v.decl, w.slab.shown, w.eph, true)
+    let _ = w.a11y.swap_defer_sync(old)
+}
+
+fn present(a: zonu.App, win: zonu.host.Win, handle: u64, mut w: ui.Scene<zonu.Msg>) needs { Mac } {
+    sync(mut w)
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let gone: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = w.a11y.pack_full(mut nodes, mut gone, mut bytes)
+    let (start, end) = a.note.span()
+    let stops = if win is .Main && a.open != 0 { zonu.note.stops(a, mut w) } else { [] }
+    Mac.show(handle, controls(a, win, nodes), bytes, w.focused().bits, start, end, stops, zonu.note.LINE_H)
+}

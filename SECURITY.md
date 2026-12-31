@@ -19,17 +19,21 @@ advisory and the changelog, unless you would rather not be. Zonu is made by one 
 ## Supported versions
 
 Fixes go into the next release. Supported are the newest stable Zonu on [its website](https://zo.nu) and, once there are nightlies,
-the newest Zonu Nightly. A version with a problem can be withdrawn: the download then leads to the one before. Neither app updates itself or
-looks for updates.
+the newest Zonu Nightly. A version with a problem can be withdrawn: the download then leads to the one before. Zonu 0.2.0 needs a manual download.
+A build with automatic updates rejects downgrades. A fix for a withdrawn build has to have a higher build number.
 
 ## What Zonu touches
 
 This may help to judge what matters:
 
-- Zonu has no network client and no account. It opens links in your browser and mails in your mail app, and only when you ask it to.
+- Zonu has no account. It opens links in your browser and mails in your mail app when you ask.
+- Version 0.2.0 and builds without Developer ID make no update requests. Where **Update automatically** is present in
+  Settings → General, it is on by default. Turning it off leaves only manual checks and downloads. HTTPS requests to zo.nu
+  reveal the IP address, time, channel and requested file. They carry no to-dos, cookies or device identifiers.
+  See [the update protocol and its limits](docs/updates.md), including the window for withdrawals.
 - It keeps your to-dos in a file that is not encrypted, `~/Library/Application Support/Zonu/zonu.json`
   (Zonu Nightly: `Zonu Nightly/zonu.json` beside it). Any program that runs
   as you can read it. That is known and not a vulnerability of its own.
 - Input that Zonu didn't write: that file, pasted text, dropped files, pictures of which it makes previews, and links in notes
   and comments.
-- The disk image is not notarised, so macOS can't check who made it. Compare the checksum on the website.
+- The 0.2.0 disk image is not notarised, so macOS can't check who made it. Compare the checksum on the website.

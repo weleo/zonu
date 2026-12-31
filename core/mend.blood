@@ -1,0 +1,57 @@
+/// Repair ids before the sidebar orders lists or undo looks up a to-do by id.
+namespace zonu
+
+/// New numbers start above every stored id, including those of subtasks and files.
+/// Leave exhaustion for the loader to quarantine.
+priv fn claim(id: u64, mut used: Set<u64>, mut next: u64) -> u64 {
+    if id != 0 && used.insert(id) { return id }
+    let fresh = next
+    if next < std.u64.MAX { next += 1 }
+    fresh
+}
+
+fn Book.mend_ids(mut b: zonu.Book) {
+    let first_fresh = b.next_id
+    let used = Set.with_capacity<u64>(b.lists.len() + b.folders.len() + b.todos.len())
+    // Keep the first list or folder with each number as the home of its contents.
+    // A list and a folder can share a damaged number, but their references are distinct.
+    let lists = Map.new<u64, u64>()
+    for l in mut b.lists {
+        let old = l.id
+        l.id = claim(old, mut used, mut b.next_id)
+        if !lists.contains(old) { lists.insert(old, l.id) }
+    }
+    let folders = Map.new<u64, u64>()
+    for f in mut b.folders {
+        let old = f.id
+        f.id = claim(old, mut used, mut b.next_id)
+        if !folders.contains(old) { folders.insert(old, f.id) }
+    }
+    for l in mut b.lists {
+        if l.folder != 0 { l.folder = folders.lookup(l.folder) ?? 0 }
+    }
+    // As in Book.lines, a folder takes precedence over a list in the sidebar.
+    b.order = [folders.lookup(id) ?? (lists.lookup(id) ?? 0) for id in b.order]
+    let successors = Map.new<u64, u64>()
+    for t in mut b.todos {
+        t.list = lists.lookup(t.list) ?? INBOX
+        let old = t.id
+        t.id = claim(old, mut used, mut b.next_id)
+        if old != t.id && old != 0 {
+            // A collision with a list or folder still leaves a unique successor.
+            // Two to-dos with this id make it unsafe to retract either of them.
+            let unique = (lists.contains(old) || folders.contains(old)) && !successors.contains(old)
+            successors.insert(old, if unique { t.id } else { 0 })
+        }
+        // A broken link must not pick up a newly assigned id.
+        if t.next >= first_fresh { t.next = 0 }
+        // Repeating to-dos can share children, but not within one occurrence.
+        let children = Set.new<u64>()
+        for s in mut t.steps { s.id = claim(s.id, mut children, mut b.next_id) }
+        for c in mut t.comments { c.id = claim(c.id, mut children, mut b.next_id) }
+        for f in mut t.files { f.id = claim(f.id, mut children, mut b.next_id) }
+    }
+    if !successors.is_empty() {
+        for t in mut b.todos { t.next = successors.lookup(t.next) ?? t.next }
+    }
+}

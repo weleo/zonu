@@ -29,23 +29,23 @@ What has to happen before this repository is public, and what follows. State of 
 | 12 | `CHANGELOG.md` (pull request 7), `releases/README.md` and `releases/releases.json` (pull request 9). `docs/releasing.md` links to them | done | us |
 | 13 | First published speed numbers (pull request 8): README, "Speed", and `docs/benchmarks.md` | waiting | us |
 | 14 | Once those are merged and online: say so in `docs/releasing.md`, `docs/benchmarks.md` and the README, which now call them pending | waiting | us |
-| 15 | Link to the source and the licence on the website, and "open source" there. Prepared and switched off: `REPOSITORY` in `tools/links.blood`, see [seo.md](seo.md). Until then the site can’t be published with a link to the repository or those words | open, right after 20 | us |
+| 15 | [Source and MIT licence](seo.md#public-repository), issue forms and “open source” in the stamped website | done | us |
 | 16 | Zonu 0.2.0 is live at <https://zo.nu>. The old address, <https://ding-gules.vercel.app>, forwards there | done | Leonard |
 | 17 | Notarisation: prepared and switched off, see `releases/README.md`. It needs an Apple Developer ID. Until then the README and the website explain the first start | open | Leonard, then us |
 
 ## On the day, in this order
 
-These are settings on GitHub. None of them has been changed yet.
+The [Zonu repository](https://github.com/weleo/zonu) is public.
 
 | | Step | Status | Who |
 | --- | --- | --- | --- |
 | 18 | Repeat 3, 4 and 10 with the state that goes public | open | us |
-| 19 | Restrict pull requests: Settings → General → Features → the dropdown under "Pull requests" → **Collaborators only** ([GitHub Docs](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/disabling-pull-requests)). Before going public if GitHub offers it by then, otherwise right after | open | Leonard |
-| 20 | Make the repository public: Settings → General → Danger Zone → Change visibility | open | Leonard |
-| 21 | Security contact: Settings → Advanced Security → Private vulnerability reporting → **Enable** ([GitHub Docs](https://docs.github.com/en/code-security/security-advisories/working-with-repository-security-advisories/configuring-private-vulnerability-reporting-for-a-repository)). `SECURITY.md` and the issue forms point there, and lead nowhere without it | open | Leonard |
-| 22 | Secret scanning and push protection: on, same page | open | Leonard |
-| 23 | Actions: Settings → Actions → General. Approval for all outside collaborators, read-only token, actions pinned to a full commit SHA | open | Leonard |
-| 24 | Start the workflow **Check** with a push to `main` and read the result. It has never run: it is skipped while the repository is private | open | us |
+| 19 | Restrict pull requests: Settings → General → Features → the dropdown under "Pull requests" → **Collaborators only** ([GitHub Docs](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/disabling-pull-requests)). Before going public if GitHub offers it by then, otherwise right after | done | Leonard |
+| 20 | Make the repository public | done | Leonard |
+| 21 | Private vulnerability reporting is enabled. `SECURITY.md` and the issue forms link to it. | done | Leonard |
+| 22 | Secret scanning and push protection: on, same page | done | Leonard |
+| 23 | Actions: Settings → Actions → General. Approval for all outside collaborators, read-only token, actions pinned to a full commit SHA | done | Leonard |
+| 24 | Run the **Check** workflow on `main` and read the result | done | us |
 | 25 | Protect `main`: Settings → Rules. Pull request and the check `check` required, no force pushes, no deletion | open | Leonard |
 | 26 | Open the links in the README, the issue forms and the clone command in a private browser window | open | us |
 

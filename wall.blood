@@ -1,0 +1,71 @@
+/// A wallpaper painted straight into a Metal texture, in strips on several cores.
+namespace zonu.wall
+
+pub shareable extern service Metal {
+    fn make(w: u64, h: u64) -> u64 = "zonu_wall_new"
+    fn rows(texture: u64, y: u64, pixels: [u8]) -> u32 = "zonu_wall_rows"
+    fn release(texture: u64) = "zonu_wall_release"
+}
+
+/// Owns one reference until the window takes its own, or this painting is discarded.
+pub linear struct Wall { priv texture: u64 }
+
+pub fn discard(move wall: Wall) needs { Metal } {
+    let Wall { texture } = move wall
+    Metal.release(texture)
+}
+
+/// Metal doesn't promise that several threads may write to one texture at once, even to separate rows. A canvas gets
+/// its strips one after the other, and copying one is short next to painting it.
+layer Hung(texture: u64): zonu.scenes.Canvas needs { Metal } {
+    fn rows(y: u64, pixels: [u8]) -> bool { Metal.rows(texture, y, pixels) != 0 }
+}
+
+/// More cores than this gain little, and the window wants some at the start.
+const CORES: u64 = 8
+
+pub fn paint(scene: u64, w: u64, h: u64) -> Wall needs { Metal, std.tasks.Tasks } {
+    let texture = Metal.make(w, h)
+    if texture == 0 { return Wall { texture: 0 } }
+    let ok = provide { Hung(texture) } { zonu.scenes.strips(scene, w, h, 32, std.num.min(CORES, std.tasks.Tasks.width())) == h }
+    if !ok { Metal.release(texture) }
+    Wall { texture: if ok { texture } else { 0 } }
+}
+
+/// One painting for the main window. Closing the channel leaves the result available.
+pub fn prepare(scene: u64, out: std.sync.Channel<Wall>) needs { Metal, std.tasks.Tasks } {
+    defer out.close()
+    match out.try_send(paint(scene, zonu.host.WALL_W, zonu.host.WALL_H)) {
+        .Ok(_) => ()
+        .Err(.Full { item }) => discard(move item)
+        .Err(.Closed { item }) => discard(move item)
+    }
+}
+
+/// After the first turn we can wait. An empty, closed channel means the first
+/// draw already tried to bind this texture and needs the ordinary upload.
+pub fn painting(early: std.sync.Channel<Wall>, first: bool, initial: u64, scene: u64) -> Wall needs { Metal, std.tasks.Tasks } {
+    if first {
+        let wall = early.recv() ?? Wall { texture: 0 }
+        if scene == initial { return move wall }
+        discard(move wall)
+    }
+    paint(scene, zonu.host.WALL_W, zonu.host.WALL_H)
+}
+
+/// Slot 1 belongs to the wallpaper. Leave any slower fallback upload to the caller.
+pub fn bind(mut w: ui.Window, mut p: zonu.Pictures, move wall: Wall) -> bool needs { Metal, ui.WindowHost, ui.MacUnsafeHost } {
+    defer discard(move wall)
+    if ui.ExternalSlot.new(1) is .Some(slot) {
+        if wall.texture != 0 && w.bind_external(slot, .MetalTexture, wall.texture, false) {
+            w.release_image(p.wall)
+            p.wall = ui.ImageId.external(slot)
+            return true
+        }
+        if p.wall.is_external() {
+            w.clear_external(slot)
+            p.wall = ui.ImageId.none()
+        }
+    }
+    false
+}

@@ -4,11 +4,13 @@
 
 // Once. The panel is made anew each time, so this waits for it to get the keyboard, before it is seen,
 // and for every change of its height, because the shadow follows the shape only when told.
-void zonu_round_bar(void) {
+// `title` is what its window is called.
+void zonu_round_bar(const uint8_t *title, size_t length) {
+    NSString *name_of_bar = [[NSString alloc] initWithBytes:title length:length encoding:NSUTF8StringEncoding];
     for (NSNotificationName name in @[NSWindowDidBecomeKeyNotification, NSWindowDidResizeNotification])
         [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
             NSWindow *bar = note.object;
-            if (![bar isKindOfClass:NSPanel.class] || ![bar.title isEqualToString:@"Quick Add"]) return;
+            if (![bar isKindOfClass:NSPanel.class] || ![bar.title isEqualToString:name_of_bar]) return;
             bar.contentView.layer.cornerRadius = 5;
             bar.contentView.layer.masksToBounds = YES;
             [bar invalidateShadow];

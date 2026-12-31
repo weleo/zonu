@@ -113,6 +113,43 @@ static int keys(void) {
     return 0;
 }
 
+// A frame that draws a picture of this size, onto nothing anybody sees.
+static void draw_one(id<MTLCommandQueue> queue, id<MTLTexture> onto, id<MTLTexture> it) {
+    frames[atomic_fetch_add(&frame_count, 1)].asked = now();
+    id<MTLCommandBuffer> buffer = [queue commandBuffer];
+    MTLRenderPassDescriptor *how = [MTLRenderPassDescriptor renderPassDescriptor];
+    how.colorAttachments[0].texture = onto;
+    how.colorAttachments[0].loadAction = MTLLoadActionClear;
+    id<MTLRenderCommandEncoder> pen = [buffer renderCommandEncoderWithDescriptor:how];
+    [pen setFragmentTexture:it atIndex:0];
+    [pen endEncoding];
+    [buffer commit];
+    [buffer waitUntilCompleted];
+}
+static int wallpaper(void) {
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    // Without graphics there is no Zonu either.
+    if (!device) return 0;
+    see_device(device);
+    id<MTLCommandQueue> queue = [device newCommandQueue];
+    id<MTLTexture> (^sized)(NSUInteger, NSUInteger) = ^(NSUInteger w, NSUInteger h) {
+        MTLTextureDescriptor *how = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:w height:h mipmapped:NO];
+        how.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+        return [device newTextureWithDescriptor:how];
+    };
+    // It is there from the start, and still nothing is finished before a frame draws it.
+    id<MTLTexture> onto = sized(64, 64), icon = sized(36, 36), painting = sized(WALL_W, WALL_H);
+    int before = mark_count;
+    SURE(complete == -1);
+    draw_one(queue, onto, icon);
+    SURE(complete == -1);
+    draw_one(queue, onto, painting);
+    SURE(complete == 1 && mark_count == before + 1 && !strcmp(marks[before].name, "draw-complete") && marks[before].at == frames[1].asked);
+    draw_one(queue, onto, painting);
+    SURE(complete == 1 && mark_count == before + 1);
+    return 0;
+}
+
 int main(void) {
     @autoreleasepool {
         char scratch_name[] = "/tmp/zonu-speed-try-XXXXXX";
@@ -127,7 +164,7 @@ int main(void) {
         make("twice/zonu.json");
         link(in("twice/zonu.json"), in("twice/other.json"));
         setenv("ZONU_SPEED_LOG", in("log"), 1);
-        int result = books() ?: keys();
+        int result = books() ?: keys() ?: wallpaper();
         // Only what was made here.
         for (int i = 0; i < 12; i++) unlink(in((const char *[]){ "home/zonu.json", "own/zonu.json", "own/zonu.json.new", "own/other.json", "way", "link", "leads/zonu.json", "twice/zonu.json", "twice/other.json", "log.strange", "log.clear", "log.part" }[i]));
         for (int i = 0; i < 4; i++) rmdir(in((const char *[]){ "home", "own", "leads", "twice" }[i]));

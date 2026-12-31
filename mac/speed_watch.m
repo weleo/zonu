@@ -20,7 +20,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 
-// The size of Zonu's wallpaper, WALL_W and WALL_H in host.blood. It is the last picture to arrive.
+// The size of Zonu's wallpaper, WALL_W and WALL_H in host.blood. It takes longer than all other pictures together.
 enum { WALL_W = 1600, WALL_H = 1000, FRAMES = 8192, EVENTS = 4096, MARKS = 32, BEATS = 8192 };
 
 typedef struct {
@@ -181,20 +181,53 @@ static void see_order(NSWindow *window, SEL name, id sender) {
     if (press_button(&steps[0])) post_step(0, now());
 }
 
-static id (*texture)(id, SEL, MTLTextureDescriptor *);
-static id see_texture(id device, SEL name, MTLTextureDescriptor *what) {
-    if (!wall && what.width == WALL_W && what.height == WALL_H) {
+// The wallpaper counts from the frame that draws it. Its texture is there long before, while other cores still paint into it. From
+// the queue to what draws, each class shows itself the first time it is used. Once the wallpaper is found, drawing is left alone.
+static void (*draw_with)(id, SEL, id, NSUInteger);
+static void see_draw_with(id<MTLRenderCommandEncoder> pen, SEL name, id<MTLTexture> it, NSUInteger where) {
+    if (!wall && frame_count && it.width == WALL_W && it.height == WALL_H) {
         wall = true;
-        mark("wall", now());
+        complete = MIN(frame_count, FRAMES) - 1;
+        mark("draw-complete", frames[complete].asked);
+        swap(object_getClass(pen), name, (IMP)draw_with);
     }
-    return texture(device, name, what);
+    draw_with(pen, name, it, where);
 }
-
-static void (*set_device)(id, SEL, id);
-static void see_device(CAMetalLayer *layer, SEL name, id<MTLDevice> device) {
-    if (device && !texture) texture = (void *)swap(object_getClass(device), @selector(newTextureWithDescriptor:), (IMP)see_texture);
-    set_device(layer, name, device);
+static id (*get_pen)(id, SEL, id);
+static id see_pen(id<MTLCommandBuffer> buffer, SEL name, id how) {
+    id pen = get_pen(buffer, name, how);
+    if (pen && !draw_with) draw_with = (void *)swap(object_getClass(pen), @selector(setFragmentTexture:atIndex:), (IMP)see_draw_with);
+    return pen;
 }
+static id (*get_buffer)(id, SEL);
+static id see_buffer(id<MTLCommandQueue> queue, SEL name) {
+    id buffer = get_buffer(queue, name);
+    if (buffer && !get_pen) get_pen = (void *)swap(object_getClass(buffer), @selector(renderCommandEncoderWithDescriptor:), (IMP)see_pen);
+    return buffer;
+}
+static id (*get_queue)(id, SEL);
+static id see_queue(id<MTLDevice> device, SEL name) {
+    id queue = get_queue(device, name);
+    if (queue && !get_buffer) get_buffer = (void *)swap(object_getClass(queue), @selector(commandBuffer), (IMP)see_buffer);
+    return queue;
+}
+static void see_device(id<MTLDevice> device) {
+    static atomic_flag done = ATOMIC_FLAG_INIT;
+    if (device && !atomic_flag_test_and_set(&done)) get_queue = (void *)swap(object_getClass(device), @selector(newCommandQueue), (IMP)see_queue);
+}
+// Blood asks for all of them, and for the usual one if there are several.
+static NSArray<id<MTLDevice>> *see_devices(void) {
+    NSArray *all = MTLCopyAllDevices();
+    see_device(all.firstObject);
+    return all;
+}
+static id<MTLDevice> see_usual(void) {
+    id<MTLDevice> it = MTLCreateSystemDefaultDevice();
+    see_device(it);
+    return it;
+}
+INTERPOSE(see_devices, MTLCopyAllDevices);
+INTERPOSE(see_usual, MTLCreateSystemDefaultDevice);
 
 // Eighteen squares of 8 points at (24, 500) say which picture this is: white, black, then its number in 16 bits.
 static id<MTLRenderPipelineState> paint;
@@ -242,10 +275,6 @@ static id see_drawable(CAMetalLayer *layer, SEL name) {
     frames[i].asked = asked;
     frames[i].got = now();
     if (i == 0) mark("draw", asked);
-    if (wall && complete < 0) {
-        complete = i;
-        mark("draw-complete", asked);
-    }
     // 0 for a frame that Metal knows no time for. Those of the launch are such: they come up together with the window.
     [it addPresentedHandler:^(id<MTLDrawable> shown) { frames[i].shown = shown.presentedTime * 1000; }];
     return it;
@@ -533,7 +562,6 @@ __attribute__((constructor)) static void load(void) {
     finish = (void *)swap(NSApplication.class, @selector(finishLaunching), (IMP)see_finish);
     next = (void *)swap(NSApplication.class, @selector(nextEventMatchingMask:untilDate:inMode:dequeue:), (IMP)see_next);
     order = (void *)swap(NSWindow.class, @selector(makeKeyAndOrderFront:), (IMP)see_order);
-    set_device = (void *)swap(CAMetalLayer.class, @selector(setDevice:), (IMP)see_device);
     drawable = (void *)swap(CAMetalLayer.class, @selector(nextDrawable), (IMP)see_drawable);
     // Should anything never happen, the notes still get out.
     after(input || scroll ? 60000 : 8000, ^{ finish_up(); });

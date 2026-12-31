@@ -1,0 +1,58 @@
+// Tries mac/menu.m on a menu bar like the toolkit's, without a window: ./mac/menu_test.sh
+#import <AppKit/AppKit.h>
+
+void zonu_menu(const uint8_t *sheet, size_t length);
+
+static int bad;
+static void same(NSString *what, NSString *is, NSString *should) {
+    if ([is isEqualToString:should]) return;
+    fprintf(stderr, "failed: %s is \"%s\", not \"%s\"\n", what.UTF8String, is.UTF8String, should.UTF8String);
+    bad = 1;
+}
+
+static NSMenu *add(NSString *title, NSArray<NSString *> *items) {
+    NSMenuItem *top = [NSMenuItem new];
+    top.submenu = [[NSMenu alloc] initWithTitle:title];
+    for (NSUInteger i = 0; i < items.count; i += 2) [top.submenu addItemWithTitle:items[i] action:NSSelectorFromString(items[i + 1]) keyEquivalent:@""];
+    [NSApp.mainMenu addItem:top];
+    return top.submenu;
+}
+
+static NSString *titles(NSMenu *menu) {
+    NSMutableArray *out = [NSMutableArray new];
+    for (NSMenuItem *item in menu.itemArray) [out addObject:item.separatorItem ? @"-" : item.title];
+    return [out componentsJoinedByString:@"|"];
+}
+
+static void put(NSString *sheet) {
+    NSData *bytes = [sheet dataUsingEncoding:NSUTF8StringEncoding];
+    zonu_menu(bytes.bytes, bytes.length);
+}
+
+int main(void) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        for (int german = 0; german < 2; german++) {
+            NSApp.mainMenu = [NSMenu new];
+            NSMenu *app = add(@"Zonu", @[@"Hide Zonu", @"hide:"]);
+            // Other words than today's: only what an item does counts.
+            NSMenu *edit = add(@"Editing", @[@"Copy it", @"copy:", @"Select Everything", @"selectAll:"]);
+            NSMenu *window = add(@"Windows", @[@"Close it", @"performClose:"]);
+            if (german) put(@"=hide:\tZonu ausblenden\n=copy:\tKopieren\n=selectAll:\tAlles auswählen\n=performClose:\tSchliessen\n=closeAll:\tAlle schliessen\n"
+                             ">Zonu\thide:\t0\n1\tEinstellungen\t,\t1\n>Ablage\t\t0\n2\tDrucken\tp\t1\n>Bearbeiten\tselectAll:\t1\n0\n3\tSuchen\tf\t1\n"
+                             ">Fenster\tperformClose:\t1\n4\tHauptfenster\t0\t1\n>Hilfe\t\t0\n5\tZonu im Web\t\t1\n");
+            else put(@">Zonu\thide:\t0\n1\tSettings\t,\t1\n>File\t\t0\n2\tPrint\tp\t1\n>Edit\tselectAll:\t1\n0\n3\tFind\tf\t1\n"
+                      ">Window\tperformClose:\t1\n4\tMain Window\t0\t1\n>Help\t\t0\n5\tZonu Website\t\t1\n");
+            NSMutableArray *bar = [NSMutableArray new];
+            for (NSMenuItem *top in NSApp.mainMenu.itemArray) [bar addObject:top.submenu.title];
+            same(@"the menu bar", [bar componentsJoinedByString:@"|"], german ? @"Zonu|Ablage|Bearbeiten|Fenster|Hilfe" : @"Zonu|File|Edit|Window|Help");
+            same(@"the app menu", titles(app), german ? @"Einstellungen|Zonu ausblenden" : @"Settings|Hide Zonu");
+            same(@"the Edit menu", titles(edit), german ? @"Kopieren|Alles auswählen|-|Suchen" : @"Copy it|Select Everything|-|Find");
+            // macOS adds this one when it likes.
+            [window insertItemWithTitle:german ? @"Alle schließen" : @"Close All" action:NSSelectorFromString(@"closeAll:") keyEquivalent:@"" atIndex:1];
+            same(@"the Window menu", titles(window), german ? @"Schliessen|Alle schliessen|Hauptfenster" : @"Close it|Close All|Main Window");
+        }
+        if (!bad) puts("ok: mac/menu.m");
+        return bad;
+    }
+}

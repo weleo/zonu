@@ -1,6 +1,7 @@
 # A nightly every night
 
-Everything here is prepared and **not switched on**. By hand it's `./releases/release.sh publish nightly`, whenever you like.
+**Keep automation off.** Use `./releases/release.sh publish nightly` by hand. Signed updates require a person
+to approve the signature. The examples below predate signed updates and must never receive signing keys.
 
 Both ways run that same command. Each night with something new on `main` they publish a nightly, and push one
 commit to `main` that changes only `releases/releases.json`. Switching either on means allowing that. The pages of the
@@ -40,9 +41,8 @@ that installs it. Whether Zonu builds there, and whether its window opens there,
 
 - **One place at a time.** The lock that keeps two deployments apart works on one Mac. Between two there are a few seconds
   in which one can undo the other, so they need a lock in common first.
-- **The image has to survive.** If the upload fails after a nightly is recorded, its image is only where it was built. On
-  GitHub's Macs it is gone then, and nothing can be published until that version is dropped by hand. It has to be kept
-  somewhere else before it is recorded.
+- **The image has to survive.** Set up [copies on GitHub](../README.md#copies-on-github) for the publishing
+  account first. Without them a recorded nightly may have its only copy on the build Mac until deployment succeeds.
 
 ## Switching it on: a Mac
 

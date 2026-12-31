@@ -6,7 +6,7 @@ priv fn Listing.find(l: Listing, version: str) -> Option<u64> { l.releases.find_
 /// What differs between two records of a version, although it is about the file or how it was made.
 priv fn differences(a: Release, b: Release) -> Vec<str> {
     [name.clone() for (name, same) in [
-        ("date", a.date == b.date), ("commit", a.commit == b.commit), ("tag", a.tag == b.tag), ("build", a.build == b.build)
+        ("update", a.update == b.update), ("date", a.date == b.date), ("commit", a.commit == b.commit), ("tag", a.tag == b.tag), ("build", a.build == b.build)
         ("minMacOS", a.min_macos == b.min_macos), ("url", a.url == b.url), ("sizeBytes", a.size_bytes == b.size_bytes), ("sha256", a.sha256 == b.sha256)
     ] if !same]
 }
@@ -20,9 +20,11 @@ priv fn may_go(gone: Release, new: Listing) -> bool {
     for r in new.releases {
         if r.channel != "nightly" { continue }
         if !r.yanked { usable = usable + 1 }
-        if Version.parse(r.version) > v { newer = true } else if r.yanked || usable > FALLBACKS { return false }
+        if Version.parse(r.version) > v { newer = true }
+        // Only a withdrawal may age out ahead of an older fallback.
+        else if !gone.yanked || r.yanked || usable > FALLBACKS { return false }
     }
-    newer
+    newer && (gone.yanked || usable >= FALLBACKS)
 }
 
 /// Why the website may not go from `old` to `new`, if so. A url needs no rule of its own: it ends with its version, and
@@ -30,11 +32,15 @@ priv fn may_go(gone: Release, new: Listing) -> bool {
 pub fn moves(old: Listing, new: Listing) -> Vec<str> {
     let bad: Vec<str> = []
     if new.last_build < old.last_build { bad.push("lastBuild went down from ${old.last_build} to ${new.last_build}") }
+    for build in old.retired {
+        if !new.retired.contains(build) { bad.push("Forgot withdrawn nightly build $build") }
+    }
     for was in old.releases {
         let .Some(i) = new.find(was.version) else {
             if was.channel == "stable" { bad.push("${was.version}: is gone, but stable versions stay") } else if !may_go(was, new) {
                 bad.push("${was.version}: is gone, but only the oldest nightlies may go")
             }
+            if was.yanked && was.update is .Some(_) && !new.retired.contains(was.build) { bad.push("Forgot withdrawn build ${was.build}") }
             continue
         }
         let changed = differences(was, new.releases[i])
@@ -48,6 +54,8 @@ pub fn moves(old: Listing, new: Listing) -> Vec<str> {
         let (from, to) = (old.latest_of(channel), new.latest_of(channel))
         if from == to { continue }
         if to is .Some(t) && old.find(t) is .None { continue }
+        if channel == "nightly" && to.is_none() && from is .Some(f) && new.find(f) is .Some(i)
+            && new.releases[i].yanked && new.releases[i].update.is_some() { continue }
         if from is .Some(f) && to is .Some(t) && goes_back(new, channel, f, t) { continue }
         bad.push("latest: $channel may not go from ${from ?? "null"} to ${to ?? "null"}, only to a new version, or back because the latest was withdrawn")
     }

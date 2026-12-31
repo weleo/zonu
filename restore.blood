@@ -1,0 +1,79 @@
+/// The File menu and the invitation after a damaged file. Only the Mac's own alert
+/// is in mac/restore.m.
+namespace zonu.restore
+
+pub extern service Dialog {
+    fn choose(lines: [u8]) -> u64 = "zonu_restore"
+}
+
+fn notice(l: zonu.Lang, title: str, detail: str) needs { Dialog } {
+    let _ = Dialog.choose(std.bytes.of_str("$title\n$detail\n${l.ok()}"))
+}
+
+fn label(l: zonu.Lang, c: zonu.store.Copy, today: i64) -> str {
+    let note = if c.before() { " · ${l.before_restore()}" } else { "" }
+    "${zonu.clock.at(l, c.minute, today)} · ${l.todos(c.count)}$note"
+}
+
+/// Replace the editor, selection and undo history together. Even a to-do with the
+/// very same id might now be a different one. Keep the window's own image handles.
+fn replace(mut a: zonu.App, move book: zonu.Book) {
+    // The copy may be from a time when the Mac spoke another language.
+    book.speak(a.lang)
+    let fresh = zonu.App {
+        book: move book, lang: a.lang, today: a.today, minute: a.minute, clocks: a.clocks, month: zonu.dates.first_of_month(a.today)
+        pictures: std.mem.replace(mut a.pictures, zonu.Pictures {}), colors: a.colors, title_bar: a.title_bar, ax: a.ax
+        updates: a.updates.clone(), previews: std.mem.take(mut a.previews), home: a.home.clone(), channel: a.channel, want_front: true
+        // A timer of an old toast may still be running, and must not end a new one.
+        seq: a.seq
+    }
+    // Keep the updater state, but never act on a restart click from before the restore.
+    if fresh.updates.request is .Restart { fresh.updates.request = .None }
+    a = move fresh
+}
+
+/// Keep the manual undo order. On recovery prefer the newest automatic copy
+/// to the work set aside during the last restore.
+fn recovery(copies: [zonu.store.Copy]) -> Vec<zonu.store.Copy> {
+    let out: Vec<zonu.store.Copy> = []
+    for before in [false, true] {
+        for c in copies { if c.count > 0 && c.before() == before { out.push(c.clone()) } }
+    }
+    out
+}
+
+fn problem(l: zonu.Lang, app: str, e: std.sys.IoError) -> str {
+    match e.kind {
+        .Invalid if e.path == "zonu.json" => l.backup_changed(app)
+        .NotFound | .Invalid => l.backup_unsure(app)
+        .Other { code } if code == std.os.ENOSPC => l.backup_full()
+        .Denied | .NotPermitted => l.backup_denied(app)
+        _ => l.backup_unfinished(app)
+    }
+}
+
+/// Only an explicit choice or a failed open waits for the disk.
+pub fn offer(source: zonu.store.Source, mut a: zonu.App, reason: str) -> bool needs { Dialog, std.sys.Fs, std.os.Libc } {
+    let (l, app) = (a.lang, a.channel.name())
+    let copies = source.copies() catch { std.sys.IoError { .. } => {
+        notice(l, l.backup_shut(app), "$reason ${l.backup_shut_why(app)}".trim())
+        return false
+    } }
+    if !reason.is_empty() { copies = recovery(copies) }
+    if copies.is_empty() {
+        if reason.is_empty() { notice(l, l.backup_none(), l.backup_none_why(app)) } else { notice(l, l.backup_none_good(), reason) }
+        return false
+    }
+    let detail = if reason.is_empty() { l.restore_replaces(app) } else { "$reason ${l.restore_choose()}" }
+    let lines = "${l.restore_ask()}\n$detail\n${l.restore()}\n${l.cancel()}"
+    for c in copies { lines.push("\n${label(l, c, a.today)}") }
+    let n = Dialog.choose(std.bytes.of_str(lines))
+    if n == 0 || n > copies.len() { return false }
+    let (book, sure) = source.restore(copies[n - 1], a.book, a.minute) catch { e => {
+        notice(l, l.restore_failed(app), problem(l, app, e))
+        return false
+    } }
+    replace(mut a, move book)
+    if !sure { a.dirty = true }
+    true
+}

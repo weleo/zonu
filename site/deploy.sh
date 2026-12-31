@@ -18,13 +18,21 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . releases/shared.sh
+. releases/feeds.sh
+. releases/deploy-updates.sh
 # Another address is for rehearsals, with a stand-in for vercel.
 site=${ZONU_SITE:-https://zo.nu}
 usage() { echo "usage: ./site/deploy.sh [--dry-run]" >&2; exit 2; }
-dry=; as_live=; at=
+dry=; as_live=; at=; trial_channel=; trial_dir=; repair=
 while [ $# -gt 0 ]; do case $1 in
   --dry-run) dry=1 ;;
+  --trial)
+    [ -n "$dry" ] && [[ ${2:-} =~ ^(stable|nightly)$ ]] && [ -n "${3:-}" ] || usage
+    trial_channel=$2; trial_dir=$3; shift 2 ;;
   --as-live) as_live=1 ;;
+  --repair-list)
+    [ -n "$as_live" ] && [ -z "$repair" ] && [ -n "${2:-}" ] && [ -n "${4:-}" ] || usage
+    repair=$2; withdrawing=$3; version=$4; shift 3 ;;
   --at) shift; at=${1:-}; [ -n "$at" ] || usage ;;
   *) usage ;;
 esac; shift; done
@@ -125,11 +133,14 @@ online() { # PATH FILE
   code=$(get "$1" "$2") || fail "Can't reach $site."
   case $code in 200) ;; 404) rm -f "$2" ;; *) fail "$site/$1 answers with $code." ;; esac
 }
-for file in releases.json commit.txt; do
-  online $file "$work/live/$file"
-  # If it got lost there, what was last seen online counts.
-  if [ ! -f "$work/live/$file" ] && [ -f "$store/online/$file" ]; then cp "$store/online/$file" "$work/live/"; fi
-done
+# A confirmed repair uses both cached files. Fetch the new ones during live verification.
+if [ -z "$repair" ]; then
+  for file in releases.json commit.txt; do
+    online "$file" "$work/live/$file"
+    # If it got lost there, what was last seen online counts.
+    if [ ! -f "$work/live/$file" ] && [ -f "$store/online/$file" ]; then cp "$store/online/$file" "$work/live/"; fi
+  done
+fi
 
 # ---- What should be ----
 
@@ -144,18 +155,24 @@ git show "$at:$list" > "$work/releases.json"
 # Whoever calls: nothing goes online that isn't recorded on GitHub.
 if [ -z "$dry" ]; then
   git merge-base --is-ancestor "$at" origin/main || fail "${at:0:7} isn't on GitHub's main."
+  git diff --quiet "$at" origin/main -- releases/updates || fail "GitHub's main has other update records. Run this again."
   git show "origin/main:$list" | cmp -s - "$work/releases.json" || fail "GitHub's main has another $list than ${at:0:7}. Run this again."
 fi
 # release.sh looks for them there, and so does what follows.
 jq -e 'all(.releases[]; .url | test("^https://[^/]+/downloads/[^/]+$"))' "$work/releases.json" > /dev/null || stop "$list has a url outside /downloads/."
 export ZONU_RELEASES_FILE=$work/releases.json
 
+prior=$work/live/releases.json
+if [ -n "$repair" ]; then
+  confirm_withdrawal "$repair" "$withdrawing" "$version"
+  prior=$store/online/releases.json
+fi
 new_stable=
-if [ -f "$work/live/releases.json" ]; then
+if [ -f "$prior" ]; then
   [ "$before" != none ] || stop "Vercel says that nothing is online, but there is a list of releases at $site, or was: $store/online. Look at that first. If it was taken down on purpose, delete that folder."
   # No download that is out may change, vanish or go back, whatever main says.
-  keeper moves "$work/live/releases.json" "$work/releases.json" >&2 || stop "What is online can't become what is on main."
-  [ -z "$(jq -r --slurpfile live "$work/live/releases.json" '[.releases[] | select(.channel == "stable") | .version] - [$live[0].releases[].version] | .[]' "$work/releases.json")" ] || new_stable=1
+  keeper moves "$prior" "$work/releases.json" >&2 || stop "What is online can't become what is on main."
+  [ -z "$(jq -r --slurpfile live "$prior" '[.releases[] | select(.channel == "stable") | .version] - [$live[0].releases[].version] | .[]' "$work/releases.json")" ] || new_stable=1
 else
   # Nothing is online yet. What goes there first is one stable version, with the pages of main.
   keeper check >&2 || stop "Something is wrong with $list on main."
@@ -175,20 +192,43 @@ fi
 
 pages=$at
 if [ -n "$as_live" ] && [ -z "$new_stable" ]; then
-  if [ -f "$work/live/commit.txt" ]; then pages=$(tr -d '[:space:]' < "$work/live/commit.txt")
+  if [ -n "$repair" ]; then
+    pages=$(main_commit < "$store/online/commit.txt") || fail "Invalid cached commit."
+  elif [ -f "$work/live/commit.txt" ]; then
+    pages=$(main_commit < "$work/live/commit.txt") || fail "Invalid live commit."
   else stop "The website doesn't say yet which commit it shows. Run ./site/deploy.sh once first."; fi
 fi
 
 from=$work/pages; mkdir "$from"
-git archive "$pages" | tar -x -C "$from"
+unpack "$pages" "$from" || fail "The website is as it was."
 # These pages may be older than the list. Then what it says about a version is the later word: tools/pages.blood.
 cmp -s "$work/releases.json" "$from/$list" || export ZONU_LIST_IS_NEWER=1
-cp "$work/releases.json" "$from/$list"
+# The first Nightly may still use the pages from before updates existed. Their
+# strict reader understands only the fields used by the human download pages.
+if [ ! -f "$from/releases/feeds.sh" ]; then
+  jq 'del(.retired, .releases[].update)' "$work/releases.json" > "$from/$list"
+else
+  cp "$work/releases.json" "$from/$list"
+fi
 [ ! -d "$link/.vercel" ] || cp -R "$link/.vercel" "$from/site/"
+# Older pages call their own fetch.sh while stamping. Give them today's
+# recovery path too, before they try to read a download missing from the Mac.
+cp releases/{fetch,assets}.sh "$from/releases/"
 # 9>&- for the same reason as in shared.sh.
 "$from/site/stamp.sh" 9>&-
 built=$from/build/site
 echo "$pages" > "$built/commit.txt"
+cmp -s "$work/releases.json" "$built/releases.json" || cp "$work/releases.json" "$built/releases.json"
+# Page commits predating the updater know neither the archive nor its headers.
+if [ ! -f "$from/releases/feeds.sh" ]; then
+  ./releases/fetch.sh "$built" "$work/releases.json"
+  if jq -e 'any(.releases[]; .update)' "$work/releases.json" >/dev/null; then
+    jq --slurpfile current site/vercel.json '.headers |= (map(select(.source != "/downloads/(.*)")) +
+      [$current[0].headers[] | select(.source | startswith("/downloads/") or startswith("/updates/"))])' "$built/vercel.json" > "$work/headers"
+    mv "$work/headers" "$built/vercel.json"
+  fi
+fi
+deploy_updates
 # Vercel's free plan takes 100 MB at a time.
 [ "$(du -sm "$built" | cut -f 1)" -lt 95 ] || stop "The site is over 95 MB, and Vercel takes 100. Old stable versions need another place now: releases/README.md."
 
@@ -200,20 +240,34 @@ if [ -n "$dry" ]; then
 fi
 
 # What matters most: the record, the commit, and each file that people download.
-must=$(cd "$built" && ls releases.json commit.txt ./*.dmg downloads/*.dmg | sed 's|^\./||')
+must=$(cd "$built" && { ls releases.json commit.txt ./*.dmg downloads/*.dmg | sed 's|^\./||'
+  for file in downloads/*.aar updates/*.txt; do if [ -f "$file" ]; then echo "$file"; fi; done
+})
 
 # Whether people get exactly those files. Names the ones that aren't right.
 served() {
-  local file got=$work/got; rm -rf "$got"; mkdir -p "$got/downloads"
+  local file got=$work/got pids=() i=0 failed=
+  rm -rf "$got" && mkdir -p "$got/downloads" "$got/updates" || fail "Cannot prepare live verification."
+  # Keep the lock in the publisher and its readers until every check finishes.
+  # A reader that exits unexpectedly must also count as a failed check.
   for file in $must; do
-    { [ "$(get "$file" "$got/$file" 2>/dev/null)" = 200 ] && cmp -s "$got/$file" "$built/$file"; } || echo "$file" >> "$got/wrong" &
+    { [ "$(get "$file" "$got/$file" 2>/dev/null)" = 200 ] && cmp -s "$got/$file" "$built/$file"; } &
+    pids+=("$!")
   done
-  wait
-  [ ! -f "$got/wrong" ]
+  for file in $must; do
+    if ! wait "${pids[i]}"; then failed=1; echo "$file" >> "$got/wrong"; fi
+    i=$((i + 1))
+  done
+  [ -z "$failed" ]
 }
-remember() { mkdir -p "$store/online"; cp "$built/releases.json" "$built/commit.txt" "$store/online/"; }
+remember() {
+  check_lock
+  mkdir -p "$store/online"
+  cp "$built/releases.json" "$built/commit.txt" "$store/online/"
+  [ ! -d "$built/updates" ] || cp -R "$built/updates" "$store/online/"
+}
 
-if cmp -s "$work/live/releases.json" "$built/releases.json" && cmp -s "$work/live/commit.txt" "$built/commit.txt" && served; then
+if [ -z "$unexpected_feed" ] && cmp -s "$work/live/releases.json" "$built/releases.json" && cmp -s "$work/live/commit.txt" "$built/commit.txt" && served; then
   remember
   echo "Online already, and every download matches its checksum."; exit
 fi
@@ -228,12 +282,13 @@ id=$(name_of "$staged") || fail "Vercel doesn't know $staged. The website is as 
 (cd "$link" && vercel api "/v6/deployments/$id/files" --raw) > "$work/files.json" || fail "Vercel doesn't list what was uploaded. The website is as it was."
 jq -r 'def flat($in): if .type == "directory" then ($in + .name + "/") as $in | .children[] | flat($in) else "\(.uid)  \($in)\(.name)" end;
   .[] | select(.name == "src") | .children[] | flat("")' "$work/files.json" > "$work/arrived"
-for file in $must; do grep -q "  $file\$" "$work/arrived" || fail "$file didn't arrive at Vercel. The website is as it was."; done
+for file in $must; do awk -v file="$file" '$2 == file { found=1 } END { exit !found }' "$work/arrived" || fail "$file didn't arrive at Vercel. The website is as it was."; done
 (cd "$built" && shasum -a 1 -c "$work/arrived") > "$work/compared" 2>&1 || { grep -v ': OK$' "$work/compared" >&2; fail "What arrived at Vercel is something else. The website is as it was."; }
 
 now=$(in_front) || fail "Vercel doesn't say which deployment is online. The website is as it was. Run this again."
 # The very first one of a project may be in front already, without being asked to.
 [ "$now" = "$before" ] || [ "$now" = "$id" ] || fail "Somebody else published meanwhile. The website is as they left it. Run this again."
+check_lock
 (cd "$link" && vercel promote "$staged" --yes) >&2 || echo "Vercel reports a failure. Looking at what is online:" >&2
 
 # See for yourself: what people get now has to be what is recorded.
@@ -243,4 +298,4 @@ for wait in ${ZONU_WAITS:-0 2 4 8 16}; do
 done
 echo "Not online as recorded:" >&2; cat "$work/got/wrong" >&2
 [ "$before" != none ] || fail "Run this again. If it stays so, look at Vercel whether $address belongs to the project zonu."
-fail "Run this again. If it stays so: cd site && vercel rollback"
+fail "Run this again. If it stays so, inspect the deployment. Never promote an older update feed."
