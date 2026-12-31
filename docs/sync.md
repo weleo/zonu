@@ -615,18 +615,38 @@ Two details of the numbers in `zonu.json`:
 
 ### Two files and a crash
 
-Changes from other devices have to get into two files, and the Mac can stop between any two steps. The engine writes down first
-what it is going to do:
+The book and what the engine knows about it are two files, and the Mac can stop between any two steps. So every change to the
+book, a person's own edit as well as one from another device, is planned as a whole first:
 
 | Step | If it stops right after |
 | --- | --- |
-| 1. A *journal* goes into the sync file and is flushed to the disk: the hash of `zonu.json` as it is, the hash of the exact bytes about to be written, the values it intends to write, the local numbers given out, and what is needed to finish | `zonu.json` is still the old one |
-| 2. `zonu.json` is saved **and flushed to the disk** | `zonu.json` is the new one |
-| 3. Shadow, cursor and seal go into the sync file, and the journal is cleared, in one step | Done |
+| 1. The *journal* is written beside the sync file, as `zonu-sync.next`. It is the whole sync file as it will be: shadow, cursor, stamps, local numbers and the sealed changes to send. Its seal is the hash of the exact bytes about to be written | `zonu.json` is still the old one |
+| 2. `zonu.json` is saved | `zonu.json` is the new one |
+| 3. The journal is renamed to `zonu-sync.bin`, in one step | Done |
 
-**The order on the disk counts, not the order of the calls.** Zonu normally lets a save rest in memory for up to a minute. If
-step 3 survived a power cut and step 2 didn't, a to-do that had arrived would look deleted and would be deleted everywhere. So
-the journal is never cleared while the book may still be only in memory.
+**The order on the disk counts, not the order of the calls.** If step 3 survived a power cut and step 2 didn't, a to-do that had
+arrived would look deleted and would be deleted everywhere. So there is a barrier between the steps: nothing written after it can
+reach the drive before what was written ahead of it. The engine doesn't wait until the drive has it all, which would take several
+times as long. A power cut can therefore cost the last moments, as in Zonu without sync, but never something from the middle.
+What is left is always one of the three cases below.
+
+**An edit that the server has comes back.** If the last moments are gone, the device may have sent an edit that it no longer knows.
+The next pull brings it. If its stamp is greater than any the device remembers giving out, the device takes a new node id, by
+[the rule for copies](#merging).
+
+**Sometimes the order isn't enough, and the engine waits for the drive.** That is where the book on the disk is older than what the
+engine knows about it. After a power cut the book would still have the edits, but their ids and stamps would be gone. They would
+count as new once more: a new to-do would be there twice, and an old title would beat a later one from another device. There are
+five such cases:
+
+- somebody chose [Send these changes](#not-deleting-everything-by-mistake),
+- somebody chose Join as a new device,
+- sync is switched on for a book that was there before,
+- a device joins with a copy of a book that syncs already,
+- the app saved the book by itself before the engine looked at it, while sync was on.
+
+There the book, the sync file and their folder are flushed before the first request that carries anything, be it a change or a
+snapshot. The engine knows such a book because it isn't the file it wrote last. It also does this once after every start, before the first such request.
 
 A start that finds a journal comes to it before any comparison. It looks at the file as a whole, not at single fields:
 
@@ -636,10 +656,11 @@ A start that finds a journal comes to it before any comparison. It looks at the 
 | The file **before** | Nothing was written. The journal is dropped, and the changes are pulled again from the old cursor |
 | **A third one** | Somebody changed it outside Zonu in between. Nothing is applied and nothing is sent. The [question](#not-deleting-everything-by-mistake) comes, as for any change from outside |
 
-With a third file the journal's effects are dropped completely. **Send these changes** compares the file with the *old* shadow, the
+With a third file, what had arrived with the journal is dropped. **Send these changes** compares the file with the *old* shadow, the
 one from before the journal. The pull from the old cursor then brings the changes from other devices again, and they merge by the
 usual rules. The journal's local numbers are kept as hints: what stands under one of them, with the same kind and the same
-`created`, is what had arrived.
+`created`, is what had arrived. What somebody had typed here before the crash and nobody else has yet is taken from the journal and
+sent with its old stamp. So a later edit from another device still wins.
 
 **What had just arrived isn't an edit.** Before anything gets a stamp, every field whose value in the file is the one the journal
 intended to write is left out of the differences. Otherwise an arrived title would get a new stamp here and beat a newer one that
@@ -654,8 +675,7 @@ window isn't seen as an edit, and the value from the other device wins at the ne
 
 The person has to make that change again. The question after a third file therefore adds one line ([wording](#wording)).
 
-The user's own edits need no journal: a difference that is found twice is the same difference. Clock and unsent changes are saved
-before anything is sent.
+Clock and unsent changes are always written before anything is sent.
 
 ### What stays on the device
 
@@ -1203,6 +1223,10 @@ every change and devices that check it, and a separate key for each list an agen
 - **App:** settings, pairing, the warning, [a new book](#a-new-book), the question after a change from outside, a small sign
   when something is wrong (damaged record, book full, note too long, service paused), a rule for a field that changes while
   somebody types in it.
+- **Saving:** while sync is on, the app lets the engine save the book. If the app saves it first, the engine has to
+  [wait for the drive](#two-files-and-a-crash) before it sends each of these edits.
+- **A way out after a 422:** from then on the device sends nothing more, also after a restart, and only receives. The app has to say
+  so and offer something, such as [a new book](#a-new-book). Until then edits wait on the device.
 - **iPhone:** the same engine. Background time is short there, so the pull on opening counts most.
 - **Web:** the JavaScript codec, a place for the number in the browser, and an honest word about trusting the page.
 - **Server:** the store for Postgres and Redis, limits, spending cap, the load test, monitoring without content.
