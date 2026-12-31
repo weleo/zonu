@@ -100,7 +100,7 @@ int main(void) {
 
         // Slow opens the panel, the answer may follow once, and nothing comes for a panel that is gone.
         void (^turn)(void) = ^{ [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]]; };
-        answers = [NSMutableArray new]; answered = NO; current = 7;
+        answers = [NSMutableArray new]; spoken = answered = NO; current = 7;
         answer(7, @"Slow", @"Safari", nil); answer(7, @"Found", @"Safari", zonu); answer(7, @"Nothing", @"Safari", nil); answer(6, @"Found", @"Old", zonu);
         for (int i = 0; i < 5; i++) turn();
         CHECK(answers.count == 2);
@@ -111,6 +111,15 @@ int main(void) {
         CHECK(zonu_front_take(raw, sizeof raw) == 0);
         answer(7, @"Found", @"Safari", zonu); turn(); turn();
         CHECK(answers.count == 0);
+
+        // While macOS asks for permission, the clock doesn't take that back, not even once it was read.
+        answers = [NSMutableArray new]; spoken = answered = NO; current = 9;
+        answer(9, @"Asking", @"Safari", nil); turn(); turn();
+        CHECK(zonu_front_take(raw, sizeof raw) > 0 && answers.count == 0);
+        answer(9, @"Slow", @"Safari", nil); turn(); turn();
+        CHECK(answers.count == 0);
+        answer(9, @"Found", @"Safari", zonu); turn(); turn();
+        CHECK(answers.count == 1);
         puts("ok");
     }
     return 0;

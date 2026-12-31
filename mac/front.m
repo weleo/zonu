@@ -13,17 +13,19 @@ static const NSUInteger most = 100, longest = 8192;
 // Main thread only.
 static NSMutableArray<NSData *> *answers;
 static uint64_t current;
-static BOOL answered;
+// Something was said about the current question, and the last word was. An answer that was taken still counts.
+static BOOL spoken, answered;
 static int busy;
 
 static void answer(uint64_t turn, NSString *status, NSString *app, NSArray *items) {
     dispatch_async(dispatch_get_main_queue(), ^{
         // Called again since, or the last word about this one has been said.
         if (turn != current || answered) return;
-        if ([status isEqualToString:@"Slow"] && answers.count) return;
+        if ([status isEqualToString:@"Slow"] && spoken) return;
         answered = !([status isEqualToString:@"Slow"] || [status isEqualToString:@"Asking"]);
         NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"status": status, @"app": app ?: @"", @"items": items ?: @[]} options:0 error:NULL];
         if (!data) return;
+        spoken = YES;
         [answers addObject:data];
         zonu_wake();
     });
@@ -160,7 +162,7 @@ static OSStatus allowed(pid_t pid, BOOL ask) {
 // Asks the app that is in front at this moment.
 void zonu_front_ask(void) {
     answers = [NSMutableArray new];
-    answered = NO;
+    spoken = answered = NO;
     uint64_t turn = ++current;
     NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
     NSString *name = app.localizedName, *id = app.bundleIdentifier;
