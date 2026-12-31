@@ -2,6 +2,7 @@
 // Only a complete table of its functions can be used.
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stddef.h>
@@ -67,21 +68,39 @@ uint32_t zonu_sync_load(T path, size_t n) {
     return ok;
 }
 
-// Makes a new file readable for this user alone, also if its folder gives everything in it other readers, and gives 1 only if
-// it really is. Not every drive knows such lists, and then there is none.
-uint32_t zonu_sync_own(int32_t fd) {
-    acl_t none = acl_init(1);
-    if (none) acl_set_fd_np(fd, none, ACL_TYPE_EXTENDED);
-    acl_free(none);
-    fchmod(fd, S_IRUSR | S_IWUSR);
+// Whether only this user can use the file: its mode and its access list say so.
+static bool is_own(int fd) {
     errno = 0;
-    acl_t left = acl_get_fd_np(fd, ACL_TYPE_EXTENDED);
-    if (left) {
-        acl_entry_t entry;
-        bool empty = acl_get_entry(left, ACL_FIRST_ENTRY, &entry) != 0;
-        acl_free(left);
-        if (!empty) return 0;
-    } else if (errno != ENOENT && errno != ENOTSUP && errno != EOPNOTSUPP) return 0;
+    acl_t list = acl_get_fd_np(fd, ACL_TYPE_EXTENDED);
+    if (!list && errno != ENOENT) return false;
+    acl_entry_t entry;
+    bool open_to_others = list && acl_get_entry(list, ACL_FIRST_ENTRY, &entry) == 0;
+    if (list) acl_free(list);
     struct stat now;
-    return fstat(fd, &now) == 0 && S_ISREG(now.st_mode) && now.st_uid == geteuid() && now.st_nlink == 1 && !(now.st_mode & (S_IRWXG | S_IRWXO));
+    return !open_to_others && fstat(fd, &now) == 0 && S_ISREG(now.st_mode) && now.st_uid == geteuid() && now.st_nlink == 1 && !(now.st_mode & (S_IRWXG | S_IRWXO));
+}
+
+// Makes a new file in a folder and gives it open for writing, or -1. Some folders hand on an access list, which lets others read
+// a new file whatever its mode. Taking it off afterwards is too late for whoever has opened the file by then, so macOS is told
+// not to hand it on. -2 if others could read it all the same, and -3 on a drive that knows no such lists: any new file will do.
+int32_t zonu_sync_make(T name, size_t n, T dir, size_t d) {
+    char path[PATH_MAX], folder[PATH_MAX];
+    if (!n || n >= sizeof path || !d || d >= sizeof folder || memchr(name, 0, n) || memchr(dir, 0, d)) return -1;
+    memcpy(path, name, n); path[n] = 0;
+    memcpy(folder, dir, d); folder[d] = 0;
+    if (pathconf(folder, _PC_EXTENDED_SECURITY_NP) == 0) return -3;
+    int fd = -1;
+    mode_t mode = S_IRUSR | S_IWUSR;
+    filesec_t with = filesec_init();
+    acl_t none = acl_init(1);
+    acl_flagset_t flags;
+    if (with && none && acl_get_flagset_np(none, &flags) == 0 && acl_add_flag_np(flags, ACL_FLAG_NO_INHERIT) == 0
+        && filesec_set_property(with, FILESEC_MODE, &mode) == 0 && filesec_set_property(with, FILESEC_ACL, &none) == 0)
+        fd = openx_np(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, with);
+    if (none) acl_free(none);
+    if (with) filesec_free(with);
+    if (fd < 0 || is_own(fd)) return fd;
+    close(fd);
+    unlink(path);
+    return -2;
 }

@@ -3,6 +3,7 @@
 #   sync/test.sh             the tests
 #   sync/test.sh trial       how fast it is, as a table
 #   sync/test.sh lib FILE    only build the library
+#   sync/test.sh private     whether anybody can be quicker than the access list of a new file for the number
 # Without Node, what needs a server is skipped.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -15,6 +16,52 @@ build() {
         -Xlinker -install_name -Xlinker @rpath/libzonu-sync.dylib -Xlinker -dead_strip mac/sync.swift mac/pair.swift -o "$1"
 }
 if [[ "${1:-}" == lib ]]; then build "$2"; exit; fi
+
+# A folder hands an access list on to each new file. Others look for one as fast as they can while files for the number are made.
+private() {
+    cat > "$work/private.c" <<'END'
+#include "mac/sync.c"
+#include <stdio.h>
+static char path[PATH_MAX];
+static atomic_bool over;
+static atomic_long seen, looks;
+static void *look(void *unused) {
+    (void)unused;
+    while (!over) {
+        acl_t list = acl_get_link_np(path, ACL_TYPE_EXTENDED);
+        acl_entry_t entry;
+        looks++;
+        if (list && acl_get_entry(list, ACL_FIRST_ENTRY, &entry) == 0) seen++;
+        if (list) acl_free(list);
+    }
+    return NULL;
+}
+int main(int argc, char **argv) {
+    if (argc != 2 || snprintf(path, sizeof path, "%s/number", argv[1]) >= (int)sizeof path) return 2;
+    pthread_t others[3];
+    // The trial itself has to work: an ordinary file does get the list.
+    int plain = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (plain < 0 || is_own(plain) || close(plain) || unlink(path)) return 2;
+    for (int i = 0; i < 3; i++) if (pthread_create(&others[i], NULL, look, NULL)) return 2;
+    for (int i = 0; i < 5000; i++) {
+        int fd = zonu_sync_make((T)path, strlen(path), (T)argv[1], strlen(argv[1]));
+        if (fd < 0) return 2;
+        close(fd);
+        unlink(path);
+    }
+    over = true;
+    for (int i = 0; i < 3; i++) pthread_join(others[i], NULL);
+    printf("New files for the number: %ld looks, %ld saw an access list\n", (long)looks, (long)seen);
+    return seen != 0;
+}
+END
+    xcrun clang -std=c2x -include stdatomic.h -I. "$work/private.c" -o "$work/private"
+    mkdir "$work/shared"
+    chmod +a "everyone allow read,file_inherit,directory_inherit" "$work/shared"
+    "$work/private" "$work/shared"
+}
+if [[ "${1:-}" != trial ]]; then private; fi
+if [[ "${1:-}" == private ]]; then exit; fi
 
 export ZONU_SYNC_LIB="$work/libzonu-sync.dylib"
 build "$ZONU_SYNC_LIB"
