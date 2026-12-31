@@ -431,3 +431,28 @@ test('clock beyond ceiling is a local error, reserved registers survive receivin
   await a.mergeRecords([{id:record,seq:1n,kind:1,blob}])
   assert.equal(a.state.get(3+item).fields.get(14).value,title('hidden').value)
 })
+
+test('silent SSE reconnects, pulls on each connection and periodically', {timeout:3000}, async () => {
+  const stop = new AbortController()
+  const epoch = id()
+  const pulls = []
+  let streams = 0
+  async function transport(url, {signal}) {
+    if (url.includes('/events?')) {
+      streams++
+      return new Response(new ReadableStream({
+        start(controller) {
+          signal.addEventListener('abort',()=>controller.close(),{once:true})
+        }
+      }))
+    }
+    pulls.push(streams)
+    if (streams >= 2) stop.abort()
+    return new Response(response({epoch,head:0n,acks:[],records:[],more:false,floor:0n}))
+  }
+  const a = await Client.create('http://127.0.0.1',random(16),{transport})
+  await a.watch(stop.signal,{heartbeat:30,poll:10,retry:1})
+  assert.equal(streams,2)
+  assert.ok(pulls.filter(x=>x===1).length >= 2)
+  assert.equal(pulls.at(-1),2)
+})

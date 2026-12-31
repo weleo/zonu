@@ -4,6 +4,7 @@ import { check, random, id, hex, Writer } from './wire.mjs'
 import { derive, aes, seal, open, MAX_BODY } from './crypto.mjs'
 import { apply, tick, receive, keyOf, merge, reserved, MAX_VALUE, encodeBatch, decodeBatch, encodeState, decodeState,
   encodeChunk, decodeChunk } from './state.mjs'
+import { watch } from './watch.mjs'
 import * as api from './api.mjs'
 
 function coalesce(pending, op) {
@@ -286,8 +287,13 @@ export class Client {
     this.cursor = floor
   }
 
-  async *events(signal) {
+  watch(signal, options) {
+    return watch(this, signal, options)
+  }
+
+  async *events(signal, connected, activity) {
     const res = await this.request('events?since=' + this.cursor, 'GET', undefined, signal)
+    await connected?.()
     let buffer = ''
     for await (const part of res.body.pipeThrough(new TextDecoderStream())) {
       buffer += part
@@ -295,6 +301,7 @@ export class Client {
       while ((end = buffer.indexOf('\n')) !== -1) {
         const line = buffer.slice(0, end)
         buffer = buffer.slice(end + 1)
+        if (line.startsWith(':') || line.startsWith('data: ')) activity?.()
         if (/^data: \d+$/.test(line)) yield BigInt(line.slice(6))
       }
     }
