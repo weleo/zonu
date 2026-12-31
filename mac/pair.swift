@@ -171,6 +171,7 @@ private final class Scanner: NSObject, AVCaptureVideoDataOutputSampleBufferDeleg
     let session = AVCaptureSession(), queue = DispatchQueue(label: "nu.zo.scan", qos: .userInitiated), context = CIContext()
     let lock = NSLock()
     var state = State.starting, over = false, found: String?, last: String?, picture: [UInt8]?, drawn = DispatchTime(uptimeNanoseconds: 0), watches: [NSObjectProtocol] = []
+    weak var window: NSWindow?
 
     func wake() {
         DispatchQueue.main.async {
@@ -182,6 +183,10 @@ private final class Scanner: NSObject, AVCaptureVideoDataOutputSampleBufferDeleg
     func become(_ s: State) { lock.withLock { if !over { state = s } }; wake() }
 
     func start() {
+        // Hidden or closed, nobody sees that it runs. The library stops it by itself then, as Zonu may not get a turn.
+        window = NSApp?.keyWindow
+        listen([(NSApplication.didHideNotification, nil), (NSApplication.willTerminateNotification, nil)]
+            + (window.map { [(NSWindow.didMiniaturizeNotification, $0), (NSWindow.willCloseNotification, $0)] } ?? []))
         AVCaptureDevice.requestAccess(for: .video) { yes in
             guard yes else { return self.become(.denied) }
             self.queue.async(execute: self.open)
@@ -204,11 +209,14 @@ private final class Scanner: NSObject, AVCaptureVideoDataOutputSampleBufferDeleg
     }
     /// Another app, the lid or a pulled cable may end it at any time. It doesn't start again by itself.
     func watch(_ camera: AVCaptureDevice?) {
-        let events: [(Notification.Name, Any?)] = [(AVCaptureSession.wasInterruptedNotification, session), (AVCaptureSession.runtimeErrorNotification, session)]
-            + (camera.map { [(AVCaptureDevice.wasDisconnectedNotification, $0)] } ?? [])
+        listen([(AVCaptureSession.wasInterruptedNotification, session), (AVCaptureSession.runtimeErrorNotification, session)]
+            + (camera.map { [(AVCaptureDevice.wasDisconnectedNotification, $0)] } ?? []))
+    }
+    /// Ends with the first of these.
+    func listen(_ events: [(Notification.Name, Any?)]) {
         let all = events.map { name, from in NotificationCenter.default.addObserver(forName: name, object: from, queue: nil) { [weak self] _ in self?.end(.stopped) } }
         // Whoever left in the meantime has nothing to hear.
-        if lock.withLock({ if !over { watches = all }; return over }) { all.forEach(NotificationCenter.default.removeObserver) }
+        if lock.withLock({ if !over { watches += all }; return over }) { all.forEach(NotificationCenter.default.removeObserver) }
     }
     /// Lets go of the camera and of all it saw but `reading`, which somebody still has to fetch. Only the first end counts.
     func end(_ s: State, reading: String? = nil) {
@@ -284,3 +292,14 @@ private let scanner = Mutex<Scanner?>(nil)
     p.withUnsafeBufferPointer { out.update(from: $0.baseAddress!, count: room) }
     return 1
 }
+
+/// Whether somebody can see what the camera sees: Zonu isn't hidden, and its window is there.
+@c(sync_seen) public func seen() -> UInt32 {
+    MainActor.assumeIsolated {
+        let window = scanner.withLock { $0 }?.window
+        return NSApp?.isHidden != true && window?.isMiniaturized != true && window?.isVisible != false ? 1 : 0
+    }
+}
+
+/// How far apart the two clicks of a double click may be, in milliseconds.
+@c(sync_twice) public func twice() -> UInt32 { UInt32(min(max(NSEvent.doubleClickInterval, 0.25), 5) * 1000) }

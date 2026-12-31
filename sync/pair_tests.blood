@@ -170,8 +170,12 @@ test "a folder that lets others read what is in it doesn't hand on the number" {
 layer Counted(says: i64): Pair {
     let emptied: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     let camera: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let hidden: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     fn code(_text: [u8], mut _out: [u8]) -> u32 { 0 }
-    fn look(_path: [u8], mut _out: [u8]) -> i64 { emptied.load(.Relaxed).to_i64() * 10 + camera.load(.Relaxed).to_i64() }
+    fn look(path: [u8], mut _out: [u8]) -> i64 {
+        if path.len == 1 { hidden.store(path[0].to_u64(), .Relaxed) }
+        emptied.load(.Relaxed).to_i64() * 10 + camera.load(.Relaxed).to_i64()
+    }
     fn copy(_text: [u8], _board: [u8]) -> u32 { 1 }
     fn uncopy() { let _ = emptied.fetch_add(1, .Relaxed) }
     fn print(_words: [u8], _file: [u8]) -> u32 { 0 }
@@ -182,12 +186,20 @@ layer Counted(says: i64): Pair {
         if says > 0 { text.len().to_i64() } else { says }
     }
     fn frame(mut _out: [u8]) -> u32 { 0 }
+    fn seen() -> u32 { if hidden.load(.Relaxed) == 0 { 1 } else { 0 } }
+    fn twice() -> u32 { 500 }
     fn own(_fd: i32) -> u32 { 0 }
+}
+
+/// The window with the settings is hidden, or there again.
+fn hides(yes: bool) needs { Pair } {
+    let (path, out) = (Vec.filled(1u64, if yes { 1u8 } else { 0 }), Vec.filled(1u64, 0u8))
+    let _ = Pair.look(path, mut out)
 }
 
 /// Ten for each time the clipboard was emptied, and one while the camera is on.
 fn seen() -> i64 needs { Pair } {
-    let (path, out) = (Vec.filled(1u64, 0u8), Vec.filled(1u64, 0u8))
+    let (path, out): (Vec<u8>, Vec<u8>) = ([], [])
     Pair.look(path, mut out)
 }
 
@@ -244,7 +256,67 @@ test "the camera goes off in the same turn in which it read a number or was inte
     assert !on && b.sync is .Some(q) && q.page is .Scan && q.camera is .Stopped
     // Only somebody can start it again.
     do_all(mut b, [.Scan])
-    assert b.sync is .Some(r) && r.camera is .Starting && r.wishes == [.Camera { on: true }]
+    assert b.sync is .Some(r) && r.camera is .Starting && r.wishes.is_empty()
     let (_, runs) = scanned_once(-3)
     assert runs
+}
+
+/// Something that takes the step with the camera off the screen.
+@derive(Copy)
+enum Exit {
+    Back
+    Close
+    Hide
+    Tab
+    Show
+    /// Without a word to the page.
+    Gone
+}
+
+test "however the step with the camera is left, and whatever happens in the same turn, the camera is off after it" {
+    let all: Vec<Vec<Exit>> = [[.Back], [.Close], [.Hide], [.Tab], [.Back, .Close], [.Tab, .Close], [.Hide, .Close], [.Back, .Tab], [.Close, .Show], [.Tab, .Show], [.Back, .Close, .Show], [.Hide, .Tab, .Close], [.Gone]]
+    for exits in all {
+        provide { std.sys.MemFs, ui.desktop.Host.Memory, Pretend(1), Counted(-3) } {
+            let a = zonu.sync_shot.start(.En)
+            a.sync_hear(0, .Off)
+            let desk = zonu.sync.desk.Desk.new()
+            do_all(mut a, [.Start, .Have, .Scan])
+            let _ = desk.turn(mut a, 5)
+            assert seen() == 1
+            for e in exits {
+                match e {
+                    .Back => do_all(mut a, [.Back])
+                    .Close => a.update(.Settings { open: false }, mut ui.Cmds.new<zonu.Msg>())
+                    .Hide => hides(true)
+                    .Gone => a.settings = false
+                    .Tab => a.update(.Tab { to: .General }, mut ui.Cmds.new<zonu.Msg>())
+                    .Show => { a.update(.Settings { open: true }, mut ui.Cmds.new<zonu.Msg>()); a.update(.Tab { to: .Sync }, mut ui.Cmds.new<zonu.Msg>()) }
+                }
+            }
+            let _ = desk.turn(mut a, 6)
+            assert seen() == 0
+            // Nor does it come back by itself.
+            hides(false)
+            let _ = desk.turn(mut a, 7)
+            assert seen() == 0 && a.sync is .Some(p) && (!(p.camera is .Starting | .On) || !a.settings)
+        }
+    }
+}
+
+test "the camera goes off with the app, and never starts behind a hidden window" {
+    provide { std.sys.MemFs, ui.desktop.Host.Memory, Pretend(1), Counted(-3) } {
+        let a = zonu.sync_shot.start(.En)
+        a.sync_hear(0, .Off)
+        let desk = zonu.sync.desk.Desk.new()
+        do_all(mut a, [.Start, .Have, .Scan])
+        hides(true)
+        let _ = desk.turn(mut a, 5)
+        assert seen() == 0 && a.sync is .Some(p) && p.camera is .Stopped
+        hides(false)
+        do_all(mut a, [.Scan])
+        let _ = desk.turn(mut a, 6)
+        assert seen() == 1
+        desk.close()
+        assert seen() == 0
+    }
 }
