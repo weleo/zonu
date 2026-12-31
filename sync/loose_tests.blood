@@ -199,3 +199,52 @@ test "three devices make loose lists inside and outside two areas in different o
         }
     }
 }
+
+test "the same to-do in an area is a twin even when the names for No Project differ" {
+    provide { std.sys.MemFs, Pretend(333) } {
+        let s = Server {}
+        let start = zonu.Book.new()
+        let area = start.add_folder("Home")
+        let list = start.add_list("Chores")
+        start.place(list, zonu.Slot { folder: area })
+        start.add(zonu.Todo { list, ..todo("Paint") })
+        let a = device("a", start.clone())?
+        let b = device("b", move start)?
+        let la = a.book.loose_list(area, .En)
+        let lb = b.book.loose_list(area, .De)
+        a.book.add(zonu.Todo { list: la, ..todo("Shared") })
+        b.book.add(zonu.Todo { list: lb, ..todo("Shared") })
+        a.book.add(zonu.Todo { list: la, ..todo("Only A") })
+        b.book.add(zonu.Todo { list: lb, ..todo("Only B") })
+        all_done(mut s, mut a, mut b)?
+        assert homes(a.book) == "Only A in Home, Only B in Home, Paint list Chores, Shared in Home" && loose_count(a.book) == 1
+    }
+}
+
+test "a to-do sent to the old loose list while offline finds the new one" {
+    provide { Pretend(134) } {
+        let b = zonu.Book.new()
+        let area = b.add_folder("Home")
+        let list = b.loose_list(area, .En)
+        let r = Replica { node: 1 }
+        let _ = r.observe(mut b, NOW)?
+        let folder = r.link_to(area, FOLDER)
+        // The old list was retired when the other device migrated.
+        let old = zonu.sync.Id { hi: 2, lo: 3 }
+        let row = zonu.sync.Id { hi: 2, lo: 4 }
+        let stamp = zonu.sync.Stamp { hlc: 10, node: 2 }
+        let _ = r.state.merge(Op { kind: LIST, id: old, fields: [
+            Field { no: ALIVE, value: flag(false), stamp }, Field { no: LOOSE, value: flag(true), stamp },
+            Field { no: PARENT, value: ref_value(folder), stamp }
+        ] })
+        let _ = r.state.merge(Op { kind: TODO, id: row, fields: [
+            Field { no: ALIVE, value: flag(true), stamp }, Field { no: NAME, value: text("Meanwhile"), stamp },
+            Field { no: PARENT, value: ref_value(.Some(old)), stamp }
+        ] })
+        r.reserve(mut b)
+        let _ = r.place(mut b, 0)
+        assert homes(b) == "Meanwhile in Home" && b.todos[0].list == list
+        let _ = r.observe(mut b, NOW + 1)?
+        assert r.state.all[r.state.find(TODO, row) ?? 999].link(PARENT) == .Some(loose_id(folder))
+    }
+}
