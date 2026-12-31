@@ -64,6 +64,9 @@ pub struct Drag {
     pub over: u64 = 0
 }
 
+/// How long something can be taken back.
+pub const UNDO_TIME: std.time.Duration = std.time.seconds(7)
+
 pub struct Toast {
     pub text: str
     pub seq: u64
@@ -164,6 +167,11 @@ pub struct App {
     /// Just starred and on their way to the top, over the others.
     pub rising: Vec<u64> = []
     pub toast: Option<zonu.Toast> = .None
+    /// Something newer than the toast that ⌘Z takes back without anything being shown. It ends with
+    /// the next change of any kind, except that a reminder goes off.
+    pub quiet: Option<zonu.Toast> = .None
+    /// Repeating to-dos reopened since the toast came up.
+    pub parted: Vec<zonu.Parted> = []
     pub seq: u64 = 0
     pub pictures: zonu.Pictures = zonu.Pictures {}
     /// Light or dark, like the Mac. Set by `main`.
@@ -265,7 +273,10 @@ pub enum Msg {
     Star { id: u64 }
     Risen { ids: Vec<u64> }
     Delete { id: u64 }
+    /// ⌘Z: takes the last thing back.
     Undo
+    /// The button in the toast: takes back what that says.
+    ToastUndo
     ToastGone { seq: u64 }
     /// Something went wrong outside the app's own state, such as saving.
     Trouble { text: str }
@@ -520,8 +531,27 @@ pub fn App.can_reorder(a: zonu.App) -> bool { a.query.is_empty() && a.place is .
 pub fn App.say(mut a: zonu.App, move text: str, move undo: Option<zonu.Removed>, mut cmds: ui.Cmds<zonu.Msg>) {
     a.seq += 1
     if a.ax { a.speech = text.clone() }
+    a.parted = []
     a.toast = .Some(zonu.Toast { text: move text, seq: a.seq, undo: move undo })
-    cmds.after(std.time.seconds(7), .ToastGone { seq: a.seq })
+    cmds.after(UNDO_TIME, .ToastGone { seq: a.seq })
+}
+
+priv fn App.undo_toast(mut a: zonu.App) {
+    let was = std.mem.replace(mut a.toast, .None)
+    a.take_back(move was, std.mem.take(mut a.parted))
+}
+
+priv fn App.take_back(mut a: zonu.App, move was: Option<zonu.Toast>, move parted: Vec<zonu.Parted>) {
+    let .Some(t) = move was else { return }
+    let zonu.Toast { undo, .. } = move t
+    let .Some(r) = move undo else { return }
+    r.parted = move parted
+    let back = r.back
+    a.book.restore(move r)
+    a.lingering = []
+    a.hear(.Undone)
+    if a.place is .List { id } && a.book.list_ix(id) is .None { a.go(.List { id: back }) }
+    a.dirty = true
 }
 
 fn App.show(mut a: zonu.App, id: u64) {
@@ -614,6 +644,14 @@ priv fn App.save_list(mut a: zonu.App) {
 }
 
 pub fn App.update(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Msg>) {
+    let quiet = if a.quiet is .Some(q) && !(msg is .Tick) { q.seq } else { 0 }
+    let unsaved = std.mem.replace(mut a.dirty, false)
+    a.respond(move msg, mut cmds)
+    if a.dirty && a.quiet is .Some(q) && q.seq == quiet { a.quiet = .None }
+    a.dirty = a.dirty || unsaved
+}
+
+priv fn App.respond(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Msg>) {
     if a.keeps_rows(msg) {
         a.handle(move msg, mut cmds)
         return
@@ -766,20 +804,14 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         }
         .Delete { id } => a.act([id], .Delete, mut cmds)
         .Undo => {
-            let was = std.mem.replace(mut a.toast, .None)
-            if move was is .Some(t) {
-                let zonu.Toast { undo, .. } = move t
-                if move undo is .Some(r) {
-                    let back = r.back
-                    a.book.restore(move r)
-                    a.lingering = []
-                    a.hear(.Undone)
-                    if a.place is .List { id } && a.book.list_ix(id) is .None { a.go(.List { id: back }) }
-                    a.dirty = true
-                }
-            }
+            let was = std.mem.replace(mut a.quiet, .None)
+            if was is .Some(_) { a.take_back(move was, []) } else { a.undo_toast() }
         }
-        .ToastGone { seq } => if a.toast is .Some(t) && t.seq == seq { a.toast = .None }
+        .ToastUndo => a.undo_toast()
+        .ToastGone { seq } => {
+            if a.toast is .Some(t) && t.seq == seq { a.toast = .None }
+            if a.quiet is .Some(q) && q.seq == seq { a.quiet = .None }
+        }
         .Trouble { text } => a.say(move text, .None, mut cmds)
         .ShowDone => {
             a.popup = .None
