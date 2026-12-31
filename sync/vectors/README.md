@@ -96,8 +96,9 @@ Parent gives folder of list, list of to-do or to-do of child. Top level has null
 Local IDs, next_id, version and prefs stay local. File contents stay local.
 Folder open, to-do reminded and made stay local. Never originate folder 5 or to-do 11 or 14.
 If received, preserve and pass through these registers like unknown ones. Never display them.
-Leave made empty on devices that did not create the occurrence. Recompute
-reminded locally when a remote reminder changes, including reminders already past.
+While syncing, keep `made` empty so reopening a repeating to-do keeps the next occurrence
+and makes the reopened one a one-off on every device. Recompute reminded locally when a
+remote reminder changes, including reminders already past.
 For a repeating to-do use (previous ID + 1) modulo 2^128, big-endian. If a live to-do
 other than the linked next already uses it, draw a fresh unused random ID.
 Key local children by parent, kind and local number. For each copied child of the next
@@ -171,9 +172,9 @@ Record = ID, kind byte, B envelope. No more than 256 records or 1048576 bytes pe
   followed by U chunk count (1..4096). When more, continue from the last returned pair,
   otherwise from head. If C < floor, no writes, both counts and more zero. Recover at floor
   and retry. C > head returns 409.
-  Epoch is 16 raw bytes, zero for an unwritten book. Choose a random nonzero epoch at
-  first write. After restoring storage, replace every live epoch and drop staging before
-  serving requests.
+  Epoch is 16 raw bytes, zero for an unwritten book. Reject a zero epoch when head
+  is above zero. Choose a random nonzero epoch at first write. After restoring storage,
+  replace every live epoch and drop staging before serving requests.
   Persist epoch with cursor. On mismatch or cursor-ahead 409 keep local state and outbox,
   rejoin at 0, read through head and repair. A 410 stops sync permanently.
 - Whenever the current ID is new to this device, including its own upload and even
@@ -185,7 +186,8 @@ Record = ID, kind byte, B envelope. No more than 256 records or 1048576 bytes pe
   state. Send each missing or losing remote register as an ordinary change using the
   original winning HLC and node. Include winners at equal stamps by the value tie rule.
   Group by writing node. Never restamp. Include tombstones.
-- Each response fits 1048576 bytes. Return at least one eligible record if any remain,
+- Each sync reply holds at most 256 records and fits 1048576 bytes.
+  Return at least one eligible record if any remain,
   with more set if some were deferred. api.json pages assume C and floor zero, no push,
   sequential records starting at 1 and head equal to their count.
 - Before advancing from C to D, require one ack per input. The union of acks and returned
@@ -199,7 +201,8 @@ Record = ID, kind byte, B envelope. No more than 256 records or 1048576 bytes pe
   damaged sequence. Consume unknown kinds without opening them. Retain skipped sequences.
   Resume from one before the earliest unknown on upgrade. A skipped unknown kind blocks
   publication until recovered by replay or covered by a verified snapshot. An explicit
-  skip of a damaged record allows publication.
+  skip of a damaged record allows publication. On an epoch change forget that choice
+  and ask again if the record is still damaged.
 - GET /v1/events?since=C subscribes before reading head. Stream SSE `data: N\n\n` for
   heads above C with comment heartbeats. Pull on connect, reconnect, notification and every
   15 minutes while connected. Reconnect after two heartbeat intervals without activity.
