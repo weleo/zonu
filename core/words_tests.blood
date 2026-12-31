@@ -1,4 +1,4 @@
-/// Whether both languages say the same thing, as far as a program can tell, and whether anything is said elsewhere.
+/// Whether all languages say the same thing, as far as a program can tell, and whether anything is said elsewhere.
 namespace zonu.words_tests
 
 /// Thursday, 10 December 2015.
@@ -12,23 +12,56 @@ fn literal(s: str, at: u64) -> (str, u64) {
     (s[at + 1..to].clone(), to + 1)
 }
 
-/// Every pair in the table, read from the source itself: it is the one place that knows them all.
-fn pairs(source: str) -> Vec<(str, str)> {
-    let out: Vec<(str, str)> = []
-    for line in source.lines() {
-        let at: u64 = 0
-        while at < line.len() {
-            let .Some(i) = (try std.text.find(line[at..line.len()], "l.say(\"")).ok() else { break }
-            let (en, next) = literal(line, at + i + 6)
-            let (de, end) = literal(line, next + 2)
-            out.push((move en, move de))
+/// What the languages beyond English and German are called in the table, in the order of `zonu.ALL_LANGS`.
+const LABELS: [str; 7] = ["fr", "it", "es", "ru", "ja", "hans", "hant"]
+
+/// A text in every language, "" where it isn't translated, and the heading it stands under.
+struct Entry { all: Vec<str>, under: str }
+
+fn blanks(s: str, at: u64) -> u64 {
+    let to = at
+    while to < s.len() && (s.byte(to) == ' ' || s.byte(to) == '\n' || s.byte(to) == ',') { to += 1 }
+    to
+}
+
+/// Every text in the table, read from the source itself: it is the one place that knows them all.
+fn entries(source: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    let under = ""
+    // The texts of the menus that AppKit has are in core/system_words.blood.
+    let system = false
+    let at: u64 = 0
+    while at < source.len() {
+        if source.byte(at) == '/' && std.text.matches_at(source, at, "// ---- ") {
+            let end = (try source.find_from("\n", at)).ok() ?? source.len()
+            under = source[at + 8..end].clone().replace(" ----", "")
             at = end
+            continue
         }
+        if source.byte(at) == 'p' && std.text.matches_at(source, at, "pub fn ") { system = std.text.matches_at(source, at, "pub fn Lang.system_menus") }
+        if source.byte(at) != 'l' || !std.text.matches_at(source, at, "l.say(") { at += 1; continue }
+        let from = blanks(source, at + 6)
+        at = from
+        if source.byte(from) != '"' { continue }
+        let (en, next) = literal(source, from)
+        let (de, end) = literal(source, blanks(source, next))
+        let all: Vec<str> = [move en, move de, "", "", "", "", "", "", ""]
+        while true {
+            let label = blanks(source, end)
+            let k = LABELS.find_index({ x => std.text.matches_at(source, label, "$x: \"") })
+            if k is .Some(i) {
+                let (text, after) = literal(source, label + LABELS[i].len() + 2)
+                all[i + 2] = move text
+                end = after
+            } else { break }
+        }
+        at = end
+        if !system { out.push(Entry { all: move all, under: under.clone() }) }
     }
     out
 }
 
-/// What is filled into a text, in the order of the alphabet: `$name`, or what stands in `${}`.
+/// What is filled into a text, each once and in the order of the alphabet: `$name`, or what stands in `${}`.
 fn filled(text: str) -> Vec<str> {
     let out: Vec<str> = []
     let at: u64 = 0
@@ -40,8 +73,10 @@ fn filled(text: str) -> Vec<str> {
             from += 1
             while to < text.len() && text.byte(to) != '}' { to += 1 }
         } else { while to < text.len() && (text.byte(to) >= 'a' && text.byte(to) <= 'z' || text.byte(to) == '_') { to += 1 } }
-        // German puts some words first that English doesn't, and they get a capital.
-        out.push(text[from..to].clone().replace("zonu.raised(day)", "day"))
+        // German puts some words first that English doesn't, and they get a capital. "Tareas: 3" and "3 tareas" say the same.
+        let what = text[from..to].clone().replace("zonu.raised(day)", "day").replace("l.todos_taken(n)", "n").replace("l.todos(n)", "n").replace("l.number(n)", "n")
+        // The form of a word that goes with a number that is there, too.
+        if !what.starts_with("russian(") && !out.contains(what) { out.push(move what) }
         at = to
     }
     Vec.sort(mut out)
@@ -50,20 +85,68 @@ fn filled(text: str) -> Vec<str> {
 
 fn count(text: str, sign: str) -> u64 { text.split(sign).len() - 1 }
 
-fn table() -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { pairs(std.sys.Fs.read_text("core/words.blood")?) }
+fn table() -> Vec<Entry> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { entries(std.sys.Fs.read_text("core/words.blood")?) }
 
-test "both languages are filled in with the same things" {
+/// Chunks of docs/parity/things3.md that are still being built. Their new texts may be in English and German only, and the
+/// other languages show the English. Translate them and take the chunk off this list once its texts have settled.
+const LATER: [str; 16] = ["05", "06", "07", "08", "09", "10", "11", "12", "13", "14", "15", "16", "17", "22", "27", "29"]
+
+fn is_later(e: Entry) -> bool { LATER.any({ n => e.under.starts_with(n) }) }
+
+test "all languages are filled in with the same things" {
     provide { std.sys.Host } {
         let all = table()?
-        assert all.len() > 250
+        assert all.len() > 550
         let same = true
-        for p in all {
-            if p.0.is_empty() || p.1.is_empty() || filled(p.0) != filled(p.1) {
+        for e in all {
+            let own = [t.clone() for t in e.all[2..] if !t.is_empty()]
+            // One that is begun has to be finished.
+            let whole = own.len() == LABELS.len() || own.is_empty() && is_later(e)
+            if e.all[0].is_empty() || e.all[1].is_empty() || !whole || filled(e.all[1]) != filled(e.all[0]) || own.any({ t => filled(t) != filled(e.all[0]) }) {
                 same = false
-                let _ = dbg("${p.0}  ≠  ${p.1}")
+                let _ = dbg("${e.under}: ${std.text.join(e.all, "  ≠  ")}")
             }
         }
         assert same
+    }
+}
+
+/// How each language sets its quotes and the signs behind a word. A space that doesn't break is written as "_" here.
+fn well_set(l: zonu.Lang, en: str, raw: str) -> bool {
+    // One text speaks of the "?" itself.
+    let text = raw.replace(" ? ", " ").replace("\u{a0}", "_").replace("\\u{a0}", "_")
+    let latin = !(l is .Ja | .ZhHans | .ZhHant)
+    // Signs at the end are the same, in Japanese and Chinese in their wide form.
+    for sign in [(".", "。"), ("?", "？"), (":", "：")] {
+        if en.ends_with(sign.0) != text.ends_with(if latin { sign.0 } else { sign.1 }) { return false }
+    }
+    if en.ends_with("…") != text.ends_with("…") || text.trim() != text || text.contains("...") || text.contains("  ") || text.contains("„") || text.contains("‹") { return false }
+    match l {
+        .Fr => {
+            if text.contains(" :") || text.contains(" ?") || text.contains(" !") || text.contains(" ;") || text.contains("_…") || text.contains(" …") { return false }
+            if count(text, "«") != count(text, "«_") || count(text, "»") != count(text, "_»") || text.contains("“") { return false }
+            count(text, ":") == count(text, "_:") && (!text.ends_with("?") || text.ends_with("_?")) && count(text, "«") == count(text, "»")
+        }
+        .It => count(text, "“") == count(text, "”") && !text.contains("«")
+        .Es => count(text, "“") == count(text, "”") && !text.contains("«") && count(text, "¿") == count(text, "?") && count(text, "¡") == count(text, "!")
+        .Ru => count(text, "«") == count(text, "»") && !text.contains("“")
+        .Ja | .ZhHant => count(text, "「") == count(text, "」") && !text.contains("“")
+        .ZhHans => count(text, "“") == count(text, "”") && !text.contains("「")
+        .En | .De | .Long => true
+    }
+}
+
+test "each language has its own quotes, dots and spaces" {
+    provide { std.sys.Host } {
+        let fine = true
+        for e in table()? {
+            for i in 2..zonu.ALL_LANGS.len() {
+                if e.all[i].is_empty() || well_set(zonu.ALL_LANGS[i], e.all[0], e.all[i]) { continue }
+                fine = false
+                let _ = dbg("${zonu.LANG_CODES[i]}: ${e.all[i]}  |  ${e.all[0]}")
+            }
+        }
+        assert fine
     }
 }
 
@@ -71,7 +154,7 @@ test "the German is written as in Switzerland" {
     provide { std.sys.Host } {
         let fine = true
         for p in table()? {
-            let (en, de) = p
+            let (en, de) = (p.all[0].clone(), p.all[1].clone())
             let ok = !de.contains("ß") && !de.contains("“") && !de.contains("”") && !de.contains("„") && !de.contains("...") && !de.contains(" …") && !de.contains("eine Mail") && !de.contains("diese Mail") && !de.contains(" Sie ") && !de.contains(" Ihr")
                 && count(de, "«") == count(de, "»") && count(en, "“") == count(en, "”")
                 // Dots at the end say that more is asked, in both. A no-break space holds them to the word.
@@ -95,13 +178,13 @@ fn is_said(text: str) -> bool {
 
 test "nothing is said outside of the table" {
     provide { std.sys.Host } {
-        // The name, fonts, folders, words the parser reads, and what only stands in files.
+        // The name, fonts, folders, words the parser reads, and what only stands in files. The items that AppKit names are apart, too.
         let known: Vec<str> = ["Zonu", "Paddington 2", "Good Bye, Lenin!", "Library/Application Support/$${c.name()}", "Zonu Nightly", "Zonu-Nightly", "Backups", "Nightly Backups", "Inbox", "Helvetica Neue", "Zonu Nightly doesn't open $$dir: $$why", "The to-dos in this folder belong to Zonu Nightly.\\n", "Sa", "Su", "Mo", "Tu", "We", "Th", "Fr"]
         let clean = true
         for dir in [".", "core", "view"] {
             for f in std.sys.Fs.list(dir)? {
                 let name = f.name
-                if !name.ends_with(".blood") || name.ends_with("_tests.blood") || name == "words.blood" || name == "package.blood" { continue }
+                if !name.ends_with(".blood") || name.ends_with("_tests.blood") || name == "words.blood" || name == "system_words.blood" || name == "package.blood" { continue }
                 for line in std.sys.Fs.read_text(std.path.join(dir, name))?.lines() {
                     // Comments, what goes to a terminal, and the months and weekdays of `core/lang.blood`.
                     let code = line.split(" //")[0].trim()
@@ -168,13 +251,13 @@ test "the menus say in German what they say in English, and in the same places" 
     assert de.contains("\n=closeAll:\tAlle schliessen\n")
 }
 
-test "a nightly calls itself Zonu Nightly in both languages" {
+test "a nightly calls itself Zonu Nightly in every language" {
     let app = zonu.Channel.Nightly.name()
-    for l in [zonu.Lang.En, .De] {
+    for l in zonu.ALL_LANGS {
         for text in [l.menu_website(app), l.mail_cut(app), l.trouble_save(app, "Other"), l.about_reminders(app)] { assert text.contains("Zonu Nightly") && !text.replace("Zonu Nightly", "").contains("Zonu") }
         // Nor does any other text name one of the two.
         assert !l.trouble_closed("Other").contains("Zonu")
-        assert zonu.menu.sheet(l, .Nightly).contains("\tZonu Nightly ${if l is .De { "im Web" } else { "Website" }}\t")
+        assert zonu.menu.sheet(l, .Nightly).contains("\t${l.menu_website(app)}\t")
     }
 }
 
