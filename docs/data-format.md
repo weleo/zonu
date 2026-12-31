@@ -109,7 +109,8 @@ The file can hold these, but Zonu doesn't show most of them yet. In a to-do, lis
 
 Two finishes can share a minute. If Log Completed comes between them, only the second carries `pending`.
 The same mark works if the clock goes back. It stays on the item in Trash and through ID repair. Neither
-logging nor the mark changes `done_at`.
+logging nor the mark changes `done_at`. With `"AtOnce"` the mark counts for nothing. With the other two, mark every
+finish, not only one at or before `logged`: another device may log later without having seen it.
 
 A `rule` never stands without a `repeat`, which holds the nearest plain rule for 0.3.0:
 
