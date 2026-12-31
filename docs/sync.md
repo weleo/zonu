@@ -1037,9 +1037,8 @@ clicks and Return don't count until a double click would be over. So neither a d
 agrees to anything.
 
 **Nobody waits for ever.** After five seconds the page says that this takes longer than usual, and somebody can stop waiting.
-That takes nothing back, and the page names what may still finish. Until its answer is there, it offers nothing that goes
-against it: no leaving, no deleting, no new number and no joining. A question about "this number" also closes when this Mac
-has another one by then.
+That takes nothing back, and the page names what may still finish. While the number may still change or go away, the page
+sends no more orders, even to show the number. A question about "this number" also closes when this Mac has another one.
 
 The code holds only the 28 characters, in capitals and without spaces, and no web address, so that a camera app can't send
 the number to a website or into its history. They fit into 25 × 25 squares with error correction level Q, which stands a
