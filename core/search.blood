@@ -58,7 +58,7 @@ priv fn Query.take(mut q: Query, text: str) {
 /// A chip or script selects an ID. Typing the same text is an ordinary search, including notes.
 fn prepared(a: zonu.App, text: str) -> Query {
     if a.query_tag != 0 && text == a.query && a.book.tag_ix(a.query_tag) is .Some(i) {
-        return Query { commands: [], words: [], only: .Some(zonu.command.tag_filter(a.book, zonu.command.saved_tag(a.book, i))) }
+        return Query { commands: [], words: [], only: .Some(zonu.command.tag_filter(a.book, zonu.command.saved_tag(a.book, i), true)) }
     }
     read_in(a.book, text)
 }
@@ -93,7 +93,7 @@ fn read_in(b: zonu.Book, text: str) -> Query {
         let exact = [i for i in same if begins(plain[near..], std.text.lower(b.tags[i].name))]
         let bits: u64 = 0
         for w in first..std.num.min(q.words.len(), 64) { bits = bits | 1u64 << w }
-        q.tags.push(Named { bits, by: [zonu.command.tag_filter(b, zonu.command.saved_tag(b, i)) for i in if exact.is_empty() { same } else { exact }] })
+        q.tags.push(Named { bits, by: [zonu.command.tag_filter(b, zonu.command.saved_tag(b, i), true) for i in if exact.is_empty() { same } else { exact }] })
     }
     q.take(all[done..].clone())
     q
@@ -236,6 +236,20 @@ fn with_note(a: zonu.App, q: Query, t: zonu.Todo, note: str, open: bool, mut roo
     .Some(Hit { id: t.id, list: t.list, rank: rank(q, t, note, mut room)?, open })
 }
 
+/// Whether saved tags are all that is searched for.
+fn Query.is_tags(q: Query) -> bool {
+    if !q.commands.is_empty() { return false }
+    let bits: u64 = 0
+    for x in q.tags { bits = bits | x.bits }
+    q.only is .Some(_) || !q.words.is_empty() && q.words.len() < 64 && bits == (1u64 << q.words.len()) - 1
+}
+
+/// Whether a project has the tags, itself or from its area.
+fn Query.has_list(q: Query, id: u64) -> bool {
+    let t = zonu.Todo { id: 0, list: id, title: "" }
+    if q.only is .Some(f) { f.has(t) } else { q.tags.all({ x => x.by.any({ f => f.has(t) }) }) }
+}
+
 /// Whether `text` finds anything at all.
 pub fn has_match(a: zonu.App, text: str) -> bool {
     let q = prepared(a, text)
@@ -248,7 +262,10 @@ pub fn has_match(a: zonu.App, text: str) -> bool {
 /// Everything `text` finds, best first: titles before notes, subtasks, comments and files, and among
 /// equals what is still open before what is done. No more than `most`.
 pub fn find(a: zonu.App, text: str, most: u64 = std.u64.MAX) -> Vec<Hit> {
-    let q = prepared(a, text)
+    hits(a, prepared(a, text), most)
+}
+
+fn hits(a: zonu.App, q: Query, most: u64) -> Vec<Hit> {
     let shelf = a.shelf()
     let room = std.bytes.Bytes.with_capacity(1024)
     let all: Vec<Hit> = []
@@ -293,7 +310,8 @@ pub fn sections(a: zonu.App) -> Vec<zonu.Section> {
     let loose = a.book.loose_id(0)
     let out: Vec<zonu.Section> = []
     let logged: Vec<u64> = []
-    for h in find(a, a.query) {
+    let q = prepared(a, a.query)
+    for h in hits(a, q, std.u64.MAX) {
         if !h.open { logged.push(h.id); continue }
         let i = match lists.find_index({ l => l == h.list }) {
             .Some(i) => i
@@ -306,7 +324,14 @@ pub fn sections(a: zonu.App) -> Vec<zonu.Section> {
         }
         out[i].ids.push(h.id)
     }
-    let q = prepared(a, a.query)
+    // A project that has the tag is found as well, when nothing open in it stands there already.
+    if q.is_tags() {
+        for i in 0..a.book.lists.len() {
+            let l = a.book.lists[i]
+            if l.done_at.is_some() || l.loose.is_some() || l.id == zonu.INBOX || lists.contains(l.id) || !q.has_list(l.id) { continue }
+            out.push(zonu.Section { title: l.name.clone(), ids: [], to: .Some(.List { id: l.id }) })
+        }
+    }
     let projects = logged_projects(a, q)
     let n = projects.len()
     if n > 0 { projects.append_copy(logged); logged = move projects }
