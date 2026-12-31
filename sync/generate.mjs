@@ -203,8 +203,11 @@ await scenario('complete, reopen, remove a step, complete again',
   [...again,...complete(again,A,70003,steps.slice(0,1))])
 const second = s.nextId(todo)
 const third = s.nextId(second)
-const chain = [...again, {node:B,...op(70002,[i(7,200),b(13,third)],3,second)},
-  {node:B,...op(70002,fresh,3,third)}]
+const later = [{node:B,...op(70002,[i(7,200),b(13,third)],3,second)},
+  {node:B,...op(70002,fresh.filter(f => f.number !== 7 && f.number !== 13),3,third)}]
+await scenario('offline first creation preserves a peer’s later completion and link',
+  [...original,...complete(original,B,70000,steps),...later,...complete(original,A,70003,steps)])
+const chain = [...again,...later]
 await scenario('reuse preserves a completion and the next link',
   [...chain,...complete(chain,A,70003,steps.slice(0,1))])
 save('merge', cases)

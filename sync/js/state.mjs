@@ -236,7 +236,7 @@ export function occurrence(state, previous, fields, children) {
   const expected = [1,2,3,4,5,6,7,8,9,10,12,13]
   check(fields.length === expected.length && fields.every((f,i) => f.number === expected[i]))
   // A peer may already have completed this occurrence and linked the next.
-  if (state.has(3 + id)) fields = fields.filter(f => f.number !== 7 && f.number !== 13)
+  fields = fields.filter(f => f.number !== 7 && f.number !== 13)
   const writes = [{ kind:3, id:previous, fields:[ref(13,id)] }, { kind:3, id, fields }]
   const keep = new Set()
   for (const source of children) {

@@ -2,6 +2,14 @@
 
 ## Changes
 
+Revision 5 corrections to f537b48. No layout changes.
+
+- A, E: inspect even your own snapshot and save repair owed on every merge.
+- B: omit completion and next on first creation too. A later offline copy must not
+  reopen a peer’s completed occurrence. Update merge.json and add this example.
+- C, D: allow replacement after reported damage at or past the floor and after an
+  explicit record skip. Protect unknown versions, key IDs and kinds from replacement.
+
 Revision 5 supersedes 5ec3279. Schema and envelope versions remain 1.
 
 - R1–R3: name the snapshot in every reply and condition commits on epoch and prior ID.
@@ -95,9 +103,11 @@ other than the linked next already uses it, draw a fresh unused random ID.
 Key local children by parent, kind and local number. For each copied child of the next
 occurrence add one to the previous child ID by the same rule, within its kind.
 Reuse a live child ID if its parent is the new occurrence. A live collision under a
-different parent needs a fresh unused ID. When reusing a to-do ID, write all synced
+different parent needs a fresh unused ID. When copying a to-do to its derived ID, write all synced
 fields including defaults, nulls and alive except done_at (7) and next (13). Leave those
-two registers alone. Write alive=0 for known children omitted from the new copy.
+two registers alone even on first creation. Absent means empty. If later occurrences
+were completed and deleted, reuse can bring back a completed to-do and end the series.
+Write alive=0 for known children omitted from the new copy.
 
 Array and sidebar order use sibling pos then ID. Positions are nonempty and never end in zero.
 - With neither bound use 80 (hex). Two equal positions give null (no room). Reposition
@@ -166,7 +176,8 @@ Record = ID, kind byte, B envelope. No more than 256 records or 1048576 bytes pe
   serving requests.
   Persist epoch with cursor. On mismatch or cursor-ahead 409 keep local state and outbox,
   rejoin at 0, read through head and repair. A 410 stops sync permanently.
-- Whenever the current ID is new to this device, even at or past the floor, fetch and
+- Whenever the current ID is new to this device, including its own upload and even
+  at or past the floor, fetch and
   inspect it before publishing. Merge, read the tail again from floor through head and
   repair. Persist repair owed with the cursor at the start of rejoin or snapshot merge.
   Clear only when repairs are saved in the outbox. Restart at cursor 0 if still owed.
@@ -186,8 +197,9 @@ Record = ID, kind byte, B envelope. No more than 256 records or 1048576 bytes pe
   `damaged record at seq N`. Apply the good prefix and advance only to N−1. Allow further
   pushes. Kind 2 in the change log is damage. Only an explicit human choice can skip a
   damaged sequence. Consume unknown kinds without opening them. Retain skipped sequences.
-  Resume from one before the earliest unknown on upgrade. A skipped sequence blocks
-  publication until recovered by replay or covered by an inspected snapshot.
+  Resume from one before the earliest unknown on upgrade. A skipped unknown kind blocks
+  publication until recovered by replay or covered by a verified snapshot. An explicit
+  skip of a damaged record allows publication.
 - GET /v1/events?since=C subscribes before reading head. Stream SSE `data: N\n\n` for
   heads above C with comment heartbeats. Pull on connect, reconnect, notification and every
   15 minutes while connected. Reconnect after two heartbeat intervals without activity.
@@ -202,9 +214,11 @@ Record = ID, kind byte, B envelope. No more than 256 records or 1048576 bytes pe
 - GET /v1/snapshots/ID/index returns one committed record. Authenticate every chunk before
   merging. Verify the same snapshot ID, count and covers_seq = floor in every header, and
   exactly one of each index 0..count−1 at its requested index. Decode the entire state
-  before merging and advancing to floor. On supersession (404) pull again. Stop and report
-  a damaged snapshot. Only on explicit human choice treat it as empty, pull from its floor,
-  repair and allow replacement naming that damaged ID. This cannot fill earlier skipped gaps.
+  before merging and advancing to floor. On supersession (404) pull again. Report damage. In the
+  same epoch at or past floor, continue and allow replacement naming that ID. Below
+  floor, on join or rejoin, stop. Only on explicit human choice treat it as empty,
+  pull from floor, repair and allow replacement. This cannot fill earlier skipped gaps.
+  An unknown envelope version or key ID requires an upgrade. Never replace it.
 - DELETE /v1/book permanently retires the hash even if the book is absent. All later
   requests get 410.
   Use a new Sync ID for a new book. Successful writes other than sync return 204.
@@ -222,7 +236,8 @@ Record = ID, kind byte, B envelope. No more than 256 records or 1048576 bytes pe
 - Retry transient network errors and 5xx with backoff, except 507. For 429
   wait Retry-After seconds. On snapshot conflict (409 or 412) refresh and restart if needed.
   On push 507 keep the outbox, pull to head without pushing, publish if eligible to free
-  space, then retry. If a snapshot alone is too large, more room or a new book is needed.
+  space, then retry once. The snapshot may include unsent edits but never held values.
+  Report another 507 to the caller. If a snapshot alone is too large, more room or a new book is needed.
   Deleting to-dos frees nothing.
   On 410 keep local data and report the status. Other 4xx errors
   need correction before retry. Error bodies are empty.
