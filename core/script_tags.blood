@@ -1,0 +1,122 @@
+/// Until tags have records of their own (11), a tag is a #word in a title.
+namespace zonu.command
+
+fn tag_names(title: str) -> Vec<str> {
+    let seen = Set.new<str>()
+    let names: Vec<str> = []
+    for at in zonu.tags.find(title) {
+        let name = title[at.0 + 1..at.1]
+        if seen.insert(std.text.lower(name)) { names.push(name.clone()) }
+    }
+    names
+}
+
+priv fn tag_word(name: str) -> bool {
+    let word = "#$name"
+    text_ok(word, 4000, false) && zonu.tags.find(word) == [(0, word.len())]
+}
+
+/// Replace complete tokens only. An empty old name removes all tags; never let removal
+/// turn previously literal text (the second #word in "#one#two") into another tag.
+priv fn rewrite_tags(title: str, old: str, replacement: str) -> Option<str> {
+    let out = ""
+    let start = 0u64
+    let expected = 0u64
+    for at in zonu.tags.find(title) {
+        if !old.is_empty() && !std.text.eq_fold(title[at.0 + 1..at.1], old) {
+            expected += 1
+            continue
+        }
+        out.push(title[start..at.0])
+        start = at.1
+        if !replacement.is_empty() {
+            out.push("#$replacement")
+            expected += 1
+            if out.len() > 16000 { return .None }
+        } else if start < title.len() && title.byte(start) == ' ' && (out.is_empty() || out.ends_with(" ")) {
+            start += 1
+        }
+    }
+    out.push(title[start..])
+    if zonu.tags.find(out).len() != expected { return .None }
+    .Some(out.trim().clone())
+}
+
+fn tagged(title: str, names: str) -> Option<str> {
+    if !text_ok(names, 4000, false) || !text_ok(title, 4000, false) { return .None }
+    let wanted: Vec<str> = []
+    let seen = Set.new<str>()
+    if !names.is_empty() {
+        for part in names.split(",") {
+            let name = part.trim()
+            if !tag_word(name) || !seen.insert(std.text.lower(name)) { return .None }
+            wanted.push(name.clone())
+        }
+    }
+    if wanted == tag_names(title) && !title.trim().is_empty() { return .Some(title.clone()) }
+    let out = rewrite_tags(title, "", "")?
+    for name in wanted {
+        if !out.is_empty() { out.push(" ") }
+        out.push("#$name")
+    }
+    if out.is_empty() || !text_ok(out, 4000, false) { return .None }
+    .Some(move out)
+}
+
+/// A global change must fit in one command. Never merge two tags, break a series
+/// or leave a to-do without a title, even if only the last occurrence is unsafe.
+fn change_tag(b: zonu.Book, name: str, replacement: str, now: zonu.dates.Now) -> Option<Applied> {
+    if !tag_word(name) || !replacement.is_empty() && !tag_word(replacement) { return .None }
+    let collision = !replacement.is_empty() && !std.text.eq_fold(name, replacement)
+    let successors = zonu.set_of([t.next for t in b.todos if t.next != 0])
+    let before = "#$name"
+    let after = "#$replacement"
+    let edits: Vec<Edit> = []
+    for t in b.todos {
+        if collision && zonu.tags.has(t.title, after) { return .None }
+        if !zonu.tags.has(t.title, before) { continue }
+        if edits.len() >= 250 || t.repeat.is_some() || t.next != 0 || !t.made.is_empty() || successors.contains(t.id) { return .None }
+        if !text_ok(t.title, 4000, false) { return .None }
+        let change = Input { name: "update" }
+        change.fields.insert("id", "${t.id}")
+        change.fields.insert("title", rewrite_tags(t.title, name, replacement)?)
+        edits.push(read_edit(change, now, { _ => 0 }, .En)?)
+    }
+    if edits.is_empty() { return .None }
+    apply(b, .Write { edits: move edits, reveal: false }, now.minute)
+}
+
+/// Launcher grammar: title #tags [project] ::notes >date. Keep the #words in
+/// the title. Direct area placement waits for areas that can hold to-dos (09).
+fn launcher(line: str, now: zonu.dates.Now) -> Option<Input> {
+    if !text_ok(line, 4000 + 4000 + 10000 + 128 + 12, false) { return .None }
+    let input = Input { name: "add" }
+    let title = line.trim().clone()
+    if (try title.find(">")).ok() is .Some(i) {
+        let date = title[i + 1..].trim()
+        let due = if date.starts_with("+") {
+            let n = (try std.num.parse_u64(date[1..])).ok()?
+            let last = std.time.days_from_civil(std.time.Date { year: 9999, month: 12, day: 31 })
+            if n > last.to_u64() || "+$n" != date || now.today() > last - n.to_i64() { return .None }
+            now.today() + n.to_i64()
+        } else { day(date, now)? }
+        input.fields.insert("deadline", std.time.format_date(zonu.dates.civil(due)))
+        title = title[0..i].trim().clone()
+    }
+    if (try title.find("::")).ok() is .Some(i) {
+        let note = title[i + 2..].trim()
+        if note.is_empty() || !text_ok(note, 10000, false) { return .None }
+        input.fields.insert("notes", note.clone())
+        title = title[0..i].trim().clone()
+    }
+    if (try title.find("[")).ok() is .Some(i) {
+        if !title.ends_with("]") { return .None }
+        let list = title[i + 1..title.len() - 1].trim()
+        if list.is_empty() || list.contains("[") || list.contains("]") || !text_ok(list, 4000, false) { return .None }
+        input.fields.insert("list", list.clone())
+        title = title[0..i].trim().clone()
+    }
+    if title.is_empty() || title.contains("]") || !text_ok(title, 4000, false) { return .None }
+    input.fields.insert("title", move title)
+    .Some(move input)
+}

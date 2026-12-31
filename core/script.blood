@@ -1,0 +1,215 @@
+/// Object commands from automation clients. Only explicit, representable fields
+/// reach the same validation and candidate book as a URL or a command-line edit.
+namespace zonu.command
+
+pub struct Response {
+    pub answer: Answer = Answer {}
+    pub applied: Applied = Applied { result: ResultData {} }
+}
+
+/// A location can name a container or the beginning/end of its collection.
+fn target(a: zonu.App, q: Request, kind: str) -> Option<Object> {
+    let n = q.at.len()
+    if n > 0 && q.at[n - 1].form == "all" {
+        if q.at[n - 1].kind != kind { return .None }
+        n -= 1
+    }
+    object(a, q.at[0..n])
+}
+
+fn arrange(mut b: zonu.Book, kind: str, id: u64, position: str) -> Option<bool> {
+    if position.is_empty() { return .Some(true) }
+    let first = position == "beginning"
+    if kind == "todo" {
+        let t = zonu.pull(mut b.todos, b.todo_ix(id)?)?
+        zonu.put(mut b.todos, if first { 0 } else { b.todos.len() }, move t)
+    } else {
+        let folder = if kind == "project" { b.lists[b.list_ix(id)?].folder } else { 0u64 }
+        let peers = if folder == 0 { b.top() } else { b.inside(folder) }
+        b.place(id, zonu.Slot { folder, before: if first { peers.get(0) ?? 0 } else { 0 } })
+    }
+    .Some(true)
+}
+
+fn committed(move applied: Applied, kind: str, position: str) -> Option<Response> {
+    let id = applied.result.ids.get_cloned(0)?
+    let .Some(next) = std.mem.take(mut applied.book) else { return .None }
+    let _ = arrange(mut next, kind, id, position)?
+    applied.book = .Some(move next)
+    .Some(Response { answer: reference(kind, id), applied: move applied })
+}
+
+fn destination(mut input: Input, parent: Object, project: bool, today: i64) -> bool {
+    if parent.kind.is_empty() { return true }
+    if project {
+        if parent.kind != "area" { return false }
+        input.fields.insert("area-id", "${parent.id}")
+    } else if parent.kind == "project" {
+        input.fields.insert("list-id", "${parent.id}")
+    } else if parent.kind == "list" {
+        match parent.key {
+            "inbox" => input.fields.insert("list-id", "")
+            "starred" => {
+                if input.fields.contains("starred") { return false }
+                input.fields.insert("starred", "true")
+            }
+            "completed" => {
+                if input.fields.contains("completed") { return false }
+                input.fields.insert("completed", "true")
+            }
+            "today" => {
+                // Today in this version means due today. Don't replace a deadline.
+                if input.fields.contains("deadline") { return false }
+                input.fields.insert("deadline", std.time.format_date(zonu.dates.civil(today)))
+            }
+            _ => return false
+        }
+    } else { return false }
+    true
+}
+
+fn patch(a: zonu.App, q: Request, item: Object, kind: str) -> Option<Input> {
+    let project = kind == "project"
+    let adding = item.id == 0
+    let input = Input { name: if project { if adding { "add-project" } else { "update-project" } } else { if adding { "add" } else { "update" } } }
+    if !adding { input.fields.insert("id", "${item.id}") }
+    let to = target(a, q, kind)?
+    let parent = if project { "area" } else { "project" }
+    if !q.value.is_empty() && !q.fields.contains(parent) { return .None }
+    for key in q.fields.keys_view() {
+        let v = q.fields.lookup(key)?
+        if key == parent {
+            if !to.kind.is_empty() || !q.at.is_empty() || !v.is_empty() { return .None }
+            if q.value.is_empty() { input.fields.insert(if project { "area-id" } else { "list-id" }, "") }
+            else {
+                to = object(a, q.value)?
+                if to.kind != parent { return .None }
+            }
+        } else if key == "name" {
+            if v.trim().is_empty() || !text_ok(v, 4000, false) { return .None }
+            input.fields.insert("title", move v)
+        } else if project { return .None }
+        else {
+            match key {
+                "notes" | "starred" => input.fields.insert(key.clone(), move v)
+                "due" => {
+                    if !v.is_empty() && (try std.time.parse_date(v)).is_err() { return .None }
+                    input.fields.insert("deadline", move v)
+                }
+                "status" => {
+                    if v != "open" && v != "completed" { return .None }
+                    input.fields.insert("completed", if v == "completed" { "true" } else { "false" })
+                }
+                "tagNames" => {}
+                // When (06), headings (10), independent tags (11), area membership
+                // (09) and project notes need real storage before they can be set.
+                _ => return .None
+            }
+        }
+    }
+    if q.verb == "move" && to.kind.is_empty() { return .None }
+    if q.verb == "complete" { input.fields.insert("completed", "true") }
+    if !destination(mut input, to, project, a.now().today()) { return .None }
+    if !project && !adding {
+        let t = a.book.todos[item.ix]
+        if (t.repeat.is_some() || t.next != 0 || !t.made.is_empty()) &&
+            (q.verb == "move" || input.fields.contains("list-id") || input.fields.contains("completed") || input.fields.contains("deadline")) { return .None }
+        if to.kind == "list" && to.key == "today" && t.due.is_some() && t.due != .Some(a.now().today()) { return .None }
+    }
+    if q.fields.lookup("tagNames") is .Some(names) {
+        let title = input.fields.lookup("title") ?? (if adding { "" } else { a.book.todos[item.ix].title.clone() })
+        if title.is_empty() { return .None }
+        input.fields.insert("title", tagged(title, names)?)
+    }
+    .Some(move input)
+}
+
+fn write_object(a: zonu.App, q: Request, item: Object) -> Option<Response> {
+    let kind = if q.verb == "make" { q.kind.clone() } else { item.kind.clone() }
+    if kind == "tag" || kind == "area" {
+        if !q.value.is_empty() || !target(a, q, kind)?.kind.is_empty() { return .None }
+        // A write scoped to one to-do must never rewrite every use in the book.
+        if kind == "tag" && q.path.len() > 1 { return .None }
+        if q.verb == "delete" && kind == "tag" {
+            return .Some(Response { applied: change_tag(a.book, item.key, "", a.now())? })
+        }
+        if q.fields.len() != 1 || q.verb != "make" && q.verb != "set" { return .None }
+        let name = q.fields.lookup("name")?
+        if name.trim().is_empty() { return .None }
+        if kind == "area" {
+            return committed(apply(a.book, .Area { id: item.id, name: move name }, a.minute)?, kind, q.position)
+        }
+        if !q.position.is_empty() { return .None }
+        // Until 11 only tags in use exist. A standalone make may find one, never invent a to-do.
+        if q.verb == "make" {
+            let o = one(a, Object {}, Selector { kind: "tag", form: "name", key: move name })?
+            return .Some(Response { answer: o.ref() })
+        }
+        return .Some(Response { applied: change_tag(a.book, item.key, name, a.now())? })
+    }
+    if kind != "todo" && kind != "project" { return .None }
+    let input = patch(a, q, item, kind)?
+    let cmd = parse(move input, a.now(), { _ => 0 }, a.lang)?
+    committed(apply(a.book, cmd, a.minute)?, kind, q.position)
+}
+
+fn reveal(a: zonu.App, item: Object, edit: bool) -> Option<Response> {
+    if edit && item.kind != "todo" && item.kind != "project" { return .None }
+    let cmd = match item.kind {
+        "todo" | "project" => Command.Show { key: "${item.id}", named: false }
+        "list" => Command.Show { key: item.key.clone(), named: false }
+        "tag" => Command.Search { query: "#${item.key}" }
+        _ => return .None
+    }
+    .Some(Response { applied: apply(a.book, cmd, a.minute)? })
+}
+
+pub fn script(a: zonu.App, move q: Request) -> Option<Response> {
+    if q.path.len() > 6 || q.at.len() > 6 || q.value.len() > 6 { return .None }
+    if q.verb != "make" && !q.kind.is_empty() { return .None }
+    if q.verb != "move" && q.verb != "make" && (!q.position.is_empty() || !q.at.is_empty()) { return .None }
+    if !q.position.is_empty() && q.position != "beginning" && q.position != "end" { return .None }
+    if q.verb != "make" && q.verb != "set" && q.verb != "quick" && !q.value.is_empty() { return .None }
+    if q.verb != "make" && q.verb != "set" && q.verb != "quick" && q.verb != "parse" && !q.fields.is_empty() { return .None }
+    if q.verb == "get" || q.verb == "count" || q.verb == "exists" {
+        let value = query(a, q)
+        if q.verb == "exists" { return .Some(Response { answer: Answer { type: "bool", text: "${value.is_some()}" } }) }
+        return .Some(Response { answer: value? })
+    }
+    if q.verb != "set" && q.verb != "delete" && !q.property.is_empty() { return .None }
+    if q.verb == "make" || q.verb == "quick" || q.verb == "parse" {
+        if !q.path.is_empty() { return .None }
+        if q.verb == "make" { return write_object(a, q, Object {}) }
+        if q.verb == "parse" {
+            if q.fields.len() != 1 { return .None }
+            let cmd = parse(launcher(q.fields.lookup("name")?, a.now())?, a.now(), { _ => 0 }, a.lang)?
+            return committed(apply(a.book, cmd, a.minute)?, "todo", "")
+        }
+        // Quick Add cannot display notes until 15. Never discard them.
+        let input = patch(a, q, Object {}, "todo")?
+        if input.fields.is_empty() {
+            let dest = Destination.Quick { title: "", list: zonu.INBOX, starred: false, deadline: .None }
+            return .Some(Response { applied: Applied { result: ResultData { destination: move dest } } })
+        }
+        input.fields.insert("show-quick-entry", "true")
+        let cmd = parse(move input, a.now(), { _ => 0 }, a.lang)?
+        return .Some(Response { applied: apply(a.book, cmd, a.minute)? })
+    }
+    if q.path.is_empty() { return .None }
+    let item = object(a, q.path)?
+    match q.verb {
+        "show" | "edit" => return reveal(a, item, q.verb == "edit")
+        "set" => {
+            if q.fields.is_empty() || q.property != "properties" && (q.fields.len() != 1 || !q.fields.contains(q.property)) { return .None }
+        }
+        "delete" => {
+            // 08 supplies Trash. No destructive fallback, even for a single to-do.
+            if item.kind == "todo" && q.property == "project" || item.kind == "project" && q.property == "area" {
+                q.fields.insert(q.property.clone(), "")
+            } else if item.kind != "tag" || !q.property.is_empty() { return .None }
+        }
+        "move" | "complete" => {}
+        _ => return .None
+    }
+    write_object(a, q, item)
+}
