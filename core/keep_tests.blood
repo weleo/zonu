@@ -1,0 +1,258 @@
+/// The saved file: what version 0.3.0 wrote, everything this version can write, and what a later one may add.
+namespace zonu.keep_tests
+
+const TODAY: i64 = 20_818
+const NOW: i64 = TODAY * 1440 + 600
+
+/// A book in which every field that can be left out of the file holds something.
+pub fn full() -> zonu.Book {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let rule = zonu.Rule {
+        on: [.Weekday { day: 0 }, .Day { day: 0, month: 2 }, .Nth { nth: 3, weekday: 1 }], from: .Completion
+        ends: .After { left: 5 }, sets: .Deadline { early: 3 }, paused: true, moved: .Some(TODAY + 1)
+    }
+    let flat = b.add_list("New flat")
+    let loose = b.add_list("Reisen")
+    let area = b.add_folder("Reisen")
+    b.lists[2].loose = .Some(.Yes)
+    b.lists[2].folder = area
+    b.settle()
+    for name in ["home", "kitchen"] { let id = b.fresh_id(); b.tags.push(zonu.Tag { id, name: name.clone() }) }
+    let (home, kitchen) = (b.tags[0].id, b.tags[1].id)
+    b.tags[1].parent = .Some(home)
+    b.tags[1].key = "k"
+    b.folders[0].tags = [home]
+    b.lists[1].note = "Keys at 6 pm"
+    b.lists[1].tags = [home, kitchen]
+    b.lists[1].when = .Some(.Day { day: TODAY, evening: false })
+    b.lists[1].due = .Some(TODAY + 30)
+    b.lists[1].remind = .Some(NOW)
+    b.lists[1].reminded = .Some(.Yes)
+    b.lists[1].created = .Some(NOW - 9)
+    b.lists[1].changed = .Some(NOW - 1)
+    b.lists[1].repeat = .Some(zonu.Repeat { every: .Year })
+    b.lists[1].rule = .Some(rule.clone())
+    b.lists[1].set_state(.Canceled { at: NOW })
+    for title in ["Paint", "Old"] { let id = b.fresh_id(); b.headings.push(zonu.Heading { id, list: flat, title: title.clone() }) }
+    b.headings[1].archived = .Some(NOW - 2)
+    let t = zonu.Todo {
+        id: 0, list: flat, title: "Hallway", due: .Some(TODAY + 3), repeat: .Some(zonu.Repeat { every: .Week }), rule: .Some(rule.clone()), note: "Two coats"
+        when: .Some(.Day { day: TODAY, evening: true }), changed: .Some(NOW), tags: [kitchen], heading: .Some(b.headings[0].id), fresh: .Some(.Yes)
+    }
+    let ids = [b.fresh_id() for _ in 0..3u64]
+    t.steps.push(zonu.Step { id: ids[0], title: "Tape", done: true, canceled: .Some(.Yes) })
+    t.comments.push(zonu.Comment { id: ids[1], text: "Matt white", at: NOW })
+    t.files.push(zonu.File { id: ids[2], name: "plan.pdf", path: "/plan.pdf" })
+    t.set_state(.Canceled { at: NOW })
+    let first = b.add(t.clone())
+    let second = b.add(zonu.Todo { id: 0, list: loose, title: "One day", when: .Some(.Someday) })
+    // In the Trash, a to-do from a list that is there still and a project with everything in it.
+    t.id = b.fresh_id()
+    b.trash.todos.push(zonu.TrashedTodo { at: NOW, todo: t.clone() })
+    let l = zonu.List { ..b.lists[1].clone() }
+    l.id = b.fresh_id()
+    let h = zonu.Heading { list: l.id, ..b.headings[0].clone() }
+    h.id = b.fresh_id()
+    t.id = b.fresh_id()
+    t.list = l.id
+    t.heading = .Some(h.id)
+    b.trash.lists.push(zonu.TrashedList { at: NOW + 1, list: move l, headings: [move h], todos: [move t] })
+    b.today = [second, flat, first]
+    b.calendars = ["work-id"]
+    b.reminders = .Some("Siri")
+    b.prefs.theme = .Dark
+    b.logged = .Some(NOW)
+    b
+}
+
+test "a file of 0.3.0 opens as it was and is written back byte for byte, with only new fields added" {
+    provide { std.sys.Host } {
+        let old = std.sys.Fs.read_text("tools/sample/zonu-0.3.0.json")?
+        let .Some(b) = zonu.store.parse(old) else { assert false; return }
+        assert b.todos.len() == 14 && b.lists.len() == 5 && b.folders[0].name == "Reisen" && b.order == [3, 4, 16, 17]
+        let new = std.json.encode(b)
+        let prefs = ",\"log\":\"AtOnce\",\"group_today\":true,\"badge\":\"Today\",\"theme\":\"System\",\"text_size\":0,\"week_start\":null,\"next_steps\":0}"
+        let top = ",\"tags\":[],\"headings\":[],\"trash\":{\"todos\":[],\"lists\":[]},\"today\":[],\"seen_day\":null,\"logged\":null,\"calendars\":[],\"reminders\":null}"
+        assert new == "${old[0..old.len() - 2]}$prefs$top"
+        assert zonu.store.parse(new) == .Some(b.clone())
+        // What the old fields say, they still say. Nothing turned into a start day by itself.
+        let plant = b.todos[11].clone()
+        assert plant.due == .Some(20832) && plant.repeat == .Some(zonu.Repeat { every: .Week, n: 2, anchor: 31 }) && plant.remind == .Some(29998710)
+        assert !b.todos.any({ t => t.when is .Some(_) || t.rule is .Some(_) || t.heading is .Some(_) || !t.tags.is_empty() })
+        assert b.todos[0].state() == .Done { at: 29978522 } && b.todos[1].state() is .Open && b.todos[12].comments[0].at == 29978515
+        // The next one that 0.3.0 made is still known as untouched, so reopening the one before takes it away again.
+        assert plant.is_as_made() && b.todos[12].next == plant.id
+        b.toggle_done(b.todos[12].id, TODAY, NOW)
+        assert b.todos.len() == 13 && b.todo_ix(plant.id) is .None
+    }
+}
+
+test "everything that can be saved comes back, and is sound enough for a backup" {
+    let b = full()
+    let text = std.json.encode(b)
+    assert zonu.store.parse(text) == .Some(b.clone())
+    // A field that is added later has to be in `full` as well.
+    let all = [
+        zonu.keep.names<zonu.Book>(), zonu.keep.names<zonu.Prefs>(), zonu.keep.names<zonu.Folder>(), zonu.keep.names<zonu.List>(), zonu.keep.names<zonu.Todo>(), zonu.keep.names<zonu.Step>(), zonu.keep.names<zonu.Comment>()
+        zonu.keep.names<zonu.File>(), zonu.keep.names<zonu.Rule>(), zonu.keep.names<zonu.Tag>(), zonu.keep.names<zonu.Heading>(), zonu.keep.names<zonu.Trash>(), zonu.keep.names<zonu.TrashedTodo>(), zonu.keep.names<zonu.TrashedList>()
+    ]
+    for kind in all {
+        assert kind.len() > 1
+        for name in kind { assert text.contains("\"$name\":") }
+    }
+    provide { std.sys.Host, std.os.Libc } {
+        let t = std.r#test.TempDir.with_prefix("zonu-full")?
+        defer std.r#test.TempDir.close(move t)?
+        let h = zonu.store.Home.enter(.Stable, t.path())?
+        defer zonu.store.Home.leave(move h)
+        h.save(b, true)?
+        h.source().backup(NOW)?
+        let copies = h.source().copies()?
+        assert copies.len() == 1 && copies[0].count == 2
+        let changed = b.clone()
+        changed.trash = zonu.Trash {}
+        h.save(changed, true)?
+        assert h.source().restore(copies[0], changed, NOW + 1)?.0 == b
+        // A tag that is gone but still given somewhere mustn't stop the backups.
+        b.tags = []
+        b.todos[1].title = "Later"
+        h.save(b, true)?
+        h.source().backup(NOW + 120)?
+        assert h.source().copies()?[0].minute == NOW + 120
+    }
+}
+
+const LATER: str = "\"later\":{\"a\":[1, null,\"}]\\\"\"],\"ü\":-1.50e3},\"\\u006cast\":[]"
+
+/// `text` with two fields nobody knows at the start of every object that may get new ones.
+fn from_later(text: str) -> str {
+    let out = text.clone()
+    for start in ["version", "scene", "id", "at", "on", "todos"] { out = out.replace("{\"$start\":", "{$LATER,\"$start\":") }
+    out
+}
+
+test "what a later version added anywhere is written back unchanged" {
+    let text = std.json.encode(full())
+    let later = from_later(text)
+    // 33 objects: every kind that can grow, also in the Trash.
+    assert later.split(LATER).len() == 34
+    let .Some(b) = zonu.store.parse(later) else { assert false; return }
+    let saved = std.json.encode(b)
+    assert saved != later && saved.replace(",$LATER", "") == text && saved.split(",$LATER").len() == 34
+    assert zonu.store.parse(saved) == .Some(b.clone())
+    // Line breaks and spaces in the file, as after an edit by hand, change nothing about what is found.
+    let pretty = std.json.format_pretty(later)?
+    let .Some(p) = zonu.store.parse(pretty) else { assert false; return }
+    assert std.json.format_pretty(std.json.encode(p))? == std.json.format_pretty(saved)?
+}
+
+test "unknown fields go along with what they are on" {
+    let b = zonu.Book.new()
+    let id = b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Tea", due: .Some(TODAY), more: .Some(zonu.keep.More { text: ",\"later\":1" }) })
+    b.set_repeat(id, .Some(zonu.Repeat { every: .Day }), TODAY)
+    let before = b.clone()
+    let gone = b.remove_todos([id])
+    b.restore(move gone)
+    assert b == before
+    b.toggle_done(id, TODAY, NOW)
+    assert std.json.encode(b).split(",\"later\":1}").len() == 3
+    assert zonu.store.parse(std.json.encode(b)) == .Some(b)
+}
+
+test "names written with escapes, doubled or like Zonu's own marks can't spoil the file" {
+    let raw = r#" { "\u0074odos" : [ { "id":3, "l\u0069st":1, "title":"a", "+":5, "x":1, "x":2, "steps" : [ ] } ], "+prefs":{"y":0}, "prefs":{ }, "lists":[{"id":1,"name":"Inbox"}], "trash":{} } "#
+    let .Some(b) = zonu.store.parse(raw) else { assert false; return }
+    assert b.todos[0].more == .Some(zonu.keep.More { text: ",\"+\":5,\"x\":1,\"x\":2" }) && b.prefs_more is .None
+    assert b.more == .Some(zonu.keep.More { text: ",\"+prefs\":{\"y\":0}" })
+    assert zonu.store.parse(std.json.encode(b)) == .Some(b.clone())
+    assert zonu.store.parse(r#"{"lists":[{"id":1,"name":"Inbox"}],"x":[1,}"#) is .None && zonu.store.parse("{}") is .None
+}
+
+test "a damaged file with tags, headings and a Trash is mended once and for all" {
+    let raw = r#"{
+        "lists":[{"id":1,"name":"Inbox"},{"id":2,"name":"A","tags":[9,8,8,77],"canceled":"Yes"}],
+        "todos":[{"id":3,"list":2,"title":"a","heading":5,"tags":[8],"canceled":"Yes","rule":{"paused":true}},
+                 {"id":4,"list":1,"title":"b","heading":5,"steps":[{"id":1,"title":"s","canceled":"Yes"}]},{"id":10,"list":2,"title":"c","heading":6}],
+        "headings":[{"id":5,"list":2,"title":"H"},{"id":6,"list":66,"title":"Lost"},{"id":5,"list":2,"title":"Twin"}],
+        "tags":[{"id":7,"name":"x","parent":8},{"id":8,"name":"y","parent":9},{"id":9,"name":"z","parent":8},{"id":3,"name":"dup","parent":99}],
+        "trash":{"todos":[{"at":1,"todo":{"id":3,"list":55,"title":"gone","heading":5}},{"at":1,"todo":{"id":30,"list":50,"title":"with"}}],
+                 "lists":[{"at":2,"list":{"id":50,"name":"Old","folder":4},"headings":[{"id":51,"list":2,"title":"h"}],"todos":[{"id":52,"list":2,"title":"t","heading":51}]}]},
+        "today":[4,99,2,4]
+    }"#
+    let .Some(b) = zonu.store.parse(raw) else { assert false; return }
+    assert b.next_id > 52 && b.lists[1].tags == [9, 8] && b.lists[1].canceled is .None
+    assert b.todos[0].heading == .Some(5) && b.todos[0].state() is .Open && b.todos[0].rule is .None && b.todos[0].tags == [8]
+    assert b.todos[1].heading is .None && b.todos[1].steps[0].canceled is .None && b.todos[2].heading is .None
+    assert b.headings.len() == 3 && b.headings[1].list == zonu.INBOX && b.headings[2].id > 52
+    // The circle of y and z is open, and x still hangs on y.
+    assert b.tags[0].parent == .Some(8) && (b.tags[1].parent is .None) != (b.tags[2].parent is .None) && b.tags[3].parent is .None && b.tags[3].id > 52
+    assert b.trash.todos[0].todo.id > 52 && b.trash.todos[0].todo.list == 0 && b.trash.todos[1].todo.list == 50
+    let old = b.trash.lists[0].clone()
+    assert old.list.folder == 0 && old.headings[0].list == 50 && old.todos[0].list == 50 && old.todos[0].heading == .Some(51)
+    assert b.today == [4, 2]
+    assert zonu.store.parse(std.json.encode(b)) == .Some(b)
+    // Deleting makes no number free for something else.
+    let .Some(t) = zonu.store.parse(r#"{"next_id":2,"lists":[{"id":1,"name":"Inbox"}],"trash":{"todos":[{"at":1,"todo":{"id":40,"list":1,"title":"x","steps":[{"id":41,"title":"s"}]}}]}}"#) else { assert false; return }
+    assert t.next_id == 42
+}
+
+test "completing, moving, clearing and deleting take the new fields along, and undo brings them back" {
+    let b = full()
+    b.todos[0].set_state(.Open)
+    let before = b.clone()
+    let (id, flat) = (b.todos[0].id, b.todos[0].list)
+
+    let r = b.set_done([id], true, TODAY, NOW)
+    let next = b.todos[0].clone()
+    assert b.todos[1].state() == .Done { at: NOW }
+    // The rule, the tags and the heading go on, and it starts as long before its deadline as before.
+    assert next.rule == before.todos[0].rule && next.tags == before.todos[0].tags && next.heading == before.todos[0].heading
+    assert next.due == .Some(TODAY + 10) && next.when == .Some(.Day { day: TODAY + 7, evening: true })
+    assert next.state() is .Open && next.changed is .None && next.fresh is .None && next.steps[0].canceled is .None && next.is_as_made()
+    // Neither of these is something a person did to it.
+    b.todos[0].changed = .Some(NOW)
+    b.todos[0].fresh = .Some(.Yes)
+    assert b.todos[0].is_as_made()
+    b.restore(move r)
+    b.next_id = before.next_id
+    assert b == before
+
+    b.todos[0].set_state(.Canceled { at: NOW - 5 })
+    let canceled = b.clone()
+    let r = b.set_done([id], false, TODAY, NOW)
+    assert b.todos[0].state() is .Open
+    b.restore(move r)
+    assert b == canceled
+    b = before.clone()
+
+    let r = b.move_all_to_list([id], zonu.INBOX)
+    assert b.todos[0].heading is .None
+    b.restore(move r)
+    assert b == before
+
+    let r = b.set_all_due([id], .None)
+    assert b.todos[0].repeat is .None && b.todos[0].rule is .None
+    b.restore(move r)
+    assert b == before
+
+    let .Some(r) = b.remove_list(flat) else { assert false; return }
+    assert b.headings.is_empty() && b.lists.len() == 2
+    b.restore(move r)
+    assert b == before
+}
+
+test "the copy of a project has headings of its own, and undo takes them away" {
+    let a = zonu.App { book: full(), today: TODAY, minute: NOW }
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    let flat = a.book.lists[1].id
+    a.update(.DuplicateList { id: flat }, mut cmds)
+    assert a.book.headings.len() == 4 && a.book.lists.len() == 4
+    let .Some(i) = a.book.lists.find_index({ l => l.id == a.book.headings[2].list }) else { assert false; return }
+    let copy = a.book.lists[i].clone()
+    assert copy.id != flat && copy.note == "Keys at 6 pm" && copy.tags.len() == 2 && copy.done_at is .None && copy.canceled is .None && copy.created == .Some(NOW)
+    assert a.book.todos[a.book.todos.len() - 1].heading == .Some(a.book.headings[2].id) && a.book.todos[0].heading == .Some(a.book.headings[0].id)
+    assert zonu.store.parse(std.json.encode(a.book)) == .Some(a.book.clone())
+    a.update(.Undo, mut cmds)
+    assert a.book.headings.len() == 2 && a.book.lists.len() == 3 && a.book.todos.len() == 2
+}

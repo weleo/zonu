@@ -107,8 +107,8 @@ pub fn Book.set_done(mut b: zonu.Book, ids: [u64], on: bool, today: i64, minute:
         let out = Vec.with_capacity<zonu.Todo>(b.todos.len() + ids.len())
         for t in move std.mem.take(mut b.todos) {
             if these.contains(t.id) && !t.is_done() {
-                r.was.push(zonu.Was { id: t.id, what: .Done { at: .None, next: t.next, repeat: t.repeat } })
-                t.done_at = .Some(minute)
+                r.was.push(zonu.Was { id: t.id, what: t.was_done() })
+                t.set_state(.Done { at: minute })
                 if t.occurrence(today, minute) is .Some(n) {
                     n.id = b.fresh_id()
                     t.next = n.id
@@ -125,20 +125,24 @@ pub fn Book.set_done(mut b: zonu.Book, ids: [u64], on: bool, today: i64, minute:
     let (goes, stays) = b.sort_out(next)
     for t in mut b.todos {
         if !t.is_done() || !these.contains(t.id) { continue }
-        r.was.push(zonu.Was { id: t.id, what: .Done { at: t.done_at, next: t.next, repeat: t.repeat } })
-        t.done_at = .None
+        r.was.push(zonu.Was { id: t.id, what: t.was_done() })
+        t.set_state(.Open)
         // The series goes on in the one that stays, so this one is a single to-do from now on.
-        if stays.contains(t.next) { t.repeat = .None }
+        if stays.contains(t.next) { t.once() }
         t.next = 0
     }
     if !goes.is_empty() { r.todos = b.take_out(goes, mut r.spots) }
     r
 }
 
+priv fn Todo.was_done(t: zonu.Todo) -> zonu.Before {
+    .Done { state: t.state(), next: t.next, repeat: t.repeat, rule: t.rule.clone() }
+}
+
 /// Which to-dos this reopened, and what their next ones were.
 pub fn Removed.partings(r: zonu.Removed) -> Vec<zonu.Parted> {
     let out: Vec<zonu.Parted> = []
-    for w in r.was { if w.what is .Done { at: .Some(_), next, .. } && next != 0 { out.push(zonu.Parted { id: w.id, next }) } }
+    for w in r.was { if w.what is .Done { state, next, .. } && next != 0 && !(state is .Open) { out.push(zonu.Parted { id: w.id, next }) } }
     out
 }
 
@@ -179,13 +183,13 @@ pub fn Book.set_all_due(mut b: zonu.Book, ids: [u64], due: Option<i64>) -> zonu.
     let these = set_of(ids)
     for t in mut b.todos {
         if t.due == due || !these.contains(t.id) { continue }
-        r.was.push(zonu.Was { id: t.id, what: .Due { day: t.due, repeat: t.repeat } })
+        r.was.push(zonu.Was { id: t.id, what: .Due { day: t.due, repeat: t.repeat, rule: t.rule.clone() } })
         t.set_due(due)
     }
     r
 }
 
-/// Moves to-dos to the top of `list`. Those already in it stay where they are.
+/// Moves to-dos to the top of `list`, under no heading. Those already in it stay where they are.
 pub fn Book.move_all_to_list(mut b: zonu.Book, ids: [u64], list: u64) -> zonu.Removed {
     let r = zonu.Removed { label: "" }
     if b.list_ix(list) is .None { return r }
@@ -193,8 +197,9 @@ pub fn Book.move_all_to_list(mut b: zonu.Book, ids: [u64], list: u64) -> zonu.Re
     let changed = Set.new<u64>()
     for t in mut b.todos {
         if t.list == list || !these.contains(t.id) { continue }
-        r.was.push(zonu.Was { id: t.id, what: .In { list: t.list } })
+        r.was.push(zonu.Was { id: t.id, what: .In { list: t.list, heading: t.heading } })
         t.list = list
+        t.heading = .None
         changed.insert(t.id)
     }
     if changed.is_empty() { return r }
@@ -215,7 +220,7 @@ pub fn Book.move_all_before(mut b: zonu.Book, ids: [u64], before: u64) -> zonu.R
 /// Takes the last change back: everything is what it was, where it was. What happened to other
 /// to-dos since then stays.
 pub fn Book.restore(mut b: zonu.Book, move r: zonu.Removed) {
-    let zonu.Removed { list, list_at, folder, folder_at, inside, order, todos, spots, was, file, added, added_list, parted, .. } = move r
+    let zonu.Removed { list, list_at, headings, folder, folder_at, inside, order, todos, spots, was, file, added, added_list, parted, .. } = move r
     if move file is .Some(f) { b.return_file(move f) }
     if !added.is_empty() {
         let these = zonu.set_of(added)
@@ -224,7 +229,12 @@ pub fn Book.restore(mut b: zonu.Book, move r: zonu.Removed) {
     if added_list != 0 {
         b.lists.retain { l => l.id != added_list }
         // Whatever was put there since stays.
-        for t in mut b.todos { if t.list == added_list { t.list = INBOX } }
+        for t in mut b.todos {
+            if t.list != added_list { continue }
+            t.list = INBOX
+            t.heading = .None
+        }
+        b.headings.retain { h => h.list != added_list }
         b.settle()
     }
     if move list is .Some(l) {
@@ -234,6 +244,7 @@ pub fn Book.restore(mut b: zonu.Book, move r: zonu.Removed) {
             zonu.put(mut b.order, at, l.id)
         }
         zonu.put(mut b.lists, list_at, move l)
+        b.headings.append_move(move headings)
         b.settle()
     }
     if move folder is .Some(f) {
@@ -279,8 +290,8 @@ priv fn Book.rejoin(mut b: zonu.Book, p: zonu.Parted, parted: [zonu.Parted]) {
         b.todos.retain { t => t.id != now }
         return
     }
-    if b.goes_on(id, p.next, parted) { b.todos[at].repeat = .None }
-    else if carries { b.todos[from].repeat = .None }
+    if b.goes_on(id, p.next, parted) { b.todos[at].once() }
+    else if carries { b.todos[from].once() }
 }
 
 /// Whether one after `id` is open and repeats, however far down its series. `without` is left out.
@@ -309,7 +320,7 @@ priv fn Book.put_values_back(mut b: zonu.Book, was: [zonu.Was], gone_on: Set<u64
     // One that was reopened and is gone by now went because the one before it was reopened, too, which
     // carries the series on.
     let here = set_of([t.id for t in b.todos])
-    for w in was { if !here.contains(w.id) && w.what is .Done { at: .Some(_), next, .. } && next != 0 { over.insert(next) } }
+    for w in was { if !here.contains(w.id) && w.what is .Done { state, next, .. } && next != 0 && !(state is .Open) { over.insert(next) } }
     // Occurrences made by completing a to-do go again, unless they were changed or completed.
     let made = Set.new<u64>()
     for t in b.todos {
@@ -323,37 +334,49 @@ priv fn Book.put_values_back(mut b: zonu.Book, was: [zonu.Was], gone_on: Set<u64
     for t in back { made_as.insert(t.id, t.made.clone()) }
     for t in b.todos {
         if !goes.contains(t.next) { continue }
-        if at.lookup(t.id) is .Some(i) && was[i].what is .Done { at: .Some(_), next, repeat } {
+        if at.lookup(t.id) is .Some(i) && was[i].what is .Done { state, next, repeat, rule } && !(state is .Open) {
             let same = !made_as.contains(next) || made_as.lookup(next) == made_as.lookup(t.next)
-            if t.repeat != repeat || !same {
+            if t.repeat != repeat || t.rule != rule || !same {
                 goes.remove(t.next)
                 stays.insert(t.next)
             }
         }
     }
+    let headings = set_of([h.id for h in b.headings])
     for t in mut b.todos {
         let .Some(i) = at.lookup(t.id) else { continue }
         match was[i].what {
-            .Done { at, next, repeat } => {
+            .Done { state, next, repeat, rule } => {
+                let open = state is .Open
                 // Brought back since, which already settled where the series goes on.
-                if at is .None && !t.is_done() { continue }
+                if open && !t.is_done() { continue }
                 // Completed again since, and the series goes on in the one that made.
-                if at is .Some(_) && (gone_on.contains(t.id) || t.is_done() && t.next != next && stays.contains(t.next)) {
+                if !open && (gone_on.contains(t.id) || t.is_done() && t.next != next && stays.contains(t.next)) {
                     if next != 0 { over.insert(next) }
                     continue
                 }
-                t.done_at = at
+                t.set_state(state)
                 // Completing leaves the repeat alone. If it is another one now, that happened since.
-                if t.next != next && stays.contains(t.next) { t.repeat = .None }
-                else if at is .Some(_) { t.repeat = repeat }
+                if t.next != next && stays.contains(t.next) { t.once() }
+                else if !open {
+                    t.repeat = repeat
+                    t.rule = rule.clone()
+                }
                 t.next = next
             }
             .Starred { on } => t.starred = on
-            .Due { day, repeat } => {
+            .Due { day, repeat, rule } => {
                 t.due = day
-                if !gone_on.contains(t.id) || day is .None { t.repeat = repeat }
+                if !gone_on.contains(t.id) || day is .None {
+                    t.repeat = repeat
+                    t.rule = rule.clone()
+                }
             }
-            .In { list } => t.list = list
+            .In { list, heading } => {
+                t.list = list
+                // It may have gone since.
+                t.heading = if heading is .Some(h) && headings.contains(h) { heading } else { .None }
+            }
         }
     }
     if !goes.is_empty() { b.todos.retain { t => !goes.contains(t.id) } }

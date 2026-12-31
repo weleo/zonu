@@ -43,15 +43,128 @@ fn Book.mend_ids(mut b: zonu.Book) {
             let unique = (lists.contains(old) || folders.contains(old)) && !successors.contains(old)
             successors.insert(old, if unique { t.id } else { 0 })
         }
-        // A broken link must not pick up a newly assigned id.
-        if t.next >= first_fresh { t.next = 0 }
-        // Repeating to-dos can share children, but not within one occurrence.
-        let children = Set.new<u64>()
-        for s in mut t.steps { s.id = claim(s.id, mut children, mut b.next_id) }
-        for c in mut t.comments { c.id = claim(c.id, mut children, mut b.next_id) }
-        for f in mut t.files { f.id = claim(f.id, mut children, mut b.next_id) }
+        t.mend_inside(first_fresh, mut b.next_id)
     }
     if !successors.is_empty() {
         for t in mut b.todos { t.next = successors.lookup(t.next) ?? t.next }
+    }
+    b.mend_marks(lists, folders, first_fresh, mut used)
+}
+
+priv fn Todo.mend_inside(mut t: zonu.Todo, first_fresh: u64, mut next: u64) {
+    // A broken link must not pick up a newly assigned id.
+    if t.next >= first_fresh { t.next = 0 }
+    // Repeating to-dos can share children, but not within one occurrence.
+    let children = Set.new<u64>()
+    for s in mut t.steps {
+        s.id = claim(s.id, mut children, mut next)
+        if !s.done { s.canceled = .None }
+    }
+    for c in mut t.comments { c.id = claim(c.id, mut children, mut next) }
+    for f in mut t.files { f.id = claim(f.id, mut children, mut next) }
+    if t.done_at is .None { t.canceled = .None }
+    if t.repeat is .None { t.rule = .None }
+}
+
+priv fn List.mend_inside(mut l: zonu.List) {
+    if l.done_at is .None { l.canceled = .None }
+    if l.repeat is .None { l.rule = .None }
+}
+
+/// Tags, headings, the Trash and the order of Today: everything that 0.3.0 didn't have yet. Its to-dos and
+/// lists have their numbers already and keep them.
+priv fn Book.mend_marks(mut b: zonu.Book, lists: Map<u64, u64>, folders: Map<u64, u64>, first_fresh: u64, mut used: Set<u64>) {
+    let tags = Map.new<u64, u64>()
+    for t in mut b.tags {
+        let old = t.id
+        t.id = claim(old, mut used, mut b.next_id)
+        if !tags.contains(old) { tags.insert(old, t.id) }
+    }
+    for t in mut b.tags { if t.parent is .Some(p) { t.parent = tags.lookup(p) } }
+    b.untangle_tags()
+    for f in mut b.folders { mend_tags(mut f.tags, tags) }
+    for l in mut b.lists {
+        mend_tags(mut l.tags, tags)
+        l.mend_inside()
+    }
+    // A heading whose list is gone goes where the to-dos of that list go, so that its title isn't lost.
+    let homes = Map.new<u64, u64>()
+    let headings = Map.new<u64, u64>()
+    for h in mut b.headings {
+        let old = h.id
+        h.id = claim(old, mut used, mut b.next_id)
+        h.list = lists.lookup(h.list) ?? INBOX
+        homes.insert(h.id, h.list)
+        if !headings.contains(old) { headings.insert(old, h.id) }
+    }
+    for t in mut b.todos {
+        mend_tags(mut t.tags, tags)
+        if t.heading is .Some(old) {
+            let h = headings.lookup(old) ?? 0
+            t.heading = if homes.lookup(h) == .Some(t.list) { .Some(h) } else { .None }
+        }
+    }
+    let gone = Map.new<u64, u64>()
+    for x in mut b.trash.lists {
+        let old = x.list.id
+        x.list.id = claim(old, mut used, mut b.next_id)
+        if !gone.contains(old) { gone.insert(old, x.list.id) }
+        x.list.folder = folders.lookup(x.list.folder) ?? 0
+        x.list.mend_inside()
+        mend_tags(mut x.list.tags, tags)
+        let inside = Map.new<u64, u64>()
+        for h in mut x.headings {
+            let old = h.id
+            h.id = claim(old, mut used, mut b.next_id)
+            h.list = x.list.id
+            if !inside.contains(old) { inside.insert(old, h.id) }
+        }
+        for t in mut x.todos {
+            t.id = claim(t.id, mut used, mut b.next_id)
+            t.list = x.list.id
+            t.mend_inside(first_fresh, mut b.next_id)
+            mend_tags(mut t.tags, tags)
+            if t.heading is .Some(h) { t.heading = inside.lookup(h) }
+        }
+    }
+    for x in mut b.trash.todos {
+        x.todo.id = claim(x.todo.id, mut used, mut b.next_id)
+        x.todo.list = lists.lookup(x.todo.list) ?? (gone.lookup(x.todo.list) ?? 0)
+        x.todo.mend_inside(first_fresh, mut b.next_id)
+        mend_tags(mut x.todo.tags, tags)
+        if x.todo.heading is .Some(h) { x.todo.heading = headings.lookup(h) }
+    }
+    if b.today.is_empty() { return }
+    let here = zonu.set_of([t.id for t in b.todos])
+    for l in b.lists { here.insert(l.id) }
+    b.today.retain { id => here.remove(id) }
+}
+
+/// Leaves out tags that are gone and those given twice.
+priv fn mend_tags(mut given: Vec<u64>, tags: Map<u64, u64>) {
+    if given.is_empty() { return }
+    let out: Vec<u64> = []
+    for id in given { if tags.lookup(id) is .Some(now) && !out.contains(now) { out.push(now) } }
+    given = move out
+}
+
+/// Takes a tag out from under itself, however many others are in between.
+priv fn Book.untangle_tags(mut b: zonu.Book) {
+    let over = Map.new<u64, u64>()
+    for t in b.tags { if t.parent is .Some(p) { over.insert(t.id, p) } }
+    for t in mut b.tags {
+        let up = t.parent
+        let steps: u64 = 0
+        while up is .Some(id) {
+            steps += 1
+            // It leads into a circle without being in it. One of those that are in it lets go.
+            if steps > over.len() { break }
+            if id == t.id {
+                t.parent = .None
+                over.remove(t.id)
+                break
+            }
+            up = over.lookup(id)
+        }
     }
 }

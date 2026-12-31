@@ -112,26 +112,39 @@ fn name(slot: u64) -> str { "copy-$slot.zonu" }
 /// Backups are stricter than opening an old book. Never rotate history for something
 /// that needs repairs, has reused ids or has lost its last to-do.
 fn checked(text: str, empty: bool) -> Option<zonu.Book> {
-    let b = (try std.json.decode<zonu.Book>(text)).ok()?
+    let b = (try zonu.keep.read(text)).ok()?
     if b.version != 1 || b.todos.is_empty() != empty || b.next_id == std.u64.MAX || b.list_ix(zonu.INBOX) is .None { return .None }
     let ids = Set.new<u64>()
     for l in b.lists {
         if !ids.insert(l.id) || l.folder != 0 && b.folder_ix(l.folder) is .None { return .None }
     }
     for f in b.folders { if !ids.insert(f.id) { return .None } }
-    for t in b.todos {
-        if !ids.insert(t.id) || b.list_ix(t.list) is .None { return .None }
-        // Repeating to-dos carry the same subtasks and files into the next occurrence.
-        let children = Set.new<u64>()
-        for s in t.steps { if !children.insert(s.id) { return .None } }
-        for c in t.comments { if !children.insert(c.id) { return .None } }
-        for f in t.files { if !children.insert(f.id) { return .None } }
-        if children.items_view().any({ id => id == 0 || id >= b.next_id }) { return .None }
+    for h in b.headings { if !ids.insert(h.id) || b.list_ix(h.list) is .None { return .None } }
+    for t in b.todos { if b.list_ix(t.list) is .None || !sound(t, b.next_id, mut ids) { return .None } }
+    for t in b.tags { if !ids.insert(t.id) { return .None } }
+    // What is in the Trash may name a list that is gone.
+    for x in b.trash.todos { if !sound(x.todo, b.next_id, mut ids) { return .None } }
+    for x in b.trash.lists {
+        if !ids.insert(x.list.id) { return .None }
+        for h in x.headings { if !ids.insert(h.id) || h.list != x.list.id { return .None } }
+        for t in x.todos { if t.list != x.list.id || !sound(t, b.next_id, mut ids) { return .None } }
     }
     if ids.items_view().any({ id => id == 0 || id >= b.next_id }) { return .None }
-    // A deleted list can still be named in order. Settle it as on a normal open.
+    // A deleted list can still be named in order, and a deleted tag, heading or to-do where it was given or
+    // lined up. Settle it as on a normal open.
     b.mend()
     .Some(move b)
+}
+
+/// Whether a to-do and everything in it have numbers of their own.
+fn sound(t: zonu.Todo, next_id: u64, mut ids: Set<u64>) -> bool {
+    if !ids.insert(t.id) { return false }
+    // Repeating to-dos carry the same subtasks and files into the next occurrence.
+    let children = Set.new<u64>()
+    for s in t.steps { if !children.insert(s.id) { return false } }
+    for c in t.comments { if !children.insert(c.id) { return false } }
+    for f in t.files { if !children.insert(f.id) { return false } }
+    !children.items_view().any({ id => id == 0 || id >= next_id })
 }
 
 /// One checksum covers the channel, slot, order, date and the exact bytes of zonu.json.
@@ -187,11 +200,17 @@ struct Catalog {
 fn ignore_browsing(mut b: zonu.Book) {
     // The Inbox is named anew at every start, in the language of the Mac.
     b.speak(.En)
-    for t in mut b.todos { t.reminded = false }
+    for t in mut b.todos {
+        t.reminded = false
+        t.fresh = .None
+    }
+    for l in mut b.lists { l.reminded = .None }
     for f in mut b.folders { f.open = false }
     b.prefs.side_hidden = false
     b.prefs.scene = 0
     b.prefs.smart = zonu.Smart {}
+    b.logged = .None
+    b.seen_day = .None
 }
 
 /// Rotation checks the sealed bytes without decoding twelve books again.
