@@ -1,8 +1,9 @@
 // In-memory reference for interoperability tests. A real device also persists its
 // node, highest issued stamp, clock, state, held edits, cursor, epoch, inspected ID,
 // skips, repair owed and outbox together. Restart at zero if repair is owed.
-import { check, random, id, hex, Writer } from './wire.mjs'
-import { derive, aes, seal, open, MAX_BODY } from './crypto.mjs'
+import { check, random, id, hex, Writer, MAX } from './wire.mjs'
+import { derive, seal, open, MAX_BODY, UpgradeRequiredError } from './crypto.mjs'
+import { sign } from './auth.mjs'
 import { apply, tick, receive, keyOf, merge, wins, reserved, MAX_VALUE, encodeBatch, decodeBatch, encodeState, decodeState,
   encodeChunk, decodeChunk } from './state.mjs'
 import { watch } from './watch.mjs'
@@ -74,7 +75,21 @@ function repairs(local, remote, onOversize) {
 }
 
 const savedFields = ['node','issued','last','state','pending','before','flight','held',
-  'cursor','epoch','inspected','unknown','waived','damaged','damagedId','damagedSnapshot','fullAt']
+  'cursor','epoch','inspected','unknown','waived','damaged','damagedId','damagedSnapshot','fullAt',
+  'marks','wentBack']
+
+// So often in a row the server may make a device start over or change its snapshot.
+const RESTARTS = 8
+const MARKS = 8
+// Worth trying again after a pause.
+const passing = err => Object.assign(err, { retry: true })
+
+function origin(address) {
+  const url = new URL(address)
+  const local = url.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)
+  check((local || url.protocol === 'https:') && url.href === url.origin + '/', 'bad server address')
+  return url.origin
+}
 
 export class Client {
   state = new Map()
@@ -88,6 +103,10 @@ export class Client {
   inspected = api.NONE
   unknown = new Set()
   waived = new Map()
+  marks = []
+  wentBack = false
+  restarts = 0
+  skew = 0
 
   get skipped() {
     let first = 0n
@@ -98,13 +117,12 @@ export class Client {
   get repairOwed() { return !!this.remote }
 
   static async create(url, secret, options = {}) {
-    const { bearer, key } = await derive(secret)
-    return new Client(url, bearer, await aes(key), options)
+    return new Client(url, await derive(secret), options)
   }
 
-  constructor(url, bearer, key, { node = hex(random(8)), now = Date.now, transport = fetch,
-    onHeld = () => {}, onDamage = () => {}, saved } = {}) {
-    Object.assign(this, { url, bearer, key, node, now, transport, onHeld, onDamage })
+  constructor(url, keys, { node = hex(random(8)), now = Date.now, transport = fetch,
+    onHeld = () => {}, onDamage = () => {}, onRollback = () => {}, saved } = {}) {
+    Object.assign(this, { url: origin(url), keys, node, now, transport, onHeld, onDamage, onRollback })
     if (saved) {
       const copy = structuredClone(saved)
       for (const field of savedFields) this[field] = copy[field]
@@ -120,16 +138,51 @@ export class Client {
 
   async request(path, method, body, signal) {
     if (this.stopped) throw this.stopped
-    const headers = { Authorization: 'Bearer ' + this.bearer }
-    const r = await this.transport(this.url + '/v1/' + path,
-      { method, headers, body, signal, redirect: 'error', cache: 'no-store' })
-    if (!r.ok) {
+    path = '/v1/' + path
+    for (let first = true; ; first = false) {
+      const headers = { Authorization: await sign(this.keys, method, path, body, Date.now() + this.skew) }
+      const r = await this.transport(this.url + path,
+        { method, headers, body, signal, redirect: 'error', cache: 'no-store', credentials: 'omit' })
+      if (r.ok) return r
+      const time = r.headers.get('Zonu-Time')
+      if (first && r.status === 401 && /^\d{1,12}$/.test(time)) {
+        // Only our clock was wrong. Sign by the server's.
+        this.skew = Number(time) * 1000 - Date.now()
+        continue
+      }
       const err = Object.assign(new Error('sync HTTP ' + r.status), { status: r.status })
-      if (r.status === 410) this.stopped = err
-      if (r.status === 429) err.retryAfter = Number(r.headers.get('Retry-After')) * 1000
+      if (r.status === 410) {
+        // Any proxy can say 410. Only our server knows which book it means.
+        if (hex(await r.bytes()) === this.keys.book) this.stopped = err
+        else passing(err)
+      }
+      if (r.status === 429 || (r.status >= 500 && r.status !== 507)) passing(err)
+      const wait = r.headers.get('Retry-After')
+      if (r.status === 429 && /^\d+$/.test(wait)) err.retryAfter = Math.min(Number(wait), 86400) * 1000
       throw err
     }
-    return r
+  }
+
+  // Order and age are the server's word. But within an epoch nothing shrinks and an epoch once left never
+  // returns. An honest restore starts a new one, so anything else is a rollback or a fork.
+  witness({ epoch, head, floor }) {
+    if (epoch === api.NONE) return
+    const at = this.marks.findIndex(mark => mark.epoch === epoch)
+    const mark = at < 0 ? { epoch, head, floor } : this.marks.splice(at, 1)[0]
+    const back = (at >= 0 && at < this.marks.length) || head < mark.head || floor < mark.floor
+    if (head > mark.head) mark.head = head
+    if (floor > mark.floor) mark.floor = floor
+    this.marks.push(mark)
+    if (this.marks.length > MARKS) this.marks.shift()
+    if (!back || this.wentBack) return
+    this.wentBack = true
+    this.onRollback({ epoch, head, floor })
+  }
+
+  startOver() {
+    if (++this.restarts <= RESTARTS) return true
+    this.restarts = 0
+    throw passing(new Error('the server keeps starting over'))
   }
 
   queue(kind, id, fields) {
@@ -249,11 +302,11 @@ export class Client {
   async round(pullOnly = false) {
     if (!pullOnly && !this.flight.length) this.freezePending()
     const records = []
-    let bytes = 2
+    let bytes = 12
     for (const item of pullOnly ? [] : this.flight) {
       if (!item.blob) {
         const body = encodeBatch(item)
-        item.blob = await seal(this.key, 1, item.id, body)
+        item.blob = await seal(this.keys, 1, item.id, body)
       }
       bytes += 20 + item.blob.length
       if (bytes > api.MAX_BYTES || records.length === api.MAX_RECORDS) break
@@ -262,20 +315,21 @@ export class Client {
 
     let res
     try {
-      res = await this.request('sync?since=' + this.cursor, 'POST', api.push(records))
+      res = await this.request('sync', 'POST', api.push(this.cursor, records))
     } catch (err) {
       if (err.status === 507 && records.length) err.pushFull = true
       if (err.status !== 409 || !this.cursor) throw err
       this.rejoin()
-      return true
+      return this.startOver()
     }
     const reply = api.parseResponse(await res.bytes(), this.cursor)
+    this.witness(reply)
     if (this.epoch && this.epoch !== reply.epoch) {
       this.unknown.clear()
       this.waived.clear()
       this.rejoin()
       this.epoch = reply.epoch
-      return true
+      return this.startOver()
     }
     const needsSnapshot = !this.epoch || !this.cursor || this.cursor < reply.floor
     this.epoch = reply.epoch
@@ -287,7 +341,7 @@ export class Client {
       catch (err) {
         if (err.status === 404 && this.missing !== reply.snapshot.id) {
           this.missing = reply.snapshot.id // Superseded. Refresh the manifest once.
-          return true
+          return this.startOver()
         }
         if (!err.damage && err.status !== 404) throw err
         this.damagedSnapshot = { ...reply.snapshot, floor:reply.floor, epoch:reply.epoch }
@@ -296,7 +350,7 @@ export class Client {
         // This replica already has the covered prefix. Keep it and read the tail.
         this.inspected = reply.snapshot.id
       }
-      return true
+      return this.startOver()
     }
 
     check(reply.acks.length === records.length)
@@ -315,6 +369,7 @@ export class Client {
       })
       this.remote = undefined
     }
+    if (!reply.more) this.restarts = 0
     return reply.more
   }
 
@@ -356,16 +411,16 @@ export class Client {
         this.unknown.add(rec.seq)
         continue
       }
-      if (rec.kind === 1 && rec.blob.length >= 2 && (rec.blob[0] !== 1 || rec.blob[1] !== 0)) {
-        this.cursor = rec.seq - 1n
-        this.damaged = undefined
-        throw new Error('change at seq ' + rec.seq + ' requires upgrade')
-      }
       let batch
       try {
         check(rec.kind === 1, 'snapshot chunk in change log')
-        batch = decodeBatch(await open(this.key, 1, rec.id, rec.blob))
+        batch = decodeBatch(await open(this.keys, 1, rec.id, rec.blob))
       } catch (cause) {
+        if (cause instanceof UpgradeRequiredError) {
+          this.cursor = rec.seq - 1n
+          this.damaged = undefined
+          throw new UpgradeRequiredError('change at seq ' + rec.seq + ' requires upgrade', { cause })
+        }
         if (this.waived.get(rec.seq) === rec.id) continue
         this.cursor = rec.seq - 1n
         this.damagedId = rec.id
@@ -407,7 +462,7 @@ export class Client {
       const slice = state.subarray(index * capacity, (index + 1) * capacity)
       const body = encodeChunk({ id: snapshot, index, count, covers, slice })
       const record = id()
-      const blob = await seal(this.key, 2, record, body)
+      const blob = await seal(this.keys, 2, record, body)
       await this.request(path + index, 'PUT', api.upload({ id: record, kind: 2, blob }))
     }
     await this.request(path + 'commit', 'POST', api.commit(covers, count, epoch, previous))
@@ -421,9 +476,7 @@ export class Client {
       const bytes = await res.bytes()
       try {
         const rec = api.parseUpload(bytes)
-        check(rec.blob.length >= 2)
-        if (rec.blob[0] !== 1 || rec.blob[1] !== 0) throw new Error('snapshot requires upgrade')
-        const chunk = decodeChunk(await open(this.key, 2, rec.id, rec.blob))
+        const chunk = decodeChunk(await open(this.keys, 2, rec.id, rec.blob))
         check(chunk.id === id && chunk.index === i && chunk.count === count && chunk.covers === floor)
         state.raw(chunk.slice)
       } catch (err) {
@@ -456,7 +509,7 @@ export class Client {
   }
 
   async *events(signal, connected, activity) {
-    const res = await this.request('events?since=' + this.cursor, 'GET', undefined, signal)
+    const res = await this.request('events', 'GET', undefined, signal)
     await connected?.()
     let buffer = ''
     for await (const part of res.body.pipeThrough(new TextDecoderStream())) {
@@ -466,8 +519,12 @@ export class Client {
         const line = buffer.slice(0, end)
         buffer = buffer.slice(end + 1)
         if (line.startsWith(':') || line.startsWith('data: ')) activity?.()
-        if (/^data: \d+$/.test(line)) yield BigInt(line.slice(6))
+        if (!/^data: \d{1,20}$/.test(line)) continue
+        const head = BigInt(line.slice(6))
+        if (head <= MAX) yield head
       }
+      // No line is longer than "data: " and a number.
+      if (buffer.length > 64) throw passing(new Error('bad event stream'))
     }
   }
 }

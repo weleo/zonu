@@ -16,11 +16,11 @@ export function localEvents() {
   }
 }
 
-export async function events(bus, name, ip, since, readHead, signal, limits) {
+export async function events(bus, name, ip, readHead, signal, limits) {
   const { heartbeat, duration, streams } = limits
   const started = performance.now()
   let release, unsubscribe, timer, end, controller, stopped = false
-  let latest = since, sent = since
+  let latest = 0n, sent = 0n
   function send() {
     if (latest > sent && controller?.desiredSize > 0) {
       sent = latest
@@ -54,7 +54,6 @@ export async function events(bus, name, ip, since, readHead, signal, limits) {
       send()
     })
     const { head } = await readHead()
-    if (since > head) throw new Response(null, { status: 409 })
     if (head > latest) latest = head
     const stream = new ReadableStream({
       start(c) {

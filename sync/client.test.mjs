@@ -1,9 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { random, id, hex, utf8 } from './js/wire.mjs'
+import { random, id, hex, raw, utf8 } from './js/wire.mjs'
 import { Client } from './js/client.mjs'
 import { apply, digest, show, INBOX, decodeBatch, occurrence, nextId, encodeBatch, encodeChunk, MAX_HLC, MAX_VALUE } from './js/state.mjs'
-import { open, seal } from './js/crypto.mjs'
+import { open, seal, UpgradeRequiredError } from './js/crypto.mjs'
+import envelopes from './vectors/envelope.json' with { type: 'json' }
+import numbers from './vectors/id.json' with { type: 'json' }
 import { parsePush, response, upload } from './js/api.mjs'
 import { MemoryStore } from './server/store.mjs'
 import { listen } from './server/main.mjs'
@@ -43,8 +45,8 @@ test('lost response retries identical bytes, coalesce pending fields, converge',
   await Promise.all([a.sync(),b.edit(3,todo,[bool(true,5)])])
   await Promise.all([a.sync(),b.sync()])
   assert.deepEqual(bodies[0],bodies[1])
-  const [rec] = parsePush(bodies[2])
-  const batch = decodeBatch(await open(a.key,1,rec.id,rec.blob))
+  const { records: [rec] } = parsePush(bodies[2])
+  const batch = decodeBatch(await open(a.keys,1,rec.id,rec.blob))
   assert.equal(batch.ops.length,1)
   assert.deepEqual(batch.ops[0].fields,[title('Third')])
   assert.equal(a.cursor,3n)
@@ -300,9 +302,8 @@ test('local-only fields never leave a client, future entities survive compaction
 test('a skipped record advances the cursor but cannot be compacted away', async () => {
   const itemEpoch = id()
   const record = {seq:1n,kind:19,id:id(),blob:random(256)}
-  const transport = async url => {
-    const since = new URL(url).searchParams.get('since')
-    const records = since === '0' ? [record] : []
+  const transport = async (url,{body}) => {
+    const records = parsePush(body).since ? [] : [record]
     return new Response(response({epoch:itemEpoch,head:1n,acks:[],records,more:false,floor:0n}),
       { headers:{ Date:new Date().toUTCString() } })
   }
@@ -416,7 +417,7 @@ test('authenticated chunks with wrong manifest cannot replace local state', asyn
   for (const invalid of [{id:id()},{index:1},{count:3},{covers:7n}]) {
     const record = id()
     const bytes = encodeChunk({id:snapshot,index:0,count:2,covers:2n,slice:Uint8Array.of(0),...invalid})
-    const blob = await seal(a.key,2,record,bytes)
+    const blob = await seal(a.keys,2,record,bytes)
     a.transport = async () => new Response(upload({id:record,kind:2,blob}))
     await assert.rejects(a.recover({id:snapshot,count:2},2n))
     assert.equal(a.cursor,0n)
@@ -431,7 +432,7 @@ test('clock beyond ceiling is a local error, reserved registers survive receivin
   assert.equal(a.last,0n)
   const batch = {node,ops:[{kind:3,id:item,hlc:'2',fields:[title('hidden',14)]}]}
   const record = id()
-  const blob = await seal(a.key,1,record,encodeBatch(batch))
+  const blob = await seal(a.keys,1,record,encodeBatch(batch))
   await a.mergeRecords([{id:record,seq:1n,kind:1,blob}])
   assert.equal(a.state.get(3+item).fields.get(14).value,title('hidden').value)
 })
@@ -442,7 +443,7 @@ test('silent SSE reconnects, pulls on each connection and periodically', {timeou
   const pulls = []
   let streams = 0
   async function transport(url, {signal}) {
-    if (url.includes('/events?')) {
+    if (url.endsWith('/events')) {
       streams++
       return new Response(new ReadableStream({
         start(controller) {
@@ -466,8 +467,8 @@ test('unknown kinds remember the earliest replay point, a gap cannot move the cu
   const seen = []
   const records = [1n,2n,3n].map(seq=>({seq,kind:17,id:id(),blob:random(256)}))
   let gap = false
-  const transport = async url => {
-    const since = BigInt(new URL(url).searchParams.get('since'))
+  const transport = async (url,{body}) => {
+    const {since} = parsePush(body)
     seen.push(since)
     return new Response(response({epoch,head:gap?4n:3n,acks:[],more:false,floor:0n,
       records:records.filter(rec=>rec.seq>since)}))
@@ -485,7 +486,7 @@ test('unknown kinds remember the earliest replay point, a gap cannot move the cu
 test('bad authenticated body needs an explicit skip at the exact sequence', async () => {
   const client = await Client.create('http://127.0.0.1',random(16))
   const record = id()
-  const blob = await seal(client.key,1,record,Uint8Array.of(42))
+  const blob = await seal(client.keys,1,record,Uint8Array.of(42))
   await assert.rejects(client.mergeRecords([{kind:1,id:record,seq:1n,blob}]),/damaged record at seq 1/)
   assert.throws(()=>client.skipDamaged(2n))
   client.skipDamaged(1n)
@@ -501,7 +502,7 @@ test('a repair carrying our stamp keeps the node, a later cloned writer rotates 
   async function accept(node,hlc) {
     const record = id()
     const batch = {node,ops:[{kind:3,id:item,hlc:String(hlc),fields:created('Mine')}]}
-    const blob = await seal(a.key,1,record,encodeBatch(batch))
+    const blob = await seal(a.keys,1,record,encodeBatch(batch))
     await a.mergeRecords([{id:record,seq:1n,kind:1,blob}])
   }
   await accept(original,issued)
@@ -536,7 +537,7 @@ test('held edits cannot leak through checkpoints or original-stamp repair', asyn
 })
 
 const bookOf = store => [...store.books.values()][0]
-const restart = client => new Client(client.url,client.bearer,client.key,{saved:client.checkpoint()})
+const restart = client => new Client(client.url,client.keys,{saved:client.checkpoint()})
 
 test('a restore before chunk zero rejects an old publication even at the same head', async t => {
   const store = new MemoryStore()
@@ -643,19 +644,24 @@ test('after a restore, going past a damaged snapshot needs an explicit choice', 
   assert.equal(await digest(b.state),await digest(c.state))
 })
 
-test('an unknown version or key cannot be waived or replaced even at head', async t => {
-  const store = new MemoryStore()
-  const [a,b] = await clients(t,{store},{},{})
-  await a.edit(3,id(),created('Good'))
-  await b.sync()
-  const snap = await a.snapshot()
-  const blob = bookOf(store).snapshot.chunks.get(0).blob
-  for (const i of [0,1]) {
-    blob[i] ^= 2
-    await assert.rejects(b.snapshot(),/requires upgrade/)
+test('nothing from a newer Zonu can be waived or replaced, even at head', async t => {
+  // The last one is sealed as a change, so as a chunk it would be damaged.
+  for (const {id:name,blob} of envelopes.newerEnvelopes.slice(0,-1)) {
+    const store = new MemoryStore()
+    const [a,b] = await clients(t,{store},{},{})
+    await a.edit(3,id(),created('Good'))
+    await b.sync()
+    const snap = await a.snapshot()
+    bookOf(store).snapshot.chunks.set(0,{id:name,kind:2,blob:raw(blob)})
+    await assert.rejects(b.snapshot(),UpgradeRequiredError)
     assert.throws(()=>b.skipDamagedSnapshot(snap.id))
     assert.equal(bookOf(store).snapshot.id,snap.id)
-    blob[i] ^= 2
+  }
+  const a = await Client.create('http://127.0.0.1',raw(numbers.derive.secret))
+  for (const {id,blob} of envelopes.newerEnvelopes) {
+    await assert.rejects(a.mergeRecords([{seq:1n,kind:1,id,blob:raw(blob)}]),UpgradeRequiredError)
+    assert.equal(a.cursor,0n)
+    assert.throws(()=>a.skipDamaged(1n))
   }
 })
 
@@ -730,20 +736,70 @@ test('held edits retain their stamp across restart and lose only to newer writes
   assert.equal(await digest(resumed.state),await digest(b.state))
 })
 
-test('watch reconnects after a 409 followed by a network failure', {timeout:3000}, async () => {
+test('watch tries again after a bad stream, a stray 410 and a lost network', {timeout:3000}, async () => {
   const stop = new AbortController()
-  let streams = 0, pulls = 0
+  const streams = [new Response('x'.repeat(65)),new Response('gone',{status:410}),new Response(''),new Response('')]
+  const epoch = id()
+  let pulls = 0
   async function transport(url) {
-    if (url.includes('/events?')) {
-      if (++streams === 1) return new Response(null,{status:409})
-      return new Response('')
-    }
-    if (++pulls === 1) throw new TypeError('offline')
-    stop.abort()
-    return new Response(response({epoch:id(),head:0n,acks:[],records:[],more:false,floor:0n}))
+    if (url.endsWith('/events')) return streams.shift()
+    if (++pulls === 2) throw new TypeError('offline')
+    if (pulls === 3) stop.abort()
+    return new Response(response({epoch,head:0n,acks:[],records:[],more:false,floor:0n}))
   }
   const a = await Client.create('http://127.0.0.1',random(16),{transport})
   await a.watch(stop.signal,{retry:1})
-  assert.equal(streams,2)
-  assert.equal(pulls,2)
+  assert.equal(streams.length,0)
+  assert.equal(a.stopped,undefined)
+})
+
+test('a server that starts over with every answer is given up for now', async () => {
+  let pulls = 0
+  const snapshot = () => ({id:id(),count:1})
+  for (const answer of [
+    () => response({epoch:id(),head:1n,acks:[],records:[],more:false,floor:1n,snapshot:snapshot()}),
+    () => response({epoch:'ab'.repeat(16),head:1n,acks:[],records:[],more:false,floor:1n,snapshot:snapshot()})
+  ]) {
+    pulls = 0
+    const transport = async url => url.endsWith('/sync') ? (pulls++, new Response(answer())) : new Response(null,{status:404})
+    const a = await Client.create('http://127.0.0.1',random(16),{transport})
+    await assert.rejects(a.sync(),err => err.retry || err.status === 404)
+    assert.ok(pulls < 12)
+  }
+})
+
+test('a server that goes back within an epoch, or to an old one, is noticed even across a restart', async t => {
+  for (const change of ['head','epoch']) {
+    const store = new MemoryStore(), reports = []
+    const [a] = await clients(t,{store},{})
+    await a.edit(3,id(),created('First'))
+    const saved = new Map(store.books)
+    if (change === 'epoch') {
+      store.rotateEpochs()
+      await a.sync()
+    } else await a.edit(3,id(),created('Second'))
+    assert.equal(a.wentBack,false)
+    const b = new Client(a.url,a.keys,{saved:a.checkpoint(),onRollback:x=>reports.push(x)})
+    store.books = saved
+    await b.sync()
+    assert.equal(b.wentBack,true)
+    assert.equal(reports.length,1)
+    // It still gets everything back from this device.
+    assert.equal(BigInt(b.state.size),b.cursor)
+  }
+})
+
+test('a device with a wrong clock signs by the time of the server', async t => {
+  const [a] = await clients(t,{now:()=>1000000000000},{})
+  await a.edit(3,id(),created('Now'))
+  assert.equal(a.cursor,1n)
+  const refuse = async () => new Response(null,{status:401,headers:{'Zonu-Time':'5'}})
+  const b = await Client.create('http://127.0.0.1',random(16),{transport:refuse})
+  await assert.rejects(b.sync(),{status:401})
+})
+
+test('only TLS, or this machine itself', async () => {
+  for (const url of ['http://example.com','http://127.0.0.1.example.com','https://me@example.com','https://example.com/x',
+    'https://example.com/?a','ftp://127.0.0.1','nonsense']) await assert.rejects(Client.create(url,random(16)))
+  for (const url of ['https://example.com','http://127.0.0.1:8787','http://[::1]']) await Client.create(url,random(16))
 })

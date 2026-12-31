@@ -10,14 +10,20 @@ work=$(mktemp -d)
 server=
 trap 'if [[ -n "$server" ]]; then kill "$server"; wait "$server" 2>/dev/null || true; fi; rm -rf "$work"' EXIT
 
+# The library that is shipped speaks only TLS. The one for the tests also reaches the trial server on this Mac.
 build() {
-    xcrun swiftc -O -wmo -parse-as-library -emit-library -target arm64-apple-macos15.0 -module-name ZonuSync \
-        -Xlinker -install_name -Xlinker @rpath/libzonu-sync.dylib -Xlinker -dead_strip mac/sync.swift -o "$1"
+    local out=$1
+    shift
+    xcrun swiftc "$@" -O -wmo -parse-as-library -emit-library -target arm64-apple-macos15.0 -module-name ZonuSync \
+        -Xlinker -install_name -Xlinker @rpath/libzonu-sync.dylib -Xlinker -dead_strip mac/sync.swift -o "$out"
 }
 if [[ "${1:-}" == lib ]]; then build "$2"; exit; fi
 
 export ZONU_SYNC_LIB="$work/libzonu-sync.dylib"
-build "$ZONU_SYNC_LIB"
+shipped="$work/shipped.dylib"
+build "$shipped" &
+build "$ZONU_SYNC_LIB" -D ZONU_LOOPBACK
+wait $!
 
 # Run the same ad-hoc signed executable afresh for each step. Its number is only test data.
 relaunch() (
@@ -68,6 +74,29 @@ END
     ZONU_SYNC_SERVER=$(cat "$work/url")
     if [[ -z "$ZONU_SYNC_SERVER" ]]; then echo "The trial server didn't start." >&2; exit 1; fi
     export ZONU_SYNC_SERVER
+
+    # What is shipped doesn't even speak to this Mac without TLS.
+    cat > "$work/plain.c" <<'END'
+#include "mac/sync.c"
+#include <stdio.h>
+int main(int argc, char **argv) {
+    static uint8_t out[1024];
+    uint8_t seed[32] = {1};
+    uint64_t about[2] = {0};
+    // Before the library is there, every call fails and none crashes.
+    if (argc != 3 || zonu_sync_fill(out, 1) || zonu_sync_heard(0) != -1 || zonu_sync_forget(seed, 1) != -25291) return 2;
+    if (!zonu_sync_load((T)argv[1], strlen(argv[1]))) return 2;
+    zonu_sync_send((T)"GET", 3, (T)argv[2], strlen(argv[2]), seed, 32, seed, 0, out, sizeof out, about, 2);
+    printf("%llu\n", about[0]);
+}
+END
+    xcrun clang -std=c2x -I. "$work/plain.c" -o "$work/plain"
+    for lib in "$shipped" "$ZONU_SYNC_LIB"; do "$work/plain" "$lib" "$ZONU_SYNC_SERVER/v1/book"; done > "$work/plain.txt"
+    if [[ "$(head -1 "$work/plain.txt")" != 0 || "$(tail -1 "$work/plain.txt")" == 0 ]]; then
+        echo "The library that is shipped spoke without TLS, or the one for the tests didn't:" >&2
+        cat "$work/plain.txt" >&2
+        exit 1
+    fi
 fi
 
 if [[ "${1:-}" == trial ]]; then blood run --release zonu.sync.main; else blood test --release sync/*_tests.blood; fi

@@ -31,16 +31,16 @@ test "vectors: keys, envelopes and digests" {
         let bytes = data(d, "secret")
         for i in 0..16u64 { secret[i] = bytes[i] }
         let keys = Keys.of(secret)?
-        assert keys.token == data(d, "token") && keys.book == data(d, "book") && keys.key == data(d, "key") && keys.bearer() == word(d, "bearer")
+        assert keys.signer == data(d, "seed") && keys.book == data(d, "book") && keys.key == data(d, "key")
 
         let v = vectors("envelope")?
-        assert keys.key == data(v, "key")
         for kind in ["change", "chunk"] {
             let e = at(v, kind)
-            assert seal_with(data(v, "key"), number(e, "kind").to_u8(), id_at(e, "id"), data(e, "body"), data(e, "nonce"))? == data(e, "blob")
+            assert keys.seal_with(number(e, "kind").to_u8(), id_at(e, "id"), data(e, "body"), data(e, "nonce"))? == data(e, "blob")
             assert keys.open(number(e, "kind").to_u8(), id_at(e, "id"), data(e, "blob"))? == data(e, "body")
         }
-        for e in items(v, "badEnvelopes") { assert (try keys.open(number(e, "kind").to_u8(), id_at(e, "id"), data(e, "blob"))).is_err() }
+        for e in items(v, "badEnvelopes") { assert (try keys.open(number(e, "kind").to_u8(), id_at(e, "id"), data(e, "blob"))) is .Err(.Broken) }
+        for e in items(v, "newerEnvelopes") { assert (try keys.open(number(e, "kind").to_u8(), id_at(e, "id"), data(e, "blob"))) is .Err(.Newer) }
 
         assert sha(data(vectors("records")?, "state")) == data(vectors("records")?, "digest")
         for c in items(vectors("merge")?, "") {
@@ -55,7 +55,7 @@ test "nothing about an envelope can be changed" {
     provide { std.sys.Host, Shim } { if has_shim() { provide { Apple } {
         let keys = Keys.of([7; 16])?
         let other = Keys.of([8; 16])?
-        for size in [0u64, 1, 223, 224, 5000, MAX_BODY] {
+        for size in [0u64, 1, 220, 221, 5000, MAX_BODY] {
             let id = fresh_id()?
             let body = Vec.filled(size, 0u8)
             let _ = Vault.fill(mut body)
@@ -64,11 +64,12 @@ test "nothing about an envelope can be changed" {
             // The same again is another envelope.
             assert keys.seal(CHANGE, id, body)? != blob
             let end = blob.len()
-            for at in [0u64, 1, 2, 13, 14, end / 2, end - 17, end - 16, end - 1] {
+            for at in [0u64, 1, 4, 5, 16, 17, end / 2, end - 17, end - 16, end - 1] {
                 for bit in [1u8, 128] {
                     let bad = blob.clone()
                     bad[at] = bad[at] ^ bit
-                    assert (try keys.open(CHANGE, id, bad)).is_err()
+                    // Also in the header: damage is never taken for something newer, which nobody could get past.
+                    assert (try keys.open(CHANGE, id, bad)) is .Err(.Broken)
                 }
             }
             assert (try keys.open(CHUNK, id, blob)).is_err() && (try keys.open(CHANGE, id.next(), blob)).is_err()
@@ -127,8 +128,8 @@ test "two engines and the real server" (seed: u64) {
             assert c.real(address) is .Done && tell(c.book) == tell(all[0].book) && c.engine.replica.floor == floor
 
             // Word of an edit arrives by itself.
-            let bearer = c.engine.keys.bearer()
-            assert Shim.listen(std.bytes.of_str("$address/v1/events?since=${c.engine.replica.cursor}"), std.bytes.of_str(bearer)) == 1
+            let signer = c.engine.keys.signer.clone()
+            assert Shim.listen(std.bytes.of_str("$address/v1/events"), signer, c.engine.replica.cursor) == 1
             let _ = all[0].book.add(todo("news"))
             assert all[0].real(address) is .Done && Shim.heard(5000) > floor.to_i64()
             assert c.real(address) is .Done && c.has("news")
@@ -137,7 +138,7 @@ test "two engines and the real server" (seed: u64) {
             assert Shim.heard(1) == -1
 
             // Deleted, it is gone for everybody, and everybody keeps what they have.
-            assert (provide { Remote(address) } { Line.send(Engine.farewell(), bearer) }).status == 204
+            assert (provide { Remote(address) } { Line.send(Engine.farewell(), signer) }).status == 204
             let _ = c.book.add(todo("alone"))
             assert c.real(address) is .Deleted && c.has("alone") && c.has("news")
         }
@@ -146,8 +147,8 @@ test "two engines and the real server" (seed: u64) {
 
 test "nothing leaves this Mac without TLS" {
     provide { std.sys.Host, Shim } { if has_shim() {
-        for address in ["http://example.com", "http://127.0.0.1.example.com", "ftp://127.0.0.1", "http://me@127.0.0.1", "nonsense", ""] {
-            assert (provide { Remote(address) } { Line.send(ask_for("GET", "/v1/sync"), "x") }).status == 0
+        for address in ["http://example.com", "http://127.0.0.1.example.com", "ftp://127.0.0.1", "http://me@127.0.0.1", "http://:word@127.0.0.1", "https://127.0.0.1/?a", "nonsense", ""] {
+            assert (provide { Remote(address) } { Line.send(ask_for("GET", "/v1/sync"), [7u8; 32]) }).status == 0
         }
     } }
 }

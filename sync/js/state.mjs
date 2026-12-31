@@ -3,7 +3,7 @@ import { hash } from './crypto.mjs'
 
 export const INBOX = '0'.repeat(31) + '1'
 export const MAX_HLC = 0xbfffffffffffffffn
-export const MAX_VALUE = 262069 // one byte field key, ten byte HLC
+export const MAX_VALUE = 262066 // one byte field key, ten byte HLC
 
 function clock(value) {
   const hlc = BigInt(value)

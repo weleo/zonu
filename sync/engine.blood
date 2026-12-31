@@ -20,7 +20,7 @@ pub struct Answer {
 
 /// The way to the server.
 pub shareable service Line {
-    fn send(ask: Ask, bearer: str) -> Answer
+    fn send(ask: Ask, signer: [u8]) -> Answer
 }
 
 /// How things stand after a step.
@@ -84,7 +84,7 @@ pub struct Engine {
     priv dirty: bool = false
     /// A part of a snapshot or an answer made no sense and is fetched once more.
     priv again: bool = false
-    /// How often in a row this device began from the start with the server.
+    /// How often in a row this device began from the start with the server, or with another snapshot.
     priv rejoined: u64 = 0
     /// No snapshot was accepted here, so the next one waits for more changes.
     priv tried: u64 = 0
@@ -309,9 +309,9 @@ pub fn Engine.ask(mut e: Engine, b: zonu.Book) -> Option<Ask> needs { Vault, She
             if packed { e.dirty = true }
             if e.dirty && !e.save(b) { return .None }
         }
-        let (since, body) = e.replica.request(e.full || e.waits || e.replica.refused)
+        let body = e.replica.request(e.full || e.waits || e.replica.refused)
         if e.replica.asked > 0 && !e.firm_up() { return .None }
-        return .Some(Ask { method: "POST", path: "/v1/sync?since=$since", body: move body })
+        return .Some(Ask { method: "POST", path: "/v1/sync", body: move body })
     }
     match e.phase {
         .Fetch { id, index, .. } => .Some(Ask { method: "GET", path: "/v1/snapshots/${id.hex()}/$index" })
@@ -366,7 +366,8 @@ priv fn Engine.is_past(e: Engine, floor: u64) -> bool { e.replica.joined && e.re
 priv fn Engine.digest(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u64, minute: i64) -> Step
     needs { Vault, Shelf } fails { NoVault, NoClock, std.Malformed }
 {
-    if answer.status == 410 {
+    // Anything on the way can say 410, and this is for good. Only the server itself knows which book it means.
+    if answer.status == 410 && answer.body == e.keys.book {
         e.replica.deleted = true
         e.phase = .Pull
         return .Deleted
@@ -418,7 +419,8 @@ priv fn Engine.digest(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
 }
 
 /// Whether the same request may do better in a while. A server without room (507) doesn't get any from waiting.
-fn is_passing(status: u64) -> bool { status == 0 || status == 429 || status >= 500 && status != 507 }
+/// A 410 only gets here if it wasn't about this book.
+fn is_passing(status: u64) -> bool { status == 0 || status == 410 || status == 429 || status >= 500 && status != 507 }
 
 /// Begins from the start with the server. One that asks for that again and again is broken.
 priv fn Engine.rejoin(mut e: Engine, answer: Answer) -> Step {
@@ -427,15 +429,23 @@ priv fn Engine.rejoin(mut e: Engine, answer: Answer) -> Step {
     e.passes = false
     e.stuck = .None
     e.dirty = true
+    e.start_over(answer)
+}
+
+/// A server that never lets a device get to the head is asked again later.
+priv fn Engine.start_over(mut e: Engine, answer: Answer) -> Step {
     e.rejoined += 1
-    if e.rejoined > 3 { e.rejoined = 0; return .Later { status: answer.status, wait_s: answer.wait_s } }
-    .On
+    if e.rejoined <= 8 { return .On }
+    e.rejoined = 0
+    e.phase = .Pull
+    .Later { status: answer.status, wait_s: answer.wait_s }
 }
 
 priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u64, minute: i64) -> Step
     needs { Vault, Shelf } fails { NoVault, NoClock, std.Malformed }
 {
     let reply = Reply.decode(answer.body, e.replica.cursor)?
+    e.replica.witness(reply)
     if (e.replica.cursor > 0 || e.replica.epoch != NONE) && reply.epoch != e.replica.epoch { return e.rejoin(answer) }
     // What somebody did in the meantime comes first. Otherwise it would be written over.
     if e.replica.joined && !e.waits { e.heed(mut b, now_ms)? }
@@ -455,7 +465,7 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
             // A decision about this snapshot must expire on restore, even at cursor zero.
             e.replica.epoch = reply.epoch
             e.phase = .Fetch { epoch: reply.epoch, id, count, floor: reply.floor, got: [], index: 0 }
-            return .On
+            return e.start_over(answer)
         }
     }
     if reply.floor > e.replica.cursor { fail std.Malformed { at: 0 } }
@@ -576,10 +586,10 @@ priv fn Engine.stored(mut e: Engine) -> Step {
 /// Everything there is to do, one step after the other. For tests, and for a thread that may wait.
 pub fn Engine.round(mut e: Engine, mut b: zonu.Book, choice: Choice, now_ms: u64, minute: i64) -> Step needs { Vault, Shelf, Line } {
     let step = e.look(mut b, choice, now_ms, minute)
-    let bearer = e.keys.bearer()
+    let signer = e.keys.signer.clone()
     while step is .On {
         let .Some(ask) = e.ask(b) else { return .Trouble }
-        step = e.take(mut b, Line.send(ask, bearer), now_ms, minute)
+        step = e.take(mut b, Line.send(ask, signer), now_ms, minute)
     }
     step
 }

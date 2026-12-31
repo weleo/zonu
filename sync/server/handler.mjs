@@ -1,12 +1,13 @@
-import { hash } from '../js/crypto.mjs'
+import { base64, isBucket, sha256, MAX_ENVELOPE } from '../js/crypto.mjs'
+import { verify, WINDOW } from '../js/auth.mjs'
 import { local } from './local.mjs'
 import { events, localEvents } from './events.mjs'
-import { MAX } from '../js/wire.mjs'
+import { raw } from '../js/wire.mjs'
 import * as api from '../js/api.mjs'
 import { MemoryStore } from './store.mjs'
 
 export const defaults = {
-  bytes: api.MAX_BYTES, records: api.MAX_RECORDS, envelope: 262144,
+  bytes: api.MAX_BYTES, records: api.MAX_RECORDS, envelope: MAX_ENVELOPE,
   quota: 64 * 1024 * 1024, stagingMs: 86400000, receiptMs: 30 * 86400000,
   book: [200, 100], ip: [400, 200], heartbeat: 15000
 }
@@ -54,38 +55,34 @@ async function body(request, max) {
 function envelope(record, limits) {
   const n = record.blob.length
   if (n > limits.envelope) fail(413)
-  if (n < 256 || (n <= 65536 ? n & (n - 1) : n % 65536)) fail(400)
+  if (!isBucket(n)) fail(400)
   // Do not retain the rest of the request through a subarray.
   record.blob = record.blob.slice()
   return record
 }
 
-function cursor(url) {
-  const s = url.searchParams.get('since')
-  if (!s || !/^(0|[1-9]\d{0,19})$/.test(s) || BigInt(s) > MAX ||
-      url.searchParams.getAll('since').length !== 1) fail(400)
-  return BigInt(s)
-}
-
-function operation(url, method, data, limits) {
-  const path = url.pathname
-  if (method === 'DELETE' && path === '/v1/book' && !data.length) return { type: 'delete' }
-  if (method === 'GET' && path === '/v1/events') return { type: 'events', since: cursor(url) }
-  if (method === 'POST' && path === '/v1/sync') {
-    const records = api.parsePush(data)
+// What a request may carry, before any of it is read. Queries are neither signed nor looked at.
+function route(method, path, limits) {
+  if (method === 'DELETE' && path === '/v1/book') return { most: 0, parse: () => ({ type: 'delete' }) }
+  if (method === 'GET' && path === '/v1/events') return { most: 0, parse: () => ({ type: 'events' }) }
+  if (method === 'POST' && path === '/v1/sync') return { most: limits.bytes, parse(data) {
+    const { since, records } = api.parsePush(data)
     if (records.length > limits.records) fail(413)
-    return { type: 'sync', since: cursor(url), records: records.map(rec => envelope(rec, limits)) }
-  }
+    return { type: 'sync', since, records: records.map(rec => envelope(rec, limits)) }
+  } }
   const match = path.match(/^\/v1\/snapshots\/([0-9a-f]{32})\/(commit|0|[1-9]\d{0,3})$/)
   if (!match) fail(404)
   const [, id, part] = match
-  if (method === 'POST' && part === 'commit') return { type: 'commit', id, ...api.parseCommit(data) }
+  if (method === 'POST' && part === 'commit')
+    return { most: 44, parse: data => ({ type: 'commit', id, ...api.parseCommit(data) }) }
   const index = Number(part)
   if (method === 'PUT' && part !== 'commit') {
     if (id === api.NONE || index >= api.MAX_CHUNKS) fail(400)
-    return { type: 'stage', id, index, record: envelope(api.parseUpload(data), limits) }
+    // Record ID, kind and length come before the envelope.
+    return { most: limits.envelope + 20, parse: data =>
+      ({ type: 'stage', id, index, record: envelope(api.parseUpload(data), limits) }) }
   }
-  if (method === 'GET' && part !== 'commit') return { type: 'get', id, index }
+  if (method === 'GET' && part !== 'commit') return { most: 0, parse: () => ({ type: 'get', id, index }) }
   fail(404)
 }
 
@@ -116,12 +113,13 @@ export function handler({ store = new MemoryStore(), now = Date.now, redis, ...o
   }
 
   async function dispatch(request, ip) {
-    const auth = request.headers.get('authorization')?.match(/^Bearer ([\w-]{43})$/)
-    const token = auth && Uint8Array.fromBase64(auth[1], { alphabet: 'base64url' })
-    const valid = token && token.toBase64({ alphabet: 'base64url', omitPadding: true }) === auth[1]
-    const name = valid && await hash(token)
-    const url = new URL(request.url)
     const { method } = request
+    const { pathname } = new URL(request.url)
+    const claim = await verify(request.headers.get('authorization'), method, pathname)
+    const time = Math.floor(now() / 1000)
+    const fresh = claim && Math.abs(time - claim.time) <= WINDOW
+    // Only whoever has the key can use up the limits of a book.
+    const name = fresh ? claim.book : undefined
     if (redis) {
       const keys = [['ip:' + ip, ...limits.ip]]
       if (name) keys.push(['book:' + name, ...limits.book])
@@ -131,11 +129,14 @@ export function handler({ store = new MemoryStore(), now = Date.now, redis, ...o
       byIP(ip)
       if (name) byBook(name)
     }
-    if (!name) fail(401)
-    const data = await body(request, limits.bytes)
+    // With the time a device whose clock is wrong can sign again. Nobody else learns why.
+    if (!name) fail(401, claim && { 'Zonu-Time': String(time) })
+    const { most, parse } = route(method, pathname, limits)
+    const data = await body(request, most)
+    if (base64(await sha256(data)) !== claim.digest) fail(401)
     let op
     try {
-      op = operation(url, method, data, limits)
+      op = parse(data)
     } catch (err) {
       if (err instanceof RangeError) fail(400)
       throw err
@@ -150,11 +151,13 @@ export function handler({ store = new MemoryStore(), now = Date.now, redis, ...o
         await limit([['new:' + ip, ...limits.creates]])
         result = await transactions.execute(name, action, limits, true)
       }
+      // A 410 stops a device for good. Name the book, so that it can't be mistaken for one from a proxy or the host.
+      if (result.status === 410) throw new Response(raw(name), { status: 410 })
       if (result.status >= 400) fail(result.status)
       return result
     }
     if (op.type === 'events') {
-      return events(bus, name, ip, op.since, () => execute({ type: 'head' }), request.signal, limits)
+      return events(bus, name, ip, () => execute({ type: 'head' }), request.signal, limits)
     }
     const result = await execute(op)
     if (result.acks?.length || op.type === 'delete') {

@@ -1,8 +1,10 @@
 // Run from the repository root. Keep Node imports out of js/.
 import assert from 'node:assert/strict'
+import { hkdfSync } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { Writer, read, raw, hex, utf8 } from './js/wire.mjs'
 import * as c from './js/crypto.mjs'
+import { sign, statement, verify, WINDOW } from './js/auth.mjs'
 import * as s from './js/state.mjs'
 import * as api from './js/api.mjs'
 
@@ -46,8 +48,10 @@ const invalid = [
   { input: '0'.repeat(25) + '3ZY', reason: 'check' }
 ]
 for (const { input, ...why } of invalid) assert.throws(() => c.parse(input), why)
+const { seed, content } = await c.material(raw(secret))
 const keys = await c.derive(raw(secret))
-save('id', { valid, invalid, derive: { secret, ...keys } })
+const { publicKey, book } = keys
+save('id', { valid, invalid, derive: { secret, seed, publicKey, book, key: content } })
 
 const good = []
 for (const [type, values] of Object.entries({
@@ -119,11 +123,11 @@ assert.equal(s.encodeBatch({node:A,ops:[maxOp]}).length,singleValue.bodyBytes)
 save('records', { batch, bytes, badBatches, badStates, badChunks, emptyBatch, emptySlice, reservedBatch, singleValue, entities: s.entities(state), state: encoded,
   digest: await s.digest(state), chunks })
 
-const key = await c.aes(keys.key)
 async function envelope(kind, id, nonce, body) {
-  const blob = await c.seal(key, kind, id, body, raw(nonce))
-  assert.deepEqual(await c.open(key, kind, id, blob), body)
-  return { kind, id, nonce, body, aad: c.aad(kind, id), padded: c.pad(body), blob }
+  const blob = await c.seal(keys, kind, id, body, raw(nonce))
+  assert.deepEqual(await c.open(keys, kind, id, blob), body)
+  const recordKey = new Uint8Array(hkdfSync('sha256', content, raw(id), 'zonu-sync-record-v1', 32))
+  return { kind, id, nonce, body, recordKey, aad: c.aad(book, kind, id), padded: c.pad(body), blob }
 }
 const change = await envelope(1, 'aa'.repeat(16), '000102030405060708090a0b',
   s.encodeBatch({ node: A, ops: [base] }))
@@ -134,17 +138,34 @@ for (let n = 0; n <= c.MAX_BODY; n++) {
   buckets.at(-1).last = n
 }
 assert.throws(() => c.bucket(c.MAX_BODY+1))
-const badPadding = ['0100'+'00'.repeat(223)+'01', '0100'+'00'.repeat(480),
-  '018000'+'00'.repeat(223), '01ff01'+'00'.repeat(223), '0200'+'00'.repeat(224)]
-for (const x of badPadding) assert.throws(() => c.unpad(raw(x)))
+const badPadding = ['0100'+'00'.repeat(220)+'01', '0100'+'00'.repeat(477),
+  '018000'+'00'.repeat(220), '01ff01'+'00'.repeat(220), '8200'+'00'.repeat(221)]
+for (const x of badPadding) assert.throws(() => c.unpad(raw(x)), RangeError)
+// A sealed envelope of ours with another header is damage. So is anything too short, or a size version 1 never has.
+const damaged = blob => ({ kind: 1, id: change.id, blob })
 const badEnvelopes = [
-  {kind:1,id:change.id,blob:change.blob.with(0,2)},
-  {kind:1,id:change.id,blob:change.blob.with(1,1)},
-  {kind:2,id:change.id,blob:change.blob},
-  {kind:1,id:todo,blob:change.blob}
+  damaged(change.blob.with(0, 2)), damaged(change.blob.with(4, 1)), damaged(change.blob.with(1, 128)),
+  damaged(raw('')), damaged(raw('02')), damaged(change.blob.slice(0, 255)),
+  damaged(Uint8Array.of(1, 0, 0, 0, 1, ...new Uint8Array(252))),
+  { kind: 2, id: change.id, blob: change.blob },
+  { kind: 1, id: todo, blob: change.blob },
+  // The same record from another book.
+  damaged(await c.seal({ ...keys, book: 'cd'.repeat(32) }, 1, change.id, change.body, raw(change.nonce)))
 ]
-for (const x of badEnvelopes) await assert.rejects(c.open(key,x.kind,x.id,x.blob))
-save('envelope', { badEnvelopes, key: keys.key, keyId: 0, change, chunk, buckets, badPadding })
+for (const x of badEnvelopes)
+  await assert.rejects(c.open(keys, x.kind, x.id, x.blob), err => !(err instanceof c.UpgradeRequiredError))
+// Never damage: another version, another key, and an authentic envelope with schema 2 inside.
+const recordKey = await crypto.subtle.importKey('raw', change.recordKey, 'AES-GCM', false, ['encrypt'])
+const nextSchema = new Uint8Array(await crypto.subtle.encrypt(
+  { name: 'AES-GCM', iv: raw(change.nonce), additionalData: change.aad }, recordKey, change.padded.with(0, 2)))
+const rest = new Uint8Array(251).fill(7)
+const newerEnvelopes = [
+  damaged(new Uint8Array(100).fill(2)), damaged(Uint8Array.of(2, 0, 0, 0, 0, ...rest)),
+  damaged(Uint8Array.of(1, 0, 0, 0, 1, ...rest)), damaged(Uint8Array.of(1, 0, 0, 1, 0, ...rest)),
+  damaged(new Writer().raw(change.blob.subarray(0, 17)).raw(nextSchema).finish())
+]
+for (const x of newerEnvelopes) await assert.rejects(c.open(keys, x.kind, x.id, x.blob), c.UpgradeRequiredError)
+save('envelope', { badEnvelopes, newerEnvelopes, change, chunk, buckets, badPadding })
 
 let last = 0n
 const clock = [{ now: -1 }, { now: 10 }, { now: 10 }, { now: 8 }, { remote: '1' }, { remote: '6553599' },
@@ -231,7 +252,8 @@ await scenario('reuse preserves a completion and the next link',
 save('merge', cases)
 
 const rec = ({id, kind, blob}) => ({id, kind, blob})
-const requests = [[], [rec(change)]].map(records => ({records, bytes:api.push(records)}))
+const requests = [[0n, []], [300n, [rec(change)]]].map(([since, records]) =>
+  ({since, records, bytes:api.push(since, records)}))
 const replies = [
   {head:1n,acks:[1n],records:[],more:false,floor:0n},
   {head:2n,acks:[],records:[{seq:1n,...rec(change)}],more:true,floor:0n},
@@ -242,7 +264,7 @@ const replies = [
 ].map(x => ({epoch,...x})).map(reply => ({since:0n,reply,bytes:api.response(reply)}))
 const inspected = {epoch,head:129n,acks:[],records:[],more:false,floor:128n,snapshot:{id:snap,count:2}}
 replies.push({since:129n,reply:inspected,bytes:api.response(inspected)})
-for (const x of requests) assert.deepEqual(api.parsePush(x.bytes),x.records)
+for (const x of requests) assert.deepEqual(api.parsePush(x.bytes),{since:x.since,records:x.records})
 for (const x of replies) assert.deepEqual(api.parseResponse(x.bytes,x.since),x.reply)
 const upload = api.upload(chunk)
 const previous = 'bc'.repeat(16)
@@ -254,7 +276,7 @@ const errors = [
   {name:'stale commit',status:412,bytes:''},
   {name:'record id conflict',status:422,bytes:''},
   {name:'snapshot too large',status:413,bytes:''},
-  {name:'deleted',status:410,bytes:''}
+  {name:'deleted',status:410,bytes:book}
 ]
 const pages = [[262144,262144,262144,262144],[262144],[256,256]].map(lengths => {
   const records = lengths.map((n,i) => ({seq:BigInt(i+1),kind:1,id:String(i).repeat(32),blob:new Uint8Array(n)}))
@@ -284,5 +306,14 @@ reject('acks below floor',0n,{floor:1n,snapshot:{id:snap,count:2},acks:[2n]})
 reject('zero chunks',0n,{floor:1n,snapshot:{id:snap,count:0}})
 reject('no snapshot above floor zero',2n,{floor:1n})
 reject('pushed record returned',1n,{acks:[2n],records:[pair(2n)]})
-save('api', { requests, replies, badReplies, errors, pages, uploadAndDownload:{record:rec(chunk),bytes:upload},
+const signed = []
+for (const [method, path, body] of [['POST','/v1/sync',requests[1].bytes], ['GET','/v1/events',raw('')],
+  ['DELETE','/v1/book',raw('')]]) {
+  const time = 1767225600
+  const authorization = await sign(keys, method, path, body, time * 1000)
+  assert.deepEqual(await verify(authorization, method, path), {book, time, digest:c.base64(await c.sha256(body))})
+  signed.push({method, path, body, time, authorization,
+    statement:statement(method, path, time, c.base64(await c.sha256(body)))})
+}
+save('api', { signed, window:WINDOW, requests, replies, badReplies, errors, pages, uploadAndDownload:{record:rec(chunk),bytes:upload},
   commit:{covers:128n,count:2,epoch,previous,bytes:commit}, event: utf8('data: 130\n\n') })

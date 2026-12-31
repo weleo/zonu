@@ -16,27 +16,32 @@ layer Pretend(seed: u64): Vault {
         true
     }
 
+    fn public_half(seed: [u8], mut out: [u8]) -> bool {
+        stretch("${std.enc.hex_32(std.hash.blake3(seed))} public", mut out)
+        true
+    }
+
     fn hash(data: [u8], mut out: [u8]) -> bool {
         stretch(std.enc.hex_32(std.hash.blake3(data)), mut out)
         true
     }
 
-    fn seal(key: [u8], nonce: [u8], aad: [u8], plain: [u8], mut sealed: [u8]) -> bool {
+    fn seal(key: [u8], record: [u8], nonce: [u8], aad: [u8], plain: [u8], mut sealed: [u8]) -> bool {
         for i in 0..plain.len { sealed[i] = plain[i] }
-        let tag = mark(key, nonce, aad, plain)
+        let tag = mark(key, record, nonce, aad, plain)
         for i in 0..16u64 { sealed[plain.len + i] = tag[i] }
         true
     }
 
-    fn open(key: [u8], nonce: [u8], aad: [u8], sealed: [u8], mut plain: [u8]) -> bool {
+    fn open(key: [u8], record: [u8], nonce: [u8], aad: [u8], sealed: [u8], mut plain: [u8]) -> bool {
         for i in 0..plain.len { plain[i] = sealed[i] }
-        std.bytes.eq(mark(key, nonce, aad, plain)[0..16], sealed[plain.len..sealed.len])
+        std.bytes.eq(mark(key, record, nonce, aad, plain)[0..16], sealed[plain.len..sealed.len])
     }
 }
 
-fn mark(key: [u8], nonce: [u8], aad: [u8], plain: [u8]) -> [u8; 32] {
+fn mark(key: [u8], record: [u8], nonce: [u8], aad: [u8], plain: [u8]) -> [u8; 32] {
     let b = std.bytes.Bytes.with_capacity(plain.len + 128)
-    for part in [key, nonce, aad, plain] { put_bytes(mut b, part) }
+    for part in [key, record, nonce, aad, plain] { put_bytes(mut b, part) }
     std.hash.blake3(b)
 }
 
@@ -87,9 +92,13 @@ fn Server.put_end(s: Server, mut b: std.bytes.Bytes) {
 /// What the real server does, without its limits.
 fn Server.answer(mut s: Server, ask: Ask) -> Answer fails { std.Malformed } {
     s.asked += 1
-    if s.deleted { return Answer { status: 410 } }
-    if ask.path.starts_with("/v1/sync?since=") {
-        let since = std.num.parse_u64(ask.path["/v1/sync?since=".len()..]) ?? 0
+    if s.deleted {
+        let keys = provide { Pretend(0) } { (try Keys.of(SECRET)).ok() }
+        return Answer { status: 410, body: if keys is .Some(k) { k.book.clone() } else { [] } }
+    }
+    if ask.path == "/v1/sync" {
+        let r = std.bytes.Reader.new(ask.body)
+        let since = get_u(mut r)?
         if since > s.head { return Answer { status: 409 } }
         let b = std.bytes.Bytes.new()
         b.push_u64_be(s.epoch)
@@ -100,10 +109,10 @@ fn Server.answer(mut s: Server, ask: Ask) -> Answer fails { std.Malformed } {
             s.put_end(mut b)
             return Answer { status: 200, body: b.into_vec() }
         }
-        let r = std.bytes.Reader.new(ask.body)
-        if s.log.len() >= s.room && ask.body[0] != 0 { return Answer { status: 507 } }
+        let count = get_count(mut r, MAX_RECORDS)?
+        if s.log.len() >= s.room && count != 0 { return Answer { status: 507 } }
         let acks: Vec<u64> = []
-        for _ in 0..get_count(mut r, MAX_RECORDS)? {
+        for _ in 0..count {
             let (kind, record) = get_record(mut r)?
             if s.receipts.lookup(record.id) is .Some(old) {
                 if old.1 != check_sum(record.blob) { return Answer { status: 422 } }

@@ -3,7 +3,7 @@
 namespace zonu.sync
 
 const MAGIC: str = "zonusync"
-const LAYOUT: u8 = 2
+const LAYOUT: u8 = 3
 /// Goes up when Zonu learns to read a new kind of record.
 const READS: u64 = 1
 
@@ -28,6 +28,9 @@ fn Replica.encode(r: Replica, book: [u8], seal: [u8]) -> Vec<u8> {
     put_bool(mut b, r.joined)
     put_bool(mut b, r.deleted)
     put_bool(mut b, r.refused)
+    put_bool(mut b, r.went_back)
+    put_u(mut b, r.marks.len())
+    for m in r.marks { put_id(mut b, m.epoch); put_u(mut b, m.head); put_u(mut b, m.floor) }
     put_u(mut b, r.passed.len())
     for skip in r.passed { put_u(mut b, skip.seq); put_id(mut b, skip.id) }
     put_u(mut b, r.flight.len())
@@ -80,8 +83,8 @@ fn Replica.decode(data: [u8], book: [u8]) -> (Replica, Vec<u8>) fails { std.Malf
     let r = std.bytes.Reader.new(data)
     let head = MAGIC.len() + 33
     if data.len() < head || !std.bytes.eq(data[0..MAGIC.len()], MAGIC) { fail bad(r) }
-    let layout = data[MAGIC.len()]
-    if layout != 1 && layout != LAYOUT { fail bad(r) }
+    // Sync was never switched on with an older layout.
+    if data[MAGIC.len()] != LAYOUT { fail bad(r) }
     if !std.bytes.eq(std.hash.blake3(data[head..data.len()]), data[MAGIC.len() + 1..head]) { fail bad(r) }
     let _ = r.skip(head)
     if !std.bytes.eq(get_bytes(mut r)?, book) { fail bad(r) }
@@ -98,12 +101,10 @@ fn Replica.decode(data: [u8], book: [u8]) -> (Replica, Vec<u8>) fails { std.Malf
     let reads = get_u(mut r)?
     out.joined = get_bool(mut r)?
     out.deleted = get_bool(mut r)?
-    if layout >= 2 { out.refused = get_bool(mut r)? }
-    for _ in 0..get_count(mut r, std.u64.MAX)? {
-        let seq = get_u(mut r)?
-        // Layout 1 has no record id. Ask again if that damage is encountered on replay.
-        if layout >= 2 { out.passed.push(Skip { seq, id: get_id(mut r)? }) }
-    }
+    out.refused = get_bool(mut r)?
+    out.went_back = get_bool(mut r)?
+    for _ in 0..get_count(mut r, MAX_MARKS)? { out.marks.push(Mark { epoch: get_id(mut r)?, head: get_u(mut r)?, floor: get_u(mut r)? }) }
+    for _ in 0..get_count(mut r, std.u64.MAX)? { out.passed.push(Skip { seq: get_u(mut r)?, id: get_id(mut r)? }) }
     for _ in 0..get_count(mut r, 256)? {
         let id = get_id(mut r)?
         out.flight.push(Record { id, blob: get_bytes(mut r)?.to_vec() })
@@ -165,6 +166,14 @@ fn Replica.decode(data: [u8], book: [u8]) -> (Replica, Vec<u8>) fails { std.Malf
 /// The file of sync as it will be once the book has been written. It stands there only in between.
 pub fn plan_file(dir: str) -> str { std.path.join(dir, "zonu-sync.next") }
 
+/// Removes what sync kept beside the book, for when somebody turns it off. The number stays with the `Keyring`.
+pub fn forget_files(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for path in [plan_file(dir), file(dir)] {
+        for each in ["$path.part", path.clone()] { if std.sys.Fs.exists(each)? { std.sys.Fs.remove(each)? } }
+    }
+    hold_order(dir)?
+}
+
 /// Where the book and what sync knows about it are kept. Both change together: first `plan`, then `keep`, then `commit`.
 /// None reaches the disk before the one in front of it. Wherever that is cut short, the plan says which of the two books is there.
 pub shareable service Shelf {
@@ -210,13 +219,13 @@ fn hold_order(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.sync(fd, .Ordered)?
 }
 
-/// Puts `data` in place of a file in one step, and before anything that is written later.
+/// Puts `data` in place of a file in one step, and before anything that is written later. Nobody else on this Mac may read it.
 fn put_file(dir: str, path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
     let part = "$path.part"
     // From a crash.
     if std.sys.Fs.exists(part)? { std.sys.Fs.remove(part)? }
     {
-        let fd = std.sys.Fs.open(part, .CreateNew)?
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(part), .CreateNew, 0o600)?
         defer std.sys.Fs.close_quiet(move fd)
         std.sys.Fs.write_all(fd, data)?
         std.sys.Fs.sync(fd, .Ordered)?
