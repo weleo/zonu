@@ -64,7 +64,7 @@ fn Device.refused(mut d: Device, mut s: Server, what: str, answer: Answer) -> St
             let got = if "${ask.method} ${ask.path}".starts_with(what) { Answer { status: answer.status, wait_s: answer.wait_s } } else { s.answer(ask)? }
             step = d.engine.take(mut d.book, got, d.now, minute)
         }
-        step
+        if d.engine.keep(d.book) { step } else { .Trouble }
     }
 }
 
@@ -156,6 +156,41 @@ test "what the server refused as another record of the same id is told and never
     }
 }
 
+test "what was refused can be sent once more, and is there once even if it had arrived" {
+    for arrived in [false, true] {
+        provide { std.sys.MemFs, Pretend(1) } {
+            let s = Server {}
+            let (a, b) = two(mut s, 1)?
+            a.book.todos[a.ix("0")].starred = true
+            let _ = a.book.add(todo("new"))
+            let told = Step.Later { status: 422, wait_s: 0 }
+            provide { Folder(a.dir, 0) } {
+                assert a.engine.look(mut a.book, .Ask, a.now, 0) is .On
+                if a.engine.ask(a.book) is .Some(ask) && arrived { let _ = s.answer(ask)? }
+                assert a.engine.take(mut a.book, Answer { status: 422 }, a.now, 0) == told
+            }
+            let id = a.engine.replica.flight[0].id
+            a.restart()?
+            a.book.todos[a.ix("new")].note = "since then"
+            assert a.sync(mut s)? == told
+            // It may be refused again, and then things are as they were.
+            provide { Folder(a.dir, 0) } {
+                assert a.engine.look(mut a.book, .Retry, a.now, 0) is .On && a.engine.ask(a.book) is .Some(_)
+                assert a.engine.take(mut a.book, Answer { status: 422 }, a.now, 0) == told
+            }
+            a.restart()?
+            assert a.sync(mut s)? == told
+            a.choice = .Retry
+            a.done(mut s)?
+            assert s.receipts.contains(id) == arrived
+            b.done(mut s)?
+            a.done(mut s)?
+            assert b.book.todos.filter({ t => t.title == "new" && t.note == "since then" }).len() == 1
+            assert b.book.todos.len() == 2 && tell(a.book) == tell(b.book)
+        }
+    }
+}
+
 /// Refuses to seal after `left` times.
 layer Tired(left: u64): Vault needs { Vault } {
     let count: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
@@ -216,4 +251,40 @@ test "what the server refused doesn't reach it in a snapshot either" {
         c.done(mut s)?
         assert c.has("0") && !c.has("refused") && !c.has("since then")
     }
+}
+
+/// The last step of saving fails the first `times` times.
+layer Clumsy(dir: str, times: u64): Shelf needs { Shelf } {
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+
+    fn commit() fails { std.sys.IoError } {
+        if count.fetch_add(1, .Relaxed) < times { fail std.sys.io_of(5, dir) }
+        Shelf.commit()?
+    }
+    ..
+}
+
+test "a saved book whose last step failed is still known after the next edit and a crash" {
+    for restart in [false, true] { for writes in 0..4u64 {
+        provide { std.sys.MemFs, Pretend(1) } {
+            let s = Server {}
+            let (a, b) = two(mut s, 2)?
+            a.book.todos[0].title = "first"
+            let id = a.book.add(todo("new"))
+            provide { Folder(a.dir, 0) } {
+                assert a.engine.look(mut a.book, .Ask, a.now, 0) is .On
+                assert !(provide { Clumsy(a.dir, 1) } { a.engine.keep(a.book) })
+                // If the rename fails again when opening, the first plan is still the only record of this book.
+                if restart { a.engine = provide { Clumsy(a.dir, 1) } { Engine.open(SECRET)? } }
+                let _ = a.book.remove_todos([id])
+                a.book.todos[0].title = "second"
+                assert a.engine.look(mut a.book, .Ask, a.now, 0) is .On
+                let _ = provide { Fragile(a.dir, writes) } { a.engine.keep(a.book) }
+            }
+            a.restart()?
+            a.done(mut s)?
+            b.done(mut s)?
+            assert b.has(if writes < 3 { "first" } else { "second" }) && tell(a.book) == tell(b.book) && a.has("new") == (writes < 3)
+        }
+    } }
 }

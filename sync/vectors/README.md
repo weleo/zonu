@@ -40,7 +40,7 @@ Revision 3 superseded 8a2ff6d.
   Compacted receipts may expire after 30 days.
 - F4–F5: stop on damaged records, remember skipped sequences, check gapless coverage and
   the whole snapshot manifest before advancing. Added invalid replies and mixed acks.
-- F7: derive copied child IDs to prevent duplicates. Reserve to-do 14 because made uses local IDs.
+- F7: derive copied child IDs to prevent duplicates. Made uses local IDs and stays local.
 - F9: remember deleted book hashes permanently to prevent accidental recreation.
 - F10–F11: define the single-value limit, separate staging allowance, expiry, concurrent
   commits and retry rules. This keeps a large edit or interrupted upload from blocking sync.
@@ -85,7 +85,7 @@ always present, named locally. Other entity IDs are random except as described b
 | all | 1 alive bool, 2 parent reference?, 3 pos B |
 | 1 folder | 4 name S, 5 reserved |
 | 2 list | 4 name S |
-| 3 to-do | 4 title S, 5 starred bool, 6 created I, 7 done_at I?, 8 due I?, 9 repeat B?, 10 remind I?, 11 reserved, 12 note S, 13 next reference?, 14 reserved |
+| 3 to-do | 4 title S, 5 starred bool, 6 created I, 7 done_at I?, 8 due I?, 9 repeat B?, 10 remind I?, 11 reserved, 12 note S, 13 next reference?, 14 withdrawn by reference? |
 | 4 step | 4 title S, 5 done bool |
 | 5 comment | 4 text S, 5 at I |
 | 6 file | 4 name S, 5 path S |
@@ -129,11 +129,15 @@ Repeat payload = U every (Day 0, Week 1, Month 2, Year 3), U n (1..999), U ancho
 Times are local minutes, due is days, both since 1970. Null maps to absent, folder 0 or next 0.
 Parent gives folder of list, list of to-do or to-do of child. Top level has null parent.
 Local IDs, next_id, version and the preferences present in 0.3.0 stay local. File contents stay local.
-Folder open, to-do reminded and made stay local. Never originate folder 5 or to-do 11 or 14.
+Folder open, to-do reminded and made stay local. Never originate folder 5 or to-do 11.
 If received, preserve and pass through these registers like unknown ones. Never display them.
-While syncing, keep `made` empty so reopening a repeating to-do keeps the next occurrence
-and makes the reopened one a one-off on every device. Recompute reminded locally when a
-remote reminder changes, including reminders already past.
+A client without repeats passes to-do 14 through in the same way, as the JavaScript one does.
+Reopening a repeating to-do deletes an untouched next occurrence: write alive = false and
+withdrawn by = the reopened to-do, both with one stamp. At the head, a withdrawn occurrence
+that was changed or completed elsewhere, or whose reopened to-do can't carry the series on,
+returns: write alive = true on it and an absent repeat on the reopened one, both with that same
+stamp. If the reopened one was created anew since, so that its repeat has the stamp of its created,
+the absent repeat gets that time with node 2^64 - 1 instead. Recompute reminded locally when a remote reminder changes, including reminders already past.
 For a repeating to-do use (previous ID + 1) modulo 2^128, big-endian. If a live to-do
 other than the linked next already uses it, draw a fresh unused random ID.
 Key local children by parent, kind and local number. For each copied child of the next

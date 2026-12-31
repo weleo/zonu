@@ -40,6 +40,8 @@ pub struct Replica {
     priv broken: zonu.sync.Id = NONE
     /// Passes belong to this epoch. Rejoining forgets them all.
     priv passed: Vec<Skip> = []
+    /// Nothing has arrived since `mend_series`. In the middle of a pull, a part of what belongs together may be missing.
+    priv is_mended: bool = true
     /// How many records the last request had.
     priv asked: u64 = 0
     /// Whether the first pull is complete. Until then the book stays as it is.
@@ -230,11 +232,13 @@ priv fn Replica.seat(mut r: Replica, kind: u8, local: u64, made: i64, name: str,
     i
 }
 
-/// Another device may have completed this one already and made the next. That stays, and the book learns of it.
+/// Another device may have completed this one already and made the next. That stays, and the book learns of it. Unless
+/// the book had it completed until now: then somebody reopened it here first.
 priv fn Entity.spare(mut e: Entity, no: u32) {
     let i = e.slot(no)
     if i == e.regs.len() || e.regs[i].no != no { return }
     let absent = blank(e.kind, no)
+    if e.shown && e.based(no) is .Some(b) && b != absent { return }
     e.regs[i].base = if e.regs[i].value == absent { .None } else { .Some(move absent) }
     e.fresh = true
 }
@@ -376,7 +380,9 @@ fn Replica.link_to(r: Replica, local: u64, kind: u8) -> Option<zonu.sync.Id> {
 /// Finds what changed in the book since the last look and writes it down, to be sent. Whether anything did.
 /// The only thing it changes in the book is its next free number, if that went back.
 pub fn Replica.observe(mut r: Replica, mut b: zonu.Book, now_ms: u64) -> bool needs { Vault } fails { NoVault, NoClock } {
-    let p = Pen { stamp: zonu.sync.Stamp { hlc: tick(r.clock, now_ms)?, node: r.node } }
+    // One is kept for `note_made`.
+    let first = tick(r.clock, now_ms)?
+    let p = Pen { stamp: zonu.sync.Stamp { hlc: tick(first, now_ms)?, node: r.node } }
     b.next_id = std.num.max(b.next_id, r.next_id)
     r.next_id = b.next_id
     r.turn += 1
@@ -407,6 +413,7 @@ pub fn Replica.observe(mut r: Replica, mut b: zonu.Book, now_ms: u64) -> bool ne
     }
     r.compare_lists(b, mut p)
     r.compare_lists(away, mut p)
+    let reopened = r.reopened(b, todos)
     let back = Set.new<u64>()
     for l in b.lists { if r.ordinary(l.id, mut p) { back.insert(l.id) } }
     for k in 0..todos.len() {
@@ -415,10 +422,14 @@ pub fn Replica.observe(mut r: Replica, mut b: zonu.Book, now_ms: u64) -> bool ne
     }
     if !back.is_empty() { r.put_back(b.headings, b.todos, back, mut p) }
     for k in 0..others.len() { r.compare(away.todos[k], others[k], earlier.lookup(others[k]), mut p)? }
+    r.note_made(b, todos, from, first, mut p)
+    r.note_made(away, others, earlier, first, mut p)
+
     r.arrange_sidebar(b, mut p)
     r.arrange_todos(b, todos, mut p)
     r.hold_collections(b, mut p)
     r.miss(mut p)
+    r.end_series(reopened, mut p)
     r.pair_limit = 0
     if !p.used { return false }
     r.clock = p.stamp.hlc

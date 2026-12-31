@@ -1,0 +1,219 @@
+/// Reopening a repeating to-do on several devices. Without sync, the next one goes away again as long as nobody has
+/// changed or completed it, and otherwise it stays and carries the series on alone. Here nobody may know yet that somebody
+/// else did. So every device looks at what all of them wrote and comes to what one of them would have done alone.
+///
+/// A next one that goes because the one before was reopened is *withdrawn*: a deleted to-do that says for whom, in a
+/// field with the same stamp as the delete. Deleted again, or made again, it has another stamp and is withdrawn no more.
+namespace zonu.sync
+
+/// The to-do that was reopened when this one went. `made` was to have this number, but stays on the device.
+const WITHDRAWN: u32 = 14
+
+/// The id that `Id.next` leads from.
+fn Id.before(id: zonu.sync.Id) -> zonu.sync.Id {
+    if id.lo > 0 { return zonu.sync.Id { hi: id.hi, lo: id.lo - 1 } }
+    zonu.sync.Id { hi: if id.hi > 0 { id.hi - 1 } else { std.u64.MAX }, lo: std.u64.MAX }
+}
+
+priv fn Entity.stamp_of(e: Entity, no: u32) -> Option<zonu.sync.Stamp> { if e.has(no) { .Some(e.regs[e.slot(no)].stamp) } else { .None } }
+
+/// The to-do that was reopened when `i` was withdrawn, and when that was.
+priv fn State.withdrawn(s: State, i: u64) -> Option<(u64, zonu.sync.Stamp)> {
+    let e = s.all[i]
+    if e.kind != TODO || e.is_alive() { return .None }
+    let at = e.stamp_of(ALIVE)?
+    if e.stamp_of(WITHDRAWN) != .Some(at) { return .None }
+    .Some((s.find(TODO, e.link(WITHDRAWN)?)?, at))
+}
+
+/// Whether somebody did something to it since completing the one before made it, apart from moving it around in its list.
+/// All that came with it has the same stamp as the time when it was made. `inside` says whether that holds for its
+/// subtasks, comments and files.
+priv fn State.is_touched(s: State, i: u64, inside: bool) -> bool {
+    let e = s.all[i]
+    let .Some(made) = e.stamp_of(CREATED) else { return true }
+    inside || !e.long.is_empty() || e.int(DONE_AT) is .Some(_) || e.link(NEXT) is .Some(_)
+        || e.regs.any({ g => g.stamp > made && !(g.no is ALIVE | POS | DONE_AT | NEXT | WITHDRAWN | CANCELED | CHANGED | FRESH | TRASHED) })
+}
+
+/// Which of `these` have something in them that somebody wrote or deleted later.
+priv fn State.stirred_in(s: State, these: [u64]) -> Vec<bool> {
+    let out = Vec.filled(these.len(), false)
+    if these.is_empty() { return out }
+    let rows = Map.with_capacity<zonu.sync.Id, u64>(these.len())
+    for k in 0..these.len() { rows.insert(s.all[these[k]].id, k) }
+    for e in s.all {
+        // Its place in Today is a place like any other.
+        if e.kind <= TODO || e.kind == TODAY || !is_known(e.kind) { continue }
+        let .Some(id) = e.link(PARENT) else { continue }
+        let .Some(k) = rows.lookup(id) else { continue }
+        let .Some(made) = s.all[these[k]].stamp_of(CREATED) else { continue }
+        if !e.long.is_empty() || e.regs.any({ g => g.stamp > made }) { out[k] = true }
+    }
+    out
+}
+
+/// Whether the series can't go on in `p`, which was reopened, nor in one that it made since. One that was withdrawn
+/// itself is decided first.
+priv fn State.ends_at(s: State, p: u64) -> bool {
+    let e = s.all[p]
+    if !e.is_alive() { return s.withdrawn(p) is .None }
+    if e.int(TRASHED) is .Some(_) { return true }
+    if !(e.value(REPEAT) is .Some(.B { .. })) || e.int(DUE) is .None { return true }
+    e.int(DONE_AT) is .Some(_) && !(e.link(NEXT) is .Some(id) && s.find(TODO, id) is .Some(n) && s.all[n].is_alive() && s.all[n].int(TRASHED) is .None)
+}
+
+/// Whether the list it is in was deleted. Then it isn't brought back for the sake of the series.
+priv fn State.is_homeless(s: State, i: u64) -> bool {
+    match s.all[i].link(PARENT) {
+        .Some(id) => id != INBOX && s.find(LIST, id) is .Some(l) && !s.all[l].is_alive()
+        .None => false
+    }
+}
+
+priv fn State.all_withdrawn(s: State) -> Vec<u64> { [i for i in 0..s.all.len() if s.withdrawn(i) is .Some(_)] }
+
+/// After something has arrived: a next one that was withdrawn here or elsewhere comes back if somebody had changed or
+/// completed it, or if the one before doesn't carry the series on. Then that one no longer repeats. It is written as if
+/// whoever reopened it had known, with the very same stamp, so all devices write the same and later edits still win.
+fn Replica.mend_series(mut r: Replica) {
+    r.is_mended = true
+    let left = r.state.all_withdrawn()
+    if left.is_empty() { return }
+    let inside = r.state.stirred_in(left)
+    loop {
+        let any = false
+        for k in 0..left.len() {
+            let i = left[k]
+            let .Some((p, at)) = r.state.withdrawn(i) else { continue }
+            if !r.state.is_touched(i, inside[k]) && (!r.state.ends_at(p) || r.state.is_homeless(i)) { continue }
+            r.derive(i, ALIVE, flag(true), at)
+            r.stop_at(p, at)
+            any = true
+        }
+        if !any { return }
+    }
+}
+
+/// The series goes on in the next one again, so `p` has none any more. Unless somebody gave it a new repeat since.
+priv fn Replica.stop_at(mut r: Replica, p: u64, at: zonu.sync.Stamp) {
+    let e = r.state.all[p]
+    let .Some(was) = e.stamp_of(REPEAT) else { return }
+    if !(e.value(REPEAT) is .Some(.B { .. })) { return }
+    if was < at {
+        r.derive(p, REPEAT, zonu.sync.Value.Null, at)
+        return
+    }
+    // It was made anew in the meantime, and the repeat only came with that. This has to win, on every device in the same
+    // way, and still lose against whatever anybody writes later.
+    if e.stamp_of(CREATED) == .Some(was) { r.derive(p, REPEAT, zonu.sync.Value.Null, zonu.sync.Stamp { hlc: was.hlc, node: std.u64.MAX }) }
+}
+
+/// Writes what follows from what others wrote, and sends it along.
+priv fn Replica.derive(mut r: Replica, i: u64, no: u32, move value: zonu.sync.Value, at: zonu.sync.Stamp) {
+    let op = zonu.sync.Op { kind: TODO, id: r.state.all[i].id, fields: [zonu.sync.Field { no, value: move value, stamp: at }] }
+    if !r.state.merge(op) { return }
+    let k = r.state.all[i].slot(no)
+    r.state.all[i].regs[k].sent = .Pending
+    r.state.all[i].unsent = true
+}
+
+/// The to-dos that somebody has reopened since the last look, with their next ones.
+fn Replica.reopened(r: Replica, b: zonu.Book, places: [u64]) -> Vec<(u64, zonu.sync.Id)> {
+    let out: Vec<(u64, zonu.sync.Id)> = []
+    for k in 0..places.len() {
+        if b.todos[k].is_done() { continue }
+        let e = r.state.all[places[k]]
+        if e.based(DONE_AT) is .Some(.I { .. }) && ref_in(e.based(NEXT)) is .Some(id) { out.push((places[k], id)) }
+    }
+    out
+}
+
+/// After somebody did something here. What they saw is what `mend_series` left, so they meant what they did: a series
+/// whose only carrier they deleted or stopped has ended, and doesn't go on in one that was withdrawn long ago.
+fn Replica.end_series(mut r: Replica, reopened: [(u64, zonu.sync.Id)], mut p: Pen) {
+    if !p.used { return }
+    let rows = [x for x in reopened]
+    while (try rows.pop()) is .Ok((source, id)) {
+        let .Some(i) = r.state.find(TODO, id) else { continue }
+        // The same look may have found that the one before is to end here, too. Then the next one is just deleted.
+        if r.state.all[i].is_alive() || r.state.all[i].stamp_of(ALIVE) != .Some(p.stamp) || r.state.ends_at(source) { continue }
+        let whom = ref_value(.Some(r.state.all[source].id))
+        r.state.all[i].write(WITHDRAWN, move whom, mut p)
+        // It was open when it went, even if nobody looked since it had been reopened. Its own next one went before it.
+        if r.state.all[i].int(DONE_AT) is .Some(_) { r.state.all[i].write(DONE_AT, zonu.sync.Value.Null, mut p) }
+        if r.state.all[i].link(NEXT) is .Some(after) {
+            r.state.all[i].write(NEXT, zonu.sync.Value.Null, mut p)
+            rows.push((i, after))
+        }
+        if !r.state.is_touched(i, r.state.stirred_in([i])[0]) { continue }
+        // The app goes by what a to-do is, and this one is again what it was made as. That counts, then.
+        let created = r.state.all[i].int(CREATED) ?? 0
+        r.state.all[i].write(CREATED, zonu.sync.Value.I { n: created }, mut p)
+    }
+    if !r.is_mended { return }
+    let left = r.state.all_withdrawn()
+    loop {
+        let any = false
+        for i in left {
+            if !(r.state.withdrawn(i) is .Some((source, at))) || at == p.stamp || !r.state.ends_at(source) { continue }
+            r.state.all[i].write(ALIVE, flag(false), mut p)
+            any = true
+        }
+        if !any { return }
+    }
+}
+
+/// `from` leads from each next one that is new to the one that was completed. Both are written with the same stamp, even
+/// if that one was reopened and completed again in the same minute. So whoever reopens it elsewhere wins or loses both.
+/// Somebody may have changed the next one before it is looked at for the first time, or before sync was switched on.
+/// Then only the time when it was made gets the older stamp `first`, see `State.is_touched`.
+fn Replica.note_made(mut r: Replica, b: zonu.Book, places: [u64], from: Map<u64, u64>, first: u64, mut p: Pen) {
+    if from.is_empty() { return }
+    for k in 0..places.len() {
+        let .Some(source) = from.lookup(places[k]) else { continue }
+        for no in [DONE_AT, NEXT] {
+            if !r.state.all[source].has(no) || r.state.all[source].stamp_of(no) == .Some(p.stamp) { continue }
+            let same = r.state.all[source].regs[r.state.all[source].slot(no)].value.clone()
+            r.state.all[source].write(no, move same, mut p)
+        }
+        if b.todos[k].is_as_made() { continue }
+        let at = r.state.all[places[k]].slot(CREATED)
+        r.state.all[places[k]].regs[at].stamp.hlc = first
+    }
+}
+
+/// The next ones that are about to be put into the book, and those whose one before is.
+fn Replica.arrivals(r: Replica) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..r.state.all.len() {
+        let e = r.state.all[i]
+        if e.kind != TODO || !e.is_alive() || !(e.fresh || e.stirred) { continue }
+        if r.state.find(TODO, e.id.before()) is .Some(_) { out.push(i) }
+        if e.link(NEXT) is .Some(id) && r.state.find(TODO, id) is .Some(n) && !r.state.all[n].fresh && !r.state.all[n].stirred { out.push(n) }
+    }
+    out
+}
+
+/// Whether the one before could carry the series on if it was reopened.
+priv fn State.can_return(s: State, i: u64) -> bool {
+    let .Some(p) = s.find(TODO, s.all[i].id.before()) else { return false }
+    s.all[p].value(REPEAT) is .Some(.B { .. }) && s.all[p].int(DUE) is .Some(_)
+}
+
+/// Tells the app which of them nobody has touched, as if it had made them itself. So reopening the one before takes the
+/// next one away on every device, and not only on the one that made it. But it has to stay if the one before was reopened
+/// and completed elsewhere without its series.
+fn Replica.remember(r: Replica, mut b: zonu.Book, these: [u64]) {
+    if these.is_empty() { return }
+    let inside = r.state.stirred_in(these)
+    let made = Map.with_capacity<u64, bool>(these.len())
+    for k in 0..these.len() {
+        let returns = r.state.can_return(these[k])
+        // One that is done counts as touched.
+        if returns && r.state.is_touched(these[k], inside[k]) { continue }
+        made.insert(r.state.all[these[k]].local, returns)
+    }
+    if made.is_empty() { return }
+    for t in mut b.todos { if made.lookup(t.id) is .Some(returns) { t.made = if returns { t.imprint() } else { "" } } }
+}
