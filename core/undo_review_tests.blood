@@ -42,6 +42,27 @@ test "undo regression an unchanged reminder must not undo the preceding star und
     assert label != .Some(.Reminder) || a.book.todos[0].starred
 }
 
+test "undo regression the combined history stays under sixteen MB" {
+    let a = zonu.random.app(zonu.Book.new())
+    a.book.add(zonu.Todo { id: 0, list: 1, title: "A", note: std.text.repeat("a", 8_100_000) })
+    a.book.add(zonu.Todo { id: 0, list: 1, title: "B" })
+    send(mut a, .Star { id: 2 })
+    send(mut a, .Open { id: 3 })
+    send(mut a, .Note { act: .All })
+    send(mut a, .Note { act: .Put { text: std.text.repeat("z", 8_100_000) } })
+    send(mut a, .Close)
+    back(mut a)
+    assert a.past.weight() <= 16_000_000
+}
+
+test "undo regression memory includes extension data inside repeat rules" {
+    let a = zonu.random.app(zonu.Book.new())
+    let data = zonu.keep.More { text: ",\"extra\":\"${std.text.repeat("x", 1_000_000)}\"" }
+    a.book.add(zonu.Todo { id: 0, list: 1, title: "T", repeat: .Some(zonu.Repeat { every: .Day }), rule: .Some(zonu.Rule { more: .Some(move data) }) })
+    for _ in 0..18u64 { send(mut a, .Star { id: 2 }) }
+    assert a.past.len() < 16
+}
+
 test "undo regression snooze changed back to the original minute can still be undone" {
     let a = alarm()
     send(mut a, .Open { id: 2 })
@@ -121,4 +142,56 @@ test "undo regression changes beside a run are a step of their own, before the o
     assert a.book.same(before) && a.book.todos[a.book.todo_ix(2) ?? 9].alarm_time(a.put_off) == .Some(NOW + 15)
     for _ in 0..3u64 { redo(mut a) }
     assert a.book.same(after) && a.put_off.is_empty() && !a.can_redo()
+}
+
+test "undo regression every text that a later Zonu may add counts for the limit" {
+    let long = std.text.repeat("x", 1_000_000)
+    let more: Option<zonu.keep.More> = .Some(zonu.keep.More { text: ",\"x\":\"$long\"" })
+    let b = zonu.Book.new()
+    b.add(zonu.Todo { id: 0, list: 1, title: "T" })
+    b.lists.push(zonu.List { id: 90, name: "L" })
+    let changes: Vec<fn(mut zonu.Book, Option<zonu.keep.More>)> = [
+        { mut b, m => b.todos[0].more = m.clone() }, { mut b, m => b.todos[0].rule = .Some(zonu.Rule { more: m.clone() }) }
+        { mut b, m => b.todos[0].steps = [zonu.Step { id: 7, title: "", more: m.clone() }] }, { mut b, m => b.todos[0].files = [zonu.File { id: 7, name: "", path: "", more: m.clone() }] }
+        { mut b, m => b.todos[0].comments = [zonu.Comment { id: 7, text: "", at: 0, more: m.clone() }] }
+        { mut b, m => b.lists[1].more = m.clone() }, { mut b, m => b.lists[1].rule = .Some(zonu.Rule { more: m.clone() }) }
+        { mut b, m => b.folders = [zonu.Folder { id: 7, name: "", more: m.clone() }] }, { mut b, m => b.tags = [zonu.Tag { id: 7, name: "", more: m.clone() }] }
+        { mut b, m => b.headings = [zonu.Heading { id: 7, list: 1, title: "", more: m.clone() }] }
+        { mut b, m => b.trash.todos = [zonu.TrashedTodo { at: 0, todo: zonu.Todo { id: 7, list: 1, title: "" }, more: m.clone() }] }
+        { mut b, m => b.trash.lists = [zonu.TrashedList { at: 0, it: zonu.Whole { list: zonu.List { id: 7, name: "" } }, more: m.clone() }] }
+        { mut b, m => b.templates.todos = [zonu.TodoTemplate { todo: zonu.Todo { id: 7, list: 1, title: "" }, more: m.clone() }] }
+        { mut b, m => b.templates.lists = [zonu.ListTemplate { it: zonu.Whole { list: zonu.List { id: 7, name: "" } }, more: m.clone() }] }
+        { mut b, m => b.trash.more = m.clone() }, { mut b, m => b.templates.more = m.clone() }, { mut b, m => b.more = m.clone() }
+        { mut b, m => b.reminders = if m is .Some(x) { .Some(x.text.clone()) } else { .None } }, { mut b, m => b.calendars = if m is .Some(x) { [x.text.clone()] } else { [] } }
+    ]
+    for change in changes {
+        let x = b.clone()
+        change(mut x, more)
+        let past = zonu.undo.History.new()
+        past.ready(x, [])
+        // Gone from the book, it is only in the step.
+        change(mut x, .None)
+        assert past.see(x, [], .Other, zonu.undo.Here { place: .Today, open: 0 })
+        assert past.weight() > 1_000_000 && past.weight() < 1_100_000
+    }
+}
+
+test "undo regression at the limit the oldest steps go before anything that was taken back" {
+    let a = small()
+    a.book.todos[0].note = std.text.repeat("x", 3_000_000)
+    for i in 1..=3i64 { send(mut a, .Due { id: 2, day: .Some(DAY + i) }) }
+    // A long note is a small step until it is taken back, and then it is in no book any more.
+    a.book.todos[1].note = ""
+    send(mut a, .Open { id: 3 })
+    send(mut a, .Note { act: .Put { text: std.text.repeat("z", 9_000_000) } })
+    send(mut a, .Close)
+    let whole = a.book.clone()
+    assert a.past.len() == 4
+    back(mut a)
+    assert a.past.weight() <= 16_000_000 && a.past.len() == 2
+    back(mut a)
+    back(mut a)
+    assert a.book.todos[0].due == .Some(DAY + 1) && !a.can_undo()
+    while a.can_redo() { redo(mut a); assert a.past.weight() <= 16_000_000 }
+    assert a.book.same(whole)
 }
