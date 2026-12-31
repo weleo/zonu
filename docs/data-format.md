@@ -34,7 +34,7 @@ Written without line breaks; shown here with some, and with one to-do:
     "id": 3, "list": 2, "title": "Water the plants", "starred": false,
     "created": 29700000, "done_at": null,
     "due": 20800, "repeat": { "every": "Week", "n": 1, "anchor": 13 },
-    "remind": null, "reminded": false, "put_off": null,
+    "remind": null, "reminded": false,
     "note": "", "steps": [], "comments": [], "files": [], "next": 0, "made": ""
   }],
   "order": [2],
@@ -44,14 +44,13 @@ Written without line breaks; shown here with some, and with one to-do:
 
 | Field | Meaning |
 | --- | --- |
-| `version` | 1. Written, not yet looked at when reading |
-| `next_id` | The next free number. Lists, folders, to-dos, subtasks, comments and files share one row of numbers |
-| `lists` | `folder` is the folder's `id`, or 0. List 1 is the Inbox and always exists. Its name is set at every start, in the language of the Mac |
-| `folders` | `id`, `name`, and `open` in the sidebar |
+| `version` | 1, and it stays 1: see [below](#going-back-to-an-older-version) |
+| `next_id` | The next free number. New IDs come from one sequence. Repeating to-dos can share the IDs of their subtasks and files across occurrences |
+| `lists` | The projects, which may never be finished. `folder` is the folder's `id`, or 0. List 1 is the Inbox and always exists. Its name is set at every start, in the language of the Mac |
+| `folders` | The areas: `id`, `name`, and `open` in the sidebar |
 | `todos` | In the order they are shown within each list |
 | `order` | The sidebar from top to bottom: folders, and lists in none of them |
 | `prefs` | The settings. Shortened above |
-| `prefs.badge` | What the number on the Dock icon counts: 0 Today, 1 overdue, 2 Today and Inbox, 3 nothing. Missing or unknown numbers mean Today |
 | `prefs.dock_icon` | 0 Night lake, 1 Alpenglow, 2 Sail, 3 Paper, 4 Graphite. Missing or unknown numbers show Night lake. Zonu Nightly ignores this setting |
 
 `prefs.scene` stores a stable wallpaper ID. Dusk is 14. Moving a tile in the picker leaves this number unchanged.
@@ -61,25 +60,84 @@ In a to-do:
 
 | Field | Meaning |
 | --- | --- |
-| `due` | Days since 1 January 1970, or `null` |
+| `due` | The deadline: days since 1 January 1970, or `null` |
 | `created`, `done_at`, `remind`, and `at` of a comment | Minutes since 1970 in **local time**, not UTC |
 | `repeat` | `every` is `Day`, `Week`, `Month` or `Year`, `n` how many of them, `anchor` the day of the month the series began on |
 | `reminded` | The reminder is over: it has been shown, or it was already in the past when it was set in an open to-do, which stays quiet |
-| `put_off` | When the reminder was set for, in the same minutes, if it was put off in its notification since. Otherwise `null`. The next one of a repeating to-do goes by it |
 | `steps` | Subtasks: `id`, `title`, `done` |
 | `comments` | `id`, `text`, `at` |
 | `files` | `id`, `name`, `path`. Only where the file is, never what is in it |
 | `next` | The next one of a repeating to-do, made when this one was done, or 0 |
 | `made` | Set in a to-do that completing a repeating one made: a fingerprint of what a person can change about it. While it still fits, reopening the one before takes this one away again. Empty in all others and in older files, where the next one stays |
 
+### Added after 0.3.0
+
+The file can hold these, but Zonu doesn't show most of them yet. In a to-do, list, folder, subtask, tag or heading, a field is
+**left out while it is empty**. So a to-do that uses none of them is written exactly as 0.3.0 wrote it.
+
+| Where | Field | Meaning |
+| --- | --- | --- |
+| To-do, list | `when` | When it is to be started: `{"Day":{"day":20800,"evening":false}}`, `"Anytime"` or `"Someday"`. Missing: not decided, which in a project is anytime. `evening` counts on that day only. |
+| To-do, list | `canceled` | `"Yes"`: canceled, and not completed, at the minute in `done_at` |
+| To-do, list | `changed` | The minute of the last change by a person |
+| To-do, list, folder | `tags` | The `id`s of its tags |
+| To-do | `heading` | The `id` of its heading, which is in the same list |
+| To-do, list | `rule` | What a repeat says beyond `repeat`, see below |
+| To-do, list | `template` | The `id` of the template it was made from |
+| To-do | `fresh` | `"Yes"`: it came into Today by itself and nobody has looked at it yet |
+| Subtask | `canceled` | `"Yes"`, with `done` set as well |
+| List | `note`, `due`, `remind`, `reminded`, `created`, `done_at`, `repeat` | As in a to-do. `reminded` is `"Yes"` or missing. `done_at` says when a project was finished |
+| List | `loose` | `"Yes"`: it holds to-dos in no project. With a folder they belong directly to that area. The one loose list with `folder: 0` holds those that have left the Inbox and belong to no area. 0.3.0 shows it as an ordinary list |
+| Book | `tags` | `id`, `name`, `parent` (the tag it is under) and `key`, in the order they are shown |
+| Book | `headings` | `id`, `list`, `title` and `archived`, the minute it was put away. Their order here is their order in the list |
+| Book | `trash` | `todos`: each with `at`, the minute it was deleted, and `todo`. `lists`: each with `at`, `list` and its `headings` and `todos` |
+| Book | `templates` | What gives a copy each time a rule says so, and is never done itself. `todos`: each with `next`, the day of the next copy or `null`, `trashed`, the minute it was deleted, and `todo`, whose `repeat` and `rule` count. `lists`: the same with `list`, `headings` and `todos`. A to-do with a `repeat` in `todos` needs none: completing it makes the next one, as in 0.3.0 |
+| Book | `today` | One sequence of to-do and list IDs. Each section of Today, including This Evening, takes its own items in this order |
+| Book | `seen_day`, `logged` | The last day on which Today was looked at. The minute up to which what is finished is in the Logbook |
+| Book | `calendars`, `reminders` | The calendars that are shown, and the list of Reminders that is offered in the Inbox |
+| `prefs` | `log`, `group_today`, `theme`, `text_size`, `week_start`, `next_steps` | When what is finished goes to the Logbook, Today by project, light or dark, steps from the usual size, 0 for Monday to 6 for Sunday, how many to-dos of a project Anytime shows (0: all) |
+| `prefs` | `badge` | What the number on the Dock icon counts: `"Today"`, `"Due"` for what is overdue, `"TodayAndInbox"` or `"Nothing"` |
+
+A `rule` never stands without a `repeat`, which holds the nearest plain rule for 0.3.0:
+
+| Field | Meaning |
+| --- | --- |
+| `on` | The days it names: `{"Weekday":{"day":0}}` with 0 for Monday, `{"Day":{"day":31,"month":0}}` with 0 for the last day, `{"Nth":{"nth":3,"weekday":1,"month":0}}` with 0 for the last such weekday. `month` is 1 to 12 in a yearly rule. Empty: the day that `repeat` goes by |
+| `from` | The next day is counted from the `"Schedule"` or from the `"Completion"` |
+| `ends` | `"Never"`, `{"On":{"day":20800}}` or `{"After":{"left":5}}` |
+| `sets` | What the day of the rule is: `{"Deadline":{"early":3}}`, with the start that many days before, or `"Start"` |
+| `paused`, `moved` | No new ones for now. The day by the rule, if just this one was moved |
+
 The definition is `Book` in [core/model.blood](../core/model.blood).
 
 ## Older files must always open
 
-Every Zonu opens the file of every earlier one. So a new field needs a default in `core/model.blood`, a field never changes its meaning, and
-`store_tests.blood` keeps a file from before to prove it. After reading, `Book.mend` repairs what doesn't fit: a missing Inbox, or a to-do whose list is gone, which moves to the Inbox.
+Every Zonu opens the file of every earlier one. After reading, `Book.mend` repairs what doesn't fit: a missing Inbox, a to-do whose list
+is gone, which moves to the Inbox, a tag that is under itself. `core/keep_tests.blood` opens a file that 0.3.0 wrote and checks that it is
+written back byte for byte, with only new fields added.
 
-The other direction isn't promised. An older Zonu ignores fields it doesn't know and leaves them out when it saves next.
+The rules for a change to the file:
+
+1. **Only add fields, each with a default.** None is removed, renamed or given another type or meaning.
+2. **No new choice where there is a fixed set** (`every`, `when`, `log`, `on`, …), and no new field inside `repeat`, `prefs.smart` or a
+   choice. A Zonu that doesn't know it couldn't read the file or would drop it. Add a field beside it.
+3. In what there can be thousands of, a field is left out while it is empty.
+4. Whatever has an `id` of its own also has to be known to `Book.mend`, `mend_ids`, `checked` in `backups.blood`,
+   `duplicate` in `core/share.blood` and undo in `core/many.blood`.
+5. Put the new field into `full` in `core/keep_tests.blood`. The tests fail without it.
+
+## Going back to an older version
+
+**From this version on, what a later Zonu adds isn't lost.** Fields it doesn't know, in the book, `prefs`, a list, a to-do or anything else
+but the closed ones of rule 2, stay with what they are on and are written back unchanged, at the end of their object
+([core/keep.blood](../core/keep.blood)). They go along when it is moved, undone
+or repeated. When a subtask becomes a to-do, its unknown fields travel together inside `?step` so that
+a field called `due`, for instance, cannot overwrite the new to-do’s deadline.
+
+**0.3.0 and older drop them.** They open the file, but leave out what they don't know when they save next: start days, tags, headings,
+templates, the Trash and everything else [added since](#added-after-030). To-dos, lists, deadlines and settings from before stay. A canceled to-do looks
+completed there. Backups made by the later version still have everything. `version` stays 1 because 0.3.0 would open a file with another
+number, but stop making backups of it.
 
 ## Saving
 
@@ -117,6 +175,13 @@ the current state is backed up. A leftover `.copy.part` is never offered as a ba
 
 ## When the file is damaged
 
+If an optional field added after 0.3.0 has the wrong type, Zonu opens the file with that field’s default
+and shows a note. At the next save it keeps the unreadable value on the same object with a `?` before the
+name. For example, `"when":42` becomes `"?when":42`. To use it again, replace the default field with the corrected value and remove the prefixed entry.
+Names like `+` and `+prefs` belong to the file like any other unknown names, even if repeated.
+Backups wait for a readable save.
+
+Broken JSON, unreadable old fields and damaged collections that could contain to-dos still need recovery.
 If the file’s contents don’t make sense, Zonu puts it aside as `zonu-damaged-….json`, adding a number
 if needed. It offers the newest automatic backup with to-dos first, then the copies from before restores.
 Cancel leaves the original aside and opens an empty Inbox. The File menu still has the other copies.

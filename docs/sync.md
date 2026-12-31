@@ -685,7 +685,6 @@ Clock and unsent changes are always written before anything is sent.
 | `prefs`: wallpaper, sounds, Dock icon and its number, which smart lists show, hidden sidebar | A matter of the device |
 | Whether a folder is open | Opening one on the phone shouldn't open it on the Mac |
 | `reminded` | Each device rings by itself. One that receives a reminder already past stays quiet, as today |
-| `put_off` | Only says where a reminder was before it was put off here |
 | `made` | It contains local numbers, and is [kept empty](#repeating-to-dos) while sync is on |
 | `version`, `next_id`, all local numbers | Bookkeeping |
 | The Inbox's name | Follows the device's language |
