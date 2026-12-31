@@ -866,7 +866,7 @@ Read on 31 December 2026:
 | How long a connection lasts | Hobby 300 s. Pro 300 s by default and up to 800 s; 1,800 s in beta. The same for both kinds | [Limits](https://vercel.com/docs/functions/limitations#max-duration) |
 | What it costs while idle | Memory for as long as the instance has any open request. CPU only while code runs | [WebSockets, pricing](https://vercel.com/docs/functions/websockets#limits-and-pricing) |
 | Many connections on one instance | Yes, they share its memory. No number is published. All share 1,024 file descriptors | [Fluid compute](https://vercel.com/docs/fluid-compute#optimized-concurrency), [limits](https://vercel.com/docs/functions/limitations#file-descriptors) |
-| Reaching other instances | Not built in. Two devices can be on different instances, so a store in between has to tell them | [WebSockets, state](https://vercel.com/docs/functions/websockets#manage-persistent-state) |
+| Reaching other instances | Not built in. Two devices can be on different instances, so [Redis has to tell them](#between-instances) | [WebSockets, state](https://vercel.com/docs/functions/websockets#manage-persistent-state) |
 
 ### Recommendation: Server-Sent Events
 
@@ -902,16 +902,18 @@ servers. Four rules together prevent that:
 
 ### Between instances
 
-| | Redis pub/sub | Postgres `LISTEN`/`NOTIFY` |
-| --- | --- | --- |
-| Needs | One more service | Nothing more |
-| Connections | One per instance | One *direct* connection per instance: it doesn't work [through Neon's pool](https://neon.com/docs/connect/connection-pooling) |
-| When the database sleeps | Not affected | [Listeners are forgotten](https://neon.com/docs/reference/compatibility) |
-| Also useful for | Counting requests for the limits | |
+Two devices of one book can be on different instances. So the script that stores a push also publishes a tiny wake-up on Redis: the
+book and its new head. Each instance that holds streams listens and passes it on. Redis delivers a message [at most
+once](https://redis.io/docs/latest/develop/pubsub/), so the rules above have to catch a lost one.
 
-Recommendation: Redis, one channel per book, subscribed only while a device of that book is connected to the instance. Redis
-delivers a message [at most once](https://redis.io/docs/latest/develop/pubsub/), so the rules above have to catch a lost one.
-For the first test with few people, `LISTEN`/`NOTIFY` would do.
+How an instance listens has to be tried, because Upstash contradicts itself: the [REST
+page](https://upstash.com/docs/redis/features/restapi#subscribe-&-publish-commands) shows `SUBSCRIBE` as an event stream, the [page of the
+command](https://upstash.com/docs/redis/commands/pub-sub/subscribe) says it doesn't work over REST. In this order:
+
+1. The event stream of the REST API, one per instance and not one per device.
+2. A plain Redis connection per instance, written by us with Node's built-in modules.
+3. Asking for new heads once a second per instance. That is about $5 a month for each instance on pay-as-you-go, and up to a second
+   slower.
 
 ## Threats
 
@@ -969,8 +971,8 @@ Anyone can invent numbers and store sealed bytes. The answers:
   still on the devices.
 - **A limit for the monthly loss. Proposal for the start: $300 for everything.** Of that, $200 is a [spending
   budget](https://vercel.com/docs/spend-management) for this project alone, with pausing switched on, so that the website stays
-  up. The rest is a small database with a fixed largest size and the smallest fixed Redis plan, because Vercel's budget doesn't
-  cover Neon and Upstash. The pause can come several minutes late. [Revisit hosting at 1,000 users](#revisit-hosting-at-1000-users).
+  up. The rest is a [monthly budget](https://upstash.com/docs/redis/overall/billing) on the Upstash database, because Vercel's
+  doesn't cover the Marketplace. Once that is used up, Upstash slows the database down. Vercel's pause can come several minutes late.
 - **New numbers close first.** At half of the budget the server takes no new books, and everyone who already syncs goes on. How
   it says so isn't in the format yet.
 
@@ -1256,7 +1258,8 @@ every change and devices that check it, and a separate key for each list an agen
   so and offer something, such as [a new book](#a-new-book). Until then edits wait on the device.
 - **iPhone:** the same engine. Background time is short there, so the pull on opening counts most.
 - **Web:** the JavaScript codec, a place for the number in the browser, and an honest word about trusting the page.
-- **Server:** the store for Postgres and Redis, limits, spending cap, the load test, monitoring without content.
+- **Server:** [the plain module, the Redis adapter and the entry points](#portable-in-code), limits, spending caps, [what has to be
+  tried first](#before-a-public-server), monitoring without content.
 - **Text:** the README's Privacy section, the website's privacy page, [data-format.md](data-format.md). IP addresses are
   personal data under the GDPR, so the page has to name the hosts.
 - **A review of the cryptography** by someone who hasn't built it.
@@ -1266,10 +1269,10 @@ every change and devices that check it, and a separate key for each list an agen
 | | Question | Recommendation |
 | --- | --- | --- |
 | 1 | 40 digits or 28 letters and digits? Final once people have numbers | 40 digits |
-| 2 | When should a device stay connected? | While Zonu runs, even with the window closed |
+| 2 | When should a device stay connected? | While Zonu runs, even with the window closed, on our own event stream |
 | 3 | Free for everyone? | Yes to begin with: 32 MiB per book, at most $300 loss a month, new numbers closed at half of the budget. If it is used up, sync pauses and the app says so. |
-| 4 | Vercel for the event streams too? | Yes, with Neon Postgres and Upstash Redis. [Look again at 1,000 users](#revisit-hosting-at-1000-users) |
-| 5 | In which region do functions and database run? | Frankfurt. That isn't a promise about all traffic, logs and backups |
+| 4 | Where does sync run? | **Decided on 31 December 2026:** on Vercel, with its own products and its Marketplace only. The plan is [Functions and Upstash Redis](#hosting-vercel) |
+| 5 | In which region do Functions and Redis run? | Frankfurt, both. That isn't a promise about all traffic, logs and backups |
 | 6 | Delete books nobody has used for 12 months? The number is then used up | Yes. It is in the proposed warning |
 | 7 | Keep both when two Macs with to-dos join, lists of the same name included? | Yes. A device that lost its sync file is another case: there, a few to-dos can be double and deleted ones can come back once. Accept that too |
 | 8 | Should a reminder that rang on the Mac stay quiet on the iPhone? | No. Each device rings. It is being built that way |
@@ -1290,5 +1293,6 @@ What the design doesn't solve yet:
 
 ## To be confirmed
 
+- How wake-ups cross instances, and what else [has to be tried](#before-a-public-server) with Upstash.
 - The limits of a public server, and how it says that it takes no new books.
 - Whether the size of the changes also starts a snapshot, and a random wait before one.
