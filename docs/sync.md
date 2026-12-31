@@ -1043,39 +1043,59 @@ seconds and don't run on GitHub.
 
 ### Measured
 
-**JavaScript reference client to JavaScript reference client**, on 31 December 2026, revision 4 of the format. Revision 5 adds
-16 bytes to each answer and wasn't measured. Both clients share one Node process and its connections. The server is a second
-process and keeps everything in memory. HTTP/1.1 over loopback. MacBook Pro (Mac17,7) with Apple M5 Max and 128 GB, macOS 27.3,
-Node 26.15.1. `node sync/bench/run.mjs` on `sync/server` repeats it. The last column is an independent run by the reviewer on
-the same model.
+All of this is from 31 December 2026, on a MacBook Pro (Mac17,7) with Apple M5 Max and 128 GB, macOS 27.3 and Node 26.15.1.
+Both sides and the server run on that one Mac over loopback, and the server keeps everything in memory. So **there is no real
+network in any of these numbers**, and no database. There are two sets, and they time different things.
 
-| What | Result | How | Second run |
-| --- | --- | --- | --- |
-| Edit until the other device has it | p50 0.56 ms, p95 0.76 ms | 100 edits, over a warm event stream, through pull and merge | 0.53 ms, 0.71 ms |
-| One small edit, there and across | 0.70 ms, 1,663 bytes | Both directions with HTTP headers. The envelope is 256 of them | 0.68 ms, same bytes |
-| First upload of 10,000 to-dos | 109 ms, 983,673 bytes | 12 fields each, places of five bytes | 115 ms, same bytes |
-| First download of 10,000 to-dos | 28.8 ms, 983,671 bytes | With decryption and merge | 29.8 ms, same bytes |
-| Encoding 10,000 to-dos | 21.2 ms | One batch in memory | 22.7 ms |
-| Merging 10,000 to-dos | 7.4 ms | One batch in memory | 8.0 ms |
-| Server CPU per push | 0.33 ms | Whole process, over 100 pushes, **with a nearly new book**. It grows with the receipts, see [below](#before-a-public-server) | 0.35 ms |
-| Server memory at its peak | 95,120 KiB | With Node itself | 95,072 KiB |
-| Encryption | 1,782 MB/s | Large bodies one after the other, with padding and nonces | 1,588 MB/s |
+**The engine in Blood**, Mac engine to Mac engine, with CryptoKit and URLSession and the server of `sync/server`. Blood 0.0.26,
+release build. `sync/test.sh trial` repeats it and prints more. The book has 10,000 to-dos in 20 lists, with notes, subtasks
+and comments: 94,003 fields. These are three runs, one after the other:
 
-![Times for a book of 10,000 to-dos: upload 109 ms, download 29 ms, encoding 21 ms, merging 7 ms](sync-measured.svg)
+| What | Run 1 | Run 2 | Run 3 |
+| --- | ---: | ---: | ---: |
+| Edit until the other device has it, book of 10,000, p50 | 42.12 ms | 42.34 ms | 42.18 ms |
+| The same, p95 | 43.99 ms | 44.26 ms | 44.84 ms |
+| Edit until the other device has it, book of 200, p50 | 19.05 ms | 19.83 ms | 20.07 ms |
+| The same, p95 | 21.67 ms | 22.75 ms | 22.77 ms |
+| First download of 10,000 to-dos | 43.05 ms | 40.92 ms | 42.46 ms |
+| First upload of 10,000 to-dos | 97.10 ms | 92.78 ms | 93.54 ms |
+| Merging 10,000 to-dos | 3.49 ms | 3.36 ms | 3.44 ms |
+| Comparing 10,000 to-dos with the shadow, one title changed | 1.21 ms | 1.16 ms | 1.26 ms |
+| Encryption with CryptoKit | 1,118 MB/s | 1,137 MB/s | 1,119 MB/s |
 
-This shows that the format and the protocol are light. It says nothing about the app, a disk, a database or a real network. The
-upload sends changes. As a *snapshot* the same 10,000 to-dos are 2,878,892 bytes before padding, about 288 each, because every
-field carries its stamp.
+- **An edit** is timed 200 times, one after the other: from the change in one book, over the event stream, until the other
+  engine has it in its book *and on its disk*. Each time, both devices write the whole book and the whole sync file, which is
+  2,968,661 bytes for 10,000 to-dos. So the time grows with the book.
+- **The first download** is an empty device, from its first request to the saved book. It gets the changes, not a snapshot.
+- **Merging** takes a decoded state into a device with nothing, in memory. Putting it into the book took another 7 ms.
+- **Encryption** includes encoding the state and padding, ten times over, 34 MB in all.
 
-**Still to come, from the engine in Blood:**
+Of the targets above that this covers, the edit misses its own: p50 is 42 ms instead of 10 ms, and p95 44 ms instead of 30 ms.
+With 200 to-dos only the p95 is met. The target ends at the merged book, though, and this also waits for the disk. The first
+sync, merging, comparing and encryption are within theirs. For the first sync that goes for the time only: the engine's bytes
+weren't counted.
 
-| What | Result |
-| --- | --- |
-| Edit until the other device has it, engine to engine | **To be confirmed** |
-| First sync of 10,000 to-dos | **To be confirmed** |
-| Comparing 10,000 to-dos with the shadow | **To be confirmed** |
-| Merging 10,000 to-dos | **To be confirmed** |
-| Encryption with CryptoKit | **To be confirmed** |
+**The JavaScript reference client**, client to client, with revision 5 of the format at 04d02d3, one run. Both clients share one
+Node process and its connections, the server is a second process, over HTTP/1.1. They keep everything in memory and write
+nothing to a disk, so these times can't be compared with those of the engine. `node sync/bench/run.mjs` repeats it.
+
+| What | Result | How |
+| --- | --- | --- |
+| Edit until the other device has it | p50 0.58 ms, p95 0.86 ms | 100 edits, over a warm event stream, through pull and merge |
+| One small edit, there and across | 0.64 ms, 1,695 bytes | Both directions with HTTP headers. The envelope is 256 of them |
+| First upload of 10,000 to-dos | 112 ms, 983,689 bytes | 12 fields each, places of five bytes |
+| First download of 10,000 to-dos | 30.6 ms, 983,687 bytes | With decryption and merge |
+| Encoding 10,000 to-dos | 21.2 ms | One batch in memory |
+| Merging 10,000 to-dos | 8.7 ms | One batch in memory |
+| Server CPU per push | 0.40 ms | Whole process, over 100 pushes, **with a nearly new book**. It grows with the receipts, see [below](#before-a-public-server) |
+| Server memory at its peak | 95,200 KiB | With Node itself |
+| Encryption | 1,620 MB/s | Large bodies one after the other, with padding and nonces |
+
+![Times of the JavaScript reference client for a book of 10,000 to-dos: upload 112 ms, download 31 ms, encoding 21 ms, merging 9 ms](sync-measured.svg)
+
+This shows that the format and the protocol are light. It says nothing about a disk, a database or a real network. The upload
+sends changes. As a *snapshot* the same 10,000 to-dos are 2,878,892 bytes before padding, about 288 each, because every field
+carries its stamp.
 
 ## Hosting and cost
 
