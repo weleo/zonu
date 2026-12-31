@@ -5,16 +5,42 @@
 # a new one every time would start from nothing and leave hundreds of MB behind. Nothing else in this folder changes.
 # Says one line for each part that is fine, and what Blood said about one that isn't. Ends with 1 if there is any.
 set -uo pipefail
+# With it, cd may go to a folder of the same name somewhere else.
+unset CDPATH
 cd "$(dirname "$0")/.." || exit 1
 # An empty name is a mistake, and not a wish to check this folder.
 [ $# = 0 ] || { [ $# = 1 ] && [[ $1 = [!-]* ]]; } || { echo "usage: ./tools/check.sh [COMMIT]" >&2; exit 2; }
 
-box=$(mktemp -d) || exit 1
-# Whoever stops this also stops what it started, before its folder goes. Asking twice doesn't cut that short.
-clean() { trap - EXIT; trap '' INT TERM HUP; kill $(jobs -p) 2>/dev/null; wait 2>/dev/null; rm -rf "$box"; }
+box='' parts=''
+# Every process of the parts, given their groups. Blood puts each one it starts in a group of its own, so this follows
+# parents and groups alike.
+ours() {
+  ps -axo pid=,ppid=,pgid= | awk -v groups="$(echo $1)" '
+    BEGIN { n = split(groups, g); for (i = 1; i <= n; i++) group[g[i]] }
+    { parent[$1] = $2; of[$1] = $3 }
+    END {
+      do { more = 0
+        for (p in of) if (!(p in found) && (of[p] in group || parent[p] in found)) { found[p]; group[of[p]]; more = 1 }
+      } while (more)
+      for (p in found) print p
+    }' | sort
+}
+# Whoever stops this also stops all it started, before its folder goes. Asking twice doesn't cut that short.
+# All are held still until no new one turns up, and only then ended: one that runs on could start another meanwhile.
+clean() {
+  trap - EXIT; trap '' INT TERM HUP
+  local now last='' seen="$parts $(jobs -p)"
+  while now=$(ours "$seen"); [ "$now" != "$last" ]; do
+    kill -STOP $now 2>/dev/null
+    last=$now seen="$seen $now"
+  done
+  while [ -n "$now" ]; do kill -KILL $now; wait; now=$(ours "$seen"); done 2>/dev/null
+  rm -rf "$box"
+}
 trap clean EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
+box=$(mktemp -d) || exit 1
 mkdir "$box/stable" "$box/nightly" || exit 1
 # Never anybody's own to-dos.
 export ZONU_HOME=$box/stable ZONU_NIGHTLY_HOME=$box/nightly
@@ -32,19 +58,22 @@ if [ -n "${1:-}" ]; then
   # find ends well even if something stays, and then the wrong files would be checked.
   mkdir -p build/check && find build/check -mindepth 1 -delete && [ -z "$(ls -A build/check)" ] ||
     { echo "build/check can't be emptied." >&2; exit 1; }
-  git archive --format=tar -o "$box/tar" "$(head -n 1 "$box/merge")" && tar -xf "$box/tar" -C build/check || exit 1
+  # A checkout with an index of its own, and not an archive: that leaves out what is marked export-ignore.
+  GIT_INDEX_FILE=$box/index GIT_WORK_TREE=build/check \
+    git read-tree --reset -u --no-sparse-checkout "$(head -n 1 "$box/merge")" || exit 1
   echo "main ${main:0:7} with ${commit:0:7}"
-  cd build/check || exit 1
+  cd ./build/check || exit 1
 fi
 
 run() { # WHAT: its exit code and how long it took, beside what it said
-  local code=0 began=$SECONDS blood
-  trap 'kill $(jobs -p) 2>/dev/null; wait 2>/dev/null; exit 143' TERM
-  blood "$1" > "$box/$1.log" 2>&1 9>&- & blood=$!
-  wait $blood || code=$?
+  local code=0 began=$SECONDS
+  blood "$1" > "$box/$1.log" 2>&1 < /dev/null 9>&- || code=$?
   echo "$code $((SECONDS - began))" > "$box/$1.end"
 }
-for part in check lint test; do run $part & done
+# With -m each part gets a group of its own, by which clean finds it.
+set -m
+for part in check lint test; do run $part & parts="$parts $!"; done
+set +m
 wait
 
 bad=0
