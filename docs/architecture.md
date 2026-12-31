@@ -23,7 +23,8 @@ this page says how the parts work together and which rules hold.
 3. `App.update` changes the state. What has to happen outside is only noted there: `dirty` for saving, `rings` for sounds,
    `jobs` for the clipboard, printing and mail.
 4. `view/` draws the new state.
-5. `main.blood` works off the notes and saves.
+5. `main.blood` works off the notes and saves. `trouble.blood` decides which problem is said first: to-dos that aren't
+   being saved come before anything else.
 
 So nearly everything can be tested without a window, a disk or a clock. [data-format.md](data-format.md) says how to-dos are saved.
 
@@ -32,9 +33,11 @@ check and write backups, and play sounds. In builds with automatic updates, a se
 and prepares the next version. On quit, Zonu saves any pending changes and joins the backup worker before
 releasing the book lock. Only then can it replace the app.
 
-The selected wallpaper goes to one shared 1600 × 1000 Metal texture in 32-row strips. The painter computes the
-landscape profiles once per frame. Night lake keeps a rolling window of rows for its reflection. The Scene picker
-loads its 300 × 176 previews when it opens and releases them when it closes.
+The selected wallpaper goes to one shared 1600 × 1000 Metal texture in 32-row strips, painted on up to eight cores
+and copied one at a time. The strips share the landscape's profiles, worked out once. Night lake paints its shore
+first and keeps the rows that its water mirrors, about 3 MB, until the water is done. Graphite stays on one core,
+because each pixel follows from the one above it. The Scene picker loads its 300 × 176 previews when it opens and
+releases them when it closes.
 
 ## Languages
 
@@ -66,7 +69,7 @@ waiting for slides to settle while still following scrolling. `view/access.blood
 their states and useful groups, including only the active sheet when one is open. Long lists keep the nearby rows
 that the view draws. Moving focus brings the next rows into reach.
 
-`mac/access.m` keeps the same NSAccessibilityElement for a control until it disappears. It posts notifications
+`mac/access.m` keeps the same NSAccessibilityElement for a control until it disappears or a backup is restored. It posts notifications
 after installing the snapshot, and queues focus, press and menu requests for the next turn. The app handles them
 like keyboard input. AppKit sends hit tests and focus queries straight to the toolkit's Metal view. Before the first
 draw, that instance gets a subclass with no extra storage that forwards those two methods and the child list.

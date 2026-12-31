@@ -33,12 +33,54 @@ case "\$1 \${2:-}" in
   "test ") [ ! -f "\$W/tests_fail" ] || { echo "a test failed"; exit 1; } ;;
 esac
 END
+# The stored files are $W/github/NAME. One in $W/starter/NAME takes the name, but was never finished and isn't served.
 tool gh <<'END'
+[ "$1" != api ] || {
+  shift; method=GET; how=.; raw=
+  while [ $# -gt 0 ]; do case $1 in
+    --hostname) [ "$2" = github.com ] || exit 1; shift 2 ;;
+    --method) method=$2; shift 2 ;;
+    --jq) how=$2; shift 2 ;;
+    -H) [ "$2" = "Accept: application/octet-stream" ] && raw=1; shift 2 ;;
+    -f) name=${2#name=}; shift 2 ;;
+    --paginate) shift ;;
+    *) path=$1; shift ;;
+  esac; done
+  [ $method = GET ] || echo "$method" >> "$W/changes"
+  [ ! -f "$W/api_down" ] || { echo "gh: HTTP 502" >&2; exit 1; }
+  number() { basename "$1" | cksum | cut -d ' ' -f 1; }
+  case "$method $path" in
+    "GET repos/weleo/zonu/releases/tags/zonu-files") echo '{"id":7}' | jq -r "$how" ;;
+    "GET repos/weleo/zonu/releases/7/assets"*)
+      for file in "$W"/github/* "$W"/starter/*; do
+        [ -f "$file" ] || continue
+        state=uploaded; sum=sha256:$(shasum -a 256 "$file" | cut -d ' ' -f 1)
+        case $file in "$W"/starter/*) state=starter; sum= ;; esac
+        [ ! -f "$W/no_digest" ] || sum=
+        jq -nc --arg name "${file##*/}" --arg state "$state" --arg sum "$sum" --argjson id "$(number "$file")" --argjson size "$(stat -f %z "$file")" \
+          '{id: $id, name: $name, state: $state, size: $size, digest: (if $sum == "" then null else $sum end)}'
+      done | jq -s . | jq -rc "$how" ;;
+    "GET repos/weleo/zonu/releases/assets/"* | "PATCH repos/weleo/zonu/releases/assets/"*)
+      for file in "$W"/github/*; do
+        [ -f "$file" ] && [ "$(number "$file")" = "${path##*/}" ] || continue
+        if [ $method = GET ]; then [ -n "$raw" ] && cat "$file"; exit; fi
+        [ ! -f "$W/fail_rename" ] && [ ! -e "$W/github/$name" ] && [ ! -e "$W/starter/$name" ] && mv "$file" "$W/github/$name"; exit
+      done
+      exit 1 ;;
+    *) exit 1 ;;
+  esac
+  exit
+}
 [ "$1 $2 $3 $5 $6" = "release upload zonu-files --repo github.com/weleo/zonu" ] || exit 1
+echo upload >> "$W/changes"
 file=$W/github/${4##*/}
-[ ! -e "$file" ] && [ ! -f "$W/refuse-${4##*.}" ] || exit 1
+[ ! -e "$file" ] && [ ! -e "$W/starter/${4##*/}" ] && [ ! -f "$W/refuse-${4##*.}" ] || exit 1
+if [ -f "$W/fail_starter" ]; then mkdir -p "$W/starter"; : > "$W/starter/${4##*/}"; exit 1; fi
+if [ -f "$W/fail_empty" ]; then : > "$file"; exit 1; fi
+if [ -f "$W/fail_partial" ]; then head -c 3 "$4" > "$file"; exit 1; fi
 cp "$4" "$file" || exit 1
 if [ -f "$W/damage" ]; then echo damaged > "$file"; fi
+if [ -f "$W/fail_after" ]; then exit 1; fi
 END
 # The web is \$W/web/NUMBER, one folder for each deployment, and \$W/current names the one people get.
 tool curl <<'END'
@@ -415,7 +457,7 @@ try_asset_record() {
     same "still unrecorded" "$(head_of_main)" "$before"
     rm "$W/$fault"
   done
-  rm "$W/github/"*.dmg; touch "$W/no_upload"
+  touch "$W/no_upload"
   no "website upload interrupted" release publish nightly
   says "Recorded, but not online yet"
   rm "$W/no_upload"; rm -rf "$W/store"
@@ -424,7 +466,7 @@ try_asset_record() {
 }
 
 try_assets() {
-  . releases/assets.sh
+  . releases/shared.sh; . releases/assets.sh; lock
   mkdir -p "$W/github" "$HOME/.zonu-releases" "$W/files"
   echo image > "$W/files/test.dmg"; echo zip > "$W/files/test.aar"
   local dmg=$(shasum -a 256 "$W/files/test.dmg" | cut -d ' ' -f 1) aar=$(shasum -a 256 "$W/files/test.aar" | cut -d ' ' -f 1)
@@ -446,6 +488,53 @@ try_assets() {
   no "bad cache" test -f "$W/store/dmg/test.aar"
   no "replace wrong bytes" save_assets "$W/entry" "$W/files" "$W"
   same "left alone" "$(cat "$W/github/$aar.aar")" bad
+}
+
+# An upload that failed partway only leaves its temporary name. Nothing is ever removed, whatever has the checksum name.
+try_asset_partial() {
+  . releases/shared.sh; . releases/assets.sh
+  mkdir -p "$W/github" "$W/starter" "$HOME/.zonu-releases" "$W/files"
+  touch "$HOME/.zonu-releases/github"; lock
+  local sum kind file fault left size=13
+  echo a disk image > "$W/files/new"; sum=$(sum_of "$W/files/new")
+  store_it() { : > "$W/changes"; asset "$W/out" $size "$sum" $kind "$W/files/$sum.$kind" > "$W/log" 2>&1; }
+  changes() { same "changes $fault $kind" "$(tr '\n' ' ' < "$W/changes")" "$1"; }
+  leftovers() { (cd "$W" && ls github starter | grep '^upload-' | sort); }
+  for kind in dmg aar; do
+    # An empty GitHub for each of the two.
+    mv "$W/github" "$W/github-before-$kind"; mkdir "$W/github"
+    cp "$W/files/new" "$W/files/$sum.$kind"; file=$W/github/$sum.$kind
+    # damage: arrives, but with other bytes. fail_after: arrives, but the answer gets lost.
+    for fault in fail_starter fail_empty fail_partial damage fail_after fail_rename; do
+      touch "$W/$fault"; no "$fault" store_it; rm "${W:?}/${fault:?}"
+      no "$fault took the checksum name" ls "$file"
+      left=$(leftovers); same "left by $fault" "$(wc -l <<< "$left" | tr -d ' ')" 1
+      yes "retry after $fault" store_it
+      yes "stored after $fault" cmp "$W/files/new" "$file"
+      case $fault in
+        fail_after|fail_rename) changes "PATCH "; same "used" "$(leftovers)" "" ;;
+        *) changes "upload PATCH "; same "left alone" "$(leftovers)" "$left" ;;
+      esac
+      yes "again after $fault" store_it; changes ""
+      yes "download" asset "$W/out" $size "$sum" $kind
+      mv "$W/github" "$W/github-$fault-$kind"; mv "$W/starter" "$W/starter-$fault-$kind"; mkdir "$W/github" "$W/starter"
+    done
+    # Somebody has to look at these. Neither they nor anything else changes, even if a good upload is waiting.
+    cp "$W/files/new" "$W/github/upload-$sum-waiting.$kind"
+    for fault in "" "a d" "other bytes.." "a disk image but longer"; do
+      printf '%s' "$fault" > "$file"
+      no "taken by \"$fault\"" store_it; says "Look at it, remove it by hand"; changes ""
+      same "still there" "$(cat "$file")" "$fault"
+    done
+    # It may still become complete, or be so already.
+    mv "$file" "$W/taken-$kind"; cp "$W/files/new" "$W/starter/$sum.$kind"
+    fault=starter; no "whole, but unfinished" store_it; says "Look at it, remove it by hand"; changes ""
+    yes "still there" cmp "$W/files/new" "$W/starter/$sum.$kind"
+    mv "$W/starter/$sum.$kind" "$W/unfinished-$kind"
+    fault=api_down; touch "$W/$fault"; no "GitHub doesn't say" store_it; changes ""; rm "${W:?}/${fault:?}"
+    # GitHub didn't always note a checksum. The bytes say it as well.
+    fault=no_digest; touch "$W/$fault"; yes "without its checksum" store_it; changes "PATCH "; rm "${W:?}/${fault:?}"
+  done
 }
 
 try_fetches_back() { change; yes "nightly" release publish nightly; rm -rf "$W/store/dmg"; change; yes "without the copies" release publish nightly; sound; same "copies again" "$(ls "$W/store/dmg" | wc -l | tr -d ' ')" 3; }

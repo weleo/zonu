@@ -13,7 +13,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ### Added
 
-- Two new wallpapers, Linen and Graphite.
+- Three new wallpapers, Linen, Graphite and Dusk.
 - Zonu speaks German: menus, settings, messages and the first to-dos. It follows your Mac’s language, or the one you
   choose for Zonu in System Settings → General → Language & Region.
 - Dates in German may also come first, and repeats have more words: “Morgen Grosi anrufen”, “Jeden Montag Pflanzen
@@ -32,6 +32,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 ### Changed
 
 - Alpine dawn, Pine mist, Night lake and Dunes have more detail. The picture stays centred on its subject as you resize the window.
+- Switching to another wallpaper is much faster.
 
 ### Removed
 
@@ -40,9 +41,14 @@ Zonu was called Ding until 0.1.0. What that version had is in
 ### Fixed
 
 - A reminder in another year shows its time again. The line was too long and lost its end.
+- Monthly repeats return to their usual day after a shorter month.
+- Copying and pasting a list keeps titles like “Report (due 3 Jan)” intact.
 - Long messages at the bottom of the window go on over more lines instead of being cut off, also in a narrow window.
 - “Call Mum - tomorrow” no longer colours the dash in Quick Add, only the date.
 - “Zahnarzt um 5 am nächsten Dienstag” means the afternoon, and “Zahnarzt Dienstag 9.00 Uhr” keeps its Tuesday.
+- Long lists with headings, such as Completed, scroll smoothly down to the last to-do.
+- If your to-dos can’t be saved, Zonu tells you right away and asks before quitting would lose them.
+- A note with a very long run of spaces no longer slows Zonu down.
 
 ## [0.2.0] - 2026-12-30
 

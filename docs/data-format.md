@@ -27,7 +27,7 @@ Written without line breaks; shown here with some, and with one to-do:
     "created": 29700000, "done_at": null,
     "due": 20800, "repeat": { "every": "Week", "n": 1, "anchor": 13 },
     "remind": null, "reminded": false,
-    "note": "", "steps": [], "comments": [], "files": [], "next": 0
+    "note": "", "steps": [], "comments": [], "files": [], "next": 0, "made": ""
   }],
   "order": [2],
   "prefs": { "scene": 3, "sound": true }
@@ -45,7 +45,7 @@ Written without line breaks; shown here with some, and with one to-do:
 | `prefs` | The settings. Shortened above |
 | `prefs.dock_icon` | 0 Night lake, 1 Alpenglow, 2 Sail, 3 Paper, 4 Graphite. Missing or unknown numbers show Night lake. Zonu Nightly ignores this setting |
 
-`prefs.scene` stores a stable wallpaper ID. Moving a tile in the picker leaves this number unchanged.
+`prefs.scene` stores a stable wallpaper ID. Dusk is 14. Moving a tile in the picker leaves this number unchanged.
 Missing or unknown IDs and retired choices such as Fernsehturm (0) and Workbench (5) open on Night lake (3).
 
 In a to-do:
@@ -60,6 +60,7 @@ In a to-do:
 | `comments` | `id`, `text`, `at` |
 | `files` | `id`, `name`, `path`. Only where the file is, never what is in it |
 | `next` | The next one of a repeating to-do, made when this one was done, or 0 |
+| `made` | Set in a to-do that completing a repeating one made: a fingerprint of what a person can change about it. While it still fits, reopening the one before takes this one away again. Empty in all others and in older files, where the next one stays |
 
 The definition is `Book` in [core/model.blood](../core/model.blood).
 

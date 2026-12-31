@@ -200,7 +200,7 @@ if [ -n "$as_live" ] && [ -z "$new_stable" ]; then
 fi
 
 from=$work/pages; mkdir "$from"
-git archive "$pages" | tar -x -C "$from"
+unpack "$pages" "$from" || fail "The website is as it was."
 # These pages may be older than the list. Then what it says about a version is the later word: tools/pages.blood.
 cmp -s "$work/releases.json" "$from/$list" || export ZONU_LIST_IS_NEWER=1
 # The first Nightly may still use the pages from before updates existed. Their

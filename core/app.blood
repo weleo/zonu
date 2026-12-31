@@ -64,6 +64,9 @@ pub struct Drag {
     pub over: u64 = 0
 }
 
+/// How long something can be taken back.
+pub const UNDO_TIME: std.time.Duration = std.time.seconds(7)
+
 pub struct Toast {
     pub text: str
     pub seq: u64
@@ -105,6 +108,8 @@ pub struct App {
     /// Where a range of picks starts, and the row the arrow keys go on from.
     pub anchor: u64 = 0
     pub cursor: u64 = 0
+    /// The day on which the picks were last held against the rows on screen.
+    pub picks_day: i64 = 0
     /// Approximate scroll offsets for drawing, keyed like the scroll views themselves.
     pub row_offsets: Map<u64, f32> = Map.new<u64, f32>()
     pub show_done: bool = false
@@ -163,6 +168,11 @@ pub struct App {
     /// Just starred and on their way to the top, over the others.
     pub rising: Vec<u64> = []
     pub toast: Option<zonu.Toast> = .None
+    /// Something newer than the toast that ⌘Z takes back without anything being shown. It ends with
+    /// the next change of any kind, except that a reminder goes off.
+    pub quiet: Option<zonu.Toast> = .None
+    /// Repeating to-dos reopened since the toast came up.
+    pub parted: Vec<zonu.Parted> = []
     pub seq: u64 = 0
     pub pictures: zonu.Pictures = zonu.Pictures {}
     /// Light or dark, like the Mac. Set by `main`.
@@ -264,7 +274,10 @@ pub enum Msg {
     Star { id: u64 }
     Risen { ids: Vec<u64> }
     Delete { id: u64 }
+    /// ⌘Z: takes the last thing back.
     Undo
+    /// The button in the toast: takes back what that says.
+    ToastUndo
     ToastGone { seq: u64 }
     /// Something went wrong outside the app's own state, such as saving.
     Trouble { text: str }
@@ -393,7 +406,7 @@ pub struct Section {
 }
 
 /// Shown as still open: not done, or done so recently that the tick is still being enjoyed.
-pub fn App.is_open(a: zonu.App, t: zonu.Todo) -> bool { !t.is_done() || a.lingering.contains(t.id) }
+pub fn Todo.is_open(t: zonu.Todo, lingering: Set<u64>) -> bool { !t.is_done() || lingering.contains(t.id) }
 
 pub fn App.here(a: zonu.App, t: zonu.Todo) -> bool {
     match a.place {
@@ -427,18 +440,19 @@ priv fn by_list(a: zonu.App, keep: (zonu.Todo) -> bool) -> Vec<zonu.Section> {
 /// The rows of the current page from top to bottom.
 pub fn App.sections(a: zonu.App) -> Vec<zonu.Section> {
     if !a.query.is_empty() { return zonu.search.sections(a) }
+    let lingering = zonu.set_of(a.lingering)
     match a.place {
         .List { id } => {
-            let ids = [t.id for t in a.book.todos if t.list == id && a.is_open(t)]
+            let ids = [t.id for t in a.book.todos if t.list == id && t.is_open(lingering)]
             if ids.is_empty() { return [] }
             [zonu.Section { title: "", ids: move ids }]
         }
         .Week => {
             let out: Vec<zonu.Section> = []
-            let late = [t.id for t in a.book.todos if t.due is .Some(d) && d < a.today && a.is_open(t)]
+            let late = [t.id for t in a.book.todos if t.due is .Some(d) && d < a.today && t.is_open(lingering)]
             if !late.is_empty() { out.push(zonu.Section { title: a.lang.overdue(), ids: move late }) }
             for day in a.today..a.today + 7 {
-                let ids = [t.id for t in a.book.todos if t.due == .Some(day) && a.is_open(t)]
+                let ids = [t.id for t in a.book.todos if t.due == .Some(day) && t.is_open(lingering)]
                 if ids.is_empty() { continue }
                 out.push(zonu.Section { title: zonu.dates.heading(a.lang, day, a.today), ids: move ids })
             }
@@ -460,7 +474,7 @@ pub fn App.sections(a: zonu.App) -> Vec<zonu.Section> {
             }
             out
         }
-        _ => by_list(a, { t => a.is_open(t) && a.here(t) })
+        _ => by_list(a, { t => t.is_open(lingering) && a.here(t) })
     }
 }
 
@@ -476,7 +490,8 @@ pub fn App.visible(a: zonu.App) -> Vec<u64> {
 pub fn App.finished(a: zonu.App) -> Vec<u64> {
     let .List { id } = a.place else { return [] }
     if !a.query.is_empty() { return [] }
-    let rows = [(t.done_at ?? 0, t.id) for t in a.book.todos if t.list == id && !a.is_open(t)]
+    let lingering = zonu.set_of(a.lingering)
+    let rows = [(t.done_at ?? 0, t.id) for t in a.book.todos if t.list == id && !t.is_open(lingering)]
     rows.sort_by({ (x: (i64, u64), y: (i64, u64)) -> Ordering => y.0.cmp(x.0) })
     [r.1 for r in rows]
 }
@@ -520,8 +535,27 @@ pub fn App.can_reorder(a: zonu.App) -> bool { a.query.is_empty() && a.place is .
 pub fn App.say(mut a: zonu.App, move text: str, move undo: Option<zonu.Removed>, mut cmds: ui.Cmds<zonu.Msg>) {
     a.seq += 1
     if a.ax { a.speech = text.clone() }
+    a.parted = []
     a.toast = .Some(zonu.Toast { text: move text, seq: a.seq, undo: move undo })
-    cmds.after(std.time.seconds(7), .ToastGone { seq: a.seq })
+    cmds.after(UNDO_TIME, .ToastGone { seq: a.seq })
+}
+
+priv fn App.undo_toast(mut a: zonu.App) {
+    let was = std.mem.replace(mut a.toast, .None)
+    a.take_back(move was, std.mem.take(mut a.parted))
+}
+
+priv fn App.take_back(mut a: zonu.App, move was: Option<zonu.Toast>, move parted: Vec<zonu.Parted>) {
+    let .Some(t) = move was else { return }
+    let zonu.Toast { undo, .. } = move t
+    let .Some(r) = move undo else { return }
+    r.parted = move parted
+    let back = r.back
+    a.book.restore(move r)
+    a.lingering = []
+    a.hear(.Undone)
+    if a.place is .List { id } && a.book.list_ix(id) is .None { a.go(.List { id: back }) }
+    a.dirty = true
 }
 
 fn App.show(mut a: zonu.App, id: u64) {
@@ -551,11 +585,11 @@ pub fn App.go(mut a: zonu.App, to: zonu.Place) {
     a.show_done = false
     a.popup = .None
     a.draft = ""
+    a.draft_star = false
     a.draft_plain = false
     a.plan = .None
     a.lingering = []
-    a.picked = []
-    a.cursor = 0
+    a.clear_picks()
     a.show(0)
 }
 
@@ -614,6 +648,19 @@ priv fn App.save_list(mut a: zonu.App) {
 }
 
 pub fn App.update(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Msg>) {
+    let quiet = if a.quiet is .Some(q) && !(msg is .Tick) { q.seq } else { 0 }
+    let unsaved = std.mem.replace(mut a.dirty, false)
+    a.respond(move msg, mut cmds)
+    if a.dirty && a.quiet is .Some(q) && q.seq == quiet { a.quiet = .None }
+    a.dirty = a.dirty || unsaved
+}
+
+priv fn App.respond(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Msg>) {
+    if a.keeps_rows(msg) {
+        a.handle(move msg, mut cmds)
+        return
+    }
+    a.picks_day = a.today
     let follow = !a.focused_row.is_none() && zonu.rows.may_remove(msg)
     let rows = if a.cursor == 0 && !follow { [] } else { a.visible() }
     let before: zonu.Popup = if !(a.popup is .None) && zonu.dismisses_sheet(msg) { a.popup } else { .None }
@@ -645,14 +692,12 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .Search { text } => {
             a.query = move text
             a.lingering = []
-            a.picked = []
-            a.cursor = 0
+            a.clear_picks()
         }
         .SearchFocus { on } => a.search_focus = on
         .Complete { command } => {
             a.query = zonu.search.complete(a.query, command)
-            a.picked = []
-            a.cursor = 0
+            a.clear_picks()
             a.type_in(false, mut cmds)
         }
         .FocusAdd => {
@@ -690,8 +735,9 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             } else if !a.picked.is_empty() {
                 a.picked = []
                 cmds.focus(ui.Id.none())
-            } else {
+            } else if !a.query.is_empty() {
                 a.query = ""
+                a.clear_picks()
             }
         }
 
@@ -761,20 +807,14 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         }
         .Delete { id } => a.act([id], .Delete, mut cmds)
         .Undo => {
-            let was = std.mem.replace(mut a.toast, .None)
-            if move was is .Some(t) {
-                let zonu.Toast { undo, .. } = move t
-                if move undo is .Some(r) {
-                    let back = r.back
-                    a.book.restore(move r)
-                    a.lingering = []
-                    a.hear(.Undone)
-                    if a.place is .List { id } && a.book.list_ix(id) is .None { a.go(.List { id: back }) }
-                    a.dirty = true
-                }
-            }
+            let was = std.mem.replace(mut a.quiet, .None)
+            if was is .Some(_) { a.take_back(move was, []) } else { a.undo_toast() }
         }
-        .ToastGone { seq } => if a.toast is .Some(t) && t.seq == seq { a.toast = .None }
+        .ToastUndo => a.undo_toast()
+        .ToastGone { seq } => {
+            if a.toast is .Some(t) && t.seq == seq { a.toast = .None }
+            if a.quiet is .Some(q) && q.seq == seq { a.quiet = .None }
+        }
         .Trouble { text } => a.say(move text, .None, mut cmds)
         .ShowDone => {
             a.popup = .None
@@ -789,7 +829,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             let due = a.book.todos[i].due
             if a.panel is .Remind && a.book.todos[i].remind is .None {
                 let day = std.num.max(due ?? a.today + 1, a.today)
-                a.remind_at(.Some(zonu.clock.on_day(day * 1440 + 540, day, a.minute)))
+                a.remind_at(.Some(a.reminder_on(day, .None)))
             }
             a.clock_tidy()
             // The calendar opens on the day it is about.
@@ -979,9 +1019,10 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .DuplicateList { id } => zonu.share.duplicate(mut a, id, mut cmds)
         .ListNudge { id, down } => {
             a.popup = .None
-            a.book.nudge_list(id, down)
-            a.hear(.Placed)
-            a.dirty = true
+            if a.book.nudge_list(id, down) {
+                a.hear(.Placed)
+                a.dirty = true
+            }
         }
         .EditFolder { id } => a.edit_folder(id, mut cmds)
         .FolderSave { id } => a.save_folder(id)
