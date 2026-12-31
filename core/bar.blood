@@ -1,9 +1,9 @@
 /// Quick Add: the small bar that opens over any app. It adds a to-do, or finds one.
 namespace zonu
 
-/// What is unfolded under the bar: the lists, the days for the deadline, or when to do it.
+/// What is unfolded under the bar: the lists, the days for the deadline, when to do it, or the tags.
 @derive(Copy, Eq, Show)
-pub enum Drop { None, Lists, Days, When }
+pub enum Drop { None, Lists, Days, When, Tags }
 
 /// Where the bar goes: its left edge and its top edge, counted from the bottom of the screen the way
 /// macOS does, and its width.
@@ -42,6 +42,9 @@ pub struct Bar {
     pub places: Vec<u64> = []
     /// The highlighted line of what is unfolded.
     pub at: u64 = 0
+    /// No line is highlighted before something is typed or an arrow key is used. So with the tags, where Return would
+    /// otherwise give one nobody chose.
+    pub idle: bool = false
     /// The to-dos that were found, best first.
     pub hits: Vec<u64> = []
     /// How far the lines are scrolled, in lines.
@@ -96,8 +99,12 @@ pub fn App.bar_count(a: zonu.App) -> u64 {
         .None => a.entry.tags.len()
         .Lists => a.bar.places.len()
         .Days | .When => a.entry_offers().len()
+        .Tags => a.entry.lines.len()
     }
 }
+
+/// Whether that line is the highlighted one.
+pub fn App.bar_lit(a: zonu.App, n: u64) -> bool { a.bar.at == n && !a.bar.idle }
 
 /// Searched, and nothing there.
 pub fn App.bar_empty(a: zonu.App) -> bool { (if a.bar.find { !a.bar.text.trim_view().is_empty() } else { !(a.bar.drop is .None) }) && a.bar_count() == 0 }
@@ -138,12 +145,14 @@ priv fn App.unfold(mut a: zonu.App, to: zonu.Drop) {
     a.bar.seek = ""
     a.bar.places = if to is .Lists { a.places_for("") } else { [] }
     a.bar.hits = if a.bar.find && !a.bar.text.trim_view().is_empty() { [h.id for h in zonu.search.find(a, a.bar.text, MOST_HITS)] } else { [] }
-    a.entry.tags = if a.bar.find || !(to is .None) { [] } else { a.tag_hints(a.bar.text) }
+    a.entry.tags = if a.bar.find || !(to is .None) { [] } else { a.tag_hints(a.bar.text, [t.id for t in a.entry.labels]) }
     a.bar.at = match to {
         .Lists => a.bar.places.find_index({ id => id == a.bar.list }) ?? 0
         .Days | .When => a.entry_offered()
-        .None => 0
+        .None | .Tags => 0
     }
+    a.bar.idle = to is .Tags
+    a.entry_shelve()
     if to is .Days | .When { a.bar.month = zonu.dates.first_of_month(a.entry_day() ?? a.today) }
     a.bar.roll = 0.0
     a.sight()
@@ -186,6 +195,7 @@ priv fn App.bar_close(mut a: zonu.App, keep: bool) {
         a.bar.seek = ""
         a.bar.roll = 0.0
         a.bar.at = 0
+        a.bar.idle = false
         a.entry_rest()
     } else {
         a.bar = zonu.Bar {}
@@ -242,9 +252,12 @@ priv fn App.bar_pick(mut a: zonu.App, at: u64, mut cmds: ui.Cmds<zonu.Msg>) {
     match a.bar.drop {
         .None => {
             if at >= a.entry.tags.len() { return }
-            a.bar.text = zonu.tags.complete(a.bar.text, a.entry.tags[at].name)
+            let (text, beside) = a.book.hinted(a.bar.text, a.entry.tags[at].name)
+            a.bar.text = move text
+            if beside != 0 { a.entry.labels.push(zonu.EntryTag { id: beside, name: "" }) }
         }
         .When | .Days => if a.entry_offers().get_cloned(at) is .Some(change) { a.entry_date(change) }
+        .Tags => a.entry_press(at)
         .Lists => if a.bar.places.get_cloned(at) is .Some(id) && a.book.named_list(id) {
             a.bar.list = id
             // An explicit Inbox choice overrides the Today default and clears a start, as Move does.
@@ -299,6 +312,8 @@ pub fn App.bar_act(mut a: zonu.App, move act: zonu.BarAct, mut cmds: ui.Cmds<zon
             if a.bar.drop is .Lists { a.bar.places = a.places_for(text) }
             a.bar.seek = move text
             a.bar.at = 0
+            a.bar.idle = a.bar.drop is .Tags && a.bar.seek.trim_view().is_empty()
+            a.entry_shelve()
             a.bar.roll = 0.0
         }
         .Step { down } => {
@@ -308,12 +323,20 @@ pub fn App.bar_act(mut a: zonu.App, move act: zonu.BarAct, mut cmds: ui.Cmds<zon
                 return
             }
             let before = a.bar.at
-            a.bar.at = if down { std.num.min(a.bar.at + 1, n - 1) } else if a.bar.at == 0 { 0 } else { a.bar.at - 1 }
+            a.bar.at = if a.bar.idle { if down { 0 } else { n - 1 } } else if down { std.num.min(a.bar.at + 1, n - 1) } else if a.bar.at == 0 { 0 } else { a.bar.at - 1 }
+            let woke = std.mem.replace(mut a.bar.idle, false)
             a.sight()
-            if a.ax && before != a.bar.at { a.speech = zonu.ax_words.choice(a) }
+            if a.ax && (woke || before != a.bar.at) { a.speech = zonu.ax_words.choice(a) }
         }
         .Roll { by } => a.roll_to(a.bar.roll + by)
-        .Pick { at } => {
+        .Pick { at } => if a.bar.drop is .Tags && !a.bar.find {
+            // There can be more than one, so this drawer stays, at the same place.
+            let roll = if a.bar.seek.is_empty() { a.bar.roll } else { 0.0 }
+            a.entry_press(at)
+            a.unfold(.Tags)
+            a.roll_to(roll)
+            cmds.focus(zonu.bar_seek())
+        } else {
             a.bar_pick(at, mut cmds)
             if a.bar.up is .Some(_) { cmds.focus(zonu.bar_field()) }
         }
@@ -323,6 +346,11 @@ pub fn App.bar_act(mut a: zonu.App, move act: zonu.BarAct, mut cmds: ui.Cmds<zon
             cmds.focus(zonu.bar_field())
         }
         .Enter => {
+            if a.bar.idle && !a.bar.find {
+                a.unfold(.None)
+                cmds.focus(zonu.bar_field())
+                return
+            }
             // Nothing fits what was typed. That is no reason to save.
             if !a.bar.find && a.bar_empty() { return }
             if a.bar.find || a.bar_count() > 0 {
