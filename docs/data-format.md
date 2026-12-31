@@ -122,12 +122,27 @@ A `rule` never stands without a `repeat`, which holds the nearest plain rule for
 | `sets` | What the day of the rule is: `{"Deadline":{"early":3}}`, with the start that many days before, or `"Start"` |
 | `paused`, `moved` | No new ones for now. The day by the rule, if just this one was moved |
 
-A **loose list** (`loose: "Yes"`) has the number 2^52 plus that of its folder, so 2^52 itself outside all folders. Everything
-else is numbered below 2^51, and `next_id` stays below it too. There is therefore one such list for each place, whoever makes it
-and wherever. `Book.loose_list` finds or makes it. A file from before may have ordinary numbers there, or two for one place:
-`Book.mend` gives them the right number and takes along to-dos, headings, templates, the Trash and the order. 0.3.0 opens such a
-file, but doesn't offer a backup that has one of these numbers, and counts on from the highest number it finds. This version then
-gives everything it made low numbers again and follows its `next` links.
+A **loose list** (`loose: "Yes"`) has the number 2^52 plus that of its folder, so 2^52 itself outside all folders. There is
+therefore one such list for each place, whoever makes it and wherever. `Book.loose_list` finds or makes it. A file from before may
+have ordinary numbers there, or two for one place: `Book.mend` gives them the right number and takes along to-dos, headings,
+templates, the Trash and the order.
+
+**Everything else is numbered below 2^52.** Zonu never gives an ordinary number from there on, and every valid one below stays as it is.
+But 0.3.0 can: it opens such a file, drops `loose`, and counts on from the highest number it finds. It doesn't offer a backup that has
+one of these numbers. When this version opens a book in which something other than a loose list has a number from 2^52 on:
+
+- Only that gets another number: the one that is 2^51 lower, or the next free one if that is taken or the number is 2^52 + 2^51 or
+  more. So two devices with the same file arrive at the same numbers, and so does an older backup of it.
+- Every link follows: in Today, the Trash, templates, both orders, headings, tags, subtasks and `next`. A repeating to-do that
+  nobody had touched still counts as untouched (`made`).
+- A list that lost its `loose` is an ordinary project from then on.
+- `Book.repair` returns the old and new numbers, and sync changes its own with them ([sync.md](sync.md#from-todays-zonujson)).
+
+After opening, at least 2^30 numbers from `next_id` on are free. If something stands so close below 2^52 that there is no room above it,
+`next_id` is in a gap further down, and other numbers can be higher. `Book.limit` says below which number all of them have to be.
+
+What is outside the book doesn't follow: a `zonu:///` link or a script with the number of something that got another one finds
+nothing any more. A reminder of a repeating one that was put off on this Mac comes at its usual time, or at once if that is over.
 
 The definition is `Book` in [core/model.blood](../core/model.blood).
 
