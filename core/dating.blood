@@ -25,6 +25,8 @@ pub struct DatePick {
     pub day: i64 = 0
     /// The day still is this evening, as it was before.
     pub evening: bool = false
+    /// Follow today across midnight only for a new deadline.
+    pub new_due: bool = false
     pub hit: u64 = 0
     pub time: zonu.AtTime = .Keep
     /// The time as typed, while its field is there.
@@ -174,11 +176,15 @@ fn Book.dates_of(b: zonu.Book, what: zonu.DateFor) -> Vec<zonu.Dates> {
     }
 }
 
-pub fn App.dates_shown(a: zonu.App, what: zonu.DateFor) -> zonu.DatesShown {
+pub fn App.dates_shown(a: zonu.App, what: zonu.DateFor, kind: zonu.DateKind = .When) -> zonu.DatesShown {
     if what is .Draft { return .All { dates: a.draft_dates.clone() } }
     let all = a.book.dates_of(what)
     if all.is_empty() { return .None }
-    for d in all { if d.when != all[0].when || d.due != all[0].due || d.remind != all[0].remind { return .Mixed } }
+    for d in all {
+        if kind is .Deadline {
+            if d.due != all[0].due { return .Mixed }
+        } else if d.when != all[0].when || d.start_time() != all[0].start_time() { return .Mixed }
+    }
     .All { dates: all[0].clone() }
 }
 
@@ -294,17 +300,18 @@ priv fn DatePick.takes(p: zonu.DatePick, hit: zonu.typed.Hit, today: i64) -> Opt
 }
 
 priv fn App.open_dates(mut a: zonu.App, kind: zonu.DateKind, move what: zonu.DateFor, at: u64) {
-    let shown = a.dates_shown(what)
+    let shown = a.dates_shown(what, kind)
     a.popup = .None
     if shown is .None { return }
     let (day, evening, clock) = (a.today, false, "")
+    let new_due = kind is .Deadline && !(shown is .All { dates } && dates.due.is_some())
     if shown is .All { dates } {
-        if (if kind is .When { dates.start_day() } else { dates.due }) is .Some(d) { day = std.num.max(d, a.today) }
+        day = if kind is .When { std.num.max(dates.start_day() ?? a.today, a.today) } else { dates.due ?? a.today }
         evening = kind is .When && dates.when == .Some(.Day { day: a.today, evening: true })
         if kind is .When && dates.start_time() is .Some(time) { clock = zonu.dates.clock(time) }
     }
     a.month = zonu.dates.first_of_month(day)
-    a.dates = .Some(zonu.DatePick { kind, what: move what, day, evening, had: if clock.is_empty() { .None } else { .Some(clock.clone()) }, clock: if clock.is_empty() { .None } else { .Some(clock) } })
+    a.dates = .Some(zonu.DatePick { kind, what: move what, day, evening, new_due, had: if clock.is_empty() { .None } else { .Some(clock.clone()) }, clock: if clock.is_empty() { .None } else { .Some(clock) } })
     a.date_rect = .None
     a.popup = .Dates { at }
 }
@@ -348,7 +355,7 @@ pub fn App.date_act(mut a: zonu.App, move act: zonu.DateAct) -> str {
     let .Some(p) = std.mem.take(mut a.dates) else { return "" }
     let today = a.today
     // The day may have changed since it was opened.
-    if p.day < today { p.day = today; p.evening = false }
+    if p.new_due || p.kind is .When && p.day < today { p.day = today; p.evening = false; a.month = zonu.dates.first_of_month(today) }
     let typed = !p.text.trim().is_empty()
     let change: Option<zonu.DateChange> = match act {
         .Day { day } => p.takes(.Day { day }, today)
@@ -368,7 +375,8 @@ pub fn App.date_act(mut a: zonu.App, move act: zonu.DateAct) -> str {
             let last = std.num.max(a.date_hits(p).len(), 1) - 1
             p.hit = if by > 0 { std.num.min(p.hit + 1, last) } else if p.hit > 0 { p.hit - 1 } else { 0 }
         } else {
-            p.day = std.num.max(p.day + by, today)
+            p.day = if p.kind is .Deadline { p.day + by } else { std.num.max(p.day + by, today) }
+            p.new_due = false
             p.evening = false
             a.month = zonu.dates.first_of_month(p.day)
         }
