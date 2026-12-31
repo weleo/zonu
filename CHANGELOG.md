@@ -11,6 +11,10 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ## [Unreleased]
 
+### Added
+
+- The website in German, too. The link at the top of each page takes you there and back.
+
 ## [0.3.0] - 2026-12-31
 
 ### Added
@@ -30,7 +34,6 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Choose from five Dock icons in Settings → Dock Icon. Your choice shows while Zonu is running, and the Finder keeps
   the original icon.
 - Zonu follows Reduce Motion, Increase Contrast and Reduce Transparency as you change them on the Mac.
-- The website in German, too. The link at the top of each page takes you there and back.
 
 ### Changed
 

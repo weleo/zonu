@@ -393,7 +393,7 @@ The last one goes by itself with the first version whose notes say that Zonu spe
 >
 > [RSS](/changelog.xml)
 >
-> Nimm diesen Link in deinen Feedreader auf, und du erfährst, was neu ist. Auch dort auf Englisch.
+> Abonniere den englischen Feed, um zu erfahren, was neu ist.
 
 The accessible name of the RSS link is «RSS-Feed für neue Versionen, auf Englisch», here and in the footer.
 
