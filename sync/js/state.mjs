@@ -100,8 +100,8 @@ for (const kind of [2, 3]) {
   schema[kind][36 - 4] = 'bool' // pending
 }
 schema[3][37 - 4] = 'bool' // stopped
-schema[2][39 - 4] = schema[3][39 - 4] = 'i?' // the day of the month a repeat goes by
-schema[3][40 - 4] = 'id?' // the to-do it follows
+schema[2][41 - 4] = schema[3][41 - 4] = 'i?' // the day of the month a repeat goes by
+schema[3][40 - 4] = 'id?' // the one before it in its series
 schema[4][16 - 4] = 'bool'
 schema[9][18 - 4] = 'str' // someday_shut
 schema[9][19 - 4] = 'str' // quick_today

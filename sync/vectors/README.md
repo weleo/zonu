@@ -5,7 +5,7 @@
 Revision 6. Nobody has used an earlier one, as sync has never been switched on. Update order.json and merge.json.
 
 - Next occurrences and copied children: hash the previous ID instead of counting up, so two series can't meet under one ID.
-- Add to-do 40 (follows), since the previous one can't be told from the ID, and 39 (repeat day) for projects and to-dos.
+- Add to-do 40 (previous), since that can't be told from the ID, and 41 (repeat day) for projects and to-dos.
 
 Revision 5 corrections to f537b48. No layout changes.
 
@@ -91,7 +91,7 @@ always present, named locally. Other entity IDs are random except as described b
 | all | 1 alive bool, 2 parent reference?, 3 pos B |
 | 1 folder | 4 name S, 5 reserved |
 | 2 list | 4 name S |
-| 3 to-do | 4 title S, 5 starred bool, 6 created I, 7 done_at I?, 8 due I?, 9 repeat B?, 10 remind I?, 11 reserved, 12 note S, 13 next reference?, 14 withdrawn by B?, 37 stopped bool, 40 follows reference? |
+| 3 to-do | 4 title S, 5 starred bool, 6 created I, 7 done_at I?, 8 due I?, 9 repeat B?, 10 remind I?, 11 reserved, 12 note S, 13 next reference?, 14 withdrawn by B?, 37 stopped bool, 40 previous reference? |
 | 4 step | 4 title S, 5 done bool |
 | 5 comment | 4 text S, 5 at I |
 | 6 file | 4 name S, 5 path S |
@@ -112,7 +112,7 @@ Additional registers, with the same per-field stamps and default omission as abo
 | 4 | 16 canceled bool |
 | 2, 3 | 15 when J, 16 canceled bool, 17 changed I?, 20 template reference? of the same kind |
 | 2, 3 | 23 has rule bool, 24 on J, 25 from J, 26 ends J, 27 sets J, 28 paused bool, 29 moved I? |
-| 2, 3 | 31 trashed I?, 32 is template bool, 33 next template day I?, 36 pending bool, 39 repeat day I? |
+| 2, 3 | 31 trashed I?, 32 is template bool, 33 next template day I?, 36 pending bool, 41 repeat day I? |
 
 J is S containing the JSON encoding of one [saved field](../../docs/data-format.md), or the empty string
 for its default. Extensions are the comma-prefixed unknown members of that object in saved order, including
@@ -132,14 +132,14 @@ parent ID, 16-byte target, U occurrence and name as raw UTF-8 without length. Or
   in the same row, starting at zero, so repeated names and calendar identifiers stay distinct.
 
 Repeat payload = U every (Day 0, Week 1, Month 2, Year 3), U n (1..999), U anchor (0..31).
-If repeat day (39) is there and not null, it counts in place of that anchor. Write it when only the anchor changes, and repeat (9)
+If repeat day (41) is there and not null, it counts in place of that anchor. Write it when only the anchor changes, and repeat (9)
 only when every or n does. So a new date never takes an older repeat along.
 Times are local minutes, due is days, both since 1970. Null maps to absent, folder 0 or next 0.
 Parent gives folder of list, list of to-do or to-do of child. Top level has null parent.
 Local IDs, next_id, version and the preferences present in 0.3.0 stay local. File contents stay local.
 Folder open, to-do reminded, made and starter stay local. Never originate folder 5 or to-do 11.
 If received, preserve and pass through these registers like unknown ones. Never display them.
-A client without repeats passes to-do 14, 37, 39 and 40 through in the same way, as the JavaScript one does.
+A client without repeats passes to-do 14, 37, 40 and 41 through in the same way, as the JavaScript one does.
 Reopening a repeating to-do deletes an untouched next occurrence: write alive = false and
 withdrawn by = the reopened to-do, both with one stamp. The value is its 16-byte ID, then 16 bytes
 (HLC and node, both u64 big-endian) for each stamp of an edit in the occurrence, its children or
@@ -157,7 +157,7 @@ returns: write alive = true on it and stopped = true on the reopened one, both w
 stamp. Recompute reminded locally when a remote reminder changes, including reminders already past.
 For a repeating to-do the ID is the first 16 bytes of SHA-256 over the ASCII label `zonu-sync-v1/next`, the previous
 ID and U n, with n = 0. If the book shows a live to-do other than the linked next under it, try n = 1 to 15 in turn.
-After those draw a fresh unused random ID. Write follows (40) = the previous ID with it, as a copy.
+After those draw a fresh unused random ID. Write previous (40) = the previous ID with it, as a copy.
 Key local children by parent, kind and local number. For each copied child of the next occurrence the ID is the first
 16 bytes of SHA-256 over the ASCII label `zonu-sync-v1/copy`, the kind as one byte, the ID of the next occurrence and
 that of the child it was copied from.

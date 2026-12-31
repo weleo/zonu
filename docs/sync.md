@@ -203,7 +203,7 @@ and is named by each device in its own language. The book uses that ID in its ow
 Two numbers are reserved, because what they stand for belongs to one device: folder 5 (open in the sidebar) and to-do 11
 (`reminded`). No device writes them. One that receives them keeps them and passes them on, like a field it doesn't know, and
 never shows them. To-do 14 was reserved for `made` and is now *withdrawn by*, which only a next one that went or came back has.
-To-do 37 is *stopped*, for one whose series goes on in the next one, and 40 *follows* names the one before. The [section on repeats](#repeating-to-dos) says what for.
+To-do 37 is *stopped*, for one whose series goes on in the next one, and 40 *previous* names the one before. The [section on repeats](#repeating-to-dos) says what for.
 
 ### The three things that are encrypted
 
@@ -335,7 +335,7 @@ repeat or the list also writes whatever hidden value the book here no longer sho
 other devices only.
 
 **What isn't one answer stays apart.** The day of the month that a repeat goes by follows the due date, so it has a field of its own,
-39. Moving the date writes the date and that day, and not how often it repeats.
+41. Moving the date writes the date and that day, and not how often it repeats.
 
 | Mac | iPhone (offline) | Everyone ends up with |
 | --- | --- | --- |
@@ -448,7 +448,7 @@ it a repeat again. The book shows a living to-do under that id already, so the n
 into the hash as well. Only after those does it get a random id. A copied subtask or file gets a random id if its own belongs to a
 living one of another to-do.
 
-Nobody can tell from such an id where it came from. So the next one names the to-do before it in a field of its own, 40 *follows*.
+Nobody can tell from such an id where it came from. So the next one names the to-do before it in a field of its own, 40 *previous*.
 
 **What completing copies never wins over an edit.** Title, note, date, repeat, subtasks, tags and the rest of the next one are
 [copies](#merging), field by field. So it doesn't matter who ticks off last:
