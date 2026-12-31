@@ -544,9 +544,11 @@ device tidies what it *shows*, by fixed rules: orphans show in the Inbox, subtas
 stays in the sync file. This must never be sent as a change, or two devices could correct each other forever.
 
 The list for to-dos without a project is one of these cases. Two devices can each make one offline, and there may be only one
-outside all areas and one in each. All devices show the first one, by position and then by id, with the to-dos of both. The other
-stays in the sync file. If it has something of its own, like a note, it shows as a project. In the same way, a to-do with a start
-that ends up in the Inbox shows without a project. Whoever then changes its start also sends the place where they saw it.
+outside all areas and one in each. All devices show the same one, with the to-dos of both. If there is one whose id follows from
+its folder (`member_id` of the folder with the name `loose`), as newer devices make them, it is that one. Otherwise it is the
+first by position and then by id. The others stay in the sync file. One that has something of its own, like a note, shows as a
+project. In the same way, a to-do with a start that ends up in the Inbox shows without a project. Whoever then changes its start
+also sends the place where they saw it.
 
 ## Snapshots and clearing up
 
