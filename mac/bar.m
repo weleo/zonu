@@ -4,6 +4,30 @@
 
 void zonu_wake(void);
 
+// The upper edge of Quick Add, above its buttons, moves it.
+static const CGFloat strip = 10;
+static BOOL moved;
+static NSRect bar_at, bar_screen;
+
+// Follows the pointer until the button comes up, and never leaves the part of the screen that windows may use.
+static void drag_bar(NSWindow *bar) {
+    NSPoint from = NSEvent.mouseLocation, origin = bar.frame.origin;
+    while (YES) {
+        NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp untilDate:NSDate.distantFuture
+                                           inMode:NSEventTrackingRunLoopMode dequeue:YES];
+        if (!e || e.type == NSEventTypeLeftMouseUp) break;
+        NSPoint at = NSEvent.mouseLocation;
+        NSRect room = (bar.screen ?: NSScreen.mainScreen).visibleFrame;
+        for (NSScreen *s in NSScreen.screens) if (NSPointInRect(at, s.frame)) room = s.visibleFrame;
+        NSSize size = bar.frame.size;
+        CGFloat x = round(MAX(NSMinX(room), MIN(origin.x + at.x - from.x, NSMaxX(room) - size.width)));
+        CGFloat y = round(MIN(NSMaxY(room) - size.height, MAX(origin.y + at.y - from.y, NSMinY(room))));
+        [bar setFrameOrigin:NSMakePoint(x, y)];
+        bar_at = bar.frame, bar_screen = room, moved = YES;
+    }
+    if (moved) zonu_wake();
+}
+
 // Round the panel when it gets the keyboard and refresh its shadow whenever it changes size.
 // `title` is what its window is called.
 void zonu_round_bar(const uint8_t *title, size_t length) {
@@ -16,6 +40,20 @@ void zonu_round_bar(const uint8_t *title, size_t length) {
             bar.contentView.layer.masksToBounds = YES;
             [bar invalidateShadow];
         }];
+    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *e) {
+        if (![e.window isKindOfClass:NSPanel.class] || ![e.window.title isEqualToString:name_of_bar]) return e;
+        if (NSHeight(e.window.frame) - e.locationInWindow.y > strip) return e;
+        drag_bar(e.window);
+        return nil;
+    }];
+}
+
+// Whether it was dragged since the last call: its left and upper edge, and the part of the screen it is on now.
+uint32_t zonu_bar_moved(float *x, float *top, float *low, float *tall) {
+    if (!moved) return 0;
+    moved = NO;
+    *x = NSMinX(bar_at), *top = NSMaxY(bar_at), *low = NSMinY(bar_screen), *tall = NSHeight(bar_screen);
+    return 1;
 }
 
 // Whether another app keeps this key for itself, together with `mods`: 1 for ⌘, 2 for ⇧, 4 for ⌥, 8 for ⌃.
