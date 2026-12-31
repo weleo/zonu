@@ -46,6 +46,8 @@ pub enum Popup {
     EditFolder { id: u64 }
     /// The menu of the note.
     Note { x: f32, y: f32 }
+    /// Quick Search and Go To. See core/travel.blood.
+    Travel
 }
 
 @derive(Copy, Eq)
@@ -163,6 +165,7 @@ pub struct App {
     pub updates: zonu.Updates = zonu.Updates {}
     /// The page of it that was open last.
     pub tab: zonu.Tab = .General
+    pub card: zonu.card.Card = zonu.card.Card {}
     pub panel: zonu.Panel = .None
     pub detail_scroll: i32 = 0
     pub detail_focus: ui.Id = ui.NO_KEY
@@ -174,9 +177,13 @@ pub struct App {
     pub carry: Option<zonu.Carry> = .None
     pub peek: zonu.Peek = zonu.Peek {}
     pub note_focus: bool = false
-    /// Which of the two fields of the page is being typed in, if any.
-    pub search_focus: bool = false
+    /// The add bar is being typed in.
     pub add_focus: bool = false
+    /// What Quick Search offers and where one has been. See core/travel.blood.
+    pub travel: zonu.travel.Travel = zonu.travel.Travel {}
+    pub finder: ui.TextField = ui.TextField {}
+    /// What had the keyboard when it opened.
+    pub finder_from: ui.Id = ui.NO_KEY
     /// What is known about the files in the side panel. See core/files.blood.
     pub files_seen: Vec<zonu.FileSeen> = []
     pub previews: Vec<zonu.Preview> = []
@@ -214,6 +221,8 @@ pub struct App {
     /// Local snoozes for repeating reminders. The book keeps the time of the series.
     pub put_off: Vec<zonu.PutOff> = []
     pub want_paste: bool = false
+    /// Quick Add wants the clipboard there.
+    pub entry_wants: Option<zonu.EntrySpot> = .None
     /// A row to bring into view, or 0.
     pub reveal_row: u64 = 0
     /// Only a new focus should scroll a list. A wheel scroll afterwards is deliberate.
@@ -227,6 +236,10 @@ pub struct App {
 
     /// Quick Add. See core/bar.blood.
     pub bar: zonu.Bar = zonu.Bar {}
+    /// The rest of its draft. See core/entry.blood.
+    pub entry: zonu.Entry = zonu.Entry {}
+    /// The app in front should be asked for a link.
+    pub want_capture: bool = false
     /// Quick Add was called; `main` knows the screens and says where it goes.
     pub want_bar: bool = false
     /// Whether the main window is open. Zonu keeps running without it.
@@ -256,11 +269,8 @@ pub enum Msg {
     Caught { text: str, link: str }
     Go { to: zonu.Place }
     Search { text: str }
-    SearchFocus { on: bool }
-    /// Writes out the search command that is being typed.
-    Complete { command: str }
+    Travel { act: zonu.travel.Act }
     FocusAdd
-    FocusSearch
     /// Leaves the field being typed in.
     Blur
     Focus { id: ui.Id }
@@ -349,6 +359,8 @@ pub enum Msg {
     File { act: zonu.FileAct }
 
     Note { act: zonu.note.Act }
+    /// The open to-do as a card in its list. See core/card.blood.
+    Card { act: zonu.card.Act }
 
     // Handing the list on screen, or the picked to-dos, to something outside Zonu.
     Copy
@@ -374,6 +386,7 @@ pub enum Msg {
     Scene { scene: u64 }
     Sound { ring: zonu.Ring }
     AddOnTop
+    QuickToday { on: bool }
     StarOnTop
     Notify
     Badge { what: zonu.Badge }
@@ -419,10 +432,13 @@ pub enum Msg {
 }
 
 pub fn add_field() -> ui.Id { ui.key("root").child("frame").child("main").child("page").child("add").child("bar").child("field") }
+pub fn finder_field() -> ui.Id { ui.key("root").child("travel").child("at").child("box").child("top").child("field") }
 pub fn search_field() -> ui.Id { ui.key("root").child("bar").child("tools").child("search").child("field") }
 /// Where the rows of the place on screen are drawn, and one of them. Each place is a page of its own.
 pub fn App.rows_id(a: zonu.App) -> ui.Id { ui.key("root").child("frame").child("main").child("page").child("place").index(a.place_key()).child("rows") }
-pub fn App.row_id(a: zonu.App, id: u64) -> ui.Id { a.rows_id().child("todo").index(id) }
+pub fn App.row_id(a: zonu.App, id: u64) -> ui.Id {
+    a.rows_id().child(if a.place is .Trash && a.query.is_empty() { "entry" } else { "todo" }).index(id)
+}
 pub fn App.place_key(a: zonu.App) -> u64 {
     if !a.query.is_empty() { return 1 }
     match a.place {
@@ -449,6 +465,8 @@ pub fn App.place_key(a: zonu.App) -> u64 {
 pub struct Section {
     pub title: str
     pub ids: Vec<u64>
+    /// Where a click on the title leads.
+    pub to: Option<zonu.Place> = .None
 }
 
 /// Shown as still open: not done, or done so recently that the tick is still being enjoyed.
@@ -493,6 +511,7 @@ priv fn App.take_back(mut a: zonu.App, move was: Option<zonu.Toast>, move parted
     let .Some(r) = move undo else { return }
     r.parted = move parted
     let back = r.back
+    a.book.undo_lists(mut r, a.lang)
     a.book.restore(move r)
     a.lingering = []
     a.hear(.Undone)
@@ -505,6 +524,7 @@ priv fn App.take_back(mut a: zonu.App, move was: Option<zonu.Toast>, move parted
 
 fn App.show(mut a: zonu.App, id: u64) {
     a.leave_note()
+    a.leave_card(id)
     a.step_draft = ""
     a.comment_draft = ""
     a.comment_on = false
@@ -521,6 +541,7 @@ fn App.show(mut a: zonu.App, id: u64) {
     a.open = id
     a.shown = id
     a.title.load(a.book.todos[i].title)
+    a.comment_draft = a.card.unsent.lookup(id) ?? ""
     a.note.open(id, a.book.todos[i].note.len())
     a.note.doc.sync(a.book.todos[i].note)
     a.month = zonu.dates.first_of_month(a.book.todos[i].due ?? a.today)
@@ -529,11 +550,12 @@ fn App.show(mut a: zonu.App, id: u64) {
 
 /// Navigating away would discard work in progress.
 pub fn App.has_draft(a: zonu.App) -> bool {
-    !a.draft.is_empty() || a.plan.is_some() || !a.comment_draft.is_empty() || !a.step_draft.is_empty() ||
+    a.card.fresh is .Some(f) && !f.kept || !a.draft.is_empty() || a.plan.is_some() || !a.comment_draft.is_empty() || !a.step_draft.is_empty() ||
         !a.title.marked.is_empty() || !a.note.mark.is_empty() || a.blank.is_some()
 }
 
 pub fn App.go(mut a: zonu.App, to: zonu.Place) {
+    if a.place != to || !a.query.is_empty() { zonu.travel.leave(mut a) }
     a.place = to
     a.query = ""
     a.show_done = false
@@ -548,7 +570,7 @@ pub fn App.go(mut a: zonu.App, to: zonu.Place) {
 }
 
 /// Makes a to-do of what was typed, for the add bar and Quick Add alike.
-fn App.put_new(mut a: zonu.App, move p: zonu.quick.Parsed, starred: bool, place: zonu.Place) {
+fn App.put_new(mut a: zonu.App, move p: zonu.quick.Parsed, starred: bool, place: zonu.Place) -> u64 {
     let t = zonu.Todo { id: 0, list: zonu.INBOX, title: move p.title, created: a.minute, starred, due: p.due, remind: p.remind }
     let id = a.book.add(move t)
     let at = if a.book.prefs.add_on_top { 0u64 } else { a.book.todos.len() - 1 }
@@ -557,6 +579,7 @@ fn App.put_new(mut a: zonu.App, move p: zonu.quick.Parsed, starred: bool, place:
     if a.ax { a.speech = zonu.ax_words.added(a.lang, a.book, id) }
     a.hear(.Added)
     a.dirty = true
+    id
 }
 
 priv fn App.add(mut a: zonu.App) {
@@ -601,7 +624,11 @@ priv fn App.save_list(mut a: zonu.App) {
 pub fn App.update(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Msg>) {
     let quiet = if a.quiet is .Some(q) && !(msg is .Tick) { q.seq } else { 0 }
     let unsaved = std.mem.replace(mut a.dirty, false)
+    let inner = std.mem.replace(mut a.card.busy, true)
+    let next = a.book.next_id
+    if !inner { a.draft_in(msg) }
     a.respond(move msg, mut cmds)
+    if !inner { a.finish_card(next) }
     if a.dirty && a.quiet is .Some(q) && q.seq == quiet { a.quiet = .None }
     a.dirty = a.dirty || unsaved
 }
@@ -621,12 +648,10 @@ priv fn App.respond(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.
     if follow { zonu.rows.after_change(mut a, rows, mut cmds) }
 }
 
-/// Puts the caret in the add bar, or in the search field. The fields report that only with the next
-/// thing that happens, so it is noted here at once.
-pub fn App.type_in(mut a: zonu.App, adding: bool, mut cmds: ui.Cmds<zonu.Msg>) {
-    a.add_focus = adding
-    a.search_focus = !adding
-    cmds.focus(if adding { zonu.add_field() } else { zonu.search_field() })
+/// Puts the caret in the add bar. That reports it only with the next thing that happens, so it is noted here at once.
+pub fn App.type_in(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
+    a.add_focus = true
+    cmds.focus(zonu.add_field())
 }
 
 priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Msg>) {
@@ -656,29 +681,15 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             a.say(a.lang.said_caught(title), .Some(zonu.Removed { label: "", added: [id] }), mut cmds)
         }
         .Go { to } => a.go(to)
-        .Search { text } => {
-            a.query = move text
-            a.lingering = []
-            a.clear_picks()
-        }
-        .SearchFocus { on } => a.search_focus = on
-        .Complete { command } => {
-            a.query = zonu.search.complete(a.query, command)
-            a.clear_picks()
-            a.type_in(false, mut cmds)
-        }
+        .Search { text } => zonu.travel.look_for(mut a, move text)
+        .Travel { act } => a.travelled(zonu.travel.carry_out(mut a, move act), mut cmds)
         .FocusAdd => {
             if !a.can_add() { a.go(.List { id: zonu.INBOX }) }
             a.popup = .None
-            a.type_in(true, mut cmds)
-        }
-        .FocusSearch => {
-            a.popup = .None
-            a.type_in(false, mut cmds)
+            a.type_in(mut cmds)
         }
         .Blur => {
             a.add_focus = false
-            a.search_focus = false
             cmds.focus(ui.Id.none())
         }
         .Focus { id } => cmds.focus(id)
@@ -736,7 +747,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .DraftTag { name } => {
             a.draft = zonu.tags.complete(a.draft, name)
             a.tag_at = .None
-            a.type_in(true, mut cmds)
+            a.type_in(mut cmds)
         }
         .TagWalk { down } => a.walk_tags(down)
         .Add => a.add()
@@ -880,6 +891,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .File { act } => a.on_file(move act, mut cmds)
 
         .Note { act } => a.write_note(move act, mut cmds)
+        .Card { act } => zonu.card_view.act(mut a, move act, mut cmds)
 
         .Copy => {
             a.popup = .None
@@ -935,6 +947,10 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             a.dirty = true
         }
         .Sound { ring } => a.toggle_sound(ring)
+        .QuickToday { on } => {
+            a.book.prefs.quick_today = on
+            a.dirty = true
+        }
         .AddOnTop => {
             a.book.prefs.add_on_top = !a.book.prefs.add_on_top
             a.dirty = true
