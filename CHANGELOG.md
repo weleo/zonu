@@ -14,6 +14,11 @@ Zonu was called Ding until 0.1.0. What that version had is in
 ### Added
 
 - Plan to-dos in Today, Upcoming, Anytime or Someday, and use ⌘1 to ⌘6 to jump from Inbox through Logbook.
+- Upcoming shows each of the next seven days, then weeks, then months. Someday to-dos have a dashed box, and those of
+  your projects stand together at the end of Someday, where you can fold them away.
+- What you planned for later folds up at the end of a list. Click “Show later items” or press ⇧⌘E to see it.
+- See only the next steps of each project in Anytime: View → Next Action Steps.
+- Today can be one list in an order of your own, or grouped by project and area. Choose in Settings → General.
 - ⌘D duplicates the selected to-dos right below the originals. A copy starts open, without the repeat.
 - ⌘L shows the selected to-do in its project or area.
 - Copy a project and paste it into another: its headings come along with their to-dos.
