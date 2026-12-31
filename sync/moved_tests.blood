@@ -29,13 +29,13 @@ fn Device.raise(mut d: Device, by: u64, pins: Map<u64, u64>) needs { std.sys.Fs 
         l.id = to
         l.folder = raised(l.folder, by, pins)
     }
-    for t in mut b.tags { let to = raised(t.id, by, pins); moved.push(zonu.Moved { kind: .Tag, from: t.id, to }); t.id = to }
+    for t in mut b.tags { let to = raised(t.id, by, pins); moved.push(zonu.Moved { kind: .Tag, from: t.id, to }); t.id = to; if t.parent is .Some(p) { t.parent = .Some(raised(p, by, pins)) } }
     for h in mut b.headings { let to = raised(h.id, by, pins); moved.push(zonu.Moved { kind: .Heading, from: h.id, to }); h.id = to; h.list = raised(h.list, by, pins) }
     for t in mut b.todos { raise_todo(mut t, by, pins, mut moved) }
     for x in mut b.trash.todos { raise_todo(mut x.todo, by, pins, mut moved) }
     for id in mut b.order { id = raised(id, by, pins) }
     b.next_id = b.next_id + by
-    let _ = d.engine.replica.follow(moved)
+    let _ = d.engine.replica.follow(moved, b.next_id)
     d.engine.replica.next_id = b.next_id
     zonu.store.save(d.dir, b, false)?
     provide { Folder(d.dir, 0) } { Shelf.write(d.engine.replica.encode(d.engine.keys.book, Shelf.seal()))? }
@@ -45,9 +45,7 @@ fn Device.raise(mut d: Device, by: u64, pins: Map<u64, u64>) needs { std.sys.Fs 
 fn named(b: zonu.Book, title: str) -> zonu.Todo { b.todos[b.todos.find_index({ t => t.title == title }) ?? 999].clone() }
 
 fn all_low(b: zonu.Book) -> bool {
-    b.folders.all({ f => f.id < zonu.LOOSE }) && b.tags.all({ t => t.id < zonu.LOOSE }) && b.headings.all({ h => h.id < zonu.LOOSE }) &&
-        b.lists.all({ l => (l.id < zonu.LOOSE) == l.loose.is_none() }) && b.trash.todos.all({ x => x.todo.id < zonu.LOOSE }) &&
-        b.todos.all({ t => t.id < zonu.LOOSE && t.steps.all({ s => s.id < zonu.LOOSE }) })
+    b.numbers().all({ n => n < b.next_id }) && b.next_id < zonu.LOOSE / 2 && b.lists.all({ l => (l.id < zonu.LOOSE) == l.loose.is_none() })
 }
 
 /// The IDs of everything that is there, whatever numbers it has.
@@ -57,7 +55,7 @@ fn Device.ids(d: Device) -> Vec<str> {
     out
 }
 
-/// Loose and other projects, a heading, a tag, subtasks, the Trash, and two pairs that look alike.
+/// Loose and other projects, a heading, two tags, one of them from a fresh book, subtasks, the Trash, and two pairs that look alike.
 fn start_book() -> zonu.Book {
     let b = zonu.Book.new()
     let area = b.add_folder("Home")
@@ -66,6 +64,8 @@ fn start_book() -> zonu.Book {
     b.headings.push(zonu.Heading { id: heading, list: trip, title: "Before" })
     let tag = b.fresh_id()
     b.tags.push(zonu.Tag { id: tag, name: "quick" })
+    let first = b.fresh_id()
+    b.tags.push(zonu.Tag { id: first, name: "Home", first: .Some(1), parent: .Some(tag) })
     b.add(zonu.Todo { list: b.loose_list(area, .En), ..todo("Paint") })
     b.add(zonu.Todo { list: b.loose_list(0, .En), ..todo("Walk") })
     let step = b.fresh_id()
@@ -85,7 +85,7 @@ test "two devices that each lower their numbers send nothing, and what both then
         let b = device("b", zonu.Book.new())?
         for _ in 0..2u64 { b.done(mut s)?; a.done(mut s)? }
         a.raise(zonu.LOOSE + 1000, Map.new<u64, u64>())?
-        // Here one stands right below the boundary, and another where a lower number would go.
+        // Here one stands right below the boundary, and another halfway up.
         let pins = Map.new<u64, u64>()
         pins.insert(b.book.todos[b.ix("Walk")].id, zonu.LOOSE - 1)
         pins.insert(b.book.todos[b.ix("Paint")].id, zonu.LOOSE / 2 + 500 + b.book.todos[b.ix("Alpha")].id)
@@ -93,7 +93,7 @@ test "two devices that each lower their numbers send nothing, and what both then
         let (ids, head) = (a.ids(), s.head)
         a.restart()?
         b.restart()?
-        assert all_low(a.book) && all_low(b.book) && b.book.todos[b.ix("Walk")].id == zonu.LOOSE - 1
+        assert all_low(a.book) && all_low(b.book)
         all_done(mut s, mut a, mut b)?
         assert s.head == head && a.ids() == ids && b.ids() == ids
 
@@ -116,19 +116,20 @@ test "two devices that each lower their numbers send nothing, and what both then
         for d in [a.book.clone(), b.book.clone()] {
             assert d.todos.len() == 7 && named(d, "Alpha").note == "was Omega" && named(d, "Omega").note == "" && named(d, "Run").note == "was Walk"
             assert named(d, "Go").steps.len() == 1 && named(d, "Go").steps[0].done && named(d, "Go").heading is .Some(_) && named(d, "Go").tags.len() == 1
+            assert [t.name.clone() for t in d.tags if t.first == .Some(1) && t.parent == .Some(named(d, "Go").tags[0])] == ["Home"] && d.tags.len() == 2
             assert [1u64 for t in d.todos if t.title == "Twin"].len() == 2 && d.lists.len() == 4 && all_low(d)
         }
     }
 }
 
-test "lowering the numbers is safe wherever the disk or the power gives out" {
+test "new numbers are safe wherever the disk gives out, also if the app saves the book all the same" {
     for writes in 0..4u64 { for app_saves in [false, true] {
-        // Only after the journal is there does a book without sync's knowledge do no harm.
-        if app_saves && writes == 0 { continue }
         provide { std.sys.MemFs, Pretend(writes) } {
             let s = Server {}
             let a = device("a", start_book())?
             a.done(mut s)?
+            let b = device("b", zonu.Book.new())?
+            b.done(mut s)?
             a.raise(zonu.LOOSE + 1000, Map.new<u64, u64>())?
             // Not sent yet, and still so afterwards.
             a.book.todos[a.ix("Go")].note = "mine"
@@ -137,18 +138,125 @@ test "lowering the numbers is safe wherever the disk or the power gives out" {
             let (book, moved) = zonu.store.parse_moved(std.sys.Fs.read_text(zonu.store.file("a"))?) ?? (zonu.Book.new(), [])
             assert !moved.is_empty()
             provide { Folder("a", 0) } { provide { Fragile("a", writes) } {
-                let e = Engine.open(SECRET)?
-                assert e.follow(moved, book) == (writes > 2)
+                // It says so, and doesn't go on as if nothing had moved.
+                let opened = (try Engine.open(SECRET, book, moved)) is .Ok(_)
+                assert opened == (writes > 2)
             } }
             if app_saves { zonu.store.save("a", book, false)? }
-            a.restart()?
-            a.done(mut s)?
-            assert all_low(a.book) && a.ids() == ids && a.book.todos[a.ix("Go")].note == "mine"
-            let b = device("b", zonu.Book.new())?
+            b.book.todos[b.ix("Alpha")].note = "the note"
             b.done(mut s)?
+            a.restart()?
+            let step = a.sync(mut s)?
+            // Even if sync never heard of the new numbers, all of it is still there to be recognized.
+            assert step is .Done
+            all_done(mut s, mut a, mut b)?
+            assert all_low(a.book) && a.ids() == ids && a.book.todos[a.ix("Go")].note == "mine" && a.book.todos[a.ix("Alpha")].note == "the note"
             assert tell(a.book) == tell(b.book) && b.book.todos.len() == 7
         }
     } }
+}
+
+test "if the new numbers were never taken down and the app went on, sync asks, and no answer loses anything" {
+    for choice in [Choice.Send, .Join] {
+        provide { std.sys.MemFs, Pretend(4) } {
+            let s = Server {}
+            let a = device("a", start_book())?
+            a.done(mut s)?
+            let b = device("b", zonu.Book.new())?
+            b.done(mut s)?
+            a.raise(zonu.LOOSE + 1000, Map.new<u64, u64>())?
+            let (book, moved) = zonu.store.parse_moved(std.sys.Fs.read_text(zonu.store.file("a"))?) ?? (zonu.Book.new(), [])
+            provide { Folder("a", 0) } { provide { Fragile("a", 0) } { assert (try Engine.open(SECRET, book, moved)) is .Err(_) } }
+            let _ = book.add(todo("Later"))
+            zonu.store.save("a", book, false)?
+            a.restart()?
+            assert a.sync(mut s)? is .Changed { deleted: 0, .. }
+            for name in ["Alpha", "Go", "Walk"] { b.book.todos[b.ix(name)].note = "for $name" }
+            a.choice = choice
+            all_done(mut s, mut a, mut b)?
+            assert tell(a.book) == tell(b.book) && a.has("Later")
+            for name in ["Alpha", "Go", "Walk"] { assert a.book.todos.any({ t => t.title == name && t.note == "for $name" }) }
+            for t in a.book.todos { assert t.note.is_empty() || t.note == "for ${t.title}" }
+        }
+    }
+}
+
+test "numbers from another counting are noticed even if nobody says so" {
+    provide { std.sys.MemFs, Pretend(41) } {
+        let s = Server {}
+        let a = device("a", start_book())?
+        a.done(mut s)?
+        a.raise(zonu.LOOSE + 1000, Map.new<u64, u64>())?
+        let (ids, head) = (a.ids(), s.head)
+        a.book = zonu.store.parse(std.sys.Fs.read_text(zonu.store.file("a"))?) ?? zonu.Book.new()
+        a.engine = provide { Folder("a", 0) } { Engine.open(SECRET, a.book, [])? }
+        a.done(mut s)?
+        assert s.head == head && a.ids() == ids
+    }
+}
+
+test "after an import a new to-do doesn't take over what sync knows of a deleted one" {
+    provide { std.sys.MemFs, Pretend(701) } {
+        let s = Server {}
+        let start = zonu.Book.new()
+        let old = start.add(todo("Deleted"))
+        start.next_id = zonu.LOOSE - zonu.SPARE - 1
+        start.add(todo("Large"))
+        start.mend()
+        let a = device("a", move start)?
+        a.done(mut s)?
+        let b = device("b", zonu.Book.new())?
+        b.done(mut s)?
+        let _ = a.book.remove_todos([old])
+        a.done(mut s)?
+        let new = zonu.Book.new()
+        new.add(todo("Imported"))
+        let next = a.book.next_id
+        let _ = zonu.import.merge(mut a.book, [zonu.import.Found { kind: .Zonu, book: move new }])
+        assert a.book.add(todo("Later")) > next
+        b.book.todos[b.ix("Deleted")].note = "for Deleted"
+        all_done(mut s, mut a, mut b)?
+        assert named(a.book, "Later").note == "" && tell(a.book) == tell(b.book)
+    }
+}
+
+test "restoring backups from before and after the new numbers puts nobody's note on another to-do" {
+    provide { std.sys.Host, std.os.Libc, Pretend(85) } {
+        let t = std.r#test.TempDir.with_prefix("zonu-moved")?
+        defer std.r#test.TempDir.close(move t)?
+        let h = zonu.store.Home.enter(.Stable, t.path())?
+        defer zonu.store.Home.leave(move h)
+        let s = Server {}
+        // 0.3.0 counted on above the loose lists, and the backup is from before B.
+        let start = zonu.Book.new()
+        start.next_id = zonu.LOOSE / 2 + 10
+        start.add(todo("Kept"))
+        start.next_id = zonu.LOOSE + 10
+        start.add(todo("A"))
+        h.save(start, true)?
+        h.source().backup(29_000_000)?
+        let before = h.source().copies()?[0].clone()
+        start.add(todo("B"))
+        let .Some(latest) = zonu.store.parse(std.json.encode(start)) else { assert false; return }
+        let a = device(t.path(), move latest)?
+        a.done(mut s)?
+        h.source().backup(29_000_100)?
+        let after = h.source().copies()?[0].clone()
+        let b = device(t.join("remote")?, zonu.Book.new())?
+        b.done(mut s)?
+        let ids = a.ids()
+        for (n, copy) in [(1u64, before.clone()), (2, after), (3, before)] {
+            a.book = h.source().restore(copy, a.book, 29_000_200 + n.to_i64())?.0
+            for name in ["A", "B", "Kept"] { b.book.todos[b.ix(name)].note = "$name $n" }
+            all_done(mut s, mut a, mut b)?
+            // B isn't in the first one. Nobody can say whether it was removed, so it stays. What was written since the backup is
+            // no reason to take two for one, so then both are there.
+            if n == 1 { assert a.ids() == ids }
+            assert tell(a.book) == tell(b.book)
+            for x in a.book.todos { assert x.note.is_empty() || x.note.starts_with("${x.title} ") }
+            for name in ["A", "B", "Kept"] { assert a.book.todos.any({ x => x.note == "$name $n" }) }
+        }
+    }
 }
 
 test "a book that 0.3.0 wrote in between is a question, and then every to-do is there once" {

@@ -676,11 +676,16 @@ Three details of the numbers in `zonu.json`:
 - A number means the same to-do only while `created` is the same. Otherwise the engine sees one deleted and one new. That
   is a second line and no proof: two unrelated to-dos can share a number and a minute. What protects against another `zonu.json`
   put in place is the [seal and the person's choice](#not-deleting-everything-by-mistake).
-- Opening a book gives another number to what has one that [belongs to the loose lists](data-format.md). `zonu.store.parse_moved` says
-  which, and the app passes that to `zonu.sync.open`, before the first look and before it saves the book. Only
-  the local numbers in the sync file change, by the journal below. Nothing is sent. Two devices can have different numbers for one
-  to-do as always. If the sync file is missing, or the book was saved without telling the engine, the old numbers are gone.
-  Then the device [joins](#two-macs-that-both-have-to-dos) or asks, as it does for any other file.
+- Opening a book gives another number to what has one that is [too high](data-format.md). `zonu.store.parse_moved` says which, and
+  `Engine.open` needs both, the book and that. Only the local numbers in the sync file change, by the journal below. Nothing is
+  sent. Two devices can have different numbers for one to-do as always. If the disk refuses, opening fails and has to be tried
+  again with the same before anybody saves the book.
+
+If the book was numbered in another counting than what the engine knows, a backup from before or after such a change was put in place, or
+the new numbers were never taken down. The engine sees that from `next_id` (`Replica.is_apart`) and doesn't take a missing number for a
+deleted to-do. What both have under the same number is the same. What is exactly alike under another number is the same as
+well. Of the rest both stay, as if this device [joined](#two-macs-that-both-have-to-dos). If the book is also a strange one, it
+[asks](#not-deleting-everything-by-mistake) first, and Send does the same.
 
 ### Two files and a crash
 

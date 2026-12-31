@@ -117,51 +117,67 @@ pub struct Engine {
 @derive(Copy, Eq)
 struct Bad { id: zonu.sync.Id, why: Shut }
 
-/// What this device knows about the book with this Sync ID. Without the file it joins as a new one.
-pub fn Engine.open(secret: [u8; 16]) -> Engine needs { Vault, Shelf } fails { NoVault } {
-    let keys = Keys.of(secret)?
+/// What this device knows about the book with this Sync ID. Without the file it joins as a new one. `b` was just read by
+/// `zonu.store.parse_moved`, which gave `moved` as well. Nobody may save or edit it before this has worked: the numbers in
+/// the file and those known here change together. If the disk refuses, this fails, and it can be tried again with the same.
+/// If the book is saved all the same, the next look finds that and asks.
+pub fn Engine.open(secret: [u8; 16], b: zonu.Book, moved: [zonu.Moved]) -> Engine needs { Vault, Shelf } fails { NoVault } {
     let there = Shelf.seal()
+    // No file has a seal like this. It says which one was read when the numbers here were changed for good, although
+    // somebody else had written it and the question about that is still open.
+    let told: Vec<u8> = [0]
+    told.append_copy(there)
+    let (e, seal, plans) = Engine.read(secret, there)?
+    // The disk may have taken only one of the two.
+    let hit = seal != told && e.replica.follow(moved, b.next_id)
+    let plan = std.mem.replace(mut e.plan, .None)
+    if move plan is .Some(p) {
+        if plans != told && p.follow(moved, b.next_id) { hit = true }
+        e.plan = .Some(move p)
+    }
+    if hit { e.note(b, told)? }
+    e
+}
+
+/// The seals are those of the sync file and of the plan.
+priv fn Engine.read(secret: [u8; 16], there: [u8]) -> (Engine, Vec<u8>, Vec<u8>) needs { Vault, Shelf } fails { NoVault } {
+    let keys = Keys.of(secret)?
     let plan: Option<Replica> = .None
+    let plans: Vec<u8> = []
     if Shelf.read_plan() is .Some(data) && (try Replica.decode(data, keys.book)) is .Ok((r, after)) {
         // The new book had been written, and only the last step is missing.
         if after == there {
             let done = (try Shelf.commit()) is .Ok(_)
-            return Engine { replica: move r, keys: move keys, dirty: !done }
+            return (Engine { replica: move r, keys: move keys, dirty: !done }, move after, [])
         }
         plan = .Some(move r)
+        plans = move after
     }
     if Shelf.read() is .Some(data) && (try Replica.decode(data, keys.book)) is .Ok((r, before)) {
         if before == there {
             // Nothing had been written, so it is as if the plan had never been.
             Shelf.drop_plan()
-            return Engine { replica: move r, keys: move keys }
+            return (Engine { replica: move r, keys: move keys }, move before, [])
         }
         let known = !r.joined
-        return Engine { replica: move r, keys: move keys, known, plan: move plan }
+        return (Engine { replica: move r, keys: move keys, known, plan: move plan }, move before, move plans)
     }
-    Engine { replica: Replica { node: fresh_node()? }, keys: move keys, plan: move plan }
+    (Engine { replica: Replica { node: fresh_node()? }, keys: move keys, plan: move plan }, [], move plans)
 }
 
-/// Opening the book gave some rows other numbers, see `zonu.store.parse_moved`. To everybody else they are the same rows.
-/// So this has to come right after `open`, before the first look and before anybody saves `b`. Both files change together,
-/// as with every edit. If it returns false, the disk refused, and the next look tries again.
-fn Engine.follow(mut e: Engine, moved: [zonu.Moved], b: zonu.Book) -> bool needs { Shelf } {
-    let hit = e.replica.follow(moved)
-    let plan = std.mem.replace(mut e.plan, .None)
-    if move plan is .Some(p) {
-        if p.follow(moved) { hit = true }
-        e.plan = .Some(move p)
-    }
-    if !hit { return true }
+/// Takes down that something has another number now. Both files change together, as with every edit.
+priv fn Engine.note(mut e: Engine, b: zonu.Book, told: [u8]) needs { Shelf } fails { NoVault } {
     e.owes = true
     e.dirty = true
-    if e.known { return e.save(b) }
-    // Somebody else wrote the book, and the question about that must come again after a crash. No file has this seal.
+    if e.known {
+        if !e.save(b) { fail NoVault { what: "disk" } }
+        return
+    }
+    // The question who wrote the book must come again after a crash.
     try {
-        Shelf.write(e.replica.encode(e.keys.book, [0]))?
-        if e.plan is .Some(p) { Shelf.plan(p.encode(e.keys.book, [0]))? }
-        true
-    } catch { std.sys.IoError { .. } => false }
+        Shelf.write(e.replica.encode(e.keys.book, told))?
+        if e.plan is .Some(p) { Shelf.plan(p.encode(e.keys.book, told))? }
+    } catch { std.sys.IoError { .. } => fail NoVault { what: "disk" } }
 }
 
 /// The file with the to-dos is neither the one before nor the one after, so something else has written it. It is compared
@@ -203,7 +219,10 @@ pub fn Engine.look(mut e: Engine, mut b: zonu.Book, choice: Choice, now_ms: u64,
                 let news = e.strange(b, now_ms) catch { NoVault { .. } | std.Malformed { .. } => return .Trouble, NoClock { .. } => return .Clock }
                 if news is .Some(step) { return step }
             }
-            .Send => e.waits = true
+            .Send => {
+                e.regroup(mut b)
+                e.waits = true
+            }
             .Join => {
                 e.replica.part_all()
                 e.plan = .None
@@ -229,6 +248,7 @@ priv fn Engine.strange(e: Engine, b: zonu.Book, now_ms: u64) -> Option<Step> nee
         r.excuse(mut plan, b, now_ms)?
     }
     let book = b.clone()
+    if r.is_apart(book) { r.regroup(mut book) }
     if !r.observe(mut book, now_ms)? { return .None }
     let counts: [u64; 3] = [0; 3]
     let seen = Set.new<u64>()
@@ -250,8 +270,16 @@ priv fn Engine.strange(e: Engine, b: zonu.Book, now_ms: u64) -> Option<Step> nee
 /// stays and carries the series on, on every device. It is no edit, and nothing is sent.
 fn forget_made(mut b: zonu.Book) { for t in mut b.todos { if !t.made.is_empty() { t.made = "" } } }
 
+priv fn Engine.regroup(mut e: Engine, mut b: zonu.Book) {
+    if !e.replica.is_apart(b) { return }
+    e.replica.regroup(mut b)
+    e.owes = true
+    e.dirty = true
+}
+
 priv fn Engine.heed(mut e: Engine, mut b: zonu.Book, now_ms: u64) needs { Vault } fails { NoVault, NoClock } {
     forget_made(mut b)
+    e.regroup(mut b)
     if !e.replica.observe(mut b, now_ms)? { return }
     // The app may not have saved it yet.
     e.owes = true
