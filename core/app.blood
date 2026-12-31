@@ -190,6 +190,8 @@ pub struct App {
     pub clock_draft: str = ""
     /// The caret is in the comment field.
     pub comment_on: bool = false
+    /// The word that is being composed in a line of the toolkit. See core/fields.blood.
+    pub half: Option<zonu.fields.Half> = .None
     pub blank: Option<zonu.Blank> = .None
     pub checklist: zonu.Checklist = zonu.Checklist {}
     pub step_drag: Option<zonu.StepDrag> = .None
@@ -203,6 +205,8 @@ pub struct App {
     pub list_draft: zonu.ListDraft = zonu.ListDraft {}
     /// The name being typed in the dialog of a list or a folder.
     pub naming: ui.TextField = ui.TextField {}
+    /// The name that was put there.
+    pub naming_was: str = ""
     /// Whether the window with the settings is open.
     pub settings: bool = false
     pub links: zonu.link.Settings = zonu.link.Settings {}
@@ -398,6 +402,8 @@ pub enum Msg {
     StepDrop { drag: zonu.StepDrag }
     /// Turns a subtask into a to-do.
     StepOut { id: u64 }
+    /// An input method shows a half word in a line, or none any more. With `left` the keyboard went elsewhere before it was one.
+    Compose { half: Option<zonu.fields.Half> = .None, left: bool = false }
     CommentDraft { text: str }
     CommentFocus { on: bool }
     CommentAdd
@@ -560,12 +566,12 @@ fn App.show(mut a: zonu.App, id: u64) {
     a.blank = .None
     a.step_drag = .None
     a.checklist = zonu.Checklist {}
+    a.card.erased = ""
     a.reveal = ui.NO_KEY
     a.panel = .None
     let .Some(i) = a.book.todo_ix(id) else {
         a.open = 0
         a.title.load("")
-        a.note.hand_over()
         a.note.doc = zonu.markdown.Doc.new()
         return
     }
@@ -585,7 +591,7 @@ fn App.show(mut a: zonu.App, id: u64) {
 /// Navigating away would discard work in progress.
 pub fn App.has_draft(a: zonu.App) -> bool {
     a.card.fresh is .Some(f) && !f.kept || !a.draft.is_empty() || !a.draft_tags.is_empty() || a.plan.is_some() || a.draft_dates.when.is_some() || !a.comment_draft.is_empty() || !a.step_draft.is_empty() ||
-        !a.title.marked.is_empty() || !a.note.mark.is_empty() || a.blank.is_some()
+        !a.title.marked.is_empty() || !a.note.mark.is_empty() || a.half.is_some() || a.blank.is_some()
 }
 
 pub fn App.go(mut a: zonu.App, to: zonu.Place) {
@@ -629,6 +635,7 @@ fn App.put_new(mut a: zonu.App, move p: zonu.quick.Parsed, starred: bool, place:
 }
 
 priv fn App.add(mut a: zonu.App) {
+    a.take_half()
     if !a.can_add() { return }
     let p = a.draft_parsed()
     if p.title.is_empty() { return }
@@ -649,6 +656,7 @@ priv fn App.editing(mut a: zonu.App) -> Option<u64> {
 }
 
 priv fn App.save_list(mut a: zonu.App) {
+    a.take_half()
     let name = a.new_name()
     if name.is_empty() { return }
     let fresh = a.list_draft.new_folder.trim().clone()
@@ -673,6 +681,7 @@ pub fn App.update(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Ms
     if a.arrived != .Some(a.today) { a.arrivals(); a.saw_today() }
     // The history looks at the book without an empty new to-do, which is only in there while a message is handled.
     let turn = a.begin(msg)
+    if is_typed(msg) { a.half = .None }
     let inner = std.mem.replace(mut a.card.busy, true)
     if !inner { a.card.before = a.book.next_id }
     if !inner { a.draft_in(msg, turn is .Some(t) && t.deed is .Past) }
@@ -811,6 +820,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .AddFocus { on } => {
             a.add_focus = on
             if !on {
+                a.take_half()
                 a.tag_at = .None
                 a.draft_typed = false
                 // Such a field keeps its own history for as long as it is drawn. Coming back starts a new one.
@@ -934,6 +944,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .StepDelete { id, cut, written } => a.step_delete(id, cut, written, mut cmds)
         .StepNext { id } => a.step_next(id, mut cmds)
         .StepBack { id } => a.step_back(id, mut cmds)
+        .Compose { half, left } => if left { a.take_half() } else { a.half = move half }
         .StepFocus { id, on, grip } => a.step_focus(id, on, grip, mut cmds)
         .StepMove { drag } => a.step_move(drag)
         .StepDrop { drag } => a.step_drop(drag)
@@ -948,16 +959,19 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         }
         .CommentDraft { text } => {
             a.comment_typed = true
+            if text.trim().len() >= a.comment_draft.trim().len() { a.card.erased = "" } else if a.card.erased.is_empty() { a.card.erased = a.comment_draft.clone() }
             a.comment_draft = move text
         }
         .CommentFocus { on } => {
             a.comment_on = on
             if !on {
+                a.take_half()
                 a.comment_typed = false
                 cmds.retire(zonu.comment_field(a.open))
             }
         }
         .CommentAdd => {
+            a.take_half()
             let text = a.comment_draft.trim().clone()
             if text.is_empty() { return }
             let id = a.book.fresh_id()

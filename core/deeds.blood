@@ -90,8 +90,9 @@ pub enum Deed {
     Type { what: zonu.What, id: u64 }
     /// Undo and redo.
     Past
-    /// Gone for good. Nothing takes it back, and nothing that came before it either: the history would still hold it.
-    Erase
+    /// Changes the book in a way that can't be taken back, because something is erased for good or its source is gone. So
+    /// nothing that came before it can be taken back either: the history ends with it (`App.end_history`).
+    Final
 }
 
 @derive(Copy, Eq, Show)
@@ -104,6 +105,10 @@ pub enum PastAct {
     Toast
 }
 
+/// A message that changes the book is a step (`Do`), or typing (`Type`), or it ends the history (`Final`). There is no fourth
+/// kind: what can't be undone never sits in the middle of the history and never passes behind it. `Own` is only for what no
+/// step is about, which is what `Item.own`, `History.new_day` and `History.sent` in core/undo.blood take over: settings, open
+/// folders, reminders that went off, the marks of what is new in Today, and what the clock sends to the Logbook.
 pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
     match msg {
         .Tick => .Own
@@ -184,6 +189,16 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
         // An unsent comment is enough to keep a new to-do, and erasing it can take that away again.
         .CommentDraft { text } => if a.new_todo() != 0 { .Type { what: .Add, id: a.open } } else if a.card.fresh.is_some() && text.trim().is_empty() { .Do { what: .Delete } } else { .Look }
         .CommentAdd => if a.new_todo() != 0 { .Type { what: .Add, id: a.open } } else { .Do { what: .AddComment } }
+        // The word belongs to the step that will have it, so that begins here.
+        .Compose { half, .. } => match half {
+            .Some(h) => match h.field {
+                .Step { id } => a.step_typing(id)
+                .Comment => if a.new_todo() != 0 { .Type { what: .Add, id: a.open } } else { .Look }
+                .Add | .Name | .NewFolder | .Tag | .Quick | .QuickStep { .. } => .Look
+            }
+            .None => .Look
+        }
+        .CommentFocus { on } => if on { .Look } else { .Leave }
         .CommentDelete { .. } => .Do { what: .DeleteComment }
         .File { act } => match act {
             .Add { .. } => .Do { what: .AddFile }
@@ -223,7 +238,7 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
             .PutBack { .. } => .Do { what: .PutBack }
             .All => .Do { what: .Log }
             .When { .. } => .Own
-            .Empty => .Erase
+            .Empty => .Final
             .Look { .. } | .AskEmpty | .Project { .. } => .Look
         }
 
@@ -254,7 +269,7 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
         | .AddFocus { .. } | .DraftTag { .. } | .TagWalk { .. } | .Pick { .. } | .PickAll | .PickNone | .ClickBeside | .Still | .Open { .. }
         | .Walk { .. } | .RowStep { .. } | .Extend { .. } | .Close | .Settle { .. } | .SettleAll { .. } | .Risen { .. } | .ToastGone { .. }
         | .Trouble { .. } | .ShowDone | .DetailScroll { .. } | .Month { .. } | .ClockTidy | .StepDraft { .. } | .StepNext { .. } | .StepMove { .. }
-        | .CommentFocus { .. } | .Copy | .Paste | .Print | .Mail | .Share | .News { .. } | .Popup { .. } | .CopyLink | .Links { .. }
+        | .Copy | .Paste | .Print | .Mail | .Share | .News { .. } | .Popup { .. } | .CopyLink | .Links { .. }
         | .Settings { .. } | .Updates { .. } | .Tab { .. } | .Visit { .. } | .NewList | .EditList { .. } | .Naming { .. } | .ListFolder { .. }
         | .ListNewFolder { .. } | .EditFolder { .. } | .Carry { .. } | .CarryFrom { .. } | .CarryCancel | .Creep | .DragMove { .. }
         | .DragOver { .. } | .Drop { .. } | .DragCancel | .Window { .. } => .Look
@@ -314,6 +329,8 @@ struct Turn {
     unsaved: bool
     /// An empty new to-do, which isn't in the book, or 0. What brings it there is the step that adds it.
     draft: u64
+    /// Whatever is being typed is a step after this message.
+    ends: bool
 }
 
 fn App.here(a: zonu.App) -> zonu.undo.Here { zonu.undo.Here { place: a.place, open: a.open } }
@@ -324,7 +341,8 @@ fn App.begin(mut a: zonu.App, msg: zonu.Msg) -> Option<zonu.Turn> {
     let deed = a.deed_now(msg)
     a.begin_deed(deed)
     a.in_turn = true
-    .Some(zonu.Turn { deed, here: a.here(), seq: a.seq, unsaved: std.mem.replace(mut a.dirty, false), draft: if a.card.fresh is .Some(f) && !f.kept { f.was.id } else { 0 } })
+    // The first comment makes a new to-do. The next one is a step of its own.
+    .Some(zonu.Turn { deed, ends: deed is .Leave || msg is .CommentAdd, here: a.here(), seq: a.seq, unsaved: std.mem.replace(mut a.dirty, false), draft: if a.card.fresh is .Some(f) && !f.kept { f.was.id } else { 0 } })
 }
 
 priv fn App.begin_deed(mut a: zonu.App, deed: zonu.Deed) {
@@ -337,7 +355,7 @@ priv fn App.begin_deed(mut a: zonu.App, deed: zonu.Deed) {
             made
         }
         .Type { what, id } => a.past.start(a.book, a.put_off, what, id, here)
-        .Look | .Leave | .Own | .Past | .Erase => false
+        .Look | .Leave | .Own | .Past | .Final => false
     }
     if made { a.drop_offer(a.seq) }
 }
@@ -359,36 +377,80 @@ fn App.end(mut a: zonu.App, move t: zonu.Turn) {
                 false
             }
             .Past => false
-            .Erase => {
-                a.past.clear()
-                true
+            .Final => {
+                a.end_history()
+                false
             }
         }
     }
-    if a.past.typing() is .Some(r) && (t.deed is .Leave || r.here.open != a.open || r.what is .Reminder && !(a.panel is .Remind)) {
+    a.settle_fields()
+    a.go_on_composing()
+    if a.past.typing() is .Some(r) && (t.ends || r.here.open != a.open || r.what is .Reminder && !(a.panel is .Remind)) {
         let _ = a.past.finish(a.book, a.put_off)
     }
     if news { a.drop_offer(t.seq) }
     else if a.seq != t.seq && a.toast is .Some(m) && m.undo { a.toast = .Some(zonu.Toast { text: m.text.clone(), seq: m.seq }) }
+    a.settle_fields()
+    if a.past.was_cut() { a.forget_unsent() }
+    // It may have ended by itself, and then nothing is left of what the toast offers.
+    if !a.past.can_undo() { a.drop_offer(a.seq) }
     a.dirty = a.dirty || t.unsaved
+}
+
+/// Ends the history: nothing that was done so far can be taken back or brought back any more, and the next step starts from
+/// the book as it is then. This is all of it, so nobody has to know the parts: the steps in both directions, the copy of the
+/// book, what is being typed (also as far as a field could take it back itself), the offer in the toast, and comments that
+/// were written for something that is gone now.
+///
+/// For whatever changes the book for good. A message like that is a `Deed.Final`, and `App.end` calls this. What does it
+/// without a message calls this right after the change.
+pub fn App.end_history(mut a: zonu.App) {
+    a.past.clear()
+    let _ = a.past.was_cut()
+    a.settle_fields()
+    a.drop_offer(a.seq)
+    a.forget_unsent()
+}
+
+/// A word that is still being composed after a step will be written later, by a message that only leaves the field. That is
+/// typing again from here on, so it is known then what it is.
+priv fn App.go_on_composing(mut a: zonu.App) {
+    if a.past.typing() is .Some(_) { return }
+    let msg: zonu.Msg = if !a.title.marked.is_empty() { .Title { act: .Composing { text: "" } } }
+        else if !a.note.mark.is_empty() { .Note { act: .Break } }
+        else if a.half is .Some(h) { .Compose { half: .Some(h.clone()) } }
+        else { return }
+    if a.deed_now(msg) is .Type { what, id } { let _ = a.past.start(a.book, a.put_off, what, id, a.here()) }
+}
+
+/// Comments that were never sent are kept for as long as their to-do can come back.
+priv fn App.forget_unsent(mut a: zonu.App) {
+    if a.card.unsent.is_empty() { return }
+    let open = a.open
+    let gone: Vec<u64> = []
+    a.card.unsent.for_each { id, _ => if id != open && !a.book.any_todo({ t => t.id == id }) && !a.past.has_todo(id) { gone.push(id) } }
+    for id in gone { let _ = a.card.unsent.remove(id) }
 }
 
 /// A toast that offers to take something back goes when that isn't the last step any more. `seq` is the latest that can be meant.
 priv fn App.drop_offer(mut a: zonu.App, seq: u64) { if a.toast is .Some(t) && t.undo && t.seq <= seq { a.toast = .None } }
 
-/// Puts `next` in the place of the book, as one step. For what changes it without a message: links and scripts.
+/// Puts `next` in the place of the book, as one step. For what changes it without a message: links and scripts. If that can't
+/// be taken back, set the book and call `App.end_history` instead.
 pub fn App.take_over(mut a: zonu.App, move next: zonu.Book, what: zonu.What) {
     a.begin_deed(.Do { what })
     a.book = move next
     a.trim_snoozes()
     if a.past.see(a.book, a.put_off, what, a.here()) { a.drop_offer(a.seq) }
+    a.settle_fields()
+    a.go_on_composing()
 }
 
 // ---- Undo and redo ----
 
 /// Not in the middle of something else, a word that is being composed among it.
 priv fn App.is_still(a: zonu.App) -> bool {
-    a.popup is .None && a.drag.is_none() && a.carry.is_none() && a.step_drag.is_none() && a.title.marked.is_empty() && a.note.mark.is_empty()
+    a.popup is .None && a.drag.is_none() && a.carry.is_none() && a.step_drag.is_none() && a.title.marked.is_empty() && a.note.mark.is_empty() && a.half.is_none()
 }
 
 pub fn App.can_undo(a: zonu.App) -> bool { a.is_still() && a.past.can_undo() }
@@ -405,6 +467,7 @@ pub fn App.past_title(a: zonu.App, on: bool) -> str { a.lang.past(on, if a.is_st
 pub fn App.walk_past(mut a: zonu.App, act: zonu.PastAct) {
     if act is .Toast && !(a.toast is .Some(t) && t.undo) || !a.is_still() { return }
     let shown = a.words_of(a.open)
+    let there = a.book.todo_ix(a.open).is_some()
     let tags = [(t.id, t.name.clone()) for t in a.book.tags]
     let done = a.past.walk(act is .On, mut a.book, mut a.put_off, a.minute)
     a.drop_offer(a.seq)
@@ -417,6 +480,8 @@ pub fn App.walk_past(mut a: zonu.App, act: zonu.PastAct) {
     if a.blank is .Some(b) && !b.fresh { a.blank = .None }
     if !a.is_place(a.place) { a.leave_for(if a.is_place(trace.here.place) { trace.here.place } else { .List { id: zonu.INBOX } }) }
     a.reread(shown)
+    // It is there again, and so is what was written for it.
+    if !there && a.book.todo_ix(a.open).is_some() && a.comment_draft.is_empty() { a.comment_draft = a.card.unsent.lookup(a.open) ?? "" }
     a.follow_tags(tags)
     // What was typed before is no reason any more to make tags of the words in it.
     if a.book.todo_ix(a.open) is .Some(i) { a.title.was = a.book.todos[i].title.clone() }
@@ -484,7 +549,7 @@ priv fn App.reread_steps(mut a: zonu.App, i: u64) {
     if !a.checklist.picks.ids.is_empty() { a.checklist.picks.ids = zonu.set_of([s.id for s in a.book.todos[i].steps if a.checklist.picks.ids.contains(s.id)]) }
     let .Some(id) = a.checklist.editing else { return }
     if a.step_for_edit(a.book.todos[i], id) is .Some(s) {
-        if s.title != a.checklist.line.field.value { a.checklist.start(s) }
+        if s.title != a.checklist.line.said() { a.checklist.start(s) }
         return
     }
     a.checklist.editing = .None

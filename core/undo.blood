@@ -589,6 +589,8 @@ pub struct History {
     priv run: Option<Run> = .None
     /// What this run is about is something else now than when it began.
     priv typed: bool = false
+    /// Something was forgotten since `App.forget_unsent` looked.
+    priv cut: bool = false
 }
 
 pub fn History.can_undo(h: History) -> bool { h.typed || !h.back.is_empty() }
@@ -602,12 +604,14 @@ pub fn History.next(h: History, on: bool) -> Option<zonu.What> {
 
 pub fn History.new() -> History { History {} }
 
-/// Forgets everything. For whoever puts another book in the place of this one, or erases something for good.
-pub fn History.clear(mut h: History) { h = History {} }
+/// Forgets everything. Only a part of ending it: `App.end_history` is the one to call.
+fn History.clear(mut h: History) { h = History { cut: true } }
 
-/// Before something may change the book.
+/// Before something may change the book. If it isn't what the last step left, something passed behind the history. No step
+/// may swallow that, or taking the step back would take it away without a word. So the history ends, and starts over here.
 pub fn History.ready(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>) {
-    if h.is_on { return }
+    if h.is_on && look(mut h.kept, b).is_empty() { return }
+    if h.is_on { h.clear() }
     h.is_on = true
     h.kept = b.clone()
     h.off = off.clone()
@@ -710,6 +714,7 @@ pub fn History.see(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>, what: zo
 fn History.add(mut h: History, move changes: Vec<Change>, off: Vec<zonu.PutOff>, what: zonu.What, here: Here) -> bool {
     let was: Option<Vec<zonu.PutOff>> = if h.off == off { .None } else { .Some(std.mem.replace(mut h.off, off.clone())) }
     if changes.is_empty() && was is .None { return false }
+    if !h.on.is_empty() { h.cut = true }
     h.on = []
     h.push(false, what, here, move changes, move was)
     true
@@ -738,6 +743,7 @@ fn History.fit(mut h: History, taken: bool) {
     while (all > MOST_BYTES || count - a - b > MOST_STEPS) && a + b < old + far {
         if a < old { all -= h.back[a].weight; a += 1 } else { all -= h.on[b].weight; b += 1 }
     }
+    if a + b > 0 { h.cut = true }
     drop_first(mut h.back, a)
     drop_first(mut h.on, b)
 }
@@ -779,7 +785,7 @@ pub fn History.finish(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>) -> bo
     let .Some(r) = std.mem.replace(mut h.run, .None) else { return false }
     let changes = look(mut h.kept, b)
     if r.is_all(changes, h.off, b, off) { return h.add(move changes, off, r.what, r.here) }
-    // Something else changed meanwhile. That is a step of its own and comes first, so taking back what was typed leaves it.
+    // Something else passed behind the history meanwhile. As in `ready` it ends there, and only what was typed is a step.
     if !apply(mut h.kept, move changes) {
         h.clear()
         return false
@@ -787,8 +793,26 @@ pub fn History.finish(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>) -> bo
     let between = b.clone()
     let snoozes = off.clone()
     r.take_out(mut between, mut snoozes, h.kept, h.off)
-    let first = h.see(between, snoozes, .Other, r.here)
-    h.see(b, off, r.what, r.here) || first
+    h.clear()
+    h.ready(between, snoozes)
+    h.see(b, off, r.what, r.here)
+}
+
+/// Whether something was forgotten since the last time this was asked.
+fn History.was_cut(mut h: History) -> bool { std.mem.replace(mut h.cut, false) }
+
+/// Whether taking something back or bringing it back can lead to to-do `id` again.
+fn History.has_todo(h: History, id: u64) -> bool {
+    h.back.any({ s => s.changes.any({ c => c.has_todo(id) }) }) || h.on.any({ s => s.changes.any({ c => c.has_todo(id) }) })
+}
+
+fn Change.has_todo(c: Change, id: u64) -> bool {
+    match c {
+        .Todos { p } => p.values.any({ t => t.id == id })
+        .TrashedTodos { p } => p.values.any({ x => x.todo.id == id })
+        .TrashedLists { p } => p.values.any({ x => x.it.todos.any({ t => t.id == id }) })
+        _ => false
+    }
 }
 
 /// Takes the last step back, or with `on` brings the last one taken back again. If the book isn't what that step left, it
