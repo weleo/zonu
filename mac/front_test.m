@@ -124,6 +124,12 @@ int main(void) {
         CHECK(zonu_front_take(raw, sizeof raw) == 0);
         answer(7, @"Found", @"Safari", zonu); turn(); turn();
         CHECK(answers.count == 0);
+        // A permission question already read stays pending until the actual reply.
+        answers = [NSMutableArray new]; answered = NO; current = 9;
+        answer(9, @"Asking", @"Safari", nil); turn(); turn();
+        CHECK(zonu_front_take(raw, sizeof raw) > 0 && answers.count == 0 && !answered);
+        answer(9, @"Found", @"Safari", zonu); turn(); turn();
+        CHECK(answers.count == 1 && answered);
         puts("ok");
     }
     return 0;
