@@ -1,0 +1,268 @@
+/// What the page of sync lets happen, and when.
+namespace zonu.sync_pane_tests
+
+const NOW: i64 = 30_000_000
+
+fn secret() -> [u8; 16] { [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] }
+const NUMBER: str = "000G 40R4 0M30 E209 185G R38E 1ZBQ"
+
+/// This Mac with `todos` to-dos and no number.
+fn off(todos: u64) -> zonu.App {
+    let b = zonu.Book.new()
+    for i in 0..todos { b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "$i" }) }
+    let a = zonu.App { book: move b, minute: NOW, sync: zonu.sync_pane.open(true) }
+    a.sync_hear(.Off)
+    a
+}
+
+/// The same with a number, after `step`.
+fn on(step: zonu.sync.Step) -> zonu.App {
+    let a = off(3)
+    a.sync_hear(.Running { synced: .None })
+    a.sync_hear(.Step { step })
+    a
+}
+
+fn act(mut a: zonu.App, acts: Vec<zonu.sync_pane.Act>) { for x in acts { a.update(.Sync { act: x.clone() }, mut ui.Cmds.new<zonu.Msg>()) } }
+
+fn with(mut a: zonu.App, f: (mut zonu.sync_pane.Pane) -> ()) {
+    let .Some(p) = std.mem.replace(mut a.sync, .None) else { return }
+    f(mut p)
+    a.sync = .Some(move p)
+}
+
+fn page(a: zonu.App) -> zonu.sync_pane.Page { if a.sync is .Some(p) { p.page } else { .Off } }
+fn orders(a: zonu.App) -> Vec<zonu.sync.seam.Order> { if a.sync is .Some(p) { p.orders.clone() } else { [] } }
+fn wishes(a: zonu.App) -> Vec<zonu.sync_pane.Wish> { if a.sync is .Some(p) { p.wishes.clone() } else { [] } }
+
+/// Types into the field as the toolkit would, at the end.
+fn paste(mut a: zonu.App, text: str) {
+    with(mut a) { mut p => p.typed.set(zonu.sync_pane.grouped(text)) }
+}
+
+/// At the step that shows a new number.
+fn numbered() -> zonu.App {
+    let a = off(3)
+    act(mut a, [.Start, .First, .Understood])
+    with(mut a) { mut p => p.fresh(.Some(secret()), .None) }
+    a
+}
+
+test "without sync there is no page, no state and nothing to order" {
+    assert zonu.sync_pane.open() is .None
+    let a = zonu.App { book: zonu.Book.new() }
+    assert !a.tabs().contains(.Sync) && a.tabs() == zonu.TABS
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    a.update(.Tab { to: .Sync }, mut cmds)
+    a.update(.Sync { act: .Start }, mut cmds)
+    a.sync_hear(.Running { synced: .None })
+    assert a.tab is .General && a.sync is .None
+}
+
+test "a new number goes nowhere before it is saved, printed or ticked" {
+    let a = numbered()
+    act(mut a, [.Continue, .Copy, .Continue])
+    with(mut a) { mut p => p.done(.Copied) }
+    with(mut a) { mut p => p.done(.SaveFailed) }
+    act(mut a, [.Continue, .Noted, .Noted, .Continue])
+    assert page(a) is .Number && orders(a).is_empty()
+    for way in 0..3u64 {
+        let a = numbered()
+        if way == 0 { with(mut a) { mut p => p.done(.Saved) } } else if way == 1 { with(mut a) { mut p => p.done(.Printed) } } else { act(mut a, [.Noted]) }
+        assert orders(a).is_empty()
+        act(mut a, [.Continue, .Continue])
+        assert orders(a) == [.Create { secret: secret() }]
+        // The number is let go of once it is in the Keychain.
+        a.sync_hear(.Running { synced: .None })
+        assert page(a) is .On && a.sync is .Some(p) && p.secret is .None && p.code is .None
+    }
+}
+
+test "a number that the Keychain doesn't take stays on the page" {
+    let a = numbered()
+    act(mut a, [.Noted, .Continue])
+    a.sync_hear(.Unkept)
+    assert page(a) is .Number && a.sync is .Some(p) && p.secret == .Some(secret()) && p.is_kept()
+}
+
+test "there and back shows the same number, and closing the settings keeps the step" {
+    let a = numbered()
+    with(mut a) { mut p => p.done(.Saved) }
+    act(mut a, [.Back, .Understood])
+    assert a.sync is .Some(p) && p.secret == .Some(secret()) && p.is_kept()
+    a.update(.Settings { open: false }, mut ui.Cmds.new<zonu.Msg>())
+    assert page(a) is .Number
+    assert wishes(a) == [.Fresh]
+}
+
+test "every step of the engine is one status" {
+    let is: Vec<(zonu.sync.Step, zonu.sync_pane.Status)> = [
+        (.On, .Syncing), (.Done, .Synced), (.Full, .Full), (.Deleted, .Deleted), (.Clock, .ClockWrong), (.Trouble, .Trouble)
+        (.Changed { added: 1, changed: 2, deleted: 3 }, .Changed { added: 1, changed: 2, deleted: 3 })
+        (.Stuck { seq: 1, why: .Newer }, .Newer), (.Stuck { seq: 1, why: .Broken }, .Damaged)
+        (.BadSnapshot { why: .Newer, needs: true }, .Newer), (.BadSnapshot { why: .Broken, needs: true }, .Damaged)
+        (.BadSnapshot { why: .Newer, needs: false }, .Synced), (.BadSnapshot { why: .Broken, needs: false }, .Synced)
+    ]
+    for x in is { assert zonu.sync_pane.status_of(x.0, NOW) == x.1 }
+    let codes: Vec<(u64, zonu.sync_pane.Status)> = [
+        (0, .Offline), (200, .Unreachable), (302, .Unreachable), (400, .Fault { code: 400 }), (401, .Rejected), (403, .Rejected), (404, .Fault { code: 404 })
+        (409, .Fault { code: 409 }), (410, .Deleted), (413, .Fault { code: 413 }), (422, .Refused), (500, .Unreachable), (502, .Unreachable), (503, .Paused), (507, .Full)
+    ]
+    for x in codes { assert zonu.sync_pane.status_of(.Later { status: x.0, wait_s: 30 }, NOW) == x.1 }
+    for (wait_s, minutes) in [(0u64, 1i64), (60, 1), (61, 2), (std.u64.MAX, 10080)] {
+        assert zonu.sync_pane.status_of(.Later { status: 429, wait_s }, NOW) == .Busy { until: NOW + minutes }
+    }
+}
+
+test "no way out after a refused change touches a to-do, and none starts by itself" {
+    let refused: zonu.sync.Step = .Later { status: 422, wait_s: 0 }
+    let ways: Vec<(Vec<zonu.sync_pane.Act>, Vec<zonu.sync.seam.Order>)> = [
+        ([.Retry], [.Retry])
+        ([.Ask { what: .Keep }], []), ([.Ask { what: .Keep }, .Sure], [.Keep]), ([.Ask { what: .Keep }, .Back, .Sure], [])
+        ([.Renew], []), ([.Renew, .Understood, .Continue], [])
+        ([.Leave, .Ask { what: .Off }], []), ([.Leave, .Ask { what: .Off }, .Sure], [.Leave])
+        ([.Leave, .Ask { what: .Erase }], []), ([.Leave, .Ask { what: .Erase }, .Sure], [.Erase])
+    ]
+    for w in ways {
+        let a = on(refused)
+        let before = a.book.clone()
+        act(mut a, w.0)
+        assert orders(a) == w.1 && a.book == before && !a.dirty
+        for news in [zonu.sync.seam.News.Left, .Unleft] {
+            a.sync_hear(news)
+            assert a.book == before && !a.dirty
+        }
+    }
+    // If the copy can't be made, sync stays as it was.
+    let a = on(refused)
+    act(mut a, [.Ask { what: .Keep }, .Sure])
+    a.sync_hear(.Unleft)
+    assert page(a) is .On && a.sync is .Some(p) && p.on && p.status is .Refused && p.said is .Unleft
+}
+
+test "a number is looked up first, and joined only after the counts were seen" {
+    let a = off(42)
+    act(mut a, [.Start, .Have])
+    paste(mut a, NUMBER)
+    act(mut a, [.Continue])
+    assert orders(a) == [.Look { turn: 1, secret: secret() }]
+    a.sync_hear(.Nothing { turn: 1 })
+    assert page(a) is .Empty
+    act(mut a, [.Back, .Continue])
+    // Late, and about the number before.
+    a.sync_hear(.Found { turn: 1, todos: 5 })
+    assert page(a) is .Wait { what: .Look }
+    a.sync_hear(.Found { turn: 2, todos: 120 })
+    assert page(a) == .Merge { mine: 42, theirs: 120 } && orders(a).len() == 2
+    act(mut a, [.Merge])
+    assert orders(a)[2] == .Join { secret: secret() }
+    // With nothing on one side there is nothing to ask.
+    for (mine, theirs) in [(0u64, 120u64), (42, 0)] {
+        let b = off(mine)
+        act(mut b, [.Start, .Have])
+        paste(mut b, NUMBER)
+        act(mut b, [.Continue])
+        b.sync_hear(.Found { turn: 1, todos: theirs })
+        assert orders(b)[1] == .Join { secret: secret() }
+    }
+}
+
+test "the camera only runs while its step is on screen" {
+    let ends: Vec<zonu.Msg> = [
+        .Sync { act: .Back }, .Sync { act: .Pick }, .Tab { to: .General }, .Settings { open: false }
+    ]
+    for end in ends {
+        let a = off(0)
+        act(mut a, [.Start, .Have])
+        assert wishes(a).is_empty()
+        act(mut a, [.Scan])
+        assert wishes(a) == [.Camera { on: true }]
+        a.update(end.clone(), mut ui.Cmds.new<zonu.Msg>())
+        assert wishes(a)[1] == .Camera { on: false } && !(page(a) is .Scan)
+    }
+    // Another code changes nothing, and a number ends it.
+    let a = off(0)
+    act(mut a, [.Start, .Have, .Scan])
+    with(mut a) { mut p => p.saw(.Code { text: "https://example.com" }) }
+    assert page(a) is .Scan && orders(a).is_empty()
+    with(mut a) { mut p => p.saw(.Code { text: NUMBER.replace(" ", "") }) }
+    assert wishes(a)[1] == .Camera { on: false } && orders(a) == [.Look { turn: 1, secret: secret() }]
+}
+
+test "the number is only shown while somebody waits for it" {
+    let there: zonu.sync.seam.News = .Recalled { stored: .There { secret: secret() } }
+    let a = on(.Done)
+    a.sync_hear(there)
+    assert page(a) is .On
+    act(mut a, [.Reveal])
+    assert orders(a) == [.Recall]
+    a.update(.Tab { to: .General }, mut ui.Cmds.new<zonu.Msg>())
+    a.sync_hear(there)
+    assert page(a) is .On && a.sync is .Some(p) && p.secret is .None
+    act(mut a, [.Reveal])
+    a.sync_hear(there)
+    assert page(a) is .Shown
+    a.update(.Settings { open: false }, mut ui.Cmds.new<zonu.Msg>())
+    assert page(a) is .On && a.sync is .Some(p) && p.secret is .None
+}
+
+fn typing(at: u64, was: str, put: str) -> (str, u64) {
+    let .Some(p) = zonu.sync_pane.open(true) else { return ("", 0) }
+    p.typed.set("${was[0..at]}$put${was[at..was.len()]}")
+    p.typed.select(at + put.len(), at + put.len())
+    p.regroup()
+    (p.typed.value.clone(), p.typed.selection.caret)
+}
+
+test "what is typed stands in fours, and the caret stays behind the character" {
+    assert zonu.sync_pane.grouped("cam1kvdc-8yqw  5vnm") == "CAM1 KVDC 8YQW 5VNM" && zonu.sync_pane.grouped("oOiIlL") == "0011 11" && zonu.sync_pane.grouped(" \t-\n") == "" && zonu.sync_pane.grouped("ab u?ü") == "ABU? ü"
+    assert zonu.sync_pane.grouped(zonu.sync_pane.grouped(NUMBER)) == NUMBER && zonu.sync_pane.grouped(NUMBER.replace(" ", "")) == NUMBER
+    assert typing(3, "000", "g") == ("000G", 4) && typing(4, "000G", "4") == ("000G 4", 6)
+    assert typing(2, "000G 40R4", "7") == ("0070 G40R 4", 3)
+    assert typing(0, "", NUMBER.replace(" ", "-")) == (NUMBER.clone(), 34)
+}
+
+/// What stands under the field with this in it.
+fn says(text: str) -> str {
+    let a = off(0)
+    act(mut a, [.Start, .Have])
+    paste(mut a, text)
+    let .Some(p) = a.sync else { return "" }
+    zonu.sync_view.advice(a, p).0
+}
+
+test "each mistake is named" {
+    let l = zonu.Lang.En
+    assert says("000G 40R4") == "20 characters are missing." && says(NUMBER[0..33]) == "1 character is missing."
+    assert says("000G 40U4") == "There is no “U” in these numbers. Look at group 2 again."
+    assert says("${NUMBER}7").starts_with("That is too long.") && says(NUMBER) == l.sync_right()
+    for bad in ["00G0 40R4 0M30 E209 185G R38E 1ZBQ", "000G 40R4 0M30 E209 185G R38E 1ZBR"] { assert says(bad).starts_with("One character is wrong or two are swapped.") }
+}
+
+test "neither the book nor a backup knows anything of the number" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = numbered()
+        act(mut a, [.Noted, .Continue])
+        a.sync_hear(.Running { synced: .None })
+        act(mut a, [.Reveal])
+        a.sync_hear(.Recalled { stored: .There { secret: secret() } })
+        assert a.sync is .Some(p) && p.secret == .Some(secret())
+        let t = std.r#test.TempDir.with_prefix("zonu-sync-pane")?
+        defer std.r#test.TempDir.close(move t)?
+        let dir = t.path()
+        let h = zonu.store.Home.enter(.Stable, dir)?
+        defer zonu.store.Home.leave(move h)
+        h.save(a.book, true)?
+        h.source().backup(NOW)?
+        let raw = secret()
+        let forbidden = [
+            raw.to_vec(), std.bytes.of_str(NUMBER), std.bytes.of_str(NUMBER.replace(" ", ""))
+            std.bytes.of_str(std.enc.hex_str(raw)), std.bytes.of_str(std.enc.base64_str(raw, .Standard))
+        ]
+        for path in [zonu.store.file(dir), "$dir/Backups/copy-${h.source().copies()?[0].slot}.zonu"] {
+            let bytes = std.sys.Fs.read(path)?
+            assert !bytes.is_empty()
+            for part in forbidden { assert std.bytes.find(bytes, 0, bytes.len(), part) == bytes.len() }
+        }
+    }
+}

@@ -1,0 +1,153 @@
+/// Codes, paper and the clipboard with Apple's own code, see `sync/test.sh`. The camera and the clipboard of the person at
+/// this Mac are left alone.
+namespace zonu.sync
+
+test "a number comes back out of its code, on paper and from a picture of the screen" {
+    provide { std.sys.Host, Shim, PairShim, Pairing, ui.WindowHost } {
+        if !has_shim() { return }
+        for secret in [SECRET, [255; 16], [0; 16]] {
+            let .Some(code) = code_of(secret) else { assert false; return }
+            // Larger ones would no longer fit where it is drawn.
+            assert code.side == 25 && code.dark.len() == 625
+            assert code_text(secret).len() == 28 && parse_number(code_text(secret)) == .Ok(secret)
+
+            let t = std.r#test.TempDir.with_prefix("zonu-pair")?
+            defer std.r#test.TempDir.close(move t)?
+            for l in [zonu.Lang.En, .De] {
+                let page = "${t.path()}/page.pdf"
+                assert print_number(l, secret, 20818, page)
+                assert code_in(page) == .Code { text: code_text(secret) }
+            }
+            for dark in [false, true] {
+                let picture = "${t.path()}/window.png"
+                assert drawn(secret, dark, picture)
+                assert code_in(picture) == .Code { text: code_text(secret) }
+            }
+            let other = "${t.path()}/number.txt"
+            std.sys.Fs.write(other, std.bytes.of_str(code_text(secret)))?
+            assert code_in(other) is .Unreadable && code_in("${t.path()}/nothing.png") is .Unreadable
+        }
+    }
+}
+
+/// The page with the number as a picture, as if somebody had taken one of the screen.
+fn drawn(secret: [u8; 16], dark: bool, path: str) -> bool needs { Pair, ui.WindowHost } {
+    let a = zonu.sync_shot.start(.En)
+    a.colors = zonu.look.Colors { dark }
+    let .Some(p) = zonu.sync_pane.open(true) else { return false }
+    p.page = .Shown
+    p.secret = .Some(secret)
+    p.code = code_of(secret)
+    a.sync = .Some(move p)
+    let r = ui.app.Runner.open_headless<ui.app.Main, zonu.Msg>()
+    defer r.close()
+    r.set_idle_wait_ms(0)
+    let turn: u64 = 0
+    let ok = false
+    while turn < 4 && r.next(mut a,
+        { a, mut sh => sh.window_with(ui.app.MAIN, "Zonu", zonu.host.settings_window(a)) },
+        { _, a, mut v => zonu.settings_view.draw(a, mut v) },
+        { mut a, move msg, mut cmds => a.update(move msg, mut cmds) },
+    ) {
+        r.invalidate(ui.app.MAIN)
+        turn += 1
+        if turn == 4 { r.with_window(ui.app.MAIN) { mut w => ok = w.screenshot(path) } }
+    }
+    ok
+}
+
+test "a copied number is taken out of the clipboard again, but nothing that came after it" {
+    provide { std.sys.Host, Shim, PairShim, Pairing } {
+        if !has_shim() { return }
+        let name = "nu.zo.app.sync.test.board"
+        let board = std.bytes.of_str(name)
+        assert Pair.copy(std.bytes.of_str(format_number(SECRET)), board) == 1
+        assert other_app(name, .None) == format_number(SECRET)
+        Pair.uncopy()
+        assert other_app(name, .None) == ""
+        assert Pair.copy(std.bytes.of_str("one"), board) == 1
+        assert other_app(name, .Some("two")) == "two"
+        Pair.uncopy()
+        assert other_app(name, .None) == "two"
+    }
+}
+
+/// Another program's look at a clipboard with this name, which it first fills if there is something to `put`.
+fn other_app(board: str, put: Option<str>) -> str needs { std.sys.Process } {
+    let first = if put is .Some(text) { "b.clearContents; b.setStringForType('$text', t);" } else { "" }
+    let cmd = std.sys.command("/usr/bin/osascript")
+    cmd.args = ["-l", "JavaScript", "-e", "ObjC.import('AppKit'); let b = $$.NSPasteboard.pasteboardWithName('$board'), t = 'public.utf8-plain-text'; $first b.stringForType(t).js || ''"]
+    let done: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if done is .Some(d) { d.stdout.trim().clone() } else { "?" }
+}
+
+test "a saved number is whole, and no other user of this Mac can read it" {
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let t = std.r#test.TempDir.with_prefix("zonu-saved")?
+        defer std.r#test.TempDir.close(move t)?
+        let path = "${t.path()}/number.txt"
+        for l in [zonu.Lang.En, .De] {
+            ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some(path.clone()))
+            assert zonu.sync.desk.save(l, SECRET, 20818) == .Some(true)
+            let text = std.sys.Fs.read_text(path)?
+            assert text.contains("\n${format_number(SECRET)}\n") && text.contains(if l is .De { "31. Dezember 2026" } else { "31 December 2026" })
+            assert std.sys.Fs.stat(path)?.mode & 511 == 384
+        }
+        // Without a file it isn't saved, whatever the reason.
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.None)
+        assert zonu.sync.desk.save(.En, SECRET, 20818) is .None
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("${t.path()}/no folder/number.txt"))
+        assert zonu.sync.desk.save(.En, SECRET, 20818) == .Some(false)
+    }
+}
+
+/// Counts how often the clipboard was emptied and how the camera was switched.
+layer Counted: Pair {
+    let emptied: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let camera: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn code(_text: [u8], mut _out: [u8]) -> u32 { 0 }
+    fn look(_path: [u8], mut _out: [u8]) -> i64 { emptied.load(.Relaxed).to_i64() * 10 + camera.load(.Relaxed).to_i64() }
+    fn copy(_text: [u8], _board: [u8]) -> u32 { 1 }
+    fn uncopy() { let _ = emptied.fetch_add(1, .Relaxed) }
+    fn print(_words: [u8], _file: [u8]) -> u32 { 0 }
+    fn scan(on: u32) { camera.store(on.to_u64(), .Relaxed) }
+    fn scanned(mut _out: [u8]) -> i64 { -3 }
+    fn frame(mut _out: [u8]) -> u32 { 0 }
+}
+
+/// Ten for each time the clipboard was emptied, and one while the camera is on.
+fn seen() -> i64 needs { Pair } {
+    let (path, out) = (Vec.filled(1u64, 0u8), Vec.filled(1u64, 0u8))
+    Pair.look(path, mut out)
+}
+
+fn do_all(mut a: zonu.App, acts: Vec<zonu.sync_pane.Act>) { for x in acts { a.update(.Sync { act: x.clone() }, mut ui.Cmds.new<zonu.Msg>()) } }
+
+test "after a minute the clipboard is emptied, printing in vain doesn't count, and the camera goes off with its step" {
+    provide { std.sys.MemFs, ui.desktop.Host.Memory, Pretend(1), Counted } {
+        let a = zonu.sync_shot.start(.En)
+        a.sync_hear(.Off)
+        let desk = zonu.sync.desk.Desk.new()
+        do_all(mut a, [.Start, .First, .Understood])
+        let _ = desk.turn(mut a, 5)
+        do_all(mut a, [.Print, .Save, .Copy])
+        let _ = desk.turn(mut a, 5)
+        assert a.sync is .Some(p) && p.secret is .Some(_) && !p.is_kept()
+        let _ = desk.turn(mut a, 60_000_000_004)
+        assert seen() == 0
+        // Also with the settings closed.
+        a.update(.Settings { open: false }, mut ui.Cmds.new<zonu.Msg>())
+        let _ = desk.turn(mut a, 60_000_000_005)
+        let _ = desk.turn(mut a, 60_000_000_006)
+        assert seen() == 10
+        do_all(mut a, [.Back, .Back, .Have])
+        let _ = desk.turn(mut a, 60_000_000_007)
+        assert seen() == 10
+        do_all(mut a, [.Scan])
+        let _ = desk.turn(mut a, 60_000_000_008)
+        assert seen() == 11 && a.sync is .Some(q) && q.camera is .On
+        a.update(.Tab { to: .General }, mut ui.Cmds.new<zonu.Msg>())
+        let _ = desk.turn(mut a, 60_000_000_009)
+        assert seen() == 10
+    }
+}
