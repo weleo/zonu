@@ -23,10 +23,13 @@ pub fn Desk.turn(mut d: Desk, mut a: zonu.App, now_ns: u64) -> bool needs { zonu
     }
     let (l, today) = (a.lang, a.today)
     let .Some(p) = std.mem.replace(mut a.sync, .None) else { return false }
-    let wishes = std.mem.take(mut p.wishes)
-    let news = !wishes.is_empty()
-    for wish in wishes { d.grant(mut p, wish, l, today, now_ns) }
-    if d.scanning && d.look(mut p) { news = true }
+    let news = !p.wishes.is_empty()
+    for wish in std.mem.take(mut p.wishes) { d.grant(mut p, wish, l, today, now_ns) }
+    if d.scanning && d.look(mut p) {
+        news = true
+        // Once a number is read, the camera goes off in this same turn.
+        for wish in std.mem.take(mut p.wishes) { d.grant(mut p, wish, l, today, now_ns) }
+    }
     a.sync = .Some(move p)
     news
 }
@@ -40,12 +43,7 @@ priv fn Desk.grant(mut d: Desk, mut p: zonu.sync_pane.Pane, wish: zonu.sync_pane
             p.fresh(secret, if secret is .Some(s) { zonu.sync.code_of(s) } else { .None })
             return
         }
-        .Camera { on } => {
-            d.scanning = on
-            d.frame = if on { Vec.filled(FRAME.0 * FRAME.1 * 4, 0u8) } else { [] }
-            zonu.sync.Pair.scan(if on { 1 } else { 0 })
-            return
-        }
+        .Camera { on } => { d.film(on); return }
         .Pick => {
             if picture(l) is .Some(path) { p.saw(zonu.sync.code_in(path)) }
             return
@@ -66,6 +64,12 @@ priv fn Desk.grant(mut d: Desk, mut p: zonu.sync_pane.Pane, wish: zonu.sync_pane
     }
 }
 
+priv fn Desk.film(mut d: Desk, on: bool) needs { zonu.sync.Pair } {
+    d.scanning = on
+    d.frame = if on { Vec.filled(FRAME.0 * FRAME.1 * 4, 0u8) } else { [] }
+    zonu.sync.Pair.scan(if on { 1 } else { 0 })
+}
+
 /// What the camera has to say since the last turn. A new picture of it is fetched by `show`.
 priv fn Desk.look(mut d: Desk, mut p: zonu.sync_pane.Pane) -> bool needs { zonu.sync.Pair } {
     let out = Vec.filled(zonu.sync.ROOM, 0u8)
@@ -78,10 +82,13 @@ priv fn Desk.look(mut d: Desk, mut p: zonu.sync_pane.Pane) -> bool needs { zonu.
         0 => .Starting
         -1 => .Denied
         -2 => .Missing
+        -4 => .Stopped
         _ => .On
     }
     if p.camera == now { return false }
     p.watch(now)
+    // It doesn't start again by itself, and is let go of.
+    if now is .Stopped { d.film(false) }
     true
 }
 
@@ -136,16 +143,12 @@ fn write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoEr
     let made = std.path.join(dir, ".zonu-$pid-$nonce")
     // Never one that is there already.
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(made), .CreateNew, 384)?
+    // Nothing with the number in it stays behind.
+    errdefer { let _ = try std.sys.Fs.remove(made) }
     let wrote = try write_down(fd, text)
-    let closed = try std.sys.Fs.close(move fd)
-    try {
-        wrote?
-        closed?
-        std.sys.Fs.rename(made, path)?
-    } catch { e => {
-        let _ = try std.sys.Fs.remove(made)
-        fail e
-    } }
+    std.sys.Fs.close(move fd)?
+    wrote?
+    std.sys.Fs.rename(made, path)?
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
 }
 

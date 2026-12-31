@@ -4,17 +4,31 @@
 /// Nothing in the app takes the orders yet, and without `zonu.sync.ON` there is no page that could give one.
 /// docs/sync.md says what has to call what. Whoever takes an order must not do so on the thread that draws the window: each call
 /// of the real `Keychain` may wait for a dialog of macOS, and each request for the network.
+///
+/// Each order has a `turn`, one more than the order before. Its answer goes to `App.sync_hear` with the same one, however late
+/// it comes. What is said without having been asked, as most of `Step` is, gets the turn of the last order that was carried
+/// out before it, or 0. So the page can tell what still counts, and it drops the rest. Every order needs an answer.
 namespace zonu.sync.seam
 
-/// What somebody decided on the page, for `App.sync.orders`, first in, first out.
+/// One of `App.sync.orders`, first in, first out.
+@derive(Eq)
+pub struct Errand { pub turn: u64, pub order: Order }
+
+/// Something the engine can't get past without somebody. `which` is the id of the damaged record of a `Stuck`, or of the snapshot
+/// of a `BadSnapshot`, and otherwise `zonu.sync.NONE`. Two that are damaged look the same but for this.
+@derive(Copy, Eq)
+pub struct Problem { pub step: zonu.sync.Step, pub which: zonu.sync.Id = zonu.sync.NONE }
+
+/// What somebody decided on the page.
 @derive(Copy, Eq)
 pub enum Order {
     /// Put the number of a new book into the Keychain, then begin. This is the first time that anything may leave the Mac. If
     /// another number is in use here, it stays until the new one is in the Keychain.
     Create { secret: [u8; 16] }
-    /// See what lies under the number, without keeping it or writing anything here or there. `turn` comes back in the answer.
-    Look { turn: u64, secret: [u8; 16] }
-    /// Put the number of a book that is there into the Keychain and join with it. Both sides keep their to-dos.
+    /// See what lies under the number, without keeping it or writing anything here or there.
+    Look { secret: [u8; 16] }
+    /// Put the number of a book that is there into the Keychain and join with it. Both sides keep their to-dos. Somebody agreed
+    /// to that for the book that was open then. If a backup was restored before it began, don't: say `Unkept`.
     Join { secret: [u8; 16] }
     /// Stop, then forget the number and the file of sync on this Mac. The to-dos stay.
     Leave
@@ -22,35 +36,38 @@ pub enum Order {
     Erase
     /// The server refused a change: write a copy of the to-dos into the folder of the backups, and once that is done, as `Leave`.
     Keep
-    /// Try again now instead of later: the Keychain, the server, or a change that was refused.
+    /// Try again now instead of later: the Keychain or the server. After a change that was refused (422) that means to send it
+    /// again. The engine can't do that yet: it would need a way to clear `replica.refused`. Until then it stays refused, and
+    /// the answer is the same `Step` once more.
     Retry
-    Decide { choice: zonu.sync.Choice }
+    /// What to do about this problem, and no other. If the engine has a different one by now, don't: say the `Step` of that one.
+    Decide { choice: zonu.sync.Choice, about: Problem }
     /// Read the number from the Keychain once more, because somebody wants to see it.
     Recall
 }
 
-/// What came of it, for `Pane.hear`.
+/// What came of it, for `App.sync_hear`.
 @derive(Copy, Eq)
 pub enum News {
     /// There is no number on this Mac.
     Off
-    /// There is one in the Keychain, and sync is at work with it: at the start, and after `Create` and `Join`. `synced` is the
+    /// There is one in the Keychain, and sync is at work with it: at the start, and after `Create`, `Join` and `Retry`. `synced` is the
     /// local minute at which this Mac last had the same as the server, if that is known.
     Running { synced: Option<i64> }
     /// The Keychain couldn't be asked whether there is one.
     Locked
     /// The number of `Create` or `Join` couldn't be put into the Keychain. Nothing was sent.
     Unkept
-    /// There is no book under the number of this `Look`.
-    Nothing { turn: u64 }
+    /// There is no book under the number of `Look`.
+    Nothing
     /// There is one with so many to-dos in it, not counting the examples nobody has touched.
-    Found { turn: u64, todos: u64 }
+    Found { todos: u64 }
     /// It couldn't be found out.
-    Unasked { turn: u64, step: zonu.sync.Step }
+    Unasked { step: zonu.sync.Step }
     /// What the Keychain said after `Recall`.
     Recalled { stored: zonu.sync.Stored }
-    /// How things stand, after each step.
-    Step { step: zonu.sync.Step }
+    /// How things stand, after each step. `at_s` is when the answer of the server came, in local seconds since 1970.
+    Step { problem: Problem, at_s: i64 }
     /// After `Leave`, `Erase` or `Keep`: the number and the file of sync are gone from this Mac.
     Left
     /// One of these three couldn't be done. Everything is as it was before.
