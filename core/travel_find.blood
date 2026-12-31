@@ -217,10 +217,14 @@ fn Pile.owned(mut p: Pile, b: zonu.Book) {
         for l in b.lists {
             if l.id != zonu.INBOX && l.loose.is_none() && l.done_at.is_none() { p.own(l.name, .Place { place: .List { id: l.id } }, area(b, l)) }
         }
-        for h in b.headings { if h.archived.is_none() { p.own(h.title, .Heading { id: h.id, list: h.list }, b.list_name(h.list)) } }
+        for h in b.headings {
+            if h.archived.is_none() && b.list_ix(h.list) is .Some(i) && b.lists[i].done_at.is_none() {
+                p.own(h.title, .Heading { id: h.id, list: h.list }, b.list_name(h.list))
+            }
+        }
     }
     let was = if tag { std.mem.replace(mut p.needle, needle(p.needle.whole[1..])) } else { needle("") }
-    if !p.needle.words.is_empty() { for i in 0..b.tags.len() { p.own(b.tags[i].name, .Tag { id: b.tags[i].id }, ancestry(b, i)) } }
+    if !p.needle.words.is_empty() { for i in 0..b.tags.len() { p.own(b.tags[i].name, .Tag { id: b.tags[i].id }, "") } }
     if tag { p.needle = move was }
 }
 
@@ -256,33 +260,48 @@ fn todos(b: zonu.Book, n: Needle, mut room: std.bytes.Bytes) -> Vec<Vec<u64>> {
     heaps
 }
 
+/// Rank destinations before interleaving the title hits. Links use this same order without the to-do scan.
+fn destinations(b: zonu.Book, move n: Needle, l: zonu.Lang) -> Pile {
+    let p = Pile { needle: move n, room: std.bytes.Bytes.with_capacity(1024) }
+    if !p.needle.whole.starts_with("#") {
+        p.places(b, l)
+        p.known(BUILT_IN, .Settings, l.settings_names())
+    }
+    p.owned(b)
+    p.all.sort_by({ (x: Found, y: Found) -> Ordering => x.order.cmp(y.order) })
+    p
+}
+
 /// What is offered for `text`, with Continue Search last. Nothing for an empty text: see `Travel.recent`.
 pub fn find(a: zonu.App, text: str) -> Vec<Row> {
     let l = a.lang
     let hints = zonu.search.suggest(l, text)
-    if !hints.is_empty() { return [Row { to: .Command, title: h.command.clone(), about: h.about.clone() } for h in hints] }
     let n = needle(text)
     if n.words.is_empty() { return [] }
     let out: Vec<Row> = []
-    // With a command among the words it is a search, and shows how that begins.
-    if !zonu.search.read(text).commands.is_empty() {
-        for h in zonu.search.find(a, text, MOST) { if a.book.todo_ix(h.id) is .Some(i) { out.push(todo_row(a.book, i)) } }
+    let q = zonu.search.read(text)
+    if !hints.is_empty() {
+        out = [Row { to: .Command, title: h.command.clone(), about: h.about.clone() } for h in hints]
+    } else if !q.commands.is_empty() {
+        // Return on a command alone opens the filtered page. With more words, offer individual hits too.
+        if !q.words.is_empty() {
+            for h in zonu.search.find(a, text, MOST) { if a.book.todo_ix(h.id) is .Some(i) { out.push(todo_row(a.book, i)) } }
+        }
     } else {
-        let p = Pile { needle: move n, room: std.bytes.Bytes.with_capacity(1024) }
-        p.places(a.book, l)
-        p.known(BUILT_IN, .Settings, l.settings_names())
-        p.owned(a.book)
+        let p = destinations(a.book, move n, l)
         let heaps = todos(a.book, p.needle, mut p.room)
-        p.all.sort_by({ (x: Found, y: Found) -> Ordering => x.order.cmp(y.order) })
         let at: u64 = 0
         for g in 0..4u64 {
-            while at < p.all.len() && p.all[at].order / 100_000_000 == g { out.push(p.all[at].row.clone()); at += 1 }
+            while out.len() < MOST && at < p.all.len() && p.all[at].order / 100_000_000 == g { out.push(p.all[at].row.clone()); at += 1 }
             for f in [Fit.Whole, .Start, .Word, .Inside, .Near] {
                 if group(f) != g { continue }
                 for i in heaps[f.ix()] { if out.len() < MOST { out.push(todo_row(a.book, i)) } }
             }
         }
-        out.truncate(MOST)
+        // Only walk the parents of tags that made the cut.
+        for r in mut out {
+            if r.to is .Tag { id } && a.book.tags.find_index({ t => t.id == id }) is .Some(i) { r.about = ancestry(a.book, i) }
+        }
     }
     out.push(Row { to: .More, title: l.continue_search(), about: l.about_continue() })
     out
