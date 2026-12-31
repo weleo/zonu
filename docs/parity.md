@@ -78,6 +78,10 @@ The window measurements above use Wunderlist’s original names. Zonu has Upcomi
 and Logbook in place of Completed. Upcoming includes future starts and deadlines beyond the next week. The default shortcuts
 ⌘1 through ⌘6 open Inbox, Today, Upcoming, Anytime, Someday and Logbook in that order.
 
+Search differs from Wunderlist's on purpose. The box in the title bar opens Quick Search over the page (`core/travel.blood`,
+`view/travel.blood`), as typing anywhere does, and the page changes only when something is chosen. All results, also from
+notes, comments and files, are behind Continue Search. The `/` commands work in both.
+
 Small things still missing: complete, star and delete for picked to-dos in the More menu (the keys and the right-click menu
 have them), "every weekday" as a repeat, and keeping a heading from standing alone at the foot of a printed page.
 
