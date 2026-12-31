@@ -316,7 +316,8 @@ Reproduce this with `two_binned` in `sync/purge_tests.blood` before enabling syn
 3. B puts both back, edits the notes on Garden’s child “1” and on “0”, then deletes Garden and “0” again at the
    recorded minute. Do not let the engine look between putting back and deleting.
 4. Sync B then A, twice. Both Trash folders are now empty. Both must instead contain Garden with its children and “0”,
-   with both edited notes intact. Repeat without edits. As a control, an edit that never left the Trash must lose to emptying.
+   with both edited notes intact. Repeat without edits. As a control, if B only edits a note while the item stays in the
+   Trash, both devices must end up with an empty Trash.
 
 ### Fields that are one answer
 
@@ -1330,11 +1331,11 @@ every change and devices that check it, and a separate key for each list an agen
   somebody types in it.
 - **Saving:** while sync is on, the app lets the engine save the book. If the app saves it first, the engine has to
   [wait for the drive](#two-files-and-a-crash) before it sends each of these edits.
-- **Before enabling sync**, fix [a second deletion in the same minute](#edit-against-delete) for projects and to-dos.
 - **A way out after a 422:** from then on the device sends nothing more, also after a restart, and only receives. The app has to say
   so and offer something, such as [a new book](#a-new-book). Until then edits wait on the device.
 - **iPhone:** the same engine. Background time is short there, so the pull on opening counts most.
 - **Web:** the JavaScript codec, a place for the number in the browser, and an honest word about trusting the page.
+- **Before enabling sync**, fix [a second deletion in the same minute](#edit-against-delete) for projects and to-dos.
 - **Server:** [the plain module, the adapters for Neon and Redis, and the entry points](#portable-in-code), limits, spending caps, [what has to be
   tried first](#before-a-public-server), monitoring without content.
 - **Text:** the README's Privacy section, the website's privacy page, [data-format.md](data-format.md). IP addresses are
