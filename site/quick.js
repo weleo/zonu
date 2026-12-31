@@ -200,8 +200,8 @@ async function show() {
     await wait(70)
   }
   await wait(130)
-  for (const cap of caps) cap.classList.remove('down')
   if (taken) return
+  release()
   open()
   type.classList.add('ghost')
   said.textContent = 'Buy bread tomorrow'
@@ -217,7 +217,13 @@ async function show() {
   add()
 }
 
+// Lets go of the keys on the page.
+function release() {
+  for (const cap of caps) cap.classList.remove('down')
+}
+
 function take() {
+  if (!taken) release()
   taken = true
   type.classList.remove('ghost')
 }
@@ -267,16 +273,19 @@ function press(event) {
   if (!near) return
   const down = event.type === 'keydown'
   const w = event.code === 'KeyW'
+  const all = down && w && event.ctrlKey && event.altKey && !event.repeat
+  // Before the keys go down: the first call lets go of those that the page pressed by itself.
+  if (all) {
+    event.preventDefault()
+    call()
+  }
   caps[0].classList.toggle('down', event.ctrlKey)
   caps[1].classList.toggle('down', event.altKey)
   if (w) caps[2].classList.toggle('down', down)
-  if (!down || !w || !event.ctrlKey || !event.altKey || event.repeat) return
-  event.preventDefault()
-  call()
 }
 addEventListener('keydown', press)
 addEventListener('keyup', press)
-addEventListener('blur', () => { for (const cap of caps) cap.classList.remove('down') })
+addEventListener('blur', release)
 
 keys.hidden = false
 open()
