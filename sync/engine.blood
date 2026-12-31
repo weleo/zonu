@@ -107,6 +107,8 @@ pub struct Engine {
     /// its book is written after what is known about it, and can't stay without that. So it may go out before it is
     /// saved: if it is lost here, the server has it, and it comes back like an edit of another device.
     priv loose: bool = true
+    /// Includes saves made while preparing a request or handling an answer, outside Worker.save.
+    priv unflushed: bool = false
     /// The file with the to-dos as sync wrote it last, see `Shelf.mark`. If it is another one, somebody saved it first.
     /// Nothing if sync hasn't written it since the start, or doesn't know.
     priv mark: Option<str> = .None
@@ -150,7 +152,7 @@ pub fn Engine.open(secret: [u8; 16]) -> Engine needs { Vault, Shelf } fails { No
         // The new book had been written, and only the last step is missing.
         if after == there {
             let done = (try Shelf.commit()) is .Ok(_)
-            return Engine { replica: move r, keys: move keys, dirty: !done }
+            return Engine { replica: move r, keys: move keys, dirty: !done, unflushed: true }
         }
         plan = .Some(move r)
     }
@@ -315,6 +317,7 @@ pub fn Engine.is_behind(e: Engine) -> bool { e.typed || e.known && !e.waits && (
 /// same again, or the new one and all that goes with it. Whether everything is saved.
 pub fn Engine.keep(mut e: Engine, b: zonu.Book) -> bool needs { Shelf } {
     if !e.is_behind() { return true }
+    e.unflushed = true
     if !e.known || e.waits {
         // Nobody has decided what this book is, so what is known about the last one stays as it is.
         Shelf.keep(Shelf.text(b)) catch { std.sys.IoError { .. } => return false }
@@ -330,7 +333,12 @@ pub fn Engine.keep(mut e: Engine, b: zonu.Book) -> bool needs { Shelf } {
 
 /// Saves everything and waits until it is on the drive for good.
 pub fn Engine.keep_for_good(mut e: Engine, b: zonu.Book) -> bool needs { Shelf } {
-    e.keep(b) && e.known && !e.waits && { e.loose = true; e.firm_up() }
+    if !e.keep(b) { return false }
+    // Even while a decision or a pull is pending, the window's own edits need a flush.
+    e.loose = true
+    if !e.firm_up() { return false }
+    if !e.known || e.waits { e.loose = true }
+    true
 }
 
 /// Whether what is known may be sent now. It may even if it isn't saved yet, but only where the disk has nothing that
@@ -374,6 +382,7 @@ priv fn Engine.firm_up(mut e: Engine) -> bool needs { Shelf } {
     if !e.loose { return true }
     try { Shelf.flush()? } catch { std.sys.IoError { .. } => return false }
     e.loose = false
+    e.unflushed = false
     true
 }
 

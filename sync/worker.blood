@@ -118,6 +118,8 @@ pub fn Worker.hear(mut w: Worker, move note: Note, m: Moment) needs { Vault, She
             w.engine.typed = true
             w.look(.Ask, m)
             w.go_on(m)
+            // An inbox that never empties must not keep edits off the disk.
+            if w.is_urgent() && w.save_at == 0 { w.save_at = m.at + REST }
         }
         .Took { base } => {
             if !w.open || base != w.placed { return }
@@ -153,8 +155,7 @@ pub fn Worker.hear(mut w: Worker, move note: Note, m: Moment) needs { Vault, She
         }
         .Leave => {
             // What the window has is in here by now.
-            let saved = w.engine.keep(w.book)
-            if saved { let _ = w.engine.keep_for_good(w.book) }
+            let saved = w.engine.keep_for_good(w.book)
             w.news.push(.Gone { saved })
             w.ends = true
         }
@@ -184,29 +185,33 @@ pub fn Worker.tick(mut w: Worker, m: Moment) needs { Vault, Shelf } {
         // What the disk or the clock had against it may be over.
         if w.problem.step is .Trouble || w.problem.step is .Clock { if !w.open { w.look(.Ask, m) } } else { w.ask(m) }
     }
-    if w.save_at != 0 && w.save_at <= m.at { w.save(m) }
-    if w.flush_at != 0 && w.flush_at <= m.at {
-        w.flush_at = 0
-        if !w.engine.keep_for_good(w.book) && w.saves { w.flush_at = m.at + FLUSH }
-    }
+    if w.save_at != 0 && w.save_at <= m.at || w.flush_at != 0 && w.flush_at <= m.at { w.save(m) }
 }
 
 /// Whether somebody typed something that isn't on the disk yet, and it isn't the disk that is to blame.
 pub fn Worker.is_urgent(w: Worker) -> bool { w.engine.typed && w.save_fails == 0 }
 
+priv fn Worker.plan_flush(mut w: Worker, m: Moment) {
+    if w.engine.unflushed && w.flush_at == 0 { w.flush_at = m.at + FLUSH }
+}
+
 pub fn Worker.save(mut w: Worker, m: Moment) needs { Shelf } {
     w.save_at = 0
     w.save_by = 0
-    if w.ends || !w.engine.is_behind() { return }
-    let works = w.engine.keep(w.book)
+    if w.ends { return }
+    // A request may already have saved the book since the last failure. That counts as recovery too.
+    let flush = w.flush_at != 0 && w.flush_at <= m.at
+    let works = if flush { w.engine.keep_for_good(w.book) } else { w.engine.keep(w.book) }
     if works != w.saves { w.news.push(.Saves { works }) }
     w.saves = works
     if works {
         w.save_fails = 0
-        if w.flush_at == 0 { w.flush_at = m.at + FLUSH }
+        if flush { w.flush_at = 0 }
+        w.plan_flush(m)
     } else {
         w.save_fails += 1
         w.save_at = m.at + std.num.min(250 << std.num.min(w.save_fails, 5), 4000)
+        if flush { w.flush_at = w.save_at }
     }
 }
 
@@ -245,6 +250,7 @@ priv fn Worker.show(mut w: Worker) {
 }
 
 priv fn Worker.after(mut w: Worker, step: Step, m: Moment) needs { Vault, Shelf } {
+    w.plan_flush(m)
     if w.engine.is_behind() && !w.engine.typed && w.save_fails == 0 {
         if w.save_by == 0 { w.save_by = m.at + MOST_REST }
         w.save_at = std.num.min(m.at + REST, w.save_by)
@@ -300,7 +306,9 @@ priv fn Worker.ask(mut w: Worker, m: Moment) needs { Vault, Shelf } {
         return
     }
     if w.problem.step is .Changed { .. } && !w.engine.is_known() { return }
-    match w.engine.ask(w.book) {
+    let next = w.engine.ask(w.book)
+    w.plan_flush(m)
+    match move next {
         .Some(ask) => {
             w.asked = true
             w.seen = w.head
@@ -361,6 +369,11 @@ pub fn run(secret: [u8; 16], book: zonu.Book, inbox: std.sync.Channel<Note>, new
             }
             let now = std.sys.Clock.now() / 1_000_000
             let wait = match w.due() { .Some(at) => if at > now { at - now } else { 0 }, .None => 3_600_000 }
+            if wait == 0 {
+                w.tick(moment())
+                w.pass_on(asks, ears, news)
+                continue
+            }
             let note = inbox.recv_timeout(wait * 1_000_000).ok()
             if move note is .Some(x) { w.hear(move x, moment()) }
             else if std.sync.Channel.is_closed(inbox) { w.hear(.Leave, moment()) }

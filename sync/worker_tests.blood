@@ -264,7 +264,14 @@ test "while nobody has decided what the file is, what somebody types is saved al
             d.edited()
             d.work()
             assert d.worker.is_urgent() && d.ask is .None
-            d.save()
+            settle_down(a.dir)?
+            provide { Folder(a.dir, 0) } { provide { Drive(a.dir) } {
+                d.worker.save(d.moment())
+                assert pictures(a.dir)? == 2
+                d.now += 60_000
+                d.worker.tick(d.moment())
+                assert pictures(a.dir)? == 1
+            } }
             assert (zonu.store.parse(std.sys.Fs.read_text(zonu.store.file(a.dir))?) ?? zonu.Book.new()) == d.book
             // A crash, and the question is still there.
             if choice is .Ask { continue }
@@ -275,6 +282,46 @@ test "while nobody has decided what the file is, what somebody types is saved al
             b.done(mut s)?
             assert b.book.todos[b.ix("0")].note == "outside" && b.book.todos[b.ix("1")].note == "typed"
         }
+    }
+}
+
+test "a save before sending can recover from a disk error, and the following edits still reach the disk" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let d = mac("d", zonu.Book.new())?
+        let _ = d.book.add(todo("first"))
+        d.edited()
+        d.work()
+        provide { Folder(d.dir, 0) } { provide { Fragile(d.dir, 0) } { d.worker.save(d.moment()) } }
+        assert d.worker.news.any({ x => x is .Saves { works: false } })
+        // Joining saves the book before the retry comes due.
+        d.run_on(mut s)?
+        d.now += 1000
+        d.work()
+        assert d.news.any({ x => x is .Saves { works: true } })
+        d.book.todos[0].title = "second"
+        d.edited()
+        d.work()
+        assert d.worker.is_urgent()
+        d.save()
+        assert mac_from(d.dir, d.now)?.book == d.book
+    }
+}
+
+layer NoFlush: Shelf needs { Shelf } {
+    fn flush() fails { std.sys.IoError } { fail std.sys.io_of(5, "flush") }
+    ..
+}
+
+test "quitting reports a failed flush even if the file was written" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let d = mac("d", zonu.Book.new())?
+        let _ = d.book.add(todo("offline"))
+        d.edited()
+        d.work()
+        provide { Folder(d.dir, 0) } { provide { NoFlush } { d.worker.hear(.Leave, d.moment()) } }
+        assert d.worker.news.any({ x => x is .Gone { saved: false } })
+        assert mac_from(d.dir, d.now)?.book == d.book
     }
 }
 
