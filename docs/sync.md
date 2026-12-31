@@ -636,13 +636,19 @@ A start that finds a journal comes to it before any comparison. It looks at the 
 | The file **before** | Nothing was written. The journal is dropped, and the changes are pulled again from the old cursor |
 | **A third one** | Somebody changed it outside Zonu in between. Nothing is applied and nothing is sent. The [question](#not-deleting-everything-by-mistake) comes, as for any change from outside |
 
-With a third file the engine keeps the journal's local numbers as hints: what stands under one of them, with the same kind and
-the same `created`, is what had arrived.
+With a third file the journal's effects are dropped completely. **Send these changes** compares the file with the *old* shadow, the
+one from before the journal. The pull from the old cursor then brings the changes from other devices again, and they merge by the
+usual rules. Only the journal's local numbers are kept, as hints: what stands under one of them, with the same kind and the same
+`created`, is what had arrived.
 
-**The limit:** if such a to-do is missing from the third file, the engine can't tell "never written" from "written, then deleted
-outside". It doesn't count as deleted and comes back with the next pull. So a to-do that arrived in exactly that moment, and was
-then deleted by a Zonu without sync, comes back once. The same is true if the change from outside happens to restore the old
-file byte by byte.
+**The limit:** the engine can't tell "never written" from "written, then undone outside". What somebody set back in exactly that
+window isn't seen as an edit, and the value from the other device wins at the next pull:
+
+- a star that had just arrived and was taken away again is back,
+- a to-do that had just arrived and was deleted again comes back once,
+- the same goes for a whole file restored to its exact old bytes.
+
+The person has to make that change again. The question after a third file therefore adds one line ([wording](#wording)).
 
 The user's own edits need no journal: a difference that is found twice is the same difference. Clock and unsent changes are saved
 before anything is sent.
@@ -732,7 +738,8 @@ At the start it is different: the file may have been changed while nobody was lo
 **Nothing of that difference is sent**, not in a repair or a snapshot either. The engine counts what was added, changed and
 deleted, and waits for one of two answers:
 
-- **Send these changes.** They go to all devices like any others.
+- **Send these changes.** They go to all devices like any others. After a crash they are what differs from the
+  [old shadow](#two-files-and-a-crash).
 - **Join as a new device.** The engine forgets the shadow. What is in the file is kept, everything from the server comes back, and
   nothing is deleted anywhere.
 
@@ -997,6 +1004,7 @@ A proposal, in the style of `core/words.blood`:
 | Restore | This changes your other devices too. What they add later still arrives. | Das ändert auch deine anderen Geräte. Was dort noch dazukommt, trifft trotzdem ein. |
 | Changed while Zonu wasn't looking | Your to-dos were changed outside of Zonu: 3 new, 1 changed, 42 deleted. Should your other devices get that too? | Deine To-dos wurden ausserhalb von Zonu geändert: 3 neu, 1 geändert, 42 gelöscht. Sollen deine anderen Geräte das übernehmen? |
 | The two buttons | Send These Changes · Get Everything Back | Änderungen übernehmen · Alles zurückholen |
+| The same, after a crash | Changes from your other devices were just arriving. Please check afterwards whether everything is as you left it. | Gerade kamen Änderungen von deinen anderen Geräten an. Schau danach bitte nach, ob alles so ist, wie du es gelassen hast. |
 | Lost sync file | Zonu has to compare this Mac with your other devices again. Some to-dos may be there twice, and deleted ones may come back. | Zonu muss diesen Mac neu mit deinen anderen Geräten abgleichen. Einzelne To-dos können doppelt da sein, gelöschte können zurückkommen. |
 | Book full | Syncing isn't complete: there is no room left, and changes are still waiting. Deleting to-dos doesn't help, starting over with a new number does. | Die Synchronisierung ist nicht vollständig: Der Platz ist voll, und Änderungen warten noch. To-dos zu löschen hilft nicht, ein Neuanfang mit neuer Nummer schon. |
 | Service paused | Sync is taking a break. Your to-dos are safe on this Mac, and changes are sent later. | Die Synchronisierung macht Pause. Deine To-dos sind sicher auf diesem Mac, Änderungen werden später gesendet. |
