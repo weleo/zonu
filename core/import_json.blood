@@ -20,23 +20,11 @@ priv fn line_at(all: str, at: u64) -> u64 {
     n
 }
 
-/// The to-dos of another Zonu. Its settings, its Trash and the order of its Today stay behind.
+/// Decode strictly. The repair path is for opening an existing book, never for an import.
 priv fn ours(all: str, root: std.json.DocNode) -> Found fails { Refusal } {
     if root.get("version") is .Some(v) && v.as_u64() != .Some(1) { fail if (v.as_u64() ?? 0) > 1 { Refusal.Newer } else { Refusal.Broken { line: 0 } } }
-    // Mending looks at every list for each list.
-    for part in ["lists", "folders", "tags", "headings"] { if root.get(part) is .Some(x) && x.len() > MOST_LISTS + 1 { fail .Many } }
-    let repaired = false
-    let book = zonu.keep.read(all, mut repaired) catch { e => fail .Broken { line: line_at(all, e.at) } }
-    // A value that had to be left out to read the rest is a reason to look at the file, not to guess.
-    if repaired { fail .Broken { line: 0 } }
-    book.mend()
-    if book.next_id > std.u64.MAX / 2 { fail .Broken { line: 0 } }
-    book.templates.todos.retain { x => x.trashed is .None }
-    book.templates.lists = []
-    book.trash = zonu.Trash {}
-    book.today = []
-    book.more = .None
-    book.prefs_more = .None
+    limits(root)?
+    let book = std.json.decode<zonu.Book>(all) catch { e => fail .Broken { line: line_at(all, e.at) } }
     Found { kind: .Zonu, book: move book }
 }
 
@@ -65,14 +53,25 @@ priv fn parts(n: std.json.DocNode, key: str) -> Option<std.json.DocNode> from { 
     .Some(v)
 }
 
+/// Doc.get takes the last value. Two titles or two sets of items would silently lose the first.
+priv fn unambiguous(n: std.json.DocNode) fails { Refusal } {
+    if !n.is_object() { fail .Broken { line: 0 } }
+    if n.len() > MOST_COLUMNS { fail .Many }
+    let seen = Set.new<str>()
+    let fields = n.fields()
+    while fields.next(n) is .Some(field) {
+        if !seen.insert(field.key_str()) { fail .Broken { line: 0 } }
+    }
+}
+
 /// What kind of thing this is, and what is said about it.
 priv fn thing(n: std.json.DocNode) -> (str, std.json.DocNode) from { n } fails { Refusal } {
-    if !n.is_object() { fail .Broken { line: 0 } }
+    unambiguous(n)?
     // Changing what is there already needs the numbers of another app.
     if (string(n, "operation")? ?? "create") != "create" { fail .Unknown }
     let .Some(kind) = string(n, "type")? else { fail .Unknown }
     let .Some(about) = n.get("attributes") else { fail .Broken { line: 0 } }
-    if !about.is_object() { fail .Broken { line: 0 } }
+    unambiguous(about)?
     (move kind, about)
 }
 
@@ -102,6 +101,15 @@ priv fn things(root: std.json.DocNode, here: Here) -> Found fails { Refusal } {
             _ => {}
         }
     }
+    // To-dos may come after their project. Only now do we know which projects and headings can be closed.
+    let open = Set.new<u64>()
+    for t in f.book.todos {
+        if t.is_done() { continue }
+        open.insert(t.list)
+        if t.heading is .Some(h) { open.insert(h) }
+    }
+    for l in mut f.book.lists { if open.contains(l.id) { l.set_state(.Open) } }
+    for h in mut f.book.headings { if open.contains(h.id) { h.archived = .None } }
     f
 }
 
@@ -117,29 +125,26 @@ priv fn project(mut f: Found, mut names: Names, x: std.json.DocNode, here: Here)
     let state = ending(x, here)?
     let created = instant(string(x, "creation-date")?, here)
 
-    let first = f.book.todos.len()
     let under: Option<u64> = .None
-    let put_away: Vec<(u64, u64)> = []
     if parts(x, "items")? is .Some(items) {
         let it = items.elems()
         while it.next(items) is .Some(n) {
             let (kind, y) = thing(n)?
             match kind {
                 "heading" => {
-                    let h = add_heading(mut f.book, id, string(y, "title")? ?? "")?
+                    let title = string(y, "title")? ?? ""
+                    let h = add_heading(mut f.book, id, title)?
                     under = .Some(h)
-                    if flag(y, "archived")? { put_away.push((h, f.book.headings.len() - 1)) }
+                    // Beside the project, a name refers to the first heading with that name.
+                    let key = "$id/${zonu.share.one_line(title)}"
+                    if !names.headings.contains(key) { names.headings.insert(move key, h) }
+                    if flag(y, "archived")? { f.book.headings[f.book.headings.len() - 1].archived = .Some(here.now.minute) }
                 }
                 "to-do" => todo(mut f, mut names, y, id, under, here)?
                 _ => fail .Unknown
             }
         }
     }
-    // Neither a heading nor a project is finished while something in it is open.
-    for (h, i) in put_away {
-        if !f.book.todos.view_of()[first..f.book.todos.len()].any({ t => t.heading == .Some(h) && !t.is_done() }) { f.book.headings[i].archived = .Some(here.now.minute) }
-    }
-    let open = f.book.todos.view_of()[first..f.book.todos.len()].any({ t => !t.is_done() })
     let last = f.book.lists.len() - 1
     let i = f.book.list_ix(id) ?? last
     let l = f.book.lists[i].clone()
@@ -149,7 +154,7 @@ priv fn project(mut f: Found, mut names: Names, x: std.json.DocNode, here: Here)
     l.due = due
     l.tags = move tags
     l.created = created
-    if !open { l.set_state(state) }
+    l.set_state(state)
     f.book.lists[i] = move l
 }
 
@@ -183,7 +188,10 @@ priv fn labels(mut f: Found, mut names: Names, x: std.json.DocNode) -> Vec<u64> 
         let it = given.elems()
         while it.next(given) is .Some(n) {
             let .Some(s) = n.as_str() else { fail .Broken { line: 0 } }
-            if names.tag(mut f.book, s)? is .Some(id) && !out.contains(id) { out.push(id) }
+            if names.tag(mut f.book, s)? is .Some(id) && !out.contains(id) {
+                if out.len() >= MOST_COLUMNS { fail .Many }
+                out.push(id)
+            }
         }
     }
     out

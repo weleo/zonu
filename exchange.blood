@@ -17,9 +17,10 @@ fn bring(l: zonu.Lang, now: zonu.dates.Now) -> Option<zonu.Msg> needs { std.sys.
     }
     let here = zonu.import.Here { lang: l, now, zones: zonu.import.zones({ minute => (std.sys.Clock.zone_offset(std.time.Timestamp { ns: minute * 60_000_000_000 }) ?? 0) / 60 }) }
     let found: Vec<zonu.import.Found> = []
+    let left = Batch {}
     for p in paths {
         let name = std.path.file_name(p) ?? p
-        match load(p, name, here) {
+        match load(p, name, here, mut left) {
             .Ok(f) => found.push(move f)
             // One that can't be read stops all of them, so that nobody has to find out which ones came.
             .Err(why) => {
@@ -34,17 +35,43 @@ fn bring(l: zonu.Lang, now: zonu.dates.Now) -> Option<zonu.Msg> needs { std.sys.
     .Some(.Exchange { act: .Take { found: move found } })
 }
 
-fn load(path: str, name: str, here: zonu.import.Here) -> Result<zonu.import.Found, str> needs { std.sys.Fs } {
+/// All the files are kept until the person confirms, so the same limits apply to the whole selection.
+@derive(Copy)
+struct Batch {
+    bytes: u64 = zonu.import.MOST_BYTES
+    totals: zonu.import.Totals = zonu.import.Totals {}
+}
+
+fn load(path: str, name: str, here: zonu.import.Here, mut left: Batch) -> Result<zonu.import.Found, str> needs { std.sys.Fs } {
     let l = here.lang
     // Folders, pipes and the like can't be read to an end.
     let stat = std.sys.Fs.stat(path) catch { _ => return .Err(l.import_unopened()) }
     if !(stat.kind is .File) { return .Err(l.import_unopened()) }
     if stat.len > zonu.import.MOST_BYTES { return .Err(l.import_refusal(.Big)) }
-    let bytes = std.sys.Fs.read_regular_bounded(path, zonu.import.MOST_BYTES) catch { _ => return .Err(l.import_unopened()) }
+    if stat.len > left.bytes { return .Err(l.import_refusal(.Many)) }
+    let bytes = std.sys.Fs.read_regular_bounded(path, left.bytes) catch { _ => return .Err(l.import_unopened()) }
+    left.bytes -= bytes.len()
     match try zonu.import.read(name, bytes, here) {
-        .Ok(f) => .Ok(move f)
+        .Ok(f) => if left.totals.include(f.book) { .Ok(move f) } else { .Err(l.import_refusal(.Many)) }
         .Err(why) => .Err(l.import_refusal(why))
     }
+}
+
+/// Neither channel may export over either book. A book can itself be a link to a file outside its folder.
+/// Resolve the folder once so that redirecting a link to it while the file is written cannot redirect the export.
+fn destination(path: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let homes = zonu.store.closed()
+    homes.push(std.path.join(std.sys.home_dir() ?? ".", zonu.Channel.Nightly.folder()))
+    if std.sys.Env.var_non_empty("ZONU_NIGHTLY_HOME") is .Some(dir) { homes.push(dir) }
+    let dir = (try std.sys.Fs.resolve(std.path.parent(path) ?? "/")).ok()?
+    if zonu.store.barred(dir, homes) is .Some(_) || (std.sys.Fs.exists(std.path.join(dir, zonu.nightly.MARK)) ?? true) { return .None }
+    let out = std.path.join(dir, (try std.path.file_name(path)).ok()?)
+    let target = (try std.sys.Fs.resolve(out)).ok()?
+    for home in homes {
+        let book = (try std.sys.Fs.resolve(zonu.store.file(home))).ok()?
+        if zonu.store.same(book, target) ?? true { return .None }
+    }
+    .Some(move out)
 }
 
 /// Writes everything to a file of the person's choice.
@@ -63,15 +90,12 @@ fn write_out(a: zonu.App) -> Option<zonu.Msg> needs { std.sys.Fs, std.sys.Env, s
             return .Some(.Trouble { text: l.export_failed() })
         }
     }
-    let homes = zonu.store.closed()
-    homes.push(zonu.store.folder(a.channel))
-    // A file there could take the place of the saved to-dos.
-    if zonu.store.barred(std.path.parent(path) ?? "/", homes) is .Some(_) {
+    let .Some(to) = destination(path) else {
         zonu.restore.notice(l, l.export_failed(), l.export_inside(a.channel.name()))
         return .None
     }
     let out = if text { zonu.share.whole(l, a.book) } else { std.json.encode(a.book) }
-    match try std.sys.Fs.write_atomic(path, out) {
+    match try std.sys.Fs.write_atomic(to, out) {
         .Ok(_) => .None
         .Err(e) => {
             std.sys.Stdio.eprintln("zonu: can't export: ${e.kind}")

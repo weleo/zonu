@@ -1,0 +1,101 @@
+/// Bound the collections in a Zonu file before decoding and mending it. Mending looks up each entry
+/// of the sidebar in every list, and removes repeated or dangling tags before anyone could count them.
+namespace zonu.import
+
+@derive(Copy)
+pub struct Totals {
+    lists: u64 = 0
+    folders: u64 = 0
+    tags: u64 = 0
+    headings: u64 = 0
+    todos: u64 = 0
+    children: u64 = 0
+}
+
+priv fn size(n: std.json.DocNode, key: str) -> u64 {
+    if n.get(key) is .Some(a) { a.len() } else { 0 }
+}
+
+priv fn tagged(n: std.json.DocNode) fails { Refusal } {
+    if size(n, "tags") > MOST_COLUMNS { fail .Many }
+    if n.get("rule") is .Some(r) && size(r, "on") > 400 { fail .Many }
+}
+
+priv fn Totals.todo(mut c: Totals, t: std.json.DocNode) fails { Refusal } {
+    tagged(t)?
+    c.todos += 1 + size(t, "steps")
+    c.children += size(t, "files") + size(t, "comments")
+    if c.todos > MOST_TODOS || c.children > MOST_TODOS { fail .Many }
+}
+
+/// A book or the contents of a project in the Trash or in a template.
+priv fn Totals.inside(mut c: Totals, n: std.json.DocNode) fails { Refusal } {
+    c.headings += size(n, "headings")
+    if c.headings > MOST_LISTS || c.todos + size(n, "todos") > MOST_TODOS { fail .Many }
+    if n.get("todos") is .Some(ts) {
+        let it = ts.elems()
+        while it.next(ts) is .Some(t) { c.todo(t)? }
+    }
+}
+
+fn limits(root: std.json.DocNode) fails { Refusal } {
+    if size(root, "tags") > MOST_LISTS || size(root, "folders") > MOST_LISTS || size(root, "order") > 2 * MOST_LISTS ||
+        size(root, "today") > MOST_TODOS + MOST_LISTS + 1 || size(root, "calendars") > MOST_TODOS { fail .Many }
+    let c = Totals { lists: size(root, "lists") }
+    if c.lists > MOST_LISTS + 1 { fail .Many }
+    let inbox = false
+    for key in ["lists", "folders"] {
+        if root.get(key) is .Some(xs) {
+            let it = xs.elems()
+            while it.next(xs) is .Some(x) {
+                tagged(x)?
+                if key == "lists" && x.get("id") is .Some(id) && id.as_u64() == .Some(zonu.INBOX) { inbox = true }
+            }
+        }
+    }
+    if !inbox { c.lists += 1 }
+    if c.lists > MOST_LISTS + 1 { fail .Many }
+    c.inside(root)?
+    for key in ["trash", "templates"] {
+        let .Some(group) = root.get(key) else { continue }
+        c.lists += size(group, "lists")
+        if c.lists > MOST_LISTS + 1 || c.todos + size(group, "todos") > MOST_TODOS { fail .Many }
+        if group.get("todos") is .Some(ts) {
+            let it = ts.elems()
+            while it.next(ts) is .Some(x) { if x.get("todo") is .Some(t) { c.todo(t)? } }
+        }
+        if group.get("lists") is .Some(ls) {
+            let it = ls.elems()
+            while it.next(ls) is .Some(x) {
+                if x.get("list") is .Some(l) { tagged(l)? }
+                c.inside(x)?
+            }
+        }
+    }
+}
+
+/// Keep the same budget across the entire selection, including the parts outside active lists.
+pub fn Totals.include(mut c: Totals, b: zonu.Book) -> bool {
+    c.lists += b.lists.len() + b.trash.lists.len() + b.templates.lists.len()
+    if b.list_ix(zonu.INBOX).is_some() { c.lists -= 1 }
+    c.folders += b.folders.len()
+    c.tags += b.tags.len()
+    c.headings += b.headings.len()
+    for t in b.todos { c.add_todo(t) }
+    for x in b.templates.todos { c.add_todo(x.todo) }
+    for x in b.trash.todos { c.add_todo(x.todo) }
+    for x in b.templates.lists { c.add_whole(x.it) }
+    for x in b.trash.lists { c.add_whole(x.it) }
+    c.lists <= MOST_LISTS && c.folders <= MOST_LISTS && c.tags <= MOST_LISTS && c.headings <= MOST_LISTS &&
+        c.todos <= MOST_TODOS && c.children <= MOST_TODOS
+}
+
+priv fn Totals.add_todo(mut c: Totals, t: zonu.Todo) {
+    c.todos += 1 + t.steps.len()
+    c.children += t.comments.len() + t.files.len()
+}
+
+priv fn Totals.add_whole(mut c: Totals, w: zonu.Whole) {
+    c.headings += w.headings.len()
+    for t in w.todos { c.add_todo(t) }
+}

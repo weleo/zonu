@@ -46,7 +46,12 @@ pub struct Found {
     pub unused: Vec<str> = []
 }
 
-pub fn Found.todos(f: Found) -> u64 { f.book.todos.len() + f.book.templates.todos.len() }
+pub fn Found.todos(f: Found) -> u64 {
+    let n = f.book.todos.len() + f.book.templates.todos.len() + f.book.trash.todos.len()
+    for x in f.book.trash.lists { n += x.it.todos.len() }
+    for x in f.book.templates.lists { n += x.it.todos.len() }
+    n
+}
 
 /// How a reader sees the world.
 pub struct Here {
@@ -197,6 +202,7 @@ priv fn number(s: str, most: u64) -> Option<i64> {
 }
 
 pub fn date(s: str) -> Option<i64> {
+    if s.len() > 10 { return .None }
     let (y, m, d) = if s.contains(".") {
         let p = s.split(".")
         if p.len() != 3 || p[2].len() != 4 { return .None }
@@ -215,6 +221,7 @@ priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 /// Minutes since midnight in "14:30", "14:30:00", "9PM" or "9:30 pm".
 pub fn time(words: str) -> Option<i64> {
+    if words.len() > 32 { return .None }
     let s = std.text.lower(words)
     let late: Option<bool> = if s.ends_with("am") { .Some(false) } else if s.ends_with("pm") { .Some(true) } else { .None }
     if late is .Some(_) { s = s[0..s.len() - 2].trim() }
@@ -312,13 +319,16 @@ pub fn add_heading(mut b: zonu.Book, list: u64, title: str) -> u64 fails { Refus
     id
 }
 
-/// Puts the tags called `given` on a to-do.
-pub fn Names.tagged(mut n: Names, mut b: zonu.Book, mut t: zonu.Todo, given: Vec<str>) fails { Refusal } {
-    for name in given {
-        if n.tag(mut b, name)? is .Some(id) && !t.tags.contains(id) {
+/// Read one name at a time. A cell full of separators needs no extra space.
+pub fn Names.tagged(mut n: Names, mut b: zonu.Book, mut t: zonu.Todo, given: str, by: str) fails { Refusal } {
+    let start: u64 = 0
+    while start < given.len() {
+        let end = given.find_from(by, start) ?? given.len()
+        if end > start && n.tag(mut b, given[start..end])? is .Some(id) && !t.tags.contains(id) {
             if t.tags.len() >= MOST_COLUMNS { fail .Many }
             t.tags.push(id)
         }
+        start = end + by.len()
     }
 }
 
@@ -334,17 +344,14 @@ pub fn add(mut b: zonu.Book, move t: zonu.Todo) -> u64 fails { Refusal } {
 
 /// Puts everything a file said within the limits that the app keeps to.
 fn finish(mut f: Found, here: Here) fails { Refusal } {
-    let size = f.book.lists.len() > MOST_LISTS + 1 || f.book.folders.len() > MOST_LISTS || f.book.tags.len() > MOST_LISTS || f.book.headings.len() > MOST_LISTS
-    let n = f.todos()
-    for t in f.book.todos { n += t.steps.len() }
-    for x in f.book.templates.todos { n += x.todo.steps.len() }
-    if size || n > MOST_TODOS { fail .Many }
+    let totals = Totals {}
+    if !totals.include(f.book) { fail .Many }
     f.book.mend()
     if f.book.next_id > std.u64.MAX / 2 { fail .Broken { line: 0 } }
 
     // There is no other place to keep the rest of such a name.
     let long = zonu.share.LONGEST_LINE
-    if f.book.tags.any({ x => x.name.len() > long }) || f.book.folders.any({ x => x.name.len() > long }) || f.book.headings.any({ x => x.title.len() > long }) { fail .Many }
+    if f.book.tags.any({ x => x.name.len() > long }) || f.book.folders.any({ x => x.name.len() > long }) { fail .Many }
 
     let l = here.lang
     let minute = here.now.minute
@@ -352,31 +359,53 @@ fn finish(mut f: Found, here: Here) fails { Refusal } {
     f.book.tags.retain { t => !t.name.is_empty() }
     for x in mut f.book.folders {
         x.name = named(l, x.name)
-        x.open = true
         x.more = .None
     }
     let doubt: u64 = 0
     let cut: u64 = 0
-    for x in mut f.book.headings {
-        x.title = named(l, x.title)
-        if x.archived is .Some(at) { x.archived = .Some(past(at, minute)) }
-        x.more = .None
-    }
+    for h in mut f.book.headings { h.tidy(l, minute)? }
     for x in mut f.book.lists { x.tidy(l, minute, mut doubt, mut cut) }
-    for t in mut f.book.todos {
-        t.tidy(l, minute, mut doubt, mut cut)
-        if t.due is .None { t.once() }
-    }
+    for t in mut f.book.todos { t.tidy(l, minute, mut doubt, mut cut) }
     for x in mut f.book.templates.todos {
         x.todo.tidy(l, minute, mut doubt, mut cut)
         x.next = checked(x.next, mut doubt)
+        if x.trashed is .Some(at) { x.trashed = .Some(past(at, minute)) }
+        x.more = .None
+    }
+    for x in mut f.book.templates.lists {
+        x.it.tidy(l, minute, mut doubt, mut cut)?
+        x.next = checked(x.next, mut doubt)
+        if x.trashed is .Some(at) { x.trashed = .Some(past(at, minute)) }
+        x.more = .None
+    }
+    for x in mut f.book.trash.todos {
+        x.todo.tidy(l, minute, mut doubt, mut cut)
+        x.at = past(x.at, minute)
+        x.more = .None
+    }
+    for x in mut f.book.trash.lists {
+        x.it.tidy(l, minute, mut doubt, mut cut)?
+        x.at = past(x.at, minute)
         x.more = .None
     }
     f.unread += doubt
     f.cut += cut
     // Tags that are gone, and everything else that named what isn't there.
     f.book.mend()
-    if f.todos() == 0 && f.book.lists.len() < 2 && f.book.folders.is_empty() { fail .Empty }
+    if f.todos() == 0 && totals.lists == 0 && f.book.folders.is_empty() && f.book.tags.is_empty() && f.book.headings.is_empty() { fail .Empty }
+}
+
+priv fn zonu.Heading.tidy(mut h: zonu.Heading, l: zonu.Lang, minute: i64) fails { Refusal } {
+    if h.title.len() > zonu.share.LONGEST_LINE { fail .Many }
+    h.title = named(l, h.title)
+    if h.archived is .Some(at) { h.archived = .Some(past(at, minute)) }
+    h.more = .None
+}
+
+priv fn zonu.Whole.tidy(mut w: zonu.Whole, l: zonu.Lang, minute: i64, mut doubt: u64, mut cut: u64) fails { Refusal } {
+    w.list.tidy(l, minute, mut doubt, mut cut)
+    for h in mut w.headings { h.tidy(l, minute)? }
+    for t in mut w.todos { t.tidy(l, minute, mut doubt, mut cut) }
 }
 
 priv fn named(l: zonu.Lang, s: str) -> str {
@@ -469,8 +498,6 @@ priv fn zonu.List.tidy(mut x: zonu.List, l: zonu.Lang, minute: i64, mut doubt: u
     if x.created is .Some(at) { x.created = .Some(past(at, minute)) }
     if x.changed is .Some(at) { x.changed = .Some(past(at, minute)) }
     if x.done_at is .Some(at) { x.done_at = .Some(past(at, minute)) }
-    // Templates of projects don't come along, so what they were for a project is lost anyway.
-    x.template = .None
     x.repeat = checked_repeat(x.repeat, mut doubt)
     x.rule = if x.repeat is .Some(_) { checked_rule(std.mem.replace(mut x.rule, .None), mut doubt) } else { .None }
 }
@@ -529,17 +556,25 @@ priv fn zonu.Todo.tidy(mut t: zonu.Todo, l: zonu.Lang, minute: i64, mut doubt: u
 
 // ---- Adding it to the book ----
 
-/// Adds everything in `f` and returns what takes it out again. Nothing that is in `b` changes, except that a tag with
+/// Adds everything in `found` and returns what takes it out again. Nothing that is in `b` changes, except that a tag with
 /// the same name is used and not made twice.
-pub fn merge(mut b: zonu.Book, move f: Found) -> zonu.Removed {
-    let new = f.book
+pub fn merge(mut b: zonu.Book, move found: Vec<Found>) -> zonu.Removed {
+    let from = b.next_id
+    for f in move found { append(mut b, move f) }
+    b.mend()
+    zonu.Removed { label: "", import_from: from, import_to: b.next_id }
+}
+
+/// For a group of files, mend the combined sidebar and tag tree once at the end.
+priv fn append(mut b: zonu.Book, move f: Found) {
+    let Found { book: new, .. } = move f
     let from = b.next_id
     let tags = Map.new<u64, u64>()
     let known = Map.new<str, u64>()
-    let keys: Vec<str> = []
+    let keys = Set.new<str>()
     for t in b.tags {
         known.insert(std.text.lower(t.name), t.id)
-        keys.push(t.key.clone())
+        keys.insert(t.key.clone())
     }
     let fresh_tags: Vec<zonu.Tag> = []
     for t in new.tags {
@@ -549,89 +584,115 @@ pub fn merge(mut b: zonu.Book, move f: Found) -> zonu.Removed {
             id = b.fresh_id()
             known.insert(move name, id)
             let key = if keys.contains(t.key) { "" } else { t.key.clone() }
-            if !key.is_empty() { keys.push(key.clone()) }
+            if !key.is_empty() { keys.insert(key.clone()) }
             fresh_tags.push(zonu.Tag { id, name: t.name.clone(), key: move key, parent: t.parent })
         }
         tags.insert(t.id, id)
     }
     for t in mut fresh_tags { if t.parent is .Some(p) { t.parent = tags.lookup(p) } }
 
-    let folders = Map.new<u64, u64>()
-    let lists = Map.new<u64, u64>()
-    let at = Map.new<u64, u64>()
-    for i in 0..new.lists.len() { at.insert(new.lists[i].id, i) }
-    lists.insert(zonu.INBOX, zonu.INBOX)
-    let sidebar: Vec<u64> = []
-    let fresh_lists: Vec<zonu.List> = []
-    // From top to bottom, as they stood where they come from.
-    for line in new.lines() {
-        let id = b.fresh_id()
-        if line.is_folder {
-            let .Some(i) = new.folder_ix(line.id) else { continue }
-            folders.insert(line.id, id)
-            sidebar.push(id)
-            b.folders.push(zonu.Folder { id, tags: renumbered(new.folders[i].tags, tags), ..new.folders[i].clone() })
-            continue
-        }
-        let .Some(i) = at.lookup(line.id) else { continue }
-        lists.insert(line.id, id)
-        if line.folder == 0 { sidebar.push(id) }
-        let l = new.lists[i].clone()
-        l.id = id
-        l.folder = folders.lookup(l.folder) ?? 0
-        l.tags = renumbered(l.tags, tags)
-        fresh_lists.push(move l)
+    // Mending gave each object a distinct number. Reserve its new one before following any
+    // links: a live copy can name a trashed template and a deleted to-do can name a deleted list.
+    let to = Numbers { tags: move tags }
+    to.lists.insert(zonu.INBOX, zonu.INBOX)
+    for x in new.folders { to.folders.insert(x.id, b.fresh_id()) }
+    let loose = b.lists.find_index({ x => x.folder == 0 && x.loose.is_some() })
+    for x in new.lists {
+        if x.id == zonu.INBOX { continue }
+        if x.folder == 0 && x.loose.is_some() && loose is .Some(i) {
+            to.lists.insert(x.id, b.lists[i].id)
+        } else { to.lists.insert(x.id, b.fresh_id()) }
     }
-    let order = b.top()
-    Vec.append_move(mut b.lists, move fresh_lists)
-    Vec.append_move(mut order, move sidebar)
-    b.order = move order
-    Vec.append_move(mut b.tags, move fresh_tags)
+    for h in new.headings { to.headings.insert(h.id, b.fresh_id()) }
+    for t in new.todos { to.todos.insert(t.id, b.fresh_id()) }
+    for x in new.templates.todos { to.templates.insert(x.todo.id, b.fresh_id()) }
+    for x in new.trash.todos { to.todos.insert(x.todo.id, b.fresh_id()) }
+    for x in new.templates.lists { to.reserve(mut b, x.it, true) }
+    for x in new.trash.lists { to.reserve(mut b, x.it, false) }
 
-    let headings = Map.new<u64, u64>()
-    for h in new.headings {
-        let .Some(list) = lists.lookup(h.list) else { continue }
-        let id = b.fresh_id()
-        headings.insert(h.id, id)
-        b.headings.push(zonu.Heading { id, list, ..h.clone() })
+    for id in new.order {
+        let n = to.folders.lookup(id) ?? (to.lists.lookup(id) ?? 0)
+        if n >= from { b.order.push(n) }
     }
-    let to = Numbers { lists: move lists, headings: move headings, tags: move tags, templates: Map.new<u64, u64>(), todos: Map.new<u64, u64>() }
-    for x in new.templates.todos {
-        if x.trashed is .Some(_) { continue }
-        let t = x.todo.clone()
-        to.templates.insert(t.id, b.next_id)
-        b.number(mut t, to)
-        b.templates.todos.push(zonu.TodoTemplate { next: x.next, todo: move t })
+    for id in new.today {
+        let n = to.todos.lookup(id) ?? (to.lists.lookup(id) ?? 0)
+        if n >= from { b.today.push(n) }
     }
-    let count = new.todos.len()
-    let first = b.next_id
-    for i in 0..count { to.todos.insert(new.todos[i].id, first + i) }
-    b.next_id += count
-    let fresh = Vec.with_capacity<zonu.Todo>(count)
-    for i in 0..count {
-        let t = new.todos[i].clone()
-        b.number(mut t, to)
-        t.id = first + i
-        fresh.push(move t)
+    b.tags.append_move(move fresh_tags)
+    for x in move new.folders {
+        x.id = to.folders.lookup(x.id) ?? 0
+        x.tags = renumbered(x.tags, to.tags)
+        b.folders.push(move x)
     }
+    for x in move new.lists {
+        to.project(mut x)
+        if x.id >= from { b.lists.push(move x) }
+    }
+    for h in move new.headings {
+        to.heading(mut h)
+        b.headings.push(move h)
+    }
+    for x in move new.templates.todos {
+        b.number(mut x.todo, to, true)
+        b.templates.todos.push(move x)
+    }
+    for x in move new.templates.lists {
+        b.number_whole(mut x.it, to)
+        b.templates.lists.push(move x)
+    }
+    for x in move new.trash.todos {
+        b.number(mut x.todo, to, false)
+        b.trash.todos.push(move x)
+    }
+    for x in move new.trash.lists {
+        b.number_whole(mut x.it, to)
+        b.trash.lists.push(move x)
+    }
+    let fresh = std.mem.take(mut new.todos)
+    for t in mut fresh { b.number(mut t, to, false) }
     if b.prefs.add_on_top {
         Vec.append_move(mut fresh, move std.mem.take(mut b.todos))
         b.todos = move fresh
     } else {
         Vec.append_move(mut b.todos, move fresh)
     }
-    // Two tags of one name that are one now may stand under themselves.
-    b.mend()
-    zonu.Removed { label: "", import_from: from, import_to: b.next_id }
 }
 
 /// What the numbers in a file became.
 priv struct Numbers {
-    lists: Map<u64, u64>
-    headings: Map<u64, u64>
+    lists: Map<u64, u64> = Map.new<u64, u64>()
+    folders: Map<u64, u64> = Map.new<u64, u64>()
+    headings: Map<u64, u64> = Map.new<u64, u64>()
     tags: Map<u64, u64>
-    templates: Map<u64, u64>
-    todos: Map<u64, u64>
+    templates: Map<u64, u64> = Map.new<u64, u64>()
+    projects: Map<u64, u64> = Map.new<u64, u64>()
+    todos: Map<u64, u64> = Map.new<u64, u64>()
+}
+
+priv fn Numbers.reserve(mut to: Numbers, mut b: zonu.Book, w: zonu.Whole, template: bool) {
+    let id = b.fresh_id()
+    to.lists.insert(w.list.id, id)
+    if template { to.projects.insert(w.list.id, id) }
+    for h in w.headings { to.headings.insert(h.id, b.fresh_id()) }
+    for t in w.todos { to.todos.insert(t.id, b.fresh_id()) }
+}
+
+priv fn Numbers.project(to: Numbers, mut l: zonu.List) {
+    l.id = to.lists.lookup(l.id) ?? 0
+    l.folder = to.folders.lookup(l.folder) ?? 0
+    l.tags = renumbered(l.tags, to.tags)
+    if l.template is .Some(id) { l.template = to.projects.lookup(id) }
+}
+
+priv fn Numbers.heading(to: Numbers, mut h: zonu.Heading) {
+    h.id = to.headings.lookup(h.id) ?? 0
+    h.list = to.lists.lookup(h.list) ?? zonu.INBOX
+}
+
+priv fn zonu.Book.number_whole(mut b: zonu.Book, mut w: zonu.Whole, to: Numbers) {
+    to.project(mut w.list)
+    for h in mut w.headings { to.heading(mut h) }
+    for t in mut w.todos { b.number(mut t, to, false) }
 }
 
 priv fn renumbered(ids: [u64], to: Map<u64, u64>) -> Vec<u64> {
@@ -641,10 +702,10 @@ priv fn renumbered(ids: [u64], to: Map<u64, u64>) -> Vec<u64> {
 }
 
 /// Gives a to-do from a file numbers of this book, and links it to what came with it.
-priv fn zonu.Book.number(mut b: zonu.Book, mut t: zonu.Todo, to: Numbers) {
+priv fn zonu.Book.number(mut b: zonu.Book, mut t: zonu.Todo, to: Numbers, template: bool) {
     let as_made = t.is_as_made()
-    t.id = b.fresh_id()
-    t.list = to.lists.lookup(t.list) ?? zonu.INBOX
+    t.id = if template { to.templates.lookup(t.id) ?? 0 } else { to.todos.lookup(t.id) ?? 0 }
+    t.list = to.lists.lookup(t.list) ?? 0
     if t.heading is .Some(h) { t.heading = to.headings.lookup(h) }
     if t.template is .Some(x) { t.template = to.templates.lookup(x) }
     t.next = to.todos.lookup(t.next) ?? 0
@@ -661,6 +722,9 @@ pub fn take_back(mut b: zonu.Book, from: u64, to: u64) {
     if from >= to { return }
     b.todos.retain { t => !came(t.id, from, to) }
     b.templates.todos.retain { x => !came(x.todo.id, from, to) }
+    b.templates.lists.retain { x => !came(x.it.list.id, from, to) }
+    b.trash.todos.retain { x => !came(x.todo.id, from, to) }
+    b.trash.lists.retain { x => !came(x.it.list.id, from, to) }
     b.lists.retain { l => !came(l.id, from, to) }
     b.folders.retain { f => !came(f.id, from, to) }
     b.headings.retain { h => !came(h.id, from, to) }
