@@ -1,0 +1,167 @@
+/// Projects and areas: finishing a project with what is in it, and deleting an area. A project is a list that is neither the Inbox nor loose. An area is a folder.
+namespace zonu
+
+/// Why something isn't done: a part of it would get lost. `title` is what stands in the way.
+@derive(Eq, Show)
+pub enum Snag {
+    /// It repeats, or gives copies of itself.
+    Repeats { title: str }
+    /// It belongs to a series, as the one before or after another.
+    Series { title: str }
+    /// A star, files or comments, which a project can't have.
+    Holds { title: str }
+    /// Something that a later Zonu wrote and that would have no place.
+    Extra { title: str }
+    /// It isn't there any more, or isn't open.
+    Gone
+}
+
+pub fn List.is_project(l: zonu.List) -> bool { l.id != INBOX && l.loose.is_none() }
+
+// ---- Finishing ----
+
+/// How many open to-dos are in the open projects among `ids`, hidden and later ones as well. With any the person decides
+/// what becomes of them. While something in there repeats it can't be finished: its series would end without a word,
+/// or go on in a finished project.
+pub fn Book.before_finish(b: zonu.Book, ids: [u64]) -> u64 fails { zonu.Snag } {
+    let these = Set.new<u64>()
+    for l in b.lists {
+        if !l.is_project() || l.done_at.is_some() || !ids.any({ id => id == l.id }) { continue }
+        if l.repeat.is_some() || l.rule.is_some() { fail .Repeats { title: l.name.clone() } }
+        these.insert(l.id)
+    }
+    if these.len() == 0 { fail .Gone }
+    for x in b.templates.todos { if x.trashed.is_none() && these.contains(x.todo.list) { fail .Repeats { title: x.todo.title.clone() } } }
+    let open: u64 = 0
+    for t in b.todos {
+        if t.is_done() || !these.contains(t.list) { continue }
+        if t.repeat.is_some() || t.rule.is_some() { fail .Repeats { title: t.title.clone() } }
+        open += 1
+    }
+    open
+}
+
+/// Finishes the open projects among `ids` and what is still open in them. What was finished before stays as it was.
+/// `open` is the number the person was told. If it is another one by now, nothing happens and it has to be asked again.
+/// Returns that number.
+pub fn Book.finish_projects(mut b: zonu.Book, ids: [u64], to: zonu.State, inside: zonu.State, open: u64) -> u64 fails { zonu.Snag } {
+    let now = b.before_finish(ids)?
+    if now != open { return now }
+    let these = Set.new<u64>()
+    for l in mut b.lists {
+        if !l.is_project() || l.done_at.is_some() || !ids.any({ id => id == l.id }) { continue }
+        l.set_state(to)
+        these.insert(l.id)
+    }
+    for t in mut b.todos {
+        if t.is_done() || !these.contains(t.list) { continue }
+        t.set_state(inside)
+        t.fresh = .None
+    }
+    now
+}
+
+/// Opens finished projects again. What is in them stays finished. Returns how many there were.
+pub fn Book.reopen_projects(mut b: zonu.Book, ids: [u64]) -> u64 {
+    let n: u64 = 0
+    for l in mut b.lists {
+        if !l.is_project() || l.done_at.is_none() || !ids.any({ id => id == l.id }) { continue }
+        l.set_state(.Open)
+        n += 1
+    }
+    n
+}
+
+// ---- Deleting an area ----
+
+/// What goes into the Trash with an area.
+@derive(Copy, Eq, Show)
+pub struct AreaCount { pub projects: u64 = 0, pub todos: u64 = 0 }
+
+/// Counts the open projects of an area and the open to-dos directly in it. There is no area in the Trash, so whatever
+/// only the area has must not get lost.
+pub fn Book.before_area_delete(b: zonu.Book, id: u64) -> zonu.AreaCount fails { zonu.Snag } {
+    let .Some(at) = b.folder_ix(id) else { fail .Gone }
+    if b.folders[at].more.is_some() { fail .Extra { title: b.folders[at].name.clone() } }
+    let own = b.loose_id(id) ?? 0
+    let going = Set.new<u64>()
+    let out = AreaCount {}
+    for l in b.lists {
+        if l.folder != id || l.id == INBOX { continue }
+        if l.id == own { if !l.is_plain_loose() { fail .Extra { title: b.folders[at].name.clone() } } }
+        else if l.done_at.is_none() { out.projects += 1 }
+        else { continue }
+        going.insert(l.id)
+    }
+    // A template gives copies to its list or its area, so it can't be left without.
+    for x in b.templates.todos { if x.trashed.is_none() && going.contains(x.todo.list) { fail .Repeats { title: x.todo.title.clone() } } }
+    for x in b.templates.lists { if x.trashed.is_none() && x.it.list.folder == id { fail .Repeats { title: x.it.list.name.clone() } } }
+    if own != 0 { for t in b.todos { if t.list == own && !t.is_done() { out.todos += 1 } } }
+    out
+}
+
+/// Deletes an area. Its open projects and the open to-dos directly in it go into the Trash. What is finished stays: the
+/// projects outside any area, single to-dos in no project, so that the Logbook keeps them.
+pub fn Book.delete_area(mut b: zonu.Book, id: u64, minute: i64, lang: zonu.Lang) -> zonu.AreaCount fails { zonu.Snag } {
+    let out = b.before_area_delete(id)?
+    let own = b.loose_id(id) ?? 0
+    let projects = [l.id for l in b.lists if l.folder == id && l.is_project() && l.done_at.is_none()]
+    let leaving = zonu.set_of(projects)
+    if own != 0 { leaving.insert(own) }
+    let history = b.todos.any({ t => t.is_done() && leaving.contains(t.list) }) ||
+        own != 0 && (b.headings.any({ h => h.list == own }) || b.templates.todos.any({ x => x.todo.list == own }))
+    if history {
+        let to = b.loose_list(0, lang)
+        for t in mut b.todos {
+            if !t.is_done() || !leaving.contains(t.list) { continue }
+            t.rehome(to)
+            t.heading = .None
+        }
+        for h in mut b.headings { if h.list == own { h.list = to } }
+        for x in mut b.templates.todos { if x.todo.list == own { x.todo.rehome(to) } }
+    }
+    let going = projects.clone()
+    if own != 0 { for t in b.todos { if t.list == own { going.push(t.id) } } }
+    b.into_trash(going, minute)
+    if own != 0 {
+        b.lists.retain { l => l.id != own }
+        for x in mut b.trash.todos { if x.todo.list == own { x.todo.list = 0; x.todo.heading = .None } }
+    }
+    // The finished ones stand where the area stood.
+    let order: Vec<u64> = []
+    for x in b.top(true) { if x == id { for l in b.inside(id) { order.push(l) } } else { order.push(x) } }
+    for l in mut b.lists { if l.folder == id { l.folder = 0 } }
+    for x in mut b.trash.lists { if x.it.list.folder == id { x.it.list.folder = 0 } }
+    for x in mut b.templates.lists { if x.it.list.folder == id { x.it.list.folder = 0 } }
+    b.folders.retain { f => f.id != id }
+    b.order = move order
+    b.settle()
+    out
+}
+
+/// Whether nothing but its name would get lost with it.
+priv fn List.is_plain_loose(l: zonu.List) -> bool {
+    l == (zonu.List { id: l.id, name: l.name.clone(), folder: l.folder, loose: .Some(.Yes) })
+}
+
+/// Moves projects with everything in them, and to-dos, into the Trash. To become `Book.trash_all` of 08.
+priv fn Book.into_trash(mut b: zonu.Book, ids: [u64], minute: i64) {
+    let these = zonu.set_of(ids)
+    let wholes: Vec<zonu.TrashedList> = []
+    let at = Map.new<u64, u64>()
+    for l in move std.mem.take(mut b.lists) {
+        if !these.contains(l.id) { b.lists.push(move l); continue }
+        at.insert(l.id, wholes.len())
+        wholes.push(zonu.TrashedList { at: minute, it: zonu.Whole { list: move l } })
+    }
+    for h in move std.mem.take(mut b.headings) {
+        if at.lookup(h.list) is .Some(i) { wholes[i].it.headings.push(move h) } else { b.headings.push(move h) }
+    }
+    for t in move std.mem.take(mut b.todos) {
+        if at.lookup(t.list) is .Some(i) { these.insert(t.id); wholes[i].it.todos.push(move t) }
+        else if these.contains(t.id) { b.trash.todos.push(zonu.TrashedTodo { at: minute, todo: move t }) }
+        else { b.todos.push(move t) }
+    }
+    b.trash.lists.append_move(move wholes)
+    b.today.retain { id => !these.contains(id) }
+}
