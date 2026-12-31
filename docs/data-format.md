@@ -44,7 +44,7 @@ Written without line breaks; shown here with some, and with one to-do:
 | `order` | The sidebar from top to bottom: folders, and lists in none of them |
 | `prefs` | The settings. Shortened above |
 
-`prefs.scene` stores a stable wallpaper ID. Moving a tile in the picker leaves this number unchanged.
+`prefs.scene` stores a stable wallpaper ID. Dusk is 14. Moving a tile in the picker leaves this number unchanged.
 Missing or unknown IDs and retired choices such as Fernsehturm (0) and Workbench (5) open on Night lake (3).
 
 In a to-do:
