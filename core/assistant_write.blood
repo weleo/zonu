@@ -278,6 +278,13 @@ priv fn move_items(a: zonu.App, n: std.json.DocNode, lang: zonu.Lang) -> Change 
     many(move applied, these, true)
 }
 
+/// Whether the edit, or one inside of it, touches what is refused for a series everywhere else: its dates, place and state.
+/// A copy would begin a second series.
+priv fn breaks(b: zonu.Book, e: zonu.command.Edit) -> bool {
+    let touches = e.duplicate || e.created.is_some() || e.deadline.is_some() || e.completed.is_some() || e.finished.is_some() || !(e.parent is .Same)
+    e.id != 0 && touches && repeats(b, if e.project { "project" } else { "todo" }, e.id) || e.children.any({ x => breaks(b, x) })
+}
+
 /// The JSON command of the link scheme, with the same checks (docs/url-scheme.md).
 priv fn batch(a: zonu.App, n: std.json.DocNode, local: std.time.Timestamp -> i64, lang: zonu.Lang) -> Change fails { Fault } {
     expect(n, ["items"])?
@@ -290,23 +297,21 @@ priv fn batch(a: zonu.App, n: std.json.DocNode, local: std.time.Timestamp -> i64
     let .Some(cmd) = zonu.command.parse(move input, a.now(), local, lang) else { fail bad("items") }
     let moves = false
     if cmd is .Write { edits, .. } {
-        for e in edits {
-            // Copying a project would also copy templates and reminders. The tool offers creates and updates only.
-            if e.duplicate { fail Fault { code: .Refused, at: "items" } }
-            if e.id == 0 { continue }
-            let moving = !(e.parent is .Same)
-            moves = moves || moving
-            if (moving || e.deadline.is_some() || e.completed.is_some() || e.created.is_some() || e.finished.is_some()) &&
-                repeats(a.book, if e.project { "project" } else { "todo" }, e.id) { fail Fault { code: .Repeats, at: "items" } }
-            // The shared command clears When on the way into the Inbox.
-            if moving && !e.project && a.book.todo_ix(e.id) is .Some(i) {
-                let t = a.book.todos[i]
-                if t.list != zonu.INBOX && zonu.command.resolve(a.book, e.parent, false, t.list) == .Some(zonu.INBOX) &&
-                    (t.dates().start_time().is_some() || a.put_off.any({ p => p.id == t.id })) { fail Fault { code: .Reminder, at: "items" } }
-            }
-        }
+        if edits.any({ e => breaks(a.book, e) }) { fail Fault { code: .Repeats, at: "items" } }
+        // Copying a project would also copy templates and reminders. The tool offers creates and updates only.
+        if edits.any({ e => e.duplicate }) { fail Fault { code: .Refused, at: "items" } }
+        moves = edits.any({ e => e.id != 0 && !(e.parent is .Same) })
     }
     let .Some(applied) = zonu.command.apply(a.book, cmd, a.minute) else { fail Fault { code: .Refused, at: "items" } }
+    // Leaving for the Inbox takes the start away, and with it a reminder of that day.
+    if moves && applied.book is .Some(next) {
+        for id in applied.result.ids {
+            let .Some(j) = a.book.todo_ix(id) else { continue }
+            let t = a.book.todos[j]
+            if t.when.is_none() || t.remind.is_none() && !a.put_off.any({ p => p.id == id }) { continue }
+            if next.todo_ix(id) is .Some(i) && next.todos[i].when.is_none() { fail Fault { code: .Reminder, at: "items" } }
+        }
+    }
     let ids = applied.result.ids.clone()
     many(move applied, ids, moves)
 }
