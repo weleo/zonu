@@ -5,7 +5,7 @@ namespace zonu.quick_view_tests
 fn live(mut w: ui.Scene<zonu.Msg>, mut a: zonu.App, mut p: zonu.pen.Pen) {
     let last = ui.NO_KEY
     for _ in 0..4 {
-        p.track(mut a.entry.pen, mut a.entry.writing, zonu.entry_paper(), zonu.entry_body(), mut w)
+        p.track(mut a.entry.pen, mut a.entry.writing, zonu.entry_paper(), (zonu.entry_body(), 0.0), mut w)
         zonu.quick_view.follow(mut a, mut w, mut last)
         settle(mut w, mut a)
     }
@@ -51,13 +51,13 @@ test "leaving keeps the whole draft, and Escape throws it away after what is unf
     let cmds = ui.Cmds.new<zonu.Msg>()
     write(mut w, mut a, "Half a")
     a.update(.Bar { act: .Entry { act: .Note { act: .Type { text: "thought" } } } }, mut cmds)
-    a.update(.Bar { act: .Entry { act: .When { to: .Some(.Someday) } } }, mut cmds)
+    a.update(.Bar { act: .Entry { act: .Date { change: .Start { to: .Some(.Someday) } } } }, mut cmds)
     a.update(.Bar { act: .Call }, mut cmds)
     assert a.bar.up is .None && a.entry.note == "thought" && a.entry.when is .Some(.Someday)
     a.update(.Bar { act: .Show { spot: zonu.BarSpot { x: 0.0, top: 700.0, wide: WIDE } } }, mut cmds)
     settle(mut w, mut a)
     hold(mut w, mut a, .Char { ch: 's' }, ui.Mods { cmd: true })
-    assert a.bar.drop is .When && a.bar.at == 8
+    assert a.bar.drop is .When && a.bar.at == 3
     press(mut w, mut a, .Escape)
     assert a.bar.drop is .None && a.entry.note == "thought"
     // Searching hides the draft, and leaving the search leaves it alone.
@@ -118,6 +118,10 @@ test "a long draft never outgrows the screen, and near its lower edge the bar gr
     assert a.entry.tall > 1000.0 && a.bar_height() <= 500.0
     let (_, y) = a.bar_origin(spot)
     assert y == 40.0 && y + a.bar_height() <= 540.0
+    // The same with the largest text.
+    a.book.prefs.text_size = zonu.TEXT_LARGEST
+    let (_, low) = a.bar_origin(spot)
+    assert low == 40.0 && a.bar_height() * a.scale() <= 500.0
 }
 
 test "a multiline paste replaces only the selection and keeps a checked step and the text after it" {
@@ -145,4 +149,273 @@ test "a multiline paste replaces only the selection and keeps a checked step and
     let saved = a.book.todos[3]
     assert saved.title == "aTitle!b" && saved.note == "Notes"
     assert [s.title.clone() for s in saved.steps] == ["aFirst", "Lastb"] && saved.steps[1].done
+}
+
+test "the panel takes a moment to a new height with what is in it, and none for a search or with less motion" {
+    let (a, w) = called()
+    let ms: u64 = 1_000_000
+    let low = zonu.look.BAR_H + zonu.look.BAR_FOOT
+    assert !a.bar_grow(1000 * ms) && a.bar_height() == low
+    a.entry_act(.NewStep)
+    let goal = low + zonu.look.ENTRY_STEP + zonu.look.ENTRY_GAP
+    // Nothing jumps before the first step, however long ago the last one was.
+    assert a.bar_height() == low && a.bar_grow(9000 * ms) && a.bar_height() == low
+    assert a.bar_grow(9060 * ms)
+    let half = a.bar_height()
+    assert half > low && half < goal
+    settle(mut w, mut a)
+    let (.Some(cut), .Some(step), .Some(foot)) = (w.rect_of(ui.key("quick").child("cut")), w.rect_of(zonu.entry_body()), w.rect_of(ui.key("quick").child("foot"))) else { assert false; return }
+    assert step.h == goal - low && cut.h == half - low && foot.y + foot.h == w.vp().h
+    // Turned back half way, it goes on from there.
+    let id = a.entry.steps[0].id
+    a.entry_act(.StepDelete { id })
+    assert a.bar_grow(9060 * ms) && a.bar_height() == half
+    assert a.bar_grow(9260 * ms) && a.bar_height() == low && !a.bar_grow(9270 * ms)
+    a.entry_act(.NewStep)
+    a.colors.reduce_motion = true
+    assert !a.bar_grow(9300 * ms) && a.bar_height() == goal
+    a.colors.reduce_motion = false
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    a.bar_grow(9300 * ms)
+    a.update(.Bar { act: .Find { on: true } }, mut cmds)
+    assert !a.bar_grow(9310 * ms) && a.bar_height() == zonu.look.BAR_H
+}
+
+test "typing in the list picker narrows it down, and nothing found is no reason to save" {
+    let (a, w) = called()
+    let home = a.book.add_folder("Home")
+    let garden = a.book.add_list("Garden")
+    a.book.place(garden, zonu.Slot { folder: home })
+    write(mut w, mut a, "Rake")
+    click_on(mut w, mut a, "list")
+    assert w.focused() == zonu.bar_seek() && a.bar_count() == a.book.choices().len()
+    write(mut w, mut a, "xy")
+    assert a.bar_empty()
+    press(mut w, mut a, .Down)
+    press(mut w, mut a, .Enter)
+    assert a.book.todos.len() == 3 && w.focused() == zonu.bar_seek()
+    press(mut w, mut a, .Escape)
+    assert a.bar.drop is .None && w.focused() == zonu.bar_field() && a.bar.text == "Rake"
+    click_on(mut w, mut a, "list")
+    write(mut w, mut a, "hom gar")
+    assert a.bar.places == [garden]
+    press(mut w, mut a, .Enter)
+    assert a.bar.list == garden && a.bar.seek.is_empty() && w.focused() == zonu.bar_field()
+    press(mut w, mut a, .Enter)
+    assert a.book.todos[3].list == garden && a.book.todos[3].title == "Rake"
+}
+
+test "a day of the calendar is taken for what the drawer is about, and its arrows leave the main window alone" {
+    let (a, w) = called()
+    write(mut w, mut a, "Rake")
+    let shown = a.month
+    let grid = ui.key("quick").child("fold").child("under").child("month_grid")
+    hold(mut w, mut a, .Char { ch: 's' }, ui.Mods { cmd: true })
+    let tall = a.bar_height()
+    write(mut w, mut a, "fri")
+    assert w.rect_of(grid) is .None && a.bar_height() == tall
+    press(mut w, mut a, .Escape)
+    hold(mut w, mut a, .Char { ch: 's' }, ui.Mods { cmd: true })
+    w.input_with(mut a, .Activate { id: grid.child("month").child("next") }, draw, zonu.view_tests.on)
+    settle(mut w, mut a)
+    let first = zonu.dates.add_months(zonu.dates.first_of_month(a.today), 1, 0)
+    assert a.bar.month == first && a.month == shown
+    let at = first + 14 - zonu.dates.week_of(first, a.week_start())
+    let day = grid.child("week").index((at / 7).to_u64()).child("d${at % 7}")
+    w.input_with(mut a, .Activate { id: day }, draw, zonu.view_tests.on)
+    settle(mut w, mut a)
+    assert a.entry_when() == .Some(.Day { day: first + 14 }) && a.bar_parsed().due is .None && a.bar.drop is .None && w.focused() == zonu.bar_field()
+    // It is on offer the next time, so that Return keeps it. Nothing starts before today.
+    hold(mut w, mut a, .Char { ch: 's' }, ui.Mods { cmd: true })
+    press(mut w, mut a, .Enter)
+    assert a.entry_when() == .Some(.Day { day: first + 14 })
+    hold(mut w, mut a, .Char { ch: 's' }, ui.Mods { cmd: true })
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    a.update(.Bar { act: .Day { day: a.today - 3 } }, mut cmds)
+    assert a.entry_when() == .Some(.Day { day: a.today })
+}
+
+test "tags are found, made and taken away in their drawer, and a new one is saved with the to-do only" {
+    let (a, w) = called()
+    let shed = a.book.make_tag("Garden shed") ?? 0
+    let work = a.book.make_tag("Work") ?? 0
+    write(mut w, mut a, "Rake")
+    hold(mut w, mut a, .Char { ch: 't' }, ui.Mods { cmd: true, shift: true })
+    assert a.bar.drop is .Tags && a.bar.idle && a.bar_count() == 2 && w.focused() == zonu.bar_seek()
+    // Nobody chose one yet, so Return only closes it.
+    press(mut w, mut a, .Enter)
+    assert a.bar.drop is .None && a.entry.labels.is_empty() && w.focused() == zonu.bar_field() && a.book.todos.len() == 3
+    hold(mut w, mut a, .Char { ch: 't' }, ui.Mods { cmd: true, shift: true })
+    write(mut w, mut a, "shed")
+    hold(mut w, mut a, .Space, ui.Mods { opt: true })
+    assert a.entry_tag_names() == ["Garden shed"] && a.bar.drop is .Tags && a.bar.seek.is_empty() && w.focused() == zonu.bar_seek()
+    for name in ["Compost", "work", "Twice"] {
+        write(mut w, mut a, name)
+        hold(mut w, mut a, .Space, ui.Mods { opt: true })
+    }
+    // The same again takes it away.
+    write(mut w, mut a, "twice")
+    press(mut w, mut a, .Enter)
+    assert a.entry_tag_names() == ["Garden shed", "Compost", "Work"] && a.bar.drop is .None && a.book.tags.len() == 2 && a.has_entry()
+    // The draft keeps them while the bar is away, and a deleted one is left out.
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    for _ in 0..2 { a.update(.Bar { act: .Call }, mut cmds) }
+    a.update(.Bar { act: .Show { spot: zonu.BarSpot { x: 0.0, top: 700.0, wide: WIDE } } }, mut cmds)
+    a.book.tags.retain { t => t.id != work }
+    a.update(.Bar { act: .Enter }, mut cmds)
+    let t = a.book.todos[3]
+    assert t.title == "Rake" && a.book.names_of(t.tags) == ["Garden shed", "Compost"] && t.tags[0] == shed && a.entry.labels.is_empty()
+}
+
+test "a tag of several words that is on offer goes beside the title" {
+    let (a, w) = called()
+    let _ = a.book.make_tag("Garden shed") ?? 0
+    write(mut w, mut a, "Rake #gar")
+    press(mut w, mut a, .Enter)
+    assert a.bar.text == "Rake " && a.entry_tag_names() == ["Garden shed"]
+    write(mut w, mut a, "#gar")
+    assert a.entry.tags.is_empty()
+}
+
+test "Quick Add takes the first words in a drawer or checklist while the panel is growing" {
+    let (a, w) = called()
+    write(mut w, mut a, "Plan")
+    let last = ui.NO_KEY
+    a.bar_grow(1)
+    hold(mut w, mut a, .Char { ch: 's' }, ui.Mods { cmd: true })
+    a.bar_grow(100_000_000)
+    a.bar_grow(124_000_000)
+    settle(mut w, mut a)
+    zonu.quick_view.follow(mut a, mut w, mut last)
+    write(mut w, mut a, "tomorrow 5pm")
+    assert a.bar.seek == "tomorrow 5pm"
+    press(mut w, mut a, .Enter)
+    hold(mut w, mut a, .Char { ch: 'c' }, ui.Mods { cmd: true, shift: true })
+    a.bar_grow(200_000_000)
+    a.bar_grow(224_000_000)
+    settle(mut w, mut a)
+    zonu.quick_view.follow(mut a, mut w, mut last)
+    write(mut w, mut a, "Plant")
+    for _ in 0..2 { hold(mut w, mut a, .Enter, ui.Mods { cmd: true }) }
+    assert a.book.todos.len() == 4
+    let t = a.book.todos[3]
+    assert t.title == "Plan" && t.steps.len() == 1 && t.steps[0].title == "Plant"
+    assert t.remind == .Some((a.today + 1) * 1440 + 1020)
+}
+
+test "Quick Add restarts a cancelled growth and filters lists without waiting" {
+    let (a, w) = called()
+    let low = a.bar_height()
+    a.bar_grow(1)
+    a.entry_act(.NewStep)
+    assert a.bar_grow(100_000_000)
+    a.entry_act(.StepDelete { id: a.entry.steps[0].id })
+    assert !a.bar_grow(101_000_000)
+    a.entry_act(.NewStep)
+    assert a.bar_grow(300_000_000) && a.bar_height() == low
+    click_on(mut w, mut a, "list")
+    a.bar_grow(500_000_000)
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    a.bar_act(.Seek { text: "work" }, mut cmds)
+    assert !a.bar_grow(510_000_000) && a.bar_count() == 1
+}
+
+test "Quick Add waits for the note before handing it the keyboard" {
+    let (a, w) = called()
+    let pen = zonu.pen.Pen.new(true)
+    write(mut w, mut a, "Plan")
+    a.bar_grow(1)
+    press(mut w, mut a, .Down)
+    live(mut w, mut a, mut pen)
+    a.bar_grow(100_000_000)
+    a.bar_grow(135_000_000)
+    settle(mut w, mut a)
+    live(mut w, mut a, mut pen)
+    write(mut w, mut a, "First line")
+    hold(mut w, mut a, .Enter, ui.Mods { cmd: true })
+    assert a.book.todos[3].note == "First line"
+}
+
+test "Quick Add accepts typing on the first frame of list search and a new step" {
+    let (a, w) = called()
+    write(mut w, mut a, "Plan")
+    a.bar_grow(1)
+    click_on(mut w, mut a, "list")
+    write(mut w, mut a, "Work")
+    assert a.bar.seek == "Work"
+    press(mut w, mut a, .Enter)
+    a.bar_grow(100_000_000)
+    hold(mut w, mut a, .Char { ch: 'c' }, ui.Mods { cmd: true, shift: true })
+    write(mut w, mut a, "Step")
+    assert a.entry.steps[0].title == "Step"
+}
+
+test "an exact tag wins over a longer one already picked in Quick Add" {
+    let (a, w) = called()
+    let work = a.book.make_tag("Work") ?? 0
+    write(mut w, mut a, "Plan")
+    hold(mut w, mut a, .Char { ch: 't' }, ui.Mods { cmd: true, shift: true })
+    write(mut w, mut a, "Work trip")
+    hold(mut w, mut a, .Space, ui.Mods { opt: true })
+    write(mut w, mut a, "work")
+    press(mut w, mut a, .Enter)
+    press(mut w, mut a, .Enter)
+    let t = a.book.todos[3]
+    assert t.tags.contains(work) && a.book.names_of(t.tags) == ["Work", "Work trip"]
+}
+
+test "a suggested imported name with a hash cannot turn into another tag" {
+    let (a, w) = called()
+    let id = a.book.fresh_id()
+    a.book.tags.push(zonu.Tag { id, name: "Phone #office" })
+    write(mut w, mut a, "Plan #ph")
+    press(mut w, mut a, .Enter)
+    press(mut w, mut a, .Enter)
+    assert a.book.todos[3].title == "Plan" && a.book.todos[3].tags == [id] && a.book.tags.len() == 1
+}
+
+test "Return waits for the input method in the tag picker" {
+    let (a, w) = called()
+    let _ = a.book.make_tag("Größe") ?? 0
+    write(mut w, mut a, "Plan")
+    hold(mut w, mut a, .Char { ch: 't' }, ui.Mods { cmd: true, shift: true })
+    write(mut w, mut a, "Gr")
+    w.input_with(mut a, .Preedit { text: "ö", cursor_start: 2, cursor_end: 2 }, draw, zonu.view_tests.on)
+    live(mut w, mut a, mut zonu.pen.Pen.new(true))
+    assert w.eph.preedit.is_some() && a.bar.seek == "Gr"
+    press(mut w, mut a, .Enter)
+    assert a.entry.labels.is_empty() && a.bar.drop is .Tags
+    w.input_with(mut a, .Commit { text: "öße", composed: true }, draw, zonu.view_tests.on)
+    live(mut w, mut a, mut zonu.pen.Pen.new(true))
+    assert a.bar.seek == "Größe"
+    press(mut w, mut a, .Enter)
+    assert a.entry_tag_names() == ["Größe"]
+}
+
+test "Quick Add bounds the ancestry copied into each matching tag line" {
+    let a = start()
+    let c = ui.Cmds.new<zonu.Msg>()
+    for i in 0..100u64 {
+        a.book.tags.push(zonu.Tag { id: i + 100, name: "Garden $i", parent: if i == 0 { .None } else { .Some(i + 99) } })
+    }
+    a.bar_act(.Drop { to: .Tags }, mut c)
+    a.bar_act(.Seek { text: "garden" }, mut c)
+    let line = a.entry.lines[99]
+    assert line.name == "Garden 99" && line.path.ends_with("Garden 98") && line.path.len() < 128
+}
+
+test "a tag that stands in the title is ticked in the drawer, and taking it away takes it out of the title" {
+    for (typed, find, left) in [("Milk #Work today", "wor", "Milk today"), ("#work", "work", ""), ("Milk #new", "new", "Milk")] {
+        let (a, w) = called()
+        let _ = a.book.make_tag("Work") ?? 0
+        write(mut w, mut a, typed)
+        hold(mut w, mut a, .Char { ch: 't' }, ui.Mods { cmd: true, shift: true })
+        write(mut w, mut a, find)
+        assert a.entry.lines[0].on is .All
+        press(mut w, mut a, .Enter)
+        assert a.bar.text == left && a.entry_tag_names().is_empty() && a.bar.drop is .None
+        write(mut w, mut a, if left.is_empty() { "Milk" } else { "" })
+        hold(mut w, mut a, .Enter, ui.Mods { cmd: true })
+        assert a.book.todos[3].title == "Milk" && a.book.todos[3].tags.is_empty() && a.book.tags.len() == 1
+    }
 }

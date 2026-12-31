@@ -1,4 +1,4 @@
-/// Copy, paste and Move Here inside Zonu: everything comes along, and nothing is moved or doubled by mistake.
+/// Copy and paste inside Zonu: everything comes along, and nothing is doubled by mistake.
 namespace zonu.clipboard_tests
 
 const TODAY: i64 = 16779
@@ -16,7 +16,8 @@ fn start() -> zonu.App {
     let work = b.add_list("Work")
     b.tags.push(zonu.Tag { id: b.fresh_id(), name: "Errand" })
     let tag = b.tags[b.tags.len() - 1].id
-    let head = b.new_heading(garden, "Beds")
+    b.headings.push(zonu.Heading { id: b.fresh_id(), list: garden, title: "Beds" })
+    let head: Option<u64> = .Some(b.headings[0].id)
     b.add(zonu.Todo {
         id: 0, list: garden, title: "full", starred: true, due: .Some(TODAY + 9), when: .Some(.Day { day: TODAY + 2 }), remind: .Some((TODAY + 2) * 1440 + 540)
         note: "[Zonu](https://zonu.app)", tags: [tag, 777], heading: head, repeat: .Some(zonu.Repeat { every: .Week, n: 1 }), next: 900, made: "x", template: .Some(901), changed: .Some(5)
@@ -61,6 +62,9 @@ test "a pasted to-do has everything of the original but its numbers and its seri
         for f in t.files { ids.push(f.id) }
     }
     assert zonu.set_of(ids).len() == ids.len()
+    tell(mut a, .Open { id: t.id })
+    tell(mut a, .File { act: .Remove { id: t.files[0].id } })
+    assert a.book.todos[at(a, "full")].files == old.files && a.book.todos[a.book.todos.len() - 1].files.is_empty()
 }
 
 test "once something else is on the clipboard only its text counts" {
@@ -70,23 +74,17 @@ test "once something else is on the clipboard only its text counts" {
     tell(mut a, .PasteText { text: "full" })
     let t = a.book.todos[a.book.todos.len() - 1].clone()
     assert t.title == "full" && t.note.is_empty() && !t.starred && t.files.is_empty()
-    let was = a.book.clone()
-    tell(mut a, .Hand { act: .Here { text: "full" } })
-    assert a.book == was
 }
 
-test "a pasted project page brings its headings, and the Inbox takes no start" {
+test "the Inbox takes no start, and a page by date gives its own" {
     let a = start()
-    let text = copy(mut a, "")
-    go(mut a, "Work")
-    tell(mut a, .PasteText { text: text.clone() })
-    let own = [h.clone() for h in a.book.headings if h.list == list(a, "Work")]
-    assert own.len() == 1 && own[0].title == "Beds"
-    assert a.book.todos.any({ t => t.title == "full" && t.heading == .Some(own[0].id) && t.list == list(a, "Work") })
-    assert a.book.todos.any({ t => t.title == "next" && t.heading.is_none() && t.list == list(a, "Work") })
+    let text = copy(mut a, "full")
     tell(mut a, .Go { to: .List { id: zonu.INBOX } })
     tell(mut a, .PasteText { text: text.clone() })
     assert a.book.todos.any({ t => t.title == "full" && t.list == zonu.INBOX && t.when.is_none() && t.remind.is_none() && t.due == .Some(TODAY + 9) })
+    tell(mut a, .Go { to: .Today })
+    tell(mut a, .PasteText { text: text.clone() })
+    assert a.book.todos.any({ t => t.title == "full" && t.list == list(a, "Garden") && t.when == .Some(.Day { day: TODAY }) })
     assert zonu.store.parse(std.json.encode(a.book)) is .Some(_)
 }
 
@@ -98,6 +96,105 @@ test "a paste goes behind what is picked and under its heading" {
     a.picked = [a.book.todos[at(a, "full")].id]
     tell(mut a, .PasteText { text: text.clone() })
     assert a.book.todos[1].title == "end" && a.book.todos[1].heading == a.book.todos[0].heading && count(a, "end") == 2
+    a.book.headings[0].archived = .Some(NOW)
+    tell(mut a, .PasteText { text })
+    assert a.book.todos[2].title == "end" && a.book.todos[2].heading.is_none()
+}
+
+test "later text matching an old copy cannot bring its private details back" {
+    for link in [false, true] {
+        let a = start()
+        let text = copy(mut a, "full")
+        if link { tell(mut a, .CopyLink) }
+        else { tell(mut a, .PasteText { text: "another app" }) }
+        go(mut a, "Work")
+        tell(mut a, .PasteText { text })
+        let t = a.book.todos[a.book.todos.len() - 1]
+        assert t.title == "full" && t.files.is_empty() && t.comments.is_empty() && !t.starred
+    }
+}
+
+test "a paste cannot put a new to-do in a finished project" {
+    for plain in [false, true] {
+        let a = start()
+        let text = copy(mut a, "next")
+        go(mut a, "Work")
+        a.book.lists[a.book.list_ix(list(a, "Work")) ?? 9].done_at = .Some(NOW)
+        tell(mut a, .PasteText { text: if plain { "next" } else { move text } })
+        assert a.book.todos[3].list == zonu.INBOX && a.at_inbox()
+    }
+}
+
+test "pasting into Anytime from a later project makes a visible copy" {
+    let a = start()
+    a.book.lists[a.book.list_ix(list(a, "Garden")) ?? 9].when = .Some(.Someday)
+    let text = copy(mut a, "next")
+    tell(mut a, .Go { to: .Anytime })
+    tell(mut a, .PasteText { text })
+    assert a.visible().contains(a.book.todos[3].id)
+}
+
+test "a paste leaves a damaged book readable even if the last number would go to the new list" {
+    let a = start()
+    let area = a.book.add_folder("Home")
+    let text = copy(mut a, "full")
+    a.go(.Area { id: area })
+    a.book.next_id = std.u64.MAX - 5
+    let was = a.book.clone()
+    tell(mut a, .PasteText { text })
+    assert a.book == was
+}
+
+test "two pastes stay independent when the source changes or goes away" (seed: u64, mut roll: std.Tape) {
+    let a = start()
+    a.book.mend()
+    let area = a.book.add_folder("Home")
+    let places: Vec<zonu.Place> = [.List { id: list(a, "Work") }, .Area { id: area }, .List { id: zonu.INBOX }, .Logbook, .Trash, .Today, .Upcoming, .Anytime, .Someday, .Starred, .Tomorrow, .Deadlines]
+    let state = [zonu.State.Open, .Done { at: NOW }, .Canceled { at: NOW }][roll.pick(3)]
+    a.book.todos[0].set_state(state)
+    a.show_done = true
+    a.book.prefs.add_on_top = roll.pick(2) == 0
+    let original = a.book.todos[0].id
+    let text = copy(mut a, "full")
+    a.book.tags.clear()
+    a.book.todos[0].tags.clear()
+    a.book.todos[0].title = "changed"
+    match roll.pick(4) {
+        0 => a.book.todos.retain { t => t.id != original }
+        1 => { let _ = a.book.trash_all([original], NOW) }
+        2 => { let _ = a.book.trash_all([original], NOW); assert a.book.erase([original]) == 1 }
+        _ => {}
+    }
+    let ids = Set.new<u64>()
+    for _ in 0..2 {
+        let place = places[roll.pick(places.len())]
+        a.go(place)
+        let next = a.book.next_id
+        tell(mut a, .PasteText { text: text.clone() })
+        let copies = [t.clone() for t in a.book.todos if t.id >= next]
+        assert copies.len() == 1
+        let t = copies[0]
+        assert t.state() == state && t.title == "full" && t.tags.is_empty() && t.repeat.is_none() && t.files[0].path == "/a.pdf"
+        for id in [t.id, t.steps[0].id, t.comments[0].id, t.files[0].id] { assert id >= next && id < a.book.next_id && ids.insert(id) }
+        if place is .Trash | .Logbook { assert a.at_inbox() && t.list == zonu.INBOX }
+        if place is .Area { .. } { assert a.book.loose_id(area) == .Some(t.list) }
+        if state is .Open { assert a.visible().contains(t.id) }
+    }
+    assert count(a, "full") == 2
+    tell(mut a, .Undo)
+    assert count(a, "full") == 1
+}
+
+test "a tag filter cannot hide what is dropped or pasted here" {
+    for paste in [false, true] {
+        let a = start()
+        let text = copy(mut a, "next")
+        a.filter = zonu.tags.Filter { ids: [a.book.tags[0].id] }
+        let made = a.book.next_id
+        if paste { tell(mut a, .PasteText { text }) }
+        else { tell(mut a, .Hand { act: .Bring { things: [.Text { text: "New" }], at: .Page, cut: false } }) }
+        assert a.visible().contains(made)
+    }
 }
 
 test "Move Here moves the originals once and leaves nothing behind" {

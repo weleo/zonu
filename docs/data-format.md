@@ -127,27 +127,11 @@ A `rule` never stands without a `repeat`, which holds the nearest plain rule for
 | `sets` | What the day of the rule is: `{"Deadline":{"early":3}}`, with the start that many days before, or `"Start"` |
 | `paused`, `moved` | No new ones for now. The day by the rule, if just this one was moved |
 
-A **loose list** (`loose: "Yes"`) has the number 2^52 plus that of its folder, so 2^52 itself outside all folders. There is
-therefore one such list for each place, whoever makes it and wherever. `Book.loose_list` finds or makes it. A file from before may
-have ordinary numbers there, or two for one place: `Book.mend` gives them the right number and takes along to-dos, headings,
-templates, the Trash and the order.
+There is only one **loose list** (`loose: "Yes"`) for each place, that is one for each folder and one outside all of them.
+`Book.loose_list` finds or makes it, and `Book.mend` puts what is in a second one into the first. Its number is one like any other.
 
-**Everything else is numbered below 2^52.** Zonu never gives an ordinary number from there on, and every valid one below stays as it is.
-But 0.3.0 can: it opens such a file, drops `loose`, and counts on from the highest number it finds. It doesn't offer a backup that has
-one of these numbers. When this version opens a book in which something other than a loose list has a number from 2^52 on:
-
-- Only that gets another number: the one that is 2^51 lower, or the next free one if that is taken or the number is 2^52 + 2^51 or
-  more. So two devices with the same file arrive at the same numbers, and so does an older backup of it.
-- Every link follows: in Today, the Trash, templates, both orders, headings, tags, subtasks and `next`. A repeating to-do that
-  nobody had touched still counts as untouched (`made`).
-- A list that lost its `loose` is an ordinary project from then on.
-- `Book.repair` returns the old and new numbers, and sync changes its own with them ([sync.md](sync.md#from-todays-zonujson)).
-
-After opening, at least 2^30 numbers from `next_id` on are free. If something stands so close below 2^52 that there is no room above it,
-`next_id` is in a gap further down, and other numbers can be higher. `Book.limit` says below which number all of them have to be.
-
-What is outside the book doesn't follow: a `zonu:///` link or a script with the number of something that got another one finds
-nothing any more. A reminder of a repeating one that was put off on this Mac comes at its usual time, or at once if that is over.
+New numbers only go up. Restoring a backup keeps `next_id` at least as high as in the book it replaces, so a number that was given
+once doesn't come to mean something else.
 
 The definition is `Book` in [core/model.blood](../core/model.blood).
 
@@ -282,36 +266,21 @@ New flat
 - [ ] Water the plants (due 30 Dec, every week)
 ```
 
-The whole page of a project has its headings, too, each as a line after an empty one. One without to-dos has only that line:
-
-```text
-Holiday
-
-- [ ] Book the train
-
-## Sights
-- [ ] Museum
-```
-
-Those to-dos that are in no section of the project come first, archived headings last and only with their completed to-dos. A page or section
-title that starts with `## ` itself gets a backslash in front. Zonu 0.3.0 pastes the to-dos and leaves out the headings, but takes each line
-for a to-do if a heading has nothing under it.
-
 ⇧⌘V, or ⌘V outside of a text field, adds the lines of any text as to-dos to the page on screen. In Today they start today.
 In Upcoming and Tomorrow they start tomorrow. In Anytime and Someday they get the corresponding start. A date in the text
 sets a separate deadline. In Deadlines, lines without a date are due today. In Starred they get a star and stay in the Inbox.
 On pages without an add bar, including search results, Logbook and Trash, Zonu opens the Inbox and pastes there.
 
 - Bullets, numbers and Markdown boxes are understood. Lines set in by two spaces or more become subtasks, those with `>` the note.
-- Pasted into an open project, headings in text copied from Zonu are made anew behind those the project has. Anywhere else their to-dos come without them.
 - In text copied from Zonu, a title stays a title. In any other text, dates are read as in the add bar: "Call Grandma tomorrow".
 - A monthly or yearly repeat starts over from the date in the text. A series on the 31st that is due on 28 February when it is copied stays on the 28th.
 - Pasting into a list or checklist takes up to 100 nonblank lines, each up to 10,000 bytes. Zonu says when it left something out.
 - In a blank subtask or a paste of several lines, bullets, numbers and boxes work as above. Dates stay as text.
+- Marked subtasks are copied and cut as lines with a box. A canceled one goes out as open, as there is no box for it.
 - In a title, the first nonblank line goes into the title. The remaining lines go at the end of the note, with Markdown intact.
 
 Text carries title, due date, repeat, subtasks, note and whether it is done. Start days, stars, reminders, comments, files, lists and folders are **not** in it,
-and neither is when something was added or done: that becomes the moment of pasting. A pasted heading is never archived.
+and neither is when something was added or done: that becomes the moment of pasting.
 
 To-dos can also be printed, or saved as a PDF from the Mac's print dialog, and mailed. A mail is handed over as an address (`mailto:`) of at most
 8,000 bytes, and what doesn't fit is left out, with a note. Spaces, umlauts and emoji take three bytes or more each in it, so a mail holds clearly less than

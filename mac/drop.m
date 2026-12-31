@@ -3,14 +3,17 @@
 #import <AppKit/AppKit.h>
 
 void zonu_wake(void);
-NSData *zonu_drag_pack(NSPasteboard *board);
+BOOL zonu_drag_read(NSPasteboard *source, NSMutableData *all);
+uint64_t zonu_board_things(NSPasteboard *board);
+uint32_t zonu_board_state(uint64_t number);
+uint64_t zonu_board_take(uint64_t number, uint8_t *out, size_t room);
 
 // FILES is added to the others while there is nothing but files.
 enum { NOTHING, HOVERING, DROPPED, FILES = 4 };
 
 static uint32_t state, welcome, files;
 static NSPoint point;
-static NSData *things;
+static uint64_t things;
 
 // Lies over the toolkit's own view, but for drops only.
 @interface ZonuZone : NSView
@@ -32,27 +35,29 @@ static NSData *things;
     return NSMakePoint(at.x, self.bounds.size.height - at.y);
 }
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)drag {
-    files = FILES;
-    for (NSPasteboardItem *item in drag.draggingPasteboard.pasteboardItems) {
-        if (![item.types containsObject:NSPasteboardTypeFileURL]) { files = 0; break; }
-    }
+    if (things || drag.draggingSource) return NSDragOperationNone;
+    files = zonu_drag_read(drag.draggingPasteboard, nil) ? FILES : 0;
     return [self draggingUpdated:drag];
 }
 // Comes again and again while something is held over the window, so the answer is never old.
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)drag {
     // Zonu's own to-dos are moved without the Mac's help.
-    if (drag.draggingSource) return NSDragOperationNone;
+    if (things || drag.draggingSource) return NSDragOperationNone;
     [self tell:HOVERING at:[self place:drag]];
     if (!welcome) return NSDragOperationNone;
     NSDragOperation can = drag.draggingSourceOperationMask;
     return can & NSDragOperationCopy ? NSDragOperationCopy : can & NSDragOperationLink ? NSDragOperationLink : can & NSDragOperationGeneric;
 }
-- (void)draggingExited:(id<NSDraggingInfo>)drag { [self tell:NOTHING at:NSZeroPoint]; }
+- (void)draggingExited:(id<NSDraggingInfo>)drag { if (!things) [self tell:NOTHING at:NSZeroPoint]; }
 - (void)draggingEnded:(id<NSDraggingInfo>)drag { if (state == HOVERING) [self tell:NOTHING at:NSZeroPoint]; }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)drag {
     if (drag.draggingSource) return NO;
-    things = zonu_drag_pack(drag.draggingPasteboard);
-    if (!things.length) return NO;
+    // One at a time: the last one is fetched on the next turn.
+    if (things) return NO;
+    things = zonu_board_things(drag.draggingPasteboard);
+    // Usually it is known at once when nothing in it is of use. Then the other app is told so.
+    if (things && zonu_board_state(things) && !zonu_board_take(things, NULL, 0)) things = 0;
+    if (!things) return NO;
     [self tell:DROPPED at:[self place:drag]];
     return YES;
 }
@@ -82,13 +87,10 @@ uint32_t zonu_drop_state(float *x, float *y) {
 // Whether it may be dropped where they are.
 void zonu_drop_welcome(uint32_t yes) { welcome = yes; }
 
-// Copies what was dropped, as zonu_drag_pack put it together, and forgets it. Without enough room it only
-// says how much it needs.
-uint64_t zonu_drop_take(uint8_t *out, size_t room) {
-    uint64_t need = things.length;
-    if (room < need) return need;
-    [things getBytes:out length:need];
-    things = nil;
+// What was dropped, by the number mac/board.m reads it under, once.
+uint64_t zonu_drop_take(void) {
+    uint64_t read = things;
+    things = 0;
     state = NOTHING;
-    return need;
+    return read;
 }

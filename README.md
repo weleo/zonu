@@ -92,7 +92,7 @@ More about each part: [architecture](docs/architecture.md), [building](docs/buil
 
 `main.blood` ties it together: windows, menus, saving, sound and reminders. Which action makes which sound is in
 `core/sounds.blood`. `finder.blood` chooses and opens files, `exchange.blood` imports and exports them,
-`drops.blood` takes what is dropped on the window and `drag.blood` what is dropped on the Dock icon, `previews.blood` makes small pictures of files on a thread of
+`board.blood` reads the clipboard and drops in a second, short-lived Zonu process, because another app may be slow or hand over too much, `drops.blood` takes what is dropped on the window and `drag.blood` what is dropped on the Dock icon, `previews.blood` makes small pictures of files on a thread of
 its own, and `handout.blood` copies, prints, mails and shares. `remind.blood` hands reminders to macOS ahead of time, and
 `services.blood` is the Services menu. `front.blood` asks the app in front for a link while Quick Add opens. `script.blood` answers AppleScript. `pen.blood` connects the note with the clipboard, the
 browser, input methods and the pointer.

@@ -48,10 +48,12 @@ fn saved_tag(b: zonu.Book, ix: u64) -> Object { Object { kind: "tag", id: b.tags
 struct TagFilter {
     ids: Set<u64> = Set.new<u64>()
     names: Set<str> = Set.new<str>()
+    /// Only for search. A spelling shared with another saved tag still needs an exact match.
+    folded: Set<str> = Set.new<str>()
     projects: Set<u64> = Set.new<u64>()
 }
 
-fn tag_filter(b: zonu.Book, tag: Object) -> TagFilter {
+fn tag_filter(b: zonu.Book, tag: Object, search: bool = false) -> TagFilter {
     let f = TagFilter {}
     if tag.kind != "tag" { return move f }
     f.names.insert(std.text.lower(tag.key))
@@ -74,8 +76,14 @@ fn tag_filter(b: zonu.Book, tag: Object) -> TagFilter {
             pending.push(t.id)
         }
     }
+    if search {
+        for name in f.names.items_view() { f.folded.insert(zonu.search.fold(name)) }
+        let shared = false
+        for t in b.tags { if !f.ids.contains(t.id) && f.folded.remove(zonu.search.fold(t.name)) { shared = true } }
+        if !shared { f.names = Set.new<str>() }
+    }
     // A word that another tag is called like as well belongs to neither.
-    for t in b.tags { if !f.ids.contains(t.id) { let _ = f.names.remove(std.text.lower(t.name)) } }
+    if !f.names.is_empty() { for t in b.tags { if !f.ids.contains(t.id) { let _ = f.names.remove(std.text.lower(t.name)) } } }
     let areas = Set.new<u64>()
     for a in b.folders { if a.tags.any({ id => f.ids.contains(id) }) { areas.insert(a.id) } }
     for l in b.lists {
@@ -87,7 +95,8 @@ fn tag_filter(b: zonu.Book, tag: Object) -> TagFilter {
 fn TagFilter.has(f: TagFilter, t: zonu.Todo) -> bool {
     if f.projects.contains(t.list) || t.tags.any({ id => f.ids.contains(id) }) { return true }
     for at in zonu.tags.find(t.title) {
-        if f.names.contains(std.text.lower(t.title[at.0 + 1..at.1])) { return true }
+        let name: view str = t.title[at.0 + 1..at.1]
+        if !f.folded.is_empty() && f.folded.contains(zonu.search.fold(name)) || !f.names.is_empty() && f.names.contains(std.text.lower(name)) { return true }
     }
     false
 }
@@ -233,13 +242,34 @@ fn delete_unused_tag(b: zonu.Book, item: Object) -> Option<Applied> {
     .Some(Applied { book: .Some(move next), result: ResultData { count: 1, ids: [id] } })
 }
 
-/// Rename the record in place and patch any old titles in the same candidate.
+/// The same as in the Tags window: whatever has the tag keeps it, also in Trash and templates, and a `#word` that was
+/// this tag becomes an assignment.
+fn rename_saved(b: zonu.Book, id: u64, name: str) -> Option<Applied> {
+    let next = b.clone()
+    if (try { next.rename_tag(id, name)? }) is .Err(_) { return .None }
+    // Every title that is another one now counts for the limit and is named, also in Trash and templates.
+    let before: Vec<str> = []
+    let _ = b.any_todo({ t => before.push(t.title.clone()); false })
+    let ids: Vec<u64> = [id]
+    let n: u64 = 0
+    let _ = next.any_todo({ t =>
+        if t.title != before[n] { ids.push(t.id) }
+        n += 1
+        false
+    })
+    let count = ids.len()
+    if count > 250 { return .None }
+    .Some(Applied { book: .Some(move next), result: ResultData { count, ids: move ids } })
+}
+
+/// Rename a tag that only titles have, in the same candidate.
 /// Only remove an assignment from the individual item named by the script.
 fn change_tag(b: zonu.Book, name: str, replacement: str, now: zonu.dates.Now, only: u64 = 0) -> Option<Applied> {
     let removing = replacement.is_empty()
     if !tag_name(name) || removing != (only != 0) || !removing && !tag_name(replacement) { return .None }
     let slot = tag_slot(b, name)?
     let stored = slot < b.tags.len()
+    if stored && !removing { return rename_saved(b, b.tags[slot].id, replacement) }
     let collision = !removing && !std.text.eq_fold(name, replacement)
     if collision && tag_slot(b, replacement)? < b.tags.len() { return .None }
     let successors = zonu.set_of([t.next for t in b.todos if t.next != 0])
@@ -269,25 +299,17 @@ fn change_tag(b: zonu.Book, name: str, replacement: str, now: zonu.dates.Now, on
     for id in candidate.result.ids { next.todos[next.todo_ix(id)?].changed = .Some(now.minute) }
     if stored {
         let id = next.tags[slot].id
-        if !removing {
-            if candidate.result.count == 250 { return .None }
-            next.tags[slot].name = replacement.clone()
-            // Somebody chose this name, even if it is one that Zonu has in another language.
-            next.tags[slot].first = .None
-            candidate.result.ids.push(id)
-        } else {
-            if next.todo_ix(only) is .Some(i) {
-                if candidate.result.ids.is_empty() && !next.todos[i].tags.contains(id) { return .None }
-                next.todos[i].tags.retain { k => k != id }
-                next.todos[i].changed = .Some(now.minute)
-            } else if next.folder_ix(only) is .Some(i) && next.folders[i].tags.contains(id) {
-                next.folders[i].tags.retain { k => k != id }
-            } else if next.list_ix(only) is .Some(i) && only != zonu.INBOX && next.lists[i].loose.is_none() && next.lists[i].tags.contains(id) {
-                next.lists[i].tags.retain { k => k != id }
-                next.lists[i].changed = .Some(now.minute)
-            } else { return .None }
-            candidate.result.ids = [only]
-        }
+        if next.todo_ix(only) is .Some(i) {
+            if candidate.result.ids.is_empty() && !next.todos[i].tags.contains(id) { return .None }
+            next.todos[i].tags.retain { k => k != id }
+            next.todos[i].changed = .Some(now.minute)
+        } else if next.folder_ix(only) is .Some(i) && next.folders[i].tags.contains(id) {
+            next.folders[i].tags.retain { k => k != id }
+        } else if next.list_ix(only) is .Some(i) && only != zonu.INBOX && next.lists[i].loose.is_none() && next.lists[i].tags.contains(id) {
+            next.lists[i].tags.retain { k => k != id }
+            next.lists[i].changed = .Some(now.minute)
+        } else { return .None }
+        candidate.result.ids = [only]
     }
     candidate.result.count = candidate.result.ids.len()
     candidate.book = .Some(move next)

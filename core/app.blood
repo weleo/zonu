@@ -200,6 +200,7 @@ pub struct App {
     /// The page of it that was open last.
     pub tab: zonu.Tab = .General
     pub card: zonu.card.Card = zonu.card.Card {}
+    pub card_layout: zonu.card_view.Layout = zonu.card_view.Layout {}
     pub panel: zonu.Panel = .None
     pub detail_scroll: i32 = 0
     pub detail_focus: ui.Id = ui.NO_KEY
@@ -211,16 +212,16 @@ pub struct App {
     pub note: zonu.note.Editor = zonu.note.Editor.new()
     /// The list or folder being moved in the sidebar.
     pub carry: Option<zonu.Carry> = .None
+    /// What was copied last. See core/clipboard.blood.
+    pub clip: Option<zonu.Clip> = .None
+    /// A late clipboard reply must belong to the same editing session.
+    pub paste_session: u64 = 0
     pub peek: zonu.Peek = zonu.Peek {}
     /// What is asked about projects and areas, and the list of places to move something to. See core/project_act.blood.
     pub question: Option<zonu.Question> = .None
     pub mover: Option<zonu.Mover> = .None
     /// What `drag` or `carry` is over. For `drag` it comes from `main`, which knows where rows are.
     pub over: zonu.Land = .Page
-    pub clip: Option<zonu.Clip> = .None
-    /// The same for headings, and the title being typed. See core/heading_act.blood.
-    pub heading_ask: Option<zonu.HeadingAsk> = .None
-    pub heading_draft: Option<zonu.HeadingDraft> = .None
     pub note_focus: bool = false
     /// The add bar is being typed in.
     pub add_focus: bool = false
@@ -283,6 +284,8 @@ pub struct App {
     pub bar: zonu.Bar = zonu.Bar {}
     /// The rest of its draft. See core/entry.blood.
     pub entry: zonu.Entry = zonu.Entry {}
+    /// While its panel grows or shrinks. See view/quick_size.blood.
+    pub grow: Option<zonu.Grow> = .None
     /// The app in front should be asked for a link.
     pub want_capture: bool = false
     /// Quick Add was called; `main` knows the screens and says where it goes.
@@ -463,7 +466,6 @@ pub enum Msg {
 
     /// Projects and areas: core/project_act.blood.
     Project { act: zonu.ProjectAct }
-    Heading { act: zonu.HeadingAct }
 
     Carry { to: zonu.Carry }
     /// The sidebar was scrolled under a carried line.
@@ -483,6 +485,7 @@ pub enum Msg {
     Window { open: bool }
     /// The Logbook, the Trash and canceling: core/logbook.blood.
     Log { act: zonu.LogAct }
+    /// Dragging, dropping and moving: core/reach.blood.
     Hand { act: zonu.HandAct }
 }
 
@@ -518,8 +521,6 @@ pub fn App.place_key(a: zonu.App) -> u64 {
 
 @derive(Eq)
 pub struct Section {
-    /// The heading of a project that these are under.
-    pub heading: Option<u64> = .None
     pub title: str
     pub ids: Vec<u64>
     /// Before the title.
@@ -557,12 +558,6 @@ pub fn App.say(mut a: zonu.App, move text: str, move undo: Option<zonu.Removed>,
     cmds.after(UNDO_TIME, .ToastGone { seq: a.seq })
 }
 
-/// Says what core/project_act.blood did.
-fn App.tell(mut a: zonu.App, move t: zonu.Told, mut cmds: ui.Cmds<zonu.Msg>) {
-    let zonu.Told { text, undo } = move t
-    if !text.is_empty() { a.say(move text, move undo, mut cmds) }
-}
-
 priv fn App.undo_toast(mut a: zonu.App) {
     let was = std.mem.replace(mut a.toast, .None)
     a.take_back(move was, std.mem.take(mut a.parted))
@@ -586,9 +581,10 @@ priv fn App.take_back(mut a: zonu.App, move was: Option<zonu.Toast>, move parted
 }
 
 fn App.show(mut a: zonu.App, id: u64) {
+    a.paste_session += 1
     // A link or script can refresh the open to-do in the middle of a word.
     let typing = id == a.open && a.title.on
-    if id != a.open { a.leave_title() }
+    if id != a.open { a.leave_title(); a.card_layout.reset_height() }
     a.leave_note()
     a.leave_card(id)
     a.step_draft = ""
@@ -605,7 +601,9 @@ fn App.show(mut a: zonu.App, id: u64) {
         a.note.doc = zonu.markdown.Doc.new()
         return
     }
+    a.card.spot = zonu.card.spot(a.sections(), id)
     a.open = id
+    a.reveal_row = id
     a.shown = id
     if !typing || a.title.field.value.trim() != a.book.todos[i].title {
         a.title.load(a.book.todos[i].title)
@@ -632,7 +630,6 @@ pub fn App.go(mut a: zonu.App, to: zonu.Place) {
     a.filter = zonu.tags.Filter {}
     if to is .Today { a.arrivals(); a.saw_today() }
     a.show_done = false
-    a.heading_draft = .None
     a.popup = .None
     a.draft = ""
     a.draft_star = false
@@ -704,17 +701,21 @@ priv fn App.save_list(mut a: zonu.App) {
 }
 
 pub fn App.update(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Msg>) {
+    if msg is .Undo | .ToastUndo { a.paste_session += 1 }
     let quiet = if a.quiet is .Some(q) && !(msg is .Tick) { q.seq } else { 0 }
     let unsaved = std.mem.replace(mut a.dirty, false)
-    if a.arrived != .Some(a.today) { a.arrivals(); a.saw_today() }
+    if a.arrived != .Some(a.today) { a.arrivals(); a.saw_today(); a.entry_midnight() }
     let inner = std.mem.replace(mut a.card.busy, true)
     let next = a.book.next_id
-    if !inner { a.draft_in(msg) }
+    if !inner { a.draft_in(mut msg) }
+    let rows = zonu.card_view.date_rows(a)
     let (typing, composing) = (a.title.on, !a.title.marked.is_empty())
     a.respond(move msg, mut cmds)
     if typing && !a.title.on { a.leave_title(composing) }
+    zonu.card_view.follow_dates(mut a, rows, mut cmds)
     if !inner { a.finish_card(next) }
     if a.dirty && a.quiet is .Some(q) && q.seq == quiet { a.quiet = .None }
+    if a.dirty || !(a.popup is .Travel) { a.travel.words = .None }
     a.dirty = a.dirty || unsaved
 }
 
@@ -764,7 +765,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .Notice { id, at, created, act } => {
             if !a.is_noticed(id, at, created) { return }
             let told = a.project_notice(id, act)
-            if move told is .Some(t) { return a.tell(move t, mut cmds) }
+            if move told is .Some(t) { return a.report(move t, mut cmds) }
             match act {
                 .Show => if a.has_draft() || !(a.popup is .None) || a.drag.is_some() || a.carry.is_some() || a.step_drag.is_some() {
                     a.update(.Window { open: true }, mut cmds)
@@ -799,7 +800,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .Focus { id } => cmds.focus(id)
         .Cycle { back } => a.cycle = .Some(back)
         .Escape => {
-            if a.step_drag.is_some() || !a.checklist.picks.ids.is_empty() && a.popup is .None {
+            if a.step_drag.is_some() {
                 a.cancel_steps(mut cmds)
             } else if a.carry is .Some(_) {
                 a.give_up()
@@ -809,13 +810,8 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
                 a.close_plan(false, mut cmds)
             } else if !(a.popup is .None) {
                 a.popup = .None
-            } else if a.note.large {
-                a.write_note(.Large { on: false }, mut cmds)
-            } else if a.note_focus {
-                a.note_focus = false
-                a.write_note(.Leave, mut cmds)
             } else if a.open != 0 {
-                a.show(0)
+                zonu.card_view.escape(mut a, mut cmds)
             } else if !a.picked.is_empty() {
                 a.picked = []
                 cmds.focus(ui.Id.none())
@@ -860,33 +856,47 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             .Type => cmds.focus(zonu.tagpicker.field())
             .Row { id } => cmds.focus(zonu.tags_view.row(id))
             .Name { id } => cmds.focus(zonu.tags_view.name_field(id))
+            .Key { id } => cmds.focus(zonu.tags_view.key_field(id))
             .Stuck { why } => a.say(a.lang.tag_snag(why), .None, mut cmds)
         }
         .Add => a.add()
 
-        .Pick { id, how } => a.pick(id, how)
-        .PickAll => a.pick_all()
-        .PickNone => a.picked = []
-        .ClickBeside => {
-            a.show(0)
-            a.picked = []
+        .Pick { id, how } => {
+            if id != a.open { a.set_aside() }
+            a.pick(id, how)
         }
+        .PickAll => {
+            a.set_aside()
+            a.pick_all()
+        }
+        .PickNone => a.picked = []
+        .ClickBeside => if a.open != 0 { zonu.card_view.act(mut a, .Commit, mut cmds) } else { a.picked = [] }
         .Still => {}
         .Act { what: .Due { day } } => a.deadline(a.targets(), day, mut cmds)
         .Act { what } => a.act(a.targets(), what, mut cmds)
         .Open { id } => {
             a.popup = .None
             a.open_row(id)
+            zonu.card_view.begin(mut a, mut cmds)
         }
-        .Walk { down } => a.walk(down, .One, mut cmds)
-        .Extend { down } => a.walk(down, .Range, mut cmds)
-        .RowStep { id, down, how } => a.walk_from(id, down, how, mut cmds)
+        .Walk { down } => {
+            a.set_aside()
+            a.walk(down, .One, mut cmds)
+        }
+        .Extend { down } => {
+            a.set_aside()
+            a.walk(down, .Range, mut cmds)
+        }
+        .RowStep { id, down, how } => {
+            a.set_aside()
+            a.walk_from(id, down, how, mut cmds)
+        }
         .RowNudge { id, down } => {
             a.popup = .None
             a.drop(id, 0, if down { 1 } else { -1 }, mut cmds)
             a.reveal_row = id
         }
-        .Close => a.show(0)
+        .Close => zonu.card_view.act(mut a, .Commit, mut cmds)
         .Done { id } => a.act([id], .Done, mut cmds)
         .Settle { id } => a.lingering.retain { x => x != id }
         .SettleAll { ids } => {
@@ -929,6 +939,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             let day = if a.panel is .Remind { (a.remind_now() ?? a.minute) / 1440 } else { due ?? a.today }
             a.month = zonu.dates.first_of_month(day)
         }
+        .Month { by } if a.bar.drop is .Days | .When => a.bar_month(by)
         .Month { by } if a.popup is .Dates { .. } => { let _ = a.date_act(.Scroll { by: by.to_f32(), button: true }) }
         .Month { by } => a.month = if by == 0 { zonu.dates.first_of_month(a.today) } else { zonu.dates.add_months(a.month, by, 0) }
         .Due { id, day } => a.deadline([id], day, mut cmds)
@@ -965,7 +976,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             if a.editing() is .Some(i) { a.book.todos[i].steps.push(zonu.Step { id, title: move title }) }
             a.step_draft = ""
             a.hear(.Added)
-            a.reveal = zonu.new_step_row(a.open)
+            a.reveal = zonu.new_step_row(a)
         }
         .StepText { id, text, change } => if move change is .Some(c) { a.edit_step(id, move c, mut cmds) } else { a.step_text(id, text) }
         .StepDone { id } => a.step_done(id)
@@ -994,9 +1005,9 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             if a.editing() is .Some(i) { a.book.todos[i].comments.push(zonu.Comment { id, text: move text, at }) }
             a.comment_draft = ""
             a.hear(.Added)
-            a.reveal = zonu.comment_row(a.open, id)
+            a.reveal = zonu.comment_row(a, id)
             // Back from the button, ready for the next one.
-            cmds.focus(zonu.comment_field(a.open))
+            cmds.focus(zonu.comment_field(a))
         }
         .CommentDelete { id } => if a.editing() is .Some(i) {
             a.book.todos[i].comments.retain { c => c.id != id }
@@ -1160,8 +1171,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             }
         }
         .FolderPeek { seq } => a.peek_in(seq, mut cmds)
-        .Project { act } => a.tell(a.project_act(move act), mut cmds)
-        .Heading { act } => a.tell(a.heading_act(move act), mut cmds)
+        .Project { act } => a.report(a.project_act(move act), mut cmds)
 
         .Carry { to } => a.carry_to(to, mut cmds)
         .CarryFrom { origin } => {

@@ -1,49 +1,91 @@
-// What other apps give to Zonu, by dropping it on the window or on the Dock icon. What becomes of it is decided in
-// core/dropped.blood, which trusts none of it.
+// What other apps give to Zonu. Read at most 100 items, including for the hover test, without making
+// an NSPasteboardItem for every file on the board.
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 
 void zonu_wake(void);
 
-static const NSUInteger MOST = 101, MOST_BYTES = 4000000;
+static const NSUInteger MOST = 100, MOST_BYTES = 4000000, ADDRESS = 8192;
 
-// Says that something is missing.
-static void missing(NSMutableData *all) { [all appendBytes:"+\0" length:3]; }
+static void missing(NSMutableData *all) {
+    if (all.length <= MOST_BYTES - 3) [all appendBytes:"+\0" length:3];
+}
 
-// One thing: its kind and two texts that end with a 0.
-static void put(NSMutableData *all, char kind, const char *first, NSString *second) {
-    if (!first || !*first) return;
-    const char *more = [second stringByReplacingOccurrencesOfString:@"\0" withString:@""].UTF8String ?: "";
-    if (all.length + strlen(first) + strlen(more) + 3 > MOST_BYTES - 1000) return missing(all);
+// Keep the path as dragged. Never resolve aliases, file references or symlinks here.
+static NSData *localPath(NSData *bytes) {
+    if (!bytes.length || bytes.length > ADDRESS || memchr(bytes.bytes, 0, bytes.length)) return nil;
+    NSString *s = [[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding];
+    if (!s || [s containsString:@"%00"]) return nil;
+    NSURLComponents *url = [NSURLComponents componentsWithString:s encodingInvalidCharacters:NO];
+    if (![url.scheme.lowercaseString isEqual:@"file"] || url.user || url.password || url.port || url.query || url.fragment ||
+        (url.host.length && ![url.host.lowercaseString isEqual:@"localhost"]) ||
+        [url.percentEncodedPath.lowercaseString containsString:@"%2f"]) return nil;
+    NSString *path = url.path;
+    if (![path hasPrefix:@"/"] || [path hasPrefix:@"/.file/"] || [path containsString:@"\0"]) return nil;
+    return [path dataUsingEncoding:NSUTF8StringEncoding];
+}
+
+// One kind and two zero-terminated UTF-8 fields. Never repair an embedded zero.
+static void put(NSMutableData *all, char kind, NSData *first, NSData *second) {
+    if (!first.length || memchr(first.bytes, 0, first.length)) return;
+    if (second.length && memchr(second.bytes, 0, second.length)) second = nil;
+    if (all.length + first.length + second.length + 3 > MOST_BYTES) return missing(all);
     [all appendBytes:&kind length:1];
-    [all appendBytes:first length:strlen(first) + 1];
-    [all appendBytes:more length:strlen(more) + 1];
+    [all appendData:first];
+    [all appendBytes:"" length:1];
+    if (second) [all appendData:second];
+    [all appendBytes:"" length:1];
 }
 
-static NSString *head(NSString *text, NSUInteger most) {
-    if (text.length > most) text = [text substringToIndex:most - CFStringIsSurrogateHighCharacter([text characterAtIndex:most - 1])];
-    return [text stringByReplacingOccurrencesOfString:@"\0" withString:@""];
+static BOOL offered(PasteboardRef board, PasteboardItemID item, CFStringRef type, PasteboardFlavorFlags *flags) {
+    return PasteboardGetItemFlavorFlags(board, item, type, flags) == noErr;
 }
 
-// The words of a page or message count only where there is no address. A file is never read.
+// The OS returns one whole flavor. Check its byte count before decoding or copying into the packet.
+static NSData *field(PasteboardRef board, PasteboardItemID item, CFStringRef type, NSUInteger limit, NSUInteger *left) {
+    PasteboardFlavorFlags flags;
+    if (!*left || !offered(board, item, type, &flags) || (flags & (kPasteboardFlavorPromised | kPasteboardFlavorSystemTranslated))) return nil;
+    CFDataRef data = NULL;
+    if (PasteboardCopyItemFlavorData(board, item, type, &data) != noErr) return nil;
+    NSData *bytes = CFBridgingRelease(data);
+    if (bytes.length > *left) { *left = 0; return nil; }
+    *left -= bytes.length;
+    return bytes.length <= limit ? bytes : nil;
+}
+
+// With no output, ask only whether these are all files. The words of a page or message are never used.
+BOOL zonu_drag_read(NSPasteboard *source, NSMutableData *all) {
+    PasteboardRef board = NULL;
+    if (PasteboardCreate((__bridge CFStringRef)source.name, &board) != noErr) return NO;
+    ItemCount count = 0;
+    BOOL files = PasteboardGetItemCount(board, &count) == noErr && count;
+    NSUInteger left = MOST_BYTES;
+    for (NSUInteger i = 1; i <= MIN(count, MOST); i++) @autoreleasepool {
+        PasteboardItemID item;
+        if (PasteboardGetItemIdentifier(board, i, &item) != noErr) { files = NO; break; }
+        PasteboardFlavorFlags flags;
+        if (offered(board, item, CFSTR("public.file-url"), &flags)) {
+            if (all) put(all, 'f', localPath(field(board, item, CFSTR("public.file-url"), ADDRESS, &left)), nil);
+        } else {
+            files = NO;
+            if (!all) break;
+            if (offered(board, item, CFSTR("public.url"), &flags)) {
+                NSData *url = field(board, item, CFSTR("public.url"), ADDRESS, &left);
+                if (url.length) put(all, 'l', url, field(board, item, CFSTR("public.url-name"), 4000, &left));
+            } else {
+                put(all, 't', field(board, item, CFSTR("public.utf8-plain-text"), MOST_BYTES, &left), nil);
+            }
+        }
+        if (!left) break;
+    }
+    CFRelease(board);
+    if (all && (count > MOST || !left)) missing(all);
+    return files;
+}
+
 NSData *zonu_drag_pack(NSPasteboard *board) {
     NSMutableData *all = [NSMutableData new];
-    NSUInteger n = 0;
-    for (NSPasteboardItem *item in board.pasteboardItems) {
-        if (n++ == MOST) break;
-        NSString *file = [item stringForType:NSPasteboardTypeFileURL];
-        if (file) {
-            put(all, 'f', [NSURL URLWithString:file].filePathURL.fileSystemRepresentation, @"");
-            continue;
-        }
-        NSString *link = [item stringForType:NSPasteboardTypeURL];
-        // An address is passed on as it stands or not at all.
-        if (link.length && (link.length > 8192 || [link containsString:@"\0"])) continue;
-        if (link.length) put(all, 'l', link.UTF8String, head([item stringForType:@"public.url-name"], 1000));
-        if (link.length) continue;
-        NSString *text = [item stringForType:NSPasteboardTypeString];
-        put(all, 't', head(text, 1000000).UTF8String, @"");
-        if (text.length > 1000000) missing(all);
-    }
+    zonu_drag_read(board, all);
     return all;
 }
 
@@ -56,12 +98,31 @@ static NSMutableArray<NSData *> *waiting;
 
 @implementation ZonuDock
 - (void)receive:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply {
-    NSAppleEventDescriptor *files = [[event paramDescriptorForKeyword:keyDirectObject] coerceToDescriptorType:typeAEList];
+    if (waiting.count >= 16 || AEGetDescDataSize(event.aeDesc) > MOST_BYTES) return;
+    NSAppleEventDescriptor *files = [event paramDescriptorForKeyword:keyDirectObject];
+    if (files.descriptorType != typeAEList) return;
+    NSInteger count = files.numberOfItems;
     NSMutableData *all = [NSMutableData new];
-    for (NSInteger i = 1; i <= files.numberOfItems && i <= (NSInteger)MOST; i++) {
-        put(all, 'f', [files descriptorAtIndex:i].fileURLValue.filePathURL.fileSystemRepresentation, @"");
+    for (NSInteger i = 1; i <= MIN(count, (NSInteger)MOST); i++) {
+        NSAppleEventDescriptor *file = [files descriptorAtIndex:i];
+        if (file.descriptorType == typeFileURL && AEGetDescDataSize(file.aeDesc) <= ADDRESS)
+            put(all, 'f', localPath(file.data), nil);
+        if (file.descriptorType == typeBookmarkData && AEGetDescDataSize(file.aeDesc) <= 65536) {
+            // Only the last known path stored in the bookmark. Resolving it could mount a volume.
+            id path = [NSURL resourceValuesForKeys:@[NSURLPathKey] fromBookmarkData:file.data][NSURLPathKey];
+            if ([path isKindOfClass:NSString.class] && [path hasPrefix:@"/"] && [path lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= ADDRESS)
+                put(all, 'f', [path dataUsingEncoding:NSUTF8StringEncoding], nil);
+        }
     }
-    if (!all.length || waiting.count >= 16) return;
+    if (!all.length) return;
+    if (count > MOST) missing(all);
+    // AppKit can redeliver the launch event. Two separate drops of the same files still count.
+    static NSData *last;
+    static NSTimeInterval until;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (now < until && [last isEqual:event.data]) return;
+    last = event.data;
+    until = now + 5;
     [waiting addObject:all];
     zonu_wake();
 }
@@ -91,3 +152,19 @@ uint64_t zonu_drag_take(uint8_t *out, size_t room) {
     }
     return first.length;
 }
+
+// Whole to-dos stay private to the app. Matching text alone cannot prove that this is still our copy.
+static NSInteger written;
+static BOOL writeText(NSPasteboard *board, NSString *text) {
+    written = [board clearContents];
+    return [board setString:text forType:NSPasteboardTypeString] && board.changeCount == written;
+}
+
+uint32_t zonu_drag_write(const uint8_t *text, size_t length) {
+    @autoreleasepool {
+        NSString *s = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding];
+        return s && writeText(NSPasteboard.generalPasteboard, s);
+    }
+}
+
+uint32_t zonu_drag_ours(void) { return NSPasteboard.generalPasteboard.changeCount == written; }
