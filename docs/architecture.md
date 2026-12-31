@@ -95,7 +95,11 @@ compares the book with a copy of how the last step left it, and keeps what diffe
 nothing else may do so. While someone types, only that title, note, subtask or reminder is compared with what it was, so typing
 something and erasing it again is no step. The whole book is compared when the visit ends, and what changed beside it is a step of its own.
 
-- Taking back and bringing back change only what the step changed. Settings, open folders and reminders that went off stay as they are by now.
+- Taking back and bringing back change only what the step changed. Settings, open folders, reminders that went off and the marks of what came into
+  Today by itself stay as they are by now. Saying yes to such a mark is a step.
+- What is called looking leaves the book alone. `tell` in `core/app_tests.blood` checks that for every message a test sends. So composing a title is
+  typing: its word is written when the card closes, without another message about it.
+- Nothing tidies the book between undo and redo. A new to-do that is empty because of undo stays until redo or a person changes that.
 - If the book isn't what the last step left, it stays as it is and the history ends. A to-do is never guessed at.
 - It keeps up to 5,000 steps or 16 MB, undo and redo together. The oldest go first, and the latest step always stays.
 - A snooze is kept outside the book. It ends in the same step as its to-do or reminder, so it comes back with them.
@@ -104,12 +108,17 @@ something and erasing it again is no step. The whole book is compared when the v
 - An import is one step. What was put into an imported list since goes back first, each to where it was, so no to-do is left without a list.
 - Sync isn't connected yet (`sync/flag.blood`). Whoever connects it has to tell the history first: what another device changed must cut it,
   or else it would go into the next step and ⌘Z would take it back.
-- Moving, cutting, deleting or pasting several subtasks is one step. So is pasting several lines into a title, which puts all but the first into the note.
+- Moving, cutting, deleting or pasting several subtasks is one step. So is pasting several lines into a title, which puts all but the first into the note,
+  and pasting a single line that also ticks its subtask.
+- Choosing a start, a deadline or both for several to-dos is one step (`App.dates`). Opening the picker, moving and typing in it is looking, and so is
+  the question it may ask. What is chosen for the add bar isn't in the book yet.
 - Find and Replace is one step, in the note and all subtasks together.
-- The add bar, a title, a subtask and a note pass ⌘Z on while nothing was typed there since they were opened or since such a paste or replacement. Every other
-  line of text keeps it for its own words.
+- The add bar, a title, a subtask, a note and the comment pass ⌘Z on while nothing was typed there since the caret came or since such a paste or
+  replacement. Leaving one ends what the field itself can take back. Every other line of text keeps ⌘Z for its own words.
+- A comment that wasn't sent is kept by the number of its to-do, also while undo has taken that away.
 - An empty new to-do is in the book only while a message is handled (`core/card.blood`), and the history looks before and after that. So opening and closing
-  one is no step. What is first put into it is the step that adds it, with the hidden list it may need. ⌘Z closes one that is still empty.
+  one is no step. What is first put into it is the step that adds it, with the hidden list it may need. Emptied again before that step ends, it leaves
+  neither the list nor a gap in the numbers. ⌘Z closes one that is still empty.
 - Undo always gives back a whole book as it once was. So no to-do comes back into a list that is gone, and nothing has to look for another place for it.
 - `core/random_tests.blood` makes up books and has every action. `Book.same` there says what undo promises. A new action belongs into `edits`: a test compares
   them with the messages in `App.deed`.

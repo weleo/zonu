@@ -1,0 +1,130 @@
+/// What gets the dot of a new arrival in Today, and what must not get it twice.
+namespace zonu.arrivals_tests
+
+const TODAY: i64 = 20816
+
+fn todo(id: u64, when: Option<zonu.When>, due: Option<i64> = .None, changed: Option<i64> = .None) -> zonu.Todo {
+    zonu.Todo { id, list: 5, title: "$id", when, due, created: (TODAY - 30) * 1440, changed }
+}
+fn on(day: i64) -> Option<zonu.When> { .Some(.Day { day }) }
+
+/// Zonu as it opens on `day`, when Today was last seen on `seen`.
+fn launch(move todos: Vec<zonu.Todo>, seen: Option<i64>, day: i64) -> zonu.App {
+    let a = zonu.App { book: zonu.Book { lists: [zonu.List { id: zonu.INBOX, name: "Inbox" }, zonu.List { id: 5, name: "Home" }], next_id: 1000, seen_day: seen }, today: day, minute: day * 1440 + 600 }
+    a.book.todos = move todos
+    a.arrivals()
+    a
+}
+
+fn fresh(a: zonu.App) -> Vec<u64> { [t.id for t in a.book.todos if t.fresh.is_some()] }
+
+test "what came in since the last look is new, the first run has no backlog" {
+    let todos: Vec<zonu.Todo> = [
+        todo(10, on(TODAY)), todo(11, on(TODAY - 2)), todo(12, on(TODAY - 3)), todo(13, on(TODAY + 1))
+        todo(14, .None, .Some(TODAY)), todo(15, .Some(.Someday), .Some(TODAY - 1))
+        // The deadline only comes behind the start, which was seen.
+        todo(16, on(TODAY - 9), .Some(TODAY))
+        // Put there by a person on that day, or said yes to since.
+        todo(17, on(TODAY), .None, .Some(TODAY * 1440 + 5)), todo(18, on(TODAY - 1), .None, .Some(TODAY * 1440))
+        zonu.Todo { created: TODAY * 1440, ..todo(19, on(TODAY)) }
+        zonu.Todo { done_at: .Some(TODAY * 1440), fresh: .Some(.Yes), ..todo(20, on(TODAY - 4)) }
+    ]
+    assert fresh(launch(todos.clone(), .Some(TODAY - 3), TODAY)) == [10, 11, 14, 15]
+    let _ = todos.pop()?
+    assert fresh(launch(todos.clone(), .None, TODAY)).is_empty()
+    assert fresh(launch(move todos, .Some(TODAY + 400), TODAY)).is_empty()
+}
+
+test "a missed midnight counts, a clock that goes back replays nothing" {
+    let a = launch([todo(10, on(TODAY + 1)), todo(11, on(TODAY + 3))], .Some(TODAY), TODAY)
+    assert fresh(a).is_empty()
+    a.today += 3
+    a.minute += 3 * 1440
+    a.arrivals()
+    assert fresh(a) == [10, 11]
+    a.picked = [10, 11]
+    a.place = .Today
+    let _ = a.date_act(.Key { key: .Today })
+    assert fresh(a).is_empty()
+    a.today -= 2
+    a.arrivals()
+    a.today += 2
+    a.arrivals()
+    assert fresh(a).is_empty()
+    // The next launch still knows.
+    let next = launch(a.book.todos.clone(), .Some(TODAY), TODAY + 3)
+    assert fresh(next).is_empty()
+}
+
+test "a snoozed reminder of the start day still moves with that day" {
+    let at = TODAY * 1440 + 590
+    let a = launch([zonu.Todo { remind: .Some(at), reminded: true, ..todo(10, on(TODAY)) }], .None, TODAY)
+    let to = a.snooze(10, at, .Later { minutes: 15 })
+    assert a.book.todos[0].remind == .Some(at) && a.book.todos[0].alarm_time(a.put_off) == .Some(to)
+    a.picked = [10]
+    a.place = .Today
+    let _ = a.date_act(.Key { key: .Start { by: 1 } })
+    // It was still going to ring today, so that is asked.
+    assert a.popup is .DateAsk && !a.put_off.is_empty()
+    let _ = a.date_act(.Sure)
+    assert a.book.todos[0].remind == .Some(at + 1440) && a.put_off.is_empty()
+}
+
+test "a brief visit counts and a clock reversal never replays the backlog" {
+    let a = launch([todo(10, on(TODAY))], .None, TODAY)
+    a.go(.Today)
+    assert a.book.seen_day == .Some(TODAY)
+    a.today -= 2
+    a.arrivals()
+    a.saw_today()
+    assert a.book.seen_day == .Some(TODAY)
+    a.today += 2
+    a.arrivals()
+    assert fresh(a).is_empty() && a.book.todos[0].when == on(TODAY)
+}
+
+test "finishing clears an arrival, undo restores it, and a reminder acknowledges it" {
+    let a = launch([todo(10, .None, .Some(TODAY))], .Some(TODAY - 1), TODAY)
+    let before = a.book.clone()
+    let _ = a.date_act(.Open { kind: .When, what: .Todos { ids: [10] } })
+    let _ = a.date_act(.Clear)
+    assert a.book == before && fresh(a) == [10]
+    zonu.app_tests.tell(mut a, .Popup { to: .None })
+    zonu.app_tests.tell(mut a, .Done { id: 10 })
+    assert fresh(a).is_empty()
+    zonu.app_tests.tell(mut a, .Past { act: .Back })
+    assert a.book.same(before)
+    a.open = 10
+    a.remind_at(.Some(a.minute + 30))
+    assert fresh(a).is_empty() && fresh(launch(a.book.todos.clone(), before.seen_day, TODAY)).is_empty()
+}
+
+test "undo and redo go past a night: what came in stays marked, and an answer to it is a step" {
+    let a = launch([todo(10, on(TODAY + 1)), todo(11, .None)], .Some(TODAY), TODAY)
+    zonu.app_tests.tell(mut a, .Star { id: 10 })
+    zonu.app_tests.tell(mut a, .Star { id: 11 })
+    a.today += 1
+    a.minute += 1440
+    zonu.app_tests.tell(mut a, .Close)
+    // The mark is the clock's, so it is no step and is there on either side of one.
+    assert fresh(a) == [10] && a.past.len() == 2 && a.dirty
+    for _ in 0..2u64 { zonu.app_tests.tell(mut a, .Past { act: .Back }) }
+    assert fresh(a) == [10] && !a.book.todos[0].starred && !a.can_undo()
+    for _ in 0..2u64 { zonu.app_tests.tell(mut a, .Past { act: .On }) }
+    assert fresh(a) == [10] && a.book.todos[0].starred && a.book.todos[1].starred
+    zonu.app_tests.tell(mut a, .Dates { act: .Put { what: .Todos { ids: [10] }, change: .Start { to: on(a.today) } } })
+    assert fresh(a).is_empty() && a.past.next(false) == .Some(.When)
+    zonu.app_tests.tell(mut a, .Past { act: .Back })
+    assert fresh(a) == [10]
+    zonu.app_tests.tell(mut a, .Past { act: .On })
+    assert fresh(a).is_empty()
+    // A reminder is an answer too, unless it is taken away again.
+    zonu.app_tests.tell(mut a, .Past { act: .Back })
+    let before = a.book.clone()
+    zonu.app_tests.tell(mut a, .Open { id: 10 })
+    zonu.app_tests.tell(mut a, .Panel { to: .Remind })
+    assert fresh(a).is_empty() && a.past.next(false) == .Some(.Reminder)
+    zonu.app_tests.tell(mut a, .Remind { at: .None })
+    zonu.app_tests.tell(mut a, .Close)
+    assert a.book.same(before) && a.can_redo()
+}
