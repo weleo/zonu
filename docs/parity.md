@@ -49,7 +49,7 @@ only in the web client of 2015, whose sizes match the Mac wherever both are know
 | Picking several with ⌘ and ⇧, ⌘A, then acting on all of them | yes | yes |
 | Calendar in the add bar: due date, reminder, repeat | yes | yes |
 | Hashtags, suggested while typing | yes | yes |
-| Floating toolbar with Sort and More; More also duplicates a list | yes | yes |
+| Floating toolbar with Sort and More; More also duplicates a list | yes | yes. New To-Do, When, Move and Quick Search come first; Scene and Print are in More |
 | Folder made by dropping one list on another; lists and folders dragged into order | yes | yes |
 | Each smart list Auto, Visible or Hidden | yes | Someday and Trash have no switch. Starred stays hidden while empty. |
 | Settings with the pages General, Shortcuts, Smart Lists, Notifications, Dock Icon and About (Wunderlist had Account in place of About and no Dock Icon page) | yes | yes |
@@ -81,6 +81,10 @@ and Logbook in place of Completed. Upcoming includes future starts and deadlines
 Zonu has two dates where Wunderlist had one. When (⌘S, `view/date_picker.blood`) says when to begin and stands below the title,
 with a sun, a moon, a calendar or a leaf. The deadline (⇧⌘D) has a flag and the days left, red from the day itself on. So the
 add bar has a calendar for the start and a flag for the deadline and the repeat. Both pickers read typed dates.
+
+The window goes down to 360 × 420 points (`core/window_state.blood`). Below 560 the sidebar steps aside by itself and comes back
+above that; asking for it widens the window. Its edge can be dragged, two fingers sideways hide and show it, and the toolbar
+(`core/toolbar.blood`) keeps only the buttons that fit. Zonu opens as it was left, on the page it showed last.
 
 Search differs from Wunderlist's on purpose. The box in the title bar opens Quick Search over the page (`core/travel.blood`,
 `view/travel.blood`), as typing anywhere does, and the page changes only when something is chosen. All results, also from
