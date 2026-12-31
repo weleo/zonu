@@ -144,3 +144,36 @@ test "a record that the server has under the same id is told, and goes out as a 
         assert s.head == head + 1 && b.has("new") && !s.receipts.contains(was)
     }
 }
+
+/// Refuses to seal after `left` times.
+layer Tired(left: u64): Vault needs { Vault } {
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+
+    fn seal(key: [u8], nonce: [u8], aad: [u8], plain: [u8], mut sealed: [u8]) -> bool {
+        count.fetch_add(1, .Relaxed) < left && Vault.seal(key, nonce, aad, plain, mut sealed)
+    }
+    ..
+}
+
+test "a batch that couldn't be sealed whole isn't sent in part" {
+    // The first batch has three records. The next fails at its first, second or third one.
+    for left in 0..6u64 {
+        provide { std.sys.MemFs, Pretend(1) } {
+            let s = Server {}
+            let (a, b) = two(mut s, 6)?
+            let head = s.head
+            for i in 0..6u64 { a.book.todos[i].note = std.text.repeat("$i", 230_000) }
+            assert (provide { Tired(left) } { a.sync(mut s)? }) is .Trouble
+            assert a.engine.replica.flight.is_empty() && s.head == head + left / 3 * 3
+            // What goes out next is what is on the disk, before and after a restart.
+            assert a.sync(mut s, 1)? is .Later { .. }
+            a.restart()?
+            a.done(mut s)?
+            assert s.head == head + 6
+            // As on the real server, one answer has room for three.
+            s.page = 3
+            b.done(mut s)?
+            assert tell(a.book) == tell(b.book)
+        }
+    }
+}
