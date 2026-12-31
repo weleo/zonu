@@ -33,7 +33,7 @@ Keep the Sync ID private. Anyone who knows it can read, change and delete the bo
 ## What to expect
 
 - `edit` starts a push at once. `queue` records an offline edit. `sync` drains pending
-  work and pulls through the last page. On failure retry `sync` on the same client.
+  work and pulls through the last page. On a transient failure retry `sync` on the same client.
   A single edit must fit one envelope. Several edits may span records and requests.
 - Iterate `client.events(signal)` for head numbers. Call `sync` when behind and reopen
   the stream after disconnect. A signal can stop the listener. The stream carries no edits.
@@ -44,7 +44,16 @@ Keep the Sync ID private. Anyone who knows it can read, change and delete the bo
   content or coverage. Only publish a complete, trusted snapshot.
 - Recovery verifies every chunk before replacing state, pulls the tail and reapplies pending
   edits. Keep retries byte-identical. A compacted change retains its ID and sequence.
-  Old clients can still hold hidden tombstones omitted from a newer checkpoint.
+  A replica keeps missing entities and sends them again with their children unless both
+  clocks show more than 90 days away and the checkpoint covers its cursor. Before dropping
+  stale clean copies it saves the previous book in memory as `client.backup`. Pending
+  changes survive. Snapshot expiry uses the earlier of local time and the server Date.
+- Future entities stay in snapshots. After skipping an unknown log record the client
+  refuses to compact until it has recovered a snapshot covering that sequence. Otherwise
+  it could erase a change it did not understand.
+- Deleting a book replaces its contents with the hash and a 90-day expiry. All requests
+  during that interval get 410. The store removes expired markers on access. A 410 or
+  a cursor-ahead 409 sets `client.stopped`, raises the HTTP error and keeps local data.
 - The store sees only the token hash, public metadata and opaque records. The file store
   uses one directory per server process. It rewrites a whole book to a temporary file then
   renames it. This is for small local trials. A client restart loses its outbox.
@@ -65,7 +74,7 @@ of 30 requests and 10 more each second. Rate limits apply to opening a stream to
 | ip | 400 requests, refill 200/s |
 | heartbeat | 15000 ms between SSE comments |
 
-Use lower limits for tests. Wire maxima still apply. A snapshot has 1 to 4096 chunks.
+A sync reply fits 1 MiB including framing. Use lower limits for tests. Wire maxima still apply. A snapshot has 1 to 4096 chunks.
 Quota counts padded blobs, including staged and committed chunks, 16 bytes per chunk ID,
 and 24 bytes per change receipt even after compaction. Leave room to stage a new snapshot.
 A malformed request gets 400, bad bearer syntax 401, missing chunk 404, sequence or upload
@@ -85,7 +94,7 @@ HTTP/1.1. Socket byte counts include headers and framing in both directions, exc
 TCP/IP overhead. An incremental edit includes push, SSE notification and pull over
 warm connections. Time stops when the second client has merged the change.
 
-The initial upload starts with 10000 prepared to-dos with all 14 fields and random IDs.
+The initial upload starts with 10000 prepared to-dos with 13 synced fields, five-byte positions and random IDs.
 It includes queueing, coalescing, splitting, encoding, encryption and acknowledgement.
 Download includes decryption and merge. Both exclude key derivation. The isolated encode
 and merge rows use one in-memory batch, outside envelope limits. Peak RSS includes Node.
