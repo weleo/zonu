@@ -14,6 +14,7 @@ pub enum Act {
     Star
     Delete
     Due { day: Option<i64> }
+    /// Zero means No Project.
     Move { list: u64 }
 }
 
@@ -24,7 +25,7 @@ pub fn App.is_picked(a: zonu.App, id: u64) -> bool { a.picked.contains(id) }
 pub fn App.targets(a: zonu.App) -> Vec<u64> {
     if a.popup is .Todo { id, .. } && !a.is_picked(id) { return [id] }
     let ids = a.in_order(a.picked)
-    if ids.is_empty() && a.open != 0 { return [a.open] }
+    if ids.is_empty() && a.open_matches() { return [a.open] }
     ids
 }
 
@@ -35,37 +36,28 @@ pub fn App.targets_by_book(a: zonu.App) -> Vec<u64> {
     let ids: Vec<u64> = []
     if !a.picked.is_empty() {
         let these = zonu.set_of(a.picked)
-        let lingering = zonu.set_of(a.lingering)
-        let q = zonu.search.read(a.query)
+        let shelf = a.shelf()
+        let index = if a.query.is_empty() { a.book.list_index() } else { Map.new<u64, u64>() }
+        let sieve = a.sieve()
+        let q = zonu.search.prepared(a, a.query)
         let room = std.bytes.Bytes.with_capacity(1024)
-        q.use_tag(a, a.query)
         for t in a.book.todos {
             if !these.contains(t.id) { continue }
-            let open = t.is_open(lingering)
-            let here = if a.query.is_empty() { a.on_page(t, open) } else { zonu.search.look(a, q, t, open, mut room) is .Some(_) }
+            let open = shelf.keeps(t)
+            let here = if a.query.is_empty() { a.on_page(t, open, index) && sieve.lets(t) } else { zonu.search.look(a, q, t, open, mut room) is .Some(_) }
             if here { ids.push(t.id) }
         }
+        for id in a.logged_projects() { if these.contains(id) { ids.push(id) } }
     }
-    if ids.is_empty() && a.open != 0 { return [a.open] }
+    if ids.is_empty() && a.open_matches() { return [a.open] }
     ids
-}
-
-/// Whether `t` has a row on the page, when nothing is searched. `App.visible` lists them all.
-priv fn App.on_page(a: zonu.App, t: zonu.Todo, open: bool) -> bool {
-    match a.place {
-        .List { id } => t.list == id && (a.show_done || open)
-        .Done => t.is_done()
-        .Week => open && a.here(t)
-        // These go by list.
-        _ => open && a.here(t) && a.book.list_ix(t.list) is .Some(_)
-    }
 }
 
 /// Those of `ids` that are on screen, from top to bottom.
 priv fn App.in_order(a: zonu.App, ids: [u64]) -> Vec<u64> {
     if ids.len == 0 { return [] }
     let these = zonu.set_of(ids)
-    [id for id in a.visible() if these.contains(id)]
+    [id for id in a.selectable() if these.contains(id)]
 }
 
 /// Whether `.Act { what: .Done }` on `ids` would complete them, and not bring them back.
@@ -102,7 +94,7 @@ fn App.clear_picks(mut a: zonu.App) {
 }
 
 pub fn App.pick(mut a: zonu.App, id: u64, how: zonu.How) {
-    let rows = a.visible()
+    let rows = a.selectable()
     let .Some(to) = rows.find_index({ x => x == id }) else { return }
     let from = rows.find_index({ x => x == a.anchor })
     if how is .Range && from is .Some(start) {
@@ -132,7 +124,7 @@ pub fn App.pick(mut a: zonu.App, id: u64, how: zonu.How) {
 /// printing take the whole list unless something is picked.
 pub fn App.open_row(mut a: zonu.App, id: u64) {
     a.picked.retain { x => x == id }
-    if a.visible().contains(id) {
+    if a.selectable().contains(id) {
         a.anchor = id
         a.cursor = id
     }
@@ -140,7 +132,7 @@ pub fn App.open_row(mut a: zonu.App, id: u64) {
 }
 
 pub fn App.pick_all(mut a: zonu.App) {
-    a.picked = a.visible()
+    a.picked = a.selectable()
     if a.picked.is_empty() { return }
     a.anchor = a.picked[0]
     a.cursor = a.picked[a.picked.len() - 1]
@@ -153,7 +145,12 @@ pub fn App.walk(mut a: zonu.App, down: bool, how: zonu.How, mut cmds: ui.Cmds<zo
 }
 
 pub fn App.walk_from(mut a: zonu.App, id: u64, down: bool, how: zonu.How, mut cmds: ui.Cmds<zonu.Msg>) {
-    let rows = a.visible()
+    if a.in_trash() {
+        let to = a.next_entry(id, down)
+        if to != 0 { a.reveal_row = to; cmds.focus(a.row_id(to)) }
+        return
+    }
+    let rows = a.selectable()
     if rows.is_empty() { return }
     let last = rows.len() - 1
     if id != 0 && id != a.cursor {
@@ -182,13 +179,15 @@ pub fn App.keeps_rows(a: zonu.App, msg: zonu.Msg) -> bool {
     // A new day can take rows away by itself.
     if a.picks_day != a.today { return false }
     match msg {
-        .Draft { .. } | .DraftStar | .AddFocus { .. } | .TagWalk { .. } | .SearchFocus { .. } => true
+        .Draft { .. } | .DraftStar | .AddFocus { .. } | .TagWalk { .. } | .Tag { act: .Find { .. } | .Walk { .. } } => true
+        .Travel { act } => act is .Open { .. } | .Text { .. } | .Step { .. } | .Finish | .Scroll { .. } | .Pull { .. }
         .StepDraft { .. } | .CommentDraft { .. } | .CommentFocus { .. } | .Naming { .. } | .ListNewFolder { .. } => true
         .DragMove { .. } | .DetailScroll { .. } | .Still | .Creep => true
         // A search looks into titles, notes and subtasks.
         .Title { .. } | .Note { .. } | .StepText { .. } => a.query.is_empty()
         .Bar { act } => match act {
-            .Ready | .Held { .. } | .Find { .. } | .Text { .. } | .Star | .Drop { .. } | .Step { .. } | .Roll { .. } => true
+            .Ready | .Held { .. } | .Find { .. } | .Text { .. } | .Star | .Drop { .. } | .Step { .. } | .Roll { .. } | .Moved { .. } => true
+            .Entry { act } => !(act is .Save)
             _ => false
         }
         _ => false
@@ -199,7 +198,7 @@ pub fn App.keeps_rows(a: zonu.App, msg: zonu.Msg) -> bool {
 pub fn App.keep_picks(mut a: zonu.App, before: [u64]) {
     if a.open != 0 && a.book.todo_ix(a.open) is .None { a.show(0) }
     if a.picked.is_empty() && a.cursor == 0 { return }
-    let rows = a.visible()
+    let rows = a.selectable()
     let here = zonu.set_of(rows)
     a.picked.retain { id => here.contains(id) }
     if !here.contains(a.cursor) {
@@ -218,6 +217,8 @@ pub fn App.keep_picks(mut a: zonu.App, before: [u64]) {
 /// Does `what` to all of `ids`. More than one is one step to undo, and says so.
 pub fn App.act(mut a: zonu.App, ids: [u64], what: zonu.Act, mut cmds: ui.Cmds<zonu.Msg>) {
     a.popup = .None
+    let projects = a.act_on_projects(ids, what)
+    if move projects is .Some(r) { return a.report(move r, mut cmds) }
     let said = ""
     let ring: zonu.Ring = .Done
     let undo = match what {
@@ -251,9 +252,9 @@ pub fn App.act(mut a: zonu.App, ids: [u64], what: zonu.Act, mut cmds: ui.Cmds<zo
             r
         }
         .Delete => {
-            let r = a.book.remove_todos(ids)
+            let r = a.book.trash_all(ids, a.minute)
             ring = .Removed
-            said = if r.todos.len() == 1 { a.lang.said_deleted(r.label) } else { a.lang.said_deleted_many(r.todos.len()) }
+            said = if r.spots.len() == 1 { a.lang.said_deleted(r.label) } else { a.lang.said_deleted_many(r.spots.len()) }
             r
         }
         .Due { day } => {
@@ -271,21 +272,22 @@ pub fn App.act(mut a: zonu.App, ids: [u64], what: zonu.Act, mut cmds: ui.Cmds<zo
         }
         .Move { list } => {
             a.drag = .None
-            let r = a.book.move_all_to_list(ids, list)
+            let r = a.book.move_all_to_list(ids, list, a.lang)
             ring = .Placed
-            said = a.lang.said_moved_to(r.was.len(), a.book.list_name(list))
+            said = a.lang.said_moved_to(r.was.len(), if list == 0 { a.lang.no_project() } else { a.book.list_name(list) })
             r
         }
     }
-    a.did(ids.len, what is .Delete, ring, move said, move undo, mut cmds)
+    let cleared_start = what is .Move { list } && list == zonu.INBOX && undo.was.any({ w => w.what is .In { when: .Some(_), .. } })
+    a.did(ids.len, cleared_start || what is .Delete | .Move { list: 0 }, ring, move said, move undo, mut cmds)
 }
 
-/// Says what was done to `n` to-dos. A change to a single one shows for itself, unless it is gone.
-priv fn App.did(mut a: zonu.App, n: u64, gone: bool, ring: zonu.Ring, move said: str, move undo: zonu.Removed, mut cmds: ui.Cmds<zonu.Msg>) {
+/// Says what was done to `n` to-dos. Offer undo for a single deletion or a move that can change a start.
+priv fn App.did(mut a: zonu.App, n: u64, offer_undo: bool, ring: zonu.Ring, move said: str, move undo: zonu.Removed, mut cmds: ui.Cmds<zonu.Msg>) {
     if undo.is_empty() { return }
     a.hear(ring)
     a.dirty = true
-    if n > 1 || gone { return a.say(move said, .Some(move undo), mut cmds) }
+    if n > 1 || offer_undo { return a.say(move said, .Some(move undo), mut cmds) }
     if a.ax && (ring is .Done || ring is .Reopened) { a.speech = move said }
     // What bringing back a repeating one does to its series doesn't show, so ⌘Z takes that back.
     if ring is .Reopened && undo.was.any({ w => w.what is .Done { next, repeat, .. } && (next != 0 || repeat is .Some(_)) }) {
@@ -293,6 +295,20 @@ priv fn App.did(mut a: zonu.App, n: u64, gone: bool, ring: zonu.Ring, move said:
         a.quiet = .Some(zonu.Toast { text: "", seq: a.seq, undo: .Some(move undo) })
         cmds.after(zonu.UNDO_TIME, .ToastGone { seq: a.seq })
     }
+}
+
+/// Says and shows what core/logbook.blood did.
+fn App.report(mut a: zonu.App, move r: zonu.Report, mut cmds: ui.Cmds<zonu.Msg>) {
+    let zonu.Report { said, undo, lingers, reopens } = move r
+    if !reopens.is_empty() { return a.act(reopens, .Done, mut cmds) }
+    if !lingers.is_empty() {
+        let these = zonu.set_of(lingers)
+        a.lingering.retain { x => !these.contains(x) }
+        a.lingering.append_copy(lingers)
+        cmds.after(std.time.millis(180), .SettleAll { ids: move lingers })
+    }
+    if !said.is_empty() { a.say(move said, move undo, mut cmds) }
+    a.opens_sheet(mut cmds)
 }
 
 /// Whether ⌘Z has something to take back.
@@ -317,13 +333,12 @@ pub fn App.is_carried(a: zonu.App, id: u64) -> bool {
 }
 
 /// `ids` split into those dragged along with `id` and the others, and where among the others the
-/// dragged ones land after `dy`. The one under the pointer goes where it is let go, and the rest
+/// dragged ones land after crossing `moved` rows. The one under the pointer goes where it is let go, and the rest
 /// gather around it. None when nothing would change.
-priv fn App.landing(a: zonu.App, ids: [u64], id: u64, dy: f32) -> Option<(Vec<u64>, Vec<u64>, u64)> {
+priv fn App.landing(a: zonu.App, ids: [u64], id: u64, moved: i64) -> Option<(Vec<u64>, Vec<u64>, u64)> {
     let from = ids.find_index({ x => x == id })?
-    let moved = std.f32.round(dy / zonu.ROW_STEP).to_i64()
     if moved == 0 { return .None }
-    let these = zonu.set_of(a.along(id))
+    let these = if a.is_picked(id) { zonu.set_of(a.picked) } else { zonu.set_of([id]) }
     let block = [x for x in ids if these.contains(x)]
     let rest = [x for x in ids if !these.contains(x)]
     let above = block.find_index({ x => x == id }) ?? 0
@@ -336,7 +351,7 @@ priv fn App.landing(a: zonu.App, ids: [u64], id: u64, dy: f32) -> Option<(Vec<u6
 pub fn App.arranged(a: zonu.App, ids: Vec<u64>) -> Vec<u64> {
     let .Some(d) = a.drag else { return ids.clone() }
     if d.over != 0 || !a.can_reorder() { return ids.clone() }
-    let .Some(plan) = a.landing(ids, d.id, d.dy) else { return ids.clone() }
+    let .Some(plan) = a.landing(ids, d.id, d.moved) else { return ids.clone() }
     let (block, rest, at) = move plan
     let out = rest[0..at].to_vec()
     out.append_copy(block)
@@ -346,19 +361,19 @@ pub fn App.arranged(a: zonu.App, ids: Vec<u64>) -> Vec<u64> {
 
 /// The open rows being dragged and the row to stand before, 0 for the end.
 /// Completed rows have an order of their own.
-pub fn App.drop_plan(a: zonu.App, id: u64, dy: f32) -> Option<(Vec<u64>, u64)> {
+pub fn App.drop_plan(a: zonu.App, id: u64, moved: i64) -> Option<(Vec<u64>, u64)> {
     let rows = a.sections()
     if rows.is_empty() { return .None }
-    let (block, rest, at) = a.landing(rows[0].ids, id, dy)?
+    let (block, rest, at) = a.landing(rows[0].ids, id, moved)?
     .Some((move block, if at < rest.len() { rest[at] } else { 0 }))
 }
 
-/// Lets the dragged rows go: over `list` of the sidebar, or `dy` further down in their own.
-pub fn App.drop(mut a: zonu.App, id: u64, list: u64, dy: f32, mut cmds: ui.Cmds<zonu.Msg>) {
+/// Lets the dragged rows go: over `list` of the sidebar, or `moved` rows away in their own.
+pub fn App.drop(mut a: zonu.App, id: u64, list: u64, moved: i64, mut cmds: ui.Cmds<zonu.Msg>) {
     a.drag = .None
     if list != 0 { return a.act(a.along(id), .Move { list }, mut cmds) }
     if !a.can_reorder() { return }
-    let .Some((open, before)) = a.drop_plan(id, dy) else { return }
+    let .Some((open, before)) = a.drop_plan(id, moved) else { return }
     let undo = a.book.move_all_before(open, before)
     a.did(open.len(), false, .Placed, a.lang.said_moved(open.len()), move undo, mut cmds)
 }

@@ -87,7 +87,7 @@ test "script smart lists use display order and empty selection falls back to the
     let id = a.book.add_list("Things to pack")
     a.book.prefs.add_on_top = false
     a.book.add(zonu.Todo { id: 0, list: id, title: "Later", due: .Some(12) })
-    a.book.add(zonu.Todo { id: 0, list: 1, title: "Earlier", due: .Some(10) })
+    a.book.add(zonu.Todo { id: 0, list: 1, title: "Earlier", due: .Some(11) })
     let .Some(rows) = ask(a, r#"{"verb":"get","path":[{"kind":"list","form":"name","key":"Woche"},{"kind":"todo","form":"all"}],"property":"name"}"#) else { assert false; return }
     assert [v.text.clone() for v in rows.answer.items] == ["Earlier", "Later"]
     a.go(.List { id })
@@ -110,7 +110,8 @@ test "script preserves deadlines on schedule, cancellation, logging and reversib
     assert perform(mut a, r#"{"verb":"set","path":[{"kind":"project","form":"first"}],"property":"status","fields":{"status":"canceled"}}"#) == "2"
     assert a.book.lists[1].canceled.is_some() && a.book.lists[1].done_at == .Some(a.minute)
     assert perform(mut a, r#"{"verb":"get","path":[{"kind":"project","form":"first"}],"property":"finished"}"#) == ""
-    assert perform(mut a, r#"{"verb":"log"}"#) == "" && a.book.logged == .Some(a.minute)
+    a.book.lists[1].pending = .Some(.Yes)
+    assert perform(mut a, r#"{"verb":"log"}"#) == "" && a.book.logged == .Some(a.minute) && a.book.lists[1].pending is .None
     let before = a.book.clone()
     assert perform(mut a, r#"{"verb":"delete","path":[{"kind":"project","form":"first"}]}"#) == ""
     assert a.book.todos.is_empty() && a.book.trash.lists[0].it.todos[0].title == "Read"
@@ -118,4 +119,78 @@ test "script preserves deadlines on schedule, cancellation, logging and reversib
     assert ask(a, r#"{"verb":"complete","path":[{"kind":"project","form":"id","key":"trash:2"}]}"#).is_none()
     assert perform(mut a, r#"{"verb":"restore","path":[{"kind":"project","form":"id","key":"trash:2"}]}"#) == "2"
     assert a.book == before
+}
+
+test "script built-in lists have one name each and read exactly the rows on the page" {
+    let a = zonu.App { book: zonu.keep_tests.full(), today: 20818, minute: 20818 * 1440 }
+    a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Due", due: .Some(a.today), starred: true })
+    a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Later", due: .Some(a.today + 2) })
+    let loose = a.book.loose_list(0, .En)
+    a.book.add(zonu.Todo { id: 0, list: loose, title: "Start", when: .Some(.Day { day: a.today + 1 }) })
+    a.book.add(zonu.Todo { id: 0, list: loose, title: "Ready" })
+    a.book.add(zonu.Todo { id: 0, list: loose, title: "Past", done_at: .Some(1440) })
+    a.book.lists[1].pending = .None
+    let places: Vec<zonu.Place> = [.List { id: zonu.INBOX }, .Today, .Upcoming, .Anytime, .Someday, .Logbook, .Trash, .Starred]
+    for lang in [zonu.Lang.En, .De] {
+        a.lang = lang
+        let names = [if p is .List { .. } { lang.inbox() } else { lang.place(p) } for p in places]
+        let .Some(all) = ask(a, r#"{"verb":"get","path":[{"kind":"list","form":"all"}],"property":"name"}"#) else { assert false; return }
+        assert [v.text.clone() for v in all.answer.items] == names
+        a.lang = if lang is .En { .De } else { .En }
+        for i in 0..places.len() {
+            let place = places[i]
+            let list = Selector { kind: "list", form: "name", key: names[i].clone() }
+            let .Some(showing) = script(a, Request { verb: "show", path: [list.clone()] }) else { assert false; return }
+            assert showing.applied.result.destination == Destination.Page { place }
+            let q = Request { verb: "get", path: [move list, Selector { kind: "todo", form: "all" }], property: "id" }
+            let .Some(rows) = script(a, move q) else { assert false; return }
+            a.go(place)
+            // A finished project in the Logbook is a project for a script, not a to-do.
+            let projects = a.logged_projects()
+            assert projects.is_empty() == !(place is .Logbook)
+            let expected = [if place is .Trash { "trash:$id" } else { "$id" } for id in a.visible() if !projects.contains(id)]
+            assert !expected.is_empty() && [v.text.clone() for v in rows.answer.items] == expected
+        }
+    }
+    assert perform(mut a, r#"{"verb":"get","path":[{"kind":"list","form":"id","key":"trash"},{"kind":"todo","form":"last"}],"property":"name"}"#) == a.book.trash.lists[0].it.todos[0].title
+}
+
+test "a script changing the finish kind keeps the minute and the log entry" {
+    let a = zonu.App { book: zonu.Book.new(), minute: 12345 }
+    a.book.prefs.log = .ByHand
+    a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Seeds" })
+    assert perform(mut a, r#"{"verb":"complete","path":[{"kind":"todo","form":"first"}]}"#) == "2"
+    assert a.book.todos[0].pending.is_some()
+    assert perform(mut a, r#"{"verb":"log"}"#) == ""
+    a.minute += 20
+    assert perform(mut a, r#"{"verb":"set","path":[{"kind":"todo","form":"first"}],"property":"status","fields":{"status":"canceled"}}"#) == "2"
+    assert a.book.todos[0].state() == .Canceled { at: 12345 } && !a.book.has_waiting()
+}
+
+test "a script puts a reminder back outside a finished project without ringing late" {
+    let a = zonu.App { book: zonu.Book.new(), minute: 12345 }
+    let list = a.book.add_list("Garden")
+    let id = a.book.add(zonu.Todo { id: 0, list, title: "Seeds", remind: .Some(12344) })
+    let _ = a.book.trash_all([id], a.minute - 3)
+    a.book.lists[1].set_state(.Done { at: a.minute })
+    assert perform(mut a, r#"{"verb":"restore","path":[{"kind":"todo","form":"id","key":"trash:3"}]}"#) == "3"
+    assert a.book.loose_id(0) == .Some(a.book.todos[0].list) && a.book.todos[0].reminded
+}
+
+test "Logbook selection and project queries return the finished project in display order" {
+    let a = zonu.App { book: zonu.Book.new(), place: .Logbook }
+    let active = a.book.add_list("Active")
+    let old = a.book.add_list("Old")
+    let recent = a.book.add_list("Recent")
+    a.book.lists[2].set_state(.Canceled { at: 10 })
+    a.book.lists[3].set_state(.Done { at: 20 })
+    a.book.add(zonu.Todo { id: 0, list: active, title: "Done", done_at: .Some(30) })
+    a.picked = [old, recent]
+    for query in [
+        r#"{"verb":"get","path":[{"kind":"selected","form":"all"}],"property":"name"}"#,
+        r#"{"verb":"get","path":[{"kind":"list","form":"id","key":"logbook"},{"kind":"project","form":"all"}],"property":"name"}"#,
+    ] {
+        let .Some(rows) = ask(a, query) else { assert false; return }
+        assert [v.text.clone() for v in rows.answer.items] == ["Recent", "Old"]
+    }
 }

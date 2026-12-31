@@ -54,22 +54,28 @@ test "script stored tags retain identity, reject cycles and find inherited and n
     assert change_tag(b, "Kitchen", "", now).is_none()
     let .Some(removed) = trash(b, "todo", id, 1) else { assert false; return }
     let .Some(archived) = removed.book else { assert false; return }
-    assert change_tag(archived, "Kitchen", "Cooking", now).is_none()
+    // A new name reaches what is in the Trash, whose words become the tag they meant.
+    assert change_tag(archived, "Kitchen", "Cooking", now) is .Some(x) && x.result.ids == [3u64, id] && x.book is .Some(there)
+        && there.trash.todos[0].todo.title == "Clean" && there.trash.todos[0].todo.tags == [3u64]
     let .Some(gone) = trash(b, "project", project, 1) else { assert false; return }
-    assert gone.book is .Some(saved) && change_tag(saved, "Kitchen", "Cooking", now).is_none()
+    assert gone.book is .Some(saved) && change_tag(saved, "Kitchen", "Cooking", now) is .Some(x) && x.book is .Some(there) && there.trash.lists[0].it.todos[0].title == "Clean"
     let drop = r#"{"verb":"delete","path":[{"kind":"tag","form":"name","key":"Kitchen"}]}"#
     assert ask(zonu.App { book: archived.clone() }, drop).is_none()
     assert ask(zonu.App { book: b.clone() }, drop).is_none()
     let .Some(rename) = change_tag(b, "Kitchen", "Cooking", now) else { assert false; return }
     let .Some(after) = rename.book else { assert false; return }
     assert after.tags[1].id == 3 && after.tags[1].name == "Cooking" && after.tags[1].parent == .Some(2)
-    assert after.todos[0].title == "Clean #Cooking" && after.todos[0].tags == [3u64]
+    assert after.todos[0].title == "Clean" && after.todos[0].tags == [3u64]
     let .Some(removal) = change_tag(after, "Cooking", "", now, id) else { assert false; return }
     let .Some(clean) = removal.book else { assert false; return }
     assert clean.todos[0].title == "Clean" && clean.todos[0].tags.is_empty() && clean.tags == after.tags
     let app = zonu.App { book: clean.clone() }
     assert ask(app, r#"{"verb":"delete","path":[{"kind":"tag","form":"name","key":"Home"}]}"#).is_none()
-    assert perform(mut app, r#"{"verb":"delete","path":[{"kind":"tag","form":"name","key":"Cooking"}]}"#) == ""
+    app.draft_tags = [3]
+    let drop_cooking = r#"{"verb":"delete","path":[{"kind":"tag","form":"name","key":"Cooking"}]}"#
+    assert ask(app, drop_cooking).is_none()
+    app.draft_tags = []
+    assert perform(mut app, drop_cooking) == ""
     assert app.book.tags.len() == 1 && app.book.todos == clean.todos
     let .Some(label) = change_tag(clean, "Cooking", "For dinner", now) else { assert false; return }
     assert label.book is .Some(saved) && saved.tags[1].name == "For dinner" && saved.tags[1].id == 3
@@ -133,4 +139,50 @@ test "script launcher resolves a project and rejects invalid dates, malformed li
     let .Some(input) = launcher("Ambiguous [Garten]", now) else { assert false; return }
     let .Some(cmd) = parse(move input, now, { _ => 0 }) else { assert false; return }
     assert apply(b, cmd, now.minute).is_none()
+}
+
+test "a word that two tags are called like has the id of neither" {
+    let b = zonu.Book.new()
+    let id = b.make_tag("Work")?
+    b.tags.push(zonu.Tag { id: b.fresh_id(), name: "work" })
+    let _ = b.add(zonu.Todo { id: 0, list: 1, title: "Call #WORK" })
+    assert [(t.id, t.key.clone()) for t in script_tags(b, "todo", 0)] == [(0u64, "WORK")]
+    b.todos[0].tags = [id]
+    assert [t.id for t in script_tags(b, "todo", 0)] == [id]
+}
+
+test "a script renames a tag only as far as the limit goes, and Undo brings no title with either name back" {
+    let a = zonu.App { book: zonu.Book.new() }
+    let id = a.book.make_tag("Garden")?
+    let open = a.book.add(zonu.Todo { id: 0, list: 1, title: "Water #Garden" })
+    let rename = r#"{"verb":"set","path":[{"kind":"tag","form":"name","key":"Garden"}],"property":"name","fields":{"name":"Plants"}}"#
+    let .Some(done) = ask(a, rename) else { assert false; return }
+    assert done.applied.result.count == 2 && done.applied.result.ids == [id, open]
+    // An open title is read again, and what ⌘Z would bring back is not there any more.
+    let quiet = zonu.Toast { text: "", seq: 1, undo: .Some(zonu.Removed { label: "", todos: [zonu.Todo { id: 90, list: 1, title: "Feed #Garden" }] }) }
+    let b = zonu.App { book: a.book.clone(), quiet: .Some(move quiet) }
+    b.show(open)
+    let .Some(next) = done.applied.book else { assert false; return }
+    zonu.link.install(mut b, next.clone(), done.applied.result.ids)
+    assert b.title.field.value == "Water" && b.quiet is .None
+    for title in ["Feed #Garden", "Feed #plants"] {
+        a.toast = .Some(zonu.Toast { text: "", seq: 1, undo: .Some(zonu.Removed { label: "", todos: [zonu.Todo { id: 90, list: 1, title: title.clone() }] }) })
+        assert ask(a, rename).is_none()
+    }
+    a.toast = .None
+    for _ in 0..248 { a.book.add(zonu.Todo { id: 0, list: 1, title: "Dig #Garden" }) }
+    assert ask(a, rename).is_some()
+    a.book.add(zonu.Todo { id: 0, list: 1, title: "Dig #Garden" })
+    assert ask(a, rename).is_none()
+    // Other capitals leave every title as it is.
+    let .Some(same) = ask(a, std.text.replace(rename, "Plants", "GARDEN")) else { assert false; return }
+    assert same.applied.result.ids == [id] && same.applied.result.count == 1
+}
+
+test "a script that renames a tag names what it changed in the Trash as well" {
+    let b = zonu.Book.new()
+    let id = b.make_tag("Garden")?
+    b.trash.todos.push(zonu.TrashedTodo { at: 0, todo: zonu.Todo { id: 70, list: 1, title: "Call #Garden" } })
+    let .Some(done) = change_tag(b, "Garden", "Plants", zonu.dates.Now { minute: 10 }) else { assert false; return }
+    assert done.result.count == 2 && done.result.ids == [id, 70]
 }

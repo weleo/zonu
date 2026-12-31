@@ -33,7 +33,7 @@ only in the web client of 2015, whose sizes match the Mac wherever both are know
 | To-dos | One every 38 pt: 36 pt high, 2 pt apart, radius 3. Box 16 pt, 10 pt in. 13 pt title at 34 pt. Bubble and paperclip in grey, date in blue, repeat arrow in blue after the date, star outline. Picked or open: the whole card `#e0f2fd` |
 | Ribbon | 20 × 33 pt, 6 pt from the edge, hanging from the top of the card, `#e22c24`, small white star, shallow notch |
 | Group headers | Dark pill in CAPITALS, letterspaced 11 pt, 22 pt high, 15 pt above and 6 pt below. Week: "TODAY, 20 JULY"; its rows show their list's name in blue instead of the date (*web*) |
-| Hashtags | `#words` in a title are blue; clicking one lists every to-do that has it |
+| Hashtags | `#words` in a title are blue; clicking one lists every to-do that has it. In Zonu a word typed today becomes a tag under the title |
 | Completed | The same pill, at the left, 16 pt under the list: "7 COMPLETED ITEMS". Finished rows at 60 %, struck through, with a small second line "a few seconds ago" (*web*) |
 | Toolbar | A box of 220 × 44 pt in the middle of the list area, 20 pt from the bottom, `#fdfdfd`: symbol over a 10 pt label. Buttons that don't apply stay, faded. The list ends 72 pt above the bottom so nothing hides behind it. Menus grow upward out of the box |
 | Detail | A card of its own: 340 pt wide, radius 4, with 14 pt of picture above, right and below; add bar and rows get narrower beside it. Header 59 pt with box, 16 pt bold title over up to two lines, star. Ground `#eaf0f3` |
@@ -45,18 +45,18 @@ only in the web client of 2015, whose sizes match the Mac wherever both are know
 
 | Feature | Then | Zonu |
 | --- | --- | --- |
-| One click picks a to-do, a double click opens it; an open panel follows the pick; a click on the picture closes it | yes | yes |
+| One click picks a to-do, a double click opens it; an open panel follows the pick; a click on the picture closes it | yes | yes, but it opens in its list and not in a panel |
 | Picking several with ⌘ and ⇧, ⌘A, then acting on all of them | yes | yes |
 | Calendar in the add bar: due date, reminder, repeat | yes | yes |
 | Hashtags, suggested while typing | yes | yes |
 | Floating toolbar with Sort and More; More also duplicates a list | yes | yes |
 | Folder made by dropping one list on another; lists and folders dragged into order | yes | yes |
-| Each smart list Auto, Visible or Hidden | yes | yes |
+| Each smart list Auto, Visible or Hidden | yes | Someday and Trash have no switch. Starred stays hidden while empty. |
 | Settings with the pages General, Shortcuts, Smart Lists, Notifications, Dock Icon and About (Wunderlist had Account in place of About and no Dock Icon page) | yes | yes |
 | Edit List as a sheet | yes | yes |
-| Files on a to-do, dropped anywhere on the detail | yes | yes |
+| Files on a to-do, dropped anywhere on the detail | yes | yes, on the open to-do |
 | Yellow note; selecting text in it; a small arrow opens it large | yes | yes |
-| Quick Add from any app with ⌃⌥W: plus and magnifier switch between adding and searching, understood dates turn blue while typing, a list picker | yes | yes, ⌃Space by default and ⌃⌥W in Classic |
+| Quick Add from any app with ⌃⌥W: plus and magnifier switch between adding and searching, understood dates turn blue while typing, a list picker | yes | yes, ⌃Space by default and ⌃⌥W in Classic. Zonu adds a note, a checklist, When with a reminder, a calendar and a link to what is in front |
 | `/today`, `/tomorrow`, `/overdue`, `/completed`, `/starred` in search | yes | yes |
 | "Monday at 5pm" also sets a reminder | yes | yes |
 | Copy, paste, print and mail a list or search results | yes | yes |
@@ -74,8 +74,30 @@ Since the work towards [Things 3](parity/things3.md), the greys are warm, cards 
 chosen row, dates, tags and links. The scales of type, distances, heights and corners are at the top of `view/look.blood`.
 Quick Add also says which list a to-do it found is in.
 
+The window measurements above use Wunderlist’s original names. Zonu has Upcoming in place of Week, Anytime in place of All
+and Logbook in place of Completed. Upcoming includes future starts and deadlines beyond the next week. The default shortcuts
+⌘1 through ⌘6 open Inbox, Today, Upcoming, Anytime, Someday and Logbook in that order.
+
+Zonu has two dates where Wunderlist had one. When (⌘S, `view/date_picker.blood`) says when to begin and stands below the title,
+with a sun, a moon, a calendar or a leaf. The deadline (⇧⌘D) has a flag and the days left, red from the day itself on. So the
+add bar has a calendar for the start and a flag for the deadline and the repeat. Both pickers read typed dates.
+
+An open to-do has no panel either. It opens as a card in its list (`view/card.blood`), its neighbours stay around it, and the page
+scrolls no further than it has to. Return or a double-click opens it with the caret in the title; Escape, ⌘Return, a click beside it or
+the arrow keys close it and keep what was written. What it doesn't have yet waits as a small button at its foot. In the Trash it opens
+to be read only (`view/preview.blood`).
+
+Search differs from Wunderlist's on purpose. The box in the title bar opens Quick Search over the page (`core/travel.blood`,
+`view/travel.blood`), as typing anywhere does, and the page changes only when something is chosen. All results, also from
+notes, comments and files, are behind Continue Search. The `/` commands work in both.
+
 Small things still missing: complete, star and delete for picked to-dos in the More menu (the keys and the right-click menu
 have them), "every weekday" as a repeat, and keeping a heading from standing alone at the foot of a printed page.
+
+Completed and canceled are two states. The Logbook shows Today and then months, each finished project as one row. Finished
+items go there at once, daily or by hand, and wait in their lists until then. Deleted to-dos and projects stay in the Trash
+until it is emptied, which can't be undone and also ends undo for everything before. Of [this part](parity/specs/08-logbook-trash.md),
+undo for Put Back and for reopening or canceling a project is still missing.
 
 ## Sources
 

@@ -1,0 +1,224 @@
+/// Trash and templates are views of the same entities. A trip to the Trash
+/// changes a date, never the identity of the project, its contents or its steps.
+namespace zonu.sync
+
+fn has_collections(b: zonu.Book) -> bool {
+    !b.trash.todos.is_empty() || !b.trash.lists.is_empty() || !b.templates.todos.is_empty() || !b.templates.lists.is_empty()
+}
+
+fn unpack(mut b: zonu.Book) {
+    for x in move std.mem.take(mut b.trash.todos) { b.todos.push(move x.todo) }
+    for x in move std.mem.take(mut b.templates.todos) { b.todos.push(move x.todo) }
+    for x in move std.mem.take(mut b.trash.lists) { unpack_whole(mut b, move x.it) }
+    for x in move std.mem.take(mut b.templates.lists) { unpack_whole(mut b, move x.it) }
+}
+
+fn unpack_whole(mut b: zonu.Book, move w: zonu.Whole) {
+    b.lists.push(move w.list)
+    for h in move w.headings { b.headings.push(move h) }
+    for t in move w.todos { b.todos.push(move t) }
+}
+
+/// What is in the Trash and in templates, as a book of its own.
+fn apart(b: zonu.Book) -> zonu.Book {
+    let away = zonu.Book {}
+    if has_collections(b) {
+        away.trash = b.trash.clone()
+        away.templates = b.templates.clone()
+        unpack(mut away)
+    }
+    away
+}
+
+/// Whether this look took it out of the Trash.
+/// A changed deletion minute also means it came out and went back between looks.
+fn Replica.container(mut r: Replica, i: u64, master: bool, at: Option<i64>, next: Option<i64>, more: Option<zonu.keep.More>, mut p: Pen) -> bool {
+    let was = r.state.all[i].based(TRASHED) is .Some(.I { .. })
+    r.state.all[i].hold_maybe(TRASHED, at, mut p)
+    // One from a list that is gone stands in the Inbox, and in the Trash in none. So where it was goes with it.
+    if r.state.all[i].kind == TODO && r.state.all[i].wrote(TRASHED, p) && r.state.all[i].is_hidden(PARENT) {
+        let home = ref_in(r.state.all[i].based(PARENT))
+        r.state.all[i].write(PARENT, ref_value(home), mut p)
+    }
+    r.state.all[i].hold_flag(MASTER, master, mut p)
+    r.state.all[i].hold_maybe(NEXT_DAY, next, mut p)
+    r.hold_more(i, more, mut p, WRAPPER)
+    was && (at is .None || r.state.all[i].wrote(TRASHED, p))
+}
+
+fn Replica.ordinary(mut r: Replica, local: u64, mut p: Pen) -> bool {
+    let .Some(i) = r.locals.lookup(local) else { return false }
+    r.state.all[i].extended() && r.container(i, false, .None, .None, .None, mut p)
+}
+
+fn Replica.whole(mut r: Replica, w: zonu.Whole, returns: bool, mut p: Pen) {
+    r.hold_headings(w.headings, mut p)
+    let back = Set.new<u64>()
+    if returns { back.insert(w.list.id) }
+    let row: Vec<u64> = []
+    for t in w.todos {
+        if r.ordinary(t.id, mut p) { back.insert(t.id) }
+        if r.locals.lookup(t.id) is .Some(i) { row.push(i) }
+    }
+    r.arrange(row, mut p)
+    if !back.is_empty() { r.put_back(w.headings, w.todos, back, mut p) }
+}
+
+/// Another device may have emptied its Trash meanwhile. Whoever put something back later means to have it, with
+/// everything that is in it. `back` has the numbers of what was put back, and what was in there comes along.
+fn Replica.put_back(mut r: Replica, headings: [zonu.Heading], todos: [zonu.Todo], back: Set<u64>, mut p: Pen) {
+    let all = Set.new<u64>()
+    for id in back.items_view() { if r.locals.lookup(id) is .Some(i) { all.insert(i) } }
+    for h in headings { if back.contains(h.list) && r.locals.lookup(h.id) is .Some(i) { all.insert(i) } }
+    for t in todos { if back.contains(t.list) && r.locals.lookup(t.id) is .Some(i) { all.insert(i) } }
+    for i in all.items_view() { r.state.all[i].write(ALIVE, flag(true), mut p) }
+}
+
+/// A restored project's children can move elsewhere before this look. They still came back with it.
+/// The project itself may already have been observed in this pass.
+fn Replica.hold_home(mut r: Replica, i: u64, home: Option<zonu.sync.Id>, mut p: Pen) {
+    let old = ref_in(r.state.all[i].based(PARENT))
+    r.state.all[i].hold_ref(PARENT, home, mut p)
+    if !r.state.all[i].wrote(PARENT, p) || r.state.all[i].based(TRASHED) is .Some(.I { .. }) { return }
+    let .Some(id) = old else { return }
+    let .Some(l) = r.state.find(LIST, id) else { return }
+    if r.state.all[l].based(TRASHED) is .Some(.I { .. }) || r.state.all[l].wrote(TRASHED, p) && r.state.all[l].int(TRASHED).is_none() {
+        r.state.all[i].write(ALIVE, flag(true), mut p)
+    }
+}
+
+/// Emptying the Trash erases what this device saw in it. Whoever puts something back elsewhere means to have it, even if
+/// that comes to light only later. So the erasure counts from the moment of the deletion and not from now: it is later
+/// than all that was there, and earlier than any restoring. False if `i` wasn't in the Trash.
+/// Before enabling sync, repeat the unseen restore test in purge_tests.blood at the original deletion minute.
+/// It still loses the second entry because container sees no change to TRASHED. See docs/sync.md, Edit against delete.
+fn Replica.purge(mut r: Replica, i: u64, mut p: Pen) -> bool {
+    let e = r.state.all[i]
+    let c = if e.based(TRASHED) is .Some(.I { .. }) { i } else {
+        let .Some(home) = ref_in(e.based(PARENT)) else { return false }
+        let .Some(l) = r.state.find(LIST, home) else { return false }
+        if e.kind != TODO && e.kind != HEADING || !(r.state.all[l].based(TRASHED) is .Some(.I { .. })) { return false }
+        l
+    }
+    r.state.all[i].shown = false
+    if r.state.all[c].is_hidden(TRASHED) {
+        // Another device restored it or deleted it again. The book hasn't seen that change yet.
+        r.state.all[i].settle_all()
+        r.state.all[i].fresh = true
+        return true
+    }
+    if !r.state.all[i].is_alive() { return true }
+    let binned = r.state.all[c]
+    let at = binned.regs[binned.slot(TRASHED)].stamp.hlc
+    let lived = r.state.all[i].regs[r.state.all[i].slot(ALIVE)].stamp.hlc
+    let q = Pen { stamp: zonu.sync.Stamp { hlc: std.num.max(at, lived), node: std.u64.MAX } }
+    r.state.all[i].write(ALIVE, flag(false), mut q)
+    p.used = true
+    true
+}
+
+fn Replica.hold_collections(mut r: Replica, b: zonu.Book, mut p: Pen) {
+    let row: Vec<u64> = []
+    for x in b.trash.todos {
+        let .Some(i) = r.locals.lookup(x.todo.id) else { continue }
+        if r.container(i, false, .Some(x.at), .None, x.more, mut p) { r.state.all[i].write(ALIVE, flag(true), mut p) }
+        row.push(i)
+    }
+    r.arrange(row, mut p)
+    row.clear()
+    for x in b.templates.todos {
+        let .Some(i) = r.locals.lookup(x.todo.id) else { continue }
+        if r.container(i, true, x.trashed, x.next, x.more, mut p) { r.state.all[i].write(ALIVE, flag(true), mut p) }
+        row.push(i)
+    }
+    r.arrange(row, mut p)
+    row.clear()
+    for x in b.trash.lists {
+        let .Some(i) = r.locals.lookup(x.it.list.id) else { continue }
+        let back = r.container(i, false, .Some(x.at), .None, x.more, mut p)
+        r.whole(x.it, back, mut p)
+        row.push(i)
+    }
+    r.arrange(row, mut p)
+    row.clear()
+    for x in b.templates.lists {
+        let .Some(i) = r.locals.lookup(x.it.list.id) else { continue }
+        let back = r.container(i, true, x.trashed, x.next, x.more, mut p)
+        r.whole(x.it, back, mut p)
+        row.push(i)
+    }
+    r.arrange(row, mut p)
+}
+
+/// Whether it stands in the book itself, neither in the Trash nor in a template.
+fn Replica.is_here(r: Replica, i: u64) -> bool {
+    let e = r.state.all[i]
+    if !e.is_alive() || e.flag(MASTER, false) || e.int(TRASHED) is .Some(_) { return e.kind == LIST && e.id == INBOX }
+    e.kind != TODO || match r.locals.lookup(r.list_of(i)) { .Some(l) => r.is_here(l), .None => true }
+}
+
+fn Replica.pack_collections(mut r: Replica, mut b: zonu.Book, extras: Extras) {
+    let away = Map.new<u64, u64>()
+    let projects: Vec<zonu.Whole> = []
+    for l in move std.mem.take(mut b.lists) {
+        if r.locals.lookup(l.id) is .Some(i) && (r.state.all[i].flag(MASTER, false) || r.state.all[i].int(TRASHED) is .Some(_)) {
+            away.insert(l.id, projects.len())
+            projects.push(zonu.Whole { list: move l })
+        } else { b.lists.push(move l) }
+    }
+    for h in move std.mem.take(mut b.headings) {
+        if away.lookup(h.list) is .Some(n) { projects[n].headings.push(move h) }
+        else { b.headings.push(move h) }
+    }
+    for t in move std.mem.take(mut b.todos) {
+        let .Some(i) = r.locals.lookup(t.id) else { b.todos.push(move t); continue }
+        let e = r.state.all[i]
+        if e.flag(MASTER, false) {
+            b.templates.todos.push(zonu.TodoTemplate { next: e.int(NEXT_DAY), trashed: e.int(TRASHED), more: extras.get<zonu.TodoTemplate>(i, WRAPPER), todo: move t })
+        } else if e.int(TRASHED) is .Some(at) {
+            let more = extras.get<zonu.TrashedTodo>(i, WRAPPER)
+            if e.link(PARENT) != .Some(INBOX) && t.list == zonu.INBOX { t.list = 0 }
+            b.trash.todos.push(zonu.TrashedTodo { at, more: move more, todo: move t })
+        } else if away.lookup(t.list) is .Some(n) { projects[n].todos.push(move t) }
+        else { b.todos.push(move t) }
+    }
+    for w in move projects {
+        let i = r.locals.lookup(w.list.id) ?? 0
+        let e = r.state.all[i]
+        if e.flag(MASTER, false) {
+            b.templates.lists.push(zonu.ListTemplate { next: e.int(NEXT_DAY), trashed: e.int(TRASHED), more: extras.get<zonu.ListTemplate>(i, WRAPPER), it: move w })
+        } else { b.trash.lists.push(zonu.TrashedList { at: e.int(TRASHED) ?? 0, more: extras.get<zonu.TrashedList>(i, WRAPPER), it: move w }) }
+    }
+    b.templates.todos.sort_by({ (x: zonu.TodoTemplate, y: zonu.TodoTemplate) -> Ordering => r.after_in(x.todo.id, y.todo.id) })
+    b.trash.todos.sort_by({ (x: zonu.TrashedTodo, y: zonu.TrashedTodo) -> Ordering => r.after_in(x.todo.id, y.todo.id) })
+    b.templates.lists.sort_by({ (x: zonu.ListTemplate, y: zonu.ListTemplate) -> Ordering => r.after_in(x.it.list.id, y.it.list.id) })
+    b.trash.lists.sort_by({ (x: zonu.TrashedList, y: zonu.TrashedList) -> Ordering => r.after_in(x.it.list.id, y.it.list.id) })
+}
+
+/// Mending may hide a cycle, a heading in another project, or a dead template.
+/// Remember the shown value, so the next observation doesn't broadcast the repair.
+fn Replica.settle_links(mut r: Replica, b: zonu.Book) {
+    for tag in b.tags {
+        if tag.parent is .None && r.locals.lookup(tag.id) is .Some(i) { r.state.all[i].settle(PARENT, .Some(.Null)) }
+    }
+    for t in b.todos { r.settle_todo(t) }
+    for x in b.trash.todos { r.settle_home(x.todo) }
+    for x in b.templates.todos { r.settle_home(x.todo) }
+    for x in b.trash.lists { for t in x.it.todos { r.settle_todo(t) } }
+    for x in b.templates.lists { for t in x.it.todos { r.settle_todo(t) } }
+}
+
+/// One that stands alone can be from a list that is gone, or from a template. Then the book shows it in none, or in the
+/// Inbox. If mending put it into another list, that was a move like any other, and is sent.
+fn Replica.settle_home(mut r: Replica, t: zonu.Todo) {
+    if t.list <= zonu.INBOX && r.locals.lookup(t.id) is .Some(i) {
+        r.state.all[i].settle(PARENT, .Some(ref_value(if t.list == 0 { .None } else { .Some(INBOX) })))
+    }
+    r.settle_todo(t)
+}
+
+fn Replica.settle_todo(mut r: Replica, t: zonu.Todo) {
+    let .Some(i) = r.locals.lookup(t.id) else { return }
+    if t.heading is .None { r.state.all[i].settle(UNDER, .Some(.Null)) }
+    if t.template is .None { r.state.all[i].settle(TEMPLATE, .Some(.Null)) }
+}

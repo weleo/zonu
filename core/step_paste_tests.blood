@@ -1,0 +1,188 @@
+namespace zonu.panel_tests
+
+fn checklist() -> zonu.App {
+    let a = fresh()
+    a.book.todos[0].steps = [
+        zonu.Step { id: 10, title: "a🎂b", done: true, canceled: .Some(.Yes), more: .Some(zonu.keep.More { text: ",\"x\":true" }) }
+        zonu.Step { id: 11, title: "B" }, zonu.Step { id: 12, title: "C" }, zonu.Step { id: 13, title: "D" }
+    ]
+    a.book.next_id = 14
+    tell(mut a, .StepFocus { id: 10 })
+    tell(mut a, .StepText { id: 10, change: .Some(zonu.title.Change { op: .Select, anchor: 5, caret: 1 }) })
+    a
+}
+
+fn paste_step(mut a: zonu.App, id: u64, text: str) {
+    tell(mut a, .StepText { id, change: .Some(zonu.title.Change { op: .Read, anchor: 0, caret: 0 }) })
+    let .Some(p) = a.checklist.read else { assert false; return }
+    let .Some(msg) = p.reply(a, text.clone()) else { assert false; return }
+    tell(mut a, move msg)
+}
+
+test "checklist paste filters before splicing and preserves an untouched suffix exactly once" {
+    let a = checklist()
+    let old = a.book.clone()
+    paste_step(mut a, 10, "- [ ]\r\n•\r\u{2028}2) [x]\u{2029}")
+    assert a.book == old && !a.dirty && a.checklist.line.field.selection.caret == 1 && a.checklist.line.field.selection.anchor == 5
+    paste_step(mut a, 10, "x\n")
+    assert a.book.todos[0].steps[0] == zonu.Step { title: "axb", ..old.todos[0].steps[0].clone() }
+    assert a.checklist.line.caret() == 2 && a.book.next_id == 14
+    paste_step(mut a, 10, "[ ] first\r\n•\r2) [x] tomorrow\u{2028}- last\u{2029}")
+    let rows = a.book.todos[0].steps
+    assert [s.id for s in rows] == [10, 14, 15, 11, 12, 13]
+    assert rows[0] == zonu.Step { title: "axfirst", ..old.todos[0].steps[0].clone() }
+    assert rows[1] == zonu.Step { id: 14, title: "tomorrow", done: true }
+    assert rows[2] == zonu.Step { id: 15, title: "lastb" }
+    assert a.checklist.editing == .Some(15) && a.checklist.line.caret() == 4
+}
+
+test "checklist paste keeps a single literal line and only a whole marked replacement resets cancellation" {
+    let a = checklist()
+    paste_step(mut a, 10, " - [x] cat ")
+    assert a.book.todos[0].steps[0].title == "a - [x] cat b"
+    let s = a.book.todos[0].steps[0].clone()
+    let first = zonu.paste.steps(s, 0, s.title.len(), "one\ntwo").rows[0].clone()
+    assert first.done && first.canceled == .Some(.Yes)
+    let open = zonu.paste.steps(s, 0, s.title.len(), "- [ ] one\ntwo").rows[0].clone()
+    assert !open.done && open.canceled.is_none() && open.more == s.more && open.id == 10
+    let done = zonu.paste.steps(s, 0, s.title.len(), "[x] one\n").rows[0].clone()
+    assert done.done && done.canceled.is_none()
+    tell(mut a, .StepText { id: 10, change: .Some(zonu.title.Change { op: .Select, anchor: 0, caret: s.title.len() }) })
+    paste_step(mut a, 10, "  ")
+    assert a.book.todos[0].step_ix(10).is_none() && a.blank is .Some(b) && b.step.id == 10
+    paste_step(mut a, 10, "restored")
+    assert a.book.todos[0].steps[0].id == 10 && a.book.todos[0].steps[0].canceled == .Some(.Yes)
+}
+
+test "checklist paste into a blank commits at its predecessor with bounded Unicode input" {
+    let a = checklist()
+    let old = a.book.clone()
+    tell(mut a, .StepNext { id: 11 })
+    tell(mut a, .StepFocus { id: 14 })
+    paste_step(mut a, 14, "- [ ]")
+    assert a.book == old && a.blank.is_some()
+    paste_step(mut a, 14, "1. [X] hello")
+    assert a.book.todos[0].steps[2] == zonu.Step { id: 14, title: "hello", done: true }
+    assert a.blank.is_none() && a.book.next_id == 15
+    tell(mut a, .StepFocus { id: 0 })
+    let prefix = std.text.repeat("a", 9999)
+    paste_step(mut a, 0, "$prefix🎂xx")
+    assert a.book.todos[0].steps[5].title == prefix && a.toast is .Some(t) && t.text == a.lang.step_short()
+    tell(mut a, .StepFocus { id: 0 })
+    paste_step(mut a, 0, std.text.repeat(" \r\n- x\u{85}", 101))
+    assert a.book.todos[0].steps.len() == 106 && a.toast is .Some(t) && t.text == a.lang.steps_short(100)
+}
+
+test "checklist replies follow IDs across sorts and moves but cannot recreate deleted rows" {
+    let a = checklist()
+    let other = a.book.add(zonu.Todo { id: 0, title: "Another", list: zonu.INBOX })
+    let p = a.checklist.line.request(a.open, .Some(10))
+    let list = a.book.add_list("Work")
+    a.book.sort_list(zonu.INBOX, .Name)
+    a.book.move_all_to_list([a.open], list)
+    let .Some(msg) = p.reply(a, "one\ntwo") else { assert false; return }
+    tell(mut a, move msg)
+    assert a.book.todos[a.book.todo_ix(a.open) ?? 0].steps[0].title == "aone"
+    let q = a.checklist.line.request(a.open, a.checklist.editing)
+    let id = a.checklist.editing ?? 0
+    for t in mut a.book.todos { t.steps.retain { s => s.id != id } }
+    let after = a.book.clone()
+    if q.reply(a, "bad\nreply") is .Some(late) { tell(mut a, move late) }
+    assert a.book == after
+    tell(mut a, .Open { id: other })
+    assert q.reply(a, "wrong").is_none() && a.book == after
+}
+
+test "title paste preserves the note and appends Markdown without interpreting it" {
+    let a = fresh()
+    a.book.todos[0].note = "Keep"
+    tell(mut a, .Title { act: .Focus { on: true } })
+    tell(mut a, .Title { act: .Place { anchor: 4, caret: 1, late: false } })
+    let p = a.title.request(a.open, .None)
+    let .Some(blank) = p.reply(a, "\r\n \u{2028}\t") else { assert false; return }
+    tell(mut a, move blank)
+    assert !a.dirty && a.title.field.selection.anchor == 4
+    let .Some(msg) = p.reply(a, "\r\n \r👋\u{2028}  **tomorrow**  \r#tag\u{2029}\nlast") else { assert false; return }
+    tell(mut a, move msg)
+    assert a.title.field.value == "P👋t" && a.title.caret() == 5
+    assert a.book.todos[0].note == "Keep\n\n  **tomorrow**  \n#tag\n\nlast"
+    assert a.book.todos[0].due.is_none() && a.book.todos[0].tags.is_empty()
+    assert p.reply(a, "late").is_none()
+    let (subject, body) = zonu.paste.title("Subject\r\n\r\n  Body\n\nmore", "")
+    assert subject == "Subject" && body == "  Body\n\nmore"
+}
+
+test "checklist cut waits for a successful write of exactly the rows being removed" {
+    let a = checklist()
+    let old = a.book.clone()
+    tell(mut a, .StepFocus { id: 12, grip: .Some(.One) })
+    tell(mut a, .StepFocus { id: 10, grip: .Some(.Toggle) })
+    tell(mut a, .StepDelete { id: 0, cut: true })
+    let .Some(written) = a.checklist.cut.clone() else { assert false; return }
+    assert written.text() == "- [ ] a🎂b\n- [ ] C" && a.book == old && !a.dirty
+    tell(mut a, .StepText { id: 12, text: "edited" })
+    tell(mut a, .StepDelete { id: 0, written: .Some(move written) })
+    assert a.book.todos[0].steps.len() == 4
+    tell(mut a, .StepDelete { id: 0, cut: true })
+    let latest = a.checklist.cut.clone()
+    tell(mut a, .StepDelete { id: 0, written: move latest })
+    assert [s.id for s in a.book.todos[0].steps] == [11, 13] && a.checklist.picks.ids.is_empty()
+}
+
+test "checklist movement takes the gap among survivors and Escape cancels the entire drag" {
+    let a = checklist()
+    let old = a.book.clone()
+    tell(mut a, .StepFocus { id: 12, grip: .Some(.One) })
+    tell(mut a, .StepFocus { id: 10, grip: .Some(.Toggle) })
+    let drag = zonu.StepDrag { id: 12, dy: zonu.STEP_H }
+    tell(mut a, .StepMove { drag: .Some(drag) })
+    assert [s.id for s in a.step_rows(a.book.todos[0])] == [11, 13, 10, 12]
+    tell(mut a, .Escape)
+    tell(mut a, .StepMove { drag: .Some(drag) })
+    tell(mut a, .StepDrop { drag })
+    assert a.book == old && !a.dirty
+    tell(mut a, .StepDrop { drag: zonu.StepDrag { key: true, ..drag } })
+    assert [s.id for s in a.book.todos[0].steps] == [11, 13, 10, 12]
+    assert a.book.todos[0].steps[2] == old.todos[0].steps[0]
+    tell(mut a, .StepDrop { drag: zonu.StepDrag { id: 10, dy: -zonu.STEP_H, key: true } })
+    assert [s.id for s in a.book.todos[0].steps] == [11, 10, 12, 13]
+    tell(mut a, .StepFocus { id: 10, grip: .Some(.One) })
+    tell(mut a, .StepFocus { id: 13, grip: .Some(.Range) })
+    tell(mut a, .StepFocus { id: 12, grip: .Some(.Range) })
+    tell(mut a, .StepDelete { id: 0 })
+    assert [s.id for s in a.book.todos[0].steps] == [11, 13]
+}
+
+test "a checklist line with a tab or changed by sync can still be edited" {
+    let a = checklist()
+    a.book.todos[0].steps[1].title = "one\ttwo\r\nthree"
+    tell(mut a, .StepFocus { id: 10, on: false })
+    tell(mut a, .StepFocus { id: 11 })
+    let end = a.checklist.line.field.value.len()
+    tell(mut a, .StepText { id: 11, change: .Some(zonu.title.Change { op: .Type, anchor: end, caret: end, text: "!" }) })
+    assert a.book.todos[0].steps[1].title == "one two three!"
+    a.book.todos[0].steps[1].title = "from sync"
+    tell(mut a, .StepText { id: 11, change: .Some(zonu.title.Change { op: .Type, anchor: 3, caret: 3, text: "x" }) })
+    // Nothing typed into the old words may overwrite the new ones.
+    assert a.book.todos[0].steps[1].title == "from sync" && a.checklist.line.field.value == "from sync"
+    tell(mut a, .StepText { id: 11, change: .Some(zonu.title.Change { op: .Type, anchor: 9, caret: 9, text: "!" }) })
+    assert a.book.todos[0].steps[1].title == "from sync!"
+}
+
+test "a one-line paste into a step can be taken back" {
+    let a = checklist()
+    paste_step(mut a, 10, "x")
+    assert a.book.todos[0].steps[0].title == "axb" && a.checklist.line.caret() == 2
+    tell(mut a, .StepText { id: 10, change: .Some(zonu.title.Change { op: .Undo, anchor: 2, caret: 2 }) })
+    assert a.book.todos[0].steps[0].title == "a🎂b"
+}
+
+test "Delete in the menu removes the marked steps and never the to-do around them" {
+    let a = checklist()
+    let n = a.book.todos.len()
+    tell(mut a, .StepFocus { id: 11, grip: .Some(.One) })
+    for m in zonu.menu.msgs(a, .Delete) { tell(mut a, m.clone()) }
+    assert a.book.todos.len() == n && [s.id for s in a.book.todos[0].steps] == [10, 12, 13]
+    for m in zonu.menu.msgs(a, .Delete) { tell(mut a, m.clone()) }
+    assert a.book.todos.len() == n - 1
+}

@@ -91,8 +91,12 @@ dates if the day changes while the picker is open.
 choosing the day or type both. A new reminder requires a start day. Moving it keeps the local time of day.
 Store `remind` in local minutes. Mark a newly set past time as already delivered. `Todo.reminded` is a
 boolean, `List.reminded` an optional `Mark`. Removing a time keeps the day. Before losing reminders on
-Clear or Someday ask once with the affected count. Cancel changes nothing. Keep old standalone reminders
-until explicitly edited. Reconcile snoozes and pending/delivered notices via #76's `core/remind.blood`
+Clear or Someday ask once with the affected count. Cancel changes nothing. A reminder on the start day belongs to the start.
+A reminder on another day or without a start day stands on its own. Changing the start leaves it alone
+until a start on the reminder’s day adopts it. Ask before moving a pending reminder from today to another
+day, counting snoozes by the day they will ring. Show the count and destination in the same question,
+including when converting deadlines. Warn if a new date is in the past and the reminder will no longer ring.
+Reconcile snoozes and pending/delivered notices via #76's `core/remind.blood`
 and `remind.blood`, including undo. Never rewrite a series' usual time from a snooze.
 
 **Edit → Convert Deadlines to Start Dates (decision 1).** For picked to-dos with deadlines, show how many
@@ -110,11 +114,10 @@ In titles keep `zonu.quick.parse` conservative. Highlight complete phrases in pu
 alone and protect 11's hashtag spans. Respect explicit picker values and preserve literal titles and dates
 in Zonu exports.
 
-**Open choice for title dates.** Main and the 03 draft (#84) read an ordinary date in a title as a
-deadline. The proposed change is to use When for “Call Mum tomorrow” and Deadline for an explicit
-“deadline” or “Frist”. Decisions 1 and 7 leave that default open. Keep the existing mapping until settled.
-Attach a new typed reminder to a start day, keeping an explicit deadline independent. Apply the same
-choice to the add bar, Quick Add and ordinary pasted titles.
+**Title dates (decision 7).** A date typed in a title stays the Deadline, as on main and in 03 (#84):
+“Call Mum tomorrow” is due tomorrow. When is set through the picker, the keys or the place it is added to.
+A time typed with it rings on that day without setting a start, also as today. The start day that a new
+reminder needs is a rule of the picker. The same holds in the add bar, Quick Add and ordinary pasted titles.
 
 | Rows | Picker examples and interpretation |
 | --- | --- |

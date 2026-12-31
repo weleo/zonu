@@ -17,8 +17,12 @@ end tell
 
 Use `project` for a list you made and `area` for a folder. A `list` is built in. Try
 `get name of lists`, `get name of to dos of list "Today"` or `get selected to dos`.
-Zonu understands its local list names and English IDs. “Logbook” and “Logbuch” refer to
-Completed. With no to-do selected in a project, the selection includes the project itself.
+Scripts can use either language for Inbox (Eingang), Today (Heute), Upcoming (Geplant),
+Anytime (Jederzeit), Someday (Irgendwann), Logbook (Logbuch), Trash (Papierkorb) and
+Starred (Mit Stern). Each list returns its to-dos in page order. Older scripts can still use
+Week, Woche or Demnächst for Upcoming, All or Alle for Anytime and Completed or Erledigt for Logbook.
+A finished project in the Logbook is one of its `projects`, not of its `to dos`.
+With no to-do selected in a project, the selection includes the project itself.
 
 Keep the reference returned by `make` or use `to do id "42"` with an ID from this book.
 A name must be unique within the collection. Positions start at 1 and can change after an edit.
@@ -29,7 +33,9 @@ A name must be unique within the collection. Positions start at 1 and can change
 - `delete project of seeds` takes the to-do out of its project and keeps it in the same area.
 - `delete seeds` moves the to-do to Trash. Get `to dos of list "Trash"` or
   `projects of list "Trash"` and pass a returned reference to `restore`. Restore a project
-  first if you also deleted individual to-dos from it. A missing parent sends a restored to-do to Inbox.
+  to bring back the to-dos inside it. If you deleted a to-do separately, restore its project first.
+  Without its project the to-do keeps its start, or returns to the Inbox if it had none.
+- Renaming a tag reaches everything that has it, also in Trash. Its hashtags in titles become the tag itself.
 - Stored tags and hashtags in titles appear together. Changing `tag names` can remove hashtags
   from the title. Use `delete tag "Shopping" of seeds` to remove one assignment.
 - `parse quicksilver input "Order seeds #home [Garden] ::Red beans >+2"` adds a to-do with

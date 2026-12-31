@@ -1,0 +1,288 @@
+/// What Quick Add holds besides its line of text: a note, a checklist, when to do it, and a link to what the app in
+/// front was showing. Nothing of it is in the book before it is saved.
+namespace zonu
+
+/// A hint under the draft. It never stands in the way.
+@derive(Copy, Eq, Show)
+pub enum EntryHint { None, Nothing, Asking, Denied, TooMuch }
+
+pub struct Entry {
+    pub note: str = ""
+    pub pen: zonu.note.Editor = zonu.note.Editor.new()
+    /// The note shows, and the keyboard writes into it.
+    pub open: bool = false
+    pub writing: bool = false
+    /// Numbered for themselves. They get ids of the book when they are saved.
+    pub steps: Vec<zonu.Step> = []
+    last: u64 = 0
+    /// Where the pasted text ends, before any suffix in the field.
+    pub pasted: Option<(zonu.EntrySpot, u64)> = .None
+    /// Picked by hand. Until then the settings decide.
+    pub chosen: bool = false
+    pub when: Option<zonu.When> = .None
+    /// On the day of `when`, in local minutes since 1970.
+    pub remind: Option<i64> = .None
+    /// The time in the title when a picked reminder was taken away. It stays quiet until another one is typed.
+    pub silent: Option<i64> = .None
+    /// The tags on offer while one is typed at the end of the line. Looked up once for each change of it.
+    pub tags: Vec<zonu.tags.Tag> = []
+    /// Waiting for the app in front to answer, and what it is called.
+    pub awaits: bool = false
+    pub app: str = ""
+    pub hint: zonu.EntryHint = .None
+    /// The title of what was linked. It names the to-do if nobody types one.
+    pub name: str = ""
+    /// How tall the note is, as it was drawn last.
+    pub tall: f32 = 0.0
+}
+
+/// What the clipboard is pasted into: the title, the note, or a line of the checklist.
+@derive(Copy, Eq)
+pub enum EntrySpot { Title, Note, Step { id: u64 } }
+
+/// Where the keyboard goes.
+@derive(Copy, Eq, Show)
+pub enum EntryCaret { Stay, Title, Note, Step { id: u64 } }
+
+@derive(Eq)
+pub enum EntryAct {
+    /// The second hotkey: asks the app in front for a link and opens the bar with it.
+    Capture
+    Answer { answer: zonu.capture.Answer }
+    Note { act: zonu.note.Act }
+    /// Unfolds the note and writes in it.
+    ToNote
+    /// Up from the first line of the note or the checklist.
+    ToTitle
+    /// Down from the last line of the note, or a new line at the end of the checklist.
+    ToSteps
+    NewStep
+    StepText { id: u64, text: str }
+    StepNext { id: u64 }
+    StepBack { id: u64 }
+    StepDelete { id: u64 }
+    StepWalk { id: u64, down: bool }
+    /// See core/entry_dates.blood.
+    Date { change: zonu.DateChange }
+    /// Asks for the clipboard. `Pasted` is the answer.
+    Paste { into: zonu.EntrySpot }
+    Pasted { into: zonu.EntrySpot, from: u64, to: u64, text: str }
+    Save
+}
+
+/// More lines than anyone types, and an end to what is pasted.
+const MOST_STEPS: u64 = 200
+
+pub fn Entry.is_empty(e: zonu.Entry) -> bool {
+    e.note.trim_view().is_empty() && e.pen.mark.is_empty() && !e.has_steps() && !e.chosen
+}
+
+fn Entry.has_steps(e: zonu.Entry) -> bool {
+    for s in e.steps { if !s.title.trim_view().is_empty() { return true } }
+    false
+}
+
+/// A draft that must not be thrown away, on screen or not.
+pub fn App.has_entry(a: zonu.App) -> bool { a.bar != zonu.Bar {} || a.want_bar || a.entry.awaits || !a.entry.is_empty() }
+
+/// When the new to-do will be done.
+pub fn App.entry_when(a: zonu.App) -> Option<zonu.When> {
+    if a.entry.chosen { return a.entry.when }
+    if a.book.prefs.quick_today && a.bar.list == zonu.INBOX { .Some(.Day { day: a.today, evening: false }) } else { .None }
+}
+
+/// Where the to-do will be found. One with a start leaves the Inbox, even without a list of its own.
+pub fn App.entry_target(a: zonu.App) -> str {
+    if a.bar.list != zonu.INBOX { return a.book.list_name(a.bar.list) }
+    match a.entry_when() {
+        .None => a.book.list_name(zonu.INBOX)
+        .Some(.Day { day, .. }) => if day <= a.today { a.lang.today() } else { a.lang.place(.Upcoming) }
+        .Some(.Anytime) => a.lang.place(.Anytime)
+        .Some(.Someday) => a.lang.place(.Someday)
+    }
+}
+
+fn Entry.step_ix(e: zonu.Entry, id: u64) -> Option<u64> { e.steps.find_index({ s => s.id == id }) }
+
+/// A new line of the checklist at `at`.
+priv fn Entry.step(mut e: zonu.Entry, at: u64, title: str) -> u64 {
+    e.last += 1
+    zonu.put(mut e.steps, std.num.min(at, e.steps.len()), zonu.Step { id: e.last, title: title.clone() })
+    e.last
+}
+
+/// Puts the draft away until the bar comes back.
+fn App.entry_rest(mut a: zonu.App) {
+    if a.entry.pen.settle_mark(mut a.entry.note) { a.entry.pen.doc.sync(a.entry.note) }
+    a.entry.pasted = .None
+    a.entry.writing = false
+    a.entry.pen.grab = false
+    a.entry.awaits = false
+    a.entry.hint = .None
+    if a.entry.is_empty() { a.entry = zonu.Entry {} }
+}
+
+/// Saves the draft as one change of the book. Without a word in it there is nothing to save.
+fn App.entry_save(mut a: zonu.App) -> bool {
+    a.entry.pen.settle_mark(mut a.entry.note)
+    let p = a.bar_parsed()
+    let written = !a.entry.note.trim_view().is_empty()
+    if p.title.is_empty() {
+        if !written && !a.entry.has_steps() { return false }
+        p.title = if a.entry.name.is_empty() { a.lang.untitled() } else { a.entry.name.clone() }
+    }
+    let when = a.entry_when()
+    p.remind = a.entry_remind()
+    let id = a.put_new(move p, a.bar.star, .List { id: a.bar.list })
+    let .Some(i) = a.book.todo_ix(id) else { return true }
+    if written { a.book.todos[i].note = a.entry.note.clone() }
+    for s in a.entry.steps {
+        let title = s.title.trim().clone()
+        if title.is_empty() { continue }
+        let step = a.book.fresh_id()
+        a.book.todos[i].steps.push(zonu.Step { id: step, title: move title, done: s.done })
+    }
+    if a.book.todos[i].remind is .Some(at) && at <= a.minute { a.book.todos[i].reminded = true }
+    // In a list of its own it is available anyway.
+    if when is .Some(w) && !(w is .Anytime && a.bar.list != zonu.INBOX) {
+        let lang = a.lang
+        a.book.set_when_at(i, when, lang)
+    }
+    // The panel closes now. Its undo expires in the main loop, or on the next edit.
+    a.seq += 1
+    a.quiet = .Some(zonu.Toast { text: "", seq: a.seq, undo: .Some(zonu.Removed { label: "", added: [id] }) })
+    true
+}
+
+/// Takes in what the clipboard held. Several lines become a title with a note, or several lines of the checklist.
+priv fn App.entry_paste(mut a: zonu.App, into: zonu.EntrySpot, from: u64, to: u64, text: str) -> zonu.EntryCaret {
+    if a.bar.find || text.is_empty() { return .Stay }
+    if a.entry.hint is .TooMuch { a.entry.hint = .None }
+    match into {
+        .Title => {
+            if from > to || to > a.bar.text.len() || !a.bar.text.is_char_boundary(from) || !a.bar.text.is_char_boundary(to) { return .Stay }
+            let (line, rest) = zonu.paste.title(text, a.entry.note)
+            if line.is_empty() { return .Stay }
+            a.bar.text = zonu.note.splice(a.bar.text, from, to, line)
+            a.entry.pasted = .Some((.Title, from + line.len()))
+            if !rest.is_empty() { a.entry.append(rest, false) }
+            .Title
+        }
+        .Note => {
+            a.entry_act(.Note { act: .Put { text: text.clone() } })
+            .Stay
+        }
+        .Step { id } => {
+            let .Some(at) = a.entry.step_ix(id) else { return .Stay }
+            let block = zonu.paste.steps(a.entry.steps[at], from, to, text)
+            if block.cut || block.long || a.entry.steps.len() + block.rows.len() > MOST_STEPS + 1 {
+                if !(a.entry.hint is .Asking) { a.entry.hint = .TooMuch }
+                return .Stay
+            }
+            if block.rows.is_empty() { return .Stay }
+            a.entry.steps[at] = block.rows[0].clone()
+            let on = id
+            for n in 1..block.rows.len() {
+                on = a.entry.step(at + n, block.rows[n].title)
+                a.entry.steps[at + n].done = block.rows[n].done
+            }
+            a.entry.pasted = .Some((.Step { id: on }, block.caret))
+            .Step { id: on }
+        }
+    }
+}
+
+/// Behind what is already in the note, so nothing that was written moves.
+priv fn Entry.append(mut e: zonu.Entry, text: str, newline: bool = true) {
+    e.pen.settle_mark(mut e.note)
+    if newline && !e.note.is_empty() { e.note.push("\n") }
+    e.note.push(text)
+    e.open = true
+    let _ = e.pen.doc.sync(e.note)
+}
+
+priv fn App.entry_answer(mut a: zonu.App, answer: zonu.capture.Answer) {
+    // The bar was put away in the meantime.
+    if !a.entry.awaits { return }
+    a.entry.app = zonu.capture.plain(answer.app)
+    a.entry.awaits = answer.status is .Asking
+    a.entry.hint = match answer.status { .Asking => .Asking, .Denied => .Denied, .Nothing => .Nothing, .Found => .None }
+    if answer.status is .Found {
+        if a.entry.pen.settle_mark(mut a.entry.note) { a.entry.pen.doc.sync(a.entry.note) }
+        let (links, name) = zonu.capture.fit(answer.items, a.entry.note)
+        if links.is_empty() { a.entry.hint = .Nothing } else if !a.entry.note.contains(links) {
+            a.entry.append(links)
+            if a.entry.name.is_empty() { a.entry.name = move name }
+        }
+    }
+}
+
+/// A deadline picked by hand. "No date" is also said about a date in the text.
+fn App.bar_due(mut a: zonu.App, day: Option<i64>) {
+    a.bar.day = day
+    a.bar.plain = day is .None
+}
+
+/// Everything that needs no window. What was typed in the line of the bar is in core/bar.blood.
+fn App.entry_act(mut a: zonu.App, move act: zonu.EntryAct) -> zonu.EntryCaret {
+    match move act {
+        .Capture => {
+            a.leave_find(false)
+            a.entry.awaits = true
+            a.want_capture = true
+            a.want_bar = true
+        }
+        .Answer { answer } => a.entry_answer(answer)
+        .Note { act: what } => {
+            match what {
+                .Focus { on } => a.entry.writing = on
+                .Paste => a.entry_wants = .Some(.Note)
+                .Open { url } => if zonu.copy_link.is_item(url) { a.links.local = url.clone() }
+                _ => {}
+            }
+            a.entry.pen.act(mut a.entry.note, move what)
+            a.entry.pen.doc.sync(a.entry.note)
+            if a.entry.pen.doc.links.is_empty() { a.entry.name = "" }
+        }
+        .ToNote => {
+            a.entry.open = true
+            return .Note
+        }
+        .ToTitle => return .Title
+        .ToSteps => return if a.entry.steps.is_empty() { .Stay } else { .Step { id: a.entry.steps[0].id } }
+        .NewStep => {
+            // A line that is still empty is the new one.
+            let n = a.entry.steps.len()
+            if n > 0 && a.entry.steps[n - 1].title.is_empty() { return .Step { id: a.entry.steps[n - 1].id } }
+            if n >= MOST_STEPS { return .Stay }
+            return .Step { id: a.entry.step(n, "") }
+        }
+        .StepText { id, text } => if a.entry.step_ix(id) is .Some(i) { a.entry.steps[i].title = move text }
+        .StepNext { id } => {
+            let .Some(i) = a.entry.step_ix(id) else { return .Stay }
+            // Return in an empty line: that was the last.
+            if a.entry.steps[i].title.trim_view().is_empty() {
+                a.entry.steps.retain { s => s.id != id }
+                return .Title
+            }
+            if a.entry.steps.len() >= MOST_STEPS { return .Stay }
+            return .Step { id: a.entry.step(i + 1, "") }
+        }
+        .StepBack { id } | .StepDelete { id } => {
+            let .Some(i) = a.entry.step_ix(id) else { return .Stay }
+            a.entry.steps.retain { s => s.id != id }
+            if a.entry.steps.is_empty() { return .Title }
+            return .Step { id: a.entry.steps[if i == 0 { 0 } else { i - 1 }].id }
+        }
+        .StepWalk { id, down } => {
+            let .Some(i) = a.entry.step_ix(id) else { return .Stay }
+            if down { return if i + 1 < a.entry.steps.len() { .Step { id: a.entry.steps[i + 1].id } } else { .Stay } }
+            return if i > 0 { .Step { id: a.entry.steps[i - 1].id } } else if a.entry.open { .Note } else { .Title }
+        }
+        .Date { change } => a.entry_date(change)
+        .Paste { into } => a.entry_wants = .Some(into)
+        .Pasted { into, from, to, text } => return a.entry_paste(into, from, to, text)
+        .Save => {}
+    }
+    .Stay
+}

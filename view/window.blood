@@ -1,12 +1,15 @@
-/// The whole window: the title bar, and under it the sidebar, then the picture with the page and the
-/// card of the open to-do on it.
+/// The whole window: the title bar, and under it the sidebar, then the picture with the page on it.
 namespace zonu
 
 /// How much of the window the sidebar takes.
-pub fn App.side_w(a: zonu.App) -> f32 { if a.book.prefs.side_hidden { 0.0 } else { zonu.look.SIDE_W } }
+pub fn App.side_w(a: zonu.App) -> f32 { if a.book.prefs.side_hidden { 0.0 } else { a.side_open() } }
 
-/// How much of it the card of the open to-do takes, with the picture to the right of it.
-pub fn App.card_w(a: zonu.App) -> f32 { if a.open != 0 { zonu.look.DETAIL_W + zonu.look.MARGIN } else { 0.0 } }
+/// The same while it is open. It grows and shrinks a little less than the text, so that the to-dos keep their room.
+pub fn App.side_open(a: zonu.App) -> f32 {
+    // Leave room for a list name beside both counts and the edit button.
+    let wide = zonu.look.SIDE_W * (0.3 / a.scale() + 0.7)
+    std.f32.max(zonu.look.SIDE_W - zonu.look.TIGHT, std.f32.round(wide))
+}
 
 /// Where the title bar has room for Zonu.
 pub fn App.bar_left(a: zonu.App) -> f32 { std.f32.max(a.title_bar.buttons, 0.0) + 10.0 }
@@ -15,25 +18,25 @@ pub fn draw(a: zonu.App, mut v: ui.View<zonu.Msg>) {
     let vp = zonu.look.viewport(mut v)
     v.stack("root", ui.Box { h: .Fill }) { mut v =>
         let room = vp.w - a.side_w()
-        // The list gives way at the same pace as the card comes in.
-        let out = v.spring("panel", if a.open != 0 { 1.0 } else { 0.0 }, zonu.look.QUICK)
-        let middle = std.f32.max(room - (zonu.look.DETAIL_W + zonu.look.MARGIN) * out, 200.0)
-        zonu.page.picture(a, mut v, room, middle, vp.h - a.title_bar.tall)
+        zonu.page.picture(a, mut v, room, vp.h - a.title_bar.tall)
         let below = v.style(ui.Style { clip_children: true, pad: ui.Insets { left: 0.0, top: a.title_bar.tall, right: 0.0, bottom: 0.0 } })
         v.row("frame", ui.Box { h: .Fill, style: below }) { mut v =>
             if !a.book.prefs.side_hidden { zonu.sidebar.draw(a, mut v) }
-            zonu.page.draw(a, mut v, middle, vp.h - a.title_bar.tall)
-            if out > 0.0 { zonu.detail.draw(a, mut v, if a.open != 0 { a.open } else { a.shown }) }
+            if a.has_detached() && !a.in_trash() { zonu.archive.draw(a, mut v, room, vp.h - a.title_bar.tall) }
+            else { zonu.page.draw(a, mut v, room, vp.h - a.title_bar.tall) }
         }
         title_bar(a, mut v)
         zonu.hints.tags(a, mut v)
-        zonu.note.large(a, mut v, ui.Rect.new(a.side_w(), a.title_bar.tall, middle, vp.h - a.title_bar.tall))
+        zonu.note.large(a, mut v, ui.Rect.new(a.side_w(), a.title_bar.tall, room, vp.h - a.title_bar.tall))
         carried(a, mut v)
         zonu.sidebar.carried(a, mut v)
         zonu.files_view.landing(a, mut v)
+        zonu.news.draw(a, mut v)
         zonu.popups.draw(a, mut v)
     }
     zonu.shortcuts.window(a, mut v)
+    zonu.tagbar.keys(a, mut v)
+    zonu.travel_view.keys(a, mut v)
 }
 
 // ---- The title bar ----
@@ -63,7 +66,7 @@ fn brand(a: zonu.App, mut v: ui.View<zonu.Msg>) {
         overlay: true, blocks_input: false, radius: zonu.look.CONTROL_R, pad: ui.Insets { left: 4.0, top: 0.0, right: 7.0, bottom: 0.0 }
         bg: .Some(if on { c.veil(0.1) } else { zonu.look.clear() }), hover_bg: .Some(c.veil(if on { 0.1 } else { 0.05 })), pressed_bg: .Some(c.veil(0.1))
     })
-    v.row("brand", ui.Box { w: .Hug, h: zonu.look.fixed(28.0), gap: 7.0, align: .Center, style: st }) { mut v =>
+    v.row("brand", ui.Box { w: .Hug, h: zonu.look.fixed(std.f32.min(28.0, a.title_bar.tall - 2.0)), gap: 7.0, align: .Center, style: st }) { mut v =>
         v.image("mark", ui.Size { w: 22.0, h: 22.0 }, a.pictures.mark)
         let name = v.style(zonu.look.label_style(13.0, ui.FACE_SEMIBOLD, ink))
         v.text("name", a.channel.name(), name)
@@ -73,26 +76,26 @@ fn brand(a: zonu.App, mut v: ui.View<zonu.Msg>) {
     if a.ax { v.describe_label(a.lang.app_menu(a.channel.name())) }
 }
 
-/// The round field at the right end, with a ring around it while it has the keyboard.
+/// The round box at the right end opens Quick Search. On a page of results it says what they are for.
 fn search(a: zonu.App, mut v: ui.View<zonu.Msg>) {
     let c = a.colors
     let tall = zonu.look.CONTROL_H
-    let ink = if !a.title_bar.front { c.faint() } else if a.search_focus { c.soft() } else { c.ink() }
+    let ink = if a.title_bar.front { c.soft() } else { c.faint() }
     let room = v.style(ui.Style { overlay: true, blocks_input: false })
     v.stack("search", ui.Box { w: zonu.look.fixed(zonu.look.SEARCH_W), h: zonu.look.fixed(tall), style: room }) { mut v =>
-        let pad = zonu.look.field_pad(tall, 13.0)
-        let field = v.style(ui.Style {
-            bg: .Some(c.search()), border_w: if a.search_focus { 2.0 } else { 1.0 }, border: .Some(if a.search_focus { c.focus() } else { c.search_edge() }), radius: tall / 2.0
-            pad: ui.Insets { left: 26.0, top: pad, right: if a.query.is_empty() { 8.0 } else { 24.0 }, bottom: pad }
-            color: .Some(if a.query.is_empty() { ink } else { c.ink() }), caret_ink: .Some(c.ink()), font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+        let end: f32 = if a.query.is_empty() { 8.0 } else { 24.0 }
+        let st = v.style(ui.Style {
+            bg: .Some(c.search()), hover_bg: .Some(c.item_hover()), border_w: 1.0, border: .Some(c.search_edge()), radius: tall / 2.0
+            pad: ui.Insets { left: 8.0, top: 0.0, right: end, bottom: 0.0 }
         })
-        v.field("field", a.lang.search(), a.query, ui.FieldSpec { h: zonu.look.fixed(tall), style: field }, { move s => zonu.Msg.Search { text: move s } })
-        v.on_key(.Escape, ui.Mods {}, .Blur)
-        v.on_input_masked(ui.InputMask.focus_change(), { move e => .Send(zonu.Msg.SearchFocus { on: e.kind is .Focus }) })
-        v.row("glass", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.row("field", ui.Box { h: zonu.look.fixed(tall), gap: zonu.look.TIGHT, align: .Center, style: st }) { mut v =>
             v.system_symbol("i", "magnifyingglass", 14.0, 12.0, 2, .Color { color: ink })
+            let words = if a.query.is_empty() { a.lang.search() } else { a.query.clone() }
+            zonu.look.line(mut v, "t", words, zonu.look.label_style(13.0, ui.FACE_REGULAR, if a.query.is_empty() { ink } else { c.ink() }), zonu.look.SEARCH_W - 22.0 - zonu.look.TIGHT - end)
         }
-        v.decorative()
+        v.on_click(.Travel { act: .Open { text: a.query.clone() } })
+        v.describe_label(a.lang.search())
+        if a.ax && !a.query.is_empty() { v.describe(0, a.query) }
         if !a.query.is_empty() {
             v.row("end", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 3.0, bottom: 0.0 } }) { mut v =>
                 zonu.look.icon_button(mut v, "clear", "xmark.circle.fill", a.lang.clear_search(), 18.0, 18.0, 12.0, c.soft(), zonu.look.clear(), .Search { text: "" })
@@ -119,13 +122,13 @@ fn carried(a: zonu.App, mut v: ui.View<zonu.Msg>) {
         })
         if small {
             v.row("tag", ui.Box { w: .Hug, h: zonu.look.fixed(32.0), align: .Center, style: card }) { mut v =>
-                let font = ui.Font.sized(13.0, ui.FACE_MEDIUM)
+                let font = zonu.look.BODY
                 let words = if a.load() > 1 { a.lang.todos(a.load()) } else { zonu.look.fit(mut v, a.book.todos[i].title, font, 180.0) }
-                let t = v.style(zonu.look.label_style(13.0, ui.FACE_MEDIUM, a.colors.ink()))
+                let t = v.style(ui.Style { font, color: .Some(a.colors.ink()) })
                 v.text("t", words, t)
             }
         } else {
-            v.row("card", ui.Box { w: zonu.look.fixed(d.wide), h: zonu.look.fixed(zonu.look.ROW_H), align: .Center, style: card }) { mut v =>
+            v.row("card", ui.Box { w: zonu.look.fixed(d.wide), h: zonu.look.fixed(zonu.rows.todo_height(a, a.book.todos[i])), align: .Center, style: card }) { mut v =>
                 zonu.page.row_inside(a, mut v, a.book.todos[i], d.wide)
             }
         }
@@ -137,9 +140,9 @@ fn carried(a: zonu.App, mut v: ui.View<zonu.Msg>) {
 fn count(a: zonu.App, mut v: ui.View<zonu.Msg>, left: f32, top: f32) {
     let at = v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap, pad: ui.Insets { left: std.f32.max(left - 9.0, 0.0), top: std.f32.max(top - 9.0, 0.0), right: 0.0, bottom: 0.0 } })
     v.col("load", ui.Box { w: .Fill, h: .Fill, style: at }) { mut v =>
-        let pill = v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap, bg: .Some(a.colors.accent()), radius: 10.0, pad: ui.Insets.xy(7.0, 0.0), shadow_blur: 5.0, shadow_dy: 1.0, shadow_alpha: 0.3 })
+        let pill = v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap, bg: .Some(a.colors.choice()), radius: 10.0, pad: ui.Insets.xy(zonu.look.NEAR, 0.0), shadow_blur: 5.0, shadow_dy: 1.0, shadow_alpha: 0.3 })
         v.row("pill", ui.Box { w: .Hug, h: zonu.look.fixed(20.0), align: .Center, style: pill }) { mut v =>
-            let t = v.style(zonu.look.label_style(12.0, ui.FACE_BOLD, a.colors.on_accent()))
+            let t = v.style(ui.Style { font: zonu.look.SMALL, color: .Some(zonu.look.white(1.0)) })
             v.text("t", "${a.load()}", t)
         }
     }

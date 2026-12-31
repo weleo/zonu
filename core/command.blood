@@ -15,14 +15,14 @@ pub enum Destination {
     Quick { title: str, list: u64, starred: bool, deadline: Option<i64> }
     Page { place: zonu.Place }
     Todo { id: u64 }
-    Search { query: str }
+    Search { query: str, tag: u64 = 0 }
 }
 
 pub enum Command {
     Version
     Area { id: u64, name: str }
     Quick { edit: Edit }
-    Show { key: str, named: bool }
+    Show { key: str, named: bool, lang: zonu.Lang = .En }
     Search { query: str }
     Write { edits: Vec<Edit>, reveal: bool }
 }
@@ -215,7 +215,7 @@ pub fn parse(move input: Input, now: zonu.dates.Now, local: std.time.Timestamp -
         let named = !input.fields.contains("id")
         let key = input.fields.remove("id") ?? q
         if input.fields.len() != 0 || key.trim().is_empty() || !text_ok(key, 4000, false) { return .None }
-        return .Some(.Show { key: move key, named })
+        return .Some(.Show { key: move key, named, lang })
     }
     let reveal = flag(input.fields.remove("reveal") ?? "false")?
     if input.name == "add" && flag(input.fields.remove("show-quick-entry") ?? "false")? && !input.fields.contains("titles") {
@@ -252,39 +252,51 @@ fn resolve(b: zonu.Book, parent: Parent, area: bool, current: u64) -> Option<u64
         .Same => .Some(current)
         .Id { id } => {
             if id == 0 { return .Some(if area { 0 } else { zonu.INBOX }) }
-            if area && b.folder_ix(id).is_none() || !area && b.list_ix(id).is_none() { return .None }
+            if area && b.folder_ix(id).is_none() || !area && !b.named_list(id) { return .None }
             .Some(id)
         }
         .Name { name } => {
             let ids = if area { [f.id for f in b.folders if std.text.lower(f.name) == name] }
-                else { [l.id for l in b.lists if std.text.lower(l.name) == name] }
+                else { [l.id for l in b.lists if l.loose.is_none() && std.text.lower(l.name) == name] }
             if ids.len() == 1 { .Some(ids[0]) } else { .None }
         }
     }
 }
 
-fn show(b: zonu.Book, key: str, named: bool) -> Option<Destination> {
+fn show(b: zonu.Book, key: str, named: bool, lang: zonu.Lang = .En) -> Option<Destination> {
     let k = std.text.lower(key.trim())
     let page: Option<zonu.Place> = match k {
         "inbox" => .Some(.List { id: zonu.INBOX })
         "starred" => .Some(.Starred)
         "today" => .Some(.Today)
-        "week" => .Some(.Week)
-        "all" => .Some(.All)
-        "completed" | "logbook" => .Some(.Done)
-        "tomorrow" => return .Some(.Search { query: "/tomorrow" })
+        "week" | "upcoming" => .Some(.Upcoming)
+        "all" | "anytime" => .Some(.Anytime)
+        "someday" => .Some(.Someday)
+        "completed" | "logbook" => .Some(.Logbook)
+        "trash" => .Some(.Trash)
+        "tomorrow" => .Some(.Tomorrow)
+        "deadlines" => .Some(.Deadlines)
+        "repeating" => .Some(.Repeating)
+        "all-projects" | "all projects" => .Some(.AllProjects)
+        "later-projects" | "later projects" => .Some(.LaterProjects)
+        "logged-projects" | "logged projects" => .Some(.LoggedProjects)
         _ => .None
     }
     if page is .Some(place) { return .Some(.Page { place }) }
     if named {
-        for l in b.lists {
-            if std.text.lower(l.name) == k { return .Some(.Page { place: .List { id: l.id } }) }
+        return match zonu.travel.resolve_place(b, key, lang)? {
+            .Place { place } => .Some(.Page { place })
+            .Tag { id } => {
+                let i = b.tags.find_index({ t => t.id == id })?
+                .Some(.Search { query: "#${b.tags[i].name}", tag: id })
+            }
+            _ => .None
         }
-        return .None
     }
     let id = number(key)?
+    if b.folder_ix(id).is_some() { return .Some(.Page { place: .Area { id } }) }
     if b.todo_ix(id).is_some() { return .Some(.Todo { id }) }
-    if b.list_ix(id).is_some() { return .Some(.Page { place: .List { id } }) }
+    if b.named_list(id) { return .Some(.Page { place: .List { id } }) }
     .None
 }
 
@@ -314,13 +326,13 @@ fn todo(mut b: zonu.Book, e: Edit, minute: i64, list: u64) -> Option<u64> {
     if (t.repeat.is_some() || t.next != 0) && (e.completed.is_some() || e.finished.is_some() || e.duplicate) { return .None }
     if e.duplicate { t = copy_todo(mut b, move t)? }
     let target = resolve(b, e.parent, false, t.list)?
-    if target != t.list { t.heading = .None }
+    if target != t.list { t.heading = .None; if target == zonu.INBOX { t.when = .None } }
     t.list = target
     if e.title is .Some(s) { t.title = s.trim().clone() }
     if e.created is .Some(at) { t.created = at }
     if e.starred is .Some(on) { t.starred = on }
     if e.deadline is .Some(d) { t.set_due(d) }
-    if e.completed is .Some(done) && done != t.is_done() { t.set_state(if done { .Done { at: minute } } else { .Open }) }
+    if e.completed is .Some(done) && done != t.is_done() { b.shelf().finish(mut t, if done { .Done { at: e.finished ?? minute } } else { .Open }) }
     if t.is_done() && e.finished is .Some(at) { t.done_at = .Some(at) }
     if e.notes.is_some() || !e.before.is_empty() || !e.after.is_empty() {
         // As typing and pasting do, so the note editor never meets anything else.
@@ -347,6 +359,7 @@ fn project(mut b: zonu.Book, e: Edit, minute: i64, mut count: u64) -> Option<u64
     let name = ""
     if id != 0 {
         let i = b.list_ix(id)?
+        if b.lists[i].loose.is_some() { return .None }
         folder = b.lists[i].folder
         name = b.lists[i].name.clone()
     }
@@ -409,7 +422,7 @@ pub fn apply(b: zonu.Book, cmd: Command, minute: i64) -> Option<Applied> {
             let list = resolve(b, edit.parent, false, zonu.INBOX)?
             result.destination = .Quick { title: edit.title?.clone(), list, starred: edit.starred ?? false, deadline: edit.deadline ?? .None }
         }
-        .Show { key, named } => result.destination = show(b, key, named)?
+        .Show { key, named, lang } => result.destination = show(b, key, named, lang)?
         .Search { query } => result.destination = .Search { query: query.clone() }
         .Write { edits, reveal } => {
             let next = b.clone()

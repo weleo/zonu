@@ -13,6 +13,8 @@ Copy the attachments separately. Zonu remembers only where they are.
 The [link switch and authorization token](url-scheme.md) stay in a separate private file, `.zonu-links`, outside book backups.
 None of these files is encrypted.
 
+The newest version of Zonu run here stands in `version`, so that an update can be mentioned once. It can be deleted.
+
 The shortcut set and individual changes live beside the book in `shortcuts.json`. Copy this file too if you want the same
 keys on another Mac. Restoring a backup leaves the keys alone. A missing or unreadable file gives you the default set.
 If a single saved key is no longer free, only that command goes back to its preset.
@@ -73,6 +75,11 @@ In a to-do:
 For a repeating to-do, `remind` keeps the usual time of the series. Snoozing changes just this occurrence.
 The Mac remembers the snooze separately for each to-do folder. A backup carries the usual time only.
 
+The saved dates determine whether a reminder belongs to the start. If `remind` falls on the day in `when`,
+it moves with the start at its usual local time and goes when the start does. Otherwise it stands on its own
+until a start on its day adopts it. A snooze affects which reminders are still due today when Zonu asks
+before a move. It leaves the usual time and ownership unchanged.
+
 ### Added after 0.3.0
 
 The file can hold these, but Zonu doesn't show most of them yet. In a to-do, list, folder, subtask, tag or heading, a field is
@@ -82,6 +89,7 @@ The file can hold these, but Zonu doesn't show most of them yet. In a to-do, lis
 | --- | --- | --- |
 | To-do, list | `when` | When it is to be started: `{"Day":{"day":20800,"evening":false}}`, `"Anytime"` or `"Someday"`. Missing: not decided, which in a project is anytime. `evening` counts on that day only. |
 | To-do, list | `canceled` | `"Yes"`: canceled, and not completed, at the minute in `done_at` |
+| To-do, list | `pending` | `"Yes"` keeps a completed or canceled item waiting for the Logbook even at or before `logged`. Missing by default. Reopening or logging the item clears the mark |
 | To-do, list | `changed` | The minute of the last change by a person |
 | To-do, list, folder | `tags` | The `id`s of its tags |
 | To-do | `heading` | The `id` of its heading, which is in the same list |
@@ -91,15 +99,23 @@ The file can hold these, but Zonu doesn't show most of them yet. In a to-do, lis
 | Subtask | `canceled` | `"Yes"`, with `done` set as well |
 | List | `note`, `due`, `remind`, `reminded`, `created`, `done_at`, `repeat` | As in a to-do. `reminded` is `"Yes"` or missing. `done_at` says when a project was finished |
 | List | `loose` | `"Yes"`: it holds to-dos in no project. With a folder they belong directly to that area. The one loose list with `folder: 0` holds those that have left the Inbox and belong to no area. 0.3.0 shows it as an ordinary list |
-| Book | `tags` | `id`, `name`, `parent` (the tag it is under) and `key`, in the order they are shown |
+| Book | `tags` | `id`, `name`, `parent` (the tag it is under), `key` and `first` (which of the five tags of a fresh book it is, from 1 on), in the order they are shown |
 | Book | `headings` | `id`, `list`, `title` and `archived`, the minute it was put away. Their order here is their order in the list |
 | Book | `trash` | `todos`: each with `at`, the minute it was deleted, and `todo`. `lists`: each with `at`, `list` and its `headings` and `todos` |
 | Book | `templates` | What gives a copy each time a rule says so, and is never done itself. `todos`: each with `next`, the day of the next copy or `null`, `trashed`, the minute it was deleted, and `todo`, whose `repeat` and `rule` count. `lists`: the same with `list`, `headings` and `todos`. A to-do with a `repeat` in `todos` needs none: completing it makes the next one, as in 0.3.0 |
 | Book | `today` | One sequence of to-do and list IDs. Each section of Today, including This Evening, takes its own items in this order |
-| Book | `seen_day`, `logged` | The last day on which Today was looked at. The minute up to which what is finished is in the Logbook |
+| Book | `seen_day`, `logged` | The last day on which Today was looked at. The inclusive local minute through which finishes are logged, except those marked `pending`. `null` means no cutoff |
 | Book | `calendars`, `reminders` | The calendars that are shown, and the list of Reminders that is offered in the Inbox |
-| `prefs` | `log`, `group_today`, `theme`, `text_size`, `week_start`, `next_steps` | When what is finished goes to the Logbook, Today by project, light or dark, steps from the usual size, 0 for Monday to 6 for Sunday, how many to-dos of a project Anytime shows (0: all) |
+| `prefs` | `log` | When to log finishes. `"AtOnce"` (default) means immediately, `"Daily"` through the end of yesterday, and `"ByHand"` on Log Completed |
+| `prefs` | `someday_shut` | Whether the Someday section is folded. Defaults to `false` (open) |
+| `prefs` | `quick_today` | Whether Quick Add starts in Today. Defaults to `false` (Inbox) |
+| `prefs` | `group_today`, `theme`, `text_size`, `week_start`, `next_steps` | Today by project, light or dark, steps from the usual size, 0 for Monday to 6 for Sunday, how many to-dos of a project Anytime shows (0: all) |
 | `prefs` | `badge` | What the number on the Dock icon counts: `"Today"`, `"Due"` for what is overdue, `"TodayAndInbox"` or `"Nothing"` |
+
+Two finishes can share a minute. If Log Completed comes between them, only the second carries `pending`.
+The same mark works if the clock goes back. It stays on the item in Trash and through ID repair. Neither
+logging nor the mark changes `done_at`. With `"AtOnce"` the mark counts for nothing. With the other two, mark every
+finish, not only one at or before `logged`: another device may log later without having seen it.
 
 A `rule` never stands without a `repeat`, which holds the nearest plain rule for 0.3.0:
 
@@ -115,9 +131,10 @@ The definition is `Book` in [core/model.blood](../core/model.blood).
 
 ## Older files must always open
 
-Every Zonu opens the file of every earlier one. After reading, `Book.mend` repairs what doesn't fit: a missing Inbox, a to-do whose list
-is gone, which moves to the Inbox, a tag that is under itself. `core/keep_tests.blood` opens a file that 0.3.0 wrote and checks that it is
-written back byte for byte, with only new fields added.
+Every Zonu opens the file of every earlier one. After reading, `Book.mend` restores a missing Inbox and fixes tags
+that refer to themselves. A to-do whose list is gone keeps its start outside any project. Without a start it returns
+to the Inbox. `core/keep_tests.blood` opens a file that 0.3.0 wrote and checks that it is written back byte for byte,
+with only new fields added.
 
 The rules for a change to the file:
 
@@ -198,7 +215,10 @@ one as `zonu.json` in a [scratch folder](testing.md#a-scratch-folder) before usi
 ## Import and export
 
 **File → Export…** writes a complete copy of `zonu.json` or a Markdown document for reading elsewhere.
-Markdown covers the current lists, including completed to-dos. Only JSON keeps the Trash, templates and repeat rules.
+Markdown covers the current lists, including completed to-dos. Comments before headings distinguish the Inbox,
+an area’s own to-dos and those in no project from projects with the same names when Zonu reads them back.
+If you write a note with `>` directly under a marked Inbox or No Project heading, Zonu keeps it on a separate
+to-do in that place. Only JSON keeps the Trash, templates and repeat rules.
 Attached files aren't in either format, only where they are. Zonu refuses to export into either app's data folder.
 
 **File → Import…** takes one or more files, says what is in them and asks. Then it adds that to what is there. Undo takes it
@@ -214,6 +234,8 @@ out again. The kind of file goes by its ending:
 
 - Importing the same file again adds another copy of its projects and to-dos. Undo removes just that import.
   Tags of the same name, the Inbox and the list for unfiled to-dos outside any area are shared.
+- To-dos with an area and no project go directly into that area. A start takes a to-do out of the Inbox.
+  A deadline on its own leaves it there.
 - A date Zonu can't read for certain, such as 3/4/2027, goes into the note as it was written. So does a state it doesn't know.
 - A time with a zone is turned into what the clock here showed, or will show, at that moment. Files may name days from 1900 to 2199.
 - A reminder from the past doesn't ring.
@@ -238,15 +260,20 @@ New flat
 - [ ] Water the plants (due 30 Dec, every week)
 ```
 
-⇧⌘V, or ⌘V outside of a text field, adds the lines of any text as to-dos to the page on screen. On Today and Week, those without a date are due today; on
-Starred they get a star. Search results and Completed take no new to-dos, so there Zonu goes to the Inbox and pastes into that.
+⇧⌘V, or ⌘V outside of a text field, adds the lines of any text as to-dos to the page on screen. In Today they start today.
+In Upcoming and Tomorrow they start tomorrow. In Anytime and Someday they get the corresponding start. A date in the text
+sets a separate deadline. In Deadlines, lines without a date are due today. In Starred they get a star and stay in the Inbox.
+On pages without an add bar, including search results, Logbook and Trash, Zonu opens the Inbox and pastes there.
 
 - Bullets, numbers and Markdown boxes are understood. Lines set in by two spaces or more become subtasks, those with `>` the note.
 - In text copied from Zonu, a title stays a title. In any other text, dates are read as in the add bar: "Call Grandma tomorrow".
 - A monthly or yearly repeat starts over from the date in the text. A series on the 31st that is due on 28 February when it is copied stays on the 28th.
-- One paste takes up to 500 lines, each up to 10,000 bytes. Zonu says when it left something out.
+- Pasting into a list or checklist takes up to 100 nonblank lines, each up to 10,000 bytes. Zonu says when it left something out.
+- In a blank subtask or a paste of several lines, bullets, numbers and boxes work as above. Dates stay as text.
+- Marked subtasks are copied and cut as lines with a box. A canceled one goes out as open, as there is no box for it.
+- In a title, the first nonblank line goes into the title. The remaining lines go at the end of the note, with Markdown intact.
 
-Text carries title, due date, repeat, subtasks, note and whether it is done. Stars, reminders, comments, files, lists and folders are **not** in it,
+Text carries title, due date, repeat, subtasks, note and whether it is done. Start days, stars, reminders, comments, files, lists and folders are **not** in it,
 and neither is when something was added or done: that becomes the moment of pasting.
 
 To-dos can also be printed, or saved as a PDF from the Mac's print dialog, and mailed. A mail is handed over as an address (`mailto:`) of at most

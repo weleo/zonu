@@ -52,3 +52,49 @@ uint32_t zonu_appearance(void) {
     NSAppearanceName name = [app.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
     return options | ([name isEqualToString:NSAppearanceNameDarkAqua] ? 1u : 0u);
 }
+
+// Light or dark for the whole app, whatever macOS uses: 1 for light, 2 for dark, and 0 to follow macOS again.
+// `effectiveAppearance` above follows, and with it everything that macOS draws.
+void zonu_theme(uint32_t which) {
+    NSAppearanceName name = which == 1 ? NSAppearanceNameAqua : which == 2 ? NSAppearanceNameDarkAqua : nil;
+    [NSApplication sharedApplication].appearance = name ? [NSAppearance appearanceNamed:name] : nil;
+}
+
+// The first day of the week in System Settings, 0 for Monday to 6 for Sunday. Read again only when it changes.
+uint32_t zonu_week_start(void) {
+    static uint32_t start = 7;
+    if (start == 7) {
+        static id watcher;
+        if (!watcher) {
+            watcher = [NSNotificationCenter.defaultCenter addObserverForName:NSCurrentLocaleDidChangeNotification object:nil
+                queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { start = 7; zonu_wake(); }];
+        }
+        // NSCalendar counts from 1 for Sunday.
+        start = (uint32_t)((NSCalendar.autoupdatingCurrentCalendar.firstWeekday + 5) % 7);
+    }
+    return start;
+}
+
+// How dates and times are written in System Settings: 1 if the day comes before the month, plus 2 for a clock of twelve
+// hours. Read again only when it changes.
+uint32_t zonu_date_style(void) {
+    static uint32_t style = 4;
+    if (style == 4) {
+        static id watcher;
+        if (!watcher) {
+            watcher = [NSNotificationCenter.defaultCenter addObserverForName:NSCurrentLocaleDidChangeNotification object:nil
+                queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { style = 4; zonu_wake(); }];
+        }
+        NSDateFormatter *formatter = [NSDateFormatter new];
+        formatter.locale = NSLocale.autoupdatingCurrentLocale;
+        formatter.timeStyle = NSDateFormatterNoStyle;
+        formatter.dateStyle = NSDateFormatterShortStyle;
+        NSString *date = formatter.dateFormat;
+        NSUInteger day = [date rangeOfString:@"d"].location, month = [date rangeOfString:@"M"].location;
+        formatter.dateStyle = NSDateFormatterNoStyle;
+        formatter.timeStyle = NSDateFormatterShortStyle;
+        BOOL twelve = [formatter.dateFormat rangeOfString:@"a"].location != NSNotFound;
+        style = (day < month ? 1u : 0u) | (twelve ? 2u : 0u);
+    }
+    return style;
+}

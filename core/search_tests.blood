@@ -41,7 +41,7 @@ test "each command finds what it says" {
     assert page(mut a, "/tomorrow") == "[Inbox] soon"
     assert page(mut a, "/week") == "[Inbox] now soon sunday"
     assert page(mut a, "/overdue") == "[Inbox] late"
-    assert page(mut a, "/completed") == "[Inbox] over"
+    assert page(mut a, "/completed") == "[Logbook] over"
     assert page(mut a, "/starred") == "[Inbox] now far"
     assert page(mut a, "/notes") == "[Inbox] sunday"
     assert page(mut a, "/files") == "[Inbox] paper"
@@ -50,7 +50,7 @@ test "each command finds what it says" {
 test "commands narrow each other, words narrow them, and days add up" {
     let a = lived_in()
     assert page(mut a, "/starred /today") == "[Inbox] now"
-    assert page(mut a, "/today /starred /completed") == "[Inbox] over"
+    assert page(mut a, "/today /starred /completed") == "[Logbook] over"
     assert page(mut a, "/overdue /today") == "[Inbox] late now"
     assert page(mut a, "/today /tomorrow /starred") == "[Inbox] now"
     assert page(mut a, "/week milk") == "[Inbox] sunday"
@@ -65,7 +65,7 @@ test "commands alone find all that fits, in the order of the book" {
     assert page(mut a, "/starred") == "[Inbox] now far "
     assert zonu.search.find(a, "/notes")[1].id == id
     // Only spaces are no words either, and then everything is meant. What is done comes last.
-    assert page(mut a, "  ") == "[Inbox] late now soon sunday far paper  over"
+    assert page(mut a, "  ") == "[Inbox] late now soon sunday far paper  [Logbook] over"
     // Each subtask and comment may bring the word that is still missing, whatever comes after it.
     let steps: Vec<zonu.Step> = [zonu.Step { id: 91, title: "Tape" }, zonu.Step { id: 92, title: "Rollers" }, zonu.Step { id: 93, title: "Paint" }]
     a.book.add(zonu.Todo { steps: move steps, starred: true, ..todo("wall") })
@@ -178,10 +178,23 @@ test "titles come before notes, subtasks, comments and files" {
     a.book.add(zonu.Todo { done_at: .Some(NOW), list: work, ..todo("a tea") })
     a.book.add(zonu.Todo { list: quiet, ..todo("nothing") })
     a.book.add(todo("tea at last"))
-    // Open before done, and the list with the best result first.
-    assert page(mut a, "tea") == "[Inbox] tea at last b c d e [Work] a tea"
+    // What is open by list, the one with the best result first, and what is done in the Logbook.
+    assert page(mut a, "tea") == "[Inbox] tea at last b c d e [Logbook] a tea"
     let row = zonu.search.find(a, "tea")
     assert row.len() == 6 && row[1].list == work && row[2].list == zonu.INBOX
+}
+
+test "unfiled search results have their own heading after a project, also when shared" {
+    let a = fresh()
+    let work = a.book.add_list("Work")
+    let loose = a.book.loose_list(0, .En)
+    a.book.add(zonu.Todo { list: work, ..todo("Milk for work") })
+    a.book.add(zonu.Todo { list: loose, ..todo("Milk for home") })
+    assert page(mut a, "milk") == "[Work] Milk for work [No Project] Milk for home"
+    a.lang = .De
+    assert page(mut a, "milk") == "[Work] Milk for work [Kein Projekt] Milk for home"
+    let parts = zonu.share.parts(a)
+    assert parts[1].title == "Kein Projekt"
 }
 
 test "of very many words the first 64 are looked for, and none gets lost on the way" {
@@ -192,6 +205,9 @@ test "of very many words the first 64 are looked for, and none gets lost on the 
     assert zonu.search.read("${long}nowhere /starred").words.len() == 65
     assert page(mut a, "${long}nowhere /starred") == "[Inbox] x" && zonu.menu_tests.can(a, .Copy)
     assert page(mut a, "nowhere $long") == "" && !zonu.menu_tests.can(a, .Copy)
+    let _ = a.book.make_tag("Phone /today")?
+    let q = zonu.search.read_in(a.book, "${long}#Phone /today /starred")
+    assert q.tags.is_empty() && q.commands == [zonu.search.Command.Starred]
 }
 
 test "a hashtag is found, and so is a number sign" {
@@ -216,4 +232,42 @@ test "commands are suggested while they are typed" {
     assert zonu.search.complete("café\u{a0}/st", "/starred") == "café\u{a0}/starred "
     assert zonu.search.complete("/st", "/starred") == "/starred "
     assert zonu.search.complete("milk /to", "/today") == "milk /today "
+}
+
+test "saved tags narrow a search like other words" {
+    let a = lived_in()
+    let home = a.book.make_tag("Home")?
+    let call = a.book.make_tag("Phone call", home)?
+    a.book.todos[1].tags = [call]
+    a.book.todos[2].tags = [home]
+    a.book.todos[4].title = "far #home"
+    assert page(mut a, "#home") == "[Inbox] now soon far #home"
+    assert page(mut a, "#Home /today") == "[Inbox] now" && page(mut a, "so #home") == "[Inbox] soon"
+    assert page(mut a, "#phone call") == "[Inbox] now" && page(mut a, "#phone call /tomorrow") == ""
+    assert page(mut a, "#home #phone call now") == "[Inbox] now"
+}
+
+test "a hash inside a saved name in a damaged book is not read twice" {
+    let a = fresh()
+    let _ = a.book.make_tag("Home")?
+    let id = a.book.fresh_id()
+    a.book.tags.push(zonu.Tag { id, name: "Phone #Home" })
+    a.book.add(zonu.Todo { tags: [id], ..todo("Ring") })
+    assert page(mut a, "#Phone #Home") == "[Inbox] Ring"
+}
+
+test "a chip selects only its own ID even when another name folds to the same text" {
+    let a = lived_in()
+    let plain = a.book.make_tag("Cafe")?
+    let accent = a.book.make_tag("Café")?
+    a.book.todos[0].tags = [plain]
+    a.book.todos[1].tags = [accent]
+    a.book.todos[2].note = "#Café"
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    a.update(.Search { text: "#Café", tag: accent }, mut cmds)
+    assert a.visible() == [a.book.todos[1].id]
+    a.update(.PickAll, mut cmds)
+    assert a.targets_by_book() == a.visible()
+    a.update(.Search { text: "#Cafe" }, mut cmds)
+    assert a.visible().contains(a.book.todos[0].id)
 }

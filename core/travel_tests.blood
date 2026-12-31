@@ -1,0 +1,208 @@
+/// Quick Search: what is offered for the letters typed, and in which order.
+namespace zonu.travel_tests
+
+fn todo(title: str, list: u64) -> zonu.Todo { zonu.Todo { id: 0, list, title: title.clone() } }
+
+fn lived_in() -> zonu.App {
+    let a = zonu.App { book: zonu.Book.new(), today: 16779, minute: 16779 * 1440 + 581 }
+    a.book.prefs.add_on_top = false
+    let garden = a.book.add_list("Garden")
+    let _ = a.book.add_list("Tomatoes")
+    a.book.add(todo("Buy tomatoes", garden))
+    a.book.add(todo("Call the garden centre", garden))
+    a.book.add(todo("Küche streichen", zonu.INBOX))
+    a.book.add(todo("Weiße Farbe", zonu.INBOX))
+    a.book.add(zonu.Todo { done_at: .Some(16779 * 1440), ..todo("Garden gate", garden) })
+    a
+}
+
+/// The titles offered, best first, without Continue Search.
+fn offered(a: zonu.App, text: str) -> str {
+    let rows = zonu.travel.find(a, text)
+    if !rows.is_empty() { assert rows[rows.len() - 1].to is .More; rows.truncate(rows.len() - 1) }
+    std.text.join([r.title.clone() for r in rows], ", ")
+}
+
+fn first(a: zonu.App, text: str) -> str { zonu.travel.find(a, text)[0].title.clone() }
+
+test "a name comes before the beginning of one, then what is inside a name, then slips" {
+    let a = lived_in()
+    assert offered(a, "garden") == "Garden, Call the garden centre"
+    assert offered(a, "tomatoes") == "Tomatoes, Buy tomatoes"
+    assert offered(a, "arden") == "Garden, Call the garden centre"
+    // One letter too few, too many, another one, or two that changed places. Not two slips.
+    for slip in ["gaden", "garrden", "gerden", "gadren"] { assert first(a, slip) == "Garden" }
+    assert offered(a, "gerdan") == ""
+    // Two letters are too few to guess.
+    assert offered(a, "gx") == ""
+}
+
+test "umlauts and accents may be left out, and slips work across them" {
+    let a = lived_in()
+    assert offered(a, "kuche") == "Küche streichen"
+    assert offered(a, "KÜCHE") == "Küche streichen"
+    assert offered(a, "kücge") == "Küche streichen"
+    assert offered(a, "weisse") == "Weiße Farbe"
+}
+
+test "Zonu's own places are found in both languages, and before to-dos" {
+    let a = lived_in()
+    for (text, place) in [("today", zonu.Place.Today), ("heute", .Today), ("tomor", .Tomorrow), ("dead", .Deadlines), ("repe", .Repeating),
+        ("proj", .AllProjects), ("logged", .LoggedProjects), ("logb", .Logbook), ("trash", .Trash), ("papierkorb", .Trash), ("inbox", .List { id: zonu.INBOX })] {
+        assert zonu.travel.find(a, text)[0].to == (.Place { place })
+    }
+    for text in ["settings", "prefer", "einstellungen"] { assert zonu.travel.find(a, text)[0].to is .Settings }
+    assert zonu.travel.resolve_place(a.book, "tomor", .En) == .Some(.Place { place: .Tomorrow })
+    assert zonu.travel.resolve_place(a.book, "streichen", .De) is .None
+    a.lang = .De
+    for (text, place) in [("morgen", zonu.Place.Tomorrow), ("today", .Today), ("projekte", .AllProjects), ("logbuch", .Logbook)] {
+        assert zonu.travel.find(a, text)[0].to == (.Place { place })
+    }
+}
+
+test "finished to-dos and lists are left to Continue Search" {
+    let a = lived_in()
+    assert offered(a, "gate") == ""
+    assert offered(a, "") == "" && zonu.travel.find(a, "  ").is_empty()
+    a.query = "garden"
+    let found = a.sections()
+    assert found[found.len() - 1].title == "Logbook"
+}
+
+test "Continue Search also looks into the Trash, below everything else" {
+    let a = lived_in()
+    let t = a.book.todos.remove(0)?
+    let id = t.id
+    a.book.trash.todos.push(zonu.TrashedTodo { at: a.minute, todo: move t })
+    a.query = "tomatoes"
+    let found = a.sections()
+    assert found.len() == 1 && found[0].title == "Trash" && found[0].ids == [id]
+    assert zonu.search.has_match(a, "tomatoes")
+    // One that went with its project leads to that, as it has no row of its own.
+    let list = a.book.add_list("Gone")
+    let inside = a.book.add(zonu.Todo { id: 0, list, title: "in it" })
+    let _ = a.book.trash_all([list], a.minute)
+    assert a.book.entry_of(inside) == list && a.book.entry_of(id) == id
+}
+
+// ---- Going there ----
+
+/// Through the same door as `App.update`, which only adds where the keyboard goes.
+fn tell(mut a: zonu.App, move act: zonu.travel.Act) { let _ = zonu.travel.carry_out(mut a, move act) }
+
+fn search(mut a: zonu.App, text: str) { tell(mut a, .Open { text: text.clone() }) }
+
+fn recent(mut a: zonu.App) -> str {
+    a.popup = .None
+    search(mut a, "")
+    std.text.join([r.title.clone() for r in a.travel.rows], ", ")
+}
+
+test "an empty Quick Search offers what was visited last, so ⌘F and Return go to and fro" {
+    let a = lived_in()
+    assert recent(mut a) == ""
+    a.go(.Today)
+    a.go(.List { id: a.book.lists[1].id })
+    a.go(.Today)
+    a.go(.Someday)
+    assert recent(mut a) == "Today, Garden, Inbox"
+    tell(mut a, .Choose { at: 0 })
+    assert a.place is .Today && a.popup is .None && recent(mut a) == "Someday, Garden, Inbox"
+    // What is gone isn't offered.
+    a.book.lists.truncate(1)
+    assert recent(mut a) == "Someday, Inbox"
+}
+
+test "Back returns to each page as it was, also to results, and passes over deleted lists" {
+    let a = lived_in()
+    let garden = a.book.lists[1].id
+    a.pick(a.book.todos[2].id, .One)
+    a.travel.y = 120.0
+    a.go(.List { id: garden })
+    search(mut a, "garden")
+    tell(mut a, .Choose { at: a.travel.rows.len() - 1 })
+    assert a.query == "garden" && a.popup is .None
+    a.go(.Trash)
+    tell(mut a, .Back)
+    assert a.query == "garden"
+    tell(mut a, .Back)
+    assert a.query == "" && a.place == .List { id: garden }
+    a.go(.Trash)
+    let _ = zonu.pull(mut a.book.lists, 1)
+    tell(mut a, .Back)
+    assert a.place == .List { id: zonu.INBOX } && a.is_picked(a.book.todos[2].id) && a.travel.jump == .Some(.To { y: 120.0 })
+    // There is nothing before that.
+    tell(mut a, .Back)
+    assert a.place == .List { id: zonu.INBOX }
+}
+
+test "choosing a to-do opens its page and picks it, a done one in the Logbook, a heading its project" {
+    let a = lived_in()
+    let garden = a.book.lists[1].id
+    a.book.headings.push(zonu.Heading { id: 900, list: garden, title: "Beds" })
+    a.book.todos[1].heading = .Some(900)
+    search(mut a, "beds")
+    tell(mut a, .Choose { at: 0 })
+    assert a.place == .List { id: garden } && a.reveal_row == a.book.todos[1].id
+    search(mut a, "streichen")
+    assert zonu.travel.carry_out(mut a, .Choose { at: 0 }) == .Row { id: a.book.todos[2].id }
+    assert a.place == .List { id: zonu.INBOX } && a.is_picked(a.book.todos[2].id)
+    a.book.todos[2].due = .Some(a.today)
+    a.go(.Trash)
+    search(mut a, "streichen")
+    tell(mut a, .Choose { at: 0 })
+    assert a.place is .Today
+    search(mut a, "/completed gate")
+    tell(mut a, .Choose { at: 0 })
+    assert a.place is .Logbook && a.is_picked(a.book.todos[4].id)
+}
+
+test "stepping goes through the sidebar as it is shown and stops at its ends" {
+    let a = lived_in()
+    let area = a.book.add_folder("Outside")
+    a.book.lists[1].folder = area
+    a.book.lists[2].loose = .Some(.Yes)
+    let i = a.book.folder_ix(area) ?? 0
+    a.book.folders[i].open = false
+    tell(mut a, .Beside { down: false })
+    assert a.place == .List { id: zonu.INBOX }
+    for _ in 0..20 { tell(mut a, .Beside { down: true }) }
+    // Neither the list in the closed area nor the one without a name.
+    assert a.place == .Area { id: area }
+    a.book.folders[i].open = true
+    tell(mut a, .Beside { down: true })
+    assert a.place == .List { id: a.book.lists[1].id }
+    tell(mut a, .Beside { down: false })
+    assert a.place == .Area { id: area }
+}
+
+test "only a pull that begins at the top opens Quick Search" {
+    let a = lived_in()
+    let second: u64 = 1_000_000_000
+    a.travel.moved_at = 10 * second
+    // The end of a swipe.
+    for i in 1..20u64 { tell(mut a, .Pull { by: 20.0, at: 10 * second + i * 16_000_000 }) }
+    assert a.popup is .None
+    for i in 0..4u64 { tell(mut a, .Pull { by: 20.0, at: 12 * second + i * 16_000_000 }) }
+    assert a.popup is .None
+    tell(mut a, .Pull { by: 20.0, at: 12 * second + 80_000_000 })
+    assert a.popup is .Travel && a.finder.value == ""
+}
+
+test "Back shows the same tag under its new name, and passes over one that is gone" {
+    let a = lived_in()
+    let home = a.book.make_tag("Home")?
+    let twin = a.book.fresh_id()
+    a.book.tags.push(zonu.Tag { id: twin, name: "home" })
+    a.book.todos[0].tags = [home]
+    a.book.todos[1].tags = [twin]
+    zonu.travel.look_for(mut a, "#Home", home)
+    a.go(.Today)
+    a.book.tags[0].name = "Flat"
+    tell(mut a, .Back)
+    assert a.query == "#Flat" && a.visible() == [a.book.todos[0].id]
+    a.go(.Today)
+    let _ = zonu.pull(mut a.book.tags, 0)
+    tell(mut a, .Back)
+    assert a.query.is_empty() && a.query_tag == 0 && a.place == .List { id: zonu.INBOX }
+}
