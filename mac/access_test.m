@@ -216,12 +216,25 @@ static void inspect(void) {
             // Allow focus and settlement updates, but not one tree per animation frame.
             require(counter.count > 0 && counter.count <= 5);
             testNoteLines(findControl(main, NSAccessibilityTextAreaRole, nil));
-            search = findControl(main, NSAccessibilityTextFieldRole, de ? @"Suchen" : @"Search");
-            require([search.accessibilitySubrole isEqual:NSAccessibilitySearchFieldSubrole]);
-            [search setAccessibilityFocused:YES];
+            require([findControl(main, NSAccessibilityButtonRole, de ? @"Suchen" : @"Search") accessibilityPerformPress]);
             break;
         case 4:
+            search = findControl(main, NSAccessibilityTextFieldRole, nil);
+            require([search.accessibilitySubrole isEqual:NSAccessibilitySearchFieldSubrole]);
             require(main.window.accessibilityFocusedUIElement == search && !main.ring);
+            require(![star accessibilityPerformPress]);
+            [main.input insertText:de ? @"Eingang" : @"Inbox" replacementRange:NSMakeRange(NSNotFound, 0)];
+            break;
+        case 5: {
+            ZonuElement *results = findControl(main, NSAccessibilityListRole, nil);
+            ZonuElement *inbox = findControl(results, NSAccessibilityRowRole, de ? @"Eingang" : @"Inbox");
+            require(inbox && [results.accessibilitySelectedChildren isEqual:@[inbox]]);
+            require(main.window.accessibilityFocusedUIElement == search && [inbox accessibilityPerformPress]);
+            break;
+        }
+        case 6:
+            star = findControl(findControl(main, NSAccessibilityListRole, de ? @"Eingang" : @"Inbox"),
+                               NSAccessibilityCheckBoxRole, de ? @"Stern" : @"Star");
             // After a restore neither a waiting action nor an element someone kept reaches the new to-dos.
             require([star accessibilityPerformPress]);
             zonu_ax_forget();
@@ -229,12 +242,12 @@ static void inspect(void) {
             require(![star accessibilityPerformPress]);
             choose(prefs);
             break;
-        case 5:
+        case 7:
             settings = surface(NO, main.window);
             require(settings && !settings.requested);
             require(settings.window.accessibilityFocusedUIElement == settings && settings.requested);
             break;
-        case 6:
+        case 8:
             require(settings.elements.count);
             require(main.elements.count && !star.surface && ![main.order containsObject:star]);
             require(findControl(settings, NSAccessibilityRadioButtonRole, de ? @"Allgemein" : @"General"));
@@ -244,28 +257,28 @@ static void inspect(void) {
             [settings.window setFrameOrigin:origin];
             require([findControl(settings, NSAccessibilityRadioButtonRole, about) accessibilityPerformPress]);
             break;
-        case 7:
+        case 9:
             require([settings.window.title isEqual:about]);
             closed = settings.window;
             [closed performClose:nil];
             settings = nil;
             break;
-        case 8:
+        case 10:
             // A hidden window or a retained NSApp.windows snapshot would keep the layer alive.
             require(!closed);
             choose(prefs);
             break;
-        case 9:
+        case 11:
             settings = surface(NO, main.window);
             require(settings && NSEqualPoints(settings.window.frame.origin, origin));
             require([settings.window.title isEqual:about]);
             require(settings.window.accessibilityFocusedUIElement == settings && settings.requested);
             break;
-        case 10:
+        case 12:
             require(findControl(settings, NSAccessibilityRadioButtonRole, about).accessibilitySelected);
             choose(de ? @"Schnelleingabe" : @"Quick Add");
             break;
-        case 11: {
+        case 13: {
             quick = surface(YES, nil);
             require(quick && !quick.ring);
             // A panel becoming key can receive a focus query before this turn.
@@ -275,7 +288,7 @@ static void inspect(void) {
             require([quick.window.accessibilityChildren containsObject:quick]);
             break;
         }
-        case 12:
+        case 14:
             require(quick.elements.count && !quick.ring);
             require(findControl(quick, NSAccessibilityTextFieldRole, nil));
             require(findControl(quick, NSAccessibilityCheckBoxRole, nil));
@@ -283,7 +296,7 @@ static void inspect(void) {
             choose(de ? @"Schnelleingabe" : @"Quick Add");
             quick = nil;
             break;
-        case 13:
+        case 15:
             // Keeping the panel hidden would leave the app polling after Quick Add.
             require(!closed);
             fprintf(stderr, "AppKit accessibility checks passed\n");
@@ -295,14 +308,14 @@ static void inspect(void) {
             starred = [star.accessibilityValue boolValue];
             require([star accessibilityPerformPress]);
             break;
-        case 14: {
+        case 16: {
             __block BOOL asked = NO;
             answer(NSAlertFirstButtonReturn, ^{ asked = YES; });
             [NSApp terminate:nil];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ require(asked); });
             break;
         }
-        case 15:
+        case 17:
             // Cancel kept the app, the change and the old file. Once saving works, quitting saves without asking.
             require(!NSApp.modalWindow && main.window.visible);
             require([star.accessibilityValue boolValue] != starred && [savedBook() isEqual:saved]);

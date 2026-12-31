@@ -1,0 +1,306 @@
+/// Going places: Quick Search over the page, what was visited last, the way back and the next list of the sidebar.
+/// What is offered for the letters typed is in `travel_find.blood`.
+namespace zonu.travel
+
+/// A page as it was left.
+@derive(Copy, Eq)
+struct Seen { place: zonu.Place, show_done: bool, show_later: bool, row: u64, y: f32 }
+
+struct Stop { query: str, seen: Seen }
+
+/// Where the list on screen should be scrolled. The view does that between two frames.
+@derive(Copy, Eq, Show)
+pub enum Jump {
+    To { y: f32 }
+    Page { down: bool }
+    End { down: bool }
+}
+
+/// What this window remembers of its way. Nothing of it is saved.
+pub struct Travel {
+    /// Additional characters on the current keyboard layout.
+    pub letters: Vec<u32> = []
+    pub rows: Vec<Row> = []
+    /// The row Return takes.
+    pub at: u64 = 0
+    /// The row that was last brought into sight, as the view notes it.
+    pub shown: u64 = 0
+    /// Go To shows all places before anything is typed, Quick Search those visited last.
+    pub all: bool = false
+    /// Latest first. The page on screen may be among them.
+    recent: Vec<To> = []
+    trail: Vec<Stop> = []
+    /// How far the list on screen is scrolled, as the view last saw it.
+    pub y: f32 = 0.0
+    pub jump: Option<Jump> = .None
+    /// When that last changed, when the list was last pulled at its top, and how far since one began to.
+    pub moved_at: u64 = 0
+    pulled_at: u64 = 0
+    pulled: f32 = 0.0
+    pulling: bool = false
+}
+
+@derive(Eq)
+pub enum Act {
+    /// Opens Quick Search with `text` in it. If it is open already, letters are added.
+    Open { text: str, all: bool = false }
+    Text { typed: zonu.Typed }
+    Step { down: bool }
+    Choose { at: u64 }
+    /// A read-only hit on the full results page.
+    Deleted { id: u64 }
+    /// Writes out the command that is being typed.
+    Finish
+    Back
+    /// The list above or below in the sidebar.
+    Beside { down: bool }
+    Scroll { by: Jump }
+    /// The list was pulled down by so much more while it was at its top.
+    Pull { by: f32, at: u64 }
+}
+
+/// Where the keyboard goes afterwards.
+@derive(Copy, Eq, Show)
+pub enum Next { Stay, Field, Page, Row { id: u64 }, Settings }
+
+const RECENT: u64 = 8
+const TRAIL: u64 = 50
+/// A pull this long opens Quick Search. It has to begin at the top: a swipe that ends there does nothing.
+const PULL: f32 = 90.0
+const PAUSE: u64 = 250_000_000
+
+// ---- Where one is and was ----
+
+/// The first destination for show?query=, even when a to-do or heading would rank higher.
+pub fn resolve_place(book: zonu.Book, query: str, lang: zonu.Lang) -> Option<To> {
+    let n = needle(query)
+    if n.words.is_empty() || !zonu.search.read(query).commands.is_empty() { return .None }
+    let p = destinations(book, move n, lang)
+    for x in p.all { if x.row.to is .Place { .. } | .Tag { .. } { return .Some(x.row.to) } }
+    .None
+}
+
+/// The page on screen as a destination. The results of a search are one only for a single saved tag.
+fn here(a: zonu.App) -> Option<To> {
+    if a.query.is_empty() { return .Some(.Place { place: a.place }) }
+    let i = zonu.search.tag_index(a.book, a.query)?
+    .Some(.Tag { id: a.book.tags[i].id })
+}
+
+/// Called before the page changes, for Back and for what was visited last.
+pub fn leave(mut a: zonu.App) {
+    if here(a) is .Some(to) {
+        a.travel.recent.retain { x => x != to }
+        zonu.put(mut a.travel.recent, 0, to)
+        // One more, as the page on screen isn't shown.
+        a.travel.recent.truncate(RECENT + 1)
+    }
+    if a.travel.trail.len() == TRAIL { let _ = zonu.pull(mut a.travel.trail, 0) }
+    a.travel.trail.push(Stop { query: a.query.clone(), seen: Seen { place: a.place, show_done: a.show_done, show_later: a.show_later, row: a.cursor, y: a.travel.y } })
+    a.travel.y = 0.0
+    a.travel.jump = .None
+}
+
+fn there(b: zonu.Book, place: zonu.Place) -> bool {
+    match place {
+        .List { id } => b.list_ix(id) is .Some(_)
+        .Area { id } => b.folder_ix(id) is .Some(_)
+        _ => true
+    }
+}
+
+/// Back to the page before, as it was left. What was deleted since is passed over.
+fn back(mut a: zonu.App) -> Next {
+    while !a.travel.trail.is_empty() {
+        let .Some(stop) = zonu.pull(mut a.travel.trail, a.travel.trail.len() - 1) else { break }
+        let Stop { query, seen } = move stop
+        if !there(a.book, seen.place) { continue }
+        if seen.place == a.place && query == a.query && seen.row == a.cursor && seen.y == a.travel.y && seen.show_done == a.show_done && seen.show_later == a.show_later { continue }
+        let trail = std.mem.take(mut a.travel.trail)
+        a.go(seen.place)
+        a.travel.trail = move trail
+        a.query = move query
+        a.show_done = seen.show_done
+        a.show_later = seen.show_later
+        if seen.row != 0 { a.pick(seen.row, .One) }
+        a.travel.jump = .Some(.To { y: seen.y })
+        return if a.cursor != 0 { .Row { id: a.cursor } } else { .Page }
+    }
+    .Stay
+}
+
+/// The list above or below in the sidebar, without those in closed areas.
+fn beside(mut a: zonu.App, down: bool) -> Next {
+    let all: Vec<zonu.Place> = [.List { id: zonu.INBOX }]
+    all.append_copy(a.smart())
+    for l in a.seen_lines() { all.push(place_of(l)) }
+    let last = all.len() - 1
+    let to = match all.find_index({ p => p == a.place }) {
+        .Some(i) => if down { std.num.min(i + 1, last) } else if i == 0 { 0 } else { i - 1 }
+        // A list in a closed area, or one that is only found by name.
+        .None => if down { 0 } else { last }
+    }
+    if all[to] == a.place && a.query.is_empty() { return .Stay }
+    a.go(all[to])
+    .Page
+}
+
+fn place_of(l: zonu.Line) -> zonu.Place { if l.is_folder { .Area { id: l.id } } else { .List { id: l.id } } }
+
+// ---- Quick Search ----
+
+fn offer(mut a: zonu.App) {
+    let text = a.finder.value.clone()
+    a.travel.at = 0
+    // The list starts at its top again.
+    a.travel.shown = std.u64.MAX
+    a.travel.rows = if !text.trim_view().is_empty() { find(a, text) } else if a.travel.all { everywhere(a) } else { lately(a) }
+}
+
+fn lately(a: zonu.App) -> Vec<Row> {
+    let here = here(a)
+    let out: Vec<Row> = []
+    for to in a.travel.recent {
+        if out.len() < RECENT && here != .Some(to) && row_to(a, to) is .Some(r) { out.push(move r) }
+    }
+    out
+}
+
+/// All places in the order of the sidebar, also of closed areas.
+fn everywhere(a: zonu.App) -> Vec<Row> {
+    let places: Vec<zonu.Place> = [p for p in LISTS if !(p is .Starred) || has_starred(a.book)]
+    places.append_copy(NAMED)
+    for l in a.lines() {
+        if !l.is_folder && a.book.list_ix(l.id) is .Some(i) && a.book.lists[i].done_at.is_some() { continue }
+        places.push(place_of(l))
+    }
+    let out: Vec<Row> = []
+    for place in places { if row_to(a, .Place { place }) is .Some(r) { out.push(move r) } }
+    out
+}
+
+/// A row for a place or a tag, unless it is gone.
+fn row_to(a: zonu.App, to: To) -> Option<Row> {
+    match to {
+        .Place { place } => {
+            if !there(a.book, place) { return .None }
+            let about = if place is .List { id } && a.book.list_ix(id) is .Some(i) { area(a.book, a.book.lists[i]) } else { "" }
+            let title = match place {
+                .List { id } if id != zonu.INBOX => a.book.list_name(id)
+                .Area { id } => a.book.folders[a.book.folder_ix(id)?].name.clone()
+                _ => called(a.lang, place)
+            }
+            .Some(Row { to, title: move title, about: move about })
+        }
+        .Tag { id } => {
+            let i = a.book.tags.find_index({ t => t.id == id })?
+            .Some(Row { to, title: a.book.tags[i].name.clone(), about: ancestry(a.book, i) })
+        }
+        _ => .None
+    }
+}
+
+/// Shows all results for `text`.
+pub fn look_for(mut a: zonu.App, move text: str) {
+    if text != a.query {
+        leave(mut a)
+        // All result pages share a scroll view.
+        if !text.is_empty() { a.travel.jump = .Some(.To { y: 0.0 }) }
+    }
+    a.query = move text
+    a.popup = .None
+    a.lingering = []
+    a.clear_picks()
+}
+
+/// A reveal can take us far down the page we are already on. Back should undo that jump too.
+fn reveal(mut a: zonu.App, place: zonu.Place) {
+    if a.place == place && a.query.is_empty() { leave(mut a) }
+    a.go(place)
+}
+
+fn choose(mut a: zonu.App, at: u64) -> Next {
+    if at >= a.travel.rows.len() { return .Stay }
+    let row = a.travel.rows[at].clone()
+    match row.to {
+        .Place { place } => a.go(place)
+        .Settings => { a.popup = .None; return .Settings }
+        .Tag { .. } => look_for(mut a, "#${row.title}")
+        .Command => look_for(mut a, zonu.search.complete(a.finder.value, row.title).trim())
+        .More => look_for(mut a, a.finder.value.trim())
+        .Heading { id, list } => {
+            reveal(mut a, .List { id: list })
+            // The first one under it brings the heading along.
+            let shown = a.visible()
+            for x in shown {
+                if a.book.todo_ix(x) is .Some(i) && a.book.todos[i].heading == .Some(id) { a.reveal_row = x; break }
+            }
+        }
+        .Todo { id } => {
+            let .Some(i) = a.book.todo_ix(id) else { return .Stay }
+            reveal(mut a, found_in(a, a.book.todos[i]))
+            a.unfold_to(id)
+            if !a.visible().contains(id) { a.show_done = true }
+            a.pick(id, .One)
+            a.reveal_row = id
+            return .Row { id }
+        }
+    }
+    .Page
+}
+
+/// Today for what is on it, or else the to-do's own page.
+fn found_in(a: zonu.App, t: zonu.Todo) -> zonu.Place {
+    if a.book.list_ix(t.list) is .Some(i) && zonu.Place.Today.includes(t, a.book.lists[i], a.today, !t.is_done()) { return .Today }
+    a.home_of(t)
+}
+
+/// The one way in from `App.update`.
+pub fn carry_out(mut a: zonu.App, move act: Act) -> Next {
+    match move act {
+        .Open { text, all } => {
+            // Letters typed before the field has the keyboard belong into it.
+            let more = a.popup is .Travel && !text.is_empty()
+            if !more { a.travel.all = all }
+            a.finder.set(if more { "${a.finder.value}$text" } else { text })
+            a.popup = .Travel
+            offer(mut a)
+            return .Field
+        }
+        .Text { typed } => { let _ = a.finder.apply_change(typed.change); offer(mut a) }
+        .Step { down } => {
+            let n = a.travel.rows.len()
+            if n > 1 {
+                a.travel.at = (a.travel.at + if down { 1 } else { n - 1 }) % n
+                // As in Quick Add, focus stays in the field. Speak only deliberate arrow steps.
+                if a.ax {
+                    let r = a.travel.rows[a.travel.at]
+                    a.speech = zonu.ax_words.result(a.lang, r.title, r.about, false)
+                }
+            }
+        }
+        .Choose { at } => return choose(mut a, at)
+        .Deleted { id } => {
+            a.go(.Trash)
+            a.reveal_row = id
+            return .Row { id }
+        }
+        .Finish => if a.travel.at < a.travel.rows.len() && a.travel.rows[a.travel.at].to is .Command {
+            a.finder.set(zonu.search.complete(a.finder.value, a.travel.rows[a.travel.at].title))
+            offer(mut a)
+        }
+        .Back => return back(mut a)
+        .Beside { down } => return beside(mut a, down)
+        .Scroll { by } => a.travel.jump = .Some(by)
+        .Pull { by, at } => {
+            if at > std.num.max(a.travel.pulled_at, a.travel.moved_at) + PAUSE { a.travel.pulling = true; a.travel.pulled = 0.0 }
+            a.travel.pulled_at = at
+            a.travel.pulled += by
+            if a.travel.pulling && a.travel.pulled >= PULL {
+                a.travel.pulling = false
+                return carry_out(mut a, .Open { text: "" })
+            }
+        }
+    }
+    .Stay
+}
