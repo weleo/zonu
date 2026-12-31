@@ -107,6 +107,12 @@ static NSMutableArray<NSData *> *waiting;
         NSAppleEventDescriptor *file = [files descriptorAtIndex:i];
         if (file.descriptorType == typeFileURL && AEGetDescDataSize(file.aeDesc) <= ADDRESS)
             put(all, 'f', localPath(file.data), nil);
+        if (file.descriptorType == typeBookmarkData && AEGetDescDataSize(file.aeDesc) <= 65536) {
+            // Only the last known path stored in the bookmark. Resolving it could mount a volume.
+            id path = [NSURL resourceValuesForKeys:@[NSURLPathKey] fromBookmarkData:file.data][NSURLPathKey];
+            if ([path isKindOfClass:NSString.class] && [path hasPrefix:@"/"] && [path lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= ADDRESS)
+                put(all, 'f', [path dataUsingEncoding:NSUTF8StringEncoding], nil);
+        }
     }
     if (!all.length) return;
     if (count > MOST) missing(all);

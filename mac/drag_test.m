@@ -60,6 +60,16 @@ int main(void) {
         check(zonu_drag_take(buf, sizeof buf) == 11 && !memcmp(buf, "f/tmp/Tea\0", 11));
         [dock receive:[event copy] reply:nil];
         check(!zonu_drag_take(NULL, 0));
+        // Launch Services sends bookmarks. Extract the name from one even when the file is gone.
+        NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        assert([utf8(@"Tea") writeToFile:path atomically:YES]);
+        NSData *bookmark = [[NSURL fileURLWithPath:path] bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:nil];
+        assert(bookmark && [NSFileManager.defaultManager removeItemAtPath:path error:nil]);
+        files = NSAppleEventDescriptor.listDescriptor;
+        [files insertDescriptor:[NSAppleEventDescriptor descriptorWithDescriptorType:typeBookmarkData data:bookmark] atIndex:1];
+        [event setParamDescriptor:files forKeyword:keyDirectObject];
+        [dock receive:event reply:nil];
+        check(zonu_drag_take(NULL, 0) > 3);
     }
     return failures != 0;
 }
