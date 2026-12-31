@@ -5,15 +5,29 @@ namespace zonu.sync.desk
 pub struct Desk {
     /// When the clipboard is emptied, or 0.
     priv clear_ns: u64 = 0
+    /// When clicks on the page count again, if they don't now.
+    priv rest_ns: u64 = 0
+    /// What the page waits for, as the turn of the order, and when that becomes long.
+    priv waits: Option<(u64, u64)> = .None
     priv scanning: bool = false
     /// Room for a picture of the camera, only while it runs.
     priv frame: Vec<u8> = []
 }
 
 const COPIED_NS: u64 = 60_000_000_000
+const LATE_NS: u64 = 5_000_000_000
 const FRAME: (u64, u64) = (480, 300)
 
 pub fn Desk.new() -> Desk { Desk {} }
+
+/// When `turn` has to be called again at the latest, even if nothing else happens.
+pub fn Desk.due(d: Desk, a: zonu.App) -> Option<u64> {
+    let .Some(p) = a.sync else { return .None }
+    let out: Option<u64> = .None
+    let all: [u64; 3] = [d.clear_ns, if p.held { d.rest_ns } else { 0 }, if d.waits is .Some((_, at)) && !p.late { at } else { 0 }]
+    for at in all { if at != 0 && at < (out ?? std.u64.MAX) { out = .Some(at) } }
+    out
+}
 
 /// After each turn, whether the settings are open or not. Gives whether the page has to be drawn anew.
 pub fn Desk.turn(mut d: Desk, mut a: zonu.App, now_ns: u64) -> bool needs { zonu.sync.Pair, zonu.sync.Vault, std.sys.Fs, ui.desktop.Host } {
@@ -34,6 +48,7 @@ pub fn Desk.turn(mut d: Desk, mut a: zonu.App, now_ns: u64) -> bool needs { zonu
         // Once a number is read or something interrupts it, the camera goes off in this same turn.
         let _ = d.point(mut p, is_open)
     }
+    if d.time(mut p, now_ns) { news = true }
     a.sync = .Some(move p)
     news
 }
@@ -46,6 +61,22 @@ priv fn Desk.point(mut d: Desk, mut p: zonu.sync_pane.Pane, is_open: bool) -> bo
     if wanted && !can { p.camera = .Stopped }
     if can != d.scanning { d.film(can) }
     wanted && !can
+}
+
+/// What needs a clock: how long clicks don't count after news, and when waiting gets long.
+priv fn Desk.time(mut d: Desk, mut p: zonu.sync_pane.Pane, now_ns: u64) -> bool needs { zonu.sync.Pair } {
+    // As long as macOS takes two clicks for one, and somebody may have made that long.
+    if p.stirred { p.stirred = false; d.rest_ns = now_ns + zonu.sync.Pair.twice().to_u64() * 1_000_000 }
+    if p.held && now_ns >= d.rest_ns { p.rest() }
+    let .Some(turn) = p.waits() else { d.waits = .None; p.late = false; return false }
+    if d.waits is .Some((was, at)) && was == turn {
+        if p.late || now_ns < at { return false }
+        p.late = true
+        return true
+    }
+    d.waits = .Some((turn, now_ns + LATE_NS))
+    p.late = false
+    false
 }
 
 priv fn Desk.grant(mut d: Desk, mut p: zonu.sync_pane.Pane, wish: zonu.sync_pane.Wish, l: zonu.Lang, today: i64, now_ns: u64)

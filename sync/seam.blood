@@ -5,9 +5,22 @@
 /// docs/sync.md says what has to call what. Whoever takes an order must not do so on the thread that draws the window: each call
 /// of the real `Keychain` may wait for a dialog of macOS, and each request for the network.
 ///
-/// Each order has a `turn`, one more than the order before. Its answer goes to `App.sync_hear` with the same one, however late
-/// it comes. What is said without having been asked, as most of `Step` is, gets the turn of the last order that was carried
-/// out before it, or 0. So the page can tell what still counts, and it drops the rest. Every order needs an answer.
+/// Each order has a `turn`, one more than the order before, and its answer has the same one, however late it comes. What is said
+/// without having been asked, as most of `Step` is, gets the turn of the last order that was carried out before it, or 0. And
+/// whatever is said has a `no`, one more than what was said before it, so that nothing older ever replaces something newer.
+///
+/// Every order needs an answer. These end it, and the page takes nothing else for one:
+///
+/// - the start, as if it were an order with the turn 0: `Off`, `Running` or `Locked`. A `Step` with that turn says as much as `Running`
+/// - `Create`, `Join`: `Running`, `Step` or `Unkept`
+/// - `Look`: `Nothing`, `Found` or `Unasked`
+/// - `Leave`, `Erase`, `Keep`: `Left` or `Unleft`
+/// - `Retry`: `Step`, `Running`, `Off` or `Locked`
+/// - `Decide`: `Step`
+/// - `Recall`: `Recalled`
+///
+/// Only `Step` may also come unasked. After a few seconds somebody can stop waiting. That takes no order back: its answer still
+/// counts when it comes.
 namespace zonu.sync.seam
 
 /// One of `App.sync.orders`, first in, first out.
@@ -16,6 +29,7 @@ pub struct Errand { pub turn: u64, pub order: Order }
 
 /// Something the engine can't get past without somebody. `which` is the id of the damaged record of a `Stuck`, or of the snapshot
 /// of a `BadSnapshot`, and otherwise `zonu.sync.NONE`. Two that are damaged look the same but for this.
+/// To be replaced by `zonu.sync.Problem`, which is the same, once PR #87 is in too.
 @derive(Copy, Eq)
 pub struct Problem { pub step: zonu.sync.Step, pub which: zonu.sync.Id = zonu.sync.NONE }
 
@@ -28,25 +42,59 @@ pub enum Order {
     /// See what lies under the number, without keeping it or writing anything here or there.
     Look { secret: [u8; 16] }
     /// Put the number of a book that is there into the Keychain and join with it. Both sides keep their to-dos. Somebody agreed
-    /// to that for the book that was open then. If a backup was restored before it began, don't: say `Unkept`.
-    Join { secret: [u8; 16] }
+    /// to that for the to-dos that were open then, the `book` of them, see `Pane.book`. If that is another one by now, because a
+    /// backup was restored, don't join: say `Unkept`. Compare them on the thread of the window, right before the first step.
+    Join { secret: [u8; 16], book: u64 }
     /// Stop, then forget the number and the file of sync on this Mac. The to-dos stay.
     Leave
     /// Delete the book on the server, and once that is done, as `Leave`.
     Erase
     /// The server refused a change: write a copy of the to-dos into the folder of the backups, and once that is done, as `Leave`.
     Keep
-    /// Try again now instead of later: the Keychain or the server. After a change that was refused (422) that means to send it
-    /// again. The engine can't do that yet: it would need a way to clear `replica.refused`. Until then it stays refused, and
-    /// the answer is the same `Step` once more.
+    /// Try again now instead of later. What that means depends on what is the matter: ask the Keychain again if it didn't answer,
+    /// ask the server now if it couldn't be reached, and after a change that was refused (422) send the same changes once more.
+    /// Refused again is an answer like any other. For the last two the engine gets `Note.Woke` and `Choice.Retry` with PR #87.
     Retry
-    /// What to do about this problem, and no other. If the engine has a different one by now, don't: say the `Step` of that one.
-    Decide { choice: zonu.sync.Choice, about: Problem }
+    /// What to do about this problem, and no other. If the engine has a different one by now, or the `book` is another one, as
+    /// with `Join`, don't: say the `Step` there is.
+    Decide { choice: zonu.sync.Choice, about: Problem, book: u64 }
     /// Read the number from the Keychain once more, because somebody wants to see it.
     Recall
 }
 
-/// What came of it, for `App.sync_hear`.
+/// The same without what is in it. The page remembers what it still waits for, but not the number.
+@derive(Copy, Eq)
+pub enum Kind { Start, Create, Join, Look, Leave, Retry, Decide, Recall }
+
+pub fn Order.kind(o: Order) -> Kind {
+    match o {
+        .Create { .. } => .Create
+        .Join { .. } => .Join
+        .Look { .. } => .Look
+        .Leave | .Erase | .Keep => .Leave
+        .Retry => .Retry
+        .Decide { .. } => .Decide
+        .Recall => .Recall
+    }
+}
+
+/// Whether this answers such an order.
+pub fn Kind.is_ended_by(k: Kind, news: News) -> bool {
+    match k {
+        .Start => news is .Off | .Running { .. } | .Step { .. } | .Locked
+        .Create | .Join => news is .Running { .. } | .Unkept | .Step { .. }
+        .Look => news is .Nothing | .Found { .. } | .Unasked { .. }
+        .Leave => news is .Left | .Unleft
+        .Retry => news is .Step { .. } | .Running { .. } | .Off | .Locked
+        .Decide => news is .Step { .. }
+        .Recall => news is .Recalled { .. }
+    }
+}
+
+/// What `App.sync_hear` takes.
+pub struct Word { pub turn: u64, pub no: u64, pub news: News }
+
+/// What came of an order, or how things stand.
 @derive(Copy, Eq)
 pub enum News {
     /// There is no number on this Mac.
@@ -56,7 +104,7 @@ pub enum News {
     Running { synced: Option<i64> }
     /// The Keychain couldn't be asked whether there is one.
     Locked
-    /// The number of `Create` or `Join` couldn't be put into the Keychain. Nothing was sent.
+    /// The number of `Create` or `Join` couldn't be put into the Keychain, or there is another book by now. Nothing was sent.
     Unkept
     /// There is no book under the number of `Look`.
     Nothing
