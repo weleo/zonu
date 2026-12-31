@@ -244,15 +244,94 @@ test "assistant access cannot duplicate a whole project with active repeats" {
     assert ask(mut a, "batch_json", "{\"items\":[{\"type\":\"project\",\"operation\":\"update\",\"id\":$id,\"attributes\":{\"duplicate\":true}}]}") == "refused items"
 }
 
-test "assistant access page has room for its envelope and an oversized row cannot loop" {
-    let p = Page {}
+test "an answer is weighed as the message it becomes, and before it is built" {
+    // Exactly what escaping makes of it, twice over.
+    for text in ["", "plain ä €", "\"\\", "a\nb\tc", "\u{1}\u{1f}\u{7f}"] {
+        std.r#test.assert_eq("weight", twice(text) + 6, outer(std.json.encode(text)) + 2)
+        assert std.json.encode(std.json.encode(text)).len() <= outer(std.json.encode(text)) + 2
+    }
     let x = Item { id: "2", kind: "to-do", title: "", status: "open" }
-    x.title = "a".repeat(MOST_ROWS - std.json.encode(x).len() - 1)
+    let p = Page {}
+    x.title = "a".repeat(MOST_ROWS - ENVELOPE - outer(std.json.encode(x)) - 1)
     p.push(x)
-    let s = p.write(DAY, "items", 2, 0)
-    assert s.len() <= MOST_ROWS
-    let stuck = Page { full: true }
-    assert !stuck.write(DAY, "items", 1, 0).contains("next_offset")
+    assert p.count == 1 && !p.takes(1)
+    let said = p.write(DAY, "items", 2, 0)
+    assert outer(said) <= MOST_ROWS && said.contains(r#""next_offset":1"#)
+    let stuck = Page {}
+    x.title.push("a")
+    stuck.push(x)
+    assert stuck.count == 0 && stuck.full && !stuck.write(DAY, "items", 1, 0).contains("next_offset")
+    // A row is never refused for more than it takes.
+    let a = start()
+    let area = a.book.add_folder("\"Home\"")
+    let list = a.book.add_list("Gar\\den")
+    a.book.lists[a.book.list_ix(list) ?? 0].folder = area
+    let id = a.book.add(zonu.Todo { id: 0, list, title: "\"\t", note: "\n\"", steps: [zonu.Step { id: 90, title: "" }, zonu.Step { id: 91, title: "\"" }], comments: [zonu.Comment { id: 92, text: "", at: 0 }] })
+    let names = Names.of(a.book)
+    for full in [true, false] { assert todo_weight(a.book, names, a.book.todos[0], full) <= outer(std.json.encode(todo_row(a.book, names, a.book.todos[0], false, full))) }
+    assert item(a.book, id)?.is_some()
+}
+
+test "quotes and oversized texts stay within the limit of a message" {
+    let a = start()
+    // Each quote takes four bytes in the message.
+    for i in 0..700 { a.book.todos.push(zonu.Todo { id: i + 10, list: 1, title: "\"".repeat(4000) }) }
+    a.book.next_id = 2_000
+    let (from, seen) = (0u64, 0u64)
+    while true {
+        let part = ask(mut a, "list_items", "{\"limit\":10000,\"offset\":$from}")
+        let call = zonu.mcp.Ask { id: "1", modern: true, tool: "list_items", arguments: "{}" }
+        let told = call.answer(answer("+$part") ?? Answer {})
+        assert told.len() <= MOST_ROWS + 1_024 && told.contains(r#""isError":false"#)
+        let doc = std.json.Doc.parse(part)?
+        if doc.root().get("items") is .Some(items) { seen += items.len() }
+        let .Some(next) = doc.root().get("next_offset") else { break }
+        assert (next.as_u64() ?? 0) > from
+        from = next.as_u64() ?? 0
+    }
+    assert seen == 700
+    // From a file changed by hand: too much for any answer, but not for the change itself.
+    a.book.todos[0].note = "\"".repeat(MOST_ROWS / 4 + 1)
+    assert ask(mut a, "get_item", r#"{"id":10}"#) == "too_long"
+    assert ask(mut a, "update_todo", r#"{"id":10,"starred":true}"#) == r#"{"ids":["10"]}"# && a.book.todos[0].starred
+    a.book.todos[0].title = "\"".repeat(MOST_ROWS / 4 + 1)
+    let stuck = ask(mut a, "list_items", "{}")
+    assert stuck.contains(r#""too_long":true"#) && stuck.len() < 200
+    a.book.add_folder("\"".repeat(MOST_ROWS / 4 + 1))
+    assert ask(mut a, "list_areas", "{}") == "too_long"
+    let call = zonu.mcp.Ask { id: "1", modern: true, tool: "list_items", arguments: "{}" }
+    let told = call.answer(Answer { result: "\"".repeat(MOST_ROWS / 2 + 1) })
+    assert told.contains(r#""isError":true"#) && told.len() < 1_024
+}
+
+fn row_ids(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Ok(doc) = try std.json.Doc.parse(text) else { return out }
+    let .Some(items) = doc.root().get("items") else { return out }
+    let it = items.elems()
+    while it.next(items) is .Some(x) { if x.get("id") is .Some(n) { out.push(n.as_str() ?? "") } }
+    out
+}
+
+test "the lists for days and series, and what is selected" {
+    let a = start()
+    let list = a.book.add_list("Garden")
+    let one = a.book.add(zonu.Todo { id: 0, list, title: "One", when: .Some(.Day { day: DAY + 1 }) })
+    let two = a.book.add(zonu.Todo { id: 0, list, title: "Two", due: .Some(DAY + 9) })
+    let daily = zonu.Todo { id: 90, list, title: "Series", due: .Some(DAY + 1), repeat: .Some(zonu.Repeat { every: .Day }) }
+    a.book.next_id = 100
+    a.book.templates.todos.push(zonu.TodoTemplate { next: .Some(DAY + 1), todo: move daily })
+    assert row_ids(ask(mut a, "list_items", r#"{"list":"tomorrow"}"#)) == ["$one", "90"]
+    assert row_ids(ask(mut a, "list_items", r#"{"list":"deadlines"}"#)) == ["90", "$two"]
+    let series = ask(mut a, "list_items", r#"{"list":"repeating"}"#)
+    assert row_ids(series) == ["90"] && series.contains(r#""repeats":true"#)
+    // It can be read, and nothing else.
+    assert ask(mut a, "get_item", r#"{"id":90}"#).contains("Series") && ask(mut a, "update_todo", r#"{"id":90,"title":"x"}"#) == "not_found id"
+    assert row_ids(ask(mut a, "list_items", r#"{"list":"selected"}"#)).is_empty() && ask(mut a, "show_view", r#"{"list":"selected"}"#) == "invalid list"
+    a.go(.List { id: list })
+    assert row_ids(ask(mut a, "list_items", r#"{"list":"selected"}"#)) == ["$list"]
+    a.picked = [two]
+    assert row_ids(ask(mut a, "list_items", r#"{"list":"selected"}"#)) == ["$two"]
 }
 
 test "assistant search cannot confirm an attachment name" {

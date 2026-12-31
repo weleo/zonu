@@ -50,7 +50,7 @@ If the file already has servers, add only the line with `zonu`.
 
 ## What it can do
 
-It can list, search, add, change, move, complete, cancel, delete and restore to-dos and projects, read areas and tags, move
+It can list, search, add, change, move, complete, cancel, delete and restore to-dos and projects, read areas and tags, see what is selected in the window, move
 completed to-dos to the Logbook, show something in Zonu's window, fill in Quick Add, and change how Zonu looks: theme, text size, first day of the week, grouping of Today,
 the next steps in Today, when to log, and the Dock number.
 
@@ -60,6 +60,8 @@ the next steps in Today, when to log, and the Dock number.
 - It can't switch on access, run anything, open an address, or read a file. Titles and notes are only ever text.
 - While you are in the middle of typing something, a change is refused as `busy` instead of getting in your way.
 - At most 250 changes in ten seconds, and 250 in one request. A request of several changes is saved as a whole or not at all.
+- An answer holds up to 8 MiB, counted as it goes to the assistant. A longer list comes in parts. A program that takes longer than
+  two seconds to ask, or to take its answer, is dropped, so that it can't hold up the next one.
 
 ## In a terminal
 

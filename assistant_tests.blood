@@ -15,6 +15,8 @@ enum Job {
     Silent
     /// Asks and doesn't wait for the answer.
     Leave { token: str, tool: str, arguments: str }
+    /// Asks for everything, never reads it, and stays. Says how long the next caller waited.
+    Behind { token: str }
 }
 
 fn raw(path: str, claims: u64, text: str, stays: bool) -> str needs { std.sys.Net, std.sys.Clock, std.os.Libc } {
@@ -34,6 +36,19 @@ fn raw(path: str, claims: u64, text: str, stays: bool) -> str needs { std.sys.Ne
     receive(fd, MOST_ANSWERED, std.sys.Clock.now() + 8_000_000_000) ?? "dropped"
 }
 
+fn behind(path: str, token: str) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.os.Libc } {
+    let .Ok(fd) = move try std.os.unix_connect(std.path.join(path, SOCKET)) else { return "no socket" }
+    defer std.os.close_quiet(move fd)
+    if !deliver(fd, Call { token: token.clone(), tool: "list_items", arguments: "{\"limit\":10000}" }.write(), std.sys.Clock.now() + PATIENCE_NS) { return "dropped" }
+    // Only once the answer is on its way.
+    if !wait(fd, std.os.POLLIN, std.sys.Clock.now() + 8_000_000_000, .None) { return "nothing came" }
+    let from = std.sys.Clock.now()
+    let next = try zonu.cli.ask(path, "list_areas", "{}")
+    let took = std.sys.Clock.now() - from
+    if next.is_err() { return "the next one got nothing" }
+    if took < 5_000_000_000 { "in time" } else { "after ${took / 1_000_000} ms" }
+}
+
 fn client(path: str, which: u64, jobs: Vec<Job>, out: std.sync.Channel<(u64, Vec<str>)>) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.os.Libc } {
     let said: Vec<str> = []
     for job in jobs {
@@ -45,6 +60,7 @@ fn client(path: str, which: u64, jobs: Vec<Job>, out: std.sync.Channel<(u64, Vec
             .With { token, tool } => { let t = Call { token: token.clone(), tool: tool.clone(), arguments: "{}" }.write(); raw(path, t.len(), t, true) }
             .Raw { claims, text } => raw(path, claims, text, true)
             .Silent => raw(path, 0, "", true)
+            .Behind { token } => behind(path, token)
             .Leave { token, tool, arguments } => { let t = Call { token: token.clone(), tool: tool.clone(), arguments: arguments.clone() }.write(); raw(path, t.len(), t, false) }
         })
     }
@@ -217,6 +233,21 @@ test "whatever arrives, the next one is still answered and nothing has changed" 
         for i in 4..8 { assert got[0][i] == "dropped" }
         assert got[0][8..11] == ["unknown_tool", "invalid", "too_long"] && got[0][11].contains("\"total\":0")
         assert a.book.todos.is_empty() && !std.sys.Fs.exists("$path/zonu.json")?
+    }
+}
+
+test "a caller that never reads its answer doesn't hold up the next one" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, std.tasks.PoolTasks, zonu.previews.Lens } {
+        let tmp = std.r#test.TempDir.new_in(NEAR, "zonu")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let path = tmp.path()
+        let token = save(zonu.store.Source { path: path.clone() }, true)?.token
+        let home = zonu.store.Home.enter(.Stable, path)?
+        defer zonu.store.Home.leave(move home)
+        let a = zonu.App { book: zonu.Book.new() }
+        // Much more than a socket holds by itself.
+        for i in 0..500 { a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "x".repeat(4000), created: i.to_i64() }) }
+        assert serve(mut a, home, path, [[.Behind { token }]])[0] == ["in time"]
     }
 }
 
