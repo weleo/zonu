@@ -33,10 +33,67 @@ case "\$1 \${2:-}" in
   "test ") [ ! -f "\$W/tests_fail" ] || { echo "a test failed"; exit 1; } ;;
 esac
 END
+# The stored files are $W/github/NAME. One in $W/starter/NAME takes the name, but was never finished and isn't served.
+tool gh <<'END'
+[ "$1" != api ] || {
+  shift; method=GET; how=.; raw=
+  while [ $# -gt 0 ]; do case $1 in
+    --hostname) [ "$2" = github.com ] || exit 1; shift 2 ;;
+    --method) method=$2; shift 2 ;;
+    --jq) how=$2; shift 2 ;;
+    -H) [ "$2" = "Accept: application/octet-stream" ] && raw=1; shift 2 ;;
+    -f) name=${2#name=}; shift 2 ;;
+    --paginate) shift ;;
+    *) path=$1; shift ;;
+  esac; done
+  [ $method = GET ] || echo "$method" >> "$W/changes"
+  [ ! -f "$W/api_down" ] || { echo "gh: HTTP 502" >&2; exit 1; }
+  number() { basename "$1" | cksum | cut -d ' ' -f 1; }
+  case "$method $path" in
+    "GET repos/weleo/zonu/releases/tags/zonu-files") echo '{"id":7}' | jq -r "$how" ;;
+    "GET repos/weleo/zonu/releases/7/assets"*)
+      for file in "$W"/github/* "$W"/starter/*; do
+        [ -f "$file" ] || continue
+        state=uploaded; sum=sha256:$(shasum -a 256 "$file" | cut -d ' ' -f 1)
+        case $file in "$W"/starter/*) state=starter; sum= ;; esac
+        [ ! -f "$W/no_digest" ] || sum=
+        jq -nc --arg name "${file##*/}" --arg state "$state" --arg sum "$sum" --argjson id "$(number "$file")" --argjson size "$(stat -f %z "$file")" \
+          '{id: $id, name: $name, state: $state, size: $size, digest: (if $sum == "" then null else $sum end)}'
+      done | jq -s . | jq -rc "$how" ;;
+    "GET repos/weleo/zonu/releases/assets/"* | "PATCH repos/weleo/zonu/releases/assets/"*)
+      for file in "$W"/github/*; do
+        [ -f "$file" ] && [ "$(number "$file")" = "${path##*/}" ] || continue
+        if [ $method = GET ]; then [ -n "$raw" ] && cat "$file"; exit; fi
+        [ ! -f "$W/fail_rename" ] && [ ! -e "$W/github/$name" ] && [ ! -e "$W/starter/$name" ] && mv "$file" "$W/github/$name"; exit
+      done
+      exit 1 ;;
+    *) exit 1 ;;
+  esac
+  exit
+}
+[ "$1 $2 $3 $5 $6" = "release upload zonu-files --repo github.com/weleo/zonu" ] || exit 1
+echo upload >> "$W/changes"
+file=$W/github/${4##*/}
+[ ! -e "$file" ] && [ ! -e "$W/starter/${4##*/}" ] && [ ! -f "$W/refuse-${4##*.}" ] || exit 1
+if [ -f "$W/fail_starter" ]; then mkdir -p "$W/starter"; : > "$W/starter/${4##*/}"; exit 1; fi
+if [ -f "$W/fail_empty" ]; then : > "$file"; exit 1; fi
+if [ -f "$W/fail_partial" ]; then head -c 3 "$4" > "$file"; exit 1; fi
+cp "$4" "$file" || exit 1
+if [ -f "$W/damage" ]; then echo damaged > "$file"; fi
+if [ -f "$W/fail_after" ]; then exit 1; fi
+END
 # The web is \$W/web/NUMBER, one folder for each deployment, and \$W/current names the one people get.
 tool curl <<'END'
 while [ $# -gt 0 ]; do case $1 in -o) out=$2; shift 2 ;; -w) says=1; shift 2 ;; --max-time) shift 2 ;; http*) url=$1; shift ;; *) shift ;; esac; done
 path=${url#*://*/}; path=${path%%\?*}; [ -n "$path" ] || { path=index.html; front=1; }; file=$W/web/$(cat "$W/current" 2>/dev/null)/$path
+if [[ $url = https://github.com/weleo/zonu/releases/download/zonu-files/* ]]; then
+  [ ! -f "$W/offline" ] || exit 6
+  file=$W/github/${url##*/}
+fi
+if [ -f "$W/check_lock" ] && [ "$path" = Zonu.dmg ] && [ "$(cat "$W/current")" != 1 ]; then
+  touch "$W/checked_lock"
+  if /usr/bin/lockf -k -s -t 0 "$HOME/.zonu-releases/lock" true 9>&-; then touch "$W/unlocked"; fi
+fi
 # Without a network there is no code, only a failure.
 if [ -f "$W/no_network" ]; then [ -z "${says:-}" ] || printf 000; echo "curl: (6) Could not resolve host" >&2; exit 6; fi
 code=200; if [ -f "$W/unwell" ]; then code=503; elif [ -f "$file" ]; then cp "$file" "$out"; else code=404; fi
@@ -171,13 +228,13 @@ world() {
   project prj_zonu zonu; project prj_ding ding; project prj_else zonu team_else; domain site.test; domain www.site.test '.redirect = "site.test"'
   export HOME=$W/home PATH=$bin:/usr/bin:/bin:/usr/sbin:/sbin:$(dirname "$(command -v jq)") ZONU_SITE=http://site.test ZONU_RELEASES=$W/store ZONU_LAUNCH=15 ZONU_WAITS=0 VERCEL_PROJECT_ID=prj_zonu VERCEL_ORG_ID=$team
   export GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x@example.invalid GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x@example.invalid GIT_CONFIG_GLOBAL=/dev/null
-  unset ZONU_LOCK ZONU_RELEASES_FILE ZONU_HOME ZONU_NIGHTLY_HOME ZONU_SIGN ZONU_NOTARY ZONU_RUNTIME
+  unset ZONU_PUBLISH_LOCK ZONU_RELEASES_FILE ZONU_HOME ZONU_NIGHTLY_HOME ZONU_SIGN ZONU_NOTARY ZONU_RUNTIME
   cd "$W/repo"
   mkdir -p site mac core releases
   # A stable publish runs these stand-ins so a trial can never start the suite again.
   printf '#!/bin/bash\nexit 0\n' | tee mac/bundle_test.sh > releases/release_test.sh
   chmod +x mac/bundle_test.sh releases/release_test.sh
-  cp "$here"/site/{deploy.sh,stamp.sh,vercel.json} site/; cp -R "$here"/releases/{release.sh,shared.sh,archive.sh,feeds.sh,deploy-updates.sh,fetch.sh,nightly} releases/
+  cp "$here"/site/{deploy.sh,stamp.sh,vercel.json} site/; cp -R "$here"/releases/{release.sh,shared.sh,archive.sh,feeds.sh,deploy-updates.sh,fetch.sh,assets.sh,nightly} releases/
   printf '<p>Version 0.0.0 · 0.0 MB</p>\n<!-- checksum: -->\n' > site/index.html; echo Licence | tee LICENSE > THIRD_PARTY_NOTICES.md; touch site/style.css site/zonu.js site/quick.js CHANGELOG.md core/build.blood
   printf '/build/\n.vercel\n' > .gitignore; echo "$app" > mac/app; echo "$bundle" > mac/bundle.sh; chmod +x mac/bundle.sh
   jq -n '{LSMinimumSystemVersion: "15.0"}' > mac/i.json; plutil -convert xml1 -o mac/Info.plist mac/i.json
@@ -231,7 +288,7 @@ cut_off() {
   local code=0
   bash -c 'echo $$ > "$W/pid"; exec ./releases/release.sh "$@"' x "$@" < /dev/null > "$W/log" 2>&1 || code=$?
   # What it had started goes on for a moment, and the lock with it.
-  for ((i = 0; i < 100; i++)); do /usr/bin/lockf -s -t 0 -k "$W/store/lock" true && break; sleep 0.1; done
+  for ((i = 0; i < 100; i++)); do /usr/bin/lockf -s -t 0 -k "$HOME/.zonu-releases/lock" true && break; sleep 0.1; done
   return $code
 }
 
@@ -337,7 +394,7 @@ try_nightly_runner() {
   change; ./releases/nightly/run.sh > "$W/log" 2>&1; same exit $? 0; sound; no "there is one" [ "$(latest nightly)" = null ]
   # While something else is at work, it doesn't even look.
   change; local head=$(git -C "$W/store/repository" rev-parse HEAD); echo mine > "$W/store/repository/mine"
-  exec 8>> "$W/store/lock"; /usr/bin/lockf -s -t 0 8
+  exec 8>> "$HOME/.zonu-releases/lock"; /usr/bin/lockf -s -t 0 8
   no "runs while locked" ./releases/nightly/run.sh 8>&-; same "copy untouched" "$(git -C "$W/store/repository" rev-parse HEAD)" "$head"
   exec 8>&-; rm "$W/store/repository/mine"
   yes "runs again" ./releases/nightly/run.sh; sound
@@ -364,6 +421,122 @@ try_lost_files() {
   rm -rf "$W/web/$(cat "$W/current")"/{downloads,releases.json}
   yes "brings it back" release publish stable v0.2.0; sound
 }
+try_publish_lock() {
+  local take='. releases/shared.sh; lock'
+  mkdir -p "$HOME/.zonu-releases/lock"
+  no "unusable lock" ./site/deploy.sh
+  no "read production without a lock" test -f "$W/vercel.log"
+  rmdir "$HOME/.zonu-releases/lock"
+  no "lost descriptor" /bin/bash -c "$take; exec 9>&-; lock"
+  no "replaced lock" /bin/bash -c "$take; mv ~/.zonu-releases/lock ~/.zonu-releases/old; touch ~/.zonu-releases/lock; lock"
+  exec 8>> "$HOME/.zonu-releases/lock"; /usr/bin/lockf -s -t 0 8 || exit 1
+  ZONU_RELEASES=$W/other ZONU_LOCK=$W/other-lock no "split by cache" ./site/deploy.sh 8>&-
+  no "second publisher reached Vercel" test -f "$W/vercel.log"
+  exec 8>&-
+
+  # The runner hands off with exec, then release.sh calls the deployment twice.
+  change; touch "$W/check_lock"
+  yes "nested publish" /bin/bash -c "$take; exec ./releases/release.sh publish nightly"
+  yes "checked during live verification" test -f "$W/checked_lock"
+  no "unlocked during verification" test -f "$W/unlocked"
+  yes "released on exit" /bin/bash -c "$take"
+  sound
+}
+
+try_asset_record() {
+  mkdir -p "$W/github" "$HOME/.zonu-releases"
+  touch "$HOME/.zonu-releases/github"
+  change
+  local before=$(head_of_main)
+  yes "rehearse" release publish nightly --dry-run
+  same "no uploads in rehearsal" "$(ls "$W/github")" ""
+  for fault in refuse-dmg offline damage; do
+    touch "$W/$fault"
+    no "record despite $fault" release publish nightly
+    says "Could not verify the GitHub copies"
+    same "still unrecorded" "$(head_of_main)" "$before"
+    rm "$W/$fault"
+  done
+  touch "$W/no_upload"
+  no "website upload interrupted" release publish nightly
+  says "Recorded, but not online yet"
+  rm "$W/no_upload"; rm -rf "$W/store"
+  yes "finish from GitHub alone" release publish nightly
+  sound
+}
+
+try_assets() {
+  . releases/shared.sh; . releases/assets.sh; lock
+  mkdir -p "$W/github" "$HOME/.zonu-releases" "$W/files"
+  echo image > "$W/files/test.dmg"; echo zip > "$W/files/test.aar"
+  local dmg=$(shasum -a 256 "$W/files/test.dmg" | cut -d ' ' -f 1) aar=$(shasum -a 256 "$W/files/test.aar" | cut -d ' ' -f 1)
+  jq -n --arg d "$dmg" --arg a "$aar" '{version:"1",url:"https://site.test/test.dmg",sizeBytes:6,sha256:$d,
+    update:{url:"https://site.test/test.aar",sizeBytes:4,sha256:$a}}' > "$W/entry"
+  jq '{releases:[.], latest:{stable:"1"}}' "$W/entry" > "$W/list"
+  yes "off by default" save_assets "$W/entry" "$W/files" "$W"
+  same "no files" "$(ls "$W/github")" ""
+  touch "$HOME/.zonu-releases/github" "$W/refuse-aar"
+  no "missing archive" save_assets "$W/entry" "$W/files" "$W"
+  yes "image saved" cmp "$W/files/test.dmg" "$W/github/$dmg.dmg"
+  rm "$W/refuse-aar"
+  yes "resume without replacing image" save_assets "$W/entry" "$W/files" "$W"
+  yes "recover both" ./releases/fetch.sh "$W/out" "$W/list"
+  yes "alias" cmp "$W/files/test.dmg" "$W/out/Zonu.dmg"
+  yes "archive" cmp "$W/files/test.aar" "$W/out/downloads/test.aar"
+  rm "$W/store/dmg/test.aar"; echo bad > "$W/github/$aar.aar"
+  no "wrong bytes" ./releases/fetch.sh "$W/out" "$W/list"
+  no "bad cache" test -f "$W/store/dmg/test.aar"
+  no "replace wrong bytes" save_assets "$W/entry" "$W/files" "$W"
+  same "left alone" "$(cat "$W/github/$aar.aar")" bad
+}
+
+# An upload that failed partway only leaves its temporary name. Nothing is ever removed, whatever has the checksum name.
+try_asset_partial() {
+  . releases/shared.sh; . releases/assets.sh
+  mkdir -p "$W/github" "$W/starter" "$HOME/.zonu-releases" "$W/files"
+  touch "$HOME/.zonu-releases/github"; lock
+  local sum kind file fault left size=13
+  echo a disk image > "$W/files/new"; sum=$(sum_of "$W/files/new")
+  store_it() { : > "$W/changes"; asset "$W/out" $size "$sum" $kind "$W/files/$sum.$kind" > "$W/log" 2>&1; }
+  changes() { same "changes $fault $kind" "$(tr '\n' ' ' < "$W/changes")" "$1"; }
+  leftovers() { (cd "$W" && ls github starter | grep '^upload-' | sort); }
+  for kind in dmg aar; do
+    # An empty GitHub for each of the two.
+    mv "$W/github" "$W/github-before-$kind"; mkdir "$W/github"
+    cp "$W/files/new" "$W/files/$sum.$kind"; file=$W/github/$sum.$kind
+    # damage: arrives, but with other bytes. fail_after: arrives, but the answer gets lost.
+    for fault in fail_starter fail_empty fail_partial damage fail_after fail_rename; do
+      touch "$W/$fault"; no "$fault" store_it; rm "${W:?}/${fault:?}"
+      no "$fault took the checksum name" ls "$file"
+      left=$(leftovers); same "left by $fault" "$(wc -l <<< "$left" | tr -d ' ')" 1
+      yes "retry after $fault" store_it
+      yes "stored after $fault" cmp "$W/files/new" "$file"
+      case $fault in
+        fail_after|fail_rename) changes "PATCH "; same "used" "$(leftovers)" "" ;;
+        *) changes "upload PATCH "; same "left alone" "$(leftovers)" "$left" ;;
+      esac
+      yes "again after $fault" store_it; changes ""
+      yes "download" asset "$W/out" $size "$sum" $kind
+      mv "$W/github" "$W/github-$fault-$kind"; mv "$W/starter" "$W/starter-$fault-$kind"; mkdir "$W/github" "$W/starter"
+    done
+    # Somebody has to look at these. Neither they nor anything else changes, even if a good upload is waiting.
+    cp "$W/files/new" "$W/github/upload-$sum-waiting.$kind"
+    for fault in "" "a d" "other bytes.." "a disk image but longer"; do
+      printf '%s' "$fault" > "$file"
+      no "taken by \"$fault\"" store_it; says "Look at it, remove it by hand"; changes ""
+      same "still there" "$(cat "$file")" "$fault"
+    done
+    # It may still become complete, or be so already.
+    mv "$file" "$W/taken-$kind"; cp "$W/files/new" "$W/starter/$sum.$kind"
+    fault=starter; no "whole, but unfinished" store_it; says "Look at it, remove it by hand"; changes ""
+    yes "still there" cmp "$W/files/new" "$W/starter/$sum.$kind"
+    mv "$W/starter/$sum.$kind" "$W/unfinished-$kind"
+    fault=api_down; touch "$W/$fault"; no "GitHub doesn't say" store_it; changes ""; rm "${W:?}/${fault:?}"
+    # GitHub didn't always note a checksum. The bytes say it as well.
+    fault=no_digest; touch "$W/$fault"; yes "without its checksum" store_it; changes "PATCH "; rm "${W:?}/${fault:?}"
+  done
+}
+
 try_fetches_back() { change; yes "nightly" release publish nightly; rm -rf "$W/store/dmg"; change; yes "without the copies" release publish nightly; sound; same "copies again" "$(ls "$W/store/dmg" | wc -l | tr -d ' ')" 3; }
 # Only what is recorded on GitHub's main goes online, whoever calls and with whatever commit.
 try_live_commit() {
@@ -839,6 +1012,37 @@ try_update_comparison() {
   done
 }
 
+try_repair_pages() {
+  # A second manual release, with no build, tag or signing keys needed.
+  mkdir -p "$W/store/dmg"
+  echo SECOND > "$W/store/dmg/Zonu-0.2.0.dmg"
+  local sum=$(shasum -a 256 "$W/store/dmg/Zonu-0.2.0.dmg" | cut -d ' ' -f 1)
+  main | jq --arg sum "$sum" '.lastBuild = 2 | .latest.stable = "0.2.0" |
+    .releases |= [(.[0] | .version = "0.2.0" | .tag = "v0.2.0" | .build = 2 |
+      .url = "https://zo.nu/downloads/Zonu-0.2.0.dmg" | .sizeBytes = 7 | .sha256 = $sum)] + .' > releases/releases.json
+  change
+  yes "last good deployment" ./site/deploy.sh
+  local good=$(cat "$W/current") base=$(head_of_main) cache=$W/store/online
+  cp -R "$W/web/$good" "$W/web/9"; echo 9 > "$W/current"
+  echo damaged > "$W/web/9/releases.json"; echo damaged > "$W/web/9/commit.txt"
+  no "plain rollback over damage" release rollback stable v0.2.0
+  yes "rehearse with both cached files" release rollback stable v0.2.0 --repair-list="$base" --dry-run
+  yes "cached pages" cmp "$cache/commit.txt" build/site/commit.txt
+  cp "$cache/commit.txt" "$W/web/9/commit.txt"
+  echo >> "$cache/commit.txt"
+  no "bad cached commit despite good live commit" release rollback stable v0.2.0 --repair-list="$base"
+  says "Invalid cached commit"
+  same "still unrecorded" "$(head_of_main)" "$base"
+  cp "$W/web/$good/commit.txt" "$cache/commit.txt"
+  echo damaged > "$W/web/9/commit.txt"
+  # Restore the exact last good deployment, then withdraw normally.
+  echo "$good" > "$W/current"
+  yes "plain rollback after restore" release rollback stable v0.2.0
+  same "previous download" "$(latest stable)" 0.1.0
+  same "same pages" "$(web commit.txt)" "$base"
+  sound
+}
+
 try_update_lists() {
   package 0.2.0
   checked_release publish stable v0.2.0 || return
@@ -970,6 +1174,7 @@ try_update_keys() {
 # ---- Run them, some side by side. The long ones first ----
 
 if [ -n "${1:-}" ]; then
+  declare -F "try_$1" >/dev/null || { echo "Unknown trial: $1" >&2; exit 1; }
   if ( world "$1" && "try_$1"; [ -n "${ZONU_NOTARY:-}" ] || no "asks Apple without being told to" [ -f "$W/xcrun.log" ]; [ $bad = 0 ] || { sed 's/^/    | /' "$W/log" | tail -15; exit 1; } ) > "$top/out" 2>&1; then echo "ok   $1"
   else echo "FAIL $1"; cat "$top/out"; exit 1; fi
   exit

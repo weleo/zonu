@@ -36,18 +36,17 @@ the app's `Contents/Resources` exactly as that commit has them. Then it starts t
 that the system closes the folder with the real to-dos to it, and the app gets a scratch folder. A window shows up
 meanwhile.
 
-Of a version that is out already, `verify` takes the image from `~/.zonu-releases/dmg` or else from the website, and fails
-if neither has it.
+For a recorded version, `verify` looks in `~/.zonu-releases/dmg`, then on the website and finally on GitHub if configured.
 
 **publish** and **rollback** then go in this order:
 
 1. A rehearsal. The whole website is put together, and `moves` says whether the one online may become it.
-2. One commit with the list and any changed update feed goes to GitHub’s `main`. If somebody pushed meanwhile, GitHub refuses it, and
-   nothing has happened.
+2. For a new version, save and verify the GitHub copies if enabled below. Then push one commit with the list and
+   any changed update feed to GitHub’s `main`. If somebody pushed meanwhile, GitHub refuses the commit.
 3. The website is uploaded without anybody seeing it. Vercel lists what arrived, and that is compared.
 4. If nobody else published meanwhile, it goes online. Then the record and every download are fetched from there and compared.
 
-So nothing is ever online without a record. **If anything fails or is cut off, run the same command again:** it finishes
+So the website only serves recorded releases. **If anything fails or is cut off, run the same command again:** it finishes
 what is recorded and not online yet, before it says that there is nothing to do.
 
 **--dry-run** rehearses through step 1, including build and start, in a temporary copy of `~/.zonu-releases`.
@@ -91,18 +90,60 @@ the last good deployment, use that 40-digit commit ID in place of `COMMIT` below
     ./releases/release.sh rollback stable vX.Y.Z --repair-list=COMMIT
 
 This option is only for a withdrawal. It compares the cached list and feeds with the confirmed
-commit and reproduces the requested withdrawal from that list. Normal feed, archive, page commit
-and deployment checks still apply. If recording succeeded but deployment stopped, repeat the command
-with the same ID while the withdrawal is still the tip of `main`. Stop if the cache or history differs.
+commit and reproduces the requested withdrawal from that list. It takes the page commit from
+`~/.zonu-releases/online/commit.txt` alongside the cached list. This must be one full commit ID on
+`origin/main`. Normal feed, archive and deployment checks still apply. If recording succeeded but deployment
+stopped, repeat the command with the same ID while the withdrawal is still the tip of `main`. Stop if the cache
+or history differs.
 Verify the served list and both channels against the new record afterwards.
+
+**If both live files are damaged**, a second way out is to restore the last good deployment at Vercel
+and then run plain `rollback`. First rule out a later release, feed or withdrawal. Check the deployment’s
+`releases.json` and both channels’ feeds against the latest record on `origin/main`, and its `commit.txt`
+against the last verified page commit. Stop if they differ or if the deployment is unavailable.
+Never restore an older feed over a newer one.
+
+1. Bring that exact deployment back. Nothing is rebuilt. Vercel's team `weleo` is on the Pro plan (checked on
+   2026-12-30 with `vercel teams ls`), where [Instant Rollback](https://vercel.com/docs/instant-rollback) reaches every
+   deployment that was on zo.nu before and still exists, not only the previous one. In the dashboard that is "Choose
+   another deployment". Or take its address from `vercel ls zonu --environment production --scope weleo`, look at it once
+   more, and use it for `DEPLOYMENT`:
+
+       vercel inspect DEPLOYMENT --scope weleo
+       vercel rollback DEPLOYMENT --scope weleo
+       vercel rollback status zonu --scope weleo
+
+   Three cases are different:
+
+   - **It never was on zo.nu**, because a publish stopped between upload and promotion. Vercel calls it "Staged", and
+     Instant Rollback can't reach it. After the same checks: `vercel promote DEPLOYMENT --scope weleo`. Promote only that
+     exact production deployment. Promoting a preview would build something new. A deployment that was promoted before
+     [can't be promoted again](https://vercel.com/docs/deployments/promoting-a-deployment#production-deployment-state),
+     says Vercel, only rolled back to.
+   - **It was deleted.** Vercel keeps production deployments of `zonu` for 30 days, and on Pro the latest 20 finished ones
+     beyond that. A deleted one can be [restored](https://vercel.com/docs/deployment-retention#restoring-a-deleted-deployment)
+     for a while in the project's Settings → Security → Recently Deleted Deployments. Then roll back to it.
+   - **The team is on the Hobby plan by then.** Instant Rollback reaches only the deployment right before the current one
+     there. For an older one that was online before, the way is an upgrade to Pro.
+
+   Check that zo.nu serves those good files again. Until the next promotion, Vercel no longer gives new production
+   deployments the domains by itself. Step 2 promotes one, which ends that.
+2. Run `./releases/release.sh rollback stable vX.Y.Z` (or `rollback nightly VERSION`) without
+   `--repair-list`. Verify the withdrawal, feeds and downloads against the new record.
+
+The `repair_pages` trial uses a local Git remote and stand-ins for Vercel and the website. With both
+files damaged, plain rollback stopped. After switching back to the last good deployment, the same command
+withdrew the manual stable version, kept its pages and served the preceding download. The trial did not use
+Vercel’s dashboard or a real signing operation.
 
 Always ship the fix with a higher version and build. Withdrawal cannot undo an installation. An update that is
 waiting can still be installed for up to 26 hours after the last confirmation. A replay of a still-valid signed
 feed can reach a Mac that has yet to see its replacement.
 
-If the Mac with the image is lost between steps 2 and 3, `main` lists a version that nobody has the file of, and nothing
-can be published. Restore a signed release from backup, including the exact archive. For a manual release that
-never went online, take it out again and commit that change with `blood run zonu.release.main -- drop VERSION`. If the version
+If the Mac is lost between steps 2 and 3, enable GitHub recovery on its replacement as described below and
+repeat the publish from an up-to-date checkout. For files without a GitHub copy, restore the exact image and
+any signed update archive from backup. For a manual release that never went online, take it out again
+and commit that change with `blood run zonu.release.main -- drop VERSION`. If the version
 was online after all, `deploy.sh` notices and stops.
 
 ## The website and the downloads
@@ -129,13 +170,46 @@ round. It only asks and changes nothing; if something is missing, it says which 
 new name leads to the old project, `ding`. Link it anew: `cd site && vercel link --project zonu --scope weleo`. Whoever uses
 `VERCEL_PROJECT_ID` has to set `VERCEL_ORG_ID` too. A rehearsal and a dry run ask Vercel as well, so they need the sign-in.
 
-Releases and deployments wait for nobody: while one is at work on this Mac, another one stops at once. Between two Macs
-there is no such lock, only the look right before going online. So publish from one place at a time.
+Publish from **one account on one Mac**. Every checkout, including the nightly runner and website alone, locks
+`~/.zonu-releases/lock` before reading production, even with another `ZONU_RELEASES` cache. Nested commands
+inherit the same open file through live verification. Another publisher stops immediately, as does one that
+cannot get the lock. The system releases it when the last holder exits. Leave the file in place.
+Before using a second Mac, replace this local lock with one both machines can take. The check at Vercel
+just before promotion cannot keep two machines apart.
 
-**Where old versions are:** on the website itself, under `/downloads/`, and as a copy in `~/.zonu-releases/dmg`. If the
-copy is missing, it is fetched from the website and checked. Every stable version stays, and the latest 7 nightlies.
+The website keeps every stable version and the latest seven nightlies under `/downloads/`, plus any older
+nightlies needed for a fallback. A copy stays in `~/.zonu-releases/dmg`. If it is missing, `fetch.sh` tries the
+website and then the configured GitHub release. It checks size and SHA-256 before caching either download.
 The update archives share that space. The site budget is 95 MB and `deploy.sh` stops before that. Then the oldest ones can move to Vercel Blob (1 GB free), with their `url` changed.
 The scripts would have to learn that first: today a `url` is always under `/downloads/` and never changes.
+
+### Copies on GitHub
+
+**Off until set up.** Once, publish a pre-release in `weleo/zonu` with the tag `zonu-files` on
+`main`. Label it as file storage and point people to zo.nu for downloads. It must allow adding and renaming assets.
+On the release Mac, check that `gh` is signed into GitHub with write access to this repository.
+Enable it for the publishing account, including on a replacement Mac, with
+
+    mkdir -p ~/.zonu-releases
+    touch ~/.zonu-releases/github
+
+The marker applies across checkouts and build caches. Keep it in place. The scripts never create a release or
+tag. Each new publish saves the DMG and, when present, the update archive as `SHA256.dmg` and `SHA256.aar`
+using each file’s own lowercase checksum. They are **public** as soon as uploaded, even if recording or
+deployment later fails. Only the same files intended for the website go there. Dry runs never upload.
+
+Each file is uploaded under a temporary name, `upload-SHA256-…`, downloaded again and compared. Only then does it get its
+checksum name, and the command downloads it once more from its public address before pushing the record. It stops on
+failure. Retry the same command: it reuses verified assets, also an upload that is complete and only lacks its checksum
+name. Earlier releases are not copied retroactively.
+
+The scripts never remove or replace an asset. An upload that breaks off leaves its temporary name behind, which is in
+nobody's way, and the retry uses a new one. When no release is running, `upload-…` assets can be removed by hand. If
+something incomplete or with other bytes has a checksum name, the command says so and stops. Look at it, and remove it by
+hand only if its bytes really don't match its name.
+
+Plan another storage release before reaching
+[GitHub’s 1,000 assets per release](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#storage-and-bandwidth-quotas).
 
 ## releases.json
 
@@ -243,11 +317,13 @@ The public verifier has no Keychain code. The release scripts get the pins from 
 recent update-capable build, even after a rollback.
 
 ```sh
-set -eu
+set -euo pipefail
+. releases/shared.sh
+git fetch -q origin main
 channel=stable
 work=$(mktemp -d)
 feed="releases/updates/$channel.txt"
-source=$(jq -er --arg c "$channel" '[.releases[] | select(.channel == $c and .update)][0].commit' releases/releases.json)
+source=$(jq -er --arg c "$channel" '[.releases[] | select(.channel == $c and .update)][0].commit' releases/releases.json | main_commit)
 git show "$source:releases/updates/$channel.keys" > "$work/pins"
 swiftc tools/update_key.swift -o "$work/verify"
 "$work/verify" verify "$work/pins" "$feed"

@@ -24,6 +24,7 @@ cd "$(dirname "$0")/.."
 . releases/shared.sh
 . releases/feeds.sh
 . releases/archive.sh
+. releases/assets.sh
 
 site=https://zo.nu
 # A week of nightlies, and every stable version. Vercel takes 100 MB at a time.
@@ -177,18 +178,20 @@ catch_up() {
   if [ -z "$dry" ]; then sweep; elif [ -n "$would" ]; then fail "The real one would stop, see above."; fi
 }
 
-# Takes a version from the list, and its image from here or else from the website.
+# Takes a version from the list, and its files from here or a verified download.
 recorded() { # VERSION
   local file url
   build=$trash/recorded; mkdir "$build"
   jq --arg v "$1" '.releases[] | select(.version == $v)' "$ZONU_RELEASES_FILE" > "$build/entry.json"
   commit=$(fact .commit); url=$(fact .url); file=$(file_of)
   if [ -f "$store/dmg/${file##*/}" ]; then cp "$store/dmg/${file##*/}" "$file"
-  else curl -fsS --max-time 300 -o "$file" "$url" || fail "The image of $name $1 is neither in $store/dmg nor at $url."; fi
+  else recover "$file" "$url" "$(fact .sizeBytes)" "$(fact .sha256)" ||
+    fail "The image of $name $1 is neither in $store/dmg nor available online."; fi
   if [ "$(fact .update)" != null ]; then
     file=${file%.dmg}.aar
     if [ -f "$store/dmg/${file##*/}" ]; then cp "$store/dmg/${file##*/}" "$file"
-    else curl -fsS --max-time 300 -o "$file" "$(fact .update.url)" || fail "Missing archive."; fi
+    else recover "$file" "$(fact .update.url)" "$(fact .update.sizeBytes)" "$(fact .update.sha256)" ||
+      fail "Missing archive."; fi
     git show "$main:releases/updates/$channel.txt" > "$trash/recorded.txt"
     release_keys "$ZONU_RELEASES_FILE" "$channel" "$trash/recorded.keys"
     check_feed "$trash" "$channel" "$trash/recorded.keys" "$trash/recorded.txt" "$ZONU_RELEASES_FILE"
@@ -244,8 +247,7 @@ build() {
   # other is built, and without both there is no release.
   local jobs=() job bad=
   mkdir "$src" "$trash/checked"
-  git archive "$commit" | tar -x -C "$src"
-  git archive "$commit" | tar -x -C "$trash/checked"
+  unpack "$commit" "$src" && unpack "$commit" "$trash/checked" || fail "Nothing was built."
   (cd "$src" && { [ -z "$dry" ] || unset ZONU_NOTARY; } && ZONU_VERSION=$version ZONU_COMMIT=$commit ZONU_BUILD=$number ./mac/bundle.sh "$channel") > "$trash/build.log" 2>&1 9>&- & jobs+=("build:$!")
   (cd "$trash/checked" && blood check) > "$trash/check.log" 2>&1 9>&- & jobs+=("check:$!")
   (cd "$trash/checked" && blood lint && grep -q '^ok: 0 lint findings' "$trash/lint.log") > "$trash/lint.log" 2>&1 9>&- & jobs+=("lint:$!")
@@ -259,7 +261,7 @@ build() {
   # The notes are written by hand in CHANGELOG.md. A nightly has those of what comes next, if there are any.
   local notes='{"added":[],"changed":[],"fixed":[],"removed":[],"deprecated":[],"security":[]}'
   local part=unreleased; [ "$channel" = nightly ] || part=$version
-  if [ -f "$src/CHANGELOG.md" ] && (cd "$src" && blood run zonu.changelog.main -- notes "$part") > "$trash/notes"; then
+  if [ -f "$src/CHANGELOG.md" ] && (cd "$src" && blood run zonu.changelog.main -- notes "$part" 9>&-) > "$trash/notes"; then
     notes=$(cat "$trash/notes")
   elif [ "$channel" = stable ]; then fail "CHANGELOG.md at $tag has no notes for $version."
   else echo "No notes for this nightly."; fi
@@ -299,7 +301,7 @@ is() { [ "$2" = "$3" ] || fail "$1 is \"$2\" and should be \"$3\"."; echo "  $1:
 launch() {
   local log=$1 tenths=${ZONU_LAUNCH:-60}; shift
   local rules="(version 1)(allow default)(deny file-read-data file-write* (subpath \"$HOME/Library/Application Support/Zonu\"))"
-  env "$@" sandbox-exec -p "$rules" "$app/Contents/MacOS/$program" > "$log" 2>&1 & started=$!
+  env "$@" sandbox-exec -p "$rules" "$app/Contents/MacOS/$program" > "$log" 2>&1 9>&- & started=$!
   for ((i = 0; i < tenths; i++)); do kill -0 "$started" 2>/dev/null || break; sleep 0.1; done
   if kill -0 "$started" 2>/dev/null; then
     kill "$started"; wait "$started" 2>/dev/null || true; started=; return 0
@@ -438,8 +440,12 @@ out() { # MESSAGE
     record=$(git commit-tree "$(git write-tree)" -p "$main" -F "$trash/message")
     unset GIT_INDEX_FILE
   fi
+  if [ "$does" = publish ]; then
+    save_assets "$trash/entry.json" "$store/dmg" "$trash" || fail "Could not verify the GitHub copies. Nothing was recorded."
+  fi
   say "$1"
   # GitHub only takes it if main is still where it was.
+  check_lock
   git push -q origin "$record:refs/heads/main" || echo "GitHub reports a failure. Looking at main there:" >&2
   git fetch -q origin main || fail "Can't see whether GitHub's main has it. Run this again."
   git merge-base --is-ancestor "$record" origin/main || fail "It isn't on GitHub's main. Nothing was published. Did somebody push meanwhile? Then run this again."
