@@ -299,6 +299,10 @@ The other way round it is the same. With "Garden" restored at 10:00 and the Tras
 that yet, "Garden" stays. So emptying writes `alive` not with the time it happens but with that of the deletion it saw, and the
 highest node. That is later than everything written before "Garden" went into the Trash, and earlier than any restoring.
 
+One case is still open, and has to be closed before sync is switched on. If something is restored and deleted again within the
+minute of its first deletion, and no look came in between, the saved book is the same as before. Then an older emptying wins
+over the second deletion. An entry of the Trash needs a mark of its own for that, in the book and as a field here.
+
 ### Fields that are one answer
 
 Done and canceled exclude each other, so whoever changes one writes both. The later answer then wins as a whole, also in a subtask.
