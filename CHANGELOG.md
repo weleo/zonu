@@ -30,7 +30,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 ### Changed
 
 - Alpine dawn, Pine mist, Night lake and Dunes have more detail. The picture stays centred on its subject as you resize the window.
-- Choosing another wallpaper no longer holds up the window for a moment.
+- Switching to another wallpaper is much faster.
 
 ### Removed
 
