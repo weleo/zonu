@@ -262,8 +262,10 @@ build() {
   # The notes are written by hand in CHANGELOG.md. A nightly has those of what comes next, if there are any.
   local notes='{"added":[],"changed":[],"fixed":[],"removed":[],"deprecated":[],"security":[]}'
   local part=unreleased; [ "$channel" = nightly ] || part=$version
-  if [ -f "$src/CHANGELOG.md" ] && (cd "$src" && blood run zonu.changelog.main -- notes "$part" 9>&-) > "$trash/notes"; then
-    notes=$(cat "$trash/notes")
+  local code=1
+  if [ -f "$src/CHANGELOG.md" ]; then code=0; (cd "$src" && blood run zonu.changelog.main -- notes "$part" 9>&-) > "$trash/notes" || code=$?; fi
+  if [ $code = 0 ]; then notes=$(cat "$trash/notes")
+  elif [ $code = 3 ]; then fail "The notes couldn't be written. Nothing was built."
   elif [ "$channel" = stable ]; then fail "CHANGELOG.md at $tag has no notes for $version."
   else echo "No notes for this nightly."; fi
 
