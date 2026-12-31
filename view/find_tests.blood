@@ -1,0 +1,131 @@
+namespace zonu.find_tests
+
+fn tell(mut a: zonu.App, move act: zonu.find.Act) {
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    a.update(.Card { act: .Find { act: move act } }, mut cmds)
+}
+
+fn open(note: str, steps: [str]) -> zonu.App {
+    let b = zonu.Book.new()
+    let t = zonu.Todo { id: 0, list: zonu.INBOX, title: "milk", note: note.clone() }
+    for s in steps { t.steps.push(zonu.Step { id: b.fresh_id(), title: s.clone() }) }
+    let id = b.add(move t)
+    let a = zonu.App { book: move b, today: 16779, minute: 16779 * 1440 }
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    a.update(.Open { id }, mut cmds)
+    a.dirty = false
+    a
+}
+
+fn spans(text: str, query: str, exact: bool = false) -> Vec<(u64, u64)> {
+    [(h.from, h.to) for h in zonu.find.hits(zonu.Todo { id: 1, list: 1, title: "", note: text.clone() }, query, exact)]
+}
+
+/// What stands out, with the number of the step, or 0 for the note.
+fn current(a: zonu.App) -> (u64, u64) {
+    let .Some(h) = a.card.find.at else { return (99, 99) }
+    match h.field {
+        .Note => (0, h.from)
+        .Step { id } => (1 + (a.book.todos[0].step_ix(id) ?? 98), h.from)
+    }
+}
+
+test "finds letters as they are, in either case, and never half a character" {
+    assert spans("Milk milk MILK", "milk") == [(0, 4), (5, 9), (10, 14)]
+    assert spans("Milk milk MILK", "milk", true) == [(5, 9)]
+    // Hits don't overlap.
+    assert spans("aaaa", "aa") == [(0, 2), (2, 4)]
+    assert spans("aab", "ab") == [(1, 3)]
+    assert spans("ÄRGER ärger", "är") == [(0, 3), (7, 10)]
+    // These are longer or shorter in the other case.
+    assert spans("ẞ ß", "ß") == [(0, 3), (4, 6)]
+    assert spans("cafe\u{301} cafe", "cafe") == [(7, 11)]
+    assert spans("👩‍👩‍👧 👩", "👩") == [(19, 23)]
+    assert spans("milk", "") .is_empty() && spans("", "a").is_empty()
+    assert spans(".*", ".") == [(0, 1)]
+}
+
+test "goes through the note and then the steps, and around the ends" {
+    let a = open("Milk and milk", ["buy milk", "bread", "MILK"])
+    a.book.todos[0].steps[2].done = true
+    tell(mut a, .Go { back: false })
+    assert current(a) == (99, 99)
+    tell(mut a, .Open { swaps: false })
+    tell(mut a, .Query { text: "milk" })
+    assert a.found().len() == 4 && current(a) == (0, 0)
+    assert a.note.span() == (0, 4)
+    let seen: Vec<(u64, u64)> = []
+    for _ in 0..4 { tell(mut a, .Go { back: false }); seen.push(current(a)) }
+    assert seen == [(0, 9), (1, 4), (3, 0), (0, 0)]
+    tell(mut a, .Go { back: true })
+    assert current(a) == (3, 0)
+    // The step with the current hit goes. From there it goes on, not from the start.
+    a.book.todos[0].steps = [a.book.todos[0].steps[0].clone()]
+    tell(mut a, .Go { back: true })
+    assert current(a) == (1, 4)
+    tell(mut a, .Query { text: "nothing" })
+    assert a.card.find.at is .None && a.found().is_empty()
+    tell(mut a, .Swap)
+    tell(mut a, .SwapAll)
+    assert a.book.todos[0].note == "Milk and milk" && !a.dirty
+}
+
+test "replacing one goes on to the next and leaves what was put in alone" {
+    let a = open("a a a", ["a"])
+    tell(mut a, .Open { swaps: true })
+    tell(mut a, .Query { text: "a" })
+    tell(mut a, .With { text: "aa" })
+    tell(mut a, .Swap)
+    assert a.book.todos[0].note == "aa a a" && current(a) == (0, 3) && a.dirty
+    tell(mut a, .Swap)
+    tell(mut a, .Swap)
+    assert a.book.todos[0].note == "aa aa aa" && current(a) == (1, 0)
+    // The text changed behind its back: nothing is replaced where nothing is any more.
+    a.book.todos[0].steps[0].title = "bab"
+    tell(mut a, .Swap)
+    assert a.book.todos[0].steps[0].title == "bab"
+}
+
+test "replacing all takes the places as they were and keeps everything else of the steps" {
+    let a = open("Öl, öl\nund ÖL 🛢️öl", ["Öl", "kein", "öl öl"])
+    a.book.todos[0].steps[0].done = true
+    a.book.todos[0].steps[0].canceled = .Some(.Yes)
+    a.book.todos[0].steps[0].more = .Some(zonu.keep.More { text: ",\"later\":1" })
+    let was = a.book.todos[0].clone()
+    tell(mut a, .Open { swaps: true })
+    tell(mut a, .Query { text: "öl" })
+    tell(mut a, .With { text: "#öl morgen ö" })
+    a.dirty = false
+    tell(mut a, .SwapAll)
+    let w = "#öl morgen ö"
+    let t = a.book.todos[0].clone()
+    assert t.note == "$w, $w\nund $w 🛢️$w"
+    assert t.steps == [zonu.Step { title: w.clone(), ..was.steps[0].clone() }, was.steps[1].clone(), zonu.Step { title: "$w $w", ..was.steps[2].clone() }]
+    // Nothing of it is read as a tag or a day, and the title isn't searched.
+    assert t.title == "milk" && t.due.is_none() && t.when.is_none() && t.tags.is_empty() && a.dirty
+    // The note takes it back as one step.
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    a.update(.Note { act: .Undo }, mut cmds)
+    assert a.book.todos[0].note == was.note
+    a.dirty = false
+    tell(mut a, .With { text: "" })
+    tell(mut a, .Query { text: "kein" })
+    tell(mut a, .SwapAll)
+    assert a.book.todos[0].steps.len() == 3 && a.book.todos[0].steps[1].id == was.steps[1].id && a.dirty
+}
+
+test "starts with what is selected, or with the last search" {
+    let a = open("one two\ntwo", [])
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    a.update(.Note { act: .Focus { on: true } }, mut cmds)
+    a.update(.Note { act: .Press { at: 5, late: false, clicks: 2, extend: false, link: .None } }, mut cmds)
+    tell(mut a, .Open { swaps: false })
+    assert a.card.find.query == "two" && current(a) == (0, 4)
+    tell(mut a, .Close)
+    assert a.found().is_empty() && a.note.grab
+    a.update(.Close, mut cmds)
+    a.update(.Open { id: a.book.todos[0].id }, mut cmds)
+    assert !a.card.find.on
+    tell(mut a, .Open { swaps: false })
+    assert a.card.find.query == "two"
+}
