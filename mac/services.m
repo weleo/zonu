@@ -56,6 +56,10 @@ void zonu_services_start(const uint8_t *title, size_t length) {
         helper = [ZonuServices new];
         caught = [NSMutableArray new];
         class_addMethod([(id)NSApp.delegate class], @selector(validRequestorForSendType:returnType:), (IMP)requestor, "@@:@@");
+        // AppKit only looks at what its delegate can do when it is set.
+        id delegate = NSApp.delegate;
+        NSApp.delegate = nil;
+        NSApp.delegate = delegate;
         [NSApp registerServicesMenuSendTypes:@[NSPasteboardTypeString] returnTypes:@[]];
         NSMenu *app = NSApp.mainMenu.itemArray.firstObject.submenu;
         NSInteger at = [app indexOfItemWithTarget:nil andAction:@selector(hide:)];

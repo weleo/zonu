@@ -22,6 +22,8 @@
 @property int asked, added;
 // Set while the question stands on the screen.
 @property BOOL hold;
+// Confirms what it is given and forgets it.
+@property BOOL forgets;
 @property (copy) void (^answer)(void);
 @end
 @implementation Center
@@ -43,7 +45,7 @@
 - (void)removeDeliveredNotificationsWithIdentifiers:(NSArray *)names { [self.shown removeObjectsForKeys:names]; }
 - (void)addNotificationRequest:(UNNotificationRequest *)one withCompletionHandler:(void (^)(NSError *))then {
     self.added++;
-    (one.trigger ? self.waiting : self.shown)[one.identifier] = one;
+    if (!self.forgets || !one.trigger) (one.trigger ? self.waiting : self.shown)[one.identifier] = one;
     then(nil);
 }
 @end
@@ -193,6 +195,14 @@ int main(void) {
         same(@"what never fires", @([record.all[@"ZonuReminders.me"] containsObject:@"me.7.9"]), @NO);
         plan(@"", @"7@9=Now", @"7@9");
         same(@"what is shown late", names(center.shown), @"me.7.9");
+
+        // macOS confirms it and doesn't keep it: shown late instead.
+        center.forgets = YES;
+        plan(of(@"8@T=Lost"), @"", @"");
+        center.forgets = NO;
+        same(@"what macOS lost", @([record.all[@"ZonuReminders.me"] containsObject:of(@"me.8.T")]), @NO);
+        plan(@"", of(@"8@T=Lost"), of(@"8@T"));
+        same(@"what is shown instead", @([names(center.shown) containsString:of(@"me.8.T")]), @YES);
 
         // What was chosen, only for this folder.
         tell(DONE, @"other.9.9");

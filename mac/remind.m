@@ -142,7 +142,7 @@ static void compare(NSArray<UNNotificationRequest *> *waiting, NSArray<UNNotific
             continue;
         }
         // The minute is in the identifier. A clock that was changed since can't be: the trigger follows it by itself.
-        if (was && [was.content.title isEqualToString:new.content.title] && [was.content.body isEqualToString:new.content.body]
+        if (was && [was.content.title isEqualToString:new.content.title] && [was.content.body ?: @"" isEqualToString:new.content.body]
             && !was.content.sound == !new.content.sound) [taken addObject:new.identifier];
         else [fresh addObject:new];
     }
@@ -168,15 +168,21 @@ static void compare(NSArray<UNNotificationRequest *> *waiting, NSArray<UNNotific
         dispatch_group_enter(all);
         [CENTER addNotificationRequest:one withCompletionHandler:^(NSError *error) {
             on_main(^{
-                if (!error) [taken addObject:one.identifier];
+                if (!error && !one.trigger) [taken addObject:one.identifier];
                 dispatch_group_leave(all);
             });
         }];
     }
     dispatch_group_notify(all, dispatch_get_main_queue(), ^{
-        NSArray<NSString *> *after = [taken.allObjects sortedArrayUsingSelector:@selector(compare:)];
-        if (![after isEqualToArray:before]) [RECORD setObject:after forKey:record_name()];
-        finish();
+        // macOS may confirm one and still not keep it. Only what it lists counts, so that Zonu shows the others itself.
+        [CENTER getPendingNotificationRequestsWithCompletionHandler:^(NSArray<UNNotificationRequest *> *kept) {
+            on_main(^{
+                for (UNNotificationRequest *one in kept) if ([keep containsObject:one.identifier]) [taken addObject:one.identifier];
+                NSArray<NSString *> *after = [taken.allObjects sortedArrayUsingSelector:@selector(compare:)];
+                if (![after isEqualToArray:before]) [RECORD setObject:after forKey:record_name()];
+                finish();
+            });
+        }];
     });
 }
 
