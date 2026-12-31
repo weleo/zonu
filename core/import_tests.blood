@@ -5,7 +5,7 @@ namespace zonu.import_tests
 const TODAY: i64 = 16779
 const NOW: i64 = 16779 * 1440 + 581
 
-fn here() -> zonu.import.Here { zonu.import.Here { lang: .En, now: zonu.dates.Now { minute: NOW }, ahead: 60 } }
+fn here() -> zonu.import.Here { zonu.import.Here { lang: .En, now: zonu.dates.Now { minute: NOW }, zones: [(0, 60)] } }
 
 fn read(name: str, text: str) -> zonu.import.Found fails { zonu.import.Refusal } { zonu.import.read(name, std.bytes.of_str(text), here())? }
 
@@ -160,6 +160,11 @@ test "projects, headings, dates, tags and checklists come from the JSON of Thing
     assert late.reminded && late.created == NOW && b.take_reminders(NOW).is_empty()
 }
 
+test "a to-do beside its project goes into it" {
+    let b = taken(read("a.json", r#"[{"type": "to-do", "attributes": {"title": "x", "list": "Holiday"}}, {"type": "project", "attributes": {"title": "Holiday", "area": "Family"}}]"#)?)
+    assert todo(b, "x").list == list(b, "Holiday") && b.lists.filter({ l => l.name == "Holiday" }).len() == 1
+}
+
 test "JSON that isn't what it should be is refused as a whole" {
     let good = r#"{"type": "to-do", "attributes": {"title": "Fine"}}"#
     for bad in [
@@ -230,9 +235,9 @@ test "a project from Todoist keeps sections, labels, dates, comments and subtask
     let call = todo(b, "Call Anna")
     assert call.starred && call.note == "Ask\nabout\n\nMay" && call.when == .Some(.Day { day: TODAY + 14 }) && call.due == .Some(TODAY + 21)
     assert tags(b, call.tags) == ["phone", "Work"]
-    // A subtask with a comment needs a place for it, so it is a to-do. The next one goes on below that.
+    // A subtask with a comment needs a place for it, so it is a to-do. The next one still belongs to the task above both.
     let find = todo(b, "Find the number")
-    assert call.steps.is_empty() && find.comments[0].text == "It is new" && find.steps[0].title == "Plain part"
+    assert call.steps[0].title == "Plain part" && find.comments[0].text == "It is new" && find.steps.is_empty()
     let water = todo(b, "Water plants")
     assert water.repeat is .Some(r) && r.every is .Week && r.n == 2 && water.due is .Some(_) && water.when is .None
     assert water.heading == .Some(b.headings[1].id) && b.headings[1].title == "Later"
@@ -254,6 +259,59 @@ test "other tables go by the names at the top" {
     // Without a column for the list, all of it is one.
     let one = taken(read("Films.csv", "Name\nHeat\nAlien")?)
     assert todo(one, "Heat").list == list(one, "Films")
+}
+
+test "a subtask goes to the nearest to-do further out" {
+    let b = taken(read("a.csv", "TYPE,CONTENT,INDENT,DATE\ntask,A,1,\ntask,B,2,\ntask,C,3,2015-12-24\ntask,D,4,\ntask,E,3,\ntask,F,1,\ntask,G,2,\n")?)
+    assert [s.title.clone() for s in todo(b, "A").steps] == ["B", "E"]
+    assert [s.title.clone() for s in todo(b, "C").steps] == ["D"] && [s.title.clone() for s in todo(b, "F").steps] == ["G"]
+}
+
+test "what a table says about being done is taken, or stands in the note" {
+    let f = read("a.csv", "Title,Completed,Completed At,Created,Due,Section\na,2015-03-01,,,,\nb,Cancelled,2015-03-02T10:00:00+0000,,,\nc,archived,,,2015-12-24 14:30,Soon\nd,In progress,,yesterday,,\ne,,last week,,,\n")?
+    assert f.unread == 3
+    let b = taken(move f)
+    // The clock here is an hour ahead.
+    assert todo(b, "a").state() == .Done { at: (TODAY - 284) * 1440 } && todo(b, "b").state() == .Canceled { at: (TODAY - 283) * 1440 + 660 }
+    let c = todo(b, "c")
+    assert !c.is_done() && c.note == "Completed: archived" && c.due == .Some(TODAY + 14) && c.remind == .Some((TODAY + 14) * 1440 + 870)
+    assert b.headings.any({ h => h.title == "Soon" && c.heading == .Some(h.id) })
+    assert !todo(b, "d").is_done() && todo(b, "d").note == "Created: yesterday" && todo(b, "e").is_done() && todo(b, "e").note == "Completed At: last week"
+    assert todo(taken(read("a.csv", "Title,List,Section\nx,,Soon\n")?), "x").note == "Section: Soon"
+}
+
+test "a moment in UTC counts by the clock of that day, not of today" {
+    // An hour ahead, and from 28 March to 31 October 2027 two.
+    let summer = (std.time.days_from_civil(std.time.Date { year: 2027, month: 3, day: 28 }) * 1440 + 60, std.time.days_from_civil(std.time.Date { year: 2027, month: 10, day: 31 }) * 1440 + 60)
+    let zones = zonu.import.zones({ m => if m >= summer.0 && m < summer.1 { 120 } else { 60 } })
+    assert zones == [(0, 60), (summer.0, 120), (summer.1, 60)]
+    let h = zonu.import.Here { lang: .En, now: zonu.dates.Now { minute: NOW }, zones: move zones }
+    for (utc, here) in [("2027-07-14T22:00:00Z", "2027-07-15"), ("2027-07-14T22:00:00+0000", "2027-07-15"), ("2027-01-14T22:30:00Z", "2027-01-14"), ("2027-01-14T23:30:00Z", "2027-01-15")] {
+        assert (zonu.import.moment(utc, h) ?? (0, .None)).0 == (zonu.import.moment(here, h) ?? (1, .None)).0
+    }
+}
+
+test "a small file made to take long doesn't" {
+    provide { std.sys.Host } {
+        let labels = "TYPE,CONTENT,INDENT\ntask,x"
+        for _ in 0..500_000 { labels.push(" @a") }
+        labels.push(",1\n")
+        let heads = "Title"
+        let cells = "x"
+        for i in 0..200_000 {
+            heads.push(",c$i")
+            cells.push(",1")
+        }
+        let lines = ""
+        for i in 0..1900 { lines.push("# $i\n") }
+        for _ in 0..200_000 { lines.push("> a\n") }
+        let t = std.time.Timer.start()
+        assert todo(read("a.csv", labels)?.book, "x").tags.len() == 1
+        assert refused("a.csv", "$heads\n$cells\n") == .Some(.Many)
+        assert read("a.md", lines)?.book.lists.len() == 1901
+        // Well under a second each, even in a slow build. Growing with the square, each took minutes.
+        assert t.elapsed_ms() < 20_000
+    }
 }
 
 test "a table that is broken is refused, and says where" {
@@ -332,6 +390,8 @@ test "too much is refused, and one very long line keeps its text" {
     assert (try zonu.import.read("a.txt", Vec.filled<u8>(zonu.import.MOST_BYTES + 1, 'a'), here())).err() == .Some(.Big)
     let long = ""
     for _ in 0..3000 { long.push("Zürich ") }
+    let deep = read("a.txt", "x\n    - $long")?
+    assert deep.cut == 1 && deep.book.todos[0].note == long.trim() && deep.book.todos[0].steps.len() == 1
     let f = read("a.txt", long)?
     let t = f.book.todos[0].clone()
     assert f.cut == 1 && t.title.len() <= zonu.share.LONGEST_LINE && t.note == long.trim() && t.note.starts_with(t.title)

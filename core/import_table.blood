@@ -127,38 +127,37 @@ priv fn checked_line(row: Line, wide: u64) fails { Refusal } {
 priv fn columns(rows: Vec<Line>, top: u64, known: Vec<Option<Col>>, title: str, here: Here) -> Found fails { Refusal } {
     let f = Found { kind: .Table, book: zonu.Book.new() }
     let names = Names.new()
+    if known.len() > MOST_COLUMNS { fail .Many }
     let (titles, notes, dues, starts, lists, folders) = (place(known, .Title), place(known, .Note), place(known, .Due), place(known, .Start), place(known, .List), place(known, .Folder))
     let (headings, tags, dones, finished, created, starred) = (place(known, .Heading), place(known, .Tags), place(known, .Done), place(known, .Finished), place(known, .Created), place(known, .Starred))
     let used: Vec<Option<u64>> = [titles, notes, dues, starts, lists, folders, headings, tags, dones, finished, created, starred]
+    // Which columns something stands in.
+    let filled = [false for _ in known]
     for r in top + 1..rows.len() {
         let row = rows[r]
         checked_line(row, known.len())?
-        for i in 0..std.num.min(known.len(), row.cells.len()) {
-            if used.contains(.Some(i)) || row.cells[i].trim().is_empty() { continue }
-            let name = zonu.share.one_line(rows[top].cells[i])
-            if !name.is_empty() && !f.unused.contains(name) { f.unused.push(move name) }
-        }
+        for i in 0..std.num.min(known.len(), row.cells.len()) { if !filled[i] && !row.cells[i].trim().is_empty() { filled[i] = true } }
         let folder = names.folder(mut f.book, cell(row, folders))?
         // Where no column names a list, all of it is one. A to-do without one goes to the Inbox.
         let list = if lists is .None { names.list(mut f.book, title, folder)? } else { names.list(mut f.book, cell(row, lists), folder)? }
         let t = zonu.Todo { id: 0, list, title: cell(row, titles), note: cell(row, notes), created: here.now.minute }
         if t.title.is_empty() && t.note.is_empty() { continue }
         t.heading = names.heading(mut f.book, list, cell(row, headings))?
+        // The Inbox has no headings.
+        if t.heading is .None { keep(mut t.note, rows[top], row, headings) }
         if moment(cell(row, created), here) is .Some((day, at)) { t.created = at ?? day * 1440 }
-        for name in cell(row, tags).split(",") {
-            if names.tag(mut f.book, name)? is .Some(id) && !t.tags.contains(id) { t.tags.push(id) }
-        }
-        let ended = cell(row, finished)
-        if is_yes(cell(row, dones)) || !ended.is_empty() {
-            let at = match moment(ended, here) { .Some((day, at)) => at ?? day * 1440, .None => here.now.minute }
-            t.set_state(.Done { at })
-        }
-        t.starred = is_yes(cell(row, starred))
-        let due = cell(row, dues)
-        if moment(due, here) is .Some((day, _)) { t.due = .Some(day) } else if !due.is_empty() {
-            f.unread += 1
-            also(mut t.note, here.lang.import_due(due))
-        }
+        else if keep(mut t.note, rows[top], row, created) { f.unread += 1 }
+        names.tagged(mut f.book, mut t, cell(row, tags).split(","))?
+        // Some write when it was done where others only say that it was.
+        let said = state(cell(row, dones))
+        let dated = moment(cell(row, dones), here)
+        let ended = moment(cell(row, finished), here)
+        if ended is .None && keep(mut t.note, rows[top], row, finished) { f.unread += 1 }
+        if said is .None && dated is .None && keep(mut t.note, rows[top], row, dones) { f.unread += 1 }
+        let at = match (ended, dated) { (.Some((day, m)), _) | (.None, .Some((day, m))) => m ?? day * 1440, _ => here.now.minute }
+        if said is .Some(.Canceled) { t.set_state(.Canceled { at }) }
+        else if said is .Some(.Done) || dated is .Some(_) || !cell(row, finished).is_empty() { t.set_state(.Done { at }) }
+        t.starred = state(cell(row, starred)) is .Some(.Done)
         let start = cell(row, starts)
         if moment(start, here) is .Some((day, at)) {
             t.when = .Some(.Day { day })
@@ -168,15 +167,46 @@ priv fn columns(rows: Vec<Line>, top: u64, known: Vec<Option<Col>>, title: str, 
             f.unread += 1
             also(mut t.note, here.lang.import_when(start))
         }
+        let due = cell(row, dues)
+        if moment(due, here) is .Some((day, at)) {
+            t.due = .Some(day)
+            if at is .Some(m) && m % 1440 != 0 {
+                // A deadline is a day. Its time is worth a reminder, unless the start has one.
+                if t.remind is .None { t.remind = at } else if t.remind != at { also(mut t.note, here.lang.import_due(due)) }
+            }
+        } else if !due.is_empty() {
+            f.unread += 1
+            also(mut t.note, here.lang.import_due(due))
+        }
         let _ = add(mut f.book, move t)?
+    }
+    for i in 0..known.len() {
+        if !filled[i] || used.contains(.Some(i)) { continue }
+        let name = zonu.share.one_line(rows[top].cells[i])
+        if !name.is_empty() && !f.unused.contains(name) { f.unused.push(move name) }
     }
     f
 }
 
-priv fn is_yes(s: str) -> bool {
+/// Writes a cell that found no other place into the note, behind the name of its column. False when it is empty.
+priv fn keep(mut note: str, top: Line, row: Line, at: Option<u64>) -> bool {
+    let words = cell(row, at)
+    if words.is_empty() { return false }
+    also(mut note, "${cell(top, at)}: $words")
+    true
+}
+
+@derive(Copy, Eq)
+priv enum Said { Open, Done, Canceled }
+
+/// What a cell says about being done, or nothing if that isn't clear.
+priv fn state(s: str) -> Option<Said> {
     match std.text.lower(s) {
-        "true" | "yes" | "1" | "x" | "done" | "completed" | "complete" | "checked" | "ja" | "wahr" | "erledigt" => true
-        _ => false
+        "true" | "yes" | "1" | "x" | "done" | "completed" | "complete" | "checked" | "closed" | "ja" | "wahr" | "erledigt" | "abgeschlossen" => .Some(.Done)
+        "canceled" | "cancelled" | "abgebrochen" | "abgesagt" => .Some(.Canceled)
+        "" | "false" | "no" | "0" | "open" | "to do" | "to-do" | "todo" | "not started" | "in progress" | "active" | "pending" | "incomplete" | "not completed" | "unchecked"
+            | "nein" | "falsch" | "offen" | "nicht begonnen" | "in bearbeitung" | "in arbeit" | "nicht erledigt" => .Some(.Open)
+        _ => .None
     }
 }
 
@@ -216,7 +246,7 @@ priv fn todoist(rows: Vec<Line>, top: u64, title: str, here: Here) -> Found fail
             "task" => {
                 let (words, labels) = labelled(content)
                 let t = zonu.Todo { id: 0, list, heading: under, title: move words, note: cell(row, texts), created: here.now.minute, starred: cell(row, priorities) == "1" }
-                for name in labels { if names.tag(mut f.book, name)? is .Some(id) && !t.tags.contains(id) { t.tags.push(id) } }
+                names.tagged(mut f.book, mut t, labels)?
                 let (date, deadline) = (cell(row, dates), cell(row, deadlines))
                 if !date.is_empty() && !scheduled(mut t, date, here) {
                     f.unread += 1
@@ -243,15 +273,19 @@ priv fn todoist(rows: Vec<Line>, top: u64, title: str, here: Here) -> Found fail
             kind => if kind.starts_with("view_style") {} else { fail .Broken { line: row.at } }
         }
     }
-    // The to-do that a subtask goes into, or nothing before the first.
-    let into: Option<u64> = .None
+    // The to-dos that a subtask may go into, each further in than the one before it: how far, and where it is.
+    let into: Vec<(u64, u64)> = []
     for task in move tasks {
         let Task { todo, indent, full } = move task
-        if indent > 1 && !full && into is .Some(i) && f.book.todos[i].heading == todo.heading {
-            f.book.todos[i].steps.push(zonu.Step { id: f.book.fresh_id(), title: todo.title.clone() })
-        } else {
-            into = .Some(add(mut f.book, move todo)?)
+        while !into.is_empty() && into[into.len() - 1].0 >= indent { into.truncate(into.len() - 1) }
+        if !full && !into.is_empty() {
+            let i = into[into.len() - 1].1
+            if f.book.todos[i].heading == todo.heading {
+                f.book.todos[i].steps.push(zonu.Step { id: f.book.fresh_id(), title: todo.title.clone() })
+                continue
+            }
         }
+        into.push((indent, add(mut f.book, move todo)?))
     }
     let i = f.book.list_ix(list) ?? 0
     f.book.lists[i].note = move about
@@ -263,13 +297,17 @@ priv fn labelled(content: str) -> (str, Vec<str>) {
     // Todoist marks a task that can't be checked off with a star.
     let s = zonu.share.one_line(if content.starts_with("* ") { content[2..content.len()] } else { content[0..content.len()] })
     let labels: Vec<str> = []
-    while (try std.text.rfind(s, " ")).ok() is .Some(at) {
-        let last = s[at + 1..s.len()].clone()
-        if last.len() < 2 || last.byte(0) != '@' { break }
-        zonu.put(mut labels, 0, last[1..last.len()].clone())
-        s = s[0..at].trim()
+    // Between words there is one space.
+    let end = s.len()
+    while true {
+        let at = end
+        while at > 0 && s.byte(at - 1) != ' ' { at -= 1 }
+        if at == 0 || end - at < 2 || s.byte(at) != '@' { break }
+        labels.push(s[at + 1..end].clone())
+        end = at - 1
     }
-    (move s, move labels)
+    labels.reverse()
+    (s[0..end].clone(), move labels)
 }
 
 /// Todoist's date says when to do something. Only a deadline can repeat here, so a repeating one becomes that.
