@@ -23,6 +23,8 @@ pub struct Bar {
     pub up: Option<zonu.BarSpot> = .None
     /// Losing the keyboard closes the bar, but only once it has had it.
     pub held: bool = false
+    /// A new field may still be clipped when the toolkit first tries to focus it.
+    pub focus: ui.Id = ui.NO_KEY
     /// Looking for a to-do instead of adding one.
     pub find: bool = false
     pub text: str = ""
@@ -39,6 +41,8 @@ pub struct Bar {
     pub month: i64 = 0
     /// What was typed to find something in it, and the lists that fit. Looked up once for each change of it.
     pub seek: str = ""
+    /// An oversized paste shows a shortened preview, never choices for just its prefix.
+    pub over: bool = false
     pub places: Vec<u64> = []
     /// The highlighted line of what is unfolded.
     pub at: u64 = 0
@@ -126,6 +130,7 @@ pub fn App.bar_parsed(a: zonu.App) -> zonu.quick.Parsed {
 
 /// The lists whose name or folder has every word of `text`, in the order of the picker.
 fn App.places_for(a: zonu.App, text: str) -> Vec<u64> {
+    if text.is_empty() { return [a.book.lists[i].id for i in a.book.choices()] }
     let words = [w.clone() for w in zonu.search.fold(text).split(" ") if !w.is_empty()]
     let out: Vec<u64> = []
     for i in a.book.choices() {
@@ -143,6 +148,7 @@ pub fn App.bar_blue(a: zonu.App) -> Vec<(u64, u64)> { if a.bar.find { [] } else 
 priv fn App.unfold(mut a: zonu.App, to: zonu.Drop) {
     a.bar.drop = to
     a.bar.seek = ""
+    a.bar.over = false
     a.bar.places = if to is .Lists { a.places_for("") } else { [] }
     a.bar.hits = if a.bar.find && !a.bar.text.trim_view().is_empty() { [h.id for h in zonu.search.find(a, a.bar.text, MOST_HITS)] } else { [] }
     a.entry.tags = if a.bar.find || !(to is .None) { [] } else { a.tag_hints(a.bar.text, [t.id for t in a.entry.labels]) }
@@ -164,7 +170,7 @@ priv fn App.roll_to(mut a: zonu.App, y: f32) {
 }
 
 /// Scrolls the highlighted line into sight, with one more on either side.
-priv fn App.sight(mut a: zonu.App) {
+fn App.sight(mut a: zonu.App) {
     let y = a.bar.at.to_f32()
     let lines = std.f32.floor(a.lines_shown(a.bar_count()))
     let margin = if lines >= 3.0 { 1.0 } else { 0.0 }
@@ -189,10 +195,13 @@ priv fn App.bar_close(mut a: zonu.App, keep: bool) {
         if !keep { a.leave_find(false) }
         a.bar.up = .None
         a.bar.held = false
+        a.bar.focus = ui.NO_KEY
         a.bar.drop = .None
         a.bar.hits = []
         a.bar.places = []
         a.bar.seek = ""
+        a.bar.over = false
+        a.bar.month = 0
         a.bar.roll = 0.0
         a.bar.at = 0
         a.bar.idle = false
@@ -216,7 +225,7 @@ priv fn App.bar_caret(mut a: zonu.App, to: zonu.EntryCaret, mut cmds: ui.Cmds<zo
             a.entry.pen.grab = true
             a.entry.pen.moves += 1
         }
-        .Step { id } => cmds.focus(zonu.entry_step(id).child("title"))
+        .Step { id } => a.bar_begin(zonu.entry_step(id).child("title"), mut cmds)
     }
 }
 
@@ -306,11 +315,14 @@ pub fn App.bar_act(mut a: zonu.App, move act: zonu.BarAct, mut cmds: ui.Cmds<zon
         .Drop { to } => {
             a.unfold(if a.bar.drop == to { .None } else { to })
             if a.ax && !(a.bar.drop is .None) { a.speech = zonu.ax_words.choice(a) }
-            cmds.focus(if a.bar.drop is .None { zonu.bar_field() } else { zonu.bar_seek() })
+            if a.bar.drop is .None { cmds.focus(zonu.bar_field()) } else { a.bar_begin(zonu.bar_seek(), mut cmds) }
         }
         .Seek { text } => {
-            if a.bar.drop is .Lists { a.bar.places = a.places_for(text) }
-            a.bar.seek = move text
+            a.bar.over = text.len() > 512
+            if a.bar.drop is .Lists { a.bar.places = if a.bar.over { [] } else { a.places_for(text) } }
+            a.bar.seek = if a.bar.over { "${zonu.cut(text, 509)}…" } else { move text }
+            // Filtering a list is immediate, including clearing the query.
+            if a.bar.drop is .Lists { a.grow = .None }
             a.bar.at = 0
             a.bar.idle = a.bar.drop is .Tags && a.bar.seek.trim_view().is_empty()
             a.entry_shelve()
