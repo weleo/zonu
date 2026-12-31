@@ -37,6 +37,11 @@ Keep the Sync ID private. Anyone who knows it can read, change and delete the bo
   records keep their exact bytes until acknowledged. Large edits span envelopes.
   One synced value can carry up to 262069 bytes with a one-byte key. Larger values
   stay in `client.held`. Pass `onHeld` to receive the entity, field and value.
+  Snapshots and repairs use the last synced register. They never include a held edit.
+- Keep the greatest stamp issued by this installation alongside its node ID. A repair
+  can carry our own node ID back to us. Choose a new random node ID only when a received
+  change or snapshot uses that ID with a stamp greater than any we have issued.
+  Already queued edits retain their original node and stamp.
 - `client.watch(signal)` pulls on connect, on new heads and every 15 minutes while
   connected. It reconnects after 30 seconds of silence. Abort the signal to stop it.
   `client.events(signal)` gives raw head numbers for tests and benchmarks.

@@ -488,3 +488,45 @@ test('bad authenticated body needs an explicit skip at the exact sequence', asyn
   assert.equal(client.cursor,1n)
   assert.throws(()=>client.skipDamaged(1n))
 })
+
+test('a repair carrying our stamp keeps the node, a later cloned writer rotates it', async () => {
+  const a = await Client.create('http://127.0.0.1',random(16),{now:()=>42})
+  const original = a.node, item = id()
+  a.queue(3,item,created('Mine'))
+  const issued = a.issued
+  async function accept(node,hlc) {
+    const record = id()
+    const batch = {node,ops:[{kind:3,id:item,hlc:String(hlc),fields:created('Mine')}]}
+    const blob = await seal(a.key,1,record,encodeBatch(batch))
+    await a.mergeRecords([{id:record,seq:1n,kind:1,blob}])
+  }
+  await accept(original,issued)
+  assert.equal(a.node,original)
+  await accept('aa'.repeat(8),issued+20n)
+  assert.equal(a.node,original)
+  await accept(original,issued+1n)
+  assert.notEqual(a.node,original)
+  assert.equal(a.flight[0].node,original)
+  assert.equal(a.flight[0].ops[0].hlc,String(issued))
+  assert.equal(a.last,issued+20n)
+})
+
+test('held edits cannot leak through checkpoints or original-stamp repair', async t => {
+  const [a,b,c,d] = await clients(t,{}, {},{},{},{})
+  const item = id()
+  await a.edit(3,item,created('Synced'))
+  await b.sync()
+  const before = a.state.get(3+item).fields.get(4)
+  a.queue(3,item,[title('Intermediate')])
+  a.queue(3,item,[title('x'.repeat(MAX_VALUE+1))])
+  assert.equal(a.held.size,1)
+  await a.snapshot()
+  await c.sync()
+  assert.deepEqual(c.state.get(3+item).fields.get(4),before)
+  await b.edit(3,id(),created('Other'))
+  b.state.delete(3+item)
+  await b.snapshot()
+  await a.sync()
+  await d.sync()
+  assert.deepEqual(d.state.get(3+item).fields.get(4),before)
+})

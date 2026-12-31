@@ -1,5 +1,5 @@
 // In-memory reference for interoperability tests. A real device also persists its
-// node, clock, state, cursor and unacknowledged records together.
+// node, highest issued stamp, clock, state, cursor and unacknowledged records together.
 import { check, random, id, hex, Writer } from './wire.mjs'
 import { derive, aes, seal, open, MAX_BODY } from './crypto.mjs'
 import { apply, tick, receive, keyOf, merge, reserved, MAX_VALUE, encodeBatch, decodeBatch, encodeState, decodeState,
@@ -75,10 +75,12 @@ function repairs(local, remote, onOversize) {
 export class Client {
   state = new Map()
   pending = new Map()
+  before = new Map()
   held = new Map()
   flight = []
   cursor = 0n
   last = 0n
+  issued = 0n
   skipped = 0n
 
   static async create(url, secret, options = {}) {
@@ -118,7 +120,20 @@ export class Client {
         if (f.value.length > 2 * limit) {
           const held = { kind, id, ...f, limit }
           this.held.set(key, held)
-          this.pending.get(kind + id)?.fields.delete(f.number)
+          // The unsendable edit may supersede an earlier unsent edit.
+          // Restore the register as it was without the pending writes.
+          const pending = this.pending.get(kind + id)
+          if (pending?.fields.delete(f.number)) {
+            const synced = this.before.get(kind + id)?.fields.get(f.number)
+            const live = this.state.get(kind + id).fields
+            if (synced) live.set(f.number, synced)
+            else live.delete(f.number)
+            if (!live.size) this.state.delete(kind + id)
+            if (!pending.fields.size) {
+              this.pending.delete(kind + id)
+              this.before.delete(kind + id)
+            }
+          }
           this.onHeld(held)
           return false
         }
@@ -127,7 +142,10 @@ export class Client {
       return true
     })
     if (!op.fields.length) return false
-    this.last = stamp
+    const previous = this.state.get(kind + id)
+    if (!this.pending.has(kind + id) && previous)
+      this.before.set(kind + id, { kind, id, fields: new Map(previous.fields) })
+    this.last = this.issued = stamp
     apply(this.state, batch)
     coalesce(this.pending, op)
     return true
@@ -151,11 +169,26 @@ export class Client {
     }
   }
 
-  async round() {
-    if (!this.flight.length && this.pending.size) {
-      this.flight = pack(this.node, this.pending)
-      this.pending.clear()
+  freezePending() {
+    if (!this.pending.size) return
+    this.flight = this.flight.concat(pack(this.node, this.pending))
+    this.pending.clear()
+    this.before.clear()
+  }
+
+  observe(node, hlc) {
+    this.last = receive(this.last, hlc)
+    if (node === this.node && BigInt(hlc) > this.issued) {
+      // A repair may legitimately repeat our stamps. Only a stamp beyond
+      // our own high-water mark means another writer used this identity.
+      this.freezePending()
+      this.node = hex(random(8))
+      this.issued = 0n
     }
+  }
+
+  async round() {
+    if (!this.flight.length) this.freezePending()
     const records = []
     let bytes = 2
     for (const item of this.flight) {
@@ -248,7 +281,10 @@ export class Client {
         this.damaged = rec.seq
         throw new Error('damaged record at seq ' + rec.seq, { cause })
       }
-      for (const op of batch.ops) this.last = receive(this.last, op.hlc)
+      for (const op of batch.ops) {
+        this.observe(batch.node, op.hlc)
+        if (this.pending.has(keyOf(op))) apply(this.before, { node:batch.node, ops:[op] })
+      }
       apply(this.state, batch)
       if (this.remote) apply(this.remote, batch)
     }
@@ -290,8 +326,9 @@ export class Client {
     const restored = decodeState(state.finish())
     for (const entity of restored.values()) {
       const fields = [...entity.fields.values()]
-      for (const f of fields) this.last = receive(this.last, f.hlc)
-      if (fields.length) merge(this.state, { ...entity, fields })
+      for (const f of fields) this.observe(f.node, f.hlc)
+      if (this.pending.has(keyOf(entity))) merge(this.before, { ...entity, fields })
+      merge(this.state, { ...entity, fields })
     }
     this.remote = restored
     this.missing = this.damaged = undefined
