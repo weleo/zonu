@@ -185,6 +185,7 @@ static NSDictionary *entry(EKReminder *it) {
     out[@"due"] = moment(it.dueDateComponents, &timed);
     out[@"start"] = moment(it.startDateComponents, &other);
     out[@"timed"] = @(timed);
+    out[@"start_timed"] = @(other);
     NSDate *due = timed ? [gregorian(it.dueDateComponents.timeZone ?: NSTimeZone.defaultTimeZone) dateFromComponents:it.dueDateComponents] : nil;
     // A broken string may still be copied, but it must never be offered for deletion.
     BOOL safe = it.lastModifiedDate && [out[@"id"] isEqual:it.calendarItemIdentifier] && [out[@"list"] isEqual:it.calendar.calendarIdentifier] &&
@@ -398,7 +399,7 @@ void zonu_events_library(uint32_t done) {
         int may[2];
         look_again(may);
         NSMutableDictionary *answer = [@{@"kind": @"library", @"reminder_access": @(may[1])} mutableCopy];
-        // Whoever allowed it now may also have chosen a list.
+        // Refresh the Inbox too, but only Settings can ask for permission.
         last = nil;
         read_all();
         if (may[1] != GRANTED) { tell(json(answer)); return; }
