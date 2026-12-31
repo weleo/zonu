@@ -8,6 +8,8 @@ static NSMutableArray<NSNumber *> *chosen;
 static NSMutableArray<NSMenuItem *> *alternatives;
 static NSMutableArray<NSMenuItem *> *commands;
 static uint64_t can[2], on[2];
+static NSMenuItem *shared;
+static NSString *sharedKey;
 
 static BOOL bit(const uint64_t words[2], NSInteger tag) {
     return tag > 0 && tag < DOCK && (words[tag / 64] >> (tag % 64) & 1);
@@ -22,6 +24,7 @@ static void bindKey(NSMenuItem *item, NSString *key, NSInteger keys) {
         unichar code = NSF1FunctionKey + [key substringFromIndex:1].integerValue - 1;
         key = [NSString stringWithCharacters:&code length:1];
     }
+    if (keys & 64) { shared = item; sharedKey = key; }
     item.keyEquivalent = key;
     item.keyEquivalentModifierMask = (keys & 1 ? NSEventModifierFlagCommand : 0) | (keys & 2 ? NSEventModifierFlagShift : 0)
         | (keys & 4 ? NSEventModifierFlagOption : 0) | (keys & 8 ? NSEventModifierFlagControl : 0);
@@ -69,11 +72,13 @@ void zonu_menu(const uint8_t *sheet, size_t length) {
     static ZonuMenu *target;
     NSString *text = [[NSString alloc] initWithBytes:sheet length:length encoding:NSUTF8StringEncoding];
     static __weak NSMenu *installed;
+    shared = nil;
+    sharedKey = nil;
     if (target && installed == NSApp.mainMenu) {
         [alternatives removeAllObjects];
         for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
             NSArray<NSString *> *part = [line componentsSeparatedByString:@"\t"];
-            if (part.count != 4) continue;
+            if (part.count != 4 || !part[0].integerValue) continue;
             NSMenuItem *item = commands[part[0].integerValue - 1];
             bindKey(item, part[2], part[3].integerValue);
             item.hidden = (part[3].integerValue & 16) != 0;
@@ -86,7 +91,7 @@ void zonu_menu(const uint8_t *sheet, size_t length) {
     target = [ZonuMenu new];
     chosen = [NSMutableArray new];
     alternatives = [NSMutableArray new];
-    NSMenu *menu = nil;
+    NSMenu *menu = nil, *under = nil;
     NSInteger place = 0, spot = 0;
     names = [NSMutableDictionary new];
     for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
@@ -108,7 +113,7 @@ void zonu_menu(const uint8_t *sheet, size_t length) {
             spot = part[2].boolValue && known ? [menu indexOfItem:known] + 1 : 0;
         } else if (part.count == 4) {
             NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:part[1] action:@selector(choose:) keyEquivalent:part[2]];
-            [commands addObject:item];
+            if (part[0].integerValue) [commands addObject:item];
             NSInteger keys = part[3].integerValue;
             bindKey(item, part[2], keys);
             item.target = target;
@@ -117,7 +122,13 @@ void zonu_menu(const uint8_t *sheet, size_t length) {
                 item.hidden = YES;
                 [alternatives addObject:item];
             }
-            [menu insertItem:item atIndex:spot++];
+            if (!item.tag) {
+                // Only the name of the menu behind it. Without an action, macOS leaves it on.
+                item.action = NULL;
+                item.submenu = under = [[NSMenu alloc] initWithTitle:part[1]];
+            }
+            if (keys & 32) [under addItem:item];
+            else [menu insertItem:item atIndex:spot++];
         } else if (line.length) {
             [menu insertItem:[NSMenuItem separatorItem] atIndex:spot++];
         }
@@ -154,6 +165,11 @@ void zonu_menu_state(uint64_t low, uint64_t high, uint64_t ticks, uint64_t more)
     can[1] = high;
     on[0] = ticks;
     on[1] = more;
+    // A disabled command must let the other command with the same key through.
+    if (shared) {
+        NSString *key = bit(can, shared.tag) ? sharedKey : @"";
+        if (![shared.keyEquivalent isEqual:key]) shared.keyEquivalent = key;
+    }
     for (NSMenuItem *item in alternatives) {
         BOOL hidden = !bit(can, item.tag);
         if (item.hidden != hidden) item.hidden = hidden;
