@@ -44,7 +44,7 @@ test "adding with a time also sets the reminder, and it rings then" {
     assert a.book.todos[0].repeat is .Some(r) && r.every == .Week
     a.minute = TODAY * 1440 + 1020
     tell(mut a, .Tick)
-    assert a.notices == ["Call Grandma"]
+    assert a.notices.len() == 1 && a.notices[0].title == "Call Grandma"
     tell(mut a, .Draft { text: "Watch Tonight" })
     tell(mut a, .DraftPlain)
     tell(mut a, .Add)
@@ -183,4 +183,64 @@ test "a reminder rings, says so, and asks for a notification" {
     a.minute = NOW + 1
     tell(mut a, .Tick)
     assert a.notices.len() == 1 && a.rings.contains(.Reminder) && a.toast is .Some(_)
+}
+
+fn due_now(mut a: zonu.App, repeat: Option<zonu.Repeat>) -> u64 {
+    let id = a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Oven", due: .Some(TODAY), remind: .Some(NOW), repeat })
+    tell(mut a, .Tick)
+    id
+}
+
+test "Complete in a notification completes once, whatever happened since" {
+    let a = fresh()
+    let id = due_now(mut a, .Some(zonu.Repeat { every: .Day }))
+    a.popup = .Scenes
+    // Another book can reuse an id and a reminder minute.
+    tell(mut a, .Notice { id, at: NOW, created: NOW - 1, act: .Done })
+    assert a.book.todos.len() == 1 && !a.book.todos[0].is_done()
+    tell(mut a, .Notice { id, at: NOW, act: .Done })
+    assert a.popup is .Scenes
+    assert a.book.todos.len() == 2 && a.book.todos.any({ t => t.id == id && t.is_done() })
+    let before = std.json.encode(a.book)
+    // Again, for another minute, and for a to-do that is gone.
+    tell(mut a, .Notice { id, at: NOW, act: .Done })
+    for other in [t.id for t in a.book.todos if t.id != id] { tell(mut a, .Notice { id: other, at: NOW, act: .Done }) }
+    tell(mut a, .Notice { id: 999, at: NOW, act: .Done })
+    assert std.json.encode(a.book) == before
+}
+
+test "a reminder put off comes again, and a click shows its to-do" {
+    let a = fresh()
+    let id = due_now(mut a, .None)
+    let ix = a.book.todo_ix(id) ?? 99
+    tell(mut a, .Notice { id, at: NOW, act: .Later { minutes: 15 } })
+    assert a.book.todos[ix].remind == .Some(NOW + 15) && !a.book.todos[ix].reminded
+    // The old notification is still there for a moment.
+    tell(mut a, .Notice { id, at: NOW, act: .Tomorrow })
+    assert a.book.todos[ix].remind == .Some(NOW + 15)
+    a.minute = NOW + 15
+    tell(mut a, .Tick)
+    tell(mut a, .Notice { id, at: NOW + 15, act: .Tomorrow })
+    assert a.book.todos[ix].remind == .Some(NOW + 15 + 1440)
+    a.window = false
+    tell(mut a, .Go { to: .Starred })
+    tell(mut a, .Notice { id, at: NOW, act: .Show })
+    assert !a.window && a.open == 0
+    a.minute = NOW + 15 + 1440
+    a.draft = "Unfinished"
+    tell(mut a, .Notice { id, at: a.minute, act: .Show })
+    assert a.window && a.draft == "Unfinished" && a.open == 0
+    a.draft = ""
+    tell(mut a, .Notice { id, at: a.minute, act: .Show })
+    assert a.window && a.want_front && a.open == id && (a.place == .List { id: zonu.INBOX })
+}
+
+test "text from another app goes to the Inbox and can be taken back" {
+    let a = fresh()
+    tell(mut a, .Go { to: .Today })
+    tell(mut a, .Caught { text: "Meeting on Friday", link: "" })
+    assert a.book.todos[0].title == "Meeting on Friday" && a.book.todos[0].due is .None && a.book.todos[0].list == zonu.INBOX
+    assert a.place is .Today && a.dirty
+    tell(mut a, .Undo)
+    assert a.book.todos.is_empty()
 }

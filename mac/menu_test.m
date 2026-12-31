@@ -4,8 +4,15 @@
 void zonu_menu(const uint8_t *sheet, size_t length);
 
 void zonu_menu_state(uint64_t, uint64_t, uint64_t, uint64_t);
+void zonu_menu_dock(const uint8_t *sheet, size_t length);
+uint32_t zonu_menu_next(void);
 uint32_t zonu_menu_custom(uint64_t n);
 uint32_t zonu_menu_next(void);
+
+@interface Helper : NSObject <NSApplicationDelegate>
+@end
+@implementation Helper
+@end
 
 static int bad;
 static void same(NSString *what, NSString *is, NSString *should) {
@@ -85,6 +92,19 @@ int main(void) {
             [window insertItemWithTitle:german ? @"Alle schließen" : @"Close All" action:NSSelectorFromString(@"closeAll:") keyEquivalent:@"" atIndex:1];
             same(@"the Window menu", titles(window), german ? @"Schliessen|Alle schliessen|Hauptfenster" : @"Close it|Close All|Main Window");
         }
+        // The Dock menu brings the window up first, except for what doesn't need it.
+        Helper *helper = [Helper new];
+        NSApp.delegate = helper;
+        const char *rows = "3\tQuick\t0\n\n5\tToday\t1";
+        zonu_menu_dock((const uint8_t *)rows, strlen(rows));
+        NSMenu *dock = [helper applicationDockMenu:NSApp];
+        same(@"the Dock menu", titles(dock), @"Quick|-|Today");
+        zonu_menu_state(1 << 3 | 1 << 5, 0, 0, 0);
+        [dock update];
+        [dock performActionForItemAtIndex:0];
+        [dock performActionForItemAtIndex:2];
+        uint32_t first = zonu_menu_next(), second = zonu_menu_next(), third = zonu_menu_next();
+        same(@"what was chosen in it", ([NSString stringWithFormat:@"%u %u %u %u", first, second, third, zonu_menu_next()]), @"3 127 5 0");
         if (!bad) puts("ok: mac/menu.m");
         return bad;
     }

@@ -70,6 +70,9 @@ In a to-do:
 | `next` | The next one of a repeating to-do, made when this one was done, or 0 |
 | `made` | Set in a to-do that completing a repeating one made: a fingerprint of what a person can change about it. While it still fits, reopening the one before takes this one away again. Empty in all others and in older files, where the next one stays |
 
+For a repeating to-do, `remind` keeps the usual time of the series. Snoozing changes just this occurrence.
+The Mac remembers the snooze separately for each to-do folder. A backup carries the usual time only.
+
 ### Added after 0.3.0
 
 The file can hold these, but Zonu doesn't show most of them yet. In a to-do, list, folder, subtask, tag or heading, a field is
@@ -95,7 +98,8 @@ The file can hold these, but Zonu doesn't show most of them yet. In a to-do, lis
 | Book | `today` | One sequence of to-do and list IDs. Each section of Today, including This Evening, takes its own items in this order |
 | Book | `seen_day`, `logged` | The last day on which Today was looked at. The minute up to which what is finished is in the Logbook |
 | Book | `calendars`, `reminders` | The calendars that are shown, and the list of Reminders that is offered in the Inbox |
-| `prefs` | `log`, `group_today`, `badge`, `theme`, `text_size`, `week_start`, `next_steps` | When what is finished goes to the Logbook, Today by project, what the Dock counts, light or dark, steps from the usual size, 0 for Monday to 6 for Sunday, how many to-dos of a project Anytime shows (0: all) |
+| `prefs` | `log`, `group_today`, `theme`, `text_size`, `week_start`, `next_steps` | When what is finished goes to the Logbook, Today by project, light or dark, steps from the usual size, 0 for Monday to 6 for Sunday, how many to-dos of a project Anytime shows (0: all) |
+| `prefs` | `badge` | What the number on the Dock icon counts: `"Today"`, `"Due"` for what is overdue, `"TodayAndInbox"` or `"Nothing"` |
 
 A `rule` never stands without a `repeat`, which holds the nearest plain rule for 0.3.0:
 
