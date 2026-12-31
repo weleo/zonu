@@ -8,10 +8,14 @@ pub enum Job {
     Write { text: str }
     /// Read the clipboard and answer with `Msg.PasteText`.
     Read
-    /// Show the Mac's print dialog for this page of RTF.
-    Print { title: str, page: str }
+    /// Ask what to print and show the Mac's print dialog.
+    Print
     /// Open this address in the mail app.
     Mail { address: str }
+    /// Choose files and bring in what they say. See core/exchange.blood.
+    Import
+    /// Choose a place and write everything there.
+    Export
 }
 
 /// How many lines one paste takes, not counting empty ones.
@@ -24,7 +28,10 @@ pub const LONGEST_MAIL: u64 = 8000
 // ---- Commands ----
 
 /// What a command is about: the picked to-dos if there are any, otherwise the page as it is on screen.
-pub fn parts(a: zonu.App) -> Vec<zonu.Section> {
+pub fn parts(a: zonu.App) -> Vec<zonu.Section> { choice(a, !a.picked.is_empty()) }
+
+/// Those on the page, or the picked ones among them. If none of the picked ones is there, it is the page after all.
+fn choice(a: zonu.App, only_picked: bool) -> Vec<zonu.Section> {
     let all = a.sections()
     if a.show_done {
         let done = a.finished()
@@ -34,7 +41,7 @@ pub fn parts(a: zonu.App) -> Vec<zonu.Section> {
             for id in done { all[0].ids.push(id) }
         }
     }
-    if a.picked.is_empty() { return all }
+    if !only_picked { return all }
     let picked = zonu.set_of(a.picked)
     let some: Vec<zonu.Section> = []
     for p in all {
@@ -85,8 +92,8 @@ pub fn copy(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
 }
 
 pub fn print(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
-    let .Some(p) = some_parts(mut a, a.lang.none_to_print(), mut cmds) else { return }
-    a.jobs.push(.Print { title: one_line(a.heading()), page: page(a.lang, a.heading(), p, a.book, a.today) })
+    if some_parts(mut a, a.lang.none_to_print(), mut cmds) is .None { return }
+    a.jobs.push(.Print)
 }
 
 pub fn mail(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
@@ -503,7 +510,7 @@ priv fn titled(text: str, literal: bool, now: zonu.dates.Now) -> zonu.Todo {
     if suffix(text, now) is .Some((at, due)) {
         if text.byte(at - 1) == '\\' {
             if literal { return dated("${text[0..at - 1]}${text[at..text.len()]}", .None, .None) }
-        } else if due.resolve(now.today()) is .Some(day) {
+        } else if resolve(due, now.today()) is .Some(day) {
             return dated(text[0..at].trim(), .Some(day), due.repeat)
         }
     }
@@ -537,7 +544,7 @@ priv fn due_read(l: zonu.Lang, words: str, now: zonu.dates.Now) -> Option<Due> {
 }
 
 /// The day `day_words` meant. Without a year it's the one closest to today.
-priv fn Due.resolve(due: Due, today: i64) -> Option<i64> {
+priv fn resolve(due: Due, today: i64) -> Option<i64> {
     let (month, day) = (due.month, due.day)
     if due.year is .Some(y) { return day_of(y, month, day) }
     let year = zonu.dates.civil(today).year.to_i64()
@@ -611,24 +618,66 @@ priv fn shorten(s: str, most: u64) -> str {
 
 /// The to-dos as a page of RTF, which the Mac knows how to lay out in any script. Lengths are in
 /// twentieths of a point.
-pub fn page(l: zonu.Lang, title: str, parts: Vec<zonu.Section>, book: zonu.Book, today: i64) -> str {
+pub fn page(l: zonu.Lang, title: str, parts: Vec<zonu.Section>, book: zonu.Book, today: i64, how: zonu.share.Sheet = zonu.share.Sheet {}) -> str {
     let out = r#"{\rtf1\ansi\uc1{\fonttbl\f0\fswiss Helvetica Neue;\f1\fnil Apple Symbols;\f2\froman Georgia;}{\colortbl;\red0\green0\blue0;}"#
     out.push("\n")
     para(mut out, r#"\sa40\f0\b\fs44"#, named(l, title))
     para(mut out, r#"\sa240\f0\b0\fs20"#, "${zonu.dates.weekday_name(l, today)}, ${l.day_month_long(today)} ${zonu.dates.civil(today).year}")
     let at = places(book)
-    for p in parts {
+    let tags = tag_names(book)
+    for k in 0..parts.len() {
+        let p = parts[k]
         if !p.title.is_empty() { para(mut out, r#"\sb200\sa120\f0\b\fs26"#, named(l, p.title)) }
+        if k < how.about.len() { for n in some_lines(how.about[k], how.notes) { para(mut out, r#"\ri3200\sa40\f2\b0\fs19"#, n) } }
+        // What stands under a heading comes behind the rest, in the order of the headings.
+        let under = Set.new<u64>()
         for id in p.ids {
             let .Some(i) = at.lookup(id) else { continue }
-            let t = book.todos[i]
-            item(mut out, 0, t.is_done(), named(l, t.title), due_words(l, t, today))
-            for s in t.steps { if !one_line(s.title).is_empty() { item(mut out, 1, s.done, one_line(s.title), "") } }
-            for n in note_lines(t.note) { para(mut out, r#"\li440\ri3200\sa40\f2\b0\fs19"#, n) }
+            if book.todos[i].heading is .Some(h) { under.insert(h) } else { todo(mut out, l, book.todos[i], today, how.notes, tags) }
+        }
+        if under.len() == 0 { continue }
+        for h in book.headings {
+            if !under.contains(h.id) { continue }
+            para(mut out, r#"\sb160\sa80\f0\b\fs22"#, named(l, h.title))
+            for id in p.ids {
+                let .Some(i) = at.lookup(id) else { continue }
+                if book.todos[i].heading == .Some(h.id) { todo(mut out, l, book.todos[i], today, how.notes, tags) }
+            }
         }
     }
     out.push("}")
     out
+}
+
+priv fn some_lines(note: str, how: Notes) -> Vec<str> {
+    let all = note_lines(note)
+    match how {
+        .All => all
+        .First => [n.clone() for n in [n.clone() for n in all if !one_line(n).is_empty()].view_of()[0..std.num.min(all.len(), 1)]]
+        .None => []
+    }
+}
+
+priv fn todo(mut out: str, l: zonu.Lang, t: zonu.Todo, today: i64, notes: Notes, tags: Map<u64, str>) {
+    let about: Vec<str> = []
+    match t.when {
+        .Some(.Day { day, evening }) => {
+            let words = day_words(l, day, today)
+            about.push(l.import_when(if evening { l.day_evening(words) } else { words }))
+        }
+        .Some(.Someday) => about.push(l.someday())
+        _ => {}
+    }
+    let due = due_words(l, t, today)
+    if !due.is_empty() { about.push(move due) }
+    let given = tagged(t.tags, tags)
+    if !given.is_empty() { about.push(std.text.join(given, ", ")) }
+    item(mut out, 0, t.state(), named(l, t.title), std.text.join(about, "  ·  "))
+    for s in t.steps {
+        if one_line(s.title).is_empty() { continue }
+        item(mut out, 1, if !s.done { .Open } else if s.canceled is .Some(_) { .Canceled { at: 0 } } else { .Done { at: 0 } }, one_line(s.title), "")
+    }
+    for n in some_lines(t.note, notes) { para(mut out, r#"\li440\ri3200\sa40\f2\b0\fs19"#, n) }
 }
 
 priv fn para(mut out: str, style: str, text: str) {
@@ -638,20 +687,20 @@ priv fn para(mut out: str, style: str, text: str) {
 }
 
 /// A box with words behind it. Lines that wrap stay clear of the box.
-priv fn item(mut out: str, level: u64, done: bool, title: str, due: str) {
+priv fn item(mut out: str, level: u64, state: zonu.State, title: str, about: str) {
     let left = 440 * (level + 1)
     let (above, size): (u64, u64) = if level == 0 { (80, 24) } else { (0, 22) }
     out.push("\\pard${side(title)}\\li$left\\fi-440\\tx$left\\sb$above\\sa40\\f1\\b0\\fs26\\strokewidth-100\\strokec1 ")
-    rtf(mut out, if done { "☑" } else { "☐" })
+    rtf(mut out, match state { .Open => "☐", .Done { .. } => "☑", .Canceled { .. } => "☒" })
     out.push("\\strokewidth0")
     // Tabs do nothing in lines set from the right, but a wide space comes to the same place.
     out.push(if side(title).is_empty() { "\\tab" } else { "\\fs24\\u8195?" })
     out.push("\\f0\\fs$size ")
     // The marks around it keep its direction from turning the date around.
     rtf(mut out, "\u{2068}$title\u{2069}")
-    if !due.is_empty() {
+    if !about.is_empty() {
         out.push("\\fs20 ")
-        rtf(mut out, "   $due")
+        rtf(mut out, "   $about")
     }
     out.push("\\par\n")
 }

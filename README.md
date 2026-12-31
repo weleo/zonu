@@ -89,7 +89,7 @@ More about each part: [architecture](docs/architecture.md), [building](docs/buil
 | `docs/` | What we build towards, and the pictures above                                 |
 
 `main.blood` ties it together: windows, menus, saving, sound and reminders. Which action makes which sound is in
-`core/sounds.blood`. `finder.blood` chooses and opens files,
+`core/sounds.blood`. `finder.blood` chooses and opens files, `exchange.blood` imports and exports them,
 `drops.blood` takes those dropped on the window, `previews.blood` makes small pictures of them on a thread of
 its own, and `handout.blood` copies, prints and mails. `pen.blood` connects the note with the clipboard, the
 browser, input methods and the pointer.
