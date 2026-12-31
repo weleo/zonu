@@ -1,0 +1,189 @@
+/// The pickers for When and Deadline: a field that reads dates, a month to pick from and the lines around it. They hang by
+/// whatever opened them. What they do is in core/dating.blood.
+namespace zonu.date_picker
+
+const WIDE: f32 = 232.0
+const PAD: f32 = 10.0
+const INNER: f32 = WIDE - 2.0 * PAD
+const LINE: f32 = 26.0
+const FIELD: f32 = 26.0
+/// With six weeks, a time and something to clear. It keeps its place while less is shown.
+const WHEN_H: f32 = 428.0
+const DUE_H: f32 = 310.0
+const EDGE: f32 = 8.0
+/// So far one has to scroll for the next month.
+const MONTH_H: f32 = 90.0
+
+/// Between frames: finds what the picker belongs to. True if it has moved.
+pub fn follow(mut a: zonu.App, w: ui.Scene<zonu.Msg>) -> bool {
+    let .Dates { at } = a.popup else { return false }
+    let to = w.rect_of(ui.Id { bits: at })
+    // Scrolled away or gone, it leaves the picker where it is.
+    if to is .None || to == a.date_rect { return false }
+    a.date_rect = to
+    true
+}
+
+/// Below what it belongs to, or above it where there is more room. Without that, in the middle.
+fn place(a: zonu.App, vp: ui.Size, tall: f32) -> (f32, f32) {
+    let .Some(at) = a.date_rect else { return ((vp.w - WIDE) / 2.0, (vp.h - tall) / 2.0) }
+    // Under the words of a row and not in the middle of it.
+    let x = if at.w > WIDE { at.x + zonu.look.ROW_H } else { at.x + (at.w - WIDE) / 2.0 }
+    let below = at.y + at.h + zonu.look.TIGHT
+    let above = at.y - tall - zonu.look.TIGHT
+    let fits = below + tall <= vp.h - EDGE || above >= EDGE
+    // Beside its title, if it has to lie over the row.
+    if !fits && at.w > WIDE { x = at.x + at.w - WIDE - zonu.look.ROW_H }
+    let y = if below + tall <= vp.h - EDGE || above < EDGE { below } else { above }
+    (std.f32.clamp(x, EDGE, vp.w - WIDE - EDGE), std.f32.clamp(y, EDGE, std.f32.max(vp.h - tall - EDGE, EDGE)))
+}
+
+pub fn draw(a: zonu.App, mut v: ui.View<zonu.Msg>) {
+    let .Some(p) = a.dates else { return }
+    let (l, c) = (a.lang, a.colors)
+    let shown = a.dates_shown(p.what, p.kind)
+    let when = p.kind is .When
+    let set = match shown {
+        .None => false
+        .Mixed { .. } => true
+        .All { dates } => if when { dates.when.is_some() } else { dates.due.is_some() }
+    }
+    let n: u64 = if p.what is .Todos { ids } { ids.len() } else { 1 }
+    let vp = zonu.look.viewport(mut v)
+    let (left, top) = place(a, vp, if when { WHEN_H } else { DUE_H })
+    let layer = v.style(ui.Style { overlay: true, bg: .Some(zonu.look.clear()), fade_enter: true, transition: zonu.look.glide() })
+    v.stack("dates", ui.Box { w: .Fill, h: .Fill, style: layer }) { mut v =>
+        zonu.popups.backdrop(mut v)
+        zonu.shortcuts.bind(a, mut v, "dismiss", .Escape)
+        v.col("at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let st = v.style(ui.Style {
+                overlay: true, frost: c.frost(), bg: .Some(c.popover()), radius: zonu.look.SHEET_R, border_w: 1.0, border: .Some(c.rim())
+                shadow_blur: 18.0, shadow_dy: 5.0, shadow_alpha: 0.28, pad: ui.Insets.all(PAD), snap_children: true
+            })
+            v.col("box", ui.Box { w: zonu.look.fixed(WIDE), h: .Hug, gap: 2.0, style: st }) { mut v =>
+                v.describe_dialog()
+                v.describe_label(l.type_date(p.kind))
+                let typed = !p.text.trim().is_empty()
+                let all = if typed { a.date_hits(p) } else { [] }
+                let box = v.scope_id()
+                // The last thing in it, from where Tab goes back to the field.
+                let last = if set { box.child("clear") } else if when { box.child("time").child(if p.clock.is_some() { "x" } else { "add" }) }
+                    else if !typed { box.child("month_grid").child("month").child("prev") }
+                    else if all.is_empty() { zonu.date_field() } else { box.child("hit${all.len() - 1}") }
+                field(a, mut v, p, last, typed)
+                if n > 1 { v.text("many", if shown is .Mixed { .. } { l.mixed_dates(n) } else { l.todos(n) }, v.style(zonu.look.label_style(11.0, ui.FACE_REGULAR, c.soft()))) }
+                if typed { hits(a, mut v, p, all, last) } else {
+                    v.spacer("s1", .Fill, zonu.look.fixed(2.0))
+                    if when {
+                        line(a, mut v, "today", "sun.max", c.today(), l.today(), false, .Quick { key: .Today })
+                        line(a, mut v, "evening", "moon", c.brand(), l.row_evening(), p.evening, .Quick { key: .Evening })
+                    }
+                    let next = if when { box.child("someday") } else if set { box.child("clear") } else { zonu.date_field() }
+                    zonu.detail.month_grid(a, mut v, if p.evening { .None } else { .Some(p.day) }, INNER, { day => zonu.Msg.Dates { act: .Day { day } } }, next, .Some(if when { a.today } else { -zonu.FAR }))
+                    v.on_input_masked(ui.InputMask.of(.Wheel), { move e =>
+                        if e.kind is .Wheel { dy, .. } && dy != 0.0 { .Send(zonu.Msg.Dates { act: .Scroll { by: dy / MONTH_H } }) } else { .Pass }
+                    })
+                    if when { line(a, mut v, "someday", "leaf", c.someday(), l.row_someday(), false, .Quick { key: .Someday }) }
+                }
+                if when { time(a, mut v, p, last) }
+                if set {
+                    v.spacer("s2", .Fill, zonu.look.fixed(4.0))
+                    let clear = v.style(zonu.look.button_style(c, false, c.ink()))
+                    v.button_box("clear", l.clear_date(), .Fill, zonu.look.fixed(zonu.look.CONTROL_H), clear, .Dates { act: .Clear })
+                    loop_on(mut v, last, "clear")
+                }
+            }
+        }
+    }
+}
+
+/// Tab on the last thing goes back to the field.
+fn loop_on(mut v: ui.View<zonu.Msg>, last: ui.Id, key: str) {
+    if v.scope_id().child(key) == last { zonu.sheets.last_of(mut v, zonu.date_field()) }
+}
+
+fn field(a: zonu.App, mut v: ui.View<zonu.Msg>, p: zonu.DatePick, last: ui.Id, typed: bool) {
+    let c = a.colors
+    v.row("type", ui.Box { h: zonu.look.fixed(FIELD), style: v.style(zonu.look.field_box(c)) }) { mut v =>
+        let pad = zonu.look.field_pad(FIELD, 13.0)
+        let st = v.style(ui.Style { bg: .Some(zonu.look.clear()), color: .Some(c.typed(p.text)), caret_ink: .Some(c.ink()), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(zonu.look.NEAR, pad) })
+        v.field("field", a.lang.type_date(p.kind), p.text, ui.FieldSpec { h: zonu.look.fixed(FIELD), style: st }, { move text => zonu.Msg.Dates { act: .Type { text: move text } } })
+        v.on_key(.Enter, ui.Mods {}, .Dates { act: .Enter })
+        v.on_key(.Escape, ui.Mods {}, .Escape)
+        v.on_key(.Down, ui.Mods {}, .Dates { act: .Step { by: if typed { 1 } else { 7 } } })
+        v.on_key(.Up, ui.Mods {}, .Dates { act: .Step { by: if typed { -1 } else { -7 } } })
+        if !typed {
+            v.on_key(.Right, ui.Mods {}, .Dates { act: .Step { by: 1 } })
+            v.on_key(.Left, ui.Mods {}, .Dates { act: .Step { by: -1 } })
+        }
+        zonu.sheets.first_of(mut v, last)
+        loop_on(mut v, last, "field")
+        // What Return takes, for who can't see it.
+        if a.ax && !typed { v.describe(0, zonu.dates.short(a.lang, p.day, a.today)) }
+    }
+}
+
+fn hits(a: zonu.App, mut v: ui.View<zonu.Msg>, p: zonu.DatePick, all: [zonu.typed.Hit], last: ui.Id) {
+    let (l, c) = (a.lang, a.colors)
+    v.spacer("s1", .Fill, zonu.look.fixed(2.0))
+    if all.len == 0 {
+        v.row("none", ui.Box { h: zonu.look.fixed(LINE), align: .Center, justify: .Center }) { mut v =>
+            v.text("t", l.no_results(), v.style(zonu.look.label_style(12.0, ui.FACE_REGULAR, c.soft())))
+            v.describe_live_polite()
+        }
+    }
+    for i in 0..all.len {
+        let (when, words): (zonu.When, str) = match all[i] {
+            .Someday => (.Someday, l.row_someday())
+            .Day { day, evening, time } => {
+                let words = if evening { l.row_evening() } else { zonu.dates.friendly(l, day, a.today) }
+                if !evening && zonu.dates.is_near(day, a.today) { words = "$words, ${l.day_month(day)}" }
+                if time is .Some(at) { words = "$words, ${zonu.dates.clock(at)}" }
+                (.Day { day, evening }, move words)
+            }
+        }
+        let (symbol, ink) = if p.kind is .Deadline { ("flag", c.brand()) } else { zonu.dating_view.sign(c, .Some(when), a.today) }
+        line(a, mut v, "hit$i", symbol, ink, words, i == p.hit, .Choose { n: i })
+        loop_on(mut v, last, "hit$i")
+        // The keyboard stays in the field, so what Return takes is said from here.
+        if a.ax && i == p.hit { v.describe_live_polite() }
+    }
+}
+
+/// A line that can be chosen. Only the one that Return would take is `on`.
+fn line(a: zonu.App, mut v: ui.View<zonu.Msg>, key: str, symbol: str, ink: ui.Color, words: str, on: bool, move act: zonu.DateAct) {
+    let c = a.colors
+    let st = v.style(ui.Style { bg: .Some(if on { c.chosen() } else { zonu.look.clear() }), hover_bg: .Some(if on { c.chosen() } else { c.veil(0.06) }), pressed_bg: .Some(c.chosen()), radius: zonu.look.CONTROL_R, pad: ui.Insets.xy(zonu.look.TIGHT, 0.0) })
+    v.row(key, ui.Box { h: zonu.look.fixed(LINE), gap: zonu.look.NEAR, align: .Center, style: st }) { mut v =>
+        // Green and pink are too pale on the chosen line.
+        zonu.look.symbol(mut v, "i", symbol, 13.0, if on { c.brand() } else { ink })
+        zonu.look.line(mut v, "t", words, zonu.look.label_style(13.0, ui.FACE_REGULAR, c.ink()), INNER - 18.0 - zonu.look.NEAR - 2.0 * zonu.look.TIGHT)
+    }
+    v.on_click(.Dates { act: move act })
+    if a.ax {
+        v.describe_label(words)
+        if on { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
+    }
+}
+
+/// The time of a reminder, set before the day is chosen.
+fn time(a: zonu.App, mut v: ui.View<zonu.Msg>, p: zonu.DatePick, last: ui.Id) {
+    let (l, c) = (a.lang, a.colors)
+    v.row("time", ui.Box { h: zonu.look.fixed(LINE + 2.0), align: .Center }) { mut v =>
+        let .Some(clock) = p.clock else {
+            line(a, mut v, "add", "bell", c.soft(), l.add_reminder(), false, .Clock { text: "" })
+            loop_on(mut v, last, "add")
+            return
+        }
+        v.row("sign", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: zonu.look.TIGHT, top: 0.0, right: zonu.look.NEAR, bottom: 0.0 } }) { mut v => zonu.look.symbol(mut v, "i", "bell", 13.0, c.brand()) }
+        v.row("box", ui.Box { w: zonu.look.fixed(84.0), h: zonu.look.fixed(FIELD), style: v.style(zonu.look.field_box(c)) }) { mut v =>
+            let st = v.style(ui.Style { bg: .Some(zonu.look.clear()), color: .Some(if p.reads() { c.typed(clock) } else { c.alarm() }), caret_ink: .Some(c.ink()), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(zonu.look.NEAR, zonu.look.field_pad(FIELD, 13.0)) })
+            v.field("clock", l.time(), clock, ui.FieldSpec { h: zonu.look.fixed(FIELD), style: st }, { move text => zonu.Msg.Dates { act: .Clock { text: move text } } })
+            v.on_key(.Enter, ui.Mods {}, .Dates { act: .Enter })
+            v.on_key(.Escape, ui.Mods {}, .Escape)
+        }
+        v.space()
+        zonu.look.icon_button(mut v, "x", "xmark", l.ax_clear_reminder(), 22.0, 22.0, 9.0, c.soft(), c.veil(0.06), .Dates { act: .NoTime })
+        loop_on(mut v, last, "x")
+    }
+}
