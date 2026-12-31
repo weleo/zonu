@@ -122,12 +122,19 @@ A `rule` never stands without a `repeat`, which holds the nearest plain rule for
 | `sets` | What the day of the rule is: `{"Deadline":{"early":3}}`, with the start that many days before, or `"Start"` |
 | `paused`, `moved` | No new ones for now. The day by the rule, if just this one was moved |
 
-A **loose list** (`loose: "Yes"`) has the number 2^52 plus that of its folder, so 2^52 itself outside all folders. Everything
-else is numbered below 2^51, and `next_id` stays below it too. There is therefore one such list for each place, whoever makes it
-and wherever. `Book.loose_list` finds or makes it. A file from before may have ordinary numbers there, or two for one place:
+A **loose list** (`loose: "Yes"`) has the number 2^52 plus that of its folder, so 2^52 itself outside all folders. Nothing
+else ever has a number from 2^52 on. There is therefore one such list for each place, whoever makes it and wherever. `Book.loose_list` finds or makes it. A file from before may have ordinary numbers there, or two for one place:
 `Book.mend` gives them the right number and takes along to-dos, headings, templates, the Trash and the order. 0.3.0 opens such a
 file, but doesn't offer a backup that has one of these numbers, and counts on from the highest number it finds. This version then
 gives everything it made low numbers again and follows its `next` links.
+
+**When the numbers run out:** an opened book has everything else below 2^51. `Book.mend` gives whatever is above that a lower number
+and changes every link to it, those in Today, the Trash and templates included. If something stands right below 2^51, the new numbers
+start in the widest gap. So an open book has at least 2^51 numbers left, more than anybody can use before it is opened
+again. Should they still run out, `Book.fresh_id` goes on in the middle of the widest gap: it never wraps around, never gives a number
+twice and never reaches 2^52. Sync recognises what got a lower number by its kind, date and title (`sync/lower.blood`), so that
+nothing is deleted and made again. Two of the same kind with the same date and title count as new ones. An import gets new
+numbers in any case. A backup with high numbers is offered, and gets lower ones when it is restored.
 
 The definition is `Book` in [core/model.blood](../core/model.blood).
 
@@ -270,7 +277,9 @@ On pages without an add bar, including search results, Logbook and Trash, Zonu o
 - Bullets, numbers and Markdown boxes are understood. Lines set in by two spaces or more become subtasks, those with `>` the note.
 - In text copied from Zonu, a title stays a title. In any other text, dates are read as in the add bar: "Call Grandma tomorrow".
 - A monthly or yearly repeat starts over from the date in the text. A series on the 31st that is due on 28 February when it is copied stays on the 28th.
-- One paste takes up to 500 lines, each up to 10,000 bytes. Zonu says when it left something out.
+- Pasting into a list or checklist takes up to 100 nonblank lines, each up to 10,000 bytes. Zonu says when it left something out.
+- In a blank subtask or a paste of several lines, bullets, numbers and boxes work as above. Dates stay as text.
+- In a title, the first nonblank line goes into the title. The remaining lines go at the end of the note, with Markdown intact.
 
 Text carries title, due date, repeat, subtasks, note and whether it is done. Start days, stars, reminders, comments, files, lists and folders are **not** in it,
 and neither is when something was added or done: that becomes the moment of pasting.
