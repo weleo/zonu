@@ -81,6 +81,7 @@ for (const kind of [2, 3]) {
     todo ? null : 'bool', todo ? null : 'bool', 'bool', 'str', 'str', 'str', 'str',
     'bool', 'i?', null, 'i?', 'bool', 'i?']
   added.forEach((type, i) => { schema[kind][15 - 4 + i] = type })
+  schema[kind][37 - 4] = 'i?' // made_for
 }
 schema[4][16 - 4] = 'bool'
 

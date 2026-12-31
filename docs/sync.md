@@ -188,7 +188,7 @@ Everything is an *entity*: a kind, a 16-byte id and numbered fields. Three field
 | 13 field from a newer saved file | original member, kind of owner and scope | object containing the field |
 
 The [wire table](../sync/vectors/README.md#fields) gives the added fields on kinds 1–6 as well. A start choice, a
-deadline and the parts of a repeat rule can change independently. Each tag assignment and each place in Today has
+deadline and a repeat rule can change independently. Each tag assignment and each place in Today has
 its own position and deletion stamp. A project in the Trash still has its own ID, as do its headings and to-dos.
 An edit on another device reaches it there. Restoring clears the deletion time. Emptying the Trash writes tombstones.
 Templates also keep their contents as separate entities. A template can itself be in the Trash.
@@ -198,7 +198,7 @@ sources stays with each device. A project’s reminder flag is separate from the
 
 The meaning is that of [data-format.md](data-format.md). Times stay local minutes and `due` stays days. So a reminder for 17:00
 rings at 17:00 wherever the device is. The Inbox has the same fixed id everywhere (fifteen zero bytes and a one), always exists
-and is named by each device in its own language. The book uses that ID in its own kind. Memberships have derived IDs, as do [repeat occurrences](#repeating-to-dos). Other IDs are random.
+and is named by each device in its own language. The book uses that ID in its own kind. Memberships have derived IDs, as do [repeat occurrences](#repeating-to-dos) and [copies of templates](#copies-of-templates). Other IDs are random.
 
 Three numbers are reserved, because what they stand for belongs to one device: folder 5 (open in the sidebar), to-do 11
 (`reminded`) and to-do 14 (`made`). No device writes them. One that receives them keeps them and passes them on, like a field it
@@ -301,8 +301,16 @@ The other way round, with the Trash emptied last, "Garden" is gone, also if it w
 
 Done and canceled exclude each other, so whoever changes one writes both. The later answer then wins as a whole, also in a subtask.
 
+A repeat rule is one answer too, together with the next day of its template. Whoever changes a part writes all of it, so two
+devices never make a rule together that nobody chose:
+
+| Mac (offline) | iPhone (offline) | Everyone ends up with |
+| --- | --- | --- |
+| 10:00 pauses "every Monday" | | |
+| | 10:05 changes it to "every 2nd Tuesday" | Every 2nd Tuesday, not paused |
+
 Some fields hide others: without a repeat there is no rule, and a heading counts only in its own list. Whoever changes the
-repeat or the list also writes whatever hidden value the book here no longer shows. Otherwise it would turn up again on the
+list also writes whatever hidden value the book here no longer shows. Otherwise it would turn up again on the
 other devices only.
 
 ### A clock that is wrong
@@ -449,6 +457,33 @@ One reopens while the other goes on:
 **The price:** whoever ticks off a repeating to-do by mistake and unticks it has the next one in the list as well, and the first no
 longer repeats. One of the two has to be deleted by hand, and if that is the next one, the first needs its repeat set again. Without
 sync nothing changes. A later version can take the next one back on all devices, with a rule of its own.
+
+### Copies of templates
+
+A template gives a copy when its day has come, on every device by itself. That is nobody's edit, so two things make sure that it
+is there once and never wins over a person:
+
+- **Its id follows from the template and the day**, and so do the ids of what is in it.
+- **What the template gave carries the oldest stamp there is**, and only fields that nobody has written are written. Whatever
+  somebody did to the copy on another device counts, also if this one made its own only days later.
+
+| Mac | iPhone (offline) | Everyone ends up with |
+| --- | --- | --- |
+| Monday 8:00: "Water plants" comes. Ticked off at 9:00 | | |
+| | Monday 20:00: "Water plants" comes there, too | One, ticked off at 9:00 |
+| Tuesday 8:00: comes, and is deleted for good | | |
+| | Tuesday 20:00: comes there, too | None for Tuesday |
+
+A template that goes on to its next day by itself gets a stamp just after the one of its rule, not the time of day. So
+of two devices the one that is further on wins, and a rule that somebody changed wins over both:
+
+| Mac | iPhone (offline) | Everyone ends up with |
+| --- | --- | --- |
+| Monday: changes "every day" to "every Friday" | | |
+| | Tuesday to Thursday: three more copies come by the old rule | Every Friday. The three copies stay |
+
+After completion the next day depends on when somebody finished the last copy. If two devices finish it offline on different days,
+each makes a next one, and both stay.
 
 ### Tidying up isn't an edit
 

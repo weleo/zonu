@@ -106,7 +106,7 @@ Additional registers, with the same per-field stamps and default omission as abo
 | 4 | 16 canceled bool |
 | 2, 3 | 15 when J, 16 canceled bool, 17 changed I?, 20 template reference? of the same kind |
 | 2, 3 | 23 has rule bool, 24 on J, 25 from J, 26 ends J, 27 sets J, 28 paused bool, 29 moved I? |
-| 2, 3 | 31 trashed I?, 32 is template bool, 33 next template day I? |
+| 2, 3 | 31 trashed I?, 32 is template bool, 33 next template day I?, 37 day the template made it for I? |
 
 J is S containing the JSON encoding of one [saved field](../../docs/data-format.md), or the empty string
 for its default. Extensions are the comma-prefixed unknown members of that object in saved order, including
@@ -145,9 +145,18 @@ three registers alone even on first creation. Absent means empty. If later occur
 were completed and deleted, reuse can bring back a completed to-do and end the series.
 Write alive=0 for known children omitted from the new copy.
 
+A copy that a template gives has the ID of a kind 10–13 member with the copy's own kind as parent kind, the ID of what it was
+copied from as parent ID, a zero target, occurrence 0 and the name `copy D`, where D is register 37 in decimal. In a
+project that goes for its headings and to-dos too, and in a to-do for its steps and files. Write what the template gave with
+the stamp HLC 1 and node 1, only into registers that are absent, and no defaults. Never write alive over a stored alive=0 that way. What
+differs from the template is an edit with a usual stamp. If a visible object has the ID already, draw a random one.
+When the app itself moves a template on by k turns, stamp only the changed registers of the rule and 33 with the
+greatest HLC among 9, 23–29 and 33, plus k, and node 1.
+
 Write done_at (7) and canceled (16) of a list or to-do together whenever either changes, and likewise done (5) and
-canceled (16) of a step. Do not write them for a new object that has neither. When repeat (9) changes, also write
-each rule register 23–29 whose stored value differs from the shown one. When the parent of a to-do changes, do so for heading (18). Restoring from Trash clears trashed (31) and writes alive=1 for the item and, for a
+canceled (16) of a step. Do not write them for a new object that has neither. When repeat (9), a rule register
+23–29 or, on a template, the next day (33) changes, write all of them with what the book shows, also defaults. Not for a new
+object. When the parent of a to-do changes, do so for heading (18). Restoring from Trash clears trashed (31) and writes alive=1 for the item and, for a
 project, its headings and to-dos, so that it beats an earlier permanent removal. Compare J values by meaning. Leave
 one that differs only in wording, or that can't be read, as it is until the user changes that field.
 

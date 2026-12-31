@@ -75,7 +75,12 @@ fn Replica.last(r: Replica) -> zonu.sync.Stamp { zonu.sync.Stamp { hlc: r.issued
 
 /// Everything found in one look is written with one stamp.
 @derive(Copy)
-struct Pen { stamp: zonu.sync.Stamp, used: bool = false }
+struct Pen {
+    stamp: zonu.sync.Stamp
+    used: bool = false
+    /// Writes only what nobody has written yet. See `quiet`.
+    quiet: bool = false
+}
 
 fn Entity.write(mut e: Entity, no: u32, move value: zonu.sync.Value, mut p: Pen) {
     let i = e.slot(no)
@@ -89,6 +94,10 @@ fn Entity.write(mut e: Entity, no: u32, move value: zonu.sync.Value, mut p: Pen)
 /// `is_blank` whether that is what a missing field stands for, and `make` gives the value.
 fn Entity.hold(mut e: Entity, no: u32, is_blank: bool, mut p: Pen, is: (zonu.sync.Value) -> bool, make: () -> zonu.sync.Value) {
     let i = e.slot(no)
+    if p.quiet && i < e.regs.len() && e.regs[i].no == no {
+        e.show_instead(no, make())
+        return
+    }
     // Another device may have completed the same one already. So these are only written if they are more than empty.
     if e.anew && !(e.kind == TODO && (no == DONE_AT || no == NEXT || no == CANCELED)) {
         e.write(no, make(), mut p)
@@ -111,6 +120,10 @@ fn Entity.hold(mut e: Entity, no: u32, is_blank: bool, mut p: Pen, is: (zonu.syn
 
 fn Entity.hold_text(mut e: Entity, no: u32, s: str, mut p: Pen) {
     let limit = MAX_VALUE + 1 - u_len(no.to_u64() << 3)
+    if p.quiet && e.has(no) {
+        e.show_instead(no, text(s))
+        return
+    }
     if e.long.find_index({ x => x.no == no }) is .Some(n) {
         if e.long[n].text == s { return }
         e.long.retain { x => x.no != no }
@@ -167,6 +180,7 @@ fn repeat_value(x: Option<zonu.Repeat>) -> zonu.sync.Value {
 /// have been given to something new.
 fn Entity.is_same(e: Entity, kind: u8, made: i64, name: str) -> bool {
     if e.kind != kind { return false }
+    if e.made is .Some(_) { return true }
     let no = match kind { TODO => CREATED, COMMENT => COMMENT_AT, _ => 0 }
     if no != 0 && (match e.based(no) { .Some(.I { n }) => n, _ => 0 }) != made { return false }
     if e.shown || no != 0 && !e.is_alive() { return true }
@@ -200,6 +214,10 @@ fn Entity.greet(mut e: Entity, turn: u64, mut p: Pen) {
     if e.shown { return }
     e.shown = true
     if e.is_alive() { return }
+    if p.quiet && e.has(ALIVE) {
+        e.fresh = true
+        return
+    }
     if !e.regs.is_empty() {
         e.fresh = true
         e.stirred = e.kind == TODO
@@ -214,7 +232,7 @@ fn Replica.knows(r: Replica, kind: u8, local: u64, made: i64, name: str) -> Opti
 }
 
 /// The place of a folder, list or to-do of the book.
-priv fn Replica.seat(mut r: Replica, kind: u8, local: u64, made: i64, name: str, wish: Option<zonu.sync.Id>, mut p: Pen) -> u64 needs { Vault } fails { NoVault } {
+fn Replica.seat(mut r: Replica, kind: u8, local: u64, made: i64, name: str, wish: Option<zonu.sync.Id>, mut p: Pen) -> u64 needs { Vault } fails { NoVault } {
     let i = match r.knows(kind, local, made, name) {
         .Some(i) => i
         .None => {
@@ -231,7 +249,7 @@ priv fn Replica.seat(mut r: Replica, kind: u8, local: u64, made: i64, name: str,
 }
 
 /// Another device may have completed this one already and made the next. That stays, and the book learns of it.
-priv fn Entity.spare(mut e: Entity, no: u32) {
+fn Entity.spare(mut e: Entity, no: u32) {
     let i = e.slot(no)
     if i == e.regs.len() || e.regs[i].no != no { return }
     let absent = blank(e.kind, no)
@@ -347,7 +365,7 @@ priv fn Replica.seat_in(mut r: Replica, todo: u64, from: Option<u64>, kind: u8, 
         let is_free = match r.state.find(kind, id) { .Some(x) => !r.state.all[x].is_alive() || r.state.all[x].link(PARENT) == .Some(r.state.all[todo].id), .None => true }
         if is_free { wish = .Some(id) }
     }
-    let i = r.claim_new(kind, wish)?
+    let i = if p.quiet && r.kid_id(todo, kind, local) is .Some(id) { r.state.claim(kind, id) } else { r.claim_new(kind, wish)? }
     if r.state.all[i].owner != 0 {
         let owner = r.state.all[i].owner - 1
         r.state.all[owner].kids.retain { k => k != i }
@@ -391,10 +409,14 @@ pub fn Replica.observe(mut r: Replica, mut b: zonu.Book, now_ms: u64) -> bool ne
     }
     for t in b.tags { let _ = r.seat(TAG_KIND, t.id, 0, t.name, .None, mut p)? }
     for f in b.folders { let _ = r.seat(FOLDER, f.id, 0, f.name, .None, mut p)? }
+    r.advance(b, mut p)
+    let given = r.claim_lists(b, away, mut p)?
     r.seat_lists(b, mut p)?
     r.seat_lists(away, mut p)?
+    r.claim_todos(b, away, mut given, mut p)?
     let (todos, from) = r.seat_todos(b, mut p)?
     let (others, earlier) = r.seat_todos(away, mut p)?
+    r.write_copies(given, mut p)?
 
     r.hold_book(b, mut p)
     r.hold_rows(b, mut p)
@@ -419,6 +441,7 @@ pub fn Replica.observe(mut r: Replica, mut b: zonu.Book, now_ms: u64) -> bool ne
     r.arrange_todos(b, todos, mut p)
     r.hold_collections(b, mut p)
     r.miss(mut p)
+    if !given.lists.is_empty() || !given.todos.is_empty() { for e in mut r.state.all { e.made = .None } }
     r.pair_limit = 0
     if !p.used { return false }
     r.clock = p.stamp.hlc
@@ -431,7 +454,7 @@ priv fn Replica.seat_lists(mut r: Replica, b: zonu.Book, mut p: Pen) needs { Vau
     for h in b.headings { let _ = r.seat(HEADING, h.id, 0, h.title, .None, mut p)? }
 }
 
-priv fn Replica.compare_lists(mut r: Replica, b: zonu.Book, mut p: Pen) {
+fn Replica.compare_lists(mut r: Replica, b: zonu.Book, mut p: Pen) {
     for l in b.lists {
         let i = if l.id == zonu.INBOX {
             if r.state.find(LIST, INBOX) is .None && l == (zonu.List { id: zonu.INBOX, name: l.name.clone() }) { continue }
@@ -451,7 +474,7 @@ priv fn Replica.compare_lists(mut r: Replica, b: zonu.Book, mut p: Pen) {
     }
 }
 
-priv fn Replica.compare(mut r: Replica, t: zonu.Todo, i: u64, from: Option<u64>, mut p: Pen) needs { Vault } fails { NoVault } {
+fn Replica.compare(mut r: Replica, t: zonu.Todo, i: u64, from: Option<u64>, mut p: Pen) needs { Vault } fails { NoVault } {
     let list = r.list_ref(t.list)
     let anew = r.state.all[i].anew
     let next = r.link_to(t.next, TODO)
@@ -466,7 +489,7 @@ priv fn Replica.compare(mut r: Replica, t: zonu.Todo, i: u64, from: Option<u64>,
     r.state.all[i].hold_maybe(REMIND, t.remind, mut p)
     r.state.all[i].hold_text(NOTE, t.note, mut p)
     if t.when is .Some(_) || t.canceled is .Some(_) || t.changed is .Some(_) || t.heading is .Some(_) ||
-        t.fresh is .Some(_) || t.template is .Some(_) || t.rule is .Some(_) || t.more is .Some(_) || anew || r.state.all[i].extended() {
+        t.fresh is .Some(_) || t.template is .Some(_) || t.made_for is .Some(_) || t.rule is .Some(_) || t.more is .Some(_) || anew || r.state.all[i].extended() {
         let heading = r.link_to(t.heading ?? 0, HEADING)
         let template = r.link_to(t.template ?? 0, TODO)
         r.state.all[i].hold_json(WHEN, t.when, .None, mut p)
@@ -475,9 +498,11 @@ priv fn Replica.compare(mut r: Replica, t: zonu.Todo, i: u64, from: Option<u64>,
         r.state.all[i].hold_flag(FRESH, t.fresh is .Some(_), mut p)
         r.state.all[i].hold_ref(TEMPLATE, template, mut p)
         r.state.all[i].hold_rule(t.rule, mut p)
+        r.state.all[i].hold_maybe(MADE_FOR, t.made_for, mut p)
         if t.rule is .Some(x) { r.hold_more(i, x.more, mut p, RULE_MORE) }
         r.hold_more(i, t.more, mut p)
     }
+    r.state.all[i].join_rule(mut p)
     r.hold_tags(t.id, t.tags, mut p)
     // A twin may lead to two different copies. Keep the original link and show it here too.
     if i < r.pair_limit && r.state.all[i].link(NEXT) != next {
@@ -610,7 +635,7 @@ fn Replica.arrange(mut r: Replica, row: [u64], mut p: Pen) {
         let right = if end < row.len() { r.state.all[row[end]].based_pos().to_vec() } else { [] }
         for pos in move spread(left, right, end - k) {
             left = pos.clone()
-            r.state.all[row[k]].write(POS, .B { data: move pos }, mut p)
+            r.state.all[row[k]].put_pos(move pos, mut p)
             k += 1
         }
     }

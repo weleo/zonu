@@ -1,0 +1,274 @@
+namespace zonu.sync
+
+const EACH_DAY: zonu.Repeat = zonu.Repeat { every: .Day }
+
+fn Device.today(d: Device) -> i64 { d.minute() / 1440 }
+
+/// The app looks after the repeats, as it does when a day begins.
+fn Device.wake(mut d: Device) -> zonu.Came { d.book.repeat_until(d.today(), d.minute(), Set.new<u64>()) }
+
+fn Device.sleep(mut d: Device, days: u64) { d.now += days * 86_400_000 }
+
+/// The copies of the only template of its kind that there are for `day`.
+fn Device.copies(d: Device, day: i64) -> Vec<u64> {
+    let out = [t.id for t in d.book.todos if t.made_for == .Some(day)]
+    for l in d.book.lists { if l.made_for == .Some(day) { out.push(l.id) } }
+    out
+}
+
+/// Two devices with a to-do for every day, which has a subtask, a file and a tag, and a project for every day.
+fn two_daily(mut s: Server) -> (Device, Device) needs { std.sys.Fs, Vault, std.r#test.Asserts } fails { NoVault, std.sys.IoError, std.Malformed } {
+    let (a, b) = two(mut s, 2)?
+    let (today, minute) = (a.today(), a.minute())
+    let kid = a.book.fresh_id()
+    let tag = a.book.fresh_id()
+    a.book.tags.push(zonu.Tag { id: tag, name: "home" })
+    a.book.todos[0].title = "Plants"
+    a.book.todos[0].tags = [tag]
+    a.book.todos[0].steps = [zonu.Step { id: kid, title: "Balcony" }, zonu.Step { id: kid + 1, title: "Kitchen" }]
+    a.book.todos[0].files = [zonu.File { id: kid + 2, name: "plan.pdf", path: "/plan.pdf" }]
+    a.book.next_id = kid + 3
+    let l = a.book.add_list("Round")
+    let h = a.book.fresh_id()
+    a.book.headings.push(zonu.Heading { id: h, list: l, title: "Out" })
+    for title in ["Bins", "Post"] { let _ = a.book.add(zonu.Todo { list: l, heading: .Some(h), created: minute, ..todo(title) }) }
+    assert a.book.start_repeat(a.book.todos[0].id, EACH_DAY, zonu.Rule {}, today, today, minute) is .Some(_)
+    assert a.book.start_project_repeat(l, EACH_DAY, zonu.Rule { sets: .Start }, today, today, minute) is .Some(_)
+    a.book.mend()
+    a.agree(mut b, mut s)?
+    (move a, move b)
+}
+
+test "two devices offline make the same copy once" {
+    provide { std.sys.MemFs, Pretend(41) } {
+        let s = Server {}
+        let (a, b) = two_daily(mut s)?
+        a.sleep(3)
+        b.sleep(3)
+        b.now += 7_200_000
+        assert a.wake().todos.len() == 3 && b.wake().lists.len() == 3
+        a.agree(mut b, mut s)?
+        for day in a.today() - 2..a.today() + 1 { assert a.copies(day).len() == 2 && b.copies(day).len() == 2 }
+        // Plants, Bins and Post of four days, and the to-do "1".
+        assert a.book.todos.len() == 13 && b.book.todos.len() == 13 && a.book.headings.len() == 4
+        for t in b.book.todos { if t.title == "Plants" { assert t.steps.len() == 2 && t.files.len() == 1 && t.tags.len() == 1 } }
+        assert is_sound(a.book) && is_sound(b.book)
+        // Nothing more to say, and nothing more to make.
+        let head = s.head
+        assert !a.wake().changed && !b.wake().changed
+        a.done(mut s)?
+        b.done(mut s)?
+        assert s.head == head
+    }
+}
+
+test "what somebody did to a copy wins over a copy that another device makes later" {
+    provide { std.sys.MemFs, Pretend(42) } {
+        let s = Server {}
+        let (a, b) = two_daily(mut s)?
+        a.sleep(1)
+        let _ = a.wake()
+        a.done(mut s)?
+        let day = a.today()
+        let i = a.book.todos.find_index({ t => t.made_for == .Some(day) }) ?? 99
+        a.book.todos[i].set_state(.Done { at: a.minute() })
+        a.book.todos[i].title = "Plants and trees"
+        a.book.todos[i].due = .Some(day + 5)
+        a.book.todos[i].tags = []
+        a.book.todos[i].steps = [zonu.Step { done: true, ..a.book.todos[i].steps[1].clone() }]
+        let round = a.copies(day)[1]
+        a.book.todos.retain { t => !(t.title == "Bins" && t.list == round) }
+        // B wakes up on the same day, but hours later, and has heard of nothing.
+        b.sleep(1)
+        b.now += 25_000_000
+        let _ = b.wake()
+        a.done(mut s)?
+        b.done(mut s)?
+        a.agree(mut b, mut s)?
+        let k = b.ix("Plants and trees")
+        assert k != 999 && b.copies(day).len() == 2
+        let t = b.book.todos[k]
+        assert t.is_done() && t.due == .Some(day + 5) && t.tags.is_empty() && t.steps.len() == 1 && t.steps[0].title == "Kitchen" && t.steps[0].done
+        assert b.count("Bins") == 1 && b.count("Post") == 2
+    }
+}
+
+test "what is changed in a copy right after it was made is an edit" {
+    provide { std.sys.MemFs, Pretend(43) } {
+        let s = Server {}
+        let (a, b) = two_daily(mut s)?
+        a.sleep(1)
+        b.sleep(1)
+        let _ = a.wake()
+        let _ = b.wake()
+        let day = a.today()
+        let i = a.book.todos.find_index({ t => t.made_for == .Some(day) }) ?? 99
+        a.book.todos[i].when = .Some(.Someday)
+        a.book.todos[i].note = "from a"
+        let _ = zonu.pull(mut a.book.todos[i].steps, 0)
+        let j = b.book.todos.find_index({ t => t.made_for == .Some(day) }) ?? 99
+        b.book.todos[j].starred = true
+        b.book.todos[j].set_state(.Canceled { at: b.minute() })
+        a.agree(mut b, mut s)?
+        assert a.copies(day).len() == 2
+        let t = a.book.todos[a.book.todos.find_index({ t => t.made_for == .Some(day) }) ?? 99]
+        assert t.when is .Some(.Someday) && t.note == "from a" && t.steps.len() == 1 && t.starred && t.canceled is .Some(_)
+    }
+}
+
+test "a copy thrown away for good elsewhere stays away" {
+    provide { std.sys.MemFs, Pretend(44) } {
+        let s = Server {}
+        let (a, b) = two_daily(mut s)?
+        a.sleep(1)
+        let day = a.today()
+        let _ = a.wake()
+        a.done(mut s)?
+        a.book.todos.retain { t => t.made_for != .Some(day) }
+        for l in a.copies(day) { let _ = a.book.remove_list(l) }
+        a.done(mut s)?
+        b.sleep(1)
+        b.now += 25_000_000
+        let _ = b.wake()
+        a.agree(mut b, mut s)?
+        assert b.copies(day).is_empty() && b.count("Bins") == 1
+        assert !b.wake().changed
+    }
+}
+
+test "a changed rule wins as a whole over days that went by elsewhere" {
+    provide { std.sys.MemFs, Pretend(45) } {
+        let s = Server {}
+        let (a, b) = two_daily(mut s)?
+        let id = a.book.templates.todos[0].todo.id
+        let first = a.today() + 10
+        a.now += 3_600_000
+        a.book.change_rule(id, zonu.Repeat { every: .Week }, zonu.Rule { on: [.Weekday { day: 0 }, .Weekday { day: 3 }], ends: .After { left: 4 } }, first)
+        let mine = a.book.series(id)
+        a.done(mut s)?
+        // B goes on by the old rule for days, each time with a later clock.
+        for _ in 0..5u64 {
+            b.sleep(1)
+            let _ = b.wake()
+            // Its records wait, as if it were offline.
+            assert b.engine.replica.observe(mut b.book, b.now)?
+        }
+        a.agree(mut b, mut s)?
+        let theirs = b.book.templates.todos[0].series()
+        assert theirs == mine && a.book.series(id) == mine
+        assert b.copies(b.today()).len() == 2
+    }
+}
+
+test "two changes of a rule never mix" {
+    provide { std.sys.MemFs, Pretend(46) } {
+        let s = Server {}
+        let (a, b) = two_daily(mut s)?
+        let (ia, ib) = (a.book.templates.todos[0].todo.id, b.book.templates.todos[0].todo.id)
+        a.book.pause([ia])
+        b.now += 60_000
+        b.book.change_rule(ib, zonu.Repeat { every: .Month, n: 2 }, zonu.Rule { on: [.Day { day: 0 }], from: .Schedule, sets: .Deadline { early: 2 } }, b.today() + 40)
+        let theirs = b.book.series(ib)
+        a.agree(mut b, mut s)?
+        assert a.book.series(ia) == theirs && b.book.series(ib) == theirs
+    }
+}
+
+test "a device that is behind neither turns a series back nor makes anything twice" {
+    provide { std.sys.MemFs, Pretend(47) } {
+        let s = Server {}
+        let (a, b) = two_daily(mut s)?
+        a.sleep(2)
+        b.sleep(6)
+        let _ = b.wake()
+        b.done(mut s)?
+        // Later by its own clock.
+        a.now += 518_400_000
+        let day = a.today() - 4
+        let _ = a.book.repeat_until(day - 2, a.minute(), Set.new<u64>())
+        a.agree(mut b, mut s)?
+        assert a.book.templates.todos[0].next == .Some(b.today() + 1)
+        for d in b.today() - 5..b.today() + 1 { assert a.copies(d).len() == 2 }
+        let _ = a.wake()
+        assert a.copies(a.today()).len() == 2
+    }
+}
+
+test "a sync file from before the day of a copy keeps it" {
+    provide { std.sys.MemFs, Pretend(48) } {
+        let s = Server {}
+        let (a, _) = two_daily(mut s)?
+        a.done(mut s)?
+        let data = a.engine.replica.encode([9], [])
+        // The number of what an older Zonu could read, after the ids and six numbers.
+        let r = std.bytes.Reader.new(data)
+        let head = MAGIC.len() + 33
+        let _ = r.skip(head)
+        let _ = get_bytes(mut r)?
+        let _ = get_bytes(mut r)?
+        let _ = r.skip(40)
+        for _ in 0..6u64 { let _ = get_u(mut r)? }
+        let at = data.len() - r.remaining()
+        assert data[at] == READS.to_u8()
+        data[at] = 2
+        let sum = std.hash.blake3(data[head..data.len()])
+        for i in 0..32u64 { data[MAGIC.len() + 1 + i] = sum[i] }
+        // That one read the book and left out what it didn't know.
+        let days = [t.made_for for t in a.book.todos]
+        for t in mut a.book.todos { t.made_for = .None }
+        for l in mut a.book.lists { l.made_for = .None }
+        let (old, _) = Replica.decode(data, [9])?
+        assert !old.observe(mut a.book, a.now)?
+        assert old.place(mut a.book, a.minute())
+        assert [t.made_for for t in a.book.todos] == days && a.book.lists.any({ l => l.made_for is .Some(_) })
+    }
+}
+
+/// Days go by, and on each device somebody does this and that. Whenever all have synced, they have the same, and no day
+/// of a template is there twice.
+test "whatever happens to repeats on two devices, no day comes twice" (seed: u64) {
+    provide { std.sys.Host } { for n in 0..4u64 { provide { std.sys.MemFs, Pretend(seed * 1000 + n) } {
+        let l = Luck { state: seed * 1000 + n + 1 }
+        let s = Server {}
+        let (a, b) = two_daily(mut s)?
+        for _ in 0..40u64 {
+            if l.to(2) == 0 { a.live(mut l) } else { b.live(mut l) }
+            if l.to(5) == 0 { a.done(mut s)? }
+            if l.to(5) == 0 { b.done(mut s)? }
+        }
+        a.agree(mut b, mut s)?
+        for d in [a.book.clone(), b.book.clone()] {
+            assert is_sound(d)
+            let seen = Set.new<(u64, i64)>()
+            for t in d.todos { if t.template is .Some(x) && t.made_for is .Some(day) { assert seen.insert((x, day)) } }
+            for x in d.trash.todos { if x.todo.template is .Some(m) && x.todo.made_for is .Some(day) { assert seen.insert((m, day)) } }
+            for x in d.lists { if x.template is .Some(m) && x.made_for is .Some(day) { assert seen.insert((m, day)) } }
+        }
+    } } }
+}
+
+fn Device.live(mut d: Device, mut l: Luck) {
+    let today = d.today()
+    let minute = d.minute()
+    d.now += l.to(5_000_000)
+    let copies = [i for i in 0..d.book.todos.len() if d.book.todos[i].template is .Some(_)]
+    let i = if copies.is_empty() { 0 } else { copies[l.to(copies.len())] }
+    let master = if !d.book.templates.lists.is_empty() && (l.to(3) == 0 || d.book.templates.todos.is_empty()) { d.book.templates.lists[0].it.list.id }
+        else if d.book.templates.todos.is_empty() { 0 } else { d.book.templates.todos[0].todo.id }
+    match l.to(16) {
+        0 | 1 | 2 | 3 => d.sleep(1 + l.to(4))
+        4 | 5 => d.book.todos[i].set_state(.Done { at: minute })
+        6 => { d.book.todos[i].title = "x${l.to(9)}"; d.book.todos[i].when = .Some(.Day { day: today + 2 }) }
+        7 => if zonu.pull(mut d.book.todos, i) is .Some(t) { d.book.trash.todos.push(zonu.TrashedTodo { at: minute, todo: move t }) }
+        8 => d.book.trash.todos = []
+        9 => d.book.change_rule(master, zonu.Repeat { every: .Day, n: 2 }, zonu.Rule { sets: .Deadline { early: l.to(3) } }, today + l.to(4).to_i64())
+        10 => d.book.change_rule(master, EACH_DAY, zonu.Rule { from: .Completion }, today + 1)
+        11 => d.book.pause([master])
+        12 => d.book.resume([master], today)
+        13 => { let _ = d.book.next_copy(master, today, minute) }
+        14 => if !d.book.templates.todos.is_empty() { d.book.templates.todos[0].todo.steps = []; d.book.templates.todos[0].todo.note = "n${l.to(9)}" }
+        _ => if !d.book.templates.lists.is_empty() { let _ = zonu.pull(mut d.book.templates.lists[0].it.todos, 0) }
+    }
+    let _ = d.wake()
+    d.book.mend()
+}
