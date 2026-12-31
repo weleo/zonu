@@ -1,0 +1,235 @@
+/// The power fails after the server has taken something. What was written last may be gone from the disk then, but nothing
+/// from the middle, and nothing from before the last flush.
+namespace zonu.sync
+
+/// Remembers how the folder looked after each write since the last flush, as "$dir/was0", "$dir/was1" and so on.
+layer Drive(dir: str): Shelf needs { Shelf, std.sys.Fs } {
+    fn plan(data: [u8]) fails { std.sys.IoError } { Shelf.plan(data)?; keep_picture(dir)? }
+    fn keep(text: str) fails { std.sys.IoError } { Shelf.keep(text)?; keep_picture(dir)? }
+    fn commit() fails { std.sys.IoError } { Shelf.commit()?; keep_picture(dir)? }
+    fn write(data: [u8]) fails { std.sys.IoError } { Shelf.write(data)?; keep_picture(dir)? }
+    fn flush() fails { std.sys.IoError } {
+        Shelf.flush()?
+        settle_down(dir)?
+    }
+    ..
+}
+
+fn pictures(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let n: u64 = 0
+    while std.sys.Fs.exists("$dir/was$n")? { n += 1 }
+    n
+}
+
+fn copy_files(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for name in ["zonu.json", "zonu-sync.bin", "zonu-sync.next"] {
+        if std.sys.Fs.exists("$from/$name")? { std.sys.Fs.write("$to/$name", std.sys.Fs.read("$from/$name")?)? }
+        else if std.sys.Fs.exists("$to/$name")? { std.sys.Fs.remove("$to/$name")? }
+    }
+}
+
+fn keep_picture(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let to = "$dir/was${pictures(dir)?}"
+    std.sys.Fs.make_dir_all(to)?
+    copy_files(dir, to)?
+}
+
+/// What is in the folder now is there for good.
+fn settle_down(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for n in 0..pictures(dir)? { std.sys.Fs.remove_tree("$dir/was$n")? }
+    keep_picture(dir)?
+}
+
+/// The folder is as it was after `n` writes since the last flush, and Zonu starts again.
+fn Device.cut(mut d: Device, n: u64) needs { std.sys.Fs, Vault } fails { NoVault, std.sys.IoError, std.Malformed } {
+    copy_files("${d.dir}/was$n", d.dir)?
+    settle_down(d.dir)?
+    d.restart()?
+}
+
+/// Like `Device.sync`, on such a drive. It stops when `sent` requests with something in them have been answered.
+fn Device.drive(mut d: Device, mut s: Server, sent: u64) -> Step needs { std.sys.Fs, Vault } fails { std.Malformed } {
+    d.now += 60_000
+    let minute = d.minute()
+    let choice = d.choice
+    d.choice = .Ask
+    provide { Folder(d.dir, minute) } { provide { Drive(d.dir) } {
+        let step = d.engine.look(mut d.book, choice, d.now, minute)
+        let n: u64 = 0
+        while step is .On && n < sent {
+            let .Some(ask) = d.engine.ask(d.book) else { return .Trouble }
+            let head = s.head
+            let answer = s.answer(ask)?
+            if s.head > head { n += 1 }
+            step = d.engine.take(mut d.book, answer, d.now, minute)
+        }
+        step
+    } }
+}
+
+fn type_in(mut b: zonu.Book) {
+    if !b.todos.is_empty() { b.todos[0].title = "typed here" }
+    let _ = b.add(zonu.Todo { created: 29_000_050, ..todo("new") })
+}
+
+@derive(Copy, Eq, Show)
+enum Adopts {
+    /// The file was changed while sync was off, and somebody sends that, or joins with it.
+    Send
+    Join
+    /// Sync is switched on here for the first time.
+    First
+    /// The same with a copy of a book that syncs already.
+    Copy
+    /// Zonu saved the book by itself before sync looked, while both were running.
+    Saved
+    /// Nothing of all that.
+    Edit
+}
+
+test "a book that was saved before sync knew of it outlives a power cut, and nothing is doubled or undone" {
+    for how in [Adopts.Send, .Join, .First, .Copy, .Saved, .Edit] { for n in 0..12u64 {
+        provide { std.sys.Host } { provide { std.sys.MemFs, Pretend(1) } {
+            let s = Server {}
+            let (_, b) = two(mut s, 2)?
+            let a = device("a", if how is .First { zonu.Book.new() } else { b.book.clone() })?
+            if !(how is .First || how is .Copy) { a.done(mut s)? }
+            if how is .Saved || how is .Edit { type_in(mut a.book) } else { a.outside({ mut x => type_in(mut x) })?; a.restart()? }
+            if how is .Saved { zonu.store.save(a.dir, a.book, false)? }
+            settle_down(a.dir)?
+            if how is .Send { a.choice = .Send }
+            if how is .Join { a.choice = .Join }
+            // Its last words before the power fails are a push that arrives.
+            let _ = a.drive(mut s, 1)?
+            assert s.log.len() >= 2
+            b.done(mut s)?
+            assert b.count("new") == 1
+            let count = b.book.todos.len()
+            for t in mut b.book.todos {
+                if t.title == "typed here" || t.title == "0" && how is .First { t.title = "later from B" }
+                if t.title == "new" { t.note = "from B" }
+            }
+            b.now += 3_600_000
+            b.done(mut s)?
+            let all = pictures(a.dir)?
+            if n >= all { continue }
+            a.cut(n)?
+            a.now += 7_200_000
+            let step = a.sync(mut s)?
+            if step is .Changed { .. } {
+                a.choice = if how is .Join { .Join } else { .Send }
+                step = a.sync(mut s)?
+            }
+            assert step is .Done
+            b.done(mut s)?
+            a.done(mut s)?
+            if b.count("new") != 1 || b.count("later from B") != 1 { std.sys.Stdio.eprintln("$how, cut after $n of $all:\n${tell(b.book)}") }
+            assert tell(a.book) == tell(b.book)
+            assert b.count("new") == 1 && b.book.todos[b.ix("new")].note == "from B"
+            assert b.book.todos.len() == count && b.count("typed here") == 0 && b.count("later from B") == 1
+        } }
+    } }
+}
+
+/// Three devices edit, save by themselves, are changed while they are closed, and lose power at any time. Every to-do has
+/// its own date, so that one that is there twice shows.
+fn dark(seed: u64) needs { std.sys.Fs, Vault, std.sys.Stdio, std.r#test.Asserts } fails { NoVault, std.sys.IoError, std.Malformed } {
+    let l = Luck { state: seed }
+    let s = Server { page: 1 + l.to(5) }
+    let all: Vec<Device> = []
+    for i in 0..3u64 {
+        let d = device("d$i", zonu.Book.new())?
+        d.now = NOW + l.to(8 * 3_600_000)
+        settle_down(d.dir)?
+        all.push(move d)
+    }
+    let made: i64 = 29_000_000
+    for _ in 0..80u64 {
+        let i = l.to(3)
+        all[i].now += l.to(200_000)
+        all[i].choice = if l.to(4) == 0 { .Ask } else { .Send }
+        made += 1
+        let k = l.to(std.num.max(all[i].book.todos.len(), 1))
+        let is_there = k < all[i].book.todos.len()
+        match l.to(11) {
+            0 | 1 => { let _ = all[i].drive(mut s, 99)? }
+            2 | 3 => {
+                let _ = all[i].drive(mut s, 1 + l.to(2))?
+                let n = l.to(pictures(all[i].dir)?)
+                all[i].cut(n)?
+            }
+            4 => { let n = l.to(pictures(all[i].dir)?); all[i].cut(n)? }
+            5 => { zonu.store.save(all[i].dir, all[i].book, false)?; keep_picture(all[i].dir)? }
+            6 => {
+                zonu.store.save(all[i].dir, all[i].book, false)?
+                all[i].outside({ mut x =>
+                    let _ = x.add(zonu.Todo { created: made, ..todo("outside") })
+                    if is_there { x.todos[k].title = "o$made" }
+                })?
+                keep_picture(all[i].dir)?
+                all[i].restart()?
+            }
+            7 => { if is_there { all[i].book.todos[k].title = "t$made" } }
+            8 => { if is_there { let _ = all[i].book.remove_todos([all[i].book.todos[k].id]) } }
+            _ => { let _ = all[i].book.add(zonu.Todo { created: made, ..todo("new $made") }) }
+        }
+    }
+    for _ in 0..3u64 { for i in 0..3u64 { all[i].choice = .Send; let step = all[i].sync(mut s)?; assert step is .Done } }
+    for d in all {
+        let dates = [t.created for t in d.book.todos]
+        dates.sort_unstable()
+        let twice = [dates[n] for n in 1..std.num.max(dates.len(), 1) if dates[n] == dates[n - 1]]
+        if !twice.is_empty() || tell(d.book) != tell(all[0].book) { std.sys.Stdio.eprintln("dark story $seed, ${d.dir}: twice $twice\n${tell(d.book)}\nd0:\n${tell(all[0].book)}") }
+        assert twice.is_empty() && tell(d.book) == tell(all[0].book)
+    }
+}
+
+test "whenever the power fails, no to-do is there twice" (seed: u64) {
+    provide { std.sys.Host } {
+        for n in 0..10u64 { provide { std.sys.MemFs, Pretend(seed * 1000 + n) } { dark(seed * 1000 + n)? } }
+    }
+}
+
+/// Can't say anything about the file with the to-dos the first `times` times it is asked.
+layer Blind(times: u64): std.sys.Fs needs { std.sys.Fs } {
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        if path.ends_with("zonu.json") && count.fetch_add(1, .Relaxed) < times { fail std.sys.io_of(5, path) }
+        std.sys.Fs.stat(path)?
+    }
+    ..
+}
+
+test "a file that can't be told from the last one counts as another" {
+    // With 1 the engine doesn't know what is there, with 2 not even what it wrote itself.
+    for blind in 0..3u64 { for n in 0..6u64 {
+        provide { std.sys.MemFs, Pretend(1) } {
+            let s = Server {}
+            let (a, b) = two(mut s, 2)?
+            // The answer is lost, and after a restart the same goes out again. For that no book is written.
+            a.book.todos[1].starred = true
+            assert a.sync(mut s, 1)? is .Later { .. }
+            a.restart()?
+            a.done(mut s)?
+            b.done(mut s)?
+            // Zonu saves by itself before sync looks.
+            type_in(mut a.book)
+            zonu.store.save(a.dir, a.book, false)?
+            settle_down(a.dir)?
+            let _ = provide { Blind(blind) } { a.drive(mut s, 1)? }
+            b.done(mut s)?
+            assert b.count("new") == 1
+            b.now += 3_600_000
+            b.book.todos[b.ix("typed here")].title = "later from B"
+            b.done(mut s)?
+            if n >= pictures(a.dir)? { continue }
+            a.cut(n)?
+            a.now += 7_200_000
+            a.choice = .Send
+            a.done(mut s)?
+            b.done(mut s)?
+            assert tell(a.book) == tell(b.book) && b.count("new") == 1 && b.count("later from B") == 1
+        }
+    } }
+}

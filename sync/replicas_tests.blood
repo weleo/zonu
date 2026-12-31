@@ -1,0 +1,193 @@
+/// Several devices do anything at any time, lose answers, crash in the middle of saving, and in the end have the same.
+namespace zonu.sync
+
+@derive(Copy)
+struct Luck { state: u64 }
+
+@overflow(wrap)
+fn Luck.to(mut l: Luck, n: u64) -> u64 {
+    // SplitMix64, so that a seed always tells the same story.
+    l.state = l.state + 0x9e37_79b9_7f4a_7c15
+    let z = l.state
+    z = (z ^ (z >> 30)) * 0xbf58_476d_1ce4_e5b9
+    z = (z ^ (z >> 27)) * 0x94d0_49bb_1331_11eb
+    (z ^ (z >> 31)) % n
+}
+
+/// Fails with the first write after `left` others, as if the power had gone.
+layer Fragile(dir: str, left: u64): Shelf needs { Shelf } {
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+
+    fn keep(text: str) fails { std.sys.IoError } {
+        if count.fetch_add(1, .Relaxed) >= left { fail std.sys.io_of(5, dir) }
+        Shelf.keep(text)?
+    }
+    fn plan(data: [u8]) fails { std.sys.IoError } {
+        if count.fetch_add(1, .Relaxed) >= left { fail std.sys.io_of(5, dir) }
+        Shelf.plan(data)?
+    }
+    fn commit() fails { std.sys.IoError } {
+        if count.fetch_add(1, .Relaxed) >= left { fail std.sys.io_of(5, dir) }
+        Shelf.commit()?
+    }
+    fn set_aside(book: zonu.Book) fails { std.sys.IoError } {
+        if count.fetch_add(1, .Relaxed) >= left { fail std.sys.io_of(5, dir) }
+        Shelf.set_aside(book)?
+    }
+    fn write(data: [u8]) fails { std.sys.IoError } {
+        if count.fetch_add(1, .Relaxed) >= left { fail std.sys.io_of(5, dir) }
+        Shelf.write(data)?
+    }
+    ..
+}
+
+/// One round in which the disk stops after `writes` and the answer to request `lose` never comes.
+fn Device.stumble(mut d: Device, mut s: Server, writes: u64, lose: u64) -> Step needs { std.sys.Fs, Vault } fails { std.Malformed } {
+    provide { Folder(d.dir, 0) } { provide { Fragile(d.dir, writes) } {
+        let step = d.engine.look(mut d.book, d.choice, d.now, d.minute())
+        let n: u64 = 0
+        while step is .On {
+            let .Some(ask) = d.engine.ask(d.book) else { return .Trouble }
+            n += 1
+            let answer = s.answer(ask)?
+            if n == lose { answer = Answer {} }
+            step = d.engine.take(mut d.book, answer, d.now, d.minute())
+        }
+        step
+    } }
+}
+
+/// Something that somebody might do in the app.
+fn Device.act(mut d: Device, mut l: Luck, mut undo: Option<zonu.Book>) {
+    let b = d.book.clone()
+    let minute = d.minute()
+    let today = minute / 1440
+    let what = l.to(26)
+    let n = b.todos.len()
+    let title = "t${l.to(1000)}"
+    if n == 0 || what < 4 {
+        let list = b.lists[l.to(b.lists.len())].id
+        b.prefs.add_on_top = l.to(2) == 0
+        let _ = b.add(zonu.Todo { id: 0, list, title, created: minute })
+    } else {
+        let i = l.to(n)
+        let id = b.todos[i].id
+        match what {
+            4 => b.todos[i].title = title
+            5 => b.todos[i].starred = !b.todos[i].starred
+            6 => b.todos[i].set_due(if l.to(3) == 0 { .None } else { .Some(today + l.to(9).to_i64()) })
+            7 => b.todos[i].note = title
+            8 => { let step = b.fresh_id(); let at = l.to(b.todos[i].steps.len() + 1); zonu.put(mut b.todos[i].steps, at, zonu.Step { id: step, title }) }
+            9 => { if !b.todos[i].steps.is_empty() { let k = l.to(b.todos[i].steps.len()); b.todos[i].steps[k].done = !b.todos[i].steps[k].done } }
+            10 => { if !b.todos[i].steps.is_empty() { let k = l.to(b.todos[i].steps.len()); let _ = zonu.pull(mut b.todos[i].steps, k) } }
+            11 => { let c = b.fresh_id(); b.todos[i].comments.push(zonu.Comment { id: c, text: title, at: minute }) }
+            12 => { let f = b.fresh_id(); b.todos[i].files.push(zonu.File { id: f, name: title, path: "/x" }) }
+            13 => { let list = b.lists[l.to(b.lists.len())].id; b.move_all_to_list([id], list) }
+            14 | 15 => { let to = b.todos[l.to(n)].id; let _ = b.move_all_before([id], to) }
+            16 | 17 => { let _ = b.remove_todos([id]) }
+            18 | 19 => b.toggle_done(id, today, minute)
+            20 => {
+                if b.todos[i].due is .None { b.todos[i].set_due(.Some(today)) }
+                b.set_repeat(id, .Some(zonu.Repeat { every: .Day, n: 1 + l.to(3) }), today)
+            }
+            21 => { let _ = b.add_list(title) }
+            22 => {
+                let f = b.add_folder(title)
+                let k = l.to(b.lists.len())
+                if b.lists[k].id != zonu.INBOX { b.place(b.lists[k].id, zonu.Slot { folder: f }) }
+            }
+            23 => { let k = l.to(b.lists.len()); if b.lists[k].id != zonu.INBOX { b.lists[k].name = title } }
+            24 => {
+                let k = l.to(b.lists.len())
+                if b.lists[k].id != zonu.INBOX && l.to(3) == 0 { let _ = b.remove_list(b.lists[k].id) }
+                else if !b.folders.is_empty() { let f = b.folders[l.to(b.folders.len())].id; let _ = b.remove_folder(f) }
+            }
+            _ => if undo is .Some(old) { b.todos = old.todos.clone(); b.mend() }
+        }
+    }
+    b.settle()
+    undo = .Some(std.mem.replace(mut d.book, move b))
+}
+
+/// Syncs until it is done. A step that asks somebody gets a yes.
+fn Device.settles(mut d: Device, mut s: Server, seed: u64) needs { std.sys.Fs, Vault, std.sys.Stdio, std.r#test.Asserts } fails { std.Malformed } {
+    let step = d.sync(mut s)?
+    if step is .Changed { .. } {
+        d.choice = if seed % 2 == 0 { .Send } else { .Join }
+        step = d.sync(mut s)?
+    }
+    if !(step is .Done) { std.sys.Stdio.eprintln("story $seed, ${d.dir}: $step") }
+    assert step is .Done
+}
+
+fn story(seed: u64, steps: u64) needs { std.sys.Fs, Vault, std.sys.Stdio, std.r#test.Asserts } fails { NoVault, std.sys.IoError, std.Malformed } {
+    let l = Luck { state: seed }
+    let s = Server { page: 1 + l.to(5) }
+    let all: Vec<Device> = []
+    let undo: Vec<Option<zonu.Book>> = []
+    for i in 0..3u64 {
+        let d = device("d$i", zonu.Book.new())?
+        // One clock is hours ahead, one behind.
+        d.now = NOW + l.to(8 * 3_600_000)
+        all.push(move d)
+        undo.push(.None)
+    }
+    for n in 0..steps {
+        let i = l.to(3)
+        all[i].now += l.to(200_000)
+        // If there is a question, somebody answers sooner or later.
+        all[i].choice = match l.to(8) { 0 => .Join, 1 | 2 | 3 => .Send, _ => .Ask }
+        match l.to(12) {
+            0 | 1 => { assert !(all[i].sync(mut s)? is .Trouble) }
+            2 => { let _ = all[i].sync(mut s, 1 + l.to(2))? }
+            3 => {
+                // Saved by the app or not, the power is gone.
+                if l.to(2) == 0 { zonu.store.save(all[i].dir, all[i].book, false)? }
+                let _ = all[i].stumble(mut s, l.to(8), l.to(5))?
+                // And something else may write the file before Zonu is back.
+                if l.to(3) == 0 && zonu.store.parse(std.sys.Fs.read_text(zonu.store.file(all[i].dir))?) is .Some(b) {
+                    all[i].book = move b
+                    all[i].act(mut l, mut undo[i])
+                    zonu.store.save(all[i].dir, all[i].book, false)?
+                }
+                all[i].restart()?
+                undo[i] = .None
+            }
+            4 => {
+                if all[i].engine.replica.is_complete() { let _ = all[i].engine.publish()? }
+            }
+            5 => {
+                zonu.store.save(all[i].dir, all[i].book, false)?
+                all[i].restart()?
+                undo[i] = .None
+            }
+            _ => all[i].act(mut l, mut undo[i])
+        }
+    }
+    for _ in 0..3u64 { for i in 0..3u64 { all[i].settles(mut s, seed)? } }
+    let head = s.head
+    for i in 0..3u64 {
+        all[i].settles(mut s, seed)?
+        // Print the story that failed, so that it can be told again.
+        if tell(all[i].book) != tell(all[0].book) { std.sys.Stdio.eprintln("story $seed, device $i:\n${tell(all[i].book)}\ndevice 0:\n${tell(all[0].book)}") }
+        assert all[i].engine.replica.state.encode() == all[0].engine.replica.state.encode()
+        assert tell(all[i].book) == tell(all[0].book)
+        if !is_sound(all[i].book) {
+            let c = all[i].book.clone()
+            c.mend()
+            std.sys.Stdio.eprintln("unsound story $seed d$i\n${std.json.encode(all[i].book)}\n${std.json.encode(c)}")
+        }
+        assert is_sound(all[i].book)
+    }
+    // Nobody has anything left to say, and somebody new gets the same.
+    assert s.head == head
+    let last = device("new", zonu.Book.new())?
+    assert last.sync(mut s)? is .Done
+    assert tell(last.book) == tell(all[0].book) && s.head == head
+}
+
+test "whatever happens, all devices end up with the same" (seed: u64) {
+    provide { std.sys.Host } {
+        for n in 0..20u64 { provide { std.sys.MemFs, Pretend(seed * 1000 + n) } { story(seed * 1000 + n, 150)? } }
+    }
+}

@@ -456,7 +456,8 @@ A device writes a snapshot only if
 
 - it has everything up to the head,
 - it has inspected the current snapshot, or found it [damaged](#a-damaged-record),
-- and it has skipped no record of an unknown kind that no inspected snapshot covers.
+- it has skipped no record of an unknown kind that no inspected snapshot covers,
+- and the server hasn't [refused](#what-follows-what) one of its records with 422. A snapshot would have those edits in it.
 
 The server takes it **only if nothing has changed underneath**. The commit names the [epoch](#the-devices-are-the-truth) and the
 snapshot it replaces, both as they were before the upload began. If either isn't the server's any more, the answer is 412 and the
@@ -615,18 +616,38 @@ Two details of the numbers in `zonu.json`:
 
 ### Two files and a crash
 
-Changes from other devices have to get into two files, and the Mac can stop between any two steps. The engine writes down first
-what it is going to do:
+The book and what the engine knows about it are two files, and the Mac can stop between any two steps. So every change to the
+book, a person's own edit as well as one from another device, is planned as a whole first:
 
 | Step | If it stops right after |
 | --- | --- |
-| 1. A *journal* goes into the sync file and is flushed to the disk: the hash of `zonu.json` as it is, the hash of the exact bytes about to be written, the values it intends to write, the local numbers given out, and what is needed to finish | `zonu.json` is still the old one |
-| 2. `zonu.json` is saved **and flushed to the disk** | `zonu.json` is the new one |
-| 3. Shadow, cursor and seal go into the sync file, and the journal is cleared, in one step | Done |
+| 1. The *journal* is written beside the sync file, as `zonu-sync.next`. It is the whole sync file as it will be: shadow, cursor, stamps, local numbers and the sealed changes to send. Its seal is the hash of the exact bytes about to be written | `zonu.json` is still the old one |
+| 2. `zonu.json` is saved | `zonu.json` is the new one |
+| 3. The journal is renamed to `zonu-sync.bin`, in one step | Done |
 
-**The order on the disk counts, not the order of the calls.** Zonu normally lets a save rest in memory for up to a minute. If
-step 3 survived a power cut and step 2 didn't, a to-do that had arrived would look deleted and would be deleted everywhere. So
-the journal is never cleared while the book may still be only in memory.
+**The order on the disk counts, not the order of the calls.** If step 3 survived a power cut and step 2 didn't, a to-do that had
+arrived would look deleted and would be deleted everywhere. So there is a barrier between the steps: nothing written after it can
+reach the drive before what was written ahead of it. The engine doesn't wait until the drive has it all, which would take several
+times as long. A power cut can therefore cost the last moments, as in Zonu without sync, but never something from the middle.
+What is left is always one of the three cases below.
+
+**An edit that the server has comes back.** If the last moments are gone, the device may have sent an edit that it no longer knows.
+The next pull brings it. If its stamp is greater than any the device remembers giving out, the device takes a new node id, by
+[the rule for copies](#merging).
+
+**Sometimes the order isn't enough, and the engine waits for the drive.** That is where the book on the disk is older than what the
+engine knows about it. After a power cut the book would still have the edits, but their ids and stamps would be gone. They would
+count as new once more: a new to-do would be there twice, and an old title would beat a later one from another device. There are
+five such cases:
+
+- somebody chose [Send these changes](#not-deleting-everything-by-mistake),
+- somebody chose Join as a new device,
+- sync is switched on for a book that was there before,
+- a device joins with a copy of a book that syncs already,
+- the app saved the book by itself before the engine looked at it, while sync was on.
+
+There the book, the sync file and their folder are flushed before the first request that carries anything, be it a change or a
+snapshot. The engine knows such a book because it isn't the file it wrote last. It also does this once after every start, before the first such request.
 
 A start that finds a journal comes to it before any comparison. It looks at the file as a whole, not at single fields:
 
@@ -636,10 +657,11 @@ A start that finds a journal comes to it before any comparison. It looks at the 
 | The file **before** | Nothing was written. The journal is dropped, and the changes are pulled again from the old cursor |
 | **A third one** | Somebody changed it outside Zonu in between. Nothing is applied and nothing is sent. The [question](#not-deleting-everything-by-mistake) comes, as for any change from outside |
 
-With a third file the journal's effects are dropped completely. **Send these changes** compares the file with the *old* shadow, the
+With a third file, what had arrived with the journal is dropped. **Send these changes** compares the file with the *old* shadow, the
 one from before the journal. The pull from the old cursor then brings the changes from other devices again, and they merge by the
 usual rules. The journal's local numbers are kept as hints: what stands under one of them, with the same kind and the same
-`created`, is what had arrived.
+`created`, is what had arrived. What somebody had typed here before the crash and nobody else has yet is taken from the journal and
+sent with its old stamp. So a later edit from another device still wins.
 
 **What had just arrived isn't an edit.** Before anything gets a stamp, every field whose value in the file is the one the journal
 intended to write is left out of the differences. Otherwise an arrived title would get a new stamp here and beat a newer one that
@@ -654,8 +676,7 @@ window isn't seen as an edit, and the value from the other device wins at the ne
 
 The person has to make that change again. The question after a third file therefore adds one line ([wording](#wording)).
 
-The user's own edits need no journal: a difference that is found twice is the same difference. Clock and unsent changes are saved
-before anything is sent.
+Clock and unsent changes are always written before anything is sent.
 
 ### What stays on the device
 
@@ -1040,39 +1061,72 @@ seconds and don't run on GitHub.
 
 ### Measured
 
-**JavaScript reference client to JavaScript reference client**, on 31 December 2026, revision 4 of the format. Revision 5 adds
-16 bytes to each answer and wasn't measured. Both clients share one Node process and its connections. The server is a second
-process and keeps everything in memory. HTTP/1.1 over loopback. MacBook Pro (Mac17,7) with Apple M5 Max and 128 GB, macOS 27.3,
-Node 26.15.1. `node sync/bench/run.mjs` on `sync/server` repeats it. The last column is an independent run by the reviewer on
-the same model.
+All of this is from 31 December 2026, on a MacBook Pro (Mac17,7) with Apple M5 Max and 128 GB, macOS 27.3 and Node 26.15.1.
+Both sides and the server run on that one Mac over loopback, and the server keeps everything in memory. So **there is no real
+network in any of these numbers**, and no database. There are two sets, and they time different things.
 
-| What | Result | How | Second run |
-| --- | --- | --- | --- |
-| Edit until the other device has it | p50 0.56 ms, p95 0.76 ms | 100 edits, over a warm event stream, through pull and merge | 0.53 ms, 0.71 ms |
-| One small edit, there and across | 0.70 ms, 1,663 bytes | Both directions with HTTP headers. The envelope is 256 of them | 0.68 ms, same bytes |
-| First upload of 10,000 to-dos | 109 ms, 983,673 bytes | 12 fields each, places of five bytes | 115 ms, same bytes |
-| First download of 10,000 to-dos | 28.8 ms, 983,671 bytes | With decryption and merge | 29.8 ms, same bytes |
-| Encoding 10,000 to-dos | 21.2 ms | One batch in memory | 22.7 ms |
-| Merging 10,000 to-dos | 7.4 ms | One batch in memory | 8.0 ms |
-| Server CPU per push | 0.33 ms | Whole process, over 100 pushes, **with a nearly new book**. It grows with the receipts, see [below](#before-a-public-server) | 0.35 ms |
-| Server memory at its peak | 95,120 KiB | With Node itself | 95,072 KiB |
-| Encryption | 1,782 MB/s | Large bodies one after the other, with padding and nonces | 1,588 MB/s |
+**The engine in Blood**, Mac engine to Mac engine, with CryptoKit and URLSession and the server of `sync/server`. Blood 0.0.26,
+release build. `sync/test.sh trial` repeats it and prints more. The book has 10,000 to-dos in 20 lists, with notes, subtasks
+and comments: 94,003 fields. These are three runs, one after the other:
 
-![Times for a book of 10,000 to-dos: upload 109 ms, download 29 ms, encoding 21 ms, merging 7 ms](sync-measured.svg)
+| What | Run 1 | Run 2 | Run 3 |
+| --- | ---: | ---: | ---: |
+| Edit until the other device has it in its book in memory, book of 10,000, p50 | 16.10 ms | 16.33 ms | 16.25 ms |
+| The same, p95 | 17.07 ms | 19.22 ms | 17.48 ms |
+| Edit until it is saved there as well, book of 10,000, p50 | 24.35 ms | 24.62 ms | 24.49 ms |
+| The same, p95 | 25.47 ms | 28.04 ms | 26.07 ms |
+| Edit until the other device has it in its book in memory, book of 200, p50 | 2.60 ms | 2.57 ms | 2.65 ms |
+| The same, p95 | 4.41 ms | 3.14 ms | 4.23 ms |
+| Edit until it is saved there as well, book of 200, p50 | 4.41 ms | 4.35 ms | 4.47 ms |
+| The same, p95 | 7.07 ms | 5.22 ms | 7.07 ms |
+| First download of 10,000 to-dos, 2,031,895 bytes | 32.62 ms | 32.11 ms | 31.91 ms |
+| First upload of 10,000 to-dos, 2,031,780 bytes | 80.46 ms | 77.16 ms | 76.51 ms |
+| Merging 10,000 to-dos | 3.54 ms | 3.47 ms | 3.52 ms |
+| Comparing 10,000 to-dos with the shadow, one title changed | 1.22 ms | 1.17 ms | 1.13 ms |
+| Encryption with CryptoKit | 1,141 MB/s | 1,144 MB/s | 1,154 MB/s |
 
-This shows that the format and the protocol are light. It says nothing about the app, a disk, a database or a real network. The
-upload sends changes. As a *snapshot* the same 10,000 to-dos are 2,878,892 bytes before padding, about 288 each, because every
-field carries its stamp.
+- **An edit** is timed 200 times, one after the other, from the change in one book, over the event stream. "In memory" ends when
+  the other engine has the merged book. "Saved" ends when both files are written there, in an order that a power cut can't
+  break. It doesn't wait until the drive has them for good. Each time, both devices write the whole book and the whole sync
+  file, which is 2,968,662 bytes for 10,000 to-dos. So the time grows with the book.
+- **The first download** is an empty device, from its first request to the saved book. It gets the changes, not a snapshot. The
+  bytes are the bodies of all answers, for the upload those of all requests, without HTTP headers.
+- **Merging** takes a decoded state into a device with nothing, in memory. Putting it into the book took another 7 ms.
+- **Encryption** includes encoding the state and padding, ten times over, 34 MB in all.
 
-**Still to come, from the engine in Blood:**
+The target for an edit, p50 10 ms and p95 30 ms, ends at the merged book, so "in memory" is what compares with it:
 
-| What | Result |
-| --- | --- |
-| Edit until the other device has it, engine to engine | **To be confirmed** |
-| First sync of 10,000 to-dos | **To be confirmed** |
-| Comparing 10,000 to-dos with the shadow | **To be confirmed** |
-| Merging 10,000 to-dos | **To be confirmed** |
-| Encryption with CryptoKit | **To be confirmed** |
+| Book | p50, target 10 ms | p95, target 30 ms |
+| --- | --- | --- |
+| 200 to-dos | 2.6 ms, met | 4.2 ms, met |
+| 10,000 to-dos | 16.3 ms, **missed** | 17.5 ms, met |
+
+These are the middle ones of the three runs. The next step for the large book is to leave out the three times an engine compares
+a book that can't have changed since the last look. That took 5.4 ms of each edit when it was measured on its own, so it leads to
+about 11 ms and not quite to the target. The first sync is within its 1 s and 5 MB, and merging, comparing and encryption are
+within theirs.
+
+**The JavaScript reference client**, client to client, with revision 5 of the format at 04d02d3, one run. Both clients share one
+Node process and its connections, the server is a second process, over HTTP/1.1. They keep everything in memory and write
+nothing to a disk, so these times can't be compared with those of the engine. `node sync/bench/run.mjs` repeats it.
+
+| What | Result | How |
+| --- | --- | --- |
+| Edit until the other device has it | p50 0.58 ms, p95 0.86 ms | 100 edits, over a warm event stream, through pull and merge |
+| One small edit, there and across | 0.64 ms, 1,695 bytes | Both directions with HTTP headers. The envelope is 256 of them |
+| First upload of 10,000 to-dos | 112 ms, 983,689 bytes | 12 fields each, places of five bytes |
+| First download of 10,000 to-dos | 30.6 ms, 983,687 bytes | With decryption and merge |
+| Encoding 10,000 to-dos | 21.2 ms | One batch in memory |
+| Merging 10,000 to-dos | 8.7 ms | One batch in memory |
+| Server CPU per push | 0.40 ms | Whole process, over 100 pushes, **with a nearly new book**. It grows with the receipts, see [below](#before-a-public-server) |
+| Server memory at its peak | 95,200 KiB | With Node itself |
+| Encryption | 1,620 MB/s | Large bodies one after the other, with padding and nonces |
+
+![Times of the JavaScript reference client for a book of 10,000 to-dos: upload 112 ms, download 31 ms, encoding 21 ms, merging 9 ms](sync-measured.svg)
+
+This shows that the format and the protocol are light. It says nothing about a disk, a database or a real network. The upload
+sends changes. As a *snapshot* the same 10,000 to-dos are 2,878,892 bytes before padding, about 288 each, because every field
+carries its stamp.
 
 ## Hosting and cost
 
@@ -1170,6 +1224,10 @@ every change and devices that check it, and a separate key for each list an agen
 - **App:** settings, pairing, the warning, [a new book](#a-new-book), the question after a change from outside, a small sign
   when something is wrong (damaged record, book full, note too long, service paused), a rule for a field that changes while
   somebody types in it.
+- **Saving:** while sync is on, the app lets the engine save the book. If the app saves it first, the engine has to
+  [wait for the drive](#two-files-and-a-crash) before it sends each of these edits.
+- **A way out after a 422:** from then on the device sends nothing more, also after a restart, and only receives. The app has to say
+  so and offer something, such as [a new book](#a-new-book). Until then edits wait on the device.
 - **iPhone:** the same engine. Background time is short there, so the pull on opening counts most.
 - **Web:** the JavaScript codec, a place for the number in the browser, and an honest word about trusting the page.
 - **Server:** the store for Postgres and Redis, limits, spending cap, the load test, monitoring without content.
@@ -1208,4 +1266,3 @@ What the design doesn't solve yet:
 
 - The limits of a public server, and how it says that it takes no new books.
 - Whether the size of the changes also starts a snapshot, and a random wait before one.
-- The numbers of the engine in Blood.
