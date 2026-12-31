@@ -26,6 +26,8 @@ pub extern service Mac {
     fn layout_changed() -> u32 = "zonu_keys_layout_changed"
     fn record(on: u32) = "zonu_keys_record"
     fn recorded(mut mods: u64) -> u32 = "zonu_keys_recorded"
+    /// 1 when Quick Add was dragged since: its left and upper edge, and the lower edge and height of the screen.
+    fn bar_moved(mut x: f32, mut top: f32, mut low: f32, mut tall: f32) -> u32 = "zonu_bar_moved"
     fn sound_load(which: u32, wav: [u8]) = "zonu_sound_load"
     fn sound_play(which: u32) = "zonu_sound_play"
 }
@@ -35,6 +37,8 @@ pub extern service Mac {
 pub enum Win { Main, Quick, Settings, Tags }
 
 pub const HOTKEY: u32 = 1
+/// Quick Add with a link to what is in front.
+pub const HOTKEY_CAPTURE: u32 = 2
 
 /// AppKit's function keys start at U+F704.
 const F1: u32 = 0xf704
@@ -51,10 +55,10 @@ pub fn recorded() -> Option<zonu.keys.Chord> needs { Mac } {
     .Some(zonu.keys.Chord { key: move key, mods })
 }
 
-/// Asks for the keys of Quick Add in every app. False when another one has them to itself.
-pub fn call_by_key(mut w: ui.Window, chord: zonu.keys.Chord) -> bool needs { ui.WindowHost, Mac } {
+/// Asks for one of the two keys of Quick Add in every app. False when another one has it to itself.
+pub fn call_by_key(mut w: ui.Window, hotkey: u32, chord: zonu.keys.Chord) -> bool needs { ui.WindowHost, Mac } {
     // Release the old one before checking, even if the keyboard layout lost the new key.
-    let _ = w.unregister_hotkey(HOTKEY)
+    let _ = w.unregister_hotkey(hotkey)
     if chord.key.is_empty() { return true }
     let ch = if chord.function() > 0 { F1 + chord.function().to_u32() - 1 } else { std.text.scalar_at(chord.key, 0) }
     let code = Mac.key_code(ch)
@@ -62,7 +66,7 @@ pub fn call_by_key(mut w: ui.Window, chord: zonu.keys.Chord) -> bool needs { ui.
     let mods = zonu.shortcuts.mods(chord)
     let taken = Mac.key_taken(code, ui.engine.mac_mod_bits(mods)) == 1
     // Asked for either way: it works as soon as the other app is gone.
-    w.register_hotkey(HOTKEY, code, mods) && !taken
+    w.register_hotkey(hotkey, code, mods) && !taken
 }
 
 /// A change in any display option wakes the window and invalidates all three scenes together.
@@ -191,8 +195,9 @@ pub fn tags_window(a: zonu.App) -> ui.app.WindowSpec {
 /// Quick Add takes the keyboard without bringing Zonu forward, so the app before never lost its turn.
 pub fn quick_window(a: zonu.App, spot: zonu.BarSpot) -> ui.app.WindowSpec {
     let h = a.bar_height()
+    let (x, y) = a.bar_origin(spot)
     ui.app.WindowSpec {
-        kind: .FloatingPanel { size: ui.Size { w: spot.wide, h }, origin: .Some(ui.app.Point { x: spot.x, y: spot.top - h }), visible: a.bar.up is .Some(_) }
+        kind: .FloatingPanel { size: ui.Size { w: spot.wide, h }, origin: .Some(ui.app.Point { x, y }), visible: a.bar.up is .Some(_) }
         theme: if a.colors.dark { .Dark } else { .Light }
         motion: a.colors.motion()
     }
@@ -200,10 +205,17 @@ pub fn quick_window(a: zonu.App, spot: zonu.BarSpot) -> ui.app.WindowSpec {
 
 /// The upper middle of the screen the pointer is on.
 pub fn quick_spot(w: ui.Window) -> zonu.BarSpot needs { ui.WindowHost } {
-    let .Some(d) = w.display_at_pointer() else { return zonu.BarSpot { x: 320.0, top: 640.0, wide: zonu.BAR_W } }
+    let .Some(d) = w.display_at_pointer() else { return zonu.BarSpot { x: 320.0, top: 640.0, wide: zonu.look.BAR_W } }
     let s = std.simd.f32x4.to_array(d.visible)
-    let wide = std.f32.min(zonu.BAR_W, s[2] - 48.0)
-    zonu.BarSpot { x: std.f32.round(s[0] + (s[2] - wide) / 2.0), top: std.f32.round(s[1] + s[3] * 0.78), wide }
+    let wide = std.f32.min(zonu.look.BAR_W, s[2] - 48.0)
+    zonu.BarSpot { x: std.f32.round(s[0] + (s[2] - wide) / 2.0), top: std.f32.round(s[1] + s[3] * 0.78), wide, low: s[1], tall: s[3] }
+}
+
+/// Where the bar was dragged by its upper edge since the last time, on whatever screen it is now.
+pub fn quick_moved(wide: f32) -> Option<zonu.BarSpot> needs { Mac } {
+    let (x, top, low, tall): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+    if Mac.bar_moved(mut x, mut top, mut low, mut tall) == 0 { return .None }
+    .Some(zonu.BarSpot { x, top, wide, low, tall })
 }
 
 /// Uploads what never changes: the icon and the ribbon.
