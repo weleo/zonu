@@ -1050,27 +1050,40 @@ and comments: 94,003 fields. These are three runs, one after the other:
 
 | What | Run 1 | Run 2 | Run 3 |
 | --- | ---: | ---: | ---: |
-| Edit until the other device has it, book of 10,000, p50 | 42.12 ms | 42.34 ms | 42.18 ms |
-| The same, p95 | 43.99 ms | 44.26 ms | 44.84 ms |
-| Edit until the other device has it, book of 200, p50 | 19.05 ms | 19.83 ms | 20.07 ms |
-| The same, p95 | 21.67 ms | 22.75 ms | 22.77 ms |
-| First download of 10,000 to-dos | 43.05 ms | 40.92 ms | 42.46 ms |
-| First upload of 10,000 to-dos | 97.10 ms | 92.78 ms | 93.54 ms |
-| Merging 10,000 to-dos | 3.49 ms | 3.36 ms | 3.44 ms |
-| Comparing 10,000 to-dos with the shadow, one title changed | 1.21 ms | 1.16 ms | 1.26 ms |
-| Encryption with CryptoKit | 1,118 MB/s | 1,137 MB/s | 1,119 MB/s |
+| Edit until the other device has it in its book in memory, book of 10,000, p50 | 16.10 ms | 16.33 ms | 16.25 ms |
+| The same, p95 | 17.07 ms | 19.22 ms | 17.48 ms |
+| Edit until it is saved there as well, book of 10,000, p50 | 24.35 ms | 24.62 ms | 24.49 ms |
+| The same, p95 | 25.47 ms | 28.04 ms | 26.07 ms |
+| Edit until the other device has it in its book in memory, book of 200, p50 | 2.60 ms | 2.57 ms | 2.65 ms |
+| The same, p95 | 4.41 ms | 3.14 ms | 4.23 ms |
+| Edit until it is saved there as well, book of 200, p50 | 4.41 ms | 4.35 ms | 4.47 ms |
+| The same, p95 | 7.07 ms | 5.22 ms | 7.07 ms |
+| First download of 10,000 to-dos, 2,031,895 bytes | 32.62 ms | 32.11 ms | 31.91 ms |
+| First upload of 10,000 to-dos, 2,031,780 bytes | 80.46 ms | 77.16 ms | 76.51 ms |
+| Merging 10,000 to-dos | 3.54 ms | 3.47 ms | 3.52 ms |
+| Comparing 10,000 to-dos with the shadow, one title changed | 1.22 ms | 1.17 ms | 1.13 ms |
+| Encryption with CryptoKit | 1,141 MB/s | 1,144 MB/s | 1,154 MB/s |
 
-- **An edit** is timed 200 times, one after the other: from the change in one book, over the event stream, until the other
-  engine has it in its book *and on its disk*. Each time, both devices write the whole book and the whole sync file, which is
-  2,968,661 bytes for 10,000 to-dos. So the time grows with the book.
-- **The first download** is an empty device, from its first request to the saved book. It gets the changes, not a snapshot.
+- **An edit** is timed 200 times, one after the other, from the change in one book, over the event stream. "In memory" ends when
+  the other engine has the merged book. "Saved" ends when both files are written there, in an order that a power cut can't
+  break. It doesn't wait until the drive has them for good. Each time, both devices write the whole book and the whole sync
+  file, which is 2,968,662 bytes for 10,000 to-dos. So the time grows with the book.
+- **The first download** is an empty device, from its first request to the saved book. It gets the changes, not a snapshot. The
+  bytes are the bodies of all answers, for the upload those of all requests, without HTTP headers.
 - **Merging** takes a decoded state into a device with nothing, in memory. Putting it into the book took another 7 ms.
 - **Encryption** includes encoding the state and padding, ten times over, 34 MB in all.
 
-Of the targets above that this covers, the edit misses its own: p50 is 42 ms instead of 10 ms, and p95 44 ms instead of 30 ms.
-With 200 to-dos only the p95 is met. The target ends at the merged book, though, and this also waits for the disk. The first
-sync, merging, comparing and encryption are within theirs. For the first sync that goes for the time only: the engine's bytes
-weren't counted.
+The target for an edit, p50 10 ms and p95 30 ms, ends at the merged book, so "in memory" is what compares with it:
+
+| Book | p50, target 10 ms | p95, target 30 ms |
+| --- | --- | --- |
+| 200 to-dos | 2.6 ms, met | 4.2 ms, met |
+| 10,000 to-dos | 16.3 ms, **missed** | 17.5 ms, met |
+
+These are the middle ones of the three runs. The next step for the large book is to leave out the three times an engine compares
+a book that can't have changed since the last look. That took 5.4 ms of each edit when it was measured on its own, so it leads to
+about 11 ms and not quite to the target. The first sync is within its 1 s and 5 MB, and merging, comparing and encryption are
+within theirs.
 
 **The JavaScript reference client**, client to client, with revision 5 of the format at 04d02d3, one run. Both clients share one
 Node process and its connections, the server is a second process, over HTTP/1.1. They keep everything in memory and write
@@ -1228,4 +1241,3 @@ What the design doesn't solve yet:
 
 - The limits of a public server, and how it says that it takes no new books.
 - Whether the size of the changes also starts a snapshot, and a random wait before one.
-- The numbers of the engine in Blood.
