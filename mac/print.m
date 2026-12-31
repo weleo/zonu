@@ -13,6 +13,7 @@ static NSSize across(NSPrintInfo *info) { return NSMakeSize(info.paperSize.width
     NSPrintInfo *info = NSPrintOperation.currentOperation.printInfo;
     if (info) [self setFrameSize:across(info)];
     NSTextStorage *text = self.textStorage;
+    [text beginEditing];
     [text enumerateAttribute:NSParagraphStyleAttributeName inRange:NSMakeRange(0, text.length) options:0
                   usingBlock:^(NSParagraphStyle *style, NSRange at, BOOL *stop) {
         if (style.tailIndent == 0) return;
@@ -20,6 +21,7 @@ static NSSize across(NSPrintInfo *info) { return NSMakeSize(info.paperSize.width
         narrow.tailIndent = -self.frame.size.width / 3;
         [text addAttribute:NSParagraphStyleAttributeName value:narrow range:at];
     }];
+    [text endEditing];
     [self.layoutManager ensureLayoutForTextContainer:self.textContainer];
     [self sizeToFit];
     return [super knowsPageRange:range];
