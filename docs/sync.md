@@ -308,8 +308,15 @@ Give each trip to the Trash a fresh ID unique across devices and restarts, for e
 Save it on `TrashedTodo` and `TrashedList` (absent in older books). Sync it alongside `TRASHED` as one change with the
 actual deletion minute. Clear both on restore. A new ID must renew `alive` for the item and its contents even if the minute
 is unchanged. Empty Trash may erase only the deletion it saw. Update both codecs, the sidecar and the test vectors together.
-In `sync/purge_tests.blood`, repeat the unseen restore test at the original minute, with and without edits. Both devices
-must keep the new entries and their notes. An edit to an entry that stayed in the Trash must still lose to emptying.
+
+Reproduce this with `two_binned` in `sync/purge_tests.blood` before enabling sync.
+
+1. A and B both have the project Garden and the separate to-do “0” in the Trash. Record their deletion minute.
+2. A empties the Trash and syncs. B is offline and has yet to see that.
+3. B puts both back, edits the notes on Garden’s child “1” and on “0”, then deletes Garden and “0” again at the
+   recorded minute. Do not let the engine look between putting back and deleting.
+4. Sync B then A, twice. Both Trash folders are now empty. Both must instead contain Garden with its children and “0”,
+   with both edited notes intact. Repeat without edits. As a control, an edit that never left the Trash must lose to emptying.
 
 ### Fields that are one answer
 
