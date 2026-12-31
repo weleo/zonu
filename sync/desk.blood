@@ -1,0 +1,142 @@
+/// Grants on the thread of the window what the page of sync wishes for: a new number, its code, the file, paper, the clipboard,
+/// the camera and a picture. All of it only after `is_loaded`. The Keychain isn't among it, see sync/seam.blood.
+namespace zonu.sync.desk
+
+pub struct Desk {
+    /// When the clipboard is emptied, or 0.
+    priv clear_ns: u64 = 0
+    priv scanning: bool = false
+    /// Room for a picture of the camera, only while it runs.
+    priv frame: Vec<u8> = []
+}
+
+const COPIED_NS: u64 = 60_000_000_000
+const FRAME: (u64, u64) = (480, 300)
+
+pub fn Desk.new() -> Desk { Desk {} }
+
+/// After each turn, whether the settings are open or not. Gives whether the page has to be drawn anew.
+pub fn Desk.turn(mut d: Desk, mut a: zonu.App, now_ns: u64) -> bool needs { zonu.sync.Pair, zonu.sync.Vault, std.sys.Fs, ui.desktop.Host } {
+    if d.clear_ns != 0 && now_ns >= d.clear_ns {
+        d.clear_ns = 0
+        zonu.sync.Pair.uncopy()
+    }
+    let (l, today) = (a.lang, a.today)
+    let .Some(p) = std.mem.replace(mut a.sync, .None) else { return false }
+    let wishes = std.mem.take(mut p.wishes)
+    let news = !wishes.is_empty()
+    for wish in wishes { d.grant(mut p, wish, l, today, now_ns) }
+    if d.scanning && d.look(mut p) { news = true }
+    a.sync = .Some(move p)
+    news
+}
+
+priv fn Desk.grant(mut d: Desk, mut p: zonu.sync_pane.Pane, wish: zonu.sync_pane.Wish, l: zonu.Lang, today: i64, now_ns: u64)
+    needs { zonu.sync.Pair, zonu.sync.Vault, std.sys.Fs, ui.desktop.Host }
+{
+    match wish {
+        .Fresh => {
+            let secret = zonu.sync.fresh_secret()
+            p.fresh(secret, if secret is .Some(s) { zonu.sync.code_of(s) } else { .None })
+            return
+        }
+        .Camera { on } => {
+            d.scanning = on
+            d.frame = if on { Vec.filled(FRAME.0 * FRAME.1 * 4, 0u8) } else { [] }
+            zonu.sync.Pair.scan(if on { 1 } else { 0 })
+            return
+        }
+        .Pick => {
+            if picture(l) is .Some(path) { p.saw(zonu.sync.code_in(path)) }
+            return
+        }
+        _ => {}
+    }
+    let .Some(secret) = p.secret else { return }
+    match wish {
+        .Code => p.draws(zonu.sync.code_of(secret))
+        .Save => if save(l, secret, today) is .Some(ok) { p.done(if ok { .Saved } else { .SaveFailed }) }
+        .Print => if zonu.sync.print_number(l, secret, today) { p.done(.Printed) }
+        .Copy => {
+            let ok = zonu.sync.Pair.copy(std.bytes.of_str(zonu.sync.format_number(secret)), []) == 1
+            if ok { d.clear_ns = now_ns + COPIED_NS }
+            p.done(if ok { .Copied } else { .CopyFailed })
+        }
+        _ => {}
+    }
+}
+
+/// What the camera has to say since the last turn. A new picture of it is fetched by `show`.
+priv fn Desk.look(mut d: Desk, mut p: zonu.sync_pane.Pane) -> bool needs { zonu.sync.Pair } {
+    let out = Vec.filled(zonu.sync.ROOM, 0u8)
+    let n = zonu.sync.Pair.scanned(mut out)
+    if n > 0 {
+        p.saw(.Code { text: zonu.sync.text_of(out, n) })
+        return true
+    }
+    let now: zonu.sync_pane.Camera = match n {
+        0 => .Starting
+        -1 => .Denied
+        -2 => .Missing
+        _ => .On
+    }
+    if p.camera == now { return false }
+    p.watch(now)
+    true
+}
+
+/// Puts the newest picture of the camera into the window with the settings, `w`. With `first` that is another window than
+/// before, and the pictures of the old one are gone with it.
+pub fn Desk.show(mut d: Desk, mut a: zonu.App, mut w: ui.Window, first: bool = false) -> bool needs { zonu.sync.Pair, ui.WindowHost } {
+    let .Some(p) = std.mem.replace(mut a.sync, .None) else { return false }
+    if first { p.picture = ui.ImageId.none() }
+    let news = false
+    if d.scanning {
+        news = zonu.sync.Pair.frame(mut d.frame) == 1
+        if news { p.picture = w.replace_image(p.picture, d.frame, FRAME.0, FRAME.1) }
+    } else if !p.picture.is_none() {
+        w.release_image(p.picture)
+        p.picture = ui.ImageId.none()
+    }
+    a.sync = .Some(move p)
+    news
+}
+
+/// Before Zonu quits: no number stays in the clipboard, and the camera goes off.
+pub fn Desk.close(mut d: Desk) needs { zonu.sync.Pair } {
+    if d.clear_ns != 0 { zonu.sync.Pair.uncopy() }
+    if d.scanning { zonu.sync.Pair.scan(0) }
+    d = Desk {}
+}
+
+fn picture(l: zonu.Lang) -> Option<str> needs { ui.desktop.Host } {
+    let what = ui.desktop.OpenFileOptions { prompt: .Some(l.sync_pick_button()), allowed_extensions: ["png", "jpg", "jpeg", "heic", "tif", "tiff", "pdf"] }
+    let found = ((try ui.desktop.open_files(what)).ok() ?? .None)?
+    if found.is_empty() { .None } else { .Some(found[0].clone()) }
+}
+
+/// What the file says: the number, when it was made, and what it is for.
+pub fn file_text(l: zonu.Lang, secret: [u8; 16], today: i64) -> str { "${l.sync_paper_title()}\n\n${zonu.sync.format_number(secret)}\n\n${l.sync_paper(zonu.sync.date_of(l, today))}\n" }
+
+/// Nothing if somebody cancelled.
+fn save(l: zonu.Lang, secret: [u8; 16], today: i64) -> Option<bool> needs { std.sys.Fs, ui.desktop.Host } {
+    let what = ui.desktop.SaveFileOptions { default_name: .Some("${l.sync_paper_title()}.txt"), allowed_extensions: ["txt"] }
+    match try ui.desktop.save_file(what) {
+        .Ok(.Some(path)) => .Some((try write_private(path, file_text(l, secret, today))).is_ok())
+        .Ok(.None) => .None
+        .Err(_) => .Some(false)
+    }
+}
+
+/// Only for this user, and on the drive before Zonu calls it saved: what depends on it can't be made again.
+fn write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateTrunc, 384)?
+    let wrote = try write_down(fd, text)
+    std.sys.Fs.close(move fd)?
+    wrote?
+}
+
+priv fn write_down(fd: std.os.Fd, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+    std.sys.Fs.sync(fd, .Stable)?
+}
