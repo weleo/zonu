@@ -1,0 +1,263 @@
+/// The connection for assistants, with real sockets, threads and files in a folder of its own.
+namespace zonu.assistant
+
+/// The usual folder for tests has a longer path than a socket may have.
+const NEAR: str = "/tmp"
+
+enum Job {
+    /// As the tool asks.
+    Ask { tool: str, arguments: str }
+    /// With another token than the one in the file.
+    With { token: str, tool: str }
+    /// These bytes after a length that may lie.
+    Raw { claims: u64, text: str }
+    /// Connects and says nothing until it is dropped.
+    Silent
+    /// Asks and doesn't wait for the answer.
+    Leave { token: str, tool: str, arguments: str }
+}
+
+fn raw(path: str, claims: u64, text: str, stays: bool) -> str needs { std.sys.Net, std.sys.Clock, std.os.Libc } {
+    let .Ok(fd) = move try std.os.unix_connect(std.path.join(path, SOCKET)) else { return "no socket" }
+    defer std.os.close_quiet(move fd)
+    let out = std.bytes.Bytes.with_capacity(text.len() + 4)
+    for shift in [24u64, 16, 8, 0] { out.push_byte((claims >> shift & 255).to_u8()) }
+    if claims > 0 { out.push_str(text) }
+    let from = 0u64
+    while from < out.len() && claims > 0 {
+        match try std.sys.Net.send_from(fd, out, from) {
+            .Ok(n) => from += n
+            .Err(_) => return "dropped"
+        }
+    }
+    if !stays { return "left" }
+    receive(fd, MOST_ANSWERED, std.sys.Clock.now() + 8_000_000_000) ?? "dropped"
+}
+
+fn client(path: str, which: u64, jobs: Vec<Job>, out: std.sync.Channel<(u64, Vec<str>)>) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.os.Libc } {
+    let said: Vec<str> = []
+    for job in jobs {
+        said.push(match job {
+            .Ask { tool, arguments } => match try zonu.cli.ask(path, tool, arguments) {
+                .Ok(a) => if a.fault is .Some(f) { f.code.name() } else { a.result.clone() }
+                .Err(f) => f.code.name()
+            }
+            .With { token, tool } => { let t = Call { token: token.clone(), tool: tool.clone(), arguments: "{}" }.write(); raw(path, t.len(), t, true) }
+            .Raw { claims, text } => raw(path, claims, text, true)
+            .Silent => raw(path, 0, "", true)
+            .Leave { token, tool, arguments } => { let t = Call { token: token.clone(), tool: tool.clone(), arguments: arguments.clone() }.write(); raw(path, t.len(), t, false) }
+        })
+    }
+    let _ = out.try_send((which, move said))
+}
+
+/// Runs the app's side as main.blood does, from start to end, until every client is done. What each of them got.
+fn serve(mut a: zonu.App, home: zonu.store.Home, path: str, clients: Vec<Vec<Job>>, ready: bool = true) -> Vec<Vec<str>>
+needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Net, std.os.Libc, std.sys.Clock, std.sys.Random, std.tasks.Tasks, zonu.previews.Lens } {
+    let r = ui.app.Runner.open_headless<zonu.host.Win, zonu.Msg>()
+    defer r.close()
+    let budget = zonu.link.Budget {}
+    let out = std.sync.Channel.new<(u64, Vec<str>)>(0)
+    defer std.sync.Channel.release(move out)
+    let got: Vec<Vec<str>> = [[] for _ in clients]
+    scope {
+        let posts = std.sync.Channel.new<Post>(0)
+        defer let_go(move posts)
+        let calls = std.sync.Channel.new<Call>(1)
+        defer std.sync.Channel.release(move calls)
+        let answers = std.sync.Channel.new<str>(1)
+        defer std.sync.Channel.release(move answers)
+        let porter = fork { work(posts, calls, answers) }
+        defer std.tasks.Task.join_ok(move porter)
+        let door = Door.new()
+        defer Door.close(move door, posts, answers, home.source())
+        door.begin(mut a, posts, home.source(), path)
+        let tasks = [fork { client(path, i, clients[i], out) } for i in 0..clients.len()]
+        let left = clients.len()
+        while left > 0 {
+            turn(mut r, mut a, home, mut budget, posts, calls, answers, mut door, path, ready)
+            if out.recv_timeout(1_000_000) is .Ok(x) { got[x.0] = x.1.clone(); left -= 1 }
+        }
+        // Somebody may have left without waiting for what they asked for.
+        for _ in 0..50 {
+            turn(mut r, mut a, home, mut budget, posts, calls, answers, mut door, path, ready)
+            let _ = out.recv_timeout(1_000_000)
+        }
+        for t in move tasks { std.tasks.Task.join_ok(move t) }
+    }
+    got
+}
+
+fn add(title: str) -> Job { .Ask { tool: "create_todo", arguments: "{\"title\":${std.json.encode(title)}}" } }
+
+fn reads() -> Job { .Ask { tool: "list_items", arguments: "{\"list\":\"inbox\"}" } }
+
+test "the switch is off by default, private, new each time, and never leads anywhere else" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("zonu-assistant")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let path = tmp.path()
+        let source = zonu.store.Source { path: path.clone() }
+        assert !load(source)?.enabled && !std.sys.Fs.exists("$path/$FILE")?
+        let first = save(source, true)?
+        assert first.enabled && first.token.len() == 32 && load(source)?.token == first.token
+        assert (std.sys.Fs.stat("$path/$FILE")?.mode & 511) == 384
+        let second = save(source, true)?
+        assert second.token != first.token && load(source)?.token == second.token
+        let off = save(source, false)?
+        assert !off.enabled && off.token.is_empty() && !load(source)?.enabled && std.sys.Fs.read_text("$path/$FILE")? == "off"
+        // Anything odd is a refusal, not an open door.
+        let dir = std.os.DirFd.open_dir(path)?
+        defer std.os.DirFd.close_quiet(move dir)
+        for text in ["on", "", "1234567890abcdef1234567890abcdeg", "1234567890abcdef1234567890abcdef\n"] {
+            std.sys.Fs.remove("$path/$FILE")?
+            zonu.nightly.write(dir, FILE, std.bytes.of_str(text), true)?
+            assert (try load(source)).is_err()
+        }
+        // One that others can read, one that leads elsewhere, and one with a second name.
+        std.sys.Fs.write_atomic("$path/$FILE", second.token)?
+        assert (std.sys.Fs.stat("$path/$FILE")?.mode & 63) != 0 && (try load(source)).is_err()
+        std.sys.Fs.remove("$path/$FILE")?
+        zonu.nightly.write(dir, "other", std.bytes.of_str(second.token), true)?
+        std.sys.Fs.symlink("$path/other", "$path/$FILE")?
+        assert (try load(source)).is_err() && (try save(source, true)).is_err() && std.sys.Fs.read_text("$path/other")? == second.token
+        std.sys.Fs.remove("$path/$FILE")?
+        std.os.link("$path/other", "$path/$FILE")?
+        assert (try load(source)).is_err()
+    }
+}
+
+test "nobody gets in while access is off, without the token or with an old one" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, std.tasks.PoolTasks, zonu.previews.Lens } {
+        let tmp = std.r#test.TempDir.new_in(NEAR, "zonu")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let path = tmp.path()
+        let home = zonu.store.Home.enter(.Stable, path)?
+        defer zonu.store.Home.leave(move home)
+        let a = zonu.App { book: zonu.Book.new() }
+        a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Secret", created: 0 })
+        let clean = std.json.encode(a.book)
+        let got = serve(mut a, home, path, [[reads(), .With { token: "", tool: "list_items" }]])
+        assert got[0] == ["off", "no socket"] && !std.sys.Fs.exists("$path/$SOCKET")?
+        // Switched on while it runs, then with every token but the right one.
+        a.assistant.ask(.Toggle)
+        let old = zonu.App { book: zonu.Book.new() }
+        old.assistant = save(home.source(), true)?
+        let before = old.assistant.token.clone()
+        let now = save(home.source(), true)?.token
+        let got = serve(mut a, home, path, [[
+            .With { token: "", tool: "list_items" }, .With { token: before, tool: "list_items" }, .With { token: now[..31].clone(), tool: "delete_item" }
+            .With { token: "0".repeat(32), tool: "list_items" }
+        ]])
+        for said in got[0] { assert said == Fault { code: .Unauthorized }.write() && !said.contains("Secret") }
+        assert std.json.encode(a.book) == clean && !std.sys.Fs.exists("$path/zonu.json")?
+    }
+}
+
+test "the socket is for this user alone, a dead one is replaced and a file in its place stays" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, std.tasks.PoolTasks, zonu.previews.Lens } {
+        let tmp = std.r#test.TempDir.new_in(NEAR, "zonu")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let path = tmp.path()
+        let source = zonu.store.Source { path: path.clone() }
+        // Closed, but still there.
+        std.os.close_quiet(listen(source, path)?)
+        assert (std.sys.Fs.stat("$path/$SOCKET")?.mode & 511) == 384
+        save(source, true)?
+        let home = zonu.store.Home.enter(.Stable, path)?
+        defer zonu.store.Home.leave(move home)
+        let a = zonu.App { book: zonu.Book.new() }
+        let got = serve(mut a, home, path, [[add("After a crash")]])
+        assert got[0][0].contains("After a crash") && a.book.todos.len() == 1 && !std.sys.Fs.exists("$path/$SOCKET")?
+        // Something of somebody else's.
+        std.sys.Fs.write_atomic("$path/$SOCKET", "mine")?
+        let got = serve(mut a, home, path, [[reads()]])
+        assert got[0] == ["not_running"] && a.assistant.trouble is .Socket && !a.assistant.enabled
+        assert std.sys.Fs.read_text("$path/$SOCKET")? == "mine"
+        // The system has no room for such a path.
+        let deep = "$path/${"d".repeat(100)}"
+        std.sys.Fs.make_dir_all(deep)?
+        save(zonu.store.Source { path: deep.clone() }, true)?
+        let far = zonu.store.Home.enter(.Stable, deep)?
+        defer zonu.store.Home.leave(move far)
+        assert serve(mut a, far, deep, [[reads()]])[0] == ["not_running"] && a.assistant.trouble is .TooLong
+    }
+}
+
+test "whatever arrives, the next one is still answered and nothing has changed" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, std.tasks.PoolTasks, zonu.previews.Lens } {
+        let tmp = std.r#test.TempDir.new_in(NEAR, "zonu")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let path = tmp.path()
+        let token = save(zonu.store.Source { path: path.clone() }, true)?.token
+        let home = zonu.store.Home.enter(.Stable, path)?
+        defer zonu.store.Home.leave(move home)
+        let a = zonu.App { book: zonu.Book.new() }
+        let invalid = bad("").write()
+        let nested = "{\"v\":1,\"token\":\"$token\",\"tool\":\"create_todo\",\"arguments\":{\"title\":${"[".repeat(5000)}${"]".repeat(5000)}}}"
+        let twice = "{\"v\":1,\"token\":\"$token\",\"tool\":\"create_todo\",\"tool\":\"delete_item\",\"arguments\":{}}"
+        let got = serve(mut a, home, path, [[
+            .Raw { claims: 4, text: "null" }, .Raw { claims: 3, text: "{]x" }, .Raw { claims: nested.len(), text: nested }, .Raw { claims: twice.len(), text: twice }
+            // More than is allowed, or more than comes.
+            .Raw { claims: 4_294_967_295, text: "x" }, .Raw { claims: MOST_ASKED + 1, text: "x" }, .Raw { claims: 100, text: "{" }, .Silent
+            .Ask { tool: "run_script", arguments: "{}" }, .Ask { tool: "create_todo", arguments: "{\"title\":\"a\",\"title\":\"b\"}" }
+            .Ask { tool: "create_todo", arguments: "{\"title\":\"${"x".repeat(MOST_ASKED)}\"}" }
+            reads()
+        ]])
+        for i in 0..4 { assert got[0][i] == invalid }
+        for i in 4..8 { assert got[0][i] == "dropped" }
+        assert got[0][8..11] == ["unknown_tool", "invalid", "too_long"] && got[0][11].contains("\"total\":0")
+        assert a.book.todos.is_empty() && !std.sys.Fs.exists("$path/zonu.json")?
+    }
+}
+
+test "several at once lose and double nothing, also when one doesn't wait and the app starts anew" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, std.tasks.PoolTasks, zonu.previews.Lens } {
+        let tmp = std.r#test.TempDir.new_in(NEAR, "zonu")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let path = tmp.path()
+        let token = save(zonu.store.Source { path: path.clone() }, true)?.token
+        let home = zonu.store.Home.enter(.Stable, path)?
+        defer zonu.store.Home.leave(move home)
+        let a = zonu.App { book: zonu.Book.new() }
+        let four = [[add("$c-$n") for n in 0..15] for c in 0..4]
+        four.push([.Leave { token: token.clone(), tool: "create_todo", arguments: "{\"title\":\"left\"}" }])
+        let got = serve(mut a, home, path, four)
+        for c in 0..4 { for n in 0..15 { assert got[c][n].contains("\"title\":\"$c-$n\"") } }
+        let titles = [t.title.clone() for t in a.book.todos]
+        titles.sort()
+        let count = titles.len()
+        titles.dedup()
+        assert count == 61 && titles.len() == 61 && titles.contains("left")
+        let saved = std.sys.Fs.read_text("$path/zonu.json")?
+        assert zonu.store.parse(saved) == .Some(a.book.clone()) && !saved.contains(token)
+        // The same token still opens the door after a restart, without anybody connecting again by hand.
+        let b = zonu.App { book: zonu.store.parse(saved) ?? zonu.Book.new() }
+        assert serve(mut b, home, path, [[reads()]])[0][0].contains("\"total\":61")
+    }
+}
+
+test "what is being typed and what can't be saved stop a change, and too many wait" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, std.tasks.PoolTasks, zonu.previews.Lens } {
+        let tmp = std.r#test.TempDir.new_in(NEAR, "zonu")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let path = tmp.path()
+        save(zonu.store.Source { path: path.clone() }, true)?
+        let home = zonu.store.Home.enter(.Stable, path)?
+        defer zonu.store.Home.leave(move home)
+        let a = zonu.App { book: zonu.Book.new() }
+        a.draft = "Half a thou"
+        a.dirty = true
+        assert serve(mut a, home, path, [[add("Over it"), reads()]])[0][0] == "busy" && a.draft == "Half a thou" && a.book.todos.is_empty()
+        a.draft = ""
+        a.dirty = false
+        // While a backup is restored or the app closes.
+        assert serve(mut a, home, path, [[reads()]], false)[0] == ["busy"]
+        std.sys.Fs.make_dir_all("$path/zonu.json")?
+        assert serve(mut a, home, path, [[add("Lost")]])[0] == ["save_failed"] && a.book.todos.is_empty()
+        std.sys.Fs.remove_tree("$path/zonu.json")?
+        let items = std.text.join(["{\"type\":\"to-do\",\"attributes\":{\"title\":\"$i\"}}" for i in 0..250], ",")
+        let got = serve(mut a, home, path, [[.Ask { tool: "batch_json", arguments: "{\"items\":[$items]}" }, add("One more"), reads()]])
+        assert got[0][1] == "limit" && a.book.todos.len() == 250 && got[0][2].contains("\"total\":250")
+    }
+}
