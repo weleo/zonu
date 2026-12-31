@@ -1,0 +1,509 @@
+namespace zonu.card_tests
+
+const TODAY: i64 = 16779
+const NOW: i64 = 16779 * 1440 + 581
+
+fn tell(mut a: zonu.App, move msg: zonu.Msg) {
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    a.update(move msg, mut cmds)
+}
+
+fn act(mut a: zonu.App, move what: zonu.card.Act) { tell(mut a, .Card { act: move what }) }
+
+/// Work is list 2 with the headings Now and Then, Home is list 3 in the folder House. New to-dos go to the end.
+fn start() -> zonu.App {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let work = b.add_list("Work")
+    let home = b.add_list("Home")
+    let house = b.add_folder("House")
+    b.place(home, zonu.Slot { folder: house })
+    for title in ["Now", "Then"] {
+        let id = b.fresh_id()
+        b.headings.push(zonu.Heading { id, list: work, title: title.clone() })
+    }
+    zonu.App { book: move b, today: TODAY, minute: NOW }
+}
+
+fn put(mut a: zonu.App, title: str, list: u64, move t: zonu.Todo) -> u64 { a.book.add(zonu.Todo { title: title.clone(), list, created: NOW, ..move t }) }
+
+fn bare() -> zonu.Todo { zonu.Todo { id: 0, list: 0, title: "" } }
+
+fn titles(a: zonu.App) -> str { std.text.join([t.title.clone() for t in a.book.todos], " ") }
+
+fn at(a: zonu.App, id: u64) -> view zonu.Todo { a.book.todos[a.book.todo_ix(id) ?? 999] }
+
+/// Types over the whole title, or erases it.
+fn write(mut a: zonu.App, text: str) {
+    tell(mut a, .Title { act: .Change { change: zonu.title.Change { op: if text.is_empty() { .Backspace } else { .Type }, anchor: 0, caret: a.title.field.value.len(), text: text.clone() } } })
+}
+
+fn insert(mut a: zonu.App, id: u64, below: bool) -> u64 {
+    act(mut a, .Insert { at: .Row { id, below } })
+    a.open
+}
+
+// ---- What is kept and what is dropped ----
+
+test "a new to-do with nothing in it never gets into the book" {
+    let a = start()
+    let one = put(mut a, "one", 2, bare())
+    put(mut a, "two", 2, bare())
+    for place in [zonu.Place.List { id: 2 }, .Today, .Anytime, .Someday, .Starred, .Upcoming, .Area { id: 4 }] {
+        tell(mut a, .Go { to: place })
+        let was = a.book.clone()
+        a.dirty = false
+        act(mut a, .Insert { at: .Page })
+        assert a.open != 0 && a.book.todo_ix(a.open).is_none()
+        assert a.card.fresh is .Some(f) && f.out && f.todo.id == a.open
+        assert a.book == was
+        // Neither does looking around in it, or taking away what it got from its place.
+        tell(mut a, .Title { act: .Focus { on: true } })
+        tell(mut a, .Tick)
+        tell(mut a, .Panel { to: .Due })
+        assert a.book == was && !a.dirty
+        act(mut a, .Commit)
+        assert a.open == 0 && a.book == was && !a.dirty
+        assert a.card.fresh is .None
+    }
+    // The hidden list for to-dos with no project was only needed for as long.
+    assert a.book.loose_id(0).is_none()
+    tell(mut a, .Go { to: .List { id: 2 } })
+    tell(mut a, .Pick { id: one, how: .One })
+    act(mut a, .Below)
+    act(mut a, .Commit)
+    assert a.picked == [one] && a.cursor == one
+}
+
+test "the first letter saves it, and the last nonempty title survives blur and close" {
+    let a = start()
+    put(mut a, "one", 2, bare())
+    tell(mut a, .Go { to: .Today })
+    let was = a.book.clone()
+    act(mut a, .Insert { at: .Page })
+    let id = a.open
+    a.dirty = false
+    write(mut a, "x")
+    assert a.dirty && titles(a) == "one x"
+    let loose = a.book.loose_id(0) ?? 0
+    assert loose != 0 && at(a, id).list == loose
+    assert at(a, id).when == .Some(.Day { day: TODAY })
+    a.dirty = false
+    write(mut a, "")
+    tell(mut a, .Title { act: .Focus { on: false } })
+    assert !a.dirty && titles(a) == "one x" && a.title.field.value == "x"
+    write(mut a, "milk")
+    assert titles(a) == "one milk"
+    act(mut a, .Commit)
+    tell(mut a, .Open { id })
+    tell(mut a, .Title { act: .Place { anchor: 0, caret: 4, late: false } })
+    tell(mut a, .Title { act: .Composing { text: " " } })
+    act(mut a, .Commit)
+    assert !a.has_draft() && titles(a) == "one milk" && a.book != was
+}
+
+test "anything a person puts into a new to-do keeps it, even without a title" {
+    let put_in: Vec<zonu.Msg> = [
+        .Note { act: .Type { text: "words" } }
+        .CommentDraft { text: "half a thought" }
+        .Repeat { repeat: .Some(zonu.Repeat { every: .Day }) }
+        .Remind { at: .Some(NOW + 60) }
+    ]
+    for msg in put_in {
+        let a = start()
+        tell(mut a, .Go { to: .List { id: 2 } })
+        act(mut a, .Insert { at: .Page })
+        let id = a.open
+        tell(mut a, msg.clone())
+        act(mut a, .Commit)
+        assert a.book.todos.len() == 1 && at(a, id).title.is_empty() && at(a, id).comments.is_empty()
+    }
+    for k in 0..4 {
+        let a = start()
+        tell(mut a, .Go { to: .List { id: 2 } })
+        act(mut a, .Insert { at: .Page })
+        let id = a.open
+        match k {
+            0 => tell(mut a, .Star { id })
+            1 => tell(mut a, .Due { id, day: .Some(TODAY + 3) })
+            2 => { tell(mut a, .StepDraft { text: "a step" }); tell(mut a, .StepAdd) }
+            _ => tell(mut a, .Done { id })
+        }
+        tell(mut a, .Go { to: .Today })
+        assert a.book.todos.len() == 1 && a.book.todos[0].id == id
+    }
+}
+
+test "a star or a date that came with the place doesn't keep it" {
+    let was = zonu.Todo { starred: true, when: .Some(.Someday), tags: [7], ..bare() }
+    assert !zonu.card.is_touched(was, was)
+    assert !zonu.card.is_touched(zonu.Todo { when: .None, starred: false, tags: [], ..was.clone() }, was)
+    assert !zonu.card.is_touched(zonu.Todo { list: 9, title: "  ", ..was.clone() }, was)
+    assert zonu.card.is_touched(zonu.Todo { when: .Some(.Anytime), ..was.clone() }, was)
+    assert zonu.card.is_touched(zonu.Todo { tags: [7, 8], ..was.clone() }, was)
+}
+
+test "a comment alone adds the row to the saved book, and erasing it removes it" {
+    let a = start()
+    tell(mut a, .Go { to: .List { id: 2 } })
+    act(mut a, .Insert { at: .Page })
+    tell(mut a, .CommentDraft { text: "idea" })
+    assert a.book.todos.len() == 1 && a.dirty
+    a.dirty = false
+    tell(mut a, .CommentDraft { text: "" })
+    assert a.book.todos.is_empty() && a.dirty
+}
+
+test "a comment that wasn't sent waits with its to-do" {
+    let a = start()
+    let one = put(mut a, "one", 2, bare())
+    let two = put(mut a, "two", 2, bare())
+    tell(mut a, .Go { to: .List { id: 2 } })
+    tell(mut a, .Open { id: one })
+    tell(mut a, .CommentDraft { text: "for one" })
+    tell(mut a, .Open { id: two })
+    assert a.comment_draft.is_empty()
+    act(mut a, .Commit)
+    assert at(a, one).comments.is_empty() && at(a, two).comments.is_empty()
+    tell(mut a, .Open { id: one })
+    assert a.comment_draft == "for one"
+    tell(mut a, .CommentAdd)
+    act(mut a, .Commit)
+    tell(mut a, .Open { id: one })
+    assert a.comment_draft.is_empty() && at(a, one).comments.len() == 1
+}
+
+// ---- Edits stay with their to-do ----
+
+test "edits never reach another row after a sort, a move or a deletion" {
+    let a = start()
+    let c = put(mut a, "c", 2, bare())
+    let b = put(mut a, "b", 2, bare())
+    let d = put(mut a, "d", 2, bare())
+    tell(mut a, .Go { to: .List { id: 2 } })
+    tell(mut a, .Open { id: b })
+    tell(mut a, .Sort { by: .Name })
+    write(mut a, "b2")
+    assert titles(a) == "b2 c d"
+    tell(mut a, .Move { id: b, list: 3 })
+    write(mut a, "b3")
+    tell(mut a, .Note { act: .Type { text: "note" } })
+    assert at(a, b).title == "b3" && at(a, b).note == "note" && at(a, b).list == 3
+    assert at(a, c).title == "c" && at(a, c).note.is_empty() && at(a, d).title == "d"
+    tell(mut a, .Delete { id: b })
+    assert a.open == 0
+    write(mut a, "back")
+    tell(mut a, .Note { act: .Type { text: "back" } })
+    act(mut a, .Commit)
+    assert titles(a) == "c d" && at(a, c).note.is_empty()
+}
+
+test "discarding a draft makes no undo record and a late file cannot reach its successor" {
+    let a = start()
+    let was = a.book.clone()
+    tell(mut a, .Go { to: .Today })
+    act(mut a, .Insert { at: .Page })
+    let id = a.open
+    tell(mut a, .StepNext { id: 0 })
+    assert a.book == was
+    tell(mut a, .Act { what: .Delete })
+    assert a.open == 0 && !a.can_undo() && !a.dirty && a.book == was
+    act(mut a, .Insert { at: .Page })
+    write(mut a, "new")
+    tell(mut a, .File { act: .Add { todo: id, paths: ["/old.pdf"] } })
+    assert a.book.todos.len() == 1 && a.book.todos[0].files.is_empty()
+    assert a.book.next_id > a.open && a.book.next_id > a.book.todos[0].list
+}
+
+test "undoing a deletion shows the to-do again in a list that came with an empty draft" {
+    let a = start()
+    tell(mut a, .Go { to: .Today })
+    act(mut a, .Insert { at: .Page })
+    assert a.book.loose_id(0).is_none()
+    a.draft = "Milk"
+    tell(mut a, .Add)
+    let .Some(i) = a.book.todos.find_index({ t => t.title == "Milk" }) else { assert false; return }
+    let milk = a.book.todos[i].id
+    tell(mut a, .Delete { id: milk })
+    act(mut a, .Commit)
+    tell(mut a, .Undo)
+    assert a.book.todo_ix(milk).is_some() && a.book.list_ix(at(a, milk).list).is_some()
+    assert a.sections().any({ s => s.ids.contains(milk) })
+}
+
+test "moving an existing to-do into a draft's list reserves the list number" {
+    let a = start()
+    let id = put(mut a, "Milk", 2, bare())
+    tell(mut a, .Go { to: .Today })
+    act(mut a, .Insert { at: .Page })
+    tell(mut a, .Move { id, list: 0 })
+    let list = a.book.loose_id(0) ?? 0
+    assert list != 0 && at(a, id).list == list && a.book.next_id > list
+    act(mut a, .Commit)
+    assert a.book.next_id > list
+}
+
+test "closing an empty draft leaves a replacement book's lists alone" {
+    let a = start()
+    tell(mut a, .Go { to: .Today })
+    act(mut a, .Insert { at: .Page })
+    a.draft = "Milk"
+    tell(mut a, .Add)
+    tell(mut a, .Move { id: a.book.todos[0].id, list: 2 })
+    let b = a.book.clone()
+    b.lists.retain { l => l.loose.is_none() }
+    a.book = b.clone()
+    act(mut a, .Commit)
+    assert a.book == b
+}
+
+test "a restored project can have the same number as a draft's temporary list" {
+    let a = start()
+    tell(mut a, .Go { to: .Today })
+    act(mut a, .Insert { at: .Page })
+    let .Some(f) = a.card.fresh else { assert false; return }
+    let list = f.made
+    // Quick Add advances the saved counter without using the temporary list.
+    tell(mut a, .Bar { act: .Text { text: "Other" } })
+    tell(mut a, .Bar { act: .Enter })
+    assert a.book.next_id > list && a.open != 0
+    tell(mut a, .StepFocus { id: 0 })
+    let b = a.book.clone()
+    b.lists.push(zonu.List { id: list, name: "Different project" })
+    a.book = b.clone()
+    act(mut a, .Commit)
+    assert a.book == b && !a.has_draft()
+}
+
+test "undo still shows a to-do when a replacement book dropped its empty list" {
+    for deleting in [true, false] {
+        for close_first in [true, false] {
+            let a = start()
+            tell(mut a, .Go { to: .Today })
+            act(mut a, .Insert { at: .Page })
+            a.draft = "Milk"
+            tell(mut a, .Add)
+            let id = a.book.todos[0].id
+            if deleting { tell(mut a, .Delete { id }) }
+            else { tell(mut a, .Move { id, list: zonu.INBOX }) }
+            let b = a.book.clone()
+            b.lists.retain { l => l.loose.is_none() }
+            a.book = move b
+            if close_first { act(mut a, .Commit) }
+            tell(mut a, .Undo)
+            if !close_first { act(mut a, .Commit) }
+            assert a.sections().any({ s => s.ids.contains(id) })
+        }
+    }
+}
+
+test "a deleted new to-do doesn't come back, empty or not" {
+    let a = start()
+    let one = put(mut a, "one", 2, bare())
+    tell(mut a, .Go { to: .List { id: 2 } })
+    let id = insert(mut a, one, true)
+    tell(mut a, .Delete { id })
+    tell(mut a, .Undo)
+    tell(mut a, .Tick)
+    assert titles(a) == "one" && a.open == 0 && a.card.fresh is .None
+    let id = insert(mut a, one, true)
+    write(mut a, "two")
+    // Taken away behind the back of the card, as a link or another device does.
+    a.book.todos.retain { t => t.id != id }
+    write(mut a, "three")
+    tell(mut a, .Tick)
+    assert titles(a) == "one" && a.open == 0
+}
+
+test "a new to-do finds its place when the rows around it change" {
+    let a = start()
+    let one = put(mut a, "one", 2, bare())
+    let two = put(mut a, "two", 2, bare())
+    put(mut a, "three", 2, bare())
+    tell(mut a, .Go { to: .List { id: 2 } })
+    let id = insert(mut a, two, true)
+    a.book.move_all_before([two], one)
+    write(mut a, "new")
+    assert titles(a) == "two new one three"
+    act(mut a, .Commit)
+    let _ = insert(mut a, id, true)
+    a.book.todos.retain { t => t.id != id }
+    write(mut a, "newer")
+    assert titles(a) == "two one newer three"
+    act(mut a, .Commit)
+    // Its list went away in the meantime.
+    let _ = insert(mut a, two, true)
+    let last = a.open
+    a.book.todos.retain { t => t.list != 2 }
+    a.book.lists.retain { l => l.id != 2 }
+    write(mut a, "safe")
+    assert titles(a) == "safe" && at(a, last).list == zonu.INBOX
+}
+
+test "a new to-do is given up when another book is opened" {
+    let a = start()
+    tell(mut a, .Go { to: .List { id: 2 } })
+    act(mut a, .Insert { at: .Page })
+    let id = a.open
+    a.book.add(zonu.Todo { title: "other", ..bare() })
+    a.book.todos[0].id = id
+    write(mut a, "mine")
+    assert titles(a) == "other" && a.open == 0
+    act(mut a, .Insert { at: .Page })
+    a.book = zonu.Book.new()
+    write(mut a, "mine")
+    assert a.book.todos.is_empty() && a.open == 0
+}
+
+// ---- Where a new one goes ----
+
+test "in a project it goes between its neighbours, under the same heading, and hidden ones stay where they are" {
+    let a = start()
+    let one = put(mut a, "one", 2, zonu.Todo { heading: .Some(5), due: .Some(TODAY + 1), starred: true, tags: [9], ..bare() })
+    put(mut a, "done", 2, zonu.Todo { heading: .Some(5), done_at: .Some(NOW), ..bare() })
+    put(mut a, "elsewhere", 3, bare())
+    let two = put(mut a, "two", 2, zonu.Todo { heading: .Some(77), ..bare() })
+    tell(mut a, .Go { to: .List { id: 2 } })
+    let x = insert(mut a, one, true)
+    write(mut a, "x")
+    let y = insert(mut a, two, false)
+    write(mut a, "y")
+    act(mut a, .Commit)
+    assert titles(a) == "one x done elsewhere y two"
+    let t = at(a, x)
+    assert t.list == 2 && t.heading == .Some(5) && t.due.is_none() && t.when.is_none() && !t.starred && t.tags.is_empty()
+    // A heading that isn't there isn't taken over.
+    assert at(a, y).heading.is_none()
+}
+
+test "Space goes under the last picked row, or to the end when only completed ones are picked" {
+    let a = start()
+    let one = put(mut a, "one", 2, bare())
+    let done = put(mut a, "done", 2, zonu.Todo { done_at: .Some(NOW), ..bare() })
+    let two = put(mut a, "two", 2, bare())
+    put(mut a, "three", 2, bare())
+    tell(mut a, .Go { to: .List { id: 2 } })
+    tell(mut a, .Pick { id: two, how: .One })
+    tell(mut a, .Pick { id: one, how: .Toggle })
+    act(mut a, .Below)
+    write(mut a, "x")
+    act(mut a, .Commit)
+    assert titles(a) == "one done two x three"
+    tell(mut a, .ShowDone)
+    tell(mut a, .Pick { id: done, how: .One })
+    act(mut a, .Below)
+    write(mut a, "y")
+    assert titles(a) == "one done two x three y"
+}
+
+/// A new to-do under `id` in `place`.
+fn made(mut a: zonu.App, place: zonu.Place, id: u64) -> zonu.Todo {
+    tell(mut a, .Go { to: place })
+    let x = insert(mut a, id, true)
+    write(mut a, "x")
+    act(mut a, .Commit)
+    let k = a.book.todo_ix(x) ?? 999
+    // Right behind the one it was put under.
+    assert a.book.todos[k - 1].id == id
+    assert a.book.todos[k].due.is_none() && a.book.todos[k].heading.is_none()
+    a.book.todos[k].clone()
+}
+
+test "each page gives a new to-do what belongs there" {
+    let a = start()
+    let inbox = put(mut a, "inbox", zonu.INBOX, zonu.Todo { due: .Some(TODAY), starred: true, ..bare() })
+    let work = put(mut a, "work", 2, zonu.Todo { heading: .Some(5), starred: true, when: .Some(.Day { day: TODAY - 2, evening: true }), ..bare() })
+    let late = put(mut a, "late", 3, zonu.Todo { when: .Some(.Day { day: TODAY, evening: true }), due: .Some(TODAY + 9), ..bare() })
+    let some = put(mut a, "some", 2, zonu.Todo { when: .Some(.Someday), ..bare() })
+    let next = put(mut a, "next", 2, zonu.Todo { when: .Some(.Day { day: TODAY + 30 }), due: .Some(TODAY + 4), ..bare() })
+    let t = made(mut a, .Today, work)
+    assert t.list == 2 && t.when == .Some(.Day { day: TODAY, evening: false }) && !t.starred
+    let t = made(mut a, .Today, late)
+    assert t.list == 3 && t.when == .Some(.Day { day: TODAY, evening: true })
+    // What starts isn't in the Inbox.
+    let t = made(mut a, .Today, inbox)
+    let loose = a.book.loose_id(0) ?? 0
+    assert loose != 0 && t.list == loose && t.when == .Some(.Day { day: TODAY })
+    let t = made(mut a, .Anytime, work)
+    assert t.list == 2 && t.when == .Some(.Anytime)
+    let t = made(mut a, .Someday, some)
+    assert t.list == 2 && t.when == .Some(.Someday)
+    let t = made(mut a, .Starred, inbox)
+    assert t.list == zonu.INBOX && t.starred && t.when.is_none()
+    // The day it stands under, which is the deadline here, becomes the start.
+    let t = made(mut a, .Upcoming, next)
+    assert t.list == loose && t.when == .Some(.Day { day: TODAY + 4 })
+    let tomorrow = put(mut a, "tomorrow", 3, zonu.Todo { due: .Some(TODAY + 1), ..bare() })
+    let t = made(mut a, .Tomorrow, tomorrow)
+    assert t.list == loose && t.when == .Some(.Day { day: TODAY + 1 })
+    let t = made(mut a, .Area { id: 4 }, late)
+    assert a.book.loose_id(4) == .Some(t.list) && t.when.is_none()
+    let t = made(mut a, .List { id: zonu.INBOX }, inbox)
+    assert t.list == zonu.INBOX && t.when.is_none() && !t.starred
+}
+
+test "in the sidebar it goes to that place, and nowhere else is anything made" {
+    let a = start()
+    let one = put(mut a, "one", 2, bare())
+    let gone = put(mut a, "gone", 2, zonu.Todo { done_at: .Some(NOW), ..bare() })
+    tell(mut a, .Go { to: .List { id: 2 } })
+    act(mut a, .Insert { at: .Place { to: .List { id: 3 } } })
+    write(mut a, "x")
+    tell(mut a, .Go { to: .Area { id: 4 } })
+    act(mut a, .Insert { at: .Page })
+    write(mut a, "y")
+    act(mut a, .Insert { at: .Place { to: .List { id: zonu.INBOX } } })
+    write(mut a, "z")
+    act(mut a, .Commit)
+    let lists = [t.list for t in a.book.todos if t.title == "x" || t.title == "z"]
+    assert lists == [3, zonu.INBOX]
+    let area = a.book.loose_id(4) ?? 0
+    assert a.book.todos.any({ t => t.title == "y" && t.list == area })
+    // The card that is open stays open when a drag ends nowhere.
+    tell(mut a, .Go { to: .List { id: 2 } })
+    tell(mut a, .Open { id: one })
+    let was = a.book.clone()
+    let none: Vec<zonu.card.Target> = [.Place { to: .Area { id: 4 } }, .Row { id: gone, below: true }, .Row { id: 999, below: true }, .Place { to: .Logbook }, .Place { to: .Trash }, .Place { to: .Repeating }, .Place { to: .List { id: 999 } }]
+    for at in none {
+        act(mut a, .Insert { at })
+        assert a.open == one && a.book == was
+    }
+    for place in [zonu.Place.Logbook, .Trash, .Repeating] {
+        tell(mut a, .Go { to: place })
+        act(mut a, .Below)
+        assert a.open == 0 && a.book == was
+    }
+    tell(mut a, .Go { to: .List { id: 2 } })
+    tell(mut a, .Search { text: "one" })
+    act(mut a, .Insert { at: .Row { id: one, below: true } })
+    assert a.open == 0 && a.book == was
+}
+
+test "closing goes back to the row, or to the nearest one that is left" {
+    let a = start()
+    let one = put(mut a, "one", 2, bare())
+    let two = put(mut a, "two", 2, bare())
+    let three = put(mut a, "three", 2, bare())
+    tell(mut a, .Go { to: .List { id: 2 } })
+    tell(mut a, .Open { id: two })
+    act(mut a, .Commit)
+    assert a.open == 0 && a.picked == [two] && a.reveal_row == two
+    tell(mut a, .Open { id: two })
+    tell(mut a, .Done { id: two })
+    tell(mut a, .Settle { id: two })
+    act(mut a, .Commit)
+    assert a.picked == [three]
+    tell(mut a, .Open { id: three })
+    tell(mut a, .Move { id: three, list: 3 })
+    act(mut a, .Commit)
+    assert a.picked == [one]
+}
+
+test "insert below the last selection in ten thousand rows" {
+    let a = start()
+    for _ in 0..10_000 { put(mut a, "row", zonu.INBOX, bare()) }
+    a.picked = [a.book.todos[9998].id, a.book.todos[1].id]
+    act(mut a, .Below)
+    write(mut a, "new")
+    assert a.book.todos[9999].title == "new" && a.book.todos.len() == 10_001
+}
