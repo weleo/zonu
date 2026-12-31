@@ -1,0 +1,231 @@
+namespace zonu.logbook_tests
+
+const TODAY: i64 = 16779
+const NOW: i64 = TODAY * 1440 + 581
+
+fn tell(mut a: zonu.App, move msg: zonu.Msg) { zonu.app_tests.tell(mut a, move msg) }
+
+fn ix(b: zonu.Book, title: str) -> u64 { b.todos.find_index({ t => t.title == title }) ?? 999 }
+fn state(b: zonu.Book, title: str) -> zonu.State { b.todos[ix(b, title)].state() }
+
+fn start(words: str) -> zonu.App {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    for w in words.split(" ") { b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: w.clone(), created: NOW - 9 }) }
+    zonu.App { book: move b, today: TODAY, minute: NOW }
+}
+
+test "canceling keeps the minute of what was completed, and opens what is all canceled again" {
+    let a = start("a b c")
+    let (x, y) = (a.book.todos[0].id, a.book.todos[1].id)
+    let _ = a.book.set_done([x], true, TODAY, NOW - 100)
+    a.book.todos[1].fresh = .Some(.Yes)
+    zonu.undo_tests.there_and_back(mut a.book) { mut b => b.cancel([x, y], TODAY, NOW) }
+    let was = a.book.clone()
+    let _ = a.book.cancel([x, y], TODAY, NOW)
+    assert state(a.book, "a") == .Canceled { at: NOW - 100 } && state(a.book, "b") == .Canceled { at: NOW } && state(a.book, "c") is .Open
+    assert a.book.todos[1].fresh.is_none()
+    a.book = move was
+
+    tell(mut a, .Pick { id: y, how: .One })
+    tell(mut a, .Log { act: .Cancel })
+    assert state(a.book, "b") == .Canceled { at: NOW } && !a.rings.contains(.Done)
+    // ⌘K opens a canceled one again as well, and the box doesn't complete it.
+    tell(mut a, .Done { id: y })
+    assert state(a.book, "b") is .Open
+    tell(mut a, .Log { act: .CancelOne { id: y } })
+    tell(mut a, .Log { act: .CancelOne { id: y } })
+    assert state(a.book, "b") is .Open
+}
+
+test "either way of finishing makes one next to-do, and changing the way makes none" {
+    let a = start("water")
+    let id = a.book.todos[0].id
+    a.book.todos[0].due = .Some(TODAY)
+    a.book.todos[0].repeat = .Some(zonu.Repeat { every: .Day })
+    zonu.undo_tests.there_and_back(mut a.book) { mut b => { let _ = b.cancel([id], TODAY, NOW); assert b.todos.len() == 2 } }
+    let _ = a.book.set_done([id], true, TODAY, NOW)
+    let _ = a.book.cancel([id], TODAY, NOW + 5)
+    assert a.book.todos.len() == 2 && a.book.todos[a.book.todo_ix(id) ?? 0].state() == .Canceled { at: NOW }
+    // Reopening takes the untouched one away, and keeps one that was changed.
+    let kept = a.book.clone()
+    let _ = a.book.set_done([id], false, TODAY, NOW)
+    assert a.book.todos.len() == 1 && a.book.todos[0].repeat.is_some()
+    let next = kept.todos[kept.todo_ix(id) ?? 0].next
+    kept.todos[kept.todo_ix(next) ?? 0].note = "mine"
+    let _ = kept.set_done([id], false, TODAY, NOW)
+    assert kept.todos.len() == 2 && [t.id for t in kept.todos if t.repeat.is_some()].len() == 1
+}
+
+test "a canceled subtask is done as well, and opens as a whole" {
+    let a = start("a")
+    let id = a.book.todos[0].id
+    a.book.todos[0].steps.push(zonu.Step { id: 90, title: "s" })
+    tell(mut a, .Open { id })
+    tell(mut a, .Log { act: .CancelStep { id: 90 } })
+    assert a.book.todos[0].steps[0].done && a.book.todos[0].steps[0].canceled.is_some()
+    tell(mut a, .StepDone { id: 90 })
+    assert !a.book.todos[0].steps[0].done && a.book.todos[0].steps[0].canceled.is_none()
+}
+
+fn choose(mut a: zonu.App, item: zonu.menu.Item) { for m in move zonu.menu.msgs(a, item) { tell(mut a, move m) } }
+
+test "Complete and Cancel are about the subtasks that are selected or typed in, and never about a blank one's to-do" {
+    let a = start("a")
+    let id = a.book.todos[0].id
+    for n in 90..93u64 { a.book.todos[0].steps.push(zonu.Step { id: n, title: "s" }) }
+    a.book.next_id = 100
+    tell(mut a, .Open { id })
+    tell(mut a, .StepFocus { id: 90, grip: .Some(.One) })
+    tell(mut a, .StepFocus { id: 91, grip: .Some(.Toggle) })
+    choose(mut a, .Complete)
+    assert [s.done for s in a.book.todos[0].steps] == [true, true, false]
+    choose(mut a, .Cancel)
+    assert [s.canceled.is_some() for s in a.book.todos[0].steps] == [true, true, false]
+    choose(mut a, .Cancel)
+    assert !a.book.todos[0].steps.any({ s => s.done || s.canceled.is_some() })
+    tell(mut a, .StepFocus { id: 92 })
+    choose(mut a, .Complete)
+    assert [s.done for s in a.book.todos[0].steps] == [false, false, true]
+    tell(mut a, .StepFocus { id: 0 })
+    choose(mut a, .Complete)
+    choose(mut a, .Cancel)
+    assert [s.done for s in a.book.todos[0].steps] == [false, false, true] && !a.book.todos[0].is_done()
+    tell(mut a, .StepFocus { id: 0, on: false })
+    choose(mut a, .Complete)
+    assert a.book.todos[0].is_done()
+}
+
+// ---- Going to the Logbook ----
+
+fn saved(b: zonu.Book) -> zonu.Book { zonu.store.parse(std.json.encode(b)) ?? zonu.Book {} }
+fn done(mut a: zonu.App, title: str, minute: i64) {
+    a.minute = minute
+    a.today = std.i64.div_floor(minute, 1440)
+    tell(mut a, .Done { id: a.book.todos[ix(a.book, title)].id })
+    tell(mut a, .SettleAll { ids: a.lingering.clone() })
+}
+/// What still stands in the Inbox.
+fn home(a: zonu.App) -> str { std.text.join([a.book.todos[a.book.todo_ix(id) ?? 999].title.clone() for id in a.visible()], " ") }
+fn log(mut a: zonu.App) { tell(mut a, .Log { act: .All }) }
+
+test "two finished in the same minute with Log Completed between them, also after a restart and undo" {
+    let a = start("a b c")
+    tell(mut a, .Log { act: .When { to: .ByHand } })
+    assert !a.book.has_waiting() && a.book.logged == .Some(TODAY * 1440 - 1)
+    // Finished history that is imported later doesn't wait in the lists.
+    let past = a.book.clone()
+    past.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "old", done_at: .Some(1440) })
+    assert !past.has_waiting()
+    let late = TODAY * 1440 + 1439
+    done(mut a, "a", late)
+    assert home(a) == "a b c" && a.book.has_waiting() && a.count(.List { id: zonu.INBOX }).0 == 2 && a.count(.Logbook).0 == 0
+    let before = a.book.clone()
+    log(mut a)
+    assert home(a) == "b c" && a.book.logged == .Some(late) && !a.book.has_waiting() && a.count(.Logbook).0 == 1
+    done(mut a, "b", late)
+    a.book = saved(a.book)
+    assert home(a) == "b c" && a.book.has_waiting() && a.book.todos[1].done_at == .Some(late)
+    // The clock goes back.
+    done(mut a, "c", late - 90)
+    assert home(a) == "b c"
+    let both = a.book.clone()
+    log(mut a)
+    assert home(a) == "" && a.book.logged == .Some(late)
+    tell(mut a, .Past { act: .Back })
+    assert a.book == both
+    // Opening one again takes its mark, too.
+    tell(mut a, .Done { id: a.book.todos[1].id })
+    assert a.book.todos[1].pending.is_none() && state(a.book, "b") is .Open
+
+    a.book = move before
+    zonu.undo_tests.there_and_back(mut a.book) { mut b => b.log_all() }
+}
+
+test "daily takes what was finished until midnight, once" {
+    let a = start("a b c d")
+    tell(mut a, .Log { act: .When { to: .Daily } })
+    let midnight = (TODAY + 1) * 1440
+    done(mut a, "a", midnight - 1)
+    assert home(a) == "a b c d"
+    done(mut a, "b", midnight)
+    tell(mut a, .Tick)
+    assert home(a) == "b c d" && a.book.logged == .Some(midnight - 1)
+    let once = a.book.clone()
+    a.dirty = false
+    let steps = a.past.len()
+    tell(mut a, .Tick)
+    assert a.book == once && !a.dirty && a.past.len() == steps
+    // Finished in the minute that was logged already, after the clock went back: it waits for the next day.
+    done(mut a, "c", midnight - 1)
+    assert home(a) == "b c d" && a.book.todos[2].pending.is_some()
+    a.today = TODAY + 1
+    tell(mut a, .Tick)
+    assert home(a) == "b d"
+    // By hand nothing goes by itself, whatever day it is.
+    tell(mut a, .Log { act: .When { to: .ByHand } })
+    a.today = TODAY + 9
+    let still = a.book.clone()
+    tell(mut a, .Tick)
+    assert a.book == still && home(a) == "b d"
+}
+
+test "changing when to log keeps the Logbook, and at once lets nothing wait" {
+    let a = start("a b c")
+    done(mut a, "a", NOW)
+    assert home(a) == "b c" && a.book.logged.is_none()
+    tell(mut a, .Log { act: .When { to: .ByHand } })
+    assert home(a) == "b c"
+    done(mut a, "b", NOW)
+    assert home(a) == "b c" && a.book.todos[1].pending.is_some()
+    // Canceling what is in the Logbook already doesn't bring it back.
+    tell(mut a, .Log { act: .CancelOne { id: a.book.todos[0].id } })
+    tell(mut a, .SettleAll { ids: a.lingering.clone() })
+    assert home(a) == "b c"
+    tell(mut a, .Log { act: .When { to: .AtOnce } })
+    assert home(a) == "c" && a.book.todos[1].pending.is_none()
+    tell(mut a, .Log { act: .When { to: .Daily } })
+    assert home(a) == "c"
+}
+
+test "the Logbook has today and then months, and a finished project once with what is in it" {
+    let a = start("today older skewed inside open")
+    let p = a.book.add_list("Trip")
+    let b = a.book.clone()
+    b.lists[1].set_state(.Canceled { at: NOW - 5 })
+    b.todos[0].set_state(.Done { at: NOW })
+    b.todos[1].set_state(.Done { at: NOW - 40 * 1440 })
+    b.todos[2].set_state(.Done { at: NOW + 40 * 1440 })
+    b.todos[3].list = p
+    b.todos[3].set_state(.Done { at: NOW - 3 })
+    a.book = b.clone()
+    a.place = .Logbook
+    let parts = a.sections()
+    assert [s.ids.len() for s in parts] == [2, 1, 1] && parts[0].title == "Today"
+    assert parts[0].ids == [b.todos[0].id, p] && parts[1].ids == [b.todos[2].id] && parts[2].ids == [b.todos[1].id]
+    assert a.count(.Logbook).0 == 4 && a.count(.LoggedProjects).0 == 1
+    // Everything at once, and what is in the project goes only with it.
+    tell(mut a, .PickAll)
+    tell(mut a, .Act { what: .Delete })
+    assert a.book.trash.todos.len() == 3 && a.book.trash.lists[0].it.todos.len() == 1 && a.book.todos.len() == 1
+    tell(mut a, .Past { act: .Back })
+    assert a.book == b
+    // Opened again, the project has what was in it, as it was.
+    tell(mut a, .PickNone)
+    tell(mut a, .Pick { id: p, how: .One })
+    tell(mut a, .Act { what: .Done })
+    assert a.book.lists[1].done_at.is_none() && state(a.book, "inside") == .Done { at: NOW - 3 }
+    a.go(.List { id: p })
+    assert a.finished() == [b.todos[3].id] && a.sections().is_empty()
+}
+
+test "a finished step taken out in the minute just logged waits for the next log" {
+    let a = start("first second")
+    a.book.prefs.log = .ByHand
+    done(mut a, "first", NOW)
+    log(mut a)
+    let step = a.book.fresh_id()
+    a.book.todos[1].steps.push(zonu.Step { id: step, title: "later", done: true, canceled: .Some(.Yes) })
+    assert a.book.step_out(a.book.todos[1].id, step, NOW).is_some()
+    assert home(a) == "second later" && state(a.book, "later") == .Canceled { at: NOW }
+}

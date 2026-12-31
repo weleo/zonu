@@ -608,6 +608,84 @@ pub fn History.own(mut h: History, b: zonu.Book) {
     own_all(mut h.kept.folders, b.folders)
 }
 
+// What the clock changes is no step, so it changes in every version that is kept: taking back something else doesn't bring
+// back what the clock took away.
+
+/// A new day marked what came into Today, and took the old marks from what is finished.
+pub fn History.new_day(mut h: History, b: zonu.Book) {
+    if !h.is_on { return }
+    for t in mut h.kept.todos { unmark(mut t) }
+    for s in mut h.back { s.changes = [in_todos(move c, unmark) for c in move std.mem.take(mut s.changes)] }
+    for s in mut h.on { s.changes = [in_todos(move c, unmark) for c in move std.mem.take(mut s.changes)] }
+    h.own(b)
+}
+
+fn unmark(mut t: zonu.Todo) { if t.is_done() { t.fresh = .None } }
+
+fn in_todos(move c: Change, each: (mut zonu.Todo) -> ()) -> Change {
+    match move c {
+        .Todos { p } => {
+            for t in mut p.values { each(mut t) }
+            .Todos { p: move p }
+        }
+        x => move x
+    }
+}
+
+/// The clock or a setting sent everything finished by minute `upto` to the Logbook, and `b` has it there.
+pub fn History.sent(mut h: History, b: zonu.Book, upto: i64) {
+    if !h.is_on { return }
+    for t in mut h.kept.todos { send_todo(mut t, upto) }
+    for l in mut h.kept.lists { send_list(mut l, upto) }
+    h.kept.logged = b.logged
+    let least = std.num.min(b.logged ?? std.i64.MIN, upto)
+    send_all(mut h.back, upto, least, b.logged)
+    send_all(mut h.on, upto, least, b.logged)
+}
+
+fn send_todo(mut t: zonu.Todo, upto: i64) { if t.done_at is .Some(at) && at <= upto { t.pending = .None } }
+fn send_list(mut l: zonu.List, upto: i64) { if l.done_at is .Some(at) && at <= upto { l.pending = .None } }
+
+fn sent(move c: Change, upto: i64, least: i64) -> Change {
+    match move c {
+        .Lists { p } => {
+            for l in mut p.values { send_list(mut l, upto) }
+            .Lists { p: move p }
+        }
+        .Rest { it } => {
+            if least > std.i64.MIN { it.logged = .Some(std.num.max(it.logged ?? least, least)) }
+            .Rest { it: move it }
+        }
+        x => in_todos(move x, { mut t => send_todo(mut t, upto) })
+    }
+}
+
+/// `logged` is `Book.logged` as it is now. The last step is the one next to that.
+fn send_all(mut steps: Vec<Step>, upto: i64, least: i64, logged: Option<i64>) {
+    let next = logged
+    let over = Vec.filled<bool>(steps.len(), false)
+    let i = steps.len()
+    while i > 0 {
+        i -= 1
+        steps[i].changes = [sent(move c, upto, least) for c in move std.mem.take(mut steps[i].changes)]
+        let at = next
+        for c in steps[i].changes { if c is .Rest { it } { next = it.logged } }
+        // Log Completed did nothing but this. If all of it went there anyway, taking it back would do nothing.
+        over[i] = steps[i].what is .Log && next == at && !steps[i].changes.any({ c => c.waits(upto) })
+    }
+    let k: u64 = 0
+    steps.retain { _ => { k += 1; !over[k - 1] } }
+}
+
+/// Whether something in `c` was finished after minute `upto`.
+fn Change.waits(c: Change, upto: i64) -> bool {
+    match c {
+        .Todos { p } => p.values.any({ t => t.done_at is .Some(at) && at > upto })
+        .Lists { p } => p.values.any({ l => l.done_at is .Some(at) && at > upto })
+        _ => false
+    }
+}
+
 /// Makes a step of what changed since the last one. True if there was anything. `off` has to be without those that are
 /// over (`App.trim_snoozes`), here and in `ready`: then whatever is different about it is somebody's doing, and a step.
 pub fn History.see(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>, what: zonu.What, here: Here) -> bool {
