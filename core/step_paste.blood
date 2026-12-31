@@ -1,0 +1,113 @@
+/// What the clipboard means in a title and in a checklist. Neither reads dates or tags.
+namespace zonu.paste
+
+/// Preserve indentation and Markdown hard breaks in the note. Add only the missing
+/// paragraph break, and don't add a paragraph for the newline at the end of a copy.
+pub fn title(text: str, note: str) -> (str, str) {
+    let clean = zonu.note.clean(text)
+    if !clean.contains("\n") { return (move clean, "") }
+    let start: u64 = 0
+    while start < clean.len() {
+        let end = clean.find_from("\n", start) ?? clean.len()
+        let line = zonu.share.one_line(clean[start..end])
+        start = end + 1
+        if line.is_empty() { continue }
+        if start >= clean.len() || clean[start..].trim().is_empty() { return (move line, "") }
+        let extra = clean[start..].clone()
+        if note.is_empty() || note.ends_with("\n\n") || extra.starts_with("\n\n") { return (move line, move extra) }
+        let breaks: u64 = (if note.ends_with("\n") { 1 } else { 0 }) + (if extra.starts_with("\n") { 1 } else { 0 })
+        let add = std.text.repeat("\n", 2 - breaks)
+        add.push(extra)
+        return (move line, move add)
+    }
+    ("", "")
+}
+
+pub struct Steps {
+    /// The original row first. IDs of zero are assigned only when the change is committed.
+    pub rows: Vec<zonu.Step> = []
+    pub caret: u64 = 0
+    pub cut: bool = false
+    pub long: bool = false
+}
+
+pub fn steps(s: zonu.Step, from: u64, to: u64, text: str) -> Steps {
+    if from > to || to > s.title.len() || !s.title.is_char_boundary(from) || !s.title.is_char_boundary(to) { return Steps {} }
+    let clip = zonu.share.clipboard(text)
+    let out = Steps { cut: clip.cut, long: clip.long }
+    let literal = clip.lines.len() == 1 && !s.title.trim().is_empty()
+    for line in clip.lines {
+        let (words, checked) = if literal { (line.replace("\t", " "), Option<bool>.None) } else { zonu.share.step_line(line) }
+        if words.is_empty() { continue }
+        let first = out.rows.is_empty()
+        let next = if first { s.clone() } else { zonu.Step { id: 0, title: "" } }
+        next.title = if first { "${s.title[0..from]}$words" } else { move words }
+        if (!first || from == 0 && to == s.title.len()) && checked is .Some(done) {
+            next.done = done
+            next.canceled = .None
+        }
+        out.rows.push(move next)
+    }
+    if !out.rows.is_empty() {
+        // Also covers a single surviving line: attach the suffix to the original row once.
+        let last = out.rows.len() - 1
+        out.caret = out.rows[last].title.len()
+        out.rows[last].title.push(s.title[to..])
+    }
+    out
+}
+
+namespace zonu
+
+/// Insert a block without shifting a long tail once per pasted row.
+fn insert_steps(mut rows: Vec<zonu.Step>, gap: u64, move block: Vec<zonu.Step>) {
+    let at = std.num.min(gap, rows.len())
+    let out = Vec.with_capacity<zonu.Step>(rows.len() + block.len())
+    for s in move std.mem.take(mut rows) {
+        if out.len() == at { out.append_move(std.mem.take(mut block)) }
+        out.push(move s)
+    }
+    if out.len() == at { out.append_move(move block) }
+    rows = move out
+}
+
+/// A clipboard reply is only for the same selection in the same editor.
+@derive(Eq)
+pub struct FieldPaste {
+    pub todo: u64
+    pub step: Option<u64>
+    pub change: zonu.title.Change
+}
+
+pub fn FieldPaste.reply(p: FieldPaste, a: zonu.App, move text: str) -> Option<zonu.Msg> {
+    if text.is_empty() || a.open != p.todo { return .None }
+    let change = zonu.title.Change { op: .Paste, text: move text, ..p.change.clone() }
+    if p.step is .Some(id) {
+        if a.checklist.editing != .Some(id) || !a.checklist.line.accepts_paste(change) { return .None }
+        return .Some(.StepText { id, change: .Some(move change) })
+    }
+    if !a.title.accepts_paste(change) { return .None }
+    .Some(.Title { act: .Change { change: move change } })
+}
+
+/// Commit a parsed block once under its predecessor. A missing step is never a new step.
+pub fn App.put_steps(mut a: zonu.App, i: u64, id: u64, move rows: Vec<zonu.Step>) -> Option<u64> {
+    if rows.is_empty() { return .None }
+    let at = if a.blank is .Some(b) && b.step.id == id {
+        if b.fresh { rows[0].id = 0 }
+        if id == 0 { a.step_draft = "" }
+        let pos = slot_under(a.book.todos[i], b.after)
+        a.blank = .None
+        pos
+    } else {
+        let k = a.book.todos[i].step_ix(id)?
+        if rows.len() == 1 && a.book.todos[i].steps[k] == rows[0] { return .Some(id) }
+        let _ = zonu.pull(mut a.book.todos[i].steps, k)
+        k
+    }
+    for s in mut rows { if s.id == 0 { s.id = a.book.fresh_id() } }
+    let last = rows[rows.len() - 1].id
+    insert_steps(mut a.book.todos[i].steps, at, move rows)
+    a.dirty = true
+    .Some(last)
+}
