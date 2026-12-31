@@ -1,0 +1,186 @@
+import { check, Writer, read, raw, hex, text, MAX } from './wire.mjs'
+import { hash } from './crypto.mjs'
+
+export const INBOX = '0'.repeat(31) + '1'
+export const HORIZON = 90 * 86400000
+
+export function tick(last, now = Date.now()) {
+  const wall = BigInt(now) << 16n
+  const next = wall > last ? wall : last + 1n
+  check(wall >= 0n && next <= MAX)
+  return next
+}
+export const receive = (last, remote) => last > BigInt(remote) ? last : BigInt(remote)
+export const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0
+
+// Lexicographic order on lower-case hex is byte order.
+export function between(left = null, right = null) {
+  const a = left === null ? [] : raw(left)
+  let b = right === null ? [] : raw(right)
+  check((left === null || a.at(-1)) && (right === null || b.at(-1)))
+  check(left === null || right === null || left < right)
+  const out = []
+  for (let i = 0; ; i++) {
+    const lo = a[i] ?? 0
+    const hi = b[i] ?? 256
+    if (hi - lo > 1) return hex(Uint8Array.from([...out, (hi + lo) >> 1]))
+    out.push(lo)
+    if (hi !== lo) b = []
+  }
+}
+
+const common = ['bool', 'id?', 'pos']
+const schema = [
+  [],
+  ['str', 'bool'],
+  ['str'],
+  ['str', 'bool', 'i', 'i?', 'i?', 'repeat?', 'i?', 'bool', 'str', 'id?', 'str'],
+  ['str', 'bool'],
+  ['str', 'i'],
+  ['str', 'str']
+]
+
+function validate(kind, { number, wire, value }) {
+  check(Number.isInteger(number) && number > 0 && number <= 536870911)
+  check([0, 1, 2, 3].includes(wire))
+  if (wire === 3) check(value === null)
+  const type = number <= 3 ? common[number - 1] : schema[kind][number - 4]
+  if (!type || (type.endsWith('?') && wire === 3)) return
+  if (type === 'bool') return check(wire === 0 && (value === '0' || value === '1'))
+  if (type.startsWith('i') && type !== 'id?') return check(wire === 1)
+  check(wire === 2)
+  if (type === 'str') text(raw(value))
+  if (type === 'id?') check(value.length === 32)
+  if (type === 'pos') check(value.length && !value.endsWith('00'))
+  if (type === 'repeat?') read(raw(value), r => {
+    r.number(3)
+    check(r.number(999) > 0)
+    r.number(31)
+  })
+}
+
+function writeEntity(w, entity, stamped) {
+  const { kind, id, fields } = entity
+  check(kind >= 1 && kind <= 6 && fields.length)
+  w.byte(kind).id(id)
+  if (!stamped) w.u(entity.hlc)
+  w.u(fields.length)
+  let last = 0
+  for (const f of fields) {
+    validate(kind, f)
+    check(f.number > last)
+    last = f.number
+    w.u(f.number * 8 + f.wire)
+    if (f.wire === 0) w.u(f.value)
+    if (f.wire === 1) w.i(f.value)
+    if (f.wire === 2) w.bytes(raw(f.value))
+    if (stamped) w.u(f.hlc).id(f.node, 8)
+  }
+}
+
+function readEntity(r, stamped) {
+  const kind = r.byte()
+  check(kind >= 1 && kind <= 6)
+  const entity = { kind, id: r.id() }
+  if (!stamped) entity.hlc = String(r.u())
+  let last = 0
+  entity.fields = r.list(() => {
+    const key = r.number(0xffffffff)
+    const number = key >>> 3
+    const wire = key & 7
+    check(number > last)
+    last = number
+    const value = wire === 0 ? String(r.u()) : wire === 1 ? String(r.i()) :
+      wire === 2 ? hex(r.bytes()) : null
+    const f = { number, wire, value }
+    validate(kind, f)
+    if (stamped) Object.assign(f, { hlc: String(r.u()), node: r.id(8) })
+    return f
+  })
+  check(entity.fields.length)
+  return entity
+}
+
+export function encodeBatch({ node, ops }) {
+  const w = new Writer().id(node, 8).u(ops.length)
+  for (const op of ops) writeEntity(w, op, false)
+  return w.finish()
+}
+
+export const decodeBatch = data => read(data, r => ({
+  node: r.id(8), ops: r.list(r => readEntity(r, false))
+}))
+
+export const keyOf = e => e.kind + e.id
+
+export function merge(state, entity) {
+  const key = keyOf(entity)
+  if (!state.has(key)) state.set(key, { kind: entity.kind, id: entity.id, fields: new Map() })
+  const fields = state.get(key).fields
+  for (const f of entity.fields) {
+    const prev = fields.get(f.number)
+    const order = prev ? compare(BigInt(f.hlc), BigInt(prev.hlc)) || compare(f.node, prev.node) : 1
+    if (order > 0) fields.set(f.number, f)
+    if (!order) check(prev.wire === f.wire && prev.value === f.value, 'conflicting stamp')
+  }
+}
+
+export function apply(state, { node, ops }) {
+  for (const op of ops) {
+    const fields = op.fields.map(f => ({ ...f, hlc: op.hlc, node }))
+    merge(state, { ...op, fields })
+  }
+  return state
+}
+
+export function entities(state, now) {
+  const out = []
+  for (const { kind, id, fields } of state.values()) {
+    const alive = fields.get(1)
+    if (now !== undefined && alive?.value === '0' &&
+        Number(BigInt(alive.hlc) >> 16n) < now - HORIZON) continue
+    out.push({ kind, id, fields: [...fields.values()].sort((a, b) => a.number - b.number) })
+  }
+  return out.sort((a, b) => compare(keyOf(a), keyOf(b)))
+}
+
+export function encodeState(state, now) {
+  const sorted = entities(state, now)
+  const w = new Writer().u(sorted.length)
+  for (const entity of sorted) writeEntity(w, entity, true)
+  return w.finish()
+}
+
+export const digest = state => hash(encodeState(state))
+export const decodeState = data => read(data, r => {
+  const state = new Map()
+  let last = ''
+  for (const entity of r.list(r => readEntity(r, true))) {
+    check(keyOf(entity) > last)
+    last = keyOf(entity)
+    merge(state, entity)
+  }
+  return state
+})
+
+export function show(state, kind, id) {
+  const alive = (k, ref) => state.get(k + ref)?.fields.get(1)?.value === '1'
+  if (kind === 2 && id === INBOX) return { visible: true, parent: null }
+  let parent = state.get(kind + id)?.fields.get(2)?.value ?? null
+  if (kind === 3 && !alive(2, parent)) parent = INBOX
+  if (kind === 2 && !alive(1, parent)) parent = null
+  return { visible: alive(kind, id) && (kind < 4 || alive(3, parent)), parent }
+}
+
+export function encodeChunk({ id, index, count, covers, slice }) {
+  check(index < count && count <= 4096)
+  return new Writer().id(id).u(index).u(count).u(covers).bytes(slice).finish()
+}
+
+export const decodeChunk = data => read(data, r => {
+  const id = r.id()
+  const index = r.number()
+  const count = r.number(4096)
+  check(index < count)
+  return { id, index, count, covers: r.u(), slice: r.bytes() }
+})
