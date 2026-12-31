@@ -6,7 +6,6 @@ test "every new saved field reaches a different set of local numbers" {
         let book = zonu.keep_tests.full()
         book.calendars = ["one", "two", "one"]
         book.seen_day = .Some(21_000)
-        book.prefs.log = .ByHand
         book.prefs.group_today = false
         book.prefs.badge = .TodayAndInbox
         book.prefs.text_size = -1
@@ -64,6 +63,74 @@ fn comparable(b: zonu.Book) -> zonu.Book {
     let c = b.clone()
     let _ = renumber(mut c)
     c
+}
+
+/// The file of sync as a version with READS 1 left it.
+fn as_reads_1(r: Replica, data: [u8]) -> Vec<u8> {
+    let start = MAGIC.len() + 33
+    let front = std.bytes.Bytes.new()
+    put_bytes(mut front, [9])
+    put_bytes(mut front, [])
+    front.push_u64_be(r.node)
+    put_id(mut front, r.epoch)
+    put_id(mut front, r.inspected)
+    for n in [r.clock, r.issued, r.next_id, r.cursor, r.floor, r.replay] { put_u(mut front, n) }
+    let out = data.to_vec()
+    assert out[start + front.len()] == READS.to_u8()
+    out[start + front.len()] = 1
+    let sum = std.hash.blake3(out[start..out.len()])
+    for i in 0..32u64 { out[start - 32 + i] = sum[i] }
+    out
+}
+
+test "upgrading a READS 1 sync file keeps fields the older book could not show" {
+    provide { Pretend(31) } {
+        let b = zonu.Book.new()
+        let id = b.add_list("P")
+        b.lists[1].set_state(.Done { at: 5 })
+        let _ = b.add(zonu.Todo { id: 0, list: id, title: "T", done_at: .Some(5) })
+        let newer = b.clone()
+        newer.lists[1].pending = .Some(.Yes)
+        newer.todos[0].pending = .Some(.Yes)
+        newer.prefs.someday_shut = true
+        newer.prefs.quick_today = true
+        let had = Replica { node: 7 }
+        assert had.observe(mut newer, NOW)?
+        // The older Zonu got all of that, but its book has none of it.
+        let (r, _) = Replica.decode(as_reads_1(had, had.encode([9], [])), [9])?
+        assert !r.observe(mut b, NOW)?
+        assert r.place(mut b, 10)
+        assert b.lists[1].pending is .Some(_) && b.todos[0].pending is .Some(_)
+        assert b.prefs.someday_shut && b.prefs.quick_today
+        assert !r.observe(mut b, NOW)?
+    }
+}
+
+test "offline Log Completed and settings changes merge per item and preference" {
+    provide { std.sys.MemFs, Pretend(122) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 2)?
+        a.book.prefs.someday_shut = true
+        b.book.prefs.quick_today = true
+        a.agree(mut b, mut s)?
+        assert b.book.prefs.someday_shut && a.book.prefs.quick_today
+        a.book.prefs.log = .ByHand
+        a.book.logged = .Some(50)
+        for t in mut a.book.todos { t.set_state(.Done { at: 50 }); t.pending = .Some(.Yes) }
+        a.agree(mut b, mut s)?
+        // A third finish at the same minute is known only to b while a logs the first two.
+        for t in mut a.book.todos { t.pending = .None }
+        a.book.prefs.someday_shut = false
+        b.book.prefs.quick_today = false
+        b.book.todos[0].set_state(.Canceled { at: 50 })
+        let _ = b.book.add(zonu.Todo { done_at: .Some(50), pending: .Some(.Yes), ..todo("third") })
+        a.agree(mut b, mut s)?
+        b.restart()?
+        assert b.book.prefs.log is .ByHand && !b.book.prefs.quick_today && !b.book.prefs.someday_shut
+        assert b.book.todos[b.ix("0")].state() == .Canceled { at: 50 }
+        assert b.book.logged == .Some(50) && b.book.todos.len() == 3
+        for t in b.book.todos { assert t.done_at == .Some(50) && (t.pending is .Some(_)) == (t.title == "third") }
+    }
 }
 
 test "trash follows the same to-do through offline edits, restore, purge and a stale edit" {
@@ -151,7 +218,7 @@ fn Device.edit(mut d: Device, mut l: Luck, mut undo: Option<zonu.Book>, full: bo
     let rule = zonu.Rule { on: [.Weekday { day: l.to(7).to_u8() }], paused: l.to(2) == 0, from: .Completion, ends: .On { day }, moved: .Some(day), sets: .Start }
     match l.to(50) {
         0 => b.todos[i].when = when
-        1 => b.todos[i].set_state(.Canceled { at })
+        1 => { b.todos[i].set_state(.Canceled { at }); b.todos[i].pending = .Some(.Yes) }
         2 => { b.todos[i].changed = .Some(at); b.todos[i].fresh = .Some(.Yes) }
         3 => { b.todos[i].repeat = .Some(zonu.Repeat { every: .Week }); b.todos[i].rule = .Some(move rule) }
         4 => if !b.tags.is_empty() { b.todos[i].tags.push(b.tags[l.to(b.tags.len())].id) }
@@ -170,12 +237,12 @@ fn Device.edit(mut d: Device, mut l: Luck, mut undo: Option<zonu.Book>, full: bo
         13 => if !b.templates.todos.is_empty() { b.templates.todos[0].next = .Some(day); b.todos[i].template = .Some(b.templates.todos[0].todo.id) }
         14 => if !b.templates.lists.is_empty() { b.templates.lists[0].trashed = .Some(at); b.lists[k].template = .Some(b.templates.lists[0].it.list.id) }
         15 => { b.lists[k].note = name; b.lists[k].when = when; b.lists[k].changed = .Some(at) }
-        16 => { b.lists[k].set_state(.Canceled { at }); b.lists[k].created = .Some(at) }
+        16 => { b.lists[k].set_state(.Canceled { at }); b.lists[k].pending = .Some(.Yes); b.lists[k].created = .Some(at) }
         17 => { b.lists[k].repeat = .Some(zonu.Repeat { every: .Year }); b.lists[k].rule = .Some(move rule) }
         18 => { b.lists[k].due = .Some(day); b.lists[k].remind = .Some(at); b.lists[k].reminded = .Some(.Yes) }
-        19 => { b.prefs.log = .Daily; b.prefs.group_today = !b.prefs.group_today; b.prefs.badge = .Nothing }
+        19 => { b.prefs.log = .Daily; b.prefs.someday_shut = !b.prefs.someday_shut; b.prefs.group_today = !b.prefs.group_today; b.prefs.badge = .Nothing }
         20 => { b.prefs.week_start = .Some(l.to(7).to_u8()); b.prefs.text_size = l.to(4).to_i64(); b.prefs.next_steps = l.to(6); b.prefs.theme = .Light }
-        21 => { b.seen_day = .Some(day); b.logged = .Some(at) }
+        21 => { b.prefs.quick_today = !b.prefs.quick_today; b.seen_day = .Some(day); b.logged = .Some(at) }
         22 => { b.reminders = .Some(name.clone()); if !b.calendars.contains(name) { b.calendars.push(name) } }
         23 => { let _ = zonu.pull(mut b.today, 0) }
         24 => { b.today.push(b.lists[k].id); b.today.push(b.todos[i].id) }
@@ -256,11 +323,12 @@ test "a second offline completion cannot uncancel the next occurrence" {
         a.done(mut s)?
         let k = a.book.todos.find_index({ t => !t.is_done() }) ?? 99
         a.book.todos[k].set_state(.Canceled { at: 66 })
+        a.book.todos[k].pending = .Some(.Yes)
         a.done(mut s)?
         b.now += 900_000
         b.finish("0")
         b.done(mut s)?
-        assert b.book.todos.len() == 2 && b.book.todos.any({ t => t.canceled is .Some(_) && t.done_at == .Some(66) })
+        assert b.book.todos.len() == 2 && b.book.todos.any({ t => t.canceled is .Some(_) && t.pending is .Some(_) && t.done_at == .Some(66) })
     }
 }
 
