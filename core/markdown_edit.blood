@@ -1,0 +1,482 @@
+/// What the formatting commands, Return and a paste do to a note. Each says what is to be replaced by what, and the
+/// note does it as one step that can be undone.
+namespace zonu.markdown
+
+@derive(Copy, Eq, Show)
+pub enum Mark {
+    Heading { level: u8 }
+    Bold
+    Italic
+    Strike
+    Highlight
+    Code
+    CodeBlock
+    Link
+    Quote
+    Bullets
+    Numbers
+    Tasks
+    /// Ticks the tasks, or takes the tick away.
+    Tick
+    /// Marks the tasks as canceled, or takes that back.
+    Drop
+    Indent
+    Outdent
+}
+
+/// A command with its key. `mods` counts as in the menu: 1 for ⌘, 2 for ⇧, 4 for ⌥, 8 for ⌃.
+@derive(Copy)
+pub struct Shortcut { pub mark: zonu.markdown.Mark, pub key: u32, pub mods: u64 }
+
+/// In the order of the menu. This is the only place that says which key does what in a note.
+pub const SHORTCUTS: [zonu.markdown.Shortcut; 21] = [
+    zonu.markdown.Shortcut { mark: .Heading { level: 1 }, key: '1', mods: 9 }
+    zonu.markdown.Shortcut { mark: .Heading { level: 2 }, key: '2', mods: 9 }
+    zonu.markdown.Shortcut { mark: .Heading { level: 3 }, key: '3', mods: 9 }
+    zonu.markdown.Shortcut { mark: .Heading { level: 4 }, key: '4', mods: 9 }
+    zonu.markdown.Shortcut { mark: .Heading { level: 5 }, key: '5', mods: 9 }
+    zonu.markdown.Shortcut { mark: .Heading { level: 6 }, key: '6', mods: 9 }
+    zonu.markdown.Shortcut { mark: .Bold, key: 'b', mods: 1 }
+    zonu.markdown.Shortcut { mark: .Italic, key: 'i', mods: 1 }
+    zonu.markdown.Shortcut { mark: .Strike, key: 'u', mods: 5 }
+    zonu.markdown.Shortcut { mark: .Highlight, key: 'u', mods: 3 }
+    zonu.markdown.Shortcut { mark: .Code, key: 'j', mods: 3 }
+    zonu.markdown.Shortcut { mark: .CodeBlock, key: 'j', mods: 7 }
+    zonu.markdown.Shortcut { mark: .Link, key: 'k', mods: 3 }
+    zonu.markdown.Shortcut { mark: .Quote, key: '\'', mods: 1 }
+    zonu.markdown.Shortcut { mark: .Bullets, key: 'l', mods: 3 }
+    zonu.markdown.Shortcut { mark: .Numbers, key: 'l', mods: 5 }
+    zonu.markdown.Shortcut { mark: .Tasks, key: 'l', mods: 9 }
+    zonu.markdown.Shortcut { mark: .Tick, key: 'k', mods: 1 }
+    zonu.markdown.Shortcut { mark: .Drop, key: 'k', mods: 5 }
+    zonu.markdown.Shortcut { mark: .Indent, key: ']', mods: 1 }
+    zonu.markdown.Shortcut { mark: .Outdent, key: '[', mods: 1 }
+]
+
+pub fn mark_of(key: u32, mods: u64) -> Option<zonu.markdown.Mark> {
+    for s in SHORTCUTS { if s.key == key && s.mods == mods { return .Some(s.mark) } }
+    .None
+}
+
+/// `from..to` becomes `put`, and then `anchor..caret` is selected.
+@derive(Eq, Show)
+pub struct Change {
+    pub from: u64
+    pub to: u64
+    pub put: str
+    pub anchor: u64
+    pub caret: u64
+}
+
+/// What `mark` does to what is selected between `anchor` and `caret`, if anything.
+pub fn Doc.change(d: zonu.markdown.Doc, anchor: u64, caret: u64, mark: zonu.markdown.Mark) -> Option<zonu.markdown.Change> {
+    match mark {
+        .Bold | .Italic | .Strike | .Highlight | .Code => d.around(anchor, caret, mark)
+        .Link => d.link(anchor, caret)
+        .CodeBlock => d.code_block(anchor, caret)
+        _ => d.lines(anchor, caret, mark)
+    }
+}
+
+/// Whether `mark` would do anything there. Only ticks need a task to be on.
+pub fn Doc.takes(d: zonu.markdown.Doc, anchor: u64, caret: u64, mark: zonu.markdown.Mark) -> bool {
+    if !(mark is .Tick | .Drop) { return true }
+    let (first, last) = d.held(anchor, caret)
+    for n in first.row..last.row + 1 { if d.rows[n].block is .Task { .. } { return true } }
+    false
+}
+
+/// The first and the last line of a selection. One that ends where a line starts doesn't have that line.
+priv fn Doc.held(d: zonu.markdown.Doc, anchor: u64, caret: u64) -> (zonu.markdown.Place, zonu.markdown.Place) {
+    let (from, to) = (std.num.min(anchor, caret), std.num.max(anchor, caret))
+    let first = d.find(from)
+    let last = d.find(if to > from && d.text.byte(to - 1) == '\n' { to - 1 } else { to })
+    (first, last)
+}
+
+// ---- Whole lines ----
+
+/// Lines without words are left out, unless there is only one. Inside of code, signs would only be text.
+priv fn takes(r: zonu.markdown.Row, one: bool, mark: zonu.markdown.Mark) -> bool {
+    if r.block is .Code | .Fence | .Rule { return mark is .Indent | .Outdent }
+    one || r.lead < r.len || !(r.block is .Plain)
+}
+
+priv fn Doc.lines(d: zonu.markdown.Doc, anchor: u64, caret: u64, mark: zonu.markdown.Mark) -> Option<zonu.markdown.Change> {
+    let b: [u8] = d.text
+    let (first, last) = d.held(anchor, caret)
+    let one = first.row == last.row
+    let any = false
+    let all = true
+    let counted = d.counts(first, last)
+    let p = first
+    for n in first.row..last.row + 1 {
+        let r = d.rows[n]
+        if takes(r, one, mark) {
+            any = true
+            all = all && match mark {
+                .Heading { level } => r.block == (zonu.markdown.Block.Heading { level })
+                .Quote => r.block is .Quote
+                .Bullets => r.block is .Bullet
+                // One that is counted wrongly is counted anew first.
+                .Numbers => r.block is .Number && number(b[p.start..p.start + r.len]) == .Some(counted[n - first.row])
+                .Tasks => r.block is .Task { .. }
+                .Tick => !(r.block is .Task { state: .Open } | .Task { state: .Dropped })
+                .Drop => !(r.block is .Task { state: .Open } | .Task { state: .Done })
+                _ => false
+            }
+        }
+        p.next(r)
+    }
+    if !any || mark is .Tick | .Drop && !d.takes(anchor, caret, mark) { return .None }
+    let put = ""
+    let (new_anchor, new_caret) = (anchor, caret)
+    let p = first
+    for n in first.row..last.row + 1 {
+        let r = d.rows[n]
+        let line = b[p.start..p.start + r.len]
+        let blanks = indent(line)
+        // How much of the line goes, and what comes in its place.
+        let (cut, sign): (u64, str) = if !takes(r, one, mark) { (0u64, "") } else { match mark {
+            .Indent => (0u64, "  ")
+            .Outdent => (if line.len() > 0 && line[0] == '\t' { 1 } else { std.num.min(run(line, 0, ' '), 2) }, "")
+            .Tick | .Drop => if r.block is .Task { .. } {
+                let c = if all { " " } else if mark is .Tick { "x" } else { "~" }
+                let signs = d.text[p.start..p.start + r.lead].clone()
+                (r.lead, ticked(signs, c))
+            } else { (0u64, "") }
+            _ => {
+                let before = d.text[p.start..p.start + blanks]
+                let signs = if r.block is .Plain { blanks } else { r.lead }
+                match mark {
+                    .Heading { level } => (signs, if all { "" } else { "${"#".repeat(level.to_u64())} " })
+                    // A quote may be of a list, so that stays in it.
+                    .Quote => if all { (r.lead, "") } else { (0u64, "> ") }
+                    _ if all => (signs, before.clone())
+                    .Bullets => (signs, "$before- ")
+                    .Numbers => (signs, "$before${counted[n - first.row]}. ")
+                    _ => (signs, "$before- [ ] ")
+                }
+            }
+        } }
+        let start = first.start + put.len()
+        put.push(sign)
+        put.push(d.text[p.start + cut..p.start + r.len])
+        for (was, now) in [(anchor, 0u64), (caret, 1u64)] {
+            if was < p.start || was > p.start + r.len { continue }
+            let in_line = was - p.start
+            // The start of a selection stays in front of the signs.
+            let to = if in_line == 0 && anchor != caret { start } else { start + sign.len() + if in_line > cut { in_line - cut } else { 0 } }
+            if now == 0 { new_anchor = to } else { new_caret = to }
+        }
+        p.next(r)
+        if n < last.row { put.push("\n") }
+    }
+    let end = last.start + d.rows[last.row].len
+    // The end of a selection that takes the break along stays behind it.
+    if anchor > end { new_anchor = first.start + put.len() + (anchor - end) }
+    if caret > end { new_caret = first.start + put.len() + (caret - end) }
+    if put == d.text[first.start..end] { return .None }
+    .Some(zonu.markdown.Change { from: first.start, to: end, put: move put, anchor: new_anchor, caret: new_caret })
+}
+
+/// The number each of these lines would have in a list, further in ones counted for themselves.
+priv fn Doc.counts(d: zonu.markdown.Doc, first: zonu.markdown.Place, last: zonu.markdown.Place) -> Vec<u64> {
+    let b: [u8] = d.text
+    let out: Vec<u64> = []
+    // How far in the lists go that are being counted, and where each of them is.
+    let open: Vec<(u64, u64)> = []
+    if first.row > 0 {
+        let r = d.rows[first.row - 1]
+        let line = b[first.start - 1 - r.len..first.start - 1]
+        if r.block is .Number && number(line) is .Some(n) { open.push((indent(line), n)) }
+    }
+    let p = first
+    for n in first.row..last.row + 1 {
+        let r = d.rows[n]
+        if r.lead == r.len && r.block is .Plain && first.row != last.row {
+            out.push(0)
+        } else {
+            let far = indent(b[p.start..p.start + r.len])
+            while open.len() > 0 && open[open.len() - 1].0 > far { open.truncate(open.len() - 1) }
+            if open.len() > 0 && open[open.len() - 1].0 == far { open[open.len() - 1].1 += 1 } else { open.push((far, 1)) }
+            out.push(open[open.len() - 1].1)
+        }
+        p.next(r)
+    }
+    out
+}
+
+/// The number a line of a list starts with.
+priv fn number(line: [u8]) -> Option<u64> {
+    let i = indent(line)
+    let n: u64 = 0
+    let from = i
+    while i < line.len() && line[i] >= '0' && line[i] <= '9' && i - from < 9 {
+        n = n * 10 + (line[i] - '0').to_u64()
+        i += 1
+    }
+    if i == from { .None } else { .Some(n) }
+}
+
+/// `- [ ] ` with `c` in its box.
+priv fn ticked(signs: str, c: str) -> str {
+    let i: u64 = 0
+    while i < signs.len() && signs.byte(i) != '[' { i += 1 }
+    if i + 1 >= signs.len() { return signs.clone() }
+    "${signs[0..i + 1]}$c${signs[i + 2..signs.len()]}"
+}
+
+/// The tick of the task on line `p`, from `[` to `]`.
+pub fn Doc.box(d: zonu.markdown.Doc, p: zonu.markdown.Place) -> Option<(u64, u64)> {
+    let r = d.rows[p.row]
+    if !(r.block is .Task { .. }) { return .None }
+    let i = p.start
+    while d.text.byte(i) != '[' { i += 1 }
+    .Some((i, i + 3))
+}
+
+// ---- Around words ----
+
+/// The sign to put around, the other character that means the same, and how many there are.
+priv fn pair(mark: zonu.markdown.Mark) -> (u8, u8, u64) {
+    match mark {
+        .Bold => ('*', '_', 2)
+        .Italic => ('*', '_', 1)
+        .Strike => ('~', '~', 2)
+        .Highlight => (':', ':', 2)
+        _ => ('`', '`', 1)
+    }
+}
+
+/// Whether `n` signs in a row have those of `mark` among them: `***` is both bold and italic.
+priv fn has(n: u64, c: u8, want: u64) -> bool {
+    if c == '*' || c == '_' { if want == 2 { n == 2 || n == 3 } else { n == 1 || n == 3 } } else if c == '`' { n > 0 } else { n == want }
+}
+
+priv fn run_before(b: [u8], from: u64, at: u64, c: u8) -> u64 {
+    let i = at
+    while i > from && b[i - 1] == c { i -= 1 }
+    at - i
+}
+
+priv fn is_letter(c: u8) -> bool { c >= 128 || std.text.is_ascii_alnum(c) }
+
+/// The signs around `from..to`, each of them selected or not: how many to take away, and where the words are.
+priv fn wrapped(b: [u8], start: u64, end: u64, from: u64, to: u64, mark: zonu.markdown.Mark) -> Option<(u64, u64, u64)> {
+    let (first, second, want) = pair(mark)
+    let line = b[0..end]
+    for c in [first, second] {
+        let (left, right) = (run_before(b, start, from, c), run(line, to, c))
+        let (in_left, in_right) = (has(left, c, want), has(right, c, want))
+        if !in_left { left = run(line, from, c) }
+        if !in_right { right = run_before(b, from, to, c) }
+        if !has(left, c, want) || !has(right, c, want) { continue }
+        let n = if c == '`' { std.num.min(left, right) } else { want }
+        let words = from + if in_left { 0 } else { n }
+        if words + (if in_right { 0 } else { n }) < to { return .Some((n, words, if in_right { to } else { to - n })) }
+    }
+    .None
+}
+
+priv fn Doc.around(d: zonu.markdown.Doc, anchor: u64, caret: u64, mark: zonu.markdown.Mark) -> Option<zonu.markdown.Change> {
+    let b: [u8] = d.text
+    let (c, _, want) = pair(mark)
+    let sign = d.text[0..0].clone()
+    for _ in 0..want { sign.push_scalar(c.to_u32()) }
+    if anchor == caret {
+        let p = d.find(caret)
+        let r = d.rows[p.row]
+        if r.block is .Code | .Fence | .Rule { return .None }
+        let (start, end) = (p.start, p.start + r.len)
+        let (left, right) = (run_before(b, start, caret, c), run(b[0..end], caret, c))
+        // Between a pair with nothing in it: the same key takes it away again.
+        if left == want && right == want {
+            return .Some(zonu.markdown.Change { from: caret - want, to: caret + want, put: "", anchor: caret - want, caret: caret - want })
+        }
+        // At the end of the words: the same key goes on behind them.
+        if right >= want && d.styles_at(p, caret) & style_of(mark) != 0 {
+            return .Some(zonu.markdown.Change { from: caret, to: caret, put: "", anchor: caret + want, caret: caret + want })
+        }
+        if !(caret > start && caret < end && is_letter(b[caret - 1]) && is_letter(b[caret])) {
+            return .Some(zonu.markdown.Change { from: caret, to: caret, put: "$sign$sign", anchor: caret + want, caret: caret + want })
+        }
+    }
+    let (first, last) = d.held(anchor, caret)
+    // The words of each line, without the blanks and signs around them.
+    let parts: Vec<(u64, u64, u64, u64)> = []
+    let p = first
+    for n in first.row..last.row + 1 {
+        let r = d.rows[n]
+        if !(r.block is .Code | .Fence | .Rule) {
+            let (start, end) = (p.start + r.lead, p.start + r.len)
+            let (from, to) = (std.num.max(std.num.min(anchor, caret), start), std.num.min(std.num.max(anchor, caret), end))
+            if anchor == caret {
+                from = caret
+                to = caret
+                while from > start && is_letter(b[from - 1]) { from -= 1 }
+                while to < end && is_letter(b[to]) { to += 1 }
+            }
+            while from < to && b[from] <= 32 { from += 1 }
+            while to > from && b[to - 1] <= 32 { to -= 1 }
+            if from < to { parts.push((start, end, from, to)) }
+        }
+        p.next(r)
+    }
+    if parts.is_empty() { return .None }
+    let off = true
+    for q in parts { off = off && wrapped(b, q.0, q.1, q.2, q.3, mark) is .Some(_) }
+    let put = ""
+    let q = parts[0]
+    let base = if off && wrapped(b, q.0, q.1, q.2, q.3, mark) is .Some(w) { w.1 - w.0 } else { q.2 }
+    let done = base
+    let (left, right) = (base, base)
+    for k in 0..parts.len() {
+        let q = parts[k]
+        let known = wrapped(b, q.0, q.1, q.2, q.3, mark)
+        let (from, to, end) = match known {
+            .Some(w) => if off { (w.1, w.2, w.2 + w.0) } else { (q.2, q.3, q.3) }
+            .None => (q.2, q.3, q.3)
+        }
+        let start = if off && known is .Some(w) { w.1 - w.0 } else { from }
+        put.push(d.text[done..start])
+        let add = !off && known is .None
+        let more = if add && c == '`' && d.text[from..to].contains("`") { "``" } else { sign.clone() }
+        if add { put.push(more) }
+        if k == 0 { left = base + put.len() }
+        put.push(d.text[from..to])
+        right = base + put.len()
+        if add { put.push(more) }
+        done = end
+    }
+    let (new_anchor, new_caret) = if anchor == caret {
+        let q = parts[0]
+        let at = left + caret - (if off && wrapped(b, q.0, q.1, q.2, q.3, mark) is .Some(w) { w.1 } else { q.2 })
+        (at, at)
+    } else if anchor < caret { (left, right) } else { (right, left) }
+    .Some(zonu.markdown.Change { from: base, to: done, put: move put, anchor: new_anchor, caret: new_caret })
+}
+
+priv fn style_of(mark: zonu.markdown.Mark) -> u16 {
+    match mark { .Bold => BOLD, .Italic => ITALIC, .Strike => STRIKE, .Highlight => MARK, _ => CODE }
+}
+
+/// What the character at `at` is.
+priv fn Doc.styles_at(d: zonu.markdown.Doc, p: zonu.markdown.Place, at: u64) -> u16 {
+    for k in p.span..p.span + d.rows[p.row].spans {
+        let s = d.spans[k]
+        if p.start + s.from <= at && at < p.start + s.to { return s.style }
+    }
+    0
+}
+
+priv fn Doc.link(d: zonu.markdown.Doc, anchor: u64, caret: u64) -> Option<zonu.markdown.Change> {
+    let (from, to) = (std.num.min(anchor, caret), std.num.max(anchor, caret))
+    let p = d.find(from)
+    if d.find(to).row != p.row || d.rows[p.row].block is .Code | .Fence | .Rule { return .None }
+    let words = d.text[from..to]
+    if from < to && goes(words) is .No {
+        let at = to + 3
+        return .Some(zonu.markdown.Change { from, to, put: "[$words]()", anchor: at, caret: at })
+    }
+    // An address, or nothing at all: the words are still to come.
+    .Some(zonu.markdown.Change { from, to, put: "[]($words)", anchor: from + 1, caret: from + 1 })
+}
+
+priv fn Doc.code_block(d: zonu.markdown.Doc, anchor: u64, caret: u64) -> Option<zonu.markdown.Change> {
+    let (first, last) = d.held(anchor, caret)
+    if d.rows[first.row].block is .Code | .Fence { return d.open_code(first, anchor, caret) }
+    // More backticks than there are inside.
+    let ticks: u64 = 3
+    let p = first
+    for n in first.row..last.row + 1 {
+        let r = d.rows[n]
+        if r.block is .Fence { ticks = std.num.max(ticks, run(d.text[p.start..p.start + r.len], indent(d.text[p.start..p.start + r.len]), '`') + 1) }
+        p.next(r)
+    }
+    let fence = "`".repeat(ticks)
+    let end = last.start + d.rows[last.row].len
+    let by = ticks + 1
+    .Some(zonu.markdown.Change { from: first.start, to: end, put: "$fence\n${d.text[first.start..end]}\n$fence", anchor: std.num.min(anchor, end) + by, caret: std.num.min(caret, end) + by })
+}
+
+/// Takes away the backticks around the code that line `at` is in.
+priv fn Doc.open_code(d: zonu.markdown.Doc, at: zonu.markdown.Place, anchor: u64, caret: u64) -> Option<zonu.markdown.Change> {
+    let p = zonu.markdown.Place { row: 0, start: 0, span: 0, link: 0 }
+    let top = p
+    while p.row < d.rows.len() {
+        let r = d.rows[p.row]
+        let ends = r.block is .Fence && r.fence == 0
+        if r.block is .Fence && !ends { top = p }
+        if p.row >= at.row && (ends || p.row + 1 == d.rows.len()) { break }
+        p.next(r)
+    }
+    let from = std.num.min(top.start + d.rows[top.row].len + 1, d.text.len())
+    let r = d.rows[p.row]
+    let closed = r.block is .Fence && r.fence == 0
+    let end = p.start + r.len
+    let to = std.num.max(from, if !closed { end } else if p.start > from { p.start - 1 } else { p.start })
+    let (a, c) = (std.num.clamp(anchor, from, to) - from, std.num.clamp(caret, from, to) - from)
+    .Some(zonu.markdown.Change { from: top.start, to: end, put: d.text[from..to].clone(), anchor: top.start + a, caret: top.start + c })
+}
+
+// ---- Return and paste ----
+
+/// What Return does in a list or a quote: the next line starts like this one, and an empty one ends it.
+pub fn Doc.next_line(d: zonu.markdown.Doc, caret: u64) -> Option<zonu.markdown.Change> {
+    let p = d.find(caret)
+    let r = d.rows[p.row]
+    let end = p.start + r.len
+    if !(r.block is .Bullet | .Number | .Task { .. } | .Quote) || caret < p.start + r.lead { return .None }
+    let b: [u8] = d.text
+    let line = b[p.start..end]
+    if r.lead + indent(line[r.lead..]) == r.len {
+        return .Some(zonu.markdown.Change { from: p.start, to: end, put: "", anchor: p.start, caret: p.start })
+    }
+    let signs = d.text[p.start..p.start + r.lead].clone()
+    let n: Option<u64> = if r.block is .Number { number(line) } else { .None }
+    let .Some(n) = n else {
+        let put = "\n${if r.block is .Task { .. } { ticked(signs, " ") } else { signs.clone() }}"
+        if r.lead == r.len || !is_blank(line[r.lead - 1]) { put.push(" ") }
+        let at = caret + put.len()
+        return .Some(zonu.markdown.Change { from: caret, to: caret, put: move put, anchor: at, caret: at })
+    }
+    let far = indent(line)
+    let dot = far
+    while line[dot] >= '0' && line[dot] <= '9' { dot += 1 }
+    let put = "\n${d.text[p.start..p.start + far]}${n + 1}${d.text[p.start + dot..p.start + r.lead]}"
+    let at = caret + put.len()
+    // The numbers after it move up as long as they went on from this one.
+    let done = caret
+    let expect = n + 1
+    let q = p
+    q.next(r)
+    while q.row < d.rows.len() {
+        let row = d.rows[q.row]
+        let next = b[q.start..q.start + row.len]
+        let deep = indent(next)
+        if row.block is .Number && deep == far {
+            if number(next) != .Some(expect) { break }
+            let from = q.start + deep
+            put.push(d.text[done..from])
+            expect += 1
+            put.push("$expect")
+            done = from
+            while b[done] >= '0' && b[done] <= '9' { done += 1 }
+        } else if deep <= far || row.lead == row.len && row.block is .Plain { break }
+        q.next(row)
+    }
+    .Some(zonu.markdown.Change { from: caret, to: done, put: move put, anchor: at, caret: at })
+}
+
+/// Where a pasted list has to start so that the line it goes to doesn't have two signs.
+pub fn Doc.paste_at(d: zonu.markdown.Doc, caret: u64, pasted: str) -> u64 {
+    let p = d.find(caret)
+    let r = d.rows[p.row]
+    if caret != p.start + r.len || r.lead != r.len || !(r.block is .Bullet | .Number | .Task { .. }) { return caret }
+    let b: [u8] = pasted
+    let end: u64 = 0
+    while end < b.len() && b[end] != '\n' { end += 1 }
+    if !(block(b[0..end], 0).0 is .Bullet | .Number | .Task { .. }) { return caret }
+    p.start + if indent(b) > 0 { 0 } else { indent(d.text[p.start..caret]) }
+}

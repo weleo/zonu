@@ -1,0 +1,219 @@
+namespace zonu.markdown_tests
+
+/// What each part of the first line is, without the signs: "b" for bold and so on in front of it.
+fn parts(text: str) -> str {
+    let d = zonu.markdown.read(text)
+    let out: Vec<str> = []
+    for k in 0..d.rows[0].spans {
+        let s = d.spans[k]
+        if s.style & zonu.markdown.SIGN != 0 { continue }
+        let what = ""
+        for (bit, name) in [(zonu.markdown.BOLD, "b"), (zonu.markdown.ITALIC, "i"), (zonu.markdown.STRIKE, "s"), (zonu.markdown.MARK, "m"), (zonu.markdown.CODE, "c"), (zonu.markdown.LINK, "l")] {
+            if s.style & bit != 0 { what.push(name) }
+        }
+        out.push("$what:${text[s.from..s.to]}")
+    }
+    std.text.join(out, " ")
+}
+
+fn kinds(text: str) -> Vec<zonu.markdown.Block> { [r.block for r in zonu.markdown.read(text).rows] }
+
+/// The addresses a click opens.
+fn links(text: str) -> Vec<str> { [text[l.at..l.end].clone() for l in zonu.markdown.read(text).links] }
+
+test "words between signs have their style, and signs that stand alone are text" {
+    assert parts("a **b c** *d* _e_ __f__ ~~g~~ ::h:: `i`") == "b:b c i:d i:e b:f s:g m:h c:i"
+    assert parts("***both*** **b *c*** *a **b***") == "bi:both b:b  bi:c i:a  bi:b"
+    assert parts("***a** b* and ***a* b**") == "bi:a i: b bi:a b: b"
+    assert parts("~~**a**~~") == "bs:a"
+    for plain in ["2 * 3 * 4", "snake_case_name", "std::text::len", "** a **", "*a", "a**", "****", "~a~", "12:30::", "\\*a\\*", "a_b_ _", "`a", ":-) ::"] { assert parts(plain) == "" }
+    assert parts("un*frei*willig «_ja_», (**nein**)") == "i:frei i:ja b:nein"
+    // Inside of code and addresses nothing else counts.
+    assert parts("`**a**` ``b`c`` https://a.b/_c_ **d `e**`") == "c:**a** c:b`c l:https://a.b/_c_ c:e**"
+}
+
+test "every line is what its first signs say" {
+    assert kinds("# a\n###### b\n####### c\n#d\n> e\n>f\n- g\n* h\n+ i\n• j\n-k\n1. l\n12) m\n1.n") == [
+        .Heading { level: 1 }, .Heading { level: 6 }, .Plain, .Plain, .Quote, .Plain, .Bullet, .Bullet, .Bullet, .Bullet, .Plain, .Number, .Number, .Plain
+    ]
+    assert kinds("- [ ] a\n  - [x] b\n- [~] c\n- [?] d\n- [ ]\n---\n* * *\n--\n\n   ") == [
+        .Task { state: .Open }, .Task { state: .Done }, .Task { state: .Dropped }, .Bullet, .Task { state: .Open }, .Rule, .Rule, .Plain, .Plain, .Plain
+    ]
+    // Code goes on until as many backticks end it, or to the end of the note.
+    assert kinds("```sh\n# a\n``\n```\n# b\n````\n```\n````\n```\nc") == [.Fence, .Code, .Code, .Fence, .Heading { level: 1 }, .Fence, .Code, .Fence, .Fence, .Code]
+    assert kinds("```a```") == [.Plain]
+    assert kinds("# a\r\n- b\r\n```\r\nc\r\n```\r") == [.Heading { level: 1 }, .Bullet, .Fence, .Code, .Fence]
+}
+
+test "links are addresses, alone or behind words" {
+    assert links("See https://a.b/c, mailto:a@b.c or things:///show?id=1.") == ["https://a.b/c", "mailto:a@b.c", "things:///show?id=1"]
+    assert links("[Jonas](https://a.b/(c)) [x](y) [z]() [https://a.b](https://c.d)") == ["https://a.b/(c)", "https://c.d"]
+    assert links("at 12:30 note: this, a:b tel:117") == ["tel:117"]
+    assert links("```\nhttps://a.b\n```\n`https://a.b`") == Vec.new<str>()
+}
+
+test "only addresses that do no harm are opened, and files only shown" {
+    for url in ["https://a.b", "HTTP://a", "mailto:a@b.c", "tel:+41441234567", "message://%3Ca@b%3E", "obsidian://open?vault=x"] { assert zonu.markdown.goes(url) is .Open }
+    for url in ["", "-a", "/etc/hosts", "https://", "https:a.b", "javascript:alert(1)", "javascript://a", "data:text/html,a", "smb://a/b", "SSH://a", "x-man-page://a", "applescript://a", "file://server/a", "https://a b", "https://a\nb", "x-apple:y", "ü://a", " https://a.b", "-x://a", "c://a"] {
+        assert zonu.markdown.goes(url) is .No
+    }
+    assert zonu.markdown.goes("file:///a.app") is .Show
+    assert zonu.markdown.path("file:///a%20b/%C3%BC.txt") == .Some("/a b/ü.txt")
+    for url in ["file:///a%0Ab", "file:///a%00", "file:///a%2", "file:///%FF", "https://a.b"] { assert zonu.markdown.path(url) is .None }
+}
+
+fn same(a: zonu.markdown.Doc, b: zonu.markdown.Doc) -> bool { a.text == b.text && a.rows == b.rows && a.spans == b.spans && a.links == b.links }
+
+test "after any change the note reads as if it were read anew" {
+    let bits = ["\n", "```", "`", "**", "*", "_", "- ", "- [ ] ", "1. ", "# ", "> ", "word", " ", "::", "~~", "[a](https://b.c)", "https://a.b", "\r\n", "ü", "👍", "\n\n", "---", "\\"]
+    let dice: u64 = 7
+    for round in 0..40u64 {
+        let text = ""
+        let d = zonu.markdown.Doc.new()
+        for step in 0..60u64 {
+            dice = (dice * 1103515245 + 12345 + round + step) % 2147483648
+            let at = text.floor_char_boundary(dice / 7 % (text.len() + 1))
+            let to = if dice % 3 == 0 { text.floor_char_boundary(std.num.min(at + dice / 11 % 12, text.len())) } else { at }
+            text = zonu.note.splice(text, at, std.num.max(to, at), if dice % 5 == 0 { "" } else { bits[dice / 13 % bits.len()] })
+            d.sync(text)
+            assert same(d, zonu.markdown.read(text))
+            let sum: u64 = 0
+            for r in d.rows { sum += r.len + 1 }
+            assert sum == text.len() + 1
+        }
+    }
+}
+
+test "a letter in a long note reads one line, backticks only what they change" {
+    let text = "- a **b** c\n".repeat(10_000)
+    let d = zonu.markdown.read(text)
+    text = zonu.note.splice(text, 60_002, 60_002, "x")
+    assert d.sync(text) == 1
+    text = zonu.note.splice(text, 60_013, 60_013, "\n```\n")
+    assert d.sync(text) > 4_000
+    text = zonu.note.splice(text, 119_000, 119_000, "y")
+    assert d.sync(text) == 1 && d.sync(text) == 0
+}
+
+@timeout(ms: 5000)
+test "one line full of signs is read in no time" {
+    for bit in ["*", "* ", "*a ", "*a _a ", "**a*", "`", "` ``", "[", "[a](", "[]", "]", "http://", "http://a)", "a:", "::a ", "\\", "~~a ", "- ", "http://a(", "***a "] {
+        let d = zonu.markdown.read(bit.repeat(200_000 / bit.len()))
+        assert d.rows.len() == 1
+    }
+}
+
+// ---- Changing it ----
+
+/// "a «b| c", with the text cursor at "|" and the other end of the selection at "«", after `mark`.
+fn after(marked: str, mark: zonu.markdown.Mark) -> str {
+    let (text, anchor, caret) = taken(marked)
+    let d = zonu.markdown.read(text)
+    match d.change(anchor, caret, mark) { .Some(c) => done(text, c), .None => "none" }
+}
+
+fn taken(marked: str) -> (str, u64, u64) {
+    let text = ""
+    let (anchor, caret) = (0u64, 0u64)
+    let both = true
+    for c in marked.chars() {
+        if c == '«' { anchor = text.len(); both = false } else if c == '|' { caret = text.len() } else { text.push_scalar(c) }
+    }
+    if both { anchor = caret }
+    (move text, anchor, caret)
+}
+
+fn done(text: str, c: zonu.markdown.Change) -> str {
+    let out = zonu.note.splice(text, c.from, c.to, c.put)
+    if c.anchor == c.caret { return zonu.note.splice(out, c.caret, c.caret, "|") }
+    let (from, to) = (std.num.min(c.anchor, c.caret), std.num.max(c.anchor, c.caret))
+    let out = zonu.note.splice(out, to, to, if to == c.caret { "|" } else { "«" })
+    zonu.note.splice(out, from, from, if from == c.caret { "|" } else { "«" })
+}
+
+test "a style goes around what is selected and comes off again" {
+    assert after("a «b c| d", .Bold) == "a **«b c|** d"
+    assert after("a **«b c|** d", .Bold) == "a «b c| d"
+    assert after("a «**b c**| d", .Bold) == "a «b c| d"
+    assert after("a **«b|** d", .Italic) == "a ***«b|*** d"
+    assert after("a ***«b|*** d", .Bold) == "a *«b|* d"
+    assert after("a __«b|__ d", .Bold) == "a «b| d"
+    // Blanks and the signs of a list stay outside, and each line has its own.
+    assert after("«a b |c", .Highlight) == "::«a b|:: c"
+    assert after("«- one\n\n- two|", .Strike) == "- ~~«one~~\n\n- ~~two|~~"
+    assert after("- ~~«one~~\n\n- ~~two|~~", .Strike) == "- «one\n\n- two|"
+    assert after("«a`b|", .Code) == "``«a`b|``"
+    assert after("``«a`b|``", .Code) == "«a`b|"
+    assert after("|a« b", .Bold) == "**|a«** b"
+    assert after("```\n«a|\n```", .Bold) == "none"
+}
+
+test "without a selection a style is for the word, or for what is typed next" {
+    assert after("one t|wo", .Bold) == "one **t|wo**"
+    assert after("one **t|wo**", .Bold) == "one t|wo"
+    assert after("one |", .Bold) == "one **|**"
+    assert after("one **|**", .Bold) == "one |"
+    assert after("one **two|** x", .Bold) == "one **two**| x"
+    assert after("one `|`", .Code) == "one |"
+}
+
+test "lines become headings, lists and quotes, and plain again" {
+    assert after("ab|c", .Heading { level: 2 }) == "## ab|c"
+    assert after("## ab|c", .Heading { level: 2 }) == "ab|c"
+    assert after("# ab|c", .Heading { level: 3 }) == "### ab|c"
+    assert after("|", .Bullets) == "- |"
+    assert after("«a\n\n  * b\n1. c|", .Bullets) == "«- a\n\n  - b\n- c|"
+    assert after("«- a\n- b\n|c", .Bullets) == "«a\nb\n|c"
+    assert after("«a\n  b\n  c\nd|", .Numbers) == "«1. a\n  1. b\n  2. c\n2. d|"
+    assert after("«1. a\n1. b\n7. c|", .Numbers) == "«1. a\n2. b\n3. c|"
+    assert after("«1. a\n2. b|", .Numbers) == "«a\nb|"
+    assert after("4. a\nb|", .Numbers) == "4. a\n5. b|"
+    assert after("- a|", .Tasks) == "- [ ] a|"
+    assert after("- [x] a|", .Tasks) == "a|"
+    assert after("«a\n- b|", .Quote) == "«> a\n> - b|"
+    assert after("«> a\n> - b|", .Quote) == "«a\n- b|"
+    assert after("«a\n  b|", .Indent) == "«  a\n    b|"
+    assert after("«  a\n b\n\tc|", .Outdent) == "«a\nb\nc|"
+    assert after("|a", .Outdent) == "none"
+}
+
+test "tasks are ticked and canceled" {
+    assert after("- [ ] a|", .Tick) == "- [x] a|" && after("- [x] a|", .Tick) == "- [ ] a|" && after("- [~] a|", .Tick) == "- [x] a|"
+    assert after("  - [ ] a|", .Drop) == "  - [~] a|" && after("- [~] a|", .Drop) == "- [ ] a|"
+    assert after("«- [ ] a\nb\n- [x] c|", .Tick) == "«- [x] a\nb\n- [x] c|"
+    assert after("- a|", .Tick) == "none"
+}
+
+test "code blocks and links" {
+    assert after("a\n«b\nc|\nd", .CodeBlock) == "a\n```\n«b\nc|\n```\nd"
+    assert after("a\n```\n«b\nc|\n```\nd", .CodeBlock) == "a\n«b\nc|\nd"
+    assert after("|", .CodeBlock) == "```\n|\n```"
+    assert after("```\n|\n```", .CodeBlock) == "|"
+    assert after("```\nb|", .CodeBlock) == "b|"
+    assert after("a «b| c", .Link) == "a [b](|) c"
+    assert after("a «https://b.c|", .Link) == "a [|](https://b.c)"
+    assert after("a |", .Link) == "a [|]()"
+}
+
+fn enter(marked: str) -> str {
+    let (text, _, caret) = taken(marked)
+    match zonu.markdown.read(text).next_line(caret) { .Some(c) => done(text, c), .None => "none" }
+}
+
+test "Return goes on with a list and ends it on an empty line" {
+    assert enter("- a|") == "- a\n- |" && enter("  * a|b") == "  * a\n  * |b" && enter("> a|") == "> a\n> |"
+    assert enter("- [x] a|") == "- [x] a\n- [ ] |"
+    assert enter("- |") == "|" && enter("a\n  - [ ] |\nb") == "a\n|\nb" && enter("- [ ]|") == "|"
+    assert enter("a|") == "none" && enter("|- a") == "none" && enter("```\n- a|") == "none"
+    assert enter("9. a|") == "9. a\n10. |"
+    // The numbers after it move up, but not those of another list.
+    assert enter("1. a|\n  1. x\n2. b\n3. c\n\n4. d") == "1. a\n2. |\n  1. x\n3. b\n4. c\n\n4. d"
+    assert enter("1. a|\n1. b") == "1. a\n2. |\n1. b"
+}
+
+fn at(text: str, pasted: str) -> u64 { zonu.markdown.read(text).paste_at(text.len(), pasted) }
+
+test "a pasted list doesn't double the sign that is there" {
+    assert at("a\n- ", "- b\n- c") == 2 && at("  - ", "• b") == 2 && at("  - ", "  - b") == 0
+    assert at("- ", "b") == 2 && at("- a", "- b") == 3
+}

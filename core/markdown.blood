@@ -1,0 +1,742 @@
+/// Reads the Markdown of a note: what each line is, which parts of it are bold, code or an address, and which
+/// characters are only signs. It draws nothing and never changes the text. A `Doc` keeps what it has read, so
+/// after a change only the lines that changed are read again. The work for a line grows with its length and no
+/// faster, whatever is typed into it.
+namespace zonu.markdown
+
+// What a part of a line is. Several can be true at once.
+pub const BOLD: u16 = 1
+pub const ITALIC: u16 = 2
+pub const STRIKE: u16 = 4
+pub const MARK: u16 = 8
+pub const CODE: u16 = 16
+pub const LINK: u16 = 32
+/// The Markdown signs themselves. They stay visible.
+pub const SIGN: u16 = 64
+const BITS: u64 = 7
+
+@derive(Copy, Eq, Show)
+pub enum Tick { Open, Done, Dropped }
+
+/// What a line is.
+@derive(Copy, Eq, Show)
+pub enum Block {
+    Plain
+    Heading { level: u8 }
+    Quote
+    Bullet
+    Number
+    Task { state: zonu.markdown.Tick }
+    /// A line across the note.
+    Rule
+    /// The backticks before and after a block of code, and the code between them.
+    Fence
+    Code
+}
+
+/// One line of the text, up to the next break. Lines don't know where they are, so a change above leaves them alone.
+@derive(Copy, Eq, Show)
+pub struct Row {
+    /// How many bytes it has, without the break.
+    pub len: u64
+    pub block: zonu.markdown.Block
+    /// Where its words start, after the blanks and signs in front.
+    pub lead: u64
+    /// How many spans and links belong to it.
+    pub spans: u64
+    pub links: u64
+    /// How many backticks end the block of code that goes on after this line, or 0.
+    pub fence: u64
+}
+
+/// A part of a line that isn't plain. Offsets count from the start of the line.
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub from: u64
+    pub to: u64
+    pub style: u16
+}
+
+/// What opens an address: `from..to` can be clicked, and the address is `at..end`.
+@derive(Copy, Eq, Show)
+pub struct Link {
+    pub from: u64
+    pub to: u64
+    pub at: u64
+    pub end: u64
+}
+
+pub struct Doc {
+    pub text: str = ""
+    pub rows: Vec<zonu.markdown.Row>
+    /// Those of all lines, in their order.
+    pub spans: Vec<zonu.markdown.Span>
+    pub links: Vec<zonu.markdown.Link>
+}
+
+/// Where a line starts in the text, and where its spans and links do in the `Doc`.
+@derive(Copy, Eq, Show)
+pub struct Place {
+    pub row: u64
+    pub start: u64
+    pub span: u64
+    pub link: u64
+}
+
+pub fn Place.next(mut p: zonu.markdown.Place, r: zonu.markdown.Row) {
+    p.row += 1
+    p.start += r.len + 1
+    p.span += r.spans
+    p.link += r.links
+}
+
+pub fn Doc.new() -> zonu.markdown.Doc { zonu.markdown.Doc { rows: [EMPTY], spans: [], links: [] } }
+
+const EMPTY: zonu.markdown.Row = zonu.markdown.Row { len: 0, block: .Plain, lead: 0, spans: 0, links: 0, fence: 0 }
+
+pub fn read(text: str) -> zonu.markdown.Doc {
+    let d = zonu.markdown.Doc.new()
+    d.sync(text)
+    d
+}
+
+/// The place of line `n`.
+pub fn Doc.place(d: zonu.markdown.Doc, n: u64) -> zonu.markdown.Place {
+    let p = zonu.markdown.Place { row: 0, start: 0, span: 0, link: 0 }
+    while p.row < n && p.row < d.rows.len() { p.next(d.rows[p.row]) }
+    p
+}
+
+/// The link at `at`, its end included.
+pub fn Doc.link_at(d: zonu.markdown.Doc, at: u64) -> Option<str> {
+    let p = d.find(at)
+    for k in p.link..p.link + d.rows[p.row].links {
+        let l = d.links[k]
+        if at >= p.start + l.from && at <= p.start + l.to { return .Some(d.text[p.start + l.at..p.start + l.end].clone()) }
+    }
+    .None
+}
+
+/// The line that `at` is on.
+pub fn Doc.find(d: zonu.markdown.Doc, at: u64) -> zonu.markdown.Place {
+    let p = zonu.markdown.Place { row: 0, start: 0, span: 0, link: 0 }
+    while p.row + 1 < d.rows.len() && p.start + d.rows[p.row].len < at { p.next(d.rows[p.row]) }
+    p
+}
+
+/// Turns to `text`, whatever has happened to it. Says how many lines had to be read for that.
+pub fn Doc.sync(mut d: zonu.markdown.Doc, text: str) -> u64 {
+    if d.text == text { return 0 }
+    let was: [u8] = d.text
+    let now: [u8] = text
+    let same = shared_start(was, now)
+    let tail = shared_end(was[same..], now[same..])
+    // The lines that hold the change, and the breaks around them, which are the same in both.
+    let head = d.find(same)
+    let last = head
+    while last.start + d.rows[last.row].len < was.len() - tail { last.next(d.rows[last.row]) }
+    let s = Scratch.new()
+    let rows: Vec<zonu.markdown.Row> = []
+    let spans: Vec<zonu.markdown.Span> = []
+    let links: Vec<zonu.markdown.Link> = []
+    let fence = if head.row == 0 { 0 } else { d.rows[head.row - 1].fence }
+    let at = head.start
+    // How far the rest of the text has moved.
+    let old_end = last.start + d.rows[last.row].len
+    let new_end = now.len() - (was.len() - old_end)
+    let after = last
+    after.next(d.rows[last.row])
+    let fence_was = d.rows[last.row].fence
+    while true {
+        let end = at
+        while end < now.len() && now[end] != '\n' { end += 1 }
+        let r = s.line(now[at..end], fence, mut spans, mut links)
+        fence = r.fence
+        rows.push(r)
+        at = end + 1
+        if end < new_end { continue }
+        if after.row == d.rows.len() { break }
+        // Whatever follows is read again only as long as it has come to be inside of code, or outside.
+        if fence == fence_was { break }
+        fence_was = d.rows[after.row].fence
+        after.next(d.rows[after.row])
+    }
+    let count = rows.len()
+    d.rows = spliced(d.rows, head.row, after.row, rows)
+    d.spans = spliced(d.spans, head.span, after.span, spans)
+    d.links = spliced(d.links, head.link, after.link, links)
+    d.text = text.clone()
+    count
+}
+
+priv fn spliced<T: std.Copy>(was: Vec<T>, from: u64, to: u64, with: Vec<T>) -> Vec<T> {
+    let out = Vec.with_capacity<T>(was.len() + with.len() - (to - from))
+    for x in was.view_of()[0..from] { out.push(x.clone()) }
+    for x in with { out.push(x.clone()) }
+    for x in was.view_of()[to..was.len()] { out.push(x.clone()) }
+    out
+}
+
+const STEP: u64 = 1024
+
+priv fn shared_start(a: [u8], b: [u8]) -> u64 {
+    let n = std.num.min(a.len(), b.len())
+    let i: u64 = 0
+    while i + STEP <= n && a[i..i + STEP] == b[i..i + STEP] { i += STEP }
+    while i < n && a[i] == b[i] { i += 1 }
+    i
+}
+
+priv fn shared_end(a: [u8], b: [u8]) -> u64 {
+    let (x, y) = (a.len(), b.len())
+    let n = std.num.min(x, y)
+    let i: u64 = 0
+    while i + STEP <= n && a[x - i - STEP..x - i] == b[y - i - STEP..y - i] { i += STEP }
+    while i < n && a[x - i - 1] == b[y - i - 1] { i += 1 }
+    i
+}
+
+// ---- What a line is ----
+
+pub fn is_blank(b: u8) -> bool { b == ' ' || b == '\t' }
+
+/// How many blanks the line starts with.
+pub fn indent(b: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < b.len() && is_blank(b[i]) { i += 1 }
+    i
+}
+
+/// How often `c` stands at `at` in a row.
+pub fn run(b: [u8], at: u64, c: u8) -> u64 {
+    let i = at
+    while i < b.len() && b[i] == c { i += 1 }
+    i - at
+}
+
+/// What the line is, where its words start and which backticks would end the code after it.
+pub fn block(b: [u8], fence: u64) -> (zonu.markdown.Block, u64, u64) {
+    let n = b.len()
+    let i = indent(b)
+    if i == n { return if fence > 0 { (.Code, 0, fence) } else { (.Plain, i, 0) } }
+    let c = b[i]
+    if c == '`' {
+        let ticks = run(b, i, '`')
+        if ticks >= 3 {
+            let j = i + ticks
+            if fence > 0 {
+                while j < n && is_blank(b[j]) { j += 1 }
+                if ticks >= fence && j == n { return (.Fence, n, 0) }
+            } else {
+                while j < n && b[j] != '`' { j += 1 }
+                if j == n { return (.Fence, n, ticks) }
+            }
+        }
+    }
+    if fence > 0 { return (.Code, 0, fence) }
+    if c == '#' && i == 0 {
+        let level = run(b, 0, '#')
+        if level <= 6 && level < n && is_blank(b[level]) { return (.Heading { level: level.to_u8() }, level + 1, 0) }
+    }
+    if is_rule(b, i) { return (.Rule, n, 0) }
+    if c == '>' {
+        let j = i
+        while j < n && b[j] == '>' && (j + 1 == n || b[j + 1] == '>' || is_blank(b[j + 1])) {
+            j += if j + 1 < n && is_blank(b[j + 1]) { 2 } else { 1 }
+        }
+        if j > i { return (.Quote, j, 0) }
+    }
+    // "• " as other apps copy their lists.
+    let sign: u64 = if c == '-' || c == '*' || c == '+' { 1 } else if c == 0xe2 && i + 2 < n && b[i + 1] == 0x80 && b[i + 2] == 0xa2 { 3 } else { 0 }
+    if sign > 0 && i + sign < n && is_blank(b[i + sign]) {
+        let at = i + sign + 1
+        if at + 2 < n && b[at] == '[' && b[at + 2] == ']' && (at + 3 == n || is_blank(b[at + 3])) {
+            let state: Option<zonu.markdown.Tick> = match b[at + 1] { ' ' => .Some(.Open), 'x' | 'X' => .Some(.Done), '~' => .Some(.Dropped), _ => .None }
+            if state is .Some(s) { return (.Task { state: s }, std.num.min(at + 4, n), 0) }
+        }
+        return (.Bullet, at, 0)
+    }
+    let digits: u64 = 0
+    while i + digits < n && b[i + digits] >= '0' && b[i + digits] <= '9' { digits += 1 }
+    let dot = i + digits
+    if digits > 0 && digits < 10 && dot + 1 < n && (b[dot] == '.' || b[dot] == ')') && is_blank(b[dot + 1]) { return (.Number, dot + 2, 0) }
+    (.Plain, i, 0)
+}
+
+/// Three or more of the same sign and nothing else.
+priv fn is_rule(b: [u8], from: u64) -> bool {
+    let c = b[from]
+    if c != '-' && c != '*' && c != '_' { return false }
+    let count: u64 = 0
+    for i in from..b.len() {
+        if b[i] == c { count += 1 } else if !is_blank(b[i]) { return false }
+    }
+    count >= 3
+}
+
+// ---- What is in a line ----
+
+/// The signs that go around words, each with its number: `*`, `**`, `_`, `__`, `~~` and `::`.
+const STYLES: [u16; 6] = [ITALIC, BOLD, ITALIC, BOLD, STRIKE, MARK]
+
+/// A sign that still waits for its other half. Those of `***` come from the same `run`.
+@derive(Copy)
+priv struct Open { kind: u64, at: u64, run: u64 }
+
+/// Where something starts or ends to be true.
+@derive(Copy)
+priv struct Cut { at: u64, style: u16, on: bool }
+
+/// Emptied for each line and used again.
+priv struct Scratch {
+    cuts: Vec<Cut>
+    opens: Vec<Open>
+    /// How many of each kind are in `opens`, so that nothing is looked for in vain.
+    waits: [u64; 6]
+    brackets: Vec<u64>
+    /// The backticks of the line: where, how many, and the next ones that are as many.
+    ticks: Vec<(u64, u64, u64)>
+}
+
+const NOWHERE: u64 = 0xffff_ffff
+/// Longer runs of backticks are only text.
+const TICKS: u64 = 32
+
+priv fn Scratch.new() -> Scratch { Scratch { cuts: [], opens: [], waits: [0; 6], brackets: [], ticks: [] } }
+
+priv fn Scratch.mark(mut s: Scratch, from: u64, to: u64, style: u16) {
+    if from >= to { return }
+    s.cuts.push(Cut { at: from, style, on: true })
+    s.cuts.push(Cut { at: to, style, on: false })
+}
+
+priv fn Scratch.line(mut s: Scratch, whole: [u8], fence: u64, mut spans: Vec<zonu.markdown.Span>, mut links: Vec<zonu.markdown.Link>) -> zonu.markdown.Row {
+    let b = if whole.len() > 0 && whole[whole.len() - 1] == '\r' { whole[0..whole.len() - 1] } else { whole }
+    let (kind, lead, next) = block(b, fence)
+    let (had, linked) = (spans.len(), links.len())
+    s.cuts.clear()
+    if !(kind is .Code | .Plain) { s.mark(indent(b), lead, SIGN) }
+    if !(kind is .Code | .Fence | .Rule) {
+        let end = b.len()
+        if kind is .Heading { .. } { end = s.closing_hashes(b, lead) }
+        s.words(b, lead, end, mut links)
+    }
+    s.flatten(mut spans)
+    zonu.markdown.Row { len: whole.len(), block: kind, lead, spans: spans.len() - had, links: links.len() - linked, fence: next }
+}
+
+/// `## Title ##` may end the way it starts.
+priv fn Scratch.closing_hashes(mut s: Scratch, b: [u8], lead: u64) -> u64 {
+    let end = b.len()
+    while end > lead && is_blank(b[end - 1]) { end -= 1 }
+    let from = end
+    while from > lead && b[from - 1] == '#' { from -= 1 }
+    if from == end || from > lead && !is_blank(b[from - 1]) { return b.len() }
+    s.mark(from, end, SIGN)
+    from
+}
+
+/// Turns the cuts into spans that don't overlap.
+priv fn Scratch.flatten(mut s: Scratch, mut spans: Vec<zonu.markdown.Span>) {
+    if s.cuts.is_empty() { return }
+    s.cuts.sort_by { x, y => x.at.cmp(y.at) }
+    let depth: [u64; 7] = [0; 7]
+    let style: u16 = 0
+    let from: u64 = 0
+    let first = spans.len()
+    for c in s.cuts {
+        if c.at > from && style != 0 {
+            let n = spans.len()
+            if n > first && spans[n - 1].to == from && spans[n - 1].style == style { spans[n - 1].to = c.at }
+            else { spans.push(zonu.markdown.Span { from, to: c.at, style }) }
+        }
+        from = c.at
+        for k in 0..BITS {
+            let bit = 1u16 << k.to_u16()
+            if c.style & bit == 0 { continue }
+            if c.on { depth[k] += 1 } else { depth[k] -= 1 }
+            style = if depth[k] > 0 { style | bit } else if style & bit != 0 { style ^ bit } else { style }
+        }
+    }
+}
+
+priv fn is_punct(c: u8) -> bool { c > 32 && c < 127 && !std.text.is_ascii_alnum(c) }
+priv fn is_sign(c: u8) -> bool { c == '*' || c == '_' || c == '~' || c == ':' || c == '`' || c == '[' || c == ']' || c == '\\' }
+
+priv fn Scratch.words(mut s: Scratch, b: [u8], from: u64, to: u64, mut links: Vec<zonu.markdown.Link>) {
+    let i = from
+    while i < to && !is_sign(b[i]) { i += 1 }
+    if i == to { return }
+    s.opens.clear()
+    s.brackets.clear()
+    s.waits = [0; 6]
+    s.find_ticks(b, i, to)
+    let first = links.len()
+    let tick: u64 = 0
+    // Everything before this has found its meaning.
+    let done = from
+    while i < to {
+        let c = b[i]
+        if !is_sign(c) { i += 1; continue }
+        if c == '\\' {
+            i += if i + 1 < to && is_punct(b[i + 1]) { 2 } else { 1 }
+        } else if c == '`' {
+            while tick < s.ticks.len() && s.ticks[tick].0 < i { tick += 1 }
+            let count = run(b[0..to], i, '`')
+            let other = if tick < s.ticks.len() && s.ticks[tick].0 == i { s.ticks[tick].2 } else { NOWHERE }
+            if other == NOWHERE {
+                i += count
+                continue
+            }
+            s.mark(i, i + count, SIGN)
+            s.mark(other, other + count, SIGN)
+            s.mark(i, other + count, CODE)
+            i = other + count
+            done = i
+        } else if c == '[' {
+            s.brackets.push(i)
+            i += 1
+        } else if c == ']' {
+            i += 1
+            let n = s.brackets.len()
+            if n == 0 { continue }
+            let open = s.brackets[n - 1]
+            s.brackets.truncate(n - 1)
+            if i == to || b[i] != '(' { continue }
+            let end = address_in_brackets(b, i + 1, to)
+            if end == NOWHERE { continue }
+            // Words that are an address themselves lead where the brackets say.
+            while links.len() > first && links[links.len() - 1].from >= open { links.truncate(links.len() - 1) }
+            links.push(zonu.markdown.Link { from: open, to: end + 1, at: i + 1, end })
+            s.mark(open, open + 1, SIGN)
+            s.mark(i - 1, i + 1, SIGN)
+            s.mark(end, end + 1, SIGN)
+            s.mark(open, end + 1, LINK)
+            i = end + 1
+            done = i
+            // No link inside of another.
+            s.brackets.clear()
+        } else {
+            if c == ':' {
+                let (start, end) = address(b, done, i, to)
+                if end > i {
+                    links.push(zonu.markdown.Link { from: start, to: end, at: start, end })
+                    s.mark(start, end, LINK)
+                    i = end
+                    done = i
+                    continue
+                }
+            }
+            i = s.sign(b, i, to)
+        }
+    }
+}
+
+priv fn Scratch.find_ticks(mut s: Scratch, b: [u8], from: u64, to: u64) {
+    s.ticks.clear()
+    let i = from
+    while i < to {
+        if b[i] != '`' { i += 1; continue }
+        let count = run(b[0..to], i, '`')
+        s.ticks.push((i, count, NOWHERE))
+        i += count
+    }
+    // From the end, so that each finds the next of its size at once.
+    let seen: [u64; 33] = [NOWHERE; 33]
+    for k in 0..s.ticks.len() {
+        let n = s.ticks.len() - 1 - k
+        let (at, count, _) = s.ticks[n]
+        if count > TICKS { continue }
+        s.ticks[n] = (at, count, seen[count])
+        seen[count] = at
+    }
+}
+
+/// `*`, `_`, `~` or `:` at `i`, and what follows of the same. Returns where to go on.
+priv fn Scratch.sign(mut s: Scratch, b: [u8], i: u64, to: u64) -> u64 {
+    let c = b[i]
+    let count = run(b[0..to], i, c)
+    let end = i + count
+    let single = c == '*' || c == '_'
+    if count > 3 || !single && count != 2 { return end }
+    let (left, right) = (before(b, i), at(b, end, to))
+    // Inside of a word only `*` and `~` mean anything: snake_case and std::text are names.
+    let whole = c == '_' || c == ':'
+    let opens = !(right is .Space) && !(right is .Sign && left is .Letter) && !(whole && left is .Letter)
+    let closes = !(left is .Space) && !(left is .Sign && right is .Letter) && !(whole && right is .Letter)
+    let one: u64 = if c == '*' { 0 } else if c == '_' { 2 } else if c == '~' { 4 } else { 5 }
+    let left_over = count
+    if closes {
+        while left_over > 0 {
+            let kind = if !single { if s.waits[one] > 0 { one } else { break } } else {
+                let can_one = left_over != 2 && s.waits[one] > 0
+                let can_two = left_over >= 2 && s.waits[one + 1] > 0
+                if can_one && can_two { s.nearest(one) } else if can_one { one } else if can_two { one + 1 } else { break }
+            }
+            s.close(kind, end - left_over)
+            left_over -= if single && kind == one { 1 } else { 2 }
+        }
+    }
+    if left_over == count && opens {
+        if single && count >= 2 { s.wait(one + 1, i, i) }
+        if single && count != 2 { s.wait(one, end - 1, i) }
+        if !single { s.wait(one, i, i) }
+    }
+    end
+}
+
+priv fn Scratch.wait(mut s: Scratch, kind: u64, at: u64, run: u64) {
+    s.opens.push(Open { kind, at, run })
+    s.waits[kind] += 1
+}
+
+/// Which of `one` and the kind after it was opened last. Both are waiting.
+priv fn Scratch.nearest(s: Scratch, one: u64) -> u64 {
+    let n = s.opens.len()
+    while n > 0 {
+        n -= 1
+        let kind = s.opens[n].kind
+        if kind == one || kind == one + 1 { return kind }
+    }
+    one
+}
+
+/// Ends the last sign of this kind that waits. Those opened after it stay text.
+priv fn Scratch.close(mut s: Scratch, kind: u64, at: u64) {
+    let n = s.opens.len() - 1
+    while s.opens[n].kind != kind { n -= 1 }
+    let open = s.opens[n]
+    // `***a** b*`: the inner of the three belong to what ends first.
+    let twin = n + 1 < s.opens.len() && s.opens[n + 1].run == open.run
+    for k in n..s.opens.len() { s.waits[s.opens[k].kind] -= 1 }
+    let outer = if twin { s.opens[n + 1].kind } else { 0 }
+    s.opens.truncate(n)
+    let start = if twin { open.run + 1 } else { open.at }
+    if twin { s.wait(outer, open.run, open.run) }
+    let wide: u64 = if kind == 0 || kind == 2 { 1 } else { 2 }
+    s.mark(start, start + wide, SIGN)
+    s.mark(at, at + wide, SIGN)
+    s.mark(start, at + wide, STYLES[kind])
+}
+
+@derive(Copy, Eq)
+priv enum Side { Space, Sign, Letter }
+
+priv fn before(b: [u8], i: u64) -> Side {
+    if i == 0 { return .Space }
+    let from = i - 1
+    while from > 0 && b[from] & 0xc0 == 0x80 { from -= 1 }
+    side(b, from)
+}
+
+priv fn at(b: [u8], i: u64, to: u64) -> Side { if i >= to { .Space } else { side(b, i) } }
+
+priv fn side(b: [u8], i: u64) -> Side {
+    let c = b[i]
+    if c < 128 { return if c <= 32 { .Space } else if std.text.is_ascii_alnum(c) { .Letter } else { .Sign } }
+    let u = scalar(b, i).0
+    if is_space(u) { .Space } else if is_quote(u) { .Sign } else { .Letter }
+}
+
+/// The character that starts at `i`, and how many bytes it has.
+priv fn scalar(b: [u8], i: u64) -> (u32, u64) {
+    let c = b[i].to_u32()
+    let n: u64 = if c < 0x80 { 1 } else if c < 0xe0 { 2 } else if c < 0xf0 { 3 } else { 4 }
+    if i + n > b.len() { return (0xfffd, 1) }
+    let u = match n { 1 => c, 2 => c & 0x1f, 3 => c & 0x0f, _ => c & 0x07 }
+    for k in 1..n { u = u << 6 | (b[i + k] & 0x3f).to_u32() }
+    (u, n)
+}
+
+priv fn is_space(c: u32) -> bool { c <= 0xa0 && (c <= 0x20 || c >= 0x7f) || c >= 0x2000 && c <= 0x200b || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 }
+/// Quotation marks, dashes and dots from outside ASCII.
+priv fn is_quote(c: u32) -> bool { c >= 0xa1 && c <= 0xbf && c != 0xaa && c != 0xb5 && c != 0xba || c >= 0x2010 && c <= 0x205e && c != 0x200d || c >= 0x3001 && c <= 0x3011 }
+
+// ---- Addresses ----
+
+/// Longer than any address in use, so that a page of brackets isn't read again and again.
+const LONGEST: u64 = 4096
+
+/// The address with the colon at `colon`, if there is one: `https://…`, or `mailto:` and its like.
+priv fn address(b: [u8], from: u64, colon: u64, to: u64) -> (u64, u64) {
+    let none = (0u64, 0u64)
+    let slashes = colon + 2 < to && b[colon + 1] == '/' && b[colon + 2] == '/'
+    if colon + 1 >= to { return none }
+    let start = colon
+    let word = colon
+    while start > from && colon - start < 32 {
+        let c = b[start - 1]
+        if std.text.is_ascii_alnum(c) { if word == start { word -= 1 } } else if c != '+' && c != '-' && c != '.' { break }
+        start -= 1
+    }
+    // "see-https://a.b" is an address after a dash.
+    if !slashes || is_web_scheme(b[word..colon]) { start = word }
+    while start < colon && !std.text.is_ascii_alpha(b[start]) { start += 1 }
+    if start == colon { return none }
+    let scheme = b[start..colon]
+    if !slashes && !is_short(scheme) || !is_open(scheme) { return none }
+    let body = colon + if slashes { 3 } else { 1 }
+    let end = body
+    // "[https://a.b](https://c.d)" are two.
+    while end < to && end - start < LONGEST && !ends_address(b, end) && !(b[end] == ']' && end + 1 < to && b[end + 1] == '(') { end += scalar(b, end).1 }
+    end = trimmed(b, body, std.num.min(end, to))
+    let url = b[start..end]
+    if end > body && !(goes(url) is .No) { (start, end) } else { none }
+}
+
+/// The addresses in a text that isn't Markdown, like a comment: where they start and end.
+pub fn addresses(text: str) -> Vec<(u64, u64)> {
+    let b: [u8] = text
+    let out: Vec<(u64, u64)> = []
+    let done: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == ':' {
+            let (from, to) = address(b, done, i, b.len())
+            if to > i {
+                out.push((from, to))
+                done = to
+                i = to
+                continue
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+/// Where the address between `(` and `)` ends, or `NOWHERE`.
+priv fn address_in_brackets(b: [u8], from: u64, to: u64) -> u64 {
+    let depth: u64 = 0
+    let i = from
+    while i < to && i - from < LONGEST && b[i] > 32 {
+        if b[i] == '(' { depth += 1 }
+        if b[i] == ')' {
+            if depth == 0 {
+                let url: [u8] = b[from..i]
+                return if goes(url) is .No { NOWHERE } else { i }
+            }
+            depth -= 1
+        }
+        i += 1
+    }
+    NOWHERE
+}
+
+priv fn ends_address(b: [u8], i: u64) -> bool {
+    let c = b[i]
+    if c <= 32 || c == '<' || c == '>' || c == '"' || c == '`' || c == 127 { return true }
+    if c < 128 { return false }
+    let u = scalar(b, i).0
+    // Spaces, line breaks and quotation marks from outside ASCII, but not what joins an emoji.
+    u < 0xa1 || u == 0xab || u == 0xbb || u >= 0x2000 && u <= 0x206f && u != 0x200d || u == 0x3000
+}
+
+/// Drops the punctuation that belongs to the sentence around an address, and a bracket opened before it.
+priv fn trimmed(b: [u8], from: u64, to: u64) -> u64 {
+    // How many more brackets are closed than opened, round and square.
+    let round: i64 = 0
+    let square: i64 = 0
+    for i in from..to {
+        match b[i] { ')' => round += 1, '(' => round -= 1, ']' => square += 1, '[' => square -= 1, _ => {} }
+    }
+    let end = to
+    while end > from {
+        let c = b[end - 1]
+        if c == ')' {
+            if round <= 0 { break }
+            round -= 1
+        } else if c == ']' {
+            if square <= 0 { break }
+            square -= 1
+        } else if !(c == '.' || c == ',' || c == ';' || c == ':' || c == '!' || c == '?' || c == '\'' || c == '*' || c == '~') { break }
+        end -= 1
+    }
+    end
+}
+
+/// What a click on an address does.
+@derive(Copy, Eq, Show)
+pub enum Goes {
+    No
+    /// Navigate to an item without handing the address to another app.
+    Local
+    /// The browser, the mail app or the app it belongs to.
+    Open
+    /// Reveal a file without opening it.
+    Show
+}
+
+/// Every address a note opens, and nothing else, goes through here. The whole of it can be read in the note.
+pub fn goes(url: [u8]) -> zonu.markdown.Goes {
+    let colon: u64 = 0
+    while colon < url.len() && colon < 32 && url[colon] != ':' {
+        let c = url[colon]
+        if !std.text.is_ascii_alnum(c) && (colon == 0 || c != '+' && c != '-' && c != '.') { return .No }
+        colon += 1
+    }
+    if colon == 0 || colon >= url.len() || url[colon] != ':' || !std.text.is_ascii_alpha(url[0]) { return .No }
+    let scheme = url[0..colon]
+    let slashes = colon + 2 < url.len() && url[colon + 1] == '/' && url[colon + 2] == '/'
+    let body = colon + if slashes { 3 } else { 1 }
+    if body >= url.len() || !slashes && !is_short(scheme) || !is_open(scheme) { return .No }
+    let i = body
+    while i < url.len() {
+        if ends_address(url, i) { return .No }
+        i += scalar(url, i).1
+    }
+    if is_word(scheme, "zonu") || is_word(scheme, "zonu-nightly") {
+        let item = std.text.from_utf8_slice(url) ?? ""
+        return if zonu.copy_link.is_item(item) { .Local } else { .No }
+    }
+    if is_word(scheme, "file") { return if url[body] == '/' { .Show } else { .No } }
+    .Open
+}
+
+priv fn is_word(b: [u8], word: str) -> bool {
+    if b.len() != word.len() { return false }
+    for i in 0..b.len() { if (if b[i] >= 'A' && b[i] <= 'Z' { b[i] + 32 } else { b[i] }) != word.byte(i) { return false } }
+    true
+}
+
+priv fn is_web_scheme(b: [u8]) -> bool { is_word(b, "https") || is_word(b, "http") }
+
+/// Addresses that go without slashes.
+priv fn is_short(b: [u8]) -> bool { is_word(b, "mailto") || is_word(b, "message") || is_word(b, "tel") }
+
+/// Any app may have an address of its own, so this says which are left alone: those that run what they carry, open a
+/// terminal, or sign in to another computer.
+const CLOSED: [str; 21] = [
+    "javascript", "vbscript", "data", "blob", "about", "applescript", "x-man-page", "ssh", "telnet", "smb", "cifs", "afp"
+    "nfs", "ftp", "ftps", "sftp", "webdav", "webdavs", "vnc", "rdp", "x-apple.systempreferences"
+]
+
+priv fn is_open(scheme: [u8]) -> bool {
+    if scheme.len() < 2 { return false }
+    for c in CLOSED { if is_word(scheme, c) { return false } }
+    true
+}
+
+/// The path in a `file://` address, with `%20` and its like put back.
+pub fn path(url: str) -> Option<str> {
+    if !(goes(url) is .Show) { return .None }
+    let b: [u8] = url
+    let out: Vec<u8> = []
+    let i: u64 = 7
+    while i < b.len() {
+        if b[i] != '%' { out.push(b[i]); i += 1; continue }
+        if i + 2 >= b.len() { return .None }
+        let (.Some(hi), .Some(lo)) = (hex(b[i + 1]), hex(b[i + 2])) else { return .None }
+        if hi * 16 + lo < 32 { return .None }
+        out.push(hi * 16 + lo)
+        i += 3
+    }
+    try { .Some(std.text.from_utf8(out)?) } catch { Malformed { .. } => .None }
+}
+
+priv fn hex(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}

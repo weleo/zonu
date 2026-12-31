@@ -73,7 +73,7 @@ void zonu_menu(const uint8_t *sheet, size_t length) {
         [alternatives removeAllObjects];
         for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
             NSArray<NSString *> *part = [line componentsSeparatedByString:@"\t"];
-            if (part.count != 4) continue;
+            if (part.count != 4 || !part[0].integerValue) continue;
             NSMenuItem *item = commands[part[0].integerValue - 1];
             bindKey(item, part[2], part[3].integerValue);
             item.hidden = (part[3].integerValue & 16) != 0;
@@ -86,7 +86,7 @@ void zonu_menu(const uint8_t *sheet, size_t length) {
     target = [ZonuMenu new];
     chosen = [NSMutableArray new];
     alternatives = [NSMutableArray new];
-    NSMenu *menu = nil;
+    NSMenu *menu = nil, *under = nil;
     NSInteger place = 0, spot = 0;
     names = [NSMutableDictionary new];
     for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
@@ -108,7 +108,7 @@ void zonu_menu(const uint8_t *sheet, size_t length) {
             spot = part[2].boolValue && known ? [menu indexOfItem:known] + 1 : 0;
         } else if (part.count == 4) {
             NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:part[1] action:@selector(choose:) keyEquivalent:part[2]];
-            [commands addObject:item];
+            if (part[0].integerValue) [commands addObject:item];
             NSInteger keys = part[3].integerValue;
             bindKey(item, part[2], keys);
             item.target = target;
@@ -117,7 +117,13 @@ void zonu_menu(const uint8_t *sheet, size_t length) {
                 item.hidden = YES;
                 [alternatives addObject:item];
             }
-            [menu insertItem:item atIndex:spot++];
+            if (!item.tag) {
+                // Only the name of the menu behind it. Without an action, macOS leaves it on.
+                item.action = NULL;
+                item.submenu = under = [[NSMenu alloc] initWithTitle:part[1]];
+            }
+            if (keys & 32) [under addItem:item];
+            else [menu insertItem:item atIndex:spot++];
         } else if (line.length) {
             [menu insertItem:[NSMenuItem separatorItem] atIndex:spot++];
         }

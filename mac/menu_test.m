@@ -42,16 +42,21 @@ int main(void) {
             NSMenu *edit = add(@"Editing", @[@"Copy it", @"copy:", @"Select Everything", @"selectAll:"]);
             NSMenu *window = add(@"Windows", @[@"Close it", @"performClose:"]);
             if (german) put(@"=hide:\tZonu ausblenden\n=copy:\tKopieren\n=selectAll:\tAlles auswählen\n=performClose:\tSchliessen\n=closeAll:\tAlle schliessen\n"
-                             ">Zonu\thide:\t0\n1\tEinstellungen\t,\t1\n>Ablage\t\t0\n2\tDrucken\tp\t1\n>Bearbeiten\tselectAll:\t1\n0\n3\tSuchen\tf\t1\n"
-                             ">Fenster\tperformClose:\t1\n4\tHauptfenster\t0\t1\n>Hilfe\t\t0\n5\tZonu im Web\t\t1\n");
-            else put(@">Zonu\thide:\t0\n1\tSettings\t,\t1\n>File\t\t0\n2\tPrint\tp\t1\n>Edit\tselectAll:\t1\n0\n3\tFind\tf\t1\n"
-                      ">Window\tperformClose:\t1\n4\tMain Window\t0\t1\n>Help\t\t0\n5\tZonu Website\t\t1\n");
+                             ">Zonu\thide:\t0\n1\tEinstellungen\t,\t1\n>Ablage\t\t0\n2\tDrucken\tp\t1\n>Bearbeiten\tselectAll:\t1\n0\n3\tSuchen\tf\t1\n0\tMarkdown\t\t0\n4\tFett\tb\t33\n"
+                             ">Fenster\tperformClose:\t1\n5\tHauptfenster\t0\t1\n>Hilfe\t\t0\n6\tZonu im Web\t\t1\n");
+            else put(@">Zonu\thide:\t0\n1\tSettings\t,\t1\n>File\t\t0\n2\tPrint\tp\t1\n>Edit\tselectAll:\t1\n0\n3\tFind\tf\t1\n0\tMarkdown\t\t0\n4\tBold\tb\t33\n"
+                      ">Window\tperformClose:\t1\n5\tMain Window\t0\t1\n>Help\t\t0\n6\tZonu Website\t\t1\n");
             NSMutableArray *bar = [NSMutableArray new];
             for (NSMenuItem *top in NSApp.mainMenu.itemArray) [bar addObject:top.submenu.title];
             same(@"the menu bar", [bar componentsJoinedByString:@"|"], german ? @"Zonu|Ablage|Bearbeiten|Fenster|Hilfe" : @"Zonu|File|Edit|Window|Help");
             same(@"the app menu", titles(app), german ? @"Einstellungen|Zonu ausblenden" : @"Settings|Hide Zonu");
-            same(@"the Edit menu", titles(edit), german ? @"Kopieren|Alles auswählen|-|Suchen" : @"Copy it|Select Everything|-|Find");
-            NSMenuItem *find = edit.itemArray.lastObject;
+            same(@"the Edit menu", titles(edit), german ? @"Kopieren|Alles auswählen|-|Suchen|Markdown" : @"Copy it|Select Everything|-|Find|Markdown");
+            NSMenu *marks = edit.itemArray.lastObject.submenu;
+            same(@"Edit → Markdown", titles(marks), german ? @"Fett" : @"Bold");
+            if (marks.itemArray.firstObject.keyEquivalentModifierMask != NSEventModifierFlagCommand) same(@"its key", @"?", @"⌘B");
+            NSMenuItem *find = edit.itemArray[3];
+            put(@"0\tMarkdown\t\t0\n4\tBold\ti\t33\n");
+            same(@"changed nested shortcut", marks.itemArray.firstObject.keyEquivalent, @"i");
             put(@"3\tFind\tj\t5\n");
             same(@"changed shortcut", find.keyEquivalent, @"j");
             if (zonu_menu_custom(3) || find.keyEquivalentModifierMask != (NSEventModifierFlagCommand | NSEventModifierFlagOption)) bad = 1;
