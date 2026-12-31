@@ -1,0 +1,105 @@
+/// Several steps moved, cut, deleted and pasted at once: each is one step of the history, and the checklist comes back exactly.
+namespace zonu.panel_tests
+
+fn past(mut a: zonu.App, act: zonu.PastAct) { tell(mut a, .Past { act }) }
+
+/// Sends `m` and goes back and forth twice. Order, ticks, numbers and unknown fields are all in the comparison.
+fn one_step(mut a: zonu.App, move m: zonu.Msg, what: zonu.What) {
+    let before = a.book.clone()
+    let n = a.past.len()
+    tell(mut a, move m)
+    let after = a.book.clone()
+    assert a.past.len() == n + 1 && a.past.next(false) == .Some(what) && !after.same(before)
+    for _ in 0..2u64 {
+        past(mut a, .Back)
+        assert a.book.todos == before.todos && a.book.same(before) && a.past.len() == n
+        past(mut a, .On)
+        assert a.book.todos == after.todos && a.book.same(after)
+    }
+    let ids = [s.id for s in a.book.todos[0].steps]
+    assert zonu.set_of(ids).len() == ids.len()
+}
+
+fn marked(ids: Vec<u64>) -> zonu.App {
+    let a = checklist()
+    for i in 0..ids.len() { tell(mut a, .StepFocus { id: ids[i], grip: .Some(if i == 0 { .One } else { .Toggle }) }) }
+    a
+}
+
+fn change(op: zonu.title.Op, anchor: u64, caret: u64, text: str = "") -> Option<zonu.title.Change> {
+    .Some(zonu.title.Change { op, anchor, caret, text: text.clone() })
+}
+
+test "moving several steps is one step of undo" {
+    let a = marked([12, 10])
+    one_step(mut a, .StepDrop { drag: zonu.StepDrag { id: 12, dy: zonu.STEP_H, key: true } }, .MoveSteps)
+    assert [s.id for s in a.book.todos[0].steps] == [11, 13, 10, 12] && a.checklist.picks.ids.len() == 2
+    // The marked ones still are after ⌘Z, and can be moved again.
+    past(mut a, .Back)
+    one_step(mut a, .StepDrop { drag: zonu.StepDrag { id: 12, dy: zonu.STEP_H, key: true } }, .MoveSteps)
+}
+
+test "cutting and deleting several steps is one step of undo each" {
+    let a = marked([10, 12])
+    tell(mut a, .StepDelete { id: 0, cut: true })
+    assert !a.can_undo()
+    one_step(mut a, .StepDelete { id: 0, written: a.checklist.cut.clone() }, .Cut)
+    assert [s.id for s in a.book.todos[0].steps] == [11, 13]
+    let b = marked([10, 12])
+    one_step(mut b, .StepDelete { id: 0 }, .DeleteSteps)
+    let c = marked([10])
+    one_step(mut c, .StepDelete { id: 0 }, .DeleteStep)
+}
+
+test "pasting several lines into a checklist is one step of undo" {
+    let a = checklist()
+    one_step(mut a, .StepText { id: 10, change: change(.Paste, 5, 1, "- [ ] first\n- [x] second\nthird") }, .PasteSteps)
+    assert [s.title.clone() for s in a.book.todos[0].steps] == ["afirst", "second", "thirdb", "B", "C", "D"]
+    // Into the row for a new one.
+    tell(mut a, .StepFocus { id: 0 })
+    one_step(mut a, .StepText { id: 0, change: change(.Paste, 0, 0, "x\ny") }, .PasteSteps)
+    assert a.book.todos[0].steps.len() == 8
+}
+
+test "pasting several lines into a title is one step of undo with what went to the note" {
+    let a = fresh()
+    a.book.todos[0].note = "Keep"
+    tell(mut a, .Title { act: .Focus { on: true } })
+    tell(mut a, .Title { act: .Change { change: change(.Type, 0, 0, "x") ?? return } })
+    assert !a.title.passes_undo()
+    one_step(mut a, .Title { act: .Change { change: change(.Paste, 0, 1, "Subject\nBody") ?? return } }, .Paste)
+    assert a.book.todos[0].title.starts_with("Subject") && a.book.todos[0].note == "Keep\n\nBody"
+    // The field can't take back its half alone.
+    assert a.title.passes_undo()
+    past(mut a, .Back)
+    past(mut a, .Back)
+    assert a.title.field.value == a.book.todos[0].title && !a.title.field.value.starts_with("x") && a.book.todos[0].note == "Keep"
+}
+
+test "a new step is one step of undo from its first letter to the last" {
+    let a = checklist()
+    let old = a.book.clone()
+    tell(mut a, .StepFocus { id: 10, on: false })
+    tell(mut a, .StepFocus { id: 0 })
+    tell(mut a, .StepText { id: 0, change: change(.Type, 0, 0, "o") })
+    let id = a.checklist.editing ?? 0
+    // The caret goes from the row for a new one to the new one.
+    tell(mut a, .StepFocus { id: 0, on: false })
+    tell(mut a, .StepFocus { id })
+    tell(mut a, .StepText { id, change: change(.Type, 1, 1, "k") })
+    assert a.book.todos[0].steps[4].title == "ok" && a.past.len() == 1 && a.past_title(false) == a.lang.past(false, .Some(.AddStep))
+    let made = a.book.clone()
+    past(mut a, .Back)
+    assert a.book.same(old) && a.checklist.editing.is_none()
+    past(mut a, .On)
+    assert a.book.same(made)
+}
+
+test "the next letter in a step counts after undo changed it" {
+    let a = checklist()
+    tell(mut a, .StepText { id: 10, change: change(.Type, 0, 0, "x") })
+    past(mut a, .Back)
+    assert a.checklist.editing == .Some(10) && a.checklist.line.field.value == "a🎂b"
+    tell(mut a, .StepText { id: 10, change: change(.Type, 0, 0, "y") })
+    assert a.book.todos[0].steps[0].title == "ya🎂b"
+}

@@ -25,6 +25,12 @@ pub enum What {
     StepDone
     DeleteStep
     MoveStep
+    /// Several at once, like the next two.
+    MoveSteps
+    DeleteSteps
+    PasteSteps
+    /// Steps that went to the clipboard.
+    Cut
     StepOut
     AddComment
     DeleteComment
@@ -100,7 +106,12 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
         .PasteText { .. } => .Do { what: .Paste }
 
         .Title { act } => match act {
-            .Change { change } => if change.op is .Select { .Look } else { .Type { what: .Title, id: a.open } }
+            .Change { change } => match change.op {
+                .Select | .Read => .Look
+                // With more than one line the rest goes to the note: both are one step.
+                .Paste => if zonu.paste.title(change.text, "").1.is_empty() { .Type { what: .Title, id: a.open } } else { .Do { what: .Paste } }
+                .Type | .Commit | .Backspace | .ForwardDelete | .Cut | .Undo | .Redo => .Type { what: .Title, id: a.open }
+            }
             .Focus { on } => if on { .Look } else { .Leave }
             .Press { .. } | .Drag { .. } | .Release | .Place { .. } | .Composing { .. } | .Finish => .Look
         }
@@ -115,13 +126,23 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
         .Panel { to } => if to is .Remind { .Type { what: .Reminder, id: a.open } } else { .Look }
         .Remind { .. } | .RemindDay { .. } | .RemindStep { .. } | .ClockText { .. } => .Type { what: .Reminder, id: a.open }
 
-        .StepText { id, .. } => .Type { what: .StepText, id }
+        .StepText { id, change, .. } => match change {
+            .Some(c) => match c.op {
+                .Select | .Read => .Look
+                .Paste => if zonu.paste.is_block(c.text) { .Do { what: .PasteSteps } } else { a.step_typing(id) }
+                .Type | .Commit | .Backspace | .ForwardDelete | .Cut | .Undo | .Redo => a.step_typing(id)
+            }
+            .None => a.step_typing(id)
+        }
         .StepAdd => .Do { what: .AddStep }
         .StepDone { .. } => .Do { what: .StepDone }
-        .StepDelete { .. } => .Do { what: .DeleteStep }
-        .StepDrop { .. } => .Do { what: .MoveStep }
+        // Cutting only writes to the clipboard at first. The steps go when that has worked.
+        .StepDelete { id, cut, written } => if cut { .Look } else { .Do { what: if written.is_some() { .Cut } else if id == 0 && a.checklist.picks.ids.len() > 1 { .DeleteSteps } else { .DeleteStep } } }
+        .StepDrop { drag } => .Do { what: if a.checklist.picks.ids.len() > 1 && a.checklist.picks.ids.contains(drag.id) { .MoveSteps } else { .MoveStep } }
         .StepOut { .. } => .Do { what: .StepOut }
-        .StepBack { .. } | .StepLeave { .. } => .Leave
+        .StepBack { .. } => .Leave
+        // The first letter in the row for a new step makes one and takes the caret there. That is no end of typing.
+        .StepFocus { id, on, .. } => if on || a.checklist.editing != .Some(id) { .Look } else { .Leave }
         .CommentAdd => .Do { what: .AddComment }
         .CommentDelete { .. } => .Do { what: .DeleteComment }
         .File { act } => match act {
@@ -157,6 +178,13 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
         | .ListNewFolder { .. } | .EditFolder { .. } | .Carry { .. } | .CarryFrom { .. } | .CarryCancel | .Creep | .DragMove { .. }
         | .DragOver { .. } | .Drop { .. } | .DragCancel | .Window { .. } => .Look
     }
+}
+
+/// Typing in step `id`. A row without a number of its own gets the next one with its first letter, and is new until it is left.
+priv fn App.step_typing(a: zonu.App, id: u64) -> zonu.Deed {
+    let fresh = a.blank is .Some(b) && b.step.id == id && b.fresh
+    let own = if fresh { a.book.next_id } else { id }
+    .Type { what: if fresh || a.past.is_typing(.AddStep, own) { .AddStep } else { .StepText }, id: own }
 }
 
 // ---- The gate ----
@@ -259,8 +287,8 @@ pub fn App.walk_past(mut a: zonu.App, act: zonu.PastAct) {
     a.hear(.Undone)
     a.lingering = []
     a.rising = []
-    // It has a number that may just have come back with its subtask.
-    a.blank = .None
+    // It may have a number that has just come back with its subtask.
+    if a.blank is .Some(b) && !b.fresh { a.blank = .None }
     if !a.is_place(a.place) { a.leave_for(if a.is_place(trace.here.place) { trace.here.place } else { .List { id: zonu.INBOX } }) }
     a.reread(shown, written)
 }
@@ -278,6 +306,7 @@ priv fn App.is_place(a: zonu.App, p: zonu.Place) -> bool {
 priv fn App.leave_for(mut a: zonu.App, to: zonu.Place) {
     let (draft, star, plain, plan) = (std.mem.take(mut a.draft), a.draft_star, a.draft_plain, a.plan)
     let (open, step, comment) = (a.open, std.mem.take(mut a.step_draft), std.mem.take(mut a.comment_draft))
+    let (blank, checklist) = (std.mem.replace(mut a.blank, .None), std.mem.replace(mut a.checklist, zonu.Checklist {}))
     a.go(to)
     a.draft = move draft
     a.draft_star = star
@@ -286,6 +315,8 @@ priv fn App.leave_for(mut a: zonu.App, to: zonu.Place) {
     if a.book.todo_ix(open) is .None { return }
     a.show(open)
     a.step_draft = move step
+    a.blank = move blank
+    a.checklist = move checklist
     a.comment_draft = move comment
 }
 
@@ -312,6 +343,19 @@ priv fn App.reread(mut a: zonu.App, shown: (str, str), written: (str, str)) {
         a.title.load(a.book.todos[i].title)
         a.title.on = on
     }
+    a.reread_steps(i)
     a.clock_tidy()
     a.look_at_files(a.open)
+}
+
+/// The same for the checklist: the step with the caret, and the marked ones. Those that are gone are neither any more.
+priv fn App.reread_steps(mut a: zonu.App, i: u64) {
+    if !a.checklist.picks.ids.is_empty() { a.checklist.picks.ids = zonu.set_of([s.id for s in a.book.todos[i].steps if a.checklist.picks.ids.contains(s.id)]) }
+    let .Some(id) = a.checklist.editing else { return }
+    if a.step_for_edit(a.book.todos[i], id) is .Some(s) {
+        if s.title != a.checklist.line.field.value { a.checklist.start(s) }
+        return
+    }
+    a.checklist.editing = .None
+    a.checklist.line.on = false
 }
