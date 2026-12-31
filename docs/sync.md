@@ -203,7 +203,7 @@ and is named by each device in its own language. The book uses that ID in its ow
 Two numbers are reserved, because what they stand for belongs to one device: folder 5 (open in the sidebar) and to-do 11
 (`reminded`). No device writes them. One that receives them keeps them and passes them on, like a field it doesn't know, and
 never shows them. To-do 14 was reserved for `made` and is now *withdrawn by*, which only a next one that went or came back has.
-To-do 37 is *stopped*, for one whose series goes on in the next one. The [section on repeats](#repeating-to-dos) says what for.
+To-do 37 is *stopped*, for one whose series goes on in the next one, and 40 *follows* names the one before. The [section on repeats](#repeating-to-dos) says what for.
 
 ### The three things that are encrypted
 
@@ -312,6 +312,14 @@ Some fields hide others: without a repeat there is no rule, and a heading counts
 repeat or the list also writes whatever hidden value the book here no longer shows. Otherwise it would turn up again on the
 other devices only.
 
+**What isn't one answer stays apart.** The day of the month that a repeat goes by follows the due date, so it has a field of its own,
+39. Moving the date writes the date and that day, and not how often it repeats.
+
+| Mac | iPhone (offline) | Everyone ends up with |
+| --- | --- | --- |
+| Makes "Pay rent" repeat monthly | | |
+| | Moves it from the 1st to the 3rd | Monthly, on the 3rd |
+
 ### A clock that is wrong
 
 The iPhone's clock is a year ahead.
@@ -404,8 +412,9 @@ That is accepted. It is in the right list and at the same place everywhere, thou
 ### Repeating to-dos
 
 Ticking off a repeating to-do makes the next one. If two devices do that offline, there must not be two. So the next one's id is
-not random: it is the id of the one before **plus one**, read as one big number, with zero after the highest. Its copied subtasks,
-comments and files get theirs plus one in the same way, each within its kind.
+not random: it is a SHA-256 over the id of the one before, cut to 16 bytes. That id came about in the same way, so all that led
+there is in it, back to the first to-do with its random id. Two devices get the same id only for the same step of the same
+series. Copied subtasks and files get theirs from the id of their new to-do and the one they were copied from.
 
 | Mac (offline) | iPhone (offline) | Everyone ends up with |
 | --- | --- | --- |
@@ -413,9 +422,11 @@ comments and files get theirs plus one in the same way, each within its kind.
 | | Ticks off "Water plants" | One next "Water plants", with its subtasks once |
 
 A second series can start from the same to-do: its next one was changed and stayed when it was reopened, and then somebody gives
-it a repeat again. The book shows a living to-do under that id already, so the new one takes the next number from a fixed row of
-16, the same on every device. Only after those does it get a random id. Copied subtasks and files take the same number in the row,
-and a random id if theirs belongs to a living one of another to-do.
+it a repeat again. The book shows a living to-do under that id already, so the new one takes the next number from 0 to 15, which goes
+into the hash as well. Only after those does it get a random id. A copied subtask or file gets a random id if its own belongs to a
+living one of another to-do.
+
+Nobody can tell from such an id where it came from. So the next one names the to-do before it in a field of its own, 40 *follows*.
 
 **What completing copies never wins over an edit.** Title, note, date, repeat, subtasks, tags and the rest of the next one are
 [copies](#merging), field by field. So it doesn't matter who ticks off last:
@@ -427,7 +438,10 @@ and a random id if theirs belongs to a living one of another to-do.
 | Takes a subtask or tag out of next Monday's, or ends its repeat | Later ticks off Monday's | It stays out, and the repeat stays ended |
 
 That the next one is *there* (`alive`) is an edit, because somebody ticked something off. If somebody changed the next one before
-sync looked at it for the first time, whatever differs from what completing gives is theirs. If nobody can tell what it was, all of it is.
+sync looked at it for the first time, whatever differs from what completing gives is theirs, **and nothing else is**: a comment
+doesn't make the title an edit, nor does a finished subtask make its name one. The one before may have been changed as well by then.
+The fingerprint `made` tells what the next one was like at first, if there are up to ten differences. Beyond that, and if the
+same thing was changed in both at once, all that differs counts as theirs.
 
 The first time, the device writes only what is set. The id can also come up a second time: tick off, delete the next one, reopen,
 take out a subtask, tick off again. The deleted next one then comes back to life. The device writes what is different, over edits as
@@ -469,9 +483,9 @@ It does the same after an edit here, as the window may have been behind.
 of the clocks can be slow.
 
 **That a series no longer goes on here has a field of its own**, 37 *stopped*. Whoever reopens a to-do whose next one stays writes
-it, and so does the device that brings a next one back. The repeat alone can't say it: changing the date writes the repeat as
-well, on a device that doesn't know of the reopening, and that would start the series a second time. Only somebody who sees the
-to-do without a repeat and gives it one takes *stopped* back.
+it, and so does the device that brings a next one back. The repeat alone can't say it: changing the repeat on a device that doesn't
+know of the reopening would start the series a second time. Only somebody who sees the to-do without a repeat and gives it one
+takes *stopped* back.
 
 **Ticked off again, the next one goes on as it was.** Whoever unticks by mistake ticks off again a second later. The next one isn't
 written anew then. It gets `alive` = yes and an empty field 14, and what others wrote in it in the meantime stays.
@@ -495,6 +509,7 @@ device wrote last in a field, one is there in the end.
 
 What stays open is rare and accepted:
 
+- If one device makes a repeat monthly while another moves the date, the one after next can fall on the day of the old date.
 - A next one with a random id, after 16 series from the same to-do, can't be found from the one before. If somebody touches it elsewhere
   while the one before is reopened here, it is deleted all the same.
 - Whoever deletes this Monday's **and** next Monday's while another device unticks this one has ended the series.
