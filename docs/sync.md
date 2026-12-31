@@ -922,7 +922,7 @@ The first three are part of the format. The others are **trial defaults shared b
 | Requests per IP address (trial) | 400 at once, 200 more per second |
 | First writes per address, including a first snapshot part (Function trial) | 5 at once, 1 more per minute. The first write is checked again under lock after admission |
 | Deletions per address (Function trial) | A separate 5 at once, 1 more per minute, even for books that never existed |
-| Open event streams (Function trial) | 8 per book and 32 per address. Release on close, expire after 800 seconds if the instance dies |
+| Open event streams (Function trial) | 8 per book and 32 per address. Release on close, renew every 30 seconds and expire after 45 seconds without renewal |
 | Heartbeat of the event stream (trial) | 15 seconds |
 | Uncommitted parts, receipts (trial) | Kept for 24 hours, and for 30 days after clearing up |
 
@@ -1018,6 +1018,12 @@ to `zonu-v1` between all its listeners. It waits for the subscription acknowledg
 Each message carries only `B` and the head, or a deletion hint. The Function forwards only matching heads, in increasing order.
 Deletion or a broken subscription closes the affected device streams. Closing the last stream closes the subscription.
 Node's `fetch` ends a response after 300 seconds without a byte, so every instance that listens publishes a `ping` every two minutes.
+
+Before reserving a place, the Function registers a promise with [Vercel's
+`waitUntil`](https://vercel.com/docs/functions/functions-api-reference#cancel-requests) through the
+[request context](https://github.com/vercel/vercel/blob/main/packages/functions/src/get-context.ts). Even if the device
+disconnects during setup, that promise waits for the release attempt. Redis checks both places together on its own clock.
+A failed renewal closes the stream. A late renewal cannot bring a released or expired place back.
 
 This worked across simulated instances. Confirm it with Upstash before launch as the [command
 page](https://upstash.com/docs/redis/commands/pub-sub/subscribe) and the REST page disagree. A failed publish does not
@@ -1293,8 +1299,8 @@ rules of their own for logs and backups. Those have to be read before the privac
 | Vercel, memory of the instances that hold streams | $22 | $22 to $36 | $46 to $365 |
 | Vercel, CPU, calls, CDN and traffic | under $1 | $2 | $19 |
 | Neon, awake all month | $19 | $19 | $20 to $39 |
-| Upstash | under $1 | $8 | $10 |
-| **Together, about** | **$42** | **$51 to $65** | **$94 to $432** |
+| Upstash | $6 | $10 | $10 |
+| **Together, about** | **$48** | **$53 to $67** | **$94 to $432** |
 
 Assumed for each user: two devices, ten hours connected a day between them, 30 pushes a day, 1.2 MB after a year. A month has 30 days
 and about 4,570 requests: 900 pushes, 900 pulls after a wake-up, 1,385 opened streams, as each ends after 780 seconds, and a pull
@@ -1313,10 +1319,10 @@ after each of those.
   smallest size, a quarter unit, is $19.08 for 720 hours. For 1,000 users we allow up to half a unit. At 10 users, asleep for eight hours
   a night, it would be about $13. The history for restoring is left out, a matter of cents.
 - **[Upstash](https://upstash.com/docs/redis/overall/billing)**, pay-as-you-go at $0.20 per 100,000 commands. Each ordinary
-  request costs 5 commands including the calls inside the Lua script. Add 1 per new push and 12 for acquiring and releasing
-  each stream, plus a subscription when an instance gets its first listener. That gives about 40,370 to 41,755 commands a
-  month per user before retries, extra deliveries and new books. At about 120 users the $10 fixed plan becomes cheaper.
-  Recheck plans, subscription traffic and provider billing before launch.
+  request costs 5 commands including the calls inside the Lua script. Add 1 per push, 13 to acquire and release each stream
+  and 8 per renewal (25 renewals in 780 seconds). That gives about 320,000 commands per user per month before retries,
+  subscriptions, pings, extra deliveries and new books. At about 16 users the $10 fixed plan becomes cheaper. Check its
+  bandwidth limit, the CPU cost of renewals and actual billing before launch.
 
 Hosting is looked at again at 1,000 users.
 
@@ -1328,10 +1334,16 @@ and file stores for one process. `neon.mjs` sends a parameterised SQL statement 
 adapter can call the same function. Sequence numbers travel as decimal strings even past JavaScript's exact number range.
 
 `server/001-sync.sql` takes a transaction lock for that book, even when it doesn't exist yet. Different books can proceed
-independently. Indexes find a receipt by id and a page by sequence. A rejected push rolls back as a whole. A snapshot
-commit checks the epoch and prior snapshot, replaces the parts and compacts the log together. A stale commit drops only
-its own staging. Deletion cascades to records and parts and leaves just the hash in `zonu.retired`. Expired staging and
-receipts are reclaimed on next access. A partially uploaded snapshot can still occupy its allowance for a day.
+independently. Indexes find a receipt by id and a page by sequence. A rejected push rolls back as a whole. Deletion
+cascades to receipts, payloads and parts and leaves just the hash in `zonu.retired`. Expired staging and receipts are
+reclaimed on next access. A partially uploaded snapshot can still occupy its allowance for a day.
+
+Each PUT stores one part. Commit checks the epoch, prior snapshot and up to 4,096 part numbers, then promotes the upload
+in place. A stale commit drops only its own staging. In the same transaction Postgres deletes the covered payloads
+and marks just the last covered receipt with the expiry for that whole prefix. Replacing a snapshot at the same floor
+leaves the deadline alone. At 64 MiB, even the smallest changes (256 bytes plus a 56-byte receipt) give at most 215,092
+live payloads. The Function allows 20 seconds for this Neon request and 10 seconds for other requests. That leaves
+5 seconds for the Redis limit check and 5 for transport before the Mac's 30-second timeout.
 
 The calculations for other hosts are in the
 [history of this page](https://github.com/weleo/zonu/blob/4156fdfede2195ea3f9a21db0949255997536f8d/docs/sync.md#hosting-and-cost).
@@ -1366,22 +1378,44 @@ client suites run against the reference server and through the Function. The dou
 Neon's raw text rows and Upstash's REST results and split event frames. They use the local transactions in place of
 Postgres and model the rate scripts in memory. **They don't execute SQL or Lua.**
 
-In review the same code also ran against a local Postgres 18.4 and Redis 7.2, with a runtime role that may only call `zonu.run`.
-The Blood sync tests passed. Over 100,000 random operations gave the same answers as the reference store. Racing first writes, publications
-and deletions over up to 64 connections lost nothing and left no gaps. A push into a book with 400,000 receipts took about 1 ms.
+The original schema and scripts also ran against local Postgres 18.4 and Redis 7.2 in review. Over 100,000 random operations
+gave the same answers as the reference store. Racing first writes, publications and deletions over up to 64 connections
+lost nothing and left no gaps. A push into a book with 400,000 receipts took about 1 ms.
+
+With separate payloads and renewable leases, all 80 Blood sync tests passed locally through the Function using the same
+database versions and a role that may only call `zonu.run`. Another 21,448 operations matched the reference store.
+In 20 races over 48 database connections, one snapshot won each time and all concurrent edits arrived once.
+Two local instances handled 32 rapid reconnects. Eight listeners kept their places past the first expiry, a ninth
+was refused and all eight received the next change. Closing them released all places and subscriptions.
 
 - In 100 edits of a star, both servers took **2 requests and 1,692 bytes per edit** on average over loopback HTTP/1.1, before requests were signed. Now it is 1,956 bytes.
   One writer pushed, one listening device received the event and pulled. Three warm sockets including the stream.
   Counts include client headers and framing both ways, exclude setup, TCP and TLS. Both clients ended with the same state.
 - Per edit the Function made **2 SQL requests** (about 1,978 bytes of simulated JSON in both directions together) and
   **3 REST requests** (two limit checks and one publish, 11 commands). A first write takes an extra SQL call and
-  an admission check. There is no open SQL connection per listener and heartbeats make no provider requests.
+  an admission check. There is no open SQL connection per listener. A lease renewal makes one Redis request.
 - 1,000 idle device streams held across four simulated instances used **4 subscriptions**, 1,000 head reads and
-  3,004 Redis requests including closing, or 17,004 modelled commands. All leases were released. This measures
+  3,004 Redis requests including closing before the first renewal, or 18,004 modelled commands. All leases were released. This measures
   fan-out in one Node process. It cannot tell us how Vercel packs instances.
 - Trials also cover a lost response followed by 64 concurrent retries, a conflicting replay after compaction,
   a delete during admission, a wake-up during a head read, oversized and streaming bodies, a near-1 MiB push and
   paged pull, a 262,144-byte part, token rotation, spoofed addresses, full quotas and provider failures.
+
+### Time a full snapshot
+
+After deployment, use a **scratch sync host with its own stores** and the trial limits. From the repository root run
+
+    node sync/bench/snapshot.mjs --scratch https://SCRATCH-SYNC-HOST
+
+The script makes its own Sync ID and uses the public API. It makes about 5,000 requests and sends about 90 MiB.
+It fills the book, checks that one more change gets 507 and uploads 4,096 parts of 8 KiB each. It times just the
+commit and an identical retry over HTTP, then verifies the floor, the first receipt and the last part. It requests
+deletion on exit, including on Ctrl-C. The permanent deletion mark remains. Hosted runs incur usage.
+
+On local Postgres 18.4 the median commit of 215,092 changes fell from 1,436 ms to 100 ms over three runs of each
+schema. Filling the book in batches of 256 took 3.57 seconds instead of 2.98. These are direct database timings.
+The HTTP script took 100 ms for the commit and 1 ms for the retry over loopback with local Postgres and Redis.
+Repeat it on the intended Neon size to measure the hosted path.
 
 ### Restore with the service stopped
 
@@ -1396,11 +1430,9 @@ and deletions over up to 64 connections lost nothing and left no gaps. A push in
 ### Before a public server
 
 - On a scratch Neon branch run the migration and `sync/server/testing/transactions.sql` with errors fatal. The trial rolls back.
-  Try a restore with a newer deletion mark and check the largest SQL request and reply. Measure a snapshot that clears a full
-  book: 210,000 changes took 2.5 seconds on a Mac. The Function gives up after 10, and the smallest Neon size is slower.
-- When a device disconnects, Vercel [can end the call](https://vercel.com/docs/functions/functions-api-reference) before the
-  stream's place is given back, unless `waitUntil` holds it. Then the place stays taken for up to 800 seconds, and a device
-  that reconnects often meets the limit of 8. Pass the release to `waitUntil`, and try it on the host.
+  Try a restore with a newer deletion mark, check the largest SQL request and reply and [time a full snapshot](#time-a-full-snapshot).
+- On Vercel, disconnect and reconnect more than eight times within 45 seconds. Check that places are returned promptly
+  and an active stream still holds both places after several renewals.
 - On the actual hosts check proxy headers, route rewrites, cancellation, the Redis scripts and subscription lifetime,
   cross-instance delivery, packing of idle streams, CPU and bytes charged. Measure the delay of waking Neon from
   [sleep](https://neon.com/docs/introduction/scale-to-zero) before deciding whether to keep it awake.

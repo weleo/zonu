@@ -13,17 +13,22 @@ create table zonu.books (
   used integer not null default 0 check (used >= 0),
   staged integer not null default 0 check (staged >= 0)
 );
--- Keep a receipt after clearing its payload. The live tail and point lookups
--- by id use separate indexes. No scan of old receipts on a normal push.
--- Sealed bytes never get smaller, so storage external skips trying to.
+-- Keep receipts separate so publishing a snapshot can drop the payloads
+-- without rewriting every receipt and all its indexes. Only the last
+-- receipt of each compacted prefix carries that prefix's expiry.
 create table zonu.changes (
   b bytea references zonu.books on delete cascade,
   id text, seq numeric(20,0) not null, digest bytea not null,
-  blob bytea storage external, expires timestamptz,
-  primary key (b, id), unique (b, seq),
-  check ((blob is null) = (expires is not null))
+  expires_through timestamptz,
+  primary key (b, id), unique (b, seq)
 );
-create index on zonu.changes (b, expires) where expires is not null;
+create index on zonu.changes (b, expires_through, seq) where expires_through is not null;
+-- Sealed bytes never get smaller, so storage external skips trying to.
+create table zonu.payloads (
+  b bytea references zonu.books on delete cascade,
+  seq numeric(20,0), blob bytea storage external not null,
+  primary key (b, seq)
+);
 create table zonu.uploads (
   b bytea references zonu.books on delete cascade,
   id text, used integer not null default 0, expires timestamptz,
@@ -54,6 +59,7 @@ declare
   n integer;
   cursor_seq numeric := (req->>'since')::numeric;
   start_head numeric;
+  expired_through numeric;
   ack numeric;
   receipt_hash bytea;
   acks numeric[] := '{}';
@@ -89,8 +95,15 @@ begin
       v.head := 0;
     end if;
   else
-    delete from changes where b=k and expires<=t;
-    get diagnostics n = row_count;
+    -- A DELETE with a subquery can scan the whole book even when nothing
+    -- has expired. Look up the last due prefix in the partial index first.
+    n := 0;
+    select seq into expired_through from changes where b=k and expires_through<=t
+      order by expires_through desc, seq desc limit 1;
+    if found then
+      delete from changes where b=k and seq<=expired_through;
+      get diagnostics n = row_count;
+    end if;
     with expired as (delete from uploads where b=k and expires<=t returning used)
       select coalesce(sum(used),0) into freed from expired;
     if n>0 or freed>0 then
@@ -113,8 +126,8 @@ begin
           if v.used>cap then raise sqlstate 'Z0001' using message='507'; end if;
           v.head := v.head + 1;
           ack := v.head;
-          insert into changes (b,id,seq,digest,blob)
-            values (k,item->>'id',ack,sha256(payload),payload);
+          insert into changes (b,id,seq,digest) values (k,item->>'id',ack,sha256(payload));
+          insert into payloads values (k,ack,payload);
         end if;
         acks := array_append(acks,ack);
       end loop;
@@ -123,7 +136,7 @@ begin
       -- Same conservative framing budget as api.page. Do not aggregate a
       -- whole log or send skipped blobs to the function.
       n := 64 + 10 * cardinality(acks);
-      for r in select seq,id,blob from changes
+      for r in select seq,id,blob from changes join payloads using (b,seq)
           where b=k and seq>cursor_seq and seq<=start_head and seq<>all(acks)
           order by seq limit (cfg->>'records')::int + 1 loop
         n := n + 30 + length(r.blob);
@@ -189,12 +202,18 @@ begin
      then return '{"status":409}'; end if;
   if upload_size>cap then return '{"status":413}'; end if;
   select used into old_size from uploads where b=k and id=v.snapshot;
-  select coalesce(sum(length(blob)),0) into freed from changes
+  select coalesce(sum(length(blob)),0) into freed from payloads
     where b=k and seq>v.floor and seq<=covers;
   n := v.used + upload_size - coalesce(old_size,0) - freed;
   if n>cap then return '{"status":507}'; end if;
-  update changes set blob=null, expires=t + (cfg->>'receiptMs')::bigint * interval '1 ms'
-    where b=k and seq>v.floor and seq<=covers;
+  if covers>v.floor then
+    delete from payloads where b=k and seq>v.floor and seq<=covers;
+    -- Expire in order even if the clock steps back or the lifetime is cut.
+    update changes set expires_through=greatest(
+      t + (cfg->>'receiptMs')::bigint * interval '1 ms',
+      (select expires_through from changes where b=k and seq=v.floor)
+    ) where b=k and seq=covers;
+  end if;
   delete from uploads where b=k and id=v.snapshot;
   update uploads set expires=null where b=k and id=sid;
   update books set used=n, staged=staged-upload_size, snapshot=sid, previous=req->>'previous',

@@ -11,6 +11,7 @@ const keys = await derive(random(16))
 const stranger = () => derive(random(16))
 const record = (size = 256, kind = 1) => ({ id: id(), kind, blob: new Uint8Array(size) })
 const sync = '/sync', stream = '/events'
+const listen = { path: stream, method: 'GET' }
 async function send(handle, { path = sync, auth = keys, ip = '192.0.2.1',
   headers = {}, method = 'POST', body = method === 'POST' ? api.push(0) : undefined, signal } = {}) {
   const signed = body instanceof Uint8Array ? body : undefined
@@ -39,7 +40,7 @@ test('only the hash of the public key reaches the providers', async () => {
   assert.ok(sent.every(x => !x.includes(keys.publicKey) && !x.includes('192.0.2.1')))
   assert.ok(db.calls.every(call => call.name === keys.book))
   assert.ok(sent.some(x => x.includes('book:' + keys.book)))
-  await status(send(serve, { path: '/book', headers: { authorization: await sign(keys, 'POST', '/v1/sync') } }), 401)
+  await status(send(serve, { path: '/book', method: 'DELETE', headers: { authorization: await sign(keys, 'POST', '/v1/sync') } }), 401)
   await status(send(serve, { ip: '192.0.2.1, 192.0.2.2' }), 503)
   assert.equal(db.store.books.size, 1)
 })
@@ -122,6 +123,39 @@ test('deletion wins between admission check and first push', async () => {
   assert.deepEqual(db.store.load(keys.book), { deleted: true })
 })
 
+test('only a snapshot commit can take over 10 seconds, and a timed-out commit can be retried', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  // Node's native AbortSignal.timeout uses an internal clock.
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(), ms)
+    return controller.signal
+  })
+  const db = backend()
+  const serve = db.instance()
+  const delayed = ms => db.instance(async (url, init) => {
+    const response = await db.request(url, init)
+    if (url.endsWith('/sql')) {
+      t.mock.timers.tick(ms)
+      init.signal.throwIfAborted()
+    }
+    return response
+  })
+  const change = record()
+  const response = await status(send(serve, { body: api.push(0,[change]) }), 200)
+  const { head, epoch } = api.parseResponse(await response.bytes(), 0n)
+  await status(send(delayed(11000)), 503)
+  const path = '/snapshots/' + id() + '/'
+  await status(send(serve, { method: 'PUT', path: path+0, body: api.upload(record(256,2)) }), 204)
+  const commit = { path: path+'commit', body: api.commit(head, 1, epoch) }
+  await status(send(delayed(21000), commit), 503)
+  await status(send(delayed(11000), commit), 204)
+  const replay = await status(send(serve, { body: api.push(1,[change]) }), 200)
+  const result = api.parseResponse(await replay.bytes(), 1n)
+  assert.equal(result.floor, head)
+  assert.deepEqual(result.acks, [1n])
+})
+
 test('lost SQL response, concurrent replay and lost wake-up leave one committed edit', async () => {
   const db = backend()
   const write = { body: api.push(0,[record()]) }
@@ -159,18 +193,92 @@ test('subscribe before reading, retain newer hints during head read, release on 
       return res
     })
     const abort = new AbortController()
-    const req = { path: stream, method: 'GET' }
-    const response = await status(send(serve, { ...req, signal: abort.signal }), 200)
+    const response = await status(send(serve, { ...listen, signal: abort.signal }), 200)
     const reader = response.body.getReader()
     assert.equal(new TextDecoder().decode((await reader.read()).value), 'data: 1\n\n')
-    await status(send(other, { ...req, ip: '192.0.2.2' }), 429)
-    await status(send(other, { ...req, auth: await stranger() }), 429)
+    await status(send(other, { ...listen, ip: '192.0.2.2' }), 429)
+    await status(send(other, { ...listen, auth: await stranger() }), 429)
     abort.abort()
     assert.ok((await reader.read()).done)
     assert.equal(db.redis.subscribers.size, 0)
     const short = backend({ duration: 10 })
-    const timed = await status(send(short.instance(), req), 200)
+    const timed = await status(send(short.instance(), listen), 200)
     assert.equal(await timed.text(), ': open\n\n')
     assert.equal(short.redis.subscribers.size, 0)
     for (const group of short.redis.leases.values()) assert.equal(group.size, 0)
   })
+
+test('Vercel waits for release even on disconnect during acquisition', { timeout: 3000 }, async t => {
+  const symbol = Symbol.for('@vercel/request-context')
+  const original = globalThis[symbol]
+  t.after(() => { if (original) globalThis[symbol] = original; else delete globalThis[symbol] })
+  const db = backend()
+  for (const duringSetup of [false, true]) {
+    const abort = new AbortController()
+    const gate = Promise.withResolvers(), releasing = Promise.withResolvers()
+    const pending = []
+    let registered, finished = false, releases = 0
+    globalThis[symbol] = { get: () => ({ waitUntil(p) { pending.push(p.then(() => { finished = true })) } }) }
+    const serve = db.instance(async (url, init) => {
+      if (init.body?.includes("'ZADD'")) {
+        registered = pending.length
+        if (duringSetup) abort.abort()
+      }
+      if (init.body?.includes("'ZREM'")) {
+        releases++
+        releasing.resolve()
+        await gate.promise
+      }
+      return db.request(url, init)
+    })
+    const open = send(serve, { ...listen, signal: abort.signal })
+    if (!duringSetup) {
+      await status(open, 200)
+      delete globalThis[symbol] // The abort callback no longer has the request context.
+      abort.abort()
+    }
+    await releasing.promise
+    await setImmediate()
+    assert.equal(registered, 1)
+    assert.equal(releases, 1)
+    assert.equal(finished, false)
+    gate.resolve()
+    await Promise.all([open, ...pending])
+    assert.equal(finished, true)
+    assert.equal(db.redis.subscribers.size, 0)
+    for (const group of db.redis.leases.values()) assert.equal(group.size, 0)
+  }
+})
+
+test('a healthy stream renews both places and a lost lease closes it', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] })
+  const db = backend({ streams: { book: 1, ip: 1 } })
+  const active = await status(send(db.instance(), listen), 200)
+  const other = db.instance()
+  t.mock.timers.tick(30000)
+  await setImmediate()
+  t.mock.timers.tick(20000)
+  await status(send(other, { ...listen, ip: '192.0.2.2' }), 429)
+  await status(send(other, { ...listen, auth: await stranger() }), 429)
+  for (const [key, leases] of db.redis.leases) if (key.includes(':ip:')) leases.clear()
+  t.mock.timers.tick(10000)
+  await setImmediate()
+  assert.equal(db.redis.subscribers.size, 0)
+  for (const group of db.redis.leases.values()) assert.equal(group.size, 0)
+  assert.match(await active.text(), /: open/)
+  await (await status(send(other, listen), 200)).body.cancel()
+})
+
+test('even eight failed releases leave room to reconnect after 45 seconds', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] })
+  const db = backend()
+  const down = db.instance((url, init) => init.body?.includes("'ZREM'")
+    ? new Response(null, { status: 503 }) : db.request(url, init))
+  const other = db.instance()
+  for (let i=0; i<8; i++) await (await status(send(down, listen), 200)).body.cancel()
+  t.mock.timers.tick(44999)
+  await status(send(other, listen), 429)
+  t.mock.timers.tick(1)
+  await (await status(send(other, listen), 200)).body.cancel()
+  for (const group of db.redis.leases.values()) assert.equal(group.size, 0)
+})

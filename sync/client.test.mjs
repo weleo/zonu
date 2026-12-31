@@ -774,8 +774,8 @@ test('a server that takes one batch at a time and then starts anew is given up f
     const { since, records } = parsePush(body)
     if (since) epoch = id()
     else if (records.length) pushes++
-    const head = BigInt(records.length)
-    return new Response(response({epoch,head:since ? 1n : head,acks:records.map((_,i) => BigInt(i+1)),records:[],more:false,floor:0n}))
+    const acks = records.map((_,i) => since+BigInt(i+1))
+    return new Response(response({epoch,head:since+BigInt(records.length),acks,records:[],more:false,floor:0n}))
   }
   const a = await Client.create('http://127.0.0.1',random(16),{transport})
   for (let i=0; i<12; i++) a.queue(3,id(),[title('x'.repeat(200000))])

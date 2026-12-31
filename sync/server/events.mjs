@@ -1,5 +1,8 @@
 import { utf8 } from '../js/wire.mjs'
 
+// Leave 15 seconds for a renewal. Each Redis request times out after 5.
+const leaseMs = 45000, renewMs = 30000
+
 export function localEvents() {
   const listeners = new Map()
   return {
@@ -17,9 +20,10 @@ export function localEvents() {
 }
 
 export async function events(bus, name, ip, readHead, signal, limits) {
-  const { heartbeat, duration, streams } = limits
+  const { heartbeat, duration, streams, waitUntil } = limits
   const started = performance.now()
-  let release, unsubscribe, timer, end, controller, stopped = false
+  const cleanup = Promise.withResolvers()
+  let lease, renewal, unsubscribe, timer, end, controller, stopped = false
   let latest = 0n, sent = 0n
   function send() {
     if (latest > sent && controller?.desiredSize > 0) {
@@ -27,39 +31,55 @@ export async function events(bus, name, ip, readHead, signal, limits) {
       controller.enqueue(utf8('data: ' + sent + '\n\n'))
     }
   }
-  function stop() {
+  async function renew() {
+    try {
+      if (await lease.renew()) {
+        if (!stopped) renewal = setTimeout(renew, renewMs)
+        return
+      }
+    } catch {}
+    close() // A stream without both places must reconnect.
+  }
+  function close() {
+    controller?.close()
+    controller = undefined
+    if (stopped) return cleanup.promise
+    stopped = true
+    clearTimeout(renewal)
     clearInterval(timer)
     clearTimeout(end)
     signal.removeEventListener('abort', close)
     unsubscribe?.()
-    unsubscribe = undefined
-    const done = release
-    release = undefined
-    return done?.().catch(() => {}) // A crashed instance's lease expires too.
-  }
-  function close() {
-    stopped = true
-    controller?.close()
-    controller = undefined
-    return stop()
+    cleanup.resolve(lease?.release().catch(() => {})) // On failure the lease expires.
+    return cleanup.promise
   }
   try {
+    signal.throwIfAborted()
     if (bus.acquire) {
-      release = await bus.acquire([['book:' + name, streams.book], ['ip:' + ip, streams.ip]], duration + 20000)
-      if (!release) throw new Response(null, { status: 429, headers: { 'Retry-After': '15' } })
+      // Register before reserving a place. Even an abort during acquisition
+      // must keep the invocation alive until Redis answers the release.
+      waitUntil?.(cleanup.promise)
+      lease = await bus.acquire([['book:' + name, streams.book], ['ip:' + ip, streams.ip]], leaseMs)
+      if (!lease) throw new Response(null, { status: 429, headers: { 'Retry-After': '15' } })
+      signal.throwIfAborted()
+      renewal = setTimeout(renew, renewMs)
     }
+    signal.addEventListener('abort', close, { once: true })
     unsubscribe = await bus.subscribe(name, head => {
       if (head === null) return close()
       if (head > latest) latest = head
       send()
     })
+    if (stopped) {
+      unsubscribe()
+      throw new Response(null, { status: 503 })
+    }
     const { head } = await readHead()
     if (head > latest) latest = head
     const stream = new ReadableStream({
       start(c) {
         controller = c
-        if (stopped || signal.aborted) return close()
-        signal.addEventListener('abort', close, { once: true })
+        if (stopped) return close()
         timer = setInterval(() => {
           if (c.desiredSize > 0) c.enqueue(utf8(': ping\n\n'))
         }, heartbeat)
@@ -68,11 +88,11 @@ export async function events(bus, name, ip, readHead, signal, limits) {
         if (c.desiredSize > 0) c.enqueue(utf8(': open\n\n'))
       },
       pull: send,
-      cancel() { controller = undefined; return stop() }
+      cancel() { controller = undefined; return close() }
     })
     return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } })
   } catch (err) {
-    await stop()
+    await close()
     throw err
   }
 }
