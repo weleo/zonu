@@ -15,132 +15,118 @@ pub fn left_until(due: i64, today: i64) -> zonu.Left {
 /// Red from the day itself on. Only a day that has passed is overdue.
 pub fn Left.is_red(left: zonu.Left) -> bool { !(left is .Days { .. }) }
 
-// ---- Moving by days ----
+// ---- Dates of a to-do or a project ----
+
+@derive(Copy, Eq, Show)
+pub struct Dates {
+    pub when: Option<zonu.When> = .None
+    pub due: Option<i64> = .None
+    /// Local minutes since 1970.
+    pub remind: Option<i64> = .None
+    pub reminded: bool = false
+    /// It repeats by its deadline, which therefore can't go.
+    pub series: bool = false
+}
+
+pub fn Todo.dates(t: zonu.Todo) -> zonu.Dates {
+    zonu.Dates { when: t.when, due: t.due, remind: t.remind, reminded: t.reminded, series: t.repeat.is_some() || t.rule.is_some() }
+}
+
+pub fn List.dates(l: zonu.List) -> zonu.Dates {
+    zonu.Dates { when: l.when, due: l.due, remind: l.remind, reminded: l.reminded.is_some(), series: l.repeat.is_some() || l.rule.is_some() }
+}
+
+/// What happens to the time of a reminder when its day is chosen, in minutes since midnight.
+@derive(Copy, Eq, Show)
+pub enum AtTime { Keep, Set { time: i64 }, Drop }
+
+/// Everything that the keys, the pickers and the menu do to dates.
+@derive(Copy, Eq, Show)
+pub enum DateChange {
+    Start { to: Option<zonu.When>, time: zonu.AtTime = .Keep }
+    Due { to: Option<i64> }
+    /// By days, back if less than 0.
+    MoveStart { by: i64 }
+    MoveDue { by: i64 }
+    /// The deadline becomes the start.
+    Convert
+}
 
 /// The last day a key moves to. The same limit as for a saved one.
 const LAST_DAY: i64 = FAR
 
-/// Where the start goes `by` days from now, or nothing if it can't go there. Forward counts from today if the start is
-/// absent or over. Back stops at today, and without a start counts from the deadline.
-pub fn Todo.moved_start(t: zonu.Todo, by: i64, today: i64) -> Option<zonu.When> {
-    let day: Option<i64> = if t.when is .Some(.Day { day, .. }) { .Some(day) } else { .None }
-    let to = if by > 0 { std.num.max(day ?? today, today) + by } else {
-        // Someday and Anytime have no day to go back from, but the deadline does.
-        let base = day ?? t.due?
-        if base <= today { return .None }
-        std.num.max(base + by, today)
-    }
-    if to > LAST_DAY { .None } else { .Some(.Day { day: to }) }
-}
-
-/// The same for the deadline, which counts from its own day even if that is over.
-pub fn Todo.moved_due(t: zonu.Todo, by: i64, today: i64) -> Option<i64> {
-    let to = if by > 0 {
-        let start = if t.when is .Some(.Day { day, .. }) { day } else { today }
-        (t.due ?? std.num.max(start, today)) + by
-    } else {
-        let due = t.due?
-        if due <= today { return .None }
-        std.num.max(due + by, today)
-    }
-    if to > LAST_DAY { .None } else { .Some(to) }
-}
-
-// ---- Reminders ----
-
-/// The time of day of a reminder on the start day. A reminder on any other day is an older one that stands on its own.
-pub fn Todo.start_time(t: zonu.Todo) -> Option<i64> {
-    if t.when is .Some(.Day { day, .. }) && t.remind is .Some(at) && at / 1440 == day { .Some(at % 1440) } else { .None }
-}
-
-/// Whether a reminder that is still to come would go with this start. Ask before that.
-pub fn Todo.loses_reminder(t: zonu.Todo, to: Option<zonu.When>) -> bool {
-    t.start_time().is_some() && !t.reminded && !(to is .Some(.Day { .. }))
-}
-
-/// Sets the start, and keeps a reminder of the start day at its time. `minute` is now. Says whether anything changed.
-/// Leaving the Inbox is up to the caller.
-pub fn Todo.start(mut t: zonu.Todo, to: Option<zonu.When>, minute: i64) -> bool {
-    // Saying today to one that came by itself is an answer, too.
-    if t.when == to && t.fresh.is_none() { return false }
-    if t.start_time() is .Some(time) {
-        if to is .Some(.Day { day, .. }) {
-            if t.remind != .Some(day * 1440 + time) { t.ring_at(day * 1440 + time, minute) }
-        } else {
-            t.remind = .None
-            t.reminded = false
+/// These dates after the change, which are the same if it can't be done. `minute` is now.
+pub fn Dates.after(d: zonu.Dates, change: zonu.DateChange, minute: i64) -> zonu.Dates {
+    let out = d
+    let today = minute / 1440
+    match change {
+        .Start { to, time } => {
+            out.start(to, minute)
+            match time {
+                .Keep => {}
+                .Set { time } => if out.start_day() is .Some(day) { out.ring_at(day * 1440 + time, minute) }
+                .Drop => if out.start_time().is_some() { out.silence() }
+            }
         }
-    }
-    t.when = to
-    t.touch(minute)
-    true
-}
-
-/// One for a time that is over doesn't ring any more.
-fn Todo.ring_at(mut t: zonu.Todo, at: i64, minute: i64) {
-    t.remind = .Some(at)
-    t.reminded = at <= minute
-}
-
-/// Sets or removes the time on the start day. Without such a day nothing happens.
-pub fn Todo.set_start_time(mut t: zonu.Todo, time: Option<i64>, minute: i64) -> bool {
-    let .Some(.Day { day, .. }) = t.when else { return false }
-    if time is .Some(m) {
-        if t.remind == .Some(day * 1440 + m) { return false }
-        t.ring_at(day * 1440 + m, minute)
-    } else {
-        if t.start_time().is_none() { return false }
-        t.remind = .None
-        t.reminded = false
-    }
-    t.touch(minute)
-    true
-}
-
-/// Somebody has decided about its day, so it is no longer new in Today.
-pub fn Todo.touch(mut t: zonu.Todo, minute: i64) {
-    t.fresh = .None
-    t.changed = .Some(minute)
-}
-
-// ---- Deadlines into start dates ----
-
-/// What Edit → Convert Deadlines to Start Dates would do.
-@derive(Eq, Show)
-pub struct Conversion {
-    pub ids: Vec<u64> = []
-    /// So many of them already start on another day or are parked in Someday, which goes.
-    pub replaced: u64 = 0
-    /// A series needs its deadline. These stay as they are.
-    pub repeats: u64 = 0
-}
-
-/// Whether the deadline can go without ending a series.
-pub fn Todo.can_drop_due(t: zonu.Todo) -> bool { t.repeat.is_none() && t.rule.is_none() }
-
-pub fn Book.conversion(b: zonu.Book, ids: [u64]) -> zonu.Conversion {
-    let out = zonu.Conversion {}
-    for id in ids {
-        let .Some(i) = b.todo_ix(id) else { continue }
-        let t = b.todos[i]
-        if t.is_done() || t.due.is_none() || out.ids.contains(id) { continue }
-        if !t.can_drop_due() { out.repeats += 1; continue }
-        match t.when {
-            .Some(.Day { day, .. }) => if t.due != .Some(day) { out.replaced += 1 }
-            .Some(.Someday) => out.replaced += 1
-            _ => {}
+        .Due { to } => if to.is_some() || !d.series { out.due = to }
+        .MoveStart { by } => if d.moved_start(by, today) is .Some(day) { out.start(.Some(.Day { day }), minute) }
+        .MoveDue { by } => if d.moved_due(by, today) is .Some(day) { out.due = .Some(day) }
+        .Convert => if d.due is .Some(day) && !d.series {
+            out.start(.Some(.Day { day }), minute)
+            out.due = .None
         }
-        out.ids.push(id)
     }
     out
 }
 
-/// The deadline becomes the start. Leaving the Inbox is up to the caller.
-pub fn Todo.due_to_start(mut t: zonu.Todo, minute: i64) -> bool {
-    let .Some(due) = t.due else { return false }
-    if t.is_done() || !t.can_drop_due() { return false }
-    let _ = t.start(.Some(.Day { day: due }), minute)
-    t.due = .None
-    t.touch(minute)
-    true
+fn Dates.start_day(d: zonu.Dates) -> Option<i64> { if d.when is .Some(.Day { day, .. }) { .Some(day) } else { .None } }
+
+/// Forward counts from today if the start is absent or over. Back stops at today, and without a start counts from the
+/// deadline.
+fn Dates.moved_start(d: zonu.Dates, by: i64, today: i64) -> Option<i64> {
+    if by > 0 { return in_reach(std.num.max(d.start_day() ?? today, today) + by) }
+    // Someday and Anytime have no day to go back from, but the deadline does.
+    let base = d.start_day() ?? d.due?
+    if base <= today { .None } else { .Some(std.num.max(base + by, today)) }
+}
+
+/// The deadline counts from its own day even if that is over.
+fn Dates.moved_due(d: zonu.Dates, by: i64, today: i64) -> Option<i64> {
+    if by > 0 { return in_reach((d.due ?? std.num.max(d.start_day() ?? today, today)) + by) }
+    let due = d.due?
+    if due <= today { .None } else { .Some(std.num.max(due + by, today)) }
+}
+
+fn in_reach(day: i64) -> Option<i64> { if day > LAST_DAY { .None } else { .Some(day) } }
+
+/// The time of day of a reminder on the start day. A reminder on any other day is an older one that stands on its own.
+pub fn Dates.start_time(d: zonu.Dates) -> Option<i64> {
+    let at = d.remind?
+    if d.start_day() == .Some(at / 1440) { .Some(at % 1440) } else { .None }
+}
+
+/// Keeps a reminder of the start day at its time. Without such a day there is nothing left for it to belong to.
+fn Dates.start(mut d: zonu.Dates, to: Option<zonu.When>, minute: i64) {
+    let time = d.start_time()
+    d.when = to
+    let .Some(time) = time else { return }
+    if d.start_day() is .Some(day) { d.ring_at(day * 1440 + time, minute) } else { d.silence() }
+}
+
+/// One for a time that is over doesn't ring any more.
+fn Dates.ring_at(mut d: zonu.Dates, at: i64, minute: i64) {
+    if d.remind == .Some(at) { return }
+    d.remind = .Some(at)
+    d.reminded = at <= minute
+}
+
+fn Dates.silence(mut d: zonu.Dates) {
+    d.remind = .None
+    d.reminded = false
+}
+
+/// Whether the change takes away a reminder that is still to come, though nobody asked for that.
+pub fn Dates.loses_reminder(d: zonu.Dates, change: zonu.DateChange, minute: i64) -> bool {
+    if change is .Start { time: .Drop, .. } { return false }
+    d.remind.is_some() && !d.reminded && d.after(change, minute).remind.is_none()
 }
