@@ -3,6 +3,7 @@
 #import <AppKit/AppKit.h>
 
 void zonu_wake(void);
+BOOL zonu_drag_read(NSPasteboard *source, NSMutableData *all);
 NSData *zonu_drag_pack(NSPasteboard *board);
 
 // FILES is added to the others while there is nothing but files.
@@ -32,10 +33,8 @@ static NSData *things;
     return NSMakePoint(at.x, self.bounds.size.height - at.y);
 }
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)drag {
-    files = FILES;
-    for (NSPasteboardItem *item in drag.draggingPasteboard.pasteboardItems) {
-        if (![item.types containsObject:NSPasteboardTypeFileURL]) { files = 0; break; }
-    }
+    if (drag.draggingSource) return NSDragOperationNone;
+    files = zonu_drag_read(drag.draggingPasteboard, nil) ? FILES : 0;
     return [self draggingUpdated:drag];
 }
 // Comes again and again while something is held over the window, so the answer is never old.

@@ -17,6 +17,13 @@ pub fn App.keep_clip(mut a: zonu.App, text: str, parts: [zonu.Section]) {
     a.clip = .Some(zonu.Clip { text: text.clone(), todos: move todos })
 }
 
+/// Count the children and allow for one loose list. A book with next_id at the maximum can't be reopened.
+fn Book.room_for_copies(b: zonu.Book, todos: [zonu.Todo]) -> bool {
+    let count = todos.len + 1
+    for t in todos { count += t.steps.len() + t.comments.len() + t.files.len() }
+    b.next_id < std.u64.MAX - count
+}
+
 /// Makes a copy a to-do of its own: with fresh numbers for all in it, and part of no series.
 fn Book.renew(mut b: zonu.Book, mut t: zonu.Todo, minute: i64) {
     t.id = b.fresh_id()
@@ -33,25 +40,26 @@ fn Book.renew(mut b: zonu.Book, mut t: zonu.Todo, minute: i64) {
     for f in mut t.files { f.id = b.fresh_id() }
 }
 
-/// Where pasted to-dos go on this page: behind the last picked one, or 0 for none.
-priv fn App.beside(a: zonu.App) -> u64 {
-    let .List { id: list } = a.place else { return 0 }
+/// The index of the last picked to-do in this list.
+priv fn App.beside(a: zonu.App) -> Option<u64> {
+    let .List { id: list } = a.place else { return .None }
     let ids = a.targets()
-    if ids.is_empty() { return 0 }
-    let last = ids[ids.len() - 1]
-    if a.book.todo_ix(last) is .Some(i) && a.book.todos[i].list == list && !a.book.todos[i].is_done() { last } else { 0 }
+    if ids.is_empty() { return .None }
+    let i = a.book.todo_ix(ids[ids.len() - 1])?
+    if a.book.todos[i].list == list && !a.book.todos[i].is_done() { .Some(i) } else { .None }
 }
 
 /// Pastes what was copied here if `text` is still that, and returns what to say. None if it isn't.
 pub fn App.paste_clip(mut a: zonu.App, text: str) -> Option<zonu.Report> {
     let block: Vec<zonu.Todo> = match a.clip {
         .Some(c) if c.text == text => c.todos.clone()
-        _ => return .None
+        _ => { a.clip = .None; return .None }
     }
     if block.is_empty() { return .None }
-    if !a.can_add() { a.go(.List { id: zonu.INBOX }) }
+    if !a.book.room_for_copies(block) { return .Some(zonu.Report { said: a.lang.none_to_take() }) }
+    if !a.takes_new(.Page) { a.go(.List { id: zonu.INBOX }) }
     let beside = a.beside()
-    let under: Option<u64> = if a.book.todo_ix(beside) is .Some(i) { a.book.open_heading(a.book.todos[i].heading) } else { .None }
+    let under: Option<u64> = if beside is .Some(i) { a.book.open_heading(a.book.todos[i].heading) } else { .None }
     let shelf = a.book.shelf()
     let tags = zonu.set_of([t.id for t in a.book.tags])
     for t in mut block {
@@ -61,9 +69,9 @@ pub fn App.paste_clip(mut a: zonu.App, text: str) -> Option<zonu.Report> {
         t.heading = under
     }
     let made = [t.id for t in block]
-    let at = if a.book.todo_ix(beside) is .Some(i) { i + 1 } else if a.book.prefs.add_on_top { 0 } else { a.book.todos.len() }
+    let at = if beside is .Some(i) { i + 1 } else if a.book.prefs.add_on_top { 0 } else { a.book.todos.len() }
     a.book.put_in(at, move block, made)
-    for id in made { if a.book.todo_ix(id) is .Some(i) { a.settle_in(i) } }
+    for i in at..at + made.len() { a.settle_in(i) }
     a.dirty = true
     a.hear(.Added)
     let seen = zonu.set_of(a.selectable())
@@ -94,7 +102,9 @@ priv fn App.settle_in(mut a: zonu.App, i: u64) {
         }
         .Area { id } => a.book.todos[i].list = a.book.loose_list(id, a.lang)
         _ => {
-            if !(a.book.list_ix(list) is .Some(k) && a.book.lists[k].done_at.is_none()) { a.book.todos[i].list = INBOX }
+            // A later project would hide the copy from Anytime.
+            if !(a.book.list_ix(list) is .Some(k) && a.book.lists[k].done_at.is_none()
+                && (a.place != .Anytime || a.place.includes_project(a.book.lists[k], a.today))) { a.book.todos[i].list = INBOX }
             let planned = a.book.todos[i].when
             let day: Option<zonu.When> = match a.place {
                 .Today => .Some(.Day { day: a.today })
