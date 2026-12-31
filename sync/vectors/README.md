@@ -106,7 +106,7 @@ Additional registers, with the same per-field stamps and default omission as abo
 | 4 | 16 canceled bool |
 | 2, 3 | 15 when J, 16 canceled bool, 17 changed I?, 20 template reference? of the same kind |
 | 2, 3 | 23 has rule bool, 24 on J, 25 from J, 26 ends J, 27 sets J, 28 paused bool, 29 moved I? |
-| 2, 3 | 31 trashed I?, 32 is template bool, 33 next template day I?, 36 pending bool, 38 day the template made it for I?, 39 copy it follows reference? of the same kind |
+| 2, 3 | 31 trashed I?, 32 is template bool, 33 next template day I?, 36 pending bool, 38 day the template made it for I?, 41 copy it follows reference? of the same kind |
 
 J is S containing the JSON encoding of one [saved field](../../docs/data-format.md), or the empty string
 for its default. Extensions are the comma-prefixed unknown members of that object in saved order, including
@@ -158,8 +158,8 @@ numbers identifies even a child that was renamed or removed before its first obs
 If the rule counts after completion (25), the ID has the ID of the copy before it as target and the name `after` instead, also for
 what is in it. The copy before is the last one that nothing follows yet; if none is left in the book, the deleted one with the
 greatest 38, then ID. If the ID that this gives belongs to a copy that was deleted, or that the book has already, take that as the
-copy before and go on. Without any copy before, use `copy D`. Register 39 names the copy before. It counts only with 20, and stays as
-it is when 20 is cleared. Show the nearest one along 39 that is alive.
+copy before and go on. Without any copy before, use `copy D`. Register 41 names the copy before. It counts only with 20, and stays as
+it is when 20 is cleared. Show the nearest one along 41 that is alive.
 
 S(day) = 65,536 − day, with the day limited to 0–65,535. For such copies:
 
