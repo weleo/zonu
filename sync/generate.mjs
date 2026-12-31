@@ -129,7 +129,7 @@ for (const x of badEnvelopes) await assert.rejects(c.open(key,x.kind,x.id,x.blob
 save('envelope', { badEnvelopes, key: keys.key, keyId: 0, change, chunk, buckets, badPadding })
 
 let last = 0n
-const clock = [{ now: 10 }, { now: 10 }, { now: 8 }, { remote: '1' }, { remote: '6553599' },
+const clock = [{ now: -1 }, { now: 10 }, { now: 10 }, { now: 8 }, { remote: '1' }, { remote: '6553599' },
   { now: 42 }, { now: 101 }].map(event => {
     last = event.remote ? s.receive(last, event.remote) : s.tick(last, event.now)
     return { ...event, last }
@@ -201,6 +201,12 @@ const again = [...original,...once,{node:A,...op(70001,[nil(7),nil(13)])},
   {node:A,...op(70001,[u(1,0)],3,s.nextId(todo))},{node:A,...op(70002,[u(1,0)],4,steps[1].id)}]
 await scenario('complete, reopen, remove a step, complete again',
   [...again,...complete(again,A,70003,steps.slice(0,1))])
+const second = s.nextId(todo)
+const third = s.nextId(second)
+const chain = [...again, {node:B,...op(70002,[i(7,200),b(13,third)],3,second)},
+  {node:B,...op(70002,fresh,3,third)}]
+await scenario('reuse preserves a completion and the next link',
+  [...chain,...complete(chain,A,70003,steps.slice(0,1))])
 save('merge', cases)
 
 const rec = ({id, kind, blob}) => ({id, kind, blob})
@@ -213,14 +219,18 @@ const replies = [
   {head:3n,acks:[1n,3n,3n],records:[{seq:2n,...rec(change)}],more:false,floor:0n},
   {head:130n,acks:[],records:[],more:false,floor:128n,snapshot:{id:snap,count:2}}
 ].map(x => ({epoch,...x})).map(reply => ({since:0n,reply,bytes:api.response(reply)}))
+const inspected = {epoch,head:129n,acks:[],records:[],more:false,floor:128n,snapshot:{id:snap,count:2}}
+replies.push({since:129n,reply:inspected,bytes:api.response(inspected)})
 for (const x of requests) assert.deepEqual(api.parsePush(x.bytes),x.records)
 for (const x of replies) assert.deepEqual(api.parseResponse(x.bytes,x.since),x.reply)
 const upload = api.upload(chunk)
-const commit = api.commit(128,2)
+const previous = 'bc'.repeat(16)
+const commit = api.commit(128,2,epoch,previous)
 assert.deepEqual(api.parseUpload(upload),rec(chunk))
-assert.deepEqual(api.parseCommit(commit),{covers:128n,count:2})
+assert.deepEqual(api.parseCommit(commit),{covers:128n,count:2,epoch,previous})
 const errors = [
   {name:'cursor ahead',since:3n,head:2n,status:409,bytes:''},
+  {name:'stale commit',status:412,bytes:''},
   {name:'record id conflict',status:422,bytes:''},
   {name:'snapshot too large',status:413,bytes:''},
   {name:'deleted',status:410,bytes:''}
@@ -232,11 +242,26 @@ const pages = [[262144,262144,262144,262144],[262144],[256,256]].map(lengths => 
   assert.ok(bytes.length <= api.MAX_BYTES)
   return {lengths, returned:page.records.length, more:page.more, responseLength:bytes.length}
 })
-const badReplies = [
-  {since:1n,bytes:api.response({epoch,head:2n,acks:[],records:[],more:false,floor:0n})},
-  {since:0n,bytes:api.response({epoch,head:3n,acks:[1n,1n,3n],records:[],more:false,floor:0n})},
-  {since:0n,bytes:api.response({epoch,head:3n,acks:[],records:[{seq:2n,...rec(change)}],more:true,floor:0n})}
-]
-for (const x of badReplies) assert.throws(()=>api.parseResponse(x.bytes,x.since), /sequence gap/)
+const pair = seq => ({seq,...rec(change)})
+const badReplies = []
+function reject(reason, since, overrides) {
+  const bytes = api.response({epoch,head:2n,acks:[],records:[],more:false,floor:0n,...overrides})
+  assert.throws(()=>api.parseResponse(bytes,since))
+  badReplies.push({reason,since,bytes})
+}
+reject('missing tail',1n,{})
+reject('duplicate ack hides gap',0n,{head:3n,acks:[1n,1n,3n]})
+reject('gap before page',0n,{head:3n,records:[pair(2n)],more:true})
+reject('ack zero',2n,{acks:[0n]})
+reject('ack past head',2n,{acks:[3n]})
+reject('more without records',0n,{more:true,acks:[1n,2n]})
+reject('more at head',1n,{records:[pair(2n)],more:true})
+reject('head below cursor',3n,{})
+reject('floor above head',0n,{floor:3n,snapshot:{id:snap,count:2}})
+reject('descending',0n,{records:[pair(2n),pair(1n)]})
+reject('acks below floor',0n,{floor:1n,snapshot:{id:snap,count:2},acks:[2n]})
+reject('zero chunks',0n,{floor:1n,snapshot:{id:snap,count:0}})
+reject('no snapshot above floor zero',2n,{floor:1n})
+reject('pushed record returned',1n,{acks:[2n],records:[pair(2n)]})
 save('api', { requests, replies, badReplies, errors, pages, uploadAndDownload:{record:rec(chunk),bytes:upload},
-  commit:{covers:128n,count:2,bytes:commit}, event: utf8('data: 130\n\n') })
+  commit:{covers:128n,count:2,epoch,previous,bytes:commit}, event: utf8('data: 130\n\n') })

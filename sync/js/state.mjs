@@ -12,7 +12,7 @@ function clock(value) {
 }
 
 export function tick(last, now = Date.now()) {
-  const wall = BigInt(now) << 16n
+  const wall = BigInt(now < 0 ? 0 : now) << 16n
   const next = wall > last ? wall : last + 1n
   clock(wall)
   return clock(next)
@@ -235,6 +235,8 @@ export function occurrence(state, previous, fields, children) {
   const ref = (number, value) => ({ number, wire:2, value })
   const expected = [1,2,3,4,5,6,7,8,9,10,12,13]
   check(fields.length === expected.length && fields.every((f,i) => f.number === expected[i]))
+  // A peer may already have completed this occurrence and linked the next.
+  if (state.has(3 + id)) fields = fields.filter(f => f.number !== 7 && f.number !== 13)
   const writes = [{ kind:3, id:previous, fields:[ref(13,id)] }, { kind:3, id, fields }]
   const keep = new Set()
   for (const source of children) {

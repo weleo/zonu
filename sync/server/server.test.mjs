@@ -84,18 +84,18 @@ test('file restart, incomplete and superseded snapshots, receipts, delete', asyn
   const restart = () => setup({store:new FileStore(dir), now:()=>time})
   let send = restart()
   const a = record(), b = record()
-  await round(send,[a,b])
+  const {epoch} = await round(send,[a,b])
   assert.deepEqual(readdirSync(dir),[keys.book])
   assert.ok(!readFileSync(join(dir,keys.book),'utf8').includes(keys.bearer))
   const path = '/v1/snapshots/'+id()+'/'
   const chunk = api.upload(record(2))
-  const commit = () => send(path+'commit',api.commit(1,2))
+  const commit = () => send(path+'commit',api.commit(1,2,epoch))
   assert.equal((await send(path+0,chunk,'PUT')).status,204)
   assert.equal((await send(path+0,undefined,'GET')).status,404)
   assert.equal((await commit()).status,409)
   assert.equal((await round(send)).records.length,2)
   assert.equal((await send(path+1,api.upload(record(2)),'PUT')).status,204)
-  assert.equal((await send(path+'commit',api.commit(3,2))).status,409)
+  assert.equal((await send(path+'commit',api.commit(3,2,epoch))).status,409)
   assert.equal((await commit()).status,204)
   send = restart()
   assert.equal((await commit()).status,204)
@@ -108,7 +108,7 @@ test('file restart, incomplete and superseded snapshots, receipts, delete', asyn
   assert.deepEqual(replay.records,[{...b,seq:2n}])
   const newer = '/v1/snapshots/'+id()+'/'
   await send(newer+0,api.upload(record(2)),'PUT')
-  assert.equal((await send(newer+'commit',api.commit(2,1))).status,204)
+  assert.equal((await send(newer+'commit',api.commit(2,1,epoch,stale.snapshot.id))).status,204)
   assert.equal((await send(path+0,undefined,'GET')).status,404)
   assert.equal((await send('/v1/book',undefined,'DELETE')).status,204)
   assert.deepEqual(new FileStore(dir).load(keys.book),{deleted:true})
@@ -116,7 +116,7 @@ test('file restart, incomplete and superseded snapshots, receipts, delete', asyn
   time += 1000 * 86400000
   for (const [path,method,body] of [[route,'POST',api.push([record()])],
     ['/v1/events?since=0','GET'], [newer+0,'GET'],[newer+0,'PUT',chunk],
-    [newer+'commit','POST',api.commit(2,1)], ['/v1/book','DELETE']]) {
+    [newer+'commit','POST',api.commit(2,1,epoch,stale.snapshot.id)], ['/v1/book','DELETE']]) {
     const res = await send(path,body,method)
     assert.equal(res.status,410)
     assert.equal(res.headers.get('Date'),new Date(time).toUTCString())
@@ -134,11 +134,11 @@ test('reject malformed bodies, over-limit counts, sizes and quota atomically', a
     assert.equal((await send(route,data)).status,413)
   assert.equal((await send(route,api.push([record(),record()]))).status,507)
   assert.equal((await round(send)).head,0n)
-  await round(send,[record()])
+  const {epoch} = await round(send,[record()])
   const path = '/v1/snapshots/'+id()+'/'
   for (const n of [0,1]) assert.equal((await send(path+n,api.upload(record(2)),'PUT')).status,204)
   assert.equal((await send(path+2,api.upload(record(2)),'PUT')).status,413)
-  assert.equal((await send(path+'commit',api.commit(1,2))).status,507)
+  assert.equal((await send(path+'commit',api.commit(1,2,epoch))).status,507)
   assert.equal((await round(send)).records.length,1)
 })
 
@@ -161,7 +161,7 @@ test('1 MiB pull limit includes response framing and permits progress', async ()
   for (let n=0; n<4; n++) await round(send,[record(1,262144)],BigInt(n))
   const res = await send(route,api.push([]))
   const bytes = await res.bytes()
-  assert.equal(bytes.length,786516)
+  assert.equal(bytes.length,786532)
   assert.ok(bytes.length <= api.MAX_BYTES)
   const page = api.parseResponse(bytes,0n)
   assert.equal(page.more,true)
@@ -177,7 +177,7 @@ test('independent staging, expiry and receipt lifetime start at the right transi
   const store = new MemoryStore()
   const send = setup({store,now:()=>time,quota:650})
   const a = record()
-  await round(send,[a])
+  const {epoch} = await round(send,[a])
   time += 31 * day
   assert.deepEqual((await round(send,[a])).acks,[1n])
   const expired = '/v1/snapshots/'+id()+'/'
@@ -188,8 +188,8 @@ test('independent staging, expiry and receipt lifetime start at the right transi
   assert.equal((await send(expired+0,blob,'PUT')).status,204)
   assert.equal((await send(good+0,api.upload(record(2)),'PUT')).status,204)
   time++
-  assert.equal((await send(expired+'commit',api.commit(1,1))).status,409)
-  assert.equal((await send(good+'commit',api.commit(1,1))).status,204)
+  assert.equal((await send(expired+'commit',api.commit(1,1,epoch))).status,409)
+  assert.equal((await send(good+'commit',api.commit(1,1,epoch))).status,204)
   assert.equal(store.load(keys.book).used,328)
   time += 30*day - 1
   assert.deepEqual((await round(send,[a],1n)).acks,[1n])
@@ -198,33 +198,38 @@ test('independent staging, expiry and receipt lifetime start at the right transi
   assert.equal(store.load(keys.book).used,584)
 })
 
-test('higher snapshot wins in either commit order', async () => {
+test('a stale competing publisher cannot replace an uninspected snapshot', async () => {
   for (const first of [1,2]) {
     const send = setup({})
-    await round(send,[record(),record()])
+    const {epoch} = await round(send,[record(),record()])
     const paths = [null,'/v1/snapshots/'+id()+'/', '/v1/snapshots/'+id()+'/']
-    const commit = n => send(paths[n]+'commit',api.commit(n,1))
+    const commit = n => send(paths[n]+'commit',api.commit(n,1,epoch))
     for (const n of [2,1]) assert.equal((await send(paths[n]+0,api.upload(record(2)),'PUT')).status,204)
     assert.equal((await commit(first)).status,204)
-    assert.equal((await commit(3-first)).status,first === 1 ? 204 : 409)
-    assert.equal((await round(send)).floor,2n)
-    assert.equal((await send(paths[1]+0,undefined,'GET')).status,404)
-    assert.equal((await send(paths[2]+0,undefined,'GET')).status,200)
+    assert.equal((await commit(3-first)).status,412)
+    assert.equal((await round(send)).floor,BigInt(first))
+    assert.equal((await send(paths[3-first]+0,undefined,'GET')).status,404)
+    assert.equal((await send(paths[first]+0,undefined,'GET')).status,200)
   }
 })
 
-test('a conflicting retry is never acknowledged even after equal-floor replacement', async () => {
+test('delete before the first push prevents later creation', async () => {
   const store = new MemoryStore()
   const send = setup({store})
   assert.equal((await send('/v1/book',undefined,'DELETE')).status,204)
-  assert.equal(store.books.size,0)
+  assert.equal((await send(route,api.push([record()]))).status,410)
+})
+
+test('byte conflicts survive snapshot replacement', async () => {
+  const send = setup({})
   const a = record(), conflict = {...a,blob:a.blob.with(14,1)}
-  await round(send,[a])
+  const {epoch} = await round(send,[a])
   for (const n of [0,1,2]) {
     if (n) {
       const path = '/v1/snapshots/'+id()+'/'
       await send(path+0,api.upload(record(2)),'PUT')
-      assert.equal((await send(path+'commit',api.commit(1,1))).status,204)
+      const previous = (await round(send,[],1n)).snapshot?.id
+      assert.equal((await send(path+'commit',api.commit(1,1,epoch,previous))).status,204)
     }
     const res = await send('/v1/sync?since=1',api.push([conflict]))
     assert.equal(res.status,422)

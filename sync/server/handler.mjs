@@ -100,7 +100,9 @@ function sync(book, since, pushed, limits, save) {
   }
 
   const page = api.page(next.log, Number(since - next.floor), skip, acks.length, limits.records)
-  const result = binary(api.response({ epoch:next.epoch, head: next.head, floor: next.floor, acks, ...page }))
+  const snapshot = next.snapshot && { id: next.snapshot.id, count: next.snapshot.chunks.size }
+  const result = binary(api.response({ epoch: next.epoch, head: next.head, floor: next.floor,
+    acks, snapshot, ...page }))
   if (next.head !== book.head) save(next)
   return result
 }
@@ -125,7 +127,7 @@ function expire(book, now) {
 }
 
 function stage(book, id, index, record, limits, save, now) {
-  if (index >= api.MAX_CHUNKS) fail(400)
+  if (id === api.NONE || index >= api.MAX_CHUNKS) fail(400)
   if (book.snapshot?.id === id) {
     const old = book.snapshot.chunks.get(index)
     if (old && same(old, record)) return empty()
@@ -150,18 +152,18 @@ function stage(book, id, index, record, limits, save, now) {
   return empty()
 }
 
-function publish(book, id, { covers, count }, limits, save, now) {
-  if (book.snapshot?.id === id && covers === book.floor && book.snapshot.chunks.size === count)
-    return empty()
+function publish(book, id, { covers, count, epoch, previous }, limits, save, now) {
+  const current = book.snapshot
+  if (epoch === book.epoch && current?.id === id && current.previous === previous &&
+      covers === book.floor && current.chunks.size === count) return empty()
   const pending = new Map(book.pending)
   const upload = pending.get(id)
-  if (!upload) fail(409)
   pending.delete(id)
-  if (covers < book.floor) {
-    save({ ...book, pending })
-    fail(409)
+  if (book.epoch !== epoch || (current?.id ?? api.NONE) !== previous) {
+    if (upload) save({ ...book, pending })
+    fail(412)
   }
-  if (covers > book.head || upload.chunks.size !== count) fail(409)
+  if (!upload || covers < book.floor || covers > book.head || upload.chunks.size !== count) fail(409)
   for (let n = 0; n < count; n++) if (!upload.chunks.has(n)) fail(409)
   if (upload.used > limits.quota) fail(413)
   let used = book.used + upload.used
@@ -172,7 +174,7 @@ function publish(book, id, { covers, count }, limits, save, now) {
   const receipts = [...(book.receipts ?? [])]
   if (drop) receipts.push({ through: covers, expires: now + limits.receiptMs })
   save({ ...book, used, receipts, log: book.log.slice(drop), floor: covers,
-    snapshot: { id, chunks: upload.chunks }, pending })
+    snapshot: { id, previous, chunks: upload.chunks }, pending })
   return empty()
 }
 
@@ -267,7 +269,6 @@ export function handler({ store = new MemoryStore(), now = Date.now, ...options 
         return events(listeners, name, cursor(url), () => load().head, request.signal, limits.heartbeat)
       const book = load()
       if (method === 'DELETE' && path === '/v1/book') {
-        if (!book.head && !book.pending?.size && !book.snapshot) return empty()
         store.save(name, { deleted: true })
         notify(null)
         return empty()

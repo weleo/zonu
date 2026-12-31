@@ -82,6 +82,7 @@ export class Client {
   last = 0n
   issued = 0n
   skipped = 0n
+  inspected = api.NONE
 
   static async create(url, secret, options = {}) {
     const { bearer, key } = await derive(secret)
@@ -215,7 +216,7 @@ export class Client {
       return true
     }
     this.epoch = reply.epoch
-    if (reply.snapshot) {
+    if (reply.snapshot && (reply.snapshot.id !== this.inspected || this.cursor < reply.floor)) {
       try { await this.recover(reply.snapshot, reply.floor) }
       catch (err) {
         if (err.status !== 404 || this.missing === reply.snapshot.id) throw err
@@ -244,6 +245,7 @@ export class Client {
   }
 
   rejoin() {
+    this.inspected = api.NONE
     this.epoch = undefined
     this.cursor = this.skipped = 0n
     this.damaged = undefined
@@ -295,6 +297,7 @@ export class Client {
     await this.sync()
     check(!this.running && !this.pending.size && this.cursor > 0n)
     const covers = this.cursor
+    const epoch = this.epoch, previous = this.inspected
     check(!this.skipped, 'unknown record needs a newer snapshot')
     const state = encodeState(this.state)
     const snapshot = id()
@@ -308,7 +311,7 @@ export class Client {
       const blob = await seal(this.key, 2, record, body)
       await this.request(path + index, 'PUT', api.upload({ id: record, kind: 2, blob }))
     }
-    await this.request(path + 'commit', 'POST', api.commit(covers, count))
+    await this.request(path + 'commit', 'POST', api.commit(covers, count, epoch, previous))
     return { id: snapshot, count, covers }
   }
 
@@ -330,6 +333,7 @@ export class Client {
       if (this.pending.has(keyOf(entity))) merge(this.before, { ...entity, fields })
       merge(this.state, { ...entity, fields })
     }
+    this.inspected = id
     this.remote = restored
     this.missing = this.damaged = undefined
     this.skipped = 0n

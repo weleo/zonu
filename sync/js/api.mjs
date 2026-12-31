@@ -1,5 +1,6 @@
 import { Writer, read, check } from './wire.mjs'
 
+export const NONE = '0'.repeat(32)
 export const MAX_BYTES = 1048576
 export const MAX_RECORDS = 256
 export const MAX_CHUNKS = 4096
@@ -43,8 +44,8 @@ export function response({ epoch, head, acks, records, more, floor, snapshot }) 
   for (const seq of acks) w.u(seq)
   w.u(records.length)
   for (const rec of records) writeRecord(w.u(rec.seq), rec)
-  w.bool(more).u(floor)
-  if (snapshot) w.id(snapshot.id).u(snapshot.count)
+  w.bool(more).u(floor).id(snapshot?.id ?? NONE)
+  if (snapshot) w.u(snapshot.count)
   return w.finish()
 }
 
@@ -65,10 +66,14 @@ export const parseResponse = (data, since) => read(data, r => {
   check(head >= since && head >= floor && acks.every(seq => seq > 0n && seq <= head))
   check(!more || (records.length && prev < head))
   const result = { epoch, head, acks, records, more, floor }
+  const id = r.id()
+  check(id !== NONE || floor === 0n)
+  if (id !== NONE) {
+    result.snapshot = { id, count: r.number(MAX_CHUNKS) }
+    check(result.snapshot.count > 0)
+  }
   if (since < floor) {
     check(!acks.length && !records.length && !more)
-    result.snapshot = { id: r.id(), count: r.number(MAX_CHUNKS) }
-    check(result.snapshot.count > 0)
   } else {
     // Count distinct sequences in the advanced interval. Never loop to an
     // untrusted head, which may be up to 2^64 - 1.
@@ -89,10 +94,11 @@ export function upload(rec) {
   return w.finish()
 }
 export const parseUpload = data => read(data, r => record(r, 2))
-export const commit = (covers, count) => new Writer().u(covers).u(count).finish()
+export const commit = (covers, count, epoch, previous = NONE) =>
+  new Writer().u(covers).u(count).id(epoch).id(previous).finish()
 export const parseCommit = data => read(data, r => {
   const covers = r.u()
   const count = r.number(MAX_CHUNKS)
   check(count > 0)
-  return { covers, count }
+  return { covers, count, epoch: r.id(), previous: r.id() }
 })
