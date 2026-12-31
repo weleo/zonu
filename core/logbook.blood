@@ -217,6 +217,8 @@ pub enum LogAct {
     CancelOne { id: u64 }
     /// The same for a subtask of the open to-do.
     CancelStep { id: u64 }
+    /// Completes or cancels all of `App.step_targets()`, or opens them again.
+    Steps { cancel: bool }
     /// Shows what an entry of the Trash says.
     Look { id: u64 }
     PutBack { id: u64 }
@@ -245,7 +247,8 @@ fn App.log_act(mut a: zonu.App, act: zonu.LogAct) -> zonu.Report {
     match act {
         .Cancel => return a.cancel(a.targets())
         .CancelOne { id } => return a.cancel([id])
-        .CancelStep { id } => a.step_cancel(id)
+        .CancelStep { id } => a.finish_steps([id], true)
+        .Steps { cancel } => a.finish_steps(a.step_targets() ?? [], cancel)
         .Look { id } => if a.book.trashed_at(id).is_some() { a.popup = .Trashed { id } }
         .PutBack { id } => return a.put_back(id)
         .AskEmpty => {
@@ -324,14 +327,36 @@ fn App.cancel(mut a: zonu.App, ids: Vec<u64>) -> zonu.Report {
     out
 }
 
-/// Cancels a subtask of the open to-do, or opens it again.
-fn App.step_cancel(mut a: zonu.App, id: u64) {
+/// The subtasks that Complete and Cancel in the menu are about: the selected ones, or the one being typed. Empty with
+/// the caret in a blank one, and `.None` when they are about to-dos.
+pub fn App.step_targets(a: zonu.App) -> Option<Vec<u64>> {
+    if !(a.popup is .None) || a.picked.any({ id => id != a.open }) { return .None }
+    let i = a.book.todo_ix(a.open)?
+    let picks = a.checklist.picks.ids
+    let id = a.checklist.editing ?? 0
+    if picks.is_empty() && a.checklist.editing.is_none() { return .None }
+    .Some([s.id for s in a.book.todos[i].steps if picks.contains(s.id) || picks.is_empty() && s.id == id])
+}
+
+/// Whether completing `ids`, or canceling them, would finish any, and not open them again.
+pub fn App.will_finish_steps(a: zonu.App, ids: [u64], cancel: bool) -> bool {
+    let .Some(i) = a.book.todo_ix(a.open) else { return false }
+    let these = set_of(ids)
+    a.book.todos[i].steps.any({ s => these.contains(s.id) && if cancel { s.canceled.is_none() } else { !s.done } })
+}
+
+/// Completes or cancels subtasks of the open to-do, or opens them all again.
+fn App.finish_steps(mut a: zonu.App, ids: [u64], cancel: bool) {
     let .Some(i) = a.book.todo_ix(a.open) else { return }
-    let .Some(k) = a.book.todos[i].step_ix(id) else { return }
-    let on = a.book.todos[i].steps[k].canceled.is_none()
-    a.book.todos[i].steps[k].done = on
-    a.book.todos[i].steps[k].canceled = if on { .Some(.Yes) } else { .None }
-    a.hear(if on { .Placed } else { .Reopened })
+    let these = set_of(ids)
+    if !a.book.todos[i].steps.any({ s => these.contains(s.id) }) { return }
+    let on = a.will_finish_steps(ids, cancel)
+    for s in mut a.book.todos[i].steps {
+        if !these.contains(s.id) { continue }
+        s.done = on
+        if cancel || !on { s.canceled = if on { .Some(.Yes) } else { .None } }
+    }
+    a.hear(if !on { .Reopened } else if cancel { .Placed } else { .Step })
     a.dirty = true
 }
 
