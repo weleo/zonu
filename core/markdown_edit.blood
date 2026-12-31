@@ -270,6 +270,12 @@ priv fn Doc.wrapped(d: zonu.markdown.Doc, q: (u64, u64, u64, u64), mark: zonu.ma
     let (first, second, want) = pair(mark)
     let line = b[0..end]
     for c in [first, second] {
+        if c == '`' && from > start && to < end && b[from - 1] == ' ' && b[to] == ' ' &&
+            (b[from] == '`' || b[to - 1] == '`') {
+            let n = run_before(b, start, from - 1, c)
+            if n > 0 && n == run(line, to + 1, c) && d.is_all(from - 1, to + 1, CODE) &&
+                d.styles_at(d.find(from), from - 2) & SIGN != 0 && d.styles_at(d.find(from), to + 1) & SIGN != 0 { return .Some((n + 1, from, to)) }
+        }
         let (left, right) = (run_before(b, start, from, c), run(line, to, c))
         let (in_left, in_right) = (has(left, c, want), has(right, c, want))
         if !in_left { left = run(line, from, c) }
@@ -279,7 +285,11 @@ priv fn Doc.wrapped(d: zonu.markdown.Doc, q: (u64, u64, u64, u64), mark: zonu.ma
         let words = from + if in_left { 0 } else { n }
         let last = if in_right { to } else { to - n }
         // The first and the last sign of "**a** b **c**" belong to different words.
-        if words < last && words + (if in_right { 0 } else { n }) < to && d.is_all(words, last, style_of(mark)) { return .Some((n, words, last)) }
+        if words >= last || words + (if in_right { 0 } else { n }) >= to { continue }
+        // Literal signs inside a styled span must survive a toggle.
+        let p = d.find(words)
+        if d.styles_at(p, words - 1) & SIGN != 0 && d.styles_at(p, last) & SIGN != 0 &&
+            d.is_all(words, last, style_of(mark)) { return .Some((n, words, last)) }
     }
     .None
 }
@@ -295,6 +305,8 @@ priv fn Doc.around(d: zonu.markdown.Doc, anchor: u64, caret: u64, mark: zonu.mar
         if r.block is .Code | .Fence { return .None }
         let (start, end) = (p.start, p.start + r.len)
         let (left, right) = (run_before(b, start, caret, c), run(b[0..end], caret, c))
+        let style = d.styles_at(p, caret)
+        if style & CODE != 0 && (!(mark is .Code) || style & SIGN == 0 && right > 0) { return .None }
         // Between a pair with nothing in it: the same key takes it away again.
         if left == want && right == want && (r.block is .Rule || d.styles_at(p, caret) & SIGN == 0) {
             return .Some(zonu.markdown.Change { from: caret - want, to: caret + want, put: "", anchor: caret - want, caret: caret - want })
@@ -344,15 +356,20 @@ priv fn Doc.around(d: zonu.markdown.Doc, anchor: u64, caret: u64, mark: zonu.mar
             .Some(w) => if off { (w.1, w.2, w.2 + w.0) } else { (q.2, q.3, q.3) }
             .None => (q.2, q.3, q.3)
         }
+        if known is .None && d.is_all(from, to, CODE) { return .None }
         let start = if off && known is .Some(w) { w.1 - w.0 } else { from }
         put.push(d.text[done..start])
         let add = !off && known is .None
         let words = if add { d.without(from, to, mark) } else { d.text[from..to].clone() }
-        let more = if add && c == '`' && words.contains("`") { "``" } else { sign.clone() }
+        let more = if add && c == '`' { code_sign(words)? } else { sign.clone() }
+        // Separate a literal backtick at either edge from the surrounding delimiter.
+        let pad = add && c == '`' && (words.starts_with("`") || words.ends_with("`"))
         if add { put.push(more) }
+        if pad { put.push(" ") }
         if k == 0 { left = base + put.len() }
         put.push(words)
         right = base + put.len()
+        if pad { put.push(" ") }
         if add { put.push(more) }
         done = end
     }
@@ -362,6 +379,20 @@ priv fn Doc.around(d: zonu.markdown.Doc, anchor: u64, caret: u64, mark: zonu.mar
         (at, at)
     } else if anchor < caret { (left, right) } else { (right, left) }
     .Some(zonu.markdown.Change { from: base, to: done, put: move put, anchor: new_anchor, caret: new_caret })
+}
+
+/// Use a run that cannot close early. The reader pairs runs of up to TICKS backticks.
+priv fn code_sign(words: str) -> Option<str> {
+    let used: [bool; 33] = [false; 33]
+    let at: u64 = 0
+    while at < words.len() {
+        if words.byte(at) != '`' { at += 1; continue }
+        let n = run(words, at, '`')
+        if n <= TICKS { used[n] = true }
+        at += n
+    }
+    for n in 1..=TICKS { if !used[n] { return .Some("`".repeat(n)) } }
+    .None
 }
 
 priv fn style_of(mark: zonu.markdown.Mark) -> u16 {
@@ -388,6 +419,10 @@ priv fn Doc.without(d: zonu.markdown.Doc, from: u64, to: u64, mark: zonu.markdow
     let (first, second, want) = pair(mark)
     let b: [u8] = d.text
     let p = d.find(from)
+    // A closing sign at the start and an opening one at the end aren't a pair.
+    if d.styles_at(p, from) & style_of(mark) != 0 && d.styles_at(p, from) & SIGN == 0 {
+        return d.text[from..to].clone()
+    }
     let signs: Vec<(u64, u64)> = []
     for k in p.span..p.span + d.rows[p.row].spans {
         let s = d.spans[k]
