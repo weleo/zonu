@@ -78,6 +78,10 @@ The window measurements above use Wunderlist’s original names. Zonu has Upcomi
 and Logbook in place of Completed. Upcoming includes future starts and deadlines beyond the next week. The default shortcuts
 ⌘1 through ⌘6 open Inbox, Today, Upcoming, Anytime, Someday and Logbook in that order.
 
+Zonu has two dates where Wunderlist had one. When (⌘S, `view/date_picker.blood`) says when to begin and stands below the title,
+with a sun, a moon, a calendar or a leaf. The deadline (⇧⌘D) has a flag and the days left, red from the day itself on. So the
+add bar has a calendar for the start and a flag for the deadline and the repeat. Both pickers read typed dates.
+
 Search differs from Wunderlist's on purpose. The box in the title bar opens Quick Search over the page (`core/travel.blood`,
 `view/travel.blood`), as typing anywhere does, and the page changes only when something is chosen. All results, also from
 notes, comments and files, are behind Continue Search. The `/` commands work in both.
