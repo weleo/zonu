@@ -14,6 +14,9 @@ Zonu was called Ding until 0.1.0. What that version had is in
 ### Added
 
 - Plan to-dos in Today, Upcoming, Anytime or Someday, and use ⌘1 to ⌘6 to jump from Inbox through Logbook.
+- Cancel a to-do or subtask with ⌥⌘K or by holding Option while you click its box. The Logbook shows what you finished by
+  month, and Settings → General says when it goes there: at once, daily, or when you choose Log Completed. What you delete
+  now goes to the Trash. Look at it there, put it back, or empty the Trash.
 - Reminders come even when Zonu isn’t running. Zonu hands the next 64 to macOS ahead of time.
 - A reminder’s notification has buttons: complete the to-do, or be reminded again in 15 minutes, in one or three hours, or tomorrow.
 - Select text in another app and choose Services → Add to Zonu. It becomes a to-do in your Inbox, with a link to where it’s
