@@ -29,12 +29,13 @@ ours() {
 # All are held still until no new one turns up, and only then ended: one that runs on could start another meanwhile.
 clean() {
   trap - EXIT; trap '' INT TERM HUP
+  exec 2> /dev/null # bash reports each part it sees ended
   local now last='' seen="$parts $(jobs -p)"
   while now=$(ours "$seen"); [ "$now" != "$last" ]; do
-    kill -STOP $now 2>/dev/null
+    kill -STOP $now
     last=$now seen="$seen $now"
   done
-  while [ -n "$now" ]; do kill -KILL $now; wait; now=$(ours "$seen"); done 2>/dev/null
+  while [ -n "$now" ]; do kill -KILL $now; wait; now=$(ours "$seen"); done
   rm -rf "$box"
 }
 trap clean EXIT
@@ -56,11 +57,15 @@ if [ -n "${1:-}" ]; then
   /usr/bin/lockf -s -t 0 9 || { echo "Another check of a commit is at work in build/check." >&2; exit 2; }
   # Emptied and not made anew: Blood knows it by its number on the disk, not only by its name.
   # find ends well even if something stays, and then the wrong files would be checked.
-  mkdir -p build/check && find build/check -mindepth 1 -delete && [ -z "$(ls -A build/check)" ] ||
+  # Only package.blood is always there: without it Blood takes the rest for a part of this folder, and refuses both.
+  tree=$(head -n 1 "$box/merge")
+  git cat-file -e "$tree:package.blood" || exit 1
+  mkdir -p build/check && { [ -e build/check/package.blood ] || cp package.blood build/check/; } &&
+    find build/check -mindepth 1 ! -path build/check/package.blood -delete && [ "$(ls -A build/check)" = package.blood ] ||
     { echo "build/check can't be emptied." >&2; exit 1; }
   # A checkout with an index of its own, and not an archive: that leaves out what is marked export-ignore.
   GIT_INDEX_FILE=$box/index GIT_WORK_TREE=build/check \
-    git read-tree --reset -u --no-sparse-checkout "$(head -n 1 "$box/merge")" || exit 1
+    git read-tree --reset -u --no-sparse-checkout "$tree" || exit 1
   echo "main ${main:0:7} with ${commit:0:7}"
   cd ./build/check || exit 1
 fi

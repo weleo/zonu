@@ -34,9 +34,10 @@ export SLOW=$box/slow
 
 cd "$box/zonu" || exit 1
 save() { git add -A && git -c user.name=Test -c user.email=test@example.com commit -qm "$1"; }
-git init -q -b main && echo /build/ > .gitignore && save "Main" && git update-ref refs/remotes/origin/main HEAD &&
-  git checkout -qb broken && echo > broken_tests.blood && save "A failing test" &&
-  git checkout -qb hidden && echo 'broken_tests.blood export-ignore' > .gitattributes && save "Left out of archives" || exit 1
+git init -q -b main && echo /build/ > .gitignore && echo main > package.blood && save "Main" && git update-ref refs/remotes/origin/main HEAD &&
+  git checkout -qb broken && echo > broken_tests.blood && echo broken > package.blood && save "A failing test" &&
+  git checkout -qb hidden && echo 'broken_tests.blood export-ignore' > .gitattributes && save "Left out of archives" &&
+  git checkout -qb bare && git rm -q package.blood && save "No package" && git checkout -q hidden || exit 1
 
 bad=0
 says() { # WHAT EXPECTED GOT
@@ -45,6 +46,8 @@ says() { # WHAT EXPECTED GOT
 ./tools/check.sh main > "$box/log" 2>&1; says "a merge that is fine passes" 0 $?
 ./tools/check.sh broken > "$box/log" 2>&1; says "a failing test fails" 1 $?
 CDPATH=$box/elsewhere ./tools/check.sh broken > "$box/log" 2>&1; says "a failing test fails with CDPATH set" 1 $?
+[ "$(cat build/check/package.blood)" = broken ]; says "package.blood is the one of the merge" 0 $?
+./tools/check.sh bare > "$box/log" 2>&1; says "a merge without package.blood is refused" 1 $?
 ./tools/check.sh hidden > "$box/log" 2>&1; says "a failing test fails when archives leave it out" 1 $?
 git config core.sparseCheckout true && printf '/*\n!/broken_tests.blood\n' > .git/info/sparse-checkout
 ./tools/check.sh broken > "$box/log" 2>&1; says "a failing test fails when this checkout leaves it out" 1 $?
