@@ -12,6 +12,19 @@ test "every new saved field reaches a different set of local numbers" {
         book.prefs.text_size = -1
         book.prefs.week_start = .Some(0)
         book.prefs.next_steps = 4
+        let more = zonu.keep.More { text: ",\"future\":{\"a\":[1,2]}" }
+        book.prefs_more = .Some(zonu.keep.Within { text: more.text.clone() })
+        book.trash.more = .Some(more.clone())
+        book.templates.more = .Some(more.clone())
+        book.trash.lists[0].more = .Some(more.clone())
+        book.templates.todos[0].more = .Some(more.clone())
+        book.tags[0].more = .Some(more.clone())
+        book.headings[0].more = .Some(more.clone())
+        book.folders[0].more = .Some(more.clone())
+        book.lists[1].more = .Some(more.clone())
+        book.todos[0].comments[0].more = .Some(more.clone())
+        book.todos[0].files[0].more = .Some(more.clone())
+        if book.todos[0].rule is .Some(x) { book.todos[0].rule = .Some(zonu.Rule { more: .Some(more.clone()), ..x.clone() }) }
         book.more = .Some(zonu.keep.More { text: ",\"later\":1" })
         book.todos[0].steps[0].more = .Some(zonu.keep.More { text: ",\"kid\":1" })
         let a = device("a", book.clone())?
@@ -215,5 +228,64 @@ test "a journal followed by an outside edit keeps new tags and trashed projects 
         a.done(mut s)?
         assert a.has("ours") && a.book.tags.len() == 2 && a.book.trash.lists.len() == 1 && a.book.trash.todos.len() == 1
         assert comparable(a.book) == comparable(b.book)
+    }
+}
+
+test "different future keys merge even in the same object" {
+    provide { std.sys.MemFs, Pretend(12) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 1)?
+        a.book.todos[0].more = .Some(zonu.keep.More { text: ",\"left\":[1,2]" })
+        b.book.todos[0].more = .Some(zonu.keep.More { text: ",\"right\":{\"x\":false}" })
+        a.done(mut s)?
+        b.done(mut s)?
+        a.done(mut s)?
+        a.restart()?
+        assert comparable(a.book) == comparable(b.book) && a.book.todos[0].more is .Some(m) && m.text.contains("\"left\":[1,2]") && m.text.contains("\"right\":{\"x\":false}")
+        assert (members(",") ?? []).is_empty()
+    }
+}
+
+test "a paged pull does not send the old extension back between pages" {
+    provide { std.sys.MemFs, Pretend(954001) } {
+        let s = Server { page: 1 }
+        let (a, b) = two(mut s, 1)?
+        a.book.todos[0].more = .Some(zonu.keep.More { text: ",\"later\":1" })
+        a.done(mut s)?
+        b.done(mut s)?
+        a.book.todos[0].more = .Some(zonu.keep.More { text: ",\"later\":2" })
+        a.done(mut s)?
+        a.book.todos[0].note = "second page"
+        a.done(mut s)?
+        let head = s.head
+        b.done(mut s)?
+        assert s.head == head && b.book.todos[0].more == a.book.todos[0].more
+    }
+}
+
+test "opaque fields survive newer edits, a tombstone, a snapshot and undo" {
+    provide { std.sys.MemFs, Pretend(39) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 1)?
+        let id = a.engine.replica.link_to(a.book.todos[0].id, TODO) ?? NONE
+        let stamp = zonu.sync.Stamp { hlc: a.engine.replica.clock + 1, node: 66 }
+        let field = zonu.sync.Field { no: 1024, value: .B { data: [0, 255, 9] }, stamp }
+        a.engine.replica.accept(zonu.sync.Op { kind: TODO, id, fields: [field.clone()] })?
+        a.book.todos[0].when = .Some(.Someday)
+        a.done(mut s)?
+        let before = a.book.clone()
+        a.book.todos = []
+        a.done(mut s)?
+        assert a.engine.publish()? is .On
+        a.done(mut s)?
+        b.done(mut s)?
+        assert b.book.todos.is_empty()
+        a.book = move before
+        a.done(mut s)?
+        b.done(mut s)?
+        let .Some(i) = b.engine.replica.state.find(TODO, id) else { assert false; return }
+        let e = b.engine.replica.state.all[i]
+        assert e.value(field.no) is .Some(v) && v == field.value && e.regs[e.slot(field.no)].stamp == stamp
+        assert b.book.todos[0].when == .Some(.Someday)
     }
 }

@@ -1,0 +1,139 @@
+/// A later Zonu's fields travel with their object. Each name (and each
+/// repetition of that name) gets its own stamp, position and tombstone.
+namespace zonu.sync
+
+const EXTENSION: u8 = 13
+const SCOPE: u32 = 6
+
+/// Split only between members, retaining escapes, spelling and duplicate keys.
+fn members(s: str) -> Vec<(str, str)> fails { std.json.Bad } {
+    let bytes: [u8] = s
+    let at: u64 = 0
+    let out: Vec<(str, str)> = []
+    while at < bytes.len {
+        if bytes[at] != ',' { return [] }
+        let start = at
+        let key = std.json.skip_ws(bytes, at + 1)
+        at = key
+        std.json.skip_value_at(bytes, mut at, 0)?
+        let name = std.json.decode_bytes<str>(bytes[key..at])?
+        at = std.json.skip_ws(bytes, at)
+        if at >= bytes.len || bytes[at] != ':' { return [] }
+        at = std.json.skip_ws(bytes, at + 1)
+        std.json.skip_value_at(bytes, mut at, 0)?
+        out.push((move name, s[start..at].clone()))
+        at = std.json.skip_ws(bytes, at)
+    }
+    move out
+}
+
+fn Replica.hold_more(mut r: Replica, i: u64, more: Option<zonu.keep.More>, mut p: Pen, scope: u32 = MORE) {
+    if more is .Some(m) { r.hold_members(i, scope, m.text, mut p) }
+}
+
+fn Replica.hold_members(mut r: Replica, i: u64, scope: u32, s: str, mut p: Pen) {
+    let owner = r.state.all[i].id
+    let kind = r.state.all[i].kind
+    let counts = Map.new<str, u64>()
+    let row: Vec<u64> = []
+    for pair in members(s) ?? [] {
+        let occurrence = counts.lookup(pair.0) ?? 0
+        counts.insert(pair.0.clone(), occurrence + 1)
+        let id = member_id(kind, owner, zonu.sync.Id { hi: 0, lo: scope.to_u64() }, pair.0, occurrence)
+        let k = r.state.claim(EXTENSION, id)
+        r.state.all[k].greet(r.turn, mut p)
+        r.state.all[k].hold_ref(PARENT, .Some(owner), mut p)
+        r.state.all[k].hold_int(OWNER_KIND, kind.to_i64(), mut p)
+        r.state.all[k].hold_int(SCOPE, scope.to_i64(), mut p)
+        r.state.all[k].hold_text(NAME, pair.1, mut p)
+        row.push(k)
+    }
+    r.arrange(row, mut p)
+}
+
+fn State.extension_owner(s: State, i: u64) -> Option<u64> {
+    let e = s.all[i]
+    let kind = e.int(OWNER_KIND)?
+    if kind < 1 || kind > 9 { return .None }
+    s.find(kind.to_u8(), e.link(PARENT)?)
+}
+
+/// Only valid, unknown members go back into the file verbatim. Never let a
+/// peer close an object or supply another value for an existing field.
+struct Extras {
+    rows: Map<(u64, u32), str> = Map.new<(u64, u32), str>()
+}
+
+fn Extras.get<T: std.JsonSchema>(x: Extras, i: u64, scope: u32 = MORE) -> Option<zonu.keep.More> {
+    let .Some(s) = x.rows.lookup((i, scope)) else { return .None }
+    let known = zonu.keep.names<T>()
+    let raw = ""
+    for pair in members(s) ?? [] { if !known.contains(pair.0) { raw.push(pair.1) } }
+    if raw.is_empty() { .None } else { .Some(zonu.keep.More { text: move raw }) }
+}
+
+fn Extras.rule(x: Extras, i: u64, mut rule: Option<zonu.Rule>) {
+    if move std.mem.replace(mut rule, .None) is .Some(a) {
+        a.more = x.get<zonu.Rule>(i, RULE_MORE)
+        rule = .Some(move a)
+    }
+}
+
+fn Replica.place_extensions(mut r: Replica, mut b: zonu.Book) -> Extras {
+    let x = Extras {}
+    let row: Vec<u64> = []
+    let any = false
+    for i in 0..r.state.all.len() {
+        if r.state.all[i].kind != EXTENSION { continue }
+        any = true
+        r.state.all[i].shown = false
+        r.state.all[i].settle_all()
+        if r.state.all[i].is_alive() { row.push(i) }
+    }
+    if !any { return x }
+    r.state.sort(mut row)
+    for k in row {
+        let .Some(i) = r.state.extension_owner(k) else { continue }
+        let owner = r.state.all[i]
+        if !owner.shown || owner.owner != 0 && !r.state.all[owner.owner - 1].shown { continue }
+        let scope = r.state.all[k].int(SCOPE) ?? 0
+        // A scope we cannot display must never become a local removal.
+        if scope < 0 || scope > MORE.to_i64() { continue }
+        match scope.to_u32() {
+            MORE => ()
+            PREFS_MORE | TRASH_MORE | TEMPLATES_MORE => if owner.kind != BOOK { continue }
+            RULE_MORE => if !owner.flag(RULE, false) || owner.repeat() is .None { continue }
+            WRAPPER => if !owner.flag(MASTER, false) && owner.int(TRASHED) is .None { continue }
+            _ => continue
+        }
+        let key = (i, scope.to_u32())
+        let s = r.state.all[k].shown_text(NAME)
+        if (members(s) ?? []).len() != 1 { continue }
+        let raw = x.rows.lookup(key) ?? ""
+        raw.push(s)
+        x.rows.insert(key, move raw)
+        r.state.all[k].shown = true
+    }
+    if r.state.find(BOOK, INBOX) is .Some(i) {
+        b.more = x.get<zonu.Book>(i)
+        b.trash.more = x.get<zonu.Trash>(i, TRASH_MORE)
+        b.templates.more = x.get<zonu.Templates>(i, TEMPLATES_MORE)
+        b.prefs_more = if x.get<zonu.Prefs>(i, PREFS_MORE) is .Some(m) { .Some(zonu.keep.Within { text: m.text.clone() }) } else { .None }
+    }
+    for f in mut b.folders { if r.locals.lookup(f.id) is .Some(i) { f.more = x.get<zonu.Folder>(i) } }
+    for h in mut b.headings { if r.locals.lookup(h.id) is .Some(i) { h.more = x.get<zonu.Heading>(i) } }
+    for t in mut b.tags { if r.locals.lookup(t.id) is .Some(i) { t.more = x.get<zonu.Tag>(i) } }
+    for l in mut b.lists {
+        let item = if l.id == zonu.INBOX { r.state.find(LIST, INBOX) } else { r.locals.lookup(l.id) }
+        if item is .Some(i) { l.more = x.get<zonu.List>(i); x.rule(i, mut l.rule) }
+    }
+    for t in mut b.todos {
+        let .Some(i) = r.locals.lookup(t.id) else { continue }
+        t.more = x.get<zonu.Todo>(i)
+        x.rule(i, mut t.rule)
+        for s in mut t.steps { if r.kid(i, STEP, s.id) is .Some(k) { s.more = x.get<zonu.Step>(k) } }
+        for c in mut t.comments { if r.kid(i, COMMENT, c.id) is .Some(k) { c.more = x.get<zonu.Comment>(k) } }
+        for f in mut t.files { if r.kid(i, FILE, f.id) is .Some(k) { f.more = x.get<zonu.File>(k) } }
+    }
+    x
+}

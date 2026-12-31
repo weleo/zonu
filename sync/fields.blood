@@ -60,10 +60,10 @@ fn Entity.extended(e: Entity) -> bool {
 }
 
 fn extra_shape(kind: u8, no: u32) -> Shape {
-    if no == MORE && kind <= BOOK { return .Text }
+    if kind == EXTENSION && (no == OWNER_KIND || no == SCOPE) { return .Int }
     if kind == TODO || kind == LIST {
         match no {
-            WHEN | DAYS | FROM | ENDS | SETS | RULE_MORE | WRAPPER => return .Text
+            WHEN | DAYS | FROM | ENDS | SETS => return .Text
             CANCELED | RULE | PAUSED | MASTER => return .Bool
             CHANGED | MOVED | TRASHED | NEXT_DAY => return .IntOrNull
             TEMPLATE => return .RefOrNull
@@ -77,7 +77,7 @@ fn extra_shape(kind: u8, no: u32) -> Shape {
         (LIST, LOOSE | REMINDED) | (TODO, FRESH) | (STEP, CANCELED) => .Bool
         (TODO, UNDER) | (TAGGING, TARGET) => .RefOrNull
         (TAGGING | TODAY, OWNER_KIND) => .Int
-        (BOOK, _) => if no >= REMINDERS && no <= TEMPLATES_MORE { .Text } else { .Unknown }
+        (BOOK, _) => if no >= REMINDERS && no <= NEXT_STEPS { .Text } else { .Unknown }
         _ => .Unknown
     }
 }
@@ -96,33 +96,16 @@ fn Entity.read_json<T: std.Json>(e: Entity, no: u32, move fallback: T) -> T {
     std.json.decode<T>(s) ?? move fallback
 }
 
-fn Entity.hold_more(mut e: Entity, more: Option<zonu.keep.More>, mut p: Pen, no: u32 = MORE) {
-    if more is .Some(m) { e.hold_text(no, m.text, mut p) }
-    else if e.extended() || e.anew { e.hold_text(no, "", mut p) }
-}
-
-/// Only unknown object members may go into the saved file verbatim. In particular a
-/// received extension must never close its object or supply a second, known field.
-fn Entity.more<T: std.JsonSchema>(e: Entity, no: u32 = MORE) -> Option<zonu.keep.More> {
-    let s = e.shown_text(no)
-    if !s.starts_with(",") { return .None }
-    let .Ok(.Object { keys, .. }) = try std.json.decode<std.json.Value>("{${s[1..]}}") else { return .None }
-    let known = zonu.keep.names<T>()
-    if keys.view_of().is_empty() || keys.view_of().any({ k => known.contains(k) }) { return .None }
-    .Some(zonu.keep.More { text: move s })
-}
-
 fn Entity.hold_rule(mut e: Entity, rule: Option<zonu.Rule>, mut p: Pen) {
     e.hold_flag(RULE, rule is .Some(_), mut p)
     let .Some(x) = rule else {
-        if !e.has(DAYS) && !e.has(FROM) && !e.has(ENDS) && !e.has(SETS) && !e.has(PAUSED) && !e.has(MOVED) && !e.has(RULE_MORE) && e.long.is_empty() { return }
+        if !e.has(DAYS) && !e.has(FROM) && !e.has(ENDS) && !e.has(SETS) && !e.has(PAUSED) && !e.has(MOVED) && e.long.is_empty() { return }
         e.hold_text(DAYS, "", mut p)
         e.hold_text(FROM, "", mut p)
         e.hold_text(ENDS, "", mut p)
         e.hold_text(SETS, "", mut p)
         e.hold_flag(PAUSED, false, mut p)
         e.hold_maybe(MOVED, .None, mut p)
-        e.hold_text(RULE_MORE, "", mut p)
         return
     }
     e.hold_json(DAYS, x.on, x.on.is_empty(), mut p)
@@ -131,7 +114,6 @@ fn Entity.hold_rule(mut e: Entity, rule: Option<zonu.Rule>, mut p: Pen) {
     e.hold_json(SETS, x.sets, x.sets == .Deadline { early: 0 }, mut p)
     e.hold_flag(PAUSED, x.paused, mut p)
     e.hold_maybe(MOVED, x.moved, mut p)
-    e.hold_more(x.more, mut p, RULE_MORE)
 }
 
 fn Entity.rule(e: Entity, repeat: Option<zonu.Repeat>) -> Option<zonu.Rule> {
@@ -139,7 +121,7 @@ fn Entity.rule(e: Entity, repeat: Option<zonu.Repeat>) -> Option<zonu.Rule> {
     .Some(zonu.Rule {
         on: e.read_json<Vec<zonu.On>>(DAYS, []), from: e.read_json<zonu.From>(FROM, .Schedule)
         ends: e.read_json<zonu.End>(ENDS, .Never), sets: e.read_json<zonu.Sets>(SETS, .Deadline { early: 0 })
-        paused: e.flag(PAUSED, false), moved: e.int(MOVED), more: e.more<zonu.Rule>(RULE_MORE)
+        paused: e.flag(PAUSED, false), moved: e.int(MOVED)
     })
 }
 
@@ -151,7 +133,7 @@ fn Entity.repeat(e: Entity) -> Option<zonu.Repeat> {
 fn Entity.settle_status(mut e: Entity, done: bool, repeat: Option<zonu.Repeat>) {
     if !done { e.settle(CANCELED, .Some(flag(false))) }
     if repeat is .None || !e.flag(RULE, false) {
-        for no in RULE..RULE_MORE + 1 { e.settle(no, .Some(blank(e.kind, no))) }
+        for no in RULE..MOVED + 1 { e.settle(no, .Some(blank(e.kind, no))) }
     }
 }
 
@@ -169,7 +151,6 @@ fn Entity.hold_list(mut e: Entity, l: zonu.List, template: Option<zonu.sync.Id>,
     e.hold_flag(LOOSE, l.loose is .Some(_), mut p)
     e.hold_flag(REMINDED, l.reminded is .Some(_), mut p)
     e.hold_rule(l.rule, mut p)
-    e.hold_more(l.more, mut p)
 }
 
 fn Entity.fill_list(mut e: Entity, mut l: zonu.List) {
@@ -185,7 +166,6 @@ fn Entity.fill_list(mut e: Entity, mut l: zonu.List) {
     l.loose = e.mark(LOOSE)
     l.reminded = e.mark(REMINDED)
     l.rule = e.rule(l.repeat)
-    l.more = e.more<zonu.List>()
     e.settle_status(l.done_at is .Some(_), l.repeat)
 }
 
@@ -217,11 +197,10 @@ fn Replica.hold_book(mut r: Replica, b: zonu.Book, mut p: Pen) {
     r.state.all[i].hold_json(TEXT_SIZE, x.text_size, x.text_size == 0, mut p)
     r.state.all[i].hold_json(WEEK_START, x.week_start, x.week_start is .None, mut p)
     r.state.all[i].hold_json(NEXT_STEPS, x.next_steps, x.next_steps == 0, mut p)
-    if b.prefs_more is .Some(m) { r.state.all[i].hold_text(PREFS_MORE, m.text, mut p) }
-    else { r.state.all[i].hold_text(PREFS_MORE, "", mut p) }
-    r.state.all[i].hold_more(b.trash.more, mut p, TRASH_MORE)
-    r.state.all[i].hold_more(b.templates.more, mut p, TEMPLATES_MORE)
-    r.state.all[i].hold_more(b.more, mut p)
+    if b.prefs_more is .Some(m) { r.hold_members(i, PREFS_MORE, m.text, mut p) }
+    r.hold_more(i, b.trash.more, mut p, TRASH_MORE)
+    r.hold_more(i, b.templates.more, mut p, TEMPLATES_MORE)
+    r.hold_more(i, b.more, mut p)
 }
 
 fn Entity.fill_book(mut e: Entity, mut b: zonu.Book) {
@@ -235,10 +214,6 @@ fn Entity.fill_book(mut e: Entity, mut b: zonu.Book) {
     b.prefs.text_size = e.read_json<i64>(TEXT_SIZE, 0)
     b.prefs.week_start = e.read_json<Option<u8>>(WEEK_START, .None)
     b.prefs.next_steps = e.read_json<u64>(NEXT_STEPS, 0)
-    b.prefs_more = if e.more<zonu.Prefs>(PREFS_MORE) is .Some(m) { .Some(zonu.keep.Within { text: m.text.clone() }) } else { .None }
-    b.trash.more = e.more<zonu.Trash>(TRASH_MORE)
-    b.templates.more = e.more<zonu.Templates>(TEMPLATES_MORE)
-    b.more = e.more<zonu.Book>()
     e.local = zonu.INBOX
     e.shown = true
     e.settle_all()
