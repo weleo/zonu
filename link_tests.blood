@@ -1,0 +1,58 @@
+namespace zonu.link
+
+test "URL tokens stay private, rotate, survive relaunch and never follow links" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("zonu-links")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let path = tmp.path()
+        let source = zonu.store.Source { path: path.clone() }
+        assert !load(source)?.asked
+        let first = save(source, true)?
+        assert first.enabled && first.token.len() == 32 && load(source)?.token == first.token
+        assert (std.sys.Fs.stat("$path/$FILE")?.mode & 511) == 384
+        let second = save(source, true)?
+        assert second.token != first.token && load(source)?.token == second.token
+        let off = save(source, false)?
+        assert off.token.is_empty() && !load(source)?.enabled && load(source)?.asked
+        std.sys.Fs.remove("$path/$FILE")?
+        std.sys.Fs.write_atomic("$path/other", "untouched")?
+        std.sys.Fs.symlink("$path/other", "$path/$FILE")?
+        assert (try load(source)).is_err() && (try save(source, true)).is_err()
+        let a = zonu.App { book: zonu.Book.new(), links: second.clone() }
+        change(mut a, source, true)
+        assert a.links.failed && !a.links.enabled && !authorized(a.links.token, second.token)
+        assert std.sys.Fs.read_text("$path/other")? == "untouched"
+    }
+}
+
+test "URL replies follow the save, preserve drafts and refresh the open editor" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("zonu-url-book")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let path = tmp.path()
+        let home = zonu.store.Home.enter(.Stable, path)?
+        defer zonu.store.Home.leave(move home)
+        let a = zonu.App { book: zonu.Book.new(), links: save(home.source(), true)? }
+        let r = ui.app.Runner.open_headless<zonu.host.Win, zonu.Msg>()
+        defer r.close()
+        let budget = Budget {}
+        let auth = "auth-token=${a.links.token}&x-success=demo://ok&x-error=demo://error"
+        let .Some(req) = read("${scheme()}:///add?title=Old&reveal=true&$auth") else { assert false; return }
+        a.draft = "Keep typing"
+        assert !run(mut r, mut a, home, mut budget, mut req).1 && a.book.todos.is_empty() && a.draft == "Keep typing"
+        a.draft = ""
+        assert run(mut r, mut a, home, mut budget, mut req) == ("demo://ok?x-zonu-id=2", true)
+        assert a.open == 2 && a.title.field.value == "Old"
+        let .Some(change) = read("${scheme()}:///update?id=2&title=New&notes=Short&$auth") else { assert false; return }
+        assert run(mut r, mut a, home, mut budget, mut change).1
+        assert a.title.field.value == "New" && a.book.todos[0].note == "Short"
+        let saved = std.sys.Fs.read_text("$path/zonu.json")?
+        assert !saved.contains(a.links.token) && zonu.store.parse(saved) == .Some(a.book.clone())
+        // A directory in place of the live book makes replacement fail even as root.
+        std.sys.Fs.remove("$path/zonu.json")?
+        std.sys.Fs.make_dir_all("$path/zonu.json")?
+        let (error, changed) = run(mut r, mut a, home, mut budget, mut req)
+        assert !changed && error.starts_with("demo://error?errorCode=6&")
+        assert std.json.encode(a.book) == saved && budget.times.len() == 2
+    }
+}

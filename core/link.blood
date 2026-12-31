@@ -1,0 +1,187 @@
+/// URL transport. Commands do not know about schemes, callbacks or credentials.
+namespace zonu.link
+
+pub fn scheme() -> str { if zonu.CHANNEL is .Nightly { "zonu-nightly" } else { "zonu" } }
+
+@derive(Copy, Eq)
+pub enum Action { Toggle, Reveal, Copy, AskReset, CancelReset, Reset }
+
+pub struct Settings {
+    pub asked: bool = false
+    pub enabled: bool = false
+    pub token: str = ""
+    pub revealed: bool = false
+    pub confirming: bool = false
+    pub failed: bool = false
+    pub pending: Option<Action> = .None
+    pub local: str = ""
+}
+
+pub fn Settings.hide(mut s: Settings) {
+    s.revealed = false
+    s.confirming = false
+}
+
+pub fn Settings.ask(mut s: Settings, action: Action) {
+    match action {
+        .Reveal => s.revealed = !s.revealed
+        .AskReset => s.confirming = true
+        .CancelReset => s.confirming = false
+        .Copy => if s.enabled { s.pending = .Some(action) }
+        .Toggle => { s.hide(); s.pending = .Some(action) }
+        .Reset => if s.confirming { s.hide(); s.pending = .Some(action) }
+    }
+}
+
+pub struct Request {
+    pub input: zonu.command.Input
+    pub token: str = ""
+    pub success: str = ""
+    pub error: str = ""
+    pub cancel: str = ""
+}
+
+fn decode(s: str) -> Option<str> {
+    let bytes = (try std.enc.percent_decode_bytes(s)).ok()?
+    if bytes.contains(0) { return .None }
+    (try std.text.from_utf8_slice(bytes)).ok()
+}
+
+fn printable(s: str) -> bool {
+    for byte in std.bytes.of_str(s) { if byte <= 32 || byte >= 127 || byte == '#' || byte == '\\' { return false } }
+    true
+}
+
+/// Only a return to another app. No documents, script URLs, web requests, fragments or recursion.
+fn callback(s: str) -> bool {
+    if s.len() > 4096 || !printable(s) { return false }
+    let sep = s.find("://") ?? 0
+    if sep == 0 || sep > 64 || !std.text.is_ascii_alpha(s.byte(0)) { return false }
+    for i in 1..sep {
+        let c = s.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '.' && c != '+' { return false }
+    }
+    let app = std.text.lower(s[0..sep])
+    match app {
+        "zonu" | "zonu-nightly" | "file" | "http" | "https" | "data" | "javascript" | "mailto" | "ftp" | "smb" | "tel" | "ssh" | "x-apple.systempreferences" => return false
+        _ => {}
+    }
+    let end = s.find("?") ?? s.len()
+    if end <= sep + 3 { return false }
+    for i in sep + 3..end {
+        let c = s.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' && c != '/' && c != '.' { return false }
+    }
+    let .Some(decoded) = decode(s) else { return false }
+    for c in decoded.chars() { if c < 32 || c == 127 { return false } }
+    true
+}
+
+/// Split before decoding. A literal plus stays a plus. A malformed envelope cannot nominate a callback.
+pub fn read(url: str) -> Option<Request> {
+    if url.len() > 262_144 || !printable(url) { return .None }
+    let prefix = "${scheme()}:///"
+    let alternate = "${scheme()}://x-callback-url/"
+    let start = if url.starts_with(prefix) { prefix.len() } else if url.starts_with(alternate) { alternate.len() } else { return .None }
+    let end = url.find("?") ?? url.len()
+    if end <= start || end - start > 32 { return .None }
+    let name = url[start..end].clone()
+    for c in std.bytes.of_str(name) { if !(c >= 'a' && c <= 'z' || c == '-') { return .None } }
+    let fields = Map.new<str, str>()
+    if end < url.len() {
+        let i = end + 1
+        loop {
+            let stop = url.find_from("&", i) ?? url.len()
+            let eq = url.find_from("=", i) ?? stop
+            if eq <= i || eq >= stop || eq - i > 128 || fields.len() >= 32 { return .None }
+            let k = decode(url[i..eq])?
+            if k.is_empty() || fields.contains(k) { return .None }
+            let v = decode(url[eq + 1..stop])?
+            if (k == "x-success" || k == "x-error" || k == "x-cancel") && !callback(v) { return .None }
+            fields.insert(move k, move v)
+            if stop == url.len() { break }
+            i = stop + 1
+        }
+    }
+    let token = fields.remove("auth-token") ?? ""
+    let success = fields.remove("x-success") ?? ""
+    let error = fields.remove("x-error") ?? ""
+    let cancel = fields.remove("x-cancel") ?? ""
+    let _ = fields.remove("x-source")
+    .Some(Request { input: zonu.command.Input { name, fields: move fields }, token, success, error, cancel })
+}
+
+pub fn authorized(expected: str, supplied: str) -> bool {
+    if expected.len() != 32 || supplied.len() != 32 { return false }
+    let diff = 0u8
+    for i in 0..32 { diff = diff | (expected.byte(i) ^ supplied.byte(i)) }
+    diff == 0
+}
+
+pub fn Request.read_only(r: Request) -> bool { r.input.name == "show" || r.input.name == "search" || r.input.name == "version" }
+
+pub fn Request.command(r: Request, token: str, now: zonu.dates.Now, local: std.time.Timestamp -> i64, lang: zonu.Lang = .En) -> Option<zonu.command.Command> {
+    if !r.read_only() && !authorized(token, r.token) { return .None }
+    let cmd = zonu.command.parse(r.input.clone(), now, local, lang)?
+    if cmd is .Write { .. } && !authorized(token, r.token) { return .None }
+    .Some(move cmd)
+}
+
+fn append(url: str, fields: str) -> str {
+    if url.is_empty() || fields.is_empty() { return url.clone() }
+    let sep = if url.ends_with("?") || url.ends_with("&") { "" } else if url.contains("?") { "&" } else { "?" }
+    "$url$sep$fields"
+}
+
+pub fn Request.success_url(r: Request, result: zonu.command.ResultData) -> str {
+    if result.version {
+        let version = ""
+        std.url.encode_component(mut version, zonu.VERSION)
+        return append(r.success, "x-zonu-scheme-version=2&x-zonu-client-version=${zonu.BUILD}&x-zonu-version=$version")
+    }
+    if result.ids.is_empty() { return r.success.clone() }
+    let key = if r.input.name == "json" { "x-zonu-ids" } else { "x-zonu-id" }
+    let ids = std.text.join(["$id" for id in result.ids], "%2C")
+    append(r.success, "$key=$ids")
+}
+
+pub fn Request.error_url(r: Request, code: u64, reason: str) -> str {
+    let message = ""
+    std.url.encode_component(mut message, reason)
+    append(r.error, "errorCode=$code&errorMessage=$message")
+}
+
+/// Only committed changes count against the rolling ten-second limit.
+pub struct Budget { times: Vec<u64> = [] }
+
+pub fn Budget.allows(mut b: Budget, now: u64, count: u64) -> bool {
+    b.times.retain { t => now >= t && now - t < 10_000_000_000 }
+    count <= 250 - b.times.len()
+}
+
+pub fn Budget.record(mut b: Budget, now: u64, count: u64) {
+    for _ in 0..count { b.times.push(now) }
+}
+
+/// Undoing a paste or an edit must not remove a newer change to the same item.
+/// Leave independent undo records (especially deletions) and their timers alone.
+fn conflicts(t: Option<zonu.Toast>, ids: Vec<u64>) -> bool {
+    let .Some(toast) = t else { return false }
+    let .Some(u) = toast.undo else { return false }
+    ids.contains(u.added_list) || u.added.any({ id => ids.contains(id) }) || u.was.any({ w => ids.contains(w.id) })
+}
+
+fn install(mut a: zonu.App, move next: zonu.Book, ids: Vec<u64>) {
+    if conflicts(a.quiet, ids) { a.quiet = .None }
+    if conflicts(a.toast, ids) { a.toast = .None; a.parted = [] }
+    // A closed note can still have history for the next time it opens.
+    let id = a.note.id
+    if ids.contains(id) && a.book.todo_ix(id) is .Some(i) && next.todo_ix(id) is .Some(j) && a.book.todos[i].note != next.todos[j].note {
+        a.note = zonu.note.Editor.new()
+    }
+    a.book = move next
+    a.dirty = false
+    a.lingering.retain { id => !ids.contains(id) }
+    if a.open != 0 && ids.contains(a.open) { a.show(a.open) }
+    a.keep_picks([])
+}

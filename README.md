@@ -29,6 +29,9 @@ That is the stable version. **Zonu Nightly** is for trying what comes next: buil
 own, so it can be installed beside Zonu. The first nightly isn't out yet. Version 0.2.0 needs a manual download. In builds with an updater, each app follows its own channel.
 [CHANGELOG.md](CHANGELOG.md) says what changes, and [docs/releasing.md](docs/releasing.md) where all versions are listed.
 
+Use **Edit → Copy Link** to open a to-do or list from somewhere else. [Zonu links](docs/url-scheme.md) also let
+other apps search, add and update to-dos with your permission.
+
 ## Speed
 
 Being fast is a goal, and it gets measured. No numbers are published yet: they come with the first measurement of a Zonu that people can
