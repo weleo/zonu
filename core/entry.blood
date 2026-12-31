@@ -20,6 +20,13 @@ pub struct Entry {
     /// Picked by hand. Until then the settings decide.
     pub chosen: bool = false
     pub when: Option<zonu.When> = .None
+    /// On the day of `when`, in local minutes since 1970.
+    pub remind: Option<i64> = .None
+    /// The time in the title when a picked reminder was taken away. It stays quiet until another one is typed.
+    pub silent: Option<i64> = .None
+    /// The tags picked by hand, and the lines of their drawer.
+    pub labels: Vec<zonu.EntryTag> = []
+    pub lines: Vec<zonu.tags.Line> = []
     /// The tags on offer while one is typed at the end of the line. Looked up once for each change of it.
     pub tags: Vec<zonu.tags.Tag> = []
     /// Waiting for the app in front to answer, and what it is called.
@@ -58,11 +65,8 @@ pub enum EntryAct {
     StepBack { id: u64 }
     StepDelete { id: u64 }
     StepWalk { id: u64, down: bool }
-    When { to: Option<zonu.When> }
-    /// Moves the day to do it by that many days.
-    Later { days: i64 }
-    Due { day: Option<i64> }
-    DueLater { days: i64 }
+    /// See core/entry_dates.blood.
+    Date { change: zonu.DateChange }
     /// Asks for the clipboard. `Pasted` is the answer.
     Paste { into: zonu.EntrySpot }
     Pasted { into: zonu.EntrySpot, from: u64, to: u64, text: str }
@@ -73,7 +77,7 @@ pub enum EntryAct {
 const MOST_STEPS: u64 = 200
 
 pub fn Entry.is_empty(e: zonu.Entry) -> bool {
-    e.note.trim_view().is_empty() && e.pen.mark.is_empty() && !e.has_steps() && !e.chosen
+    e.note.trim_view().is_empty() && e.pen.mark.is_empty() && !e.has_steps() && !e.chosen && e.labels.is_empty()
 }
 
 fn Entry.has_steps(e: zonu.Entry) -> bool {
@@ -99,15 +103,6 @@ pub fn App.entry_target(a: zonu.App) -> str {
         .Some(.Anytime) => a.lang.place(.Anytime)
         .Some(.Someday) => a.lang.place(.Someday)
     }
-}
-
-/// What the drawer offers for it, and `.None` to take it away again.
-pub fn App.entry_whens(a: zonu.App) -> Vec<Option<zonu.When>> {
-    let out: Vec<Option<zonu.When>> = [.Some(.Day { day: a.today, evening: false }), .Some(.Day { day: a.today, evening: true })]
-    for day in a.today + 1..a.today + 7 { out.push(.Some(.Day { day, evening: false })) }
-    out.push(.Some(.Someday))
-    if a.entry_when() is .Some(_) { out.push(.None) }
-    out
 }
 
 fn Entry.step_ix(e: zonu.Entry, id: u64) -> Option<u64> { e.steps.find_index({ s => s.id == id }) }
@@ -140,7 +135,9 @@ fn App.entry_save(mut a: zonu.App) -> bool {
         p.title = if a.entry.name.is_empty() { a.lang.untitled() } else { a.entry.name.clone() }
     }
     let when = a.entry_when()
-    let id = a.put_new(move p, a.bar.star, .List { id: a.bar.list })
+    p.remind = a.entry_remind()
+    let labels = a.entry_tag_ids()
+    let id = a.put_new(move p, a.bar.star, .List { id: a.bar.list }, zonu.Dates {}, move labels)
     let .Some(i) = a.book.todo_ix(id) else { return true }
     if written { a.book.todos[i].note = a.entry.note.clone() }
     for s in a.entry.steps {
@@ -149,7 +146,9 @@ fn App.entry_save(mut a: zonu.App) -> bool {
         let step = a.book.fresh_id()
         a.book.todos[i].steps.push(zonu.Step { id: step, title: move title, done: s.done })
     }
-    if when is .Some(_) {
+    if a.book.todos[i].remind is .Some(at) && at <= a.minute { a.book.todos[i].reminded = true }
+    // In a list of its own it is available anyway.
+    if when is .Some(w) && !(w is .Anytime && a.bar.list != zonu.INBOX) {
         let lang = a.lang
         a.book.set_when_at(i, when, lang)
     }
@@ -225,14 +224,6 @@ fn App.bar_due(mut a: zonu.App, day: Option<i64>) {
     a.bar.plain = day is .None
 }
 
-/// `day` moved by `days`, but never into the past.
-fn App.moved_day(a: zonu.App, day: Option<i64>, days: i64) -> i64 {
-    match day {
-        .Some(d) => std.num.max(std.num.max(d, a.today) + days, a.today)
-        .None => if days > 0 { a.today + days } else { a.today }
-    }
-}
-
 /// Everything that needs no window. What was typed in the line of the bar is in core/bar.blood.
 fn App.entry_act(mut a: zonu.App, move act: zonu.EntryAct) -> zonu.EntryCaret {
     match move act {
@@ -289,17 +280,7 @@ fn App.entry_act(mut a: zonu.App, move act: zonu.EntryAct) -> zonu.EntryCaret {
             if down { return if i + 1 < a.entry.steps.len() { .Step { id: a.entry.steps[i + 1].id } } else { .Stay } }
             return if i > 0 { .Step { id: a.entry.steps[i - 1].id } } else if a.entry.open { .Note } else { .Title }
         }
-        .When { to } => {
-            a.entry.chosen = true
-            a.entry.when = to
-        }
-        .Later { days } => {
-            let now: Option<i64> = if a.entry_when() is .Some(.Day { day, .. }) { .Some(day) } else { .None }
-            a.entry.when = .Some(.Day { day: a.moved_day(now, days), evening: false })
-            a.entry.chosen = true
-        }
-        .Due { day } => a.bar_due(day)
-        .DueLater { days } => a.bar_due(.Some(a.moved_day(a.bar_parsed().due, days)))
+        .Date { change } => a.entry_date(change)
         .Paste { into } => a.entry_wants = .Some(into)
         .Pasted { into, from, to, text } => return a.entry_paste(into, from, to, text)
         .Save => {}

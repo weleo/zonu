@@ -1,0 +1,228 @@
+/// The open to-do among the others: what is drawn, where the page stands, and what can only be read.
+namespace zonu.pick_view_tests
+
+/// As `main` does after every frame.
+fn follow(mut w: ui.Scene<zonu.Msg>, mut a: zonu.App) {
+    for _ in 0..6 {
+        let again = zonu.rows.follow(mut a, mut w)
+        if a.open != 0 && zonu.detail.follow(mut a, mut w) { again = true }
+        if zonu.date_picker.follow(mut a, w) { again = true }
+        if again { w.invalidate() }
+        settle(mut w, a)
+    }
+}
+
+fn twice(mut w: ui.Scene<zonu.Msg>, mut a: zonu.App, id: ui.Id) {
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    for _ in 0..2 { zonu.view_tests.click(mut w, mut a, r.x + 300.0, r.y + 18.0) }
+    follow(mut w, mut a)
+}
+
+test "a tall card in a long list leaves no gap, and only what is near the window is drawn" {
+    let a = start(5000)
+    let ids = a.visible()
+    a.book.todos[2500].note = "A line that is there to be long.\n".repeat(200)
+    a.book.todos[2500].steps = [zonu.Step { id: 900_000 + i, title: "Step" } for i in 0..60u64]
+    let w = open(a)
+    zonu.view_tests.send(mut w, mut a, .Open { id: ids[2500] })
+    follow(mut w, mut a)
+    let (.Some(page), .Some(card)) = (w.rect_of(a.rows_id()), w.rect_of(a.card_id())) else { assert false; return }
+    // Its top is in view, whatever its height.
+    assert card.h > 5000.0 && card.y >= page.y && card.y < page.y + page.h / 2.0
+    assert w.node_count() < 4000
+    let .Some(range) = w.scroll_range_of(a.rows_id()) else { assert false; return }
+    assert std.f32.abs(range.most + range.height - (4999.0 * zonu.ROW_STEP + card.h + 14.0 + zonu.look.LIST_END)) < 1.0
+    scroll(mut w, mut a, card.h)
+    follow(mut w, mut a)
+    let (.Some(end), .Some(next)) = (w.rect_of(a.card_id()), w.rect_of(a.row_id(ids[2501]))) else { assert false; return }
+    assert std.f32.abs(next.y - (end.y + end.h + zonu.look.TIGHT)) < 0.5
+    // Far away the card stays, with what is being typed in it, and nothing else does.
+    scroll(mut w, mut a, -900_000.0)
+    assert w.rect_of(a.card_id()) is .Some(_) && w.rect_of(a.row_id(ids[2502])) is .None && w.rect_of(a.row_id(ids[0])) is .Some(_)
+    assert w.node_count() < 4000
+}
+
+test "opening scrolls no further than the toolbar asks for, a press on another row leaves that one where it is, and ⌘Return closes" {
+    let a = start(40)
+    let ids = a.visible()
+    let w = open(a)
+    let .Some(page) = w.rect_of(a.rows_id()) else { assert false; return }
+    let last = 0u64
+    for i in 0..ids.len() { if in_view(w, a, i) { last = i } }
+    twice(mut w, mut a, a.row_id(ids[last]))
+    let .Some(card) = w.rect_of(a.card_id()) else { assert false; return }
+    assert a.open == ids[last] && std.f32.abs(card.y + card.h - (page.y + page.h - zonu.look.LIST_END)) < 1.0
+    press(mut w, mut a, .Enter, CMD)
+    assert a.open == 0 && a.picked == [ids[last]] && w.focused() == a.row_id(ids[last])
+    twice(mut w, mut a, a.row_id(ids[last - 4]))
+    let .Some(below) = w.rect_of(a.row_id(ids[last - 3])) else { assert false; return }
+    zonu.view_tests.click(mut w, mut a, below.x + 300.0, below.y + 18.0)
+    follow(mut w, mut a)
+    let .Some(now) = w.rect_of(a.row_id(ids[last - 3])) else { assert false; return }
+    assert a.open == 0 && a.picked == [ids[last - 3]] && std.f32.abs(now.y - below.y) < 1.0
+}
+
+test "a date key brings the row for it into view, and Escape gives the keyboard back" {
+    let a = start(3)
+    a.book.todos[0].note = "Line\n".repeat(80)
+    let w = open(a)
+    let id = a.book.todos[0].id
+    zonu.view_tests.send(mut w, mut a, .Open { id })
+    follow(mut w, mut a)
+    zonu.view_tests.send(mut w, mut a, .Dates { act: .Call { kind: .When } })
+    follow(mut w, mut a)
+    let (.Some(row), .Some(page)) = (w.rect_of(zonu.date_row(a, .When)), w.rect_of(a.rows_id())) else { assert false; return }
+    assert row.y >= page.y && row.y + row.h <= page.y + page.h && a.date_rect == .Some(row)
+}
+
+/// Four to-dos in a project beside another one, and the window on them.
+fn project() -> (zonu.App, ui.Scene<zonu.Msg>) {
+    let a = start(4)
+    let flat = a.book.fresh_id()
+    a.book.lists.push(zonu.List { id: flat, name: "Flat" })
+    for t in mut a.book.todos { t.list = flat }
+    a.place = .List { id: flat }
+    let w = open(a)
+    (a, w)
+}
+
+test "every line in the menu of a to-do does the same to an open one as to its row" {
+    let (first, w0) = project()
+    let id = first.book.todos[1].id
+    zonu.view_tests.send(mut w0, mut first, .Popup { to: .Todo { id, x: 0.0, y: 0.0 } })
+    let n = zonu.pop.lines(first).len()
+    assert n > 10
+    for i in 0..n {
+        let books: Vec<zonu.Book> = []
+        let popups: Vec<zonu.Popup> = []
+        for opened in [false, true] {
+            let (a, w) = project()
+            zonu.view_tests.send(mut w, mut a, if opened { .Open { id } } else { .Pick { id, how: .One } })
+            zonu.view_tests.send(mut w, mut a, .Popup { to: .Todo { id, x: 0.0, y: 0.0 } })
+            let .Some(msg) = zonu.pop.lines(a)[i].msg else { continue }
+            zonu.view_tests.send(mut w, mut a, msg.clone())
+            popups.push(if a.popup is .Dates { .. } { .Tags } else { a.popup })
+            zonu.view_tests.send(mut w, mut a, .Popup { to: .None })
+            zonu.view_tests.send(mut w, mut a, .Close)
+            books.push(a.book.clone())
+        }
+        assert books.is_empty() || books[0] == books[1] && popups[0] == popups[1]
+    }
+}
+
+test "an open to-do goes into the Trash with what was typed last, and the keyboard to the next row" {
+    for way in 0..3u64 {
+        let (a, w) = project()
+        let (id, next) = (a.book.todos[1].id, a.book.todos[2].id)
+        twice(mut w, mut a, a.row_id(id))
+        zonu.view_tests.send(mut w, mut a, .Title { act: .Change { change: zonu.title.Change { op: .Type, anchor: 0, caret: 0, text: "New " } } })
+        zonu.view_tests.send(mut w, mut a, .Title { act: .Composing { text: "漢" } })
+        match way {
+            0 => zonu.view_tests.send(mut w, mut a, .Act { what: .Delete })
+            1 => zonu.view_tests.send(mut w, mut a, .Delete { id })
+            _ => {
+                zonu.view_tests.send(mut w, mut a, .Popup { to: .Todo { id, x: 0.0, y: 0.0 } })
+                zonu.view_tests.send(mut w, mut a, .Act { what: .Delete })
+            }
+        }
+        follow(mut w, mut a)
+        assert a.open == 0 && a.book.todo_ix(id).is_none() && a.book.trash.todos.len() == 1 && w.focused() == a.row_id(next)
+        assert a.book.trash.todos[0].todo.title.starts_with("New 漢")
+        zonu.view_tests.send(mut w, mut a, .Past { act: .Back })
+        assert a.book.trash_count() == 0 && a.book.todos.len() == 4 && a.book.todos[1].title.starts_with("New 漢")
+    }
+}
+
+test "a new to-do with nothing in it leaves nothing in the Trash" {
+    for way in 0..4u64 {
+        let (a, w) = project()
+        let before = a.book.clone()
+        zonu.view_tests.send(mut w, mut a, .Card { act: .Insert { at: .Page } })
+        let id = a.open
+        match way {
+            0 => zonu.view_tests.send(mut w, mut a, .Delete { id })
+            1 => zonu.view_tests.send(mut w, mut a, .Act { what: .Delete })
+            2 => zonu.view_tests.send(mut w, mut a, .Close)
+            _ => press(mut w, mut a, .Escape, ui.Mods {})
+        }
+        assert id != 0 && a.open == 0 && a.book == before
+    }
+}
+
+test "the box of the card cancels with ⌥, and the dates of a finished to-do stay" {
+    let (a, w) = project()
+    let id = a.book.todos[1].id
+    a.book.prefs.log = .ByHand
+    a.book.todos[1].due = .Some(TODAY + 2)
+    zonu.view_tests.send(mut w, mut a, .Open { id })
+    follow(mut w, mut a)
+    let .Some(r) = w.rect_of(a.card_id().child("head").child("check")) else { assert false; return }
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    let meta = ui.engine.InputMeta { mods: ui.Mods { opt: true } }
+    zonu.view_tests.input_with_meta(mut w, mut a, .Down { x, y }, meta)
+    zonu.view_tests.input_with_meta(mut w, mut a, .Up { x, y }, meta)
+    follow(mut w, mut a)
+    assert a.open == id && a.book.todos[1].state() is .Canceled { .. }
+    let before = a.book.clone()
+    let .Some(due) = w.rect_of(zonu.date_row(a, .Deadline)) else { assert false; return }
+    zonu.view_tests.click(mut w, mut a, due.x + 40.0, due.y + 10.0)
+    zonu.view_tests.click(mut w, mut a, due.x + due.w - 19.0, due.y + due.h / 2.0)
+    assert a.popup is .None && a.book == before && w.rect_of(zonu.date_row(a, .When)) is .None
+    zonu.view_tests.click(mut w, mut a, x, y)
+    assert a.book.todos[1].state() is .Open && a.open == id
+}
+
+test "the card picks tags, and a title that is left gives its date and its words away once" {
+    let (a, w) = project()
+    let id = a.book.todos[1].id
+    let work = a.book.make_tag("Work")?
+    zonu.view_tests.send(mut w, mut a, .Open { id })
+    follow(mut w, mut a)
+    press(mut w, mut a, .Char { ch: 't' }, ui.Mods { cmd: true, shift: true })
+    write(mut w, mut a, "work")
+    press(mut w, mut a, .Enter, ui.Mods {})
+    follow(mut w, mut a)
+    assert a.book.todos[1].tags == [work] && a.open == id && w.focused() == a.card_id().child("body").child("tags")
+    press(mut w, mut a, .Enter, ui.Mods {})
+    assert a.popup is .Tags && a.picker.owners == [zonu.tags.Owner.Todo { id }]
+    zonu.view_tests.send(mut w, mut a, .Popup { to: .None })
+    zonu.view_tests.send(mut w, mut a, .Focus { id: zonu.title_field(a) })
+    let end = a.title.field.value.len()
+    zonu.view_tests.send(mut w, mut a, .Title { act: .Change { change: zonu.title.Change { op: .Type, anchor: 0, caret: end, text: "Paint tomorrow #hall" } } })
+    assert a.book.todos[1].title == "Paint tomorrow #hall"
+    zonu.view_tests.send(mut w, mut a, .Close)
+    let t = a.book.todos[1]
+    assert t.title == "Paint" && t.due == .Some(TODAY + 1) && a.book.names_of(t.tags) == ["Work", "hall"]
+}
+
+test "a to-do in the Trash opens to be read, and nothing changes it" {
+    let a = start(1)
+    let t = zonu.Todo { id: 700, list: zonu.INBOX, title: "Sell the sofa", note: "Ask *Jonas*", steps: [zonu.Step { id: 701, title: "Photos" }], due: .Some(TODAY) }
+    a.book.trash.todos.push(zonu.TrashedTodo { at: a.minute, todo: move t })
+    a.book.trash.todos.push(zonu.TrashedTodo { at: a.minute, todo: zonu.Todo { id: 710, list: zonu.INBOX, title: "Lamp" } })
+    let before = a.book.clone()
+    a.place = .Trash
+    let w = open(a)
+    let row = a.rows_id().child("entry").index(700)
+    twice(mut w, mut a, row)
+    assert a.popup == .Trashed { id: 700 } && a.open == 0
+    write(mut w, mut a, "x")
+    press(mut w, mut a, .Backspace, ui.Mods {})
+    press(mut w, mut a, .Char { ch: 'v' }, CMD)
+    assert a.jobs.is_empty() && a.popup == .Trashed { id: 700 }
+    assert zonu.drops.landing(w, a, 600.0, 300.0).is_none()
+    press(mut w, mut a, .Escape, ui.Mods {})
+    assert a.popup is .None && w.focused() == row && a.book == before
+}
+
+test "a new title date takes effect on close, after the text itself was saved" {
+    let a = start(3)
+    let w = open(a)
+    press(mut w, mut a, .Down, ui.Mods {})
+    press(mut w, mut a, .Enter, ui.Mods {})
+    assert w.focused() == zonu.title_field(a)
+    write(mut w, mut a, " tomorrow")
+    assert a.book.todos[0].title == "To-do 0 tomorrow"
+    press(mut w, mut a, .Enter, CMD)
+    assert a.open == 0 && a.book.todos[0].title == "To-do 0" && a.book.todos[0].due == .Some(TODAY + 1)
+}

@@ -1,0 +1,245 @@
+/// The due date and the reminder of the open to-do, and the month a day is picked from.
+namespace zonu.detail
+
+/// How wide a calendar gets under a setting that is `wide`. On a wide card it doesn't stretch.
+fn open_w(wide: f32) -> f32 { std.f32.min(wide - 2.0 - 2.0 * SIDE, 298.0) }
+
+/// What unfolds under a setting.
+fn unfolding(mut v: ui.View<zonu.Msg>) -> ui.StyleId {
+    v.style(ui.Style { fade_enter: true, enter_dy: -6.0, transition: zonu.look.glide(), pad: ui.Insets { left: SIDE, top: 0.0, right: SIDE, bottom: SIDE } })
+}
+
+/// An icon, a line of text and, when there is something to clear, a cross. Without a `symbol` the icon is a calendar.
+/// Where the first of the `words` is too long for the line, the second stands there: the icon says as well what a date is for.
+/// With `fixed` it only says so: nothing finished gets another date.
+priv fn setting(
+    a: zonu.App, mut v: ui.View<zonu.Msg>, key: str, symbol: str, words: (str, str), set: bool, color: ui.Color,
+    move open: zonu.Msg, move clear: Option<zonu.Msg>, expanded: bool, wide: f32, fixed: bool = false,
+) {
+    let colors = a.colors
+    let st = v.style(if fixed { ui.Style {} } else { ui.Style { bg: .Some(zonu.look.clear()), hover_bg: .Some(colors.veil(0.04)), pressed_bg: .Some(colors.veil(0.09)), radius: 2.0 } })
+    v.row(key, ui.Box { h: zonu.look.fixed(ROW_H), align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: cross_gap(1.0), bottom: 0.0 }, style: st }) { mut v =>
+        let ink = if set { color } else { colors.soft() }
+        v.row("open", ui.Box { h: .Fill, gap: GAP, align: .Center }) { mut v =>
+            if symbol.is_empty() {
+                v.row("mark", ui.Box { w: zonu.look.fixed(MARK_W), justify: .Center }) { mut v => zonu.symbols.days(mut v, ink) }
+            } else { mark(mut v, symbol, 14.0, ink) }
+            let style = zonu.look.label_style(SIZE, if set { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, ink)
+            let room = wide - TEXT_X - CROSS_X - CROSS_W / 2.0
+            zonu.look.line(mut v, "t", if v.measure_text(words.0, style.font) <= room { words.0 } else { words.1 }, style, room)
+        }
+        if a.ax { v.decorative() }
+        if !fixed && move clear is .Some(msg) { cross(mut v, colors, if key == "due" { a.lang.ax_clear_due() } else if key == "start" { a.lang.clear_start() } else if key == "repeat" { a.lang.stop_repeat() } else { a.lang.ax_clear_reminder() }, move msg) }
+    }
+    if !fixed { v.on_click(move open) }
+    if a.ax {
+        v.describe_label(words.0)
+        if expanded { v.describe(ui.EXPANDED, "") }
+    }
+}
+
+/// The day it starts. A click opens the picker.
+fn starts(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, wide: f32) {
+    let (symbol, ink) = zonu.dating_view.sign(a.colors, t.when, a.today)
+    let words = if t.when is .Some(.Anytime) { a.lang.place(.Anytime) } else { t.plan_words(a.lang, a.today) }
+    // A finished row hides its plan. The card still shows the start that was saved.
+    if t.is_done() && t.when is .Some(w) {
+        words = if w is .Day { day, .. } && day != a.today { zonu.dates.friendly(a.lang, day, a.today) } else { zonu.quick_view.when_words(a, w) }
+    }
+    let set = !words.is_empty()
+    if !set { words = a.lang.when() }
+    let what = zonu.DateFor.Todos { ids: [t.id] }
+    let clear: Option<zonu.Msg> = if set { .Some(.Dates { act: .Put { what: what.clone(), change: .Start { to: .None } } }) } else { .None }
+    setting(a, mut v, "start", symbol, (words.clone(), words), set, ink, .Dates { act: .Open { kind: .When, what: move what, at: zonu.date_row(a, .When).bits } }, move clear, false, wide, t.is_done())
+}
+
+/// The deadline. A click opens the picker.
+fn due(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, wide: f32) {
+    let words = match t.due {
+        .Some(d) => (zonu.clock.due(a.lang, d, a.today), zonu.dates.friendly(a.lang, d, a.today))
+        .None => (a.lang.set_due(), a.lang.set_due())
+    }
+    let color = if t.is_overdue(a.today) { a.colors.alarm() } else { a.colors.brand() }
+    let what = zonu.DateFor.Todos { ids: [t.id] }
+    let clear: Option<zonu.Msg> = if t.due is .Some(_) { .Some(.Dates { act: .Put { what: what.clone(), change: .Due { to: .None } } }) } else { .None }
+    setting(a, mut v, "due", "flag", words, t.due is .Some(_), color, .Dates { act: .Open { kind: .Deadline, what: move what, at: zonu.date_row(a, .Deadline).bits } }, move clear, false, wide, t.is_done())
+}
+
+/// How it repeats, by its deadline. The choices unfold below.
+fn repeats(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, wide: f32) {
+    let words = if t.repeat is .Some(r) { a.lang.repeats(a.lang.repeat(r)) } else { a.lang.no_repeat() }
+    let on = a.panel is .Due
+    let clear: Option<zonu.Msg> = if t.repeat.is_some() { .Some(.Repeat { repeat: .None }) } else { .None }
+    setting(a, mut v, "repeat", "repeat", (words.clone(), words), t.repeat.is_some(), a.colors.brand(), .Panel { to: .Due }, move clear, on, wide, t.is_done())
+    if !on { return }
+    let open = unfolding(mut v)
+    v.col("unfold", ui.Box { gap: 6.0, style: open }) { mut v => repeat(a, mut v, t, open_w(wide)) }
+}
+
+/// Below this width the month is drawn small, and always with six weeks, so that it keeps its height.
+const NARROW: f32 = 200.0
+/// Its rows are then this high.
+const SMALL_H: f32 = 18.0
+
+/// One month to pick a day from, `wide` points across, from 132 up, with its name and the way to its
+/// neighbours above it. Shows the month in `a.month`, or the one it is given; `chosen` stands out and `pick` says what a click on a day means.
+@inline
+pub fn month_grid(a: zonu.App, mut v: ui.View<zonu.Msg>, chosen: Option<i64>, wide: f32, pick: (i64) -> zonu.Msg, next: ui.Id = ui.NO_KEY, earliest: Option<i64> = .None, shows: Option<i64> = .None) {
+    let month = shows ?? a.month
+    v.col("month_grid", ui.Box { w: zonu.look.fixed(wide) }) { mut v =>
+        let cell = wide / 7.0
+        let tight = wide < NARROW
+        let tall: f32 = if tight { SMALL_H } else { 28.0 }
+        let grid = v.scope_id()
+        let start = a.week_start()
+        let first = zonu.dates.week_of(month, start)
+        let end = zonu.dates.add_months(month, 1, 0)
+        let count = if tight { 42 } else { (end - first + 6) / 7 * 7 }
+        let current = chosen ?? a.today
+        let at = if current >= first && current < first + count { current } else { month }
+        month_bar(a, mut v, month, wide, day_id(grid, at - first))
+        v.row("names", ui.Box { h: zonu.look.fixed(if tight { SMALL_H } else { 20.0 }) }) { mut v =>
+            if tight { v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, SMALL_H - 2.0, wide, 1.0), fill: a.colors.hairline() }) }
+            let st = v.style(ui.Style {
+                font: ui.Font.aligned(if tight { 9.5 } else { 10.0 }, ui.FACE_SEMIBOLD, if tight { .Right } else { .Center }), color: .Some(a.colors.faint())
+                pad: ui.Insets { left: 0.0, top: 0.0, right: if tight { SMALL_PAD } else { 0.0 }, bottom: 0.0 }
+            })
+            for d in 0..7u64 { v.text_box("d$d", a.lang.weekday_two((d + start.to_u64()) % 7), zonu.look.fixed(cell), .Hug, st) }
+        }
+        if a.ax { v.decorative() }
+        for w in 0..(count / 7).to_u64() {
+            let row_start = first + w.to_i64() * 7
+            v.row_at("week", w, ui.Box {}) { mut v =>
+                for d in 0..7u64 {
+                    let day = row_start + d.to_i64()
+                    let st = v.style(day_style(a, day, chosen == .Some(day), day >= month && day < end, tight))
+                    v.button_box("d$d", "${zonu.dates.day_of_month(day)}", zonu.look.fixed(cell), zonu.look.fixed(tall), st, pick(day))
+                    if a.ax {
+                        v.describe_label(zonu.dates.short(a.lang, day, a.today))
+                        v.describe(if chosen == .Some(day) { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                    }
+                    v.on_input_masked(ui.InputMask.of(.Key), { move e => day_key(move e, grid, day - first, count, next, day, earliest) })
+                }
+            }
+        }
+    }
+}
+
+/// "December 2015" over the first column and, over the last ones, back, this month and on.
+priv fn month_bar(a: zonu.App, mut v: ui.View<zonu.Msg>, month: i64, wide: f32, start: ui.Id) {
+    let tight = wide < NARROW
+    let cell = wide / 7.0
+    let size: f32 = if tight { 12.0 } else { 13.0 }
+    let hit: f32 = if tight { SMALL_H } else { 28.0 }
+    // The name starts and the arrows end over the days, not over the edges of their cells.
+    let pad = if tight { ui.Insets { left: SMALL_PAD, top: 0.0, right: 0.0, bottom: 0.0 } } else { ui.Insets { left: std.f32.max(cell / 2.0 - 8.0, 0.0), top: 0.0, right: std.f32.max((cell - hit) / 2.0, 0.0), bottom: 0.0 } }
+    v.row("month", ui.Box { h: zonu.look.fixed(if tight { SMALL_H } else { 32.0 }), align: .Center, pad }) { mut v =>
+        let st = v.style(zonu.look.label_style(size, ui.FACE_SEMIBOLD, a.colors.ink()))
+        let c = zonu.dates.civil(month)
+        v.text("t", if tight { "${a.lang.month_short(c.month)} ${c.year}" } else { zonu.dates.month_title(a.lang, month) }, st)
+        if a.ax { v.describe_heading() }
+        v.space()
+        let away = month != zonu.dates.first_of_month(a.today)
+        let small: f32 = if tight { 7.0 } else { 8.0 }
+        zonu.look.icon_button(mut v, "prev", "arrowtriangle.left.fill", a.lang.month_before(), hit, hit, small, a.colors.soft(), a.colors.veil(0.06), .Month { by: -1 })
+        zonu.look.icon_button(mut v, "now", "circle.fill", a.lang.in_month(), hit, hit, small - 1.0, if away { a.colors.accent() } else { a.colors.soft() }, a.colors.veil(0.06), .Month { by: 0 })
+        zonu.look.icon_button(mut v, "next", "arrowtriangle.right.fill", a.lang.month_after(), hit, hit, small, a.colors.soft(), a.colors.veil(0.06), .Month { by: 1 })
+        v.on_key(.Tab, ui.Mods {}, .Focus { id: start })
+    }
+}
+
+/// Between a small number and the right edge of its cell.
+const SMALL_PAD: f32 = 3.0
+
+priv fn day_style(a: zonu.App, day: i64, on: bool, inside: bool, tight: bool) -> ui.Style {
+    let now = day == a.today
+    let blue = a.colors.accent()
+    let size: f32 = if tight { 11.0 } else { 13.0 }
+    let up = zonu.look.field_pad(if tight { SMALL_H } else { 28.0 }, size)
+    ui.Style {
+        font: ui.Font.aligned(size, if on || now { ui.FACE_BOLD } else if tight { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if tight { .Right } else { .Center })
+        bg: .Some(if on { blue } else { zonu.look.clear() })
+        hover_bg: .Some(if on { blue } else { a.colors.veil(0.06) })
+        pressed_bg: .Some(if on { blue } else { a.colors.veil(0.12) })
+        color: .Some(if on { a.colors.on_accent() } else if now { a.colors.accent() } else if inside { a.colors.ink() } else { a.colors.faint() })
+        radius: if tight { 3.0 } else { zonu.look.CONTROL_R }
+        pad: ui.Insets { left: 0.0, top: up, right: if tight { SMALL_PAD } else { 0.0 }, bottom: up }
+    }
+}
+
+fn repeat(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, room: f32) {
+    let (l, colors) = (a.lang, a.colors)
+    let now = t.repeat
+    zonu.look.choices(mut v, colors, "repeat", zonu.look.fixed(room)) { mut v =>
+        let wide = zonu.look.shares(mut v, room, 12.0, [l.once(), l.daily(), l.weekly(), l.monthly(), l.yearly()])
+        zonu.look.choice(mut v, colors, "once", l.once(), wide[0], now is .None, 12.0, .Repeat { repeat: .None })
+        let kinds: [(zonu.Every, str); 4] = [(.Day, l.daily()), (.Week, l.weekly()), (.Month, l.monthly()), (.Year, l.yearly())]
+        for i in 0..kinds.len() {
+            let (every, label) = kinds[i]
+            let on = now is .Some(r) && r.every == every
+            let repeat: Option<zonu.Repeat> = if on { now } else { .Some(zonu.Repeat { every }) }
+            zonu.look.choice(mut v, colors, label, label, wide[i + 1], on, 12.0, .Repeat { repeat })
+        }
+    }
+    if now is .Some(r) {
+        v.row("count", ui.Box { h: zonu.look.fixed(28.0), align: .Center, pad: ui.Insets { left: 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let st = v.style(zonu.look.label_style(13.0, ui.FACE_REGULAR, colors.ink()))
+            v.text("t", l.repeats(l.repeat(r)), st)
+            v.space()
+            let longer = if r.n < zonu.MAX_REPEAT { r.n + 1 } else { r.n }
+            zonu.look.stepper(mut v, colors, "arrows",
+                l.less_often(), .Repeat { repeat: .Some(zonu.Repeat { n: longer, ..r }) },
+                l.more_often(), .Repeat { repeat: .Some(zonu.Repeat { n: std.num.max(r.n, 2) - 1, ..r }) })
+        }
+    }
+}
+
+fn remind(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, wide: f32) {
+    let when = t.alarm_time(a.put_off)
+    let words = match when {
+        .Some(at) => (zonu.clock.remind(a.lang, at, a.today), zonu.dates.moment(a.lang, at, a.today))
+        .None => (a.lang.remind_me(), a.lang.remind_me())
+    }
+    let color = if t.reminded { a.colors.faint() } else { a.colors.brand() }
+    let clear: Option<zonu.Msg> = if t.remind is .Some(_) { .Some(.Remind { at: .None }) } else { .None }
+    setting(a, mut v, "remind", "alarm", words, t.remind is .Some(_), color, .Panel { to: .Remind }, move clear, a.panel is .Remind, wide, t.is_done())
+    let (.Remind, .Some(at)) = (a.panel, when) else { return }
+    let room = open_w(wide)
+    let open = unfolding(mut v)
+    v.col("unfold", ui.Box { gap: 6.0, style: open }) { mut v =>
+        month_grid(a, mut v, .Some(at / 1440), room, { day => zonu.Msg.RemindDay { day } }, v.scope_id().child("time").child("quick").child(a.lang.in_morning()))
+        v.row("time", ui.Box { align: .Center }) { mut v =>
+            let times: [(str, i64); 3] = [(a.lang.in_morning(), 540), (a.lang.at_noon(), 720), (a.lang.in_evening(), 1080)]
+            let left = room - CLOCK_W - 8.0
+            zonu.look.choices(mut v, a.colors, "quick", zonu.look.fixed(left)) { mut v =>
+                let shares = zonu.look.shares(mut v, left, 12.0, [k.0.clone() for k in times])
+                for i in 0..times.len() {
+                    let (label, minute) = times[i]
+                    zonu.look.choice(mut v, a.colors, label, label, shares[i], at % 1440 == minute, 12.0, .Remind { at: .Some(at - at % 1440 + minute) })
+                }
+            }
+            v.space()
+            clock(a, mut v)
+        }
+    }
+}
+
+const CLOCK_W: f32 = 76.0
+
+/// The time, to type or to step through by the quarter.
+fn clock(a: zonu.App, mut v: ui.View<zonu.Msg>) {
+    let tall = zonu.look.CONTROL_H - 2.0
+    v.row("clock", ui.Box { w: zonu.look.fixed(CLOCK_W), h: zonu.look.fixed(zonu.look.CONTROL_H), gap: 4.0 }) { mut v =>
+        let st = v.style(ui.Style { pad: ui.Insets.all(1.0), ..zonu.look.field_box(a.colors) })
+        v.row("box", ui.Box { h: .Fill, style: st }) { mut v =>
+            let field = plain_field(mut v, tall, ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), a.colors.ink())
+            v.field("at", a.lang.time(), a.clock_draft, ui.FieldSpec { h: zonu.look.fixed(tall), style: field }, { move x => zonu.Msg.ClockText { text: move x } })
+            v.on_key(.Enter, ui.Mods {}, .ClockTidy)
+            v.on_key(.Escape, ui.Mods {}, .Escape)
+            v.on_key(.Up, ui.Mods {}, .RemindStep { later: true })
+            v.on_key(.Down, ui.Mods {}, .RemindStep { later: false })
+            v.on_input_masked(ui.InputMask.of(.Blur), { move _ => .Send(zonu.Msg.ClockTidy) })
+        }
+        zonu.look.stepper(mut v, a.colors, "arrows", a.lang.later(), .RemindStep { later: true }, a.lang.earlier(), .RemindStep { later: false })
+    }
+}
