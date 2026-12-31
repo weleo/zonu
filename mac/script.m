@@ -1,6 +1,8 @@
 // Apple events only. Resolve nothing here (in particular, no Cocoa key paths).
 // The main loop answers after Blood has validated the command and saved any edit.
 #import <AppKit/AppKit.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 void zonu_wake(void);
 typedef NSAppleEventDescriptor AE;
@@ -327,7 +329,9 @@ static NSAppleEventManagerSuspensionID suspended;
     suspended = [NSAppleEventManager.sharedAppleEventManager suspendCurrentAppleEvent];
     if (!suspended) { reject(reply, errAEEventNotHandled, nil); return; }
     pending = bytes;
-    zonu_wake();
+    // Wake after returning to AppKit. A synchronous send can consume an
+    // immediate wake itself and leave the request waiting for the next tick.
+    dispatch_async(dispatch_get_main_queue(), ^{ zonu_wake(); });
 }
 @end
 
@@ -375,5 +379,56 @@ void zonu_script_reply(const uint8_t *bytes, size_t length, int32_t error) {
         NSAppleEventManagerSuspensionID done = suspended;
         suspended = NULL;
         [manager resumeWithSuspensionID:done];
+    }
+}
+
+// This menu is opt-in. Only a user action runs a script. Script paths are
+// never supplied by Apple events, URLs or a restored book.
+// TODO(sandbox): use NSApplicationScriptsDirectory for sandboxed builds.
+// Autofill from another app also waits for outbound Automation entitlements.
+static BOOL owned(NSURL *url, BOOL directory) {
+    struct stat st;
+    return lstat(url.fileSystemRepresentation, &st) == 0 && st.st_uid == getuid() &&
+           !(st.st_mode & 0022) && (directory ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode) && st.st_nlink == 1);
+}
+
+@interface ZonuScriptMenu : NSObject
+@end
+@implementation ZonuScriptMenu
+- (void)runScript:(NSMenuItem *)item {
+    NSURL *url = item.representedObject;
+    if (!owned(url.URLByDeletingLastPathComponent, YES) || !owned(url, NO)) { NSBeep(); return; }
+    NSError *error = nil;
+    NSUserAppleScriptTask *task = [[NSUserAppleScriptTask alloc] initWithURL:url error:&error];
+    if (!task) { if (error) [NSApp presentError:error]; return; }
+    [task executeWithCompletionHandler:^(NSError *failure) {
+        if (failure) dispatch_async(dispatch_get_main_queue(), ^{ [NSApp presentError:failure]; });
+    }];
+}
+@end
+
+void zonu_script_menu(const uint8_t *home, size_t length) {
+    NSString *path = [[NSString alloc] initWithBytes:home length:length encoding:NSUTF8StringEncoding];
+    if (!path.length) return;
+    NSURL *dir = [[NSURL fileURLWithPath:path isDirectory:YES] URLByAppendingPathComponent:@"Scripts" isDirectory:YES];
+    if (!owned(dir, YES)) return;
+    NSArray<NSString *> *files = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir.path error:nil];
+    static ZonuScriptMenu *target;
+    target = [ZonuScriptMenu new];
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:zonu_language() ? @"Skripte" : @"Scripts"];
+    for (NSString *file in [files sortedArrayUsingSelector:@selector(localizedStandardCompare:)]) {
+        if ([file hasPrefix:@"."] || ![file.pathExtension.lowercaseString isEqual:@"scpt"] ||
+            [file rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) continue;
+        NSURL *url = [dir URLByAppendingPathComponent:file isDirectory:NO];
+        if (!owned(url, NO)) continue;
+        NSMenuItem *item = [menu addItemWithTitle:file.stringByDeletingPathExtension action:@selector(runScript:) keyEquivalent:@""];
+        item.representedObject = url;
+        item.target = target;
+    }
+    if (menu.numberOfItems) {
+        NSMenuItem *top = [NSMenuItem new];
+        top.submenu = menu;
+        NSInteger help = [NSApp.mainMenu indexOfItemWithSubmenu:NSApp.helpMenu];
+        [NSApp.mainMenu insertItem:top atIndex:help < 0 ? NSApp.mainMenu.numberOfItems : help];
     }
 }

@@ -8,3 +8,91 @@ test "script wire names and empty values survive JSON" {
     let s = std.json.encode(a)
     assert s.contains(r#""type":"text""#)
 }
+
+fn ask(a: zonu.App, text: str) -> Option<Response> {
+    script(a, (try std.json.decode<Request>(text)).ok()?)
+}
+
+fn perform(mut a: zonu.App, text: str) -> str {
+    let .Some(result) = ask(a, text) else { return "rejected" }
+    if result.applied.book is .Some(next) { a.book = next.clone() }
+    result.answer.text.clone()
+}
+
+test "script references survive insertions, property writes and moves without changing children" {
+    let a = zonu.App { book: zonu.Book.new(), minute: 12345 }
+    assert perform(mut a, r#"{"verb":"make","kind":"area","fields":{"name":"Home"}}"#) == "2"
+    assert perform(mut a, r#"{"verb":"make","kind":"project","at":[{"kind":"area","form":"name","key":"home"}],"fields":{"name":"Garden"}}"#) == "3"
+    assert perform(mut a, r#"{"verb":"make","kind":"todo","fields":{"name":"Rose","project":"","notes":"a\rb","due":"2028-02-29","tagNames":"Blume, äö"},"value":[{"kind":"project","form":"id","key":"3"}]}"#) == "4"
+    assert perform(mut a, r#"{"verb":"make","kind":"todo","position":"beginning","at":[{"kind":"project","form":"first"},{"kind":"todo","form":"all"}],"fields":{"name":"Tree"}}"#) == "5"
+    assert a.book.todos[0].id == 5 && a.book.todos[1].note == "a\nb"
+    let step = a.book.fresh_id()
+    a.book.todos[1].steps.push(zonu.Step { id: step, title: "Do this" })
+    let original = a.book.todos[1].clone()
+    assert perform(mut a, r#"{"verb":"get","path":[{"kind":"area","form":"first"},{"kind":"project","form":"first"},{"kind":"todo","form":"last"}],"property":"name"}"#) == "Rose #Blume #äö"
+    assert perform(mut a, r#"{"verb":"get","path":[{"kind":"todo","form":"id","key":"4"},{"kind":"project","form":"parent"},{"kind":"area","form":"parent"}],"property":"name"}"#) == "Home"
+    assert perform(mut a, r#"{"verb":"set","path":[{"kind":"todo","form":"id","key":"4"}],"property":"properties","fields":{"notes":"","starred":"true","due":""}}"#) == "4"
+    assert perform(mut a, r#"{"verb":"delete","property":"project","path":[{"kind":"todo","form":"id","key":"4"}]}"#) == "4"
+    assert a.book.todos[1] == zonu.Todo { list: 1, starred: true, note: "", due: .None, ..original }
+    assert perform(mut a, r#"{"verb":"move","path":[{"kind":"todo","form":"id","key":"4"}],"at":[{"kind":"list","form":"name","key":"Logbook"}]}"#) == "4"
+    assert a.book.todos[1].done_at == .Some(12345)
+    assert perform(mut a, r#"{"verb":"set","path":[{"kind":"todo","form":"id","key":"4"}],"property":"status","fields":{"status":"open"}}"#) == "4"
+    assert !a.book.todos[1].is_done()
+    assert perform(mut a, r#"{"verb":"delete","property":"area","path":[{"kind":"project","form":"first"}]}"#) == "3"
+    assert a.book.lists[1].folder == 0 && a.book.todos[0].list == 3
+}
+
+test "script rejects ambiguous IDs, unrepresentable data, bulk or irreversible deletes and edits to a series" {
+    let a = zonu.App { book: zonu.Book.new() }
+    a.book.add_list("Garden")
+    a.book.add_list("Garden")
+    a.book.add(zonu.Todo { id: 0, list: 1, title: "Rose #red", note: "keep", due: .Some(10), repeat: .Some(zonu.Repeat { every: .Day }) })
+    a.book.add(zonu.Todo { id: 0, list: 2, title: "Rose #red" })
+    let before = std.json.encode(a.book)
+    for text in [
+        r#"{"verb":"make","kind":"area","fields":{"name":"a\u0000b"}}"#,
+        r#"{"verb":"make","kind":"project","fields":{"name":"b","notes":"keep"}}"#,
+        r#"{"verb":"make","kind":"todo","fields":{"name":"a","project":""},"value":[{"kind":"project","form":"name","key":"Garden"}]}"#,
+        r#"{"verb":"make","kind":"todo","fields":{"name":"a","project":""},"value":[{"kind":"project","form":"id","key":"1"}]}"#,
+        r#"{"verb":"make","kind":"todo","fields":{"name":"a","due":"2027-02-29"}}"#,
+        r#"{"verb":"make","kind":"todo","fields":{"name":"a","status":"canceled"}}"#,
+        r#"{"verb":"make","kind":"todo","fields":{"name":"a","heading":"later"}}"#,
+        r#"{"verb":"make","kind":"todo","fields":{"name":"a","when":"today"}}"#,
+        r#"{"verb":"make","kind":"todo","fields":{"name":"a","list-id":"2"}}"#,
+        r#"{"verb":"make","kind":"todo","fields":{"name":"a","project":""},"at":[{"kind":"project","form":"first"}]}"#,
+        r#"{"verb":"set","path":[{"kind":"todo","form":"first"}],"property":"properties","fields":{"name":"overwrite","id":"5"}}"#,
+        r#"{"verb":"set","path":[{"kind":"todo","form":"id","key":"4"}],"property":"due","fields":{"due":""}}"#,
+        r#"{"verb":"complete","path":[{"kind":"todo","form":"id","key":"4"}]}"#,
+        r#"{"verb":"complete","path":[{"kind":"todo","form":"name","key":"rose #RED"}]}"#,
+        r#"{"verb":"move","path":[{"kind":"todo","form":"id","key":"4"}],"at":[{"kind":"project","form":"last"}]}"#,
+        r#"{"verb":"delete","path":[{"kind":"todo","form":"id","key":"5"}]}"#,
+        r#"{"verb":"delete","path":[{"kind":"project","form":"first"}]}"#,
+        r#"{"verb":"delete","path":[{"kind":"tag","form":"first"}]}"#,
+        r#"{"verb":"complete","path":[{"kind":"todo","form":"all"}]}"#,
+        r#"{"verb":"complete","path":[{"kind":"todo","form":"id","key":"05"}]}"#,
+        r#"{"verb":"complete","path":[{"kind":"todo","form":"index","key":"18446744073709551615"}]}"#,
+        r#"{"verb":"complete","path":[{"kind":"project","form":"last"},{"kind":"todo","form":"id","key":"5"}]}"#,
+        r#"{"verb":"quick","fields":{"name":"a","notes":"hidden"}}"#,
+    ] { assert ask(a, text).is_none() }
+    assert std.json.encode(a.book) == before
+    a.book.next_id = std.u64.MAX - 1
+    assert ask(a, r#"{"verb":"make","kind":"area","fields":{"name":"a"}}"#).is_none()
+}
+
+test "script smart lists use display order and empty selection falls back to the current project" {
+    let a = zonu.App { book: zonu.Book.new(), lang: .De, today: 10, minute: 14400 }
+    let id = a.book.add_list("Things to pack")
+    a.book.prefs.add_on_top = false
+    a.book.add(zonu.Todo { id: 0, list: id, title: "Later", due: .Some(12) })
+    a.book.add(zonu.Todo { id: 0, list: 1, title: "Earlier", due: .Some(10) })
+    let .Some(rows) = ask(a, r#"{"verb":"get","path":[{"kind":"list","form":"name","key":"Woche"},{"kind":"todo","form":"all"}],"property":"name"}"#) else { assert false; return }
+    assert [v.text.clone() for v in rows.answer.items] == ["Earlier", "Later"]
+    a.go(.List { id })
+    let selection = r#"{"verb":"get","path":[{"kind":"selected","form":"all"}],"property":"name"}"#
+    let .Some(first) = ask(a, selection) else { assert false; return }
+    assert first.answer.items[0].text == "Things to pack"
+    a.pick(a.book.todos[0].id, .One)
+    a.popup = .Todo { id: a.book.todos[1].id, x: 0.0, y: 0.0 }
+    let .Some(second) = ask(a, selection) else { assert false; return }
+    assert second.answer.items[0].text == "Later"
+}
