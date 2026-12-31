@@ -116,7 +116,9 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
                 .Type | .Commit | .Backspace | .ForwardDelete | .Cut | .Undo | .Redo => .Type { what: .Title, id: a.open }
             }
             .Focus { on } => if on { .Look } else { .Leave }
-            .Press { .. } | .Drag { .. } | .Release | .Place { .. } | .Composing { .. } | .Finish => .Look
+            // Not part of the title yet, but it will be without another message about it: when the card closes.
+            .Composing { .. } => .Type { what: .Title, id: a.open }
+            .Press { .. } | .Drag { .. } | .Release | .Place { .. } | .Finish => .Look
         }
         .Note { act } => match act {
             .Type { .. } | .Break | .Mark { .. } | .Compose { .. } | .Erase { .. } | .Cut | .Put { .. } => .Type { what: .Note, id: a.open }
@@ -134,7 +136,7 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
         .StepText { id, change, .. } => match change {
             .Some(c) => match c.op {
                 .Select | .Read => .Look
-                .Paste => if zonu.paste.is_block(c.text) { .Do { what: .PasteSteps } } else { a.step_typing(id) }
+                .Paste => if a.pastes_more(id, c) { .Do { what: .PasteSteps } } else { a.step_typing(id) }
                 .Type | .Commit | .Backspace | .ForwardDelete | .Cut | .Undo | .Redo => a.step_typing(id)
             }
             .None => a.step_typing(id)
@@ -148,9 +150,9 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
         .StepBack { .. } => .Leave
         // The first letter in the row for a new step makes one and takes the caret there. That is no end of typing.
         .StepFocus { id, on, .. } => if on || a.checklist.editing != .Some(id) { .Look } else { .Leave }
-        // An unsent comment is enough to keep a new to-do.
-        .CommentDraft { .. } => if a.new_todo() != 0 { .Type { what: .Add, id: a.open } } else { .Look }
-        .CommentAdd => .Do { what: .AddComment }
+        // An unsent comment is enough to keep a new to-do, and erasing it can take that away again.
+        .CommentDraft { text } => if a.new_todo() != 0 { .Type { what: .Add, id: a.open } } else if a.card.fresh.is_some() && text.trim().is_empty() { .Do { what: .Delete } } else { .Look }
+        .CommentAdd => if a.new_todo() != 0 { .Type { what: .Add, id: a.open } } else { .Do { what: .AddComment } }
         .CommentDelete { .. } => .Do { what: .DeleteComment }
         .File { act } => match act {
             .Add { .. } => .Do { what: .AddFile }
@@ -198,7 +200,8 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
 /// Typing in step `id`. A row without a number of its own gets the next one with its first letter, and is new until it is left.
 priv fn App.step_typing(a: zonu.App, id: u64) -> zonu.Deed {
     let fresh = a.blank is .Some(b) && b.step.id == id && b.fresh
-    let own = if fresh { a.book.next_id } else { id }
+    // Numbers that a new to-do had before it was given up are left out.
+    let own = if fresh { std.num.max(a.book.next_id, a.card.reserved) } else { id }
     .Type { what: if fresh || a.past.is_typing(.AddStep, own) { .AddStep } else { .StepText }, id: own }
 }
 
@@ -293,14 +296,18 @@ pub fn App.take_over(mut a: zonu.App, move next: zonu.Book, what: zonu.What) {
 
 // ---- Undo and redo ----
 
-/// Not in the middle of something else.
-priv fn App.is_still(a: zonu.App) -> bool { a.popup is .None && a.drag.is_none() && a.carry.is_none() && a.step_drag.is_none() }
+/// Not in the middle of something else, a word that is being composed among it.
+priv fn App.is_still(a: zonu.App) -> bool {
+    a.popup is .None && a.drag.is_none() && a.carry.is_none() && a.step_drag.is_none() && a.title.marked.is_empty() && a.note.mark.is_empty()
+}
 
 pub fn App.can_undo(a: zonu.App) -> bool { a.is_still() && a.past.can_undo() }
 pub fn App.can_redo(a: zonu.App) -> bool { a.is_still() && a.past.can_redo() }
 
-/// Whether the add bar has nothing of its own to take back. ⌘Z in there is about the last step then.
-pub fn App.passes_undo(a: zonu.App) -> bool { a.draft.is_empty() && !a.draft_typed }
+/// Whether nothing was typed in the add bar since the caret came there. ⌘Z in there is about the last step then.
+pub fn App.passes_undo(a: zonu.App) -> bool { !a.draft_typed }
+/// The same for the comment.
+pub fn App.comment_passes_undo(a: zonu.App) -> bool { !a.comment_typed }
 
 /// What the menu calls taking back the last step, or with `on` bringing it back again.
 pub fn App.past_title(a: zonu.App, on: bool) -> str { a.lang.past(on, if a.is_still() { a.past.next(on) } else { .None }) }
@@ -308,7 +315,6 @@ pub fn App.past_title(a: zonu.App, on: bool) -> str { a.lang.past(on, if a.is_st
 pub fn App.walk_past(mut a: zonu.App, act: zonu.PastAct) {
     if act is .Toast && !(a.toast is .Some(t) && t.undo) || !a.is_still() { return }
     let shown = a.words_of(a.open)
-    let written = a.words_of(a.note.id)
     let done = a.past.walk(act is .On, mut a.book, mut a.put_off, a.minute)
     a.drop_offer(a.seq)
     let .Some(trace) = done else { return }
@@ -319,7 +325,8 @@ pub fn App.walk_past(mut a: zonu.App, act: zonu.PastAct) {
     // It may have a number that has just come back with its subtask.
     if a.blank is .Some(b) && !b.fresh { a.blank = .None }
     if !a.is_place(a.place) { a.leave_for(if a.is_place(trace.here.place) { trace.here.place } else { .List { id: zonu.INBOX } }) }
-    a.reread(shown, written)
+    a.reread(shown)
+    a.keep_fresh()
 }
 
 priv fn App.is_place(a: zonu.App, p: zonu.Place) -> bool {
@@ -333,11 +340,14 @@ priv fn App.is_place(a: zonu.App, p: zonu.Place) -> bool {
 /// Goes to `to` because the place on screen is gone. Nobody asked for that, so what was written and not sent yet comes
 /// along, and a to-do that is still there stays open.
 priv fn App.leave_for(mut a: zonu.App, to: zonu.Place) {
-    let (draft, star, plain, plan) = (std.mem.take(mut a.draft), a.draft_star, a.draft_plain, a.plan)
-    let (open, step, comment) = (a.open, std.mem.take(mut a.step_draft), std.mem.take(mut a.comment_draft))
+    let (draft, typed, star, plain, plan) = (std.mem.take(mut a.draft), a.draft_typed, a.draft_star, a.draft_plain, a.plan)
+    // The comment stays where it is. Closing the card puts it with the others that weren't sent, by the number of its to-do,
+    // so it is there again as soon as that is: now, or when it is brought back.
+    let (open, step) = (a.open, std.mem.take(mut a.step_draft))
     let (blank, checklist) = (std.mem.replace(mut a.blank, .None), std.mem.replace(mut a.checklist, zonu.Checklist {}))
     a.go(to)
     a.draft = move draft
+    a.draft_typed = typed
     a.draft_star = star
     a.draft_plain = plain
     a.plan = plan
@@ -346,7 +356,6 @@ priv fn App.leave_for(mut a: zonu.App, to: zonu.Place) {
     a.step_draft = move step
     a.blank = move blank
     a.checklist = move checklist
-    a.comment_draft = move comment
 }
 
 /// Title and note of to-do `id`.
@@ -355,18 +364,15 @@ priv fn App.words_of(a: zonu.App, id: u64) -> (str, str) {
 }
 
 /// Shows what the open to-do says now. The fields' own history was about other words, so it ends.
-priv fn App.reread(mut a: zonu.App, shown: (str, str), written: (str, str)) {
-    // The note of a closed to-do is remembered as well, for when it opens again.
-    if a.words_of(a.note.id).1 != written.1 {
-        let (id, large) = (a.note.id, a.note.large)
+priv fn App.reread(mut a: zonu.App, shown: (str, str)) {
+    let .Some(i) = a.book.todo_ix(a.open) else { return }
+    if a.book.todos[i].note != shown.1 {
+        let large = a.note.large
         a.note = zonu.note.Editor.new()
         a.note.large = large
-        if id == a.open && a.book.todo_ix(id) is .Some(i) {
-            a.note.open(id, a.book.todos[i].note.len())
-            a.note.doc.sync(a.book.todos[i].note)
-        }
+        a.note.open(a.open, a.book.todos[i].note.len())
+        a.note.doc.sync(a.book.todos[i].note)
     }
-    let .Some(i) = a.book.todo_ix(a.open) else { return }
     if a.book.todos[i].title != shown.0 {
         let on = a.title.on
         a.title.load(a.book.todos[i].title)

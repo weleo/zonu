@@ -3,10 +3,7 @@ namespace zonu.card_tests
 const TODAY: i64 = 16779
 const NOW: i64 = 16779 * 1440 + 581
 
-fn tell(mut a: zonu.App, move msg: zonu.Msg) {
-    let cmds = ui.Cmds.new<zonu.Msg>()
-    a.update(move msg, mut cmds)
-}
+fn tell(mut a: zonu.App, move msg: zonu.Msg) { zonu.app_tests.tell(mut a, move msg) }
 
 fn act(mut a: zonu.App, move what: zonu.card.Act) { tell(mut a, .Card { act: move what }) }
 
@@ -569,4 +566,96 @@ test "insert below the last selection in ten thousand rows" {
     act(mut a, .Below)
     write(mut a, "new")
     assert a.book.todos[9999].title == "new" && a.book.todos.len() == 10_001
+}
+
+test "a comment that was sent is part of adding a new to-do, and empty again it waits for redo" {
+    for between in [false, true] {
+        let a = start()
+        let other = put(mut a, "other", 2, bare())
+        act(mut a, .Insert { at: .Page })
+        let id = a.open
+        tell(mut a, .CommentDraft { text: "remember me" })
+        // Something else ends the step that adds it, so sending is the next one.
+        if between { tell(mut a, .Star { id: other }) }
+        let before = a.book.clone()
+        tell(mut a, .CommentAdd)
+        tell(mut a, .CommentFocus { on: false })
+        let after = a.book.clone()
+        assert at(a, id).comments[0].text == "remember me" && a.past.next(false) == .Some(if between { .AddComment } else { .Add })
+        tell(mut a, .Past { act: .Back })
+        assert a.can_redo() && (if between { a.book.same(before) } else { a.book.todo_ix(id).is_none() && a.open == 0 })
+        for m in [zonu.Msg.Close, .Go { to: .Today }, .Tick] { tell(mut a, m.clone()) }
+        tell(mut a, .Past { act: .On })
+        assert a.book.same(after)
+    }
+}
+
+test "erasing the comment that kept a new to-do is a step" {
+    let a = start()
+    let other = put(mut a, "other", 2, bare())
+    act(mut a, .Insert { at: .Page })
+    tell(mut a, .CommentDraft { text: "idea" })
+    tell(mut a, .Star { id: other })
+    let before = a.book.clone()
+    tell(mut a, .CommentDraft { text: "" })
+    assert a.book.todos.len() == 1 && a.past.next(false) == .Some(.Delete)
+    tell(mut a, .Past { act: .Back })
+    assert a.book.same(before)
+}
+
+test "a title that is still being composed when its card closes can be taken back, as the first step too" {
+    for close in [zonu.Msg.Close, .Go { to: .Today }, .Card { act: .Commit }] {
+        let a = start()
+        let id = put(mut a, "one", 2, bare())
+        let before = a.book.clone()
+        tell(mut a, .Open { id })
+        tell(mut a, .Title { act: .Focus { on: true } })
+        tell(mut a, .Title { act: .Composing { text: "に" } })
+        // Not in the middle of a word.
+        assert a.book == before && !a.can_undo()
+        tell(mut a, close.clone())
+        assert a.book != before && a.dirty && a.past.next(false) == .Some(.Title)
+        tell(mut a, .Past { act: .Back })
+        assert a.book == before
+    }
+}
+
+test "a new to-do that is given up while it is being written leaves nothing behind, neither a list nor a number" {
+    let a = start()
+    tell(mut a, .Go { to: .Today })
+    let before = a.book.clone()
+    act(mut a, .Insert { at: .Page })
+    for _ in 0..2u64 {
+        tell(mut a, .Note { act: .Type { text: "a" } })
+        assert a.book.loose_id(0).is_some() && a.can_undo()
+        tell(mut a, .Note { act: .Undo })
+        assert a.book == before && !a.can_undo()
+    }
+    act(mut a, .Commit)
+    assert a.book == before && !a.can_undo() && !a.can_redo()
+    // Kept in the end, it has its list and numbers of its own.
+    act(mut a, .Insert { at: .Page })
+    tell(mut a, .Note { act: .Type { text: "a" } })
+    tell(mut a, .Note { act: .Undo })
+    tell(mut a, .Note { act: .Type { text: "b" } })
+    let id = a.open
+    act(mut a, .Commit)
+    let new = put(mut a, "next", 2, bare())
+    assert at(a, id).note == "b" && a.book.loose_id(0) == .Some(at(a, id).list) && zonu.set_of([id, at(a, id).list, new]).len() == 3
+}
+
+test "what is in the Trash doesn't go on naming a list that is deleted for good" {
+    let a = start()
+    let id = put(mut a, "keep", 2, zonu.Todo { heading: .Some(5), ..bare() })
+    let q = zonu.command.Request { verb: "delete" }
+    q.path.push(zonu.command.Selector { kind: "todo", form: "id", key: "$id" })
+    let .Some(r) = zonu.command.script(a, move q) else { assert false; return }
+    let .Some(b) = move r.applied.book else { assert false; return }
+    zonu.link.install(mut a, move b, r.applied.result.ids, .Script)
+    tell(mut a, .ListDelete { id: 2 })
+    tell(mut a, .Past { act: .Back })
+    assert a.book.trash.todos[0].todo.list == 2 && a.book.trash.todos[0].todo.heading == .Some(5)
+    tell(mut a, .Past { act: .On })
+    let .Some(disk) = zonu.store.parse(std.json.encode(a.book)) else { assert false; return }
+    assert a.book.trash.todos[0].todo.list == zonu.INBOX && a.book.trash == disk.trash
 }
