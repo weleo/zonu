@@ -62,15 +62,35 @@ fn taken(move f: zonu.import.Found) -> zonu.Book {
     let old = mine()
     let b = old.clone()
     let n = f.todos()
-    let undo = zonu.import.merge(mut b, [move f])
-    assert holds(b, old) && !undo.is_empty()
+    let past = zonu.undo.History.new()
+    assert add(mut past, mut b, [move f])
+    assert holds(b, old)
     assert b.todos.len() + b.templates.todos.len() == old.todos.len() + old.templates.todos.len() + n
     assert (try std.json.decode<zonu.Book>(std.json.encode(b))).ok() == .Some(b.clone())
-    let back = b.clone()
-    back.restore(move undo)
-    back.next_id = old.next_id
-    assert back == old
-    b
+    let now = b.clone()
+    back(mut past, mut b)
+    assert b.same(old)
+    b.next_id = old.next_id
+    assert b == old
+    assert past.walk(true, mut b, mut [], NOW) is .Some(_) && b.same(now)
+    now
+}
+
+/// Imports as one step. False if there was nothing to add.
+fn add(mut past: zonu.undo.History, mut b: zonu.Book, move found: Vec<zonu.import.Found>) -> bool {
+    past.ready(b, [])
+    zonu.import.merge(mut b, move found)
+    past.see(b, [], .Import, zonu.undo.Here { place: .Today, open: 0 })
+}
+
+fn back(mut past: zonu.undo.History, mut b: zonu.Book) { assert past.walk(false, mut b, mut [], NOW) is .Some(_) }
+
+/// `b` in the app, with files chosen and confirmed.
+fn using(b: zonu.Book, found: Vec<zonu.import.Found>) -> zonu.App {
+    let a = zonu.App { book: b.clone(), today: TODAY, minute: NOW }
+    zonu.app_tests.tell(mut a, .Exchange { act: .Take { found: found.clone() } })
+    assert a.past.next(false) == .Some(.Import) && a.past.len() == 1
+    a
 }
 
 // ---- Adding ----
@@ -95,16 +115,27 @@ test "an import only adds, leads nowhere else and can be taken back" {
     assert b.todos.filter({ t => t.list == loose && t.title == "Milk" && t.when == .Some(.Day { day: TODAY, evening: true }) }).len() == 2
 }
 
-test "taking an import back keeps what was put there since" {
-    let b = mine()
-    let undo = zonu.import.merge(mut b, [read("Trip.txt", "- Pack\n- Book the train")?])
-    let trip = list(b, "Trip")
-    b.add(zonu.Todo { id: 0, list: trip, title: "Written since" })
-    let _ = b.move_all_to_list([todo(b, "Milk").id], trip)
-    b.restore(move undo)
-    assert b.lists.len() == 4 && b.choices().len() == 3 && todo(b, "Written since").list == zonu.INBOX
-    assert b.loose_id(0) == .Some(todo(b, "Milk").list) && todo(b, "Milk").when == .Some(.Day { day: TODAY, evening: true })
-    assert !b.todos.any({ t => t.title == "Pack" })
+test "what was put into an imported list since goes back first, each to where it was" {
+    let old = mine()
+    let milk = todo(old, "Milk")
+    let a = using(old, [read("Trip.txt", "- Pack\n- Book the train")?])
+    let trip = list(a.book, "Trip")
+    let books: Vec<zonu.Book> = [old.clone(), a.book.clone()]
+    for m in [zonu.Msg.Draft { text: "Written since" }, .Add, .Move { id: milk.id, list: trip }] {
+        zonu.app_tests.tell(mut a, m.clone())
+        if !(m is .Draft { .. }) { books.push(a.book.clone()) }
+    }
+    assert a.past.len() == 3 && todo(a.book, "Milk").list == trip && todo(a.book, "Written since").list == trip
+    for k in 0..3u64 {
+        zonu.app_tests.tell(mut a, .Past { act: .Back })
+        assert a.book.same(books[2 - k])
+        // Never in the Inbox, and with the start it had.
+        assert todo(a.book, "Milk") == milk
+    }
+    for k in 0..3u64 {
+        zonu.app_tests.tell(mut a, .Past { act: .On })
+        assert a.book.same(books[k + 1])
+    }
 }
 
 test "tags with one name become one, also when that ties them in a knot" {
@@ -228,7 +259,8 @@ test "native import keeps the whole project graph, repeats and Trash, also on a 
     assert f.book == from
     let b = mine()
     let old = b.clone()
-    let first = zonu.import.merge(mut b, [f.clone()])
+    let past = zonu.undo.History.new()
+    assert add(mut past, mut b, [f.clone()])
     let flat = b.lists[b.list_ix(list(b, "New flat")) ?? 99].clone()
     let t = todo(b, "Hallway")
     let area = b.folders[1].clone()
@@ -250,14 +282,14 @@ test "native import keeps the whole project graph, repeats and Trash, also on a 
     assert b.calendars == old.calendars && b.reminders == old.reminders && b.prefs == old.prefs && b.logged == old.logged
     assert zonu.store.parse(std.json.encode(b)) == .Some(b.clone())
     let once = b.clone()
-    let second = zonu.import.merge(mut b, [move f])
+    assert add(mut past, mut b, [move f])
     assert b.tags == once.tags && b.trash.lists.len() == 2 && b.templates.lists.len() == 2
     assert b.lists.filter({ x => x.folder == 0 && x.loose.is_some() }).len() == 1
     assert b.trash.todos[1].todo.list == b.trash.lists[1].it.list.id && b.trash.todos[1].todo.list != gone.list.id
-    b.restore(move second)
+    back(mut past, mut b)
     b.next_id = once.next_id
     assert b == once
-    b.restore(move first)
+    back(mut past, mut b)
     b.next_id = old.next_id
     assert b == old
 }
@@ -268,11 +300,12 @@ test "a Trash-only file keeps deleted items separate and checks their values" {
     from.trash.todos.push(zonu.TrashedTodo { at: NOW, todo: move t })
     let b = mine()
     let old = b.clone()
-    let undo = zonu.import.merge(mut b, [read("a.json", std.json.encode(from))?])
+    let past = zonu.undo.History.new()
+    assert add(mut past, mut b, [read("a.json", std.json.encode(from))?])
     assert b.todos == old.todos && b.trash.todos.len() == 1
     let x = b.trash.todos[0].todo.clone()
     assert x.list == 0 && x.due.is_none() && x.files.is_empty()
-    b.restore(move undo)
+    back(mut past, mut b)
     b.next_id = old.next_id
     assert b == old
 }
@@ -487,9 +520,10 @@ test "no file cut short or changed anywhere stops Zonu or touches what is there"
             }
             if (try zonu.import.read(name, bytes, here())) is .Ok(f) {
                 let b = old.clone()
-                let undo = zonu.import.merge(mut b, [f.clone()])
+                let past = zonu.undo.History.new()
+                let changed = add(mut past, mut b, [f.clone()])
                 assert holds(b, old)
-                b.restore(move undo)
+                if changed { back(mut past, mut b) }
                 b.next_id = old.next_id
                 assert b == old
                 came += 1
@@ -508,10 +542,10 @@ test "a projectless import shows the new rows and never creates a visible projec
     let a = zonu.App { book: zonu.Book.new(), today: TODAY, minute: NOW }
     let old = a.book.clone()
     let only = read("Things.json", r#"[{"type":"to-do","attributes":{"title":"Outside","when":"someday"}}]"#)?
-    let .Some(taken) = a.exchange(.Take { found: [move only] }) else { assert false; return }
-    a.go(taken.place)
+    zonu.app_tests.tell(mut a, .Exchange { act: .Take { found: [move only] } })
     assert a.place == .Someday && a.visible() == [todo(a.book, "Outside").id] && a.book.choices().len() == 1
-    a.book.restore(move taken.undo)
+    zonu.app_tests.tell(mut a, .Past { act: .Back })
+    assert a.place == .Someday && a.visible().is_empty()
     a.book.next_id = old.next_id
     assert a.book == old
 }
@@ -519,29 +553,51 @@ test "a projectless import shows the new rows and never creates a visible projec
 test "undo keeps a person's own unfiled rows when their loose list came with an import" {
     let b = zonu.Book.new()
     let mine = b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Mine" })
-    let f = read("Things.json", r#"[{"type":"to-do","attributes":{"title":"Out","when":"someday"}}]"#)?
-    let undo = zonu.import.merge(mut b, [move f])
-    let .Some(loose) = b.loose_id(0) else { assert false; return }
-    let i = b.todo_ix(mine) ?? 999
-    b.set_when_at(i, .Some(.Someday), .De)
-    b.set_when_at(i, .None, .De)
-    b.restore(move undo)
-    assert b.todos.len() == 1 && b.todos[0].id == mine && b.todos[0].list == loose && b.todos[0].when.is_none()
-    assert b.loose_id(0) == .Some(loose) && b.lists.len() == 2
+    let a = using(b, [read("Things.json", r#"[{"type":"to-do","attributes":{"title":"Out","when":"someday"}}]"#)?])
+    let .Some(loose) = a.book.loose_id(0) else { assert false; return }
+    zonu.app_tests.tell(mut a, .Move { id: mine, list: 0 })
+    let after = a.book.clone()
+    assert todo(a.book, "Mine").list == loose
+    // Another step of the person's comes after it. Taking that back leaves both where they are.
+    zonu.app_tests.tell(mut a, .Star { id: mine })
+    zonu.app_tests.tell(mut a, .Past { act: .Back })
+    assert a.book.same(after) && a.book.loose_id(0) == .Some(loose)
+    // The import can't be taken back from under it: moving there was later, so that goes first, and back is where it was.
+    zonu.app_tests.tell(mut a, .Past { act: .Back })
+    assert todo(a.book, "Mine") == b.todos[0] && a.book.loose_id(0) == .Some(loose) && todo(a.book, "Out").list == loose
+    zonu.app_tests.tell(mut a, .Past { act: .Back })
+    assert a.book.same(b)
+    for _ in 0..2u64 { zonu.app_tests.tell(mut a, .Past { act: .On }) }
+    assert a.book.same(after)
 }
 
-test "undoing an imported area leaves its other rows unfiled with or without a prior loose list" {
+test "undoing an import leaves the person's own rows in the loose list they shared" {
+    let b = zonu.Book.new()
+    let loose = b.loose_list(0, .En)
+    b.add(zonu.Todo { id: 0, list: loose, title: "Mine" })
+    let a = using(b, [read("Things.json", r#"[{"type":"to-do","attributes":{"title":"Out","when":"someday"}}]"#)?])
+    assert todo(a.book, "Out").list == loose
+    // What happened to it in between is no step, so it stays: a reminder that went off, a setting.
+    zonu.app_tests.tell(mut a, .AddOnTop)
+    zonu.app_tests.tell(mut a, .Past { act: .Toast })
+    assert a.book.todos.len() == 1 && todo(a.book, "Mine") == b.todos[0] && a.book.loose_id(0) == .Some(loose)
+}
+
+test "undoing an imported area gives back what was moved into it, with or without a prior loose list" {
     for existing in [false, true] {
         let b = zonu.Book.new()
         let prior = if existing { b.loose_list(0, .En) } else { zonu.INBOX }
         let mine = b.add(zonu.Todo { id: 0, list: prior, title: "Mine" })
-        let undo = zonu.import.merge(mut b, [read("Tasks.csv", "Title,Area\nOrder seeds,Home\n")?])
-        let area_list = todo(b, "Order seeds").list
-        let _ = b.move_all_to_list([mine], area_list)
-        b.restore(move undo)
-        assert b.folders.is_empty() && b.lists.len() == 2 && b.todos.len() == 1
-        assert b.todos[0].id == mine && b.loose_id(0) == .Some(b.todos[0].list) && b.todos[0].when.is_none()
-        if existing { assert b.todos[0].list == prior }
+        let a = using(b, [read("Tasks.csv", "Title,Area\nOrder seeds,Home\n")?])
+        assert a.place is .Area { .. }
+        zonu.app_tests.tell(mut a, .Move { id: mine, list: todo(a.book, "Order seeds").list })
+        assert a.past.len() == 2
+        for _ in 0..2u64 { zonu.app_tests.tell(mut a, .Past { act: .Back }) }
+        assert a.book.same(b) && a.book.folders.is_empty() && todo(a.book, "Mine") == b.todos[0]
+        // Nobody is left on an area that is gone.
+        assert a.place == .List { id: zonu.INBOX } && a.visible() == (if existing { [] } else { [mine] })
+        for _ in 0..2u64 { zonu.app_tests.tell(mut a, .Past { act: .On }) }
+        assert todo(a.book, "Mine").list == todo(a.book, "Order seeds").list && a.book.folders.len() == 1
     }
 }
 
