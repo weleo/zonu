@@ -189,3 +189,47 @@ test "whenever the power fails, no to-do is there twice" (seed: u64) {
         for n in 0..10u64 { provide { std.sys.MemFs, Pretend(seed * 1000 + n) } { dark(seed * 1000 + n)? } }
     }
 }
+
+/// Can't say anything about the file with the to-dos the first `times` times it is asked.
+layer Blind(times: u64): std.sys.Fs needs { std.sys.Fs } {
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        if path.ends_with("zonu.json") && count.fetch_add(1, .Relaxed) < times { fail std.sys.io_of(5, path) }
+        std.sys.Fs.stat(path)?
+    }
+    ..
+}
+
+test "a file that can't be told from the last one counts as another" {
+    // With 1 the engine doesn't know what is there, with 2 not even what it wrote itself.
+    for blind in 0..3u64 { for n in 0..6u64 {
+        provide { std.sys.MemFs, Pretend(1) } {
+            let s = Server {}
+            let (a, b) = two(mut s, 2)?
+            // The answer is lost, and after a restart the same goes out again. For that no book is written.
+            a.book.todos[1].starred = true
+            assert a.sync(mut s, 1)? is .Later { .. }
+            a.restart()?
+            a.done(mut s)?
+            b.done(mut s)?
+            // Zonu saves by itself before sync looks.
+            type_in(mut a.book)
+            zonu.store.save(a.dir, a.book, false)?
+            settle_down(a.dir)?
+            let _ = provide { Blind(blind) } { a.drive(mut s, 1)? }
+            b.done(mut s)?
+            assert b.count("new") == 1
+            b.now += 3_600_000
+            b.book.todos[b.ix("typed here")].title = "later from B"
+            b.done(mut s)?
+            if n >= pictures(a.dir)? { continue }
+            a.cut(n)?
+            a.now += 7_200_000
+            a.choice = .Send
+            a.done(mut s)?
+            b.done(mut s)?
+            assert tell(a.book) == tell(b.book) && b.count("new") == 1 && b.count("later from B") == 1
+        }
+    } }
+}
