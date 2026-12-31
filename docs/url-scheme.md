@@ -139,5 +139,5 @@ token, Zonu asks before opening another app's callback. `x-source` does not auth
 ## Current limits
 
 URL commands still reject parameters for start dates, tags, tag filters, headings, cancellation,
-project notes and project dates. An area can contain projects but cannot yet be opened as a page
-or hold a to-do directly through a URL.
+project notes and project dates. A URL can open an area or put a project in it. Adding a to-do directly to an area
+through a URL is still unsupported.
