@@ -68,7 +68,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
   what you selected or takes it away, and ⌃⌥ with it shows only what has the tag.
 - AppleScript renames tags as the Tags window does, also where Trash or a repeating to-do has them.
 - Settings → Calendar: show the events of the calendars you choose above your to-dos in Today and Tomorrow, and offer a list
-  from Reminders in the Inbox, where Import moves an entry to Zonu. File → Import from Reminders… copies everything at once.
+  from Reminders in the Inbox, where Import copies an entry to Zonu. File → Import from Reminders… copies everything at once.
+  The originals stay in Reminders.
 - After an update Zonu tells you once and links to what is new. Help → What’s New opens it any time.
 - Type “settings” in Quick Search and press Return to open Settings.
 

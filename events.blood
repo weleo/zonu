@@ -1,5 +1,5 @@
-/// Reads Calendar and Reminders through mac/events.m, which does all of it away from the main thread, and takes entries of
-/// Reminders over: first the to-do is safely on the disk, only then does the entry go.
+/// Reads Calendar and Reminders through mac/events.m, which does all of it away from the main thread, and copies entries of
+/// Reminders. With `DELETES` it moves them: first the to-do is safely on the disk, only then does the entry go.
 namespace zonu.events
 
 /// `mac/events.m`. Everything goes as JSON.
@@ -37,7 +37,10 @@ layer Mac: Outbox needs { Events, zonu.restore.Dialog } {
         zonu.restore.notice(l, l.library_failed(), l.take_unsaved())
         false
     }
-    fn remove(taking: Vec<Taking>) { Events.remove(std.bytes.of_str(std.json.encode(taking))) }
+    fn remove(taking: Vec<Taking>) {
+        // Nothing else calls `Events.remove`.
+        if DELETES { Events.remove(std.bytes.of_str(std.json.encode(taking))) }
+    }
 }
 
 pub struct Desk {
@@ -68,6 +71,7 @@ pub fn Desk.restored(mut d: Desk, mut a: zonu.App) {
     a.feed.selected = d.record.selected.clone()
     d.want = Want {}
     d.settled = false
+    for x in mut d.record.copies { x.sure = false }
 }
 
 priv fn Desk.keep(d: Desk) needs { Events } { let _ = Events.save(std.bytes.of_str(std.json.encode(d.record))) }
@@ -93,8 +97,9 @@ priv fn Desk.removed(mut d: Desk, mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>,
     if news { say(mut r, mut a, a.lang.take_failed(a.channel.name())) } else if !told.changed.is_empty() { say(mut r, mut a, a.lang.take_changed()) }
 }
 
-/// Saves the to-dos first. Until that has worked nothing has changed, here or in Reminders.
-fn take_over(mut record: Record, mut a: zonu.App, home: zonu.store.Home, stamps: Vec<str>) -> bool needs { Outbox, std.sys.Fs, std.os.Libc } {
+/// Saves the to-dos first. Until that has worked nothing has changed, here or in Reminders. Without `deletes`, which is
+/// `DELETES` outside tests, the originals stay and are only no longer offered.
+fn take_over(mut record: Record, mut a: zonu.App, home: zonu.store.Home, stamps: Vec<str>, deletes: bool) -> bool needs { Outbox, std.sys.Fs, std.os.Libc } {
     // A newer snapshot may have arrived since the click. Only take the versions that were shown.
     let chosen = Set.new<str>()
     for stamp in stamps { chosen.insert(stamp.clone()) }
@@ -104,28 +109,39 @@ fn take_over(mut record: Record, mut a: zonu.App, home: zonu.store.Home, stamps:
     if entries.is_empty() || entries.len() != stamps.len() { return false }
     let start = std.num.max(a.book.next_id, a.card.reserved)
     if start >= std.u64.MAX - entries.len() - zonu.import.MOST_LISTS - 1 { return false }
-    if !record.warned {
+    if deletes && !record.warned {
         if !Outbox.confirm(a.lang, a.channel.name()) { return false }
         record.warned = true
     }
     let next = zonu.events.take(a.book, entries, a.minute, a.lang, start)
     // Known before the book is saved: if Zonu ends in between, the next start sees which of the two happened.
-    let was = record.taking.len()
-    record.taking.append_move([x.clone() for x in next.taking])
+    let (taking, copies) = (record.taking.len(), record.copies.len())
+    if deletes { record.taking.append_move([x.clone() for x in next.taking]) }
+    else { for x in next.taking { record.copies.push(Copy { source: source(x.entry), todo: x.todo, created: x.created }) } }
     if !Outbox.keep(record, a.lang) {
-        record.taking.truncate(was)
+        record.taking.truncate(taking)
+        record.copies.truncate(copies)
         return false
     }
     if (try home.save(next.book, true)).is_err() {
-        record.taking.truncate(was)
+        record.taking.truncate(taking)
+        record.copies.truncate(copies)
         // Leave the record on disk until the previous book replaces any unsynced write.
         a.dirty = true
         return false
     }
     let gone = [x.clone() for x in next.taking]
     a.take_in(move next)
-    Outbox.remove(gone)
+    for i in copies..record.copies.len() { record.copies[i].sure = true }
+    if deletes { Outbox.remove(gone) }
     true
+}
+
+/// Looks at what was left from the last time, and with `deletes` tries again to delete what is surely saved.
+fn resume(mut record: Record, b: zonu.Book, home: zonu.store.Home, deletes: bool) needs { Outbox, std.sys.Fs, std.os.Libc } {
+    let retry = record.settle(b)
+    // Even after an interrupted save, sync the surviving book before touching Reminders.
+    if deletes && !retry.is_empty() && (try home.save(b, true)).is_ok() { Outbox.remove(retry) }
 }
 
 /// Asks what to read. The answer comes in a later turn.
@@ -177,11 +193,9 @@ needs { ui.WindowHost, Events, zonu.restore.Dialog, ui.desktop.Host, std.sys.Fs,
     }
     if ready && !d.settled {
         d.settled = true
-        let was = d.record.taking.len()
-        let retry = d.record.settle(a.book)
-        if d.record.taking.len() != was { d.keep() }
-        // Even after an interrupted save, sync the surviving book before touching Reminders.
-        if !retry.is_empty() && (try home.save(a.book, true)).is_ok() { Events.remove(std.bytes.of_str(std.json.encode(retry))) }
+        let was = d.record.clone()
+        provide { Mac } { resume(mut d.record, a.book, home, DELETES) }
+        if d.record != was { d.keep() }
     }
     while true {
         let raw: Vec<u8> = []
@@ -239,7 +253,7 @@ needs { ui.WindowHost, Events, zonu.restore.Dialog, ui.desktop.Host, std.sys.Fs,
             .Take { stamps } => {
                 // An unsaved change is saved in the same turn, just before. If that failed, the window says so already.
                 if ready && !a.dirty {
-                    if provide { Mac } { take_over(mut d.record, mut a, home, stamps) } { changed = true }
+                    if provide { Mac } { take_over(mut d.record, mut a, home, stamps, DELETES) } { d.keep(); changed = true }
                     else if a.dirty { say(mut r, mut a, a.lang.take_unsaved()) }
                 }
                 r.invalidate_all()

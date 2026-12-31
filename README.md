@@ -95,7 +95,7 @@ More about each part: [architecture](docs/architecture.md), [building](docs/buil
 `drops.blood` takes those dropped on the window, `previews.blood` makes small pictures of them on a thread of
 its own, and `handout.blood` copies, prints, mails and shares. `remind.blood` hands reminders to macOS ahead of time, and
 `services.blood` is the Services menu. `front.blood` asks the app in front for a link while Quick Add opens. `script.blood` answers AppleScript.
-`events.blood` reads Calendar and Reminders once you ask for it, and moves entries of Reminders to Zonu. `pen.blood` connects the note with the clipboard, the
+`events.blood` reads Calendar and Reminders once you ask for it, and copies entries of Reminders to Zonu. `pen.blood` connects the note with the clipboard, the
 browser, input methods and the pointer.
 
 Two rules for anything that moves: it is over within 200 ms (a test checks this for the detail panel), and

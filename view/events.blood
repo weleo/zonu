@@ -6,6 +6,10 @@ namespace zonu.events_view
 const LEFT: f32 = zonu.look.ROW_H
 /// The clock before the title of an event. "00:00" fits.
 const CLOCK_W: f32 = 38.0
+/// Where the row for the rest of a day's events says it is one. No event is that far down.
+const REST: u64 = std.u64.MAX
+/// The line under "From Reminders" that says what an import leaves alone.
+const HINT_H: f32 = 22.0
 
 /// Neither a search nor a tag finds any of this.
 fn shown(a: zonu.App) -> bool { a.query.is_empty() && a.filter.is_off() }
@@ -27,26 +31,45 @@ fn slots(a: zonu.App, section: Option<u64>) -> Vec<zonu.rows.Slot> {
     if a.at_inbox() && shown(a) && section.is_none() {
         let n = a.feed.entries.len()
         if n == 0 { return out }
-        out.push(zonu.rows.Slot { kind: .Event, key: 0, tall: zonu.look.HEADING_H })
+        out.push(zonu.rows.Slot { kind: .Event, key: 0, tall: zonu.look.HEADING_H + if zonu.events.DELETES { 0.0 } else { HINT_H } })
         for i in 1..n + 1 { out.push(zonu.rows.Slot { kind: .Event, key: i, at: i, tall: zonu.look.ROW_H + if i == n { zonu.look.APART } else { 0.0 } }) }
         return out
     }
     let .Some(day) = day_of(a, section) else { return out }
     let (from, to) = a.feed.on(day)
-    for i in from..to {
-        let s = zonu.rows.Slot { kind: .Event, key: a.feed.lines[i].key, at: i }
-        // A little air above the first one, and between the last one and the to-dos.
-        let air = if i == from { zonu.look.TIGHT } else { 0.0 } + if i + 1 == to { zonu.look.NEAR } else { 0.0 }
-        if air > 0.0 { s.tall = s.height() + air }
-        out.push(move s)
+    let few = a.feed.first_few(day, a.minute)
+    for i in few { out.push(slot(a, i)) }
+    if few.is_empty() { for i in from..to { out.push(slot(a, i)) } } else {
+        out.push(zonu.rows.Slot { kind: .Event, key: day.to_u64(), at: REST, title: a.lang.more_events(to - from - few.len()) })
+        if a.feed.unfolded.contains(day) {
+            let next: u64 = 0
+            for i in from..to { if next < few.len() && few[next] == i { next += 1 } else { out.push(slot(a, i)) } }
+        }
     }
+    if out.is_empty() { return out }
+    // A little air above the first one, and between the last one and the to-dos.
+    let last = out.len() - 1
+    out[0].air = zonu.look.TIGHT
+    out[0].tall = out[0].height() + zonu.look.TIGHT
+    out[last].tall = out[last].height() + zonu.look.NEAR
     out
 }
+
+fn slot(a: zonu.App, i: u64) -> zonu.rows.Slot { zonu.rows.Slot { kind: .Event, key: a.feed.lines[i].key, at: i } }
 
 fn draw(a: zonu.App, mut v: ui.View<zonu.Msg>, s: zonu.rows.Slot, width: f32) {
     if a.at_inbox() {
         if s.at == 0 { heading(a, mut v, width) } else { entry(a, mut v, s, a.feed.entries[s.at - 1], width) }
-    } else { event(a, mut v, s, a.feed.lines[s.at], width) }
+    } else if s.at == REST { rest(a, mut v, s) } else { event(a, mut v, s, a.feed.lines[s.at], width) }
+}
+
+fn rest(a: zonu.App, mut v: ui.View<zonu.Msg>, s: zonu.rows.Slot) {
+    let day = s.key.to_i64()
+    v.col_at("rest", s.key, ui.Box { h: zonu.look.fixed(s.height()) }) { mut v =>
+        v.row("line", ui.Box { h: zonu.look.fixed(zonu.look.SMALL.size_pt + 2.0 * zonu.look.NEAR) }) { mut v =>
+            zonu.page.more(a, mut v, s.title, a.feed.unfolded.contains(day), .Outside { act: .Fold { day } })
+        }
+    }
 }
 
 /// It is quiet: small, without a box to tick. A click shows its day in Calendar.
@@ -54,9 +77,8 @@ fn event(a: zonu.App, mut v: ui.View<zonu.Msg>, s: zonu.rows.Slot, line: zonu.ev
     let c = a.colors
     let e = a.feed.events[line.event]
     let tall = zonu.look.SMALL.size_pt + 2.0 * zonu.look.NEAR
-    let over = !line.whole && line.day == a.today && e.to <= a.minute
-    let top = if a.feed.on(line.day).0 == s.at { zonu.look.TIGHT } else { 0.0 }
-    v.col_at("event", s.key, ui.Box { h: zonu.look.fixed(s.height()), pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+    let over = a.feed.over(line, a.minute)
+    v.col_at("event", s.key, ui.Box { h: zonu.look.fixed(s.height()), pad: ui.Insets { left: 0.0, top: s.air, right: 0.0, bottom: 0.0 } }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(zonu.look.clear()), hover_bg: .Some(c.row_hover()), pressed_bg: .Some(c.row_press()), radius: zonu.look.ROUND })
         v.row("line", ui.Box { h: zonu.look.fixed(tall), align: .Center, style: st }) { mut v =>
             let ink = c.calendar(e.color)
@@ -85,16 +107,26 @@ fn event(a: zonu.App, mut v: ui.View<zonu.Msg>, s: zonu.rows.Slot, line: zonu.ev
 fn heading(a: zonu.App, mut v: ui.View<zonu.Msg>, width: f32) {
     let c = a.colors
     let pad = ui.Insets { left: zonu.look.APART, right: zonu.look.NEAR, top: 0.0, bottom: zonu.look.TIGHT }
-    v.row_at("offer", 0, ui.Box { h: zonu.look.fixed(zonu.look.HEADING_H), align: .End, pad }) { mut v =>
-        v.row("with", ui.Box { w: .Hug, h: .Hug, gap: zonu.look.TIGHT, align: .Center }) { mut v =>
-            zonu.look.symbol(mut v, "i", "checklist", 13.0, c.brand())
-            v.text("t", a.lang.from_reminders(), v.style(ui.Style { font: zonu.look.HEADING, color: .Some(c.ink()) }))
+    v.col_at("offer", 0, ui.Box { h: .Hug }) { mut v =>
+        v.row("head", ui.Box { h: zonu.look.fixed(zonu.look.HEADING_H), align: .End, pad }) { mut v => offer(a, mut v) }
+        if zonu.events.DELETES { return }
+        let room = width - 2.0 * zonu.look.APART
+        v.row("hint", ui.Box { h: zonu.look.fixed(HINT_H), pad: ui.Insets.xy(zonu.look.APART, 0.0) }) { mut v =>
+            zonu.look.line(mut v, "t", a.lang.originals_stay(), ui.Style { font: zonu.look.SMALL, color: .Some(c.soft()) }, room)
         }
-        v.describe_label(a.lang.from_reminders())
-        v.describe_heading()
-        v.space()
-        if a.feed.entries.len() > 1 { act(mut v, c, "all", a.lang.import_all(), a.lang.import_all(), .Outside { act: .TakeAll }) }
     }
+}
+
+fn offer(a: zonu.App, mut v: ui.View<zonu.Msg>) {
+    let c = a.colors
+    v.row("with", ui.Box { w: .Hug, h: .Hug, gap: zonu.look.TIGHT, align: .Center }) { mut v =>
+        zonu.look.symbol(mut v, "i", "checklist", 13.0, c.brand())
+        v.text("t", a.lang.from_reminders(), v.style(ui.Style { font: zonu.look.HEADING, color: .Some(c.ink()) }))
+    }
+    v.describe_label(a.lang.from_reminders())
+    v.describe_heading()
+    v.space()
+    if a.feed.entries.len() > 1 { act(mut v, c, "all", a.lang.import_all(), a.lang.import_all(), .Outside { act: .TakeAll }) }
 }
 
 /// Words that do something, in the accent of Zonu.

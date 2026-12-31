@@ -12,6 +12,13 @@ pub enum Which { Calendars, Reminders }
 
 /// Today and the seven days after it.
 const DAYS: i64 = 8
+
+/// Whether an import deletes the original from Reminders. Off until a person has tried that on a real Mac: the list for it is
+/// in pull request 119. Until then Import copies and the original stays.
+pub const DELETES: bool = false
+
+/// A folded day shows this many events. With only one more it isn't folded: the row for the rest would need the same room.
+const MOST: u64 = 5
 /// No row shows more of a title, in bytes.
 const SHOWN: u64 = 400
 
@@ -140,11 +147,15 @@ pub struct Feed {
     /// The lists of Reminders were asked for in the settings, and their menu opens as soon as they are known.
     pub listing: bool = false
     pub opening: bool = false
+    /// The days that show all their events.
+    pub unfolded: Set<i64> = Set.new<i64>()
 }
 
 @derive(Eq)
 pub enum Act {
     Events { on: bool }
+    /// Shows the rest of a day's events, or hides it again.
+    Fold { day: i64 }
     Calendar { id: str }
     /// The menu with the lists of Reminders, and a choice in it.
     Lists
@@ -239,6 +250,27 @@ priv fn Feed.first(f: Feed, day: i64) -> u64 {
     lo
 }
 
+/// Whether it has ended. One for the whole day stays until midnight.
+pub fn Feed.over(f: Feed, line: Line, minute: i64) -> bool { !line.whole && f.events[line.event].to <= minute }
+
+/// What `day` shows at first, in its order, or nothing if it needn't be folded. What is over makes room for what is to come.
+pub fn Feed.first_few(f: Feed, day: i64, minute: i64) -> Vec<u64> {
+    let (from, to) = f.on(day)
+    if to - from <= MOST + 1 { return [] }
+    let coming: Vec<u64> = []
+    for i in from..to {
+        if coming.len() == MOST { return coming }
+        if !f.over(f.lines[i], minute) { coming.push(i) }
+    }
+    // The last ones that are over fill what is left.
+    let skip = to - from - MOST
+    let out: Vec<u64> = []
+    for i in from..to {
+        if f.over(f.lines[i], minute) && skip > 0 { skip -= 1 } else { out.push(i) }
+    }
+    out
+}
+
 // ---- Entries of Reminders ----
 
 /// Whether nothing would be lost by taking it over. EventKit says nothing of pictures, subtasks and people to be written to,
@@ -299,7 +331,7 @@ fn tags(mut b: zonu.Book, mut t: zonu.Todo, start: u64) {
 
 fn proof(t: zonu.Todo) -> str { std.enc.hex_32(std.hash.blake3(std.bytes.of_str(std.json.encode(t)))) }
 
-/// An entry whose to-do is being saved and that then goes from Reminders. Kept on this Mac outside the book until it is gone,
+/// Only with DELETES: an entry whose to-do is being saved and that then goes from Reminders. Kept on this Mac outside the book until it is gone,
 /// so that it is neither lost nor offered twice, whenever Zonu ends.
 @derive(Eq, std.Json)
 pub struct Taking {
@@ -321,28 +353,46 @@ pub struct Record {
     pub copies: Vec<Copy> = []
 }
 
-/// Only on this Mac. A copy can never enter the queue for deletion.
+/// Only on this Mac. A copy can never enter the queue for deletion. Without this record an entry is offered again, and the
+/// worst that can come of it is a second to-do.
 @derive(Eq, std.Json)
 pub struct Copy {
     pub source: str
     pub todo: u64
     pub created: i64
+    /// The to-do was surely saved. The Inbox doesn't offer its entry again, even when the to-do is gone for good.
+    pub sure: bool = false
 }
 
-priv fn Entry.source(e: Entry) -> str { std.enc.hex_32(std.hash.blake3(std.bytes.of_str(e.id))) }
+fn source(entry: str) -> str { std.enc.hex_32(std.hash.blake3(std.bytes.of_str(entry))) }
 
-/// A copy in the Trash can still come back. Undo or emptying the Trash releases its source.
-fn Record.new_entries(mut r: Record, b: zonu.Book, mut told: Told) {
+/// Every to-do of the book and the Trash, with when it was made.
+priv fn made(b: zonu.Book) -> Map<u64, i64> {
     let there = Map.new<u64, i64>()
-    if !r.copies.is_empty() {
-        for t in b.todos { there.insert(t.id, t.created) }
-        for x in b.trash.todos { there.insert(x.todo.id, x.todo.created) }
-        for x in b.trash.lists { for t in x.it.todos { there.insert(t.id, t.created) } }
-        r.copies.retain { x => there.lookup(x.todo) == .Some(x.created) }
-    }
+    for t in b.todos { there.insert(t.id, t.created) }
+    for x in b.trash.todos { there.insert(x.todo.id, x.todo.created) }
+    for x in b.trash.lists { for t in x.it.todos { there.insert(t.id, t.created) } }
+    there
+}
+
+/// What the Inbox no longer offers. A copy that was undone is on offer again.
+fn Record.hidden(r: Record, b: zonu.Book) -> Set<str> {
+    let out = Set.new<str>()
+    if r.copies.is_empty() { return out }
+    let there = made(b)
+    for x in r.copies { if x.sure || there.lookup(x.todo) == .Some(x.created) { out.insert(x.source.clone()) } }
+    out
+}
+
+/// A copy in the Trash can still come back. Undo or emptying the Trash releases its source for File → Import.
+fn Record.new_entries(mut r: Record, b: zonu.Book, mut told: Told) {
     let seen = Set.new<str>()
-    for x in r.copies { seen.insert(x.source.clone()) }
-    told.entries.retain { e => e.id.is_empty() || seen.insert(e.source()) }
+    if !r.copies.is_empty() {
+        let there = made(b)
+        for x in r.copies { if there.lookup(x.todo) == .Some(x.created) { seen.insert(x.source.clone()) } }
+        r.copies.retain { x => x.sure || seen.contains(x.source) }
+    }
+    told.entries.retain { e => e.id.is_empty() || seen.insert(source(e.id)) }
 }
 
 /// Both library and import.merge keep the input order, whether the new rows go first or last.
@@ -351,7 +401,7 @@ fn Record.copied(mut r: Record, b: zonu.Book, from: u64, told: Told) -> bool {
     if fresh.len() != told.entries.len() { return false }
     for i in 0..fresh.len() {
         let t = b.todos[fresh[i]]
-        r.copies.push(Copy { source: told.entries[i].source(), todo: t.id, created: t.created })
+        r.copies.push(Copy { source: source(told.entries[i].id), todo: t.id, created: t.created })
     }
     true
 }
@@ -359,11 +409,12 @@ fn Record.copied(mut r: Record, b: zonu.Book, from: u64, told: Told) -> bool {
 /// Keep an edited or trashed copy off the offer list, but retry deletion only for an exact
 /// saved copy. A backup or an interrupted write can reuse both the number and the minute.
 pub fn Record.settle(mut r: Record, b: zonu.Book) -> Vec<Taking> {
+    if r.taking.is_empty() && r.copies.is_empty() { return [] }
+    let there = made(b)
+    // Zonu may have ended between noting a copy and saving its to-do.
+    for x in mut r.copies { if there.lookup(x.todo) == .Some(x.created) { x.sure = true } }
+    r.copies.retain { x => x.sure }
     if r.taking.is_empty() { return [] }
-    let there = Map.new<u64, i64>()
-    for t in b.todos { there.insert(t.id, t.created) }
-    for x in b.trash.todos { there.insert(x.todo.id, x.todo.created) }
-    for x in b.trash.lists { for t in x.it.todos { there.insert(t.id, t.created) } }
     r.taking.retain { x => there.lookup(x.todo) == .Some(x.created) }
     let pending = Map.new<u64, str>()
     for x in r.taking { pending.insert(x.todo, x.proof.clone()) }
@@ -465,9 +516,10 @@ pub fn App.heard(mut a: zonu.App, move told: zonu.events.Told, record: zonu.even
     let seen = Set.new<str>()
     let held = Set.new<str>()
     for x in record.taking { held.insert(x.stamp.clone()) }
+    let copied = record.hidden(a.book)
     let list = a.book.reminders ?? ""
     let granted = told.reminder_access == 2 && !list.is_empty()
-    told.entries.retain { e => granted && e.list == list && e.fits() && !held.contains(e.stamp) && seen.insert(e.id.clone()) }
+    told.entries.retain { e => granted && e.list == list && e.fits() && !held.contains(e.stamp) && !copied.contains(zonu.events.source(e.id)) && seen.insert(e.id.clone()) }
     f.calendar_access = zonu.events.access(told.calendar_access)
     f.reminder_access = zonu.events.access(told.reminder_access)
     f.lines = zonu.events.lines(told.events, told.from)
@@ -482,7 +534,7 @@ pub fn App.heard(mut a: zonu.App, move told: zonu.events.Told, record: zonu.even
     a.feed = move f
 }
 
-/// The book was saved with new to-dos from Reminders. There is no way back but the Trash: undoing would remove the only copy.
+/// The book was saved with new to-dos from Reminders. There is no way back but the Trash: undoing could remove the only copy.
 pub fn App.take_in(mut a: zonu.App, move t: zonu.events.Taken) {
     a.book = move t.book
     a.card.saved_next = a.book.next_id
@@ -540,6 +592,7 @@ pub fn App.outside(mut a: zonu.App, move act: zonu.events.Act) {
         .Allow { which } => a.feed.asks.push(.Allow { which })
         .Privacy { which } => a.feed.asks.push(.Privacy { which })
         .Show { day } => a.feed.asks.push(.Show { day })
+        .Fold { day } => if !a.feed.unfolded.insert(day) { let _ = a.feed.unfolded.remove(day) }
         .Take { stamp } => a.feed.asks.push(.Take { stamps: [move stamp] })
         .TakeAll => a.feed.asks.push(.Take { stamps: [e.stamp.clone() for e in a.feed.entries] })
         .Library => a.feed.asks.push(.Library)
