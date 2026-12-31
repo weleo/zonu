@@ -19,8 +19,6 @@ pub struct Card {
     pub moved: bool = false
     /// The row that was pressed when the card closed, and where it stood. It stays under the pointer.
     pub hold: Option<(u64, f32)> = .None
-    /// The title as it was when the caret came into it.
-    pub title_was: Option<str> = .None
     /// Where its row was when it was opened.
     pub spot: zonu.card.Spot = zonu.card.Spot {}
     /// Skip numbers already handed to an editor, even if its draft was never saved.
@@ -175,21 +173,19 @@ pub fn App.date_rows(a: zonu.App, t: zonu.Todo) -> (bool, bool, bool) {
 }
 
 /// A date that was typed into the title of a to-do without a deadline becomes its deadline once the caret leaves, as in
-/// the add bar. Words that already stood there when the caret came mean what they say.
-fn App.accept_title(mut a: zonu.App) {
-    let .Some(was) = std.mem.take(mut a.card.title_was) else { return }
-    let .Some(i) = a.book.todo_ix(a.open) else { return }
-    if was == a.book.todos[i].title || a.book.todos[i].due.is_some() || a.book.todos[i].is_done() { return }
+/// the add bar. Words that already stood there, in `was`, mean what they say.
+fn App.accept_date(mut a: zonu.App, was: str) -> bool {
+    let .Some(i) = a.book.todo_ix(a.open) else { return false }
+    if a.book.todos[i].due.is_some() || a.book.todos[i].is_done() { return false }
     let p = zonu.quick.parse(a.book.todos[i].title, a.now())
-    if p.title.is_empty() || p.due.is_none() { return }
+    if p.title.is_empty() || p.due.is_none() { return false }
     let before = zonu.quick.parse(was, a.now())
-    if before.due == p.due && before.repeat == p.repeat && before.remind == p.remind { return }
+    if before.due == p.due && before.repeat == p.repeat && before.remind == p.remind { return false }
     a.book.todos[i].title = p.title.clone()
     a.book.todos[i].set_due(p.due)
     if p.remind.is_some() && a.book.todos[i].remind.is_none() { a.book.todos[i].remind = p.remind }
     if p.repeat is .Some(r) { a.book.set_repeat(a.open, .Some(r), a.today) }
-    a.title.load(p.title)
-    a.dirty = true
+    true
 }
 
 // ---- Closing ----
@@ -247,7 +243,6 @@ fn App.leave_card(mut a: zonu.App, next: u64) {
             a.dirty = true
         }
     }
-    a.accept_title()
     if a.comment_draft.trim().is_empty() { let _ = a.card.unsent.remove(a.open) } else { a.card.unsent.insert(a.open, a.comment_draft.clone()) }
     if next == a.open { return }
     a.card.say = false
@@ -260,8 +255,23 @@ fn App.leave_card(mut a: zonu.App, next: u64) {
 
 // ---- A new to-do ----
 
+/// Whether `msg` moves the open to-do into the Trash.
+priv fn App.is_deleting(a: zonu.App, msg: zonu.Msg) -> bool {
+    match msg {
+        .Delete { id } => id == a.open
+        .ListDelete { id } => a.open_todo() is .Some(t) && t.list == id
+        .Act { what: .Delete } => a.targets().contains(a.open) || a.picked.contains(a.open)
+        _ => false
+    }
+}
+
 /// Puts the new to-do back into the book for as long as a message is handled.
 fn App.draft_in(mut a: zonu.App, msg: zonu.Msg) {
+    // What was typed last goes along into the Trash.
+    if a.book.todo_ix(a.open).is_some() && a.is_deleting(msg) {
+        a.leave_title()
+        a.leave_card(a.open)
+    }
     // A book installed between messages may already have used the draft's numbers.
     if a.card.fresh is .Some(f) && f.out && (a.book.next_id != a.card.saved_next ||
         a.book.todo_ix(f.was.id).is_some() || f.made != 0 && a.book.list_ix(f.made).is_some()) {
@@ -279,9 +289,7 @@ fn App.draft_in(mut a: zonu.App, msg: zonu.Msg) {
     a.book.next_id = std.num.max(a.book.next_id, a.card.reserved)
     if !(a.card.fresh is .Some(f) && f.out) { return }
     // A deletion must not put an empty draft in the undo record.
-    if msg is .Delete { id } && id == a.open { return }
-    if msg is .ListDelete { id } && a.card.fresh is .Some(f) && f.todo.list == id { return }
-    if msg is .Act { what: .Delete } && (a.targets().contains(a.open) || a.picked.contains(a.open)) { return }
+    if a.is_deleting(msg) { return }
     let .Some(f) = std.mem.replace(mut a.card.fresh, .None) else { return }
     if std.mem.replace(mut f.shelf, .None) is .Some(l) {
         if a.book.loose_id(l.folder) is .Some(other) {
