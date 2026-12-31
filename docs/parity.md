@@ -52,7 +52,7 @@ only in the web client of 2015, whose sizes match the Mac wherever both are know
 | Floating toolbar with Sort and More; More also duplicates a list | yes | yes |
 | Folder made by dropping one list on another; lists and folders dragged into order | yes | yes |
 | Each smart list Auto, Visible or Hidden | yes | yes |
-| Settings with the pages General, Shortcuts, Smart Lists, Notifications and About (then: Account instead of About) | yes | yes |
+| Settings with the pages General, Shortcuts, Smart Lists, Notifications, Dock Icon and About (Wunderlist had Account in place of About and no Dock Icon page) | yes | yes |
 | Edit List as a sheet | yes | yes |
 | Files on a to-do, dropped anywhere on the detail | yes | yes |
 | Yellow note; selecting text in it; a small arrow opens it large | yes | yes |
