@@ -56,7 +56,7 @@ only in the web client of 2015, whose sizes match the Mac wherever both are know
 | Edit List as a sheet | yes | yes |
 | Files on a to-do, dropped anywhere on the detail | yes | yes |
 | Yellow note; selecting text in it; a small arrow opens it large | yes | yes |
-| Quick Add from any app with ⌃⌥W: plus and magnifier switch between adding and searching, understood dates turn blue while typing, a list picker | yes | yes, ⌃Space by default and ⌃⌥W in Classic |
+| Quick Add from any app with ⌃⌥W: plus and magnifier switch between adding and searching, understood dates turn blue while typing, a list picker | yes | yes, ⌃Space by default and ⌃⌥W in Classic. Zonu adds a note, a checklist, When and a link to what is in front |
 | `/today`, `/tomorrow`, `/overdue`, `/completed`, `/starred` in search | yes | yes |
 | "Monday at 5pm" also sets a reminder | yes | yes |
 | Copy, paste, print and mail a list or search results | yes | yes |
@@ -77,6 +77,10 @@ Quick Add also says which list a to-do it found is in.
 The window measurements above use Wunderlist’s original names. Zonu has Upcoming in place of Week, Anytime in place of All
 and Logbook in place of Completed. Upcoming includes future starts and deadlines beyond the next week. The default shortcuts
 ⌘1 through ⌘6 open Inbox, Today, Upcoming, Anytime, Someday and Logbook in that order.
+
+Search differs from Wunderlist's on purpose. The box in the title bar opens Quick Search over the page (`core/travel.blood`,
+`view/travel.blood`), as typing anywhere does, and the page changes only when something is chosen. All results, also from
+notes, comments and files, are behind Continue Search. The `/` commands work in both.
 
 Small things still missing: complete, star and delete for picked to-dos in the More menu (the keys and the right-click menu
 have them), "every weekday" as a repeat, and keeping a heading from standing alone at the foot of a printed page.

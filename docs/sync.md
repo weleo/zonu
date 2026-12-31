@@ -647,13 +647,18 @@ The engine keeps a **file of its own** beside it, `zonu-sync.bin`. It holds:
 The engine compares the book with the shadow and turns the differences into changes. That also finds edits made by hand in the
 JSON or by an older Zonu, but those are [sent only after a question](#not-deleting-everything-by-mistake).
 
-Two details of the numbers in `zonu.json`:
+Three details of the numbers in `zonu.json`:
 
 - Subtasks, comments and files can have the same number in two to-dos, because the next one of a repeating to-do copies them. So
   the engine knows them by their to-do, their kind *and* their number.
 - A number means the same to-do only while `created` is the same. Otherwise the engine sees one deleted and one new. That
   is a second line and no proof: two unrelated to-dos can share a number and a minute. What protects against another `zonu.json`
   put in place is the [seal and the person's choice](#not-deleting-everything-by-mistake).
+- Opening a book gives another number to what has one that [belongs to the loose lists](data-format.md). `zonu.store.parse_moved` says
+  which, and the app passes that to `zonu.sync.open`, before the first look and before it saves the book. Only
+  the local numbers in the sync file change, by the journal below. Nothing is sent. Two devices can have different numbers for one
+  to-do as always. If the sync file is missing, or the book was saved without telling the engine, the old numbers are gone.
+  Then the device [joins](#two-macs-that-both-have-to-dos) or asks, as it does for any other file.
 
 ### Two files and a crash
 

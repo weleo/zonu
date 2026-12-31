@@ -443,59 +443,62 @@ pub fn Book.new() -> zonu.Book {
     b
 }
 
-/// The next number for anything but a loose list, always below `LOOSE`. If they are used up, it goes on in the middle of
-/// the widest gap, far from what is in the book and from what undo may still bring back.
+/// The next number for anything but a loose list. Opening the book has left `SPARE` for them below `LOOSE`.
 pub fn Book.fresh_id(mut b: zonu.Book) -> u64 {
-    if b.next_id >= LOOSE {
-        let (from, to) = b.widest_gap(LOOSE)
-        b.next_id = from + (to - from) / 2
-    }
     let id = b.next_id
     b.next_id += 1
     id
 }
 
-/// Repairs a book so every id is unique and every reference lands somewhere. One that was `read` from a file also gets lower
-/// numbers for those from `ORDINARY` on. In an open one they stay, because the window, undo and sync know them.
-pub fn Book.mend(mut b: zonu.Book, read: bool = true) {
-    let end = if read { ORDINARY } else { LOOSE }
+/// Repairs a book read from disk so every id is unique and every reference lands somewhere.
+pub fn Book.mend(mut b: zonu.Book) { let _ = b.repair() }
+
+/// Does the same and says what had a number that belongs to the loose lists. Sync has to know, see `Engine.follow`.
+pub fn Book.repair(mut b: zonu.Book) -> Vec<Moved> {
     b.prefs.scene = zonu.scenes.resolve(b.prefs.scene)
-    let has_inbox = b.list_ix(INBOX) is .Some(_)
+    let has_inbox = false
     let top: u64 = INBOX
-    for l in b.lists { top = above(top, l.id, end) }
-    for f in b.folders { top = above(top, f.id, end) }
-    for t in b.tags { top = above(top, t.id, end) }
-    for h in b.headings { top = above(top, h.id, end) }
-    for t in b.todos { top = above(top, t.top(end), end) }
-    for x in b.trash.todos { top = above(top, x.todo.top(end), end) }
-    for x in b.templates.todos { top = above(top, x.todo.top(end), end) }
-    for x in b.trash.lists { top = above(top, x.it.top(end), end) }
-    for x in b.templates.lists { top = above(top, x.it.top(end), end) }
+    for l in b.lists {
+        if l.id == INBOX { has_inbox = true }
+        if !l.is_home() { top = std.num.max(top, lowered(l.id)) }
+    }
+    for f in b.folders { top = std.num.max(top, lowered(f.id)) }
+    for t in b.tags { top = std.num.max(top, lowered(t.id)) }
+    for h in b.headings { top = std.num.max(top, lowered(h.id)) }
+    for t in b.todos { top = std.num.max(top, t.top()) }
+    for x in b.trash.todos { top = std.num.max(top, x.todo.top()) }
+    for x in b.templates.todos { top = std.num.max(top, x.todo.top()) }
+    for x in b.trash.lists { top = std.num.max(top, x.it.top()) }
+    for x in b.templates.lists { top = std.num.max(top, x.it.top()) }
     if !has_inbox { zonu.put(mut b.lists, 0, zonu.List { id: INBOX, name: "Inbox" }) }
     // A damaged id must reach the loader without overflowing here.
-    b.next_id = if top == std.u64.MAX || b.next_id == std.u64.MAX { std.u64.MAX } else { b.first_free(top + 1, end) }
-    b.mend_ids()
-    if b.next_id == std.u64.MAX { return }
+    if top == std.u64.MAX || b.next_id == std.u64.MAX {
+        b.next_id = std.u64.MAX
+        return []
+    }
+    let r = b.make_room(top)
+    if b.next_id == std.u64.MAX { return [] }
+    let was = if r.high { b.as_made() } else { [] }
+    let moved = b.mend_ids(move r)
     b.mend_loose()
+    if !was.is_empty() { b.keep_made(was) }
     b.settle()
+    moved
 }
 
-/// The higher of two numbers. Those that will be replaced don't count, except for the one that nothing can follow.
-priv fn above(top: u64, id: u64, end: u64) -> u64 { if id < end || id == std.u64.MAX { std.num.max(top, id) } else { top } }
-
 /// The highest number in a to-do.
-priv fn Todo.top(t: zonu.Todo, end: u64) -> u64 {
-    let top = above(0, t.id, end)
-    for s in t.steps { top = above(top, s.id, end) }
-    for c in t.comments { top = above(top, c.id, end) }
-    for f in t.files { top = above(top, f.id, end) }
+priv fn Todo.top(t: zonu.Todo) -> u64 {
+    let top = lowered(t.id)
+    for s in t.steps { top = std.num.max(top, lowered(s.id)) }
+    for c in t.comments { top = std.num.max(top, lowered(c.id)) }
+    for f in t.files { top = std.num.max(top, lowered(f.id)) }
     top
 }
 
-priv fn Whole.top(w: zonu.Whole, end: u64) -> u64 {
-    let top = above(0, w.list.id, end)
-    for h in w.headings { top = above(top, h.id, end) }
-    for t in w.todos { top = above(top, t.top(end), end) }
+priv fn Whole.top(w: zonu.Whole) -> u64 {
+    let top = lowered(w.list.id)
+    for h in w.headings { top = std.num.max(top, lowered(h.id)) }
+    for t in w.todos { top = std.num.max(top, t.top()) }
     top
 }
 
