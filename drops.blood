@@ -1,4 +1,4 @@
-/// Files that are dragged from the Finder onto the window.
+/// Files, links and text that are dragged from other apps onto the window.
 namespace zonu.drops
 
 /// `mac/drop.m`
@@ -10,6 +10,8 @@ pub extern service Zone {
 
 const NOTHING: u32 = 0
 const DROPPED: u32 = 2
+/// Added while there is nothing but files.
+const FILES: u32 = 4
 
 fn inside(b: ui.Rect, x: f32, y: f32) -> bool { zonu.holds(b, x, y) }
 
@@ -20,9 +22,50 @@ fn common(a: ui.Rect, b: ui.Rect) -> ui.Rect {
     ui.Rect { x, y, w: std.f32.min(a.x + a.w, b.x + b.w) - x, h: std.f32.min(a.y + a.h, b.y + b.h) - y }
 }
 
-/// The to-do that files dropped at this point of the window would go to.
-pub fn landing(w: ui.Scene<zonu.Msg>, a: zonu.App, x: f32, y: f32) -> Option<zonu.Landing> {
+/// Where something dropped at this point of the window would go. Files are added to the to-do they are held over. Between two
+/// rows, on the lists and for everything else it is a new to-do.
+pub fn landing(w: ui.Scene<zonu.Msg>, a: zonu.App, x: f32, y: f32, files: bool = true) -> Option<zonu.Landing> {
     if !(a.popup is .None) { return .None }
+    if !a.note.large { if let_in(w, a, x, y) is .Some(l) { return .Some(l) } }
+    if files { if over_card(w, a, x, y) is .Some(l) { return .Some(l) } }
+    let rows = a.rows_id()
+    let view = w.rect_of(rows)?
+    // The panel and the toolbar lie over the page.
+    if !inside(view, x, y) || over_card(w, a, x, y).is_some() { return .None }
+    let tools = ui.key("root").child("frame").child("main").child("tools").child("box")
+    if w.rect_of(tools) is .Some(box) && inside(box, x, y) { return .None }
+    for t in a.book.todos {
+        let .Some(row) = w.rect_of(rows.child("todo").index(t.id)) else { continue }
+        // The gap below belongs to the row.
+        if !inside(ui.Rect { h: row.h + zonu.look.TIGHT, ..row }, x, y) { continue }
+        // A row may be scrolled halfway out of sight.
+        let b = common(row, view)
+        let edge = if files { row.h / 4.0 } else { row.h / 2.0 }
+        let below = y > row.y + row.h - edge
+        if files && (y >= row.y + edge && !below || !a.can_reorder()) { return .Some(zonu.Landing { todo: t.id, panel: false, x: b.x, y: b.y, w: b.w, h: b.h }) }
+        if !a.can_reorder() { break }
+        let at: zonu.dropped.At = .Row { id: t.id, below }
+        if !a.takes_new(at) { return .None }
+        let top = if below { row.y + row.h } else { row.y - zonu.look.TIGHT }
+        return .Some(zonu.Landing { at, panel: false, x: b.x, y: std.num.clamp(top, view.y, view.y + view.h - zonu.look.TIGHT), w: b.w, h: zonu.look.TIGHT })
+    }
+    if a.takes_new(.Page) { .Some(zonu.Landing { panel: false, x: view.x, y: view.y, w: view.w, h: view.h }) } else { .None }
+}
+
+/// The line of the sidebar at this point, if something new can go there.
+priv fn let_in(w: ui.Scene<zonu.Msg>, a: zonu.App, x: f32, y: f32) -> Option<zonu.Landing> {
+    let view = w.rect_of(zonu.sidebar.rows())?
+    if !inside(view, x, y) { return .None }
+    let place = zonu.spots.place_at(w, a, x, y)?
+    let at: zonu.dropped.At = .Place { place }
+    let row = w.rect_of(zonu.spots.row_of(place))?
+    if !a.takes_new(at) { return .None }
+    let b = common(row, view)
+    .Some(zonu.Landing { at, panel: false, x: b.x, y: b.y, w: b.w, h: b.h })
+}
+
+/// The open to-do, where files are added to it.
+priv fn over_card(w: ui.Scene<zonu.Msg>, a: zonu.App, x: f32, y: f32) -> Option<zonu.Landing> {
     if a.open != 0 && w.rect_of(ui.key("root").child("frame").child("detail").child("todo").index(a.open)) is .Some(card) && inside(card, x, y) {
         return .Some(zonu.Landing { todo: a.open, panel: true, x: card.x, y: card.y, w: card.w, h: card.h })
     }
@@ -32,59 +75,45 @@ pub fn landing(w: ui.Scene<zonu.Msg>, a: zonu.App, x: f32, y: f32) -> Option<zon
         let paper = w.rect_of(over.child("paper")) ?? all
         return .Some(zonu.Landing { todo: a.open, panel: true, x: paper.x, y: paper.y, w: paper.w, h: paper.h })
     }
-    let tools = ui.key("root").child("frame").child("main").child("tools").child("box")
-    if w.rect_of(tools) is .Some(box) && inside(box, x, y) { return .None }
-    let rows = a.rows_id()
-    let view = w.rect_of(rows)?
-    if !inside(view, x, y) { return .None }
-    for t in a.book.todos {
-        let .Some(row) = w.rect_of(rows.child("todo").index(t.id)) else { continue }
-        if !inside(row, x, y) { continue }
-        // A row may be scrolled halfway out of sight.
-        let b = common(row, view)
-        return .Some(zonu.Landing { todo: t.id, panel: false, x: b.x, y: b.y, w: b.w, h: b.h })
-    }
     .None
 }
 
-/// The paths in `list`, which ends each with a 0.
-pub fn paths(list: [u8]) -> Vec<str> {
-    let out: Vec<str> = []
-    let from: u64 = 0
-    for i in 0..list.len() {
-        if list[i] != 0 { continue }
-        let path = try std.text.from_utf8_slice(list[from..i])
-        if path is .Ok(p) { out.push(p.clone()) }
-        from = i + 1
-    }
-    out
-}
-
-pub fn find<Win: std.Copy + std.Eq + std.Storable>(mut r: ui.app.Runner<Win, zonu.Msg>, win: Win, a: zonu.App, x: f32, y: f32) -> Option<zonu.Landing> needs { ui.WindowHost } {
+pub fn find<Win: std.Copy + std.Eq + std.Storable>(mut r: ui.app.Runner<Win, zonu.Msg>, win: Win, a: zonu.App, x: f32, y: f32, files: bool = true) -> Option<zonu.Landing> needs { ui.WindowHost } {
     let .Some(slot) = r.find_slot(win) else { return .None }
     let found: Option<zonu.Landing> = .None
     if r.take_slot(slot) is .Some(w) {
         let scale = w.sh.ui_scale()
-        found = landing(w.session.scene, a, x / scale, y / scale)
+        found = landing(w.session.scene, a, x / scale, y / scale, files)
         r.restore_slot(slot, move w)
     }
     found
 }
 
-/// Shows where files would land while they are held over the window, and adds them when they are dropped.
+/// Hands what another app gave to the app itself. Files are taken by their real names, not by those of links to them.
+pub fn bring<Win: std.Copy + std.Eq + std.Storable>(mut r: ui.app.Runner<Win, zonu.Msg>, win: Win, mut a: zonu.App, data: [u8], at: zonu.dropped.At) needs { ui.WindowHost, std.sys.Fs } {
+    let (read, cut) = zonu.dropped.read(data)
+    let things: Vec<zonu.dropped.Thing> = []
+    for x in read { things.push(if x is .File { path } { .File { path: zonu.finder.real(path) } } else { x.clone() }) }
+    let _ = r.send(mut a, win, .Hand { act: .Bring { things: move things, at, cut } }, { mut a, move msg, mut c => a.update(move msg, mut c) })
+}
+
+/// Shows where something would land while it is held over the window, and adds it when it is dropped.
 pub fn turn<Win: std.Copy + std.Eq + std.Storable>(mut r: ui.app.Runner<Win, zonu.Msg>, win: Win, mut a: zonu.App) needs { ui.WindowHost, std.sys.Fs, Zone } {
     let x: f32 = 0.0
     let y: f32 = 0.0
     let state = Zone.state(mut x, mut y)
-    let found = if state == NOTHING { Option<zonu.Landing>.None } else { find(mut r, win, a, x, y) }
+    let found = if state == NOTHING { Option<zonu.Landing>.None } else { find(mut r, win, a, x, y, state & FILES != 0) }
     Zone.welcome(if found is .Some(_) { 1 } else { 0 })
-    if state == DROPPED {
+    if state & DROPPED != 0 {
         let list: Vec<u8> = []
         list = Vec.filled(Zone.take(mut list), 0u8)
         Zone.take(mut list)
         if found is .Some(l) {
-            let all = [zonu.finder.real(p) for p in paths(list)]
-            r.send(mut a, win, .File { act: .Add { todo: l.todo, paths: move all } }, { mut a, move msg, mut c => a.update(move msg, mut c) })
+            if l.todo == 0 { bring(mut r, win, mut a, list, l.at) } else {
+                let all: Vec<str> = []
+                for x in zonu.dropped.read(list).0 { if x is .File { path } { all.push(zonu.finder.real(path)) } }
+                r.send(mut a, win, .File { act: .Add { todo: l.todo, paths: move all } }, { mut a, move msg, mut c => a.update(move msg, mut c) })
+            }
         }
         found = .None
     }
