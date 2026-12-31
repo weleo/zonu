@@ -2,6 +2,7 @@
 // Calls our own process's NSAccessibility methods, never another application's.
 #define require(x) do { if (!(x)) { fprintf(stderr, "Failed at %d: %s\n", __LINE__, #x); _Exit(1); } } while (0)
 
+#include <sys/stat.h>
 #include "access_text_test.m"
 
 static ZonuElement *findControl(id root, NSString *role, NSString *label) {
@@ -127,6 +128,19 @@ static void checkRestoreAlert(ZonuElement *star, ZonuElement *row) {
     require(!star.surface.queue.count && !star.surface.actions.count);
 }
 
+// Calls back with the alert once it is up, then answers it.
+static void answer(NSModalResponse button, void (^seen)(void)) {
+    [NSRunLoop.mainRunLoop performInModes:@[NSModalPanelRunLoopMode] block:^{
+        require(NSApp.modalWindow);
+        if (seen) seen();
+        [NSApp stopModalWithCode:button];
+    }];
+}
+
+static NSData *savedBook(void) {
+    return [NSData dataWithContentsOfFile:[@(getenv("ZONU_HOME")) stringByAppendingPathComponent:@"zonu.json"]];
+}
+
 // Let the main loop consume the previous request and present a new frame between steps.
 static void inspect(void) {
     static int step;
@@ -135,6 +149,8 @@ static void inspect(void) {
     static __weak NSWindow *closed;
     static NSPoint origin;
     static ZonuElement *row, *star, *search;
+    static NSData *saved;
+    static BOOL starred;
     BOOL de = zonu_language() == 1;
     NSString *prefs = de ? @"Einstellungen" : @"Settings";
     NSString *about = de ? @"Info" : @"About";
@@ -271,12 +287,37 @@ static void inspect(void) {
             // Keeping the panel hidden would leave the app polling after Quick Add.
             require(!closed);
             fprintf(stderr, "AppKit accessibility checks passed\n");
-            _Exit(0);
+            // Now nothing can be saved, and something changes.
+            saved = savedBook();
+            require(saved && !chmod(getenv("ZONU_HOME"), 0500));
+            star = findControl(findControl(main, NSAccessibilityListRole, de ? @"Eingang" : @"Inbox"),
+                               NSAccessibilityCheckBoxRole, de ? @"Stern" : @"Star");
+            starred = [star.accessibilityValue boolValue];
+            require([star accessibilityPerformPress]);
+            break;
+        case 14: {
+            __block BOOL asked = NO;
+            answer(NSAlertFirstButtonReturn, ^{ asked = YES; });
+            [NSApp terminate:nil];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ require(asked); });
+            break;
+        }
+        case 15:
+            // Cancel kept the app, the change and the old file. Once saving works, quitting saves without asking.
+            require(!NSApp.modalWindow && main.window.visible);
+            require([star.accessibilityValue boolValue] != starred && [savedBook() isEqual:saved]);
+            require(!chmod(getenv("ZONU_HOME"), 0700));
+            atexit_b(^{
+                require(![savedBook() isEqual:saved]);
+                fprintf(stderr, "Quit checks passed\n");
+            });
+            [NSApp terminate:nil];
+            return;
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ inspect(); });
 }
 
 __attribute__((constructor)) static void runProbe(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ inspect(); });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC), dispatch_get_global_queue(0,0), ^{ require(false); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 14 * NSEC_PER_SEC), dispatch_get_global_queue(0,0), ^{ require(false); });
 }
