@@ -84,6 +84,7 @@ The file can hold these, but Zonu doesn't show most of them yet. In a to-do, lis
 | --- | --- | --- |
 | To-do, list | `when` | When it is to be started: `{"Day":{"day":20800,"evening":false}}`, `"Anytime"` or `"Someday"`. Missing: not decided, which in a project is anytime. `evening` counts on that day only. |
 | To-do, list | `canceled` | `"Yes"`: canceled, and not completed, at the minute in `done_at` |
+| To-do, list | `pending` | `"Yes"` keeps a completed or canceled item waiting for the Logbook even at or before `logged`. Missing by default. Reopening or logging the item clears the mark |
 | To-do, list | `changed` | The minute of the last change by a person |
 | To-do, list, folder | `tags` | The `id`s of its tags |
 | To-do | `heading` | The `id` of its heading, which is in the same list |
@@ -98,10 +99,18 @@ The file can hold these, but Zonu doesn't show most of them yet. In a to-do, lis
 | Book | `trash` | `todos`: each with `at`, the minute it was deleted, and `todo`. `lists`: each with `at`, `list` and its `headings` and `todos` |
 | Book | `templates` | What gives a copy each time a rule says so, and is never done itself. `todos`: each with `next`, the day of the next copy or `null`, `trashed`, the minute it was deleted, and `todo`, whose `repeat` and `rule` count. `lists`: the same with `list`, `headings` and `todos`. A to-do with a `repeat` in `todos` needs none: completing it makes the next one, as in 0.3.0 |
 | Book | `today` | One sequence of to-do and list IDs. Each section of Today, including This Evening, takes its own items in this order |
-| Book | `seen_day`, `logged` | The last day on which Today was looked at. The minute up to which what is finished is in the Logbook |
+| Book | `seen_day`, `logged` | The last day on which Today was looked at. The inclusive local minute through which finishes are logged, except those marked `pending`. `null` means no cutoff |
 | Book | `calendars`, `reminders` | The calendars that are shown, and the list of Reminders that is offered in the Inbox |
-| `prefs` | `log`, `group_today`, `theme`, `text_size`, `week_start`, `next_steps` | When what is finished goes to the Logbook, Today by project, light or dark, steps from the usual size, 0 for Monday to 6 for Sunday, how many to-dos of a project Anytime shows (0: all) |
+| `prefs` | `log` | When to log finishes. `"AtOnce"` (default) means immediately, `"Daily"` through the end of yesterday, and `"ByHand"` on Log Completed |
+| `prefs` | `someday_shut` | Whether the Someday section is folded. Defaults to `false` (open) |
+| `prefs` | `quick_today` | Whether Quick Add starts in Today. Defaults to `false` (Inbox) |
+| `prefs` | `group_today`, `theme`, `text_size`, `week_start`, `next_steps` | Today by project, light or dark, steps from the usual size, 0 for Monday to 6 for Sunday, how many to-dos of a project Anytime shows (0: all) |
 | `prefs` | `badge` | What the number on the Dock icon counts: `"Today"`, `"Due"` for what is overdue, `"TodayAndInbox"` or `"Nothing"` |
+
+Two finishes can share a minute. If Log Completed comes between them, only the second carries `pending`.
+The same mark works if the clock goes back. It stays on the item in Trash and through ID repair. Neither
+logging nor the mark changes `done_at`. With `"AtOnce"` the mark counts for nothing. With the other two, mark every
+finish, not only one at or before `logged`: another device may log later without having seen it.
 
 A `rule` never stands without a `repeat`, which holds the nearest plain rule for 0.3.0:
 
