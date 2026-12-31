@@ -137,6 +137,8 @@ if [ -n "$updates" ]; then
   set_key ZonuUpdateTeam "$team"
   set_key ZonuBuildTime "$built"
 fi
+mkdir -p "$app/Contents/Resources/de.lproj"
+cp "$work/source/mac/InfoPlist-de.strings" "$app/Contents/Resources/de.lproj/InfoPlist.strings"
 codesign "${seal[@]}" "$app"
 codesign --verify --strict "$app"
 if [ -n "$updates" ]; then
