@@ -59,6 +59,9 @@ Zonu was called Ding until 0.1.0. What that version had is in
   tags for everything you selected. Rows show the tags of a to-do. What’s in a tagged list or folder is found by that tag, too.
 - Type `#home` in a title and it becomes the tag “home” when you’re done, no longer part of the title. Older titles stay as
   they are until you edit them. Searching for `#home` finds both, and works together with words and commands such as `/today`.
+- Over the to-dos of a page stand the tags they have. Click one to see only what has it, ⌘-click for several, or No Tag for
+  the rest. ⌃Escape shows everything again.
+- Window → Tags (⌃⌘T) shows all tags as a tree. Rename, move, nest and delete them there; to-dos keep up with every change.
 - After an update Zonu tells you once and links to what is new. Help → What’s New opens it any time.
 - Type “settings” in Quick Search and press Return to open Settings.
 
