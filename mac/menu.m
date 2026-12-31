@@ -3,7 +3,8 @@
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 
-enum { DOCK = 127 };
+// UNDO and REDO are the toolkit's own items. Only whether they can be chosen comes from Zonu.
+enum { REDO = 125, UNDO = 126, DOCK = 127 };
 
 static NSMutableArray<NSNumber *> *chosen;
 static NSMutableArray<NSMenuItem *> *alternatives;
@@ -64,7 +65,18 @@ static void choose(NSInteger number) {
     choose(DOCK);
     choose(item.tag);
 }
+// What has the keyboard does it, as if this weren't in between.
+- (void)undo:(NSMenuItem *)item { [NSApp sendAction:_cmd to:nil from:item]; }
+- (void)redo:(NSMenuItem *)item { [NSApp sendAction:_cmd to:nil from:item]; }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.tag == UNDO || item.tag == REDO) {
+        // A panel of macOS knows by itself. It gets a copy, as it may write what it would undo into the title.
+        id to = [NSApp targetForAction:item.action to:nil from:item];
+        if (to && ![NSStringFromClass([to class]) isEqualToString:@"UiMetalView"])
+            return ![to respondsToSelector:@selector(validateMenuItem:)] || [to validateMenuItem:[item copy]];
+        // macOS swallows the key of a grey item. The window has to hear ⌘Z all the same: it knows what the keyboard is in.
+        return NSApp.currentEvent.type == NSEventTypeKeyDown || bit(can, item.tag);
+    }
     item.state = item.menu != dock && bit(on, item.tag) ? NSControlStateValueOn : NSControlStateValueOff;
     // ⌘⌫ also erases words. The window knows whether a field has the keyboard, so the key stays its own.
     if ([item.keyEquivalent isEqualToString:@"\b"] && NSApp.currentEvent.type == NSEventTypeKeyDown) return NO;
@@ -173,6 +185,10 @@ void zonu_menu(const uint8_t *sheet, size_t length) {
         }
     }
     for (NSMenuItem *top in NSApp.mainMenu.itemArray) for (NSMenuItem *item in top.submenu.itemArray) name(item);
+    NSMenuItem *undo = itemDoing(@"undo:"), *redo = itemDoing(@"redo:");
+    undo.target = redo.target = target;
+    undo.tag = UNDO;
+    redo.tag = REDO;
     // macOS adds "Close All" later, and writes it with ß.
     if (names.count) [NSNotificationCenter.defaultCenter addObserverForName:NSMenuDidAddItemNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
         NSMenu *grown = note.object;
