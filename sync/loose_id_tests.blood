@@ -44,7 +44,7 @@ test "two devices that make a loose list offline have made the same one" {
         all_done(mut s, mut a, mut b)?
         assert homes(a.book) == "A0 nowhere, A$area in Home, B0 nowhere, B$there in Home"
         assert loose_count(a.book) == 2 && loose_count(b.book) == 2
-        assert a.book.loose_id(area) == .Some(zonu.loose_number(area)) && b.book.loose_id(there) == .Some(zonu.loose_number(there))
+        assert a.book.loose_id(area).is_some() && b.book.loose_id(there).is_some()
         // The third one learns of it all at once, and so does one that starts over.
         let c = device("c", zonu.Book.new())?
         c.done(mut s)?
@@ -54,13 +54,12 @@ test "two devices that make a loose list offline have made the same one" {
     }
 }
 
-test "books that each made a loose list with an ordinary number become one, with every to-do once" {
+test "books that each made a loose list under another number become one, with every to-do once" {
     for seed in 0..4u64 { provide { std.sys.MemFs, Pretend(40 + seed) } {
         let s = Server {}
         let made: Vec<Device> = []
         for name in ["a", "b"] {
             let old = zonu.Book.new()
-            // Written before the number followed from the folder.
             for _ in 0..if name == "a" { 2u64 } else { 6u64 } { let _ = old.fresh_id() }
             let id = old.fresh_id()
             old.lists.push(zonu.List { id, name: if seed == 0 { "No Project" } else { "Kein Projekt $name" }, loose: .Some(.Yes) })
@@ -164,4 +163,65 @@ test "a to-do sent to the old loose list while offline finds the new one" {
         let _ = r.observe(mut b, NOW + 1)?
         assert r.state.all[r.state.find(TODO, row) ?? 999].link(PARENT) == .Some(loose_id(folder))
     }
+}
+
+test "a loose list that 0.3.0 made a project of stays the loose one for everybody else, and no to-do is lost" {
+    provide { std.sys.MemFs, Pretend(12) } {
+        let s = Server {}
+        let start = zonu.Book.new()
+        let area = start.add_folder("Home")
+        start.add(zonu.Todo { list: start.loose_list(area, .En), ..todo("Paint") })
+        start.add(zonu.Todo { list: start.loose_list(0, .En), ..todo("Walk") })
+        let a = device("a", move start)?
+        a.done(mut s)?
+        let b = device("b", zonu.Book.new())?
+        b.done(mut s)?
+        let old = a.book.clone()
+        for l in mut old.lists { l.loose = .None }
+        zonu.store.save("a", old, false)?
+        a.restart()?
+        for name in ["Paint", "Walk"] { b.book.todos[b.ix(name)].note = "for $name" }
+        b.book.add(zonu.Todo { list: b.book.loose_id(0) ?? 1, ..todo("Meanwhile") })
+        b.done(mut s)?
+        a.choice = .Send
+        all_done(mut s, mut a, mut b)?
+        assert homes(a.book) == "Meanwhile nowhere, Paint list No Project, Walk list No Project" && loose_count(a.book) == 2
+        for t in a.book.todos { assert t.note == (if t.title == "Meanwhile" { "" } else { "for ${t.title}" }) }
+        // Both go on with the same one.
+        a.book.add(zonu.Todo { list: a.book.loose_list(0, .En), ..todo("Here") })
+        b.book.add(zonu.Todo { list: b.book.loose_list(0, .En), ..todo("There") })
+        all_done(mut s, mut a, mut b)?
+        assert loose_count(a.book) == 2 && a.book.todos.len() == 5
+    }
+}
+
+test "joining keeps two equal to-dos in different areas that have the same name" {
+    for reverse in [false, true] { for first in [false, true] {
+        provide { std.sys.MemFs, Pretend(411) } {
+            let s = Server {}
+            let start = zonu.Book.new()
+            let one = start.add_folder("Work")
+            let project = start.add_list("First")
+            start.place(project, zonu.Slot { folder: one })
+            let local = start.clone()
+            let two = local.add_folder("Work")
+            // The shared project identifies the first Work. Either to-do can be considered first.
+            start.prefs.add_on_top = first
+            local.prefs.add_on_top = first
+            start.add(zonu.Todo { list: start.loose_list(one, .En), ..todo("Buy") })
+            local.add(zonu.Todo { list: local.loose_list(two, .De), ..todo("Buy") })
+            start.add(zonu.Todo { list: project, ..todo("Anchor") })
+            local.add(zonu.Todo { list: project, ..todo("Anchor") })
+            let a = device("a", move start)?
+            let b = device("b", move local)?
+            if reverse { b.done(mut s)? }
+            all_done(mut s, mut a, mut b)?
+            assert a.count("Anchor") == 1 && b.count("Anchor") == 1
+            assert a.count("Buy") == 2 && b.count("Buy") == 2
+            for id in [one, two] {
+                let list = b.book.loose_id(id) ?? 0
+                assert b.book.todos.any({ t => t.title == "Buy" && t.list == list })
+            }
+        }
+    } }
 }
