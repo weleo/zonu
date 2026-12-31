@@ -217,9 +217,12 @@ async function show() {
   add()
 }
 
-// Lets go of the keys on the page.
+// Control, Option and W, as they are on the desk.
+let held = [false, false, false]
+
+// Lets go of the keys on the page, except for those that somebody holds.
 function release() {
-  for (const cap of caps) cap.classList.remove('down')
+  caps.forEach((cap, i) => cap.classList.toggle('down', held[i]))
 }
 
 function take() {
@@ -270,22 +273,21 @@ new IntersectionObserver(([entry]) => {
 
 // The real keys work, too, and go down on the page as they do on the desk.
 function press(event) {
-  if (!near) return
   const down = event.type === 'keydown'
   const w = event.code === 'KeyW'
-  const all = down && w && event.ctrlKey && event.altKey && !event.repeat
-  // Before the keys go down: the first call lets go of those that the page pressed by itself.
-  if (all) {
-    event.preventDefault()
-    call()
-  }
-  caps[0].classList.toggle('down', event.ctrlKey)
-  caps[1].classList.toggle('down', event.altKey)
-  if (w) caps[2].classList.toggle('down', down)
+  held = [event.ctrlKey, event.altKey, w ? down : held[2]]
+  if (!near) return
+  release()
+  if (!down || !w || !event.ctrlKey || !event.altKey || event.repeat) return
+  event.preventDefault()
+  call()
 }
 addEventListener('keydown', press)
 addEventListener('keyup', press)
-addEventListener('blur', release)
+addEventListener('blur', () => {
+  held = [false, false, false]
+  release()
+})
 
 keys.hidden = false
 open()
