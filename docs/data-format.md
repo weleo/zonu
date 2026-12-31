@@ -1,13 +1,14 @@
 # How Zonu keeps your to-dos
 
-Everything is in one JSON file:
+Zonu keeps your to-dos in one JSON file:
 
     ~/Library/Application Support/Zonu/zonu.json
 
 or in the folder named by `ZONU_HOME`. Zonu Nightly has `Zonu Nightly` there, or the folder named by `ZONU_NIGHTLY_HOME`, with a file `.zonu-nightly`
-that says whose it is: neither of the two opens the other's to-dos. A copy of `zonu.json` keeps all to-dos and settings, but **not the files attached to them**: Zonu remembers
+that says whose it is: neither of the two opens the other's to-dos. A copy of `zonu.json` keeps all to-dos and book settings, but **not the files attached to them**: Zonu remembers
 only where those are. Back them up separately. Quit Zonu (⌘Q) before you put another `zonu.json` in its place.
-The file isn't encrypted. Settings lead to it: the button there shows it in the Finder.
+The [link switch and authorization token](url-scheme.md) stay in a separate private file, `.zonu-links`, outside book backups.
+Neither file is encrypted. The button in Settings shows `zonu.json` in the Finder.
 
 ## Version 1
 

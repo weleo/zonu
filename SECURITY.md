@@ -34,6 +34,8 @@ This may help to judge what matters:
 - It keeps your to-dos in a file that is not encrypted, `~/Library/Application Support/Zonu/zonu.json`
   (Zonu Nightly: `Zonu Nightly/zonu.json` beside it). Any program that runs
   as you can read it. That is known and not a vulnerability of its own.
-- Input that Zonu didn't write: that file, pasted text, dropped files, pictures of which it makes previews, and links in notes
-  and comments.
+- Input that Zonu didn't write: that file, pasted text, dropped files, pictures of which it makes previews, links in notes
+  and comments, and `zonu:///` links from other apps and websites.
+- `zonu:///` links are off until you allow them. After that any of them can show a list or to-do or start a search. Adding and
+  changing needs the token in `.zonu-links`, a file only you can read. It isn't encrypted either. See [Zonu links](docs/url-scheme.md).
 - The 0.2.0 disk image is not notarised, so macOS can't check who made it. Compare the checksum on the website.

@@ -1,0 +1,94 @@
+/// The JSON command has its own wire format. Feed its operations into the same
+/// field validation as individual commands, without ever decoding a saved Book.
+namespace zonu.command
+
+pub fn batch(data: str) -> Option<Vec<Input>> {
+    if data.len() > 262_144 { return .None }
+    // The deepest object is a checklist item's attributes inside a project's to-do.
+    let doc = (try std.json.Doc.parse_with(data, std.json.ParseOptions { max_depth: 9, surrogates: .Reject })).ok()?
+    let root = doc.root()
+    if !root.is_array() || root.len() == 0 || root.len() > 250 { return .None }
+    let left = 250u64
+    let items: Vec<Input> = []
+    let it = root.elems()
+    while it.next(root) is .Some(row) { items.push(operation(row, false, mut left)?) }
+    .Some(move items)
+}
+
+/// Check every member before using get(), which otherwise takes the last of two equal keys.
+fn members(n: std.json.DocNode, allowed: [str]) -> bool {
+    if !n.is_object() || n.len() > allowed.len() { return false }
+    let seen = Set.new<str>()
+    let fields = n.fields()
+    while fields.next(n) is .Some(field) {
+        let key = field.key_str()
+        if allowed.find_index({ k => k == key }).is_none() || !seen.insert(move key) { return false }
+    }
+    true
+}
+
+fn identifier(n: std.json.DocNode) -> Option<str> {
+    if n.as_u64() is .Some(id) { return .Some("$id") }
+    n.as_str()
+}
+
+fn operation(row: std.json.DocNode, child: bool, mut left: u64) -> Option<Input> {
+    if left == 0 || !members(row, ["type", "attributes", "operation", "id"]) { return .None }
+    left -= 1
+    let kind = row.get("type")?.as_str()?
+    let action = if row.get("operation") is .Some(op) { op.as_str()? } else { "create" }
+    if action != "create" && action != "update" { return .None }
+    let update = action == "update"
+    if child && (update || kind != "to-do") { return .None }
+    let name = match kind {
+        "to-do" => if update { "update" } else { "add" }
+        "project" => if update { "update-project" } else { "add-project" }
+        _ => return .None
+    }
+    let input = Input { name }
+    if update { input.fields.insert("id", identifier(row.get("id")?)?) }
+    else if row.get("id").is_some() { return .None }
+
+    let attrs = row.get("attributes")?
+    if !attrs.is_object() { return .None }
+    let seen = Set.new<str>()
+    let fields = attrs.fields()
+    while fields.next(attrs) is .Some(field) {
+        let key = field.key_str()
+        let value = field.value
+        if !seen.insert(key.clone()) { return .None }
+        if child && (key == "list" || key == "list-id") { return .None }
+        // Add When's string, tag arrays and heading objects here alongside
+        // their command fields once those values can be stored in the book.
+        match key {
+            "items" => {
+                if kind != "project" || update || !value.is_array() || value.len() > left { return .None }
+                let children = value.elems()
+                while children.next(value) is .Some(item) { input.children.push(operation(item, true, mut left)?) }
+            }
+            "checklist-items" | "prepend-checklist-items" | "append-checklist-items" =>
+                input.checklist.insert(key, steps(value)?)
+            "completed" | "starred" | "duplicate" => input.fields.insert(key, if value.as_bool()? { "true" } else { "false" })
+            "area-id" | "list-id" => input.fields.insert(key, identifier(value)?)
+            "title" | "notes" | "prepend-notes" | "append-notes" | "deadline" | "creation-date" | "completion-date" | "list" | "area" =>
+                input.fields.insert(key, value.as_str()?)
+            _ => return .None
+        }
+    }
+    .Some(move input)
+}
+
+fn steps(array: std.json.DocNode) -> Option<Vec<zonu.Step>> {
+    if !array.is_array() || array.len() > 100 { return .None }
+    let out: Vec<zonu.Step> = []
+    let it = array.elems()
+    while it.next(array) is .Some(row) {
+        if !members(row, ["type", "attributes"]) || row.get("type")?.as_str()? != "checklist-item" { return .None }
+        let attrs = row.get("attributes")?
+        if !members(attrs, ["title", "completed"]) { return .None }
+        let title = attrs.get("title")?.as_str()?
+        let done = if attrs.get("completed") is .Some(value) { value.as_bool()? } else { false }
+        out.push(zonu.Step { id: 0, title: title.trim().clone(), done })
+    }
+    .Some(move out)
+}
