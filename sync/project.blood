@@ -373,6 +373,23 @@ fn Replica.recall(mut r: Replica, plan: Replica, b: zonu.Book) {
     r.clock = std.num.max(r.clock, plan.clock)
     if r.node == plan.node { r.issued = std.num.max(r.issued, plan.issued) }
     for f in b.folders { r.graft(plan, plan.knows(FOLDER, f.id, 0, f.name), f.name, .None) }
+    for t in b.tags { r.graft(plan, plan.knows(TAG_KIND, t.id, 0, t.name), t.name, .None) }
+    for k in 0..plan.state.all.len() {
+        let e = plan.state.all[k]
+        if e.kind == BOOK || e.kind == LIST && e.id == INBOX || e.kind >= TAGGING && e.kind <= CALENDAR {
+            r.graft(plan, .Some(k), "", .None)
+        }
+    }
+    r.recall_items(plan, b)
+    if has_collections(b) {
+        let away = zonu.Book { trash: b.trash.clone(), templates: b.templates.clone() }
+        unpack(mut away)
+        r.recall_items(plan, away)
+    }
+}
+
+priv fn Replica.recall_items(mut r: Replica, plan: Replica, b: zonu.Book) {
+    for h in b.headings { r.graft(plan, plan.knows(HEADING, h.id, 0, h.title), h.title, .None) }
     for l in b.lists { r.graft(plan, plan.knows(LIST, l.id, 0, l.name), l.name, .None) }
     for t in b.todos {
         let .Some(i) = plan.knows(TODO, t.id, t.created, t.title) else { continue }
@@ -389,15 +406,16 @@ fn Replica.recall(mut r: Replica, plan: Replica, b: zonu.Book) {
 /// `plan` is used up.
 fn Replica.excuse(mut r: Replica, mut plan: Replica, b: zonu.Book, now_ms: u64) needs { Vault } fails { NoVault, NoClock } {
     let book = b.clone()
-    let rows = Map.with_capacity<u64, u64>(b.todos.len())
-    for k in 0..b.todos.len() { rows.insert(b.todos[k].id, k) }
     let own = if plan.observe(mut book, now_ms)? { Option.Some(plan.last()) } else { Option<zonu.sync.Stamp>.None }
+    unpack(mut book)
+    let rows = Map.with_capacity<u64, u64>(book.todos.len())
+    for k in 0..book.todos.len() { rows.insert(book.todos[k].id, k) }
     for e in plan.state.all {
         let .Some(i) = r.state.find(e.kind, e.id) else { continue }
         if !r.state.all[i].shown { continue }
         if !e.shown {
             let k = e.slot(ALIVE)
-            if e.has(ALIVE) && own != .Some(e.regs[k].stamp) && !r.is_in(i, b, rows) {
+            if e.has(ALIVE) && own != .Some(e.regs[k].stamp) && !r.is_in(i, book, rows) {
                 r.state.all[i].keep_own(e.regs[k])
                 r.state.all[i].shown = false
                 r.state.all[i].fresh = true
@@ -460,6 +478,9 @@ priv fn Replica.is_in(r: Replica, i: u64, b: zonu.Book, rows: Map<u64, u64>) -> 
         FOLDER => b.folder_ix(e.local) is .Some(_)
         LIST => b.list_ix(e.local) is .Some(_)
         TODO => rows.contains(e.local)
+        TAG_KIND => b.tags.any({ t => t.id == e.local })
+        HEADING => b.headings.any({ h => h.id == e.local })
+        BOOK => true
         _ => {
             if e.owner == 0 { return false }
             let .Some(k) = rows.lookup(r.state.all[e.owner - 1].local) else { return false }
@@ -481,7 +502,8 @@ priv fn Replica.graft(mut r: Replica, plan: Replica, there: Option<u64>, name: s
     }
     let i = r.state.claim(e.kind, e.id)
     if r.state.all[i].shown { return }
-    if owner == 0 {
+    let has_number = numbered(e.kind) && e.id != INBOX
+    if owner == 0 && has_number {
         // A number belongs to one thing. Something deleted may still have this one.
         if r.locals.lookup(e.local) is .Some(other) && other != i {
             if r.state.all[other].shown { return }
@@ -500,7 +522,7 @@ priv fn Replica.graft(mut r: Replica, plan: Replica, there: Option<u64>, name: s
     r.state.all[i].shown = true
     r.state.all[i].fresh = false
     r.state.all[i].unsent = r.state.all[i].regs.any({ g => g.sent is .Pending })
-    if owner != 0 { r.state.all[owner - 1].kids.push(i) } else { r.locals.insert(e.local, i) }
+    if owner != 0 { r.state.all[owner - 1].kids.push(i) } else if has_number { r.locals.insert(e.local, i) }
 }
 
 /// Forgets which number is what, as if this device were new. The book and what sync knows are joined again by

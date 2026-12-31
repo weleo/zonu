@@ -1,0 +1,219 @@
+namespace zonu.sync
+
+test "every new saved field reaches a different set of local numbers" {
+    provide { std.sys.MemFs, Pretend(876) } {
+        let s = Server {}
+        let book = zonu.keep_tests.full()
+        book.calendars = ["one", "two", "one"]
+        book.seen_day = .Some(21_000)
+        book.prefs.log = .ByHand
+        book.prefs.group_today = false
+        book.prefs.badge = .TodayAndInbox
+        book.prefs.text_size = -1
+        book.prefs.week_start = .Some(0)
+        book.prefs.next_steps = 4
+        book.more = .Some(zonu.keep.More { text: ",\"later\":1" })
+        book.todos[0].steps[0].more = .Some(zonu.keep.More { text: ",\"kid\":1" })
+        let a = device("a", book.clone())?
+        a.done(mut s)?
+        let head = s.head
+        let empty = zonu.Book.new()
+        empty.next_id = 500
+        let b = device("b", move empty)?
+        b.done(mut s)?
+        assert is_sound(b.book)
+        assert b.book.todos.len() == 3 && b.book.tags.len() == 2 && b.book.templates.todos.len() == 1
+        assert b.book.templates.todos[0].todo.rule == book.templates.todos[0].todo.rule
+        assert b.book.todos[0].template == .Some(b.book.templates.todos[0].todo.id)
+        assert b.book.todos[0].heading == .Some(b.book.headings[0].id)
+        assert b.book.todos[0].tags == [b.book.tags[1].id]
+        assert b.book.more == book.more && b.book.todos[0].steps[0].more == book.todos[0].steps[0].more
+        assert b.book.prefs.theme is .Dark && b.book.prefs.week_start == .Some(0) && b.book.prefs.log is .ByHand
+        assert b.book.trash.lists.len() == 1 && b.book.trash.lists[0].it.todos.len() == 1
+        assert b.book.trash.lists[0].it.todos[0].heading == .Some(b.book.trash.lists[0].it.headings[0].id)
+        assert b.book.today == [b.book.todos[b.ix("One day")].id, b.book.lists[1].id, b.book.todos[b.ix("Hallway")].id]
+        assert comparable(book) == comparable(b.book)
+        let copy = device("copy", b.book.clone())?
+        copy.done(mut s)?
+        assert comparable(book) == comparable(copy.book) && s.head == head
+        b.restart()?
+        b.done(mut s)?
+        a.done(mut s)?
+        assert s.head == head && book == a.book
+    }
+}
+
+fn comparable(b: zonu.Book) -> zonu.Book {
+    let c = b.clone()
+    let _ = renumber(mut c)
+    c
+}
+
+test "trash follows the same to-do through offline edits, restore, purge and a stale edit" {
+    provide { std.sys.MemFs, Pretend(512) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 1)?
+        let .Some(t) = zonu.pull(mut a.book.todos, 0) else { assert false; return }
+        a.book.trash.todos.push(zonu.TrashedTodo { at: 51, todo: move t })
+        b.book.todos[0].when = .Some(.Someday)
+        a.done(mut s)?
+        b.done(mut s)?
+        a.done(mut s)?
+        assert a.book.todos.is_empty() && b.book.trash.todos[0].todo.when == .Some(.Someday)
+        let .Some(x) = zonu.pull(mut b.book.trash.todos, 0) else { assert false; return }
+        b.book.todos.push(move x.todo)
+        a.book.trash.todos[0].todo.note = "keep"
+        b.done(mut s)?
+        a.done(mut s)?
+        b.done(mut s)?
+        assert b.book.todos[0].note == "keep" && a.book.trash.todos.is_empty()
+        a.book.todos = []
+        a.done(mut s)?
+        b.book.todos[0].when = .Some(.Anytime)
+        b.done(mut s)?
+        assert b.book.todos.is_empty() && b.book.trash.todos.is_empty()
+    }
+}
+
+test "independent offline edits to the same project, rule, tags and children survive" {
+    provide { std.sys.MemFs, Pretend(9876) } {
+        let s = Server {}
+        let a = device("a", zonu.keep_tests.full())?
+        let b = device("b", zonu.Book.new())?
+        a.done(mut s)?
+        b.done(mut s)?
+        let i = a.ix("Hallway")
+        let j = b.ix("Hallway")
+        a.book.todos[i].tags = []
+        b.book.todos[j].tags.push(b.book.tags[0].id)
+        a.book.lists[1].due = .None
+        b.book.lists[1].note = "new note"
+        a.book.todos[i].steps[0].more = .Some(zonu.keep.More { text: ",\"x\":1,\"x\":2" })
+        b.book.todos[j].steps[0].title = "Tape twice"
+        if a.book.todos[i].rule is .Some(x) { a.book.todos[i].rule = .Some(zonu.Rule { paused: false, ..x.clone() }) }
+        if b.book.todos[j].rule is .Some(x) { b.book.todos[j].rule = .Some(zonu.Rule { ends: .Never, ..x.clone() }) }
+        a.book.trash.lists[0].it.todos[0].title = "kept"
+        b.book.trash.lists[0].it.todos[0].changed = .Some(42)
+        a.book.templates.todos[0].next = .None
+        b.book.templates.todos[0].trashed = .Some(33)
+        a.book.today.push(a.book.todos[a.ix("Somewhen")].id)
+        b.book.today.push(b.book.lists[2].id)
+        a.done(mut s)?
+        b.done(mut s)?
+        a.done(mut s)?
+        b.done(mut s)?
+        assert comparable(a.book) == comparable(b.book)
+        let t = a.book.todos[a.ix("Hallway")]
+        assert t.tags == [a.book.tags[0].id]
+        assert t.rule is .Some(x) && !x.paused && x.ends is .Never
+        assert t.steps[0].title == "Tape twice" && t.steps[0].more is .Some(m) && m.text == ",\"x\":1,\"x\":2"
+        assert a.book.lists[1].due is .None && a.book.lists[1].note == "new note"
+        assert a.book.trash.lists[0].it.todos[0].title == "kept" && a.book.trash.lists[0].it.todos[0].changed == .Some(42)
+        assert a.book.templates.todos[0].next is .None && a.book.templates.todos[0].trashed == .Some(33)
+        assert a.book.today.len() == 5
+    }
+}
+
+/// Mix edits to every part of a full book with the usual moves, crashes,
+/// restarts, lost responses, snapshots and joins of the replica test.
+fn Device.edit(mut d: Device, mut l: Luck, mut undo: Option<zonu.Book>, full: bool) {
+    if !full || l.to(4) == 0 || d.book.todos.is_empty() {
+        d.act(mut l, mut undo)
+        if full { d.book.mend() }
+        return
+    }
+    let b = d.book.clone()
+    let i = l.to(b.todos.len())
+    let k = l.to(b.lists.len())
+    let at = d.minute()
+    let day = at / 1440
+    let name = "x${l.to(50)}"
+    let when: Option<zonu.When> = match l.to(4) {
+        0 => .None, 1 => .Some(.Anytime), 2 => .Some(.Someday), _ => .Some(.Day { day, evening: l.to(2) == 0 })
+    }
+    let rule = zonu.Rule { on: [.Weekday { day: l.to(7).to_u8() }], paused: l.to(2) == 0, from: .Completion, ends: .On { day }, moved: .Some(day), sets: .Start }
+    match l.to(30) {
+        0 => b.todos[i].when = when
+        1 => b.todos[i].set_state(.Canceled { at })
+        2 => { b.todos[i].changed = .Some(at); b.todos[i].fresh = .Some(.Yes) }
+        3 => { b.todos[i].repeat = .Some(zonu.Repeat { every: .Week }); b.todos[i].rule = .Some(move rule) }
+        4 => if !b.tags.is_empty() { b.todos[i].tags.push(b.tags[l.to(b.tags.len())].id) }
+        5 => {
+            let id = b.fresh_id()
+            b.headings.push(zonu.Heading { id, title: name, list: b.todos[i].list })
+            b.todos[i].heading = .Some(id)
+        }
+        6 => if !b.headings.is_empty() { b.headings[l.to(b.headings.len())].archived = .Some(at) }
+        7 => if !b.tags.is_empty() { b.tags[l.to(b.tags.len())].parent = .Some(b.tags[l.to(b.tags.len())].id) }
+        8 => { let id = b.fresh_id(); b.tags.push(zonu.Tag { id, name, key: "x" }); b.lists[k].tags.push(id) }
+        9 => if !b.tags.is_empty() { let _ = zonu.pull(mut b.tags, l.to(b.tags.len())) }
+        10 => if zonu.pull(mut b.todos, i) is .Some(t) { b.trash.todos.push(zonu.TrashedTodo { at, todo: t.clone() }) }
+        11 => if zonu.pull(mut b.trash.todos, 0) is .Some(x) { b.todos.push(x.todo.clone()) }
+        12 => if !b.trash.lists.is_empty() { b.trash.lists[0].it.list.note = name }
+        13 => if !b.templates.todos.is_empty() { b.templates.todos[0].next = .Some(day); b.todos[i].template = .Some(b.templates.todos[0].todo.id) }
+        14 => if !b.templates.lists.is_empty() { b.templates.lists[0].trashed = .Some(at); b.lists[k].template = .Some(b.templates.lists[0].it.list.id) }
+        15 => { b.lists[k].note = name; b.lists[k].when = when; b.lists[k].changed = .Some(at) }
+        16 => { b.lists[k].set_state(.Canceled { at }); b.lists[k].created = .Some(at) }
+        17 => { b.lists[k].repeat = .Some(zonu.Repeat { every: .Year }); b.lists[k].rule = .Some(move rule) }
+        18 => { b.lists[k].due = .Some(day); b.lists[k].remind = .Some(at); b.lists[k].reminded = .Some(.Yes) }
+        19 => { b.prefs.log = .Daily; b.prefs.group_today = !b.prefs.group_today; b.prefs.badge = .Nothing }
+        20 => { b.prefs.week_start = .Some(l.to(7).to_u8()); b.prefs.text_size = l.to(4).to_i64(); b.prefs.next_steps = l.to(6); b.prefs.theme = .Light }
+        21 => { b.seen_day = .Some(day); b.logged = .Some(at) }
+        22 => { b.reminders = .Some(name.clone()); if !b.calendars.contains(name) { b.calendars.push(name) } }
+        23 => { let _ = zonu.pull(mut b.today, 0) }
+        24 => { b.today.push(b.lists[k].id); b.today.push(b.todos[i].id) }
+        25 => { let id = b.fresh_id(); b.todos[i].steps.push(zonu.Step { id, title: name, done: true, canceled: .Some(.Yes) }) }
+        26 => if !b.folders.is_empty() && !b.tags.is_empty() { b.folders[0].tags.push(b.tags[0].id) }
+        27 => { let _ = zonu.pull(mut b.headings, 0) }
+        28 => if k != 0 { b.lists[k].loose = .Some(.Yes) }
+        _ => b.todos[i].more = .Some(zonu.keep.More { text: ",\"later\":$at" })
+    }
+    b.mend()
+    d.book = move b
+}
+
+test "offline edits to all saved fields converge" (seed: u64) {
+    provide { std.sys.Host } {
+        for n in 0..3u64 { provide { std.sys.MemFs, Pretend(seed * 1000 + n) } { story(seed * 1000 + n, 100, true)? } }
+    }
+}
+
+test "a second offline completion cannot uncancel the next occurrence" {
+    provide { std.sys.MemFs, Pretend(23) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 1)?
+        a.book.set_repeat(a.book.todos[0].id, .Some(zonu.Repeat { every: .Day }), 20_000)
+        a.done(mut s)?
+        b.done(mut s)?
+        a.finish("0")
+        a.done(mut s)?
+        let k = a.book.todos.find_index({ t => !t.is_done() }) ?? 99
+        a.book.todos[k].set_state(.Canceled { at: 66 })
+        a.done(mut s)?
+        b.now += 900_000
+        b.finish("0")
+        b.done(mut s)?
+        assert b.book.todos.len() == 2 && b.book.todos.any({ t => t.canceled is .Some(_) && t.done_at == .Some(66) })
+    }
+}
+
+test "a journal followed by an outside edit keeps new tags and trashed projects exactly once" {
+    provide { std.sys.MemFs, Pretend(923) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 1)?
+        let full = zonu.keep_tests.full()
+        a.book.next_id = full.next_id
+        a.book.tags = full.tags.clone()
+        a.book.trash = full.trash.clone()
+        a.book.mend()
+        a.done(mut s)?
+        let _ = b.stumble(mut s, 2, 0)?
+        b.outside({ mut x => x.todos[0].title = "ours" })?
+        b.restart()?
+        b.choice = .Send
+        b.done(mut s)?
+        a.done(mut s)?
+        assert a.has("ours") && a.book.tags.len() == 2 && a.book.trash.lists.len() == 1 && a.book.trash.todos.len() == 1
+        assert comparable(a.book) == comparable(b.book)
+    }
+}
