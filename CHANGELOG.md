@@ -21,6 +21,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Share to-dos with other apps through the Mac’s share menu: right-click them, or choose File → Share….
 - Control-click Zonu in the Dock for Quick Add, a new to-do, and Today, Inbox and Upcoming.
 - Choose what the number on the Dock icon counts in Settings → Notifications: Today, overdue, Today and Inbox, or nothing.
+- AppleScript can create, schedule, complete and restore to-dos and projects, organise folders and tags, and show items.
 - Copy Link, in the Edit menu and in the menu of a to-do or list, gives you a link that opens it again from a note or
   another app.
 - Other apps can search, add and change to-dos through `zonu:///` links once you turn that on in Settings → Links.
@@ -34,6 +35,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
 ### Changed
 
 - A click on a link in a note opens it. To place the text cursor in a link, hold Option while you click, or use the arrow keys.
+- A calmer, warmer look: paper-like greys instead of cold ones, rounder cards, and purple for what you chose and what Zonu
+  understood, such as dates, tags and links. Buttons and switches keep the accent colour of your Mac.
 
 ## [0.3.0] - 2026-12-31
 
