@@ -60,7 +60,8 @@ only in the web client of 2015, whose sizes match the Mac wherever both are know
 | `/today`, `/tomorrow`, `/overdue`, `/completed`, `/starred` in search | yes | yes |
 | "Monday at 5pm" also sets a reminder | yes | yes |
 | Copy, paste, print and mail a list or search results | yes | yes |
-| Menus File, Edit, Window, Help (Zonu adds View and To-Do); number on the Dock icon | yes | yes |
+| Menus File, Edit, Window, Help (Zonu adds View and To-Do); number on the Dock icon | yes | yes, and Settings say what it counts |
+| Reminders while the app is closed, with buttons in the notification; Services and share menus; Dock menu | partly | yes |
 | Changeable shortcuts | yes | yes, in Settings → Shortcuts |
 | Mini window and keeping date words in the title | yes | not yet |
 | Sharing, assigning, publishing, chat between people, sync | yes | no: needs accounts and a server |
