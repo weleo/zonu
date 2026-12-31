@@ -6,8 +6,8 @@ import { Redis } from '../server/redis.mjs'
 
 const unavailable = () => new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store' } })
 
-// One instance serves many requests. Neither a database connection nor the
-// subscription survives by correctness requirement. Only reuse when warm.
+// One instance serves many requests. Only the Redis subscription
+// is held open, and only while this instance has listeners.
 export function hosted(env, fetch = globalThis.fetch, options = {}) {
   const { DATABASE_URL, UPSTASH_REDIS_REST_URL: url, UPSTASH_REDIS_REST_TOKEN: token,
     ZONU_CLOSE_SIGNUPS: closed = '0' } = env

@@ -123,10 +123,11 @@ export function local(store, now = Date.now) {
     execute(name, op, limits, create) {
       const stored = store.load(name)
       if (stored?.deleted) fail(410)
+      if (!stored && !create && ((op.type === 'sync' && op.since === 0n && op.records.length) ||
+          (op.type === 'stage' && op.index === 0))) return { status: 428 }
       const book = expire(stored ?? fresh(), now())
       if (stored && book !== stored) store.save(name, book)
       const save = next => {
-        if (!stored && !create) fail(428)
         if (next.epoch === api.NONE) next.epoch = id()
         store.save(name, next)
       }

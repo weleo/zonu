@@ -18,6 +18,7 @@ export function localEvents() {
 
 export async function events(bus, name, ip, since, readHead, signal, limits) {
   const { heartbeat, duration, streams } = limits
+  const started = performance.now()
   let release, unsubscribe, timer, end, controller, stopped = false
   let latest = since, sent = since
   function send() {
@@ -63,7 +64,7 @@ export async function events(bus, name, ip, since, readHead, signal, limits) {
         timer = setInterval(() => {
           if (c.desiredSize > 0) c.enqueue(utf8(': ping\n\n'))
         }, heartbeat)
-        if (duration) end = setTimeout(close, duration)
+        if (duration) end = setTimeout(close, duration - (performance.now() - started))
         send()
         if (c.desiredSize > 0) c.enqueue(utf8(': open\n\n'))
       },
