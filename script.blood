@@ -1,0 +1,67 @@
+/// One suspended Apple event per main-loop turn. Reads and writes see the
+/// same book as the editor, including unsent changes. Never re-enter the UI.
+namespace zonu.script
+
+pub extern service Script {
+    fn begin() = "zonu_script_begin"
+    fn take(mut out: [u8]) -> u64 = "zonu_script_take"
+    fn reply(bytes: [u8], error: i32) = "zonu_script_reply"
+}
+
+struct Reply { text: str, error: i32 = 0, changed: bool = false }
+
+fn run(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, home: zonu.store.Home, mut budget: zonu.link.Budget, text: str, ready: bool) -> Reply
+needs { ui.WindowHost, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let l = a.lang
+    if !ready || a.dirty { return Reply { error: -10000, text: l.script_busy() } }
+    let .Ok(q) = try std.json.decode<zonu.command.Request>(text) else { return Reply { error: -1700, text: l.script_invalid() } }
+    let verb = q.verb.clone()
+    let trash = verb == "delete" && q.property.is_empty() && !q.path.is_empty() && q.path[q.path.len() - 1].kind != "tag"
+    let (today, minute) = zonu.host.clock()
+    a.today = today
+    a.minute = minute
+    let .Some(response) = zonu.command.script(a, move q) else {
+        return Reply { error: if verb == "get" { -1728 } else { -10000 }, text: if trash { l.script_trash() } else { l.script_invalid() } }
+    }
+    let zonu.command.Response { answer, applied } = move response
+    let zonu.command.Applied { book, result } = move applied
+    if zonu.link.busy(a, result) { return Reply { error: -10000, text: l.script_busy() } }
+    let time = r.now_ns()
+    if move book is .Some(next) {
+        if !budget.allows(time, result.count) { return Reply { error: -10000, text: l.script_limit() } }
+        if (try home.save(next, false)).is_err() { return Reply { error: -10000, text: l.script_save() } }
+        budget.record(time, result.count)
+        zonu.link.install(mut a, move next, result.ids)
+    }
+    if verb == "show" && result.destination is .Todo { id } {
+        if a.book.todo_ix(id) is .Some(i) {
+            a.window = true
+            a.want_front = true
+            a.go(.List { id: a.book.todos[i].list })
+            a.show_done = a.book.todos[i].is_done()
+            a.pick(id, .One)
+            a.reveal_row = id
+        }
+    } else {
+        zonu.link.show(mut r, mut a, result.destination)
+        if verb == "edit" && result.destination is .Page { place: .List { id } } {
+            let _ = r.send(mut a, .Main, .EditList { id }, { mut a, move msg, mut c => a.update(move msg, mut c) })
+        }
+    }
+    if result.count > 0 || !(result.destination is .Stay) { r.invalidate(.Main) }
+    Reply { text: std.json.encode(answer), changed: result.count > 0 }
+}
+
+pub fn turn(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, home: zonu.store.Home, mut budget: zonu.link.Budget, ready: bool) -> bool
+needs { Script, ui.WindowHost, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let bytes: Vec<u8> = []
+    let n = Script.take(mut bytes)
+    if n == 0 { return false }
+    r.wake_now()
+    if n > 262_144 { Script.reply(std.bytes.of_str(a.lang.script_invalid()), -1700); return false }
+    bytes = Vec.filled(n, 0u8)
+    if Script.take(mut bytes) != n { Script.reply(std.bytes.of_str(a.lang.script_invalid()), -1700); return false }
+    let result = run(mut r, mut a, home, mut budget, std.text.from_utf8_slice(bytes) ?? "", ready)
+    Script.reply(std.bytes.of_str(result.text), result.error)
+    result.changed
+}
