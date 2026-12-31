@@ -11,6 +11,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-31
+
 ### Added
 
 - Three new wallpapers, Linen, Graphite and Dusk.
@@ -33,6 +35,11 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 - Alpine dawn, Pine mist, Night lake and Dunes have more detail. The picture stays centred on its subject as you resize the window.
 - Switching to another wallpaper is much faster.
+- Zonu is easier on the battery. After you close Quick Add, it rests until there is something to do, instead of waking up
+  many times a second.
+- Printing long lists is much faster, and so is completing, moving or undoing thousands of to-dos at once.
+- Typing and searching take less work when you have a lot of to-dos.
+- Zonu needs less memory, above all with many to-dos and after you close the settings.
 
 ### Removed
 
@@ -41,13 +48,25 @@ Zonu was called Ding until 0.1.0. What that version had is in
 ### Fixed
 
 - A reminder in another year shows its time again. The line was too long and lost its end.
-- Monthly repeats return to their usual day after a shorter month.
+- Unticking a completed repeating to-do no longer removes the next one if you have changed that in the meantime. ⌘Z right
+  after it takes the unticking back.
+- Monthly repeats return to their usual day after a shorter month. One on the 31st could get stuck on the 28th after
+  February.
+- “Choir every week next Tuesday at 7pm”, typed on a Tuesday, starts a week later and no longer the same day.
+- Pasted reminders such as “Oven in 2 hours” now account for clock changes just like typed reminders.
+- A reminder you move to today late in the evening stays on today. It could end up at midnight or early the next morning.
+- After you switch lists or change the search, ⇧-click starts afresh. It could select to-dos you didn’t mean.
 - Copying and pasting a list keeps titles like “Report (due 3 Jan)” intact.
 - Long messages at the bottom of the window go on over more lines instead of being cut off, also in a narrow window.
 - “Call Mum - tomorrow” no longer colours the dash in Quick Add, only the date.
 - “Zahnarzt um 5 am nächsten Dienstag” means the afternoon, and “Zahnarzt Dienstag 9.00 Uhr” keeps its Tuesday.
 - Long lists with headings, such as Completed, scroll smoothly down to the last to-do.
-- If your to-dos can’t be saved, Zonu tells you right away and asks before quitting would lose them.
+- If your to-dos can’t be saved, Zonu tells you and asks before quitting would lose them:
+  “If you quit now, your latest changes will be lost.” The warning could be missing, and quitting didn’t ask.
+- After a failed save, Zonu tries again within a few seconds, even if you do nothing in the meantime.
+- A damaged to-do file that uses the same internal number twice opens safely and keeps every to-do.
+- Undoing the deletion of a list puts it back where it was, even if you have added another one meanwhile.
+- A star set for a new to-do no longer comes along when you go to another list before adding it.
 - A note with a very long run of spaces no longer slows Zonu down.
 
 ## [0.2.0] - 2026-12-30
