@@ -123,6 +123,12 @@ int main(int argc, char **argv) {
         check(zonu_board_state(read) == FAILED);
         zonu_board_take(read, out, sizeof out);
 
+        // Clipboard text has no framing. Joining the two sides of a zero could repair a link.
+        [board clearContents];
+        assert([board setData:[NSData dataWithBytes:"A\0B" length:3] forType:NSPasteboardTypeString]);
+        read = begin(board, "t");
+        check(wait_for(read, 5) == FAILED && !zonu_board_take(read, out, sizeof out));
+
         assert(setenv("ZONU_TEST_SECRET", "test", 1) == 0 && dup2(0, 77) == 77);
         read = begin(board, "inherited");
         check(wait_for(read, 5) == WHOLE);

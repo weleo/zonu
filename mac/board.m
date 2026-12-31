@@ -115,6 +115,7 @@ static NSData *collect(int from, ZonuRead *job) {
         ssize_t n = read(from, part, sizeof part);
         if (n < 0 && errno != EINTR) break;
         if (n > 0 && (size_t)n > MOST_BYTES - all.length) break;
+        if (n > 0 && job->clipboard && memchr(part, 0, n)) break;
         if (n > 0) [all appendBytes:part length:n];
         whole = !n;
     }
