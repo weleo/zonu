@@ -10,6 +10,8 @@ pub struct Parsed {
     pub title: str
     pub due: Option<i64> = .None
     pub repeat: Option<zonu.Repeat> = .None
+    /// The days that the repeat names, if it is more than one weekday or date: "every Mon and Thu".
+    pub on: Vec<zonu.On> = []
     /// Local minutes since 1970, always on the day in `due` and never in the past.
     pub remind: Option<i64> = .None
     /// The words that were understood, each run of them from one byte of the text to another.
@@ -21,7 +23,7 @@ pub fn Parsed.words(p: zonu.quick.Parsed, l: zonu.Lang, today: i64) -> str {
     let .Some(due) = p.due else { return "" }
     let out = zonu.dates.brief(l, due, today)
     if p.remind is .Some(at) { out.push(", ${zonu.dates.clock(at)}") }
-    if p.repeat is .Some(r) { out.push(", ${l.repeat(r)}") }
+    if p.repeat is .Some(r) { out.push(", ${l.rule(r, p.on)}") }
     out
 }
 
@@ -246,6 +248,9 @@ struct Found {
     part: Option<Part> = .None
     time: Option<Time> = .None
     repeat: Option<zonu.Repeat> = .None
+    /// Whether the days of a rule are read, and those that were.
+    rules: bool = false
+    on: Vec<zonu.On> = []
     /// "in 2 hours", in minutes. Nothing goes with it.
     span: Option<i64> = .None
     /// It looks like a date, but there is no such day.
@@ -470,6 +475,7 @@ fn every(w: [Word], at: u64, today: i64, mut f: Found) -> Option<u64> {
         return .Some(at + 1)
     }
     if !among(EVERY, lead) { return .None }
+    if f.rules && every_of(w, at + 1, mut f) is .Some(next) { return .Some(next) }
     let i = at + 1
     let n: i64 = 1
     let a = at_word(w, i)
@@ -502,6 +508,91 @@ fn every(w: [Word], at: u64, today: i64, mut f: Found) -> Option<u64> {
     let next = date(w, i, true, today, mut f)?
     f.repeat = .Some(zonu.Repeat { every: .Year })
     .Some(next)
+}
+
+/// The first to fifth of something, or 0 for the last. True if that can't mean "every so many weeks": "every second
+/// Monday" can, "every first Monday" can't.
+fn which(w: str) -> Option<(u8, bool)> {
+    let word = if w.ends_with("n") && !w.ends_with("rn") { w[0..w.len() - 1].clone() } else { w.clone() }
+    if word == "last" || word == "letzte" || word == "letztes" { return .Some((0, true)) }
+    for list in [["first", "second", "third", "fourth", "fifth"], ["erste", "zweite", "dritte", "vierte", "fünfte"]] {
+        if place_in(list, word) is .Some(i) { return .Some((i.to_u8() + 1, i == 0)) }
+    }
+    let (n, ordinal) = nth(w)?
+    if ordinal && n >= 1 && n <= 5 { .Some((n.to_u8(), n == 1)) } else { .None }
+}
+
+/// "of the month", "im Monat", "des Monats".
+fn of_month(w: [Word], at: u64) -> Option<u64> {
+    let (a, b) = (at_word(w, at), at_word(w, at + 1))
+    if (a == "of" || a == "in") && (b == "the" || b == "each" || b == "every") && at_word(w, at + 2) == "month" { return .Some(at + 3) }
+    if a == "im" && b == "monat" || a == "des" && b == "monats" { .Some(at + 2) } else { .None }
+}
+
+/// "and", "&", or the comma behind the word before. Then what follows, or `at` itself if nothing joins it.
+fn joined(w: [Word], at: u64) -> u64 { if among(["and", "und", "&", "+"], at_word(w, at)) { at + 1 } else { at } }
+
+/// What only a rule with days of its own can say, behind "every": "weekday", "Mon, Wed and Fri", "first Monday",
+/// "last day of the month", "1st and 15th".
+fn every_of(w: [Word], at: u64, mut f: Found) -> Option<u64> {
+    let a = at_word(w, at)
+    let days: [u8] = if among(["weekday", "workday", "werktag", "wochentag"], a) { [0u8, 1, 2, 3, 4] } else if among(["weekend", "wochenende"], a) { [5u8, 6] } else { [] }
+    if !days.is_empty() {
+        f.on = [zonu.On.Weekday { day } for day in days]
+        f.repeat = .Some(zonu.Repeat { every: .Week })
+        return .Some(at + 1)
+    }
+    let on: Vec<zonu.On> = []
+    let i = at
+    while weekday(at_word(w, i)) is .Some(d) {
+        // "jeden Mo und Do" says it with capitals; "so" and "do" are words otherwise.
+        if d.part is .Some(_) || d.sure is .AfterAm && !w[i].big { return .None }
+        let x = zonu.On.Weekday { day: d.wd.to_u8() }
+        if on.contains(x) { return .None }
+        on.push(x)
+        let next = joined(w, i + 1)
+        if next == i + 1 && !w[i].comma || weekday(at_word(w, next)) is .None { i += 1; break }
+        i = next
+    }
+    if on.len() > 1 {
+        f.on = move on
+        f.repeat = .Some(zonu.Repeat { every: .Week })
+        return .Some(i)
+    }
+    if on.len() == 1 { return .None }
+    let monthly = zonu.Repeat { every: .Month }
+    if which(a) is .Some((n, sure)) {
+        let b = at_word(w, at + 1)
+        let end = of_month(w, at + 2)
+        if n == 0 && unit(b) is .Some(.Day) && end is .Some(next) {
+            f.on = [.Day { day: 0 }]
+            f.repeat = .Some(monthly)
+            return .Some(next)
+        }
+        if weekday(b) is .Some(d) && d.part is .None && !(d.sure is .AfterAm) && (sure || end is .Some(_)) {
+            f.on = [.Nth { nth: n, weekday: d.wd.to_u8() }]
+            f.repeat = .Some(monthly)
+            return .Some(end ?? at + 2)
+        }
+    }
+    // "every 1st and 15th", "jeden 15.", but not "every 3rd".
+    i = at
+    while nth(at_word(w, i)) is .Some((n, ordinal)) {
+        if !ordinal || n < 1 || n > 31 { return .None }
+        let x = zonu.On.Day { day: n.to_u8() }
+        if on.contains(x) { return .None }
+        on.push(x)
+        let next = joined(w, i + 1)
+        if next == i + 1 && !w[i].comma || nth(at_word(w, next)) is .None { i += 1; break }
+        i = next
+    }
+    let end = of_month(w, i)
+    if on.is_empty() || on.len() == 1 && end is .None { return .None }
+    // "every 1st and 2nd of May" is something else.
+    if month(at_word(w, i)) is .Some(_) || at_word(w, i) == "of" && end is .None { return .None }
+    f.on = move on
+    f.repeat = .Some(monthly)
+    .Some(end ?? i)
 }
 
 /// "morning" behind a day, or "in the morning" and "abends" behind a time.
@@ -606,9 +697,9 @@ fn time(w: [Word], at: u64) -> Option<(u64, Time)> {
 }
 
 /// Reads all words from `from` on, or nothing.
-fn phrase(w: [Word], from: u64, now: zonu.dates.Now) -> Option<Found> {
+fn phrase(w: [Word], from: u64, now: zonu.dates.Now, rules: bool) -> Option<Found> {
     let today = now.today()
-    let f = Found { week: now.week_start }
+    let f = Found { week: now.week_start, rules }
     let i = if at_word(w, from) == "due" { from + 1 } else { from }
     if i == w.len() { return .None }
     while i < w.len() {
@@ -666,8 +757,9 @@ fn minute_of(t: Time, part: Option<Part>) -> Option<i64> {
 /// Turns what was read into a date and a time. `.None` when it doesn't add up or is over already.
 fn settle(f: Found, now: zonu.dates.Now) -> Option<zonu.quick.Parsed> {
     let today = now.today()
-    let out = zonu.quick.Parsed { title: "", repeat: f.repeat }
+    let out = zonu.quick.Parsed { title: "", repeat: f.repeat, on: f.on.clone() }
     if f.doubt { return .None }
+    if !f.on.is_empty() { return settle_rule(f, now) }
     if f.span is .Some(n) {
         if f.day is .Some(_) || f.time is .Some(_) || f.part is .Some(_) || f.repeat is .Some(_) { return .None }
         let at = now.later(n)
@@ -733,6 +825,23 @@ fn settle(f: Found, now: zonu.dates.Now) -> Option<zonu.quick.Parsed> {
     .Some(move out)
 }
 
+/// The first day of a rule that names its days, and its time. Another day beside that contradicts it.
+fn settle_rule(f: Found, now: zonu.dates.Now) -> Option<zonu.quick.Parsed> {
+    let rep = f.repeat?
+    if f.day is .Some(_) || f.span is .Some(_) { return .None }
+    let today = now.today()
+    let at: Option<i64> = if f.time is .Some(t) { .Some(minute_of(t, f.part)?) } else if f.part is .Some(p) { .Some(hours(p).0 * 60) } else { .None }
+    // Midnight belongs to two days.
+    if at == .Some(1440) { return .None }
+    // As for "every Monday": said on a Monday it means the next one, unless its time is still to come.
+    let now_on = if at is .Some(m) { today * 1440 + m > now.minute } else { rep.every is .Month && !(f.on[0] is .Nth { .. }) }
+    let day = zonu.repeat.first(rep, f.on, if now_on { today } else { today + 1 })?
+    .Some(zonu.quick.Parsed {
+        title: "", due: .Some(day), repeat: .Some(rep.starting_on(day)), on: f.on.clone()
+        remind: if at is .Some(m) { .Some(day * 1440 + m) } else { .None }
+    })
+}
+
 /// Whether the words in front of a date can stand without it.
 fn stands(w: [Word], f: Found) -> bool {
     if w.is_empty() { return false }
@@ -752,7 +861,7 @@ fn stands(w: [Word], f: Found) -> bool {
     for back in 1..4u64 {
         if back > last { break }
         if !among(EVERY, w[last - back].low) { continue }
-        let known = unit(end) is .Some(_) || minutes(end) is .Some(_) || weekday(end) is .Some(_) || part_word(end) is .Some(_)
+        let known = unit(end) is .Some(_) || minutes(end) is .Some(_) || weekday(end) is .Some(_) || part_word(end) is .Some(_) || back == 1 && which(end) is .Some(_)
         if known || among(["weekday", "workday", "weekend", "werktag", "wochentag", "wochenende"], end) { return false }
     }
     true
@@ -849,12 +958,12 @@ fn torn(w: [Word], k: u64, f: Found, more: Option<Option<Time>>) -> bool {
 
 /// The date that a German text begins with, and how many of its words that takes. The longest one counts. With `timed`
 /// a time was found at the other end of the text.
-fn front(w: [Word], now: zonu.dates.Now, timed: bool) -> Option<(Found, u64)> {
+fn front(w: [Word], now: zonu.dates.Now, timed: bool, rules: bool) -> Option<(Found, u64)> {
     let k = std.num.min(w.len(), LONGEST + 1)
     let more: Option<Option<Time>> = .None
     while k > 1 {
         k -= 1
-        let .Some(f) = phrase(w[0..k], 0, now) else { continue }
+        let .Some(f) = phrase(w[0..k], 0, now, rules) else { continue }
         if !leads(w[0..k], f) {
             if more is .None && any_english(w[0..k]) { more = .Some(f.time) }
             continue
@@ -884,8 +993,9 @@ fn begun(rest: str, first: Word) -> str {
 /// The longest phrase that is tried, in words.
 const LONGEST: u64 = 12
 
-/// All places are those in `text`, as it was typed: it is taken apart only once.
-pub fn parse(text: str, now: zonu.dates.Now) -> zonu.quick.Parsed {
+/// All places are those in `text`, as it was typed: it is taken apart only once. With `rules` a repeat may name several
+/// days, for whoever can do something with `Parsed.on`.
+pub fn parse(text: str, now: zonu.dates.Now, rules: bool = false) -> zonu.quick.Parsed {
     let w = split(text)
     if w.is_empty() { return zonu.quick.Parsed { title: "" } }
     let end = w[w.len() - 1].to
@@ -898,7 +1008,7 @@ pub fn parse(text: str, now: zonu.dates.Now) -> zonu.quick.Parsed {
 
     let from = if n > LONGEST { n - LONGEST } else { 0 }
     for i in from..n {
-        let .Some(f) = phrase(w, i, now) else { continue }
+        let .Some(f) = phrase(w, i, now, rules) else { continue }
         // Too little said for a date, though a shorter phrase may still be one.
         if f.shy && f.time is .None { continue }
         if f.time is .Some(t) && !t.alone && f.day is .None && f.repeat is .None { continue }
@@ -907,7 +1017,7 @@ pub fn parse(text: str, now: zonu.dates.Now) -> zonu.quick.Parsed {
         if !stands(w.view_of()[0..i], f) { break }
         let start: u64 = 0
         // "Morgen Zahnarzt um 17 Uhr": the day in front and the time behind belong together.
-        if f.time is .Some(_) && f.day is .None && f.repeat is .None && f.span is .None && !(w[0].low == "um" && any_english(w[i..n])) && front(w[0..i], now, true) is .Some(lead) {
+        if f.time is .Some(_) && f.day is .None && f.repeat is .None && f.span is .None && !(w[0].low == "um" && any_english(w[i..n])) && front(w[0..i], now, true, rules) is .Some(lead) {
             // "In einer Stunde Anruf um 17 Uhr" contradicts itself; in "Morgen um 9 Uhr Sitzung bis 17 Uhr" the first one counts.
             if lead.0.span is .Some(_) { return zonu.quick.Parsed { title: plain } }
             if lead.0.time is .Some(_) { break }
@@ -931,7 +1041,7 @@ pub fn parse(text: str, now: zonu.dates.Now) -> zonu.quick.Parsed {
         hit.runs.push((w[i].from, w[n - 1].to))
         return hit
     }
-    if front(w, now, false) is .Some(lead) && settle(lead.0, now) is .Some(hit) {
+    if front(w, now, false, rules) is .Some(lead) && settle(lead.0, now) is .Some(hit) {
         hit.title = begun(text[w[lead.1].from..end].clone(), w[0])
         hit.runs.push((w[0].from, w[lead.1 - 1].to))
         return hit
