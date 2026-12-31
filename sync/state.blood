@@ -1,0 +1,254 @@
+/// Everything this device knows, field by field with the moment each was written, and how two such states become one.
+/// The later stamp wins each field. So the order in which changes arrive doesn't matter, nor whether one comes twice.
+namespace zonu.sync
+
+/// Tombstones are kept this long. A device that was away for longer may bring a deleted to-do back.
+pub const HORIZON_MS: u64 = 90 * 86_400_000
+
+/// Where a field stands on its way to the server.
+@derive(Copy, Eq, Show)
+pub enum Sent {
+    Clean
+    /// Written here and not in any record yet.
+    Pending
+    /// In a record that the server hasn't confirmed.
+    Flying
+    /// Longer than any envelope. It stays on this device.
+    TooBig
+}
+
+@derive(Eq)
+pub struct Reg {
+    pub no: u32
+    pub value: zonu.sync.Value
+    pub stamp: zonu.sync.Stamp
+    /// What the book held when it was last looked at, if that isn't `value`: because the change
+    /// hasn't reached the book yet, or because the book shows something else, as for an orphan.
+    pub base: Option<zonu.sync.Value> = .None
+    pub sent: Sent = .Clean
+}
+
+pub struct Entity {
+    pub kind: u8
+    pub id: zonu.sync.Id
+    /// Sorted by number.
+    pub regs: Vec<Reg> = []
+    /// Its number in the book, or 0 if it never was in there.
+    pub local: u64 = 0
+    /// Whether the book had it when it was last looked at.
+    pub shown: bool = false
+    /// The `made` of a to-do as the book has it. The number of the list is part of it, so it differs between devices.
+    pub made: str = ""
+    /// The to-do that a subtask, comment or file was last seen in: its place in `State.all` plus 1, or 0.
+    pub owner: u64 = 0
+    /// The subtasks, comments and files last seen in a to-do.
+    pub kids: Vec<u64> = []
+    /// Something about it may have to go into the book, or about its subtasks, comments and files.
+    pub fresh: bool = false
+    pub stirred: bool = false
+    /// It is gone for good and only has to leave the book.
+    pub gone: bool = false
+    /// The snapshot that this device recovered from didn't have it, and nothing after it did.
+    pub absent: bool = false
+    /// Some field is `Pending`.
+    pub unsent: bool = false
+    /// The last look at the book in which it was there.
+    pub seen: u64 = 0
+}
+
+@derive(Copy, Eq, Hash)
+struct Key { kind: u8, id: zonu.sync.Id }
+
+pub struct State {
+    pub all: Vec<Entity> = []
+    priv at: Map<Key, u64> = Map.new<Key, u64>()
+}
+
+/// The place of field `no`, or where it would go.
+fn Entity.slot(e: Entity, no: u32) -> u64 {
+    let i: u64 = 0
+    while i < e.regs.len() && e.regs[i].no < no { i += 1 }
+    i
+}
+
+fn Entity.has(e: Entity, no: u32) -> bool {
+    let i = e.slot(no)
+    i < e.regs.len() && e.regs[i].no == no
+}
+
+/// What a field holds, or nothing if nobody ever wrote it.
+fn Entity.value(e: Entity, no: u32) -> Option<view zonu.sync.Value> {
+    let i = e.slot(no)
+    if i < e.regs.len() && e.regs[i].no == no { .Some(e.regs[i].value) } else { .None }
+}
+
+/// What the book held.
+fn Entity.based(e: Entity, no: u32) -> Option<view zonu.sync.Value> {
+    let i = e.slot(no)
+    if i == e.regs.len() || e.regs[i].no != no { return .None }
+    if e.regs[i].base is .Some(b) { .Some(b) } else { .Some(e.regs[i].value) }
+}
+
+fn Entity.is_alive(e: Entity) -> bool { !e.gone && e.flag(ALIVE, false) }
+
+fn Entity.flag(e: Entity, no: u32, or: bool) -> bool {
+    match e.value(no) { .Some(.U { n }) => n == 1, _ => or }
+}
+
+fn Entity.int(e: Entity, no: u32) -> Option<i64> {
+    match e.value(no) { .Some(.I { n }) => .Some(n), _ => .None }
+}
+
+fn Entity.text(e: Entity, no: u32) -> str {
+    match e.value(no) { .Some(.B { data }) => std.bytes.to_str(data) ?? "", _ => "" }
+}
+
+fn ref_in(v: Option<view zonu.sync.Value>) -> Option<zonu.sync.Id> {
+    match v { .Some(.B { data }) => Id.from_bytes(data), _ => .None }
+}
+
+/// The entity a field leads to.
+fn Entity.link(e: Entity, no: u32) -> Option<zonu.sync.Id> { ref_in(e.value(no)) }
+
+/// The position. One without any, which only a broken client makes, comes first.
+fn Entity.pos(e: Entity) -> [u8] {
+    let i = e.slot(POS)
+    if i < e.regs.len() && e.regs[i].no == POS && e.regs[i].value is .B { data } { data } else { b"" }
+}
+
+/// The position the book had it at.
+fn Entity.based_pos(e: Entity) -> [u8] {
+    let i = e.slot(POS)
+    if i == e.regs.len() || e.regs[i].no != POS { return b"" }
+    if e.regs[i].base is .Some(b) { return if b is .B { data } { data } else { b"" } }
+    e.pos()
+}
+
+/// What a missing field stands for, so that new to-dos need to carry only what is set.
+fn blank(kind: u8, no: u32) -> zonu.sync.Value {
+    match shape(kind, no) {
+        .Bool => .U { n: 0 }
+        .Int => .I { n: 0 }
+        .Text | .Pos => .B { data: [] }
+        _ => .Null
+    }
+}
+
+fn State.find(s: State, kind: u8, id: zonu.sync.Id) -> Option<u64> { s.at.lookup(Key { kind, id }) }
+
+/// The entity with this id, made if there is none.
+fn State.claim(mut s: State, kind: u8, id: zonu.sync.Id) -> u64 {
+    if s.find(kind, id) is .Some(i) { return i }
+    let i = s.all.len()
+    s.at.insert(Key { kind, id }, i)
+    s.all.push(Entity { kind, id })
+    i
+}
+
+/// Takes over what is newer in `op`. Whether anything was.
+pub fn State.merge(mut s: State, op: zonu.sync.Op) -> bool {
+    let i = s.claim(op.kind, op.id)
+    let changed = false
+    for f in op.fields { if s.all[i].take(f) { changed = true } }
+    changed
+}
+
+/// The later one of two wins.
+fn beats(f: zonu.sync.Field, r: Reg) -> bool {
+    match f.stamp.cmp(r.stamp) {
+        .Greater => true
+        .Less => false
+        .Equal => outranks(f.value, r.value)
+    }
+}
+
+priv fn Entity.take(mut e: Entity, f: zonu.sync.Field) -> bool {
+    let i = e.slot(f.no)
+    if i == e.regs.len() || e.regs[i].no != f.no {
+        // The book shows what a missing field stands for.
+        let was = blank(e.kind, f.no)
+        let base: Option<zonu.sync.Value> = if e.local == 0 || was == f.value { .None } else { .Some(move was) }
+        zonu.put(mut e.regs, i, Reg { no: f.no, value: f.value.clone(), stamp: f.stamp, base: move base })
+        e.fresh = true
+        return true
+    }
+    if !beats(f, e.regs[i]) { return false }
+    if f.value != e.regs[i].value {
+        if e.regs[i].base is .Some(b) {
+            if b == f.value { e.regs[i].base = .None }
+        } else if e.local != 0 {
+            e.regs[i].base = .Some(e.regs[i].value.clone())
+        }
+        e.regs[i].value = f.value.clone()
+        e.fresh = true
+    }
+    e.regs[i].stamp = f.stamp
+    e.regs[i].sent = .Clean
+    true
+}
+
+/// Whether it was deleted so long ago that a snapshot leaves it out.
+fn Entity.is_expired(e: Entity, now_ms: u64) -> bool {
+    let i = e.slot(ALIVE)
+    if !is_known(e.kind) || i == e.regs.len() || e.regs[i].no != ALIVE || e.flag(ALIVE, true) { return false }
+    (e.regs[i].stamp.hlc >> 16) + HORIZON_MS < now_ms
+}
+
+/// Whether a snapshot made now leaves it out. What is in a to-do goes with it.
+fn State.is_past(s: State, e: Entity, now_ms: u64) -> bool {
+    if e.is_expired(now_ms) { return true }
+    if e.kind < STEP || e.kind > FILE { return false }
+    let .Some(id) = e.link(PARENT) else { return true }
+    match s.find(TODO, id) { .Some(i) => s.all[i].gone || s.all[i].regs.is_empty() || s.all[i].is_expired(now_ms), .None => true }
+}
+
+/// The state as bytes, the same on every device that knows the same. With `now_ms`, what is past stays out.
+pub fn State.encode(s: State, now_ms: Option<u64>) -> Vec<u8> {
+    let order = Vec.with_capacity<(u8, zonu.sync.Id, u64)>(s.all.len())
+    for i in 0..s.all.len() {
+        let e = s.all[i]
+        if e.gone || e.regs.is_empty() { continue }
+        if now_ms is .Some(now) && s.is_past(e, now) { continue }
+        order.push((e.kind, e.id, i))
+    }
+    order.sort_unstable()
+    let b = std.bytes.Bytes.with_capacity(64 + order.len() * 160)
+    put_u(mut b, order.len())
+    for o in order {
+        let e = s.all[o.2]
+        b.push_byte(e.kind)
+        put_id(mut b, e.id)
+        put_u(mut b, e.regs.len())
+        for r in e.regs {
+            put_reg(mut b, r.no, r.value)
+            put_u(mut b, r.stamp.hlc)
+            b.push_u64_be(r.stamp.node)
+        }
+    }
+    b.into_vec()
+}
+
+/// Forgets what `drop` says and closes the gaps.
+fn State.sweep(mut s: State, drop: (Entity) -> bool) {
+    let to = Vec.with_capacity<u64>(s.all.len())
+    let kept: u64 = 0
+    for e in s.all {
+        let stays = !drop(e)
+        to.push(if stays { kept + 1 } else { 0 })
+        if stays { kept += 1 }
+    }
+    if kept == s.all.len() { return }
+    let all = Vec.with_capacity<Entity>(kept)
+    let i: u64 = 0
+    s.at = Map.with_capacity<Key, u64>(kept)
+    for e in move std.mem.take(mut s.all) {
+        if to[i] != 0 {
+            if e.owner != 0 { e.owner = to[e.owner - 1] }
+            e.kids = [to[k] - 1 for k in e.kids if to[k] != 0]
+            s.at.insert(Key { kind: e.kind, id: e.id }, all.len())
+            all.push(move e)
+        }
+        i += 1
+    }
+    s.all = move all
+}

@@ -1,0 +1,132 @@
+/// What leaves the device: bodies padded to a few sizes and sealed. The cryptography is Apple's, see mac/sync.swift.
+namespace zonu.sync
+
+/// CryptoKit, or a stand-in for tests. `sealed` is the ciphertext with its tag at the end.
+pub shareable service Vault {
+    /// Random bytes for ids, nonces and the Sync ID. False if there are none.
+    fn fill(mut out: [u8]) -> bool
+    /// HKDF-SHA256 with the salt of this format.
+    fn derive(secret: [u8], info: str, mut out: [u8]) -> bool
+    fn hash(data: [u8], mut out: [u8]) -> bool
+    fn seal(key: [u8], nonce: [u8], aad: [u8], plain: [u8], mut sealed: [u8]) -> bool
+    /// False if anything about it was changed.
+    fn open(key: [u8], nonce: [u8], aad: [u8], sealed: [u8], mut plain: [u8]) -> bool
+}
+
+/// The library is missing or refused to work.
+@derive(Show)
+pub struct NoVault { pub what: str }
+
+pub const CHANGE: u8 = 1
+pub const CHUNK: u8 = 2
+
+const VERSION: u8 = 1
+const SCHEMA: u64 = 1
+const NONCE: u64 = 12
+const TAG: u64 = 16
+/// Version, key id 0 and nonce.
+const HEAD: u64 = 14
+pub const MAX_ENVELOPE: u64 = 262144
+/// The longest body that still fits into the largest envelope.
+pub const MAX_BODY: u64 = 262110
+
+/// What a device derives from the Sync ID.
+pub struct Keys {
+    /// Shown to the server with every request.
+    pub token: Vec<u8>
+    /// The name the server knows the book by.
+    pub book: Vec<u8>
+    /// Never leaves the device.
+    priv key: Vec<u8>
+}
+
+pub fn new_secret() -> [u8; 16] needs { Vault } fails { NoVault } {
+    let out: [u8; 16] = [0; 16]
+    if !Vault.fill(mut out) { fail NoVault { what: "random" } }
+    out
+}
+
+pub fn Keys.of(secret: [u8; 16]) -> Keys needs { Vault } fails { NoVault } {
+    let token = Vec.filled(32u64, 0u8)
+    let key = Vec.filled(32u64, 0u8)
+    let book = Vec.filled(32u64, 0u8)
+    if !Vault.derive(secret, "token", mut token) || !Vault.derive(secret, "key/0", mut key) || !Vault.hash(token, mut book) {
+        fail NoVault { what: "keys" }
+    }
+    Keys { token: move token, book: move book, key: move key }
+}
+
+/// The token as the Authorization header has it.
+pub fn Keys.bearer(k: Keys) -> str { std.enc.base64_str(k.token, .UrlNoPad) }
+
+fn fresh_id() -> zonu.sync.Id needs { Vault } fails { NoVault } {
+    let raw: [u8; 16] = [0; 16]
+    if !Vault.fill(mut raw) { fail NoVault { what: "random" } }
+    let .Some(id) = Id.from_bytes(raw) else { fail NoVault { what: "random" } }
+    id
+}
+
+fn fresh_node() -> u64 needs { Vault } fails { NoVault } { fresh_id()?.lo }
+
+/// The smallest size an envelope with `body` bytes may have. The server sees only this.
+fn bucket(body: u64) -> u64 {
+    let size = HEAD + TAG + 1 + u_len(body) + body
+    let n: u64 = 256
+    while n < size { n += std.num.min(n, 65536) }
+    n
+}
+
+fn pad(body: [u8]) -> Vec<u8> {
+    let whole = bucket(body.len()) - HEAD - TAG
+    let b = std.bytes.Bytes.with_capacity(whole)
+    put_u(mut b, SCHEMA)
+    put_bytes(mut b, body)
+    b.resize(whole, 0)
+    b.into_vec()
+}
+
+fn unpad(plain: [u8]) -> Vec<u8> fails { std.Malformed } {
+    let r = std.bytes.Reader.new(plain)
+    if get_u(mut r)? != SCHEMA { fail bad(r) }
+    let body = get_bytes(mut r)?
+    if body.len() > MAX_BODY || bucket(body.len()) != plain.len() + HEAD + TAG { fail bad(r) }
+    let rest = r.pos()
+    if plain[rest..plain.len()].any({ x => x != 0 }) { fail bad(r) }
+    body.to_vec()
+}
+
+/// Ties a blob to its place, so the server can't put it anywhere else.
+fn aad(kind: u8, id: zonu.sync.Id) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(32)
+    b.push_str("zonu-sync")
+    b.push_byte(VERSION)
+    put_u(mut b, 0)
+    b.push_byte(kind)
+    put_id(mut b, id)
+    b.into_vec()
+}
+
+fn seal_with(key: [u8], kind: u8, id: zonu.sync.Id, body: [u8], nonce: [u8]) -> Vec<u8> needs { Vault } fails { NoVault } {
+    let plain = pad(body)
+    let out = Vec.filled(HEAD + plain.len() + TAG, 0u8)
+    out[0] = VERSION
+    for i in 0..NONCE { out[2 + i] = nonce[i] }
+    let end = out.len()
+    if !Vault.seal(key, nonce, aad(kind, id), plain, mut out.slice_mut(HEAD, end)) { fail NoVault { what: "seal" } }
+    out
+}
+
+/// The envelope for `body`, which is at most `MAX_BODY` long.
+pub fn Keys.seal(k: Keys, kind: u8, id: zonu.sync.Id, body: [u8]) -> Vec<u8> needs { Vault } fails { NoVault } {
+    let nonce: [u8; 12] = [0; 12]
+    if !Vault.fill(mut nonce) { fail NoVault { what: "random" } }
+    seal_with(k.key, kind, id, body, nonce)?
+}
+
+/// The body in an envelope. Anything that isn't exactly what another device sealed for this place is refused.
+pub fn Keys.open(k: Keys, kind: u8, id: zonu.sync.Id, blob: [u8]) -> Vec<u8> needs { Vault } fails { std.Malformed } {
+    if blob.len() < 256 || blob.len() > MAX_ENVELOPE || blob[0] != VERSION || blob[1] != 0 { fail std.Malformed { at: 0 } }
+    let plain = Vec.filled(blob.len() - HEAD - TAG, 0u8)
+    if !Vault.open(k.key, blob[2..HEAD], aad(kind, id), blob[HEAD..blob.len()], mut plain) { fail std.Malformed { at: HEAD } }
+    unpad(plain)?
+}
