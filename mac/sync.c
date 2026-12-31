@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/acl.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -68,7 +69,16 @@ uint32_t zonu_sync_load(T path, size_t n) {
     return ok;
 }
 
-// Whether only this user can use the file: its mode and its access list say so.
+// With "Ignore ownership" every user looks like the owner, even for a file with mode 0600.
+static bool private_mode(int fd) {
+    struct statfs disk;
+    struct stat now;
+    return fstatfs(fd, &disk) == 0 && !(disk.f_flags & MNT_IGNORE_OWNERSHIP)
+        && fstat(fd, &now) == 0 && S_ISREG(now.st_mode) && now.st_uid == geteuid() && now.st_nlink == 1
+        && (now.st_mode & (S_IRUSR | S_IRWXG | S_IRWXO)) == S_IRUSR;
+}
+
+// On a volume with access lists the mode alone isn't enough.
 static bool is_own(int fd) {
     errno = 0;
     acl_t list = acl_get_fd_np(fd, ACL_TYPE_EXTENDED);
@@ -76,8 +86,7 @@ static bool is_own(int fd) {
     acl_entry_t entry;
     bool open_to_others = list && acl_get_entry(list, ACL_FIRST_ENTRY, &entry) == 0;
     if (list) acl_free(list);
-    struct stat now;
-    return !open_to_others && fstat(fd, &now) == 0 && S_ISREG(now.st_mode) && now.st_uid == geteuid() && now.st_nlink == 1 && !(now.st_mode & (S_IRWXG | S_IRWXO));
+    return !open_to_others && private_mode(fd);
 }
 
 // Makes a new file in a folder and gives it open for writing, or -1. Some folders hand on an access list, which lets others read
@@ -92,9 +101,7 @@ int32_t zonu_sync_make(T name, size_t n, T dir, size_t d) {
     if (pathconf(folder, _PC_EXTENDED_SECURITY_NP) == 0) {
         int plain = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR);
         if (plain < 0) return -1;
-        struct stat now;
-        if (fpathconf(plain, _PC_EXTENDED_SECURITY_NP) == 0 && fstat(plain, &now) == 0 && S_ISREG(now.st_mode)
-            && now.st_nlink == 1 && !(now.st_mode & (S_IRWXG | S_IRWXO))) return plain;
+        if (fpathconf(plain, _PC_EXTENDED_SECURITY_NP) == 0 && private_mode(plain)) return plain;
         close(plain);
         unlink(path);
         return -2;

@@ -1058,8 +1058,9 @@ or hear 28 characters to check them, and dots would make that harder.
 it counts as saved. It is always a new file that takes the place of an older one. So it never has the permissions of that one
 and never follows a link. A folder can also give others access to every file in it, whatever the mode of the file (an access
 control list). macOS is told not to hand that on when the file is made, so there is no moment in which others could open it.
-Zonu still looks before anything is written. If others could read it, nothing is saved, and the page says so. A drive that
-knows no owners, like many USB sticks, can't keep others out. **Print** puts the number and the code on one page.
+Zonu still looks before anything is written. If others could read it, nothing is saved, and the page says so. This includes
+drives with “Ignore ownership” turned on, where macOS treats each user as the owner. **Print** puts the number and the code
+on one page.
 
 **Leaving** has two buttons, each with a question before it. *Turn off on this device* forgets the number and the sync file
 and keeps the to-dos. *Delete from the server* also removes the book there, for good: the number can't be used again. The

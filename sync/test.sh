@@ -20,6 +20,15 @@ if [[ "${1:-}" == lib ]]; then build "$2"; exit; fi
 # A folder hands an access list on to each new file. Others look for one as fast as they can while files for the number are made.
 private() {
     cat > "$work/private.c" <<'END'
+#include <sys/mount.h>
+// A volume with "Ignore ownership" can report both our uid and mode 0600.
+static int ignore_owners;
+static int volume(int fd, struct statfs *disk) {
+    int result = fstatfs(fd, disk);
+    if (!result && ignore_owners) disk->f_flags |= MNT_IGNORE_OWNERSHIP;
+    return result;
+}
+#define fstatfs volume
 #include "mac/sync.c"
 #include <stdio.h>
 static char path[PATH_MAX];
@@ -42,6 +51,9 @@ int main(int argc, char **argv) {
     // The trial itself has to work: an ordinary file does get the list.
     int plain = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (plain < 0 || is_own(plain) || close(plain) || unlink(path)) return 2;
+    ignore_owners = 1;
+    if (zonu_sync_make((T)path, strlen(path), (T)argv[1], strlen(argv[1])) != -2 || access(path, F_OK) == 0) return 2;
+    ignore_owners = 0;
     for (int i = 0; i < 3; i++) if (pthread_create(&others[i], NULL, look, NULL)) return 2;
     for (int i = 0; i < 5000; i++) {
         int fd = zonu_sync_make((T)path, strlen(path), (T)argv[1], strlen(argv[1]));
