@@ -58,12 +58,12 @@ priv fn App.takes_back(a: zonu.App, x: zonu.Trashed, to: zonu.Place) -> bool {
 
 /// Lets go of `id` and everything picked with it. The place is asked again, because a sync may have finished or deleted it
 /// since it was lit.
-pub fn App.let_go(mut a: zonu.App, id: u64, to: zonu.Land, mut cmds: ui.Cmds<zonu.Msg>) {
+pub fn App.let_go(mut a: zonu.App, id: u64, to: zonu.Land) -> Vec<zonu.Rest> {
     a.drag = .None
-    let .Place { place } = a.land_for(id, to) else { return }
-    if a.in_trash() { return a.land_trashed(id, place, mut cmds) }
-    if a.book.todo_ix(id).is_none() { return a.land_project(id, place, mut cmds) }
-    a.land_todos(a.along(id), place, mut cmds)
+    let .Place { place } = a.land_for(id, to) else { return [] }
+    if a.in_trash() { return a.land_trashed(id, place) }
+    if a.book.todo_ix(id).is_none() { return a.land_project(id, place) }
+    a.land_todos(a.along(id), place)
 }
 
 /// The start that a place stands for, or none.
@@ -78,45 +78,50 @@ priv fn start_of(place: zonu.Place, today: i64) -> Option<zonu.DateChange> {
 }
 
 /// Gives these dates, which may ask first.
-priv fn App.land_dates(mut a: zonu.App, what: zonu.DateFor, place: zonu.Place, mut cmds: ui.Cmds<zonu.Msg>) {
+priv fn App.land_dates(mut a: zonu.App, what: zonu.DateFor, place: zonu.Place) -> Vec<zonu.Rest> {
     let said = if start_of(place, a.today) is .Some(change) { a.redate(what, change) } else { a.date_act(.Open { kind: .When, what: what.clone() }) }
-    if !said.is_empty() { a.say(move said, .None, mut cmds) }
+    [.Say { text: move said, undo: .None }]
 }
 
-fn App.land_todos(mut a: zonu.App, ids: Vec<u64>, place: zonu.Place, mut cmds: ui.Cmds<zonu.Msg>) {
+fn App.land_todos(mut a: zonu.App, ids: Vec<u64>, place: zonu.Place) -> Vec<zonu.Rest> {
     match place {
-        .List { id: list } if list != INBOX => a.act(ids, .Move { list }, mut cmds)
+        .List { id: list } if list != INBOX => [.Act { ids: ids.clone(), what: .Move { list } }]
         .List { .. } => {
             let clears = a.book.undecides(ids)
-            if clears > 0 { a.question = .Some(.ToInbox { ids: ids.clone(), clears }); return }
-            a.act(ids, .Move { list: INBOX }, mut cmds)
+            if clears > 0 { a.question = .Some(.ToInbox { ids: ids.clone(), clears }); return [] }
+            [.Act { ids: ids.clone(), what: .Move { list: INBOX } }]
         }
         .Area { id } => {
             let name = a.lang.place_name(a.book, place)
-            a.tell(a.move_todos_to(ids, .Area { id }, name), mut cmds)
+            [said(a.move_todos_to(ids, .Area { id }, name))]
         }
-        .Trash => a.act(ids, .Delete, mut cmds)
+        .Trash => [.Act { ids: ids.clone(), what: .Delete }]
         // Only ever on: these commands turn it off again if all have it.
-        .Logbook => if a.will_complete(ids) { a.act(ids, .Done, mut cmds) }
-        .Starred => if a.will_star(ids) { a.act(ids, .Star, mut cmds) }
-        .Today | .Upcoming | .Anytime | .Someday => a.land_dates(.Todos { ids: ids.clone() }, place, mut cmds)
-        .Tomorrow | .Deadlines | .Repeating | .AllProjects | .LaterProjects | .LoggedProjects => {}
+        .Logbook => if a.will_complete(ids) { [.Act { ids: ids.clone(), what: .Done }] } else { [] }
+        .Starred => if a.will_star(ids) { [.Act { ids: ids.clone(), what: .Star }] } else { [] }
+        .Today | .Upcoming | .Anytime | .Someday => a.land_dates(.Todos { ids: ids.clone() }, place)
+        .Tomorrow | .Deadlines | .Repeating | .AllProjects | .LaterProjects | .LoggedProjects => []
     }
 }
 
 /// The dates of what is in it stay as they are.
-priv fn App.land_project(mut a: zonu.App, id: u64, place: zonu.Place, mut cmds: ui.Cmds<zonu.Msg>) {
+priv fn App.land_project(mut a: zonu.App, id: u64, place: zonu.Place) -> Vec<zonu.Rest> {
     match place {
-        .Trash => a.report(a.trash_project(id), mut cmds)
-        .Logbook => a.tell(a.ask_finish([id], false), mut cmds)
-        .Today | .Upcoming | .Anytime | .Someday => a.land_dates(.Project { id }, place, mut cmds)
-        .List { .. } | .Area { .. } | .Starred | .Tomorrow | .Deadlines | .Repeating | .AllProjects | .LaterProjects | .LoggedProjects => {}
+        .Trash => [.Report { report: a.trash_project(id) }]
+        .Logbook => [said(a.ask_finish([id], false))]
+        .Today | .Upcoming | .Anytime | .Someday => a.land_dates(.Project { id }, place)
+        .List { .. } | .Area { .. } | .Starred | .Tomorrow | .Deadlines | .Repeating | .AllProjects | .LaterProjects | .LoggedProjects => []
     }
 }
 
+priv fn said(move t: zonu.Told) -> zonu.Rest {
+    let zonu.Told { text, undo } = move t
+    .Say { text: move text, undo: move undo }
+}
+
 /// Puts an entry of the Trash back in the place itself, or first where it was and then does what the place stands for.
-priv fn App.land_trashed(mut a: zonu.App, id: u64, place: zonu.Place, mut cmds: ui.Cmds<zonu.Msg>) {
-    let .Some(x) = a.book.trashed_at(id) else { return }
+priv fn App.land_trashed(mut a: zonu.App, id: u64, place: zonu.Place) -> Vec<zonu.Rest> {
+    let .Some(x) = a.book.trashed_at(id) else { return [] }
     let to: Option<u64> = match place {
         .List { id: list } => .Some(list)
         .Area { id: area } if x.is_list => .Some(area)
@@ -124,15 +129,16 @@ priv fn App.land_trashed(mut a: zonu.App, id: u64, place: zonu.Place, mut cmds: 
     }
     if to == .Some(INBOX) && !x.is_list && a.book.trash.todos[x.ix].todo.is_decided() {
         a.question = .Some(.ToInbox { ids: [id], clears: 1 })
-        return
+        return []
     }
-    a.report(a.put_back(id, to), mut cmds)
-    if a.book.trashed_at(id).is_some() || to.is_some() { return }
-    if x.is_list {
-        if a.book.list_ix(id) is .Some(i) && a.book.lists[i].done_at.is_none() { a.land_project(id, place, mut cmds) }
-        return
+    let out: Vec<zonu.Rest> = [.Report { report: a.put_back(id, to) }]
+    if a.book.trashed_at(id).is_some() || to.is_some() { return move out }
+    if !x.is_list {
+        out.append_move(a.land_todos([id], place))
+    } else if a.book.list_ix(id) is .Some(i) && a.book.lists[i].done_at.is_none() {
+        out.append_move(a.land_project(id, place))
     }
-    a.land_todos([id], place, mut cmds)
+    move out
 }
 
 priv fn Todo.is_decided(t: zonu.Todo) -> bool { t.when.is_some() || t.remind.is_some() }

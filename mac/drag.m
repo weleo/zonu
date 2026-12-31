@@ -6,11 +6,14 @@ void zonu_wake(void);
 
 static const NSUInteger MOST = 101, MOST_BYTES = 4000000;
 
+// Says that something is missing.
+static void missing(NSMutableData *all) { [all appendBytes:"+\0" length:3]; }
+
 // One thing: its kind and two texts that end with a 0.
 static void put(NSMutableData *all, char kind, const char *first, NSString *second) {
     if (!first || !*first) return;
     const char *more = [second stringByReplacingOccurrencesOfString:@"\0" withString:@""].UTF8String ?: "";
-    if (all.length + strlen(first) + strlen(more) + 3 > MOST_BYTES) return;
+    if (all.length + strlen(first) + strlen(more) + 3 > MOST_BYTES - 1000) return missing(all);
     [all appendBytes:&kind length:1];
     [all appendBytes:first length:strlen(first) + 1];
     [all appendBytes:more length:strlen(more) + 1];
@@ -36,7 +39,10 @@ NSData *zonu_drag_pack(NSPasteboard *board) {
         // An address is passed on as it stands or not at all.
         if (link.length && (link.length > 8192 || [link containsString:@"\0"])) continue;
         if (link.length) put(all, 'l', link.UTF8String, head([item stringForType:@"public.url-name"], 1000));
-        else put(all, 't', head([item stringForType:NSPasteboardTypeString], 1000000).UTF8String, @"");
+        if (link.length) continue;
+        NSString *text = [item stringForType:NSPasteboardTypeString];
+        put(all, 't', head(text, 1000000).UTF8String, @"");
+        if (text.length > 1000000) missing(all);
     }
     return all;
 }
