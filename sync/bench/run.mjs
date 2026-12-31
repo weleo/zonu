@@ -37,7 +37,7 @@ function todo(i) {
     {number:3,wire:2,value:(0x80000000+i).toString(16)+'80'},
     title('Buy bread and milk '+i), flag(5,i%5 === 0),
     {number:6,wire:1,value:String(29700000+i)}, nil(7), nil(8), nil(9), nil(10),
-    {number:12,wire:2,value:''}, nil(13), {number:14,wire:2,value:''}
+    {number:12,wire:2,value:''}, nil(13)
   ]
 }
 
