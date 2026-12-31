@@ -125,9 +125,10 @@ The definition is `Book` in [core/model.blood](../core/model.blood).
 
 ## Older files must always open
 
-Every Zonu opens the file of every earlier one. After reading, `Book.mend` repairs what doesn't fit: a missing Inbox, a to-do whose list
-is gone, which moves to the Inbox, a tag that is under itself. `core/keep_tests.blood` opens a file that 0.3.0 wrote and checks that it is
-written back byte for byte, with only new fields added.
+Every Zonu opens the file of every earlier one. After reading, `Book.mend` restores a missing Inbox and fixes tags
+that refer to themselves. A to-do whose list is gone keeps its start outside any project. Without a start it returns
+to the Inbox. `core/keep_tests.blood` opens a file that 0.3.0 wrote and checks that it is written back byte for byte,
+with only new fields added.
 
 The rules for a change to the file:
 
@@ -208,7 +209,9 @@ one as `zonu.json` in a [scratch folder](testing.md#a-scratch-folder) before usi
 ## Import and export
 
 **File → Export…** writes a complete copy of `zonu.json` or a Markdown document for reading elsewhere.
-Markdown covers the current lists, including completed to-dos. Only JSON keeps the Trash, templates and repeat rules.
+Markdown covers the current lists, including completed to-dos. Comments before headings distinguish the Inbox,
+an area’s own to-dos and those in no project from projects with the same names when Zonu reads them back.
+Only JSON keeps the Trash, templates and repeat rules.
 Attached files aren't in either format, only where they are. Zonu refuses to export into either app's data folder.
 
 **File → Import…** takes one or more files, says what is in them and asks. Then it adds that to what is there. Undo takes it
@@ -224,6 +227,8 @@ out again. The kind of file goes by its ending:
 
 - Importing the same file again adds another copy of its projects and to-dos. Undo removes just that import.
   Tags of the same name, the Inbox and the list for unfiled to-dos outside any area are shared.
+- To-dos with an area and no project go directly into that area. A start takes a to-do out of the Inbox.
+  A deadline on its own leaves it there.
 - A date Zonu can't read for certain, such as 3/4/2027, goes into the note as it was written. So does a state it doesn't know.
 - A time with a zone is turned into what the clock here showed, or will show, at that moment. Files may name days from 1900 to 2199.
 - A reminder from the past doesn't ring.
