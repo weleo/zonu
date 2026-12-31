@@ -13,7 +13,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ### Added
 
-- Two new wallpapers, Linen and Graphite.
+- Three new wallpapers, Linen, Graphite and Dusk.
 - Zonu speaks German: menus, settings, messages and the first to-dos. It follows your Mac’s language, or the one you
   choose for Zonu in System Settings → General → Language & Region.
 - Dates in German may also come first, and repeats have more words: “Morgen Grosi anrufen”, “Jeden Montag Pflanzen

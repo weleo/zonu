@@ -298,8 +298,9 @@ The button and picker use “Scene” in English and «Bild» in German. VoiceOv
 | Dunes | Dünen |
 | Linen | Leinen |
 | Graphite | Graphit |
+| Dusk | Abendrot |
 
-Linen and Graphite are new wallpaper choices. Fernsehturm and Workbench have been removed. Anyone who used either now sees Night lake.
+Linen, Graphite and Dusk are new wallpaper choices. Fernsehturm and Workbench have been removed. Anyone who used either now sees Night lake.
 
 ### About
 
