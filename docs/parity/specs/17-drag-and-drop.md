@@ -1,8 +1,8 @@
 # 17 · Drag and drop, selection and moving
 
-Use the 26 IDs below to look up the Source column in [the comparison](../things3.md#drag-and-drop-inside-the-app).
-Force-Touch hover fallback, attachment-vs-link file drops, trackpad swipe arbitration and external
-payload bounds below are Zonu’s.
+Use the 26 IDs below to look up the Source column in
+[the comparison](../things3.md#drag-and-drop-inside-the-app). Force-Touch hover fallback, file drops
+as attachments, trackpad swipe arbitration and external payload bounds below are Zonu’s.
 
 ## Build order and split
 
@@ -24,12 +24,12 @@ and `view/sidebar.blood` **after 09 and before 24**. Only 03 changes `Place`.
   sidebar multi-select and outgoing drag start. Append named light/dark values only in
   `view/look.blood`. Motion stays within 200 ms; navigation is instant. Leave final polish to 24/25.
 - **`mac/` and host glue.** Implement `zonu_drag_*` in the reserved `mac/drag.m` (already in
-  `package.blood:15,20`) and wrap it in new `drag.blood` (uncommenting `zonu.drag.Drag` in
-  `main.blood:65,102`) for outgoing `NSDraggingSession` text drags, Dock-icon drops (`kAEOpenDocuments`
-  plus `CFBundleDocumentTypes` in `mac/Info.plist`) and trackpad swipe events. Extend `mac/drop.m`
-  and `drops.blood` beyond `NSPasteboardTypeFileURL` to accept plain text, URLs, webarchives and
-  Mail messages (`message://`); note `package.blood:14` lists `zonu_drop_*` explicitly, so route new
-  native entry points through `zonu_drag_*` or add them to `package.blood` in handover.
+  `package.blood`) and wrap it in new `drag.blood` (uncommenting `zonu.drag.Drag` in both service
+  lists of `main.blood`) for outgoing `NSDraggingSession` text drags, Dock-icon drops
+  (`kAEOpenDocuments` plus `CFBundleDocumentTypes` in `mac/Info.plist`) and the one reader of
+  horizontal trackpad swipes, which 26 shares. Extend `mac/drop.m` and `drops.blood` beyond
+  `NSPasteboardTypeFileURL` to accept plain text, URLs, webarchives and Mail messages (`message://`).
+  `package.blood` names each `zonu_drop_*` symbol, so give new native functions a `zonu_drag_*` name.
 - **Saved fields & sync.** None. All target fields (`when`, `due`, `tags`, `heading`, `loose`,
   `today`, `trash`) already exist from #73/#92. Internal clipboard/Move-Here state stays in memory
   and on the pasteboard, never in `zonu.json`. Nothing is parked for the Apple developer account.
@@ -77,7 +77,7 @@ Q-16b.
 | Dragged item | Drop target | Result (one 05 undo step) |
 | --- | --- | --- |
 | To-do(s) | Upcoming day section (L-34b) | Sets `when = .Some(.Day { day, evening: false })` on that exact day, preserving reminder time-of-day (06). Rejects week/month buckets without a day. |
-| To-do(s) | Sidebar built-in list (P-58a) | **Today**: start today (clears `fresh`); **Upcoming**: opens 06’s When popover (exact Things 3 default day on sidebar Upcoming drop is [unverified]); **Anytime**: `.Anytime`; **Someday**: `.Someday` (confirms reminder loss per 06); **Trash**: trashes (08); **Inbox**: clears `when` and reminder after 06 confirmation, preserving `due`; **Logbook**: completes via 08; **Starred** (Zonu accent): sets `starred = true`. |
+| To-do(s) | Sidebar built-in list (P-58a) | **Today**: start today (clears `fresh`); **Upcoming**: opens 06’s When popover, as Things does; **Anytime**: `.Anytime`; **Someday**: `.Someday` (confirms reminder loss per 06); **Trash**: trashes (08); **Inbox**: clears `when` and reminder after 06 confirmation, preserving `due`; **Logbook**: completes via 08; **Starred** (Zonu accent): sets `starred = true`. |
 | To-do(s) | Sidebar area (P-58b) | Moves to that area’s single loose list (`Book.loose_list(area_id)`), clearing `heading`. |
 | To-do(s) | Today ↔ This Evening | Toggles `evening` and inserts at drop index in `Book.today` (07). |
 | Project(s) | Sidebar built-in list (P-58c) | **Today** / **Someday** / **Anytime**: sets `List.when` (never rewrites child dates); **Upcoming**: opens When popover; **Trash**: trashes whole project (08/09). Rejects Inbox and Logbook unless completing via 09. |
@@ -98,16 +98,16 @@ See [From other apps](https://culturedcode.com/things/support/articles/2803569/)
 [Mac notes](https://culturedcode.com/things/support/articles/1100684/) for T-120, Q-01c, Q-17–Q-18,
 K-13, K-14 and K-26.
 
-- **Drop into a list (Q-17, Q-17b, T-120).** Dropping text, web URLs, Mail messages or Finder files
-  onto a list gap, empty list space or sidebar destination creates new to-dos at that spot (with
-  the target’s list/area/heading/When). Multi-line text obeys `MOST_LINES = 100` and
-  `LONGEST_LINE = 10_000`. Multiple emails or files create one to-do each (capped at 100). Web/Mail
-  drops put the title/subject in `title` and a validated Markdown link (`[Title](url)` or
-  `message://`) in `note`. **Zonu accent for files:** dropping Finder file(s) onto a row or open
-  card attaches them by path (`core/files.blood`) as today; dropping onto a list gap creates a new
-  to-do named after the file with it attached **and** reveals in Finder on click (optionally
-  inserting a `file:///` link when dropped into a note). Per the taken decision, dates in plain
-  dropped external text keep Zonu’s Deadline (`due`) behaviour; URL/Mail/file titles stay literal.
+- **Drop into a list (Q-17, Q-17b, T-120).** Dropping text, web URLs, Mail messages or Finder files onto
+  a list gap, empty list space or sidebar destination creates new to-dos at that spot (with the target’s
+  list/area/heading/When). Multi-line text obeys `MOST_LINES = 100` and `LONGEST_LINE = 10_000`. Multiple
+  emails or files create one to-do each (capped at 100). Web/Mail drops put the title/subject in `title`
+  and a validated Markdown link (`[Title](url)` or `message://`) in `note`. **Zonu accent for files:**
+  dropping Finder file(s) onto a row or open card attaches them by path (`core/files.blood`) as today;
+  dropping onto a list gap creates a new to-do named after the file with it attached by path, as the
+  comparison asks (`Q-17b`). Never write a `file://` link into a note. ⌥-click and ⌥Return keep revealing
+  an attached file in Finder. Per the taken decision, dates in plain dropped external text keep Zonu’s
+  Deadline (`due`) behaviour; URL/Mail/file titles stay literal.
 - **Drop into an open to-do (Q-17a).** Dropping text or links onto an open card’s note appends to
   `note` (as Markdown links for URLs/Mail); dropping onto the checklist appends steps using 13’s
   multiline paste rules; dropping files attaches them. Validate every external URL with
@@ -132,12 +132,13 @@ K-13, K-14 and K-26.
 
 See [gestures](https://culturedcode.com/things/support/articles/2803582/) and
 [3.12.2 iPad post](https://culturedcode.com/things/blog/2020/04/the-ipad-the-keyboard-and-the-mouse/).
-Things 3 reserves Mac horizontal trackpad swipes for the sidebar (`Q-20b`), keeping row swipes on
-iPad/touch. In Zonu, disambiguate cleanly with 16 (`M-04`) and 26 (`Q-20b`): a dominant horizontal
+Things 3 uses horizontal two-finger swipes on the Mac for the sidebar (`Q-20b`) and swipes rows on
+iPhone and iPad. Zonu splits them by where the swipe starts (decided). A dominant horizontal
 two-finger swipe (`|dx| > 2|dy|`, threshold ≥ 32 pt) starting directly over a closed selectable row
 triggers **swipe right → open 06’s When popover** (`M-01`) and **swipe left → toggle row selection**
-(`M-02`), disabled while a card, text field or popover is open. Swipes over the sidebar, page header
-or empty list background belong to 26 (`Q-20b`, sidebar show/hide) and 16 (`M-04`, left-edge Back).
+(`M-02`), disabled while a card, text field or popover is open. Swipes that start on the sidebar, page
+header or empty list background belong to 26 (`Q-20b`, sidebar show/hide) and 16 (`M-04`, left-edge
+Back). The start point decides for the whole swipe. Whichever of 17 and 26 lands first adds the reader.
 
 ## Acceptance checks
 
@@ -145,5 +146,5 @@ Every drag, drop, batch action, paste and Move-Here is one 05 undo/redo step. Te
 drop matrix cells (including Inbox/Someday reminder confirmations, Trash Put Back, area loose lists
 and repeating-project date-strip guards), two-step `⌘A`, `⌥↑`/`⌥↓`/`⌥⌘↑`/`⌥⌘↓` in Default vs
 Classic, rich `⌘C`/`⌘V`/`⌥⌘V` (preserving all fields without leaking repeat links, stale-ID and
-external-clipboard guards), hostile external/Dock URL & line-count sanitization, multi-project
-sidebar drag, spring-loaded hover cancel, and 60 fps drag hit-testing on a 5,000-item book.
+external-clipboard guards), hostile external/Dock URL & line-count sanitization, and 60 fps drag
+hit-testing on a 5,000-item book. Check swipes, highlights and the hover delay by hand.

@@ -14,34 +14,34 @@ Only 03 changes `Place`. Marked **`apple-later`**: develop with ad hoc signing.
 
 - **`core/` (portable).** Add `core/events.blood` (no `ui.` or screen points) defining plain event
   and Reminder preview structs, multi-day expansion (`L-57`), declined filtering (`L-56c`),
-  past-event greying (`L-56b`, driven by `main.blood:228`’s 10 s tick), Reminders eligibility
+  past-event greying (`L-56b`, driven by the 10 s `.Tick` of `main.blood`), Reminders eligibility
   filtering (`L-63`), single-item import (`L-62`, `L-62b`) and whole-database `Found` construction
   for `core/import.blood:merge` (`S-30`, exposing `finish` for shared validation/limits). Keep one
   nested message and short arm in `core/app.blood`, and English/German strings in 22’s block of
-  `core/words.blood` (line 721).
+  `core/words.blood`.
 - **`view/`.** Add `view/events.blood` wired from `view/row_slots.blood` (`calendar()` provider and
   `extra()` renderer) for quiet calendar-event rows and Inbox’s “From Reminders” preview section.
-  Add Calendar (`S-14`) and Reminders (`S-15`) configuration in `core/settings.blood` and
-  `view/settings.blood` (note: adding tabs beyond the current 8 in `WIDE = 520.0` leaves only 63 pt
-  for German titles at `view/settings.blood:46`; either group Calendar & Reminders under one
-  **Calendar & Reminders** tab or widen `WIDE` and verify `view/fits_tests.blood`). Route any new
-  Settings dropdown `Popup` through `main.blood:350` (`Win.Settings`). Append named light/dark
+  Put events (`S-14`) and Reminders (`S-15`) on **one** new page in `core/settings.blood` and
+  `view/settings.blood`, titled **Calendar** / **Kalender** with a heading for each part (decided:
+  one tab for both, `WIDE` stays 520). “Kalender & Erinnerungen” needs 161 pt in the title bar, and
+  there are 135. A ninth symbol of 36 pt leaves 99, too few for “Intelligente Listen” (117): let all
+  symbols share the 288 pt they take today, as #90 does for Sync. Scroll the lists, the page height is
+  fixed. Open a new dropdown in the Settings window (`Win.Settings` in `main.blood`). Append named light/dark
   colours only in `view/look.blood`. Motion stays within 200 ms.
 - **`mac/` and host glue.** Implement `zonu_events_*` in reserved `mac/events.m` (already in
-  `package.blood:11,18`) and add `"EventKit"` to `ffi.macos.frameworks` in `package.blood:21`. Wrap
-  it in new `events.blood` (`extern service Events`, uncommenting `zonu.events.Events` in
-  `main.blood:66,103`). Observe `EKEventStoreChangedNotification` on a background queue and call
-  `zonu_wake()` (`mac/appearance.m:11`) to refresh (`L-59`). Add `NSCalendarsFullAccessUsageDescription`,
-  `NSRemindersFullAccessUsageDescription` and `NSAppleEventsUsageDescription` (shared with 15) to
-  `mac/Info.plist`, substituting channel name (`Zonu` / `Zonu Nightly`) in `mac/bundle.sh`.
+  `package.blood`) and add `"EventKit"` to its `frameworks`. Wrap it in new `events.blood` (`extern
+  service Events`, uncommenting `zonu.events.Events` in both service lists of `main.blood`). Observe
+  `EKEventStoreChangedNotification` and call `zonu_wake()` to refresh (`L-59`). Write
+  `NSCalendarsFullAccessUsageDescription` and `NSRemindersFullAccessUsageDescription` in English and
+  German in `mac/bundle.sh`, with the channel’s name. 15 already writes `NSAppleEventsUsageDescription`
+  there, about Quick Add only: extend both texts to opening Calendar.
 - **Saved fields & sync.** `Book.calendars: Vec<str>` and `Book.reminders: Option<str>` already
-  exist in `core/model.blood:349-351`, repaired by `core/repair.blood:126-127`, round-tripped in
-  `core/keep_tests.blood:80-81`, and synced in `sync/fields.blood` (`CALENDAR` kind 12 and `BOOK`
-  field 7; per `docs/sync.md`, selections sync while OS access stays per-Mac). Unknown calendar or
-  list IDs from another Mac stay untouched in `Book` without erroring. For the one-time Reminders
-  deletion warning (`L-62a`), store a device-local flag in `NSUserDefaults` keyed by folder scope
-  (like `mac/remind.m`, matching per-Mac EventKit consent without a model PR or `prefs_more` sync
-  leak). If persisted in `Prefs` instead, land a small prerequisite model PR first.
+  exist, with repair, tests and sync (`docs/sync.md`: the choices sync, access stays with each Mac).
+  EventKit’s identifiers belong to one Mac and can change after a full sync (`EKCalendar.h`). Keep an
+  ID this Mac doesn’t know untouched in `Book`, show nothing for it and let the page ask for a choice.
+  Never pick another list by itself. Whether the one-time deletion warning (`L-62a`) was answered is a
+  device-local flag in `NSUserDefaults`, keyed by folder scope as in `mac/remind.m` (decided: no new
+  saved field, no model pull request).
 
 ## Calendar events
 
@@ -51,7 +51,7 @@ See [Connecting Your Calendars](https://culturedcode.com/things/support/articles
 [MacStories](https://www.macstories.net/reviews/things-3-beauty-and-delight-in-a-task-manager/) and
 [Mac notes](https://culturedcode.com/things/support/articles/1100684/) for L-54–L-59.
 
-- **Read-only EventKit bridge (L-54, L-55, L-59).** Off until enabled in Settings → Calendar Events
+- **Read-only EventKit bridge (L-54, L-55, L-59).** Off until enabled in Settings → Calendar
   (requests EventKit full calendar access only on opt-in, never at first launch). Lists every
   Apple Calendar (local, iCloud, CalDAV, subscribed, Google/Exchange via Apple Calendar) grouped by
   source with a checkbox per calendar saved in `Book.calendars`. Refresh on launch, day rollover,
@@ -78,29 +78,33 @@ See [Adding To-Dos via Apple Reminders](https://culturedcode.com/things/support/
 [Microsoft To Do](https://culturedcode.com/things/support/articles/7597548/) and
 [Mac notes](https://culturedcode.com/things/support/articles/1100684/) for L-60–L-63 and S-36.
 
-- **List picker & Inbox preview (L-60, L-61, S-36).** Settings → Reminders lets the user pick one
+- **List picker & Inbox preview (L-60, L-61, S-36).** Settings → Calendar lets the user pick one
   Apple Reminders list (“Show to-dos from”, saved in `Book.reminders`, requesting EventKit Reminders
   access on opt-in). Supports any account synced into Apple Reminders, including Microsoft To Do
   lists (`S-36`, documented in Help/Settings hint). Uncompleted eligible items from that list appear
   in Zonu’s **Inbox** under a dedicated **From Reminders** section (`view/events.blood`) with title,
   date/time preview, notes indicator and an **Import** button (plus **Import All**). They are not in
-  `Book.todos` until imported.
+  `Book.todos` until imported. They count on the Dock only where the badge counts the Inbox (`S-06`).
 - **Safe import — save before delete (L-62, L-62a, L-62b).** Before the very first import, show a
   one-time confirmation dialog (`zonu.restore.ask`) explaining that imported items will be deleted
   from Apple Reminders (`L-62a`). On import: create the Zonu to-do (preserving title literally — do
   **not** re-parse title dates into Deadlines — mapping Reminder due date to `when`, alarm time to
   `remind`, notes to `note`, and importing any Reminders tags by `std.text.eq_fold` / creating
-  missing tags per 11 for `L-62b`; note EventKit public-API tag access on macOS 15+ is [unverified]
-  and should gracefully degrade to `#tag` extraction if unexposed). If the item has a start date,
+  missing tags per 11 for `L-62b`; EventKit’s public headers name no tags, so how Things reads them is
+  [unverified]; without them, take only `#words` in the title). If the item has a start date,
   apply 06’s Inbox-exit rule so it lands in Inbox’s transient “Moved out of the Inbox” section.
   **Atomicity rule:** refuse import if `!writable || restore`; commit to `a.book`, run an fsynced
   `Home.save(a.book, true)` in `events.blood`’s `turn`, and **only after `.Ok(_)`** call
-  `zonu_events_delete` in EventKit. If saving fails, leave the Reminder untouched and roll back. If
-  EventKit deletion fails after save, keep the Zonu to-do and warn once so nothing is lost.
-- **Filtered-out reminders (L-63).** Hide (never offer or delete) reminders with geofence/location
-  triggers, messaging triggers (“remind me when messaging”), attachments, subtasks, recurrence rules
-  or shared-list assignees so rich Reminders data is never silently lost. Flags and priorities are
-  ignored (not exposed or mapped).
+  `zonu_events_delete` in EventKit. If saving fails, leave the Reminder untouched and roll back. Read
+  the entry again before deleting: if its `lastModifiedDate` changed since the import, keep it. If
+  deleting fails, keep the Zonu to-do and warn once. **No undo step:** undoing would remove the only
+  copy left. Whoever doesn’t want the to-do deletes it, and it goes to the Trash (08).
+- **Filtered-out reminders (L-63).** Things hides reminders with a place, attachments, subtasks or a
+  repeat, those for messaging a person and those from “Siri, remind me of this”. EventKit’s public
+  headers show places (`EKAlarm`), repeats, attendees and the `URL`: never offer or delete an entry
+  that has one. They name nothing for the rest, so how Things tells is [unverified]. Settle this with
+  a throwaway app **before** building the delete. If Zonu can’t tell either, the `L-62a` warning
+  names these kinds, so that nobody picks a list that holds them.
 
 ## Whole-database Import From Reminders (S-30)
 
@@ -121,14 +125,14 @@ Ad hoc builds can run EventKit and Apple Events (`apple-later`), but macOS may r
 permissions after rebuilding (`TN3127`); test across two ad hoc builds. Shipping hardened-runtime
 Developer ID builds requires `com.apple.security.personal-information.calendars`,
 `com.apple.security.personal-information.reminders` and `com.apple.security.automation.apple-events`
-entitlements, which `releases/archive.sh:60-61` refuses today: leave that change to the Developer ID
+entitlements, which `releases/archive.sh` refuses today: leave that change to the Developer ID
 pass in [the parked work](../things3.md#parked-waits-for-the-apple-developer-account).
 
 ## Acceptance checks
 
-Test EventKit permission denied/restricted/revoked states, declined/all-day/multi-day/midnight-end
-and DST event bucketing, past-event greying on tick, contrast adjustment in light/dark mode,
-`L-63` exclusion filter, **save-before-delete failure injection** (disk save error must leave
-Reminder intact in EventKit; EventKit delete error must preserve Zonu to-do), `L-62a` one-time
-warning, `S-30` full import + undo + `core/import_limits.blood` bounds without touching Reminders,
-and `view/fits_tests.blood` on the updated Settings tabs in English, German and `.Long`.
+Write tests only for what could lose data: **save-before-delete failure injection** (a disk error must
+leave the Reminder in EventKit, a failed delete must keep the Zonu to-do, an entry edited meanwhile
+stays), no undo of a single import, the `L-63` filter, the `L-62a` warning before the first delete,
+`S-30` full import + undo + `core/import_limits.blood` bounds without touching Reminders. Check by hand:
+denied and revoked access, declined, all-day, multi-day and midnight-end events, clock changes, greying,
+contrast in light and dark, and `view/fits_tests.blood` for the Settings page.

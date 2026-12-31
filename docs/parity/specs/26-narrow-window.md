@@ -7,40 +7,41 @@ Minimum width bounds, `window.json` layout, toolbar composition and swipe arbitr
 ## Build order and split
 
 Depends on 13 (removes `DETAIL_W = 340.0` right panel so the window can narrow below 900 pt) and 16
-(retires the 200 pt title-bar search field in favour of Quick Find and adds `⇧⌘O` / page-title
-Navigation popover). Runs **before** 24’s final pass and 27 (Several windows).
+(Quick Search and Go To, `⇧⌘O`, on `main` since #101; its round box of `SEARCH_W` still stands in the
+title bar). Runs **before** 24’s final pass and 27 (Several windows). In `view/page.blood`, wait for 17
+and hand over before 24’s final pass, a few lines only.
 
 - **`core/` (portable).** Add `core/window_state.blood` (no `ui.` or screen points — logical frame
   numbers, sidebar width, visibility flags, last `Place`, toolbar context/availability rules and
   serialization ready to hold `windows: Vec<...>` in 27). Keep one nested message and short arm in
-  `core/app.blood`, and English/German strings in 26’s block of `core/words.blood` (line 816).
+  `core/app.blood`, and English/German strings in 26’s block of `core/words.blood`.
   Update `core/menu.blood` (`.ToggleToolbar` in View menu, alongside `.ToggleSide`) and
   `core/settings.blood` (General checkbox for `S-07`).
-- **`view/`.** Update `view/window.blood` (variable sidebar width with edge resize handle, narrow
-  window layout down to Slim Mode minimum, title-bar compaction), `view/tools.blood` (contextual
-  bottom toolbar matching Things 3 + Zonu’s Add/drag, Scene/Sort/Print access and hover tooltips),
-  `view/page.blood` (adjust bottom padding `LIST_END` and click-blocker `cover("tools")` when
-  toolbar width changes or toolbar is hidden), `view/popups.blood` (undo toast offset when toolbar
-  is hidden) and `view/settings.blood` (`S-07` checkbox). Append named light/dark values only in
+- **`view/`.** Update `view/window.blood` (variable sidebar width with edge resize handle, narrow window
+  layout down to Slim Mode minimum, the search box shrinking to its symbol), `view/tools.blood`
+  (contextual bottom toolbar matching Things 3 + Zonu’s Add/drag, Scene/Sort/Print access and hover
+  tooltips), `view/page.blood` (adjust bottom padding `LIST_END` and click-blocker `cover("tools")` when
+  toolbar width changes or toolbar is hidden), `view/popups.blood` (undo toast offset when toolbar is
+  hidden) and `view/settings.blood` (`S-07` checkbox). Append named light/dark values only in
   `view/look.blood`. Motion stays within 200 ms; navigation is instant.
 - **`mac/` and host glue.** Extend `mac/title.m` with frame read/write (`NSWindow.frame`), live
-  move/resize notification -> `zonu_wake()`, full-screen/tiled state check (`NSWindowStyleMaskFullScreen`
-  and macOS Sequoia/Stage Manager tile detection) and two-finger horizontal trackpad gesture
-  forwarding for `Q-20b`. Because `package.blood:8` lists `zonu_slim_title`, `zonu_title_size` and
-  `zonu_system_color` explicitly, add the new `zonu_win_*` symbols to `package.blood` and
-  `host.blood:Mac`. Lower `MIN_W` in `host.blood:142` (from `900.0`) and wire `window.json` load/save
-  in new `window_store.blood` (mirroring `shortcuts.blood`).
+  move/resize notification -> `zonu_wake()`, full-screen/tiled state check (`NSWindowStyleMaskFullScreen`;
+  whether macOS tells an app that its window is tiled is [unverified]). Horizontal swipes for `Q-20b`
+  come from the one reader shared with 17 (`zonu_drag_*` in `mac/drag.m`), never a second one. Add
+  `zonu_win_*` to `package.blood`, which names the other window symbols one by one, and to
+  `host.blood:Mac`. Lower `MIN_W` in `host.blood` (from `900.0`) and load and save `window.json` in new
+  `window_store.blood`, through the open `Home` and written whole or not at all as in `shortcuts.blood`.
 - **Keys (`core/keys.blood`).** Keep `sidebar` (`⌘/`, K-47; Classic `⌘1`/`⌘2`). Promote reserved
-  `later("toolbar", "t", 5)` (line 175) to an active View-menu row `toolbar` (`⌥⌘T`, K-48, active in
+  `later("toolbar", "t", 5)` to an active View-menu row `toolbar` (`⌥⌘T`, K-48, active in
   both Default and Classic, changeable in Settings → Shortcuts). Tooltips (`Q-26a`) read
   `a.keys.map.get(id).caps(a.lang)` live so changed shortcuts and Classic bindings always match.
-- **Saved fields & sync.** Do **not** add window geometry, last place or chrome toggles to `Book.prefs`:
-  `Prefs` is `Copy` (cannot grow to 27’s multi-window list), unknown keys in `Book.prefs_more` are
-  synced by `sync/extensions.blood`, and frequent resize/move saves would dirty `zonu.json` and burn
-  backup slots. Keep `Prefs.side_hidden` intact (never remove it per `docs/data-format.md` rule 1)
-  and mirror it into a new atomic, device-local `window.json` beside `zonu.json` (like
-  `shortcuts.json`, excluded from backups, exports and sync). Nothing is parked for the Apple
-  developer account.
+- **Saved fields & sync.** None in `zonu.json` (decided). Frame, last place, sidebar width and toolbar
+  visibility live in a device-local `window.json` beside it, like `shortcuts.json` outside backups,
+  exports and sync. `Prefs` can’t hold 27’s list of windows, and each move would dirty the book and
+  use up backups. This replaces the hint at `Prefs` in the comparison (`Q-21d`). `Prefs.side_hidden`
+  stays the one saved answer to whether the sidebar shows (`Q-20c`): no second copy in `window.json`,
+  and automatic hiding in a narrow window never writes it. Add `window.json` to `docs/data-format.md`.
+  Nothing is parked for the Apple developer account.
 
 ## Narrow window, sidebar resizing and tiling
 
@@ -50,13 +51,12 @@ See [Sidebar](https://culturedcode.com/things/support/articles/3238254/),
 [3.21 post](https://culturedcode.com/things/blog/2024/09/things-for-the-latest-os-releases/) and
 [Mac notes](https://culturedcode.com/things/support/articles/1100684/) for Q-20–Q-20b, Q-22 and S-07.
 
-- **Narrow window & minimum sizes (Q-20, Q-22).** Once 13 removes the right panel and 16 retires the
-  inline search bar, lower the main window minimum size from `900 × 520` to **`360 × 420` pt** when
-  the sidebar is hidden and **`560 × 420` pt** when the sidebar is visible (exact Things 3 pixel
-  minimums are [unverified]; scale with `a.scale()` clamped to visible display in `host.zoom`).
-  Full screen, Split View, macOS window tiling and Stage Manager all work smoothly down to `360 pt`,
-  with 13’s in-place card reflowing cleanly to the page width and 16’s clickable page title + `⇧⌘O`
-  providing full list navigation without a sidebar.
+- **Narrow window & minimum sizes (Q-20, Q-22).** Once 13 removes the right panel, lower the main window
+  minimum size from `900 × 520` to **`360 × 420` pt** when the sidebar is hidden and **`560 × 420` pt**
+  when the sidebar is visible (exact Things 3 pixel minimums are [unverified]; scale with `a.scale()`
+  clamped to visible display in `host.zoom`). Full screen, Split View, macOS window tiling and Stage
+  Manager all work smoothly down to `360 pt`, with 13’s in-place card reflowing cleanly to the page width
+  and 16’s Go To (`⇧⌘O`) reaching every list without a sidebar.
 - **Drag the sidebar’s edge (Q-20a).** Dragging the divider along the right edge of the sidebar
   (8 pt hit strip, horizontal resize cursor) resizes the sidebar continuously between **`180` pt and
   `360` pt** (default `SIDE_W = 234.0` pt, exact Things 3 bounds [unverified]). Pulling the divider
@@ -64,24 +64,25 @@ See [Sidebar](https://culturedcode.com/things/support/articles/3238254/),
   strip) when closed pulls it back open. Double-clicking the divider resets to `234` pt. If the
   window is narrowed below `560` pt while the sidebar is open, auto-hide the sidebar into narrow
   mode (and restore it if widened back in the same drag, [unverified]).
-- **Preserve window width when resizing sidebar (S-07).** Checkbox in Settings → General (default
-  **off**, matching Things 3’s Slim Mode feel where hiding the sidebar shrinks the window’s left
-  edge to a narrow list; [unverified] default on macOS). When **off**: hiding/showing or dragging
+- **Preserve window width when resizing sidebar (S-07).** Checkbox in Settings → General, saved as
+  `preserve_width` in `window.json`. Default **on**: this is what Zonu does today. The default in Things
+  is [unverified], though its 3.21 post speaks of having “disabled” it. When **off**: hiding/showing or dragging
   the sidebar grows or shrinks the window’s outer width (keeping the list’s content width and right
   edge anchored, clamped to the current display’s visible frame). When **on**: the outer window
-  width stays fixed and the list content area expands or contracts. Full-screen, Split View and
-  system-tiled windows **always** preserve their tile width regardless of this setting.
-- **Two-finger swipe for the sidebar (Q-20b).** Two-finger horizontal trackpad swipe left hides the
-  sidebar; swipe right shows it (≤ 200 ms slide, instant with Reduce Motion). Arbitration shared
-  with 16 (`M-04`) and 17 (`M-01`/`M-02`): swipes starting directly over a closed selectable to-do
-  row belong to 17; swipes over the sidebar, page header or empty list background toggle the sidebar
-  (`Q-20b`), and a left-edge swipe right while the sidebar is already visible pops 16’s Back stack.
+  width stays fixed and the list content area expands or contracts. Full-screen and
+  tiled windows **always** keep their width. If a tile can’t be recognized, take a window that touches
+  the top and bottom of the visible frame for one.
+- **Two-finger swipe for the sidebar (Q-20b).** A two-finger swipe left hides the sidebar, a swipe right
+  shows it (≤ 200 ms, instant with Reduce Motion). Where the swipe starts decides, as in 17 (decided): on
+  a closed selectable row it is 17’s (`M-01`, `M-02`). On the sidebar, page header or empty list
+  background it is the sidebar’s. Off the rows, a swipe right from the window’s left edge shows a hidden
+  sidebar and goes back through 16’s trail (`M-04`) when the sidebar already shows.
 
 ## Window memory (Q-21d)
 
 See [Mac notes](https://culturedcode.com/things/support/articles/1100684/).
 
-- Persist `{ frame: { x, y, w, h }, side_w, side_hidden, toolbar_hidden, preserve_width, place }` in
+- Persist `{ frame: { x, y, w, h }, side_w, toolbar_hidden, preserve_width, place }` in
   `window.json` (debounced 400 ms after move/resize/navigate, flushed on quit).
 - On launch, restore the saved frame clamped into the visible frame of the display with the largest
   overlap (falling back to the main screen’s centered `1180 × 760` if disconnected or invalid),
@@ -116,9 +117,9 @@ See [Moving items](https://culturedcode.com/things/support/articles/9651894/),
 
 ## Acceptance checks
 
-Test `window.json` atomic save, corrupted-file fallback, disconnected-monitor clamping and deleted
-`Place` fallback; sidebar drag clamping (`180`–`360` pt), snap-close (`< 110` pt) and `S-07`
-preserve-width on vs off (including full-screen/tiled lock); `⌥⌘T` toggling padding, toast offset
-and click-blocker; tooltip shortcut updates after changing keys or switching to Classic; and
-`view/fits_tests.blood` + `zonu.shot.main` renders at `360 × 520` (narrow, card open), `560 × 520`
+Write tests for reading `window.json`: a damaged file, a missing screen and a deleted `Place` must
+never keep Zonu from opening or touch `zonu.json`. Check by hand: dragging the sidebar’s edge
+(`180`–`360` pt, closing below `110`), `S-07` on and off, full screen and tiles, `⌥⌘T` with padding,
+toast and click-blocker, and tooltips after changing keys or switching to Classic. Look at
+`zonu.shot.main` pictures at `360 × 520` (narrow, card open), `560 × 520`
 (sidebar open) and `1180 × 760` in light, dark and `.Long`.

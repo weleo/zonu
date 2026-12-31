@@ -13,22 +13,22 @@ date parser), 12 (extended repeat phrases) and 16 (Quick Find special-list match
 
 - **`core/` (portable).** Extend `core/lang.blood` (`Lang` enum, `Lang.of`, plural rules, number
   grouping, localized month/weekday/date order formats), `core/words.blood` (translations across all
-  chunks + block 28 at line 820), `core/quick.blood` (natural-language date/time/repeat parsing in 8
+  chunks + 28’s block), `core/quick.blood` (natural-language date/time/repeat parsing in 8
   languages), `core/dates.blood`, `core/ago.blood`, `core/clock.blood`, `core/search.blood`
   (multi-language `/` commands, `settings` keywords, folding), `core/share.blood` (localized due
   suffix read/write and print headings), `core/import_table.blood` (CSV headers/states) and
-  `core/travel.blood` (special list names in 16). Keep all new logic free of `ui.` and screen points.
+  `core/travel_find.blood` (special list names in 16). Keep all new logic free of `ui.` and screen points.
 - **`view/`.** No structural UI rewrite; adjust any fixed-width labels that clip in longer languages
   (especially Russian, French, Spanish and German) or tight CJK headers, guided by
   `view/fits_tests.blood`. Update `view/ax_words.blood` for localized VoiceOver punctuation/joiners.
   Keep all text scaling (`text_size`) working across Latin, Cyrillic and CJK scripts.
-- **`mac/` and bundle glue.** Update `zonu_language()` in `mac/appearance.m:7-9` to match all 9
+- **`mac/` and bundle glue.** Update `zonu_language()` in `mac/appearance.m` and `Lang.of` to match all 9
   BCP-47 codes via `[NSBundle preferredLocalizationsFromArray:]`. Declare all 9 in
-  `CFBundleLocalizations` in `mac/Info.plist:9`, and generate `<lang>.lproj/ServicesMenu.strings`
-  (and `InfoPlist.strings` if usage descriptions are localized) in `mac/bundle.sh:136-139`, verified
+  `CFBundleLocalizations` in `mac/Info.plist`, and generate `<lang>.lproj/ServicesMenu.strings` and
+  `InfoPlist.strings` (the permission texts of 15 and 22) beside the German ones in `mac/bundle.sh`, verified
   by `mac/bundle_test.sh`.
 - **Saved fields & sync.** None. Language always follows macOS (system preference or System Settings
-  → Language & Region → Applications per-app override, `S-56`), read at startup in `main.blood:116`.
+  → Language & Region → Applications per-app override, `S-56`), read at startup in `main.blood`.
   `Book.speak(lang)` updates `INBOX`’s display name on startup; user-created project, area, tag and
   to-do text is never rewritten. Nothing is parked for the Apple developer account.
 
@@ -37,17 +37,17 @@ date parser), 12 (extended repeat phrases) and 16 (Quick Find special-list match
 See [Changing Things’ Language](https://culturedcode.com/things/support/articles/2538669/) and the
 [Mac App Store listing](https://apps.apple.com/us/app/things-3/id904280696?mt=12).
 
-- **Supported set.** Expand `zonu.Lang` (`core/lang.blood:5`) to the nine languages of Things 3
+- **Supported set.** Expand `zonu.Lang` (`core/lang.blood`) to the nine languages of Things 3
   plus `.Long` for layout tests:
 
 | Variant | BCP-47 | Locale notes |
 | --- | --- | --- |
 | `.En` | `en` | Default and fallback for any other macOS language |
 | `.De` | `de` | Keeps Zonu’s Swiss-style German (`ss`, `« »`, `1’000`, informal *du*) |
-| `.Fr` | `fr` | Space before `:`/`…`/`?`/`!`, `0` takes singular in French (`0 élément`) |
+| `.Fr` | `fr` | No-break space before `:`/`;`/`?`/`!` and inside `« »`, none before `…`; `0` takes singular in French (`0 élément`) |
 | `.It` | `it` | Standard Italian; elided articles (`l’`, `dell’`) |
 | `.Es` | `es` | Neutral Spanish; inverted `¿`/`¡` where questions/exclamations appear |
-| `.Ru` | `ru` | Cyrillic; 3-way Slavic plural (`one`: `%10==1 && %100!=11`, `few`: `%10 in 2..4 && !in 12..14`, `many`: other) |
+| `.Ru` | `ru` | Cyrillic; 3-way Slavic plural (`one`: `%10==1 && %100!=11`, `few`: `%10` in 2–4 and `%100` not in 12–14, `many`: other) |
 | `.Ja` | `ja` | Invariant plurals; `YYYY年M月D日` / `M月D日` dates; full-width punctuation where natural |
 | `.ZhHans` | `zh-Hans` | Simplified Chinese; invariant plurals; `YYYY年M月D日` / `M月D日` dates |
 | `.ZhHant` | `zh-Hant` | Traditional Chinese (Taiwan/HK standard terms, e.g. `收件匣`, `今天`, `設定`); invariant plurals |
@@ -59,14 +59,15 @@ See [Changing Things’ Language](https://culturedcode.com/things/support/articl
   order (e.g. `3 Jan`, `3. Jan.`, `3 janv.`, `3 ene`, `3 янв.`, `1月3日`). Generalize `Lang.number`
   thousands grouping and `core/files.blood:size` decimal separators per language.
 - **Remove 2-language assumptions across `core/`.** Iterate `ALL_LANGS` instead of `[.En, .De]` in:
-  - `core/search.blood:53` (`command` for `/today` etc.) and `:75` (`settings`, removing the
-    `words.len() < 5` byte-length gate that rejects short CJK queries like `設定`/`设置`).
-  - `core/share.blood:459` (`suffix`) and `:486` (`due_read`, supporting CJK date/comma separators
+  - `core/search.blood` (`command`, for `/today` etc.). Check that no length limit in bytes or letters
+    in `core/travel_find.blood` keeps short CJK queries like `設定`/`设置` from their results.
+  - `core/share.blood` (`suffix` and `due_read`, supporting CJK date/comma separators
     so copied lists round-trip in every language).
-  - `core/words.blood:150` (`Lang.system_menus`, emitting `=selector\tTitle` overrides for all
+  - `core/words.blood` (`Lang.system_menus`, emitting `=selector\tTitle` overrides for all
     non-English languages, including `=closeAll:` and `Services`).
-  - `core/travel.blood` (16): match built-in and special lists (`Tomorrow`, `Deadlines`, `Repeating`,
-    `All Projects`, `Logged Projects`) in both the active language **and** English.
+  - `core/travel_find.blood` (16, `Pile.places`, which takes the *other* of two languages today): match
+    built-in and special lists (`Tomorrow`, `Deadlines`, `Repeating`, `All Projects`, `Logged Projects`)
+    in both the active language **and** English.
 - **Right-to-left & typography.** Like Things 3 (`S-58`), Zonu’s UI stays left-to-right, while
   printed/RTF lines in Arabic or Hebrew keep `core/share.blood:side` RTL paragraph alignment and
   Unicode bidi isolates (`\u{2068}…\u{2069}`). Ensure `view/` font fallback renders Cyrillic and CJK
@@ -91,9 +92,10 @@ and [URL scheme](https://culturedcode.com/things/support/articles/2803573/).
 - **Relative offsets & bare units (`T-64`).** In addition to `in N <unit>` (`in 15 Tagen`, `dans 15
   jours`, `tra 15 giorni`, `en 15 días`, `через 15 дней`, `15天后`/`15日後`), accept **bare
   `<N> <unit>`** (`15 days`, `15 Tage`, `15 jours`, `15 giorni`, `15 días`, `15 дней`, `15天`,
-  `15日`) and shorthand (`17d`, `3w`, `2mo`, `1y` from 06) inside the When/Deadline pickers; keep
+  `15日間`) and shorthand (`17d`, `3w`, `2mo`, `1y` from 06) inside the When/Deadline pickers; keep
   title parsing stricter (require preposition or unambiguous date phrase so “Buy 3 days supply”
-  doesn’t misfire).
+  doesn’t misfire). `15日` alone is the 15th of the month, never an offset; `15日後` is. The 3.1 post
+  shows `15 jours`, `15 días` and `15 Tage`; the forms for the other languages are ours.
 - **Script-specific handling.**
   - **French / Italian / Spanish:** fold accents via `zonu.search.fold` before token matching so
     unaccented typing (`fevrier`, `miercoles`, `sabado`, `lundi prochain`) matches; handle contractions
@@ -112,7 +114,7 @@ and [URL scheme](https://culturedcode.com/things/support/articles/2803573/).
 Extend `core/words_tests.blood` (`pairs` static parser) to verify every `Lang.say` entry has valid,
 non-empty translations across all 9 languages with matching `$var` placeholders, plus Swiss German
 style rules, Russian 3-way plural tests, French `0`/`1` plural tests and localized clipboard
-round-trip tests. Run `core/quick_tests.blood` across all 8 parser languages (bare units, accents,
+round-trip tests. Extend `core/quick_tests.blood` to all 8 parser languages (bare units, accents,
 Russian inflections, unspaced CJK, title false-positive guards, and title-date Deadline preservation).
 Run `view/fits_tests.blood` for **all 9 languages + `.Long`** at `1180×760`, `900×520` and 26’s
 narrow width to guarantee zero `ContentOverflow` or unexpected truncation, and lint every generated
