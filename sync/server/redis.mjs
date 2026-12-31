@@ -38,6 +38,7 @@ return 1`
 const channel = 'zonu-v1'
 const message = 'message,' + channel + ','
 const timeout = 5000
+const keepalive = 120000
 
 export class Redis {
   constructor({ url, token, fetch = globalThis.fetch, now = Date.now }) {
@@ -109,7 +110,7 @@ export class Redis {
 
   async listen(connection) {
     const { ready, abort, books } = connection
-    const timer = setTimeout(() => abort.abort(), timeout)
+    let timer = setTimeout(() => abort.abort(), timeout)
     let subscribed = false
     try {
       const response = await this.fetch(this.url + '/subscribe/' + channel, {
@@ -130,6 +131,9 @@ export class Redis {
           if (data === 'subscribe,' + channel + ',1') {
             subscribed = true
             clearTimeout(timer)
+            // Node's fetch ends a response after 300 seconds without a byte.
+            // An own message keeps a quiet one open, and a deaf one still ends.
+            timer = setInterval(() => this.command('PUBLISH', channel, 'ping').catch(() => {}), keepalive)
             ready.resolve()
             continue
           }

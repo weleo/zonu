@@ -6,6 +6,17 @@ import { Redis } from '../server/redis.mjs'
 
 const unavailable = () => new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store' } })
 
+// Whoever has one IPv6 address has at least the other 2^64 in its /64 too.
+// So count them as one, or they would get around every limit per address.
+function network(ip) {
+  if (isIP(ip) === 4) return ip
+  const full = new URL('http://[' + ip + ']').hostname.slice(1, -1)
+  if (full.startsWith('::ffff:')) return full // IPv4 inside IPv6
+  const [groups, end] = full.split('::').map(x => x ? x.split(':') : [])
+  if (end) groups.push(...Array(8 - groups.length - end.length).fill('0'), ...end)
+  return groups.slice(0, 4).join(':')
+}
+
 // One instance serves many requests. Only the Redis subscription
 // is held open, and only while this instance has listeners.
 export function hosted(env, fetch = globalThis.fetch, options = {}) {
@@ -21,8 +32,7 @@ export function hosted(env, fetch = globalThis.fetch, options = {}) {
     // Only behind Vercel's own proxy. Never trust a client-supplied XFF list.
     const ip = request.headers.get('x-vercel-forwarded-for')
     if (!ip || !isIP(ip)) return unavailable()
-    const address = isIP(ip) === 6 ? new URL('http://[' + ip + ']').hostname : ip
-    return handle(request, createHash('sha256').update(address).digest('hex'))
+    return handle(request, createHash('sha256').update(network(ip)).digest('hex'))
   }
 }
 

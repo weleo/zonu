@@ -913,6 +913,7 @@ The Function shares one [REST subscription](https://upstash.com/docs/redis/featu
 to `zonu-v1` between all its listeners. It waits for the subscription acknowledgement before asking Postgres for the head.
 Each message carries only `B` and the head, or a deletion hint. The Function forwards only matching heads, in increasing order.
 Deletion or a broken subscription closes the affected device streams. Closing the last stream closes the subscription.
+Node's `fetch` ends a response after 300 seconds without a byte, so every instance that listens publishes a `ping` every two minutes.
 
 This worked across simulated instances. Confirm it with Upstash before launch as the [command
 page](https://upstash.com/docs/redis/commands/pub-sub/subscribe) and the REST page disagree. A failed publish does not
@@ -1218,7 +1219,7 @@ and routes `/v1/*` to one [Node Function](https://vercel.com/docs/functions/runt
 [Node 26](https://vercel.com/docs/functions/runtimes/node-js/node-js-versions), Pro and Fluid compute. Allow 800 seconds
 and request cancellation. The Function expects Vercel directly in front of it and one
 [`x-vercel-forwarded-for`](https://vercel.com/docs/headers/request-headers#x-vercel-forwarded-for) address. It hashes
-that address for the limits, ignores ordinary forwarded headers and refuses a missing or ambiguous address.
+that address for the limits, an IPv6 one by its first 64 bits, ignores ordinary forwarded headers and refuses a missing or ambiguous address.
 
 Run `sync/server/001-sync.sql` once as the migration owner. Give a separate runtime role only schema usage and execute on
 `zonu.run(text,jsonb,jsonb,boolean)`. Keep the owner and the runtime credentials apart. Use a writable primary with the
@@ -1240,6 +1241,10 @@ Run `node --test` and `node sync/bench/hosted.mjs` at the repository root. No cr
 client suites run against the reference server and through the Function. The doubles check the HTTP requests, return
 Neon's raw text rows and Upstash's REST results and split event frames. They use the local transactions in place of
 Postgres and model the rate scripts in memory. **They don't execute SQL or Lua.**
+
+In review the same code also ran against a local Postgres 18.4 and Redis 7.2, with a runtime role that may only call `zonu.run`.
+The Blood sync tests passed. Over 100,000 random operations gave the same answers as the reference store. Racing first writes, publications
+and deletions over up to 64 connections lost nothing and left no gaps. A push into a book with 400,000 receipts took about 1 ms.
 
 - In 100 edits of a star, both servers took **2 requests and 1,692 bytes per edit** on average over loopback HTTP/1.1.
   One writer pushed, one listening device received the event and pulled. Three warm sockets including the stream.
@@ -1266,9 +1271,12 @@ Postgres and model the rate scripts in memory. **They don't execute SQL or Lua.*
 
 ### Before a public server
 
-- On scratch Postgres run the migration and `sync/server/testing/transactions.sql` with errors fatal. The trial rolls back.
-  Race real connections, including concurrent first writes, publication and deletion. Try a restore with a newer deletion
-  mark, measure indexed lookups at 100,000 and 400,000 receipts and check the largest SQL request and reply.
+- On a scratch Neon branch run the migration and `sync/server/testing/transactions.sql` with errors fatal. The trial rolls back.
+  Try a restore with a newer deletion mark and check the largest SQL request and reply. Measure a snapshot that clears a full
+  book: 210,000 changes took 2.5 seconds on a Mac. The Function gives up after 10, and the smallest Neon size is slower.
+- When a device disconnects, Vercel [can end the call](https://vercel.com/docs/functions/functions-api-reference) before the
+  stream's place is given back, unless `waitUntil` holds it. Then the place stays taken for up to 800 seconds, and a device
+  that reconnects often meets the limit of 8. Pass the release to `waitUntil`, and try it on the host.
 - On the actual hosts check proxy headers, route rewrites, cancellation, the Redis scripts and subscription lifetime,
   cross-instance delivery, packing of idle streams, CPU and bytes charged. Measure the delay of waking Neon from
   [sleep](https://neon.com/docs/introduction/scale-to-zero) before deciding whether to keep it awake.

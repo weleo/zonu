@@ -40,7 +40,7 @@ function sync(book, since, pushed, limits, save) {
   const page = api.page(next.log, Number(since - next.floor), skip, acks.length, limits.records)
   const snapshot = next.snapshot && { id: next.snapshot.id, count: next.snapshot.chunks.size }
   const result = { status: 200, epoch: next.epoch, head: next.head, floor: next.floor,
-    acks, snapshot, ...page, changed: next.head !== book.head }
+    acks, snapshot, ...page }
   if (next.head !== book.head) save(next)
   return result
 }

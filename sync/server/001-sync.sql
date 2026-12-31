@@ -15,10 +15,11 @@ create table zonu.books (
 );
 -- Keep a receipt after clearing its payload. The live tail and point lookups
 -- by id use separate indexes. No scan of old receipts on a normal push.
+-- Sealed bytes never get smaller, so storage external skips trying to.
 create table zonu.changes (
   b bytea references zonu.books on delete cascade,
   id text, seq numeric(20,0) not null, digest bytea not null,
-  blob bytea, expires timestamptz,
+  blob bytea storage external, expires timestamptz,
   primary key (b, id), unique (b, seq),
   check ((blob is null) = (expires is not null))
 );
@@ -31,7 +32,7 @@ create table zonu.uploads (
 create index on zonu.uploads (b, expires) where expires is not null;
 create table zonu.chunks (
   b bytea, upload text, part integer check (part between 0 and 4095),
-  id text not null, blob bytea not null,
+  id text not null, blob bytea storage external not null,
   primary key (b, upload, part),
   foreign key (b, upload) references zonu.uploads on delete cascade
 );
@@ -135,7 +136,7 @@ begin
       end loop;
     end if;
     return jsonb_build_object('status',200,'epoch',v.epoch,'head',v.head::text,
-      'changed',v.head<>start_head,'floor',v.floor::text,'acks',acks::text[],
+      'floor',v.floor::text,'acks',acks::text[],
       'records',page,'more',more,'snapshot',case when v.snapshot is not null
         then jsonb_build_object('id',v.snapshot,'count',v.parts) end);
   end if;

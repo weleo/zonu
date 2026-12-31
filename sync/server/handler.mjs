@@ -157,8 +157,9 @@ export function handler({ store = new MemoryStore(), now = Date.now, redis, ...o
       return events(bus, name, ip, op.since, () => execute({ type: 'head' }), request.signal, limits)
     }
     const result = await execute(op)
-    if (result.changed || op.type === 'delete') {
-      // A lost hint cannot undo a durable acknowledgement.
+    if (result.acks?.length || op.type === 'delete') {
+      // Also for a retry: the first try may have committed and then failed
+      // before its hint. A lost hint cannot undo a durable acknowledgement.
       try { await bus.publish(name, result.head ?? null) } catch {}
     }
     if (op.type === 'sync') return binary(api.response(result))
