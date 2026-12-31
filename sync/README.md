@@ -37,7 +37,8 @@ Keep the Sync ID private. Anyone who knows it can read, change and delete the bo
   records keep their exact bytes until acknowledged. Large edits span envelopes.
   One synced value can carry up to 262069 bytes with a one-byte key. Larger values
   stay in `client.held`. Pass `onHeld` to receive the entity, field and value.
-  Snapshots and repairs use the last synced register. They never include a held edit.
+  Keep the held edit’s stamp. A newer remote write displaces it. Snapshots and repairs
+  use the last synced register. They never include a held edit.
 - Keep the greatest stamp issued by this installation alongside its node ID. A repair
   can carry our own node ID back to us. Choose a new random node ID only when a received
   change or snapshot uses that ID with a stamp greater than any we have issued.
@@ -45,21 +46,34 @@ Keep the Sync ID private. Anyone who knows it can read, change and delete the bo
 - `client.watch(signal)` pulls on connect, on new heads and every 15 minutes while
   connected. It reconnects after 30 seconds of silence. Abort the signal to stop it.
   `client.events(signal)` gives raw head numbers for tests and benchmarks.
-- Snapshots include every register, including every deleted to-do and its children.
-  A device verifies the manifest and all chunks before merging. After the tail it
-  sends missing or older server fields under the original writers and clocks.
-  A 409 for a cursor ahead of the head or an epoch change starts this comparison
-  from cursor zero. Deleting an existing book permanently retires its token hash.
+- Snapshots keep every register, including every deleted to-do and its children.
+  Each reply names the current snapshot. Inspect every new ID, including your own
+  uploads, even at head. Verify all chunks, merge, then reread the tail from the floor.
+  Send missing or losing server fields with the original writers and clocks, including
+  wins at equal stamps. An epoch change or a cursor ahead of head (409) starts a rejoin
+  from zero. Deleting even an unwritten book permanently retires its token hash.
   A 410 sets `client.stopped` and keeps local data. Start anew with another Sync ID.
+- To simulate a restart, pass `{ saved: client.checkpoint() }` to `Client.create` with
+  the same secret. Keep the outbox, held edits, local state, node, clocks, epoch,
+  inspected ID, skips and repair owed with the cursor. Set repair owed on every rejoin
+  and snapshot merge. Clear it when the repair records are in the saved outbox.
+  Restart at zero if still owed. The JS client does not write this data to disk.
 - Unknown entities and received reserved fields survive snapshots. Unknown records
   block snapshot publication. After upgrading, call `client.replay()` to pull again
   from the first unknown record. A damaged known record raises an error with its
   sequence and keeps the good prefix. Later pushes can still go out. Recover with
   a snapshot from a device that read the record. Only on explicit human instruction
-  use `client.skipDamaged(seq)` to accept losing that change.
-- Different snapshot IDs can stage concurrently. Start each at chunk 0. The higher
-  coverage wins. A replacement at the same floor can repair a damaged snapshot.
-  A stale commit gets 409. The server cannot verify encrypted content or completeness.
+  use `client.skipDamaged(seq)` to accept losing that change and allow publication.
+- Pass `onDamage` to receive a damaged snapshot report. At or past its floor in the
+  same epoch, continue and allow replacement. Below the floor, on join or rejoin, stop.
+  With explicit human approval, `await client.skipDamagedSnapshot(id)` treats it as
+  empty, reads its tail and repairs from local state. Publish a replacement with
+  `await client.snapshot()`. An unknown envelope version or key ID requires an upgrade.
+- Publish at head. Different uploads can stage concurrently starting at chunk 0.
+  Freeze the epoch and the previous snapshot ID before upload. Both must still match
+  at commit. A stale commit gets 412 and drops its staging. Refresh after 409 or 412
+  and start over. An identical retry of the current commit succeeds. The server
+  cannot verify encrypted content or completeness.
 
 ## Restore a test store
 
@@ -101,12 +115,18 @@ Count padded blobs, 16 bytes per chunk ID and 56 per change receipt (ID, sequenc
 SHA-256 of blob). The store drops expired receipts and staged uploads on next access.
 Correct malformed requests (400), bad bearer syntax (401), oversized bodies or snapshots
 (413) and reused record IDs with different bytes (422) before retry. Refresh a missing
-chunk (404) by pulling again. Respect Retry-After on 429. Space pressure gets 507.
+chunk (404) by pulling again. Respect Retry-After on 429. On a full book (507),
+pull to head with an empty push, compact with a snapshot if eligible and retry once.
+The snapshot may include unsent edits. Surface a second 507 and keep the outbox.
+Deleting to-dos frees no space. A snapshot larger than the quota needs more room
+or a new book.
 
 These are local trial defaults. Hosting still needs indexed receipts, transactional
 storage across processes, limits on book creation and concurrent streams, and a
 trusted source of client addresses behind a proxy. Today any fresh token can start
-a book. A push copies the receipt map and log, and the file store rewrites the book.
+a book or leave a deletion marker. An abandoned upload over half the staging quota can
+block another for up to 24 hours. A push copies the receipt map and log, and the file
+store rewrites the book.
 
 ## Measure
 
