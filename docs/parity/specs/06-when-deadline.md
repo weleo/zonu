@@ -92,7 +92,10 @@ choosing the day or type both. A new reminder requires a start day. Moving it ke
 Store `remind` in local minutes. Mark a newly set past time as already delivered. `Todo.reminded` is a
 boolean, `List.reminded` an optional `Mark`. Removing a time keeps the day. Before losing reminders on
 Clear or Someday ask once with the affected count. Cancel changes nothing. Keep old standalone reminders
-until explicitly edited. Reconcile snoozes and pending/delivered notices via #76's `core/remind.blood`
+until explicitly edited. A reminder belongs to the start only while it is on the start day; on any other day, or
+without a start day, it stands on its own and no start change moves, silences or asks about it, but a start
+given on its very day adopts it. If a start change would move an adopted reminder that is still to ring today to
+another day, the same single question asks first, with that day and the count. Reconcile snoozes and pending/delivered notices via #76's `core/remind.blood`
 and `remind.blood`, including undo. Never rewrite a series' usual time from a snooze.
 
 **Edit → Convert Deadlines to Start Dates (decision 1).** For picked to-dos with deadlines, show how many
