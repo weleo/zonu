@@ -1,6 +1,5 @@
-// Quick Add to play with: the keys open the bar, Return puts the to-do on the list. `ring`, `toggleStar` and `starred`
-// come from zonu.js, and `deutsch` on the German pages from deutsch.js.
-const { deutsch } = window
+// Quick Add to play with: the keys open the bar, Return puts the to-do on the list. `ring` and `toggleStar` come
+// from zonu.js.
 const stage = document.querySelector('.stage')
 const keys = stage.querySelector('.keys')
 const caps = keys.querySelectorAll('kbd')
@@ -18,7 +17,7 @@ const still = matchMedia('(prefers-reduced-motion: reduce)')
 const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
 const SHORT = 'mon|tues?|weds?|thur?s?|fri|sat|sun'
 // When a reminder for that part of the day goes off, then the first and the last hour that count as it.
-const PARTS = { morning: [9, 0, 12], noon: [12, 11, 15], afternoon: [15, 12, 19], evening: [19, 16, 24], night: [19, 16, 24] }
+const PARTS = { morning: [9, 0, 12], afternoon: [15, 12, 19], evening: [19, 16, 24], night: [19, 16, 24] }
 const DAY = new RegExp(`^(?:(?:on|by) )?(?:(today|tonight|tomorrow)|(next )?(${DAYS.join('|')}))(?= |$)`)
 const EVERY = new RegExp(`^every (?:(?:(other|[1-9]\\d?) )?(day|week|month|year)s?|(other )?(${DAYS.join('|')})|(morning|afternoon|evening|night))(?= |$)`)
 const AHEAD = /^(?:next (week)|in (a|[1-9]\d?) (day|week)s?)(?= |$)/
@@ -38,7 +37,6 @@ const DATED = new RegExp(`(^|[\\s(])(\\d\\S*[ .-]*(of )?${MONTH}([.,]? \\d{4})?|
 // Whether the words in front of a date can stand without it.
 function stands(title, found) {
   const { day, time, repeat } = found
-  if (deutsch && !deutsch.stands(title, found)) return false
   if (OPEN.test(title) || HALF.test(title)) return false
   // Only a time, or a week: a day anywhere else is the one that is meant, and only the app may know it.
   if ((!day || day.days > 6 && !day.named || /^(?:every|on|by|from|in|until|since) /i.test(title)) && CALENDAR.test(title)) return false
@@ -50,14 +48,13 @@ function stands(title, found) {
   return !(time?.bare && !day && !repeat && /(?:^|\s)\d\S*$/.test(title))
 }
 
-// The end of a to-do, the way Zonu reads it: English, and on the German pages German first. The app knows more phrases, and
-// both languages everywhere. Says where the date starts, what is left without it, and the day, the minute of that day and
-// the repeat.
+// The end of a to-do, the way Zonu reads it. The app knows more phrases, in German, too. Says where the date
+// starts, what is left without it, and the day, the minute of that day and the repeat.
 function understand(text, now = new Date()) {
   const words = [...text.matchAll(/\S+/g)].slice(-12)
   for (const { index } of words) {
     const rest = text.slice(index).toLowerCase().replace(/[,;!](?=\s|$)/g, '').split(/\s+/).join(' ').trim()
-    const found = deutsch?.phrase(rest, now.getDay()) ?? phrase(rest, now.getDay())
+    const found = phrase(rest, now.getDay())
     if (!found) continue
     const title = text.slice(0, index).trim()
     const when = title && stands(title.replace(/[,;!]$/, ''), found) && settle(found, now)
@@ -141,7 +138,6 @@ function settle({ day, part, time, repeat, nextWeek }, now) {
 const clock = at => at === undefined ? '' : [at / 60, at % 60].map(n => String(Math.floor(n)).padStart(2, '0')).join(':')
 
 function dayName({ days, due }) {
-  if (deutsch) return deutsch.day({ days, due })
   if (days < 2) return days ? 'Tomorrow' : 'Today'
   const say = what => due.toLocaleDateString('en-US', what)
   const year = due.getFullYear() === new Date().getFullYear() ? '' : ` ${due.getFullYear()}`
@@ -190,11 +186,10 @@ function add() {
   if (!found?.repeat) li.querySelector('.repeat').remove()
   const star = li.querySelector('.star')
   star.ariaPressed = mark.ariaPressed
-  star.ariaLabel = starred(title)
+  star.ariaLabel = `Star ${title}`
   inbox.prepend(li)
   while (inbox.children.length > 5) inbox.lastElementChild.remove()
-  const what = `${title}${when && `, ${when}`}`
-  stage.querySelector('.news').textContent = deutsch?.added(what) ?? `Added ${what}`
+  stage.querySelector('.news').textContent = `Added ${title}${when && `, ${when}`}`
   if (!still.matches) {
     // The new one drops in, and the others make room for it.
     const step = li.offsetHeight + 5
@@ -221,7 +216,7 @@ async function show() {
   release()
   open()
   type.classList.add('ghost')
-  said.textContent = field.defaultValue
+  said.textContent = 'Buy bread tomorrow'
   for (const letter of said.textContent) {
     await wait(letter === ' ' ? 70 : 42)
     if (taken) return
