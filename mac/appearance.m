@@ -74,3 +74,27 @@ uint32_t zonu_week_start(void) {
     }
     return start;
 }
+
+// How dates and times are written in System Settings: 1 if the day comes before the month, plus 2 for a clock of twelve
+// hours. Read again only when it changes.
+uint32_t zonu_date_style(void) {
+    static uint32_t style = 4;
+    if (style == 4) {
+        static id watcher;
+        if (!watcher) {
+            watcher = [NSNotificationCenter.defaultCenter addObserverForName:NSCurrentLocaleDidChangeNotification object:nil
+                queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { style = 4; zonu_wake(); }];
+        }
+        NSDateFormatter *formatter = [NSDateFormatter new];
+        formatter.locale = NSLocale.autoupdatingCurrentLocale;
+        formatter.timeStyle = NSDateFormatterNoStyle;
+        formatter.dateStyle = NSDateFormatterShortStyle;
+        NSString *date = formatter.dateFormat;
+        NSUInteger day = [date rangeOfString:@"d"].location, month = [date rangeOfString:@"M"].location;
+        formatter.dateStyle = NSDateFormatterNoStyle;
+        formatter.timeStyle = NSDateFormatterShortStyle;
+        BOOL twelve = [formatter.dateFormat rangeOfString:@"a"].location != NSNotFound;
+        style = (day < month ? 1u : 0u) | (twelve ? 2u : 0u);
+    }
+    return style;
+}
