@@ -25,6 +25,7 @@ Follow [How much to test](../AGENTS.md#how-much-to-test) locally. [GitHub's chec
 Both use stand-ins for everything real. Nightlies and dry runs skip these two suites.
 Run `./mac/menu_test.sh` after changing `mac/menu.m`. It takes a second and tries it on a made-up menu bar.
 Run `./mac/remind_test.sh` after changing `mac/remind.m`. It takes a second, uses a stand-in for the Notification Center and asks nothing.
+Run `./mac/script_test.sh` after changing `mac/script.m` or `mac/Zonu.sdef`. It takes a few seconds, checks the dictionary and tries malformed Apple events without sending any.
 Run `./tools/check_test.sh` after changing `tools/check.sh`. It takes a few seconds and uses a stand-in for Blood.
 Run `./tools/speed_test.sh` after changing `tools/speed.sh` or `mac/speed_*.m`. It takes a few seconds, opens no Zonu and times nothing.
 
