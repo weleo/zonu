@@ -124,24 +124,35 @@ test "a full server gets its snapshot after the wait" {
     }
 }
 
-test "a record that the server has under the same id is told, and goes out as a new one" {
+test "what the server refused as another record of the same id is told and never sent again" {
     provide { std.sys.MemFs, Pretend(1) } {
         let s = Server {}
         let (a, b) = two(mut s, 1)?
         let _ = a.book.add(todo("new"))
         let head = s.head
-        let was = provide { Folder(a.dir, 0) } {
+        let step = provide { Folder(a.dir, 0) } {
             assert a.engine.look(mut a.book, .Ask, a.now, 0) is .On && a.engine.ask(a.book) is .Some(_)
-            let id = a.engine.replica.flight[0].id
-            assert a.engine.take(mut a.book, Answer { status: 422 }, a.now, 0) == .Later { status: 422, wait_s: 0 }
-            id
+            a.engine.take(mut a.book, Answer { status: 422 }, a.now, 0)
         }
-        assert s.head == head && a.engine.replica.has_more()
-        // Once is enough: if that happens again and again, making new ones is no help.
-        assert a.refused(mut s, "POST /v1/sync", Answer { status: 422 })? == .Later { status: 422, wait_s: 0 }
-        a.done(mut s)?
-        b.done(mut s)?
-        assert s.head == head + 1 && b.has("new") && !s.receipts.contains(was)
+        let told = Step.Later { status: 422, wait_s: 0 }
+        assert step == told
+        let id = a.engine.replica.flight[0].id
+        for restarts in [false, true, true] {
+            if restarts { a.restart()? }
+            // News still arrives, and what is new here waits with the rest.
+            let title = "from b, ${s.head}"
+            let _ = b.book.add(todo(title))
+            b.done(mut s)?
+            a.book.todos[a.ix("new")].note = title.clone()
+            assert a.sync(mut s)? == told
+            assert a.has(title) && !b.has("new") && a.engine.replica.flight[0].id == id
+        }
+        assert s.head == head + 3 && !s.receipts.contains(id)
+        // A server that starts anew has never seen that id.
+        let new = Server { epoch: 9 }
+        a.done(mut new)?
+        b.done(mut new)?
+        assert b.has("new") && tell(a.book) == tell(b.book)
     }
 }
 

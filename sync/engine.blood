@@ -308,7 +308,7 @@ pub fn Engine.ask(mut e: Engine, b: zonu.Book) -> Option<Ask> needs { Vault, She
             if packed { e.dirty = true }
             if e.dirty && !e.save(b) { return .None }
         }
-        let (since, body) = e.replica.request(e.full || e.waits)
+        let (since, body) = e.replica.request(e.full || e.waits || e.replica.refused)
         if e.replica.asked > 0 && !e.firm_up() { return .None }
         return .Some(Ask { method: "POST", path: "/v1/sync?since=$since", body: move body })
     }
@@ -374,11 +374,12 @@ priv fn Engine.digest(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
     if e.phase is .Pull {
         // It knows less than this device has seen from it.
         if answer.status == 409 { return e.rejoin(answer) }
-        // Another record goes by the same id, so what was sent never arrived. It will be sent as a new one. But that
-        // never happens by chance, so somebody should hear of it.
-        if answer.status == 422 && !e.again {
-            e.again = true
-            e.replica.reseal()
+        // Another record goes by the same id. That never happens by chance, so something is broken, here or there. Nothing
+        // more is sent, and not after a restart either.
+        if answer.status == 422 {
+            e.replica.refused = true
+            e.dirty = true
+            if !e.save(b) { return .Trouble }
         }
         if answer.status == 507 && !e.full {
             e.full = true
@@ -491,7 +492,7 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
         e.full = false
         return .Full
     }
-    if e.replica.has_more() { return .On }
+    if e.replica.has_more() && !e.replica.refused { return .On }
     if heard is .Stuck { seq, why, .. } { return .Stuck { seq, why } }
     if e.bad is .Some(bad) {
         let is_there = bad.id == e.replica.current
@@ -504,6 +505,8 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
         }
         if !told { return .BadSnapshot { why: bad.why, needs: false } }
     }
+    // Said every time, until somebody does something about it.
+    if e.replica.refused { return .Later { status: 422, wait_s: 0 } }
     if e.replica.wants_snapshot() && e.replica.cursor >= e.tried + PILE / 10 { return e.publish()? }
     .Done
 }
