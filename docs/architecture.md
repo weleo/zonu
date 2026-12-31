@@ -97,7 +97,7 @@ nothing else may do so. Typing costs no comparison until the visit to the title 
 - Taking back and bringing back change only what the step changed. Settings, open folders and reminders that went off stay as they are by now.
 - If the book isn't what the last step left, it stays as it is and the history ends. A to-do is never guessed at.
 - The history isn't saved. It ends when another book takes the place of this one, as when a backup is restored.
-- What changes the book without a message, as links do, goes through `App.take_over`.
+- What changes the book without a message goes through `install` in `core/link.blood`: each `zonu:///` and each AppleScript command is one step.
 - `core/random_tests.blood` makes up books and has every action. `Book.same` there says what undo promises. A new action belongs into `edits`.
 
 ## Rules
