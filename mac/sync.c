@@ -1,4 +1,4 @@
-// The Swift library of sync, see mac/sync.swift. No Swift code is loaded at launch, nor ever without sync.
+// The Swift library of sync, see mac/sync.swift and mac/pair.swift. No Swift code is loaded at launch, nor ever without sync.
 // Only a complete table of its functions can be used.
 #include <dlfcn.h>
 #include <limits.h>
@@ -21,7 +21,15 @@ typedef const uint8_t *T;
     X(int64_t, send, (T method, size_t m, T url, size_t u, T bearer, size_t b, T body, size_t n, uint8_t *out, size_t o, uint64_t *about, size_t two), (method, m, url, u, bearer, b, body, n, out, o, about, two)) \
     X(uint32_t, listen, (T url, size_t u, T bearer, size_t b), (url, u, bearer, b)) \
     X(int64_t, heard, (uint32_t ms), (ms)) \
-    X(void, hush, (void), ())
+    X(void, hush, (void), ()) \
+    X(uint32_t, code, (T text, size_t n, uint8_t *out, size_t m), (text, n, out, m)) \
+    X(int64_t, look, (T path, size_t n, uint8_t *out, size_t m), (path, n, out, m)) \
+    X(uint32_t, copy, (T text, size_t n, T board, size_t b), (text, n, board, b)) \
+    X(void, uncopy, (void), ()) \
+    X(uint32_t, print, (T words, size_t n, T file, size_t f), (words, n, file, f)) \
+    X(void, scan, (uint32_t on), (on)) \
+    X(int64_t, scanned, (uint8_t *out, size_t m), (out, m)) \
+    X(uint32_t, frame, (uint8_t *out, size_t m), (out, m))
 
 #define FIELD(R, NAME, TAKES, GIVES) R (*call_##NAME) TAKES;
 static struct { CALLS(FIELD) } api;

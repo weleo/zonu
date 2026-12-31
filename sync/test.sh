@@ -12,7 +12,7 @@ trap 'if [[ -n "$server" ]]; then kill "$server"; wait "$server" 2>/dev/null || 
 
 build() {
     xcrun swiftc -O -wmo -parse-as-library -emit-library -target arm64-apple-macos15.0 -module-name ZonuSync \
-        -Xlinker -install_name -Xlinker @rpath/libzonu-sync.dylib -Xlinker -dead_strip mac/sync.swift -o "$1"
+        -Xlinker -install_name -Xlinker @rpath/libzonu-sync.dylib -Xlinker -dead_strip mac/sync.swift mac/pair.swift -o "$1"
 }
 if [[ "${1:-}" == lib ]]; then build "$2"; exit; fi
 
