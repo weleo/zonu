@@ -13,7 +13,7 @@ You’re halfway through a sentence when you remember the bread. Press ⌃⌥W, 
 When the bread is bought, tick it off and a bell rings.
 
 There are lists and folders, an Inbox, and smart lists for Starred, Today, Week, All and Completed. To-dos have a due date, repeats, a
-reminder, subtasks, a note, files and comments. Choose a wallpaper drawn by code. Light or dark with the Mac.
+reminder, subtasks, a note, files and comments. Choose from seven wallpapers drawn by code. Light or dark with the Mac.
 
 Zonu is inspired by Wunderlist 3. It isn't affiliated with Microsoft or Wunderlist and uses none of their code, pictures, sounds or logos.
 [docs/parity.md](docs/parity.md) records which parts of that design Zonu follows and where it stands.
@@ -101,6 +101,10 @@ recorded one. In between, `site/stamp.sh` copies everything to `build/site`, wri
 page and gives each file an address that changes with it, so that browsers can keep it. The images aren't in Git, so a
 deploy from the repository would replace the site with one that has no download. `vercel.json` in the root turns those
 deploys off.
+
+The demo opens on Night lake. The first button restores the wide or tall crop for the screen. The other
+buttons load their pictures on demand. Run `./art/pictures.sh` after a wallpaper change to refresh the demo scenes
+and thumbnails. The link preview uses the wide crop in `site/img/night-lake-2080.webp`.
 
 `./art/pictures.sh` draws the site's icons, the pictures of the app, also those above, and the one that links to the site show.
 `./art/letters.sh` cuts the handwriting font down to the letters in use. The opening picture is the app's Night lake, painted 3600 × 2250 and cut twice as `site/img/night-lake-*.webp`: wide
