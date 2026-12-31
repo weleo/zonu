@@ -1,0 +1,198 @@
+namespace zonu.assistant
+
+const DAY: i64 = 20816
+const HEX: str = "1234567890abcdef1234567890abcdef"
+
+fn start() -> zonu.App {
+    let a = zonu.App { book: zonu.Book.new(), today: DAY, minute: DAY * 1440 + 600 }
+    a.book.prefs.add_on_top = false
+    a
+}
+
+/// What was refused as "code" or "code at", or the answer. Applies the candidate as the host does.
+fn ask(mut a: zonu.App, tool: str, arguments: str) -> str {
+    let before = std.json.encode(a.book)
+    match try run(a, tool, arguments, { t => t.ns / 60_000_000_000 }) {
+        .Ok(c) => {
+            assert std.json.encode(a.book) == before
+            if c.applied.book is .Some(next) { a.book = next.clone() }
+            c.answer.clone()
+        }
+        .Err(f) => {
+            assert std.json.encode(a.book) == before
+            std.text.join([f.code.name(), f.at.clone()], " ").trim().clone()
+        }
+    }
+}
+
+test "a request is refused unless it is exactly a request" {
+    let c = Call { token: HEX, tool: "get_item", arguments: r#"{"id":"1"}"# }
+    let .Some(back) = read(c.write()) else { assert false; return }
+    assert back.token == HEX && back.tool == "get_item" && back.arguments == c.arguments
+    for text in [
+        "", "null", "[]", "{}", r#"{"v":2,"token":"","tool":"","arguments":{}}"#, r#"{"v":1,"token":"","tool":""}"#
+        r#"{"v":1,"token":"","tool":"","arguments":[]}"#, r#"{"v":1,"token":"","tool":"","arguments":{},"more":1}"#
+        r#"{"v":1,"token":"a","token":"b","tool":"","arguments":{}}"#, r#"{"v":1,"token":1,"tool":"","arguments":{}}"#
+        r#"{"v":1,"token":"","tool":"\ud800","arguments":{}}"#, r#"{"v":1,"token":"","tool":"","arguments":{}} x"#
+        r#"{"v":1,"token":"","tool":"","arguments":{"a":[[[[[[[[[[[[[1]]]]]]]]]]]]]}}"#
+    ] { assert read(text).is_none() }
+    let long = "\"${"x".repeat(MOST_ASKED)}\""
+    assert read(Call { token: HEX, tool: "search_items", arguments: "{\"query\":$long}" }.write()).is_none()
+    let f = Fault { code: .Repeats, at: "ids" }
+    assert answer(f.write()) is .Some(x) && x.fault == .Some(f) && x.result.is_empty()
+    assert answer("+{}") is .Some(x) && x.fault.is_none() && x.result == "{}"
+    for text in ["", "x", "-", "-{}", r#"-{"code":"sudo","at":""}"#, "{}"] { assert answer(text).is_none() }
+}
+
+test "what is made is there in full, and titles and notes stay text" {
+    let a = start()
+    let home = a.book.add_folder("Home")
+    let garden = a.book.add_list("Garden")
+    let title = "# <b>Water</b> [x](javascript:alert(1)) tomorrow !! $$HOME `rm -rf /`"
+    let made = ask(mut a, "create_todo", "{\"title\":${std.json.encode(title)},\"notes\":\"a\\nb\",\"when\":\"evening\",\"deadline\":\"2027-02-28\",\"project_id\":\"$garden\",\"tags\":[\"Big plans\",\"now\"],\"checklist\":[\"One\",{\"title\":\"Two\",\"done\":true}],\"starred\":true}")
+    let t = a.book.todos[0]
+    assert t.title == title && t.note == "a\nb" && t.list == garden && t.starred && t.repeat.is_none() && t.remind.is_none()
+    assert t.when == .Some(.Day { day: DAY, evening: true }) && t.steps.len() == 2 && t.steps[1].done && t.tags.len() == 2
+    assert made.contains(r#""deadline":"2027-02-28""#) && made.contains(r#""evening":true"#) && made.contains(r#""tags":["Big plans","now"]"#)
+    let id = t.id
+    // Only what is named changes.
+    assert ask(mut a, "update_todo", "{\"id\":$id,\"append_notes\":\"\\nc\"}").contains(r#""notes":"a\nb\nc""#)
+    assert a.book.todos[0].title == title && a.book.todos[0].steps.len() == 2 && a.book.todos[0].when == .Some(.Day { day: DAY, evening: true })
+    ask(mut a, "update_todo", "{\"id\":\"$id\",\"when\":\"\",\"deadline\":\"\",\"area_id\":\"$home\",\"append_checklist\":[\"Three\"]}")
+    let t = a.book.todos[0]
+    assert t.when.is_none() && t.due.is_none() && t.steps.len() == 3 && a.book.lists[a.book.list_ix(t.list) ?? 0].folder == home
+    ask(mut a, "create_project", "{\"title\":\"Party\",\"when\":\"someday\",\"deadline\":\"tomorrow\",\"area_id\":\"$home\",\"todos\":[\"Cake\",\"Music\"],\"notes\":\"n\",\"tags\":[\"now\"]}")
+    let l = a.book.lists[a.book.lists.find_index({ x => x.name == "Party" }) ?? 0]
+    assert l.when == .Some(.Someday) && l.due == .Some(DAY + 1) && l.folder == home && l.note == "n" && l.tags.len() == 1
+    assert [x.title.clone() for x in a.book.todos if x.list == l.id] == ["Cake", "Music"] && a.book.tags.len() == 2
+    // Out of the Inbox by giving it a start.
+    ask(mut a, "create_todo", r#"{"title":"Call","when":"today"}"#)
+    assert a.book.todos[a.book.todos.len() - 1].list == (a.book.loose_id(0) ?? 0)
+}
+
+test "parameters are checked before anything happens" {
+    let a = start()
+    let id = a.book.add(zonu.Todo { id: 0, list: 1, title: "One" })
+    let list = a.book.add_list("Garden")
+    for (tool, arguments, want) in [
+        ("rm", "{}", "unknown_tool"), ("empty_trash", "{}", "unknown_tool"), ("create_todo", "[]", "invalid"), ("create_todo", "{", "invalid")
+        ("create_todo", "{}", "invalid title"), ("create_todo", r#"{"title":"  "}"#, "invalid title"), ("create_todo", r#"{"title":"a\nb"}"#, "invalid title")
+        ("create_todo", r#"{"title":"a","title":"b"}"#, "invalid title"), ("create_todo", r#"{"title":"a","file":"/etc/passwd"}"#, "invalid")
+        ("create_todo", r#"{"title":"a\u0000"}"#, "invalid title"), ("create_todo", r#"{"title":"a","notes":"\u001b[2J"}"#, "invalid notes")
+        ("create_todo", r#"{"title":"a","when":"next week"}"#, "invalid when"), ("create_todo", r#"{"title":"a","when":"2027-02-29"}"#, "invalid when")
+        ("create_todo", r#"{"title":"a","deadline":"evening"}"#, "invalid deadline"), ("create_todo", r#"{"title":"a","starred":"true"}"#, "invalid starred")
+        ("create_todo", r#"{"title":"a","project_id":"1"}"#, "not_found project_id"), ("create_todo", r#"{"title":"a","project_id":"-3"}"#, "invalid project_id")
+        ("create_todo", r#"{"title":"a","project_id":"3","area_id":"3"}"#, "invalid area_id"), ("create_todo", r#"{"title":"a","tags":["a,b"]}"#, "invalid tags")
+        ("create_todo", "{\"title\":\"a\",\"tags\":[\"#b\"]}", "invalid tags"), ("create_todo", r#"{"title":"a","checklist":[{"title":"b","path":1}]}"#, "invalid checklist")
+        ("update_todo", r#"{"id":99,"title":"x"}"#, "not_found id"), ("update_todo", r#"{"title":"x"}"#, "invalid id"), ("update_todo", "{\"id\":$list}", "not_found id")
+        ("update_project", r#"{"id":1,"title":"x"}"#, "not_found id"), ("delete_item", r#"{"id":1}"#, "not_found id"), ("complete_item", r#"{"id":1}"#, "not_found id")
+        ("list_items", r#"{"list":"../../etc"}"#, "invalid list"), ("list_items", r#"{"limit":0}"#, "invalid limit"), ("list_items", r#"{"limit":10001}"#, "invalid limit")
+        ("list_items", "{\"list\":\"today\",\"project_id\":$list}", "invalid list"), ("search_items", r#"{"query":" "}"#, "invalid query")
+        ("move_items", "{\"ids\":[$id]}", "invalid to"), ("move_items", "{\"ids\":[$id,\"$id\"],\"to\":\"inbox\"}", "invalid ids"), ("move_items", r#"{"ids":[],"to":"inbox"}"#, "invalid ids")
+        ("batch_json", r#"{"items":[{"type":"to-do","attributes":{"title":"a","title":"b"}}]}"#, "invalid items"), ("batch_json", r#"{"items":"[]"}"#, "invalid items")
+        ("batch_json", r#"{"items":[{"type":"to-do","operation":"delete","id":2,"attributes":{}}]}"#, "invalid items")
+        ("update_settings", r#"{"token":"x"}"#, "invalid"), ("update_settings", r#"{"assistant":true}"#, "invalid"), ("update_settings", r#"{"links":true}"#, "invalid")
+        ("update_settings", r#"{"sound":false}"#, "invalid"), ("update_settings", r#"{"text_size":99}"#, "invalid text_size"), ("update_settings", "{}", "invalid")
+        ("show_view", r#"{"list":"file:///"}"#, "invalid list"), ("show_view", r#"{"id":77}"#, "not_found id"), ("open_quick_add", r#"{"notes":"x"}"#, "invalid")
+    ] { std.r#test.assert_eq("$tool $arguments", ask(mut a, tool, arguments), want) }
+    let many = std.text.join(["\"x\"" for _ in 0..101], ",")
+    assert ask(mut a, "create_todo", "{\"title\":\"a\",\"checklist\":[$many]}") == "too_many checklist"
+    let ids = std.text.join(["$i" for i in 1..252], ",")
+    assert ask(mut a, "move_items", "{\"ids\":[$ids],\"to\":\"inbox\"}") == "too_many ids"
+    let items = std.text.join([r#"{"type":"to-do","attributes":{"title":"x"}}"# for _ in 0..251], ",")
+    assert ask(mut a, "batch_json", "{\"items\":[$items]}") == "too_many items"
+    assert ask(mut a, "create_todo", "{\"title\":\"${"é".repeat(4001)}\"}") == "invalid title"
+    assert ask(mut a, "create_todo", "{\"title\":\"a\",\"notes\":\"${"é".repeat(10_001)}\"}") == "invalid notes"
+    assert ask(mut a, "update_todo", "{\"id\":$id,\"notes\":\"${"é".repeat(10_000)}\"}").contains("é") && ask(mut a, "update_todo", "{\"id\":$id,\"append_notes\":\"x\"}") == "too_long append_notes"
+    assert a.book.todos.len() == 1
+}
+
+test "a change is whole or not made: series, open projects, reminders and one bad id among many" {
+    let a = start()
+    let rep = a.book.add(zonu.Todo { id: 0, list: 1, title: "Daily", due: .Some(DAY), repeat: .Some(zonu.Repeat { every: .Day }) })
+    let one = a.book.add(zonu.Todo { id: 0, list: 1, title: "One" })
+    let list = a.book.add_list("Garden")
+    let two = a.book.add(zonu.Todo { id: 0, list, title: "Two", when: .Some(.Day { day: DAY + 3 }), remind: .Some((DAY + 3) * 1440 + 540) })
+    for (tool, rest) in [("complete_item", ""), ("cancel_item", ""), ("delete_item", ""), ("update_todo", ",\"when\":\"today\""), ("update_todo", ",\"deadline\":\"\""), ("update_todo", ",\"project_id\":$list")] {
+        assert ask(mut a, tool, "{\"id\":$rep$rest}") == "repeats"
+    }
+    assert ask(mut a, "batch_json", "{\"items\":[{\"type\":\"to-do\",\"attributes\":{\"title\":\"x\"}},{\"type\":\"to-do\",\"operation\":\"update\",\"id\":$rep,\"attributes\":{\"deadline\":\"\"}}]}") == "repeats items"
+    assert ask(mut a, "update_todo", "{\"id\":$rep,\"title\":\"Every day\"}").contains(r#""repeats":true"#) && a.book.todos[0].repeat.is_some()
+    assert ask(mut a, "complete_item", "{\"id\":$list}") == "open_todos"
+    // The day takes its reminder along. Without a day it would be lost.
+    assert ask(mut a, "update_todo", "{\"id\":$two,\"when\":\"someday\"}") == "reminder when" && ask(mut a, "move_items", "{\"ids\":[$two],\"to\":\"inbox\"}") == "reminder when"
+    ask(mut a, "update_todo", "{\"id\":$two,\"when\":\"tomorrow\"}")
+    assert a.book.todos[2].remind == .Some((DAY + 1) * 1440 + 540) && !a.book.todos[2].reminded
+    assert ask(mut a, "move_items", "{\"ids\":[$one,$rep],\"project_id\":$list}") == "repeats ids" && ask(mut a, "move_items", "{\"ids\":[$one,99],\"project_id\":$list}") == "not_found id"
+    assert ask(mut a, "move_items", "{\"ids\":[$one],\"project_id\":$list}") == "{\"ids\":[\"$one\"]}" && a.book.todos[1].list == list
+    ask(mut a, "complete_item", "{\"id\":$one}")
+    ask(mut a, "cancel_item", "{\"id\":$two}")
+    assert a.book.todos[1].state() == .Done { at: a.minute } && a.book.todos[2].state() == .Canceled { at: a.minute }
+    assert ask(mut a, "complete_item", "{\"id\":$list}").contains(r#""status":"completed""#)
+    ask(mut a, "update_project", "{\"id\":$list,\"status\":\"open\"}")
+    assert a.book.lists[1].done_at.is_none()
+}
+
+test "deleting goes to the Trash and back, and nothing empties it" {
+    let a = start()
+    let list = a.book.add_list("Garden")
+    let one = a.book.add(zonu.Todo { id: 0, list, title: "One", note: "keep", files: [zonu.File { id: 90, name: "secret.pdf", path: "/Users/me/secret.pdf" }] })
+    a.book.next_id = 100
+    let before = a.book.todos[0].clone()
+    assert ask(mut a, "delete_item", "{\"id\":$one}").contains(r#""trashed":true"#) && a.book.todos.is_empty() && a.book.trash.todos.len() == 1
+    assert ask(mut a, "get_item", "{\"id\":$one}").contains(r#""notes":"keep""#) && ask(mut a, "list_items", r#"{"list":"trash"}"#).contains(r#""total":1"#)
+    assert ask(mut a, "update_todo", "{\"id\":$one,\"title\":\"x\"}") == "not_found id" && ask(mut a, "delete_item", "{\"id\":$one}") == "not_found id"
+    ask(mut a, "restore_item", "{\"id\":$one}")
+    assert a.book.todos == [before.clone()] && a.book.trash.todos.is_empty()
+    ask(mut a, "delete_item", "{\"id\":$list}")
+    assert a.book.list_ix(list).is_none() && a.book.trash.lists.len() == 1
+    ask(mut a, "restore_item", "{\"id\":$list}")
+    assert a.book.todos == [before] && a.book.list_ix(list).is_some()
+    // Neither the name of a file nor where it is.
+    for text in [ask(mut a, "get_item", "{\"id\":$one}"), ask(mut a, "list_items", "{}"), ask(mut a, "search_items", r#"{"query":"One"}"#)] {
+        assert text.contains(r#""attachments":1"#) && !text.contains("secret") && !text.contains("/Users")
+    }
+}
+
+test "a batch, the settings, the log and the window" {
+    let a = start()
+    let made = ask(mut a, "batch_json", r#"{"items":[{"type":"project","attributes":{"title":"Trip","items":[{"type":"to-do","attributes":{"title":"Pack"}}]}},{"type":"to-do","attributes":{"title":"Loose"}}]}"#)
+    assert made == r#"{"ids":["2","4"]}"# && a.book.todos.len() == 2
+    assert ask(mut a, "update_settings", r#"{"theme":"dark","week_start":"sunday","log":"by_hand","badge":"nothing","group_today":false,"next_steps":3,"text_size":2}"#) == ask(mut a, "get_settings", "{}")
+    let p = a.book.prefs
+    assert p.theme is .Dark && p.week_start == .Some(6) && p.log is .ByHand && p.badge is .Nothing && !p.group_today && p.next_steps == 3 && p.text_size == 2
+    ask(mut a, "complete_item", r#"{"id":4}"#)
+    assert !a.book.shelf().has(a.book.todos[1])
+    ask(mut a, "log_completed", "{}")
+    assert a.book.shelf().has(a.book.todos[1])
+    let id = a.book.todos[0].id
+    let shown = run(a, "show_view", "{\"id\":$id}", { _ => 0 })?
+    assert shown.applied.book.is_none() && shown.applied.result.destination == .Todo { id }
+    let quick = run(a, "open_quick_add", r#"{"title":"Milk","starred":true}"#, { _ => 0 })?
+    assert quick.applied.book.is_none() && quick.applied.result.destination == .Quick { title: "Milk", list: 1, starred: true, deadline: .None }
+}
+
+test "10,000 to-dos come whole, in pages and within the limit" {
+    let a = start()
+    let list = a.book.add_list("Garden")
+    for i in 0..10_000 { a.book.todos.push(zonu.Todo { id: i + 10, list: if i % 2 == 0 { 1 } else { list }, title: "To-do $i ä", note: "A note", when: if i % 2 == 0 { .None } else { .Some(.Day { day: DAY }) } }) }
+    a.book.next_id = 20_000
+    let all = ask(mut a, "list_items", r#"{"limit":10000}"#)
+    let doc = std.json.Doc.parse(all)?
+    assert doc.root().get("items") is .Some(x) && x.len() == 10_000 && doc.root().get("next_offset").is_none()
+    let seen = Set.new<str>()
+    let at: Option<u64> = .Some(0)
+    while at is .Some(n) {
+        let part = std.json.Doc.parse(ask(mut a, "list_items", "{\"limit\":3000,\"offset\":$n}"))?
+        let .Some(items) = part.root().get("items") else { assert false; return }
+        let it = items.elems()
+        while it.next(items) is .Some(x) { assert seen.insert((x.get("id") ?? x).as_str() ?? "") }
+        at = if part.root().get("next_offset") is .Some(o) { o.as_u64() } else { .None }
+    }
+    assert seen.len() == 10_000
+    assert ask(mut a, "list_items", r#"{"list":"today","limit":1}"#).contains(r#""total":5000"#)
+    // Titles of the greatest length: the answer stops before the limit and says where it goes on.
+    for t in mut a.book.todos { t.title = "x".repeat(4000) }
+    let part = ask(mut a, "list_items", r#"{"limit":10000}"#)
+    assert part.len() < MOST_ROWS + 200 && part.contains(r#""next_offset":"#) && part.contains(r#""total":10000"#)
+}
