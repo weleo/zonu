@@ -1,0 +1,174 @@
+/// A second chance only when the typed reader failed. Keep a bad optional value with its owner
+/// as an unknown field, e.g. "?when". The real field then gets its default. Never hide a list of
+/// records, a required field or a field of 0.3.0 to get a file to open.
+namespace zonu.repair
+
+@derive(Copy, Eq)
+enum Kind { Book, Prefs, Todo, List, Folder, Step, Child, Tag, Heading, Rule, Trash, Templates, DeletedTodo, DeletedList, TodoTemplate, ListTemplate }
+
+/// The first byte inside the quotes of a name. Internal names are masked only for the typed reader.
+@derive(Copy)
+struct Edit { at: u64, internal: bool }
+
+fn changed(text: str, edits: [Edit], mask: bool) -> str {
+    let out = ""
+    let from: u64 = 0
+    for e in edits {
+        if e.internal && !mask { continue }
+        out.push(text[from..e.at])
+        out.push("?")
+        from = e.at
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+pub fn retry(text: str, error: std.json.Bad, mut repaired: bool) -> (zonu.Book, str) fails { std.json.Bad } {
+    // Check the grammar and depth before walking any offsets. decode below also checks for trailing input.
+    let end: u64 = 0
+    std.json.skip_value_at(text, mut end, 0)?
+    let edits: Vec<Edit> = []
+    visit(text, std.json.skip_ws(text, 0), .Book, mut edits)?
+    if edits.is_empty() { fail error.clone() }
+    let typed = changed(text, edits, true)
+    let book = std.json.decode<zonu.Book>(typed)?
+    repaired = edits.any({ e => !e.internal })
+    // Collect the original spellings and values of "+" and "+prefs", even when repeated.
+    if edits.any({ e => e.internal }) { return (move book, changed(text, edits, false)) }
+    (move book, move typed)
+}
+
+/// Only descend along schema edges. An unknown object that happens to contain "when" is opaque.
+fn child(k: Kind, name: str) -> Option<Kind> {
+    match k {
+        .Book => match name {
+            "prefs" => .Some(.Prefs), "folders" => .Some(.Folder), "lists" => .Some(.List), "todos" => .Some(.Todo)
+            "tags" => .Some(.Tag), "headings" => .Some(.Heading), "trash" => .Some(.Trash), "templates" => .Some(.Templates)
+            _ => .None
+        }
+        .Trash => match name { "todos" => .Some(.DeletedTodo), "lists" => .Some(.DeletedList), _ => .None }
+        .Templates => match name { "todos" => .Some(.TodoTemplate), "lists" => .Some(.ListTemplate), _ => .None }
+        .DeletedTodo | .TodoTemplate => if name == "todo" { .Some(.Todo) } else { .None }
+        .DeletedList | .ListTemplate => match name {
+            "list" => .Some(.List), "todos" => .Some(.Todo), "headings" => .Some(.Heading)
+            _ => .None
+        }
+        .Todo => match name {
+            "steps" => .Some(.Step), "files" | "comments" => .Some(.Child), "rule" => .Some(.Rule)
+            _ => .None
+        }
+        .List => if name == "rule" { .Some(.Rule) } else { .None }
+        _ => .None
+    }
+}
+
+fn visit(bytes: [u8], start: u64, k: Kind, mut edits: Vec<Edit>) fails { std.json.Bad } {
+    if bytes[start] == '[' {
+        let p = start
+        while zonu.keep.item(bytes, mut p) {
+            visit(bytes, p, k, mut edits)?
+            std.json.skip_value_at(bytes, mut p, 0)?
+        }
+        return
+    }
+    if bytes[start] != '{' { return }
+    let at = std.json.skip_ws(bytes, start + 1)
+    while bytes[at] != '}' {
+        let key = at + 1
+        let name = std.json.get_str(bytes, mut at)?
+        let value = std.json.skip_ws(bytes, std.json.skip_ws(bytes, at) + 1)
+        at = value
+        std.json.skip_value_at(bytes, mut at, 0)?
+        if name == "+" || name == "+prefs" && k == .Book {
+            edits.push(Edit { at: key, internal: true })
+        } else if wrong(k, name, bytes[value..at]) || dependent(k, name, bytes[start..bytes.len]) {
+            edits.push(Edit { at: key, internal: false })
+        } else if child(k, name) is .Some(next) {
+            visit(bytes, value, next, mut edits)?
+        }
+        at = std.json.skip_ws(bytes, at)
+        if bytes[at] == ',' { at = std.json.skip_ws(bytes, at + 1) }
+    }
+}
+
+fn bad<T: std.Json>(raw: [u8]) -> bool { (try std.json.decode_bytes<T>(raw)).is_err() }
+
+// Mend would clear a rule without a repeat (including any recovered fields inside it),
+// or a cancellation without a finish time. Keep the dependent field intact on recovery.
+fn dependent(k: Kind, name: str, object: [u8]) -> bool {
+    if (k != .List && k != .Todo) || (name != "rule" && name != "canceled") { return false }
+    let key = if name == "rule" { "repeat" } else { "done_at" }
+    let .Some(field) = (try std.json.Cursor.new(object).field(key)).ok() else { return true }
+    let .Some(raw) = (try field.raw()).ok() else { return true }
+    raw[0] == 'n' || wrong(k, key, raw)
+}
+
+fn wrong(k: Kind, name: str, raw: [u8]) -> bool {
+    // A scalar in place of a new collection can't contain records. Never skip a broken
+    // array or object with potentially recoverable to-dos, headings, tags or templates.
+    if raw[0] != '[' && raw[0] != '{' {
+        if k == .Book && (name == "tags" || name == "headings" || name == "trash" || name == "templates") { return true }
+        if (k == .Trash || k == .Templates) && (name == "todos" || name == "lists") { return true }
+        if (k == .ListTemplate || k == .DeletedList) && (name == "todos" || name == "headings") { return true }
+    }
+    if k == .Todo || k == .List {
+        match name {
+            "when" => return bad<Option<zonu.When>>(raw)
+            "changed" => return bad<Option<i64>>(raw)
+            "template" => return bad<Option<u64>>(raw)
+            "canceled" => return bad<Option<zonu.Mark>>(raw)
+            "rule" => return raw[0] != '{' && raw[0] != 'n'
+            _ => {}
+        }
+    }
+    if name == "tags" && (k == .Todo || k == .List || k == .Folder) { return bad<Vec<u64>>(raw) }
+    match k {
+        .Book => match name {
+            "today" => bad<Vec<u64>>(raw)
+            "seen_day" | "logged" => bad<Option<i64>>(raw)
+            "calendars" => bad<Vec<str>>(raw)
+            "reminders" => bad<Option<str>>(raw)
+            _ => false
+        }
+        .Prefs => match name {
+            "log" => bad<zonu.Log>(raw)
+            "group_today" => bad<bool>(raw)
+            "badge" => bad<zonu.Badge>(raw)
+            "theme" => bad<zonu.Theme>(raw)
+            "text_size" => bad<i64>(raw)
+            "week_start" => bad<Option<u8>>(raw)
+            "next_steps" => bad<u64>(raw)
+            _ => false
+        }
+        .Todo => match name {
+            "fresh" => bad<Option<zonu.Mark>>(raw)
+            "heading" => bad<Option<u64>>(raw)
+            _ => false
+        }
+        .List => match name {
+            "loose" | "reminded" => bad<Option<zonu.Mark>>(raw)
+            "due" | "created" | "remind" | "done_at" => bad<Option<i64>>(raw)
+            "repeat" => bad<Option<zonu.Repeat>>(raw)
+            "note" => bad<str>(raw)
+            _ => false
+        }
+        .Rule => match name {
+            "on" => bad<Vec<zonu.On>>(raw)
+            "from" => bad<zonu.From>(raw)
+            "ends" => bad<zonu.End>(raw)
+            "sets" => bad<zonu.Sets>(raw)
+            "paused" => bad<bool>(raw)
+            "moved" => bad<Option<i64>>(raw)
+            _ => false
+        }
+        .Tag => match name {
+            "parent" => bad<Option<u64>>(raw)
+            "key" => bad<str>(raw)
+            _ => false
+        }
+        .Heading => name == "archived" && bad<Option<i64>>(raw)
+        .Step => name == "canceled" && bad<Option<zonu.Mark>>(raw)
+        .TodoTemplate | .ListTemplate => (name == "next" || name == "trashed") && bad<Option<i64>>(raw)
+        _ => false
+    }
+}
