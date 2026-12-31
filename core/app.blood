@@ -44,6 +44,8 @@ pub enum Popup {
     EditList
     Step { id: u64, x: f32, y: f32 }
     EditFolder { id: u64 }
+    /// The tag picker. See core/tagging.blood.
+    Tags
     /// The menu of the note.
     Note { x: f32, y: f32 }
 }
@@ -134,6 +136,8 @@ pub struct App {
 
     pub draft: str = ""
     pub draft_star: bool = false
+    /// Tags for it whose names don't fit into its text as one `#word`.
+    pub draft_tags: Vec<u64> = []
     /// Which of the tags on offer the arrow keys have gone to.
     pub tag_at: Option<u64> = .None
     /// Set when the date found in the draft was waved away.
@@ -153,6 +157,7 @@ pub struct App {
     pub step_drag: Option<zonu.StepDrag> = .None
 
     pub popup: zonu.Popup = .None
+    pub picker: zonu.tags.Picker = zonu.tags.Picker {}
     pub list_draft: zonu.ListDraft = zonu.ListDraft {}
     /// The name being typed in the dialog of a list or a folder.
     pub naming: ui.TextField = ui.TextField {}
@@ -279,6 +284,8 @@ pub enum Msg {
     DraftTag { name: str }
     /// Goes to the next or the previous of them.
     TagWalk { down: bool }
+    /// Saved tags: core/tagging.blood.
+    Tag { act: zonu.tags.Act }
     Add
 
     Pick { id: u64, how: zonu.How }
@@ -500,6 +507,7 @@ priv fn App.take_back(mut a: zonu.App, move was: Option<zonu.Toast>, move parted
 }
 
 fn App.show(mut a: zonu.App, id: u64) {
+    a.leave_title()
     a.leave_note()
     a.step_draft = ""
     a.comment_draft = ""
@@ -524,7 +532,7 @@ fn App.show(mut a: zonu.App, id: u64) {
 
 /// Navigating away would discard work in progress.
 pub fn App.has_draft(a: zonu.App) -> bool {
-    !a.draft.is_empty() || a.plan.is_some() || !a.comment_draft.is_empty() || !a.step_draft.is_empty() ||
+    !a.draft.is_empty() || !a.draft_tags.is_empty() || a.plan.is_some() || !a.comment_draft.is_empty() || !a.step_draft.is_empty() ||
         !a.title.marked.is_empty() || !a.note.mark.is_empty() || a.blank.is_some()
 }
 
@@ -535,6 +543,7 @@ pub fn App.go(mut a: zonu.App, to: zonu.Place) {
     a.popup = .None
     a.draft = ""
     a.draft_star = false
+    a.draft_tags = []
     a.draft_plain = false
     a.plan = .None
     a.lingering = []
@@ -543,12 +552,13 @@ pub fn App.go(mut a: zonu.App, to: zonu.Place) {
 }
 
 /// Makes a to-do of what was typed, for the add bar and Quick Add alike.
-fn App.put_new(mut a: zonu.App, move p: zonu.quick.Parsed, starred: bool, place: zonu.Place) {
-    let t = zonu.Todo { id: 0, list: zonu.INBOX, title: move p.title, created: a.minute, starred, due: p.due, remind: p.remind }
+fn App.put_new(mut a: zonu.App, move p: zonu.quick.Parsed, starred: bool, place: zonu.Place, move tags: Vec<u64> = []) {
+    let t = zonu.Todo { id: 0, tags: move tags, list: zonu.INBOX, title: move p.title, created: a.minute, starred, due: p.due, remind: p.remind }
     let id = a.book.add(move t)
     let at = if a.book.prefs.add_on_top { 0u64 } else { a.book.todos.len() - 1 }
     a.book.place_new(at, place, a.today, a.lang)
     if p.repeat is .Some(r) { a.book.set_repeat(id, .Some(r), a.today) }
+    let _ = a.book.adopt_words(id)
     if a.ax { a.speech = zonu.ax_words.added(a.lang, a.book, id) }
     a.hear(.Added)
     a.dirty = true
@@ -559,7 +569,7 @@ priv fn App.add(mut a: zonu.App) {
     let p = a.draft_parsed()
     if p.title.is_empty() { return }
     let plan = a.draft_plan()
-    a.put_new(zonu.quick.Parsed { title: move p.title, due: plan.due, repeat: plan.repeat, remind: plan.remind }, a.draft_star, a.place)
+    a.put_new(zonu.quick.Parsed { title: move p.title, due: plan.due, repeat: plan.repeat, remind: plan.remind }, a.draft_star, a.place, std.mem.take(mut a.draft_tags))
     a.draft = ""
     a.draft_star = false
     a.draft_plain = false
@@ -727,11 +737,16 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             if !on { a.tag_at = .None }
         }
         .DraftTag { name } => {
-            a.draft = zonu.tags.complete(a.draft, name)
+            a.take_hint(name)
             a.tag_at = .None
             a.type_in(true, mut cmds)
         }
         .TagWalk { down } => a.walk_tags(down)
+        .Tag { act } => match a.tag_act(move act) {
+            .Nothing => {}
+            .Type => cmds.focus(zonu.tagpicker.field())
+            .Stuck { why } => a.say(a.lang.tag_snag(why), .None, mut cmds)
+        }
         .Add => a.add()
 
         .Pick { id, how } => a.pick(id, how)

@@ -1,0 +1,222 @@
+/// The tag picker: a field to find or make a tag, over all tags there are. What it shows is in view/tagpicker.blood.
+namespace zonu.tags
+
+/// What can be done with saved tags.
+@derive(Eq)
+pub enum Act {
+    /// Opens the picker for these, or for `App.targets()` when there are none.
+    Pick { owners: Vec<zonu.tags.Owner> }
+    Find { text: str }
+    Walk { down: bool }
+    /// A click on a tag: gives it to all, or takes it from all if all have it. 0 makes the one that was typed.
+    Press { id: u64 }
+    /// ⌥Space: the same with the lit one.
+    Toggle
+    /// Return: the lit one, unless something was just chosen, and done.
+    Enter
+    /// Escape: first what was typed, then the picker.
+    Leave
+    /// Takes one tag from one to-do.
+    Drop { todo: u64, tag: u64 }
+    /// Takes a tag from the new to-do in the add bar.
+    Undraft { tag: u64 }
+}
+
+pub struct Picker {
+    pub owners: Vec<Owner> = []
+    pub text: str = ""
+    /// The lit line. None until something is typed or the arrow keys are used.
+    pub at: Option<u64> = .None
+    /// Something was chosen since the last letter.
+    pub chose: bool = false
+}
+
+/// A line of the picker.
+@derive(Eq)
+pub struct Line {
+    /// 0 for the line that makes the tag that was typed.
+    pub id: u64
+    pub name: str
+    /// What it is under, from the top: "Home › Kitchen". Empty in the tree, where that shows anyway.
+    pub path: str = ""
+    pub depth: u64 = 0
+    pub on: Tagged = .None
+    /// The project or area that hands it down, when only one to-do is chosen.
+    pub from: str = ""
+}
+
+/// What is left to do for core/app.blood.
+@derive(Copy, Eq)
+pub enum After {
+    Nothing
+    /// The keyboard goes to the field of the picker.
+    Type
+    Stuck { why: Snag }
+}
+
+namespace zonu
+
+/// All tags as a tree, or those with what is typed in their name. Names that begin with it come first.
+pub fn App.tag_lines(a: zonu.App) -> Vec<zonu.tags.Line> {
+    let find = zonu.search.fold(a.picker.text.trim())
+    let gives = a.book.given(a.picker.owners)
+    let out: Vec<zonu.tags.Line> = []
+    let begin: u64 = 0
+    for t in zonu.tags.tree(a.book.tags) {
+        let tag = a.book.tags[t.ix]
+        let name = zonu.search.fold(tag.name)
+        if !name.contains(find) { continue }
+        let from = if gives.find_index({ g => g.0 == tag.id }) is .Some(i) { gives[i].1.clone() } else { "" }
+        let path = if find.is_empty() { "" } else { a.book.tag_path(tag.id) }
+        let line = zonu.tags.Line { id: tag.id, name: tag.name.clone(), path: move path, depth: if find.is_empty() { t.depth } else { 0 }, on: a.book.tagged(a.picker.owners, tag.id), from: move from }
+        if find.is_empty() || !name.starts_with(find) { out.push(move line) } else { zonu.put(mut out, begin, move line); begin += 1 }
+    }
+    // Only a name nobody has yet can be made.
+    if !find.is_empty() && (try { a.book.tag_called(a.picker.text)? }) is .Ok(0) { out.push(zonu.tags.Line { id: 0, name: a.picker.text.trim().clone() }) }
+    out
+}
+
+/// "Home › Kitchen" for a tag under Kitchen, and nothing for one at the top.
+fn Book.tag_path(b: zonu.Book, id: u64) -> str {
+    let names = [b.tag_name(x) for x in zonu.tags.above(b.tags, id)]
+    names.reverse()
+    std.text.join(names, " › ")
+}
+
+/// What a single to-do or project has from its project or area, with their names.
+priv fn Book.given(b: zonu.Book, owners: [zonu.tags.Owner]) -> Vec<(u64, str)> {
+    if owners.len != 1 { return [] }
+    let out: Vec<(u64, str)> = []
+    let list = match owners[0] {
+        .Todo { id } => if b.todo_ix(id) is .Some(i) { b.todos[i].list } else { 0 }
+        .List { id } => id
+        .Folder { .. } => 0
+    }
+    let .Some(l) = b.list_ix(list) else { return out }
+    if owners[0] is .Todo { .. } { for id in b.lists[l].tags { out.push((id, b.lists[l].name.clone())) } }
+    if b.folder_ix(b.lists[l].folder) is .Some(f) { for id in b.folders[f].tags { out.push((id, b.folders[f].name.clone())) } }
+    out
+}
+
+fn App.tag_act(mut a: zonu.App, move act: zonu.tags.Act) -> zonu.tags.After {
+    match move act {
+        .Pick { owners } => {
+            let these = if owners.is_empty() { [zonu.tags.Owner.Todo { id } for id in a.targets() if a.book.todo_ix(id) is .Some(_)] } else { move owners }
+            if these.is_empty() { return .Nothing }
+            a.picker = zonu.tags.Picker { owners: move these }
+            a.popup = .Tags
+            return .Type
+        }
+        .Find { text } => {
+            a.picker.at = if text.trim().is_empty() { .None } else { .Some(0) }
+            a.picker.chose = false
+            a.picker.text = move text
+        }
+        .Walk { down } => {
+            let lines = a.tag_lines()
+            if lines.is_empty() { return .Nothing }
+            let to = match a.picker.at {
+                .None => if down { 0 } else { lines.len() - 1 }
+                .Some(i) => if down { std.num.min(i + 1, lines.len() - 1) } else if i > 0 { i - 1 } else { 0 }
+            }
+            a.picker.at = .Some(to)
+            a.picker.chose = false
+            if a.ax { a.speech = a.lang.tag_line(lines[to]) }
+        }
+        .Press { id } => return a.press_tag(id)
+        .Toggle => return if a.lit_tag() is .Some(id) { a.press_tag(id) } else { .Nothing }
+        .Enter => {
+            if !a.picker.chose && a.lit_tag() is .Some(id) {
+                let after = a.press_tag(id)
+                if after is .Stuck { .. } { return after }
+            }
+            a.popup = .None
+        }
+        .Leave => {
+            if a.picker.text.is_empty() { a.popup = .None } else { a.picker.text = ""; a.picker.at = .None }
+        }
+        .Undraft { tag } => a.draft_tags.retain { x => x != tag }
+        .Drop { todo, tag } => return a.change_tags([zonu.tags.Owner.Todo { id: todo }], tag, false)
+    }
+    .Nothing
+}
+
+priv fn App.lit_tag(a: zonu.App) -> Option<u64> {
+    let i = a.picker.at?
+    let lines = a.tag_lines()
+    if i < lines.len() { .Some(lines[i].id) } else { .None }
+}
+
+priv fn App.press_tag(mut a: zonu.App, id: u64) -> zonu.tags.After {
+    let tag = id
+    if id == 0 {
+        match try { a.book.make_tag(a.picker.text)? } {
+            .Ok(made) => tag = made
+            .Err(why) => return .Stuck { why }
+        }
+    }
+    let owners = a.picker.owners.clone()
+    let after = a.change_tags(owners, tag, a.book.tagged(owners, tag) != .All)
+    if after is .Stuck { .. } { return after }
+    a.picker.text = ""
+    a.picker.at = .None
+    a.picker.chose = true
+    .Type
+}
+
+/// Gives a tag to `owners` or takes it away.
+fn App.change_tags(mut a: zonu.App, owners: [zonu.tags.Owner], tag: u64, on: bool) -> zonu.tags.After {
+    let n: u64 = 0
+    if on { n = a.book.give_tag(owners, tag) } else {
+        match try { a.book.take_tag(owners, tag)? } {
+            .Ok(had) => n = had
+            .Err(why) => return .Stuck { why }
+        }
+    }
+    if n == 0 { return .Nothing }
+    a.dirty = true
+    a.hear(.Placed)
+    // The words of the title may be others now.
+    if a.book.todo_ix(a.open) is .Some(i) && a.title.field.value != a.book.todos[i].title { a.title.load(a.book.todos[i].title) }
+    if a.ax { a.speech = a.lang.said_tag(a.book.tag_name(tag), on) }
+    .Nothing
+}
+
+/// Takes the tag called `name` for the to-do being typed. A name of one word stands in the text until that is added; any
+/// other can't, and is kept beside it.
+fn App.take_hint(mut a: zonu.App, name: str) {
+    let word = "#$name"
+    let saved = (try { a.book.tag_called(name)? }).ok() ?? 0
+    if saved == 0 || zonu.tags.find(word) == [(0, word.len())] {
+        a.draft = zonu.tags.complete(a.draft, name)
+        return
+    }
+    if zonu.tags.typing(a.draft) is .Some(at) { a.draft = a.draft[0..at].clone() }
+    if !a.draft_tags.contains(saved) { a.draft_tags.push(saved) }
+}
+
+/// Nobody types in the title any more: its `#words` are tags now. Only looking at a title changes nothing.
+fn App.leave_title(mut a: zonu.App) {
+    if !std.mem.replace(mut a.title.typed, false) || !a.book.adopt_words(a.open) { return }
+    if a.book.todo_ix(a.open) is .Some(i) { a.title.load(a.book.todos[i].title) }
+    a.dirty = true
+}
+
+/// Turns the `#words` of a title somebody has just finished into tags. Those that can't be, stay.
+fn Book.adopt_words(mut b: zonu.Book, id: u64) -> bool {
+    let .Some(i) = b.todo_ix(id) else { return false }
+    let title = b.todos[i].title.clone()
+    let names: Vec<str> = []
+    for at in zonu.tags.find(title) {
+        let name = title[at.0 + 1..at.1].clone()
+        if (try { b.tag_called(name)? }) is .Ok(_) && !names.any({ n => std.text.eq_fold(n, name) }) { names.push(move name) }
+    }
+    if names.is_empty() { return false }
+    let .Some(rest) = zonu.without_words(title, names) else { return false }
+    for name in names {
+        let tag = b.make_tag(name) ?? 0
+        if tag != 0 && !b.todos[i].tags.contains(tag) { b.todos[i].tags.push(tag) }
+    }
+    b.todos[i].title = move rest
+    true
+}
