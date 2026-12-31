@@ -5,6 +5,7 @@ namespace zonu.sync
 /// Lets what is in the book and on the server alike be one. Before the first look at the book.
 fn Replica.pair(mut r: Replica, b: zonu.Book) {
     r.pair_limit = r.state.all.len()
+    if r.match_copy(b) { return }
     // By time and title first, then every field counts.
     let rows = Map.new<str, u64>()
     let alike: Vec<Vec<u64>> = []
@@ -19,7 +20,7 @@ fn Replica.pair(mut r: Replica, b: zonu.Book) {
                 rows.insert(move key, alike.len())
                 alike.push([i])
             }
-        } else if e.kind > TODO && is_known(e.kind) && e.link(PARENT) is .Some(id) {
+        } else if child(e.kind) && e.link(PARENT) is .Some(id) {
             if homes.lookup(id) is .Some(n) { inside[n].push(i) } else {
                 homes.insert(id, inside.len())
                 inside.push([i])
@@ -88,6 +89,11 @@ priv fn Replica.is_same_list(r: Replica, b: zonu.Book, local: u64, home: zonu.sy
     let .Some(k) = b.list_ix(local) else { return false }
     let .Some(i) = r.state.find(LIST, home) else { return false }
     let e = r.state.all[i]
+    let l = b.lists[k]
+    let remote = zonu.List { id: l.id, name: l.name.clone(), folder: l.folder }
+    let copy = Entity { kind: LIST, id: home, regs: e.regs.clone(), long: e.long.clone() }
+    copy.fill_list(mut remote)
+    if remote != l || e.flag(MASTER, false) || e.int(TRASHED) is .Some(_) || e.link(TEMPLATE) is .Some(_) || r.has_tags(home, LIST) { return false }
     if !e.is_alive() || e.local != 0 || e.text(NAME) != b.lists[k].name { return false }
     let folder = if e.link(PARENT) is .Some(id) && r.state.find(FOLDER, id) is .Some(f) && r.state.all[f].is_alive() { r.state.all[f].text(NAME) } else { "" }
     let ours = if b.folder_ix(b.lists[k].folder) is .Some(f) { b.folders[f].name.clone() } else { "" }
@@ -96,7 +102,11 @@ priv fn Replica.is_same_list(r: Replica, b: zonu.Book, local: u64, home: zonu.sy
 
 priv fn Replica.is_twin(r: Replica, t: zonu.Todo, i: u64, kids: [u64]) -> bool {
     let e = r.state.all[i]
-    let repeat: Option<zonu.Repeat> = if t.due is .Some(_) && e.value(REPEAT) is .Some(.B { data }) { repeat_of(data) } else { .None }
+    let repeat = e.visible_repeat()
+    if e.flag(MASTER, false) || e.int(TRASHED) is .Some(_) || t.heading is .Some(_) || e.link(UNDER) is .Some(_) ||
+        t.template is .Some(_) || e.link(TEMPLATE) is .Some(_) || !t.tags.is_empty() || r.has_tags(e.id, TODO) { return false }
+    if t.when != e.read_json<Option<zonu.When>>(WHEN, .None) || t.canceled != e.mark(CANCELED) || t.changed != e.int(CHANGED) ||
+        t.fresh != e.mark(FRESH) || t.rule != e.rule(repeat) || t.more != e.more<zonu.Todo>() { return false }
     if e.flag(STARRED, false) != t.starred || e.int(DONE_AT) != t.done_at || e.int(DUE) != t.due || e.int(REMIND) != t.remind { return false }
     if repeat != t.repeat || e.shown_text(NOTE) != t.note || kids.len() != t.steps.len() + t.comments.len() + t.files.len() { return false }
     let at: Vec<u64> = [0, 0, 0]
@@ -106,11 +116,15 @@ priv fn Replica.is_twin(r: Replica, t: zonu.Todo, i: u64, kids: [u64]) -> bool {
         let n = at[row]
         at[row] += 1
         let same = match c.kind {
-            STEP => n < t.steps.len() && c.shown_text(NAME) == t.steps[n].title && c.flag(STEP_DONE, false) == t.steps[n].done
-            COMMENT => n < t.comments.len() && c.shown_text(NAME) == t.comments[n].text && (c.int(COMMENT_AT) ?? 0) == t.comments[n].at
-            _ => n < t.files.len() && c.shown_text(NAME) == t.files[n].name && c.shown_text(FILE_PATH) == t.files[n].path
+            STEP => n < t.steps.len() && c.shown_text(NAME) == t.steps[n].title && c.flag(STEP_DONE, false) == t.steps[n].done && c.mark(CANCELED) == t.steps[n].canceled && c.more<zonu.Step>() == t.steps[n].more
+            COMMENT => n < t.comments.len() && c.shown_text(NAME) == t.comments[n].text && (c.int(COMMENT_AT) ?? 0) == t.comments[n].at && c.more<zonu.Comment>() == t.comments[n].more
+            _ => n < t.files.len() && c.shown_text(NAME) == t.files[n].name && c.shown_text(FILE_PATH) == t.files[n].path && c.more<zonu.File>() == t.files[n].more
         }
         if !same { return false }
     }
     true
+}
+
+fn Replica.has_tags(r: Replica, id: zonu.sync.Id, kind: u8) -> bool {
+    r.state.all.any({ e => e.kind == TAGGING && e.is_alive() && e.link(PARENT) == .Some(id) && e.int(OWNER_KIND) == .Some(kind.to_i64()) })
 }

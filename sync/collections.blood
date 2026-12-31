@@ -1,0 +1,135 @@
+/// Trash and templates are views of the same entities. A trip to the Trash
+/// changes a date, never the identity of the project, its contents or its steps.
+namespace zonu.sync
+
+fn has_collections(b: zonu.Book) -> bool {
+    !b.trash.todos.is_empty() || !b.trash.lists.is_empty() || !b.templates.todos.is_empty() || !b.templates.lists.is_empty()
+}
+
+fn unpack(mut b: zonu.Book) {
+    for x in move std.mem.take(mut b.trash.todos) { b.todos.push(move x.todo) }
+    for x in move std.mem.take(mut b.templates.todos) { b.todos.push(move x.todo) }
+    for x in move std.mem.take(mut b.trash.lists) { unpack_whole(mut b, move x.it) }
+    for x in move std.mem.take(mut b.templates.lists) { unpack_whole(mut b, move x.it) }
+}
+
+fn unpack_whole(mut b: zonu.Book, move w: zonu.Whole) {
+    b.lists.push(move w.list)
+    for h in move w.headings { b.headings.push(move h) }
+    for t in move w.todos { b.todos.push(move t) }
+}
+
+fn Entity.container(mut e: Entity, master: bool, at: Option<i64>, next: Option<i64>, more: Option<zonu.keep.More>, mut p: Pen) {
+    e.hold_maybe(TRASHED, at, mut p)
+    e.hold_flag(MASTER, master, mut p)
+    e.hold_maybe(NEXT_DAY, next, mut p)
+    e.hold_more(more, mut p, WRAPPER)
+}
+
+fn Replica.ordinary(mut r: Replica, local: u64, mut p: Pen) {
+    let .Some(i) = r.locals.lookup(local) else { return }
+    if r.state.all[i].extended() { r.state.all[i].container(false, .None, .None, .None, mut p) }
+}
+
+fn Replica.whole(mut r: Replica, w: zonu.Whole, mut p: Pen) {
+    r.hold_headings(w.headings, mut p)
+    let row: Vec<u64> = []
+    for t in w.todos {
+        r.ordinary(t.id, mut p)
+        if r.locals.lookup(t.id) is .Some(i) { row.push(i) }
+    }
+    r.arrange(row, mut p)
+}
+
+fn Replica.hold_collections(mut r: Replica, b: zonu.Book, mut p: Pen) {
+    let row: Vec<u64> = []
+    for x in b.trash.todos {
+        let .Some(i) = r.locals.lookup(x.todo.id) else { continue }
+        r.state.all[i].container(false, .Some(x.at), .None, x.more, mut p)
+        row.push(i)
+    }
+    r.arrange(row, mut p)
+    row.clear()
+    for x in b.templates.todos {
+        let .Some(i) = r.locals.lookup(x.todo.id) else { continue }
+        r.state.all[i].container(true, x.trashed, x.next, x.more, mut p)
+        row.push(i)
+    }
+    r.arrange(row, mut p)
+    row.clear()
+    for x in b.trash.lists {
+        let .Some(i) = r.locals.lookup(x.it.list.id) else { continue }
+        r.state.all[i].container(false, .Some(x.at), .None, x.more, mut p)
+        r.whole(x.it, mut p)
+        row.push(i)
+    }
+    r.arrange(row, mut p)
+    row.clear()
+    for x in b.templates.lists {
+        let .Some(i) = r.locals.lookup(x.it.list.id) else { continue }
+        r.state.all[i].container(true, x.trashed, x.next, x.more, mut p)
+        r.whole(x.it, mut p)
+        row.push(i)
+    }
+    r.arrange(row, mut p)
+}
+
+fn Replica.pack_collections(mut r: Replica, mut b: zonu.Book) {
+    let away = Map.new<u64, u64>()
+    let projects: Vec<zonu.Whole> = []
+    for l in move std.mem.take(mut b.lists) {
+        if r.locals.lookup(l.id) is .Some(i) && (r.state.all[i].flag(MASTER, false) || r.state.all[i].int(TRASHED) is .Some(_)) {
+            away.insert(l.id, projects.len())
+            projects.push(zonu.Whole { list: move l })
+        } else { b.lists.push(move l) }
+    }
+    for h in move std.mem.take(mut b.headings) {
+        if away.lookup(h.list) is .Some(n) { projects[n].headings.push(move h) }
+        else { b.headings.push(move h) }
+    }
+    for t in move std.mem.take(mut b.todos) {
+        let .Some(i) = r.locals.lookup(t.id) else { b.todos.push(move t); continue }
+        let e = r.state.all[i]
+        if e.flag(MASTER, false) {
+            b.templates.todos.push(zonu.TodoTemplate { next: e.int(NEXT_DAY), trashed: e.int(TRASHED), more: e.more<zonu.TodoTemplate>(WRAPPER), todo: move t })
+        } else if e.int(TRASHED) is .Some(at) {
+            let more = e.more<zonu.TrashedTodo>(WRAPPER)
+            if e.link(PARENT) != .Some(INBOX) && t.list == zonu.INBOX {
+                t.list = 0
+                r.state.all[i].settle(PARENT, .Some(.Null))
+            }
+            b.trash.todos.push(zonu.TrashedTodo { at, more: move more, todo: move t })
+        } else if away.lookup(t.list) is .Some(n) { projects[n].todos.push(move t) }
+        else { b.todos.push(move t) }
+    }
+    for w in move projects {
+        let i = r.locals.lookup(w.list.id) ?? 0
+        let e = r.state.all[i]
+        if e.flag(MASTER, false) {
+            b.templates.lists.push(zonu.ListTemplate { next: e.int(NEXT_DAY), trashed: e.int(TRASHED), more: e.more<zonu.ListTemplate>(WRAPPER), it: move w })
+        } else { b.trash.lists.push(zonu.TrashedList { at: e.int(TRASHED) ?? 0, more: e.more<zonu.TrashedList>(WRAPPER), it: move w }) }
+    }
+    b.templates.todos.sort_by({ (x: zonu.TodoTemplate, y: zonu.TodoTemplate) -> Ordering => r.after_in(x.todo.id, y.todo.id) })
+    b.trash.todos.sort_by({ (x: zonu.TrashedTodo, y: zonu.TrashedTodo) -> Ordering => r.after_in(x.todo.id, y.todo.id) })
+    b.templates.lists.sort_by({ (x: zonu.ListTemplate, y: zonu.ListTemplate) -> Ordering => r.after_in(x.it.list.id, y.it.list.id) })
+    b.trash.lists.sort_by({ (x: zonu.TrashedList, y: zonu.TrashedList) -> Ordering => r.after_in(x.it.list.id, y.it.list.id) })
+}
+
+/// Mending may hide a cycle, a heading in another project, or a dead template.
+/// Remember the shown value, so the next observation doesn't broadcast the repair.
+fn Replica.settle_links(mut r: Replica, b: zonu.Book) {
+    for tag in b.tags {
+        if tag.parent is .None && r.locals.lookup(tag.id) is .Some(i) { r.state.all[i].settle(PARENT, .Some(.Null)) }
+    }
+    for t in b.todos { r.settle_todo(t) }
+    for x in b.trash.todos { r.settle_todo(x.todo) }
+    for x in b.templates.todos { r.settle_todo(x.todo) }
+    for x in b.trash.lists { for t in x.it.todos { r.settle_todo(t) } }
+    for x in b.templates.lists { for t in x.it.todos { r.settle_todo(t) } }
+}
+
+fn Replica.settle_todo(mut r: Replica, t: zonu.Todo) {
+    let .Some(i) = r.locals.lookup(t.id) else { return }
+    if t.heading is .None { r.state.all[i].settle(UNDER, .Some(.Null)) }
+    if t.template is .None { r.state.all[i].settle(TEMPLATE, .Some(.Null)) }
+}

@@ -1,0 +1,164 @@
+/// A tag on an item and a place in Today can each be added, removed and
+/// moved independently. Both devices must name the same membership alike.
+namespace zonu.sync
+
+fn member_id(kind: u8, owner: zonu.sync.Id, target: zonu.sync.Id, name: str) -> zonu.sync.Id {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_byte(kind)
+    put_id(mut bytes, owner)
+    put_id(mut bytes, target)
+    bytes.push_str(name)
+    let digest = std.hash.blake3(bytes)
+    Id.from_bytes(digest[0..16]) ?? NONE
+}
+
+fn Replica.member(mut r: Replica, kind: u8, owner: u64, target: zonu.sync.Id, name: str, mut p: Pen) -> u64 {
+    let parent = if owner == zonu.INBOX { INBOX } else { r.state.all[r.locals.lookup(owner) ?? 0].id }
+    let of = if owner == zonu.INBOX { LIST } else { r.state.all[r.locals.lookup(owner) ?? 0].kind }
+    let i = r.state.claim(kind, member_id(of, parent, target, name))
+    r.state.all[i].greet(r.turn, mut p)
+    if kind == CALENDAR { r.state.all[i].hold_text(NAME, name, mut p) }
+    else {
+        r.state.all[i].hold_ref(PARENT, .Some(parent), mut p)
+        r.state.all[i].hold_int(OWNER_KIND, of.to_i64(), mut p)
+        if kind == TAGGING { r.state.all[i].hold_ref(TARGET, .Some(target), mut p) }
+    }
+    i
+}
+
+fn Replica.hold_tags(mut r: Replica, owner: u64, tags: [u64], mut p: Pen) {
+    if tags.is_empty() { return }
+    let row: Vec<u64> = []
+    for id in tags {
+        if r.link_to(id, TAG_KIND) is .Some(tag) { row.push(r.member(TAGGING, owner, tag, "", mut p)) }
+    }
+    r.arrange(row, mut p)
+}
+
+fn Replica.hold_rows(mut r: Replica, b: zonu.Book, mut p: Pen) {
+    let row: Vec<u64> = []
+    for id in b.today {
+        if id == zonu.INBOX || r.locals.contains(id) { row.push(r.member(TODAY, id, NONE, "", mut p)) }
+    }
+    r.arrange(row, mut p)
+    row.clear()
+    for name in b.calendars { row.push(r.member(CALENDAR, zonu.INBOX, NONE, name, mut p)) }
+    r.arrange(row, mut p)
+    row.clear()
+    for t in b.tags {
+        let .Some(i) = r.locals.lookup(t.id) else { continue }
+        let parent = r.link_to(t.parent ?? 0, TAG_KIND)
+        r.state.all[i].hold_ref(PARENT, parent, mut p)
+        r.state.all[i].hold_text(NAME, t.name, mut p)
+        r.state.all[i].hold_text(KEY, t.key, mut p)
+        r.state.all[i].hold_more(t.more, mut p)
+        row.push(i)
+    }
+    r.arrange(row, mut p)
+}
+
+fn Replica.hold_headings(mut r: Replica, headings: [zonu.Heading], mut p: Pen) {
+    let row: Vec<u64> = []
+    for h in headings {
+        let .Some(i) = r.locals.lookup(h.id) else { continue }
+        let parent = r.list_ref(h.list)
+        r.state.all[i].hold_ref(PARENT, .Some(parent), mut p)
+        r.state.all[i].hold_text(NAME, h.title, mut p)
+        r.state.all[i].hold_maybe(ARCHIVED, h.archived, mut p)
+        r.state.all[i].hold_more(h.more, mut p)
+        row.push(i)
+    }
+    r.arrange(row, mut p)
+}
+
+fn Replica.member_owner(r: Replica, i: u64) -> u64 {
+    let e = r.state.all[i]
+    let kind = e.int(OWNER_KIND) ?? 0
+    if kind < 1 || kind > 3 { return 0 }
+    if kind == 2 && e.link(PARENT) == .Some(INBOX) { return zonu.INBOX }
+    r.number_of(kind.to_u8(), e.link(PARENT))
+}
+
+fn Replica.tags_for(r: Replica, ix: Map<u64, u64>, rows: Vec<Vec<u64>>, id: u64) -> Vec<u64> {
+    let .Some(k) = ix.lookup(id) else { return [] }
+    [r.number_of(TAG_KIND, r.state.all[i].link(TARGET)) for i in rows[k]]
+}
+
+/// Reconsider references on every delivery, including when only the target
+/// arrived or came back to life. A missing target is hidden, never removed.
+fn Replica.place_rows(mut r: Replica, mut b: zonu.Book) {
+    let tags: Vec<u64> = []
+    let headings: Vec<u64> = []
+    let today: Vec<u64> = []
+    let calendars: Vec<u64> = []
+    let ix = Map.new<u64, u64>()
+    let rows: Vec<Vec<u64>> = []
+    for i in 0..r.state.all.len() {
+        let e = r.state.all[i]
+        if e.kind < TAG_KIND || !is_known(e.kind) || e.kind == BOOK { continue }
+        let shown = e.is_alive()
+        if shown {
+            match e.kind {
+                TAG_KIND => tags.push(i)
+                HEADING => headings.push(i)
+                CALENDAR => calendars.push(i)
+                TODAY => {
+                    shown = r.member_owner(i) != 0
+                    if shown { today.push(i) }
+                }
+                TAGGING => {
+                    let id = r.member_owner(i)
+                    shown = id != 0 && r.number_of(TAG_KIND, e.link(TARGET)) != 0
+                    if shown {
+                        if ix.lookup(id) is .Some(k) { rows[k].push(i) }
+                        else { ix.insert(id, rows.len()); rows.push([i]) }
+                    }
+                }
+                _ => ()
+            }
+        }
+        r.state.all[i].shown = shown
+        r.state.all[i].settle_all()
+    }
+    r.state.sort(mut tags)
+    r.state.sort(mut headings)
+    r.state.sort(mut today)
+    r.state.sort(mut calendars)
+    for row in mut rows { r.state.sort(mut row) }
+    b.tags = []
+    for i in tags {
+        let e = r.state.all[i]
+        let parent = r.number_of(TAG_KIND, e.link(PARENT))
+        b.tags.push(zonu.Tag { id: e.local, name: e.shown_text(NAME), key: e.shown_text(KEY), parent: optional_id(parent), more: e.more<zonu.Tag>() })
+    }
+    b.headings = []
+    for i in headings {
+        let e = r.state.all[i]
+        let list = r.list_of(i)
+        b.headings.push(zonu.Heading { id: e.local, list, title: e.shown_text(NAME), archived: e.int(ARCHIVED), more: e.more<zonu.Heading>() })
+        if list == zonu.INBOX { r.state.all[i].settle(PARENT, .Some(ref_value(.Some(INBOX)))) }
+    }
+    b.calendars = [r.state.all[i].shown_text(NAME) for i in calendars]
+    b.today = [r.member_owner(i) for i in today]
+    for f in mut b.folders { f.tags = r.tags_for(ix, rows, f.id) }
+    for l in mut b.lists {
+        l.tags = r.tags_for(ix, rows, l.id)
+        let item = if l.id == zonu.INBOX { r.state.find(LIST, INBOX) } else { r.locals.lookup(l.id) }
+        if item is .Some(i) { l.template = r.template_of(i, LIST) }
+    }
+    for t in mut b.todos {
+        t.tags = r.tags_for(ix, rows, t.id)
+        let .Some(i) = r.locals.lookup(t.id) else { continue }
+        t.template = r.template_of(i, TODO)
+        t.heading = optional_id(r.number_of(HEADING, r.state.all[i].link(UNDER)))
+    }
+}
+
+fn optional_id(id: u64) -> Option<u64> { if id == 0 { .None } else { .Some(id) } }
+
+fn Replica.template_of(mut r: Replica, i: u64, kind: u8) -> Option<u64> {
+    let id = r.number_of(kind, r.state.all[i].link(TEMPLATE))
+    if r.locals.lookup(id) is .Some(k) && r.state.all[k].flag(MASTER, false) { return .Some(id) }
+    r.state.all[i].settle(TEMPLATE, .Some(.Null))
+    .None
+}
