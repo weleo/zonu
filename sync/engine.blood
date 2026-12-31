@@ -102,8 +102,8 @@ pub struct Engine {
     /// The snapshot that couldn't be read, and whether somebody decided to go on without it.
     priv bad: Option<Bad> = .None
     priv passes: bool = false
-    /// The damaged record that nothing goes past, or 0.
-    priv stuck: u64 = 0
+    /// The damaged record that nothing goes past in this epoch.
+    priv stuck: Option<Skip> = .None
 }
 
 @derive(Copy, Eq)
@@ -152,9 +152,11 @@ priv fn Engine.weigh(mut e: Engine, b: zonu.Book) {
 /// `now_ms` is the clock of this device and `minute` its local time.
 pub fn Engine.look(mut e: Engine, mut b: zonu.Book, choice: Choice, now_ms: u64, minute: i64) -> Step needs { Vault, Shelf } {
     if choice is .Pass {
-        e.passes = match e.bad { .Some(bad) => bad.why is .Broken, .None => false }
-        if e.stuck != 0 { e.replica.pass_over(e.stuck); e.dirty = true }
-        e.stuck = 0
+        if e.stuck is .Some(skip) {
+            e.replica.pass_over(skip)
+            e.dirty = true
+            e.stuck = .None
+        } else { e.passes = match e.bad { .Some(bad) => bad.why is .Broken, .None => false } }
     }
     if e.replica.deleted { return .Deleted }
     e.weigh(b)
@@ -329,6 +331,7 @@ pub fn Engine.take(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u64,
 
 /// Notes that a snapshot can't be read.
 priv fn Engine.refuse(mut e: Engine, id: zonu.sync.Id, floor: u64, why: Shut) -> Step {
+    e.stuck = .None
     e.bad = .Some(Bad { id, why })
     e.passes = false
     // Only what is damaged beyond doubt may be replaced.
@@ -398,6 +401,9 @@ fn is_passing(status: u64) -> bool { status == 0 || status == 429 || status >= 5
 /// Begins from the start with the server. One that asks for that again and again is broken.
 priv fn Engine.rejoin(mut e: Engine, answer: Answer) -> Step {
     e.replica.rejoin()
+    e.bad = .None
+    e.passes = false
+    e.stuck = .None
     e.dirty = true
     e.rejoined += 1
     if e.rejoined > 3 { e.rejoined = 0; return .Later { status: answer.status, wait_s: answer.wait_s } }
@@ -408,7 +414,7 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
     needs { Vault, Shelf } fails { NoVault, NoClock, std.Malformed }
 {
     let reply = Reply.decode(answer.body, e.replica.cursor)?
-    if e.replica.cursor > 0 && reply.epoch != e.replica.epoch { return e.rejoin(answer) }
+    if (e.replica.cursor > 0 || e.replica.epoch != NONE) && reply.epoch != e.replica.epoch { return e.rejoin(answer) }
     // What somebody did in the meantime comes first. Otherwise it would be written over.
     if e.replica.joined && !e.waits { e.heed(mut b, now_ms)? }
     e.replica.current = match reply.snapshot { .Some((id, _)) => id, .None => NONE }
@@ -424,6 +430,8 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
         }
         if why is .None || !e.is_past(reply.floor) {
             // Whatever else is in this answer comes again.
+            // A decision about this snapshot must expire on restore, even at cursor zero.
+            e.replica.epoch = reply.epoch
             e.phase = .Fetch { epoch: reply.epoch, id, count, floor: reply.floor, got: [], index: 0 }
             return .On
         }
@@ -433,13 +441,13 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
     // and asked again. So looking for news writes nothing.
     let is_quiet = reply.records.is_empty() && e.replica.joined && !e.replica.checks && reply.epoch == e.replica.epoch
     let heard = e.replica.absorb(e.keys, reply)?
-    e.stuck = match heard { .Stuck { seq, why: .Broken } => seq, _ => 0 }
+    e.stuck = match heard { .Stuck { seq, id, why: .Broken } => .Some(Skip { seq, id }), _ => .None }
     if !is_quiet { e.dirty = true }
     e.again = false
     if heard is .More { return .On }
     e.rejoined = 0
     if !e.replica.joined {
-        if heard is .Stuck { seq, why } { return .Stuck { seq, why } }
+        if heard is .Stuck { seq, why, .. } { return .Stuck { seq, why } }
         try { Shelf.set_aside(b)? } catch { std.sys.IoError { .. } => return .Trouble }
         e.replica.pair(b)
         e.replica.joined = true
@@ -462,7 +470,7 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
         return .Full
     }
     if e.replica.has_more() { return .On }
-    if heard is .Stuck { seq, why } { return .Stuck { seq, why } }
+    if heard is .Stuck { seq, why, .. } { return .Stuck { seq, why } }
     if e.bad is .Some(bad) {
         let is_there = bad.id == e.replica.current
         // Every new device is stuck with a damaged one.
