@@ -5,7 +5,8 @@
 /// Steps are only ever taken back in turn, the latest one first, so none of them can meet a book it doesn't know.
 namespace zonu.undo
 
-/// So many steps are kept, or as many as need this much memory. The oldest go first, and the latest always stays.
+/// So many steps are kept, or as many as need this much memory, those taken back and the others together. The oldest go
+/// first. The latest always stays, even if it needs more than that by itself. The copy of the book comes on top.
 pub const MOST_STEPS: u64 = 5000
 pub const MOST_BYTES: u64 = 16_000_000
 
@@ -233,25 +234,36 @@ fn swap<T: Item + std.Storable>(mut x: T, mut old: Option<T>) {
 
 fn give<T: std.Storable>(mut out: Vec<T>, mut x: Option<T>) { if std.mem.replace(mut x, .None) is .Some(t) { out.push(move t) } }
 
-fn weigh<T: Item>(p: Part<T>) -> u64 {
-    let n = 16 * p.spots.len() + 8 * p.fresh.len()
+/// The memory for `n` bytes, which comes in blocks.
+fn block(n: u64) -> u64 { (n + 15) / 16 * 16 }
+/// The same for `n` things of `size` that were added one by one: there may be room for as many again.
+fn grown(n: u64, size: u64) -> u64 {
+    let room: u64 = if n == 0 { 0 } else { 1 }
+    while room < n { room *= 2 }
+    block(room * size)
+}
+
+fn weigh<T: Item + std.Storable>(p: Part<T>) -> u64 {
+    // What the things themselves need is in their own weight.
+    let n = grown(p.spots.len(), std.mem.size_of<Spot>()) + grown(p.fresh.len(), 8) + grown(p.values.len(), std.mem.size_of<T>()) - p.values.len() * std.mem.size_of<T>()
     for x in p.values { n += Item.weight(x) }
     n
 }
 
 // ---- What is in a book ----
 
-fn text_of(m: Option<zonu.keep.More>) -> u64 { if m is .Some(x) { x.text.len() } else { 0 } }
+fn text_of(m: Option<zonu.keep.More>) -> u64 { if m is .Some(x) { block(x.text.len()) } else { 0 } }
+fn rule_of(r: Option<zonu.Rule>) -> u64 { if r is .Some(x) { block(x.on.len() * std.mem.size_of<zonu.On>()) + text_of(x.more) } else { 0 } }
 
 impl Item for zonu.Todo {
     fn key(x: Self) -> u64 { x.id }
     /// A reminder that went off since doesn't go off again. Set to another minute, it is another one.
     fn own(mut x: Self, now: Self) { if x.remind == now.remind { x.reminded = now.reminded } }
     fn weight(x: Self) -> u64 {
-        let n = std.mem.size_of<zonu.Todo>() + x.title.len() + x.note.len() + x.made.len() + 8 * x.tags.len() + text_of(x.more)
-        for s in x.steps { n += std.mem.size_of<zonu.Step>() + s.title.len() + text_of(s.more) }
-        for c in x.comments { n += std.mem.size_of<zonu.Comment>() + c.text.len() + text_of(c.more) }
-        for f in x.files { n += std.mem.size_of<zonu.File>() + f.name.len() + f.path.len() + text_of(f.more) }
+        let n = std.mem.size_of<zonu.Todo>() + block(x.title.len()) + block(x.note.len()) + block(x.made.len()) + block(8 * x.tags.len()) + text_of(x.more) + rule_of(x.rule)
+        for s in x.steps { n += std.mem.size_of<zonu.Step>() + block(s.title.len()) + text_of(s.more) }
+        for c in x.comments { n += std.mem.size_of<zonu.Comment>() + block(c.text.len()) + text_of(c.more) }
+        for f in x.files { n += std.mem.size_of<zonu.File>() + block(f.name.len()) + block(f.path.len()) + text_of(f.more) }
         n
     }
 }
@@ -259,25 +271,25 @@ impl Item for zonu.Todo {
 impl Item for zonu.List {
     fn key(x: Self) -> u64 { x.id }
     fn own(mut x: Self, now: Self) { if x.remind == now.remind { x.reminded = now.reminded } }
-    fn weight(x: Self) -> u64 { std.mem.size_of<zonu.List>() + x.name.len() + x.note.len() + 8 * x.tags.len() + text_of(x.more) }
+    fn weight(x: Self) -> u64 { std.mem.size_of<zonu.List>() + block(x.name.len()) + block(x.note.len()) + block(8 * x.tags.len()) + rule_of(x.rule) + text_of(x.more) }
 }
 
 impl Item for zonu.Folder {
     fn key(x: Self) -> u64 { x.id }
     fn own(mut x: Self, now: Self) { x.open = now.open }
-    fn weight(x: Self) -> u64 { std.mem.size_of<zonu.Folder>() + x.name.len() + 8 * x.tags.len() + text_of(x.more) }
+    fn weight(x: Self) -> u64 { std.mem.size_of<zonu.Folder>() + block(x.name.len()) + block(8 * x.tags.len()) + text_of(x.more) }
 }
 
 impl Item for zonu.Tag {
     fn key(x: Self) -> u64 { x.id }
     fn own(mut _: Self, _: Self) {}
-    fn weight(x: Self) -> u64 { std.mem.size_of<zonu.Tag>() + x.name.len() + x.key.len() + text_of(x.more) }
+    fn weight(x: Self) -> u64 { std.mem.size_of<zonu.Tag>() + block(x.name.len()) + block(x.key.len()) + text_of(x.more) }
 }
 
 impl Item for zonu.Heading {
     fn key(x: Self) -> u64 { x.id }
     fn own(mut _: Self, _: Self) {}
-    fn weight(x: Self) -> u64 { std.mem.size_of<zonu.Heading>() + x.title.len() + text_of(x.more) }
+    fn weight(x: Self) -> u64 { std.mem.size_of<zonu.Heading>() + block(x.title.len()) + text_of(x.more) }
 }
 
 fn weight_of(w: zonu.Whole) -> u64 {
@@ -359,9 +371,15 @@ fn Change.weight(c: Change) -> u64 {
         .TrashedLists { p } => weigh(p)
         .TodoTemplates { p } => weigh(p)
         .ListTemplates { p } => weigh(p)
-        .Order { ids } | .Today { ids } => 8 * ids.len()
-        .Rest { it } => std.mem.size_of<Rest>() + text_of(it.more) + text_of(it.trash) + text_of(it.templates)
+        .Order { ids } | .Today { ids } => block(8 * ids.len())
+        .Rest { it } => it.weight()
     }
+}
+
+fn Rest.weight(r: Rest) -> u64 {
+    let n = text_of(r.more) + text_of(r.trash) + text_of(r.templates) + if r.reminders is .Some(id) { block(id.len()) } else { 0 }
+    for id in r.calendars { n += std.mem.size_of<str>() + block(id.len()) }
+    n
 }
 
 /// Brings `kept` up to date with `now` and returns what gives the old one again. What isn't looked at here is what no
@@ -581,30 +599,41 @@ fn History.add(mut h: History, move changes: Vec<Change>, off: Vec<zonu.PutOff>,
     let was: Option<Vec<zonu.PutOff>> = if h.off == off { .None } else { .Some(std.mem.replace(mut h.off, off.clone())) }
     if changes.is_empty() && was is .None { return false }
     h.on = []
-    push(mut h.back, what, here, move changes, move was)
+    h.push(false, what, here, move changes, move was)
     true
 }
 
-fn push(mut to: Vec<Step>, what: zonu.What, here: Here, move changes: Vec<Change>, move off: Option<Vec<zonu.PutOff>>) {
+/// Adds the newest step, to those that were taken back or to the others.
+fn History.push(mut h: History, taken: bool, what: zonu.What, here: Here, move changes: Vec<Change>, move off: Option<Vec<zonu.PutOff>>) {
     let weight = std.mem.size_of<Step>()
     for c in changes { weight += c.weight() }
-    to.push(Step { what, here, changes: move changes, off: move off, weight })
+    if off is .Some(o) { weight += block(o.len() * std.mem.size_of<zonu.PutOff>()) }
+    let s = Step { what, here, changes: move changes, off: move off, weight }
+    if taken { h.on.push(move s) } else { h.back.push(move s) }
+    h.fit(taken)
+}
+
+/// Forgets as much as is too much, but never the newest step: `taken` says which side that is on. What was done longest ago
+/// goes first. Only then goes what was taken back, the last of it first: that is in no book any more.
+fn History.fit(mut h: History, taken: bool) {
     let all: u64 = 0
-    for s in to { all += s.weight }
-    let over: u64 = 0
-    while over + 1 < to.len() && (to.len() - over > MOST_STEPS || all > MOST_BYTES) {
-        all -= to[over].weight
-        over += 1
+    for s in h.back { all += s.weight }
+    for s in h.on { all += s.weight }
+    let count = h.back.len() + h.on.len()
+    let old = h.back.len() - if taken { 0 } else { 1 }
+    let far = h.on.len() - if taken { 1 } else { 0 }
+    let (a, b): (u64, u64) = (0, 0)
+    while (all > MOST_BYTES || count - a - b > MOST_STEPS) && a + b < old + far {
+        if a < old { all -= h.back[a].weight; a += 1 } else { all -= h.on[b].weight; b += 1 }
     }
-    if over > 0 {
-        let rest: Vec<Step> = []
-        let i: u64 = 0
-        for s in move std.mem.take(mut to) {
-            if i >= over { rest.push(move s) }
-            i += 1
-        }
-        to = move rest
-    }
+    drop_first(mut h.back, a)
+    drop_first(mut h.on, b)
+}
+
+fn drop_first(mut steps: Vec<Step>, n: u64) {
+    if n == 0 { return }
+    let i: u64 = 0
+    steps.retain { _ => { i += 1; i > n } }
 }
 
 /// Goes on with a run of typing, or begins one. True if that ended another one with a step.
@@ -674,6 +703,6 @@ pub fn History.walk(mut h: History, on: bool, mut b: zonu.Book, mut off: Vec<zon
         was = .Some(std.mem.replace(mut off, move o))
     }
     let back = look(mut h.kept, b)
-    if on { push(mut h.back, what, here, move back, move was) } else { push(mut h.on, what, here, move back, move was) }
+    h.push(!on, what, here, move back, move was)
     .Some(Trace { what, here })
 }
