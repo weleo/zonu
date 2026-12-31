@@ -85,7 +85,7 @@ always present, named locally. Other entity IDs are random except as described b
 | all | 1 alive bool, 2 parent reference?, 3 pos B |
 | 1 folder | 4 name S, 5 reserved |
 | 2 list | 4 name S |
-| 3 to-do | 4 title S, 5 starred bool, 6 created I, 7 done_at I?, 8 due I?, 9 repeat B?, 10 remind I?, 11 reserved, 12 note S, 13 next reference?, 14 withdrawn by reference? |
+| 3 to-do | 4 title S, 5 starred bool, 6 created I, 7 done_at I?, 8 due I?, 9 repeat B?, 10 remind I?, 11 reserved, 12 note S, 13 next reference?, 14 withdrawn by B? |
 | 4 step | 4 title S, 5 done bool |
 | 5 comment | 4 text S, 5 at I |
 | 6 file | 4 name S, 5 path S |
@@ -129,12 +129,17 @@ Repeat payload = U every (Day 0, Week 1, Month 2, Year 3), U n (1..999), U ancho
 Times are local minutes, due is days, both since 1970. Null maps to absent, folder 0 or next 0.
 Parent gives folder of list, list of to-do or to-do of child. Top level has null parent.
 Local IDs, next_id, version and the preferences present in 0.3.0 stay local. File contents stay local.
-Folder open, to-do reminded and made stay local. Never originate folder 5 or to-do 11.
+Folder open, to-do reminded, made and starter stay local. Never originate folder 5 or to-do 11.
 If received, preserve and pass through these registers like unknown ones. Never display them.
 A client without repeats passes to-do 14 through in the same way, as the JavaScript one does.
 Reopening a repeating to-do deletes an untouched next occurrence: write alive = false and
-withdrawn by = the reopened to-do, both with one stamp. At the head, a withdrawn occurrence
-that was changed or completed elsewhere, or whose reopened to-do can't carry the series on,
+withdrawn by = the reopened to-do, both with one stamp. The value is its 16-byte ID, then 16 bytes
+(HLC and node, both u64 big-endian) for each stamp of an edit in the occurrence, its children or
+tags that this client had shown. An edit has another stamp than created has, earlier or later, and
+isn't on that list. When completing again brings the occurrence back, write alive = true and withdrawn
+by = absent with one stamp. Other fields written with that stamp are no edits, and fields others edited
+stay as they are. A client making an occurrence for the first time writes no empty fields.
+At the head, a withdrawn occurrence that was changed or completed elsewhere, or whose reopened to-do can't carry the series on,
 returns: write alive = true on it and an absent repeat on the reopened one, both with that same
 stamp. If the reopened one was created anew since, so that its repeat has the stamp of its created,
 the absent repeat gets that time with node 2^64 - 1 instead. Recompute reminded locally when a remote reminder changes, including reminders already past.

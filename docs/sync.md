@@ -202,7 +202,7 @@ and is named by each device in its own language. The book uses that ID in its ow
 
 Two numbers are reserved, because what they stand for belongs to one device: folder 5 (open in the sidebar) and to-do 11
 (`reminded`). No device writes them. One that receives them keeps them and passes them on, like a field it doesn't know, and
-never shows them. To-do 14 was reserved for `made` and is now *withdrawn by*, which only a deleted to-do has. The
+never shows them. To-do 14 was reserved for `made` and is now *withdrawn by*, which only a next one that went or came back has. The
 [section on repeats](#repeating-to-dos) says what for.
 
 ### The three things that are encrypted
@@ -409,6 +409,9 @@ comments and files get theirs plus one in the same way, each within its kind.
 If a living to-do that isn't this one's next already has that id, the new one gets a random id. The same goes for a copied
 subtask if its id belongs to a living one of another to-do.
 
+The first time, the device writes only what is set. An empty note isn't written: another device may have made the same next one and
+put something there.
+
 The id can also come up a second time: tick off, delete the next one, reopen, take out a subtask, tick off again. The deleted
 next one then comes back to life. The device writes its fields anew, as for any new one, and marks every subtask, comment and
 file it knows of and that isn't in the new copy as deleted. Otherwise the subtask would be back too.
@@ -433,14 +436,22 @@ longer repeats. Without sync Zonu knows this by `made`, a fingerprint of the nex
 sets it on those that receive the pair. So it doesn't matter on which one somebody unticks.
 
 A device that is offline can't know whether somebody has touched the next one elsewhere. So it says why that one went: it writes
-`alive` = no and field 14, *withdrawn by*, which names the reopened to-do. Both have the same stamp. When a device has everything
+`alive` = no and field 14, *withdrawn by*, which names the reopened to-do. Both have the same stamp. Behind the name are the stamps
+of all edits in the next one that this device had shown. An edit that isn't in there is news to it, and so nobody took it away on
+purpose. **What counts is what the window showed**, not what the engine knew already. When a device has everything
 the server has, it looks at all that were withdrawn. If somebody had changed or completed one, or if the one before can't carry
 the series on, then
 
 - the next one is back, with what was done to it,
 - and the reopened one doesn't repeat any more.
 
-Both are written **with the stamp of the reopening**, as if whoever did it had known. So every device writes the same, and any later
+"Changed" means: written with another stamp than the one it was made with, and not among those stamps. Later or earlier
+doesn't matter, as one of the clocks can be slow.
+
+**Ticked off again, the next one goes on as it was.** Whoever unticks by mistake ticks off again a second later. The next one isn't
+written anew then. It gets `alive` = yes and an empty field 14, and what others wrote in it in the meantime stays.
+
+The return is written **with the stamp of the reopening**, as if whoever did it had known. So every device writes the same, and any later
 edit wins. Moving the next one within its list isn't a change here. A subtask, comment or file added to it is.
 
 | Mac (offline) | iPhone (offline) | Everyone ends up with |
@@ -449,9 +460,11 @@ edit wins. Moving the next one within its list isn't a change here. A subtask, c
 | Reopens this Monday's | Ticks off next Monday's, which makes the one after | This Monday's open, once only. Next Monday's done. The one after open and repeating |
 | Reopens this Monday's | Writes a note in next Monday's | This Monday's open, once only. Next Monday's open and repeating, with the note |
 | Reopens this Monday's and ticks it off again | Does nothing, or the same | This Monday's done, next Monday's open and repeating, there once |
+| Reopens this Monday's and ticks it off again | Writes a note in next Monday's | This Monday's done, next Monday's open and repeating, with the note |
 | Reopens this Monday's, then deletes it | Writes a note in next Monday's | Next Monday's open and repeating |
 
-One series is left each time, never two and never none, unless somebody ended it. Random runs with two devices check this.
+One series is left each time, never two and never none, unless somebody ended it. Random runs with two devices check this, also
+with windows that are behind their engine.
 
 What stays open is rare and accepted:
 
@@ -459,7 +472,11 @@ What stays open is rare and accepted:
   while the one before is reopened here, it is deleted all the same.
 - Whoever deletes this Monday's **and** next Monday's while another device unticks this one has ended the series.
 - With three devices doing three different things to one series at once, a to-do can be left that doesn't repeat, or one too many.
-  Nothing of what somebody typed is lost.
+  The same goes for two devices on which somebody ticks and unticks five times or more within seconds, before they have heard of
+  each other: about one in a thousand such random runs. Every comment is still there.
+- If both tick off this Monday's offline and one of them then changes the title, the date or a note that was there already in next
+  Monday's, the other may overwrite that, if it ticked off later. What was empty before, and subtasks, comments, files and tags
+  that were added, stay.
 
 ### Tidying up isn't an edit
 
@@ -755,6 +772,7 @@ The person has to make that change again. The question after a third file theref
 | Whether a folder is open | Opening one on the phone shouldn't open it on the Mac |
 | To-do `reminded` | Each device rings by itself. One that receives a reminder already past stays quiet, as today |
 | `made` | It contains local numbers. Each device [sets it for itself](#repeating-to-dos) |
+| `starter` | The mark of an example. It only matters before the first upload |
 | `version`, `next_id`, all local numbers | Bookkeeping |
 | The Inbox's name | Follows the device's language |
 | What is in attached files | Zonu never had it |
@@ -773,7 +791,7 @@ Both turn sync on with the same number. The first uploads its book. The second j
 | Two lists called "Groceries" with nothing in common | Stay two lists. Merging them is quickly done by hand and hard to undo |
 | The same file copied to both Macs earlier | Exact twins become one: created in the same minute, with the same title, the same list and everything else the same, subtasks included. One to one, so two equal to-dos stay two. Whatever isn't clear stays separate |
 | Two lists of the same name that have such a twin in common | Become one |
-| The examples of a fresh install | Go before anything is sent, if the number already has a book. One that somebody ticked off, moved, renamed or added to is theirs and stays. Whoever starts a new book keeps the examples, and they sync like any to-do |
+| The examples of a fresh install | Go before anything is sent, if the number already has a book. Each has a mark that only Zonu gives (`starter`), never what it says. So a "Bread" that somebody typed stays, whatever its number or date. One that somebody ticked off, moved, renamed or added to is theirs and stays. So do all in a book from before there were marks. Whoever starts a new book keeps the examples, and they sync like any to-do |
 | Settings | Each Mac keeps the settings from 0.3.0. The later settings merge one field at a time |
 
 Before joining, Zonu makes a backup of the book as it is.
