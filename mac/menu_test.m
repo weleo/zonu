@@ -5,6 +5,7 @@ void zonu_menu(const uint8_t *sheet, size_t length);
 
 void zonu_menu_state(uint64_t, uint64_t, uint64_t, uint64_t);
 uint32_t zonu_menu_custom(uint64_t n);
+uint32_t zonu_menu_next(void);
 
 static int bad;
 static void same(NSString *what, NSString *is, NSString *should) {
@@ -72,6 +73,14 @@ int main(void) {
             [edit update];
             if (find.enabled || find.state != NSControlStateValueOff) bad = 1;
             find.tag = original;
+            // A disabled note command must not swallow the to-do's shortcut, or vice versa.
+            put(@"4\tComplete Task\tk\t97\n5\tComplete\tk\t1\n");
+            NSEvent *k = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:NSEventModifierFlagCommand
+                timestamp:0 windowNumber:0 context:nil characters:@"k" charactersIgnoringModifiers:@"k" isARepeat:NO keyCode:40];
+            for (int tag = 5; tag >= 4; tag--) {
+                zonu_menu_state(1ULL << tag, 0, 0, 0);
+                if (![NSApp.mainMenu performKeyEquivalent:k] || zonu_menu_next() != tag || zonu_menu_next()) bad = 1;
+            }
             // macOS adds this one when it likes.
             [window insertItemWithTitle:german ? @"Alle schließen" : @"Close All" action:NSSelectorFromString(@"closeAll:") keyEquivalent:@"" atIndex:1];
             same(@"the Window menu", titles(window), german ? @"Schliessen|Alle schliessen|Hauptfenster" : @"Close it|Close All|Main Window");

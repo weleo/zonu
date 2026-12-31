@@ -8,6 +8,8 @@ static NSMutableArray<NSNumber *> *chosen;
 static NSMutableArray<NSMenuItem *> *alternatives;
 static NSMutableArray<NSMenuItem *> *commands;
 static uint64_t can[2], on[2];
+static NSMenuItem *shared;
+static NSString *sharedKey;
 
 static BOOL bit(const uint64_t words[2], NSInteger tag) {
     return tag > 0 && tag < DOCK && (words[tag / 64] >> (tag % 64) & 1);
@@ -22,6 +24,7 @@ static void bindKey(NSMenuItem *item, NSString *key, NSInteger keys) {
         unichar code = NSF1FunctionKey + [key substringFromIndex:1].integerValue - 1;
         key = [NSString stringWithCharacters:&code length:1];
     }
+    if (keys & 64) { shared = item; sharedKey = key; }
     item.keyEquivalent = key;
     item.keyEquivalentModifierMask = (keys & 1 ? NSEventModifierFlagCommand : 0) | (keys & 2 ? NSEventModifierFlagShift : 0)
         | (keys & 4 ? NSEventModifierFlagOption : 0) | (keys & 8 ? NSEventModifierFlagControl : 0);
@@ -69,6 +72,8 @@ void zonu_menu(const uint8_t *sheet, size_t length) {
     static ZonuMenu *target;
     NSString *text = [[NSString alloc] initWithBytes:sheet length:length encoding:NSUTF8StringEncoding];
     static __weak NSMenu *installed;
+    shared = nil;
+    sharedKey = nil;
     if (target && installed == NSApp.mainMenu) {
         [alternatives removeAllObjects];
         for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
@@ -160,6 +165,11 @@ void zonu_menu_state(uint64_t low, uint64_t high, uint64_t ticks, uint64_t more)
     can[1] = high;
     on[0] = ticks;
     on[1] = more;
+    // A disabled command must let the other command with the same key through.
+    if (shared) {
+        NSString *key = bit(can, shared.tag) ? sharedKey : @"";
+        if (![shared.keyEquivalent isEqual:key]) shared.keyEquivalent = key;
+    }
     for (NSMenuItem *item in alternatives) {
         BOOL hidden = !bit(can, item.tag);
         if (item.hidden != hidden) item.hidden = hidden;
