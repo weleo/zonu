@@ -1,16 +1,18 @@
-// Lets files from the Finder be dropped on the window. The toolkit takes no drops, and nothing else on
+// Lets files, links and text from other apps be dropped on the window. The toolkit takes no drops, and nothing else on
 // macOS tells where they are. What a drop means is decided in drops.blood.
 #import <AppKit/AppKit.h>
 
 void zonu_wake(void);
+NSData *zonu_drag_pack(NSPasteboard *board);
 
-enum { NOTHING, HOVERING, DROPPED };
+// FILES is added to the others while there is nothing but files.
+enum { NOTHING, HOVERING, DROPPED, FILES = 4 };
 
-static uint32_t state, welcome;
+static uint32_t state, welcome, files;
 static NSPoint point;
-static NSMutableData *paths;
+static NSData *things;
 
-// Lies over the toolkit's own view, but for files only.
+// Lies over the toolkit's own view, but for drops only.
 @interface ZonuZone : NSView
 @end
 
@@ -29,9 +31,17 @@ static NSMutableData *paths;
     NSPoint at = [self convertPoint:drag.draggingLocation fromView:nil];
     return NSMakePoint(at.x, self.bounds.size.height - at.y);
 }
-- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)drag { return [self draggingUpdated:drag]; }
-// Comes again and again while files are held over the window, so the answer is never old.
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)drag {
+    files = FILES;
+    for (NSPasteboardItem *item in drag.draggingPasteboard.pasteboardItems) {
+        if (![item.types containsObject:NSPasteboardTypeFileURL]) { files = 0; break; }
+    }
+    return [self draggingUpdated:drag];
+}
+// Comes again and again while something is held over the window, so the answer is never old.
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)drag {
+    // Zonu's own to-dos are moved without the Mac's help.
+    if (drag.draggingSource) return NSDragOperationNone;
     [self tell:HOVERING at:[self place:drag]];
     if (!welcome) return NSDragOperationNone;
     NSDragOperation can = drag.draggingSourceOperationMask;
@@ -40,19 +50,15 @@ static NSMutableData *paths;
 - (void)draggingExited:(id<NSDraggingInfo>)drag { [self tell:NOTHING at:NSZeroPoint]; }
 - (void)draggingEnded:(id<NSDraggingInfo>)drag { if (state == HOVERING) [self tell:NOTHING at:NSZeroPoint]; }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)drag {
-    NSArray<NSURL *> *files = [drag.draggingPasteboard readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
-    paths = [NSMutableData new];
-    for (NSURL *file in files) {
-        const char *path = file.filePathURL.fileSystemRepresentation;
-        if (path) [paths appendBytes:path length:strlen(path) + 1];
-    }
-    if (!paths.length) return NO;
+    if (drag.draggingSource) return NO;
+    things = zonu_drag_pack(drag.draggingPasteboard);
+    if (!things.length) return NO;
     [self tell:DROPPED at:[self place:drag]];
     return YES;
 }
 @end
 
-// Whether files are held over the window or were dropped, and where, from its top left. Main thread only.
+// Whether something is held over the window or was dropped, and where, from its top left. Main thread only.
 uint32_t zonu_drop_state(float *x, float *y) {
     static ZonuZone *zone;
     if (!zone.window) {
@@ -62,7 +68,7 @@ uint32_t zonu_drop_state(float *x, float *y) {
                 if (![below isKindOfClass:NSClassFromString(@"UiMetalView")]) continue;
                 zone = [[ZonuZone alloc] initWithFrame:below.bounds];
                 zone.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-                [zone registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+                [zone registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSPasteboardTypeURL, NSPasteboardTypeString]];
                 [below addSubview:zone];
                 break;
             }
@@ -70,19 +76,19 @@ uint32_t zonu_drop_state(float *x, float *y) {
     }
     *x = (float)point.x;
     *y = (float)point.y;
-    return state;
+    return state ? state | files : NOTHING;
 }
 
-// Whether they may be dropped where they are.
+// Whether it may be dropped where they are.
 void zonu_drop_welcome(uint32_t yes) { welcome = yes; }
 
-// Copies the dropped paths, each with a 0 at its end, and forgets them. Without enough room for them it
-// only says how much they need.
+// Copies what was dropped, as zonu_drag_pack put it together, and forgets it. Without enough room it only
+// says how much it needs.
 uint64_t zonu_drop_take(uint8_t *out, size_t room) {
-    uint64_t need = paths.length;
+    uint64_t need = things.length;
     if (room < need) return need;
-    [paths getBytes:out length:need];
-    paths = nil;
+    [things getBytes:out length:need];
+    things = nil;
     state = NOTHING;
     return need;
 }
