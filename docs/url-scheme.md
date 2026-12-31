@@ -84,9 +84,10 @@ to-do templates. The copy starts open. Inbox cannot be changed as a project.
 
 ## Show, search and version
 
-- `show` accepts an item `id`, a built-in `id` or a `query` for a list by name. Built-in IDs are
-  `inbox`, `today`, `tomorrow`, `week`, `all`, `starred`, `logbook` and `completed`. Tomorrow opens
-  the corresponding search. Logbook opens Completed.
+- `show` accepts a to-do, list or area `id`, a built-in `id` or a `query` for a list or area by name.
+  The sidebar IDs are `inbox`, `today`, `upcoming`, `anytime`, `someday`, `logbook`, `trash` and `starred`.
+  You can also open `tomorrow`, `deadlines`, `repeating`, `all-projects`, `later-projects` and `logged-projects` directly.
+  Older links still work. `week` opens Upcoming, `all` opens Anytime and `completed` opens Logbook.
 - `search` opens search with the optional `query`, including search commands.
 - `version` takes no command parameters. Use a success callback to receive the versions.
 

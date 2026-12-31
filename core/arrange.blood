@@ -4,6 +4,8 @@ namespace zonu
 /// Height of a line in the sidebar, and what stays free under the last list of an open folder.
 pub const LINE_H: f32 = 34.0
 pub const ROOM: f32 = 7.0
+/// Between two groups of places above the lists.
+pub const GROUP_GAP: f32 = 8.0
 /// The upper and lower part of a line that mean "between", with "onto" in the middle.
 const EDGE: f32 = 0.3
 /// This far beside the sidebar a carried line goes back to where it came from.
@@ -62,8 +64,8 @@ pub struct Peek {
 
 /// The folders, and the lists in none of them, from top to bottom. The Inbox isn't one of them.
 /// `order` may name things that are gone, and what it doesn't name stands at the end.
-pub fn Book.top(b: zonu.Book) -> Vec<u64> {
-    let all = [l.id for l in b.lists if l.folder == 0 && l.id != INBOX]
+pub fn Book.top(b: zonu.Book, saved: bool = false) -> Vec<u64> {
+    let all = [l.id for l in b.lists if l.folder == 0 && l.id != INBOX && (l.loose.is_none() || saved && b.order.contains(l.id))]
     for f in b.folders { all.push(f.id) }
     let out: Vec<u64> = []
     for id in b.order { if all.contains(id) && !out.contains(id) { out.push(id) } }
@@ -72,7 +74,7 @@ pub fn Book.top(b: zonu.Book) -> Vec<u64> {
 }
 
 /// The lists in `folder`, from top to bottom.
-pub fn Book.inside(b: zonu.Book, folder: u64) -> Vec<u64> { [l.id for l in b.lists if l.folder == folder && l.id != INBOX] }
+pub fn Book.inside(b: zonu.Book, folder: u64) -> Vec<u64> { [l.id for l in b.lists if l.folder == folder && l.id != INBOX && l.loose.is_none()] }
 
 /// Everything below the smart lists, also what is in closed folders.
 pub fn Book.lines(b: zonu.Book) -> Vec<zonu.Line> {
@@ -88,10 +90,12 @@ pub fn Book.lines(b: zonu.Book) -> Vec<zonu.Line> {
 
 /// Writes the order down and stands `lists` in it, so that every other place that shows them agrees.
 pub fn Book.settle(mut b: zonu.Book) {
-    b.order = b.top()
+    b.order = b.top(true)
     let ids: Vec<u64> = [INBOX]
     for l in b.lines() { if !l.is_folder { ids.push(l.id) } }
-    for k in 0..ids.len() { if b.list_ix(ids[k]) is .Some(i) && i != k { b.lists.swap(i, k) } }
+    // A loose list has no sidebar position. Leave its slot in the file alone.
+    let slots = b.choices()
+    for k in 0..ids.len() { if b.list_ix(ids[k]) is .Some(i) && i != slots[k] { b.lists.swap(i, slots[k]) } }
 }
 
 /// The item after `id`, or 0 when it is the last.
@@ -114,6 +118,7 @@ pub fn Book.place(mut b: zonu.Book, id: u64, spot: zonu.Slot) {
     if id == INBOX || id == spot.before { return }
     let folder = if b.folder_ix(spot.folder) is .Some(_) { spot.folder } else { 0 }
     if b.list_ix(id) is .Some(i) {
+        if b.lists[i].loose.is_some() { return }
         let .Some(l) = zonu.pull(mut b.lists, i) else { return }
         l.folder = folder
         let at = b.list_ix(spot.before) ?? b.lists.len()
@@ -149,7 +154,7 @@ pub fn Book.nudge_list(mut b: zonu.Book, id: u64, down: bool) -> bool {
 }
 
 /// Removes a folder and leaves its lists standing in its place.
-pub fn Book.remove_folder(mut b: zonu.Book, id: u64) -> Option<zonu.Removed> {
+pub fn Book.remove_folder(mut b: zonu.Book, id: u64, lang: zonu.Lang = .En) -> Option<zonu.Removed> {
     let .Some(at) = b.folder_ix(id) else { return .None }
     let r = zonu.Removed { label: b.folders[at].name.clone(), folder_at: at, inside: b.inside(id), order: b.top() }
     let order: Vec<u64> = []
@@ -159,6 +164,7 @@ pub fn Book.remove_folder(mut b: zonu.Book, id: u64) -> Option<zonu.Removed> {
     }
     let .Some(f) = zonu.pull(mut b.folders, at) else { return .None }
     r.folder = .Some(move f)
+    b.unfile_area(id, mut r, lang)
     for l in mut b.lists { if l.folder == id { l.folder = 0 } }
     b.order = move order
     b.settle()
@@ -167,19 +173,9 @@ pub fn Book.remove_folder(mut b: zonu.Book, id: u64) -> Option<zonu.Removed> {
 
 // ---- What is on screen ----
 
-/// Whether the settings let `place` stand in the sidebar.
-pub fn App.is_shown(a: zonu.App, place: zonu.Place) -> bool {
-    match a.book.prefs.smart.shown(place) {
-        .Always => true
-        .Never => false
-        .Auto => if place is .Done { [t.id for t in a.book.todos if t.is_done()].len() > 0 } else { a.count(place).0 > 0 }
-    }
-}
-
-/// The smart lists in the sidebar. One that has just run empty stays until you leave it.
-pub fn App.smart(a: zonu.App) -> Vec<zonu.Place> {
-    [p for p in zonu.SMART if a.is_shown(p) || a.place == p]
-}
+/// The same order and visibility as the sidebar. The place you are on stays, even when it runs empty. Only Starred is never
+/// there without a starred to-do.
+pub fn App.smart(a: zonu.App) -> Vec<zonu.Place> { [r.0 for r in a.builtins().rows] }
 
 /// The lines below the smart lists, with one that is being carried where it would land.
 pub fn App.lines(a: zonu.App) -> Vec<zonu.Line> {
@@ -210,8 +206,25 @@ pub fn App.seen_lines(a: zonu.App) -> Vec<zonu.Line> {
     [l for l in a.lines() if l.folder == 0 || is_open(a.book, l.folder)]
 }
 
-/// How far below the sidebar's first line the lists begin: under the Inbox and the smart lists.
-pub fn App.head(a: zonu.App) -> f32 { (1 + a.smart().len()).to_f32() * LINE_H }
+/// The places stand in three groups: Starred with the Inbox, the lists by time, and what is over.
+fn Place.group(place: zonu.Place) -> u64 {
+    match place {
+        .Starred | .List { .. } | .Area { .. } => 0
+        .Today | .Upcoming | .Anytime | .Someday | .Tomorrow | .Deadlines | .Repeating | .AllProjects | .LaterProjects => 1
+        .Logbook | .Trash | .LoggedProjects => 2
+    }
+}
+
+/// Whether a group begins with place `i`. The Inbox stands above the first of them.
+pub fn gap_above(places: Vec<zonu.Place>, i: u64) -> bool { places[i].group() != if i == 0 { 0 } else { places[i - 1].group() } }
+
+/// How far below the sidebar's first line the lists begin: under the Inbox, the smart lists and the gaps between them.
+pub fn App.head(a: zonu.App) -> f32 {
+    let places = a.smart()
+    let y = (1 + places.len()).to_f32() * LINE_H
+    for i in 0..places.len() { if zonu.gap_above(places, i) { y += GROUP_GAP } }
+    y
+}
 
 /// How far below the first of `lines` each of them starts, and last where all of them end.
 pub fn tops(lines: Vec<zonu.Line>) -> Vec<f32> {

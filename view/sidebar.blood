@@ -29,9 +29,14 @@ pub fn draw(a: zonu.App, mut v: ui.View<zonu.Msg>) {
     let st = v.style(ui.Style { bg: .Some(a.colors.side()), clip_children: true })
     v.col("side", ui.Box { w: zonu.look.fixed(a.side_open()), h: .Fill, style: st }) { mut v =>
         v.scroll("rows", ui.Box { h: .Fill }) { mut v =>
-            list(a, mut v, zonu.Line { id: zonu.INBOX }, a.count(.List { id: zonu.INBOX }), false, 1.0, true)
-            for p in a.smart() { smart(a, mut v, p) }
-            own(a, mut v)
+            let counts = a.builtins()
+            list(a, mut v, zonu.Line { id: zonu.INBOX }, counts.for_list(zonu.INBOX), false, 1.0, true)
+            let places = [r.0 for r in counts.rows]
+            for i in 0..places.len() {
+                if zonu.gap_above(places, i) { v.spacer("above ${zonu.Lang.En.place(places[i])}", zonu.look.fixed(1.0), zonu.look.fixed(zonu.GROUP_GAP)) }
+                smart(a, mut v, places[i], counts.rows[i].1)
+            }
+            own(a, mut v, counts)
         }
         if a.ax { v.describe_label(a.lang.ax_sidebar()) }
         rule(mut v, a.colors, "line")
@@ -56,7 +61,7 @@ fn shaded(colors: zonu.look.Colors, ground: ui.Color, much: f32) -> ui.Color {
 }
 
 /// The user's own lists and folders.
-priv fn own(a: zonu.App, mut v: ui.View<zonu.Msg>) {
+priv fn own(a: zonu.App, mut v: ui.View<zonu.Msg>, counts: zonu.Counts) {
     // How far each folder is open. While one moves, nothing else may slide on its own.
     let ways: Vec<(u64, f32)> = []
     let still = true
@@ -67,8 +72,6 @@ priv fn own(a: zonu.App, mut v: ui.View<zonu.Msg>) {
         ways.push((f.id, way))
     }
     let lines = a.lines()
-    // What is in a closed folder isn't drawn, so it needn't be counted.
-    let counts = a.list_counts([l.id for l in lines if !l.is_folder && (l.folder == 0 || way_of(ways, l.folder) > 0.0)])
     // How much of the open folder is above a line, of what an opening one uncovers from the top.
     let above: f32 = 0.0
     for i in 0..lines.len() {
@@ -80,12 +83,12 @@ priv fn own(a: zonu.App, mut v: ui.View<zonu.Msg>) {
             continue
         }
         if l.folder == 0 {
-            list(a, mut v, l, count_of(counts, l.id), edge, 1.0, still)
+            list(a, mut v, l, counts.for_list(l.id), edge, 1.0, still)
             continue
         }
         let tall = [x.id for x in lines if x.folder == l.folder].len().to_f32() * zonu.LINE_H + zonu.ROOM
         let shown = way_of(ways, l.folder) * tall
-        if shown > above { list(a, mut v, l, count_of(counts, l.id), false, std.f32.min((shown - above) / zonu.LINE_H, 1.0), still) }
+        if shown > above { list(a, mut v, l, counts.for_list(l.id), false, std.f32.min((shown - above) / zonu.LINE_H, 1.0), still) }
         above += zonu.LINE_H
         if above + zonu.ROOM >= tall && shown > above {
             let room = v.style(ui.Style { bg: .Some(a.colors.nest()), animate: still, fade_enter: still, transition: slide(still) })
@@ -93,11 +96,6 @@ priv fn own(a: zonu.App, mut v: ui.View<zonu.Msg>) {
         }
     }
     if !lines.is_empty() && (lines[lines.len() - 1].is_folder || lines[lines.len() - 1].folder != 0) { rule(mut v, a.colors, "end") }
-}
-
-fn count_of(counts: Vec<(u64, (u64, u64))>, list: u64) -> (u64, u64) {
-    for c in counts { if c.0 == list { return c.1 } }
-    (0, 0)
 }
 
 fn way_of(ways: Vec<(u64, f32)>, folder: u64) -> f32 {
@@ -219,9 +217,9 @@ priv fn numbers(mut v: ui.View<zonu.Msg>, l: zonu.Lang, colors: zonu.look.Colors
     }
 }
 
-priv fn smart(a: zonu.App, mut v: ui.View<zonu.Msg>, place: zonu.Place) {
+priv fn smart(a: zonu.App, mut v: ui.View<zonu.Msg>, place: zonu.Place, n: (u64, u64)) {
     let on = a.place == place && a.query.is_empty()
-    let counts = a.count(place)
+    let counts = if place is .Today | .Starred | .Trash { n } else { (0u64, 0u64) }
     let (name, color) = zonu.symbols.smart_look(a.lang, a.colors, place)
     line(mut v, a.colors, smart_key(place), 0, Look { on }) { mut v =>
         let room = RIGHT + count_room(mut v, a.lang, counts)
@@ -231,14 +229,18 @@ priv fn smart(a: zonu.App, mut v: ui.View<zonu.Msg>, place: zonu.Place) {
         })
     }
     v.on_click(.Go { to: place })
-    if a.ax { describe(mut v, a.lang, name, counts, on) }
+    if a.ax {
+        // What is in the Trash isn't open any more.
+        let value = if place is .Trash && counts.0 > 0 { a.lang.ax_trashed(counts.0) } else { zonu.ax_words.counts(a.lang, counts) }
+        describe(mut v, name, value, on)
+    }
     v.on_input_masked(ui.InputMask.of(.Key), { move e => arrows(a, smart_row(place), e) })
 }
 
-/// What the open list is, and what its two numbers mean.
-fn describe(mut v: ui.View<zonu.Msg>, l: zonu.Lang, name: str, counts: (u64, u64), on: bool) {
+/// What the open list is, and what its numbers mean.
+fn describe(mut v: ui.View<zonu.Msg>, name: str, value: str, on: bool) {
     v.describe_label(name)
-    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, zonu.ax_words.counts(l, counts))
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, value)
 }
 
 /// `counts` are its open to-dos and how many of them are late.
@@ -253,7 +255,7 @@ priv fn list(a: zonu.App, mut v: ui.View<zonu.Msg>, l: zonu.Line, counts: (u64, 
     }
     line(mut v, a.colors, "list", id, k) { mut v => list_inside(a, mut v, a.book.lists[i], counts, on, l.folder != 0) }
     v.on_click(.Go { to: .List { id } })
-    if a.ax { describe(mut v, a.lang, a.book.lists[i].name, counts, on) }
+    if a.ax { describe(mut v, a.book.lists[i].name, zonu.ax_words.counts(a.lang, counts), on) }
     if id != zonu.INBOX { carried_by(a, mut v, id, .Go { to: .List { id } }) }
     line_input(a, mut v, l)
 }
@@ -313,7 +315,12 @@ fn visible_rows(a: zonu.App) -> Vec<ui.Id> {
 
 /// F6 goes to the chosen list if it can be seen, otherwise to the first visible line.
 pub fn destination(a: zonu.App, w: ui.Scene<zonu.Msg>) -> ui.Id {
-    let chosen = match a.place { .List { id } => list_row(id), p => smart_row(p) }
+    let chosen = match a.place {
+        .List { id } => list_row(id)
+        .Area { id } => folder_row(id)
+        .Today | .Upcoming | .Anytime | .Someday | .Logbook | .Trash | .Starred => smart_row(a.place)
+        .Tomorrow | .Deadlines | .Repeating | .AllProjects | .LaterProjects | .LoggedProjects => ui.NO_KEY
+    }
     let .Some(area) = w.rect_of(rows()) else { return list_row(zonu.INBOX) }
     let first = ui.NO_KEY
     for id in visible_rows(a) {
