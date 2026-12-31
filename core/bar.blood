@@ -26,6 +26,8 @@ pub struct Bar {
     /// Looking for a to-do instead of adding one.
     pub find: bool = false
     pub text: str = ""
+    /// While the field holds a search, keep the title that was there.
+    pub title: str = ""
     pub star: bool = false
     /// Picked in the calendar. Wins over a day in the text.
     pub day: Option<i64> = .None
@@ -145,15 +147,33 @@ priv fn App.sight(mut a: zonu.App) {
     a.roll_to(std.f32.clamp(a.bar.roll, y - (LINES_SHOWN - 2).to_f32(), y - 1.0))
 }
 
-/// Puts the bar away. What was typed stays only when the bar was left, not when it was used.
+/// A fruitless search can become a new to-do, but never overwrite a draft.
+fn App.leave_find(mut a: zonu.App, use_query: bool) {
+    if !a.bar.find { return }
+    a.bar.find = false
+    let title = std.mem.take(mut a.bar.title)
+    if !use_query || !title.is_empty() || a.bar.star || a.bar.day.is_some() || a.bar.list != zonu.INBOX || !a.entry.is_empty() {
+        a.bar.text = move title
+    }
+}
+
+/// Puts the bar away. Finishing a search leaves the whole draft alone.
 priv fn App.bar_close(mut a: zonu.App, keep: bool) {
     a.want_back = true
-    // While searching, the note and the rest of a draft don't show. Nobody means to throw them away.
-    let searching = a.bar.find
-    a.bar = if keep {
-        zonu.Bar { text: a.bar.text.clone(), star: a.bar.star, day: a.bar.day, plain: a.bar.plain, list: a.bar.list, find: a.bar.find }
-    } else { zonu.Bar {} }
-    if keep || searching { a.entry_rest() } else { a.entry = zonu.Entry {} }
+    a.entry_wants = .None
+    if keep || a.bar.find {
+        if !keep { a.leave_find(false) }
+        a.bar.up = .None
+        a.bar.held = false
+        a.bar.drop = .None
+        a.bar.hits = []
+        a.bar.roll = 0.0
+        a.bar.at = 0
+        a.entry_rest()
+    } else {
+        a.bar = zonu.Bar {}
+        a.entry = zonu.Entry {}
+    }
 }
 
 /// Adds the to-do and puts the bar away. A draft without a word stays open.
@@ -191,6 +211,12 @@ priv fn App.bar_pick(mut a: zonu.App, at: u64, mut cmds: ui.Cmds<zonu.Msg>) {
             a.unfold(.None)
         } else if hints.is_empty() && at < a.bar.hits.len() {
             let id = a.bar.hits[at]
+            // As for a reminder, bring an unfinished form to the front without navigating away from it.
+            if a.has_draft() || !(a.popup is .None) || a.drag.is_some() || a.carry.is_some() || a.step_drag.is_some() {
+                a.bar_close(true)
+                a.update(.Window { open: true }, mut cmds)
+                return
+            }
             a.bar_close(false)
             a.reveal(id, mut cmds)
         }
@@ -202,7 +228,11 @@ priv fn App.bar_pick(mut a: zonu.App, at: u64, mut cmds: ui.Cmds<zonu.Msg>) {
             a.bar.text = zonu.tags.complete(a.bar.text, a.entry.tags[at].name)
         }
         .When => if a.entry_whens().get_cloned(at) is .Some(to) { a.entry_act(.When { to }) }
-        .Lists => if a.book.choices().get_cloned(at) is .Some(i) { a.bar.list = a.book.lists[i].id }
+        .Lists => if a.book.choices().get_cloned(at) is .Some(i) {
+            a.bar.list = a.book.lists[i].id
+            // An explicit Inbox choice overrides the Today default and clears a start, as Move does.
+            if a.bar.list == zonu.INBOX { a.entry_act(.When { to: .None }) }
+        }
         .Days => {
             let days = a.bar_days()
             if at < days.len() { a.bar_due(days[at]) }
@@ -229,13 +259,16 @@ pub fn App.bar_act(mut a: zonu.App, move act: zonu.BarAct, mut cmds: ui.Cmds<zon
             a.want_back = false
         }
         .Find { on } => {
-            a.bar.find = on
+            if on && !a.bar.find {
+                a.bar.title = a.bar.text.clone()
+                a.bar.find = true
+            } else if !on { a.leave_find(true) }
             a.entry.writing = false
             a.unfold(.None)
             cmds.focus(zonu.bar_field())
         }
         .Text { text } => {
-            if text.is_empty() { a.bar.plain = false }
+            if !a.bar.find && text.is_empty() { a.bar.plain = false }
             a.bar.text = move text
             a.unfold(.None)
         }
