@@ -37,7 +37,7 @@ Written without line breaks; shown here with some, and with one to-do:
 | Field | Meaning |
 | --- | --- |
 | `version` | 1, and it stays 1: see [below](#going-back-to-an-older-version) |
-| `next_id` | The next free number. Everything with an `id` shares one row of numbers, and none is used twice |
+| `next_id` | The next free number. New IDs come from one sequence. Repeating to-dos can share the IDs of their subtasks and files across occurrences |
 | `lists` | The projects, which may never be finished. `folder` is the folder's `id`, or 0. List 1 is the Inbox and always exists. Its name is set at every start, in the language of the Mac |
 | `folders` | The areas: `id`, `name`, and `open` in the sidebar |
 | `todos` | In the order they are shown within each list |
@@ -69,7 +69,7 @@ The file can hold these, but Zonu doesn't show most of them yet. In a to-do, lis
 
 | Where | Field | Meaning |
 | --- | --- | --- |
-| To-do, list | `when` | When it is to be started: `{"Day":{"day":20800,"evening":false}}`, `"Anytime"` or `"Someday"`. Missing: not decided, which in a project is anytime. `evening` counts on that day only. List 1 holds the Inbox and also what is in no project and no area: a to-do there is in the Inbox as long as it has no `when` |
+| To-do, list | `when` | When it is to be started: `{"Day":{"day":20800,"evening":false}}`, `"Anytime"` or `"Someday"`. Missing: not decided, which in a project is anytime. `evening` counts on that day only. |
 | To-do, list | `canceled` | `"Yes"`: canceled, and not completed, at the minute in `done_at` |
 | To-do, list | `changed` | The minute of the last change by a person |
 | To-do, list, folder | `tags` | The `id`s of its tags |
@@ -79,12 +79,12 @@ The file can hold these, but Zonu doesn't show most of them yet. In a to-do, lis
 | To-do | `fresh` | `"Yes"`: it came into Today by itself and nobody has looked at it yet |
 | Subtask | `canceled` | `"Yes"`, with `done` set as well |
 | List | `note`, `due`, `remind`, `reminded`, `created`, `done_at`, `repeat` | As in a to-do. `reminded` is `"Yes"` or missing. `done_at` says when a project was finished |
-| List | `loose` | `"Yes"`: it holds the to-dos of its area that are in no project |
+| List | `loose` | `"Yes"`: it holds to-dos in no project. With a folder they belong directly to that area. The one loose list with `folder: 0` holds those that have left the Inbox and belong to no area. 0.3.0 shows it as an ordinary list |
 | Book | `tags` | `id`, `name`, `parent` (the tag it is under) and `key`, in the order they are shown |
 | Book | `headings` | `id`, `list`, `title` and `archived`, the minute it was put away. Their order here is their order in the list |
 | Book | `trash` | `todos`: each with `at`, the minute it was deleted, and `todo`. `lists`: each with `at`, `list` and its `headings` and `todos` |
 | Book | `templates` | What gives a copy each time a rule says so, and is never done itself. `todos`: each with `next`, the day of the next copy or `null`, `trashed`, the minute it was deleted, and `todo`, whose `repeat` and `rule` count. `lists`: the same with `list`, `headings` and `todos`. A to-do with a `repeat` in `todos` needs none: completing it makes the next one, as in 0.3.0 |
-| Book | `today` | The order by hand of Today and This Evening: the `id`s of to-dos and lists |
+| Book | `today` | One sequence of to-do and list IDs. Each section of Today, including This Evening, takes its own items in this order |
 | Book | `seen_day`, `logged` | The last day on which Today was looked at. The minute up to which what is finished is in the Logbook |
 | Book | `calendars`, `reminders` | The calendars that are shown, and the list of Reminders that is offered in the Inbox |
 | `prefs` | `log`, `group_today`, `badge`, `theme`, `text_size`, `week_start`, `next_steps` | When what is finished goes to the Logbook, Today by project, what the Dock counts, light or dark, steps from the usual size, 0 for Monday to 6 for Sunday, how many to-dos of a project Anytime shows (0: all) |
@@ -167,7 +167,7 @@ the current state is backed up. A leftover `.copy.part` is never offered as a ba
 
 If an optional field added after 0.3.0 has the wrong type, Zonu opens the file with that field’s default
 and shows a note. At the next save it keeps the unreadable value on the same object with a `?` before the
-name. For example, `"when":42` becomes `"?when":42`. Repair the value and remove the prefix to use it again.
+name. For example, `"when":42` becomes `"?when":42`. To use it again, replace the default field with the corrected value and remove the prefixed entry.
 Names like `+` and `+prefs` belong to the file like any other unknown names, even if repeated.
 Backups wait for a readable save.
 
