@@ -95,6 +95,7 @@ pub fn App.board_rows(a: zonu.App) -> Vec<zonu.tags.Row> {
 }
 
 fn App.board_act(mut a: zonu.App, move act: zonu.tags.Edit) -> zonu.tags.After {
+    if a.popup is .Tag { .. } { a.popup = .None }
     if !(act is .Type { .. } | .Blur { .. } | .Carry { .. }) { a.board.notice = "" }
     match move act {
         .Show { open } => {
@@ -155,7 +156,7 @@ fn App.board_act(mut a: zonu.App, move act: zonu.tags.Edit) -> zonu.tags.After {
         .LetGo => a.board.held = .None
         .Delete { id } => {
             if a.book.tag_ix(id) is .None { return .Nothing }
-            if a.book.tag_uses(id) == (1, 0) { return a.drop_tag(id) }
+            if a.tag_uses(id) == (1, 0) { return a.drop_tag(id) }
             a.board.ask = id
         }
         .Sure { id } => return a.drop_tag(id)
@@ -213,13 +214,13 @@ priv fn App.save_tag(mut a: zonu.App) -> zonu.tags.After {
     a.leave_title()
     let was = a.book.tag_name(id)
     let to = a.board.text.trim().clone()
-    let done = if id != 0 { try { a.book.rename_tag(id, to)?; id } } else { try { a.new_tag(to)? } }
+    let done = if id != 0 { try { a.edit_tag(id, .Some(to.clone()))?; id } } else { try { a.new_tag(to)? } }
     match done {
         .Ok(tag) => {
             a.board.naming = .None
             a.board.at = tag
             a.dirty = true
-            if id != 0 { a.follow_tag(was, to) }
+            if id != 0 { a.follow_tag(tag, was, to) }
             .Row { id: tag }
         }
         .Err(why) => { a.board.notice = a.lang.tag_snag(why); .Name { id } }
@@ -240,7 +241,7 @@ priv fn App.drop_tag(mut a: zonu.App, id: u64) -> zonu.tags.After {
     let gone = zonu.tags.branch(a.book.tags, id)
     let names = [a.book.tag_name(x) for x in gone]
     let rows = a.board_rows()
-    if (try { a.book.delete_tag(id)? }) is .Err(why) {
+    if (try { a.edit_tag(id, .None)? }) is .Err(why) {
         a.board.notice = a.lang.tag_snag(why)
         return .Nothing
     }
@@ -249,7 +250,7 @@ priv fn App.drop_tag(mut a: zonu.App, id: u64) -> zonu.tags.After {
     a.draft_tags.retain { x => !gone.contains(x) }
     a.board.shut.retain { x => !gone.contains(x) }
     a.board.naming = .None
-    for n in names { a.follow_tag(n, "") }
+    for i in 0..gone.len() { a.follow_tag(gone[i], names[i], "") }
     // The next one that is left, or else the one before.
     let from = rows.find_index({ r => r.id == id }) ?? 0
     let left = [r.id for r in rows if !gone.contains(r.id)]
@@ -257,12 +258,49 @@ priv fn App.drop_tag(mut a: zonu.App, id: u64) -> zonu.tags.After {
 }
 
 /// Everything on screen that names the tag has the new name, or nothing when it is gone.
-priv fn App.follow_tag(mut a: zonu.App, was: str, to: str) {
+priv fn App.follow_tag(mut a: zonu.App, id: u64, was: str, to: str) {
     if a.book.todo_ix(a.open) is .Some(i) && a.title.field.value != a.book.todos[i].title {
         // The caret may still be in it, over in the main window.
         let on = a.title.on
         a.title.load(a.book.todos[i].title)
         a.title.on = on
     }
-    if !was.is_empty() && std.text.eq_fold(a.query.trim(), "#$was") { a.query = if to.is_empty() { "" } else { "#$to" } }
+    if a.query_tag != 0 && a.query_tag != id { return }
+    if a.query_tag == id || !was.is_empty() && std.text.eq_fold(a.query.trim(), "#$was") {
+        if to.is_empty() { a.query_tag = 0; a.query = "" } else { a.query = "#$to" }
+    }
+}
+
+/// The Undo toast can hold the only remaining copy of a deleted item. Validate its titles
+/// before changing the book, then put the corrected snapshot back under the same Undo.
+priv fn App.pending_tags(a: zonu.App) -> Option<zonu.Book> {
+    let r = a.toast?.undo?
+    if r.todos.is_empty() && r.list.is_none() && r.folder.is_none() { return .None }
+    let b = zonu.Book { tags: a.book.tags.clone(), todos: r.todos.clone() }
+    if r.list is .Some(l) { b.lists.push(l.clone()) }
+    if r.folder is .Some(f) { b.folders.push(f.clone()) }
+    .Some(move b)
+}
+
+fn App.tag_uses(a: zonu.App, id: u64) -> (u64, u64) {
+    let (tags, items) = a.book.tag_uses(id)
+    if a.pending_tags() is .Some(b) { items += b.tag_uses(id).1 }
+    (tags, items)
+}
+
+priv fn Book.edit_tag(mut b: zonu.Book, id: u64, name: Option<str>) fails { zonu.tags.Snag } {
+    if name is .Some(to) { b.rename_tag(id, to)? } else { b.delete_tag(id)? }
+}
+
+priv fn App.edit_tag(mut a: zonu.App, id: u64, name: Option<str>) fails { zonu.tags.Snag } {
+    let .Some(pending) = a.pending_tags() else { a.book.edit_tag(id, name)?; return }
+    pending.edit_tag(id, name)?
+    a.book.edit_tag(id, name)?
+    let .Some(toast) = std.mem.take(mut a.toast) else { return }
+    let .Some(undo) = std.mem.take(mut toast.undo) else { return }
+    undo.todos = move pending.todos
+    undo.list = (try pending.lists.pop()).ok()
+    undo.folder = (try pending.folders.pop()).ok()
+    toast.undo = .Some(move undo)
+    a.toast = .Some(move toast)
 }
