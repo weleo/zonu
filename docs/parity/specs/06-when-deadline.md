@@ -110,11 +110,10 @@ In titles keep `zonu.quick.parse` conservative. Highlight complete phrases in pu
 alone and protect 11's hashtag spans. Respect explicit picker values and preserve literal titles and dates
 in Zonu exports.
 
-**Open choice for title dates.** Main and the 03 draft (#84) read an ordinary date in a title as a
-deadline. The proposed change is to use When for “Call Mum tomorrow” and Deadline for an explicit
-“deadline” or “Frist”. Decisions 1 and 7 leave that default open. Keep the existing mapping until settled.
-Attach a new typed reminder to a start day, keeping an explicit deadline independent. Apply the same
-choice to the add bar, Quick Add and ordinary pasted titles.
+**Title dates (decision 7).** A date typed in a title stays the Deadline, as on main and in 03 (#84):
+“Call Mum tomorrow” is due tomorrow. When is set through the picker, the keys or the place it is added to.
+A time typed with it rings on that day without setting a start, also as today. The start day that a new
+reminder needs is a rule of the picker. The same holds in the add bar, Quick Add and ordinary pasted titles.
 
 | Rows | Picker examples and interpretation |
 | --- | --- |
