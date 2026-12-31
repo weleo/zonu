@@ -112,7 +112,7 @@ extern uint64_t zonu_restore(const uint8_t *bytes, size_t length);
 
 // Run the real picker with a synthetic choice. No book is read or replaced.
 static void checkRestoreAlert(ZonuElement *star, ZonuElement *row) {
-    const uint8_t choices[] = "Restore test\nScratch copy\nRestore\nCancel\nOne to-do";
+    const uint8_t choices[] = "Restore test\nScratch copy\nRestore\nCancel\n1\n1\nBackup\nOne to-do";
     // Accepted before the alert, but its turn comes while it is up.
     require([star accessibilityPerformPress]);
     [NSRunLoop.mainRunLoop performInModes:@[NSModalPanelRunLoopMode] block:^{

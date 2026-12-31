@@ -1,0 +1,119 @@
+/// The dialogs and files behind Import, Export and Print.
+namespace zonu.exchange
+
+/// Lets the person pick files, says what is in them and asks. Nothing is written here.
+fn bring(l: zonu.Lang, now: zonu.dates.Now, next: u64) -> Option<zonu.Msg> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.desktop.Host, zonu.restore.Dialog } {
+    let what = ui.desktop.OpenFileOptions {
+        title: .Some(l.import_help()), prompt: .Some(l.import_button()), allows_multiple: true
+        allowed_extensions: ["json", "csv", "tsv", "txt", "text", "md", "markdown"]
+    }
+    let paths = match try ui.desktop.open_files(what) {
+        .Ok(.Some(paths)) => move paths
+        .Ok(.None) => return .None
+        .Err(e) => {
+            std.sys.Stdio.eprintln("zonu: can't choose files: $e")
+            return .Some(.Trouble { text: l.trouble_choose() })
+        }
+    }
+    let here = zonu.import.Here { lang: l, now, zones: zonu.import.zones({ minute => (std.sys.Clock.zone_offset(std.time.Timestamp { ns: minute * 60_000_000_000 }) ?? 0) / 60 }) }
+    let found: Vec<zonu.import.Found> = []
+    let left = Batch {}
+    for p in paths {
+        let name = std.path.file_name(p) ?? p
+        match load(p, name, here, mut left) {
+            .Ok(f) => found.push(move f)
+            // One that can't be read stops all of them, so that nobody has to find out which ones came.
+            .Err(why) => {
+                zonu.restore.notice(l, l.import_failed(zonu.share.one_line(name)), l.import_nothing_changed(why))
+                return .None
+            }
+        }
+    }
+    if found.is_empty() { return .None }
+    if !left.totals.fits(next) { return .Some(.Trouble { text: l.import_nothing_changed(l.import_refusal(.Many)) }) }
+    let (title, detail) = summary(l, found)
+    if zonu.restore.ask(l, zonu.restore.Question { title: move title, detail: move detail, yes: l.import_button() }, []) is .None { return .None }
+    .Some(.Exchange { act: .Take { found: move found } })
+}
+
+/// All the files are kept until the person confirms, so the same limits apply to the whole selection.
+@derive(Copy)
+struct Batch {
+    bytes: u64 = zonu.import.MOST_BYTES
+    totals: zonu.import.Totals = zonu.import.Totals {}
+}
+
+fn load(path: str, name: str, here: zonu.import.Here, mut left: Batch) -> Result<zonu.import.Found, str> needs { std.sys.Fs } {
+    let l = here.lang
+    // Folders, pipes and the like can't be read to an end.
+    let stat = std.sys.Fs.stat(path) catch { _ => return .Err(l.import_unopened()) }
+    if !(stat.kind is .File) { return .Err(l.import_unopened()) }
+    if stat.len > zonu.import.MOST_BYTES { return .Err(l.import_refusal(.Big)) }
+    if stat.len > left.bytes { return .Err(l.import_refusal(.Many)) }
+    let bytes = std.sys.Fs.read_regular_bounded(path, left.bytes) catch { _ => return .Err(l.import_unopened()) }
+    left.bytes -= bytes.len()
+    match try zonu.import.read(name, bytes, here) {
+        .Ok(f) => if left.totals.include(f.book) { .Ok(move f) } else { .Err(l.import_refusal(.Many)) }
+        .Err(why) => .Err(l.import_refusal(why))
+    }
+}
+
+/// Neither channel may export over either book. A book can itself be a link to a file outside its folder.
+/// Resolve the folder once so that redirecting a link to it while the file is written cannot redirect the export.
+fn destination(path: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let homes = zonu.store.closed()
+    homes.push(std.path.join(std.sys.home_dir() ?? ".", zonu.Channel.Nightly.folder()))
+    if std.sys.Env.var_non_empty("ZONU_NIGHTLY_HOME") is .Some(dir) { homes.push(dir) }
+    let dir = (try std.sys.Fs.resolve(std.path.parent(path) ?? "/")).ok()?
+    if zonu.store.barred(dir, homes) is .Some(_) || (std.sys.Fs.exists(std.path.join(dir, zonu.nightly.MARK)) ?? true) { return .None }
+    let out = std.path.join(dir, (try std.path.file_name(path)).ok()?)
+    let target = (try std.sys.Fs.resolve(out)).ok()?
+    for home in homes {
+        let book = (try std.sys.Fs.resolve(zonu.store.file(home))).ok()?
+        if zonu.store.same(book, target) ?? true { return .None }
+    }
+    .Some(move out)
+}
+
+/// Writes everything to a file of the person's choice.
+fn write_out(a: zonu.App) -> Option<zonu.Msg> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.desktop.Host, zonu.restore.Dialog } {
+    let l = a.lang
+    let picked = zonu.restore.ask(l, zonu.restore.Question { title: l.export_ask(), detail: l.export_which(), yes: l.export_button() }, [["", l.export_book(), l.export_text()]])?
+    let text = picked == 1
+    let ending = if text { "md" } else { "json" }
+    let day = zonu.dates.civil(a.today)
+    let options = ui.desktop.SaveFileOptions { default_name: .Some("${l.export_name(a.channel.name(), "$day")}.$ending"), allowed_extensions: [ending.clone()] }
+    let path = match try ui.desktop.save_file(options) {
+        .Ok(.Some(p)) => move p
+        .Ok(.None) => return .None
+        .Err(e) => {
+            std.sys.Stdio.eprintln("zonu: can't choose a place: $e")
+            return .Some(.Trouble { text: l.export_failed() })
+        }
+    }
+    let .Some(to) = destination(path) else {
+        zonu.restore.notice(l, l.export_failed(), l.export_inside(a.channel.name()))
+        return .None
+    }
+    let out = if text { zonu.share.whole(l, a.book) } else { std.json.encode(a.book) }
+    match try std.sys.Fs.write_atomic(to, out) {
+        .Ok(_) => .None
+        .Err(e) => {
+            std.sys.Stdio.eprintln("zonu: can't export: ${e.kind}")
+            .Some(.Trouble { text: l.export_failed() })
+        }
+    }
+}
+
+/// Asks what to print, if there is anything to choose, and hands it to the Mac.
+fn print(a: zonu.App) -> Option<zonu.Msg> needs { zonu.handout.Paper, zonu.restore.Dialog } {
+    let l = a.lang
+    let what = zonu.share.scopes(a)
+    if what.is_empty() { return .Some(.Trouble { text: l.none_to_print() }) }
+    let scopes: Vec<str> = [l.print_scope()]
+    for w in what { scopes.push(w.0.clone()) }
+    let notes: [zonu.share.Notes; 3] = [.All, .First, .None]
+    let answer = zonu.restore.ask(l, zonu.restore.Question { title: l.print_ask(), yes: l.print_next() }, [move scopes, [l.print_notes(), l.print_notes_all(), l.print_notes_first(), l.print_notes_none()]])?
+    let (title, page) = zonu.share.paper(a, what[std.num.min(answer % zonu.restore.STEP, what.len() - 1)].1, notes[std.num.min(answer / zonu.restore.STEP, 2)])
+    if zonu.handout.print(title, page) { .None } else { .Some(.Trouble { text: l.trouble_print() }) }
+}
