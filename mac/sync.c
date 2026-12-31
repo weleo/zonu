@@ -33,7 +33,9 @@ typedef const uint8_t *T;
     X(uint32_t, print, (T words, size_t n, T file, size_t f), (words, n, file, f)) \
     X(void, scan, (uint32_t on), (on)) \
     X(int64_t, scanned, (uint8_t *out, size_t m), (out, m)) \
-    X(uint32_t, frame, (uint8_t *out, size_t m), (out, m))
+    X(uint32_t, frame, (uint8_t *out, size_t m), (out, m)) \
+    X(uint32_t, seen, (void), ()) \
+    X(uint32_t, twice, (void), ())
 
 #define FIELD(R, NAME, TAKES, GIVES) R (*call_##NAME) TAKES;
 static struct { CALLS(FIELD) } api;
