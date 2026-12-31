@@ -92,8 +92,11 @@ for (const kind of [2, 3]) {
     todo ? null : 'bool', todo ? null : 'bool', 'bool', 'str', 'str', 'str', 'str',
     'bool', 'i?', null, 'i?', 'bool', 'i?']
   added.forEach((type, i) => { schema[kind][15 - 4 + i] = type })
+  schema[kind][36 - 4] = 'bool' // pending
 }
 schema[4][16 - 4] = 'bool'
+schema[9][18 - 4] = 'str' // someday_shut
+schema[9][19 - 4] = 'str' // quick_today
 
 export const reserved = (kind, n) => (kind === 1 && n === 5) || (kind === 3 && (n === 11 || n === 14))
 const known = kind => kind >= 1 && kind < schema.length
@@ -281,7 +284,7 @@ export function occurrence(state, previous, fields, children) {
   check(fields.slice(expected.length).every((f,i) =>
     f.number >= 15 && f.number > fields[expected.length + i - 1].number))
   // A peer may already have completed this occurrence and linked the next.
-  fields = fields.filter(f => f.number !== 7 && f.number !== 13 && f.number !== 16)
+  fields = fields.filter(f => f.number !== 7 && f.number !== 13 && f.number !== 16 && f.number !== 36)
   const writes = [{ kind:3, id:previous, fields:[ref(13,id)] }, { kind:3, id, fields }]
   const series = Math.max(0, Array.from({ length: BRANCHES }, (_, n) => branch(previous, n)).indexOf(id))
   const keep = new Set()

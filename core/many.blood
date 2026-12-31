@@ -136,7 +136,7 @@ pub fn Book.set_done(mut b: zonu.Book, ids: [u64], on: bool, today: i64, minute:
 }
 
 priv fn Todo.was_done(t: zonu.Todo) -> zonu.Before {
-    .Done { state: t.state(), next: t.next, repeat: t.repeat, rule: t.rule.clone() }
+    .Done { state: t.state(), pending: t.pending, next: t.next, repeat: t.repeat, rule: t.rule.clone() }
 }
 
 /// Which to-dos this reopened, and what their next ones were.
@@ -190,15 +190,19 @@ pub fn Book.set_all_due(mut b: zonu.Book, ids: [u64], due: Option<i64>) -> zonu.
 }
 
 /// Moves to-dos to the top of `list`, under no heading. Those already in it stay where they are.
-pub fn Book.move_all_to_list(mut b: zonu.Book, ids: [u64], list: u64) -> zonu.Removed {
+pub fn Book.move_all_to_list(mut b: zonu.Book, ids: [u64], target: u64, lang: zonu.Lang = .En) -> zonu.Removed {
     let r = zonu.Removed { label: "" }
-    if b.list_ix(list) is .None { return r }
     let these = set_of(ids)
+    if target == 0 && !b.todos.any({ t => these.contains(t.id) }) { return r }
+    let list = if target == 0 { b.loose_list(0, lang) } else { target }
+    if b.list_ix(list) is .None { return r }
     let changed = Set.new<u64>()
     for t in mut b.todos {
-        if t.list == list || !these.contains(t.id) { continue }
-        r.was.push(zonu.Was { id: t.id, what: .In { list: t.list, heading: t.heading } })
+        if !these.contains(t.id) || t.list == list { continue }
+        let when: Option<zonu.When> = if target == 0 { .Some(t.when ?? .Anytime) } else if list == INBOX { .None } else { t.when }
+        r.was.push(zonu.Was { id: t.id, what: .In { list: t.list, heading: t.heading, when: t.when } })
         t.list = list
+        t.when = when
         t.heading = .None
         changed.insert(t.id)
     }
@@ -220,7 +224,7 @@ pub fn Book.move_all_before(mut b: zonu.Book, ids: [u64], before: u64) -> zonu.R
 /// Takes the last change back: everything is what it was, where it was. What happened to other
 /// to-dos since then stays.
 pub fn Book.restore(mut b: zonu.Book, move r: zonu.Removed) {
-    let zonu.Removed { list, list_at, headings, folder, folder_at, inside, order, todos, spots, was, file, added, added_list, import_from, import_to, parted, .. } = move r
+    let zonu.Removed { list, list_at, headings, folder, folder_at, inside, unfiled, order, todos, spots, was, file, added, added_list, import_from, import_to, parted, .. } = move r
     zonu.import.take_back(mut b, import_from, import_to)
     if move file is .Some(f) { b.return_file(move f) }
     if !added.is_empty() {
@@ -237,14 +241,16 @@ pub fn Book.restore(mut b: zonu.Book, move r: zonu.Removed) {
         }
         b.headings.retain { h => h.list != added_list }
         b.templates.todos.retain { x => x.todo.list != added_list }
+        b.mend_loose()
         b.settle()
     }
     if move list is .Some(l) {
         // Put just this list back. The others may have moved in the meantime.
         if order.find_index({ id => id == l.id }) is .Some(at) {
-            b.order = b.top()
+            b.order = b.top(true)
             zonu.put(mut b.order, at, l.id)
         }
+        if !unfiled.is_empty() { b.refile_area(l.id, unfiled) }
         zonu.put(mut b.lists, list_at, move l)
         b.headings.append_move(move headings)
         b.settle()
@@ -336,7 +342,7 @@ priv fn Book.put_values_back(mut b: zonu.Book, was: [zonu.Was], gone_on: Set<u64
     for t in back { made_as.insert(t.id, t.made.clone()) }
     for t in b.todos {
         if !goes.contains(t.next) { continue }
-        if at.lookup(t.id) is .Some(i) && was[i].what is .Done { state, next, repeat, rule } && !(state is .Open) {
+        if at.lookup(t.id) is .Some(i) && was[i].what is .Done { state, next, repeat, rule, .. } && !(state is .Open) {
             let same = !made_as.contains(next) || made_as.lookup(next) == made_as.lookup(t.next)
             if t.repeat != repeat || t.rule != rule || !same {
                 goes.remove(t.next)
@@ -348,7 +354,7 @@ priv fn Book.put_values_back(mut b: zonu.Book, was: [zonu.Was], gone_on: Set<u64
     for t in mut b.todos {
         let .Some(i) = at.lookup(t.id) else { continue }
         match was[i].what {
-            .Done { state, next, repeat, rule } => {
+            .Done { state, pending, next, repeat, rule } => {
                 let open = state is .Open
                 // Brought back since, which already settled where the series goes on.
                 if open && !t.is_done() { continue }
@@ -358,6 +364,7 @@ priv fn Book.put_values_back(mut b: zonu.Book, was: [zonu.Was], gone_on: Set<u64
                     continue
                 }
                 t.set_state(state)
+                t.pending = pending
                 // Completing leaves the repeat alone. If it is another one now, that happened since.
                 if t.next != next && stays.contains(t.next) { t.once() }
                 else if !open {
@@ -374,7 +381,8 @@ priv fn Book.put_values_back(mut b: zonu.Book, was: [zonu.Was], gone_on: Set<u64
                     t.rule = rule.clone()
                 }
             }
-            .In { list, heading } => {
+            .In { list, heading, when } => {
+                t.when = when
                 t.list = list
                 // It may have gone since.
                 t.heading = if heading is .Some(h) && headings.contains(h) { heading } else { .None }
