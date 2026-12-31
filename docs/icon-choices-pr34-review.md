@@ -1,5 +1,7 @@
 # Review of PR #34: five Dock icons in Settings
 
+**Update: approved at `d7046ea`.** See [the recheck](#recheck-of-d7046ea) at the end. What follows is the first review.
+
 **Needs changes: two small fixes in `mac/icon.m`.** The Dock shows the four new icons in the wrong colours, and every
 switch to one of them leaks about 2.6 MB. Everything else works as agreed, so a check of those fixes is enough before merging.
 
@@ -112,3 +114,22 @@ and it seems a fair price. It applies only to people who choose another icon.
 I used release builds on macOS 27.3 with scratch folders and scratch bundle IDs. A probe added only to those copies pressed
 the controls and read the icon back. Memory is the process's physical footprint, with other work running on the Mac. Some
 launches read 97–264 MB instead of about 85 MB, whichever icon was saved, so I compared typical values.
+
+## Recheck of `d7046ea`
+
+**Approve.** Both fixes work and all three smaller points are done. I found nothing new.
+
+- **Colours:** at three sampled points per icon, what the Dock receives now matches the design for all four new icons,
+  give or take 1 of 255. Sail's water is `2d88b0`. Night lake still resets to the app's own icon.
+- **Memory:** 20 switches no longer add up. In three of four runs the app settled at 89–91 MB after Settings closed, the
+  same as switching pages (92 MB). The fourth still read 268 MB when it ended. That is the jump in graphics memory
+  described above, and it stayed flat while switching too.
+- **Unused drawings:** the 16 and 32 px versions are gone. The five icons still match the final designs pixel for pixel
+  at 128 and 512 px.
+- **Wording:** “Dock Icon” and “Dock-Symbol” with their two short sentences read well and fit. The accessibility group,
+  names and states are right in both languages. The changelog and `docs/parity.md` match.
+- **Bundle:** files and strict signature are unchanged after switching icons.
+- **Checks:** `blood check` passes, `blood lint` has 0 findings, all 643 tests pass and GitHub's check is green.
+- **Merge:** the branch already contains `main` at `d8bdee6`, so it merges cleanly.
+
+I didn't repeat the Nightly and backup runs, because their code hasn't changed. The list under “Not tested” still stands.
