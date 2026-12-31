@@ -299,9 +299,17 @@ The other way round it is the same. With "Garden" restored at 10:00 and the Tras
 that yet, "Garden" stays. So emptying writes `alive` not with the time it happens but with that of the deletion it saw, and the
 highest node. That is later than everything written before "Garden" went into the Trash, and earlier than any restoring.
 
-One case is still open, and has to be closed before sync is switched on. If something is restored and deleted again within the
-minute of its first deletion, and no look came in between, the saved book is the same as before. Then an older emptying wins
-over the second deletion. An entry of the Trash needs a mark of its own for that, in the book and as a field here.
+**Before switching sync on**, distinguish two deletions of the same item at the same local minute, also after a clock
+change. If B puts it back and deletes it again between two looks, the saved book can be identical. Even if B edited a note,
+that edit alone cannot tell us whether the item ever left the Trash. A device that saw only the first deletion can still
+erase the second one.
+
+Give each trip to the Trash a fresh ID unique across devices and restarts, for example a device ID and a durable counter.
+Save it on `TrashedTodo` and `TrashedList` (absent in older books). Sync it alongside `TRASHED` as one change with the
+actual deletion minute. Clear both on restore. A new ID must renew `alive` for the item and its contents even if the minute
+is unchanged. Empty Trash may erase only the deletion it saw. Update both codecs, the sidecar and the test vectors together.
+In `sync/purge_tests.blood`, repeat the unseen restore test at the original minute, with and without edits. Both devices
+must keep the new entries and their notes. An edit to an entry that stayed in the Trash must still lose to emptying.
 
 ### Fields that are one answer
 
@@ -1310,6 +1318,7 @@ every change and devices that check it, and a separate key for each list an agen
 
 ## What stage 2 needs
 
+- **Before enabling sync**, fix [a second deletion in the same minute](#edit-against-delete) for projects and to-dos.
 - **App:** settings, pairing, the warning, [a new book](#a-new-book), the question after a change from outside, a small sign
   when something is wrong (damaged record, book full, note too long, service paused), a rule for a field that changes while
   somebody types in it.
