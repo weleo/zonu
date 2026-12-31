@@ -456,3 +456,35 @@ test('silent SSE reconnects, pulls on each connection and periodically', {timeou
   assert.ok(pulls.filter(x=>x===1).length >= 2)
   assert.equal(pulls.at(-1),2)
 })
+
+test('unknown kinds remember the earliest replay point, a gap cannot move the cursor', async () => {
+  const epoch = id()
+  const seen = []
+  const records = [1n,2n,3n].map(seq=>({seq,kind:17,id:id(),blob:random(256)}))
+  let gap = false
+  const transport = async url => {
+    const since = BigInt(new URL(url).searchParams.get('since'))
+    seen.push(since)
+    return new Response(response({epoch,head:gap?4n:3n,acks:[],more:false,floor:0n,
+      records:records.filter(rec=>rec.seq>since)}))
+  }
+  const client = await Client.create('http://127.0.0.1',random(16),{transport})
+  await client.sync()
+  assert.equal(client.skipped,1n)
+  await client.replay()
+  assert.deepEqual(seen,[0n,0n])
+  gap = true
+  await assert.rejects(client.sync(),/sequence gap/)
+  assert.equal(client.cursor,3n)
+})
+
+test('bad authenticated body needs an explicit skip at the exact sequence', async () => {
+  const client = await Client.create('http://127.0.0.1',random(16))
+  const record = id()
+  const blob = await seal(client.key,1,record,Uint8Array.of(42))
+  await assert.rejects(client.mergeRecords([{kind:1,id:record,seq:1n,blob}]),/damaged record at seq 1/)
+  assert.throws(()=>client.skipDamaged(2n))
+  client.skipDamaged(1n)
+  assert.equal(client.cursor,1n)
+  assert.throws(()=>client.skipDamaged(1n))
+})

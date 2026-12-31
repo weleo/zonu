@@ -27,14 +27,15 @@ function* operations(pending) {
   }
 }
 
-function pack(node, pending) {
+function pack(node, pending, onOversize) {
   const batches = []
   let ops = []
   let size = 0
   function add(op) {
     const length = encodeBatch({ node, ops: [op] }).length - 9
     if (length + 9 > MAX_BODY) {
-      check(op.fields.length > 1, 'single field too large to repair')
+      if (op.fields.length === 1 && onOversize) return onOversize(op)
+      check(op.fields.length > 1, 'single field too large')
       const mid = op.fields.length >> 1
       add({ ...op, fields: op.fields.slice(0, mid) })
       add({ ...op, fields: op.fields.slice(mid) })
@@ -55,7 +56,7 @@ function pack(node, pending) {
 
 // Local has already absorbed the complete remote state, so a differing
 // register is necessarily the local winner. Keep both halves of its stamp.
-function repairs(local, remote) {
+function repairs(local, remote, onOversize) {
   const byNode = new Map()
   for (const [key, entity] of local) {
     const peer = remote.get(key)
@@ -68,7 +69,7 @@ function repairs(local, remote) {
       coalesce(byNode.get(node), { ...entity, hlc, fields:[value] })
     }
   }
-  return [...byNode].flatMap(([node, pending]) => pack(node, pending))
+  return [...byNode].flatMap(([node, pending]) => pack(node, pending, onOversize))
 }
 
 export class Client {
@@ -199,7 +200,11 @@ export class Client {
     await this.mergeRecords(reply.records)
     this.cursor = reply.more ? reply.records.at(-1).seq : reply.head
     if (this.remote && !reply.more && !this.flight.length && !this.pending.size) {
-      this.flight = repairs(this.state, this.remote)
+      this.flight = repairs(this.state, this.remote, op => {
+        // A register received in a sliced snapshot need not fit a change.
+        // Keep it in state for the next checkpoint and repair the rest now.
+        this.onHeld({ kind: op.kind, id: op.id, ...op.fields[0], repair:true })
+      })
       this.remote = undefined
     }
     return reply.more
@@ -219,6 +224,13 @@ export class Client {
       this.skipped = 0n
     }
     return this.sync()
+  }
+
+  // Only after the caller has obtained an explicit choice to lose this record.
+  skipDamaged(seq) {
+    check(!this.running && this.damaged === seq && seq === this.cursor + 1n)
+    this.cursor = seq
+    this.damaged = undefined
   }
 
   async mergeRecords(records) {
