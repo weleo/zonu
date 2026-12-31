@@ -11,15 +11,18 @@ priv fn active(when: Option<zonu.When>, today: i64) -> bool {
 }
 
 /// The first future date. Show a row only once, even with both a start and a deadline.
-priv fn upcoming(t: zonu.Todo, today: i64) -> Option<i64> {
-    if t.when is .Some(.Someday) { return .None }
-    if t.when is .Some(.Day { day, .. }) && day > today {
-        if t.due is .Some(d) && d > today && d < day { return .Some(d) }
+priv fn coming(when: Option<zonu.When>, due: Option<i64>, today: i64) -> Option<i64> {
+    if when is .Some(.Someday) { return .None }
+    if when is .Some(.Day { day, .. }) && day > today {
+        if due is .Some(d) && d > today && d < day { return .Some(d) }
         return .Some(day)
     }
-    if t.due is .Some(d) && d > today { return .Some(d) }
+    if due is .Some(d) && d > today { return .Some(d) }
     .None
 }
+
+/// The day a to-do stands under in Upcoming.
+pub fn Todo.coming_day(t: zonu.Todo, today: i64) -> Option<i64> { coming(t.when, t.due, today) }
 
 /// For a live row, `open` can include the brief moment after a tick, or the folded rows
 /// in an expanded project. Counts always pass its real state. Trash lives apart.
@@ -30,9 +33,9 @@ fn Place.includes(place: zonu.Place, t: zonu.Todo, home: zonu.List, today: i64, 
         .List { id } => id == t.list && home.loose.is_none() && (id != INBOX || t.when.is_none())
         .Area { id } => id != 0 && home.folder == id
         .Today => t.when is .Some(.Day { day, .. }) && day <= today || t.due is .Some(d) && d <= today
-        .Upcoming => upcoming(t, today).is_some()
+        .Upcoming => t.coming_day(today).is_some()
         .Anytime => t.list != INBOX && active(t.when, today) && (home.loose.is_some() || active(home.when, today))
-        .Someday => t.when is .Some(.Someday)
+        .Someday => t.when is .Some(.Someday) && (home.loose.is_some() || active(home.when, today))
         .Starred => t.starred
         .Tomorrow => t.when is .Some(.Day { day, .. }) && day == today + 1 || t.due == .Some(today + 1)
         .Deadlines => t.due.is_some()
@@ -70,7 +73,7 @@ fn Place.includes_template(place: zonu.Place, x: zonu.TodoTemplate, today: i64) 
 @inline
 fn App.on_page(a: zonu.App, t: zonu.Todo, open: bool, index: Map<u64, u64>) -> bool {
     let .Some(i) = index.lookup(t.list) else { return false }
-    a.place.includes(t, a.book.lists[i], a.today, open || a.show_done && a.place is .List { .. })
+    a.place.includes(t, a.book.lists[i], a.today, open || a.show_done && a.place is .List { .. }) && !(open && a.is_folded(t, a.book.lists[i]))
 }
 
 pub fn App.heading(a: zonu.App) -> str {
@@ -107,46 +110,22 @@ priv fn group(title: str, move ids: Vec<u64>) -> Vec<zonu.Section> {
     [zonu.Section { title: title.clone(), ids: move ids }]
 }
 
-/// One pass in book order, then emit the groups in sidebar order. Unfiled rows need no heading.
-priv fn by_list(a: zonu.App, lingering: Set<u64>) -> Vec<zonu.Section> {
-    let index = a.book.list_index()
-    let groups = Vec.filled<Vec<u64>>(a.book.lists.len(), [])
-    for t in a.book.todos {
-        let .Some(i) = index.lookup(t.list) else { continue }
-        if a.place.includes(t, a.book.lists[i], a.today, t.is_open(lingering)) { groups[i].push(t.id) }
-    }
-    let out: Vec<zonu.Section> = []
-    for i in 0..groups.len() {
-        if groups[i].is_empty() { continue }
-        let section = zonu.Section { title: a.book.list_name(a.book.lists[i].id), ids: std.mem.take(mut groups[i]) }
-        if a.book.lists[i].loose.is_some() && a.book.lists[i].folder == 0 { zonu.put(mut out, 0, move section) }
-        else { out.push(move section) }
-    }
-    out
-}
+/// Grouped by project and area. Unfiled rows need no heading.
+priv fn by_list(a: zonu.App, lingering: Set<u64>) -> Vec<zonu.Section> { [a.group(g.0, g.1) for g in a.groups(lingering)] }
 
-priv fn dated(a: zonu.App, lingering: Set<u64>) -> Vec<zonu.Section> {
+/// The Logbook, newest first.
+priv fn logged(a: zonu.App) -> Vec<zonu.Section> {
     let rows: Vec<(i64, u64)> = []
     let index = a.book.list_index()
     for t in a.book.todos {
         let .Some(i) = index.lookup(t.list) else { continue }
-        if !a.place.includes(t, a.book.lists[i], a.today, t.is_open(lingering)) { continue }
-        let day = if a.place is .Logbook { t.done_at ?? 0 }
-            else if a.place is .Upcoming { upcoming(t, a.today) ?? 0 }
-            else { t.due ?? 0 }
-        rows.push((day, t.id))
+        if a.place.includes(t, a.book.lists[i], a.today, false) { rows.push((t.done_at ?? 0, t.id)) }
     }
-    if a.place is .Deadlines {
-        for x in a.book.templates.todos {
-            if a.place.includes_template(x, a.today) { rows.push((x.todo.due ?? 0, x.todo.id)) }
-        }
-    }
-    let logged = a.place is .Logbook
-    rows.sort_by({ (x: (i64, u64), y: (i64, u64)) -> Ordering => if logged { y.0.cmp(x.0) } else { x.0.cmp(y.0) } })
+    rows.sort_by({ (x: (i64, u64), y: (i64, u64)) -> Ordering => y.0.cmp(x.0) })
     let out: Vec<zonu.Section> = []
     let last: Option<i64> = .None
     for r in rows {
-        let day = if logged { r.0 / 1440 } else { r.0 }
+        let day = r.0 / 1440
         if last != .Some(day) {
             out.push(zonu.Section { title: zonu.dates.heading(a.lang, std.num.clamp(day, -FAR, FAR), a.today), ids: [] })
             last = .Some(day)
@@ -164,10 +143,16 @@ pub fn App.sections(a: zonu.App) -> Vec<zonu.Section> {
     match a.place {
         .List { id } => {
             let .Some(i) = a.book.list_ix(id) else { return [] }
-            group("", [t.id for t in a.book.todos if t.list == id && a.place.includes(t, a.book.lists[i], a.today, t.is_open(lingering))])
+            a.later_last(group("", [t.id for t in a.book.todos if t.list == id && a.place.includes(t, a.book.lists[i], a.today, t.is_open(lingering))]))
         }
-        .Today | .Anytime | .Someday | .Area { .. } | .Starred => by_list(a, lingering)
-        .Upcoming | .Deadlines | .Logbook => dated(a, lingering)
+        .Today => if a.flat_today() { a.today_rows(lingering) } else { by_list(a, lingering) }
+        .Anytime => a.anytime(lingering)
+        .Someday => a.someday(lingering)
+        .Area { .. } => a.later_last(by_list(a, lingering))
+        .Starred => by_list(a, lingering)
+        .Upcoming => a.upcoming(lingering)
+        .Deadlines => a.deadlines(lingering)
+        .Logbook => logged(a)
         .Repeating | .Tomorrow => {
             let out = by_list(a, lingering)
             let ids = [x.todo.id for x in a.book.templates.todos if a.place.includes_template(x, a.today)]

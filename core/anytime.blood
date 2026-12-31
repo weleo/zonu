@@ -1,0 +1,149 @@
+/// How Anytime, Someday, a project and an area are put together: groups in the order of the sidebar, and what is
+/// folded away in them. Only the page folds. Counts and membership (core/places.blood) know nothing of it.
+namespace zonu
+
+/// A line that opens or closes something on the page. It stands where a title would, above its section.
+@derive(Copy, Eq, Show)
+pub enum Fold {
+    /// What waits in this project or area.
+    Later { n: u64, open: bool }
+    /// What waits in projects that are under way, at the end of Someday.
+    Someday { n: u64, open: bool }
+    /// The other to-dos of a project in Anytime. Opening it ends the line.
+    Steps { list: u64, n: u64 }
+}
+
+/// How many to-dos of a project Anytime can be told to show. 0 is all.
+pub const NEXT_STEPS: [u64; 6] = [0, 1, 2, 3, 5, 10]
+
+@derive(Copy, Eq, Show)
+pub enum FoldAct {
+    /// Shows what waits in this project or area, or folds it away. It is folded again on the next visit.
+    Later
+    /// The same in Someday, which remembers it.
+    Someday
+    /// Shows all of this project in Anytime, for this visit.
+    Steps { list: u64 }
+    NextSteps { n: u64 }
+    /// Today by project and area, or as one list.
+    GroupToday
+}
+
+pub fn App.fold_act(mut a: zonu.App, act: zonu.FoldAct) {
+    a.popup = .None
+    match act {
+        .Later => { if a.can_fold_later() { a.show_later = !a.show_later }; return }
+        .Steps { list } => { if !a.all_steps.contains(list) { a.all_steps.push(list) }; return }
+        .Someday => a.book.prefs.someday_shut = !a.book.prefs.someday_shut
+        .NextSteps { n } => {
+            a.book.prefs.next_steps = n
+            a.all_steps = []
+        }
+        .GroupToday => a.book.prefs.group_today = !a.book.prefs.group_today
+    }
+    a.dirty = true
+}
+
+pub fn App.can_fold_later(a: zonu.App) -> bool { a.query.is_empty() && a.place is .List { .. } | .Area { .. } }
+
+/// Waits for a day to come, or for somebody to take it up. The number puts the soonest first and Someday last.
+fn Todo.waits(t: zonu.Todo, today: i64) -> Option<i64> {
+    match t.when {
+        .Some(.Day { day, .. }) if day > today => .Some(day)
+        .Some(.Someday) => .Some(std.i64.MAX)
+        _ => .None
+    }
+}
+
+/// Whether it belongs on this page but is folded away, so that there is no row of it to pick or copy.
+@inline
+fn App.is_folded(a: zonu.App, t: zonu.Todo, home: zonu.List) -> bool {
+    match a.place {
+        .List { .. } | .Area { .. } => !a.show_later && t.waits(a.today).is_some()
+        .Someday => a.book.prefs.someday_shut && home.loose.is_none()
+        _ => false
+    }
+}
+
+/// Where the lists stand in `Book.lists`, in the order their groups have on a page: the Inbox, to-dos in no project
+/// or area, then the sidebar, with an area's own to-dos before those of its projects.
+fn Book.group_order(b: zonu.Book) -> Vec<u64> {
+    let index = b.list_index()
+    let loose = Map.new<u64, u64>()
+    for i in 0..b.lists.len() { if b.lists[i].loose.is_some() { loose.insert(b.lists[i].folder, i) } }
+    let out = Vec.with_capacity<u64>(b.lists.len())
+    if loose.lookup(0) is .Some(i) { out.push(i) }
+    if index.lookup(INBOX) is .Some(i) { out.push(i) }
+    for l in b.lines() {
+        if (if l.is_folder { loose } else { index }).lookup(l.id) is .Some(i) { out.push(i) }
+    }
+    // Nothing may go missing from a page because the sidebar doesn't know its list.
+    let there = zonu.set_of(out)
+    for i in 0..b.lists.len() { if !there.contains(i) { out.push(i) } }
+    out
+}
+
+/// The to-dos of the page by list, each with the place of that list in `Book.lists`. None is empty.
+fn App.groups(a: zonu.App, lingering: Set<u64>) -> Vec<(u64, Vec<u64>)> {
+    let index = a.book.list_index()
+    let groups = Vec.filled<Vec<u64>>(a.book.lists.len(), [])
+    for t in a.book.todos {
+        let .Some(i) = index.lookup(t.list) else { continue }
+        if a.place.includes(t, a.book.lists[i], a.today, t.is_open(lingering)) { groups[i].push(t.id) }
+    }
+    [(i, std.mem.take(mut groups[i])) for i in a.book.group_order() if !groups[i].is_empty()]
+}
+
+fn App.group(a: zonu.App, i: u64, ids: [u64]) -> zonu.Section {
+    zonu.Section { title: a.book.list_name(a.book.lists[i].id), ids: ids.to_vec() }
+}
+
+fn App.anytime(a: zonu.App, lingering: Set<u64>) -> Vec<zonu.Section> {
+    let out: Vec<zonu.Section> = []
+    let most = a.book.prefs.next_steps
+    for (i, ids) in a.groups(lingering) {
+        let l = a.book.lists[i]
+        if most == 0 || ids.len() <= most || l.loose.is_some() || a.all_steps.contains(l.id) {
+            out.push(a.group(i, ids))
+            continue
+        }
+        out.push(a.group(i, ids[0..most]))
+        out.push(zonu.Section { title: "", ids: [], fold: .Some(.Steps { list: l.id, n: ids.len() - most }) })
+    }
+    out
+}
+
+fn App.someday(a: zonu.App, lingering: Set<u64>) -> Vec<zonu.Section> {
+    let out: Vec<zonu.Section> = []
+    let folded: Vec<zonu.Section> = []
+    let n: u64 = 0
+    for (i, ids) in a.groups(lingering) {
+        if a.book.lists[i].loose.is_some() { out.push(a.group(i, ids)); continue }
+        n += ids.len()
+        folded.push(a.group(i, ids))
+    }
+    if n == 0 { return out }
+    let open = !a.book.prefs.someday_shut
+    out.push(zonu.Section { title: "", ids: [], fold: .Some(.Someday { n, open }) })
+    if open { out.append_move(move folded) }
+    out
+}
+
+/// Takes what waits out of the groups of a project or an area and puts it behind one line at the end.
+fn App.later_last(a: zonu.App, move sections: Vec<zonu.Section>) -> Vec<zonu.Section> {
+    let waiting = Map.new<u64, i64>()
+    for t in a.book.todos { if t.waits(a.today) is .Some(day) { waiting.insert(t.id, day) } }
+    if waiting.is_empty() { return sections }
+    let rows: Vec<(i64, u64)> = []
+    for s in mut sections {
+        for id in s.ids { if waiting.lookup(id) is .Some(day) { rows.push((day, id)) } }
+        s.ids.retain { id => !waiting.contains(id) }
+    }
+    if rows.is_empty() { return sections }
+    // The first section of a project is the one that is put in order by hand, also when nothing is in it.
+    if !(a.place is .List { .. }) { sections.retain { s => !s.ids.is_empty() } }
+    zonu.upcoming.sort(mut rows)
+    let ids: Vec<u64> = if a.show_later { [r.1 for r in rows] } else { [] }
+    sections.push(zonu.Section { title: "", ids: move ids, fold: .Some(.Later { n: rows.len(), open: a.show_later }) })
+    sections
+}
