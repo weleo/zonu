@@ -128,6 +128,8 @@ test "script built-in lists have one name each and read exactly the rows on the 
     let loose = a.book.loose_list(0, .En)
     a.book.add(zonu.Todo { id: 0, list: loose, title: "Start", when: .Some(.Day { day: a.today + 1 }) })
     a.book.add(zonu.Todo { id: 0, list: loose, title: "Ready" })
+    a.book.add(zonu.Todo { id: 0, list: loose, title: "Past", done_at: .Some(1440) })
+    a.book.lists[1].pending = .None
     let places: Vec<zonu.Place> = [.List { id: zonu.INBOX }, .Today, .Upcoming, .Anytime, .Someday, .Logbook, .Trash, .Starred]
     for lang in [zonu.Lang.En, .De] {
         a.lang = lang
@@ -143,10 +145,52 @@ test "script built-in lists have one name each and read exactly the rows on the 
             let q = Request { verb: "get", path: [move list, Selector { kind: "todo", form: "all" }], property: "id" }
             let .Some(rows) = script(a, move q) else { assert false; return }
             a.go(place)
-            // A template in the Trash is no to-do.
-            let expected = [if place is .Trash { "trash:$id" } else { "$id" } for id in a.visible() if a.book.master(id) is .None]
+            // A finished project in the Logbook is a project for a script, not a to-do. A template in the Trash is neither.
+            let projects = a.logged_projects()
+            assert projects.is_empty() == !(place is .Logbook)
+            let expected = [if place is .Trash { "trash:$id" } else { "$id" } for id in a.visible() if !projects.contains(id) && a.book.master(id) is .None]
             assert !expected.is_empty() && [v.text.clone() for v in rows.answer.items] == expected
         }
     }
     assert perform(mut a, r#"{"verb":"get","path":[{"kind":"list","form":"id","key":"trash"},{"kind":"todo","form":"last"}],"property":"name"}"#) == a.book.trash.lists[0].it.todos[0].title
+}
+
+test "a script changing the finish kind keeps the minute and the log entry" {
+    let a = zonu.App { book: zonu.Book.new(), minute: 12345 }
+    a.book.prefs.log = .ByHand
+    a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Seeds" })
+    assert perform(mut a, r#"{"verb":"complete","path":[{"kind":"todo","form":"first"}]}"#) == "2"
+    assert a.book.todos[0].pending.is_some()
+    assert perform(mut a, r#"{"verb":"log"}"#) == ""
+    a.minute += 20
+    assert perform(mut a, r#"{"verb":"set","path":[{"kind":"todo","form":"first"}],"property":"status","fields":{"status":"canceled"}}"#) == "2"
+    assert a.book.todos[0].state() == .Canceled { at: 12345 } && !a.book.has_waiting()
+}
+
+test "a script puts a reminder back outside a finished project without ringing late" {
+    let a = zonu.App { book: zonu.Book.new(), minute: 12345 }
+    let list = a.book.add_list("Garden")
+    let id = a.book.add(zonu.Todo { id: 0, list, title: "Seeds", remind: .Some(12344) })
+    let _ = a.book.trash_all([id], a.minute - 3)
+    a.book.lists[1].set_state(.Done { at: a.minute })
+    assert perform(mut a, r#"{"verb":"restore","path":[{"kind":"todo","form":"id","key":"trash:3"}]}"#) == "3"
+    assert a.book.loose_id(0) == .Some(a.book.todos[0].list) && a.book.todos[0].reminded
+}
+
+test "Logbook selection and project queries return the finished project in display order" {
+    let a = zonu.App { book: zonu.Book.new(), place: .Logbook }
+    let active = a.book.add_list("Active")
+    let old = a.book.add_list("Old")
+    let recent = a.book.add_list("Recent")
+    a.book.lists[2].set_state(.Canceled { at: 10 })
+    a.book.lists[3].set_state(.Done { at: 20 })
+    a.book.add(zonu.Todo { id: 0, list: active, title: "Done", done_at: .Some(30) })
+    a.picked = [old, recent]
+    for query in [
+        r#"{"verb":"get","path":[{"kind":"selected","form":"all"}],"property":"name"}"#,
+        r#"{"verb":"get","path":[{"kind":"list","form":"id","key":"logbook"},{"kind":"project","form":"all"}],"property":"name"}"#,
+    ] {
+        let .Some(rows) = ask(a, query) else { assert false; return }
+        assert [v.text.clone() for v in rows.answer.items] == ["Recent", "Old"]
+    }
 }
