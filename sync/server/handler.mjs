@@ -1,4 +1,5 @@
 import { hash } from '../js/crypto.mjs'
+import { HORIZON } from '../js/state.mjs'
 import { MAX, utf8 } from '../js/wire.mjs'
 import * as api from '../js/api.mjs'
 import { MemoryStore } from './store.mjs'
@@ -94,20 +95,8 @@ function sync(book, since, pushed, limits, save) {
     acks.push(seq)
   }
 
-  const records = []
-  let more = false
-  let bytes = 64 + 10 * acks.length
-  for (let j = Number(since - next.floor); j < next.log.length; j++) {
-    const record = next.log[j]
-    if (skip.has(record.seq)) continue
-    bytes += size(record) + 14
-    if (records.length >= limits.records || (records.length && bytes > api.MAX_BYTES)) {
-      more = true
-      break
-    }
-    records.push(record)
-  }
-  const result = binary(api.response({ ...next, snapshot: undefined, acks, records, more }))
+  const page = api.page(next.log, Number(since - next.floor), skip, acks.length, limits.records)
+  const result = binary(api.response({ head: next.head, floor: next.floor, acks, ...page }))
   if (next.head !== book.head) save(next)
   return result
 }
@@ -203,6 +192,13 @@ export function handler({ store = new MemoryStore(), now = Date.now, ...options 
   const listeners = new Map()
 
   return async function handle(request, ip = '127.0.0.1') {
+    const res = await dispatch(request, ip)
+    res.headers.set('Date', new Date(now()).toUTCString())
+    res.headers.set('Cache-Control', 'no-store')
+    return res
+  }
+
+  async function dispatch(request, ip) {
     try {
       byIP(ip)
       const auth = request.headers.get('authorization')?.match(/^Bearer ([\w-]{43})$/)
@@ -218,12 +214,18 @@ export function handler({ store = new MemoryStore(), now = Date.now, ...options 
 
       // No await between reading the current head and committing the result.
       const notify = head => listeners.get(name)?.forEach(send => send(head))
-      if (method === 'DELETE' && path === '/v1/book') {
+      let book = store.load(name)
+      if (book?.deletedUntil !== undefined) {
+        if (now() < book.deletedUntil) fail(410)
         store.delete(name)
+        book = undefined
+      }
+      if (method === 'DELETE' && path === '/v1/book') {
+        store.save(name, { deletedUntil: now() + HORIZON })
         notify(null)
         return empty()
       }
-      const book = store.load(name) ?? fresh()
+      book ??= fresh()
       const save = next => {
         store.save(name, next)
         if (next.head > book.head) notify(next.head)

@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { id, random } from '../js/wire.mjs'
+import { HORIZON } from '../js/state.mjs'
 import { derive } from '../js/crypto.mjs'
 import * as api from '../js/api.mjs'
 import { MemoryStore, FileStore } from './store.mjs'
@@ -79,7 +80,8 @@ test('only token hash and opaque data reach storage, books isolated', async () =
 test('file restart, incomplete and superseded snapshots, receipts, delete', async t => {
   const dir = mkdtempSync(join(tmpdir(),'zonu-sync-'))
   t.after(() => rmSync(dir,{recursive:true,force:true}))
-  const restart = () => setup({store:new FileStore(dir)})
+  let time = 1000000000000
+  const restart = () => setup({store:new FileStore(dir), now:()=>time})
   let send = restart()
   const a = record(), b = record()
   await round(send,[a,b])
@@ -109,6 +111,18 @@ test('file restart, incomplete and superseded snapshots, receipts, delete', asyn
   assert.equal((await send(newer+'commit',api.commit(2,1))).status,204)
   assert.equal((await send(path+0,undefined,'GET')).status,404)
   assert.equal((await send('/v1/book',undefined,'DELETE')).status,204)
+  assert.deepEqual(new FileStore(dir).load(keys.book),{deletedUntil:time+HORIZON})
+  send = restart()
+  time += HORIZON - 1
+  for (const [path,method,body] of [[route,'POST',api.push([record()])],
+    ['/v1/events?since=0','GET'], [newer+0,'GET'],[newer+0,'PUT',chunk],
+    [newer+'commit','POST',api.commit(2,1)], ['/v1/book','DELETE']]) {
+    const res = await send(path,body,method)
+    assert.equal(res.status,410)
+    assert.equal(res.headers.get('Date'),new Date(time).toUTCString())
+  }
+  time++
+  assert.equal((await round(send)).head,0n)
   assert.deepEqual(readdirSync(dir),[])
 })
 
@@ -138,4 +152,19 @@ test('IP and book buckets refill independently', async () => {
     time += 2000
     await round(send)
   }
+})
+
+test('1 MiB pull limit includes response framing and permits progress', async () => {
+  const send = setup({})
+  for (let n=0; n<4; n++) await round(send,[record(1,262144)],BigInt(n))
+  const res = await send(route,api.push([]))
+  const bytes = await res.bytes()
+  assert.equal(bytes.length,786500)
+  assert.ok(bytes.length <= api.MAX_BYTES)
+  const page = api.parseResponse(bytes,0n)
+  assert.equal(page.more,true)
+  assert.deepEqual(page.records.map(r=>r.seq),[1n,2n,3n])
+  const last = await round(send,[],3n)
+  assert.deepEqual(last.records.map(r=>r.seq),[4n])
+  assert.equal(last.more,false)
 })
