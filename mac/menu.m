@@ -72,10 +72,11 @@ static void choose(NSInteger number) {
     if (item.tag == UNDO || item.tag == REDO) {
         // A panel of macOS knows by itself. It gets a copy, as it may write what it would undo into the title.
         id to = [NSApp targetForAction:item.action to:nil from:item];
-        if (to && ![NSStringFromClass([to class]) isEqualToString:@"UiMetalView"])
+        if (to && ![to isKindOfClass:NSClassFromString(@"UiMetalView")])
             return ![to respondsToSelector:@selector(validateMenuItem:)] || [to validateMenuItem:[item copy]];
         // macOS swallows the key of a grey item. The window has to hear ⌘Z all the same: it knows what the keyboard is in.
-        return NSApp.currentEvent.type == NSEventTypeKeyDown || bit(can, item.tag);
+        NSEvent *now = NSApp.currentEvent;
+        return (now.type == NSEventTypeKeyDown && now.modifierFlags & NSEventModifierFlagCommand) || bit(can, item.tag);
     }
     item.state = item.menu != dock && bit(on, item.tag) ? NSControlStateValueOn : NSControlStateValueOff;
     // ⌘⌫ also erases words. The window knows whether a field has the keyboard, so the key stays its own.
