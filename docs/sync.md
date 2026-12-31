@@ -1085,7 +1085,7 @@ These are **targets, not results**:
 | First sync of a book with 10,000 to-dos | 1 s and 5 MB | An empty device with a made-up, repeatable book |
 | Server CPU per push | 1 ms | CPU time of the process over 10,000 pushes, without the store |
 | Encryption | 500 MB/s | Envelopes of 262,144 bytes, one thread, CryptoKit and WebCrypto separately |
-| Comparing a book of 10,000 with its shadow | 8 ms | Engine alone, one edit in it. This may run on the main thread, so it has to fit into a frame at 120 Hz |
+| Comparing a book of 10,000 with its shadow | 8 ms | Engine alone, one edit in it, off the main thread |
 | Merging a state of 10,000 to-dos | 50 ms | Engine alone, off the main thread |
 
 By the layout, one small edit is a 276-byte body up. The answer has 38 to 67 bytes if nothing else is new, 32 of them the epoch
@@ -1101,45 +1101,54 @@ Both sides and the server run on that one Mac over loopback, and the server keep
 network in any of these numbers**, and no database. There are two sets, and they time different things.
 
 **The engine in Blood**, Mac engine to Mac engine, with CryptoKit and URLSession and the server of `sync/server`. Blood 0.0.26,
-release build. `sync/test.sh trial` repeats it and prints more. The book has 10,000 to-dos in 20 lists, with notes, subtasks
-and comments: 94,003 fields. These are three runs, one after the other:
+release build. `sync/test.sh trial` repeats it and prints more. The larger book has 10,000 to-dos in 20 lists, with notes, subtasks
+and comments: 94,003 fields. *Before* is stage 1 (commit 24875b0), *now* is the engine with its worker. Both ran in turns, three
+times each. These are the middle ones of the three:
 
-| What | Run 1 | Run 2 | Run 3 |
+| Edit until the other device shows it | Before | Now |
+| --- | ---: | ---: |
+| 10,000 to-dos, a moment between edits, p50 | 24.39 ms | **9.63 ms** |
+| The same, p95 | 26.73 ms | **14.08 ms** |
+| 10,000 to-dos, one edit straight after the other, p50 | 17.43 ms | 10.47 ms |
+| The same, p95 | 18.08 ms | 11.24 ms |
+| 200 to-dos, a moment between edits, p50 | 7.95 ms | 3.59 ms |
+| The same, p95 | 9.54 ms | 4.30 ms |
+| 200 to-dos, one edit straight after the other, p50 | 2.59 ms | 2.15 ms |
+| The same, p95 | 3.21 ms | 3.40 ms |
+
+| Also now | p50 | p95 |
+| --- | ---: | ---: |
+| Edit until it is on the disk where it was made, 10,000 to-dos | 18.96 ms | 23.58 ms |
+| The same, 200 to-dos | 4.37 ms | 5.21 ms |
+| What the window needs to pass on an edit, 10,000 to-dos | 0.72 ms | 1.00 ms |
+| What the window needs to take over a book, 10,000 to-dos | 0.56 ms | 0.69 ms |
+
+| Once each | Run 1 | Run 2 | Run 3 |
 | --- | ---: | ---: | ---: |
-| Edit until the other device has it in its book in memory, book of 10,000, p50 | 16.10 ms | 16.33 ms | 16.25 ms |
-| The same, p95 | 17.07 ms | 19.22 ms | 17.48 ms |
-| Edit until it is saved there as well, book of 10,000, p50 | 24.35 ms | 24.62 ms | 24.49 ms |
-| The same, p95 | 25.47 ms | 28.04 ms | 26.07 ms |
-| Edit until the other device has it in its book in memory, book of 200, p50 | 2.60 ms | 2.57 ms | 2.65 ms |
-| The same, p95 | 4.41 ms | 3.14 ms | 4.23 ms |
-| Edit until it is saved there as well, book of 200, p50 | 4.41 ms | 4.35 ms | 4.47 ms |
-| The same, p95 | 7.07 ms | 5.22 ms | 7.07 ms |
-| First download of 10,000 to-dos, 2,031,895 bytes | 32.62 ms | 32.11 ms | 31.91 ms |
-| First upload of 10,000 to-dos, 2,031,780 bytes | 80.46 ms | 77.16 ms | 76.51 ms |
-| Merging 10,000 to-dos | 3.54 ms | 3.47 ms | 3.52 ms |
-| Comparing 10,000 to-dos with the shadow, one title changed | 1.22 ms | 1.17 ms | 1.13 ms |
-| Encryption with CryptoKit | 1,141 MB/s | 1,144 MB/s | 1,154 MB/s |
+| First download of 10,000 to-dos, 2,031,895 bytes | 27.52 ms | 26.98 ms | 28.17 ms |
+| First upload of 10,000 to-dos, 2,031,780 bytes | 66.91 ms | 66.91 ms | 66.99 ms |
+| Merging 10,000 to-dos | 3.48 ms | 3.19 ms | 3.40 ms |
+| Comparing 10,000 to-dos with the shadow, one title changed | 1.51 ms | 1.50 ms | 1.42 ms |
+| Encryption with CryptoKit | 1,070 MB/s | 1,094 MB/s | 1,105 MB/s |
 
-- **An edit** is timed 200 times, one after the other, from the change in one book, over the event stream. "In memory" ends when
-  the other engine has the merged book. "Saved" ends when both files are written there, in an order that a power cut can't
-  break. It doesn't wait until the drive has them for good. Each time, both devices write the whole book and the whole sync
-  file, which is 2,968,662 bytes for 10,000 to-dos. So the time grows with the book.
+- **An edit** is timed 200 times over the event stream, each once the other device has the one before. "A moment" is 25 to 75 ms,
+  more or less how fast somebody works. A Mac with such gaps is slower to get going than one that is kept busy, before and now.
+  Now it is timed from the change in one window's book until the other window has it in its own, with the workers and all their
+  threads in between. Before there were no threads, and it ended when the engine had the merged book in memory. Drawing isn't in
+  either. For the trial of stage 1 the pauses were added for this comparison.
+- **Where the time went.** The first device sends before it saves. It compares the book once per edit instead of three times. The
+  second one shows the news first and saves when no more come. A whole save writes the book and the sync file, 6 MB together.
+- **With other programs busy** the p95 doubles or triples, before and now. On this Mac at a load of 10 to 20 it was 23 to 33 ms for
+  the large book, against 39 to 92 ms before.
 - **The first download** is an empty device, from its first request to the saved book. It gets the changes, not a snapshot. The
   bytes are the bodies of all answers, for the upload those of all requests, without HTTP headers.
-- **Merging** takes a decoded state into a device with nothing, in memory. Putting it into the book took another 7 ms.
+- **Merging** takes a decoded state into a device with nothing, in memory. Putting it into the book took another 8 ms.
 - **Encryption** includes encoding the state and padding, ten times over, 34 MB in all.
 
-The target for an edit, p50 10 ms and p95 30 ms, ends at the merged book, so "in memory" is what compares with it:
-
-| Book | p50, target 10 ms | p95, target 30 ms |
-| --- | --- | --- |
-| 200 to-dos | 2.6 ms, met | 4.2 ms, met |
-| 10,000 to-dos | 16.3 ms, **missed** | 17.5 ms, met |
-
-These are the middle ones of the three runs. The next step for the large book is to leave out the three times an engine compares
-a book that can't have changed since the last look. That took 5.4 ms of each edit when it was measured on its own, so it leads to
-about 11 ms and not quite to the target. The first sync is within its 1 s and 5 MB, and merging, comparing and encryption are
-within theirs.
+The target for an edit is p50 10 ms and p95 30 ms. With 10,000 to-dos the p50 is right at it: 8.30, 9.63 and 10.34 ms in the three
+runs. The p95 is met, and 200 to-dos are well within both. The first sync is within its 1 s and 5 MB, and merging, comparing and
+encryption are within theirs. What is left grows with the book: comparing it, copying it, putting news into it. A next step would be
+for the window to say which to-do changed.
 
 **The JavaScript reference client**, client to client, with revision 5 of the format at 04d02d3, one run. Both clients share one
 Node process and its connections, the server is a second process, over HTTP/1.1. They keep everything in memory and write
@@ -1317,16 +1326,17 @@ on two more. The window never waits for any of them. The two talk over two chann
 
 | From the window (`Note`) | When |
 | --- | --- |
-| `Edited`, by `Ours.edited` | After every change to the book, also after undo and **Restore from Backup**. It copies the book, which takes less than a millisecond with 10,000 to-dos |
+| `Edited`, by `Ours.edited` | After every change to the book, also after undo and **Restore from Backup**. It copies the book, which takes about a millisecond with 10,000 to-dos |
 | `Took`, by `Ours.took` | By itself, when the window takes over a book |
-| `Chose` | Somebody answered a question (`Choice`) |
-| `Woke` | The Mac woke up or has a network again |
+| `Chose` | Somebody answered a question (`Choice`). It names the problem it is for, with the id of the damaged record or snapshot. If there is another one by now, nothing happens but that it is said |
+| `Woke` | The Mac woke up or has a network again, or somebody wants to try again now |
 | `Leave` | Zonu quits or sync is switched off. The window waits for `Gone` and saves by itself again after that |
 
 | To the window (`News`) | What to do |
 | --- | --- |
 | `Book` | `Ours.took`. It says whether the book is another one now |
-| `Stands` | Show how things stand (`Step`) |
+| `Stands` | Show how things stand: a `Problem`, which is a `Step` and what it is about |
+| `TooLong` | Mark the to-dos with a text that can't be sent |
 | `Saves` | Say that saving fails, or works again |
 | `Gone` | Go on quitting. If `saved` is false, save the book in the window |
 
@@ -1338,7 +1348,8 @@ send its edits before it looks at what the worker sent, in the same turn of its 
 What the app still has to do:
 
 1. Start `run` on a thread, with the secret from the Keychain, the book as it was just read from the disk, and the layers `Apple`,
-   `Folder`, `Remote` and `Stream`. Its `Bell` is one line that wakes the main loop, like the other threads of Zonu do.
+   `Folder`, `Remote` and `Stream`. Its `Bell` is one line that wakes the main loop, like the other
+   threads of Zonu do. Each start needs new channels and a new `Ours`.
 2. **Stop saving by itself** while `run` is running. Only the worker writes `zonu.json` then. If the app wrote it too, nothing would be
    lost, but the engine would have to wait for the drive before each edit.
 3. Load the library, and fall back to life without sync if that fails.
