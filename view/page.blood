@@ -243,7 +243,7 @@ fn rows(a: zonu.App, mut v: ui.View<zonu.Msg>, width: f32, sections: [zonu.Secti
             next = p.end(i)
             match r.kind {
                 .Todo => todo_row(a, mut v, a.book.todos[r.ix], width)
-                .Heading | .Date | .Project => section_title(a, mut v, r, sections[r.ix].title, width)
+                .Heading | .Date | .Project => section_title(a, mut v, r, sections[r.ix].title, width, sections[r.ix].symbol)
                 .More => {
                     v.row("more", ui.Box { h: zonu.look.fixed(zonu.look.ROW_H) }) { mut v => completed(a, mut v, r.ix) }
                 }
@@ -277,13 +277,18 @@ fn completed(a: zonu.App, mut v: ui.View<zonu.Msg>, n: u64) {
     if a.ax && a.show_done { v.describe(ui.EXPANDED, "") }
 }
 
-fn section_title(a: zonu.App, mut v: ui.View<zonu.Msg>, r: zonu.rows.Row, title: str, width: f32) {
+fn section_title(a: zonu.App, mut v: ui.View<zonu.Msg>, r: zonu.rows.Row, title: str, width: f32, symbol: str = "") {
     let pad = ui.Insets { left: zonu.look.APART, right: zonu.look.APART, top: 0.0, bottom: zonu.look.TIGHT }
     v.col_at("head", r.ix, ui.Box { h: zonu.look.fixed(zonu.look.HEADING_H), justify: .End, pad }) { mut v =>
         let date = r.kind is .Date
         let label = if date { zonu.look.capitals(title) } else { title.clone() }
         let st = ui.Style { font: zonu.look.HEADING, color: .Some(if date { a.colors.brand() } else { a.colors.ink() }) }
-        zonu.look.line(mut v, "t", label, st, width - 2.0 * zonu.look.APART)
+        if symbol.is_empty() { zonu.look.line(mut v, "t", label, st, width - 2.0 * zonu.look.APART) } else {
+            v.row("with", ui.Box { h: .Hug, gap: zonu.look.TIGHT, align: .Center }) { mut v =>
+                zonu.look.symbol(mut v, "i", symbol, 13.0, a.colors.brand())
+                zonu.look.line(mut v, "t", label, st, width - 2.0 * zonu.look.APART - zonu.look.APART - zonu.look.TIGHT)
+            }
+        }
         v.describe_label(title)
         v.describe_heading()
     }
@@ -328,7 +333,7 @@ fn todo_row(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, width: f32) {
         animate: !searching, fade_enter: !searching, fade_exit: leaving, snap_children: held, transition: zonu.look.glide()
         overlay: a.rising.contains(id), blocks_input: false
     })
-    v.stack_at("todo", id, ui.Box { h: zonu.look.fixed(zonu.rows.todo_height(t)), style: st }) { mut v =>
+    v.stack_at("todo", id, ui.Box { h: zonu.look.fixed(zonu.rows.todo_height(a, t)), style: st }) { mut v =>
         // While a row is carried around, its place in the list is an empty slot.
         let paper = if on { a.colors.picked() } else { a.colors.card() }
         // Starred to-dos fly to the top a little above the others.
@@ -396,7 +401,7 @@ pub fn press(id: u64, clicks: u32, mods: ui.Mods) -> Option<zonu.Msg> {
 fn details(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, room: f32) {
     let c = a.colors
     let style = ui.Style { font: zonu.look.SMALL, color: .Some(c.soft()) }
-    let plan = if t.done_at is .Some(at) { zonu.dates.ago(a.lang, at, a.minute) } else { t.plan_words(a.lang, a.today) }
+    let plan = if t.done_at is .Some(at) { zonu.dates.ago(a.lang, at, a.minute) } else if a.shows_start(t) { t.plan_words(a.lang, a.today) } else { "" }
     v.row("details", ui.Box { w: zonu.look.fixed(room), h: zonu.look.fixed(zonu.look.ROW_DETAIL_H), gap: STAR_GAP, align: .Center }) { mut v =>
         let left = room
         if !t.steps.is_empty() {
@@ -409,9 +414,7 @@ fn details(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, room: f32) {
         }
         if plan.is_empty() || left < SIGN + 2.0 * STAR_GAP { return }
         if !t.is_done() {
-            let name = if t.when is .Some(.Day { day, evening: true }) && day == a.today { "moon" } else { "calendar" }
-            v.system_symbol("when", name, SIGN, 10.5, 1, .Color { color: c.brand() })
-            left -= SIGN + STAR_GAP
+            return zonu.dating_view.start(a, mut v, t, plan, style, left)
         }
         zonu.look.line(mut v, "plan", plan, style, left)
     }
@@ -422,14 +425,14 @@ pub fn row_inside(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, width: f3
     let id = t.id
     let done = t.is_done()
     let c = a.colors
-    let h = zonu.rows.todo_height(t)
+    let h = zonu.rows.todo_height(a, t)
     let small = zonu.look.SMALL
-    // Under a day of the week the date is clear, so there it says which list this is from.
-    let from = a.query.is_empty() && a.place is .Upcoming && !t.is_overdue(a.today)
-    let when = match t.due {
-        .Some(d) => if from { a.book.list_name(t.list) } else { zonu.dates.friendly(a.lang, d, a.today) }
-        .None => ""
-    }
+    // Under the day that brought it there, a deadline says nothing new. There it says which list this is from.
+    let from = a.query.is_empty() && a.place is .Upcoming && (t.due.is_none() || t.due == zonu.upcoming(t, a.today))
+    let left = zonu.left_until(t.due ?? 0, a.today)
+    let when = if from { a.book.list_name(t.list) } else if t.due.is_some() { a.lang.left(left) } else { "" }
+    // Behind the others in its project, what is planned for later stands back.
+    let waits = a.query.is_empty() && a.place is .List { .. } && t.is_waiting(a.today)
     let signs: Vec<(str, str)> = []
     if !t.note.is_empty() { signs.push(("note", "note.text")) }
     if !t.comments.is_empty() { signs.push(("talk", "bubble.left")) }
@@ -440,6 +443,9 @@ pub fn row_inside(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, width: f3
     let room = width - TITLE_X - STAR_W - STAR_GAP - SIGN_GAP
     let flag = !when.is_empty() && !from
     if flag { room -= SIGN + STAR_GAP }
+    // The calendar that shows under the pointer.
+    let offers = !done && !a.shows_start(t)
+    if offers { room -= SIGN + STAR_GAP }
     let shown = if when.is_empty() { "" } else { zonu.look.fit(mut v, when, small, std.f32.min(width * 0.3, room * 0.46)) }
     if !shown.is_empty() { room -= v.measure_text(shown, small) + STAR_GAP }
     let n = std.num.min(signs.len(), (std.f32.max(room - 5.0 * zonu.look.BODY.size_pt, 0.0) / (SIGN + STAR_GAP)).to_u64())
@@ -447,23 +453,25 @@ pub fn row_inside(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, width: f3
     v.stack("in", ui.Box { h: .Fill }) { mut v =>
         v.row("line", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: TITLE_X, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             if h == zonu.look.ROW_H && !t.title.contains("#") && v.measure_text(t.title, zonu.look.BODY) <= room {
-                let plain = v.style(ui.Style { font: zonu.look.BODY, color: .Some(c.ink()) })
+                let plain = v.style(ui.Style { font: zonu.look.BODY, color: .Some(if waits { c.soft() } else { c.ink() }) })
                 v.text_box("words", t.title, zonu.look.fixed(room), zonu.look.fixed(zonu.look.ROW_TITLE_H), plain)
             } else {
                 v.col("words", ui.Box { w: .Hug, h: .Hug }) { mut v =>
-                    title(a, mut v, t, if done { c.soft() } else { c.ink() }, room)
+                    title(a, mut v, t, if done || waits { c.soft() } else { c.ink() }, room)
                     if h > zonu.look.ROW_H { details(a, mut v, t, room) }
                 }
             }
             v.space()
-            if n != 0 || !shown.is_empty() {
+            if n != 0 || !shown.is_empty() || offers {
                 v.row("signs", ui.Box { w: .Hug, h: .Fill, gap: STAR_GAP, align: .Center }) { mut v =>
+                    if offers { zonu.dating_view.offer(a, mut v, id) }
                     for i in 0..n { v.system_symbol(signs[i].0, signs[i].1, SIGN, 11.0, 1, .Color { color: c.soft() }) }
-                    let ink = if done || from { c.soft() } else if t.is_overdue(a.today) { c.alarm() } else { c.brand() }
+                    let ink = if done || from { c.soft() } else if left.is_red() { c.alarm() } else { c.brand() }
                     if flag { v.system_symbol("deadline", "flag", SIGN, 10.5, 1, .Color { color: ink }) }
                     if !shown.is_empty() {
                         let w = v.style(ui.Style { font: zonu.look.SMALL, color: .Some(ink) })
                         v.text("when", shown, w)
+                        if flag && !done { zonu.dating_view.opens(mut v, .Deadline, id) }
                     }
                 }
             }
@@ -471,6 +479,7 @@ pub fn row_inside(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, width: f3
             star(a, mut v, t.starred, h, .Star { id })
         }
         zonu.look.checkbox(mut v, a.lang, c, "check", done, zonu.look.CHECK, CHECK_W, h, .Done { id })
+        if a.is_new(t) { zonu.dating_view.dot(a, mut v, h) }
     }
 }
 
