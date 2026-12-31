@@ -834,38 +834,35 @@ needs. The host still sees IP addresses, and the privacy page has to say so.
 The channel says one thing only: "there is something new, up to 43". The data comes by a normal pull. So a lost message costs
 time and never data, and any channel will do.
 
-### What Vercel offers
+### When the other device hears about an edit
 
-Read on 31 December 2026:
+**Start with Server-Sent Events (SSE) while Zonu is in front and for five minutes after.** Push an edit at once, even from
+Quick Add in the background. On opening, waking or getting the network back, pull at once. If a stream opens too, one pull
+after opening it does both jobs. The Mac can keep running when its window is closed. An app that is suspended or quit
+catches up when it runs again. No open connection can promise otherwise.
 
-| Question | Answer | Page |
-| --- | --- | --- |
-| Streaming and Server-Sent Events | Yes. Vercel suggests SSE for updates in one direction | [WebSockets, table of use cases](https://vercel.com/docs/functions/websockets) |
-| WebSockets | Yes, on all plans. Generally available since 20 October 2026 | [Changelog](https://vercel.com/changelog/websocket-support-is-now-generally-available) |
-| How long a connection lasts | Hobby 300 s. Pro 300 s by default and up to 800 s; 1,800 s in beta. The same for both kinds | [Limits](https://vercel.com/docs/functions/limitations#max-duration) |
-| What it costs while idle | Memory for as long as the instance has any open request. CPU only while code runs | [WebSockets, pricing](https://vercel.com/docs/functions/websockets#limits-and-pricing) |
-| Many connections on one instance | Yes, they share its memory. No number is published. All share 1,024 file descriptors | [Fluid compute](https://vercel.com/docs/fluid-compute#optimized-concurrency), [limits](https://vercel.com/docs/functions/limitations#file-descriptors) |
-| Reaching other instances | Not built in. Two devices can be on different instances, so a store in between has to tell them | [WebSockets, state](https://vercel.com/docs/functions/websockets#manage-persistent-state) |
-
-### Recommendation: Server-Sent Events
-
-| | SSE | WebSocket | Asking regularly |
+| Way | While looking | After leaving | What it takes |
 | --- | --- | --- | --- |
-| Direction | Server to device, which is all we need | Both | |
-| Cost and time limits on Vercel | The same | The same | Per request |
-| Server code | Plain Node | Needs a package such as `ws`: Node has no WebSocket server built in | Plain Node |
-| Token in a browser | `fetch` with a header and a stream | Can't set a header | `fetch` |
-| Networks that get in the way | It is a normal answer | Some block the upgrade | Always works |
+| A. SSE whenever running | At once | At once while awake | Keep the stream open even for a Mac nobody is using |
+| B. SSE in front plus five minutes | At once | At once for five minutes, then within 15 minutes while running | Start and cancel the existing stream on changes of focus. Pull every 15 minutes even without it |
+| C. Long polling in the same window | At once during a wait. In a gap, up to 30 seconds later | Same for five minutes, then as B | A new authenticated HTTP request that waits for a newer head, up to 60 seconds. Cancel on leaving. Proxies can end it early |
+| D. WebSocket whenever running | As A, plus any time to wake the server | As A | A second way to receive the same head. The object can sleep with the socket open |
+| E. SSE on our own server | As B | As B | Same client. No forced renewal after 13 minutes |
+| Short stream and a wake-up | SSE only while looking | Pull on a silent notification, otherwise as B | Register and retire push tokens, send a content-free wake-up after a commit. The system [can delay or drop it](https://developer.apple.com/documentation/usernotifications/pushing-background-updates-to-your-app) |
 
-A WebSocket would pay off if edits themselves went through it. They don't need to: the push takes its own quick request.
+For C, subscribe before checking the head. Reply with the head or an empty answer on timeout. Pull on a new head and
+ask again with the latest cursor. After empty answers wait 1, 2, 4, 8, 16, then 30 seconds, with some randomness up to
+that limit. Reset on activity. A change in a gap is there on the next check. Replacing a stream by a series of waits
+still pays for memory during every wait, and adds requests. [The prices](#the-sum) include both.
 
-- **The server ends the stream itself after about 780 seconds**, before Vercel cuts it off at 800. That needs Pro, Fluid compute
-  and a maximum duration set to 800 seconds.
-- **Connected only while it matters:** while Zonu is in front, and for five minutes after. Otherwise it pulls every 15 minutes,
-  and at once when it comes to the front, the Mac wakes up or the network returns. [Cost](#hosting-and-cost) is the reason.
-- **Fallback:** if opening the stream fails three times in a row, pull every 60 seconds while in front, and try the stream again
-  every 10 minutes and whenever the network changes.
-- `EventSource` in a browser can't send the token. The web client should read the stream with `fetch`.
+SSE needs only HTTP. Use `fetch` in a browser, as `EventSource` can't send the bearer header. If the stream fails three
+times in a row, pull every minute in front. Try the stream again after ten minutes or a network change.
+
+For D, add an optional WebSocket upgrade alongside `GET /v1/events`. Authenticate before subscribing. A native client
+can send the bearer header. A browser needs a short-lived, single-use ticket obtained over authenticated HTTP, or stays
+on SSE. Never put the token in a URL. An upgrade can be blocked. Both transports can coexist, but an open SSE response
+on a Durable Object prevents hibernation. Fall back to polling there if necessary. Push, pull, snapshots and deletion
+stay HTTP in every case.
 
 ### So that a healthy stream isn't a deaf one
 
@@ -879,8 +876,6 @@ servers. Four rules together prevent that:
 | The device pulls every 15 minutes while connected | A message that got lost. This is the longest delay if everything else looks fine |
 | Heartbeat every 15 seconds. After 30 seconds of silence the device reconnects | A dead connection |
 
-The 15-minute pull costs about $70 a month at 100,000 users in the expected case. Every five minutes would cost about $210.
-
 ### Between instances
 
 | | Redis pub/sub | Postgres `LISTEN`/`NOTIFY` |
@@ -890,7 +885,7 @@ The 15-minute pull costs about $70 a month at 100,000 users in the expected case
 | When the database sleeps | Not affected | [Listeners are forgotten](https://neon.com/docs/reference/compatibility) |
 | Also useful for | Counting requests for the limits | |
 
-Recommendation: Redis, one channel per book, subscribed only while a device of that book is connected to the instance. Redis
+For A, B and C use Redis, one channel per book, subscribed only while a device of that book is connected to the instance. Redis
 delivers a message [at most once](https://redis.io/docs/latest/develop/pubsub/), so the rules above have to catch a lost one.
 For the first test with few people, `LISTEN`/`NOTIFY` would do.
 
@@ -1079,144 +1074,223 @@ field carries its stamp.
 
 ## Hosting and cost
 
-**What "Frankfurt" means:** the region where the functions run and the database is. It doesn't promise that all traffic, logs
-and backups stay there. Vercel's network takes a request at the place nearest to the device, and Vercel, Neon and Upstash have
-rules of their own for logs and backups. Those have to be read before the privacy page says anything about them.
+**Start small in Frankfurt. Keep the option of moving the same server to a pair of Linux machines in Germany.**
+The expensive part on Vercel is how long each instance waits for the next edit. On Cloudflare an idle socket can cost
+nothing, but writing and clearing up the book costs money. On our own machines we pay for spare room and do the work.
 
-The plan: one Vercel project of its own at an address like `sync.zo.nu`, separate from the website, so that neither can take the
-other down. Region Frankfurt. Changes, snapshots and seqs in Neon Postgres in the same region, Redis from Upstash for messages
-and limits. Nothing of this exists yet.
-
-Postgres because giving out seqs, storing changes and moving the floor have to happen in one transaction. Vercel Blob would be
-cheaper per gigabyte, but storage isn't what costs money here.
-
-### Prices
-
-All read on **31 December 2026**, in US dollars without tax, Vercel for Frankfurt (fra1):
-
-| What | Price | Source |
-| --- | --- | --- |
-| Vercel Pro | $20 a month with one seat, including $20 of usage | [Pro plan](https://vercel.com/docs/plans/pro-plan) |
-| Active CPU | $0.184 per hour | [Frankfurt](https://vercel.com/docs/pricing/regional-pricing/fra1), [Functions](https://vercel.com/docs/functions/usage-and-pricing) |
-| Provisioned memory | $0.0152 per GB and hour. An instance has [2 GB](https://vercel.com/docs/functions/configuring-functions/memory) or more | The same |
-| Invocations | $0.60 per million | [Functions](https://vercel.com/docs/functions/usage-and-pricing) |
-| CDN requests | $2.60 per million | [Frankfurt](https://vercel.com/docs/pricing/regional-pricing/fra1) |
-| Data to the device | $0.15 per GB | The same |
-| Data between CDN and function | $0.06 per GB | The same |
-| Both CDN items at a flat rate instead | $20 for 10 million requests, $100 for 50, $300 for 150 | [Flat Rate CDN](https://vercel.com/docs/pricing/flat-rate-cdn) |
-| Firewall rate limiting, optional | $0.65 per million requests let through | [Frankfurt](https://vercel.com/docs/pricing/regional-pricing/fra1) |
-| Vercel Blob, for comparison | $0.025 per GB, $5.40 per million writes | The same |
-| Neon Launch | $0.106 per CU and hour, $0.35 per GB and month. $0.20 per GB of [change history](https://neon.com/docs/introduction/plans), which follows what is written, not what is stored. 500 GB of traffic out included, then $0.09 per GB | [Neon](https://neon.com/pricing) |
-| Upstash Redis | $0.20 per 100,000 commands, or fixed by the month: $10 (10,000 commands a second, 50 GB of traffic), $20 (15,000, 100 GB), $100 (20,000, 500 GB), $200 (25,000, 1 TB) | [Upstash](https://upstash.com/pricing/redis), [limits](https://upstash.com/docs/redis/overall/billing) |
-
-Neon and Upstash can be [billed through Vercel](https://neon.com/docs/guides/vercel-overview). That their prices are the same
-there wasn't checked.
-
-### Assumptions
-
-None of these is measured, except where it says so. They are here so that they can be replaced.
-
-| Per user | | Low | Expected | High |
-| --- | --- | --- | --- | --- |
-| Pushes a day | P | 10 | 30 | 80 |
-| Pulls because an event said so, a day | E | 5 | 15 | 80 |
-| Times a day Zonu comes to the front, all devices | S | 5 | 10 | 20 |
-| Pulls in the background a day | G | 16 | 32 | 64 |
-| Devices | M | 2 | 2 | 4 |
-| To-dos at the start, and new ones a day | | 200 and 1 | 1,000 and 5 | 10,000 and 20 |
-| **Hours a day with an open event stream, all devices** | h | 0.5 | 1.5 | 3 |
-| Size of a snapshot after a year | Z | 0.16 MB | 0.81 MB | 5.0 MB |
-| Stored in the database | D | 0.47 MB | 1.2 MB | 5.6 MB |
-| **For the server** | | | | |
-| **Open streams per 2 GB instance, on average** | k | 500 | 100 | 20 |
-| CPU per request | c | 2 ms | 5 ms | 15 ms |
-| Neon size, always on, at 1,000 and 100,000 users | N | 0.25 and 1 CU | 0.25 and 2 CU | 0.5 and 8 CU |
-
-`Z` is 288 bytes, [as measured](#measured), for every to-do there ever was, deleted ones included, after one year. `D` is
-`Z + 500 × 372 bytes + (500 + 30 × P) × 156 bytes`. The first part is the changes waiting for the next snapshot, on average half of
-1,000, each with a 256-byte envelope and a 16-byte id. The second is a receipt of 56 bytes for those and for all pushes of the
-last 30 days. Each row counts 100 bytes more for the database and its index.
-
-How the rest follows, with a month of 30 days or 720 hours, and MB and GB in powers of ten:
-
-| | Formula |
-| --- | --- |
-| Streams opened a day, `O` | `S + h × 3600 / 780`. Each front visit opens one, and each is renewed every 780 seconds |
-| Requests a day, `R` | `P + E + 2 × O + 4 × h + G`. An opened stream is one request and one pull. `4 × h` is the pull every 15 minutes |
-| Instance hours a month | `users × 30 × h / k`, plus 50 ms per request with five at a time on an instance. At least 720 |
-| CPU | `c` per request, and 0.05 ms per heartbeat, 240 heartbeats an hour |
-| Snapshots a month | `30 × P / 1,000`. Each goes up once and comes down to all `M` devices, the one that wrote it included |
-| Traffic | 2 KB per request with headers, and the snapshots |
-| Redis commands a day | `P + 2 × O + 4 × R`: one message per push, subscribe and unsubscribe per stream, and four per request to count for the two limits. 200 bytes each |
-| Redis plan | The cheapest fixed one that carries ten times the average rate and the month's traffic |
-| Neon history | Seven days of what is written: 1 KB per push, and the snapshots going up |
-| Neon traffic | 500 bytes per request, 400 per change read (one per `E`), and the snapshots coming down |
-
-Three more, about prices: all traffic is counted at the Frankfurt price, though the CDN bills by where people are. For the CDN
-the cheaper of the two prices is taken. The flat one belongs to the whole team, website included, and Vercel can refuse it. And
-the Pro plan is counted in full, although the website may already pay for it.
+Nothing is running. These are monthly estimates on **31 December 2026**, before tax. Dollars and euros stay separate.
+The sums leave out our time, external monitoring, separate archives and a flood of bad requests.
 
 ### The sum
 
-Expected case with 100,000 users, step by step:
+| Where | 1,000 low | Expected | High | 100,000 low | Expected | High |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A. Vercel, SSE whenever running | $61 | **$145** | $992 | $1,633 | **$11,948** | $95,873 |
+| B. Vercel, SSE in front plus five minutes | $57 | **$66** | $242 | $794 | **$3,138** | $20,663 |
+| C. Vercel, long polling with gaps | $61 | **$78** | $261 | $1,198 | **$4,327** | $23,183 |
+| D. Cloudflare, hibernating WebSockets | $5.15 | **$5.45** | $6.40 | $110 | **$587** | $2,209 |
+| E. Hetzner, SSE as in B | €6.59 | **€11.99** | €20.39 | €40.78 | **€142.78** | €266.38 |
 
-| Item | Arithmetic | A month |
-| --- | --- | --- |
-| Requests | 100,000 × 30 × (30 + 15 + 2 × 16.9 + 6 + 32 = 116.8) | 351 million |
-| Open streams | 100,000 × 30 × 1.5 h | 4.5 million hours |
-| **Memory** | (45,000 h for streams + 974 h for requests) × 2 GB × $0.0152 | **$1,398** |
-| CPU | (351 million × 5 ms + 1,080 million heartbeats × 0.05 ms) × $0.184 per hour | $92 |
-| Invocations | 351 × $0.60 | $210 |
-| CDN | 351 × $2.60 + 921 GB × $0.15 | $1,049 |
-| CDN to function | 921 GB × $0.06 | $55 |
-| Neon, computing | 2 CU × 720 h × $0.106 | $153 |
-| Neon, storage | 122 GB × $0.35 | $43 |
-| Neon, history | 38 GB × $0.20 | $8 |
-| Neon, traffic | 340 GB, within the 500 included | $0 |
-| Redis | 1,594 million commands, 615 a second on average, 319 GB: the $100 plan | $100 |
-| Pro plan | $20, less $20 of usage included | $0 |
-| **Together** | | **about $3,110** |
+Each column changes several assumptions together. These are examples, not bounds. In E the figures buy the machines.
+Whether one process can keep up, especially in the high case, still needs a test.
 
-| Users | Low | Expected | High |
+![At 100,000 users, waiting costs most with always-on SSE. Long polling saves $168 in memory over B but adds $1,357 elsewhere](sync-hosting.svg)
+
+**What if both devices stay awake all day?** Change only the ten hours between them to 48 in the expected case
+at 100,000. A rises to $53,359, of which $43,953 is memory. D rises to $801 because of the 15-minute pulls.
+B and E still close the stream after five minutes away.
+
+**Short stream and a wake-up.** Take B, drop the five minutes and allow five extra pulls a day per user on receipt
+of a wake-up. That gives **$66 and $2,344** in the expected case, before sending the notifications. Assume one attempt
+per push, 900,000 or 90 million a month. The price of delivery and keeping tokens hasn't been checked. This also tells
+another service when a book changes. Try it only if people need faster background updates.
+
+### Time from an edit to the other device
+
+[Measured on loopback](#measured) with the JavaScript clients and the memory server, p50 was 0.56 ms and p95 0.76 ms.
+A push used about 326 µs of CPU on a nearly empty book. One edit took 1,663 bytes with HTTP headers. None of that
+measures a public host.
+
+**Estimate for two awake devices near the server.** Assume 30–60 ms for a round trip from either device to where
+the book lives. Half a trip for the edit to arrive, half for the hint to reach the other device and one for its pull.
+The acknowledgement travels back to the sender in parallel. Add the following allowances for both requests together,
+including storage, notification and merge. No provider has been timed.
+
+| Where | Allowance | Edit to merge on an open connection |
+| --- | ---: | --- |
+| A and B | 10–30 ms for functions, Postgres and Redis | 70–150 ms |
+| C | Same | 70–150 ms while waiting. In a gap add the rest of the gap and about one round trip to ask again |
+| D | 5–20 ms for routing and SQLite | 65–140 ms awake. Allow another 10–50 ms to recreate a sleeping object |
+| E | 5–20 ms for local Postgres and the process holding the stream | 65–140 ms |
+
+For a cold function, try an extra 50–300 ms per start in the budget. For a new TCP and TLS connection allow two more
+round trips before the request, plus name lookup and any retry delay. After sleep it is time **until wake** plus a pull.
+A missing hint can cost 15 minutes. Measure those cases separately from the [speed targets](#speed).
+
+### Assumptions
+
+One active user has one book. A month has 30 days or 720 hours. MB and GB are decimal. All times and counts below are
+assumptions per day across the devices of one user unless marked otherwise.
+
+| | Low | Expected | High |
+| --- | ---: | ---: | ---: |
+| Devices `M` | 2 | 2 | 4 |
+| Pushes `P`, one new record each | 10 | 30 | 80 |
+| Extra pulls on hints `E` | 5 | 15 | 80 |
+| Hours awake with Zonu running `T` | 4.5 | 10 | 19 |
+| Minutes in front | 5 | 40 | 80 |
+| Visits `S`, each with five minutes after it | 5 | 10 | 20 |
+| Hours in front including that time `H` | 0.5 | 1.5 | 3 |
+| Starts and reconnects per device before host timeouts, `S / M` | 2.5 | 5 | 5 |
+| Short to-dos at the start, then new ones a day | 200 + 1/day | 1,000 + 5/day | 10,000 + 20/day |
+| Snapshot `Z` in MB after a year | 0.16 | 0.81 | 5 |
+| Stored per book in MB | 0.471 | 1.214 | 5.638 |
+
+Assume separate visits, the same number of natural connections in A and D as visits in B, and the same overlap of
+edits with someone looking. An idle device can collect several edits on one pull. Ignore hints for one's own
+acknowledged pushes. Allow four safety pulls per hour awake across connected and background time, even for short
+visits. A newly opened stream adds a pull. Forced renewals below are a continuous-rate allowance, generous for short
+visits. A suspended phone uses less.
+
+The measured 10,000 to-dos take 984 kB as changes and **2.88 MB as a snapshot**. Use 288 bytes per to-do ever made,
+including deleted ones, rounded as in `Z`. Add 500 changes waiting on average, each 256 bytes plus a 16-byte id,
+and `500 + 30P` receipts of 56 bytes. Allow 100 bytes per row for the database and index. Total GB for `U` users
+is `G = U × (Z + 0.186 + 0.000156 × (500 + 30P)) / 1,000`. This leaves out padding differences, abandoned uploads,
+inactive books and permanent deletion marks. Leave room for all four. At 100,000 users the proposed 32 MiB each
+would take **3.36 TB** if filled, before staging as much again.
+
+### Counting requests
+
+Use **millions per month** for requests `Q`, pushes `Y = 30UP / 10⁶` and snapshots `X = Y / 1,000`. For each snapshot
+allow `n = ceil(Z / 0.25)` parts, one upload, a commit and all devices inspecting it. Count tail reads in ordinary pulls.
+
+| Way | Hours held per day `h` | Streams or waits opened per day `L` | Additional pulls on opening `J` |
 | --- | --- | --- | --- |
-| 1,000 | $57 | **$66** | $226 |
-| 10,000 | $106 | **$329** | $2,050 |
-| 100,000 | $717 | **$3,110** | $20,520 |
-| Per user and month at 100,000 | 0.7 cents | 3 cents | 21 cents |
+| A | T | S + 3,600T / 780 | L |
+| B | H | S + 3,600H / 780 | L |
+| C | 6H / 7 | S + 60h + P + E | S |
+| D | T | S | L |
+| E | H | S | L |
 
-The row for 10,000 uses 0.25, 0.5 and 2 CU. With 1,000 users nearly everything is a fixed cost: the plan, a small database,
-Redis and one instance that is awake.
+For C assume a 60-second wait and an average 10-second gap over the day. Budget another wait for each early end on
+a push or hint, including the sender's, without deducting the part of the minute saved. For the wake-up example use
+B with `H = 40 / 60` and add five to `E` for the pulls only.
+
+- `Q = 30U × (P + E + 4T + L + J) / 10⁶ + X × ((M + 1)n + 1)`. Count an upgrade once. Assume native clients.
+- For SSE allow `B = 240 × 30Uh / 10⁶` million heartbeats of 8 bytes. For C set `B = 0`.
+- For Vercel and Hetzner allow 2 kB per HTTP exchange, 20 bytes per hint and the snapshots. Use
+  `W = 2Q + 0.008B + 0.020 × 30U(P + E) / 10⁶ + 1,000XZ(M + 1)` GB. This is a rough allowance in each billed
+  direction. It counts the whole exchange even on the way out. It leaves out TCP and TLS overhead.
 
 ### What drives it
 
-**Idle event streams.** They pay for memory while nothing happens. The two assumptions that matter are how many hours devices are
-connected and how many streams share an instance. Vercel publishes no number for the second. For 100,000 users:
+**A, B and C. Vercel in Frankfurt.** A separate project at `sync.zo.nu` keeps a pause away from the website. Use Neon
+Postgres in the same region for transactions and Upstash Redis for limits and hints between instances. Frankfurt says
+where the functions and database run. Check where requests, logs and backups go before promising anything else.
 
-| | 500 per instance | 100 | 20 |
+[Pro](https://vercel.com/pricing) costs $20 with $20 of usage. Set the [maximum duration](https://vercel.com/docs/functions/limitations)
+to 800 seconds instead of 300 and close SSE at 780. Ignore the 1,800-second beta. The default 4.5 MB request limit
+fits our 1 MiB. [Functions](https://vercel.com/docs/functions/usage-and-pricing) bill memory until the **last** request
+ends, including I/O. The same goes for a long poll.
+
+All requests on a [2 GB instance](https://vercel.com/docs/functions/configuring-functions/memory) share
+[1,024 file descriptors](https://vercel.com/docs/functions/limitations#file-descriptors).
+Budget one per open stream or wait and reserve 124 for the runtime, database, Redis and other requests. That caps
+our estimate at 900. It doesn't tell us how Vercel places requests. Assume **900 / 100 / 20** concurrent streams
+per instance `k` and **2 / 5 / 15** ms of CPU per request `c`, low through high. Holding everything else at expected
+for 100,000 users, B costs **$1,922 / $3,138 / $8,610** at those three densities.
+
+| Monthly item | Arithmetic in dollars |
+| --- | --- |
+| Memory | `2 × 0.0152 × max(720, 30Uh / k + 10⁶Q × 0.01 / 3,600)`. Allow 50 ms per request shared five ways on top of waits, with a floor of one instance |
+| CPU | `0.184 × (Qc + 0.05B) / 3.6`, allowing 0.05 ms per heartbeat |
+| Invocations, CDN requests, transfer to clients and between CDN and functions | `0.60Q + 2.60Q + 0.15W + 0.06W` at [Frankfurt rates](https://vercel.com/docs/pricing/regional-pricing/fra1) everywhere |
+| Vercel total | Greater of $20 and the sum above, using the [Pro credit](https://vercel.com/docs/plans/pro-plan). Assume on-demand CDN, without [flat rates](https://vercel.com/docs/pricing/flat-rate-cdn) shared with the website |
+| [Neon Launch](https://neon.com/pricing) | `0.106 × 720 × CU + 0.35G`. Always on at 0.25 / 0.25 / 0.5 CU for 1,000, 1 / 2 / 8 for 100,000 |
+| [History and traffic out](https://neon.com/docs/introduction/plans) | `0.20 × 7/30 × (Y + 1,000XZ) + 0.09 × max(0, 0.5Q + 0.4Y(M − 1) + 1,000XZM − 500)` |
+| [Upstash](https://upstash.com/pricing/redis) | `R = Y + 2 × 30UL / 10⁶ + 4Q` million commands. Publish once, subscribe and unsubscribe per opening, four per request for limits |
+
+Allow seven days of history at 1 kB per push plus snapshots, 500 bytes out per request and 400 per change per peer.
+Launch goes to 16 CU. Cap the store ourselves. Redis holds no books. Assume counters fit the smallest plan and
+allow 200 bytes per command. Take the first [fixed plan](https://upstash.com/docs/redis/overall/billing) that carries
+`0.2R` GB and ten times the average rate, `10R / 2.592` commands per second. In order of monthly dollars, GB and
+thousands of commands per second these are 10/50/10, 20/100/15, 100/500/20, 200/1,000/25, 400/5,000/30 and
+800/10,000/40. Check subscriber limits and bursts separately.
+
+For example, **B at 100,000** opens 16.92 streams per user per day. That gives 357.71 million requests, 4.5 million
+stream hours and 945 GB. Memory $1,398, CPU $94, invocations $215, CDN $1,072, origin $57, Neon $203 and Redis $100
+(324 GB). Round only at the end. A, B and C can all move to Node and ordinary Postgres. Drop the renewal timer and,
+with a single process, Redis. C also needs the wait handler.
+
+The first **$3,040** estimate was B. Its always-running example was **$11,860** at ten hours. With larger snapshots
+and every device reading them the previous figures became **$3,110 and $11,930**. Here B counts 34 background pulls
+instead of 32, snapshot requests and stream bytes, and uses on-demand CDN throughout. The low case used to assume
+500 streams per instance.
+
+**D. One Cloudflare Durable Object per book.** Route each HTTP request and upgrade through a Worker to the book.
+Use SQLite transactions and the [WebSocket Hibernation API](https://developers.cloudflare.com/durable-objects/reference/websockets/).
+Rebuild subscriptions from socket attachments after wake. No timer in the object. A native client sends a protocol
+ping every 15 seconds. Protocol pings and outgoing heads are free. An automatic reply with `setWebSocketAutoResponse`
+adds no duration. For ordinary incoming messages add one request per 20 messages. Assume none.
+
+| Monthly item | Arithmetic in dollars, with negative overages set to zero separately |
+| --- | --- |
+| [Workers Paid](https://developers.cloudflare.com/workers/platform/pricing/) | $5 plus `0.30 × (Q − 10)` and `0.02 × (aQ − 30)`. Assume `a = 0.5 / 1 / 2` ms Worker CPU per request. No egress charge |
+| [Object requests and duration](https://developers.cloudflare.com/durable-objects/platform/pricing/) | `0.15 × ceil(Q − 1)` and `12.50 × ceil(0.128Qd / 1,000 − 0.4)`. Allow 128 MB per object and `d = 5 / 10 / 30` ms active per request |
+| SQLite | `0.001 × ceil(10Q − 25,000)` for ten rows read per request, `ceil(wY + (2n + 2)X − 50)` for writes and `0.20 × ceil(G − 5)` for storage |
+
+Round each overage for Durable Objects up to its billing unit across the account. Assume **3 / 5 / 7** billed rows
+`w` per push over its life. Three assumes a combined change and receipt row, later stripped and finally deleted,
+with the head read from the records.
+In the middle case insert a change and a receipt, update the head, then delete the change on compaction and the receipt
+on expiry. Budget two more in the high case for [index writes](https://developers.cloudflare.com/d1/platform/pricing/).
+Per snapshot write and remove the parts and allow two metadata writes. Assume no persistent counter writes for limits.
+Measure actual rows including cleanup. Counting only the insert misses the cost of keeping receipts for safe retries.
+[Paid storage](https://developers.cloudflare.com/durable-objects/platform/limits/) allows 10 GB per object and 8 MB per
+row. Keep each part separate.
+
+At 100,000 expected, 316.17 million requests cost $5 base, $97.57 for Worker requests and CPU, $47.40 for object requests,
+$12.50 for duration, $401 for writes, nothing extra for reads and $23.40 for storage. Just one book kept active all
+month uses `0.128 × 720 × 3,600 = 331,776` GB-seconds. Verify that idle books really sleep. Moving off Cloudflare
+means replacing object routing, socket attachments and SQLite access, and exporting every book including deletion
+marks. Keep a way to enumerate them. The wire format alone doesn't do that work.
+
+**E. Hetzner in Germany or Finland.** One Node process holds SSE and notifies after local Postgres commits.
+At 100,000 users a second machine keeps a replica and can take over. Each has to carry the full load alone.
+
+| Users | Low | Expected | High |
 | --- | --- | --- | --- |
-| Connected 1.5 h a day, as recommended | $2,010 | $3,110 | $8,580 |
-| Connected 10 h a day, whenever Zonu runs | $4,640 | $11,930 | $48,410 |
+| 1,000, one machine | CPX02, 1 GB RAM, 20 GB disk, €5.49 | CPX12, 2/40 GB, €9.99 | CPX22, 4/80 GB, €16.99 |
+| 100,000, price each | CPX22, 4/80 GB, €16.99 | CPX42, 16/320 GB, €59.49 | CPX62, 32/640 GB, €110.99 |
 
-The second row changes `h` to 10 and `G` to 0, since nothing is pulled in the background then. Redis goes up to the $200 plan. All
-else is as expected.
+Use [Regular Performance](https://www.hetzner.com/cloud/regular-performance/) EU prices. The [cost-optimised
+machines](https://www.hetzner.com/cloud/cost-optimized/) showed as unavailable. Check stock before choosing a site.
+Assume the displayed bundles include IPv4. If separate, [add €0.50 per machine](https://docs.hetzner.com/cloud/servers/primary-ips/overview/).
+Multiply the listed price by the machine count and **1.20** for [daily backups](https://docs.hetzner.com/cloud/billing/faq/).
+Traffic up to 20 TB per machine is included, then €1/TB. Even the high case has 7.73 TB of application traffic.
+Check replication and network overhead too.
 
-An hour with an open stream costs as much as about 78 requests, at 100 streams per instance. So a stream is the right thing
-while somebody is looking, and asking every 15 minutes is the right thing when nobody is.
+Expect 47, 121 or 564 GB of live data at 100,000. The last leaves only 76 GB for everything else. More disk may be
+needed. In the middle case expect `100,000 × 1.5 / 24 = 6,250` open sockets on average. At ten times that and an
+assumed 64 KiB each, that is 4.1 GB for connections alone. The same tenfold peak gives about 1,220 requests and
+4,167 heartbeats per second. Raise the descriptor limit and test the event loop under load. More cores alone won't
+speed up one loop. If the test fails, split by book and price it again.
 
-Cheaper fallbacks, in this order:
+Leaving takes a database copy and a change of address. We own updates, certificates, monitoring, backups and restores.
+At first a failed machine means waiting for a restore. With two, monitor replication lag, stop the old writer before
+promoting the other and rehearse a lost commit as a restore. Keep deletion marks separately.
 
-1. Shorten the time connected after Zonu goes to the back, and pull less often there.
-2. No stream at all, but a pull every minute while in front: about $2,270 instead of $3,110, and up to a minute's delay. That is
-   `P + S + G` and 90 pulls, 162 requests a day, no `E` and no `O`. At 500 streams per instance it costs more than the stream.
-3. A small server of its own, outside of functions, only for the events. It holds many idle connections at a flat price and can
-   fail without harm. It has to check the token like any other: knowing `B` must not be enough to listen. Not priced here,
-   because no offer was checked.
+### Checking the rough estimate
 
-**Before opening to the public:** one load test on Vercel with idle streams, to replace the 20 to 500 by a number.
+With two devices, 50 pushes a day, 20 connections each and 0.5 MB stored, 100,000 users make **150 million pushes**.
+One or three rows each really do cost **$100 or $400** after the allowance. For this check use a 0.1 MB snapshot,
+25 hint pulls, ten hours awake and otherwise the middle column. D then costs **$5.75** at 1,000 and **$399 or $699**
+at 100,000, against about $5 and $190–490. There are 585.6 million requests including opening pulls and safety checks.
+Worker and object requests with Worker CPU alone add $272. Duration, snapshot writes, storage and the plan add the
+rest. Five rows give $999.
 
-Vercel's limits fit the protocol: a request may have
-[4.5 MB](https://vercel.com/docs/functions/limitations#request-body-size) and ours has at most 1 MiB. Answers have the same
-4.5 MB limit unless streamed, and ours stop at 1 MiB too.
+For E the rough **€7 and €40–80** buy one CPX02 or two CPX22 to CPX32 with backups (€6.59, €40.78 or €73.18).
+That can fit 0.5 or 50 GB. The larger choices here leave more memory for connections and more disk for a growing book.
 
 ### Before a public server
 
@@ -1233,6 +1307,25 @@ The local server is for tests. Known work, found in review:
 | Clear up an abandoned upload | One of more than half the room for uncommitted parts can block the next for up to 24 hours |
 | Spread out repairs | After a restore all devices repair at once and may send the same. That is harmless but multiplies the traffic. A random wait, and a look at what has arrived meanwhile, would avoid it |
 | [The load test](#what-drives-it) | Nobody knows yet how many streams share an instance |
+
+### Recommendation
+
+1. **Start with B for the first 1,000.** Keep the website separate. This uses the existing HTTP protocol and managed
+   Postgres. It avoids building a second client transport or staffing database operations. At high use Vercel alone is $191 of the
+   proposed $200. Watch actual spend from day one.
+2. **Prepare E by about 3,000 active users**, sooner if bills rise faster. With 0.5 CU the expected total is $135
+   there and $164 at 4,000. New books close at $150 under the [proposed budget](#a-free-service-without-accounts).
+   The $200 Vercel pause alone would come near 7,000 ($198), too late to guide the move. Switch once somebody owns
+   operations and a restore has worked. Have the standby before 100,000. If nobody can take that on, test D before
+   accepting its extra client and storage work.
+3. **Keep the address and the protocol.** Keep the `Request` to `Response` handler, put transactions behind a small
+   store interface and keep notifications separate. Stop writes for the move, copy and check books, receipts, epochs,
+   snapshot parts and deletion marks, then switch one writer on. Reconnect and pull. A hint never advances a cursor.
+
+Before launch, measure edit to merge at p50 and p95 on real networks, warm, cold and after sleep. Count hours connected,
+renewals, streams per instance and actual bills. Test a full book, competing commits, lost hints and a reconnect rush.
+Before moving, repeat on the new host, including rows billed and time awake on D or peak sockets, disk, failover and
+restore time on E.
 
 ## Later: AI
 
@@ -1277,7 +1370,8 @@ every change and devices that check it, and a separate key for each list an agen
   somebody types in it.
 - **iPhone:** the same engine. Background time is short there, so the pull on opening counts most.
 - **Web:** the JavaScript codec, a place for the number in the browser, and an honest word about trusting the page.
-- **Server:** the store for Postgres and Redis, limits, spending cap, the load test, monitoring without content.
+- **Server:** transactional Postgres, Redis for the pilot, limits, spending controls, monitoring without content and a
+  [tested move](#recommendation) to another host.
 - **Text:** the README's Privacy section, the website's privacy page, [data-format.md](data-format.md). IP addresses are
   personal data under the GDPR, so the page has to name the hosts.
 - **A review of the cryptography** by someone who hasn't built it.
@@ -1287,10 +1381,10 @@ every change and devices that check it, and a separate key for each list an agen
 | | Question | Recommendation |
 | --- | --- | --- |
 | 1 | 40 digits or 28 letters and digits? Final once people have numbers | 40 digits |
-| 2 | Real time always, or only while Zonu is in front? | In front and five minutes after. Always-on costs about four times as much at 100,000 users |
-| 3 | Free for everyone? | Yes to begin with: 32 MiB per book, at most $300 loss a month, new numbers closed at half of the budget. If it is used up, sync pauses and the app says so. Look again at about 5,000 users |
-| 4 | Vercel for the event streams too? | Yes, after a load test. Keep the small separate server as a way out |
-| 5 | In which region do functions and database run? | Frankfurt. That isn't a promise about all traffic, logs and backups |
+| 2 | Real time always, or only while Zonu is in front? | In front and five minutes after, then pull every 15 minutes while running. Pull at once on return |
+| 3 | Free for everyone? | Yes to begin with: 32 MiB per book, at most $300 loss a month, new numbers closed at half of the budget. If it is used up, sync pauses and the app says so. Review before reaching $150, around 3,000 users at expected use |
+| 4 | Run our own machines or pay for a managed service? | Start with Vercel and Neon. Prepare a move to Hetzner around 3,000 users if we can cover operations. Keep HTTP and SSE |
+| 5 | Where do the server and database run? | Frankfurt for the pilot, Germany for our own machines. Check logs and backups separately |
 | 6 | Delete books nobody has used for 12 months? The number is then used up | Yes. It is in the proposed warning |
 | 7 | Keep both when two Macs with to-dos join, lists of the same name included? | Yes. A device that lost its sync file is another case: there, a few to-dos can be double and deleted ones can come back once. Accept that too |
 | 8 | Should a reminder that rang on the Mac stay quiet on the iPhone? | No. Each device rings. It is being built that way |
