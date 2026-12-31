@@ -1,0 +1,333 @@
+/// What every full run opens, and whether a results file has all that a published one has to have.
+/// `zonu.speed.main -- check` and site/stamp.sh use it, so that no half result gets onto the website.
+namespace zonu.speed
+
+/// How often a kind of launch is opened for each build and book.
+pub struct Plan { pub kind: str, pub listener: bool, pub launches: u64 }
+
+/// Fixed before the run and the same for all, so that no result decides how long it is looked for. The numbers come from a trial
+/// (docs/speed.md). A quick run only shows that the test works.
+pub fn planned(quick: bool) -> Vec<zonu.speed.Plan> {
+    [
+        zonu.speed.Plan { kind: "launch", listener: false, launches: if quick { 4 } else { 60 } }
+        zonu.speed.Plan { kind: "launch", listener: true, launches: if quick { 3 } else { 40 } }
+        zonu.speed.Plan { kind: "first", listener: true, launches: if quick { 3 } else { 40 } }
+        zonu.speed.Plan { kind: "first-blind", listener: true, launches: if quick { 3 } else { 40 } }
+        zonu.speed.Plan { kind: "input", listener: true, launches: if quick { 1 } else { 12 } }
+        zonu.speed.Plan { kind: "clock", listener: true, launches: if quick { 1 } else { 5 } }
+        zonu.speed.Plan { kind: "scroll", listener: true, launches: if quick { 1 } else { 12 } }
+        zonu.speed.Plan { kind: "rest", listener: false, launches: if quick { 1 } else { 8 } }
+    ]
+}
+
+/// The kind of launch a number comes from, and whether the listener was there.
+pub fn kind_of(what: str) -> (str, bool) {
+    if what.starts_with("launch.answer") { return ("first", true) }
+    if what.starts_with("launch.") { return ("launch", false) }
+    if what.starts_with("mark.") || what.starts_with("listened.") { return ("launch", true) }
+    if what.starts_with("input.") || what == "memory.typed" { return ("input", true) }
+    if what.starts_with("scroll.") || what == "memory.scrolled" { return ("scroll", true) }
+    ("rest", false)
+}
+
+/// What the pages and the comparison need, for each build and book. The last two may well be zero.
+pub const WANTED: [str; 25] = [
+    "launch.ready", "launch.first", "launch.answer", "launch.ready.seen", "launch.first.seen", "launch.answer.seen"
+    "input.letter", "input.add", "input.tick", "input.search", "input.clear"
+    "input.letter.work", "input.add.work", "input.tick.work", "input.search.work", "input.clear.work"
+    "scroll.start", "scroll.frame", "memory.idle", "memory.spike", "memory.peak", "memory.typed", "memory.scrolled", "scroll.hitch", "cpu.idle"
+]
+
+fn is_hash(text: str) -> bool {
+    if text.len() != 64 || !text.is_ascii() { return false }
+    for i in 0..64u64 { if !"0123456789abcdef".contains(text[i..i + 1]) { return false } }
+    true
+}
+
+fn finite(x: f64) -> bool { x - x == 0.0 }
+
+/// Two results of the same arithmetic, each rounded to two places.
+fn same(a: f64, b: f64) -> bool { std.f64.abs(a - b) <= 0.011 }
+
+/// The same where one is worked out from others that were rounded already.
+fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) <= 0.0151 }
+
+/// Launches of one kind that were planned.
+fn planned_for(kind: str, listener: bool) -> u64 {
+    for p in planned(false) { if p.kind == kind && p.listener == listener { return p.launches } }
+    0
+}
+
+/// Launches of one kind and how many of them failed. If there isn't exactly one word about them, that is said elsewhere.
+fn launched(run: zonu.speed.Run, kind: str, listener: bool, build: str, todos: u64) -> (u64, u64) {
+    for o in run.outcomes { if o.kind == kind && o.listener == listener && o.build == build && o.todos == todos { return (o.launches, std.num.min(o.failed, o.launches)) } }
+    (0, 0)
+}
+
+/// Everything that speaks against publishing these results. Empty if nothing does. What is said twice has to be the same twice:
+/// samples and launches, launches and what became of them, keys and what was planned.
+pub fn flaws(all: zonu.speed.Results) -> Vec<str> {
+    let found: Vec<str> = []
+    if all.runs.len() == 0 { found.push("There is no run.") }
+    for run in all.runs {
+        let id = if run.id == "" { "a run without a name" } else { run.id }
+        let bad: Vec<str> = []
+        if run.placeholder { bad.push("it is a trial") }
+        if run.method != METHOD { bad.push("it was measured with method ${run.method}, and this is $METHOD") }
+        let m: view zonu.speed.Machine = run.machine
+        for (name, text) in [
+            ("date", run.date.clone()), ("experiment", run.experiment.clone()), ("model", m.model.clone()), ("Mac", m.name.clone()), ("chip", m.chip.clone())
+            ("macOS", m.macos.clone()), ("display", m.display.clone()), ("harness", run.tools.harness.clone()), ("compiler", run.tools.blood.clone())
+        ] {
+            if text.trim() == "" { bad.push("the $name is missing") }
+        }
+        if run.tools.harness.ends_with("with changes") { bad.push("the test itself had changes that aren't committed") }
+        if !(m.step > 0.0) || m.cores == 0 || m.memory_gb == 0 { bad.push("what is said about the Mac isn't complete") }
+        if run.builds.len() == 0 || run.builds[0].name != "now" || run.builds.len() > 2 || run.builds.len() == 2 && run.builds[1].name != "before" { bad.push("the builds aren't the new one and at most one before it") }
+        for b in run.builds {
+            if !is_hash(b.exe_sha256) || !is_hash(b.heard_sha256) || !is_hash(b.dmg_sha256) || b.dmg_bytes == 0 || b.app_bytes == 0 || b.version == "" || b.commit == "" { bad.push("it doesn't say which program ${b.name} is") }
+            for todos in BOOKS { of_build(mut bad, run, b.name, todos) }
+        }
+        whole_run(mut bad, run)
+        for name in ["samples.csv", "events.csv", "notes.tar.xz"] { if !run.files.any({ f => f.ends_with("/$name") }) { bad.push("$name isn't listed") } }
+        for f in bad { found.push("$id: $f") }
+    }
+    found
+}
+
+/// What there is once for all builds.
+fn whole_run(mut bad: Vec<str>, run: zonu.speed.Run) {
+    let (launches, clocks, inputs): (u64, u64, u64) = (0, 0, 0)
+    for o in run.outcomes {
+        launches += o.launches
+        if o.kind == "clock" { clocks += o.launches - std.num.min(o.failed, o.launches) }
+    }
+    for a in run.answered { if INPUTS.any({ x => x == a.what }) { inputs += a.asked - std.num.min(a.missing, a.asked) } }
+
+    let o: view zonu.speed.Offset = run.offset
+    let (n, missing): (u64, u64) = (0, 0)
+    for s in o.sessions {
+        n += s.n
+        missing += s.missing
+        if s.n == 0 || std.f64.abs(s.mid - o.mid) > 1.01 { bad.push("the offset of launch ${s.launch} isn't that of the others") }
+    }
+    if o.n == 0 || o.early.len() == 0 || !(o.mid > 0.0) || !(o.lo <= o.mid && o.mid <= o.hi) || o.sessions.len() != clocks || n != o.n || missing != o.missing || o.same > o.n { bad.push("the offset isn't complete") }
+    if o.missing * 100 > (o.n + o.missing) * MISSED || o.same * 100 < o.n * (100 - OFF) { bad.push("the two clocks don't agree well enough") }
+
+    let last = 0.0
+    let right = run.replay.marks.any({ x => x.name == "ready" })
+    for x in run.replay.marks {
+        if !finite(x.at) || x.at < last { right = false }
+        last = x.at
+    }
+    if !right || run.replay.stills.len() == 0 { bad.push("there is no replay") }
+    for i in 0..run.replay.stills.len() {
+        let s: view zonu.speed.Still = run.replay.stills[i]
+        if !s.shot.ends_with(".png") || !is_public(s.shot) || s.shot.split("-")[0] != run.replay.stills[0].shot.split("-")[0] { bad.push("the pictures of the film aren't all from one launch") }
+        if i > 0 && s.at < run.replay.stills[i - 1].at { bad.push("the pictures of the film aren't in order") }
+    }
+    if !run.replay.stills.any({ s => same(s.at, run.replay.ready) }) { bad.push("the film doesn't say which picture is the finished window") }
+
+    let phases: u64 = 0
+    for x in run.phases { phases += x }
+    if run.machine.hz > 0 && (run.phases.len() != 8 || phases != inputs) { bad.push("the phases aren't those of all $inputs answers") }
+
+    let spoilt: u64 = 0
+    for e in run.excluded { spoilt += e.n }
+    if run.quiet.launches == 0 || run.quiet.launches < launches || run.quiet.attempts != run.quiet.launches + spoilt { bad.push("launches and attempts don't add up") }
+
+    // What isn't of one of the builds is of nothing that was measured.
+    let of: Vec<str> = []
+    for n in run.numbers { of.push(n.build.clone()) }
+    for o in run.outcomes { of.push(o.build.clone()) }
+    for s in run.splits { of.push(s.build.clone()) }
+    for a in run.answered { of.push(a.build.clone()) }
+    for c in run.changes { of.push(c.build.clone()) }
+    for s in run.scrolls { of.push(s.build.clone()) }
+    for t in run.traces { of.push(t.build.clone()) }
+    for w in run.watching { of.push(w.build.clone()) }
+    for s in run.offset.sessions { of.push(s.build.clone()) }
+    if of.any({ x => !run.builds.any({ b => b.name == x }) }) { bad.push("something in it is of a build that wasn't there") }
+
+    if run.builds.len() < 2 {
+        if run.gains.len() > 0 { bad.push("it compares ${run.gains[0].what}, but there is only one build") }
+        return
+    }
+    if run.gains.filter({ g => g.main && g.what == "launch.ready" && g.todos == BOOKS[0] }).len() != 1 { bad.push("the comparison is missing") }
+    for g in run.gains {
+        for (build, x) in [("before", g.before), ("now", g.now)] {
+            if !run.numbers.any({ n => n.what == g.what && n.todos == g.todos && n.build == build && same(n.p50, x) }) { bad.push("${g.what} is compared by other numbers than those of $build") }
+        }
+        if !agrees(g, comes_from(run, g, "before"), comes_from(run, g, "now")) { bad.push("the comparison of ${g.what} with ${g.todos} to-dos contradicts itself") }
+    }
+    for what in WANTED {
+        if what.ends_with(".seen") || what == "scroll.frame" { continue }
+        for todos in BOOKS { if run.gains.filter({ g => g.what == what && g.todos == todos }).len() != 1 { bad.push("the comparison of $what with $todos to-dos is missing, or there twice") } }
+    }
+}
+
+/// The launches behind one side of a comparison.
+fn comes_from(run: zonu.speed.Run, g: zonu.speed.Gain, build: str) -> u64 {
+    for n in run.numbers { if n.what == g.what && n.todos == g.todos && n.build == build { return n.launches } }
+    0
+}
+
+/// Whether a comparison follows from its two medians and its interval. `before` and `now` are the launches there were.
+pub fn agrees(g: zonu.speed.Gain, before: u64, now: u64) -> bool {
+    if g.unit != unit_of(g.what) { return false }
+    if !finite(g.diff) || !finite(g.lo) || !finite(g.hi) || !near(g.diff, g.now - g.before) { return false }
+    if g.lo > g.diff + 0.0151 || g.diff > g.hi + 0.0151 || g.sure != is_sure(before, now, g.lo, g.hi) { return false }
+    if g.main != (g.what == "launch.ready" && g.todos == BOOKS[0]) { return false }
+    match (g.share, g.share_lo, g.share_hi) {
+        (.Some(x), .Some(lo), .Some(hi)) => {
+            if g.before <= 0.0 || !finite(x) || !finite(lo) || !finite(hi) { return false }
+            // Both medians were rounded before, which weighs the more the smaller they are.
+            let slack = 0.0051 + (0.0151 + std.f64.abs(x) / 100.0 * 0.0051) / g.before * 100.0
+            if std.f64.abs(x - g.diff / g.before * 100.0) > slack || lo > x + slack || x > hi + slack { return false }
+            // In each round the share has the sign of the difference.
+            !(g.lo > 0.0 && lo < 0.0) && !(g.hi < 0.0 && hi > 0.0)
+        }
+        // Only what may well be zero has no share.
+        (.None, .None, .None) => g.before <= 0.0 || g.what == "scroll.hitch" || g.what == "cpu.idle"
+        _ => false
+    }
+}
+
+fn of_build(mut found: Vec<str>, run: zonu.speed.Run, build: str, todos: u64) {
+    let of = "$build, $todos to-dos"
+    for p in planned(false) {
+        let there: u64 = 0
+        for o in run.outcomes {
+            if o.kind != p.kind || o.listener != p.listener || o.build != build || o.todos != todos { continue }
+            there += 1
+            if o.launches != p.launches || o.planned != p.launches { found.push("$of: ${o.launches} launches of the kind ${p.kind} and not ${p.launches}") }
+            if o.failed * 2 >= o.launches { found.push("$of: Zonu failed in ${o.failed} of ${o.launches} launches of the kind ${p.kind}, so there is no median") }
+            if o.failed > o.launches || o.timeouts > o.failed || (o.failed > 0) != (o.why.len() > 0) { found.push("$of: what became of the launches of the kind ${p.kind} contradicts itself") }
+        }
+        if there != 1 { found.push("$of: nothing says once what became of the launches of the kind ${p.kind}") }
+    }
+    for i in 0..WANTED.len() {
+        let there: u64 = 0
+        for n in run.numbers {
+            if n.what != WANTED[i] || n.build != build || n.todos != todos { continue }
+            there += 1
+            of_number(mut found, of, run, n, i >= WANTED.len() - 2)
+        }
+        if there != 1 { found.push("$of: ${WANTED[i]} is missing, or there twice") }
+    }
+    for what in ["launch.first", "launch.ready", "launch.answer"] { of_allowance(mut found, of, run, what, build, todos) }
+    of_keys(mut found, of, run, build, todos)
+    of_scrolls(mut found, of, run, build, todos)
+
+    let traces = run.traces.filter({ t => t.build == build && t.todos == todos })
+    if traces.len() != 1 || traces[0].mb.len() != LOOKS || traces[0].step != APART || traces[0].mb.any({ x => !finite(x) || x <= 0.0 }) { found.push("$of: the trace of the memory isn't complete") }
+
+    // Launches without and with the listener, and first clicks without and with the eye.
+    for (what, without, with, listened) in [("listener", "launch", "launch", false), ("eye", "first-blind", "first", true)] {
+        let costs = run.watching.filter({ w => w.what == what && w.build == build && w.todos == todos })
+        if costs.len() != 1 {
+            found.push("$of: what the $what costs is missing, or there twice")
+            continue
+        }
+        let c: view zonu.speed.Cost = costs[0]
+        let right = c.without_planned == planned_for(without, listened) && c.with_planned == planned_for(with, true)
+        if !right || c.without + c.without_missing != c.without_planned || c.with + c.with_missing != c.with_planned { found.push("$of: what the $what costs doesn't come from the launches that were planned") }
+        let (a, b) = (launched(run, without, listened, build, todos).1, launched(run, with, true, build, todos).1)
+        if c.without_missing < a || c.with_missing < b || what == "listener" && (c.without_missing != a || c.with_missing != b) { found.push("$of: what the $what costs leaves out launches that failed") }
+        if c.bound != COST || c.lo > c.hi || c.within != (enough(c) && c.lo > 0.0 - c.bound && c.hi < c.bound) { found.push("$of: what the $what costs contradicts itself") }
+        // A number that watching itself moved for certain is no result.
+        if c.lo > c.bound || c.hi < 0.0 - c.bound { found.push("$of: the $what costs ${c.diff} ms, more than the ${c.bound} allowed") }
+    }
+}
+
+/// Whether a summary follows from its samples. Only some numbers may well be zero.
+fn follows(n: zonu.speed.Number, zero: bool) -> bool {
+    if n.n == 0 || n.values.len() != n.n || !zero && n.p50 <= 0.0 || !finite(n.lo) || !finite(n.hi) || n.lo > n.p50 || n.p50 > n.hi { return false }
+    for i in 0..n.values.len() { if !finite(n.values[i]) || n.values[i] < 0.0 || i > 0 && n.values[i] < n.values[i - 1] { return false } }
+    let summary: [(f64, f64); 5] = [(0.0, n.min), (0.25, n.q1), (0.5, n.p50), (0.75, n.q3), (1.0, n.max)]
+    for (q, x) in summary { if !same(quantile(n.values, q), x) { return false } }
+    // Those that few launches can't bound have to be missing.
+    tail(n, 0.95, n.p95) && tail(n, 0.99, n.p99)
+}
+
+fn tail(n: zonu.speed.Number, q: f64, said: Option<f64>) -> bool {
+    match said {
+        .Some(x) => can_tell(n.launches, q) && same(quantile(n.values, q), x)
+        .None => !can_tell(n.launches, q)
+    }
+}
+
+/// Whether the times of a launch with the allowance are those without it plus the allowance, launch by launch. The penalty is the same in both.
+fn of_allowance(mut found: Vec<str>, of: str, run: zonu.speed.Run, what: str, build: str, todos: u64) {
+    let with = run.numbers.filter({ n => n.what == what && n.build == build && n.todos == todos })
+    let without = run.numbers.filter({ n => n.what == "$what.seen" && n.build == build && n.todos == todos })
+    // That one is missing is said elsewhere.
+    if with.len() != 1 || without.len() != 1 { return }
+    let (a, b): (view zonu.speed.Number, view zonu.speed.Number) = (with[0], without[0])
+    let right = a.values.len() == b.values.len() && a.launches == b.launches && a.failed == b.failed
+    if right { for i in 0..a.values.len() { if !near(a.values[i], plus(b.values[i], run.offset.mid)) { right = false } } }
+    if !right { found.push("$of: $what isn't $what.seen and the allowance of ${run.offset.mid} ms") }
+}
+
+/// One number: its samples have to come from the launches there were.
+fn of_number(mut found: Vec<str>, of: str, run: zonu.speed.Run, n: zonu.speed.Number, zero: bool) {
+    if !follows(n, zero) { found.push("$of: ${n.what} isn't complete") }
+    if n.unit != unit_of(n.what) { found.push("$of: ${n.what} is in ${n.unit}") }
+    let (kind, listener) = kind_of(n.what)
+    let plan = planned_for(kind, listener)
+    let failed = launched(run, kind, listener, n.build, n.todos).1
+    let timed = n.what.starts_with("launch.")
+    // Failed launches are among the timed ones with the penalty, and missing among the others. Of those with keys some may have been answered.
+    let worked = plan - std.num.min(failed, plan)
+    let least = if timed { plan } else { worked }
+    let most = if timed || n.what.starts_with("input.") { plan } else { worked }
+    if n.launches < least || n.launches > most { found.push("$of: ${n.what} comes from ${n.launches} launches and not $least") }
+    if n.failed != failed { found.push("$of: ${n.what} says that ${n.failed} launches failed, and not $failed") }
+    // One sample each, but for keys and pictures.
+    if !n.what.starts_with("input.") && n.what != "scroll.frame" && n.n != n.launches { found.push("$of: ${n.what} has ${n.n} samples from ${n.launches} launches") }
+    let penalties: u64 = 0
+    for x in n.values {
+        if x >= LIMIT { penalties += 1 }
+        if timed && x > LIMIT { found.push("$of: ${n.what} has a launch of $x ms, which is longer than allowed and no failure") }
+    }
+    if timed && penalties < failed { found.push("$of: ${n.what} leaves out launches that failed") }
+}
+
+/// Keys and clicks: every one that was planned, whatever became of it.
+fn of_keys(mut found: Vec<str>, of: str, run: zonu.speed.Run, build: str, todos: u64) {
+    let clocks = launched(run, "clock", true, build, todos)
+    for i in 0..INPUTS.len() + 2 {
+        let what = if i < INPUTS.len() { INPUTS[i].clone() } else if i == INPUTS.len() { "first" } else { "first-blind" }
+        let kind = if i < INPUTS.len() { "input" } else { what.clone() }
+        let plan = planned_for(kind, true) * sent(kind, what)
+        let all = run.answered.filter({ a => a.what == what && a.build == build && a.todos == todos })
+        if all.len() != 1 {
+            found.push("$of: the answers to $what are missing, or there twice")
+            continue
+        }
+        let a: view zonu.speed.Answered = all[0]
+        let (_, failed) = launched(run, kind, true, build, todos)
+        if a.planned != plan || a.asked + a.unseen != a.planned || a.missing > a.asked || a.shared > a.asked || a.unseen > failed * sent(kind, what) { found.push("$of: ${a.asked} of $what were sent, ${a.unseen} are unseen, and $plan were planned") }
+        if i >= INPUTS.len() { continue }
+        let n = a.asked - std.num.min(a.missing, a.asked)
+        for name in ["input.$what", "input.$what.work"] { for x in run.numbers { if x.what == name && x.build == build && x.todos == todos && x.n != n { found.push("$of: $name has ${x.n} samples for $n answers") } } }
+        let splits = run.splits.filter({ s => s.what == what && s.build == build && s.todos == todos })
+        if n == 0 || splits.len() != 1 || splits[0].n != std.num.max(n * 3 / 5, n * 2 / 5 + 1) - n * 2 / 5 { found.push("$of: where the time of $what goes isn't said for the fifth in the middle") }
+        // The eye may miss as many of them as of all numbered pictures.
+        let numbered = (clocks.0 - clocks.1) * sent("clock", what)
+        let changes = run.changes.filter({ c => c.what == what && c.build == build && c.todos == todos })
+        if changes.len() != 1 || changes[0].n > numbered || changes[0].n * 100 < numbered * (100 - MISSED) || changes[0].changed > changes[0].n { found.push("$of: whether the picture changed isn't known for $what") }
+    }
+}
+
+fn of_scrolls(mut found: Vec<str>, of: str, run: zonu.speed.Run, build: str, todos: u64) {
+    let (all, failed) = launched(run, "scroll", true, build, todos)
+    let scrolls = run.scrolls.filter({ s => s.build == build && s.todos == todos })
+    if scrolls.len() != 1 {
+        found.push("$of: the scrolls are missing, or there twice")
+        return
+    }
+    let s: view zonu.speed.Scroll = scrolls[0]
+    if s.scrolls != all - failed || !(s.step > 0.0) || s.stayed.len() == 0 || s.stayed.len() + s.scrolls * 2 > s.pictures + 1 || s.late > s.pictures { found.push("$of: ${s.scrolls} scrolls and not ${all - failed}, or their pictures are missing") }
+    for n in run.numbers { if n.what == "scroll.frame" && n.build == build && n.todos == todos && n.n + s.scrolls != s.pictures { found.push("$of: scroll.frame has ${n.n} samples for ${s.pictures} pictures of ${s.scrolls} scrolls") } }
+}

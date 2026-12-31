@@ -13,6 +13,7 @@ Run `blood guide` for syntax/laws, `blood guide std` for typed stdlib signatures
 - Run the app only with `ZONU_HOME` set to a scratch folder, and Zonu Nightly with `ZONU_NIGHTLY_HOME`. The real to-dos
   are in `~/Library/Application Support/Zonu`.
 - An older `zonu.json` must always open: new saved fields need a default.
+- Zonu's speed is a goal. Each release is measured with `./tools/speed.sh` (`docs/speed.md`). While that runs, build and test nothing on that Mac.
 
 ## How much to test
 

@@ -14,14 +14,11 @@ and speed tools, never by hand.
   rule for animations. It never stands next to a measured time.
 - Nothing about focus as health or getting more done. Quick Add gives you your sentence back, that's all.
 
-| | English | German |
-| --- | --- | --- |
-| Headline | Open in no time. | Im Nu offen. |
-| Strapline | A tiny, fast to-do list for the Mac. | |
-| Tagline | Small, fast, and yours. | Klein, schnell und deins. |
-
-The app speaks German since the version after 0.2.0; the site doesn't yet. The headline and the tagline stand on the site only, so their German
-waits here.
+| Where | Text |
+| --- | --- |
+| Headline | Open in no time. |
+| Strapline | A tiny, fast to-do list for the Mac. |
+| Tagline | Small, fast, and yours. |
 
 ### German
 
