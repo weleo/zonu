@@ -91,6 +91,11 @@ fn Entity.write(mut e: Entity, no: u32, move value: zonu.sync.Value, mut p: Pen)
 /// `is_blank` whether that is what a missing field stands for, and `make` gives the value.
 fn Entity.hold(mut e: Entity, no: u32, is_blank: bool, mut p: Pen, is: (zonu.sync.Value) -> bool, make: () -> zonu.sync.Value) {
     let i = e.slot(no)
+    if e.keeps.contains(no) && i < e.regs.len() && e.regs[i].no == no {
+        e.regs[i].base = if is(e.regs[i].value) { .None } else { .Some(make()) }
+        e.fresh = true
+        return
+    }
     // Another device may have completed the same one already. So these two are only written if they are more than empty.
     if e.anew && !(e.kind == TODO && (no == DONE_AT || no == NEXT)) {
         e.write(no, make(), mut p)
@@ -201,6 +206,10 @@ fn Entity.greet(mut e: Entity, turn: u64, mut p: Pen) {
     if e.shown { return }
     e.shown = true
     if e.is_alive() { return }
+    if e.keeps.contains(ALIVE) {
+        e.fresh = true
+        return
+    }
     if !e.regs.is_empty() {
         e.fresh = true
         e.stirred = e.kind == TODO
@@ -249,6 +258,14 @@ priv fn Replica.claim_new(mut r: Replica, kind: u8, wish: Option<zonu.sync.Id>) 
         let e = r.state.all[i]
         // Completed, reopened and completed again: the same id, but a new to-do.
         if i >= r.pair_limit && (e.local == 0 || !e.is_alive() || e.seen != r.turn) {
+            if e.back || kind == TODO && r.bring_back(i) {
+                r.state.all[i].spare(DONE_AT)
+                r.state.all[i].spare(NEXT)
+                return i
+            }
+            // Nothing is known of it, so there is nothing to write over. What stays empty isn't written: another device may
+            // have made the same one and put something there.
+            if r.state.all[i].regs.is_empty() { return i }
             r.state.all[i].anew = true
             r.state.all[i].spare(DONE_AT)
             r.state.all[i].spare(NEXT)
@@ -301,7 +318,8 @@ priv fn Replica.seat_todos(mut r: Replica, b: zonu.Book, mut p: Pen) -> (Vec<u64
             let wish: Option<zonu.sync.Id> = .None
             if was is .Some(w) {
                 let id = r.state.all[w].id.next()
-                let live = r.state.find(TODO, id) is .Some(i) && r.state.all[i].is_alive()
+                // One that lives but was never in the book here is the same one: it came back, or arrived, a moment ago.
+                let live = r.state.find(TODO, id) is .Some(i) && r.state.all[i].is_alive() && r.state.all[i].shown
                 if !live || r.state.all[w].link(NEXT) == .Some(id) { wish = .Some(id) }
             }
             seats[k] = r.seat(TODO, t.id, t.created, t.title, wish, mut p)?
@@ -405,6 +423,7 @@ pub fn Replica.observe(mut r: Replica, mut b: zonu.Book, now_ms: u64) -> bool ne
     r.arrange_todos(b, todos, mut p)
     r.miss(mut p)
     r.end_series(reopened, mut p)
+    for e in mut r.state.all { if e.back { e.back = false; e.keeps = [] } }
     r.pair_limit = 0
     if !p.used { return false }
     r.clock = p.stamp.hlc
@@ -454,6 +473,7 @@ priv fn Replica.compare(mut r: Replica, t: zonu.Todo, i: u64, from: Option<u64>,
         row.push(k)
     }
     r.arrange(row, mut p)
+    if r.state.all[i].back { r.came_back(i, mut p) }
     if !anew { return }
     r.fulfil(i, mut p)
     for n in 0..r.state.all[i].kids.len() {

@@ -1,0 +1,170 @@
+/// Ways to lose something that a review found, or that turned out to be like them.
+namespace zonu.sync
+
+/// Another device has changed Monday's successor. The worker knows, but the window still shows it untouched.
+fn after_untick(edit: (mut Device) -> (), paged: bool) -> Device needs { std.r#test.Asserts } fails { NoVault, std.sys.IoError, std.Malformed } {
+    provide { std.sys.MemFs, Pretend(4) } {
+        let s = Server {}
+        if paged { s.page = 1 }
+        let (x, y) = watered(mut s)?
+        edit(mut x)
+        x.done(mut s)?
+        if paged {
+            let _ = x.book.add(todo("another update"))
+            x.done(mut s)?
+        }
+        let d = mac_from(y.dir, NOW + 600_000)?
+        d.arrive(mut s)?
+        d.answered()
+        d.work()
+        if paged {
+            assert d.ask is .Some(_) && !d.worker.open && d.worker.engine.replica.cursor + 1 == s.head
+        } else { assert d.worker.open && d.news.len() > 0 }
+        assert tell(d.book) == tell(y.book)
+        d.book.toggle_done(y.book.todos[y.nth(0)].id, MONDAY, NOON)
+        assert d.book.todos.len() == 1
+        d.edited()
+        let all: Vec<Mac> = [move d]
+        settle_all(mut all, mut s)?
+        x.done(mut s)?
+        x.restart()?
+        x.done(mut s)?
+        let z = device("z", zonu.Book.new())?
+        z.done(mut s)?
+        assert z.series() == x.series() && tell(x.book) == tell(all[0].book)
+        move z
+    }
+}
+
+test "unticking before accepting a merge keeps the next note" {
+    let z = after_untick({ mut x => x.book.todos[x.nth(1)].note = "retain" }, false)?
+    assert z.series() == "0 once. 1 repeats retain. "
+}
+
+test "unticking before accepting a merge keeps the next completion and a single repeat" {
+    let z = after_untick({ mut x => x.tick(1) }, false)?
+    assert z.series() == "0 once. 1 done. 2 repeats. "
+}
+
+test "unticking before accepting a merge keeps the next comment" {
+    let z = after_untick({ mut x =>
+        let id = x.book.fresh_id()
+        x.book.todos[x.nth(1)].comments.push(zonu.Comment { id, text: "retain", at: NOON })
+    }, false)?
+    assert z.series() == "0 once. 1 repeats. "
+    assert z.book.todos[z.nth(1)].comments.any({ c => c.text == "retain" })
+}
+
+test "unticking between pages also keeps the next note" {
+    let z = after_untick({ mut x => x.book.todos[x.nth(1)].note = "retain" }, true)?
+    assert z.series() == "0 once. 1 repeats retain. "
+}
+
+test "joining keeps a hand-entered grocery with a familiar id" {
+    provide { std.sys.MemFs, Pretend(13) } {
+        let s = Server {}
+        let (a, _) = two(mut s, 1)?
+        let b = zonu.Book.new()
+        let list = b.add_list("Groceries")
+        for i in 0..7u64 { let _ = b.add(zonu.Todo { id: 0, list, title: "Item $i", created: 29_000_000 + i.to_i64() }) }
+        let bread = b.add(zonu.Todo { id: 0, list, title: "Bread", created: 29_000_100 })
+        assert list == 2 && bread == 10
+        let _ = b.add(zonu.Todo { id: 0, list, title: "Milk", created: 29_000_111 })
+        let d = device("d", move b)?
+        d.done(mut s)?
+        a.done(mut s)?
+        assert d.count("Milk") == 1 && a.count("Milk") == 1
+        assert d.count("Bread") == 1 && a.count("Bread") == 1
+    }
+}
+
+/// B's window lags behind what its worker knows (`late`), or B is offline.
+fn probe(edit: (mut Device) -> (), then: (mut Mac) -> (), known: bool, page: u64) -> str needs { std.r#test.Asserts } fails { NoVault, std.sys.IoError, std.Malformed } {
+    provide { std.sys.MemFs, Pretend(4) } {
+        let s = Server { page }
+        let (x, y) = watered(mut s)?
+        let d = mac_from(y.dir, NOW + 600_000)?
+        edit(mut x)
+        x.done(mut s)?
+        let _ = x.book.add(todo("filler"))
+        x.done(mut s)?
+        if known { d.arrive(mut s)?; d.answered(); d.work() } else { d.ask = .None; d.inbox.push(.Answered { answer: Answer {} }) }
+        then(mut d)
+        let all: Vec<Mac> = [move d]
+        settle_all(mut all, mut s)?
+        x.done(mut s)?
+        settle_all(mut all, mut s)?
+        x.done(mut s)?
+        assert tell(x.book) == tell(all[0].book)
+        let z = device("z", zonu.Book.new())?
+        z.done(mut s)?
+        assert z.series() == x.series()
+        let c = z.book.todos.fold(0u64, { n, t => n + t.comments.len() })
+        let st = z.book.todos.fold(0u64, { n, t => n + t.steps.filter({ e => e.title == "retain" }).len() })
+        "${z.series()} comments $c steps $st"
+    }
+}
+
+test "whatever somebody wrote in the next one stays, whether it is unticked or ticked off again right after" {
+    for page in [256u64, 1] { for known in [true, false] { for again in [false, true] {
+        let first = if again { "0 done." } else { "0 once." }
+        assert probe({ mut x => x.book.todos[x.nth(1)].note = "retain" }, { mut d => untick(mut d, again) }, known, page)? == "$first 1 repeats retain.  comments 0 steps 0"
+        assert probe({ mut x => x.tick(1) }, { mut d => untick(mut d, again) }, known, page)? == "$first 1 done. 2 repeats.  comments 0 steps 0"
+        assert probe({ mut x =>
+            let id = x.book.fresh_id()
+            x.book.todos[x.nth(1)].comments.push(zonu.Comment { id, text: "retain", at: NOON })
+        }, { mut d => untick(mut d, again) }, known, page)? == "$first 1 repeats.  comments 1 steps 0"
+        assert probe({ mut x => x.book.todos[x.nth(1)].steps[0].title = "retain" }, { mut d => untick(mut d, again) }, known, page)? == "$first 1 repeats.  comments 0 steps 1"
+    } } }
+}
+
+/// Neither knows what the other did a moment ago, and a window can be behind its own worker. With many clicks in a row, one
+/// series too many can be left, see "Repeating to-dos" in docs/sync.md. What somebody wrote is always there.
+test "whatever two windows do with one series, there is one left and no comment gets lost" (seed: u64) {
+    for n in 0..30u64 {
+        provide { std.sys.Host } { provide { std.sys.MemFs, Pretend(seed * 100 + n) } {
+            let l = Luck { state: seed * 100 + n }
+            let s = Server { page: 1 + l.to(4) }
+            let (x, y) = watered(mut s)?
+            let all: Vec<Mac> = [mac_from(x.dir, NOW + 600_000)?, mac_from(y.dir, NOW + 600_000)?]
+            let wrote: Vec<str> = []
+            let clicks = 2 + l.to(8)
+            let is_calm = clicks < 5
+            let told = ""
+            for k in 0..150u64 {
+                let i = l.to(2)
+                all[i].now += l.to(400)
+                let what = l.to(24)
+                if what > 1 || what == 0 && clicks == 0 { chance(mut all[i], mut s, mut l)?; continue }
+                let t = l.to(all[i].book.todos.len())
+                let day = all[i].book.todos[t].due ?? MONDAY
+                if what == 0 {
+                    clicks -= 1
+                    told.push(" $k: $i ticks ${day - MONDAY}\n")
+                    let id = all[i].book.todos[t].id
+                    all[i].book.toggle_done(id, day, NOON + k.to_i64())
+                } else {
+                    told.push(" $k: $i writes in ${day - MONDAY}\n")
+                    let id = all[i].book.fresh_id()
+                    all[i].book.todos[t].comments.push(zonu.Comment { id, text: "c$k", at: NOON })
+                    wrote.push("c$k")
+                }
+                all[i].edited()
+            }
+            for _ in 0..2u64 { settle_all(mut all, mut s)? }
+            let there: Vec<str> = []
+            for t in all[0].book.todos { for c in t.comments { there.push(c.text.clone()) } }
+            let lost = wrote.filter({ w => !there.contains(w) })
+            let open = all[0].book.todos.filter({ t => !t.is_done() && t.repeat is .Some(_) }).len()
+            if !lost.is_empty() || is_calm && open != 1 || tell(all[0].book) != tell(all[1].book) { std.sys.Stdio.eprintln("windows ${seed * 100 + n}, lost ${lost.len()}:\n$told\n${tell(all[0].book)}\n${tell(all[1].book)}") }
+            assert lost.is_empty() && (open == 1 || !is_calm) && tell(all[0].book) == tell(all[1].book)
+        } }
+    }
+}
+
+fn untick(mut d: Mac, again: bool) {
+    let id = d.book.todos[d.book.todos.find_index({ t => t.is_done() }) ?? 0].id
+    d.book.toggle_done(id, MONDAY, NOON)
+    d.edited()
+    if again { d.book.toggle_done(id, MONDAY, NOON + 1); d.edited() }
+}
