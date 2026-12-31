@@ -10,7 +10,9 @@ and 05 for undo, `view/settings.blood` for logging, 08's block in `core/words.bl
 German, and one nested message and short arm in `core/app.blood`. See the
 [shared-file rules](../things3.md#shared-files-and-how-to-stay-out-of-each-others-way).
 
-- 03 owns `Place` and membership. Use 04's row/header slots for history, disclosures and actions.
+- 03 owns `Place`. Extend its membership rules so pending finishes stay visible at home and enter
+  Logbook only once logged. Apply the same test to reveal, search, folded rows and sharing.
+  Use 04's row/header slots for history, disclosures and actions.
   Supply counts to 03/09 and checkbox states to 06/13. No edits to page, rows, sidebar or `core/pick.blood`.
   Use 24's light/dark values, append only in `view/look.blood`. Navigation is instant, motion at most 200 ms.
 - In `core/pop.blood` write the to-do menu first. Include Complete or Reopen, Cancel, Log Completed
@@ -59,8 +61,9 @@ and [release history](https://culturedcode.com/things/support/articles/1100684/)
   Undo and redo the batch together. The automatic daily pass is idempotent and creates no undo entry.
 - `Book.logged` is an optional inclusive local-minute cutoff. `.None` means no cutoff. Neither absence
   nor zero proves a legacy file. Never advance the cutoff on opening a manual book. Older files already
-  default to At Once. Keep previous finishes logged on mode changes. Switching to At Once flushes pending
-  items. On entering Daily apply its boundary. Never move the cutoff backwards on a clock change.
+  default to At Once. On leaving At Once cover all existing finishes with the cutoff. Switching to
+  At Once flushes pending items. On entering Daily apply its boundary. Never move the cutoff backwards
+  on a clock change.
 
 **Model prerequisite for exact manual logging.** Finish A at 23:59, log it, then finish B at 23:59.
 A stays logged and B stays pending, including after relaunch. #73's cutoff alone cannot express this.
@@ -70,7 +73,9 @@ for finishes at or before the cutoff, including after clock rollback. On a new f
 record the exception if needed. Clear it on logging or reopening. Daily clears only eligible exceptions.
 Preserve it through Trash and restore, remove on permanent erasure, and undo it with the cutoff.
 Cover ID repair, copies, backups, older books and sync mapping in that PR. Route every finish and log
-command through the same rule, including notifications and scripting. No new fields in this UI chunk.
+command through the same rule, including notifications and scripting. Coordinate with 19 on its
+log and restore commands and with sync on new fields. #82 already maps the cutoff and mode.
+No new fields in this UI chunk.
 
 ## Reading the Logbook
 

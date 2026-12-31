@@ -22,7 +22,7 @@ After 01–05, add `core/when.blood` and reuse `view/when.blood`, `core/draft.bl
 ## What shows up today
 
 [Lists](https://culturedcode.com/things/support/articles/4001304/) and
-[scheduling](https://culturedcode.com/things/support/articles/2803579/) cover L-03, L-04, L-22, L-23,
+[scheduling](https://culturedcode.com/things/support/articles/2803579/) cover L-03, L-04, L-23,
 T-06, T-07, T-43, T-44, T-45 and T-46. The exact carry-over presentation in L-22 is [unverified].
 
 Use the [saved fields](../../data-format.md#added-after-030) from #73. `Todo.when` and `List.when` are
@@ -42,14 +42,15 @@ since 1970. Never convert a date on load.
 
 **Inbox (L-21a, L-43a).** Share 03's exit rule with Move. Assigning a day, Someday or explicitly choosing
 Anytime files an Inbox item in the global loose list (`List.loose = .Some(.Yes)`, `folder = 0`).
-Reuse it or create it once. Clearing an already absent start is a no-op. A deadline alone leaves Inbox
-membership unchanged. Never hide an existing Inbox record just because it already carries a date.
+Use 03’s shared start and loose-list helpers, clearing any invalid heading. Treat an explicit Anytime
+choice separately from clearing an already absent start, which is a no-op. A deadline alone leaves
+Inbox membership unchanged. Repair an Inbox item with a saved start through 03’s same exit rule.
 While in Inbox, keep departed IDs once at the bottom under “Moved out of the Inbox”, editable and
 excluded from its counts. Remove on return, deletion or logging. Clear on navigation away.
 
 **Countdown (T-49).** Show days left by a flag, then Today, then days overdue. Use red on the due day
-and after it, never for a slipped start. Mute finished rows. Count open Inbox items due today or earlier
-in red alongside the total. Keep the Dock's Due option strictly overdue. Exact overdue wording and the
+and after it. Only a passed deadline is overdue. Mute finished rows. Count open Inbox items due today or
+earlier in red alongside the total. Keep the Dock's Due option strictly overdue. Exact overdue wording and the
 Inbox colour threshold in Things are [unverified]. See the [Mac notes](https://culturedcode.com/things/support/articles/1100684/).
 
 **New in Today (L-41, L-42).** On launch, wake and local day changes in `main.blood`, compare membership
@@ -57,6 +58,7 @@ before and after the change. `Book.seen_day` is the optional last day Today was 
 Today is shown, including across midnight while visible. Use a separate in-memory last processed day.
 On a cold start compare with the last view, skipping first-run backlog and entries created or manually
 scheduled into Today on or after their arrival day. For a missed interval use the first qualifying date.
+Record explicit acknowledgement in `Todo.changed` so the next launch can distinguish it from a new arrival.
 Set `Todo.fresh = .Some(.Yes)` once on automatic entry, including a new repeat arriving today.
 Show a dot only in Today. A later deadline on an already present row adds no dot. Acknowledging with
 ⌘T, setting a reminder, rescheduling, leaving Today or finishing clears the mark. Preserve acknowledgements
@@ -75,7 +77,7 @@ Commit one change for all targets through 05, with no undo entry for cancellatio
 | --- | --- | --- |
 | T-51, T-52, T-53, K-31 | ⌘S, calendar on hover or in card, When in menu | Focus typed input. Offer Today, This Evening, Someday, scrollable months, jump to today, Add Reminder and Clear. |
 | K-32, K-33 | ⌘T, ⌘E | Set today with evening off or on respectively. ⌘T also accepts several new arrivals. |
-| T-47, K-34, K-35 | ⌘R, Clear or hover ×, or ⌘O | Clear a start to Anytime, or choose Someday. Keep the deadline. |
+| T-47, K-34, K-35 | ⌘R for Anytime, Clear or hover × to remove a start, ⌘O for Someday | Keep the deadline. Clearing never sends an item back to Inbox. |
 | K-36, K-37, K-38, K-39 | ⌃] / ⌃[, add ⇧ for a week | Shift each start separately. Count forward from today if absent or stale. With only a deadline count back from it. No backward shift without a base. Stop at today, clear evening on a changed day. |
 | T-54, K-40 | ⇧⌘D, flag or Deadline in menu | Same calendar, today preselected for a new deadline. Dates and Clear only. Leave When and alarms alone. |
 | K-41, K-42, K-43, K-44 | ⌃. / ⌃, add ⇧ for a week | Shift each deadline from its actual day. Forward without one starts from the later of today and the start. Backward stops at today and skips absent or already due dates. |
@@ -105,8 +107,14 @@ until 12 supports start-based repeats. Keep existing repeat capture working.
 [Typed dates](https://culturedcode.com/things/support/articles/9780167/) work for new and existing items
 (T-65). Reuse the English and German reader. A picker accepts partial words and offers alternatives.
 In titles keep `zonu.quick.parse` conservative. Highlight complete phrases in purple, leave ambiguous prose
-alone and protect 11's hashtag spans. In new titles use When for an ordinary date, Deadline for an explicit
-“deadline” or “Frist”. Respect explicit picker values and preserve literal titles and dates in Zonu exports.
+alone and protect 11's hashtag spans. Respect explicit picker values and preserve literal titles and dates
+in Zonu exports.
+
+**Open choice for title dates.** Main and the 03 draft (#84) read an ordinary date in a title as a
+deadline. The proposed change is to use When for “Call Mum tomorrow” and Deadline for an explicit
+“deadline” or “Frist”. Decisions 1 and 7 leave that default open. Keep the existing mapping until settled.
+Attach a new typed reminder to a start day, keeping an explicit deadline independent. Apply the same
+choice to the add bar, Quick Add and ordinary pasted titles.
 
 | Rows | Picker examples and interpretation |
 | --- | --- |

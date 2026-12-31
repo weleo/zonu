@@ -93,7 +93,7 @@ filtering. Keep the existing step ID and extra fields. Allocate fresh IDs for ad
 | Parsed items | Edit |
 | --- | --- |
 | Zero | Leave content, selection and undo history untouched. |
-| One | Replace the selection once with `prefix + text + suffix` as the resulting step. Pasting `x` followed by a newline into `a❘b` yields `axb`. |
+| One | The row becomes `prefix + text + suffix`. Pasting `x` followed by a newline into `a❘b` yields `axb`. |
 | Two or more | Keep `prefix + first` in the original row, insert the middle rows in order, then `last + suffix` exactly once. Put the caret before the suffix. |
 
 Preserve `done` and optional `canceled` on partial edits. Only apply an explicit checkbox state to

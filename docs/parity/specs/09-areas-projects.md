@@ -11,8 +11,8 @@ Use one nested message and short arm in `core/app.blood` and 09’s English/Germ
 Keep geometry in the view and use 24’s light/dark values. Append only in `view/look.blood`.
 Navigation is instant and motion lasts at most 200 ms.
 
-- Only 03 adds places. Use its area, project and All Projects destinations, with a filter for Later
-  Projects if needed. Supply 04’s header and project rows by stable ID. Coordinate the header slot
+- Only 03 adds places. Use its area, project, All Projects and Later Projects destinations.
+  Supply 04’s header and project rows by stable ID. Coordinate the header slot
   with 11. If the row is still a caption, get a selectable row from 04 or 06 before wiring controls.
   Leave `view/page.blood`, `view/rows.blood` and `core/pick.blood` to their [owners](../things3.md#shared-files-and-how-to-stay-out-of-each-others-way).
 - Take `view/sidebar.blood` after 03 and before 17. Land `core/pop.blood` **after 08 merges**.
@@ -30,8 +30,8 @@ Navigation is instant and motion lasts at most 200 ms.
   to-dos under Later Items. Keep an empty area usable with New Project and New To-Do.
 - **P-56.** Use the [saved model](../../data-format.md#added-after-030). A project is a `List` other
   than Inbox with `loose = .None`. A list marked `.Some(.Yes)` holds direct to-dos of its `folder`
-  or, for `folder = 0`, those outside any area or project. Reuse one per destination, creating lazily
-  with `Book.fresh_id`. Include records from all existing loose lists without merging or losing them.
+  or, for `folder = 0`, those outside any area or project. Reuse 03’s loose-list lookup, creation
+  and repair. Its draft (#84) provides `Book.loose_list`. Never create a second one for a destination.
   Hide these containers in sidebar and pickers only. Keep `Book.order` for top-level areas/projects,
   `Book.inside` order within areas and the full ordering used by `Book.settle`. Filtering never moves data.
 - **P-60, P-10, P-07.** File and the sidebar footer offer New Project and New Area. The area toolbar
@@ -131,7 +131,8 @@ Use [Move](https://culturedcode.com/things/support/articles/9651894/),
 - **P-26.** [Convert to Project](https://culturedcode.com/things/support/articles/8491676/) takes one
   open, non-repeating to-do. Guard predecessor, successor and template links. Create a project in the
   same area with the title as name, note, direct tags, `when`, `due`, reminder and original creation
-  minute. Translate the boolean `reminded` into an optional mark. Make each step a to-do in order with
+  minute in `List.created`. Set `List.changed` to the conversion minute. Translate the boolean
+  `reminded` into an optional mark. Make each step a to-do in order with
   its own fresh ID, honoring done/canceled and preserving extra fields as `?step` like `Book.step_out`.
   A project cannot store a star, files or comments. If those or unknown fields would be lost, explain
   and leave the original intact. Replace the source only after validation. Open the resulting page.
