@@ -302,7 +302,7 @@ By hand: **Erledigt klingt gut.** · Drück sie, oder klick! · Tipp mal drauf!
 > ☐ Sonnenuntergang anschauen
 
 With the sound off, the first one reads "Hak das hier ab". All done: "Alles erledigt!". Pictures: "Bild wechseln", with See bei Nacht,
-Alpenmorgen, Föhrennebel, Dünen.
+Alpenmorgen, Föhrennebel, Dünen, Leinen, Graphit, Abendrot.
 
 ### Features
 
@@ -331,6 +331,12 @@ Alpenmorgen, Föhrennebel, Dünen.
 
 ⌘ N Neues To-do · ⌘ L Neue Liste · ⌘ F Suchen · ⌘ D Abhaken
 
+> ## Wähle dein Dock-Symbol
+>
+> Erscheint im Dock, solange Zonu läuft.
+
+See bei Nacht (Standard) · Alpenglühen · Segel · Papier · Graphit
+
 "Weiter im Text" is what one says after an interruption, and here it is meant word for word. The day stands at the end in every example, because 0.2.0 reads
 it only there. In the list to try are Paket abholen and Tisch für sechs reservieren ★.
 
@@ -355,7 +361,7 @@ it only there. In the list to try are Paket abholen and Tisch für sechs reservi
 >
 > **Lass es laufen.** Erinnerungen und Schnelleingabe gehen nur, solange Zonu läuft. Das Fenster darfst du schliessen, aber mit ⌘ Q ist auch für sie Schluss.
 >
-> **Neues holst du selbst.** Zonu sucht nicht nach neuen Versionen. Gibt es eine, steht sie bei den [Änderungen].
+> **So bleibst du aktuell.** Ob es eine neue Version gibt, siehst du bei den [Änderungen]. Laden kannst du sie dann hier.
 >
 > **Vorerst auf Englisch.** Menüs und Knöpfe der App sind im Moment noch auf Englisch. «Heute» heisst dort «Today» und die Schnelleingabe
 > «Quick Add». Datum und Zeit versteht Zonu aber auch auf Deutsch.
@@ -385,13 +391,17 @@ The last one goes by itself with the first version whose notes say that Zonu spe
 >
 > Jede Änderung, die du bemerken würdest, die neuste zuoberst. Die einzelnen Einträge stehen auf Englisch.
 >
-> Zonu sucht nicht selbst nach neuen Versionen. Willst du davon erfahren, nimm den [englischen Feed](/changelog.xml) in deinen Feedreader auf.
+> [RSS](/changelog.xml)
+>
+> Nimm diesen Link in deinen Feedreader auf, und du erfährst, was neu ist. Auch dort auf Englisch.
+
+The accessible name of the RSS link is «RSS-Feed für neue Versionen, auf Englisch», here and in the footer.
 
 At the foot of every page:
 
 > **zo.nu** · Klein, schnell und deins.
 >
-> Von [Leonard Weise](https://www.leowe.com) · Geschrieben in [Blood](https://blood-lang.org) · [Versionen] · [Änderungen]
+> Von [Leonard Weise](https://www.leowe.com) · Geschrieben in [Blood](https://blood-lang.org) · [Versionen] · [Änderungen] · [RSS](/changelog.xml)
 >
 > [Quellcode](https://github.com/weleo/zonu), unter der MIT-Lizenz · [Fehler melden](https://github.com/weleo/zonu/issues/new?template=bug.yml) · [Idee vorschlagen](https://github.com/weleo/zonu/issues/new?template=idea.yml)
 

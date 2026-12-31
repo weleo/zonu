@@ -54,11 +54,12 @@ window.deutsch = (() => {
           if (m[4]) f.day = { days: coming(m[4]), named: true }
           if (!m[2]) f.part = TEILE[m[5] || m[6]]
         } else if (!f.day && (m = VORAUS.exec(rest))) {
-          if (m[1]) f.day = { days: next(m[1]), named: true }
+          if (f.nextWeek = !!m[1]) f.day = { days: next(m[1]), named: true }
           else f.day = { days: m[2] ? (zahlen(m[2]) || 1) * (m[3] === 'tag' ? 1 : 7) : 7 }
         } else if (!f.day && (m = TAG.exec(rest))) {
           // On a Tuesday, "diesen Dienstag" is today.
           f.day = m[6] ? { days: m[5] ? next(m[6]) : m[4] ? coming(m[6]) % 7 : coming(m[6]), named: true } : { days: m[1] ? 0 : m[2] ? 1 : 2 }
+          f.nextWeek = !!m[5]
           if (m[7]) f.part = TEILE[m[7]]
         } else if (!f.part && (m = (f.day && TEIL.exec(rest)) || (f.time && TEILS.exec(rest)))) {
           f.part = TEILE[m[1]]

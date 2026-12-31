@@ -10,6 +10,7 @@ Every page is there twice, as plain HTML. People choose by the link at the top. 
 | what `tools/pages.blood` writes: `s.lang.say("…", "…")` | the second of the two |
 | the list and Quick Add to try: `site/zonu.js`, `site/quick.js` | their words and dates: `site/deutsch.js`, which only `/de/` loads. `tools/dates.mjs` compares both readers with the app's own tests |
 | `site/fonts/caveat.woff2`, `site/img/preview.jpg` | `caveat-de.woff2`, `preview-de.jpg`, from `art/letters.sh` and `art/pictures.sh` |
+| `site/img/detail*.webp`, `week*.webp` | `detail-de*.webp`, `week-de*.webp`, the window in German, from `art/pictures.sh` |
 | `site/manifest.webmanifest` | `manifest-de.webmanifest`, so that a kept page starts at `/de/` |
 
 There is one page for addresses that don't exist, because Vercel can only show one. It says so in both languages.
@@ -39,7 +40,6 @@ New titles and descriptions also go into `DECIDED` in `tools/seo.blood`.
 
 - **The notes of each version**, and the feed. The frame of both pages is German, and says so before the notes begin. Each release would otherwise wait for
   a translation, and `CHANGELOG.md`, `releases.json` and the feed would need a second language that has to agree. In the HTML the notes have `lang="en"`.
-- **The pictures of the window**, because the app looks like that. Their `alt` says so.
 - **The app itself**, up to 0.2.0. `/de/` has the note "Vorerst auf Englisch" for that, and `/de/releases/` a line.
 
 ## Once the app speaks German
@@ -48,8 +48,5 @@ The two notes go by themselves. The website says that the app is in English unti
 notes, and then "Deutsch und Englisch" beside the download. If that version is withdrawn, the notes are back. A test makes sure that `CHANGELOG.md` has
 those words as soon as the app has `core/words.blood`.
 
-By hand:
-
-1. Draw the window in German, use those pictures on `/de/` and take "hier auf Englisch" out of their `alt`.
-2. If a word of the app changes, change it here too. Eingang, Heute, Woche, Schnelleingabe, Schritt, Stern and the names of the pictures are the same
-   as in `core/words.blood`.
+If a word of the app changes, change it here too, and draw the pictures again. Eingang, Heute, Woche, Schnelleingabe, Schritt, Stern and the names of the
+wallpapers and Dock icons are the same as in `core/words.blood`.
