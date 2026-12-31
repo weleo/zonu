@@ -1,6 +1,7 @@
 import { hash } from '../js/crypto.mjs'
-import { createHash } from 'node:crypto'
-import { MAX, utf8, id } from '../js/wire.mjs'
+import { local } from './local.mjs'
+import { events, localEvents } from './events.mjs'
+import { MAX } from '../js/wire.mjs'
 import * as api from '../js/api.mjs'
 import { MemoryStore } from './store.mjs'
 
@@ -15,11 +16,6 @@ const empty = () => new Response(null, { status: 204 })
 const binary = bytes => new Response(bytes, {
   headers: { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' }
 })
-const fresh = () => ({ epoch:'0'.repeat(32), head: 0n, floor: 0n, ids: new Map(), log: [], used: 0 })
-const size = record => record.blob.length + 16
-const same = (a, b) => a.id === b.id && a.blob.length === b.blob.length &&
-  a.blob.every((x, i) => x === b.blob[i])
-
 function limiter([capacity, perSecond], now) {
   const buckets = new Map()
   return key => {
@@ -71,232 +67,102 @@ function cursor(url) {
   return BigInt(s)
 }
 
-function sync(book, since, pushed, limits, save) {
-  if (since > book.head) fail(409)
-  if (since < book.floor) return binary(api.response({
-    epoch:book.epoch, head: book.head, floor: book.floor, acks: [], records: [], more: false,
-    snapshot: { id: book.snapshot.id, count: book.snapshot.chunks.size }
-  }))
-
-  const next = pushed.length ? { ...book, ids: new Map(book.ids), log: book.log.slice() } : book
-  if (pushed.length && next.epoch === '0'.repeat(32)) next.epoch = id()
-  const skip = new Set()
-  const acks = []
-  for (const record of pushed) {
-    const digest = createHash('sha256').update(record.blob).digest('hex')
-    const receipt = next.ids.get(record.id)
-    let seq = receipt?.seq
-    if (!seq) {
-      seq = ++next.head
-      next.used += size(record) + 40
-      if (next.used > limits.quota) fail(507)
-      next.ids.set(record.id, {seq,digest})
-      next.log.push({ ...record, seq })
-    } else if (receipt.digest !== digest) {
-      fail(422)
-    }
-    skip.add(seq)
-    acks.push(seq)
+function operation(url, method, data, limits) {
+  const path = url.pathname
+  if (method === 'DELETE' && path === '/v1/book' && !data.length) return { type: 'delete' }
+  if (method === 'GET' && path === '/v1/events') return { type: 'events', since: cursor(url) }
+  if (method === 'POST' && path === '/v1/sync') {
+    const records = api.parsePush(data)
+    if (records.length > limits.records) fail(413)
+    return { type: 'sync', since: cursor(url), records: records.map(rec => envelope(rec, limits)) }
   }
-
-  const page = api.page(next.log, Number(since - next.floor), skip, acks.length, limits.records)
-  const snapshot = next.snapshot && { id: next.snapshot.id, count: next.snapshot.chunks.size }
-  const result = binary(api.response({ epoch: next.epoch, head: next.head, floor: next.floor,
-    acks, snapshot, ...page }))
-  if (next.head !== book.head) save(next)
-  return result
+  const match = path.match(/^\/v1\/snapshots\/([0-9a-f]{32})\/(commit|0|[1-9]\d{0,3})$/)
+  if (!match) fail(404)
+  const [, id, part] = match
+  if (method === 'POST' && part === 'commit') return { type: 'commit', id, ...api.parseCommit(data) }
+  const index = Number(part)
+  if (method === 'PUT' && part !== 'commit') {
+    if (id === api.NONE || index >= api.MAX_CHUNKS) fail(400)
+    return { type: 'stage', id, index, record: envelope(api.parseUpload(data), limits) }
+  }
+  if (method === 'GET' && part !== 'commit') return { type: 'get', id, index }
+  fail(404)
 }
 
-// Expire on first access, before admitting requests or charging quota. One
-// deadline per compacted prefix avoids storing a timestamp with every receipt.
-function expire(book, now) {
-  let next = book
-  const pending = book.pending
-  if (pending && [...pending.values()].some(x => x.expires <= now)) {
-    next = { ...book, pending: new Map([...pending].filter(([, x]) => x.expires > now)) }
-  }
-  if (book.receipts?.[0]?.expires <= now) {
-    let end = 1
-    while (book.receipts[end]?.expires <= now) end++
-    const through = book.receipts[end - 1].through
-    const ids = new Map([...book.ids].filter(([, receipt]) => receipt.seq > through))
-    next = { ...next, ids, used: book.used - (book.ids.size - ids.size) * 56,
-      receipts: book.receipts.slice(end) }
-  }
-  return next
-}
-
-function stage(book, id, index, record, limits, save, now) {
-  if (id === api.NONE || index >= api.MAX_CHUNKS) fail(400)
-  if (book.snapshot?.id === id) {
-    const old = book.snapshot.chunks.get(index)
-    if (old && same(old, record)) return empty()
-    fail(409)
-  }
-  const pending = new Map(book.pending)
-  const upload = pending.get(id)
-  if (!upload && index !== 0) fail(409)
-  const chunks = new Map(upload?.chunks)
-  if (chunks.has(index)) {
-    if (!same(chunks.get(index), record)) fail(409)
-    return empty()
-  }
-  if ((upload?.used ?? 0) + size(record) > limits.quota) fail(413)
-  let total = size(record)
-  for (const item of pending.values()) total += item.used
-  if (total > limits.quota) fail(507)
-  chunks.set(index, record)
-  pending.set(id, { chunks, expires: upload?.expires ?? now + limits.stagingMs,
-    used: (upload?.used ?? 0) + size(record) })
-  save({ ...book, pending })
-  return empty()
-}
-
-function publish(book, id, { covers, count, epoch, previous }, limits, save, now) {
-  const current = book.snapshot
-  if (epoch === book.epoch && current?.id === id && current.previous === previous &&
-      covers === book.floor && current.chunks.size === count) return empty()
-  const pending = new Map(book.pending)
-  const upload = pending.get(id)
-  pending.delete(id)
-  if (book.epoch !== epoch || (current?.id ?? api.NONE) !== previous) {
-    if (upload) save({ ...book, pending })
-    fail(412)
-  }
-  if (!upload || covers < book.floor || covers > book.head || upload.chunks.size !== count) fail(409)
-  for (let n = 0; n < count; n++) if (!upload.chunks.has(n)) fail(409)
-  if (upload.used > limits.quota) fail(413)
-  let used = book.used + upload.used
-  if (book.snapshot) for (const rec of book.snapshot.chunks.values()) used -= size(rec)
-  const drop = Number(covers - book.floor)
-  for (let n = 0; n < drop; n++) used -= book.log[n].blob.length
-  if (used > limits.quota) fail(507)
-  const receipts = [...(book.receipts ?? [])]
-  if (drop) receipts.push({ through: covers, expires: now + limits.receiptMs })
-  save({ ...book, used, receipts, log: book.log.slice(drop), floor: covers,
-    snapshot: { id, previous, chunks: upload.chunks }, pending })
-  return empty()
-}
-
-function events(listeners, book, since, readHead, signal, heartbeat) {
-  let stop
-  const stream = new ReadableStream({
-    start(controller) {
-      let sent = since
-      let latest = since
-      let queued = false
-      const send = () => {
-        queued = false
-        if (latest > sent && controller.desiredSize > 0) {
-          sent = latest
-          controller.enqueue(utf8('data: ' + sent + '\n\n'))
-        }
-      }
-      const timer = setInterval(() => {
-        if (controller.desiredSize > 0) controller.enqueue(utf8(': ping\n\n'))
-      }, heartbeat)
-      const subscribers = listeners.get(book) ?? new Set()
-      listeners.set(book, subscribers)
-      stop = () => {
-        clearInterval(timer)
-        subscribers.delete(notify)
-        if (!subscribers.size) listeners.delete(book)
-        signal.removeEventListener('abort', close)
-      }
-      function close() { stop(); controller.close() }
-      function notify(seq) {
-        if (seq === null) return close()
-        latest = seq
-        if (!queued) queueMicrotask(send)
-        queued = true
-      }
-      subscribers.add(notify)
-      try {
-        latest = readHead()
-        if (since > latest) fail(409)
-      } catch (err) {
-        stop()
-        throw err
-      }
-      signal.addEventListener('abort', close, { once: true })
-      if (signal.aborted) close()
-      else send()
-      this.send = send
-    },
-    pull() { this.send() },
-    cancel() { stop() }
-  })
-  return new Response(stream, { headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' } })
-}
-
-export function handler({ store = new MemoryStore(), now = Date.now, ...options } = {}) {
+export function handler({ store = new MemoryStore(), now = Date.now, redis, ...options } = {}) {
   const limits = { ...defaults, ...options }
+  const transactions = store.execute ? store : local(store, now)
+  const bus = redis ?? localEvents()
   const byIP = limiter(limits.ip, now)
   const byBook = limiter(limits.book, now)
-  const listeners = new Map()
+
+  async function limit(keys) {
+    const wait = await redis.limit(keys)
+    if (wait) fail(429, { 'Retry-After': String(wait) })
+  }
 
   return async function handle(request, ip = '127.0.0.1') {
-    const res = await dispatch(request, ip)
+    let res
+    try {
+      res = await dispatch(request, ip)
+    } catch (err) {
+      if (err instanceof Response) res = err
+      else if (redis) res = new Response(null, { status: 503 })
+      else throw err
+    }
     res.headers.set('Date', new Date(now()).toUTCString())
     res.headers.set('Cache-Control', 'no-store')
     return res
   }
 
   async function dispatch(request, ip) {
-    try {
+    const auth = request.headers.get('authorization')?.match(/^Bearer ([\w-]{43})$/)
+    const token = auth && Uint8Array.fromBase64(auth[1], { alphabet: 'base64url' })
+    const valid = token && token.toBase64({ alphabet: 'base64url', omitPadding: true }) === auth[1]
+    const name = valid && await hash(token)
+    const url = new URL(request.url)
+    const { method } = request
+    if (redis) {
+      const keys = [['ip:' + ip, ...limits.ip]]
+      if (name) keys.push(['book:' + name, ...limits.book])
+      if (name && method === 'DELETE') keys.push(['delete:' + ip, ...limits.deletes])
+      await limit(keys)
+    } else {
       byIP(ip)
-      const auth = request.headers.get('authorization')?.match(/^Bearer ([\w-]{43})$/)
-      if (!auth) fail(401)
-      const token = Uint8Array.fromBase64(auth[1], { alphabet: 'base64url' })
-      if (token.toBase64({ alphabet: 'base64url', omitPadding: true }) !== auth[1]) fail(401)
-      const name = await hash(token)
-      byBook(name)
-      const url = new URL(request.url)
-      const path = url.pathname
-      const method = request.method
-      const data = await body(request, limits.bytes)
-
-      // No await between reading the current head and committing the result.
-      const notify = head => listeners.get(name)?.forEach(send => send(head))
-      const load = () => {
-        const stored = store.load(name) ?? fresh()
-        if (stored.deleted) fail(410)
-        const book = expire(stored, now())
-        if (book !== stored) store.save(name, book)
-        return book
-      }
-      if (method === 'GET' && path === '/v1/events')
-        return events(listeners, name, cursor(url), () => load().head, request.signal, limits.heartbeat)
-      const book = load()
-      if (method === 'DELETE' && path === '/v1/book') {
-        store.save(name, { deleted: true })
-        notify(null)
-        return empty()
-      }
-      const save = next => {
-        if (next.epoch === '0'.repeat(32)) next.epoch = id()
-        store.save(name, next)
-        if (next.head > book.head) notify(next.head)
-      }
-      if (method === 'POST' && path === '/v1/sync') {
-        const records = api.parsePush(data)
-        if (records.length > limits.records) fail(413)
-        return sync(book, cursor(url), records.map(rec => envelope(rec, limits)), limits, save)
-      }
-      const match = path.match(/^\/v1\/snapshots\/([0-9a-f]{32})\/(commit|0|[1-9]\d{0,3})$/)
-      if (!match) fail(404)
-      const [, snapshotId, part] = match
-      if (method === 'POST' && part === 'commit') return publish(book, snapshotId, api.parseCommit(data), limits, save, now())
-      const index = Number(part)
-      if (method === 'PUT' && part !== 'commit')
-        return stage(book, snapshotId, index, envelope(api.parseUpload(data), limits), limits, save, now())
-      if (method === 'GET' && book.snapshot?.id === snapshotId && book.snapshot.chunks.has(index))
-        return binary(api.upload(book.snapshot.chunks.get(index)))
-      fail(404)
+      if (name) byBook(name)
+    }
+    if (!name) fail(401)
+    const data = await body(request, limits.bytes)
+    let op
+    try {
+      op = operation(url, method, data, limits)
     } catch (err) {
-      if (err instanceof Response) return err
-      if (err instanceof RangeError) return new Response(null, { status: 400 })
+      if (err instanceof RangeError) fail(400)
       throw err
     }
+
+    async function execute(action) {
+      let result = await transactions.execute(name, action, limits, !redis)
+      // Only an absent book can ask for admission. Recheck under lock when
+      // retrying, including a possible deletion between the two calls.
+      if (result.status === 428) {
+        if (limits.closed) fail(503)
+        await limit([['new:' + ip, ...limits.creates]])
+        result = await transactions.execute(name, action, limits, true)
+      }
+      if (result.status >= 400) fail(result.status)
+      return result
+    }
+    if (op.type === 'events') {
+      return events(bus, name, ip, op.since, () => execute({ type: 'head' }), request.signal, limits)
+    }
+    const result = await execute(op)
+    if (result.changed || op.type === 'delete') {
+      // A lost hint cannot undo a durable acknowledgement.
+      try { await bus.publish(name, result.head ?? null) } catch {}
+    }
+    if (op.type === 'sync') return binary(api.response(result))
+    if (op.type === 'get') return binary(api.upload(result.record))
+    return empty()
   }
 }
