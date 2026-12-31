@@ -14,16 +14,14 @@ rm -f "$out"/*.dmg
 ./releases/fetch.sh "$out"
 cp releases/releases.json "$out/releases.json"
 
-IFS=$'\t' read -r version bytes sum < <(jq -r '.latest.stable as $v | .releases[] | select(.version == $v) | [.version, .sizeBytes, .sha256] | @tsv' releases/releases.json) ||
+IFS=$'\t' read -r version sum < <(jq -r '.latest.stable as $v | .releases[] | select(.version == $v) | [.version, .sha256] | @tsv' releases/releases.json) ||
   { echo "There is no stable version in releases/releases.json to make the website for." >&2; exit 1; }
-size=$(blood run zonu.size.main -- "$bytes")
+# Fill the release pages and get the size from the same release list they use.
+size=$(blood run zonu.pages.main -- "$out" --size)
 SAYS="Version $version · $size" perl -0pi -e 's{Version \d[^ ]* · [\d.]+ MB}{$ENV{SAYS}} or die "no place for the version\n"' "$out/index.html"
 SUM=$sum perl -0pi -e 's{<!-- checksum:.*?-->}{<details class="sum"><summary>Check the download</summary>
           <p>Run <kbd>shasum -a 256 ~/Downloads/Zonu.dmg</kbd> in Terminal. You should see:</p>
           <code>$ENV{SUM}</code></details>}s or die "no place for the checksum\n"' "$out/index.html"
-
-# The release page, the changelog and its feed, from CHANGELOG.md and releases/releases.json.
-blood run zonu.pages.main -- "$out"
 
 # What a file names is stamped before the file itself: pictures and fonts, then the style and scripts, then the pages.
 cd "$out"
@@ -38,10 +36,8 @@ stamp *.css *.js
 stamp *.html */index.html
 cd - > /dev/null
 
-# What search engines may find is what is there now, under the addresses it has now.
-blood run zonu.sitemap.main -- "$out"
-
+# Make the sitemap with the finished addresses, then check the files on disk.
 # Downloads, checksums and links as people will get them, and what search engines and link previews read. Anything wrong
 # stops the publication: tools/final.blood, tools/seo.blood.
-blood run zonu.final.main -- "$out"
+blood run zonu.final.main -- "$out" --sitemap
 echo "$out: Zonu $version, $size, SHA-256 $sum"
