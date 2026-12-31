@@ -4,9 +4,8 @@ This is the design of sync between devices, stage 1. **No released Zonu syncs.**
 off, nothing runs on a server, and what the README says about privacy stays true until stage 2.
 
 The exact bytes are in `sync/vectors/README.md`, with test vectors beside it. Where this page and that one differ, that one is
-right. This page follows its revision 5 (commit `15700a5`), the last one for stage 1. Things that aren't settled are marked **To
-be confirmed** and collected [at the end](#to-be-confirmed). What the design doesn't solve yet is in [Open
-points](#open-points).
+right. This page follows revision 6. Things that aren't settled are marked **To be confirmed** and collected
+[at the end](#to-be-confirmed). What the design doesn't solve yet is in [Open points](#open-points).
 
 ## What it is
 
@@ -33,28 +32,33 @@ paths travel.
 
 ## The Sync ID
 
-16 random bytes, 128 bits, from the system's generator. Written as **40 digits in ten groups of four**:
+The sync number is 16 random bytes, 128 bits, from the system's generator. Zonu shows it as **28 characters in
+seven groups of four**. This example is for tests only.
 
-- The 16 bytes are read as one big number and written with exactly 39 digits, with zeros in front if needed.
-- The 40th is a check digit after Damm. It catches every single wrong digit and every swap of two neighbours. Of other
-  mistakes, about one in ten gets through.
-- Spaces and hyphens don't matter when it is typed. A wrong length, a wrong check digit or a number of 2^128 and more is refused.
+    CAM1 KVDC 8YQW 5VNM BB3W 94W7 KMJ4
 
-### Why this long, and why digits
+The alphabet is `0123456789ABCDEFGHJKMNPQRSTVWXYZ`. When typing, upper and lower case are alike. I and L count as 1,
+O as 0. ASCII spaces, hyphens, tabs and line breaks (CR and LF) can go anywhere. Zonu points out the first
+character it can't read, including U. Then it checks the length and finally the number itself.
 
-The number isn't only a login, it is also the source of the key. A service that merely checks an account number can slow
-guessing down. Someone who holds a copy of our database can guess on their own machines, as fast as those run. So the number
-has to withstand that:
+The 16 bytes make one unsigned number S, most significant byte first. Append 12 bits, the smallest value that makes
+4096 × S plus that value leave remainder 1 on division by 4093. Write the result five bits at a time, highest first,
+keeping leading zeros. When reading, check the remainder and refuse the number if the last 12 bits have a value
+of 4093 or more. Otherwise the same secret could have two spellings. Only the original 16 bytes go into the keys.
 
-| Form | Strength | Verdict |
-| --- | --- | --- |
-| 16 digits, as Mullvad uses | 53 bits | Right for a login. As a key it falls in about 58 days, on average, to one machine that tries an assumed 10^9 per second |
-| **40 digits** (39 and a check digit) | 128 bits | Chosen |
-| Crockford base32, 26 characters and 2 to check | 128 bits | The alternative: shorter by 12, but needs a full keyboard |
+After the letters are read as above, this catches every single wrong character and every swap of two different
+characters, however far apart. Changing one place changes the number by 1 to 31 times a power of 32. None of
+those differences is divisible by the prime 4093. A swap over k places adds a factor of 32^k − 1. The first
+positive k for which 32^k leaves remainder 1 is 4092, far beyond the 28 places here. Of other mistakes roughly
+one in 4093 gets through.
 
-Digits win because they can be typed on the phone's number pad, read out in any language and never look like a letter. Most
-people will scan a code and never type it. This is one function on each side, so it can still change before stage 2 shows a
-number to anyone, and not after.
+### Why this long, and why base32
+
+The number is also the source of the key. Someone with a copy of the database can try guesses on their own machines.
+No limit on the server can slow that down. So we keep all 128 random bits.
+
+Crockford-style base32 makes the number 12 characters shorter than the decimal form. It leaves out letters easily
+mistaken for digits, and case doesn't matter. The price is needing the full keyboard on a phone. A number pad won't do.
 
 ### Losing it
 
@@ -76,20 +80,37 @@ the Sync ID, and from `B` nobody gets to `T`.
 
 ### On the device
 
-The Sync ID goes into the Keychain, not synchronised with iCloud and only for this device. It is never in `zonu.json`, in the
-sync file, in Zonu's own backups or in a log. What that is worth:
+The Keychain keeps the 16 bytes. They never go into `zonu.json`, the sync file, Zonu's backups or a log.
+The sync file knows the book by the hash of the token. It holds neither the token nor the encryption key.
+The to-dos themselves are readable in these files. A number somebody saves or prints is readable too.
 
-- **On the Mac the app has to ask for the right keychain.** Only the *data protection* keychain knows "this device only". An app
-  has to [select it explicitly and be signed with an access
-  group](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains). Otherwise the item lands in the old
-  file-based keychain, where an update can look like a different app and make macOS ask. **Sync should therefore ship only in
-  builds with a Developer ID**, as automatic updates do.
-- **Separate folders don't separate Keychain items.** Zonu and Zonu Nightly need items with different names. With the same
-  number they are two devices.
-- **"This device only" isn't "never copied".** Such an item [can be part of a device
-  backup](https://support.apple.com/en-sg/guide/security/secb0694df1a/web), protected so that it is useless on another device.
-- **The to-dos themselves are readable on the device.** `zonu.json`, Zonu's backups, the sync file, and a number that somebody
-  saves or prints are not encrypted by Zonu.
+Zonu and Zonu Nightly are separate devices even on one Mac. Each uses a generic password with account `Sync ID`.
+The service is `nu.zo.app.sync` for Zonu and `nu.zo.app.nightly.sync` for Nightly. If the Keychain is locked or
+refuses access, Zonu must say so. Only a missing item means there is no number.
+
+**With an ad-hoc signature.** On macOS 27.3 an ad-hoc signed test program without a provisioning profile tried
+the [data protection keychain](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)
+with the attributes below, without an access group. Adding and deleting returned `errSecMissingEntitlement`
+(−34018). Reading in another process found no item (−25300).
+
+For now the library uses the file-based login keychain, with `kSecAttrSynchronizable` false. In the relaunch test
+in `sync/test.sh`, separate runs of the same program wrote the number, read the same bytes and deleted it
+(all three returned 0). The next read found no item (−25300). The test uses a fresh service name each time.
+
+Other software running as the user can read the item only if its access control list allows it. After an update
+an ad-hoc signed app can look like a different app and macOS may ask again. The item stays out of iCloud Keychain.
+There is **no restriction to this device**. A copy of the login keychain file takes the item along.
+
+**With Developer ID, still to do.** Sign each app with a provisioning profile authorising its own
+[`keychain-access-groups` entitlement](https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps).
+Use `$(AppIdentifierPrefix)nu.zo.app` or `$(AppIdentifierPrefix)nu.zo.app.nightly` as its group. Keep service and account.
+Set `kSecUseDataProtectionKeychain` to true, `kSecAttrAccessGroup` to that group and `kSecAttrSynchronizable` to false.
+On adding the item set `kSecAttrAccessible` to `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`.
+A [device backup](https://support.apple.com/en-sg/guide/security/secb0694df1a/web) can include it, but another device can't use it.
+
+On first launch look in both stores. If only the login item exists, add its 16 bytes to the new store.
+Read back and compare before deleting the old item. After an interruption, two identical items need only that last
+step. If they differ or either store refuses access, keep both, report the problem and never overwrite one with the other.
 
 ### Room for more keys
 
@@ -1280,33 +1301,38 @@ every change and devices that check it, and a separate key for each list an agen
 
 ### Decisions for Leonard
 
-| | Question | Recommendation |
-| --- | --- | --- |
-| 1 | 40 digits or 28 letters and digits? Final once people have numbers | 40 digits |
-| 2 | When should a device stay connected? | While Zonu runs, even with the window closed, on our own event stream |
-| 3 | Free for everyone? | Yes to begin with: 32 MiB per book, at most $300 loss a month, new numbers closed at half of the budget. If it is used up, sync pauses and the app says so. |
-| 4 | Where does sync run? | **Decided on 31 December 2026:** on Vercel, with its own products and its Marketplace only. The plan is [Functions, Neon Postgres and Upstash Redis](#hosting-vercel) |
-| 5 | In which region do Functions, Neon and Redis run? | Frankfurt, all three. That isn't a promise about all traffic, logs and backups |
-| 6 | Delete books nobody has used for 12 months? The number is then used up | Yes. It is in the proposed warning |
-| 7 | Keep both when two Macs with to-dos join, lists of the same name included? | Yes. A device that lost its sync file is another case: there, a few to-dos can be double and deleted ones can come back once. Accept that too |
-| 8 | Should a reminder that rang on the Mac stay quiet on the iPhone? | No. Each device rings. It is being built that way |
-| 9 | Sync only in builds with a Developer ID? | Yes |
-| 10 | Deleted to-dos stay in the encrypted book until the book is deleted. Is that acceptable for now? | Yes for v1. It is what keeps deleted things deleted. With 5 new to-dos a day a book has about 3 MB after five years. Anyone with the number can read the deleted ones, and a full book needs a new number. The warning says so |
-| 11 | With sync on, unticking a repeating to-do leaves the next one in the list, and the unticked one no longer repeats. [Is that acceptable for now?](#repeating-to-dos) | Yes for v1. Otherwise two devices can lose the series or have it twice. Without sync nothing changes |
-| 12 | Keep the books in Neon Postgres, or only in Redis for up to $19 a month less at small scale? | Neon. Redis can lose a change that it has already confirmed, and Neon confirms one only once it is safe. [More](#hosting-vercel) |
+Leonard made the decisions marked **DECIDED** on 31 December 2026. For every **OPEN** row no decision has been made.
+The last column then gives only a recommendation.
+
+| | State | Question | Decision or recommendation |
+| --- | --- | --- | --- |
+| 1 | **DECIDED** | Sync number | 28 characters in Crockford-style base32 (no I, L, O, U, input case-insensitive, I/L read as 1 and O as 0), shown in groups of four. Replaces the 40-digit Damm format. 128 random bits plus a check. |
+| 2 | **OPEN** | When should a device stay connected? | While Zonu runs, even with the window closed, on our own event stream |
+| 3 | **OPEN** | Free for everyone? | Yes to begin with: 32 MiB per book, at most $300 loss a month, new numbers closed at half of the budget. If it is used up, sync pauses and the app says so. |
+| 4 | **DECIDED** | Where does sync run? | On Vercel, with its own products and its Marketplace only. The plan is [Functions, Neon Postgres and Upstash Redis](#hosting-vercel) |
+| 5 | **OPEN** | In which region do Functions, Neon and Redis run? | Frankfurt, all three. That isn't a promise about all traffic, logs and backups |
+| 6 | **OPEN** | Delete books nobody has used for 12 months? The number is then used up | Yes. It is in the proposed warning |
+| 7 | **OPEN** | Keep both when two Macs with to-dos join, lists of the same name included? | Yes. A device that lost its sync file is another case: there, a few to-dos can be double and deleted ones can come back once. Accept that too |
+| 8 | **OPEN** | Should a reminder that rang on the Mac stay quiet on the iPhone? | No. Each device rings. It is being built that way |
+| 9 | **OPEN** | Sync only in builds with a Developer ID? | Yes |
+| 10 | **OPEN** | Deleted to-dos stay in the encrypted book until the book is deleted. Is that acceptable for now? | Yes for v1. It is what keeps deleted things deleted. With 5 new to-dos a day a book has about 3 MB after five years. Anyone with the number can read the deleted ones, and a full book needs a new number. The warning says so |
+| 11 | **DECIDED** | Unticking a repeating to-do | Unticking a repeating to-do behaves the same with sync on as off. No lingering successor if avoidable, matching the non-sync behaviour after the B01 fix. The [section on repeats](#repeating-to-dos) will follow with the engine change. |
+| 12 | **DECIDED** | Where does the server keep the books? | Neon for durable data. Redis only for rate limits and wake-ups. [More](#hosting-vercel) |
+| 13 | **OPEN** | Wait for the drive on every save? | Keep the [present barriers and exceptions](#two-files-and-a-crash). Normally the engine doesn't wait for the drive. A power cut can cost the last moments. |
+| 14 | **OPEN** | What should Zonu say when the file was changed outside sync? | See “Changed while Zonu wasn't looking” and the two rows after it in [Wording](#wording). |
 
 ## Open points
 
-What the design doesn't solve yet:
-
-| | What is open | Proposal |
-| --- | --- | --- |
-| 1 | **The examples of two fresh installs** are made in different minutes, so they aren't exact twins and show up twice after joining | If the joining book is nothing but untouched examples, leave it out |
-| 2 | **A server that withholds, rolls back or forks** isn't noticed | A digest and a count per device in a new record kind, together with the sign of life |
-| 3 | **Deleted to-dos stay**, and so a book only grows | Empty them once all known devices have seen the delete, as [described above](#a-device-that-was-away-for-months) |
-| 4 | **How many idle streams share an instance on Vercel** isn't published, and it decides the cost | A load test before opening to the public |
+| | State | What came up | Decision or proposal |
+| --- | --- | --- | --- |
+| 1 | **DECIDED** | Examples on two fresh installs can show up twice | On 31 December 2026 Leonard decided that on a fresh install, the example to-dos are removed when the device joins an existing sync number. |
+| 2 | **OPEN** | **A server that withholds, rolls back or forks** isn't noticed | A digest and a count per device in a new record kind, together with the sign of life |
+| 3 | **OPEN** | **Deleted to-dos stay**, and so a book only grows | Empty them once all known devices have seen the delete, as [described above](#a-device-that-was-away-for-months) |
+| 4 | **OPEN** | **How many idle streams share an instance on Vercel** isn't published, and it decides the cost | A load test before opening to the public |
 
 ## To be confirmed
+
+These points remain **OPEN**.
 
 - How wake-ups cross instances, and what else [has to be tried](#before-a-public-server) with Neon and Upstash.
 - The limits of a public server, and how it says that it takes no new books.
