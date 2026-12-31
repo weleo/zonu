@@ -42,6 +42,18 @@ fn Place.includes(place: zonu.Place, t: zonu.Todo, home: zonu.List, today: i64, 
     }
 }
 
+/// Use only dates already in the book. Calculating more occurrences belongs to repeat rules.
+fn Place.includes_template(place: zonu.Place, x: zonu.TodoTemplate, today: i64) -> bool {
+    if x.trashed.is_some() { return false }
+    match place {
+        .Repeating => true
+        .Deadlines => x.todo.due.is_some()
+        .Tomorrow => x.next == .Some(today + 1) || x.todo.due == .Some(today + 1)
+        .List { .. } | .Area { .. } | .Today | .Upcoming | .Anytime | .Someday | .Logbook |
+        .Trash | .Starred | .AllProjects | .LaterProjects | .LoggedProjects => false
+    }
+}
+
 fn App.on_page(a: zonu.App, t: zonu.Todo, open: bool) -> bool {
     let .Some(i) = a.book.list_ix(t.list) else { return false }
     a.place.includes(t, a.book.lists[i], a.today, open || a.show_done && a.place is .List { .. })
@@ -110,6 +122,11 @@ priv fn dated(a: zonu.App, lingering: Set<u64>) -> Vec<zonu.Section> {
             else { t.due ?? 0 }
         rows.push((day, t.id))
     }
+    if a.place is .Deadlines {
+        for x in a.book.templates.todos {
+            if a.place.includes_template(x, a.today) { rows.push((x.todo.due ?? 0, x.todo.id)) }
+        }
+    }
     let logged = a.place is .Logbook
     rows.sort_by({ (x: (i64, u64), y: (i64, u64)) -> Ordering => if logged { y.0.cmp(x.0) } else { x.0.cmp(y.0) } })
     let out: Vec<zonu.Section> = []
@@ -135,11 +152,11 @@ pub fn App.sections(a: zonu.App) -> Vec<zonu.Section> {
             let .Some(i) = a.book.list_ix(id) else { return [] }
             group("", [t.id for t in a.book.todos if t.list == id && a.place.includes(t, a.book.lists[i], a.today, t.is_open(lingering))])
         }
-        .Today | .Anytime | .Someday | .Area { .. } | .Tomorrow | .Starred => by_list(a, lingering)
+        .Today | .Anytime | .Someday | .Area { .. } | .Starred => by_list(a, lingering)
         .Upcoming | .Deadlines | .Logbook => dated(a, lingering)
-        .Repeating => {
+        .Repeating | .Tomorrow => {
             let out = by_list(a, lingering)
-            let ids = [x.todo.id for x in a.book.templates.todos if x.trashed.is_none()]
+            let ids = [x.todo.id for x in a.book.templates.todos if a.place.includes_template(x, a.today)]
             if !ids.is_empty() { out.push(zonu.Section { title: a.lang.place(.Repeating), ids: move ids }) }
             out
         }
@@ -206,8 +223,7 @@ pub enum Source {
 pub fn Book.sources(b: zonu.Book, sections: [zonu.Section]) -> Map<u64, zonu.Source> {
     let out = Map.with_capacity<u64, zonu.Source>(b.todos.len())
     for i in 0..b.todos.len() { out.insert(b.todos[i].id, .Live { at: i }) }
-    // A section is entirely live or entirely from one of the other collections.
-    if !sections.any({ s => !s.ids.is_empty() && !out.contains(s.ids[0]) }) { return out }
+    if !sections.any({ s => s.ids.any({ id => !out.contains(id) }) }) { return out }
     for i in 0..b.trash.todos.len() { out.insert(b.trash.todos[i].todo.id, .Deleted { at: i }) }
     for j in 0..b.trash.lists.len() {
         for i in 0..b.trash.lists[j].it.todos.len() {
@@ -232,7 +248,7 @@ pub fn Book.at_source(b: zonu.Book, source: zonu.Source) -> view zonu.Todo {
 pub fn App.has_detached(a: zonu.App) -> bool {
     if !a.query.is_empty() { return false }
     if a.place is .Trash { return !a.book.trash.todos.is_empty() || !a.book.trash.lists.is_empty() }
-    a.place is .Repeating && a.book.templates.todos.any({ x => x.trashed.is_none() })
+    a.place is .Repeating | .Tomorrow | .Deadlines && a.book.templates.todos.any({ x => a.place.includes_template(x, a.today) })
 }
 
 /// Only live rows take keyboard actions. Copy, print and mail still see whole sections.
