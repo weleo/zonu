@@ -902,8 +902,8 @@ servers. Four rules together prevent that:
 
 ### Between instances
 
-Two devices of one book can be on different instances. So the script that stores a push also publishes a tiny wake-up on Redis: the
-book and its new head. Each instance that holds streams listens and passes it on. Redis delivers a message [at most
+Two devices of one book can be on different instances. So once a push is committed, the function publishes a tiny wake-up on Redis:
+the book and its new head. Each instance that holds streams listens and passes it on. Redis delivers a message [at most
 once](https://redis.io/docs/latest/develop/pubsub/), so the rules above have to catch a lost one.
 
 How an instance listens has to be tried, because Upstash contradicts itself: the [REST
@@ -971,8 +971,9 @@ Anyone can invent numbers and store sealed bytes. The answers:
   still on the devices.
 - **A limit for the monthly loss. Proposal for the start: $300 for everything.** Of that, $200 is a [spending
   budget](https://vercel.com/docs/spend-management) for this project alone, with pausing switched on, so that the website stays
-  up. The rest is a [monthly budget](https://upstash.com/docs/redis/overall/billing) on the Upstash database, because Vercel's
-  doesn't cover the Marketplace. Once that is used up, Upstash slows the database down. Vercel's pause can come several minutes late.
+  up. The rest is a [spending limit](https://neon.com/docs/introduction/spending-limits) at Neon and a [monthly
+  budget](https://upstash.com/docs/redis/overall/billing) at Upstash, because Vercel's doesn't cover the Marketplace. Vercel's pause can come
+  several minutes late, Neon's one to two hours.
 - **New numbers close first.** At half of the budget the server takes no new books, and everyone who already syncs goes on. How
   it says so isn't in the format yet.
 
@@ -1139,29 +1140,22 @@ take the other down:
 | Product | What it does for us |
 | --- | --- |
 | [Vercel Functions](https://vercel.com/docs/functions) with [Fluid compute](https://vercel.com/docs/fluid-compute), Pro plan, Frankfurt (`fra1`) | Answers every request and holds the [event streams](#in-real-time) |
-| [Upstash Redis](https://vercel.com/marketplace/upstash) from the Vercel Marketplace, Frankfurt (`eu-central-1`) | The only store: changes, receipts, snapshots and their uploads, marks of deleted books, limits, and wake-ups between instances |
+| [Neon Postgres](https://vercel.com/marketplace/neon) from the Vercel Marketplace, Frankfurt (`aws-eu-central-1`) | Everything that must not be lost: changes, receipts, snapshots and their uploads, the values per book, marks of deleted books |
+| [Upstash Redis](https://vercel.com/marketplace/upstash) from the Vercel Marketplace, Frankfurt (`eu-central-1`) | Only what may be lost: limits, and wake-ups between instances |
 
-We talk to Redis by its [REST API](https://upstash.com/docs/redis/features/restapi) with plain `fetch`, so there is no package to
-install. A push is [one script](https://upstash.com/docs/redis/commands/scripting/eval) that runs as a single step: limits, receipts,
-next seqs, append, wake-up. That takes one round trip.
+A push, a snapshot commit and a deletion are each one transaction in Neon, and count only once [several storage servers have
+it](https://neon.com/docs/introduction/architecture-overview). If a wake-up gets lost, [the next pull](#so-that-a-healthy-stream-isnt-a-deaf-one)
+finds the change. We talk to both by plain `fetch`, without a package: to Neon by its [Data
+API](https://neon.com/docs/data-api/overview), to Upstash by its [REST API](https://upstash.com/docs/redis/features/restapi).
 
-Encryption at rest, an uptime guarantee and failover across data centres come only with [Upstash's add-on for $200 a
-month](https://upstash.com/docs/redis/overall/enterprise). We can do without the first, because all to-dos arrive encrypted end to end.
-Without the other two, sync can stop for a while.
+- **Why not Redis alone?** It is up to $19 a month cheaper at small scale, but Upstash [copies writes to its second copy a moment
+  later](https://upstash.com/docs/redis/features/consistency): if the first fails in between, a confirmed change can be lost.
+- **Why not Turso?** It costs [$6](https://turso.tech/pricing), but adds [up to 50 ms to a commit](https://docs.turso.tech/cloud/durability)
+  on that plan, and we found no way to run a whole push as one stored function.
 
-**Redis as the only store holds on one condition.** A trial before going public has to show that the server can confirm a push, a
-snapshot commit and a deletion only once the write is safe on the second copy, in a time we can accept ([why](#before-a-public-server)).
-It can't be tried yet, because nothing may be created yet.
-
-If that fails, changes, receipts, snapshots and the marks of deleted books move to an SQL database from the Marketplace, behind the same
-storage interface, and Redis keeps only limits and wake-ups. The best candidate is [Neon Postgres](https://vercel.com/marketplace/neon),
-which counts a write only once [several storage servers have it](https://neon.com/docs/introduction/architecture-overview): about [$19 a
-month more](https://neon.com/docs/introduction/plans) at small scale, an estimate for its smallest size around the clock, and each push
-then goes to two services instead of one, which is slower.
-
-**What "Frankfurt" means:** the region where the functions run and the Redis database is. It doesn't promise that all traffic, logs
-and backups stay there. Vercel's network takes a request at the place nearest to the device, and Vercel and Upstash have rules of
-their own for logs and backups. Those have to be read before the privacy page says anything about them.
+**What "Frankfurt" means:** the region where the functions run and both databases are. It doesn't promise that all traffic, logs
+and backups stay there. Vercel's network takes a request at the place nearest to the device, and Vercel, Neon and Upstash have
+rules of their own for logs and backups. Those have to be read before the privacy page says anything about them.
 
 ### What it costs a month
 
@@ -1170,25 +1164,32 @@ their own for logs and backups. Those have to be read before the privacy page sa
 | | 10 users | 100 users | 1,000 users |
 | --- | ---: | ---: | ---: |
 | Vercel, memory of the instances that hold streams | $22 | $22 to $36 | $46 to $365 |
-| Vercel, CPU, requests and traffic | under $1 | $2 | $19 |
-| Upstash, pay-as-you-go | $1 | $6 | $65 |
-| **Together, about** | **$23** | **$30 to $45** | **$130 to $450** |
+| Vercel, CPU, calls, CDN and traffic | under $1 | $2 | $19 |
+| Neon, awake all month | $19 | $19 | $20 to $39 |
+| Upstash | under $1 | $4 | $10 |
+| **Together, about** | **$42** | **$47 to $62** | **$94 to $432** |
 
-- **Assumed:** per user two devices, ten hours connected a day between them, 30 pushes a day and 1.2 MB after a year, or 1.6 MB if
-  Redis has to keep it as base64. That makes about 4,600 requests a month, at 10 ms of CPU each. A month has 30 days.
-- **Memory** is $0.0152 per GB and hour [in Frankfurt](https://vercel.com/docs/pricing/regional-pricing/fra1), and an instance has 2 GB.
-  Vercel bills it [while any stream is open](https://vercel.com/docs/functions/usage-and-pricing). One instance awake all month is $22.
-- **The range** comes from how many idle streams share an instance, which Vercel doesn't publish. The low end assumes 200, the high
-  end 25.
-- **[Pro](https://vercel.com/docs/plans/pro-plan)** costs $20 and includes $20 of usage, so it is in these sums already. The website may
-  already pay for it. Then only what goes beyond the shared $20 is extra.
-- **Upstash** takes [$0.20 per 100,000 commands](https://upstash.com/docs/redis/overall/billing), and a script counts as one plus one for
-  each call inside it. We allow 11 for a push and 6 for a pull or for opening a stream, about 32,000 a month per user.
+Assumed for each user: two devices, ten hours connected a day between them, 30 pushes a day, 1.2 MB after a year. A month has 30 days
+and about 4,570 requests: 900 pushes, 900 pulls after a wake-up, 1,385 opened streams, as each ends after 780 seconds, and a pull
+after each of those.
 
-Take pay-as-you-go from the first real user. The free tier stops at 500,000 commands a month, about 15 users, and [deletes a database
-that nobody used for about 30 days](https://upstash.com/docs/redis/help/faq). The fixed plan for $10 becomes cheaper at about 155 users,
-but its 250 MB are full at about the same size. The one for $20 holds 1 GB, and the next costs $100. Hosting is looked at again at
-1,000 users.
+- **Memory:** 2 GB per instance at $0.0152 per GB and hour [in Frankfurt](https://vercel.com/docs/pricing/regional-pricing/fra1), [while any
+  stream is open](https://vercel.com/docs/functions/usage-and-pricing). We count at least one instance for all 720 hours. The range comes
+  from how many idle streams share one, which Vercel doesn't publish: 200 at the low end, 25 at the high end.
+- **CPU, calls, CDN and traffic**, at 1,000 users: $3.07 for 10 ms of CPU per request and 0.2 ms per heartbeat, at $0.184 an hour. $2.74
+  for calls at $0.60 a million. $11.88 for CDN requests at $2.60 a million. $1.26 for 6 GB, 6 MB per user, at $0.15 to the device and $0.06
+  between CDN and function. This assumes the on-demand CDN. The [flat rate](https://vercel.com/docs/pricing/flat-rate-cdn) includes 1 million
+  requests, enough for about 220 users, and then costs $20, about $7 more in all at 1,000 users.
+- **[Pro](https://vercel.com/docs/plans/pro-plan)** costs $20 and includes $20 of usage, so it is in these sums already. If the website
+  uses part of that, this much comes on top.
+- **[Neon](https://neon.com/docs/introduction/plans)**, Launch plan: $0.106 for each hour of a compute unit, $0.35 per GB and month. The
+  smallest size, a quarter unit, is $19.08 for 720 hours. For 1,000 users we allow up to half a unit. At 10 users, asleep for eight hours
+  a night, it would be about $13. The history for restoring is left out, a matter of cents.
+- **[Upstash](https://upstash.com/docs/redis/overall/billing)**, pay-as-you-go: $0.20 per 100,000 commands. We allow 4 per request for the
+  limits, and one more for a push or an opened stream, about 20,600 a month per user. From about 240 users the fixed plan for $10 is
+  cheaper. The free tier stops at 500,000, about 24 users.
+
+Hosting is looked at again at 1,000 users.
 
 ### Portable in code
 
@@ -1196,10 +1197,10 @@ Devices only ever speak plain HTTP and Server-Sent Events to our own address, so
 
 - **Today** `sync/server/handler.mjs` has the rules, limits and streams in one module and knows nothing of Vercel. `store.mjs` keeps
   whole books in memory for the tests, or in files.
-- **Stage 2 builds** the rules as a plain module without any Vercel API, a small storage interface, the adapter for Upstash Redis with
-  its scripts, and the entry points for Vercel Functions. The memory store and Redis have to pass the same tests.
+- **Stage 2 builds** the rules as a plain module without any Vercel API, a small storage interface, the adapters for Neon and Redis, and
+  the entry points for Vercel Functions. The functions in Neon are plain Postgres and repeat some of the rules, so the memory store and
+  Neon have to pass the same tests.
 
-Should the data outgrow Redis prices, the move to [an SQL database](#hosting-vercel) helps there too.
 The calculations for other hosts are in the
 [history of this page](https://github.com/weleo/zonu/blob/4156fdfede2195ea3f9a21db0949255997536f8d/docs/sync.md#hosting-and-cost).
 
@@ -1210,18 +1211,19 @@ The local server is for tests. Known work, found in review:
 | What | Why |
 | --- | --- |
 | Index the receipts | The test server copies them all on each push. In review one push took 0.03 ms with none, 3.4 ms with 100,000 and 19.3 ms with 400,000, and all other books waited |
-| The atomic script for a push, and one for a commit | Loading and saving is only safe within one process. Two at once could lose a change. Redis doesn't undo a script that fails halfway, so it has to check everything before it writes. By default a script also locks the whole database while it runs, so stage 2 has to use [the option to lock only its own keys](https://upstash.com/docs/redis/features/key-locking) |
-| Confirm a push, a commit or a deletion only once the second copy has it | Upstash copies writes to its replica [a moment later](https://upstash.com/docs/redis/features/consistency). If the primary fails in between, a confirmed change is gone and its seq is given out again, in the same epoch. Try [`WAIT`](https://upstash.com/docs/redis/commands/generic/wait) in the same round trip, and answer 503 if it isn't confirmed. Devices repair most of this at the next snapshot, but that can take weeks. Until then each can miss a change of the other. A lost deletion is never repaired |
-| Never read an old state | Upstash may answer a read from a replica that is behind. Pulls and the head for a stream have to come from the primary |
+| One transaction for a push, a commit and a deletion | Loading and saving is only safe within one process. Two at once could lose a change. To be tried: each as one function in Postgres that locks its book, called over the Data API |
+| Never show a change before it is safe | Otherwise a device moves on past a change that can still be lost, and its snapshot can wipe out another. Pulls, heads and wake-ups may only use what is committed, and never [a read replica](https://neon.com/docs/introduction/read-replicas), which can be behind |
+| Signed tokens for the Data API | It takes only [tokens that we sign](https://neon.com/docs/data-api/custom-authentication-providers), with the public key at an address of ours. It has no other protection, so the rights in the database have to be right |
+| Whether Neon may sleep | It [sleeps after 5 minutes](https://neon.com/docs/introduction/scale-to-zero) without a request, and the next takes a few hundred milliseconds longer. Measure that, then decide whether to keep it awake |
 | A limit on new and deleted books per address | Any random token opens a book and gets the full quota, and each `DELETE` leaves 32 bytes forever |
 | A limit on open streams per book and address | One token could hold 3,000 of them |
 | The right IP address behind a proxy | Otherwise all people share one limit |
-| A written procedure for restoring | New epochs for all books, and uploads in progress dropped. The marks of deleted books have to survive it, or books deleted since then come back. [A restore in Upstash](https://upstash.com/docs/redis/features/backup) first deletes what is there, so restore into a second database and copy the marks over |
+| A written procedure for restoring | New epochs for all books, and uploads in progress dropped. The marks of deleted books have to survive it, or books deleted since then come back. [A restore in Neon](https://neon.com/docs/introduction/branch-restore) overwrites what is there, so the marks have to be copied over from the state before. What devices then bring back, and what not, is in [The devices are the truth](#the-devices-are-the-truth) |
 | Clear up an abandoned upload | One of more than half the room for uncommitted parts can block the next for up to 24 hours |
 | Spread out repairs | After a restore all devices repair at once and may send the same. That is harmless but multiplies the traffic. A random wait, and a look at what has arrived meanwhile, would avoid it |
 | Load test with idle streams | How many share an instance decides [the cost](#what-it-costs-a-month) |
 | Try how wake-ups cross instances | Upstash's own pages disagree on it, see [Between instances](#between-instances) |
-| Try the largest push, page and part | Upstash takes [10 MB per request and 100 MB per record](https://upstash.com/docs/redis/overall/billing), and Vercel [4.5 MB per request](https://vercel.com/docs/functions/limitations#request-body-size). Our 1 MiB fits, about 1.4 MB as base64. To be tried: whether Redis can keep the plain bytes, and how a full book of 32 MiB behaves |
+| Try the largest push, page and part | Vercel takes [4.5 MB per request](https://vercel.com/docs/functions/limitations#request-body-size), and our 1 MiB is about 1.4 MB as base64. We found no limit for Neon's Data API |
 
 ## Later: AI
 
@@ -1270,7 +1272,7 @@ every change and devices that check it, and a separate key for each list an agen
   so and offer something, such as [a new book](#a-new-book). Until then edits wait on the device.
 - **iPhone:** the same engine. Background time is short there, so the pull on opening counts most.
 - **Web:** the JavaScript codec, a place for the number in the browser, and an honest word about trusting the page.
-- **Server:** [the plain module, the Redis adapter and the entry points](#portable-in-code), limits, spending caps, [what has to be
+- **Server:** [the plain module, the adapters for Neon and Redis, and the entry points](#portable-in-code), limits, spending caps, [what has to be
   tried first](#before-a-public-server), monitoring without content.
 - **Text:** the README's Privacy section, the website's privacy page, [data-format.md](data-format.md). IP addresses are
   personal data under the GDPR, so the page has to name the hosts.
@@ -1283,15 +1285,15 @@ every change and devices that check it, and a separate key for each list an agen
 | 1 | 40 digits or 28 letters and digits? Final once people have numbers | 40 digits |
 | 2 | When should a device stay connected? | While Zonu runs, even with the window closed, on our own event stream |
 | 3 | Free for everyone? | Yes to begin with: 32 MiB per book, at most $300 loss a month, new numbers closed at half of the budget. If it is used up, sync pauses and the app says so. |
-| 4 | Where does sync run? | **Decided on 31 December 2026:** on Vercel, with its own products and its Marketplace only. The plan is [Functions and Upstash Redis](#hosting-vercel) |
-| 5 | In which region do Functions and Redis run? | Frankfurt, both. That isn't a promise about all traffic, logs and backups |
+| 4 | Where does sync run? | **Decided on 31 December 2026:** on Vercel, with its own products and its Marketplace only. The plan is [Functions, Neon Postgres and Upstash Redis](#hosting-vercel) |
+| 5 | In which region do Functions, Neon and Redis run? | Frankfurt, all three. That isn't a promise about all traffic, logs and backups |
 | 6 | Delete books nobody has used for 12 months? The number is then used up | Yes. It is in the proposed warning |
 | 7 | Keep both when two Macs with to-dos join, lists of the same name included? | Yes. A device that lost its sync file is another case: there, a few to-dos can be double and deleted ones can come back once. Accept that too |
 | 8 | Should a reminder that rang on the Mac stay quiet on the iPhone? | No. Each device rings. It is being built that way |
 | 9 | Sync only in builds with a Developer ID? | Yes |
 | 10 | Deleted to-dos stay in the encrypted book until the book is deleted. Is that acceptable for now? | Yes for v1. It is what keeps deleted things deleted. With 5 new to-dos a day a book has about 3 MB after five years. Anyone with the number can read the deleted ones, and a full book needs a new number. The warning says so |
 | 11 | With sync on, unticking a repeating to-do leaves the next one in the list, and the unticked one no longer repeats. [Is that acceptable for now?](#repeating-to-dos) | Yes for v1. Otherwise two devices can lose the series or have it twice. Without sync nothing changes |
-| 12 | **Open:** Redis as the only store, or an SQL database from the start? | Redis: cheapest and simplest, [if the trial shows that no confirmed write gets lost](#hosting-vercel). Neon Postgres from the start would be about $19 a month more, and a push would be slower |
+| 12 | Keep the books in Neon Postgres, or only in Redis for up to $19 a month less at small scale? | Neon. Redis can lose a change that it has already confirmed, and Neon confirms one only once it is safe. [More](#hosting-vercel) |
 
 ## Open points
 
@@ -1306,6 +1308,6 @@ What the design doesn't solve yet:
 
 ## To be confirmed
 
-- How wake-ups cross instances, and what else [has to be tried](#before-a-public-server) with Upstash.
+- How wake-ups cross instances, and what else [has to be tried](#before-a-public-server) with Neon and Upstash.
 - The limits of a public server, and how it says that it takes no new books.
 - Whether the size of the changes also starts a snapshot, and a random wait before one.
