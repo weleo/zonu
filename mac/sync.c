@@ -82,13 +82,23 @@ static bool is_own(int fd) {
 
 // Makes a new file in a folder and gives it open for writing, or -1. Some folders hand on an access list, which lets others read
 // a new file whatever its mode. Taking it off afterwards is too late for whoever has opened the file by then, so macOS is told
-// not to hand it on. -2 if others could read it all the same, and -3 on a drive that knows no such lists: any new file will do.
+// not to hand it on. -2 if others could read it all the same. On a drive that knows no such lists any new file will do, but
+// whether it is such a drive is asked of the file itself: the folder may be another one by the time the file is made.
 int32_t zonu_sync_make(T name, size_t n, T dir, size_t d) {
     char path[PATH_MAX], folder[PATH_MAX];
     if (!n || n >= sizeof path || !d || d >= sizeof folder || memchr(name, 0, n) || memchr(dir, 0, d)) return -1;
     memcpy(path, name, n); path[n] = 0;
     memcpy(folder, dir, d); folder[d] = 0;
-    if (pathconf(folder, _PC_EXTENDED_SECURITY_NP) == 0) return -3;
+    if (pathconf(folder, _PC_EXTENDED_SECURITY_NP) == 0) {
+        int plain = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR);
+        if (plain < 0) return -1;
+        struct stat now;
+        if (fpathconf(plain, _PC_EXTENDED_SECURITY_NP) == 0 && fstat(plain, &now) == 0 && S_ISREG(now.st_mode)
+            && now.st_nlink == 1 && !(now.st_mode & (S_IRWXG | S_IRWXO))) return plain;
+        close(plain);
+        unlink(path);
+        return -2;
+    }
     int fd = -1;
     mode_t mode = S_IRUSR | S_IWUSR;
     filesec_t with = filesec_init();
