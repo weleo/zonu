@@ -122,7 +122,8 @@ The rules for a change to the file:
 **From this version on, what a later Zonu adds isn't lost.** Fields it doesn't know, in the book, `prefs`, a list, a to-do or anything else
 but the closed ones of rule 2, stay with what they are on and are written back unchanged, at the end of their object
 ([core/keep.blood](../core/keep.blood)). They go along when it is moved, undone
-or repeated. Only a subtask that is turned into a to-do starts without them.
+or repeated. When a subtask becomes a to-do, its unknown fields travel together inside `?step` so that
+a field called `due`, for instance, cannot overwrite the new to-do’s deadline.
 
 **0.3.0 and older drop them.** They open the file, but leave out what they don't know when they save next: start days, tags, headings,
 templates, the Trash and everything else [added since](#added-after-030). To-dos, lists, deadlines and settings from before stay. A canceled to-do looks
