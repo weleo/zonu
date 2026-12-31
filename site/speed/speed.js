@@ -12,8 +12,6 @@ const NAMES = {
   'memory.idle': 'Memory at rest', 'memory.spike': 'Memory at rest, the most in each launch', 'memory.peak': 'Memory, the most since each launch began',
   'memory.typed': 'Memory after keys and clicks, with the listener', 'memory.scrolled': 'Memory after scrolling, with the listener', 'cpu.idle': 'Processor at rest',
 }
-// What a launch counts in which Zonu failed, in ms. LIMIT in tools/speed_stats.blood.
-const LIMIT = 8000
 const KINDS = {
   launch: ['Open', 'Open, with the listener'], first: ['', 'Open, with a click at once'], 'first-blind': ['', 'The same, without the recording'], input: ['', 'Keys and clicks'],
   clock: ['', 'Numbered pictures, for the allowance'], scroll: ['', 'Scroll'], rest: ['Half a minute of doing nothing', ''], warm: ['Warm up', ''], ref: ['Model of the finished window', ''], 'ref-first': ['', 'Model of the list All'], film: ['The filmed launch', ''],
@@ -47,6 +45,11 @@ const todos = n => `${count(n)} to-dos`
 let run, runs
 
 const number = (what, n, build = 'now') => run.numbers.find(x => x.what === what && x.todos === n && x.build === build)
+/** The times of the launches that worked. Those that failed count as eight seconds and are the last ones. A slow one that worked may
+    have eight seconds, too, once the allowance is on it, so only their number tells them apart. */
+const worked = n => n.values.slice(0, n.values.length - n.failed)
+/** Whether the quantile `q` is, or is partly worked out from, a launch that failed. */
+const lost = (n, q) => Math.ceil(q * (n.values.length - 1)) >= n.values.length - n.failed
 const build = name => run.builds.find(b => b.name === name)
 
 function make(name, attrs = {}, ...kids) {
@@ -222,17 +225,16 @@ function phases(plot, place) {
 function launches(plot, place) {
   const rows = BOOKS.map(b => number('launch.ready', b))
   // Those that failed would squeeze all others into a corner. They are named instead.
-  const done = r => r.values.filter(v => v < LIMIT)
-  const all = rows.flatMap(done), BIN = 5
+  const all = rows.flatMap(worked), BIN = 5
   if (!all.length) return true
   const from = Math.floor(Math.min(...all) / 20) * 20, to = nice(Math.max(...all) + 1, 20)
   const each = 178
-  const { svg, x, width } = chart(plot, rows.map(r => `${todos(r.todos)}: ${r.n} launches, ${r.failed || 'none'} of them failed, from ${plain(r.min)} to ${plain(done(r).at(-1) ?? r.max)} ms, median ${plain(r.p50)}.`).join(' '), rows.length * each + 30, { from, to, step: 20 })
+  const { svg, x, width } = chart(plot, rows.map(r => `${todos(r.todos)}: ${r.n} launches, ${r.failed || 'none'} of them failed, from ${plain(r.min)} to ${plain(worked(r).at(-1) ?? r.max)} ms, median ${plain(r.p50)}.`).join(' '), rows.length * each + 30, { from, to, step: 20 })
   const spots = []
   rows.forEach((r, i) => {
     const top = i * each, base = top + 104
     const bins = {}
-    for (const v of done(r)) bins[Math.floor(v / BIN)] = (bins[Math.floor(v / BIN)] ?? 0) + 1
+    for (const v of worked(r)) bins[Math.floor(v / BIN)] = (bins[Math.floor(v / BIN)] ?? 0) + 1
     const most = Math.max(...Object.values(bins))
     const edge = v => Math.min(x(v), width)
     draw(svg, 'rect', { class: 'band', x: edge(r.lo), width: Math.max(edge(r.hi) - edge(r.lo), 1), y: top + 28, height: 130 })
@@ -242,7 +244,7 @@ function launches(plot, place) {
       draw(svg, 'path', { class: 'was', d: `M${left} ${base}v${r2 - h}q0 ${-r2} ${r2} ${-r2}h${w - 2 * r2}q${r2} 0 ${r2} ${r2}v${h - r2}z` })
     }
     draw(svg, 'line', { class: 'axis', x1: 0, x2: width, y1: base, y2: base })
-    done(r).forEach((v, k) => {
+    worked(r).forEach((v, k) => {
       // Spread by the golden ratio, so that neighbours don't lie on each other. The height means nothing.
       const y = base + 12 + (k * .618 % 1) * 38
       draw(svg, 'circle', { class: 'own dot', cx: x(v), cy: y, r: 4.5 })
@@ -252,7 +254,7 @@ function launches(plot, place) {
     const title = draw(svg, 'text', { class: 'name', x: 0, y: top + 16 }, `${todos(r.todos)}, ${r.n} launches${r.failed ? `, ${r.failed} failed` : ''}`)
     const label = draw(svg, 'text', { class: 'value', y: top + 16 }, `median ${show(r.p50, 'ms')}`)
     label.setAttribute('x', Math.max(title.getComputedTextLength() + 14, Math.min(x(r.p50) + 6, width - label.getComputedTextLength())))
-    if (r.p95 != null && r.p95 < LIMIT) {
+    if (r.p95 != null && !lost(r, .95)) {
       draw(svg, 'line', { class: 'ref', x1: x(r.p95), x2: x(r.p95), y1: top + 40, y2: top + 158 })
       const end = x(r.p95) > width - 90
       draw(svg, 'text', { x: x(r.p95) + (end ? -6 : 6), y: top + 50, 'text-anchor': end ? 'end' : 'start' }, `p95 ${show(r.p95, 'ms')}`)
@@ -267,7 +269,7 @@ function shares(plot) {
   legend(plot, [['own', `${build('now').version}, ${build('now').commit}`], ['was', `${build('before').version}, ${build('before').commit}`]])
   for (const b of BOOKS) {
     const pair = ['before', 'now'].map(name => number('launch.ready', b, name))
-    const all = pair.flatMap(n => n.values.filter(v => v < LIMIT))
+    const all = pair.flatMap(worked)
     if (!all.length) continue
     const from = Math.floor(Math.min(...all) / 20) * 20, to = nice(Math.max(...all) + 1, 20)
     const H = 210, top = 34
@@ -281,8 +283,7 @@ function shares(plot) {
     const spots = []
     pair.forEach((n, k) => {
       let d = `M${x(from)} ${y(0)}`
-      n.values.forEach((v, i) => {
-        if (v >= LIMIT) return
+      worked(n).forEach((v, i) => {
         d += `H${x(v)}V${y((i + 1) / n.n)}`
         spots.push({ x: x(v), y: y((i + 1) / n.n), value: `${plain((i + 1) / n.n * 100)} % within ${v.toFixed(1)} ms`, name: `${k ? 'Now' : 'Before'}, ${todos(b)}` })
       })
@@ -444,7 +445,7 @@ function words() {
   }
   for (const e of $$('[data-p95]')) {
     const [what, n] = e.dataset.p95.split(' '), p95 = number(what, +n).p95
-    e.textContent = p95 == null ? '' : p95 >= LIMIT ? 'The estimated 95th percentile is a launch that failed.' : `The estimated 95th percentile was ${show(p95, 'ms')}.`
+    e.textContent = p95 == null ? '' : lost(number(what, +n), .95) ? 'The estimated 95th percentile reaches the launches that failed.' : `The estimated 95th percentile was ${show(p95, 'ms')}.`
   }
   fill('where', `Version ${now.version}, commit ${now.commit}, 100 to-dos, on a ${m.name} with ${m.chip} and macOS ${m.macos.split(' ')[0]}, ${day(run.date)}.`)
   fill('version', now.version)
