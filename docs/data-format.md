@@ -311,6 +311,7 @@ On pages without an add bar, including search results, Logbook and Trash, Zonu o
 - A monthly or yearly repeat starts over from the date in the text. A series on the 31st that is due on 28 February when it is copied stays on the 28th.
 - Pasting into a list or checklist takes up to 100 nonblank lines, each up to 10,000 bytes. Zonu says when it left something out.
 - In a blank subtask or a paste of several lines, bullets, numbers and boxes work as above. Dates stay as text.
+- Marked subtasks are copied and cut as lines with a box. A canceled one goes out as open, as there is no box for it.
 - In a title, the first nonblank line goes into the title. The remaining lines go at the end of the note, with Markdown intact.
 
 Text carries title, due date, repeat, subtasks, note and whether it is done. Start days, stars, reminders, comments, files, lists and folders are **not** in it,
