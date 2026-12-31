@@ -23,8 +23,8 @@ priv fn coming(when: Option<zonu.When>, due: Option<i64>, today: i64) -> Option<
     .None
 }
 
-/// For a live row, `open` can include the brief moment after a tick, or the folded rows
-/// in an expanded project. Counts always pass its real state. Trash lives apart.
+/// For a live row, `open` can include what is finished and waits for the Logbook, the brief moment
+/// after a tick, or the folded rows in an expanded project. Counts always pass its real state. Trash lives apart.
 @inline
 fn Place.includes(place: zonu.Place, t: zonu.Todo, home: zonu.List, today: i64, open: bool) -> bool {
     if !open && place != .Logbook { return false }
@@ -38,8 +38,10 @@ fn Place.includes(place: zonu.Place, t: zonu.Todo, home: zonu.List, today: i64, 
         .Starred => t.starred
         .Tomorrow => t.when is .Some(.Day { day, .. }) && day == today + 1 || t.due == .Some(today + 1)
         .Deadlines => t.due.is_some()
-        .Repeating => t.repeat.is_some() || t.template.is_some()
-        .Logbook => t.is_done()
+        // A pending finish stays at home. Only the active copy belongs beside its template.
+        .Repeating => !t.is_done() && (t.repeat.is_some() || t.template.is_some())
+        // What is in a finished project is shown there.
+        .Logbook => !open && home.done_at.is_none()
         .Trash | .AllProjects | .LaterProjects | .LoggedProjects => false
     }
 }
@@ -88,7 +90,7 @@ pub fn App.heading(a: zonu.App) -> str {
 
 /// The page to reveal from a link or Quick Add. A hidden list is never a destination.
 pub fn App.home_of(a: zonu.App, t: zonu.Todo) -> zonu.Place {
-    if t.is_done() { return .Logbook }
+    if a.shelf().has(t) { return if a.book.list_ix(t.list) is .Some(i) && a.book.lists[i].done_at.is_some() { .List { id: t.list } } else { .Logbook } }
     if a.book.list_ix(t.list) is .Some(i) && a.book.lists[i].loose.is_some() {
         let folder = a.book.lists[i].folder
         if folder != 0 { return .Area { id: folder } }
@@ -117,12 +119,12 @@ fn Book.page_of(b: zonu.Book, i: u64) -> Option<zonu.Place> {
 }
 
 /// One pass in book order, then emit the groups in sidebar order. Unfiled rows need no heading.
-priv fn by_list(a: zonu.App, lingering: Set<u64>) -> Vec<zonu.Section> {
+priv fn by_list(a: zonu.App, shelf: zonu.Shelf) -> Vec<zonu.Section> {
     let index = a.book.list_index()
     let groups = Vec.filled<Vec<u64>>(a.book.lists.len(), [])
     for t in a.book.todos {
         let .Some(i) = index.lookup(t.list) else { continue }
-        if a.place.includes(t, a.book.lists[i], a.today, t.is_open(lingering)) { groups[i].push(t.id) }
+        if a.place.includes(t, a.book.lists[i], a.today, shelf.keeps(t)) { groups[i].push(t.id) }
     }
     let out: Vec<zonu.Section> = []
     for i in 0..groups.len() {
@@ -134,14 +136,13 @@ priv fn by_list(a: zonu.App, lingering: Set<u64>) -> Vec<zonu.Section> {
     out
 }
 
-priv fn dated(a: zonu.App, lingering: Set<u64>) -> Vec<zonu.Section> {
+priv fn dated(a: zonu.App, shelf: zonu.Shelf) -> Vec<zonu.Section> {
     let rows: Vec<(i64, u64)> = []
     let index = a.book.list_index()
     for t in a.book.todos {
         let .Some(i) = index.lookup(t.list) else { continue }
-        if !a.place.includes(t, a.book.lists[i], a.today, t.is_open(lingering)) { continue }
-        let day = if a.place is .Logbook { t.done_at ?? 0 }
-            else if a.place is .Upcoming { upcoming(t, a.today) ?? 0 }
+        if !a.place.includes(t, a.book.lists[i], a.today, shelf.keeps(t)) { continue }
+        let day = if a.place is .Upcoming { upcoming(t, a.today) ?? 0 }
             else { t.due ?? 0 }
         rows.push((day, t.id))
     }
@@ -150,12 +151,11 @@ priv fn dated(a: zonu.App, lingering: Set<u64>) -> Vec<zonu.Section> {
             if a.place.includes_template(x, a.today) { rows.push((x.todo.due ?? 0, x.todo.id)) }
         }
     }
-    let logged = a.place is .Logbook
-    rows.sort_by({ (x: (i64, u64), y: (i64, u64)) -> Ordering => if logged { y.0.cmp(x.0) } else { x.0.cmp(y.0) } })
+    rows.sort_by({ (x: (i64, u64), y: (i64, u64)) -> Ordering => x.0.cmp(y.0) })
     let out: Vec<zonu.Section> = []
     let last: Option<i64> = .None
     for r in rows {
-        let day = if logged { r.0 / 1440 } else { r.0 }
+        let day = r.0
         if last != .Some(day) {
             out.push(zonu.Section { title: zonu.dates.heading(a.lang, std.num.clamp(day, -FAR, FAR), a.today), ids: [] })
             last = .Some(day)
@@ -169,41 +169,33 @@ priv fn dated(a: zonu.App, lingering: Set<u64>) -> Vec<zonu.Section> {
 /// The rows of the current page from top to bottom.
 pub fn App.sections(a: zonu.App) -> Vec<zonu.Section> {
     if !a.query.is_empty() { return zonu.search.sections(a) }
-    let lingering = zonu.set_of(a.lingering)
+    let shelf = a.shelf()
     match a.place {
         .List { id } => {
             let .Some(i) = a.book.list_ix(id) else { return [] }
-            a.list_groups(i, lingering)
+            a.list_groups(i, shelf)
         }
-        .Today => a.evening_last(by_list(a, lingering))
-        .Anytime | .Someday | .Area { .. } | .Starred => by_list(a, lingering)
-        .Upcoming | .Deadlines | .Logbook => dated(a, lingering)
+        .Today => a.evening_last(by_list(a, shelf))
+        .Anytime | .Someday | .Area { .. } | .Starred => by_list(a, shelf)
+        .Upcoming | .Deadlines => dated(a, shelf)
+        .Logbook | .LoggedProjects => a.log_sections(shelf)
         .Repeating | .Tomorrow => {
-            let out = by_list(a, lingering)
+            let out = by_list(a, shelf)
             let ids = [x.todo.id for x in a.book.templates.todos if a.place.includes_template(x, a.today)]
             if !ids.is_empty() { out.push(zonu.Section { title: a.lang.place(.Repeating), ids: move ids }) }
             out
         }
         .Trash => {
-            let out = group("", [x.todo.id for x in a.book.trash.todos])
-            for x in a.book.trash.lists {
+            let out = group("", [x.id for x in a.book.trashed() if !x.is_list])
+            for row in a.book.trashed() {
+                if !row.is_list { continue }
+                let x = a.book.trash.lists[row.ix]
                 out.push(zonu.Section { title: x.it.list.name.clone(), ids: [t.id for t in x.it.todos] })
             }
             out
         }
-        .AllProjects | .LaterProjects | .LoggedProjects => []
+        .AllProjects | .LaterProjects => []
     }
-}
-
-/// Finished items folded under a project, newest first.
-pub fn App.finished(a: zonu.App) -> Vec<u64> {
-    let .List { id } = a.place else { return [] }
-    if !a.query.is_empty() { return [] }
-    let .Some(i) = a.book.list_ix(id) else { return [] }
-    let lingering = zonu.set_of(a.lingering)
-    let rows = [(t.done_at ?? 0, t.id) for t in a.book.todos if !t.is_open(lingering) && a.place.includes(t, a.book.lists[i], a.today, true)]
-    rows.sort_by({ (x: (i64, u64), y: (i64, u64)) -> Ordering => y.0.cmp(x.0) })
-    [r.1 for r in rows]
 }
 
 pub fn App.can_add(a: zonu.App) -> bool {
