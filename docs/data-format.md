@@ -113,6 +113,13 @@ A `rule` never stands without a `repeat`, which holds the nearest plain rule for
 | `sets` | What the day of the rule is: `{"Deadline":{"early":3}}`, with the start that many days before, or `"Start"` |
 | `paused`, `moved` | No new ones for now. The day by the rule, if just this one was moved |
 
+A **loose list** (`loose: "Yes"`) has the number 2^52 plus that of its folder, so 2^52 itself outside all folders. Everything
+else is numbered below 2^51, and `next_id` stays below it too. There is therefore one such list for each place, whoever makes it
+and wherever. `Book.loose_list` finds or makes it. A file from before may have ordinary numbers there, or two for one place:
+`Book.mend` gives them the right number and takes along to-dos, headings, templates, the Trash and the order. 0.3.0 opens such a
+file, but doesn't offer a backup that has one of these numbers, and counts on from the highest number it finds. This version then
+gives everything it made low numbers again and follows its `next` links.
+
 The definition is `Book` in [core/model.blood](../core/model.blood).
 
 ## Older files must always open
