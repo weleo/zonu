@@ -13,7 +13,7 @@ You’re halfway through a sentence when you remember the bread. Press ⌃⌥W, 
 When the bread is bought, tick it off and a bell rings.
 
 There are lists and folders, an Inbox, and smart lists for Starred, Today, Week, All and Completed. To-dos have a due date, repeats, a
-reminder, subtasks, a note, files and comments. Choose from six wallpapers drawn by code. Light or dark with the Mac.
+reminder, subtasks, a note, files and comments. Choose from seven wallpapers drawn by code. Light or dark with the Mac.
 
 Zonu is inspired by Wunderlist 3. It isn't affiliated with Microsoft or Wunderlist and uses none of their code, pictures, sounds or logos.
 [docs/parity.md](docs/parity.md) records which parts of that design Zonu follows and where it stands.
@@ -102,7 +102,7 @@ page and gives each file an address that changes with it, so that browsers can k
 deploy from the repository would replace the site with one that has no download. `vercel.json` in the root turns those
 deploys off.
 
-The demo opens on Night lake. The first button restores the wide or tall crop for the screen. The other five
+The demo opens on Night lake. The first button restores the wide or tall crop for the screen. The other
 buttons load their pictures on demand. Run `./art/pictures.sh` after a wallpaper change to refresh the demo scenes
 and thumbnails. The link preview uses the wide crop in `site/img/night-lake-2080.webp`.
 
