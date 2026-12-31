@@ -112,8 +112,12 @@ extern uint64_t zonu_restore(const uint8_t *bytes, size_t length);
 // Run the real picker with a synthetic choice. No book is read or replaced.
 static void checkRestoreAlert(ZonuElement *star, ZonuElement *row) {
     const uint8_t choices[] = "Restore test\nScratch copy\nRestore\nCancel\nOne to-do";
+    // Accepted before the alert, but its turn comes while it is up.
+    require([star accessibilityPerformPress]);
     [NSRunLoop.mainRunLoop performInModes:@[NSModalPanelRunLoopMode] block:^{
         require(NSApp.modalWindow && NSApp.modalWindow != star.surface.window);
+        uint8_t action;
+        require(!zonu_ax_action(((ZonuInput *)star.surface.input).shellHandle, &action));
         require(![star accessibilityPerformPress]);
         require(![row accessibilityPerformShowMenu]);
         [star setAccessibilityFocused:YES];
@@ -202,6 +206,11 @@ static void inspect(void) {
             break;
         case 4:
             require(main.window.accessibilityFocusedUIElement == search && !main.ring);
+            // After a restore neither a waiting action nor an element someone kept reaches the new to-dos.
+            require([star accessibilityPerformPress]);
+            zonu_ax_forget();
+            require(!main.queue.count && !main.actions.count && !main.elements.count);
+            require(![star accessibilityPerformPress]);
             choose(prefs);
             break;
         case 5:
@@ -211,6 +220,7 @@ static void inspect(void) {
             break;
         case 6:
             require(settings.elements.count);
+            require(main.elements.count && !star.surface && ![main.order containsObject:star]);
             require(findControl(settings, NSAccessibilityRadioButtonRole, de ? @"Allgemein" : @"General"));
             require(findControl(settings, NSAccessibilityCheckBoxRole, nil));
             origin = settings.window.frame.origin;
