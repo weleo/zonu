@@ -273,6 +273,13 @@ priv fn move_items(a: zonu.App, n: std.json.DocNode, lang: zonu.Lang) -> Change 
     many(move applied, these, true)
 }
 
+/// Whether the edit, or one inside of it, touches what is refused for a series everywhere else: its dates, place and state.
+/// A copy would begin a second series.
+priv fn breaks(b: zonu.Book, e: zonu.command.Edit) -> bool {
+    let touches = e.duplicate || e.deadline.is_some() || e.completed.is_some() || e.finished.is_some() || !(e.parent is .Same)
+    e.id != 0 && touches && repeats(b, if e.project { "project" } else { "todo" }, e.id) || e.children.any({ x => breaks(b, x) })
+}
+
 /// The JSON command of the link scheme, with the same checks (docs/url-scheme.md).
 priv fn batch(a: zonu.App, n: std.json.DocNode, local: std.time.Timestamp -> i64, lang: zonu.Lang) -> Change fails { Fault } {
     expect(n, ["items"])?
@@ -283,13 +290,18 @@ priv fn batch(a: zonu.App, n: std.json.DocNode, local: std.time.Timestamp -> i64
     let input = zonu.command.Input { name: "json" }
     input.fields.insert("data", move data)
     let .Some(cmd) = zonu.command.parse(move input, a.now(), local, lang) else { fail bad("items") }
-    // Taking the deadline away would end a series without anybody having said so.
-    if cmd is .Write { edits, .. } {
-        for e in edits { if e.id != 0 && !e.project && (e.deadline.is_some() || e.completed.is_some()) && repeats(a.book, "todo", e.id) { fail Fault { code: .Repeats, at: "items" } } }
-    }
+    let edits: Vec<zonu.command.Edit> = if cmd is .Write { edits, .. } { edits.clone() } else { [] }
+    if edits.any({ e => breaks(a.book, e) }) { fail Fault { code: .Repeats, at: "items" } }
     let .Some(applied) = zonu.command.apply(a.book, cmd, a.minute) else { fail Fault { code: .Refused, at: "items" } }
+    // Leaving for the Inbox takes the start away, and with it a reminder of that day.
+    if applied.book is .Some(next) {
+        for t in a.book.todos {
+            if t.remind.is_none() || t.when.is_none() { continue }
+            if next.todo_ix(t.id) is .Some(i) && next.todos[i].when.is_none() { fail Fault { code: .Reminder, at: "items" } }
+        }
+    }
     let ids = applied.result.ids.clone()
-    many(move applied, ids)
+    many(move applied, ids, edits.any({ e => e.id != 0 && !(e.parent is .Same) }))
 }
 
 priv fn update_settings(a: zonu.App, n: std.json.DocNode) -> Change fails { Fault } {
