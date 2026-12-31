@@ -32,6 +32,53 @@ fn busy(n: u64) -> zonu.Book {
 
 fn now_ms() -> u64 needs { std.sys.Clock } { std.time.wall_ns().to_u64() / 1_000_000 }
 
+/// What only shows from within a round.
+shareable service Meter {
+    /// Forgets what was measured.
+    fn start()
+    /// A new book is complete in memory. Only the first one counts.
+    fn placed()
+    fn placed_at() -> u64
+    fn passed(up: u64, down: u64)
+    /// The bytes of all requests and all answers, without what HTTP adds.
+    fn up() -> u64
+    fn down() -> u64
+}
+
+layer Counting: Meter needs { std.sys.Clock } {
+    let at: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let ups: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let downs: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+
+    fn start() { at.store(0, .Relaxed); ups.store(0, .Relaxed); downs.store(0, .Relaxed) }
+    fn placed() { if at.load(.Relaxed) == 0 { at.store(std.sys.Clock.now(), .Relaxed) } }
+    fn placed_at() -> u64 { at.load(.Relaxed) }
+    fn passed(up: u64, down: u64) {
+        let _ = ups.fetch_add(up, .Relaxed)
+        let _ = downs.fetch_add(down, .Relaxed)
+    }
+    fn up() -> u64 { ups.load(.Relaxed) }
+    fn down() -> u64 { downs.load(.Relaxed) }
+}
+
+/// The first thing that happens to a book with something new in it is that its text is made.
+layer Watched: Shelf needs { Shelf, Meter } {
+    fn text(book: zonu.Book) -> str {
+        Meter.placed()
+        Shelf.text(book)
+    }
+    ..
+}
+
+layer Weighed: Line needs { Line, Meter } {
+    fn send(ask: Ask, bearer: str) -> Answer {
+        let up = ask.body.len()
+        let answer = Line.send(ask, bearer)
+        Meter.passed(up, answer.body.len())
+        answer
+    }
+}
+
 /// A device in a folder of its own.
 struct Desk { dir: str, book: zonu.Book, engine: Engine }
 
@@ -42,10 +89,10 @@ fn desk(dir: str, move book: zonu.Book, lib: str, secret: [u8; 16]) -> Option<De
     .Some(Desk { dir: dir.clone(), book: move book, engine: move engine })
 }
 
-fn Desk.sync(mut d: Desk, address: str) -> Step needs { std.sys.Fs, std.sys.Clock, Shim, Vault } {
+fn Desk.sync(mut d: Desk, address: str) -> Step needs { std.sys.Fs, std.sys.Clock, Shim, Vault, Meter } {
     let now = now_ms()
     let minute = (now / 60_000).to_i64()
-    provide { Folder(d.dir, minute), Remote(address) } { d.engine.round(mut d.book, .Ask, now, minute) }
+    provide { Folder(d.dir, minute), Remote(address) } { provide { Watched, Weighed } { d.engine.round(mut d.book, .Ask, now, minute) } }
 }
 
 fn alone(mut d: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Vault } fails { NoVault, NoClock, std.Malformed, Shut, std.sys.IoError } {
@@ -116,46 +163,57 @@ fn alone(mut d: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Vault } 
     row("One star: sealed, then with the frame of the request", "${r.flight[0].blob.len()}, ${r.request().1.len()} bytes")
 }
 
-fn with_server(address: str, mut a: Desk, mut b: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Shim, Vault } {
+fn with_server(address: str, mut a: Desk, mut b: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Shim, Vault, Meter } {
+    Meter.start()
     let t = std.sys.Clock.now()
     let step = a.sync(address)
-    row("First sync of the book, upload ($step)", ms(t))
+    row("First sync of the book, upload ($step), ${Meter.up()} bytes", ms(t))
+    Meter.start()
     let t = std.sys.Clock.now()
     let step = b.sync(address)
-    row("First sync on an empty device, download ($step)", ms(t))
+    row("First sync on an empty device, download ($step), ${Meter.down()} bytes", ms(t))
     row("Both hold ${a.book.todos.len()} and ${b.book.todos.len()} to-dos", "")
     edits(address, mut a, mut b)
 }
 
 /// One edit after the other on `a`, each until `b` has it. Then the book on the server is deleted.
-fn edits(address: str, mut a: Desk, mut b: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Shim, Vault } {
+fn edits(address: str, mut a: Desk, mut b: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Shim, Vault, Meter } {
     let bearer = b.engine.keys.bearer()
     if Shim.listen(std.bytes.of_str("$address/v1/events?since=${b.engine.replica.cursor}"), std.bytes.of_str(bearer)) != 1 { return }
     let took: Vec<u64> = []
+    let shown: Vec<u64> = []
     for i in 0..200u64 {
         let k = i * 37 % a.book.todos.len()
         let title = "Edit $i"
         a.book.todos[k].title = title.clone()
         let id = a.engine.replica.state.all[a.engine.replica.locals.lookup(a.book.todos[k].id) ?? 0].id
         let t = std.sys.Clock.now()
-        if !(a.sync(address) is .Done) || Shim.heard(10_000) <= 0 || !(b.sync(address) is .Done) { row("Edit $i didn't arrive", ""); return }
+        let is_there = a.sync(address) is .Done && Shim.heard(10_000) > 0
+        Meter.start()
+        if !is_there || !(b.sync(address) is .Done) { row("Edit $i didn't arrive", ""); return }
         let ns = std.sys.Clock.now() - t
         let there = b.engine.replica.state.all[b.engine.replica.state.find(TODO, id) ?? 0].local
         if !b.book.todos.any({ x => x.id == there && x.title == title }) { row("Edit $i isn't there", ""); return }
         took.push(ns)
+        shown.push(Meter.placed_at() - t)
     }
     Shim.hush()
     let left = a.engine.replica.too_long().len() + b.engine.replica.too_long().len()
     if left > 0 { row("To-dos that couldn't be sent", "$left") }
     provide { Remote(address) } { let _ = Line.send(Engine.farewell(), bearer) }
-    took.sort_unstable()
-    let what = "Edit in a book of ${a.book.todos.len()}, until the other engine has it in its book and on its disk, 200 times"
-    row("$what, p50", ms_of(took[99]))
-    row("$what, p95", ms_of(took[189]))
+    let what = "Edit in a book of ${a.book.todos.len()}, 200 times, until the other engine has it in its book"
+    spread_of("$what in memory", mut shown)
+    spread_of("$what and on its disk", mut took)
+}
+
+fn spread_of(what: str, mut all: Vec<u64>) needs { std.sys.Stdio } {
+    all.sort_unstable()
+    row("$what, p50", ms_of(all[99]))
+    row("$what, p95", ms_of(all[189]))
 }
 
 pub fn main() {
-    provide { std.sys.Host, Shim, Apple } {
+    provide { std.sys.Host, Shim, Apple, Counting } {
         let .Some(lib) = std.sys.Env.var_non_empty("ZONU_SYNC_LIB") else {
             std.sys.Stdio.eprintln("Start it with sync/test.sh trial")
             return
