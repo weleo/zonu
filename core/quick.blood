@@ -233,8 +233,12 @@ struct Time {
 /// What has been read so far.
 struct Found {
     day: Option<i64> = .None
+    /// A day of the month without a month, as in "on the 31st".
+    ordinal: bool = false
     /// The day was given as a weekday.
     named: bool = false
+    /// "Next Tuesday" and "Tuesday next week" rule out today.
+    next_week: bool = false
     /// The day only counts together with a time.
     shy: bool = false
     part: Option<Part> = .None
@@ -350,6 +354,7 @@ fn day(w: [Word], at: u64, today: i64, mut f: Found) -> Option<u64> {
     // "on the 15th", "am 15.", but not "on 5th".
     if led && (the || lead == "am" || lead == "bis") && nth(a) is .Some(n) && n.1 {
         f.day = next_nth(n.0, today)
+        f.ordinal = true
         f.doubt = f.day is .None
         return .Some(i + 1)
     }
@@ -377,6 +382,7 @@ fn day(w: [Word], at: u64, today: i64, mut f: Found) -> Option<u64> {
             if u is .Week && weekday(at_word(w, k)) is .Some(d) && !(d.sure is .AfterAm) {
                 f.day = .Some(next_week(d.wd, today))
                 f.named = true
+                f.next_week = true
                 f.part = d.part
                 return .Some(k + 1)
             }
@@ -391,6 +397,7 @@ fn day(w: [Word], at: u64, today: i64, mut f: Found) -> Option<u64> {
         let d = weekday(b)?
         f.day = .Some(next_week(d.wd, today))
         f.named = true
+        f.next_week = true
         f.part = d.part
         return .Some(i + 2)
     }
@@ -413,6 +420,7 @@ fn day(w: [Word], at: u64, today: i64, mut f: Found) -> Option<u64> {
     f.part = d.part
     if among(NEXT, b) && unit(at_word(w, i + 2)) is .Some(.Week) {
         f.day = .Some(next_week(d.wd, today))
+        f.next_week = true
         return .Some(i + 3)
     }
     f.day = .Some(coming(d.wd, today))
@@ -665,6 +673,13 @@ fn settle(f: Found, now: zonu.dates.Now) -> Option<zonu.quick.Parsed> {
     // Only a week has weekdays.
     if f.named && f.repeat is .Some(r) && r.every != .Week { return .None }
     let day = f.day ?? today
+    // A one-off 31st skips February. A monthly 31st includes its last day.
+    if f.ordinal && f.repeat is .Some(r) && r.every is .Month {
+        let series = r.starting_on(day)
+        out.repeat = .Some(series)
+        day = zonu.dates.add_months(today, 0, series.anchor)
+        if day < today { day = zonu.dates.add_months(today, 1, series.anchor) }
+    }
     // "Invoice 2025-11-30" is about that day, not due on it.
     if day < today { return .None }
     let at: i64 = 0
@@ -680,10 +695,11 @@ fn settle(f: Found, now: zonu.dates.Now) -> Option<zonu.quick.Parsed> {
     }
 
     // A series may begin today when its time is still to come.
-    if f.named && f.repeat is .Some(_) && day == today + 7 && today * 1440 + at > now.minute { day = today }
+    if f.named && !f.next_week && f.repeat is .Some(_) && day == today + 7 && today * 1440 + at > now.minute { day = today }
     let when = day * 1440 + at
     if when <= now.minute {
-        if f.repeat is .Some(r) {
+        if out.repeat is .Some(r) {
+            if f.day is .Some(_) && r.every is .Month | .Year { out.repeat = .Some(r.starting_on(day)) }
             day = if f.day is .None { today + 1 } else { zonu.dates.advance(day, r, today + 1) }
             when = day * 1440 + at
         } else if f.time is .Some(t) {
@@ -705,6 +721,8 @@ fn settle(f: Found, now: zonu.dates.Now) -> Option<zonu.quick.Parsed> {
             }
         }
     }
+    // Midnight ends the named day. Start the series on the day the reminder falls on.
+    if when / 1440 != day && out.repeat is .Some(r) { out.repeat = .Some(zonu.Repeat { anchor: 0, ..r }) }
     out.due = .Some(when / 1440)
     out.remind = .Some(when)
     .Some(move out)

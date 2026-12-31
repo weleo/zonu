@@ -67,6 +67,7 @@ function phrase(rest, today) {
       // "Next Tuesday" is the one in the week after this, and a week begins on Monday.
       if (m[2]) f.day = { days: 7 - (today + 6) % 7 + (DAYS.indexOf(m[3]) + 6) % 7, named: true }
       else f.day = m[3] ? { days: coming(m[3]), named: true } : { days: m[1] === 'tomorrow' ? 1 : 0 }
+      f.nextWeek = !!m[2]
       if (m[1] === 'tonight') f.part = 'night'
     } else if (f.day && !f.part && (m = /^(morning|afternoon|evening|night)(?= |$)/.exec(rest))) {
       f.part = m[1]
@@ -87,7 +88,7 @@ function phrase(rest, today) {
 }
 
 // Turns what was read into a day and a time. Nothing when it doesn't add up or is over already.
-function settle({ day, part, time, repeat }, now) {
+function settle({ day, part, time, repeat, nextWeek }, now) {
   const minute = now.getHours() * 60 + now.getMinutes()
   let days = day?.days ?? 0
   // Only a week has weekdays.
@@ -102,7 +103,7 @@ function settle({ day, part, time, repeat }, now) {
   } else if (part) at = usual * 60
   if (at !== undefined) {
     // A series may begin today when its time is still to come.
-    if (repeat && day?.named && days === 7 && at > minute) days = 0
+    if (repeat && day?.named && !nextWeek && days === 7 && at > minute) days = 0
     if (!days && at <= minute) {
       if (repeat) {
         if (day) return
