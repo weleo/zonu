@@ -109,12 +109,15 @@ wait $building; wait $drawing
 app="$work/image/$name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$work/$exe" "$app/Contents/MacOS/$exe"
+cp "$work/source/mac/Zonu.sdef" "$app/Contents/Resources/"
 # Their licences ask for it, with every copy.
 cp "$work/source/LICENSE" "$work/source/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/"
 iconutil -c icns "$work/art/Zonu.iconset" -o "$app/Contents/Resources/Zonu.icns"
 plist="$app/Contents/Info.plist"
 cp "$work/source/mac/Info.plist" "$plist"
 set_key() { plutil -replace "$1" -string "$2" "$plist"; }
+plutil -replace NSAppleScriptEnabled -bool YES "$plist"
+set_key OSAScriptingDefinition Zonu.sdef
 set_key CFBundleIdentifier "$id"
 set_key CFBundleName "$name"
 set_key CFBundleDisplayName "$name"
@@ -122,13 +125,19 @@ set_key CFBundleExecutable "$exe"
 # Links and Services must reach the right app even with both installed.
 set_key CFBundleURLTypes.0.CFBundleURLName "$id"
 set_key CFBundleURLTypes.0.CFBundleURLSchemes.0 "$exe"
-set_key ZonuServicePort "$id"
 # Apple allows three numbers and nothing else.
 set_key CFBundleShortVersionString "${version%%[-+]*}"
 set_key CFBundleVersion "$number"
 set_key ZonuChannel "$channel"
 set_key ZonuVersion "$version"
 set_key ZonuCommit "$commit"
+# Each app has its own entry in the Services menu, in both languages, and only hears what is meant for it.
+set_key NSServices.0.NSPortName "$id"
+set_key NSServices.0.NSMenuItem.default "Add to $name"
+mkdir "$app/Contents/Resources/de.lproj"
+printf '"Add to %s" = "Zu %s hinzufügen";\n' "$name" "$name" > "$app/Contents/Resources/de.lproj/ServicesMenu.strings"
+# macOS rings with it when a reminder comes while Zonu isn't running.
+cp "$work/art/Reminder.wav" "$app/Contents/Resources/"
 if [ -n "$updates" ]; then
   mkdir "$app/Contents/Frameworks"
   mv "$work/$lib" "$app/Contents/Frameworks/"

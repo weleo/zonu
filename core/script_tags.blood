@@ -1,0 +1,322 @@
+/// Saved tags and the #words that still live in titles share one scripting namespace.
+namespace zonu.command
+
+fn script_tags(b: zonu.Book, kind: str, ix: u64) -> Vec<Object> {
+    let out: Vec<Object> = []
+    let ids = match kind {
+        "" => [t.id for t in b.tags]
+        "todo" => b.todos[ix].tags.clone()
+        "project" => b.lists[ix].tags.clone()
+        "area" => b.folders[ix].tags.clone()
+        _ => return []
+    }
+    if ids.is_empty() && !kind.is_empty() && (kind != "todo" || !b.todos[ix].title.contains("#")) { return [] }
+    let by_id = Map.new<u64, u64>()
+    let by_name = Map.new<str, u64>()
+    for i in 0..b.tags.len() {
+        by_id.insert(b.tags[i].id, i)
+        by_name.insert(std.text.lower(b.tags[i].name), i)
+    }
+    let seen = Set.new<str>()
+    for id in ids {
+        let .Some(i) = by_id.lookup(id) else { continue }
+        seen.insert(std.text.lower(b.tags[i].name))
+        out.push(Object { kind: "tag", id, ix: i, key: b.tags[i].name.clone() })
+    }
+    let names: Vec<str> = []
+    if kind.is_empty() { names = [t.name.clone() for t in zonu.tags.list(b.todos)] }
+    if kind == "todo" {
+        let title = b.todos[ix].title
+        names = [title[at.0 + 1..at.1].clone() for at in zonu.tags.find(title)]
+    }
+    for name in names {
+        let key = std.text.lower(name)
+        if !seen.insert(key.clone()) { continue }
+        if by_name.lookup(key) is .Some(i) {
+            out.push(Object { kind: "tag", id: b.tags[i].id, ix: i, key: b.tags[i].name.clone() })
+        } else { out.push(Object { kind: "tag", key: name.clone() }) }
+    }
+    move out
+}
+
+fn saved_tag(b: zonu.Book, ix: u64) -> Object { Object { kind: "tag", id: b.tags[ix].id, ix, key: b.tags[ix].name.clone() } }
+
+/// Build the descendant and inherited membership once, even for a long tag chain.
+struct TagFilter {
+    ids: Set<u64> = Set.new<u64>()
+    names: Set<str> = Set.new<str>()
+    projects: Set<u64> = Set.new<u64>()
+}
+
+fn tag_filter(b: zonu.Book, tag: Object) -> TagFilter {
+    let f = TagFilter {}
+    if tag.kind != "tag" { return move f }
+    f.names.insert(std.text.lower(tag.key))
+    if tag.id == 0 { return move f }
+    let children = Map.new<u64, Vec<u64>>()
+    for i in 0..b.tags.len() {
+        if b.tags[i].parent is .Some(parent) {
+            let rows = children.remove(parent) ?? []
+            rows.push(i)
+            children.insert(parent, move rows)
+        }
+    }
+    let pending: Vec<u64> = [tag.id]
+    f.ids.insert(tag.id)
+    while (try pending.pop()).ok() is .Some(id) {
+        for i in children.remove(id) ?? [] {
+            let t = b.tags[i]
+            if !f.ids.insert(t.id) { continue }
+            f.names.insert(std.text.lower(t.name))
+            pending.push(t.id)
+        }
+    }
+    let areas = Set.new<u64>()
+    for a in b.folders { if a.tags.any({ id => f.ids.contains(id) }) { areas.insert(a.id) } }
+    for l in b.lists {
+        if areas.contains(l.folder) || l.tags.any({ id => f.ids.contains(id) }) { f.projects.insert(l.id) }
+    }
+    move f
+}
+
+fn TagFilter.has(f: TagFilter, t: zonu.Todo) -> bool {
+    if f.projects.contains(t.list) || t.tags.any({ id => f.ids.contains(id) }) { return true }
+    for at in zonu.tags.find(t.title) {
+        if f.names.contains(std.text.lower(t.title[at.0 + 1..at.1])) { return true }
+    }
+    false
+}
+
+fn set_tag_parent(mut b: zonu.Book, id: u64, parent: u64) -> bool {
+    let .Some(ix) = b.tags.find_index({ t => t.id == id }) else { return false }
+    let parents = Map.new<u64, u64>()
+    for t in b.tags { parents.insert(t.id, t.parent ?? 0) }
+    let p = parent
+    let left = b.tags.len()
+    while p != 0 {
+        if p == id || left == 0 { return false }
+        let .Some(next) = parents.lookup(p) else { return false }
+        p = next
+        left -= 1
+    }
+    b.tags[ix].parent = if parent == 0 { .None } else { .Some(parent) }
+    true
+}
+
+/// A stored name may have spaces. Commas separate names and # belongs to the old title syntax.
+priv fn tag_name(name: str) -> bool {
+    !name.is_empty() && name.trim() == name && !name.contains(",") && !name.contains("#") && text_ok(name, 4000, false)
+}
+
+/// Return the next slot if absent. Ambiguous names from an imported book are never write targets.
+priv fn tag_slot(b: zonu.Book, name: str) -> Option<u64> {
+    let slot = b.tags.len()
+    for i in 0..b.tags.len() {
+        if !std.text.eq_fold(name, b.tags[i].name) { continue }
+        if slot < b.tags.len() { return .None }
+        slot = i
+    }
+    .Some(slot)
+}
+
+fn new_tag(b: zonu.Book, name: str, parent: u64) -> Option<Applied> {
+    if !tag_name(name) || parent != 0 && !b.tags.any({ t => t.id == parent }) { return .None }
+    let i = tag_slot(b, name)?
+    if i < b.tags.len() {
+        if parent != 0 && b.tags[i].parent != .Some(parent) { return .None }
+        return .Some(Applied { result: ResultData { ids: [b.tags[i].id] } })
+    }
+    if !room(b, 1) { return .None }
+    let next = b.clone()
+    let id = next.fresh_id()
+    next.tags.push(zonu.Tag { id, name: name.clone(), parent: if parent == 0 { .None } else { .Some(parent) } })
+    .Some(Applied { book: .Some(move next), result: ResultData { ids: [id], count: 1 } })
+}
+
+/// Replace complete tokens only. Never let removal turn previously literal
+/// text (the second #word in "#one#two") into another tag.
+priv fn rewrite_tags(title: str, old: str, replacement: str, keep: Set<str> = Set.new<str>()) -> Option<str> {
+    if !text_ok(title, 4000, false) { return .None }
+    let out = ""
+    let start = 0u64
+    let expected = 0u64
+    for at in zonu.tags.find(title) {
+        let name = title[at.0 + 1..at.1]
+        if keep.contains(std.text.lower(name)) || !old.is_empty() && !std.text.eq_fold(name, old) {
+            expected += 1
+            continue
+        }
+        out.push(title[start..at.0])
+        start = at.1
+        if !replacement.is_empty() {
+            out.push("#$replacement")
+            expected += 1
+            if out.len() > 16000 { return .None }
+        } else if start < title.len() && title.byte(start) == ' ' && (out.is_empty() || out.ends_with(" ")) {
+            start += 1
+        }
+    }
+    if start == 0 { return .Some(title.clone()) }
+    out.push(title[start..])
+    if out.trim().is_empty() || zonu.tags.find(out).len() != expected { return .None }
+    .Some(out.trim().clone())
+}
+
+/// Validate the entire assignment before allocating even the first ID.
+fn assign_tags(mut b: zonu.Book, kind: str, id: u64, names: str) -> bool {
+    if !text_ok(names, 4000, false) || id <= zonu.INBOX { return false }
+    let ix = match kind {
+        "todo" => b.todo_ix(id)
+        "project" => b.list_ix(id)
+        "area" => b.folder_ix(id)
+        _ => return false
+    }
+    let .Some(i) = ix else { return false }
+    if kind == "project" && b.lists[i].loose.is_some() { return false }
+    let wanted = Set.new<str>()
+    let ids: Vec<u64> = []
+    let fresh: Vec<str> = []
+    if !names.is_empty() {
+        for part in names.split(",") {
+            let name = part.trim()
+            if !tag_name(name) || !wanted.insert(std.text.lower(name)) { return false }
+            let .Some(slot) = tag_slot(b, name) else { return false }
+            if slot < b.tags.len() { ids.push(b.tags[slot].id) }
+            else {
+                if fresh.len() >= 249 || !room(b, fresh.len() + 1) { return false }
+                ids.push(b.next_id + fresh.len())
+                fresh.push(name.clone())
+            }
+        }
+    }
+    if kind == "todo" {
+        let .Some(title) = rewrite_tags(b.todos[i].title, "", "", wanted) else { return false }
+        b.todos[i].title = move title
+        b.todos[i].tags = move ids
+    } else if kind == "project" { b.lists[i].tags = move ids }
+    else { b.folders[i].tags = move ids }
+    for name in move fresh {
+        let key = b.fresh_id()
+        b.tags.push(zonu.Tag { id: key, name: move name })
+    }
+    true
+}
+
+// Renames must account for old title tags too. Deletion also needs to
+// guard every saved ID, including those on a whole project in Trash.
+priv fn mentions(t: zonu.Todo, word: str, id: u64) -> bool {
+    id != 0 && t.tags.contains(id) || zonu.tags.has(t.title, word)
+}
+
+priv fn archived(b: zonu.Book, word: str, id: u64 = 0) -> bool {
+    b.trash.todos.any({ x => mentions(x.todo, word, id) }) ||
+        b.templates.todos.any({ x => mentions(x.todo, word, id) }) ||
+        b.trash.lists.any({ x => id != 0 && x.it.list.tags.contains(id) || x.it.todos.any({ t => mentions(t, word, id) }) }) ||
+        b.templates.lists.any({ x => id != 0 && x.it.list.tags.contains(id) || x.it.todos.any({ t => mentions(t, word, id) }) })
+}
+
+// Used tags can only be detached one owner at a time. Extend with the
+// tag editor's deletion policy (11) once it can undo a global removal.
+fn delete_unused_tag(b: zonu.Book, item: Object) -> Option<Applied> {
+    let id = item.id
+    let word = "#${item.key}"
+    if id == 0 || b.tags[item.ix].more.is_some() || !b.tags[item.ix].key.is_empty() ||
+        b.tags.any({ t => t.parent == .Some(id) }) || b.folders.any({ f => f.tags.contains(id) }) ||
+        b.lists.any({ l => l.tags.contains(id) }) || b.todos.any({ t => mentions(t, word, id) }) || archived(b, word, id) { return .None }
+    let next = b.clone()
+    let _ = zonu.pull(mut next.tags, item.ix)?
+    .Some(Applied { book: .Some(move next), result: ResultData { count: 1, ids: [id] } })
+}
+
+/// Rename the record in place and patch any old titles in the same candidate.
+/// Only remove an assignment from the individual item named by the script.
+fn change_tag(b: zonu.Book, name: str, replacement: str, now: zonu.dates.Now, only: u64 = 0) -> Option<Applied> {
+    let removing = replacement.is_empty()
+    if !tag_name(name) || removing != (only != 0) || !removing && !tag_name(replacement) { return .None }
+    let slot = tag_slot(b, name)?
+    let stored = slot < b.tags.len()
+    let collision = !removing && !std.text.eq_fold(name, replacement)
+    if collision && tag_slot(b, replacement)? < b.tags.len() { return .None }
+    let successors = zonu.set_of([t.next for t in b.todos if t.next != 0])
+    let before = "#$name"
+    let after = "#$replacement"
+    // A restored title or the next occurrence must not bring back the
+    // previous name or silently acquire a tag that used to be unrelated.
+    if !removing && (archived(b, before) || collision && archived(b, after)) { return .None }
+    let edits: Vec<Edit> = []
+    for t in b.todos {
+        if only != 0 && t.id != only { continue }
+        if collision && zonu.tags.has(t.title, after) { return .None }
+        if !zonu.tags.has(t.title, before) { continue }
+        if !removing && zonu.tags.find(after) != [(0, after.len())] { return .None }
+        if edits.len() >= 250 || t.repeat.is_some() || t.rule.is_some() || t.template.is_some() ||
+            t.next != 0 || !t.made.is_empty() || successors.contains(t.id) { return .None }
+        let change = Input { name: "update" }
+        change.fields.insert("id", "${t.id}")
+        change.fields.insert("title", rewrite_tags(t.title, name, replacement)?)
+        edits.push(read_edit(change, now, { _ => 0 }, .En)?)
+    }
+    let candidate = if edits.is_empty() {
+        if !stored { return .None }
+        Applied { book: .Some(b.clone()), result: ResultData {} }
+    } else { apply(b, .Write { edits: move edits, reveal: false }, now.minute)? }
+    let next = std.mem.take(mut candidate.book)?
+    for id in candidate.result.ids { next.todos[next.todo_ix(id)?].changed = .Some(now.minute) }
+    if stored {
+        let id = next.tags[slot].id
+        if !removing {
+            if candidate.result.count == 250 { return .None }
+            next.tags[slot].name = replacement.clone()
+            candidate.result.ids.push(id)
+        } else {
+            if next.todo_ix(only) is .Some(i) {
+                if candidate.result.ids.is_empty() && !next.todos[i].tags.contains(id) { return .None }
+                next.todos[i].tags.retain { k => k != id }
+                next.todos[i].changed = .Some(now.minute)
+            } else if next.folder_ix(only) is .Some(i) && next.folders[i].tags.contains(id) {
+                next.folders[i].tags.retain { k => k != id }
+            } else if next.list_ix(only) is .Some(i) && only != zonu.INBOX && next.lists[i].loose.is_none() && next.lists[i].tags.contains(id) {
+                next.lists[i].tags.retain { k => k != id }
+                next.lists[i].changed = .Some(now.minute)
+            } else { return .None }
+            candidate.result.ids = [only]
+        }
+    }
+    candidate.result.count = candidate.result.ids.len()
+    candidate.book = .Some(move next)
+    .Some(move candidate)
+}
+
+/// Launcher grammar: title #tags [project/area] ::notes >date. Keep #words in the title.
+fn launcher(line: str, now: zonu.dates.Now) -> Option<Input> {
+    if !text_ok(line, 4000 + 4000 + 10000 + 128 + 12, false) { return .None }
+    let input = Input { name: "add" }
+    let title = line.trim().clone()
+    if (try title.find(">")).ok() is .Some(i) {
+        let date = title[i + 1..].trim()
+        let due = if date.starts_with("+") {
+            let n = (try std.num.parse_u64(date[1..])).ok()?
+            let last = std.time.days_from_civil(std.time.Date { year: 9999, month: 12, day: 31 })
+            if n > last.to_u64() || "+$n" != date || now.today() > last - n.to_i64() { return .None }
+            now.today() + n.to_i64()
+        } else { day(date, now)? }
+        input.fields.insert("deadline", std.time.format_date(zonu.dates.civil(due)))
+        title = title[0..i].trim().clone()
+    }
+    if (try title.find("::")).ok() is .Some(i) {
+        let note = title[i + 2..].trim()
+        if note.is_empty() || !text_ok(note, 10000, false) { return .None }
+        input.fields.insert("notes", note.clone())
+        title = title[0..i].trim().clone()
+    }
+    if (try title.find("[")).ok() is .Some(i) {
+        if !title.ends_with("]") { return .None }
+        let list = title[i + 1..title.len() - 1].trim()
+        if list.is_empty() || list.contains("[") || list.contains("]") || !text_ok(list, 4000, false) { return .None }
+        input.fields.insert("list", list.clone())
+        title = title[0..i].trim().clone()
+    }
+    if title.is_empty() || title.contains("]") || !text_ok(title, 4000, false) { return .None }
+    input.fields.insert("title", move title)
+    .Some(move input)
+}
