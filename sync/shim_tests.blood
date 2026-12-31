@@ -1,0 +1,153 @@
+/// The real cryptography and the real server. `sync/test.sh` builds the library, starts the server and says where both
+/// are. Without them these tests have nothing to do and pass.
+namespace zonu.sync
+
+fn has_shim() -> bool needs { std.sys.Env, std.sys.Stdio, Shim } {
+    let .Some(path) = std.sys.Env.var_non_empty("ZONU_SYNC_LIB") else {
+        std.sys.Stdio.eprintln("skipped: needs the library of sync, see sync/test.sh")
+        return false
+    }
+    is_loaded(path)
+}
+
+fn server_here() -> Option<str> needs { std.sys.Env, std.sys.Stdio, Shim } {
+    if !has_shim() { return .None }
+    let at = std.sys.Env.var_non_empty("ZONU_SYNC_SERVER")
+    if at is .None { std.sys.Stdio.eprintln("skipped: needs the trial server, see sync/test.sh") }
+    at
+}
+
+fn sha(of: [u8]) -> Vec<u8> needs { Vault } {
+    let out = Vec.filled(32u64, 0u8)
+    let _ = Vault.hash(of, mut out)
+    out
+}
+
+test "vectors: keys, envelopes and digests" {
+    provide { std.sys.Host, Shim } { if has_shim() { provide { Apple } {
+        let d = at(vectors("id")?, "derive").to_owned()
+        let secret: [u8; 16] = [0; 16]
+        let bytes = data(d, "secret")
+        for i in 0..16u64 { secret[i] = bytes[i] }
+        let keys = Keys.of(secret)?
+        assert keys.token == data(d, "token") && keys.book == data(d, "book") && keys.key == data(d, "key") && keys.bearer() == word(d, "bearer")
+
+        let v = vectors("envelope")?
+        assert keys.key == data(v, "key")
+        for kind in ["change", "chunk"] {
+            let e = at(v, kind)
+            assert seal_with(data(v, "key"), number(e, "kind").to_u8(), id_at(e, "id"), data(e, "body"), data(e, "nonce"))? == data(e, "blob")
+            assert keys.open(number(e, "kind").to_u8(), id_at(e, "id"), data(e, "blob"))? == data(e, "body")
+        }
+        for e in items(v, "badEnvelopes") { assert (try keys.open(number(e, "kind").to_u8(), id_at(e, "id"), data(e, "blob"))).is_err() }
+
+        assert sha(data(vectors("records")?, "state")) == data(vectors("records")?, "digest")
+        for c in items(vectors("merge")?, "") {
+            let s = State {}
+            for o in items(c, "ops") { s.merge(op_at(o, .Some(node_at(o, "node")))) }
+            assert sha(s.encode()) == data(c, "digest")
+        }
+    } } }
+}
+
+test "nothing about an envelope can be changed" {
+    provide { std.sys.Host, Shim } { if has_shim() { provide { Apple } {
+        let keys = Keys.of([7; 16])?
+        let other = Keys.of([8; 16])?
+        for size in [0u64, 1, 223, 224, 5000, MAX_BODY] {
+            let id = fresh_id()?
+            let body = Vec.filled(size, 0u8)
+            let _ = Vault.fill(mut body)
+            let blob = keys.seal(CHANGE, id, body)?
+            assert blob.len() == bucket(size) && keys.open(CHANGE, id, blob)? == body
+            // The same again is another envelope.
+            assert keys.seal(CHANGE, id, body)? != blob
+            let end = blob.len()
+            for at in [0u64, 1, 2, 13, 14, end / 2, end - 17, end - 16, end - 1] {
+                for bit in [1u8, 128] {
+                    let bad = blob.clone()
+                    bad[at] = bad[at] ^ bit
+                    assert (try keys.open(CHANGE, id, bad)).is_err()
+                }
+            }
+            assert (try keys.open(CHUNK, id, blob)).is_err() && (try keys.open(CHANGE, id.next(), blob)).is_err()
+            assert (try other.open(CHANGE, id, blob)).is_err() && (try keys.open(CHANGE, id, blob[0..end - 1])).is_err()
+        }
+    } } }
+}
+
+fn ask_for(method: str, path: str) -> Ask { Ask { method: method.clone(), path: path.clone() } }
+
+/// One round of an engine with everything real: the library, the network, the disk.
+fn Device.real(mut d: Device, address: str) -> Step needs { std.sys.Fs, Shim } {
+    d.now += 60_000
+    let look = d.look
+    d.look = Look {}
+    provide { Apple, Folder(d.dir, d.minute()), Remote(address) } { d.engine.round(mut d.book, look, d.now, d.minute()) }
+}
+
+test "two engines and the real server" (seed: u64) {
+    provide { std.sys.Host, Shim } { if server_here() is .Some(address) {
+        let t = std.r#test.TempDir.with_prefix("zonu-sync")?
+        defer std.r#test.TempDir.close(move t)?
+        let l = Luck { state: seed }
+        provide { Apple } {
+            let secret = new_secret()?
+            let all: Vec<Device> = []
+            for name in ["a", "b"] {
+                let dir = t.join(name)?
+                std.sys.Fs.make_dir_all(dir)?
+                let book = zonu.Book.new()
+                zonu.store.save(dir, book, false)?
+                let engine = provide { Folder(dir, 0) } { Engine.open(secret)? }
+                all.push(Device { dir: move dir, book: move book, engine: move engine, now: NOW })
+            }
+            let undo: Vec<Option<zonu.Book>> = [.None, .None]
+            for n in 0..60u64 {
+                let i = l.to(2)
+                if l.to(5) == 0 { assert all[i].real(address) is .Done } else { all[i].act(mut l, mut undo[i]) }
+                if n % 20 == 19 && all[i].engine.replica.is_complete() { let _ = all[i].engine.publish()? }
+            }
+            for _ in 0..3u64 { for i in 0..2u64 {
+                let step = all[i].real(address)
+                if step is .Held { .. } { all[i].look = Look { sure: true }; step = all[i].real(address) }
+                assert step is .Done
+            } }
+            assert tell(all[0].book) == tell(all[1].book) && is_sound(all[0].book) && is_sound(all[1].book)
+            assert sha(all[0].engine.replica.state.encode()) == sha(all[1].engine.replica.state.encode())
+            assert all[0].engine.publish()? is .On && all[0].real(address) is .Done
+            let floor = all[0].engine.replica.floor
+            assert floor > 0 && floor == all[0].engine.replica.cursor
+
+            // A third one gets it all from the snapshot.
+            let dir = t.join("c")?
+            std.sys.Fs.make_dir_all(dir)?
+            let engine = provide { Folder(dir, 0) } { Engine.open(secret)? }
+            let c = Device { dir: move dir, book: zonu.Book.new(), engine: move engine, now: NOW }
+            assert c.real(address) is .Done && tell(c.book) == tell(all[0].book) && c.engine.replica.floor == floor
+
+            // Word of an edit arrives by itself.
+            let bearer = c.engine.keys.bearer()
+            assert Shim.listen(std.bytes.of_str("$address/v1/events?since=${c.engine.replica.cursor}"), std.bytes.of_str(bearer)) == 1
+            let _ = all[0].book.add(todo("news"))
+            assert all[0].real(address) is .Done && Shim.heard(5000) > floor.to_i64()
+            assert c.real(address) is .Done && c.has("news")
+            assert Shim.heard(1) == 0
+            Shim.hush()
+            assert Shim.heard(1) == -1
+
+            // Deleted, it is gone for everybody, and everybody keeps what they have.
+            assert (provide { Remote(address) } { Line.send(Engine.farewell(), bearer) }).status == 204
+            let _ = c.book.add(todo("alone"))
+            assert c.real(address) is .Deleted && c.has("alone") && c.has("news")
+        }
+    } }
+}
+
+test "nothing leaves this Mac without TLS" {
+    provide { std.sys.Host, Shim } { if has_shim() {
+        for address in ["http://example.com", "http://127.0.0.1.example.com", "ftp://127.0.0.1", "http://me@127.0.0.1", "nonsense", ""] {
+            assert (provide { Remote(address) } { Line.send(ask_for("GET", "/v1/sync"), "x") }).status == 0
+        }
+    } }
+}
