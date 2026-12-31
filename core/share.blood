@@ -58,11 +58,10 @@ priv fn choice(a: zonu.App, only_picked: bool, fallback: bool = true) -> Vec<zon
 pub fn has_parts(a: zonu.App) -> bool {
     // What is picked but not on the page doesn't count, and then the whole page is meant.
     if !a.query.is_empty() { return zonu.search.has_match(a, a.query) }
-    if a.place is .Done { return a.book.todos.any({ t => t.is_done() }) }
-    // Only a plain list shows its completed to-dos.
-    let done = a.show_done && a.place is .List { .. }
+    if a.has_detached() { return a.sections().any({ s => !s.ids.is_empty() }) }
     let lingering = zonu.set_of(a.lingering)
-    a.book.todos.any({ t => a.here(t) && (done || t.is_open(lingering)) })
+    let index = a.book.list_index()
+    a.book.todos.any({ t => a.on_page(t, t.is_open(lingering), index) })
 }
 
 priv fn count(parts: Vec<zonu.Section>) -> u64 {
@@ -176,9 +175,9 @@ pub fn paste(mut a: zonu.App, text: str, mut cmds: ui.Cmds<zonu.Msg>) {
         t.id = a.book.fresh_id()
         added.push(t.id)
         for s in mut t.steps { s.id = a.book.fresh_id() }
-        zonu.place_new(mut t, a.place, a.today)
     }
     let old = std.mem.take(mut a.book.todos)
+    let start = if a.book.prefs.add_on_top { 0u64 } else { old.len() }
     if a.book.prefs.add_on_top {
         Vec.append_move(mut fresh, move old)
         a.book.todos = move fresh
@@ -186,6 +185,7 @@ pub fn paste(mut a: zonu.App, text: str, mut cmds: ui.Cmds<zonu.Msg>) {
         Vec.append_move(mut old, move fresh)
         a.book.todos = move old
     }
+    for i in start..start + n { a.book.place_new(i, a.place, a.today, a.lang) }
     a.dirty = true
     a.hear(.Added)
     let said = if cut {
@@ -202,8 +202,9 @@ pub fn paste(mut a: zonu.App, text: str, mut cmds: ui.Cmds<zonu.Msg>) {
 /// is changed next is the copy.
 pub fn duplicate(mut a: zonu.App, id: u64, mut cmds: ui.Cmds<zonu.Msg>) {
     let .Some(at) = a.book.list_ix(id) else { return }
+    if a.book.lists[at].loose.is_some() { return }
     let name = a.lang.copy_name(a.book.lists[at].name)
-    let taken = [l.name.clone() for l in a.book.lists]
+    let taken = [l.name.clone() for l in a.book.lists if l.loose.is_none()]
     let n: u64 = 2
     while taken.contains(name) {
         name = a.lang.copy_name_n(a.book.lists[at].name, n)
@@ -297,13 +298,13 @@ pub enum Format { Clipboard, Message, Titles }
 pub fn lines(l: zonu.Lang, title: str, parts: Vec<zonu.Section>, book: zonu.Book, today: i64, format: Format = .Clipboard) -> Vec<str> {
     let clipboard = format is .Clipboard
     let out: Vec<str> = [heading(l, title, clipboard)]
-    let at = places(book)
+    let at = book.sources(parts)
     for p in parts {
         out.push("")
         if !p.title.is_empty() { out.push(heading(l, p.title, clipboard)) }
         for id in p.ids {
-            let .Some(i) = at.lookup(id) else { continue }
-            let t = book.todos[i]
+            let .Some(source) = at.lookup(id) else { continue }
+            let t = book.at_source(source)
             let name = named(l, t.title)
             if format is .Titles {
                 out.push("- ${box(t.is_done())} $name")
@@ -334,12 +335,6 @@ priv fn box(done: bool) -> str { if done { "[x]" } else { "[ ]" } }
 priv fn named(l: zonu.Lang, title: str) -> str {
     let s = one_line(title)
     if s.is_empty() { l.untitled() } else { s }
-}
-
-priv fn places(book: zonu.Book) -> Map<u64, u64> {
-    let at = Map.new<u64, u64>()
-    for i in 0..book.todos.len() { at.insert(book.todos[i].id, i) }
-    at
 }
 
 priv fn note_lines(note: str) -> Vec<str> {
@@ -705,7 +700,7 @@ pub fn page(l: zonu.Lang, title: str, parts: Vec<zonu.Section>, book: zonu.Book,
     out.push("\n")
     para(mut out, r#"\sa40\f0\b\fs44"#, named(l, title))
     para(mut out, r#"\sa240\f0\b0\fs20"#, "${zonu.dates.weekday_name(l, today)}, ${l.day_month_long(today)} ${zonu.dates.civil(today).year}")
-    let at = places(book)
+    let at = book.sources(parts)
     let tags = tag_names(book)
     for k in 0..parts.len() {
         let p = parts[k]
@@ -714,8 +709,10 @@ pub fn page(l: zonu.Lang, title: str, parts: Vec<zonu.Section>, book: zonu.Book,
         // What stands under a heading comes behind the rest, in the order of the headings.
         let under = Map.new<u64, Vec<u64>>()
         for id in p.ids {
-            let .Some(i) = at.lookup(id) else { continue }
-            if book.todos[i].heading is .Some(h) { under.push_entry(h, i) } else { todo(mut out, l, book.todos[i], today, how.notes, tags) }
+            let .Some(source) = at.lookup(id) else { continue }
+            let t = book.at_source(source)
+            if source is .Live { at: i } && t.heading is .Some(h) { under.push_entry(h, i) }
+            else { todo(mut out, l, t, today, how.notes, tags) }
         }
         if under.len() == 0 { continue }
         for h in book.headings {
@@ -817,15 +814,4 @@ priv fn rtf(mut out: str, s: str) {
 priv fn unit(mut out: str, u: u32) {
     let n = u.to_i64()
     out.push("\\u${if n > 32767 { n - 65536 } else { n }}?")
-}
-
-namespace zonu
-
-priv fn place_new(mut t: zonu.Todo, place: zonu.Place, today: i64) {
-    match place {
-        .List { id } => t.list = id
-        .Today | .Week => if t.due is .None { t.due = .Some(today) }
-        .Starred => t.starred = true
-        _ => {}
-    }
 }

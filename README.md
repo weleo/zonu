@@ -12,8 +12,10 @@ A tiny, fast to-do list for the Mac. Zonu lives at [zo.nu](https://zo.nu).
 You’re halfway through a sentence when you remember the bread. Press ⌃Space, type "Buy bread tomorrow" and hit Return. Back to your sentence.
 When the bread is bought, tick it off and a bell rings.
 
-There are lists and folders, an Inbox, and smart lists for Starred, Today, Week, All and Completed. To-dos have a due date, repeats, a
-reminder, subtasks, a note, files and comments. Choose from seven wallpapers drawn by code. Light or dark with the Mac.
+Collect to-dos in the Inbox, plan them in Today, Upcoming, Anytime or Someday, and find finished ones in the Logbook.
+The sidebar also shows Trash and your lists and folders. Star a to-do and Starred appears there too.
+To-dos can have a deadline, repeats, a reminder, subtasks, a note, files and comments.
+Choose from seven wallpapers drawn by code. Light or dark with the Mac.
 
 Zonu is inspired by Wunderlist 3. It isn't affiliated with Microsoft or Wunderlist and uses none of their code, pictures, sounds or logos.
 [docs/parity.md](docs/parity.md) records which parts of that design Zonu follows and where it stands.

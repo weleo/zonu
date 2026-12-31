@@ -84,9 +84,10 @@ to-do templates. The copy starts open. Inbox cannot be changed as a project.
 
 ## Show, search and version
 
-- `show` accepts an item `id`, a built-in `id` or a `query` for a list by name. Built-in IDs are
-  `inbox`, `today`, `tomorrow`, `week`, `all`, `starred`, `logbook` and `completed`. Tomorrow opens
-  the corresponding search. Logbook opens Completed.
+- `show` accepts a to-do, list or area `id`, a built-in `id` or a `query` for a list or area by name.
+  The sidebar IDs are `inbox`, `today`, `upcoming`, `anytime`, `someday`, `logbook`, `trash` and `starred`.
+  You can also open `tomorrow`, `deadlines`, `repeating`, `all-projects`, `later-projects` and `logged-projects` directly.
+  Older links still work. `week` opens Upcoming, `all` opens Anytime and `completed` opens Logbook.
 - `search` opens search with the optional `query`, including search commands.
 - `version` takes no command parameters. Use a success callback to receive the versions.
 
@@ -138,5 +139,5 @@ token, Zonu asks before opening another app's callback. `x-source` does not auth
 ## Current limits
 
 URL commands still reject parameters for start dates, tags, tag filters, headings, cancellation,
-project notes and project dates. An area can contain projects but cannot yet be opened as a page
-or hold a to-do directly through a URL.
+project notes and project dates. A URL can open an area or put a project in it. Adding a to-do directly to an area
+through a URL is still unsupported.
