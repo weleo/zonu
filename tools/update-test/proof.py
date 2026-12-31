@@ -152,14 +152,20 @@ class Run:
         print(str(self.key if key is None else key) + text, file=self.signer.stdin, flush=True)
         self.s.feed = (self.signer.stdout.readline() + text + '\n').encode()
 
-    def reset(self):
+    def reset(self, **changes):
         if self.state.exists():
             shutil.rmtree(self.state)
         if self.app.exists():
             shutil.rmtree(self.app)
         shutil.copytree(self.old, self.app)
         self.s.mode, self.s.archive = '', self.good
-        self.sign()
+        self.sign(**changes)
+
+    def stage(self):
+        self.reset()
+        self.start(kill='ready')
+        self.ended()
+        assert (self.state / 'ready-2').exists()
 
     def marker(self, name):
         until((self.root / name).exists, name)
@@ -247,12 +253,10 @@ class Run:
         self.books[self.channel][finished.relative_to(home)] = hashlib.sha256(staged).hexdigest()
         assert self.s.log == [self.s.feed_path, self.s.archive_path]
         self.verify('quit waits for the in-flight backup before exchanging the staged app', 2)
-        self.verify('automatic install on quit', 2)
         self.start()
         self.quit()
         self.verify('new version opens the book', 2)
-        self.reset()
-        self.sign(key=self.key + 1)
+        self.reset(key=self.key + 1)
         self.start()
         self.marker('ready')
         self.restart()
@@ -284,8 +288,7 @@ class Run:
             ('same build', dict(build=1)), ('http', dict(url='http://zo.nu' + self.s.archive_path)),
             ('overflow', dict(build=2**64 - 1)),
         ]:
-            self.reset()
-            self.sign(**fields)
+            self.reset(**fields)
             self.reject(label)
         self.reset()
         self.s.feed = flip(self.s.feed)
@@ -306,8 +309,7 @@ class Run:
         self.sign(**metadata)
         self.reject('stable signature over the actual Nightly bundle', True, True)
         for field in ['entries', 'unpacked']:
-            self.reset()
-            self.sign(**{field: self.payload['offer'][field] - 1})
+            self.reset(**{field: self.payload['offer'][field] - 1})
             self.reject('signed limit exceeded: ' + field, True, True)
         for name in ['signed feed', 'waiting app', 'stale confirmation']:
             self.reset()
@@ -326,10 +328,7 @@ class Run:
                 path.write_text(json.dumps(data))
             self.quit()
             self.verify(name + ' rechecked on quit')
-        self.reset()
-        self.start(kill='ready')
-        self.ended()
-        assert (self.state / 'ready-2').exists()
+        self.stage()
         self.sign(issued=self.payload['issued'] + 1, withdrawn=[2], offer=None)
         self.reject('withdrawal while waiting')
         self.sign()
@@ -451,9 +450,7 @@ class Run:
             self.quit()
             self.verify(damage + ' clears staging and recovers', 2)
 
-        self.reset()
-        self.start(kill='ready')
-        self.ended()
+        self.stage()
         receipt = seen.read_bytes()
         seen.chmod(0)
         try:
@@ -504,9 +501,7 @@ class Run:
         shutil.copy2(self.old / library, self.app / library)
         self.verify('missing update library points to the website')
 
-        self.reset()
-        self.start(kill='ready')
-        self.ended()
+        self.stage()
         self.s.feed = flip(self.s.feed)
         self.start()
         self.marker('checked')
@@ -539,9 +534,7 @@ class Run:
         assert json.loads((self.state / 'seen.json').read_text())['refused'] == 2
         self.verify('macOS explicitly refused launch, original restored and reopened')
         for setting in ('{"automatic":false,"changed":1}', '{'):
-            self.reset()
-            self.start(kill='ready')
-            self.ended()
+            self.stage()
             (self.state / 'settings.json').write_text(setting)
             self.start()
             time.sleep(1.65)
