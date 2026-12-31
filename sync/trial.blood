@@ -236,16 +236,18 @@ fn edits(address: str, a: Desk, b: Desk, secret: [u8; 16]) needs { std.sys.Fs, s
 /// A window, without the window.
 struct Pane { book: zonu.Book, ours: Ours = Ours {} }
 
-/// Takes over the next book that comes, in so many nanoseconds.
-fn Pane.next(mut p: Pane, inbox: std.sync.Channel<Note>, news: std.sync.Channel<News>, within: u64) -> Option<u64> needs { std.sys.Clock } {
-    let until = std.sys.Clock.now() + within
+/// When the window took the book over, and how many nanoseconds it took.
+fn Pane.next(mut p: Pane, inbox: std.sync.Channel<Note>, news: std.sync.Channel<News>, until: u64) -> Option<(u64, u64)> needs { std.sys.Clock } {
     loop {
         let now = std.sys.Clock.now()
         if now >= until { return .None }
         let one = news.recv_timeout(until - now).ok()
         if move one is .Some(.Book { book, id, turn }) {
             let t = std.sys.Clock.now()
-            if p.ours.took(mut p.book, move book, id, turn, inbox) { return .Some(std.sys.Clock.now() - t) }
+            if p.ours.took(mut p.book, move book, id, turn, inbox) {
+                let at = std.sys.Clock.now()
+                return .Some((at, at - t))
+            }
         }
     }
 }
@@ -259,22 +261,27 @@ fn one_by_one(mut a: Pane, mut b: Pane, to_a: std.sync.Channel<Note>, to_b: std.
     for i in 0..200u64 {
         if pause > 0 { std.time.sleep(std.time.nanos((pause / 2 + i * 37 % pause) * 1_000_000)) }
         let k = i * 37 % a.book.todos.len()
+        // Each to-do in busy has a different creation minute, the same on both devices.
+        let created = a.book.todos[k].created
         let title = "Edit $i, $how"
         Meter.start()
         let t = std.sys.Clock.now()
         a.book.todos[k].title = title.clone()
         a.ours.edited(a.book, to_a)
         gave.push(std.sys.Clock.now() - t)
-        let there = false
-        while !there {
-            let .Some(ns) = b.next(to_b, from_b, 5_000_000_000) else { row("Edit $i didn't arrive", ""); return }
-            there = b.book.todos.any({ x => x.title == title })
-            if there {
-                shown.push(std.sys.Clock.now() - t)
+        let until = t + 5_000_000_000
+        loop {
+            let .Some((at, ns)) = b.next(to_b, from_b, until) else { row("Edit $i didn't arrive", ""); return }
+            if b.book.todos.any({ x => x.created == created && x.title == title }) {
+                shown.push(at - t)
                 took.push(ns)
+                break
             }
         }
-        while pause > 0 && Meter.saved_at(false) == 0 { std.time.sleep(std.time.millis(1)) }
+        while pause > 0 && Meter.saved_at(false) == 0 {
+            if std.sys.Clock.now() >= until { row("Edit $i wasn't saved", ""); return }
+            std.time.sleep(std.time.millis(1))
+        }
         if pause > 0 { safe.push(Meter.saved_at(false) - t) }
     }
     let what = "Edits in a book of ${a.book.todos.len()}, $how"

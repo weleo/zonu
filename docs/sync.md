@@ -708,8 +708,6 @@ window isn't seen as an edit, and the value from the other device wins at the ne
 
 The person has to make that change again. The question after a third file therefore adds one line ([wording](#wording)).
 
-Clock and unsent changes are always written before anything is sent.
-
 ### What stays on the device
 
 | Not synced | Why |
@@ -1101,8 +1099,8 @@ Both sides and the server run on that one Mac over loopback, and the server keep
 network in any of these numbers**, and no database. There are two sets, and they time different things.
 
 **The engine in Blood**, Mac engine to Mac engine, with CryptoKit and URLSession and the server of `sync/server`. Blood 0.0.26,
-release build. `sync/test.sh trial` repeats it and prints more. The larger book has 10,000 to-dos in 20 lists, with notes, subtasks
-and comments: 94,003 fields. *Before* is stage 1 (commit 24875b0), *now* is the engine with its worker. Both ran in turns, three
+release build. `sync/test.sh trial` runs the worker trial and prints more. The larger book has 10,000 to-dos in 20 lists, with notes, subtasks
+and comments: 94,003 fields. *Before* is stage 1 (commit 24875b0), *now* is the engine with its worker at 64cb54f. Both ran in turns, three
 times each. These are the middle ones of the three:
 
 | Edit until the other device shows it | Before | Now |
@@ -1131,11 +1129,13 @@ times each. These are the middle ones of the three:
 | Comparing 10,000 to-dos with the shadow, one title changed | 1.51 ms | 1.50 ms | 1.42 ms |
 | Encryption with CryptoKit | 1,070 MB/s | 1,094 MB/s | 1,105 MB/s |
 
-- **An edit** is timed 200 times over the event stream, each once the other device has the one before. "A moment" is 25 to 75 ms,
-  more or less how fast somebody works. A Mac with such gaps is slower to get going than one that is kept busy, before and now.
-  Now it is timed from the change in one window's book until the other window has it in its own, with the workers and all their
-  threads in between. Before there were no threads, and it ended when the engine had the merged book in memory. Drawing isn't in
-  either. For the trial of stage 1 the pauses were added for this comparison.
+- **An edit** is timed 200 times over the event stream. The 100th and 190th times in sorted order give p50 and p95.
+  Each edit waits for the other device to accept the previous one. With a pause it also waits for the sender's save, then
+  another 25 to 74 ms. These gaps are shorter than the receiver's 250 ms delay before saving, so several edits share a save.
+  Two simulated windows run in one process. Timing starts at the title change and ends when the receiving window takes over
+  the book. The trial now verifies the title and creation minute outside that interval. The numbers above included the title
+  lookup. Stage 1 stopped at the merged book in the engine, and the pauses were added locally for the comparison. Neither
+  trial draws a window or waits for the screen.
 - **Where the time went.** The first device sends before it saves. It compares the book once per edit instead of three times. The
   second one shows the news first and saves when no more come. A whole save writes the book and the sync file, 6 MB together.
 - **With other programs busy** the p95 doubles or triples, before and now. On this Mac at a load of 10 to 20 it was 23 to 33 ms for
@@ -1338,7 +1338,7 @@ on two more. The window never waits for any of them. The two talk over two chann
 | `Stands` | Show how things stand: a `Problem`, which is a `Step` and what it is about |
 | `TooLong` | Mark the to-dos with a text that can't be sent |
 | `Saves` | Say that saving fails, or works again |
-| `Gone` | Go on quitting. If `saved` is false, save the book in the window |
+| `Gone` | Both network threads have stopped. If `saved` is false, writing or flushing failed. Save the book in the window before quitting |
 
 **No edit is ever written over.** The window counts its edits and names the count with each. The worker names, with each book it
 sends, the last edit in it. If somebody has typed since, the numbers differ and the window drops that book. Its edit is on the way
