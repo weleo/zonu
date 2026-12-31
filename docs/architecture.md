@@ -29,7 +29,8 @@ this page says how the parts work together and which rules hold.
 So nearly everything can be tested without a window, a disk or a clock. [data-format.md](data-format.md) says how to-dos are saved.
 
 Zonu changes, draws and saves the book on the main thread. Workers paint the first wallpaper, make previews,
-check and write backups, and play sounds. In builds with automatic updates, a separate worker checks the feed
+check and write backups, play sounds, and wait for [assistants](assistant.md). That last one sleeps until
+somebody connects, and hands one request at a time to the main thread, which checks, saves and answers it. In builds with automatic updates, a separate worker checks the feed
 and prepares the next version. On quit, Zonu saves any pending changes and joins the backup worker before
 releasing the book lock. Only then can it replace the app.
 
