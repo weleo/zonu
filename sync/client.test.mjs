@@ -173,3 +173,49 @@ test('random deliveries and duplicates converge by stamp', async () => {
     throw err
   }
 })
+
+test('compaction after lost ack keeps the original receipt and newer edits', async t => {
+  let lost = true
+  async function transport(url, init) {
+    const res = await fetch(url,init)
+    if (lost) {
+      lost = false
+      await res.bytes()
+      throw new Error('lost ack')
+    }
+    return res
+  }
+  const [a,b] = await clients(t,{}, {transport},{})
+  const item = id()
+  await assert.rejects(a.edit(3,item,created('One')),/lost ack/)
+  await b.snapshot()
+  await b.edit(3,item,[title('Two')])
+  await a.sync()
+  assert.equal(a.cursor,2n)
+  assert.equal(a.state.get(3+item).fields.get(4).value,title('Two').value)
+  assert.equal(await digest(a.state),await digest(b.state))
+})
+
+test('corrupt snapshot cannot advance the cursor or discard the outbox', async t => {
+  let corrupt = true
+  async function transport(url, init) {
+    const res = await fetch(url,init)
+    if (!corrupt || !url.includes('/snapshots/')) return res
+    const bytes = await res.bytes()
+    bytes[bytes.length-1] ^= 1
+    return new Response(bytes)
+  }
+  const [a,b] = await clients(t,{}, {},{transport})
+  const item = id()
+  await a.edit(3,item,created('One'))
+  await a.snapshot()
+  b.queue(3,id(),created('Offline'))
+  await assert.rejects(b.sync(),{name:'OperationError'})
+  assert.equal(b.cursor,0n)
+  assert.equal(b.state.size,1)
+  corrupt = false
+  await b.sync()
+  await a.sync()
+  assert.equal(a.state.size,2)
+  assert.equal(await digest(a.state),await digest(b.state))
+})

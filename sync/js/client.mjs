@@ -125,15 +125,19 @@ export class Client {
       return true
     }
     check(reply.acks.length === records.length)
+    await this.mergeRecords(this.state, reply)
+    this.flight.splice(0, records.length)
+    this.cursor = reply.more ? reply.records.at(-1).seq : reply.head
+    return reply.more
+  }
+
+  async mergeRecords(state, reply) {
     const changes = await Promise.all(reply.records.map(async rec =>
       decodeBatch(await open(this.key, 1, rec.id, rec.blob))))
     for (const batch of changes) {
       for (const op of batch.ops) this.last = receive(this.last, op.hlc)
-      apply(this.state, batch)
+      apply(state, batch)
     }
-    this.flight.splice(0, records.length)
-    this.cursor = reply.more ? reply.records.at(-1).seq : reply.head
-    return reply.more
   }
 
   async snapshot() {
@@ -170,24 +174,41 @@ export class Client {
       for (const f of entity.fields.values()) this.last = receive(this.last, f.hlc)
     }
 
-    // The checkpoint already contains every acknowledged change through our old
-    // cursor. Carry only unsent work across it, including edits during download.
-    const unsent = new Map()
-    for (const item of this.flight) for (const op of item.ops) coalesce(unsent, op)
-    for (const op of operations(this.pending)) coalesce(unsent, op)
-    for (const [key, entity] of unsent) {
-      if (restored.has(key)) continue
-      const copy = this.state.get(key)
-      const fields = [...copy.fields.values()].map(({number, wire, value}) => ({number, wire, value}))
-      this.last = tick(this.last, this.now())
-      coalesce(unsent, { ...entity, fields, hlc: String(this.last) })
+    // A lost push response can leave our own creation in the tail. Catch up
+    // before deciding which entities really disappeared at the horizon.
+    let cursor = floor
+    if (this.flight.length || this.pending.size) {
+      for (;;) {
+        const res = await this.request('sync?since=' + cursor, 'POST', api.push([]))
+        const reply = api.parseResponse(await res.bytes(), cursor)
+        if (reply.snapshot) return // Superseded. Retry from the original cursor.
+        await this.mergeRecords(restored, reply)
+        cursor = reply.more ? reply.records.at(-1).seq : reply.head
+        if (!reply.more) break
+      }
     }
-    const ops = [...operations(unsent)]
-    apply(restored, { node: this.node, ops })
-    this.flight = pack(this.node, unsent)
-    this.pending.clear()
+
+    // Retry in-flight records byte for byte, even after compaction. Only a
+    // genuinely absent entity needs new operations for the full offline copy.
+    const missing = new Set()
+    const replay = ops => {
+      for (const op of ops) if (!restored.has(keyOf(op))) missing.add(keyOf(op))
+      apply(restored, { node: this.node, ops })
+    }
+    for (const item of this.flight) replay(item.ops)
+    replay([...operations(this.pending)])
+    for (const key of missing) {
+      const copy = this.state.get(key)
+      if (!copy.fields.has(1)) continue
+      for (const { number, wire, value } of copy.fields.values()) {
+        this.last = tick(this.last, this.now())
+        const op = { kind: copy.kind, id: copy.id, fields: [{number, wire, value}], hlc: String(this.last) }
+        coalesce(this.pending, op)
+        apply(restored, { node: this.node, ops: [op] })
+      }
+    }
     this.state = restored
-    this.cursor = floor
+    this.cursor = cursor
   }
 
   async *events(signal) {
