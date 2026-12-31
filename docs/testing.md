@@ -25,6 +25,7 @@ Follow [How much to test](../AGENTS.md#how-much-to-test) locally. [GitHub's chec
 Both use stand-ins for everything real. Nightlies and dry runs skip these two suites.
 Run `./mac/menu_test.sh` after changing `mac/menu.m`. It takes a second and tries it on a made-up menu bar.
 Run `./mac/remind_test.sh` after changing `mac/remind.m`. It takes a second, uses a stand-in for the Notification Center and asks nothing.
+Run `./mac/script_test.sh` after changing `mac/script.m` or `mac/Zonu.sdef`. It takes a few seconds, checks the dictionary and tries malformed Apple events without sending any.
 Run `./tools/check_test.sh` after changing `tools/check.sh`. It takes a few seconds and uses a stand-in for Blood.
 Run `./tools/speed_test.sh` after changing `tools/speed.sh` or `mac/speed_*.m`. It takes a few seconds, opens no Zonu and times nothing.
 
@@ -69,6 +70,15 @@ For a listening test, use the scratch app above on a Mac set up for VoiceOver. C
 - With the app running, check both appearances with Reduce Motion, Increase Contrast and Reduce Transparency.
   Check Full Keyboard Access separately. The automatic tests use simulated display options and leave the Mac's
   settings alone.
+
+For Voice Control, turn it on in System Settings → Accessibility and start the scratch app. It works with the names and
+actions made for VoiceOver, so it should need nothing of its own. This has not been tried yet. Check by hand:
+
+- "Show names" puts a name on every button, checkbox, list and to-do. "Show numbers" helps with whatever has none.
+- "Click Today", "Click Add", "Click Star" and "Click Paint the hallway" do what a click does. What is written on a
+  control is what can be said, also in German.
+- "Click Search" and then dictating fills the field, and so it goes in the add bar, a title and a note.
+- In Settings → Appearance, "Click Dark" and "Click Text size" followed by "Press right arrow" work.
 
 ## Look at it
 
