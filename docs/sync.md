@@ -620,7 +620,7 @@ what it is going to do:
 
 | Step | If it stops right after |
 | --- | --- |
-| 1. A *journal* goes into the sync file and is flushed to the disk: the hash of `zonu.json` as it is, the hash of the exact bytes about to be written, the local numbers given out, and what is needed to finish | `zonu.json` is still the old one |
+| 1. A *journal* goes into the sync file and is flushed to the disk: the hash of `zonu.json` as it is, the hash of the exact bytes about to be written, the values it intends to write, the local numbers given out, and what is needed to finish | `zonu.json` is still the old one |
 | 2. `zonu.json` is saved **and flushed to the disk** | `zonu.json` is the new one |
 | 3. Shadow, cursor and seal go into the sync file, and the journal is cleared, in one step | Done |
 
@@ -638,8 +638,12 @@ A start that finds a journal comes to it before any comparison. It looks at the 
 
 With a third file the journal's effects are dropped completely. **Send these changes** compares the file with the *old* shadow, the
 one from before the journal. The pull from the old cursor then brings the changes from other devices again, and they merge by the
-usual rules. Only the journal's local numbers are kept, as hints: what stands under one of them, with the same kind and the same
+usual rules. The journal's local numbers are kept as hints: what stands under one of them, with the same kind and the same
 `created`, is what had arrived.
+
+**What had just arrived isn't an edit.** Before anything gets a stamp, every field whose value in the file is the one the journal
+intended to write is left out of the differences. Otherwise an arrived title would get a new stamp here and beat a newer one that
+another device has written since.
 
 **The limit:** the engine can't tell "never written" from "written, then undone outside". What somebody set back in exactly that
 window isn't seen as an edit, and the value from the other device wins at the next pull:
@@ -739,7 +743,7 @@ At the start it is different: the file may have been changed while nobody was lo
 deleted, and waits for one of two answers:
 
 - **Send these changes.** They go to all devices like any others. After a crash they are what differs from the
-  [old shadow](#two-files-and-a-crash).
+  [old shadow](#two-files-and-a-crash), without what had just arrived.
 - **Join as a new device.** The engine forgets the shadow. What is in the file is kept, everything from the server comes back, and
   nothing is deleted anywhere.
 
