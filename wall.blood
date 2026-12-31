@@ -1,4 +1,4 @@
-/// A wallpaper painted straight into a Metal texture, in strips.
+/// A wallpaper painted straight into a Metal texture, in strips on several cores.
 namespace zonu.wall
 
 pub shareable extern service Metal {
@@ -15,25 +15,25 @@ pub fn discard(move wall: Wall) needs { Metal } {
     Metal.release(texture)
 }
 
-/// Send complete rows in order, including a short final strip.
-@inline
-priv fn strips(scene: u64, w: u64, h: u64, send: (u64, [u8]) -> ()) {
-    let rows = 32u64
-    let strip = Vec.with_capacity<u8>(w * rows * 4)
-    zonu.scenes.rows(scene, w, h, rows, mut strip, send)
+/// Metal doesn't promise that several threads may write to one texture at once, even to separate rows. A canvas gets
+/// its strips one after the other, and copying one is short next to painting it.
+layer Hung(texture: u64): zonu.scenes.Canvas needs { Metal } {
+    fn rows(y: u64, pixels: [u8]) -> bool { Metal.rows(texture, y, pixels) != 0 }
 }
 
-pub fn paint(scene: u64, w: u64, h: u64) -> Wall needs { Metal } {
+/// More cores than this gain little, and the window wants some at the start.
+const CORES: u64 = 8
+
+pub fn paint(scene: u64, w: u64, h: u64) -> Wall needs { Metal, std.tasks.Tasks } {
     let texture = Metal.make(w, h)
     if texture == 0 { return Wall { texture: 0 } }
-    let ok = true
-    strips(scene, w, h) { y, pixels => if Metal.rows(texture, y, pixels) == 0 { ok = false } }
+    let ok = provide { Hung(texture) } { zonu.scenes.strips(scene, w, h, 32, std.num.min(CORES, std.tasks.Tasks.width())) == h }
     if !ok { Metal.release(texture) }
     Wall { texture: if ok { texture } else { 0 } }
 }
 
 /// One painting for the main window. Closing the channel leaves the result available.
-pub fn prepare(scene: u64, out: std.sync.Channel<Wall>) needs { Metal } {
+pub fn prepare(scene: u64, out: std.sync.Channel<Wall>) needs { Metal, std.tasks.Tasks } {
     defer out.close()
     match out.try_send(paint(scene, zonu.host.WALL_W, zonu.host.WALL_H)) {
         .Ok(_) => ()
@@ -44,7 +44,7 @@ pub fn prepare(scene: u64, out: std.sync.Channel<Wall>) needs { Metal } {
 
 /// After the first turn we can wait. An empty, closed channel means the first
 /// draw already tried to bind this texture and needs the ordinary upload.
-pub fn painting(early: std.sync.Channel<Wall>, first: bool, initial: u64, scene: u64) -> Wall needs { Metal } {
+pub fn painting(early: std.sync.Channel<Wall>, first: bool, initial: u64, scene: u64) -> Wall needs { Metal, std.tasks.Tasks } {
     if first {
         let wall = early.recv() ?? Wall { texture: 0 }
         if scene == initial { return move wall }
