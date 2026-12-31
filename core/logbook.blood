@@ -1,0 +1,484 @@
+/// Canceling, and what finished things do from then on: when they leave their list, and how the Logbook shows them.
+namespace zonu
+
+// ---- When something goes to the Logbook ----
+
+/// Tells what is in the Logbook from what is still in its list, all by one rule.
+pub struct Shelf {
+    at_once: bool
+    /// `Book.logged`, or the smallest number.
+    upto: i64
+    /// Just finished, so not gone yet.
+    lingering: Set<u64> = Set.new<u64>()
+}
+
+pub fn Book.shelf(b: zonu.Book) -> zonu.Shelf { zonu.Shelf { at_once: b.prefs.log is .AtOnce, upto: b.logged ?? std.i64.MIN } }
+
+/// For the page on screen. In the Logbook itself nothing lingers.
+pub fn App.shelf(a: zonu.App) -> zonu.Shelf {
+    let s = a.book.shelf()
+    if a.lingering.is_empty() || a.place is .Logbook && a.query.is_empty() { return s }
+    zonu.Shelf { lingering: set_of(a.lingering), ..s }
+}
+
+@inline
+fn Shelf.holds(s: zonu.Shelf, done_at: Option<i64>, pending: Option<zonu.Mark>) -> bool {
+    done_at is .Some(at) && (s.at_once || at <= s.upto && pending.is_none())
+}
+/// Whether it has gone to the Logbook.
+@inline
+pub fn Shelf.has(s: zonu.Shelf, t: zonu.Todo) -> bool { s.holds(t.done_at, t.pending) }
+@inline
+pub fn Shelf.has_list(s: zonu.Shelf, l: zonu.List) -> bool { s.holds(l.done_at, l.pending) }
+/// Whether it still stands in its list: it is open, waits for the Logbook, or was finished a moment ago.
+@inline
+pub fn Shelf.keeps(s: zonu.Shelf, t: zonu.Todo) -> bool { t.done_at.is_none() || !s.has(t) || s.lingering.contains(t.id) }
+
+/// Whoever logs next, here or on another device, may not have seen this one, and two finishes can share a minute. So
+/// everything that has to wait carries a mark until it is logged.
+fn Shelf.mark(s: zonu.Shelf, to: zonu.State) -> Option<zonu.Mark> { if s.at_once || to is .Open { .None } else { .Some(.Yes) } }
+
+/// Changing the kind of finish is not a second finish.
+fn State.keeping(s: zonu.State, was: Option<i64>) -> zonu.State {
+    match s {
+        .Open => .Open
+        .Done { at } => .Done { at: was ?? at }
+        .Canceled { at } => .Canceled { at: was ?? at }
+    }
+}
+
+/// Sets the state of a to-do. One that was finished before stays where it is, in its list or in the Logbook.
+fn Shelf.finish(s: zonu.Shelf, mut t: zonu.Todo, to: zonu.State) {
+    let was = if t.done_at.is_some() { t.pending } else { s.mark(to) }
+    t.set_state(to.keeping(t.done_at))
+    if to is .Open { return }
+    t.pending = was
+    // That it has come into Today by itself is over, and somebody has seen to it.
+    if t.fresh.is_some() { t.fresh = .None; t.changed = if to is .Done { at } | .Canceled { at } { .Some(at) } else { .None } }
+}
+
+fn Shelf.finish_list(s: zonu.Shelf, mut l: zonu.List, to: zonu.State) {
+    let was = if l.done_at.is_some() { l.pending } else { s.mark(to) }
+    l.set_state(to.keeping(l.done_at))
+    if !(to is .Open) { l.pending = was }
+}
+
+/// Whether something finished still waits in its list.
+pub fn Book.has_waiting(b: zonu.Book) -> bool {
+    if b.prefs.log is .AtOnce { return false }
+    let s = b.shelf()
+    b.todos.any({ t => t.done_at.is_some() && !s.has(t) }) || b.lists.any({ l => l.done_at.is_some() && !s.has_list(l) })
+}
+
+/// Sends everything finished by minute `upto` to the Logbook, whichever way it was finished. `Book.logged` never goes
+/// back. Says what it was before.
+fn Book.log_until(mut b: zonu.Book, upto: i64) -> zonu.Removed {
+    let r = zonu.Removed { label: "" }
+    let marks: Vec<u64> = []
+    let last = b.logged ?? std.i64.MIN
+    for t in mut b.todos {
+        let .Some(at) = t.done_at else { continue }
+        if at > upto { continue }
+        last = std.num.max(last, at)
+        if t.pending.is_some() { t.pending = .None; marks.push(t.id) }
+    }
+    for l in mut b.lists {
+        let .Some(at) = l.done_at else { continue }
+        if at > upto { continue }
+        last = std.num.max(last, at)
+        if l.pending.is_some() { l.pending = .None; marks.push(l.id) }
+    }
+    let now: Option<i64> = if last == std.i64.MIN { .None } else { .Some(last) }
+    if now == b.logged && marks.is_empty() { return r }
+    r.unlogged = .Some((b.logged, move marks))
+    b.logged = now
+    r
+}
+
+/// Log Completed: everything that waits, also outside of what is picked.
+pub fn Book.log_all(mut b: zonu.Book) -> zonu.Removed {
+    if !b.has_waiting() { return zonu.Removed { label: "" } }
+    b.log_until(std.i64.MAX)
+}
+
+/// With `.Daily`, what was finished until the end of yesterday. Whether anything went. Doing it again does nothing.
+pub fn Book.log_yesterday(mut b: zonu.Book, today: i64) -> bool { b.prefs.log is .Daily && !b.log_until(today * 1440 - 1).is_empty() }
+
+/// Changes when finished things go to the Logbook. What is there stays there.
+pub fn Book.set_log(mut b: zonu.Book, to: zonu.Log, today: i64) {
+    if b.prefs.log == to { return }
+    // Leaving `.AtOnce`, all of it is in there. Going back to it, nothing waits any more.
+    if b.prefs.log is .AtOnce || to is .AtOnce { let _ = b.log_until(std.i64.MAX) }
+    // Neither does old history wait that is imported later.
+    if b.prefs.log is .AtOnce { b.logged = .Some(std.num.max(b.logged ?? std.i64.MIN, today * 1440 - 1)) }
+    b.prefs.log = to
+    let _ = b.log_yesterday(today)
+}
+
+fn Book.unlog(mut b: zonu.Book, mut r: zonu.Removed) {
+    let .Some((logged, marks)) = std.mem.replace(mut r.unlogged, .None) else { return }
+    b.logged = logged
+    let these = set_of(marks)
+    for t in mut b.todos { if t.done_at.is_some() && these.contains(t.id) { t.pending = .Some(.Yes) } }
+    for l in mut b.lists { if l.done_at.is_some() && these.contains(l.id) { l.pending = .Some(.Yes) } }
+}
+
+/// On a new day, after waking up and when Zonu starts.
+pub fn App.log_yesterday(mut a: zonu.App) { if a.book.log_yesterday(a.today) { a.dirty = true } }
+
+// ---- What the Logbook shows ----
+
+/// The day something was finished or deleted, with its year.
+pub fn Lang.full_date(l: zonu.Lang, minute: i64) -> str {
+    let day = std.num.clamp(std.i64.div_floor(minute, 1440), -FAR, FAR)
+    "${l.day_month_long(day)} ${zonu.dates.civil(day).year}"
+}
+
+/// In the Logbook the rows say on which day, not how long ago.
+pub fn App.dates_in_full(a: zonu.App) -> bool { a.place is .Logbook | .LoggedProjects && a.query.is_empty() }
+
+/// The finished projects on the page. Each is one entry with everything in it.
+fn App.logged_projects(a: zonu.App) -> Vec<u64> {
+    if !(a.place is .Logbook | .LoggedProjects) || !a.query.is_empty() { return [] }
+    let (s, sieve) = (a.book.shelf(), a.sieve())
+    [l.id for l in a.book.lists if s.has_list(l) && sieve.lets_list(l.id)]
+}
+
+/// Today, and then every month that has something, the latest first. A minute that lies ahead, because a clock was
+/// wrong, stands in its own month.
+fn App.log_sections(a: zonu.App, s: zonu.Shelf) -> Vec<zonu.Section> {
+    let rows: Vec<(i64, u64)> = []
+    if a.place is .Logbook {
+        let index = a.book.list_index()
+        for t in a.book.todos {
+            if s.has(t) && index.lookup(t.list) is .Some(i) && a.place.includes(t, a.book.lists[i], a.today, false) { rows.push((t.done_at ?? 0, t.id)) }
+        }
+    }
+    for l in a.book.lists { if s.has_list(l) { rows.push((l.done_at ?? 0, l.id)) } }
+    rows.sort_by({ (x: (i64, u64), y: (i64, u64)) -> Ordering => y.0.cmp(x.0) })
+    let today = [r.1 for r in rows if std.i64.div_floor(r.0, 1440) == a.today]
+    let out: Vec<zonu.Section> = []
+    if !today.is_empty() { out.push(zonu.Section { title: a.lang.today(), ids: move today }) }
+    let last: Option<i64> = .None
+    for r in rows {
+        let day = std.num.clamp(std.i64.div_floor(r.0, 1440), -FAR, FAR)
+        if day == a.today { continue }
+        let month = zonu.dates.first_of_month(day)
+        if last != .Some(month) {
+            out.push(zonu.Section { title: zonu.dates.month_title(a.lang, day), ids: [] })
+            last = .Some(month)
+        }
+        let n = out.len() - 1
+        out[n].ids.push(r.1)
+    }
+    out
+}
+
+/// What is folded at the foot of a project, the latest first: what is in the Logbook, and then each archived heading
+/// with what stands under it. This is whatever the filter says: see core/tagfilter.blood.
+fn App.all_foot(a: zonu.App) -> Vec<zonu.Section> {
+    let .List { id } = a.place else { return [] }
+    if !a.query.is_empty() || !a.book.named_list(id) { return [] }
+    let s = a.shelf()
+    let rows = [(t.done_at ?? 0, t.id, t.heading ?? 0) for t in a.book.todos if t.list == id && !s.keeps(t) && (id != INBOX || t.when.is_none())]
+    rows.sort_by({ (x: (i64, u64, u64), y: (i64, u64, u64)) -> Ordering => y.0.cmp(x.0) })
+    let away = [(h.archived ?? 0, h.id, h.title.clone()) for h in a.book.headings if h.list == id && h.archived.is_some()]
+    away.sort_by({ (x: (i64, u64, str), y: (i64, u64, str)) -> Ordering => y.0.cmp(x.0) })
+    let under = Map.with_capacity<u64, u64>(away.len())
+    for i in 0..away.len() { under.insert(away[i].1, i) }
+    let out: Vec<zonu.Section> = []
+    let plain: Vec<u64> = []
+    let groups = Vec.filled<Vec<u64>>(away.len(), [])
+    for r in rows {
+        if under.lookup(r.2) is .Some(i) { groups[i].push(r.1) }
+        else { plain.push(r.1) }
+    }
+    if !plain.is_empty() { out.push(zonu.Section { title: "", ids: move plain }) }
+    for i in 0..away.len() { out.push(zonu.Section { title: away[i].2.clone(), ids: std.mem.take(mut groups[i]) }) }
+    out
+}
+
+/// The to-dos in `App.foot`.
+pub fn App.finished(a: zonu.App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for s in a.foot() { out.append_copy(s.ids) }
+    out
+}
+
+/// The same with every finished project opened up, for paper, the clipboard and other apps.
+fn Book.unfold(b: zonu.Book, move sections: Vec<zonu.Section>) -> Vec<zonu.Section> {
+    let projects = set_of([l.id for l in b.lists if l.done_at.is_some()])
+    if projects.len() == 0 || !sections.any({ s => s.ids.any({ id => projects.contains(id) }) }) { return sections }
+    let lists = b.list_index()
+    let groups = Vec.filled<Vec<u64>>(b.lists.len(), [])
+    for t in b.todos {
+        if projects.contains(t.list) && lists.lookup(t.list) is .Some(i) { groups[i].push(t.id) }
+    }
+    let out: Vec<zonu.Section> = []
+    for s in sections {
+        let alone = [id for id in s.ids if !projects.contains(id)]
+        if !alone.is_empty() { out.push(zonu.Section { title: s.title.clone(), ids: move alone }) }
+        for id in s.ids {
+            if projects.contains(id) && lists.lookup(id) is .Some(i) { out.push(zonu.Section { title: b.lists[i].name.clone(), ids: std.mem.take(mut groups[i]) }) }
+        }
+    }
+    out
+}
+
+// ---- What can be asked for ----
+
+/// Everything about the Logbook, the Trash and canceling that can be asked for.
+@derive(Copy, Eq, Show)
+pub enum LogAct {
+    /// Cancels all of `App.targets()`, or opens them again if all are canceled.
+    Cancel
+    /// The same for one to-do, with ⌥ on its box.
+    CancelOne { id: u64 }
+    /// The same for a subtask of the open to-do.
+    CancelStep { id: u64 }
+    /// Completes or cancels all of `App.step_targets()`, or opens them again.
+    Steps { cancel: bool }
+    /// Shows what an entry of the Trash says.
+    Look { id: u64 }
+    PutBack { id: u64 }
+    /// Asks whether to empty the Trash.
+    AskEmpty
+    Empty
+    /// Log Completed.
+    All
+    /// When finished things go to the Logbook.
+    When { to: zonu.Log }
+    /// Shows a finished project with what is in it.
+    Project { id: u64 }
+}
+
+/// What one of these did, for `App.report` to say and show.
+pub struct Report {
+    pub said: str = ""
+    pub undo: Option<zonu.Removed> = .None
+    /// These have just been finished and stay where they are for a moment.
+    pub lingers: Vec<u64> = []
+    /// All of these are canceled, so they are opened again like completed ones.
+    pub reopens: Vec<u64> = []
+}
+
+fn App.log_act(mut a: zonu.App, act: zonu.LogAct) -> zonu.Report {
+    match act {
+        .Cancel => return a.cancel(a.targets())
+        .CancelOne { id } => return a.cancel([id])
+        .CancelStep { id } => a.finish_steps([id], true)
+        .Steps { cancel } => a.finish_steps(a.step_targets() ?? [], cancel)
+        .Look { id } => if a.book.trashed_at(id).is_some() { a.popup = .Trashed { id } }
+        .PutBack { id } => return a.put_back(id)
+        .AskEmpty => {
+            a.erasing = [x.id for x in a.book.trashed()]
+            a.popup = if a.erasing.is_empty() { .None } else { .EmptyTrash }
+        }
+        .Empty => return a.empty_trash()
+        .All => return a.log_completed()
+        .When { to } => {
+            a.popup = .None
+            if a.book.prefs.log != to {
+                a.book.set_log(to, a.today)
+                a.dirty = true
+            }
+        }
+        .Project { id } => {
+            a.go(.List { id })
+            a.show_done = true
+        }
+    }
+    zonu.Report {}
+}
+
+fn App.log_completed(mut a: zonu.App) -> zonu.Report {
+    a.popup = .None
+    let r = a.book.log_all()
+    if r.is_empty() { return zonu.Report {} }
+    a.lingering = []
+    a.dirty = true
+    a.hear(.Placed)
+    zonu.Report { said: a.lang.said_logged(), undo: .Some(move r) }
+}
+
+// ---- Canceling ----
+
+/// Cancels to-dos. A completed one keeps the minute in which it was. For a repeating one it is like completing it: the
+/// next one follows, once.
+pub fn Book.cancel(mut b: zonu.Book, ids: [u64], today: i64, minute: i64) -> zonu.Removed {
+    let these = set_of(ids)
+    let open = [t.id for t in b.todos if these.contains(t.id) && !t.is_done()]
+    let r = b.set_done(open, true, today, minute)
+    let now = set_of(open)
+    for t in mut b.todos {
+        if !these.contains(t.id) { continue }
+        let .Done { at } = t.state() else { continue }
+        if !now.contains(t.id) { r.was.push(zonu.Was { id: t.id, what: t.was_done() }) }
+        t.set_state(.Canceled { at })
+    }
+    r
+}
+
+/// Whether canceling `ids` would cancel any, and not open them again.
+pub fn App.will_cancel(a: zonu.App, ids: [u64]) -> bool {
+    let these = set_of(ids)
+    a.book.todos.any({ t => these.contains(t.id) && !(t.state() is .Canceled { .. }) }) ||
+        a.book.lists.any({ l => these.contains(l.id) && l.done_at.is_some() && l.canceled.is_none() })
+}
+
+fn App.cancel(mut a: zonu.App, ids: Vec<u64>) -> zonu.Report {
+    a.popup = .None
+    if !a.will_cancel(ids) { return zonu.Report { reopens: ids.clone() } }
+    let lists = a.book.set_projects(ids, true)
+    let r = a.book.cancel(ids, a.today, a.minute)
+    let these = [w.id for w in r.was]
+    let n = these.len()
+    if n + lists == 0 { return zonu.Report {} }
+    a.dirty = true
+    // Unlike completing one, this rings no bell.
+    a.hear(.Placed)
+    let out = zonu.Report { lingers: move these }
+    if lists > 0 { out.said = a.lang.said_canceled_items(n + lists) }
+    else if n > 1 {
+        out.said = a.lang.said_canceled(n)
+        out.undo = .Some(move r)
+    } else if a.ax { a.speech = a.lang.said_canceled(n) }
+    out
+}
+
+/// The subtasks that Complete and Cancel in the menu are about: the selected ones, or the one being typed. Empty with
+/// the caret in a blank one, and `.None` when they are about to-dos.
+pub fn App.step_targets(a: zonu.App) -> Option<Vec<u64>> {
+    if !(a.popup is .None) || a.picked.any({ id => id != a.open }) { return .None }
+    let i = a.book.todo_ix(a.open)?
+    let picks = a.checklist.picks.ids
+    let id = a.checklist.editing ?? 0
+    if picks.is_empty() && a.checklist.editing.is_none() { return .None }
+    .Some([s.id for s in a.book.todos[i].steps if picks.contains(s.id) || picks.is_empty() && s.id == id])
+}
+
+/// Whether completing `ids`, or canceling them, would finish any, and not open them again.
+pub fn App.will_finish_steps(a: zonu.App, ids: [u64], cancel: bool) -> bool {
+    let .Some(i) = a.book.todo_ix(a.open) else { return false }
+    let these = set_of(ids)
+    a.book.todos[i].steps.any({ s => these.contains(s.id) && if cancel { s.canceled.is_none() } else { !s.done } })
+}
+
+/// Completes or cancels subtasks of the open to-do, or opens them all again.
+fn App.finish_steps(mut a: zonu.App, ids: [u64], cancel: bool) {
+    let .Some(i) = a.book.todo_ix(a.open) else { return }
+    let these = set_of(ids)
+    if !a.book.todos[i].steps.any({ s => these.contains(s.id) }) { return }
+    let on = a.will_finish_steps(ids, cancel)
+    for s in mut a.book.todos[i].steps {
+        if !these.contains(s.id) { continue }
+        s.done = on
+        if cancel || !on { s.canceled = if on { .Some(.Yes) } else { .None } }
+    }
+    a.hear(if !on { .Reopened } else if cancel { .Placed } else { .Step })
+    a.dirty = true
+}
+
+// ---- Finished projects ----
+
+pub fn List.state(l: zonu.List) -> zonu.State {
+    match l.done_at {
+        .None => .Open
+        .Some(at) => if l.canceled.is_some() { .Canceled { at } } else { .Done { at } }
+    }
+}
+
+/// Opens the finished projects among `ids` again, or marks the completed ones as canceled. What is in them stays as
+/// it is. Returns how many changed.
+fn Book.set_projects(mut b: zonu.Book, ids: [u64], cancel: bool) -> u64 {
+    let these = set_of(ids)
+    let n: u64 = 0
+    for l in mut b.lists {
+        if !these.contains(l.id) { continue }
+        match l.state() {
+            .Open => continue
+            .Canceled { .. } => if cancel { continue } else { l.set_state(.Open) }
+            .Done { at } => l.set_state(if cancel { .Canceled { at } } else { .Open })
+        }
+        n += 1
+    }
+    n
+}
+
+/// Opens or deletes projects that are picked in the Logbook, with the to-dos picked beside them. None if there are none.
+fn App.act_on_projects(mut a: zonu.App, ids: [u64], what: zonu.Act) -> Option<zonu.Report> {
+    if !(what is .Done | .Delete) || !ids.any({ id => a.book.list_ix(id).is_some() }) { return .None }
+    if what is .Delete {
+        let r = a.book.trash_all(ids, a.minute)
+        if r.is_empty() { return .Some(zonu.Report { said: a.lang.cant_trash_project() }) }
+        a.dirty = true
+        a.hear(.Removed)
+        // A project with templates stays, whatever goes beside it.
+        let kept = [id for id in ids if a.book.list_ix(id).is_some()].len()
+        let said = if kept == 0 { a.lang.said_deleted_items(ids.len) } else { a.lang.said_deleted_some(ids.len - kept, kept) }
+        return .Some(zonu.Report { said, undo: .Some(move r) })
+    }
+    if a.will_complete(ids) { return .None }
+    let n = a.book.set_projects(ids, false) + a.book.set_done(ids, false, a.today, a.minute).was.len()
+    a.dirty = true
+    a.hear(.Reopened)
+    .Some(zonu.Report { said: a.lang.said_reopened_items(n) })
+}
+
+fn App.trash_project(mut a: zonu.App, id: u64) -> zonu.Report {
+    if id == INBOX || !a.book.named_list(id) { return zonu.Report {} }
+    let name = a.book.list_name(id)
+    let r = a.book.trash_all([id], a.minute)
+    if r.is_empty() { return zonu.Report { said: a.lang.cant_trash_project() } }
+    if (a.place == .List { id }) { a.go(.List { id: INBOX }) }
+    if a.book.todo_ix(a.open) is .None { a.show(0) }
+    a.dirty = true
+    a.hear(.Removed)
+    zonu.Report { said: a.lang.said_deleted_list(name, r.spots.len()), undo: .Some(move r) }
+}
+
+// ---- The Trash on screen ----
+
+fn App.put_back(mut a: zonu.App, id: u64) -> zonu.Report {
+    a.popup = .None
+    let .Some(x) = a.book.trashed_at(id) else { return zonu.Report {} }
+    let near = a.next_entry(id, true)
+    if near == id { near = a.next_entry(id, false) }
+    let title = if x.is_list { a.book.trash.lists[x.ix].it.list.name.clone() } else { a.book.trash.todos[x.ix].todo.title.clone() }
+    zonu.Report { said: match a.book.put_back_from_trash(id, a.minute, a.lang) {
+        .In { id: to } => {
+            a.dirty = true
+            a.hear(.Placed)
+            if a.in_trash() && near != id { a.reveal_row = near }
+            let shelf = a.book.shelf()
+            let done = if x.is_list { a.book.lists.any({ l => l.id == id && shelf.has_list(l) }) } else { a.book.todos.any({ t => t.id == id && shelf.has(t) }) }
+            if done { a.lang.said_back_in(title, a.lang.place(.Logbook)) }
+            else if x.is_list { a.lang.said_back(title) }
+            else if to == INBOX { a.lang.said_back_in(title, a.lang.inbox()) }
+            else if a.book.list_name(to).is_empty() { a.lang.said_back_in(title, a.lang.no_project()) }
+            else { a.lang.said_back_in(title, a.book.list_name(to)) }
+        }
+        .Extra => a.lang.cant_put_back_extra(title)
+        .Gone | .Taken | .Clears => a.lang.cant_put_back(title)
+    } }
+}
+
+/// Erases what was in the Trash when it was asked. Nothing can bring that back, so nothing offers to.
+fn App.empty_trash(mut a: zonu.App) -> zonu.Report {
+    let ids = std.mem.take(mut a.erasing)
+    if !(a.popup is .EmptyTrash) { return zonu.Report {} }
+    a.popup = .None
+    let n = a.book.erase(ids)
+    if n == 0 { return zonu.Report {} }
+    a.dirty = true
+    a.forget_past()
+    a.hear(.Removed)
+    zonu.Report { said: a.lang.said_erased(n) }
+}
+
+/// Ends everything that could be taken back.
+fn App.forget_past(mut a: zonu.App) {
+    a.quiet = .None
+    a.parted = []
+    if a.toast is .Some(t) && t.undo.is_some() { a.toast = .None }
+}
