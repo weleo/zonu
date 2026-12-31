@@ -1,0 +1,113 @@
+/// Stress the windowing and landing paths with unequal neighbours.
+namespace zonu.pick_view_tests
+
+test "ten thousand mixed rows stay bounded and a jump lands on the last one" {
+    let a = start(10_000)
+    for i in 0..a.book.todos.len() {
+        if i % 2 == 1 { a.book.todos[i].steps = [zonu.Step { id: 20_000 + i, title: "Bread" }] }
+    }
+    let w = open(a)
+    let page = a.rows_id()
+    let .Some(range) = w.scroll_range_of(page) else { assert false; return }
+    let pair = 2.0 * zonu.ROW_STEP + zonu.look.ROW_DETAIL_H
+    let length = 5000.0 * pair + zonu.look.MARGIN + zonu.look.LIST_END - zonu.look.TIGHT
+    assert std.f32.abs(range.most + range.height - length) < 1.0
+    scroll(mut w, mut a, pair * 2500.0)
+    let .Some(box) = w.rect_of(page) else { assert false; return }
+    let y = box.y + zonu.look.MARGIN
+    for i in 5000..5016u64 {
+        let .Some(r) = w.rect_of(a.row_id(a.book.todos[i].id)) else { assert false; return }
+        let h = zonu.look.ROW_H + if i % 2 == 1 { zonu.look.ROW_DETAIL_H } else { 0.0 }
+        assert r.h == h && std.f32.abs(r.y - y) < 0.5
+        y += h + zonu.look.TIGHT
+    }
+    assert w.node_count() < 2500
+    press(mut w, mut a, .Up, ui.Mods {})
+    turn(mut w, mut a)
+    assert in_view(w, a, 9999) && w.focused() == a.row_id(a.book.todos[9999].id)
+}
+
+test "a drag crosses a tall neighbour at its middle even when the list scrolls" {
+    let a = start(100)
+    a.book.todos[1].steps = [zonu.Step { id: 900, title: "Bread" }]
+    let id = a.book.todos[0].id
+    a.picked = [id, a.book.todos[4].id]
+    let w = open(a)
+    let .Some(r) = w.rect_of(a.row_id(id)) else { assert false; return }
+    let (x, y) = (r.x + 150.0, r.y + r.h / 2.0)
+    w.input_with(mut a, .Down { x, y }, zonu.view_tests.draw, zonu.view_tests.on)
+    w.input_with(mut a, .Move { x, y: y + 22.0 }, zonu.view_tests.draw, zonu.view_tests.on)
+    turn(mut w, mut a)
+    assert a.drag is .Some(d) && d.moved == 0
+    w.input_with(mut a, .Wheel { x, y: y + 22.0, dy: 10.0 }, zonu.view_tests.draw, zonu.view_tests.on)
+    turn(mut w, mut a)
+    assert a.drag is .Some(d) && d.moved == 1
+    let preview = a.arranged(a.sections()[0].ids)
+    assert preview[1] == id
+    w.input_with(mut a, .Up { x, y: y + 22.0 }, zonu.view_tests.draw, zonu.view_tests.on)
+    turn(mut w, mut a)
+    let .Some(d) = a.dropped else { assert false; return }
+    zonu.view_tests.send(mut w, mut a, .DropOn { id, list: 0, moved: d.moved })
+    assert a.visible() == preview
+    zonu.view_tests.send(mut w, mut a, .Undo)
+    assert a.visible()[0] == id
+}
+
+test "tall selected companions do not displace a short row landing among short neighbours" {
+    let a = start(9)
+    for i in 1..5u64 { a.book.todos[i].steps = [zonu.Step { id: 900 + i, title: "Bread" }] }
+    let ids = a.visible()
+    a.picked = ids[0..5].to_vec()
+    let p = zonu.rows.layout(a, a.sections(), [], false)
+    let moved = p.crossed(a, ids[0], 152.0)
+    assert moved == 4
+    assert a.drop_plan(ids[0], moved) is .Some((block, before)) && block == a.picked && before == 0
+}
+
+/// Tall and short to-dos, dragged alone or together, with and without scrolling on the way. The seed is fixed.
+test "forty random drags end where the preview shows and lose no to-do" {
+    let a = start(60)
+    for i in 0..60u64 {
+        if i % 3 == 1 || i % 5 == 2 { a.book.todos[i].steps = [zonu.Step { id: 900 + i, title: "Bread" }] }
+    }
+    let all = a.visible()
+    all.sort()
+    let w = open(a)
+    let seed: u64 = 7
+    for _ in 0..40 {
+        let draws: Vec<u64> = []
+        for _ in 0..6 { seed = (seed * 1103515245 + 12345) % 2147483648; draws.push(seed / 65536) }
+        let shown = [id for id in a.visible() if in_reach(w, a, id)]
+        let id = shown[draws[0] % shown.len()]
+        a.picked = [id]
+        if draws[1] % 2 == 0 { for k in 2..5u64 { let x = a.visible()[draws[k] % 60]; if !a.is_picked(x) { a.picked.push(x) } } }
+        let alone = a.picked.len() == 1
+        let .Some(r) = w.rect_of(a.row_id(id)) else { assert false; return }
+        let (x, y) = (r.x + 150.0, r.y + 18.0)
+        let to = 160.0 + (draws[5] % 480).to_f32()
+        w.input_with(mut a, .Down { x, y }, zonu.view_tests.draw, zonu.view_tests.on)
+        for at in [(y + to) / 2.0, to] {
+            w.input_with(mut a, .Move { x: x + 9.0, y: at }, zonu.view_tests.draw, zonu.view_tests.on)
+            turn(mut w, mut a)
+        }
+        w.input_with(mut a, .Wheel { x, y: to, dy: (draws[2] % 400).to_f32() - 200.0 }, zonu.view_tests.draw, zonu.view_tests.on)
+        turn(mut w, mut a)
+        let preview = a.arranged(a.visible())
+        // Alone, its empty place is never further from the card than half of the tallest neighbour.
+        if alone && preview[0] != id && preview[59] != id && w.rect_of(a.row_id(id)) is .Some(slot) {
+            assert std.f32.abs(slot.y - (to - 18.0)) <= (zonu.ROW_STEP + zonu.look.ROW_DETAIL_H) / 2.0 + 1.0
+        }
+        w.input_with(mut a, .Up { x: x + 9.0, y: to }, zonu.view_tests.draw, zonu.view_tests.on)
+        turn(mut w, mut a)
+        let .Some(d) = std.mem.replace(mut a.dropped, .None) else { assert false; return }
+        zonu.view_tests.send(mut w, mut a, .DropOn { id, list: 0, moved: d.moved })
+        turn(mut w, mut a)
+        assert a.visible() == preview
+        let now = a.visible()
+        now.sort()
+        assert now == all && a.book.todos.len() == 60
+    }
+}
+
+/// Whether the row can be taken hold of, clear of the add bar and the toolbar.
+fn in_reach(w: ui.Scene<zonu.Msg>, a: zonu.App, id: u64) -> bool { w.rect_of(a.row_id(id)) is .Some(r) && r.y > 120.0 && r.y + r.h < 660.0 }
