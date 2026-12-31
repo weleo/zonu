@@ -1,0 +1,113 @@
+/// What the date keys and the pickers do to dates, and what they must not touch.
+namespace zonu.when_tests
+
+/// Tuesday, 29 December 2026, 10:00.
+const TODAY: i64 = 20816
+const NOW: i64 = 20816 * 1440 + 600
+
+fn on(day: i64) -> Option<zonu.When> { .Some(.Day { day }) }
+fn with(when: Option<zonu.When>, due: Option<i64> = .None) -> zonu.Dates { zonu.Dates { when, due } }
+fn start(d: zonu.Dates, by: i64) -> Option<zonu.When> { d.after(.MoveStart { by }, NOW).when }
+fn due(d: zonu.Dates, by: i64) -> Option<i64> { d.after(.MoveDue { by }, NOW).due }
+fn begin(d: zonu.Dates, to: Option<zonu.When>) -> zonu.Dates { d.after(.Start { to }, NOW) }
+
+const EVENING: Option<zonu.When> = .Some(.Day { day: 20816, evening: true })
+
+test "the start moves forward from today if it is absent or over" {
+    assert start(with(.None), 1) == on(TODAY + 1)
+    assert start(with(.Some(.Someday)), 7) == on(TODAY + 7)
+    assert start(with(on(TODAY - 5)), 1) == on(TODAY + 1)
+    assert start(with(on(TODAY + 3)), 7) == on(TODAY + 10)
+    assert start(with(EVENING), 1) == on(TODAY + 1)
+}
+
+test "the start moves back to today at the most, and needs a day to count from" {
+    assert start(with(on(TODAY + 3)), -1) == on(TODAY + 2)
+    assert start(with(on(TODAY + 3)), -7) == on(TODAY)
+    assert start(with(.None, .Some(TODAY + 9)), -1) == on(TODAY + 8)
+    assert start(with(.None, .Some(TODAY)), -1) == .None
+    assert start(with(.None), -1) == .None
+    assert start(with(EVENING), -1) == EVENING
+    assert start(with(on(TODAY - 2)), -7) == on(TODAY - 2)
+}
+
+test "the deadline counts from its own day" {
+    assert due(with(.None, .Some(TODAY - 3)), 1) == .Some(TODAY - 2)
+    assert due(with(.None), 1) == .Some(TODAY + 1)
+    assert due(with(on(TODAY + 5)), 7) == .Some(TODAY + 12)
+    assert due(with(on(TODAY - 5)), 1) == .Some(TODAY + 1)
+    assert due(with(.None, .Some(TODAY + 3)), -7) == .Some(TODAY)
+    assert due(with(.None, .Some(TODAY)), -1) == .Some(TODAY)
+    assert due(with(.None, .Some(TODAY - 3)), -1) == .Some(TODAY - 3)
+    assert due(with(.None), -1) == .None
+}
+
+test "a reminder of the start day moves with it, any other stays" {
+    let d = zonu.Dates { remind: .Some((TODAY + 2) * 1440 + 540), ..with(on(TODAY + 2)) }
+    let later = begin(d, on(TODAY + 4))
+    assert later.remind == .Some((TODAY + 4) * 1440 + 540) && !later.reminded
+    // 9:00 is over today.
+    let today = begin(d, on(TODAY))
+    assert today.remind == .Some(TODAY * 1440 + 540) && today.reminded
+    assert !begin(today, on(TODAY + 1)).reminded
+    // One that has rung stays rung if only the evening changes.
+    assert begin(today, EVENING).reminded
+    let old = zonu.Dates { remind: .Some((TODAY + 9) * 1440 + 540), ..with(on(TODAY + 2)) }
+    assert begin(old, .Some(.Someday)).remind == old.remind
+}
+
+test "a time needs a start day" {
+    let d = with(.None).after(.Start { to: on(TODAY), time: .Set { time: 1020 } }, NOW)
+    assert d.remind == .Some(TODAY * 1440 + 1020) && !d.reminded
+    let kept = d.after(.Start { to: on(TODAY), time: .Drop }, NOW)
+    assert kept.remind == .None && kept.when == on(TODAY)
+    assert with(.None).after(.Start { to: .Some(.Someday), time: .Set { time: 1020 } }, NOW).remind == .None
+}
+
+test "only a reminder still to come is worth a question" {
+    let d = zonu.Dates { remind: .Some((TODAY + 2) * 1440 + 540), ..with(on(TODAY + 2)) }
+    for to in [Option<zonu.When>.None, .Some(.Someday), .Some(.Anytime)] {
+        assert d.loses_reminder(.Start { to }, NOW)
+        assert !(zonu.Dates { reminded: true, ..d.clone() }).loses_reminder(.Start { to }, NOW)
+        assert begin(d, to).remind == .None
+    }
+    assert !d.loses_reminder(.Start { to: on(TODAY + 5) }, NOW)
+    assert !d.loses_reminder(.Start { to: on(TODAY + 2), time: .Drop }, NOW)
+}
+
+test "deadlines become start dates, and a series keeps its own" {
+    let d = zonu.Dates { remind: .Some((TODAY + 1) * 1440 + 540), ..with(on(TODAY + 1), .Some(TODAY + 3)) }
+    let to = d.after(.Convert, NOW)
+    assert to == zonu.Dates { when: on(TODAY + 3), remind: .Some((TODAY + 3) * 1440 + 540) }
+    let series = zonu.Dates { series: true, ..d.clone() }
+    assert series.after(.Convert, NOW) == series
+    assert series.after(.Due { to: .None }, NOW) == series
+    assert with(on(TODAY)).after(.Convert, NOW) == with(on(TODAY))
+}
+
+test "a start on the day of a reminder that stood alone adopts it" {
+    let noon = TODAY * 1440 + 720
+    let alone = zonu.Dates { remind: .Some(noon), ..with(.None, .Some(TODAY)) }
+    // Without a start day, or on another one, no start change concerns it.
+    for d in [alone.clone(), zonu.Dates { when: on(TODAY + 3), ..alone.clone() }] {
+        for to in [Option<zonu.When>.None, .Some(.Someday), on(TODAY + 1)] {
+            assert begin(d, to).remind == .Some(noon)
+            assert !d.loses_reminder(.Start { to }, NOW) && d.moves_reminder(.Start { to }, NOW).is_none()
+        }
+    }
+    let adopted = begin(alone, on(TODAY))
+    assert adopted.remind == .Some(noon) && !adopted.reminded
+    assert begin(adopted, on(TODAY + 1)).remind == .Some(noon + 1440)
+    assert adopted.loses_reminder(.Start { to: .Some(.Someday) }, NOW)
+}
+
+test "only a reminder still to ring today is asked about when it moves" {
+    let d = zonu.Dates { remind: .Some(TODAY * 1440 + 720), ..with(on(TODAY)) }
+    let key = zonu.DateChange.MoveStart { by: 1 }
+    assert d.moves_reminder(key, NOW) == .Some(TODAY + 1)
+    // It has rung, its time was just chosen, it is for a later day, or the day stays.
+    assert (zonu.Dates { reminded: true, ..d.clone() }).moves_reminder(key, NOW).is_none()
+    assert d.moves_reminder(.Start { to: on(TODAY + 1), time: .Set { time: 540 } }, NOW).is_none()
+    assert begin(d, on(TODAY + 1)).moves_reminder(key, NOW).is_none()
+    assert d.moves_reminder(.Start { to: EVENING }, NOW).is_none()
+}
