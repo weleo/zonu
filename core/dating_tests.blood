@@ -1,0 +1,356 @@
+/// The date keys and the pickers on a whole book: what leaves the Inbox, what is asked first, and what stays.
+namespace zonu.dating_tests
+
+/// Tuesday, 29 December 2026, 10:00.
+const TODAY: i64 = 20816
+const NOW: i64 = 20816 * 1440 + 600
+
+fn on(day: i64) -> Option<zonu.When> { .Some(.Day { day }) }
+
+fn app(move todos: Vec<zonu.Todo>) -> zonu.App {
+    let a = zonu.App { book: zonu.Book { lists: [zonu.List { id: zonu.INBOX, name: "Inbox" }, zonu.List { id: 900000, name: "Home" }], next_id: 1000000 }, today: TODAY, minute: NOW }
+    a.book.todos = move todos
+    a
+}
+
+fn press(mut a: zonu.App, move ids: Vec<u64>, key: zonu.DateKey) {
+    a.picked = move ids
+    let _ = a.date_act(.Key { key })
+}
+
+test "a start files what is in the Inbox, a deadline or nothing new doesn't" {
+    let a = app([zonu.Todo { id: 900, list: zonu.INBOX, title: "Tea" }])
+    press(mut a, [900], .Start { by: -1 })
+    press(mut a, [900], .Due { by: -7 })
+    assert !a.dirty
+    press(mut a, [900], .Due { by: 1 })
+    assert a.dirty && a.book.todos[0].list == zonu.INBOX
+    press(mut a, [900], .Anytime)
+    let loose = a.book.loose_id(0) ?? 0
+    assert loose != 0 && a.book.todos[0].list == loose && a.book.todos[0].when == .Some(.Anytime)
+}
+
+test "a reminder is only lost after a yes, for all of them at once" {
+    let at = (TODAY + 1) * 1440 + 540
+    let a = app([
+        zonu.Todo { id: 900, list: zonu.INBOX, title: "Rings", when: on(TODAY + 1), remind: .Some(at) }
+        zonu.Todo { id: 901, list: zonu.INBOX, title: "Rang", when: on(TODAY), remind: .Some(NOW - 9), reminded: true }
+        zonu.Todo { id: 902, list: zonu.INBOX, title: "Alone", when: on(TODAY), remind: .Some(at) }
+    ])
+    let before = a.book.clone()
+    let ids: Vec<u64> = [900, 901, 902]
+    a.picked = ids.clone()
+    a.place = .Today
+    let what = zonu.DateFor.Todos { ids: ids.clone() }
+    let _ = a.date_act(.Open { kind: .When, what: move what })
+    let _ = a.date_act(.Quick { key: .Someday })
+    assert a.popup is .DateAsk && a.date_ask is .Some(ask) && ask.reminders == 1
+    assert a.book == before && !a.dirty
+    let _ = a.date_act(.Sure)
+    assert a.popup is .None && a.book.todos.all({ t => t.when == .Some(.Someday) })
+    assert a.book.todos[0].remind == .None && a.book.todos[2].remind == .Some(at)
+}
+
+test "converting asks with the numbers, and leaves series alone" {
+    let daily = zonu.Repeat { n: 1, every: .Day }
+    let a = app([
+        zonu.Todo { id: 900, list: zonu.INBOX, title: "Plain", due: .Some(TODAY + 3) }
+        zonu.Todo { id: 901, list: zonu.INBOX, title: "Both", due: .Some(TODAY + 3), when: .Some(.Someday) }
+        zonu.Todo { id: 902, list: zonu.INBOX, title: "Series", due: .Some(TODAY + 3), repeat: .Some(daily) }
+        zonu.Todo { id: 903, list: zonu.INBOX, title: "Done", due: .Some(TODAY), done_at: .Some(NOW) }
+    ])
+    let (series, done) = (a.book.todos[2].clone(), a.book.todos[3].clone())
+    let what = zonu.DateFor.Todos { ids: [900, 901, 902, 903] }
+    let .Some(ask) = a.date_question(what, .Convert, NOW) else { assert false; return }
+    assert ask.moved == 2 && ask.replaced == 1 && ask.series == 1 && ask.reminders == 0
+    a.date_ask = .Some(move ask)
+    a.popup = .DateAsk
+    let _ = a.date_act(.Sure)
+    assert a.book.todos[0].when == on(TODAY + 3) && a.book.todos[0].due == .None && a.book.todos[0].list != zonu.INBOX
+    assert a.book.todos[1].when == on(TODAY + 3)
+    assert a.book.todos[2] == series && a.book.todos[3] == done
+}
+
+test "saying today again answers one that came by itself, and survives a restart" {
+    let a = app([zonu.Todo { id: 900, list: 900000, title: "New", when: on(TODAY), fresh: .Some(.Yes) }])
+    a.place = .Today
+    let _ = a.date_act(.Open { kind: .When, what: .Todos { ids: [900] } })
+    let _ = a.date_act(.Enter)
+    assert a.book.todos[0].fresh == .None && a.book.todos[0].changed == .Some(NOW) && a.dirty
+}
+
+test "clearing the deadline of a series keeps it, and says so" {
+    let a = app([zonu.Todo { id: 900, list: 900000, title: "Series", due: .Some(TODAY), repeat: .Some(zonu.Repeat { n: 1, every: .Day }) }])
+    let _ = a.date_act(.Open { kind: .Deadline, what: .Todos { ids: [900] } })
+    assert !a.date_act(.Clear).is_empty()
+    assert a.book.todos[0].due == .Some(TODAY) && a.book.todos[0].repeat.is_some() && !a.dirty
+}
+
+test "typed times go with the day, and nonsense changes nothing" {
+    let a = app([zonu.Todo { id: 900, list: 900000, title: "Call" }])
+    let _ = a.date_act(.Open { kind: .When, what: .Todos { ids: [900] } })
+    let _ = a.date_act(.Type { text: "xyz" })
+    let _ = a.date_act(.Enter)
+    assert a.popup is .Dates { .. } && a.dates is .Some(_) && !a.dirty
+    let _ = a.date_act(.Type { text: "tom 9:30" })
+    let _ = a.date_act(.Enter)
+    assert a.popup is .None && a.book.todos[0].remind == .Some((TODAY + 1) * 1440 + 570)
+}
+
+test "This Evening stands last in Today, and only today" {
+    let a = app([
+        zonu.Todo { id: 900, list: 900000, title: "Film", when: .Some(.Day { day: TODAY, evening: true }) }
+        zonu.Todo { id: 901, list: 900000, title: "Tea", when: on(TODAY) }
+        zonu.Todo { id: 902, list: 900000, title: "Both", when: .Some(.Someday), due: .Some(TODAY) }
+        zonu.Todo { id: 903, list: 900000, title: "Later", when: on(TODAY + 1) }
+        zonu.Todo { id: 904, list: 900000, title: "Yesterday", when: .Some(.Day { day: TODAY - 1, evening: true }) }
+    ])
+    a.place = .Today
+    assert [s.ids.clone() for s in a.sections()] == [[901, 902, 904], [900]] && a.count(.Today).0 == 4
+    a.place = .Anytime
+    assert a.visible() == [900, 901, 904]
+    a.place = .List { id: 900000 }
+    assert [s.ids.clone() for s in a.sections()] == [[900, 901, 904], [902, 903]]
+    a.place = .Today
+    a.today += 1
+    assert [s.ids.clone() for s in a.sections()] == [[900, 901, 902, 903, 904]]
+}
+
+test "over midnight the picker goes on with the new day" {
+    let a = app([zonu.Todo { id: 900, list: 900000, title: "Tea", when: .Some(.Day { day: TODAY, evening: true }) }])
+    let _ = a.date_act(.Open { kind: .When, what: .Todos { ids: [900] } })
+    let _ = a.date_act(.Type { text: "tomorrow" })
+    a.today += 1
+    a.minute += 1440
+    let _ = a.date_act(.Choose { n: 0 })
+    assert a.book.todos[0].when == on(TODAY + 2)
+    a.book.todos[0].when = .Some(.Day { day: TODAY + 1, evening: true })
+    let _ = a.date_act(.Open { kind: .When, what: .Todos { ids: [900] } })
+    a.today += 1
+    a.minute += 1440
+    let _ = a.date_act(.Enter)
+    assert a.book.todos[0].when == on(TODAY + 2)
+    // What was still on its way when the picker closed changes nothing.
+    a.dirty = false
+    let _ = a.date_act(.Day { day: TODAY + 9 })
+    assert !a.dirty && a.book.todos[0].when == on(TODAY + 2)
+}
+
+test "a time goes with the day, is kept with a new one and goes when it is emptied" {
+    let a = app([zonu.Todo { id: 900, list: 900000, title: "Call" }])
+    let what = zonu.DateFor.Todos { ids: [900] }
+    let _ = a.date_act(.Open { kind: .When, what: what.clone() })
+    let _ = a.date_act(.Clock { text: "25:00" })
+    let _ = a.date_act(.Day { day: TODAY + 2 })
+    assert a.popup is .Dates { .. } && !a.dirty
+    let _ = a.date_act(.Clock { text: "9" })
+    let _ = a.date_act(.Day { day: TODAY + 2 })
+    assert a.book.todos[0].remind == .Some((TODAY + 2) * 1440 + 540)
+    let _ = a.date_act(.Open { kind: .When, what: what.clone() })
+    let _ = a.date_act(.Day { day: TODAY + 3 })
+    assert a.book.todos[0].remind == .Some((TODAY + 3) * 1440 + 540)
+    let _ = a.date_act(.Open { kind: .When, what: what.clone() })
+    let _ = a.date_act(.Clock { text: "" })
+    let _ = a.date_act(.Enter)
+    assert a.book.todos[0].remind == .None && a.book.todos[0].when == on(TODAY + 3)
+}
+
+test "with Quick Add open the date keys change its draft and not what is picked behind it" {
+    let a = app([zonu.Todo { id: 900, list: 900000, title: "Behind" }])
+    a.picked = [900]
+    a.bar.up = .Some(zonu.BarSpot { x: 0.0, top: 0.0, wide: 600.0 })
+    for item in [zonu.menu.Item.Date { key: .Someday }, .PickDate { kind: .When }] {
+        for msg in zonu.menu.msgs(a, item) { zonu.app_tests.tell(mut a, msg.clone()) }
+    }
+    assert a.entry_when() == .Some(.Someday) && a.bar.drop is .When
+    assert a.book.todos[0].when.is_none() && a.popup is .None && zonu.menu.msgs(a, .Date { key: .Convert }).is_empty()
+}
+
+test "moving a large Inbox selection keeps exactly the open departed rows" {
+    let a = app([zonu.Todo { id: i + 100, list: zonu.INBOX, title: "Tea" } for i in 0..2000u64])
+    zonu.pick_tests.tell(mut a, .PickAll)
+    zonu.pick_tests.tell(mut a, .Dates { act: .Key { key: .Start { by: 1 } } })
+    assert a.book.todos.all({ t => t.when == on(TODAY + 1) && t.list != zonu.INBOX })
+    assert a.departed.len() == 2000 && a.visible().len() == 2000
+    zonu.pick_tests.tell(mut a, .Delete { id: 100 })
+    zonu.pick_tests.tell(mut a, .Done { id: 101 })
+    assert a.departed.len() == 1998 && !a.departed.contains(100) && !a.departed.contains(101)
+}
+
+test "a snooze while the question is open must not silently cost another reminder" {
+    let a = app([
+        zonu.Todo { id: 900, list: 900000, title: "Rang", when: on(TODAY), remind: .Some(NOW - 1), reminded: true }
+        zonu.Todo { id: 901, list: 900000, title: "Rings", when: on(TODAY), remind: .Some(NOW + 30) }
+        zonu.Todo { id: 902, list: 900000, title: "Quiet", when: on(TODAY) }
+    ])
+    zonu.pick_tests.tell(mut a, .Go { to: .Today })
+    zonu.pick_tests.tell(mut a, .PickAll)
+    zonu.pick_tests.tell(mut a, .Dates { act: .Key { key: .Someday } })
+    assert a.date_ask is .Some(q) && q.reminders == 1
+    zonu.pick_tests.tell(mut a, .Notice { id: 900, at: NOW - 1, act: .Later { minutes: 15 } })
+    let before = a.book.clone()
+    zonu.pick_tests.tell(mut a, .Dates { act: .Sure })
+    assert a.book == before && a.date_ask is .Some(q) && q.reminders == 2
+    zonu.pick_tests.tell(mut a, .Popup { to: .None })
+    assert a.book == before && a.put_off.len() == 1
+}
+
+test "the existing deadline commands also keep series and undo arrival marks" {
+    let a = app([
+        zonu.Todo { id: 900, list: zonu.INBOX, title: "One", due: .Some(TODAY), fresh: .Some(.Yes) }
+        zonu.Todo { id: 901, list: zonu.INBOX, title: "Two", due: .Some(TODAY + 1) }
+        zonu.Todo { id: 902, list: zonu.INBOX, title: "Three", due: .Some(TODAY), repeat: .Some(zonu.Repeat { every: .Day }) }
+    ])
+    let before = a.book.clone()
+    zonu.pick_tests.tell(mut a, .PickAll)
+    zonu.pick_tests.tell(mut a, .Act { what: .Due { day: .None } })
+    assert a.book.todos[0].fresh.is_none() && a.book.todos[2] == before.todos[2]
+    zonu.pick_tests.tell(mut a, .Undo)
+    assert a.book == before
+    zonu.pick_tests.tell(mut a, .Due { id: 901, day: .Some(TODAY) })
+    a.book.seen_day = .Some(TODAY - 1)
+    a.arrived = .None
+    a.arrivals()
+    assert a.book.todos[1].fresh.is_none()
+}
+
+test "a reminder for today only moves to tomorrow after a yes" {
+    let noon = TODAY * 1440 + 720
+    let a = app([zonu.Todo { id: 900, list: zonu.INBOX, title: "Call", due: .Some(TODAY), remind: .Some(noon) }])
+    a.place = .Deadlines
+    press(mut a, [900], .Today)
+    assert a.popup is .None && a.book.todos[0].when == on(TODAY) && a.book.todos[0].remind == .Some(noon)
+    let before = a.book.clone()
+    press(mut a, [900], .Start { by: 1 })
+    assert a.popup is .DateAsk && a.date_ask is .Some(ask) && ask.later == 1 && ask.day == TODAY + 1 && ask.reminders == 0
+    assert a.book == before
+    let _ = a.date_act(.Sure)
+    assert a.popup is .None && a.book.todos[0].when == on(TODAY + 1) && a.book.todos[0].remind == .Some(noon + 1440)
+    // Tomorrow's is moved on without a word.
+    press(mut a, [900], .Start { by: 1 })
+    assert a.popup is .None && a.book.todos[0].remind == .Some(noon + 2880)
+}
+
+test "a new day in the picker asks before the reminder for today goes along, unless a time is typed" {
+    let noon = TODAY * 1440 + 720
+    let a = app([zonu.Todo { id: 900, list: 900000, title: "Call", when: on(TODAY), remind: .Some(noon) }])
+    let what = zonu.DateFor.Todos { ids: [900] }
+    let _ = a.date_act(.Open { kind: .When, what: what.clone() })
+    let _ = a.date_act(.Day { day: TODAY + 1 })
+    assert a.popup is .DateAsk && a.date_ask is .Some(ask) && ask.later == 1 && a.book.todos[0].remind == .Some(noon)
+    a.popup = .None
+    let _ = a.date_act(.Open { kind: .When, what: what.clone() })
+    let _ = a.date_act(.Clock { text: "9" })
+    let _ = a.date_act(.Day { day: TODAY + 1 })
+    assert a.popup is .None && a.book.todos[0].remind == .Some((TODAY + 1) * 1440 + 540)
+}
+
+test "Return keeps a common start even with different deadlines or reminder times" {
+    let a = app([
+        zonu.Todo { id: 900, list: 900000, title: "A", when: on(TODAY + 4), due: .Some(TODAY + 5) }
+        zonu.Todo { id: 901, list: 900000, title: "B", when: on(TODAY + 4) }
+    ])
+    let before = a.book.clone()
+    let _ = a.date_act(.Open { kind: .When, what: .Todos { ids: [900, 901] } })
+    let _ = a.date_act(.Enter)
+    assert a.book == before && !a.dirty
+    a.book.todos[0].remind = .Some((TODAY + 4) * 1440 + 480)
+    let _ = a.date_act(.Open { kind: .When, what: .Todos { ids: [900, 901] } })
+    let _ = a.date_act(.Enter)
+    assert !a.dirty && a.book.todos[0].remind == .Some((TODAY + 4) * 1440 + 480)
+}
+
+test "Return preserves an existing overdue deadline" {
+    let a = app([zonu.Todo { id: 900, list: 900000, title: "Call", due: .Some(TODAY - 4) }])
+    let _ = a.date_act(.Open { kind: .Deadline, what: .Todos { ids: [900] } })
+    let _ = a.date_act(.Enter)
+    assert a.book.todos[0].due == .Some(TODAY - 4) && !a.dirty
+}
+
+test "a draft keeps its chosen deadline and asks before discarding its reminder" {
+    let a = app([])
+    a.draft = "Call Mum tomorrow"
+    let _ = a.date_act(.Open { kind: .Deadline, what: .Draft })
+    let _ = a.date_act(.Day { day: TODAY + 3 })
+    assert a.draft_plan().due == .Some(TODAY + 3)
+    let _ = a.date_act(.Open { kind: .When, what: .Draft })
+    let _ = a.date_act(.Clock { text: "12" })
+    let _ = a.date_act(.Day { day: TODAY })
+    let _ = a.date_act(.Open { kind: .When, what: .Draft })
+    let _ = a.date_act(.Clear)
+    assert a.popup is .DateAsk && a.date_ask is .Some(ask) && ask.reminders == 1
+    zonu.app_tests.tell(mut a, .Escape)
+    zonu.app_tests.tell(mut a, .Add)
+    assert a.book.todos[0].due == .Some(TODAY + 3) && a.book.todos[0].remind == .Some(TODAY * 1440 + 720)
+}
+
+test "the day a snooze will ring decides whether moving the start needs a yes" {
+    let usual = NOW - 1440 + 60
+    let a = app([zonu.Todo { id: 900, list: 900000, title: "Call", when: on(TODAY - 1), due: .Some(TODAY), repeat: .Some(zonu.Repeat { every: .Day }), remind: .Some(usual), reminded: true }])
+    a.place = .Today
+    let at = a.snooze(900, usual, .Later { minutes: 15 })
+    press(mut a, [900], .Start { by: 1 })
+    assert a.date_ask is .Some(q) && q.later == 1 && q.day == TODAY + 1
+    assert a.book.todos[0].alarm_time(a.put_off) == .Some(at)
+    let _ = a.date_act(.Sure)
+    assert a.book.todos[0].remind == .Some(usual + 2880) && a.put_off.is_empty()
+}
+
+test "a reminder put off until tomorrow is not pending today" {
+    let a = app([zonu.Todo { id: 900, list: 900000, title: "Call", when: on(TODAY), remind: .Some(NOW - 5), reminded: true }])
+    a.place = .Today
+    let _ = a.snooze(900, NOW - 5, .Tomorrow)
+    press(mut a, [900], .Start { by: 7 })
+    assert a.popup is .None && a.book.todos[0].remind == .Some(NOW - 5 + 7 * 1440)
+}
+
+test "midnight cannot move a reminder past the day offered for confirmation" {
+    let a = app([zonu.Todo { id: 900, list: 900000, title: "Call", when: on(TODAY), remind: .Some(NOW + 60) }])
+    a.place = .Today
+    press(mut a, [900], .Start { by: 1 })
+    assert a.date_ask is .Some(q) && q.day == TODAY + 1
+    a.today += 1
+    a.minute = a.today * 1440
+    let _ = a.ring_due()
+    let _ = a.date_act(.Sure)
+    assert a.book.todos[0].remind == .Some(NOW + 60 + 1440)
+}
+
+test "midnight brings another reminder into the question even before the next tick" {
+    let a = app([
+        zonu.Todo { id: 900, list: 900000, title: "One", when: on(TODAY), remind: .Some(NOW + 60) }
+        zonu.Todo { id: 901, list: 900000, title: "Two", when: on(TODAY + 1), remind: .Some(NOW + 1500) }
+    ])
+    a.place = .List { id: 900000 }
+    press(mut a, [900, 901], .Start { by: 1 })
+    assert a.date_ask is .Some(q) && q.later == 1 && q.day == TODAY + 1
+    a.today += 1
+    a.minute = a.today * 1440
+    let _ = a.date_act(.Sure)
+    assert !a.dirty && a.date_ask is .Some(q) && q.later == 1 && q.day == TODAY + 2
+    let _ = a.date_act(.Sure)
+    assert a.book.todos[0].when == on(TODAY + 1) && a.book.todos[1].when == on(TODAY + 2)
+}
+
+test "converting mixed deadlines warns about reminders that would never ring" {
+    let a = app([
+        zonu.Todo { id: 900, list: 900000, title: "Past", when: on(TODAY), due: .Some(TODAY - 1), remind: .Some(NOW + 60) }
+        zonu.Todo { id: 901, list: 900000, title: "Future", when: on(TODAY), due: .Some(TODAY + 1), remind: .Some(NOW + 90) }
+    ])
+    a.place = .Today
+    press(mut a, [900, 901], .Convert)
+    assert !a.dirty && a.date_ask is .Some(q) && q.later == 2 && q.different_days && q.past == 1
+    let _ = a.date_act(.Sure)
+    assert a.book.todos[0].reminded && !a.book.todos[1].reminded
+}
+
+test "a start moved up to the snoozed day keeps the pending alarm" {
+    let usual = NOW - 1440 - 60
+    let a = app([zonu.Todo { id: 900, list: 900000, title: "Call", when: on(TODAY - 1), remind: .Some(usual), reminded: true }])
+    a.place = .Today
+    let at = a.snooze(900, usual, .Later { minutes: 15 })
+    press(mut a, [900], .Today)
+    assert a.popup is .None && a.book.todos[0].when == on(TODAY)
+    assert !a.book.todos[0].reminded && a.book.todos[0].alarm_time(a.put_off) == .Some(at)
+    assert a.book.todos[0].remind == .Some(usual + 1440)
+}
