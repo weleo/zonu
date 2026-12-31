@@ -37,13 +37,15 @@ fn Luck.when(mut l: Luck) -> Option<zonu.When> {
         _ => .None
     }
 }
-fn Luck.tags(mut l: Luck, b: zonu.Book) -> Vec<u64> { if b.tags.is_empty() || l.to(3) > 0 { [] } else { [b.tags[l.to(b.tags.len())].id] } }
+/// Never the last one, which nobody has.
+fn Luck.tags(mut l: Luck, b: zonu.Book) -> Vec<u64> { if b.tags.len() < 2 || l.to(3) > 0 { [] } else { [b.tags[l.to(b.tags.len() - 1)].id] } }
 
 fn Luck.todo(mut l: Luck, mut b: zonu.Book, list: u64) -> zonu.Todo {
     let t = zonu.Todo {
         id: b.fresh_id(), list, title: l.word(), starred: l.to(4) == 0, created: NOW - l.to(9999).to_i64(), when: if list == zonu.INBOX { .None } else { l.when() }
         tags: l.tags(b), more: l.more()
     }
+    if l.to(8) == 0 { t.title.push(if l.to(2) == 0 { " #grün" } else { " #neu" }) }
     if l.to(3) == 0 { t.due = .Some(l.day()) }
     if t.due is .Some(d) && l.to(3) == 0 { t.repeat = .Some(l.repeat().starting_on(d)) }
     if l.to(5) == 0 {
@@ -75,6 +77,9 @@ pub fn book(seed: u64, n: u64 = 30) -> zonu.Book {
     let l = Luck { state: seed }
     let b = zonu.Book.new()
     for _ in 0..2 + l.to(3) { b.tags.push(zonu.Tag { id: b.fresh_id(), name: l.word(), key: "${l.to(9)}", more: l.more() }) }
+    // One in a tree, whose name can stand in a title.
+    b.tags.push(zonu.Tag { id: b.fresh_id(), name: "Grün", parent: .Some(b.tags[0].id), more: l.more() })
+    b.tags.push(zonu.Tag { id: b.fresh_id(), name: "Leer" })
     for _ in 0..1 + l.to(3) {
         let name = l.word()
         let id = b.add_folder(name)
@@ -211,6 +216,8 @@ fn writing(t: zonu.Todo, there: Vec<zonu.Msg>, word: str) -> Vec<Edit> {
     let all: Vec<(Vec<zonu.Msg>, zonu.Msg)> = [
         ([], typing(.Type, 0, 0, "x"))
         ([], typing(.Commit, n, n, "é"))
+        // These become tags when the title is left, one that is there and one that isn't.
+        ([], typing(.Type, n, n, " #grün #balkon"))
         ([], .Title { act: .Composing { text: "に" } })
         ([], typing(.Paste, 0, n, word))
         ([], typing(.Paste, 0, n, "$word\nand $word"))
@@ -272,6 +279,47 @@ fn dating(a: zonu.App, id: u64, ids: Vec<u64>, project: u64, mut l: Luck) -> Vec
     let picks: Vec<zonu.Msg> = [.Go { to: .Anytime }, .PickAll]
     for k in keys { all.push((picks.clone(), picker(.Key { key: k }))) }
     if project != 0 { all.push(([], picker(.Put { what: .Project { id: project }, change: .Start { to: .Some(.Day { day }) } }))) }
+    [Edit { first: move first, msg: move msg } for (first, msg) in move all]
+}
+
+fn tagging(move act: zonu.tags.Act) -> zonu.Msg { .Tag { act: move act } }
+fn board(move act: zonu.tags.Edit) -> zonu.Msg { tagging(.Board { act: move act }) }
+
+/// Everything that can be done to tags, and with them.
+fn tags(a: zonu.App, word: str, mut l: Luck) -> Vec<Edit> {
+    let b = a.book
+    let owners: Vec<zonu.tags.Owner> = [.Todo { id: t.id } for t in b.todos if l.to(4) == 0]
+    for x in b.lists { if x.id != zonu.INBOX && x.loose.is_none() && l.to(3) == 0 { owners.push(.List { id: x.id }) } }
+    for x in b.folders { if l.to(3) == 0 { owners.push(.Folder { id: x.id }) } }
+    let pick = tagging(.Pick { owners: owners.clone() })
+    let name = std.text.replace(std.text.replace(word, "#", ""), ",", "").trim().clone()
+    let find = tagging(.Find { text: name.clone() })
+    let all: Vec<(Vec<zonu.Msg>, zonu.Msg)> = []
+    if !owners.is_empty() {
+        for m in [tagging(.Press { id: 0 }), tagging(.Toggle), tagging(.Enter)] { all.push(([pick.clone(), find.clone()], m.clone())) }
+    }
+    all.push(([board(.Show { open: true }), board(.New), board(.Type { text: name.clone() })], board(.Save)))
+    if b.tags.is_empty() { return [Edit { first: move first, msg: move msg } for (first, msg) in move all] }
+    let t = b.tags[l.to(b.tags.len())].id
+    let some = [x.id for x in b.todos if x.tags.contains(t)]
+    if !owners.is_empty() { all.push(([pick.clone()], tagging(.Press { id: t }))) }
+    if !some.is_empty() {
+        let these: Vec<zonu.tags.Owner> = [.Todo { id } for id in some]
+        all.push(([], tagging(.Drop { todo: some[0], tag: t })))
+        all.push(([tagging(.Pick { owners: these.clone() })], tagging(.Press { id: t })))
+        let list = b.todos[b.todo_ix(some[0]) ?? 0].list
+        all.push(([.Go { to: .List { id: list } }, .Pick { id: some[0], how: .One }], tagging(.Key { tag: t })))
+    }
+    all.push(([.Go { to: .Anytime }, .PickAll], tagging(.Key { tag: t })))
+    let named: Vec<zonu.Msg> = [board(.Show { open: true }), board(.Rename { id: t }), board(.Type { text: name.clone() })]
+    for m in [board(.Save), board(.Blur { id: t }), board(.Show { open: false })] { all.push((named.clone(), m.clone())) }
+    let open: Vec<zonu.Msg> = [board(.Show { open: true })]
+    for m in [
+        board(.Nudge { id: t, down: true }), board(.Nudge { id: t, down: false }), board(.Shift { id: t, inside: true }), board(.Shift { id: t, inside: false })
+        board(.Drop { id: t, at: l.to(40).to_f32() / 8.0 }), board(.Delete { id: t }), board(.Sure { id: t }), board(.PutKey { id: t, text: "${l.to(10)}" }), board(.PutKey { id: t, text: "" })
+    ] { all.push((open.clone(), m.clone())) }
+    // Nothing asks before one goes that nobody has.
+    for x in b.tags { if b.tag_uses(x.id) == (1, 0) { all.push((open.clone(), board(.Delete { id: x.id }))) } }
     [Edit { first: move first, msg: move msg } for (first, msg) in move all]
 }
 
@@ -355,6 +403,7 @@ pub fn edits(a: zonu.App, mut l: Luck) -> Vec<Edit> {
             for act in [zonu.NoticeAct.Tomorrow, .Later { minutes: 15 }, .Done] { out.push(Edit { first: [], msg: .Notice { id: t.id, at, created: t.created, act } }) }
         }
     }
+    out.append_move(tags(a, word, mut l))
     for x in b.trashed() { out.push(Edit { first: [.Go { to: .Trash }], msg: .Log { act: .PutBack { id: x.id } } }) }
     out.push(Edit { first: [], msg: .Log { act: .All } })
     for p in b.lists {
@@ -412,6 +461,13 @@ pub fn looks(a: zonu.App, mut l: Luck) -> Vec<zonu.Msg> {
         find(.Open { swaps: true }), find(.Query { text: " " }), find(.With { text: word.clone() }), find(.Go { back: false }), find(.Close)
     ]
     for m in [zonu.Msg.Go { to: .Logbook }, .Log { act: .AskEmpty }] { out.push(m.clone()) }
+    for act in [zonu.tags.Act.Pick { owners: [] }, .Find { text: word.clone() }, .Walk { down: true }, .Leave, .Unfilter, .Filter { id: 0 }] { out.push(tagging(act.clone())) }
+    for act in [zonu.tags.Edit.Show { open: true }, .New, .Type { text: word.clone() }, .Cancel, .LetGo, .Walk { down: true }, .Step { right: true }, .Key { id: 0 }] { out.push(board(act.clone())) }
+    for t in b.tags {
+        for act in [zonu.tags.Act.Filter { id: t.id }, .Filter { id: t.id, more: true }, .Undraft { tag: t.id }] { out.push(tagging(act.clone())) }
+        for act in [zonu.tags.Edit.At { id: t.id }, .Rename { id: t.id }, .Fold { id: t.id, open: false }, .Key { id: t.id }, .Carry { id: t.id, at: 1.5 }] { out.push(board(act.clone())) }
+        out.push(.Search { text: "#${t.name}" })
+    }
     for x in b.trashed() { out.push(.Log { act: .Look { id: x.id } }) }
     if b.named_list(list) { out.push(.Log { act: .Project { id: list } }) }
     for t in b.todos {
@@ -457,10 +513,13 @@ pub fn History.weight(h: History) -> u64 {
 namespace zonu
 
 /// The book without what no step changes: numbers are never given twice, settings and open folders are no work on to-dos,
-/// and a reminder that went off has gone off.
+/// a reminder that went off has gone off, and the mark of what is new in Today comes from the clock.
 pub fn Book.bare(b: zonu.Book) -> zonu.Book {
     let out = zonu.Book { next_id: 0, prefs: zonu.Prefs {}, prefs_more: .None, seen_day: .None, ..b.clone() }
-    for t in mut out.todos { t.reminded = false }
+    for t in mut out.todos {
+        t.reminded = false
+        t.fresh = .None
+    }
     for l in mut out.lists { l.reminded = .None }
     for f in mut out.folders { f.open = true }
     out
@@ -469,16 +528,8 @@ pub fn Book.bare(b: zonu.Book) -> zonu.Book {
 /// Sends something that is no step, like the clock or a setting. Whatever that sends to the Logbook went there in all of
 /// `books` as well, which are those after each step. Log Completed is no step any more if nothing is left of it.
 pub fn App.tell_own(mut a: zonu.App, msg: zonu.Msg, mut books: Vec<zonu.Book>) {
-    let (log, before, from) = (a.book.prefs.log, a.book.clone(), a.arrived ?? a.book.seen_day ?? a.today)
+    let (log, before) = (a.book.prefs.log, a.book.clone())
     zonu.app_tests.tell(mut a, msg.clone())
-    if from < a.today {
-        for b in mut books {
-            for t in mut b.todos {
-                if t.is_done() { t.fresh = .None }
-                else if a.book.todo_ix(t.id) is .Some(i) && a.book.todos[i].changed == t.changed { if t.fresh.is_none() { t.fresh = a.book.todos[i].fresh } }
-            }
-        }
-    }
     let night = a.today * 1440 - 1
     let to = a.book.prefs.log
     let upto: Option<i64> = if msg is .Tick { if to is .Daily && !a.book.same(before) { .Some(night) } else { .None } }
@@ -486,11 +537,15 @@ pub fn App.tell_own(mut a: zonu.App, msg: zonu.Msg, mut books: Vec<zonu.Book>) {
     let .Some(end) = upto else { return }
     let least = std.num.min(a.book.logged ?? std.i64.MIN, end)
     let left: Vec<zonu.Book> = []
+    let last: Option<zonu.Book> = .None
     for b in move std.mem.take(mut books) {
+        // A snooze is a step, too, and leaves the book as it is.
+        let snoozed = last is .Some(x) && x.same(b)
+        last = .Some(b.clone())
         for t in mut b.todos { if t.done_at is .Some(at) && at <= end { t.pending = .None } }
         for l in mut b.lists { if l.done_at is .Some(at) && at <= end { l.pending = .None } }
         if least > std.i64.MIN { b.logged = .Some(std.num.max(b.logged ?? least, least)) }
-        if left.is_empty() || !left[left.len() - 1].same(b) { left.push(move b) }
+        if left.is_empty() || snoozed || !left[left.len() - 1].same(b) { left.push(move b) }
     }
     books = move left
 }
