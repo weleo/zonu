@@ -56,7 +56,7 @@ only in the web client of 2015, whose sizes match the Mac wherever both are know
 | Edit List as a sheet | yes | yes |
 | Files on a to-do, dropped anywhere on the detail | yes | yes |
 | Yellow note; selecting text in it; a small arrow opens it large | yes | yes |
-| Quick Add from any app with ⌃⌥W: plus and magnifier switch between adding and searching, understood dates turn blue while typing, a list picker | yes | yes, ⌃Space by default and ⌃⌥W in Classic. Zonu adds a note, a checklist, When with a reminder, a calendar and a link to what is in front |
+| Quick Add from any app with ⌃⌥W: plus and magnifier switch between adding and searching, understood dates turn blue while typing, a list picker | yes | yes, ⌃Space by default and ⌃⌥W in Classic. Zonu adds a note, a checklist, When with a reminder, a calendar, tags and a link to what is in front |
 | `/today`, `/tomorrow`, `/overdue`, `/completed`, `/starred` in search | yes | yes |
 | "Monday at 5pm" also sets a reminder | yes | yes |
 | Copy, paste, print and mail a list or search results | yes | yes |
