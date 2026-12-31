@@ -209,12 +209,14 @@ private final class Scanner: NSObject, AVCaptureVideoDataOutputSampleBufferDeleg
         session.addInput(input)
         session.addOutput(output)
         watch(camera)
+        if lock.withLock({ over }) { return }
         session.startRunning()
         if session.isRunning { become(.running) } else { end(.missing) }
     }
     /// Another app, the lid or a pulled cable may end it at any time. It doesn't start again by itself.
     func watch(_ camera: AVCaptureDevice?) {
-        listen([(AVCaptureSession.wasInterruptedNotification, session), (AVCaptureSession.runtimeErrorNotification, session)]
+        listen([(AVCaptureSession.wasInterruptedNotification, session), (AVCaptureSession.runtimeErrorNotification, session),
+                (AVCaptureSession.didStopRunningNotification, session)]
             + (camera.map { [(AVCaptureDevice.wasDisconnectedNotification, $0)] } ?? []))
     }
     /// Ends with the first of these.
@@ -234,7 +236,8 @@ private final class Scanner: NSObject, AVCaptureVideoDataOutputSampleBufferDeleg
         guard let old else { return }
         old.forEach { $0.removeObserver($1) }
         // Not at once: the session waits for its last picture, and that one may be what called.
-        queue.async { if self.session.isRunning { self.session.stopRunning() } }
+        // An interrupted session can resume by itself even though it isn't running right now.
+        queue.async { self.session.stopRunning() }
         wake()
     }
     func stop() {
@@ -301,8 +304,10 @@ private let scanner = Mutex<Scanner?>(nil)
 /// Whether somebody can see what the camera sees: Zonu isn't hidden, and its window is there.
 @c(sync_seen) public func seen() -> UInt32 {
     MainActor.assumeIsolated {
-        let window = scanner.withLock { $0 }?.window
-        return NSApp?.isHidden != true && window?.isMiniaturized != true && window?.isVisible != false ? 1 : 0
+        guard let app = NSApp, !app.isHidden else { return 0 }
+        let current = scanner.withLock { $0 }
+        guard let window = current == nil ? app.keyWindow : current?.window else { return 0 }
+        return window.isVisible && !window.isMiniaturized ? 1 : 0
     }
 }
 
