@@ -1,0 +1,280 @@
+/// Find and Replace in the open to-do: in its note, then in its subtasks from top to bottom.
+namespace zonu.find
+
+@derive(Copy, Eq, Show)
+pub enum Field { Note, Step { id: u64 } }
+
+/// Bytes `from..to` of a field. They never cut a character in half.
+@derive(Copy, Eq, Show)
+pub struct Hit {
+    pub field: Field
+    pub from: u64
+    pub to: u64
+}
+
+pub struct Finder {
+    pub on: bool = false
+    /// With the field for what comes instead.
+    pub swaps: bool = false
+    pub query: str = ""
+    pub with: str = ""
+    /// Match Case.
+    pub exact: bool = false
+    /// The hit that stands out from the others. The text may have changed since.
+    pub at: Option<Hit> = .None
+}
+
+@derive(Eq)
+pub enum Act {
+    Open { swaps: bool }
+    Close
+    Query { text: str }
+    With { text: str }
+    Exact
+    /// To the next hit, or back to the one before. After the last comes the first.
+    Go { back: bool }
+    Swap
+    SwapAll
+}
+
+/// Every hit in `t`. None touches another, and what is found first counts.
+pub fn hits(t: zonu.Todo, query: str, exact: bool, current: Option<Hit> = .None) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    let want = letters(query, exact)
+    if want.is_empty() { return out }
+    look(mut out, .Note, t.note, want, exact, current)
+    for s in t.steps { look(mut out, .Step { id: s.id }, s.title, want, exact, current) }
+    out
+}
+
+@inline
+priv fn letter(c: std.text.Char, exact: bool) -> u32 {
+    let low: u32 = if exact { c } else { std.text.fold_char(c) }
+    low
+}
+
+priv fn letters(text: str, exact: bool) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        out.push(letter(d.c, exact))
+        at += d.len
+    }
+    out
+}
+
+priv fn look(mut out: Vec<Hit>, field: Field, text: str, want: [u32], exact: bool, current: Option<Hit>) {
+    // A replacement can make an earlier, overlapping match. Give the next original hit priority while it still matches.
+    let keep = if current is .Some(h) && h.field == field && h.from < h.to && h.to <= text.len() &&
+        text.is_char_boundary(h.from) && text.is_char_boundary(h.to) && whole(text, h.from) && whole(text, h.to) &&
+        letters(text[h.from..h.to], exact).view_of() == want { h.from } else { 0 }
+    let at: u64 = 0
+    while at < text.len() {
+        let first = std.text.decode_char(text, at)
+        if letter(first.c, exact) == want[0] && reach(text, at + first.len, want, exact) is .Some(to) && (at >= keep || to <= keep) && whole(text, at) && whole(text, to) {
+            out.push(Hit { field, from: at, to })
+            at = to
+        } else { at += first.len }
+    }
+}
+
+/// Where the rest of `want` ends that starts at `at`.
+priv fn reach(text: str, at: u64, want: [u32], exact: bool) -> Option<u64> {
+    let to = at
+    for k in 1..want.len {
+        if to >= text.len() { return .None }
+        let d = std.text.decode_char(text, to)
+        if letter(d.c, exact) != want[k] { return .None }
+        to += d.len
+    }
+    .Some(to)
+}
+
+/// Whether `at` is between two characters as people see them. An "e" isn't found in an "é" made of two parts.
+priv fn whole(text: str, at: u64) -> bool {
+    if at == 0 || at == text.len() || text.byte(at - 1) < 128 && text.byte(at) < 128 { return true }
+    std.text.next_grapheme(text, std.text.prev_grapheme(text, at)) == at
+}
+
+/// `text` with `with` in place of every hit. The hits are those in `text` as it was, so nothing that was put in is searched.
+priv fn swapped(text: str, hits: [Hit], with: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    for h in hits {
+        out.push(text[at..h.from])
+        out.push(with)
+        at = h.to
+    }
+    out.push(text[at..])
+    out
+}
+
+/// The fields it goes into have a single line. Spaces at the ends count.
+priv fn one_line(text: str) -> str { text.replace("\r\n", " ").replace("\n", " ").replace("\r", " ") }
+
+/// How far down in the to-do a field is. One that is gone comes last.
+priv fn rank(t: zonu.Todo, field: Field) -> u64 {
+    match field {
+        .Note => 0
+        .Step { id } => 1 + (t.step_ix(id) ?? t.steps.len())
+    }
+}
+
+/// The first of `hits` at or after a place, or the first of all.
+priv fn from_on(t: zonu.Todo, hits: [Hit], field: Field, at: u64) -> Option<Hit> {
+    if hits.is_empty() { return .None }
+    let row = rank(t, field)
+    for h in hits {
+        let r = rank(t, h.field)
+        if r > row || r == row && h.from >= at { return .Some(h) }
+    }
+    .Some(hits[0])
+}
+
+/// The hit after the one at `now`, or before it, around the ends.
+priv fn beside(t: zonu.Todo, hits: [Hit], now: Option<Hit>, back: bool) -> Option<Hit> {
+    if hits.is_empty() { return .None }
+    let last = hits.len - 1
+    let .Some(h) = now else { return .Some(hits[if back { last } else { 0 }]) }
+    if hits.find_index({ x => x == h }) is .Some(i) {
+        return .Some(hits[if back { if i == 0 { last } else { i - 1 } } else if i == last { 0 } else { i + 1 }])
+    }
+    let next = from_on(t, hits, h.field, h.from) ?? hits[0]
+    if !back { return .Some(next) }
+    let i = hits.find_index({ x => x == next }) ?? 0
+    .Some(hits[if i == 0 { last } else { i - 1 }])
+}
+
+namespace zonu
+
+/// The hits in the open to-do, for the bar and for what is lit in the card.
+pub fn App.found(a: zonu.App) -> Vec<zonu.find.Hit> {
+    let f = a.card.find
+    if !f.on || f.query.is_empty() { return [] }
+    if a.book.todo_ix(a.open) is .Some(i) { zonu.find.hits(a.book.todos[i], f.query, f.exact, f.at) } else { [] }
+}
+
+pub fn App.find_act(mut a: zonu.App, move act: zonu.find.Act) {
+    let .Some(i) = a.book.todo_ix(a.open) else { return }
+    match move act {
+        .Open { swaps } => {
+            if a.note.settle_mark(mut a.book.todos[i].note) { a.dirty = true }
+            if a.selected_words(i) is .Some(text) { a.card.find.query = move text }
+            a.card.find.on = true
+            a.card.find.swaps = swaps
+            a.card.find.at = .None
+            // Starts with what is selected, or with what comes after the text cursor.
+            let from = if a.note_focus { a.note.span().0 } else { 0 }
+            a.show_hit(i, zonu.find.from_on(a.book.todos[i], a.found(), .Note, from))
+        }
+        .Close => {
+            let at = a.card.find.at
+            a.card.find.on = false
+            a.card.find.at = .None
+            if at is .Some(h) && h.field is .Step { id } && a.book.todos[i].step_ix(id) is .Some(_) {
+                a.card.focus = .Step { id }
+            } else { a.note.grab = true }
+        }
+        .Query { text } => {
+            a.card.find.query = zonu.find.one_line(text)
+            a.find_again(i)
+        }
+        .With { text } => a.card.find.with = zonu.find.one_line(text)
+        .Exact => {
+            a.card.find.exact = !a.card.find.exact
+            a.find_again(i)
+        }
+        .Go { back } => a.show_hit(i, zonu.find.beside(a.book.todos[i], a.found(), a.card.find.at, back))
+        .Swap => a.swap_hit(i)
+        .SwapAll => a.swap_hits(i)
+    }
+}
+
+/// What is selected in the note or the title, if that is one line.
+priv fn App.selected_words(a: zonu.App, i: u64) -> Option<str> {
+    let words = ""
+    if a.note_focus {
+        let (from, to) = a.note.span()
+        let note = a.book.todos[i].note
+        if to <= note.len() && note.is_char_boundary(from) && note.is_char_boundary(to) { words = note[from..to].clone() }
+    } else if a.title.on {
+        let s = a.title.field.selection
+        words = a.title.field.value[s.start()..s.end()].clone()
+    }
+    if words.is_empty() || words.contains("\n") { .None } else { .Some(move words) }
+}
+
+/// Something else is looked for. The place in the text stays.
+priv fn App.find_again(mut a: zonu.App, i: u64) {
+    let (field, from): (zonu.find.Field, u64) = if a.card.find.at is .Some(h) { (h.field, h.from) } else { (.Note, 0) }
+    a.show_hit(i, zonu.find.from_on(a.book.todos[i], a.found(), field, from))
+}
+
+/// Makes `hit` the current one and scrolls to it. In the note it is selected as well.
+priv fn App.show_hit(mut a: zonu.App, i: u64, hit: Option<zonu.find.Hit>) {
+    a.card.find.at = hit
+    let .Some(h) = hit else { return }
+    match h.field {
+        .Step { id } => a.reveal = zonu.step_row(a.open, id)
+        .Note => {
+            for (to, extend) in [(h.from, false), (h.to, true)] {
+                if a.note.act(mut a.book.todos[i].note, .Go { to, late: false, extend, column: .None }) { a.dirty = true }
+            }
+            let _ = a.note.doc.sync(a.book.todos[i].note)
+        }
+    }
+}
+
+/// Replaces the current hit and goes on to the next one.
+priv fn App.swap_hit(mut a: zonu.App, i: u64) {
+    let hits = a.found()
+    // The text may be another one than when it was found.
+    if !(a.card.find.at is .Some(h) && hits.contains(h)) {
+        a.show_hit(i, zonu.find.beside(a.book.todos[i], hits, a.card.find.at, false))
+        return
+    }
+    let .Some(h) = a.card.find.at else { return }
+    let next = zonu.find.beside(a.book.todos[i], hits, .Some(h), false)
+    a.swap(i, [h])
+    // Advance through the original ranges. Only later hits in this field have moved.
+    if next is .Some(n) && n.field == h.field && n.from >= h.to {
+        let end = h.from + a.card.find.with.len()
+        next = .Some(zonu.find.Hit { from: n.from - h.to + end, to: n.to - h.to + end, ..n })
+    }
+    a.show_hit(i, if hits.len() == 1 { .None } else { next })
+}
+
+/// Replaces all of them, as one step.
+priv fn App.swap_hits(mut a: zonu.App, i: u64) {
+    a.swap(i, a.found())
+    a.card.find.at = .None
+}
+
+priv fn App.swap(mut a: zonu.App, i: u64, hits: [zonu.find.Hit]) {
+    let with = a.card.find.with.clone()
+    let here = [h for h in hits if h.field is .Note]
+    if !here.is_empty() {
+        // One step for the history of the note, from the first hit to the last.
+        let (from, to) = (here[0].from, here[here.len() - 1].to)
+        let part = [zonu.find.Hit { from: h.from - from, to: h.to - from, ..h } for h in here]
+        let now = zonu.find.swapped(a.book.todos[i].note[from..to], part, with)
+        if a.note.swap(mut a.book.todos[i].note, from, to, now) { a.dirty = true }
+        let _ = a.note.doc.sync(a.book.todos[i].note)
+    }
+    let by_step = Map.new<u64, Vec<zonu.find.Hit>>()
+    for h in hits {
+        let .Step { id } = h.field else { continue }
+        let these = by_step.remove(id) ?? []
+        these.push(h)
+        by_step.insert(id, move these)
+    }
+    if by_step.is_empty() { return }
+    for s in mut a.book.todos[i].steps {
+        let .Some(these) = by_step.lookup(s.id) else { continue }
+        let now = zonu.find.swapped(s.title, these, with)
+        if now == s.title { continue }
+        s.title = move now
+        a.dirty = true
+    }
+}
