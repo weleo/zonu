@@ -12,6 +12,7 @@ Copy the attachments separately. Zonu remembers only where they are.
 
 The shortcut set and individual changes live beside the book in `shortcuts.json`. Copy this file too if you want the same
 keys on another Mac. Restoring a backup leaves the keys alone. A missing or unreadable file gives you the default set.
+If a single saved key is no longer free, only that command goes back to its preset.
 
 ## Version 1
 

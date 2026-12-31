@@ -144,6 +144,7 @@ pub fn table(l: zonu.Lang, c: zonu.Channel) -> Vec<Row> {
         later("italic", "i"), later("bold", "b"), later("bullet", "l", 3), later("number", "l", 5), later("task", "l", 9)
         later("quote", "'"), later("highlight", "u", 3), later("insert-link", "k", 3), later("strike", "u", 5)
         later("code", "j", 3), later("block", "j", 7), later("indent", "]"), later("outdent", "[")
+        later("spelling", ";", 3), later("check-spelling", ";")
     ]
     for r in move rest { rows.push(move r) }
     rows
@@ -159,13 +160,15 @@ pub fn Row.visible(r: Row, classic: bool) -> bool {
     }
 }
 
+fn Row.preset(r: Row, classic: bool) -> Chord { if classic { r.classic.clone() } else { r.normal.clone() } }
+
 pub fn Map.binding(m: Map, r: Row) -> Chord {
     if !r.fixed && !r.reserved {
         for change in m.changes {
             if change.classic == m.classic && change.id == r.id { return change.chord.clone() }
         }
     }
-    if m.classic { r.classic.clone() } else { r.normal.clone() }
+    r.preset(m.classic)
 }
 
 pub fn Map.get(m: Map, id: str) -> Chord {
@@ -230,8 +233,9 @@ fn taken(m: Map, id: str, k: Chord) -> bool {
     if k.mods == 1 && k.key == "\u{8}" && id != "delete" { return true }
     if k.mods == 1 && ["q", "h", "w", "m", "x", " "].any({ s => s == k.key }) { return true }
     if k.mods == 5 && ["h", "w", "m"].any({ s => s == k.key }) { return true }
-    if k.mods == 9 && k.key == "f" { return true }
-    if k.mods == 3 && k.key == "z" { return true }
+    if k.mods == 1 && k.key == "`" { return true }
+    if k.mods == 9 && ["f", "q", " "].any({ s => s == k.key }) { return true }
+    if k.mods == 3 && (k.key == "z" || k.key == "/") { return true }
     if k.mods == 8 && ["a", "b", "d", "e", "f", "h", "k", "u"].any({ s => s == k.key }) { return true }
     for r in ROWS {
         if r.id != id && !r.id.is_empty() && m.binding(r) == k { return true }
@@ -239,10 +243,18 @@ fn taken(m: Map, id: str, k: Chord) -> bool {
     false
 }
 
+/// Whether a command may have these keys at all. Its own preset always may, as ⌥↑ in Classic.
+fn Map.allows(m: Map, id: str, k: Chord) -> bool {
+    valid(k) || ROWS.any({ r => r.id == id && r.preset(m.classic) == k })
+}
+
+/// Whether a command can be changed and these keys are free for it.
+fn Map.fits(m: Map, r: Row, k: Chord) -> bool { !r.fixed && r.visible(m.classic) && m.allows(r.id, k) && !taken(m, r.id, k) }
+
 fn Map.assign(mut m: Map, id: str, move chord: Chord) -> bool {
     let .Some(i) = ROWS.find_index({ r => r.id == id }) else { return false }
     let row = ROWS[i]
-    if row.fixed || !row.visible(m.classic) || !valid(chord) || taken(m, id, chord) { return false }
+    if !m.fits(row, chord) { return false }
     let classic = m.classic
     m.changes = [x.clone() for x in m.changes if x.classic != classic || x.id != id]
     if chord != m.binding(row) { m.changes.push(Change { id: id.clone(), classic, chord: move chord }) }
@@ -251,17 +263,22 @@ fn Map.assign(mut m: Map, id: str, move chord: Chord) -> bool {
 
 /// Validate the final assignments together. A swap can be saved in either
 /// order and must not conflict with the other command's old preset.
+/// Only what no longer fits is left out: a later Zonu may need one of the keys
+/// for a new command, and the other changes have to outlive that.
 pub fn Map.checked(m: Map) -> Map {
     let out = m.clone()
     let seen = Set.new<str>()
-    for change in m.changes {
-        if !seen.insert("${change.classic}:${change.id}") { return Map { classic: m.classic } }
-        let .Some(i) = ROWS.find_index({ r => r.id == change.id }) else { continue }
-        let r = ROWS[i]
+    out.changes = [x.clone() for x in m.changes if seen.insert("${x.classic}:${x.id}")]
+    let i = 0u64
+    while i < out.changes.len() {
+        let change = out.changes[i].clone()
         out.classic = change.classic
-        if r.fixed || !r.visible(out.classic) || !valid(change.chord) || taken(out, change.id, change.chord) {
-            return Map { classic: m.classic }
-        }
+        // A command from a newer Zonu is kept for its return.
+        if ROWS.find_index({ r => r.id == change.id }) is .Some(n) && !out.fits(ROWS[n], change.chord) {
+            out.changes = [x.clone() for x in out.changes if x.classic != change.classic || x.id != change.id]
+            // This command has its preset back, which another change may have taken.
+            i = 0
+        } else { i += 1 }
     }
     out.classic = m.classic
     out
@@ -284,7 +301,7 @@ pub fn Editor.edit(mut e: Editor, move act: Edit, l: zonu.Lang) {
         .Press { chord } => {
             if id.is_empty() || chord.key == "esc" { return }
             if chord.key == "\u{8}" && chord.mods == 0 { chord = Chord {} }
-            if !valid(chord) { e.notice = l.key_invalid(); return }
+            if !e.map.allows(id, chord) { e.notice = l.key_invalid(); return }
             if !e.map.assign(id, move chord) { e.notice = l.key_taken(); return }
         }
     }
