@@ -279,5 +279,3 @@ addEventListener('keyup', press)
 addEventListener('blur', () => { for (const cap of caps) cap.classList.remove('down') })
 
 keys.hidden = false
-open()
-close()

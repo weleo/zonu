@@ -311,7 +311,6 @@ try_ordinary() {
   yes "stable back" release rollback stable v0.2.0; same back "$(latest stable)" 0.1.0; sound
   yes "website alone" ./site/deploy.sh; sound
 }
-# Finding 2.
 try_overlap() {
   package 0.2.0; touch "$W/wait"; ./site/deploy.sh > "$W/site.log" 2>&1 & local site=$!
   while [ ! -f "$W/waiting" ]; do sleep 0.05; done
@@ -322,7 +321,6 @@ try_overlap() {
   rm "$W/wait"; no "the website over somebody else's" wait $site
   yes "says why" grep -q "Somebody else published" "$W/site.log"; same current "$(cat "$W/current")" 9
 }
-# Finding 3.
 try_push_refused() {
   change; touch "$W/no_push"; no "publishes without a record" release publish nightly; same online "$(latest nightly)" null; same uploads "$(uploads)" 0
   rm "$W/no_push"; yes "then it works" release publish nightly; says "Built already"; sound
@@ -399,7 +397,6 @@ try_nightly_runner() {
   exec 8>&-; rm "$W/store/repository/mine"
   yes "runs again" ./releases/nightly/run.sh; sound
 }
-# Finding 4.
 try_other_bytes() {
   package 0.2.0; yes "0.2.0" release publish stable v0.2.0; local sum=$(web Zonu.dmg | shasum)
   # Main forgets the release, and the same version is built again.
@@ -582,7 +579,6 @@ try_verify_recorded() {
   change; release publish nightly; cp "$W/kept" "$file"; yes "nightly out" release publish nightly; yes "a nightly" release verify nightly
   rm "$W"/store/dmg/Zonu-Nightly-* "$W/web/$(cat "$W/current")"/downloads/*; no "a nightly that is nowhere" release verify nightly; says "is neither in"
 }
-# Finding 5.
 try_two_tags() {
   package 0.2.0; yes "built" release build stable v0.2.0
   git tag -a v0.2.1 -m x; git push -q origin v0.2.1
@@ -759,7 +755,6 @@ try_licences() {
   done; same uploads "$(uploads)" 0
   echo "$bundle" > mac/bundle.sh; change; yes "with both" release publish nightly; sound
 }
-# Finding 6.
 try_numbers() {
   package 0.2.0; change; release build stable v0.2.0; release build nightly
   no "two builds with one number" [ -n "$(jq .build "$W"/store/builds/*/entry.json | sort | uniq -d)" ]
@@ -769,7 +764,6 @@ try_numbers() {
   yes "then the other" release publish stable v0.2.0; says "can't go out any more"; sound
   yes "numbers rise by date" [ "$(main | jq -c '[.releases | sort_by(.build)[] | .version]')" = "$(main | jq -c '[.releases | sort_by(.date)[] | .version]')" ]
 }
-# Finding 7.
 try_arguments() {
   package 0.2.0; local args
   for args in "publish stable v0.2.0 --dryrun" "publish stable v0.2.0 --push" "rollback stable --dryrun" "rollback stable" "publish stable v0.2.0 v0.2.1" "publish nightly v0.2.0" "publish stable" "publish stable 0.2" "publish" "" "-n publish nightly" "publish nightly dry-run"; do
@@ -792,7 +786,7 @@ try_dry_run() {
   echo '{}' > "$W/other.json"; ZONU_RELEASES_FILE=$W/other.json yes "with another list" release rollback stable v0.2.0 --dry-run; same "other list" "$(cat "$W/other.json")" "{}"
   echo x > stray; no "a real one would stop" release rollback stable v0.2.0 --dry-run; says "Would stop"; rm stray
 }
-# Finding 9 and the caches.
+# Keep seven nightlies and their disk images, and clear the build cache.
 try_retention() {
   # Starting the app is tried elsewhere, so here it counts as done.
   local i dir; for i in 1 2 3 4 5 6 7 8; do change; release build nightly; for dir in "$W"/store/builds/*; do shasum -a 256 "$dir/entry.json" | cut -d ' ' -f 1 > "$dir/verified"; done; release publish nightly || { same "nightly $i" failed ok; cat "$W/log" >&2; }; done
