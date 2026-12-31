@@ -145,6 +145,12 @@ three registers alone even on first creation. Absent means empty. If later occur
 were completed and deleted, reuse can bring back a completed to-do and end the series.
 Write alive=0 for known children omitted from the new copy.
 
+Write done_at (7) and canceled (16) of a list or to-do together whenever either changes, and likewise done (5) and
+canceled (16) of a step. Do not write them for a new object that has neither. When repeat (9) changes, also write
+each rule register 23–29 whose stored value differs from the shown one. When the parent of a to-do changes, do so for heading (18). Restoring from Trash clears trashed (31) and writes alive=1 for the item and, for a
+project, its headings and to-dos, so that it beats an earlier permanent removal. Compare J values by meaning. Leave
+one that differs only in wording, or that can't be read, as it is until the user changes that field.
+
 Array and sidebar order use sibling pos then ID. Positions are nonempty and never end in zero.
 - With neither bound use 80 (hex). Two equal positions give null (no room). Reposition
   the later tied siblings before inserting.

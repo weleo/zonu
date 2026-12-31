@@ -226,6 +226,11 @@ doesn't know, and never shows them.
 
 - Field numbers are never reused, and a field never changes its meaning or type.
 - A new field needs a value that stands for "missing", as in `zonu.json`.
+- The version that learns a field raises `READS` in `sync/sidecar.blood`. What the sync file already holds of that field then
+  counts as news that the book doesn't have yet. Otherwise the first comparison would take the book's empty field for an edit
+  and erase what a newer device wrote.
+- Values stored as JSON are compared by meaning. One in other words, or one this version can't read, isn't written over until
+  someone changes that field here.
 - Unknown fields are kept in the sync file with their stamps. They survive merging and go into snapshots, so an old Mac doesn't
   erase what a new iPhone wrote.
 - Entities of an unknown kind are kept in the same way, unseen, and go into snapshots.
@@ -280,7 +285,25 @@ out on purpose: it would be the largest part of the engine for a rare case in a 
 
 Only `alive` decides whether something shows, and an edit doesn't touch `alive`. The delete wins in either order until someone
 undoes it. Undo writes `alive` again with a new stamp. All other fields were kept and merged meanwhile, so the to-do comes back
-as it would be if it had never been deleted.
+as it would be if it had never been deleted. Its tags and its place in Today go and come back with it.
+
+The Trash works through a field of its own, the time something was put there. Restoring clears it and also writes `alive` anew for
+the project, its headings and its to-dos:
+
+| Mac | iPhone (offline) | Everyone ends up with |
+| --- | --- | --- |
+| 10:00 empties the Trash with "Garden" in it | | |
+| | 10:05 restores "Garden" | "Garden" is back with all that was in it |
+
+The other way round, with the Trash emptied last, "Garden" is gone, also if it was restored elsewhere in the meantime.
+
+### Fields that are one answer
+
+Done and canceled exclude each other, so whoever changes one writes both. The later answer then wins as a whole, also in a subtask.
+
+Some fields hide others: without a repeat there is no rule, and a heading counts only in its own list. Whoever changes the
+repeat or the list also writes whatever hidden value the book here no longer shows. Otherwise it would turn up again on the
+other devices only.
 
 ### A clock that is wrong
 
