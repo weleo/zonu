@@ -4,7 +4,6 @@ namespace zonu.command
 
 pub struct Response {
     pub answer: Answer = Answer {}
-    pub folder: u64 = 0
     pub applied: Applied = Applied { result: ResultData {} }
 }
 
@@ -104,7 +103,7 @@ fn patch(q: Request, item: Object, kind: str, to: Object) -> Option<Input> {
                 if project || input.fields.contains("starred") { return .None }
                 input.fields.insert("starred", "true")
             }
-            "completed" => if q.fields.contains("status") { return .None }
+            "logbook" => if q.fields.contains("status") { return .None }
             "today" | "someday" | "anytime" => if q.fields.contains("start") { return .None }
             _ => return .None
         }
@@ -117,20 +116,14 @@ fn patch(q: Request, item: Object, kind: str, to: Object) -> Option<Input> {
     .Some(move input)
 }
 
-/// There is one holder of unfiled to-dos per area, plus one outside every area.
-/// A 0.3.0 reader sees an ordinary list. It is never a scriptable project.
-fn unfiled(mut b: zonu.Book, area: u64, lang: zonu.Lang) -> Option<u64> {
-    let ids = [l.id for l in b.lists if l.id != zonu.INBOX && l.folder == area && l.loose.is_some()]
-    if ids.len() == 1 { return .Some(ids[0]) }
-    if !ids.is_empty() || !room(b, 1) { return .None }
-    let id = b.add_list(lang.script_unfiled())
-    b.lists[b.list_ix(id)?].loose = .Some(.Yes)
-    if area != 0 { b.place(id, zonu.Slot { folder: area }) }
-    .Some(id)
+fn set_start(mut b: zonu.Book, ix: u64, when: Option<zonu.When>, lang: zonu.Lang) -> Option<bool> {
+    if when.is_some() && b.todos[ix].list == zonu.INBOX && b.loose_id(0).is_none() && !room(b, 1) { return .None }
+    b.set_when_at(ix, when, lang)
+    .Some(true)
 }
 
 fn details(mut b: zonu.Book, id: u64, kind: str, q: Request, to: Object, now: zonu.dates.Now, lang: zonu.Lang) -> Option<bool> {
-    let status = if q.verb == "complete" || to.kind == "list" && to.key == "completed" { Option.Some("completed") } else { q.fields.lookup("status") }
+    let status = if q.verb == "complete" || to.kind == "list" && to.key == "logbook" { Option.Some("completed") } else { q.fields.lookup("status") }
     let state: Option<zonu.State> = .None
     if status is .Some(s) {
         state = .Some(match s {
@@ -176,16 +169,15 @@ fn details(mut b: zonu.Book, id: u64, kind: str, q: Request, to: Object, now: zo
         if to.kind == "area" || to.kind.is_empty() && moving {
             if q.fields.contains("area") && to.kind.is_empty() && list.loose.is_none() { return .None }
             let area = if to.kind == "area" { to.id } else if q.fields.contains("project") { list.folder } else { 0u64 }
-            t.list = unfiled(mut b, area, lang)?
-            t.heading = .None
-        } else if t.list == zonu.INBOX && when is .Some(.Some(_)) {
-            t.list = unfiled(mut b, 0, lang)?
+            if b.loose_id(area).is_none() && !room(b, 1) { return .None }
+            t.list = b.loose_list(area, lang)
             t.heading = .None
         }
-        if when is .Some(w) { t.when = w; t.fresh = .None }
+        if when.is_some() { t.fresh = .None }
         if state is .Some(s) && !same_state(t.done_at, t.canceled, s) { t.set_state(s) }
         t.changed = .Some(now.minute)
         b.todos[ix] = move t
+        if when is .Some(w) { set_start(mut b, ix, w, lang)? }
     }
     .Some(true)
 }
@@ -240,17 +232,8 @@ fn write_object(a: zonu.App, q: Request, item: Object) -> Option<Response> {
 
 fn reveal(a: zonu.App, item: Object, edit: bool) -> Option<Response> {
     if edit && item.kind != "todo" && item.kind != "project" { return .None }
-    if item.kind == "area" {
-        // Focus the folder in the sidebar until areas have pages (09).
-        if !a.book.prefs.side_hidden && a.book.folders[item.ix].open { return .Some(Response { folder: item.id }) }
-        let next = a.book.clone()
-        next.prefs.side_hidden = false
-        next.folders[item.ix].open = true
-        let applied = Applied { book: .Some(move next), result: ResultData { count: 1, ids: [item.id] } }
-        return .Some(Response { folder: item.id, applied: move applied })
-    }
     let cmd = match item.kind {
-        "todo" | "project" => Command.Show { key: "${item.id}", named: false }
+        "todo" | "project" | "area" => Command.Show { key: "${item.id}", named: false }
         "list" => Command.Show { key: item.key.clone(), named: false }
         "tag" => Command.Search { query: "#${item.key}" }
         _ => return .None
@@ -307,7 +290,7 @@ pub fn script(a: zonu.App, move q: Request) -> Option<Response> {
     let item = object(a, q.path)?
     if item.trashed {
         if q.verb != "restore" { return .None }
-        return .Some(Response { answer: reference(item.kind, item.id), applied: restore_trash(a.book, item.kind, item.id, a.minute)? })
+        return .Some(Response { answer: reference(item.kind, item.id), applied: restore_trash(a.book, item.kind, item.id, a.minute, a.lang)? })
     }
     if q.verb == "move" {
         let to = target(a, q, item.kind)?

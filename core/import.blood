@@ -36,7 +36,7 @@ pub enum Kind { Zonu, Things, Todoist, Table, Text }
 @derive(Eq)
 pub struct Found {
     pub kind: Kind
-    /// With numbers of its own. Its Inbox holds what belongs to no project.
+    /// With numbers of its own. Its Inbox holds undecided to-dos.
     pub book: zonu.Book
     /// Days, times and states that couldn't be read. They stand in the notes as they were written.
     pub unread: u64 = 0
@@ -255,12 +255,12 @@ pub struct Names {
 
 pub fn Names.new() -> Names { Names { lists: Map.new<str, u64>(), folders: Map.new<str, u64>(), tags: Map.new<str, u64>(), headings: Map.new<str, u64>() } }
 
-pub fn Names.list(mut n: Names, mut b: zonu.Book, name: str, folder: u64) -> u64 fails { Refusal } {
+pub fn Names.list(mut n: Names, mut b: zonu.Book, name: str, folder: u64, lang: zonu.Lang) -> u64 fails { Refusal } {
     let s = zonu.share.one_line(name)
     if s.is_empty() && folder == 0 { return zonu.INBOX }
     let key = "$folder/$s"
     if n.lists.lookup(key) is .Some(id) { return id }
-    let id = add_list(mut b, s, folder)?
+    let id = if s.is_empty() { loose(mut b, folder, lang)? } else { add_list(mut b, s, folder)? }
     n.lists.insert(move key, id)
     id
 }
@@ -270,6 +270,11 @@ pub fn Names.found(mut n: Names, l: zonu.List) {
     let s = zonu.share.one_line(l.name)
     if s.is_empty() { return }
     for key in ["${l.folder}/$s", "0/$s"] { if n.lists.lookup(key) is .None { n.lists.insert(key.clone(), l.id) } }
+}
+
+pub fn loose(mut b: zonu.Book, folder: u64, lang: zonu.Lang) -> u64 fails { Refusal } {
+    if b.lists.len() > MOST_LISTS && b.loose_id(folder).is_none() { fail .Many }
+    b.loose_list(folder, lang)
 }
 
 pub fn add_list(mut b: zonu.Book, name: str, folder: u64) -> u64 fails { Refusal } {
@@ -283,10 +288,15 @@ pub fn Names.folder(mut n: Names, mut b: zonu.Book, name: str) -> u64 fails { Re
     let s = zonu.share.one_line(name)
     if s.is_empty() { return 0 }
     if n.folders.lookup(s) is .Some(id) { return id }
+    let id = add_folder(mut b, s)?
+    n.folders.insert(move s, id)
+    id
+}
+
+pub fn add_folder(mut b: zonu.Book, name: str) -> u64 fails { Refusal } {
     if b.folders.len() >= MOST_LISTS { fail .Many }
     let id = b.fresh_id()
-    b.folders.push(zonu.Folder { id, name: s.clone() })
-    n.folders.insert(move s, id)
+    b.folders.push(zonu.Folder { id, name: name.clone() })
     id
 }
 
@@ -346,7 +356,10 @@ pub fn add(mut b: zonu.Book, move t: zonu.Todo) -> u64 fails { Refusal } {
 fn finish(mut f: Found, here: Here) fails { Refusal } {
     let totals = Totals {}
     if !totals.include(f.book) { fail .Many }
+    // Only a valid start should move a row out of the Inbox during repair.
+    for t in mut f.book.todos { t.when = checked_when(t.when, mut f.unread) }
     f.book.mend()
+    if f.book.lists.len() + f.book.trash.lists.len() + f.book.templates.lists.len() > MOST_LISTS + 1 { fail .Many }
     if f.book.next_id > std.u64.MAX / 2 { fail .Broken { line: 0 } }
 
     // There is no other place to keep the rest of such a name.
@@ -600,11 +613,11 @@ priv fn append(mut b: zonu.Book, move f: Found) {
     let to = Numbers { tags: move tags }
     to.lists.insert(zonu.INBOX, zonu.INBOX)
     for x in new.folders { to.folders.insert(x.id, b.fresh_id()) }
-    let loose = b.lists.find_index({ x => x.folder == 0 && x.loose.is_some() })
+    let loose = b.loose_id(0)
     for x in new.lists {
         if x.id == zonu.INBOX { continue }
-        if x.folder == 0 && x.loose.is_some() && loose is .Some(i) {
-            to.lists.insert(x.id, b.lists[i].id)
+        if x.folder == 0 && x.loose.is_some() && loose is .Some(id) {
+            to.lists.insert(x.id, id)
         } else { to.lists.insert(x.id, b.fresh_id()) }
     }
     for h in new.headings { to.headings.insert(h.id, b.fresh_id()) }
@@ -731,7 +744,16 @@ pub fn take_back(mut b: zonu.Book, from: u64, to: u64) {
     b.templates.lists.retain { x => !came(x.it.list.id, from, to) }
     b.trash.todos.retain { x => !came(x.todo.id, from, to) }
     b.trash.lists.retain { x => !came(x.it.list.id, from, to) }
-    b.lists.retain { l => !came(l.id, from, to) }
+    // A start may have been cleared since the import. Its loose list still records
+    // that the row left the Inbox. mend folds a removed area's list into the global one.
+    let occupied = Set.new<u64>()
+    for t in b.todos { if came(t.list, from, to) { occupied.insert(t.list) } }
+    for x in b.templates.todos { if came(x.todo.list, from, to) { occupied.insert(x.todo.list) } }
+    for x in b.trash.todos { if came(x.todo.list, from, to) { occupied.insert(x.todo.list) } }
+    b.lists.retain { l => !came(l.id, from, to) || l.loose.is_some() && occupied.contains(l.id) }
+    for l in mut b.lists {
+        if came(l.id, from, to) { l = zonu.List { id: l.id, name: l.name.clone(), loose: .Some(.Yes), folder: l.folder } }
+    }
     b.folders.retain { f => !came(f.id, from, to) }
     b.headings.retain { h => !came(h.id, from, to) }
     b.tags.retain { t => !came(t.id, from, to) }

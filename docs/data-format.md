@@ -118,9 +118,10 @@ The definition is `Book` in [core/model.blood](../core/model.blood).
 
 ## Older files must always open
 
-Every Zonu opens the file of every earlier one. After reading, `Book.mend` repairs what doesn't fit: a missing Inbox, a to-do whose list
-is gone, which moves to the Inbox, a tag that is under itself. `core/keep_tests.blood` opens a file that 0.3.0 wrote and checks that it is
-written back byte for byte, with only new fields added.
+Every Zonu opens the file of every earlier one. After reading, `Book.mend` restores a missing Inbox and fixes tags
+that refer to themselves. A to-do whose list is gone keeps its start outside any project. Without a start it returns
+to the Inbox. `core/keep_tests.blood` opens a file that 0.3.0 wrote and checks that it is written back byte for byte,
+with only new fields added.
 
 The rules for a change to the file:
 
@@ -201,7 +202,10 @@ one as `zonu.json` in a [scratch folder](testing.md#a-scratch-folder) before usi
 ## Import and export
 
 **File → Export…** writes a complete copy of `zonu.json` or a Markdown document for reading elsewhere.
-Markdown covers the current lists, including completed to-dos. Only JSON keeps the Trash, templates and repeat rules.
+Markdown covers the current lists, including completed to-dos. Comments before headings distinguish the Inbox,
+an area’s own to-dos and those in no project from projects with the same names when Zonu reads them back.
+If you write a note with `>` directly under a marked Inbox or No Project heading, Zonu keeps it on a separate
+to-do in that place. Only JSON keeps the Trash, templates and repeat rules.
 Attached files aren't in either format, only where they are. Zonu refuses to export into either app's data folder.
 
 **File → Import…** takes one or more files, says what is in them and asks. Then it adds that to what is there. Undo takes it
@@ -217,6 +221,8 @@ out again. The kind of file goes by its ending:
 
 - Importing the same file again adds another copy of its projects and to-dos. Undo removes just that import.
   Tags of the same name, the Inbox and the list for unfiled to-dos outside any area are shared.
+- To-dos with an area and no project go directly into that area. A start takes a to-do out of the Inbox.
+  A deadline on its own leaves it there.
 - A date Zonu can't read for certain, such as 3/4/2027, goes into the note as it was written. So does a state it doesn't know.
 - A time with a zone is turned into what the clock here showed, or will show, at that moment. Files may name days from 1900 to 2199.
 - A reminder from the past doesn't ring.
@@ -241,15 +247,17 @@ New flat
 - [ ] Water the plants (due 30 Dec, every week)
 ```
 
-⇧⌘V, or ⌘V outside of a text field, adds the lines of any text as to-dos to the page on screen. On Today and Week, those without a date are due today; on
-Starred they get a star. Search results and Completed take no new to-dos, so there Zonu goes to the Inbox and pastes into that.
+⇧⌘V, or ⌘V outside of a text field, adds the lines of any text as to-dos to the page on screen. In Today they start today.
+In Upcoming and Tomorrow they start tomorrow. In Anytime and Someday they get the corresponding start. A date in the text
+sets a separate deadline. In Deadlines, lines without a date are due today. In Starred they get a star and stay in the Inbox.
+On pages without an add bar, including search results, Logbook and Trash, Zonu opens the Inbox and pastes there.
 
 - Bullets, numbers and Markdown boxes are understood. Lines set in by two spaces or more become subtasks, those with `>` the note.
 - In text copied from Zonu, a title stays a title. In any other text, dates are read as in the add bar: "Call Grandma tomorrow".
 - A monthly or yearly repeat starts over from the date in the text. A series on the 31st that is due on 28 February when it is copied stays on the 28th.
 - One paste takes up to 500 lines, each up to 10,000 bytes. Zonu says when it left something out.
 
-Text carries title, due date, repeat, subtasks, note and whether it is done. Stars, reminders, comments, files, lists and folders are **not** in it,
+Text carries title, due date, repeat, subtasks, note and whether it is done. Start days, stars, reminders, comments, files, lists and folders are **not** in it,
 and neither is when something was added or done: that becomes the moment of pasting.
 
 To-dos can also be printed, or saved as a PDF from the Mac's print dialog, and mailed. A mail is handed over as an address (`mailto:`) of at most
