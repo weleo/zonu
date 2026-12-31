@@ -91,7 +91,7 @@ pub fn print(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
 
 pub fn mail(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
     let .Some(p) = some_parts(mut a, a.lang.none_to_mail(), mut cmds) else { return }
-    let (address, cut) = mail_address(a.lang, a.heading(), lines(a.lang, a.heading(), p, a.book, a.today))
+    let (address, cut) = mail_address(a.lang, a.heading(), lines(a.lang, a.heading(), p, a.book, a.today, false))
     a.jobs.push(.Mail { address: move address })
     if cut { a.say(a.lang.mail_too_long(), .None, mut cmds) }
 }
@@ -197,22 +197,34 @@ pub fn one_line(s: str) -> str {
 }
 
 /// The to-dos as text, line by line. `read` turns it back into the same to-dos.
-pub fn lines(l: zonu.Lang, title: str, parts: Vec<zonu.Section>, book: zonu.Book, today: i64) -> Vec<str> {
-    let out: Vec<str> = [named(l, title)]
+pub fn lines(l: zonu.Lang, title: str, parts: Vec<zonu.Section>, book: zonu.Book, today: i64, clipboard: bool = true) -> Vec<str> {
+    let out: Vec<str> = [heading(l, title, clipboard)]
     let at = places(book)
     for p in parts {
         out.push("")
-        if !p.title.is_empty() { out.push(named(l, p.title)) }
+        if !p.title.is_empty() { out.push(heading(l, p.title, clipboard)) }
         for id in p.ids {
             let .Some(i) = at.lookup(id) else { continue }
             let t = book.todos[i]
             let due = due_words(l, t, today)
-            out.push("- ${box(t.is_done())} ${named(l, t.title)}${if due.is_empty() { "" } else { " ($due)" }}")
+            let name = named(l, t.title)
+            if clipboard && due.is_empty() && suffix(name, zonu.dates.Now { minute: today * 1440 }) is .Some(hit) {
+                // Quote a literal date, including one that already has backslashes before it.
+                name = "${name[0..hit.0]}\\${name[hit.0..name.len()]}"
+            }
+            out.push("- ${box(t.is_done())} $name${if due.is_empty() { "" } else { " ($due)" }}")
             for s in t.steps { if !one_line(s.title).is_empty() { out.push("  - ${box(s.done)} ${one_line(s.title)}") } }
             for n in note_lines(t.note) { out.push(if n.is_empty() { "  >" } else { "  > $n" }) }
         }
     }
     out
+}
+
+/// A heading that looks like a task must stay a heading, even to an older reader.
+priv fn heading(l: zonu.Lang, title: str, clipboard: bool) -> str {
+    let s = named(l, title)
+    if clipboard && marked(s, 0, 0).0 is .Bullet | .Open | .Done { return "\\$s" }
+    s
 }
 
 priv fn box(done: bool) -> str { if done { "[x]" } else { "[ ]" } }
@@ -429,17 +441,28 @@ priv fn is_ours(rows: Vec<Row>, cut: bool) -> bool {
     true
 }
 
-/// A to-do from its title and the date and time behind it.
-priv fn titled(text: str, literal: bool, now: zonu.dates.Now) -> zonu.Todo {
+/// The opening parenthesis of a due date, possibly escaped, and what it means.
+priv fn suffix(text: str, now: zonu.dates.Now) -> Option<(u64, i64, Option<zonu.Repeat>)> {
+    if !text.ends_with(")") { return .None }
+    let at = (try std.text.rfind(text, "(")).ok()?
+    let from = at
+    while from > 0 && text.byte(from - 1) == '\\' { from -= 1 }
+    if from < 2 || text.byte(from - 1) != ' ' { return .None }
     // It may come from somebody whose Zonu speaks another language.
     for l in [zonu.Lang.En, zonu.Lang.De] {
-        let lead = " (${l.shared_due("")}"
-        if !text.ends_with(")") { break }
-        let .Some(at) = (try std.text.rfind(text, lead)).ok() else { continue }
-        if due_read(l, text[at + lead.len()..text.len() - 1], now) is .Some(hit) {
-            let title = text[0..at].trim()
-            if !title.is_empty() { return dated(title, .Some(hit.0), hit.1) }
-        }
+        let lead = l.shared_due("")
+        if !std.text.matches_at(text, at + 1, lead) { continue }
+        let (due, repeat) = due_read(l, text[at + 1 + lead.len()..text.len() - 1], now)?
+        return .Some((at, due, repeat))
+    }
+    .None
+}
+
+/// A to-do from its title and the date and time behind it.
+priv fn titled(text: str, literal: bool, now: zonu.dates.Now) -> zonu.Todo {
+    if suffix(text, now) is .Some((at, due, repeat)) {
+        if text.byte(at - 1) == ' ' { return dated(text[0..at].trim(), .Some(due), repeat) }
+        if literal { return dated("${text[0..at - 1]}${text[at..text.len()]}", .None, .None) }
     }
     if literal { return dated(text.clone(), .None, .None) }
     let p = zonu.quick.parse(text, now)
