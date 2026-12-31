@@ -92,13 +92,17 @@ the controls use their existing captions and announcements use the same words as
 `App.update` is the one gate. `App.deed` in `core/deeds.blood` says of every message whether it is a step, typing, something that
 only looks, or something Zonu does by itself, so a new `Msg` doesn't compile until it is sorted there. After a step, `core/undo.blood`
 compares the book with a copy of how the last step left it, and keeps what differs. Nobody writes down how to take an action back, and
-nothing else may do so. Typing costs no comparison until the visit to the title or note ends.
+nothing else may do so. While someone types, only that title, note, subtask or reminder is compared with what it was, so typing
+something and erasing it again is no step. The whole book is compared when the visit ends, and what changed beside it is a step of its own.
 
 - Taking back and bringing back change only what the step changed. Settings, open folders and reminders that went off stay as they are by now.
 - If the book isn't what the last step left, it stays as it is and the history ends. A to-do is never guessed at.
+- It keeps up to 5,000 steps or 16 MB, undo and redo together. The oldest go first, and the latest step always stays.
+- A snooze is kept outside the book. It ends in the same step as its to-do or reminder, so it comes back with them.
 - The history isn't saved. It ends when another book takes the place of this one, as when a backup is restored.
 - What changes the book without a message goes through `install` in `core/link.blood`: each `zonu:///` and each AppleScript command is one step.
-- `core/random_tests.blood` makes up books and has every action. `Book.same` there says what undo promises. A new action belongs into `edits`.
+- `core/random_tests.blood` makes up books and has every action. `Book.same` there says what undo promises. A new action belongs into `edits`: a test compares
+  them with the messages in `App.deed`.
 
 ## Rules
 
