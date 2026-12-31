@@ -110,7 +110,7 @@ something and erasing it again is no step. The whole book is compared when the v
   or else it would go into the next step and ⌘Z would take it back.
 - Moving, cutting, deleting or pasting several subtasks is one step. So is pasting several lines into a title, which puts all but the first into the note,
   and pasting a single line that also ticks its subtask.
-- Choosing a start, a deadline or both for several to-dos is one step (`App.dates`). Opening the picker, moving and typing in it is looking, and so is
+- Choosing a start or a deadline, for one to-do or many, is one step (`App.dates`). Opening the picker, moving and typing in it is looking, and so is
   the question it may ask. What is chosen for the add bar isn't in the book yet.
 - Find and Replace is one step, in the note and all subtasks together.
 - The add bar, a title, a subtask, a note and the comment pass ⌘Z on while nothing was typed there since the caret came or since such a paste or
