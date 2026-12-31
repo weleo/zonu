@@ -1,0 +1,158 @@
+/// Which rows the tags over a page leave, and which tags stand there.
+namespace zonu.tagfilter_tests
+
+fn todo(list: u64, title: str, move tags: Vec<u64>) -> zonu.Todo { zonu.Todo { id: 0, list, title: title.clone(), tags: move tags, starred: true } }
+
+/// Home (Kitchen), Work and Idle; the area Flat has Home, the list Paint in it has Work.
+fn start() -> zonu.App {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let home = b.make_tag("Home") ?? 0
+    let kitchen = b.make_tag("Kitchen", home) ?? 0
+    let work = b.make_tag("Work") ?? 0
+    let _ = b.make_tag("Idle") ?? 0
+    let flat = b.add_folder("Flat")
+    let paint = b.add_list("Paint")
+    b.lists[1].folder = flat
+    b.folders[0].tags = [home]
+    b.lists[1].tags = [work]
+    b.add(todo(zonu.INBOX, "tea", []))
+    b.add(todo(zonu.INBOX, "pan", [kitchen]))
+    b.add(todo(zonu.INBOX, "mail #WORK", []))
+    b.add(todo(zonu.INBOX, "both", [home, work]))
+    b.add(todo(paint, "wall", []))
+    b.add(todo(paint, "tiles", [kitchen]))
+    zonu.App { book: move b, today: 16779, minute: 16779 * 1440 }
+}
+
+fn rows(a: zonu.App) -> str { std.text.join([a.book.todos[a.book.todo_ix(id) ?? 99].title.clone() for id in a.visible()], " ") }
+fn bar(a: zonu.App) -> str { std.text.join([a.book.tag_name(id) for id in a.tags_here()], " ") }
+
+fn press(mut a: zonu.App, name: str, more: bool = false) {
+    let id = if name.is_empty() { 0 } else { a.book.tag_called(name) ?? 0 }
+    let cmds = zonu.tagpicker_tests.none()
+    a.update(.Tag { act: .Filter { id, more } }, mut cmds)
+}
+
+test "a page is narrowed by its own tags, those under them and those handed down" {
+    let a = start()
+    assert bar(a) == "Home Kitchen Work"
+    press(mut a, "Home")
+    assert rows(a) == "pan both"
+    press(mut a, "Work", true)
+    assert rows(a) == "both" && a.filter.ids.len() == 2
+    press(mut a, "Work")
+    assert rows(a) == "mail #WORK both"
+    press(mut a, "Work")
+    assert a.filter.is_off() && rows(a) == "tea pan mail #WORK both"
+    press(mut a, "")
+    assert rows(a) == "tea"
+    a.book.todos[0].title = "Rug #hall"
+    assert rows(a).is_empty()
+    a.book.todos[0].title = "tea"
+    // The bar stays the same, whatever is chosen in it.
+    assert bar(a) == "Home Kitchen Work"
+    a.go(.Starred)
+    assert a.filter.is_off()
+    press(mut a, "Home")
+    assert rows(a) == "pan both wall tiles"
+    press(mut a, "")
+    assert rows(a) == "tea"
+}
+
+test "a list doesn't offer what all in it have anyway" {
+    let a = start()
+    a.go(.List { id: a.book.lists[1].id })
+    assert bar(a) == "Kitchen"
+    press(mut a, "")
+    assert rows(a) == "wall"
+    a.go(.Area { id: a.book.folders[0].id })
+    assert bar(a) == "Kitchen Work"
+}
+
+test "a new to-do is never hidden, and actions reach only what is shown" {
+    let a = start()
+    press(mut a, "Work")
+    let cmds = zonu.tagpicker_tests.none()
+    a.update(.PickAll, mut cmds)
+    assert a.targets_by_book().len() == 2 && a.targets().len() == 2
+    press(mut a, "Kitchen")
+    assert a.picked.is_empty() && a.targets_by_book().is_empty()
+    a.update(.Draft { text: "pot #kitchen" }, mut cmds)
+    a.update(.Add, mut cmds)
+    assert rows(a) == "pan pot"
+    a.update(.Draft { text: "cup" }, mut cmds)
+    a.update(.Add, mut cmds)
+    assert a.filter.is_off() && rows(a) == "tea pan mail #WORK both pot cup"
+}
+
+test "filtering out an open item keeps menu commands from deleting it" {
+    let a = start()
+    let id = a.book.todos[0].id
+    a.open_row(id)
+    press(mut a, "Kitchen")
+    assert rows(a) == "pan"
+    assert a.targets().is_empty() && a.targets_by_book().is_empty() && zonu.command.selected(a).is_empty()
+    let cmds = zonu.tagpicker_tests.none()
+    a.update(.Act { what: .Delete }, mut cmds)
+    assert a.book.todo_ix(id).is_some()
+}
+
+test "sorting a filtered list leaves hidden to-dos in their slots" {
+    let a = start()
+    press(mut a, "Home")
+    let cmds = zonu.tagpicker_tests.none()
+    a.update(.Sort { by: .Name }, mut cmds)
+    assert rows(a) == "both pan"
+    press(mut a, "Home")
+    assert rows(a) == "tea both mail #WORK pan"
+}
+
+test "a word that two tags are called like counts for neither" {
+    let a = start()
+    let work = a.book.tag_called("Work")?
+    let twin = a.book.fresh_id()
+    a.book.tags.push(zonu.Tag { id: twin, name: "work" })
+    assert bar(a) == "Home Kitchen Work"
+    a.filter.ids = [work]
+    assert rows(a) == "both"
+    a.filter.ids = [twin]
+    assert rows(a) == ""
+    // It still is a tag to whoever wrote it.
+    a.filter = zonu.tags.Filter { none: true }
+    assert rows(a) == "tea"
+}
+
+test "a finished project that the filter hides is out of reach" {
+    let a = start()
+    let paint = a.book.lists[1].id
+    a.book.lists[1].done_at = .Some(a.minute - 10)
+    a.place = .Logbook
+    a.picked = [paint]
+    assert a.visible() == [paint] && a.targets_by_book() == [paint] && bar(a) == "Home Work"
+    for (tag, there) in [("Work", true), ("Home", true), ("Idle", false)] {
+        a.filter = zonu.tags.Filter { ids: [a.book.make_tag(tag)?] }
+        assert a.visible().contains(paint) == there && a.targets_by_book().contains(paint) == there && zonu.share.has_parts(a) == there
+    }
+}
+
+test "a tag goes to finished projects too, so that one of them without it doesn't make a to-do lose it" {
+    let a = start()
+    let (paint, pan) = (a.book.lists[1].id, a.book.todos[1].id)
+    let kitchen = a.book.make_tag("Kitchen")?
+    a.book.lists[1].done_at = .Some(a.minute - 10)
+    a.book.todos[1].done_at = .Some(a.minute - 20)
+    a.place = .Logbook
+    press(mut a, "Home")
+    a.picked = [paint, pan]
+    let cmds = zonu.tagpicker_tests.none()
+    a.update(.Tag { act: .Pick { owners: [] } }, mut cmds)
+    a.update(.Tag { act: .Press { id: kitchen } }, mut cmds)
+    assert a.book.todos[1].tags == [kitchen] && a.book.lists[1].tags.contains(kitchen)
+    a.update(.Tag { act: .Press { id: kitchen } }, mut cmds)
+    assert a.book.todos[1].tags.is_empty() && !a.book.lists[1].tags.contains(kitchen)
+    a.book.todos[1].tags = [kitchen]
+    a.update(.Popup { to: .None }, mut cmds)
+    let _ = a.key_tag(kitchen)
+    assert a.book.todos[1].tags == [kitchen] && a.book.lists[1].tags.contains(kitchen)
+}

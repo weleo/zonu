@@ -75,6 +75,11 @@ In a to-do:
 For a repeating to-do, `remind` keeps the usual time of the series. Snoozing changes just this occurrence.
 The Mac remembers the snooze separately for each to-do folder. A backup carries the usual time only.
 
+The saved dates determine whether a reminder belongs to the start. If `remind` falls on the day in `when`,
+it moves with the start at its usual local time and goes when the start does. Otherwise it stands on its own
+until a start on its day adopts it. A snooze affects which reminders are still due today when Zonu asks
+before a move. It leaves the usual time and ownership unchanged.
+
 ### Added after 0.3.0
 
 The file can hold these, but Zonu doesn't show most of them yet. In a to-do, list, folder, subtask, tag or heading, a field is
@@ -94,7 +99,7 @@ The file can hold these, but Zonu doesn't show most of them yet. In a to-do, lis
 | Subtask | `canceled` | `"Yes"`, with `done` set as well |
 | List | `note`, `due`, `remind`, `reminded`, `created`, `done_at`, `repeat` | As in a to-do. `reminded` is `"Yes"` or missing. `done_at` says when a project was finished |
 | List | `loose` | `"Yes"`: it holds to-dos in no project. With a folder they belong directly to that area. The one loose list with `folder: 0` holds those that have left the Inbox and belong to no area. 0.3.0 shows it as an ordinary list |
-| Book | `tags` | `id`, `name`, `parent` (the tag it is under) and `key`, in the order they are shown |
+| Book | `tags` | `id`, `name`, `parent` (the tag it is under), `key` and `first` (which of the five tags of a fresh book it is, from 1 on), in the order they are shown |
 | Book | `headings` | `id`, `list`, `title` and `archived`, the minute it was put away. Their order here is their order in the list |
 | Book | `trash` | `todos`: each with `at`, the minute it was deleted, and `todo`. `lists`: each with `at`, `list` and its `headings` and `todos` |
 | Book | `templates` | What gives a copy each time a rule says so, and is never done itself. `todos`: each with `next`, the day of the next copy or `null`, `trashed`, the minute it was deleted, and `todo`, whose `repeat` and `rule` count. `lists`: the same with `list`, `headings` and `todos`. A to-do with a `repeat` in `todos` needs none: completing it makes the next one, as in 0.3.0 |
@@ -127,19 +132,22 @@ therefore one such list for each place, whoever makes it and wherever. `Book.loo
 have ordinary numbers there, or two for one place: `Book.mend` gives them the right number and takes along to-dos, headings,
 templates, the Trash and the order.
 
-**Everything else is numbered below 2^52.** Zonu never gives an ordinary number from there on, and every valid one below stays as it is.
-But 0.3.0 can: it opens such a file, drops `loose`, and counts on from the highest number it finds. It doesn't offer a backup that has
-one of these numbers. When this version opens a book in which something other than a loose list has a number from 2^52 on:
+**Everything else is numbered below 2^52, and new numbers only go up.** A number that was given once is never given to anything else, also
+after an import, an undo or a restore. But 0.3.0 can go higher: it opens such a file, drops `loose`, and counts on from the highest
+number it finds. It doesn't offer a backup that has one of these numbers. When this version opens a book in which something other than a
+loose list has a number from 2^51 on:
 
-- Only that gets another number: the one that is 2^51 lower, or the next free one if that is taken or the number is 2^52 + 2^51 or
-  more. So two devices with the same file arrive at the same numbers, and so does an older backup of it.
+- Only that gets another number: the next one after a jump. The jump goes to the next multiple of 2^32 above everything that stays,
+  because 0.3.0 leaves no trace of how far the numbers had come before. If something also stands within 2^30 below 2^51, the same
+  goes for everything from 2^50 on, and so forth.
 - Every link follows: in Today, the Trash, templates, both orders, headings, tags, subtasks and `next`. A repeating to-do that
   nobody had touched still counts as untouched (`made`).
 - A list that lost its `loose` is an ordinary project from then on.
 - `Book.repair` returns the old and new numbers, and sync changes its own with them ([sync.md](sync.md#from-todays-zonujson)).
 
-After opening, at least 2^30 numbers from `next_id` on are free. If something stands so close below 2^52 that there is no room above it,
-`next_id` is in a gap further down, and other numbers can be higher. `Book.limit` says below which number all of them have to be.
+`next_id` is always above every other number. A backup from before such a jump gets numbers above those of the book it replaces, so the same
+to-do can have different numbers in two backups, but one number never means two to-dos. After restoring one from another counting
+`next_id` jumps again. `Book.counts_like` tells by that whether two books were numbered alike.
 
 What is outside the book doesn't follow: a `zonu:///` link or a script with the number of something that got another one finds
 nothing any more. A reminder of a repeating one that was put off on this Mac comes at its usual time, or at once if that is over.

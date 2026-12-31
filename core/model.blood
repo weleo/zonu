@@ -50,6 +50,9 @@ pub struct Tag {
     /// The letter or digit that gives it.
     @std.Json(omit_empty)
     pub key: str = ""
+    /// Which of the tags of a fresh book it is, from 1 on, see `Lang.first_tags`. Every device gives the same one the same id.
+    @std.Json(omit_empty)
+    pub first: Option<u64> = .None
     @std.Json(omit_empty, rename: "+")
     pub more: Option<zonu.keep.More> = .None
 }
@@ -443,7 +446,7 @@ pub fn Book.new() -> zonu.Book {
     b
 }
 
-/// The next number for anything but a loose list. Opening the book has left `SPARE` for them below `LOOSE`.
+/// The next number for anything but a loose list. Opening the book has left room for them.
 pub fn Book.fresh_id(mut b: zonu.Book) -> u64 {
     let id = b.next_id
     b.next_id += 1
@@ -453,31 +456,42 @@ pub fn Book.fresh_id(mut b: zonu.Book) -> u64 {
 /// Repairs a book read from disk so every id is unique and every reference lands somewhere.
 pub fn Book.mend(mut b: zonu.Book) { let _ = b.repair() }
 
-/// Does the same and says what had a number that belongs to the loose lists. Sync has to know, see `Engine.follow`.
-pub fn Book.repair(mut b: zonu.Book) -> Vec<Moved> {
-    b.prefs.scene = zonu.scenes.resolve(b.prefs.scene)
-    let has_inbox = false
+/// Does the same and says what had a number that was too high. Sync has to know, see `Engine.open`. Other numbers for that
+/// are higher than `past`, if they may not mean anything else in another book.
+pub fn Book.repair(mut b: zonu.Book, past: u64 = 0) -> Vec<Moved> {
+    let top = b.top_number()
+    // A damaged id must reach the loader without overflowing here.
+    if top == std.u64.MAX { b.next_id = top }
+    if b.next_id == std.u64.MAX { return [] }
+    let r = b.make_room(top, past)
+    if b.next_id == std.u64.MAX { return [] }
+    b.put_right(move r)
+}
+
+/// For a book that was opened already and has only numbers of its own. All of them stay.
+fn Book.mend_open(mut b: zonu.Book) {
+    let next = std.num.max(b.next_id, b.top_number() + 1)
+    let _ = b.put_right(Repair { first: next, next, cut: LOOSE, high: false })
+}
+
+/// The highest number of anything but a loose list.
+priv fn Book.top_number(b: zonu.Book) -> u64 {
     let top: u64 = INBOX
-    for l in b.lists {
-        if l.id == INBOX { has_inbox = true }
-        if !l.is_home() { top = std.num.max(top, lowered(l.id)) }
-    }
-    for f in b.folders { top = std.num.max(top, lowered(f.id)) }
-    for t in b.tags { top = std.num.max(top, lowered(t.id)) }
-    for h in b.headings { top = std.num.max(top, lowered(h.id)) }
+    for l in b.lists { if !l.is_home() { top = std.num.max(top, l.id) } }
+    for f in b.folders { top = std.num.max(top, f.id) }
+    for t in b.tags { top = std.num.max(top, t.id) }
+    for h in b.headings { top = std.num.max(top, h.id) }
     for t in b.todos { top = std.num.max(top, t.top()) }
     for x in b.trash.todos { top = std.num.max(top, x.todo.top()) }
     for x in b.templates.todos { top = std.num.max(top, x.todo.top()) }
     for x in b.trash.lists { top = std.num.max(top, x.it.top()) }
     for x in b.templates.lists { top = std.num.max(top, x.it.top()) }
-    if !has_inbox { zonu.put(mut b.lists, 0, zonu.List { id: INBOX, name: "Inbox" }) }
-    // A damaged id must reach the loader without overflowing here.
-    if top == std.u64.MAX || b.next_id == std.u64.MAX {
-        b.next_id = std.u64.MAX
-        return []
-    }
-    let r = b.make_room(top)
-    if b.next_id == std.u64.MAX { return [] }
+    top
+}
+
+fn Book.put_right(mut b: zonu.Book, move r: Repair) -> Vec<Moved> {
+    b.prefs.scene = zonu.scenes.resolve(b.prefs.scene)
+    if b.list_ix(INBOX) is .None { zonu.put(mut b.lists, 0, zonu.List { id: INBOX, name: "Inbox" }) }
     let was = if r.high { b.as_made() } else { [] }
     let moved = b.mend_ids(move r)
     b.mend_loose()
@@ -488,16 +502,16 @@ pub fn Book.repair(mut b: zonu.Book) -> Vec<Moved> {
 
 /// The highest number in a to-do.
 priv fn Todo.top(t: zonu.Todo) -> u64 {
-    let top = lowered(t.id)
-    for s in t.steps { top = std.num.max(top, lowered(s.id)) }
-    for c in t.comments { top = std.num.max(top, lowered(c.id)) }
-    for f in t.files { top = std.num.max(top, lowered(f.id)) }
+    let top = t.id
+    for s in t.steps { top = std.num.max(top, s.id) }
+    for c in t.comments { top = std.num.max(top, c.id) }
+    for f in t.files { top = std.num.max(top, f.id) }
     top
 }
 
 priv fn Whole.top(w: zonu.Whole) -> u64 {
-    let top = lowered(w.list.id)
-    for h in w.headings { top = std.num.max(top, lowered(h.id)) }
+    let top = w.list.id
+    for h in w.headings { top = std.num.max(top, h.id) }
     for t in w.todos { top = std.num.max(top, t.top()) }
     top
 }
@@ -610,6 +624,7 @@ pub fn Todo.occurrence(t: zonu.Todo, today: i64, minute: i64) -> Option<zonu.Tod
         s.canceled = .None
     }
     copy.made = copy.imprint()
+    if copy.arrival() is .Some(day) && day <= today { copy.fresh = .Some(.Yes) }
     .Some(move copy)
 }
 
@@ -676,8 +691,8 @@ pub fn Book.move_to_list(mut b: zonu.Book, id: u64, list: u64) { let _ = b.move_
 pub enum Order { Name, Due, Created, Starred }
 
 /// Rearranges one list once. Later drags and new to-dos still go where they are put.
-pub fn Book.sort_list(mut b: zonu.Book, list: u64, by: zonu.Order) {
-    let slots = [i for i in 0..b.todos.len() if b.todos[i].list == list]
+pub fn Book.sort_list(mut b: zonu.Book, list: u64, by: zonu.Order, only: Option<Set<u64>> = .None) {
+    let slots = [i for i in 0..b.todos.len() if b.todos[i].list == list && (only is .None || only is .Some(ids) && ids.contains(b.todos[i].id))]
     // Ties keep their order, so remember where each one was.
     let keyed = [(b.todos[i].clone(), i) for i in slots]
     keyed.sort_by({ (x: (zonu.Todo, u64), y: (zonu.Todo, u64)) -> Ordering =>
@@ -728,9 +743,9 @@ pub struct Stood {
 /// One thing about a to-do as it was before it changed.
 @derive(Eq)
 pub enum Before {
-    Done { state: zonu.State, pending: Option<zonu.Mark>, next: u64, repeat: Option<zonu.Repeat>, rule: Option<zonu.Rule> }
+    Done { state: zonu.State, pending: Option<zonu.Mark>, fresh: Option<zonu.Mark>, changed: Option<i64>, next: u64, repeat: Option<zonu.Repeat>, rule: Option<zonu.Rule> }
     Starred { on: bool }
-    Due { day: Option<i64>, repeat: Option<zonu.Repeat>, rule: Option<zonu.Rule> }
+    Due { day: Option<i64>, repeat: Option<zonu.Repeat>, rule: Option<zonu.Rule>, fresh: Option<zonu.Mark>, changed: Option<i64> }
     In { list: u64, heading: Option<u64>, when: Option<zonu.When> }
 }
 
@@ -769,6 +784,14 @@ pub struct Removed {
     /// What changed on the ones that stayed.
     pub was: Vec<zonu.Was> = []
     pub file: Option<zonu.LostFile> = .None
+    /// Set if this went into the Trash: the projects among it, and where they stood. See core/trash.blood.
+    pub trashed: Option<Vec<(u64, u64)>> = .None
+    /// Positions removed from Today by this deletion, in order.
+    pub today_spots: Vec<(u64, u64)> = []
+    /// Repeats given up by successors in the Trash when their predecessors reopened.
+    pub paused: Vec<zonu.Was> = []
+    /// What `Book.logged` was before everything went to the Logbook, and whose `pending` marks went.
+    pub unlogged: Option<(Option<i64>, Vec<u64>)> = .None
     /// Repeating to-dos that were reopened since. Filled in when this is undone.
     pub parted: Vec<zonu.Parted> = []
     /// To-dos that were added instead. Undoing takes them away again.
@@ -781,20 +804,6 @@ pub struct Removed {
     pub import_to: u64 = 0
     /// The import also created the loose list outside all areas, whose number is outside that range.
     pub import_loose: bool = false
-}
-
-pub fn Book.remove_list(mut b: zonu.Book, id: u64) -> Option<zonu.Removed> {
-    if id == INBOX || !b.named_list(id) { return .None }
-    let .Some(at) = b.list_ix(id) else { return .None }
-    let r = b.remove_todos([t.id for t in b.todos if t.list == id])
-    if b.lists[at].folder == 0 { r.order = b.top(true) }
-    let .Some(l) = zonu.pull(mut b.lists, at) else { return .None }
-    r.headings = [h.clone() for h in b.headings if h.list == id]
-    b.headings.retain { h => h.list != id }
-    r.label = l.name.clone()
-    r.list = .Some(move l)
-    r.list_at = at
-    .Some(move r)
 }
 
 /// Reminders that are due by `minute`, marked so they go off once.

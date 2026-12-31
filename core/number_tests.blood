@@ -1,13 +1,17 @@
 /// Ordinary numbers and those of the loose lists must never meet, or two places would become one and to-dos would change theirs.
 namespace zonu.number_tests
 
-/// Where what had the lowest number of the loose lists goes.
-const LOWER: u64 = zonu.LOOSE / 2
+/// Nothing from here on stays when a book is opened.
+const HIGH: u64 = zonu.LOOSE / 2
+/// Where new numbers start if it isn't known how far they had come.
+const BLOCK: u64 = 1 << 32
 
 /// Everything in it has a number of its own, both kinds keep to their side, and opening it again changes nothing.
 fn sound(b: zonu.Book) -> bool {
     let seen = Set.new<u64>()
     for l in b.lists { if !seen.insert(l.id) || (l.id >= zonu.LOOSE) != l.loose.is_some() { return false } }
+    // The next one is above all of them, with room to go on.
+    if b.numbers().any({ n => n >= b.next_id }) || b.next_id > HIGH - zonu.SPARE { return false }
     for id in [[f.id for f in b.folders], [h.id for h in b.headings], [t.id for t in b.tags], [t.id for t in b.todos], [x.todo.id for x in b.trash.todos]] {
         for n in id { if !seen.insert(n) || n >= zonu.LOOSE { return false } }
     }
@@ -18,21 +22,21 @@ fn sound(b: zonu.Book) -> bool {
 
 fn opened(b: zonu.Book) -> zonu.Book { zonu.store.parse(std.json.encode(b)) ?? zonu.Book {} }
 
-test "the last ordinary number stays what it is, and new ones come from a free range below it" {
+test "what stands right below the loose lists moves down, and new numbers go on above everything" {
     let b = zonu.Book.new()
     let early = b.add_folder("Early")
     let last = zonu.LOOSE - 1
     b.folders.push(zonu.Folder { id: last, name: "Last" })
     b.next_id = zonu.LOOSE
     let day = zonu.Repeat { every: .Day }
-    b.todos.push(zonu.Todo { id: LOWER + 7, list: zonu.INBOX, title: "high", due: .Some(20_000), repeat: .Some(day) })
+    b.todos.push(zonu.Todo { id: 5 * BLOCK + 7, list: zonu.INBOX, title: "high", due: .Some(20_000), repeat: .Some(day) })
     b.todos.push(zonu.Todo { id: 90, list: b.loose_list(last, .En), title: "low", due: .Some(20_000), repeat: .Some(day) })
     let c = opened(b)
-    assert sound(c) && c.folders[1].id == last && c.todos[0].id == LOWER + 7 && c.todos[1].id == 90
+    assert sound(c) && c.folders[1].id == 6 * BLOCK && c.todos[0].id == 5 * BLOCK + 7 && c.todos[1].id == 90
     // Every backup of it is still offered, too.
-    assert c.next_id == 91 && zonu.store.checked(std.json.encode(c), false) == .Some(c.clone())
+    assert c.todos[1].list == zonu.loose_number(6 * BLOCK) && zonu.store.checked(std.json.encode(c), false) == .Some(c.clone())
     // Checking both off takes them out of the book for a moment. The next ones still get numbers of their own.
-    let done = c.set_done([90, LOWER + 7], true, 20_000, 28_800_000)
+    let done = c.set_done([90, 5 * BLOCK + 7], true, 20_000, 28_800_000)
     assert c.todos.len() == 4 && zonu.set_of([t.id for t in c.todos]).len() == 4 && sound(c)
     c.restore(move done)
     assert [t.title.clone() for t in c.todos] == ["high", "low"]
@@ -41,46 +45,66 @@ test "the last ordinary number stays what it is, and new ones come from a free r
     let undo = zonu.import.merge(mut c, [zonu.import.Found { kind: .Zonu, book: opened(b) }])
     assert sound(c) && c.todos.len() == 4 && c.folders.len() == 4
     c.restore(move undo)
-    assert [t.id for t in c.todos] == was && [f.id for f in c.folders] == [early, last]
+    assert [t.id for t in c.todos] == was && [f.id for f in c.folders] == [early, 6 * BLOCK]
+}
+
+test "a number is never given twice, however high they have come and whatever is imported or taken back" {
+    for start in [5u64, HIGH - zonu.SPARE - 1, HIGH - 1, zonu.LOOSE - zonu.SPARE - 1, zonu.LOOSE - 1, zonu.LOOSE + 70] {
+        let b = zonu.Book.new()
+        let gone = b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Gone" })
+        b.next_id = start
+        b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Large" })
+        let c = opened(b)
+        let given = zonu.set_of(c.numbers())
+        let removed = c.remove_todos([gone])
+        let new = zonu.Book.new()
+        for n in 0..3u64 { new.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "$n" }) }
+        let undo = zonu.import.merge(mut c, [zonu.import.Found { kind: .Zonu, book: move new }])
+        for id in [t.id for t in c.todos if t.title != "Large"] { assert given.insert(id) }
+        c.restore(move undo)
+        assert given.insert(c.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Later" }))
+        c.restore(move removed)
+        assert c.todos.any({ t => t.id == gone && t.title == "Gone" })
+        // The next time it is opened there is room again.
+        assert sound(opened(c))
+    }
 }
 
 test "an older book with ordinary numbers among those of the loose lists keeps every row and link, also in Today and the Trash" {
-    // The area has the number that the loose list of area 3 has. What is below the boundary stays, however high.
+    // The area has the number that the loose list of area 3 has.
     let text = r#"{"version":1,"next_id":@9,"lists":[{"id":1,"name":"Inbox","folder":0},{"id":@0,"name":"No Project","folder":0,"loose":"Yes"},{"id":@4,"name":"Trip","folder":@3}],
         "folders":[{"id":@3,"name":"Home","open":true}],"order":[@3,@4],"prefs":{"scene":3,"sound":true},"today":[@6,@4,10,@5],
         "todos":[{"id":10,"list":1,"title":"low"},{"id":@5,"list":@0,"title":"done","done_at":7,"next":@7},{"id":@6,"list":@4,"title":"open","next":@99}],
         "trash":{"todos":[{"at":1,"todo":{"id":@7,"list":@4,"title":"gone","next":@8}}],
             "lists":[{"at":1,"list":{"id":@2,"name":"Old"},"headings":[],"todos":[{"id":@8,"list":@2,"title":"inside","next":@5}]}]}}"#
-    for start in [zonu.LOOSE, LOWER + 1000] {
+    for start in [zonu.LOOSE, HIGH + 1000, BLOCK + 1000] {
         let raw = text.replace("@99", "${start + 99}").replace("@0", "${zonu.LOOSE}")
         for n in 1..10u64 { raw = raw.replace("@$n", "${start + n}") }
         let .Some((b, moved)) = zonu.store.parse_moved(raw) else { assert false; return }
-        let at = if start == zonu.LOOSE { LOWER } else { start }
-        assert moved.len() == (if start == zonu.LOOSE { 7 } else { 0 }) && moved.all({ m => m.to == m.from - zonu.LOOSE + LOWER && m.todo == 0 })
+        let at = Map.new<u64, u64>()
+        for m in moved { at.insert(m.from - start, m.to) }
+        if start < HIGH { for n in 2..9u64 { at.insert(n, start + n) } }
+        let to = [at.lookup(n) ?? 0 for n in 0..9u64]
+        assert moved.len() == (if start < HIGH { 0 } else { 7 }) && moved.all({ m => m.to >= BLOCK && m.to < b.next_id && m.todo == 0 })
         assert b.todos.len() == 3 && b.lists.len() == 3 && sound(b)
-        assert b.folders[0].id == at + 3 && b.lists[2].id == at + 4 && b.lists[2].folder == at + 3 && b.order[0] == at + 3
-        assert b.todos[1].list == zonu.loose_number(0) && b.todos[2].list == at + 4
+        assert b.folders[0].id == to[3] && b.lists[2].id == to[4] && b.lists[2].folder == to[3] && b.order[0] == to[3]
+        assert b.todos[1].list == zonu.loose_number(0) && b.todos[2].list == to[4]
         let whole = b.trash.lists[0].it.clone()
-        assert b.todos[1].next == at + 7 && b.trash.todos[0].todo.id == at + 7 && b.trash.todos[0].todo.next == at + 8
-        assert whole.todos[0].id == at + 8 && whole.todos[0].next == at + 5 && whole.list.id == at + 2 && whole.todos[0].list == at + 2
-        assert b.trash.todos[0].todo.list == at + 4 && b.todos[2].next == 0 && b.today == [at + 6, at + 4, 10, at + 5]
+        assert b.todos[1].next == to[7] && b.trash.todos[0].todo.id == to[7] && b.trash.todos[0].todo.next == to[8]
+        assert whole.todos[0].id == to[8] && whole.todos[0].next == to[5] && whole.list.id == to[2] && whole.todos[0].list == to[2]
+        assert b.trash.todos[0].todo.list == to[4] && b.todos[2].next == 0 && b.today == [to[6], to[4], 10, to[5]]
     }
 }
 
-test "a new number depends only on the old one, unless something else has it" {
-    let text = r#"{"version":1,"next_id":NEXT,"lists":[{"id":1,"name":"Inbox"}],"todos":[MORE{"id":ONE,"list":1,"title":"one","steps":[{"id":TWO,"title":"s","done":false}]},
-        {"id":THREE,"list":1,"title":"next","steps":[{"id":TWO,"title":"s","done":false}]}]}"#
-    for (name, n) in [("ONE", 5u64), ("TWO", 6), ("THREE", 7), ("NEXT", 8)] { text = text.replace(name, "${zonu.LOOSE + n}") }
-    let .Some(a) = zonu.store.parse(text.replace("MORE", "")) else { assert false; return }
-    let .Some(b) = zonu.store.parse(text.replace("MORE", r#"{"id":70,"list":1,"title":"other"},"#)) else { assert false; return }
-    assert a.todos[0] == b.todos[1] && a.todos[0].id == LOWER + 5 && a.todos[0].steps[0].id == LOWER + 6
-    // Two occurrences may share the number of a subtask, and still do.
-    assert a.todos[1].steps[0].id == LOWER + 6 && sound(a) && sound(b)
-    assert zonu.store.checked(text.replace("MORE", ""), false) == .Some(a.clone())
-    let taken = text.replace("MORE", "{\"id\":${LOWER + 5},\"list\":1,\"title\":\"here first\"},")
-    let .Some((c, moved)) = zonu.store.parse_moved(taken) else { assert false; return }
-    assert c.todos[0].id == LOWER + 5 && c.todos[1].id == LOWER + 8 && sound(c)
-    assert moved[1] == (zonu.Moved { kind: .Step, todo: LOWER + 8, from: zonu.LOOSE + 6, to: LOWER + 6 })
+test "a number from another counting starts a new one above both" {
+    let b = zonu.Book.new()
+    b.next_id = 2 * BLOCK + 5
+    b.count_from(2 * BLOCK + 9)
+    assert b.next_id == 2 * BLOCK + 9 && b.counts_like(2 * BLOCK)
+    b.count_from(70)
+    assert b.next_id == 3 * BLOCK
+    b.count_from(8 * BLOCK + 1)
+    assert b.next_id == 9 * BLOCK
 }
 
 test "bringing back a repeating to-do still takes the next one away when its heading, tag and list got other numbers" {
@@ -93,8 +117,54 @@ test "bringing back a repeating to-do still takes the next one away when its hea
     let id = b.add(zonu.Todo { id: 0, list: high, title: "Water", heading: .Some(high + 1), tags: [high + 2], due: .Some(20_000), repeat: .Some(zonu.Repeat { every: .Day }) })
     let _ = b.set_done([id], true, 20_000, 28_800_000)
     let c = opened(b)
-    assert c.todos.len() == 2 && sound(c) && c.todos.all({ t => t.heading == .Some(LOWER + 51) && t.tags == [LOWER + 52] })
+    assert c.todos.len() == 2 && sound(c) && c.todos.all({ t => t.heading == .Some(c.headings[0].id) && t.tags == [c.tags[0].id] })
     let first = [t.id for t in c.todos if t.is_done()]
     let _ = c.set_done(first, false, 20_000, 28_800_000)
     assert c.todos.len() == 1 && !c.todos[0].is_done()
+}
+
+test "tags that stood among the loose lists keep everything they were given to, also after a copy, a conversion and an area" {
+    let b = zonu.Book.new()
+    let (area, trip) = (b.add_folder("Home"), b.add_list("Trip"))
+    let high = zonu.LOOSE + 50
+    b.tags = [zonu.Tag { id: high, name: "Errand", first: .Some(3) }, zonu.Tag { id: high + 1, name: "quick", parent: .Some(high) }]
+    b.next_id = high + 2
+    b.folders[0].tags = [high]
+    let l = b.list_ix(trip) ?? 0
+    b.lists[l].folder = area
+    b.lists[l].tags = [high + 1, high]
+    let go = b.add(zonu.Todo { id: 0, list: trip, title: "Go", tags: [high, high + 1] })
+    b.trash.todos.push(zonu.TrashedTodo { at: 1, todo: zonu.Todo { id: b.fresh_id(), list: trip, title: "Gone", tags: [high + 1] } })
+    let .Some((c, moved)) = zonu.store.parse_moved(std.json.encode(b)) else { assert false; return }
+    let to = [m.to for m in moved if m.kind is .Tag]
+    assert sound(c) && to == [t.id for t in c.tags] && c.tags[0].first == .Some(3) && c.tags[1].parent == .Some(to[0])
+    assert c.folders[0].tags == [to[0]] && c.lists[c.list_ix(trip) ?? 0].tags == [to[1], to[0]] && c.trash.todos[0].todo.tags == [to[1]]
+    let row = [m.to for m in moved if m.kind is .Todo && m.from == go]
+    assert row.len() == 1
+    let copies = c.copy_todos(row, 28_800_000)
+    let made = c.to_project(copies[0], 28_800_000)?
+    assert c.lists[c.list_ix(made) ?? 0].tags == to && c.todos[c.todo_ix(row[0]) ?? 0].tags == to
+    let _ = c.delete_area(area, 28_800_000, .En)?
+    assert c.trash.lists.any({ x => x.it.list.id == trip && x.it.list.tags == [to[1], to[0]] && x.it.todos.any({ t => t.tags == to }) })
+    // A new tag gets a number like everything else, below the loose lists and above all others.
+    let next = c.next_id
+    assert c.fresh_id() == next && next < HIGH && [t.id for t in c.tags] == to && sound(opened(c))
+}
+
+test "a deleted successor's number cannot make reopening one series remove another" {
+    let b = zonu.Book.new()
+    let daily = zonu.Todo { id: 0, list: zonu.INBOX, title: "A", due: .Some(20_000), repeat: .Some(zonu.Repeat { every: .Day }) }
+    b.next_id = BLOCK + 9
+    let first = b.add(daily.clone())
+    let _ = b.set_done([first], true, 20_000, 28_800_000)
+    let _ = b.remove_todos([BLOCK + 10])
+    // An older writer counted on above a loose list, and nothing in the book says how far the numbers had come.
+    b.next_id = zonu.LOOSE + 9
+    let other = b.add(zonu.Todo { title: "B", ..move daily })
+    let _ = b.set_done([other], true, 20_000, 28_800_000)
+    b.today = [BLOCK + 10, first, other + 1]
+    let c = opened(b)
+    let _ = c.set_done([first], false, 20_000, 28_800_000)
+    assert c.todos.any({ t => t.title == "B" && !t.is_done() })
+    assert c.today.len() == 2 && c.today[0] == first && sound(c)
 }

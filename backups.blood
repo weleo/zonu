@@ -115,12 +115,12 @@ fn name(slot: u64) -> str { "copy-$slot.zonu" }
 
 /// Backups are stricter than opening an old book. Never rotate history for something
 /// that needs repairs, has reused ids or has lost its last to-do.
-fn checked(text: str, empty: bool) -> Option<zonu.Book> {
+fn checked(text: str, empty: bool, past: u64 = 0) -> Option<zonu.Book> {
     let repaired = false
     let b = (try zonu.keep.read(text, mut repaired)).ok()?
     if repaired { return .None }
     if b.version != 1 || b.todos.is_empty() != empty || b.next_id == std.u64.MAX || b.list_ix(zonu.INBOX) is .None { return .None }
-    let limit = b.limit()
+    let limit = b.next_id
     let ids = Set.new<u64>()
     let derived = Set.new<u64>()
     let homes = Set.new<u64>()
@@ -142,9 +142,10 @@ fn checked(text: str, empty: bool) -> Option<zonu.Book> {
     for x in b.templates.lists { if !whole(x.it, limit, mut ids) { return .None } }
     if ids.items_view().any({ id => id == 0 || id >= limit && !derived.contains(id) }) { return .None }
     // A deleted list can still be named in order, and a deleted tag, heading or to-do where it was given or
-    // lined up. Settle it as on a normal open. A copy that 0.3.0 made after this version can also have ordinary
-    // numbers from `LOOSE` on. They are all different, so none is in doubt, and each gets a lower one here.
-    b.mend()
+    // lined up. Settle it as on a normal open. A copy of what 0.3.0 wrote after this version can also have numbers
+    // that are too high. They are all different, so none is in doubt, and each gets one above `past`.
+    let _ = b.repair(past)
+    if b.next_id == std.u64.MAX { return .None }
     .Some(move b)
 }
 
@@ -192,9 +193,9 @@ fn verified(owner: str, slot: u64, data: str) -> Option<(Copy, u64)> {
     .Some((Copy { slot, seq, minute, count: 0, seal: seal.clone() }, cut + 1 + at))
 }
 
-fn unpack(owner: str, slot: u64, data: str) -> Option<(Copy, zonu.Book)> {
+fn unpack(owner: str, slot: u64, data: str, past: u64 = 0) -> Option<(Copy, zonu.Book)> {
     let (copy, at) = verified(owner, slot, data)?
-    let book = checked(data[at..], slot >= UNDO_END && slot < EMPTY_END)?
+    let book = checked(data[at..], slot >= UNDO_END && slot < EMPTY_END, past)?
     copy.count = book.todos.len()
     .Some((move copy, move book))
 }
@@ -235,6 +236,8 @@ fn ignore_browsing(mut b: zonu.Book) {
     b.prefs.smart = zonu.Smart {}
     b.logged = .None
     b.seen_day = .None
+    // What came out of a copy can have other numbers than in there.
+    b.number_anew()
 }
 
 /// Rotation checks the sealed bytes without decoding every book again.
@@ -359,7 +362,8 @@ pub fn Source.restore(h: Source, choice: Copy, current: zonu.Book, minute: i64) 
     let d = open(h, dir, owner, false)?
     defer std.os.DirFd.close_quiet(move d)
     let .Some(data) = read_data(d, choice.slot)? else { fail std.sys.io(.Invalid, owner) }
-    let .Some(pair) = unpack(owner, choice.slot, data) else { fail std.sys.io(.Invalid, owner) }
+    // A number from this copy may only mean something in the book it replaces if that is the same thing.
+    let .Some(pair) = unpack(owner, choice.slot, data, current.next_id) else { fail std.sys.io(.Invalid, owner) }
     if pair.0 != choice { fail std.sys.io(.Invalid, owner) }
     // The file might have been replaced outside Zonu while the dialog was open.
     // A quarantine, on the other hand, deliberately left no file.
@@ -384,6 +388,7 @@ pub fn Source.restore(h: Source, choice: Copy, current: zonu.Book, minute: i64) 
         put_copy(d, owner, catalog.copies, minute, std.json.encode(current), slot)?
     }
     let (_, book) = move pair
+    book.count_from(current.next_id)
     stage(dir, std.bytes.of_str(std.json.encode(book)))?
     errdefer { let _ = try dir.unlink_at(PART, 0) }
     let unchanged = match (original, live_bytes(h, dir)?) {
