@@ -134,7 +134,7 @@ for (const link of document.querySelectorAll('.window a')) {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
     const image = new Image()
-    image.alt = link.firstElementChild.alt
+    image.alt = link.dataset.alt
     image.width = link.firstElementChild.width
     image.src = link.href
     zoom.querySelector('img')?.remove()
