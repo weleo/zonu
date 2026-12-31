@@ -122,10 +122,8 @@ pub fn Book.set_done(mut b: zonu.Book, ids: [u64], on: bool, today: i64, minute:
         b.todos = move out
         return r
     }
-    let next = Map.new<u64, u64>()
-    for i in 0..b.todos.len() {
-        if b.todos[i].next != 0 && b.todos[i].is_done() && these.contains(b.todos[i].id) { next.insert(b.todos[i].next, i) }
-    }
+    let next = Set.new<u64>()
+    for t in b.todos { if t.next != 0 && t.is_done() && these.contains(t.id) { next.insert(t.next) } }
     let (goes, stays) = b.sort_out(next)
     for t in mut b.todos {
         if !t.is_done() || !these.contains(t.id) { continue }
@@ -139,33 +137,17 @@ pub fn Book.set_done(mut b: zonu.Book, ids: [u64], on: bool, today: i64, minute:
     r
 }
 
-/// Which of the occurrences in `made` can go again, and which stay because they were changed or
-/// completed. The others are gone already. `made` says where the to-do stands that each came from.
-priv fn Book.sort_out(b: zonu.Book, made: Map<u64, u64>) -> (Set<u64>, Set<u64>) {
+/// Which of the occurrences in `ids` can go again, and which stay because they were changed or
+/// completed. The others are gone already.
+priv fn Book.sort_out(b: zonu.Book, ids: Set<u64>) -> (Set<u64>, Set<u64>) {
     let goes = Set.new<u64>()
     let stays = Set.new<u64>()
-    if made.is_empty() { return (move goes, move stays) }
+    if ids.is_empty() { return (move goes, move stays) }
     for t in b.todos {
-        let .Some(from) = made.lookup(t.id) else { continue }
-        if b.todos[from].would_make(t) { goes.insert(t.id) } else { stays.insert(t.id) }
+        if !ids.contains(t.id) { continue }
+        if !t.is_done() && t.is_as_made() { goes.insert(t.id) } else { stays.insert(t.id) }
     }
     (move goes, move stays)
-}
-
-/// Whether completing `t` made `next` just as it is now, so that nothing is lost when it goes.
-/// Everything a person can change counts, and so does every field added later. Left out are its place
-/// in the list and what the app sets by itself: ids, when it was made and whether its reminder went off.
-/// If `t` was changed since, the two differ as well, and the occurrence rather stays.
-priv fn Todo.would_make(t: zonu.Todo, next: zonu.Todo) -> bool {
-    let .Some(at) = t.done_at else { return false }
-    let .Some(n) = t.occurrence(at / 1440, at) else { return false }
-    n.id = next.id
-    n.created = next.created
-    n.reminded = next.reminded
-    // The copy of a list has subtasks and files with ids of their own.
-    for i in 0..std.num.min(n.steps.len(), next.steps.len()) { n.steps[i].id = next.steps[i].id }
-    for i in 0..std.num.min(n.files.len(), next.files.len()) { n.files[i].id = next.files[i].id }
-    n == next
 }
 
 /// Stars to-dos, which may take them to the top, or removes their stars.
@@ -247,19 +229,23 @@ pub fn Book.restore(mut b: zonu.Book, move r: zonu.Removed) {
         b.order = move order
         b.settle()
     }
-    if !was.is_empty() { b.put_values_back(was) }
+    if !was.is_empty() {
+        let over = b.put_values_back(was)
+        if !over.is_empty() { todos.retain { t => !over.contains(t.id) } }
+    }
     b.put_back(spots, move todos)
 }
 
-priv fn Book.put_values_back(mut b: zonu.Book, was: [zonu.Was]) {
+/// Returns the next ones that must not come back, because another one carries their series on by now.
+priv fn Book.put_values_back(mut b: zonu.Book, was: [zonu.Was]) -> Set<u64> {
+    let over = Set.new<u64>()
     let at = Map.with_capacity<u64, u64>(was.len())
     for i in 0..was.len() { at.insert(was[i].id, i) }
     // Occurrences made by completing a to-do go again, unless they were changed or completed.
-    let made = Map.new<u64, u64>()
-    for k in 0..b.todos.len() {
-        let t = b.todos[k]
+    let made = Set.new<u64>()
+    for t in b.todos {
         if t.next == 0 { continue }
-        if at.lookup(t.id) is .Some(i) && was[i].what is .Done { next, .. } && next != t.next { made.insert(t.next, k) }
+        if at.lookup(t.id) is .Some(i) && was[i].what is .Done { next, .. } && next != t.next { made.insert(t.next) }
     }
     let (goes, stays) = b.sort_out(made)
     for t in mut b.todos {
@@ -268,6 +254,11 @@ priv fn Book.put_values_back(mut b: zonu.Book, was: [zonu.Was]) {
             .Done { at, next, repeat } => {
                 // Brought back since, which already settled where the series goes on.
                 if at is .None && !t.is_done() { continue }
+                // Completed again since, and the series goes on in the one that made.
+                if at is .Some(_) && t.is_done() && t.next != next && stays.contains(t.next) {
+                    if next != 0 { over.insert(next) }
+                    continue
+                }
                 t.done_at = at
                 t.repeat = if t.next != next && stays.contains(t.next) { .None } else { repeat }
                 t.next = next
@@ -281,4 +272,5 @@ priv fn Book.put_values_back(mut b: zonu.Book, was: [zonu.Was]) {
         }
     }
     if !goes.is_empty() { b.todos.retain { t => !goes.contains(t.id) } }
+    over
 }

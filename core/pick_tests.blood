@@ -519,21 +519,108 @@ test "undoing what was completed keeps a next one that was changed since" {
     let b = two_series()
     b.book.todos[0].note = "Bring the blue can"
     tell(mut b, .Done { id: b.book.todos[1].id })
-    tell(mut b, .Undo)
+    tell(mut b, .ToastUndo)
     assert b.book.todos.len() == 3 && repeating(b) == 2
 }
 
 test "a next one nobody changed goes, also in the copy of a list and after its reminder" {
     let a = two_series()
     a.book.todos[0].reminded = true
+    // What was changed on the first one is not lost with it.
+    a.book.set_repeat(a.book.todos[1].id, .Some(zonu.Repeat { every: .Month }), TODAY)
     tell(mut a, .Done { id: a.book.todos[1].id })
-    assert a.book.todos.len() == 3
+    assert a.book.todos.len() == 3 && a.book.todos[0].repeat is .Some(r) && r.every is .Month
     let b = two_series()
     let cmds = ui.Cmds.new<zonu.Msg>()
     zonu.share.duplicate(mut b, zonu.INBOX, mut cmds)
     assert b.book.todos.len() == 8
     let _ = b.book.set_done([t.id for t in b.book.todos if t.is_done()], false, TODAY, NOW + 5)
     assert b.book.todos.len() == 4
+}
+
+test "a change made to both the first and the next one still counts" {
+    let a = two_series()
+    let (next, first) = (a.book.todos[0].id, a.book.todos[1].id)
+    a.book.set_starred([next, first], true)
+    // Also after Zonu was started again.
+    a.book = std.json.decode<zonu.Book>(std.json.encode(a.book))?
+    tell(mut a, .Done { id: first })
+    assert a.book.todos.len() == 4 && a.book.todos.any({ t => t.id == next && t.starred })
+    // The same when it is the completing that is undone.
+    let b = two_series()
+    for t in mut b.book.todos { t.note = "Bring the blue can" }
+    tell(mut b, .Undo)
+    assert b.book.todos.len() == 4 && repeating(b) == 2
+    // Older files don't say what the next one was, so it stays.
+    let c = two_series()
+    for t in mut c.book.todos { t.made = "" }
+    tell(mut c, .Done { id: c.book.todos[1].id })
+    assert c.book.todos.len() == 4
+}
+
+test "bringing back a single repeating to-do can be undone without a word" {
+    for edited in [false, true] {
+        let a = two_series()
+        a.toast = .None
+        if edited { a.book.todos[0].starred = true }
+        let before = a.book.clone()
+        tell(mut a, .Done { id: a.book.todos[1].id })
+        assert a.toast is .None && a.can_undo() && a.book != before
+        tell(mut a, .Undo)
+        assert a.book == before && !a.can_undo()
+    }
+    // The toast from before still takes back what it says, and ⌘Z what came last.
+    let b = two_series()
+    let all = b.book.clone()
+    tell(mut b, .Done { id: b.book.todos[1].id })
+    assert said(b) == "Completed 2 to-dos"
+    tell(mut b, .Undo)
+    assert b.book == all && said(b) == "Completed 2 to-dos"
+    tell(mut b, .Done { id: b.book.todos[1].id })
+    tell(mut b, .ToastUndo)
+    assert b.book.todos.len() == 2 && repeating(b) == 2 && !b.can_undo()
+    // Also when the first one was told not to repeat any more.
+    let d = two_series()
+    d.book.todos[1].repeat = .None
+    let stopped = d.book.clone()
+    tell(mut d, .Done { id: d.book.todos[1].id })
+    assert d.book.todos.len() == 3
+    tell(mut d, .Undo)
+    assert d.book == stopped
+    // It is over as soon as something else is done, or after a while.
+    let c = two_series()
+    c.toast = .None
+    let first = c.book.todos[1].id
+    tell(mut c, .Done { id: first })
+    tell(mut c, .Star { id: first })
+    assert !c.can_undo()
+    tell(mut c, .Done { id: first })
+    tell(mut c, .Done { id: first })
+    tell(mut c, .ToastGone { seq: c.seq })
+    assert !c.can_undo()
+}
+
+test "undoing a reopening leaves one series each when one was completed again" {
+    for how in 0..3 {
+        let a = two_series()
+        let before = a.book.clone()
+        let first = a.book.todos[1].id
+        let done = [t.id for t in a.book.todos if t.is_done()]
+        tell(mut a, .ShowDone)
+        tell(mut a, .PickNone)
+        for x in done { tell(mut a, .Pick { id: x, how: .Toggle }) }
+        tell(mut a, .Act { what: .Done })
+        assert a.book.todos.len() == 2 && a.toast is .Some(_)
+        tell(mut a, .Done { id: first })
+        let again = a.book.todos[0].id
+        if how == 1 { tell(mut a, .Star { id: again }) }
+        if how == 2 { tell(mut a, .Done { id: again }) }
+        tell(mut a, .Undo)
+        assert repeating(a) == 2
+        // Untouched it goes, and everything is as it was. Otherwise it is the one that carries on.
+        if how == 0 { assert a.book.todos == before.todos }
+        else { assert a.book.todos.any({ t => t.id == first && t.next == again }) }
+    }
 }
 
 test "deleting the open one among many closes the panel" {
