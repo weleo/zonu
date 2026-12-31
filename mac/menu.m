@@ -3,11 +3,30 @@
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 
-enum { DOCK = 63 };
+enum { DOCK = 127 };
 
 static NSMutableArray<NSNumber *> *chosen;
 static NSMutableArray<NSMenuItem *> *alternatives;
-static uint64_t can, on;
+static NSMutableArray<NSMenuItem *> *commands;
+static uint64_t can[2], on[2];
+
+static BOOL bit(const uint64_t words[2], NSInteger tag) {
+    return tag > 0 && tag < DOCK && (words[tag / 64] >> (tag % 64) & 1);
+}
+
+static void bindKey(NSMenuItem *item, NSString *key, NSInteger keys) {
+    if ([key isEqual:@"↑"]) key = @"\uf700";
+    else if ([key isEqual:@"↓"]) key = @"\uf701";
+    else if ([key isEqual:@"←"]) key = @"\uf702";
+    else if ([key isEqual:@"→"]) key = @"\uf703";
+    else if ([key hasPrefix:@"F"] && key.length > 1) {
+        unichar code = NSF1FunctionKey + [key substringFromIndex:1].integerValue - 1;
+        key = [NSString stringWithCharacters:&code length:1];
+    }
+    item.keyEquivalent = key;
+    item.keyEquivalentModifierMask = (keys & 1 ? NSEventModifierFlagCommand : 0) | (keys & 2 ? NSEventModifierFlagShift : 0)
+        | (keys & 4 ? NSEventModifierFlagOption : 0) | (keys & 8 ? NSEventModifierFlagControl : 0);
+}
 static NSMenu *dock;
 
 static void choose(NSInteger number) {
@@ -29,10 +48,10 @@ static void choose(NSInteger number) {
     choose(item.tag);
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
-    item.state = item.menu != dock && on >> item.tag & 1 ? NSControlStateValueOn : NSControlStateValueOff;
+    item.state = item.menu != dock && bit(on, item.tag) ? NSControlStateValueOn : NSControlStateValueOff;
     // ⌘⌫ also erases words. The window knows whether a field has the keyboard, so the key stays its own.
     if ([item.keyEquivalent isEqualToString:@"\b"] && NSApp.currentEvent.type == NSEventTypeKeyDown) return NO;
-    return can >> item.tag & 1;
+    return bit(can, item.tag);
 }
 // A click on the Dock icon. The toolkit hears of it but doesn't pass it on.
 - (void)reopen:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply { choose(DOCK); }
@@ -43,7 +62,7 @@ static ZonuMenu *target;
 static NSMenu *dockMenu(id self, SEL command, NSApplication *app) { return dock; }
 
 // The menu on the icon in the Dock: `number⇥title⇥1 if it needs the window`, or an empty line to part two groups. macOS
-// asks the delegate of the app for it, and the toolkit's has none.
+// asks the delegate of the app for it, and the toolkit's has none. Comes after zonu_menu, whose target it shares.
 void zonu_menu_dock(const uint8_t *sheet, size_t length) {
     dock = [NSMenu new];
     NSString *text = [[NSString alloc] initWithBytes:sheet length:length encoding:NSUTF8StringEncoding];
@@ -71,12 +90,28 @@ static void name(NSMenuItem *item) {
     if (title && ![item.title isEqualToString:title]) item.title = title;
 }
 
-// Once, after the first window: that is when the toolkit makes its menus.
+// Install once after the first window. When a shortcut changes, keep the same items and queue.
 void zonu_menu(const uint8_t *sheet, size_t length) {
+    static ZonuMenu *target;
+    NSString *text = [[NSString alloc] initWithBytes:sheet length:length encoding:NSUTF8StringEncoding];
+    static __weak NSMenu *installed;
+    if (target && installed == NSApp.mainMenu) {
+        [alternatives removeAllObjects];
+        for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+            NSArray<NSString *> *part = [line componentsSeparatedByString:@"\t"];
+            if (part.count != 4) continue;
+            NSMenuItem *item = commands[part[0].integerValue - 1];
+            bindKey(item, part[2], part[3].integerValue);
+            item.hidden = (part[3].integerValue & 16) != 0;
+            if (item.hidden) [alternatives addObject:item];
+        }
+        return;
+    }
+    installed = NSApp.mainMenu;
+    commands = [NSMutableArray new];
     target = [ZonuMenu new];
     chosen = [NSMutableArray new];
     alternatives = [NSMutableArray new];
-    NSString *text = [[NSString alloc] initWithBytes:sheet length:length encoding:NSUTF8StringEncoding];
     NSMenu *menu = nil;
     NSInteger place = 0, spot = 0;
     names = [NSMutableDictionary new];
@@ -99,10 +134,9 @@ void zonu_menu(const uint8_t *sheet, size_t length) {
             spot = part[2].boolValue && known ? [menu indexOfItem:known] + 1 : 0;
         } else if (part.count == 4) {
             NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:part[1] action:@selector(choose:) keyEquivalent:part[2]];
-            // Blood counts ⌘ ⇧ ⌥ ⌃ as 1 2 4 8.
+            [commands addObject:item];
             NSInteger keys = part[3].integerValue;
-            item.keyEquivalentModifierMask = (keys & 1 ? NSEventModifierFlagCommand : 0) | (keys & 2 ? NSEventModifierFlagShift : 0)
-                | (keys & 4 ? NSEventModifierFlagOption : 0) | (keys & 8 ? NSEventModifierFlagControl : 0);
+            bindKey(item, part[2], keys);
             item.target = target;
             item.tag = part[0].integerValue;
             if (keys & 16) {
@@ -127,6 +161,11 @@ void zonu_menu(const uint8_t *sheet, size_t length) {
                                                    forEventClass:kCoreEventClass andEventID:kAEReopenApplication];
 }
 
+// Window fallbacks must not keep a key replaced in System Settings.
+uint32_t zonu_menu_custom(uint64_t n) {
+    return n && n <= commands.count && commands[n - 1].userKeyEquivalent.length != 0;
+}
+
 // The number chosen longest ago, or 0.
 uint32_t zonu_menu_next(void) {
     NSNumber *first = chosen.firstObject;
@@ -136,10 +175,15 @@ uint32_t zonu_menu_next(void) {
 }
 
 // One bit for each number: whether it can be chosen, and whether it has a tick.
-void zonu_menu_state(uint64_t now_can, uint64_t now_on) {
-    if (can != now_can) for (NSMenuItem *item in alternatives) item.hidden = !(now_can >> item.tag & 1);
-    can = now_can;
-    on = now_on;
+void zonu_menu_state(uint64_t low, uint64_t high, uint64_t ticks, uint64_t more) {
+    can[0] = low;
+    can[1] = high;
+    on[0] = ticks;
+    on[1] = more;
+    for (NSMenuItem *item in alternatives) {
+        BOOL hidden = !bit(can, item.tag);
+        if (item.hidden != hidden) item.hidden = hidden;
+    }
 }
 
 // ---- Menus in the window ----
@@ -170,13 +214,14 @@ uint32_t zonu_pop(const uint8_t *sheet, size_t length, int32_t x, int32_t y, uin
         for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
             number++;
             NSArray<NSString *> *part = [line componentsSeparatedByString:@"\t"];
-            if (part.count != 6) {
+            if (part.count != 7) {
                 if (menu.numberOfItems && [text componentsSeparatedByString:@"\n"].count > number) [menu addItem:NSMenuItem.separatorItem];
                 continue;
             }
             NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:part[0] action:@selector(pop:) keyEquivalent:part[2]];
             item.target = target;
             item.tag = number;
+            bindKey(item, part[2], part[6].integerValue);
             item.enabled = part[5].boolValue;
             if (part[1].length) item.image = [NSImage imageWithSystemSymbolName:part[1] accessibilityDescription:nil];
             if (part[3].boolValue) { item.state = NSControlStateValueOn; ticked = item; }

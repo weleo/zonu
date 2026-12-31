@@ -3,6 +3,9 @@
 
 void zonu_menu(const uint8_t *sheet, size_t length);
 
+void zonu_menu_state(uint64_t, uint64_t, uint64_t, uint64_t);
+uint32_t zonu_menu_custom(uint64_t n);
+
 static int bad;
 static void same(NSString *what, NSString *is, NSString *should) {
     if ([is isEqualToString:should]) return;
@@ -48,6 +51,22 @@ int main(void) {
             same(@"the menu bar", [bar componentsJoinedByString:@"|"], german ? @"Zonu|Ablage|Bearbeiten|Fenster|Hilfe" : @"Zonu|File|Edit|Window|Help");
             same(@"the app menu", titles(app), german ? @"Einstellungen|Zonu ausblenden" : @"Settings|Hide Zonu");
             same(@"the Edit menu", titles(edit), german ? @"Kopieren|Alles auswählen|-|Suchen" : @"Copy it|Select Everything|-|Find");
+            NSMenuItem *find = edit.itemArray.lastObject;
+            put(@"3\tFind\tj\t5\n");
+            same(@"changed shortcut", find.keyEquivalent, @"j");
+            if (zonu_menu_custom(3) || find.keyEquivalentModifierMask != (NSEventModifierFlagCommand | NSEventModifierFlagOption)) bad = 1;
+            put(@"3\tFind\t\t1\n");
+            same(@"removed shortcut", find.keyEquivalent, @"");
+            // The second word must not alias the first.
+            NSUInteger original = find.tag;
+            find.tag = 67;
+            zonu_menu_state(0, 8, 0, 8);
+            [edit update];
+            if (!find.enabled || find.state != NSControlStateValueOn) bad = 1;
+            zonu_menu_state(8, 0, 8, 0);
+            [edit update];
+            if (find.enabled || find.state != NSControlStateValueOff) bad = 1;
+            find.tag = original;
             // macOS adds this one when it likes.
             [window insertItemWithTitle:german ? @"Alle schließen" : @"Close All" action:NSSelectorFromString(@"closeAll:") keyEquivalent:@"" atIndex:1];
             same(@"the Window menu", titles(window), german ? @"Schliessen|Alle schliessen|Hauptfenster" : @"Close it|Close All|Main Window");

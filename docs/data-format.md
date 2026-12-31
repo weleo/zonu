@@ -1,14 +1,21 @@
 # How Zonu keeps your to-dos
 
-Zonu keeps your to-dos in one JSON file:
+Your to-dos are in one JSON file.
 
     ~/Library/Application Support/Zonu/zonu.json
 
-or in the folder named by `ZONU_HOME`. Zonu Nightly has `Zonu Nightly` there, or the folder named by `ZONU_NIGHTLY_HOME`, with a file `.zonu-nightly`
-that says whose it is: neither of the two opens the other's to-dos. A copy of `zonu.json` keeps all to-dos and book settings, but **not the files attached to them**: Zonu remembers
-only where those are. Back them up separately. Quit Zonu (⌘Q) before you put another `zonu.json` in its place.
+Set `ZONU_HOME` to keep it in another folder. Zonu Nightly uses `Zonu Nightly` or the folder named by `ZONU_NIGHTLY_HOME`.
+A file called `.zonu-nightly` marks that folder so neither app opens the other's to-dos.
+
+Quit Zonu (⌘Q) before you put another `zonu.json` in its place. A button in Settings shows it in the Finder.
+Copy the attachments separately. Zonu remembers only where they are.
+
 The [link switch and authorization token](url-scheme.md) stay in a separate private file, `.zonu-links`, outside book backups.
-Neither file is encrypted. The button in Settings shows `zonu.json` in the Finder.
+None of these files is encrypted.
+
+The shortcut set and individual changes live beside the book in `shortcuts.json`. Copy this file too if you want the same
+keys on another Mac. Restoring a backup leaves the keys alone. A missing or unreadable file gives you the default set.
+If a single saved key is no longer free, only that command goes back to its preset.
 
 ## Version 1
 
@@ -122,7 +129,7 @@ one as `zonu.json` in a [scratch folder](testing.md#a-scratch-folder) before usi
 
 ## Out and in as text
 
-There is no import or export of files. Text does both. ⇧⌘C (or ⌘C while no text is selected) copies the picked to-dos, or the whole
+There is no import or export of files. Text does both. ⌘C outside a text field (also ⇧⌘C with Classic) copies the picked to-dos, or the whole
 page if none are picked:
 
 ```text

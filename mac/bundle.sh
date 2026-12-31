@@ -119,6 +119,7 @@ set_key CFBundleIdentifier "$id"
 set_key CFBundleName "$name"
 set_key CFBundleDisplayName "$name"
 set_key CFBundleExecutable "$exe"
+# Links and Services must reach the right app even with both installed.
 set_key CFBundleURLTypes.0.CFBundleURLName "$id"
 set_key CFBundleURLTypes.0.CFBundleURLSchemes.0 "$exe"
 # Apple allows three numbers and nothing else.
