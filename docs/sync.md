@@ -1145,6 +1145,10 @@ We talk to Redis by its [REST API](https://upstash.com/docs/redis/features/resta
 install. A push is [one script](https://upstash.com/docs/redis/commands/scripting/eval) that runs as a single step: limits, receipts,
 next seqs, append, wake-up. That takes one round trip.
 
+Encryption at rest, an uptime guarantee and failover across data centres come only with [Upstash's add-on for $200 a
+month](https://upstash.com/docs/redis/overall/enterprise). We can do without the first, because all to-dos arrive encrypted end to end.
+Without the other two, sync can stop for a while.
+
 **What "Frankfurt" means:** the region where the functions run and the Redis database is. It doesn't promise that all traffic, logs
 and backups stay there. Vercel's network takes a request at the place nearest to the device, and Vercel and Upstash have rules of
 their own for logs and backups. Those have to be read before the privacy page says anything about them.
@@ -1180,12 +1184,10 @@ but its 250 MB are full at about the same size. The one for $20 holds 1 GB, and 
 
 Devices only ever speak plain HTTP and Server-Sent Events to our own address, so the server can move without a new Zonu.
 
-- **Today** `sync/server/handler.mjs` has the rules, the limits and the streams in one module. It takes a web `Request` and returns a
-  `Response`, and knows nothing of Vercel. `store.mjs` keeps books in memory for the tests, or in files for trying things out. Both
-  load and save a whole book at once, which is only safe within one process.
-- **Stage 2 builds** the rules as a plain module without any Vercel API, a small storage interface with one operation for each step
-  that must not be split, the adapter for Upstash Redis, and the entry points for Vercel Functions. The script is part of that
-  adapter and repeats some of the rules, so the memory store and Redis have to pass the same tests.
+- **Today** `sync/server/handler.mjs` has the rules, limits and streams in one module and knows nothing of Vercel. `store.mjs` keeps
+  whole books in memory for the tests, or in files.
+- **Stage 2 builds** the rules as a plain module without any Vercel API, a small storage interface, the adapter for Upstash Redis with
+  its scripts, and the entry points for Vercel Functions. The memory store and Redis have to pass the same tests.
 
 Should the data outgrow Redis prices, changes and snapshots move to an SQL database from the Marketplace behind the same interface.
 The calculations for other hosts are in the
@@ -1198,7 +1200,7 @@ The local server is for tests. Known work, found in review:
 | What | Why |
 | --- | --- |
 | Index the receipts | The test server copies them all on each push. In review one push took 0.03 ms with none, 3.4 ms with 100,000 and 19.3 ms with 400,000, and all other books waited |
-| The atomic script for a push, and one for a commit | Loading and saving is only safe within one process. Two at once could lose a change. Redis doesn't undo a script that fails halfway, so it has to check everything before it writes |
+| The atomic script for a push, and one for a commit | Loading and saving is only safe within one process. Two at once could lose a change. Redis doesn't undo a script that fails halfway, so it has to check everything before it writes. By default a script also locks the whole database while it runs, so stage 2 has to use [the option to lock only its own keys](https://upstash.com/docs/redis/features/key-locking) |
 | Confirm a push only once the second copy has it | Upstash copies writes to its replica [a moment later](https://upstash.com/docs/redis/features/consistency). If the primary fails in between, a confirmed change is gone and its seq is given out again, in the same epoch. Try [`WAIT`](https://upstash.com/docs/redis/commands/generic/wait) in the same round trip, and answer 503 if it isn't confirmed |
 | Never read an old state | Upstash may answer a read from a replica that is behind. Pulls and the head for a stream have to come from the primary |
 | A limit on new and deleted books per address | Any random token opens a book and gets the full quota, and each `DELETE` leaves 32 bytes forever |
