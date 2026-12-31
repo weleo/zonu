@@ -83,7 +83,7 @@ More about each part: [architecture](docs/architecture.md), [building](docs/buil
 | `core/` | To-dos, dates, the quick-add parser, app state and every action, and all texts in English and German (`words.blood`). No window |
 | `view/` | What is drawn. Colours, sizes and motion are in `look.blood`                  |
 | `art/`  | The icon, the wallpapers and the sounds, all made in code                     |
-| `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the title bar and accent colour, menus, Quick Add's corners, the print dialog, files dropped on the window, photos made small, sounds played at once, reminders, the Services and share menus |
+| `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the title bar and accent colour, menus, Quick Add's corners, the print dialog, files dropped on the window, photos made small, sounds played at once, reminders, the Services and share menus, AppleScript |
 | `site/` | The website                                                                   |
 | `tools/`| `zonu.shot.main` draws screenshots and `zonu.quick_shot.main` those of Quick Add, `zonu.paper.main` writes a printed list as a PDF, `zonu.pace.main` times the slow parts, `zonu.artwork.main` writes the artwork, `zonu.pages.main` fills the release page and the changelog, `zonu.release.main` keeps `releases/releases.json` |
 | `docs/` | What we build towards, and the pictures above                                 |
@@ -92,7 +92,7 @@ More about each part: [architecture](docs/architecture.md), [building](docs/buil
 `core/sounds.blood`. `finder.blood` chooses and opens files, `exchange.blood` imports and exports them,
 `drops.blood` takes those dropped on the window, `previews.blood` makes small pictures of them on a thread of
 its own, and `handout.blood` copies, prints, mails and shares. `remind.blood` hands reminders to macOS ahead of time, and
-`services.blood` is the Services menu. `pen.blood` connects the note with the clipboard, the
+`services.blood` is the Services menu. `script.blood` answers AppleScript. `pen.blood` connects the note with the clipboard, the
 browser, input methods and the pointer.
 
 Two rules for anything that moves: it is over within 200 ms (a test checks this for the detail panel), and

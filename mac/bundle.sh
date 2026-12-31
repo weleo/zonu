@@ -109,12 +109,15 @@ wait $building; wait $drawing
 app="$work/image/$name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$work/$exe" "$app/Contents/MacOS/$exe"
+cp "$work/source/mac/Zonu.sdef" "$app/Contents/Resources/"
 # Their licences ask for it, with every copy.
 cp "$work/source/LICENSE" "$work/source/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/"
 iconutil -c icns "$work/art/Zonu.iconset" -o "$app/Contents/Resources/Zonu.icns"
 plist="$app/Contents/Info.plist"
 cp "$work/source/mac/Info.plist" "$plist"
 set_key() { plutil -replace "$1" -string "$2" "$plist"; }
+plutil -replace NSAppleScriptEnabled -bool YES "$plist"
+set_key OSAScriptingDefinition Zonu.sdef
 set_key CFBundleIdentifier "$id"
 set_key CFBundleName "$name"
 set_key CFBundleDisplayName "$name"
