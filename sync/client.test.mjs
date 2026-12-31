@@ -7,6 +7,7 @@ import { open, seal } from './js/crypto.mjs'
 import { parsePush, response, upload } from './js/api.mjs'
 import { MemoryStore } from './server/store.mjs'
 import { listen } from './server/main.mjs'
+import { testHandler } from './server/testing/hosted.mjs'
 
 const bool = (value, number = 1) => ({ number, wire:0, value:String(+value) })
 const title = (s, number = 4) => ({ number, wire:2, value:hex(utf8(s)) })
@@ -14,7 +15,8 @@ const parent = value => ({ number:2, wire:2, value })
 const created = s => [bool(true), parent(INBOX), title(s)]
 
 async function clients(t, options, ...configs) {
-  const { server, url } = await listen(options)
+  const { server, url } = await listen(options, 0,
+    import.meta.url.endsWith('?hosted') ? testHandler(options) : undefined)
   t.after(() => { server.close(); server.closeAllConnections() })
   const secret = random(16)
   return Promise.all(configs.map(config => Client.create(url,secret,config)))
