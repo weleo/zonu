@@ -91,7 +91,7 @@ always present, named locally. Other entity IDs are random except as described b
 | 6 file | 4 name S, 5 path S |
 | 7 tag | 4 name S, 5 key S, parent is another tag or null |
 | 8 heading | 4 title S, 5 archived I?, parent is a list |
-| 9 book, ID = Inbox | 5 seen_day I?, 6 logged I?, 7 reminders J, 8 log J, 9 group_today J, 10 badge J, 11 theme J, 12 text_size J, 13 week_start J, 14 next_steps J |
+| 9 book, ID = Inbox | 5 seen_day I?, 6 logged I?, 7 reminders J, 8 log J, 9 group_today J, 10 badge J, 11 theme J, 12 text_size J, 13 week_start J, 14 next_steps J, 18 someday_shut J, 19 quick_today J |
 | 10 tag assignment | 5 parent kind I, 6 tag reference? |
 | 11 Today entry | 5 parent kind I |
 | 12 calendar | 4 identifier S |
@@ -106,7 +106,7 @@ Additional registers, with the same per-field stamps and default omission as abo
 | 4 | 16 canceled bool |
 | 2, 3 | 15 when J, 16 canceled bool, 17 changed I?, 20 template reference? of the same kind |
 | 2, 3 | 23 has rule bool, 24 on J, 25 from J, 26 ends J, 27 sets J, 28 paused bool, 29 moved I? |
-| 2, 3 | 31 trashed I?, 32 is template bool, 33 next template day I? |
+| 2, 3 | 31 trashed I?, 32 is template bool, 33 next template day I?, 36 pending bool |
 
 J is S containing the JSON encoding of one [saved field](../../docs/data-format.md), or the empty string
 for its default. Extensions are the comma-prefixed unknown members of that object in saved order, including
@@ -149,13 +149,15 @@ Key local children by parent, kind and local number. For each copied child of th
 occurrence add one to the previous child ID by the same rule, within its kind.
 Reuse a live child ID if its parent is the new occurrence. A live collision under a
 different parent needs a fresh unused ID. When copying a to-do to its derived ID, write all synced
-fields including defaults, nulls and alive except done_at (7), canceled (16) and next (13). Leave those
-three registers alone even on first creation. Absent means empty. If later occurrences
+fields including defaults, nulls and alive except done_at (7), canceled (16), pending (36) and next (13). Leave those
+four registers alone even on first creation. Absent means empty. If later occurrences
 were completed and deleted, reuse can bring back a completed to-do and end the series.
 Write alive=0 for known children omitted from the new copy.
 
 Write done_at (7) and canceled (16) of a list or to-do together whenever either changes, and likewise done (5) and
-canceled (16) of a step. Do not write them for a new object that has neither. When repeat (9) changes, also write
+canceled (16) of a step. Do not write them for a new object that has neither. When the finish minute changes or
+the item reopens, write pending (36) with it. A change to pending alone leaves both finish fields alone.
+When repeat (9) changes, also write
 each rule register 23–29 whose stored value differs from the shown one. When the parent of a to-do changes, do so for heading (18). Restoring from Trash clears trashed (31) and writes alive=1 for the item and, for a
 project, its headings and to-dos, so that it beats an earlier permanent removal. Compare J values by meaning. Leave
 one that differs only in wording, or that can't be read, as it is until the user changes that field.

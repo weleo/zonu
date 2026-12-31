@@ -54,12 +54,18 @@ fn Replica.number_of(r: Replica, kind: u8, id: Option<zonu.sync.Id>) -> u64 {
 /// The list a to-do shows in. If its own is gone, that is the Inbox.
 fn Replica.list_of(r: Replica, i: u64) -> u64 {
     let n = r.number_of(LIST, r.state.all[i].link(PARENT))
-    if n == 0 { zonu.INBOX } else { n }
+    if n == 0 || n == zonu.INBOX {
+        if r.unfiled is .Some(k) && r.is_planned(i) { return r.state.all[k].local }
+        return zonu.INBOX
+    }
+    if !r.twins.is_empty() && r.locals.lookup(n) is .Some(l) && r.twins.lookup(l) is .Some(k) { return r.state.all[k].local }
+    n
 }
 
 /// Puts everything new into the book. Whether anything was.
 pub fn Replica.place(mut r: Replica, mut b: zonu.Book, minute: i64) -> bool {
     if !r.has_news() { return false }
+    r.pair_loose()
     let extra = (has_collections(b) || r.state.all.any({ e => e.extended() })) && !r.is_plain()
     if extra {
         unpack(mut b)
@@ -96,7 +102,7 @@ priv fn Replica.is_plain(r: Replica) -> bool {
             continue
         }
         if e.kind != TODO || !e.shown || !r.is_here(i) || e.flag(RULE, false) { return false }
-        if e.regs.any({ g => g.base is .Some(_) && (g.no <= POS || g.no >= UNDER && g.no != FRESH) }) { return false }
+        if e.regs.any({ g => g.base is .Some(_) && (g.no <= POS || g.no >= UNDER && g.no != FRESH && g.no != PENDING) }) { return false }
     }
     true
 }
@@ -105,6 +111,8 @@ priv fn Replica.is_plain(r: Replica) -> bool {
 /// Once that has changed, the to-do has to be written again. The same goes for what others put on something that wasn't
 /// there, like a tag on a project that was in the Trash.
 fn Replica.wake(mut r: Replica) {
+    r.pair_loose()
+    r.wake_loose()
     for i in 0..r.state.all.len() {
         let e = r.state.all[i]
         if e.kind > BOOK && e.kind != CALENDAR && is_known(e.kind) && !e.shown && !e.fresh && r.has_place(i) {
@@ -126,7 +134,7 @@ fn Replica.wake(mut r: Replica) {
             r.state.all[h].is_alive() && r.state.all[h].local != 0 && r.list_of(h) == r.list_of(i)
         // A single one in the Trash or a template can't be shown in the template of a project, but in that project.
         let returns = e.is_hidden(PARENT) && e.link(PARENT) is .Some(id) && r.state.find(LIST, id) is .Some(l) &&
-            r.state.all[l].is_alive() && !r.state.all[l].flag(MASTER, false)
+            r.state.all[l].is_alive() && !r.state.all[l].flag(MASTER, false) && ref_in(e.based(PARENT)) != .Some(r.list_ref(r.list_of(i)))
         if repeats || follows || stands || returns { r.state.all[i].fresh = true }
     }
 }
@@ -162,7 +170,9 @@ priv fn Replica.stays(r: Replica, local: u64) -> bool {
 
 priv fn Replica.place_sidebar(mut r: Replica, mut b: zonu.Book) {
     b.folders.retain { f => r.stays(f.id) }
-    b.lists.retain { l => l.id == zonu.INBOX || r.stays(l.id) }
+    // `observe` has seen all that somebody made. So a list that isn't known is one that mending made for the last delivery.
+    // If it's still needed, it is made again.
+    b.lists.retain { l => l.id == zonu.INBOX || r.locals.lookup(l.id) is .Some(i) && r.state.all[i].is_alive() && !r.is_covered(i) }
     for i in 0..r.state.all.len() {
         let kind = r.state.all[i].kind
         if kind != FOLDER && kind != LIST { continue }
@@ -178,6 +188,11 @@ priv fn Replica.place_sidebar(mut r: Replica, mut b: zonu.Book) {
         let local = r.state.all[i].local
         if !r.state.all[i].is_alive() {
             r.state.all[i].shown = false
+            continue
+        }
+        if r.is_covered(i) {
+            r.state.all[i].shown = false
+            r.state.all[i].settle_all()
             continue
         }
         let name = r.state.all[i].shown_text(NAME)
@@ -197,22 +212,36 @@ priv fn Replica.place_sidebar(mut r: Replica, mut b: zonu.Book) {
                 .None => b.lists.push(zonu.List { id: local, name: move name, folder })
             }
             r.state.all[i].settle_all()
-            if b.list_ix(local) is .Some(k) { r.state.all[i].fill_list(mut b.lists[k]) }
+            if b.list_ix(local) is .Some(k) { 
+                r.state.all[i].fill_list(mut b.lists[k])
+                if r.twins.contains(i) {
+                    b.lists[k].loose = .None
+                    r.state.all[i].settle(LOOSE, .Some(flag(false)))
+                }
+            }
             if folder == 0 { r.state.all[i].settle(PARENT, .Some(.Null)) }
         }
         r.state.all[i].shown = true
     }
     // Folders and the lists beside them share one order. Those in a folder follow that of the lists.
     let row: Vec<u64> = []
+    let loose: Vec<u64> = []
     for f in b.folders { if r.locals.lookup(f.id) is .Some(i) { row.push(i) } }
-    for l in b.lists { if r.locals.lookup(l.id) is .Some(i) { row.push(i) } }
+    for l in b.lists {
+        let .Some(i) = r.locals.lookup(l.id) else { continue }
+        if l.loose.is_some() { loose.push(i) } else { row.push(i) }
+    }
     r.state.sort(mut row)
-    let place = Map.with_capacity<u64, u64>(row.len())
+    let place = Map.with_capacity<u64, u64>(row.len() + loose.len())
     b.order = []
     for i in row {
         place.insert(r.state.all[i].local, place.len() + 1)
         b.order.push(r.state.all[i].local)
     }
+    // Loose lists stay outside the sidebar. When devices created duplicates offline,
+    // mend_loose must keep the same first list on every device, even with no position.
+    r.state.sort(mut loose)
+    for i in loose { place.insert(r.state.all[i].local, place.len() + 1) }
     b.lists.sort_by({ (x: zonu.List, y: zonu.List) -> Ordering => (place.lookup(x.id) ?? 0).cmp(place.lookup(y.id) ?? 0) })
     b.settle()
 }
@@ -282,6 +311,7 @@ priv fn Replica.fill(mut r: Replica, mut t: zonu.Todo, i: u64, minute: i64) {
         t.when = e.read_json<Option<zonu.When>>(WHEN, .None)
         t.changed = e.int(CHANGED)
         t.canceled = if t.done_at is .Some(_) { e.mark(CANCELED) } else { .None }
+        t.pending = if t.done_at is .Some(_) { e.mark(PENDING) } else { .None }
         t.fresh = e.mark(FRESH)
         t.rule = e.rule(t.repeat)
     }
