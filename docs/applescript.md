@@ -44,7 +44,7 @@ A name must be unique within the collection. Positions start at 1 and can change
 
 Zonu rejects ambiguous references, unsupported properties and edits that would interrupt a draft
 or break a repeating series. Each command saves as a unit. Earlier commands in a script stay saved
-if a later command fails. ⌘Z doesn’t take back a script’s edit. While a menu or dialog is open
+if a later command fails. In Zonu, ⌘Z takes back a script’s edits one command at a time, and ⇧⌘Z brings them back. While a menu or dialog is open
 in Zonu, a command waits for up to a minute or the script’s own timeout. After that Zonu drops it and changes nothing. Scripts can delete unused tags. They cannot erase areas, delete tags in use or empty Trash.
 
 ## Scripts menu

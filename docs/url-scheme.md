@@ -41,6 +41,7 @@ kind of line break in it becomes a newline. Unknown parameters, duplicate keys, 
 invalid UTF-8, blank titles and invalid dates fail.
 The limit is 250 to-dos and projects in a rolling ten seconds, counting nested items and copies.
 Zonu applies a batch in order and saves it together. A failed operation leaves the book unchanged.
+In Zonu, ⌘Z takes back everything one link changed as one step, and ⇧⌘Z brings it back.
 
 ## Add or update to-dos
 
