@@ -1,0 +1,57 @@
+/// Who owns `zonu.json`. Without sync, and whenever the worker doesn't run, that is the window. While the worker runs, it is the
+/// worker and nobody else: a file that the engine doesn't know would be a change from outside Zonu, and the next book that comes from
+/// others would be written over it.
+///
+/// The book on the screen always belongs to the window. The worker only ever offers another one, see sync/runner.blood.
+namespace zonu.sync
+
+/// What the window knows of the worker.
+pub struct Window {
+    /// The worker runs, and so it owns the file.
+    pub owns: bool = false
+    pub ours: Ours = Ours {}
+    /// News that came while the window waited for the disk, for the next turn.
+    early: Vec<News> = []
+    /// Counts what was asked to be saved at once.
+    no: u64 = 0
+}
+
+/// Somebody was told that it isn't saved if the disk takes longer than this. The edit is taken back then.
+const SAVE_NS: u64 = 5_000_000_000
+
+/// The only way from the window to `zonu.json`.
+@derive(Copy)
+pub struct Owner {
+    pub home: view zonu.store.Home
+    lanes: Option<Lanes>
+}
+
+/// `lanes` only if this Zonu syncs.
+pub fn owner(home: zonu.store.Home, lanes: Option<Lanes> = .None) -> Owner from { home, lanes } { Owner { home, lanes } }
+
+/// Saves `next`, which is the book in the window or is about to take its place. It is on the disk once this returns, whoever wrote
+/// it, and with `sure` for good. If it fails, neither the file nor the worker has anything of `next` that `a.book` hasn't.
+pub fn Owner.save(o: Owner, mut a: zonu.App, next: zonu.Book, sure: bool) needs { std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
+    if !a.worker.owns { o.home.save(next, sure)?; return }
+    let .Some(lanes) = o.lanes else { fail std.sys.io(.Denied, "zonu.json") }
+    a.worker.ours.edited(next, lanes.inbox)
+    if a.worker.is_kept(lanes, sure) { return }
+    a.worker.ours.edited(a.book, lanes.inbox)
+    fail std.sys.io(.Denied, "zonu.json")
+}
+
+/// Waits until everything that the worker was told is on the disk. Whether it is.
+priv fn Window.is_kept(mut w: Window, lanes: Lanes, sure: bool) -> bool needs { std.sys.Clock } {
+    w.no += 1
+    let _ = lanes.inbox.send(.Keep { no: w.no, sure })
+    let end = std.sys.Clock.now() + SAVE_NS
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= end { return false }
+        let .Some(one) = lanes.news.recv_timeout(end - now).ok() else { return false }
+        match move one {
+            .Kept { no, works } => if no == w.no { return works }
+            other => w.early.push(move other)
+        }
+    }
+}

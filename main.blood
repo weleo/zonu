@@ -183,8 +183,6 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         // Whether the window with the settings is another one than the page of sync knows.
         let other = true
         let fronted = false
-        // Sync has stopped because Zonu was about to quit.
-        let halted = false
         let book = match home.load(lang, today, minute) {
             .Book { book } => book
             .Repaired { book } => {
@@ -232,6 +230,8 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         let link_budget = zonu.link.Budget {}
 
         let source = home.source()
+        // Everybody who saves the to-dos from here goes through this.
+        let owner = zonu.sync.owner(home, if syncs { .Some(lanes) } else { .None })
         let checks = std.sync.Channel.new<i64>(1)
         defer std.sync.Channel.release(move checks)
         let done = std.sync.Channel.new<Option<zonu.store.Next>>(1)
@@ -699,12 +699,14 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
             if desk.is_waiting() { r.wake_now() }
             zonu.previews.turn(mut r, .Main, mut a, mut busy, jobs, made)
             let leaving = r.quit_requested() && (drops.is_empty() || zonu.trouble.quits_anyway(lang, zonu.CHANNEL.name(), lang.pending_drop(), false))
-            if sync.live && writable && !restore && !first_turn {
-                if sync.is_new() { sync.start(lanes) }
+            if sync.live {
+                if sync.is_new() && writable && !restore && !first_turn { sync.start(lanes) }
                 if sync.wants_copy(a) { let _ = schedule.finish(done, a.minute, true) }
-                let news = sync.turn(mut a, lanes, source)
+                // In every turn, whatever else is about to happen: what was edited has to get to the worker first.
+                sync.turn(mut a, lanes, source)
                 // Before quitting, all of it goes to the disk. Whoever then decides to stay goes on syncing.
-                if leaving { halted = sync.pause(mut a, lanes) } else if std.mem.replace(mut halted, false) { sync.resume(mut a, lanes) }
+                if leaving { sync.pause(mut a, lanes) } else { sync.resume(mut a, lanes) }
+                let news = sync.news()
                 if news.book {
                     schedule.changed = true
                     reminders.forget()
@@ -736,9 +738,11 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 }
             }
             // Quitting doesn't wait for the next attempt.
-            if writable && (retry.due(a.dirty || loose && a.minute != synced, r.now_ns()) || leaving && (a.dirty || loose)) {
+            // While the worker of sync runs, it saves, and there is nothing to do here.
+            if writable && !a.worker.owns && (retry.due(a.dirty || loose && a.minute != synced, r.now_ns()) || leaving && (a.dirty || loose)) {
                 let sure = leaving || !a.dirty
-                match try home.save(a.book, sure) {
+                let whole = a.book.clone()
+                match try owner.save(mut a, whole, sure) {
                     .Ok(_) => {
                         retry = zonu.store.SaveRetry {}
                         if a.dirty { schedule.changed = true }
@@ -756,19 +760,19 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
             }
             if leaving && (!(a.dirty || loose) || zonu.trouble.quits_anyway(lang, zonu.CHANNEL.name(), troubles.failing, a.dirty)) { break }
             if first_turn { a.links = zonu.link.load(source) ?? zonu.link.Settings { failed: true, asked: true } }
-            if writable && !restore && !a.dirty && zonu.link.turn(mut r, mut a, home, mut link_budget, mut asked) {
+            if writable && !restore && !a.dirty && zonu.link.turn(mut r, mut a, owner, mut link_budget, mut asked) {
                 schedule.changed = true
                 loose = true
                 reminders.forget()
                 services.forget()
             }
-            if zonu.script.turn(mut r, mut a, home, mut link_budget, writable && !restore && !leaving) {
+            if zonu.script.turn(mut r, mut a, owner, mut link_budget, writable && !restore && !leaving) {
                 schedule.changed = true
                 loose = true
                 reminders.forget()
                 services.forget()
             }
-            if outside.turn(mut r, mut a, home, writable && !restore && !leaving && !a.dirty) {
+            if outside.turn(mut r, mut a, owner, writable && !restore && !leaving && !a.dirty) {
                 schedule.changed = true
                 reminders.forget()
                 services.forget()
@@ -777,9 +781,12 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
             if restore {
                 r.wake_now()
                 restore = false
+                // A backup may take the place of the book. What is different in it was meant by whoever chose it, so sync sends that
+                // without a question.
+                sync.pause(mut a, lanes)
                 if !writable || a.dirty {
                     troubles.note(lang.backup_unsaved(zonu.CHANNEL.name()))
-                } else if restored(source, mut a, recovery, mut sync, lanes) {
+                } else if zonu.restore.offer(source, mut a, recovery) {
                     retry = zonu.store.SaveRetry {}
                     loose = false
                     let _ = troubles.saved(mut a)
@@ -790,6 +797,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                     r.invalidate_all()
                     r.wake_now()
                 }
+                sync.resume(mut a, lanes)
                 recovery = ""
             } else if writable && !a.dirty && !first_turn {
                 schedule.request(checks, a.minute)
@@ -798,8 +806,10 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 if zonu.updates.turn(mut a, mut ticket, input, out) { r.invalidate(.Settings); r.wake_now() }
                 if a.updates.request is .Restart {
                     a.updates.request = .None
-                    halted = sync.pause(mut a, lanes)
-                    if intact && (!(a.dirty || loose) || (try home.save(a.book, true)).is_ok()) {
+                    // If it doesn't come to that, the next turn goes on with sync.
+                    sync.pause(mut a, lanes)
+                    let whole = a.book.clone()
+                    if intact && (!(a.dirty || loose) || (try owner.save(mut a, whole, true)).is_ok()) {
                         if a.dirty { schedule.changed = true }
                         a.dirty = false
                         loose = false
@@ -822,8 +832,11 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         }
         if !zonu.UPDATE_KEY.is_empty() { zonu.updates.Up.cancel(std.u64.MAX) }
         pages.close()
+        // However the loop ended, nothing of sync writes here any more once this is over.
+        sync.pause(mut a, lanes)
         if writable && (a.dirty || loose) {
-            let last = try home.save(a.book, true)
+            let whole = a.book.clone()
+            let last = try owner.save(mut a, whole, true)
             if last is .Err(e) {
                 std.sys.Stdio.eprintln("zonu: can't save: ${e.kind}")
                 return 1
@@ -842,15 +855,4 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         if !intact && !zonu.UPDATE_KEY.is_empty() { return 1 }
         if restart { 2 } else { 0 }
     }
-}
-
-/// A backup may take the place of the book. What is different in it was meant by whoever chose it, so sync sends that without a
-/// question. Until then nobody else writes the file.
-fn restored(source: zonu.store.Source, mut a: zonu.App, reason: str, mut sync: zonu.sync.Runner, lanes: zonu.sync.Lanes) -> bool
-    needs { zonu.restore.Dialog, std.sys.Fs, std.os.Libc, std.sys.Clock }
-{
-    let was_on = sync.pause(mut a, lanes)
-    let is_new = !a.dirty && zonu.restore.offer(source, mut a, reason)
-    if was_on { sync.resume(mut a, lanes) }
-    is_new
 }

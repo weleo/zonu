@@ -1,0 +1,278 @@
+/// What happens when a step fails, comes late or never comes: nothing is lost, nothing starts that nobody agreed to, and the page
+/// says what is so. Here the tests answer for the Keychain by hand. The worker is the real one, with a pretended server.
+namespace zonu.sync
+
+const OTHER: [u8; 16] = [9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4, 5, 6]
+
+/// What the keeper is to do now, as long as nobody has done it.
+fn AppHere.asked(mut s: AppHere, lanes: Lanes) -> Option<Job> needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault } {
+    s.turn(lanes)
+    lanes.jobs.try_recv().ok()
+}
+
+fn AppHere.told(mut s: AppHere, lanes: Lanes, done: Done) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault } {
+    let _ = lanes.done.send(done)
+    s.turn(lanes)
+}
+
+fn AppHere.said(s: AppHere) -> zonu.sync_pane.Said { if s.a.sync is .Some(p) { p.said } else { .Nothing } }
+
+/// Turns until it is so.
+fn AppHere.until(mut s: AppHere, lanes: Lanes, what: (AppHere) -> bool) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault, std.r#test.Asserts } {
+    let end = std.sys.Clock.now() + 20_000_000_000
+    while !what(s) {
+        if std.sys.Clock.now() > end { assert "${s.page()} ${s.status()} ${s.said()}" == "done" }
+        s.turn(lanes)
+        std.time.sleep(std.time.millis(1))
+    }
+}
+
+/// Enough for a request to come and go.
+fn AppHere.linger(mut s: AppHere, lanes: Lanes) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault } {
+    for _ in 0..150u64 {
+        s.turn(lanes)
+        std.time.sleep(std.time.millis(1))
+    }
+}
+
+/// Zonu starts and wants to know from the Keychain whether there is a number.
+fn AppHere.begins(mut s: AppHere, lanes: Lanes) needs { std.sys.Fs, std.r#test.Asserts } {
+    while lanes.jobs.try_recv().ok() is .Some(_) {}
+    s.launch(lanes)
+    assert lanes.jobs.try_recv().ok() is .Some(.Read)
+}
+
+/// Starts Zonu with `secret` in the Keychain.
+fn AppHere.start(mut s: AppHere, lanes: Lanes, secret: [u8; 16]) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault, std.r#test.Asserts } {
+    s.begins(lanes)
+    s.told(lanes, .Read { stored: .There { secret } })
+}
+
+fn book_of(title: str) -> zonu.Book {
+    let b = zonu.Book.new()
+    let _ = b.add(todo(title))
+    b
+}
+
+// ---- Without a worker ----
+
+test "a number that nobody agreed to for this book never starts by itself" {
+    provide { std.sys.Host, std.os.Libc, Pretend(3) } {
+        for late in [false, true] {
+            let t = std.r#test.TempDir.with_prefix("zonu-owner")?
+            defer std.r#test.TempDir.close(move t)?
+            let p = pipes()
+            defer release(move p)
+            let to = lanes(p)
+            let s = seat(t.path(), to, book_of("A"))?
+            assert s.asked(to) is .Some(.Read)
+            s.told(to, .Read { stored: .Absent })
+            s.type_in(SECRET)
+            assert s.asked(to) is .Some(.Look { .. })
+            s.told(to, .Looked { news: .Found { todos: 7 } })
+            s.press([.Merge { mine: 1, theirs: 7 }])
+            assert s.asked(to) is .Some(.Keep { secret }) && secret == SECRET
+            // A backup takes the place of the book, and only then the Keychain answers. Or it never does before Zonu ends.
+            s.a.book = book_of("B")
+            with(mut s.a, { mut p => p.replace() })
+            if !late {
+                s.told(to, .Kept { ok: true })
+                assert lanes(p).jobs.try_recv().ok() is .Some(.Forget)
+                s.told(to, .Forgot { ok: false })
+                assert s.page() is .Off && s.said() is .Replaced
+            }
+            assert !s.runner.is_running() && to.starts.try_recv().ok() is .None
+            s.start(to, SECRET)
+            assert to.starts.try_recv().ok() is .None && to.jobs.try_recv().ok() is .Some(.Forget)
+            s.told(to, .Forgot { ok: true })
+            assert s.page() is .Off && s.is_bare() && !(std.sys.Fs.exists(unwanted_file(s.dir))?)
+            // Another number that somebody did agree to isn't meant by that.
+            assert mark_unwanted(s.dir, SECRET) && is_unwanted(s.dir, SECRET) && !is_unwanted(s.dir, OTHER)
+        }
+    }
+}
+
+test "trying again is about what somebody saw, and not about a refusal that came since" {
+    provide { std.sys.Host, std.os.Libc, Pretend(3) } {
+        let t = std.r#test.TempDir.with_prefix("zonu-owner")?
+        defer std.r#test.TempDir.close(move t)?
+        let p = pipes()
+        defer release(move p)
+        let to = lanes(p)
+        let s = seat(t.path(), to, book_of("A"))?
+        s.start(to, SECRET)
+        assert to.starts.try_recv().ok() is .Some(_)
+        let refused = Problem { step: .Later { status: 422, wait_s: 0 }, which: fresh_id()? }
+        let _ = to.news.send(.Stands { problem: Problem { step: .Later { status: 0, wait_s: 0 } } })
+        s.turn(to)
+        assert s.status() is .Offline
+        s.press([.Retry])
+        let _ = to.news.send(.Stands { problem: refused })
+        s.turn(to)
+        let .Some(.Asked { turn }) = to.inbox.try_recv().ok() else { assert false; return }
+        assert to.inbox.try_recv().ok() is .Some(.Woke)
+        let _ = to.news.send(.Asked { turn })
+        let _ = to.news.send(.Stands { problem: refused })
+        s.turn(to)
+        s.until(to, { s => s.status() is .Refused })
+        s.press([.Retry])
+        s.turn(to)
+        assert to.inbox.try_recv().ok() is .Some(.Asked { .. })
+        assert to.inbox.try_recv().ok() is .Some(.Chose { choice: .Retry, about }) && about == refused
+    }
+}
+
+test "only a Zonu built by hand can be pointed at a server, and only at one on this Mac" {
+    assert trial(.Some("http://127.0.0.1:8787"), .Some("/lib"), "/home") is .Some(w) && w.server == "http://127.0.0.1:8787" && w.service.starts_with("nu.zo.app.sync.test.")
+    for server in ["https://sync.zo.nu", "http://127.0.0.1", "http://127.0.0.1:", "http://127.0.0.1:80@example.com", "http://127.0.0.1:80/a", "http://localhost:80", ""] {
+        assert trial(.Some(server.clone()), .Some("/lib"), "/home") is .None
+    }
+    assert trial(.None, .Some("/lib"), "/home") is .None && trial(.Some("http://127.0.0.1:1"), .None, "/home") is .None
+    assert !ON && SERVER == "https://sync.zo.nu"
+}
+
+test "what somebody is writing stays when its project is deleted elsewhere" {
+    let b = book_of("A")
+    let id = b.add_list("Trip")
+    let a = zonu.App { book: move b, today: 20818, minute: 20818 * 1440 + 600 }
+    a.go(.List { id })
+    a.update(.Draft { text: "Pack" }, mut ui.Cmds.new<zonu.Msg>())
+    a.update(.DraftStar, mut ui.Cmds.new<zonu.Msg>())
+    a.update(.Plan { plan: zonu.Plan { due: .Some(20820) } }, mut ui.Cmds.new<zonu.Msg>())
+    let next = a.book.clone()
+    let _ = next.remove_list(id)
+    a.hear_book(move next)
+    assert a.place == (.List { id: zonu.INBOX }) && a.draft == "Pack" && a.draft_star && a.plan is .Some(p) && p.due == .Some(20820)
+    // A subtask that is only half written would have nowhere to go, so that waits.
+    a.open = a.book.todos[0].id
+    a.step_draft = "socks"
+    assert a.would_lose(zonu.Book.new()) && !a.would_lose(a.book)
+}
+
+// ---- With a worker ----
+
+@derive(Copy)
+enum Edge { Leave, Stay, Erase, Unsure, Stuck, Cut, Full }
+
+/// Nothing works in it.
+layer Useless: Vault {
+    fn fill(mut _out: [u8]) -> bool { false }
+    fn derive(_secret: [u8], _info: str, mut _out: [u8]) -> bool { false }
+    fn public_half(_seed: [u8], mut _out: [u8]) -> bool { false }
+    fn hash(_data: [u8], mut _out: [u8]) -> bool { false }
+    fn seal(_key: [u8], _record: [u8], _nonce: [u8], _aad: [u8], _plain: [u8], mut _sealed: [u8]) -> bool { false }
+    fn open(_key: [u8], _record: [u8], _nonce: [u8], _aad: [u8], _sealed: [u8], mut _plain: [u8]) -> bool { false }
+}
+
+fn by_hand(edge: Option<Edge>) needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, std.tasks.Tasks, std.r#test.Asserts } fails { std.sys.IoError } {
+    let t = std.r#test.TempDir.with_prefix("zonu-owner")?
+    defer std.r#test.TempDir.close(move t)?
+    let dir = t.join("a") ?? ""
+    let p = pipes()
+    defer release(move p)
+    provide { Pretend(3), Central } { scope {
+        let works = edge is .Some(_)
+        let worker = fork {
+            if works { provide { Wire, Radio, Silent } { work(dir, [], p.2, p.3, p.4, p.5) } }
+            else { provide { Useless } { provide { Wire, Radio, Silent } { work(dir, [], p.2, p.3, p.4, p.5) } } }
+        }
+        let to = lanes(p)
+        let said: Option<()> = (try { let s = seat(dir, to, book_of("A"))?; if edge is .Some(e) { play_edge(mut s, to, e)? } else { play_useless(mut s, to) } }).ok()
+        // Also one that still runs ends with this.
+        to.close()
+        worker.join_ok()
+        assert said is .Some(_)
+    } }
+}
+
+/// The worker never gets to work, and Zonu quits in the turn in which it would have begun.
+fn play_useless(mut s: AppHere, to: Lanes) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault, std.r#test.Asserts } {
+    s.begins(to)
+    s.add("typed last")
+    let _ = to.done.send(.Read { stored: .There { secret: SECRET } })
+    s.quit(to)
+    assert s.on_disk().todos.len() == 2
+}
+
+fn play_edge(mut s: AppHere, to: Lanes, edge: Edge) needs { Hub, std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, Vault, std.r#test.Asserts } fails { std.sys.IoError } {
+    s.start(to, SECRET)
+    s.until(to, { s => s.status() is .Synced })
+    let head = Hub.head()
+    assert head > 0
+    match edge {
+        // Turned off, nothing goes out any more, however long the Keychain takes.
+        .Leave | .Stay => {
+            s.press([.Leave, .Ask { what: .Off }, .Sure { what: .Off }])
+            assert s.asked(to) is .Some(.Forget)
+            s.add("while it waits")
+            s.linger(to)
+            assert Hub.head() == head && !s.runner.is_running() && s.on_disk().todos.len() == 2
+            if edge is .Leave {
+                s.told(to, .Forgot { ok: true })
+                assert s.page() is .Off && s.is_bare() && !(std.sys.Fs.exists(unwanted_file(s.dir)) ?? true)
+            } else {
+                // It didn't work, so it goes on, and with what was typed meanwhile.
+                s.told(to, .Forgot { ok: false })
+                assert s.page() is .On && s.said() is .Unleft && !(std.sys.Fs.exists(unwanted_file(s.dir)) ?? true)
+                s.until(to, { s => s.status() is .Synced && Hub.head() > head })
+            }
+        }
+        // The server has deleted it, and that is said whatever the Keychain does.
+        .Erase => {
+            s.press([.Leave, .Ask { what: .Erase }, .Sure { what: .Erase }])
+            assert s.asked(to) is .Some(.Erase { .. })
+            s.told(to, .Erased { ok: true })
+            assert to.jobs.try_recv().ok() is .Some(.Forget)
+            s.told(to, .Forgot { ok: false })
+            assert s.page() is .Off && s.said() is .Leftover && !s.runner.is_running()
+            s.start(to, SECRET)
+            assert to.jobs.try_recv().ok() is .Some(.Forget) && !s.runner.is_running()
+            s.told(to, .Forgot { ok: true })
+            assert s.page() is .Off && s.is_bare()
+        }
+        .Unsure => {
+            s.press([.Leave, .Ask { what: .Erase }, .Sure { what: .Erase }])
+            assert s.asked(to) is .Some(.Erase { .. })
+            s.told(to, .Erased { ok: false })
+            assert s.page() is .On && s.said() is .Unerased && s.runner.is_running()
+        }
+        // A file that can't be removed is no reason to say that all is gone.
+        .Stuck => {
+            std.sys.Fs.make_dir_all("${plan_file(s.dir)}.part/x")?
+            s.press([.Leave, .Ask { what: .Off }, .Sure { what: .Off }])
+            assert s.asked(to) is .Some(.Forget)
+            s.told(to, .Forgot { ok: true })
+            assert s.page() is .Off && s.said() is .Leftover
+        }
+        // Nobody says goodbye, and the channels close.
+        .Cut => { s.add("last"); s.turn(to) }
+        // Somebody outside is only told that it is saved once it is.
+        .Full => {
+            let home = zonu.store.Home.enter(.Stable, s.dir) catch { zonu.nightly.Refused { .. } => { assert false; return } }
+            defer zonu.store.Home.leave(move home)
+            let own = owner(home, .Some(to))
+            let next = s.a.book.clone()
+            let _ = next.add(todo("from a script"))
+            let path = zonu.store.file(s.dir)
+            std.sys.Fs.remove(path)?
+            std.sys.Fs.make_dir_all("$path/x")?
+            assert (try own.save(mut s.a, next, false)).is_err()
+            std.sys.Fs.remove_tree(path)?
+            s.linger(to)
+            assert !s.has("from a script") && !s.on_disk().todos.any({ t => t.title == "from a script" })
+            assert (try own.save(mut s.a, next, true)).is_ok() && s.on_disk().todos.len() == 2
+            zonu.link.install(mut s.a, move next, [], .Link)
+            s.until(to, { s => s.status() is .Synced && Hub.head() > head })
+            assert s.has("from a script")
+        }
+    }
+}
+
+test "a worker that never gets to work costs nothing that was typed" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { by_hand(.None)? } }
+test "turned off, nothing goes out while the Keychain takes its time" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { by_hand(.Some(.Leave))? } }
+test "if turning off fails, sync goes on with what was typed meanwhile" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { by_hand(.Some(.Stay))? } }
+test "deleted from the server is never called unchanged" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { by_hand(.Some(.Erase))? } }
+test "without the server's word nobody is told that it deleted anything, or that it didn't" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { by_hand(.Some(.Unsure))? } }
+test "a file of sync that can't be removed is said" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { by_hand(.Some(.Stuck))? } }
+test "a worker leaves once its channels close" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { by_hand(.Some(.Cut))? } }
+test "a script is only told that a to-do is saved once it is" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { by_hand(.Some(.Full))? } }
