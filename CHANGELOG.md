@@ -54,6 +54,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Notes and comments also recognise email, phone, Things and Obsidian links. A file is only shown in the Finder.
 - Undo with ⌘Z and redo with ⇧⌘Z thousands of steps back, for everything you do to to-dos and lists, until you quit Zonu.
   That includes imports and what scripts and Zonu links change. The Edit menu says what comes next.
+- Use ⌘Z and ⇧⌘Z in an untouched search field, or undo Replace All right from the Find bar.
 
 - File → Import… brings in to-dos from Zonu exports, JSON written for Things, Todoist and other CSV files, and text or
   Markdown files. File → Export… writes everything to a Zonu file or as text. Before printing you choose which to-dos and

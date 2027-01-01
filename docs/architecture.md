@@ -152,7 +152,9 @@ Not covered: what is being composed in a search or a date, which isn't saved any
   and pasting a single line that also ticks its subtask.
 - Choosing a start or a deadline, for one to-do or many, is one step (`App.dates`). Opening the picker, moving and typing in it is looking, and so is
   the question it may ask. What is chosen for the add bar or in Quick Add isn't in the book yet, a new tag among it.
-- Find and Replace is one step, in the note and all subtasks together.
+- Find and Replace is one step, in the note and all subtasks together. A replacement hands both fields back to the app's
+  history until someone types there again. Quick Search passes both keys through until the first edit, even if it was opened by ⌘F.
+  Taking a step closes Quick Search. Undoing a search word to empty keeps its redo in the field.
 - An empty new to-do is in the book only while a message is handled (`core/card.blood`), and the history looks before and after that. So opening and closing
   one is no step. What is first put into it is the step that adds it, with the hidden list it may need. Emptied again before that step ends, it leaves
   nothing in the book, but its number isn't given out again. ⌘Z closes one that is still empty.
