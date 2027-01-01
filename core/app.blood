@@ -29,6 +29,10 @@ pub enum Popup {
     Todo { id: u64, x: f32, y: f32 }
     List { id: u64, x: f32, y: f32 }
     Folder { id: u64, x: f32, y: f32 }
+    /// A heading, or with one everything that is picked.
+    Heading { id: u64, x: f32, y: f32 }
+    /// What becomes of the open to-dos under a heading: `App.heading_ask`.
+    HeadingAsk
     File { id: u64, x: f32, y: f32 }
     Sort { x: f32, y: f32 }
     More { x: f32, y: f32 }
@@ -185,6 +189,7 @@ pub struct App {
     /// The last day whose arrivals in Today were marked. See core/arrivals.blood.
     pub arrived: Option<i64> = .None
     pub step_draft: str = ""
+    pub link_line: zonu.field_links.Line = zonu.field_links.Line {}
     pub comment_draft: str = ""
     pub title: zonu.title.Title = zonu.title.Title {}
     /// The time of the reminder as it is being typed.
@@ -423,6 +428,7 @@ pub enum Msg {
 
     StepDraft { text: str }
     StepAdd
+    StepLink { id: u64, act: zonu.title.Act }
     StepText { id: u64, text: str = "", change: Option<zonu.title.Change> = .None }
     StepDone { id: u64 }
     StepDelete { id: u64, cut: bool = false, written: Option<zonu.StepCut> = .None }
@@ -648,7 +654,7 @@ pub fn App.has_draft(a: zonu.App) -> bool {
 
 /// An untouched new card can go away with its project.
 fn App.has_unsent_work(a: zonu.App) -> bool {
-    !a.draft.is_empty() || !a.draft_tags.is_empty() || a.plan.is_some() || a.draft_dates.when.is_some() || !a.comment_draft.is_empty() || !a.step_draft.is_empty() ||
+    a.heading_draft.is_some() || !a.draft.is_empty() || !a.draft_tags.is_empty() || a.plan.is_some() || a.draft_dates.when.is_some() || !a.comment_draft.is_empty() || !a.step_draft.is_empty() ||
         !a.title.marked.is_empty() || !a.note.mark.is_empty() || a.half.is_some() || a.blank.is_some()
 }
 
@@ -732,24 +738,23 @@ pub fn App.update(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Ms
     if !a.in_turn && a.is_deleting(msg) { a.write_last(mut cmds) }
     // The history looks at the book without an empty new to-do, which is only in there while a message is handled.
     let turn = a.begin_turn(msg)
+    let outer = turn.is_some()
     if is_typed(msg) { a.half = .None }
-    let inner = std.mem.replace(mut a.card.busy, true)
-    if !inner { a.card.before = a.book.next_id }
-    if !inner { a.draft_in(mut msg, turn is .Some(t) && t.deed is .Past) }
+    if turn is .Some(t) { a.draft_in(msg, t.deed is .Past) }
     let rows = zonu.card_view.date_rows(a)
     let (typing, composing) = (a.title.on, !a.title.marked.is_empty())
     let still = zonu.rows.still(msg)
     a.respond(move msg, mut cmds)
     if typing && !a.title.on { a.leave_title(composing) }
     zonu.card_view.follow_dates(mut a, rows, mut cmds)
-    if !inner { a.finish_card() }
+    if outer { a.draft_out() }
     // Before the end of the turn adds what is still unsaved from earlier.
     let changed = a.dirty
     if changed { a.bar.narrow = "" }
     if changed || !still { a.page = .None }
     if move turn is .Some(t) { a.end_turn(move t) }
     if changed { a.travel.words = .None; a.travel.found = zonu.search.Kept {} }
-    if !inner {
+    if outer {
         if a.popup is .Travel && (changed || settled || zonu.travel.expired(a)) { zonu.travel.refresh(mut a) }
         a.keep_found(changed)
         if !(a.popup is .Travel) { a.travel.words = .None; a.travel.found = zonu.search.Kept {} }
@@ -907,6 +912,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             .Row { id } => cmds.focus(zonu.tags_view.row(id))
             .Name { id } => cmds.focus(zonu.tags_view.name_field(id))
             .Key { id } => cmds.focus(zonu.tags_view.key_field(id))
+            .Left { todo } => cmds.focus(if a.open == todo { zonu.tagpicker.button(a) } else { a.row_id(todo) })
             .Stuck { why } => a.say(a.lang.tag_snag(why), .None, mut cmds)
         }
         .Add => a.add()
@@ -923,7 +929,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .ClickBeside => if a.open != 0 { zonu.card_view.act(mut a, .Commit, mut cmds) } else { a.picked = [] }
         .Still => {}
         .Act { what: .Due { day } } => a.deadline(a.targets(), day, mut cmds)
-        .Act { what } => a.act(a.targets(), what, mut cmds)
+        .Act { what } => if !a.act_on_headings(what, mut cmds) { a.act(a.targets(), what, mut cmds) }
         .Open { id } => {
             a.popup = .None
             a.open_row(id)
@@ -1021,6 +1027,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             a.hear(.Added)
             a.reveal = zonu.new_step_row(a)
         }
+        .StepLink { id, act } => a.step_link(id, move act, mut cmds)
         .StepText { id, text, change } => if move change is .Some(c) { a.edit_step(id, move c, mut cmds) } else { a.step_text(id, text) }
         .StepDone { id } => a.step_done(id)
         .StepDelete { id, cut, written } => a.step_delete(id, cut, written, mut cmds)
@@ -1215,7 +1222,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         }
         .FolderPeek { seq } => a.peek_in(seq, mut cmds)
         .Project { act } => a.project(move act, mut cmds)
-        .Heading { act } => a.report(a.heading_act(move act), mut cmds)
+        .Heading { act } => a.heading_step(move act, mut cmds)
 
         .Carry { to } => a.carry_to(to, mut cmds)
         .CarryFrom { origin } => {
