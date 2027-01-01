@@ -31,6 +31,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - New projects and areas get their names right where they appear. Click a name on top of a page to change it. Hold ⌘ while
   you click the triangle of an area to open or close all of them, or ⌥⌘ to open only that one.
 - Deleting an area says first how many projects and to-dos go to the Trash with it.
+- Copy a project and paste it into another: its headings come along with their to-dos.
 - Just start typing to go somewhere: Quick Search opens over the page and finds lists, areas, headings, tags and to-dos by
   name, forgives a slip, and takes you there with Return. Before you type it shows where you were last. ⌘F, the search box
   and pulling a list down with the trackpad open it too.
