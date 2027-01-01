@@ -127,8 +127,8 @@ icon. On an open to-do, words and links go at the end of the note or checklist, 
 To-dos and a single project from the sidebar can be dragged into another app as text. Copied to-dos keep everything
 when they are pasted, and Move Here moves them instead. Of
 [this part](parity/specs/17-drag-and-drop.md), still missing are: opening a list by waiting over it during a drag, drops on a
-day in Upcoming, between Today and This Evening and under headings, dragging headings to another project, picking several
-lines in the sidebar, dropping to-dos on a tag and tags on a to-do, dragging headings out as text, and swipes.
+day in Upcoming and between Today and This Evening, picking several lines in the sidebar, dropping to-dos on a tag and tags
+on a to-do, and dragging headings out as text.
 
 Today, Tomorrow and the seven days of Upcoming show up to 10,000 events across the eight days Zonu reads. The markers use calendar colours adjusted for
 contrast. EventKit loads on demand. The book keeps calendar and Reminders list identifiers. Each Mac also keeps its own calendar
