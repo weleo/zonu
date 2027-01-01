@@ -244,6 +244,8 @@ static void inspect(void) {
             zonu_ax_forget();
             require(!main.queue.count && !main.actions.count && !main.elements.count);
             require(![star accessibilityPerformPress]);
+            // Only a new frame publishes the elements again, and behind another app's dialog nothing else asks for one.
+            [main.window setContentSize:NSMakeSize(NSWidth(main.input.bounds), NSHeight(main.input.bounds) - 10)];
             choose(prefs);
             break;
         case 7:
