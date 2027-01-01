@@ -11,6 +11,10 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ## [Unreleased]
 
+### Added
+
+- Swipe with two fingers over a to-do: to the right for When, to the left to select it or take it out of the selection.
+
 ## [0.4.0] - 2027-01-01
 
 The biggest update so far. Say when you want to start a to-do and when it has to be done, open it right in its list, give it
@@ -51,7 +55,6 @@ keep the old ones, choose Classic in Settings → Shortcuts.
 - Make the window as narrow as one list. The sidebar steps aside by itself and comes back when there is room. Drag its edge to
   any width, double-click it for the usual one, or swipe with two fingers to hide and show it. Settings → General says
   whether the window keeps its width.
-- Swipe with two fingers over a to-do: to the right for When, to the left to select it or take it out of the selection.
 - Zonu opens where you left it: the same place on the screen, the same size and the same page.
 - The toolbar has New To-Do, When, Move and Quick Search, and what doesn’t fit is under More, with Scene and Print. Rest the
   pointer on a button to see its shortcut. ⌥⌘T hides the toolbar.
