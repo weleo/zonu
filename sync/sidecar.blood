@@ -3,7 +3,7 @@
 namespace zonu.sync
 
 const MAGIC: str = "zonusync"
-const LAYOUT: u8 = 3
+const LAYOUT: u8 = 4
 /// Goes up when Zonu learns to read a new kind of record or a new field.
 const READS: u64 = 3
 
@@ -29,6 +29,7 @@ fn Replica.encode(r: Replica, book: [u8], seal: [u8]) -> Vec<u8> {
     put_bool(mut b, r.deleted)
     put_bool(mut b, r.refused)
     put_bool(mut b, r.went_back)
+    put_bool(mut b, r.clears)
     put_u(mut b, r.marks.len())
     for m in r.marks { put_id(mut b, m.epoch); put_u(mut b, m.head); put_u(mut b, m.floor) }
     put_u(mut b, r.passed.len())
@@ -110,6 +111,7 @@ fn Replica.decode(data: [u8], book: [u8]) -> (Replica, Vec<u8>) fails { std.Malf
     out.deleted = get_bool(mut r)?
     out.refused = get_bool(mut r)?
     out.went_back = get_bool(mut r)?
+    out.clears = get_bool(mut r)?
     for _ in 0..get_count(mut r, MAX_MARKS)? { out.marks.push(Mark { epoch: get_id(mut r)?, head: get_u(mut r)?, floor: get_u(mut r)? }) }
     for _ in 0..get_count(mut r, std.u64.MAX)? { out.passed.push(Skip { seq: get_u(mut r)?, id: get_id(mut r)? }) }
     for _ in 0..get_count(mut r, 256)? {
@@ -193,7 +195,8 @@ pub shareable service Shelf {
     fn text(book: zonu.Book) -> str
     /// Writes down the file of sync that goes with a book that isn't there yet.
     fn plan(data: [u8]) fails { std.sys.IoError }
-    /// Saves the book, as `text` gave it.
+    /// Saves the book, as `text` gave it. This fails only if the file is still the one from before. What is tried after it, as `commit`
+    /// and `flush`, says nothing about that.
     fn keep(text: str) fails { std.sys.IoError }
     /// What was planned is now the file of sync.
     fn commit() fails { std.sys.IoError }
@@ -206,8 +209,9 @@ pub shareable service Shelf {
     /// Tells the file with the to-dos from every other one that was or will be there, without reading it.
     /// Nothing if that can't be found out, and then nobody knows which one is there.
     fn mark() -> Option<str>
-    /// What the file with the to-dos hashes to, or nothing if it isn't there. This only tells whether it was changed.
-    fn seal() -> Vec<u8>
+    /// What the file with the to-dos hashes to, which is empty if there is none. This only tells whether it was changed. Nothing if it
+    /// can't be read, and then nobody knows.
+    fn seal() -> Option<Vec<u8>>
     /// The file of sync, if there is one, and the plan.
     fn read() -> Option<Vec<u8>>
     fn read_plan() -> Option<Vec<u8>>
@@ -232,7 +236,13 @@ fn hold_order(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 /// Puts `data` in place of a file in one step, and before anything that is written later. Nobody else on this Mac may read it.
-fn put_file(dir: str, path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+fn put_file(dir: str, path: str, data: [u8]) -> Written needs { std.sys.Fs } {
+    swap_in(path, data) catch { std.sys.IoError { .. } => return .Not }
+    if (try hold_order(dir)).is_ok() { .Firm } else { .There }
+}
+
+/// Renaming is the last step, so if this fails the file is the one from before.
+priv fn swap_in(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
     let part = "$path.part"
     // From a crash.
     if std.sys.Fs.exists(part)? { std.sys.Fs.remove(part)? }
@@ -243,7 +253,6 @@ fn put_file(dir: str, path: str, data: [u8]) needs { std.sys.Fs } fails { std.sy
         std.sys.Fs.sync(fd, .Ordered)?
     }
     std.sys.Fs.rename(part, path)?
-    hold_order(dir)?
 }
 
 /// If the power fails, the file of sync must never know of a to-do that the book doesn't have: that would look like a
@@ -261,7 +270,7 @@ fn flush_book(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
 pub layer Folder(dir: str, minute: i64): Shelf needs { std.sys.Fs } {
     fn text(book: zonu.Book) -> str { std.json.encode(book) }
 
-    fn plan(data: [u8]) fails { std.sys.IoError } { put_file(dir, plan_file(dir), data)? }
+    fn plan(data: [u8]) fails { std.sys.IoError } { put_file(dir, plan_file(dir), data).or_again(dir)? }
 
     fn keep(text: str) fails { std.sys.IoError } { std.sys.Fs.write_atomic(zonu.store.file(dir), text)? }
 
@@ -291,9 +300,11 @@ pub layer Folder(dir: str, minute: i64): Shelf needs { std.sys.Fs } {
         .Some("${st.inode} ${st.modified} ${st.len}")
     }
 
-    fn seal() -> Vec<u8> {
-        let whole = std.sys.Fs.read(zonu.store.file(dir)) catch { std.sys.IoError { .. } => return [] }
-        std.hash.blake3(whole).to_vec()
+    fn seal() -> Option<Vec<u8>> {
+        try {
+            if !std.sys.Fs.exists(zonu.store.file(dir))? { return .Some([]) }
+            .Some(std.hash.blake3(std.sys.Fs.read(zonu.store.file(dir))?).to_vec())
+        } catch { std.sys.IoError { .. } => .None }
     }
 
     fn read() -> Option<Vec<u8>> { (try std.sys.Fs.read(file(dir))).ok() }
@@ -302,7 +313,7 @@ pub layer Folder(dir: str, minute: i64): Shelf needs { std.sys.Fs } {
 
     fn write(data: [u8]) fails { std.sys.IoError } {
         flush_book(dir)?
-        put_file(dir, file(dir), data)?
+        put_file(dir, file(dir), data).or_again(dir)?
         std.sys.Fs.remove(plan_file(dir)) ?? ()
     }
 }

@@ -11,10 +11,12 @@ pub fn keyring_service(channel: zonu.Channel) -> str {
 @derive(Copy, Eq)
 pub enum Stored { There { secret: [u8; 16] }, Absent, Unavailable }
 
+/// Each number lies under a name of its own, made from the public id of its book. So a new one never takes the place of the one before, and
+/// what is read or removed is always the one that was meant.
 pub shareable service Keyring {
-    fn keep(secret: [u8; 16]) -> bool
-    fn read() -> Stored
-    fn forget() -> bool
+    fn keep(book: [u8; 32], secret: [u8; 16]) -> bool
+    fn read(book: [u8; 32]) -> Stored
+    fn forget(book: [u8; 32]) -> bool
 }
 
 /// Security's errSecItemNotFound. Every other error must reach the person asking.
@@ -25,37 +27,41 @@ priv fn stored(status: i32, secret: [u8; 16]) -> Stored {
     if status == NOT_FOUND { .Absent } else { .Unavailable }
 }
 
+fn entry(name: str, book: [u8; 32]) -> str { "$name.${std.enc.hex_str(book[0..8])}" }
+
 /// After is_loaded, use Keychain(keyring_service(zonu.CHANNEL)).
 /// Every call may wait for a dialog of macOS, such as after an update of an ad-hoc signed Zonu. Never call it on the
 /// thread that draws the window.
 pub layer Keychain(name: str): Keyring needs { Shim } {
-    fn keep(secret: [u8; 16]) -> bool { Shim.keep(name, secret) == 0 }
+    fn keep(book: [u8; 32], secret: [u8; 16]) -> bool { Shim.keep(entry(name, book), secret) == 0 }
 
-    fn read() -> Stored {
+    fn read(book: [u8; 32]) -> Stored {
         let secret: [u8; 16] = [0; 16]
-        let status = Shim.read(name, mut secret)
+        let status = Shim.read(entry(name, book), mut secret)
         stored(status, secret)
     }
 
-    fn forget() -> bool {
-        let status = Shim.forget(name)
+    fn forget(book: [u8; 32]) -> bool {
+        let status = Shim.forget(entry(name, book))
         status == 0 || status == NOT_FOUND
     }
 }
 
 /// For tests and pictures. Nothing survives the layer.
 pub layer MemoryKeyring: Keyring {
-    let item: std.sync.Mutex<Stored> = std.sync.Mutex.new(Stored.Absent)
+    let items: std.sync.Mutex<Vec<([u8; 32], [u8; 16])>> = std.sync.Mutex.new([])
 
-    fn keep(secret: [u8; 16]) -> bool {
-        item.with { mut saved => saved = .There { secret } }
+    fn keep(book: [u8; 32], secret: [u8; 16]) -> bool {
+        items.with { mut all => all.retain { x => x.0 != book }; all.push((book, secret)) }
         true
     }
 
-    fn read() -> Stored { item.with { mut saved => saved } }
+    fn read(book: [u8; 32]) -> Stored {
+        items.with { mut all => if all.find_index({ x => x.0 == book }) is .Some(i) { Stored.There { secret: all[i].1 } } else { .Absent } }
+    }
 
-    fn forget() -> bool {
-        item.with { mut saved => saved = .Absent }
+    fn forget(book: [u8; 32]) -> bool {
+        items.with { mut all => all.retain { x => x.0 != book } }
         true
     }
 }

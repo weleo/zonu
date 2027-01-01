@@ -120,8 +120,8 @@ pub struct Engine {
     pub moved: bool = false
     /// How things stood before what is new was put into the book, as long as that can be taken back.
     priv before: Option<Picture> = .None
-    /// The untouched examples were left out when this device joined, and that can still be taken back.
-    priv clears: bool = false
+    /// Counts how often the book got to the disk. Whoever has to know whether theirs did looks here, and not at what came after it.
+    puts: u64 = 0
     /// What was to be known once a book was written, when neither that one nor the one before is there.
     priv plan: Option<Replica> = .None
     priv is_weighed: bool = false
@@ -146,7 +146,8 @@ struct Bad { id: zonu.sync.Id, why: Shut }
 /// What this device knows about the book with this Sync ID. Without the file it joins as a new one.
 pub fn Engine.open(secret: [u8; 16]) -> Engine needs { Vault, Shelf } fails { NoVault } {
     let keys = Keys.of(secret)?
-    let there = Shelf.seal()
+    // If that can't be read, it counts as another one, and nothing is sent before it has been compared.
+    let there = Shelf.seal() ?? []
     let plan: Option<Replica> = .None
     if Shelf.read_plan() is .Some(data) && (try Replica.decode(data, keys.book)) is .Ok((r, after)) {
         // The new book had been written, and only the last step is missing.
@@ -237,6 +238,7 @@ priv fn Engine.strange(e: Engine, b: zonu.Book, now_ms: u64) -> Option<Step> nee
         r.excuse(mut plan, b, now_ms)?
     }
     let book = b.clone()
+    if r.clears { let _ = leave_examples(mut book) }
     if !r.observe(mut book, now_ms)? { return .None }
     let counts: [u64; 3] = [0; 3]
     let seen = Set.new<u64>()
@@ -254,7 +256,7 @@ priv fn Engine.strange(e: Engine, b: zonu.Book, now_ms: u64) -> Option<Step> nee
 }
 
 priv fn Engine.heed(mut e: Engine, mut b: zonu.Book, now_ms: u64) needs { Vault } fails { NoVault, NoClock } {
-    if e.clears { e.clear_examples(mut b) }
+    if e.replica.clears { e.clear_examples(mut b) }
     let free = b.next_id
     let found = e.replica.observe(mut b, now_ms)?
     if b.next_id != free { e.moved = true }
@@ -269,7 +271,7 @@ priv fn Engine.heed(mut e: Engine, mut b: zonu.Book, now_ms: u64) needs { Vault 
 /// Leaves out what Zonu had put there as examples, see `examples`. They were never sent.
 priv fn Engine.clear_examples(mut e: Engine, mut b: zonu.Book) {
     if !leave_examples(mut b) { return }
-    e.clears = true
+    e.replica.clears = true
     e.moved = true
     e.owes = true
     e.dirty = true
@@ -295,7 +297,7 @@ priv fn Engine.settle(mut e: Engine, mut b: zonu.Book, minute: i64) -> bool need
 /// The book with what sync put into it is the one that somebody sees now, so there is no way back.
 pub fn Engine.settled(mut e: Engine) {
     e.before = .None
-    e.clears = false
+    if std.mem.replace(mut e.replica.clears, false) { e.dirty = true }
 }
 
 /// Somebody went on in the book from before what sync last put into it. That comes out again, as if it had just
@@ -305,11 +307,9 @@ pub fn Engine.take_back(mut e: Engine) {
 }
 
 /// Zonu or sync ends, and `b` is what the window shows, without what sync last put into it. That waits in the file of sync then, as if it had
-/// just arrived.
-pub fn Engine.withdraw(mut e: Engine, mut b: zonu.Book) {
+/// just arrived. Examples that were left out are still in `b`, and the file of sync knows that they are to go.
+pub fn Engine.withdraw(mut e: Engine) {
     e.take_back()
-    if e.clears { let _ = leave_examples(mut b) }
-    e.settled()
     e.moved = false
     e.owes = true
     e.dirty = true
@@ -347,12 +347,15 @@ pub fn Engine.keep(mut e: Engine, b: zonu.Book) -> bool needs { Shelf } {
     if !e.known || e.waits {
         // Nobody has decided what this book is, so what is known about the last one stays as it is.
         Shelf.keep(Shelf.text(b)) catch { std.sys.IoError { .. } => return false }
+        e.puts += 1
         e.mark = .None
         e.typed = false
         return true
     }
     if e.owes || e.typed { return e.intend(b) is .Some(text) && e.finish(text) }
-    Shelf.write(e.replica.encode(e.keys.book, Shelf.seal())) catch { std.sys.IoError { .. } => return false }
+    // Without knowing which book is there, nothing can be said about it.
+    let .Some(seal) = Shelf.seal() else { return false }
+    Shelf.write(e.replica.encode(e.keys.book, seal)) catch { std.sys.IoError { .. } => return false }
     e.dirty = false
     true
 }
@@ -387,6 +390,7 @@ priv fn Engine.finish(mut e: Engine, text: str) -> bool needs { Shelf } {
     if e.mark is .None || Shelf.mark() != e.mark { e.loose = true }
     try {
         Shelf.keep(text)?
+        e.puts += 1
         e.half = true
         Shelf.commit()?
         e.half = false

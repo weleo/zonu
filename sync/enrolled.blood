@@ -1,60 +1,98 @@
-/// What somebody decided about the number on this Mac, in a file beside the to-dos. The number itself is in the Keychain. Changing both takes
-/// two steps, and Zonu can end or fail between them, so the file decides:
+/// Which number is in use here, in a file beside the to-dos. The numbers themselves are in the Keychain, each under a name of its own.
+/// Here are only the public ids of their books, which the server knows too. Nobody gets from there to a number.
 ///
-/// - It says that sync is on with this number: sync runs.
-/// - It says that somebody gives this number up: nothing runs, and the number is removed from the Keychain.
-/// - It says nothing, or something about another number: nothing runs, and nothing is removed, as nobody asked for that.
-/// - It can't be read: the same, and the page says so. The number may be the only copy there is.
+/// This file decides, and nothing else. It says which number is on, if any, and which others may still lie in the Keychain and have to
+/// go. Both change together, in the one step that replaces the file:
 ///
-/// Taking a number writes the file last, giving one up writes it first. Every write is read back, and nobody is told anything that
-/// the file doesn't say.
+/// - Taking a number first writes it down among those that have to go, and then puts it into the Keychain. Only once it is there, one step
+///   turns it on, and the one that was on before is among those that have to go from then on.
+/// - Giving a number up moves it to those that have to go.
 ///
-/// The file has the public id of the book, which the server knows too. Nobody gets from there to the number.
+/// So wherever that is cut short, one number is on or none is, all that belongs to it is still there, and whatever else was left is known
+/// and goes at the next start. There is nothing to put back. If the file can't be read, nobody knows. Then nothing runs and nothing goes.
 namespace zonu.sync
 
-@derive(Copy, Eq, Show)
-enum Standing { Nothing, On, Leaving, Other, Unknown }
+@derive(Eq)
+struct Marks {
+    on: Option<[u8; 32]> = .None
+    /// These may still be in the Keychain.
+    away: Vec<[u8; 32]> = []
+}
 
 const ON_MARK: u8 = 1
-const LEAVING_MARK: u8 = 2
+const AWAY_MARK: u8 = 2
 
 pub fn mark_file(dir: str) -> str { std.path.join(dir, "zonu-sync.on") }
 
-/// What the file says about `secret`.
-fn mark_of(dir: str, secret: [u8; 16]) -> Standing needs { std.sys.Fs, Vault } {
-    let keys = Keys.of(secret) catch { NoVault { .. } => return .Unknown }
+/// The public id of the book with this number.
+fn book_id(secret: [u8; 16]) -> Option<[u8; 32]> needs { Vault } {
+    let keys = Keys.of(secret) catch { NoVault { .. } => return .None }
+    .Some(id_from(keys.book))
+}
+
+priv fn id_from(raw: [u8]) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32u64 { out[i] = raw[i] }
+    out
+}
+
+/// What the file says, or nothing if it can't be read or makes no sense. Without a file no number is on.
+fn marks(dir: str) -> Option<Marks> needs { std.sys.Fs } {
     try {
-        if !std.sys.Fs.exists(mark_file(dir))? { return .Nothing }
-        let was = std.sys.Fs.read(mark_file(dir))?
-        if was.len() != keys.book.len() + 1 || was[0] != ON_MARK && was[0] != LEAVING_MARK { return .Unknown }
-        if was[1..] != keys.book { return .Other }
-        if was[0] == ON_MARK { .On } else { .Leaving }
-    } catch { std.sys.IoError { .. } => .Unknown }
+        if !std.sys.Fs.exists(mark_file(dir))? { return .Some(Marks {}) }
+        let raw = std.sys.Fs.read(mark_file(dir))?
+        if raw.is_empty() || raw.len() % 33 != 0 { return .None }
+        let out = Marks {}
+        for k in 0..raw.len() / 33 {
+            let id = id_from(raw[k * 33 + 1..k * 33 + 33])
+            if out.on == .Some(id) || out.away.contains(id) { return .None }
+            match raw[k * 33] {
+                ON_MARK => { if out.on is .Some(_) { return .None }; out.on = .Some(id) }
+                AWAY_MARK => out.away.push(id)
+                _ => return .None
+            }
+        }
+        .Some(move out)
+    } catch { std.sys.IoError { .. } => .None }
 }
 
-/// Whether somebody was giving up a number, whichever it was.
-fn is_leaving(dir: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.read(mark_file(dir))).ok() is .Some(was) && was.len() > 1 && was[0] == LEAVING_MARK }
-
-/// From here on `secret` is the number. Whether the file says so.
-fn mark_on(dir: str, secret: [u8; 16]) -> bool needs { std.sys.Fs, Vault } { put_mark(dir, secret, ON_MARK, .On) }
-
-/// From here on `secret` isn't used any more, and may be removed. Whether the file says so.
-fn mark_leaving(dir: str, secret: [u8; 16]) -> bool needs { std.sys.Fs, Vault } { put_mark(dir, secret, LEAVING_MARK, .Leaving) }
-
-/// If only waiting for the disk failed, the file says it all the same.
-priv fn put_mark(dir: str, secret: [u8; 16], what: u8, mark: Standing) -> bool needs { std.sys.Fs, Vault } {
-    let keys = Keys.of(secret) catch { NoVault { .. } => return false }
-    let data = Vec.with_capacity<u8>(keys.book.len() + 1)
-    data.push(what)
-    for b in keys.book { data.push(b) }
-    (try put_file(dir, mark_file(dir), data)).is_ok() || mark_of(dir, secret) == mark
+/// Changes the file with what it says now. If that isn't known, nothing is written.
+priv fn change(dir: str, f: (mut Marks) -> ()) -> Written needs { std.sys.Fs } {
+    let .Some(was) = marks(dir) else { return .Not }
+    let next = Marks { on: was.on, away: was.away.clone() }
+    f(mut next)
+    if next == was { return held(dir) }
+    if next.on is .None && next.away.is_empty() {
+        std.sys.Fs.remove(mark_file(dir)) catch { std.sys.IoError { .. } => return .Not }
+        return held(dir)
+    }
+    let data: Vec<u8> = []
+    if next.on is .Some(id) { data.push(ON_MARK); for b in id { data.push(b) } }
+    for id in next.away { data.push(AWAY_MARK); for b in id { data.push(b) } }
+    put_file(dir, mark_file(dir), data)
 }
 
-/// Nothing is decided any more. Whether that is so, also after a power cut.
-fn unmark(dir: str) -> bool needs { std.sys.Fs } {
-    try {
-        if std.sys.Fs.exists(mark_file(dir))? { std.sys.Fs.remove(mark_file(dir))? }
-        hold_order(dir)?
-        true
-    } catch { std.sys.IoError { .. } => false }
+priv fn held(dir: str) -> Written needs { std.sys.Fs } { if (try hold_order(dir)).is_ok() { .Firm } else { .There } }
+
+/// Before `id` goes into the Keychain. If it doesn't get any further, it has to go from there again.
+fn mark_taking(dir: str, id: [u8; 32]) -> Written needs { std.sys.Fs } { change(dir, { mut m => if m.on != .Some(id) && !m.away.contains(id) { m.away.push(id) } }) }
+
+/// From here on `id` is the number in use, and what was before it isn't.
+fn mark_on(dir: str, id: [u8; 32]) -> Written needs { std.sys.Fs } {
+    change(dir, { mut m =>
+        if m.on is .Some(old) && old != id { m.away.push(old) }
+        m.away.retain { x => x != id }
+        m.on = .Some(id)
+    })
 }
+
+/// From here on no number is in use.
+fn mark_off(dir: str) -> Written needs { std.sys.Fs } {
+    change(dir, { mut m =>
+        if m.on is .Some(old) { m.away.push(old) }
+        m.on = .None
+    })
+}
+
+/// Nothing of `id` is left.
+fn mark_gone(dir: str, id: [u8; 32]) -> Written needs { std.sys.Fs } { change(dir, { mut m => m.away.retain { x => x != id } }) }

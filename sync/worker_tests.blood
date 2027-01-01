@@ -112,10 +112,8 @@ fn Mac.leaves(mut d: Mac) needs { std.sys.Fs, Vault, std.r#test.Asserts } fails 
     d.inbox.push(.Leave { shows: .Some(d.book.clone()) })
     while !d.inbox.is_empty() { d.work() }
     assert d.news.any({ x => x is .Gone { saved: true } })
-    // The disk has what the window had, and not what it never took. Only examples that nobody touched may be gone.
-    let (here, there) = (d.book.clone(), zonu.store.parse(std.sys.Fs.read_text(zonu.store.file(d.dir))?) ?? zonu.Book.new())
-    if here.todos.len() != there.todos.len() { let _ = leave_examples(mut here) }
-    assert tell(here) == tell(there)
+    // The disk has what the window had, and not what it never took.
+    assert tell(d.book) == tell(zonu.store.parse(std.sys.Fs.read_text(zonu.store.file(d.dir))?) ?? zonu.Book.new())
     d = mac_from(d.dir, d.now)?
 }
 
@@ -135,7 +133,7 @@ fn Mac.offered(mut d: Mac, next: zonu.Book, step: u64) -> bool needs { std.sys.F
     let disk = std.sys.Fs.read_text(zonu.store.file(d.dir))?
     let was = (d.worker.book.clone(), d.worker.engine.replica.state.encode(), d.news.len())
     provide { Folder(d.dir, m.minute) } { provide { Faulty(step) } { d.worker.hear(.Offer { book: next.clone(), turn: d.ours.turn + 1, base: d.ours.base, no: 7, sure: false }, m) } }
-    let stored = d.worker.news.any({ x => x is .Kept { stored: true, .. } })
+    let stored = d.worker.news.any({ x => x is .Kept { written: .Firm | .There, .. } })
     let text = std.sys.Fs.read_text(zonu.store.file(d.dir))?
     // With nothing wrong it is saved. And whatever it heard, the disk agrees.
     if step == 0 { assert stored }
@@ -665,3 +663,47 @@ test "a server that always starts anew, or a 410 from somebody else, is only a p
 
 fn Mac.engine_back(d: Mac) -> bool { d.worker.engine.replica.went_back }
 fn Mac.has_all(d: Mac, titles: [str]) -> bool { titles.all({ x => d.book.todos.any({ t => t.title == x }) }) }
+
+/// One step to the disk fails, or with `on` all from that one on.
+layer Breaks(at: u64, on: bool): std.sys.Fs needs { std.sys.Fs } {
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } { trip(count.fetch_add(1, .Relaxed), at, on)?; std.sys.Fs.open(path, how)? }
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } { trip(count.fetch_add(1, .Relaxed), at, on)?; std.sys.Fs.open_mode_os(path, how, mode)? }
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } { trip(count.fetch_add(1, .Relaxed), at, on)?; std.sys.Fs.read(path)? }
+    fn exists(path: str) -> bool fails { std.sys.IoError } { trip(count.fetch_add(1, .Relaxed), at, on)?; std.sys.Fs.exists(path)? }
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } { trip(count.fetch_add(1, .Relaxed), at, on)?; std.sys.Fs.stat(path)? }
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } { trip(count.fetch_add(1, .Relaxed), at, on)?; std.sys.Fs.sync(fd, how)? }
+    fn rename(from: str, to: str) fails { std.sys.IoError } { trip(count.fetch_add(1, .Relaxed), at, on)?; std.sys.Fs.rename(from, to)? }
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { trip(count.fetch_add(1, .Relaxed), at, on)?; std.sys.Fs.rename_os(from, to)? }
+    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } { trip(count.fetch_add(1, .Relaxed), at, on)?; std.sys.Fs.sync_dir_os(dir)? }
+    ..
+}
+
+priv fn trip(n: u64, at: u64, on: bool) fails { std.sys.IoError } { if n == at || on && n > at { fail std.sys.io_of(5, "broken") } }
+
+test "whichever step to the disk fails, a script hears what is so, here, after a start and on the server" {
+    let (kept, refused) = (0u64, 0u64)
+    for sure in [false, true] { for on in [false, true] { for at in 0..40u64 { for again in [false, true] {
+        provide { std.sys.MemFs, Pretend(3) } {
+            let s = Server {}
+            let all: Vec<Mac> = [mac("d", book_of("A"))?]
+            settle_all(mut all, mut s)?
+            let d = all.pop() ?? mac("e", zonu.Book.new())?
+            let (head, next, m) = (s.head, d.book.clone(), d.moment())
+            let _ = next.add(todo("from a script"))
+            provide { Breaks(at, on) } { provide { Folder(d.dir, m.minute) } { d.worker.hear(.Offer { book: next.clone(), turn: d.ours.turn + 1, base: d.ours.base, no: 7, sure }, m) } }
+            let there = d.worker.news.any({ x => x is .Kept { written: .Firm | .There, .. } })
+            if there { kept += 1; d.ours.turn += 1; d.book = next.clone() } else { refused += 1; assert d.worker.asks.is_empty() && d.worker.book.todos.len() == 1 }
+            d.pass_on()
+            // Zonu ends right there, or goes on first.
+            if again { d.work(); d.leaves()? } else { d = mac_from(d.dir, d.now)? }
+            let what = "$sure $on $at $again: $there"
+            if d.book.todos.len() != (if there { 2 } else { 1 }) { assert what == "on the disk" }
+            let now: Vec<Mac> = [move d]
+            settle_all(mut now, mut s)?
+            if now[0].book.todos.len() != (if there { 2 } else { 1 }) || (s.head > head) != there { assert what == "on the server" }
+        }
+    } } } }
+    assert kept > 20 && refused > 20
+}

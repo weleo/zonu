@@ -26,6 +26,7 @@ fn AppHere.launch(mut s: AppHere, lanes: Lanes) needs { std.sys.Fs } {
     let text = (try std.sys.Fs.read_text(zonu.store.file(s.dir))).ok() ?? ""
     s.a = zonu.App { book: zonu.store.parse(text) ?? zonu.Book.new(), today: 20818, minute: 20818 * 1440 + 600, settings: true, tab: .Sync }
     s.runner.loaded(mut s.a, lanes)
+    with(mut s.a, { mut p => p.rest() })
 }
 
 fn with(mut a: zonu.App, f: (mut zonu.sync_pane.Pane) -> ()) {
@@ -129,7 +130,7 @@ layer Radio: Ear needs { Hub, std.sys.Clock } {
 
 /// What happens once both apps are there.
 @derive(Copy)
-enum Scene { Edits, Off, Erase, Open, Busy, Restore, Writing }
+enum Scene { Edits, Off, Erase, Open, Busy, Restore, Writing, Intro, Paper }
 
 fn both(seed: u64, scene: Scene) needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, std.tasks.Tasks, Shim, std.r#test.Asserts } fails { std.sys.IoError } {
     let t = std.r#test.TempDir.with_prefix("zonu-apps")?
@@ -169,6 +170,8 @@ fn play(scene: Scene, dirs: [str], to: Ways) needs { std.sys.Env, std.sys.Fs, st
         .Busy => play_busy(mut a, mut b, to)
         .Restore => play_restore(mut a, mut b, to)
         .Writing => play_writing(mut a, mut b, to)
+        .Intro => for cut in ["cancel", "relaunch"] { play_intro(mut a, mut b, to, cut) }
+        .Paper => play_paper(mut a, mut b, to)
     }
     a.quit(to.x)
     b.quit(to.y)
@@ -225,6 +228,68 @@ fn play_writing(mut x: AppHere, mut y: AppHere, to: Ways) needs { std.sys.Fs, st
     x.send(.StepDraft { text: "" })
     until(mut x, mut y, to, { x, y => !x.has("bread") && x.has("from y") && x.status() is .Synced && tell(x.a.book) == tell(y.a.book) })
     assert !y.has("bread")
+}
+
+/// A fresh Zonu joins, and before its window shows what came, sync stands still or Zonu ends. What was decided about its examples counts after
+/// that too, and until then the disk has what the window has.
+fn play_intro(mut x: AppHere, mut y: AppHere, to: Ways, cut: str) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault, std.r#test.Asserts } {
+    until(mut x, mut y, to, { x, y => x.page() is .Off | .On && y.page() is .Off })
+    y.a.book = zonu.store.starter(.En, .Stable, y.a.today, y.a.minute)
+    // A new book doesn't group Today, which has nothing to do with this.
+    y.a.book.prefs.group_today = true
+    y.a.dirty = true
+    y.save()
+    if x.page() is .Off { x.create(SECRET) }
+    until(mut x, mut y, to, { x, _ => x.status() is .Synced && x.page() is .On })
+    let was = tell(x.a.book)
+    y.type_in(SECRET)
+    until(mut x, mut y, to, { _, y => y.page() is .Merge { .. } })
+    y.press([.Merge { mine: zonu.sync_pane.counted(y.a), theirs: 1 }])
+    let id = y.a.book.todos[0].id
+    y.send(.Open { id })
+    y.send(.StepDraft { text: "half a word" })
+    until(mut x, mut y, to, { _, y => y.runner.waits is .Some((book, _, _)) && book.todo_ix(id) is .None })
+    // File > Restore from Backup, and Cancel. Or Zonu quits.
+    let window = y.a.book.clone()
+    y.runner.pause(mut y.a, to.y)
+    assert y.a.step_draft == "half a word" && y.a.book == window && y.on_disk() == window && window.todos.len() == 9
+    if cut == "cancel" { y.runner.resume(mut y.a, to.y) } else { y.save(); y.launch(to.y) }
+    for _ in 0..50u64 { x.turn(to.x); y.turn(to.y); std.time.sleep(std.time.millis(1)) }
+    y.send(.StepDraft { text: "" })
+    until(mut x, mut y, to, { x, y => x.status() is .Synced && y.status() is .Synced && y.has("bread") && tell(x.a.book) == tell(y.a.book) && y.on_disk() == y.a.book })
+    assert tell(x.a.book) == was && y.a.book.todos.len() == 1
+    // For the next time.
+    y.press([.Leave, .Ask { what: .Off }, .Sure { what: .Off }])
+    until(mut x, mut y, to, { _, y => y.page() is .Off && y.is_bare() })
+}
+
+/// Two people write the note of the same project, one of them in the middle of a character.
+fn play_paper(mut x: AppHere, mut y: AppHere, to: Ways) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault, std.r#test.Asserts } {
+    pair_up(mut x, mut y, to, SECRET)
+    let id = x.a.book.add_list("Trip")
+    let k = x.a.book.list_ix(id) ?? 0
+    x.a.book.lists[k].note = "tent"
+    x.a.dirty = true
+    until(mut x, mut y, to, { _, y => y.a.book.lists.any({ l => l.name == "Trip" && l.note == "tent" }) })
+    let j = y.a.book.lists.find_index({ l => l.name == "Trip" }) ?? 0
+    x.a.go(.List { id })
+    x.a.open_project_note()
+    x.send(.Note { act: .Focus { on: true } })
+    x.send(.Note { act: .Type { text: " stove" } })
+    until(mut x, mut y, to, { _, y => y.a.book.lists[j].note == "tent stove" })
+    y.a.book.lists[j].note = "remote"
+    y.a.dirty = true
+    until(mut x, mut y, to, { x, _ => x.a.large_note() == .Some("remote") })
+    x.send(.Note { act: .Type { text: "!" } })
+    until(mut x, mut y, to, { _, y => y.a.book.lists[j].note == "remote!" })
+    x.send(.Note { act: .Compose { text: "か", caret: 3 } })
+    y.a.book.lists[j].note = "replacement"
+    y.a.dirty = true
+    until(mut x, mut y, to, { x, _ => x.runner.waits is .Some((book, _, _)) && book.lists[k].note == "replacement" })
+    assert x.a.note.mark == "か" && x.a.large_note() == .Some("remote!")
+    x.send(.Note { act: .Type { text: "か" } })
+    until(mut x, mut y, to, { x, y => x.status() is .Synced && y.status() is .Synced && y.a.book.lists[j].note == "remote!か" })
+    assert x.a.note.doc.text == "remote!か"
 }
 
 /// Nothing of sync is left: no file, no worker, no number.
@@ -472,6 +537,14 @@ fn play_real(dirs: [str], to: Ways, secret: [u8; 16]) needs { std.sys.Fs, std.os
     assert !(x.page() is .Merge { .. })
     x.quit(to.x)
     y.quit(to.y)
+}
+
+test "two apps: what a fresh Zonu decided when it joined counts after a pause and a start, and its disk always has its own book" (seed: u64) {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Shim } { both(seed, .Intro)? }
+}
+
+test "two apps: both write the note of a project, and nobody loses a character" (seed: u64) {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Shim } { both(seed, .Paper)? }
 }
 
 test "two apps: nothing typed is lost over a backup, whether it is taken or not" (seed: u64) {

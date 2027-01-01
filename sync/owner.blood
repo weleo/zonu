@@ -29,19 +29,27 @@ pub struct Owner {
 /// `lanes` only if this Zonu syncs.
 pub fn owner(home: zonu.store.Home, lanes: Option<Lanes> = .None) -> Owner from { home, lanes } { Owner { home, lanes } }
 
-/// Saves `next`, which is the book in the window or is about to take its place. It is on the disk once this returns, whoever wrote
-/// it, and with `sure` the answer says whether for good. If it fails, neither the disk nor the server ever gets anything of `next` that
-/// `a.book` hasn't.
-pub fn Owner.save(o: Owner, mut a: zonu.App, next: zonu.Book, sure: bool) -> bool needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
-    if !a.worker.owns { o.home.save(next, sure)?; return true }
-    let .Some(lanes) = o.lanes else { fail std.sys.io(.Denied, "zonu.json") }
-    let .Some(firm) = a.worker.offer(next, lanes, sure) else { fail std.sys.io(.Denied, "zonu.json") }
-    firm
+/// Saves the book of the window for `main`, which tries again if this fails. While the worker runs, it saves.
+pub fn Owner.save(o: Owner, mut a: zonu.App, whole: zonu.Book, sure: bool) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if !a.worker.owns { o.home.save(whole, sure)?; return }
+    let written = o.take(mut a, whole, sure)
+    if !(written is .Firm) && (sure || !written.is_there()) { fail std.sys.io(.Denied, "zonu.json") }
+}
+
+/// Saves `next`, which somebody outside the window made and which is about to take the place of `a.book`. If it is `There` or `Firm`, it is
+/// on the disk, whoever wrote it, and has to take that place. `Firm` with `sure` means for good. If it is `Not`, neither the disk nor the
+/// server ever gets anything of it.
+pub fn Owner.take(o: Owner, mut a: zonu.App, next: zonu.Book, sure: bool) -> Written needs { std.sys.Fs, std.os.Libc } {
+    if a.worker.owns { return if o.lanes is .Some(lanes) { a.worker.offer(next, lanes, sure) } else { .Not } }
+    // Without `sure`, replacing the file is the last thing that is tried, so this tells whether it was. Saving the same once more for good
+    // can fail without changing that.
+    if (try o.home.save(next, false)).is_err() { return .Not }
+    if !sure || (try o.home.save(next, true)).is_ok() { .Firm } else { .There }
 }
 
 /// Asks the worker to save it, and waits for the answer as the window would wait for the disk. The worker never waits for anything else.
-/// Nothing if it isn't saved, and then the window's count is the one from before, as if nobody had asked.
-priv fn Window.offer(mut w: Window, next: zonu.Book, lanes: Lanes, sure: bool) -> Option<bool> {
+/// If it isn't saved, the window's count is the one from before, as if nobody had asked.
+priv fn Window.offer(mut w: Window, next: zonu.Book, lanes: Lanes, sure: bool) -> Written {
     let was = w.ours
     w.no += 1
     w.ours.turn += 1
@@ -53,13 +61,13 @@ priv fn Window.offer(mut w: Window, next: zonu.Book, lanes: Lanes, sure: bool) -
         let .Some(FromWorker { run, news }) = move got else { if over { break } else { continue } }
         if run != w.ours.run { continue }
         match move news {
-            .Kept { no, stored, firm } => if no == w.no {
-                if stored { return .Some(firm) }
+            .Kept { no, written } => if no == w.no {
+                if written.is_there() { return written }
                 break
             }
             other => w.early.push(move other)
         }
     }
     w.ours = was
-    .None
+    .Not
 }
