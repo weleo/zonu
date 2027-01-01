@@ -1,0 +1,161 @@
+namespace zonu.events_tests
+
+const TODAY: i64 = 20000
+const NOW: i64 = 20000 * 1440 + 600
+
+fn entry(id: str, title: str) -> zonu.events.Entry { zonu.events.Entry { id: id.clone(), list: "shop", title: title.clone(), stamp: "s-$id", created: .Some(NOW - 500) } }
+
+fn offered(b: zonu.Book, move entries: Vec<zonu.events.Entry>) -> zonu.App {
+    let a = zonu.App { book: b.clone(), today: TODAY, minute: NOW }
+    a.book.reminders = .Some("shop")
+    a.heard(zonu.events.Told { kind: "now", from: TODAY, reminder_access: 2, entries: move entries }, zonu.events.Record {})
+    a
+}
+
+/// Notes in `dir` what would have been asked, remembered and deleted, and what stood in Zonu's own file at that moment.
+layer Pretend(dir: str, yes: bool): zonu.events.Outbox needs { std.sys.Fs } {
+    fn confirm(l: zonu.Lang, app: str) -> bool {
+        note("$dir/asked", l.take_what(app))
+        yes
+    }
+    fn keep(record: zonu.events.Record, l: zonu.Lang) -> bool {
+        if std.sys.Fs.exists("$dir/full") ?? true { return false }
+        note("$dir/record", std.json.encode(record))
+        true
+    }
+    fn remove(taking: Vec<zonu.events.Taking>) {
+        note("$dir/deleted", std.json.encode(taking))
+        note("$dir/by-then", (try std.sys.Fs.read_text("$dir/zonu.json")).ok() ?? "")
+    }
+}
+
+/// Saving the book ends with a full disk.
+layer Full: std.sys.Fs needs { std.sys.Fs } {
+    fn write(path: str, bytes: Vec<u8>) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSPC, path) }
+    ..
+}
+
+fn note(path: str, text: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.write_atomic(path, text) }
+
+test "where deleting is on, the to-do is on the disk before its entry goes, and without that nothing goes" {
+    provide { std.sys.Host, std.os.Libc } {
+        let t = std.r#test.TempDir.with_prefix("zonu-events")?
+        defer std.r#test.TempDir.close(move t)?
+        let dir = t.path()
+        let h = zonu.store.Home.enter(.Stable, dir)?
+        defer zonu.store.Home.leave(move h)
+        let a = offered(zonu.Book.new(), move [entry("a", "Milk tomorrow"), entry("b", "Bread")])
+        h.save(a.book, true)?
+        let was = a.book.clone()
+        let record = zonu.events.Record {}
+        // The first time it has to be said that entries are deleted, and Cancel leaves all as it is.
+        provide { Pretend(dir, false) } { assert !zonu.events.take_over(mut record, mut a, h, ["s-a"], true) }
+        assert std.sys.Fs.read_text("$dir/asked")?.contains("deleted from Reminders") && !record.warned
+        assert a.book == was && a.feed.entries.len() == 2 && !std.sys.Fs.exists("$dir/deleted")?
+        provide { Pretend(dir, true) } {
+            // An old click or an unsaved record must not authorize a deletion.
+            assert !zonu.events.take_over(mut record, mut a, h, ["stale"], true)
+            note("$dir/full", "x")
+            assert !zonu.events.take_over(mut record, mut a, h, ["s-a"], true)
+            assert a.book == was && record.taking.is_empty() && !std.sys.Fs.exists("$dir/deleted")?
+            std.sys.Fs.remove("$dir/full")?
+            // A full disk. The attempt that failed leaves no trace, and the entries are still on offer.
+            provide { Full } { assert !zonu.events.take_over(mut record, mut a, h, ["s-a"], true) }
+            assert a.book == was && a.dirty && a.feed.entries.len() == 2 && record.taking.is_empty()
+            assert !std.sys.Fs.exists("$dir/deleted")?
+            a.dirty = false
+            std.sys.Fs.remove("$dir/asked")?
+            assert zonu.events.take_over(mut record, mut a, h, ["s-a"], true)
+            assert !std.sys.Fs.exists("$dir/asked")?
+        }
+        assert std.sys.Fs.read_text("$dir/deleted")?.contains("\"a\"") && std.sys.Fs.read_text("$dir/by-then")?.contains("Milk tomorrow")
+        // Taken literally, once, and with no way back that would lose it.
+        assert a.book.todos.len() == 1 && a.book.todos[0].title == "Milk tomorrow" && a.book.todos[0].due is .None
+        assert a.toast is .None && a.quiet is .None && [e.id.clone() for e in a.feed.entries] == ["b"]
+        provide { Pretend(dir, true) } { assert !zonu.events.take_over(mut record, mut a, h, ["s-a"], true) }
+        // Until Reminders has deleted it, it isn't offered again, unless it says something else by now.
+        a.heard(zonu.events.Told { kind: "now", from: TODAY, reminder_access: 2, entries: [entry("a", "Milk tomorrow"), entry("b", "Bread")] }, record)
+        assert [e.id.clone() for e in a.feed.entries] == ["b"]
+        a.heard(zonu.events.Told { kind: "now", from: TODAY, reminder_access: 2, entries: [zonu.events.Entry { stamp: "new", ..entry("a", "Milk and eggs") }] }, record)
+        assert a.feed.entries.len() == 1
+    }
+}
+
+test "as shipped, an import only copies: nothing is asked, nothing is deleted, and it isn't offered twice" {
+    provide { std.sys.Host, std.os.Libc } {
+        let t = std.r#test.TempDir.with_prefix("zonu-copies")?
+        defer std.r#test.TempDir.close(move t)?
+        let dir = t.path()
+        let h = zonu.store.Home.enter(.Stable, dir)?
+        defer zonu.store.Home.leave(move h)
+        assert !zonu.events.DELETES
+        let a = offered(zonu.Book.new(), move [entry("a", "Milk"), entry("b", "Bread")])
+        h.save(a.book, true)?
+        let record = zonu.events.Record {}
+        // `false`: whoever is asked says no.
+        provide { Pretend(dir, false) } {
+            note("$dir/full", "x")
+            assert !zonu.events.take_over(mut record, mut a, h, ["s-a"], zonu.events.DELETES)
+            assert record.copies.is_empty() && a.book.todos.is_empty() && a.feed.entries.len() == 2
+            std.sys.Fs.remove("$dir/full")?
+            provide { Full } { assert !zonu.events.take_over(mut record, mut a, h, ["s-a"], zonu.events.DELETES) }
+            assert record == zonu.events.Record {} && a.book.todos.is_empty() && a.feed.entries.len() == 2
+            a.dirty = false
+            assert zonu.events.take_over(mut record, mut a, h, ["s-a"], zonu.events.DELETES)
+        }
+        assert std.sys.Fs.read_text("$dir/zonu.json")?.contains("Milk") && a.book.todos.len() == 1
+        assert !record.warned && record.taking.is_empty() && record.copies.len() == 1
+        // Crash on either side of the rename. The old book may later reuse the same number and minute.
+        let pending = std.json.decode<zonu.events.Record>(std.sys.Fs.read_text("$dir/record")?)?
+        let .Some(saved) = zonu.store.parse(std.sys.Fs.read_text("$dir/zonu.json")?) else { assert false; return }
+        let after = pending.clone()
+        let _ = after.settle(saved)
+        assert after.copies.len() == 1 && after.copies[0].sure
+        let other = saved.clone()
+        other.todos[0].title = "Unrelated"
+        let _ = pending.settle(other)
+        assert pending.copies.is_empty()
+        let again = zonu.events.Told { kind: "now", from: TODAY, reminder_access: 2, entries: [entry("a", "Milk"), entry("b", "Bread")] }
+        // Changed in Reminders, or with its to-do gone even from the Trash, it stays away. A start changes nothing.
+        again.entries[0].stamp = "new"
+        for gone in [false, true] {
+            if gone { a.book.todos = [] }
+            provide { Pretend(dir, false) } { zonu.events.resume(mut record, a.book, h, zonu.events.DELETES) }
+            a.heard(again.clone(), record)
+            assert [e.id.clone() for e in a.feed.entries] == ["b"]
+        }
+        // Without the record, all that can happen is a second copy.
+        a.heard(again.clone(), zonu.events.Record {})
+        assert a.feed.entries.len() == 2
+        // An earlier version left something to delete. Only with deleting on is that tried again.
+        let next = zonu.events.take(a.book, [entry("c", "Eggs")], NOW, .En)
+        let left = zonu.events.Record { warned: true, taking: [x.clone() for x in next.taking] }
+        provide { Pretend(dir, true) } {
+            zonu.events.resume(mut left, next.book, h, zonu.events.DELETES)
+            assert !std.sys.Fs.exists("$dir/asked")? && !std.sys.Fs.exists("$dir/deleted")? && left.taking.len() == 1
+            zonu.events.resume(mut left, next.book, h, true)
+            assert std.sys.Fs.exists("$dir/deleted")?
+        }
+    }
+}
+
+test "a stale Inbox click after a library copy cannot copy the reminder twice" {
+    provide { std.sys.Host, std.os.Libc } {
+        let t = std.r#test.TempDir.with_prefix("zonu-stale")?
+        defer std.r#test.TempDir.close(move t)?
+        let dir = t.path()
+        let h = zonu.store.Home.enter(.Stable, dir)?
+        defer zonu.store.Home.leave(move h)
+        let a = offered(zonu.Book.new(), move [entry("a", "Milk")])
+        let all = zonu.events.Told { lists: [zonu.events.Source { id: "shop", title: "Shopping" }], entries: a.feed.entries.clone() }
+        let found = zonu.events.library(all, zonu.import.Here { lang: .En, now: a.now() })?
+        let from = a.book.next_id
+        zonu.app_tests.tell(mut a, .Exchange { act: .Take { found: [move found] } })
+        let record = zonu.events.Record {}
+        assert record.copied(a.book, from, all)
+        provide { Pretend(dir, false) } {
+            assert !zonu.events.take_over(mut record, mut a, h, ["s-a"], zonu.events.DELETES)
+        }
+        assert a.book.todos.len() == 1
+    }
+}
