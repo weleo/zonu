@@ -1,0 +1,99 @@
+/// The lines carried together, in their original order. The one under the pointer keeps its control even when an area
+/// under the same selection already carries it.
+namespace zonu
+
+pub struct SideCarry {
+    pub source: u64 = 0
+    pub roots: Vec<zonu.Line> = []
+    pub several: bool = false
+    pub areas: bool = false
+    ids: Set<u64> = Set.new<u64>()
+    /// The layout used to aim the drag. If another edit changed it, the same point could mean a different destination.
+    layout: Vec<zonu.Line> = []
+    visible: Vec<u64> = []
+    places: Vec<zonu.Place> = []
+    folded: Vec<u64> = []
+    pub mark: u64 = 0
+    pub below: bool = false
+}
+
+fn App.lift_lines(mut a: zonu.App, id: u64) {
+    let roots = a.side_targets(id)
+    if !a.side_pick.ids.contains(id) { a.side_pick = zonu.SidePick {} }
+    let layout = a.book.lines()
+    a.lift = zonu.SideCarry {
+        source: id, visible: [l.id for l in a.shown_lines(layout.clone())], layout: move layout
+        areas: roots.any({ l => l.is_folder }), several: a.several_lines(id), ids: zonu.set_of([l.id for l in roots]), roots: move roots
+        places: a.smart(), folded: [f.id for f in a.book.folders if !f.open]
+    }
+}
+
+fn App.unchanged_lines(a: zonu.App) -> bool {
+    let layout = a.book.lines()
+    !a.lift.roots.is_empty() && a.lift.places == a.smart() && a.lift.layout == layout &&
+        a.lift.visible == [l.id for l in a.shown_lines(move layout)] &&
+        a.lift.folded == [f.id for f in a.book.folders if !f.open || a.peek.opened.contains(f.id)]
+}
+
+/// Keep several lines where they are while aiming, with a mark in the gap. Gathering disjoint rows under the pointer
+/// would change the destination as soon as they were picked up.
+fn App.mark_slot(mut a: zonu.App, spot: zonu.Slot) {
+    if !(a.over is .Page) { return }
+    if spot.before != 0 && a.lift.visible.contains(spot.before) {
+        a.lift.mark = spot.before
+        a.lift.below = false
+        return
+    }
+    // A later project may occupy the saved slot. Mark the last visible neighbour above that slot.
+    let visible = zonu.set_of([l.id for l in a.seen_lines()])
+    let under = false
+    for l in a.lift.layout {
+        if l.id == spot.before { break }
+        if a.lift.ids.contains(l.id) || a.lift.ids.contains(l.folder) { continue }
+        if !under && spot.folder != 0 && l.id != spot.folder { continue }
+        if l.id == spot.folder { under = true }
+        if under && l.id != spot.folder && l.folder != spot.folder { break }
+        if visible.contains(l.id) { a.lift.mark = l.id; a.lift.below = true }
+    }
+}
+
+/// A built-in place has to take every line. Areas have no dates, and cannot be finished.
+fn App.side_land(a: zonu.App, place: zonu.Place) -> zonu.Land {
+    if place is .Trash || !a.lift.areas && project_goes(place) { .Place { place } } else { .Nowhere }
+}
+
+fn App.land_lines(mut a: zonu.App, lines: Vec<zonu.Line>, place: zonu.Place) -> Vec<zonu.Rest> {
+    if lines.len() == 1 && !lines[0].is_folder { return a.land_project(lines[0].id, place) }
+    if place is .Trash { return [.Report { report: a.delete_lines(lines) }] }
+    if lines.any({ l => l.is_folder || !a.book.takes(.Project { id: l.id }) }) { return [] }
+    let ids = [l.id for l in lines]
+    if place is .Logbook { return [.Report { report: a.ask_finish(ids, false) }] }
+    if place is .Today | .Upcoming | .Anytime | .Someday { return a.land_dates(.Projects { ids: move ids }, place) }
+    []
+}
+
+/// The spot has to be real and outside every line being carried. No missing neighbour can quietly mean "at the end".
+fn App.can_stand(a: zonu.App, c: zonu.Carry) -> bool {
+    if c.over != 0 {
+        if a.lift.areas || a.lift.ids.contains(c.over) { return false }
+        if a.book.folder_ix(c.over).is_some() { return true }
+        return a.book.list_ix(c.over) is .Some(i) && a.book.lists[i].folder == 0 && a.book.takes(.Project { id: c.over })
+    }
+    let slot = c.spot
+    if slot.folder != 0 && (a.lift.areas || a.book.folder_ix(slot.folder).is_none()) { return false }
+    if slot.before == 0 { return true }
+    if a.lift.ids.contains(slot.before) { return false }
+    if slot.folder == 0 { a.book.top().contains(slot.before) } else { a.book.inside(slot.folder).contains(slot.before) }
+}
+
+/// For a group, put every root before the same neighbour, in order. Children stay in their selected area.
+fn Book.stand_lines(mut b: zonu.Book, lines: [zonu.Line], c: zonu.Carry, lang: zonu.Lang) -> u64 {
+    if c.over != 0 && b.folder_ix(c.over).is_none() {
+        let made = b.pair(lang, c.over, lines[0].id)
+        for i in 1..lines.len { b.place(lines[i].id, zonu.Slot { folder: made }) }
+        return made
+    }
+    let spot = if c.over == 0 { c.spot } else { zonu.Slot { folder: c.over } }
+    for l in lines { b.place(l.id, spot) }
+    0
+}

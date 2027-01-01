@@ -1,0 +1,121 @@
+/// Rows are put in order by hand in both groups of a list, and no drag loses, doubles or reschedules one.
+namespace zonu.order_tests
+
+const TODAY: i64 = 16779
+
+fn tell(mut a: zonu.App, move msg: zonu.Msg) { zonu.app_tests.tell(mut a, move msg) }
+
+/// The project Work with a to-do for each letter. Capitals wait for later, some for a day and some for someday.
+fn start(words: str) -> zonu.App {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let work = b.add_list("Work")
+    b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "elsewhere" })
+    for w in words.split(" ") {
+        let n = b.todos.len()
+        b.add(zonu.Todo { id: 0, list: work, title: w.clone(), when: if std.text.lower(w) == w { .None } else if n % 2 == 0 { .Some(.Someday) } else { .Some(.Day { day: TODAY + 3 }) } })
+    }
+    zonu.App { book: move b, today: TODAY, minute: TODAY * 1440 + 581, place: .List { id: work }, show_later: true }
+}
+
+fn id(a: zonu.App, title: str) -> u64 { a.book.todos[a.book.todos.find_index({ t => t.title == title }) ?? 999].id }
+fn words(a: zonu.App, groups: [Vec<u64>]) -> str {
+    std.text.join([std.text.join([a.book.todos[a.book.todo_ix(x) ?? 999].title.clone() for x in g], " ") for g in groups], " | ")
+}
+fn shown(a: zonu.App) -> str { words(a, [s.ids.clone() for s in a.sections()]) }
+
+/// Drags `title` over so many rows, together with `with`. The preview has to show what the drop then does.
+fn carry(mut a: zonu.App, title: str, rows: i64, with: str = "") -> str {
+    a.picked = [id(a, w) for w in "$title $with".trim().split(" ")]
+    tell(mut a, .DragMove { drag: zonu.Drag { id: id(a, title), x: 500.0, y: 200.0, dy: 0.0, moved: rows } })
+    let preview = words(a, a.arranged(a.sections()))
+    tell(mut a, .DropOn { id: id(a, title), list: 0, moved: rows })
+    if preview == shown(a) { preview } else { "$preview, then ${shown(a)}" }
+}
+
+test "what waits for later is put in order as well, alone and with others" {
+    let a = start("a X b Y c Z")
+    assert shown(a) == "a b c | X Y Z"
+    let dates = [t.when for t in a.book.todos]
+    assert carry(mut a, "X", 1) == "a b c | Y X Z"
+    assert carry(mut a, "X", -1) == "a b c | X Y Z"
+    assert carry(mut a, "Z", -2) == "a b c | Z X Y"
+    // Each stays in its group, however far it is dragged.
+    assert carry(mut a, "Y", -9) == "a b c | Y Z X"
+    assert carry(mut a, "a", 9) == "b c a | Y Z X"
+    // Both groups at once, and back in one step.
+    let was = a.book.clone()
+    assert carry(mut a, "X", -1, "c") == "b a c | Y X Z"
+    tell(mut a, .Past { act: .Back })
+    assert a.book.todos == was.todos
+    assert [a.book.todos[a.book.todos.find_index({ t => t.title == w }) ?? 99].when for w in ["elsewhere", "a", "X", "b", "Y", "c", "Z"]] == dates
+}
+
+test "in Today as one list, rows stay before or in This Evening, and no list changes" {
+    let a = start("a b c e f")
+    for i in 1..a.book.todos.len() { a.book.todos[i].when = .Some(.Day { day: TODAY, evening: i > 3 }) }
+    a.book.prefs.group_today = false
+    a.go(.Today)
+    assert a.flat_today() && shown(a) == "a b c | e f"
+    let was = a.book.todos.clone()
+    assert carry(mut a, "a", 9) == "b c a | e f"
+    assert carry(mut a, "a", -9, "f") == "a b c | f e"
+    a.picked = [id(a, "c"), id(a, "e")]
+    tell(mut a, .Hand { act: .Edge { down: false } })
+    assert shown(a) == "c a b | e f" && a.book.todos == was
+    tell(mut a, .Past { act: .Back })
+    assert shown(a) == "a b c | f e" && a.book.todos == was
+}
+
+test "the keys move a waiting row, and stop at the end of its group" {
+    let a = start("a b X c Y")
+    tell(mut a, .RowNudge { id: id(a, "Y"), down: false })
+    assert shown(a) == "a b c | Y X"
+    tell(mut a, .RowNudge { id: id(a, "Y"), down: false })
+    tell(mut a, .RowNudge { id: id(a, "c"), down: true })
+    assert shown(a) == "a b c | Y X"
+}
+
+test "what waits for another day keeps its place among the days" {
+    // X and Z are for someday, W and Y for the same day before that.
+    let a = start("a X W Z Y")
+    assert shown(a) == "a | W Y X Z"
+    assert carry(mut a, "W", 9) == "a | Y W X Z"
+    assert carry(mut a, "Z", -9) == "a | Y W Z X"
+    a.picked = [id(a, "W"), id(a, "X")]
+    tell(mut a, .Hand { act: .Edge { down: false } })
+    assert shown(a) == "a | W Y X Z"
+}
+
+test "blocks that overlap or stand before a moving row change nothing" {
+    let a = start("a b c d")
+    let (x, y, z) = (id(a, "a"), id(a, "b"), id(a, "c"))
+    let was = a.book.clone()
+    let bad: Vec<Vec<(Vec<u64>, u64)>> = [[([x, y], 0), ([y], z)], [([x], y), ([y], 0)], [([x, x], 0), ([y], 0)]]
+    for blocks in bad { assert a.book.move_blocks(blocks).is_empty() && a.book == was }
+}
+
+test "whatever is dragged, every to-do is there once, with its date, and undo brings the order back" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let a = start("a B C d E F g H I J")
+    let place = a.place
+    for _ in 0..12 {
+        let was = a.book.clone()
+        let rows = a.visible()
+        let id = rows[t.pick(rows.len())]
+        a.picked = [id]
+        for _ in 0..t.pick(5) { let x = rows[t.pick(rows.len())]; if !a.is_picked(x) { a.picked.push(x) } }
+        let moved = t.pick(25).to_i64() - 12
+        tell(mut a, .DragMove { drag: zonu.Drag { id, x: 500.0, y: 200.0, dy: 0.0, moved } })
+        let preview = a.arranged(a.sections())
+        tell(mut a, .DropOn { id, list: 0, moved })
+        assert [s.ids.clone() for s in a.sections()] == preview && a.place == place
+        assert a.book.todos.len() == was.todos.len()
+        for x in was.todos { assert a.book.todo_ix(x.id) is .Some(i) && a.book.todos[i] == x }
+        if a.toast is .Some(s) && s.undo && a.book.todos != was.todos && t.pick(2) == 0 {
+            tell(mut a, .Past { act: .Back })
+            assert a.book.todos == was.todos
+        }
+        a.toast = .None
+    }
+}

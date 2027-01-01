@@ -96,8 +96,6 @@ pub struct Drag {
     pub left: f32 = 0.0
     pub top: f32 = 0.0
     pub wide: f32 = 0.0
-    /// The sidebar list under the pointer, or 0. Filled in by `main`, which knows where rows are.
-    pub over: u64 = 0
 }
 
 /// How long a toast stays. What it offers to take back can be taken back later, too.
@@ -243,6 +241,8 @@ pub struct App {
     pub note: zonu.note.Editor = zonu.note.Editor.new()
     /// The list or folder being moved in the sidebar.
     pub carry: Option<zonu.Carry> = .None
+    pub side_pick: zonu.SidePick = zonu.SidePick {}
+    pub lift: zonu.SideCarry = zonu.SideCarry {}
     /// What was copied last. See core/clipboard.blood.
     pub clip: Option<zonu.Clip> = .None
     /// A late clipboard reply must belong to the same editing session.
@@ -258,6 +258,10 @@ pub struct App {
     pub finish_later: Vec<zonu.Rung> = []
     /// The line or title that is a field right now. See core/naming.blood.
     pub name_at: Option<zonu.NameAt> = .None
+    /// What `drag` or `carry` is over. For `drag` it comes from `main`, which knows where rows are.
+    pub over: zonu.Land = .Page
+    /// A drop out of the Trash that is still waiting for an answer.
+    pub returning: Option<zonu.Binned> = .None
     pub note_focus: bool = false
     /// The add bar is being typed in.
     pub add_focus: bool = false
@@ -509,7 +513,7 @@ pub enum Msg {
     Naming { typed: zonu.Typed }
     ListDelete { id: u64 }
     DuplicateList { id: u64 }
-    ListNudge { id: u64, down: bool }
+    ListNudge { id: u64, down: bool, by: zonu.Nudge = .One }
     /// Opens the dialog that renames a folder.
     FolderOpen { id: u64 }
     FolderDelete { id: u64 }
@@ -529,7 +533,7 @@ pub enum Msg {
     Creep
 
     DragMove { drag: zonu.Drag }
-    DragOver { list: u64 }
+    DragOver { to: zonu.Land }
     Drop { drag: zonu.Drag }
     DropOn { id: u64, list: u64, moved: i64 }
     DragCancel
@@ -538,7 +542,7 @@ pub enum Msg {
     Window { open: bool }
     /// The Logbook, the Trash and canceling: core/logbook.blood.
     Log { act: zonu.LogAct }
-    /// What is dropped: core/hand.blood.
+    /// Dragging, dropping and moving: core/reach.blood.
     Hand { act: zonu.HandAct }
 }
 
@@ -546,7 +550,8 @@ pub fn add_field() -> ui.Id { ui.key("root").child("frame").child("main").child(
 pub fn finder_field() -> ui.Id { ui.key("root").child("travel").child("at").child("box").child("top").child("field") }
 pub fn search_field() -> ui.Id { ui.key("root").child("bar").child("tools").child("search").child("field") }
 /// Where the rows of the place on screen are drawn, and one of them. Each place is a page of its own.
-pub fn App.rows_id(a: zonu.App) -> ui.Id { ui.key("root").child("frame").child("main").child("page").child("place").index(a.place_key()).child("rows") }
+pub fn place_rows(key: u64) -> ui.Id { ui.key("root").child("frame").child("main").child("page").child("place").index(key).child("rows") }
+pub fn App.rows_id(a: zonu.App) -> ui.Id { zonu.place_rows(a.place_key()) }
 pub fn App.row_id(a: zonu.App, id: u64) -> ui.Id {
     a.rows_id().child(if a.in_trash() { "entry" } else { "todo" }).index(id)
 }
@@ -674,6 +679,9 @@ fn App.has_unsent_work(a: zonu.App) -> bool {
 }
 
 pub fn App.go(mut a: zonu.App, to: zonu.Place, move query: str = "") {
+    if a.drag.is_some() || a.dropped.is_some() { a.cancel_drag(true) }
+    if a.carry.is_some() { a.give_up() }
+    a.side_pick = zonu.SidePick {}
     a.end_naming()
     if a.place != to || !a.query.is_empty() || !a.filter.is_off() { zonu.travel.leave(mut a) }
     // Links and scripts also come here without a message. Even the same list loses lingering rows.
@@ -749,7 +757,7 @@ priv fn App.editing(mut a: zonu.App) -> Option<u64> {
 pub fn App.update(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Msg>) {
     let settled = msg is .Settle { .. } | .SettleAll { .. }
     // The day that began meanwhile is the clock's doing, and no part of what comes now.
-    if a.arrived != .Some(a.today) { a.arrivals(); a.saw_today(); a.entry_midnight() }
+    if a.arrived != .Some(a.today) { a.arrivals(); if a.peek.back.is_none() { a.saw_today() }; a.entry_midnight() }
     if !a.in_turn { a.begin_repeats() }
     if !a.in_turn && a.ends_name(msg) {
         if a.popup is .Tags { a.popup = .None }
@@ -803,7 +811,9 @@ priv fn App.respond(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.
     let asked = (a.popup, a.question.clone())
     a.handle(move msg, mut cmds)
     a.follow_asks(asked.0, asked.1, mut cmds)
-    a.saw_today()
+    a.finish_move_here()
+    if !(a.popup is .Ask | .Dates { .. } | .DateAsk) { a.returning = .None }
+    if a.peek.back.is_none() { a.saw_today() }
     if a.dirty { a.note_departed() }
     if a.popup is .None && !(before is .None | .Mover) { a.after_sheet(before, cancelled, mut cmds) }
     a.leave_master()
@@ -877,11 +887,13 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .Focus { id } => cmds.focus(id)
         .Cycle { back } => a.cycle = .Some(back)
         .Escape => {
-            if a.card_layout.add is .Some(h) && !h.gone {
+            if a.drag.is_some() || a.dropped.is_some() {
+                a.cancel_drag(true)
+            } else if a.card_layout.add is .Some(h) && !h.gone {
                 a.card_layout.add = .Some(zonu.adding.Held { gone: true, ..h })
             } else if a.step_drag.is_some() {
                 a.cancel_steps(mut cmds)
-            } else if a.carry is .Some(_) {
+            } else if a.carry is .Some(c) && !c.gone {
                 a.give_up()
             } else if a.popup is .When { page: .Repeats } {
                 a.popup = .When { page: .Due }
@@ -889,6 +901,8 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
                 a.close_plan(false, mut cmds)
             } else if !(a.popup is .None) {
                 a.popup = .None
+            } else if a.side_pick.anchor != 0 {
+                a.side_pick = zonu.SidePick {}
             } else if a.open != 0 {
                 zonu.card_view.escape(mut a, mut cmds)
             } else if a.note.large {
@@ -1232,9 +1246,9 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             a.report(a.trash_project(id), mut cmds)
         }
         .DuplicateList { id } => zonu.share.duplicate(mut a, id, mut cmds)
-        .ListNudge { id, down } => {
+        .ListNudge { id, down, by } => {
             a.popup = .None
-            if a.nudge(id, down) {
+            if a.nudge(id, down, by) {
                 a.hear(.Placed)
                 a.dirty = true
             }
@@ -1255,17 +1269,17 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
                 a.say(a.lang.said_removed_folder(label), .Undo, mut cmds)
             }
         }
-        .FolderPeek { seq } => a.peek_in(seq, mut cmds)
+        .FolderPeek { seq } => a.peek_in(seq)
         .Project { act } => a.project(move act, mut cmds)
         .Heading { act } => a.heading_step(move act, mut cmds)
 
-        .Carry { to } => a.carry_to(to, mut cmds)
+        .Carry { to } => a.carry_to(to)
         .CarryFrom { origin } => {
             if a.carry is .Some(c) { a.carry = .Some(zonu.Carry { origin, ..c }) }
-            a.aim_again(mut cmds)
+            a.aim_again()
         }
         .CarryDrop { to } => {
-            a.carry_to(to, mut cmds)
+            a.carry_to(to)
             a.put_down(mut cmds)
         }
         .CarryCancel => {
@@ -1274,29 +1288,16 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         }
         .Creep => {}
 
-        .DragMove { drag } => {
-            let over = match a.drag {
-                .Some(d) => d.over
-                .None => 0
-            }
-            a.drag = .Some(zonu.Drag { over, ..drag })
-        }
-        .DragOver { list } => {
-            if a.drag is .Some(d) { a.drag = .Some(zonu.Drag { over: list, ..d }) }
-            a.hold_over(list, mut cmds)
-        }
+        .DragMove { drag } => a.drag_to(drag)
+        .DragOver { to } => a.hold_over(a.point_at(to))
         .Drop { drag } => {
+            if a.peek.gone { a.peek.gone = false; return }
+            if a.drag.is_none() { a.drag_to(drag) }
             a.drag = .None
             a.dropped = .Some(drag)
         }
-        .DropOn { id, list, moved } => {
-            a.end_peek(0)
-            a.drop(id, list, moved, mut cmds)
-        }
-        .DragCancel => {
-            a.drag = .None
-            a.end_peek(0)
-        }
+        .DropOn { id, list, moved } => a.drop(id, list, moved, mut cmds)
+        .DragCancel => a.cancel_drag()
 
         .Bar { act } => a.bar_act(move act, mut cmds)
         .Window { open } => {
@@ -1304,6 +1305,6 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             a.want_front = open
         }
         .Log { act } => a.report(a.log_act(act), mut cmds)
-        .Hand { act } => a.report(a.hand_act(act), mut cmds)
+        .Hand { act } => a.follow(a.hand_act(move act), mut cmds)
     }
 }

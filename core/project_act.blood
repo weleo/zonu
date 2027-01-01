@@ -45,8 +45,9 @@ pub enum Question {
     /// `open` is how many to-dos are still open in the projects.
     Finish { ids: Vec<u64>, cancel: bool, open: u64 }
     DeleteArea { id: u64, count: zonu.AreaCount }
+    DeleteLines { plan: zonu.DeleteLines }
     /// This many to-dos would lose their start or reminder in the Inbox.
-    ToInbox { ids: Vec<u64>, clears: u64 }
+    ToInbox { ids: Vec<u64>, clears: u64, gap: Option<zonu.Gap> = .None }
 }
 
 /// The list of places to move something to, while it is open.
@@ -223,7 +224,8 @@ priv fn App.did_with_projects(mut a: zonu.App, ring: zonu.Ring, move said: str) 
     zonu.Report { said: move said, offer: .Undo }
 }
 
-priv fn App.ask_finish(mut a: zonu.App, ids: Vec<u64>, cancel: bool) -> zonu.Report {
+fn App.ask_finish(mut a: zonu.App, ids: Vec<u64>, cancel: bool) -> zonu.Report {
+    if a.moves_as(ids) != .Some(true) { return a.refuse(.Gone) }
     if a.place is .List { id } && ids.contains(id) && a.has_draft() { return zonu.Report { said: a.lang.finish_draft() } }
     match try a.book.before_finish(ids) {
         .Ok(open) => {
@@ -249,13 +251,17 @@ priv fn App.answer(mut a: zonu.App, cancel: bool) -> zonu.Report {
 priv fn App.apply_answer(mut a: zonu.App, move q: zonu.Question, cancel: bool) -> zonu.Report {
     match move q {
         .Finish { ids, cancel: canceled, open } => {
+            if a.returning is .Some(x) && ids == [x.id] { return a.finish_from_trash(x.id, open, cancel) }
             let n = [l.id for l in a.book.lists if l.is_project() && l.done_at.is_none() && ids.contains(l.id)].len()
+            if n != ids.len() { return a.refuse(.Gone) }
+            if a.place is .List { id } && ids.contains(id) && a.has_draft() { return zonu.Report { said: a.lang.finish_draft() } }
             match try a.book.finish_projects(ids, finished(canceled, a.minute), finished(cancel, a.minute), open) {
                 .Ok(now) if now != open => { a.question = .Some(.Finish { ids: move ids, cancel: canceled, open: now }); zonu.Report {} }
                 .Ok(_) => a.did_with_projects(if canceled { .Placed } else { .Done }, a.lang.said_projects(n, canceled))
                 .Err(why) => a.refuse(why)
             }
         }
+        .DeleteLines { plan } => a.delete_lines(plan.lines, .Some(plan.clone()))
         .DeleteArea { id, count } => {
             if a.has_draft() { return zonu.Report { said: a.lang.finish_draft() } }
             let name = if a.book.folder_ix(id) is .Some(i) { a.book.folders[i].name.clone() } else { "" }
@@ -270,12 +276,20 @@ priv fn App.apply_answer(mut a: zonu.App, move q: zonu.Question, cancel: bool) -
                 .Err(why) => a.refuse(why)
             }
         }
-        .ToInbox { ids, clears } => {
+        .ToInbox { ids, clears, gap } => {
+            if gap is .Some(at) && !a.book.still_fits(ids, at) { return a.refuse(.Gone) }
             let now = a.book.undecides(ids)
             if now != 0 && now != clears {
-                a.question = .Some(.ToInbox { ids: move ids, clears: now })
+                a.question = .Some(.ToInbox { ids: move ids, clears: now, gap: move gap })
                 return zonu.Report {}
             }
+            if a.returning is .Some(x) && ids == [x.id] {
+                if a.waiting_in_trash(x.id).is_none() { return a.refuse(.Gone) }
+                let back = a.put_back(x.id, .Some(INBOX), true)
+                if gap is .Some(at) { a.book.fill_gap(x.id, .List { id: INBOX }, at) }
+                return back
+            }
+            if gap is .Some(at) { return a.into_gap(ids, INBOX, at) }
             a.move_todos_to(ids, .Inbox, a.lang.inbox())
         }
     }
@@ -292,6 +306,7 @@ priv fn App.move_to(mut a: zonu.App, at: u64) -> zonu.Report {
         return a.heading_act(.Move { ids: m.ids.clone(), list: id })
     }
     if m.projects {
+        if a.moves_as(m.ids) != .Some(true) { return a.refuse(.Gone) }
         let .Area { id } = goal.to else { return zonu.Report {} }
         let n = a.book.move_projects(m.ids, id)
         return if n > 0 { a.did_with_projects(.Placed, a.lang.said_projects_moved(n, goal.name)) } else { zonu.Report {} }
@@ -302,7 +317,7 @@ priv fn App.move_to(mut a: zonu.App, at: u64) -> zonu.Report {
     zonu.Report {}
 }
 
-priv fn App.move_todos_to(mut a: zonu.App, ids: Vec<u64>, to: zonu.Target, name: str) -> zonu.Report {
+fn App.move_todos_to(mut a: zonu.App, ids: Vec<u64>, to: zonu.Target, name: str) -> zonu.Report {
     let n = a.book.move_todos(ids, to, a.minute, a.lang)
     if n > 0 { a.did_with_projects(.Placed, a.lang.said_moved_to(n, name)) } else { zonu.Report {} }
 }
@@ -310,7 +325,7 @@ priv fn App.move_todos_to(mut a: zonu.App, ids: Vec<u64>, to: zonu.Target, name:
 /// Whether a question would go unseen, behind Quick Add, or take away what is being done.
 fn App.cannot_ask(a: zonu.App) -> bool {
     a.has_draft() || a.is_typing() || a.name_at.is_some() || a.note.large || a.question.is_some() || !(a.popup is .None) ||
-        a.drag.is_some() || a.carry.is_some() || a.step_drag.is_some() ||
+        a.drag.is_some() || a.dropped.is_some() || a.peek.gone || a.carry.is_some() || a.step_drag.is_some() ||
         a.bar.up.is_some() || a.want_bar
 }
 

@@ -1,20 +1,14 @@
 /// Zonu: a to-do list for the Mac.
 namespace zonu
 
-/// The list or folder of the sidebar at this point of the window, or 0.
-fn list_at(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, book: zonu.Book, x: f32, y: f32) -> u64 {
-    let found: u64 = 0
-    let .Some(slot) = r.find_slot(.Main) else { return 0 }
+/// The sidebar place or page gap under the pointer, if any.
+fn land_at(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, a: zonu.App, x: f32, y: f32) -> zonu.Land {
+    let found: zonu.Land = .Nowhere
+    let .Some(slot) = r.find_slot(.Main) else { return found }
     if r.take_slot(slot) is .Some(w) {
-        // Lines that are scrolled away still have a place, above or below what can be seen.
         if w.session.scene.rect_of(zonu.sidebar.rows()) is .Some(view) && holds(view, x, y) {
-            for l in book.lists {
-                if w.session.scene.rect_of(zonu.sidebar.list_row(l.id)) is .Some(box) && holds(box, x, y) { found = l.id }
-            }
-            for f in book.folders {
-                if w.session.scene.rect_of(zonu.sidebar.folder_row(f.id)) is .Some(box) && holds(box, x, y) { found = f.id }
-            }
-        }
+            if zonu.spots.place_at(w.session.scene, x, y) is .Some(place) { found = .Place { place } }
+        } else { found = zonu.spots.on_page(w.session.scene, a, x, y) }
         r.restore_slot(slot, move w)
     }
     found
@@ -216,6 +210,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         let board = zonu.board.Desk {}
         defer zonu.board.Board.stop()
         let drops: Vec<zonu.drops.Waiting> = []
+        let carrier = zonu.drag.Outside {}
         let asked: Option<zonu.link.Held> = .None
         let r = ui.app.Runner.open<zonu.host.Win, zonu.Msg>()
         // Quitting waits for the last save, below.
@@ -240,6 +235,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         let synced = minute
         let retry = zonu.store.SaveRetry {}
         let crept: u64 = 0
+        let aimed: zonu.Land = .Page
         let stand = zonu.frame.Desk.new(a, intact)
         let menus = false
         // The command whose new keys the Mac is listening for.
@@ -299,7 +295,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 sh.every("tick", std.time.seconds(10), .Tick)
                 if stand.next() is .Some(at) { sh.at("window", at, .Tick) }
                 if retry.at is .Some(at) { sh.at("save", at, .Tick) }
-                if a.carry is .Some(_) || a.drag is .Some(_) || a.card_layout.add is .Some(_) { sh.every("creep", std.time.millis(16), .Creep) }
+                if a.carry is .Some(c) && !c.gone || a.drag is .Some(_) || a.card_layout.add is .Some(_) { sh.every("creep", std.time.millis(16), .Creep) }
             },
             { win, first, mut a, mut w, mut v =>
                 match win {
@@ -349,6 +345,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 a.today = day
                 a.minute = now
                 a.clocks = zonu.host.clocks()
+                carrier.release(mut msg)
                 if !(msg is .Tick) { a.win.hush() }
                 // A search shortcut without Command comes through the window itself. Don't defer it past typing.
                 if msg is .MenuKey { item } && (item is .Find || item is .Navigate) && a.window && a.bar.up is .None {
@@ -361,7 +358,8 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
             // The first turn hangs the pictures. Apply an alternate only after the next frame.
             if painted is .Some(_) { zonu.dock.apply(mut dock, a.book.prefs.icon(a.channel)) }
             if r.find_slot(.Main) is .Some(slot) && r.take_slot(slot) is .Some(w) {
-                let again = zonu.rows.follow(mut a, mut w.session.scene)
+                let back = carrier.turn(mut w.session.scene, mut a, w.sh.ui_scale())
+                let again = zonu.rows.follow(mut a, mut w.session.scene) || back
                 let focus = w.session.scene.focused()
                 a.keys.in_field = !focus.is_none() && w.session.scene.slab.v.fields.any({ f => f.id == focus })
                 if a.open != 0 && zonu.detail.follow(mut a, mut w.session.scene) { again = true }
@@ -630,17 +628,21 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 }
             }
             crept = r.now_ns()
+            if a.drag is .None { aimed = .Page }
             if a.drag is .Some(d) {
-                let under = list_at(mut r, a.book, d.x, d.y)
-                let over = if a.drag_goes_to(d.id, under) { under } else { 0 }
-                if over != d.over { r.send(mut a, .Main, .DragOver { list: over }, { mut a, move msg, mut c => a.update(move msg, mut c) }) }
+                let to = land_at(mut r, a, d.x, d.y)
+                // Only then is it asked whether that takes them, which goes through all to-dos.
+                if to != aimed { aimed = to; r.send(mut a, .Main, .DragOver { to }, { mut a, move msg, mut c => a.update(move msg, mut c) }) }
+            }
+            if held.is_some() && a.peek.due(crept) {
+                let seq = a.peek.seq
+                r.send(mut a, .Main, .FolderPeek { seq }, { mut a, move msg, mut c => a.update(move msg, mut c) })
             }
             let dropped = std.mem.replace(mut a.dropped, .None)
             if dropped is .Some(d) {
-                let list = list_at(mut r, a.book, d.x, d.y)
-                // Over a place that takes no heading nothing happens.
-                let refused = list != 0 && !a.drag_goes_to(d.id, list)
-                r.send(mut a, .Main, .DropOn { id: d.id, list: if refused { 0 } else { list }, moved: if refused { 0 } else { d.moved } }, { mut a, move msg, mut c => a.update(move msg, mut c) })
+                let to = land_at(mut r, a, d.x, d.y)
+                let msg: zonu.Msg = if to is .Page { .DropOn { id: d.id, list: 0, moved: d.moved } } else { .Hand { act: .Let { id: d.id, to } } }
+                r.send(mut a, .Main, move msg, { mut a, move msg, mut c => a.update(move msg, mut c) })
             }
             if zonu.adding.landed(mut a) is .Some(msg) { r.send(mut a, .Main, move msg, { mut a, move msg, mut c => a.update(move msg, mut c) }) }
             if a.reveal != ui.NO_KEY {

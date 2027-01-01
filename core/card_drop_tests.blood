@@ -1,0 +1,168 @@
+/// Outside data must only add to the card it landed on.
+namespace zonu.card_drop_tests
+
+fn message(a: zonu.App, into: zonu.dropped.Part, move things: Vec<zonu.dropped.Thing>) -> zonu.Msg {
+    .Hand { act: .Append { todo: a.open, session: a.paste_session, into, things: move things, cut: false } }
+}
+
+fn add(mut a: zonu.App, into: zonu.dropped.Part, move things: Vec<zonu.dropped.Thing>) {
+    let msg = message(a, into, move things)
+    zonu.app_tests.tell(mut a, move msg)
+}
+
+test "the whole drop appends once after the selection and undoes as one edit, also in the large note" {
+    for large in [false, true] {
+        let a = zonu.panel_tests.fresh()
+        zonu.app_tests.tell(mut a, .Note { act: .Type { text: "Keep 👋\n" } })
+        if large { zonu.app_tests.tell(mut a, .Note { act: .Large { on: true } }) }
+        zonu.app_tests.tell(mut a, .Note { act: .All })
+        let old = a.book.clone()
+        let span = a.note.span()
+        add(mut a, .Note, [
+            .Text { text: "  Tomorrow\r\n\r\nPaint  " }
+            .Link { url: "https://example.org/paint", title: "Colour [chart]" }
+            .Link { url: "message://%3Cid@host%3E", title: "Order" }
+            .Text { text: "https://example.org/" }
+        ])
+        let after = "Keep 👋\n  Tomorrow\n\nPaint  \n[Colour \\[chart\\]](https://example.org/paint)\n[Order](message://%3Cid@host%3E)\n[example.org](https://example.org/)"
+        assert a.book.todos.len() == 1 && a.book.todos[0].note == after && a.note.doc.text == after
+        assert a.book.todos[0].due.is_none() && a.note.doc.links.len() == 3 && a.note.large == large
+        zonu.app_tests.tell(mut a, .Note { act: .Undo })
+        assert a.book == old && a.note.span() == span
+        zonu.app_tests.tell(mut a, .Note { act: .Redo })
+        assert a.book.todos[0].note == after
+    }
+}
+
+test "a delayed drop keeps later edits and text still being composed at its own caret" {
+    let a = zonu.panel_tests.fresh()
+    let pending = message(a, .Note, [.Text { text: "Drop" }])
+    zonu.app_tests.tell(mut a, .Note { act: .Type { text: "Keep" } })
+    zonu.app_tests.tell(mut a, .Note { act: .Compose { text: "é", caret: 2 } })
+    zonu.app_tests.tell(mut a, move pending)
+    assert a.note.mark == "é" && a.note.caret == 4 && a.book.todos[0].note == "Keep\nDrop"
+    zonu.app_tests.tell(mut a, .Note { act: .Type { text: "é" } })
+    assert a.book.todos[0].note == "Keepé\nDrop"
+    zonu.app_tests.tell(mut a, .Note { act: .Undo })
+    zonu.app_tests.tell(mut a, .Note { act: .Undo })
+    assert a.book.todos[0].note == "Keep"
+}
+
+test "a checklist drop appends without rewriting a selected row or borrowing its number" {
+    let a = zonu.panel_tests.checklist()
+    let old = a.book.todos[0].steps.clone()
+    let first = a.book.next_id
+    add(mut a, .Steps, [
+        .Text { text: "1. [X] first\r\n  \n•\n- [ ] tomorrow\u{2028}third" }
+        .Link { url: "message://%3Cx@y%3E", title: "Plan" }
+        .Link { url: "https://example.org/", title: "" }
+        .File { path: "/tmp/Sketch" }, .File { path: "/tmp/Sketch" }
+    ])
+    let t = a.book.todos[0]
+    assert t.steps.slice(0, old.len()) == old && t.note.is_empty() && a.checklist.editing == .Some(10)
+    assert [s.title.clone() for s in t.steps[old.len()..]] == ["first", "tomorrow", "third", "Plan (message://%3Cx@y%3E)", "https://example.org/"]
+    assert t.steps[4].done && !t.steps[5].done && t.steps[4].id == first
+    assert t.files.len() == 1 && t.files[0].path == "/tmp/Sketch" && t.files[0].id == first + 5
+    assert a.book.next_id == first + 6 && a.dirty
+}
+
+test "a parked card and a step already being typed keep their numbers" {
+    let a = zonu.app_tests.fresh()
+    zonu.app_tests.tell(mut a, .Card { act: .Insert { at: .Page } })
+    let todo = a.open
+    assert todo != 0 && a.book.todos.is_empty()
+    zonu.app_tests.tell(mut a, .Card { act: .Begin { what: .Steps } })
+    let .Some(blank) = a.blank else { assert false; return }
+    let id = blank.step.id
+    zonu.app_tests.tell(mut a, .StepFocus { id })
+    add(mut a, .Steps, [.Text { text: "A\nB" }])
+    assert a.book.todos.len() == 1 && a.book.todos[0].id == todo && a.book.todos[0].steps.len() == 2
+    assert a.blank.is_some() && a.book.todos[0].steps.all({ s => s.id != todo && s.id != id })
+    zonu.app_tests.tell(mut a, .StepText { id, text: "Mine" })
+    assert [s.title.clone() for s in a.book.todos[0].steps] == ["Mine", "A", "B"]
+    add(mut a, .Note, [.Text { text: "Keep" }, .File { path: "/tmp/Plan" }])
+    assert a.book.todos[0].note == "Keep" && a.book.todos[0].files.len() == 1 && a.book.todos.len() == 1
+}
+
+test "late card drops never create a to-do or write through a reused editor" {
+    let a = zonu.panel_tests.fresh()
+    let id = a.open
+    let other = a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Other" })
+    let msg = message(a, .Note, [.Text { text: "Late" }, .File { path: "/tmp/Plan" }])
+    let old = a.book.clone()
+    for next in [other, id] {
+        zonu.app_tests.tell(mut a, .Open { id: next })
+        zonu.app_tests.tell(mut a, msg.clone())
+        assert a.book == old
+    }
+    let late = message(a, .Steps, [.Text { text: "Late" }])
+    zonu.app_tests.tell(mut a, .Delete { id })
+    let gone = a.book.clone()
+    zonu.app_tests.tell(mut a, move late)
+    assert a.book == gone
+}
+
+test "a rejected link adds no note or step and plain text cannot smuggle in a command or file" {
+    let a = zonu.panel_tests.fresh()
+    let old = a.book.clone()
+    for into in [zonu.dropped.Part.Note, .Steps] {
+        for url in [
+            "file:///tmp/plan", "javascript:alert(1)", "things:///show?id=x", "zonu:///add?auth-token=secret", "https://a.b/%"
+            "https://a.b/?next=ZoNu%3A%2F%2F%2Fadd%3Fauth-token%3Dsecret", "https://u:p@a.b/", "https://good%40evil.test/"
+            "https://a.b/\u{202e}bad", "https://a.b/%0d", "https://a.b/\n", "message:", "message://%E2%80%AE"
+        ] { add(mut a, into, [.Link { url: url.clone(), title: "Read" }]) }
+        add(mut a, into, [.Link { url: "https://example.org/", title: "zo\u{200b}nu:///add?auth-token=secret" }])
+        add(mut a, into, [.Text { text: "ZOnU-nightly:///add?auth-token=secret" }])
+        add(mut a, into, [.Text { text: "z\u{200b}onu:///add?auth-token=secret" }])
+        assert a.book == old && !a.dirty
+    }
+    add(mut a, .Note, [.Text { text: "[Open](file:///tmp/plan)\nthings:///show?id=x\nht\u{202e}tps://example.org\nhttps://u:p@a.b/" }])
+    assert a.note.doc.links.is_empty() && !a.book.todos[0].note.contains("file://")
+    add(mut a, .Note, [.Link { url: "https://example.org/", title: "Title ](https://evil.test) [this" }])
+    assert a.note.doc.links.len() == 1 && a.note.doc.link_at(a.note.doc.text.len()) == .Some("https://example.org/")
+}
+
+test "item, byte and line limits are shared and an overlong grapheme is never split" {
+    let a = zonu.panel_tests.fresh()
+    let long = std.text.repeat("a", zonu.share.LONGEST_LINE - 1)
+    add(mut a, .Note, [
+        .Text { text: "$long🎂more" }
+        .Link { url: "https://a.b", title: "Two" }
+        .Text { text: std.text.repeat("word\n", 99) }
+        .File { path: "/tmp/Last" }
+    ])
+    let kept = std.text.repeat("\nword", 98)
+    assert a.book.todos[0].note == "$long\n[Two](https://a.b)$kept"
+    assert a.book.todos[0].files.len() == 1 && a.toast is .Some(t) && t.text == a.lang.drop_short()
+    let one: zonu.dropped.Thing = .Text { text: "A" }
+    add(mut a, .Steps, Vec.filled(101, one))
+    assert a.book.todos[0].steps.len() == 100
+    let old = a.book.clone()
+    add(mut a, .Note, [.Text { text: std.text.repeat("A", zonu.dropped.MOST_BYTES) }])
+    assert a.book == old
+}
+
+test "an impossible allocation changes none of a mixed drop" {
+    let a = zonu.panel_tests.fresh()
+    a.book.next_id = std.u64.MAX - 3
+    let old = a.book.clone()
+    add(mut a, .Steps, [.Text { text: "One\ntwo" }, .File { path: "/tmp/Plan" }])
+    assert a.book == old && !a.dirty
+}
+
+test "closing the card keeps each drop separate from typing and from other drops" {
+    let a = zonu.panel_tests.fresh()
+    zonu.app_tests.tell(mut a, .Note { act: .Type { text: "Before" } })
+    add(mut a, .Note, [.Text { text: "First" }])
+    add(mut a, .Note, [.Text { text: "Second" }])
+    zonu.app_tests.tell(mut a, .Close)
+    assert a.book.todos[0].note == "Before\nFirst\nSecond"
+    for text in ["Before\nFirst", "Before"] {
+        zonu.app_tests.tell(mut a, .Past { act: .Back })
+        assert a.book.todos[0].note == text
+    }
+    for text in ["Before\nFirst", "Before\nFirst\nSecond"] {
+        zonu.app_tests.tell(mut a, .Past { act: .On })
+        assert a.book.todos[0].note == text
+    }
+}

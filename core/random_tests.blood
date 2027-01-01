@@ -449,6 +449,7 @@ pub fn edits(a: zonu.App, mut l: Luck) -> Vec<Edit> {
     let things: Vec<zonu.dropped.Thing> = [.Text { text: "$word\n${l.word()}" }, .Link { url: "https://example.com/b", title: word.clone() }, .File { path: "/tmp/$word.pdf" }]
     let spots: Vec<zonu.dropped.At> = [.Page, .Place { place: .List { id: zonu.INBOX } }, .Place { place: .Someday }]
     for at in spots { out.push(Edit { first: [.Go { to: .List { id: list } }], msg: .Hand { act: .Bring { things: things.clone(), at, cut: false } } }) }
+    out.append_move(hands(b, list, mut l))
     if !b.todos.is_empty() {
         let id = b.todos[l.to(b.todos.len())].id
         let t = b.todos[b.todo_ix(id) ?? 0].clone()
@@ -541,7 +542,7 @@ pub fn edits(a: zonu.App, mut l: Luck) -> Vec<Edit> {
         out.push(Edit { first: [project(.Rename { id, page: l.to(2) == 0 })], name: word.clone(), msg: project(.Name { go: true }) })
         // Its note, on the large paper.
         out.push(Edit { first: [.Go { to: .List { id } }, project(.Write)], msg: .Note { act: .Type { text: word.clone() } } })
-        let all: Vec<zonu.Msg> = [.ListDelete { id }, .DuplicateList { id }, .ListNudge { id, down: l.to(2) == 0 }]
+        let all: Vec<zonu.Msg> = [.ListDelete { id }, .DuplicateList { id }, .ListNudge { id, down: l.to(2) == 0 }, .ListNudge { id, down: false, by: .Edge }]
         for m in all { out.push(Edit { first: [.Go { to: .List { id } }], msg: m.clone() }) }
         let from = zonu.Carry { id, x: 20.0, y: 0.0, left: 0.0, top: 0.0, wide: 200.0, origin: 0.0 }
         out.push(Edit { first: [.Carry { to: from }], msg: .CarryDrop { to: zonu.Carry { y: 150.0 + l.to(500).to_f32(), ..from } } })
@@ -552,6 +553,59 @@ pub fn edits(a: zonu.App, mut l: Luck) -> Vec<Edit> {
         let id = b.folders[l.to(b.folders.len())].id
         out.push(Edit { first: [project(.Rename { id, page: l.to(2) == 0 })], name: word.clone(), msg: project(.Name { go: false }) })
         out.push(Edit { first: [], msg: .FolderDelete { id } })
+    }
+    out
+}
+
+/// Letting go over the sidebar, Move Here, and to the top or bottom.
+fn hands(b: zonu.Book, list: u64, mut l: Luck) -> Vec<Edit> {
+    let out: Vec<Edit> = []
+    let goals: Vec<zonu.Place> = [.List { id: zonu.INBOX }, .List { id: list }, .Today, .Upcoming, .Anytime, .Someday, .Logbook, .Trash, .Starred]
+    for f in b.folders { goals.push(.Area { id: f.id }) }
+    let from: Vec<(zonu.Place, u64)> = []
+    for t in b.todos { if l.to(4) == 0 { from.push((.List { id: t.list }, t.id)) } }
+    for p in b.lists { if b.named_list(p.id) { from.push((.Anytime, p.id)) } }
+    for x in b.trashed() { from.push((.Trash, x.id)) }
+    for (at, id) in from {
+        for _ in 0..3u64 { out.push(Edit { first: [.Go { to: at }], msg: .Hand { act: .Let { id, to: .Place { place: goals[l.to(goals.len())] } } } }) }
+    }
+    // Lines of the sidebar. One of each kind is enough: more would empty the book of a long run.
+    let side = app(b)
+    let projects = [p for p in side.side_rows() if !p.is_folder]
+    projects.truncate(2)
+    if !projects.is_empty() {
+        let first = [zonu.Msg.Hand { act: .PickLine { id: p.id, how: .Toggle } } for p in projects]
+        out.push(Edit { first: move first, msg: .Hand { act: .DeleteLines { lines: move projects } } })
+    }
+    for f in b.folders {
+        // With an area it asks first. One with something that repeats in it stays.
+        let lines: Vec<zonu.Line> = [zonu.Line { id: f.id, is_folder: true }]
+        if (try side.before_lines(lines)) is .Ok(_) { out.push(Edit { first: [.Hand { act: .DeleteLines { lines: move lines } }], msg: .Project { act: .Yes { cancel: false } } }); break }
+    }
+    for t in b.todos {
+        if l.to(4) != 0 { continue }
+        let there: Vec<zonu.Msg> = [.Go { to: .List { id: t.list } }, .Pick { id: t.id, how: .One }]
+        for down in [false, true] { out.push(Edit { first: there.clone(), msg: .Hand { act: .Edge { down } } }) }
+        // Words and files of another app, let go over the open to-do. Files alone are their own kind of step.
+        for into in [zonu.dropped.Part.Note, .Steps] {
+            for file in [false, true] {
+                let open: Vec<zonu.Msg> = [.Go { to: .List { id: t.list } }, .Open { id: t.id }]
+                let card = app(b)
+                for m in open { zonu.app_tests.tell(mut card, m.clone()) }
+                if card.open != t.id { continue }
+                let things: Vec<zonu.dropped.Thing> = [if file { .File { path: "/tmp/a.pdf" } } else { .Text { text: "one\ntwo" } }]
+                out.push(Edit { first: move open, msg: .Hand { act: .Append { todo: t.id, session: card.paste_session, into, things: move things, cut: false } } })
+            }
+        }
+        there.push(.Copy)
+        let other = app(b)
+        for m in there { zonu.app_tests.tell(mut other, m.clone()) }
+        let .Some(c) = other.clip else { continue }
+        for to in [zonu.Place.List { id: list }, .Today, .Someday] {
+            let first = there.clone()
+            first.push(.Go { to })
+            out.push(Edit { first: move first, msg: .Hand { act: .Here { text: c.text.clone() } } })
+        }
     }
     out
 }
@@ -617,6 +671,7 @@ pub fn looks(a: zonu.App, mut l: Luck) -> Vec<zonu.Msg> {
         .FocusAdd, .Blur, .AddFocus { on: true }, .AddFocus { on: false }, .Draft { text: "$word tomorrow" }, .Draft { text: "" }, .DraftStar, .PlanCancel, .Cycle { back: true }, .Escape
         .PickAll, .PickNone, .ClickBeside, .Still, .Walk { down: true }, .Extend { down: true }, .Close, .ShowDone, .DetailScroll { down: true }, .Month { by: 1 }, .ClockTidy
         .Panel { to: .None }, .Repeat { act: .Ask }, .Repeat { act: .New }, .Repeat { act: .Edit { edit: .N { n: 3 } } }, .ToastGone { seq: a.seq }, .Window { open: true }, .Creep, .CarryCancel, .DragCancel, .NewList, project(.Rename { id: list, page: true }), project(.NameDrop), project(.Write), .Copy, .CopyJson, .Tab { to: .General }
+        .Hand { act: .Leap { down: true, extend: false } }, .Hand { act: .Leap { down: false, extend: true } }, .Hand { act: .MoveHere }
         picker(.Call { kind: .When }), picker(.Call { kind: .Deadline }), picker(.Open { kind: .When, what: .Draft }), picker(.Day { day: TODAY + 3 })
         .Title { act: .Focus { on: true } }, .Title { act: .Finish }, .Title { act: .Place { anchor: 0, caret: 0, late: false } }, .Title { act: .Focus { on: false } }
         .Note { act: .Focus { on: true } }, .Note { act: .All }, .Note { act: .Go { to: 0, late: false, extend: false, column: .None } }, .Note { act: .Copy }, .Note { act: .Leave }

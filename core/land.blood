@@ -1,0 +1,216 @@
+/// What happens when to-dos, a project or an entry of the Trash are let go over something in the sidebar. Everything is
+/// done by the same functions as from the menu, so a drop can't do anything that a command couldn't.
+namespace zonu
+
+/// Where something that is dragged is.
+@derive(Copy, Eq, Show)
+pub enum Land {
+    /// Over the page, where rows find their place by themselves.
+    Page
+    /// Over something that doesn't take it. Let go there, everything stays as it was.
+    Nowhere
+    Place { place: zonu.Place }
+    /// On a page opened during this drag. A row names a gap in a list with an order by hand.
+    Inside { place: zonu.Place, row: u64 = 0, below: bool = false }
+}
+
+/// What the sidebar calls a list or an area.
+pub fn Book.line_place(b: zonu.Book, id: u64) -> zonu.Place { if b.folder_ix(id).is_some() { .Area { id } } else { .List { id } } }
+
+/// `to`, or `.Nowhere` if that doesn't take what is dragged by `id`.
+pub fn App.land_for(a: zonu.App, id: u64, to: zonu.Land) -> zonu.Land {
+    let place = match to {
+        .Place { place } => place
+        .Inside { place, row, .. } => {
+            if a.peek.back.is_none() || a.place != place || !a.query.is_empty() { return .Nowhere }
+            if row != 0 && !a.book.row_in(row, place) { return .Nowhere }
+            place
+        }
+        _ => return to
+    }
+    if a.may_land(id, place) { to } else { .Nowhere }
+}
+
+/// Whether what is dragged lands in `place`, so that this shows.
+pub fn App.lights(a: zonu.App, place: zonu.Place) -> bool {
+    let to = zonu.Land.Place { place }
+    a.over == to && (a.drag.is_some() || a.carry is .Some(c) && !c.gone)
+}
+
+priv fn App.may_land(a: zonu.App, id: u64, to: zonu.Place) -> bool {
+    if a.from_trash() { return a.book.trashed_at(id) is .Some(x) && a.takes_back(x, to) }
+    if a.book.folder_ix(id).is_some() { return false }
+    if !a.carries_headings(id).is_empty() { return to is .List { id: list } && a.drag_goes_to(id, list) }
+    if a.book.todo_ix(id).is_none() { return a.book.takes(.Project { id }) && project_goes(to) }
+    let ids = a.along(id)
+    // A finished project beside to-dos in the Logbook only goes to the Trash with them.
+    // Look through the lists once, even if every row on a long page is picked.
+    if ids.len() > 1 {
+        let these = zonu.set_of(ids)
+        if a.book.lists.any({ l => these.contains(l.id) }) { return to is .Trash }
+    }
+    match to {
+        .List { id: list } => list == INBOX || a.book.takes(.Project { id: list })
+        .Area { id: area } => a.book.takes(.Area { id: area })
+        .Trash | .Starred => true
+        // Dates mean nothing for what is finished, and it never opens again by being dropped.
+        .Today | .Upcoming | .Anytime | .Someday | .Logbook => a.will_complete(a.along(id))
+        .Tomorrow | .Deadlines | .Repeating | .AllProjects | .LaterProjects | .LoggedProjects => false
+    }
+}
+
+fn project_goes(to: zonu.Place) -> bool { to is .Today | .Upcoming | .Anytime | .Someday | .Logbook | .Trash }
+
+priv fn App.takes_back(a: zonu.App, x: zonu.Trashed, to: zonu.Place) -> bool {
+    match to {
+        .List { id } => !x.is_list && (id == INBOX || a.book.takes(.Project { id }))
+        .Area { id } => a.book.takes(.Area { id })
+        .Starred => !x.is_list
+        .Today | .Upcoming | .Anytime | .Someday | .Logbook => true
+        .Trash | .Tomorrow | .Deadlines | .Repeating | .AllProjects | .LaterProjects | .LoggedProjects => false
+    }
+}
+
+/// Lets go of `id` and everything picked with it. The place is asked again, because a sync may have finished or deleted it
+/// since it was lit.
+pub fn App.let_go(mut a: zonu.App, id: u64, to: zonu.Land) -> Vec<zonu.Rest> {
+    a.drag = .None
+    let hit = if a.still_holding(id) { a.land_for(id, to) } else { zonu.Land.Nowhere }
+    let place = match hit {
+        .Inside { place, .. } | .Place { place } => place
+        _ => { a.end_peek(0); return [] }
+    }
+    let trash = a.from_trash()
+    let ids = a.along(id)
+    let gap: Option<zonu.Gap> = if hit is .Inside { place: .List { .. }, row, below } {
+        .Some(zonu.Gap { beside: a.book.beside(row), below, trash, from: a.peek.hand.from.clone() })
+    } else { .None }
+    let own = a.carries_headings(id)
+    a.end_peek(0, true)
+    if trash { return a.land_trashed(id, place, gap) }
+    if !own.is_empty() { return if place is .List { id: list } { [.Heading { act: .Move { ids: move own, list } }] } else { [] } }
+    if a.book.todo_ix(id).is_none() { return a.land_project(id, place) }
+    a.land_todos(ids, place, gap)
+}
+
+/// The start that a place stands for, or none.
+priv fn start_of(place: zonu.Place, today: i64) -> Option<zonu.DateChange> {
+    let when: zonu.When = match place {
+        .Today => .Day { day: today }
+        .Anytime => .Anytime
+        .Someday => .Someday
+        _ => return .None
+    }
+    .Some(.Start { to: .Some(when) })
+}
+
+/// Gives these dates, which may ask first.
+fn App.land_dates(mut a: zonu.App, what: zonu.DateFor, place: zonu.Place) -> Vec<zonu.Rest> {
+    let said = if start_of(place, a.today) is .Some(change) { a.redate(what, change) } else { a.date_act(.Open { kind: .When, what: what.clone() }) }
+    [.Say { text: move said, offer: if a.dirty { .Undo } else { .None } }]
+}
+
+fn App.land_todos(mut a: zonu.App, ids: Vec<u64>, place: zonu.Place, gap: Option<zonu.Gap> = .None) -> Vec<zonu.Rest> {
+    match place {
+        .List { id: list } => {
+            let clears = if list == INBOX { a.book.undecides(ids) } else { 0 }
+            if clears > 0 { a.question = .Some(.ToInbox { ids: ids.clone(), clears, gap: gap.clone() }); return [] }
+            if gap is .Some(at) { return [.Report { report: a.into_gap(ids, list, at) }] }
+            [.Act { ids: ids.clone(), what: .Move { list } }]
+        }
+        .Area { id } => {
+            let name = a.lang.place_name(a.book, place)
+            [.Report { report: a.move_todos_to(ids, .Area { id }, name) }]
+        }
+        .Trash => [.Act { ids: ids.clone(), what: .Delete }]
+        // Only ever on: these commands turn it off again if all have it.
+        .Logbook => if a.will_complete(ids) { [.Act { ids: ids.clone(), what: .Done }] } else { [] }
+        .Starred => if a.will_star(ids) { [.Act { ids: ids.clone(), what: .Star }] } else { [] }
+        .Today | .Upcoming | .Anytime | .Someday => a.land_dates(.Todos { ids: ids.clone() }, place)
+        .Tomorrow | .Deadlines | .Repeating | .AllProjects | .LaterProjects | .LoggedProjects => []
+    }
+}
+
+/// The dates of what is in it stay as they are.
+fn App.land_project(mut a: zonu.App, id: u64, place: zonu.Place) -> Vec<zonu.Rest> {
+    match place {
+        .Trash => [.Report { report: a.trash_project(id) }]
+        .Logbook => [.Report { report: a.ask_finish([id], false) }]
+        .Today | .Upcoming | .Anytime | .Someday => a.land_dates(.Project { id }, place)
+        .List { .. } | .Area { .. } | .Starred | .Tomorrow | .Deadlines | .Repeating | .AllProjects | .LaterProjects | .LoggedProjects => []
+    }
+}
+
+/// Puts an entry of the Trash back in the place itself, or first where it was and then does what the place stands for.
+priv fn App.land_trashed(mut a: zonu.App, id: u64, place: zonu.Place, gap: Option<zonu.Gap>) -> Vec<zonu.Rest> {
+    let .Some(x) = a.book.trashed_at(id) else { return [] }
+    let to: Option<u64> = match place {
+        .List { id: list } => .Some(list)
+        .Area { id: area } if x.is_list => .Some(area)
+        _ => .None
+    }
+    // Ask while it is still in the Trash. Cancel changes nothing, and one Undo takes back the whole drop.
+    let open = if x.is_list { a.book.trash.lists[x.ix].it.list.done_at.is_none() } else { !a.book.trash.todos[x.ix].todo.is_done() }
+    if open && place is .Today | .Upcoming | .Anytime | .Someday {
+        a.returning = a.book.deletion(x)
+        return a.land_dates(if x.is_list { .Project { id } } else { .Todos { ids: [id] } }, place)
+    }
+    if open && x.is_list && place is .Logbook {
+        a.returning = a.book.deletion(x)
+        return [.Report { report: a.finish_from_trash(id, 0, false) }]
+    }
+    if to == .Some(INBOX) && !x.is_list && a.book.trash.todos[x.ix].todo.is_decided() {
+        a.returning = a.book.deletion(x)
+        a.question = .Some(.ToInbox { ids: [id], clears: 1, gap: gap.clone() })
+        return []
+    }
+    let out: Vec<zonu.Rest> = [.Report { report: a.put_back(id, to) }]
+    if gap is .Some(at) { a.book.fill_gap(id, place, at) }
+    if a.book.trashed_at(id).is_some() || to.is_some() { return move out }
+    if !x.is_list && (open || place is .Starred | .Area { .. }) { out.append_move(a.land_todos([id], place)) }
+    move out
+}
+
+/// What has just come back from the Trash stands where it was let go, if it is there at all.
+fn Book.fill_gap(mut b: zonu.Book, id: u64, place: zonu.Place, at: zonu.Gap) {
+    if !b.row_in(id, place) { return }
+    let (under, before) = b.destination([id], at)
+    b.stand_under([id], under, before)
+}
+
+priv fn Todo.is_decided(t: zonu.Todo) -> bool { t.when.is_some() || t.remind.is_some() }
+
+/// A second deletion of the same thing isn't the one that was dragged.
+priv fn Book.deletion(b: zonu.Book, x: zonu.Trashed) -> Option<zonu.Binned> {
+    .Some(zonu.Binned { id: x.id, at: x.at, deletion: if x.is_list { b.trash.lists[x.ix].deletion } else { b.trash.todos[x.ix].deletion } })
+}
+
+fn App.waiting_in_trash(a: zonu.App, id: u64) -> Option<zonu.Trashed> {
+    let x = a.book.trashed_at(id)?
+    if a.book.deletion(x) == a.returning { .Some(x) } else { .None }
+}
+
+fn DateFor.is_entry(what: zonu.DateFor, id: u64) -> bool {
+    match what { .Project { id: list } => list == id, .Projects { ids } => ids == [id], .Todos { ids } => ids == [id], .Draft => false }
+}
+
+/// Restoring and finishing must both succeed. The number of open children may have changed while the question was up.
+fn App.finish_from_trash(mut a: zonu.App, id: u64, open: u64, cancel: bool) -> zonu.Report {
+    if a.waiting_in_trash(id).is_none() { return a.refuse(.Gone) }
+    let b = a.book.clone()
+    if !(b.put_back_from_trash(id, a.minute, a.lang) is .In { .. }) { return a.put_back(id, .None) }
+    let inside: zonu.State = if cancel { .Canceled { at: a.minute } } else { .Done { at: a.minute } }
+    match try b.finish_projects([id], .Done { at: a.minute }, inside, open) {
+        .Err(why) => a.refuse(why)
+        .Ok(now) if now != open => {
+            a.question = .Some(.Finish { ids: [id], open: now, cancel: false })
+            zonu.Report {}
+        }
+        .Ok(_) => {
+            a.book = move b
+            a.dirty = true
+            a.hear(.Done)
+            zonu.Report { said: a.lang.said_projects(1, false), offer: .Undo }
+        }
+    }
+}

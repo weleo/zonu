@@ -8,8 +8,6 @@ pub const ROOM: f32 = 7.0
 pub const GROUP_GAP: f32 = zonu.look.NEAR
 /// The upper and lower part of a line that mean "between", with "onto" in the middle.
 const EDGE: f32 = 0.3
-/// This far beside the sidebar a carried line goes back to where it came from.
-const AWAY: f32 = 60.0
 
 /// A list or a folder in the sidebar.
 @derive(Copy, Eq, Show)
@@ -52,12 +50,16 @@ pub struct Carry {
     pub gone: bool = false
 }
 
-/// Folders that were opened by holding something over them. They close again afterwards.
+/// What opened by holding something over it. See core/peek.blood.
 pub struct Peek {
-    /// What is under the pointer now, counted so that an old wait can't open a folder.
-    pub over: u64 = 0
+    pub waiting: Option<zonu.Place> = .None
+    opens_at: Option<u64> = .None
     pub seq: u64 = 0
     pub opened: Vec<u64> = []
+    pub back: Option<zonu.ReturnPage> = .None
+    pub hand: zonu.InHand = zonu.InHand {}
+    /// Escape returned to the first page while the button was still down.
+    pub gone: bool = false
 }
 
 // ---- The order of things ----
@@ -158,13 +160,16 @@ pub fn Book.pair(mut b: zonu.Book, l: zonu.Lang, onto: u64, id: u64) -> u64 {
     folder
 }
 
-/// Swaps a list or folder with its neighbour at the same level.
-pub fn Book.nudge_list(mut b: zonu.Book, id: u64, down: bool) -> bool {
+@derive(Copy, Eq, Show)
+pub enum Nudge { One, Edge }
+
+/// Moves a list or folder within its level.
+pub fn Book.nudge_list(mut b: zonu.Book, id: u64, down: bool, by: zonu.Nudge = .One) -> bool {
     let folder = if b.list_ix(id) is .Some(i) { b.lists[i].folder } else { 0 }
     let peers = if folder == 0 { b.top() } else { b.inside(folder) }
     let .Some(at) = peers.find_index({ x => x == id }) else { return false }
     if down && at + 1 == peers.len() || !down && at == 0 { return false }
-    let before = if down { after(peers, peers[at + 1]) } else { peers[at - 1] }
+    let before = if by is .Edge { if down { 0 } else { peers[0] } } else if down { after(peers, peers[at + 1]) } else { peers[at - 1] }
     b.place(id, zonu.Slot { folder, before })
     true
 }
@@ -202,7 +207,7 @@ pub fn App.lines(a: zonu.App) -> Vec<zonu.Line> { a.shown_lines(a.all_lines()) }
 priv fn App.all_lines(a: zonu.App) -> Vec<zonu.Line> {
     let out = a.book.lines()
     let .Some(c) = a.carry else { return out }
-    if c.gone { return out }
+    if c.gone || a.lift.several { return out }
     // What is in a carried folder travels along unseen.
     out.retain { l => l.id != c.id && l.folder != c.id }
     let at = out.len()
@@ -241,10 +246,24 @@ pub fn gap_above(places: Vec<zonu.Place>, i: u64) -> bool { places[i].group() !=
 
 /// How far below the sidebar's first line the lists begin: under the Inbox, the smart lists and the gaps between them.
 pub fn App.head(a: zonu.App) -> f32 {
-    let places = a.smart()
+    // A carry uses one layout throughout. Recount the built-ins on release, not on every pointer event.
+    let places = if a.lift.source == 0 { a.smart() } else { a.lift.places.clone() }
     let y = (1 + places.len()).to_f32() * LINE_H
     for i in 0..places.len() { if zonu.gap_above(places, i) { y += GROUP_GAP } }
     y
+}
+
+/// Which of the places above the lists is `y` below the sidebar's first line. The Inbox stands on that one.
+priv fn App.place_at(a: zonu.App, y: f32) -> Option<zonu.Place> {
+    if y >= 0.0 && y < LINE_H { return .Some(.List { id: INBOX }) }
+    let places = if a.lift.source == 0 { a.smart() } else { a.lift.places.clone() }
+    let top = LINE_H
+    for i in 0..places.len() {
+        if zonu.gap_above(places, i) { top += GROUP_GAP }
+        if y >= top && y < top + LINE_H { return .Some(places[i]) }
+        top += LINE_H
+    }
+    .None
 }
 
 /// How far below the first of `lines` each of them starts, and last where all of them end.
@@ -265,18 +284,18 @@ pub fn tops(lines: Vec<zonu.Line>) -> Vec<f32> {
 /// What `c` is over, and where it would land. Its own empty place changes nothing, so the lines
 /// come to rest instead of trading places under a pointer that stands still.
 fn aim(a: zonu.App, c: zonu.Carry) -> (zonu.Slot, u64) {
-    if c.x > c.wide + AWAY || c.x < -AWAY { return (a.book.spot_of(c.id), 0) }
     let lines = a.seen_lines()
-    let top = [x for x in a.book.top() if x != c.id]
+    let top = [x for x in a.book.top() if !a.lift.ids.contains(x)]
     let ys = tops(lines)
     let y = c.y - c.origin - a.head()
-    if y < 0.0 { return (zonu.Slot { before: if top.is_empty() { 0 } else { top[0] } }, 0) }
     if y >= ys[lines.len()] { return (zonu.Slot {}, 0) }
     let k: u64 = 0
     while y >= ys[k + 1] { k += 1 }
     let l = lines[k]
     if l.held { return (c.spot, 0) }
-    if a.book.folder_ix(c.id) is .Some(_) {
+    // The group still occupies its old rows. Releasing over itself cancels.
+    if a.lift.ids.contains(l.id) || a.lift.ids.contains(l.folder) { return (c.spot, c.id) }
+    if a.lift.areas {
         // A folder goes past an open one in one step, at its middle.
         let whole = if l.folder != 0 { l.folder } else { l.id }
         let first = lines.find_index({ x => x.id == whole }) ?? k
@@ -287,56 +306,100 @@ fn aim(a: zonu.App, c: zonu.Carry) -> (zonu.Slot, u64) {
     // Above 1 in the room under a folder's last list, which still belongs to the folder.
     let part = (y - ys[k]) / LINE_H
     if l.folder != 0 {
-        let peers = [x for x in a.book.inside(l.folder) if x != c.id]
+        let peers = [x for x in a.book.inside(l.folder) if !a.lift.ids.contains(x)]
         return (zonu.Slot { folder: l.folder, before: if part < 0.5 { l.id } else { after(peers, l.id) } }, 0)
     }
     if part < EDGE { return (zonu.Slot { before: l.id }, 0) }
     if l.is_folder && is_open(a.book, l.id) {
-        let peers = [x for x in a.book.inside(l.id) if x != c.id]
+        let peers = [x for x in a.book.inside(l.id) if !a.lift.ids.contains(x)]
         return (zonu.Slot { folder: l.id, before: if peers.is_empty() { 0 } else { peers[0] } }, 0)
     }
     if part > 1.0 - EDGE { return (zonu.Slot { before: after(top, l.id) }, 0) }
     (c.spot, l.id)
 }
 
-/// Picks a line up, or moves the one in hand.
-pub fn App.carry_to(mut a: zonu.App, to: zonu.Carry, mut cmds: ui.Cmds<zonu.Msg>) {
-    let c = match a.carry {
-        .Some(c) => zonu.Carry { spot: c.spot, origin: c.origin, gone: c.gone, ..to }
-        .None => {
-            let lines = a.seen_lines()
-            let at = lines.find_index({ l => l.id == to.id }) ?? 0
-            zonu.Carry { spot: a.book.spot_of(to.id), origin: to.origin - tops(lines)[at] - a.head(), ..to }
-        }
+/// The place that would take `c` where the pointer is now.
+priv fn App.onto(a: zonu.App, c: zonu.Carry) -> zonu.Land {
+    if c.x < 0.0 || c.x >= c.wide || c.y < 0.0 { return .Nowhere }
+    let y = c.y - c.origin
+    if a.place_at(y) is .Some(place) { return a.side_land(place) }
+    if y < a.head() { return .Nowhere }
+    if a.place is .LaterProjects || a.book.lists.any({ l => l.is_project() && l.is_later(a.today) }) {
+        let ys = tops(a.seen_lines())
+        if y >= a.head() + ys[ys.len() - 1] { return .Nowhere }
     }
-    a.carry = .Some(c)
-    a.aim_again(mut cmds)
+    .Page
+}
+
+priv fn App.carry_origin(a: zonu.App, to: zonu.Carry) -> f32 {
+    if a.carry is .Some(c) { return c.origin }
+    let lines = a.seen_lines()
+    let at = lines.find_index({ l => l.id == to.id }) ?? 0
+    to.origin - tops(lines)[at] - a.head()
+}
+
+/// The release may be the first message, or the pointer may have crossed another row since the last one.
+fn App.carried_to(a: zonu.App, to: zonu.Carry) -> zonu.Carry {
+    match a.carry {
+        .Some(c) => zonu.Carry { spot: c.spot, origin: c.origin, gone: c.gone, ..to }
+        .None => zonu.Carry { spot: a.book.spot_of(to.id), origin: a.carry_origin(to), ..to }
+    }
+}
+
+/// Where the lines in hand would land, before the history starts the step.
+fn App.carry_land(a: zonu.App, to: zonu.Carry) -> zonu.Land {
+    let c = a.carried_to(to)
+    if c.gone || a.carry is .Some(was) && was.id != to.id { .Nowhere } else { a.onto(c) }
+}
+
+/// The release can be over a different line from the last move.
+fn App.carry_step(a: zonu.App, to: zonu.Carry) -> zonu.What {
+    match a.carry_land(to) {
+        .Place { place: .Trash } => .DeleteList
+        .Place { place: .Logbook } => .FinishProject
+        .Place { place: .Today | .Upcoming | .Anytime | .Someday } => .When
+        _ => .Arrange
+    }
+}
+
+/// Picks a line up, or moves the one in hand.
+pub fn App.carry_to(mut a: zonu.App, to: zonu.Carry) {
+    if a.carry is .Some(c) && (c.gone || c.id != to.id) { return a.give_up() }
+    if a.carry.is_none() || a.lift.source == 0 { a.lift_lines(to.id) }
+    a.carry = .Some(a.carried_to(to))
+    a.aim_again()
 }
 
 /// Looks anew at what is under the pointer, after the lines or the pointer moved.
-pub fn App.aim_again(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
+pub fn App.aim_again(mut a: zonu.App) {
     let .Some(c) = a.carry else { return }
     if c.gone { return }
-    let (spot, over) = aim(a, c)
+    a.over = a.onto(c)
+    // Over a place that takes it, its own stays free, because it doesn't move among the lists.
+    let (spot, over) = if a.over is .Page { aim(a, c) } else { (a.book.spot_of(c.id), 0u64) }
+    if over == c.id {
+        a.over = .Nowhere
+        over = 0
+    }
     a.carry = .Some(zonu.Carry { spot, over, ..c })
-    a.hold_over(over, mut cmds)
+    a.lift.mark = 0
+    if over == 0 && a.lift.several { a.mark_slot(spot) }
+    a.hold_over(if over != 0 && a.book.folder_ix(over).is_some() { .Some(.Area { id: over }) } else { .None })
 }
 
 /// Lets go of the line in hand, where it is.
 pub fn App.put_down(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
-    let was = a.carry
-    a.carry = .None
-    let .Some(c) = was else { return }
-    if c.gone { return }
-    if c.over != 0 && a.book.list_ix(c.over) is .Some(_) {
-        let id = a.book.pair(a.lang, c.over, c.id)
-        cmds.send(.Project { act: .Rename { id, page: false } })
-    } else if c.over != 0 {
-        a.book.place(c.id, zonu.Slot { folder: c.over })
-    } else {
-        a.book.place(c.id, c.spot)
+    let .Some(c) = std.mem.take(mut a.carry) else { return }
+    let valid = !c.gone && a.unchanged_lines() && (a.over is .Place { .. } || a.over is .Page && a.can_stand(c))
+    let lift = std.mem.replace(mut a.lift, zonu.SideCarry {})
+    if !valid { return a.end_peek(0) }
+    if a.over is .Place { place } {
+        a.end_peek(0)
+        return a.follow(a.land_lines(lift.roots, place), mut cmds)
     }
-    a.end_peek(a.book.spot_of(c.id).folder)
+    let made = a.book.stand_lines(lift.roots, c, a.lang)
+    if made != 0 { cmds.send(.Project { act: .Rename { id: made, page: false } }) }
+    a.end_peek(a.book.spot_of(lift.roots[0].id).folder)
     a.hear(.Placed)
     a.dirty = true
 }
@@ -344,33 +407,47 @@ pub fn App.put_down(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
 /// Puts the line in hand back where it came from. The button may still be down.
 pub fn App.give_up(mut a: zonu.App) {
     if a.carry is .Some(c) { a.carry = .Some(zonu.Carry { gone: true, ..c }) }
+    a.lift = zonu.SideCarry {}
     a.end_peek(0)
 }
 
-/// Something is held over `id`. A closed folder opens after a moment.
-pub fn App.hold_over(mut a: zonu.App, id: u64, mut cmds: ui.Cmds<zonu.Msg>) {
-    if a.peek.over == id { return }
-    a.peek.over = id
+/// Every change of target retires the previous wait, even when the pointer goes back to the same line.
+fn App.hold_over(mut a: zonu.App, to: Option<zonu.Place>) {
+    if a.peek.waiting == to { return }
+    a.peek.waiting = to
+    a.peek.opens_at = .None
     a.peek.seq += 1
-    if a.book.folder_ix(id) is .Some(i) && !a.book.folders[i].open {
-        cmds.after(std.time.millis(500), .FolderPeek { seq: a.peek.seq })
-    }
 }
 
-pub fn App.peek_in(mut a: zonu.App, seq: u64, mut cmds: ui.Cmds<zonu.Msg>) {
+/// The drag already asks for a turn every 16 ms. No delayed message should wake the app after release.
+fn Peek.due(mut p: zonu.Peek, now: u64) -> bool {
+    if p.waiting.is_none() { return false }
+    if p.opens_at is .Some(at) { return now >= at }
+    p.opens_at = .Some(now + 500_000_000)
+    false
+}
+
+pub fn App.peek_in(mut a: zonu.App, seq: u64) {
     if a.peek.seq != seq { return }
-    let .Some(i) = a.book.folder_ix(a.peek.over) else { return }
-    if a.book.folders[i].open { return }
-    a.book.folders[i].open = true
-    a.peek.opened.push(a.peek.over)
-    a.aim_again(mut cmds)
+    let .Some(to) = std.mem.take(mut a.peek.waiting) else { return }
+    a.peek.opens_at = .None
+    if a.drag.is_none() && a.carry.is_none() { return }
+    if to is .Area { id } && a.book.folder_ix(id) is .Some(i) && !a.book.folders[i].open {
+        a.book.folders[i].open = true
+        a.peek.opened.push(id)
+        a.aim_again()
+    }
+    if a.drag.is_some() { a.peek_at(to) }
 }
 
-/// Closes the folders that were only opened to look inside, but not `keep`.
-pub fn App.end_peek(mut a: zonu.App, keep: u64) {
+/// Closes the folders that were only opened to look inside, but not `keep`. A missed drop goes back.
+pub fn App.end_peek(mut a: zonu.App, keep: u64, landed: bool = false) {
     for id in move std.mem.take(mut a.peek.opened) {
         if id != keep && a.book.folder_ix(id) is .Some(i) { a.book.folders[i].open = false }
     }
-    a.peek.over = 0
+    a.leave_peek(landed)
+    a.peek.waiting = .None
+    a.peek.opens_at = .None
+    a.peek.hand = zonu.InHand {}
     a.peek.seq += 1
 }

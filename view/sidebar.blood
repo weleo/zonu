@@ -23,6 +23,7 @@ const PILL_H: f32 = 18.0
 pub fn list_row(id: u64) -> ui.Id { rows().child("list").index(id) }
 pub fn folder_row(id: u64) -> ui.Id { rows().child("folder").index(id) }
 pub fn smart_row(place: zonu.Place) -> ui.Id { rows().child(smart_key(place)).index(0) }
+
 /// The same in every language.
 fn smart_key(place: zonu.Place) -> str { "smart ${zonu.Lang.En.place(place)}" }
 /// What scrolls.
@@ -124,6 +125,7 @@ struct Look {
     /// The empty place of a carried line, and whether it would land there.
     held: bool = false
     mark: bool = false
+    gap: Option<bool> = .None
     /// Another folder or the smart lists end above it.
     edge: bool = false
     /// Stands in a folder.
@@ -173,6 +175,12 @@ priv fn line(mut v: ui.View<zonu.Msg>, colors: zonu.look.Colors, key: str, id: u
             inset(mut v, "glow", v.style(ui.Style { bg: .Some(colors.target()), radius: zonu.look.CONTROL_R, transition: .Snap }))
         }
         body(mut v)
+        if k.gap is .Some(below) {
+            let st = v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap, pad: ui.Insets.xy(LEFT, 0.0) })
+            v.col("gap", ui.Box { h: .Fill, justify: if below { .End } else { .Start }, style: st }) { mut v =>
+                v.rect("line", ui.Box { h: zonu.look.fixed(zonu.look.TIGHT), style: v.style(ui.Style { bg: .Some(colors.brand()) }) })
+            }
+        }
     }
 }
 
@@ -234,10 +242,11 @@ priv fn numbers(mut v: ui.View<zonu.Msg>, l: zonu.Lang, colors: zonu.look.Colors
 }
 
 priv fn smart(a: zonu.App, mut v: ui.View<zonu.Msg>, place: zonu.Place, n: (u64, u64)) {
-    let on = a.place == place && a.query.is_empty()
+    let target = a.lights(place)
+    let on = a.line_chosen(place) && !target
     let counts = if place is .Today | .Starred | .Trash | .LaterProjects { n } else { (0u64, 0u64) }
     let (name, color) = zonu.symbols.smart_look(a.lang, a.colors, place)
-    line(mut v, a.colors, smart_key(place), 0, Look { on }) { mut v =>
+    line(mut v, a.colors, smart_key(place), 0, Look { on, target }) { mut v =>
         let room = RIGHT + count_room(mut v, a.lang, counts)
         words(mut v, a.colors, name, on, false, false, a.side_open() - room, { mut v => zonu.symbols.smart(mut v, a.colors, place, a.today, if on { zonu.look.white(1.0) } else { color }) }, { mut v =>
             numbers(mut v, a.lang, a.colors, on, a.colors.count(), counts)
@@ -266,9 +275,9 @@ priv fn list(a: zonu.App, mut v: ui.View<zonu.Msg>, l: zonu.Line, all: zonu.Coun
     let .Some(i) = all.index.lookup(id) else { return }
     let target = is_over(a, id)
     // The mark for "drop it here", and the empty place of a carried line, win over the purple.
-    let on = a.place == .List { id } && a.query.is_empty() && !target && !l.held
+    let on = a.line_chosen(.List { id }) && !target && !l.held
     let k = Look {
-        on, target, held: l.held, mark: marks(a), edge, inside: l.folder != 0, nest: if l.folder != 0 { 1.0 } else { 0.0 }, part, still
+        on, target, held: l.held, mark: marks(a), gap: gap(a, id), edge, inside: l.folder != 0, nest: if l.folder != 0 { 1.0 } else { 0.0 }, part, still
     }
     let list = a.book.lists[i]
     let inbox = id == zonu.INBOX
@@ -299,7 +308,8 @@ fn project_inside(a: zonu.App, mut v: ui.View<zonu.Msg>, l: zonu.List, p: zonu.P
     let due = if l.due is .Some(d) { zonu.dates.friendly(a.lang, d, a.today) } else { "" }
     let late = l.due is .Some(d) && d <= a.today
     let wide = if due.is_empty() { 0.0 } else { std.f32.ceil(v.measure_text(due, zonu.look.SMALL)) }
-    let end = if on { PENCIL_W + SIDE + END } else { RIGHT }
+    let edit = on && !a.several_lines(id)
+    let end = if edit { PENCIL_W + SIDE + END } else { RIGHT }
     let pill = on && late
     let gap = if pill { zonu.look.TIGHT } else { zonu.look.NEAR }
     if on && l.due is .Some(day) {
@@ -325,7 +335,7 @@ fn project_inside(a: zonu.App, mut v: ui.View<zonu.Msg>, l: zonu.List, p: zonu.P
             let style = v.style(ui.Style { bg: if pill { .Some(zonu.look.white(0.92)) } else { .None }, radius: PILL_H / 2.0 })
             v.row("due", ui.Box { style, w: zonu.look.fixed(wide), h: zonu.look.fixed(PILL_H), align: .Center, justify: .Center }) { mut v => v.text("t", due, v.style(ui.Style { font: zonu.look.SMALL, color: .Some(ink) })) }
         }
-        if !on { v.spacer("end", zonu.look.fixed(RIGHT), zonu.look.fixed(1.0)); return }
+        if !edit { v.spacer("end", zonu.look.fixed(RIGHT), zonu.look.fixed(1.0)); return }
         let st = v.style(ui.Style { bg: .Some(zonu.look.clear()), hover_bg: .Some(zonu.look.white(0.2)), pressed_bg: .Some(zonu.look.white(0.3)), radius: zonu.look.ROUND_SMALL })
         v.row("edit", ui.Box { w: zonu.look.fixed(PENCIL_W), h: zonu.look.fixed(22.0), align: .Center, justify: .Center, style: st }) { mut v =>
             zonu.symbols.pencil(mut v, white)
@@ -358,16 +368,17 @@ priv fn folder(a: zonu.App, mut v: ui.View<zonu.Msg>, l: zonu.Line, edge: bool, 
     let .Some(i) = a.book.folder_ix(id) else { return }
     let name = a.book.folders[i].name.clone()
     let target = is_over(a, id)
-    let on = a.place == .Area { id } && a.query.is_empty() && !target && !l.held
+    let on = a.line_chosen(.Area { id }) && !target && !l.held
     // Asked for even while it is carried, so that hovering keeps drawing.
     let near = v.hover_within(folder_row(id)) && a.carry is .None && a.drag is .None || a.popup is .Folder { id: x, .. } && x == id
-    line(mut v, a.colors, "folder", id, Look { on, target, held: l.held, mark: marks(a), edge, nest: way, still }) { mut v =>
+    line(mut v, a.colors, "folder", id, Look { on, target, held: l.held, mark: marks(a), gap: gap(a, id), edge, nest: way, still }) { mut v =>
         folder_inside(a, mut v, name, id, way, near, on)
     }
     v.on_click(.Go { to: .Area { id } })
     if a.ax {
         v.describe_label(a.lang.ax_folder(name))
-        if a.book.folders[i].open { v.describe(ui.EXPANDED, "") }
+        let flags = if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
+        v.describe(if a.book.folders[i].open { flags | ui.EXPANDED } else { flags }, "")
     }
     carried_by(a, mut v, id, .Go { to: .Area { id } })
     line_input(a, mut v, l)
@@ -418,8 +429,13 @@ fn line_input(a: zonu.App, mut v: ui.View<zonu.Msg>, l: zonu.Line) {
             let (x, y) = at
             return .Send(zonu.Msg.Popup { to: if l.is_folder { .Folder { id, x, y } } else { .List { id, x, y } } })
         }
+        if id != zonu.INBOX && e.kind is .Down { button: .Left, .. } && (e.mods.cmd || e.mods.shift) {
+            return .Send(zonu.Msg.Hand { act: .PickLine { id, how: if e.mods.cmd { .Toggle } else { .Range } } })
+        }
         let .Key { key, .. } = e.kind else { return .Pass }
         if id != zonu.INBOX {
+            if zonu.shortcuts.matches(a, "top", key, e.mods) { return .Send(zonu.Msg.ListNudge { id, down: false, by: .Edge }) }
+            if zonu.shortcuts.matches(a, "bottom", key, e.mods) { return .Send(zonu.Msg.ListNudge { id, down: true, by: .Edge }) }
             if zonu.shortcuts.matches(a, "up", key, e.mods) { return .Send(zonu.Msg.ListNudge { id, down: false }) }
             if zonu.shortcuts.matches(a, "down", key, e.mods) { return .Send(zonu.Msg.ListNudge { id, down: true }) }
         }
@@ -470,23 +486,27 @@ priv fn folder_inside(a: zonu.App, mut v: ui.View<zonu.Msg>, name: str, id: u64,
 }
 
 /// Whether a carried line would land in its empty place, and not in what it is held over.
-fn marks(a: zonu.App) -> bool { a.carry is .Some(c) && c.over == 0 }
+fn marks(a: zonu.App) -> bool { a.carry is .Some(c) && c.over == 0 && a.over is .Page }
+
+fn gap(a: zonu.App, id: u64) -> Option<bool> { if a.lift.mark == id { .Some(a.lift.below) } else { .None } }
 
 /// Whether something is held over `id`: a to-do to move there, or a list to share a folder.
 fn is_over(a: zonu.App, id: u64) -> bool {
-    a.drag is .Some(d) && d.over == id || a.carry is .Some(c) && c.over == id && !c.gone
+    a.lights(a.book.line_place(id)) || a.carry is .Some(c) && c.over == id && !c.gone
 }
 
 /// Lets the line that was just drawn be picked up. A press that hardly moves does `click`.
 @inline
 priv fn carried_by(a: zonu.App, mut v: ui.View<zonu.Msg>, id: u64, move click: zonu.Msg) {
     let moving = a.carry is .Some(_)
+    let bottom = v.height() - FOOT_H - 1.0
     v.on_drag({ e =>
         let to = zonu.Carry { id, x: e.x, y: e.y, left: e.rect.x + e.dx, top: e.rect.y + e.dy, wide: e.rect.w, origin: e.rect.y }
         let far = moving || std.f32.abs(e.dx) + std.f32.abs(e.dy) > 6.0
         match e.kind {
             .Start => .None
             .Move => if far { .Some(zonu.Msg.Carry { to }) } else { .None }
+            .End if far && (e.y < a.title_bar.tall || e.y >= bottom) => .Some(zonu.Msg.CarryCancel)
             .End => if far { .Some(zonu.Msg.CarryDrop { to }) } else { .Some(click.clone()) }
             .Cancel => .Some(zonu.Msg.CarryCancel)
         }
@@ -507,7 +527,7 @@ pub fn carried(a: zonu.App, mut v: ui.View<zonu.Msg>) {
     let .Some(c) = a.carry else { return }
     if c.gone { return }
     // Over something that would take it in, it steps aside so that this can be read.
-    let aside = v.spring("aside", if c.over == 0 { 0.0 } else { 1.0 }, zonu.look.QUICK)
+    let aside = v.spring("aside", if !a.lift.several && c.over == 0 && !(a.over is .Place { .. }) { 0.0 } else { 1.0 }, zonu.look.QUICK)
     let left = std.f32.max(std.f32.lerp(c.left, c.x + 10.0, aside), 0.0)
     let top = std.f32.max(std.f32.lerp(c.top, c.y + 14.0, aside), 0.0)
     let at = v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } })
@@ -517,12 +537,13 @@ pub fn carried(a: zonu.App, mut v: ui.View<zonu.Msg>) {
             shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.3, pad: ui.Insets { left: LEFT, top: 0.0, right: 14.0, bottom: 0.0 }
         })
         v.row("card", ui.Box { w: .Hug, h: zonu.look.fixed(zonu.LINE_H), align: .Center, gap: GAP, style: card }) { mut v =>
-            let folder = a.book.folder_ix(c.id)
+            let id = if a.lift.several && !a.lift.roots.is_empty() { a.lift.roots[0].id } else { c.id }
+            let folder = a.book.folder_ix(id)
             if folder is .Some(_) { zonu.symbols.area(mut v, a.colors, a.colors.brand()) }
-            else if a.book.list_ix(c.id) is .Some(i) { zonu.symbols.ring(mut v, a.book.lists[i], zonu.Progress {}, a.today, a.colors.bars(), a.colors.brand()) }
+            else if a.book.list_ix(id) is .Some(i) { zonu.symbols.ring(mut v, a.book.lists[i], zonu.Progress {}, a.today, a.colors.bars(), a.colors.brand()) }
             let name = match folder {
                 .Some(i) => a.book.folders[i].name.clone()
-                .None => a.book.list_name(c.id)
+                .None => a.book.list_name(id)
             }
             let style = zonu.look.label_style(13.0, ui.FACE_REGULAR, a.colors.ink())
             let shown = zonu.look.fit(mut v, name, style.font, 160.0)
@@ -530,6 +551,7 @@ pub fn carried(a: zonu.App, mut v: ui.View<zonu.Msg>) {
             v.text("t", shown, t)
         }
     }
+    if a.lift.roots.len() > 1 { zonu.count(a, mut v, left, top, a.lift.roots.len()) }
 }
 
 priv fn draw_lists(a: zonu.App, mut v: ui.View<zonu.Msg>, counts: zonu.Counts) {

@@ -63,6 +63,18 @@ Zonu was called Ding until 0.1.0. What that version had is in
   are already there keep what they have.
 - Upcoming shows each repeating to-do and project once, on the day of its next copy.
 - In a yearly repeat every month can have its own days, such as 4 March, 9 May and the last day of December.
+- Drop to-dos on any list in the sidebar: Today, Someday, an area, the Trash and all the others. Projects go there too, and
+  what is in the Trash comes back out that way.
+- Hold to-dos over a list in the sidebar for half a second to open it. Drop them between two rows in a project, or press
+  Escape to go back.
+- Use ⌘-click or ⇧-click to select several projects and areas in the sidebar. Drag them together, or right-click to see
+  what you can do with the selection.
+- To-dos planned for later can be dragged into order too, by themselves or together with others.
+- Drop text, web links or mail on an open to-do to add them to the note. Drop them on the checklist to add steps instead.
+- Drag to-dos or a project from the sidebar into another app to copy them as plain text.
+- ⌥↑ and ⌥↓ go to the first and last to-do, ⌥⌘↑ and ⌥⌘↓ move to-dos to the top or bottom, and ⌘A picks the section before
+  the whole page.
+- ⌥⌘V moves copied to-dos here instead of pasting a second copy.
 
 ### Fixed
 

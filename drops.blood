@@ -23,11 +23,10 @@ fn common(a: ui.Rect, b: ui.Rect) -> ui.Rect {
     ui.Rect { x, y, w: std.f32.min(a.x + a.w, b.x + b.w) - x, h: std.f32.min(a.y + a.h, b.y + b.h) - y }
 }
 
-/// Where something dropped at this point of the window would go. Files are added to the to-do they are held over. Between two
-/// rows, on the lists and for everything else it is a new to-do.
+/// Where something dropped at this point of the window would go. Between two rows and on a list it is a new to-do.
 pub fn landing(w: ui.Scene<zonu.Msg>, a: zonu.App, x: f32, y: f32, files: bool = true) -> Option<zonu.Landing> {
     if !(a.popup is .None) { return .None }
-    if a.note.large { return if files { over_note(w, a, x, y) } else { .None } }
+    if a.note.large { return over_note(w, a, x, y, files) }
     if let_in(w, a, x, y) is .Some(l) { return .Some(l) }
     // The toolbar lies over the page.
     let tools = ui.key("root").child("frame").child("main").child("tools").child("box")
@@ -35,11 +34,18 @@ pub fn landing(w: ui.Scene<zonu.Msg>, a: zonu.App, x: f32, y: f32, files: bool =
     let rows = a.rows_id()
     let view = w.rect_of(rows)?
     if !inside(view, x, y) { return .None }
-    // The open to-do takes files. What else is let go on it has no place yet.
+    // Files attach anywhere on the card. Only the checklist takes words away from the note.
     if a.open != 0 && w.rect_of(a.card_id()) is .Some(card) && inside(card, x, y) {
-        if !files { return .None }
-        let b = common(card, view)
-        return .Some(zonu.Landing { todo: a.open, panel: true, x: b.x, y: b.y, w: b.w, h: b.h })
+        let into: Option<zonu.dropped.Part> = if files { .None } else { .Some(.Note) }
+        let box = card
+        if !files && w.rect_of(zonu.detail_body(a).child("p2")) is .Some(steps) && inside(steps, x, y) {
+            into = .Some(.Steps)
+            box = steps
+        } else if !files && w.rect_of(zonu.detail_body(a).child("p3")) is .Some(note) && common(note, view).h > 0.0 {
+            box = note
+        }
+        let b = common(box, view)
+        return .Some(zonu.Landing { todo: a.open, into, panel: true, x: b.x, y: b.y, w: b.w, h: b.h })
     }
     // Only the rows on screen have a click to open them. The book can be much bigger.
     let .Some(block) = w.routing.displayed.block else { return .None }
@@ -76,12 +82,13 @@ priv fn let_in(w: ui.Scene<zonu.Msg>, a: zonu.App, x: f32, y: f32) -> Option<zon
 }
 
 /// The large note lies over the whole page and belongs to the open to-do as well.
-priv fn over_note(w: ui.Scene<zonu.Msg>, a: zonu.App, x: f32, y: f32) -> Option<zonu.Landing> {
+priv fn over_note(w: ui.Scene<zonu.Msg>, a: zonu.App, x: f32, y: f32, files: bool) -> Option<zonu.Landing> {
+    if !files && a.open == 0 { return .None }
     let over = ui.key("root").child("large").child("over")
     let all = w.rect_of(over)?
     if !inside(all, x, y) { return .None }
     let paper = w.rect_of(over.child("paper")) ?? all
-    .Some(zonu.Landing { todo: a.open, panel: true, x: paper.x, y: paper.y, w: paper.w, h: paper.h })
+    .Some(zonu.Landing { todo: a.open, into: if files { .None } else { .Some(.Note) }, panel: true, x: paper.x, y: paper.y, w: paper.w, h: paper.h })
 }
 
 pub fn find<Win: std.Copy + std.Eq + std.Storable>(mut r: ui.app.Runner<Win, zonu.Msg>, win: Win, a: zonu.App, x: f32, y: f32, files: bool = true) -> Option<zonu.Landing> needs { ui.WindowHost } {
@@ -106,6 +113,7 @@ pub struct Waiting {
     read: u64
     to: Option<zonu.Landing>
     place: zonu.Place
+    session: u64
 }
 
 /// Shows where something would land while it is held over the window, and adds it when it is dropped.
@@ -118,7 +126,7 @@ pub fn turn<Win: std.Copy + std.Eq + std.Storable>(mut r: ui.app.Runner<Win, zon
     if state & DROPPED != 0 {
         let read = Zone.take()
         // Even a vanished target must drain the read, or it occupies a slot forever.
-        waiting.push(Waiting { read, to: found, place: a.place })
+        waiting.push(Waiting { read, to: found, place: a.place, session: a.paste_session })
         found = .None
     }
     for x in move std.mem.take(mut waiting) {
@@ -130,7 +138,14 @@ pub fn turn<Win: std.Copy + std.Eq + std.Storable>(mut r: ui.app.Runner<Win, zon
             r.send(mut a, win, .Trouble { text: a.lang.none_to_take() }, { mut a, move msg, mut c => a.update(move msg, mut c) })
             continue
         }
-        if to.todo == 0 || a.book.todo_ix(to.todo).is_none() { bring(mut r, win, mut a, list, a.still_at(to.at, x.place)); continue }
+        if to.into is .Some(into) {
+            let (things, cut) = zonu.dropped.read(list)
+            let act = zonu.HandAct.Append { todo: to.todo, session: x.session, into, things: move things, cut }
+            r.send(mut a, win, .Hand { act: move act }, { mut a, move msg, mut c => a.update(move msg, mut c) })
+            continue
+        }
+        // An empty new card stands in the book only while a message is handled.
+        if to.todo == 0 || to.todo != a.open && a.book.todo_ix(to.todo).is_none() { bring(mut r, win, mut a, list, a.still_at(to.at, x.place)); continue }
         let all: Vec<str> = []
         for y in zonu.dropped.read(list).0 { if y is .File { path } { all.push(path.clone()) } }
         r.send(mut a, win, .File { act: .Add { todo: to.todo, paths: move all, dropped: true } }, { mut a, move msg, mut c => a.update(move msg, mut c) })

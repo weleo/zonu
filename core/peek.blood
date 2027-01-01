@@ -1,0 +1,224 @@
+/// A drag outlives the page it started on. Remember the rows by number and check where they came from again on release.
+namespace zonu
+
+@derive(Copy, Eq, Show)
+pub struct Origin {
+    id: u64
+    list: u64
+    heading: Option<u64> = .None
+    created: i64 = 0
+    done: Option<i64> = .None
+    project: bool = false
+}
+
+pub struct InHand {
+    id: u64 = 0
+    pub ids: Vec<u64> = []
+    from: Vec<zonu.Origin> = []
+    beside: Option<zonu.Origin> = .None
+    line: Option<u64> = .None
+    pub trash: bool = false
+    key: u64 = 0
+}
+
+/// The first page, even after a second or third one opens. Scrolling uses the same bookmark as Back.
+pub struct ReturnPage {
+    pub key: u64
+    place: zonu.Place
+    query: str
+    tag: u64
+    filter: zonu.tags.Filter
+    show_done: bool
+    picked: Vec<u64>
+    cursor: u64
+    anchor: u64
+    y: f32
+    departed: Set<u64>
+    inbox_was: Option<Vec<u64>>
+}
+
+priv fn origin(t: zonu.Todo) -> zonu.Origin {
+    zonu.Origin { id: t.id, list: t.list, heading: t.heading, created: t.created, done: t.done_at }
+}
+
+/// Also records a project picked beside a to-do in the Logbook. A missing member cannot turn a mixed drag into a move.
+fn Book.origins(b: zonu.Book, ids: [u64], trash: bool) -> Vec<zonu.Origin> {
+    let these = zonu.set_of(ids)
+    let out: Vec<zonu.Origin> = []
+    if trash {
+        for x in b.trash.todos { if these.contains(x.todo.id) { out.push(origin(x.todo)) } }
+        for x in b.trash.lists { if these.contains(x.it.list.id) { out.push(zonu.Origin { id: x.it.list.id, list: x.it.list.folder, project: true, created: x.at }) } }
+        return out
+    }
+    for t in b.todos { if these.contains(t.id) { out.push(origin(t)) } }
+    for h in b.headings { if these.contains(h.id) { out.push(zonu.Origin { id: h.id, list: h.list, heading: .Some(h.id), done: h.archived }) } }
+    for l in b.lists {
+        if these.contains(l.id) && l.is_project() {
+            out.push(zonu.Origin { id: l.id, list: l.folder, project: true, created: l.created ?? 0, done: l.done_at })
+        }
+    }
+    out
+}
+
+fn App.drag_to(mut a: zonu.App, d: zonu.Drag) {
+    if a.peek.gone { return }
+    if a.drag.is_none() {
+        a.over = .Page
+        let ids = a.along(d.id)
+        a.peek.hand = zonu.InHand { id: d.id, from: a.book.origins(ids, a.in_trash()), ids: move ids, key: a.place_key(), trash: a.in_trash() }
+    }
+    a.drag = .Some(d)
+}
+
+fn App.from_trash(a: zonu.App) -> bool { if a.peek.hand.id == 0 { a.in_trash() } else { a.peek.hand.trash } }
+
+/// A link can move the highlighted line without deleting it. In the sidebar even a built-in line can come or go.
+/// On a page, count only rows in that list, so an edit in another project doesn't spoil a drop.
+priv fn App.target_line(a: zonu.App) -> Option<u64> {
+    match a.over {
+        .Place { place: .List { id } | .Area { id } } => {
+            if id == INBOX { return .None }
+            let at = a.side_rows().find_index({ l => l.id == id })?
+            .Some(a.smart().len() + at)
+        }
+        .Place { place } => a.smart().find_index({ p => p == place })
+        .Inside { place: .List { id }, row, .. } if row != 0 => {
+            let n: u64 = 0
+            for t in a.book.todos {
+                if t.id == row { return .Some(n) }
+                if t.list == id { n += 1 }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+/// If an edit took away the highlighted line, another can now be under the very same pointer.
+/// Check the old target before the next hit test gets to replace it.
+priv fn App.target_there(a: zonu.App) -> bool {
+    if a.peek.hand.line.is_some() && a.peek.hand.line != a.target_line() { return false }
+    let place = match a.over {
+        .Inside { place, row, .. } => {
+            if row != 0 && a.book.beside(row) != a.peek.hand.beside { return false }
+            place
+        }
+        .Place { place } => place
+        _ => return true
+    }
+    match place {
+        .List { id } => id == INBOX || a.book.takes(.Project { id })
+        .Area { id } => a.book.folder_ix(id).is_some()
+        _ => true
+    }
+}
+
+fn Book.beside(b: zonu.Book, row: u64) -> Option<zonu.Origin> {
+    if row == 0 { return .None }
+    .Some(origin(b.todos[b.todo_ix(row)?]))
+}
+
+/// Light what takes the drag. Even a built-in list that doesn't take it can open after the wait.
+fn App.point_at(mut a: zonu.App, to: zonu.Land) -> Option<zonu.Place> {
+    let d = a.drag?
+    if !a.target_there() { a.cancel_drag(true); return .None }
+    a.over = a.land_for(d.id, to)
+    a.peek.hand.line = a.target_line()
+    a.peek.hand.beside = if a.over is .Inside { row, .. } { a.book.beside(row) } else { .None }
+    if to is .Place { place } { .Some(place) } else { .None }
+}
+
+fn App.still_holding(a: zonu.App, id: u64) -> bool {
+    let h = a.peek.hand
+    if h.id == 0 { return !a.peek.gone }
+    h.id == id && h.ids.contains(id) && h.from.len() == h.ids.len() && a.target_there() &&
+        (a.peek.back.is_some() || h.key == a.place_key() && h.ids == a.along(id)) && h.from == a.book.origins(h.ids, h.trash)
+}
+
+fn App.peek_at(mut a: zonu.App, to: zonu.Place) {
+    let .Some(d) = a.drag else { return }
+    if a.has_draft() || a.name_at.is_some() || a.open != 0 || !(a.popup is .None) { return }
+    if a.place == to && a.query.is_empty() || !a.still_holding(d.id) || a.peek.hand.from.any({ x => x.project || x.heading == .Some(x.id) }) { return }
+    if to is .List { id } && id != INBOX && !a.book.takes(.Project { id }) { return }
+    if to is .Area { id } && a.book.folder_ix(id).is_none() { return }
+    if a.peek.back.is_none() {
+        a.peek.back = .Some(zonu.ReturnPage {
+            key: a.place_key(), place: a.place, query: std.mem.take(mut a.query), tag: a.query_tag, filter: std.mem.replace(mut a.filter, zonu.tags.Filter {})
+            show_done: a.show_done, picked: std.mem.take(mut a.picked), cursor: a.cursor, anchor: a.anchor, y: a.travel.y
+            departed: std.mem.take(mut a.departed), inbox_was: std.mem.take(mut a.inbox_was)
+        })
+    }
+    // A temporary visit doesn't go in the history or commit anything in an editor.
+    a.place = to
+    a.query_tag = 0
+    a.show_done = false
+    a.clear_picks()
+    a.departed = Set.new<u64>()
+    a.inbox_was = .None
+    a.travel.jump = .None
+    a.reveal_row = 0
+}
+
+fn App.leave_peek(mut a: zonu.App, landed: bool) {
+    let .Some(back) = std.mem.take(mut a.peek.back) else { return }
+    if landed || a.has_draft() { return }
+    // The old project or area may itself have gone away.
+    a.place = if zonu.travel.there(a.book, back.place) { back.place } else { .List { id: INBOX } }
+    a.query = move back.query
+    a.query_tag = back.tag
+    a.filter = move back.filter
+    a.show_done = back.show_done
+    a.picked = move back.picked
+    a.cursor = back.cursor
+    a.anchor = back.anchor
+    a.travel.y = back.y
+    a.travel.jump = .Some(.To { y: back.y })
+    a.departed = move back.departed
+    a.inbox_was = move back.inbox_was
+    a.keep_picks([])
+}
+
+pub fn App.cancel_drag(mut a: zonu.App, held: bool = false) {
+    a.peek.gone = held && a.drag.is_some()
+    a.drag = .None
+    a.dropped = .None
+    a.end_peek(0)
+}
+
+/// The row under the pointer at release. An Inbox question can keep this gap until the answer comes.
+@derive(Eq, Show)
+pub struct Gap {
+    beside: Option<zonu.Origin>
+    below: bool
+    trash: bool
+    from: Vec<zonu.Origin>
+}
+
+fn Book.row_in(b: zonu.Book, row: u64, place: zonu.Place) -> bool {
+    place is .List { id } && b.todo_ix(row) is .Some(i) && b.todos[i].list == id
+}
+
+fn Book.still_fits(b: zonu.Book, ids: [u64], at: zonu.Gap) -> bool {
+    if at.beside is .Some(was) && (was.list != INBOX || b.beside(was.id) != at.beside) { return false }
+    at.from == b.origins(ids, at.trash)
+}
+
+/// A page drop changes the same things as Move. The final order includes rows already in this project, in drag order.
+fn App.into_gap(mut a: zonu.App, ids: Vec<u64>, list: u64, at: zonu.Gap) -> zonu.Report {
+    if at.trash && a.book.trashed_at(ids[0]).is_some() { return zonu.Report {} }
+    let (under, before) = a.book.destination(ids, at)
+    let to: zonu.Target = if list == INBOX { .Inbox } else { .Project { id: list } }
+    a.book.move_todos(ids, to, a.minute, a.lang)
+    a.book.stand_under(ids, under, before)
+    a.dirty = true
+    a.hear(.Placed)
+    zonu.Report { said: a.lang.said_moved_to(ids.len(), a.book.list_name(list)), offer: .Undo }
+}
+
+/// Resolve the gap *before* changing lists. The row under the pointer may itself be part of the block.
+fn Book.destination(b: zonu.Book, ids: [u64], at: zonu.Gap) -> (Option<u64>, u64) {
+    let .Some(t) = at.beside else { return (.None, 0) }
+    let under: Option<u64> = if t.heading is .Some(h) && b.heading_ix(h) is .Some(j) && b.headings[j].list == t.list { .Some(h) } else { .None }
+    let before = if at.below || ids.any({ id => id == t.id }) { b.behind(t.id, zonu.set_of(ids)) } else { t.id }
+    (under, before)
+}

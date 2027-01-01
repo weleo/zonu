@@ -96,6 +96,7 @@ fn App.clear_picks(mut a: zonu.App) {
 }
 
 pub fn App.pick(mut a: zonu.App, id: u64, how: zonu.How) {
+    a.side_pick = zonu.SidePick {}
     let rows = a.selectable()
     let .Some(to) = rows.find_index({ x => x == id }) else { return }
     a.repeats.picked = []
@@ -139,19 +140,7 @@ pub fn App.open_row(mut a: zonu.App, id: u64) {
 
 pub fn App.pick_all(mut a: zonu.App) {
     a.repeats.picked = []
-    // All to-dos, so that everything can be done to them. A heading allows only what it can take part in.
-    let headings = zonu.set_of([h.id for h in a.book.headings])
-    a.picked = [id for id in a.selectable() if !headings.contains(id)]
-    // A project in search can be opened or picked deliberately. Select All mustn't
-    // put it in the Trash or change its contents through a matching child.
-    if !a.query.is_empty() {
-        let shelf = a.book.shelf()
-        let skip = zonu.set_of([l.id for l in a.book.lists if shelf.has_list(l)])
-        if !skip.is_empty() {
-            for t in a.book.todos { if skip.contains(t.list) { skip.insert(t.id) } }
-            a.picked.retain { id => !skip.contains(id) }
-        }
-    }
+    a.picked = a.to_pick()
     if a.picked.is_empty() { a.clear_picks(); return }
     a.anchor = a.picked[0]
     a.cursor = a.picked[a.picked.len() - 1]
@@ -203,7 +192,7 @@ pub fn App.keeps_rows(a: zonu.App, msg: zonu.Msg) -> bool {
         .StepDraft { .. } | .CommentDraft { .. } | .CommentFocus { .. } | .Naming { .. } => true
         .Repeat { act: .Edit { .. } } => true
         .Heading { act } => act is .Type { .. }
-        .DragMove { .. } | .DetailScroll { .. } | .Still | .Creep | .Frame { .. } => true
+        .DragMove { .. } | .DragOver { .. } | .DetailScroll { .. } | .Still | .Creep | .Frame { .. } => true
         // A search looks into titles, notes and subtasks.
         .Title { .. } | .StepText { .. } => a.query.is_empty()
         // What a note has nothing to do with is a step of the app, and that can be about anything.
@@ -219,6 +208,7 @@ pub fn App.keeps_rows(a: zonu.App, msg: zonu.Msg) -> bool {
 
 /// Lets go of what is no longer on screen. `before` is what was there before the last message.
 pub fn App.keep_picks(mut a: zonu.App, before: [u64]) {
+    a.keep_lines()
     if a.open != 0 && a.book.todo_ix(a.open) is .None { a.show(0) }
     // A filter or undo can hide a template without removing it from the book.
     if !a.repeats.picked.is_empty() {
@@ -312,6 +302,20 @@ priv fn App.did(mut a: zonu.App, n: u64, offer_undo: bool, ring: zonu.Ring, move
     if a.ax && (ring is .Done || ring is .Reopened) { a.speech = move said }
 }
 
+/// Does what core/reach.blood has left.
+fn App.follow(mut a: zonu.App, move rest: Vec<zonu.Rest>, mut cmds: ui.Cmds<zonu.Msg>) {
+    for r in move rest {
+        match move r {
+            .Say { text, offer } => if !text.is_empty() { a.say(move text, offer, mut cmds) }
+            .Report { report } => a.report(move report, mut cmds)
+            .Act { ids, what } => a.act(ids, what, mut cmds)
+            .Attach { todo, paths } => a.on_file(.Add { todo, paths: move paths, dropped: true }, mut cmds)
+            .Focus { row } => cmds.focus(a.row_id(row))
+            .Heading { act } => a.heading_step(move act, mut cmds)
+        }
+    }
+}
+
 /// Says and shows what core/logbook.blood did.
 fn App.report(mut a: zonu.App, move r: zonu.Report, mut cmds: ui.Cmds<zonu.Msg>) {
     let zonu.Report { said, offer, lingers, reopens } = move r
@@ -328,10 +332,14 @@ fn App.report(mut a: zonu.App, move r: zonu.Report, mut cmds: ui.Cmds<zonu.Msg>)
 // ---- Dragging them ----
 
 /// What moves when `id` is dragged: all picked ones if it is one of them.
-priv fn App.along(a: zonu.App, id: u64) -> Vec<u64> { if a.is_picked(id) { a.in_order(a.picked) } else { [id] } }
+fn App.along(a: zonu.App, id: u64) -> Vec<u64> {
+    if a.peek.back.is_some() && a.peek.hand.id == id { return a.peek.hand.ids.clone() }
+    if a.is_picked(id) { a.in_order(a.picked) } else { [id] }
+}
 
 /// How many to-dos are being dragged.
 pub fn App.load(a: zonu.App) -> u64 {
+    if a.drag.is_some() && a.peek.back.is_some() { return a.peek.hand.ids.len() }
     match a.drag {
         .Some(d) => if a.is_picked(d.id) { a.picked.len() } else { 1 }
         .None => 0
@@ -340,57 +348,24 @@ pub fn App.load(a: zonu.App) -> u64 {
 
 /// Whether `id` is being dragged, so its place in the list is an empty slot.
 pub fn App.is_carried(a: zonu.App, id: u64) -> bool {
-    a.drag is .Some(d) && (d.id == id || a.is_picked(id) && a.is_picked(d.id))
-}
-
-/// `ids` split into those dragged along with `id` and the others, and where among the others the
-/// dragged ones land after crossing `moved` rows. The one under the pointer goes where it is let go, and the rest
-/// gather around it. None when nothing would change.
-fn App.landing(a: zonu.App, ids: [u64], id: u64, moved: i64) -> Option<(Vec<u64>, Vec<u64>, u64)> {
-    let from = ids.find_index({ x => x == id })?
-    if moved == 0 { return .None }
-    let these = if a.is_picked(id) { zonu.set_of(a.picked) } else { zonu.set_of([id]) }
-    let block = [x for x in ids if these.contains(x)]
-    let rest = [x for x in ids if !these.contains(x)]
-    let above = block.find_index({ x => x == id }) ?? 0
-    let at = std.num.clamp(from.to_i64() + moved - above.to_i64(), 0, rest.len().to_i64()).to_u64()
-    if ids[at..at + block.len()] == block.view_of() { return .None }
-    .Some((move block, move rest, at))
-}
-
-/// The first section with the dragged rows already where they would land, so the others make room.
-pub fn App.arranged(a: zonu.App, ids: Vec<u64>) -> Vec<u64> {
-    let .Some(d) = a.drag else { return ids.clone() }
-    if d.over != 0 || !a.can_reorder() { return ids.clone() }
-    let .Some(plan) = a.landing(ids, d.id, d.moved) else { return ids.clone() }
-    let (block, rest, at) = move plan
-    let out = rest[0..at].to_vec()
-    out.append_copy(block)
-    for i in at..rest.len() { out.push(rest[i]) }
-    out
-}
-
-/// The open rows being dragged and the row to stand before, 0 for the end.
-/// Completed rows have an order of their own.
-pub fn App.drop_plan(a: zonu.App, id: u64, moved: i64) -> Option<(Vec<u64>, u64)> {
-    let rows = a.sections()
-    if rows.is_empty() { return .None }
-    let (block, rest, at) = a.landing(rows[0].ids, id, moved)?
-    .Some((move block, if at < rest.len() { rest[at] } else { 0 }))
+    a.peek.back.is_none() && a.drag is .Some(d) && (d.id == id || a.is_picked(id) && a.is_picked(d.id))
 }
 
 /// Lets the dragged rows go: over `list` of the sidebar, or `moved` rows away in their own.
 pub fn App.drop(mut a: zonu.App, id: u64, list: u64, moved: i64, mut cmds: ui.Cmds<zonu.Msg>) {
-    a.drag = .None
-    if a.drop_by_heading(id, list, moved, mut cmds) { return }
-    if list != 0 { return a.act(a.along(id), .Move { list }, mut cmds) }
+    if list != 0 { return a.follow(a.let_go(id, .Place { place: a.book.line_place(list) }), mut cmds) }
+    if a.peek.back.is_some() { return a.follow(a.let_go(id, .Inside { place: a.place }), mut cmds) }
+    let valid = a.still_holding(id)
+    a.cancel_drag()
+    if !valid { return }
+    if a.drop_by_heading(id, moved, mut cmds) { return }
     if !a.can_reorder() { return }
     if a.flat_today() {
         let .Some((rows, n)) = a.today_moved(id, moved) else { return }
         a.book.order_today(rows)
         return a.did(n, false, .Placed, a.lang.said_moved(n), zonu.Removed { spots: [zonu.Touched { id }] }, mut cmds)
     }
-    let .Some((open, before)) = a.drop_plan(id, moved) else { return }
-    let undo = a.book.move_all_before(open, before)
-    a.did(open.len(), false, .Placed, a.lang.said_moved(open.len()), undo, mut cmds)
+    let undo = a.book.move_blocks(a.drop_plan(id, moved))
+    let n = undo.spots.len()
+    a.did(n, false, .Placed, a.lang.said_moved(n), undo, mut cmds)
 }

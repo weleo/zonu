@@ -4,6 +4,8 @@
 
 void zonu_wake(void);
 BOOL zonu_drag_read(NSPasteboard *source, NSMutableData *all);
+void zonu_drag_watch(NSView *view);
+BOOL zonu_drag_back(id source, NSPoint point, BOOL dropped);
 uint64_t zonu_board_things(NSPasteboard *board);
 uint32_t zonu_board_state(uint64_t number);
 uint64_t zonu_board_take(uint64_t number, uint8_t *out, size_t room);
@@ -35,23 +37,27 @@ static uint64_t things;
     return NSMakePoint(at.x, self.bounds.size.height - at.y);
 }
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)drag {
-    if (things || drag.draggingSource) return NSDragOperationNone;
-    files = zonu_drag_read(drag.draggingPasteboard, nil) ? FILES : 0;
+    if (things) return NSDragOperationNone;
+    if (!drag.draggingSource) files = zonu_drag_read(drag.draggingPasteboard, nil) ? FILES : 0;
     return [self draggingUpdated:drag];
 }
 // Comes again and again while something is held over the window, so the answer is never old.
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)drag {
-    // Zonu's own to-dos are moved without the Mac's help.
-    if (things || drag.draggingSource) return NSDragOperationNone;
+    if (things) return NSDragOperationNone;
+    // Only a position comes back when the original drag returns through the window edge.
+    if (drag.draggingSource) return zonu_drag_back(drag.draggingSource, [self place:drag], NO) ? NSDragOperationGeneric : NSDragOperationNone;
     [self tell:HOVERING at:[self place:drag]];
     if (!welcome) return NSDragOperationNone;
     NSDragOperation can = drag.draggingSourceOperationMask;
     return can & NSDragOperationCopy ? NSDragOperationCopy : can & NSDragOperationLink ? NSDragOperationLink : can & NSDragOperationGeneric;
 }
-- (void)draggingExited:(id<NSDraggingInfo>)drag { if (!things) [self tell:NOTHING at:NSZeroPoint]; }
+- (void)draggingExited:(id<NSDraggingInfo>)drag {
+    if (drag.draggingSource) zonu_drag_back(drag.draggingSource, NSMakePoint(-1, -1), NO);
+    else if (!things) [self tell:NOTHING at:NSZeroPoint];
+}
 - (void)draggingEnded:(id<NSDraggingInfo>)drag { if (state == HOVERING) [self tell:NOTHING at:NSZeroPoint]; }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)drag {
-    if (drag.draggingSource) return NO;
+    if (drag.draggingSource) return zonu_drag_back(drag.draggingSource, [self place:drag], YES);
     // One at a time: the last one is fetched on the next turn.
     if (things) return NO;
     things = zonu_board_things(drag.draggingPasteboard);
@@ -75,6 +81,7 @@ uint32_t zonu_drop_state(float *x, float *y) {
                 zone.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
                 [zone registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSPasteboardTypeURL, NSPasteboardTypeString]];
                 [below addSubview:zone];
+                zonu_drag_watch(zone);
                 break;
             }
         }

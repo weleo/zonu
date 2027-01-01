@@ -42,6 +42,9 @@ fn go(mut a: zonu.App, name: str) { tell(mut a, .Go { to: .List { id: list(a, na
 
 test "a pasted to-do has everything of the original but its numbers and its series" {
     let a = start()
+    let i = at(a, "full")
+    a.book.todos[i].made_for = .Some(a.today)
+    a.book.todos[i].follows = .Some(a.book.todos[0].id)
     let text = copy(mut a, "full")
     let was = a.book.clone()
     go(mut a, "Work")
@@ -52,7 +55,7 @@ test "a pasted to-do has everything of the original but its numbers and its seri
     assert t.title == "full" && t.starred && t.due == old.due && t.when == old.when && t.remind == old.remind && t.note == old.note
     assert t.tags == [a.book.tags[a.book.tags.len() - 1].id] && t.heading.is_none() && t.list == list(a, "Work")
     assert t.steps.len() == 1 && t.steps[0].done && t.comments[0].text == "Hm" && t.files[0].path == "/a.pdf"
-    assert t.repeat.is_none() && t.next == 0 && t.made.is_empty() && t.template.is_none()
+    assert t.repeat.is_none() && t.next == 0 && t.made.is_empty() && t.template.is_none() && t.made_for.is_none() && t.follows.is_none()
     // No number is there twice.
     let ids: Vec<u64> = []
     for t in a.book.todos {
@@ -201,6 +204,40 @@ test "a tag filter cannot hide what is dropped or pasted here" {
     }
 }
 
+test "Move Here moves the originals once and leaves nothing behind" {
+    let a = start()
+    let text = copy(mut a, "full next")
+    let ids = [a.book.todos[0].id, a.book.todos[1].id]
+    go(mut a, "Work")
+    a.picked = [a.book.todos[at(a, "end")].id]
+    tell(mut a, .Hand { act: .Here { text: text.clone() } })
+    // As they stood on the page, where what starts later comes last.
+    assert [t.id for t in a.book.todos if t.list == list(a, "Work")] == [a.book.todos[at(a, "end")].id, ids[1], ids[0]]
+    assert a.book.todos.len() == 3 && a.book.todos[at(a, "full")].starred
+    assert a.book.todos[at(a, "full")].heading.is_none()
+    let was = a.book.clone()
+    go(mut a, "Garden")
+    tell(mut a, .Hand { act: .Here { text: text.clone() } })
+    assert a.book == was
+    // Pasting still makes copies.
+    tell(mut a, .PasteText { text: text.clone() })
+    assert count(a, "full") == 2
+}
+
+test "Move Here leaves out what was deleted and asks before the Inbox clears a start" {
+    let a = start()
+    let text = copy(mut a, "full next")
+    let next = a.book.todos[at(a, "next")].id
+    tell(mut a, .Pick { id: next, how: .One })
+    tell(mut a, .Act { what: .Delete })
+    tell(mut a, .Go { to: .List { id: zonu.INBOX } })
+    let was = a.book.clone()
+    tell(mut a, .Hand { act: .Here { text: text.clone() } })
+    assert a.question.is_some() && a.book == was
+    tell(mut a, .Project { act: .Yes { cancel: false } })
+    assert a.book.todos[at(a, "full")].list == zonu.INBOX && a.book.trash.todos.len() == 1 && a.book.todos.len() == 2
+}
+
 test "copying steps after undoing a paste replaces the whole to-do on the clipboard" {
     let a = start()
     let text = copy(mut a, "full")
@@ -233,4 +270,87 @@ test "headings that were copied come along into a project, also an empty one, an
     tell(mut a, .PasteText { text })
     assert a.book.headings == was.headings && a.book.todos.len() == was.todos.len() + 2
     assert a.book.todos.all({ t => t.id < was.next_id || t.heading.is_none() })
+}
+
+test "Move Here waits for the answer and only moves the originals once" {
+    for to in [zonu.Place.Someday, .List { id: zonu.INBOX }, .Upcoming] {
+        let a = start()
+        let text = copy(mut a, "full")
+        tell(mut a, .Go { to })
+        tell(mut a, .Hand { act: .Here { text: text.clone() } })
+        tell(mut a, .Escape)
+        assert a.clip is .Some(c) && !c.from.is_empty()
+        tell(mut a, .Hand { act: .Here { text: text.clone() } })
+        if a.popup is .Dates { .. } { tell(mut a, .Dates { act: .Day { day: TODAY + 5 } }) }
+        if a.popup is .DateAsk { tell(mut a, .Dates { act: .Sure }) }
+        if a.question.is_some() { tell(mut a, .Project { act: .Yes { cancel: false } }) }
+        let moved = a.book.clone()
+        go(mut a, "Work")
+        tell(mut a, .Hand { act: .Here { text: text.clone() } })
+        assert a.book.same(moved)
+        tell(mut a, .PasteText { text })
+        assert count(a, "full") == 2
+    }
+}
+
+test "Move Here into a picked heading preserves the original and its children" {
+    let a = start()
+    let text = copy(mut a, "full")
+    let old = a.book.todos[at(a, "full")].clone()
+    let work = list(a, "Work")
+    let h = a.book.fresh_id()
+    a.book.headings.push(zonu.Heading { id: h, list: work, title: "Now" })
+    go(mut a, "Work")
+    tell(mut a, .Pick { id: h, how: .One })
+    tell(mut a, .Hand { act: .Here { text } })
+    let now = a.book.todos[at(a, "full")].clone()
+    assert now == zonu.Todo { list: work, heading: .Some(h), changed: now.changed, ..old.clone() }
+    tell(mut a, .Past { act: .Back })
+    assert a.book.todos[at(a, "full")] == old
+}
+
+test "Move Here never strips a copied project or heading of its children" {
+    for project in [true, false] {
+        let a = start()
+        let id = if project { list(a, "Garden") } else { a.book.headings[0].id }
+        if project { tell(mut a, .Go { to: .AllProjects }) }
+        tell(mut a, .Pick { id, how: .One })
+        tell(mut a, .Copy)
+        let .Some(c) = a.clip else { assert false; return }
+        let text = c.text.clone()
+        let was = a.book.clone()
+        go(mut a, "Work")
+        tell(mut a, .Hand { act: .Here { text } })
+        assert a.book.same(was)
+    }
+}
+
+test "Move Here remembers which Inbox row was picked while confirming the loss of a reminder" {
+    let a = start()
+    a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "first" })
+    let text = copy(mut a, "full next")
+    tell(mut a, .Go { to: .List { id: zonu.INBOX } })
+    tell(mut a, .Pick { id: a.book.todos[at(a, "first")].id, how: .One })
+    let was = a.book.clone()
+    tell(mut a, .Hand { act: .Here { text } })
+    assert a.question.is_some()
+    tell(mut a, .Project { act: .Yes { cancel: false } })
+    assert [t.title.clone() for t in a.book.todos if t.list == zonu.INBOX] == ["first", "next", "full"]
+    tell(mut a, .Past { act: .Back })
+    assert a.book.same(was)
+}
+
+test "a source moved into the Inbox while the question was up cannot be reordered without recording the change" {
+    let a = start()
+    a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "first" })
+    let text = copy(mut a, "full")
+    tell(mut a, .Go { to: .List { id: zonu.INBOX } })
+    tell(mut a, .Pick { id: a.book.todos[at(a, "first")].id, how: .One })
+    tell(mut a, .Hand { act: .Here { text } })
+    assert a.question.is_some()
+    let _ = a.book.move_todos([a.book.todos[at(a, "full")].id], .Inbox, NOW, a.lang)
+    let was = a.book.clone()
+    a.dirty = false
+    tell(mut a, .Project { act: .Yes { cancel: false } })
+    assert a.book.same(was) && !a.dirty
 }

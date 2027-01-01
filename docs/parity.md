@@ -125,9 +125,14 @@ finished projects are gone. What is asked before a project is finished, an area 
 `App.question` alone, and `view/move.blood` draws it whoever asks. A question and its answer are one step to undo
 ([specs](parity/specs/09-areas-projects.md)).
 
-Text, links, messages and files from other apps become new to-dos where they are let go, or in the Inbox when files are
-dropped on the Dock icon. Copied to-dos keep everything when they are pasted. The rest of
-[this part](parity/specs/17-drag-and-drop.md) is still missing.
+To-dos, projects and what is in the Trash can be dropped on every place in the sidebar that has a meaning for them. Text,
+links, messages and files from other apps become new to-dos where they are let go, or in the Inbox when dropped on the Dock
+icon. On an open to-do, words and links go at the end of the note or checklist, and files attach as on a closed row.
+To-dos and a single project from the sidebar can be dragged into another app as text. Copied to-dos keep everything
+when they are pasted, and Move Here moves them instead. Of
+[this part](parity/specs/17-drag-and-drop.md), still missing are: opening a list by waiting over it during a drag, drops on a
+day in Upcoming and between Today and This Evening, picking several lines in the sidebar, dropping to-dos on a tag and tags
+on a to-do, and dragging headings out as text.
 
 Today, Tomorrow and the seven days of Upcoming show up to 10,000 events across the eight days Zonu reads. The markers use calendar colours adjusted for
 contrast. EventKit loads on demand. The book keeps calendar and Reminders list identifiers. Each Mac also keeps its own calendar
