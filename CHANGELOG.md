@@ -51,6 +51,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - In the Logbook, click a finished project to select it, then press Return or double-click to open it.
 - Press ⌃⌥Space to add a link from more apps, including Orion, MailMate and DEVONthink. Quick Add also includes
   selected text when the app shares it. For Firefox, Zonu needs Accessibility access in System Settings.
+- VoiceOver finds the links in a note, opens them and lists them in the rotor. It can also change the text size in Settings.
 
 ### Fixed
 
