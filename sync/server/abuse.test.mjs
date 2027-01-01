@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { setImmediate } from 'node:timers/promises'
+import { setImmediate, setTimeout as pause } from 'node:timers/promises'
 import { backend } from './testing/hosted.mjs'
 import { derive } from '../js/crypto.mjs'
 import { id, random } from '../js/wire.mjs'
@@ -197,7 +197,7 @@ test('Vercel waits for release even on disconnect during acquisition', { timeout
   const original = globalThis[symbol]
   t.after(() => { if (original) globalThis[symbol] = original; else delete globalThis[symbol] })
   const db = backend()
-  for (const duringSetup of [false, true]) {
+  for (const disconnect of ['open', 'acquiring', 'lost reply']) {
     const abort = new AbortController()
     const gate = Promise.withResolvers(), releasing = Promise.withResolvers()
     const pending = []
@@ -206,9 +206,13 @@ test('Vercel waits for release even on disconnect during acquisition', { timeout
     const serve = db.instance(async (url, init) => {
       if (init.body?.includes("'ZADD'")) {
         registered = pending.length
-        if (duringSetup) abort.abort()
+        if (disconnect !== 'open') abort.abort()
+        if (disconnect === 'lost reply') {
+          await db.request(url, init)
+          throw new Error('Lost the Redis reply after acquiring both places')
+        }
       }
-      if (init.body?.includes("'ZREM'")) {
+      if (init.body?.includes("'ZREM', key, ARGV[1]")) {
         releases++
         releasing.resolve()
         await gate.promise
@@ -216,7 +220,7 @@ test('Vercel waits for release even on disconnect during acquisition', { timeout
       return db.request(url, init)
     })
     const open = send(serve, { ...listen, signal: abort.signal })
-    if (!duringSetup) {
+    if (disconnect === 'open') {
       await status(open, 200)
       delete globalThis[symbol] // The abort callback no longer has the request context.
       abort.abort()
@@ -256,7 +260,7 @@ test('a healthy stream renews both places and a lost lease closes it', async t =
 test('even eight failed releases leave room to reconnect after 45 seconds', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] })
   const db = backend()
-  const down = db.instance((url, init) => init.body?.includes("'ZREM'")
+  const down = db.instance((url, init) => init.body?.includes("'ZREM', key, ARGV[1]")
     ? new Response(null, { status: 503 }) : db.request(url, init))
   const other = db.instance()
   for (let i=0; i<8; i++) await (await status(send(down, listen), 200)).body.cancel()
@@ -265,4 +269,180 @@ test('even eight failed releases leave room to reconnect after 45 seconds', asyn
   t.mock.timers.tick(1)
   await (await status(send(other, listen), 200)).body.cancel()
   for (const group of db.redis.leases.values()) assert.equal(group.size, 0)
+})
+
+// Listeners of one book on several instances, none of which Vercel tells about a device that has gone.
+function listeners(t, options) {
+  const pending = new Set(), readers = []
+  const db = backend({ waitUntil(p) { pending.add(p); p.then(() => pending.delete(p)) }, ...options })
+  const instances = Array.from({ length: 3 }, () => db.instance())
+  const as = device => ({ ...listen, headers: { 'zonu-listener': String(device).repeat(32) } })
+  const read = async reader => {
+    const { done, value } = await reader.read()
+    return done ? 'ended' : new TextDecoder().decode(value).trim()
+  }
+  async function open(device, expected = 200, serve = instances[readers.length % 3]) {
+    const response = await status(send(serve, as(device)), expected)
+    if (expected !== 200) return
+    readers.push(response.body.getReader())
+    assert.equal(await read(readers.at(-1)), ': open')
+  }
+  const hear = () => Promise.all(readers.map(read))
+  const counts = () => [...db.redis.leases.values()].map(x => x.size)
+  t.after(async () => {
+    await Promise.all(readers.map(r => r.cancel()))
+    await Promise.all(pending)
+    assert.equal(db.redis.subscribers.size, 0)
+    assert.ok(counts().every(x => x === 0))
+  })
+  return { db, as, open, hear, counts, pending }
+}
+
+test('a device that comes back ends its old stream at once, and nobody else can', { timeout: 5000 }, async t => {
+  const { as, open, hear, counts, db } = listeners(t, { streams: { book: 1, ip: 1 } })
+  await open('a')
+  for (const other of ['b'.repeat(32), 'a'.repeat(31), 'a'.repeat(33), ''])
+    await status(send(db.instance(), { ...listen, headers: { 'zonu-listener': other } }), 429)
+  await status(send(db.instance(), { ...as('a'), auth: token() }), 429)
+  await open('a')
+  assert.deepEqual(counts().filter(Boolean), [1, 1])
+  await status(send(db.instance(), { body: api.push([record()]) }), 200)
+  assert.deepEqual(await hear(), ['ended', 'data: 1'])
+})
+
+test('however often a device comes back, no more than eight streams are open', { timeout: 10000 }, async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() })
+  const { open, hear, counts, pending } = listeners(t)
+  for (let i = 0; i < 33; i++) {
+    await open('a')
+    assert.ok(pending.size <= 8 && counts().every(x => x <= 8))
+  }
+  await setImmediate()
+  assert.equal(pending.size, 1)
+  t.mock.timers.tick(15000)
+  assert.deepEqual(await hear(), [...Array(32).fill('ended'), ': ping'])
+})
+
+test('displaced streams count until they end, even if they are never told', { timeout: 10000 }, async t => {
+  const { db, open, hear, counts, pending } = listeners(t)
+  const publish = db.redis.publish
+  db.redis.publish = function(text) { return text.length > 90 ? 0 : publish.call(this, text) }
+  for (let i = 0; i < 8; i++) await open('a')
+  await Promise.all([open('a', 429), open('b', 429)])
+  assert.deepEqual(counts(), [8, 8])
+  assert.equal(pending.size, 8)
+  db.redis.publish = publish
+  await open('a')
+  assert.deepEqual(counts(), [1, 1])
+  await status(send(db.instance(), { body: api.push([record()]) }), 200)
+  assert.deepEqual(await hear(), [...Array(8).fill('ended'), 'data: 1'])
+})
+
+test('giving up a takeover never lets a change reach nine listeners', { timeout: 5000 }, async t => {
+  const { db, as, open, hear, counts } = listeners(t)
+  for (let i = 0; i < 8; i++) await open(i)
+  await open(8, 429)
+  // The first device connects again on another instance and leaves as soon as Redis has given it the place.
+  const stop = new AbortController()
+  const again = db.instance(async (url, init) => {
+    const response = await db.request(url, init)
+    if (init.body?.includes("'ZADD'") && (await response.clone().json()).result === 1) stop.abort()
+    return response
+  })
+  await status(send(again, { ...as(0), signal: stop.signal }), 503)
+  assert.deepEqual(counts(), [7, 7])
+  await open(8)
+  await status(send(db.instance(), { body: api.push([record()]) }), 200)
+  assert.deepEqual(await hear(), ['ended', ...Array(8).fill('data: 1')])
+  assert.deepEqual(counts(), [8, 8])
+})
+
+test('a stream displaced while it connects ends before it says anything', { timeout: 5000 }, async t => {
+  const { db, as, open, counts } = listeners(t)
+  const gate = Promise.withResolvers(), connecting = Promise.withResolvers()
+  const slow = db.instance(async (url, init) => {
+    if (url.includes('/subscribe/')) {
+      connecting.resolve()
+      await gate.promise
+    }
+    return db.request(url, init)
+  })
+  const first = send(slow, as('a'))
+  await connecting.promise
+  await open('a')
+  assert.deepEqual(counts(), [2, 2])
+  gate.resolve()
+  await status(first, 503)
+  assert.deepEqual(counts(), [1, 1])
+})
+
+test('a stream whose instance slept past its lease says nothing more', { timeout: 5000 }, async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const { db, open, hear } = listeners(t, { streams: { book: 1, ip: 1 } })
+  await open('a')
+  t.mock.timers.tick(45000)
+  await open('b')
+  await status(send(db.instance(), { body: api.push([record()]) }), 200)
+  assert.deepEqual(await hear(), ['ended', 'data: 1'])
+})
+
+test('waiting for the own old stream stops on abort and gives way to a later attempt', { timeout: 5000 }, async t => {
+  const { db, as, open, counts, pending } = listeners(t, { streams: { book: 2, ip: 2 } })
+  // The old stream takes its time to release, and the other place belongs to somebody else.
+  const gate = Promise.withResolvers()
+  const slow = db.instance(async (url, init) => {
+    if (init.body?.includes("'ZREM', key, ARGV[1]")) await gate.promise
+    return db.request(url, init)
+  })
+  await open('a', 200, slow)
+  await open('b')
+  const claims = () => db.redis.calls.filter(x => x === 'EVAL').length
+  // Somebody who has nothing to wait for is refused by the first answer: the two limits and one claim.
+  const before = claims()
+  await open('c', 429)
+  assert.equal(claims() - before, 2)
+
+  // Each attempt is under way once Redis has its id as the latest.
+  const attempt = async request => {
+    const ids = () => [...db.redis.latest.values()].join()
+    const was = ids()
+    const response = send(db.instance(), { ...as('a'), ...request })
+    while (ids() === was) await pause(1)
+    return { response }
+  }
+  const stop = new AbortController()
+  const gone = await attempt({ signal: stop.signal })
+  stop.abort()
+  await status(gone.response, 503)
+  assert.equal(pending.size, 2)
+  const earlier = await attempt(), later = await attempt()
+  assert.deepEqual(counts(), [2, 2])
+  gate.resolve()
+  await status(earlier.response, 429)
+  const won = await status(later.response, 200)
+  assert.deepEqual(counts(), [2, 2])
+  await pause(100) // Nothing is left that could end it.
+  const reader = won.body.getReader()
+  assert.equal(new TextDecoder().decode((await reader.read()).value), ': open\n\n')
+  await status(send(db.instance(), { body: api.push([record()]) }), 200)
+  assert.equal(new TextDecoder().decode((await reader.read()).value), 'data: 1\n\n')
+  await reader.cancel()
+})
+
+test('a stream stops before its lease runs out while Redis says nothing', { timeout: 5000 }, async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() })
+  const { db, open, hear } = listeners(t, { streams: { book: 1, ip: 1 } })
+  let stalled = false
+  const serve = db.instance((url, init) => stalled && init.body?.includes("'ZADD'")
+    ? new Promise(() => {}) : db.request(url, init))
+  await open('a', 200, serve)
+  stalled = true
+  t.mock.timers.tick(44999)
+  await open('b', 429)
+  t.mock.timers.tick(1)
+  await open('b')
+  await status(send(db.instance(), { body: api.push([record()]) }), 200)
+  const heard = await hear()
+  assert.ok(!heard[0].startsWith('data'))
+  assert.equal(heard[1], 'data: 1')
 })
