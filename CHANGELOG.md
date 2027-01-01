@@ -13,6 +13,16 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ### Added
 
+- Headings divide a project: ⇧⌘N adds one below the selected to-do, and ⌥⇧⌘N puts the selected to-dos under it. Return or a
+  double-click renames a heading.
+- Drag a heading, or press ⌘↑ and ⌘↓, and all its to-dos come along. Drop it on another project in the sidebar to move it
+  there. Above loose to-dos, it takes them over. Headings and to-dos can be selected, moved, copied and deleted together.
+- Right-click a heading to duplicate it, make a project of it, archive it or delete it. Zonu asks what becomes of to-dos
+  that are still open.
+- Copy a heading and paste it into another project: its to-dos come along. With a heading selected, pasted lines go under it.
+- Search results and the Trash can be filtered by tag, too. In an open to-do, click a tag to choose it, press Delete to take it
+  away, or double-click it to open the picker.
+- AppleScript can delete a tag that is in use, with the tags under it. ⌘Z brings them back everywhere.
 - Drop to-dos on any list in the sidebar: Today, Someday, an area, the Trash and all the others. Projects go there too, and
   what is in the Trash comes back out that way.
 - To-dos planned for later can be dragged into order too, by themselves or together with others.
@@ -22,6 +32,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ### Fixed
 
+- A new to-do you are still writing no longer closes and loses its words when a link from another app adds checklist items at that moment.
 - ⌘V works in the note of a project.
 
 ## [0.4.0] - 2027-01-01

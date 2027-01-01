@@ -24,6 +24,7 @@ pub fn App.is_picked(a: zonu.App, id: u64) -> bool { a.picked.contains(id) }
 /// stand on screen, or the open one. A menu opened on a row outside the pick is about that row alone.
 pub fn App.targets(a: zonu.App) -> Vec<u64> {
     if a.popup is .Todo { id, .. } && !a.is_picked(id) { return [id] }
+    if a.popup is .Heading { .. } || a.picks_heading() { return [] }
     let ids = a.in_order(a.picked)
     if ids.is_empty() && a.open_matches() { return [a.open] }
     ids
@@ -33,6 +34,7 @@ pub fn App.targets(a: zonu.App) -> Vec<u64> {
 /// to-dos once, but finds out only for the picked ones whether they are on the page, and puts nothing in
 /// the order of the page. Only for when `popup` is `.None`.
 pub fn App.targets_by_book(a: zonu.App) -> Vec<u64> {
+    if a.picks_heading() { return [] }
     let ids: Vec<u64> = []
     if !a.picked.is_empty() {
         let these = zonu.set_of(a.picked)
@@ -118,7 +120,7 @@ pub fn App.pick(mut a: zonu.App, id: u64, how: zonu.How) {
         return
     }
     a.picked = [id]
-    if a.open != 0 && a.open != id { a.show(id) }
+    if a.open != 0 && a.open != id { a.show(if a.book.heading_ix(id).is_some() { 0 } else { id }) }
 }
 
 /// Opens a to-do and lets go of all others. Opening alone picks nothing, because copying and
@@ -183,6 +185,7 @@ pub fn App.keeps_rows(a: zonu.App, msg: zonu.Msg) -> bool {
         .Draft { .. } | .DraftStar | .AddFocus { .. } | .TagWalk { .. } | .Tag { act: .Find { .. } | .Walk { .. } } => true
         .Travel { act } => act is .Open { .. } | .Text { .. } | .Step { .. } | .Finish | .Scroll { .. } | .Pull { .. }
         .StepDraft { .. } | .CommentDraft { .. } | .CommentFocus { .. } | .Naming { .. } => true
+        .Heading { act } => act is .Type { .. }
         .DragMove { .. } | .DetailScroll { .. } | .Still | .Creep | .Frame { .. } => true
         // A search looks into titles, notes and subtasks.
         .Title { .. } | .StepText { .. } => a.query.is_empty()
@@ -203,16 +206,18 @@ pub fn App.keep_picks(mut a: zonu.App, before: [u64]) {
     if a.picked.is_empty() && a.cursor == 0 { return }
     let rows = a.selectable()
     let here = zonu.set_of(rows)
+    let anchored = here.contains(a.anchor)
     a.picked.retain { id => here.contains(id) }
     if !here.contains(a.cursor) {
-        // The arrow keys go on from the row that moved up, or from the last one.
+        // The arrow keys go on from the to-do that moved up, or from the last one. A heading is never meant.
         let at = before.find_index({ x => x == a.cursor }) ?? before.len
         let next: u64 = 0
+        for h in a.book.headings { let _ = here.remove(h.id) }
         for i in at..before.len { if here.contains(before[i]) { next = before[i]; break } }
         if next == 0 { for i in 0..at { if here.contains(before[i]) { next = before[i] } } }
         a.cursor = next
     }
-    if !here.contains(a.anchor) { a.anchor = a.cursor }
+    if !anchored { a.anchor = a.cursor }
 }
 
 // ---- Acting on them ----
@@ -299,6 +304,7 @@ fn App.follow(mut a: zonu.App, move rest: Vec<zonu.Rest>, mut cmds: ui.Cmds<zonu
             .Report { report } => a.report(move report, mut cmds)
             .Act { ids, what } => a.act(ids, what, mut cmds)
             .Focus { row } => cmds.focus(a.row_id(row))
+            .Heading { act } => a.heading_step(move act, mut cmds)
         }
     }
 }
@@ -339,6 +345,7 @@ pub fn App.is_carried(a: zonu.App, id: u64) -> bool {
 pub fn App.drop(mut a: zonu.App, id: u64, list: u64, moved: i64, mut cmds: ui.Cmds<zonu.Msg>) {
     if list != 0 { return a.follow(a.let_go(id, .Place { place: a.book.line_place(list) }), mut cmds) }
     a.drag = .None
+    if a.drop_by_heading(id, moved, mut cmds) { return }
     if !a.can_reorder() { return }
     if a.flat_today() {
         let .Some((rows, n)) = a.today_moved(id, moved) else { return }

@@ -9,8 +9,10 @@ pub enum HeadingAct {
     /// Opens the same field for the title of an old one.
     Rename { id: u64 }
     Type { text: str }
-    /// Return, or a click elsewhere. Without a title nothing is made or changed.
+    /// A click elsewhere. Without a title nothing is made or changed.
     Keep
+    /// Return: the same, and then the heading is picked.
+    Enter
     /// Escape
     Leave
     Nudge { id: u64, down: bool }
@@ -20,12 +22,15 @@ pub enum HeadingAct {
     Over { id: u64, row: u64 }
     /// To-dos let go under a heading, or above all with none, in front of another one or at the end with 0.
     Under { ids: Vec<u64>, heading: Option<u64>, before: u64 }
+    /// To another project, with everything under them. To-dos that are picked as well go along.
     Move { ids: Vec<u64>, list: u64 }
     Duplicate { id: u64 }
     Convert { id: u64 }
     /// Archives or deletes it, or asks first what becomes of the open to-dos under it.
     Archive { id: u64 }
     Delete { id: u64 }
+    /// Headings and to-dos that are picked together.
+    DeleteAll { ids: Vec<u64> }
     /// The answer to `App.heading_ask`.
     Yes { fate: zonu.Fate }
     No
@@ -36,8 +41,14 @@ pub enum HeadingAct {
 pub enum Fate { Done, Canceled, Trash, Stay }
 
 /// `open` is how many there were when the person was asked.
-@derive(Copy, Eq, Show)
-pub struct HeadingAsk { pub id: u64, pub delete: bool, pub open: u64 }
+@derive(Eq, Show)
+pub struct HeadingAsk {
+    pub id: u64
+    pub delete: bool
+    pub open: u64
+    /// What goes with it when more is picked.
+    pub also: Vec<u64> = []
+}
 
 /// The title being typed. There is no heading until it is kept, so leaving it takes nothing back.
 @derive(Eq, Show)
@@ -63,19 +74,31 @@ fn App.heading_act(mut a: zonu.App, move act: zonu.HeadingAct) -> zonu.Report {
             let was = std.mem.replace(mut a.heading_draft, .None)
             if move was is .Some(d) { a.heading_draft = .Some(HeadingDraft { text: move text, ..move d }) }
         }
-        .Keep => a.keep_heading()
+        .Keep => { let _ = a.keep_heading() }
+        .Enter => if a.keep_heading() is .Some(id) { a.pick_heading(id) }
         .Leave => a.heading_draft = .None
         .Nudge { id, down } => { let moved = a.book.nudge_heading(id, down); a.heading_did(moved, .Placed) }
         .Place { id, before } => { let moved = a.book.place_heading(id, before); a.heading_did(moved, .Placed) }
-        .Over { id, row } => { let moved = a.book.heading_over(id, row); a.heading_did(moved, .Placed) }
+        .Over { id, row } => {
+            let parts = a.sections()
+            if parts.is_empty() || parts[0].heading.is_some() || parts[0].fold.is_some() { return zonu.Report {} }
+            let moved = a.book.heading_over(id, row, .Some(zonu.set_of(parts[0].ids)))
+            a.heading_did(moved, .Placed)
+        }
         .Under { ids, heading, before } => { let moved = a.book.move_under(ids, heading, before); a.heading_did(moved, .Placed) }
         .Move { ids, list } => {
             let n = a.book.move_headings(ids, list)
-            a.heading_did(n > 0, .Placed)
-            if n > 0 { return zonu.Report { said: a.lang.said_headings_moved(n, a.book.list_name(list)), offer: .Undo } }
+            if n == 0 { return zonu.Report {} }
+            // Those under a heading are there already.
+            let these = zonu.set_of(ids)
+            let alone = [t.id for t in a.book.todos if t.list != list && these.contains(t.id)]
+            if !alone.is_empty() { let _ = a.book.move_all_to_list(alone, list, a.lang) }
+            a.heading_did(true, .Placed)
+            return zonu.Report { said: a.lang.said_headings_moved(n, alone.len(), a.book.list_name(list)), offer: .Undo }
         }
-        .Duplicate { id } => if a.book.copy_heading(id, a.minute) is .Some((_, made)) {
+        .Duplicate { id } => if a.book.copy_heading(id, a.minute) is .Some((twin, made)) {
             a.heading_did(true, .Added)
+            a.pick_heading(twin)
             return zonu.Report { said: a.lang.said_heading_copied(a.book.heading_title(id), made.len()), offer: .Undo }
         }
         .Convert { id } => {
@@ -105,6 +128,16 @@ fn App.heading_act(mut a: zonu.App, move act: zonu.HeadingAct) -> zonu.Report {
             }
             .Err(why) => return a.refuse(why)
         }
+        .DeleteAll { ids } => match try a.book.before_delete_all(ids) {
+            .Ok(open) => {
+                let these = zonu.set_of(ids)
+                let .Some(first) = a.book.headings.find({ h => these.contains(h.id) }) else { return zonu.Report {} }
+                let id = first.id
+                a.heading_ask = .Some(HeadingAsk { id, delete: true, open, also: [x for x in ids if x != id] })
+                if open == 0 { return a.heading_answer(.Stay) }
+            }
+            .Err(why) => return a.refuse(why)
+        }
         .Yes { fate } => return a.heading_answer(fate)
         .No => a.heading_ask = .None
     }
@@ -120,35 +153,48 @@ priv fn App.heading_did(mut a: zonu.App, changed: bool, ring: zonu.Ring) {
 
 priv fn Book.heading_title(b: zonu.Book, id: u64) -> str { if b.heading_ix(id) is .Some(i) { b.headings[i].title.clone() } else { "" } }
 
-priv fn App.keep_heading(mut a: zonu.App) {
+/// The heading that was made or named, or nothing without a title.
+priv fn App.keep_heading(mut a: zonu.App) -> Option<u64> {
     let was = std.mem.replace(mut a.heading_draft, .None)
-    let .Some(d) = move was else { return }
+    let .Some(d) = move was else { return .None }
     if d.id != 0 {
         let renamed = a.book.rename_heading(d.id, d.text)
-        return a.heading_did(renamed, .Placed)
+        a.heading_did(renamed, .Placed)
+        return .Some(d.id)
     }
     let made = a.book.new_heading(d.list, d.text, d.row, d.ids)
     a.heading_did(made.is_some(), .Added)
+    made
 }
 
 priv fn App.heading_answer(mut a: zonu.App, fate: zonu.Fate) -> zonu.Report {
     let was = std.mem.replace(mut a.heading_ask, .None)
-    let .Some(q) = was else { return zonu.Report {} }
+    let .Some(q) = move was else { return zonu.Report {} }
     // An answer to the other question.
     if q.delete != (fate is .Trash | .Stay) { return zonu.Report {} }
     if fate is .Trash && a.has_draft() { return zonu.Report { said: a.lang.finish_draft() } }
     let title = a.book.heading_title(q.id)
+    let all = q.also.clone()
+    all.push(q.id)
+    let trashed = a.book.trash.todos.len()
     let done = match fate {
         .Done => try a.book.archive_heading(q.id, .Done { at: a.minute }, a.minute, q.open)
         .Canceled => try a.book.archive_heading(q.id, .Canceled { at: a.minute }, a.minute, q.open)
+        .Trash | .Stay if !q.also.is_empty() => try a.book.delete_all(all, fate is .Trash, a.minute, q.open, mut a.deletions)
         .Trash | .Stay => try a.book.delete_heading(q.id, fate is .Trash, a.minute, q.open, mut a.deletions)
     }
     match done {
         // Something came or went since the question, so its number was wrong.
-        .Ok(now) if now != q.open => { a.heading_ask = .Some(HeadingAsk { open: now, ..q }); zonu.Report {} }
+        .Ok(now) if now != q.open => { a.heading_ask = .Some(HeadingAsk { open: now, ..move q }); zonu.Report {} }
         .Ok(n) => {
             a.heading_did(true, if q.delete { .Removed } else { .Done })
             if a.book.todo_ix(a.open).is_none() { a.show(0) }
+            if !q.also.is_empty() {
+                let these = zonu.set_of(all)
+                let todos = a.book.trash.todos.len() - trashed
+                let headings = all.len() - [x.todo.id for x in a.book.trash.todos if these.contains(x.todo.id)].len()
+                return zonu.Report { said: a.lang.said_headings_deleted(headings, todos), offer: .Undo }
+            }
             zonu.Report { said: if !q.delete { a.lang.said_heading_archived(title) } else { a.lang.said_heading_deleted(title, if fate is .Trash { n } else { 0 }) }, offer: .Undo }
         }
         .Err(why) => a.refuse(why)
