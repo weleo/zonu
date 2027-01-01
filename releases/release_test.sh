@@ -202,7 +202,7 @@ plutil -convert xml1 -o "$at/Info.plist" "$at/i.json"; rm "$at/i.json"
 if [ -s "$at/signed" ] && [[ $ZONU_VERSION != 0.[012].* ]]; then
   keys=releases/updates/$1.keys
   mkdir "$at/Frameworks"
-  echo library > "$at/Frameworks/libzonu-update-$ZONU_BUILD.dylib"
+  for which in update sync; do echo library > "$at/Frameworks/libzonu-$which-$ZONU_BUILD.dylib"; done
   plutil -insert ZonuUpdateKey -string "$(head -1 "$keys")" "$at/Info.plist"
   plutil -insert ZonuRecoveryKey -string "$(tail -1 "$keys")" "$at/Info.plist"
   plutil -insert ZonuUpdateTeam -string TEAM123456 "$at/Info.plist"

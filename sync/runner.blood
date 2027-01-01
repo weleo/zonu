@@ -5,6 +5,7 @@
 namespace zonu.sync
 
 /// What goes between the threads, as the window sees it. All of it stays for as long as Zonu runs.
+@derive(Copy)
 pub struct Lanes {
     pub jobs: view std.sync.Channel<Job>
     pub done: view std.sync.Channel<Done>
@@ -51,19 +52,25 @@ pub struct Begin {
 
 /// Runs one worker after the other, until `starts` is closed. `dir` has the to-dos. `closed` are the
 /// folders that a nightly must not write in, and otherwise none.
-pub fn work(dir: str, closed: Vec<str>, starts: std.sync.Channel<Begin>, ends: std.sync.Channel<bool>, inbox: std.sync.Channel<Note>, news: std.sync.Channel<News>)
+pub fn work(dir: str, closed: [str], starts: std.sync.Channel<Begin>, ends: std.sync.Channel<bool>, inbox: std.sync.Channel<Note>, news: std.sync.Channel<News>)
     needs { Vault, Line, Ear, Bell, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
 {
     while (try starts.recv()) is .Ok(begin) {
-        let first = begin.seal is .Some(_)
-        provide { Folder(dir, begin.minute) } { provide { Apart(dir, closed.clone(), begin.seal ?? [], first) } {
-            let _ = try run(begin.secret, begin.book, inbox, news)
-        } }
+        serve(dir, closed, begin, inbox, news)
         // What came too late for this one isn't for the next.
         while inbox.try_recv() is .Ok(_) {}
         let _ = ends.send(true)
         Bell.ring()
     }
+}
+
+/// One worker, until it is told to leave. If the cryptography doesn't work it ends at once, and the window sees that in `ends`.
+fn serve(dir: str, closed: [str], begin: Begin, inbox: std.sync.Channel<Note>, news: std.sync.Channel<News>)
+    needs { Vault, Line, Ear, Bell, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+{
+    provide { Folder(dir, begin.minute) } { provide { Apart(dir, closed.to_vec(), begin.seal ?? [], begin.seal is .Some(_)) } {
+        run(begin.secret, begin.book, inbox, news) catch { NoVault { .. } => return }
+    } }
 }
 
 /// The folder as Zonu found it: with `first`, it has `seal` for whoever asks first. A nightly never writes where Zonu's to-dos
@@ -314,15 +321,21 @@ priv fn Runner.broke_off(mut r: Runner, mut a: zonu.App, lanes: Lanes) needs { s
     r.stands(mut a, turn, Problem { step: .Trouble })
 }
 
+/// From here on there is a page, and nothing of the library fails any more.
+fn Runner.loaded(mut r: Runner, mut a: zonu.App, lanes: Lanes) {
+    r.started = true
+    a.sync = zonu.sync_pane.open(true)
+    r.out.page = true
+    r.give(lanes, .Ask { turn: 0 }, .Read)
+}
+
 /// What the keeper answered.
 priv fn Runner.finish(mut r: Runner, mut a: zonu.App, lanes: Lanes, done: Done) needs { std.sys.Fs, std.sys.Clock } {
     let .Some(at) = std.mem.replace(mut r.at, .None) else { return }
     match at {
         .Load => {
             if !(done is .Loaded { ok: true }) { r.live = false; return }
-            a.sync = zonu.sync_pane.open(true)
-            r.out.page = true
-            r.give(lanes, .Ask { turn: 0 }, .Read)
+            r.loaded(mut a, lanes)
         }
         .Ask { turn } => match done {
             .Read { stored: .There { secret } } => {
@@ -332,7 +345,7 @@ priv fn Runner.finish(mut r: Runner, mut a: zonu.App, lanes: Lanes, done: Done) 
             }
             .Read { stored: .Absent } => {
                 // From turning sync off, if that was cut short.
-                forget_files(r.dir) catch { std.sys.IoError { .. } => () }
+                r.clear()
                 r.seal = .None
                 r.say(mut a, turn, .Off)
             }
@@ -361,10 +374,15 @@ priv fn Runner.finish(mut r: Runner, mut a: zonu.App, lanes: Lanes, done: Done) 
             // Without the number nothing syncs any more, even if Zonu is cut off right here. Then the next start removes the file.
             r.stop(mut a, lanes)
             r.secret = .None
-            forget_files(r.dir) catch { std.sys.IoError { .. } => () }
+            r.clear()
             r.say(mut a, turn, .Left)
         }
     }
+}
+
+/// Nothing of sync stays on the disk once it is off. What can't be removed now goes at the next start, as there is no number.
+priv fn Runner.clear(r: Runner) needs { std.sys.Fs } {
+    forget_files(r.dir) catch { std.sys.IoError { .. } => return }
 }
 
 priv fn Runner.undo(mut r: Runner, lanes: Lanes, turn: u64) {

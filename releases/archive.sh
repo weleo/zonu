@@ -96,6 +96,15 @@ check_archive() {
   otool -v -s __TEXT __cstring "$lib" > "$trash/strings"
   if grep -Eq '_up_die$|_zonu_up_die$' "$trash/symbols" || grep -Ei '127[.]0[.]0[.]1|localhost|http://' "$trash/strings" >/dev/null ||
      plutil -extract NSAppTransportSecurity xml1 -o - "$dest/Contents/Info.plist" >/dev/null 2>&1; then fail "Trial update code or network exceptions."; fi
+  # Releases from before sync have no library for it.
+  lib="$dest/Contents/Frameworks/libzonu-sync-$(fact .build).dylib"
+  if [ -e "$lib" ]; then
+    check_code "$lib" "$team"
+    is "Processor of the sync library" "$(lipo -archs "$lib")" arm64
+    # The one for trials also speaks to this Mac without TLS.
+    otool -v -s __TEXT __cstring "$lib" > "$trash/strings"
+    if grep -E '127[.]0[.]0[.]1|localhost' "$trash/strings" >/dev/null; then fail "The sync library is the one for trials."; fi
+  fi
   if [ -z "$unsent" ]; then
     xcrun stapler validate "$dest" || fail "The archived app has no ticket."
     spctl --assess --type execute -vv "$dest" > "$trash/assessment" 2>&1 &&
