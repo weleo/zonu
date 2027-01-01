@@ -1,7 +1,6 @@
 /// The keyboard in the open to-do.
 namespace zonu.card_view
 
-@derive(Copy)
 pub struct Layout {
     /// How high the card was when it was last drawn. Zero until then.
     pub tall: f32 = 0.0
@@ -9,6 +8,33 @@ pub struct Layout {
     pub moved: bool = false
     /// The row that was pressed when the card closed, and where it stood. It stays under the pointer.
     pub hold: Option<(u64, f32)> = .None
+    /// Where the note and the subtasks begin in the card, as last drawn, and the subtask that has the keyboard.
+    pub note_at: f32 = 0.0
+    pub steps_at: f32 = 0.0
+    pub step: ui.Id = ui.NO_KEY
+    /// The Add button, while it is dragged.
+    pub add: Option<zonu.adding.Held> = .None
+    pub add_seq: u64 = 0
+}
+
+/// What of something in the card is near enough to the window to be drawn, in points from its own top. `begins` is
+/// where the window starts, from the top of the card. Before the card was measured, and for VoiceOver, that is all of it.
+fn near(a: zonu.App, mut v: ui.View<zonu.Msg>, begins: Option<f32>, at: f32) -> (f32, f32) {
+    let .Some(y) = begins else { return zonu.note.ALL }
+    if a.ax || a.card_layout.tall == 0.0 { return zonu.note.ALL }
+    (y - at - zonu.rows.SPARE, y - at + zonu.look.viewport(mut v).h + zonu.rows.SPARE)
+}
+
+/// Notes where the parts are. Says whether one has moved so far that others may have to be drawn.
+fn measure(mut a: zonu.App, w: ui.Scene<zonu.Msg>, card: ui.Rect) -> bool {
+    let body = zonu.detail_body(a)
+    let steps = body.child("p2").child("steps").child("rows")
+    let at = [if w.rect_of(body.child("p3").child("note")) is .Some(r) { r.y - card.y } else { 0.0 }, if w.rect_of(steps) is .Some(r) { r.y - card.y } else { 0.0 }]
+    let far = std.f32.abs(at[0] - a.card_layout.note_at) > zonu.rows.SPARE / 4.0 || std.f32.abs(at[1] - a.card_layout.steps_at) > zonu.rows.SPARE / 4.0
+    a.card_layout.note_at = at[0]
+    a.card_layout.steps_at = at[1]
+    a.card_layout.step = zonu.rows.owner(w.slab.v.decl, steps, w.focused())
+    far
 }
 
 pub fn Layout.reset_height(mut p: Layout) { p.tall = 0.0 }
@@ -16,7 +42,7 @@ pub fn Layout.reset_height(mut p: Layout) { p.tall = 0.0 }
 /// Does what a message for the card says, and takes the keyboard where that leads.
 pub fn act(mut a: zonu.App, move act: zonu.card.Act, mut cmds: ui.Cmds<zonu.Msg>) {
     let remind = act is .Begin { what: .Remind }
-    let replace = act is .Find { act: .Swap } | .Find { act: .SwapAll }
+    let replace = act is .Find { act: .Swap } | .Find { act: .SwapAll { .. } }
     a.card_act(move act, mut cmds)
     if replace && !a.card.find.typed {
         cmds.retire(zonu.find_field())
@@ -103,8 +129,15 @@ pub enum Act {
     /// Closes the card and keeps what was changed. The keyboard goes back to the row.
     Commit
     CopySteps
+    /// A new to-do where the add bar would put it, or in the Inbox if this page takes none.
+    New
     /// A new to-do under the picked ones.
     Below
+    /// The Add button is dragged, let go, or its drag was taken from it.
+    Hold { x: f32, y: f32 }
+    LetGo { x: f32, y: f32 }
+    Land { seq: u64 }
+    GiveUp
     Insert { at: Target }
     Find { act: zonu.find.Act }
     Begin { what: Part }
@@ -121,6 +154,22 @@ pub fn App.card_act(mut a: zonu.App, move act: zonu.card.Act, mut cmds: ui.Cmds<
     match move act {
         .Commit => a.commit()
         .CopySteps => a.copy_steps(mut cmds)
+        .New => a.insert(if a.can_add() { .Page } else { .Place { to: .List { id: zonu.INBOX } } })
+        .Hold { x, y } => {
+            if a.card_layout.add is .None | .Some(zonu.adding.Held { dropped: true, .. }) {
+                a.card_layout.add_seq += 1
+                a.card_layout.add = .None
+            }
+            let h = a.card_layout.add ?? zonu.adding.Held { x, y, page: a.place_key() }
+            a.card_layout.add = .Some(zonu.adding.Held { x, y, ..h })
+        }
+        .LetGo { x, y } => a.card_layout.add = if a.card_layout.add is .Some(h) && !h.gone { .Some(zonu.adding.Held { x, y, dropped: true, ..h }) } else { .None }
+        .Land { seq } => {
+            if seq != a.card_layout.add_seq { return }
+            let .Some(h) = std.mem.replace(mut a.card_layout.add, .None) else { return }
+            if h.checked && !h.gone && h.page == a.place_key() && a.popup is .None && h.to is .Some(at) { a.insert(at) }
+        }
+        .GiveUp => a.card_layout.add = .None
         .Below => {
             let at = a.below()
             a.insert(at)
