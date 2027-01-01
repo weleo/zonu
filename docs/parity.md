@@ -70,7 +70,7 @@ Shortcuts then: ⌘N to-do, ⌘L list, ⌘F search, ⌘D complete, ⌘⌫ delete
 ⌘1 normal view, ⌘2 without the sidebar, ⌘3 mini.
 
 On purpose different: nothing moves longer than 200 ms (the web client took 300 to 400), and dark mode, which didn't exist.
-Since the work towards [Things 3](parity/things3.md), the greys are warm, cards have corners of 6 pt, and what was blue is purple: the
+Since the work towards [Things 3](parity/things3.md), the greys are warm, cards have corners of 8 pt, and what was blue is purple: the
 chosen row, dates, tags and links. The scales of type, distances, heights and corners are at the top of `view/look.blood`.
 Quick Add also says which list a to-do it found is in.
 

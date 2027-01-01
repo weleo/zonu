@@ -56,10 +56,18 @@ uint32_t zonu_bar_moved(float *x, float *top, float *low, float *tall) {
     return 1;
 }
 
-// Whether another app keeps this key for itself, together with `mods`: 1 for ⌘, 2 for ⇧, 4 for ⌥, 8 for ⌃.
+// 2 for a macOS shortcut, 1 for another app, 0 if free. Modifier bits: 1 for ⌘, 2 for ⇧, 4 for ⌥, 8 for ⌃.
 // macOS tells only those who ask for the same, and lets all others share a key without a word.
 uint32_t zonu_key_taken(uint32_t key, uint32_t mods) {
     UInt32 held = (mods & 1 ? cmdKey : 0) | (mods & 2 ? shiftKey : 0) | (mods & 4 ? optionKey : 0) | (mods & 8 ? controlKey : 0);
+    // An enabled system shortcut must stay with macOS, even when Carbon would let us share it.
+    CFArrayRef system = NULL;
+    if (CopySymbolicHotKeys(&system) != noErr || !system) return 2;
+    for (NSDictionary *entry in CFBridgingRelease(system)) {
+        if (![entry[(__bridge NSString *)kHISymbolicHotKeyEnabled] boolValue]) continue;
+        UInt32 flags = [entry[(__bridge NSString *)kHISymbolicHotKeyModifiers] unsignedIntValue];
+        if ((flags & ~kEventKeyModifierFnMask) == held && [entry[(__bridge NSString *)kHISymbolicHotKeyCode] unsignedIntValue] == key) return 2;
+    }
     EventHotKeyRef mine = NULL;
     OSStatus answer = RegisterEventHotKey(key, held, (EventHotKeyID){ 'Zonu', 0 }, GetApplicationEventTarget(),
                                           kEventHotKeyExclusive, &mine);
@@ -120,9 +128,31 @@ uint64_t zonu_keys_letters(uint32_t *out, size_t capacity) {
     return n;
 }
 
-uint32_t zonu_keys_code(uint32_t ch) {
-    for (unsigned i = 0; i < 128; i++) if (named[i] == ch) return i;
+// The character a key types on the keyboard in use without any other, in lower case. 0 for none, and for an accent
+// that waits for a letter.
+uint32_t zonu_keys_typed(uint32_t code) {
     TISInputSourceRef source = TISCopyCurrentKeyboardLayoutInputSource();
+    if (!source) return 0;
+    CFDataRef data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
+    UInt32 state = 0;
+    UniCharCount count = 0;
+    UniChar text[4];
+    BOOL one = data && code < 128 && UCKeyTranslate((const void *)CFDataGetBytePtr(data), code, kUCKeyActionDown, 0, LMGetKbdType(), 0,
+                                                    &state, 4, &count, text) == noErr && count == 1 && !state && text[0] > 32 && text[0] != 127;
+    CFRelease(source);
+    return one ? text[0] : 0;
+}
+
+// Whether the keyboard in use types Latin letters.
+uint32_t zonu_keys_latin(void) {
+    TISInputSourceRef source = TISCopyCurrentKeyboardLayoutInputSource();
+    CFBooleanRef latin = source ? TISGetInputSourceProperty(source, kTISPropertyInputSourceIsASCIICapable) : NULL;
+    BOOL result = !latin || CFBooleanGetValue(latin);
+    if (source) CFRelease(source);
+    return result;
+}
+
+static uint32_t codeIn(TISInputSourceRef source, uint32_t ch) {
     if (!source) return UINT32_MAX;
     CFDataRef data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
     const UCKeyboardLayout *layout = data ? (const void *)CFDataGetBytePtr(data) : NULL;
@@ -140,6 +170,13 @@ uint32_t zonu_keys_code(uint32_t ch) {
     }
     CFRelease(source);
     return result;
+}
+
+// Where K is on a Russian keyboard, the Latin one that macOS keeps beside it knows.
+uint32_t zonu_keys_code(uint32_t ch) {
+    for (unsigned i = 0; i < 128; i++) if (named[i] == ch) return i;
+    uint32_t code = codeIn(TISCopyCurrentKeyboardLayoutInputSource(), ch);
+    return code != UINT32_MAX ? code : codeIn(TISCopyCurrentASCIICapableKeyboardLayoutInputSource(), ch);
 }
 
 // While Blood's view has focus it dispatches keys straight to the menus. A temporary first
@@ -188,6 +225,8 @@ void zonu_keys_record(uint32_t on) {
             NSString *base = [e charactersByApplyingModifiers:0].lowercaseString;
             unichar c = base.length == 1 ? [base characterAtIndex:0] : 0;
             recorded = c >= 32 && c < 0xf700 && !CFStringIsSurrogateHighCharacter(c) && !CFStringIsSurrogateLowCharacter(c) ? c : 27;
+            // An accent that waits for a letter: say so, instead of giving up without a word.
+            if (!base.length) recorded = 1;
         }
         zonu_wake();
         return nil;

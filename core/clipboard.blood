@@ -2,11 +2,19 @@
 /// clipboard still has the very text that was written then. Nothing but text is ever read from outside.
 namespace zonu
 
+/// A section of the page, as it was when it was copied.
+@derive(Eq)
+pub struct Kept {
+    /// The heading, if it was copied with what is under it.
+    pub heading: Option<zonu.Heading> = .None
+    pub todos: Vec<zonu.Todo> = []
+}
+
 @derive(Eq)
 pub struct Clip {
     pub text: str
-    /// As they were when they were copied.
-    pub todos: Vec<zonu.Todo>
+    /// In the order of the page.
+    pub parts: Vec<zonu.Kept>
     /// What Move Here would move. Empty once it did.
     pub from: Vec<u64>
 }
@@ -14,21 +22,24 @@ pub struct Clip {
 /// Remembers `parts`, which went to the clipboard as `text`.
 pub fn App.keep_clip(mut a: zonu.App, text: str, parts: [zonu.Section]) {
     let at = a.book.sources(parts)
-    let todos: Vec<zonu.Todo> = []
+    let kept: Vec<zonu.Kept> = []
     let from: Vec<u64> = []
     for p in parts {
+        let heading: Option<zonu.Heading> = if p.heading is .Some(id) && a.book.heading_ix(id) is .Some(i) { .Some(a.book.headings[i].clone()) } else { .None }
+        let todos: Vec<zonu.Todo> = []
         for id in p.ids {
             let .Some(source) = at.lookup(id) else { continue }
             todos.push(a.book.at_source(source).to_owned())
             if source is .Live { .. } { from.push(id) }
         }
+        kept.push(zonu.Kept { heading: move heading, todos: move todos })
     }
-    a.clip = .Some(zonu.Clip { text: text.clone(), todos: move todos, from: move from })
+    a.clip = .Some(zonu.Clip { text: text.clone(), parts: move kept, from: move from })
 }
 
-/// Count the children and allow for one loose list. A book with next_id at the maximum can't be reopened.
-fn Book.room_for_copies(b: zonu.Book, todos: [zonu.Todo]) -> bool {
-    let count = todos.len + 1
+/// Count the children and the new headings, and allow for one loose list. A book with next_id at the maximum can't be reopened.
+fn Book.room_for_copies(b: zonu.Book, todos: [zonu.Todo], headings: u64 = 0) -> bool {
+    let count = todos.len + headings + 1
     for t in todos { count += t.steps.len() + t.comments.len() + t.files.len() }
     b.next_id < std.u64.MAX - count
 }
@@ -60,12 +71,21 @@ priv fn App.beside(a: zonu.App) -> Option<u64> {
 
 /// Pastes what was copied here if `text` is still that, and returns what to say. None if it isn't.
 pub fn App.paste_clip(mut a: zonu.App, text: str) -> Option<zonu.Report> {
-    let block: Vec<zonu.Todo> = match a.clip {
-        .Some(c) if c.text == text => c.todos.clone()
+    let parts: Vec<zonu.Kept> = match a.clip {
+        .Some(c) if c.text == text => c.parts.clone()
         _ => { a.clip = .None; return .None }
     }
+    let block: Vec<zonu.Todo> = []
+    // Each heading, and how many of the to-dos come before those under it and up to their end.
+    let headings: Vec<(zonu.Heading, u64, u64)> = []
+    for p in move parts {
+        let zonu.Kept { heading, todos } = move p
+        let from = block.len()
+        block.append_move(move todos)
+        if move heading is .Some(h) { headings.push((move h, from, block.len())) }
+    }
     if block.is_empty() { return .None }
-    if !a.book.room_for_copies(block) { return .Some(zonu.Report { said: a.lang.none_to_take() }) }
+    if !a.book.room_for_copies(block, headings.len()) { return .Some(zonu.Report { said: a.lang.none_to_take() }) }
     if !a.takes_new(.Page) { a.go(.List { id: zonu.INBOX }) }
     let beside = a.beside()
     let under: Option<u64> = if beside is .Some(i) { a.book.open_heading(a.book.todos[i].heading) } else { .None }
@@ -76,6 +96,15 @@ pub fn App.paste_clip(mut a: zonu.App, text: str) -> Option<zonu.Report> {
         t.pending = shelf.mark(t.state())
         t.tags.retain { x => tags.contains(x) }
         t.heading = under
+    }
+    // Anywhere but in an open project they go without their headings.
+    let project = zonu.share.project_here(a)
+    if project != 0 {
+        for (h, from, to) in headings {
+            let id = a.book.fresh_id()
+            a.book.headings.push(zonu.Heading { id, list: project, archived: .None, ..h.clone() })
+            for i in from..to { block[i].heading = .Some(id) }
+        }
     }
     let made = [t.id for t in block]
     let at = if beside is .Some(i) { i + 1 } else if a.book.prefs.add_on_top { 0 } else { a.book.todos.len() }
