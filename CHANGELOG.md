@@ -30,6 +30,9 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - A reminder’s notification has buttons: complete the to-do, or be reminded again in 15 minutes, in one or three hours, or tomorrow.
 - Select text in another app and choose Services → Add to Zonu. It becomes a to-do in your Inbox, with a link to where it’s
   from if that app gives one, as Safari does.
+- Drop text, links, messages and files from other apps between two to-dos, on a list or, for files, on Zonu in the Dock.
+  They become new to-dos. A file dropped on a to-do is still added to it.
+- Copied to-dos keep everything when you paste them in Zonu: dates, tags, stars, notes, comments and files.
 - Share to-dos with other apps through the Mac’s share menu: right-click them, or choose File → Share….
 - Control-click Zonu in the Dock for Quick Add, a new to-do, and Today, Inbox and Upcoming.
 - Choose what the number on the Dock icon counts in Settings → Notifications: Today, overdue, Today and Inbox, or nothing.
@@ -87,6 +90,9 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Give a tag a letter or digit in Window → Tags: right-click it and choose Set key…. ⌃ with that key gives the tag to
   what you selected or takes it away, and ⌃⌥ with it shows only what has the tag.
 - AppleScript renames tags as the Tags window does, also where Trash or a repeating to-do has them.
+- Settings → Calendar: show the events of the calendars you choose above your to-dos in Today, Tomorrow and the next seven
+  days of Upcoming, and offer a list from Reminders in the Inbox, where Import copies an entry to Zonu. File → Import from
+  Reminders… copies everything at once. The originals stay in Reminders.
 - After an update Zonu tells you once and links to what is new. Help → What’s New opens it any time.
 - Type “settings” in Quick Search and press Return to open Settings.
 

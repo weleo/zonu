@@ -36,7 +36,7 @@ where Zonu is going, this one is newer.
 
 ## Scorecard
 
-**729 rows.** 298 present, 159 partial, 272 missing. In version 0.3.0 it was 47, 157 and 525.
+**729 rows.** 298 present, 157 partial, 274 missing. In version 0.3.0 it was 47, 157 and 525.
 
 | Area | Present | Partial | Missing | Rows |
 | --- | ---: | ---: | ---: | ---: |
@@ -45,10 +45,10 @@ where Zonu is going, this one is newer.
 | [To-dos, dates and repeats](#to-dos-dates-and-repeats) | 70 | 24 | 22 | 116 |
 | [Quick Entry, navigation and windows](#quick-entry-navigation-and-windows) | 26 | 23 | 29 | 78 |
 | [Keyboard shortcuts](#keyboard-shortcuts) | 76 | 18 | 41 | 135 |
-| [Automation and system integration](#automation-and-system-integration) | 65 | 33 | 91 | 189 |
+| [Automation and system integration](#automation-and-system-integration) | 65 | 31 | 93 | 189 |
 | [Settings, appearance, import, export and print](#settings-appearance-import-export-and-print) | 14 | 11 | 15 | 40 |
 | [iPhone, iPad, Watch and Vision](#iphone-ipad-watch-and-vision) | 1 | 2 | 20 | 23 |
-| **All** | **298** | **159** | **272** | **729** |
+| **All** | **298** | **157** | **274** | **729** |
 
 What the 431 partial and missing rows wait for:
 
@@ -60,7 +60,7 @@ What the 431 partial and missing rows wait for:
 | An app for iPhone, iPad, Watch or Vision | 41 | 0 | 5 | 36 |
 | A decision: [candidates to leave out](#candidates-to-leave-out) | 23 | 0 | 0 | 23 |
 
-Of the 317 open rows in the build plan, 155 are partial and 162 missing. The 21 of these marked `apple-later` can be
+Of the 317 open rows in the build plan, 153 are partial and 164 missing. The 21 of these marked `apple-later` can be
 developed with ad hoc signing, though macOS may ask for permission again after an update.
 
 ## How to read the tables
@@ -1013,8 +1013,8 @@ Zonu's own keys without a counterpart there can stay: ⌘0 (main window), ⇧⌘
 
 | ID | Feature | In Things 3 | Zonu | In Zonu today, and the gap | P | Needs | Chunk | Source |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| A-01 | `things:///` URL scheme, enabling setting | `things:///command?param=value` opens the app and runs a command. The first link asks whether to enable the scheme; Settings switch it later. Scheme version 2. | present | `mac/Info.plist` registers `zonu:///`, `mac/link.m` receives the link and `link.blood` `turn` runs it. The first link from outside asks, and Settings → Automation switches it later (`view/settings.blood` `links`). Nightly has its own scheme, and `version` answers 2. | P1 | — | 18 | [URL scheme](https://culturedcode.com/things/support/articles/2803573/), [3.4](https://culturedcode.com/things/blog/2018/02/hey-things/) |
-| A-02 | Authorization token (`auth-token`) | A secret per installation. Commands that change existing data require it. Settings show it under Manage. | present | `link.blood` `save` makes a random secret for each installation and keeps it outside the book. Settings → Automation shows, copies and replaces it (`view/settings.blood` `links`). `core/link.blood` `authorized` checks it for every command that writes, `add` included. | P1 | — | 18 | [URL scheme](https://culturedcode.com/things/support/articles/2803573/), [Mac notes](https://culturedcode.com/things/support/articles/1100684/) |
+| A-01 | `things:///` URL scheme, enabling setting | `things:///command?param=value` opens the app and runs a command. The first link asks whether to enable the scheme; Settings switch it later. Scheme version 2. | present | `mac/Info.plist` registers `zonu:///`, `mac/link.m` receives the link and `link.blood` `turn` runs it. The first link from outside asks, and Settings → Links switches it later (`view/settings.blood` `links`). Nightly has its own scheme, and `version` answers 2. | P1 | — | 18 | [URL scheme](https://culturedcode.com/things/support/articles/2803573/), [3.4](https://culturedcode.com/things/blog/2018/02/hey-things/) |
+| A-02 | Authorization token (`auth-token`) | A secret per installation. Commands that change existing data require it. Settings show it under Manage. | present | `link.blood` `save` makes a random secret for each installation and keeps it outside the book. Settings → Links shows, copies and replaces it (`view/settings.blood` `links`). `core/link.blood` `authorized` checks it for every command that writes, `add` included. | P1 | — | 18 | [URL scheme](https://culturedcode.com/things/support/articles/2803573/), [Mac notes](https://culturedcode.com/things/support/articles/1100684/) |
 | A-03 | x-callback-url | Every command calls `x-success`, `x-error` or `x-cancel`; results such as `x-things-id` are added to the success address. | present | `core/link.blood` `read` takes `x-success`, `x-error` and `x-cancel` with every command, and `success_url` adds `x-zonu-id` and the other results. It opens only custom app schemes, and asks first when the token is not in the link. Declining activation sends `x-cancel`. Quick Add reports success when the draft is prepared (`link.blood` `turn`). | P2 | — | 18 | [URL scheme](https://culturedcode.com/things/support/articles/2803573/) |
 | A-04 | Link Builder | A form on the support page that writes percent-encoded links for `add`, `add-project`, `update`, `update-project`, `show`, `search` and `json`. | missing | No such page. Belongs on the website, not in the app; documentation with examples does the same job. | P2 skip? | — | skip? | [URL scheme](https://culturedcode.com/things/support/articles/2803573/), [3.4](https://culturedcode.com/things/blog/2018/02/hey-things/) |
 | A-05 | Copy Link, getting IDs | Control-click a to-do or a list, Share → Copy Link. The link opens that item, and its end is the ID that commands ask for. | present | Control-click a to-do or project, or Edit → Copy Link, copies `zonu:///show?id=…` (`core/copy_link.blood` `copy`). The number at its end is the ID the commands take. Without a selection, Edit → Copy Link copies the link of the page, also of an area. | P1 | — | 18 | [URL scheme](https://culturedcode.com/things/support/articles/2803573/), [Mac notes](https://culturedcode.com/things/support/articles/1100684/) |
@@ -1211,8 +1211,8 @@ Zonu's own keys without a counterpart there can stay: ⌘0 (main window), ⇧⌘
 
 | ID | Feature | In Things 3 | Zonu | In Zonu today, and the gap | P | Needs | Chunk | Source |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| A-133 | Local MCP server (beta) | `thingscli mcp` in the app bundle, off by default. AI apps read, create, change and complete items, move windows and change settings. | partial | `zonu-cli mcp` in the app bundle, off by default. It reads, creates, changes, completes and restores through the command layer of chunk 18 (`core/assistant_write.blood` `run`, `assistant.blood` `handle`) and changes settings that are only about looks. It also reads Tomorrow, Deadlines, Repeating and the selection. Missing: moving windows (26, 27), All Projects, Later Projects and Logged Projects as lists of their own (`list_projects` has the projects), making or changing repeats, reminders and headings, and renaming tags. | P2 | — | 29 | [AI apps](https://culturedcode.com/things/support/articles/8842121/), [MCP post](https://culturedcode.com/things/blog/2026/12/hi-there-mcp/), [Mac notes](https://culturedcode.com/things/support/articles/1100684/) |
-| A-134 | Set-up for assistant apps | Documented steps for several desktop and command-line assistant apps, one of them through an extension to download, and a prompt to copy. | partial | Steps for five apps in `docs/assistant.md`, and Settings → Automation copies a prompt (`view/assistant.blood`). Missing: an extension to download, and a link to the steps in Settings. | P2 | — | 29 | [AI apps](https://culturedcode.com/things/support/articles/8842121/) |
+| A-133 | Local MCP server (beta) | `thingscli mcp` in the app bundle, off by default. AI apps read, create, change and complete items, move windows and change settings. | missing | Nothing. A command-line tool and a local server on the command layer of chunk 18 (`core/command.blood`), off until switched on. The open JSON file already lets tools read. | P2 | — | 29 | [AI apps](https://culturedcode.com/things/support/articles/8842121/), [MCP post](https://culturedcode.com/things/blog/2026/12/hi-there-mcp/), [Mac notes](https://culturedcode.com/things/support/articles/1100684/) |
+| A-134 | Set-up for assistant apps | Documented steps for several desktop and command-line assistant apps, one of them through an extension to download, and a prompt to copy. | missing | Nothing. Documentation, once A-133 exists. | P2 | — | 29 | [AI apps](https://culturedcode.com/things/support/articles/8842121/) |
 | A-135 | Cloud MCP server (beta) | AI apps can create to-dos and projects and edit those created in the same chat. They cannot read existing lists. Users can review and revoke connections. Connecting requires 3.26 or later on every syncing device. | missing | Nothing. Zonu's planned sync server can't read or write contents (`docs/sync.md`), so this would need another design. | P2 | sync, server | parked | [AI apps](https://culturedcode.com/things/support/articles/8842121/), [MCP post](https://culturedcode.com/things/blog/2026/12/hi-there-mcp/), [iPhone notes](https://culturedcode.com/things/support/articles/2409121/) |
 
 ### Siri
