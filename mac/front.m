@@ -3,6 +3,7 @@
 // never holds up the window. A build with the hardened runtime needs the entitlement for Apple events before macOS asks
 // at all. Until then every question ends as refused, and Quick Add opens without a link.
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 
 void zonu_wake(void);
 
@@ -52,16 +53,20 @@ static NSAppleEventDescriptor *first(OSType kind) {
 
 typedef struct { pid_t pid; NSTimeInterval end; } Asked;
 
-static NSAppleEventDescriptor *get(Asked who, NSAppleEventDescriptor *what, OSType as) {
+static NSAppleEventDescriptor *request(Asked who, OSType suite, OSType verb, NSAppleEventDescriptor *what, OSType as) {
     NSTimeInterval left = who.end - NSProcessInfo.processInfo.systemUptime;
-    if (left <= 0 || !what) return nil;
-    NSAppleEventDescriptor *event = [NSAppleEventDescriptor appleEventWithEventClass:kAECoreSuite eventID:kAEGetData
+    if (left < 0.001) return nil;
+    NSAppleEventDescriptor *event = [NSAppleEventDescriptor appleEventWithEventClass:suite eventID:verb
         targetDescriptor:[NSAppleEventDescriptor descriptorWithProcessIdentifier:who.pid] returnID:kAutoGenerateReturnID transactionID:kAnyTransactionID];
-    [event setParamDescriptor:what forKeyword:keyDirectObject];
+    if (what) [event setParamDescriptor:what forKeyword:keyDirectObject];
     if (as) [event setParamDescriptor:[NSAppleEventDescriptor descriptorWithTypeCode:as] forKeyword:keyAERequestedType];
     NSAppleEventDescriptor *reply = [event sendEventWithOptions:NSAppleEventSendWaitForReply | NSAppleEventSendNeverInteract | NSAppleEventSendDontRecord timeout:left error:NULL];
     if ([reply paramDescriptorForKeyword:keyErrorNumber].int32Value) return nil;
     return [reply paramDescriptorForKeyword:keyDirectObject];
+}
+
+static NSAppleEventDescriptor *get(Asked who, NSAppleEventDescriptor *what, OSType as) {
+    return what ? request(who, kAECoreSuite, kAEGetData, what, as) : nil;
 }
 
 // Text of any length comes back. A title is cut here and an address that long is none.
@@ -74,6 +79,13 @@ static NSDictionary *item(NSString *url, NSString *title) {
     if (!url.length || url.length > longest) return nil;
     if (title.length > 1000) title = [title substringToIndex:[title rangeOfComposedCharacterSequenceAtIndex:1000].location];
     return @{@"url": url, @"title": title ?: @""};
+}
+
+static NSArray *quoted(NSDictionary *one, NSString *selection) {
+    if (!selection.length) return @[one];
+    NSMutableDictionary *out = one.mutableCopy;
+    out[@"selected"] = selection.length <= longest ? selection : [selection substringToIndex:[selection rangeOfComposedCharacterSequenceAtIndex:longest].location];
+    return @[out];
 }
 
 // An answer is one thing or a list of them.
@@ -103,13 +115,6 @@ static void add_file(NSMutableArray *to, NSURL *file) {
     // The Finder's stand-ins for files by number lead nowhere tomorrow.
     if (file.isFileReferenceURL) file = file.filePathURL;
     add(to, item(file.absoluteString, file.lastPathComponent));
-}
-
-static NSArray *page(Asked who, NSAppleEventDescriptor *tab, OSType address) {
-    NSMutableArray *found = [NSMutableArray new];
-    NSString *url = text(get(who, property(tab, address), 0));
-    if (url) add(found, item(url, text(get(who, property(tab, pName), 0))));
-    return found;
 }
 
 static NSArray *messages(Asked who) {
@@ -144,16 +149,138 @@ static NSArray *document(Asked who) {
     return found;
 }
 
-static NSArray *look(Asked who, NSString *app) {
-    NSString *id = app.lowercaseString;
-    if ([id hasPrefix:@"com.apple.safari"]) return page(who, first(cDocument), 'pURL');
-    // Chrome and everything built on it understand the same words.
-    for (NSString *one in @[@"com.google.chrome", @"org.chromium.", @"com.brave.browser", @"com.microsoft.edgemac", @"com.vivaldi.",
-                            @"com.operasoftware.", @"company.thebrowser.", @"ai.perplexity.comet"])
-        if ([id hasPrefix:one]) return page(who, property(first(cWindow), 'acTa'), 'URL ');
-    if ([id isEqualToString:@"com.apple.mail"]) return messages(who);
-    if ([id isEqualToString:@"com.apple.finder"]) return files(who);
-    return document(who);
+// Only read Accessibility attributes when access is already granted. Each call shares
+// the deadline for this one PID, including the optional quotation.
+static id attribute(Asked who, id element, NSString *key) {
+    AXUIElementRef ref = (__bridge AXUIElementRef)element;
+    float left = who.end - NSProcessInfo.processInfo.systemUptime;
+    pid_t pid;
+    if (left < 0.001 || !ref || CFGetTypeID(ref) != AXUIElementGetTypeID() ||
+        AXUIElementGetPid(ref, &pid) || pid != who.pid || AXUIElementSetMessagingTimeout(ref, left)) return nil;
+    CFTypeRef value = NULL;
+    if (AXUIElementCopyAttributeValue(ref, (__bridge CFStringRef)key, &value)) return nil;
+    return CFBridgingRelease(value);
+}
+
+static NSString *string(id value) {
+    if ([value isKindOfClass:NSURL.class]) return [value absoluteString];
+    return [value isKindOfClass:NSString.class] ? value : nil;
+}
+
+// When focus is in browser chrome, the page isn't an ancestor. Look only inside
+// this window, never through the document content or a list of background tabs.
+static id page(Asked who, id window) {
+    if (!window) return nil;
+    NSMutableArray *nodes = [NSMutableArray arrayWithObject:window];
+    for (NSUInteger i = 0; i < nodes.count && NSProcessInfo.processInfo.systemUptime < who.end; i++) {
+        id node = nodes[i];
+        id role = attribute(who, node, NSAccessibilityRoleAttribute);
+        if ([role isEqual:@"AXWebArea"]) return node;
+        if (![role isEqual:NSAccessibilityGroupRole] && ![role isEqual:NSAccessibilityScrollAreaRole] &&
+            ![role isEqual:NSAccessibilitySplitGroupRole] && ![role isEqual:NSAccessibilityWindowRole]) continue;
+        NSArray *children = attribute(who, node, NSAccessibilityChildrenAttribute);
+        if (![children isKindOfClass:NSArray.class]) continue;
+        for (id child in children) {
+            if (nodes.count >= 96) break;
+            [nodes addObject:child];
+        }
+    }
+    return nil;
+}
+
+static NSArray *accessible(Asked who, NSDictionary *one, BOOL web) {
+    if (NSProcessInfo.processInfo.systemUptime >= who.end || !AXIsProcessTrusted()) return one ? @[one] : @[];
+    id app = CFBridgingRelease(AXUIElementCreateApplication(who.pid));
+    id focus = attribute(who, app, NSAccessibilityFocusedUIElementAttribute);
+    id area = nil;
+    // Prefer the outer page over an embedded frame. Never read the address field,
+    // passwords, or a focused link as though it were the current page.
+    id node = focus;
+    for (int i = 0; node && i < 48; i++) {
+        if ([attribute(who, node, NSAccessibilityRoleAttribute) isEqual:@"AXWebArea"]) area = node;
+        if ([node isEqual:app] || NSProcessInfo.processInfo.systemUptime >= who.end) break;
+        node = attribute(who, node, NSAccessibilityParentAttribute);
+    }
+    BOOL inPage = area != nil;
+    if (!one) {
+        id window = attribute(who, app, NSAccessibilityFocusedWindowAttribute);
+        if (!area) area = page(who, window);
+        NSString *url = string(attribute(who, window, NSAccessibilityDocumentAttribute)) ?: string(attribute(who, area, NSAccessibilityURLAttribute));
+        NSString *title = string(attribute(who, window, NSAccessibilityTitleAttribute)) ?: string(attribute(who, area, NSAccessibilityTitleAttribute));
+        one = url.length ? item(url, title) : title.length && title.length <= 1000 ? @{@"url": @"", @"title": title} : nil;
+    }
+    if (!one) return @[];
+    if ([attribute(who, focus, NSAccessibilitySubroleAttribute) isEqual:NSAccessibilitySecureTextFieldSubrole]) return @[one];
+    NSString *selection = string(attribute(who, area, NSAccessibilitySelectedTextAttribute));
+    if (!selection.length && (!web || inPage))
+        selection = string(attribute(who, focus, NSAccessibilitySelectedTextAttribute));
+    return quoted(one, selection);
+}
+
+static OSType code(NSString *word) {
+    return word.length == 4 ? NSHFSTypeCodeFromFileType([NSString stringWithFormat:@"'%@'", word]) : 0;
+}
+
+// Resolve the few named properties against the installed version of the dictionary.
+// Never evaluate code or follow external entities.
+static NSDictionary *terms(NSURL *bundle, NSDictionary *q) {
+    CFDataRef definition = NULL;
+    if (!bundle.isFileURL || OSACopyScriptingDefinitionFromURL((__bridge CFURLRef)bundle, 0, &definition)) return nil;
+    NSData *data = CFBridgingRelease(definition);
+    if (data.length > 2000000) return nil;
+    NSXMLDocument *xml = [[NSXMLDocument alloc] initWithData:data options:NSXMLNodeLoadExternalEntitiesNever error:NULL];
+    NSMutableDictionary *out = q.mutableCopy;
+    for (NSString *key in @[@"via", @"list", @"url", @"title"]) {
+        NSString *word = q[key];
+        if (![word hasPrefix:@"@"]) continue;
+        word = [word substringFromIndex:1];
+        for (NSXMLElement *prop in [xml nodesForXPath:@"//property" error:NULL]) {
+            if (![[prop attributeForName:@"name"].stringValue isEqual:word]) continue;
+            out[key] = [prop attributeForName:@"code"].stringValue;
+            break;
+        }
+        if (!code(out[key])) return nil;
+    }
+    return out;
+}
+
+static NSArray *look(Asked who, NSDictionary *q) {
+    NSString *kind = q[@"kind"];
+    if ([kind isEqual:@"Mail"]) return messages(who);
+    if ([kind isEqual:@"Finder"]) return files(who);
+    if ([kind isEqual:@"Document"]) return document(who);
+    if ([kind isEqual:@"Accessible"]) return accessible(who, nil, YES);
+    OSType root = code(q[@"root"]), via = code(q[@"via"]), list = code(q[@"list"]), subject = code(q[@"subject"]);
+    OSType address = code(q[@"url"]), title = code(q[@"title"]), selected = code(q[@"selection"]);
+    NSString *url, *name;
+    if ([kind isEqual:@"Record"]) {
+        NSAppleEventDescriptor *record = each(request(who, root, via, nil, 0)).firstObject;
+        url = text([record descriptorForKeyword:address]);
+        name = text([record descriptorForKeyword:title]);
+    } else {
+        NSAppleEventDescriptor *it = root ? first(root) : nil;
+        if (via) it = property(it, via);
+        if (list) {
+            it = each(get(who, property(it, list), 0)).firstObject;
+            if (it.descriptorType != typeObjectSpecifier) return @[];
+        }
+        url = text(get(who, property(it, address), 0));
+        if ([kind isEqual:@"Path"]) {
+            if (![url hasPrefix:@"/"] || url.length > longest) return @[];
+            NSURL *file = [NSURL fileURLWithPath:url isDirectory:NO];
+            name = file.lastPathComponent;
+            url = file.absoluteString;
+        } else if (url.length) {
+            name = text(get(who, property(subject ? property(it, subject) : it, title), 0));
+        }
+    }
+    NSDictionary *one = item(url, name);
+    if (!one) return @[];
+    if (selected) {
+        NSString *selection = text(get(who, property(first(cWindow), selected), typeUnicodeText));
+        if (selection.length) return quoted(one, selection);
+    }
+    return accessible(who, one, [q[@"web"] boolValue]);
 }
 
 static BOOL scriptable(NSRunningApplication *app) {
@@ -171,29 +298,53 @@ static OSStatus allowed(pid_t pid, BOOL ask) {
     return AEDeterminePermissionToAutomateTarget(who.aeDesc, typeWildCard, typeWildCard, ask);
 }
 
-// Asks the app that is in front at this moment.
-void zonu_front_ask(void) {
+// Snapshot the target before the panel takes focus. Blood chooses the questions
+// from its bundle ID. Neither a lookup by name nor a launch is needed.
+static NSRunningApplication *target;
+uint64_t zonu_front_identify(uint8_t *out, size_t room) {
+    target = NSWorkspace.sharedWorkspace.frontmostApplication;
+    NSData *id = [target.bundleIdentifier dataUsingEncoding:NSUTF8StringEncoding];
+    if (!id.length || id.length > room) { target = nil; return 0; }
+    [id getBytes:out length:id.length];
+    return id.length;
+}
+
+void zonu_front_ask(const uint8_t *bytes, size_t size) {
     answers = [NSMutableArray new];
     answered = NO;
     uint64_t turn = ++current;
-    NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
-    NSString *name = app.localizedName, *id = app.bundleIdentifier;
+    NSRunningApplication *app = target;
+    target = nil;
     pid_t pid = app.processIdentifier;
-    // Questions that macOS or a stuck app still holds on to don't pile up.
-    if (!app || !id || pid <= 0 || pid == getpid() || busy >= 4) { answer(turn, @"Nothing", name, nil); return; }
+    if (!app || pid <= 0 || pid == getpid() || busy >= 4) { answer(turn, @"Nothing", nil, nil); return; }
+    NSData *data = [NSData dataWithBytes:bytes length:size];
     busy++;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
-            OSStatus may = scriptable(app) ? allowed(pid, NO) : errAENoSuchObject;
-            if (may == errAEEventWouldRequireUserConsent) {
-                answer(turn, @"Asking", name, nil);
-                may = allowed(pid, YES);
-            }
-            if (may == errAEEventNotPermitted) answer(turn, @"Denied", name, nil);
-            else {
-                Asked who = { pid, NSProcessInfo.processInfo.systemUptime + patience };
-                NSArray *found = may == noErr ? look(who, id) : nil;
-                answer(turn, found.count ? @"Found" : @"Nothing", name, found);
+            @try {
+                NSArray *questions = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+                NSString *name = app.localizedName;
+                NSString *kind = questions.firstObject[@"kind"];
+                BOOL ax = [kind isEqual:@"Accessible"];
+                OSStatus may = ax ? noErr : scriptable(app) ? allowed(pid, NO) : errAENoSuchObject;
+                if (may == errAEEventWouldRequireUserConsent) {
+                    answer(turn, @"Asking", name, nil);
+                    may = allowed(pid, YES);
+                }
+                if (may == errAEEventNotPermitted) answer(turn, @"Denied", name, nil);
+                else {
+                    Asked who = { pid, NSProcessInfo.processInfo.systemUptime + patience };
+                    NSArray *found = nil;
+                    for (NSDictionary *q in questions) {
+                        if (may != noErr || app.terminated || NSProcessInfo.processInfo.systemUptime >= who.end) break;
+                        NSDictionary *query = [q[@"url"] hasPrefix:@"@"] ? terms(app.bundleURL, q) : q;
+                        if (query) found = look(who, query);
+                        if (found.count) break;
+                    }
+                    answer(turn, found.count ? @"Found" : @"Nothing", name, found);
+                }
+            } @catch (NSException *exception) {
+                answer(turn, @"Nothing", nil, nil);
             }
         }
         dispatch_async(dispatch_get_main_queue(), ^{ busy--; });
