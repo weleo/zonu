@@ -648,9 +648,13 @@ comes out as if the window had shown that already:
 | Moved out of an area, a to-do or a project | Deletes that area, which puts what is left outside | Where it was moved to |
 | Given the start Someday | Moved out of its project, which gives one without a start Anytime | Someday |
 | Reminder moved from 10:00 to 11:00 | Another start day, which takes the reminder along | That day at 11:00 |
+| Moved to "Work", and then to "Home" in a change that is still on its way | Moved to "Work" as well, after that | In "Work". The same goes for a title, note, star, heading, start, due date and reminder |
 
 Two choices can't be told apart afterwards: Anytime in the Inbox and a move to No Project. Then it stays in the project. And one
 thing isn't done: a repeat for a to-do without a date gives it today's, also if a date from elsewhere has arrived in that moment.
+
+Right after Zonu starts, a value in the book that is the same as one that had arrived counts as that one and not as a new choice. A
+crash between the two files looks just like that. What completing and reopening change along in a series is never a choice either.
 
 The next one of a repeating to-do is a copy of what the window showed. A title or list that has arrived but wasn't in the window yet
 counts for the completed one only, just as if that device had been offline.
