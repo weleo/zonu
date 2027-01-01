@@ -34,6 +34,9 @@ own, so it can be installed beside Zonu. The first nightly isn't out yet. Versio
 Use **Edit → Copy Link** to open a to-do or list from somewhere else. [Zonu links](docs/url-scheme.md) also let
 other apps search, add and update to-dos with your permission.
 
+[Assistants](docs/assistant.md) such as Claude, ChatGPT and Cursor can read and change to-dos on the same Mac once you switch that on in
+Settings → Automation. The same tool works in a terminal.
+
 ## Speed
 
 Being fast is a goal, and it gets measured. No numbers are published yet: they come with the first measurement of a Zonu that people can
@@ -86,16 +89,18 @@ More about each part: [architecture](docs/architecture.md), [building](docs/buil
 | `core/` | To-dos, dates, the quick-add parser, app state and every action, and all texts in English and German (`words.blood`). No window |
 | `view/` | What is drawn. Colours, sizes and motion are in `look.blood`                  |
 | `art/`  | The icon, the wallpapers and the sounds, all made in code                     |
-| `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the title bar and accent colour, menus, Quick Add's corners and how it is dragged, the link to what the app in front shows, the print dialog, files dropped on the window, photos made small, sounds played at once, reminders, the Services and share menus, AppleScript |
+| `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the title bar and accent colour, menus, Quick Add's corners and how it is dragged, the link to what the app in front shows, the print dialog, what is dropped on the window and the Dock icon, photos made small, sounds played at once, reminders, Calendar and Reminders, the Services and share menus, AppleScript |
 | `site/` | The website                                                                   |
 | `tools/`| `zonu.shot.main` draws screenshots and `zonu.quick_shot.main` those of Quick Add, `zonu.paper.main` writes a printed list as a PDF, `zonu.pace.main` times the slow parts, `zonu.artwork.main` writes the artwork, `zonu.pages.main` fills the release page and the changelog, `zonu.release.main` keeps `releases/releases.json` |
 | `docs/` | What we build towards, and the pictures above                                 |
 
 `main.blood` ties it together: windows, menus, saving, sound and reminders. Which action makes which sound is in
 `core/sounds.blood`. `finder.blood` chooses and opens files, `exchange.blood` imports and exports them,
-`drops.blood` takes those dropped on the window, `previews.blood` makes small pictures of them on a thread of
+`board.blood` reads the clipboard and drops in a second, short-lived Zonu process, because another app may be slow or hand over too much, `drops.blood` takes what is dropped on the window and `drag.blood` what is dropped on the Dock icon, `previews.blood` makes small pictures of files on a thread of
 its own, and `handout.blood` copies, prints, mails and shares. `remind.blood` hands reminders to macOS ahead of time, and
-`services.blood` is the Services menu. `front.blood` asks the app in front for a link while Quick Add opens. `script.blood` answers AppleScript. `pen.blood` connects the note with the clipboard, the
+`services.blood` is the Services menu. `front.blood` asks the app in front for a link while Quick Add opens. `script.blood` answers AppleScript. `assistant.blood` answers assistants,
+and `cli.blood` is the tool they do it with, a program of its own.
+`events.blood` reads Calendar and Reminders once you ask for it, and copies entries of Reminders to Zonu. `pen.blood` connects the note with the clipboard, the
 browser, input methods and the pointer.
 
 Two rules for anything that moves: it is over within 200 ms (a test checks this for the detail panel), and

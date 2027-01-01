@@ -26,6 +26,7 @@ Both use stand-ins for everything real. Nightlies and dry runs skip these two su
 Run `./mac/menu_test.sh` after changing `mac/menu.m`. It takes a second and tries it on a made-up menu bar.
 Run `./mac/front_test.sh` after changing `mac/front.m`. It takes two seconds, answers its own questions and asks no other app.
 Run `./mac/remind_test.sh` after changing `mac/remind.m`. It takes a second, uses a stand-in for the Notification Center and asks nothing.
+Run `./mac/events_test.sh` after changing `mac/events.m`. It takes a few seconds and reads and deletes only in a made-up Calendar and Reminders.
 Run `./mac/script_test.sh` after changing `mac/script.m` or `mac/Zonu.sdef`. It takes a few seconds, checks the dictionary and tries malformed Apple events without sending any.
 Run `./tools/check_test.sh` after changing `tools/check.sh`. It takes a few seconds and uses a stand-in for Blood.
 Run `./tools/speed_test.sh` after changing `tools/speed.sh` or `mac/speed_*.m`. It takes a few seconds, opens no Zonu and times nothing.
