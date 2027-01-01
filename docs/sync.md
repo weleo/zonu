@@ -304,10 +304,14 @@ change. If B puts it back and deletes it again between two looks, the saved book
 that edit alone cannot tell us whether the item ever left the Trash. A device that saw only the first deletion can still
 erase the second one.
 
-Give each trip to the Trash a fresh ID unique across devices and restarts, for example a device ID and a durable counter.
-Save it on `TrashedTodo` and `TrashedList` (absent in older books). Sync it alongside `TRASHED` as one change with the
-actual deletion minute. Clear both on restore. A new ID must renew `alive` for the item and its contents even if the minute
-is unchanged. Empty Trash may erase only the deletion it saw. Update both codecs, the sidecar and the test vectors together.
+Each deletion already has a number of its own, `deletion` on `TrashedTodo` and `TrashedList`: counted up from 64 random bits
+drawn at each start, absent in older books and gone after a restore. Sync doesn't know it yet and drops it when it rebuilds
+the Trash. Until it does, `match_copy` takes a copy with such a number for another book, because `renumber` leaves it in.
+
+Sync the number alongside `TRASHED` as one change with the actual deletion minute. Clear both on restore. A new number must
+renew `alive` for the item and its contents even if the minute is unchanged. Empty Trash may erase only the deletion it saw.
+An entry without a number counts as a deletion that can't be told apart. In JavaScript the number must be a decimal string or
+a BigInt, because a plain number loses digits above 2^53. Update both codecs, the sidecar and the test vectors together.
 
 Reproduce this with `two_binned` in `sync/purge_tests.blood` before enabling sync.
 
