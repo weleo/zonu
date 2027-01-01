@@ -8,7 +8,11 @@ import { FakeRedis } from '../server/testing/redis.mjs'
 import { hex, random } from '../js/wire.mjs'
 
 const { UPSTASH_REDIS_REST_URL: url, UPSTASH_REDIS_REST_TOKEN: token } = process.env
-if (process.argv[2] !== '--scratch' || !url || !token) {
+// A sync host or the website must never receive the store's bearer token.
+const endpoint = URL.parse(url)
+if (process.argv.length !== 3 || process.argv[2] !== '--scratch' || !token ||
+    endpoint?.protocol !== 'https:' || !endpoint.hostname.endsWith('.upstash.io') ||
+    endpoint.port || endpoint.href !== endpoint.origin + '/') {
   console.error('Usage: UPSTASH_REDIS_REST_URL=… UPSTASH_REDIS_REST_TOKEN=… node sync/bench/redis.mjs --scratch')
   process.exit(2)
 }

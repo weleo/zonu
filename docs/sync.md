@@ -1533,7 +1533,8 @@ Repeat it on the intended Neon size to measure the hosted path.
 ### Try the Redis scripts on Upstash
 
 `node sync/bench/redis.mjs --scratch` runs the scripts for limits and places and the messages on a real store and on the local double, side by
-side, and compares the answers. Give it `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` of a scratch store. Both agreed on 1 January 2027.
+side, and compares the answers. Give it the scratch store's `UPSTASH_REDIS_REST_URL` (an HTTPS origin under `upstash.io`) and
+`UPSTASH_REDIS_REST_TOKEN`. Both agreed on 1 January 2027.
 
 ### Restore with the service stopped
 
