@@ -64,7 +64,8 @@ opens with a caret. No extra full-window view is needed.
 
 Blood 0.0.26 normally builds a semantic tree on the first frame. `turn.blood` follows `ui.app.Runner.next` so it can
 defer that step **before** the first draw and publish a finished frame **before** waiting for input. Compare it with
-the runner when updating Blood. Each window gets a non-drawing NSAccessibilityElement. A request for its children,
+the runner when updating Blood. Also [check how `mac/rest.m` extends the wait](speed.md#waking-up-at-rest) with several windows open.
+Each window gets a non-drawing NSAccessibilityElement. A request for its children,
 a hit test or a focus query wakes the loop. From then on, `access.blood` publishes snapshots for requested windows,
 waiting for slides to settle while still following scrolling. `view/access.blood` keeps controls,
 their states and useful groups, including only the active sheet when one is open. Long lists keep the nearby rows
