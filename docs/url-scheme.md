@@ -58,7 +58,7 @@ zonu:///update?id=42&append-notes=%0ACall%20first&completed=true&auth-token=TOKE
 | `title` | Required on add unless supplied by `titles` or the clipboard. An update leaves omitted fields alone. |
 | `titles` | Add only. One title per line, in order. Overrides `title` and Quick Add. Other fields apply to each. |
 | `list-id`, `list` | ID or name of a project or an area. Defaults to Inbox on add. An empty value moves a to-do to Inbox, where it has no start. |
-| `when` | `today`, `tomorrow`, `evening`, `someday`, `anytime`, a day such as `2027-03-05` or a phrase such as `in%203%20days`. `@9:30PM` or `@21:30` behind a day sets a reminder. A time with `someday` or `anytime` is refused. `anytime` is for add only. An empty value takes the start and its reminder away. Another day keeps the time of the reminder. |
+| `when` | `today`, `tomorrow`, `evening`, `someday`, `anytime`, a day such as `2027-03-05` or a phrase such as `in%203%20days`. `@9:30PM` or `@21:30` behind a day sets a reminder. With `someday` or `anytime` the time is ignored. `anytime` is for add only. An empty value takes the start and its reminder away. Another day keeps the time of the reminder. |
 | `tags` | Names separated by commas. Replaces all tags on update. Unknown names are left out, and a name that several tags have refuses the command. |
 | `add-tags` | Update only. Adds tags to those there are. |
 | `notes` | Replace the note. Use `notes=` to clear it. |
