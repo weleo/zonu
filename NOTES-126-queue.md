@@ -113,4 +113,11 @@ Nothing for #105 that its rule can't express, and no open question to the builde
 
 ## State
 
-Full run of this state is under way. The same files but for main’s website commits gave check ok, lint 0, 1446 of 1446 before the reboot.
+Against main `80a9e058`, #105 `b223c766` and #125 `0ff3f305`: `blood check` ok, `blood lint` 0. `blood test` gave 1444 of 1446 on a Mac with a load of
+150 to 190 right after a reboot. Both others timed out, no assertion failed:
+
+- `zonu.markdown_tests.one line full of signs is read in no time` (limit 5 s) passed when run alone.
+- `zonu.sync_view_tests.whatever comes between two clicks, the second one orders nothing` (limit 30 s) timed out again alone, and passed with a limit of 240 s in
+  47 s. Plain main took 39 s for it under the same load, so it isn't ours. It came with #124 and needs about 17 s of CPU, so it will time out on a busy Mac.
+
+The same code passed 1446 of 1446 before the reboot; only website files differ.
