@@ -1,0 +1,229 @@
+/// What the app does by itself along with a choice never wins over what somebody chose on another device.
+namespace zonu.sync
+
+/// `first` is done on one device and `then`, later, on another. Neither knows of the other. What both have in the end, also
+/// one that joins.
+fn apart_from(start: fn(mut zonu.Book) -> (), first: fn(mut zonu.Book) -> (), then: [fn(mut zonu.Book) -> ()]) -> zonu.Book needs { std.r#test.Asserts } fails { NoVault, std.sys.IoError, std.Malformed } {
+    provide { std.sys.MemFs, Pretend(26) } {
+        let s = Server {}
+        let b = zonu.Book.new()
+        start(mut b)
+        let x = device("x", move b)?
+        x.done(mut s)?
+        let y = device("y", zonu.Book.new())?
+        y.done(mut s)?
+        x.agree(mut y, mut s)?
+        x.now += 60_000
+        y.now = x.now
+        first(mut x.book)
+        x.glance()
+        for act in then {
+            y.now += 60_000
+            act(mut y.book)
+            y.glance()
+        }
+        // Either may be the first to reach the server.
+        x.agree(mut y, mut s)?
+        y.agree(mut x, mut s)?
+        let z = device("z", zonu.Book.new())?
+        z.done(mut s)?
+        assert comparable(z.book) == comparable(x.book) && comparable(z.book) == comparable(y.book)
+        z.book
+    }
+}
+
+fn drop_area(mut b: zonu.Book) { let _ = b.delete_area(b.folders[0].id, NOON, .En) ?? zonu.AreaCount {} }
+
+fn drop_heading(mut b: zonu.Book) {
+    let id = b.headings[0].id
+    for t in mut b.todos { if t.heading == .Some(id) { t.heading = .None } }
+    b.headings.retain { h => h.id != id }
+}
+
+test "what goes along with deleting something undoes no move that nobody had heard of" {
+    // Done ones, in the area itself and in a project that goes into the Trash.
+    let starts: [fn(mut zonu.Book) -> (); 2] = [{ mut b => furnish(mut b, ""); b.todos[0].done_at = .Some(NOON) }, { mut b => furnish(mut b, "Inside"); b.todos[0].done_at = .Some(NOON) }]
+    for start in starts {
+        let b = apart_from(start, { mut b => b.send_to(top_id(b), list_called(b, "Home")) }, [drop_area])?
+        assert b.folders.len() == 1 && b.list_name(b.todos[0].list) == "Home"
+    }
+    // A finished project.
+    let b = apart_from({ mut b =>
+        furnish(mut b, "Home")
+        let _ = b.add_folder("Second")
+        b.lists[b.list_ix(list_called(b, "Inside")) ?? 0].done_at = .Some(NOON)
+    }, { mut b => b.place(list_called(b, "Inside"), zonu.Slot { folder: b.folders[b.folders.len() - 1].id }) }, [drop_area])?
+    assert b.list_ix(list_called(b, "Inside")) is .Some(i) && b.lists[i].folder != 0 && b.folder_ix(b.lists[i].folder) is .Some(_)
+    let headed: fn(mut zonu.Book) -> () = { mut b =>
+        furnish(mut b, "Home")
+        for name in ["Old", "New"] { let id = b.fresh_id(); b.headings.push(zonu.Heading { id, list: b.todos[0].list, title: name.clone() }) }
+        b.todos[0].heading = .Some(b.headings[0].id)
+    }
+    b = apart_from(headed, { mut b => b.todos[0].heading = .Some(b.headings[1].id) }, [drop_heading])?
+    assert b.headings.len() == 1 && b.todos[0].heading == .Some(b.headings[0].id)
+}
+
+test "a start that leaving a project gives, and a date that a repeat gives, win over none that somebody chose" {
+    let b = apart_from({ mut b => furnish(mut b, "Home") }, { mut b => b.set_when_at(0, .Some(.Someday), .En) }, [{ mut b => let _ = b.move_all_to_list([top_id(b)], 0) }])?
+    assert b.loose_id(0) == .Some(b.todos[0].list) && b.todos[0].when is .Some(.Someday)
+    let weekly: fn(mut zonu.Book) -> () = { mut b => b.set_repeat(top_id(b), .Some(zonu.Repeat { every: .Week }), MONDAY) }
+    let dated: fn(mut zonu.Book) -> () = { mut b => b.set_due(top_id(b), .Some(MONDAY + 4)) }
+    for b in [apart_from({ mut b => furnish(mut b, "Home") }, dated, [weekly])?, unseen({ mut b => furnish(mut b, "Home") }, dated, [weekly])?] {
+        assert b.todos[0].due == .Some(MONDAY + 4) && b.todos[0].repeat is .Some(_)
+    }
+    // Without another date it is today's.
+    b = apart_from({ mut b => furnish(mut b, "Home") }, { mut b => b.todos[0].note = "note" }, [weekly])?
+    assert b.todos[0].due == .Some(MONDAY) && b.todos[0].repeat is .Some(_)
+    // Planned in the Inbox, and then not.
+    b = apart_from({ mut b => furnish(mut b, "Home"); b.todos[0].list = zonu.INBOX; b.set_when_at(0, .Some(.Someday), .En) }, { mut b => b.send_to(top_id(b), list_called(b, "Home")) },
+        [{ mut b => b.set_when_at(0, .None, .En) }])?
+    assert b.list_name(b.todos[0].list) == "Home" && b.todos[0].when is .None
+}
+
+fn ring_at(mut b: zonu.Book, time: i64) { redate(mut b, .Start { to: b.todos[0].when, time: .Set { time } }) }
+
+test "the day and the time of a start are two choices" {
+    let start: fn(mut zonu.Book) -> () = { mut b =>
+        furnish(mut b, "Home")
+        b.todos[0].when = .Some(.Day { day: MONDAY + 1 })
+        b.todos[0].remind = .Some((MONDAY + 1) * 1440 + 600)
+    }
+    let day: fn(mut zonu.Book) -> () = { mut b => restart_day(mut b, MONDAY + 3) }
+    let time: fn(mut zonu.Book) -> () = { mut b => ring_at(mut b, 700) }
+    for (first, then) in [(day, time), (time, day)] {
+        for b in [apart_from(start, first, [then])?, unseen(start, first, [then])?] {
+            assert b.todos[0].dates().start_day() == .Some(MONDAY + 3) && b.todos[0].remind == .Some((MONDAY + 3) * 1440 + 700)
+        }
+    }
+    // Someday silences it, also one with a new time, and the next day doesn't bring it back.
+    let b = apart_from(start, time, [{ mut b => date_key(mut b, .Someday) }])?
+    assert b.todos[0].when is .Some(.Someday) && b.todos[0].remind is .None
+    b = apart_from(start, { mut b => b.todos[0].note = "note" }, [{ mut b => date_key(mut b, .Someday) }, day])?
+    assert b.todos[0].dates().start_day() == .Some(MONDAY + 3) && b.todos[0].remind is .None
+    // One that stands on its own stays, and goes along once the start has come to its day.
+    let own: fn(mut zonu.Book) -> () = { mut b => b.todos[0].remind = .Some((MONDAY + 5) * 1440 + 700) }
+    b = apart_from(start, own, [day])?
+    assert b.todos[0].remind == .Some((MONDAY + 5) * 1440 + 700)
+    b = apart_from({ mut b =>
+        furnish(mut b, "Home")
+        b.todos[0].when = .Some(.Day { day: MONDAY + 1 })
+        b.todos[0].remind = .Some((MONDAY + 5) * 1440 + 700)
+    }, { mut b => b.todos[0].note = "note" }, [{ mut b => restart_day(mut b, MONDAY + 5) }, { mut b => restart_day(mut b, MONDAY + 6) }])?
+    assert b.todos[0].remind == .Some((MONDAY + 6) * 1440 + 700)
+}
+
+test "a project's reminder that rang is no other one's" {
+    let start: fn(mut zonu.Book) -> () = { mut b => furnish(mut b, "Home"); b.lists[1].when = .Some(.Day { day: MONDAY }); b.lists[1].remind = .Some(MONDAY * 1440 + 600) }
+    let b = apart_from(start, { mut b => b.lists[1].remind = .Some(MONDAY * 1440 + 900) }, [{ mut b => b.lists[1].reminded = .Some(.Yes) }])?
+    assert b.lists[1].remind == .Some(MONDAY * 1440 + 900) && b.lists[1].reminded is .None
+    b = apart_from(start, { mut b => b.lists[1].note = "note" }, [{ mut b => b.lists[1].reminded = .Some(.Yes) }])?
+    assert b.lists[1].reminded is .Some(_)
+}
+
+test "moving a copied occurrence to February 28 survives a second completion" {
+    provide { std.sys.MemFs, Pretend(19) } {
+        let s = Server { page: 1 }
+        let (a, b) = two(mut s, 1)?
+        let (x, y) = (a.book.todos[0].id, b.book.todos[0].id)
+        let (jan31, feb28) = (20_849i64, 20_877i64)
+        a.book.set_due(x, .Some(jan31))
+        a.book.set_repeat(x, .Some(zonu.Repeat { every: .Month }), jan31)
+        a.agree(mut b, mut s)?
+        let today = jan31 - 12
+        a.book.set_due(x, .Some(today))
+        a.glance()
+        a.book.toggle_done(x, today, today * 1440 + 600)
+        a.glance()
+        let next = a.book.todos[a.book.todo_ix(x) ?? 999].next
+        assert a.book.todos[a.book.todo_ix(next) ?? 999].due == .Some(feb28 - 9)
+        a.book.set_due(next, .Some(feb28))
+        a.glance()
+        assert a.book.todos[a.book.todo_ix(next) ?? 999].repeat is .Some(r) && r.anchor == 28
+        b.now = a.now + 120_000
+        b.book.toggle_done(y, today, today * 1440 + 602)
+        b.glance()
+        a.agree(mut b, mut s)?
+        let z = device("z", zonu.Book.new())?
+        z.done(mut s)?
+        let t = z.book.todos[z.book.todos.find_index({ x => !x.is_done() }) ?? 999].clone()
+        assert t.due == .Some(feb28)
+        z.book.toggle_done(t.id, feb28, feb28 * 1440 + 600)
+        assert z.book.todos.any({ x => !x.is_done() && x.due == .Some(feb28 + 28) })
+    }
+}
+
+fn pick_eleven(mut b: zonu.Book) {
+    let app = zonu.App { book: b.clone(), today: MONDAY, minute: NOON }
+    let _ = app.date_act(.Open { kind: .When, what: .Todos { ids: [top_id(b)] } })
+    let _ = app.date_act(.Clock { text: "11" })
+    let _ = app.date_act(.Enter)
+    b = move app.book
+}
+
+test "moving the day carries a newly arrived start time" {
+    let b = unseen({ mut b =>
+        furnish(mut b, "Home")
+        b.todos[0].when = .Some(.Day { day: MONDAY + 1 })
+    }, pick_eleven, [{ mut b => restart_day(mut b, MONDAY + 3) }])?
+    assert b.todos[0].dates().start_day() == .Some(MONDAY + 3)
+    assert b.todos[0].remind == .Some((MONDAY + 3) * 1440 + 660)
+}
+
+test "changing only the time respects a newly arrived day" {
+    let b = unseen({ mut b =>
+        furnish(mut b, "Home")
+        b.todos[0].when = .Some(.Day { day: MONDAY + 3 })
+        b.todos[0].remind = .Some((MONDAY + 3) * 1440 + 600)
+    }, { mut b => restart_day(mut b, MONDAY + 1) }, [pick_eleven])?
+    assert b.todos[0].dates().start_day() == .Some(MONDAY + 1)
+    assert b.todos[0].remind == .Some((MONDAY + 1) * 1440 + 660)
+}
+
+test "deleting an area leaves a finished to-do moved out of one of its projects" {
+    let b = unseen({ mut b =>
+        furnish(mut b, "Inside")
+        b.todos[0].done_at = .Some(NOON)
+    }, { mut b =>
+        b.send_to(top_id(b), list_called(b, "Home"))
+    }, [{ mut b =>
+        let _ = b.delete_area(b.folders[0].id, NOON, .En) ?? zonu.AreaCount {}
+    }])?
+    assert b.folders.len() == 1 && b.trash.lists.len() == 1
+    assert b.todos.len() == 1 && b.todos[0].is_done()
+    assert b.list_name(b.todos[0].list) == "Home"
+}
+
+test "automatic rehoming on area deletion cannot echo an unseen move" {
+    provide { std.sys.MemFs, Pretend(25) } {
+        let s = Server {}
+        let start = zonu.Book.new()
+        furnish(mut start, "Inside")
+        start.todos[0].done_at = .Some(NOON)
+        start.todos[0].when = .Some(.Anytime)
+        let a = device("a", move start)?
+        a.done(mut s)?
+        let b = device("b", zonu.Book.new())?
+        b.done(mut s)?
+        a.agree(mut b, mut s)?
+        a.now += 60_000
+        a.book.send_to(top_id(a.book), 0)
+        a.done(mut s)?
+        let d = mac_from(b.dir, NOW + 600_000)?
+        for _ in 0..6u64 { d.arrive(mut s)?; d.answered(); d.work() }
+        assert d.book.list_name(d.book.todos[0].list) == "Inside"
+        assert d.worker.book.loose_id(0) == .Some(d.worker.book.todos[0].list)
+        a.now = NOW + 300_000
+        a.book.send_to(top_id(a.book), list_called(a.book, "Home"))
+        a.glance()
+        let _ = d.book.delete_area(d.book.folders[0].id, NOON, .En) ?? zonu.AreaCount {}
+        d.edited()
+        let all: Vec<Mac> = [move d]
+        settle_all(mut all, mut s)?
+        a.done(mut s)?
+        settle_all(mut all, mut s)?
+        let z = device("z", zonu.Book.new())?
+        z.done(mut s)?
+        assert comparable(z.book) == comparable(a.book) && comparable(z.book) == comparable(all[0].book)
+        assert z.book.list_name(z.book.todos[0].list) == "Home"
+    }
+}

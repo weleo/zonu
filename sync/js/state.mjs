@@ -287,6 +287,14 @@ export function repeatDay(value, due) {
   return due === null || (n - BigInt(day)) / 32n === BigInt(due) ? day : new Date(due * 86400000).getUTCDate()
 }
 
+// Field 10: an even value is twice the minute since 1970. An odd one is twice the minute of the day plus 1, on the start day.
+// Without a start day that one is silent.
+export function reminder(value, start) {
+  const n = BigInt(value), half = BigInt.asIntN(64, n >> 1n)
+  if (n % 2n === 0n) return Number(half)
+  return start === null ? null : start * 1440 + Number(half)
+}
+
 // The caller supplies all synced fields of the new occurrence and the children
 // to copy (source IDs, with their new values). Parent references are derived.
 export async function occurrence(state, previous, fields, children) {

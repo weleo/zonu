@@ -8,6 +8,7 @@ Keys and envelope are unchanged.
 - Write the same 16 bytes of the Sync ID in 28 base32 characters with a check. Update id.json with typing
   variants and reasons for refusing an input.
 - Next occurrences and copied children: hash the previous ID instead of counting up, so two series can't meet under one ID.
+- Write a reminder (10) as a moment or as a time on the start day, and reminded (22) as the minute that rang.
 - Add to-do 40 (previous), since that can't be told from the ID, and 41 (repeat day, with its due date) for projects and to-dos.
 
 Revision 5 corrections to f537b48. No layout changes.
@@ -119,7 +120,7 @@ Additional registers, with the same per-field stamps and default omission as abo
 
 | Kind | Fields |
 | --- | --- |
-| 2 | 6 created I?, 7 done_at I?, 8 due I?, 9 repeat B?, 10 remind I?, 12 note S, 21 loose bool, 22 reminded bool |
+| 2 | 6 created I?, 7 done_at I?, 8 due I?, 9 repeat B?, 10 remind I?, 12 note S, 21 loose bool, 22 reminded I? |
 | 3 | 18 heading reference?, 19 fresh bool |
 | 4 | 16 canceled bool |
 | 2, 3 | 15 when J, 16 canceled bool, 17 changed I?, 20 template reference? of the same kind |
@@ -151,8 +152,16 @@ as soon as that is there, also if the other one is deleted. Nobody writes their 
 Repeat payload = U every (Day 0, Week 1, Month 2, Year 3), U n (1..999), U anchor (0..31).
 Repeat day (41) is 32 times the due date it was written for, plus the day (0..31). If it is there and not null, it counts in place
 of that anchor: for that due date the day in it, and for any other the day of the month of the due date. Without a due date, the
-day in it. Write it with every new repeat and when only the day changes, repeat (9) only when every or n does, and neither for a
-new date. So a new date never takes an older repeat along. `repeatDays` in order.json has examples.
+day in it. Write it with every new repeat, with every due date of something that repeats and when only the day changes. Write
+repeat (9) only when every or n does. So a new date never takes an older repeat along. `repeatDays` in order.json has examples.
+Remind (10) is even for a moment: twice the local minute. It is odd for a reminder on the day of a start (15): twice the minute
+of that day plus 1. Such a one rings on whatever day the start has, and is silent while that has none. `reminders` in order.json has
+examples. Don't write it when only the start changed, unless it would say something else than the app shows then.
+Reminded (22) is the local minute of the project's reminder that rang, 0 without one. About any other reminder it says nothing.
+What the app changes by itself along with a choice (the place of what was in something deleted, Anytime on leaving a project, the
+first date of a repeat, a reminder after its start) gets the HLC of the value it replaces and node 2^64 - 1, or that HLC plus 1 if
+its node is that already. If that value is missing or a copy, write it as a copy (node 0). If another value has arrived already,
+write nothing.
 Times are local minutes, due is days, both since 1970. Null maps to absent, folder 0 or next 0.
 Parent gives folder of list, list of to-do or to-do of child. Top level has null parent.
 Local IDs, next_id, version and the preferences present in 0.3.0 stay local. File contents stay local.
