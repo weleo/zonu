@@ -19,7 +19,7 @@ _Static_assert(sizeof(Node) == 64, "ui.engine.A11yNode");
 enum { Group, Grid, Scroll, List, Row, Heading, Label, Button, Field, Check, Dialog,
        Embed, Radio, Image, Area, Toolbar, Menu, Search, Folder, Slider, Link };
 enum { Checked = 1, Expanded = 2, Selected = 4, Disabled = 8, Context = 64 };
-enum { FocusAction, PressAction, MenuAction, MoreAction, LessAction };
+enum { FocusAction, PressAction, MenuAction, MoreAction, LessAction, LinkAction };
 
 // Blood 0.0.26 creates this view itself (ui/mac/shell_mac.m).
 @interface UiMetalView : NSView <NSTextInputClient>
@@ -306,7 +306,10 @@ uint64_t zonu_ax_action(uint64_t handle, uint8_t *action) {
         *action = s.actions.firstObject.unsignedCharValue;
         [s.queue removeObjectAtIndex:0];
         [s.actions removeObjectAtIndex:0];
-        if ([el takes:*action]) return el.key;
+        if ([el takes:*action]) {
+            if (*action == PressAction && el.kind == Link) *action = LinkAction;
+            return el.key;
+        }
     }
     return 0;
 }
