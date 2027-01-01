@@ -137,6 +137,8 @@ Not covered: what is being composed in a search or a date, which isn't saved any
 - A draft (the add bar, Quick Add, a new card with nothing in it) isn't in the book, and undo leaves it alone. But it never names something that is gone:
   `App.mend_drafts` in `core/draft.blood` drops tags and a list that aren't in the book any more, after undo and redo and before any draft is saved.
 - Undo always gives back a whole book as it once was. So no to-do comes back into a list that is gone, and nothing has to look for another place for it.
+- The one thing redo doesn't bring back as it was is the number of a deletion: deleting again is a new one (`Book.deleted_again` in `core/trash.blood`), because sync may
+  have sent the last. Undoing Put Back does give back the last number.
 - It keeps up to 5,000 steps or 16 MB, undo and redo together. The oldest go first, and the latest step always stays.
 - A snooze is kept outside the book. It ends in the same step as its to-do or reminder, so it comes back with them.
 - The history isn't saved. It ends when another book takes the place of this one, as when a backup is restored.
