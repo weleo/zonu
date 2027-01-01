@@ -1,0 +1,206 @@
+/// The course of a series: when its next copy comes, and what moving, ending or completing one does to that. What a copy
+/// is made of is in core/templates.blood, and which days a rule names in core/repeat_days.blood.
+namespace zonu.repeat
+
+/// The furthest that a copy can start before its deadline.
+pub const MOST_EARLY: u64 = 100
+/// No series has more steps than this between two looks at it. It only bounds what a damaged file can cost.
+const MOST_STEPS: u64 = 20_000
+
+/// Where a series stands: its rule, and the day on which the next copy comes.
+@derive(Eq)
+pub struct Series {
+    pub repeat: zonu.Repeat
+    pub rule: zonu.Rule = zonu.Rule {}
+    pub next: Option<i64> = .None
+}
+
+/// One time that a series comes round.
+@derive(Copy, Eq, Show)
+pub struct Turn {
+    /// The day by the rule. It tells the copies of a template apart.
+    pub day: i64
+    /// The day on which it is to be started, and the deadline.
+    pub start: i64
+    pub due: Option<i64> = .None
+}
+
+pub fn Turn.is_over(t: zonu.repeat.Turn, today: i64) -> bool { (t.due ?? t.start) < today }
+
+/// How many days before the day of the rule a copy comes.
+pub fn Series.early(s: zonu.repeat.Series) -> i64 {
+    match s.rule.sets {
+        .Deadline { early } => std.num.min(early, MOST_EARLY).to_i64()
+        .Start => 0
+    }
+}
+
+/// The turn for the day `day` of the rule.
+priv fn Series.on(s: zonu.repeat.Series, day: i64) -> zonu.repeat.Turn {
+    zonu.repeat.Turn { day, start: day - s.early(), due: if s.rule.sets is .Start { .None } else { .Some(day) } }
+}
+
+/// A series that begins on `day` of its rule. That day has to be one that `first` gives. The 31st stays the 31st even if the
+/// first month is shorter.
+pub fn begin(repeat: zonu.Repeat, move rule: zonu.Rule, day: i64) -> zonu.repeat.Series {
+    let s = zonu.repeat.Series { repeat: repeat.starting_on(day), rule: move rule }
+    s.rule.moved = .None
+    s.aim(.Some(day))
+    s
+}
+
+/// Gives the series another end. The next one stays where it is unless that is after the end.
+pub fn Series.end(mut s: zonu.repeat.Series, ends: zonu.End) {
+    let (next, turn) = (s.next, s.turn())
+    s.rule.ends = ends
+    s.aim(if turn is .Some(t) { .Some(t.day) } else { .None })
+    if s.next is .Some(_) { s.next = next }
+}
+
+/// After completion nothing starts before today. A deadline that is nearer than its days before stays where it is.
+pub fn Series.not_before(mut s: zonu.repeat.Series, today: i64) {
+    if s.turn() is .Some(t) && t.start < today {
+        s.next = .Some(today)
+        s.rule.moved = .Some(t.day)
+    }
+}
+
+/// Makes `day` of the rule the next one, unless the series ends before.
+priv fn Series.aim(mut s: zonu.repeat.Series, day: Option<i64>) {
+    let over = match s.rule.ends {
+        .Never => false
+        .On { day: last } => day is .Some(d) && d > last
+        .After { left } => left == 0
+    }
+    // How often it comes and until when is a matter of the schedule only.
+    s.next = if day is .Some(d) && (!over || s.rule.from is .Completion) { .Some(d - s.early()) } else { .None }
+}
+
+/// The next time, if there is to be one.
+pub fn Series.turn(s: zonu.repeat.Series) -> Option<zonu.repeat.Turn> {
+    let start = std.num.clamp(s.next?, -zonu.FAR, zonu.FAR)
+    let moved: Option<i64> = if s.rule.moved is .Some(d) { .Some(std.num.clamp(d, -zonu.FAR, zonu.FAR)) } else { .None }
+    let plain = start + s.early()
+    if s.rule.sets is .Start { return .Some(zonu.repeat.Turn { day: moved ?? plain, start }) }
+    // After completion nobody moves a single one. There `moved` is a deadline so near that all of its days before it
+    // don't fit in between.
+    let due = if s.rule.from is .Completion { moved ?? plain } else { plain }
+    .Some(zonu.repeat.Turn { day: moved ?? plain, start, due: .Some(due) })
+}
+
+/// The day of the rule after `day`.
+priv fn Series.after(s: zonu.repeat.Series, day: i64) -> Option<i64> { zonu.repeat.after(s.repeat, s.rule.on, day) }
+
+/// Goes on to the turn after the next one and returns the one that it leaves. `counts` is false for one that nobody gets.
+/// After completion there is nothing to go on to before somebody completes it.
+pub fn Series.step(mut s: zonu.repeat.Series, counts: bool = true) -> Option<zonu.repeat.Turn> {
+    let t = s.turn()?
+    s.rule.moved = .None
+    if s.rule.from is .Completion {
+        s.next = .None
+        return .Some(t)
+    }
+    if counts && s.rule.ends is .After { left } { s.rule.ends = .After { left: if left == 0 { 0 } else { left - 1 } } }
+    let day = s.after(t.day)
+    s.aim(day)
+    .Some(t)
+}
+
+/// A long pause or an old import can cover more than MOST_STEPS turns. Jump by whole intervals, stopping
+/// short of today's month or year so no day named in it is missed. Only the period of this day and its
+/// position before today matter to `after`.
+priv fn before(rep: zonu.Repeat, day: i64, today: i64) -> i64 {
+    if day >= today { return day }
+    let n = std.num.clamp(rep.n, 1, zonu.MAX_REPEAT).to_i64()
+    if rep.every is .Day || rep.every is .Week {
+        let span = if rep.every is .Day { n } else { n * 7 }
+        return day + (today - day - 1) / span * span
+    }
+    let (a, b) = (zonu.dates.civil(day), zonu.dates.civil(today))
+    let years = b.year.to_i64() - a.year.to_i64()
+    let gap = if rep.every is .Year { years } else { years * 12 + b.month.to_i64() - a.month.to_i64() }
+    if gap <= n { return day }
+    let months = (gap - 1) / n * n * (if rep.every is .Year { 12 } else { 1 })
+    zonu.dates.add_months(day, months, rep.anchor)
+}
+
+/// Passes over the days that have gone by, without copies.
+pub fn Series.skip_to(mut s: zonu.repeat.Series, today: i64) {
+    if s.rule.from is .Completion { return }
+    let .Some(t) = s.turn() else { return }
+    if !t.is_over(today) { return }
+    let day = before(s.repeat, t.day, std.num.min(today, zonu.FAR))
+    s.rule.moved = .None
+    let next = s.after(day)
+    s.aim(next)
+    for _ in 0..MOST_STEPS {
+        if !(s.turn() is .Some(t) && t.is_over(today)) { return }
+        let _ = s.step(false)
+    }
+}
+
+/// Goes on after a pause, with the first turn that isn't over yet.
+pub fn Series.pick_up(mut s: zonu.repeat.Series, today: i64) {
+    s.skip_to(today)
+    if s.rule.from is .Completion && s.turn() is .Some(t) && t.is_over(today) {
+        s.next = .Some(today)
+        s.rule.moved = .None
+    }
+}
+
+/// After the last copy was finished on `done`, the next one comes that long after it. Never before `today`.
+pub fn Series.finished(mut s: zonu.repeat.Series, done: i64, today: i64) {
+    s.rule.moved = .None
+    // The date it is counted from is whatever day it was done on, so the day of the month it began on means nothing.
+    let day = zonu.repeat.after(zonu.Repeat { anchor: 0, ..s.repeat }, [], done)
+    s.aim(day)
+    if s.early() > 0 { s.not_before(today) }
+}
+
+/// The turns to come that start by `to`, at most `most` of them.
+pub fn Series.ahead(s: zonu.repeat.Series, to: i64, most: u64) -> Vec<zonu.repeat.Turn> {
+    let x = s.clone()
+    let out: Vec<zonu.repeat.Turn> = []
+    while out.len() < most && x.turn() is .Some(t) && t.start <= to {
+        out.push(t)
+        let _ = x.step()
+    }
+    out
+}
+
+/// Moves only the next one, so that it starts on `day`. The one after it comes as if nothing had happened.
+/// After completion there is no schedule, so it just moves.
+pub fn Series.move_next(mut s: zonu.repeat.Series, day: i64) {
+    let .Some(t) = s.turn() else { return }
+    if s.rule.from is .Schedule { s.rule.moved = if day + s.early() == t.day { .None } else { .Some(t.day) } } else { s.rule.moved = .None }
+    s.next = .Some(day)
+}
+
+/// Whether the turn after the next one would have come by `day`. If the next one were moved there, it would hold up the
+/// others.
+pub fn Series.overtakes(s: zonu.repeat.Series, day: i64) -> bool {
+    let x = s.clone()
+    let _ = x.step()
+    !s.rule.paused && x.turn() is .Some(t) && t.start <= day
+}
+
+/// Whether `s` becomes `now` just by what the app does itself as the days go by, and not because somebody changed the
+/// rule. Returns how many steps that takes.
+pub fn Series.leads_to(s: zonu.repeat.Series, now: zonu.repeat.Series) -> Option<u64> {
+    if s.repeat != now.repeat || s.rule.on != now.rule.on || s.rule.from != now.rule.from || s.rule.sets != now.rule.sets || s.rule.paused != now.rule.paused { return .None }
+    if s.rule.from is .Completion {
+        // It got its day by being completed, or lost it to a copy.
+        let waits = s.next is .None && s.rule.moved is .None
+        let waited = now.next is .None && now.rule.moved is .None
+        return if s.rule.ends == now.rule.ends && waits != waited { .Some(1) } else { .None }
+    }
+    for counts in [true, false] {
+        let x = s.clone()
+        for k in 0..MOST_STEPS {
+            if x.step(counts) is .None { break }
+            if x == now { return .Some(k + 1) }
+            if now.next is .Some(n) && (x.next ?? std.i64.MAX) > n { break }
+        }
+    }
+    .None
+}
