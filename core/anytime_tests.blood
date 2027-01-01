@@ -1,0 +1,114 @@
+namespace zonu.anytime_tests
+
+const TODAY: i64 = 16779
+
+fn day(at: i64) -> Option<zonu.When> { .Some(.Day { day: at }) }
+
+fn add(mut b: zonu.Book, list: u64, title: str, when: Option<zonu.When> = .None) -> u64 {
+    b.add(zonu.Todo { id: 0, list, title: title.clone(), when })
+}
+
+fn app(move b: zonu.Book, place: zonu.Place) -> zonu.App { zonu.App { book: move b, place, today: TODAY, minute: TODAY * 1440 } }
+
+test "groups stand as in the sidebar, an area's own to-dos before its projects" {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let area = b.add_folder("Office")
+    let work = b.add_list("Work")
+    b.place(work, zonu.Slot { folder: area })
+    let home = b.add_list("Home")
+    b.place(home, zonu.Slot { before: area })
+    // Made last, so that they stand last in the file.
+    let (own, loose) = (b.loose_list(area, .En), b.loose_list(0, .En))
+    let ids = [add(mut b, l, "x") for l in [work, home, own, loose]]
+    let a = app(move b, .Anytime)
+    assert a.visible() == [ids[3], ids[1], ids[2], ids[0]]
+    assert [s.title.clone() for s in a.sections()] == ["", "Home", "Office", "Work"]
+}
+
+test "Next Action Steps shorten projects in Anytime, never what is in none" {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let work = b.add_list("Work")
+    let loose = b.loose_list(0, .En)
+    let own = [add(mut b, loose, "$n") for n in 0..3]
+    let ids = [add(mut b, work, "$n") for n in 0..5]
+    let a = app(move b, .Anytime)
+    a.fold_act(.NextSteps { n: 2 })
+    assert a.dirty && a.visible() == [own[0], own[1], own[2], ids[0], ids[1]] && a.count(.Anytime).0 == 8
+    assert a.sections()[2].fold == .Some(.Steps { list: work, n: 3 })
+    a.fold_act(.Steps { list: work })
+    assert a.visible().len() == 8
+    a.go(.Anytime)
+    assert a.visible().len() == 5
+}
+
+test "Someday folds what waits in projects under way and leaves out projects that wait themselves" {
+    let b = zonu.Book.new()
+    let (work, later) = (b.add_list("Work"), b.add_list("Later"))
+    let loose = b.loose_list(0, .En)
+    let ids = [add(mut b, l, "x", .Some(.Someday)) for l in [loose, work, later]]
+    b.lists[b.list_ix(later) ?? 0].when = .Some(.Someday)
+    let a = app(move b, .Someday)
+    assert a.visible() == [ids[0], ids[1]] && a.count(.Someday).0 == 2
+    a.fold_act(.Someday)
+    assert a.book.prefs.someday_shut && a.dirty && a.visible() == [ids[0]] && a.count(.Someday).0 == 2
+    a.go(.List { id: later })
+    a.fold_act(.Later)
+    assert a.visible() == [ids[2]]
+}
+
+test "what waits in a project is folded, the soonest first, and never picked or copied unseen" {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let work = b.add_list("Work")
+    let some = add(mut b, work, "Some day", .Some(.Someday))
+    let late = add(mut b, work, "Late", day(TODAY + 9))
+    let soon = add(mut b, work, "Soon", day(TODAY + 2))
+    let a = app(move b, .List { id: work })
+    assert a.visible().is_empty() && !zonu.share.has_parts(a) && a.count(a.place).0 == 3
+    assert a.sections()[1].fold == .Some(.Later { n: 3, open: false })
+    a.fold_act(.Later)
+    assert a.visible() == [soon, late, some] && zonu.share.has_parts(a) && !a.dirty
+    let now = a.book.add(zonu.Todo { id: 0, list: work, title: "Now" })
+    assert a.visible() == [now, soon, late, some]
+    a.go(.Today)
+    a.go(.List { id: work })
+    assert a.visible() == [now]
+}
+
+fn read(a: zonu.App, kind: str, key: str, id: u64) -> Option<Vec<u64>> {
+    zonu.command.ordered(a, zonu.command.Object { kind: kind.clone(), key: key.clone(), id })
+}
+
+test "scripts read what is folded away, and going to a waiting to-do unfolds it" {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let work = b.add_list("Work")
+    let ids = [add(mut b, work, "Now"), add(mut b, work, "Then"), add(mut b, work, "Later", day(TODAY + 2)), add(mut b, work, "Some day", .Some(.Someday))]
+    b.prefs.next_steps = 1
+    b.prefs.someday_shut = true
+    let a = app(move b, .Today)
+    assert read(a, "project", "", work) == .Some([id for id in ids])
+    assert read(a, "list", "anytime", 0) == .Some([ids[0], ids[1]]) && read(a, "list", "someday", 0) == .Some([ids[3]])
+    let _ = zonu.travel.carry_out(mut a, .Open { text: "Later" })
+    let _ = zonu.travel.carry_out(mut a, .Choose { at: 0 })
+    assert a.place == .List { id: work } && a.show_later && a.picked == [ids[2]]
+}
+
+test "what is finished and waits for the Logbook is not among the days to come, nor in the place of a next step" {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    b.prefs.log = .Daily
+    b.prefs.next_steps = 1
+    let work = b.add_list("Work")
+    let ids = [add(mut b, work, "Now"), add(mut b, work, "Then"), add(mut b, work, "After"), add(mut b, work, "Later", day(TODAY + 2))]
+    let _ = b.set_done([ids[0], ids[3]], true, TODAY, TODAY * 1440)
+    let a = app(move b, .Upcoming)
+    assert a.visible().is_empty()
+    a.go(.Anytime)
+    assert a.visible() == [ids[0], ids[1]] && a.sections()[1].fold == .Some(.Steps { list: work, n: 1 })
+    a.go(.List { id: work })
+    a.fold_act(.Later)
+    assert a.visible() == [ids[0], ids[1], ids[2], ids[3]]
+}

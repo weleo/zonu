@@ -157,6 +157,8 @@ Not covered: what is being composed in a search or a date, which isn't saved any
 - Find and Replace is one step, in the note and all subtasks together. A replacement hands both fields back to the app's
   history until someone types there again. Quick Search passes both keys through until the first edit, even if it was opened by ⌘F.
   Taking a step closes Quick Search. Undoing a search word to empty keeps its redo in the field.
+- Putting Today in order by hand is one step and changes only `Book.today`. A new to-do written between two rows there gets its place in the
+  step that adds it.
 - An empty new to-do is in the book only while a message is handled (`core/card.blood`), and the history looks before and after that. So opening and closing
   one is no step. What is first put into it is the step that adds it, with the hidden list it may need. Emptied again before that step ends, it leaves
   nothing in the book, but its number isn't given out again. ⌘Z closes one that is still empty.
