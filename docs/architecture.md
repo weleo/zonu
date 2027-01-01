@@ -116,7 +116,7 @@ These hold for every line of text and the note, in the card, the sidebar, the Ta
 3. Every change is in exactly one history. While the caret is in the line, ⌘Z takes back what was typed there since it came. Once the line is
    left, that is one step of the app, and what ⌘Z had taken back in the line can't be brought back any more, as elsewhere on the Mac. A line in which nothing was typed yet passes ⌘Z on to the app.
 4. Undo and redo never lose words somebody wrote. A comment that wasn't sent waits for its to-do, also while undo has taken that away, until the
-   history ends, or until it is sent. What was typed last is a step of its own before the to-do is deleted, so ⌘Z brings the to-do back with it.
+   history ends, it is sent, or the space for it runs out. What was typed last is a step of its own before the to-do is deleted, so ⌘Z brings the to-do back with it.
 
 While someone types, only that title, note, subtask or reminder is compared with what it was, so typing something and erasing it again is no
 step. The whole book is compared when the visit ends. If anything beside it changed meanwhile, the history ends and that change stays.
@@ -139,7 +139,9 @@ Not covered: what is being composed in a search or a date, which isn't saved any
 - Undo always gives back a whole book as it once was. So no to-do comes back into a list that is gone, and nothing has to look for another place for it.
 - The one thing redo doesn't bring back as it was is the number of a deletion: deleting again is a new one (`Book.deleted_again` in `core/trash.blood`), because sync may
   have sent the last. Undoing Put Back does give back the last number.
-- It keeps up to 5,000 steps or 16 MB, undo and redo together. The oldest go first, and the latest step always stays.
+- It keeps up to 5,000 steps or 16 MB, undo and redo together. The latest step always stays.
+  Waiting comments share this budget (`core/kept_comments.blood`). The oldest steps go first, then the oldest waiting comments.
+  The open comment field is separate.
 - A snooze is kept outside the book. It ends in the same step as its to-do or reminder, so it comes back with them.
 - The history isn't saved. It ends when another book takes the place of this one, as when a backup is restored.
 - What changes the book without a message goes through `install` in `core/link.blood`: each `zonu:///` and each AppleScript command is one step.
@@ -172,7 +174,6 @@ Not covered: what is being composed in a search or a date, which isn't saved any
   clock will take ⌘Z away for what came before. To see it: delete a copy, let the clock make the next one, press ⌘Z. The next to-do stays, nothing is lost.
   What a completion makes in the same message is part of that step and comes and goes with it.
 - After ⌘Z on Log Completed the clock may log the same to-dos again, for example on a new day. Then there is nothing left to redo, and Redo goes.
-- Comments that weren't sent are kept as long as undo can lead to their to-do. There is no limit to their length.
 
 ### Adding an action after this
 
