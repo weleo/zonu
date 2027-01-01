@@ -36,9 +36,10 @@ A name must be unique within the collection. Positions start at 1 and can change
   to bring back the to-dos inside it. If you deleted a to-do separately, restore its project first.
   Without its project the to-do keeps its start, or returns to the Inbox if it had none.
 - Renaming a tag reaches everything that has it, also in Trash. Its hashtags in titles become the tag itself.
-- `delete tag "Shopping"` deletes a saved tag and all tags under it, without asking. What had one of them stays and only loses
-  the tag, also in Trash, and its hashtags leave the titles. Zonu refuses if a title is nothing but that hashtag or if a to-do
-  you’re still writing has the tag. Everything that had it counts toward the limit of 250 changes in ten seconds.
+- `delete tag "Shopping"` deletes a saved tag and all tags under it, without asking. Use its unique name or ID.
+  To-dos, projects and areas stay, even in Trash. They lose those tags and any matching hashtags in their titles.
+  Zonu refuses if a title is nothing but that hashtag or if a to-do you’re still writing has the tag.
+  Everything that had it counts toward the limit of 250 changes in ten seconds.
 - Stored tags and hashtags in titles appear together. Changing `tag names` can remove hashtags
   from the title. Use `delete tag "Shopping" of seeds` to remove one assignment.
 - `parse quicksilver input "Order seeds #home [Garden] ::Red beans >+2"` adds a to-do with
