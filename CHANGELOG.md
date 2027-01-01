@@ -51,6 +51,13 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - In the Logbook, click a finished project to select it, then press Return or double-click to open it.
 - Press ⌃⌥Space to add a link from more apps, including Orion, MailMate and DEVONthink. Quick Add also includes
   selected text when the app shares it. For Firefox, Zonu needs Accessibility access in System Settings.
+- VoiceOver finds the links in a note, opens them and lists them in the rotor. It can also change the text size in Settings.
+- Swipe with two fingers over a to-do: to the right for When, to the left to select it or take it out of the selection.
+- Check spelling and grammar in to-do titles, notes, subtasks and comment drafts. Control-click an underlined word
+  for suggestions, press ⌘; for the next mistake or open the spelling panel with ⌘:.
+- The Edit menu lets you switch smart quotes, dashes and text replacements on or off, change case and read text aloud.
+- On Macs with Apple Intelligence and macOS 15.2 or later, select text in a to-do note and Control-click to use Writing Tools.
+- AppleScript shows when a to-do or project was last edited. Set a to-do’s name, notes, project or area to `""` to clear it.
 
 ### Fixed
 
@@ -59,6 +66,13 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - A click just above an open to-do closes it again. Only the words of a page’s title open Go To, not the empty space beside
   them.
 - What you type in the note of a project is one step to undo as soon as you close the note.
+
+### Changed
+
+- The red count in the Inbox includes every to-do with a deadline, even if it’s due in the future.
+- Click a reminder to open its to-do in Today, even when a tag filter would hide it.
+- Quick Add has its own page in Settings with the destination for new to-dos and the keyboard shortcuts.
+  Advanced has the list ordering options and a button to show your to-dos and backups in Finder.
 
 ## [0.4.0] - 2027-01-01
 
