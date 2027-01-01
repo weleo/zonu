@@ -20,6 +20,11 @@ The shortcut set and individual changes live beside the book in `shortcuts.json`
 keys on another Mac. Restoring a backup leaves the keys alone. A missing or unreadable file gives you the default set.
 If a single saved key is no longer free, only that command goes back to its preset.
 
+`window.json` holds what belongs to this Mac's screen: where the window stood and how large it was, the page it showed, the
+width of the sidebar, whether the toolbar is hidden and whether the window keeps its width when the sidebar changes. It is in no
+backup or export and can be deleted. A damaged file, or one with a page that is gone, only means the usual window and Today.
+Whether the sidebar shows is in `zonu.json` (`side_hidden`).
+
 ## Version 1
 
 Written without line breaks; shown here with some, and with one to-do:
@@ -96,6 +101,8 @@ The file can hold these, but Zonu doesn't show most of them yet. In a to-do, lis
 | To-do | `heading` | The `id` of its heading, which is in the same list |
 | To-do, list | `rule` | What a repeat says beyond `repeat`, see below |
 | To-do, list | `template` | The `id` of the template it was made from |
+| To-do, list | `made_for` | The day by the rule that a template made it for, also if it starts earlier or was moved. Counts only with `template` |
+| To-do, list | `follows` | With a rule that counts after completion: the `id` of the copy that had to be finished for this one to come. Counts only with `template` |
 | To-do | `fresh` | `"Yes"`: it came into Today by itself and nobody has looked at it yet |
 | To-do | `starter` | Only in the examples of a fresh book: a fingerprint of the example as Zonu made it. While it still fits, nobody has touched it, and it is left out when this Mac joins a [sync number](sync.md) that already has a book. Files from before this field have none, and there nothing is taken for an example |
 | To-do | `given` | The date it got by itself when somebody chose a repeat without one. While `due` is the same, nobody has chosen a date, and one from another device wins |
@@ -105,7 +112,7 @@ The file can hold these, but Zonu doesn't show most of them yet. In a to-do, lis
 | Book | `tags` | `id`, `name`, `parent` (the tag it is under), `key` and `first` (which of the five tags of a fresh book it is, from 1 on), in the order they are shown |
 | Book | `headings` | `id`, `list`, `title` and `archived`, the minute it was put away. Their order here is their order in the list |
 | Book | `trash` | `todos`: each with `at`, the minute it was deleted, `deletion`, and `todo`. `lists`: each with `at`, `deletion`, `list` and its `headings` and `todos`. `deletion` is a 64-bit number for the deletion that put it there, a new one each time. It is missing on what was deleted before Zonu kept it |
-| Book | `templates` | What gives a copy each time a rule says so, and is never done itself. `todos`: each with `next`, the day of the next copy or `null`, `trashed`, the minute it was deleted, and `todo`, whose `repeat` and `rule` count. `lists`: the same with `list`, `headings` and `todos`. A to-do with a `repeat` in `todos` needs none: completing it makes the next one, as in 0.3.0 |
+| Book | `templates` | What gives a copy each time a rule says so, and is never done itself. `todos`: each with `next`, the day of the next copy or `null`, `trashed`, the minute it was deleted, `deletion` as in the Trash, and `todo`, whose `repeat` and `rule` count. `lists`: the same with `list`, `headings` and `todos`. A to-do with a `repeat` in `todos` needs none: completing it makes the next one, as in 0.3.0 |
 | Book | `today` | One sequence of to-do and list IDs. Each section of Today, including This Evening, takes its own items in this order |
 | Book | `seen_day`, `logged` | The last day on which Today was looked at. The inclusive local minute through which finishes are logged, except those marked `pending`. `null` means no cutoff |
 | Book | `calendars`, `reminders` | The calendars that are shown, and the list of Reminders that is offered in the Inbox |
@@ -119,6 +126,10 @@ Two finishes can share a minute. If Log Completed comes between them, only the s
 The same mark works if the clock goes back. It stays on the item in Trash and through ID repair. Neither
 logging nor the mark changes `done_at`. With `"AtOnce"` the mark counts for nothing. With the other two, mark every
 finish, not only one at or before `logged`: another device may log later without having seen it.
+
+Finished to-dos under an archived heading are in the Logbook immediately, even with a pending mark.
+Deleting the heading keeps them logged without logging other finishes. Opening a book detaches open
+to-dos from archived headings and keeps them in the same project.
 
 A `rule` never stands without a `repeat`, which holds the nearest plain rule for 0.3.0:
 
@@ -188,9 +199,11 @@ Editing a to-do, including changing its reminder time, counts as new work.
 The time shown is the local time when the copy was made.
 
 Zonu looks for changes after the window opens and as you work. A separate thread reads the last saved file.
-It makes at most one automatic copy an hour, skips unchanged or empty books and keeps up to sixteen.
-When space is needed it saves the newest copy on each of the last ten days with backups and replaces the
-oldest of the rest. It skips slots it can’t read. It keeps up to two more copies from just before restores. Empty lists of to-dos have two
+While Zonu is running it makes a copy after 24 hours even if nothing has changed. Changes are backed up
+at most once an hour, and the first change after a quiet day at once. Zonu keeps up to sixteen copies of changed books with to-dos. Up to twelve more
+hold unchanged days and books without live to-dos, including projects and the Trash. In each group it
+protects the newest copy on each of the last ten days with backups and replaces the oldest of the rest.
+It skips slots it can’t read. It keeps up to two more copies from just before restores. Empty lists of to-dos have two
 separate restore slots so they never push out a populated book.
 
 The copies live beside `zonu.json`, in `Backups` for Zonu and `Nightly Backups` in the nightly’s own folder.
@@ -213,7 +226,8 @@ Backups wait for a readable save.
 
 Broken JSON, unreadable old fields and damaged collections that could contain to-dos still need recovery.
 If the file’s contents don’t make sense, Zonu puts it aside as `zonu-damaged-….json`, adding a number
-if needed. It offers the newest automatic backup with to-dos first, then the copies from before restores.
+if needed. It offers the newest automatic backup with to-dos first, then copies from before restores with to-dos,
+then automatic copies without live to-dos.
 Cancel leaves the original aside and opens an empty Inbox. The File menu still has the other copies.
 If the Mac won’t let Zonu read the file or put it aside safely, Zonu leaves it alone and stops saving.
 A missing file with backups also brings up recovery, so quitting in the
@@ -225,7 +239,11 @@ one as `zonu.json` in a [scratch folder](testing.md#a-scratch-folder) before usi
 ## Import and export
 
 **File → Export…** writes a complete copy of `zonu.json` or a Markdown document for reading elsewhere.
-Markdown covers the current lists, including completed to-dos. Comments before headings distinguish the Inbox,
+Markdown covers the current lists. Open, completed and canceled to-dos and subtasks use `[ ]`, `[x]` and `[~]`.
+Each to-do tag follows its own indented `<!-- zonu:tag -->` marker, so a comma can be part of the name.
+Copying to the clipboard keeps the boxes and leaves out tag names. Quoted lines such as
+“Canceled” or “Tags: Work” remain part of the note.
+Comments before headings distinguish the Inbox,
 an area’s own to-dos and those in no project from projects with the same names when Zonu reads them back.
 If you write a note with `>` directly under a marked Inbox or No Project heading, Zonu keeps it on a separate
 to-do in that place. Only JSON keeps the Trash, templates and repeat rules.
@@ -239,7 +257,7 @@ out again. The kind of file goes by its ending:
 | `.json` from Zonu | Projects, areas, tags, headings, to-dos, repeat rules, templates and Trash. Imported Today entries keep their order after yours. Settings, calendar and Reminders choices, Logbook and Today cutoffs and unknown fields stay out of the import |
 | `.json` in the [format of Things](https://culturedcode.com/things/support/articles/2803573/) | Projects, areas, headings, to-dos with checklists, notes, tags, start, deadline, reminder, and when they were made and finished. Things writes no such file itself, but scripts can. Its database isn't read, because its layout isn't documented |
 | `.csv` in the [format of Todoist](https://www.todoist.com/help/articles/format-a-csv-file-to-import-into-todoist) | A list named after the file, with sections as headings and labels as tags. A date becomes the start; a repeating one the deadline, since only that repeats. Priority 1 gets a star, the others are left out. A subtask with a date, note or label of its own becomes a to-do |
-| Other `.csv` and `.tsv` | The names in the first line decide: title, notes, due date, start date, list, folder, section, tags, completed, created and starred, in English or German. The time of a due date becomes a reminder. Zonu names the columns it leaves out |
+| Other `.csv` and `.tsv` | The names in the first line decide: title, notes, due date, start date, list, folder, section, tags, completed, created and starred, in any language of Zonu. The time of a due date becomes a reminder. Zonu names the columns it leaves out |
 | `.txt` and `.md` | A to-do on each line. What follows a tab is the note, `# ` starts a list, `## ` a heading. Boxes, subtasks and `>` are as in pasted text, but words like "tomorrow" stay in the title |
 
 - Importing the same file again adds another copy of its projects and to-dos. Undo removes just that import.
@@ -270,12 +288,29 @@ New flat
 - [ ] Water the plants (due 30 Dec, every week)
 ```
 
+The whole page of a project has its headings, too, each as a line after an empty one. One without to-dos has only that line:
+
+```text
+Holiday
+
+- [ ] Book the train
+
+## Sights
+- [ ] Museum
+```
+
+A picked heading is copied like that, too, with everything open under it, also what waits for later. Those to-dos that are in no section of the project come first, archived headings last and only with their completed to-dos. A page or section
+title that starts with `## ` itself gets a backslash in front. Zonu 0.3.0 pastes the to-dos and leaves out the headings, but takes each line
+for a to-do if a heading has nothing under it.
+
 ⇧⌘V, or ⌘V outside of a text field, adds the lines of any text as to-dos to the page on screen. In Today they start today.
 In Upcoming and Tomorrow they start tomorrow. In Anytime and Someday they get the corresponding start. A date in the text
 sets a separate deadline. In Deadlines, lines without a date are due today. In Starred they get a star and stay in the Inbox.
 On pages without an add bar, including search results, Logbook and Trash, Zonu opens the Inbox and pastes there.
 
 - Bullets, numbers and Markdown boxes are understood. Lines set in by two spaces or more become subtasks, those with `>` the note.
+- Pasted into an open project, headings in text copied from Zonu are made anew behind those the project has. Anywhere else their to-dos come without them.
+- With one heading picked, to-dos that come without a heading of their own go right under it.
 - In text copied from Zonu, a title stays a title. In any other text, dates are read as in the add bar: "Call Grandma tomorrow".
 - A monthly or yearly repeat starts over from the date in the text. A series on the 31st that is due on 28 February when it is copied stays on the 28th.
 - Pasting into a list or checklist takes up to 100 nonblank lines, each up to 10,000 bytes. Zonu says when it left something out.
@@ -284,7 +319,7 @@ On pages without an add bar, including search results, Logbook and Trash, Zonu o
 - In a title, the first nonblank line goes into the title. The remaining lines go at the end of the note, with Markdown intact.
 
 Text carries title, due date, repeat, subtasks, note and whether it is done. Start days, stars, reminders, comments, files, lists and folders are **not** in it,
-and neither is when something was added or done: that becomes the moment of pasting.
+and neither is when something was added or done: that becomes the moment of pasting. A pasted heading is never archived.
 
 To-dos can also be printed, or saved as a PDF from the Mac's print dialog, and mailed. A mail is handed over as an address (`mailto:`) of at most
 8,000 bytes, and what doesn't fit is left out, with a note. Spaces, umlauts and emoji take three bytes or more each in it, so a mail holds clearly less than

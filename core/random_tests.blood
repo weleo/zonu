@@ -28,6 +28,9 @@ fn Luck.repeat(mut l: Luck) -> zonu.Repeat {
     let every: [zonu.Every; 4] = [.Day, .Week, .Month, .Year]
     zonu.Repeat { every: every[l.to(4)], n: 1 + l.to(3) }
 }
+fn Luck.rule(mut l: Luck, k: u64) -> zonu.Rule {
+    zonu.Rule { from: if k % 2 == 1 { .Completion } else { .Schedule }, sets: if l.to(2) == 0 { .Deadline { early: l.to(4) } } else { .Start } }
+}
 fn Luck.more(mut l: Luck) -> Option<zonu.keep.More> { if l.to(6) == 0 { .Some(zonu.keep.More { text: ",\"later\":${l.to(99)}" }) } else { .None } }
 fn Luck.when(mut l: Luck) -> Option<zonu.When> {
     match l.to(5) {
@@ -126,6 +129,19 @@ pub fn book(seed: u64, n: u64 = 30) -> zonu.Book {
     // A finished project, with whatever is in it.
     assert b.named_list(b.lists[3].id)
     if seed % 2 == 1 { b.lists[3].set_state(.Done { at: NOW - 20 }) }
+    // Series of every kind, with the copies that have come so far.
+    let open = [t.id for t in b.todos if !t.is_done() && t.more.is_none()]
+    for k in 0..std.num.min(5, open.len()) { let _ = b.start_repeat(open[k], l.repeat(), l.rule(k), TODAY - 4 + l.to(12).to_i64(), TODAY, NOW) }
+    let project = [x.id for x in b.lists if x.loose.is_none() && x.id != zonu.INBOX && x.done_at.is_none() && x.more.is_none()]
+    if !project.is_empty() { let _ = b.start_project_repeat(project[0], l.repeat(), l.rule(seed), TODAY - 2, TODAY, NOW) }
+    let masters = [x.todo.id for x in b.templates.todos if x.series().is_some()]
+    if masters.len() > 2 {
+        b.pause([masters[0]])
+        let deletions = zonu.Deletions.new()
+        b.trash_templates([masters[1]], NOW, mut deletions)
+    }
+    b.mend()
+    let _ = b.repeat_until(TODAY, NOW, Set.new<u64>())
     b.mend()
     b
 }
@@ -133,7 +149,7 @@ pub fn book(seed: u64, n: u64 = 30) -> zonu.Book {
 pub fn app(b: zonu.Book) -> zonu.App { zonu.App { book: b.clone(), today: TODAY, minute: NOW } }
 
 /// An action, and what someone does right before it to get there. That changes nothing in the book. `name` is what they
-/// type in the dialog of a list or a folder.
+/// type as the name of a project or an area.
 pub struct Edit { pub first: Vec<zonu.Msg>, pub name: str = "", pub msg: zonu.Msg }
 
 /// Gets there, without the action itself.
@@ -339,18 +355,60 @@ fn projects(b: zonu.Book, mut l: Luck) -> Vec<Edit> {
             if (try b.before_finish([p.id])) is .Ok(0) { all.push(([], project(.Finish { ids: [p.id], cancel }))) }
             else if (try b.before_finish([p.id])) is .Ok(_) { all.push(([project(.Finish { ids: [p.id], cancel })], project(.Yes { cancel: l.to(2) == 0 }))) }
         }
-        all.push(([project(.Move { ids: [p.id], projects: true })], project(.MoveTo { at: l.to(b.folders.len() + 1) })))
+        all.push(([project(.Move { ids: [p.id] })], project(.MoveTo { at: l.to(b.folders.len() + 1) })))
+        all.push(([], project(.Put { ids: [p.id], to: .Area { id: 0 } })))
+        all.push(([.Go { to: .AllProjects }, .Pick { id: p.id, how: .One }], .Act { what: .Done }))
         if p.remind is .Some(at) { for act in [zonu.NoticeAct.Tomorrow, .Later { minutes: 15 }, .Done] { all.push(([], .Notice { id: p.id, at, created: p.created ?? 0, act })) } }
     }
     for f in b.folders { if (try b.before_area_delete(f.id)) is .Ok(_) { all.push(([project(.AskDelete { id: f.id })], project(.Yes { cancel: false }))) } }
+    // One that repeats can't become a project, nor one with something a project has no place for.
+    let plain = [t.id for t in b.todos if !t.is_done() && !t.starred && t.template.is_none() && t.repeat.is_none() && t.next == 0 && t.files.is_empty() && t.comments.is_empty() && t.more.is_none()]
+    if !plain.is_empty() { all.push(([], project(.Convert { id: plain[l.to(plain.len())] }))) }
     for t in b.todos {
         if l.to(4) != 0 { continue }
-        all.push(([], project(.Convert { id: t.id })))
         all.push(([.Go { to: .List { id: t.list } }, .Pick { id: t.id, how: .One }], project(.Duplicate)))
-        all.push(([project(.Move { ids: [t.id], projects: false })], project(.MoveTo { at: l.to(9) })))
-        all.push(([project(.Move { ids: [t.id], projects: false }), project(.MoveQuery { text: "Somewhere new" })], project(.MoveTo { at: 0 })))
+        all.push(([project(.Move { ids: [t.id] })], project(.MoveTo { at: l.to(9) })))
+        all.push(([project(.Move { ids: [t.id] }), project(.MoveQuery { text: "Somewhere new" })], project(.MoveTo { at: 0 })))
+        for to in [zonu.Target.Area { id: 0 }, .Inbox] { all.push(([], project(.Put { ids: [t.id], to: to.clone() }))) }
         // To the Inbox it goes without its start, so this asks first.
-        if b.undecides([t.id]) > 0 { all.push(([project(.Move { ids: [t.id], projects: false }), project(.MoveTo { at: 0 })], project(.Yes { cancel: false }))) }
+        if b.undecides([t.id]) > 0 { all.push(([project(.Move { ids: [t.id] }), project(.MoveTo { at: 0 })], project(.Yes { cancel: false }))) }
+    }
+    [Edit { first: move first, msg: move msg } for (first, msg) in move all]
+}
+
+fn heading(move act: zonu.HeadingAct) -> zonu.Msg { .Heading { act: move act } }
+
+fn headings(b: zonu.Book, mut l: Luck) -> Vec<Edit> {
+    let all: Vec<(Vec<zonu.Msg>, zonu.Msg)> = []
+    let projects = [x.id for x in b.lists if b.takes(.Project { id: x.id })]
+    for list in projects {
+        let here: zonu.Msg = .Go { to: .List { id: list } }
+        let open = [t.id for t in b.todos if t.list == list && !t.is_done()]
+        for ids in [Vec.new<u64>(), open.clone()] { all.push(([here.clone(), heading(.New { row: 0, ids: ids.clone() }), heading(.Type { text: l.word() })], heading(if ids.is_empty() { .Keep } else { .Enter }))) }
+        for id in open { if l.to(2) == 0 { all.push(([], heading(.Under { ids: [id], heading: .None, before: 0 }))) } }
+    }
+    for h in b.headings {
+        let id = h.id
+        all.push(([heading(.Rename { id }), heading(.Type { text: "Another name" })], heading(.Keep)))
+        for act in [zonu.HeadingAct.Nudge { id, down: true }, .Nudge { id, down: false }, .Place { id, before: 0 }, .Duplicate { id }, .Convert { id }] { all.push(([], heading(act.clone()))) }
+        for t in b.todos { if t.list == h.list && t.heading.is_none() && !t.is_done() { all.push(([.Go { to: .List { id: h.list } }], heading(.Over { id, row: t.id }))) } }
+        if !projects.is_empty() { all.push(([], heading(.Move { ids: [id], list: projects[l.to(projects.len())] }))) }
+        // These do it at once if nothing is open under it. If not, they ask.
+        for (act, open, fates) in [
+            (zonu.HeadingAct.Archive { id }, (try b.before_archive(id)).ok(), [zonu.Fate.Done, .Canceled])
+            (.Delete { id }, (try b.before_heading_delete(id)).ok(), [zonu.Fate.Trash, .Stay])
+        ] {
+            let .Some(n) = open else { continue }
+            if n == 0 { all.push(([], heading(act.clone()))); continue }
+            for fate in fates { all.push(([heading(act.clone())], heading(.Yes { fate }))) }
+        }
+        let both: Vec<u64> = [id]
+        for t in b.todos { if t.list == h.list && t.heading != .Some(id) && !t.is_done() && t.id % 2 == 0 { both.push(t.id) } }
+        if (try b.before_delete_all(both)).ok() is .Some(n) {
+            let all_of = heading(.DeleteAll { ids: both.clone() })
+            if n == 0 { all.push(([], move all_of)) }
+            else { for fate in [zonu.Fate.Trash, .Stay] { all.push(([all_of.clone()], heading(.Yes { fate }))) } }
+        }
     }
     [Edit { first: move first, msg: move msg } for (first, msg) in move all]
 }
@@ -367,6 +425,7 @@ pub fn edits(a: zonu.App, mut l: Luck) -> Vec<Edit> {
     let list = lists[l.to(lists.len())]
     let own = [x for x in lists if x != zonu.INBOX]
     out.push(Edit { first: [.Go { to: .List { id: list } }, .Draft { text: "$word tomorrow" }], msg: .Add })
+    out.push(Edit { first: [], msg: .First })
     out.push(Edit { first: [], msg: .Caught { text: word.clone(), link: "https://example.com/a" } })
     out.push(Edit { first: [.Bar { act: .Find { on: false } }, .Bar { act: .Text { text: word.clone() } }], msg: .Bar { act: .Enter } })
     let note: zonu.Msg = .Bar { act: .Entry { act: .Note { act: .Type { text: word.clone() } } } }
@@ -395,9 +454,18 @@ pub fn edits(a: zonu.App, mut l: Luck) -> Vec<Edit> {
             .DropOn { id, list, moved: 0 }, .File { act: .Add { todo: id, paths: ["/tmp/new ${l.to(99)}.pdf"] } }
         ] { out.push(Edit { first: [], msg: m.clone() }) }
         for m in [
-            zonu.Msg.DropOn { id, list: 0, moved: l.to(9).to_i64() - 4 }, .Sort { by: .Name }, .Repeat { repeat: .Some(l.repeat()) }
-            .Repeat { repeat: .None }, .Remind { at: .Some(NOW + l.to(600).to_i64()) }, .Remind { at: .None }, .Panel { to: .Remind }, .Card { act: .Begin { what: .Remind } }
+            zonu.Msg.DropOn { id, list: 0, moved: l.to(9).to_i64() - 4 }, .Sort { by: .Name }, .Repeat { act: .StopLegacy { id } }
+            .Remind { at: .Some(NOW + l.to(600).to_i64()) }, .Remind { at: .None }, .Panel { to: .Remind }, .Card { act: .Begin { what: .Remind } }
         ] { out.push(Edit { first: there.clone(), msg: m.clone() }) }
+        // The dialog, from the card.
+        for more in [false, true] {
+            let first = there.clone()
+            first.push(.Repeat { act: .Open { of: .Todo { id } } })
+            if more { first.push(.Repeat { act: .Edit { edit: .N { n: 4 } } }) }
+            out.push(Edit { first: move first, msg: .Repeat { act: .Save } })
+        }
+        // A repeat that is typed makes a template when the title is left.
+        out.push(Edit { first: there.clone(), msg: typing(.Paste, 0, t.title.len(), "$word every week") })
         out.append_move(writing(t, there, word))
         out.append_move(dating(a, id, [x.id for x in b.todos if x.id == id || l.to(3) == 0], if own.is_empty() { 0 } else { own[l.to(own.len())] }, mut l))
         for r in b.todos {
@@ -425,6 +493,7 @@ pub fn edits(a: zonu.App, mut l: Luck) -> Vec<Edit> {
         said.push(.CommentDraft { text: word.clone() })
         out.push(Edit { first: move said, msg: .CommentAdd })
     }
+    out.append_move(repeating(b, mut l))
     // Parts of to-dos: of any that has some.
     for t in b.todos {
         if l.to(4) != 0 { continue }
@@ -458,21 +527,62 @@ pub fn edits(a: zonu.App, mut l: Luck) -> Vec<Edit> {
     }
     let file = zonu.import.Found { kind: .Zonu, book: book(l.to(1000), 3) }
     out.push(Edit { first: [], msg: .Exchange { act: .Take { found: [move file] } } })
-    out.push(Edit { first: [.NewList, .ListNewFolder { text: if l.to(2) == 0 { word.clone() } else { "" } }], name: "New", msg: .ListSave })
+    let inside = if b.folders.is_empty() { 0 } else { b.folders[0].id }
+    for go in [true, false] {
+        out.push(Edit { first: [project(.New { area: false, inside: if go { inside } else { 0 } })], name: word.clone(), msg: project(.Name { go }) })
+        out.push(Edit { first: [project(.New { area: true })], name: word.clone(), msg: project(.Name { go }) })
+    }
     if !own.is_empty() {
         let id = own[l.to(own.len())]
-        out.push(Edit { first: [.EditList { id }, .ListFolder { id: if b.folders.is_empty() { 0 } else { b.folders[0].id } }], name: word.clone(), msg: .ListSave })
+        out.push(Edit { first: [project(.Rename { id, page: l.to(2) == 0 })], name: word.clone(), msg: project(.Name { go: true }) })
+        // Its note, on the large paper.
+        out.push(Edit { first: [.Go { to: .List { id } }, project(.Write)], msg: .Note { act: .Type { text: word.clone() } } })
         let all: Vec<zonu.Msg> = [.ListDelete { id }, .DuplicateList { id }, .ListNudge { id, down: l.to(2) == 0 }]
         for m in all { out.push(Edit { first: [.Go { to: .List { id } }], msg: m.clone() }) }
         let from = zonu.Carry { id, x: 20.0, y: 0.0, left: 0.0, top: 0.0, wide: 200.0, origin: 0.0 }
         out.push(Edit { first: [.Carry { to: from }], msg: .CarryDrop { to: zonu.Carry { y: 150.0 + l.to(500).to_f32(), ..from } } })
     }
     out.append_move(projects(b, mut l))
+    out.append_move(headings(b, mut l))
     if !b.folders.is_empty() {
         let id = b.folders[l.to(b.folders.len())].id
-        out.push(Edit { first: [.EditFolder { id }], name: word.clone(), msg: .FolderSave { id } })
+        out.push(Edit { first: [project(.Rename { id, page: l.to(2) == 0 })], name: word.clone(), msg: project(.Name { go: false }) })
         out.push(Edit { first: [], msg: .FolderDelete { id } })
     }
+    out
+}
+
+/// Everything that can be done to a template, to-dos that repeat as before there were any, and a new one from the dialog.
+fn repeating(b: zonu.Book, mut l: Luck) -> Vec<Edit> {
+    let out: Vec<Edit> = []
+    let ids = [x.todo.id for x in b.templates.todos if x.series().is_some()]
+    for x in b.templates.lists { if x.series().is_some() { ids.push(x.it.list.id) } }
+    for id in ids {
+        let all: Vec<zonu.RepeatAct> = [.Pause { id }, .Resume { id }, .Stop { id }, .Delete { id }, .PutBack { id }, .Next { id }]
+        for act in all { out.push(Edit { first: [.Go { to: .Repeating }], msg: .Repeat { act } }) }
+        let open: Vec<zonu.Msg> = [.Go { to: .Repeating }, .Repeat { act: .Open { of: .Template { id } } }]
+        let changed = open.clone()
+        changed.push(.Repeat { act: .Edit { edit: .Ends { ends: .After { left: 1 + l.to(5) } } } })
+        out.push(Edit { first: move changed, msg: .Repeat { act: .Save } })
+        // Only the next one moves, or all of them.
+        for only in [false, true] {
+            let moved = open.clone()
+            moved.push(.Repeat { act: .Edit { edit: .Day { day: TODAY + 3 + l.to(40).to_i64() } } })
+            if b.series(id) is .Some(s) && s.next.is_some() {
+                // After completion there is no question. Save itself is the step.
+                if s.rule.from is .Completion { out.push(Edit { first: move moved, msg: .Repeat { act: .Save } }) }
+                else {
+                    moved.push(.Repeat { act: .Save })
+                    out.push(Edit { first: move moved, msg: .Repeat { act: .Answer { only } } })
+                }
+            }
+        }
+    }
+    for t in b.todos {
+        if t.repeat.is_none() || t.is_done() { continue }
+        out.push(Edit { first: [.Go { to: .List { id: t.list } }, .Open { id: t.id }], msg: .Repeat { act: .StopLegacy { id: t.id } } })
+    }
+    out.push(Edit { first: [.Go { to: .Anytime }, .Repeat { act: .New }], name: l.word(), msg: .Repeat { act: .Save } })
     out
 }
 
@@ -497,7 +607,7 @@ pub fn looks(a: zonu.App, mut l: Luck) -> Vec<zonu.Msg> {
         .Go { to: if list == zonu.INBOX || b.named_list(list) { .List { id: list } } else { .Anytime } }, .Go { to: .Today }, .Go { to: .Trash }, .Search { text: word.clone() }, .Search { text: "" }
         .FocusAdd, .Blur, .AddFocus { on: true }, .AddFocus { on: false }, .Draft { text: "$word tomorrow" }, .Draft { text: "" }, .DraftStar, .PlanCancel, .Cycle { back: true }, .Escape
         .PickAll, .PickNone, .ClickBeside, .Still, .Walk { down: true }, .Extend { down: true }, .Close, .ShowDone, .DetailScroll { down: true }, .Month { by: 1 }, .ClockTidy
-        .Panel { to: .Due }, .Panel { to: .None }, .ToastGone { seq: a.seq }, .Window { open: true }, .Creep, .CarryCancel, .DragCancel, .NewList, .EditList { id: list }, .Copy, .Tab { to: .General }
+        .Panel { to: .None }, .Repeat { act: .Ask }, .Repeat { act: .New }, .Repeat { act: .Edit { edit: .N { n: 3 } } }, .ToastGone { seq: a.seq }, .Window { open: true }, .Creep, .CarryCancel, .DragCancel, .NewList, project(.Rename { id: list, page: true }), project(.NameDrop), project(.Write), .Copy, .Tab { to: .General }
         picker(.Call { kind: .When }), picker(.Call { kind: .Deadline }), picker(.Open { kind: .When, what: .Draft }), picker(.Day { day: TODAY + 3 })
         .Title { act: .Focus { on: true } }, .Title { act: .Finish }, .Title { act: .Place { anchor: 0, caret: 0, late: false } }, .Title { act: .Focus { on: false } }
         .Note { act: .Focus { on: true } }, .Note { act: .All }, .Note { act: .Go { to: 0, late: false, extend: false, column: .None } }, .Note { act: .Copy }, .Note { act: .Leave }
@@ -517,6 +627,7 @@ pub fn looks(a: zonu.App, mut l: Luck) -> Vec<zonu.Msg> {
         out.push(.Search { text: "#${t.name}" })
     }
     for x in b.trashed() { out.push(.Log { act: .Look { id: x.id } }) }
+    for x in b.templates.todos { let id = x.todo.id; for act in [zonu.RepeatAct.Pick { id, more: true }, .Last { id }] { out.push(.Repeat { act }) } }
     if b.named_list(list) { out.push(.Log { act: .Project { id: list } }) }
     for t in b.todos {
         if l.to(4) != 0 { continue }
@@ -538,7 +649,8 @@ pub fn look_around(mut a: zonu.App, mut l: Luck, mut books: Vec<zonu.Book>) {
         if a.deed(m) is .Look | .Leave { zonu.app_tests.tell(mut a, move m) }
         if l.to(4) == 0 { a.tell_own(.Tick, mut books) }
     }
-    for m in [zonu.Msg.Popup { to: .None }, .Close] { zonu.app_tests.tell(mut a, m.clone()) }
+    // A name that is still a field would keep ⌘Z to itself, like a menu.
+    for m in [zonu.Msg.Popup { to: .None }, project(.NameDrop), .Close] { zonu.app_tests.tell(mut a, m.clone()) }
 }
 
 // ---- What tests ask ----
@@ -550,9 +662,15 @@ pub fn History.is_on(h: History) -> bool { h.is_on }
 /// Whether nothing at all is in it, no copy of the book either.
 pub fn History.is_blank(h: History) -> bool { !h.is_on && !h.typed && h.back.is_empty() && h.on.is_empty() && h.off.is_empty() && h.run.is_none() && h.kept == zonu.Book {} }
 /// How many steps can be taken back.
-pub fn History.len(h: History) -> u64 { h.back.len() + if h.typed { 1 } else { 0 } }
+pub fn History.len(h: History) -> u64 { h.made() + if h.typed { 1 } else { 0 } }
+/// Without what is being typed, and without copies that came by themselves, which are no steps.
+priv fn History.made(h: History) -> u64 {
+    let n: u64 = 0
+    for s in h.back { if !s.own { n += 1 } }
+    n
+}
 /// How many steps are behind the last one that is made, and the book as that left it. It is `b` as long as there was none.
-pub fn History.mark(h: History, b: zonu.Book) -> (u64, zonu.Book) { (h.back.len(), if h.is_on { h.kept.clone() } else { b.clone() }) }
+pub fn History.mark(h: History, b: zonu.Book) -> (u64, zonu.Book) { (h.made(), if h.is_on { h.kept.clone() } else { b.clone() }) }
 /// About how much memory the steps need, without the copy of the book.
 pub fn History.weight(h: History) -> u64 {
     let n: u64 = 0
@@ -576,12 +694,22 @@ pub fn Book.bare(b: zonu.Book) -> zonu.Book {
     // Redo deletes anew, with another number.
     for x in mut out.trash.todos { x.deletion = .None }
     for x in mut out.trash.lists { x.deletion = .None }
+    for x in mut out.templates.todos { x.deletion = .None }
+    for x in mut out.templates.lists { x.deletion = .None }
     out
 }
 
 /// Sends something that is no step, like the clock or a setting. Whatever that sends to the Logbook went there in all of
 /// `books` as well, which are those after each step. Log Completed is no step any more if nothing is left of it.
 pub fn App.tell_own(mut a: zonu.App, msg: zonu.Msg, mut books: Vec<zonu.Book>) {
+    let old = a.book.clone()
+    a.begin_repeats()
+    if !a.book.same(old) {
+        // A day brought copies. They are no step, and from now on the last book has them.
+        let last = books.len() - 1
+        assert a.is_now(a.book, books[last])
+        books[last] = a.book.clone()
+    }
     let (log, before) = (a.book.prefs.log, a.book.clone())
     zonu.app_tests.tell(mut a, msg.clone())
     // What Zonu does by itself may end the history. Then there is nothing to go back to.
@@ -607,6 +735,45 @@ pub fn App.tell_own(mut a: zonu.App, msg: zonu.Msg, mut books: Vec<zonu.Book>) {
         if left.is_empty() || snoozed || !left[left.len() - 1].same(b) { left.push(move b) }
     }
     books = move left
+}
+
+/// Whether `b` is `expected` with whatever the days since then have brought by themselves. Those copies may have other numbers.
+pub fn App.is_now(a: zonu.App, b: zonu.Book, expected: zonu.Book) -> bool {
+    if b.same(expected) { return true }
+    let e = zonu.Book { next_id: a.book.next_id, prefs: a.book.prefs, ..expected.clone() }
+    let _ = e.repeat_until(a.today, a.minute, Set.new<u64>())
+    b.bare().numbered() == e.bare().numbered()
+}
+
+/// Every copy gets a number that says only where it stands.
+priv fn Book.numbered(b: zonu.Book) -> zonu.Book {
+    let out = b.clone()
+    let now = Map.new<u64, u64>()
+    let n: u64 = 1_000_000_000
+    for t in b.todos { if t.template.is_some() { now.insert(t.id, n); n += 1 } }
+    for l in b.lists {
+        if l.template.is_none() { continue }
+        now.insert(l.id, n)
+        n += 1
+        for h in b.headings { if h.list == l.id { now.insert(h.id, n); n += 1 } }
+        for t in b.todos { if t.list == l.id { now.insert(t.id, n); n += 1 } }
+    }
+    for t in mut out.todos {
+        if now.contains(t.id) { t.created = 0 }
+        t.id = now.lookup(t.id) ?? t.id
+        t.list = now.lookup(t.list) ?? t.list
+        if t.heading is .Some(h) { t.heading = .Some(now.lookup(h) ?? h) }
+        if t.follows is .Some(f) { t.follows = .Some(now.lookup(f) ?? f) }
+    }
+    for h in mut out.headings { h.id = now.lookup(h.id) ?? h.id; h.list = now.lookup(h.list) ?? h.list }
+    for l in mut out.lists {
+        if now.contains(l.id) { l.created = .None }
+        l.id = now.lookup(l.id) ?? l.id
+        if l.follows is .Some(f) { l.follows = .Some(now.lookup(f) ?? f) }
+    }
+    for id in mut out.order { id = now.lookup(id) ?? id }
+    for id in mut out.today { id = now.lookup(id) ?? id }
+    out
 }
 
 /// Whether two books are the same to someone who took everything back. This is what undo and redo promise.

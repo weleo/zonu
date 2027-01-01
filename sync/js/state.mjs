@@ -98,6 +98,8 @@ for (const kind of [2, 3]) {
     'bool', 'i?', null, 'i?', 'bool', 'i?']
   added.forEach((type, i) => { schema[kind][15 - 4 + i] = type })
   schema[kind][36 - 4] = 'bool' // pending
+  schema[kind][38 - 4] = 'i?' // made_for
+  schema[kind][39 - 4] = 'id?' // follows
 }
 schema[3][37 - 4] = 'bool' // stopped
 schema[2][41 - 4] = schema[3][41 - 4] = 'i?' // the day of the month a repeat goes by

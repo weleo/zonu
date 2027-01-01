@@ -124,6 +124,12 @@ pub struct List {
     /// The template it was made from.
     @std.Json(omit_empty)
     pub template: Option<u64> = .None
+    /// The day by the rule of its template that it was made for.
+    @std.Json(omit_empty)
+    pub made_for: Option<i64> = .None
+    /// The copy that had to be finished for this one to come. See core/successors.blood.
+    @std.Json(omit_empty)
+    pub follows: Option<u64> = .None
     @std.Json(omit_empty, rename: "+")
     pub more: Option<zonu.keep.More> = .None
 }
@@ -280,6 +286,13 @@ pub struct Todo {
     /// The date that it got by itself along with a repeat. While that is still its date, nobody has chosen one.
     @std.Json(omit_empty)
     pub given: Option<i64> = .None
+    /// The day by the rule of its template that it was made for. It stays whatever date somebody gives the copy, so that
+    /// two devices know it for the same one.
+    @std.Json(omit_empty)
+    pub made_for: Option<i64> = .None
+    /// The copy that had to be finished for this one to come. See core/successors.blood.
+    @std.Json(omit_empty)
+    pub follows: Option<u64> = .None
     @std.Json(omit_empty, rename: "+")
     pub more: Option<zonu.keep.More> = .None
 }
@@ -348,6 +361,9 @@ pub struct TodoTemplate {
     /// The local minute in which it was deleted. Until the Trash is emptied it can be put back.
     @std.Json(omit_empty)
     pub trashed: Option<i64> = .None
+    /// Which deletion that was, as in the Trash.
+    @std.Json(omit_empty)
+    pub deletion: Option<u64> = .None
     pub todo: zonu.Todo
     @std.Json(omit_empty, rename: "+")
     pub more: Option<zonu.keep.More> = .None
@@ -359,6 +375,8 @@ pub struct ListTemplate {
     pub next: Option<i64> = .None
     @std.Json(omit_empty)
     pub trashed: Option<i64> = .None
+    @std.Json(omit_empty)
+    pub deletion: Option<u64> = .None
     @std.Json(flatten)
     pub it: zonu.Whole
     @std.Json(omit_empty, rename: "+")
@@ -455,12 +473,6 @@ pub fn Book.new() -> zonu.Book {
     let b = zonu.Book {}
     b.lists.push(zonu.List { id: INBOX, name: "Inbox" })
     b
-}
-
-pub fn Book.fresh_id(mut b: zonu.Book) -> u64 {
-    let id = b.next_id
-    b.next_id += 1
-    id
 }
 
 /// Repairs a book read from disk so every id is unique and every reference lands somewhere.
@@ -586,10 +598,12 @@ pub fn Book.toggle_done(mut b: zonu.Book, id: u64, today: i64, minute: i64) {
 }
 
 /// More days than anybody plans ahead, about 11,000 years. A file changed by hand can say anything.
-const FAR: i64 = 4_000_000
+pub const FAR: i64 = 4_000_000
 
 /// The next one of a repeating to-do that has just been completed. It has no id yet.
 pub fn Todo.occurrence(t: zonu.Todo, today: i64, minute: i64) -> Option<zonu.Todo> {
+    // The next one of a copy comes from its template. Both would give the series twice.
+    if t.template is .Some(_) { return .None }
     let (.Some(due), .Some(rep)) = (t.due, t.repeat) else { return .None }
     let next_due = zonu.dates.advance(due, rep, today)
     let copy = t.clone()
@@ -600,6 +614,8 @@ pub fn Todo.occurrence(t: zonu.Todo, today: i64, minute: i64) -> Option<zonu.Tod
     copy.fresh = .None
     copy.starter = .None
     copy.given = .None
+    copy.made_for = .None
+    copy.follows = .None
     copy.due = .Some(next_due)
     copy.remind = match copy.remind {
         .Some(m) => .Some(m + (next_due - due) * 1440)
@@ -751,14 +767,19 @@ pub struct Removed {
     pub cleared: bool = false
 }
 
-/// Reminders that are due by `minute`, marked so they go off once.
+/// Reminders that are due by `minute`, marked so they go off once. Of several that a series missed only the latest is
+/// returned, unless one was put off, which somebody asked for.
 pub fn Book.take_reminders(mut b: zonu.Book, minute: i64, off: [zonu.PutOff] = []) -> Vec<(u64, str)> {
     let out: Vec<(u64, str)> = []
+    // The latest of each template, by its number.
+    let latest = Map.new<u64, (i64, u64)>()
+    let older = Set.new<u64>()
     for t in mut b.todos {
         if t.is_done() || t.reminded { continue }
         if t.alarm_time(off) is .Some(at) && at <= minute {
             t.reminded = true
             out.push((t.id, t.title.clone()))
+            if t.template is .Some(x) && t.remind == .Some(at) { outlast(mut latest, mut older, x, at, t.id) }
         }
     }
     for l in mut b.lists {
@@ -766,7 +787,18 @@ pub fn Book.take_reminders(mut b: zonu.Book, minute: i64, off: [zonu.PutOff] = [
         if l.alarm_time(off) is .Some(at) && at <= minute {
             l.reminded = .Some(.Yes)
             out.push((l.id, l.name.clone()))
+            if l.template is .Some(x) && l.remind == .Some(at) { outlast(mut latest, mut older, x, at, l.id) }
         }
     }
+    if !older.is_empty() { out.retain { x => !older.contains(x.0) } }
     out
+}
+
+/// Puts the older of two copies of `template` that rang at once into `older`.
+priv fn outlast(mut latest: Map<u64, (i64, u64)>, mut older: Set<u64>, template: u64, at: i64, id: u64) {
+    if latest.lookup(template) is .Some(was) {
+        if was.0 > at { older.insert(id); return }
+        older.insert(was.1)
+    }
+    latest.insert(template, (at, id))
 }
