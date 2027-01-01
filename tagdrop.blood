@@ -1,0 +1,93 @@
+/// A drag belongs to the window where it began, even when the pointer is over the other one.
+namespace zonu.drag
+
+/// Convert from the source scene to Mac points and back to the receiving scene. Only the main window zooms.
+fn front(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, source: zonu.host.Win, x: f32, y: f32) -> Option<(zonu.host.Win, f32, f32)> needs { ui.WindowHost, Drag } {
+    let (px, py) = (x, y)
+    let scale: f32 = 1.0
+    r.with_window(.Main) { mut w => scale = w.ui_scale() }
+    if source is .Main { px *= scale; py *= scale }
+    let handle = Drag.at(r.window_handle(source), mut px, mut py)
+    if handle == 0 { return .None }
+    if handle == r.window_handle(.Main) { return .Some((.Main, px / scale, py / scale)) }
+    if handle == r.window_handle(.Tags) { return .Some((.Tags, px, py)) }
+    .None
+}
+
+/// A tag over the page takes only a visible to-do row. The toolbar covers the bottom of the scroll view.
+fn todo_at(w: ui.Scene<zonu.Msg>, a: zonu.App, x: f32, y: f32) -> u64 {
+    let rows = a.rows_id()
+    if !(w.rect_of(rows) is .Some(view) && zonu.holds(view, x, y)) { return 0 }
+    let tools = ui.key("root").child("frame").child("main").child("tools").child("box")
+    if w.rect_of(tools) is .Some(box) && zonu.holds(box, x, y) { return 0 }
+    let .Some(block) = w.routing.displayed.block else { return 0 }
+    for msg in w.bindings[block].msgs {
+        if msg is .Open { id } && w.rect_of(a.row_id(id)) is .Some(row) && zonu.holds(row, x, y) { return id }
+    }
+    0
+}
+
+fn tag_at(w: ui.Scene<zonu.Msg>, x: f32, y: f32) -> zonu.Land {
+    if !(w.rect_of(zonu.tags_view.rows()) is .Some(view) && zonu.holds(view, x, y)) { return .Nowhere }
+    let .Some(block) = w.routing.displayed.block else { return .Nowhere }
+    for msg in w.bindings[block].msgs {
+        if msg is .Tag { act: .Board { act: .At { id } } } && w.rect_of(zonu.tags_view.row(id)) is .Some(row) && zonu.holds(row, x, y) { return .Tag { tag: id } }
+    }
+    .Nowhere
+}
+
+/// Where a to-do lands. A miss outside the main window must never turn into a page reorder.
+pub fn destination(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, a: zonu.App, d: zonu.Drag) -> zonu.Land needs { ui.WindowHost, Drag } {
+    let .Some((win, x, y)) = front(mut r, .Main, d.x, d.y) else { return .Nowhere }
+    if win is .Main { return zonu.land_at(mut r, a, d.x, d.y) }
+    let to: zonu.Land = .Nowhere
+    if r.find_slot(.Tags) is .Some(slot) && r.take_slot(slot) is .Some(w) {
+        to = tag_at(w.session.scene, x, y)
+        r.restore_slot(slot, move w)
+    }
+    to
+}
+
+/// A deletion or window close can retire the control without a final pointer event.
+fn captured(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, win: zonu.host.Win) -> ui.Id {
+    let id = ui.NO_KEY
+    if r.find_slot(win) is .Some(slot) && r.take_slot(slot) is .Some(w) {
+        id = w.session.scene.drag_id()
+        r.restore_slot(slot, move w)
+    }
+    id
+}
+
+/// On release, ask both windows again. Only a drop inside the tag list goes to its tree editor.
+pub fn tag_turn(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App) needs { ui.WindowHost, Drag } {
+    if a.drag_stopped && captured(mut r, .Main).is_none() && captured(mut r, .Tags).is_none() { a.drag_stopped = false }
+    let .Some(h) = a.board.held else { return }
+    let p = a.board.pointer
+    if !p.released && captured(mut r, .Tags) != zonu.tags_view.row(h.id) {
+        a.board.held = .None
+        r.invalidate_all()
+        return
+    }
+    let to: Option<zonu.tags.Goal> = .None
+    let todo = 0u64
+    if front(mut r, .Tags, p.x, p.y) is .Some((win, x, y)) {
+        if win is .Tags {
+            if zonu.place_of(mut r, .Tags, zonu.tags_view.rows()) is .Some(view) && zonu.holds(view, x, y) { to = a.tag_goal(h.id, p.at) }
+        } else if r.find_slot(.Main) is .Some(slot) && r.take_slot(slot) is .Some(w) {
+            let id = todo_at(w.session.scene, a, x, y)
+            if id != 0 && a.takes_tag(id, h.id) { todo = id }
+            r.restore_slot(slot, move w)
+        }
+    }
+    if !p.released {
+        if h.todo != todo || h.to != to {
+            a.board.held = .Some(zonu.tags.Held { todo, to, ..h })
+            r.invalidate_all()
+        }
+        return
+    }
+    let msg: zonu.Msg = if todo != 0 { .Tag { act: .Give { todo, tag: h.id } } }
+        else if to.is_some() { .Tag { act: .Board { act: .Drop { id: h.id, at: p.at } } } }
+        else { .Tag { act: .Board { act: .LetGo } } }
+    let _ = r.send(mut a, .Tags, move msg, { mut a, move msg, mut c => a.update(move msg, mut c) })
+}

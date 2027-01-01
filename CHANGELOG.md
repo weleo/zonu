@@ -17,6 +17,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - ⌘D duplicates the selected to-dos right below the originals. A copy starts open, without the repeat.
 - Drop to-dos on any list in the sidebar: Today, Someday, an area, the Trash and all the others. Projects go there too, and
   what is in the Trash comes back out that way.
+- Drag to-dos onto a tag in Window → Tags, or drag a tag onto a to-do. Dropping it on a selected row tags the whole selection.
 - To-dos planned for later can be dragged into order too, by themselves or together with others.
 - ⌥↑ and ⌥↓ go to the first and last to-do, ⌥⌘↑ and ⌥⌘↓ move to-dos to the top or bottom, and ⌘A picks the section before
   the whole page.

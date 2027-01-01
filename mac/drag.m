@@ -168,3 +168,34 @@ uint32_t zonu_drag_write(const uint8_t *text, size_t length) {
 }
 
 uint32_t zonu_drag_ours(void) { return NSPasteboard.generalPasteboard.changeCount == written; }
+
+// Blood keeps delivering the drag to its first view. Only the window server knows which window
+// is in front at that point (including windows of other apps). Use the event, not a later mouse location.
+@interface UiMetalView : NSView
+@property(nonatomic, assign) uint64_t shellHandle;
+@end
+
+static UiMetalView *canvas(NSWindow *window) {
+    for (NSView *view in window.contentView.subviews)
+        if ([view isKindOfClass:UiMetalView.class]) return (UiMetalView *)view;
+    return nil;
+}
+
+uint64_t zonu_drag_at(uint64_t source, float *x, float *y) {
+    for (NSWindow *window in NSApp.windows) {
+        UiMetalView *from = canvas(window);
+        if (!from || from.shellHandle != source) continue;
+        NSPoint p = NSMakePoint(*x, from.isFlipped ? *y : NSHeight(from.bounds) - *y);
+        NSPoint screen = [window convertPointToScreen:[from convertPoint:p toView:nil]];
+        NSInteger number = [NSWindow windowNumberAtPoint:screen belowWindowWithWindowNumber:0];
+        NSWindow *front = [NSApp windowWithWindowNumber:number];
+        UiMetalView *to = canvas(front);
+        if (!to) return 0;
+        p = [to convertPoint:[front convertPointFromScreen:screen] fromView:nil];
+        if (!NSPointInRect(p, to.bounds)) return 0;
+        *x = p.x;
+        *y = to.isFlipped ? p.y : NSHeight(to.bounds) - p.y;
+        return to.shellHandle;
+    }
+    return 0;
+}
