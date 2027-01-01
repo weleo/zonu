@@ -206,8 +206,8 @@ A field with its own edits or a word being composed keeps them.
 
 ### Known limits
 
-- The place saved with a step is a page and an open to-do. It does not save the search or filter that was in front.
-  A search that still shows the changed row can stay open. Returning to another page shows it without the old filter.
+- A step remembers the page and open to-do. It recognizes the same search by a hash of its text and tag, so it can stay
+  there even if the last result goes away. It cannot reopen a search or filter after the person has left it.
 - Something other than a person may change the book while a line is being typed in, as sync or an assistant will. Everything it changes stays, except in
   what is being typed: the same title, note, subtask or reminder, or anything in a new to-do whose first field wasn't left yet. That can't be told from typing, so ⌘Z
   takes it back with the typing. Whoever writes from outside therefore goes through `App.take_over`, which makes it a step of its own, or calls
