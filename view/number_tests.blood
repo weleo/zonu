@@ -1,0 +1,195 @@
+namespace zonu.card_tests
+
+test "a link adding a subtask elsewhere leaves the new card and its composed word alone" {
+    let a = start()
+    let other = put(mut a, "Other", 2, bare())
+    let books: Vec<zonu.Book> = [a.book.clone()]
+    act(mut a, .Insert { at: .Page })
+    let id = a.open
+    tell(mut a, .Title { act: .Focus { on: true } })
+    tell(mut a, .Title { act: .Composing { text: "壁" } })
+    let .Some(out) = zonu.link.execute(a.book, "update?id=$other&append-checklist-items=paint&auth-token=${zonu.link.SECRET}") else { assert false; return }
+    assert !zonu.link.busy(a, out.result)
+    let .Some(next) = move out.book else { assert false; return }
+    zonu.link.install(mut a, move next, out.result.ids, .Link)
+    books.push(a.book.clone())
+    tell(mut a, .Still)
+    assert a.open == id && a.title.marked == "壁"
+    act(mut a, .Commit)
+    assert at(a, id).title == "壁" && at(a, other).steps[0].id != id
+    books.push(a.book.clone())
+    round_trip(mut a, books)
+}
+
+/// Only the empty row changes hands. Both cards use the same book and undo history.
+fn switch_card(mut a: zonu.App, mut other: Option<zonu.card.Fresh>) {
+    let here = std.mem.replace(mut a.card.fresh, .None)
+    a.card.fresh = std.mem.replace(mut other, move here)
+    a.open = if a.card.fresh is .Some(f) { f.was.id } else { 0 }
+    a.title.load("")
+}
+
+fn round_trip(mut a: zonu.App, books: Vec<zonu.Book>) {
+    let last = books.len() - 1
+    assert a.past.len() == last
+    zonu.undo_stress.travel(mut a, books, last, 0)
+    zonu.undo_stress.travel(mut a, books, 0, last)
+    assert a.book == books[last]
+}
+
+test "two empty cards kept in either order share one loose list in Today" {
+    for place in [zonu.Place.List { id: zonu.INBOX }, .Today] {
+        for first in [true, false] {
+            let a = start()
+            tell(mut a, .Go { to: place })
+            a.dirty = false
+            let books: Vec<zonu.Book> = [a.book.clone()]
+            let other: Option<zonu.card.Fresh> = .None
+            act(mut a, .Insert { at: .Page })
+            let one = a.open
+            switch_card(mut a, mut other)
+            act(mut a, .Insert { at: .Page })
+            let two = a.open
+            assert one != two && !a.dirty && !a.can_undo() && a.book.same(books[0])
+            if first { switch_card(mut a, mut other) }
+            for _ in 0..2 {
+                let word = if a.open == one { "Buy tea" } else { "Bake bread" }
+                write(mut a, word)
+                act(mut a, .Commit)
+                books.push(a.book.clone())
+                switch_card(mut a, mut other)
+            }
+            assert a.book.todos.len() == 2 && at(a, one).title == "Buy tea" && at(a, two).title == "Bake bread"
+            if place is .Today {
+                let list = a.book.loose_id(0) ?? 0
+                assert list != 0 && at(a, one).list == list && at(a, two).list == list
+                assert a.book.lists.len() == books[0].lists.len() + 1
+            }
+            round_trip(mut a, books)
+        }
+    }
+}
+
+test "undo and an older command copy cannot give away a parked number or redirect a file" {
+    let a = start()
+    let before = a.book.clone()
+    act(mut a, .Insert { at: .Page })
+    let one = a.open
+    let other: Option<zonu.card.Fresh> = .None
+    switch_card(mut a, mut other)
+    act(mut a, .Insert { at: .Page })
+    let parked = a.open
+    switch_card(mut a, mut other)
+    write(mut a, "First")
+    act(mut a, .Commit)
+    tell(mut a, .Past { act: .Back })
+    assert a.book.same(before) && a.book.next_id > parked
+    zonu.link.install(mut a, before.clone(), [], .Link)
+    act(mut a, .Insert { at: .Page })
+    let last = a.open
+    assert last > parked && parked > one
+    write(mut a, "Last")
+    act(mut a, .Commit)
+    switch_card(mut a, mut other)
+    act(mut a, .Commit)
+    tell(mut a, .File { act: .Add { todo: parked, paths: ["/late.pdf"] } })
+    assert a.book.todos.len() == 1 && at(a, last).files.is_empty() && at(a, last).title == "Last"
+    let last_book = a.book.clone()
+    round_trip(mut a, [before, last_book])
+}
+
+test "a script and a link allocate around a parked card, its list and a blank subtask" {
+    let a = start()
+    tell(mut a, .Go { to: .Today })
+    let books: Vec<zonu.Book> = [a.book.clone()]
+    act(mut a, .Insert { at: .Page })
+    let mine = a.open
+    let .Some(f) = a.card.fresh else { assert false; return }
+    let loose = f.made
+    act(mut a, .Begin { what: .Steps })
+    let .Some(row) = a.blank else { assert false; return }
+    let step = row.step.id
+    assert mine < loose && loose < step && step < a.book.next_id
+    let .Some(r) = zonu.command.ask(mut a, r#"{"verb":"make","kind":"tag","fields":{"name":"Home"}}"#) else { assert false; return }
+    assert !zonu.link.busy(a, r.applied.result)
+    let .Some(tagged) = move r.applied.book else { assert false; return }
+    zonu.link.install(mut a, move tagged, r.applied.result.ids, .Script)
+    books.push(a.book.clone())
+    let .Some(out) = zonu.link.execute(a.book, "add?title=Outside&checklist-items=wash&auth-token=${zonu.link.SECRET}") else { assert false; return }
+    assert !zonu.link.busy(a, out.result)
+    let .Some(next) = move out.book else { assert false; return }
+    zonu.link.install(mut a, move next, out.result.ids, .Link)
+    books.push(a.book.clone())
+    tell(mut a, .StepText { id: step, text: "Inside" })
+    act(mut a, .Commit)
+    assert at(a, mine).list == loose && at(a, mine).steps == [zonu.Step { id: step, title: "Inside" }]
+    assert a.book.tags[0].id > step && at(a, out.result.ids[0]).steps[0].title == "wash"
+    books.push(a.book.clone())
+    round_trip(mut a, books)
+}
+
+test "restore after an abandoned card keeps its numbers without making a safety copy for them" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("zonu-numbers")?
+        defer std.r#test.TempDir.close(move dir)?
+        let h = zonu.store.Home.enter(.Stable, dir.path())?
+        defer zonu.store.Home.leave(move h)
+        let s = h.source()
+        let a = zonu.App { book: zonu.backups_tests.book("Here"), today: TODAY, minute: NOW }
+        h.save(a.book, true)?
+        s.backup(NOW)?
+        let copy = s.copies()?[0]
+        let disk = a.book.clone()
+        act(mut a, .Insert { at: .Page })
+        act(mut a, .Begin { what: .Steps })
+        let next = a.book.next_id
+        act(mut a, .Commit)
+        assert next > disk.next_id && !a.dirty && !a.can_undo() && !a.can_redo()
+        let .Book { book } = h.load(.En, TODAY, NOW) else { assert false; return }
+        assert book == disk
+        let (back, _) = s.restore(copy, a.book, NOW + 1)?
+        assert back.next_id == next && s.copies()?.len() == 1
+        // The other way round is a file changed behind our back.
+        assert (try s.restore(copy, disk, NOW + 2)) is .Err(_)
+        act(mut a, .Insert { at: .Page })
+        let old = a.open
+        tell(mut a, .Title { act: .Composing { text: "壁" } })
+        zonu.restore.replace(mut a, move back)
+        assert a.open == 0 && a.card.fresh.is_none() && a.title.marked.is_empty()
+        act(mut a, .Insert { at: .Page })
+        assert a.open > old
+    }
+}
+
+test "one card goes and the other stays through an assistant command, import and late file reply" {
+    let a = start()
+    let books: Vec<zonu.Book> = [a.book.clone()]
+    let other: Option<zonu.card.Fresh> = .None
+    act(mut a, .Insert { at: .Page })
+    let gone = a.open
+    switch_card(mut a, mut other)
+    act(mut a, .Insert { at: .Page })
+    let kept = a.open
+    switch_card(mut a, mut other)
+    act(mut a, .Commit)
+    assert !a.dirty && !a.can_undo()
+    // The assistant refuses while the active editor has a draft. The other card is still waiting.
+    assert !a.has_draft()
+    let c = zonu.assistant.run(mut a, "create_project", r#"{"title":"Garden"}"#, { _ => 0 })?
+    let .Some(next) = move c.applied.book else { assert false; return }
+    zonu.link.install(mut a, move next, c.applied.result.ids, .Assistant {})
+    let project = c.applied.result.ids[0]
+    assert project > kept && a.book.list_ix(project).is_some()
+    books.push(a.book.clone())
+    tell(mut a, .Exchange { act: .Take { found: [zonu.import_tests.read("Trip.txt", "Pack")?] } })
+    assert a.book.todos.len() == 1 && a.book.todos[0].id > project
+    books.push(a.book.clone())
+    switch_card(mut a, mut other)
+    tell(mut a, .File { act: .Add { todo: gone, paths: ["/late.pdf"] } })
+    assert a.open == kept && a.book == books[2]
+    write(mut a, "Travel")
+    act(mut a, .Commit)
+    assert at(a, kept).title == "Travel" && at(a, kept).files.is_empty() && a.book.todo_ix(gone).is_none()
+    books.push(a.book.clone())
+    round_trip(mut a, books)
+}

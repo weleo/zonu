@@ -1,16 +1,12 @@
 /// Saved tags and the #words that still live in titles share one scripting namespace.
 namespace zonu.command
 
-fn script_tags(b: zonu.Book, kind: str, ix: u64) -> Vec<Object> {
-    let out: Vec<Object> = []
-    let ids = match kind {
-        "" => [t.id for t in b.tags]
-        "todo" => b.todos[ix].tags.clone()
-        "project" => b.lists[ix].tags.clone()
-        "area" => b.folders[ix].tags.clone()
-        _ => return []
-    }
-    if ids.is_empty() && !kind.is_empty() && (kind != "todo" || !b.todos[ix].title.contains("#")) { return [] }
+struct TagIndex {
+    by_id: Map<u64, u64> = Map.new<u64, u64>()
+    by_name: Map<str, u64> = Map.new<str, u64>()
+}
+
+fn tag_index(b: zonu.Book) -> TagIndex {
     let by_id = Map.new<u64, u64>()
     let by_name = Map.new<str, u64>()
     for i in 0..b.tags.len() {
@@ -20,9 +16,23 @@ fn script_tags(b: zonu.Book, kind: str, ix: u64) -> Vec<Object> {
         let at = if by_name.contains(name) { b.tags.len() } else { i }
         by_name.insert(name, at)
     }
+    TagIndex { by_id: move by_id, by_name: move by_name }
+}
+
+fn script_tags(b: zonu.Book, kind: str, ix: u64, cache: TagIndex = TagIndex {}) -> Vec<Object> {
+    let out: Vec<Object> = []
+    let ids = match kind {
+        "" => [t.id for t in b.tags]
+        "todo" => b.todos[ix].tags.clone()
+        "project" => b.lists[ix].tags.clone()
+        "area" => b.folders[ix].tags.clone()
+        _ => return []
+    }
+    if ids.is_empty() && !kind.is_empty() && (kind != "todo" || !b.todos[ix].title.contains("#")) { return [] }
+    if cache.by_id.len() == 0 && !b.tags.is_empty() { return script_tags(b, kind, ix, tag_index(b)) }
     let seen = Set.new<str>()
     for id in ids {
-        let .Some(i) = by_id.lookup(id) else { continue }
+        let .Some(i) = cache.by_id.lookup(id) else { continue }
         seen.insert(std.text.lower(b.tags[i].name))
         out.push(Object { kind: "tag", id, ix: i, key: b.tags[i].name.clone() })
     }
@@ -35,7 +45,7 @@ fn script_tags(b: zonu.Book, kind: str, ix: u64) -> Vec<Object> {
     for name in names {
         let key = std.text.lower(name)
         if !seen.insert(key.clone()) { continue }
-        if by_name.lookup(key) is .Some(i) && i < b.tags.len() {
+        if cache.by_name.lookup(key) is .Some(i) && i < b.tags.len() {
             out.push(Object { kind: "tag", id: b.tags[i].id, ix: i, key: b.tags[i].name.clone() })
         } else { out.push(Object { kind: "tag", key: name.clone() }) }
     }
@@ -87,6 +97,10 @@ fn tag_filter(b: zonu.Book, tag: Object, search: bool = false) -> TagFilter {
     let areas = Set.new<u64>()
     for a in b.folders { if a.tags.any({ id => f.ids.contains(id) }) { areas.insert(a.id) } }
     for l in b.lists {
+        if areas.contains(l.folder) || l.tags.any({ id => f.ids.contains(id) }) { f.projects.insert(l.id) }
+    }
+    for x in b.trash.lists {
+        let l = x.it.list
         if areas.contains(l.folder) || l.tags.any({ id => f.ids.contains(id) }) { f.projects.insert(l.id) }
     }
     move f
@@ -216,30 +230,38 @@ fn assign_tags(mut b: zonu.Book, kind: str, id: u64, names: str) -> bool {
     true
 }
 
-// Renames must account for old title tags too. Deletion also needs to
-// guard every saved ID, including those on a whole project in Trash.
-priv fn mentions(t: zonu.Todo, word: str, id: u64) -> bool {
-    id != 0 && t.tags.contains(id) || zonu.tags.has(t.title, word)
+/// The to-dos whose title or tags are others in `next`, also in Trash and templates. Both books have the same to-dos.
+priv fn retagged(b: zonu.Book, next: zonu.Book) -> Vec<u64> {
+    let before: Vec<(str, Vec<u64>)> = []
+    let _ = b.any_todo({ t => before.push((t.title.clone(), t.tags.clone())); false })
+    let ids: Vec<u64> = []
+    let n: u64 = 0
+    let _ = next.any_todo({ t =>
+        if t.title != before[n].0 || t.tags != before[n].1 { ids.push(t.id) }
+        n += 1
+        false
+    })
+    ids
 }
 
-priv fn archived(b: zonu.Book, word: str, id: u64 = 0) -> bool {
-    b.trash.todos.any({ x => mentions(x.todo, word, id) }) ||
-        b.templates.todos.any({ x => mentions(x.todo, word, id) }) ||
-        b.trash.lists.any({ x => id != 0 && x.it.list.tags.contains(id) || x.it.todos.any({ t => mentions(t, word, id) }) }) ||
-        b.templates.lists.any({ x => id != 0 && x.it.list.tags.contains(id) || x.it.todos.any({ t => mentions(t, word, id) }) })
+fn draft_mentions(b: zonu.Book, title: str, gone: Vec<u64>) -> bool {
+    for at in zonu.tags.find(title) {
+        let id = b.tag_called(title[at.0 + 1..at.1]) ?? 0
+        if gone.contains(id) { return true }
+    }
+    false
 }
 
-// Used tags can only be detached one owner at a time. Extend with the
-// tag editor's deletion policy (11) once it can undo a global removal.
-fn delete_unused_tag(b: zonu.Book, item: Object) -> Option<Applied> {
-    let id = item.id
-    let word = "#${item.key}"
-    if id == 0 || b.tags[item.ix].more.is_some() || !b.tags[item.ix].key.is_empty() ||
-        b.tags.any({ t => t.parent == .Some(id) }) || b.folders.any({ f => f.tags.contains(id) }) ||
-        b.lists.any({ l => l.tags.contains(id) }) || b.todos.any({ t => mentions(t, word, id) }) || archived(b, word, id) { return .None }
+/// The same as in the Tags window, which asks first: the tag goes with all that are under it, and whatever had one of them
+/// stays without it, also in Trash and templates. Counts for the limit with everything that had it.
+fn delete_saved(b: zonu.Book, id: u64) -> Option<Applied> {
+    if b.tag_ix(id).is_none() { return .None }
     let next = b.clone()
-    let _ = zonu.pull(mut next.tags, item.ix)?
-    .Some(Applied { book: .Some(move next), result: ResultData { count: 1, ids: [id] } })
+    if (try { next.delete_tag(id)? }) is .Err(_) { return .None }
+    let (tags, items) = b.tag_uses(id)
+    let ids = zonu.tags.branch(b.tags, id)
+    ids.append_move(retagged(b, next))
+    .Some(Applied { book: .Some(move next), result: ResultData { count: tags + items, ids: move ids } })
 }
 
 /// The same as in the Tags window: whatever has the tag keeps it, also in Trash and templates, and a `#word` that was
@@ -247,16 +269,8 @@ fn delete_unused_tag(b: zonu.Book, item: Object) -> Option<Applied> {
 fn rename_saved(b: zonu.Book, id: u64, name: str) -> Option<Applied> {
     let next = b.clone()
     if (try { next.rename_tag(id, name)? }) is .Err(_) { return .None }
-    // Every title that is another one now counts for the limit and is named, also in Trash and templates.
-    let before: Vec<str> = []
-    let _ = b.any_todo({ t => before.push(t.title.clone()); false })
     let ids: Vec<u64> = [id]
-    let n: u64 = 0
-    let _ = next.any_todo({ t =>
-        if t.title != before[n] { ids.push(t.id) }
-        n += 1
-        false
-    })
+    ids.append_move(retagged(b, next))
     let count = ids.len()
     if count > 250 { return .None }
     .Some(Applied { book: .Some(move next), result: ResultData { count, ids: move ids } })
@@ -269,23 +283,21 @@ fn change_tag(b: zonu.Book, name: str, replacement: str, now: zonu.dates.Now, on
     if !tag_name(name) || removing != (only != 0) || !removing && !tag_name(replacement) { return .None }
     let slot = tag_slot(b, name)?
     let stored = slot < b.tags.len()
-    if stored && !removing { return rename_saved(b, b.tags[slot].id, replacement) }
-    let collision = !removing && !std.text.eq_fold(name, replacement)
-    if collision && tag_slot(b, replacement)? < b.tags.len() { return .None }
-    let successors = zonu.set_of([t.next for t in b.todos if t.next != 0])
+    if !removing {
+        if stored { return rename_saved(b, b.tags[slot].id, replacement) }
+        if !room(b, 1) || !b.todos.any({ t => zonu.tags.has(t.title, "#$name") }) { return .None }
+        // A title-only tag first gets an ID. The ordinary rename then
+        // reaches its uses in Trash, templates and generated occurrences.
+        let next = b.clone()
+        let id = (try next.make_tag(name)).ok()?
+        return rename_saved(next, id, replacement)
+    }
     let before = "#$name"
-    let after = "#$replacement"
-    // A restored title or the next occurrence must not bring back the
-    // previous name or silently acquire a tag that used to be unrelated.
-    if !removing && (archived(b, before) || collision && archived(b, after)) { return .None }
     let edits: Vec<Edit> = []
     for t in b.todos {
-        if only != 0 && t.id != only { continue }
-        if collision && zonu.tags.has(t.title, after) { return .None }
+        if t.id != only { continue }
+        if !independent(t) || predecessor(b, zonu.set_of([only])) { return .None }
         if !zonu.tags.has(t.title, before) { continue }
-        if !removing && zonu.tags.find(after) != [(0, after.len())] { return .None }
-        if edits.len() >= 250 || t.repeat.is_some() || t.rule.is_some() || t.template.is_some() ||
-            t.next != 0 || !t.made.is_empty() || successors.contains(t.id) { return .None }
         let change = Input { name: "update" }
         change.fields.insert("id", "${t.id}")
         change.fields.insert("title", rewrite_tags(t.title, name, replacement)?)
