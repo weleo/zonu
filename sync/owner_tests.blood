@@ -143,7 +143,7 @@ test "a number that nobody agreed to for this book never starts by itself" {
                 s.told(to, .Forgot { ok: false })
             }
             s.begins(to, [SECRET, OTHER])
-            let (runs, had) = (s.runner.is_running(), before == "other" || before == "lost")
+            let (runs, had) = (s.runner.is_running(), before == "other")
             assert runs == had && (!runs || s.runner.secret == .Some(OTHER))
             // Nobody took it, so it goes, and no other does.
             assert is_about(to.jobs.try_recv().ok(), "forget", SECRET)
@@ -192,8 +192,11 @@ test "what the file beside the to-dos says decides, and only if all of it makes 
                     s.told(to, .Read { stored })
                     let began = to.starts.try_recv().ok() is .Some(begin) && begin.secret == SECRET
                     assert began == (stored is .There { .. }) && match stored { .There { .. } => s.page() is .On, .Absent => s.page() is .Off, .Unavailable => s.page() is .Locked }
-                    assert is_about(to.jobs.try_recv().ok(), "forget", OTHER) == (began && n > 2)
-                    assert stands(s.dir, SECRET) == "on" && std.sys.Fs.exists(file(s.dir))?
+                    assert is_about(to.jobs.try_recv().ok(), "forget", OTHER) == (n > 2)
+                    // Without its number, what somebody agreed to once is over.
+                    let over = stored is .Absent
+                    assert stands(s.dir, SECRET) == (if over { "none" } else { "on" }) && std.sys.Fs.exists(file(s.dir))? != over
+                    if over { std.sys.Fs.write(mark_file(s.dir), raw)?; std.sys.Fs.write(file(s.dir), [1u8])? }
                 }
             }
         }
@@ -268,10 +271,10 @@ test "a write that took its place is there, whatever fails after that" {
         provide { Halfway(dir) } { assert mark_on(dir, its(OTHER)) is .There }
         assert stands(dir, OTHER) == "on" && stands(dir, SECRET) == "away"
         std.sys.Fs.make_dir_all("${mark_file(dir)}.part/x")?
-        assert mark_off(dir) is .Not && mark_gone(dir, its(SECRET)) is .Not && mark_taking(dir, [7; 32]) is .Not
+        assert mark_off(dir) is .Not && mark_gone(dir, its(SECRET)) is .Not && mark_taking(dir, [7; 32], .Some(its(OTHER))) is .Not
         assert stands(dir, OTHER) == "on" && stands(dir, SECRET) == "away"
         // Nothing to change needs no write.
-        assert mark_on(dir, its(OTHER)) is .Firm && mark_taking(dir, its(OTHER)) is .Firm && stands(dir, OTHER) == "on"
+        assert mark_on(dir, its(OTHER)) is .Firm && mark_taking(dir, its(OTHER), .Some(its(OTHER))) is .Firm && stands(dir, OTHER) == "on"
         mend("${mark_file(dir)}.part")
         assert mark_gone(dir, its(SECRET)) is .Firm && mark_off(dir) is .Firm && mark_gone(dir, its(OTHER)) is .Firm
         assert !std.sys.Fs.exists(mark_file(dir))?
@@ -513,7 +516,7 @@ test "a search shows what others changed, and not what was read before" {
 // ---- With a worker ----
 
 @derive(Copy)
-enum Edge { Leave, Stay, NoMark, Unread, Erase, NoEraseMark, Unsure, Lost, Stuck, Cut, Full, Half, Rejected, Renewal, Restart }
+enum Edge { Leave, Stay, NoMark, Unread, Erase, NoEraseMark, Unsure, Lost, Stuck, Cut, Full, Half, Rejected, Renewal, Restart, Rejoined, HalfOff }
 
 /// Nothing works in it.
 layer Useless: Vault {
@@ -725,6 +728,56 @@ fn play_edge(mut s: AppHere, to: Lanes, edge: Edge) needs { ui.WindowHost, Hub, 
             s.until(to, { s => s.status() is .Synced })
             assert !s.has("A") && s.a.book.todos.is_empty()
         }
+        // Its number was gone from the Keychain before the first save. Somebody takes the same one again, and a private backup takes the place of
+        // the book before that is done. Nothing of the backup ever gets to the server.
+        .Rejoined => {
+            s.linger(to)
+            s.quit(to)
+            std.sys.Fs.remove(file(s.dir)) ?? ()
+            s.begins(to, [])
+            assert s.page() is .Off && stands(s.dir, SECRET) == "none"
+            s.type_in(SECRET)
+            assert s.asked(to) is .Some(.Look { .. })
+            s.told(to, .Looked { news: .Found { todos: 1 } })
+            s.press([.Merge { mine: 1, theirs: 1 }])
+            assert is_about(s.asked(to), "keep", SECRET) && stands(s.dir, SECRET) == "away"
+            s.a.book = book_of("private backup")
+            zonu.store.save(s.dir, s.a.book, true)?
+            with(mut s.a, { mut p => p.replace() })
+            s.told(to, .Kept { ok: true })
+            assert s.said() is .Replaced && s.page() is .Off && !s.runner.is_running() && is_about(to.jobs.try_recv().ok(), "forget", SECRET)
+            s.begins(to, [SECRET])
+            s.linger(to)
+            assert s.page() is .Off && !s.runner.is_running() && Hub.head() == head && is_about(to.jobs.try_recv().ok(), "forget", SECRET)
+            s.told(to, .Forgot { ok: true })
+            s.quit(to)
+            // A device with nothing in it reads what the server has.
+            zonu.store.save(s.dir, zonu.Book.new(), false)?
+            s.start(to, SECRET)
+            s.until(to, { s => s.status() is .Synced })
+            assert s.has("A") && !s.has("private backup") && s.a.book.todos.len() == 1
+        }
+        // The Keychain keeps the number, and the word that it is off could still get lost. So the page doesn't call it off for good, and trying again
+        // does both once more.
+        .HalfOff => {
+            provide { Loose(s.dir) } {
+                s.press([.Leave, .Ask { what: .Off }, .Sure { what: .Off }])
+                assert is_about(s.asked(to), "forget", SECRET)
+                for _ in 0..2u64 {
+                    s.told(to, .Forgot { ok: false })
+                    assert s.page() is .Off && s.said() is .Halfway && !s.runner.is_running()
+                    s.press([.Retry])
+                    assert is_about(s.asked(to), "forget", SECRET)
+                }
+            }
+            // It is written for good now, so it is off, whatever the Keychain does.
+            s.told(to, .Forgot { ok: false })
+            assert s.page() is .Off && s.said() is .Leftover && stands(s.dir, SECRET) == "away"
+            s.begins(to, [SECRET])
+            assert is_about(to.jobs.try_recv().ok(), "forget", SECRET) && !s.runner.is_running()
+            s.told(to, .Forgot { ok: true })
+            assert s.is_bare() && stands(s.dir, SECRET) == "none" && Hub.head() == head
+        }
         .Restart => {
             let old = s.runner.run
             s.runner.pause(mut s.a, to)
@@ -844,6 +897,40 @@ test "a script is only told that a to-do is saved once it is" { provide { ui.Win
 test "if a new number can't be turned on, the one before goes on with all that it knew" { provide { ui.WindowHost, std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { by_hand(.Some(.Renewal))? } }
 test "what a worker says after its end changes nothing, and neither does what it was told" { provide { ui.WindowHost, std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { by_hand(.Some(.Restart))? } }
 
+test "an earlier yes sends nothing of a book that came after it" { provide { ui.WindowHost, std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { by_hand(.Some(.Rejoined))? } }
+test "turned off is only called off for good once it is" { provide { ui.WindowHost, std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { by_hand(.Some(.HalfOff))? } }
+
+test "each start asks the Keychain to remove every number that has to go, whatever is the matter with the others" {
+    provide { std.sys.Host, std.os.Libc, Pretend(3) } {
+        for found in ["there", "none", "silent", "off"] {
+            let t = std.r#test.TempDir.with_prefix("zonu-owner")?
+            defer std.r#test.TempDir.close(move t)?
+            let p = pipes()
+            defer release(move p)
+            let to = lanes(p)
+            let s = seat(t.path(), to, book_of("A"))?
+            let third: [u8; 16] = [7; 16]
+            for k in [OTHER, third, SECRET] { assert mark_on(s.dir, its(k)) is .Firm }
+            if found == "off" { assert mark_lost(s.dir, its(SECRET)) is .Firm }
+            for round in 0..3u64 {
+                s.launch(to)
+                // Without its number, the one that was on isn't on any more at the second start.
+                if found != "off" && !(found == "none" && round > 0) {
+                    assert is_about(to.jobs.try_recv().ok(), "read", SECRET)
+                    s.told(to, .Read { stored: match found { "there" => .There { secret: SECRET }, "none" => .Absent, _ => .Unavailable } })
+                }
+                let last = round == 2
+                for k in [OTHER, third] {
+                    if !is_about(to.jobs.try_recv().ok(), "forget", k) { assert "$found $round" == "both are asked for" }
+                    s.told(to, .Forgot { ok: last })
+                    assert stands(s.dir, k) == if last { "none" } else { "away" }
+                }
+                assert to.jobs.try_recv().ok() is .None
+            }
+        }
+    }
+}
+
 test "once the mark is in its place the number is joined, and that is what the page says" {
     provide { std.sys.Host, std.os.Libc, Pretend(3) } {
         let t = std.r#test.TempDir.with_prefix("zonu-owner")?
@@ -891,5 +978,115 @@ test "as long as a power cut could bring the number before back, nothing of it g
             assert s.page() is .On && s.runner.secret == .Some(SECRET) && std.sys.Fs.read_text(file(s.dir))? == "what was known about the first"
             assert is_about(to.jobs.try_recv().ok(), "forget", OTHER)
         }
+    }
+}
+
+/// What becomes of the second time that somebody takes a number.
+@derive(Copy, Eq, Show)
+enum Second { Works, Replaced, Refused, Quits }
+
+/// What somebody agreed to once is over when its number is gone, and every new time counts for itself, also with the same number.
+test "an earlier yes never starts a number that somebody took again and didn't get" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Pretend(3) } {
+        // What the file says, what the Keychain says about it at the start, and whether the file can be written then.
+        for on in [true, false] { for away in [0u64, 1, 2] { for found in ["there", "none", "silent"] { for shut in [false, true] { for secret in [SECRET, OTHER] { for second in [Second.Works, .Replaced, .Refused, .Quits] {
+            if on && away == 1 || !on && found != "none" { continue }
+            let t = std.r#test.TempDir.with_prefix("zonu-owner")?
+            defer std.r#test.TempDir.close(move t)?
+            let p = pipes()
+            defer release(move p)
+            scope {
+                let worker = fork { idle(p.2, p.3, p.4, p.5) }
+                let to = lanes(p)
+                let said: Option<()> = (try { let s = seat(t.path(), to, book_of("A"))?; take_again(mut s, to, on, away, found, shut, secret, second)? }).ok()
+                to.close()
+                worker.join_ok()
+                assert said is .Some(_)
+            }
+        } } } } } }
+    }
+}
+
+priv fn take_again(mut s: AppHere, to: Lanes, on: bool, away: u64, found: str, shut: bool, secret: [u8; 16], second: Second) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault, std.r#test.Asserts } fails { std.sys.IoError } {
+    let what = "$on $away $found $shut ${secret == SECRET} $second"
+    if on { assert mark_on(s.dir, its(SECRET)) is .Firm }
+    if away > 0 { let id = if away == 1 { its(SECRET) } else { its(OTHER) }; assert mark_taking(s.dir, id, if on { .Some(its(SECRET)) } else { .None }) is .Firm }
+    let wall = "${mark_file(s.dir)}.part"
+    if shut { std.sys.Fs.make_dir_all("$wall/x")? }
+    s.launch(to)
+    if on {
+        assert is_about(to.jobs.try_recv().ok(), "read", SECRET)
+        s.told(to, .Read { stored: match found { "there" => .There { secret: SECRET }, "none" => .Absent, _ => .Unavailable } })
+    }
+    // What was left over is taken care of first. It may not work out.
+    if to.jobs.try_recv().ok() is .Some(job) { assert job is .Forget { .. }; s.told(to, .Forgot { ok: false }) }
+    mend(wall)
+    let runs = on && found == "there"
+    assert s.runner.is_running() == runs
+    with(mut s.a, { mut p => p.orders.push(zonu.sync.seam.Errand { turn: 99, order: .Join { secret, book: p.book } }) })
+    let job = s.asked(to)
+    // Nobody knows whether the one that is on is there. So it stays, and nothing takes its place.
+    if on && found == "silent" {
+        if job is .Some(_) || stands(s.dir, SECRET) != "on" { assert what == "nothing is asked" }
+        return
+    }
+    if !is_about(job, "keep", secret) || !runs && (stands(s.dir, SECRET) == "on" || stands(s.dir, secret) != "away") { assert what == "pending" }
+    if second is .Replaced { s.a.book = book_of("private"); with(mut s.a, { mut p => p.replace() }) }
+    if !(second is .Quits) { s.told(to, .Kept { ok: !(second is .Refused) }) }
+    let now = if second is .Works { Option<[u8; 16]>.Some(secret) } else if runs { Option<[u8; 16]>.Some(SECRET) } else { Option<[u8; 16]>.None }
+    if s.runner.is_running() != (now is .Some(_)) || now is .Some(_) && s.runner.secret != now { assert what == "what was agreed to" }
+    let goes = false
+    while second is .Replaced | .Refused && to.jobs.try_recv().ok() is .Some(job) {
+        if is_about(.Some(job), "forget", secret) { goes = true }
+        s.told(to, .Forgot { ok: false })
+    }
+    if second is .Replaced | .Refused && goes == (runs && secret == SECRET) { assert what == "goes again" }
+    if s.runner.is_running() { s.runner.pause(mut s.a, to) }
+    // The next start, with every number still in the Keychain.
+    s.begins(to, [SECRET, OTHER])
+    if s.runner.is_running() != (now is .Some(_)) || now is .Some(_) && s.runner.secret != now { assert what == "the same after a start" }
+    if s.runner.is_running() { s.runner.pause(mut s.a, to) }
+}
+
+test "once its number is gone, a sync that was turned off is off, whatever the disk does" {
+    provide { std.sys.Host, std.os.Libc, Pretend(3) } {
+        let t = std.r#test.TempDir.with_prefix("zonu-owner")?
+        defer std.r#test.TempDir.close(move t)?
+        let p = pipes()
+        defer release(move p)
+        let to = lanes(p)
+        let s = seat(t.path(), to, book_of("A"))?
+        s.start(to, SECRET)
+        s.runner.runs = false
+        s.a.worker.owns = false
+        provide { Loose(s.dir) } {
+            s.press([.Leave, .Ask { what: .Off }, .Sure { what: .Off }])
+            assert is_about(s.asked(to), "forget", SECRET)
+            s.told(to, .Forgot { ok: true })
+        }
+        assert s.page() is .Off && s.said() is .Leftover
+    }
+}
+
+test "no number gets into the Keychain while a power cut could still bring an earlier yes to it back" {
+    provide { std.sys.Host, std.os.Libc, Pretend(3) } {
+        let t = std.r#test.TempDir.with_prefix("zonu-owner")?
+        defer std.r#test.TempDir.close(move t)?
+        let p = pipes()
+        defer release(move p)
+        let to = lanes(p)
+        let s = seat(t.path(), to, book_of("A"))?
+        assert mark_on(s.dir, its(SECRET)) is .Firm
+        provide { Loose(s.dir) } {
+            s.begins(to, [])
+            assert s.page() is .Off && stands(s.dir, SECRET) == "none"
+            with(mut s.a, { mut p => p.orders.push(zonu.sync.seam.Errand { turn: 99, order: .Join { secret: SECRET, book: p.book } }) })
+            // Only what may have been begun is taken away again.
+            assert is_about(s.asked(to), "forget", SECRET) && !s.runner.is_running()
+        }
+        s.told(to, .Forgot { ok: true })
+        assert stands(s.dir, SECRET) == "none"
+        with(mut s.a, { mut p => p.orders.push(zonu.sync.seam.Errand { turn: 100, order: .Join { secret: SECRET, book: p.book } }) })
+        assert is_about(s.asked(to), "keep", SECRET)
     }
 }

@@ -109,13 +109,14 @@ fn refuse(dir: str, closed: [str]) needs { std.sys.Fs } fails { std.sys.IoError 
 enum At {
     Load
     /// At the start, or after Try again.
-    Ask { turn: u64 }
+    Ask { turn: u64, book: [u8; 32] }
     Recall { turn: u64 }
     Look { turn: u64 }
     /// A new number, for the `book` somebody agreed to.
     Take { turn: u64, book: u64, secret: [u8; 16] }
     Erase { turn: u64 }
-    Leave { turn: u64 }
+    /// The number of this `book` goes, which is off by now. `unsure` as in `News.Left`.
+    Leave { turn: u64, book: [u8; 32], unsure: bool }
     /// A number that isn't in use any more, or never was, goes from the Keychain. Nobody waits for that.
     Sweep { id: [u8; 32] }
 }
@@ -140,6 +141,10 @@ pub struct Runner {
     priv started: bool = false
     /// The number in use.
     priv secret: Option<[u8; 16]> = .None
+    /// The number that was on, but the Keychain said that it has none.
+    priv lost: Option<[u8; 32]> = .None
+    /// The one that is only off as long as the power stays, see `News.Left`, and whether the server didn't say that it deleted its book.
+    priv half: Option<([u8; 32], bool)> = .None
     priv runs: bool = false
     /// Counts the workers that were started, and is the number of the last one.
     run: u64 = 0
@@ -382,7 +387,7 @@ fn Runner.loaded(mut r: Runner, mut a: zonu.App, lanes: Lanes) needs { std.sys.F
 /// Which number is in use here, if any. Only that one is read from the Keychain.
 priv fn Runner.look_up(mut r: Runner, mut a: zonu.App, lanes: Lanes, turn: u64) needs { std.sys.Fs } {
     let .Some(m) = marks(r.dir) else { r.say(mut a, turn, .Locked { disk: true }); return }
-    if m.on is .Some(book) { r.give(lanes, .Ask { turn }, .Read { book }); return }
+    if m.on is .Some(book) { r.give(lanes, .Ask { turn, book }, .Read { book }); return }
     r.say(mut a, turn, .Off)
     r.sweep(lanes)
 }
@@ -395,41 +400,45 @@ priv fn Runner.finish(mut r: Runner, mut a: zonu.App, lanes: Lanes, done: Done) 
             if !(done is .Loaded { ok: true }) { r.live = false; return }
             r.loaded(mut a, lanes)
         }
-        .Ask { turn } => match done {
+        .Ask { turn, book } => match done {
             .Read { stored: .There { secret } } => {
                 r.secret = .Some(secret)
                 r.say(mut a, turn, .Running { synced: .None })
                 r.begin(mut a, lanes, turn)
                 r.sweep(lanes)
             }
-            // Somebody else has removed it.
-            .Read { stored: .Absent } => r.say(mut a, turn, .Off)
-            _ => r.say(mut a, turn, .Locked { disk: false })
+            // Somebody else has removed it. Should it ever be there again, nobody has agreed to that yet.
+            .Read { stored: .Absent } => {
+                r.lost = .Some(book)
+                if mark_lost(r.dir, book) is .Firm { let _ = r.clear() }
+                r.say(mut a, turn, .Off)
+                r.sweep(lanes)
+            }
+            _ => {
+                r.say(mut a, turn, .Locked { disk: false })
+                r.sweep(lanes)
+            }
         }
         .Recall { turn } => r.say(mut a, turn, .Recalled { stored: if done is .Read { stored } { stored } else { .Unavailable } })
         .Look { turn } => r.say(mut a, turn, if done is .Looked { news } { news } else { .Unasked { step: .Trouble } })
         .Take { turn, book, secret } => r.take(mut a, lanes, turn, secret, done is .Kept { ok: true }, a.sync is .Some(p) && p.book == book)
         .Erase { turn } => {
-            if done is .Erased { ok: true } { r.forget(lanes, .Leave { turn }); return }
+            if done is .Erased { ok: true } { r.forget(mut a, lanes, turn); return }
             // Somebody may want to try that again, and for that it has to be in use.
             if r.secret is .Some(secret) && book_id(secret) is .Some(id) && mark_on(r.dir, id).is_there() {
                 r.say(mut a, turn, .Unleft)
                 r.go_on(mut a, lanes)
             } else {
-                r.part()
-                r.seal = .None
-                r.say(mut a, turn, .Left { clean: false, unsure: true })
+                let book = r.used() ?? [0; 32]
+                let _ = r.left(mut a, turn, book, false, true)
             }
         }
-        .Leave { turn } => {
-            let secret = r.secret
-            r.part()
-            r.seal = .None
-            let clean = done is .Forgot { ok: true } && secret is .Some(s) && book_id(s) is .Some(id) && r.is_rid_of(id)
-            r.say(mut a, turn, .Left { clean, unsure: false })
-            if clean { r.sweep(lanes) }
+        .Leave { turn, book, unsure } => if r.left(mut a, turn, book, done is .Forgot { ok: true }, unsure) { r.sweep(lanes) }
+        // One that can't go is no reason to keep the others.
+        .Sweep { id } => {
+            let k = if marks(r.dir) is .Some(m) { m.away.find_index({ x => x == id }) ?? 0 } else { 0 }
+            r.sweep_from(lanes, if done is .Forgot { ok: true } && r.is_rid_of(id) { k } else { k + 1 })
         }
-        .Sweep { id } => if done is .Forgot { ok: true } && r.is_rid_of(id) { r.sweep(lanes) }
     }
 }
 
@@ -455,6 +464,8 @@ priv fn Runner.take(mut r: Runner, mut a: zonu.App, lanes: Lanes, turn: u64, sec
         r.seal = .None
     }
     r.secret = .Some(secret)
+    r.lost = .None
+    r.half = .None
     r.say(mut a, turn, .Running { synced: .None })
     r.begin(mut a, lanes, turn)
     if written is .Firm { r.sweep(lanes) }
@@ -470,6 +481,11 @@ priv fn Runner.unkept(mut r: Runner, mut a: zonu.App, turn: u64, disk: bool) nee
     r.stands(mut a, turn, problem)
 }
 
+priv fn Runner.used(r: Runner) -> Option<[u8; 32]> needs { Vault } { if r.secret is .Some(secret) { book_id(secret) } else { .None } }
+
+/// A number is on that isn't the one in use, and the Keychain hasn't said that it is gone. Nothing may take its place.
+priv fn Runner.is_unsure(r: Runner) -> bool needs { std.sys.Fs, Vault } { marks(r.dir) is .Some(m) && m.on is .Some(_) && m.on != r.used() && m.on != r.lost }
+
 /// Nothing that sync knew stays on the disk.
 priv fn Runner.clear(r: Runner) -> bool needs { std.sys.Fs } { (try forget_files(r.dir)).is_ok() }
 
@@ -479,14 +495,29 @@ priv fn Runner.is_rid_of(r: Runner, id: [u8; 32]) -> bool needs { std.sys.Fs } {
     (m.on is .Some(_) || r.clear()) && mark_gone(r.dir, id).is_there()
 }
 
-/// Removes the next number that has to go, while nothing else is asked of the Keychain. If that fails, the next start tries again.
-priv fn Runner.sweep(mut r: Runner, lanes: Lanes) needs { std.sys.Fs } {
+/// Removes all numbers that have to go, one after the other, while nothing else is asked of the Keychain. What fails is tried again at the
+/// next start.
+priv fn Runner.sweep(mut r: Runner, lanes: Lanes) needs { std.sys.Fs } { r.sweep_from(lanes, 0) }
+
+priv fn Runner.sweep_from(mut r: Runner, lanes: Lanes, k: u64) needs { std.sys.Fs } {
     if r.at is .Some(_) { return }
-    if marks(r.dir) is .Some(m) && m.away.len() > 0 { r.give(lanes, .Sweep { id: m.away[0] }, .Forget { book: m.away[0] }) }
+    if marks(r.dir) is .Some(m) && k < m.away.len() { r.give(lanes, .Sweep { id: m.away[k] }, .Forget { book: m.away[k] }) }
 }
 
-priv fn Runner.forget(mut r: Runner, lanes: Lanes, at: At) needs { Vault } {
-    if r.secret is .Some(secret) && book_id(secret) is .Some(book) { r.give(lanes, at, .Forget { book }) }
+/// The number is off. Whether nothing of it is left. If it is still there, and the word that it is off may not survive a power cut, it could
+/// start again, so then the page doesn't call it off for good.
+priv fn Runner.left(mut r: Runner, mut a: zonu.App, turn: u64, book: [u8; 32], gone: bool, unsure: bool) -> bool needs { std.sys.Fs } {
+    r.part()
+    r.seal = .None
+    let clean = gone && r.is_rid_of(book)
+    let half = !gone && !(mark_off(r.dir) is .Firm)
+    r.half = if half { .Some((book, unsure)) } else { .None }
+    r.say(mut a, turn, .Left { clean, unsure, half })
+    clean
+}
+
+priv fn Runner.forget(mut r: Runner, mut a: zonu.App, lanes: Lanes, turn: u64) needs { std.sys.Fs, Vault } {
+    if r.used() is .Some(book) { r.give(lanes, .Leave { turn, book, unsure: false }, .Forget { book }) } else { let _ = r.left(mut a, turn, [0; 32], false, false) }
 }
 
 /// From here on no number is in use, and the window keeps the to-dos.
@@ -499,7 +530,7 @@ priv fn Runner.part(mut r: Runner) {
 /// Giving up the number in use, before the Keychain or the server hears of it: nothing syncs any more, and one step turns it off. Whatever
 /// fails after that, it stays off. If that step fails, nothing is given up. But the page only says so if the file can be read and has it.
 priv fn Runner.leaves(mut r: Runner, mut a: zonu.App, lanes: Lanes, turn: u64) -> bool needs { std.sys.Fs, std.sys.Clock, Vault } {
-    let id = if r.secret is .Some(secret) { book_id(secret) } else { Option<[u8; 32]>.None }
+    let id = r.used()
     if id is .None { r.say(mut a, turn, .Unleft); return false }
     r.hold(mut a, lanes)
     if mark_off(r.dir).is_there() { return true }
@@ -527,7 +558,8 @@ priv fn Runner.carry_out(mut r: Runner, mut a: zonu.App, lanes: Lanes, source: z
             // has to go again.
             let .Some(id) = book_id(secret) else { r.unkept(mut a, turn, false); return true }
             if meant != book { r.unkept(mut a, turn, false) }
-            else if !mark_taking(r.dir, id).is_there() { r.unkept(mut a, turn, true) }
+            else if r.is_unsure() { r.unkept(mut a, turn, false) }
+            else if !(mark_taking(r.dir, id, r.used()) is .Firm) { r.unkept(mut a, turn, true); r.sweep(lanes) }
             else { r.give(lanes, .Take { turn, book, secret }, .Keep { secret }) }
         }
         .Look { secret } => r.give(lanes, .Look { turn }, .Look { secret })
@@ -535,7 +567,8 @@ priv fn Runner.carry_out(mut r: Runner, mut a: zonu.App, lanes: Lanes, source: z
             else { r.say(mut a, turn, .Recalled { stored: .Absent }) }
         .Leave { number: meant } => {
             if meant != number { r.say(mut a, turn, .Unleft); return true }
-            if r.leaves(mut a, lanes, turn) { r.forget(lanes, .Leave { turn }) }
+            if r.half is .Some((book, unsure)) { r.give(lanes, .Leave { turn, book, unsure }, .Forget { book }) }
+            else if r.leaves(mut a, lanes, turn) { r.forget(mut a, lanes, turn) }
         }
         .Erase { number: meant } => {
             let .Some(secret) = r.secret else { r.say(mut a, turn, .Unleft); return true }
@@ -548,7 +581,7 @@ priv fn Runner.carry_out(mut r: Runner, mut a: zonu.App, lanes: Lanes, source: z
             if (try source.keep_copy(a.book, a.minute)).is_err() {
                 r.say(mut a, turn, .Unleft)
                 r.go_on(mut a, lanes)
-            } else if r.leaves(mut a, lanes, turn) { r.forget(lanes, .Leave { turn }) }
+            } else if r.leaves(mut a, lanes, turn) { r.forget(mut a, lanes, turn) }
         }
         // Only what somebody saw refused is sent once more. Otherwise they meant the network.
         .Retry { of } => if r.runs {

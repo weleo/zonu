@@ -1470,7 +1470,8 @@ What **Try again** means, and so `Retry`:
 
 **`Left` says whether everything is gone.** With `clean` false the number or a file of sync is still on this Mac. The page says so, and
 Zonu tries again at the next start. Once the mark says that the number is given up, the answer is `Left`, whatever the Keychain does.
-`unsure` says that the server didn't confirm the deletion, and that this Mac stopped syncing all the same.
+`unsure` says that the server didn't confirm the deletion, and that this Mac stopped syncing all the same. `half` says that a power cut could
+still turn it on again, see [below](#whether-a-number-is-in-use). Then another `Leave` tries once more.
 
 #### Whether a number is in use
 
@@ -1491,16 +1492,16 @@ twice or a second one that is on makes all of it unreadable. Then nobody can tel
 | --- | --- |
 | No file, or none is on | Nothing syncs, and the Keychain isn't asked for a number |
 | One is on, and the Keychain has it | Sync runs |
-| One is on, and the Keychain has none | Nothing syncs. Somebody else removed it |
+| One is on, and the Keychain has none | Nothing syncs, and it isn't on any more: its record goes, then the files of sync. What somebody agreed to once says nothing about the next time, also with the same number |
 | One is on, and the Keychain doesn't answer | Nothing syncs, and the page says `Locked { disk: false }` |
 | The file can't be read or makes no sense | Nothing syncs, nothing is removed or written, and the page says `Locked { disk: true }`. **Try again** reads it again |
-| Some are away | One after the other goes from the Keychain, then its record. If none is on, the files of sync go before the record does |
+| Some are away | One after the other goes from the Keychain, then its record, at every start until it is gone, and whatever is the matter with the one that is on. One that can't go doesn't keep the others. If none is on, the files of sync go before the record does |
 
 Each order is one change of that file, with everything that can fail without harm before it and everything that can wait after it:
 
 | Order | Before | The step that counts | After |
 | --- | --- | --- | --- |
-| Take a number | It is written down as away, then put into the Keychain | It is on | The worker starts |
+| Take a number | It is written down as away, also if it was still on without being in use. Only once that is `Firm` is it put into the Keychain | It is on | The worker starts |
 | New number | The same. The one in use goes on and keeps its sync file | The new one is on and the old one away, in the same step | The old sync file goes, the worker starts with the new number, and the old one goes from the Keychain |
 | Turn off | The worker stops and saves | It is away | It goes from the Keychain, then the files of sync, then the record |
 | Delete from the server | The same | It is away | The server deletes the book. If it doesn't say so, the number is on again |
@@ -1509,6 +1510,11 @@ Each order is one change of that file, with everything that can fail without har
   deleted here stays deleted. A new number that got as far as the Keychain is known to be away, and goes.
 - **If anything after it fails,** what was decided counts, and the rest is done at the next start.
 - **The old sync file means nothing for the new number.** It names its book, so the worker drops it if it couldn't be removed.
+- **Each time counts for itself.** A number only starts because the last attempt with it got to the step that counts. If a backup was restored
+  in between, the attempt ends there, and nothing that somebody agreed to earlier takes its place.
+- **Turned off, but only halfway.** If the record of Turn off is only `There` and the number is still in the Keychain, a power cut could bring both
+  back. So the page says that sync couldn't be turned off completely, and **Try again** does both steps once more. If one of the two is certain,
+  sync is off for good.
 - **If a power cut could still undo the step** (`There` below), nothing of the old number is removed before the next start.
 
 **What became of a write** has three answers ([`sync/written.blood`](../sync/written.blood)). A file takes the place of the one before by being
@@ -1521,7 +1527,8 @@ the new file:
 | `There` | It is there, but what came after the renaming failed |
 | `Not` | The renaming or something before it failed. What was there before still is |
 
-`There` counts as done for what is said, for what runs and for what an assistant hears. Only `Not` is ever taken back.
+`There` counts as done for what runs and for what an assistant hears, and only `Not` is ever taken back. There are two places where it isn't enough:
+before a number is put into the Keychain, and to call sync off for good while the number is still there.
 
 **If the file is damaged for good,** there is no way out in the app: **Try again** reads the same again, and nothing may be removed as long as nobody
 knows what was decided. The to-dos are all there and Zonu saves them as without sync. Somebody who has the number can quit Zonu, remove
