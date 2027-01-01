@@ -1,6 +1,7 @@
 // The cryptography of sync is Apple's, and so are the network and its TLS. Loaded only when somebody syncs.
 import CryptoKit
 import Foundation
+import Security
 import Synchronization
 
 
@@ -48,6 +49,56 @@ private func string(_ p: UnsafePointer<UInt8>, _ n: Int) -> String { String(deco
           plain.count == room else { return 0 }
     plain.copyBytes(to: out, count: room)
     return 1
+}
+
+// ---- The sync number ----
+
+/// Limit every operation to the login keychain, even if the user has several.
+private func item(_ service: UnsafePointer<UInt8>, _ n: Int, adding: Bool = false) -> [CFString: Any]? {
+    guard n > 0 else { return nil }
+    var login: SecKeychain?
+    var status: SecKeychainStatus = 0
+    let path = NSHomeDirectory() + "/Library/Keychains/login.keychain-db"
+    guard SecKeychainOpen(path, &login) == errSecSuccess, let login,
+          SecKeychainGetStatus(login, &status) == errSecSuccess, status & kSecUnlockStateStatus != 0 else { return nil }
+    var query: [CFString: Any] = [
+        kSecClass: kSecClassGenericPassword, kSecAttrService: string(service, n), kSecAttrAccount: "Sync ID",
+        kSecUseDataProtectionKeychain: false, kSecAttrSynchronizable: false
+    ]
+    if adding { query[kSecUseKeychain] = login }
+    else { query[kSecMatchSearchList] = [login] }
+    return query
+}
+
+@c(sync_keep) public func keep(_ service: UnsafePointer<UInt8>, _ n: Int,
+                               _ secret: UnsafePointer<UInt8>, _ size: Int) -> OSStatus {
+    guard size == 16 else { return errSecParam }
+    guard var add = item(service, n, adding: true) else { return errSecNotAvailable }
+    let value = data(secret, size)
+    add[kSecValueData] = value
+    let status = SecItemAdd(add as CFDictionary, nil)
+    guard status == errSecDuplicateItem, let query = item(service, n) else { return status }
+    return SecItemUpdate(query as CFDictionary, [kSecValueData: value] as CFDictionary)
+}
+
+@c(sync_read) public func readNumber(_ service: UnsafePointer<UInt8>, _ n: Int,
+                                      _ out: UnsafeMutablePointer<UInt8>, _ room: Int) -> OSStatus {
+    guard room == 16 else { return errSecParam }
+    guard var query = item(service, n) else { return errSecNotAvailable }
+    query[kSecReturnData] = true
+    var result: CFTypeRef?
+    let status = SecItemCopyMatching(query as CFDictionary, &result)
+    // A search that fails also says "not found". Only a keychain that is still unlocked makes that mean "no number".
+    if status == errSecItemNotFound && item(service, n) == nil { return errSecNotAvailable }
+    guard status == errSecSuccess else { return status }
+    guard let bytes = result as? Data, bytes.count == room else { return errSecDecode }
+    bytes.copyBytes(to: out, count: room)
+    return errSecSuccess
+}
+
+@c(sync_forget) public func forget(_ service: UnsafePointer<UInt8>, _ n: Int) -> OSStatus {
+    guard let query = item(service, n) else { return errSecNotAvailable }
+    return SecItemDelete(query as CFDictionary)
 }
 
 // ---- The way to the server ----
