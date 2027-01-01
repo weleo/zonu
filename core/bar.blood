@@ -1,7 +1,7 @@
 /// Quick Add: the small bar that opens over any app. It adds a to-do, or finds one.
 namespace zonu
 
-/// What is unfolded under the bar: the lists, the days for the deadline, when to do it, or the tags.
+/// What is unfolded under the bar: the places to put it, the days for the deadline, when to do it, or the tags.
 @derive(Copy, Eq, Show)
 pub enum Drop { None, Lists, Days, When, Tags }
 
@@ -35,19 +35,23 @@ pub struct Bar {
     pub day: Option<i64> = .None
     /// Set when the date found in the text was waved away.
     pub plain: bool = false
-    pub list: u64 = zonu.INBOX
+    pub to: zonu.Target = .Inbox
     pub drop: zonu.Drop = .None
     /// The first day of the month that the calendar next to the days shows.
     pub month: i64 = 0
-    /// What was typed to find something in it, and the lists that fit. Looked up once for each change of it.
+    /// What was typed to find something in it, and the places that fit. Looked up once for each change of it.
     pub seek: str = ""
     /// An oversized paste shows a shortened preview, never choices for just its prefix.
     pub over: bool = false
-    pub places: Vec<u64> = []
+    pub goals: Vec<zonu.Goal> = []
+    /// The folded filter behind those results, cleared when the book changes.
+    narrow: str = ""
+    /// A hint only. The id is checked before using the slot.
+    under: u64 = 0
     /// The highlighted line of what is unfolded.
     pub at: u64 = 0
-    /// No line is highlighted before something is typed or an arrow key is used. So with the tags, where Return would
-    /// otherwise give one nobody chose.
+    /// No line is highlighted before something is typed or an arrow key is used. So with the tags, and with the places if
+    /// the chosen one isn't among them, where Return would otherwise take one nobody chose.
     pub idle: bool = false
     /// The input method still owns the unfinished word in a field.
     pub composing: bool = false
@@ -103,7 +107,7 @@ pub fn App.bar_count(a: zonu.App) -> u64 {
     }
     match a.bar.drop {
         .None => a.entry.tags.len()
-        .Lists => a.bar.places.len()
+        .Lists => a.bar.goals.len()
         .Days | .When => a.entry_offers().len()
         .Tags => a.entry.lines.len()
     }
@@ -130,20 +134,6 @@ pub fn App.bar_parsed(a: zonu.App) -> zonu.quick.Parsed {
     p
 }
 
-/// The lists whose name or folder has every word of `text`, in the order of the picker.
-fn App.places_for(a: zonu.App, text: str) -> Vec<u64> {
-    if text.is_empty() { return [a.book.lists[i].id for i in a.book.choices()] }
-    let words = [w.clone() for w in zonu.search.fold(text).split(" ") if !w.is_empty()]
-    let out: Vec<u64> = []
-    for i in a.book.choices() {
-        let l = a.book.lists[i]
-        let home = if a.book.folder_ix(l.folder) is .Some(f) { a.book.folders[f].name.clone() } else { "" }
-        let there = zonu.search.fold("${l.name} $home")
-        if words.all({ w => there.contains(w) }) { out.push(l.id) }
-    }
-    out
-}
-
 /// The words of the text that were understood as a date, each run of them from one byte to another.
 pub fn App.bar_blue(a: zonu.App) -> Vec<(u64, u64)> { if a.bar.find { [] } else { a.bar_parsed().runs } }
 
@@ -151,15 +141,14 @@ priv fn App.unfold(mut a: zonu.App, to: zonu.Drop) {
     a.bar.drop = to
     a.bar.seek = ""
     a.bar.over = false
-    a.bar.places = if to is .Lists { a.places_for("") } else { [] }
     a.bar.hits = if a.bar.find && !a.bar.text.trim_view().is_empty() { [h.id for h in zonu.search.find(a, a.bar.text, MOST_HITS)] } else { [] }
     a.entry.tags = if a.bar.find || !(to is .None) { [] } else { a.tag_hints(a.bar.text, [t.id for t in a.entry.labels]) }
     a.bar.at = match to {
-        .Lists => a.bar.places.find_index({ id => id == a.bar.list }) ?? 0
         .Days | .When => a.entry_offered()
-        .None | .Tags => 0
+        .None | .Tags | .Lists => 0
     }
     a.bar.idle = to is .Tags
+    a.entry_goals()
     a.entry_shelve()
     if to is .Days | .When { a.bar.month = zonu.dates.first_of_month(a.entry_day() ?? a.today) }
     a.bar.roll = 0.0
@@ -184,13 +173,14 @@ fn App.leave_find(mut a: zonu.App, use_query: bool) {
     if !a.bar.find { return }
     a.bar.find = false
     let title = std.mem.take(mut a.bar.title)
-    if !use_query || !title.is_empty() || a.bar.star || a.bar.day.is_some() || a.bar.list != zonu.INBOX || !a.entry.is_empty() {
+    if !use_query || !title.is_empty() || a.bar.star || a.bar.day.is_some() || !(a.bar.to is .Inbox) || !a.entry.is_empty() {
         a.bar.text = move title
     }
 }
 
 /// Puts the bar away. Finishing a search leaves the whole draft alone.
 priv fn App.bar_close(mut a: zonu.App, keep: bool) {
+    a.paste_session += 1
     a.take_half()
     a.want_back = true
     a.entry_wants = .None
@@ -201,7 +191,8 @@ priv fn App.bar_close(mut a: zonu.App, keep: bool) {
         a.bar.focus = ui.NO_KEY
         a.bar.drop = .None
         a.bar.hits = []
-        a.bar.places = []
+        a.bar.goals = []
+        a.bar.narrow = ""
         a.bar.seek = ""
         a.bar.over = false
         a.bar.month = 0
@@ -241,6 +232,7 @@ fn App.reveal(mut a: zonu.App, id: u64, mut cmds: ui.Cmds<zonu.Msg>) {
     let .Some(i) = a.book.todo_ix(id) else { return }
     let to = a.home_of(a.book.todos[i])
     a.update(.Go { to }, mut cmds)
+    a.unfold_to(id)
     a.update(.Pick { id, how: .One }, mut cmds)
     a.update(.Open { id }, mut cmds)
     a.update(.Window { open: true }, mut cmds)
@@ -274,11 +266,7 @@ priv fn App.bar_pick(mut a: zonu.App, at: u64, mut cmds: ui.Cmds<zonu.Msg>) {
         }
         .When | .Days => if a.entry_offers().get_cloned(at) is .Some(change) { a.entry_date(change) }
         .Tags => a.entry_press(at)
-        .Lists => if a.bar.places.get_cloned(at) is .Some(id) && a.book.named_list(id) {
-            a.bar.list = id
-            // An explicit Inbox choice overrides the Today default and clears a start, as Move does.
-            if a.bar.list == zonu.INBOX { a.entry_date(.Start { to: .None }) }
-        }
+        .Lists => a.entry_go(at)
     }
     a.unfold(.None)
 }
@@ -289,7 +277,7 @@ pub fn App.bar_act(mut a: zonu.App, move act: zonu.BarAct, mut cmds: ui.Cmds<zon
     match move act {
         .Call => if a.bar.up is .None { a.want_bar = true } else { a.bar_close(true) }
         .Show { spot } => {
-            if !a.book.named_list(a.bar.list) { a.bar.list = zonu.INBOX }
+            a.entry_mend()
             a.bar.up = .Some(spot)
             a.unfold(.None)
         }
@@ -328,13 +316,13 @@ pub fn App.bar_act(mut a: zonu.App, move act: zonu.BarAct, mut cmds: ui.Cmds<zon
         }
         .Seek { text } => {
             a.bar.over = text.len() > 512
-            if a.bar.drop is .Lists { a.bar.places = if a.bar.over { [] } else { a.places_for(text) } }
             a.bar.seek = if a.bar.over { "${zonu.cut(text, 509)}…" } else { move text }
             // Filtering a list is immediate, including clearing the query.
             if a.bar.drop is .Lists { a.grow = .None }
             a.bar.at = 0
             a.bar.idle = a.bar.drop is .Tags && a.bar.seek.trim_view().is_empty()
             a.entry_shelve()
+            a.entry_goals()
             a.bar.roll = 0.0
         }
         .Step { down } => {

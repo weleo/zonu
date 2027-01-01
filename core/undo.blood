@@ -471,7 +471,7 @@ struct Step {
 /// Something that is being typed, or set bit by bit. All of it is one step, which is made when it ends. It is about one
 /// field of the to-do that is open in `here`, or about its subtask `id`.
 @derive(Copy, Eq)
-struct Run { what: zonu.What, id: u64, here: Here }
+struct Run { what: zonu.What, id: u64, here: Here, emptied: bool = false }
 
 /// Whether the field that `r` is about says the same in both.
 fn Run.is_same(r: Run, x: zonu.Todo, y: zonu.Todo) -> bool {
@@ -528,7 +528,10 @@ fn Run.take_out(r: Run, mut b: zonu.Book, mut off: Vec<zonu.PutOff>, kept: zonu.
         let mine = [x for x in b.todos[k].tags if !kept.tags.any({ t => t.id == x })]
         b.tags.retain { t => !mine.contains(t.id) }
     }
-    if r.what is .Add && kept.todo_ix(id).is_none() { b.todos.retain { t => t.id != id } }
+    if r.what is .Add && kept.todo_ix(id).is_none() {
+        b.todos.retain { t => t.id != id }
+        b.today.retain { x => x != id }
+    }
     let (.Some(i), .Some(k)) = (kept.todo_ix(id), b.todo_ix(id)) else { return }
     r.give(mut b.todos[k], kept.todos[i])
     if !(r.what is .Reminder) { return }
@@ -564,9 +567,10 @@ fn Change.is_new_tags(c: Change, id: u64, now: zonu.Book) -> bool {
     c is .Tags { p } && p.values.is_empty() && p.spots.is_empty() && now.todo_ix(id) is .Some(k) && p.fresh.all({ x => now.todos[k].tags.contains(x) })
 }
 
-/// Whether to-do `id` is gone and nothing else is different. A new one goes with the last that was in it.
-fn is_gone(changes: Vec<Change>, id: u64) -> bool {
-    changes.len() == 1 && changes[0] is .Todos { p } && p.fresh.is_empty() && p.spots.len() == 1 && p.spots[0].id == id && p.values.len() == 1 && p.values[0].id == id
+/// Whether to-do `id` is gone, with its place in Today, and nothing else is different. A new one goes with the last that was in it.
+fn is_gone(changes: Vec<Change>, id: u64, today: Vec<u64>) -> bool {
+    let alone = changes.len() == 1 || changes.len() == 2 && changes[1] is .Today { ids } && [x for x in ids if x != id] == today
+    alone && changes[0] is .Todos { p } && p.fresh.is_empty() && p.spots.len() == 1 && p.spots[0].id == id && p.values.len() == 1 && p.values[0].id == id
 }
 
 /// Whether what changed is that field and nothing else.
@@ -598,6 +602,8 @@ pub struct History {
     priv back: Vec<Step> = []
     priv on: Vec<Step> = []
     priv run: Option<Run> = .None
+    /// The order written by the first letter of a new card, if it was placed between two rows of Today.
+    priv placed: Option<Vec<u64>> = .None
     /// What this run is about is something else now than when it began.
     priv typed: bool = false
     /// Something was forgotten since `App.forget_unsent` looked.
@@ -809,14 +815,28 @@ pub fn History.typing(h: History) -> Option<Trace> { if h.run is .Some(r) { .Som
 /// Whether exactly this is being typed.
 pub fn History.is_typing(h: History, what: zonu.What, id: u64) -> bool { h.run is .Some(r) && r.what == what && r.id == id }
 
+/// Only the card itself can say that erasing its last words took it out of the book.
+pub fn History.emptied(mut h: History, id: u64) {
+    if h.run is .Some(r) && r.here.open == id { h.run = .Some(Run { emptied: true, ..r }) }
+}
+
+pub fn History.placed_today(mut h: History, ids: Vec<u64>) { h.placed = .Some(ids.clone()) }
+
+/// Erasing the first letter gives back the previous order only if nobody else changed it since.
+pub fn History.unplace_today(mut h: History, mut ids: Vec<u64>) {
+    if std.mem.take(mut h.placed) is .Some(placed) && ids == placed { ids = h.kept.today.clone() }
+}
+
 /// Ends the run. True if it made a step: one that ended where it began doesn't.
 pub fn History.finish(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>) -> bool {
     h.typed = false
     let .Some(r) = std.mem.replace(mut h.run, .None) else { return false }
+    let placed = std.mem.take(mut h.placed)
+    let order_ok = r.what != .Add || h.kept.today == b.today || placed is .Some(ids) && ids == b.today
     let changes = look(mut h.kept, b)
-    if r.is_all(changes, h.off, b, off) { return h.add(move changes, off, r.what, r.here) }
+    if order_ok && r.is_all(changes, h.off, b, off) { return h.add(move changes, off, r.what, r.here) }
     // All that was in a new to-do was erased, and so it went. What takes that back brings the words back with it.
-    if r.what != .Add && is_gone(changes, r.here.open) { return h.add(move changes, off, .Delete, r.here) }
+    if r.emptied && is_gone(changes, r.here.open, b.today) { return h.add(move changes, off, .Delete, r.here) }
     // Something else passed behind the history meanwhile. As in `ready` it ends there, and only what was typed is a step.
     if !apply(mut h.kept, move changes) {
         h.clear()
@@ -849,7 +869,7 @@ fn Change.has_todo(c: Change, id: u64) -> bool {
 
 /// Takes the last step back, or with `on` brings the last one taken back again. If the book isn't what that step left, it
 /// stays as it is and the history ends.
-pub fn History.walk(mut h: History, on: bool, mut b: zonu.Book, mut off: Vec<zonu.PutOff>, minute: i64) -> Option<Trace> {
+pub fn History.walk(mut h: History, on: bool, mut b: zonu.Book, mut off: Vec<zonu.PutOff>, minute: i64, mut deletions: zonu.Deletions) -> Option<Trace> {
     let _ = h.finish(b, off)
     if (if on { h.on.is_empty() } else { h.back.is_empty() }) { return .None }
     if !look(mut h.kept, b).is_empty() {
@@ -859,6 +879,8 @@ pub fn History.walk(mut h: History, on: bool, mut b: zonu.Book, mut off: Vec<zon
     let last = if on { (try h.on.pop()).ok() } else { (try h.back.pop()).ok() }
     let .Some(s) = move last else { return .None }
     let Step { what, here, changes, off: put_off, .. } = move s
+    // An import brings its own Trash, with the numbers from the file.
+    let redo_trash = on && what != .Import && changes.any({ c => c is .TrashedTodos { .. } | .TrashedLists { .. } })
     if !apply(mut b, move changes) {
         // `kept` is still the book as it was.
         b = zonu.Book { next_id: b.next_id, prefs: b.prefs, prefs_more: b.prefs_more.clone(), seen_day: b.seen_day, ..h.kept.clone() }
@@ -879,6 +901,7 @@ pub fn History.walk(mut h: History, on: bool, mut b: zonu.Book, mut off: Vec<zon
         h.off = o.clone()
         was = .Some(std.mem.replace(mut off, move o))
     }
+    if redo_trash { b.deleted_again(h.kept, mut deletions) }
     let back = look(mut h.kept, b)
     h.push(!on, what, here, move back, move was)
     .Some(Trace { what, here })
