@@ -11,6 +11,10 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ## [Unreleased]
 
+### Added
+
+- VoiceOver finds the links in a note, opens them and lists them in the rotor. It can also change the text size in Settings.
+
 ## [0.4.0] - 2027-01-01
 
 The biggest update so far. Say when you want to start a to-do and when it has to be done, open it right in its list, give it
@@ -120,7 +124,6 @@ keep the old ones, choose Classic in Settings → Shortcuts.
 - Shortcuts suit your keyboard: where no key types a character such as [ or /, the key in its place does the job. Settings →
   Shortcuts shows the ones you have and now lists ⇧↑, ⇧↓, ⇧F10 and ⌃Escape as well.
 - Quick Add can have a shortcut with Option alone, such as ⌥Space.
-- VoiceOver finds the links in a note, opens them and lists them in the rotor. It can also change the text size in Settings.
 - Settings → Calendar: show the events of the calendars you choose above your to-dos in Today, Tomorrow and the next seven
   days of Upcoming, and offer a list from Reminders in the Inbox, where Import copies an entry to Zonu. File → Import from
   Reminders… copies everything at once. The originals stay in Reminders.
