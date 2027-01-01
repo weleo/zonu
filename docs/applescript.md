@@ -53,7 +53,12 @@ mixed kinds and empty selections are refused.
   a draft. Use `show quick entry panel with autofill yes` for a link from the app in front.
   If macOS denies access or the other app cannot supply one, the panel still opens.
 - `log completed now` sends waiting items to the Logbook.
-- `delete project of seeds` takes the to-do out of its project and keeps it in the same area.
+- Set a to-do’s `name` or `notes` to `""` to clear the text. Its ID stays the same.
+  `set project of seeds to ""` keeps the to-do in its area, just like `delete project of seeds`.
+  `set area of seeds to ""` takes the to-do out of its area and any project in that area.
+  Its former project and the other to-dos stay where they are. Clearing an absent parent does nothing.
+- Read `modification date` for the last edit to a to-do or project, to the minute.
+  Undo and redo restore the date along with the contents.
 - `delete seeds` moves the to-do to Trash. Get `to dos of list "Trash"` or
   `projects of list "Trash"` and pass a returned reference to `restore`. Restore a project
   to bring back the to-dos inside it. If you deleted a to-do separately, restore its project first.
