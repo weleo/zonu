@@ -1,0 +1,72 @@
+/// Where the window asks the person or says no (core/project.blood, core/move.blood), an assistant is refused.
+namespace zonu.assistant
+
+/// Nothing that repeats may be in a project that is finished, and nothing open.
+fn can_finish(b: zonu.Book, project: u64) fails { Fault } {
+    let .Some(i) = b.list_ix(project) else { fail Fault { code: .NotFound } }
+    // before_finish only considers open projects. Changing the kind of finish still needs this check.
+    if b.lists[i].done_at.is_some() {
+        if b.templates.todos.any({ x => x.trashed.is_none() && x.todo.list == project }) { fail Fault { code: .Repeats } }
+        if b.todos.any({ t => t.list == project && !t.is_done() }) { fail Fault { code: .OpenTodos } }
+        return
+    }
+    match try b.before_finish([project]) {
+        .Ok(open) => if open > 0 { fail Fault { code: .OpenTodos } }
+        .Err(.Repeats { .. }) => fail Fault { code: .Repeats }
+        .Err(_) => fail Fault { code: .Refused }
+    }
+}
+
+/// The Inbox cannot be renamed in a batch. Check every visit, even when another edit takes the to-do out again.
+fn inbox_moves(b: zonu.Book, edits: [zonu.command.Edit]) fails { Fault } {
+    let inbox = std.text.lower(b.list_name(zonu.INBOX))
+    let ids: Vec<u64> = []
+    for e in edits {
+        if e.project || e.id == 0 { continue }
+        match e.parent {
+            .Same => {}
+            .Id { id } => if id == 0 || id == zonu.INBOX { ids.push(e.id) }
+            .Name { name } => if name == inbox { ids.push(e.id) }
+        }
+    }
+    if !ids.is_empty() { to_inbox(b, ids, "items")? }
+}
+
+fn to_inbox(b: zonu.Book, undecided: [u64], at: str) fails { Fault } {
+    if b.undecides(undecided) == 0 { return }
+    let rings = zonu.set_of(undecided)
+    fail Fault { code: if b.todos.any({ t => t.remind.is_some() && rings.contains(t.id) }) { .Reminder } else { .Refused }, at: at.clone() }
+}
+
+/// A link leaves out tags that don't exist. An assistant is told instead.
+fn known_tags(b: zonu.Book, edits: [zonu.command.Edit]) fails { Fault } {
+    let by_name = zonu.command.tags_by_name(b)
+    for e in edits {
+        if zonu.command.tags_called(by_name, e.tags ?? [], true).is_none() || zonu.command.tags_called(by_name, e.more_tags, true).is_none() {
+            fail Fault { code: .Refused, at: "items" }
+        }
+        known_tags(b, e.children)?
+    }
+}
+
+/// A link passes over the end of a project in which something is open, and moves or silences a reminder with the start.
+/// `ids` has what each of `edits` changed or made.
+fn as_asked(a: zonu.App, next: zonu.Book, edits: [zonu.command.Edit], ids: [u64]) fails { Fault } {
+    for k in 0..edits.len() {
+        let e = edits[k]
+        if e.project && e.goal is .Some(g) && next.list_ix(ids[k]) is .Some(i) {
+            let l = next.lists[i]
+            if l.done_at.is_some() != (g != .Open) || l.canceled.is_some() != (g is .Canceled) { fail Fault { code: .OpenTodos, at: "items" } }
+        }
+        if e.id == 0 || e.when.is_none() { continue }
+        let (before, after) = if e.project {
+            let (.Some(i), .Some(j)) = (a.book.list_ix(e.id), next.list_ix(e.id)) else { continue }
+            (a.book.lists[i].dates(), next.lists[j].dates())
+        } else {
+            let (.Some(i), .Some(j)) = (a.book.todo_ix(e.id), next.todo_ix(e.id)) else { continue }
+            (a.book.todos[i].dates(), next.todos[j].dates())
+        }
+        let snoozed = after.remind != before.remind && a.put_off.any({ p => p.id == e.id })
+        if snoozed || loses(before, after) { fail Fault { code: .Reminder, at: "items" } }
+    }
+}

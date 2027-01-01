@@ -1,6 +1,6 @@
 # Zonu links
 
-Choose **Settings → Links → Open Zonu links**. The first external link also offers to turn this on.
+Choose **Settings → Automation → Open Zonu links**. The first external link also offers to turn this on.
 Control-click a to-do or project and choose **Copy Link**, or use **Edit → Copy Link**. With several
 to-dos selected, you get one link per line. With none selected or open, you get the current list.
 On a page filtered by tags, the link of the page has the filter in it.
@@ -17,7 +17,7 @@ different item. Zonu Nightly uses `zonu-nightly:///` and has its own book, switc
 
 ## Authorize changes
 
-Use **Show token** or **Copy token** in Settings → Links. Pass the 32 hex digits as `auth-token`
+Use **Show token** or **Copy token** in Settings → Automation. Pass the 32 hex digits as `auth-token`
 on **every** add, add-project, update, update-project and json request. In the examples below,
 replace `TOKEN` locally. Copy Link never includes a token. Treat a link containing a token like a
 password. Other apps, shared notes, browser history and command histories can expose it.

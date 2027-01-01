@@ -221,6 +221,7 @@ pub struct App {
     pub links: zonu.link.Settings = zonu.link.Settings {}
     /// The page of sync, once there is any. See view/sync_steps.blood.
     pub sync: Option<zonu.sync_pane.Pane> = .None
+    pub assistant: zonu.assistant.Settings = zonu.assistant.Settings {}
     pub updates: zonu.Updates = zonu.Updates {}
     /// The page of it that was open last.
     pub tab: zonu.Tab = .General
@@ -250,6 +251,8 @@ pub struct App {
     pub add_focus: bool = false
     /// What Quick Search offers and where one has been. See core/travel.blood.
     pub travel: zonu.travel.Travel = zonu.travel.Travel {}
+    /// What the search on the page came upon. See core/search_kept.blood.
+    found: zonu.search.Kept = zonu.search.Kept {}
     pub finder: ui.TextField = ui.TextField {}
     /// What had the keyboard when it opened.
     pub finder_from: ui.Id = ui.NO_KEY
@@ -459,6 +462,7 @@ pub enum Msg {
     CopyJson
     Links { action: zonu.link.Action }
     Sync { act: zonu.sync_pane.Act }
+    Assistant { action: zonu.assistant.Action }
     Settings { open: bool }
     Updates { ask: zonu.UpdateRequest }
     Side { hidden: bool }
@@ -556,6 +560,8 @@ pub struct Section {
     pub card_above: bool = false
     /// In place of a title: a line that opens or closes something.
     pub fold: Option<zonu.Fold> = .None
+    /// Search puts this many finished projects first, before the to-dos in the Logbook section.
+    pub projects: u64 = 0
     /// Before the title.
     pub symbol: str = ""
     /// Where a click on the title leads.
@@ -637,13 +643,13 @@ pub fn App.has_draft(a: zonu.App) -> bool {
         !a.title.marked.is_empty() || !a.note.mark.is_empty() || a.half.is_some() || a.blank.is_some()
 }
 
-pub fn App.go(mut a: zonu.App, to: zonu.Place) {
-    if a.place != to || !a.query.is_empty() { zonu.travel.leave(mut a) }
+pub fn App.go(mut a: zonu.App, to: zonu.Place, move query: str = "") {
+    if a.place != to || !a.query.is_empty() || !a.filter.is_off() { zonu.travel.leave(mut a) }
     // Links and scripts also come here without a message. Even the same list loses lingering rows.
     a.page = .None
     a.place = to
     a.query_tag = 0
-    a.query = ""
+    a.query = move query
     a.filter = zonu.tags.Filter {}
     if to is .Today { a.arrivals(); a.saw_today() }
     a.show_done = false
@@ -725,6 +731,7 @@ priv fn App.save_list(mut a: zonu.App) {
 }
 
 pub fn App.update(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Msg>) {
+    let settled = msg is .Settle { .. } | .SettleAll { .. }
     if msg is .Past { .. } { a.paste_session += 1 }
     // The day that began meanwhile is the clock's doing, and no part of what comes now.
     if a.arrived != .Some(a.today) { a.arrivals(); a.saw_today(); a.entry_midnight() }
@@ -742,10 +749,17 @@ pub fn App.update(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Ms
     if typing && !a.title.on { a.leave_title(composing) }
     zonu.card_view.follow_dates(mut a, rows, mut cmds)
     if !inner { a.finish_card() }
-    if a.dirty { a.bar.narrow = "" }
-    if a.dirty || !still { a.page = .None }
-    if a.dirty || !(a.popup is .Travel) { a.travel.words = .None }
+    // Before the end of the turn adds what is still unsaved from earlier.
+    let changed = a.dirty
+    if changed { a.bar.narrow = "" }
+    if changed || !still { a.page = .None }
     if move turn is .Some(t) { a.end_turn(move t) }
+    if changed { a.travel.words = .None; a.travel.found = zonu.search.Kept {} }
+    if !inner {
+        if a.popup is .Travel && (changed || settled || zonu.travel.expired(a)) { zonu.travel.refresh(mut a) }
+        a.keep_found(changed)
+        if !(a.popup is .Travel) { a.travel.words = .None; a.travel.found = zonu.search.Kept {} }
+    }
 }
 
 priv fn App.respond(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Msg>) {
@@ -1159,7 +1173,8 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .CopyJson => zonu.copy_link.copy_json(mut a, mut cmds)
         .Links { action } => a.links.ask(action)
         .Sync { act } => a.sync_act(move act, mut cmds)
-        .Settings { open } => { a.links.hide(); a.sync_hide(); a.show_settings(open) }
+        .Assistant { action } => a.assistant.ask(action)
+        .Settings { open } => { a.links.hide(); a.assistant.hide(); a.sync_hide(); a.show_settings(open) }
         .Updates { ask } => a.updates.ask(ask)
         .DockIcon { which } => a.choose_icon(which, mut cmds)
         .Tab { to } => {
@@ -1167,6 +1182,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             a.keys.cancel()
             a.links.hide()
             a.sync_hide()
+            a.assistant.hide()
             a.tab = to
             cmds.focus(ui.key("settings").child("bar").child("line").child("tab").index(to.ix()))
         }
