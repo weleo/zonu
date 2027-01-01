@@ -261,7 +261,8 @@ impl Item for zonu.Todo {
     /// into Today by itself is the clock's as well, but taking it away is a person's answer, which also says when.
     fn own(mut x: Self, now: Self) {
         if x.remind == now.remind { x.reminded = now.reminded }
-        if !x.is_done() && x.fresh.is_none() && now.fresh.is_some() && x.changed == now.changed { x.fresh = now.fresh }
+        if !x.is_done() && x.fresh.is_none() && now.fresh.is_some() && x.arrival() is .Some(day) &&
+            now.arrival() == .Some(day) && (x.changed ?? x.created) / 1440 < day { x.fresh = now.fresh }
     }
     fn weight(x: Self) -> u64 {
         let n = std.mem.size_of<zonu.Todo>() + block(x.title.len()) + block(x.note.len()) + block(x.made.len()) + block(8 * x.tags.len()) + text_of(x.more) + rule_of(x.rule)
@@ -464,7 +465,13 @@ pub struct Here {
     pub note_selection: Option<(u64, u64)> = .None
 }
 
+/// A move can take the whole selection off the page. Keep both ends with the step.
+@derive(Eq, Show)
+pub struct Selection { pub place: zonu.Place, pub query: str, pub picked: Vec<u64>, pub cursor: u64, pub anchor: u64 }
+pub struct Selections { pub before: Selection, pub after: Selection }
+
 struct Step {
+    rows: Option<Selections> = .None
     what: zonu.What
     here: Here
     changes: Vec<Change>
@@ -477,11 +484,14 @@ struct Step {
     late: bool = false
 }
 
-fn Step.new(what: zonu.What, here: Here, move changes: Vec<Change>, move off: Option<Vec<zonu.PutOff>>) -> Step {
+fn Step.new(what: zonu.What, here: Here, move changes: Vec<Change>, move off: Option<Vec<zonu.PutOff>>, move rows: Option<Selections> = .None) -> Step {
     let weight = std.mem.size_of<Step>()
     for c in changes { weight += c.weight() }
     if off is .Some(o) { weight += block(o.len() * std.mem.size_of<zonu.PutOff>()) }
-    Step { what, here, changes: move changes, off: move off, weight }
+    if rows is .Some(r) {
+        weight += block(r.before.query.len()) + block(r.after.query.len()) + block(r.before.picked.len() * std.mem.size_of<u64>()) + block(r.after.picked.len() * std.mem.size_of<u64>())
+    }
+    Step { what, here, rows: move rows, changes: move changes, off: move off, weight }
 }
 
 /// How many steps there are up to the last one that a person made.
@@ -525,6 +535,7 @@ fn Run.is_same(r: Run, x: zonu.Todo, y: zonu.Todo) -> bool {
 
 /// Gives `x` that field as it is in `from`.
 fn Run.give(r: Run, mut x: zonu.Todo, from: zonu.Todo) {
+    x.changed = from.changed
     match r.what {
         .Title => {
             x.title = from.title.clone()
@@ -540,7 +551,6 @@ fn Run.give(r: Run, mut x: zonu.Todo, from: zonu.Todo) {
             x.reminded = from.reminded
             // Setting one is also an answer to a to-do that came by itself.
             x.fresh = from.fresh
-            x.changed = from.changed
         }
         .StepText | .AddStep => {
             x.steps.retain { s => s.id != r.id }
@@ -557,7 +567,10 @@ fn snoozes_but(off: Vec<zonu.PutOff>, id: u64) -> Vec<zonu.PutOff> { [p for p in
 fn Run.take_out(r: Run, mut b: zonu.Book, mut off: Vec<zonu.PutOff>, kept: zonu.Book, was: Vec<zonu.PutOff>) {
     let id = r.here.open
     if r.is_project() {
-        if kept.list_ix(r.id) is .Some(i) && b.list_ix(r.id) is .Some(k) { b.lists[k].note = kept.lists[i].note.clone() }
+        if kept.list_ix(r.id) is .Some(i) && b.list_ix(r.id) is .Some(k) {
+            b.lists[k].note = kept.lists[i].note.clone()
+            b.lists[k].changed = kept.lists[i].changed
+        }
         return
     }
     // The tags that were made for it as well.
@@ -624,6 +637,7 @@ fn Run.is_all(r: Run, changes: Vec<Change>, was: Vec<zonu.PutOff>, now: zonu.Boo
         let .Some(k) = now.list_ix(r.id) else { return false }
         let x = p.values[0].clone()
         x.note = now.lists[k].note.clone()
+        x.changed = now.lists[k].changed
         Item.own(mut x, now.lists[k])
         return x == now.lists[k]
     }
@@ -638,8 +652,8 @@ fn Run.is_all(r: Run, changes: Vec<Change>, was: Vec<zonu.PutOff>, now: zonu.Boo
 }
 
 /// What was taken back, or done again.
-@derive(Copy, Eq, Show)
-pub struct Trace { pub what: zonu.What, pub here: Here }
+@derive(Eq, Show)
+pub struct Trace { pub what: zonu.What, pub here: Here, pub rows: Option<Selection> = .None }
 
 /// Everything that can be taken back. It belongs to the book and not to a window, and is never saved.
 pub struct History {
@@ -659,6 +673,9 @@ pub struct History {
     priv typed: bool = false
     /// Something was forgotten since `App.forget_unsent` looked.
     priv cut: bool = false
+    /// Which side received the latest step, and whether waiting comments have been counted with it.
+    priv taken: bool = false
+    priv pushed: bool = false
 }
 
 pub fn History.can_undo(h: History) -> bool { h.typed || until_last(h.back) > 0 }
@@ -805,22 +822,37 @@ pub fn History.see(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>, what: zo
     h.add(move changes, off, what, here)
 }
 
-fn History.add(mut h: History, move changes: Vec<Change>, off: Vec<zonu.PutOff>, what: zonu.What, here: Here) -> bool {
+/// The same for what a person did just now: what is different gets this minute as its last edit, as part of the step.
+pub fn History.see_edit(mut h: History, mut b: zonu.Book, off: Vec<zonu.PutOff>, what: zonu.What, here: Here, minute: i64, move rows: Option<Selections> = .None) -> bool {
+    if !h.is_on { return false }
+    let changes = look(mut h.kept, b)
+    date(changes, mut b, mut h.kept, minute, what)
+    h.add(move changes, off, what, here, move rows)
+}
+
+fn History.add(mut h: History, move changes: Vec<Change>, off: Vec<zonu.PutOff>, what: zonu.What, here: Here, move rows: Option<Selections> = .None) -> bool {
     let was: Option<Vec<zonu.PutOff>> = if h.off == off { .None } else { .Some(std.mem.replace(mut h.off, off.clone())) }
     if changes.is_empty() && was is .None { return false }
     if !h.on.is_empty() { h.cut = true }
     h.on = []
     // From now on they stand between two steps.
     h.back.append_move(move std.mem.take(mut h.late))
-    h.back.push(Step.new(what, here, move changes, move was))
-    h.fit(false)
+    h.back.push(Step.new(what, here, move changes, move was, move rows))
+    h.did_push(false)
     true
+}
+
+/// Record the side that got the person's step, after moving any repeat copies with it.
+fn History.did_push(mut h: History, taken: bool) {
+    h.taken = taken
+    h.pushed = true
+    h.fit(taken)
 }
 
 /// Forgets as much as is too much, but never the newest step: `taken` says which side that is on. What was done longest ago
 /// goes first. Only then goes what was taken back, the last of it first: that is in no book any more.
-fn History.fit(mut h: History, taken: bool) {
-    let all: u64 = 0
+fn History.fit(mut h: History, taken: bool, drafts: u64 = 0) {
+    let all = drafts
     for s in h.back { all += s.weight }
     for s in h.on { all += s.weight }
     let count = h.back.len() + h.on.len()
@@ -852,9 +884,15 @@ pub fn History.start(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>, what: 
 
 /// After something in a run changed the book. False if there is no run, or if it is back where it began: then nothing
 /// is there to be taken back, and what was taken back before it can still be brought back.
-pub fn History.type_on(mut h: History, mut b: zonu.Book, off: Vec<zonu.PutOff>) -> bool {
+pub fn History.type_on(mut h: History, mut b: zonu.Book, off: Vec<zonu.PutOff>, minute: i64) -> bool {
     let .Some(r) = h.run else { return false }
     h.typed = r.all || r.changed(h.kept, h.off, b, off)
+    // Returning to the original text also restores the old date, leaving no undo step.
+    if r.is_project() && h.kept.list_ix(r.id) is .Some(i) && b.list_ix(r.id) is .Some(k) {
+        b.lists[k].changed = if h.typed { .Some(minute) } else { h.kept.lists[i].changed }
+    } else if h.kept.todo_ix(r.here.open) is .Some(i) && b.todo_ix(r.here.open) is .Some(k) {
+        b.todos[k].changed = if h.typed { .Some(minute) } else { h.kept.todos[i].changed }
+    }
     // A reminder that is what it was leaves no trace of being set either.
     if !h.typed && r.what is .Reminder && h.kept.todo_ix(r.here.open) is .Some(i) && b.todo_ix(r.here.open) is .Some(k) { r.give(mut b.todos[k], h.kept.todos[i]) }
     h.typed
@@ -869,6 +907,7 @@ pub fn History.only_words(mut h: History, b: zonu.Book) {
     let x = h.kept.todos[i].clone()
     r.give(mut x, b.todos[k])
     x.title = h.kept.todos[i].title.clone()
+    x.changed = h.kept.todos[i].changed
     if x == h.kept.todos[i] { return }
     h.kept.todos[i] = move x
     h.back = []
@@ -976,7 +1015,7 @@ pub fn History.walk(mut h: History, on: bool, mut b: zonu.Book, mut off: Vec<zon
         if !more { break }
         let last = if on { (try h.on.pop()).ok() } else { (try h.back.pop()).ok() }
         let .Some(s) = move last else { break }
-        let Step { what, here, changes, off: put_off, own, late, .. } = move s
+        let Step { what, here, changes, off: put_off, own, late, rows, .. } = move s
         // An import brings its own Trash, with the numbers from the file.
         let .Some(back) = h.step(mut b, move changes, on && what != .Import, mut deletions) else { return .None }
         // A copy that survived undo may have rung since. Replaying it must not reset its reminder.
@@ -1002,12 +1041,15 @@ pub fn History.walk(mut h: History, on: bool, mut b: zonu.Book, mut off: Vec<zon
             h.off = o.clone()
             was = .Some(std.mem.replace(mut off, move o))
         }
-        let other = Step { own, ..Step.new(what, here, move back, move was) }
+        if !own {
+            let pick: Option<Selection> = if rows is .Some(r) { .Some(if on { r.after.clone() } else { r.before.clone() }) } else { .None }
+            trace = .Some(Trace { what, here, rows: move pick })
+        }
+        let other = Step { own, ..Step.new(what, here, move back, move was, move rows) }
         if late { h.late = [move other] }
         else if on { h.back.push(move other) } else { h.on.push(move other) }
-        if !own { trace = .Some(Trace { what, here }) }
     }
-    h.fit(!on)
+    h.did_push(!on)
     trace
 }
 

@@ -54,6 +54,8 @@ pub struct Carry {
 
 /// Folders that were opened by holding something over them. They close again afterwards.
 pub struct Peek {
+    /// Escape canceled the drag, but the pointer is still down.
+    pub gone: bool = false
     /// What is under the pointer now, counted so that an old wait can't open a folder.
     pub over: u64 = 0
     pub seq: u64 = 0
@@ -158,13 +160,16 @@ pub fn Book.pair(mut b: zonu.Book, l: zonu.Lang, onto: u64, id: u64) -> u64 {
     folder
 }
 
-/// Swaps a list or folder with its neighbour at the same level.
-pub fn Book.nudge_list(mut b: zonu.Book, id: u64, down: bool) -> bool {
+@derive(Copy, Eq, Show)
+pub enum Nudge { One, Edge }
+
+/// Moves a list or folder within its level.
+pub fn Book.nudge_list(mut b: zonu.Book, id: u64, down: bool, by: zonu.Nudge = .One) -> bool {
     let folder = if b.list_ix(id) is .Some(i) { b.lists[i].folder } else { 0 }
     let peers = if folder == 0 { b.top() } else { b.inside(folder) }
     let .Some(at) = peers.find_index({ x => x == id }) else { return false }
     if down && at + 1 == peers.len() || !down && at == 0 { return false }
-    let before = if down { after(peers, peers[at + 1]) } else { peers[at - 1] }
+    let before = if by is .Edge { if down { 0 } else { peers[0] } } else if down { after(peers, peers[at + 1]) } else { peers[at - 1] }
     b.place(id, zonu.Slot { folder, before })
     true
 }
@@ -191,7 +196,10 @@ pub fn Book.remove_folder(mut b: zonu.Book, id: u64, lang: zonu.Lang = .En) -> O
 
 /// The same order and visibility as the sidebar. The place you are on stays, even when it runs empty. Only Starred is never
 /// there without a starred to-do.
-pub fn App.smart(a: zonu.App) -> Vec<zonu.Place> { [r.0 for r in a.builtins().rows] }
+pub fn App.smart(a: zonu.App) -> Vec<zonu.Place> {
+    if !a.in_turn && a.tally is .Some(t) && t.place == a.place && t.day == a.today { return [r.0 for r in t.counts.rows] }
+    [r.0 for r in a.builtins().rows]
+}
 
 /// The lines below the smart lists, with one that is being carried where it would land.
 pub fn App.lines(a: zonu.App) -> Vec<zonu.Line> { a.shown_lines(a.all_lines()) }
@@ -246,6 +254,7 @@ pub fn App.head(a: zonu.App) -> f32 {
 
 /// Which of the places above the lists is `y` below the sidebar's first line. The Inbox stands on that one.
 priv fn App.place_at(a: zonu.App, y: f32) -> Option<zonu.Place> {
+    if y >= 0.0 && y < LINE_H { return .Some(.List { id: INBOX }) }
     let places = a.smart()
     let top = LINE_H
     for i in 0..places.len() {
@@ -314,9 +323,9 @@ priv fn App.onto(a: zonu.App, c: zonu.Carry) -> zonu.Land {
     if a.place_at(c.y - c.origin) is .Some(place) { a.land_for(c.id, .Place { place }) } else { .Page }
 }
 
-/// Picks a line up, or moves the one in hand.
-pub fn App.carry_to(mut a: zonu.App, to: zonu.Carry, mut cmds: ui.Cmds<zonu.Msg>) {
-    let c = match a.carry {
+/// The release may be the first message, or the pointer may have crossed another row since the last one.
+fn App.carried_to(a: zonu.App, to: zonu.Carry) -> zonu.Carry {
+    match a.carry {
         .Some(c) => zonu.Carry { spot: c.spot, origin: c.origin, gone: c.gone, ..to }
         .None => {
             let lines = a.seen_lines()
@@ -324,7 +333,17 @@ pub fn App.carry_to(mut a: zonu.App, to: zonu.Carry, mut cmds: ui.Cmds<zonu.Msg>
             zonu.Carry { spot: a.book.spot_of(to.id), origin: to.origin - tops(lines)[at] - a.head(), ..to }
         }
     }
-    a.carry = .Some(c)
+}
+
+/// The destination of a project before the history starts the step.
+fn App.carry_land(a: zonu.App, to: zonu.Carry) -> zonu.Land {
+    let c = a.carried_to(to)
+    if c.gone { .Nowhere } else { a.onto(c) }
+}
+
+/// Picks a line up, or moves the one in hand.
+pub fn App.carry_to(mut a: zonu.App, to: zonu.Carry, mut cmds: ui.Cmds<zonu.Msg>) {
+    a.carry = .Some(a.carried_to(to))
     a.aim_again(mut cmds)
 }
 
@@ -334,7 +353,7 @@ pub fn App.aim_again(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
     if c.gone { return }
     a.over = a.onto(c)
     // Over a place that takes it, its own stays free, because it doesn't move among the lists.
-    let (spot, over) = if a.over is .Place { .. } { (a.book.spot_of(c.id), 0u64) } else { aim(a, c) }
+    let (spot, over) = if a.over != .Page { (a.book.spot_of(c.id), 0u64) } else { aim(a, c) }
     a.carry = .Some(zonu.Carry { spot, over, ..c })
     a.hold_over(over, mut cmds)
 }
@@ -345,7 +364,7 @@ pub fn App.put_down(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
     a.carry = .None
     let .Some(c) = was else { return }
     if c.gone { return }
-    if a.over is .Place { .. } {
+    if a.over != .Page {
         a.end_peek(0)
         return a.follow(a.let_go(c.id, a.over), mut cmds)
     }

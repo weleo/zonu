@@ -1,0 +1,97 @@
+/// Only the main loop changes the book. The panel waits for our answer to each request.
+namespace zonu.writing
+
+pub extern service Mac {
+    fn available() -> bool = "zonu_writing_available"
+    fn begin(handle: u64, text: [u8], start: u32, stops: [zonu.note.AXStop], height: f32) -> bool = "zonu_writing_begin"
+    fn layout(stops: [zonu.note.AXStop], height: f32) = "zonu_writing_layout"
+    fn take(mut from: u64, mut to: u64, mut bytes: [u8]) -> u64 = "zonu_writing_take"
+    fn done() = "zonu_writing_done"
+    fn stop() = "zonu_writing_stop"
+}
+
+pub struct Session {
+    priv offered: Option<Selection> = .None
+    priv active: Option<Selection> = .None
+    priv paper: ui.Rect = ui.Rect.zero()
+    priv scale: f32 = 0.0
+}
+
+pub fn Session.new() -> Session { Session {} }
+
+pub fn Session.turn(mut s: Session, mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, writable: bool) needs { Mac, ui.WindowHost } {
+    // The first turn lights the menu. Remember exactly which words its command would send.
+    if a.popup is .Note { .. } {
+        s.offered = if writable && !a.note.is_empty() && Mac.available() { selected(a) } else { .None }
+        a.spell.writing_available = s.offered.is_some()
+    } else if !a.spell.writing { s.offered = .None }
+    let asked = std.mem.replace(mut a.spell.writing, false)
+    if !asked && s.active.is_none() { return }
+    let ready = writable && a.window && a.popup is .None && a.bar.up.is_none() && !r.quit_requested()
+    if move std.mem.replace(mut s.active, .None) is .Some(old) {
+        if ready && !asked && old.current(a) && s.layout(old, a, mut r, false) {
+            let moves = old.moves
+            if respond(mut old, mut r, mut a) {
+                if old.moves != moves { s.scale = 0.0 }
+                s.active = .Some(move old)
+                return
+            }
+        }
+        Mac.stop()
+    }
+    if !asked || !ready { return }
+    let .Some(p) = std.mem.replace(mut s.offered, .None) else { return }
+    if p.current(a) && s.layout(p, a, mut r, true) { s.active = .Some(move p) }
+}
+
+/// The system panel only needs layout while it is on screen.
+fn Session.layout(mut s: Session, p: Selection, a: zonu.App, mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, begin: bool) -> bool needs { Mac, ui.WindowHost } {
+    let .Some(slot) = r.find_slot(.Main) else { return false }
+    let .Some(w) = r.take_slot(slot) else { return false }
+    let ok = false
+    if w.session.scene.focused() == a.note_paper() && w.session.scene.rect_of(a.note_paper()) is .Some(rect) {
+        let k = w.sh.ui_scale()
+        ok = true
+        if begin || k != s.scale || rect != s.paper {
+            s.paper = rect
+            s.scale = k
+            let stops = zonu.note.stops(a, mut w.session.scene)
+            for stop in mut stops { stop.scale(k) }
+            if begin {
+                let start = ui.edit_utf16(p.text, 0, p.text.len(), p.from)
+                ok = Mac.begin(w.sh.host_handle(), p.text[p.from..p.to], start, stops, zonu.note.LINE_H * k)
+            } else { Mac.layout(stops, zonu.note.LINE_H * k) }
+        }
+    }
+    r.restore_slot(slot, move w)
+    ok
+}
+
+/// A selection request only moves the caret. An accepted change takes the same path as a spelling correction.
+fn respond(mut p: Selection, mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App) -> bool needs { Mac, ui.WindowHost } {
+    let (start, end) = (0u64, 0u64)
+    let bytes: Vec<u8> = []
+    let n = Mac.take(mut start, mut end, mut bytes)
+    if n == 0 { return true }
+    if n == 1 { return false }
+    let .Some((from, to)) = p.range(start, end) else { return false }
+    if n == 2 {
+        for (at, extend) in [(from, false), (to, true)] {
+            if !r.send(mut a, .Main, .Note { act: .Go { to: at, late: false, extend, column: .None } }, { mut a, move msg, mut c => a.update(move msg, mut c) }) { return false }
+        }
+    } else {
+        bytes = Vec.filled(n - 3, 0u8)
+        if Mac.take(mut start, mut end, mut bytes) != n { return false }
+        let .Ok(text) = try std.text.from_utf8_slice(bytes) else { return false }
+        if text != zonu.note.clean(text) || text.is_empty() && from == p.from && to == p.to { return false }
+        p.text = zonu.note.splice(p.text, from, to, text)
+        p.to = p.to - (to - from) + text.len()
+        if !r.send(mut a, .Main, .Note { act: .Replace { from, to, text: move text } }, { mut a, move msg, mut c => a.update(move msg, mut c) }) { return false }
+    }
+    p.anchor = a.note.anchor
+    p.caret = a.note.caret
+    p.moves = a.note.moves
+    if !p.current(a) { return false }
+    Mac.done()
+    true
+}

@@ -46,7 +46,7 @@ pub enum Question {
     Finish { ids: Vec<u64>, cancel: bool, open: u64 }
     DeleteArea { id: u64, count: zonu.AreaCount }
     /// This many to-dos would lose their start or reminder in the Inbox.
-    ToInbox { ids: Vec<u64>, clears: u64 }
+    ToInbox { ids: Vec<u64>, clears: u64, beside: u64 = 0 }
 }
 
 /// The list of places to move something to, while it is open.
@@ -54,6 +54,8 @@ pub enum Question {
 pub struct Mover {
     pub ids: Vec<u64>
     pub projects: bool = false
+    /// There is a heading among them. See core/heading_move.blood.
+    pub headings: bool = false
     pub query: str = ""
     pub goals: Vec<zonu.Goal> = []
     /// The row that Return takes.
@@ -96,6 +98,7 @@ priv fn App.do_project_act(mut a: zonu.App, move act: zonu.ProjectAct) -> zonu.R
         return zonu.Report { said: a.lang.finish_draft() }
     }
     let ids = a.targets()
+    let heads = if act is .Move { ids: some } && some.is_empty() { a.heading_targets() } else { [] }
     let opened = a.open != 0
     a.popup = .None
     match move act {
@@ -104,6 +107,7 @@ priv fn App.do_project_act(mut a: zonu.App, move act: zonu.ProjectAct) -> zonu.R
             if opened { a.card.focus = .Row { id: ids[0] } }
         }
         .Duplicate => {
+            if !ids.is_empty() && a.book.is_project(ids[0]) { return a.duplicate_projects(ids) }
             if a.moves_as(ids) != .Some(false) { return zonu.Report { said: a.lang.only_projects() } }
             let closed = zonu.set_of([l.id for l in a.book.lists if l.done_at.is_some()])
             if closed.len() > 0 {
@@ -120,7 +124,10 @@ priv fn App.do_project_act(mut a: zonu.App, move act: zonu.ProjectAct) -> zonu.R
         .Finish { ids: these, cancel } => return a.ask_finish(these, cancel)
         .Reopen { ids: these } => {
             let n = a.book.set_projects(these, false)
-            if n > 0 { return a.did_with_projects(.Reopened, a.lang.said_projects_open(n)) }
+            if n > 0 {
+                if a.place is .List { id } && these.contains(id) { a.show_done = true }
+                return a.did_with_projects(.Reopened, a.lang.said_projects_open(n))
+            }
         }
         .AskDelete { id } => match try a.book.before_area_delete(id) {
             .Ok(count) => a.question = .Some(.DeleteArea { id, count })
@@ -129,8 +136,9 @@ priv fn App.do_project_act(mut a: zonu.App, move act: zonu.ProjectAct) -> zonu.R
         .Yes { cancel } => return a.answer(cancel)
         .No => a.question = .None
         .Move { ids: some } => {
-            let these = if some.is_empty() { move ids } else { move some }
+            let these = if !some.is_empty() { move some } else if !heads.is_empty() { move heads } else { move ids }
             if these.is_empty() { return zonu.Report {} }
+            if a.heading_mover(these) is .Some(m) { a.mover = .Some(m.clone()); return zonu.Report {} }
             let .Some(projects) = a.moves_as(these) else { return zonu.Report { said: a.lang.only_projects() } }
             a.mover = .Some(Mover { ids: move these, projects, goals: a.goals("", projects) })
         }
@@ -141,6 +149,11 @@ priv fn App.do_project_act(mut a: zonu.App, move act: zonu.ProjectAct) -> zonu.R
             return a.move_to(0)
         }
         .MoveQuery { text } => if a.mover is .Some(m) {
+            if m.headings {
+                let ids = m.ids.clone()
+                a.mover = a.heading_mover(ids, text)
+                return zonu.Report {}
+            }
             let goals = a.goals(text, m.projects)
             a.mover = .Some(Mover { ids: m.ids.clone(), projects: m.projects, query: move text, goals: move goals })
         }
@@ -236,6 +249,7 @@ priv fn App.answer(mut a: zonu.App, cancel: bool) -> zonu.Report {
 priv fn App.apply_answer(mut a: zonu.App, move q: zonu.Question, cancel: bool) -> zonu.Report {
     match move q {
         .Finish { ids, cancel: canceled, open } => {
+            if a.returning is .Some(x) && ids == [x.id] { return a.finish_from_trash(x.id, open, cancel) }
             let n = [l.id for l in a.book.lists if l.is_project() && l.done_at.is_none() && ids.contains(l.id)].len()
             match try a.book.finish_projects(ids, finished(canceled, a.minute), finished(cancel, a.minute), open) {
                 .Ok(now) if now != open => { a.question = .Some(.Finish { ids: move ids, cancel: canceled, open: now }); zonu.Report {} }
@@ -257,14 +271,21 @@ priv fn App.apply_answer(mut a: zonu.App, move q: zonu.Question, cancel: bool) -
                 .Err(why) => a.refuse(why)
             }
         }
-        .ToInbox { ids, clears } => {
+        .ToInbox { ids, clears, beside } => {
             let now = a.book.undecides(ids)
             if now != 0 && now != clears {
-                a.question = .Some(.ToInbox { ids: move ids, clears: now })
+                a.question = .Some(.ToInbox { ids: move ids, clears: now, beside })
                 return zonu.Report {}
             }
-            a.back_to_inbox(ids)
-            a.move_todos_to(ids, .Inbox, a.lang.inbox())
+            if a.returning is .Some(x) && ids == [x.id] {
+                if a.waiting_in_trash(x.id).is_none() { return a.refuse(.Gone) }
+                return a.put_back(x.id, .Some(INBOX), true)
+            }
+            let report = a.move_todos_to(ids, .Inbox, a.lang.inbox())
+            if beside != 0 && report.offer is .Undo && a.book.todo_ix(beside) is .Some(i) && a.book.todos[i].list == INBOX {
+                let _ = a.book.move_all_before(ids, a.book.behind(beside, zonu.set_of(ids)))
+            }
+            move report
         }
     }
 }
@@ -275,6 +296,10 @@ priv fn App.move_to(mut a: zonu.App, at: u64) -> zonu.Report {
     let .Some(goal) = m.goals.get_cloned(at) else { return zonu.Report {} }
     // It went away while the list was open.
     if !a.book.takes(goal.to) { return a.refuse(.Gone) }
+    if m.headings {
+        let .Project { id } = goal.to else { return zonu.Report {} }
+        return a.heading_act(.Move { ids: m.ids.clone(), list: id })
+    }
     if m.projects {
         let .Area { id } = goal.to else { return zonu.Report {} }
         let n = a.book.move_projects(m.ids, id)

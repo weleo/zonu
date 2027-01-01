@@ -17,6 +17,8 @@ pub struct Clip {
     pub parts: Vec<zonu.Kept>
     /// What Move Here would move. Empty once it did.
     pub from: Vec<u64>
+    /// A Move Here may still be waiting for a date or an answer.
+    pub moving: bool = false
 }
 
 /// Remembers `parts`, which went to the clipboard as `text`.
@@ -24,13 +26,15 @@ pub fn App.keep_clip(mut a: zonu.App, text: str, parts: [zonu.Section]) {
     let at = a.book.sources(parts)
     let kept: Vec<zonu.Kept> = []
     let from: Vec<u64> = []
+    // Copy expands a selected project or heading for the text. Moving just those children would empty it.
+    let can_move = !a.picks_heading() && !parts.any({ p => p.to is .Some(.List { .. }) })
     for p in parts {
         let heading: Option<zonu.Heading> = if p.heading is .Some(id) && a.book.heading_ix(id) is .Some(i) { .Some(a.book.headings[i].clone()) } else { .None }
         let todos: Vec<zonu.Todo> = []
         for id in p.ids {
             let .Some(source) = at.lookup(id) else { continue }
             todos.push(a.book.at_source(source).to_owned())
-            if source is .Live { .. } { from.push(id) }
+            if can_move && source is .Live { .. } { from.push(id) }
         }
         kept.push(zonu.Kept { heading: move heading, todos: move todos })
     }
@@ -170,18 +174,33 @@ priv fn App.settle_in(mut a: zonu.App, i: u64) {
 /// Moves what was copied to the page on screen, behind what is picked there, if the clipboard still has it.
 pub fn App.move_here(mut a: zonu.App, text: str) -> Vec<zonu.Rest> {
     let from: Vec<u64> = match a.clip {
-        .Some(c) if c.text == text => [id for id in c.from if a.book.todo_ix(id).is_some()]
+        .Some(c) if c.text == text => {
+            let live = zonu.set_of([t.id for t in a.book.todos])
+            [id for id in c.from if live.contains(id)]
+        }
         _ => []
     }
     let taken = !from.is_empty() && a.query.is_empty() && a.takes_moved(from)
     if !taken { return [.Say { text: a.lang.none_to_move(), offer: .None }] }
+    if std.mem.take(mut a.clip) is .Some(c) { a.clip = .Some(zonu.Clip { moving: true, ..move c }) }
+    let heading = a.heading_target()
+    if heading != 0 && a.book.heading_ix(heading) is .Some(i) && a.place == (.List { id: a.book.headings[i].list }) {
+        let name = a.book.headings[i].title.clone()
+        return [.Report { report: a.move_todos_to(from, .Heading { id: heading }, name) }]
+    }
     let beside: u64 = if a.beside() is .Some(i) { a.book.todos[i].id } else { 0 }
     if from.contains(beside) { beside = 0 }
-    let out = if beside != 0 { a.move_beside(from, beside) } else { a.land_todos(from, a.place) }
-    if a.question.is_some() || a.popup is .DateAsk { return move out }
-    let clip = std.mem.replace(mut a.clip, .None)
-    if move clip is .Some(c) { a.clip = .Some(zonu.Clip { from: [], ..move c }) }
-    move out
+    if beside != 0 { a.move_beside(from, beside) } else { a.land_todos(from, a.place) }
+}
+
+/// A canceled question leaves the originals available. A successful move leaves only the snapshot for Paste.
+fn App.finish_move_here(mut a: zonu.App) {
+    if !(a.clip is .Some(c) && c.moving) || a.popup is .Ask | .Dates { .. } | .DateAsk { return }
+    if std.mem.take(mut a.clip) is .Some(c) {
+        if a.dirty { c.from = [] }
+        c.moving = false
+        a.clip = .Some(move c)
+    }
 }
 
 /// The Logbook and the Trash are for commands that say so.
@@ -199,7 +218,10 @@ priv fn App.takes_moved(a: zonu.App, ids: [u64]) -> bool {
 priv fn App.move_beside(mut a: zonu.App, ids: [u64], beside: u64) -> Vec<zonu.Rest> {
     let .Some(i) = a.book.todo_ix(beside) else { return [] }
     let (list, under) = (a.book.todos[i].list, a.book.todos[i].heading)
-    if list == INBOX && a.book.undecides(ids) > 0 { return a.land_todos(ids.to_vec(), a.place) }
+    if list == INBOX {
+        let clears = a.book.undecides(ids)
+        if clears > 0 { a.question = .Some(.ToInbox { ids: ids.to_vec(), clears, beside }); return [] }
+    }
     let _ = a.book.move_all_to_list(ids, list, a.lang)
     let before = a.book.behind(beside, zonu.set_of(ids))
     a.book.stand_under(ids, under, before)

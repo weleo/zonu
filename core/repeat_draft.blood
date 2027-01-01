@@ -43,6 +43,8 @@ pub struct RepeatDraft {
     pub hop: Option<i64> = .None
     /// What is unfolded.
     pub part: zonu.RepeatPart = .None
+    /// The month of a yearly rule whose days the dialog shows. 0 is the first one.
+    pub month: u8 = 0
     /// A template as it was when the dialog opened.
     pub was: Option<(zonu.Cadence, zonu.repeat.Series)> = .None
     /// An after-completion rule must wait even if the interval is changed.
@@ -132,10 +134,13 @@ pub enum RepeatEdit {
     Every { every: zonu.Every }
     N { n: u64 }
     From { from: zonu.From }
-    // These add what they name to the rule, or take it away. The last of a kind stays.
+    // These add what they name to the rule, or take it away. The last of a kind stays. In a yearly rule the days are those
+    // of the month that shows.
     Weekday { day: u8 }
     /// 1 to 31, or 0 for the last day.
     Date { day: u8 }
+    /// Shows the days of this month. One that isn't in the rule is added with the days of the one before, and the one that
+    /// shows already is taken out.
     Month { month: u8 }
     /// The first to fifth, or 0 for the last.
     Nth { nth: u8 }
@@ -151,7 +156,7 @@ pub enum RepeatEdit {
 }
 
 /// The days of a rule taken apart: every one of `months` with every one of `days`, or with every one of `nths` and
-/// `weekdays`. That is what the dialog can say.
+/// `weekdays`. That is what the dialog can say of one month.
 @derive(Eq)
 pub struct Named {
     pub months: Vec<u8> = []
@@ -162,15 +167,40 @@ pub struct Named {
 
 priv fn take(mut all: Vec<u8>, x: u8) { if !all.contains(x) { all.push(x) } }
 
-pub fn Cadence.named(c: zonu.Cadence) -> zonu.Named {
+priv fn taken_apart(on: [zonu.On]) -> zonu.Named {
     let out = zonu.Named {}
-    for x in c.on {
+    for x in on {
         match x {
             .Weekday { day } => take(mut out.weekdays, day)
             .Day { day, month } => { take(mut out.days, day); take(mut out.months, month) }
             .Nth { nth, weekday, month } => { take(mut out.nths, nth); take(mut out.weekdays, weekday); take(mut out.months, month) }
         }
     }
+    out
+}
+
+priv fn month_of(x: zonu.On) -> u8 { match x { .Day { month, .. } | .Nth { month, .. } => month, .Weekday { .. } => 0 } }
+
+/// The same day in another month.
+priv fn in_month(x: zonu.On, month: u8) -> zonu.On {
+    match x {
+        .Day { day, .. } => .Day { day, month }
+        .Nth { nth, weekday, .. } => .Nth { nth, weekday, month }
+        .Weekday { .. } => x
+    }
+}
+
+/// The month whose days the dialog shows, or 0 in a rule that doesn't go by months.
+pub fn RepeatDraft.shown(d: zonu.RepeatDraft) -> u8 {
+    if d.now.on.any({ x => month_of(x) == d.month }) || d.now.on.is_empty() { return d.month }
+    month_of(d.now.on[0])
+}
+
+/// What is lit in the dialog: all months of the rule, and the days in the one that shows.
+pub fn RepeatDraft.named(d: zonu.RepeatDraft) -> zonu.Named {
+    let at = d.shown()
+    let out = taken_apart([x for x in d.now.on if month_of(x) == at])
+    out.months = taken_apart(d.now.on).months
     out
 }
 
@@ -201,6 +231,7 @@ pub fn RepeatDraft.edit(mut d: zonu.RepeatDraft, act: zonu.RepeatEdit, today: i6
             if every == d.now.every { return }
             d.now.every = every
             d.now.on = if d.now.from is .Completion { [] } else { named_for(every, d.now.day) }
+            d.month = 0
             d.hop = .None
         }
         .N { n } => {
@@ -218,7 +249,7 @@ pub fn RepeatDraft.edit(mut d: zonu.RepeatDraft, act: zonu.RepeatEdit, today: i6
         }
         .Weekday { day } => d.rename({ n => toggle(mut n.weekdays, day) }, today)
         .Date { day } => d.rename({ n => toggle(mut n.days, day) }, today)
-        .Month { month } => d.rename({ n => toggle(mut n.months, month) }, today)
+        .Month { month } => d.turn_to(month, today)
         .Nth { nth } => d.rename({ n => toggle(mut n.nths, nth) }, today)
         .Weekdays { on } => {
             let c = zonu.dates.civil(d.now.day)
@@ -265,10 +296,32 @@ priv fn RepeatDraft.plain(d: zonu.RepeatDraft) -> zonu.Repeat { zonu.Repeat { ev
 /// After the rule names other days, it begins with the first of them from today on.
 @inline
 priv fn RepeatDraft.rename(mut d: zonu.RepeatDraft, how: (mut zonu.Named) -> (), today: i64) {
-    let n = d.now.named()
+    let at = d.shown()
+    let n = taken_apart([x for x in d.now.on if month_of(x) == at])
     how(mut n)
     let on = n.rule(d.now.every)
-    if on.is_empty() || d.now.from is .Completion || d.now.every is .Day { return }
+    if on.is_empty() { return }
+    d.say_days(at, move on, today)
+}
+
+priv fn RepeatDraft.turn_to(mut d: zonu.RepeatDraft, month: u8, today: i64) {
+    if !(d.now.every is .Year) || month == 0 || month > 12 { return }
+    let at = d.shown()
+    d.month = month
+    if month == at {
+        // The last month stays.
+        if taken_apart(d.now.on).months.len() > 1 { d.say_days(month, [], today) }
+    } else if !d.now.on.any({ x => month_of(x) == month }) {
+        d.say_days(month, [in_month(x, month) for x in d.now.on if month_of(x) == at], today)
+    }
+}
+
+/// Gives `month` these days, in the order of the calendar.
+priv fn RepeatDraft.say_days(mut d: zonu.RepeatDraft, month: u8, move days: Vec<zonu.On>, today: i64) {
+    if d.now.from is .Completion || d.now.every is .Day { return }
+    let on = [x for x in d.now.on if month_of(x) < month]
+    on.append_copy(days)
+    for x in d.now.on { if month_of(x) > month { on.push(x) } }
     d.now.on = move on
     d.hop = .None
     // Setting a rule back to what it was also brings back the day.
@@ -322,7 +375,7 @@ pub fn Book.master_name(b: zonu.Book, id: u64) -> Option<str> {
     }
 }
 
-priv fn Book.name_master(mut b: zonu.Book, id: u64, title: str) {
+fn Book.name_master(mut b: zonu.Book, id: u64, title: str) {
     let words = zonu.share.one_line(title)
     if words.is_empty() || b.master_name(id) is .Some(was) && words == zonu.share.one_line(was) { return }
     match b.master(id) {
