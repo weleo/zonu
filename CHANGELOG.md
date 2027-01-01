@@ -73,6 +73,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Give a tag a letter or digit in Window → Tags: right-click it and choose Set key…. ⌃ with that key gives the tag to
   what you selected or takes it away, and ⌃⌥ with it shows only what has the tag.
 - AppleScript renames tags as the Tags window does, also where Trash or a repeating to-do has them.
+- AppleScript can delete a tag that is in use, with the tags under it. ⌘Z brings them back everywhere.
 - After an update Zonu tells you once and links to what is new. Help → What’s New opens it any time.
 - Type “settings” in Quick Search and press Return to open Settings.
 

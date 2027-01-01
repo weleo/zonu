@@ -60,8 +60,7 @@ test "script stored tags retain identity, reject cycles and find inherited and n
     let .Some(gone) = trash(b, "project", project, 1) else { assert false; return }
     assert gone.book is .Some(saved) && change_tag(saved, "Kitchen", "Cooking", now) is .Some(x) && x.book is .Some(there) && there.trash.lists[0].it.todos[0].title == "Clean"
     let drop = r#"{"verb":"delete","path":[{"kind":"tag","form":"name","key":"Kitchen"}]}"#
-    assert ask(zonu.App { book: archived.clone() }, drop).is_none()
-    assert ask(zonu.App { book: b.clone() }, drop).is_none()
+    assert ask(zonu.App { book: archived.clone() }, drop) is .Some(x) && x.applied.result.ids == [3u64, id] && x.applied.result.count == 2
     let .Some(rename) = change_tag(b, "Kitchen", "Cooking", now) else { assert false; return }
     let .Some(after) = rename.book else { assert false; return }
     assert after.tags[1].id == 3 && after.tags[1].name == "Cooking" && after.tags[1].parent == .Some(2)
@@ -70,8 +69,9 @@ test "script stored tags retain identity, reject cycles and find inherited and n
     let .Some(clean) = removal.book else { assert false; return }
     assert clean.todos[0].title == "Clean" && clean.todos[0].tags.is_empty() && clean.tags == after.tags
     let app = zonu.App { book: clean.clone() }
-    assert ask(app, r#"{"verb":"delete","path":[{"kind":"tag","form":"name","key":"Home"}]}"#).is_none()
     app.draft_tags = [3]
+    // A tag above it would take it along.
+    assert ask(app, r#"{"verb":"delete","path":[{"kind":"tag","form":"name","key":"Home"}]}"#).is_none()
     let drop_cooking = r#"{"verb":"delete","path":[{"kind":"tag","form":"name","key":"Cooking"}]}"#
     assert ask(app, drop_cooking).is_none()
     app.draft_tags = []
@@ -189,4 +189,59 @@ test "a script that renames a tag names what it changed in the Trash as well" {
     b.trash.todos.push(zonu.TrashedTodo { at: 0, todo: zonu.Todo { id: 70, list: 1, title: "Call #Garden" } })
     let .Some(done) = change_tag(b, "Garden", "Plants", zonu.dates.Now { minute: 10 }) else { assert false; return }
     assert done.result.count == 2 && done.result.ids == [id, 70]
+}
+
+test "a script deletes a tag in use with those under it, loses nothing else, and Undo brings all of it back" {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let home = b.make_tag("Home")?
+    let kitchen = b.make_tag("Kitchen", home)?
+    let work = b.make_tag("Work")?
+    b.tags[1].key = "k"
+    b.tags[1].more = .Some(zonu.keep.More { text: ",\"n\":7" })
+    let area = b.add_folder("House")
+    b.folders[0].tags = [work, home]
+    let project = b.add_list("Paint")
+    b.lists[b.list_ix(project) ?? 0].tags = [kitchen]
+    let lost = b.add_list("Old")
+    b.lists[b.list_ix(lost) ?? 0].tags = [home]
+    let _ = b.add(zonu.Todo { id: 0, list: lost, title: "Sand #home" })
+    let open = b.add(zonu.Todo { id: 0, list: 1, title: "Clean #kitchen now", note: "#Kitchen", tags: [home, work] })
+    let other = b.add(zonu.Todo { id: 0, list: 1, title: "Call #Work", tags: [work] })
+    let gone = b.add(zonu.Todo { id: 0, list: 1, title: "Mop", tags: [kitchen] })
+    b.templates.todos.push(zonu.TodoTemplate { todo: zonu.Todo { id: b.fresh_id(), list: 1, title: "Dust", tags: [home] } })
+    let a = zonu.random.app(b)
+    zonu.app_tests.tell(mut a, .Delete { id: gone })
+    zonu.app_tests.tell(mut a, .ListDelete { id: lost })
+    a.end_history()
+    a.show(open)
+    a.filter.ids = [kitchen]
+    a.query = "#home"
+    a.query_tag = home
+    let before = a.book.clone()
+    let drop = r#"{"verb":"delete","path":[{"kind":"tag","form":"name","key":"home"}]}"#
+    let .Some(done) = ask(a, drop) else { assert false; return }
+    // Two tags, an area, two projects and four to-dos, and the template.
+    assert done.applied.result.count == before.tag_uses(home).0 + before.tag_uses(home).1 && done.applied.result.count == 9
+    let .Some(next) = done.applied.book else { assert false; return }
+    zonu.link.install(mut a, next.clone(), done.applied.result.ids, .Script)
+    assert [t.id for t in a.book.tags] == [work] && a.book.folders[0].tags == [work] && a.book.folders[0].id == area
+    assert a.book.todos.len() == before.todos.len() && a.book.trash.todos.len() == 1 && a.book.trash.lists[0].it.todos[0].title == "Sand"
+    assert a.book.trash.todos[0].todo.tags.is_empty() && a.book.trash.lists[0].it.list.tags.is_empty() && a.book.templates.todos[0].todo.tags.is_empty()
+    let t = a.book.todos[a.book.todo_ix(open) ?? 9]
+    assert t.title == "Clean now" && t.note == "#Kitchen" && t.tags == [work] && a.title.field.value == "Clean now"
+    assert a.book.todos[a.book.todo_ix(other) ?? 9] == before.todos[before.todo_ix(other) ?? 9]
+    // No page looks for it any more.
+    assert a.filter.is_off() && a.query.is_empty() && a.query_tag == 0
+    zonu.app_tests.tell(mut a, .Past { act: .Back })
+    assert std.json.encode(a.book) == std.json.encode(before)
+    zonu.app_tests.tell(mut a, .Past { act: .On })
+    assert a.book.same(next)
+    zonu.app_tests.tell(mut a, .Past { act: .Back })
+    // A title that is nothing without the word, and a draft in Quick Add.
+    a.entry.labels = [zonu.EntryTag { id: kitchen, name: "Kitchen" }]
+    assert ask(a, drop).is_none()
+    a.entry.labels = []
+    a.book.add(zonu.Todo { id: 0, list: 1, title: "#Kitchen" })
+    assert ask(a, drop).is_none()
 }
