@@ -59,6 +59,10 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - The Edit menu lets you switch smart quotes, dashes and text replacements on or off, change case and read text aloud.
 - On Macs with Apple Intelligence and macOS 15.2 or later, select text in a to-do note and Control-click to use Writing Tools.
 - AppleScript shows when a to-do or project was last edited. Set a to-do’s name, notes, project or area to `""` to clear it.
+- Right-click a repeating to-do and choose Note and Checklist or Tags to change what its next copies come with. Copies that
+  are already there keep what they have.
+- Upcoming shows each repeating to-do and project once, on the day of its next copy.
+- In a yearly repeat every month can have its own days, such as 4 March, 9 May and the last day of December.
 
 ### Fixed
 
