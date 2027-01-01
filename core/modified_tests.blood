@@ -1,0 +1,137 @@
+namespace zonu.app_tests
+
+test "script dates follow a project rename and edits to the open to-do" {
+    let a = fresh()
+    tell(mut a, .NewList)
+    a.naming.set("Kitchen")
+    tell(mut a, .Project { act: .Name { go: false } })
+    let project = a.book.lists[1].id
+    a.minute += 1
+    tell(mut a, .Project { act: .Rename { id: project, page: false } })
+    a.naming.set("Hall")
+    tell(mut a, .Project { act: .Name { go: false } })
+    assert zonu.command.perform(mut a, r#"{"verb":"get","path":[{"kind":"project","form":"first"}],"property":"created"}"#) == "$NOW"
+    assert zonu.command.perform(mut a, r#"{"verb":"get","path":[{"kind":"project","form":"first"}],"property":"changed"}"#) == "${a.minute}"
+    let id = type_in(mut a, "Paint")
+    tell(mut a, .Open { id })
+    let date = r#"{"verb":"get","path":[{"kind":"todo","form":"first"}],"property":"changed"}"#
+    let prior = a.book.clone()
+    a.minute += 1
+    tell(mut a, .Title { act: .Change { change: zonu.title.Change { op: .Type, anchor: 5, caret: 5, text: " door" } } })
+    assert zonu.command.perform(mut a, date) == "${a.minute}"
+    a.minute += 1
+    zonu.undo_tests.letter(mut a, "s")
+    assert zonu.command.perform(mut a, date) == "${a.minute}"
+    tell(mut a, .Past { act: .Back })
+    assert a.book.same(prior) && a.can_undo()
+    tell(mut a, .Past { act: .On })
+    assert a.book.todos[0].title == "Paint doors" && a.book.todos[0].changed == .Some(a.minute)
+    a.minute += 1
+    tell(mut a, .Note { act: .Type { text: "Red" } })
+    assert zonu.command.perform(mut a, date) == "${a.minute}"
+    a.minute += 1
+    tell(mut a, .StepDraft { text: "Tape" })
+    tell(mut a, .StepAdd)
+    assert zonu.command.perform(mut a, date) == "${a.minute}"
+    let saved = a.book.clone()
+    a.minute += 1
+    tell(mut a, .Note { act: .Focus { on: true } })
+    tell(mut a, .StepText { id: a.book.todos[0].steps[0].id, text: "Tape" })
+    assert a.book == saved
+}
+
+test "the undo gate dates only the edited rows and undo restores the previous stamps" {
+    let a = fresh()
+    a.book.prefs.add_on_top = false
+    let first = type_in(mut a, "A")
+    let other = type_in(mut a, "B")
+    let original = a.book.clone()
+    a.minute += 17
+    tell(mut a, .Star { id: first })
+    assert a.book.todos[0].changed == .Some(a.minute) && a.book.todos[1] == original.todos[1]
+    let starred = a.book.clone()
+    a.minute += 4
+    tell(mut a, .Past { act: .Back })
+    assert a.book.same(original)
+    tell(mut a, .Past { act: .On })
+    assert a.book.same(starred)
+    tell(mut a, .Open { id: other })
+    tell(mut a, .Note { act: .Type { text: "Note" } })
+    assert a.book.todos[1].changed == .Some(a.minute) && a.book.todos[0] == starred.todos[0]
+    a.minute += 3
+    tell(mut a, .Past { act: .Back })
+    assert a.book.same(starred)
+    tell(mut a, .Past { act: .On })
+    assert a.book.todos[1].changed == .Some(a.minute - 3)
+}
+
+test "what the clock does by itself is no edit, and no edit of something else takes it for one" {
+    let a = fresh()
+    a.book.prefs.add_on_top = false
+    a.book.prefs.star_on_top = false
+    a.book.prefs.log = .Daily
+    let done = type_in(mut a, "Done")
+    let rings = a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Rings", created: NOW, remind: .Some(NOW + 2000), repeat: .Some(zonu.Repeat { every: .Day }), due: .Some(TODAY + 1) })
+    a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Comes", created: NOW, when: .Some(.Day { day: TODAY + 1 }) })
+    let other = type_in(mut a, "Other")
+    a.arrivals()
+    a.minute += 1
+    tell(mut a, .Done { id: done })
+    let dates = [t.changed for t in a.book.todos]
+    assert dates == [.Some(NOW + 1), .None, .None, .None] && a.book.todos[0].pending.is_some()
+    a.today += 1
+    a.minute = NOW + 2000
+    tell(mut a, .Tick)
+    assert a.book.todos[0].pending.is_none() && a.book.todos[1].reminded && a.book.todos[2].fresh.is_some()
+    assert [t.changed for t in a.book.todos] == dates
+    tell(mut a, .Star { id: other })
+    dates[3] = .Some(a.minute)
+    assert [t.changed for t in a.book.todos] == dates
+    a.minute += 1
+    tell(mut a, .Notice { id: rings, at: NOW + 2000, act: .Later { minutes: 15 } })
+    assert a.can_undo() && [t.changed for t in a.book.todos] == dates
+    // To the Trash and back is no edit either, and neither is its place in the list.
+    tell(mut a, .Delete { id: other })
+    tell(mut a, .Past { act: .Back })
+    assert [t.changed for t in a.book.todos] == dates
+}
+
+test "an imported project keeps the dates of its file, also that nobody knows when it was made" {
+    let file = zonu.Book.new()
+    file.add_list("Old")
+    file.lists[file.list_ix(file.add_list("Older")) ?? 0].changed = .Some(NOW - 9)
+    let a = fresh()
+    tell(mut a, .Exchange { act: .Take { found: [zonu.import.Found { kind: .Zonu, book: move file }] } })
+    assert a.can_undo() && [l.created for l in a.book.lists] == [.None, .None, .None] && [l.changed for l in a.book.lists] == [.None, .None, .Some(NOW - 9)]
+    let old = a.book.lists[1].id
+    tell(mut a, .ListDelete { id: old })
+    tell(mut a, .Log { act: .PutBack { id: old } })
+    assert a.book.list_ix(old) is .Some(i) && a.book.lists[i].created.is_none() && a.book.lists[i].changed.is_none()
+}
+
+/// Called by the existing sweep of every editing message. Ignore shifts in
+/// position, and compare the contents without using the date as evidence.
+fn check_dates(before: zonu.Book, after: zonu.Book, minute: i64) {
+    for t in after.todos {
+        let .Some(i) = before.todo_ix(t.id) else { continue }
+        let old = before.todos[i]
+        let value = t.clone()
+        value.changed = old.changed
+        value.pending = old.pending
+        // That it rang is the clock's, and a snooze of a repeat or a start day is kept beside the book.
+        if value.remind == old.remind { value.reminded = old.reminded }
+        // Zonu's own links within a series have a test in core/successors_tests.blood.
+        if zonu.undo.only_links(old, value) { continue }
+        assert t.changed == (if old == value { old.changed } else { .Some(minute) })
+    }
+    for l in after.lists {
+        if !l.is_project() { continue }
+        let .Some(i) = before.list_ix(l.id) else { continue }
+        let old = before.lists[i]
+        let value = l.clone()
+        value.changed = old.changed
+        value.pending = old.pending
+        if zonu.undo.only_links_of(old, value) { continue }
+        assert l.changed == (if old == value { old.changed } else { .Some(minute) })
+    }
+}

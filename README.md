@@ -34,6 +34,9 @@ own, so it can be installed beside Zonu. The first nightly isn't out yet. Versio
 Use **Edit → Copy Link** to open a to-do or list from somewhere else. [Zonu links](docs/url-scheme.md) also let
 other apps search, add and update to-dos with your permission.
 
+In an open to-do, press **⌘;** to find the next misspelling or **⌘:** to open the Mac’s spelling panel.
+Control-click an underlined word for suggestions. The Edit menu also has language, substitutions, case and speech controls.
+
 [Assistants](docs/assistant.md) such as Claude, ChatGPT and Cursor can read and change to-dos on the same Mac once you switch that on in
 Settings → Automation. The same tool works in a terminal.
 
@@ -67,6 +70,8 @@ and Apple's Command Line Tools.
 ## Privacy
 
 - **Your to-dos stay on your Mac**, in `~/Library/Application Support/Zonu/zonu.json`. No account, no sync, no statistics.
+- Zonu uses the Mac’s spelling checker. If you choose [Writing Tools](docs/writing-tools.md) in a note, Zonu gives
+  Apple Intelligence the selected words. Apple may process the request with Private Cloud Compute.
 - **Version 0.2.0 and builds without Developer ID make no update requests.** If Settings → General has **Update automatically**,
   Zonu checks zo.nu about once a day and installs verified updates when you quit. Turn that off to check only when you ask.
   The server sees the IP address, time, channel and requested file. Zonu sends no to-dos, account or device identifier.

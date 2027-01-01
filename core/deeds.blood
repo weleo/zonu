@@ -176,8 +176,15 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
             .Delete { .. } => .Do { what: .Delete }
             .PutBack { .. } => .Do { what: .PutBack }
         }
+        .Master { act } => match act {
+            // Opening the sheet closes an open to-do.
+            .Open { .. } => .Leave
+            .Add | .Step { .. } | .Next { .. } | .Drop { .. } | .Walk { .. } => .Look
+            .Save => .Do { what: .Repeat }
+        }
         .PasteText { .. } => .Do { what: .Paste }
 
+        .Spell { .. } => .Look
         .Title { act } => match act {
             .Change { change } => match change.op {
                 .Select | .Read => .Look
@@ -190,8 +197,10 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
             .Composing { .. } => .Type { what: .Title, id: a.open }
             .Press { .. } | .Drag { .. } | .Release | .Cancel | .Place { .. } | .Finish => .Look
         }
+        // The sheet of a template keeps its note to itself until it is saved.
+        .Note { .. } if a.popup is .Master => .Look
         .Note { act } => match act {
-            .Type { .. } | .Break | .Mark { .. } | .Compose { .. } | .Erase { .. } | .Cut | .Put { .. } => .Type { what: .Note, id: a.note_owner() }
+            .Replace { .. } | .Type { .. } | .Break | .Mark { .. } | .Compose { .. } | .Erase { .. } | .Cut | .Put { .. } => .Type { what: .Note, id: a.note_owner() }
             // A note that has nothing of its own to take back passes these on.
             .Undo | .Redo => if a.note.passes_undo() { .Past } else { .Type { what: .Note, id: a.note_owner() } }
             .Check { .. } => .Do { what: .Note }
@@ -223,7 +232,7 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
         // The first letter in the row for a new step makes one and takes the caret there. That is no end of typing.
         .StepFocus { id, on, .. } => if on || a.checklist.editing != .Some(id) { .Look } else { .Leave }
         // An unsent comment is enough to keep a new to-do, and erasing it can take that away again.
-        .CommentDraft { text } => if a.new_todo() != 0 { .Type { what: .Add, id: a.open } } else if a.card.fresh.is_some() && text.trim().is_empty() { .Do { what: .Delete } } else { .Look }
+        .CommentDraft { text, .. } => if a.new_todo() != 0 { .Type { what: .Add, id: a.open } } else if a.card.fresh.is_some() && text.trim().is_empty() { .Do { what: .Delete } } else { .Look }
         .CommentAdd => if a.new_todo() != 0 { .Type { what: .Add, id: a.open } } else { .Do { what: .AddComment } }
         // The word belongs to the step that will have it, so that begins here.
         .Compose { half, .. } => match half {
@@ -320,7 +329,7 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
             .Finish { cancel, .. } => .Do { what: if cancel { .CancelProject } else { .FinishProject } }
             .Reopen { .. } => .Do { what: .ReopenProject }
             .Yes { .. } => a.answer_step()
-            .MoveTo { .. } => .Do { what: if a.mover is .Some(m) && m.projects { .MoveProject } else { .Move } }
+            .MoveTo { .. } => .Do { what: if a.mover is .Some(m) && m.headings { .MoveHeading } else if a.mover is .Some(m) && m.projects { .MoveProject } else { .Move } }
             // Into the Inbox it may ask first, and `.Yes` does it.
             .Put { ids, .. } => .Do { what: if a.moves_as(ids) == .Some(true) { .MoveProject } else { .Move } }
             // While the picker for its tags is open the name waits.
@@ -357,9 +366,10 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
         .Past { .. } => .Past
 
         // Whether the sidebar shows is a setting. Going back closes the open to-do, and what was typed there stays a step.
+        // Over a to-do a swipe only picks it or opens When.
         .Frame { act } => match act {
             .Edge { .. } => .Own
-            .Swipe { from, right } => if from is .Edge && right && !a.side_gone() { .Look } else { .Own }
+            .Swipe { from, right } => if from is .Row { .. } || from is .Edge && right && !a.side_gone() { .Look } else { .Own }
             .Toolbar { .. } | .Preserve | .EdgeBack | .EdgeReset | .Sideways { .. } => .Look
         }
 
@@ -450,6 +460,7 @@ priv fn App.deed_now(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
 
 /// What `App.update` has to know after a message that it knew before.
 struct Turn {
+    rows: Option<zonu.undo.Selection> = .None
     deed: zonu.Deed
     here: zonu.undo.Here
     /// The toast that was up.
@@ -469,8 +480,9 @@ fn App.begin_turn(mut a: zonu.App, msg: zonu.Msg) -> Option<zonu.Turn> {
     let deed = a.deed_now(msg)
     a.begin_deed(deed)
     a.in_turn = true
+    let rows: Option<zonu.undo.Selection> = if deed is .Do { what: .MoveHeading } { .Some(a.selection()) } else { .None }
     // The first comment makes a new to-do. The next one is a step of its own.
-    .Some(zonu.Turn { deed, ends: deed is .Leave || msg is .CommentAdd, here: a.here(), seq: a.seq, unsaved: std.mem.replace(mut a.dirty, false), draft: if a.card.fresh is .Some(f) && !f.kept { f.was.id } else { 0 } })
+    .Some(zonu.Turn { deed, rows: move rows, ends: deed is .Leave || msg is .CommentAdd, here: a.here(), seq: a.seq, unsaved: std.mem.replace(mut a.dirty, false), draft: if a.card.fresh is .Some(f) && !f.kept { f.was.id } else { 0 } })
 }
 
 priv fn App.begin_deed(mut a: zonu.App, deed: zonu.Deed) {
@@ -496,13 +508,19 @@ fn App.end_turn(mut a: zonu.App, move t: zonu.Turn) {
         if !(t.deed is .Type { .. }) { a.trim_snoozes() }
         let made = t.draft != 0 && a.book.todo_ix(t.draft).is_some()
         news = match t.deed {
-            .Do { what } => a.past.see(a.book, a.put_off, if made { .Add } else { what }, t.here)
+            // Logging only clears waiting marks. The clock can retire that whole undo step.
+            .Do { what } => if what is .Log { a.past.see(a.book, a.put_off, what, t.here) } else {
+                let rows: Option<zonu.undo.Selections> = if t.rows is .Some(before) && !made && (before.picked != a.picked || before.cursor != a.cursor || before.anchor != a.anchor) {
+                    .Some(zonu.undo.Selections { before: before.clone(), after: a.selection() })
+                } else { .None }
+                a.past.see_edit(mut a.book, a.put_off, if made { .Add } else { what }, t.here, a.minute, move rows)
+            }
             .Type { .. } => {
                 a.past.only_words(a.book)
-                a.past.type_on(mut a.book, a.put_off)
+                a.past.type_on(mut a.book, a.put_off, a.minute)
             }
             // Words that were still being composed become part of the note when it closes. Anything else ends the run.
-            .Look | .Leave => a.past.type_on(mut a.book, a.put_off) || a.past.finish(a.book, a.put_off) || a.past.see(a.book, a.put_off, if made { .Add } else { .Other }, t.here)
+            .Look | .Leave => a.past.type_on(mut a.book, a.put_off, a.minute) || a.past.finish(a.book, a.put_off) || a.past.see_edit(mut a.book, a.put_off, if made { .Add } else { .Other }, t.here, a.minute)
             .Own => {
                 a.past.own(a.book)
                 a.keep_repeats()
@@ -601,7 +619,7 @@ pub fn App.take_over(mut a: zonu.App, move next: zonu.Book, what: zonu.What) {
 // ---- Undo and redo ----
 
 /// Not in the middle of something else, a word that is being composed among it.
-priv fn App.is_still(a: zonu.App) -> bool {
+fn App.is_still(a: zonu.App) -> bool {
     (a.popup is .None || a.popup is .Travel && !a.travel.typed) && a.question.is_none() && a.mover.is_none() && a.name_at.is_none() && a.heading_ask.is_none() && a.heading_draft.is_none() && a.drag.is_none() && a.carry.is_none() && a.step_drag.is_none() && a.title.marked.is_empty() && a.note.mark.is_empty() && a.half.is_none()
 }
 
@@ -616,10 +634,12 @@ pub fn App.comment_passes_undo(a: zonu.App) -> bool { !a.comment_typed }
 /// What the menu calls taking back the last step, or with `on` bringing it back again.
 pub fn App.past_title(a: zonu.App, on: bool) -> str { a.lang.past(on, if a.is_still() { a.past.next(on) } else { .None }) }
 
-pub fn App.walk_past(mut a: zonu.App, act: zonu.PastAct) {
+/// Returns the rows that were picked at that end of the step, if this is still their page. `App.step_past` (view/undo.blood)
+/// picks them again and moves the keyboard there.
+fn App.walk_past(mut a: zonu.App, act: zonu.PastAct) -> Option<zonu.undo.Selection> {
     // A note can pass Undo and Redo straight here. Rereading it resets its count of caret moves.
     a.paste_session += 1
-    if act is .Toast && !(a.toast is .Some(t) && t.undo) || !a.is_still() { return }
+    if act is .Toast && !(a.toast is .Some(t) && t.undo) || !a.is_still() { return .None }
     let shown = a.words_of(a.open)
     let noted = a.large_note()
     let there = a.book.todo_ix(a.open).is_some()
@@ -630,7 +650,7 @@ pub fn App.walk_past(mut a: zonu.App, act: zonu.PastAct) {
     a.drop_offer(a.seq)
     let .Some(trace) = done else {
         if move prior is .Some(b) { a.book = move b }
-        return
+        return .None
     }
     a.bring_again(prior)
     if a.popup is .Travel { a.popup = .None }
@@ -651,6 +671,7 @@ pub fn App.walk_past(mut a: zonu.App, act: zonu.PastAct) {
     // What was typed before is no reason any more to make tags of the words in it.
     if a.book.todo_ix(a.open) is .Some(i) { a.title.was = a.book.todos[i].title.clone() }
     a.keep_fresh()
+    if a.here() == trace.here && a.query.is_empty() { trace.rows.clone() } else { .None }
 }
 
 priv fn App.is_place(a: zonu.App, p: zonu.Place) -> bool {
