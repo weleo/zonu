@@ -14,6 +14,11 @@ Zonu was called Ding until 0.1.0. What that version had is in
 ### Added
 
 - Plan to-dos in Today, Upcoming, Anytime or Someday, and use ⌘1 to ⌘6 to jump from Inbox through Logbook.
+- Upcoming shows each of the next seven days, then weeks, then months. Someday to-dos have a dashed box, and those of
+  your projects stand together at the end of Someday, where you can fold them away.
+- What you planned for later folds up at the end of a list. Click “Show later items” or press ⇧⌘E to see it.
+- See only the next steps of each project in Anytime: View → Next Action Steps.
+- Today can be one list in an order of your own, or grouped by project and area. Choose in Settings → General.
 - ⌘D duplicates the selected to-dos right below the originals. A copy starts open, without the repeat.
 - ⌘L shows the selected to-do in its project or area.
 - Just start typing to go somewhere: Quick Search opens over the page and finds lists, areas, headings, tags and to-dos by
@@ -34,7 +39,9 @@ Zonu was called Ding until 0.1.0. What that version had is in
   saves. It suggests your tags, can be dragged by its upper edge, and starts in the Inbox or in Today, as you set it in
   Settings → General.
 - In Quick Add, ⌘S and ⇧⌘D open a calendar for the start or the deadline, or you type “fri 5pm”, which also sets a
-  reminder. Type to find a list, too. The panel grows smoothly unless your Mac is set to reduce motion.
+  reminder. The panel grows smoothly unless your Mac is set to reduce motion.
+- ⇧⌘M in Quick Add says where the to-do goes: type to find a project, an area or a heading, or to make a new project, which
+  is saved together with the to-do.
 - ⇧⌘T in Quick Add finds, makes and removes tags for the new to-do. Quick Add also has the text size you chose in
   Settings → Appearance.
 - Press ⌃⌥Space in another app to open Quick Add with a link to the web page, email or file you are looking at. macOS asks
@@ -53,6 +60,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
   right-click in the note. Change the keys in Settings → Shortcuts.
 - In a list, Return starts the next item and ends the list on an empty one. Click the box of a task in a note to tick it.
 - Notes and comments also recognise email, phone, Things and Obsidian links. A file is only shown in the Finder.
+- Undo with ⌘Z and redo with ⇧⌘Z thousands of steps back, for everything you do to to-dos and lists, until you quit Zonu.
+  That includes imports and what scripts and Zonu links change. The Edit menu says what comes next.
 
 - File → Import… brings in to-dos from Zonu exports, JSON written for Things, Todoist and other CSV files, and text or
   Markdown files. File → Export… writes everything to a Zonu file or as text. Before printing you choose which to-dos and
@@ -64,6 +73,10 @@ Zonu was called Ding until 0.1.0. What that version had is in
   tags for everything you selected. Rows show the tags of a to-do. What’s in a tagged list or folder is found by that tag, too.
 - Type `#home` in a title and it becomes the tag “home” when you’re done, no longer part of the title. Older titles stay as
   they are until you edit them. Searching for `#home` finds both, and works together with words and commands such as `/today`.
+- A to-do opens in its place in the list, with all that belongs to it. What it doesn’t have yet waits as a small button at its foot.
+- ⌘N opens a new to-do right in the list, and Space puts one under those you selected. Or drag Add from the toolbar to where the
+  to-do belongs, between two others or onto a list in the sidebar.
+- Find words in the note and the subtasks of the open to-do with ⇧⌘F, and replace them with ⌥⇧⌘F. ⌘G goes to the next match.
 - Over the to-dos of a page stand the tags they have. Click one to see only what has it, ⌘-click for several, or No Tag for
   the rest. ⌃Escape shows everything again.
 - The results for a tag also name the projects that have it, even with nothing to do in them. Quick Search finds a tag that

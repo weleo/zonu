@@ -5,8 +5,6 @@ namespace zonu.assistant
 pub struct Change {
     pub applied: zonu.command.Applied = zonu.command.Applied { result: zonu.command.ResultData {} }
     pub answer: str
-    /// An older undo could bring something back into what this moves or deletes.
-    pub removes: bool = false
 }
 
 @derive(std.Json)
@@ -21,18 +19,18 @@ priv fn described(b: zonu.Book, id: u64) -> str fails { Fault } {
 }
 
 /// The answer describes the item as it will be saved.
-priv fn one(move applied: zonu.command.Applied, id: u64, removes: bool = false) -> Change fails { Fault } {
+priv fn one(move applied: zonu.command.Applied, id: u64) -> Change fails { Fault } {
     let .Some(next) = applied.book else { fail Fault { code: .Refused } }
     let answer = match try described(next, id) {
         .Ok(whole) => whole.clone()
         // Bigger than any answer may be, so say less instead of refusing a change that can be made.
         .Err(f) => if f.code is .TooLong { std.json.encode(Many { ids: ["$id"] }) } else { fail f }
     }
-    Change { answer: move answer, removes, applied: move applied }
+    Change { answer: move answer, applied: move applied }
 }
 
-priv fn many(move applied: zonu.command.Applied, ids: Vec<u64>, removes: bool = false) -> Change {
-    Change { answer: std.json.encode(Many { ids: ["$id" for id in ids] }), removes, applied: move applied }
+priv fn many(move applied: zonu.command.Applied, ids: Vec<u64>) -> Change {
+    Change { answer: std.json.encode(Many { ids: ["$id" for id in ids] }), applied: move applied }
 }
 
 /// To-do or project. The Inbox and the hidden lists are neither.
@@ -194,7 +192,7 @@ priv fn write_todo(a: zonu.App, n: std.json.DocNode, adding: bool, lang: zonu.La
     if flag(n, "starred")? is .Some(on) { input.fields.insert("starred", "$on") }
     let applied = change(a, "todo", id, move input, more(a, n, false)?, lang)?
     let key = applied.result.ids[0]
-    one(move applied, key, !adding && (has(n, "project_id") || has(n, "area_id")))?
+    one(move applied, key)?
 }
 
 priv fn write_project(a: zonu.App, n: std.json.DocNode, adding: bool, lang: zonu.Lang) -> Change fails { Fault } {
@@ -212,7 +210,7 @@ priv fn write_project(a: zonu.App, n: std.json.DocNode, adding: bool, lang: zonu
     }
     let applied = change(a, "project", id, move input, more(a, n, true)?, lang)?
     let key = applied.result.ids[0]
-    one(move applied, key, !adding && has(n, "area_id"))?
+    one(move applied, key)?
 }
 
 priv fn finish(a: zonu.App, n: std.json.DocNode, to: str, lang: zonu.Lang) -> Change fails { Fault } {
@@ -225,7 +223,7 @@ priv fn finish(a: zonu.App, n: std.json.DocNode, to: str, lang: zonu.Lang) -> Ch
 }
 
 /// Always into the Trash. Nothing here empties it.
-priv fn delete_item(a: zonu.App, n: std.json.DocNode) -> Change fails { Fault } {
+priv fn delete_item(mut a: zonu.App, n: std.json.DocNode) -> Change fails { Fault } {
     expect(n, ["id"])?
     let id = needed(n, "id")?
     let kind = kind_of(a.book, id)?
@@ -234,9 +232,10 @@ priv fn delete_item(a: zonu.App, n: std.json.DocNode) -> Change fails { Fault } 
     let within = 0u64
     for t in a.book.todos { if t.list == id { within += 1 } }
     if kind == "project" && within >= MOST_ITEMS { fail Fault { code: .TooMany, at: "id" } }
-    let .Some(done) = zonu.command.remove(a, found(a, kind, id, "id")?) else { fail Fault { code: .Refused } }
+    let it = found(a, kind, id, "id")?
+    let .Some(done) = zonu.command.remove(mut a, it) else { fail Fault { code: .Refused } }
     let zonu.command.Response { applied, .. } = move done
-    one(move applied, id, true)?
+    one(move applied, id)?
 }
 
 priv fn restore_item(a: zonu.App, n: std.json.DocNode, lang: zonu.Lang) -> Change fails { Fault } {
@@ -245,7 +244,7 @@ priv fn restore_item(a: zonu.App, n: std.json.DocNode, lang: zonu.Lang) -> Chang
     let kind = if a.book.trash.todos.any({ x => x.todo.id == id }) { "todo" } else if a.book.trash.lists.any({ x => x.it.list.id == id }) { "project" }
         else { fail Fault { code: .NotFound, at: "id" } }
     let .Some(applied) = zonu.command.restore_trash(a.book, kind, id, a.minute, lang) else { fail Fault { code: .Refused } }
-    one(move applied, id, true)?
+    one(move applied, id)?
 }
 
 /// All of them or none, on one candidate.
@@ -283,7 +282,7 @@ priv fn move_items(a: zonu.App, n: std.json.DocNode, lang: zonu.Lang) -> Change 
     count += next.lists.len() - a.book.lists.len()
     if count > MOST_ITEMS { fail Fault { code: .TooMany, at: "ids" } }
     let applied = zonu.command.Applied { book: .Some(move next), result: zonu.command.ResultData { ids: these.clone(), count } }
-    many(move applied, these, true)
+    many(move applied, these)
 }
 
 /// Whether the edit, or one inside of it, touches what is refused for a series everywhere else: its dates, place and state.
@@ -303,17 +302,15 @@ priv fn batch(a: zonu.App, n: std.json.DocNode, local: std.time.Timestamp -> i64
     let input = zonu.command.Input { name: "json" }
     input.fields.insert("data", move data)
     let .Some(cmd) = zonu.command.parse(move input, a.now(), local, lang) else { fail bad("items") }
-    let moves = false
     if cmd is .Write { edits, .. } {
         if edits.any({ e => breaks(a.book, e) }) { fail Fault { code: .Repeats, at: "items" } }
         // Copying a project would also copy templates and reminders. The tool offers creates and updates only.
         if edits.any({ e => e.duplicate }) { fail Fault { code: .Refused, at: "items" } }
-        moves = edits.any({ e => e.id != 0 && !(e.parent is .Same) })
-        if moves { inbox_moves(a.book, edits)? }
+        inbox_moves(a.book, edits)?
     }
     let .Some(applied) = zonu.command.apply(a.book, cmd, a.minute, true) else { fail Fault { code: .Refused, at: "items" } }
     let ids = applied.result.ids.clone()
-    many(move applied, ids, moves)
+    many(move applied, ids)
 }
 
 /// Both Log Completed and a change of preference can move a whole shelf in one operation.
@@ -406,7 +403,7 @@ priv fn open_quick_add(a: zonu.App, n: std.json.DocNode) -> Change fails { Fault
 }
 
 /// The whole of what a caller can ask for. `local` gives the minute here for a moment anywhere, for batches.
-pub fn run(a: zonu.App, tool: str, arguments: str, local: std.time.Timestamp -> i64) -> Change fails { Fault } {
+pub fn run(mut a: zonu.App, tool: str, arguments: str, local: std.time.Timestamp -> i64) -> Change fails { Fault } {
     let doc = std.json.Doc.parse_with(arguments, std.json.ParseOptions { max_depth: DEPTH, surrogates: .Reject }) catch { _ => fail bad("") }
     let n = doc.root()
     if !n.is_object() { fail bad("") }
@@ -425,12 +422,12 @@ pub fn run(a: zonu.App, tool: str, arguments: str, local: std.time.Timestamp -> 
         "update_project" => write_project(a, n, false, l)?
         "complete_item" => finish(a, n, "completed", l)?
         "cancel_item" => finish(a, n, "canceled", l)?
-        "delete_item" => delete_item(a, n)?
+        "delete_item" => delete_item(mut a, n)?
         "restore_item" => restore_item(a, n, l)?
         "move_items" => move_items(a, n, l)?
         "log_completed" => {
             expect(n, [])?
-            let .Some(r) = zonu.command.script(a, zonu.command.Request { verb: "log" }) else { fail Fault { code: .Refused } }
+            let .Some(r) = zonu.command.script(mut a, zonu.command.Request { verb: "log" }) else { fail Fault { code: .Refused } }
             let zonu.command.Response { applied, .. } = move r
             if applied.book is .Some(next) { applied.result = logged(a.book, next, false)? }
             Change { answer: "{\"logged\":true}", applied: move applied }

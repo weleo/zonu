@@ -56,6 +56,7 @@ completed to-dos to the Logbook, show something in Zonu's window, fill in Quick 
 the next steps in Today, when to log, and the Dock number.
 
 - Deleting moves to the Trash. An assistant can't empty the Trash.
+- ⌘Z takes back what it did, one request at a time. Changed settings stay, as they do elsewhere.
 - Dates, place and state of what repeats can only be changed in Zonu. So can anything that would lose a reminder.
 - A project with open to-dos, or something in it that repeats, can't be completed or canceled. Nothing can be moved into a finished one.
 - A to-do that has a start can't be moved to the Inbox, where the start would be lost. The assistant has to clear it first.

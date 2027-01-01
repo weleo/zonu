@@ -1,0 +1,103 @@
+/// Where the to-do of Quick Add goes: the places its drawer offers, as Move does in the main window, and the one that was
+/// chosen. A new project is only made together with the to-do, so putting the draft away leaves nothing behind.
+namespace zonu
+
+/// A control-only paste must not turn into an empty search that silently picks Inbox.
+/// Leave the field editable, but don't offer a project whose name can disguise its direction.
+priv fn place_query(text: str) -> bool {
+    for c in text.chars() {
+        if zonu.capture.hidden(c) && c != '\t' && c != '\n' && c != '\r' && c != 0x200c && c != 0x200d { return false }
+    }
+    true
+}
+
+/// The places that fit what was typed. The one chosen before is highlighted. While it isn't on offer, as a heading before
+/// anything is typed, no line is: Return would otherwise put the to-do somewhere nobody chose.
+fn App.entry_goals(mut a: zonu.App) {
+    let old = std.mem.take(mut a.bar.narrow)
+    if a.bar.drop is .Lists && !a.bar.over && place_query(a.bar.seek) {
+        let name = goal_name(a.bar.seek)
+        let query = zonu.search.fold(name)
+        // Extending the last word can only remove matches. A new word can bring headings in.
+        if !old.is_empty() && query.starts_with(old) && !query[old.len()..query.len()].contains(" ") {
+            let words = [w.clone() for w in query.split(" ") if !w.is_empty()]
+            a.bar.goals.retain { g =>
+                if g.to is .Heading { .. } { goal_fits(words, g.name, "${g.home} ${g.area}", true) }
+                else { !(g.to is .New { .. }) && goal_fits(words, g.name, g.home) }
+            }
+            if a.bar.goals.is_empty() { a.bar.goals.push(zonu.Goal { to: .New { name: name.clone() }, name: move name }) }
+        } else { a.bar.goals = a.goals(a.bar.seek, false) }
+        a.bar.narrow = move query
+    } else { a.bar.goals = [] }
+    if !(a.bar.drop is .Lists) { return }
+    let at: Option<u64> = if a.bar.seek.trim_view().is_empty() { a.bar.goals.find_index({ g => g.to == a.bar.to }) } else { .Some(0) }
+    a.bar.at = at ?? 0
+    a.bar.idle = at.is_none()
+}
+
+/// What the drawer calls that place.
+pub fn App.goal_words(a: zonu.App, g: zonu.Goal) -> str { if g.to is .New { name } { a.lang.make_project(name) } else { g.name.clone() } }
+
+/// Takes that line of the drawer, unless it went away while the drawer was open.
+fn App.entry_go(mut a: zonu.App, at: u64) {
+    let .Some(g) = a.bar.goals.get_cloned(at) else { return }
+    if !a.book.takes(g.to) { return }
+    a.bar.under = if g.to is .Heading { id } { a.book.heading_ix(id) ?? 0 } else { 0 }
+    a.bar.to = g.to
+    // An explicit Inbox choice overrides the Today default and clears a start, as Move does.
+    if a.bar.to is .Inbox { a.entry_date(.Start { to: .None }) }
+}
+
+/// Whether it goes into the Inbox, also because the place that was chosen is gone.
+fn App.entry_loose(a: zonu.App) -> bool { a.bar.to is .Inbox || !a.book.takes(a.bar.to) }
+
+/// Chooses the Inbox if the chosen place is gone.
+fn App.entry_mend(mut a: zonu.App) {
+    if a.book.takes(a.bar.to) { return }
+    // Falling back to Inbox is not a fresh draft. Keep an explicit start, but don't apply Today.
+    a.bar.to = .Inbox
+    a.entry.chosen = true
+}
+
+/// The name of the chosen place, which isn't the Inbox.
+fn App.entry_place(a: zonu.App) -> str {
+    match a.bar.to {
+        .Inbox => a.lang.inbox()
+        .Area { id } => if a.book.folder_ix(id) is .Some(i) { a.book.folders[i].name.clone() } else { a.lang.no_project() }
+        .Project { id } => a.book.list_name(id)
+        .Heading { id } => if a.book.heading_ix(id) is .Some(i) { a.book.headings[i].title.clone() } else { "" }
+        .New { name } => name.clone()
+    }
+}
+
+/// Where the to-do is saved: the place, and the heading there. Makes the project if it is a new one, in the same step as
+/// the to-do.
+fn App.entry_home(mut a: zonu.App) -> (zonu.Place, Option<u64>) {
+    if a.entry_loose() { return (.List { id: INBOX }, .None) }
+    match a.bar.to {
+        .Inbox => (.List { id: INBOX }, .None)
+        .Area { id } => (.Area { id }, .None)
+        .Project { id } => (.List { id }, .None)
+        .Heading { id } => (.List { id: a.book.headings[a.book.heading_ix(id) ?? 0].list }, .Some(id))
+        .New { name } => {
+            let made = a.book.add_list(name)
+            if a.book.list_ix(made) is .Some(i) { a.book.lists[i].created = .Some(a.minute) }
+            (.List { id: made }, .None)
+        }
+    }
+}
+
+/// The loader rejects MAX as the next id. Leave room before making even the first tag or list.
+/// Near the limit count an upper bound, since some tags may already exist.
+fn App.entry_room(a: zonu.App, title: str, when: Option<zonu.When>) -> bool {
+    let left = std.u64.MAX - a.book.next_id
+    if left > 2 + a.entry.steps.len() + a.entry.labels.len() + title.len() { return true }
+    let needed = 1u64
+    if a.entry_loose() {
+        if when.is_some() && a.book.loose_id(0).is_none() { needed += 1 }
+    } else if a.bar.to is .New { .. } || a.bar.to is .Area { id } && a.book.loose_id(id).is_none() { needed += 1 }
+    for s in a.entry.steps { if !s.title.trim_view().is_empty() { needed += 1 } }
+    for t in a.entry.labels { if t.id == 0 { needed += 1 } }
+    if title.contains("#") && zonu.command.text_ok(title, 4000, false) { needed += zonu.tags.find(title).len() }
+    left > needed
+}
