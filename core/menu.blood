@@ -18,6 +18,8 @@ pub enum Item {
     Import
     Export
     Find
+    /// Find in the open to-do.
+    Text { key: zonu.find.Key }
     Copy
     CopyLink
     Paste
@@ -46,10 +48,14 @@ pub enum Item {
     /// Go To: all places, to pick one or type its name.
     Navigate
     Mark { how: zonu.markdown.Mark }
+    Fold { act: zonu.FoldAct }
 }
 
 /// 0 is a separator. 127 is a click on the Dock icon.
 pub const DOCK: u32 = 127
+/// The toolkit's own two. mac/menu.m only asks whether they can be chosen.
+const UNDO: u64 = 126
+const REDO: u64 = 125
 
 const ITEMS: Vec<zonu.menu.Item> = [r.item for r in zonu.keys.ROWS if !(r.item is .Line)]
 
@@ -62,8 +68,9 @@ pub fn item(n: u32) -> Option<zonu.menu.Item> {
     ITEMS.get_cloned(n.to_u64() - 1)
 }
 
-/// Which items can be chosen and which have a tick, one bit for each number.
-pub fn state(a: zonu.App) -> ([u64; 2], [u64; 2]) {
+/// Which items can be chosen and which have a tick, one bit for each number. `field` is whether a line of text has the
+/// keyboard: that has a history of its own, and so has the note.
+pub fn state(a: zonu.App, field: bool = false) -> ([u64; 2], [u64; 2]) {
     let can: [u64; 2] = [0, 0]
     let on: [u64; 2] = [0, 0]
     let n = 0u64
@@ -106,10 +113,12 @@ pub fn state(a: zonu.App) -> ([u64; 2], [u64; 2]) {
             .Star | .Due { .. } | .Duplicate | .Delete => any
             .Parent => any && a.book.parent_of(ids[0]).is_some()
             // Only opens something, so it also works while the open to-do is being written.
+            .Text { key } => !quick && a.can_find() && (key is .Find | .Replace || !a.found().is_empty())
             .PickDate { .. } => (editable || fresh) && a.title.marked.is_empty() && a.note.mark.is_empty() || free && a.add_focus && a.can_add()
             .QuickAdd | .Main | .TagWindow | .News | .Website => true
             .Check => free && !(a.updates.status is .Ready { .. })
             .Mark { how } => if how is .Tick | .Drop { task } else { writing }
+            .Fold { act: .Later } => free && a.can_fold_later()
             .Cancel => any && !drop
             .LogAll => free && a.book.has_waiting()
             .Restart => free && a.updates.can_install && a.updates.status is .Ready { .. }
@@ -119,12 +128,33 @@ pub fn state(a: zonu.App) -> ([u64; 2], [u64; 2]) {
             .Complete | .Cancel if on_steps => !steps.is_empty() && !a.will_finish_steps(steps, i is .Cancel)
             .Cancel => any && !a.will_cancel(ids)
             .Go { to } => a.place == to && a.query.is_empty()
+            .Fold { act: .Later } => a.can_fold_later() && a.show_later
+            .Fold { act: .NextSteps { n: most } } => a.book.prefs.next_steps == most
             .Complete => any && !a.will_complete(ids)
             .Star => if quick { draft && a.bar.star } else { any && !a.will_star(ids) }
             _ => false
         }) { on[word] = on[word] | bit }
     }
+    let words = field && !in_fresh_field(a)
+    let main = !words && (a.window && a.title_bar.front || a.board.front) && a.bar.up is .None
+    let (back, again) = if writing && quick { (a.entry.pen.can_undo(), a.entry.pen.can_redo()) }
+        else if writing && !a.note.passes_undo() { (a.note.can_undo(), a.note.can_redo()) }
+        else { (a.can_undo(), a.can_redo()) }
+    if words || main && back { can[1] = can[1] | 1u64 << (UNDO - 64) }
+    if words || main && again { can[1] = can[1] | 1u64 << (REDO - 64) }
     (can, on)
+}
+
+/// The keyboard is in the add bar, the title, a step or the comment, but there is nothing in it that could be taken back.
+fn in_fresh_field(a: zonu.App) -> bool {
+    a.window && a.title_bar.front && a.bar.up is .None && (a.add_focus && a.passes_undo() || a.comment_on && a.comment_passes_undo() || a.title.passes_undo() || a.checklist.line.passes_undo())
+}
+
+/// What Undo and Redo are called, one on each line. A line of text and the note only take back their own words. The
+/// Tags window has no history of its own, so there it is the one of the app.
+pub fn history(a: zonu.App, field: bool = false) -> str {
+    let plain = field && !in_fresh_field(a) || !a.board.front && (a.note_focus && !a.note.passes_undo() || !a.window || !a.title_bar.front) || a.bar.up is .Some(_)
+    if plain { "${a.lang.undo()}\n${a.lang.redo()}" } else { "${a.past_title(false)}\n${a.past_title(true)}" }
 }
 
 /// What choosing `i` sends. All but Quick Add and the website happens in the main window, so that opens first.
@@ -152,7 +182,8 @@ pub fn msgs(a: zonu.App, i: zonu.menu.Item) -> Vec<zonu.Msg> {
         .Prefs => return [.Settings { open: true }]
         .Check => return [.Tab { to: .General }, .Settings { open: true }, .Updates { ask: .Check }]
         .Restart => return [.Updates { ask: .Restart }]
-        .NewTodo => [.FocusAdd]
+        // Wunderlist had the caret in the add bar.
+        .NewTodo => if a.keys.map.classic { [.FocusAdd] } else { [.Card { act: .New }] }
         .NewList => [.NewList]
         .Print => [.Print]
         .Import => [.Exchange { act: .Import }]
@@ -160,10 +191,15 @@ pub fn msgs(a: zonu.App, i: zonu.menu.Item) -> Vec<zonu.Msg> {
         .Mail => [.Mail]
         .Share => [.Share]
         .Find => [.Travel { act: .Open { text: "" } }]
+        .Text { key } => [.Card { act: .Find { act: match key {
+            .Find | .Replace => .Open { swaps: key is .Replace }
+            .Next | .Previous => .Go { back: key is .Previous }
+        } } }]
         .Navigate => [.Travel { act: .Open { text: "", all: true } }]
         .Copy => [.Copy]
         .CopyLink => [.CopyLink]
         .Paste => [.Paste]
+        .Fold { act } => [.Fold { act }]
         .ToggleSide => [.Side { hidden: !a.side_gone() }]
         .ToggleToolbar => [.Frame { act: .Toolbar { hidden: !a.win.toolbar_hidden } }]
         .Side => [.Side { hidden: false }]
