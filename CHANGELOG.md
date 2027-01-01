@@ -46,6 +46,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 ### Fixed
 
 - A new to-do you are still writing no longer closes and loses its words when a link from another app adds checklist items at that moment.
+- ⌘V works in the note of a project.
 
 ## [0.4.0] - 2027-01-01
 
