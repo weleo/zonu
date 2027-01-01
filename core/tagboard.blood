@@ -16,6 +16,8 @@ pub struct Board {
     pub text: str = ""
     /// The tag whose key is being typed.
     pub keying: u64 = 0
+    /// Its window has the keyboard. main.blood says so.
+    pub front: bool = false
     /// Why the last thing didn't work.
     pub notice: str = ""
     /// Something has this tag, so `main` asks before it is deleted.
@@ -108,7 +110,10 @@ fn App.board_act(mut a: zonu.App, move act: zonu.tags.Edit) -> zonu.tags.After {
     if !(act is .Type { .. } | .Blur { .. } | .Carry { .. }) { a.board.notice = "" }
     match move act {
         .Show { open } => {
-            a.board = zonu.tags.Board { open, want: open, at: a.board.at, shut: std.mem.take(mut a.board.shut) }
+            // Closing the window is one more way to leave the field.
+            if !open { a.take_half() }
+            if !open && a.board.naming.is_some() && !a.board.text.trim().is_empty() { let _ = a.save_tag() }
+            a.board = zonu.tags.Board { open, want: open, at: a.board.at, shut: std.mem.take(mut a.board.shut), front: open && a.board.front }
             if zonu.pop.spot(a.popup) is .Some(_) { a.popup = .None }
         }
         .At { id } => a.board.at = id
@@ -144,6 +149,7 @@ fn App.board_act(mut a: zonu.App, move act: zonu.tags.Edit) -> zonu.tags.After {
         .Blur { id } => {
             if a.board.keying == id { a.board.keying = 0 }
             if a.board.naming != .Some(id) { return .Nothing }
+            a.take_half()
             if !a.board.text.trim().is_empty() { let _ = a.save_tag() }
             a.board.naming = .None
         }
@@ -178,7 +184,7 @@ fn App.board_act(mut a: zonu.App, move act: zonu.tags.Edit) -> zonu.tags.After {
         .LetGo => a.board.held = .None
         .Delete { id } => {
             if a.book.tag_ix(id) is .None { return .Nothing }
-            if a.tag_uses(id) == (1, 0) { return a.drop_tag(id) }
+            if a.book.tag_uses(id) == (1, 0) { return a.drop_tag(id) }
             a.board.ask = id
         }
         .Sure { id } => return a.drop_tag(id)
@@ -232,9 +238,12 @@ fn App.tag_goal(a: zonu.App, id: u64, at: f32) -> Option<zonu.tags.Goal> {
 /// Makes the new tag, or gives the old one the name that was typed.
 priv fn App.save_tag(mut a: zonu.App) -> zonu.tags.After {
     let .Some(id) = a.board.naming else { return .Nothing }
+    a.take_half()
     let was = a.book.tag_name(id)
+    // Nothing was typed, so the name stays as it is, also one with spaces at its ends.
+    if id != 0 && a.board.text == was { a.board.naming = .None; return .Row { id } }
     let to = a.board.text.trim().clone()
-    let done = if id != 0 { try { a.edit_tag(id, .Some(to.clone()))?; id } } else { try { a.new_tag(to)? } }
+    let done = if id != 0 { try { a.book.rename_tag(id, to)?; id } } else { try { a.new_tag(to)? } }
     match done {
         .Ok(tag) => {
             a.board.naming = .None
@@ -260,7 +269,7 @@ priv fn App.drop_tag(mut a: zonu.App, id: u64) -> zonu.tags.After {
     let gone = zonu.tags.branch(a.book.tags, id)
     let names = [a.book.tag_name(x) for x in gone]
     let rows = a.board_rows()
-    if (try { a.edit_tag(id, .None)? }) is .Err(why) {
+    if (try { a.book.delete_tag(id)? }) is .Err(why) {
         a.board.notice = a.lang.tag_snag(why)
         return .Nothing
     }
@@ -276,6 +285,20 @@ priv fn App.drop_tag(mut a: zonu.App, id: u64) -> zonu.tags.After {
     a.board_at(if left.is_empty() { 0 } else { left[std.num.min(from, left.len() - 1)] })
 }
 
+/// The same after undo, redo, a script or a link, for all tags there were before. No page is left narrowed to a tag that is gone.
+fn App.follow_tags(mut a: zonu.App, was: [(u64, str)]) {
+    for (id, name) in was {
+        let to = a.book.tag_name(id)
+        if to != name { a.follow_tag(id, name, to) }
+    }
+    a.filter.ids = [id for id in a.filter.ids if a.book.tag_ix(id).is_some()]
+    if a.book.tag_ix(a.board.at).is_none() { a.board.at = 0 }
+    if a.board.naming is .Some(id) && id != 0 && a.book.tag_ix(id).is_none() { a.board.naming = .None }
+    if a.book.tag_ix(a.board.keying).is_none() { a.board.keying = 0 }
+    a.board.held = .None
+    a.board.ask = 0
+}
+
 /// Everything on screen that names the tag has the new name, or nothing when it is gone.
 priv fn App.follow_tag(mut a: zonu.App, id: u64, was: str, to: str) {
     a.retitle()
@@ -283,38 +306,4 @@ priv fn App.follow_tag(mut a: zonu.App, id: u64, was: str, to: str) {
     if a.query_tag == id || !was.is_empty() && std.text.eq_fold(a.query.trim(), "#$was") {
         if to.is_empty() { a.query_tag = 0; a.query = "" } else { a.query = "#$to" }
     }
-}
-
-/// The Undo toast can hold the only remaining copy of a deleted item. Validate its titles
-/// before changing the book, then put the corrected snapshot back under the same Undo.
-fn App.pending_tags(a: zonu.App) -> Option<zonu.Book> {
-    let r = a.toast?.undo?
-    if r.todos.is_empty() && r.list.is_none() && r.folder.is_none() { return .None }
-    let b = zonu.Book { tags: a.book.tags.clone(), todos: r.todos.clone() }
-    if r.list is .Some(l) { b.lists.push(l.clone()) }
-    if r.folder is .Some(f) { b.folders.push(f.clone()) }
-    .Some(move b)
-}
-
-fn App.tag_uses(a: zonu.App, id: u64) -> (u64, u64) {
-    let (tags, items) = a.book.tag_uses(id)
-    if a.pending_tags() is .Some(b) { items += b.tag_uses(id).1 }
-    (tags, items)
-}
-
-priv fn Book.edit_tag(mut b: zonu.Book, id: u64, name: Option<str>) fails { zonu.tags.Snag } {
-    if name is .Some(to) { b.rename_tag(id, to)? } else { b.delete_tag(id)? }
-}
-
-priv fn App.edit_tag(mut a: zonu.App, id: u64, name: Option<str>) fails { zonu.tags.Snag } {
-    let .Some(pending) = a.pending_tags() else { a.book.edit_tag(id, name)?; return }
-    pending.edit_tag(id, name)?
-    a.book.edit_tag(id, name)?
-    let .Some(toast) = std.mem.take(mut a.toast) else { return }
-    let .Some(undo) = std.mem.take(mut toast.undo) else { return }
-    undo.todos = move pending.todos
-    undo.list = (try pending.lists.pop()).ok()
-    undo.folder = (try pending.folders.pop()).ok()
-    toast.undo = .Some(move undo)
-    a.toast = .Some(move toast)
 }
