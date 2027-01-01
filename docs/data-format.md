@@ -117,6 +117,10 @@ The same mark works if the clock goes back. It stays on the item in Trash and th
 logging nor the mark changes `done_at`. With `"AtOnce"` the mark counts for nothing. With the other two, mark every
 finish, not only one at or before `logged`: another device may log later without having seen it.
 
+Finished to-dos under an archived heading are in the Logbook immediately, even with a pending mark.
+Deleting the heading keeps them logged without logging other finishes. Opening a book detaches open
+to-dos from archived headings and keeps them in the same project.
+
 A `rule` never stands without a `repeat`, which holds the nearest plain rule for 0.3.0:
 
 | Field | Meaning |

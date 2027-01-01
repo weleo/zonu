@@ -4,7 +4,7 @@ namespace zonu
 
 /// Puts it under a heading of its list, or under none. Like its place in the list, that is no change to what it is, so an
 /// occurrence that nobody has touched still counts as untouched.
-priv fn Todo.put_under(mut t: zonu.Todo, heading: Option<u64>) {
+fn Todo.put_under(mut t: zonu.Todo, heading: Option<u64>) {
     if t.heading == heading { return }
     let as_made = t.is_as_made()
     t.heading = heading
@@ -30,11 +30,24 @@ fn Book.drop_headings(mut b: zonu.Book, these: Set<u64>) {
     if b.headings.len() != n { b.release(these) }
 }
 
+/// Undo holds a snapshot from before deletion. Its heading may since have moved or disappeared.
+fn Book.check_returning(b: zonu.Book, mut todos: Vec<zonu.Todo>) {
+    if !todos.any({ t => t.heading.is_some() }) { return }
+    let homes = Map.new<u64, u64>()
+    for h in b.headings { homes.insert(h.id, h.list) }
+    for t in mut todos { if t.heading is .Some(h) && homes.lookup(h) != .Some(t.list) { t.put_under(.None) } }
+}
+
 /// What was reopened or copied under an archived heading goes back among the to-dos of the project.
 fn Book.leave_archived(mut b: zonu.Book) {
     let away = b.archived_headings()
     if away.is_empty() { return }
-    for t in mut b.todos { if !t.is_done() && t.heading is .Some(h) && away.contains(h) { t.put_under(.None) } }
+    for t in mut b.todos { t.leave_archived(away) }
+    for x in mut b.templates.todos { x.todo.leave_archived(away) }
+}
+
+fn Todo.leave_archived(mut t: zonu.Todo, away: Set<u64>) {
+    if !t.is_done() && t.heading is .Some(h) && away.contains(h) { t.put_under(.None) }
 }
 
 // ---- Making and arranging ----
@@ -44,7 +57,7 @@ fn Book.leave_archived(mut b: zonu.Book) {
 /// the order they are shown in. Without a title, or if none of `ids` is open in this project, nothing happens.
 pub fn Book.new_heading(mut b: zonu.Book, list: u64, title: str, row: u64 = 0, ids: [u64] = []) -> Option<u64> {
     let name = zonu.share.one_line(title)
-    if name.is_empty() || !b.takes(.Project { id: list }) { return .None }
+    if name.is_empty() || !zonu.command.room(b, 1) || !b.takes(.Project { id: list }) { return .None }
     let away = b.archived_headings()
     // Where each section is: 0 for the to-dos above all headings, or one more than the index of its heading.
     let sections = Map.new<u64, u64>()
@@ -93,7 +106,7 @@ priv fn Book.line_up(mut b: zonu.Book, ids: [u64]) {
 
 pub fn Book.rename_heading(mut b: zonu.Book, id: u64, title: str) -> bool {
     let name = zonu.share.one_line(title)
-    let .Some(i) = b.heading_ix(id) else { return false }
+    let .Some(i) = b.active_heading(id) else { return false }
     if name.is_empty() || b.headings[i].title == name { return false }
     b.headings[i].title = move name
     true
@@ -103,7 +116,7 @@ pub fn Book.rename_heading(mut b: zonu.Book, id: u64, title: str) -> bool {
 pub fn Book.place_heading(mut b: zonu.Book, id: u64, before: u64) -> bool {
     let .Some(from) = b.active_heading(id) else { return false }
     let list = b.headings[from].list
-    if before == id || before != 0 && !(b.heading_ix(before) is .Some(i) && b.headings[i].list == list) { return false }
+    if before == id || before != 0 && !(b.active_heading(before) is .Some(i) && b.headings[i].list == list) { return false }
     let was = [h.id for h in b.headings if h.list == list]
     let .Some(h) = zonu.pull(mut b.headings, from) else { return false }
     zonu.put(mut b.headings, if before == 0 { b.headings.len() } else { b.heading_ix(before) ?? 0 }, move h)
@@ -127,7 +140,7 @@ pub fn Book.heading_over(mut b: zonu.Book, id: u64, row: u64) -> bool {
     let (.Some(h), .Some(at)) = (b.active_heading(id), b.todo_ix(row)) else { return false }
     let list = b.headings[h].list
     if b.todos[at].list != list || b.todos[at].is_done() || b.todos[at].heading.is_some() { return false }
-    let first = b.headings.find_index({ x => x.list == list }) ?? h
+    let first = b.headings.find_index({ x => x.list == list && x.archived.is_none() }) ?? h
     let _ = b.place_heading(id, b.headings[first].id)
     let own = [t.id for t in b.todos if t.heading == .Some(id)]
     let _ = b.move_all_before(own, row)
@@ -144,7 +157,9 @@ pub fn Book.move_under(mut b: zonu.Book, ids: [u64], heading: Option<u64>, befor
     let these = zonu.set_of(ids)
     let .Some(first) = b.todos.find_index({ t => these.contains(t.id) }) else { return false }
     let list = b.todos[first].list
-    if b.todos.any({ t => t.list != list && these.contains(t.id) }) || these.contains(before) { return false }
+    if !b.takes(.Project { id: list }) || these.contains(before) { return false }
+    if b.todos.any({ t => these.contains(t.id) && (t.list != list || t.is_done()) }) { return false }
+    if before != 0 && !b.todos.any({ t => t.id == before && t.list == list && t.heading == heading && !t.is_done() }) { return false }
     if heading is .Some(h) && !(b.active_heading(h) is .Some(i) && b.headings[i].list == list) { return false }
     let _ = b.move_all_before(ids, before)
     for t in mut b.todos { if these.contains(t.id) { t.put_under(heading) } }
@@ -155,7 +170,8 @@ pub fn Book.move_under(mut b: zonu.Book, ids: [u64], heading: Option<u64>, befor
 pub fn Book.move_headings(mut b: zonu.Book, ids: [u64], to: u64) -> u64 {
     if !b.takes(.Project { id: to }) { return 0 }
     let these = zonu.set_of(ids)
-    let going = zonu.set_of([h.id for h in b.headings if h.list != to && these.contains(h.id)])
+    let open = set_of([l.id for l in b.lists if l.is_project() && l.done_at.is_none() && l.id != to])
+    let going = set_of([h.id for h in b.headings if h.archived.is_none() && open.contains(h.list) && these.contains(h.id)])
     if going.is_empty() { return 0 }
     let last: Vec<zonu.Heading> = []
     for h in move std.mem.take(mut b.headings) {
@@ -178,7 +194,15 @@ pub fn Book.move_headings(mut b: zonu.Book, ids: [u64], to: u64) -> u64 {
 /// Puts a copy right behind a heading, with copies of what is open under it. Returns their numbers.
 pub fn Book.copy_heading(mut b: zonu.Book, id: u64, minute: i64) -> Option<(u64, Vec<u64>)> {
     let i = b.active_heading(id)?
-    let made = b.copy_todos([t.id for t in b.todos if t.heading == .Some(id) && !t.is_done()], minute)
+    let ids: Vec<u64> = []
+    let needed: u64 = 1
+    for t in b.todos {
+        if t.heading != .Some(id) || t.is_done() { continue }
+        ids.push(t.id)
+        needed += 1 + t.steps.len() + t.comments.len() + t.files.len()
+    }
+    if !zonu.command.room(b, needed) { return .None }
+    let made = b.copy_todos(ids, minute)
     let twin = b.fresh_id()
     zonu.put(mut b.headings, i + 1, zonu.Heading { id: twin, ..b.headings[i].clone() })
     let these = zonu.set_of(made)
@@ -193,6 +217,7 @@ pub fn Book.heading_to_project(mut b: zonu.Book, id: u64, minute: i64, untitled:
     let name = zonu.share.one_line(b.headings[i].title)
     if name.is_empty() { name = untitled.clone() }
     if b.headings[i].more.is_some() { fail .Extra { title: move name } }
+    if !zonu.command.room(b, 1) { fail .Gone }
     let home = b.headings[i].list
     let made = b.add_list(name)
     if b.list_ix(made) is .Some(k) { b.lists[k].created = .Some(minute) }
@@ -221,6 +246,7 @@ pub fn Book.before_archive(b: zonu.Book, id: u64) -> u64 fails { zonu.Snag } {
 /// Archives a heading and finishes what is still open under it as `inside`. If that aren't the `open` ones the person was
 /// asked about, nothing happens. Returns how many it is now.
 pub fn Book.archive_heading(mut b: zonu.Book, id: u64, inside: zonu.State, minute: i64, open: u64) -> u64 fails { zonu.Snag } {
+    if inside is .Open { fail .Gone }
     let now = b.before_archive(id)?
     if now != open { return now }
     let shelf = b.shelf()
@@ -252,9 +278,23 @@ priv fn Book.keep_logged(mut b: zonu.Book, id: u64) {
     }
     if last == was { return }
     // Whatever else is as old and still waits needs a mark for that from now on.
-    for t in mut b.todos { if t.heading != .Some(id) && t.done_at.is_some() && !shelf.has(t) { t.pending = .Some(.Yes) } }
-    for l in mut b.lists { if l.done_at.is_some() && !shelf.has_list(l) { l.pending = .Some(.Yes) } }
+    for t in mut b.todos { if t.heading != .Some(id) && !shelf.has(t) { t.wait_between(was, last) } }
+    for l in mut b.lists { l.wait_between(was, last) }
+    // The same cutoff applies on Put Back, even to a finish from before there were pending marks.
+    for x in mut b.trash.todos { x.todo.wait_between(was, last) }
+    for x in mut b.trash.lists {
+        x.it.list.wait_between(was, last)
+        for t in mut x.it.todos { t.wait_between(was, last) }
+    }
     b.logged = .Some(last)
+}
+
+priv fn Todo.wait_between(mut t: zonu.Todo, was: i64, last: i64) {
+    if t.done_at is .Some(at) && at > was && at <= last { t.pending = .Some(.Yes) }
+}
+
+priv fn List.wait_between(mut l: zonu.List, was: i64, last: i64) {
+    if l.done_at is .Some(at) && at > was && at <= last { l.pending = .Some(.Yes) }
 }
 
 /// Deletes a heading, and with `trash` moves the open to-dos under it into the Trash. All others stay in the project, under
