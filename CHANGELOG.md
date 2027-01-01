@@ -32,6 +32,12 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - A repeating to-do now comes on its day, whether or not you did the last one. View → Repeating shows them all, to pause,
   resume, stop, move or make the next one early. Whole lists can repeat too. Repeats you already have go on as before until
   you change them in the new dialog.
+- Make the window as narrow as one list. The sidebar steps aside by itself and comes back when there is room. Drag its edge to
+  any width, double-click it for the usual one, or swipe with two fingers to hide and show it. Settings → General says
+  whether the window keeps its width.
+- Zonu opens where you left it: the same place on the screen, the same size and the same page.
+- The toolbar has New To-Do, When, Move and Quick Search, and what doesn’t fit is under More, with Scene and Print. Rest the
+  pointer on a button to see its shortcut. ⌥⌘T hides the toolbar.
 - Reminders come even when Zonu isn’t running. Zonu hands the next 64 to macOS ahead of time.
 - A repeating reminder that the Mac slept through rings once when it wakes and says that it is late. Of several that were
   missed only the latest rings.

@@ -26,8 +26,8 @@ and `view/sidebar.blood` **after 09 and before 24**. Only 03 changes `Place`.
 - **`mac/` and host glue.** Implement `zonu_drag_*` in the reserved `mac/drag.m` (already in
   `package.blood`) and wrap it in new `drag.blood` (uncommenting `zonu.drag.Drag` in both service
   lists of `main.blood`) for outgoing `NSDraggingSession` text drags, Dock-icon drops
-  (`kAEOpenDocuments` plus `CFBundleDocumentTypes` in `mac/Info.plist`) and the one reader of
-  horizontal trackpad swipes, which 26 shares. Extend `mac/drop.m` and `drops.blood` beyond
+  (`kAEOpenDocuments` plus `CFBundleDocumentTypes` in `mac/Info.plist`). The one reader of horizontal
+  trackpad swipes came with 26: `core/swipe.blood` and `view/swipe.blood`. Extend `mac/drop.m` and `drops.blood` beyond
   `NSPasteboardTypeFileURL` to accept plain text, URLs, webarchives and Mail messages (`message://`).
   `package.blood` names each `zonu_drop_*` symbol, so give new native functions a `zonu_drag_*` name.
 - **Saved fields & sync.** None. All target fields (`when`, `due`, `tags`, `heading`, `loose`,
@@ -138,7 +138,8 @@ two-finger swipe (`|dx| > 2|dy|`, threshold ≥ 32 pt) starting directly over a 
 triggers **swipe right → open 06’s When popover** (`M-01`) and **swipe left → toggle row selection**
 (`M-02`), disabled while a card, text field or popover is open. Swipes that start on the sidebar, page
 header or empty list background belong to 26 (`Q-20b`, sidebar show/hide) and 16 (`M-04`, left-edge
-Back). The start point decides for the whole swipe. Whichever of 17 and 26 lands first adds the reader.
+Back). The start point decides for the whole swipe. 26 added the reader; one that starts on a
+to-do arrives in `App.swiped` as `SwipeFrom.Row` with its id, where nothing happens yet.
 
 ## Acceptance checks
 
