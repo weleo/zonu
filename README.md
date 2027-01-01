@@ -13,7 +13,7 @@ You’re halfway through a sentence when you remember the bread. Press ⌃Space,
 When the bread is bought, tick it off and a bell rings.
 
 Collect to-dos in the Inbox, plan them in Today, Upcoming, Anytime or Someday, and find finished ones in the Logbook.
-The sidebar also shows Trash and your lists and folders. Star a to-do and Starred appears there too.
+The sidebar also shows Trash and your projects and areas. Star a to-do and Starred appears there too.
 To-dos can have a deadline, repeats, a reminder, subtasks, a note, files and comments.
 Choose from seven wallpapers drawn by code. Light or dark with the Mac.
 
