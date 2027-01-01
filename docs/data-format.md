@@ -127,6 +127,12 @@ A `rule` never stands without a `repeat`, which holds the nearest plain rule for
 | `sets` | What the day of the rule is: `{"Deadline":{"early":3}}`, with the start that many days before, or `"Start"` |
 | `paused`, `moved` | No new ones for now. The day by the rule, if just this one was moved |
 
+There is only one **loose list** (`loose: "Yes"`) for each place, that is one for each folder and one outside all of them.
+`Book.loose_list` finds or makes it, and `Book.mend` puts what is in a second one into the first. Its number is one like any other.
+
+New numbers only go up. Restoring a backup keeps `next_id` at least as high as in the book it replaces, so a number that was given
+once doesn't come to mean something else.
+
 The definition is `Book` in [core/model.blood](../core/model.blood).
 
 ## Older files must always open
@@ -143,7 +149,8 @@ The rules for a change to the file:
    choice. A Zonu that doesn't know it couldn't read the file or would drop it. Add a field beside it.
 3. In what there can be thousands of, a field is left out while it is empty.
 4. Whatever has an `id` of its own also has to be known to `Book.mend`, `mend_ids`, `checked` in `backups.blood`,
-   `duplicate` in `core/share.blood` and undo in `core/many.blood`.
+   `duplicate` in `core/share.blood`. A new collection in the book also belongs into `look` and `Change` in `core/undo.blood`,
+   and its things get an `Item` there. New fields need nothing: undo compares whole things.
 5. Put the new field into `full` in `core/keep_tests.blood`. The tests fail without it.
 
 ## Going back to an older version

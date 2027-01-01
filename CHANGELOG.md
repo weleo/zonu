@@ -14,6 +14,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
 ### Added
 
 - Plan to-dos in Today, Upcoming, Anytime or Someday, and use ⌘1 to ⌘6 to jump from Inbox through Logbook.
+- ⌘D duplicates the selected to-dos right below the originals. A copy starts open, without the repeat.
+- ⌘L shows the selected to-do in its project or area.
 - Just start typing to go somewhere: Quick Search opens over the page and finds lists, areas, headings, tags and to-dos by
   name, forgives a slip, and takes you there with Return. Before you type it shows where you were last. ⌘F, the search box
   and pulling a list down with the trackpad open it too.
@@ -53,6 +55,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
   right-click in the note. Change the keys in Settings → Shortcuts.
 - In a list, Return starts the next item and ends the list on an empty one. Click the box of a task in a note to tick it.
 - Notes and comments also recognise email, phone, Things and Obsidian links. A file is only shown in the Finder.
+- Undo with ⌘Z and redo with ⇧⌘Z thousands of steps back, for everything you do to to-dos and lists, until you quit Zonu.
+  That includes imports and what scripts and Zonu links change. The Edit menu says what comes next.
 
 - File → Import… brings in to-dos from Zonu exports, JSON written for Things, Todoist and other CSV files, and text or
   Markdown files. File → Export… writes everything to a Zonu file or as text. Before printing you choose which to-dos and
