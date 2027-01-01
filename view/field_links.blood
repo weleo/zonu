@@ -1,0 +1,92 @@
+/// The title is wrapped here. A checklist field scrolls horizontally in the toolkit.
+namespace zonu.field_links
+
+pub struct Line {
+    pub id: ui.Id = ui.NO_KEY
+    pub shift: f32 = 0.0
+    pub composing: bool = false
+    pub selection: Option<(u64, u64)> = .None
+}
+
+/// Account for scrolling and selections the toolkit has made since its last change message.
+pub fn current(a: zonu.App, w: ui.Scene<zonu.Msg>) -> Line {
+    let id = w.focused()
+    if a.open == 0 || id.is_none() { return Line {} }
+    if id != zonu.comment_field(a) && !(a.checklist.editing is .Some(step) && id == zonu.step_field(a, step)) { return Line {} }
+    let line = Line { id, composing: w.eph.preedit.is_some() }
+    for f in w.routing.displayed.fields {
+        if f.target.owner.key == id.bits { line.shift = f.slide_dx; break }
+    }
+    if w.eph.selection is .Some(s) && s.field == id {
+        line.selection = .Some((std.num.min(s.anchor, s.head).to_u64(), std.num.max(s.anchor, s.head).to_u64()))
+    } else if w.eph.caret is .Some(c) && c.field == id { line.selection = .Some((c.at.to_u64(), c.at.to_u64())) }
+    line
+}
+
+pub fn key(text: str, range: (u64, u64)) -> ui.Reply<zonu.Msg> {
+    let urls = plain(text, range.0, range.1)
+    if urls.is_empty() { return .Take }
+    .Send(.Note { act: .Open { urls: move urls } })
+}
+
+pub fn title_hit(text: str, links: Vec<(u64, u64)>, lines: Vec<zonu.note.Line>, wide: Vec<f32>, e: ui.InputEvent) -> Option<str> {
+    if e.mods.shift || e.mods.opt || e.mods.ctrl || e.y < 0.0 { return .None }
+    let n = (e.y / zonu.title_view.LINE).to_u64()
+    if n >= lines.len() { return .None }
+    let line = lines[n]
+    for (start, end) in links {
+        let (from, to) = (std.num.max(start, line.from), std.num.min(end, line.to))
+        if from < to && e.x >= zonu.title_view.reach(wide, line.from, from) && e.x < zonu.title_view.reach(wide, line.from, to) {
+            return .Some(text[start..end].clone())
+        }
+    }
+    .None
+}
+
+/// Keep the toolkit field (and its undo stack) in place. Mark links underneath the text.
+pub fn underline(a: zonu.App, mut v: ui.View<zonu.Msg>, raw: str, id: u64, width: f32) {
+    if !raw.contains(":") { return }
+    let text = ui.field_single_line(raw)
+    let active = a.link_line.id == zonu.step_field(a, id)
+    if active && a.link_line.composing { return }
+    let dx = if active { a.link_line.shift } else { 0.0 }
+    let font = ui.Font.sized(zonu.detail.SIZE, ui.FACE_REGULAR)
+    let x = zonu.detail.MARK_W + zonu.detail.GAP
+    for (start, end) in zonu.markdown.addresses(text) {
+        let from = std.f32.max(0.0, dx + v.measure_text(text[0..start], font))
+        let to = std.f32.min(width, dx + v.measure_text(text[0..end], font))
+        if to > from {
+            v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + from, zonu.look.STEP_LINK_Y, to - from, 1.0), fill: a.colors.brand() })
+        }
+    }
+}
+
+pub fn step(a: zonu.App, id: u64, text: str, wide: Vec<f32>, e: ui.InputEvent) -> ui.Reply<zonu.Msg> {
+    let active = a.checklist.editing == .Some(id)
+    let line = if a.link_line.id == zonu.step_field(a, id) { a.link_line } else { Line {} }
+    if line.composing { return .Pass }
+    if e.kind is .Key { key: k, .. } && active && zonu.shortcuts.matches(a, "link", k, e.mods) {
+        let s = a.checklist.line.field.selection
+        return key(text, line.selection ?? (s.start(), s.end()))
+    }
+    if wide.is_empty() { return .Pass }
+    let down = active && a.checklist.line.field.pointer.down
+    let x = e.x - line.shift
+    let at = zonu.note.offset_at(text, zonu.note.Line { from: 0, to: text.len() }, x, { i => wide[i] })
+    match e.kind {
+        .Down { button: .Left, .. } => {
+            if e.mods.shift || e.mods.opt || e.mods.ctrl { return .Pass }
+            for (start, end) in zonu.markdown.addresses(text) {
+                if x < zonu.title_view.reach(wide, 0, start) || x >= zonu.title_view.reach(wide, 0, end) { continue }
+                let url = text[start..end].clone()
+                if e.mods.cmd { return .Send(.Note { act: .Open { urls: [move url], background: true } }) }
+                return .Send(.StepLink { id, act: .Press { at, late: false, x, extend: false, ns: e.time_ns, link: .Some(move url) } })
+            }
+            .Pass
+        }
+        .Move => if down { .Send(.StepLink { id, act: .Drag { at, late: false } }) } else { .Pass }
+        .Up { button: .Left } => if down { .Send(.StepLink { id, act: .Release }) } else { .Pass }
+        .Cancel => if down { .Send(.StepLink { id, act: .Cancel }) } else { .Pass }
+        _ => .Pass
+    }
+}
