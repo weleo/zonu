@@ -1,0 +1,459 @@
+/// Sync beside the window. Comparing, encrypting, merging and saving happen on a thread of their own, waiting for the
+/// server on two others. The window only says what it has and gets a finished book back:
+///
+/// - The window sends its whole book after every edit, with a count of its edits.
+/// - The worker sends back a book with what others did in it. The window takes it over if nobody has edited since, by
+///   comparing two numbers, and says so. Otherwise it drops it. Its own edit is on the way then, or will be. When that
+///   arrives, the worker takes out what it had put in, finds the edit, and puts the news into the window's book.
+///
+/// So nobody ever waits for a lock, an edit is never written over, and nothing is ever merged in the window.
+/// `Worker.hear` is all that decides, and knows no threads, so that tests can let anything arrive in any order.
+namespace zonu.sync
+
+/// What the worker hears.
+pub enum Note {
+    /// The window's book after somebody edited it. `turn` counts the edits, and `base` is the last book it took over.
+    Edited { book: zonu.Book, turn: u64, base: u64 }
+    /// The window shows this book now.
+    Took { base: u64 }
+    /// What to do about this problem, and no other. If there is a different one by now, nothing happens but that it is said.
+    Chose { choice: Choice, about: Problem }
+    /// The Mac woke up, or the network is back.
+    Woke
+    /// Zonu quits. Everything is saved first, and then `News.Gone` comes.
+    Leave
+    Answered { answer: Answer }
+    /// The server has something up to this number.
+    Heard { head: u64 }
+    /// The stream has ended. `held` if it had lasted.
+    Lost { held: bool }
+}
+
+/// What the window hears.
+pub enum News {
+    /// To be shown if the window still has edit `turn` and no later one, and then `Note.Took` with this `id` is due.
+    Book { book: zonu.Book, id: u64, turn: u64 }
+    /// How things stand, whenever that has changed. Never `Step.On`.
+    Stands { problem: Problem }
+    /// These to-dos have a text that is too long to be sent. It stays on this device, and everything else syncs. Said when
+    /// that changes.
+    TooLong { todos: Vec<u64> }
+    /// Whether what somebody typed gets to the disk. Said when it changes.
+    Saves { works: bool }
+    Gone { saved: bool }
+}
+
+/// `at` counts milliseconds and never goes back, `wall_ms` is the clock on the wall, and `minute` the local time.
+@derive(Copy)
+pub struct Moment { pub at: u64, pub wall_ms: u64, pub minute: i64 }
+
+/// What others did is on the server, so the disk may wait until no more of it comes, but not for ever. Whoever writes
+/// can't take in what comes next.
+const REST: u64 = 250
+const MOST_REST: u64 = 2000
+/// The drive has everything for good after so long at most.
+const FLUSH: u64 = 60_000
+/// Even with a stream that seems fine.
+const POLL: u64 = 15 * 60_000
+/// Without a stream.
+const POLL_DEAF: u64 = 60_000
+const TRY_STREAM: u64 = 10 * 60_000
+const MOST_WAIT: u64 = 5 * 60_000
+
+pub struct Worker {
+    pub engine: Engine
+    pub book: zonu.Book
+    /// The window's edit that `book` has in it.
+    priv turn: u64 = 0
+    /// The last book that was sent to the window, and whether it hasn't said yet what became of it.
+    priv placed: u64 = 0
+    priv open: bool = false
+    /// These wait until it has.
+    priv held: Option<Answer> = .None
+    priv chosen: Option<(Choice, Problem)> = .None
+    /// A failed comparison has to finish before a reply may change the book.
+    priv needs_look: bool = false
+    /// A request is on its way.
+    priv asked: bool = false
+    /// What the server said it has, and what it had said when it was last asked. If it doesn't give that, asking again
+    /// at once wouldn't help.
+    priv head: u64 = 0
+    priv seen: u64 = 0
+    pub problem: Problem = Problem { step: .On }
+    /// How often in a row the server couldn't be reached.
+    priv fails: u64 = 0
+    priv long: Vec<u64> = []
+    priv saves: bool = true
+    priv save_fails: u64 = 0
+    /// The stream: whether it is on, and how often in a row it didn't last.
+    priv listens: bool = false
+    priv lost: u64 = 0
+    priv ends: bool = false
+    /// When to do something without being told, or 0.
+    priv ask_at: u64 = 0
+    /// The server asked not to be bothered before.
+    priv quiet_until: u64 = 0
+    priv save_at: u64 = 0
+    /// The latest that `save_at` may be put off to.
+    priv save_by: u64 = 0
+    priv flush_at: u64 = 0
+    priv listen_at: u64 = 0
+    /// What is to be passed on.
+    pub asks: Vec<Ask> = []
+    pub news: Vec<News> = []
+    /// Listen for what comes after this number.
+    pub listen: Option<u64> = .None
+}
+
+/// The first look at the book, as it is on the disk. Nobody else may save it from now on.
+pub fn Worker.start(mut w: Worker, m: Moment) needs { Vault, Shelf } { w.look(.Ask, m) }
+
+pub fn Worker.is_gone(w: Worker) -> bool { w.ends }
+
+pub fn Worker.hear(mut w: Worker, move note: Note, m: Moment) needs { Vault, Shelf } {
+    match move note {
+        .Edited { book, turn, base } => {
+            if base < w.placed && w.open { w.engine.take_back() } else { w.engine.settled() }
+            w.open = false
+            w.book = move book
+            w.turn = turn
+            w.engine.typed = true
+            w.look(.Ask, m)
+            w.go_on(m)
+            // An inbox that never empties must not keep edits off the disk.
+            if w.is_urgent() && w.save_at == 0 { w.save_at = m.at + REST }
+        }
+        .Took { base } => {
+            if !w.open || base != w.placed { return }
+            w.engine.settled()
+            w.open = false
+            w.go_on(m)
+        }
+        .Chose { choice, about } => {
+            if w.open { w.chosen = .Some((choice, about)) } else { w.decide(choice, about, m) }
+        }
+        .Woke => {
+            w.fails = 0
+            w.lost = 0
+            if !w.listens { w.listen_at = m.at }
+            if w.needs_look { w.ask_at = 0; w.go_on(m) } else { w.ask(m) }
+        }
+        .Answered { answer } => {
+            w.asked = false
+            if w.open || w.needs_look { w.held = .Some(move answer) } else { w.take(answer, m) }
+        }
+        .Heard { head } => {
+            w.head = std.num.max(w.head, head)
+            w.lost = 0
+            if w.is_behind_server() { w.ask(m) }
+        }
+        .Lost { held } => {
+            w.listens = false
+            w.lost = if held { 1 } else { w.lost + 1 }
+            // It may have missed something. Three times in a row, and something doesn't let streams through.
+            w.listen_at = m.at + if w.lost >= 3 { TRY_STREAM } else if held { 1 } else { w.pause(w.lost) }
+            if w.lost >= 3 { w.ask_at = m.at + POLL_DEAF } else { w.ask(m) }
+        }
+        .Leave => {
+            // What the window has is in here by now.
+            let saved = w.engine.keep_for_good(w.book)
+            w.news.push(.Gone { saved })
+            w.ends = true
+        }
+    }
+}
+
+/// When something is due without anybody saying anything.
+pub fn Worker.due(w: Worker) -> Option<u64> {
+    let first: Option<u64> = .None
+    for at in [w.ask_at, w.save_at, w.flush_at, w.listen_at] {
+        if at != 0 && (first is .None || first is .Some(x) && at < x) { first = .Some(at) }
+    }
+    first
+}
+
+/// Does what is due.
+pub fn Worker.tick(mut w: Worker, m: Moment) needs { Vault, Shelf } {
+    if w.listen_at != 0 && w.listen_at <= m.at && !w.listens {
+        w.listen_at = 0
+        if m.at < w.quiet_until { w.listen_at = w.quiet_until }
+        else if w.engine.replica.joined && !(w.problem.step is .Deleted) {
+            w.listens = true
+            w.listen = .Some(w.engine.replica.cursor)
+        }
+    }
+    if w.ask_at != 0 && w.ask_at <= m.at {
+        w.ask_at = 0
+        if w.needs_look { w.go_on(m) } else { w.ask(m) }
+    }
+    if w.save_at != 0 && w.save_at <= m.at || w.flush_at != 0 && w.flush_at <= m.at { w.save(m) }
+}
+
+/// Whether somebody typed something that isn't on the disk yet, and it isn't the disk that is to blame.
+pub fn Worker.is_urgent(w: Worker) -> bool { w.engine.typed && w.save_fails == 0 }
+
+priv fn Worker.plan_flush(mut w: Worker, m: Moment) {
+    if w.engine.unflushed && w.flush_at == 0 { w.flush_at = m.at + FLUSH }
+}
+
+pub fn Worker.save(mut w: Worker, m: Moment) needs { Shelf } {
+    w.save_at = 0
+    w.save_by = 0
+    if w.ends { return }
+    // A request may already have saved the book since the last failure. That counts as recovery too.
+    let flush = w.flush_at != 0 && w.flush_at <= m.at
+    let works = if flush { w.engine.keep_for_good(w.book) } else { w.engine.keep(w.book) }
+    if works != w.saves { w.news.push(.Saves { works }) }
+    w.saves = works
+    if works {
+        w.save_fails = 0
+        if flush { w.flush_at = 0 }
+        w.plan_flush(m)
+    } else {
+        w.save_fails += 1
+        w.save_at = m.at + std.num.min(250 << std.num.min(w.save_fails, 5), 4000)
+        if flush { w.flush_at = w.save_at }
+    }
+}
+
+/// What had to wait for the window.
+priv fn Worker.go_on(mut w: Worker, m: Moment) needs { Vault, Shelf } {
+    if !w.open && std.mem.replace(mut w.chosen, .None) is .Some((choice, about)) { w.decide(choice, about, m) }
+    // A retry that came due while the window was deciding runs as soon as it answers.
+    if !w.open && w.needs_look && w.ask_at == 0 { w.look(.Ask, m) }
+    if w.open || w.needs_look { return }
+    let held = std.mem.replace(mut w.held, .None)
+    if move held is .Some(answer) { w.take(answer, m) }
+}
+
+priv fn Worker.decide(mut w: Worker, choice: Choice, about: Problem, m: Moment) needs { Vault, Shelf } {
+    if about == w.problem { w.look(choice, m) } else if !(w.problem.step is .On) { w.news.push(.Stands { problem: w.problem }) }
+}
+
+priv fn Worker.look(mut w: Worker, choice: Choice, m: Moment) needs { Vault, Shelf } {
+    let step = w.engine.look(mut w.book, choice, m.wall_ms, m.minute)
+    w.needs_look = false
+    w.show()
+    // Whoever wrote it learns this now, and not when some request has come back.
+    w.report_long()
+    // Not everything that somebody does is for the others, and then there is nothing to ask.
+    if step is .On && choice is .Ask && w.problem.step is .Done && w.engine.is_level() { return }
+    w.after(step, m)
+}
+
+priv fn Worker.take(mut w: Worker, answer: Answer, m: Moment) needs { Vault, Shelf } {
+    let epoch = w.engine.replica.epoch
+    let step = w.engine.take(mut w.book, answer, m.wall_ms, m.minute)
+    // Sequence numbers from the old server have no meaning after a restore.
+    if epoch != NONE && epoch != w.engine.replica.epoch { w.head = 0; w.seen = 0 }
+    w.show()
+    w.after(step, m)
+}
+
+/// Sends the window what is new.
+priv fn Worker.show(mut w: Worker) {
+    if !std.mem.replace(mut w.engine.moved, false) { return }
+    w.placed += 1
+    w.open = true
+    w.news.push(.Book { book: w.book.clone(), id: w.placed, turn: w.turn })
+}
+
+priv fn Worker.report_long(mut w: Worker) {
+    let long = w.engine.replica.too_long()
+    if long != w.long {
+        w.news.push(.TooLong { todos: long.clone() })
+        w.long = move long
+    }
+}
+
+priv fn Worker.after(mut w: Worker, step: Step, m: Moment) needs { Vault, Shelf } {
+    w.plan_flush(m)
+    if w.engine.is_behind() && !w.engine.typed && w.save_fails == 0 {
+        if w.save_by == 0 { w.save_by = m.at + MOST_REST }
+        w.save_at = std.num.min(m.at + REST, w.save_by)
+    }
+    if step is .On {
+        w.ask(m)
+        return
+    }
+    w.report_long()
+    let problem = w.engine.problem(step)
+    if problem != w.problem { w.news.push(.Stands { problem }) }
+    w.problem = problem
+    w.ask_at = 0
+    match step {
+        .Later { status, wait_s } if is_passing(status) => {
+            w.fails += 1
+            if wait_s > 0 { w.quiet_until = m.at + wait_s * 1000 }
+            w.ask_at = m.at + std.num.max(wait_s * 1000, w.pause(w.fails))
+            return
+        }
+        .Trouble | .Clock => {
+            w.needs_look = true
+            w.fails += 1
+            w.ask_at = m.at + w.pause(w.fails)
+            return
+        }
+        // Until somebody decides, or for good.
+        .Changed { .. } | .Deleted => return
+        _ => ()
+    }
+    w.fails = 0
+    w.ask_at = m.at + if w.lost >= 3 { POLL_DEAF } else { POLL }
+    if !w.listens && w.listen_at == 0 { w.listen_at = m.at }
+    if w.is_behind_server() { w.ask(m) }
+}
+
+/// Twice as long each time, and not the same on every device.
+priv fn Worker.pause(w: Worker, times: u64) -> u64 {
+    let most = std.num.min(1000 << std.num.min(times - 1, 9), MOST_WAIT)
+    most / 2 + (w.engine.replica.node >> (times % 32)) % (most / 2 + 1)
+}
+
+priv fn Worker.is_behind_server(w: Worker) -> bool { w.head > w.engine.replica.cursor && w.head > w.seen }
+
+priv fn Worker.ask(mut w: Worker, m: Moment) needs { Vault, Shelf } {
+    // An answer brings everything, also what was sealed in the meantime.
+    if w.asked || w.held is .Some(_) || w.needs_look || w.ends || w.problem.step is .Deleted { return }
+    if m.at < w.quiet_until {
+        w.ask_at = w.quiet_until
+        return
+    }
+    if w.problem.step is .Changed { .. } && !w.engine.is_known() { return }
+    let next = w.engine.ask(w.book)
+    w.plan_flush(m)
+    match move next {
+        .Some(ask) => {
+            w.asked = true
+            w.seen = w.head
+            w.ask_at = 0
+            w.asks.push(move ask)
+        }
+        .None => w.after(.Trouble, m)
+    }
+}
+
+// ---- Threads ----
+
+/// The way back into the window's loop.
+pub shareable service Bell {
+    /// There is something in the channel with the news.
+    fn ring()
+}
+
+/// The stream on which the server says that there is something new.
+pub shareable service Ear {
+    fn listen(since: u64, bearer: str) -> bool
+    /// Waits for a while. The newest number, 0 if there is none, or -1 once the stream has ended.
+    fn heard() -> i64
+    /// Ends the stream.
+    fn hush()
+}
+
+pub fn moment() -> Moment needs { std.sys.Clock } {
+    let wall = std.time.wall_ns()
+    let offset = std.sys.Clock.zone_offset(std.time.Timestamp { ns: wall }) ?? 0
+    Moment { at: std.sys.Clock.now() / 1_000_000, wall_ms: (wall / 1_000_000).to_u64(), minute: (wall / 1_000_000_000 + offset) / 60 }
+}
+
+/// Syncs until `Note.Leave`. Meant for a thread of its own. `book` is the one that was just read from the disk.
+/// From now on only this saves it.
+pub fn run(secret: [u8; 16], book: zonu.Book, inbox: std.sync.Channel<Note>, news: std.sync.Channel<News>)
+    needs { Vault, Shelf, Line, Ear, Bell, std.sys.Clock, std.tasks.Tasks } fails { NoVault }
+{
+    let w = Worker { engine: Engine.open(secret)?, book: book.clone() }
+    let bearer = w.engine.keys.bearer()
+    Line.halt(false)
+    let asks = std.sync.Channel.unbounded<Ask>()
+    let ears = std.sync.Channel.unbounded<u64>()
+    scope {
+        let net = fork {
+            while (try asks.recv()) is .Ok(ask) { let _ = inbox.send(.Answered { answer: Line.send(ask, bearer) }) }
+        }
+        let ear = fork {
+            while (try ears.recv()) is .Ok(since) { let _ = inbox.send(.Lost { held: listen(since, bearer, inbox) }) }
+        }
+        w.start(moment())
+        w.pass_on(asks, ears, news)
+        while !w.is_gone() {
+            // Only when nobody wants anything any more is there time for the disk. Then an edit doesn't wait, though.
+            if inbox.len() == 0 && w.is_urgent() {
+                w.save(moment())
+                w.pass_on(asks, ears, news)
+            }
+            let now = std.sys.Clock.now() / 1_000_000
+            let wait = match w.due() { .Some(at) => if at > now { at - now } else { 0 }, .None => 3_600_000 }
+            if wait == 0 {
+                w.tick(moment())
+                w.pass_on(asks, ears, news)
+                continue
+            }
+            let note = inbox.recv_timeout(wait * 1_000_000).ok()
+            if move note is .Some(x) { w.hear(move x, moment()) }
+            else if std.sync.Channel.is_closed(inbox) { w.hear(.Leave, moment()) }
+            else { w.tick(moment()) }
+            if w.is_gone() { break }
+            w.pass_on(asks, ears, news)
+        }
+        std.sync.Channel.close(asks)
+        std.sync.Channel.close(ears)
+        // Whoever quits doesn't wait for a server.
+        Line.halt(true)
+        Ear.hush()
+        net.join_ok()
+        ear.join_ok()
+    }
+    // Gone lets the window start another worker using the same network library.
+    w.pass_on(asks, ears, news)
+    std.sync.Channel.release(move asks)
+    std.sync.Channel.release(move ears)
+}
+
+/// Whether the stream had lasted.
+priv fn listen(since: u64, bearer: str, inbox: std.sync.Channel<Note>) -> bool needs { Ear, std.sys.Clock } {
+    let from = std.sys.Clock.now()
+    let held = false
+    if !Ear.listen(since, bearer) { return false }
+    loop {
+        let head = Ear.heard()
+        if head < 0 { return held || std.sys.Clock.now() - from > 30_000_000_000 }
+        if head == 0 { continue }
+        held = true
+        let _ = inbox.send(.Heard { head: head.to_u64() })
+    }
+}
+
+priv fn Worker.pass_on(mut w: Worker, asks: std.sync.Channel<Ask>, ears: std.sync.Channel<u64>, news: std.sync.Channel<News>) needs { Bell } {
+    for ask in move std.mem.take(mut w.asks) { let _ = asks.send(move ask) }
+    if std.mem.replace(mut w.listen, .None) is .Some(since) { let _ = ears.send(since) }
+    if w.news.is_empty() { return }
+    for one in move std.mem.take(mut w.news) { let _ = news.send(move one) }
+    Bell.ring()
+}
+
+// ---- The window's side ----
+
+/// What the window has to remember. All of this is cheap enough for the main thread.
+@derive(Copy)
+pub struct Ours {
+    /// Counts the edits.
+    turn: u64 = 0
+    /// The last book that was taken over.
+    base: u64 = 0
+}
+
+/// Somebody edited the book. This is the only time the window copies it.
+pub fn Ours.edited(mut o: Ours, book: zonu.Book, inbox: std.sync.Channel<Note>) {
+    o.turn += 1
+    let _ = inbox.send(.Edited { book: book.clone(), turn: o.turn, base: o.base })
+}
+
+/// Takes over what the worker sent, if it still fits. Edits have to be sent with `edited` before this, in the same turn
+/// of the main loop. Whether `book` is another one now.
+pub fn Ours.took(mut o: Ours, mut book: zonu.Book, move new: zonu.Book, id: u64, turn: u64, inbox: std.sync.Channel<Note>) -> bool {
+    if turn != o.turn { return false }
+    book = move new
+    o.base = id
+    let _ = inbox.send(.Took { base: id })
+    true
+}

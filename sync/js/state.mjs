@@ -1,4 +1,4 @@
-import { check, Writer, read, raw, hex, text, id as randomId } from './wire.mjs'
+import { check, Writer, read, raw, hex, text, utf8, id as randomId } from './wire.mjs'
 import { hash } from './crypto.mjs'
 
 export const INBOX = '0'.repeat(31) + '1'
@@ -30,10 +30,26 @@ function edge(neighbor, step) {
   return neighbor.slice(0, i) + counter.toString(16).padStart(8, '0') + '80'
 }
 
-export function nextId(previous, linked, isLive = () => false, fresh = randomId) {
+// The first 16 bytes of SHA-256 over a label and the parts.
+const derived = async (label, ...parts) =>
+  (await hash(Uint8Array.from([utf8('zonu-sync-v1/' + label), ...parts].flatMap(x => [...x])))).slice(0, 32)
+
+// The ID after `previous` in the series number `n` that starts there.
+const BRANCHES = 16
+export function branch(previous, n) {
   check(raw(previous).length === 16)
-  let candidate = BigInt.asUintN(128, BigInt('0x' + previous) + 1n).toString(16).padStart(32, '0')
-  if (candidate !== linked) while (isLive(candidate)) candidate = fresh()
+  return derived('next', raw(previous), new Writer().u(n).finish())
+}
+// The ID of a child copied from `source` into the to-do `parent`.
+export const childId = (kind, source, parent) => derived('copy', [kind], raw(parent), raw(source))
+
+export async function nextId(previous, linked, isLive = () => false, fresh = randomId) {
+  for (let n = 0; n < BRANCHES; n++) {
+    const candidate = await branch(previous, n)
+    if (candidate === linked || !isLive(candidate)) return candidate
+  }
+  let candidate
+  do candidate = fresh(); while (isLive(candidate))
   return candidate
 }
 
@@ -78,26 +94,32 @@ for (const kind of [2, 3]) {
   // 15–33, keeping the holes for fields that belong only to one kind.
   const todo = kind === 3
   const added = ['str', 'bool', 'i?', todo ? 'id?' : null, todo ? 'bool' : null, 'id?',
-    todo ? null : 'bool', todo ? null : 'bool', 'bool', 'str', 'str', 'str', 'str',
+    todo ? null : 'bool', null, 'bool', 'str', 'str', 'str', 'str',
     'bool', 'i?', null, 'i?', 'bool', 'i?']
   added.forEach((type, i) => { schema[kind][15 - 4 + i] = type })
   schema[kind][36 - 4] = 'bool' // pending
   schema[kind][38 - 4] = 'i?' // made_for
   schema[kind][39 - 4] = 'id?' // follows
 }
+schema[3][37 - 4] = 'bool' // stopped
+schema[2][41 - 4] = schema[3][41 - 4] = 'i?' // the day of the month a repeat goes by
+schema[3][40 - 4] = 'id?' // the one before it in its series
 schema[4][16 - 4] = 'bool'
 schema[9][18 - 4] = 'str' // someday_shut
 schema[9][19 - 4] = 'str' // quick_today
 
-export const reserved = (kind, n) => (kind === 1 && n === 5) || (kind === 3 && (n === 11 || n === 14))
+export const reserved = (kind, n) => (kind === 1 && n === 5) || (kind === 2 && n === 22) || (kind === 3 && (n === 11 || n === 14))
 const known = kind => kind >= 1 && kind < schema.length
+
+// What each known field holds, or null. order.json has all of them, so that both sides agree.
+export const shape = (kind, n) => (known(kind) && (n <= 3 ? common[n - 1] : schema[kind][n - 4])) || null
 
 function validate(kind, { number, wire, value }) {
   check(Number.isInteger(number) && number > 0 && number <= 536870911)
   check([0, 1, 2, 3].includes(wire))
   if (wire === 3) check(value === null)
   if (!known(kind)) return
-  const type = number <= 3 ? common[number - 1] : schema[kind][number - 4]
+  const type = shape(kind, number)
   if (!type || (type.endsWith('?') && wire === 3)) return
   if (type === 'bool') return check(wire === 0 && (value === '0' || value === '1'))
   if (type.startsWith('i') && type !== 'id?') return check(wire === 1)
@@ -176,8 +198,11 @@ export const decodeBatch = data => read(data, r => ({
 
 export const keyOf = e => e.kind + e.id
 
+// The node of what was only copied into the next occurrence. Any edit is later.
+export const NOBODY = '0'.repeat(16)
+
 export function wins(f, prev) {
-  return !prev || (compare(BigInt(f.hlc), BigInt(prev.hlc)) ||
+  return !prev || (compare(f.node !== NOBODY, prev.node !== NOBODY) || compare(BigInt(f.hlc), BigInt(prev.hlc)) ||
     compare(f.node, prev.node) || valueOrder(f, prev)) > 0
 }
 
@@ -260,12 +285,27 @@ export const decodeChunk = data => read(data, r => {
   return { id, index, count, covers: r.u(), slice: r.bytes() }
 })
 
+// Field 41: the due date it was written for times 32, plus the day. For any other due date, that one says the day.
+export function repeatDay(value, due) {
+  const n = BigInt(value)
+  const day = Number(BigInt.asUintN(5,n))
+  return due === null || (n - BigInt(day)) / 32n === BigInt(due) ? day : new Date(due * 86400000).getUTCDate()
+}
+
+// Field 10: an even value is twice the minute since 1970. An odd one is twice the minute of the day plus 1, on the start day.
+// Without a start day that one is silent.
+export function reminder(value, start) {
+  const n = BigInt(value), half = BigInt.asIntN(64, n >> 1n)
+  if (n % 2n === 0n) return Number(half)
+  return start === null ? null : start * 1440 + Number(half)
+}
+
 // The caller supplies all synced fields of the new occurrence and the children
 // to copy (source IDs, with their new values). Parent references are derived.
-export function occurrence(state, previous, fields, children) {
+export async function occurrence(state, previous, fields, children) {
   const linked = state.get(3 + previous)?.fields.get(13)?.value
   const alive = key => state.get(key)?.fields.get(1)?.value === '1'
-  const id = nextId(previous, linked, candidate => alive(3 + candidate))
+  const id = await nextId(previous, linked, candidate => alive(3 + candidate))
   const ref = (number, value) => ({ number, wire:2, value })
   const expected = [1,2,3,4,5,6,7,8,9,10,12,13]
   check(expected.every((n,i) => fields[i]?.number === n))
@@ -273,15 +313,19 @@ export function occurrence(state, previous, fields, children) {
     f.number >= 15 && f.number > fields[expected.length + i - 1].number))
   // A peer may already have completed this occurrence and linked the next.
   fields = fields.filter(f => f.number !== 7 && f.number !== 13 && f.number !== 16 && f.number !== 36)
+  if (!fields.some(f => f.number === 40)) {
+    const at = fields.findIndex(f => f.number > 40)
+    fields.splice(at < 0 ? fields.length : at,0,ref(40,previous))
+  }
   const writes = [{ kind:3, id:previous, fields:[ref(13,id)] }, { kind:3, id, fields }]
   const keep = new Set()
   for (const source of children) {
     const kind = source.kind
     check(kind >= 4 && kind <= 6)
-    const childId = nextId(source.id, null, candidate =>
-      alive(kind + candidate) && state.get(kind + candidate).fields.get(2)?.value !== id)
-    keep.add(kind + childId)
-    writes.push({ kind, id:childId, fields:source.fields.map(f => f.number === 2 ? ref(2,id) : f) })
+    let child = await childId(kind, source.id, id)
+    while (alive(kind + child) && state.get(kind + child).fields.get(2)?.value !== id) child = randomId()
+    keep.add(kind + child)
+    writes.push({ kind, id:child, fields:source.fields.map(f => f.number === 2 ? ref(2,id) : f) })
   }
   for (const entity of state.values()) {
     if (entity.kind < 4 || entity.kind > 6 || entity.fields.get(2)?.value !== id) continue

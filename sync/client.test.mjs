@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { random, id, hex, utf8 } from './js/wire.mjs'
 import { Client } from './js/client.mjs'
-import { apply, digest, show, INBOX, decodeBatch, occurrence, nextId, encodeBatch, encodeChunk, MAX_HLC, MAX_VALUE } from './js/state.mjs'
+import { apply, digest, show, INBOX, decodeBatch, occurrence, nextId, childId, encodeBatch, encodeChunk, MAX_HLC, MAX_VALUE } from './js/state.mjs'
 import { open, seal } from './js/crypto.mjs'
 import { parsePush, response, upload } from './js/api.mjs'
 import { MemoryStore } from './server/store.mjs'
@@ -315,10 +315,11 @@ test('a skipped record advances the cursor but cannot be compacted away', async 
 
 test('offline repeat completions agree and a removed step stays gone on reuse', async t => {
   const [a,b] = await clients(t,{}, {},{})
-  const item = id(), next = nextId(item)
+  const item = id(), next = await nextId(item)
   const fields = [...created('Clean'),bool(false,5),{number:6,wire:1,value:'1'},
     ...[7,8,9,10].map(number=>({number,wire:3,value:null})),title('',12),{number:13,wire:3,value:null}]
   fields.splice(2,0,{number:3,wire:2,value:'80'})
+  fields.push({number:41,wire:1,value:'19'})
   const steps = ['Kitchen','Bath'].map(s=>({kind:4,id:id(),fields:[bool(true),parent(item),title(s)]}))
   function write(client,ops) {
     for (const op of ops) client.queue(op.kind,op.id,op.fields)
@@ -327,20 +328,20 @@ test('offline repeat completions agree and a removed step stays gone on reuse', 
   write(a,steps)
   await a.sync()
   await b.sync()
-  for (const client of [a,b]) write(client,occurrence(client.state,item,fields,steps))
+  for (const client of [a,b]) write(client,await occurrence(client.state,item,fields,steps))
   await a.sync()
   await b.sync()
   await a.sync()
   assert.equal(a.state.size,6)
-  const removed = nextId(steps[1].id)
+  const removed = await childId(4,steps[1].id,next)
   assert.deepEqual(show(a.state,4,removed),{visible:true,parent:next})
   a.queue(3,next,[bool(false)])
   a.queue(4,steps[1].id,[bool(false)])
-  write(a,occurrence(a.state,item,fields,steps.slice(0,1)))
+  write(a,await occurrence(a.state,item,fields,steps.slice(0,1)))
   await a.sync()
   await b.sync()
   assert.equal(show(b.state,4,removed).visible,false)
-  assert.equal(show(b.state,4,nextId(steps[0].id)).visible,true)
+  assert.equal(show(b.state,4,await childId(4,steps[0].id,next)).visible,true)
 })
 
 test('a lost create ack cannot undo a deletion after receipt expiry', async t => {

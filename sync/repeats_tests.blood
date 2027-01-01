@@ -663,3 +663,68 @@ test "only the device that finished later has made its copy when the two meet" {
         assert a.book.lists.any({ l => l.template.is_some() && l.done_at.is_none() && l.when == .Some(.Day { day: day + 1 }) })
     } }
 }
+
+test "the day of the month belongs to the rule of a template, and no two devices make a rule together" {
+    for moves_later in [true, false] {
+        provide { std.sys.MemFs, Pretend(1280) } {
+            let s = Server {}
+            let (a, b) = two_daily(mut s)?
+            let monthly = zonu.Repeat { every: .Month }
+            change_rule(mut a.book, a.book.templates.todos[0].todo.id, zonu.Repeat { anchor: 5, ..monthly }, zonu.Rule {}, a.today() + 20)
+            a.agree(mut b, mut s)?
+            let (ia, ib) = (a.book.templates.todos[0].todo.id, b.book.templates.todos[0].todo.id)
+            // One moves it to another day of the month, and the other one pauses it.
+            b.now += 60_000
+            let next = a.today() + 30
+            if moves_later {
+                a.book.pause([ia])
+                change_rule(mut b.book, ib, zonu.Repeat { anchor: 20, ..monthly }, zonu.Rule {}, next)
+            } else {
+                change_rule(mut a.book, ia, zonu.Repeat { anchor: 20, ..monthly }, zonu.Rule {}, next)
+                b.book.pause([ib])
+            }
+            let later = b.book.series(ib)
+            assert later is .Some(x) && x.rule.paused != moves_later
+            a.agree(mut b, mut s)?
+            assert a.book.series(ia) == later && b.book.series(ib) == later
+        }
+    }
+}
+
+test "a next copy gets its earlier day also while somebody goes on in a window that doesn't show it yet" {
+    provide { std.sys.MemFs, Pretend(1281) } {
+        let s = Server {}
+        let (a, b) = two_after(mut s)?
+        let day = a.today()
+        a.book.templates.todos[0].todo.remind = .Some(day * 1440 + 540)
+        a.agree(mut b, mut s)?
+        // A finishes it today, and hasn't made the next one. B does that tomorrow, and has.
+        a.finish_all()
+        a.done(mut s)?
+        let d = mac_from(b.dir, b.now + 86_400_000)?
+        let _ = d.book.set_done([t.id for t in d.book.todos if t.title == "Plants"], true, day + 1, d.moment().minute)
+        let _ = d.book.repeat_until(day + 2, d.moment().minute + 1440, Set.new<u64>())
+        d.edited()
+        d.work()
+        while !d.news.is_empty() { d.look() }
+        d.work()
+        let next = d.book.todos.find_index({ t => t.title == "Plants" && !t.is_done() }) ?? 999
+        assert d.book.todos[next].when == .Some(.Day { day: day + 2 }) && d.book.todos[next].remind == .Some((day + 2) * 1440 + 540)
+        for _ in 0..6u64 { d.arrive(mut s)?; d.answered(); d.work() }
+        let there = d.worker.book.todos[d.worker.book.todo_ix(d.book.todos[next].id) ?? 999]
+        assert there.when == .Some(.Day { day: day + 1 }) && there.remind == .Some((day + 1) * 1440 + 540)
+        d.book.todos[next].note = "blue pot"
+        d.edited()
+        let all: Vec<Mac> = [move d]
+        settle_all(mut all, mut s)?
+        a.done(mut s)?
+        let z = device("z", zonu.Book.new())?
+        z.done(mut s)?
+        assert all[0].is_calm()
+        for x in [a.book.clone(), all[0].book.clone(), z.book.clone()] {
+            let open = [t.clone() for t in x.todos if t.title == "Plants" && !t.is_done()]
+            assert open.len() == 1 && open[0].note == "blue pot"
+            assert open[0].when == .Some(.Day { day: day + 1 }) && open[0].remind == .Some((day + 1) * 1440 + 540)
+        }
+    }
+}

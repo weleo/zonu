@@ -22,7 +22,6 @@ const UNDER: u32 = 18
 const FRESH: u32 = 19
 const TEMPLATE: u32 = 20
 const LOOSE: u32 = 21
-const REMINDED: u32 = 22
 const RULE: u32 = 23
 const DAYS: u32 = 24
 const FROM: u32 = 25
@@ -37,11 +36,18 @@ const NEXT_DAY: u32 = 33
 const WRAPPER: u32 = 34
 const MORE: u32 = 35
 const PENDING: u32 = 36
-/// 37 belongs to `stopped`, which the engine that runs in the background brings (#87).
+/// The series goes on in the next one and no longer here. The repeat has a field of its own, because changing the date
+/// writes that as well, and must not start a second series.
+const STOPPED: u32 = 37
+/// The day that a template made this copy for, and the copy that `follows` names. See sync/repeats.blood.
 const MADE_FOR: u32 = 38
-/// The copy that `follows` names.
 const FOLLOWS: u32 = 39
-// 40 and 41 belong to #87: the to-do that one is the next of, and the day of the month a repeat goes by.
+/// The to-do that this one is the next one of. It can't be told from the id.
+const PREVIOUS: u32 = 40
+/// The day of the month that a repeat goes by, and the due date it belongs to. In the repeat itself it would take the rest of
+/// that along, over what another device changed there. With another due date, that one says what the day is: somebody moved
+/// it and didn't know of this.
+const ANCHOR: u32 = 41
 
 // One book, even if the devices first wrote to it offline.
 const SEEN_DAY: u32 = 5
@@ -64,7 +70,11 @@ fn child(kind: u8) -> bool { kind >= STEP && kind <= FILE }
 fn numbered(kind: u8) -> bool { kind >= FOLDER && kind <= TODO || kind == TAG_KIND || kind == HEADING }
 
 fn Entity.extended(e: Entity) -> bool {
-    e.kind >= TAG_KIND || !e.long.is_empty() || !e.regs.is_empty() && e.regs[e.regs.len() - 1].no >= WHEN
+    if e.kind >= TAG_KIND || !e.long.is_empty() { return true }
+    let k = e.regs.len()
+    // Those are read with the fields that every to-do has.
+    while k > 0 && (e.regs[k - 1].no is STOPPED | ANCHOR | PREVIOUS) { k -= 1 }
+    k > 0 && e.regs[k - 1].no >= WHEN
 }
 
 fn extra_shape(kind: u8, no: u32) -> Shape {
@@ -73,7 +83,7 @@ fn extra_shape(kind: u8, no: u32) -> Shape {
         match no {
             WHEN | DAYS | FROM | ENDS | SETS => return .Text
             CANCELED | RULE | PAUSED | MASTER | PENDING => return .Bool
-            CHANGED | MOVED | TRASHED | NEXT_DAY | MADE_FOR => return .IntOrNull
+            CHANGED | MOVED | TRASHED | NEXT_DAY | MADE_FOR | ANCHOR => return .IntOrNull
             TEMPLATE | FOLLOWS => return .RefOrNull
             _ => ()
         }
@@ -82,8 +92,9 @@ fn extra_shape(kind: u8, no: u32) -> Shape {
         (LIST, CREATED | DONE_AT | DUE | REMIND) | (HEADING, ARCHIVED) | (BOOK, SEEN_DAY | LOGGED) => .IntOrNull
         (LIST, REPEAT) => .RepeatOrNull
         (LIST, NOTE) | (TAG_KIND, KEY) => .Text
-        (LIST, LOOSE | REMINDED) | (TODO, FRESH) | (STEP, CANCELED) => .Bool
-        (TODO, UNDER) | (TAGGING, TARGET) => .RefOrNull
+        (LIST, LOOSE) | (TODO, FRESH) | (STEP, CANCELED) => .Bool
+        (TODO, UNDER | PREVIOUS) | (TAGGING, TARGET) => .RefOrNull
+        (TODO, STOPPED) => .Bool
         (TAGGING | TODAY, OWNER_KIND) => .Int
         (BOOK, SOMEDAY_SHUT | QUICK_TODAY) => .Text
         (BOOK, _) => if no >= REMINDERS && no <= NEXT_STEPS { .Text } else { .Unknown }
@@ -141,8 +152,37 @@ fn Entity.rule(e: Entity, repeat: Option<zonu.Repeat>) -> Option<zonu.Rule> {
     })
 }
 
-fn Entity.repeat(e: Entity) -> Option<zonu.Repeat> {
-    if e.value(REPEAT) is .Some(.B { data }) { repeat_of(data) } else { .None }
+fn Entity.repeat(e: Entity) -> Option<zonu.Repeat> { anchored(e.value(REPEAT), e.value(ANCHOR), e.int(DUE)) }
+
+/// What `REPEAT` and `ANCHOR` say together.
+priv fn anchored(repeat: Option<view zonu.sync.Value>, anchor: Option<view zonu.sync.Value>, due: Option<i64>) -> Option<zonu.Repeat> {
+    let .Some(.B { data }) = repeat else { return .None }
+    let r = repeat_of(data)?
+    .Some(if anchor is .Some(.I { n }) { zonu.Repeat { anchor: day_in(n, due), ..r } } else { r })
+}
+
+/// The value of `ANCHOR`.
+fn anchor_value(due: Option<i64>, day: u8) -> zonu.sync.Value { .I { n: std.num.clamp(due ?? 0, -zonu.FAR, zonu.FAR) * 32 + day.to_i64() } }
+
+fn day_in(n: i64, due: Option<i64>) -> u8 {
+    let of = n.div_floor(32)
+    let day = std.num.clamp(due ?? of, -zonu.FAR, zonu.FAR)
+    if of == day { (n - of * 32).to_u8() } else { zonu.dates.day_of_month(day) }
+}
+
+/// Which day it goes by is a field of its own. Moving the date alone doesn't write it, see `ANCHOR`.
+fn Entity.hold_repeat(mut e: Entity, x: Option<zonu.Repeat>, due: Option<i64>, mut p: Pen) {
+    let had = anchored(e.based(REPEAT), e.based(ANCHOR), due)
+    e.hold(REPEAT, x is .None, mut p, { v => match v { .B { data } => repeat_of(data) is .Some(r) && x is .Some(y) && r.every == y.every && r.n == y.n, _ => x is .None } }, { => repeat_value(x) })
+    let .Some(r) = x else { return }
+    // Whoever moves the date may not see that it repeats. So a new repeat always says which date its day is from.
+    let is_known = if had is .Some(y) && !e.wrote(REPEAT, p) { y.anchor == r.anchor } else { r.anchor == 0 }
+    e.hold(ANCHOR, is_known, mut p, { v => match v { .I { n } => day_in(n, due) == r.anchor, _ => is_known } }, { => anchor_value(due, r.anchor) })
+}
+
+/// The book has this repeat, whatever the fields say.
+fn Entity.settle_repeat(mut e: Entity, x: Option<zonu.Repeat>) {
+    if x is .None { e.settle(REPEAT, .Some(.Null)) } else { e.settle(REPEAT, .None) }
 }
 
 /// Suppress impossible combinations in the book without stamping them as local edits.
@@ -159,7 +199,7 @@ fn Entity.settle_status(mut e: Entity, done: bool, repeat: Option<zonu.Repeat>) 
 /// Whether this look wrote the field.
 fn Entity.wrote(e: Entity, no: u32, p: Pen) -> bool {
     let i = e.slot(no)
-    i < e.regs.len() && e.regs[i].no == no && e.regs[i].sent is .Pending && e.regs[i].stamp == p.stamp
+    i < e.regs.len() && e.regs[i].no == no && e.regs[i].sent is .Pending && e.regs[i].stamp.hlc == p.stamp.hlc
 }
 
 /// When it was finished and whether it was canceled is one answer. So whoever gives one half gives the other, too. Or
@@ -193,42 +233,57 @@ fn Entity.hold_step(mut e: Entity, s: zonu.Step, mut p: Pen) {
 /// says about them counts as said, and doesn't turn up again on the other devices only.
 fn Entity.uncover(mut e: Entity, from: u32, to: u32) { for g in mut e.regs { if g.no >= from && g.no <= to { g.base = .None } } }
 
+/// Whether it repeats, or `based`, did so in the book.
+fn Entity.repeats(e: Entity) -> bool { e.value(REPEAT) is .Some(.B { .. }) && !e.flag(STOPPED, false) }
+fn Entity.based_repeats(e: Entity) -> bool { e.based(REPEAT) is .Some(.B { .. }) && !(e.based(STOPPED) is .Some(.U { n: 1 })) }
+
+/// Reopening a to-do whose next one stays ends the series here. Only giving it a repeat again takes that back.
+fn Entity.hold_stop(mut e: Entity, t: zonu.Todo, mut p: Pen) {
+    if t.repeat is .Some(_) { e.hold_flag(STOPPED, false, mut p) }
+    else if !t.is_done() && e.based(DONE_AT) is .Some(.I { .. }) && ref_in(e.based(NEXT)) is .Some(_) && e.based_repeats() { e.hold_flag(STOPPED, true, mut p) }
+}
+
 /// The repeat, and what it hides.
-fn Entity.hold_series(mut e: Entity, x: Option<zonu.Repeat>, mut p: Pen) {
-    e.hold_repeat(x, mut p)
+fn Entity.hold_series(mut e: Entity, x: Option<zonu.Repeat>, due: Option<i64>, mut p: Pen) {
+    e.hold_repeat(x, due, mut p)
     if e.wrote(REPEAT, p) { e.uncover(RULE, MOVED) }
+    // Whoever chooses the date chooses its day. A copy made later for the same date, from another day, must not win.
+    if x is .Some(r) && e.wrote(DUE, p) && !e.wrote(ANCHOR, p) { e.write(ANCHOR, anchor_value(due, r.anchor), mut p) }
 }
 
 fn Entity.hold_list(mut e: Entity, l: zonu.List, template: Option<zonu.sync.Id>, mut p: Pen, mut finish: Pen) {
     e.hold_maybe(CREATED, l.created, mut p)
     e.hold_state(l.done_at, l.canceled, l.pending, mut finish)
     e.hold_maybe(DUE, l.due, mut p)
-    e.hold_series(l.repeat, mut p)
-    e.hold_maybe(REMIND, l.remind, mut p)
+    e.hold_series(l.repeat, l.due, mut p)
+    e.hold_remind(l.when, l.remind, mut p)
     e.hold_text(NOTE, l.note, mut p)
     e.hold_json(WHEN, l.when, .None, mut p)
     e.hold_maybe(CHANGED, l.changed, mut p)
     e.hold_ref(TEMPLATE, template, mut p)
     e.hold_flag(LOOSE, l.loose is .Some(_), mut p)
-    e.hold_flag(REMINDED, l.reminded is .Some(_), mut p)
     e.hold_rule(l.rule, mut p)
     e.hold_maybe(MADE_FOR, l.made_for, mut p)
     e.join_rule(mut p)
 }
 
-fn Entity.fill_list(mut e: Entity, mut l: zonu.List) {
+fn Entity.fill_list(mut e: Entity, mut l: zonu.List, minute: i64) {
     l.created = e.int(CREATED)
     l.done_at = e.int(DONE_AT)
     l.due = e.int(DUE)
     l.repeat = e.repeat()
-    l.remind = e.int(REMIND)
     l.note = e.shown_text(NOTE)
     l.when = e.read_json<Option<zonu.When>>(WHEN, .None)
     l.canceled = if l.done_at is .Some(_) { e.mark(CANCELED) } else { .None }
     l.pending = if l.done_at is .Some(_) { e.mark(PENDING) } else { .None }
     l.changed = e.int(CHANGED)
     l.loose = e.mark(LOOSE)
-    l.reminded = e.mark(REMINDED)
+    let remind = e.remind()
+    if remind != l.remind {
+        l.remind = remind
+        // Every device rings by itself, as for a to-do.
+        l.reminded = if remind is .Some(at) && at <= minute { .Some(.Yes) } else { .None }
+    }
     l.rule = e.rule(l.repeat)
     l.made_for = e.int(MADE_FOR)
     e.settle_status(l.done_at is .Some(_), l.repeat)
@@ -269,6 +324,11 @@ fn Replica.hold_book(mut r: Replica, b: zonu.Book, mut p: Pen) {
     r.hold_more(i, b.trash.more, mut p, TRASH_MORE)
     r.hold_more(i, b.templates.more, mut p, TEMPLATES_MORE)
     r.hold_more(i, b.more, mut p)
+}
+
+/// Whether the devices with this number show Today by project.
+fn Replica.groups_today(r: Replica) -> bool {
+    if r.state.find(BOOK, INBOX) is .Some(i) { r.state.all[i].read_json<bool>(GROUP, true) } else { true }
 }
 
 fn Entity.fill_book(mut e: Entity, mut b: zonu.Book) {
