@@ -13,7 +13,7 @@ You’re halfway through a sentence when you remember the bread. Press ⌃Space,
 When the bread is bought, tick it off and a bell rings.
 
 Collect to-dos in the Inbox, plan them in Today, Upcoming, Anytime or Someday, and find finished ones in the Logbook.
-The sidebar also shows Trash and your lists and folders. Star a to-do and Starred appears there too.
+The sidebar also shows Trash and your projects and areas. Star a to-do and Starred appears there too.
 To-dos can have a deadline, repeats, a reminder, subtasks, a note, files and comments.
 Choose from seven wallpapers drawn by code. Light or dark with the Mac.
 
@@ -33,6 +33,9 @@ own, so it can be installed beside Zonu. The first nightly isn't out yet. Versio
 
 Use **Edit → Copy Link** to open a to-do or list from somewhere else. [Zonu links](docs/url-scheme.md) also let
 other apps search, add and update to-dos with your permission.
+
+[Assistants](docs/assistant.md) such as Claude, ChatGPT and Cursor can read and change to-dos on the same Mac once you switch that on in
+Settings → Automation. The same tool works in a terminal.
 
 ## Speed
 
@@ -95,7 +98,8 @@ More about each part: [architecture](docs/architecture.md), [building](docs/buil
 `core/sounds.blood`. `finder.blood` chooses and opens files, `exchange.blood` imports and exports them,
 `board.blood` reads the clipboard and drops in a second, short-lived Zonu process, because another app may be slow or hand over too much, `drops.blood` takes what is dropped on the window and `drag.blood` what is dropped on the Dock icon, `previews.blood` makes small pictures of files on a thread of
 its own, and `handout.blood` copies, prints, mails and shares. `remind.blood` hands reminders to macOS ahead of time, and
-`services.blood` is the Services menu. `front.blood` asks the app in front for a link while Quick Add opens. `script.blood` answers AppleScript.
+`services.blood` is the Services menu. `front.blood` asks the app in front for a link while Quick Add opens. `script.blood` answers AppleScript. `assistant.blood` answers assistants,
+and `cli.blood` is the tool they do it with, a program of its own.
 `events.blood` reads Calendar and Reminders once you ask for it, and copies entries of Reminders to Zonu. `pen.blood` connects the note with the clipboard, the
 browser, input methods and the pointer.
 
