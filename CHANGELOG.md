@@ -62,13 +62,15 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ### Fixed
 
-- A new to-do you are still writing no longer closes and loses its words when a link from another app adds checklist items at that moment.
+- A new to-do that is still empty, or whose first word is still being composed with an input method, no longer closes when a
+  link, a script or the assistant changes something at that moment.
 - ⌘V works in the note of a project.
 - A click just above an open to-do closes it again. Only the words of a page’s title open Go To, not the empty space beside
   them.
 - What you type in the note of a project is one step to undo as soon as you close the note.
 - If a script or a link changes the to-do you are typing in, no word is lost, and ⌘Z takes back what you typed or that change, never
   both at once.
+- The button that marks a project’s to-dos as canceled fits in a narrow window in German, French and Russian.
 
 ### Changed
 
@@ -76,6 +78,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Click a reminder to open its to-do in Today, even when a tag filter would hide it.
 - Quick Add has its own page in Settings with the destination for new to-dos and the keyboard shortcuts.
   Advanced has the list ordering options and a button to show your to-dos and backups in Finder.
+- Zonu rests when nothing happens, also while Settings, Tags or Quick Add are open. Before, a second window kept the Mac waking about 70 times a second.
 
 ## [0.4.0] - 2027-01-01
 
