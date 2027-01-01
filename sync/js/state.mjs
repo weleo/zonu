@@ -94,7 +94,7 @@ for (const kind of [2, 3]) {
   // 15–33, keeping the holes for fields that belong only to one kind.
   const todo = kind === 3
   const added = ['str', 'bool', 'i?', todo ? 'id?' : null, todo ? 'bool' : null, 'id?',
-    todo ? null : 'bool', todo ? null : 'bool', 'bool', 'str', 'str', 'str', 'str',
+    todo ? null : 'bool', todo ? null : 'i?', 'bool', 'str', 'str', 'str', 'str',
     'bool', 'i?', null, 'i?', 'bool', 'i?']
   added.forEach((type, i) => { schema[kind][15 - 4 + i] = type })
   schema[kind][36 - 4] = 'bool' // pending
@@ -109,12 +109,15 @@ schema[9][19 - 4] = 'str' // quick_today
 export const reserved = (kind, n) => (kind === 1 && n === 5) || (kind === 3 && (n === 11 || n === 14))
 const known = kind => kind >= 1 && kind < schema.length
 
+// What each known field holds, or null. order.json has all of them, so that both sides agree.
+export const shape = (kind, n) => (known(kind) && (n <= 3 ? common[n - 1] : schema[kind][n - 4])) || null
+
 function validate(kind, { number, wire, value }) {
   check(Number.isInteger(number) && number > 0 && number <= 536870911)
   check([0, 1, 2, 3].includes(wire))
   if (wire === 3) check(value === null)
   if (!known(kind)) return
-  const type = number <= 3 ? common[number - 1] : schema[kind][number - 4]
+  const type = shape(kind, number)
   if (!type || (type.endsWith('?') && wire === 3)) return
   if (type === 'bool') return check(wire === 0 && (value === '0' || value === '1'))
   if (type.startsWith('i') && type !== 'id?') return check(wire === 1)

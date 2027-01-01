@@ -189,11 +189,24 @@ for (const [of, day] of [[20544,31],[20544,28],[-20544,30],[0,1],[20544,0]])
 const reminders = []
 for (const [value, start] of [[2*(20544*1440+600),null],[2*(20544*1440+600),20546],[2*600+1,20544],[2*600+1,20546],[1,20544],[2*1439+1,-3],[2*600+1,null],[-2*1440,null],[0,20544]])
   reminders.push({value:String(value), start, at:s.reminder(value,start)})
+// Every field that either side knows, and a project and a to-do with the values of 10, 22 and 41.
+const shapes = []
+for (let kind = 1; kind <= 13; kind++)
+  for (let number = 1; number <= 64; number++)
+    if (s.shape(kind,number)) shapes.push({kind, number, holds:s.shape(kind,number)})
+const rang = 20544*1440 + 600
+const dated = s.encodeBatch({node:'ff'.repeat(8), ops:[
+  op(65536,[born,nil(2),str(4,'Home'),i(8,20544),b(9,'02011f'),i(10,2*600+1),str(15,'{"Day":{"day":20544}}'),i(22,rang),i(41,20544*32+31)],2,list),
+  op(65537,[i(10,2*rang),nil(22),nil(41)],2,list),
+  op(65538,[nil(10),i(22,0)],2,list),
+  op(65536,[born,b(2,list),str(4,'Rent'),i(8,20544),b(9,'02011f'),i(10,2*600+1),i(41,20544*32+28)]),
+  op(65537,[i(10,2*rang),nil(41)])]})
+for (const field of [u(22,1),b(22,'01')]) assert.throws(() => s.encodeBatch({node:A, ops:[op(65536,[field],2,list)]}))
 // The next one names the one before (40) ahead of that day (41).
 const complete41 = [born,nil(2),b(3,'80'),str(4,'Rent'),u(5,0),i(6,123),nil(7),i(8,20544),b(9,'02011f'),nil(10),str(12,''),nil(13),i(41,20544*32+31)]
 const successor = s.encodeBatch({node:A, ops:(await s.occurrence(new Map(),todo,complete41,[])).map(x=>({...x,hlc:'65536'}))})
 assert.deepEqual(s.decodeBatch(successor).ops[1].fields.slice(-2).map(f=>f.number),[40,41])
-save('order', { clock, ceiling, positions, openEnds:{inserts:10000,first,end}, nextIds, copiedChildren, repeatDays, reminders, successor })
+save('order', { clock, ceiling, positions, openEnds:{inserts:10000,first,end}, nextIds, copiedChildren, repeatDays, reminders, shapes, dated, successor })
 
 const edit = op(65539,[str(4,'Coffee')])
 const del = op(65538,[u(1,0)])
