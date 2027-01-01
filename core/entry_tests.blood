@@ -13,7 +13,7 @@ test "a draft is saved whole, and its checklist under ids of the book" {
     let a = start()
     let work = a.book.add_list("Work")
     a.bar.text = "Report tomorrow"
-    a.bar.list = work
+    a.bar.to = .Project { id: work }
     a.entry_act(.Note { act: .Type { text: "First line" } })
     a.entry_act(.Date { change: .Start { to: .Some(.Day { day: TODAY + 3 }) } })
     let .Step { id } = a.entry_act(.NewStep) else { assert false; return }
@@ -21,7 +21,9 @@ test "a draft is saved whole, and its checklist under ids of the book" {
     // Return behind the last line starts another, which is left empty.
     assert a.entry_act(.StepNext { id: last }) is .Step { .. } && a.entry.steps.len() == 4
     assert a.book.todos.is_empty() && a.has_entry()
-    assert a.entry_save() && a.dirty
+    a.bar.up = .Some(zonu.BarSpot { x: 0.0, top: 0.0, wide: 800.0 })
+    zonu.app_tests.tell(mut a, .Bar { act: .Entry { act: .Save } })
+    assert a.dirty
     let t = a.book.todos[0]
     assert t.title == "Report" && t.list == work && t.note == "First line"
     // A date in the title is the deadline, whatever was picked for When.
@@ -29,19 +31,35 @@ test "a draft is saved whole, and its checklist under ids of the book" {
     assert [s.title.clone() for s in t.steps] == ["One", "Two", "Three"]
     let ids = zonu.set_of([s.id for s in t.steps])
     assert ids.len() == 3 && !ids.contains(t.id) && !ids.contains(work)
-    zonu.app_tests.tell(mut a, .Undo)
+    zonu.app_tests.tell(mut a, .Past { act: .Back })
     assert a.book.todos.is_empty() && a.book.named_list(work) && !a.can_undo()
 }
 
-test "undo after Quick Add can't erase a newer edit" {
+test "every copy of a repeat typed in Quick Add has the note and the checklist, and undo takes the series back" {
+    let a = start()
+    a.bar.text = "Report every Monday and Thursday"
+    a.entry_act(.Note { act: .Type { text: "First line" } })
+    let .Step { id } = a.entry_act(.NewStep) else { assert false; return }
+    let _ = a.entry_act(.Pasted { from: 0, to: 0, into: .Step { id }, text: "One" })
+    a.bar.up = .Some(zonu.BarSpot { x: 0.0, top: 0.0, wide: 800.0 })
+    zonu.app_tests.tell(mut a, .Bar { act: .Entry { act: .Save } })
+    let later = a.book.clone()
+    let _ = later.repeat_until(TODAY + 7, (TODAY + 7) * 1440, Set.new<u64>())
+    assert later.todos.len() > 1 && later.todos.all({ t => t.note == "First line" && t.steps.len() == 1 && t.steps[0].title == "One" })
+    zonu.app_tests.tell(mut a, .Past { act: .Back })
+    assert a.book.todos.is_empty() && a.book.templates.todos.is_empty()
+}
+
+test "undo after Quick Add takes back a newer edit first" {
     let a = start()
     a.bar.text = "Paint"
     zonu.app_tests.tell(mut a, .Bar { act: .Enter })
     assert a.can_undo() && a.book.todos.len() == 1
     zonu.app_tests.tell(mut a, .Star { id: a.book.todos[0].id })
-    assert !a.can_undo()
-    zonu.app_tests.tell(mut a, .Undo)
-    assert a.book.todos.len() == 1 && a.book.todos[0].starred
+    zonu.app_tests.tell(mut a, .Past { act: .Back })
+    assert a.book.todos.len() == 1 && !a.book.todos[0].starred
+    zonu.app_tests.tell(mut a, .Past { act: .Back })
+    assert a.book.todos.is_empty() && !a.can_undo()
 }
 
 test "nothing at all is not saved, and a link lends its title" {
@@ -100,7 +118,7 @@ test "switching back, cancelling a search or opening a result keeps the whole dr
     let spot = zonu.BarSpot { x: 0.0, top: 700.0, wide: 800.0 }
     let work = a.book.add_list("Work")
     let id = a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Milk", created: a.minute })
-    a.bar = zonu.Bar { text: "Paint", star: true, day: .Some(TODAY + 3), list: work }
+    a.bar = zonu.Bar { text: "Paint", star: true, day: .Some(TODAY + 3), to: .Project { id: work } }
     a.entry_act(.Note { act: .Type { text: "Blue" } })
     for finish in [zonu.BarAct.Find { on: false }, .Escape, .Enter] {
         zonu.app_tests.tell(mut a, .Bar { act: .Show { spot } })
@@ -111,7 +129,7 @@ test "switching back, cancelling a search or opening a result keeps the whole dr
         assert a.bar.hits == [id]
         zonu.app_tests.tell(mut a, .Bar { act: finish.clone() })
         assert !a.bar.find && a.bar.text == "Paint" && a.bar.star && a.bar.day == .Some(TODAY + 3)
-        assert a.bar.list == work && a.entry.note == "Blue" && a.book.todos.len() == 1
+        assert a.bar.to == (.Project { id: work }) && a.entry.note == "Blue" && a.book.todos.len() == 1
     }
     assert a.open == id && a.bar.up is .None
     a.comment_draft = "In progress"
@@ -132,14 +150,14 @@ test "a new to-do starts in the Inbox or in Today, as the settings say" {
     zonu.app_tests.tell(mut a, .Bar { act: .Pick { at: 0 } })
     assert a.entry_when() is .None
     a.entry = zonu.Entry {}
-    a.bar.list = a.book.add_list("Work")
+    a.bar.to = .Project { id: a.book.add_list("Work") }
     assert a.entry_when() is .None
     a.entry_act(.Date { change: .MoveStart { by: -7, from: TODAY } })
     assert a.entry_when() is .None && !a.entry.chosen
     a.entry_act(.Date { change: .MoveStart { by: 1, from: TODAY } })
     assert a.entry_when() == .Some(.Day { day: TODAY + 1, evening: false }) && a.bar_parsed().due is .None
     // With a start it leaves the Inbox, for the list of what has no project.
-    a.bar.list = zonu.INBOX
+    a.bar.to = .Inbox
     a.bar.text = "Paint"
     assert a.entry_target() == "Upcoming" && a.entry_save()
     assert a.book.todos[0].list != zonu.INBOX && a.book.loose_id(0) == .Some(a.book.todos[0].list)
@@ -259,4 +277,140 @@ test "looking at the calendar alone leaves no Quick Add draft after hiding" {
         zonu.app_tests.tell(mut a, .Bar { act: act.clone() })
     }
     assert !a.has_entry()
+}
+
+test "Quick Add keeps its draft when the chosen project finishes before Save" {
+    let a = start()
+    let id = a.book.add_list("Work")
+    a.bar.to = .Project { id }
+    a.bar.text = "Order paper"
+    a.book.prefs.log = .ByHand
+    let _ = a.project_act(.Finish { ids: [id], cancel: false })
+    assert !a.book.takes(a.bar.to) && !a.goals("Work", false).any({ g => g.to == (.Project { id }) })
+    zonu.app_tests.tell(mut a, .Bar { act: .Enter })
+    assert a.book.todos.is_empty() && a.bar.text == "Order paper" && a.bar.drop is .Lists
+    assert a.bar.goals[0].to is .Inbox && a.bar.idle
+    zonu.app_tests.tell(mut a, .Bar { act: .Pick { at: 0 } })
+    zonu.app_tests.tell(mut a, .Bar { act: .Enter })
+    assert a.book.todos.len() == 1 && a.book.todos[0].list == zonu.INBOX
+}
+
+/// Types a title into Quick Add, and the name of a place into its drawer.
+fn put(mut a: zonu.App, title: str, place: str) {
+    let steps: Vec<zonu.BarAct> = [.Show { spot: zonu.BarSpot { x: 0.0, top: 700.0, wide: 800.0 } }, .Text { text: title.clone() }, .Drop { to: .Lists }, .Seek { text: place.clone() }, .Enter]
+    for act in move steps { zonu.app_tests.tell(mut a, .Bar { act: move act }) }
+}
+
+test "the drawer offers areas, projects, headings by name and a new project, which is only made when the to-do is saved" {
+    let a = start()
+    let area = a.book.add_folder("Family")
+    let farewell = a.book.add_list("Farewell")
+    a.book.headings = [zonu.Heading { id: a.book.fresh_id(), list: farewell, title: "Preparation" }]
+    let heading = a.book.headings[0].id
+    put(mut a, "Bake", "far prep")
+    assert a.bar.to == (.Heading { id: heading }) && a.entry_target() == "Preparation"
+    // Without anything typed no heading is on offer, so Return keeps the one that was chosen.
+    zonu.app_tests.tell(mut a, .Bar { act: .Drop { to: .Lists } })
+    assert a.bar.idle && !a.bar.goals.any({ g => g.to is .Heading { .. } })
+    zonu.app_tests.tell(mut a, .Bar { act: .Enter })
+    assert a.bar.to == (.Heading { id: heading }) && a.entry_save()
+    assert a.book.todos[0].list == farewell && a.book.todos[0].heading == .Some(heading)
+    zonu.app_tests.tell(mut a, .Bar { act: .Escape })
+
+    put(mut a, "Call", "family")
+    assert a.bar.to == (.Area { id: area }) && a.entry_save() && a.book.todos.any({ t => t.title == "Call" && a.book.loose_id(area) == .Some(t.list) })
+    zonu.app_tests.tell(mut a, .Bar { act: .Escape })
+
+    // Put away, nothing of the new project is left.
+    let lists = a.book.lists.len()
+    put(mut a, "Paint", "  Bathroom ")
+    assert a.bar.to == (.New { name: "Bathroom" }) && a.entry_target() == "Bathroom" && a.book.lists.len() == lists
+    zonu.app_tests.tell(mut a, .Bar { act: .Escape })
+    assert a.book.lists.len() == lists && a.bar.to is .Inbox
+    // The project and the to-do are one step, with ⌘Return and with Return.
+    for save in [zonu.BarAct.Entry { act: .Save }, .Enter] {
+        let before = a.book.clone()
+        put(mut a, "Paint", "Bathroom")
+        assert a.book.same(before)
+        zonu.app_tests.tell(mut a, .Bar { act: save.clone() })
+        assert a.book.lists.len() == lists + 1 && a.book.lists[lists].name == "Bathroom" && a.book.lists[lists].is_project()
+        let todo = [t.clone() for t in a.book.todos if t.title == "Paint"]
+        assert todo.len() == 1 && todo[0].list == a.book.lists[lists].id
+        let after = a.book.clone()
+        zonu.app_tests.tell(mut a, .Past { act: .Back })
+        assert a.book.same(before)
+        zonu.app_tests.tell(mut a, .Past { act: .On })
+        assert a.book.same(after)
+        zonu.app_tests.tell(mut a, .Past { act: .Back })
+    }
+}
+
+test "a to-do for a place that is gone goes to the Inbox" {
+    let a = start()
+    let work = a.book.add_list("Work")
+    a.bar.text = "Report"
+    a.bar.to = .Project { id: work }
+    a.book.lists.retain { l => l.id != work }
+    assert a.entry_target() == a.lang.inbox() && a.entry_save() && a.book.todos[0].list == zonu.INBOX
+}
+
+test "Quick Add leaves the whole draft and book alone if the next id would make the file unreadable" {
+    let a = start()
+    put(mut a, "Paint", "Balcony")
+    a.book.next_id = std.u64.MAX - 2
+    let before = a.book.clone()
+    assert zonu.store.parse(std.json.encode(before)).is_some()
+    zonu.app_tests.tell(mut a, .Bar { act: .Entry { act: .Save } })
+    assert a.book == before && a.bar.up.is_some() && a.bar.text == "Paint" && a.bar.to == (.New { name: "Balcony" })
+    a.book.next_id -= 1
+    assert a.entry_save() && a.book.next_id == std.u64.MAX - 1
+    assert zonu.store.parse(std.json.encode(a.book)) == .Some(a.book.clone())
+}
+
+test "a vanished destination falls back to Inbox even with the Today default, keeping a start chosen by hand" {
+    for reopen in [false, true] {
+        let a = start()
+        a.book.prefs.quick_today = true
+        let project = a.book.add_list("Picnic")
+        put(mut a, "Bread", "Picnic")
+        if reopen { zonu.app_tests.tell(mut a, .Bar { act: .Call }) }
+        let _ = a.book.trash_all([project], a.minute, mut a.deletions)
+        if reopen { zonu.app_tests.tell(mut a, .Bar { act: .Show { spot: zonu.BarSpot { x: 0.0, top: 700.0, wide: 800.0 } } }) }
+        assert a.entry_target() == a.lang.inbox() && a.entry_save() && a.book.todos[0].list == zonu.INBOX
+    }
+    let a = start()
+    a.bar = zonu.Bar { text: "Bread", to: .Heading { id: 99 } }
+    a.entry_date(.Start { to: .Some(.Someday) })
+    assert a.entry_target() == a.lang.place(.Someday) && a.entry_save() && a.book.todos[0].when == .Some(.Someday)
+}
+
+test "an invisible or direction-changing filter cannot switch destinations or name a project" {
+    let a = start()
+    let work = a.book.add_list("Work")
+    put(mut a, "Plan", "Work")
+    zonu.app_tests.tell(mut a, .Bar { act: .Drop { to: .Lists } })
+    for text in ["\u{0}", "\u{200b}", "Work\u{202e}txt"] {
+        zonu.app_tests.tell(mut a, .Bar { act: .Seek { text: text.clone() } })
+        zonu.app_tests.tell(mut a, .Bar { act: .Enter })
+        assert a.bar.drop is .Lists && a.bar_empty() && a.bar.to == (.Project { id: work })
+    }
+}
+
+test "narrowing the destination matches a fresh search through edits, new words and a renamed project" {
+    let a = start()
+    let area = a.book.add_folder("Family")
+    let p = a.book.add_list("Farewell")
+    a.book.place(p, zonu.Slot { folder: area })
+    a.book.headings.push(zonu.Heading { id: a.book.fresh_id(), list: p, title: "Preparation" })
+    zonu.app_tests.tell(mut a, .Bar { act: .Drop { to: .Lists } })
+    for s in ["f", "fa", "far", "far ", "far p", "far pré", "fam p", "fam prep", "fam", "f", "z", "ze", "zebra", ""] {
+        zonu.app_tests.tell(mut a, .Bar { act: .Seek { text: s.clone() } })
+        assert a.bar.goals == a.goals(s, false)
+    }
+    zonu.app_tests.tell(mut a, .Bar { act: .Seek { text: "b" } })
+    let next = a.book.clone()
+    next.lists[1].name = "Beach"
+    zonu.link.install(mut a, move next, [p], .Script)
+    zonu.app_tests.tell(mut a, .Bar { act: .Seek { text: "bea" } })
+    assert a.bar.goals == a.goals("bea", false) && a.bar.goals[0].to == (.Project { id: p })
 }

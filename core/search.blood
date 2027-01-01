@@ -29,6 +29,7 @@ pub struct Query {
     /// The saved tags among the words, each with what carries it.
     tags: Vec<Named> = []
     only: Option<zonu.command.TagFilter> = .None
+    file_names: bool = true
 }
 
 /// A saved tag that is searched for. Its name may be several words, each of which has a bit.
@@ -153,7 +154,7 @@ const RANKS: u64 = 5
 
 /// Days are alternatives, everything else narrows: "/today /tomorrow /starred" finds what is starred
 /// and due on either day. Like the smart lists, commands leave out what is done, unless asked for it.
-fn allowed(q: Query, t: zonu.Todo, open: bool, today: i64) -> bool {
+fn allowed(q: Query, t: zonu.Todo, note: str, open: bool, today: i64) -> bool {
     if q.commands.is_empty() { return true }
     if q.commands.contains(.Completed) { if !t.is_done() { return false } } else if !open { return false }
     let days = false
@@ -161,7 +162,7 @@ fn allowed(q: Query, t: zonu.Todo, open: bool, today: i64) -> bool {
     for c in q.commands {
         let day = match c {
             .Starred => if t.starred { continue } else { return false }
-            .Notes => if !t.note.trim_view().is_empty() { continue } else { return false }
+            .Notes => if !note.trim_view().is_empty() { continue } else { return false }
             .Files => if !t.files.is_empty() { continue } else { return false }
             .Completed => continue
             .Today => t.due is .Some(d) && d == today
@@ -179,14 +180,24 @@ fn allowed(q: Query, t: zonu.Todo, open: bool, today: i64) -> bool {
 fn left(q: Query, text: str, missing: u64, mut room: std.bytes.Bytes) -> u64 {
     // Nothing is, in a search made only of commands or once every word has turned up.
     if missing == 0 || text.is_empty() { return missing }
-    room.clear()
-    fold_into(mut room, text)
+    let n = text.len()
+    let b: [u8] = text
+    if std.bytes.find_non_ascii(b, 0, n) == n {
+        // The room is not emptied first. That would be felt with so many short texts.
+        if room.len() < n { room.resize(n, 0) }
+        let to = room.slice_mut(0, n)
+        for i in 0..n { to[i] = small(b[i]) }
+    } else {
+        room.clear()
+        fold_mixed(mut room, text)
+        n = room.len()
+    }
     let still = missing
     // There is a bit for 64 words. More are not looked for.
     for i in 0..std.num.min(q.words.len(), 64) {
         let bit = 1u64 << i
         if still & bit == 0 { continue }
-        if std.bytes.find(room.view_of(), 0, room.len(), q.words[i]) < room.len() && whole_tag(text, q.words[i]) { still = still & ~bit }
+        if std.bytes.find(room.view_of(), 0, n, q.words[i]) < n && whole_tag(text, q.words[i]) { still = still & ~bit }
     }
     still
 }
@@ -199,11 +210,20 @@ fn whole_tag(text: str, word: str) -> bool {
     false
 }
 
+/// One bit for each word.
+fn Query.bits(q: Query) -> u64 { if q.words.len() >= 64 { std.u64.MAX } else { (1u64 << q.words.len()) - 1 } }
+
+/// The words that `t` doesn't have as a saved tag.
+@inline
+fn Query.untagged(q: Query, t: zonu.Todo) -> u64 {
+    let missing = q.bits()
+    for x in q.tags { if x.by.any({ f => f.has(t) }) { missing = missing & ~x.bits } }
+    missing
+}
+
 /// How far down the to-do one has to look until every word has turned up, or `.None`.
 fn rank(q: Query, t: zonu.Todo, mut room: std.bytes.Bytes) -> Option<u64> {
-    let all = if q.words.len() >= 64 { std.u64.MAX } else { (1u64 << q.words.len()) - 1 }
-    let missing = all
-    for x in q.tags { if x.by.any({ f => f.has(t) }) { missing = missing & ~x.bits } }
+    let missing = q.untagged(t)
     missing = left(q, t.title, missing, mut room)
     if missing == 0 { return .Some(0) }
     missing = left(q, t.note, missing, mut room)
@@ -212,6 +232,7 @@ fn rank(q: Query, t: zonu.Todo, mut room: std.bytes.Bytes) -> Option<u64> {
     if missing == 0 { return .Some(2) }
     for c in t.comments { missing = left(q, c.text, missing, mut room) }
     if missing == 0 { return .Some(3) }
+    if !q.file_names { return .None }
     for f in t.files { missing = left(q, f.name, missing, mut room) }
     if missing == 0 { .Some(4) } else { .None }
 }
@@ -227,7 +248,7 @@ pub struct Hit {
 @inline
 fn look(a: zonu.App, q: Query, t: zonu.Todo, open: bool, mut room: std.bytes.Bytes) -> Option<Hit> {
     if q.only is .Some(f) && !f.has(t) { return .None }
-    if !allowed(q, t, open, a.today) { return .None }
+    if !allowed(q, t, t.note, open, a.today) { return .None }
     .Some(Hit { id: t.id, list: t.list, rank: rank(q, t, mut room)?, open })
 }
 
@@ -247,37 +268,49 @@ fn Query.has_list(q: Query, id: u64) -> bool {
 
 /// Whether `text` finds anything at all.
 pub fn has_match(a: zonu.App, text: str) -> bool {
+    if text == a.query && on_page(a) { return a.found.page.any({ s => !s.ids.is_empty() }) }
     let q = prepared(a, text)
     let shelf = a.shelf()
     let room = std.bytes.Bytes.with_capacity(1024)
     for t in a.book.todos { if look(a, q, t, shelf.keeps(t), mut room) is .Some(_) { return true } }
-    !trashed(a, q, 1).is_empty()
+    !logged_projects(a, q).is_empty() || !trashed(a, q, 1).is_empty()
 }
 
 /// Everything `text` finds, best first: titles before notes, subtasks, comments and files, and among
 /// equals what is still open before what is done. No more than `most`.
-pub fn find(a: zonu.App, text: str, most: u64 = std.u64.MAX) -> Vec<Hit> {
-    hits(a, prepared(a, text), most)
+pub fn find(a: zonu.App, text: str, most: u64 = std.u64.MAX, file_names: bool = true) -> Vec<Hit> {
+    // What is kept was found with the names of files.
+    if file_names && a.travel.found.knows(a, text) { return a.travel.found.hits[0..std.num.min(most, a.travel.found.hits.len())].to_vec() }
+    let q = prepared(a, text)
+    q.file_names = file_names
+    hits(a, q, most)
 }
 
 fn hits(a: zonu.App, q: Query, most: u64) -> Vec<Hit> {
     let shelf = a.shelf()
     let room = std.bytes.Bytes.with_capacity(1024)
-    let all: Vec<Hit> = []
+    let piles = Vec.filled<Vec<Hit>>(RANKS * 2, [])
     // Open to-dos found by their title. Nothing comes before them, so with enough of them the rest needn't be looked at.
     let titles: u64 = 0
     for t in a.book.todos {
         if titles == most { break }
         if look(a, q, t, shelf.keeps(t), mut room) is .Some(h) {
-            all.push(h)
+            piles[h.pile()].push(h)
             if h.rank == 0 && h.open { titles += 1 }
         }
     }
-    let out = Vec.with_capacity<Hit>(all.len())
-    for r in 0..RANKS {
-        for open in [true, false] { for h in all { if h.rank == r && h.open == open { out.push(h) } } }
-    }
+    let out = joined(move piles)
     out.truncate(most)
+    out
+}
+
+/// There is one pile for each rank, and in it one for what is open before one for what is done.
+@inline
+fn Hit.pile(h: Hit) -> u64 { h.rank * 2 + if h.open { 0 } else { 1 } }
+
+fn joined(move piles: Vec<Vec<Hit>>) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    for p in move piles { if out.is_empty() { out = move p } else { out.append_copy(p) } }
     out
 }
 
@@ -301,12 +334,18 @@ fn trashed(a: zonu.App, q: Query, most: u64) -> Vec<u64> {
 
 /// The results for the page: what is open by list, the list with the best one first, then the Logbook and the Trash.
 pub fn sections(a: zonu.App) -> Vec<zonu.Section> {
+    if on_page(a) { return a.found.page.clone() }
+    let q = prepared(a, a.query)
+    page_of(a, q, hits(a, q, std.u64.MAX), logged_projects(a, q), true)
+}
+
+/// The page of what was found. `gone` is false when nothing in the Trash matches.
+fn page_of(a: zonu.App, q: Query, found: Vec<Hit>, move projects: Vec<u64>, gone: bool) -> Vec<zonu.Section> {
     let lists: Vec<u64> = []
     let loose = a.book.loose_id(0)
     let out: Vec<zonu.Section> = []
     let logged: Vec<u64> = []
-    let q = prepared(a, a.query)
-    for h in hits(a, q, std.u64.MAX) {
+    for h in found {
         if !h.open { logged.push(h.id); continue }
         let i = match lists.find_index({ l => l == h.list }) {
             .Some(i) => i
@@ -327,9 +366,11 @@ pub fn sections(a: zonu.App) -> Vec<zonu.Section> {
             out.push(zonu.Section { title: l.name.clone(), ids: [], to: .Some(.List { id: l.id }) })
         }
     }
-    if !logged.is_empty() { out.push(zonu.Section { title: a.lang.place(.Logbook), ids: move logged, to: .Some(.Logbook) }) }
-    let gone = trashed(a, q, std.u64.MAX)
-    if !gone.is_empty() { out.push(zonu.Section { title: a.lang.place(.Trash), ids: move gone, to: .Some(.Trash) }) }
+    let n = projects.len()
+    if n > 0 { projects.append_copy(logged); logged = move projects }
+    if !logged.is_empty() { out.push(zonu.Section { title: a.lang.place(.Logbook), ids: move logged, projects: n, to: .Some(.Logbook) }) }
+    let trash: Vec<u64> = if gone { trashed(a, q, std.u64.MAX) } else { [] }
+    if !trash.is_empty() { out.push(zonu.Section { title: a.lang.place(.Trash), ids: move trash, to: .Some(.Trash) }) }
     out
 }
 

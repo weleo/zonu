@@ -103,12 +103,15 @@ while IFS= read -r line; do
 done <<< "$lines"
 
 (cd "$work/source" && exec blood build --release --target macos-arm64 -o "$work/$exe") & building=$!
+(cd "$work/source" && exec blood build zonu.cli.main --release --target macos-arm64 -o "$work/$exe-cli") & tooling=$!
 (cd "$work/source" && exec blood run --release zonu.iconset.main -- "$work/art" "$channel") & drawing=$!
-wait $building; wait $drawing
+wait $building; wait $tooling; wait $drawing
 
 app="$work/image/$name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$work/$exe" "$app/Contents/MacOS/$exe"
+# What assistants and the terminal use to talk to the app (docs/assistant.md).
+cp "$work/$exe-cli" "$app/Contents/MacOS/"
 cp "$work/source/mac/Zonu.sdef" "$app/Contents/Resources/"
 # Their licences ask for it, with every copy.
 cp "$work/source/LICENSE" "$work/source/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/"
@@ -136,8 +139,15 @@ set_key NSServices.0.NSPortName "$id"
 set_key NSServices.0.NSMenuItem.default "Add to $name"
 mkdir "$app/Contents/Resources/de.lproj"
 printf '"Add to %s" = "Zu %s hinzufügen";\n' "$name" "$name" > "$app/Contents/Resources/de.lproj/ServicesMenu.strings"
-set_key NSAppleEventsUsageDescription "$name asks for a link to what you have open when you call Quick Add with a link."
-printf 'NSAppleEventsUsageDescription = "%s fragt nach einem Link zu dem, was du offen hast, wenn du die Schnelleingabe mit Link aufrufst.";\n' "$name" > "$app/Contents/Resources/de.lproj/InfoPlist.strings"
+set_key NSAppleEventsUsageDescription "$name asks for a link to what you have open when you call Quick Add with a link, and shows a day in Calendar when you click an event."
+set_key NSCalendarsFullAccessUsageDescription "$name shows the events of the calendars you choose above your to-dos. It never changes your calendars."
+set_key NSRemindersFullAccessUsageDescription "$name shows a list of Reminders in the Inbox, or copies your reminders, when you ask for it. It never changes or deletes anything there."
+{
+  printf 'NSAppleEventsUsageDescription = "%s fragt nach einem Link zu dem, was du offen hast, wenn du die Schnelleingabe mit Link aufrufst, und zeigt einen Tag in Kalender, wenn du auf ein Ereignis klickst.";\n' "$name"
+  printf 'NSCalendarsFullAccessUsageDescription = "%s zeigt die Ereignisse der Kalender, die du auswählst, über deinen To-dos. An deinen Kalendern ändert sich nie etwas.";\n' "$name"
+  printf 'NSRemindersFullAccessUsageDescription = "%s zeigt eine Liste aus Erinnerungen im Eingang oder kopiert deine Erinnerungen, wenn du es möchtest. Dort wird nie etwas geändert oder gelöscht.";\n' "$name"
+} > "$app/Contents/Resources/de.lproj/InfoPlist.strings"
+cat "$work/source/mac/InfoPlist-de.strings" >> "$app/Contents/Resources/de.lproj/InfoPlist.strings"
 "$work/source/mac/lproj.sh" "$name" "$app/Contents/Resources"
 # macOS rings with it when a reminder comes while Zonu isn't running.
 cp "$work/art/Reminder.wav" "$app/Contents/Resources/"
@@ -149,6 +159,7 @@ if [ -n "$updates" ]; then
   set_key ZonuUpdateTeam "$team"
   set_key ZonuBuildTime "$built"
 fi
+codesign "${seal[@]}" --identifier "$id.cli" "$app/Contents/MacOS/$exe-cli"
 codesign "${seal[@]}" "$app"
 codesign --verify --strict "$app"
 if [ -n "$updates" ]; then

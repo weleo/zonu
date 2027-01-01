@@ -27,7 +27,9 @@ and hand over before 24’s final pass, a few lines only.
 - **`mac/` and host glue.** Extend `mac/title.m` with frame read/write (`NSWindow.frame`), live
   move/resize notification -> `zonu_wake()`, full-screen/tiled state check (`NSWindowStyleMaskFullScreen`;
   whether macOS tells an app that its window is tiled is [unverified]). Horizontal swipes for `Q-20b`
-  come from the one reader shared with 17 (`zonu_drag_*` in `mac/drag.m`), never a second one. Add
+  come from the one reader shared with 17, never a second one: `core/swipe.blood` reads them and
+  `view/swipe.blood` listens and finds out where one began. It is plain Blood, as the toolkit takes scroll
+  events off the queue itself and an `NSEvent` monitor in `mac/` never sees them. Add
   `zonu_win_*` to `package.blood`, which names the other window symbols one by one, and to
   `host.blood:Mac`. Lower `MIN_W` in `host.blood` (from `900.0`) and load and save `window.json` in new
   `window_store.blood`, through the open `Home` and written whole or not at all as in `shortcuts.blood`.
@@ -52,8 +54,9 @@ See [Sidebar](https://culturedcode.com/things/support/articles/3238254/),
 [Mac notes](https://culturedcode.com/things/support/articles/1100684/) for Q-20–Q-20b, Q-22 and S-07.
 
 - **Narrow window & minimum sizes (Q-20, Q-22).** Once 13 removes the right panel, lower the main window
-  minimum size from `900 × 520` to **`360 × 420` pt** when the sidebar is hidden and **`560 × 420` pt**
-  when the sidebar is visible (exact Things 3 pixel minimums are [unverified]; scale with `a.scale()`
+  minimum size from `900 × 520` to **`360 × 420` pt**. It is always that, as the window could not be
+  pulled past `560` pt otherwise; below **`560` pt** the sidebar hides by itself, and showing it there
+  widens the window to `560` (exact Things 3 pixel minimums are [unverified]; scale with `a.scale()`
   clamped to visible display in `host.zoom`). Full screen, Split View, macOS window tiling and Stage
   Manager all work smoothly down to `360 pt`, with 13’s in-place card reflowing cleanly to the page width
   and 16’s Go To (`⇧⌘O`) reaching every list without a sidebar.
@@ -63,12 +66,13 @@ See [Sidebar](https://culturedcode.com/things/support/articles/3238254/),
   past `< 110` pt snaps the sidebar closed; dragging inward from the window’s left edge (≤ 10 pt
   strip) when closed pulls it back open. Double-clicking the divider resets to `234` pt. If the
   window is narrowed below `560` pt while the sidebar is open, auto-hide the sidebar into narrow
-  mode (and restore it if widened back in the same drag, [unverified]).
+  mode, and restore it whenever the window is wider again ([unverified]).
 - **Preserve window width when resizing sidebar (S-07).** Checkbox in Settings → General, saved as
   `preserve_width` in `window.json`. Default **on**: this is what Zonu does today. The default in Things
   is [unverified], though its 3.21 post speaks of having “disabled” it. When **off**: hiding/showing or dragging
-  the sidebar grows or shrinks the window’s outer width (keeping the list’s content width and right
-  edge anchored, clamped to the current display’s visible frame). When **on**: the outer window
+  the sidebar grows or shrinks the window’s outer width (keeping the list’s content width, clamped to the
+  current display’s visible frame). Hiding and showing keep the right edge where it is. While the divider
+  is dragged the left edge stays instead, so that the divider stays under the pointer. When **on**: the outer window
   width stays fixed and the list content area expands or contracts. Full-screen and
   tiled windows **always** keep their width. If a tile can’t be recognized, take a window that touches
   the top and bottom of the visible frame for one.
