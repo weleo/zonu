@@ -42,17 +42,27 @@ releases them when it closes.
 
 ## Languages
 
-Zonu speaks English and German, and macOS picks one: `zonu_language` in `mac/appearance.m` asks once at the start, before the to-dos are read.
-Whoever prefers neither gets English. It takes the preferences AppKit reads anyway, so it costs a fraction of a millisecond, and the texts are
-compiled in: no file is opened. `mac/Info.plist` names both languages, so that the system's own dialogs follow.
+Zonu speaks English, German, French, Italian, Spanish, Russian, Japanese, and Simplified and Traditional Chinese. macOS picks one:
+`zonu_language` in `mac/appearance.m` asks once at the start, before the to-dos are read. Whoever prefers none of them gets English. There is
+no setting for it in Zonu, because macOS has one for each app. The texts are compiled in: no file is opened. `mac/Info.plist` names all the
+languages, so that the system's own dialogs follow, and `mac/lproj.sh` writes what macOS itself shows of Zonu, such as its services.
 
-- `core/words.blood` has every text once, as a function with the English and the German on one line. One without the other doesn't compile.
-- `core/lang.blood` has the rest of a language: numbers, plurals, months, weekdays. What says something takes the language, `l` or `a.lang`.
-- `core/words_tests.blood` finds texts that stand outside of the table, values that are in one language only, "ß" and wrong quotes.
-- `view/fits_tests.blood` draws every state in English, in German and in a made-up language with longer words, measured in the Mac's own font, and
-  fails when a text is cut.
-- What is typed is understood in both languages, whichever Zonu speaks: dates in `core/quick.blood`, commands in `core/search.blood`, pasted lists in
-  `core/share.blood`.
+- `core/words.blood` has every text once, as a function. A text needs English and German to compile. The others stand behind them with their
+  label, `fr:` to `hant:`. A text without them shows the English, so a feature can come first and its translations later. A text that has some of
+  them has to have all.
+- `core/lang.blood` has the languages and the way to a text, `core/lang_forms.blood` numbers, plurals (Russian has three forms), months and
+  weekdays, `core/system_words.blood` the menus of macOS. What says something takes the language, `l` or `a.lang`.
+- `core/words_tests.blood` finds texts that stand outside of the table, values that are in one language only, half translated texts, "ß", and
+  quotes and spaces that are wrong for a language.
+- `view/fits_tests.blood` draws every state in each language, in a usual window and in the smallest, and in a made-up language with longer words,
+  measured in the Mac's own font. It fails when a text is cut or a word breaks in the middle.
+- English dates are understood whatever Zonu speaks, German ones when it speaks English or German, and the others when Zonu speaks their
+  language: `core/quick.blood` and `core/typed_date.blood` read English and German, `core/quick_more.blood` and `core/typed_more.blood` turn the
+  phrases of `core/quick_words.blood` into English ones for them, and `core/quick_signs.blood` reads Japanese and Chinese, which have no
+  spaces. Titles are strict and pickers lenient.
+- Commands in `core/search.blood`, pasted lists in `core/share.blood` and the columns of a table in `core/import_table.blood` are read in all
+  languages.
+- The names of the first tags in `core/words.blood` are also how sync knows them. Never change one, only add.
 
 ## Keyboard and VoiceOver
 
@@ -99,7 +109,7 @@ take an action back, and nothing else may do so.
 in the middle of the history and never passes behind it. Something that erases for good, or whose source is gone afterwards, is a
 `Deed.Final`. It ends the history with `App.end_history`, which is the one call for that: steps in both directions, the copy of the book, what
 is being typed, the offer in the toast, and comments kept for something that is gone. Code that changes the book for good without a message
-calls it itself. Today only Empty Trash does this, and only if it erased something.
+calls it itself. Today only Empty Trash does this, if it erased something.
 
 **Before each step the gate looks whether the book is still what the last step left.** If not, something changed it behind the history, and the
 history ends there instead of taking that into the next step. With 10,000 to-dos this takes 0.3 to 0.4 ms for each step, and nothing for a letter, a
@@ -117,7 +127,7 @@ These hold for every line of text and the note, in the card, the sidebar, on top
 3. Every change is in exactly one history. While the caret is in the line, ⌘Z takes back what was typed there since it came. Once the line is
    left, that is one step of the app, and what ⌘Z had taken back in the line can't be brought back any more, as elsewhere on the Mac. A line in which nothing was typed yet passes ⌘Z on to the app.
 4. Undo and redo never lose words somebody wrote. A comment that wasn't sent waits for its to-do, also while undo has taken that away, until the
-   history ends, or until it is sent. What was typed last is a step of its own before the to-do is deleted, so ⌘Z brings the to-do back with it.
+   history ends, it is sent, or the last step that leads to its to-do is dropped for space. What was typed last is a step of its own before the to-do is deleted, so ⌘Z brings the to-do back with it.
 
 While someone types, only that title, note, subtask or reminder is compared with what it was, so typing something and erasing it again is no
 step. The whole book is compared when the visit ends. If anything beside it changed meanwhile, the history ends and that change stays.
@@ -134,6 +144,12 @@ Not covered: what is being composed in a search or a date, which isn't saved any
   Today by itself stay as they are by now. Saying yes to such a mark is a step.
 - Log Completed is a step, by hand or by a script. What the clock or the setting sends to the Logbook is none, and undo doesn't bring it back.
   The repeat that completing makes belongs to the completing.
+- Saving the Repeat dialog, pausing, resuming, stopping, deleting a template and putting it back is one step each, with the copies that come or go
+  at once. A repeat typed in a title belongs to the step of the title (`History.take_all`).
+- Copies that a new day brings are no step and end nothing. They come before anything else is done on that day (`App.begin_repeats`), and the
+  history keeps them beside the steps (`History.bring`). Undo of a step from before takes them out with it, and then those that belong to today come
+  again, with the numbers they had (`App.bring_again`). So taking back that a copy was completed also takes back the one that came after it. What was
+  done to such a copy is a later step, so that is taken back first and nothing of it is lost.
 - What is called looking leaves the book alone. `tell` in `core/app_tests.blood` checks that for every message a test sends, except for words that
   were already being composed and `#words` that become tags: those must be steps. It doesn't check messages that are steps, the clock, or settings.
 - Nothing tidies the book between undo and redo. A new to-do that is empty because of undo stays until redo or a person changes that.
@@ -144,7 +160,10 @@ Not covered: what is being composed in a search or a date, which isn't saved any
 - Undo always gives back a whole book as it once was. So no to-do comes back into a list that is gone, and nothing has to look for another place for it.
 - The one thing redo doesn't bring back as it was is the number of a deletion: deleting again is a new one (`Book.deleted_again` in `core/trash.blood`), because sync may
   have sent the last. Undoing Put Back does give back the last number.
-- It keeps up to 5,000 steps or 16 MB, undo and redo together. The oldest go first, and the latest step always stays.
+- It keeps up to 5,000 steps or 16 MB, undo and redo together. The latest step always stays.
+  Waiting comments share this budget (`core/kept_comments.blood`). The oldest steps make room for them.
+  A comment goes only with the last step that leads to its to-do, and never while the to-do is there.
+  The open comment field is separate.
 - A snooze is kept outside the book. It ends in the same step as its to-do or reminder, so it comes back with them.
 - The history isn't saved. It ends when another book takes the place of this one, as when a backup is restored.
 - What changes the book without a message goes through `install` in `core/link.blood`: each `zonu:///`, each AppleScript command and
@@ -158,7 +177,9 @@ Not covered: what is being composed in a search or a date, which isn't saved any
   and pasting a single line that also ticks its subtask.
 - Choosing a start or a deadline, for one to-do or many, is one step (`App.dates`). Opening the picker, moving and typing in it is looking, and so is
   the question it may ask. What is chosen for the add bar or in Quick Add isn't in the book yet, a new tag among it.
-- Find and Replace is one step, in the note and all subtasks together.
+- Find and Replace is one step, in the note and all subtasks together. A replacement that changes something hands both fields back to the app's
+  history until someone types there again. Quick Search passes both keys through until the first edit, even if it was opened by ⌘F.
+  Taking a step closes Quick Search. Undoing a search word to empty keeps its redo in the field.
 - Putting Today in order by hand is one step and changes only `Book.today`. A new to-do written between two rows there gets its place in the
   step that adds it.
 - An empty new to-do is in the book only while a message is handled (`core/card.blood`), and the history looks before and after that. So opening and closing
@@ -173,13 +194,10 @@ Not covered: what is being composed in a search or a date, which isn't saved any
   what is being typed: the same title, note, subtask or reminder, or anything in a new to-do whose first field wasn't left yet. That can't be told from typing, so ⌘Z
   takes it back with the typing. Whoever writes from outside therefore goes through `App.take_over`, which makes it a step of its own, or calls
   `App.end_history` right after the change. Both end the typing first or with it, also in the middle of a word.
-- What Zonu does by itself is no step. The history knows the cases there are: reminders that went off, the marks of a new day (`History.new_day`) and what goes to
-  the Logbook by the clock or the setting (`History.sent`). Anything else ends the history at once, in `App.end_turn`. So a repeat that makes its next to-do by the
-  clock will take ⌘Z away for what came before. To see it: delete a copy, let the clock make the next one, press ⌘Z. The next to-do stays, nothing is lost.
-  What a completion makes in the same message is part of that step and comes and goes with it.
+- What Zonu does by itself is no step. The history knows the cases there are: reminders that went off, the marks of a new day (`History.new_day`), copies of
+  repeating to-dos (`History.bring`) and what goes to the Logbook by the clock or the setting (`History.sent`). Anything else ends the history at once, in
+  `App.end_turn`. What a completion makes in the same message is part of that step and comes and goes with it.
 - After ⌘Z on Log Completed the clock may log the same to-dos again, for example on a new day. Then there is nothing left to redo, and Redo goes.
-- Comments that weren't sent are kept as long as undo can lead to their to-do. There is no limit to their length.
-- `view/fields_tests.blood` leaves Quick Add only by its window, sends comments without a real Return, and leaves out the field of Find.
 
 ### Adding an action after this
 
