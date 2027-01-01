@@ -8,14 +8,14 @@ test "a page, a message and a file become links the note can open" {
     assert line("message://%3Cid%40host%3E", "Re: Bread") == "[Re\\: Bread](message://%3Cid%40host%3E)"
     assert line("file:///Users/me/My%20file.pdf", "My file.pdf") == "[My file.pdf](file:///Users/me/My%20file.pdf)"
     assert line("https://en.wikipedia.org/wiki/Bread_(food)", "Bread") == "[Bread](https://en.wikipedia.org/wiki/Bread_(food))"
-    for url in ["https://zo.nu/%E2%9C%93", "things:///show?id=123", "obsidian://open?vault=My%20notes&file=x", "${zonu.link.scheme()}:///show?id=inbox"] {
+    for url in ["https://zo.nu/%E2%9C%93", "mailto:me@zo.nu", "obsidian://open?vault=My%20notes&file=x"] {
         assert line(url, "Page") == "[Page]($url)"
     }
 }
 
 test "addresses that run something, hide something or aren't whole are refused" {
     for url in [
-        "javascript:alert(1)", "data:text/html,x", "ftp://zo.nu/a", "ssh://zo.nu", "mailto:me@zo.nu", "tel:117", "x-apple.systempreferences:a"
+        "javascript:alert(1)", "data:text/html,x", "ftp://zo.nu/a", "ssh://zo.nu", "things:///show?id=123", "${zonu.link.scheme()}:///show?id=inbox", "tel:117", "x-apple.systempreferences:a"
         "chrome://settings", "about:blank", "", "https://", "https://me:pw@zo.nu/", "file://server/share/x", "zonu:///add?title=x"
         "things:///add?title=x", "obsidian://new?file=x", "https://zo.nu/a b", "https://zo.nu/\nx", "https://zo.nu/\u{202e}fdp", "https://zo.nu/\u{200b}x"
         "https://zo.nu/%0A", "https://zo.nu/%", "https://zo.nu/%FF", "https://zo.nu/%E2%80%AEfdp", "file:///tmp/%00", "file:///tmp/%C2%85"
@@ -61,4 +61,82 @@ test "denied Automation leaves the draft alone and ends the request" {
     a.entry_act(.Answer { answer: zonu.capture.Answer { status: .Asking } })
     a.entry_act(.Answer { answer: zonu.capture.Answer { status: .Denied, app: "Saf\u{202e}ari" } })
     assert a.want_bar && !a.entry.awaits && a.entry.hint is .Denied && a.entry.app == "Safari" && a.entry.note == "Mine"
+}
+
+fn received(bundle: str, url: str, title: str = "Bread", selected: str = "") -> str {
+    let item = zonu.capture.Item { url: url.clone(), title: title.clone(), selected: selected.clone() }
+    let raw = std.json.encode(zonu.capture.Answer { status: .Found, items: [move item] })
+    let answer = zonu.capture.from_app(raw, zonu.capture.source(bundle))
+    zonu.capture.fit(answer.items, "").0
+}
+
+test "the source owns its links and selected text adds no second destination" {
+    for app in ["org.mozilla.firefox", "com.kagi.kagimacOS", "com.brave.Browser.origin", "net.imput.helium", "com.openai.atlas", "company.thebrowser.dia"] {
+        let note = received(app, "https://zo.nu/", "Br\u{202e}ead", "x\n\u{0}](https://example.com)\u{202e}")
+        assert note.starts_with("[Bread](https://zo.nu/)\nx \\]")
+        assert zonu.markdown.read(note).links.len() == 1
+        assert received(app, "obsidian://open?vault=A&file=B").is_empty()
+        assert received(app, "javascript:evil", "Bad", "text").is_empty()
+    }
+    assert received("md.obsidian", "app://obsidian.md/", "Bread & jam - My notes - Obsidian v1") == "[Bread & jam](obsidian://open?vault=My%20notes&file=Bread%20%26%20jam)"
+    assert received("md.obsidian", "", "x\u{202e} - Work - Obsidian").is_empty()
+    let bounded = received("org.mozilla.firefox", "https://zo.nu/", "Bread", "ä".repeat(10000))
+    assert bounded.ends_with("…") && bounded.char_count() <= 10000
+}
+
+test "selected text stays one line of words, whatever it says and whatever the draft ends with" {
+    let page = "https://zo.nu/a"
+    let signs = ["[", "]", "(", ")", "](", "<", ">", "!", "\\", "`", "```", "~~~", "*", "_", "==", "\n", "\r\n\n", "\t", "\u{2028}", "\u{202e}", "\u{0}", " ", "- ", "1. ", "> ", "# ", "---", "- [ ] ", "|", "&#91;", "x"
+                 "https://evil.example", "http://", ":", "://", "mailto:a@b.c", "www.evil.example", "zonu:///show?id=1", "file:///etc/passwd", "drafts://open?uuid=D2F427A1-51E3-4719-820B-4C25B6FF7329"]
+    let drafts = ["", "Mine", "Mine [", "[Mine](", "Mine ![x](", "Mine \\", "- Mine", "> Mine", "**Mine", "`Mine"]
+    let r: u64 = 7
+    for n in 0..600 {
+        let text = ""
+        for _ in 0..(n % 7 + 1) { r = (r * 48271) % 2147483647; text.push(signs[r % signs.len()]) }
+        let draft = drafts[n % drafts.len()]
+        let item = zonu.capture.Item { url: page.clone(), title: "Bread", selected: text.clone() }
+        let (got, _) = zonu.capture.fit([move item], draft)
+        assert got == "[Bread]($page)" || got.starts_with("[Bread]($page)\n") && got.lines().len() == 2
+        let note = if draft.is_empty() { got.clone() } else { "$draft\n$got" }
+        let doc = zonu.markdown.read(note)
+        // A link counts from the start of its row.
+        let row = if draft.is_empty() { 0u64 } else { 1u64 }
+        assert doc.links.len() == 1 && doc.rows[row].links == 1
+        assert note.lines()[row][doc.links[0].at..doc.links[0].end] == page
+    }
+}
+
+test "private windows are left alone, and every Opera is asked" {
+    for title in ["Bread — Private Browsing", "Brot — Privater Modus", "Mozilla Firefox – Privater Modus"] { assert received("org.mozilla.firefox", "https://zo.nu/", title, "text").is_empty() }
+    assert received("org.mozilla.firefox", "https://zo.nu/", "About Private Browsing") == "[About Private Browsing](https://zo.nu/)"
+    for app in ["com.google.Chrome.canary", "com.operasoftware.Opera", "com.operasoftware.OperaNext", "com.operasoftware.OperaDeveloper", "com.operasoftware.OperaGX", "com.operasoftware.OperaAir"] {
+        // mac/front.m reads these names, also where the default stands.
+        let asked = std.json.encode(zonu.capture.questions(zonu.capture.source(app)))
+        for part in ["\"kind\":\"Item\"", "\"root\":\"cwin\"", "\"via\":\"acTa\"", "\"url\":\"URL \"", "\"title\":\"pnam\"", "\"mode\":\"mode\"", "\"web\":true"] { assert asked.contains(part) }
+    }
+}
+
+test "only item navigation survives both capture and a later click" {
+    let id = "D2F427A1-51E3-4719-820B-4C25B6FF7329"
+    let macro = "keyboardmaestro://m=$id"
+    assert received("com.stairways.KeyboardMaestro.editor", id) == "[Bread]($macro)"
+    assert received("com.stairways.KeyboardMaestro.editor", "$id/a=Execute").is_empty()
+    for url in [macro.clone(), "agenda://note/$id", "bike://KOcw9x9N/ch#zf", "drafts://open?uuid=$id", "keepit://link?item=$id",
+                "x-devonthink-item://$id", "evernote:///view/1/s2/$id/$id/", "airmail://message?mail=a%40b&messageid=x"] {
+        assert line(url, "Bread") == "[Bread]($url)"
+        assert received("org.mozilla.firefox", url).is_empty()
+    }
+    for url in ["kmtrigger://macro=$id", "keyboardmaestro://m=$id/a=Execute", "drafts://runAction?text=a", "agenda://note/$id?x-success=evil",
+                "bike://a/#b&run", "drafts://open?uuid=$id&action=Run", "keepit://link?item=a%0A", "airmail://message?messageid=x%0D",
+                "airmail://message?messageid=a&x-success=x", "x-devonthink-item://$id?search=foo", "evernote:///view/1/s2/$id/$id/?x"] {
+        assert line(url).is_empty() && zonu.markdown.goes(std.bytes.of_str(url)) is .No
+    }
+}
+
+test "Quick Add can take and save typing while the front app stays silent" {
+    let a = zonu.App { book: zonu.Book.new() }
+    a.entry_act(.Capture)
+    assert a.want_bar && a.entry.awaits && a.want_capture
+    zonu.app_tests.tell(mut a, .Bar { act: .Text { text: "Bread" } })
+    assert a.entry.awaits && a.entry_save() && a.book.todos[0].title == "Bread"
 }

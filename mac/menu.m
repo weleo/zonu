@@ -20,7 +20,9 @@ static BOOL bit(const uint64_t words[2], NSInteger tag) {
 }
 
 static void bindKey(NSMenuItem *item, NSString *key, NSInteger keys) {
-    if ([key isEqual:@"↑"]) key = @"\uf700";
+    // The recorder stores ⇧; as the base key and Shift. AppKit matches the typed colon, even where it is on another key.
+    if ([key isEqual:@";"] && (keys & 2)) { key = @":"; keys &= ~2; }
+    else if ([key isEqual:@"↑"]) key = @"\uf700";
     else if ([key isEqual:@"↓"]) key = @"\uf701";
     else if ([key isEqual:@"←"]) key = @"\uf702";
     else if ([key isEqual:@"→"]) key = @"\uf703";
