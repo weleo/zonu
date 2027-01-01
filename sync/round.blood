@@ -18,7 +18,7 @@ pub const PILE: u64 = 1000
 /// What fits into a part of a snapshot next to its head.
 const SLICE: u64 = MAX_BODY - 40
 /// The longest single value that fits into an envelope whatever else is in there, by the rule of the format.
-pub const MAX_VALUE: u64 = 262069
+pub const MAX_VALUE: u64 = 262066
 
 // ---- Out ----
 
@@ -26,7 +26,7 @@ pub const MAX_VALUE: u64 = 262069
 struct Load { bytes: std.bytes.Bytes, numbers: Vec<u32> }
 
 /// The next records to send, if none are waiting for an answer. Of a field written twice only the last value is left.
-/// They have to be saved before they are sent. If one can't be sealed, none is there.
+/// Engine.may_send decides whether they must be saved first. If one can't be sealed, none is there.
 fn Replica.pack(mut r: Replica, keys: Keys) -> bool needs { Vault } fails { NoVault } {
     if !r.flight.is_empty() || !r.joined { return false }
     try { r.pack_all(keys)? } catch {
@@ -39,7 +39,7 @@ fn Replica.pack(mut r: Replica, keys: Keys) -> bool needs { Vault } fails { NoVa
 
 priv fn Replica.pack_all(mut r: Replica, keys: Keys) -> bool needs { Vault } fails { NoVault } {
     for e in mut r.state.all { if e.unsent { e.hold_back() } }
-    let whole: u64 = 2
+    let whole: u64 = 12
     // A change carries the id of one node. What others wrote goes out in their name, see `Replica.mend`.
     while r.next_node() is .Some(node) {
         if r.flight.len() == MAX_RECORDS { break }
@@ -146,15 +146,16 @@ fn Replica.reseal(mut r: Replica) {
 /// Whether something still has to be sent.
 fn Replica.has_more(r: Replica) -> bool { !r.flight.is_empty() || r.state.all.any({ e => e.unsent }) }
 
-/// The body of the next request, and the cursor it goes with. With `mute` it only asks for news.
-fn Replica.request(mut r: Replica, mute: bool = false) -> (u64, Vec<u8>) {
+/// The body of the next request. With `mute` it only asks for news.
+fn Replica.request(mut r: Replica, mute: bool = false) -> Vec<u8> {
     r.at_head = false
     if r.cursor == 0 && !r.checks { r.check() }
     let b = std.bytes.Bytes.with_capacity(1024)
     r.asked = if mute { 0 } else { r.flight.len() }
+    put_u(mut b, r.cursor)
     put_u(mut b, r.asked)
     for f in r.flight[0..r.asked] { put_record(mut b, CHANGE, f) }
-    (r.cursor, b.into_vec())
+    b.into_vec()
 }
 
 fn put_record(mut b: std.bytes.Bytes, kind: u8, f: Record) {
@@ -257,6 +258,36 @@ enum Heard {
     More
     /// The record `seq` can't be read, so the cursor stays before it.
     Stuck { seq: u64, id: zonu.sync.Id, why: Shut }
+}
+
+/// The most this device has seen of one epoch.
+@derive(Copy, Eq)
+struct Mark { epoch: zonu.sync.Id, head: u64, floor: u64 }
+
+const MAX_MARKS: u64 = 8
+
+/// Order and age are the server's word. But within an epoch nothing shrinks, and one that was left never returns. After
+/// an honest restore the epoch is a new one, so anything else means that the server went back or shows two histories.
+/// Says whether there is something new to remember.
+fn Replica.witness(mut r: Replica, reply: Reply) -> bool {
+    if reply.epoch == NONE { return false }
+    let mark = Mark { epoch: reply.epoch, head: reply.head, floor: reply.floor }
+    if r.marks.find_index({ m => m.epoch == reply.epoch }) is .Some(i) {
+        let old = r.marks[i]
+        let is_last = i + 1 == r.marks.len()
+        let is_back = !is_last || mark.head < old.head || mark.floor < old.floor
+        mark.head = std.num.max(mark.head, old.head)
+        mark.floor = std.num.max(mark.floor, old.floor)
+        if is_last && mark == old && (!is_back || r.went_back) { return false }
+        if is_back { r.went_back = true }
+        r.marks.retain { m => m.epoch != reply.epoch }
+    }
+    if r.marks.len() == MAX_MARKS {
+        let oldest = r.marks[0].epoch
+        r.marks.retain { m => m.epoch != oldest }
+    }
+    r.marks.push(mark)
+    true
 }
 
 /// Takes over an answer that isn't about a snapshot.

@@ -16,12 +16,13 @@ function record(r, expected) {
   return { id, kind, blob: r.bytes() }
 }
 
-export function push(records) {
-  const w = new Writer().u(records.length)
+export function push(since, records = []) {
+  const w = new Writer().u(since).u(records.length)
   for (const rec of records) writeRecord(w, rec)
   return w.finish()
 }
-export const parsePush = data => read(data, r => r.list(r => record(r, 1), MAX_RECORDS))
+export const parsePush = data => read(data, r =>
+  ({ since: r.u(), records: r.list(r => record(r, 1), MAX_RECORDS) }))
 
 // Upper bounds for fixed framing, ack varints and per-record framing.
 // Admission is conservative so no page can exceed the byte budget.

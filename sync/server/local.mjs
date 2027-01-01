@@ -122,7 +122,7 @@ export function local(store, now = Date.now) {
   return {
     execute(name, op, limits, create) {
       const stored = store.load(name)
-      if (stored?.deleted) fail(410)
+      if (stored?.deleted) return { status: 410 }
       if (!stored && !create && ((op.type === 'sync' && op.since === 0n && op.records.length) ||
           (op.type === 'stage' && op.index === 0))) return { status: 428 }
       const book = expire(stored ?? fresh(), now())
