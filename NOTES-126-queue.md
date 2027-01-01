@@ -1,38 +1,50 @@
-# Rehearsal: #126 after #105, #125 and #124 (was #90)
+# Rehearsal: #126 after #124, #105 and #125
 
 Scratch only. This branch is never merged. `parity/13-card-3` stays at `1da1b035`.
 
-## What was merged, in this order
+## Heads
 
-| Step | Merged into `1da1b035` | Conflicts | Result |
-| --- | --- | --- | --- |
-| 1 | 05's working tree while it merged #96 (snapshot on `26e9f2e9`) | `core/bar.blood`, `core/card.blood` | check ok, lint 0, 1387 of 1387 |
-| 2 | #125 at `0ff3f305` | `core/script_tags_tests.blood`, `core/trash_tests.blood`, `script_tests.blood` | check ok |
-| 3 | #90 at `69fa0f66` | `core/card.blood` | with step 2: check ok, lint 0, 1446 of 1446 |
-| 4 | 05 at `b223c766` (local; has main at `59f38011`, #78 and #81) | `core/deeds.blood` | see "State" |
+| | Head rehearsed | State on 2027-01-01 |
+| --- | --- | --- |
+| #126 | `1da1b035` | Waits. Merges into main at `80a9e058` without a conflict |
+| #124 (was #90) | `69fa0f66` | In main (`80a9e058`), same tree as rehearsed |
+| #105 | `b223c766` | Open. Conflicts with main in `core/card.blood` now, because of #124 |
+| #125 | `0ff3f305` | Open |
 
-- The pushed 05 (`8c9eaee0`) conflicts in 18 files, but plain main conflicts with it in the same 18. That was 05's own catch-up with main,
-  and 05 has done it locally up to `b223c766`. With that, chunk 13 conflicts in two files.
-- #90 was closed when #81's branch was removed. It goes on as **#124** with the same head `69fa0f66`.
+`scratch/126-with-105` stays at `ec2e636e` as the base for others. This branch, `scratch/126-queue-2`, has the same files but is built like the real
+merge: `1da1b035` merged once with a main that already holds the three.
 
-## Our resolutions, to repeat in the real merge
+## The real merge, step by step
 
-1. `core/bar.blood`, `App.bar_save` (mechanical): both sides. `a.take_half()`, then `if a.entry_save() { a.bar_close(false) }`
-   `else if !a.book.accepts_todo(a.bar.list) { a.unfold(.Lists) }`.
-2. `core/card.blood`, `App.draft_out` (mechanical, but mind the order): take 05's side and put our filter line after `was_kept`:
-   `if keep && !was_kept { a.let_in(f.was.id) }`. 05 replaced `f.kept = keep` by `std.mem.replace`.
-3. `core/card.blood` with #124: take 05's side, but call `a.keeps(f, i)`. Delete 05's `App.is_wanted`; `App.keep_fresh` calls `keeps` too.
-4. `core/deeds.blood`, `App.deed`, without a conflict but it doesn't compile otherwise:
-   - `.New` and `.Land { .. }` join `.Commit | .Below | .Insert | .Aside` as `.Leave`.
-   - `.Hold`, `.LetGo`, `.GiveUp` are `.Look`.
-   - `.SwapAll { .. }` has a field now, and stays `.Do { what: .Replace }`.
-   - `.Sync { .. }` (#124) is `.Look`. Whoever of #105 and #124 lands second needs this line, not us.
-5. `core/random_tests.blood`: `.SwapAll` needs `shown: .Some(zonu.find.Snapshot { .. })`. For that `zonu.find.one_line` lost its `priv`.
-6. New `view/card_undo_tests.blood` (two tests, pass). Take it along.
+`git rerere` is on and has both conflicts recorded. I replayed them from `1da1b035` and got the same files, byte for byte.
 
-Between #125 and #105, not ours: the three test files above (mechanical), and `mut a` / `mut a.deletions` in
-`core/undo_stress_tests.blood`, `core/undo_trash_tests.blood`, `view/card_tests.blood`. Rule 3 of #125 (a redone deletion gets a new
-number, in `History.walk`) is not in here.
+1. On `parity/13-card-3`: `git merge origin/main`.
+2. `python3 ~/zonu-shots/13-card/scripts/real126.py`. It does all of the table below and stops if something isn't as expected.
+3. `git checkout origin/scratch/126-queue-2 -- view/card_undo_tests.blood`. Leave these notes out.
+4. Compare with this branch: apart from these notes and what else came into main, `git diff` should show nothing.
+5. `blood check`, `blood lint`, `blood test`.
+
+| File | Why | What |
+| --- | --- | --- |
+| `core/bar.blood` | Conflict, mechanical | `App.bar_save`, both sides: `a.take_half()`, then `if a.entry_save() { a.bar_close(false) }` `else if !a.book.accepts_todo(a.bar.list) { a.unfold(.Lists) }` |
+| `core/card.blood` | Conflict, mechanical | `App.draft_out`: 05's side, with our line right after `was_kept`: `if keep && !was_kept { a.let_in(f.was.id) }` |
+| `core/deeds.blood` | No conflict, `blood check` asks for it | `.New` and `.Land { .. }` are `.Leave`, like `.Below`. `.Hold`, `.LetGo` and `.GiveUp` are `.Look`. `.SwapAll { .. }` stays `.Do { what: .Replace }` |
+| `core/find.blood` | For the test below | `zonu.find.one_line` is no longer `priv` |
+| `core/random_tests.blood` | `.SwapAll` has a field now | `shown: .Some(zonu.find.Snapshot { .. })` |
+| `view/card_undo_tests.blood` | New | Two tests: the three ways to make a to-do; the title with its tag and date, Replace All and Delete |
+
+These six files are all that Astra needs to look at. None of the resolutions needs a decision.
+
+## Between the others, not ours
+
+- **#105 after #124**, for 05's builder:
+  - `core/card.blood`: `App.is_wanted` (05) and `App.keeps` (#124, in main) are the same expression. Take 05's side with `a.keeps(f, i)`, delete `is_wanted`, and let
+    `App.keep_fresh` call `keeps`.
+  - `App.deed`: `.Sync { .. } => .Look`. The page only gives orders.
+  - Both are in `~/zonu-shots/13-card/scripts/queue124.py`.
+- **#125 and #105**, for whoever is second: `core/script_tags_tests.blood`, `core/trash_tests.blood` and `script_tests.blood` conflict. `mut a` or
+  `mut a.deletions` is missing in `core/undo_stress_tests.blood`, `core/undo_trash_tests.blood` and `view/card_tests.blood`. All of these are tests, and this branch has them
+  resolved. Rule 3 of #125 (a redone deletion gets a new number, in `History.walk`) is not in here.
 
 ## How 05 records a step
 
@@ -47,7 +59,9 @@ number, in `History.walk`) is not in here.
 
 ## Chunk 13's actions and their steps
 
-"tested" means a test in this branch covers it; the others follow from reading `App.deed`.
+This follows "Adding an action after this" in 05's `docs/architecture.md`: each message is sorted in `App.deed`, no undo is written by hand, the names
+(`Add`, `Title`, `Replace` and so on) are 05's, so no new ones in `What` or `Lang.deed`. ⌘N, Space and the drop make no step by themselves, so they don't
+belong in `edits` in `core/random_tests.blood`. Nothing in the card is `Final`. "tested" means a test in this branch covers it; the others follow from reading `App.deed`.
 
 | Action | Undo |
 | --- | --- |
@@ -88,13 +102,15 @@ No app code of chunk 13. Every deletion from the card goes through a function th
 
 ## Open
 
-- **For sync:** a new to-do that had something in it was saved, so it may have been uploaded. If it is emptied again or its `Add` is undone, it
-  leaves the book without going through the Trash. The engine has to treat that as an erased to-do. Not checked against #87.
-- **For sync:** what it brings into the book comes without a message, so it has to end or cut the history (`App.end_history`).
+Nothing for #105 that its rule can't express, and no open question to the builders. For the record:
+
+- **Sync, answered by reading `origin/sync/stage2-engine` (`sync/observe.blood`), not tried:** a new to-do that was saved and then emptied, or whose `Add` is undone,
+  leaves the book without the Trash. The engine marks what is missing as deleted. Its number can be given again; the engine tells the two apart by the minute
+  they were made. In the same minute the new one counts as an edit of the one that was given up, so nothing is lost.
+- **For whoever connects sync:** what it brings into the book comes without a message, so it has to end or cut the history. 05's notes say so too.
 - Undo of a new to-do doesn't bring back a tag filter that was cleared to show it. The filter isn't part of the book.
 - Not run: `sync/test.sh`, `mac/menu_test.sh`, `mac/script_test.sh`, a real window.
 
 ## State
 
-Step 4 is committed without conflicts: check ok, lint 0, and `blood test` says `ok listed=0 picked=1446 executed=1151 passed=1446 failed=0 skipped=0 refused=0 cached=295`.
-Next: wait for #105, #125 and #124 to be in main, merge main into `parity/13-card-3`, and repeat the resolutions above.
+Full run of this state is under way. The same files but for main’s website commits gave check ok, lint 0, 1446 of 1446 before the reboot.
