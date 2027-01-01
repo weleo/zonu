@@ -2,11 +2,10 @@
 /// the pointer, and scrolling to what is being written.
 namespace zonu.pen
 
+@derive(Copy)
 pub struct Pen {
     /// Whether this is for the note in Quick Add, and not for that of the open to-do.
     pub fresh: bool = false
-    /// The Mac's own way to open an address with the app it belongs to.
-    pub tool: str = "/usr/bin/open"
     /// Which of the note's moves has been scrolled to, and which will be once it has been drawn.
     priv seen: u64 = 0
     priv drawn: Option<u64> = .None
@@ -21,21 +20,21 @@ pub fn Pen.new(fresh: bool = false) -> Pen { Pen { fresh } }
 
 /// Does what the note has left to do since the last turn.
 pub fn Pen.turn(mut p: Pen, mut a: zonu.App, mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>)
-    needs { ui.WindowHost, std.sys.Process, std.sys.Stdio }
+    needs { ui.WindowHost, zonu.link.Mac }
 {
     let win: zonu.host.Win = if p.fresh { .Quick } else { .Main }
-    let stuck = false
+    let stuck = zonu.link.Mac.failed() != 0
     let links = if p.fresh { std.mem.take(mut a.entry.pen.links) } else { std.mem.take(mut a.note.links) }
-    for url in move links { if !p.open(url) { stuck = true } }
+    for (url, background) in move links { if !follow(url, background) { stuck = true } }
     if stuck { r.send(mut a, .Main, .Trouble { text: a.lang.trouble_link() }, { mut a, move msg, mut c => a.update(move msg, mut c) }) }
     let .Some(slot) = r.find_slot(win) else {
         // The next window is a new one.
-        p = Pen { fresh: p.fresh, tool: p.tool.clone() }
+        p = Pen { fresh: p.fresh }
         return
     }
     let again = false
     if r.take_slot(slot) is .Some(w) {
-        if !p.slanted && (if p.fresh { a.entry.open } else { a.open != 0 || a.popup is .Master }) {
+        if !p.slanted && (if p.fresh { a.entry.open } else { a.open != 0 || a.note.large || a.popup is .Master }) {
             p.slanted = true
             zonu.note.slant(mut w.sh)
             w.session.scene.invalidate()
@@ -45,6 +44,9 @@ pub fn Pen.turn(mut p: Pen, mut a: zonu.App, mut r: ui.app.Runner<zonu.host.Win,
             let (paper, body) = (zonu.entry_paper(), (zonu.entry_body(), 0.0f32))
             again = p.write(mut a.entry.pen, mut a.entry.writing, paper, body, mut w.session.scene, mut w.sh) || again
         } else {
+            let line = zonu.field_links.current(a, w.session.scene)
+            if a.link_line.shift != line.shift || a.link_line.composing != line.composing { w.session.scene.invalidate(); again = true }
+            a.link_line = line
             let (paper, body) = (a.note_paper(), a.note_scroll())
             again = p.write(mut a.note, mut a.note_focus, paper, body, mut w.session.scene, mut w.sh) || again
         }
@@ -61,35 +63,18 @@ fn Pen.write(mut p: Pen, mut e: zonu.note.Editor, mut on: bool, paper: ui.Id, bo
     p.track(mut e, mut on, paper, body, mut scene)
 }
 
-/// How `url` is opened: as the only argument, and never through a shell.
-pub fn Pen.command(p: Pen, url: str) -> Option<std.sys.Command> {
-    let cmd = std.sys.command(p.tool)
+/// Check at the boundary too. A path is never sent to the URL opener.
+pub fn destination(url: str) -> Option<(str, bool)> {
     match zonu.markdown.goes(url) {
-        // This could be read as an option or a file.
-        .No | .Local => return .None
-        .Open => cmd.args = [url.clone()]
-        .Show => {
-            let .Some(path) = zonu.markdown.path(url) else { return .None }
-            cmd.args = ["-R", path]
-        }
+        .No | .Local => .None
+        .Open => .Some((url.clone(), false))
+        .Show => .Some((zonu.markdown.path(url)?, true))
     }
-    .Some(move cmd)
 }
 
-/// Starts the browser or another app and doesn't wait for it.
-fn Pen.open(p: Pen, url: str) -> bool needs { std.sys.Process, std.sys.Stdio } {
-    let .Some(cmd) = p.command(url) else { return false }
-    let quiet = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true }
-    match try std.sys.spawn_io(cmd, quiet) {
-        .Ok(child) => {
-            detach(move child)
-            true
-        }
-        .Err(e) => {
-            std.sys.Stdio.eprintln("zonu: can't open a link: ${e.kind}")
-            false
-        }
-    }
+fn follow(url: str, background: bool) -> bool needs { zonu.link.Mac } {
+    let .Some((data, reveal)) = destination(url) else { return false }
+    zonu.link.Mac.follow(std.bytes.of_str(data), if reveal { 1 } else { 0 }, if background { 1 } else { 0 }) == 1
 }
 
 /// `ui` turns input methods, dead keys and the accents under a held key on for its own fields only.

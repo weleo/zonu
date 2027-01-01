@@ -2,39 +2,72 @@
 /// Keep IDs, headings, attachments, dates and unknown fields on their owners.
 namespace zonu.command
 
-priv fn independent(t: zonu.Todo) -> bool {
+fn independent(t: zonu.Todo) -> bool {
     t.next == 0 && t.made.is_empty() && t.repeat.is_none() && t.rule.is_none() && t.template.is_none()
 }
 
-priv fn independent_project(l: zonu.List) -> bool {
+fn independent_project(l: zonu.List) -> bool {
     l.id != zonu.INBOX && l.repeat.is_none() && l.rule.is_none() && l.template.is_none()
 }
 
 // Older occurrences can still point to a to-do even after its own repeat has stopped.
-priv fn predecessor(b: zonu.Book, ids: Set<u64>) -> bool {
+fn predecessor(b: zonu.Book, ids: Set<u64>) -> bool {
     b.todos.any({ t => ids.contains(t.next) }) || b.trash.todos.any({ x => ids.contains(x.todo.next) }) ||
         b.trash.lists.any({ x => x.it.todos.any({ t => ids.contains(t.next) }) }) ||
         b.templates.todos.any({ x => ids.contains(x.todo.next) }) ||
         b.templates.lists.any({ x => x.it.todos.any({ t => ids.contains(t.next) }) })
 }
 
-// Trash has no recoverable area record. Until it does, never erase one
-// or detach the projects already in Trash from their original area.
-fn trash(b: zonu.Book, kind: str, id: u64, minute: i64) -> Option<Applied> {
-    if id <= zonu.INBOX { return .None }
-    let ids: Vec<u64> = [id]
+fn trash(b: zonu.Book, kind: str, id: u64, minute: i64, mut deletions: zonu.Deletions, lang: zonu.Lang = .En) -> Option<Applied> {
+    trash_many(b, kind, [id], minute, mut deletions, lang)
+}
+
+fn trash_many(b: zonu.Book, kind: str, keys: Vec<u64>, minute: i64, mut deletions: zonu.Deletions, lang: zonu.Lang = .En) -> Option<Applied> {
+    if keys.is_empty() || keys.len() > 250 || keys.any({ id => id <= zonu.INBOX }) { return .None }
+    let targets = zonu.set_of(keys)
+    if targets.len() != keys.len() { return .None }
+    let ids = keys.clone()
     if kind == "todo" {
-        if !independent(b.todos[b.todo_ix(id)?]) { return .None }
-    } else if kind == "project" {
-        let list = b.lists[b.list_ix(id)?]
-        if list.loose.is_some() || !independent_project(list) || b.templates.todos.any({ x => x.todo.list == id }) { return .None }
+        let index = b.list_index()
+        for t in b.todos {
+            if !targets.remove(t.id) { continue }
+            let l = b.lists[index.lookup(t.list)?]
+            if !independent(t) || l.done_at.is_some() || l.id != zonu.INBOX && !independent_project(l) { return .None }
+        }
+        if !targets.is_empty() { return .None }
+    } else if kind == "project" || kind == "area" {
+        let lists = Set.new<u64>()
+        if kind == "area" {
+            if keys.len() != 1 { return .None }
+            let id = keys[0]
+            // Don't change the destination of something already in Trash or a template.
+            let own = b.loose_id(id) ?? 0
+            if b.trash.lists.any({ x => x.it.list.folder == id }) || b.templates.lists.any({ x => x.it.list.folder == id }) ||
+                own != 0 && b.trash.todos.any({ x => x.todo.list == own }) { return .None }
+            for l in b.lists {
+                if l.folder != id { continue }
+                if ids.len() >= 250 || !independent_project(l) { return .None }
+                ids.push(l.id)
+                lists.insert(l.id)
+            }
+            // Finished to-dos may need a new home outside the deleted area.
+            if b.loose_id(0).is_none() && !room(b, 1) { return .None }
+        } else {
+            for l in b.lists {
+                if !targets.contains(l.id) { continue }
+                if l.loose.is_some() || !independent_project(l) { return .None }
+                lists.insert(l.id)
+            }
+            if lists.len() != keys.len() { return .None }
+        }
+        if b.templates.todos.any({ x => lists.contains(x.todo.list) }) { return .None }
         for h in b.headings {
-            if h.list != id { continue }
+            if !lists.contains(h.list) { continue }
             if ids.len() >= 250 { return .None }
             ids.push(h.id)
         }
         for t in b.todos {
-            if t.list != id { continue }
+            if !lists.contains(t.list) { continue }
             if ids.len() >= 250 || !independent(t) { return .None }
             ids.push(t.id)
         }
@@ -42,7 +75,39 @@ fn trash(b: zonu.Book, kind: str, id: u64, minute: i64) -> Option<Applied> {
     let taking = zonu.set_of(ids)
     if predecessor(b, taking) { return .None }
     let next = b.clone()
-    if next.trash_all([id], minute).is_empty() { return .None }
+    if kind == "area" {
+        let _ = (try next.delete_area(keys[0], minute, lang, mut deletions)).ok()?
+        if next.next_id != b.next_id {
+            if ids.len() >= 250 { return .None }
+            ids.push(b.next_id)
+        }
+    } else if next.trash_all(keys, minute, mut deletions).is_empty() { return .None }
+    .Some(Applied { book: .Some(move next), result: ResultData { count: ids.len(), ids: move ids } })
+}
+
+/// Empty all or none. Count every child against the same budget as a project deletion.
+fn empty_script_trash(b: zonu.Book) -> Option<Applied> {
+    // A deleted repeat lies in the Trash as well. Like anything else of a series it's for the app to erase.
+    if b.templates.any({ x => x is .Some(_) }) { return .None }
+    let ids: Vec<u64> = []
+    for x in b.trash.todos {
+        if ids.len() >= 250 || !independent(x.todo) { return .None }
+        ids.push(x.todo.id)
+    }
+    for x in b.trash.lists {
+        if ids.len() + x.it.todos.len() + x.it.headings.len() >= 250 || !independent_project(x.it.list) { return .None }
+        ids.push(x.it.list.id)
+        for h in x.it.headings { ids.push(h.id) }
+        for t in x.it.todos {
+            if !independent(t) { return .None }
+            ids.push(t.id)
+        }
+    }
+    if ids.is_empty() { return .Some(Applied { result: ResultData {} }) }
+    let gone = zonu.set_of(ids)
+    if predecessor(b, gone) || b.templates.todos.any({ x => gone.contains(x.todo.list) }) { return .None }
+    let next = b.clone()
+    let _ = next.erase(ids)
     .Some(Applied { book: .Some(move next), result: ResultData { count: ids.len(), ids: move ids } })
 }
 

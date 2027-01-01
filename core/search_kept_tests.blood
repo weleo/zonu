@@ -1,0 +1,188 @@
+namespace zonu.search_kept_tests
+
+const TODAY: i64 = 16779
+
+/// Finished to-dos in finished projects, some open ones, and one of each in the Trash.
+fn lived_in(projects: u64) -> zonu.App {
+    let b = zonu.Book.new()
+    b.tags.push(zonu.Tag { id: b.fresh_id(), name: "work" })
+    for i in 0..projects {
+        let list = b.add_list("Roof $i")
+        for k in 0..5u64 { b.add(zonu.Todo { id: 0, list, title: "Paint wall $k", done_at: .Some(100 + k.to_i64()) }) }
+        b.lists[b.lists.len() - 1].done_at = .Some(200)
+    }
+    for title in ["Milk", "Milk and bread #work", "Oat milk #wor", "Completed form", "today is /to be done"] { b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: title.clone(), due: .Some(TODAY) }) }
+    zonu.App { book: move b, today: TODAY, minute: TODAY * 1440 }
+}
+
+fn send(mut a: zonu.App, move msg: zonu.Msg) {
+    let cmds = zonu.tagpicker_tests.none()
+    a.update(move msg, mut cmds)
+}
+
+/// Opens Quick Search with `text`, or adds it to what is typed there.
+fn typed(mut a: zonu.App, text: str) { send(mut a, .Travel { act: .Open { text: text.clone() } }) }
+
+test "one more letter reads only what the last ones found, and drawing the page again reads nothing" {
+    let a = lived_in(20)
+    typed(mut a, "/completed xy")
+    assert a.travel.found.read == a.book.todos.len() + 20
+    typed(mut a, "z")
+    assert a.travel.found.read == 0 && a.travel.rows.len() == 1
+    send(mut a, .Travel { act: .Choose { at: 0 } })
+    assert zonu.search.on_page(a) && a.found.read == 0 && a.visible().is_empty()
+    typed(mut a, "/completed pa")
+    typed(mut a, "int 3")
+    assert a.travel.found.read == 100 && a.travel.rows.len() == 21
+    // An empty page has nothing to look at, however often it is drawn while something is typed above it.
+    let page = lived_in(20)
+    zonu.travel.look_for(mut page, "qxyz")
+    send(mut page, .Still)
+    assert page.found.read == page.book.todos.len() + 20 && zonu.search.on_page(page)
+    for text in ["q", "x", "yz", " /completed"] {
+        typed(mut page, text)
+        assert zonu.search.on_page(page) && page.found.todos.is_empty() && page.found.projects.is_empty()
+    }
+}
+
+test "what is kept finds the same as the whole book, letter by letter" {
+    let a = lived_in(3)
+    let cold = lived_in(3)
+    let was = zonu.search.Kept {}
+    let queries = ["m", "mi", "milk", "milk #", "milk #wor", "milk #work", "milk", "milk b", "/", "/t", "/to", "/tod", "/today", "/today m", "/today milk", "/completed", "/completed 3", "paint", "paint 3", "3 paint", "roof", "roof 1", "oof", "nothing", "nothing at all", ""]
+    for text in queries {
+        was = zonu.search.keep(a, text, was)
+        a.travel.found = move was
+        assert zonu.search.find(a, text) == zonu.search.find(cold, text)
+        was = std.mem.replace(mut a.travel.found, zonu.search.Kept {})
+        if text.is_empty() { continue }
+        a.query = text.clone()
+        cold.query = text.clone()
+        a.keep_found()
+        assert zonu.search.on_page(a) && a.sections() == cold.sections() && a.project_rows() == cold.project_rows()
+        assert zonu.search.has_match(a, text) == zonu.search.has_match(cold, text)
+    }
+}
+
+test "a change makes the search look again, also one from another app" {
+    let a = lived_in(2)
+    zonu.travel.look_for(mut a, "bread")
+    send(mut a, .Still)
+    let first = a.visible()
+    assert first.len() == 1
+    send(mut a, .Done { id: first[0] })
+    assert a.visible() == first
+    // While a message is handled, nothing kept is used.
+    a.in_turn = true
+    assert !zonu.search.on_page(a)
+    a.in_turn = false
+    let next = a.book.clone()
+    let milk = next.todos[next.todos.len() - 1].id
+    next.todos[next.todos.len() - 1].title = "Bake bread"
+    zonu.link.install(mut a, move next, [milk], .Title)
+    assert a.visible().contains(milk)
+    send(mut a, .Still)
+    assert zonu.search.on_page(a) && a.visible().contains(milk)
+}
+
+test "drawing twice looks once, and Delete makes it look once more" {
+    let a = lived_in(20)
+    zonu.travel.look_for(mut a, "milk")
+    send(mut a, .Still)
+    let milk = a.visible()
+    assert a.found.looks == 1 && milk.len() == 3
+    for _ in 0..2 { assert zonu.search.on_page(a) && a.visible() == milk && zonu.search.has_match(a, "milk"); send(mut a, .Still) }
+    assert a.found.looks == 1
+    send(mut a, .PickAll)
+    assert a.found.looks == 1 && a.picked == milk
+    send(mut a, .Act { what: .Delete })
+    assert a.found.looks == 2 && a.visible().len() == 3 && a.book.trash.todos.len() == 3
+    assert zonu.search.on_page(a) && a.sections().all({ s => s.to == .Some(.Trash) })
+    assert a.found.trash.len() == 3
+    send(mut a, .Log { act: .PutBack { id: milk[0] } })
+    assert a.found.trash.len() == 2 && !a.found.trash.contains(milk[0])
+}
+
+test "a new day retires Quick Search results before Return can open yesterday's row" {
+    for tick in [true, false] {
+        let a = lived_in(1)
+        typed(mut a, "/today milk")
+        assert a.travel.rows.len() > 1
+        a.today += 1
+        a.minute += 1440
+        if tick { send(mut a, .Tick) } else { send(mut a, .Travel { act: .Choose { at: 0 } }) }
+        assert a.popup is .Travel && a.picked.is_empty()
+        assert a.travel.rows.len() == 1 && a.travel.rows[0].to is .More
+    }
+}
+
+test "Quick Search drops a lingering row when it leaves and finds a newly captured title" {
+    let a = lived_in(1)
+    let id = a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Ticket", due: .Some(TODAY) })
+    send(mut a, .Done { id })
+    typed(mut a, "/today ticket")
+    assert a.travel.rows.len() == 2
+    send(mut a, .Settle { id })
+    assert a.travel.rows.len() == 1
+    send(mut a, .Escape)
+    typed(mut a, "receipt")
+    assert a.travel.rows.len() == 1
+    send(mut a, .Bar { act: .Show { spot: zonu.BarSpot { x: 0.0, top: 700.0, wide: 600.0 } } })
+    send(mut a, .Bar { act: .Text { text: "Receipt" } })
+    send(mut a, .Bar { act: .Enter })
+    assert !(a.popup is .Travel) || a.travel.rows.len() == 2
+}
+
+test "Continue Search keeps matches beyond the fifty shown by Quick Search" {
+    let a = lived_in(12)
+    typed(mut a, "/completed paint")
+    assert a.travel.rows.len() == 51
+    send(mut a, .Travel { act: .Choose { at: 50 } })
+    assert a.visible().len() == 60
+    send(mut a, .Search { text: "roof" })
+    let project = a.book.lists[1].id
+    assert a.found.counts.lookup(project) == .Some(5)
+    let .Some(at) = a.book.todos.find_index({ t => t.list == project }) else { assert false; return }
+    let id = a.book.todos[at].id
+    send(mut a, .Delete { id })
+    assert a.found.counts.lookup(project) == .Some(4)
+    send(mut a, .Past { act: .Back })
+    assert a.found.counts.lookup(project) == .Some(5)
+}
+
+test "what is done to several results is one step, and the page follows it back and forth" {
+    let a = lived_in(2)
+    for i in 0..2u64 { a.book.lists[a.book.lists.len() - 1 - i].name = "Milk round $i" }
+    let over = [l.id for l in a.book.lists if l.done_at.is_some()]
+    let before = a.book.clone()
+    zonu.travel.look_for(mut a, "milk")
+    send(mut a, .Still)
+    let shown = a.visible()
+    assert shown.len() == 5 && over.all({ id => shown.contains(id) })
+    for what in [zonu.Act.Delete, .Done, .Star] {
+        send(mut a, .PickAll)
+        assert a.picked.len() == 3
+        send(mut a, .Act { what })
+        assert !a.book.same(before) && over.all({ id => a.book.list_ix(id) is .Some(i) && a.book.lists[i].done_at == .Some(200) })
+        let after = a.visible()
+        assert zonu.search.on_page(a)
+        send(mut a, .Past { act: .Back })
+        assert a.book.same(before) && zonu.search.on_page(a) && a.visible() == shown && !a.can_undo()
+        send(mut a, .Past { act: .On })
+        a.lingering = []
+        send(mut a, .Still)
+        assert zonu.search.on_page(a) && zonu.set_of(a.visible()).len() == zonu.set_of(after).len()
+        send(mut a, .Past { act: .Back })
+        assert a.visible() == shown
+    }
+}
+
+test "what Quick Search kept never tells a name of a file to someone who may not see it" {
+    let a = lived_in(1)
+    let .Some(i) = a.book.todos.find_index({ t => t.done_at.is_some() }) else { assert false; return }
+    a.book.todos[i].files.push(zonu.File { id: 900_000, name: "secretplan.pdf", path: "/tmp/secretplan.pdf" })
+    typed(mut a, "/completed secretplan")
+    assert a.travel.found.knows(a, "/completed secretplan")
+    assert !zonu.search.find(a, "/completed secretplan").is_empty()
+    assert zonu.search.find(a, "/completed secretplan", std.u64.MAX, false).is_empty()
+}

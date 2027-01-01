@@ -1,0 +1,619 @@
+/// Events of the Mac's calendars beside the to-dos, and the entries of a list in Reminders that can be taken over. What
+/// events.blood in the main folder has read is sorted here. Only imported entries become saved to-dos, and their
+/// originals stay in Reminders unless DELETES is enabled. Titles and notes are always treated as text.
+namespace zonu.events
+
+/// Whether this Mac lets Zonu read them.
+@derive(Copy, Eq, Show)
+pub enum Access { Unasked, Refused, Granted }
+
+@derive(Copy, Eq, Show)
+pub enum Which { Calendars, Reminders }
+
+/// Today and the seven days after it.
+const DAYS: i64 = 8
+
+/// Whether an import deletes the original from Reminders. Off until a person has tried that on a real Mac: the list for it is
+/// in pull request 119. Until then Import copies and the original stays.
+/// Before enabling it, change NSRemindersFullAccessUsageDescription in mac/Info.plist and both languages in mac/bundle.sh.
+pub const DELETES: bool = false
+
+/// A folded day shows this many events. With only one more it isn't folded: the row for the rest would need the same room.
+const MOST: u64 = 5
+/// No row shows more of a title, in bytes.
+const SHOWN: u64 = 400
+
+/// A calendar, or a list of Reminders.
+@derive(Eq, std.Json)
+pub struct Source {
+    pub id: str = ""
+    pub title: str = ""
+    /// iCloud, Google and the like.
+    pub account: str = ""
+    pub color: u32 = 0x8e8e93
+}
+
+@derive(Eq, std.Json)
+pub struct Event {
+    pub id: str = ""
+    pub title: str = ""
+    pub color: u32 = 0x8e8e93
+    /// The calendar it is in.
+    pub source: str = ""
+    /// Local minutes since 1970. `to` no longer belongs to it.
+    pub from: i64 = 0
+    pub to: i64 = 0
+    pub all_day: bool = false
+    pub declined: bool = false
+}
+
+/// What stands in Reminders.
+@derive(Eq, std.Json)
+pub struct Entry {
+    pub id: str = ""
+    pub list: str = ""
+    pub title: str = ""
+    pub note: str = ""
+    /// Local minutes since 1970. Without `timed` only its day counts.
+    pub due: Option<i64> = .None
+    pub timed: bool = false
+    pub start: Option<i64> = .None
+    pub start_timed: bool = false
+    pub alarms: Vec<i64> = []
+    pub created: Option<i64> = .None
+    pub done: Option<i64> = .None
+    /// It has something that a to-do can't keep: a place, a repeat, people, or a web address.
+    pub place: bool = false
+    pub repeats: bool = false
+    pub people: bool = false
+    pub link: bool = false
+    /// 1 to 4 are high, 5 is medium, 6 to 9 are low, and 0 is none.
+    pub priority: u64 = 0
+    /// Changes with everything that can be read of it.
+    pub stamp: str = ""
+}
+
+/// What the Mac answers. `kind` is "now" for all there is to show, "removed" after entries were taken over, and
+/// "library" for everything in Reminders.
+@derive(Eq, std.Json)
+pub struct Told {
+    pub kind: str = ""
+    pub too_many: bool = false
+    /// The number of an `Access`.
+    pub calendar_access: u64 = 0
+    pub reminder_access: u64 = 0
+    pub from: i64 = 0
+    pub calendars: Vec<Source> = []
+    pub lists: Vec<Source> = []
+    pub events: Vec<Event> = []
+    pub entries: Vec<Entry> = []
+    /// The numbers of entries that are gone, that stay because they were changed meanwhile, and that couldn't be deleted.
+    pub gone: Vec<str> = []
+    pub changed: Vec<str> = []
+    pub failed: Vec<str> = []
+}
+
+/// What the Mac should read and keep an eye on.
+@derive(Eq, std.Json)
+pub struct Want {
+    pub calendars: Vec<str> = []
+    pub list: str = ""
+    pub from: i64 = 0
+    pub days: i64 = DAYS
+    /// The settings offer all of them to choose from.
+    pub all_calendars: bool = false
+    pub all_lists: bool = false
+}
+
+fn Want.is_empty(w: Want) -> bool { w.calendars.is_empty() && w.list.is_empty() && !w.all_calendars && !w.all_lists }
+
+/// An event on one of its days.
+@derive(Copy, Eq, Show)
+pub struct Line {
+    pub key: u64
+    /// Where it is in `Feed.events`.
+    pub event: u64
+    pub day: i64
+    /// All day, or one day of several.
+    pub whole: bool
+}
+
+/// Left for events.blood.
+@derive(Eq)
+pub enum Ask {
+    Allow { which: Which }
+    /// Opens the place in the System Settings where it can be allowed.
+    Privacy { which: Which }
+    /// A day in Calendar.
+    Show { day: i64 }
+    Take { stamps: Vec<str> }
+    Library
+}
+
+pub struct Feed {
+    /// Only the calendars picked on this Mac, even when the book names others.
+    pub selected: Vec<str> = []
+    pub calendar_access: Access = .Unasked
+    pub reminder_access: Access = .Unasked
+    pub calendars: Vec<Source> = []
+    pub lists: Vec<Source> = []
+    pub events: Vec<Event> = []
+    /// In the order they are shown, day by day.
+    pub lines: Vec<Line> = []
+    /// The entries on offer in the Inbox.
+    pub entries: Vec<Entry> = []
+    pub asks: Vec<Ask> = []
+    /// Events were switched on, though no calendar is chosen yet.
+    pub choosing: bool = false
+    /// The lists of Reminders were asked for in the settings, and their menu opens as soon as they are known.
+    pub listing: bool = false
+    pub opening: bool = false
+    /// The days that show all their events.
+    pub unfolded: Set<i64> = Set.new<i64>()
+}
+
+@derive(Eq)
+pub enum Act {
+    Events { on: bool }
+    /// Shows the rest of a day's events, or hides it again.
+    Fold { day: i64 }
+    Calendar { id: str }
+    /// The menu with the lists of Reminders, and a choice in it.
+    Lists
+    List { id: Option<str> }
+    Allow { which: Which }
+    Privacy { which: Which }
+    Show { day: i64 }
+    Take { stamp: str }
+    TakeAll
+    Library
+}
+
+fn access(n: u64) -> Access { if n == 2 { .Granted } else if n == 1 { .Refused } else { .Unasked } }
+
+/// One line without what could turn its order around or pretend to be another app.
+fn plain(text: str, most: u64 = SHOWN) -> str {
+    let one = zonu.share.one_line(visible(text, 4 * most))
+    if one.len() <= most { one } else { "${zonu.cut(one, most)}…" }
+}
+
+// Keep joined emoji and letters, but no direction overrides or invisible separators.
+fn visible(text: str, limit: u64 = std.u64.MAX) -> str {
+    let out = ""
+    for c in text.chars() {
+        if out.len() >= limit { break }
+        if c != 0xfeff && c != 0x061c && c != 0x200b && c != 0x200e && c != 0x200f && !(c >= 0x202a && c <= 0x202e || c >= 0x2060 && c <= 0x2069) { out.push_char(c) }
+    }
+    out
+}
+
+/// The editor detects links even outside Markdown. Keep active text verbatim in a code block
+/// whose delimiter no line of the imported text can close. Leave ordinary notes alone.
+fn literal(text: str) -> str {
+    if text.is_empty() { return "" }
+    let doc = zonu.markdown.read(text)
+    if doc.spans.is_empty() && doc.links.is_empty() && doc.rows.all({ row => row.block is .Plain }) { return text.clone() }
+    let ticks: u64 = 3
+    let n: u64 = 0
+    for c in text.chars() {
+        if c == '`' { n += 1; ticks = std.num.max(ticks, n + 1) } else { n = 0 }
+    }
+    let fence = "`".repeat(ticks)
+    "$fence\n$text\n$fence"
+}
+
+// ---- Events ----
+
+/// The first and the last day of an event. One that ends at midnight isn't there on the next day.
+fn Event.days(e: Event) -> (i64, i64) {
+    let last = if e.to > e.from { e.to - 1 } else { e.from }
+    (std.i64.div_floor(e.from, 1440), std.i64.div_floor(last, 1440))
+}
+
+/// Every event on every day it covers, from `from` on: first those for whole days, then by the clock and by name.
+fn lines(events: [Event], from: i64) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let names = [std.text.lower(e.title) for e in events]
+    let used = Set.new<u64>()
+    for i in 0..events.len {
+        let e = events[i]
+        if e.declined { continue }
+        let (first, last) = e.days()
+        for day in std.num.max(first, from)..std.num.min(last + 1, from + DAYS) {
+            // The same event can be there twice, in two calendars or on one day.
+            let key = std.hash.xxh64(std.bytes.of_str(e.id), day.to_u64() ^ (i << 4))
+            while used.contains(key) { key = key.wrapping_add(1) }
+            used.insert(key)
+            out.push(Line { key, event: i, day, whole: e.all_day || first != last })
+        }
+    }
+    out.sort_by({ (x: Line, y: Line) -> Ordering =>
+        if x.day != y.day { return x.day.cmp(y.day) }
+        if x.whole != y.whole { return if x.whole { .Less } else { .Greater } }
+        let (a, b) = (events[x.event].from, events[y.event].from)
+        if !x.whole && a != b { return a.cmp(b) }
+        if names[x.event] != names[y.event] { return names[x.event].cmp(names[y.event]) }
+        x.event.cmp(y.event)
+    })
+    out
+}
+
+/// Which of `lines` belong to `day`.
+pub fn Feed.on(f: Feed, day: i64) -> (u64, u64) { (f.first(day), f.first(day + 1)) }
+
+priv fn Feed.first(f: Feed, day: i64) -> u64 {
+    let lo: u64 = 0
+    let hi = f.lines.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if f.lines[mid].day < day { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// Whether it has ended. One for the whole day stays until midnight.
+pub fn Feed.over(f: Feed, line: Line, minute: i64) -> bool { !line.whole && f.events[line.event].to <= minute }
+
+/// What `day` shows at first, in its order, or nothing if it needn't be folded. What is over makes room for what is to come.
+pub fn Feed.first_few(f: Feed, day: i64, minute: i64) -> Vec<u64> {
+    let (from, to) = f.on(day)
+    if to - from <= MOST + 1 { return [] }
+    let coming: Vec<u64> = []
+    for i in from..to {
+        if coming.len() == MOST { return coming }
+        if !f.over(f.lines[i], minute) { coming.push(i) }
+    }
+    // The last ones that are over fill what is left.
+    let skip = to - from - MOST
+    let out: Vec<u64> = []
+    for i in from..to {
+        if f.over(f.lines[i], minute) && skip > 0 { skip -= 1 } else { out.push(i) }
+    }
+    out
+}
+
+// ---- Entries of Reminders ----
+
+/// Whether nothing would be lost by taking it over. EventKit says nothing of pictures, subtasks and people to be written to,
+/// so the question before the first import names those.
+fn Entry.fits(e: Entry) -> bool {
+    !e.id.is_empty() && !e.stamp.is_empty() && e.done.is_none() && !e.place && !e.repeats && !e.people && !e.link && e.dates_fit()
+}
+
+fn Entry.dates_fit(e: Entry) -> bool {
+    for m in [e.due, e.start] { if m is .Some(at) && !zonu.import.is_day(std.i64.div_floor(at, 1440)) { return false } }
+    e.alarms.all({ m => zonu.import.is_day(std.i64.div_floor(m, 1440)) })
+}
+
+/// Its title stands as it was written: no date is taken out of it, and a `#word` stays in it, where a search finds it.
+fn Entry.todo(e: Entry, l: zonu.Lang, minute: i64) -> zonu.Todo {
+    let at = [m for m in e.alarms if zonu.import.is_day(std.i64.div_floor(m, 1440))]
+    if e.timed && e.due is .Some(due) && zonu.import.is_day(std.i64.div_floor(due, 1440)) && !at.contains(due) { at.push(due) }
+    at.sort()
+    let first: Option<i64> = if at.is_empty() { .None } else { .Some(at[0]) }
+    let day = if e.due is .Some(_) { e.due } else if e.start is .Some(_) { e.start } else { first }
+    let t = zonu.Todo {
+        id: 0, list: zonu.INBOX, title: visible(e.title), note: visible(e.note), created: e.created ?? minute, remind: first, done_at: e.done
+        when: if day is .Some(m) { .Some(.Day { day: std.i64.div_floor(m, 1440) }) } else { .None }
+    }
+    // A to-do has one reminder and no priority. The rest is still to be read in its note.
+    let rest: Vec<str> = []
+    if e.priority > 0 { rest.push(l.note_priority(e.priority)) }
+    // Without a due date, when keeps only the day. A start time isn't an alarm.
+    if e.start is .Some(start) && (e.due.is_some() || e.start_timed) &&
+        (e.due != e.start || e.start_timed && !e.timed) && e.dates_fit() {
+        let day = std.i64.div_floor(start, 1440)
+        let date = std.time.format_date(zonu.dates.civil(day))
+        rest.push(l.import_when(if e.start_timed { "$date ${zonu.dates.clock(start)}" } else { date.clone() }))
+    }
+    if at.len() > 1 {
+        let more = [l.export_reminder("${l.day_month(m / 1440)} ${zonu.dates.civil(m / 1440).year}, ${zonu.dates.clock(m)}") for m in at.view_of()[1..at.len()]]
+        rest.append_move(move more)
+    }
+    if !rest.is_empty() {
+        t.note = if t.note.is_empty() { std.text.join(rest, "\n") } else { "${t.note}\n\n${std.text.join(rest, "\n")}" }
+    }
+    let doubt: u64 = 0
+    let cut: u64 = 0
+    t.tidy(l, minute, mut doubt, mut cut)
+    // tidy may have moved a long title into the note.
+    t.note = literal(t.note)
+    t
+}
+
+/// Keep the original title, too. A word that cannot be a saved tag is still searchable.
+fn tags(mut b: zonu.Book, mut t: zonu.Todo, start: u64) {
+    for at in zonu.tags.find(t.title) {
+        if t.tags.len() >= zonu.import.MOST_COLUMNS || b.tags.len() - start >= zonu.import.MOST_LISTS { break }
+        let id = b.make_tag(t.title[at.0 + 1..at.1]) ?? 0
+        if id != 0 && !t.tags.contains(id) { t.tags.push(id) }
+    }
+}
+
+fn proof(t: zonu.Todo) -> str { std.enc.hex_32(std.hash.blake3(std.bytes.of_str(std.json.encode(t)))) }
+
+/// Only with DELETES: an entry whose to-do is being saved and that then goes from Reminders. Kept on this Mac outside the book until it is gone,
+/// so that it is neither lost nor offered twice, whenever Zonu ends.
+@derive(Eq, std.Json)
+pub struct Taking {
+    pub entry: str
+    pub stamp: str
+    pub todo: u64
+    pub created: i64
+    pub proof: str = ""
+    /// Reminders wouldn't delete it, which has been said.
+    pub failed: bool = false
+}
+
+@derive(Eq, std.Json)
+pub struct Record {
+    pub selected: Vec<str> = []
+    /// The question before the first import was answered with yes.
+    pub warned: bool = false
+    pub taking: Vec<Taking> = []
+    pub copies: Vec<Copy> = []
+}
+
+/// Only on this Mac. A copy can never enter the queue for deletion. Without this record an entry is offered again, and the
+/// worst that can come of it is a second to-do.
+@derive(Eq, std.Json)
+pub struct Copy {
+    pub source: str
+    pub todo: u64
+    pub created: i64
+    /// The to-do was surely saved. The Inbox doesn't offer its entry again, even when the to-do is gone for good.
+    pub sure: bool = false
+    /// Only between recording an Inbox import and confirming the save.
+    pub pending: str = ""
+}
+
+fn source(entry: str) -> str { std.enc.hex_32(std.hash.blake3(std.bytes.of_str(entry))) }
+
+/// Every to-do of the book and the Trash, with when it was made.
+priv fn made(b: zonu.Book) -> Map<u64, i64> {
+    let there = Map.new<u64, i64>()
+    for t in b.todos { there.insert(t.id, t.created) }
+    for x in b.trash.todos { there.insert(x.todo.id, x.todo.created) }
+    for x in b.trash.lists { for t in x.it.todos { there.insert(t.id, t.created) } }
+    there
+}
+
+/// What the Inbox no longer offers. A copy that was undone is on offer again.
+fn Record.hidden(r: Record, b: zonu.Book) -> Set<str> {
+    let out = Set.new<str>()
+    if r.copies.is_empty() { return out }
+    let there = made(b)
+    for x in r.copies { if x.sure || there.lookup(x.todo) == .Some(x.created) { out.insert(x.source.clone()) } }
+    out
+}
+
+/// File import can copy an entry while its Inbox row or a click on it is still around.
+fn Record.hide_copies(r: Record, mut a: zonu.App) {
+    if a.feed.entries.is_empty() || r.copies.is_empty() { return }
+    let copied = r.hidden(a.book)
+    a.feed.entries.retain { e => !copied.contains(source(e.id)) }
+}
+
+/// A copy in the Trash can still come back. Undo or emptying the Trash releases its source for File → Import.
+fn Record.new_entries(mut r: Record, b: zonu.Book, mut told: Told) {
+    let seen = Set.new<str>()
+    if !r.copies.is_empty() {
+        let there = made(b)
+        for x in r.copies { if there.lookup(x.todo) == .Some(x.created) { seen.insert(x.source.clone()) } }
+        r.copies.retain { x => x.sure || seen.contains(x.source) }
+    }
+    told.entries.retain { e => e.id.is_empty() || seen.insert(source(e.id)) }
+}
+
+/// Both library and import.merge keep the input order, whether the new rows go first or last.
+fn Record.copied(mut r: Record, b: zonu.Book, from: u64, told: Told) -> bool {
+    let fresh = [i for i in 0..b.todos.len() if b.todos[i].id >= from]
+    if fresh.len() != told.entries.len() { return false }
+    for i in 0..fresh.len() {
+        let t = b.todos[fresh[i]]
+        r.copies.push(Copy { source: source(told.entries[i].id), todo: t.id, created: t.created })
+    }
+    true
+}
+
+/// Keep an edited or trashed copy off the offer list, but retry deletion only for an exact
+/// saved copy. A backup or an interrupted write can reuse both the number and the minute.
+pub fn Record.settle(mut r: Record, b: zonu.Book) -> Vec<Taking> {
+    if r.taking.is_empty() && r.copies.is_empty() { return [] }
+    let there = made(b)
+    r.taking.retain { x => there.lookup(x.todo) == .Some(x.created) }
+    let pending = Set.new<u64>()
+    for x in r.copies { if !x.pending.is_empty() { pending.insert(x.todo) } }
+    for x in r.taking { pending.insert(x.todo) }
+    // Each proof includes the to-do number. Check each record against its own proof, even if numbers were reused.
+    let exact = Set.new<str>()
+    if !pending.is_empty() {
+        for t in b.todos {
+            if pending.contains(t.id) { exact.insert(proof(t)) }
+        }
+    }
+    for x in mut r.copies {
+        if !x.pending.is_empty() { x.sure = exact.contains(x.pending); x.pending = "" }
+        else if there.lookup(x.todo) == .Some(x.created) { x.sure = true }
+    }
+    r.copies.retain { x => x.sure }
+    [x.clone() for x in r.taking if exact.contains(x.proof)]
+}
+
+pub struct Taken {
+    pub book: zonu.Book
+    pub ids: Vec<u64>
+    pub taking: Vec<Taking>
+}
+
+/// A copy of the book with `entries` in it. One with a date is no longer undecided, so it leaves the Inbox at once.
+pub fn take(b: zonu.Book, entries: [Entry], minute: i64, l: zonu.Lang) -> Taken {
+    let book = b.clone()
+    let ids: Vec<u64> = []
+    let taking: Vec<Taking> = []
+    let fresh: Vec<zonu.Todo> = []
+    for e in entries {
+        let t = e.todo(l, minute)
+        tags(mut book, mut t, b.tags.len())
+        if t.when.is_some() { t.list = book.loose_list(0, l) }
+        t.id = book.fresh_id()
+        ids.push(t.id)
+        taking.push(Taking { entry: e.id.clone(), stamp: e.stamp.clone(), todo: t.id, created: t.created, proof: proof(t) })
+        fresh.push(move t)
+    }
+    if b.prefs.add_on_top {
+        fresh.append_move(move std.mem.take(mut book.todos))
+        book.todos = move fresh
+    } else { book.todos.append_move(move fresh) }
+    Taken { book: move book, ids: move ids, taking: move taking }
+}
+
+/// Everything in Reminders as a book of its own, a project for each list, to be merged like a file.
+pub fn library(told: Told, here: zonu.import.Here) -> zonu.import.Found fails { zonu.import.Refusal } {
+    if told.too_many || told.entries.len() > zonu.import.MOST_TODOS || told.lists.len() > zonu.import.MOST_LISTS { fail .Many }
+    let f = zonu.import.Found { kind: .Reminders, book: zonu.Book.new() }
+    f.book.prefs.add_on_top = false
+    let filled = Set.new<str>()
+    for e in told.entries { filled.insert(e.list.clone()) }
+    let lists = Map.new<str, u64>()
+    for s in told.lists { if filled.contains(s.id) { lists.insert(s.id.clone(), f.book.add_list(visible(s.title))) } }
+    for e in told.entries {
+        if e.id.is_empty() { fail .Unknown }
+        let .Some(list) = lists.lookup(e.list) else { fail .Unknown }
+        let t = e.todo(here.lang, here.now.minute)
+        tags(mut f.book, mut t, 0)
+        t.id = f.book.fresh_id()
+        t.list = list
+        f.book.todos.push(move t)
+    }
+    zonu.import.finish(mut f, here)?
+    for x in mut f.book.lists { x.note = literal(x.note) }
+    f
+}
+
+/// How many entries have something that stays behind in Reminders.
+pub fn Told.left_out(t: Told) -> u64 {
+    let n: u64 = 0
+    for e in t.entries { if e.place || e.repeats || e.people || e.link || e.stamp.is_empty() || !e.dates_fit() { n += 1 } }
+    n
+}
+
+namespace zonu
+
+/// What to read for what is chosen and on screen.
+pub fn App.wants(a: zonu.App) -> zonu.events.Want {
+    let page = a.settings && a.tab is .Calendar
+    zonu.events.Want {
+        calendars: a.feed.selected.clone(), list: if a.book.reminders is .Some(id) { id.clone() } else { "" }, from: a.today
+        all_calendars: page && a.shows_events(), all_lists: page && (a.feed.listing || a.book.reminders.is_some())
+    }
+}
+
+/// Whether events are switched on. Another Mac may have chosen calendars that aren't on this one.
+pub fn App.shows_events(a: zonu.App) -> bool {
+    let f = a.feed
+    f.choosing || !f.selected.is_empty() && (!(f.calendar_access is .Granted) || f.calendars.any({ s => f.selected.contains(s.id) }))
+}
+
+/// Takes in what the Mac has read. `record` has the entries that are already to-dos.
+pub fn App.heard(mut a: zonu.App, move told: zonu.events.Told, record: zonu.events.Record) {
+    let f = std.mem.replace(mut a.feed, zonu.events.Feed {})
+    for s in mut told.calendars { s.title = zonu.events.plain(s.title); s.account = zonu.events.plain(s.account) }
+    for s in mut told.lists { s.title = zonu.events.plain(s.title); s.account = zonu.events.plain(s.account) }
+    let chosen = Set.new<str>()
+    if told.calendar_access == 2 { for id in f.selected { chosen.insert(id.clone()) } }
+    told.events.retain { e => chosen.contains(e.source) }
+    for e in mut told.events {
+        e.title = zonu.events.plain(e.title)
+        if e.title.is_empty() { e.title = a.lang.untitled_event() }
+    }
+    let seen = Set.new<str>()
+    let held = Set.new<str>()
+    for x in record.taking { held.insert(x.stamp.clone()) }
+    let copied = record.hidden(a.book)
+    let list = a.book.reminders ?? ""
+    let granted = told.reminder_access == 2 && !list.is_empty()
+    told.entries.retain { e => granted && e.list == list && e.fits() && !held.contains(e.stamp) && !copied.contains(zonu.events.source(e.id)) && seen.insert(e.id.clone()) }
+    f.calendar_access = zonu.events.access(told.calendar_access)
+    f.reminder_access = zonu.events.access(told.reminder_access)
+    f.lines = zonu.events.lines(told.events, told.from)
+    f.calendars = std.mem.take(mut told.calendars)
+    f.lists = std.mem.take(mut told.lists)
+    f.events = std.mem.take(mut told.events)
+    f.entries = std.mem.take(mut told.entries)
+    if f.opening && !(f.reminder_access is .Unasked) {
+        f.opening = false
+        if f.reminder_access is .Granted && a.settings && a.tab is .Calendar && a.popup is .None { a.popup = .RemindLists }
+    }
+    a.feed = move f
+    // No message brought this, so the page kept between frames doesn't know of it.
+    a.page = .None
+}
+
+/// The book was saved with new to-dos from Reminders. There is no way back but the Trash, and not past it either: an older
+/// step could remove the only copy.
+pub fn App.take_in(mut a: zonu.App, move t: zonu.events.Taken) {
+    t.book.count_on(a.book)
+    a.book = move t.book
+    a.page = .None
+    a.end_history()
+    if a.at_inbox() {
+        let offset = if a.book.prefs.add_on_top { 0 } else { a.book.todos.len() - t.ids.len() }
+        for i in 0..t.ids.len() { if a.book.todos[offset + i].list != INBOX { a.departed.insert(t.ids[i]) } }
+        // What is in the Inbox is looked up again before the next step.
+        a.inbox_was = .None
+    }
+    let gone = Set.new<str>()
+    for x in t.taking { gone.insert(x.entry.clone()) }
+    a.feed.entries.retain { e => !gone.contains(e.id) }
+    if a.ax { a.speech = a.lang.said_imported(t.ids.len()) }
+    a.hear(.Added)
+}
+
+pub fn App.outside(mut a: zonu.App, move act: zonu.events.Act) {
+    match move act {
+        .Events { on } => {
+            a.feed.choosing = on
+            if on { a.feed.asks.push(.Allow { which: .Calendars }); return }
+            // Those of another Mac stay chosen there.
+            a.book.calendars.retain { id => !a.feed.selected.contains(id) }
+            a.feed.selected = []
+            a.feed.events = []
+            a.feed.lines = []
+            a.dirty = true
+        }
+        .Calendar { id } => {
+            a.feed.choosing = true
+            if a.feed.selected.contains(id) {
+                a.feed.selected.retain { x => x != id }
+                a.book.calendars.retain { x => x != id }
+                a.feed.events.retain { e => e.source != id }
+                a.feed.lines = zonu.events.lines(a.feed.events, a.today)
+            } else {
+                if !a.book.calendars.contains(id) { a.book.calendars.push(id.clone()) }
+                a.feed.selected.push(move id)
+            }
+            a.dirty = true
+        }
+        .Lists => {
+            a.feed.listing = true
+            if a.feed.reminder_access is .Granted && !a.feed.lists.is_empty() { a.popup = .RemindLists; return }
+            a.feed.opening = true
+            a.feed.asks.push(.Allow { which: .Reminders })
+        }
+        .List { id } => {
+            a.popup = .None
+            if id == a.book.reminders { return }
+            a.book.reminders = move id
+            a.feed.entries = []
+            a.dirty = true
+        }
+        .Allow { which } => a.feed.asks.push(.Allow { which })
+        .Privacy { which } => a.feed.asks.push(.Privacy { which })
+        .Show { day } => a.feed.asks.push(.Show { day })
+        .Fold { day } => if !a.feed.unfolded.insert(day) { let _ = a.feed.unfolded.remove(day) }
+        .Take { stamp } => a.feed.asks.push(.Take { stamps: [move stamp] })
+        .TakeAll => a.feed.asks.push(.Take { stamps: [e.stamp.clone() for e in a.feed.entries] })
+        .Library => a.feed.asks.push(.Library)
+    }
+}

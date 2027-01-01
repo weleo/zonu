@@ -91,12 +91,17 @@ pub fn App.has_entry(a: zonu.App) -> bool { a.bar != zonu.Bar {} || a.want_bar |
 /// When the new to-do will be done.
 pub fn App.entry_when(a: zonu.App) -> Option<zonu.When> {
     if a.entry.chosen { return a.entry.when }
-    if a.book.prefs.quick_today && a.bar.list == zonu.INBOX { .Some(.Day { day: a.today, evening: false }) } else { .None }
+    if a.book.prefs.quick_today && a.bar.to is .Inbox { .Some(.Day { day: a.today, evening: false }) } else { .None }
 }
 
 /// Where the to-do will be found. One with a start leaves the Inbox, even without a list of its own.
 pub fn App.entry_target(a: zonu.App) -> str {
-    if a.bar.list != zonu.INBOX { return a.book.list_name(a.bar.list) }
+    // Both the size and the label are asked for on every draw. Keep the common path independent of heading count.
+    if a.bar.to is .Heading { id } && a.bar.under < a.book.headings.len() {
+        let h = a.book.headings[a.bar.under]
+        if h.id == id && h.archived.is_none() && a.book.takes(.Project { id: h.list }) { return h.title.clone() }
+    }
+    if !a.entry_loose() { return a.entry_place() }
     match a.entry_when() {
         .None => a.book.list_name(zonu.INBOX)
         .Some(.Day { day, .. }) => if day <= a.today { a.lang.today() } else { a.lang.place(.Upcoming) }
@@ -128,6 +133,7 @@ fn App.entry_rest(mut a: zonu.App) {
 /// Saves the draft as one change of the book. Without a word in it there is nothing to save.
 fn App.entry_save(mut a: zonu.App) -> bool {
     a.entry.pen.settle_mark(mut a.entry.note)
+    a.mend_drafts()
     let p = a.bar_parsed()
     let written = !a.entry.note.trim_view().is_empty()
     if p.title.is_empty() {
@@ -135,11 +141,15 @@ fn App.entry_save(mut a: zonu.App) -> bool {
         p.title = if a.entry.name.is_empty() { a.lang.untitled() } else { a.entry.name.clone() }
     }
     let when = a.entry_when()
+    if !a.entry_room(p.title, when) { return false }
     p.remind = a.entry_remind()
     let (repeat, on, due) = (p.repeat, p.on.clone(), p.due)
     let labels = a.entry_tag_ids()
-    let id = a.put_new(move p, a.bar.star, .List { id: a.bar.list }, zonu.Dates {}, move labels)
+    let loose = a.entry_loose()
+    let (place, heading) = a.entry_home()
+    let id = a.put_new(move p, a.bar.star, place, zonu.Dates {}, move labels)
     let .Some(i) = a.book.todo_ix(id) else { return true }
+    if heading.is_some() { a.book.todos[i].heading = heading }
     if written { a.book.todos[i].note = a.entry.note.clone() }
     for s in a.entry.steps {
         let title = s.title.trim().clone()
@@ -149,15 +159,12 @@ fn App.entry_save(mut a: zonu.App) -> bool {
     }
     if a.book.todos[i].remind is .Some(at) && at <= a.minute { a.book.todos[i].reminded = true }
     // Its template takes the note and the checklist from it, so these come first.
-    let series = a.repeat_typed(id, repeat, move on, due, when)
+    let _ = a.repeat_typed(id, repeat, move on, due, when)
     // In a list of its own it is available anyway.
-    if when is .Some(w) && !(w is .Anytime && a.bar.list != zonu.INBOX) && a.book.todo_ix(id) is .Some(now) {
+    if when is .Some(w) && !(w is .Anytime && !loose) && a.book.todo_ix(id) is .Some(now) {
         let lang = a.lang
         a.book.set_when_at(now, when, lang)
     }
-    // The panel closes now. Its undo expires in the main loop, or on the next edit.
-    a.seq += 1
-    a.quiet = .Some(zonu.Toast { text: "", seq: a.seq, undo: .Some(zonu.Removed { label: "", added: [id], series }) })
     true
 }
 
@@ -244,7 +251,7 @@ fn App.entry_act(mut a: zonu.App, move act: zonu.EntryAct) -> zonu.EntryCaret {
             match what {
                 .Focus { on } => a.entry.writing = on
                 .Paste => a.entry_wants = .Some(.Note)
-                .Open { url } => if zonu.copy_link.is_item(url) { a.links.local = url.clone() }
+                .Open { urls, .. } => a.links.follow(urls)
                 _ => {}
             }
             a.entry.pen.act(mut a.entry.note, move what)

@@ -31,7 +31,6 @@ pub enum Act {
 }
 
 pub struct Picker {
-    pub back: zonu.Popup = .None
     pub owners: Vec<Owner> = []
     pub text: str = ""
     /// The lit line. None until something is typed or the arrow keys are used.
@@ -64,6 +63,8 @@ pub enum After {
     Row { id: u64 }
     Name { id: u64 }
     Key { id: u64 }
+    /// The tag that had the keyboard on this to-do is gone.
+    Left { todo: u64 }
     Stuck { why: Snag }
 }
 
@@ -127,18 +128,14 @@ priv fn Book.given(b: zonu.Book, owners: [zonu.tags.Owner]) -> Vec<(u64, str)> {
     out
 }
 
-/// A naming sheet keeps its unsaved changes while the picker is in front.
-pub fn App.naming_owner(a: zonu.App) -> Option<zonu.tags.Owner> {
-    match a.popup {
-        .EditList if a.list_draft.id != 0 => .Some(.List { id: a.list_draft.id })
-        .EditFolder { id } => .Some(.Folder { id })
-        .Master => if a.repeats.text is .Some(x) { .Some(.Template { id: x.id }) } else { .None }
-        _ => .None
-    }
-}
-
 /// What is chosen, for its tags. In the Logbook finished projects can be among the to-dos.
 fn App.tag_owners(a: zonu.App) -> Vec<zonu.tags.Owner> {
+    // Typing a name leaves the old selection on screen.
+    if a.name_at is .Some(n) {
+        if n.id == 0 { return [] }
+        return if n.area { [.Folder { id: n.id }] } else { [.List { id: n.id }] }
+    }
+    if a.repeats.text is .Some(x) { return [.Template { id: x.id }] }
     if a.popup is .None && !a.repeats.picked.is_empty() { return if a.place is .Trash { [] } else { [zonu.tags.Owner.Template { id } for id in a.repeats.picked] } }
     let lists = zonu.set_of([l.id for l in a.book.lists])
     [if lists.contains(id) { zonu.tags.Owner.List { id } } else { zonu.tags.Owner.Todo { id } } for id in a.targets()]
@@ -147,10 +144,9 @@ fn App.tag_owners(a: zonu.App) -> Vec<zonu.tags.Owner> {
 fn App.tag_act(mut a: zonu.App, move act: zonu.tags.Act) -> zonu.tags.After {
     match move act {
         .Pick { owners } => {
-            let naming = a.naming_owner()
-            let these: Vec<zonu.tags.Owner> = if naming is .Some(o) { [o] } else if owners.is_empty() { a.tag_owners() } else { move owners }
+            let these: Vec<zonu.tags.Owner> = if owners.is_empty() { a.tag_owners() } else { move owners }
             if these.is_empty() { return .Nothing }
-            a.picker = zonu.tags.Picker { owners: move these, back: if naming.is_some() { a.popup } else { .None } }
+            a.picker = zonu.tags.Picker { owners: move these }
             a.popup = .Tags
             return .Type
         }
@@ -187,12 +183,15 @@ fn App.tag_act(mut a: zonu.App, move act: zonu.tags.Act) -> zonu.tags.After {
         .Unfilter => { a.popup = .None; a.filter = zonu.tags.Filter {}; if a.ax { a.speech = a.lang.all_tags() } }
         .Board { act: edit } => return a.board_act(move edit)
         .Undraft { tag } => a.draft_tags.retain { x => x != tag }
-        .Drop { todo, tag } => return a.change_tags([zonu.tags.Owner.Todo { id: todo }], tag, false)
+        .Drop { todo, tag } => {
+            let after = a.change_tags([zonu.tags.Owner.Todo { id: todo }], tag, false)
+            return if after is .Stuck { .. } { after } else { .Left { todo } }
+        }
     }
     .Nothing
 }
 
-priv fn App.lit_tag(a: zonu.App) -> Option<u64> {
+fn App.lit_tag(a: zonu.App) -> Option<u64> {
     let i = a.picker.at?
     let lines = a.tag_lines()
     if i < lines.len() { .Some(lines[i].id) } else { .None }
@@ -291,12 +290,20 @@ fn words_left(old: str, new: str, end: u64) -> str {
     if end == old.len() { out.trim().clone() } else { std.text.trim_start(out).clone() }
 }
 
+/// Somebody typed in the title since it was loaded, and what it says now is what they typed.
+fn App.title_waits(a: zonu.App) -> bool {
+    let .Some(i) = a.book.todo_ix(a.open) else { return false }
+    a.book.todos[i].title != a.title.was && a.book.todos[i].title == a.title.field.value.trim()
+}
+
 /// Nobody types in the title any more: its `#words` are tags now. Looking at a title changes nothing, and neither does
 /// typing that was taken back, a word that is still being composed, or a title that came from elsewhere meanwhile.
 fn App.leave_title(mut a: zonu.App, composing: bool = false) {
     let .Some(i) = a.book.todo_ix(a.open) else { return }
     let title = a.book.todos[i].title.clone()
-    if title == a.title.was || title != a.title.field.value.trim() { return }
+    if !a.title_waits() { return }
+    // Making tags of the words is part of having typed them, also when that was a step already.
+    if a.past.typing().is_none() { let _ = a.past.start(a.book, a.put_off, .Title, a.open, a.here()) }
     // A blur can clear the marked text before the panel closes. Don't retry that word on close.
     let before = std.mem.replace(mut a.title.was, move title)
     if composing || !a.title.marked.is_empty() { return }
@@ -305,6 +312,7 @@ fn App.leave_title(mut a: zonu.App, composing: bool = false) {
     // The template gets the title without the #words, and their tags. The start chosen for this copy stays.
     if move dated is .Some(p) && p.repeat.is_some() {
         let when = a.book.todos[i].when
+        a.past.take_all(a.book, a.put_off)
         if a.repeat_typed(a.open, p.repeat, move p.on, p.due, when).is_some() { a.start_new(a.open, zonu.Dates { when }) }
     }
     let on = a.title.on

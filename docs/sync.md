@@ -327,10 +327,14 @@ change. If B puts it back and deletes it again between two looks, the saved book
 that edit alone cannot tell us whether the item ever left the Trash. A device that saw only the first deletion can still
 erase the second one.
 
-Give each trip to the Trash a fresh ID unique across devices and restarts, for example a device ID and a durable counter.
-Save it on `TrashedTodo` and `TrashedList` (absent in older books). Sync it alongside `TRASHED` as one change with the
-actual deletion minute. Clear both on restore. A new ID must renew `alive` for the item and its contents even if the minute
-is unchanged. Empty Trash may erase only the deletion it saw. Update both codecs, the sidecar and the test vectors together.
+Each deletion already has a number of its own, `deletion` on `TrashedTodo`, `TrashedList` and deleted templates: counted up from 64 random bits
+drawn at each start, absent in older books and gone after a restore. Sync doesn't know it yet and drops it when it rebuilds
+the Trash. Until it does, `match_copy` takes a copy with such a number for another book, because `renumber` leaves it in.
+
+Sync the number alongside `TRASHED` as one change with the actual deletion minute. Clear both on restore. A new number must
+renew `alive` for the item and its contents even if the minute is unchanged. Empty Trash may erase only the deletion it saw.
+An entry without a number counts as a deletion that can't be told apart. In JavaScript the number must be a decimal string or
+a BigInt, because a plain number loses digits above 2^53. Update both codecs, the sidecar and the test vectors together.
 
 Reproduce this with `two_binned` in `sync/purge_tests.blood` before enabling sync.
 
@@ -552,6 +556,12 @@ an earlier day has a greater one, and all of it is about a millisecond:
 `follows` names the copy before. If that was deleted for good, the book names the nearest one before it that is still there, and
 sync keeps the real one. If somebody reopens a copy, or takes it back out of the Trash, the next one goes again. One that somebody
 has worked on stays, as an ordinary to-do.
+
+**There are two links to the one before, and they say different things.** 39 *follows* links a copy of a template to the copy that had
+to be finished first, for to-dos and projects. 40 *previous* is for a to-do that repeats by itself, as in 0.3.0, and links it to the one whose
+`next` it is. Each has its own way to make the next one and its id. **One completion never runs both:** a copy of a template makes no
+`next`, and a to-do without a template gets no copy. A to-do that becomes the first copy of a template may keep the *previous* it has,
+and the next copy then *follows* it and has no *previous*.
 
 If one device changes the rule while another still goes by the old one, both can make a copy for the same day. Both stay.
 

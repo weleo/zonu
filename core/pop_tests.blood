@@ -15,7 +15,7 @@ fn start() -> zonu.App {
 
 fn tell(mut a: zonu.App, move msg: zonu.Msg) {
     let cmds = ui.Cmds.new<zonu.Msg>()
-    a.update(move msg, mut cmds)
+    zonu.app_tests.step(mut a, move msg, mut cmds)
 }
 
 fn titles(a: zonu.App) -> Vec<str> { [l.title.clone() for l in zonu.pop.lines(a)] }
@@ -40,7 +40,7 @@ test "only menus open through the Mac, each where it was asked for" {
     for p in corner { assert zonu.pop.spot(p) == .Some(at) }
     let over: [zonu.Popup; 2] = [.Sort { x: 1.0, y: 2.0 }, .More { x: 1.0, y: 2.0 }]
     for p in over { assert zonu.pop.spot(p) == .Some(.Over { x: 1.0, y: 2.0 }) }
-    let drawn: [zonu.Popup; 6] = [.None, .Scenes, .EditList, .EditFolder { id }, .When { page: .Due }, .When { page: .Remind }]
+    let drawn: [zonu.Popup; 6] = [.None, .Scenes, .Mover, .Ask, .When { page: .Due }, .When { page: .Remind }]
     let a = start()
     for p in drawn {
         assert zonu.pop.spot(p) is .None
@@ -68,17 +68,27 @@ test "the menu of a to-do does what it says, and says what it will do" {
     assert a.book.todos.len() == 2
 }
 
-test "Move to holds every list and ticks the one it is in" {
+test "Move… opens the places, and only an open project can be finished" {
     let a = start()
+    let work = a.book.lists[1].id
     right_click(mut a, 0)
-    let lines = zonu.pop.lines(a)
-    let .Some(top) = lines.find_index({ l => l.title == "Move to" }) else { assert false; return }
-    // It only opens the lists behind it.
-    assert lines[top].msg is .None && !lines[top].inside
-    assert [l.title.clone() for l in lines if l.inside] == ["No Project", "Inbox", "Work", "Private"]
-    for i in 1..=4u64 { assert lines[top + i].inside && lines[top + i].on == (i == 2) }
-    choose(mut a, "Work")
-    assert a.book.list_name(a.book.todos[0].list) == "Work"
+    choose(mut a, "Move…")
+    assert a.popup is .Mover && a.mover is .Some(m) && !m.projects
+    tell(mut a, .Project { act: .MoveQuery { text: "wor" } })
+    tell(mut a, .Project { act: .MoveTo { at: 0 } })
+    assert a.popup is .None && a.count(.List { id: work }).0 == 1
+    // From there it can go back out, or to its project.
+    a.place = .Anytime
+    let ix = a.book.todos.find_index({ t => t.list == work }) ?? 0
+    right_click(mut a, ix)
+    assert titles(a).contains("Remove from Project") && titles(a).contains("Show in Project or Area")
+    tell(mut a, .Popup { to: .List { id: work, x: 0.0, y: 0.0 } })
+    assert titles(a).contains("Complete") && !titles(a).contains("Remove from Area")
+    choose(mut a, "Complete")
+    assert a.popup is .Ask
+    tell(mut a, .Project { act: .Yes { cancel: false } })
+    tell(mut a, .Popup { to: .List { id: work, x: 0.0, y: 0.0 } })
+    assert titles(a).contains("Reopen") && !titles(a).contains("Move…")
 }
 
 test "a menu on one of several picked to-dos is about all of them" {
@@ -149,11 +159,45 @@ test "the lines for macOS keep their number and can't be broken by a name" {
 test "the menu of the title bar opens the settings and hides the sidebar" {
     let a = start()
     tell(mut a, .Popup { to: .AppMenu { x: 1.0, y: 1.0 } })
-    assert titles(a) == ["Settings…", "Change the scene…", "", "Hide the sidebar"]
+    assert titles(a) == ["Settings…", "Change the scene…", "", "Hide the sidebar", "Hide the toolbar"]
     choose(mut a, "Hide the sidebar")
     assert a.book.prefs.side_hidden && a.popup is .None
     tell(mut a, .Popup { to: .AppMenu { x: 1.0, y: 1.0 } })
     assert line(a, "Show the sidebar").chord.key == "/"
     choose(mut a, "Settings…")
     assert a.settings && a.popup is .None
+}
+
+test "Get Info tells when something was made and finished, and leaves out what isn't known" {
+    let a = start()
+    let work = a.book.lists[1].id
+    a.book.todos[0].created = 16779 * 1440 + 65
+    a.book.todos[0].done_at = .Some(16780 * 1440 + 605)
+    let .Some(x) = a.book.info(a.book.todos[0].id) else { assert false; return }
+    assert x.lines(.En) == [("Created", "10 December 2015, 01:05"), ("Completed", "11 December 2015, 10:05")]
+    a.book.lists[1].created = .None
+    assert a.book.info(work) is .Some(l) && l.lines(.En).is_empty() && a.book.info(zonu.INBOX).is_none()
+    // The menu bar takes the project on screen where nothing is picked.
+    tell(mut a, .Go { to: .List { id: work } })
+    for m in zonu.menu.msgs(a, .Info) { tell(mut a, m.clone()) }
+    assert a.popup is .Info { id } && id == work
+    // It closes by itself when a sync takes the project away.
+    a.book.lists.retain { l => l.id != work }
+    tell(mut a, .Side { hidden: false })
+    assert a.popup is .None
+}
+
+test "the menu bar offers a picked project only what it can do" {
+    let a = start()
+    let work = a.book.lists[1].id
+    a.go(.AllProjects)
+    a.pick(work, .One)
+    let can = zonu.menu.state(a).0
+    for (i, yes) in [(zonu.menu.Item.Star, false), (.Due { days: .Some(0) }, false), (.Duplicate, true), (.Move, true), (.Info, true)] {
+        let n = zonu.menu.number(i)
+        assert (can[n / 64] >> (n % 64) & 1 == 1) == yes
+    }
+    let n = a.book.lists.len()
+    for m in zonu.menu.msgs(a, .Duplicate) { tell(mut a, m.clone()) }
+    assert a.book.lists.len() == n + 1
 }
