@@ -1,0 +1,154 @@
+/// What links may change: where things go, when, with which tags, how they end, and all that is refused.
+namespace zonu.link
+
+const DAY: i64 = 20816
+
+fn todo_link(mut b: zonu.Book, tail: str) -> bool {
+    let .Some(out) = execute(b, "$tail&auth-token=$SECRET") else { return false }
+    let .Some(next) = out.book else { return false }
+    b = next.clone()
+    true
+}
+
+struct Ids { area: u64, open: u64, over: u64, plain: u64, old: u64, series: u64 }
+
+/// An area, an open and a finished project, two tags of one name, and a to-do that repeats.
+fn shelf() -> (zonu.Book, Ids) {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let area = b.add_folder("Home")
+    let open = b.add_list("Garden")
+    let over = b.add_list("Trip")
+    for name in ["Errand", "Büro, laut", "Twin", "twin"] { let id = b.fresh_id(); b.tags.push(zonu.Tag { id, name: name.clone() }) }
+    let plain = b.add(zonu.Todo { id: 0, list: open, title: "Dig" })
+    let old = b.add(zonu.Todo { id: 0, list: over, title: "Pack" })
+    let series = b.add(zonu.Todo { id: 0, list: open, title: "Water", due: .Some(DAY), repeat: .Some(zonu.Repeat { every: .Day }) })
+    b.todos[1].set_state(.Done { at: 5 })
+    b.lists[2].set_state(.Done { at: 5 })
+    (move b, Ids { area, open, over, plain, old, series })
+}
+
+test "URL refuses what it can't do exactly, and leaves the book as it was" {
+    let (b, ids) = shelf()
+    let Ids { area, open, over, plain, old, series } = ids
+    let repeats = b.add_list("Yearly")
+    b.lists[3].repeat = .Some(zonu.Repeat { every: .Year })
+    let _ = b.add_list("Twice")
+    let _ = b.add_folder("twice")
+    let before = std.json.encode(b)
+    let many = std.text.join(["t" for _ in 0..101], ",")
+    for tail in [
+        // Dates and times.
+        "add?title=x&when=someday@", "add?title=x&when=today@25:00", "add?title=x&when=today@9", "add?title=x&when=today@9:5", "add?title=x&when=today@6pm@7pm"
+        "add?title=x&when=today@1:2:3", "add?title=x&when=2027-02-30", "add?title=x&when=every%20day", "add?title=x&when=@6pm", "update?id=$plain&when=anytime"
+        // Names that mean nothing or two things.
+        "add?title=x&tags=twin", "update?id=$plain&add-tags=Errand,TWIN", "add?title=x&list=twice", "add?title=x&tags=$many", "add?title=x&tags=a%0Ab"
+        // A finished project takes nothing, and nothing in it opens again by itself.
+        "add?title=x&list-id=$over", "add?title=x&list=trip", "update?id=$plain&list-id=$over", "update?id=$old&completed=false", "update?id=$old&canceled=false"
+        // A series.
+        "update?id=$series&when=today", "update?id=$series&when=", "update?id=$series&deadline=", "update?id=$series&completed=true", "update?id=$series&canceled=true"
+        "update?id=$series&duplicate=true", "update?id=$series&completion-date=2026-01-01T00:00:00Z"
+        "update-project?id=$repeats&when=today", "update-project?id=$repeats&deadline=today", "update-project?id=$repeats&completed=true", "update-project?id=$repeats&duplicate=true"
+        // Values and parameters that aren't for this command.
+        "add?title=x&canceled=1", "add?title=x&files=/etc/hosts", "add?title=x&file=/etc/hosts", "add?title=x&add-tags=Errand", "add?title=x&area-id=$area"
+        "update-project?id=$open&list-id=1", "update-project?id=$open&to-dos=x", "update-project?id=$open&starred=true", "update-project?id=$open&area-id=$open"
+        "add?title=x&list-id=$plain", "update?id=$open&title=x", "update-project?id=$plain&title=x", "update?title=x"
+    ] { if execute(b, "$tail&auth-token=$SECRET").is_some() { assert tail == "" } }
+    assert std.json.encode(b) == before
+}
+
+test "URL puts to-dos into areas and moves them with what belongs to them" {
+    let (b, ids) = shelf()
+    let Ids { area, open, plain, series, .. } = ids
+    assert todo_link(mut b, "add?title=Lamp&list=home&when=tomorrow@6pm&tags=errand,nobody&canceled=true&completed=true")
+    let lamp = b.todos[3].clone()
+    assert b.lists.any({ l => l.id == lamp.list && l.folder == area && l.loose.is_some() })
+    assert lamp.when == .Some(.Day { day: DAY + 1 }) && lamp.remind == .Some((DAY + 1) * 1440 + 1080) && !lamp.reminded
+    assert lamp.tags == [b.tags[0].id] && lamp.state() is .Canceled { .. } && b.tags.len() == 4
+    // The reminder goes along to another day, and goes with the start.
+    assert todo_link(mut b, "update?id=${lamp.id}&when=in%203%20days") && b.todos[3].remind == .Some((DAY + 3) * 1440 + 1080)
+    assert todo_link(mut b, "update?id=${lamp.id}&list-id=&completed=false")
+    let back = b.todos[3].clone()
+    assert back.list == zonu.INBOX && back.when.is_none() && back.remind.is_none() && back.state() is .Open && back.tags == lamp.tags
+    // What is planned is no longer in the Inbox.
+    assert todo_link(mut b, "update?id=${lamp.id}&when=someday") && b.loose_id(0) == .Some(b.todos[3].list) && b.todos[3].when == .Some(.Someday)
+    assert todo_link(mut b, "update?id=$series&list-id=$area&title=Flowers&add-tags=Errand")
+    assert b.todos[2].title == "Flowers" && b.todos[2].repeat.is_some() && b.todos[2].due == .Some(DAY) && b.todos[2].list != open
+    assert b.todos.len() == 4 && b.todos[0].id == plain
+    assert zonu.store.parse(std.json.encode(b)) == .Some(b.clone())
+}
+
+test "URL replaces and adds tags, also those that an older title has in it" {
+    let (b, ids) = shelf()
+    let Ids { plain, .. } = ids
+    let errand = b.tags[0].id
+    b.todos[0].title = "Dig #errand deep"
+    assert todo_link(mut b, "update?id=$plain&add-tags=Errand") && b.todos[0].title == "Dig #errand deep" && b.todos[0].tags == [errand]
+    assert todo_link(mut b, "update?id=$plain&add-tags=Errand,errand") && b.todos[0].tags == [errand]
+    assert todo_link(mut b, "update?id=$plain&tags=") && b.todos[0].tags.is_empty() && b.todos[0].title == "Dig deep"
+}
+
+test "URL ends a project only when nothing in it is open" {
+    let (b, ids) = shelf()
+    let Ids { area, open, over, plain, series, .. } = ids
+    assert todo_link(mut b, "update-project?id=$open&notes=Soil&append-notes=!&when=evening@21:30&deadline=2027-03-05&tags=Errand&area=home&completed=true")
+    let l = b.lists[1]
+    assert l.done_at.is_none() && l.note == "Soil!" && l.due == .Some(DAY + 66) && l.tags == [b.tags[0].id] && l.folder == area
+    assert l.when == .Some(.Day { day: DAY, evening: true }) && l.remind == .Some(DAY * 1440 + 1290) && l.changed == .Some(MINUTE)
+    let _ = b.remove_todos([series])
+    assert todo_link(mut b, "update?id=$plain&canceled=true") && todo_link(mut b, "update-project?id=$open&completed=true")
+    assert b.lists[1].done_at == .Some(MINUTE) && b.todos[0].canceled.is_some()
+    assert todo_link(mut b, "update-project?id=$over&canceled=false") && b.lists[2].done_at.is_none() && b.todos[1].is_done()
+    // A new one takes what is made with it along.
+    assert todo_link(mut b, "add-project?title=Move&to-dos=Box%0ATape&completed=true&completion-date=2026-01-01T12:00:00Z")
+    let made = b.lists[b.lists.len() - 1]
+    let .Some(at) = made.done_at else { assert false; return }
+    assert at < MINUTE && [t.done_at for t in b.todos if t.list == made.id] == [.Some(at), .Some(at)]
+}
+
+test "one refused edit refuses the JSON batch, whatever came before it" {
+    let (b, ids) = shelf()
+    let Ids { open, over, plain, .. } = ids
+    let before = std.json.encode(b)
+    let fine = r#"{"type":"to-do","operation":"update","id":"PLAIN","attributes":{"tags":["Büro, laut"],"when":"today"}}"#.replace("PLAIN", "$plain")
+    for bad in [
+        r#"{"type":"to-do","attributes":{"title":"x","list-id":OVER}}"#, r#"{"type":"to-do","attributes":{"title":"x","tags":["Twin"]}}"#
+        r#"{"type":"to-do","attributes":{"title":"x","tags":"Errand"}}"#, r#"{"type":"to-do","attributes":{"title":"x","tags":[""]}}"#
+        r#"{"type":"to-do","attributes":{"title":"x","canceled":"true"}}"#, r#"{"type":"to-do","attributes":{"title":"x","file":"/etc/hosts"}}"#
+        r#"{"type":"project","attributes":{"title":"x","items":[{"type":"to-do","attributes":{"title":"y","when":"nope"}}]}}"#
+    ] {
+        let data = ""
+        std.url.encode_component(mut data, "[$fine,${bad.replace("OVER", "$over")}]")
+        assert execute(b, "json?data=$data&auth-token=$SECRET").is_none() && std.json.encode(b) == before
+    }
+    let data = ""
+    std.url.encode_component(mut data, "[$fine,${r#"{"type":"to-do","attributes":{"title":"New"}}"#}]")
+    let .Some(out) = execute(b, "json?data=$data&reveal=true&auth-token=$SECRET") else { assert false; return }
+    let .Some(next) = out.book else { assert false; return }
+    assert next.todos[0].tags == [b.tags[1].id] && next.todos[0].list == open && out.result.destination == .Todo { id: out.result.ids[1] }
+}
+
+test "URL shows a page with only some tags, and Quick Add with everything it has room for" {
+    let (b, ids) = shelf()
+    let Ids { area, open, plain, .. } = ids
+    let errand = b.tags[0].id
+    let .Some(out) = execute(b, "show?id=$open&filter=errand") else { assert false; return }
+    assert out.result.destination == .Page { place: .List { id: open }, filter: [errand] }
+    // Without one of the names the page would show too much.
+    for tail in ["id=$open&filter=errand,nobody", "id=$open&filter=twin", "id=$plain&filter=errand", "id=$errand&filter=errand"] { assert execute(b, "show?$tail").is_none() }
+    let .Some(q) = execute(b, "add?title=Rose&list-id=$open&notes=Red&when=evening&tags=Errand&checklist-items=a%0Ab&show-quick-entry=true&auth-token=$SECRET") else { assert false; return }
+    let a = zonu.App { book: move b, today: DAY, minute: MINUTE }
+    let .Quick { title, list, starred, deadline, more } = q.result.destination else { assert false; return }
+    a.show_draft(title, list, starred, deadline, more)
+    assert q.book.is_none() && a.bar.text == "Rose" && a.bar.list == open && a.entry.note == "Red" && a.entry.when == .Some(.Day { day: DAY, evening: true })
+    assert [s.title.clone() for s in a.entry.steps] == ["a", "b"] && a.entry.labels[0].id == errand && a.entry.chosen
+}
+
+test "dates and times that links can say" {
+    let now = zonu.dates.Now { minute: MINUTE }
+    for (text, day) in [("today", DAY), ("Tomorrow", DAY + 1), ("2027-03-05", DAY + 66), ("in 3 days", DAY + 3), ("next tuesday", DAY + 7)] {
+        assert zonu.command.start(text, now, true) == .Some(.Start { to: .Some(.Day { day }) })
+    }
+    for (text, time) in [("9:30PM", 1290i64), ("21:30", 1290), ("6pm", 1080), ("12 am", 0), ("0:05", 5)] { assert zonu.command.time_of(text) == .Some(time) }
+    for text in ["", "9", "930", "24:00", "13pm", "9:3", ":30", "9h", "9:30:10", "٩:30"] { assert zonu.command.time_of(text).is_none() }
+}

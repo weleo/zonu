@@ -1,0 +1,198 @@
+/// Puts the parameters read by core/command_fields.blood into a candidate book. What doesn't fit refuses the whole command.
+namespace zonu.command
+
+/// What every edit of one command needs to know.
+struct Desk {
+    minute: i64
+    lang: zonu.Lang = .En
+    /// The saved tags by name, or 0 for a name that several have. Only looked up if the command names any.
+    tags: Map<str, u64> = Map.new<str, u64>()
+}
+
+priv fn Edit.has_tags(e: Edit) -> bool { e.tags.is_some() || !e.more_tags.is_empty() || e.children.any({ c => c.has_tags() }) }
+
+fn desk(b: zonu.Book, edits: [Edit], minute: i64, lang: zonu.Lang) -> Desk {
+    let d = Desk { minute, lang }
+    if edits.any({ e => e.has_tags() }) { d.tags = tags_by_name(b) }
+    d
+}
+
+fn tags_by_name(b: zonu.Book) -> Map<str, u64> {
+    let out = Map.with_capacity<str, u64>(b.tags.len())
+    for t in b.tags {
+        let key = zonu.tags.key(t.name.trim())
+        let id = if out.contains(key) { 0 } else { t.id }
+        out.insert(move key, id)
+    }
+    out
+}
+
+/// Nothing if a name means several tags. A name that no tag has is left out, or with `all` refused as well.
+fn tags_called(by_name: Map<str, u64>, names: [str], all: bool = false) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    for name in names {
+        let id = by_name.lookup(zonu.tags.key(name))
+        if id == .Some(0) || id.is_none() && all { return .None }
+        if id is .Some(x) && !out.contains(x) { out.push(x) }
+    }
+    .Some(move out)
+}
+
+// ---- Where it goes ----
+
+/// The place that a parameter names: an open project, an area or the Inbox. `.Some(.None)` if there is no such parameter. A
+/// finished project takes nothing, so its name can't stand in the way of an open one either.
+fn aim(b: zonu.Book, parent: Parent) -> Option<Option<zonu.Target>> {
+    match parent {
+        .Same => .Some(.None)
+        .Id { id } => {
+            if id == 0 || id == zonu.INBOX { return .Some(.Some(.Inbox)) }
+            let to: zonu.Target = if b.folder_ix(id).is_some() { .Area { id } } else { .Project { id } }
+            if b.takes(to) { .Some(.Some(to)) } else { .None }
+        }
+        .Name { name } => {
+            let lists = [l.id for l in b.lists if l.loose.is_none() && l.done_at.is_none() && std.text.lower(l.name) == name]
+            let areas = [f.id for f in b.folders if std.text.lower(f.name) == name]
+            if lists.len() + areas.len() != 1 { return .None }
+            .Some(.Some(if !areas.is_empty() { .Area { id: areas[0] } } else if lists[0] == zonu.INBOX { .Inbox } else { .Project { id: lists[0] } }))
+        }
+    }
+}
+
+/// The same as a list. To-dos that are directly in an area have one of their own.
+fn home(mut b: zonu.Book, parent: Parent, current: u64, lang: zonu.Lang) -> Option<u64> {
+    match aim(b, parent)? {
+        .None => .Some(current)
+        .Some(.Project { id }) => .Some(id)
+        .Some(.Area { id }) => own_list(mut b, id, lang)
+        .Some(_) => .Some(zonu.INBOX)
+    }
+}
+
+/// The area that a parameter of a project names, or 0.
+fn area_of(b: zonu.Book, parent: Parent, current: u64) -> Option<u64> {
+    match parent {
+        .Same => .Some(current)
+        .Id { id } => if id == 0 || b.folder_ix(id).is_some() { .Some(id) } else { .None }
+        .Name { name } => {
+            let ids = [f.id for f in b.folders if std.text.lower(f.name) == name]
+            if ids.len() == 1 { .Some(ids[0]) } else { .None }
+        }
+    }
+}
+
+/// For the to-dos of an area without a project, or with 0 for those that have neither.
+fn own_list(mut b: zonu.Book, area: u64, lang: zonu.Lang) -> Option<u64> {
+    if b.loose_id(area).is_none() && !room(b, 1) { return .None }
+    .Some(b.loose_list(area, lang))
+}
+
+fn is_over(b: zonu.Book, list: u64) -> bool { b.list_ix(list) is .Some(i) && b.lists[i].done_at.is_some() }
+
+// ---- To-dos ----
+
+/// Its dates and its state would be those of the whole series, and one that was completed has its next one already.
+fn in_series(t: zonu.Todo, e: Edit) -> bool {
+    let repeats = t.repeat.is_some() || t.rule.is_some()
+    repeats && (e.when.is_some() || e.deadline.is_some()) || (repeats || t.next != 0) && (e.goal.is_some() || e.finished.is_some() || e.duplicate)
+}
+
+/// Moves it out of the book and back in again, so `t` isn't in `b.todos` yet.
+fn put_home(mut b: zonu.Book, mut t: zonu.Todo, e: Edit, desk: Desk) -> Option<bool> {
+    let list = home(mut b, e.parent, t.list, desk.lang)?
+    if list == t.list { return .Some(false) }
+    t.heading = .None
+    t.list = list
+    // The Inbox is for what nobody has decided about.
+    if list == zonu.INBOX && t.when.is_some() { set_dates(mut t, t.dates().after(.Start { to: .None }, desk.minute)) }
+    .Some(true)
+}
+
+priv fn set_dates(mut t: zonu.Todo, to: zonu.Dates) {
+    t.when = to.when
+    t.remind = to.remind
+    t.reminded = to.reminded
+}
+
+fn put_dates(mut b: zonu.Book, mut t: zonu.Todo, e: Edit, desk: Desk) -> Option<bool> {
+    if e.when is .Some(change) {
+        let before = t.dates()
+        let after = before.after(change, desk.minute)
+        if t.list == zonu.INBOX && after.when.is_some() {
+            t.list = own_list(mut b, 0, desk.lang)?
+            t.heading = .None
+        } else if before.when.is_none() && after.when is .Some(.Anytime) { after.when = .None }
+        set_dates(mut t, after)
+        t.fresh = .None
+    }
+    if e.deadline is .Some(day) { t.set_due(day) }
+    .Some(true)
+}
+
+fn put_state(b: zonu.Book, mut t: zonu.Todo, e: Edit, minute: i64) -> Option<bool> {
+    if e.goal is .Some(g) {
+        let to = g.state(e.finished ?? minute)
+        if !same_state(t.done_at, t.canceled, to) { b.shelf().finish(mut t, to) }
+        // Nobody would find something open in a project that is over.
+        if g is .Open && is_over(b, t.list) { return .None }
+    }
+    if t.is_done() && e.finished is .Some(at) { t.done_at = .Some(at) }
+    .Some(true)
+}
+
+/// Replacing all tags also takes the `#words` of older titles away. A title in the same command stays as it is written.
+fn put_tags(mut t: zonu.Todo, e: Edit, desk: Desk) -> Option<bool> {
+    if e.tags is .Some(names) {
+        t.tags = tags_called(desk.tags, names)?
+        if e.id != 0 && e.title.is_none() && t.title.contains("#") {
+            t.title = rewrite_tags(t.title, "", "", zonu.set_of_names(names))?
+        }
+    }
+    for id in tags_called(desk.tags, e.more_tags)? { if !t.tags.contains(id) { t.tags.push(id) } }
+    .Some(true)
+}
+
+// ---- Projects ----
+
+fn project_in_series(l: zonu.List, e: Edit) -> bool {
+    (l.repeat.is_some() || l.rule.is_some()) && (e.when.is_some() || e.deadline.is_some() || e.goal.is_some() || e.finished.is_some() || e.duplicate)
+}
+
+/// Whether everything in it is over, so that it can be finished, too.
+priv fn can_end(b: zonu.Book, id: u64) -> bool {
+    !b.todos.any({ t => t.list == id && !t.is_done() }) && !b.headings.any({ h => h.list == id && h.archived.is_none() }) &&
+        !b.templates.todos.any({ x => x.todo.list == id && x.trashed.is_none() })
+}
+
+/// Everything about the project at `i` but its name, its area and what is in it.
+fn put_project(mut b: zonu.Book, i: u64, e: Edit, desk: Desk) -> Option<bool> {
+    let l = b.lists[i].clone()
+    if e.created is .Some(at) { l.created = .Some(at) } else if e.id == 0 { l.created = .Some(desk.minute) }
+    if e.notes.is_some() || !e.before.is_empty() || !e.after.is_empty() { l.note = patched_note(e, l.note)? }
+    if e.when is .Some(change) {
+        let before = l.dates()
+        let after = before.after(change, desk.minute)
+        // Without a decision it is available anyway.
+        l.when = if before.when.is_none() && after.when is .Some(.Anytime) { .None } else { after.when }
+        l.remind = after.remind
+        l.reminded = if after.reminded { .Some(.Yes) } else { .None }
+    }
+    if e.deadline is .Some(day) { l.due = day }
+    if e.tags is .Some(names) { l.tags = tags_called(desk.tags, names)? }
+    for id in tags_called(desk.tags, e.more_tags)? { if !l.tags.contains(id) { l.tags.push(id) } }
+    if e.goal is .Some(g) {
+        let to = g.state(e.finished ?? desk.minute)
+        // As in Things this is passed over while something in it is still open.
+        if !same_state(l.done_at, l.canceled, to) && (g is .Open || can_end(b, l.id)) { b.shelf().finish_list(mut l, to) }
+    }
+    if l.done_at.is_some() && e.finished is .Some(at) { l.done_at = .Some(at) }
+    if e.id != 0 && !e.duplicate && l != b.lists[i] { l.changed = .Some(desk.minute) }
+    b.lists[i] = move l
+    .Some(true)
+}
+
+/// As typing and pasting do, so the note editor never meets anything else.
+fn patched_note(e: Edit, old: str) -> Option<str> {
+    let note = zonu.note.clean("${e.before}${e.notes ?? old}${e.after}")
+    if text_ok(note, 10000, true) { .Some(move note) } else { .None }
+}

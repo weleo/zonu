@@ -1,6 +1,10 @@
 /// A link identifies the item, even after it is renamed or moved. No title or secret leaves the app.
 namespace zonu.copy_link
 
+const FILTER: str = "&filter="
+/// No link that we copy is longer, in bytes.
+const MOST: u64 = 2000
+
 fn prefix() -> str { "${zonu.link.scheme()}:///show?id=" }
 
 fn page(place: zonu.Place) -> str {
@@ -26,13 +30,47 @@ fn page(place: zonu.Place) -> str {
 /// Only the links we copy are active in notes. Keep callbacks and commands out of note navigation.
 pub fn is_item(url: str) -> bool {
     let head = prefix()
-    if !url.starts_with(head) || url.len() > head.len() + 20 { return false }
+    if !url.starts_with(head) || url.len() > MOST { return false }
     let key = url[head.len()..url.len()]
+    let at = key.find(FILTER) ?? key.len()
+    if at < key.len() {
+        // Nothing may follow the names of the tags, no other parameter either.
+        let names = key[at + FILTER.len()..key.len()]
+        if names.is_empty() || names.contains("&") || names.contains("=") || names.contains("#") { return false }
+        key = key[0..at]
+    }
+    if key.len() > 20 { return false }
     if key == "inbox" || key == "week" || key == "all" || key == "completed" { return true }
     for place in [zonu.Place.Tomorrow, .Deadlines, .Repeating, .AllProjects, .LaterProjects, .LoggedProjects] { if page(place) == key { return true } }
     for place in zonu.BUILTINS { if page(place) == key { return true } }
     let id = std.num.parse_u64(key) ?? 0
     id != 0 && "$id" == key
+}
+
+/// The tags that the page is filtered by. A name that a link can't say, or that two tags have, would show something else, so
+/// then the link is for the whole page. So is one for No Tag, which has no name.
+fn filtered(a: zonu.App) -> str {
+    if a.filter.ids.is_empty() { return "" }
+    let by_name = zonu.command.tags_by_name(a.book)
+    let names: Vec<str> = []
+    for id in a.filter.ids {
+        let name = a.book.tag_name(id)
+        if name.contains(",") || by_name.lookup(zonu.tags.key(name)) != .Some(id) { return "" }
+        names.push(move name)
+    }
+    let out = FILTER
+    std.url.encode_component(mut out, std.text.join(names, ","))
+    out
+}
+
+/// What is chosen, or the project on the page, as the json command of a link reads it.
+pub fn copy_json(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
+    let (text, n) = zonu.copy_json.text(a)
+    a.popup = .None
+    if n == 0 { return }
+    a.jobs.push(.Write { text: move text })
+    if a.toast is .Some(t) && t.undo is .Some(_) { return }
+    a.say(a.lang.said_json(n), .None, mut cmds)
 }
 
 pub fn copy(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
@@ -42,7 +80,11 @@ pub fn copy(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
         links.push("$head$id")
     } else {
         for id in a.targets() { links.push("$head$id") }
-        if links.is_empty() && a.query.is_empty() { links.push("$head${page(a.place)}") }
+        if links.is_empty() && a.query.is_empty() {
+            let url = "$head${page(a.place)}"
+            let filter = filtered(a)
+            links.push(if url.len() + filter.len() > MOST { move url } else { "$url$filter" })
+        }
     }
     a.popup = .None
     if links.is_empty() { return }

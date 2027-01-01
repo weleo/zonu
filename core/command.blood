@@ -6,14 +6,17 @@ pub struct Input {
     pub fields: Map<str, str> = Map.new<str, str>()
     pub children: Vec<Input> = []
     pub checklist: Map<str, Vec<zonu.Step>> = Map.new<str, Vec<zonu.Step>>()
+    /// Names of tags as an array has them. In a URL they are one field with commas.
+    pub tags: Map<str, Vec<str>> = Map.new<str, Vec<str>>()
 }
 
 /// The user interface follows these instructions only after a successful command.
 @derive(Eq)
 pub enum Destination {
     Stay
-    Quick { title: str, list: u64, starred: bool, deadline: Option<i64> }
-    Page { place: zonu.Place }
+    Quick { title: str, list: u64, starred: bool, deadline: Option<i64>, more: Draft = Draft {} }
+    /// With `filter` only what has all of these tags.
+    Page { place: zonu.Place, filter: Vec<u64> = [] }
     Todo { id: u64 }
     Search { query: str, tag: u64 = 0 }
 }
@@ -22,15 +25,15 @@ pub enum Command {
     Version
     Area { id: u64, name: str }
     Quick { edit: Edit }
-    Show { key: str, named: bool, lang: zonu.Lang = .En }
+    Show { key: str, named: bool, lang: zonu.Lang = .En, filter: Vec<str> = [] }
     Search { query: str }
-    Write { edits: Vec<Edit>, reveal: bool }
+    Write { edits: Vec<Edit>, reveal: bool, lang: zonu.Lang = .En }
 }
 
 /// Names are resolved against the book at application time, including earlier edits in the same batch.
 enum Parent { Same, Id { id: u64 }, Name { name: str } }
 
-// Extend this patch and read_edit together for When, tags, headings and project metadata.
+// Extend this patch and read_edit together for headings.
 // Deadline always maps to due. Never silently drop a parameter that has no representation yet.
 struct Edit {
     project: bool
@@ -46,7 +49,11 @@ struct Edit {
     last: Vec<zonu.Step> = []
     starred: Option<bool> = .None
     deadline: Option<Option<i64>> = .None
-    completed: Option<bool> = .None
+    when: Option<zonu.DateChange> = .None
+    /// Names, as the book decides which tags those are.
+    tags: Option<Vec<str>> = .None
+    more_tags: Vec<str> = []
+    goal: Option<Goal> = .None
     created: Option<i64> = .None
     finished: Option<i64> = .None
     children: Vec<Edit> = []
@@ -130,11 +137,13 @@ fn patch_steps(input: Input, key: str) -> Option<Vec<zonu.Step>> {
 }
 
 priv fn accepts(key: str, project: bool, update: bool) -> bool {
-    if key == "title" || update && (key == "id" || key == "duplicate") { return true }
-    if project { return key == "area" || key == "area-id" || !update && key == "to-dos" }
     match key {
-        "list" | "list-id" | "deadline" | "notes" | "checklist-items" | "completed" | "starred" | "creation-date" | "completion-date" => true
-        "prepend-notes" | "append-notes" | "prepend-checklist-items" | "append-checklist-items" => update
+        "title" | "notes" | "when" | "deadline" | "tags" | "completed" | "canceled" | "creation-date" | "completion-date" => true
+        "id" | "duplicate" | "prepend-notes" | "append-notes" | "add-tags" => update
+        "area" | "area-id" => project
+        "to-dos" => project && !update
+        "list" | "list-id" | "starred" | "checklist-items" => !project
+        "prepend-checklist-items" | "append-checklist-items" => !project && update
         _ => false
     }
 }
@@ -154,6 +163,9 @@ fn read_edit(input: Input, now: zonu.dates.Now, local: std.time.Timestamp -> i64
     for k in input.checklist.keys_view() {
         if !k.ends_with("checklist-items") || !accepts(k, project, update) { return .None }
     }
+    for k in input.tags.keys_view() {
+        if !k.ends_with("tags") || !accepts(k, project, update) { return .None }
+    }
     let id = if update { number(f.lookup("id")?)? } else { 0u64 }
     let title = f.lookup("title")
     if title is .Some(t) && t.trim().is_empty() { return .None }
@@ -165,6 +177,7 @@ fn read_edit(input: Input, now: zonu.dates.Now, local: std.time.Timestamp -> i64
         project, id, title: move title, duplicate: flag(f.lookup("duplicate") ?? "false")?
         parent: parent(f, if project { "area" } else { "list" })?
     }
+    let _ = read_common(mut e, input, now, local)?
     if project {
         if update && !input.children.is_empty() { return .None }
         for child in input.children {
@@ -174,37 +187,29 @@ fn read_edit(input: Input, now: zonu.dates.Now, local: std.time.Timestamp -> i64
         if f.lookup("to-dos") is .Some(s) {
             if !input.children.is_empty() { return .None }
             for name in lines(s, 249)? {
-                e.children.push(Edit { project: false, id: 0, title: .Some(name.clone()), duplicate: false, parent: .Same })
+                // Unlike those of a JSON project, these end and have the dates as the project does.
+                e.children.push(Edit {
+                    project: false, id: 0, title: .Some(name.clone()), duplicate: false, parent: .Same
+                    goal: e.goal, created: e.created, finished: e.finished
+                })
             }
         }
         return .Some(move e)
     }
     if !input.children.is_empty() { return .None }
-    e.notes = f.lookup("notes")
-    e.before = f.lookup("prepend-notes") ?? ""
-    e.after = f.lookup("append-notes") ?? ""
     if f.contains("checklist-items") || input.checklist.contains("checklist-items") {
         e.steps = .Some(patch_steps(input, "checklist-items")?)
     }
     e.first = patch_steps(input, "prepend-checklist-items")?
     e.last = patch_steps(input, "append-checklist-items")?
-    if f.lookup("deadline") is .Some(s) { e.deadline = .Some(if s.is_empty() { .None } else { .Some(day(s, now)?) }) }
     if f.lookup("starred") is .Some(s) { e.starred = .Some(flag(s)?) }
-    if f.lookup("completed") is .Some(s) { e.completed = .Some(flag(s)?) }
-    for key in ["creation-date", "completion-date"] {
-        if f.lookup(key) is .Some(s) {
-            let minute = local((try std.time.parse_rfc3339(s)).ok()?)
-            if minute > now.minute { continue }
-            if key == "creation-date" { e.created = .Some(minute) } else { e.finished = .Some(minute) }
-        }
-    }
     .Some(move e)
 }
 
 /// Parse once, with the caller supplying the local clock and the time zone at each historical instant.
 pub fn parse(move input: Input, now: zonu.dates.Now, local: std.time.Timestamp -> i64, lang: zonu.Lang = .En) -> Option<Command> {
     if input.name == "version" || input.name == "show" || input.name == "search" {
-        if !input.children.is_empty() || input.checklist.len() != 0 { return .None }
+        if !input.children.is_empty() || input.checklist.len() != 0 || input.tags.len() != 0 { return .None }
         if input.name == "version" { return if input.fields.len() == 0 { .Some(.Version) } else { .None } }
         let q = input.fields.remove("query") ?? ""
         if !text_ok(q, 4000, false) { return .None }
@@ -214,22 +219,19 @@ pub fn parse(move input: Input, now: zonu.dates.Now, local: std.time.Timestamp -
         }
         let named = !input.fields.contains("id")
         let key = input.fields.remove("id") ?? q
+        let filter = input.fields.remove("filter") ?? ""
+        if !text_ok(filter, 4000, false) { return .None }
         if input.fields.len() != 0 || key.trim().is_empty() || !text_ok(key, 4000, false) { return .None }
-        return .Some(.Show { key: move key, named, lang })
+        return .Some(.Show { key: move key, named, lang, filter: names(filter)? })
     }
     let reveal = flag(input.fields.remove("reveal") ?? "false")?
     if input.name == "add" && flag(input.fields.remove("show-quick-entry") ?? "false")? && !input.fields.contains("titles") {
-        // Quick Add can only display these fields. Never promise to keep invisible data.
-        for k in input.fields.keys_view() {
-            if k != "title" && k != "list" && k != "list-id" && k != "starred" && k != "deadline" { return .None }
-        }
-        if !input.checklist.is_empty() { return .None }
-        return .Some(.Quick { edit: read_edit(input, now, local, lang)? })
+        return .Some(.Quick { edit: read_draft(move input, now, local, lang)? })
     }
     let edits: Vec<Edit> = []
     if input.name == "json" {
         let data = input.fields.remove("data")?
-        if input.fields.len() != 0 || !input.children.is_empty() || input.checklist.len() != 0 { return .None }
+        if input.fields.len() != 0 || !input.children.is_empty() || input.checklist.len() != 0 || input.tags.len() != 0 { return .None }
         let items = batch(data)?
         for item in items { edits.push(read_edit(item, now, local, lang)?) }
     } else if input.name == "add" && input.fields.remove("titles") is .Some(s) {
@@ -244,23 +246,7 @@ pub fn parse(move input: Input, now: zonu.dates.Now, local: std.time.Timestamp -
         }
     } else { edits.push(read_edit(input, now, local, lang)?) }
     if edits.is_empty() { return .None }
-    .Some(.Write { edits: move edits, reveal })
-}
-
-fn resolve(b: zonu.Book, parent: Parent, area: bool, current: u64) -> Option<u64> {
-    match parent {
-        .Same => .Some(current)
-        .Id { id } => {
-            if id == 0 { return .Some(if area { 0 } else { zonu.INBOX }) }
-            if area && b.folder_ix(id).is_none() || !area && !b.named_list(id) { return .None }
-            .Some(id)
-        }
-        .Name { name } => {
-            let ids = if area { [f.id for f in b.folders if std.text.lower(f.name) == name] }
-                else { [l.id for l in b.lists if l.loose.is_none() && std.text.lower(l.name) == name] }
-            if ids.len() == 1 { .Some(ids[0]) } else { .None }
-        }
-    }
+    .Some(.Write { edits: move edits, reveal, lang })
 }
 
 fn show(b: zonu.Book, key: str, named: bool, lang: zonu.Lang = .En) -> Option<Destination> {
@@ -282,22 +268,25 @@ fn show(b: zonu.Book, key: str, named: bool, lang: zonu.Lang = .En) -> Option<De
         "logged-projects" | "logged projects" => .Some(.LoggedProjects)
         _ => .None
     }
-    if page is .Some(place) { return .Some(.Page { place }) }
     if named {
-        return match zonu.travel.resolve_place(b, key, lang)? {
-            .Place { place } => .Some(.Page { place })
-            .Tag { id } => {
-                let i = b.tags.find_index({ t => t.id == id })?
-                .Some(.Search { query: "#${b.tags[i].name}", tag: id })
-            }
-            _ => .None
+        // What Quick Search would choose. The names that only links know come after that.
+        match zonu.travel.resolve_place(b, key, lang) {
+            .Some(.Place { place }) => return .Some(.Page { place })
+            .Some(.Tag { id }) => return tag_page(b, id)
+            _ => {}
         }
     }
+    if page is .Some(place) { return .Some(.Page { place }) }
+    if named { return .None }
     let id = number(key)?
     if b.folder_ix(id).is_some() { return .Some(.Page { place: .Area { id } }) }
     if b.todo_ix(id).is_some() { return .Some(.Todo { id }) }
     if b.named_list(id) { return .Some(.Page { place: .List { id } }) }
-    .None
+    tag_page(b, id)
+}
+
+fn tag_page(b: zonu.Book, id: u64) -> Option<Destination> {
+    .Some(.Search { query: "#${b.tags[b.tag_ix(id)?].name}", tag: id })
 }
 
 fn room(b: zonu.Book, count: u64) -> bool { b.next_id < std.u64.MAX - count }
@@ -313,32 +302,26 @@ fn copy_todo(mut b: zonu.Book, move t: zonu.Todo) -> Option<zonu.Todo> {
     .Some(move t)
 }
 
-fn todo(mut b: zonu.Book, e: Edit, minute: i64, list: u64) -> Option<u64> {
+fn todo(mut b: zonu.Book, e: Edit, desk: Desk, list: u64) -> Option<u64> {
     if !room(b, 1) { return .None }
     let i: Option<u64> = if e.id == 0 { .None } else { b.todo_ix(e.id) }
     let t = if e.id == 0 {
-        zonu.Todo { id: b.fresh_id(), list, title: "", created: minute }
+        zonu.Todo { id: b.fresh_id(), list, title: "", created: desk.minute }
     } else {
         let ix = i?
         b.todos[ix].clone()
     }
     // A repeat has a linked successor. Neither detach it nor manufacture a second series.
-    if (t.repeat.is_some() || t.next != 0) && (e.completed.is_some() || e.finished.is_some() || e.duplicate) { return .None }
+    if in_series(t, e) { return .None }
     if e.duplicate { t = copy_todo(mut b, move t)? }
-    let target = resolve(b, e.parent, false, t.list)?
-    if target != t.list { t.heading = .None; if target == zonu.INBOX { t.when = .None } }
-    t.list = target
+    let _ = put_home(mut b, mut t, e, desk)?
     if e.title is .Some(s) { t.title = s.trim().clone() }
     if e.created is .Some(at) { t.created = at }
     if e.starred is .Some(on) { t.starred = on }
-    if e.deadline is .Some(d) { t.set_due(d) }
-    if e.completed is .Some(done) && done != t.is_done() { b.shelf().finish(mut t, if done { .Done { at: e.finished ?? minute } } else { .Open }) }
-    if t.is_done() && e.finished is .Some(at) { t.done_at = .Some(at) }
-    if e.notes.is_some() || !e.before.is_empty() || !e.after.is_empty() {
-        // As typing and pasting do, so the note editor never meets anything else.
-        t.note = zonu.note.clean("${e.before}${e.notes ?? t.note}${e.after}")
-        if !text_ok(t.note, 10000, true) { return .None }
-    }
+    let _ = put_dates(mut b, mut t, e, desk)?
+    let _ = put_state(b, mut t, e, desk.minute)?
+    let _ = put_tags(mut t, e, desk)?
+    if e.notes.is_some() || !e.before.is_empty() || !e.after.is_empty() { t.note = patched_note(e, t.note)? }
     if e.steps.is_some() || !e.first.is_empty() || !e.last.is_empty() {
         let items = e.first.clone()
         Vec.append_move(mut items, (e.steps ?? t.steps).clone())
@@ -348,23 +331,25 @@ fn todo(mut b: zonu.Book, e: Edit, minute: i64, list: u64) -> Option<u64> {
         t.steps = move items
     }
     let id = t.id
-    if e.id == 0 || e.duplicate { b.todos.push(move t) } else { b.todos[i?] = move t }
+    if e.id == 0 || e.duplicate { b.todos.push(move t); return .Some(id) }
+    if t != b.todos[i?] { t.changed = .Some(desk.minute) }
+    b.todos[i?] = move t
     .Some(id)
 }
 
-fn project(mut b: zonu.Book, e: Edit, minute: i64, mut count: u64) -> Option<u64> {
+fn project(mut b: zonu.Book, e: Edit, desk: Desk, mut count: u64) -> Option<u64> {
     if !room(b, 1) || e.id == zonu.INBOX { return .None }
     let id = e.id
     let folder = 0u64
     let name = ""
     if id != 0 {
         let i = b.list_ix(id)?
-        if b.lists[i].loose.is_some() { return .None }
+        if b.lists[i].loose.is_some() || project_in_series(b.lists[i], e) { return .None }
         folder = b.lists[i].folder
         name = b.lists[i].name.clone()
     }
     if e.title is .Some(title) { name = title.trim().clone() }
-    let area = resolve(b, e.parent, true, folder)?
+    let area = area_of(b, e.parent, folder)?
     if e.duplicate {
         // Check both limits before allocating any IDs. The candidate is discarded on failure.
         let needed: u64 = 1
@@ -383,7 +368,7 @@ fn project(mut b: zonu.Book, e: Edit, minute: i64, mut count: u64) -> Option<u64
         }
         if !room(b, needed) { return .None }
         let at = b.list_ix(id)?
-        id = zonu.share.copy_project(mut b, at, name, minute).added_list
+        id = zonu.share.copy_project(mut b, at, name, desk.minute).added_list
     } else if id == 0 {
         id = b.add_list(name)
     } else { b.lists[b.list_ix(id)?].name = move name }
@@ -391,8 +376,10 @@ fn project(mut b: zonu.Book, e: Edit, minute: i64, mut count: u64) -> Option<u64
     for child in e.children {
         count += 1
         if count > 250 { return .None }
-        let _ = todo(mut b, child, minute, id)?
+        let _ = todo(mut b, child, desk, id)?
     }
+    // Last, because what is in it decides whether it can be finished.
+    let _ = put_project(mut b, b.list_ix(id)?, e, desk)?
     .Some(id)
 }
 
@@ -419,17 +406,19 @@ pub fn apply(b: zonu.Book, cmd: Command, minute: i64) -> Option<Applied> {
             return .Some(Applied { book: .Some(move next), result: move result })
         }
         .Quick { edit } => {
-            let list = resolve(b, edit.parent, false, zonu.INBOX)?
-            result.destination = .Quick { title: edit.title?.clone(), list, starred: edit.starred ?? false, deadline: edit.deadline ?? .None }
+            result.destination = draft(b, edit, minute)?
         }
-        .Show { key, named, lang } => result.destination = show(b, key, named, lang)?
+        .Show { key, named, lang, filter } => result.destination = narrowed(b, show(b, key, named, lang)?, filter)?
         .Search { query } => result.destination = .Search { query: query.clone() }
-        .Write { edits, reveal } => {
+        .Write { edits, reveal, lang } => {
             let next = b.clone()
+            let desk = desk(b, edits, minute, lang)
+            // The first new item is shown, or the first one at all if none is new.
+            let first = edits.find_index({ e => e.id == 0 }) ?? 0
             for e in edits {
                 result.count += 1
                 if result.count > 250 { return .None }
-                let id = if e.project { project(mut next, e, minute, mut result.count)? } else { todo(mut next, e, minute, zonu.INBOX)? }
+                let id = if e.project { project(mut next, e, desk, mut result.count)? } else { todo(mut next, e, desk, zonu.INBOX)? }
                 result.ids.push(id)
             }
             // New items were appended in request order. Move the block only once.
@@ -439,7 +428,7 @@ pub fn apply(b: zonu.Book, cmd: Command, minute: i64) -> Option<Applied> {
                 Vec.append_move(mut fresh, std.mem.take(mut next.todos))
                 next.todos = move fresh
             }
-            if reveal { result.destination = show(next, "${result.ids[0]}", false)? }
+            if reveal { result.destination = show(next, "${result.ids[first]}", false)? }
             return .Some(Applied { book: .Some(move next), result: move result })
         }
     }

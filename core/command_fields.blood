@@ -1,0 +1,86 @@
+/// The parameters that say when, with which tags and how something ended. Here they are only read, core/command_apply.blood
+/// puts them into the book.
+namespace zonu.command
+
+/// More tags than anybody gives to one thing.
+const MOST_TAGS: u64 = 100
+
+/// How a to-do, a project or a checklist item is to end up.
+@derive(Copy, Eq, Show)
+enum Goal { Open, Done, Canceled }
+
+fn Goal.state(g: Goal, at: i64) -> zonu.State { match g { .Open => .Open, .Done => .Done { at }, .Canceled => .Canceled { at } } }
+
+/// `canceled=true` goes before `completed`. `canceled=false` alone opens something again.
+fn goal(completed: Option<bool>, canceled: Option<bool>) -> Option<Goal> {
+    if canceled == .Some(true) { return .Some(.Canceled) }
+    if completed is .Some(done) { return .Some(if done { .Done } else { .Open }) }
+    if canceled is .Some(_) { .Some(.Open) } else { .None }
+}
+
+/// "9:30PM", "6pm" and "21:30", in minutes since midnight. What could mean two times is none.
+fn time_of(text: str) -> Option<i64> {
+    let s = std.text.lower(text.trim())
+    let half = s.ends_with("am") || s.ends_with("pm")
+    let parts = (if half { s[0..s.len() - 2].trim().clone() } else { s.clone() }).split(":")
+    if parts.len() > 2 || parts.len() == 1 && !half || parts.len() == 2 && parts[1].len() != 2 { return .None }
+    for p in parts {
+        if p.is_empty() || p.len() > 2 { return .None }
+        for c in std.bytes.of_str(p) { if c < '0' || c > '9' { return .None } }
+    }
+    zonu.clock.read(s)
+}
+
+/// `today`, `evening@6pm`, `2027-03-05@14:00`. A time sets a reminder, which Anytime and Someday have no day for. An empty
+/// value takes the start away. Only something new can be told `anytime`, as in Things.
+fn start(text: str, now: zonu.dates.Now, update: bool) -> Option<zonu.DateChange> {
+    if text.is_empty() { return .Some(.Start { to: .None }) }
+    let at = text.find("@") ?? text.len()
+    let time: zonu.AtTime = if at < text.len() { .Set { time: time_of(text[at + 1..])? } } else { .Keep }
+    let words = std.text.lower(text[0..at].trim())
+    match words {
+        "evening" => .Some(.Start { to: .Some(.Day { day: now.today(), evening: true }), time })
+        "someday" => .Some(.Start { to: .Some(.Someday) })
+        "anytime" => if update { .None } else { .Some(.Start { to: .Some(.Anytime) }) }
+        _ => .Some(.Start { to: .Some(.Day { day: day(words, now)? }), time })
+    }
+}
+
+/// The names in `Errand, Home`. Nothing stands between two commas in a row.
+fn names(text: str) -> Option<Vec<str>> {
+    let out = [part.trim().clone() for part in text.split(",") if !part.trim().is_empty()]
+    if out.len() > MOST_TAGS { .None } else { .Some(move out) }
+}
+
+/// A JSON array has them one by one, so that there a name can have a comma.
+fn tag_names(input: Input, key: str) -> Option<Option<Vec<str>>> {
+    if input.tags.lookup(key) is .Some(given) {
+        if input.fields.contains(key) || given.len() > MOST_TAGS { return .None }
+        for name in given { if name.trim().is_empty() || !text_ok(name, 4000, false) { return .None } }
+        return .Some(.Some([name.trim().clone() for name in given]))
+    }
+    if input.fields.lookup(key) is .Some(text) { .Some(.Some(names(text)?)) } else { .Some(.None) }
+}
+
+/// What a to-do and a project have in common.
+fn read_common(mut e: Edit, input: Input, now: zonu.dates.Now, local: std.time.Timestamp -> i64) -> Option<bool> {
+    let f = input.fields
+    e.notes = f.lookup("notes")
+    e.before = f.lookup("prepend-notes") ?? ""
+    e.after = f.lookup("append-notes") ?? ""
+    if f.lookup("when") is .Some(s) { e.when = .Some(start(s, now, e.id != 0)?) }
+    if f.lookup("deadline") is .Some(s) { e.deadline = .Some(if s.is_empty() { .None } else { .Some(day(s, now)?) }) }
+    e.tags = tag_names(input, "tags")?
+    e.more_tags = tag_names(input, "add-tags")? ?? []
+    let ends: Vec<Option<bool>> = []
+    for key in ["completed", "canceled"] { ends.push(if f.lookup(key) is .Some(s) { .Some(flag(s)?) } else { .None }) }
+    e.goal = goal(ends[0], ends[1])
+    for key in ["creation-date", "completion-date"] {
+        if f.lookup(key) is .Some(s) {
+            let minute = local((try std.time.parse_rfc3339(s)).ok()?)
+            if minute > now.minute { continue }
+            if key == "creation-date" { e.created = .Some(minute) } else { e.finished = .Some(minute) }
+        }
+    }
+    .Some(true)
+}
