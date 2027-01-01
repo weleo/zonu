@@ -469,3 +469,8 @@ void zonu_ax_show(uint64_t handle, const Node *nodes, size_t count, const uint8_
         NSAccessibilityPostNotification(s.focused ?: s, NSAccessibilityFocusedUIElementChangedNotification);
     }
 }
+
+// The panel has the same handle as its accessibility surface, even before it becomes key.
+void zonu_bar_alpha(uint64_t handle, float alpha) {
+    [surfaces objectForKey:@(handle)].window.alphaValue = alpha;
+}
