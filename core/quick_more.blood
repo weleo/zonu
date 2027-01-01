@@ -1,0 +1,453 @@
+/// Reads dates in French, Italian, Spanish and Russian. Their words become the English ones of `core/quick_words.blood`
+/// in the English order, and `phrase` and `settle` read those, so that every language follows the same rules.
+/// Japanese and Chinese, which have no spaces, are in `core/quick_signs.blood`.
+namespace zonu.quick
+
+/// A folded word, or the digits or the letters of one like "17h30".
+struct Piece {
+    low: str
+    word: u64
+    /// The English words for the longest phrase that starts here, and how many pieces that has. 0 if there is none.
+    said: str = ""
+    n: u64 = 0
+}
+
+fn dictionary(l: zonu.Lang) -> Vec<(str, str)> {
+    match l { .Fr => FRENCH, .It => ITALIAN, .Es => SPANISH, .Ru => RUSSIAN, _ => [] }
+}
+
+fn sign_of(b: u8) -> bool { digit(b) || b == ':' || b == '.' || b == '/' || b == '-' }
+
+/// How "first" goes on behind its digit.
+const FIRSTS: [str; 8] = ["er", "ere", "re", "º", "°", "o", "-го", "го"]
+
+/// The words from `from` to `to` in pieces, and what they mean.
+fn pieces(w: [Word], from: u64, to: u64, l: zonu.Lang) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    for i in from..to {
+        let low = zonu.search.fold(w[i].low)
+        let k: u64 = 0
+        while k < low.len() {
+            let start = k
+            let digits = digit(low.byte(k))
+            while k < low.len() && (if digits { sign_of(low.byte(k)) } else { !digit(low.byte(k)) }) { k += 1 }
+            let end = k
+            while digits && end > start && !digit(low.byte(end - 1)) { end -= 1 }
+            // "5-го"
+            if digits && k < low.len() { k = end }
+            if digits && k < low.len() && FIRSTS.any({ x => x == low[k..low.len()] }) {
+                out.push(Piece { low: "${low[start..end]}st", word: i })
+                break
+            }
+            out.push(Piece { low: low[start..end].clone(), word: i })
+        }
+    }
+    let joined = ""
+    let starts: Vec<u64> = []
+    for p in out {
+        starts.push(joined.len())
+        joined.push(p.low)
+        joined.push(" ")
+    }
+    let words = dictionary(l)
+    for i in 0..out.len() {
+        if digit(out[i].low.byte(0)) {
+            out[i].said = out[i].low.clone()
+            out[i].n = 1
+            continue
+        }
+        let rest = joined[starts[i]..joined.len()]
+        let best: u64 = 0
+        for x in words {
+            let n = x.0.len()
+            if n > best && n < rest.len() && rest.byte(n) == ' ' && rest.starts_with(x.0) {
+                best = n
+                out[i].said = x.1.clone()
+            }
+        }
+        if best > 0 {
+            for b in 0..best { if rest.byte(b) == ' ' { out[i].n += 1 } }
+            out[i].n += 1
+        }
+        // "lun. 5 janv."
+        if i + 1 < out.len() && digit(out[i + 1].low.byte(0)) && !(l is .Ru) {
+            for d in 0..7i64 {
+                if zonu.search.fold(l.weekday_short(d)).replace(".", "") != out[i].low { continue }
+                out[i].said = DAYS[d.to_u64()].clone()
+                out[i].n = 1
+            }
+        }
+        // "sept heures" and "7 sept."
+        if out[i].low == "sept" && i + 1 < out.len() && among(["h", "heures", "jours", "semaines", "mois", "ans", "minutes"], out[i + 1].low) { out[i].said = "7" }
+    }
+    out
+}
+
+/// The English words of all these pieces, or nothing if one of them is no word of a date.
+fn meant(p: [Piece]) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < p.len() {
+        if p[i].n == 0 || i + p[i].n > p.len() { return .None }
+        for x in p[i].said.split(" ") { out.push(x.clone()) }
+        i += p[i].n
+    }
+    .Some(move out)
+}
+
+// ---- Into English order ----
+
+struct Turn {
+    t: Vec<str>
+    l: zonu.Lang
+    i: u64 = 0
+    out: Vec<str> = []
+    /// The hour, right behind it.
+    hour: Option<i64> = .None
+    /// A day was read.
+    dayed: bool = false
+    /// Behind an article.
+    art: bool = false
+}
+
+fn plain(w: str) -> Option<i64> {
+    if w.is_empty() || w.len() > 3 { return .None }
+    for i in 0..w.len() { if !digit(w.byte(i)) { return .None } }
+    number(w)
+}
+
+fn is_unit(w: str) -> bool { among(["days", "weeks", "months", "years"], w) }
+fn counted(w: str) -> str { if w == "<dnya>" { "days" } else if w == "<year>" { "years" } else if is_unit(w) || w == "minutes" { w.clone() } else { "" } }
+fn part_named(w: str, hour: Option<i64>) -> str {
+    match w {
+        "<morning>" => "morning"
+        "<noon>" => "mittag"
+        "<afternoon>" => "afternoon"
+        "<evening>" => "evening"
+        "<night>" => if hour is .Some(h) && h <= 6 { "morning" } else { "evening" }
+        "<dnya>" => if hour is .Some(_) { "afternoon" } else { "" }
+        _ => ""
+    }
+}
+
+fn Turn.at(r: Turn, k: u64) -> str { if r.i + k < r.t.len() { r.t[r.i + k].clone() } else { "" } }
+
+/// Goes on behind `n` words, which mean these.
+fn Turn.put(mut r: Turn, words: str, n: u64) -> bool {
+    for x in words.split(" ") { r.out.push(x.clone()) }
+    r.i += n
+    r.art = false
+    true
+}
+
+fn Turn.last(r: Turn) -> str { if r.out.is_empty() { "" } else { r.out[r.out.len() - 1].clone() } }
+
+/// What stands at `k` are two digits of minutes.
+fn Turn.minutes(r: Turn, k: u64) -> Option<i64> {
+    let a = r.at(k)
+    if a.len() != 2 { return .None }
+    let m = plain(a)?
+    if m > 59 { .None } else { .Some(m) }
+}
+
+fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// "17:30", "17.30", "17 <hour> 30", "5 <half>" and "5" as the English way to say it, with "at" or without.
+fn Turn.clock(mut r: Turn, led: bool) -> bool {
+    let a = r.at(0)
+    let at = if led { "at " } else { "" }
+    if (try a.find(if a.contains(":") { ":" } else { "." })).ok() is .Some(k) {
+        r.hour = plain(a[0..k])
+        return r.put("$at${a.replace(".", ":")}", 1)
+    }
+    let .Some(h) = plain(a) else { return false }
+    let word = r.at(1) == "<hour>"
+    let k: u64 = if word { 2 } else { 1 }
+    r.hour = .Some(h)
+    if word && r.minutes(2) is .Some(m) { return r.put("$at$a:${two(m)}", 3) }
+    if r.at(k) == "<half>" { return r.put("$at$a:30", k + 1) }
+    if r.at(k) == "<quarter>" { return r.put("$at$a:15", k + 1) }
+    if word { return r.put("$at$a:00", 2) }
+    // "Table à 4" is for four people: French says "à 16h".
+    if r.l is .Fr { return false }
+    r.put("$at$a", 1)
+}
+
+/// Whatever starts with a digit, unless it is an hour behind "at".
+fn Turn.digits(mut r: Turn) -> bool {
+    let a = r.at(0)
+    let led = r.art || r.last() == "by" || among(DAYS, r.last())
+    if a.len() == 10 && (try std.time.parse_date(a)).ok() is .Some(_) { r.dayed = true; return r.put(a, 1) }
+    if a.contains(":") { return r.clock(false) }
+    let slash = a.contains("/")
+    if slash || a.contains(".") {
+        let p = a.split(if slash { "/" } else { "." })
+        if p.len() > 3 || p.len() < 2 { return false }
+        let (.Some(d), .Some(m)) = (plain(p[0]), plain(p[1])) else { return false }
+        if !slash && p.len() == 2 && p[1].len() == 2 && (m > 12 || r.dayed && !led) { return r.clock(false) }
+        if m < 1 || m > 12 || p[0].len() > 2 { return false }
+        let year = ""
+        if p.len() == 3 {
+            if p[2].len() == 2 { year = " 20${p[2]}" } else if year_word(p[2]) is .Some(y) { year = " $y" } else { return false }
+            // "10.12.26" alone may be a version.
+            if !slash && !led && p[2].len() == 2 { return false }
+        } else if !led && !(slash && p[0].len() == 2 && p[1].len() == 2) {
+            return if slash { false } else { r.put(a, 1) }
+        }
+        r.dayed = true
+        return r.put("$d ${MONTHS[(m - 1).to_u64()]}$year", 1)
+    }
+    let first = a.ends_with("st")
+    let .Some(n) = plain(a[0..a.len() - (if first { 2 } else { 0 })]) else { return false }
+    let k: u64 = if r.at(1) == "<of>" { 2 } else { 1 }
+    if among(MONTHS, r.at(k)) {
+        let words = "$n ${r.at(k)}"
+        k += 1
+        let y: u64 = if r.at(k) == "<of>" { k + 1 } else { k }
+        if year_word(r.at(y)) is .Some(year) {
+            words.push(" $year")
+            k = if r.at(y + 1) == "<year>" { y + 2 } else { y + 1 }
+        }
+        r.dayed = true
+        if r.art && r.last() != "by" { words = "on $words" }
+        return r.put(words, k)
+    }
+    let by = r.last() == "by"
+    if r.at(1) == "<th>" || r.art {
+        if r.at(1) == "<hour>" || !(r.at(1) == "<th>") && !counted(r.at(1)).is_empty() { return false }
+        r.dayed = true
+        return r.put(if by { "the ${n}th" } else { "on the ${n}th" }, if r.at(1) == "<th>" { 2 } else { 1 })
+    }
+    if first { return false }
+    // "17h" is a time and "2h" how long something takes, unless a day has been said.
+    if r.at(1) == "<hour>" && (r.minutes(2) is .Some(_) || n > 12 && !by || r.dayed && n > 6 || by && r.l is .Ru) { return r.clock(false) }
+    let part = r.at(if r.at(1) == "<hour>" { 2 } else { 1 })
+    if (r.dayed || by) && !part_named(part, .Some(n)).is_empty() { return r.clock(false) }
+    false
+}
+
+/// One word or more. False if it doesn't make sense here.
+fn Turn.step(mut r: Turn) -> bool {
+    let a = r.at(0)
+    let b = r.at(1)
+    let hour = r.hour
+    r.hour = .None
+    if digit(a.byte(0)) { return r.digits() }
+    let part = part_named(a, hour)
+    if !part.is_empty() { return r.put(if hour is .Some(_) { "in the $part" } else { part }, 1) }
+    if among(["today", "tomorrow", "tonight", "day", "after", "noon", "midnight"], a) { r.dayed = true; return r.put(a, 1) }
+    if among(DAYS, a) || among(DAYS_SHORT, a) {
+        r.dayed = true
+        if b == "<next>" { return r.put("next $a", 2) }
+        return r.put(a, 1)
+    }
+    if is_unit(a) { r.dayed = true; return b == "<next>" && r.put("next $a", 2) }
+    match a {
+        "next" | "<next>" => { r.dayed = true; (among(DAYS, b) || is_unit(b)) && r.put("next $b", 2) }
+        "this" => { r.dayed = true; (among(DAYS, b) || part_word(b) is .Some(_)) && r.put("this $b", 2) }
+        "in" => {
+            if b == "half" { return r.put("in half an hour", 4) }
+            let n = plain(b)
+            // "через час", but "через день" is every other day.
+            if n is .None && (!(r.l is .Ru) || b == "days") { return false }
+            let k: u64 = if n is .Some(_) { 2 } else { 1 }
+            let many = n ?? 1
+            r.dayed = true
+            if r.at(k) == "<hour>" {
+                if r.minutes(k + 1) is .Some(m) { return r.put("in ${many * 60 + m} minutes", k + 2) }
+                return r.put("in $many hours", k + 1)
+            }
+            let u = counted(r.at(k))
+            !u.is_empty() && r.put("in $many $u", k + 1)
+        }
+        "every" => {
+            r.dayed = true
+            if plain(b) is .Some(n) {
+                let u = counted(r.at(2))
+                if !u.is_empty() && u != "minutes" { return r.put("every $n $u", 3) }
+                return (among(MONTHS, r.at(2)) || r.at(2) == "<of>") && r.put("every", 1)
+            }
+            if is_unit(b) || among(DAYS, b) || among(DAYS_SHORT, b) { return r.put("every $b", 2) }
+            let p = part_named(b, .None)
+            !p.is_empty() && r.put("every $p", 2)
+        }
+        "<within>" => {
+            r.t[r.i] = if plain(b) is .Some(_) && (!counted(r.at(2)).is_empty() || r.at(2) == "<hour>") || b == "half" { "in" } else { "by" }
+            true
+        }
+        "by" => {
+            // "Pizza pour 2" and "per 2 ore" are no dates.
+            let number = plain(b) is .Some(_) || b.ends_with("st")
+            let k = if r.at(2) == "<of>" { r.at(3) } else { r.at(2) }
+            let fine = among(MONTHS, k) || k == "<th>" || r.l is .Ru && (k == "<hour>" || !part_named(k, .Some(1)).is_empty()) || k == "<hour>" && r.minutes(3) is .Some(_)
+            !b.is_empty() && (!number || fine) && r.put("by", 1)
+        }
+        "<art>" => {
+            if b.is_empty() { return false }
+            if digit(b.byte(0)) { r.i += 1; r.art = true; return true }
+            let c = r.at(2)
+            if b == "<next>" || (among(DAYS, b) || is_unit(b)) && c == "<next>" || among(DAYS, b) && !c.is_empty() && digit(c.byte(0)) && c != b && !(r.l is .Es) { r.i += 1; return true }
+            // "Le lundi" and "il lunedì" are every Monday or the last one. "El lunes" is the next.
+            if !(r.l is .Es) || !among(DAYS, b) { return false }
+            if r.last() == "by" { r.i += 1; true } else { r.put("on", 1) }
+        }
+        "<los>" => { r.dayed = true; among(DAYS, b) && r.put("every $b", 2) }
+        "<v>" => {
+            if among(DAYS, b) || among(DAYS_SHORT, b) { return r.put("on", 1) }
+            if b == "next" || b == "this" { r.i += 1; return true }
+            r.i += 1
+            !b.is_empty() && digit(b.byte(0)) && r.clock(true)
+        }
+        "<at>" | "at" => {
+            if b == "noon" || b == "midnight" { return r.put("at $b", 2) }
+            r.i += 1
+            !b.is_empty() && digit(b.byte(0)) && r.clock(true)
+        }
+        // "ore 17"
+        "<hour>" => {
+            r.i += 1
+            r.l is .It && !b.is_empty() && digit(b.byte(0)) && r.clock(true)
+        }
+        _ => false
+    }
+}
+
+/// The words of a date in English order, or nothing if they make no date.
+fn turned(move t: Vec<str>, l: zonu.Lang) -> Option<Vec<str>> {
+    let r = Turn { t: move t, l }
+    while r.i < r.t.len() { if !r.step() { return .None } }
+    if r.out.is_empty() { .None } else { .Some(move r.out) }
+}
+
+/// Reads English words made here.
+fn reads(words: [str], now: zonu.dates.Now) -> Option<Found> {
+    let w = [Word { low: x.clone(), from: 0, to: 0 } for x in words]
+    let f = phrase(w, 0, now, false)?
+    if f.shy && f.time is .None { return .None }
+    if f.time is .Some(t) && !t.alone && f.day is .None && f.repeat is .None { return .None }
+    .Some(move f)
+}
+
+// ---- In a title ----
+
+/// Whether the words in front of a date can stand without it. `end` are they in pieces, `first` how the date begins.
+fn can_stand(p: [Piece], f: Found, first: str, l: zonu.Lang) -> bool {
+    if p.is_empty() { return false }
+    let last = p.len() - 1
+    let end = p[last].low.clone()
+    // French emergency numbers ("appeler le 15").
+    if l is .Fr && f.ordinal && among(["appeler", "appelle", "composer", "compose", "joindre"], end) { return false }
+    if among(open_ends(l), end) || last > 0 && among(open_ends(l), "${p[last - 1].low} $end") { return false }
+    if among(["&", "+", "/", "="], end) { return false }
+    if among(["-", "–", "—"], end) {
+        if last == 0 { return false }
+        let before = p[last - 1]
+        return !among(DAYS, before.said) && !digit(before.low.byte(0)) && before.said != "<hour>"
+    }
+    if f.named && among(DAYS, p[last].said) { return false }
+    let numbered = digit(end.byte(0)) || p[last].said == "<hour>" && last > 0 && digit(p[last - 1].low.byte(0))
+    if f.time is .Some(t) && f.day is .None && f.repeat is .None && numbered && (l is .Fr || t.bare || end.contains(":") || p[last].said == "<hour>" || first == "by") { return false }
+    if first == "by" && numbered { return false }
+    // "Tous les jours ouvrés à 9h": half of it would be worse than nothing.
+    for back in 1..5u64 {
+        if back > last { break }
+        if p[last - back].said == "every" { return false }
+    }
+    true
+}
+
+/// Whether a text may begin with this date. "Lundi préparer…" is on Monday or about it, "Le 5 mars" and "в пятницу" are clear.
+fn can_lead(t: [str], f: Found, l: zonu.Lang) -> bool {
+    if f.day is .None && f.repeat is .None && f.span is .None && !(f.time is .Some(x) && !x.bare && t[0] == "at") { return false }
+    if f.time is .Some(_) || f.part is .Some(_) || f.repeat is .Some(_) || f.span is .Some(_) { return true }
+    among(["today", "tomorrow", "tonight", "day", "in", "on", "by", "next"], t[0]) || l is .Ru && digit(t[0].byte(0))
+}
+
+/// The title without what led to the date behind it.
+fn unmarked(title: str) -> str {
+    let out = title.clone()
+    for mark in [",", ";", ":", "-", "–", "—"] {
+        if out.ends_with(mark) { out = out[0..out.len() - mark.len()].trim().clone() }
+    }
+    out
+}
+
+/// The date that a text begins with, and how many of its words that takes.
+fn front_more(w: [Word], now: zonu.dates.Now) -> Option<(Found, u64)> {
+    let most = std.num.min(w.len(), LONGEST + 1)
+    let p = pieces(w, 0, most, now.lang)
+    let k = p.len()
+    while k > 1 {
+        k -= 1
+        if p[k].word == p[k - 1].word { continue }
+        let .Some(t) = meant(p.view_of()[0..k]) else { continue }
+        let .Some(words) = turned(move t, now.lang) else { continue }
+        let .Some(f) = reads(words, now) else { continue }
+        if !can_lead(words, f, now.lang) { continue }
+        let next = p[k].low.clone()
+        if among(goes_on(now.lang), next) || among(["&", "+", "/", "-", "–", "—", "="], next) { return .None }
+        if among(MONTHS, p[k].said) || p[k].said == "<hour>" || !counted(p[k].said).is_empty() { return .None }
+        // "Semaine prochaine planifier"
+        if words.len() == 2 && words[0] == "next" && p[k].word + 1 == w.len() { return .None }
+        return .Some((move f, p[k].word))
+    }
+    .None
+}
+
+/// What `parse` reads in the language of Zonu. `.None` leaves the text to English.
+fn parse_more(text: str, w: [Word], tags: str, now: zonu.dates.Now) -> Option<zonu.quick.Parsed> {
+    if w.is_empty() { return .None }
+    let n = w.len()
+    let plain = text[w[0].from..w[n - 1].to].clone()
+    if !tags.is_empty() { plain.push(" $tags") }
+    if now.lang is .Ja | .ZhHans | .ZhHant { return parse_signs(text, w, tags, now) }
+    // A little more than a date can take, to see what stands before it.
+    let p = pieces(w, if n > LONGEST + 4 { n - LONGEST - 4 } else { 0 }, n, now.lang)
+    // Nothing before a word that is unknown can be part of a date.
+    let from = p.len()
+    let reach = p.len()
+    while from > 0 && n - p[from - 1].word <= LONGEST {
+        from -= 1
+        if p[from].n > 0 { reach = from; continue }
+        // It may still be the middle of a phrase.
+        let inside = false
+        for b in 1..4u64 { if from >= b && p[from - b].n > b { inside = true } }
+        if !inside { break }
+    }
+    for i in reach..p.len() {
+        if i > 0 && p[i].word == p[i - 1].word { continue }
+        let .Some(t) = meant(p.view_of()[i..p.len()]) else { continue }
+        let .Some(words) = turned(move t, now.lang) else { continue }
+        let .Some(f) = reads(words, now) else { continue }
+        let word = p[i].word
+        if word == 0 { return .Some(zonu.quick.Parsed { title: plain }) }
+        // Without a preposition or time, these forms can mean the environment.
+        if now.lang is .Ru && (p[i].low == "среду" || p[i].low == "среды") && f.time is .None && f.part is .None { break }
+        if !can_stand(p.view_of()[0..i], f, words[0], now.lang) { break }
+        let start: u64 = 0
+        if f.time is .Some(_) && f.day is .None && f.repeat is .None && f.span is .None && front_more(w[0..word], now) is .Some(lead) {
+            if lead.0.span is .Some(_) { return .Some(zonu.quick.Parsed { title: plain }) }
+            if lead.0.time is .Some(_) { break }
+            f = Found { time: f.time, part: if lead.0.part is .Some(_) { lead.0.part } else { f.part }, ..lead.0 }
+            start = lead.1
+        }
+        let .Some(hit) = settle(f, now) else {
+            if start > 0 { return .Some(zonu.quick.Parsed { title: plain }) }
+            break
+        }
+        let title = unmarked(text[w[start].from..w[word - 1].to].clone())
+        if start > 0 { title = begun(title, w[0]) }
+        if title.is_empty() { break }
+        if !tags.is_empty() { title.push(" $tags") }
+        hit.title = move title
+        if start > 0 { hit.runs.push((w[0].from, w[start - 1].to)) }
+        hit.runs.push((w[word].from, w[n - 1].to))
+        return .Some(move hit)
+    }
+    let lead = front_more(w, now)?
+    let hit = settle(lead.0, now)?
+    hit.title = begun(text[w[lead.1].from..w[n - 1].to].clone(), w[0])
+    if !tags.is_empty() { hit.title.push(" $tags") }
+    hit.runs.push((w[0].from, w[lead.1 - 1].to))
+    .Some(move hit)
+}
