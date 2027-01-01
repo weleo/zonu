@@ -14,8 +14,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
 ## [0.4.0] - 2027-01-01
 
 The biggest update so far. Say when you want to start a to-do and when it has to be done, open it right in its list, give it
-tags, and go anywhere by typing. Many shortcuts are new, too. If you’d rather keep the old ones, choose Classic in
-Settings → Shortcuts.
+tags, and go anywhere by typing. Folders are now areas, and lists are projects. Many shortcuts are new, too. If you’d rather
+keep the old ones, choose Classic in Settings → Shortcuts.
 
 ### Added
 
@@ -32,8 +32,8 @@ Settings → Shortcuts.
 - Today can be one list in an order of your own, or grouped by project and area. Choose in Settings → General.
 - ⌘D duplicates the selected to-dos right below the originals. A copy starts open, without the repeat.
 - ⌘L shows the selected to-do in its project or area.
-- Folders are now areas, and lists are projects. An area has a page with its projects and its own to-dos, and what is for
-  later stays folded at its foot. Every page has its name on top.
+- An area has a page with its projects and its own to-dos, and what is for later stays folded at its foot. Every page has
+  its name on top.
 - A project has a start, a deadline, tags and a note on top of its page, and a ring that fills as you complete what’s in it.
   Click the ring to finish the project. If something is still open, Zonu asks what should happen to it.
 - ⇧⌘M moves to-dos to a project, an area or a heading, and projects to an area. Type to find the place, or to make a new project.
@@ -43,7 +43,7 @@ Settings → Shortcuts.
   you click the triangle of an area to open or close all of them, or ⌥⌘ to open only that one.
 - Deleting an area says first how many projects and to-dos go to the Trash with it.
 - Copy a project and paste it into another: its headings come along with their to-dos.
-- Just start typing to go somewhere: Quick Search opens over the page and finds lists, areas, headings, tags and to-dos by
+- Just start typing to go somewhere: Quick Search opens over the page and finds projects, areas, headings, tags and to-dos by
   name, forgives a slip, and takes you there with Return. Before you type it shows where you were last. ⌘F, the search box
   and pulling a list down with the trackpad open it too.
 - ⇧⌘O shows all lists to go to, ⌘← goes back to where you were, with the tags you had filtered by, and ⌃⌥⌘↑ and ⌃⌥⌘↓ go to
@@ -66,7 +66,7 @@ Settings → Shortcuts.
 - Control-click Zonu in the Dock for Quick Add, a new to-do, and Today, Inbox and Upcoming.
 - Choose what the number on the Dock icon counts in Settings → Notifications: Today, overdue, Today and Inbox, or nothing.
 - Let assistants on your Mac read and change to-dos: Settings → Automation, off by default. It also brings a tool for the terminal.
-- AppleScript can create, schedule, complete and restore to-dos and projects, organise folders and tags, and show items.
+- AppleScript can create, schedule, complete and restore to-dos and projects, organise areas and tags, and show items.
 - Quick Add takes everything at once: press the down arrow for a note, ⇧⌘C for a checklist and ⌘S to say when. ⌘Return
   saves. It suggests your tags, can be dragged by its upper edge, and starts in the Inbox or in Today, as you set it in
   Settings → General.
@@ -78,7 +78,7 @@ Settings → Shortcuts.
   Settings → Appearance.
 - Press ⌃⌥Space in another app to open Quick Add with a link to the web page, email or file you are looking at. macOS asks
   for permission the first time. Change or clear the keys in Settings → Shortcuts.
-- Copy Link, in the Edit menu and in the menu of a to-do or list, gives you a link that opens it again from a note or
+- Copy Link, in the Edit menu and in the menu of a to-do or project, gives you a link that opens it again from a note or
   another app.
 - Other apps can search, add and change to-dos through `zonu:///` links once you turn that on in Settings → Automation.
   Changes need the token shown there.
@@ -95,24 +95,22 @@ Settings → Shortcuts.
 - Notes and comments also recognise email, phone, Things and Obsidian links. A file is only shown in the Finder.
 - Undo with ⌘Z and redo with ⇧⌘Z thousands of steps back, for everything you do to to-dos and lists, until you quit Zonu.
   That includes imports and what scripts and Zonu links change. The Edit menu says what comes next.
-
 - File → Import… brings in to-dos from Zonu exports, JSON written for Things, Todoist and other CSV files, and text or
   Markdown files. File → Export… writes everything to a Zonu file or as text. Before printing you choose which to-dos and
   how much of their notes; pages have numbers. Automatic backups now cover the last ten days with changes.
-
 - Settings → Appearance: keep Zonu light or dark whatever your Mac does, choose from 14 text sizes, and say on which day
   weeks start. Without a choice Zonu follows your Mac, whose first weekday now also counts in calendars and for “next week”.
-- Tags of their own: press ⇧⌘T, or choose Tags… in the menu of a to-do, list or folder, to find, create, add and remove
-  tags for everything you selected. Rows show the tags of a to-do. What’s in a tagged list or folder is found by that tag, too.
+- Tags of their own: press ⇧⌘T, or choose Tags… in the menu of a to-do, project or area, to find, create, add and remove
+  tags for everything you selected. Rows show the tags of a to-do. What’s in a tagged project or area is found by that tag, too.
 - Type `#home` in a title and it becomes the tag “home” when you’re done, no longer part of the title. Older titles stay as
   they are until you edit them. Searching for `#home` finds both, and works together with words and commands such as `/today`.
-- ⌘N opens a new to-do right in the list, and Space puts one under those you selected. Or drag Add from the toolbar to where the
-  to-do belongs: between two others, onto an empty day of Upcoming, or onto a list in the sidebar.
+- ⌘N opens a new to-do right in the list, and Space puts one under those you selected. Or drag New To-Do from the toolbar to where the
+  to-do belongs: between two others, onto an empty day of Upcoming, or onto a project in the sidebar.
 - Find words in the note and the subtasks of the open to-do with ⇧⌘F, and replace them with ⌥⇧⌘F. ⌘G goes to the next match.
 - Over the to-dos of a page stand the tags they have. Click one to see only what has it, ⌘-click for several, or No Tag for
   the rest. ⌃Escape shows everything again.
 - The results for a tag also name the projects that have it, even with nothing to do in them. Quick Search finds a tag that
-  is only a `#word` in older titles by its name, and a right-click on the heading of a folder or list opens its menu, with Tags….
+  is only a `#word` in older titles by its name, and a right-click on the name of an area or project opens its menu, with Tags….
 - Window → Tags (⌃⌘T) shows all tags as a tree. Rename, move, nest and delete them there; to-dos keep up with every change.
 - Give a tag a letter or digit in Window → Tags: right-click it and choose Set key…. ⌃ with that key gives the tag to
   what you selected or takes it away, and ⌃⌥ with it shows only what has the tag.
@@ -131,12 +129,13 @@ Settings → Shortcuts.
 
 ### Changed
 
+- Folders are now areas, and lists are projects. Everything in them is where it was.
 - A to-do opens right in its list and no longer in a panel on the right. Press Return or double-click to open it, and
   Escape or a click beside it to close it. Zonu keeps what you wrote. What a to-do doesn’t have yet waits as a small button
   at its foot.
 - Upcoming, Anytime and Logbook take the place of Week, All and Completed. A to-do leaves the Inbox once you give it a
-  list or a day to start.
-- Many shortcuts are new. ⌃Space opens Quick Add, ⌘K completes a to-do and ⌥⌘N makes a new list. Settings → Shortcuts
+  project or a day to start.
+- Many shortcuts are new. ⌃Space opens Quick Add, ⌘K completes a to-do and ⌥⌘N makes a new project. Settings → Shortcuts
   lists them all and lets you change them, and Classic there brings back the old ones.
 - The page stays as it is while you search. Choose Continue Search for all results, now with sections for the Logbook and
   the Trash. In Today, Anytime and other lists, a click on the name of a project goes there.

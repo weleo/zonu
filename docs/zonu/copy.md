@@ -87,15 +87,15 @@ With the sound off, the first one reads "Tick this box". Pictures: "Change the s
 >
 > Open a to-do to add a reminder or files, break it into subtasks or leave yourself a note or comment.
 
-Picture: The Zonu window with a list called New flat. Paint the hallway is open in it, with its deadline, reminder, subtasks, note and
+Picture: The Zonu window with a project called New flat. Paint the hallway is open in it, with its deadline, reminder, subtasks, note and
 comment.
 
 ### Today and what’s next
 
-> Today gathers what’s planned or due by today across your lists. Upcoming shows future starts and deadlines.
+> Today gathers what’s planned or due by today across your projects. Upcoming shows future starts and deadlines.
 > Star a to-do to keep it close, or put a #hashtag in it and click that to see all the others that have it.
 >
-> Group lists into folders. Drag a to-do to move it between lists or reorder it within one. And when your Mac goes dark, so does Zonu.
+> Group projects into areas. Drag a to-do to move it between projects or reorder it within one. And when your Mac goes dark, so does Zonu.
 
 Picture: Upcoming in dark mode, with to-dos grouped by day, starting tomorrow.
 
@@ -118,7 +118,7 @@ costs nothing: whoever doesn't hear it loses nothing.
 
 > Add, find and tick off to-dos without the mouse. No animation keeps you waiting longer than 200 milliseconds.
 
-⌘ N New to-do · ⌥ ⌘ N New list · ⌘ F Search · ⌘ K Complete
+⌘ N New to-do · ⌥ ⌘ N New project · ⌘ F Search · ⌘ K Complete
 
 ### Speed
 
