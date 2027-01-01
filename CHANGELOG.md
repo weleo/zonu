@@ -76,6 +76,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Shortcuts suit your keyboard: where no key types a character such as [ or /, the key in its place does the job. Settings →
   Shortcuts shows the ones you have and now lists ⇧↑, ⇧↓, ⇧F10 and ⌃Escape as well.
 - Quick Add can have a shortcut with Option alone, such as ⌥Space.
+- VoiceOver finds the links in a note, opens them and lists them in the rotor. It can also change the text size in Settings.
 - After an update Zonu tells you once and links to what is new. Help → What’s New opens it any time.
 - Type “settings” in Quick Search and press Return to open Settings.
 

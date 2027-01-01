@@ -148,7 +148,7 @@ static void inspect(void) {
     static ZonuSurface *main, *settings, *quick;
     static __weak NSWindow *closed;
     static NSPoint origin;
-    static ZonuElement *row, *star, *search;
+    static ZonuElement *row, *star, *search, *slider;
     static NSData *saved;
     static BOOL starred;
     BOOL de = zonu_language() == 1;
@@ -255,30 +255,44 @@ static void inspect(void) {
             origin = settings.window.frame.origin;
             origin.x += 12;
             [settings.window setFrameOrigin:origin];
-            require([findControl(settings, NSAccessibilityRadioButtonRole, about) accessibilityPerformPress]);
+            require([findControl(settings, NSAccessibilityRadioButtonRole, de ? @"Darstellung" : @"Appearance") accessibilityPerformPress]);
             break;
         case 9:
+            slider = findControl(settings, NSAccessibilitySliderRole, de ? @"Textgr" : @"Text size");
+            require(slider && [slider.accessibilityValue isEqual:@100] && slider.accessibilityValueDescription.length);
+            require([slider.accessibilityMinValue isEqual:@80] && [slider.accessibilityMaxValue isEqual:@145]);
+            require(![slider accessibilityPerformPress] && [slider accessibilityPerformIncrement]);
+            break;
+        case 10:
+            require([slider.accessibilityValue isEqual:@105] && settings.focused == slider);
+            require([slider accessibilityPerformDecrement]);
+            break;
+        case 11:
+            require([slider.accessibilityValue isEqual:@100]);
+            require([findControl(settings, NSAccessibilityRadioButtonRole, about) accessibilityPerformPress]);
+            break;
+        case 12:
             require([settings.window.title isEqual:about]);
             closed = settings.window;
             [closed performClose:nil];
             settings = nil;
             break;
-        case 10:
+        case 13:
             // A hidden window or a retained NSApp.windows snapshot would keep the layer alive.
             require(!closed);
             choose(prefs);
             break;
-        case 11:
+        case 14:
             settings = surface(NO, main.window);
             require(settings && NSEqualPoints(settings.window.frame.origin, origin));
             require([settings.window.title isEqual:about]);
             require(settings.window.accessibilityFocusedUIElement == settings && settings.requested);
             break;
-        case 12:
+        case 15:
             require(findControl(settings, NSAccessibilityRadioButtonRole, about).accessibilitySelected);
             choose(de ? @"Schnelleingabe" : @"Quick Add");
             break;
-        case 13: {
+        case 16: {
             quick = surface(YES, nil);
             require(quick && !quick.ring);
             // A panel becoming key can receive a focus query before this turn.
@@ -288,7 +302,7 @@ static void inspect(void) {
             require([quick.window.accessibilityChildren containsObject:quick]);
             break;
         }
-        case 14:
+        case 17:
             require(quick.elements.count && !quick.ring);
             require(findControl(quick, NSAccessibilityTextFieldRole, nil));
             require(findControl(quick, NSAccessibilityCheckBoxRole, nil));
@@ -296,7 +310,7 @@ static void inspect(void) {
             choose(de ? @"Schnelleingabe" : @"Quick Add");
             quick = nil;
             break;
-        case 15:
+        case 18:
             // Keeping the panel hidden would leave the app polling after Quick Add.
             require(!closed);
             fprintf(stderr, "AppKit accessibility checks passed\n");
@@ -308,14 +322,14 @@ static void inspect(void) {
             starred = [star.accessibilityValue boolValue];
             require([star accessibilityPerformPress]);
             break;
-        case 16: {
+        case 19: {
             __block BOOL asked = NO;
             answer(NSAlertFirstButtonReturn, ^{ asked = YES; });
             [NSApp terminate:nil];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ require(asked); });
             break;
         }
-        case 17:
+        case 20:
             // Cancel kept the app, the change and the old file. Once saving works, quitting saves without asking.
             require(!NSApp.modalWindow && main.window.visible);
             require([star.accessibilityValue boolValue] != starred && [savedBook() isEqual:saved]);
@@ -332,5 +346,5 @@ static void inspect(void) {
 
 __attribute__((constructor)) static void runProbe(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ inspect(); });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 14 * NSEC_PER_SEC), dispatch_get_global_queue(0,0), ^{ require(false); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_SEC), dispatch_get_global_queue(0,0), ^{ require(false); });
 }

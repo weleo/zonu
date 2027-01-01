@@ -47,7 +47,8 @@ An empty folder starts with a few example to-dos. The app you have installed goe
 
 Run this with no other accessibility client inspecting the scratch app, so the probe can check the first request.
 It builds a temporary copy with an AppKit probe and starts it with its own scratch folders. It opens real
-windows, presses a star, opens a to-do, focuses Search and uses the menus to open Settings and Quick Add.
+windows, presses a star, opens a to-do, focuses Search and uses the menus to open Settings and Quick Add. In Settings it
+turns the text size up and down. The global shortcuts of Quick Add are off meanwhile.
 The main window starts with a hit test and Settings with a focus query. The probe reads Quick Add's children.
 If the panel has already received a query, it also checks the first request for children on a fresh group.
 It checks focus ring geometry and colour, selection, the list rotor and note ranges through the app's own NSAccessibility
@@ -61,9 +62,12 @@ focus layer, which the headless screenshots omit.
 
 For a listening test, use the scratch app above on a Mac set up for VoiceOver. Check the following by hand.
 
-- Jump between lists and text fields with the rotor. Follow Tab, Shift-Tab, F6 and Shift-F6. Check the ring
+- Jump between lists, text fields and links with the rotor. Open a link in a note and one in Quick Add, and listen for
+  “link” while reading the line it is on.
+- Turn the text size in Settings → Appearance up and down.
+- Follow Tab, Shift-Tab, F6 and Shift-F6. Check the ring
   and spoken focus agree after closing a sheet, deleting a row and moving past the first screen of a long list.
-- Use arrows in the sidebar, a list and a calendar. Try Option-Up and Option-Down to reorder, Command-Return
+- Use arrows in the sidebar, a list and a calendar. Try Command-Up and Command-Down to reorder, Command-Return
   to toggle a row in the selection and Control-Return or Shift-F10 to open its menu. Escape should return
   you to the app. In a detail, try Page Up and Page Down, edit the note and remove a subtask.
 - Add, complete and delete a to-do. Listen for a single announcement for each change. Check typing in Search
@@ -79,7 +83,7 @@ actions made for VoiceOver, so it should need nothing of its own. This has not b
 - "Click Today", "Click Add", "Click Star" and "Click Paint the hallway" do what a click does. What is written on a
   control is what can be said, also in German.
 - "Click Search" and then dictating fills the field, and so it goes in the add bar, a title and a note.
-- In Settings → Appearance, "Click Dark" and "Click Text size" followed by "Press right arrow" work.
+- In Settings → Appearance, "Click Dark" and "Increment Text size" work. "Click" and the words of a link in a note open it.
 
 ## Look at it
 

@@ -13,13 +13,13 @@ typedef struct {
     uint32_t label, length, value, size, index, count;
     uint8_t role, flags;
     uint16_t reserved;
-    uint32_t padding;
+    uint32_t amount;
 } Node;
 _Static_assert(sizeof(Node) == 64, "ui.engine.A11yNode");
 enum { Group, Grid, Scroll, List, Row, Heading, Label, Button, Field, Check, Dialog,
-       Embed, Radio, Image, Area, Toolbar, Menu, Search, Folder };
+       Embed, Radio, Image, Area, Toolbar, Menu, Search, Folder, Slider, Link };
 enum { Checked = 1, Expanded = 2, Selected = 4, Disabled = 8, Context = 64 };
-enum { FocusAction, PressAction, MenuAction };
+enum { FocusAction, PressAction, MenuAction, MoreAction, LessAction };
 
 // Blood 0.0.26 creates this view itself (ui/mac/shell_mac.m).
 @interface UiMetalView : NSView <NSTextInputClient>
@@ -48,7 +48,7 @@ enum { FocusAction, PressAction, MenuAction };
 @property uint8_t kind;
 @property BOOL context;
 @property NSRect box;
-@property NSRange selection;
+@property NSRange selection; // Of a link: where it stands in the note.
 @property NSData *stops;
 @property CGFloat lineHeight;
 - (BOOL)send:(uint8_t)action;
@@ -121,7 +121,8 @@ static CGFloat luminance(NSColor *c) {
     _requested = asked = YES;
     self.accessibilityCustomRotors = @[
         [[NSAccessibilityCustomRotor alloc] initWithRotorType:NSAccessibilityCustomRotorTypeList itemSearchDelegate:self],
-        [[NSAccessibilityCustomRotor alloc] initWithRotorType:NSAccessibilityCustomRotorTypeTextField itemSearchDelegate:self]
+        [[NSAccessibilityCustomRotor alloc] initWithRotorType:NSAccessibilityCustomRotorTypeTextField itemSearchDelegate:self],
+        [[NSAccessibilityCustomRotor alloc] initWithRotorType:NSAccessibilityCustomRotorTypeLink itemSearchDelegate:self]
     ];
     _queue = [NSMutableArray new];
     _actions = [NSMutableArray new];
@@ -143,6 +144,7 @@ static CGFloat luminance(NSColor *c) {
         if (at < 0 || at >= (NSInteger)self.order.count) return nil;
         ZonuElement *el = self.order[at];
         if (rotor.type == NSAccessibilityCustomRotorTypeList ? el.kind != List :
+            rotor.type == NSAccessibilityCustomRotorTypeLink ? el.kind != Link :
             (el.kind != Field && el.kind != Search && el.kind != Area)) continue;
         if (p.filterString.length && ![el.accessibilityLabel localizedCaseInsensitiveContainsString:p.filterString]) continue;
         return [[NSAccessibilityCustomRotorItemResult alloc] initWithTargetElement:el];
@@ -172,6 +174,8 @@ static BOOL noteQuery(SEL sel);
 - (void)setAccessibilityFocused:(BOOL)yes { if (yes && !self.isAccessibilityFocused) [self send:FocusAction]; }
 - (BOOL)accessibilityPerformPress { return [self send:PressAction]; }
 - (BOOL)accessibilityPerformShowMenu { return self.context ? [self send:MenuAction] : self.kind == Menu && [self send:PressAction]; }
+- (BOOL)accessibilityPerformIncrement { return [self send:MoreAction]; }
+- (BOOL)accessibilityPerformDecrement { return [self send:LessAction]; }
 - (BOOL)isAccessibilitySelectorAllowed:(SEL)sel {
     if (noteQuery(sel)) return self.kind == Area;
     // Edits go through the focused text client. The snapshot itself is read-only.
@@ -181,10 +185,13 @@ static BOOL noteQuery(SEL sel);
     if (sel == @selector(accessibilitySelectedTextRange) || sel == @selector(accessibilitySelectedText)
         || sel == @selector(accessibilityStringForRange:) || sel == @selector(accessibilityNumberOfCharacters))
         return self.kind == Field || self.kind == Search || self.kind == Area;
+    if (sel == @selector(accessibilityPerformIncrement) || sel == @selector(accessibilityPerformDecrement)) return self.kind == Slider;
     if (sel == @selector(accessibilityPerformShowMenu)) return self.context || self.kind == Menu;
     if (sel == @selector(accessibilityPerformPress) || sel == @selector(setAccessibilityFocused:)) {
         switch (self.kind) {
             case Row: case Button: case Check: case Radio: case Menu: case Folder: return YES;
+            case Link: return sel == @selector(accessibilityPerformPress);
+            case Slider: return sel == @selector(setAccessibilityFocused:);
             case Field: case Search: case Area: return sel == @selector(setAccessibilityFocused:);
             default: return NO;
         }
@@ -196,7 +203,9 @@ static BOOL noteQuery(SEL sel);
     ZonuSurface *s = self.surface;
     NSWindow *modal = NSApp.modalWindow;
     if (!s || (modal && modal != s.window)) return NO;
-    SEL selector = action == MenuAction ? @selector(accessibilityPerformShowMenu) :
+    SEL selector = action == MoreAction ? @selector(accessibilityPerformIncrement) :
+        action == LessAction ? @selector(accessibilityPerformDecrement) :
+        action == MenuAction ? @selector(accessibilityPerformShowMenu) :
         action == PressAction ? @selector(accessibilityPerformPress) : @selector(setAccessibilityFocused:);
     return [self isAccessibilitySelectorAllowed:selector] && s.window.visible &&
         self.isAccessibilityEnabled && s.elements[@(self.key)] == self;
@@ -338,6 +347,8 @@ static NSAccessibilityRole role(uint8_t kind) {
         case Menu: return NSAccessibilityPopUpButtonRole;
         case Folder: return NSAccessibilityDisclosureTriangleRole;
         case Image: return NSAccessibilityImageRole;
+        case Slider: return NSAccessibilitySliderRole;
+        case Link: return NSAccessibilityLinkRole;
         default: return NSAccessibilityGroupRole;
     }
 }
@@ -379,7 +390,7 @@ void zonu_ax_show(uint64_t handle, const Node *nodes, size_t count, const uint8_
         BOOL editor = n.role == Field || n.role == Area || n.role == Search;
         BOOL check = n.role == Check || n.role == Radio || n.role == Folder;
         id content = label ? name : check ? @((n.flags & (n.role == Folder ? Expanded : Checked)) != 0) :
-                     editor || value.length ? value : nil;
+                     n.role == Slider ? @(n.amount) : editor || value.length ? value : nil;
         NSRange range = NSMakeRange(NSNotFound, 0);
         if (editor && focus == n.key) {
             if (n.role == Area && start <= end && end <= n.size) {
@@ -387,6 +398,7 @@ void zonu_ax_show(uint64_t handle, const Node *nodes, size_t count, const uint8_
                 range = NSMakeRange(loc, text(bytes,size,n.value,(uint32_t)end).length - loc);
             } else range = s.input.selectedRange;
         }
+        if (n.role == Link) range = NSMakeRange(n.index, n.count);
         NSRect box = NSMakeRect(n.x,n.y,n.w,n.h);
         if (!NSEqualRects(el.box, box) || el.kind != n.role) layout = YES;
         if (s.elements[key]) {
@@ -408,7 +420,12 @@ void zonu_ax_show(uint64_t handle, const Node *nodes, size_t count, const uint8_
         el.accessibilityEnabled = !(n.flags & Disabled);
         el.accessibilitySelected = (n.flags & Selected) != 0;
         el.accessibilityExpanded = (n.flags & Expanded) != 0;
-        el.accessibilityIndex = n.index ? n.index - 1 : children[parent].count - 1;
+        if (n.role == Slider) {
+            el.accessibilityMinValue = @(n.index);
+            el.accessibilityMaxValue = @(n.count);
+            el.accessibilityValueDescription = value;
+        }
+        el.accessibilityIndex = n.index && n.role != Slider && n.role != Link ? n.index - 1 : children[parent].count - 1;
     }
     for (NSNumber *key in next) {
         ZonuElement *el = next[key];
