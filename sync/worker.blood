@@ -21,12 +21,14 @@ pub enum Note {
     /// Somebody wants to know what comes of the next note, as the order `turn` of the page. How things stand is said after it in
     /// any case, even if nothing has changed.
     Asked { turn: u64 }
-    /// Somebody waits until everything from before is on the disk, and with `sure` for good. `News.Kept` has the same `no`.
-    Keep { no: u64, sure: bool }
+    /// A book from outside the window, as from a script, whose sender waits to hear whether it is saved. Either it is on the disk before
+    /// anything of it goes to the server, and then it is an edit like any other. Or it never was there. `News.Kept` has the same `no`.
+    Offer { book: zonu.Book, turn: u64, base: u64, no: u64, sure: bool }
     /// The Mac woke up, or the network is back.
     Woke
-    /// Zonu quits. Everything is saved first, and then `News.Gone` comes.
-    Leave
+    /// Zonu quits. Everything is saved first, and then `News.Gone` comes. `shows` is the book that the window has. What it hasn't taken
+    /// over by now it never does, and that isn't in the book on the disk either, but waits beside it.
+    Leave { shows: Option<zonu.Book> }
     Answered { answer: Answer }
     /// The server has something up to this number.
     Heard { head: u64 }
@@ -50,8 +52,8 @@ pub enum News {
     WentBack
     /// Everything after this was said knowing of `Note.Asked`.
     Asked { turn: u64 }
-    /// The answer to `Note.Keep`.
-    Kept { no: u64, works: bool }
+    /// The answer to `Note.Offer`: whether it is saved, and whether for good, if that was asked.
+    Kept { no: u64, stored: bool, firm: bool }
     /// Nothing comes after this. Whoever doesn't hear it can't rely on anything being saved.
     Gone { saved: bool }
 }
@@ -154,10 +156,9 @@ priv fn Worker.tell(mut w: Worker) {
 priv fn Worker.heed(mut w: Worker, move note: Note, m: Moment) needs { Vault, Shelf } {
     match move note {
         .Asked { .. } => ()
-        .Keep { no, sure } => {
-            if sure { w.flush_at = std.num.max(m.at, 1) }
-            w.save(m)
-            w.news.push(.Kept { no, works: w.saves })
+        .Offer { book, turn, base, no, sure } => {
+            let (stored, firm) = w.consider(move book, turn, base, sure, m)
+            w.news.push(.Kept { no, stored, firm })
         }
         .Edited { book, turn, base } => {
             if base < w.placed && w.open { w.engine.take_back() } else { w.engine.settled() }
@@ -201,13 +202,35 @@ priv fn Worker.heed(mut w: Worker, move note: Note, m: Moment) needs { Vault, Sh
             w.listen_at = m.at + if w.lost >= 3 { TRY_STREAM } else if held { 1 } else { w.pause(w.lost) }
             if w.lost >= 3 { w.ask_at = m.at + POLL_DEAF } else { w.ask(m) }
         }
-        .Leave => {
+        .Leave { shows } => {
+            if w.open && move shows is .Some(book) {
+                w.book = move book
+                w.engine.withdraw(mut w.book)
+                w.open = false
+            }
             // What the window has is in here by now.
             let saved = w.engine.keep_for_good(w.book)
             w.news.push(.Gone { saved })
             w.ends = true
         }
     }
+}
+
+/// Whether the book is on the disk now, and whether for good. Until that is known, nothing leaves this thread, and if it isn't, everything here is
+/// as it was: no edit, no request, no news. The disk has the last word. If it has the book, the next start would take it, whatever else
+/// failed after that. Then it is saved, and the rest is tried again like after any edit.
+priv fn Worker.consider(mut w: Worker, move book: zonu.Book, turn: u64, base: u64, sure: bool, m: Moment) -> (bool, bool) needs { Vault, Shelf } {
+    // First what was there before. If that can't be saved, neither can this.
+    w.save(m)
+    if !w.saves { return (false, false) }
+    let was = w.clone()
+    w.heed(.Edited { book: move book, turn, base }, m)
+    if sure { w.flush_at = std.num.max(m.at, 1) }
+    w.save(m)
+    if w.saves { return (true, true) }
+    if Shelf.seal() == std.hash.blake3(std.bytes.of_str(Shelf.text(w.book))).to_vec() { return (true, false) }
+    w = move was
+    (false, false)
 }
 
 /// When something is due without anybody saying anything.
@@ -444,7 +467,7 @@ pub fn run(secret: [u8; 16], book: zonu.Book, inbox: std.sync.Channel<ToWorker>,
                 if run != me { continue }
                 w.hear(move note, moment())
             }
-            else if std.sync.Channel.is_closed(inbox) { w.hear(.Leave, moment()) }
+            else if std.sync.Channel.is_closed(inbox) { w.hear(.Leave { shows: .None }, moment()) }
             else { w.tick(moment()) }
             if w.is_gone() { break }
             w.pass_on(asks, ears, news, me)

@@ -1,0 +1,60 @@
+/// What somebody decided about the number on this Mac, in a file beside the to-dos. The number itself is in the Keychain. Changing both takes
+/// two steps, and Zonu can end or fail between them, so the file decides:
+///
+/// - It says that sync is on with this number: sync runs.
+/// - It says that somebody gives this number up: nothing runs, and the number is removed from the Keychain.
+/// - It says nothing, or something about another number: nothing runs, and nothing is removed, as nobody asked for that.
+/// - It can't be read: the same, and the page says so. The number may be the only copy there is.
+///
+/// Taking a number writes the file last, giving one up writes it first. Every write is read back, and nobody is told anything that
+/// the file doesn't say.
+///
+/// The file has the public id of the book, which the server knows too. Nobody gets from there to the number.
+namespace zonu.sync
+
+@derive(Copy, Eq, Show)
+enum Standing { Nothing, On, Leaving, Other, Unknown }
+
+const ON_MARK: u8 = 1
+const LEAVING_MARK: u8 = 2
+
+pub fn mark_file(dir: str) -> str { std.path.join(dir, "zonu-sync.on") }
+
+/// What the file says about `secret`.
+fn mark_of(dir: str, secret: [u8; 16]) -> Standing needs { std.sys.Fs, Vault } {
+    let keys = Keys.of(secret) catch { NoVault { .. } => return .Unknown }
+    try {
+        if !std.sys.Fs.exists(mark_file(dir))? { return .Nothing }
+        let was = std.sys.Fs.read(mark_file(dir))?
+        if was.len() != keys.book.len() + 1 || was[0] != ON_MARK && was[0] != LEAVING_MARK { return .Unknown }
+        if was[1..] != keys.book { return .Other }
+        if was[0] == ON_MARK { .On } else { .Leaving }
+    } catch { std.sys.IoError { .. } => .Unknown }
+}
+
+/// Whether somebody was giving up a number, whichever it was.
+fn is_leaving(dir: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.read(mark_file(dir))).ok() is .Some(was) && was.len() > 1 && was[0] == LEAVING_MARK }
+
+/// From here on `secret` is the number. Whether the file says so.
+fn mark_on(dir: str, secret: [u8; 16]) -> bool needs { std.sys.Fs, Vault } { put_mark(dir, secret, ON_MARK, .On) }
+
+/// From here on `secret` isn't used any more, and may be removed. Whether the file says so.
+fn mark_leaving(dir: str, secret: [u8; 16]) -> bool needs { std.sys.Fs, Vault } { put_mark(dir, secret, LEAVING_MARK, .Leaving) }
+
+/// If only waiting for the disk failed, the file says it all the same.
+priv fn put_mark(dir: str, secret: [u8; 16], what: u8, mark: Standing) -> bool needs { std.sys.Fs, Vault } {
+    let keys = Keys.of(secret) catch { NoVault { .. } => return false }
+    let data = Vec.with_capacity<u8>(keys.book.len() + 1)
+    data.push(what)
+    for b in keys.book { data.push(b) }
+    (try put_file(dir, mark_file(dir), data)).is_ok() || mark_of(dir, secret) == mark
+}
+
+/// Nothing is decided any more. Whether that is so, also after a power cut.
+fn unmark(dir: str) -> bool needs { std.sys.Fs } {
+    try {
+        if std.sys.Fs.exists(mark_file(dir))? { std.sys.Fs.remove(mark_file(dir))? }
+        hold_order(dir)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}

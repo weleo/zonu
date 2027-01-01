@@ -129,7 +129,7 @@ layer Radio: Ear needs { Hub, std.sys.Clock } {
 
 /// What happens once both apps are there.
 @derive(Copy)
-enum Scene { Edits, Off, Erase, Open, Busy, Restore }
+enum Scene { Edits, Off, Erase, Open, Busy, Restore, Writing }
 
 fn both(seed: u64, scene: Scene) needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, std.tasks.Tasks, Shim, std.r#test.Asserts } fails { std.sys.IoError } {
     let t = std.r#test.TempDir.with_prefix("zonu-apps")?
@@ -168,6 +168,7 @@ fn play(scene: Scene, dirs: [str], to: Ways) needs { std.sys.Env, std.sys.Fs, st
         .Open => play_open(mut a, mut b, to)
         .Busy => play_busy(mut a, mut b, to)
         .Restore => play_restore(mut a, mut b, to)
+        .Writing => play_writing(mut a, mut b, to)
     }
     a.quit(to.x)
     b.quit(to.y)
@@ -195,6 +196,35 @@ fn play_edits(mut x: AppHere, mut y: AppHere, to: Ways) needs { std.sys.Fs, std.
     y.launch(to.y)
     until(mut x, mut y, to, { x, y => x.has("typed last") && y.status() is .Synced })
     assert y.page() is .On
+}
+
+/// Somebody writes a subtask while its to-do is deleted elsewhere. Nothing takes it from them but their own decision.
+fn play_writing(mut x: AppHere, mut y: AppHere, to: Ways) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault, std.r#test.Asserts } {
+    pair_up(mut x, mut y, to, SECRET)
+    let id = x.id_of("bread")
+    x.send(.Open { id })
+    x.send(.StepDraft { text: "half a word" })
+    y.send(.Delete { id: y.id_of("bread") })
+    y.add("from y")
+    until(mut x, mut y, to, { x, y => y.status() is .Synced && x.runner.waits is .Some((book, _, _)) && book.todos.any({ t => t.title == "from y" }) })
+    // File > Restore from Backup, and Cancel.
+    let was = x.a.book.clone()
+    x.runner.pause(mut x.a, to.x)
+    assert !x.runner.is_running() && x.a.step_draft == "half a word" && x.a.open == id && x.a.book == was && x.on_disk() == was
+    x.runner.resume(mut x.a, to.x)
+    until(mut x, mut y, to, { x, _ => x.runner.waits is .Some(_) })
+    assert x.a.step_draft == "half a word" && x.a.open == id && x.has("bread")
+    // Turning it off can fail, and doesn't take it either.
+    x.press([.Leave, .Ask { what: .Erase }, .Sure { what: .Erase }])
+    std.sys.Fs.make_dir_all("${mark_file(x.dir)}.part/x") ?? ()
+    x.turn(to.x)
+    assert x.said() is .Unerased && x.a.step_draft == "half a word" && x.a.open == id
+    mend("${mark_file(x.dir)}.part")
+    // Once they let go of it, everything arrives, and nothing that was deleted comes back.
+    until(mut x, mut y, to, { x, _ => x.runner.waits is .Some(_) })
+    x.send(.StepDraft { text: "" })
+    until(mut x, mut y, to, { x, y => !x.has("bread") && x.has("from y") && x.status() is .Synced && tell(x.a.book) == tell(y.a.book) })
+    assert !y.has("bread")
 }
 
 /// Nothing of sync is left: no file, no worker, no number.
@@ -288,12 +318,14 @@ fn play_busy(mut x: AppHere, mut y: AppHere, to: Ways) needs { std.sys.Fs, std.o
     x.add("from x")
     x.a.question = .None
     until(mut x, mut y, to, { x, y => x.has("from y") && x.has("from x") && y.has("from x") && y.has("from y") })
-    // Quitting doesn't wait for a question, and neither does the other's to-do get lost.
+    // Quitting doesn't wait for a question, and neither does the other's to-do get lost: it is there after the next start.
     x.a.question = .Some(.ToInbox { ids: [], clears: 0 })
     y.add("second")
     until(mut x, mut y, to, { x, _ => x.runner.waits is .Some(_) })
     x.quit(to.x)
-    assert x.on_disk().todos.any({ t => t.title == "second" }) && tell(x.on_disk()) == tell(x.a.book)
+    assert !x.has("second") && tell(x.on_disk()) == tell(x.a.book)
+    x.launch(to.x)
+    until(mut x, mut y, to, { x, y => x.has("second") && x.status() is .Synced && tell(x.a.book) == tell(y.a.book) })
 }
 
 /// Somebody looks for a backup and changes their mind, just when there is an edit here and news from the other.
@@ -334,6 +366,10 @@ fn play_restore(mut x: AppHere, mut y: AppHere, to: Ways) needs { std.sys.Env, s
 
 test "two apps: joining on the page makes both equal, and an edit here shows there" (seed: u64) {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Shim } { both(seed, .Edits)? }
+}
+
+test "two apps: neither a pause nor turning off takes what somebody is writing" (seed: u64) {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Shim } { both(seed, .Writing)? }
 }
 
 test "two apps: turned off, nothing of sync is left here, and the other goes on" (seed: u64) {

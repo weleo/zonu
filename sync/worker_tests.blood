@@ -107,6 +107,48 @@ fn Mac.answered(mut d: Mac) {
     if move answer is .Some(x) { d.inbox.push(.Answered { answer: move x }) }
 }
 
+/// Zonu quits properly, with whatever the window has or hasn't looked at, and starts again.
+fn Mac.leaves(mut d: Mac) needs { std.sys.Fs, Vault, std.r#test.Asserts } fails { NoVault, std.sys.IoError, std.Malformed } {
+    d.inbox.push(.Leave { shows: .Some(d.book.clone()) })
+    while !d.inbox.is_empty() { d.work() }
+    assert d.news.any({ x => x is .Gone { saved: true } })
+    // The disk has what the window had, and not what it never took. Only examples that nobody touched may be gone.
+    let (here, there) = (d.book.clone(), zonu.store.parse(std.sys.Fs.read_text(zonu.store.file(d.dir))?) ?? zonu.Book.new())
+    if here.todos.len() != there.todos.len() { let _ = leave_examples(mut here) }
+    assert tell(here) == tell(there)
+    d = mac_from(d.dir, d.now)?
+}
+
+/// One of the steps to the disk fails: the plan, the book or the end.
+layer Faulty(step: u64): Shelf needs { Shelf } {
+    fn plan(data: [u8]) fails { std.sys.IoError } { if step == 1 { fail std.sys.io_of(5, "plan") }; Shelf.plan(data)? }
+    fn keep(text: str) fails { std.sys.IoError } { if step == 2 { fail std.sys.io_of(5, "keep") }; Shelf.keep(text)? }
+    fn commit() fails { std.sys.IoError } { if step == 3 { fail std.sys.io_of(5, "commit") }; Shelf.commit()? }
+    ..
+}
+
+/// A script changes something. Whatever fails: if it heard that it is saved, the disk has it, and otherwise nothing and nobody has.
+fn Mac.offered(mut d: Mac, next: zonu.Book, step: u64) -> bool needs { std.sys.Fs, Vault, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    while !d.inbox.is_empty() { d.work() }
+    let m = d.moment()
+    let before = d.worker.engine.is_behind()
+    let disk = std.sys.Fs.read_text(zonu.store.file(d.dir))?
+    let was = (d.worker.book.clone(), d.worker.engine.replica.state.encode(), d.news.len())
+    provide { Folder(d.dir, m.minute) } { provide { Faulty(step) } { d.worker.hear(.Offer { book: next.clone(), turn: d.ours.turn + 1, base: d.ours.base, no: 7, sure: false }, m) } }
+    let stored = d.worker.news.any({ x => x is .Kept { stored: true, .. } })
+    let text = std.sys.Fs.read_text(zonu.store.file(d.dir))?
+    // With nothing wrong it is saved. And whatever it heard, the disk agrees.
+    if step == 0 { assert stored }
+    if !stored && !before { assert text == disk }
+    if stored {
+        d.ours.turn += 1
+        d.book = next.clone()
+        assert text == std.json.encode(d.worker.book)
+    } else { assert d.worker.asks.is_empty() && was.0 == d.worker.book && was.1 == d.worker.engine.replica.state.encode() }
+    d.pass_on()
+    stored
+}
+
 /// Until nobody has anything to do any more.
 fn settle_all(mut all: Vec<Mac>, mut s: Server) needs { std.sys.Fs, Vault, std.r#test.Asserts } fails { std.Malformed } {
     for _ in 0..4u64 {
@@ -178,6 +220,15 @@ priv fn busy_story(seed: u64, steps: u64, crashes: bool, full: bool = false) nee
             provide { Folder(all[i].dir, m.minute) } { provide { Fragile(all[i].dir, l.to(4)) } { all[i].worker.save(m) } }
             all[i] = mac_from(all[i].dir, all[i].now)?
             undo[i] = .None
+        } else if l.to(80) == 0 {
+            all[i].leaves()?
+            undo[i] = .None
+        } else if l.to(80) == 0 {
+            let next = all[i].book.clone()
+            let other = undo[i].clone()
+            let minute = all[i].moment().minute
+            edit_in(mut next, minute, mut l, mut other, full)
+            if all[i].offered(next, l.to(4))? { undo[i] = move other }
         } else { chance(mut all[i], mut s, mut l)? }
     }
     settle_all(mut all, mut s)?
@@ -334,7 +385,7 @@ test "quitting reports a failed flush even if the file was written" {
         let _ = d.book.add(todo("offline"))
         d.edited()
         d.work()
-        provide { Folder(d.dir, 0) } { provide { NoFlush } { d.worker.hear(.Leave, d.moment()) } }
+        provide { Folder(d.dir, 0) } { provide { NoFlush } { d.worker.hear(.Leave { shows: .None }, d.moment()) } }
         assert d.worker.news.any({ x => x is .Gone { saved: false } })
         assert mac_from(d.dir, d.now)?.book == d.book
     }
