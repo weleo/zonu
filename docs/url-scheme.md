@@ -1,6 +1,6 @@
 # Zonu links
 
-Choose **Settings → Links → Open Zonu links**. The first external link also offers to turn this on.
+Choose **Settings → Automation → Open Zonu links**. The first external link also offers to turn this on.
 Control-click a to-do or project and choose **Copy Link**, or use **Edit → Copy Link**. With several
 to-dos selected, you get one link per line. With none selected or open, you get the current list.
 An item keeps its link when you rename or move it. In a note, ⌘-click an item link to follow it inside Zonu.
@@ -16,7 +16,7 @@ different item. Zonu Nightly uses `zonu-nightly:///` and has its own book, switc
 
 ## Authorize changes
 
-Use **Show token** or **Copy token** in Settings → Links. Pass the 32 hex digits as `auth-token`
+Use **Show token** or **Copy token** in Settings → Automation. Pass the 32 hex digits as `auth-token`
 on **every** add, add-project, update, update-project and json request. In the examples below,
 replace `TOKEN` locally. Copy Link never includes a token. Treat a link containing a token like a
 password. Other apps, shared notes, browser history and command histories can expose it.
@@ -40,6 +40,7 @@ kind of line break in it becomes a newline. Unknown parameters, duplicate keys, 
 invalid UTF-8, blank titles and invalid dates fail.
 The limit is 250 to-dos and projects in a rolling ten seconds, counting nested items and copies.
 Zonu applies a batch in order and saves it together. A failed operation leaves the book unchanged.
+In Zonu, ⌘Z takes back everything one link changed as one step, and ⇧⌘Z brings it back.
 
 ## Add or update to-dos
 

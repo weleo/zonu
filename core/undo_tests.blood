@@ -1,0 +1,615 @@
+/// What undo promises: after taking everything back the book is what it was, and after bringing everything back again what it
+/// had become, whatever was done and in whatever order. `Book.same` says what "the same" is.
+namespace zonu.undo_tests
+
+const TODAY: i64 = zonu.random.TODAY
+const NOW: i64 = zonu.random.NOW
+
+fn tell(mut a: zonu.App, move msg: zonu.Msg) { zonu.app_tests.tell(mut a, move msg) }
+fn back(mut a: zonu.App) { tell(mut a, .Past { act: .Back }) }
+fn on(mut a: zonu.App) { tell(mut a, .Past { act: .On }) }
+
+/// Does something to a book, takes it back, does it again and takes it back once more.
+pub fn there_and_back<T>(mut b: zonu.Book, act: (mut zonu.Book) -> T) {
+    let here = zonu.undo.Here { place: .Today, open: 0 }
+    let past = zonu.undo.History.new()
+    past.ready(b, [])
+    let before = b.clone()
+    let _ = act(mut b)
+    let after = b.clone()
+    assert past.see(b, [], .Other, here)
+    assert past.walk(false, mut b, mut [], NOW, mut zonu.Deletions.new()) == .Some(zonu.undo.Trace { what: .Other, here }) && b.same(before)
+    assert past.walk(true, mut b, mut [], NOW, mut zonu.Deletions.new()) is .Some(_) && b.same(after)
+    assert past.walk(false, mut b, mut [], NOW, mut zonu.Deletions.new()) is .Some(_) && b.same(before)
+}
+
+/// No number stands for two things, and none is free that was given. Only the parts of a repeating to-do have the same
+/// numbers in every one of its series.
+fn is_sound(b: zonu.Book) -> bool {
+    let seen = Set.new<u64>()
+    let all: Vec<u64> = [l.id for l in b.lists]
+    for f in b.folders { all.push(f.id) }
+    for t in b.tags { all.push(t.id) }
+    for h in b.headings { all.push(h.id) }
+    let todos = [t.clone() for t in b.todos]
+    for x in b.trash.todos { todos.push(x.todo.clone()) }
+    for x in b.templates.todos { todos.push(x.todo.clone()) }
+    for w in [x.it.clone() for x in b.trash.lists] { all.push(w.list.id); for h in w.headings { all.push(h.id) }; for t in w.todos { todos.push(t.clone()) } }
+    for w in [x.it.clone() for x in b.templates.lists] { all.push(w.list.id); for h in w.headings { all.push(h.id) }; for t in w.todos { todos.push(t.clone()) } }
+    for t in todos {
+        all.push(t.id)
+        let parts: Vec<u64> = [s.id for s in t.steps]
+        for c in t.comments { parts.push(c.id) }
+        for f in t.files { parts.push(f.id) }
+        if zonu.set_of(parts).len() != parts.len() || parts.any({ id => id >= b.next_id }) { return false }
+    }
+    all.all({ id => id < b.next_id && seen.insert(id) })
+}
+
+const WHATS: [zonu.What; 62] = [
+    .Add, .Paste, .Complete, .Cancel, .Star, .Delete, .PutBack, .Log, .When, .Due, .Convert, .Repeat, .Reminder, .Snooze, .Move, .Order, .Sort, .Title, .Note, .AddStep, .StepText, .StepDone, .CancelStep
+    .DeleteStep, .MoveStep, .Replace, .MoveSteps, .DeleteSteps, .PasteSteps, .Cut, .StepOut, .AddComment, .DeleteComment, .AddFile, .RemoveFile, .NewList, .NewArea, .EditList, .DeleteList, .CopyList, .Duplicate, .ToProject, .FinishProject, .CancelProject, .ReopenProject, .MoveProject, .DeleteArea, .Import, .EditFolder
+    .DeleteFolder, .Arrange, .Tag, .Untag, .NewTag, .RenameTag, .MoveTag, .DeleteTag, .TagKey, .Link, .Script, .Assistant {}, .Other
+]
+
+test "from a full book to an empty one and back, nothing is forgotten" {
+    let books: Vec<zonu.Book> = [zonu.keep_tests.full(), zonu.random.book(1), zonu.random.book(2)]
+    for one in books {
+        let full = one.clone()
+        there_and_back(mut full) { mut b => b = zonu.Book { next_id: b.next_id, version: 2 } }
+        let empty = zonu.Book { next_id: 999 }
+        there_and_back(mut empty) { mut b => b = full.clone() }
+        // What a later Zonu wrote is still there, down to the last part.
+        assert full.more == full.clone().more && zonu.store.parse(std.json.encode(full)) is .Some(_)
+    }
+}
+
+test "the same book is everything that is saved, but for settings, the clock, open folders and the next number" {
+    let b = zonu.random.book(3)
+    let other = b.clone()
+    other.next_id += 9
+    other.prefs = zonu.Prefs { scene: 5, side_hidden: true }
+    other.prefs_more = .Some(zonu.keep.Within { text: ",\"x\":1" })
+    other.seen_day = .Some(1)
+    for t in mut other.todos { t.reminded = !t.reminded }
+    for l in mut other.lists { l.reminded = .Some(.Yes) }
+    for f in mut other.folders { f.open = !f.open }
+    assert b != other && b.same(other)
+    // None of that makes a step, and undo leaves it as it is by now.
+    let past = zonu.undo.History.new()
+    past.ready(b, [])
+    assert !past.see(other, [], .Other, zonu.undo.Here { place: .Today, open: 0 }) && !past.can_undo()
+    let changes: Vec<fn(mut zonu.Book)> = [
+        { mut b => b.logged = .None }, { mut b => b.calendars = [] }, { mut b => b.reminders = .None }, { mut b => b.more = .None }, { mut b => b.today = [] }
+        { mut b => b.order.swap(0, 1) }, { mut b => b.trash.todos = [] }, { mut b => b.trash.lists = [] }, { mut b => b.templates.todos = [] }
+        { mut b => b.templates.lists = [] }, { mut b => b.tags.swap(0, 1) }, { mut b => b.headings.swap(0, 1) }, { mut b => b.todos.swap(0, 7) }
+        { mut b => b.todos[3].changed = .Some(9) }, { mut b => b.todos[2].more = .Some(zonu.keep.More { text: ",\"n\":7" }) }
+        { mut b => b.trash.more = .Some(zonu.keep.More { text: ",\"n\":7" }) }, { mut b => b.templates.more = .Some(zonu.keep.More { text: ",\"n\":7" }) }
+    ]
+    for change in changes {
+        let x = b.clone()
+        change(mut x)
+        assert !b.same(x)
+        x = b.clone()
+        there_and_back(mut x) { mut b => change(mut b) }
+    }
+}
+
+test "every kind of step has a name in both languages" {
+    for l in [zonu.Lang.En, .De] {
+        let seen = Set.new<str>()
+        for w in WHATS { assert (w is .Other) == l.deed(w).is_empty() && seen.insert(l.deed(w)) }
+    }
+}
+
+test "one thing that comes, goes or moves gets back to its place, wherever that was" {
+    let b = zonu.Book { next_id: 99, tags: [zonu.Tag { id, name: "$id" } for id in 1..7u64] }
+    for i in 0..6u64 {
+        for j in 0..6u64 {
+            let x = b.clone()
+            there_and_back(mut x) { mut b =>
+                if zonu.pull(mut b.tags, i) is .Some(t) { zonu.put(mut b.tags, j, move t) }
+                b.tags[j].name.push("!")
+                b.tags[(j + 2) % 6].name.push("?")
+            }
+            let x = b.clone()
+            there_and_back(mut x) { mut b =>
+                let _ = zonu.pull(mut b.tags, i)
+                zonu.put(mut b.tags, j, zonu.Tag { id: 50, name: "new" })
+            }
+        }
+        let x = b.clone()
+        there_and_back(mut x) { mut b => let _ = zonu.pull(mut b.tags, i) }
+        let x = b.clone()
+        there_and_back(mut x) { mut b => zonu.put(mut b.tags, i, zonu.Tag { id: 50, name: "new" }) }
+    }
+}
+
+/// Those messages that `App.deed` calls a step, as they are written there. They are read from the source, so a new one is
+/// here without anybody thinking of it.
+fn steps_in_deed() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<str> = []
+    let inside = false
+    // `.Note { act } => match act {` goes before the names in it, also inside another one, and an arm can have several lines.
+    let outer: Vec<str> = []
+    let arm = ""
+    for raw in std.sys.Fs.read_text("core/deeds.blood")?.lines() {
+        if raw.starts_with("pub fn App.deed(") { inside = true; continue }
+        if raw == "}" { inside = false }
+        let line = raw.trim()
+        if !inside || line.starts_with("//") { continue }
+        if line == "}" { let _ = try outer.pop(); continue }
+        if !line.contains(" => ") { arm.push(line); continue }
+        arm.push(line.split(" => ")[0])
+        let names = [word_of(x.trim()) for x in arm.split("|") if x.trim().starts_with(".")]
+        arm = ""
+        if line.contains("=> match ") && line.ends_with("{") { outer.push("${names[0]}."); continue }
+        let does = line.split(" => ")[1]
+        if does.contains(".Do {") || does.contains(".Type {") || does.contains("a.step_typing(") || does.contains("a.tag_step(") || does.contains("a.name_step(") || does.contains("a.naming_step(") || does.contains("a.finish_step(") || does.contains("a.give_step(") || does.contains("a.date_step(") || does.contains("a.answer_step(") { for x in names { out.push("${std.text.join(outer, "")}$x") } }
+    }
+    out
+}
+
+/// "Note" of ".Note { act }", and "Some" of ".Some(c)".
+fn word_of(s: str) -> str { s.replace("(", " ").split(" ")[0].split(".")[1].clone() }
+
+fn op_name(o: zonu.title.Op) -> str { "$o".replace("Op.", "") }
+
+/// What `steps_in_deed` calls `m`. One that is missing here is missing in the test as well.
+fn name_of(m: zonu.Msg) -> str {
+    match m {
+        .Notice { act, .. } => match act { .Done => "Notice.Done", .Later { .. } => "Notice.Later", .Tomorrow => "Notice.Tomorrow", _ => "" }
+        .Bar { act } => match act { .Enter => "Bar.Enter", .Entry { .. } => "Bar.Entry", _ => "" }
+        .Card { act } => if act is .Find { act: what } { if what is .Swap { "Card.Find.Swap" } else { "Card.Find.SwapAll" } } else if act is .Begin { .. } { "Card.Begin" } else { "" }
+        .Title { act } => match act { .Change { change } => "Title.Change.${op_name(change.op)}", .Composing { .. } => "Title.Composing", _ => "" }
+        .Note { act } => match act {
+            .Type { .. } => "Note.Type", .Break => "Note.Break", .Mark { .. } => "Note.Mark", .Compose { .. } => "Note.Compose", .Erase { .. } => "Note.Erase"
+            .Cut => "Note.Cut", .Put { .. } => "Note.Put", .Undo => "Note.Undo", .Redo => "Note.Redo", .Check { .. } => "Note.Check", _ => ""
+        }
+        .Dates { act } => match act {
+            .Enter => "Dates.Enter", .Choose { .. } => "Dates.Choose", .Day { .. } => "Dates.Day", .Quick { .. } => "Dates.Quick", .Clear => "Dates.Clear"
+            .Put { .. } => "Dates.Put", .Key { .. } => "Dates.Key", .Sure => "Dates.Sure", _ => ""
+        }
+        .Log { act } => match act {
+            .Cancel => "Log.Cancel", .CancelOne { .. } => "Log.CancelOne", .CancelStep { .. } => "Log.CancelStep", .Steps { .. } => "Log.Steps"
+            .PutBack { .. } => "Log.PutBack", .All => "Log.All", _ => ""
+        }
+        .Tag { act } => match act {
+            .Press { .. } => "Tag.Press", .Toggle => "Tag.Toggle", .Enter => "Tag.Enter", .Drop { .. } => "Tag.Drop", .Key { .. } => "Tag.Key"
+            .Board { act: edit } => match edit {
+                .Save => "Tag.Board.Save", .Blur { .. } => "Tag.Board.Blur", .Show { .. } => "Tag.Board.Show", .Nudge { .. } => "Tag.Board.Nudge", .Shift { .. } => "Tag.Board.Shift"
+                .Drop { .. } => "Tag.Board.Drop", .Delete { .. } => "Tag.Board.Delete", .Sure { .. } => "Tag.Board.Sure", .PutKey { .. } => "Tag.Board.PutKey", _ => ""
+            }
+            _ => ""
+        }
+        .Project { act } => match act {
+            .Duplicate => "Project.Duplicate", .Convert { .. } => "Project.Convert", .Finish { .. } => "Project.Finish", .Reopen { .. } => "Project.Reopen", .Yes { .. } => "Project.Yes", .MoveTo { .. } => "Project.MoveTo", .Put { .. } => "Project.Put", .Name { .. } => "Project.Name", _ => ""
+        }
+        .Exchange { act } => if act is .Take { .. } { "Exchange.Take" } else { "" }
+        .File { act } => match act { .Add { .. } => "File.Add", .Remove { .. } => "File.Remove", _ => "" }
+        .Caught { .. } => "Caught", .Add => "Add", .Act { .. } => "Act", .Done { .. } => "Done", .Star { .. } => "Star", .Delete { .. } => "Delete", .Due { .. } => "Due"
+        .Move { .. } => "Move", .DropOn { .. } => "DropOn", .RowNudge { .. } => "RowNudge", .Sort { .. } => "Sort", .Repeat { .. } => "Repeat", .PasteText { .. } => "PasteText", .Hand { .. } => "Hand.Bring"
+        .Panel { .. } => "Panel", .Remind { .. } => "Remind", .RemindDay { .. } => "RemindDay", .RemindStep { .. } => "RemindStep", .ClockText { .. } => "ClockText"
+        .StepText { change, .. } => if change is .Some(c) { "StepText.Some.${op_name(c.op)}" } else { "StepText.None" }
+        .StepAdd => "StepAdd", .StepDone { .. } => "StepDone", .StepDelete { .. } => "StepDelete", .StepDrop { .. } => "StepDrop", .StepOut { .. } => "StepOut"
+        .Compose { half, .. } => if half is .Some(h) && h.field is .Step { .. } { "Compose.Some.Step" } else { "Compose.Some.Comment" }
+        .CommentDraft { .. } => "CommentDraft", .CommentAdd => "CommentAdd", .CommentDelete { .. } => "CommentDelete", .ListDelete { .. } => "ListDelete", .DuplicateList { .. } => "DuplicateList"
+        .FolderDelete { .. } => "FolderDelete", .ListNudge { .. } => "ListNudge", .CarryDrop { .. } => "CarryDrop"
+        _ => ""
+    }
+}
+
+test "every action can be taken back and brought back" {
+    let seen: Vec<zonu.What> = []
+    // The messages that really changed something, and what was done to titles.
+    let sent = Set.new<str>()
+    for seed in 0..4u64 {
+        let book = zonu.random.book(seed)
+        assert is_sound(book)
+        assert zonu.store.parse(std.json.encode(book)) == .Some(book.clone())
+        for e in zonu.random.edits(zonu.random.app(book), mut zonu.random.Luck { state: seed }) {
+            let a = zonu.random.app(book)
+            zonu.random.prepare(mut a, e)
+            assert a.book.same(book) && !a.can_undo()
+            let new = a.card.fresh.is_some()
+            let what: zonu.What = if new { .Add } else { match a.deed(e.msg) { .Do { what } | .Type { what, .. } => what, _ => .Other } }
+            assert what != .Other
+            tell(mut a, e.msg.clone())
+            // A menu that was still open would keep ⌘Z to itself.
+            tell(mut a, .Popup { to: .None })
+            // What an input method shows is part of the text only when that is left.
+            if zonu.random.is_composing(a) { tell(mut a, .Close) }
+            let after = a.book.clone()
+            assert is_sound(after)
+            // A snooze of a to-do that repeats is kept beside the book.
+            let off = a.put_off.clone()
+            assert a.can_undo() == (!after.same(book) || !off.is_empty())
+            if !a.can_undo() { continue }
+            if !seen.contains(what) { seen.push(what) }
+            sent.insert(name_of(e.msg))
+            assert a.past.next(false) == .Some(what) && a.past.len() == 1
+            for _ in 0..2u64 {
+                back(mut a)
+                assert a.book.same(book) && a.put_off.is_empty() && is_sound(a.book) && !a.can_undo() && a.can_redo() && a.dirty
+                on(mut a)
+                assert a.book.same(after) && a.put_off == off && is_sound(a.book) && a.can_undo() && !a.can_redo()
+            }
+        }
+    }
+    for w in WHATS { if !(w is .Link | .Script | .Assistant { .. } | .Other) && !seen.contains(w) { let _ = dbg(w); assert false } }
+    let all = provide { std.sys.Host } { steps_in_deed()? }
+    assert all.len() > 45 && all.contains("Note.Redo") && all.contains("StepText.Some.Redo") && all.contains("CarryDrop") && !all.contains("Tick") && !all.contains("Note.Go")
+    let missing: Vec<str> = [x.clone() for x in all if !sent.contains(x)]
+    if !missing.is_empty() { let _ = dbg(missing.clone()) }
+    assert missing.is_empty()
+}
+
+/// Remembers the book after a new step. Those that were taken back before it are gone for good.
+fn follow(a: zonu.App, mut books: Vec<zonu.Book>) {
+    let n = a.past.len()
+    if a.can_redo() || n == 0 || n < books.len() && a.book.same(books[n]) { return }
+    books.truncate(n)
+    books.push(a.book.clone())
+}
+
+test "hundreds of actions in any order go back to the beginning and on to the end" {
+    for seed in 10..14u64 {
+        let l = zonu.random.Luck { state: seed }
+        let a = zonu.random.app(zonu.random.book(seed))
+        // The book after each step.
+        let books: Vec<zonu.Book> = [a.book.clone()]
+        for n in 0..150u64 {
+            let all = zonu.random.edits(a, mut l)
+            let k = l.to(all.len())
+            zonu.random.prepare(mut a, all[k])
+            follow(a, mut books)
+            tell(mut a, all[k].msg.clone())
+            tell(mut a, .Popup { to: .None })
+            follow(a, mut books)
+            tell(mut a, .Close)
+            follow(a, mut books)
+            assert is_sound(a.book) && a.book.same(books[a.past.len()])
+            if l.to(3) == 0 {
+                a.minute += l.to(30).to_i64()
+                let others = zonu.random.others(a, mut l)
+                let steps = a.past.len()
+                let had = books.len()
+                a.tell_own(others[l.to(others.len())], mut books)
+                assert a.past.len() + had == steps + books.len()
+            }
+            if n % 40 == 9 {
+                // Saving doesn't touch the history. Opening the file again is another session, with none.
+                let .Some(again) = zonu.store.parse(std.json.encode(a.book)) else { assert false; return }
+                if n == 49 {
+                    a = zonu.random.app(again)
+                    assert !a.can_undo() && !a.can_redo()
+                    books = [a.book.clone()]
+                }
+            }
+            // A few steps back and forth now and then. What was taken back is forgotten with the next one.
+            if l.to(8) == 0 {
+                let m = std.num.min(l.to(6), a.past.len())
+                for _ in 0..m { back(mut a) }
+                for _ in 0..l.to(m + 1) { on(mut a) }
+                assert a.book.same(books[a.past.len()])
+            }
+        }
+        while a.can_redo() { on(mut a) }
+        let scene = a.book.prefs
+        let next = a.book.next_id
+        assert a.past.len() > 40
+        let steps = a.past.len()
+        for k in 0..steps {
+            assert a.book.same(books[steps - k])
+            back(mut a)
+            assert is_sound(a.book)
+        }
+        assert a.book.same(books[0]) && !a.can_undo()
+        // What isn't a step is as it was left.
+        assert a.book.prefs == scene && a.book.next_id == next
+        for k in 0..steps {
+            on(mut a)
+            assert a.book.same(books[k + 1])
+        }
+        assert !a.can_redo() && a.book.next_id == next
+    }
+}
+
+/// The Inbox with these, and Work.
+fn start(titles: [str]) -> zonu.App {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    b.add_list("Work")
+    for t in titles { b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: t.clone(), created: NOW }) }
+    zonu.App { book: move b, today: TODAY, minute: NOW }
+}
+
+fn letter(mut a: zonu.App, text: str) {
+    let at = a.title.field.value.len()
+    tell(mut a, .Title { act: .Change { change: zonu.title.Change { op: .Type, anchor: at, caret: at, text: text.clone() } } })
+}
+
+test "a visit to a title or note is one step, and one that changed nothing is none" {
+    let a = start(["Tea", "Milk"])
+    let (tea, milk) = (a.book.todos[0].id, a.book.todos[1].id)
+    let before = a.book.clone()
+    tell(mut a, .Open { id: tea })
+    for c in ["r", "o", "o", "m"] { letter(mut a, c); a.minute += 3 }
+    assert a.book.todos[0].title == "Tearoom" && a.past.len() == 1
+    tell(mut a, .Title { act: .Focus { on: false } })
+    for c in ["A", "B"] { tell(mut a, .Note { act: .Type { text: c.clone() } }) }
+    // Closing the panel, or turning to another to-do, ends it as well.
+    tell(mut a, .Open { id: milk })
+    letter(mut a, "!")
+    tell(mut a, .Star { id: tea })
+    letter(mut a, "?")
+    assert a.past.len() == 5
+    back(mut a)
+    assert a.book.todos[a.book.todo_ix(milk) ?? 9].title == "Milk!" && a.title.field.value == "Milk!"
+    back(mut a)
+    back(mut a)
+    assert a.title.field.value == "Milk"
+    back(mut a)
+    assert a.book.todos[0].note == "" && a.book.todos[0].title == "Tearoom"
+    back(mut a)
+    assert a.book == before && !a.can_undo()
+    for _ in 0..5u64 { on(mut a) }
+    assert a.book.todos[a.book.todo_ix(milk) ?? 9].title == "Milk!?" && !a.can_redo()
+    // Back to where it began by hand.
+    back(mut a)
+    letter(mut a, "x")
+    let n = a.past.len()
+    tell(mut a, .Title { act: .Change { change: zonu.title.Change { op: .Backspace, anchor: 6, caret: 6 } } })
+    tell(mut a, .Close)
+    assert a.past.len() == n - 1 && a.can_redo()
+}
+
+test "undo changes the open note under its own history, which ends then" {
+    let a = start(["Tea"])
+    let id = a.book.todos[0].id
+    tell(mut a, .Open { id })
+    tell(mut a, .Note { act: .Type { text: "Green" } })
+    tell(mut a, .Close)
+    back(mut a)
+    assert a.book.todos[0].note == ""
+    tell(mut a, .Open { id })
+    tell(mut a, .Note { act: .Undo })
+    assert a.book.todos[0].note == ""
+    on(mut a)
+    assert a.book.todos[0].note == "Green" && a.open == id
+    // Nothing was written since it opened, so ⌘Z in the note is about the last step as well.
+    tell(mut a, .Note { act: .Undo })
+    assert a.book.todos[0].note == "" && !a.can_undo()
+    tell(mut a, .Note { act: .Redo })
+    assert a.book.todos[0].note == "Green"
+}
+
+test "a subtask that was emptied comes back once, under its own number" {
+    let a = start(["Tea"])
+    let id = a.book.todos[0].id
+    a.book.todos[0].steps = [zonu.Step { id: 90, title: "Boil" }]
+    a.book.next_id = 91
+    let before = a.book.clone()
+    tell(mut a, .Open { id })
+    tell(mut a, .StepText { id: 90, text: "" })
+    assert a.book.todos[0].steps.is_empty() && a.blank is .Some(_)
+    back(mut a)
+    assert a.book == before && a.blank is .None
+    tell(mut a, .StepText { id: 90, text: "Boil it" })
+    assert a.book.todos[0].steps.len() == 1 && is_sound(a.book)
+}
+
+test "a series comes back whole, with the one that completing made" {
+    let a = start(["Water"])
+    let id = a.book.todos[0].id
+    a.book.set_repeat(id, .Some(zonu.Repeat { every: .Week }), TODAY)
+    let before = a.book.clone()
+    tell(mut a, .Done { id })
+    let next = a.book.todos[0].id
+    assert a.book.todos.len() == 2 && a.past.len() == 1
+    let after = a.book.clone()
+    back(mut a)
+    assert a.book.same(before)
+    on(mut a)
+    // Under the number it had, so whatever comes later in the history finds it.
+    assert a.book == after && a.book.todos[0].id == next
+    tell(mut a, .Star { id: next })
+    tell(mut a, .Done { id })
+    assert a.book.todos.len() == 2
+    for _ in 0..3u64 { back(mut a) }
+    assert a.book.same(before)
+}
+
+test "a deleted list comes back with everything, also when to-dos were moved out of it or into it" {
+    let a = start(["one", "two", "three"])
+    let work = a.book.lists[1].id
+    let (one, two) = (a.book.todos[0].id, a.book.todos[1].id)
+    let books: Vec<zonu.Book> = [a.book.clone()]
+    for m in [zonu.Msg.Move { id: one, list: work }, .Move { id: two, list: work }, .Move { id: one, list: zonu.INBOX }, .ListDelete { id: work }, .Move { id: one, list: 0 }, .Star { id: one }] {
+        tell(mut a, m.clone())
+        books.push(a.book.clone())
+    }
+    assert a.book.todo_ix(two) is .None && a.past.len() == 6
+    for k in 0..6u64 {
+        back(mut a)
+        assert a.book.same(books[5 - k])
+    }
+    for k in 0..6u64 {
+        on(mut a)
+        assert a.book.same(books[k + 1])
+    }
+}
+
+test "undo goes back to a place that is there" {
+    let a = start(["one"])
+    let work = a.book.lists[1].id
+    tell(mut a, .Go { to: .Today })
+    tell(mut a, .DuplicateList { id: work })
+    let made = a.book.lists[2].id
+    assert a.place == .List { id: made }
+    back(mut a)
+    assert a.place is .Today
+    on(mut a)
+    assert a.place is .Today
+    tell(mut a, .Go { to: .List { id: made } })
+    tell(mut a, .ListDelete { id: made })
+    back(mut a)
+    tell(mut a, .Go { to: .List { id: made } })
+    on(mut a)
+    assert a.place == .List { id: zonu.INBOX }
+}
+
+test "a reminder that went off doesn't go off again, and one that was put off is again" {
+    let a = start(["Call"])
+    let id = a.book.todos[0].id
+    a.book.todos[0].remind = .Some(NOW + 5)
+    tell(mut a, .Star { id })
+    a.minute = NOW + 5
+    tell(mut a, .Tick)
+    assert a.book.todos[0].reminded && a.past.len() == 1
+    back(mut a)
+    assert !a.book.todos[0].starred && a.book.todos[0].reminded
+    on(mut a)
+    // Deleted and back, it still has gone off.
+    tell(mut a, .Delete { id })
+    back(mut a)
+    assert a.book.todos[0].reminded
+    // Put off by a notification: undone, it is where it was and stays quiet.
+    let created = a.book.todos[0].created
+    tell(mut a, .Notice { id, at: NOW + 5, created, act: .Tomorrow })
+    assert a.book.todos[0].remind != .Some(NOW + 5) && !a.book.todos[0].reminded
+    back(mut a)
+    assert a.book.todos[0].remind == .Some(NOW + 5) && a.book.todos[0].reminded
+    // The same for one of a series, where that is kept outside the book.
+    a.end_history()
+    a.book.set_repeat(id, .Some(zonu.Repeat { every: .Day }), TODAY)
+    tell(mut a, .Notice { id, at: NOW + 5, created, act: .Tomorrow })
+    assert a.put_off.len() == 1 && a.past.next(false) == .Some(.Snooze)
+    back(mut a)
+    a.rings.clear()
+    tell(mut a, .Tick)
+    assert a.put_off.is_empty() && a.rings.is_empty()
+    on(mut a)
+    assert a.put_off.len() == 1 && !a.book.todos[0].reminded
+}
+
+test "setting a reminder in its panel is one step" {
+    let a = start(["Call"])
+    let before = a.book.clone()
+    tell(mut a, .Open { id: a.book.todos[0].id })
+    tell(mut a, .Panel { to: .Remind })
+    tell(mut a, .RemindStep { later: true })
+    tell(mut a, .RemindDay { day: TODAY + 3 })
+    tell(mut a, .ClockText { text: "7:30" })
+    tell(mut a, .Panel { to: .Remind })
+    assert a.panel is .None && a.past.len() == 1 && a.book.todos[0].remind == .Some((TODAY + 3) * 1440 + 450)
+    back(mut a)
+    assert a.book == before
+    // Looked at and taken away again, there was nothing.
+    tell(mut a, .Panel { to: .Remind })
+    tell(mut a, .Remind { at: .None })
+    assert a.past.len() == 0 && a.can_redo()
+}
+
+test "settings, open folders and the clock are no steps and don't end redo" {
+    let a = zonu.random.app(zonu.random.book(5))
+    let folder = a.book.folders[0].id
+    let was = a.book.folders[0].open
+    tell(mut a, .FolderDelete { id: folder })
+    back(mut a)
+    for m in zonu.random.others(a, mut zonu.random.Luck { state: 1 }) { tell(mut a, m.clone()) }
+    assert a.can_redo() && !a.can_undo() && a.book.folders[0].open != was
+    on(mut a)
+    back(mut a)
+    // It comes back as it was last seen.
+    assert a.book.folders[0].id == folder && a.book.folders[0].open != was
+}
+
+test "the toast offers undo as long as it is about the last step" {
+    let a = start(["one", "two"])
+    let (one, two) = (a.book.todos[0].id, a.book.todos[1].id)
+    tell(mut a, .Delete { id: one })
+    assert a.toast is .Some(t) && t.undo
+    tell(mut a, .Go { to: .Today })
+    tell(mut a, .AddOnTop)
+    assert a.toast is .Some(_)
+    tell(mut a, .Past { act: .Toast })
+    assert a.book.todos.len() == 2 && a.toast is .None
+    on(mut a)
+    assert a.book.todos.len() == 1
+    tell(mut a, .Past { act: .Toast })
+    assert a.book.todos.len() == 1
+    back(mut a)
+    tell(mut a, .Delete { id: one })
+    tell(mut a, .Star { id: two })
+    assert a.toast is .None
+    // Typing is newer, too, before it is a step.
+    tell(mut a, .Delete { id: two })
+    back(mut a)
+    tell(mut a, .Open { id: two })
+    tell(mut a, .Due { id: one, day: .None })
+    // Without the toast the last step can still be taken back.
+    assert a.can_undo()
+}
+
+test "nothing is taken back in the middle of something else" {
+    let a = start(["one"])
+    let id = a.book.todos[0].id
+    tell(mut a, .Star { id })
+    tell(mut a, .Popup { to: .Todo { id, x: 0.0, y: 0.0 } })
+    assert !a.can_undo()
+    back(mut a)
+    assert a.book.todos[0].starred
+    tell(mut a, .Popup { to: .None })
+    back(mut a)
+    assert !a.book.todos[0].starred
+}
+
+test "a book that isn't what the last step left stays as it is" {
+    let a = start(["one", "two"])
+    tell(mut a, .Star { id: a.book.todos[0].id })
+    tell(mut a, .Star { id: a.book.todos[1].id })
+    // Something changed it without telling.
+    a.book.todos[0].title = "Changed behind its back"
+    let now = a.book.clone()
+    back(mut a)
+    assert a.book == now && !a.can_undo() && !a.can_redo()
+    // What comes after that can be taken back again.
+    tell(mut a, .Delete { id: a.book.todos[0].id })
+    back(mut a)
+    assert a.book == now
+    // The same number twice, which can't be: nothing is lost.
+    tell(mut a, .Star { id: a.book.todos[0].id })
+    a.end_history()
+    let twin = a.book.todos[0].clone()
+    tell(mut a, .Star { id: a.book.todos[1].id })
+    a.book.todos.push(move twin)
+    let _ = a.past.see(a.book, [], .Other, zonu.undo.Here { place: .Today, open: 0 })
+    let all = a.book.clone()
+    back(mut a)
+    assert a.book == all && !a.can_undo()
+}
+
+test "the oldest steps go first, and the last one always stays" {
+    let a = start(["one"])
+    let id = a.book.todos[0].id
+    let most = zonu.undo.MOST_STEPS
+    for _ in 0..most + 7 { tell(mut a, .Star { id }) }
+    assert a.past.len() == most && a.past.weight() < zonu.undo.MOST_BYTES
+    // Each of these is a twentieth of what there is room for.
+    let long = std.text.repeat("x", zonu.undo.MOST_BYTES / 20)
+    a.end_history()
+    for n in 0..40u64 { let _ = a.past.finish(a.book, []); step(mut a, "$n$long") }
+    assert a.past.len() < 20 && a.past.len() > 15 && a.past.weight() <= zonu.undo.MOST_BYTES
+    step(mut a, std.text.repeat("y", zonu.undo.MOST_BYTES))
+    step(mut a, "")
+    assert a.past.len() == 1
+    back(mut a)
+    assert a.book.todos[0].note.len() == zonu.undo.MOST_BYTES
+}
+
+fn step(mut a: zonu.App, note: str) {
+    a.past.ready(a.book, [])
+    a.book.todos[0].note = note.clone()
+    assert a.past.see(a.book, [], .Note, zonu.undo.Here { place: .Today, open: 0 })
+}

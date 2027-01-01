@@ -3,6 +3,8 @@
 // the middle line and makes all of the bar move the window.
 #import <AppKit/AppKit.h>
 
+void zonu_wake(void);
+
 static NSString *main_title;
 
 // Once, before there is a window, with the `name` in the title of the main one. The bar is put right when its
@@ -58,3 +60,31 @@ uint32_t zonu_system_color(uint32_t which) {
     }];
     return out;
 }
+
+static void put(float *out, NSRect r) { out[0] = r.origin.x, out[1] = r.origin.y, out[2] = r.size.width, out[3] = r.size.height; }
+
+// The part of each screen that windows may use, the one with the menu bar first. Four numbers each, from the lower left.
+size_t zonu_win_screens(float *out, size_t room) {
+    size_t n = 0;
+    for (NSScreen *screen in NSScreen.screens) if (n + 4 <= room) put(out + n, screen.visibleFrame), n += 4;
+    return n;
+}
+
+// Where the main window is, and then the same for its screen: 0 while there is none to see, 2 in full screen, else 1.
+// Wakes Zonu from now on whenever that changes.
+uint32_t zonu_win_frame(float *out, size_t room) {
+    static BOOL listening;
+    if (!listening) {
+        listening = YES;
+        for (NSNotificationName name in @[NSWindowDidMoveNotification, NSWindowDidResizeNotification, NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification])
+            [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
+                if ([((NSWindow *)note.object).title isEqualToString:main_title]) zonu_wake();
+            }];
+    }
+    NSWindow *window = main_window();
+    if (!window.screen || window.miniaturized || room < 8) return 0;
+    put(out, window.frame), put(out + 4, window.screen.visibleFrame);
+    return window.styleMask & NSWindowStyleMaskFullScreen ? 2 : 1;
+}
+
+void zonu_win_place(float x, float y, float w, float h) { [main_window() setFrame:NSMakeRect(x, y, w, h) display:NO]; }

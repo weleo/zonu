@@ -34,11 +34,12 @@ fn all(b: zonu.Book) -> Vec<u64> {
 fn lasts(b: zonu.Book) -> bool { zonu.store.parse(std.json.encode(b)) == .Some(b.clone()) }
 
 test "deleting an area sends what is open to the Trash and loses nothing" {
+    let deletions = zonu.Deletions.new()
     let b = house()
     assert lasts(b) && b.todos.len() == 8
     let before = b.clone()
     assert b.before_area_delete(5)? == zonu.AreaCount { projects: 2, todos: 1 }
-    assert b.delete_area(5, NOW, .En)? == zonu.AreaCount { projects: 2, todos: 1 }
+    assert b.delete_area(5, NOW, .En, mut deletions)? == zonu.AreaCount { projects: 2, todos: 1 }
     assert all(b) == all(before) && lasts(b)
     // The finished ones are still there, in no project and under no heading.
     let none = b.loose_id(0) ?? 0
@@ -57,11 +58,13 @@ test "deleting an area sends what is open to the Trash and loses nothing" {
 
 /// Whether the area stays, with everything as it was.
 fn refuses(b: zonu.Book) -> bool {
+    let deletions = zonu.Deletions.new()
     let now = b.clone()
-    (try now.delete_area(5, NOW, .En)) is .Err(_) && now == b
+    (try now.delete_area(5, NOW, .En, mut deletions)) is .Err(_) && now == b
 }
 
 test "an area that something still needs can't be deleted" {
+    let deletions = zonu.Deletions.new()
     let b = house()
     assert !refuses(b)
     let daily: Option<zonu.Repeat> = .Some(zonu.Repeat { every: .Day })
@@ -73,7 +76,7 @@ test "an area that something still needs can't be deleted" {
         c.templates.todos[0].trashed = .Some(1)
         assert refuses(c) == (list == 11)
         if list == 11 { continue }
-        c.delete_area(5, NOW, .En)?
+        c.delete_area(5, NOW, .En, mut deletions)?
         assert lasts(c)
     }
     let c = b.clone()
@@ -81,7 +84,7 @@ test "an area that something still needs can't be deleted" {
     assert refuses(c)
     let d = b.clone()
     d.folders[0].more = .Some(zonu.keep.More { text: ",\"color\":3" })
-    assert refuses(d) && (try d.delete_area(99, NOW, .En)) == .Err(.Gone)
+    assert refuses(d) && (try d.delete_area(99, NOW, .En, mut deletions)) == .Err(.Gone)
 }
 
 test "finishing a project decides about what is open in it and leaves the rest" {
@@ -148,7 +151,7 @@ test "finishing, deleting and moving ask first, and ask again when the answer is
 
     // To the Inbox only after a question, elsewhere at once.
     let id = a.book.add(zonu.Todo { id: 0, list: 10, title: "Prune", when: .Some(.Someday) })
-    let _ = a.project_act(.Move { ids: [id], projects: false })
+    let _ = a.project_act(.Move { ids: [id] })
     let _ = a.project_act(.MoveWalk { down: true })
     assert a.mover is .Some(m) && m.at == 1
     let _ = a.project_act(.MoveQuery { text: "inb" })
@@ -157,7 +160,7 @@ test "finishing, deleting and moving ask first, and ask again when the answer is
     assert a.mover.is_none() && a.question == .Some(.ToInbox { ids: [id], clears: 1 }) && a.book.todos[there].list == 10
     let _ = a.project_act(.Yes { cancel: false })
     assert a.book.todos[there].list == zonu.INBOX && a.book.todos[there].when.is_none()
-    let _ = a.project_act(.Move { ids: [10], projects: true })
+    let _ = a.project_act(.Move { ids: [10] })
     let _ = a.project_act(.MoveQuery { text: "work" })
     let _ = a.project_act(.MoveTo { at: 0 })
     assert a.book.inside(6) == [10] && lasts(a.book)
@@ -166,7 +169,7 @@ test "finishing, deleting and moving ask first, and ask again when the answer is
 test "a reminder added while the Inbox question is open needs confirmation too" {
     let a = zonu.App { book: house(), today: TODAY, minute: NOW }
     let ids: Vec<u64> = [40, 42]
-    let _ = a.project_act(.Move { ids: ids.clone(), projects: false })
+    let _ = a.project_act(.Move { ids: ids.clone() })
     let _ = a.project_act(.MoveTo { at: 0 })
     assert a.question == .Some(.ToInbox { ids: ids.clone(), clears: 1 })
     a.book.set_reminder(42, .Some(NOW + 30))
@@ -178,6 +181,7 @@ test "a reminder added while the Inbox question is open needs confirmation too" 
 }
 
 test "finishing a project in the minute of the last log keeps the new finishes pending" {
+    let deletions = zonu.Deletions.new()
     for mode in [zonu.Log.ByHand, .Daily] {
         let b = house()
         b.prefs.log = mode
@@ -186,7 +190,57 @@ test "finishing a project in the minute of the last log keeps the new finishes p
         let i = b.list_ix(11) ?? 999
         assert b.lists[i].pending.is_some() && b.todos[0].pending.is_some() && b.todos[1].pending.is_none() && lasts(b)
         assert b.set_projects([11], false) == 1 && b.lists[i].pending.is_none()
-        b.delete_area(5, NOW, .En)?
+        b.delete_area(5, NOW, .En, mut deletions)?
         assert b.todos[0].pending.is_some() && b.todos[0].canceled.is_some() && lasts(b)
     }
+}
+
+test "leaving a project keeps the word being composed in its note" {
+    let a = zonu.App { book: house(), today: TODAY, minute: NOW }
+    a.go(.List { id: 11 })
+    zonu.pick_tests.tell(mut a, .Project { act: .Write })
+    zonu.pick_tests.tell(mut a, .Note { act: .Compose { text: "に", caret: 3 } })
+    zonu.pick_tests.tell(mut a, .Go { to: .List { id: 12 } })
+    assert a.book.lists[a.book.list_ix(11) ?? 0].note == "Ask twiceに" && a.dirty && lasts(a.book)
+    assert a.book.lists[a.book.list_ix(12) ?? 0].note.is_empty() && a.note.mark.is_empty()
+}
+
+test "finishing an empty project from a reminder keeps the question on screen" {
+    let a = zonu.App { book: house(), today: TODAY, minute: NOW }
+    a.book.todos[2].done_at = .Some(NOW - 1)
+    zonu.pick_tests.tell(mut a, .Project { act: .AskDelete { id: 5 } })
+    let question = a.question.clone()
+    assert question.is_some() && a.popup is .Ask
+    zonu.pick_tests.tell(mut a, .Notice { id: 12, at: 29952700, act: .Done })
+    assert a.book.lists[a.book.list_ix(12) ?? 0].done_at == .Some(NOW)
+    assert a.question == question && a.popup is .Ask
+    zonu.pick_tests.tell(mut a, .Escape)
+    assert a.question.is_none() && a.popup is .None && a.book.folder_ix(5).is_some()
+}
+
+test "a project or area cannot take its draft or unknown data away" {
+    let a = zonu.App { book: house(), today: TODAY, minute: NOW }
+    let before = a.book.clone()
+    a.go(.List { id: 12 })
+    a.draft = "To keep"
+    zonu.pick_tests.tell(mut a, .ListDelete { id: 12 })
+    assert a.draft == "To keep" && a.book == before
+    a.go(.Area { id: 5 })
+    a.draft = "To keep"
+    zonu.pick_tests.tell(mut a, .FolderDelete { id: 5 })
+    assert a.draft == "To keep" && a.book == before
+    a.draft = ""
+    a.book.folders[0].more = .Some(zonu.keep.More { text: ",\"color\":3" })
+    zonu.pick_tests.tell(mut a, .FolderDelete { id: 5 })
+    assert a.book.folder_ix(5).is_some() && a.book.folders[0].more.is_some() && lasts(a.book)
+}
+
+test "duplicating a finished child cannot put open work in a closed project" {
+    let a = zonu.App { book: house(), today: TODAY, minute: NOW }
+    a.go(.List { id: 13 })
+    a.show_done = true
+    a.pick(46, .One)
+    assert a.targets() == [46]
+    let told = a.project_act(.Duplicate)
+    assert !told.said.is_empty() && a.book == house()
 }

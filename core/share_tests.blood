@@ -13,7 +13,7 @@ fn fresh() -> zonu.App {
 
 fn tell(mut a: zonu.App, move msg: zonu.Msg) {
     let cmds = ui.Cmds.new<zonu.Msg>()
-    a.update(move msg, mut cmds)
+    zonu.app_tests.step(mut a, move msg, mut cmds)
 }
 
 fn add(mut a: zonu.App, title: str) -> u64 { a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: title.clone(), created: NOW }) }
@@ -98,6 +98,58 @@ test "only a chosen to-do shares its private details, even on a page of one" {
     assert a.jobs[1] is .Share { text, .. } && text.contains("Door code") && text.contains("Spare key")
 }
 
+test "a picked project goes out with what is in it, and alone under its own name" {
+    let a = fresh()
+    let flat = a.book.add_list("Flat")
+    let bare = a.book.add_list("Bare")
+    for (title, done) in [("Paint", false), ("Sweep", false), ("Old", true)] {
+        let id = a.book.add(zonu.Todo { id: 0, list: flat, title: title.clone(), created: NOW })
+        if done { a.book.toggle_done(id, TODAY, NOW) }
+    }
+    a.book.prefs.log = .AtOnce
+    tell(mut a, .Go { to: .AllProjects })
+    a.picked = [flat]
+    assert copied(mut a) == "Flat\n\n- [ ] Paint\n- [ ] Sweep" && said(a) == "Copied “Flat” with 2 to-dos"
+    assert zonu.share.picked_text(a) == "Flat\n\n- [ ] Paint\n- [ ] Sweep"
+    a.jobs = []
+    tell(mut a, .Share)
+    tell(mut a, .Mail)
+    assert a.jobs[0] is .Share { title, text, .. } && title == "Flat" && text == "Flat\n\n- [ ] Paint\n- [ ] Sweep"
+    assert a.jobs[1] is .Mail { address } && address.contains("Flat") && address.contains("Sweep")
+    a.picked = [bare]
+    assert copied(mut a) == "Bare" && said(a) == "Copied “Bare” with 0 to-dos"
+    // Several keep their names as headings, and so does the whole page.
+    a.picked = [flat, bare]
+    assert copied(mut a) == "All Projects\n\nFlat\n- [ ] Paint\n- [ ] Sweep\n\nBare" && said(a) == "Copied 2 to-dos"
+    a.picked = []
+    assert copied(mut a) == "All Projects\n\nFlat\n- [ ] Paint\n- [ ] Sweep\n\nBare" && said(a) == "Copied “All Projects” with 2 to-dos"
+    // In Today a to-do can stand next to its project.
+    let paint = a.book.todos[0].id
+    a.book.lists[1].due = .Some(TODAY)
+    a.book.set_due(paint, .Some(TODAY))
+    tell(mut a, .Go { to: .Today })
+    assert titles(copied(mut a)) == ["Paint", "Sweep"]
+}
+
+test "a project before the only to-do keeps its heading and sharing keeps the child's note private" {
+    let a = fresh()
+    let bare = a.book.add_list("Bare")
+    let flat = a.book.add_list("Flat")
+    let paint = a.book.add(zonu.Todo { id: 0, list: flat, title: "Paint", note: "Door code", created: NOW })
+    tell(mut a, .Go { to: .AllProjects })
+    a.picked = [bare, flat]
+    assert copied(mut a) == "All Projects\n\nBare\n\nFlat\n- [ ] Paint\n  > Door code"
+    let expected = "All Projects\n\nBare\n\nFlat\n- [ ] Paint"
+    assert zonu.share.picked_text(a) == expected
+    tell(mut a, .Share)
+    assert a.jobs[1] is .Share { text, .. } && text == expected
+    a.book.lists[2].due = .Some(TODAY)
+    a.book.set_due(paint, .Some(TODAY))
+    tell(mut a, .Go { to: .Today })
+    a.picked = [flat, paint]
+    assert zonu.share.picked_text(a).contains("Door code") && titles(copied(mut a)) == ["Paint"]
+}
+
 test "a stale selection sends nothing to Share or Services" {
     let a = furnished()
     a.picked = [a.book.todos[2].id] // completed and hidden
@@ -111,7 +163,7 @@ test "a page in parts is copied with its headings" {
     a.book.set_due(a.book.todos[0].id, .Some(TODAY + 1))
     tell(mut a, .Go { to: .Deadlines })
     let text = copied(mut a)
-    assert text.starts_with("Deadlines\n\n${zonu.dates.heading(.En, TODAY - 1, TODAY)}\n- [ ] Water the plants (due 9 Dec, every 2 weeks)\n\n${zonu.dates.heading(.En, TODAY + 1, TODAY)}\n- [ ] Paint")
+    assert text.starts_with("Deadlines\n\nOverdue\n- [ ] Water the plants (due 9 Dec, every 2 weeks)\n\n${zonu.dates.heading(.En, TODAY + 1, TODAY)}\n- [ ] Paint")
     assert titles(text) == ["Water the plants", "Paint the hallway"]
 }
 
@@ -172,12 +224,14 @@ test "a duplicated list stands behind the original with everything in it, and go
         // The next one of a series is the copy's own.
         if was[i].next != 0 { assert a.book.todos[a.book.todo_ix(twin.next) ?? 0].list == made } else { assert twin.next == 0 }
     }
-    // Something new in the copy outlives the undo.
+    // Something new in the copy goes first.
     tell(mut a, .Draft { text: "salt" })
     tell(mut a, .Add)
-    tell(mut a, .Undo)
-    assert a.book.lists.len() == 3 && a.place == .List { id: one }
-    assert a.book.todos.len() == kept + 1 && a.count(.List { id: zonu.INBOX }).0 == 1
+    tell(mut a, .Past { act: .Back })
+    assert a.place == .List { id: made }
+    tell(mut a, .Past { act: .Back })
+    assert a.book.lists.len() == 3 && a.place == .List { id: zonu.INBOX }
+    assert a.book.todos.len() == kept && a.count(.List { id: zonu.INBOX }).0 == 0
     tell(mut a, .DuplicateList { id: two })
     tell(mut a, .DuplicateList { id: two })
     assert [l.name.clone() for l in a.book.lists] == ["Inbox", "Groceries", "Work", "Work copy 2", "Work copy"]
@@ -359,7 +413,7 @@ test "a paste stops at 100 lines and says so" {
     for n in 1..=100 { text.push("line $n\n\n") }
     tell(mut a, .PasteText { text: text.clone() })
     assert a.book.todos.len() == 100 && said(a) == "Pasted 100 to-dos"
-    tell(mut a, .Undo)
+    tell(mut a, .Past { act: .Back })
     text.push("one more")
     tell(mut a, .PasteText { text })
     assert a.book.todos.len() == 100 && a.book.todos[99].title == "line 100"
@@ -393,7 +447,7 @@ test "pasted to-dos keep their order, belong to the page and go with one undo" {
             }
         }
         tell(mut a, .Open { id: ids[1] })
-        tell(mut a, .Undo)
+        tell(mut a, .Past { act: .Back })
         assert a.book.todos.len() == 1 && a.book.todos[0].id == old && a.open == 0
     }
     let work = a.book.add_list("Work")
@@ -485,7 +539,7 @@ test "an import shows what came, and Undo takes it away" {
     a.update(.Exchange { act: .Take { found: [zonu.import_tests.read("Trip.txt", "Pack")?, zonu.import_tests.read("Food.md", "# Shop\n- Bread")?] } }, mut c)
     assert a.place == .List { id: zonu.import_tests.list(a.book, "Trip") } && a.dirty
     assert a.toast is .Some(t) && t.text == "Imported 2 to-dos"
-    a.update(.Undo, mut c)
+    a.update(.Past { act: .Toast }, mut c)
     a.book.next_id = old.next_id
     assert a.book == old && a.place == .List { id: zonu.INBOX }
 }
@@ -497,6 +551,6 @@ test "undo leaves an imported area that has disappeared" {
     let rows = zonu.import_tests.read("Tasks.csv", "Title,Area\nOrder seeds,Home\n")?
     tell(mut a, .Exchange { act: .Take { found: [move rows] } })
     assert a.place is .Area { .. } && a.heading() == "Home"
-    tell(mut a, .Undo)
+    tell(mut a, .Past { act: .Back })
     assert a.book.folders.is_empty() && a.place == .List { id: project } && a.heading() == "Work"
 }
