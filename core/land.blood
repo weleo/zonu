@@ -125,29 +125,60 @@ priv fn App.land_trashed(mut a: zonu.App, id: u64, place: zonu.Place) -> Vec<zon
         .Area { id: area } if x.is_list => .Some(area)
         _ => .None
     }
+    // Ask while it is still in the Trash. Cancel changes nothing, and one Undo takes back the whole drop.
+    let open = if x.is_list { a.book.trash.lists[x.ix].it.list.done_at.is_none() } else { !a.book.trash.todos[x.ix].todo.is_done() }
+    if open && place is .Today | .Upcoming | .Anytime | .Someday {
+        a.returning = a.book.deletion(x)
+        return a.land_dates(if x.is_list { .Project { id } } else { .Todos { ids: [id] } }, place)
+    }
+    if open && x.is_list && place is .Logbook {
+        a.returning = a.book.deletion(x)
+        return [.Report { report: a.finish_from_trash(id, 0, false) }]
+    }
     if to == .Some(INBOX) && !x.is_list && a.book.trash.todos[x.ix].todo.is_decided() {
+        a.returning = a.book.deletion(x)
         a.question = .Some(.ToInbox { ids: [id], clears: 1 })
         return []
     }
     let out: Vec<zonu.Rest> = [.Report { report: a.put_back(id, to) }]
     if a.book.trashed_at(id).is_some() || to.is_some() { return move out }
-    if !x.is_list {
-        out.append_move(a.land_todos([id], place))
-    } else if a.book.list_ix(id) is .Some(i) && a.book.lists[i].done_at.is_none() {
-        out.append_move(a.land_project(id, place))
-    }
+    if !x.is_list && (open || place is .Starred | .Area { .. }) { out.append_move(a.land_todos([id], place)) }
     move out
 }
 
 priv fn Todo.is_decided(t: zonu.Todo) -> bool { t.when.is_some() || t.remind.is_some() }
 
-/// The answer to `.ToInbox` for what still is in the Trash. Everything else is moved by `App.move_todos_to`.
-fn App.back_to_inbox(mut a: zonu.App, ids: [u64]) {
-    for id in ids {
-        if a.book.trashed_at(id).is_none() { continue }
-        if a.book.put_back_from_trash(id, a.minute, a.lang, .Some(INBOX), true) is .In { .. } {
+/// A second deletion of the same thing isn't the one that was dragged.
+priv fn Book.deletion(b: zonu.Book, x: zonu.Trashed) -> Option<zonu.Binned> {
+    .Some(zonu.Binned { id: x.id, at: x.at, deletion: if x.is_list { b.trash.lists[x.ix].deletion } else { b.trash.todos[x.ix].deletion } })
+}
+
+fn App.waiting_in_trash(a: zonu.App, id: u64) -> Option<zonu.Trashed> {
+    let x = a.book.trashed_at(id)?
+    if a.book.deletion(x) == a.returning { .Some(x) } else { .None }
+}
+
+fn DateFor.is_entry(what: zonu.DateFor, id: u64) -> bool {
+    match what { .Project { id: list } => list == id, .Todos { ids } => ids == [id], .Draft => false }
+}
+
+/// Restoring and finishing must both succeed. The number of open children may have changed while the question was up.
+fn App.finish_from_trash(mut a: zonu.App, id: u64, open: u64, cancel: bool) -> zonu.Report {
+    if a.waiting_in_trash(id).is_none() { return a.refuse(.Gone) }
+    let b = a.book.clone()
+    if !(b.put_back_from_trash(id, a.minute, a.lang) is .In { .. }) { return a.put_back(id, .None) }
+    let inside: zonu.State = if cancel { .Canceled { at: a.minute } } else { .Done { at: a.minute } }
+    match try b.finish_projects([id], .Done { at: a.minute }, inside, open) {
+        .Err(why) => a.refuse(why)
+        .Ok(now) if now != open => {
+            a.question = .Some(.Finish { ids: [id], open: now, cancel: false })
+            zonu.Report {}
+        }
+        .Ok(_) => {
+            a.book = move b
             a.dirty = true
-            a.hear(.Placed)
+            a.hear(.Done)
+            zonu.Report { said: a.lang.said_projects(1, false), offer: .Undo }
         }
     }
 }
