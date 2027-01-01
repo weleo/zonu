@@ -269,6 +269,12 @@ const edits = {node:B,...op(69000,[str(4,'Rye'),nil(9),str(12,'new')],3,second)}
 const later2 = {node:nobody,...op(90000,[str(4,'Milk'),i(8,20014),b(9,'010100'),str(12,'old')],3,second)}
 await scenario('what was only copied never beats an edit',[copy,edits,later2])
 await scenario('what was only copied never beats an edit, reverse',[later2,edits,copy])
+// Of two days on which somebody looked at Today the later stays, also if it was written first. Nothing counts as earlier than any.
+const book = s.INBOX
+const look = (node, time, day) => ({node,...op(time,[day === null ? nil(5) : i(5,day)],9,book)})
+await scenario('the last look at Today never goes back',[look(A,65536,20544),look(B,65540,20540),look(A,65541,null)])
+await scenario('the same look at Today, later stamp wins',[look(A,65536,20544),look(B,65540,20544)])
+await scenario('a later look at Today with an earlier stamp wins',[look(B,65540,null),look(A,65539,20540),look(B,65536,20544)])
 save('merge', cases)
 
 const rec = ({id, kind, blob}) => ({id, kind, blob})

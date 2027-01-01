@@ -9,6 +9,8 @@ Keys and envelope are unchanged.
   variants and reasons for refusing an input.
 - Next occurrences and copied children: hash the previous ID instead of counting up, so two series can't meet under one ID.
 - Write a reminder (10) as a moment or as a time on the start day. Project 22 (reminded) is reserved: each device rings by itself.
+- Add [the Logbook and the last look at Today](#the-logbook-and-the-last-look-at-today): pending (36) alone says whether a
+  finish waits, book 6 (logged) is reserved, and of two values of book 5 (seen_day) the later day wins. Update merge.json.
 - Add to-do 40 (previous), since that can't be told from the ID, and 41 (repeat day, with its due date) for projects and to-dos.
 
 Revision 5 corrections to f537b48. No layout changes.
@@ -110,7 +112,7 @@ always present, named locally. Other entity IDs are random except as described b
 | 6 file | 4 name S, 5 path S |
 | 7 tag | 4 name S, 5 key S, parent is another tag or null |
 | 8 heading | 4 title S, 5 archived I?, parent is a list |
-| 9 book, ID = Inbox | 5 seen_day I?, 6 logged I?, 7 reminders J, 8 log J, 9 group_today J, 10 badge J, 11 theme J, 12 text_size J, 13 week_start J, 14 next_steps J, 18 someday_shut J, 19 quick_today J |
+| 9 book, ID = Inbox | 5 seen_day I?, 6 reserved, 7 reminders J, 8 log J, 9 group_today J, 10 badge J, 11 theme J, 12 text_size J, 13 week_start J, 14 next_steps J, 18 someday_shut J, 19 quick_today J |
 | 10 tag assignment | 5 parent kind I, 6 tag reference? |
 | 11 Today entry | 5 parent kind I |
 | 12 calendar | 4 identifier S |
@@ -164,7 +166,7 @@ write nothing.
 Times are local minutes, due is days, both since 1970. Null maps to absent, folder 0 or next 0.
 Parent gives folder of list, list of to-do or to-do of child. Top level has null parent.
 Local IDs, next_id, version and the preferences present in 0.3.0 stay local. File contents stay local.
-Folder open, reminded, made, starter and given stay local. Never originate folder 5, to-do 11 or project 22.
+Folder open, reminded, made, starter, given and logged stay local. Never originate folder 5, to-do 11, project 22 or book 6.
 If received, preserve and pass through these registers like unknown ones. Never display them.
 A client without repeats passes to-do 14, 37, 40 and 41 through in the same way, as the JavaScript one does.
 Reopening a repeating to-do deletes an untouched next occurrence: write alive = false and
@@ -266,13 +268,29 @@ Array and sidebar order use sibling pos then ID. Positions are nonempty and neve
   by (kind, ID), no empty entities. Digest = SHA-256 of state.
 - Chunk = snapshot ID, U index (zero based), U count (1..4096), U covers_seq, B slice.
   An empty slice is valid. Concatenate slices in index order to get state. Check every header against the same manifest.
-- Keep the greatest stamp per field. On exact ties choose the greater encoded value
+- Keep the greatest stamp per field, except for [seen_day](#the-logbook-and-the-last-look-at-today). On exact ties choose the greater encoded value
   bytewise. Null is below everything. Otherwise compare wire byte then canonical payload
   (including the length for B). Only alive=1 shows. Edits leave alive alone, undo writes 1.
   Show orphans in Inbox, hide children of absent or dead to-dos. Keep original references.
   Every snapshot includes every entity and register, including deleted entities and their
   children. Merge by the same rule. Absence never deletes a local register.
   After merging a snapshot and its tail to head, repair as described below.
+
+### The Logbook and the last look at Today
+
+**Don't let a client that writes near a real book before it does all of this.** The one in `sync/js` merges by these rules, but
+it has no to-do logic yet, so whoever builds a writer on it has to add them. What a wrong writer sends reaches every device.
+
+- **Pending (36) alone says whether a finish waits** in its list (true) or is in the Logbook (false, null or absent). If the
+  user's setting logs by the day or by hand, write 36 = true with each new finish. With at once, write false. Log Completed
+  writes false to everything that waits, and nothing else. Taking it back writes true again.
+- A finish without 36 is in the Logbook for everybody, whenever it was. No receiver adds the mark or guesses from a time.
+  So a writer that leaves it out sends its finishes straight to the Logbook. Nothing gets lost, but nothing waits either.
+- Book 6 is reserved. It was the minute of the last logged finish, which can't mean the same on every device. Nobody writes
+  it. Receivers keep it, pass it on and never go by it.
+- **Of two values of seen_day (book 5) the later day wins**, whatever their stamps and whoever wrote them. Null is before any
+  day. Only equal values go by the stamp. Merge like that everywhere: in changes, in snapshots and in their repair. See "the
+  last look at Today never goes back" in merge.json. Never write an earlier day than the one you know, as no one would take it.
 
 ## Envelope
 

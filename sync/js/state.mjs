@@ -206,13 +206,19 @@ export function wins(f, prev) {
     compare(f.node, prev.node) || valueOrder(f, prev)) > 0
 }
 
+// The last look at Today (book 5) never goes back: of two days the later wins, whichever stamp is later.
+function goesAhead(kind, f, prev) {
+  if (kind !== 9 || f.number !== 5 || !prev || f.value === prev.value) return wins(f, prev)
+  return prev.wire === 3 || f.wire !== 3 && BigInt(f.value) > BigInt(prev.value)
+}
+
 export function merge(state, entity) {
   const key = keyOf(entity)
   if (!state.has(key)) state.set(key, { kind: entity.kind, id: entity.id, fields: new Map() })
   const fields = state.get(key).fields
   for (const f of entity.fields) {
     const prev = fields.get(f.number)
-    if (wins(f, prev)) fields.set(f.number, f)
+    if (goesAhead(entity.kind, f, prev)) fields.set(f.number, f)
   }
 }
 

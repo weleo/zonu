@@ -202,7 +202,7 @@ Everything is an *entity*: a kind, a 16-byte id and numbered fields. Three field
 | 6 file | 4 name, 5 path | to-do |
 | 7 tag | name and shortcut | tag or none |
 | 8 heading | title and archive time | list |
-| 9 book | Today and Logbook dates, Reminders list and the preferences added after 0.3.0 | none |
+| 9 book | Last look at Today, Reminders list and the preferences added after 0.3.0 | none |
 | 10 tag assignment | kind of owner, tag | folder, list or to-do |
 | 11 place in Today | kind of owner | list or to-do |
 | 12 calendar | identifier | none |
@@ -221,8 +221,8 @@ The meaning is that of [data-format.md](data-format.md). Times stay local minute
 rings at 17:00 wherever the device is. The Inbox has the same fixed id everywhere (fifteen zero bytes and a one), always exists
 and is named by each device in its own language. The book uses that ID in its own kind. Memberships have derived IDs, as do loose lists (from their folder), [repeat occurrences](#repeating-to-dos) and [copies of templates](#copies-of-templates). Other IDs are random.
 
-Three numbers are reserved, because what they stand for belongs to one device: folder 5 (open in the sidebar), to-do 11 and
-project 22 (`reminded`). No device writes them. One that receives them keeps them and passes them on, like a field it doesn't know, and
+Four numbers are reserved, because what they stand for belongs to one device: folder 5 (open in the sidebar), to-do 11 and
+project 22 (`reminded`), and book 6 (`logged`, see [the Logbook](#the-logbook)). No device writes them. One that receives them keeps them and passes them on, like a field it doesn't know, and
 never shows them. To-do 14 was reserved for `made` and is now *withdrawn by*, which only a next one that went or came back has.
 To-do 37 is *stopped*, for one whose series goes on in the next one, and 40 *previous* names the one before. The [section on repeats](#repeating-to-dos) says what for.
 
@@ -988,6 +988,7 @@ The person has to make that change again. The question after a third file theref
 | `starter` | The mark of an example. It only matters before the first upload |
 | `first` of a tag | The mark of a tag from a fresh Zonu. Its id comes from it |
 | `deletion` in the Trash | For undo on this device |
+| `logged` | The last finish that went to the Logbook. Each finish [says for itself](#the-logbook) whether it is there |
 | `given` | Whether the app chose the date of a repeat. Sync only needs it to write that date |
 | `version`, `next_id`, all local numbers | Bookkeeping |
 | The Inbox's name | Follows the device's language |
@@ -1028,7 +1029,7 @@ twice or be undone.
 | Synced, and no content | When a device joins |
 | --- | --- |
 | `reminders` and the preferences `log`, `group_today`, `badge`, `theme`, `text_size`, `week_start`, `next_steps`, `someday_shut`, `quick_today` | What the others have counts. What they have never said anything about comes from this device, except `group_today`: a fresh Zonu has an answer there that nobody chose, so then Today stays by project |
-| `seen_day`, `logged` | The later one counts, here and at any other time |
+| `seen_day` | The later one counts, here and at any other time, whichever was written last |
 | `calendars` and the fields of a newer Zonu in the book, preferences, Trash and templates | What either has is there, unless the others have taken it away. If both have a field with different values, the others' counts |
 | `fresh` of a to-do, its dot in Today | What either has is there, unless the others have taken it away |
 | `pending` of a to-do or list | In the Logbook on either means [in the Logbook everywhere](#the-logbook) |
@@ -1038,20 +1039,24 @@ compared with what the others have. Everything after that is an edit, also if so
 to-do is opened and finished again in the same minute. Until the window has what the others have, it still shows its own, and that
 alone is no edit.
 
-**The limit:** if Zonu quits before the first answer, joining begins anew with the next start. A setting chosen before that counts
-as one that this device had. To-dos aren't affected.
+That book is in the sync file (`zonu-sync.bin`) before the first request goes out. So if Zonu quits before the first answer, or
+between two pages of it, the next start goes on with the same joining, and what somebody chose or ticked off meanwhile is still
+an edit. Only if something else changed `zonu.json` while Zonu didn't run does joining begin anew with the book as it is then. A to-do
+that was changed that way is there twice, like any that differs in two copies, and nothing is lost.
 
 #### The Logbook
 
-`logged` is one minute for the whole book. It can't tell two finishes in the same minute apart, and a device on which everything
-goes to the Logbook at once has none. So each finish says for itself whether it still waits: with `pending` it does, and without it
-is in the Logbook. The minute only follows from that:
+Each finish says for itself whether it still waits in its list: with `pending` it does, and without it is in the Logbook. Nothing
+else counts, so it means the same on every device, whatever arrives first and whoever was offline:
 
-- What waits without a mark, like something imported, is sent with one. The window gets that mark only together with something new.
-- Each device moves the minute up to the latest finish without a mark, unless everything goes to the Logbook at once. All come to
-  the same, whatever arrives first.
-- It never goes back. Who takes back *Log Completed* gives what waits its marks again, and only that window has the earlier minute,
-  until something else is new.
+- *Log Completed* takes the mark from everything that waits. Taking that back gives it again.
+- What is imported or restored with its finish but without a mark is in the Logbook everywhere at once.
+- `logged`, the minute of the last finish that was logged, stays on the device and is only kept for 0.4.0. One minute for the
+  whole book can't tell two finishes in the same minute apart, and a device that takes *Log Completed* back while another one
+  logs needs two of them.
+
+`seen_day` is one day for the whole book and has to be. It never goes back, or every device would show a dot at what was seen
+long ago. So the later day wins on merging, also against a program that writes an earlier one with a later stamp.
 
 ### A device that lost its sync file
 

@@ -47,7 +47,6 @@ test "saving or quitting before the first reply cannot turn edits into duplicate
             a.done(mut s)?
             let z = device("z", zonu.Book.new())?
             z.done(mut s)?
-            let titles = [t.title.clone() for t in z.book.todos]
             let gone = z.book.trash.todos.len()
             let done = [1u64 for t in z.book.todos if t.is_done()].len()
             let wait = z.book.has_waiting()
@@ -241,4 +240,68 @@ test "unticking a repeat ticked while joining never leaves two repeating rows" {
         }
     } } }
     assert ok
+}
+
+test "the book that joining began with is on the disk before the server hears anything" {
+    provide { std.sys.MemFs, Pretend(761) } {
+        let b = zonu.Book.new()
+        let _ = b.add(todo("Paint"))
+        let d = device("d", b)?
+        assert d.engine.replica.since.is_none()
+        provide { Folder(d.dir, 0) } {
+            assert d.engine.look(mut d.book, .Ask, d.now, d.minute()) is .On
+            assert Engine.open(SECRET)?.replica.since.is_none()
+            assert d.engine.ask(d.book) is .Some(_)
+            // As after a crash while the request is on its way.
+            let again = Engine.open(SECRET)?
+            assert again.is_known() && !again.replica.joined
+            assert again.replica.since is .Some(s) && s.book == d.book
+        }
+    }
+}
+
+test "if something else changes the book while it joins, joining begins anew and nothing is lost" {
+    for paged in [false, true] { for edit in 0..3u64 {
+        provide { std.sys.MemFs, Pretend(762) } {
+            let s = Server { page: if paged { 1 } else { 1000 } }
+            let b = zonu.Book.new()
+            let id = b.add_list("House")
+            let t = b.add(zonu.Todo { list: id, remind: .Some(NOON + 60), ..todo("Paint") })
+            let a = device("a", b.clone())?
+            a.done(mut s)?
+            a.book.prefs.theme = .Dark
+            a.done(mut s)?
+            let d = mac("d", b)?
+            d.arrive(mut s)?
+            if paged { d.answered(); d.work() }
+            assert !d.worker.engine.replica.joined
+            d.save()
+            // Zonu 0.4.0, or a copy of the file put back by hand.
+            let other = d.book.clone()
+            match edit {
+                0 => ()
+                1 => { let _ = other.add(todo("Extra")) }
+                _ => other.toggle_done(t, MONDAY, NOON)
+            }
+            other.prefs.sound = !other.prefs.sound
+            zonu.store.save(d.dir, other, false)?
+            d = mac_from("d", NOW + 45_000)?
+            assert !(d.told.step is .Changed { .. })
+            let ds: Vec<Mac> = [move d]
+            settle_all(mut ds, mut s)?
+            a.done(mut s)?
+            let z = device("z", zonu.Book.new())?
+            z.done(mut s)?
+            assert ds[0].is_calm()
+            for all in [a.book.clone(), ds[0].book.clone(), z.book.clone()] {
+                let open = [1u64 for x in all.todos if x.title == "Paint" && !x.is_done()].len()
+                let done = [1u64 for x in all.todos if x.title == "Paint" && x.is_done()].len()
+                let extra = [1u64 for x in all.todos if x.title == "Extra"].len()
+                assert extra == (if edit == 1 { 1 } else { 0 })
+                assert all.prefs.theme is .Dark
+                // One that was changed is another one than the others have, as in any changed copy that joins.
+                assert (open, done) == (if edit == 2 { (1, 1) } else { (1, 0) })
+            }
+        }
+    } }
 }
