@@ -1,0 +1,124 @@
+/// Headings in links: where to-dos go, what a new project gets, and what is refused.
+namespace zonu.link
+
+/// The to-dos of a project in the order its page shows them, each heading in front of its own.
+fn laid_out(b: zonu.Book, list: u64) -> str {
+    let out = [t.title.clone() for t in b.todos if t.list == list && t.heading.is_none()]
+    for h in b.headings {
+        if h.list != list { continue }
+        out.push(if h.archived.is_some() { "[${h.title}]" } else { "${h.title}:" })
+        for t in b.todos { if t.heading == .Some(h.id) { assert t.list == list; out.push(t.title.clone()) } }
+    }
+    std.text.join(out, " ")
+}
+
+fn json(b: zonu.Book, text: str) -> Option<zonu.Book> {
+    let data = ""
+    std.url.encode_component(mut data, text)
+    execute(b, "json?data=$data&auth-token=$SECRET")?.book
+}
+
+test "URL puts to-dos under a heading of their project, and passes over one that isn't there" {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let (trip, flat) = (b.add_list("Trip"), b.add_list("Flat"))
+    let ids: Vec<u64> = []
+    for (list, title) in [(trip, "Sights"), (trip, "Old"), (flat, "Sights"), (flat, "Twin"), (flat, "twin")] {
+        let id = b.fresh_id()
+        b.headings.push(zonu.Heading { id, list, title: title.clone() })
+        ids.push(id)
+    }
+    b.headings[1].archived = .Some(5)
+    for tail in [
+        "title=A&list-id=$trip&heading=sights", "title=B&list-id=$trip&heading-id=${ids[0]}&heading=Old", "title=C&list-id=$trip&heading=Nobody"
+        "title=D&list-id=$trip&heading-id=${ids[2]}", "title=E&list-id=$trip&heading=Old", "title=F&heading=Sights", "title=G&list-id=$trip&heading-id="
+    ] { assert todo_link(mut b, "add?$tail") }
+    assert laid_out(b, trip) == "C D E G Sights: A B [Old]" && b.todos[5].list == zonu.INBOX && b.todos[5].heading.is_none()
+    let (a, c) = (b.todos[0].id, b.todos[2].id)
+    assert todo_link(mut b, "update?id=$c&heading=Sights") && todo_link(mut b, "update?id=$a&heading=Nobody")
+    assert laid_out(b, trip) == "D E G Sights: A B C [Old]"
+    // The heading is one of the project it goes to. Without one it stands above them all.
+    assert todo_link(mut b, "update?id=$a&list-id=$flat&heading=Sights") && todo_link(mut b, "update?id=$c&list-id=$flat")
+    assert laid_out(b, flat) == "C Sights: A Twin: twin:" && laid_out(b, trip) == "D E G Sights: B [Old]"
+    let before = std.json.encode(b)
+    for tail in ["update?id=$a&heading=Twin", "update?id=$a&heading-id=x", "update?id=$a&heading=%20", "update-project?id=$trip&heading=Sights", "add-project?title=x&heading=Sights"] {
+        assert execute(b, "$tail&auth-token=$SECRET").is_none()
+    }
+    assert std.json.encode(b) == before && zonu.store.parse(before) == .Some(b.clone())
+    let .Some(q) = execute(b, "add?title=x&list-id=$trip&heading=Sights&show-quick-entry=true&auth-token=$SECRET") else { assert false; return }
+    let .Quick { title, list, starred, deadline, more } = q.result.destination else { assert false; return }
+    let app = zonu.App { book: move b }
+    app.show_draft(title, list, starred, deadline, more)
+    assert app.bar.to == .Heading { id: ids[0] }
+}
+
+test "URL JSON fills a new project with headings, and archives only one with nothing open under it" {
+    let b = zonu.Book.new()
+    for top in [false, true] {
+        b.prefs.add_on_top = top
+        let .Some(next) = json(b, r#"[{"type":"project","attributes":{"title":"Rome","items":[
+            {"type":"to-do","attributes":{"title":"Guide","heading":"Sights","list":"Nobody","heading-id":7}},
+            {"type":"heading","attributes":{"title":"Sights"}}, {"type":"to-do","attributes":{"title":"Vatican"}}, {"type":"to-do","attributes":{"title":"Forum"}},
+            {"type":"heading","attributes":{"title":"Done","archived":true}}, {"type":"to-do","attributes":{"title":"Call","completed":true}},
+            {"type":"heading","attributes":{"title":"Open","archived":true}}, {"type":"to-do","attributes":{"title":"Book"}}
+        ]}}]"#) else { assert false; return }
+        b = move next
+        assert laid_out(b, b.lists[b.lists.len() - 1].id) == "Guide Sights: Vatican Forum [Done] Call Open: Book"
+        assert zonu.store.parse(std.json.encode(b)) == .Some(b.clone())
+    }
+    for item in [
+        r#"{"type":"heading","attributes":{"title":"x"}}"#, r#"{"type":"project","attributes":{"title":"x","items":[{"type":"heading","attributes":{}}]}}"#
+        r#"{"type":"project","attributes":{"title":"x","items":[{"type":"heading","attributes":{"title":"y","list":"Trip"}}]}}"#
+        r#"{"type":"project","attributes":{"title":"x","items":[{"type":"heading","attributes":{"title":"y","archived":"true"}}]}}"#
+        r#"{"type":"project","attributes":{"title":"x","items":[{"type":"heading","operation":"update","id":2,"attributes":{"title":"y"}}]}}"#
+        r#"{"type":"to-do","attributes":{"title":"x","archived":true}}"#
+    ] { assert json(b, "[$item]").is_none() }
+}
+
+test "a project copied as JSON comes back with its headings" {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let .Some(made) = json(b, r#"[{"type":"project","attributes":{"title":"Rome","items":[{"type":"to-do","attributes":{"title":"Guide"}},
+        {"type":"heading","attributes":{"title":"Empty"}},{"type":"heading","attributes":{"title":"Done","archived":true}},{"type":"to-do","attributes":{"title":"Call","canceled":true}}]}}]"#) else { assert false; return }
+    let id = made.lists[1].id
+    let (text, _) = zonu.copy_json.text(zonu.App { book: made.clone(), place: .List { id } })
+    let .Some(twice) = json(made, text) else { assert false; return }
+    assert laid_out(twice, twice.lists[2].id) == "Guide Empty: [Done] Call" && laid_out(twice, id) == laid_out(made, id)
+}
+
+test "a link cannot move a finished to-do under a heading in a finished project" {
+    let b = zonu.Book.new()
+    let id = b.add_list("Trip")
+    let .Some(h) = b.new_heading(id, "Sights") else { assert false; return }
+    let row = b.add(zonu.Todo { id: 0, list: id, title: "Book" })
+    let _ = b.finish_projects([id], .Done { at: MINUTE }, .Done { at: MINUTE }, 1)?
+    assert !b.takes(.Heading { id: h })
+    assert todo_link(mut b, "update?id=$row&heading-id=$h&starred=true")
+    assert b.todos[0].starred && b.todos[0].heading.is_none()
+}
+
+test "Copy as JSON keeps a finished project finished even with an unarchived heading" {
+    let b = zonu.Book.new()
+    let id = b.add_list("Trip")
+    let .Some(h) = b.new_heading(id, "Sights") else { assert false; return }
+    let row = b.add(zonu.Todo { id: 0, list: id, title: "Book", heading: .Some(h) })
+    assert todo_link(mut b, "update?id=$row&completed=true")
+    assert todo_link(mut b, "update-project?id=$id&canceled=true") && b.lists[1].done_at.is_none()
+    let _ = b.finish_projects([id], .Canceled { at: MINUTE }, .Done { at: MINUTE }, 0)?
+    let (text, _) = zonu.copy_json.text(zonu.App { book: b.clone(), place: .List { id } })
+    let .Some(next) = json(b, text) else { assert false; return }
+    assert next.lists[2].canceled.is_some()
+    assert laid_out(next, next.lists[2].id) == "Sights: Book"
+    assert zonu.store.parse(std.json.encode(next)) == .Some(next.clone())
+}
+
+test "a project copy counts its headings against the link limit too" {
+    let b = zonu.Book.new()
+    let id = b.add_list("Trip")
+    for _ in 0..249 { b.headings.push(zonu.Heading { id: b.fresh_id(), list: id, title: "Sights" }) }
+    let link = "update-project?id=$id&duplicate=true&auth-token=$SECRET"
+    let .Some(out) = execute(b, link) else { assert false; return }
+    assert out.result.count == 250
+    b.headings.push(zonu.Heading { id: b.fresh_id(), list: id, title: "More" })
+    assert execute(b, link).is_none()
+}
