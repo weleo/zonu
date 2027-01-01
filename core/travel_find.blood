@@ -1,0 +1,338 @@
+/// What Quick Search offers for the letters typed so far, best first: lists, projects, areas, headings, tags and
+/// open to-dos by their names. Everything else is found by `zonu.search`, behind the last row.
+namespace zonu.travel
+
+/// Where a row leads.
+@derive(Copy, Eq, Show)
+pub enum To {
+    Place { place: zonu.Place }
+    Settings
+    /// A heading inside its project.
+    Heading { id: u64, list: u64 }
+    /// A saved tag.
+    Tag { id: u64 }
+    /// A tag that is only a `#word` in titles. The row has its name.
+    Word
+    Todo { id: u64 }
+    /// A command of the search that is only half typed.
+    Command
+    /// All results, also from notes, checklists, comments, files, the Logbook and the Trash.
+    More
+}
+
+@derive(Eq)
+pub struct Row {
+    pub to: To
+    pub title: str
+    /// Where it is, in a few words, or "".
+    pub about: str = ""
+}
+
+/// More rows than anyone reads. Continue Search has the rest.
+const MOST: u64 = 50
+
+// ---- Comparing ----
+
+/// How well a name fits, from best to worst.
+@derive(Copy, Eq, Show)
+enum Fit {
+    /// The name itself.
+    Whole
+    /// The name begins like that.
+    Start
+    /// Each word typed begins a word of the name.
+    Word
+    /// Some are found only inside a word.
+    Inside
+    /// Some are only found by forgiving a slip.
+    Near
+}
+
+const FITS: u64 = 5
+
+fn Fit.ix(f: Fit) -> u64 { match f { .Whole => 0, .Start => 1, .Word => 2, .Inside => 3, .Near => 4 } }
+
+/// What was typed, folded.
+struct Needle { whole: str, words: Vec<str> }
+
+fn needle(text: str) -> Needle {
+    let whole = zonu.search.fold(text).trim()
+    let words = [w.clone() for w in whole.split(" ") if !w.is_empty()]
+    Needle { whole, words }
+}
+
+/// Letters, digits and everything beyond ASCII belong to a word.
+@inline
+fn in_word(x: u8) -> bool { x >= 128 || x >= 'a' && x <= 'z' || x >= '0' && x <= '9' }
+
+/// How a folded name fits, or `.None`. `slips` says whether one slip in each word is forgiven.
+fn fit(n: Needle, name: [u8], slips: bool) -> Option<Fit> {
+    if std.bytes.starts_with(name, n.whole) { return .Some(if name.len == n.whole.len() { .Whole } else { .Start }) }
+    let worst = Fit.Word
+    for w in n.words {
+        let one = fit_word(name, w)
+        if one is .None {
+            if !slips || !long(w) || !near(name, w) { return .None }
+            one = .Some(.Near)
+        }
+        if one is .Some(f) && f.ix() > worst.ix() { worst = f }
+    }
+    .Some(worst)
+}
+
+fn fit_word(name: [u8], word: str) -> Option<Fit> {
+    let found: Option<Fit> = .None
+    let from: u64 = 0
+    while from < name.len {
+        let at = std.bytes.find(name, from, name.len, word)
+        if at >= name.len { break }
+        // A sign such as "#" or "(" begins a word wherever it stands.
+        if at == 0 || !in_word(name[at - 1]) || !in_word(name[at]) { return .Some(.Word) }
+        found = .Some(.Inside)
+        from = at + 1
+    }
+    found
+}
+
+/// A slip is forgiven only in words of three letters and more.
+fn long(word: str) -> bool {
+    let n: u64 = 0
+    let b: [u8] = word
+    for x in b { if x & 0xc0 != 0x80 { n += 1 } }
+    n >= 3
+}
+
+/// Whether a word of `name` begins like `word` but for one slip: a letter too many, too few or another one, or two
+/// next to each other that changed places.
+fn near(name: [u8], word: str) -> bool {
+    let w: [u8] = word
+    for at in 0..name.len {
+        if in_word(name[at]) && (at == 0 || !in_word(name[at - 1])) && slip(name[at..name.len], w) { return true }
+    }
+    false
+}
+
+@inline
+fn begins(name: [u8], from: u64, word: [u8], at: u64) -> bool {
+    from <= name.len && std.bytes.starts_with(name[from..name.len], word[at..word.len])
+}
+
+/// Where the letter at `at` ends.
+@inline
+fn letter_end(b: [u8], at: u64) -> u64 {
+    let end = at + 1
+    while end < b.len && b[end] & 0xc0 == 0x80 { end += 1 }
+    end
+}
+
+fn slip(name: [u8], word: [u8]) -> bool {
+    let i: u64 = 0
+    while i < word.len && i < name.len && name[i] == word[i] { i += 1 }
+    if i == word.len { return true }
+    // Letters of two bytes may share the first.
+    while i > 0 && word[i] & 0xc0 == 0x80 { i -= 1 }
+    let typed = letter_end(word, i)
+    if begins(name, i, word, typed) { return true }
+    if i >= name.len { return false }
+    let there = letter_end(name, i)
+    if begins(name, there, word, typed) || begins(name, there, word, i) { return true }
+    if typed >= word.len || there >= name.len { return false }
+    let (typed2, there2) = (letter_end(word, typed), letter_end(name, there))
+    name[i..there] == word[typed..typed2] && name[there..there2] == word[i..typed] && begins(name, there2, word, typed2)
+}
+
+// ---- Collecting ----
+
+/// The order in which kinds stand among names that fit equally well.
+const BUILT_IN: u64 = 0
+const BY_NAME: u64 = 1
+const OWN: u64 = 2
+
+struct Found { order: u64, row: Row }
+
+/// Names that fit, on their way to being sorted. `room` is used again for each.
+struct Pile {
+    needle: Needle
+    room: std.bytes.Bytes
+    all: Vec<Found> = []
+}
+
+/// Beginnings of names and of words go together. A better kind comes first there, so "Proj" leads to All Projects.
+fn group(f: Fit) -> u64 { match f { .Whole => 0, .Start | .Word => 1, .Inside => 2, .Near => 3 } }
+
+fn Pile.fit(mut p: Pile, name: str) -> Option<Fit> {
+    p.room.clear()
+    zonu.search.fold_into(mut p.room, name)
+    fit(p.needle, p.room.view_of(), true)
+}
+
+fn Pile.push(mut p: Pile, group: u64, f: Fit, kind: u64, move row: Row) {
+    // Equals stay in the order in which they came.
+    p.all.push(Found { order: ((group * 10 + kind) * 10 + f.ix()) * 1_000_000 + p.all.len(), row: move row })
+}
+
+/// A list or project of one's own, an area, a heading or a tag.
+fn Pile.own(mut p: Pile, name: str, to: To, move about: str) {
+    if p.fit(name) is .Some(f) { p.push(group(f), f, OWN, Row { to, title: name.clone(), about: move about }) }
+}
+
+/// A place of Zonu's by its names in every language, `names` for the one that is spoken first. The beginning of a name
+/// in another language takes three letters, and gives way to what begins like that in one's own.
+fn Pile.known(mut p: Pile, kind: u64, to: To, names: [str]) {
+    let best: Option<(u64, Fit)> = .None
+    for i in 0..names.len {
+        let .Some(f) = p.fit(names[i]) else { continue }
+        if i > 0 && !(f is .Whole) && !long(p.needle.whole) { continue }
+        let g = if i > 0 && group(f) == 1 { 2 } else { group(f) }
+        if best is .None || best is .Some(b) && g < b.0 { best = .Some((g, f)) }
+    }
+    // Their own order counts, not how a name begins: "Projekte" means Alle Projekte before Projekte im Logbuch.
+    if best is .Some((g, f)) { p.push(g, if f is .Start { .Word } else { f }, kind, Row { to, title: names[0].clone() }) }
+}
+
+/// The places with a name of their own. The second group is reached only by name.
+pub const LISTS: Vec<zonu.Place> = [.List { id: zonu.INBOX }, .Starred, .Today, .Upcoming, .Anytime, .Someday, .Logbook, .Trash]
+pub const NAMED: Vec<zonu.Place> = [.Tomorrow, .Deadlines, .Repeating, .AllProjects, .LoggedProjects]
+
+fn called(l: zonu.Lang, place: zonu.Place) -> str { if place is .List { .. } { l.inbox() } else { l.place(place) } }
+
+/// Starred is only there while something is, and not when it was turned off.
+fn has_starred(b: zonu.Book) -> bool {
+    !(b.prefs.smart.shown(.Starred) is .Never) && b.todos.any({ t => t.starred && !t.is_done() })
+}
+
+fn Pile.places(mut p: Pile, b: zonu.Book, l: zonu.Lang) {
+    let other: zonu.Lang = if l is .En { .De } else { .En }
+    for place in LISTS {
+        if place is .Starred && !has_starred(b) { continue }
+        p.known(BUILT_IN, .Place { place }, [called(l, place), called(other, place)])
+    }
+    for place in NAMED { p.known(BY_NAME, .Place { place }, [l.place(place), other.place(place)]) }
+}
+
+/// Lists, projects and areas that are not over, headings, and saved tags.
+fn Pile.owned(mut p: Pile, b: zonu.Book, words: [Word]) {
+    // "#home" can only be a tag.
+    let tag = p.needle.whole.starts_with("#")
+    if !tag {
+        for f in b.folders { p.own(f.name, .Place { place: .Area { id: f.id } }, "") }
+        for l in b.lists {
+            if l.id != zonu.INBOX && l.loose.is_none() && l.done_at.is_none() { p.own(l.name, .Place { place: .List { id: l.id } }, area(b, l)) }
+        }
+        for h in b.headings {
+            if h.archived.is_none() && b.list_ix(h.list) is .Some(i) && b.lists[i].done_at.is_none() {
+                p.own(h.title, .Heading { id: h.id, list: h.list }, b.list_name(h.list))
+            }
+        }
+    }
+    let was = if tag { std.mem.replace(mut p.needle, needle(p.needle.whole[1..])) } else { needle("") }
+    if !p.needle.words.is_empty() {
+        for i in 0..b.tags.len() { p.own(b.tags[i].name, .Tag { id: b.tags[i].id }, "") }
+        for word in words {
+            if fit(p.needle, word.folded, true) is .Some(f) { p.push(group(f), f, OWN, Row { to: .Word, title: word.name.clone() }) }
+        }
+    }
+    if tag { p.needle = move was }
+}
+
+struct Word { name: str, folded: str }
+
+/// The `#words` in titles that are no saved tag, each as it is written first.
+fn loose_words(b: zonu.Book) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let had = Set.new<str>()
+    for t in b.tags { had.insert(zonu.search.fold(t.name)) }
+    for t in b.todos {
+        if !t.title.contains("#") { continue }
+        for at in zonu.tags.find(t.title) {
+            let name = t.title[at.0 + 1..at.1]
+            let folded = zonu.search.fold(name)
+            if had.insert(folded.clone()) { out.push(Word { name: name.clone(), folded: move folded }) }
+        }
+    }
+    out
+}
+
+fn area(b: zonu.Book, l: zonu.List) -> str { if b.folder_ix(l.folder) is .Some(i) { b.folders[i].name.clone() } else { "" } }
+
+/// The tags that tag `i` is under, from the outermost on: "Places › Home".
+fn ancestry(b: zonu.Book, i: u64) -> str {
+    let out = ""
+    let up = b.tags[i].parent
+    // A damaged file could lead round in a circle.
+    for _ in 0..b.tags.len() {
+        let .Some(id) = up else { break }
+        let .Some(k) = b.tags.find_index({ t => t.id == id }) else { break }
+        out = if out.is_empty() { b.tags[k].name.clone() } else { "${b.tags[k].name} › $out" }
+        up = b.tags[k].parent
+    }
+    out
+}
+
+/// Open to-dos by title. They go straight into one heap for each fit: with 10,000 of them there is no time to sort.
+fn todos(b: zonu.Book, n: Needle, mut room: std.bytes.Bytes) -> Vec<Vec<u64>> {
+    let heaps = Vec.filled<Vec<u64>>(FITS, [])
+    let good: u64 = 0
+    for i in 0..b.todos.len() {
+        if b.todos[i].is_done() { continue }
+        room.clear()
+        zonu.search.fold_into(mut room, b.todos[i].title)
+        // Slips come last. With enough before them nobody gets to see them.
+        let .Some(f) = fit(n, room.view_of(), good < MOST && heaps[FITS - 1].len() < MOST) else { continue }
+        if heaps[f.ix()].len() < MOST { heaps[f.ix()].push(i) }
+        if !(f is .Near) { good += 1 }
+    }
+    heaps
+}
+
+/// Rank destinations before interleaving the title hits. Links use this same order without the to-do scan.
+fn destinations(b: zonu.Book, move n: Needle, l: zonu.Lang, words: [Word] = []) -> Pile {
+    let p = Pile { needle: move n, room: std.bytes.Bytes.with_capacity(1024) }
+    if !p.needle.whole.starts_with("#") {
+        p.places(b, l)
+        p.known(BUILT_IN, .Settings, l.settings_names())
+    }
+    p.owned(b, words)
+    p.all.sort_by({ (x: Found, y: Found) -> Ordering => x.order.cmp(y.order) })
+    p
+}
+
+/// What is offered for `text`, with Continue Search last. Nothing for an empty text: see `Travel.recent`.
+pub fn find(a: zonu.App, text: str) -> Vec<Row> {
+    let l = a.lang
+    let hints = zonu.search.suggest(l, text)
+    let n = needle(text)
+    if n.words.is_empty() { return [] }
+    let out: Vec<Row> = []
+    let q = zonu.search.read(text)
+    if !hints.is_empty() {
+        out = [Row { to: .Command, title: h.command.clone(), about: h.about.clone() } for h in hints]
+    } else if !q.commands.is_empty() {
+        // Return on a command alone opens the filtered page. With more words, offer individual hits too.
+        if !q.words.is_empty() {
+            for h in zonu.search.find(a, text, MOST) { if a.book.todo_ix(h.id) is .Some(i) { out.push(todo_row(a.book, i)) } }
+        }
+    } else {
+        let p = match a.travel.words {
+            .Some(words) => destinations(a.book, move n, l, words)
+            .None => destinations(a.book, move n, l, loose_words(a.book))
+        }
+        let heaps = todos(a.book, p.needle, mut p.room)
+        let at: u64 = 0
+        for g in 0..4u64 {
+            while out.len() < MOST && at < p.all.len() && p.all[at].order / 100_000_000 == g { out.push(p.all[at].row.clone()); at += 1 }
+            for f in [Fit.Whole, .Start, .Word, .Inside, .Near] {
+                if group(f) != g { continue }
+                for i in heaps[f.ix()] { if out.len() < MOST { out.push(todo_row(a.book, i)) } }
+            }
+        }
+        // Only walk the parents of tags that made the cut.
+        for r in mut out {
+            if r.to is .Tag { id } && a.book.tags.find_index({ t => t.id == id }) is .Some(i) { r.about = ancestry(a.book, i) }
+        }
+    }
+    out.push(Row { to: .More, title: l.continue_search(), about: l.about_continue() })
+    out
+}
+
+fn todo_row(b: zonu.Book, i: u64) -> Row { Row { to: .Todo { id: b.todos[i].id }, title: b.todos[i].title.clone(), about: b.list_name(b.todos[i].list) } }

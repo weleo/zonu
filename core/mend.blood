@@ -43,15 +43,173 @@ fn Book.mend_ids(mut b: zonu.Book) {
             let unique = (lists.contains(old) || folders.contains(old)) && !successors.contains(old)
             successors.insert(old, if unique { t.id } else { 0 })
         }
-        // A broken link must not pick up a newly assigned id.
-        if t.next >= first_fresh { t.next = 0 }
-        // Repeating to-dos can share children, but not within one occurrence.
-        let children = Set.new<u64>()
-        for s in mut t.steps { s.id = claim(s.id, mut children, mut b.next_id) }
-        for c in mut t.comments { c.id = claim(c.id, mut children, mut b.next_id) }
-        for f in mut t.files { f.id = claim(f.id, mut children, mut b.next_id) }
+        t.mend_inside(first_fresh, mut b.next_id)
     }
     if !successors.is_empty() {
         for t in mut b.todos { t.next = successors.lookup(t.next) ?? t.next }
+    }
+    b.mend_marks(lists, folders, first_fresh, mut used)
+}
+
+priv fn Todo.mend_inside(mut t: zonu.Todo, first_fresh: u64, mut next: u64) {
+    // A broken link must not pick up a newly assigned id.
+    if t.next >= first_fresh { t.next = 0 }
+    // Repeating to-dos can share children, but not within one occurrence.
+    let children = Set.new<u64>()
+    for s in mut t.steps {
+        s.id = claim(s.id, mut children, mut next)
+        if !s.done { s.canceled = .None }
+    }
+    for c in mut t.comments { c.id = claim(c.id, mut children, mut next) }
+    for f in mut t.files { f.id = claim(f.id, mut children, mut next) }
+    if t.done_at is .None { t.set_state(.Open) }
+    if t.repeat is .None { t.rule = .None }
+}
+
+priv fn List.mend_inside(mut l: zonu.List) {
+    if l.done_at is .None { l.set_state(.Open) }
+    if l.repeat is .None { l.rule = .None }
+}
+
+/// Returns the numbers that its headings had, with those they have now.
+priv fn Whole.mend_whole(mut w: zonu.Whole, tags: Map<u64, u64>, folders: Map<u64, u64>, first_fresh: u64, mut used: Set<u64>, mut next: u64) -> Map<u64, u64> {
+    let id = claim(w.list.id, mut used, mut next)
+    w.list.id = id
+    if w.list.folder != 0 { w.list.folder = folders.lookup(w.list.folder) ?? 0 }
+    w.list.mend_inside()
+    mend_tags(mut w.list.tags, tags)
+    let inside = Map.new<u64, u64>()
+    for h in mut w.headings {
+        let old = h.id
+        h.id = claim(old, mut used, mut next)
+        h.list = id
+        if !inside.contains(old) { inside.insert(old, h.id) }
+    }
+    for t in mut w.todos {
+        t.id = claim(t.id, mut used, mut next)
+        t.list = id
+        t.mend_inside(first_fresh, mut next)
+        mend_tags(mut t.tags, tags)
+        if t.heading is .Some(h) { t.heading = inside.lookup(h) }
+    }
+    inside
+}
+
+/// Tags, headings, templates, the Trash and the order of Today: everything that 0.3.0 didn't have yet. Its to-dos and
+/// lists have their numbers already and keep them.
+priv fn Book.mend_marks(mut b: zonu.Book, lists: Map<u64, u64>, folders: Map<u64, u64>, first_fresh: u64, mut used: Set<u64>) {
+    let tags = Map.new<u64, u64>()
+    for t in mut b.tags {
+        let old = t.id
+        t.id = claim(old, mut used, mut b.next_id)
+        if !tags.contains(old) { tags.insert(old, t.id) }
+    }
+    for t in mut b.tags { if t.parent is .Some(p) { t.parent = tags.lookup(p) } }
+    b.untangle_tags()
+    for f in mut b.folders { mend_tags(mut f.tags, tags) }
+    for l in mut b.lists {
+        mend_tags(mut l.tags, tags)
+        l.mend_inside()
+    }
+    // A heading whose list is gone goes where the to-dos of that list go, so that its title isn't lost.
+    let homes = Map.new<u64, u64>()
+    let headings = Map.new<u64, u64>()
+    for h in mut b.headings {
+        let old = h.id
+        h.id = claim(old, mut used, mut b.next_id)
+        h.list = lists.lookup(h.list) ?? INBOX
+        homes.insert(h.id, h.list)
+        if !headings.contains(old) { headings.insert(old, h.id) }
+    }
+    for t in mut b.todos {
+        mend_tags(mut t.tags, tags)
+        t.mend_heading(headings, homes)
+    }
+    // A damaged file can give a project template and a to-do template the same number.
+    // A copy still identifies the kind of template it belongs to.
+    let projects = Map.new<u64, u64>()
+    let templates = Map.new<u64, u64>()
+    let gone = Map.new<u64, u64>()
+    for x in mut b.templates.lists {
+        let old = x.it.list.id
+        let _ = x.it.mend_whole(tags, folders, first_fresh, mut used, mut b.next_id)
+        if !projects.contains(old) { projects.insert(old, x.it.list.id) }
+    }
+    for x in mut b.trash.lists {
+        let old = x.it.list.id
+        // A single to-do in the Trash, or a template, can stand under a heading that went with its list.
+        for (from, to) in x.it.mend_whole(tags, folders, first_fresh, mut used, mut b.next_id).entries() {
+            homes.insert(to, x.it.list.id)
+            if !headings.contains(from) { headings.insert(from, to) }
+        }
+        if !gone.contains(old) { gone.insert(old, x.it.list.id) }
+    }
+    for x in mut b.templates.todos {
+        let old = x.todo.id
+        x.todo.id = claim(old, mut used, mut b.next_id)
+        if !templates.contains(old) { templates.insert(old, x.todo.id) }
+        // Its list can be in the Trash and come back. If it is gone for good, the copies go to the Inbox.
+        x.todo.list = lists.lookup(x.todo.list) ?? (gone.lookup(x.todo.list) ?? INBOX)
+        x.todo.mend_inside(first_fresh, mut b.next_id)
+        mend_tags(mut x.todo.tags, tags)
+        x.todo.mend_heading(headings, homes)
+    }
+    for t in mut b.todos { if t.template is .Some(id) { t.template = templates.lookup(id) } }
+    for l in mut b.lists { if l.template is .Some(id) { l.template = projects.lookup(id) } }
+    for x in mut b.trash.lists {
+        if x.it.list.template is .Some(id) { x.it.list.template = projects.lookup(id) }
+        for t in mut x.it.todos { if t.template is .Some(id) { t.template = templates.lookup(id) } }
+    }
+    for x in mut b.templates.lists {
+        if x.it.list.template is .Some(id) { x.it.list.template = projects.lookup(id) }
+        for t in mut x.it.todos { if t.template is .Some(id) { t.template = templates.lookup(id) } }
+    }
+    for x in mut b.templates.todos { if x.todo.template is .Some(id) { x.todo.template = templates.lookup(id) } }
+    for x in mut b.trash.todos {
+        x.todo.id = claim(x.todo.id, mut used, mut b.next_id)
+        x.todo.list = lists.lookup(x.todo.list) ?? (gone.lookup(x.todo.list) ?? 0)
+        x.todo.mend_inside(first_fresh, mut b.next_id)
+        mend_tags(mut x.todo.tags, tags)
+        x.todo.mend_heading(headings, homes)
+        if x.todo.template is .Some(id) { x.todo.template = templates.lookup(id) }
+    }
+    if b.today.is_empty() { return }
+    let here = zonu.set_of([t.id for t in b.todos])
+    for l in b.lists { here.insert(l.id) }
+    b.today.retain { id => here.remove(id) }
+}
+
+/// A heading counts only in its own list.
+priv fn Todo.mend_heading(mut t: zonu.Todo, headings: Map<u64, u64>, homes: Map<u64, u64>) {
+    let .Some(old) = t.heading else { return }
+    let h = headings.lookup(old) ?? 0
+    t.heading = if homes.lookup(h) == .Some(t.list) { .Some(h) } else { .None }
+}
+
+/// Leaves out tags that are gone and those given twice.
+priv fn mend_tags(mut given: Vec<u64>, tags: Map<u64, u64>) {
+    if given.is_empty() { return }
+    let seen = Set.new<u64>()
+    for id in mut given { id = tags.lookup(id) ?? 0 }
+    given.retain { id => id != 0 && seen.insert(id) }
+}
+
+/// Takes a tag out from under itself, however many others are in between.
+priv fn Book.untangle_tags(mut b: zonu.Book) {
+    if b.tags.is_empty() { return }
+    let index = Map.with_capacity<u64, u64>(b.tags.len())
+    for i in 0..b.tags.len() { index.insert(b.tags[i].id, i) }
+    // Each walk leaves its number behind. Meeting the same walk closes a cycle.
+    // Meeting any earlier walk means the rest of this chain is already safe.
+    let seen = Vec.filled<u64>(b.tags.len(), 0)
+    for start in 0..b.tags.len() {
+        let i = start
+        while seen[i] == 0 {
+            seen[i] = start + 1
+            let .Some(p) = b.tags[i].parent else { break }
+            let .Some(next) = index.lookup(p) else { break }
+            if seen[next] == start + 1 { b.tags[next].parent = .None; break }
+            i = next
+        }
     }
 }

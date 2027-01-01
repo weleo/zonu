@@ -24,7 +24,11 @@ Follow [How much to test](../AGENTS.md#how-much-to-test) locally. [GitHub's chec
 [Stable publishing](releasing.md) runs `./mac/bundle_test.sh` and all of `./releases/release_test.sh` on the Mac.
 Both use stand-ins for everything real. Nightlies and dry runs skip these two suites.
 Run `./mac/menu_test.sh` after changing `mac/menu.m`. It takes a second and tries it on a made-up menu bar.
+Run `./mac/front_test.sh` after changing `mac/front.m`. It takes two seconds, answers its own questions and asks no other app.
+Run `./mac/remind_test.sh` after changing `mac/remind.m`. It takes a second, uses a stand-in for the Notification Center and asks nothing.
+Run `./mac/script_test.sh` after changing `mac/script.m` or `mac/Zonu.sdef`. It takes a few seconds, checks the dictionary and tries malformed Apple events without sending any.
 Run `./tools/check_test.sh` after changing `tools/check.sh`. It takes a few seconds and uses a stand-in for Blood.
+Run `./tools/speed_test.sh` after changing `tools/speed.sh` or `mac/speed_*.m`. It takes a few seconds, opens no Zonu and times nothing.
 
 `./site/rehearse.sh` tries the rules of the website, `site/vercel.json` and `releases/old-address/vercel.json`, on this Mac: [seo.md](seo.md).
 
@@ -68,6 +72,15 @@ For a listening test, use the scratch app above on a Mac set up for VoiceOver. C
   Check Full Keyboard Access separately. The automatic tests use simulated display options and leave the Mac's
   settings alone.
 
+For Voice Control, turn it on in System Settings → Accessibility and start the scratch app. It works with the names and
+actions made for VoiceOver, so it should need nothing of its own. This has not been tried yet. Check by hand:
+
+- "Show names" puts a name on every button, checkbox, list and to-do. "Show numbers" helps with whatever has none.
+- "Click Today", "Click Add", "Click Star" and "Click Paint the hallway" do what a click does. What is written on a
+  control is what can be said, also in German.
+- "Click Search" and then dictating fills the field, and so it goes in the add bar, a title and a note.
+- In Settings → Appearance, "Click Dark" and "Click Text size" followed by "Press right arrow" work.
+
 ## Look at it
 
 These draw pictures without opening a window. The to-dos in them are made up. Each takes the folder to write to, which has to exist:
@@ -83,12 +96,12 @@ These draw pictures without opening a window. The to-dos in them are made up. Ea
 
 To see what a change does to the look, write the pictures before and after it into two folders and compare them: `diff -rq before after`.
 
-Before a release, use `blood run --release zonu.pace.main` to compare two states on one Mac. See [benchmarks.md](benchmarks.md) for published numbers.
+Before a release, use `blood run --release zonu.pace.main` to compare two states on one Mac, and `zonu.note_pace.main` for a note of 10,000 lines. See [benchmarks.md](benchmarks.md) for published numbers.
 
 ## By hand
 
 The headless tests don't reach what belongs to macOS: menus, the print dialog, dropping files, notifications, input methods, sound. When a change affects
-one of these, try it in the app. Notifications only work from `Zonu.app`, so build it with `./mac/bundle.sh` first and start it with
+one of these, try it in the app. Notifications only work from `Zonu.app`, and not in a temporary folder such as `/tmp`, so build it with `./mac/bundle.sh` first and start it with
 
     build/Zonu.app/Contents/MacOS/zonu
 

@@ -194,7 +194,7 @@ bundle='#!/bin/bash
 set -eu
 cd "$(dirname "$0")/.."
 name=Zonu image=Zonu id=nu.zo.app program=zonu; [ "$1" = stable ] || { name="Zonu Nightly" image=Zonu-Nightly id=$id.nightly program=zonu-nightly; }
-at=build/x/$name.app/Contents; mkdir -p "$at/MacOS" "$at/Resources"; cp LICENSE THIRD_PARTY_NOTICES.md "$at/Resources/"
+out=${ZONU_OUT:-build}; at=$out/x/$name.app/Contents; mkdir -p "$at/MacOS" "$at/Resources"; cp LICENSE THIRD_PARTY_NOTICES.md "$at/Resources/"
 echo "${ZONU_SIGN:-}" | grep . > "$at/signed" || true; cp mac/app "$at/MacOS/$program"; chmod +x "$at/MacOS/$program"; date +%s%N > "$at/stamp"; echo $RANDOM$RANDOM >> "$at/stamp"
 jq -n --arg id $id --arg name "$name" --arg v "$ZONU_VERSION" --arg b "$ZONU_BUILD" --arg c "$1" --arg m "$ZONU_COMMIT" --arg p $program \
   "{CFBundleIdentifier: \$id, CFBundleDisplayName: \$name, CFBundleShortVersionString: (\$v | split(\"-\")[0]), CFBundleVersion: \$b, ZonuVersion: \$v, ZonuChannel: \$c, ZonuCommit: \$m, CFBundleExecutable: \$p}" > "$at/i.json"
@@ -210,11 +210,11 @@ if [ -s "$at/signed" ] && [[ $ZONU_VERSION != 0.[012].* ]]; then
   plutil -insert LSMinimumSystemVersion -string 15.0 "$at/Info.plist"
   if [ -n "${ZONU_NOTARY:-}" ]; then touch "$W/bundle-sent" "$at/ticket"; fi
   if [ -f "$W/link" ]; then ln -s signed "$at/link"; fi
-  cp -R "build/x/$name.app" build/
+  cp -R "$out/x/$name.app" "$out/"
   if [ -f "$W/other" ]; then echo changed >> "$at/stamp"; fi
 fi
-ln -s /Applications build/x/Applications
-tar -cf "build/$image.dmg" -C build/x .'
+ln -s /Applications "$out/x/Applications"
+tar -cf "$out/$image.dmg" -C "$out/x" .'
 
 # ---- One world for each trial ----
 
@@ -276,6 +276,14 @@ yes() { # WHAT COMMAND…
 no() { local what=$1; shift; if "$@" > /dev/null 2>&1; then echo "  NOT: $what" >&2; bad=1; fi; }
 same() { if [ "$2" != "$3" ]; then echo "  $1: \"$2\", not \"$3\"" >&2; bad=1; fi; }
 says() { grep -qF -- "$1" "$W/log" || { echo "  doesn't say \"$1\"" >&2; tail -6 "$W/log" >&2; bad=1; }; }
+# Whatever a trial does without yes or no has to work as well, or what follows looks at something else than it says.
+# Bash comes here after each failed command that nothing looks at. Only the steps of the trial itself count, not what
+# happens inside of its helpers.
+step_failed() { # CODE COMMAND
+  [ $BASH_SUBSHELL = 1 ] || return 0
+  case ${FUNCNAME[1]} in try_*|main) echo "  NOT: a step in between: $2 (exit $1)" >&2; bad=1 ;; *) return 0 ;; esac
+  case $2 in ./releases/release.sh*) tail -20 "$W/log" >&2 ;; esac
+}
 # What has to be true whenever nothing is half done.
 sound() {
   same "record online" "$(web releases.json | jq -c '[.lastBuild, .latest, .releases[].version]')" "$(main | jq -c '[.lastBuild, .latest, .releases[].version]')"; yes "record online" cmp <(web releases.json) <(main)
@@ -311,10 +319,10 @@ try_ordinary() {
   yes "stable back" release rollback stable v0.2.0; same back "$(latest stable)" 0.1.0; sound
   yes "website alone" ./site/deploy.sh; sound
 }
-# Finding 2.
 try_overlap() {
   package 0.2.0; touch "$W/wait"; ./site/deploy.sh > "$W/site.log" 2>&1 & local site=$!
-  while [ ! -f "$W/waiting" ]; do sleep 0.05; done
+  while [ ! -f "$W/waiting" ] && kill -0 $site 2>/dev/null; do sleep 0.05; done
+  [ -f "$W/waiting" ] || { echo "  NOT: the website gets as far as Vercel" >&2; cat "$W/site.log" >&2; bad=1; return; }
   no "a release while the website goes out" release publish stable v0.2.0; says "at work"
   no "a second website" ./site/deploy.sh
   # Somebody on another Mac, where this lock isn't.
@@ -322,7 +330,6 @@ try_overlap() {
   rm "$W/wait"; no "the website over somebody else's" wait $site
   yes "says why" grep -q "Somebody else published" "$W/site.log"; same current "$(cat "$W/current")" 9
 }
-# Finding 3.
 try_push_refused() {
   change; touch "$W/no_push"; no "publishes without a record" release publish nightly; same online "$(latest nightly)" null; same uploads "$(uploads)" 0
   rm "$W/no_push"; yes "then it works" release publish nightly; says "Built already"; sound
@@ -399,7 +406,6 @@ try_nightly_runner() {
   exec 8>&-; rm "$W/store/repository/mine"
   yes "runs again" ./releases/nightly/run.sh; sound
 }
-# Finding 4.
 try_other_bytes() {
   package 0.2.0; yes "0.2.0" release publish stable v0.2.0; local sum=$(web Zonu.dmg | shasum)
   # Main forgets the release, and the same version is built again.
@@ -559,7 +565,7 @@ try_at_unrecorded() {
   same uploads "$(uploads)" 0; same online "$(latest stable)" 0.1.0
   yes "a rehearsal of it" ./site/deploy.sh --at HEAD --dry-run; same uploads "$(uploads)" 0
   # On main, but with the list from before.
-  git checkout -q main; local old=$(git rev-parse HEAD); touch "$W/no_upload"; release publish stable v0.2.0; rm "$W/no_upload"
+  git checkout -q main; local old=$(git rev-parse HEAD); touch "$W/no_upload"; no "says it's done" release publish stable v0.2.0; rm "$W/no_upload"
   no "an older list" ./site/deploy.sh --at "$old"; same online "$(latest stable)" 0.1.0; yes "main itself" ./site/deploy.sh --at origin/main; sound
 }
 # A new version whose address nobody would find it at.
@@ -579,10 +585,9 @@ try_verify_recorded() {
   # No version gets away with less: the 0.1.0 of this trial is no image at all.
   git tag -a v0.1.0 -m x "$(git rev-list --max-parents=0 HEAD)"; git push -q origin v0.1.0; no "0.1.0 without a look into it" release verify stable v0.1.0
   # main has nothing new since this one.
-  change; release publish nightly; cp "$W/kept" "$file"; yes "nightly out" release publish nightly; yes "a nightly" release verify nightly
+  change; no "a nightly without the stable image" release publish nightly; says "Zonu 0.2.0 is neither in"; cp "$W/kept" "$file"; yes "nightly out" release publish nightly; yes "a nightly" release verify nightly
   rm "$W"/store/dmg/Zonu-Nightly-* "$W/web/$(cat "$W/current")"/downloads/*; no "a nightly that is nowhere" release verify nightly; says "is neither in"
 }
-# Finding 5.
 try_two_tags() {
   package 0.2.0; yes "built" release build stable v0.2.0
   git tag -a v0.2.1 -m x; git push -q origin v0.2.1
@@ -759,7 +764,6 @@ try_licences() {
   done; same uploads "$(uploads)" 0
   echo "$bundle" > mac/bundle.sh; change; yes "with both" release publish nightly; sound
 }
-# Finding 6.
 try_numbers() {
   package 0.2.0; change; release build stable v0.2.0; release build nightly
   no "two builds with one number" [ -n "$(jq .build "$W"/store/builds/*/entry.json | sort | uniq -d)" ]
@@ -769,7 +773,6 @@ try_numbers() {
   yes "then the other" release publish stable v0.2.0; says "can't go out any more"; sound
   yes "numbers rise by date" [ "$(main | jq -c '[.releases | sort_by(.build)[] | .version]')" = "$(main | jq -c '[.releases | sort_by(.date)[] | .version]')" ]
 }
-# Finding 7.
 try_arguments() {
   package 0.2.0; local args
   for args in "publish stable v0.2.0 --dryrun" "publish stable v0.2.0 --push" "rollback stable --dryrun" "rollback stable" "publish stable v0.2.0 v0.2.1" "publish nightly v0.2.0" "publish stable" "publish stable 0.2" "publish" "" "-n publish nightly" "publish nightly dry-run"; do
@@ -782,7 +785,8 @@ try_arguments() {
 everything() { (cd "$W"; find store web origin.git/refs current repo/releases -type f ! -name lock -exec shasum {} + 2>/dev/null | sort); }
 try_dry_run() {
   package 0.2.0; local before; mkdir -p "$W/store/builds" "$W/store/dmg"; before=$(everything)
-  yes "cold" release publish stable v0.2.0 --dry-run; says "Starts, and stays open"; says "nothing was published"; same "all as before" "$(everything)" "$before"
+  ZONU_OUT=$W/outside yes "cold" release publish stable v0.2.0 --dry-run; says "Starts, and stays open"; says "nothing was published"; same "all as before" "$(everything)" "$before"
+  no "builds outside its folder" [ -e "$W/outside" ]
   yes "plan" release build stable v0.2.0 --dry-run; says "nothing was built"; same "all as before" "$(everything)" "$before"
   release build stable v0.2.0; before=$(everything)
   yes "warm" release publish stable v0.2.0 --dry-run; yes "warm verify" release verify stable v0.2.0 --dry-run; same "all as before" "$(everything)" "$before"
@@ -792,7 +796,7 @@ try_dry_run() {
   echo '{}' > "$W/other.json"; ZONU_RELEASES_FILE=$W/other.json yes "with another list" release rollback stable v0.2.0 --dry-run; same "other list" "$(cat "$W/other.json")" "{}"
   echo x > stray; no "a real one would stop" release rollback stable v0.2.0 --dry-run; says "Would stop"; rm stray
 }
-# Finding 9 and the caches.
+# Keep seven nightlies and their disk images, and clear the build cache.
 try_retention() {
   # Starting the app is tried elsewhere, so here it counts as done.
   local i dir; for i in 1 2 3 4 5 6 7 8; do change; release build nightly; for dir in "$W"/store/builds/*; do shasum -a 256 "$dir/entry.json" | cut -d ' ' -f 1 > "$dir/verified"; done; release publish nightly || { same "nightly $i" failed ok; cat "$W/log" >&2; }; done
@@ -1175,7 +1179,11 @@ try_update_keys() {
 
 if [ -n "${1:-}" ]; then
   declare -F "try_$1" >/dev/null || { echo "Unknown trial: $1" >&2; exit 1; }
-  if ( world "$1" && "try_$1"; [ -n "${ZONU_NOTARY:-}" ] || no "asks Apple without being told to" [ -f "$W/xcrun.log" ]; [ $bad = 0 ] || { sed 's/^/    | /' "$W/log" | tail -15; exit 1; } ) > "$top/out" 2>&1; then echo "ok   $1"
+  # Not as a condition: bash ignores set -e in one, and a world that is only half there would pass.
+  # The trial isn't one either, for the same reason: see step_failed.
+  ( set -e; world "$1"; set +e -E; trap 'step_failed $? "$BASH_COMMAND"' ERR; "try_$1"; trap - ERR
+    [ -n "${ZONU_NOTARY:-}" ] || no "asks Apple without being told to" [ -f "$W/xcrun.log" ]; [ $bad = 0 ] || { sed 's/^/    | /' "$W/log" | tail -15; exit 1; } ) > "$top/out" 2>&1
+  if [ $? = 0 ]; then echo "ok   $1"
   else echo "FAIL $1"; cat "$top/out"; exit 1; fi
   exit
 fi

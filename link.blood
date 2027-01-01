@@ -1,0 +1,184 @@
+/// The URL inbox runs on the main thread, under the same home lock as every other edit.
+namespace zonu.link
+
+const FILE: str = ".zonu-links"
+const PART: str = ".zonu-links.part"
+
+/// The token belongs to this home, outside the book, backup history and exports.
+fn load(source: zonu.store.Source) -> Settings needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let dir = zonu.store.root(source)?
+    defer std.os.DirFd.close_quiet(move dir)
+    if !zonu.store.plain(dir, FILE)? { return Settings {} }
+    let fd = dir.open_at_bytes(std.bytes.of_str(FILE), std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow(), 0) catch { e => fail zonu.nightly.said(e) }
+    defer std.os.close_quiet(move fd)
+    let stat = std.sys.Fs.stat_fd(fd)?
+    if stat.nlink != 1 || (stat.mode & 63) != 0 { fail std.sys.io(.NotPermitted, FILE) }
+    let token = std.sys.Fs.read_regular_bounded_fd(fd, 32)?.to_str() ?? ""
+    if token == "off" { return Settings { asked: true } }
+    if token.len() != 32 { fail std.sys.io(.Invalid, FILE) }
+    for c in std.bytes.of_str(token) { if std.enc.hex_nibble(c).is_none() { fail std.sys.io(.Invalid, FILE) } }
+    Settings { asked: true, enabled: true, token }
+}
+
+fn save(source: zonu.store.Source, enable: bool) -> Settings needs { std.sys.Fs, std.os.Libc, std.sys.Random } fails { std.sys.IoError } {
+    let dir = zonu.store.root(source)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let token = ""
+    if enable {
+        let bytes = std.sys.Random.bytes(16) catch { e => fail zonu.nightly.said(e) }
+        if bytes.len() != 16 { fail std.sys.io(.Invalid, FILE) }
+        std.enc.push_hex(mut token, bytes, bytes.len())
+    }
+    if zonu.store.plain(dir, PART)? { dir.unlink_at(PART, 0) catch { e => fail zonu.nightly.said(e) } }
+    let _ = zonu.store.plain(dir, FILE)?
+    zonu.nightly.write(dir, PART, std.bytes.of_str(if enable { token } else { "off" }), true)?
+    errdefer { let _ = try dir.unlink_at(PART, 0) }
+    zonu.nightly.rename(dir, PART, FILE)?
+    dir.sync() catch { e => fail zonu.nightly.said(e) }
+    Settings { asked: true, enabled: enable, token }
+}
+
+fn change(mut a: zonu.App, source: zonu.store.Source, enable: bool) needs { std.sys.Fs, std.os.Libc, std.sys.Random } {
+    match try save(source, enable) {
+        .Ok(settings) => a.links = move settings
+        // A directory sync may fail after the rename. Never keep accepting the old token.
+        .Err(_) => a.links = Settings { asked: true, failed: true }
+    }
+}
+
+fn consent(l: zonu.Lang, app: str) -> bool needs { zonu.restore.Dialog } {
+    let lines = "${l.set_links(app)}?\n${l.about_links()}\n${l.cancel()}\n${l.enable_links()}"
+    zonu.restore.Dialog.choose(std.bytes.of_str(lines)) == 2
+}
+
+/// Without proof of the caller's authority, opening another application's URL needs a click.
+/// Do not display the query string. It can carry secrets or misleading text.
+fn respond(r: Request, token: str, url: str, l: zonu.Lang) needs { Mac, zonu.restore.Dialog } {
+    if url.is_empty() { return }
+    if !authorized(token, r.token) {
+        let end = url.find(":") ?? 0
+        let app = url[0..end].clone()
+        let lines = "${l.link_return(app)}\n${l.link_other_app()}\n${l.cancel()}\n${l.link_continue()}"
+        if zonu.restore.Dialog.choose(std.bytes.of_str(lines)) != 2 { return }
+    }
+    let _ = open(url)
+}
+
+fn local_minute(t: std.time.Timestamp) -> i64 needs { std.sys.Clock } {
+    (t.ns / 1_000_000_000 + (std.sys.Clock.zone_offset(t) ?? 0)) / 60
+}
+
+fn clipboard(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut request: Request) -> bool needs { ui.WindowHost } {
+    let .Some(mode) = request.input.fields.remove("use-clipboard") else { return true }
+    if request.input.name != "add" { return false }
+    let content: Option<str> = .None
+    r.with_window(.Main) { mut w => content = w.clipboard_read() }
+    let .Some(text) = move content else { return false }
+    if text.len() > 262_144 { return false }
+    match mode {
+        "replace-title" => {
+            let end = text.find("\n") ?? text.len()
+            request.input.fields.insert("title", text[0..end].trim().clone())
+            if end < text.len() { request.input.fields.insert("notes", text[end + 1..text.len()].clone()) }
+        }
+        "replace-notes" => request.input.fields.insert("notes", move text)
+        "replace-checklist-items" => request.input.fields.insert("checklist-items", move text)
+        _ => return false
+    }
+    true
+}
+
+fn show(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, to: zonu.command.Destination) needs { ui.WindowHost } {
+    if to is .Stay { return }
+    if to is .Quick { title, list, starred, deadline } {
+        a.bar = zonu.Bar { text: title.clone(), list, star: starred, day: deadline }
+        a.want_bar = true
+        return
+    }
+    a.window = true
+    a.want_front = true
+    match to {
+        .Stay | .Quick { .. } => {}
+        .Page { place } => a.go(place)
+        .Todo { id } => if a.book.todo_ix(id) is .Some(i) {
+            let place = a.home_of(a.book.todos[i])
+            a.go(place)
+            a.show_done = a.shelf().has(a.book.todos[i])
+            a.open_row(id)
+            a.reveal_row = id
+        }
+        // Without a word there is nothing to show yet, only something to ask.
+        .Search { query, tag } => if query.trim_view().is_empty() {
+            let _ = r.send(mut a, .Main, .Travel { act: .Open { text: "" } }, { mut a, move msg, mut c => a.update(move msg, mut c) })
+        } else { zonu.travel.look_for(mut a, query.clone(), tag) }
+    }
+}
+
+fn busy(a: zonu.App, result: zonu.command.ResultData) -> bool {
+    // A link must never dismiss a form or throw away a draft, even without a token.
+    if result.count == 0 && result.destination is .Stay { return false }
+    if !(a.popup is .None) || a.drag.is_some() || a.carry.is_some() || a.step_drag.is_some() { return true }
+    if result.destination is .Quick { .. } { return a.has_entry() }
+    if result.destination is .Stay && !result.ids.contains(a.open) { return false }
+    a.has_draft()
+}
+
+fn run(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, home: zonu.store.Home, mut budget: Budget, mut request: Request) -> (str, bool)
+needs { ui.WindowHost, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    if !request.read_only() && !authorized(a.links.token, request.token) { return (request.error_url(2, "authorization required"), false) }
+    if !clipboard(mut r, mut request) { return (request.error_url(1, "invalid clipboard request"), false) }
+    let (today, minute) = zonu.host.clock()
+    let now = zonu.dates.Now { minute, ..a.now() }
+    let .Some(cmd) = request.command(a.links.token, now, { t => local_minute(t) }, a.lang) else { return (request.error_url(1, "invalid command"), false) }
+    let .Some(applied) = zonu.command.apply(a.book, cmd, minute) else { return (request.error_url(3, "cannot apply command"), false) }
+    let zonu.command.Applied { book, result } = move applied
+    if busy(a, result) { return (request.error_url(4, "editing in progress"), false) }
+    let time = r.now_ns()
+    if move book is .Some(next) {
+        if !budget.allows(time, result.count) { return (request.error_url(5, "too many edits"), false) }
+        if (try home.save(next, false)).is_err() { return (request.error_url(6, "save failed"), false) }
+        budget.record(time, result.count)
+        install(mut a, move next, result.ids)
+    }
+    a.minute = minute
+    a.today = today
+    show(mut r, mut a, result.destination)
+    (request.success_url(result), result.count != 0)
+}
+
+/// One command per turn, after the first frame. No timers or polling while the application sleeps.
+pub fn turn(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, home: zonu.store.Home, mut budget: Budget) -> bool
+needs { Mac, ui.WindowHost, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random, zonu.restore.Dialog } {
+    if a.links.pending is .Some(action) {
+        a.links.pending = .None
+        match action {
+            .Copy => if a.links.enabled {
+                r.with_window(.Settings) { mut w => let _ = w.clipboard_write(a.links.token) }
+            }
+            .Toggle => change(mut a, home.source(), !a.links.enabled)
+            .Reset => change(mut a, home.source(), true)
+            _ => {}
+        }
+        r.invalidate(.Settings)
+        r.wake_now()
+    }
+    let internal = !a.links.local.is_empty()
+    let url = if internal { std.mem.take(mut a.links.local) } else {
+        let .Some(s) = take() else { return false }
+        s
+    }
+    r.wake_now()
+    if internal && !zonu.copy_link.is_item(url) { return false }
+    let .Some(request) = read(url) else { return false }
+    if !internal && !a.links.enabled {
+        if a.links.asked { return false }
+        let enable = consent(a.lang, a.channel.name())
+        change(mut a, home.source(), enable)
+        r.invalidate(.Settings)
+        if !a.links.enabled { respond(request, "", request.cancel, a.lang); return false }
+    }
+    let (answer, changed) = run(mut r, mut a, home, mut budget, mut request)
+    if changed || request.read_only() { r.invalidate(.Main) }
+    respond(request, a.links.token, answer, a.lang)
+    changed
+}

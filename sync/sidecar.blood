@@ -1,0 +1,298 @@
+/// The file in which sync keeps what it knows, beside `zonu.json`. Without sync it is never made. If it is lost or
+/// damaged, this device joins again as if it were new, and no to-do depends on it.
+namespace zonu.sync
+
+const MAGIC: str = "zonusync"
+const LAYOUT: u8 = 2
+/// Goes up when Zonu learns to read a new kind of record or a new field.
+const READS: u64 = 2
+
+pub fn file(dir: str) -> str { std.path.join(dir, "zonu-sync.bin") }
+
+/// Everything about `r`. `seal` is what the file with the to-dos hashes to now. `book` is the server's name for the book, so that another Sync ID never meets an old file.
+fn Replica.encode(r: Replica, book: [u8], seal: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(256 + r.state.all.len() * 160)
+    b.push_str(MAGIC)
+    b.push_byte(LAYOUT)
+    b.push_bytes([0u8; 32])
+    let start = b.len()
+    put_bytes(mut b, book)
+    put_bytes(mut b, seal)
+    b.push_u64_be(r.node)
+    // A comparison with the server that was cut short begins again.
+    let cursor = if r.checks { 0 } else { r.cursor }
+    let floor = if r.checks { 0 } else { r.floor }
+    put_id(mut b, r.epoch)
+    put_id(mut b, if r.checks { NONE } else { r.inspected })
+    for n in [r.clock, r.issued, r.next_id, cursor, floor, r.replay, READS] { put_u(mut b, n) }
+    put_bool(mut b, r.joined)
+    put_bool(mut b, r.deleted)
+    put_bool(mut b, r.refused)
+    put_u(mut b, r.passed.len())
+    for skip in r.passed { put_u(mut b, skip.seq); put_id(mut b, skip.id) }
+    put_u(mut b, r.flight.len())
+    for f in r.flight {
+        put_id(mut b, f.id)
+        put_bytes(mut b, f.blob)
+    }
+    // Few devices wrote all the fields.
+    let nodes = Map.new<u64, u64>()
+    for e in r.state.all { for g in e.regs { if !nodes.contains(g.stamp.node) { nodes.insert(g.stamp.node, nodes.len()) } } }
+    put_u(mut b, nodes.len())
+    for n in nodes.keys_view() { b.push_u64_be(n) }
+    put_u(mut b, r.state.all.len())
+    for e in r.state.all {
+        b.push_byte(e.kind)
+        put_id(mut b, e.id)
+        put_u(mut b, e.local)
+        put_u(mut b, e.owner)
+        b.push_byte(if e.shown { 1 } else { 0 })
+        put_u(mut b, e.long.len())
+        for x in e.long {
+            put_u(mut b, x.no.to_u64())
+            put_bytes(mut b, std.bytes.of_str(x.text))
+            put_u(mut b, x.stamp.hlc)
+            b.push_u64_be(x.stamp.node)
+        }
+        put_u(mut b, e.regs.len())
+        for g in e.regs {
+            put_reg(mut b, g.no, g.value)
+            put_u(mut b, g.stamp.hlc)
+            put_u(mut b, nodes.lookup(g.stamp.node) ?? 0)
+            let sent: u8 = match g.sent { .Clean => 0, .Pending => 1, .Flying => 2 }
+            b.push_byte(if g.base is .Some(_) { sent | 4 } else { sent })
+            if g.base is .Some(v) { put_reg(mut b, g.no, v) }
+        }
+    }
+    let sum = std.hash.blake3(b.view_range(start, b.len()))
+    for i in 0..32u64 { b.set(start - 32 + i, sum[i]) }
+    b.into_vec()
+}
+
+fn get_reg(mut r: std.bytes.Reader) -> (u32, zonu.sync.Value) fails { std.Malformed } {
+    let key = get_u(mut r)?
+    if key >> 3 == 0 || key >> 3 > MAX_NUMBER { fail bad(r) }
+    ((key >> 3).to_u32(), get_value(mut r, key & 7)?)
+}
+
+/// An older version kept this field without ever showing it. So the book has the default, and what is stored is news.
+priv fn Entity.learn(mut e: Entity, no: u32) {
+    if !e.has(no) { return }
+    e.settle(no, .Some(blank(e.kind, no)))
+    e.fresh = true
+}
+
+/// What `Replica.encode` wrote, and the seal. Anything else is refused as a whole.
+fn Replica.decode(data: [u8], book: [u8]) -> (Replica, Vec<u8>) fails { std.Malformed } {
+    let r = std.bytes.Reader.new(data)
+    let head = MAGIC.len() + 33
+    if data.len() < head || !std.bytes.eq(data[0..MAGIC.len()], MAGIC) { fail bad(r) }
+    let layout = data[MAGIC.len()]
+    if layout != 1 && layout != LAYOUT { fail bad(r) }
+    if !std.bytes.eq(std.hash.blake3(data[head..data.len()]), data[MAGIC.len() + 1..head]) { fail bad(r) }
+    let _ = r.skip(head)
+    if !std.bytes.eq(get_bytes(mut r)?, book) { fail bad(r) }
+    let seal = get_bytes(mut r)?.to_vec()
+    let out = Replica { node: get_word(mut r)? }
+    out.epoch = get_id(mut r)?
+    out.inspected = get_id(mut r)?
+    out.clock = get_u(mut r)?
+    out.issued = get_u(mut r)?
+    out.next_id = get_u(mut r)?
+    out.cursor = get_u(mut r)?
+    out.floor = get_u(mut r)?
+    out.replay = get_u(mut r)?
+    let reads = get_u(mut r)?
+    out.joined = get_bool(mut r)?
+    out.deleted = get_bool(mut r)?
+    if layout >= 2 { out.refused = get_bool(mut r)? }
+    for _ in 0..get_count(mut r, std.u64.MAX)? {
+        let seq = get_u(mut r)?
+        // Layout 1 has no record id. Ask again if that damage is encountered on replay.
+        if layout >= 2 { out.passed.push(Skip { seq, id: get_id(mut r)? }) }
+    }
+    for _ in 0..get_count(mut r, 256)? {
+        let id = get_id(mut r)?
+        out.flight.push(Record { id, blob: get_bytes(mut r)?.to_vec() })
+    }
+    let nodes: Vec<u64> = []
+    for _ in 0..get_count(mut r, std.u64.MAX)? { nodes.push(get_word(mut r)?) }
+    let count = get_count(mut r, std.u64.MAX)?
+    for i in 0..count {
+        let kind = get_byte(mut r)?
+        let id = get_id(mut r)?
+        // Every entity stands there once, so each gets the next place.
+        if out.state.claim(kind, id) != i { fail bad(r) }
+        let e = Entity { kind, id, local: get_u(mut r)?, owner: get_u(mut r)? }
+        if e.owner > count { fail bad(r) }
+        e.shown = get_bool(mut r)?
+        for _ in 0..get_count(mut r, 8)? { e.long.push(Long { no: get_u(mut r)?.to_u32(), text: get_text(mut r)?, stamp: zonu.sync.Stamp { hlc: get_u(mut r)?, node: get_word(mut r)? } }) }
+        let last: u32 = 0
+        let regs = get_count(mut r, MAX_NUMBER)?
+        e.regs = Vec.with_capacity<Reg>(std.num.min(regs, 16))
+        for _ in 0..regs {
+            let (no, value) = get_reg(mut r)?
+            if no <= last { fail bad(r) }
+            last = no
+            let hlc = get_u(mut r)?
+            let node = get_u(mut r)?
+            if node >= nodes.len() { fail bad(r) }
+            let how = get_byte(mut r)?
+            if how > 6 { fail bad(r) }
+            let sent = match how & 3 { 0 => Sent.Clean, 1 => Sent.Pending, 2 => Sent.Flying, _ => fail bad(r) }
+            let g = Reg { no, value: move value, stamp: zonu.sync.Stamp { hlc, node: nodes[node] }, sent }
+            if how & 4 != 0 {
+                let (same, base) = get_reg(mut r)?
+                if same != no { fail bad(r) }
+                g.base = .Some(move base)
+                e.fresh = true
+            }
+            if sent is .Pending { e.unsent = true }
+            e.regs.push(move g)
+        }
+        if reads < 2 {
+            if kind == TODO || kind == LIST { e.learn(PENDING) }
+            if kind == BOOK { e.learn(SOMEDAY_SHUT); e.learn(QUICK_TODAY) }
+        }
+        if e.shown != e.is_alive() { e.fresh = true }
+        out.state.all[i] = move e
+    }
+    finish(r)?
+    // This version may understand what an older one had to leave out.
+    if out.replay != 0 && reads < READS {
+        out.cursor = std.num.min(out.cursor, out.replay - 1)
+        out.replay = 0
+    }
+    for i in 0..count {
+        let owner = out.state.all[i].owner
+        if owner == 0 { continue }
+        out.state.all[owner - 1].kids.push(i)
+        if out.state.all[i].fresh { out.state.all[owner - 1].stirred = true }
+    }
+    out.relocate()
+    (move out, move seal)
+}
+
+/// The file of sync as it will be once the book has been written. It stands there only in between.
+pub fn plan_file(dir: str) -> str { std.path.join(dir, "zonu-sync.next") }
+
+/// Where the book and what sync knows about it are kept. Both change together: first `plan`, then `keep`, then `commit`.
+/// None reaches the disk before the one in front of it. Wherever that is cut short, the plan says which of the two books is there.
+pub shareable service Shelf {
+    /// What the file with the to-dos will hold once this book is kept.
+    fn text(book: zonu.Book) -> str
+    /// Writes down the file of sync that goes with a book that isn't there yet.
+    fn plan(data: [u8]) fails { std.sys.IoError }
+    /// Saves the book, as `text` gave it.
+    fn keep(text: str) fails { std.sys.IoError }
+    /// What was planned is now the file of sync.
+    fn commit() fails { std.sys.IoError }
+    /// Forgets the plan.
+    fn drop_plan()
+    /// Makes a backup of the book as it is, before sync takes something out of it.
+    fn set_aside(book: zonu.Book) fails { std.sys.IoError }
+    /// Waits until everything that was written so far is on the drive for good.
+    fn flush() fails { std.sys.IoError }
+    /// Tells the file with the to-dos from every other one that was or will be there, without reading it.
+    /// Nothing if that can't be found out, and then nobody knows which one is there.
+    fn mark() -> Option<str>
+    /// What the file with the to-dos hashes to, or nothing if it isn't there. This only tells whether it was changed.
+    fn seal() -> Vec<u8>
+    /// The file of sync, if there is one, and the plan.
+    fn read() -> Option<Vec<u8>>
+    fn read_plan() -> Option<Vec<u8>>
+    /// Writes the file of sync in one step, while the book stays as it is. That ends any plan.
+    fn write(data: [u8]) fails { std.sys.IoError }
+}
+
+/// Nothing that is written after this reaches the disk before what is in the folder now. It doesn't wait for the drive,
+/// which would take ten times as long. So if the power fails, the last moments may be gone, but never something from the
+/// middle.
+fn hold_order(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(dir, .Read) catch {
+        // Where a folder can't be opened, only the slow way is left.
+        std.sys.IoError { kind: .IsDir, .. } => {
+            std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+            return
+        }
+        e => fail e
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.sync(fd, .Ordered)?
+}
+
+/// Puts `data` in place of a file in one step, and before anything that is written later.
+fn put_file(dir: str, path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let part = "$path.part"
+    // From a crash.
+    if std.sys.Fs.exists(part)? { std.sys.Fs.remove(part)? }
+    {
+        let fd = std.sys.Fs.open(part, .CreateNew)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, data)?
+        std.sys.Fs.sync(fd, .Ordered)?
+    }
+    std.sys.Fs.rename(part, path)?
+    hold_order(dir)?
+}
+
+/// If the power fails, the file of sync must never know of a to-do that the book doesn't have: that would look like a
+/// delete. So the book has to be there first.
+fn flush_book(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = zonu.store.file(dir)
+    if !std.sys.Fs.exists(path)? { return }
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.sync(fd, .Ordered)?
+    hold_order(dir)?
+}
+
+/// The folder with `zonu.json`.
+pub layer Folder(dir: str, minute: i64): Shelf needs { std.sys.Fs } {
+    fn text(book: zonu.Book) -> str { std.json.encode(book) }
+
+    fn plan(data: [u8]) fails { std.sys.IoError } { put_file(dir, plan_file(dir), data)? }
+
+    fn keep(text: str) fails { std.sys.IoError } { std.sys.Fs.write_atomic(zonu.store.file(dir), text)? }
+
+    fn commit() fails { std.sys.IoError } {
+        flush_book(dir)?
+        std.sys.Fs.rename(plan_file(dir), file(dir))?
+    }
+
+    fn drop_plan() { std.sys.Fs.remove(plan_file(dir)) ?? () }
+
+    fn set_aside(book: zonu.Book) fails { std.sys.IoError } {
+        std.sys.Fs.write_durable(std.path.join(dir, "zonu-before-sync-$minute.json"), std.bytes.of_str(std.json.encode(book)), .Ordered)?
+    }
+
+    fn flush() fails { std.sys.IoError } {
+        for path in [zonu.store.file(dir), file(dir)] {
+            if !std.sys.Fs.exists(path)? { continue }
+            let fd = std.sys.Fs.open(path, .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.sync(fd, .Stable)?
+        }
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+    }
+
+    fn mark() -> Option<str> {
+        let st = std.sys.Fs.stat(zonu.store.file(dir)) catch { std.sys.IoError { .. } => return .None }
+        .Some("${st.inode} ${st.modified} ${st.len}")
+    }
+
+    fn seal() -> Vec<u8> {
+        let whole = std.sys.Fs.read(zonu.store.file(dir)) catch { std.sys.IoError { .. } => return [] }
+        std.hash.blake3(whole).to_vec()
+    }
+
+    fn read() -> Option<Vec<u8>> { (try std.sys.Fs.read(file(dir))).ok() }
+
+    fn read_plan() -> Option<Vec<u8>> { (try std.sys.Fs.read(plan_file(dir))).ok() }
+
+    fn write(data: [u8]) fails { std.sys.IoError } {
+        flush_book(dir)?
+        put_file(dir, file(dir), data)?
+        std.sys.Fs.remove(plan_file(dir)) ?? ()
+    }
+}

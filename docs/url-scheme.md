@@ -1,0 +1,143 @@
+# Zonu links
+
+Choose **Settings → Links → Open Zonu links**. The first external link also offers to turn this on.
+Control-click a to-do or project and choose **Copy Link**, or use **Edit → Copy Link**. With several
+to-dos selected, you get one link per line. With none selected or open, you get the current list.
+An item keeps its link when you rename or move it. In a note, ⌘-click an item link to follow it inside Zonu.
+
+```text
+zonu:///show?id=today
+zonu:///show?id=42
+zonu:///search?query=buy%20bread
+```
+
+The number at the end of an item link is its ID in this book. Opening it elsewhere can point to a
+different item. Zonu Nightly uses `zonu-nightly:///` and has its own book, switch and token.
+
+## Authorize changes
+
+Use **Show token** or **Copy token** in Settings → Links. Pass the 32 hex digits as `auth-token`
+on **every** add, add-project, update, update-project and json request. In the examples below,
+replace `TOKEN` locally. Copy Link never includes a token. Treat a link containing a token like a
+password. Other apps, shared notes, browser history and command histories can expose it.
+
+**New token** asks before replacing the token. Turning links off also revokes the token. Turning
+them back on generates a new one. The switch and token live in the owner-only file `.zonu-links`
+beside `zonu.json`. Restoring a book backup leaves them alone. If saving this setting fails, links
+stop working for the session. Check the setting after restarting.
+
+## Write a URL
+
+Use `zonu:///command?name=value&name=value` or `zonu://x-callback-url/command?name=value`.
+Percent-encode each UTF-8 value separately. Space is `%20`, newline is `%0A`, & is `%26`, # is
+`%23`, and a literal plus stays a plus. Write booleans as `true` or `false`. Use positive decimal
+IDs without leading zeroes. For a destination, an ID takes precedence over a name. Use an ID
+when several projects or areas have the same name.
+
+Commands accept at most 32 parameters and 256 KiB for the entire encoded URL. A title, checklist
+entry or search can have 4,000 Unicode characters. A note can have 10,000 after edits, and every
+kind of line break in it becomes a newline. Unknown parameters, duplicate keys, malformed escapes,
+invalid UTF-8, blank titles and invalid dates fail.
+The limit is 250 to-dos and projects in a rolling ten seconds, counting nested items and copies.
+Zonu applies a batch in order and saves it together. A failed operation leaves the book unchanged.
+
+## Add or update to-dos
+
+```text
+zonu:///add?title=Book%20train&deadline=tomorrow&auth-token=TOKEN
+zonu:///add?titles=Milk%0ACoffee&list-id=7&reveal=true&auth-token=TOKEN
+zonu:///update?id=42&append-notes=%0ACall%20first&completed=true&auth-token=TOKEN
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `id` | Required for update. Use the number from Copy Link. |
+| `title` | Required on add unless supplied by `titles` or the clipboard. An update leaves omitted fields alone. |
+| `titles` | Add only. One title per line, in order. Overrides `title` and Quick Add. Other fields apply to each. |
+| `list-id`, `list` | Project ID or name. Defaults to Inbox on add. An empty value moves a to-do to Inbox. |
+| `notes` | Replace the note. Use `notes=` to clear it. |
+| `prepend-notes`, `append-notes` | Update only. Attach text verbatim before or after the resulting note. Supply your own spaces or line breaks. |
+| `checklist-items` | One entry per line. Replaces the checklist, including completion states. An empty value clears it. |
+| `prepend-checklist-items`, `append-checklist-items` | Update only. Insert at either end, retaining existing steps. At most 100 steps in total. |
+| `deadline` | A calendar day such as `2027-03-05`, `today`, `tomorrow` or `next%20Monday`. An empty value removes the deadline and its repeat. |
+| `completed`, `starred` | Complete or reopen, star or unstar. |
+| `creation-date`, `completion-date` | Timestamps with a time zone, such as `2026-07-14T14:30:00Z`. Zonu keeps the local minute. Future timestamps and a completion date for an open to-do are ignored. |
+| `duplicate` | Update only. Change a new copy, keeping the original. Repeating to-dos cannot be duplicated, completed, reopened or given a completion date by URL. |
+| `reveal` | Show the first result. Otherwise the command leaves the current page alone. |
+| `use-clipboard` | Add only. `replace-title` uses the first line as title and further lines as notes. `replace-notes` or `replace-checklist-items` takes the whole clipboard for that field. |
+| `show-quick-entry` | Add only. Prepare Quick Add for review. Accepts title, project, star and deadline. Success means the draft was prepared. No item ID is returned. |
+
+Direct adds keep the title literal. Quick Add also understands dates in the title.
+
+## Add or update projects
+
+```text
+zonu:///add-project?title=Trip&to-dos=Book%20train%0APack&auth-token=TOKEN
+zonu:///update-project?id=7&title=Summer%20trip&area-id=3&auth-token=TOKEN
+```
+
+Projects are currently lists and areas are folders. `add-project` takes `title` (defaults to Untitled),
+`area-id` or `area`, `to-dos` (one title per line) and `reveal`. `update-project` requires `id`
+and accepts `title`, `area-id` or `area`, `duplicate` and `reveal`. An empty area moves the project
+to the top level. Duplicating copies the project's note, dates, tags, headings, to-dos and active
+to-do templates. The copy starts open. Inbox cannot be changed as a project.
+
+## Show, search and version
+
+- `show` accepts a to-do, list or area `id`, a built-in `id` or a `query` for a list, area or tag. A query uses Quick Search ranking and never opens a to-do.
+  The sidebar IDs are `inbox`, `today`, `upcoming`, `anytime`, `someday`, `logbook`, `trash` and `starred`.
+  You can also open `tomorrow`, `deadlines`, `repeating`, `all-projects`, `later-projects` and `logged-projects` directly.
+  Older links still work. `week` opens Upcoming, `all` opens Anytime and `completed` opens Logbook.
+- `search` shows the results for `query`, including search commands. Without one it opens Quick Search.
+- `version` takes no command parameters. Use a success callback to receive the versions.
+
+## JSON batches
+
+Pass the percent-encoded array as `data` on `zonu:///json?auth-token=TOKEN&data=…`. Optional
+`reveal=true` shows the first top-level result. Here is the array before encoding.
+
+```json
+[
+  {"type":"project","attributes":{"title":"Trip","items":[
+    {"type":"to-do","attributes":{"title":"Pack","checklist-items":[
+      {"type":"checklist-item","attributes":{"title":"Camera","completed":true}}
+    ]}}
+  ]}},
+  {"type":"to-do","operation":"update","id":"42","attributes":{"starred":true}}
+]
+```
+
+Each object needs `type` and `attributes`. The default `operation` is `create`. An `update` needs
+`id` beside `operation`. Use the single-item parameters above inside `attributes`, with JSON booleans
+and string or integer IDs. Leave out `titles`, `use-clipboard`, `show-quick-entry`, `reveal` and
+`to-dos`. For a new project, `items` can contain new to-dos whose parent is implicit. Checklist
+parameters take arrays of `checklist-item` objects with a title and optional `completed`.
+
+## Replies
+
+All commands accept `x-success`, `x-error`, `x-cancel` and optional `x-source`. Encode the complete
+callback URL as one value. Zonu preserves existing query parameters. For example,
+
+```text
+zonu:///version?x-success=demo%3A%2F%2Freturn%3Frequest%3D7
+zonu:///add?title=Pack&auth-token=TOKEN&x-success=demo%3A%2F%2Fok&x-error=demo%3A%2F%2Ferror
+```
+
+Use another app's custom scheme such as `demo://return`, with a simple path and optional query.
+Local files, web URLs, fragments and callbacks to either Zonu scheme are refused. Without a valid
+token, Zonu asks before opening another app's callback. `x-source` does not authorize a caller.
+
+- Success for saved edits includes `x-zonu-id` (comma-separated for multiple titles) or
+  `x-zonu-ids` for JSON (top-level IDs only). Show and search return no extra fields.
+- Version returns `x-zonu-scheme-version=2`, `x-zonu-client-version` (build number) and `x-zonu-version`.
+- Errors include `errorCode` and `errorMessage`. Codes are 1 for invalid command, 2 for missing or
+  incorrect token, 3 for a missing target or incompatible edit, 4 for editing in progress, 5 for
+  the rate limit and 6 for a failed save. A caller can retry after the draft is finished or saved.
+- Declining first-time activation uses `x-cancel`. Disabled links and malformed URL envelopes
+  are ignored without opening a callback. The Mac queues up to 16 incoming URLs.
+
+## Current limits
+
+URL commands still reject parameters for start dates, tags, tag filters, headings, cancellation,
+project notes and project dates. A URL can open an area or put a project in it. Adding a to-do directly to an area
+through a URL is still unsupported.

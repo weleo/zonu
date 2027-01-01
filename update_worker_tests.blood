@@ -98,7 +98,51 @@ test "a cancelled update check skips the extra verification on quit" {
     }
 }
 
+test "a download that failed is still owed after a relaunch" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("/u")?
+        assert !owed("/u")
+        let seen = zonu.offer.Seen { issued: 100, checked: 200, signature: "A".repeat(88), text: "{}", offered: 7 }
+        remember("/u", seen)?
+        assert owed("/u") && last_check("/u") == 200
+        std.sys.Fs.make_dir_all("/u/ready-7")?
+        assert !owed("/u")
+        tidy("/u", 0)?
+        seen.refused = 7
+        remember("/u", seen)?
+        assert !owed("/u")
+        // Nothing was offered, or the record is from before this was noted.
+        std.sys.Fs.write_atomic("/u/seen.json", std.json.encode(seen).replace(",\"offered\":7", "").replace("\"refused\":7", "\"refused\":0"))?
+        assert last_check("/u") == 200 && !owed("/u")
+    }
+}
+
 test "checks vary around a day and back off after failures" {
     assert delay(0, -1800) == 84600 && delay(0, 1800) == 88200
     assert delay(1, 500) == 3600 && delay(2, -500) == 21600 && delay(3, 0) == 86400
+}
+
+// The speed test opens released apps, and an update may wait for the Zonu that somebody uses.
+test "an update that waits in one home folder is out of reach with another" {
+    provide { std.sys.Host, Up } {
+        let t = std.r#test.TempDir.with_prefix("zonu-homes")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let top = std.sys.Fs.resolve(t.path())?
+        for who in ["own", "user"] { std.sys.Fs.make_dir_all(zonu.speed.updates_in("$top/$who"))? }
+        std.sys.Fs.make_dir_all("$top/home")?
+        let waiting = "${zonu.speed.updates_in("$top/own")}/ready-999/app/Contents"
+        std.sys.Fs.make_dir_all(waiting)?
+        for who in ["own", "user"] {
+            // Both as mac/speed_open.m tells them.
+            let env = std.sys.EnvMap.from([("HOME", "$top/$who"), ("ZONU_HOME", "$top/home")])?
+            provide { std.sys.Env.Fixed(move env) } {
+                let at = paths()
+                assert at.dir == zonu.speed.updates_in("$top/$who") && safe(at)
+                // This build has no library, so what waits is found and can't be used.
+                assert (pending(at.dir, preference(at.dir))? is .Idle) == (who == "user")
+                finish(false)
+            }
+            assert std.sys.Fs.exists(waiting)?
+        }
+    }
 }

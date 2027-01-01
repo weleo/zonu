@@ -1,0 +1,188 @@
+/// A copy can bring a whole series with it. Only the occurrences that still match are twins.
+namespace zonu.sync
+
+test "joining a stale copy keeps both successors and their children" {
+    provide { std.sys.MemFs, Pretend(123) } {
+        let s = Server {}
+        let book = zonu.Book.new()
+        let step = book.fresh_id()
+        let id = book.add(zonu.Todo { due: .Some(20_000), repeat: .Some(zonu.Repeat { every: .Week }), steps: [zonu.Step { id: step, title: "Bath" }], ..todo("Clean") })
+        book.toggle_done(id, 20_000, 29_000_005)
+        let a = device("a", book.clone())?
+        a.done(mut s)?
+        let next = a.book.todos[a.book.todo_ix(id) ?? 9].next
+        let k = a.book.todo_ix(next) ?? 9
+        a.book.todos[k].note = "keep"
+        a.book.todos[k].steps[0].title = "Kitchen"
+        a.done(mut s)?
+        let b = device("b", move book)?
+        b.done(mut s)?
+        a.done(mut s)?
+        let c = device("c", zonu.Book.new())?
+        c.done(mut s)?
+        assert tell(a.book) == tell(b.book) && tell(b.book) == tell(c.book)
+        assert a.count("Clean") == 3 && a.book.todos[a.book.todo_ix(id) ?? 9].next == next
+        for t in c.book.todos {
+            assert t.steps.len() == 1
+            assert t.steps[0].title == (if t.note == "keep" { "Kitchen" } else { "Bath" })
+        }
+        assert c.book.todos.any({ t => t.note == "keep" })
+    }
+}
+
+test "a live derived id is reusable only if linked" {
+    for linked in [false, true] {
+        provide { std.sys.MemFs, Pretend(1) } {
+            let s = Server {}
+            let (a, _) = two(mut s, 1)?
+            let r = a.engine.replica
+            let first = r.state.all[0].id
+            let id = first.next()
+            let stamp = zonu.sync.Stamp { hlc: r.clock + 1, node: 12 }
+            // A pull has arrived, but its new to-do has no local number yet.
+            r.accept(zonu.sync.Op { kind: TODO, id, fields: [zonu.sync.Field { no: ALIVE, value: flag(true), stamp }] })?
+            if linked { r.accept(zonu.sync.Op { kind: TODO, id: first, fields: [zonu.sync.Field { no: NEXT, value: ref_value(.Some(id)), stamp }] })? }
+            let book = a.book
+            let n = book.add(todo("new"))
+            book.todos[0].next = n
+            assert r.observe(mut book, NOW)?
+            assert (r.link_to(n, TODO) == .Some(id)) == linked
+        }
+    }
+}
+
+test "an exact copy brings nothing twice, not even what shows other than it was written" {
+    provide { std.sys.MemFs, Pretend(7) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 1)?
+        let list = a.book.add_list("Gone")
+        let kept = a.book.add_list("Kept")
+        let folder = a.book.add_folder("Folder")
+        a.book.place(kept, zonu.Slot { folder })
+        let _ = a.book.add(zonu.Todo { list: kept, ..todo("in the kept one") })
+        let _ = a.book.add(zonu.Todo { due: .Some(20_000), ..todo("repeats") })
+        a.done(mut s)?
+        b.done(mut s)?
+        // One device deletes the list and the folder, the other puts something into both.
+        let there = b.book.lists.find_index({ x => x.name == "Gone" }) ?? 0
+        let _ = b.book.add(zonu.Todo { list: b.book.lists[there].id, ..todo("orphan") })
+        let _ = a.book.remove_list(list)
+        let late = b.book.add_list("Late")
+        b.book.place(late, zonu.Slot { folder: b.book.folders[0].id })
+        let _ = b.book.add(zonu.Todo { list: late, ..todo("late") })
+        let _ = a.book.remove_folder(folder)
+        // Here it loses its date, there it begins to repeat.
+        a.book.todos[a.ix("repeats")].due = .None
+        b.book.todos[b.ix("repeats")].repeat = .Some(zonu.Repeat { every: .Week })
+        for _ in 0..2u64 { a.done(mut s)?; b.done(mut s)? }
+        assert tell(a.book) == tell(b.book) && a.book.todos[a.ix("orphan")].list == zonu.INBOX && a.book.todos[a.ix("repeats")].repeat is .None
+        let head = s.head
+        let c = device("copy", a.book.clone())?
+        c.done(mut s)?
+        a.done(mut s)?
+        assert tell(c.book) == tell(a.book) && a.count("orphan") == 1 && a.count("repeats") == 1
+        // Joining is no edit: the to-do would come back to its list if that did.
+        assert s.head == head
+    }
+}
+
+/// A to-do without its number, list, place and link.
+fn gist(t: zonu.Todo) -> str {
+    let out = "${t.title}|${t.starred}|${t.created}|${t.done_at}|${t.due}|${t.repeat}|${t.remind}|${t.note}"
+    for s in t.steps { out = "$out o ${s.title} ${s.done}" }
+    for c in t.comments { out = "$out c ${c.text}" }
+    for f in t.files { out = "$out f ${f.name}" }
+    out
+}
+
+fn gists(b: zonu.Book) -> Vec<str> {
+    let out = [gist(t) for t in b.todos]
+    out.sort_unstable()
+    out
+}
+
+/// What is in `x` more often than in `y`.
+fn lacking(x: Vec<str>, y: Vec<str>) -> Vec<str> {
+    let rest = y.clone()
+    let out: Vec<str> = []
+    for g in x { if rest.find_index({ r => r == g }) is .Some(i) { let _ = try rest.swap_remove(i) } else { out.push(g.clone()) } }
+    out
+}
+
+/// Two devices complete, reopen and edit repeating to-dos. Then a third one joins with an older copy, or one of the two
+/// finds an older copy in place of its book and joins again.
+fn stale(seed: u64) needs { std.sys.Fs, Vault, std.sys.Stdio, std.r#test.Asserts } fails { NoVault, std.sys.IoError, std.Malformed } {
+    let l = Luck { state: seed }
+    let s = Server { page: 1 + l.to(5) }
+    let start = zonu.Book.new()
+    for i in 0..3u64 {
+        let step = start.fresh_id()
+        let _ = start.add(zonu.Todo { due: .Some(20_700), repeat: .Some(zonu.Repeat { every: .Day }), steps: [zonu.Step { id: step, title: "s" }], ..todo("r$i") })
+    }
+    let all: Vec<Device> = [device("a", move start)?, device("c", zonu.Book.new())?]
+    all[0].done(mut s)?
+    all[1].done(mut s)?
+    let undo: Vec<Option<zonu.Book>> = [.None, .None]
+    let old = all[0].book.clone()
+    let copies = l.to(25)
+    for n in 0..40u64 {
+        if n == copies { old = all[l.to(2)].book.clone() }
+        let i = l.to(2)
+        let k = l.to(std.num.max(all[i].book.todos.len(), 1))
+        match l.to(10) {
+            0 | 1 | 2 => all[i].done(mut s)?
+            3 | 4 | 5 => {
+                if k < all[i].book.todos.len() {
+                    let id = all[i].book.todos[k].id
+                    let minute = all[i].minute()
+                    all[i].book.toggle_done(id, minute / 1440, minute)
+                }
+            }
+            6 => { if k < all[i].book.todos.len() { all[i].book.todos[k].note = "n$n" } }
+            _ => all[i].act(mut l, mut undo[i])
+        }
+    }
+    for _ in 0..2u64 { for i in 0..2u64 { all[i].done(mut s)? } }
+    let before = gists(all[0].book)
+    if l.to(3) == 0 && all[0].engine.replica.is_complete() { let _ = all[0].engine.publish()?; all[0].done(mut s)? }
+    let again = l.to(3) == 0
+    let b = device("b", old.clone())?
+    if again {
+        std.sys.Fs.write(file("b"), std.sys.Fs.read(file("c"))?)?
+        b.restart()?
+        b.choice = .Join
+    }
+    if l.to(2) == 0 {
+        let _ = b.stumble(mut s, l.to(9), l.to(6))?
+        b.restart()?
+        if again { b.choice = .Join }
+    }
+    let step = b.sync(mut s)?
+    if step is .Changed { .. } { b.choice = .Join; step = b.sync(mut s)? }
+    assert step is .Done
+    for i in 0..2u64 { all[i].done(mut s)? }
+    b.done(mut s)?
+    assert tell(all[0].book) == tell(b.book) && tell(b.book) == tell(all[1].book) && is_sound(b.book)
+    let after = gists(b.book)
+    let gone = lacking(before, after)
+    gone.append_move(lacking(gists(old), after))
+    if !gone.is_empty() { std.sys.Stdio.eprintln("stale story $seed lost $gone") }
+    assert gone.is_empty()
+
+    // An exact copy of all that brings no to-do twice. It changes nothing either, unless it has a list or folder with
+    // nothing in it, or two to-dos that are the same in everything but their place: those may change places.
+    let head = s.head
+    let e = device("e", b.book.clone())?
+    e.done(mut s)?
+    let twice = lacking(gists(e.book), after)
+    let differ = for n in 1..std.num.max(after.len(), 1) { if after[n] == after[n - 1] { break false } } else { true }
+    let is_full = differ && b.book.lists.all({ x => x.id == zonu.INBOX || b.book.todos.any({ t => t.list == x.id }) }) && b.book.folders.all({ f => b.book.lists.any({ x => x.folder == f.id }) })
+    if !twice.is_empty() || is_full && s.head != head { std.sys.Stdio.eprintln("stale story $seed has twice $twice, ${s.head - head} records\n${tell(b.book)}\n${tell(e.book)}") }
+    assert twice.is_empty() && (!is_full || s.head == head)
+}
+
+test "whichever old copy joins, every to-do of both is still there" (seed: u64) {
+    provide { std.sys.Host } {
+        for n in 0..10u64 { provide { std.sys.MemFs, Pretend(seed * 1000 + n) } { stale(seed * 1000 + n)? } }
+    }
+}

@@ -1,0 +1,172 @@
+/// Everything in Zonu as one text file that people and other apps can read. `core/import_text.blood` reads it back,
+/// apart from what only Zonu's own file can say; that one is the saved file itself.
+namespace zonu.share
+
+// A named project can have the very same title. Keep that distinction on a text round trip.
+const INBOX_MARK: str = "<!-- zonu:inbox -->"
+const LOOSE_MARK: str = "<!-- zonu:unfiled -->"
+const AREA_MARK: str = "<!-- zonu:area -->"
+
+fn section_name(l: zonu.Lang, book: zonu.Book, x: zonu.List) -> str {
+    if x.id == zonu.INBOX { return l.inbox() }
+    if x.loose.is_some() && x.folder == 0 { return l.no_project() }
+    book.list_name(x.id)
+}
+
+/// All lists from top to bottom in Markdown, also what is completed. What is in the Trash is not in it.
+pub fn whole(l: zonu.Lang, book: zonu.Book) -> str {
+    let out = ""
+    let inside = Map.new<u64, Vec<u64>>()
+    let under = Map.new<u64, Vec<u64>>()
+    for i in 0..book.todos.len() {
+        if book.todos[i].heading is .Some(h) { under.push_entry(h, i) } else { inside.push_entry(book.todos[i].list, i) }
+    }
+    let headings = Map.new<u64, Vec<u64>>()
+    for i in 0..book.headings.len() { headings.push_entry(book.headings[i].list, i) }
+    let tags = tag_names(book)
+    for id in everywhere(book) {
+        let .Some(at) = book.list_ix(id) else { continue }
+        let x = book.lists[at]
+        let ids = inside.lookup(id) ?? []
+        if (id == zonu.INBOX || x.loose.is_some()) && ids.is_empty() && !headings.contains(id) && x.note.is_empty() { continue }
+        if !out.is_empty() { out.push("\n") }
+        if id == zonu.INBOX { out.push("$INBOX_MARK\n") }
+        else if x.loose.is_some() { out.push(if x.folder == 0 { "$LOOSE_MARK\n" } else { "$AREA_MARK\n" }) }
+        out.push("# ${named(l, section_name(l, book, x))}\n")
+        let about: Vec<str> = []
+        if x.loose.is_none() && book.folder_ix(x.folder) is .Some(f) { about.push(l.export_folder(one_line(book.folders[f].name))) }
+        about.append_move(marks(l, x.when, x.due, x.repeat, x.remind, x.canceled is .Some(_), x.tags, tags, true))
+        for s in about { out.push("> $s\n") }
+        for s in note_lines(x.note) { out.push(if s.is_empty() { ">\n" } else { "> $s\n" }) }
+        out.push("\n")
+        let mine = headings.lookup(id) ?? []
+        for i in ids { written(mut out, l, book.todos[i], tags) }
+        for h in mine {
+            out.push("\n## ${named(l, book.headings[h].title)}\n\n")
+            if under.get_view(book.headings[h].id) is .Some(rows) { for i in rows { written(mut out, l, book.todos[i], tags) } }
+        }
+    }
+    out
+}
+
+/// The Inbox and all lists, as they stand in the sidebar.
+fn everywhere(book: zonu.Book) -> Vec<u64> {
+    [x.id for x in book.lists]
+}
+
+fn tag_names(book: zonu.Book) -> Map<u64, str> {
+    let out = Map.new<u64, str>()
+    for t in book.tags { out.insert(t.id, one_line(t.name)) }
+    out
+}
+
+priv fn tagged(ids: [u64], names: Map<u64, str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in ids { if names.lookup(id) is .Some(name) { out.push(name.clone()) } }
+    out
+}
+
+priv fn full_day(l: zonu.Lang, day: i64) -> str { "${l.day_month(day)} ${zonu.dates.civil(day).year}" }
+
+/// What there is to say about a to-do or list beyond its title: start, deadline, reminder, tags. `due` leaves out the
+/// deadline where that stands behind the title already.
+priv fn marks(l: zonu.Lang, when: Option<zonu.When>, due: Option<i64>, repeat: Option<zonu.Repeat>, remind: Option<i64>, canceled: bool, tags: Vec<u64>, names: Map<u64, str>, with_due: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if canceled { out.push(l.canceled()) }
+    match when {
+        .Some(.Day { day, evening }) => out.push(l.import_when(if evening { l.day_evening(full_day(l, day)) } else { full_day(l, day) }))
+        .Some(.Someday) => out.push(l.import_when(l.someday()))
+        _ => {}
+    }
+    if with_due && due is .Some(day) {
+        let words = full_day(l, day)
+        if repeat is .Some(r) { words.push(", ${l.repeat(r)}") }
+        out.push(l.import_due(words))
+    }
+    if remind is .Some(at) { out.push(l.export_reminder("${full_day(l, div_day(at))}, ${zonu.dates.clock(at)}")) }
+    let given = tagged(tags, names)
+    if !given.is_empty() { out.push(l.export_tags(std.text.join(given, ", "))) }
+    out
+}
+
+priv fn div_day(minute: i64) -> i64 { (minute - (minute % 1440 + 1440) % 1440) / 1440 }
+
+priv fn written(mut out: str, l: zonu.Lang, t: zonu.Todo, tags: Map<u64, str>) {
+    let title = named(l, t.title)
+    let now = zonu.dates.Now { minute: 0 }
+    // A date in the title itself must not be read as the deadline.
+    if t.due is .None && suffix(title, now) is .Some(hit) { title = "${title[0..hit.0]}\\${title[hit.0..title.len()]}" }
+    out.push("- ${box(t.is_done())} $title")
+    if t.due is .Some(day) {
+        let words = l.shared_due(full_day(l, day))
+        if t.repeat is .Some(r) { words.push(", ${l.repeat(r)}") }
+        out.push(" ($words)")
+    }
+    out.push("\n")
+    for s in t.steps { if !one_line(s.title).is_empty() { out.push("  - ${box(s.done)} ${one_line(s.title)}\n") } }
+    let more = marks(l, t.when, t.due, t.repeat, t.remind, t.canceled is .Some(_), t.tags, tags, false)
+    for f in t.files { more.push(l.export_file(one_line(f.path))) }
+    more.append_move(note_lines(t.note))
+    for c in t.comments {
+        if !more.is_empty() { more.push("") }
+        more.push("${full_day(l, div_day(c.at))}, ${zonu.dates.clock(c.at)}:")
+        more.append_move(note_lines(c.text))
+    }
+    for s in more { out.push(if s.is_empty() { "  >\n" } else { "  > $s\n" }) }
+}
+
+// ---- What is printed ----
+
+/// Which to-dos a page of paper shows.
+@derive(Copy, Eq, Show)
+pub enum Scope { Picked, Page, Everything }
+
+/// The all-lists option includes unfinished to-dos and list notes, even from an empty page.
+pub fn has_all(a: zonu.App) -> bool {
+    a.book.todos.any({ t => !t.is_done() }) || a.book.lists.any({ x => !x.note.is_empty() })
+}
+
+pub fn scopes(a: zonu.App) -> Vec<(str, Scope)> {
+    let out: Vec<(str, Scope)> = []
+    let n = if a.picked.is_empty() { 0 } else { count(parts(a, false)) }
+    if n > 0 {
+        out.push((a.lang.print_picked(n), .Picked))
+    }
+    if n > 0 || has_parts(a) { out.push((a.lang.print_page(one_line(a.heading())), .Page)) }
+    if has_all(a) { out.push((a.lang.print_all(), .Everything)) }
+    out
+}
+
+/// How much of the notes.
+@derive(Copy, Eq, Show)
+pub enum Notes { All, First, None }
+
+@derive(Eq)
+pub struct Sheet {
+    pub notes: Notes = .All
+    /// The note of each section's list, where it has one.
+    pub about: Vec<str> = []
+}
+
+/// The page of RTF for what was chosen in front of the Mac's dialog, and its title.
+pub fn paper(a: zonu.App, scope: Scope, notes: Notes) -> (str, str) {
+    let title = if scope is .Everything { a.channel.name().clone() } else { a.heading() }
+    let list: Option<u64> = if a.query.is_empty() && a.place is .List { id } { .Some(id) } else { .None }
+    let sections: Vec<zonu.Section> = []
+    let about: Vec<str> = []
+    if scope is .Everything {
+        let inside = Map.new<u64, Vec<u64>>()
+        for t in a.book.todos { if !t.is_done() { inside.push_entry(t.list, t.id) } }
+        for id in everywhere(a.book) {
+            let .Some(i) = a.book.list_ix(id) else { continue }
+            let ids = inside.lookup(id) ?? []
+            if ids.is_empty() && a.book.lists[i].note.is_empty() { continue }
+            sections.push(zonu.Section { title: section_name(a.lang, a.book, a.book.lists[i]), ids: move ids })
+            about.push(a.book.lists[i].note.clone())
+        }
+    } else {
+        sections = a.book.unfold(choice(a, scope is .Picked, false))
+        if list is .Some(id) && !(scope is .Picked) && a.book.list_ix(id) is .Some(i) { about.push(a.book.lists[i].note.clone()) }
+    }
+    (one_line(title), page(a.lang, title, sections, a.book, a.today, zonu.share.Sheet { notes, about: move about }))
+}

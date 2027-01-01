@@ -22,7 +22,7 @@ if [ "$1" = build ]; then
   grep '^pub const' core/build.blood > "$2"; LC_ALL=C ls -A > "$BOX/$RUN.source"
 else
   [ "$1 $2 $3 $4" = "run --release zonu.iconset.main --" ] || exit 1
-  mkdir -p "$5/Zonu.iconset"; echo "$6" > "$5/Zonu.iconset/icon"
+  mkdir -p "$5/Zonu.iconset"; echo "$6" > "$5/Zonu.iconset/icon"; echo bell > "$5/Reminder.wav"
 fi
 END
 cat > "$box/bin/iconutil" <<'END'
@@ -83,10 +83,15 @@ app="out/one/Zonu Nightly.app"
 pub const VERSION: str = "0.2.0-nightly.20261230+abc1234"
 pub const COMMIT: str = "abc1234def"' ] || fail "the nightly was compiled as something else"
 grep -q '= .Stable$' out/two/Zonu.app/Contents/MacOS/zonu || fail "Zonu was compiled as something else"
+scheme=CFBundleURLTypes.0.CFBundleURLSchemes.0
+[ "$(key "$app" "$scheme") $(key out/two/Zonu.app "$scheme")" = "zonu-nightly zonu" ] || fail "wrong URL scheme"
 [ "$(cat "$app/Contents/Resources/Zonu.icns") $(cat out/two/Zonu.app/Contents/Resources/Zonu.icns)" = "nightly stable" ] || fail "wrong icon"
 for part in LICENSE THIRD_PARTY_NOTICES.md; do cmp -s $part "$app/Contents/Resources/$part" || fail "no $part in the app"; done
 [ "$(key "$app" CFBundleIdentifier) $(key "$app" CFBundleShortVersionString) $(key "$app" CFBundleVersion) $(key "$app" ZonuVersion)" = \
   "nu.zo.app.nightly 0.2.0 42 0.2.0-nightly.20261230+abc1234" ] || fail "wrong Info.plist"
+[ "$(key "$app" NSServices.0.NSPortName) $(key "$app" NSServices.0.NSMenuItem.default) $(key out/two/Zonu.app NSServices.0.NSPortName)" = \
+  "nu.zo.app.nightly Add to Zonu Nightly nu.zo.app" ] || fail "wrong entry in the Services menu"
+plutil -lint -s "$app/Contents/Resources/de.lproj/ServicesMenu.strings" && [ -f "$app/Contents/Resources/Reminder.wav" ] || fail "no German entry, or no bell"
 [ "$(LC_ALL=C ls -A out/one) / $(LC_ALL=C ls -A out/two)" = "Zonu Nightly.app
 Zonu-Nightly.dmg / Zonu.app
 Zonu.dmg" ] || fail "something else in ZONU_OUT"

@@ -1,0 +1,274 @@
+/// A server, devices and a cryptography that only pretend, so that whole stories run in memory and always the same way.
+namespace zonu.sync
+
+/// Hides nothing and is no cryptography at all. But like the real one it notices every change.
+layer Pretend(seed: u64): Vault {
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+
+    fn fill(mut out: [u8]) -> bool {
+        let n = count.fetch_add(1, .Relaxed)
+        stretch("$seed $n", mut out)
+        true
+    }
+
+    fn derive(secret: [u8], info: str, mut out: [u8]) -> bool {
+        stretch("${std.enc.hex_32(std.hash.blake3(secret))} $info", mut out)
+        true
+    }
+
+    fn hash(data: [u8], mut out: [u8]) -> bool {
+        stretch(std.enc.hex_32(std.hash.blake3(data)), mut out)
+        true
+    }
+
+    fn seal(key: [u8], nonce: [u8], aad: [u8], plain: [u8], mut sealed: [u8]) -> bool {
+        for i in 0..plain.len { sealed[i] = plain[i] }
+        let tag = mark(key, nonce, aad, plain)
+        for i in 0..16u64 { sealed[plain.len + i] = tag[i] }
+        true
+    }
+
+    fn open(key: [u8], nonce: [u8], aad: [u8], sealed: [u8], mut plain: [u8]) -> bool {
+        for i in 0..plain.len { plain[i] = sealed[i] }
+        std.bytes.eq(mark(key, nonce, aad, plain)[0..16], sealed[plain.len..sealed.len])
+    }
+}
+
+fn mark(key: [u8], nonce: [u8], aad: [u8], plain: [u8]) -> [u8; 32] {
+    let b = std.bytes.Bytes.with_capacity(plain.len + 128)
+    for part in [key, nonce, aad, plain] { put_bytes(mut b, part) }
+    std.hash.blake3(b)
+}
+
+fn stretch(of: str, mut out: [u8]) {
+    let i: u64 = 0
+    while i < out.len {
+        let sum = std.hash.blake3(std.bytes.of_str("$of $i"))
+        for k in 0..std.num.min(32, out.len - i) { out[i + k] = sum[k] }
+        i += 32
+    }
+}
+
+struct Server {
+    epoch: u64 = 0
+    head: u64 = 0
+    floor: u64 = 0
+    log: Vec<Pulled> = []
+    receipts: Map<zonu.sync.Id, (u64, u64)> = Map.new<zonu.sync.Id, (u64, u64)>()
+    checkpoint: Vec<Vec<u8>> = []
+    checkpoint_id: str = ""
+    staged: Vec<Vec<u8>> = []
+    staged_id: str = ""
+    deleted: bool = false
+    /// So many records at most are in one answer.
+    page: u64 = 256
+    asked: u64 = 0
+    /// Only so many changes have room, until a snapshot takes their place.
+    room: u64 = 1_000_000
+}
+
+fn check_sum(data: [u8]) -> u64 {
+    let sum = std.hash.blake3(data)
+    let out: u64 = 0
+    for i in 0..8u64 { out = out << 8 | sum[i].to_u64() }
+    out
+}
+
+fn Server.put_end(s: Server, mut b: std.bytes.Bytes) {
+    put_u(mut b, s.floor)
+    if s.checkpoint.is_empty() {
+        put_id(mut b, NONE)
+        return
+    }
+    b.push_bytes(raw(s.checkpoint_id))
+    put_u(mut b, s.checkpoint.len())
+}
+
+/// What the real server does, without its limits.
+fn Server.answer(mut s: Server, ask: Ask) -> Answer fails { std.Malformed } {
+    s.asked += 1
+    if s.deleted { return Answer { status: 410 } }
+    if ask.path.starts_with("/v1/sync?since=") {
+        let since = std.num.parse_u64(ask.path["/v1/sync?since=".len()..]) ?? 0
+        if since > s.head { return Answer { status: 409 } }
+        let b = std.bytes.Bytes.new()
+        b.push_u64_be(s.epoch)
+        b.push_u64_be(0)
+        if since < s.floor {
+            put_u(mut b, s.head)
+            b.push_bytes([0, 0, 0])
+            s.put_end(mut b)
+            return Answer { status: 200, body: b.into_vec() }
+        }
+        let r = std.bytes.Reader.new(ask.body)
+        if s.log.len() >= s.room && ask.body[0] != 0 { return Answer { status: 507 } }
+        let acks: Vec<u64> = []
+        for _ in 0..get_count(mut r, MAX_RECORDS)? {
+            let (kind, record) = get_record(mut r)?
+            if s.receipts.lookup(record.id) is .Some(old) {
+                if old.1 != check_sum(record.blob) { return Answer { status: 422 } }
+                acks.push(old.0)
+                continue
+            }
+            if s.head == 0 && s.epoch == 0 { s.epoch = 7 }
+            s.head += 1
+            s.receipts.insert(record.id, (s.head, check_sum(record.blob)))
+            s.log.push(Pulled { seq: s.head, kind, record: move record })
+            acks.push(s.head)
+        }
+        // The epoch may only just have been made.
+        let whole = std.bytes.Bytes.new()
+        whole.push_u64_be(s.epoch)
+        whole.push_u64_be(0)
+        put_u(mut whole, s.head)
+        put_u(mut whole, acks.len())
+        for seq in acks { put_u(mut whole, seq) }
+        let rows = [i for i in 0..s.log.len() if s.log[i].seq > since && !acks.contains(s.log[i].seq)]
+        let count = std.num.min(rows.len(), s.page)
+        put_u(mut whole, count)
+        for i in rows[0..count] {
+            put_u(mut whole, s.log[i].seq)
+            put_record(mut whole, s.log[i].kind, s.log[i].record)
+        }
+        put_bool(mut whole, count < rows.len())
+        s.put_end(mut whole)
+        return Answer { status: 200, body: whole.into_vec() }
+    }
+    let rest = ask.path["/v1/snapshots/".len()..]
+    let id = rest[0..32].clone()
+    let part = rest[33..].clone()
+    if ask.method == "GET" {
+        let n = std.num.parse_u64(part) ?? 0
+        if id != s.checkpoint_id || n >= s.checkpoint.len() { return Answer { status: 404 } }
+        return Answer { status: 200, body: s.checkpoint[n].clone() }
+    }
+    if ask.method == "PUT" {
+        if part == "0" { s.staged = []; s.staged_id = id.clone() }
+        if id != s.staged_id { return Answer { status: 409 } }
+        s.staged.push(ask.body.clone())
+        return Answer { status: 204 }
+    }
+    let r = std.bytes.Reader.new(ask.body)
+    let covers = get_u(mut r)?
+    let count = get_u(mut r)?
+    let epoch = get_id(mut r)?
+    let was = Id.from_bytes(raw(s.checkpoint_id)) ?? NONE
+    if epoch.hi != s.epoch || get_id(mut r)? != was { return Answer { status: 412 } }
+    if id != s.staged_id || covers < s.floor || covers > s.head || count != s.staged.len() { return Answer { status: 409 } }
+    s.floor = covers
+    s.checkpoint = std.mem.take(mut s.staged)
+    s.checkpoint_id = std.mem.take(mut s.staged_id)
+    s.log.retain { p => p.seq > covers }
+    Answer { status: 204 }
+}
+
+/// A device: what is in its memory, and the folder that is all it has left after a crash.
+struct Device { dir: str, book: zonu.Book, engine: Engine, now: u64, choice: Choice = .Ask }
+
+const SECRET: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+/// Some day in 2026.
+const NOW: u64 = 1_790_000_000_000
+
+fn Device.minute(d: Device) -> i64 { (d.now / 60_000).to_i64() }
+
+fn device(dir: str, move book: zonu.Book) -> Device needs { std.sys.Fs, Vault } fails { NoVault, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    zonu.store.save(dir, book, false)?
+    provide { Folder(dir, 0) } { Device { dir: dir.clone(), book: move book, engine: Engine.open(SECRET)?, now: NOW } }
+}
+
+/// Everything in memory is gone.
+fn Device.restart(mut d: Device) needs { std.sys.Fs, Vault } fails { NoVault, std.sys.IoError, std.Malformed } {
+    d.book = zonu.store.parse(std.sys.Fs.read_text(zonu.store.file(d.dir))?) ?? zonu.Book.new()
+    d.engine = provide { Folder(d.dir, 0) } { Engine.open(SECRET)? }
+}
+
+/// Syncs until there is nothing left to do. With `lose` the answer to that request never arrives.
+fn Device.sync(mut d: Device, mut s: Server, lose: u64 = 0) -> Step needs { std.sys.Fs, Vault } fails { std.Malformed } {
+    d.now += 60_000
+    let minute = d.minute()
+    let n: u64 = 0
+    provide { Folder(d.dir, minute) } {
+        let step = d.engine.look(mut d.book, d.choice, d.now, minute)
+        d.choice = .Ask
+        while step is .On {
+            let .Some(ask) = d.engine.ask(d.book) else { return .Trouble }
+            n += 1
+            let answer = s.answer(ask)?
+            if n == lose { answer = Answer {} }
+            assert n < 2000
+            step = d.engine.take(mut d.book, answer, d.now, minute)
+        }
+        step
+    }
+}
+
+/// Only what somebody would notice, and no numbers, which differ between devices.
+fn tell(b: zonu.Book) -> str {
+    let out = std.bytes.Bytes.new()
+    for line in b.top() {
+        if b.folder_ix(line) is .Some(f) {
+            out.push_str("[${b.folders[f].name}]\n")
+            for l in b.inside(line) { tell_list(b, l, mut out) }
+        } else { tell_list(b, line, mut out) }
+    }
+    tell_list(b, zonu.INBOX, mut out)
+    std.bytes.to_str(out) ?? ""
+}
+
+fn tell_list(b: zonu.Book, list: u64, mut out: std.bytes.Bytes) {
+    out.push_str(if list == zonu.INBOX { "Inbox:\n" } else { "${b.list_name(list)}:\n" })
+    for t in b.todos {
+        if t.list != list { continue }
+        let next = if b.todo_ix(t.next) is .Some(n) { b.todos[n].title.clone() } else { "" }
+        out.push_str("- ${t.title}|${t.starred}|${t.created}|${t.done_at}|${t.due}|${t.repeat}|${t.remind}|${t.note}|$next\n")
+        for s in t.steps { out.push_str("  o ${s.title} ${s.done}\n") }
+        for c in t.comments { out.push_str("  c ${c.text} ${c.at}\n") }
+        for f in t.files { out.push_str("  f ${f.name} ${f.path}\n") }
+    }
+}
+
+fn todo(title: str) -> zonu.Todo { zonu.Todo { id: 0, list: zonu.INBOX, title: title.clone(), created: 29_000_000 } }
+
+/// Whether the book is one the app would have written itself.
+fn is_sound(b: zonu.Book) -> bool {
+    let c = b.clone()
+    c.mend()
+    c == b
+}
+
+test "two devices end up with the same" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let book = zonu.Book.new()
+        let home = book.add_folder("Home")
+        let food = book.add_list("Food")
+        let work = book.add_list("Work")
+        book.place(food, zonu.Slot { folder: home })
+        let milk = book.add(zonu.Todo { list: food, starred: true, due: .Some(20_000), note: "Two of them", steps: [zonu.Step { id: 90, title: "Ask", done: true }], ..todo("Milk") })
+        book.add(zonu.Todo { list: work, comments: [zonu.Comment { id: 91, text: "Why?", at: 5 }], files: [zonu.File { id: 92, name: "a.pdf", path: "/a.pdf" }], ..todo("Plan") })
+        book.add(todo("Rest"))
+        book.mend()
+        let a = device("a", book.clone())?
+        let before = a.book.clone()
+        assert a.sync(mut s)? is .Done
+        assert a.book == before
+        let b = device("b", zonu.Book.new())?
+        assert b.sync(mut s)? is .Done
+        assert tell(a.book) == tell(b.book)
+        assert is_sound(b.book)
+        // Nothing more to say.
+        let head = s.head
+        assert a.sync(mut s)? is .Done && b.sync(mut s)? is .Done && s.head == head
+        // Different fields of one to-do both survive, and a delete arrives.
+        a.book.todos[a.book.todo_ix(milk) ?? 0].title = "Oat milk"
+        let there = b.book.todos.find_index({ t => t.title == "Milk" }) ?? 0
+        b.book.todos[there].due = .Some(20_001)
+        b.book.todos.retain { t => t.title != "Rest" }
+        assert a.sync(mut s)? is .Done && b.sync(mut s)? is .Done && a.sync(mut s)? is .Done
+        assert tell(a.book) == tell(b.book) && a.book.todos.len() == 2
+        let t = a.book.todos[a.book.todo_ix(milk) ?? 0]
+        assert t.title == "Oat milk" && t.due == .Some(20_001)
+        assert is_sound(a.book) && is_sound(b.book)
+    }
+}

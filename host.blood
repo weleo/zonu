@@ -5,9 +5,18 @@ namespace zonu.host
 pub extern service Mac {
     fn dock_icon(rgba: [u8]) = "zonu_dock_icon"
     fn appearance() -> u32 = "zonu_appearance"
+    /// 0 for what macOS uses, 1 for light, 2 for dark, in everything of Zonu's.
+    fn theme(which: u32) = "zonu_theme"
+    /// 0 for Monday to 6 for Sunday, as set in System Settings.
+    fn week_start() -> u32 = "zonu_week_start"
+    /// 1 if dates begin with the day, plus 2 if the clock has twelve hours, as set in System Settings.
+    fn date_style() -> u32 = "zonu_date_style"
     fn menu(sheet: [u8]) = "zonu_menu"
+    fn menu_input(handle: u64, kind: u32, find: u32, go_to: u32) = "zonu_menu_input"
+    fn menu_custom(n: u64) -> u32 = "zonu_menu_custom"
     fn menu_next() -> u32 = "zonu_menu_next"
-    fn menu_state(can: u64, on: u64) = "zonu_menu_state"
+    fn menu_dock(sheet: [u8]) = "zonu_menu_dock"
+    fn menu_state(can: u64, more: u64, on: u64, other: u64) = "zonu_menu_state"
     /// Which of its languages the Mac prefers for Zonu: 0 for English, 1 for German.
     fn language() -> u32 = "zonu_language"
     fn round_bar(title: [u8]) = "zonu_round_bar"
@@ -16,24 +25,63 @@ pub extern service Mac {
     fn system_color(which: u32) -> u32 = "zonu_system_color"
     fn pop(sheet: [u8], x: i32, y: i32, how: u32) -> u32 = "zonu_pop"
     fn key_taken(key: u32, mods: u32) -> u32 = "zonu_key_taken"
+    fn key_code(ch: u32) -> u32 = "zonu_keys_code"
+    fn letters(mut out: [u32]) -> u64 = "zonu_keys_letters"
+    fn layout_changed() -> u32 = "zonu_keys_layout_changed"
+    fn record(on: u32) = "zonu_keys_record"
+    fn recorded(mut mods: u64) -> u32 = "zonu_keys_recorded"
+    /// 1 when Quick Add was dragged since: its left and upper edge, and the lower edge and height of the screen.
+    fn bar_moved(mut x: f32, mut top: f32, mut low: f32, mut tall: f32) -> u32 = "zonu_bar_moved"
     fn sound_load(which: u32, wav: [u8]) = "zonu_sound_load"
     fn sound_play(which: u32) = "zonu_sound_play"
 }
 
 /// The windows of the running app.
 @derive(Copy, Eq, Show)
-pub enum Win { Main, Quick, Settings }
+pub enum Win { Main, Quick, Settings, Tags }
 
 pub const HOTKEY: u32 = 1
-/// Where W is on the keyboard, for macOS.
-const KEY_W: u32 = 13
+/// Quick Add with a link to what is in front.
+pub const HOTKEY_CAPTURE: u32 = 2
 
-/// Asks for the keys of Quick Add in every app. False when another one has them to itself.
-pub fn call_by_key(mut w: ui.Window) -> bool needs { ui.WindowHost, Mac } {
-    let mods = zonu.CHANNEL.call()
-    let taken = Mac.key_taken(KEY_W, ui.engine.mac_mod_bits(mods)) == 1
+/// AppKit's function keys start at U+F704.
+const F1: u32 = 0xf704
+
+/// Extra printable keys beyond the default bindings, refreshed on a change of input source.
+pub fn letters() -> Vec<u32> needs { Mac } {
+    let keys = Vec.filled<u32>(128 * 4, 0)
+    let n = Mac.letters(mut keys)
+    let extra: Vec<u32> = []
+    for ch in keys[0..n] {
+        if ch > 0xff && ch != 0x1e9e && !(ch >= 0xf700 && ch <= 0xf8ff) && !extra.contains(ch) { extra.push(ch) }
+    }
+    extra
+}
+
+pub fn recorded() -> Option<zonu.keys.Chord> needs { Mac } {
+    let mods = 0u64
+    let ch = Mac.recorded(mut mods)
+    if ch == 0 { return .None }
+    let key = if ch == 27 { "esc" } else if ch >= F1 && ch < F1 + 12 { "F${ch - F1 + 1}" } else {
+        let s = ""
+        s.push_char(std.text.Char(ch))
+        s
+    }
+    .Some(zonu.keys.Chord { key: move key, mods })
+}
+
+/// Asks for one of the two keys of Quick Add in every app. False when another one has it to itself.
+pub fn call_by_key(mut w: ui.Window, hotkey: u32, chord: zonu.keys.Chord) -> bool needs { ui.WindowHost, Mac } {
+    // Release the old one before checking, even if the keyboard layout lost the new key.
+    let _ = w.unregister_hotkey(hotkey)
+    if chord.key.is_empty() { return true }
+    let ch = if chord.function() > 0 { F1 + chord.function().to_u32() - 1 } else { std.text.scalar_at(chord.key, 0) }
+    let code = Mac.key_code(ch)
+    if code >= 128 { return false }
+    let mods = zonu.shortcuts.mods(chord)
+    let taken = Mac.key_taken(code, ui.engine.mac_mod_bits(mods)) == 1
     // Asked for either way: it works as soon as the other app is gone.
-    w.register_hotkey(HOTKEY, KEY_W, mods) && !taken
+    w.register_hotkey(hotkey, code, mods) && !taken
 }
 
 /// A change in any display option wakes the window and invalidates all three scenes together.
@@ -48,12 +96,48 @@ pub fn colors() -> zonu.look.Colors needs { Mac } {
     appearance(Mac.appearance(), Mac.system_color(0), Mac.system_color(1))
 }
 
-/// The title bar of the main window, and whether the windows are in front. In full screen there is none of the Mac's, and Zonu's stays as tall as it was.
-pub fn title_bar(before: zonu.look.TitleBar) -> zonu.look.TitleBar needs { Mac } {
+/// The title bar of the main window, and whether the windows are in front, in points of which one is `scale` of the Mac's.
+/// In full screen, or without a window, there is none, and Zonu's stays as tall as it was.
+pub fn title_bar(before: zonu.look.TitleBar, scale: f32) -> zonu.look.TitleBar needs { Mac } {
     let (tall, buttons) = (Mac.title_size(0), Mac.title_size(1))
     let settings = Mac.title_size(3) == 1
-    if buttons < 0 { return zonu.look.TitleBar { settings, ..before } }
-    zonu.look.TitleBar { tall: if tall > 0 { tall.to_f32() } else { before.tall }, buttons: buttons.to_f32(), front: Mac.title_size(2) == 1, settings }
+    let by = before.scale / scale
+    if buttons < 0 { return zonu.look.TitleBar { settings, scale, tall: before.tall * by, buttons: before.buttons * by, ..before } }
+    zonu.look.TitleBar { tall: if tall > 0 { tall.to_f32() / scale } else { before.tall * by }, buttons: buttons.to_f32() / scale, front: Mac.title_size(2) == 1, settings, scale }
+}
+
+/// Light or dark also for what macOS draws: title bars, menus, sheets and dialogs.
+pub fn theme(to: zonu.Theme) needs { Mac } { Mac.theme(match to { .System => 0, .Light => 1, .Dark => 2 }) }
+
+/// Draws all of the main window `scale` times as large. The window itself keeps its size, unless it would be too small.
+pub fn zoom<Win: std.Copy + std.Eq + std.Storable>(mut r: ui.app.Runner<Win, zonu.Msg>, win: Win, scale: f32) -> bool needs { ui.WindowHost } {
+    let .Some(slot) = r.find_slot(win) else { return false }
+    let .Some(w) = r.take_slot(slot) else { return false }
+    let was = w.sh.ui_scale()
+    let (wide, high) = (w.session.scene.slab.v.vw * was, w.session.scene.slab.v.vh * was)
+    // Never larger than the screen, even if it gets tight.
+    let (least_w, least_h) = (MIN_W * scale, MIN_H * scale)
+    let screen: Option<ui.DisplayMetrics> = match w.sh.window_display() { .Some(d) => .Some(d), .None => w.sh.display_at_pointer() }
+    if screen is .Some(d) {
+        let s = std.simd.f32x4.to_array(d.visible)
+        least_w = std.f32.min(least_w, s[2])
+        least_h = std.f32.min(least_h, s[3])
+    }
+    // The window grows first where it has to, since only a change of the scale tells it its new size.
+    let _ = w.sh.set_min_size(least_w / was, least_h / was)
+    let _ = w.sh.set_ui_scale(std.f32.round(scale * 1000.0).to_u64())
+    let _ = w.sh.set_min_size(least_w / scale, least_h / scale)
+    // It grows to the right and down, perhaps over the edge of the screen.
+    if (least_w > wide || least_h > high) && screen is .Some(d) && w.sh.panel_origin() is .Some((x, y)) {
+        let s = std.simd.f32x4.to_array(d.visible)
+        let _ = w.sh.set_panel_origin(std.f32.max(std.f32.min(x, s[0] + s[2] - std.f32.max(wide, least_w)), s[0]), std.f32.max(y, s[1]))
+    }
+    // The new size arrives as an event. Until then a frame or two would be laid out for the old one.
+    w.session.scene.slab.v.vw = std.f32.max(wide, least_w) / scale
+    w.session.scene.slab.v.vh = std.f32.max(high, least_h) / scale
+    r.restore_slot(slot, move w)
+    r.invalidate(win)
+    true
 }
 
 /// Shows the open menu and waits until it is gone. What was chosen, or what leaving it means.
@@ -90,13 +174,17 @@ pub fn clocks() -> zonu.dates.Change needs { std.sys.Clock } {
 pub const WALL_W: u64 = 1600
 pub const WALL_H: u64 = 1000
 
-pub fn window(a: zonu.App) -> ui.app.WindowSpec {
+pub const MIN_W: f32 = 900.0
+pub const MIN_H: f32 = 520.0
+
+/// `ready` once it draws in the size that was chosen.
+pub fn window(a: zonu.App, ready: bool = true) -> ui.app.WindowSpec {
     ui.app.WindowSpec {
         kind: .Standard {
             initial_size: ui.Size { w: 1180.0, h: 760.0 }
-            min: .Some(ui.Size { w: 900.0, h: 520.0 })
+            min: .Some(ui.Size { w: MIN_W, h: MIN_H })
             toolbar: .Unified {}
-            visible: a.window
+            visible: a.window && ready
         }
         theme: if a.colors.dark { .Dark } else { .Light }
         motion: a.colors.motion()
@@ -114,22 +202,46 @@ pub fn settings_window(a: zonu.App) -> ui.app.WindowSpec {
     }
 }
 
+pub fn tags_window(a: zonu.App) -> ui.app.WindowSpec {
+    let size = ui.Size { w: zonu.tags_view.WIDE, h: zonu.tags_view.TALL }
+    ui.app.WindowSpec { kind: .Standard { initial_size: size, min: .Some(size), toolbar: .Unified {}, visible: true }, ..zonu.host.settings_window(a) }
+}
+
 /// Quick Add takes the keyboard without bringing Zonu forward, so the app before never lost its turn.
 pub fn quick_window(a: zonu.App, spot: zonu.BarSpot) -> ui.app.WindowSpec {
     let h = a.bar_height()
+    let (x, y) = a.bar_origin(spot)
     ui.app.WindowSpec {
-        kind: .FloatingPanel { size: ui.Size { w: spot.wide, h }, origin: .Some(ui.app.Point { x: spot.x, y: spot.top - h }), visible: a.bar.up is .Some(_) }
+        kind: .FloatingPanel { size: ui.Size { w: spot.wide, h }, origin: .Some(ui.app.Point { x, y }), visible: a.bar.up is .Some(_) }
         theme: if a.colors.dark { .Dark } else { .Light }
         motion: a.colors.motion()
     }
 }
 
-/// The upper middle of the screen the pointer is on.
-pub fn quick_spot(w: ui.Window) -> zonu.BarSpot needs { ui.WindowHost } {
-    let .Some(d) = w.display_at_pointer() else { return zonu.BarSpot { x: 320.0, top: 640.0, wide: zonu.BAR_W } }
+/// Quick Add in the size of text that was chosen. Before its first frame, so that it never shows in another one.
+pub fn quick_scale(mut w: ui.Window, a: zonu.App) needs { ui.WindowHost } {
+    let to = std.f32.round(a.scale() * 1000.0).to_u64()
+    if std.f32.round(w.ui_scale() * 1000.0).to_u64() == to || !w.set_ui_scale(to) { return }
+    // The panel grew or shrank around its middle.
+    if a.bar.up is .Some(spot) {
+        let (x, y) = a.bar_origin(spot)
+        let _ = w.set_panel_origin(x, y)
+    }
+}
+
+/// The upper middle of the screen the pointer is on, for a bar drawn `scale` times as large.
+pub fn quick_spot(w: ui.Window, scale: f32) -> zonu.BarSpot needs { ui.WindowHost } {
+    let .Some(d) = w.display_at_pointer() else { return zonu.BarSpot { x: 320.0, top: 640.0, wide: zonu.look.BAR_W } }
     let s = std.simd.f32x4.to_array(d.visible)
-    let wide = std.f32.min(zonu.BAR_W, s[2] - 48.0)
-    zonu.BarSpot { x: std.f32.round(s[0] + (s[2] - wide) / 2.0), top: std.f32.round(s[1] + s[3] * 0.78), wide }
+    let wide = std.f32.floor(std.f32.min(zonu.look.BAR_W, (s[2] - 48.0) / scale))
+    zonu.BarSpot { x: std.f32.round(s[0] + (s[2] - wide * scale) / 2.0), top: std.f32.round(s[1] + s[3] * 0.78), wide, low: s[1], tall: s[3] }
+}
+
+/// Where the bar was dragged by its upper edge since the last time, on whatever screen it is now.
+pub fn quick_moved(wide: f32) -> Option<zonu.BarSpot> needs { Mac } {
+    let (x, top, low, tall): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+    if Mac.bar_moved(mut x, mut top, mut low, mut tall) == 0 { return .None }
+    .Some(zonu.BarSpot { x, top, wide, low, tall })
 }
 
 /// Uploads what never changes: the icon and the ribbon.

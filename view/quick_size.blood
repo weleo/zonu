@@ -1,0 +1,197 @@
+/// How large Quick Add is, from top to bottom: the bar, what was added to it, the foot, and what is unfolded. All of it
+/// is for text in the usual size. Only where the panel stands and how high the screen is count in points of the screen.
+namespace zonu
+
+/// The foot, which there is only for a new to-do.
+pub fn App.bar_foot(a: zonu.App) -> f32 { a.bar_base() + if a.bar.find || a.entry.hint is .None { 0.0 } else { zonu.look.BAR_HINT } }
+
+/// Its buttons alone.
+fn App.bar_base(a: zonu.App) -> f32 { if a.bar.find { 0.0 } else { zonu.look.BAR_FOOT } }
+
+/// The note, the checklist and the room around them, however tall that is.
+fn App.draft_whole(a: zonu.App) -> f32 {
+    if a.bar.find { return 0.0 }
+    let note = if a.entry.open { std.f32.max(a.entry.tall, zonu.look.NOTE_LEAST) + zonu.look.ENTRY_GAP } else { 0.0 }
+    let steps = if a.entry.steps.is_empty() { 0.0 } else { a.entry.steps.len().to_f32() * zonu.look.ENTRY_STEP + zonu.look.ENTRY_GAP }
+    note + steps
+}
+
+/// On a short display the choices scroll too. Keep enough of the draft for the line being edited.
+fn App.bar_room(a: zonu.App) -> f32 {
+    let screen = if a.bar.up is .Some(s) { s.tall / a.scale() } else { 900.0 }
+    screen - 2.0 * zonu.look.MARGIN - zonu.look.BAR_H - a.bar_foot()
+}
+
+pub fn App.lines_shown(a: zonu.App, n: u64) -> f32 {
+    let room = a.bar_room() - std.f32.min(a.draft_whole(), zonu.look.DRAFT_LEAST) - zonu.look.BAR_HEAD
+    let lines = std.f32.max(1.0, std.f32.floor(room) / zonu.look.BAR_LINE)
+    let shown = std.f32.min(n.to_f32(), std.f32.min(8.5, lines))
+    if a.bar.drop is .Tags { std.f32.floor(shown) } else { shown }
+}
+
+fn App.drawer_height(a: zonu.App) -> f32 {
+    let n = if a.bar_empty() { 1 } else { a.bar_count() }
+    if n == 0 { return 0.0 }
+    let lines = a.lines_shown(n) * zonu.look.BAR_LINE
+    zonu.look.BAR_HEAD + if a.bar_calendar() { std.f32.max(lines, zonu.look.BAR_MONTH_H) } else { lines }
+}
+
+/// Whether there is room for a calendar next to the days. It keeps its place while something is typed instead.
+pub fn App.bar_calendar(a: zonu.App) -> bool {
+    !a.bar.find && a.bar.drop is .Days | .When && a.bar_room() - std.f32.min(a.draft_whole(), zonu.look.DRAFT_LEAST) - zonu.look.BAR_HEAD >= zonu.look.BAR_MONTH_H
+}
+
+/// The part of the draft that shows. The rest is scrolled to, so that the bar never outgrows the screen.
+pub fn App.draft_height(a: zonu.App) -> f32 {
+    let room = a.bar_room() - a.drawer_height()
+    std.f32.min(a.draft_whole(), std.f32.max(room, zonu.look.DRAFT_LEAST))
+}
+
+/// The parts of the panel that come and go.
+@derive(Copy, Eq, Show)
+pub struct BarSizes {
+    pub draft: f32 = 0.0
+    pub hint: f32 = 0.0
+    pub drawer: f32 = 0.0
+}
+
+/// On the way from one height to another. The window and what is drawn in it both go by `at`, so neither runs ahead.
+@derive(Copy)
+pub struct Grow {
+    from: zonu.BarSizes
+    to: zonu.BarSizes
+    at: zonu.BarSizes
+    since: u64
+}
+
+/// In whole points, as the window has them.
+priv fn between(a: f32, b: f32, x: f32) -> f32 { std.f32.round(a + (b - a) * x) }
+
+/// Where the panel is going.
+fn App.bar_goal(a: zonu.App) -> zonu.BarSizes {
+    zonu.BarSizes { draft: a.draft_height(), hint: a.bar_foot() - a.bar_base(), drawer: a.drawer_height() }
+}
+
+pub fn App.bar_sizes(a: zonu.App) -> zonu.BarSizes { if a.grow is .Some(g) { g.at } else { a.bar_goal() } }
+
+pub fn App.bar_height(a: zonu.App) -> f32 {
+    let s = a.bar_sizes()
+    zonu.look.BAR_H + a.bar_base() + s.draft + s.hint + s.drawer
+}
+
+/// The first frame must expose the new field, or the toolkit drops keystrokes while it is clipped.
+/// Start with the top inset and a sliver of the field, then ease the remaining distance.
+fn App.bar_begin(mut a: zonu.App, field: ui.Id, mut cmds: ui.Cmds<zonu.Msg>) {
+    a.bar.focus = field
+    if a.grow is .Some(current) {
+        let g = current
+        if field == zonu.bar_seek() {
+            g.at.drawer = std.f32.max(g.at.drawer, zonu.look.NEAR)
+        } else {
+            let height = a.draft_height()
+            let first = height - zonu.look.ENTRY_STEP + zonu.look.NEAR
+            if height - g.at.draft <= zonu.look.ENTRY_STEP + zonu.look.ENTRY_GAP {
+                g.at.draft = std.f32.max(g.at.draft, first)
+            }
+        }
+        a.grow = .Some(g)
+    }
+    cmds.focus(field)
+}
+
+/// One step of the way, at `now` in nanoseconds. Says whether there is more to come.
+///
+/// Results of a search and the way between Add and Search don't wait for anything. Neither does anyone who asked the
+/// Mac for less motion.
+pub fn App.bar_grow(mut a: zonu.App, now: u64) -> bool {
+    let to = a.bar_goal()
+    let still = a.bar.up is .None || a.bar.find || a.colors.reduce_motion
+    if still {
+        a.grow = .None
+        return false
+    }
+    let .Some(g) = a.grow else {
+        a.grow = .Some(zonu.Grow { from: to, to, at: to, since: now })
+        return false
+    }
+    if g.at == to {
+        // A reversal before the first frame cancels the old destination, too.
+        if g.to != to { a.grow = .Some(zonu.Grow { from: to, to, at: to, since: now }) }
+        return false
+    }
+    if g.to != to {
+        g.from = g.at
+        g.to = to
+        g.since = now
+    }
+    let x = motion.ease_at(.CubicOut, std.f32.min(1.0, (now - std.num.min(now, g.since)).to_f32() / zonu.look.GROW.to_f32()))
+    let was = g.from
+    g.at = if x >= 1.0 { to } else { zonu.BarSizes { draft: between(was.draft, to.draft, x), hint: between(was.hint, to.hint, x), drawer: between(was.drawer, to.drawer, x) } }
+    a.grow = .Some(g)
+    true
+}
+
+/// Where the lower left corner of the bar goes. Near the lower edge of the screen it grows upwards.
+pub fn App.bar_origin(a: zonu.App, spot: zonu.BarSpot) -> (f32, f32) {
+    let h = std.f32.round(a.bar_height() * a.scale())
+    (spot.x, std.f32.max(spot.top - h, spot.low))
+}
+
+/// The lines that show, and where the first of them starts.
+pub fn App.bar_window(a: zonu.App) -> ui.ListAt {
+    let n = a.bar_count()
+    let first = a.bar.roll.to_u64()
+    let end = std.num.min((a.bar.roll + a.lines_shown(n)).to_u64() + 1, n)
+    ui.ListAt { first, end, anchor: first, top: (first.to_f32() - a.bar.roll) * zonu.look.BAR_LINE, sticky: .None, count: n }
+}
+
+namespace zonu.quick_view
+
+fn field_of(into: zonu.EntrySpot) -> ui.Id {
+    match into {
+        .Title => zonu.bar_field()
+        .Note => zonu.entry_paper()
+        .Step { id } => zonu.entry_step(id).child("title")
+    }
+}
+
+/// Use the panel's current byte selection, including one made with the mouse.
+pub fn paste_at(w: ui.Scene<zonu.Msg>, into: zonu.EntrySpot, move text: str) -> Option<zonu.Msg> {
+    let field = field_of(into)
+    if w.focused() != field || w.eph.preedit.is_some() { return .None }
+    let (from, to) = if w.eph.selection is .Some(s) && s.field == field {
+        (std.num.min(s.anchor, s.head).to_u64(), std.num.max(s.anchor, s.head).to_u64())
+    } else if w.eph.caret is .Some(k) && k.field == field { (k.at.to_u64(), k.at.to_u64()) } else { (0u64, 0u64) }
+    .Some(.Bar { act: .Entry { act: .Pasted { into, from, to, text: move text } } })
+}
+
+/// Between two frames: takes in how tall the note has become and keeps what has the keyboard in sight. Says whether
+/// the window has to be drawn anew.
+pub fn follow(mut a: zonu.App, mut w: ui.Scene<zonu.Msg>, mut last: ui.Id) -> bool {
+    a.bar.composing = w.eph.preedit.is_some()
+    let moved = false
+    if a.entry.open && w.rect_of(zonu.entry_paper()) is .Some(r) && r.h != a.entry.tall {
+        a.entry.tall = r.h
+        moved = true
+    }
+    // Once a field comes into view, finish a focus request that arrived while it was clipped.
+    let target = a.bar.focus
+    if !target.is_none() {
+        if !w.focused().is_none() { a.bar.focus = ui.NO_KEY }
+        else if w.control(target) is .Some(pick) {
+            let _ = ui.focus_button(mut w.eph, target)
+            w.eph.focus_owner = .Some(pick.target.owner)
+            let _ = ui.engine.place_field_focus(mut w, target)
+            a.bar.focus = ui.NO_KEY
+            w.invalidate()
+            moved = true
+        }
+    }
+    let id = w.focused()
+    if std.mem.replace(mut a.entry.pasted, .None) is .Some((into, at)) && id == field_of(into) {
+        moved = w.eph.caret_to(id, at.to_u32()) || moved
+    }
+    if std.mem.replace(mut last, id) == id && !moved || w.eph.pointer_focus { return moved }
+    for s in a.entry.steps { if id == zonu.entry_step(s.id).child("title") { return zonu.detail.reveal(mut w, (zonu.entry_body(), 0.0), zonu.entry_step(s.id)) || moved } }
+    moved
+}

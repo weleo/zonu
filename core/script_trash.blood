@@ -1,0 +1,74 @@
+/// A move between the live book and Trash is one candidate and one save.
+/// Keep IDs, headings, attachments, dates and unknown fields on their owners.
+namespace zonu.command
+
+priv fn independent(t: zonu.Todo) -> bool {
+    t.next == 0 && t.made.is_empty() && t.repeat.is_none() && t.rule.is_none() && t.template.is_none()
+}
+
+priv fn independent_project(l: zonu.List) -> bool {
+    l.id != zonu.INBOX && l.repeat.is_none() && l.rule.is_none() && l.template.is_none()
+}
+
+// Older occurrences can still point to a to-do even after its own repeat has stopped.
+priv fn predecessor(b: zonu.Book, ids: Set<u64>) -> bool {
+    b.todos.any({ t => ids.contains(t.next) }) || b.trash.todos.any({ x => ids.contains(x.todo.next) }) ||
+        b.trash.lists.any({ x => x.it.todos.any({ t => ids.contains(t.next) }) }) ||
+        b.templates.todos.any({ x => ids.contains(x.todo.next) }) ||
+        b.templates.lists.any({ x => x.it.todos.any({ t => ids.contains(t.next) }) })
+}
+
+// Trash has no recoverable area record. Until it does, never erase one
+// or detach the projects already in Trash from their original area.
+fn trash(b: zonu.Book, kind: str, id: u64, minute: i64) -> Option<Applied> {
+    if id <= zonu.INBOX { return .None }
+    let ids: Vec<u64> = [id]
+    if kind == "todo" {
+        if !independent(b.todos[b.todo_ix(id)?]) { return .None }
+    } else if kind == "project" {
+        let list = b.lists[b.list_ix(id)?]
+        if list.loose.is_some() || !independent_project(list) || b.templates.todos.any({ x => x.todo.list == id }) { return .None }
+        for h in b.headings {
+            if h.list != id { continue }
+            if ids.len() >= 250 { return .None }
+            ids.push(h.id)
+        }
+        for t in b.todos {
+            if t.list != id { continue }
+            if ids.len() >= 250 || !independent(t) { return .None }
+            ids.push(t.id)
+        }
+    } else { return .None }
+    let taking = zonu.set_of(ids)
+    if predecessor(b, taking) { return .None }
+    let next = b.clone()
+    if next.trash_all([id], minute).is_empty() { return .None }
+    .Some(Applied { book: .Some(move next), result: ResultData { count: ids.len(), ids: move ids } })
+}
+
+fn restore_trash(b: zonu.Book, kind: str, id: u64, minute: i64, lang: zonu.Lang = .En) -> Option<Applied> {
+    if id <= zonu.INBOX { return .None }
+    let ids: Vec<u64> = [id]
+    let entry = b.trashed_at(id)?
+    if kind == "todo" && !entry.is_list {
+        let t = b.trash.todos[entry.ix].todo
+        if !independent(t) { return .None }
+        if (t.when.is_some() || t.remind.is_some()) && b.loose_id(0).is_none() && !room(b, 1) { return .None }
+    } else if kind == "project" && entry.is_list {
+        let it = b.trash.lists[entry.ix].it
+        if !independent_project(it.list) || it.list.loose.is_some() { return .None }
+        if it.todos.len() + it.headings.len() >= 250 || b.templates.todos.any({ x => x.todo.list == id }) { return .None }
+        for h in it.headings {
+            if h.list != id { return .None }
+            ids.push(h.id)
+        }
+        for t in it.todos {
+            if t.list != id || !independent(t) { return .None }
+            ids.push(t.id)
+        }
+    } else { return .None }
+    if predecessor(b, zonu.set_of(ids)) { return .None }
+    let next = b.clone()
+    if !(next.put_back_from_trash(id, minute, lang) is .In { .. }) { return .None }
+    .Some(Applied { book: .Some(move next), result: ResultData { count: ids.len(), ids: move ids } })
+}

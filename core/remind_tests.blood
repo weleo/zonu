@@ -1,0 +1,120 @@
+namespace zonu.remind_tests
+
+const TODAY: i64 = 16779
+const NOW: i64 = 16779 * 1440 + 581
+
+fn fresh(at: Vec<i64>) -> zonu.App {
+    let a = zonu.App { book: zonu.Book.new(), today: TODAY, minute: NOW }
+    a.book.prefs.add_on_top = false
+    for m in at { a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "at $m", remind: .Some(m) }) }
+    a
+}
+
+test "the Mac gets the reminders to come, soonest first, and those that are due" {
+    let a = fresh([NOW + 90, NOW + 5, NOW, NOW - 60, NOW + 5])
+    a.book.todos[4].done_at = .Some(NOW)
+    a.book.todos[0].note = "\nTwo coats\n\n  matt white\nThe roller\nis in the cellar"
+    let now = a.alarms([])
+    assert now.on && now.sound
+    assert [x.at for x in now.next] == [NOW + 5, NOW + 90]
+    assert now.next[1].note == "Two coats\nmatt white\nThe roller"
+    assert [x.at for x in now.due] == [NOW, NOW - 60]
+    a.book.prefs.notify = false
+    let off = a.alarms([])
+    assert !off.on && off.next.is_empty() && off.due.is_empty()
+}
+
+test "no more than macOS keeps, and none that is missing is a later one" {
+    let a = fresh([NOW + 200 - i for i in 0..100i64])
+    let now = a.alarms([])
+    assert now.next.len() == zonu.MOST_ALARMS && now.next[0].at == NOW + 101 && now.next[63].at == NOW + 164
+}
+
+test "the number on the Dock icon counts what was chosen" {
+    let a = fresh([])
+    for due in [Option.Some(TODAY - 1), .Some(TODAY), .Some(TODAY + 1), .None] { a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "x", due }) }
+    let work = a.book.add_list("Work")
+    a.book.add(zonu.Todo { id: 0, list: work, title: "y", due: .Some(TODAY) })
+    a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "z", due: .Some(TODAY), done_at: .Some(NOW) })
+    assert a.badge() == a.count(.Today).0
+    let seen: Vec<u64> = []
+    for b in zonu.BADGES {
+        a.book.prefs.badge = b
+        seen.push(a.badge())
+    }
+    assert seen == [3, 1, 5, 0]
+}
+
+test "the Dock counts starts and the union of Today and Inbox only once" {
+    let a = fresh([])
+    let later = a.book.add_list("Later")
+    a.book.lists[1].when = .Some(.Someday)
+    a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Start" })
+    a.book.set_when_at(0, .Some(.Day { day: TODAY }), .En)
+    a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Both", due: .Some(TODAY) })
+    a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Planned", when: .Some(.Day { day: TODAY + 1 }) })
+    a.book.add(zonu.Todo { id: 0, list: later, title: "Someday project" })
+    assert a.badge() == 2
+    a.book.prefs.badge = .TodayAndInbox
+    assert a.badge() == 2
+    a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Undecided" })
+    assert a.badge() == 3
+    a.book.prefs.badge = .Due
+    assert a.badge() == 0
+}
+
+test "a repeating to-do that was put off keeps its usual time" {
+    let a = fresh([NOW - 1])
+    let id = a.book.todos[0].id
+    a.book.todos[0].due = .Some(TODAY)
+    a.book.todos[0].repeat = .Some(zonu.Repeat { every: .Day })
+    a.snooze(id, NOW - 1, .Later { minutes: 180 })
+    // And again when it comes back.
+    let to = a.snooze(id, NOW + 180, .Tomorrow)
+    // Quit and launch again. Only the local notification record knows about the snooze.
+    let book = std.json.decode<zonu.Book>(std.json.encode(a.book))?
+    let put_off = std.json.decode<Vec<zonu.PutOff>>(std.json.encode(a.put_off))?
+    a = zonu.App { book: move book, put_off: move put_off, today: TODAY, minute: NOW }
+    assert a.ring_due().is_empty() && a.alarms([]).next[0].at == to
+    assert !a.is_noticed(id, NOW - 1, 0) && a.is_noticed(id, to, 0)
+    a.minute = to
+    assert a.ring_due().len() == 1 && a.notices[0].at == to && a.ring_due().is_empty()
+    let _ = a.book.set_done([id], true, to / 1440, to)
+    let .Some(i) = a.book.todo_ix(id) else { assert false; return }
+    assert a.book.todos[i].remind == .Some(NOW - 1)
+    let .Some(k) = a.book.todo_ix(a.book.todos[i].next) else { assert false; return }
+    assert a.book.todos[k].remind == .Some(NOW - 1 + 1440)
+}
+
+test "a reminder that has rung stays when the clock goes back" {
+    let a = fresh([NOW])
+    a.book.todos[0].reminded = true
+    a.minute = NOW - 30
+    let now = a.alarms([])
+    assert now.next.is_empty() && [x.at for x in now.due] == [NOW]
+}
+
+test "the first unscheduled reminder is still eligible to ring with the other 64" {
+    let a = fresh(Vec.filled(65, NOW + 1))
+    let id = a.book.todos[64].id
+    assert a.alarms([]).next.len() == 64
+    a.minute += 1
+    let _ = a.ring_due()
+    let plan = a.alarms(std.mem.take(mut a.notices))
+    assert plan.due.any({ x => x.id == id }) && plan.late.any({ x => x.id == id })
+}
+
+test "reopening yesterday cannot discard today's snoozed occurrence" {
+    let a = fresh([NOW - 1440])
+    let id = a.book.todos[0].id
+    a.book.todos[0].due = .Some(TODAY - 1)
+    a.book.todos[0].repeat = .Some(zonu.Repeat { every: .Day })
+    let _ = a.book.set_done([id], true, TODAY, NOW)
+    let next = a.book.todos[0].id
+    a.snooze(next, NOW, .Later { minutes: 15 })
+    let _ = a.book.set_done([id], false, TODAY, NOW)
+    assert a.book.todos.len() == 2 && a.is_noticed(next, NOW + 15, NOW)
+    a.open = next
+    a.remind_at(.Some(NOW + 60))
+    assert !a.is_noticed(next, NOW + 15, NOW) && a.remind_now() == .Some(NOW + 60)
+}

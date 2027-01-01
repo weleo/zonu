@@ -1,0 +1,412 @@
+/// The byte format that two devices agree on. `sync/vectors/README.md` is the contract, and every
+/// value has exactly one encoding.
+namespace zonu.sync
+
+/// 16 random bytes, or the well-known Inbox. As two big-endian halves they sort like the bytes do.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Id {
+    pub hi: u64
+    pub lo: u64
+}
+
+pub const INBOX: zonu.sync.Id = zonu.sync.Id { hi: 0, lo: 1 }
+pub const NONE: zonu.sync.Id = zonu.sync.Id { hi: 0, lo: 0 }
+
+/// When a field was written: hybrid logical clock first, then the node that wrote it.
+@derive(Copy, Eq, Ord, Show)
+pub struct Stamp {
+    pub hlc: u64 = 0
+    pub node: u64 = 0
+}
+
+@derive(Eq, Show)
+pub enum Value {
+    /// Also a bool, as 0 or 1.
+    U { n: u64 }
+    I { n: i64 }
+    /// Text, positions, references and repeats.
+    B { data: Vec<u8> }
+    Null
+}
+
+@derive(Eq, Show)
+pub struct Field {
+    pub no: u32
+    pub value: zonu.sync.Value
+    pub stamp: zonu.sync.Stamp
+}
+
+/// Some fields of one entity. In a change all of them carry the same stamp.
+@derive(Eq, Show)
+pub struct Op {
+    pub kind: u8
+    pub id: zonu.sync.Id
+    pub fields: Vec<zonu.sync.Field>
+}
+
+pub const FOLDER: u8 = 1
+pub const LIST: u8 = 2
+pub const TODO: u8 = 3
+pub const STEP: u8 = 4
+pub const COMMENT: u8 = 5
+pub const FILE: u8 = 6
+
+// Field numbers. The first three are the same for every kind. Whether a folder is open (5), whether a reminder
+// went off (11) and what a to-do was made as (14) stay on the device: these numbers are reserved and never sent.
+pub const ALIVE: u32 = 1
+pub const PARENT: u32 = 2
+pub const POS: u32 = 3
+/// The name of a folder, list or file, the title of a to-do or subtask, the text of a comment.
+pub const NAME: u32 = 4
+pub const STARRED: u32 = 5
+pub const CREATED: u32 = 6
+pub const DONE_AT: u32 = 7
+pub const DUE: u32 = 8
+pub const REPEAT: u32 = 9
+pub const REMIND: u32 = 10
+pub const NOTE: u32 = 12
+pub const NEXT: u32 = 13
+pub const STEP_DONE: u32 = 5
+pub const COMMENT_AT: u32 = 5
+pub const FILE_PATH: u32 = 5
+
+const MAX_NUMBER: u64 = 536870911
+/// No clock goes past this, so that there is always room to count on.
+pub const MAX_CLOCK: u64 = 0xbfff_ffff_ffff_ffff
+
+@derive(Copy, Eq)
+enum Shape { Bool, Int, IntOrNull, Text, RefOrNull, Pos, RepeatOrNull, Unknown }
+
+fn is_known(kind: u8) -> bool { kind >= FOLDER && kind <= EXTENSION }
+
+/// What a field of `kind` holds. What this version doesn't know is kept as it is and sent along, but never shown.
+fn shape(kind: u8, no: u32) -> Shape {
+    if !is_known(kind) { return .Unknown }
+    match no {
+        1 => return .Bool
+        2 => return .RefOrNull
+        3 => return .Pos
+        4 => return .Text
+        _ => ()
+    }
+    match (kind, no) {
+        (3, 5) | (4, 5) => .Bool
+        (3, 6) | (5, 5) => .Int
+        (3, 7) | (3, 8) | (3, 10) => .IntOrNull
+        (3, 9) => .RepeatOrNull
+        (3, 12) | (6, 5) => .Text
+        (3, 13) => .RefOrNull
+        _ => extra_shape(kind, no)
+    }
+}
+
+/// Whether a value of a known field makes sense. Both sides check it, so nonsense never spreads.
+fn fits(kind: u8, no: u32, v: zonu.sync.Value) -> bool {
+    match (shape(kind, no), v) {
+        (.Unknown, _) => true
+        (.Bool, .U { n }) => n <= 1
+        (.Int, .I { .. }) => true
+        (.IntOrNull, .I { .. }) | (.IntOrNull, .Null) => true
+        (.Text, .B { data }) => (try std.bytes.validate_utf8(data)).is_ok()
+        (.RefOrNull, .B { data }) => data.len() == 16
+        (.RefOrNull, .Null) | (.RepeatOrNull, .Null) => true
+        (.Pos, .B { data }) => !data.is_empty() && data[data.len() - 1] != 0
+        (.RepeatOrNull, .B { data }) => repeat_of(data) is .Some(_)
+        _ => false
+    }
+}
+
+// ---- Scalars ----
+
+fn put_u(mut b: std.bytes.Bytes, n: u64) {
+    let left = n
+    while left >= 128 {
+        b.push_byte((left & 127 | 128).to_u8())
+        left = left >> 7
+    }
+    b.push_byte(left.to_u8())
+}
+
+fn u_len(n: u64) -> u64 {
+    let len: u64 = 1
+    let left = n >> 7
+    while left > 0 {
+        len += 1
+        left = left >> 7
+    }
+    len
+}
+
+fn zigzag(n: i64) -> u64 { if n < 0 { (-(n + 1)).to_u64() * 2 + 1 } else { n.to_u64() * 2 } }
+
+fn unzigzag(n: u64) -> i64 {
+    let half = (n >> 1).to_i64()
+    if n & 1 == 1 { -half - 1 } else { half }
+}
+
+fn put_i(mut b: std.bytes.Bytes, n: i64) { put_u(mut b, zigzag(n)) }
+
+fn put_bytes(mut b: std.bytes.Bytes, data: [u8]) {
+    put_u(mut b, data.len())
+    b.push_bytes(data)
+}
+
+fn put_id(mut b: std.bytes.Bytes, id: zonu.sync.Id) {
+    b.push_u64_be(id.hi)
+    b.push_u64_be(id.lo)
+}
+
+fn put_bool(mut b: std.bytes.Bytes, on: bool) { b.push_byte(if on { 1 } else { 0 }) }
+
+fn bad(r: std.bytes.Reader) -> std.Malformed { std.Malformed { at: r.pos() } }
+
+fn get_u(mut r: std.bytes.Reader) -> u64 fails { std.Malformed } {
+    let n: u64 = 0
+    let shift: u64 = 0
+    loop {
+        let .Some(x) = r.u8() else { fail bad(r) }
+        if shift == 63 && x > 1 { fail bad(r) }
+        n = n | (x & 127).to_u64() << shift
+        if x < 128 {
+            if shift > 0 && x == 0 { fail bad(r) }
+            return n
+        }
+        shift += 7
+    }
+}
+
+fn get_i(mut r: std.bytes.Reader) -> i64 fails { std.Malformed } { unzigzag(get_u(mut r)?) }
+
+fn get_byte(mut r: std.bytes.Reader) -> u8 fails { std.Malformed } {
+    let .Some(x) = r.u8() else { fail bad(r) }
+    x
+}
+
+fn get_bool(mut r: std.bytes.Reader) -> bool fails { std.Malformed } {
+    let x = get_byte(mut r)?
+    if x > 1 { fail bad(r) }
+    x == 1
+}
+
+fn get_bytes(mut r: std.bytes.Reader) -> [u8] fails { std.Malformed } {
+    let n = get_u(mut r)?
+    let .Some(data) = r.take(n) else { fail bad(r) }
+    data
+}
+
+fn get_text(mut r: std.bytes.Reader) -> str fails { std.Malformed } { std.bytes.to_str(get_bytes(mut r)?)? }
+
+fn get_word(mut r: std.bytes.Reader) -> u64 fails { std.Malformed } {
+    let .Some(n) = r.u64_be() else { fail bad(r) }
+    n
+}
+
+fn get_id(mut r: std.bytes.Reader) -> zonu.sync.Id fails { std.Malformed } {
+    let hi = get_word(mut r)?
+    zonu.sync.Id { hi, lo: get_word(mut r)? }
+}
+
+/// A count of things that each take at least one byte, so a lie can't ask for much memory.
+fn get_count(mut r: std.bytes.Reader, most: u64) -> u64 fails { std.Malformed } {
+    let n = get_u(mut r)?
+    if n > most || n > r.remaining() { fail bad(r) }
+    n
+}
+
+/// One valid encoding per value: nothing may follow it.
+fn finish(r: std.bytes.Reader) fails { std.Malformed } { if r.remaining() > 0 { fail bad(r) } }
+
+// ---- Values of the model ----
+
+pub fn Id.to_vec(id: zonu.sync.Id) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(16)
+    put_id(mut b, id)
+    b.into_vec()
+}
+
+pub fn Id.from_bytes(data: [u8]) -> Option<zonu.sync.Id> {
+    if data.len() != 16 { return .None }
+    let r = std.bytes.Reader.new(data)
+    .Some(zonu.sync.Id { hi: r.u64_be()?, lo: r.u64_be()? })
+}
+
+/// Lower-case hex, as in the addresses of the server.
+pub fn Id.hex(id: zonu.sync.Id) -> str { hex(id.to_vec()) }
+
+fn hex(data: [u8]) -> str {
+    let b = std.bytes.Bytes.with_capacity(data.len() * 2)
+    for x in data { b.push_hex(x.to_u64(), 2, .Lower) }
+    b.to_str() ?? ""
+}
+
+fn text(s: str) -> zonu.sync.Value { .B { data: std.bytes.of_str(s) } }
+fn flag(on: bool) -> zonu.sync.Value { .U { n: if on { 1 } else { 0 } } }
+
+fn repeat_bytes(r: zonu.Repeat) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(4)
+    put_u(mut b, match r.every { .Day => 0, .Week => 1, .Month => 2, .Year => 3 })
+    put_u(mut b, std.num.clamp(r.n, 1, zonu.MAX_REPEAT))
+    put_u(mut b, std.num.min(r.anchor, 31).to_u64())
+    b.into_vec()
+}
+
+fn repeat_of(data: [u8]) -> Option<zonu.Repeat> {
+    let r = std.bytes.Reader.new(data)
+    let (every, n, anchor) = try {
+        let every = get_u(mut r)?
+        let n = get_u(mut r)?
+        let anchor = get_u(mut r)?
+        finish(r)?
+        (every, n, anchor)
+    } catch { std.Malformed { .. } => return .None }
+    if every > 3 || n == 0 || n > zonu.MAX_REPEAT || anchor > 31 { return .None }
+    let every = match every { 0 => zonu.Every.Day, 1 => zonu.Every.Week, 2 => zonu.Every.Month, _ => zonu.Every.Year }
+    .Some(zonu.Repeat { every, n, anchor: anchor.to_u8() })
+}
+
+// ---- Changes and states ----
+
+fn put_reg(mut b: std.bytes.Bytes, no: u32, v: zonu.sync.Value) {
+    let key = no.to_u64() << 3
+    match v {
+        .U { n } => { put_u(mut b, key); put_u(mut b, n) }
+        .I { n } => { put_u(mut b, key | 1); put_i(mut b, n) }
+        .B { data } => { put_u(mut b, key | 2); put_bytes(mut b, data) }
+        .Null => put_u(mut b, key | 3)
+    }
+}
+
+fn wire_rank(v: zonu.sync.Value) -> u64 { match v { .Null => 0, .U { .. } => 1, .I { .. } => 2, .B { .. } => 3 } }
+
+/// Of two values with the very same stamp, which only a broken or copied device makes, the greater encoding wins.
+/// Null is below everything. So all devices still agree.
+fn outranks(a: zonu.sync.Value, b: zonu.sync.Value) -> bool {
+    if wire_rank(a) != wire_rank(b) { return wire_rank(a) > wire_rank(b) }
+    let (x, y) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    put_reg(mut x, 1, a)
+    put_reg(mut y, 1, b)
+    std.bytes.cmp(x, y) is .Greater
+}
+
+fn get_value(mut r: std.bytes.Reader, wire: u64) -> zonu.sync.Value fails { std.Malformed } {
+    match wire {
+        0 => .U { n: get_u(mut r)? }
+        1 => .I { n: get_i(mut r)? }
+        2 => .B { data: get_bytes(mut r)?.to_vec() }
+        3 => .Null
+        _ => fail bad(r)
+    }
+}
+
+/// Reads the fields of an entity. `stamp` is that of a change; in a state each field brings its own.
+fn get_fields(mut r: std.bytes.Reader, kind: u8, stamp: Option<zonu.sync.Stamp>) -> Vec<zonu.sync.Field> fails { std.Malformed } {
+    let count = get_count(mut r, MAX_NUMBER)?
+    if count == 0 { fail bad(r) }
+    let out = Vec.with_capacity<zonu.sync.Field>(std.num.min(count, 16))
+    let last: u64 = 0
+    for _ in 0..count {
+        let key = get_u(mut r)?
+        let no = key >> 3
+        if no <= last || no > MAX_NUMBER { fail bad(r) }
+        last = no
+        let value = get_value(mut r, key & 7)?
+        if !fits(kind, no.to_u32(), value) { fail bad(r) }
+        let its = match stamp {
+            .Some(s) => s
+            .None => {
+                let hlc = get_clock(mut r)?
+                zonu.sync.Stamp { hlc, node: get_word(mut r)? }
+            }
+        }
+        out.push(zonu.sync.Field { no: no.to_u32(), value: move value, stamp: its })
+    }
+    out
+}
+
+/// How an op looks in a change. Its stamp is that of its first field.
+fn put_op(mut b: std.bytes.Bytes, op: zonu.sync.Op) {
+    b.push_byte(op.kind)
+    put_id(mut b, op.id)
+    put_u(mut b, op.fields[0].stamp.hlc)
+    put_u(mut b, op.fields.len())
+    for f in op.fields { put_reg(mut b, f.no, f.value) }
+}
+
+/// The body of a kind 1 record: what one node changed, in the order it is to be applied.
+pub fn decode_change(data: [u8]) -> Vec<zonu.sync.Op> fails { std.Malformed } {
+    let r = std.bytes.Reader.new(data)
+    let node = get_word(mut r)?
+    let count = get_count(mut r, std.u64.MAX)?
+    let out: Vec<zonu.sync.Op> = []
+    for _ in 0..count {
+        let kind = get_byte(mut r)?
+        let id = get_id(mut r)?
+        let hlc = get_clock(mut r)?
+        out.push(zonu.sync.Op { kind, id, fields: get_fields(mut r, kind, .Some(zonu.sync.Stamp { hlc, node }))? })
+    }
+    finish(r)?
+    out
+}
+
+fn get_clock(mut r: std.bytes.Reader) -> u64 fails { std.Malformed } {
+    let hlc = get_u(mut r)?
+    if hlc > MAX_CLOCK { fail bad(r) }
+    hlc
+}
+
+/// Reads a whole state, in which every entity stands once, sorted by kind and id.
+pub fn decode_state(data: [u8]) -> Vec<zonu.sync.Op> fails { std.Malformed } {
+    let r = std.bytes.Reader.new(data)
+    let count = get_count(mut r, std.u64.MAX)?
+    let out: Vec<zonu.sync.Op> = []
+    for i in 0..count {
+        let kind = get_byte(mut r)?
+        let id = get_id(mut r)?
+        if i > 0 && (kind, id) <= (out[i - 1].kind, out[i - 1].id) { fail bad(r) }
+        out.push(zonu.sync.Op { kind, id, fields: get_fields(mut r, kind, .None)? })
+    }
+    finish(r)?
+    out
+}
+
+// ---- Chunks of a snapshot ----
+
+pub const MAX_CHUNKS: u64 = 4096
+
+@derive(Eq)
+pub struct Chunk {
+    pub snapshot: zonu.sync.Id
+    pub index: u64
+    pub count: u64
+    pub covers: u64
+    pub slice: Vec<u8>
+}
+
+pub fn Chunk.encode(c: zonu.sync.Chunk) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(c.slice.len() + 40)
+    put_id(mut b, c.snapshot)
+    put_u(mut b, c.index)
+    put_u(mut b, c.count)
+    put_u(mut b, c.covers)
+    put_bytes(mut b, c.slice)
+    b.into_vec()
+}
+
+pub fn Chunk.decode(data: [u8]) -> zonu.sync.Chunk fails { std.Malformed } {
+    let r = std.bytes.Reader.new(data)
+    let snapshot = get_id(mut r)?
+    let index = get_u(mut r)?
+    let count = get_u(mut r)?
+    if count > MAX_CHUNKS || index >= count { fail bad(r) }
+    let covers = get_u(mut r)?
+    let slice = get_bytes(mut r)?.to_vec()
+    finish(r)?
+    zonu.sync.Chunk { snapshot, index, count, covers, slice: move slice }
+}
+
+/// The id of what comes out of completing a repeating to-do: one more than that of the to-do. So two devices that
+/// complete the same one without knowing of each other make the same next one.
+pub fn Id.next(id: zonu.sync.Id) -> zonu.sync.Id {
+    if id.lo < std.u64.MAX { return zonu.sync.Id { hi: id.hi, lo: id.lo + 1 } }
+    zonu.sync.Id { hi: if id.hi < std.u64.MAX { id.hi + 1 } else { 0 }, lo: 0 }
+}

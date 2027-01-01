@@ -3,7 +3,9 @@
 namespace zonu.pen
 
 pub struct Pen {
-    /// The Mac's own way to open an address with the browser.
+    /// Whether this is for the note in Quick Add, and not for that of the open to-do.
+    pub fresh: bool = false
+    /// The Mac's own way to open an address with the app it belongs to.
     pub tool: str = "/usr/bin/open"
     /// Which of the note's moves has been scrolled to, and which will be once it has been drawn.
     priv seen: u64 = 0
@@ -11,52 +13,76 @@ pub struct Pen {
     /// Whether input methods write into the note, and whether the pointer has its shape from here.
     priv writes: bool = false
     priv shaped: bool = false
+    /// Whether the window knows the slanted letters. They are asked for with the first note.
+    priv slanted: bool = false
 }
 
-pub fn Pen.new() -> Pen { Pen {} }
+pub fn Pen.new(fresh: bool = false) -> Pen { Pen { fresh } }
 
 /// Does what the note has left to do since the last turn.
 pub fn Pen.turn(mut p: Pen, mut a: zonu.App, mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>)
     needs { ui.WindowHost, std.sys.Process, std.sys.Stdio }
 {
+    let win: zonu.host.Win = if p.fresh { .Quick } else { .Main }
     let stuck = false
-    for url in move std.mem.take(mut a.note.links) { if !p.open(url) { stuck = true } }
+    let links = if p.fresh { std.mem.take(mut a.entry.pen.links) } else { std.mem.take(mut a.note.links) }
+    for url in move links { if !p.open(url) { stuck = true } }
     if stuck { r.send(mut a, .Main, .Trouble { text: a.lang.trouble_link() }, { mut a, move msg, mut c => a.update(move msg, mut c) }) }
-    let .Some(slot) = r.find_slot(.Main) else { return }
+    let .Some(slot) = r.find_slot(win) else {
+        // The next window is a new one.
+        p = Pen { fresh: p.fresh, tool: p.tool.clone() }
+        return
+    }
     let again = false
     if r.take_slot(slot) is .Some(w) {
-        let copied = std.mem.replace(mut a.note.copied, .None)
-        if copied is .Some(text) { let _ = w.sh.clipboard_write(text) }
-        p.follow_input(mut a, w.session.scene, mut w.sh)
-        p.shape(a, w.session.scene, mut w.sh)
-        again = p.track(mut a, mut w.session.scene)
+        if !p.slanted && (if p.fresh { a.entry.open } else { a.open != 0 }) {
+            p.slanted = true
+            zonu.note.slant(mut w.sh)
+            w.session.scene.invalidate()
+            again = true
+        }
+        if p.fresh {
+            let (paper, body) = (zonu.entry_paper(), (zonu.entry_body(), 0.0f32))
+            again = p.write(mut a.entry.pen, mut a.entry.writing, paper, body, mut w.session.scene, mut w.sh) || again
+        } else {
+            let (paper, body) = (a.note_paper(), a.note_scroll())
+            again = p.write(mut a.note, mut a.note_focus, paper, body, mut w.session.scene, mut w.sh) || again
+        }
         r.restore_slot(slot, move w)
     }
     if again { r.wake_now() }
 }
 
+fn Pen.write(mut p: Pen, mut e: zonu.note.Editor, mut on: bool, paper: ui.Id, body: (ui.Id, f32), mut scene: ui.Scene<zonu.Msg>, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    let copied = std.mem.replace(mut e.copied, .None)
+    if copied is .Some(text) { let _ = sh.clipboard_write(text) }
+    p.follow_input(mut e, on, paper, scene, mut sh)
+    p.shape(e, paper, scene, mut sh)
+    p.track(mut e, mut on, paper, body, mut scene)
+}
+
 /// How `url` is opened: as the only argument, and never through a shell.
 pub fn Pen.command(p: Pen, url: str) -> Option<std.sys.Command> {
-    // Anything else could be read as an option or a file.
-    if !zonu.note.is_web(url) { return .None }
     let cmd = std.sys.command(p.tool)
-    cmd.args = [url.clone()]
+    match zonu.markdown.goes(url) {
+        // This could be read as an option or a file.
+        .No | .Local => return .None
+        .Open => cmd.args = [url.clone()]
+        .Show => {
+            let .Some(path) = zonu.markdown.path(url) else { return .None }
+            cmd.args = ["-R", path]
+        }
+    }
     .Some(move cmd)
 }
 
-/// Starts the browser and doesn't wait for it.
+/// Starts the browser or another app and doesn't wait for it.
 fn Pen.open(p: Pen, url: str) -> bool needs { std.sys.Process, std.sys.Stdio } {
     let .Some(cmd) = p.command(url) else { return false }
     let quiet = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true }
     match try std.sys.spawn_io(cmd, quiet) {
         .Ok(child) => {
-            match std.sys.IoChild.detach(move child) {
-                .Ok(_) => {}
-                .Err(e) => {
-                    let std.sys.IoDetachError { child: left, .. } = move e
-                    std.sys.IoChild.abort(move left)
-                }
-            }
+            detach(move child)
             true
         }
         .Err(e) => {
@@ -68,23 +94,23 @@ fn Pen.open(p: Pen, url: str) -> bool needs { std.sys.Process, std.sys.Stdio } {
 
 /// `ui` turns input methods, dead keys and the accents under a held key on for its own fields only.
 /// While the note is written on, this keeps them on for it and tells them where the text cursor is.
-fn Pen.follow_input(mut p: Pen, mut a: zonu.App, scene: ui.Scene<zonu.Msg>, mut sh: ui.Window) needs { ui.WindowHost } {
-    let at: Option<ui.Rect> = if a.note_focus && scene.focused() == a.note_paper() { scene.rect_of(caret(a)) } else { .None }
+fn Pen.follow_input(mut p: Pen, mut e: zonu.note.Editor, on: bool, paper: ui.Id, scene: ui.Scene<zonu.Msg>, mut sh: ui.Window) needs { ui.WindowHost } {
+    let at: Option<ui.Rect> = if on && scene.focused() == paper { scene.rect_of(caret(paper)) } else { .None }
     // Turning them off makes them forget what they were composing.
-    if a.note.unmark && p.writes { let _ = sh.set_ime_cursor(ui.ImeCursor.inactive()) }
-    a.note.unmark = false
+    if e.unmark && p.writes { let _ = sh.set_ime_cursor(ui.ImeCursor.inactive()) }
+    e.unmark = false
     if at is .Some(box) {
         p.writes = sh.set_ime_cursor(ui.ImeCursor.at(box, 0, 0))
-    } else if p.writes && scene.focused() != a.note_paper() {
+    } else if p.writes && scene.focused() != paper {
         let _ = sh.set_ime_cursor(sh.core.ime_cursor)
         p.writes = false
     }
 }
 
-/// The bar of text over the note, and the hand over a link when a click opens it.
-fn Pen.shape(mut p: Pen, a: zonu.App, scene: ui.Scene<zonu.Msg>, mut sh: ui.Window) needs { ui.WindowHost } {
-    if scene.hovered() == a.note_paper() {
-        p.shaped = sh.set_cursor(if a.note.on_link { .Pointer } else { .Text })
+/// The bar of text over the note, and the hand over what a click opens or ticks.
+fn Pen.shape(mut p: Pen, e: zonu.note.Editor, paper: ui.Id, scene: ui.Scene<zonu.Msg>, mut sh: ui.Window) needs { ui.WindowHost } {
+    if scene.hovered() == paper {
+        p.shaped = sh.set_cursor(if e.on_link { .Pointer } else { .Text })
     } else if p.shaped {
         let _ = sh.set_cursor(.Default)
         p.shaped = false
@@ -93,23 +119,25 @@ fn Pen.shape(mut p: Pen, a: zonu.App, scene: ui.Scene<zonu.Msg>, mut sh: ui.Wind
 
 /// Scrolls to the text cursor after it went somewhere, and gives the keyboard to a paper that was laid
 /// down anew. That takes one more turn, in which it is drawn there; true asks for it.
-pub fn Pen.track(mut p: Pen, mut a: zonu.App, mut scene: ui.Scene<zonu.Msg>) -> bool {
+pub fn Pen.track(mut p: Pen, mut e: zonu.note.Editor, mut on: bool, paper: ui.Id, body: (ui.Id, f32), mut scene: ui.Scene<zonu.Msg>) -> bool {
     if p.drawn is .Some(n) {
-        if a.note.grab {
+        if e.grab {
+            // Quick Add may still be growing from a height of zero. Keep the request until the paper exists.
+            if p.fresh && scene.rect_of(paper).is_none() { return false }
             // `Cmds.focus` finds only the buttons and fields of `ui`.
-            let _ = ui.focus_button(mut scene.eph, a.note_paper())
+            let _ = ui.focus_button(mut scene.eph, paper)
             scene.invalidate()
-            a.note.grab = false
-            a.note_focus = true
-            a.note.moves += 1
+            e.grab = false
+            on = true
+            e.moves += 1
         }
-        let _ = zonu.detail.reveal(mut scene, a.note_body(), caret(a))
+        let _ = zonu.detail.reveal(mut scene, body, caret(paper))
         p.seen = n
         p.drawn = .None
     }
-    if a.note.moves == p.seen { return false }
-    p.drawn = .Some(a.note.moves)
+    if e.moves == p.seen { return false }
+    p.drawn = .Some(e.moves)
     true
 }
 
-pub fn caret(a: zonu.App) -> ui.Id { a.note_paper().child("at").child("caret") }
+pub fn caret(paper: ui.Id) -> ui.Id { paper.child("at").child("caret") }

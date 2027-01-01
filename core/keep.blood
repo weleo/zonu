@@ -1,0 +1,267 @@
+/// Keeps what a later Zonu wrote into the file. This one can't show it, and puts it back when it saves, so that going back a
+/// version and forward again loses nothing.
+///
+/// `std.Json` steps over names it doesn't know. So the text is gone over once more here, and each part of the book
+/// gets the members of its object that it has no field for. Which ones it has, its schema says.
+namespace zonu.keep
+
+/// The members of an object that this Zonu doesn't know, as they stood in the file, each with a comma before
+/// it: `,"mood":"calm","at":[1,2]`.
+@derive(Eq)
+pub struct More { pub text: str }
+
+/// The same for the object that is written right before it.
+@derive(Eq)
+pub struct Within { pub text: str }
+
+// Fields with these names are written last in their object, as `,"+":` and whatever `to_json` adds. That goes back over
+// the name and writes the members in its place.
+const MORE: str = ",\"+\":"
+const WITHIN: str = "},\"+prefs\":"
+
+priv fn put(text: [u8], mut out: [u8], mut at: u64) {
+    for b in text {
+        // What doesn't fit is only counted: see std.Json.
+        if at < out.len { out[at] = b }
+        at += 1
+    }
+}
+
+impl std.Json for More {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        at -= MORE.len()
+        put(x.text, mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    // A member that is really called "+" is as unknown as any other: `read` sees to it.
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        std.json.skip_value_at(bytes, mut at, depth)?
+        More { text: "" }
+    }
+    fn absent() -> Self fails { std.json.Bad } { More { text: "" } }
+}
+
+impl std.Json for Within {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        at -= WITHIN.len()
+        put(x.text, mut out, mut at)
+        put("}", mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        std.json.skip_value_at(bytes, mut at, depth)?
+        Within { text: "" }
+    }
+    fn absent() -> Self fails { std.json.Bad } { Within { text: "" } }
+}
+
+impl std.JsonSchema for More { fn json_schema() -> std.json.Value { .Null } }
+impl std.JsonSchema for Within { fn json_schema() -> std.json.Value { .Null } }
+
+/// The names of `T`'s fields in the file, in the order they are written.
+fn names<T: std.JsonSchema>() -> Vec<str> {
+    let schema = std.JsonSchema.json_schema<T>()
+    let .Some(.Object { keys, .. }) = schema.get_view("properties") else { return [] }
+    [k.clone() for k in keys.view_of() if !k.starts_with("+")]
+}
+
+/// Every name the file can have, by kind of object.
+struct Names {
+    book: Vec<str>
+    prefs: Vec<str>
+    folder: Vec<str>
+    list: Vec<str>
+    todo: Vec<str>
+    step: Vec<str>
+    comment: Vec<str>
+    file: Vec<str>
+    rule: Vec<str>
+    tag: Vec<str>
+    heading: Vec<str>
+    trash: Vec<str>
+    trashed_todo: Vec<str>
+    trashed_list: Vec<str>
+    templates: Vec<str>
+    todo_template: Vec<str>
+    list_template: Vec<str>
+}
+
+/// A field that is a list or an object with something in it, and where in the text that starts.
+@derive(Copy)
+struct Inner { name: u64, at: u64 }
+
+/// The book in `text`, not mended yet.
+pub fn read(text: str, mut repaired: bool) -> zonu.Book fails { std.json.Bad } {
+    let book = std.json.decode<zonu.Book>(text) catch { error => {
+        let (b, source) = zonu.repair.retry(text, error, mut repaired)?
+        return collect(source, move b)?
+    } }
+    // Nearly every file is the one this Zonu saved last. Then nothing is missing, and there is nothing to look for.
+    let bytes: [u8] = text
+    // One bounded write suffices for this comparison. encode would size it first, then check UTF-8.
+    let out = Vec.filled<u8>(bytes.len, 0)
+    let written: u64 = 0
+    std.Json.to_json(book, mut out.items.slice_mut(0, bytes.len), mut written)
+    if written == bytes.len && out.view_of() == bytes { return book }
+    collect(bytes, move book)?
+}
+
+fn collect(bytes: [u8], move book: zonu.Book) -> zonu.Book fails { std.json.Bad } {
+    let k = Names {
+        book: names<zonu.Book>(), prefs: names<zonu.Prefs>(), folder: names<zonu.Folder>(), list: names<zonu.List>()
+        todo: names<zonu.Todo>(), step: names<zonu.Step>(), comment: names<zonu.Comment>(), file: names<zonu.File>()
+        rule: names<zonu.Rule>(), tag: names<zonu.Tag>(), heading: names<zonu.Heading>(), trash: names<zonu.Trash>()
+        trashed_todo: names<zonu.TrashedTodo>(), trashed_list: names<zonu.TrashedList>()
+        templates: names<zonu.Templates>(), todo_template: names<zonu.TodoTemplate>(), list_template: names<zonu.ListTemplate>()
+    }
+    let inner: Vec<Inner> = []
+    let start: u64 = 0
+    book.more = object(bytes, mut start, k.book, mut inner)?
+    book.prefs_more = .None
+    for f in inner {
+        let (name, p) = (k.book[f.name].clone(), f.at)
+        let i: u64 = 0
+        if name == "todos" { while item(bytes, mut p) { todo(bytes, mut p, k, mut book.todos[i])?; i += 1 } }
+        else if name == "lists" { while item(bytes, mut p) { list(bytes, mut p, k, mut book.lists[i])?; i += 1 } }
+        else if name == "folders" { while item(bytes, mut p) { book.folders[i].more = plain(bytes, mut p, k.folder)?; i += 1 } }
+        else if name == "tags" { while item(bytes, mut p) { book.tags[i].more = plain(bytes, mut p, k.tag)?; i += 1 } }
+        else if name == "headings" { while item(bytes, mut p) { book.headings[i].more = plain(bytes, mut p, k.heading)?; i += 1 } }
+        else if name == "trash" { trash(bytes, p, k, mut book.trash)? }
+        else if name == "templates" { templates(bytes, p, k, mut book.templates)? }
+        else if name == "prefs" { if plain(bytes, mut p, k.prefs)? is .Some(m) { book.prefs_more = .Some(Within { text: m.text.clone() }) } }
+    }
+    book
+}
+
+fn todo(bytes: [u8], mut at: u64, k: Names, mut t: zonu.Todo) fails { std.json.Bad } {
+    let inner: Vec<Inner> = []
+    t.more = object(bytes, mut at, k.todo, mut inner)?
+    for f in inner {
+        let (name, p) = (k.todo[f.name].clone(), f.at)
+        let i: u64 = 0
+        if name == "steps" { while item(bytes, mut p) { t.steps[i].more = plain(bytes, mut p, k.step)?; i += 1 } }
+        else if name == "comments" { while item(bytes, mut p) { t.comments[i].more = plain(bytes, mut p, k.comment)?; i += 1 } }
+        else if name == "files" { while item(bytes, mut p) { t.files[i].more = plain(bytes, mut p, k.file)?; i += 1 } }
+        else if name == "rule" { rule(bytes, p, k, mut t.rule)? }
+    }
+}
+
+fn list(bytes: [u8], mut at: u64, k: Names, mut l: zonu.List) fails { std.json.Bad } {
+    let inner: Vec<Inner> = []
+    l.more = object(bytes, mut at, k.list, mut inner)?
+    for f in inner { if k.list[f.name] == "rule" { rule(bytes, f.at, k, mut l.rule)? } }
+}
+
+fn rule(bytes: [u8], from: u64, k: Names, mut r: Option<zonu.Rule>) fails { std.json.Bad } {
+    let at = from
+    let found = plain(bytes, mut at, k.rule)?
+    let held = std.mem.replace(mut r, .None)
+    if move held is .Some(x) {
+        x.more = move found
+        r = .Some(move x)
+    }
+}
+
+fn trash(bytes: [u8], from: u64, k: Names, mut t: zonu.Trash) fails { std.json.Bad } {
+    let at = from
+    let inner: Vec<Inner> = []
+    t.more = object(bytes, mut at, k.trash, mut inner)?
+    for f in inner {
+        let p = f.at
+        let i: u64 = 0
+        if k.trash[f.name] == "todos" { while item(bytes, mut p) { t.todos[i].more = one(bytes, mut p, k.trashed_todo, k, mut t.todos[i].todo)?; i += 1 } }
+        else { while item(bytes, mut p) { t.lists[i].more = whole(bytes, mut p, k.trashed_list, k, mut t.lists[i].it)?; i += 1 } }
+    }
+}
+
+fn templates(bytes: [u8], from: u64, k: Names, mut t: zonu.Templates) fails { std.json.Bad } {
+    let at = from
+    let inner: Vec<Inner> = []
+    t.more = object(bytes, mut at, k.templates, mut inner)?
+    for f in inner {
+        let p = f.at
+        let i: u64 = 0
+        if k.templates[f.name] == "todos" { while item(bytes, mut p) { t.todos[i].more = one(bytes, mut p, k.todo_template, k, mut t.todos[i].todo)?; i += 1 } }
+        else { while item(bytes, mut p) { t.lists[i].more = whole(bytes, mut p, k.list_template, k, mut t.lists[i].it)?; i += 1 } }
+    }
+}
+
+/// An object with a to-do in it.
+fn one(bytes: [u8], mut at: u64, known: [str], k: Names, mut t: zonu.Todo) -> Option<More> fails { std.json.Bad } {
+    let inner: Vec<Inner> = []
+    let more = object(bytes, mut at, known, mut inner)?
+    for f in inner { if known[f.name] == "todo" { let p = f.at; todo(bytes, mut p, k, mut t)? } }
+    more
+}
+
+/// An object with a list in it and all that belongs to that.
+fn whole(bytes: [u8], mut at: u64, known: [str], k: Names, mut w: zonu.Whole) -> Option<More> fails { std.json.Bad } {
+    let inner: Vec<Inner> = []
+    let more = object(bytes, mut at, known, mut inner)?
+    for f in inner {
+        let (name, p) = (known[f.name].clone(), f.at)
+        let i: u64 = 0
+        if name == "todos" { while item(bytes, mut p) { todo(bytes, mut p, k, mut w.todos[i])?; i += 1 } }
+        else if name == "headings" { while item(bytes, mut p) { w.headings[i].more = plain(bytes, mut p, k.heading)?; i += 1 } }
+        else if name == "list" { list(bytes, mut p, k, mut w.list)? }
+    }
+    more
+}
+
+/// An object in which nothing else can have members of its own.
+fn plain(bytes: [u8], mut at: u64, known: [str]) -> Option<More> fails { std.json.Bad } {
+    let inner: Vec<Inner> = []
+    object(bytes, mut at, known, mut inner)?
+}
+
+/// Goes over the object at `at` and past it. Returns what `known` doesn't name and adds to `inner` what to look into.
+fn object(bytes: [u8], mut at: u64, known: [str], mut inner: Vec<Inner>) -> Option<More> fails { std.json.Bad } {
+    let out = ""
+    // Zonu writes the fields in their order, so the next name is nearly always the one after the last.
+    let guess: u64 = 0
+    at = std.json.skip_ws(bytes, at)
+    while at < bytes.len && bytes[at] != '}' {
+        let from = std.json.skip_ws(bytes, at + 1)
+        // An empty object.
+        if bytes[from] == '}' { at = from; break }
+        at = from
+        std.json.skip_value_at(bytes, mut at, 0)?
+        let name = find(bytes[from..at], known, guess)?
+        at = std.json.skip_ws(bytes, at)
+        let value = std.json.skip_ws(bytes, at + 1)
+        at = value
+        std.json.skip_value_at(bytes, mut at, 0)?
+        match name {
+            .Some(i) => {
+                guess = i + 1
+                if (bytes[value] == '[' || bytes[value] == '{') && at - value > 2 { inner.push(Inner { name: i, at: value }) }
+            }
+            .None => {
+                out.push(",")
+                out.push(std.text.from_utf8_lossy(bytes[from..at]))
+            }
+        }
+        at = std.json.skip_ws(bytes, at)
+    }
+    at += 1
+    if out.is_empty() { .None } else { .Some(More { text: move out }) }
+}
+
+fn same(a: [u8], b: [u8]) -> bool { a == b }
+
+/// Which of `known` the name in quotes is.
+fn find(quoted: [u8], known: [str], guess: u64) -> Option<u64> fails { std.json.Bad } {
+    let name = quoted[1..quoted.len - 1]
+    if guess < known.len && same(known[guess], name) { return .Some(guess) }
+    // A name can be written with escapes and still be one that is known.
+    let plain = std.json.decode_bytes<str>(quoted)?
+    known.find_index({ k => k == plain })
+}
+
+/// Goes from the start of an array, or from behind one of its items, to the next one. False when there is none.
+fn item(bytes: [u8], mut at: u64) -> bool {
+    at = std.json.skip_ws(bytes, at)
+    if bytes[at] == ']' { return false }
+    at = std.json.skip_ws(bytes, at + 1)
+    bytes[at] != ']'
+}

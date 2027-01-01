@@ -7,21 +7,18 @@ and speed tools, never by hand.
 
 - **Zonu** in sentences, menus and the Dock. **zo.nu**, always lowercase, for the address. Never "Zonu." as a logo, "ZoNu" or "Zo.nu".
 - The other app is **Zonu Nightly**, both words, everywhere.
-- To-dos are **to-dos**. You **tick** one **off**; the menu says **Complete** and the list **Completed**.
+- To-dos are **to-dos**. You **tick** one **off**. The menu says **Complete** and the list is the **Logbook**.
 - The layers of the name are there to be found. Speed has the headline, focus has Quick Add, *im Nu* has the origin story. No page explains
   all three, and none gets a second pun.
 - Speed is said with a number, the Mac and the method, or not at all. Not "instant", not "fastest", no other apps. The 200 ms limit is a
   rule for animations. It never stands next to a measured time.
 - Nothing about focus as health or getting more done. Quick Add gives you your sentence back, that's all.
 
-| | English | German |
-| --- | --- | --- |
-| Headline | Open in no time. | Im Nu offen. |
-| Strapline | A tiny, fast to-do list for the Mac. | |
-| Tagline | Small, fast, and yours. | Klein, schnell und deins. |
-
-The app speaks German since the version after 0.2.0; the site doesn't yet. The headline and the tagline stand on the site only, so their German
-waits here.
+| Where | Text |
+| --- | --- |
+| Headline | Open in no time. |
+| Strapline | A tiny, fast to-do list for the Mac. |
+| Tagline | Small, fast, and yours. |
 
 ### German
 
@@ -93,14 +90,14 @@ With the sound off, the first one reads "Tick this box". Pictures: "Change the s
 Picture: The Zonu window with a list called New flat. Paint the hallway is open beside it, with its due date, reminder, subtasks, note and
 comment.
 
-### Your week in one place
+### Today and what’s next
 
-> Today and Week gather what’s due across your lists. Star a to-do to keep it close, or put a #hashtag in it and click that to see all the
-> others that have it.
+> Today gathers what’s planned or due by today across your lists. Upcoming shows future starts and deadlines.
+> Star a to-do to keep it close, or put a #hashtag in it and click that to see all the others that have it.
 >
 > Group lists into folders. Drag a to-do to move it between lists or reorder it within one. And when your Mac goes dark, so does Zonu.
 
-Picture: Zonu’s Week view in dark mode, with to-dos grouped by day, from Overdue to next Monday.
+Picture: Upcoming in dark mode, with to-dos grouped by day, starting tomorrow.
 
 ### Quick Add
 
@@ -323,7 +320,7 @@ says "Local build".
 | --- | --- |
 | Menu, title bar, Dock, notification title | Zonu, or Zonu Nightly |
 | Help menu | Zonu Website |
-| Notification settings | Reminders arrive while Zonu is running, and always show at the bottom of its window. If the Mac shows none, allow Zonu in System Settings → Notifications. |
+| Notification settings | Notifications come even when Zonu isn’t running. If the Mac shows none, allow Zonu in System Settings → Notifications. |
 | Couldn’t save | Couldn’t save your to-dos ({kind}). Zonu keeps trying. |
 | Quitting when changes couldn’t be saved, below the same message | If you quit now, your latest changes will be lost. |
 | A mail that is too long | [The list is too long for a mail and ends here. Copy it in Zonu with ⌘C and paste it into this mail to send all of it.] |
@@ -349,8 +346,10 @@ In a nightly, "Zonu" in these is "Zonu Nightly".
 > You’re halfway through a sentence when you remember the bread. Press ⌃⌥W, type "Buy bread tomorrow" and hit Return. Back to your sentence.
 > When the bread is bought, tick it off and a bell rings.
 >
-> There are lists and folders, an Inbox, and smart lists for Starred, Today, Week, All and Completed. To-dos have a due date, repeats, a
-> reminder, subtasks, a note, files and comments. Choose a wallpaper drawn by code. Light or dark with the Mac.
+> Collect to-dos in the Inbox, plan them in Today, Upcoming, Anytime or Someday, and find finished ones in the Logbook.
+> The sidebar also shows Trash and your lists and folders. Star a to-do and Starred appears there too.
+> To-dos can have a deadline, repeats, a reminder, subtasks, a note, files and comments.
+> Choose a wallpaper drawn by code. Light or dark with the Mac.
 >
 > Zonu is inspired by Wunderlist 3. It isn't affiliated with Microsoft or Wunderlist and uses none of their code, pictures, sounds or logos.
 > [docs/parity.md](docs/parity.md) records which parts of that design Zonu follows and where it stands.

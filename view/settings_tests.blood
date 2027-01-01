@@ -51,7 +51,7 @@ test "⌘, opens the window with the settings, again to the front, and esc close
     zonu.view_tests.press(mut main, mut a, .Char { ch: ',' }, ui.Mods { cmd: true })
     assert a.settings && a.want_settings
     // The main window can be used meanwhile.
-    zonu.view_tests.press(mut main, mut a, .Char { ch: 'l' }, ui.Mods { cmd: true })
+    zonu.view_tests.press(mut main, mut a, .Char { ch: 'n' }, ui.Mods { cmd: true, opt: true })
     assert a.popup is .EditList && a.settings
     let w = open(a)
     press(mut w, mut a, .Escape)
@@ -90,6 +90,31 @@ test "a switch answers to its whole line" {
     let before = (a.book.prefs.sound, a.book.prefs.add_on_top, a.book.prefs.star_on_top)
     for key in ["sound", "top", "star"] { hit(mut w, mut a, page.child(key)) }
     assert a.book.prefs.sound != before.0 && a.book.prefs.add_on_top != before.1 && a.book.prefs.star_on_top != before.2 && a.dirty
+}
+
+test "the link token only reaches VoiceOver when revealed and replacement requires confirmation" {
+    let a = zonu.sheets_tests.start()
+    a.ax = true
+    a.settings = true
+    a.tab = .Links
+    a.links = zonu.link.Settings { enabled: true, token: "0123456789abcdef0123456789abcdef" }
+    let w = open(a)
+    let page = zonu.prefs_page(.Links).child("links")
+    let token = page.child("token")
+    let actions = page.child("actions")
+    assert w.a11y.node(token) is .None
+    hit(mut w, mut a, actions.child("show"))
+    assert w.a11y.speak(token).contains(a.links.token)
+    hit(mut w, mut a, actions.child("new"))
+    assert w.a11y.node(token) is .None && a.links.pending is .None
+    hit(mut w, mut a, page.child("confirm").child("cancel"))
+    assert a.links.pending is .None
+    send(mut w, mut a, .Settings { open: false })
+    assert w.a11y.node(token) is .None
+    send(mut w, mut a, .Settings { open: true })
+    hit(mut w, mut a, actions.child("new"))
+    hit(mut w, mut a, page.child("confirm").child("replace"))
+    assert a.links.pending == .Some(.Reset)
 }
 
 // Draw this row alone so the test also covers builds without update keys.
@@ -230,28 +255,29 @@ test "the menu of a smart list belongs to its button and ticks what counts" {
     for place in zonu.SMART {
         for shown in zonu.SHOWN {
             a.book.prefs.smart.set(place, shown)
+            let (choices, now) = (zonu.choices_for(place), a.book.prefs.smart.shown(place))
             a.popup = .Shown { place }
             assert zonu.pop.spot(a.popup) == .Some(.On { id: zonu.shown_button(place) })
             // `main` puts the menu by the words of the button.
             let w = open(a)
             assert w.rect_of(zonu.shown_button(place).child("t")) is .Some(_)
             let lines = zonu.pop.lines(a)
-            assert lines.len() == zonu.SHOWN.len()
-            for i in 0..lines.len() { assert lines[i].on == (zonu.SHOWN[i] == shown) && lines[i].title == a.lang.shown(zonu.SHOWN[i]) }
+            assert lines.len() == choices.len() && choices.contains(now)
+            for i in 0..lines.len() { assert lines[i].on == (choices[i] == now) && lines[i].title == a.lang.shown(choices[i]) }
         }
     }
 }
 
-test "a smart list is hidden from its menu, with the pointer" {
+test "a smart list is hidden while empty from its menu, with the pointer" {
     let a = zonu.sheets_tests.start()
     a.tab = .SmartLists
     let w = open(a)
-    hit(mut w, mut a, zonu.shown_button(.Week))
-    assert a.popup == .Shown { place: .Week }
-    choose(mut w, mut a, "Hidden")
-    assert a.popup is .None && a.book.prefs.smart.week is .Never && a.dirty
+    hit(mut w, mut a, zonu.shown_button(.Upcoming))
+    assert a.popup == .Shown { place: .Upcoming }
+    choose(mut w, mut a, "Auto")
+    assert a.popup is .None && a.book.prefs.smart.week is .Auto && a.dirty
     // Left without a choice, only the menu goes.
-    hit(mut w, mut a, zonu.shown_button(.All))
+    hit(mut w, mut a, zonu.shown_button(.Anytime))
     send(mut w, mut a, zonu.pop.leave(a))
     assert a.popup is .None && a.book.prefs.smart.all is .Always
 }
@@ -278,7 +304,7 @@ test "nothing in the settings sticks out, overlaps or is hard to read, by day an
         a.channel = channel
         a.colors = zonu.sheets_tests.calm(dark)
         a.home = "/Volumes/A disk with a long name/and a folder in it/and one more/and yet another one/Zonu"
-        a.book.prefs.smart.set(.Week, .Never)
+        a.book.prefs.smart.set(.Starred, .Never)
         let w = open(a)
         for t in zonu.TABS {
             send(mut w, mut a, .Tab { to: t })
@@ -287,27 +313,23 @@ test "nothing in the settings sticks out, overlaps or is hard to read, by day an
     }
 }
 
-test "the caps of a shortcut end before its words, and those before the next column" {
-    for channel in [zonu.Channel.Stable, .Nightly] {
-        let a = zonu.sheets_tests.start()
-        a.channel = channel
-        a.tab = .Shortcuts
-        let w = open(a)
-        let columns = zonu.prefs_page(.Shortcuts).child("keys").child("c")
-        let all = zonu.settings_view.keys(.En, channel)
-        for i in 0..all.len() {
-            let n = all.len() / 2
-            let row = columns.index(i / n).index(i % n)
-            let last: u64 = 0
-            for _ in all[i].0.split(" ") { last += 1 }
-            let (.Some(cap), .Some(words)) = (w.rect_of(row.child("caps").child("cap").index(last - 1)), w.rect_of(row.child("t"))) else { assert false; return }
-            assert cap.x + cap.w < words.x
-            let end = if i < n { (w.rect_of(columns.index(1)) ?? words).x } else { zonu.settings_view.WIDE - 20.0 }
-            assert words.x + words.w <= end
-        }
-        // What a screen reader says has no signs left in it.
-        assert zonu.ax_words.spoken(.En, channel.call_keys()) == (if channel is .Nightly { "Control Option Shift W" } else { "Control Option W" })
-    }
+test "recording, switching sets and resetting stay in the Shortcuts tab" {
+    let a = zonu.sheets_tests.start()
+    a.tab = .Shortcuts
+    let w = open(a)
+    let page = zonu.prefs_page(.Shortcuts)
+    let set = page.child("set")
+    let change = page.child("keys").child("new").child("change")
+    hit(mut w, mut a, change)
+    assert a.keys.recording == "new"
+    send(mut w, mut a, .Keys { act: .Press { chord: zonu.keys.Chord { key: "j" } } })
+    assert a.keys.map.get("new").key == "j" && !a.dirty
+    hit(mut w, mut a, set.child("preset").child("classic"))
+    assert a.keys.map.classic && a.keys.map.get("new").key == "n"
+    hit(mut w, mut a, set.child("preset").child("default"))
+    assert !a.keys.map.classic && a.keys.map.get("new").key == "j"
+    hit(mut w, mut a, set.child("reset"))
+    assert a.keys.map.changes.is_empty() && a.keys.map.get("new").key == "n"
 }
 
 test "Settings tab arrows move focus and the selected radio, and switches speak their state once" {
@@ -338,10 +360,10 @@ test "accessibility focus alone leaves settings alone, a press opens the smart l
     let a = zonu.sheets_tests.start()
     a.ax = true
     let w = open(a)
-    zonu.access.route(mut w, mut a, .Settings, tab(2), .Focus)
+    zonu.access.route(mut w, mut a, .Settings, tab(zonu.Tab.SmartLists.ix()), .Focus)
     settle(mut w, a)
-    assert a.tab is .General && w.focused() == tab(2)
-    zonu.access.route(mut w, mut a, .Settings, tab(2), .Press)
+    assert a.tab is .General && w.focused() == tab(zonu.Tab.SmartLists.ix())
+    zonu.access.route(mut w, mut a, .Settings, tab(zonu.Tab.SmartLists.ix()), .Press)
     settle(mut w, a)
     assert a.tab is .SmartLists
     let button = zonu.shown_button(.Starred)
@@ -385,4 +407,21 @@ test "Nightly skips the icon page in both directions" {
     assert a.tab is .Notifications
     press(mut w, mut a, .Right)
     assert a.tab is .About
+}
+
+test "Tab reaches shortcuts below the fold" {
+    let a = zonu.sheets_tests.start()
+    a.tab = .Shortcuts
+    let w = open(a)
+    let keys = zonu.prefs_page(.Shortcuts).child("keys")
+    let complete = keys.child("complete").child("change")
+    let last = ui.NO_KEY
+    for _ in 0..zonu.TABS.len() + zonu.keys.ROWS.len() {
+        press(mut w, mut a, .Tab)
+        if zonu.settings_view.follow(mut w, mut last) { w.invalidate(); settle(mut w, a) }
+        if w.focused() == complete { break }
+    }
+    assert w.focused() == complete
+    let (.Some(box), .Some(view)) = (w.rect_of(complete), w.rect_of(keys)) else { assert false; return }
+    assert box.y >= view.y && box.y + box.h <= view.y + view.h
 }

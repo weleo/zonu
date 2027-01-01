@@ -1,0 +1,238 @@
+/// Everything this device knows, field by field with the moment each was written, and how two such states become one.
+/// The later stamp wins each field. So the order in which changes arrive doesn't matter, nor whether one comes twice.
+/// Nothing is ever forgotten, not even what was deleted: how else would a device that was away learn of it?
+namespace zonu.sync
+
+/// Where a field stands on its way to the server.
+@derive(Copy, Eq, Show)
+pub enum Sent {
+    Clean
+    /// Written here and not in any record yet.
+    Pending
+    /// In a record that the server hasn't confirmed.
+    Flying
+}
+
+@derive(Eq)
+pub struct Reg {
+    pub no: u32
+    pub value: zonu.sync.Value
+    pub stamp: zonu.sync.Stamp
+    /// What the book held when it was last looked at, if that isn't `value`: because the change
+    /// hasn't reached the book yet, or because the book shows something else, as for an orphan.
+    pub base: Option<zonu.sync.Value> = .None
+    pub sent: Sent = .Clean
+    /// While this device compares itself with the server: the server has exactly this.
+    pub held: bool = false
+}
+
+/// A text that is too long to be sent. It is an edit like any other, only that it stays on this device.
+@derive(Eq)
+pub struct Long {
+    pub no: u32
+    pub text: str
+    pub stamp: zonu.sync.Stamp
+}
+
+pub struct Entity {
+    pub kind: u8
+    pub id: zonu.sync.Id
+    /// Sorted by number.
+    pub regs: Vec<Reg> = []
+    /// Its number in the book, or 0 if it never was in there.
+    pub local: u64 = 0
+    /// Whether the book had it when it was last looked at. What is in a deleted to-do keeps this from before.
+    pub shown: bool = false
+    /// The to-do that a subtask, comment or file was last seen in: its place in `State.all` plus 1, or 0.
+    pub owner: u64 = 0
+    /// The subtasks, comments and files last seen in a to-do.
+    pub kids: Vec<u64> = []
+    /// Something about it may have to go into the book, or about its subtasks, comments and files.
+    pub fresh: bool = false
+    pub stirred: bool = false
+    /// Some field is `Pending`.
+    pub unsent: bool = false
+    /// What the book has in place of `regs`, which keep what the others have.
+    pub long: Vec<Long> = []
+    /// Every field is to be written, whatever it was. The id of a next to-do follows from the one before, and nothing
+    /// that was under this id earlier may show in it.
+    pub anew: bool = false
+    /// The last look at the book in which it was there.
+    pub seen: u64 = 0
+}
+
+@derive(Copy, Eq, Hash)
+struct Key { kind: u8, id: zonu.sync.Id }
+
+pub struct State {
+    pub all: Vec<Entity> = []
+    priv at: Map<Key, u64> = Map.new<Key, u64>()
+}
+
+/// The place of field `no`, or where it would go.
+fn Entity.slot(e: Entity, no: u32) -> u64 {
+    let i: u64 = 0
+    while i < e.regs.len() && e.regs[i].no < no { i += 1 }
+    i
+}
+
+fn Entity.has(e: Entity, no: u32) -> bool {
+    let i = e.slot(no)
+    i < e.regs.len() && e.regs[i].no == no
+}
+
+/// What a field holds, or nothing if nobody ever wrote it.
+fn Entity.value(e: Entity, no: u32) -> Option<view zonu.sync.Value> {
+    let i = e.slot(no)
+    if i < e.regs.len() && e.regs[i].no == no { .Some(e.regs[i].value) } else { .None }
+}
+
+/// What the book held.
+fn Entity.based(e: Entity, no: u32) -> Option<view zonu.sync.Value> {
+    let i = e.slot(no)
+    if i == e.regs.len() || e.regs[i].no != no { return .None }
+    if e.regs[i].base is .Some(b) { .Some(b) } else { .Some(e.regs[i].value) }
+}
+
+fn Entity.is_alive(e: Entity) -> bool { e.flag(ALIVE, false) }
+
+fn Entity.flag(e: Entity, no: u32, or: bool) -> bool {
+    match e.value(no) { .Some(.U { n }) => n == 1, _ => or }
+}
+
+fn Entity.int(e: Entity, no: u32) -> Option<i64> {
+    match e.value(no) { .Some(.I { n }) => .Some(n), _ => .None }
+}
+
+fn Entity.text(e: Entity, no: u32) -> str {
+    match e.value(no) { .Some(.B { data }) => std.bytes.to_str(data) ?? "", _ => "" }
+}
+
+/// The text the book is to have.
+fn Entity.shown_text(e: Entity, no: u32) -> str {
+    match e.long.find_index({ x => x.no == no }) { .Some(i) => e.long[i].text.clone(), .None => e.text(no) }
+}
+
+fn ref_in(v: Option<view zonu.sync.Value>) -> Option<zonu.sync.Id> {
+    match v { .Some(.B { data }) => Id.from_bytes(data), _ => .None }
+}
+
+/// The entity a field leads to.
+fn Entity.link(e: Entity, no: u32) -> Option<zonu.sync.Id> { ref_in(e.value(no)) }
+
+/// The position. One without any, which only a broken client makes, comes first.
+fn Entity.pos(e: Entity) -> [u8] {
+    let i = e.slot(POS)
+    if i < e.regs.len() && e.regs[i].no == POS && e.regs[i].value is .B { data } { data } else { b"" }
+}
+
+/// The position the book had it at.
+fn Entity.based_pos(e: Entity) -> [u8] {
+    let i = e.slot(POS)
+    if i == e.regs.len() || e.regs[i].no != POS { return b"" }
+    if e.regs[i].base is .Some(b) { return if b is .B { data } { data } else { b"" } }
+    e.pos()
+}
+
+/// What a missing field stands for, so that new to-dos need to carry only what is set.
+fn blank(kind: u8, no: u32) -> zonu.sync.Value {
+    match shape(kind, no) {
+        .Bool => .U { n: 0 }
+        .Int => .I { n: 0 }
+        .Text | .Pos => .B { data: [] }
+        _ => .Null
+    }
+}
+
+fn State.find(s: State, kind: u8, id: zonu.sync.Id) -> Option<u64> { s.at.lookup(Key { kind, id }) }
+
+/// The entity with this id, made if there is none.
+fn State.claim(mut s: State, kind: u8, id: zonu.sync.Id) -> u64 {
+    if s.find(kind, id) is .Some(i) { return i }
+    let i = s.all.len()
+    s.at.insert(Key { kind, id }, i)
+    s.all.push(Entity { kind, id })
+    i
+}
+
+/// Takes over what is newer in `op`. Whether anything was.
+pub fn State.merge(mut s: State, op: zonu.sync.Op) -> bool {
+    let i = s.claim(op.kind, op.id)
+    let changed = false
+    for f in op.fields { if s.all[i].take(f) { changed = true } }
+    changed
+}
+
+/// The later one of two wins.
+fn beats(f: zonu.sync.Field, r: Reg) -> bool {
+    match f.stamp.cmp(r.stamp) {
+        .Greater => true
+        .Less => false
+        .Equal => outranks(f.value, r.value)
+    }
+}
+
+priv fn Entity.take(mut e: Entity, f: zonu.sync.Field) -> bool {
+    if !e.accept(f) { return false }
+    // A text that was too long to send competes like any other. If it loses, the book has yet to learn of that.
+    if e.long.find_index({ x => x.no == f.no }) is .Some(n) && e.long[n].stamp < f.stamp {
+        let i = e.slot(f.no)
+        e.regs[i].base = .Some(text(e.long[n].text))
+        e.long.retain { x => x.no != f.no }
+        e.fresh = true
+    }
+    true
+}
+
+priv fn Entity.accept(mut e: Entity, f: zonu.sync.Field) -> bool {
+    // Memberships and saved extensions have no local number, but the
+    // book still shows the old value between pages of a pull.
+    let known = e.local != 0 || e.shown
+    let i = e.slot(f.no)
+    if i == e.regs.len() || e.regs[i].no != f.no {
+        // The book shows what a missing field stands for.
+        let was = blank(e.kind, f.no)
+        let base: Option<zonu.sync.Value> = if !known || was == f.value { .None } else { .Some(move was) }
+        zonu.put(mut e.regs, i, Reg { no: f.no, value: f.value.clone(), stamp: f.stamp, base: move base })
+        e.fresh = true
+        return true
+    }
+    if !beats(f, e.regs[i]) { return false }
+    if f.value != e.regs[i].value {
+        if e.regs[i].base is .Some(b) {
+            if b == f.value { e.regs[i].base = .None }
+        } else if known {
+            e.regs[i].base = .Some(e.regs[i].value.clone())
+        }
+        e.regs[i].value = f.value.clone()
+        e.fresh = true
+    }
+    e.regs[i].stamp = f.stamp
+    e.regs[i].sent = .Clean
+    true
+}
+
+/// The state as bytes, the same on every device that knows the same.
+pub fn State.encode(s: State) -> Vec<u8> {
+    let order = Vec.with_capacity<(u8, zonu.sync.Id, u64)>(s.all.len())
+    for i in 0..s.all.len() {
+        let e = s.all[i]
+        if e.regs.is_empty() { continue }
+        order.push((e.kind, e.id, i))
+    }
+    order.sort_unstable()
+    let b = std.bytes.Bytes.with_capacity(64 + order.len() * 160)
+    put_u(mut b, order.len())
+    for o in order {
+        let e = s.all[o.2]
+        b.push_byte(e.kind)
+        put_id(mut b, e.id)
+        put_u(mut b, e.regs.len())
+        for r in e.regs {
+            put_reg(mut b, r.no, r.value)
+            put_u(mut b, r.stamp.hlc)
+            b.push_u64_be(r.stamp.node)
+        }
+    }
+    b.into_vec()
+}

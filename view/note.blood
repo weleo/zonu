@@ -3,7 +3,7 @@
 /// So this breaks and paints the lines itself and turns what happens into `zonu.note.Act`s.
 namespace zonu.note
 
-const SIZE: f32 = 13.0
+const SIZE: f32 = zonu.look.NOTE_SIZE
 /// How far letters of this size rise above the line they stand on, and how tall the text cursor is.
 const RISE: f32 = 12.6
 const CARET: f32 = 16.0
@@ -22,103 +22,187 @@ const ROWS: u64 = 3
 
 fn font() -> ui.Font { ui.Font.sized(SIZE, ui.FACE_REGULAR) }
 
+// ---- Letters ----
+
+/// Which letters something is written in. Headings of every size fit between the same ruled lines.
+@derive(Copy, Eq)
+struct Letters { face: u8, size: f32 }
+
+fn Letters.font(l: Letters) -> ui.Font { ui.Font.sized(l.size, l.face) }
+
+/// The toolkit has no slanted letters of its own, so it is told where the Mac keeps them.
+const SLANT: u8 = ui.FACE_USER
+const BOLD_SLANT: u8 = ui.FACE_USER + 1
+
+/// Without them, those words stand upright.
+pub fn slant(mut w: ui.Window) needs { ui.WindowHost } {
+    let _ = w.font(SLANT, ".AppleSystemUIFontItalic", 0)
+    let _ = w.font(BOLD_SLANT, ".AppleSystemUIFontBoldItalic", 0)
+}
+
+fn letters(block: zonu.markdown.Block, style: u16) -> Letters {
+    let size = if block is .Heading { level } { zonu.look.NOTE_HEADINGS[level.to_u64() - 1] } else { SIZE }
+    if block is .Code | .Fence || style & zonu.markdown.CODE != 0 { return Letters { face: ui.FACE_MONO, size: size - SIZE + zonu.look.NOTE_MONO } }
+    let bold = block is .Heading { .. } || style & zonu.markdown.BOLD != 0
+    let slanted = style & zonu.markdown.ITALIC != 0
+    Letters { size, face: if bold { if slanted { BOLD_SLANT } else { ui.FACE_BOLD } } else if slanted { SLANT } else { ui.FACE_REGULAR } }
+}
+
 // ---- Widths ----
 
 const PLAIN: str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
 
-/// How wide each character is on its own. Kerning is left out: it is under a point on a whole line,
+/// How wide each character of one face is on its own. Kerning is left out: it is under a point on a whole line,
 /// and everything that must fit exactly is measured as it stands.
+struct Table { face: u8, plain: [f32; 128] }
+
 struct Widths {
-    plain: [f32; 128] = [0.0; 128]
+    tables: Vec<Table>
+    /// How much wider the letters of a heading are than those of the table.
+    larger: Vec<(Letters, f32)>
     other: Map<u64, f32> = Map.new<u64, f32>()
+    /// The width of a tab, whatever stands around it.
+    tab: f32
 }
 
 /// More kinds of characters than this in one note, and the rest are taken to be as wide as they are tall.
 const KINDS: u64 = 400
 
+/// Letters that are ready to be added up: which table, and how much larger they are than it says.
+@derive(Copy)
+struct Case { table: u64, by: f32, letters: Letters }
+
 fn Widths.new(mut v: ui.View<zonu.Msg>) -> Widths {
-    let w = Widths {}
-    for i in 0..PLAIN.len() { w.plain[PLAIN.byte(i).to_u64()] = v.measure_text(PLAIN[i..i + 1], font()) }
-    w.plain[9] = w.plain[32] * 4.0
+    let w = Widths { tables: [], larger: [], tab: 4.0 * v.measure_text(" ", font()) }
+    let _ = w.case(mut v, Letters { face: ui.FACE_REGULAR, size: SIZE })
     w
 }
 
-fn kind_of(text: str, from: u64, to: u64) -> u64 {
-    let c = std.text.decode_char(text, from)
-    // Chinese and Japanese share one width, and so does Korean.
-    if from + c.len == to {
-        if c.c >= 0x3041 && c.c <= 0x9fff { return 0x4e2d }
-        if c.c >= 0xac00 && c.c <= 0xd7a3 { return 0xac00 }
-        return c.c.to_u64()
+const PANGRAM: str = "The quick brown fox jumps over it"
+
+/// Measures the letters when they are first used.
+fn Widths.case(mut w: Widths, mut v: ui.View<zonu.Msg>, l: Letters) -> Case {
+    let usual = if l.face == ui.FACE_MONO { zonu.look.NOTE_MONO } else { SIZE }
+    let n: u64 = 0
+    while n < w.tables.len() && w.tables[n].face != l.face { n += 1 }
+    if n == w.tables.len() {
+        let plain: [f32; 128] = [0.0; 128]
+        let f = ui.Font.sized(usual, l.face)
+        for i in 0..PLAIN.len() { plain[PLAIN.byte(i).to_u64()] = v.measure_text(PLAIN[i..i + 1], f) }
+        plain[9] = w.tab
+        w.tables.push(Table { face: l.face, plain })
     }
-    std.hash.fnv1a_from(std.hash.FNV_BASIS, text[from..to]) | 0x100000000
+    if l.size == usual { return Case { table: n, by: 1.0, letters: l } }
+    for known in w.larger { if known.0 == l { return Case { table: n, by: known.1, letters: l } } }
+    // Measuring each letter in all sizes would be more than the toolkit remembers.
+    let by = v.measure_text(PANGRAM, l.font()) / std.f32.max(v.measure_text(PANGRAM, ui.Font.sized(usual, l.face)), 1.0)
+    w.larger.push((l, by))
+    Case { table: n, by, letters: l }
 }
 
-fn Widths.learn(mut w: Widths, mut v: ui.View<zonu.Msg>, text: str, from: u64, to: u64) -> f32 {
+/// The same for letters that `case` has seen.
+fn Widths.known(w: Widths, l: Letters) -> Case {
+    let c = Case { table: 0, by: 1.0, letters: l }
+    for n in 0..w.tables.len() { if w.tables[n].face == l.face { c.table = n } }
+    for k in w.larger { if k.0 == l { c.by = k.1 } }
+    c
+}
+
+fn kind_of(text: str, from: u64, to: u64, l: Letters) -> u64 {
+    let c = std.text.decode_char(text, from)
+    let look = l.face.to_u64() << 40 | (l.size * 2.0).to_u64() << 48
+    // Chinese and Japanese share one width, and so does Korean.
+    if from + c.len == to {
+        if c.c >= 0x3041 && c.c <= 0x9fff { return 0x4e2d | look }
+        if c.c >= 0xac00 && c.c <= 0xd7a3 { return 0xac00 | look }
+        return c.c.to_u64() | look
+    }
+    std.hash.fnv1a_from(std.hash.FNV_BASIS ^ look, text[from..to]) | 0x100000000
+}
+
+fn Widths.learn(mut w: Widths, mut v: ui.View<zonu.Msg>, c: Case, text: str, from: u64, to: u64) -> f32 {
     let b = text.byte(from)
-    if b < 128 && to == from + 1 { return w.plain[b.to_u64()] }
-    let kind = kind_of(text, from, to)
+    if b < 128 && to == from + 1 { return if b == 9 { w.tab } else { w.tables[c.table].plain[b.to_u64()] * c.by } }
+    let kind = kind_of(text, from, to, c.letters)
     if w.other.get_view(kind) is .Some(known) { return known }
-    let wide = if w.other.len() < KINDS { v.measure_text(text[from..to], font()) } else { SIZE }
+    let wide = if w.other.len() < KINDS { v.measure_text(text[from..to], c.letters.font()) } else { c.letters.size }
     w.other.insert(kind, wide)
     wide
 }
 
-fn Widths.of(w: Widths, text: str, from: u64, to: u64) -> f32 {
+fn Widths.of(w: Widths, c: Case, text: str, from: u64, to: u64) -> f32 {
     let b = text.byte(from)
-    if b < 128 && to == from + 1 { return w.plain[b.to_u64()] }
-    if w.other.get_view(kind_of(text, from, to)) is .Some(known) { known } else { SIZE }
+    if b < 128 && to == from + 1 { return if b == 9 { w.tab } else { w.tables[c.table].plain[b.to_u64()] * c.by } }
+    if w.other.get_view(kind_of(text, from, to, c.letters)) is .Some(known) { known } else { c.letters.size }
 }
 
-/// The width of `from..to` as it is drawn. Tabs have a width of their own.
-fn span_wide(mut v: ui.View<zonu.Msg>, w: Widths, text: str, from: u64, to: u64) -> f32 {
-    let sum: f32 = 0.0
-    let start = from
-    for i in from..to {
-        if text.byte(i) == '\t' {
-            sum += v.measure_text(text[start..i], font()) + w.plain[9]
+// ---- Lines ----
+
+/// Breaks the whole note to `room`.
+fn lay(mut v: ui.View<zonu.Msg>, mut w: Widths, d: zonu.markdown.Doc, room: f32) -> Vec<Line> {
+    let lines: Vec<Line> = []
+    let text: [u8] = d.text
+    let p = d.place(0)
+    for n in 0..d.rows.len() {
+        let r = d.rows[n]
+        // The style of the character that was asked for last, up to where it goes.
+        let k = p.span
+        let last = p.span + r.spans
+        let until = p.start
+        let c = w.case(mut v, letters(r.block, 0))
+        let hang = if r.block is .Bullet | .Number | .Task { .. } | .Quote { p.start + r.lead } else { p.start }
+        wrap_row(mut lines, d.text, p.start, p.start + r.len, hang, n, room, { i, next =>
+            if i >= until {
+                while k < last && p.start + d.spans[k].to <= i { k += 1 }
+                let inside = k < last && p.start + d.spans[k].from <= i
+                until = if k == last { std.u64.MAX } else { p.start + if inside { d.spans[k].to } else { d.spans[k].from } }
+                c = w.case(mut v, letters(r.block, if inside { d.spans[k].style } else { 0 }))
+            }
+            let b = text[i]
+            if next == i + 1 && b >= 32 && b < 128 { w.tables[c.table].plain[b.to_u64()] * c.by } else { w.learn(mut v, c, d.text, i, next) }
+        })
+        p.next(r)
+    }
+    lines
+}
+
+/// A part of a visual line that looks the same all along. A tab is one of its own.
+@derive(Copy)
+struct Piece { from: u64, to: u64, style: u16 }
+
+/// The parts of `from..to`, which is on one line of the text.
+fn pieces(d: zonu.markdown.Doc, p: zonu.markdown.Place, from: u64, to: u64, mut out: Vec<Piece>) {
+    out.clear()
+    let end = p.span + d.rows[p.row].spans
+    // The first span that goes on beyond `from`.
+    let k = p.span
+    let hi = end
+    while k < hi {
+        let mid = (k + hi) / 2
+        if p.start + d.spans[mid].to <= from { k = mid + 1 } else { hi = mid }
+    }
+    let at = from
+    while at < to {
+        let style = 0u16
+        let next = to
+        if k < end {
+            let s = d.spans[k]
+            if p.start + s.from <= at {
+                style = s.style
+                next = std.num.min(p.start + s.to, to)
+                k += 1
+            } else { next = std.num.min(p.start + s.from, to) }
+        }
+        let start = at
+        for i in at..next {
+            if d.text.byte(i) != '\t' { continue }
+            if i > start { out.push(Piece { from: start, to: i, style }) }
+            out.push(Piece { from: i, to: i + 1, style })
             start = i + 1
         }
+        if next > start { out.push(Piece { from: start, to: next, style }) }
+        at = next
     }
-    sum + v.measure_text(text[start..to], font())
-}
-
-/// Where each character of `line` starts as it is drawn, and at the end where the line does. The same as
-/// `span_wide` up to each of them. Only blanks can go on beyond the edge of the paper, so a long run of
-/// them isn't measured from its start again and again: a tab or a second space starts a new piece, since
-/// nothing is kerned there.
-fn places(mut v: ui.View<zonu.Msg>, w: Widths, text: str, line: Line) -> Vec<(u64, f32)> {
-    let out: Vec<(u64, f32)> = []
-    // The piece being measured, where it starts on the line and where it is found to end.
-    let start = line.from
-    let left: f32 = 0.0
-    let x: f32 = 0.0
-    let i = line.from
-    while i < line.to {
-        out.push((i, x))
-        let next = std.num.min(after(text, i), line.to)
-        let tab = text.byte(i) == '\t'
-        x = if tab { x + w.plain[9] } else { left + v.measure_text(text[start..next], font()) }
-        if tab || text.byte(i) == ' ' && next < line.to && text.byte(next) == ' ' {
-            start = next
-            left = x
-        }
-        i = next
-    }
-    out.push((line.to, x))
-    out
-}
-
-/// The same from the characters alone.
-fn Widths.sum(w: Widths, text: str, from: u64, to: u64) -> f32 {
-    let sum: f32 = 0.0
-    let i = from
-    while i < to {
-        let next = after(text, i)
-        sum += w.of(text, i, next)
-        i = next
-    }
-    sum
 }
 
 /// `ui` remembers how wide a thousand texts are. This leaves room for everybody else's.
@@ -130,13 +214,13 @@ const MEASURED: u64 = 200
 struct Page {
     /// Whether this is the paper that is being written on.
     on: bool
-    /// Where the words start.
+    /// Where the words start, and how far they go.
     left: f32
-    text: str
+    room: f32
+    doc: zonu.markdown.Doc
     lines: Vec<Line>
     widths: Widths
-    links: Vec<(u64, u64)>
-    /// Whether what follows a link or a tab is placed by measuring. A note full of them is not worth it.
+    /// Whether everything is placed by measuring. A note full of styles and tabs is not worth it.
     exact: bool
     /// Where the text cursor is, on which line and how far in.
     caret: u64
@@ -145,78 +229,166 @@ struct Page {
     /// Exactly where each character of the line under the pointer starts.
     over: u64
     stops: Vec<(u64, f32)>
+    /// The last line of the title, when that stands right above.
+    above: Edge = Edge {}
 }
 
 fn Page.line_at(p: Page, y: f32) -> u64 { std.f32.clamp((y - HEAD) / LINE_H, 0.0, p.lines.len().to_f32() - 1.0).to_u64() }
 
 /// The place in the text under a point of the paper. Below the text is its end.
 fn Page.hit(p: Page, x: f32, y: f32) -> (u64, bool) {
-    if y >= HEAD + p.lines.len().to_f32() * LINE_H { return (p.text.len(), false) }
+    if y >= HEAD + p.lines.len().to_f32() * LINE_H { return (p.doc.text.len(), false) }
     let n = p.line_at(y)
     let at = p.nearest(n, x - p.left)
     (at, is_late(p.lines, n, at))
 }
 
-fn Page.nearest(p: Page, n: u64, x: f32) -> u64 {
-    if n != p.over || p.stops.is_empty() { return offset_at(p.text, p.lines[n], x, { i => p.widths.of(p.text, i, after(p.text, i)) }) }
-    for i in 1..p.stops.len() { if x < (p.stops[i - 1].1 + p.stops[i].1) * 0.5 { return p.stops[i - 1].0 } }
-    p.stops[p.stops.len() - 1].0
+/// Where the characters of line `n` start: exactly if the pointer is on it, or else from their widths alone.
+fn Page.line_stops(p: Page, n: u64) -> Vec<(u64, f32)> {
+    if n == p.over && !p.stops.is_empty() { return p.stops.clone() }
+    let l = p.lines[n]
+    let place = p.doc.place(l.row)
+    let block = p.doc.rows[l.row].block
+    let out: Vec<(u64, f32)> = []
+    let parts: Vec<Piece> = []
+    pieces(p.doc, place, l.from, l.to, mut parts)
+    let x = l.left
+    for q in parts {
+        let c = p.widths.known(letters(block, q.style))
+        let i = q.from
+        while i < q.to {
+            out.push((i, x))
+            let next = after(p.doc.text, i)
+            x += p.widths.of(c, p.doc.text, i, next)
+            i = next
+        }
+    }
+    out.push((l.to, x))
+    out
 }
 
-fn Page.link_at(p: Page, x: f32, y: f32) -> Option<str> {
+fn Page.reach_known(p: Page, n: u64, at: u64) -> f32 {
+    for s in p.line_stops(n) { if s.0 >= at { return s.1 } }
+    p.lines[n].left
+}
+
+fn Page.nearest(p: Page, n: u64, x: f32) -> u64 {
+    let stops = p.line_stops(n)
+    for i in 1..stops.len() { if x < (stops[i - 1].1 + stops[i].1) * 0.5 { return stops[i - 1].0 } }
+    stops[stops.len() - 1].0
+}
+
+/// The character under a point, if there is one.
+fn Page.under(p: Page, x: f32, y: f32) -> Option<u64> {
     if y < HEAD || x < p.left || y >= HEAD + p.lines.len().to_f32() * LINE_H { return .None }
-    let line = p.lines[p.line_at(y)]
-    let left = p.left
-    let i = line.from
-    while i < line.to {
-        let next = after(p.text, i)
-        left += p.widths.of(p.text, i, next)
-        if x < left {
-            for l in p.links { if i >= l.0 && i < l.1 { return .Some(p.text[l.0..l.1].clone()) } }
-            return .None
-        }
-        i = next
-    }
+    let stops = p.line_stops(p.line_at(y))
+    if stops[0].1 > x - p.left { return .None }
+    for i in 1..stops.len() { if x - p.left < stops[i].1 { return .Some(stops[i - 1].0) } }
     .None
 }
 
-fn read(a: zonu.App, mut v: ui.View<zonu.Msg>, note: str, left: f32, room: f32, live: bool) -> Page {
-    let e = a.note
-    let on = a.note_focus && live
+/// What a click there does besides placing the text cursor.
+@derive(Eq)
+enum Spot { Text, Link { url: str }, Box { at: u64 } }
+
+fn Page.spot(p: Page, x: f32, y: f32) -> Spot {
+    let .Some(at) = p.under(x, y) else { return .Text }
+    let place = p.doc.find(at)
+    if p.doc.box(place) is .Some(box) && at >= box.0 && at < box.1 { return .Box { at } }
+    for k in place.link..place.link + p.doc.rows[place.row].links {
+        let l = p.doc.links[k]
+        if at >= place.start + l.from && at < place.start + l.to { return .Link { url: p.doc.text[place.start + l.at..place.start + l.end].clone() } }
+    }
+    .Text
+}
+
+/// How far in `at` is on line `l`, measured as it is drawn.
+fn reach(mut v: ui.View<zonu.Msg>, w: Widths, d: zonu.markdown.Doc, l: Line, at: u64) -> f32 {
+    let parts: Vec<Piece> = []
+    pieces(d, d.place(l.row), l.from, std.num.clamp(at, l.from, l.to), mut parts)
+    let x = l.left
+    for q in parts { x += piece_wide(mut v, w, d, letters(d.rows[l.row].block, q.style), q) }
+    x
+}
+
+fn piece_wide(mut v: ui.View<zonu.Msg>, w: Widths, d: zonu.markdown.Doc, l: Letters, q: Piece) -> f32 {
+    if d.text.byte(q.from) == '\t' { w.tab } else { v.measure_text(d.text[q.from..q.to], l.font()) }
+}
+
+/// Where each character of `l` starts as it is drawn, and at the end where the line does. The same as
+/// `reach` up to each of them. Only blanks can go on beyond the edge of the paper, so a long run of
+/// them isn't measured from its start again and again: a second space starts a new piece, since
+/// nothing is kerned there.
+fn places(mut v: ui.View<zonu.Msg>, w: Widths, d: zonu.markdown.Doc, l: Line) -> Vec<(u64, f32)> {
+    let out: Vec<(u64, f32)> = []
+    let text = d.text.clone()
+    let parts: Vec<Piece> = []
+    pieces(d, d.place(l.row), l.from, l.to, mut parts)
+    let x = l.left
+    for q in parts {
+        let f = letters(d.rows[l.row].block, q.style).font()
+        // What is being measured, and where it starts on the line.
+        let start = q.from
+        let left = x
+        let i = q.from
+        while i < q.to {
+            out.push((i, x))
+            let next = std.num.min(after(text, i), q.to)
+            x = if text.byte(i) == '\t' { x + w.tab } else { left + v.measure_text(text[start..next], f) }
+            if text.byte(i) == ' ' && next < q.to && text.byte(next) == ' ' {
+                start = next
+                left = x
+            }
+            i = next
+        }
+    }
+    out.push((l.to, x))
+    out
+}
+
+priv fn read(e: Editor, on: bool, mut v: ui.View<zonu.Msg>, note: str, left: f32, room: f32, live: bool) -> Page {
     let (from, to) = e.span()
     let marked = on && !e.mark.is_empty() && to <= note.len()
-    let text = if marked { splice(note, from, to, e.mark) } else { note.clone() }
-    let caret = std.num.min(if marked { from + e.mark_caret } else { e.caret }, text.len())
+    // Only what is different from the note that was read is read here.
+    let doc = if live { e.doc.clone() } else { zonu.markdown.read(note) }
+    if marked { doc.sync(splice(note, from, to, e.mark)) } else { doc.sync(note) }
+    let caret = std.num.min(if marked { from + e.mark_caret } else { e.caret }, doc.text.len())
     let widths = Widths.new(mut v)
-    let lines = wrap(text, room, { i => widths.learn(mut v, text, i, after(text, i)) })
+    let lines = lay(mut v, mut widths, doc, room)
     let row = line_of(lines, caret, e.late)
-    let caret_x = span_wide(mut v, widths, text, std.num.min(lines[row].from, caret), caret)
-    let stops: Vec<(u64, f32)> = if live && e.over < lines.len() { places(mut v, widths, text, lines[e.over]) } else { [] }
-    let links = links(text, 0, text.len())
-    let parts = links.len()
-    for i in 0..text.len() { if text.byte(i) == '\t' { parts += 1 } }
-    Page { on, left, exact: parts <= MEASURED, text: move text, lines: move lines, widths: move widths, links: move links, caret, row, caret_x, over: e.over, stops: move stops }
+    let caret_x = reach(mut v, widths, doc, lines[row], caret)
+    let stops: Vec<(u64, f32)> = if live && e.over < lines.len() { places(mut v, widths, doc, lines[e.over]) } else { [] }
+    let parts = doc.spans.len()
+    if parts <= MEASURED { for i in 0..doc.text.len() { if doc.text.byte(i) == '\t' { parts += 1 } } }
+    Page { on, left, room, exact: parts <= MEASURED, doc: move doc, lines: move lines, widths: move widths, caret, row, caret_x, over: e.over, stops: move stops }
 }
 
 /// The note in the panel. While it lies large over the page, this one only shows what is on it.
-pub fn draw(a: zonu.App, mut v: ui.View<zonu.Msg>, note: str, width: f32) {
+/// `least` is how many lines there are on an empty one. The up arrow leads from its first line to the one `above`.
+pub fn draw(a: zonu.App, mut v: ui.View<zonu.Msg>, note: str, width: f32, least: u64 = ROWS, above: Edge = Edge {}) {
     let live = !a.note.large
     // Drawing a very long note twice takes twice as long, and nobody reads the end of it here.
     let shown = note[0..if live { note.len() } else { note.floor_char_boundary(std.num.min(note.len(), GLANCE)) }].clone()
     let st = v.style(paper(a.colors, 3.0, 1.0, 0.12))
-    sheet(a, mut v, shown, zonu.detail.TEXT_X, width, 0.0, live, st, { mut v =>
+    sheet(a, a.note, a.note_focus && live, false, mut v, shown, zonu.detail.TEXT_X, width, 0.0, live, st, { mut v =>
         let at = ui.Insets { left: 1.0, top: HEAD + BASE - 0.36 * SIZE - 9.0, right: 0.0, bottom: 0.0 }
         v.row("icon", ui.Box { w: zonu.look.fixed(1.0 + zonu.detail.MARK_W), justify: .Center, pad: at }) { mut v =>
             zonu.look.symbol(mut v, "i", "square.and.pencil", 13.0, a.colors.soft())
         }
         if live { corner(a, mut v, width, "arrow.up.left.and.arrow.down.right", a.lang.note_large()) }
-    })
+    }, least, above)
+}
+
+/// The note of the new to-do in Quick Add, `left` where its words start.
+pub fn fresh(a: zonu.App, mut v: ui.View<zonu.Msg>, left: f32, width: f32) {
+    let st = v.style(paper(a.colors, 3.0, 1.0, 0.12))
+    sheet(a, a.entry.pen, a.entry.writing, true, mut v, a.entry.note, left, width, 0.0, true, st, { _ => })
 }
 
 /// The note over the page, whose place in the window this is. Nothing while it is in the panel.
 pub fn large(a: zonu.App, mut v: ui.View<zonu.Msg>, page: ui.Rect) {
     if !a.note.large { return }
-    let .Some(i) = a.book.todo_ix(a.open) else { return }
+    let .Some(t) = a.open_todo() else { return }
     let at = v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap, pad: ui.Insets { left: page.x, top: page.y, right: 0.0, bottom: 0.0 } })
     v.col("large", ui.Box { w: .Fill, h: .Fill, style: at }) { mut v =>
         let (wide, tall) = (std.f32.min(page.w - 2.0 * MARGIN, WIDEST), page.h - 2.0 * MARGIN)
@@ -227,7 +399,7 @@ pub fn large(a: zonu.App, mut v: ui.View<zonu.Msg>, page: ui.Rect) {
             v.stack("paper", ui.Box { w: zonu.look.fixed(wide), h: zonu.look.fixed(tall), style: st }) { mut v =>
                 v.scroll("body", ui.Box { h: .Fill }) { mut v =>
                     let bare = v.style(ui.Style { bg: .Some(zonu.look.clear()) })
-                    sheet(a, mut v, a.book.todos[i].note, SIDE, wide, tall, true, bare, { _ => })
+                    sheet(a, a.note, a.note_focus, false, mut v, t.note, SIDE, wide, tall, true, bare, { _ => })
                 }
                 corner(a, mut v, wide, "arrow.down.right.and.arrow.up.left", a.lang.note_back())
             }
@@ -262,26 +434,37 @@ fn corner(a: zonu.App, mut v: ui.View<zonu.Msg>, width: f32, symbol: str, label:
 
 const CORNER: f32 = 20.0
 
-/// A piece of ruled paper with the note on it, at least `tall`.
+/// A piece of ruled paper with the note on it, at least `tall`. `on` says whether it has the keyboard, and `fresh`
+/// whether it belongs to the new to-do in Quick Add.
 @inline
-fn sheet(a: zonu.App, mut v: ui.View<zonu.Msg>, note: str, left: f32, width: f32, tall: f32, live: bool, style: ui.StyleId, top: (mut ui.View<zonu.Msg>) -> ()) {
-    let p = read(a, mut v, note, left, width - left - SIDE, live)
-    let h = std.f32.max(HEAD + std.num.max(p.lines.len(), ROWS).to_f32() * LINE_H + FOOT, tall)
+priv fn sheet(a: zonu.App, e: Editor, on: bool, fresh: bool, mut v: ui.View<zonu.Msg>, note: str, left: f32, width: f32, tall: f32, live: bool, style: ui.StyleId, top: (mut ui.View<zonu.Msg>) -> (), least: u64 = ROWS, above: Edge = Edge {}) {
+    let p = read(e, on, mut v, note, left, width - left - SIDE, live)
+    p.above = above.clone()
+    let h = std.f32.max(HEAD + std.num.max(p.lines.len(), least).to_f32() * LINE_H + FOOT, tall)
     v.stack("note", ui.Box { h: zonu.look.fixed(h), style }) { mut v =>
-        paint(a, mut v, p, h)
+        let found = if live && !fresh && a.card.find.on { [f for f in a.found() if f.field is .Note] } else { [] }
+        paint(a, e, mut v, p, h, found)
+        // Where to scroll to, wherever the keyboard is.
+        if a.card.find.at is .Some(f) && found.contains(f) {
+            let n = line_of(p.lines, f.from, false)
+            v.col("hit", ui.Box { pad: ui.Insets { left: std.f32.min(left + p.reach_known(n, f.from), width - 3.0), top: HEAD + n.to_f32() * LINE_H, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.spacer("at", zonu.look.fixed(1.0), zonu.look.fixed(LINE_H))
+            }
+        }
         // Always there while writing: `zonu.note.Pen` scrolls to it and tells input methods where it is.
         if p.on {
-            let shown = a.note.is_empty() || !a.note.mark.is_empty()
+            let shown = e.is_empty() || !e.mark.is_empty()
             let x = std.f32.min(left + p.caret_x, width - 3.0) - 0.75
-            v.col("at", ui.Box { pad: ui.Insets { left: x, top: HEAD + p.row.to_f32() * LINE_H + BASE + 3.0 - CARET, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let high = std.f32.max(CARET, letters(p.doc.rows[p.lines[p.row].row].block, 0).size + 2.0)
+            v.col("at", ui.Box { pad: ui.Insets { left: x, top: HEAD + p.row.to_f32() * LINE_H + BASE + 3.0 - high, right: 0.0, bottom: 0.0 } }) { mut v =>
                 let bar = v.style(ui.Style { bg: .Some(if shown { a.colors.brand() } else { zonu.look.clear() }), transition: .Snap })
-                v.rect("caret", ui.Box { w: zonu.look.fixed(1.5), h: zonu.look.fixed(CARET), style: bar })
+                v.rect("caret", ui.Box { w: zonu.look.fixed(1.5), h: zonu.look.fixed(high), style: bar })
             }
         }
         top(mut v)
     }
-    v.on_input({ move e => react(a, p, live, move e) })
-    if a.note.large && live {
+    v.on_input({ move input => if fresh { entry(a, e, p, move input) } else { react(a, e, p, live, move input) } })
+    if e.large && live {
         let close = ui.key("root").child("large").child("over").child("paper").child("corner").child("arrow")
         v.on_key(.Tab, ui.Mods {}, .Focus { id: close })
         v.on_key(.Tab, ui.Mods { shift: true }, .Focus { id: close })
@@ -294,78 +477,159 @@ fn sheet(a: zonu.App, mut v: ui.View<zonu.Msg>, note: str, left: f32, width: f32
     }
 }
 
-fn paint(a: zonu.App, mut v: ui.View<zonu.Msg>, p: Page, h: f32) {
-    let e = a.note
+fn band(x: f32, n: u64, top: f32, wide: f32, tall: f32, fill: ui.Color, radius: f32) -> ui.PaintRect {
+    ui.PaintRect { at: ui.Rect.new(x, HEAD + n.to_f32() * LINE_H + top, wide, tall), fill, radius }
+}
+
+fn paint(a: zonu.App, e: Editor, mut v: ui.View<zonu.Msg>, p: Page, h: f32, found: Vec<zonu.find.Hit>) {
+    let c = a.colors
     let (from, to) = e.span()
     // Clipped by the paper, whatever its width.
-    for n in 0..((h - HEAD - BASE) / LINE_H).to_u64() + 1 {
-        v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, HEAD + n.to_f32() * LINE_H + BASE, EDGE, 1.0), fill: a.colors.note_line() })
+    for n in 0..((h - HEAD - BASE) / LINE_H).to_u64() + 1 { v.paint_rect(band(0.0, n, BASE, EDGE, 1.0, c.note_line(), 0.0)) }
+    if p.doc.text.is_empty() { write(mut v, a.lang.add_note(), 0, p.left, Letters { face: ui.FACE_REGULAR, size: SIZE }, c.soft()) }
+    light(a, mut v, p, found)
+    let struck: Vec<ui.PaintRect> = []
+    let parts: Vec<Piece> = []
+    let place = p.doc.place(0)
+    for n in 0..p.lines.len() {
+        let l = p.lines[n]
+        while place.row < l.row { place.next(p.doc.rows[place.row]) }
+        let r = p.doc.rows[l.row]
+        match r.block {
+            .Code | .Fence => v.paint_rect(band(p.left - 6.0, n, 0.0, p.room + 12.0, LINE_H, c.note_code(), 0.0))
+            .Quote => v.paint_rect(band(p.left - 8.0, n, 1.0, 2.0, LINE_H - 1.0, c.note_task(), 0.0))
+            _ => {}
+        }
+        let gone = r.block is .Task { state: .Done } | .Task { state: .Dropped }
+        let ink = if gone || r.block is .Quote { c.soft() } else { c.ink() }
+        let sign = if r.block is .Task { .. } { c.note_task() } else { c.note_sign() }
+        pieces(p.doc, place, l.from, l.to, mut parts)
+        let x = p.left + l.left
+        for k in 0..parts.len() {
+            let q = parts[k]
+            let look = letters(r.block, q.style)
+            let words = p.doc.text.byte(q.from) != '\t'
+            let crossed = q.style & (zonu.markdown.STRIKE | zonu.markdown.SIGN) == zonu.markdown.STRIKE || gone && q.from >= place.start + r.lead
+            let behind = q.style & (zonu.markdown.MARK | zonu.markdown.CODE) != 0
+            // Nothing asks where the last piece of a line ends, unless it has a colour behind it or a line through it.
+            let wide = if k + 1 == parts.len() && !crossed && !behind && !(r.block is .Rule) { 0.0 } else if !words { p.widths.tab }
+                else if p.exact || n == p.row || n == p.over { piece_wide(mut v, p.widths, p.doc, look, q) } else { p.widths.sum(p.widths.known(look), p.doc.text, q.from, q.to) }
+            if behind { v.paint_rect(band(x - 1.0, n, 3.0, wide + 2.0, LINE_H - 4.0, if q.style & zonu.markdown.MARK != 0 { c.note_mark() } else { c.note_code() }, 2.0)) }
+            let color = if q.style & zonu.markdown.SIGN != 0 { sign } else if q.style & zonu.markdown.LINK != 0 { c.note_link() } else { ink }
+            if words { write(mut v, p.doc.text[q.from..q.to], n, x, look, color) }
+            if crossed { struck.push(band(x, n, BASE - 0.3 * look.size, wide, 1.0, color, 0.0)) }
+            x += wide
+        }
+        if r.block is .Rule { v.paint_rect(band(x + 8.0, n, BASE - 4.5, std.f32.max(p.left + p.room - x - 8.0, 0.0), 1.5, c.note_sign(), 0.0)) }
     }
     if p.on && e.mark.is_empty() && from != to {
         for n in line_of(p.lines, from, false)..line_of(p.lines, to, true) + 1 {
             let l = p.lines[n]
-            let x = if from > l.from { span_wide(mut v, p.widths, p.text, l.from, std.num.min(from, l.to)) } else { 0.0 }
+            let x = if from > l.from { p.left + reach(mut v, p.widths, p.doc, l, from) } else { p.left + l.left }
             // A line that goes on is taken to the edge, with the break at its end.
-            let end = if to <= l.to { p.left + span_wide(mut v, p.widths, p.text, l.from, to) } else { EDGE }
-            v.paint_rect(ui.PaintRect { at: ui.Rect.new(p.left + x, HEAD + n.to_f32() * LINE_H, end - p.left - x, LINE_H), fill: a.colors.note_pick() })
+            let end = if to <= l.to { p.left + reach(mut v, p.widths, p.doc, l, to) } else { EDGE }
+            v.paint_rect(band(x, n, 0.0, end - x, LINE_H, c.note_pick(), 0.0))
         }
     }
+    for s in struck { v.paint_rect(s) }
     if p.on && !e.mark.is_empty() {
         let end = from + e.mark.len()
         for n in line_of(p.lines, from, false)..line_of(p.lines, end, true) + 1 {
             let l = p.lines[n]
-            let x = span_wide(mut v, p.widths, p.text, l.from, std.num.clamp(from, l.from, l.to))
-            let wide = span_wide(mut v, p.widths, p.text, l.from, std.num.clamp(end, l.from, l.to)) - x
-            v.paint_rect(ui.PaintRect { at: ui.Rect.new(p.left + x, HEAD + n.to_f32() * LINE_H + BASE + 1.0, wide, 1.0), fill: a.colors.ink() })
+            let x = reach(mut v, p.widths, p.doc, l, from)
+            v.paint_rect(band(p.left + x, n, BASE + 1.0, reach(mut v, p.widths, p.doc, l, end) - x, 1.0, c.ink(), 0.0))
         }
     }
-    if p.text.is_empty() { write(mut v, a.lang.add_note(), 0, p.left, a.colors.soft()) }
-    let next: u64 = 0
+}
+
+/// Behind the hits of a search, by the widths alone: a note may be full of them.
+fn light(a: zonu.App, mut v: ui.View<zonu.Msg>, p: Page, found: Vec<zonu.find.Hit>) {
+    let k: u64 = 0
     for n in 0..p.lines.len() {
         let l = p.lines[n]
-        while next < p.links.len() && p.links[next].1 <= l.from { next += 1 }
-        let at = l.from
-        let k = next
-        while k < p.links.len() && p.links[k].0 < l.to {
-            let (start, end) = (std.num.max(p.links[k].0, l.from), std.num.min(p.links[k].1, l.to))
-            write_part(mut v, p, n, at, start, a.colors.ink())
-            write_part(mut v, p, n, start, end, a.colors.note_link())
-            at = end
-            k += 1
-        }
-        write_part(mut v, p, n, at, l.to, a.colors.ink())
-    }
-}
-
-fn Page.wide(p: Page, mut v: ui.View<zonu.Msg>, from: u64, to: u64) -> f32 {
-    if p.exact { span_wide(mut v, p.widths, p.text, from, to) } else { p.widths.sum(p.text, from, to) }
-}
-
-/// Writes `from..to` of line `n` where it belongs on that line.
-fn write_part(mut v: ui.View<zonu.Msg>, p: Page, n: u64, from: u64, to: u64, color: ui.Color) {
-    if from >= to { return }
-    let left = p.left + if from == p.lines[n].from { 0.0 } else { p.wide(mut v, p.lines[n].from, from) }
-    let start = from
-    for i in from..to {
-        if p.text.byte(i) == '\t' {
-            write(mut v, p.text[start..i], n, left, color)
-            left += p.wide(mut v, start, i + 1)
-            start = i + 1
+        while k < found.len() && found[k].to <= l.from { k += 1 }
+        if k == found.len() { return }
+        if found[k].from >= l.to { continue }
+        let stops = p.line_stops(n)
+        let s: u64 = 0
+        let i = k
+        while i < found.len() && found[i].from < l.to {
+            let f = found[i]
+            while s + 1 < stops.len() && stops[s].0 < f.from { s += 1 }
+            let x = stops[s].1
+            let e = s
+            while e + 1 < stops.len() && stops[e].0 < f.to { e += 1 }
+            v.paint_rect(band(p.left + x - 1.0, n, 3.0, stops[e].1 - x + 2.0, LINE_H - 4.0, if a.card.find.at == .Some(f) { a.colors.found_now() } else { a.colors.found() }, 2.0))
+            i += 1
         }
     }
-    write(mut v, p.text[start..to], n, left, color)
 }
 
-fn write(mut v: ui.View<zonu.Msg>, words: str, n: u64, x: f32, color: ui.Color) {
+/// The width of `from..to` from the characters alone.
+fn Widths.sum(w: Widths, c: Case, text: str, from: u64, to: u64) -> f32 {
+    let sum: f32 = 0.0
+    let i = from
+    while i < to {
+        let next = after(text, i)
+        sum += w.of(c, text, i, next)
+        i = next
+    }
+    sum
+}
+
+fn write(mut v: ui.View<zonu.Msg>, words: str, n: u64, x: f32, l: Letters, color: ui.Color) {
     if words.is_empty() { return }
-    let top = HEAD + n.to_f32() * LINE_H + BASE - RISE
-    let _ = v.paint_text(words, ui.PaintText { at: ui.Rect.new(x, top, EDGE, 17.0), color, font: font() })
+    let top = HEAD + n.to_f32() * LINE_H + BASE - RISE * l.size / SIZE
+    let _ = v.paint_text(words, ui.PaintText { at: ui.Rect.new(x, top, EDGE, l.size * 1.35), color, font: l.font() })
+}
+
+// ---- From the title into the note and back ----
+
+/// A line that the arrow keys come to from the text above or below it: where its characters start, and its end.
+pub struct Edge {
+    pub stops: Vec<(u64, f32)> = []
+    /// Its end is also the start of the next line.
+    pub wraps: bool = false
+}
+
+pub fn Edge.near(e: Edge, x: f32) -> (u64, bool) {
+    for i in 1..e.stops.len() { if x < (e.stops[i - 1].1 + e.stops[i].1) * 0.5 { return (e.stops[i - 1].0, false) } }
+    let last = e.stops.len() - 1
+    (e.stops[last].0, e.wraps)
+}
+
+/// The first line of the note on paper of that width. Only as much of the text is read as can be on it.
+pub fn first_line(a: zonu.App, mut v: ui.View<zonu.Msg>, note: str, width: f32) -> Edge {
+    let end = std.num.min(note.len(), (width / 2.0).to_u64() + 1)
+    let i: u64 = 0
+    while i < end && note.byte(i) != '\n' { i += 1 }
+    let p = read(a.note, false, mut v, note[0..note.floor_char_boundary(i)].clone(), zonu.detail.TEXT_X, width - zonu.detail.TEXT_X - SIDE, false)
+    let stops = p.line_stops(0)
+    Edge { wraps: is_late(p.lines, 0, stops[stops.len() - 1].0), stops: [(s.0, s.1 + p.left) for s in stops] }
 }
 
 // ---- What happens ----
 
-fn react(a: zonu.App, p: Page, live: bool, move e: ui.InputEvent) -> ui.Reply<zonu.Msg> {
-    let n = a.note
+/// The same for the note in Quick Add. Up from its first line leads to the title, and Down from the last one to the
+/// checklist. Escape is for the whole bar, and there is no menu.
+fn entry(a: zonu.App, n: Editor, p: Page, move e: ui.InputEvent) -> ui.Reply<zonu.Msg> {
+    if e.mods == (ui.Mods {}) && n.mark.is_empty() {
+        match e.kind {
+            .Key { key: .Escape, .. } => return .Pass
+            .Key { key: .Up, .. } if p.row == 0 => return .Send(.Bar { act: .Entry { act: .ToTitle } })
+            .Key { key: .Down, .. } if p.row + 1 == p.lines.len() && !a.entry.steps.is_empty() => return .Send(.Bar { act: .Entry { act: .ToSteps } })
+            _ => {}
+        }
+    }
+    let reply = react(a, n, p, true, move e)
+    if reply is .Send(.Escape) { return .Send(.Bar { act: .Entry { act: .Note { act: .Leave } } }) }
+    if reply is .Send(.Note { act }) {
+        return if act is .Menu { .. } | .Large { .. } { .Take } else { .Send(.Bar { act: .Entry { act: .Note { act: act.clone() } } }) }
+    }
+    reply
+}
+
+fn react(a: zonu.App, n: Editor, p: Page, live: bool, move e: ui.InputEvent) -> ui.Reply<zonu.Msg> {
     if !live {
         // A click on the paper left in the panel brings the large one back to it.
         return match e.kind {
@@ -376,10 +640,15 @@ fn react(a: zonu.App, p: Page, live: bool, move e: ui.InputEvent) -> ui.Reply<zo
     let mods = e.mods
     match e.kind {
         .Down { button, clicks } => {
-            if !(button is .Left) { return .Pass }
-            if mods.cmd && p.link_at(e.x, e.y) is .Some(url) { return say(.Open { url: url.clone() }) }
             let (at, late) = p.hit(e.x, e.y)
-            say(.Press { at, late, clicks, extend: mods.shift })
+            if button is .Right || button is .Left && mods == (ui.Mods { ctrl: true }) { return say(.Menu { at, x: e.rect.x + e.x, y: e.rect.y + e.y }) }
+            if !(button is .Left) { return .Pass }
+            let spot = p.spot(e.x, e.y)
+            if spot is .Box { at: box } && clicks == 1 && !mods.shift { return say(.Check { at: box }) }
+            if spot is .Link { url } && mods.cmd { return say(.Open { url: url.clone() }) }
+            // Later the panel may have scrolled, and another one lie there.
+            let link: Option<str> = if spot is .Link { url } && !mods.shift && !mods.opt { .Some(url.clone()) } else { .None }
+            say(.Press { at, late, clicks, extend: mods.shift, link })
         }
         .Move => {
             if n.pressed {
@@ -387,35 +656,38 @@ fn react(a: zonu.App, p: Page, live: bool, move e: ui.InputEvent) -> ui.Reply<zo
                 return say(.Pull { at, late })
             }
             let line = p.line_at(e.y)
-            let link = mods.cmd && p.link_at(e.x, e.y) is .Some(_)
+            let link = !(p.spot(e.x, e.y) is .Text)
             if line == n.over && link == n.on_link { .Pass } else { say(.Over { line, link }) }
         }
+        // A click that takes nothing opens the link it is on.
+        .Up { button: .Left } => if n.pressed && n.is_empty() && n.aim is .Some(url) { say(.Open { url: url.clone() }) } else { say(.Release) }
         .Up { .. } | .Cancel => say(.Release)
         .Focus => say(.Focus { on: true })
         .Blur => say(.Focus { on: false })
         .Text { text } => say(.Type { text: text.clone() })
         .Composing { text, caret } => say(.Compose { text: text.clone(), caret })
-        .Key { key, .. } => press(n, p, key, mods)
+        .Key { key, .. } => press(a, n, p, key, mods)
         _ => .Pass
     }
 }
 
 fn say(move act: Act) -> ui.Reply<zonu.Msg> { .Send(.Note { act: move act }) }
 
-fn press(n: Editor, p: Page, key: ui.KeyIn, m: ui.Mods) -> ui.Reply<zonu.Msg> {
-    let text = p.text
+fn press(a: zonu.App, n: Editor, p: Page, key: ui.KeyIn, m: ui.Mods) -> ui.Reply<zonu.Msg> {
+    let text = p.doc.text
+    if zonu.shortcuts.matches(a, "link", key, m) {
+        if p.doc.link_at(p.caret) is .Some(url) { return say(.Open { url: move url }) }
+        return .Take
+    }
+    if zonu.shortcuts.markdown(a, key, m) is .Some(how) && n.doc.takes(n.anchor, n.caret, how) {
+        if a.keys.native { return .Send(.MenuKey { item: .Mark { how } }) }
+        return say(.Mark { how })
+    }
     let bare = !m.cmd && !m.ctrl
     match key {
-        .Escape => return say(if n.large { .Large { on: false } } else { .Leave })
+        .Escape => return .Send(.Escape)
         .Space => if bare { return say(.Type { text: " " }) }
-        .Enter => {
-            if bare { return say(.Type { text: "\n" }) }
-            if m == (ui.Mods { cmd: true }) {
-                for span in p.links {
-                    if p.caret >= span.0 && p.caret <= span.1 { return say(.Open { url: text[span.0..span.1].clone() }) }
-                }
-            }
-        }
+        .Enter => if bare { return say(if m.shift || m.opt { .Type { text: "\n" } } else { .Break }) }
         .Up => return up_or_down(n, p, true, m)
         .Down => return up_or_down(n, p, false, m)
         _ => {}
@@ -456,7 +728,7 @@ fn press(n: Editor, p: Page, key: ui.KeyIn, m: ui.Mods) -> ui.Reply<zonu.Msg> {
 }
 
 fn up_or_down(n: Editor, p: Page, up: bool, m: ui.Mods) -> ui.Reply<zonu.Msg> {
-    let text = p.text
+    let text = p.doc.text
     let last = p.lines.len() - 1
     if m.cmd { return say(.Go { to: if up { 0 } else { text.len() }, late: false, extend: m.shift, column: .None }) }
     if m.opt {
@@ -469,7 +741,8 @@ fn up_or_down(n: Editor, p: Page, up: bool, m: ui.Mods) -> ui.Reply<zonu.Msg> {
     let (from, to) = n.span()
     let at = if m.shift || from == to { p.caret } else if up { from } else { to }
     let row = if at == p.caret { p.row } else { line_of(p.lines, at, false) }
-    let x = if n.column is .Some(kept) { kept } else if at == p.caret { p.caret_x } else { p.widths.sum(text, p.lines[row].from, at) }
+    let x = if n.column is .Some(kept) { kept } else if at == p.caret { p.caret_x } else { p.reach_known(row, at) }
+    if up && row == 0 && !m.shift && !p.above.stops.is_empty() { return .Send(.Card { act: .ToTitle { at: p.above.near(p.left + x).0 } }) }
     if up && row == 0 { return say(.Go { to: 0, late: false, extend: m.shift, column: .None }) }
     if !up && row == last { return say(.Go { to: text.len(), late: false, extend: m.shift, column: .None }) }
     let goal = if up { row - 1 } else { row + 1 }

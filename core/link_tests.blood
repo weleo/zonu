@@ -1,0 +1,195 @@
+namespace zonu.link
+
+const SECRET: str = "1234567890abcdef1234567890abcdef"
+const MINUTE: i64 = 20816 * 1440 + 600
+
+fn execute(b: zonu.Book, tail: str) -> Option<zonu.command.Applied> {
+    let r = read("${scheme()}:///$tail")?
+    let cmd = r.command(SECRET, zonu.dates.Now { minute: MINUTE }, { t => t.ns / 60_000_000_000 })?
+    zonu.command.apply(b, cmd, MINUTE)
+}
+
+test "URL strict percent decoding, separators and callback boundaries" {
+    let head = "${scheme()}:///"
+    for tail in [
+        "", "/version", "version#", "version?x", "search?query=x&", "search?query=%", "search?query=%f0%80%80%80",
+        "search?query=%C0%80", "show?id=%00", "add?title=%FF", "show?id=1&%69d=2", "add?title=x&auth-token=1&auth%2Dtoken=1",
+        "version?x-error=file:///tmp/x", "version?x-success=zOnu:///version", "version?x-cancel=JaVaScript://foo",
+        "version?x-success=https://example.com", "version?x-success=client://user@host", "version?x-success=client://ok%250A",
+        "version?x-error=client://ok%3Fx%3D%2500", "version?x-error=client://ok%23x", "version?x-success=foo://a%0D%0A",
+    ] { assert read("$head$tail").is_none() }
+    for raw in ["https:///show?id=1", "zonu://other/show", "zonu:/version", "zonu://x-callback-url@host/version"] {
+        assert read(raw).is_none()
+    }
+    let .Some(q) = execute(zonu.Book.new(), "search?query=a+b%26c%3Dx%20%E2%9C%93%2520") else { assert false; return }
+    assert q.result.destination == .Search { query: "a+b&c=x ✓%20" } && q.book.is_none()
+    let .Some(r) = read("${scheme()}://x-callback-url/version?x-success=demo%3A%2F%2Fok%3Fn%3D3&x-error=demo://failure") else { assert false; return }
+    assert r.success_url(zonu.command.ResultData { version: true }).starts_with("demo://ok?n=3&x-zonu-scheme-version=2&x-zonu-client-version=")
+    assert r.error_url(2, "invalid & denied") == "demo://failure?errorCode=2&errorMessage=invalid%20%26%20denied"
+}
+
+test "URL writes always require authority and reject invalid fields or values" {
+    let b = zonu.Book.new()
+    for cmd in ["add?title=a", "add-project?title=a", "update?id=2&title=b", "update-project?id=2&title=b", "json?data=%5B%5D"] {
+        let .Some(r) = read("${scheme()}:///$cmd") else { assert false; return }
+        assert !r.read_only() && r.command("", zonu.dates.Now { minute: 0 }, { _ => 0 }).is_none()
+        assert execute(b, "$cmd&auth-token=${SECRET}a").is_none()
+    }
+    for cmd in [
+        "add?title=x&when=tomorrow", "add?title=x&tags=y", "add?title=x&heading=foo", "add?title=x&completed=yes",
+        "add?title=x%0ay", "add?title=x&deadline=2025-02-29", "add?title=x&deadline=today%20nope", "add?title=x&list-id=999",
+        "add?title=%20", "add?title=x&list-id=1e0", "update?id=18446744073709551616", "update-project?id=1&title=x",
+        "update?id=1&title=x", "add-project?title=x&area=nope", "add?title=x&creation-date=now",
+        "show?id=0", "search?query=a%0A", "version?extra=1", "trash?id=1",
+    ] { assert execute(b, "$cmd&auth-token=$SECRET").is_none() }
+    let titles = std.text.join(["a" for _ in 0..251], "%0A")
+    assert execute(b, "add?titles=$titles&auth-token=$SECRET").is_none()
+    assert execute(b, "add?title=x&checklist-items=$titles&auth-token=$SECRET").is_none()
+    let long = std.text.join(["a" for _ in 0..4001], "")
+    assert execute(b, "add?title=$long&auth-token=$SECRET").is_none()
+    let huge = std.text.join([long.clone() for _ in 0..66], "")
+    assert read("${scheme()}:///search?query=$huge").is_none()
+}
+
+test "URL projects and edits preserve IDs, notes, steps and the original on duplicate" {
+    let b = zonu.Book.new()
+    let area = b.add_folder("Home")
+    let .Some(created) = execute(b, "add-project?title=Garden&area=home&to-dos=Dig%0APot&reveal=true&auth-token=$SECRET") else { assert false; return }
+    let id = created.result.ids[0]
+    let .Some(one) = created.book else { assert false; return }
+    assert one.lists[1].folder == area && one.todos[0].title == "Dig" && one.todos[1].list == id
+    assert created.result.destination == .Page { place: .List { id } }
+    let .Some(two) = execute(one, "add?titles=A%0AB&list=garden&deadline=tomorrow&notes=two&checklist-items=hi&auth-token=$SECRET") else { assert false; return }
+    let .Some(book) = two.book else { assert false; return }
+    let first = book.todos[0].id
+    assert two.result.ids == [first, book.todos[1].id] && book.todos[0].due == .Some(20817)
+    assert book.todos[0].list == id && book.todos[1].steps[0].id != book.todos[0].steps[0].id
+    let .Some(edit) = execute(book, "update?id=$first&prepend-notes=one&append-notes=three&append-checklist-items=bye&deadline=&completed=true&auth-token=$SECRET") else { assert false; return }
+    let .Some(after) = edit.book else { assert false; return }
+    assert after.todos[0].done_at == .Some(MINUTE) && after.todos[0].due.is_none() && after.todos[0].note == "onetwothree"
+    assert after.todos[0].steps[0] == book.todos[0].steps[0] && after.todos[0].steps[1].title == "bye"
+    // Line breaks become the one kind that notes have, also in a note from before that.
+    after.todos[0].note = "a\u{2028}b"
+    let .Some(lines) = execute(after, "update?id=$first&append-notes=%0D%0Ac%E2%80%A9d%0De&auth-token=$SECRET") else { assert false; return }
+    assert lines.book is .Some(l) && l.todos[0].note == "a\nb\nc\nd\ne"
+    assert execute(after, "update?id=$first&append-notes=%07&auth-token=$SECRET").is_none()
+    let .Some(copy) = execute(after, "update-project?id=$id&duplicate=true&area-id=&title=Backup&auth-token=$SECRET") else { assert false; return }
+    let .Some(final) = copy.book else { assert false; return }
+    assert final.todos.len() == 8 && final.list_name(id) == "Garden" && final.list_name(copy.result.ids[0]) == "Backup"
+    assert zonu.store.parse(std.json.encode(final)) == .Some(final.clone())
+    let .Some(target) = execute(final, "show?id=$first") else { assert false; return }
+    assert target.result.destination == .Todo { id: first }
+}
+
+test "URL JSON stages the whole batch and reports only top-level IDs" {
+    let b = zonu.Book.new()
+    let row = r#"{"type":"project","attributes":{"title":"Trip","items":[{"type":"to-do","attributes":{"title":"Pack"}}]}}"#
+    let change = r#"{"type":"to-do","operation":"update","id":"3","attributes":{"notes":"Done","completed":true}}"#
+    let data = ""
+    std.url.encode_component(mut data, "[$row,$change]")
+    let .Some(out) = execute(b, "json?data=$data&auth-token=$SECRET") else { assert false; return }
+    let .Some(book) = out.book else { assert false; return }
+    assert book.todos[0].note == "Done" && book.todos[0].is_done() && out.result.ids == [2u64, 3]
+    let .Some(r) = read("${scheme()}:///json?x-success=demo://ok") else { assert false; return }
+    assert r.success_url(out.result) == "demo://ok?x-zonu-ids=2%2C3"
+    let before = std.json.encode(book)
+    let bad = ""
+    std.url.encode_component(mut bad, "[$row,${change.replace("3", "999")}]")
+    assert execute(book, "json?data=$bad&auth-token=$SECRET").is_none()
+    assert std.json.encode(book) == before
+    book.next_id = std.u64.MAX - 1
+    assert execute(book, "add?title=test&auth-token=$SECRET").is_none()
+}
+
+test "URL rate limit uses a rolling window" {
+    let budget = Budget {}
+    assert budget.allows(0, 250)
+    budget.record(0, 249)
+    assert budget.allows(1, 1) && !budget.allows(1, 2)
+    budget.record(1, 1)
+    assert !budget.allows(9_999_999_999, 1)
+    assert budget.allows(10_000_000_000, 249) && !budget.allows(10_000_000_000, 250)
+}
+
+test "URL changes invalidate stale note history and preserve independent deletion undo" {
+    let a = zonu.App { book: zonu.Book.new() }
+    let old = a.book.add(zonu.Todo { id: 0, list: 1, title: "Keep", note: "Old" })
+    let removed = a.book.add(zonu.Todo { id: 0, list: 1, title: "Recover" })
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    a.open_row(old)
+    a.update(.Note { act: .All }, mut cmds)
+    a.update(.Note { act: .Erase { to: 0, one: false } }, mut cmds)
+    assert a.book.todos[1].note.is_empty()
+    let undo = a.book.remove_todos([removed])
+    a.say("Removed", .Some(move undo), mut cmds)
+    let .Some(out) = execute(a.book, "update?id=$old&notes=New&auth-token=$SECRET") else { assert false; return }
+    let .Some(next) = out.book else { assert false; return }
+    install(mut a, move next, out.result.ids)
+    a.update(.Note { act: .Undo }, mut cmds)
+    assert a.book.todos[0].note == "New"
+    a.update(.Undo, mut cmds)
+    assert a.book.todo_ix(removed).is_some() && a.book.todos[1].note == "New"
+}
+
+test "URL Quick Add prepares only fields the bar can show, without saving" {
+    let b = zonu.Book.new()
+    let .Some(q) = execute(b, "add?title=Bread&starred=true&deadline=tomorrow&show-quick-entry=true&auth-token=$SECRET") else { assert false; return }
+    assert q.book.is_none() && q.result.destination == .Quick { title: "Bread", list: 1, starred: true, deadline: .Some(20817) }
+    assert execute(b, "add?title=Bread&notes=hidden&show-quick-entry=true&auth-token=$SECRET").is_none()
+}
+
+test "URL duplication keeps project data and remaps headings and templates" {
+    let b = zonu.keep_tests.full()
+    let id = b.lists[1].id
+    let .Some(copy) = execute(b, "update-project?id=$id&duplicate=true&title=Twin&auth-token=$SECRET") else { assert false; return }
+    let .Some(c) = copy.book else { assert false; return }
+    let .Some(idx) = c.list_ix(copy.result.ids[0]) else { assert false; return }
+    assert c.lists[idx].note == b.lists[1].note && c.lists[idx].tags == b.lists[1].tags
+    assert c.headings.len() == 4 && c.templates.todos.len() == 2
+    assert c.todos[3].heading == .Some(c.headings[2].id) && c.todos[3].template == .Some(c.templates.todos[1].todo.id)
+    assert zonu.store.parse(std.json.encode(c)) == .Some(c.clone())
+    b.next_id = std.u64.MAX - 3
+    assert execute(b, "update-project?id=$id&duplicate=true&auth-token=$SECRET").is_none()
+}
+
+test "URL reopening and moving clear cancellation and the old heading" {
+    let b = zonu.keep_tests.full()
+    let first = b.todos[0].id
+    b.todos[0].once()
+    let .Some(edit) = execute(b, "update?id=$first&completed=false&list-id=1&auth-token=$SECRET") else { assert false; return }
+    let .Some(c) = edit.book else { assert false; return }
+    assert c.todos[0].heading.is_none() && c.todos[0].canceled.is_none() && c.todos[0].state() is .Open
+    assert zonu.store.parse(std.json.encode(c)) == .Some(c.clone())
+}
+
+test "URL aliases open their places and hidden lists are never URL targets" {
+    let b = zonu.Book.new()
+    b.tags.push(zonu.Tag { id: b.fresh_id(), name: "Büro" })
+    b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Private" })
+    assert execute(b, "show?query=Private").is_none()
+    let .Some(tag) = execute(b, "show?query=buro") else { assert false; return }
+    assert tag.book.is_none() && tag.result.destination == .Search { query: "#Büro", tag: b.tags[0].id }
+    let loose = b.loose_list(0, .En)
+    for key in ["id=$loose", "query=No%20Project"] { assert execute(b, "show?$key").is_none() }
+    for key in ["list-id=$loose", "list=No%20Project"] { assert execute(b, "add?title=Hidden&$key&auth-token=$SECRET").is_none() }
+    assert execute(b, "update-project?id=$loose&title=Hidden&auth-token=$SECRET").is_none()
+    for (key, place) in [("week", zonu.Place.Upcoming), ("all", .Anytime), ("completed", .Logbook), ("tomorrow", .Tomorrow)] {
+        let .Some(r) = execute(b, "show?id=$key") else { assert false; return }
+        assert r.result.destination == .Page { place }
+    }
+}
+
+test "a tag that a link shows is that one, also when another is called the same" {
+    let b = zonu.Book.new()
+    let (x, y) = (b.fresh_id(), b.fresh_id())
+    b.tags = [zonu.Tag { id: x, name: "Home" }, zonu.Tag { id: y, name: "Home" }]
+    let first = b.add(zonu.Todo { id: 0, list: 1, title: "One", tags: [x] })
+    let _ = b.add(zonu.Todo { id: 0, list: 1, title: "Two", tags: [y] })
+    assert zonu.travel.resolve_place(b, "Home", .En) == .Some(.Tag { id: x })
+    let .Some(out) = execute(b, "show?query=Home") else { assert false; return }
+    let .Search { query, tag } = out.result.destination else { assert false; return }
+    let a = zonu.App { book: move b }
+    zonu.travel.look_for(mut a, query.clone(), tag)
+    a.pick_all()
+    assert a.targets() == [first]
+}

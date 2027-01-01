@@ -3,19 +3,67 @@ namespace zonu
 
 pub fn scene_choice(i: u64) -> ui.Id { zonu.dialog("scenes").child("body").child("grid").index(i / zonu.sheets.COLUMNS).child("scene").index(i) }
 
-/// Restore the opener only on dismissal. Commands such as FocusAdd and FocusSearch
+/// Restore the opener only on dismissal. Commands such as FocusAdd
 /// also close the sheet, but choose their own destination.
 fn dismisses_sheet(msg: zonu.Msg) -> bool {
+    if msg is .Log { .. } { return true }
     match msg {
-        .Escape | .Popup { to: .None } | .ListSave | .ListDelete { .. } | .FolderSave { .. } | .FolderDelete { .. } => true
+        .Escape | .Popup { to: .None } | .ListSave | .ListDelete { .. } | .FolderSave { .. } | .FolderDelete { .. } | .Tag { .. } | .Dates { .. } => true
         _ => false
     }
 }
 
+/// Where the keyboard goes after `zonu.travel.carry_out`.
+fn App.travelled(mut a: zonu.App, to: zonu.travel.Next, mut cmds: ui.Cmds<zonu.Msg>) {
+    match to {
+        .Stay => {}
+        .Field => cmds.focus(zonu.finder_field())
+        .Page => cmds.focus(ui.Id.none())
+        .Row { id } => cmds.focus(a.row_id(id))
+        .Settings => a.update(.Settings { open: true }, mut cmds)
+    }
+}
+
 /// Pick the control that still represents the object, even if it moved into a closed folder.
-fn App.after_sheet(a: zonu.App, sheet: zonu.Popup, mut cmds: ui.Cmds<zonu.Msg>) {
+fn App.after_sheet(mut a: zonu.App, sheet: zonu.Popup, cancelled: bool, mut cmds: ui.Cmds<zonu.Msg>) {
+    // rows.follow remembers the focused control until the popup closes, including an editor inside a row.
+    if cancelled && sheet is .Dates { .. } | .DateAsk && !a.finder_from.is_none() { return cmds.focus(a.finder_from) }
     match sheet {
+        .Travel => cmds.focus(a.finder_from)
         .Scenes => cmds.focus(ui.key("root").child("frame").child("main").child("tools").child("box").child("scene"))
+        .Tags => {
+            if a.picker.back is .EditList | .EditFolder { .. } {
+                a.popup = a.picker.back
+                cmds.focus(if a.popup is .EditList { zonu.list_name_field() } else { zonu.folder_name_field() })
+                return
+            }
+            if a.picker.owners.is_empty() { return }
+            match a.picker.owners[0] {
+                .Todo { id } => cmds.focus(if a.open == id { zonu.tagpicker.button(a) } else { a.row_id(if a.cursor != 0 { a.cursor } else { id }) })
+                .List { id } if a.is_picked(id) => cmds.focus(a.row_id(if a.cursor != 0 { a.cursor } else { id }))
+                .List { id } => if !a.book.prefs.side_hidden { cmds.focus(zonu.sidebar.list_row(id)) }
+                .Folder { id } => if !a.book.prefs.side_hidden { cmds.focus(zonu.sidebar.folder_row(id)) }
+            }
+        }
+        .DateAsk => {
+            if a.dates is .Some(p) && p.what is .Draft { return cmds.focus(zonu.add_field()) }
+            let rows = a.visible()
+            for id in a.targets() { if rows.contains(id) { return cmds.focus(a.row_id(id)) } }
+            cmds.focus(if a.can_add() { zonu.add_field() } else { zonu.search_field() })
+        }
+        .Dates { at } => {
+            let .Some(p) = a.dates else { return }
+            match p.what {
+                .Draft => cmds.focus(zonu.add_field())
+                .Project { .. } => cmds.focus(ui.Id { bits: at })
+                .Todos { ids } => {
+                    if ids == [a.open] { return cmds.focus(ui.Id { bits: at }) }
+                    let rows = a.visible()
+                    if ids.find({ id => rows.contains(id) }) is .Some(id) { return cmds.focus(a.row_id(id)) }
+                    cmds.focus(if a.can_add() { zonu.add_field() } else { zonu.search_field() })
+                }
+            }
+        }
         .EditFolder { id } => {
             if a.book.prefs.side_hidden { cmds.focus(zonu.search_field()) }
             else if a.book.folder_ix(id) is .Some(_) { cmds.focus(zonu.sidebar.folder_row(id)) }
@@ -30,6 +78,42 @@ fn App.after_sheet(a: zonu.App, sheet: zonu.Popup, mut cmds: ui.Cmds<zonu.Msg>) 
             if a.book.folder_ix(folder) is .Some(j) && !a.book.folders[j].open { cmds.focus(zonu.sidebar.folder_row(folder)) }
             else { cmds.focus(zonu.sidebar.list_row(id)) }
         }
+        // After Put Back, `reveal_row` has the one that moved up.
+        .Trashed { id } => if a.book.trashed_at(id).is_some() { cmds.focus(a.row_id(id)) }
+        .EmptyTrash => cmds.focus(if a.in_trash() && a.has_detached() { zonu.empty_button() } else { zonu.search_field() })
         _ => {}
+    }
+}
+
+/// The keyboard goes to the button that changes nothing.
+fn App.opens_sheet(a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
+    if a.popup is .EmptyTrash { cmds.focus(zonu.dialog("empty").child("foot").child("cancel")) }
+    if a.popup is .Trashed { .. } { cmds.focus(zonu.dialog("trashed").child("foot").child("done")) }
+}
+
+/// Empties the Trash, at the top of its page.
+pub fn empty_button() -> ui.Id { ui.key("root").child("frame").child("main").child("page").child("trash").child("bar").child("empty") }
+/// When finished things go to the Logbook.
+pub fn log_button() -> ui.Id { zonu.prefs_page(.General).child("log").child("what") }
+
+// ---- The pickers for When and Deadline ----
+
+pub fn date_field() -> ui.Id { ui.key("root").child("dates").child("at").child("box").child("type").child("field") }
+/// What opens the one for When in the add bar and in the card of the open to-do.
+pub fn start_button(kind: zonu.DateKind = .When) -> ui.Id { ui.key("root").child("frame").child("main").child("page").child("add").child("bar").child(if kind is .When { "start" } else { "when" }).child("b") }
+/// Stands for the card of the open to-do. `card_view.dates` finds the row in it that the picker belongs to.
+pub fn start_setting(id: u64) -> ui.Id { ui.key("card").index(id) }
+
+/// Opening a time field or taking it away also moves the caret.
+fn App.date_focus(a: zonu.App, act: zonu.DateAct) -> ui.Id {
+    match act {
+        .Open { .. } | .Call { .. } | .NoTime => zonu.date_field()
+        .Walk { day } => {
+            let first = zonu.dates.week_of(zonu.dates.first_of_month(day), a.week_start())
+            zonu.detail.day_id(ui.key("root").child("dates").child("at").child("box").child("month_grid"), day - first)
+        }
+        .Clock { .. } if a.dates is .Some(p) && p.clock.is_none() =>
+            ui.key("root").child("dates").child("at").child("box").child("time").child("box").child("clock")
+        _ => ui.NO_KEY
     }
 }

@@ -1,0 +1,147 @@
+/// The start day and the deadline of a to-do: how the keys move them, what happens to a reminder, and how many days are
+/// left. The start says when to begin, the deadline by when it has to be done. Neither ever changes the other.
+namespace zonu
+
+// ---- Days left ----
+
+/// How far off a deadline is.
+@derive(Copy, Eq, Show)
+pub enum Left { Days { n: i64 }, Today, Over { n: i64 } }
+
+pub fn left_until(due: i64, today: i64) -> zonu.Left {
+    if due > today { .Days { n: due - today } } else if due == today { .Today } else { .Over { n: today - due } }
+}
+
+/// Red from the day itself on. Only a day that has passed is overdue.
+pub fn Left.is_red(left: zonu.Left) -> bool { !(left is .Days { .. }) }
+
+// ---- Dates of a to-do or a project ----
+
+@derive(Eq, Show)
+pub struct Dates {
+    pub when: Option<zonu.When> = .None
+    pub due: Option<i64> = .None
+    /// Local minutes since 1970.
+    pub remind: Option<i64> = .None
+    pub reminded: bool = false
+    /// Only for the question. The saved reminder still supplies the day it belongs to and the usual time.
+    pub snoozed: Option<i64> = .None
+    /// It repeats by its deadline, which therefore can't go.
+    pub series: bool = false
+}
+
+pub fn Todo.dates(t: zonu.Todo) -> zonu.Dates {
+    zonu.Dates { when: t.when, due: t.due, remind: t.remind, reminded: t.reminded, series: t.repeat.is_some() || t.rule.is_some() }
+}
+
+pub fn List.dates(l: zonu.List) -> zonu.Dates {
+    zonu.Dates { when: l.when, due: l.due, remind: l.remind, reminded: l.reminded.is_some(), series: l.repeat.is_some() || l.rule.is_some() }
+}
+
+/// What happens to the time of a reminder when its day is chosen, in minutes since midnight.
+@derive(Copy, Eq, Show)
+pub enum AtTime { Keep, Set { time: i64 }, Drop }
+
+/// Everything that the keys, the pickers and the menu do to dates.
+@derive(Copy, Eq, Show)
+pub enum DateChange {
+    Start { to: Option<zonu.When>, time: zonu.AtTime = .Keep }
+    Due { to: Option<i64> }
+    /// By days, back if less than 0.
+    /// Count from the day the key was pressed, even if the question stays open past midnight.
+    MoveStart { by: i64, from: i64 }
+    MoveDue { by: i64 }
+    /// The deadline becomes the start.
+    Convert
+}
+
+/// The last day a key moves to. The same limit as for a saved one.
+const LAST_DAY: i64 = FAR
+
+/// These dates after the change, which are the same if it can't be done. `minute` is now.
+pub fn Dates.after(d: zonu.Dates, change: zonu.DateChange, minute: i64) -> zonu.Dates {
+    let out = d.clone()
+    let today = minute / 1440
+    match change {
+        .Start { to, time } => {
+            out.start(to, minute)
+            match time {
+                .Keep => {}
+                .Set { time } => if out.start_day() is .Some(day) { out.ring_at(day * 1440 + time, minute) }
+                .Drop => if out.start_time().is_some() { out.silence() }
+            }
+        }
+        .Due { to } => if to.is_some() || !d.series { out.due = to }
+        .MoveStart { by, from } => if d.moved_start(by, from) is .Some(day) { out.start(.Some(.Day { day }), minute) }
+        .MoveDue { by } => if d.moved_due(by, today) is .Some(day) { out.due = .Some(day) }
+        .Convert => if d.due is .Some(day) && !d.series {
+            out.start(.Some(.Day { day }), minute)
+            out.due = .None
+        }
+    }
+    out
+}
+
+fn Dates.start_day(d: zonu.Dates) -> Option<i64> { if d.when is .Some(.Day { day, .. }) { .Some(day) } else { .None } }
+
+/// Forward counts from today if the start is absent or over. Back stops at today, and without a start counts from the
+/// deadline.
+fn Dates.moved_start(d: zonu.Dates, by: i64, today: i64) -> Option<i64> {
+    if by > 0 { return in_reach(std.num.max(d.start_day() ?? today, today) + by) }
+    // Someday and Anytime have no day to go back from, but the deadline does.
+    let base = d.start_day() ?? d.due?
+    if base <= today { .None } else { .Some(std.num.max(base + by, today)) }
+}
+
+/// The deadline counts from its own day even if that is over.
+fn Dates.moved_due(d: zonu.Dates, by: i64, today: i64) -> Option<i64> {
+    if by > 0 { return in_reach((d.due ?? std.num.max(d.start_day() ?? today, today)) + by) }
+    let due = d.due?
+    if due <= today { .None } else { .Some(std.num.max(due + by, today)) }
+}
+
+fn in_reach(day: i64) -> Option<i64> { if day > LAST_DAY { .None } else { .Some(day) } }
+
+/// The time of day of a reminder on the start day: the start's own reminder. One on any other day, or without a start day,
+/// stands on its own, and no start change touches it. A start on the very day of such a reminder adopts it.
+pub fn Dates.start_time(d: zonu.Dates) -> Option<i64> {
+    let at = d.remind?
+    if d.start_day() == .Some(at / 1440) { .Some(at % 1440) } else { .None }
+}
+
+/// Keeps a reminder of the start day at its time. Without such a day there is nothing left for it to belong to.
+fn Dates.start(mut d: zonu.Dates, to: Option<zonu.When>, minute: i64) {
+    let time = d.start_time()
+    d.when = to
+    let .Some(time) = time else { return }
+    if d.start_day() is .Some(day) { d.ring_at(day * 1440 + time, minute) } else { d.silence() }
+}
+
+/// One for a time that is over doesn't ring any more.
+fn Dates.ring_at(mut d: zonu.Dates, at: i64, minute: i64) {
+    if d.remind == .Some(at) { return }
+    d.remind = .Some(at)
+    d.reminded = at <= minute
+}
+
+fn Dates.silence(mut d: zonu.Dates) {
+    d.remind = .None
+    d.reminded = false
+}
+
+/// Whether the change takes away a reminder that is still to come, though nobody asked for that.
+pub fn Dates.loses_reminder(d: zonu.Dates, change: zonu.DateChange, minute: i64) -> bool {
+    if change is .Start { time: .Drop, .. } { return false }
+    d.remind.is_some() && !d.reminded && d.after(change, minute).remind.is_none()
+}
+
+/// The new day of a reminder that would still have rung today, if the change takes it along though nobody chose a time.
+pub fn Dates.moves_reminder(d: zonu.Dates, change: zonu.DateChange, minute: i64) -> Option<i64> {
+    if change is .Start { time, .. } && !(time is .Keep) { return .None }
+    let today = minute / 1440
+    if d.reminded || d.start_time().is_none() || (d.snoozed ?? d.remind?) / 1440 != today { return .None }
+    let after = d.after(change, minute)
+    if after.remind == d.remind { return .None }
+    let day = after.remind? / 1440
+    if day == today { .None } else { .Some(day) }
+}

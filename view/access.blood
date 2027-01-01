@@ -15,9 +15,9 @@ pub const CONTEXT: u8 = 64
 fn has_menu(a: zonu.App, parent: u64, id: u64, r: u8) -> bool {
     if r == FOLDER { return true }
     if r != ui.engine.Role.ListItem.raw() { return false }
-    if parent == a.rows_id().bits { return true }
+    if parent == a.rows_id().bits || parent == zonu.tags_view.rows().bits { return true }
     if parent != zonu.sidebar.rows().bits || id == zonu.sidebar.list_row(zonu.INBOX).bits { return false }
-    for p in zonu.SMART { if id == zonu.sidebar.smart_row(p).bits { return false } }
+    for p in zonu.BUILTINS { if id == zonu.sidebar.smart_row(p).bits { return false } }
     true
 }
 
@@ -25,9 +25,14 @@ pub fn tools() -> ui.Id { ui.key("root").child("frame").child("main").child("too
 
 fn modal(a: zonu.App) -> ui.Id {
     match a.popup {
+        .Trashed { .. } => zonu.dialog("trashed")
+        .EmptyTrash => zonu.dialog("empty")
         .EditList => zonu.dialog("edit")
         .EditFolder { .. } => zonu.dialog("folder")
+        .Travel => ui.key("root").child("travel").child("at").child("box")
         .Scenes => zonu.dialog("scenes")
+        .Dates { .. } => ui.key("root").child("dates").child("at").child("box")
+        .DateAsk => zonu.dialog("ask")
         .When { .. } => ui.key("root").child("when").child("at").child("box")
         _ => if a.note.large { ui.key("root").child("large") } else { ui.NO_KEY }
     }
@@ -36,9 +41,9 @@ fn modal(a: zonu.App) -> ui.Id {
 fn role(a: zonu.App, win: zonu.host.Win, n: ui.engine.A11yNode, parent: u8) -> u8 {
     let id = ui.Id { bits: n.id }
     if win is .Main {
-        if id == a.rows_id() || id == zonu.sidebar.rows() { return ui.engine.Role.List.raw() }
+        if id == a.rows_id() || id == zonu.sidebar.rows() || id == zonu.travel_view.list() { return ui.engine.Role.List.raw() }
         if id == a.note_paper() { return AREA }
-        if id == zonu.search_field() { return SEARCH }
+        if id == zonu.finder_field() { return SEARCH }
         if id == tools() { return TOOLBAR }
         if id == tools().child("sort") || id == tools().child("more") || id == zonu.repeat_button() ||
             id == ui.key("root").child("bar").child("tools").child("brand") { return MENU }
@@ -47,12 +52,18 @@ fn role(a: zonu.App, win: zonu.host.Win, n: ui.engine.A11yNode, parent: u8) -> u
             if n.flags & ui.SELECTABLE != 0 { return ui.engine.Role.ListItem.raw() }
         }
     }
+    if win is .Tags {
+        if id == zonu.tags_view.rows() { return ui.engine.Role.List.raw() }
+        if parent == ui.engine.Role.List.raw() && n.flags & ui.SELECTABLE != 0 { return ui.engine.Role.ListItem.raw() }
+    }
     if win is .Settings {
+        if id == zonu.log_button() { return MENU }
         for p in zonu.SMART { if id == zonu.shown_button(p) { return MENU } }
     }
     if win is .Quick {
         let bar = ui.key("quick").child("bar")
-        if id == bar.child("when") || id == bar.child("list") { return MENU }
+        if id == bar.child("when") || id == bar.child("list") || id == ui.key("quick").child("foot").child("when") { return MENU }
+        if id == zonu.entry_paper() { return AREA }
         if id == zonu.bar_field() && a.bar.find { return SEARCH }
     }
     n.role
@@ -83,7 +94,7 @@ pub fn controls(a: zonu.App, win: zonu.host.Win, nodes: [ui.engine.A11yNode]) ->
             p.role == AREA || p.role == MENU || p.role == SEARCH || p.role == FOLDER
         let empty = n.label_len == 0 && n.value_len == 0
         if here.inside && !(text && caption) && (!empty || r == ui.engine.Role.List.raw() || r == ui.engine.Role.Dialog.raw() || r == TOOLBAR) {
-            let flags = if win is .Main && has_menu(a, p.id, n.id, r) { n.flags | CONTEXT } else { n.flags }
+            let flags = if (win is .Main | .Tags) && has_menu(a, p.id, n.id, r) { n.flags | CONTEXT } else { n.flags }
             out.push(ui.engine.A11yNode { parent: p.id, role: r, flags, x: here.x, y: here.y, ..n })
             here.id = n.id
             here.role = r
@@ -100,18 +111,23 @@ pub fn area(a: zonu.App, w: ui.Scene<zonu.Msg>, back: bool) -> ui.Id {
     let regions: Vec<(ui.Id, ui.Id)> = []
     if !a.book.prefs.side_hidden { regions.push((ui.key("root").child("frame").child("side"), zonu.sidebar.destination(a, w))) }
     if a.can_add() { regions.push((main.child("page").child("add"), zonu.add_field())) }
+    if a.in_trash() && a.has_detached() { regions.push((main.child("page").child("trash"), zonu.empty_button())) }
     if w.rect_of(a.rows_id()) is .Some(box) {
         let first = ui.NO_KEY
-        for id in a.visible() {
+        for id in a.entries() {
+            if id == a.open { continue }
             let row = a.row_id(id)
-            if w.rect_of(row) is .Some(r) && r.y >= box.y && r.y + r.h <= box.y + box.h {
+            if w.rect_of(row) is .Some(r) && r.y >= box.y && r.y + r.h <= box.y + box.h - zonu.look.LIST_END {
                 if first.is_none() || a.cursor == id { first = row }
+                if a.cursor == 0 || a.cursor == id { break }
             }
         }
+        let more = a.rows_id().child("more").child("b")
+        if first.is_none() && w.control(more) is .Some(_) { first = more }
         if !first.is_none() { regions.push((a.rows_id(), first)) }
     }
     regions.push((tools(), tools().child(if a.can_reorder() { "sort" } else { "scene" })))
-    if a.open != 0 { regions.push((zonu.detail_panel(), zonu.detail_panel().child("todo").index(a.open).child("head").child("check"))) }
+    if a.open != 0 { regions.push((a.card_id(), a.card_id().child("head").child("check"))) }
     regions.push((ui.key("root").child("bar"), zonu.search_field()))
     let d = w.slab.v.decl
     let node = d.find(w.focused()) ?? ui.NO_NODE

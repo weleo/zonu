@@ -1,0 +1,758 @@
+/// To-dos from a file of another app, of another Zonu, or written by hand.
+///
+/// A file may say anything. Each reader builds a book of its own from it, `finish` lets only values through that Zonu
+/// itself could have written, and `merge` adds that book to the one there is. Until then nothing has changed, and
+/// `merge` only ever adds. What can't be read for certain is refused as a whole, never brought in half.
+namespace zonu.import
+
+/// How long a file may be, in bytes.
+pub const MOST_BYTES: u64 = 32 * 1024 * 1024
+/// How many to-dos and subtasks one file may bring.
+pub const MOST_TODOS: u64 = 50_000
+/// The same for projects, areas, headings and tags, each.
+pub const MOST_LISTS: u64 = 2000
+/// Columns in a table, and tags on one to-do.
+pub const MOST_COLUMNS: u64 = 500
+
+/// Why a file isn't brought in.
+@derive(Copy, Eq, Show)
+pub enum Refusal {
+    Big
+    /// Not text, or in an encoding that isn't known.
+    Binary
+    /// It stops making sense in this line, or somewhere when that is 0.
+    Broken { line: u64 }
+    /// Text, but nothing says what is what.
+    Unknown
+    Empty
+    Many
+    /// Written by a later Zonu.
+    Newer
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Zonu, Things, Todoist, Table, Text }
+
+@derive(Eq)
+pub struct Found {
+    pub kind: Kind
+    /// With numbers of its own. Its Inbox holds undecided to-dos.
+    pub book: zonu.Book
+    /// Days, times and states that couldn't be read. They stand in the notes as they were written.
+    pub unread: u64 = 0
+    /// Titles that were too long and stand in full in the note.
+    pub cut: u64 = 0
+    /// Columns of a table that nothing was taken from.
+    pub unused: Vec<str> = []
+}
+
+pub fn Found.todos(f: Found) -> u64 {
+    let n = f.book.todos.len() + f.book.templates.todos.len() + f.book.trash.todos.len()
+    for x in f.book.trash.lists { n += x.it.todos.len() }
+    for x in f.book.templates.lists { n += x.it.todos.len() }
+    n
+}
+
+/// How a reader sees the world.
+pub struct Here {
+    pub lang: zonu.Lang
+    pub now: zonu.dates.Now
+    /// How many minutes the clock here is ahead of UTC, from which minute in UTC on. In order. See `zones`.
+    pub zones: Vec<(i64, i64)> = []
+}
+
+/// Two weeks. No clock was ever changed and changed back within so short a time.
+const APART: i64 = 20_160
+
+/// Every change of the clock from 1970 to 2100, found with `offset`, which says how far ahead it is at a minute in UTC.
+/// Before and after those years it counts as standing still.
+pub fn zones(offset: (i64) -> i64) -> Vec<(i64, i64)> {
+    let was = offset(0)
+    let out: Vec<(i64, i64)> = [(0, was)]
+    let from: i64 = 0
+    while from < 130 * 525_960 {
+        let to = from + APART
+        let then = offset(to)
+        if then != was {
+            let lo = from
+            let hi = to
+            while hi - lo > 1 {
+                let mid = (lo + hi) / 2
+                if offset(mid) == was { lo = mid } else { hi = mid }
+            }
+            out.push((hi, then))
+            was = then
+        }
+        from = to
+    }
+    out
+}
+
+/// What the clock here shows, or showed, at a minute in UTC.
+fn Here.local(h: Here, minute: i64) -> i64 {
+    let lo: u64 = 0
+    let hi = h.zones.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if h.zones[mid].0 <= minute { lo = mid + 1 } else { hi = mid }
+    }
+    if h.zones.is_empty() { minute } else { minute + h.zones[if lo == 0 { 0 } else { lo - 1 }].1 }
+}
+
+/// What the file says, or why it is refused. `name` is that of the file, without its folders.
+pub fn read(name: str, bytes: [u8], here: Here) -> Found fails { Refusal } {
+    let all = text(bytes)?
+    if all.trim().is_empty() { fail .Empty }
+    let ending = std.text.lower(std.path.extension(name) ?? "")
+    let title = stem(name)
+    let found = match ending {
+        "json" => json(all, here)?
+        "csv" | "tsv" => table(all, title, here)?
+        "txt" | "text" | "md" | "markdown" => zonu.share.file(all, title, here)?
+        _ => fail .Unknown
+    }
+    finish(mut found, here)?
+    found
+}
+
+/// "Work [220474322]", as Todoist calls its copies, is about "Work".
+fn stem(name: str) -> str {
+    let dot = std.text.rfind(name, ".") ?? name.len()
+    let s = zonu.share.one_line(name[0..dot])
+    if s.ends_with("]") && (try std.text.rfind(s, " [")).ok() is .Some(at) {
+        let inner = s[at + 2..s.len() - 1]
+        if !inner.is_empty() && std.text.skip_bytes(inner, 0, { b => b >= '0' && b <= '9' }) == inner.len() { return s[0..at].trim() }
+    }
+    s
+}
+
+/// The characters in a file: UTF-8, or UTF-16 if its first two bytes say so.
+pub fn text(bytes: [u8]) -> str fails { Refusal } {
+    if bytes.len > MOST_BYTES { fail .Big }
+    if bytes.len >= 2 && (bytes[0] == 0xff && bytes[1] == 0xfe || bytes[0] == 0xfe && bytes[1] == 0xff) {
+        if bytes.len % 2 != 0 { fail .Binary }
+        let big = bytes[0] == 0xfe
+        let units = Vec.with_capacity<u16>(bytes.len / 2)
+        for i in 1..bytes.len / 2 {
+            let (x, y) = (bytes[2 * i].to_u16(), bytes[2 * i + 1].to_u16())
+            units.push(if big { x * 256 + y } else { y * 256 + x })
+        }
+        return plain_text(std.utf16.utf16_to_utf8_strict(units) catch { std.Malformed { .. } => fail .Binary })?
+    }
+    let from: u64 = if bytes.len >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf { 3 } else { 0 }
+    plain_text(std.text.from_utf8_slice(bytes[from..bytes.len]) catch { std.Malformed { .. } => fail .Binary })?
+}
+
+fn plain_text(move s: str) -> str fails { Refusal } {
+    for i in 0..s.len() { if s.byte(i) == 0 { fail .Binary } }
+    move s
+}
+
+// ---- What the readers share ----
+
+/// The first day and the last that a file may name: 1 January 1900 and 31 December 2199.
+pub const FIRST_DAY: i64 = -25_567
+pub const LAST_DAY: i64 = 84_005
+
+pub fn is_day(day: i64) -> bool { day >= FIRST_DAY && day <= LAST_DAY }
+
+/// A day and perhaps a time, as programs write them: "2027-03-01", "2027/03/01 14:30", "2027-03-01T14:30:00Z",
+/// "1.3.2027". Which number is the day in "3/1/2027" depends on who wrote it, so that isn't read.
+pub fn moment(words: str, here: Here) -> Option<(i64, Option<i64>)> {
+    let s = words.trim()
+    if s.len() >= 20 && s.byte(10) == 'T' && year(s) is .Some(_) && (try std.time.parse_rfc3339(zoned(s))).ok() is .Some(at) {
+        let minute = here.local(div(at.ns / 1_000_000_000 , 60))
+        return .Some((div(minute, 1440), .Some(minute)))
+    }
+    let end = s.find(" ") ?? (s.find("T") ?? s.len())
+    let day = date(s[0..end])?
+    let rest = s[std.num.min(end + 1, s.len())..s.len()].trim()
+    if rest.is_empty() { return .Some((day, .None)) }
+    .Some((day, .Some(day * 1440 + time(rest)?)))
+}
+
+/// "+0100" at the end is how some write "+01:00".
+priv fn zoned(s: str) -> str {
+    let at = s.len() - 5
+    if !(s.byte(at) == '+' || s.byte(at) == '-') || number(s[at + 1..s.len()], 4) is .None { return s.clone() }
+    "${s[0..at + 3]}:${s[at + 3..s.len()]}"
+}
+
+/// Rounds down, also before 1970.
+priv fn div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a % b < 0 { q - 1 } else { q }
+}
+
+priv fn year(s: str) -> Option<i64> {
+    let n = number(s[0..s.floor_char_boundary(std.num.min(4, s.len()))], 4)?
+    if n < 1900 || n > 2199 { .None } else { .Some(n) }
+}
+
+/// Up to `most` digits and nothing else.
+priv fn number(s: str, most: u64) -> Option<i64> {
+    if s.is_empty() || s.len() > most { return .None }
+    let n: i64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return .None }
+        n = n * 10 + (b - '0').to_i64()
+    }
+    .Some(n)
+}
+
+pub fn date(s: str) -> Option<i64> {
+    if s.len() > 10 { return .None }
+    let (y, m, d) = if s.contains(".") {
+        let p = s.split(".")
+        if p.len() != 3 || p[2].len() != 4 { return .None }
+        (number(p[2], 4)?, number(p[1], 2)?, number(p[0], 2)?)
+    } else {
+        let p = s.split(if s.contains("/") { "/" } else { "-" })
+        if p.len() != 3 || p[0].len() != 4 { return .None }
+        (number(p[0], 4)?, number(p[1], 2)?, number(p[2], 2)?)
+    }
+    if y < 1900 || y > 2199 { return .None }
+    let day = std.time.days_from_civil((try std.time.parse_date("$y-${two(m)}-${two(d)}")).ok()?)
+    if is_day(day) { .Some(day) } else { .None }
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Minutes since midnight in "14:30", "14:30:00", "9PM" or "9:30 pm".
+pub fn time(words: str) -> Option<i64> {
+    if words.len() > 32 { return .None }
+    let s = std.text.lower(words)
+    let late: Option<bool> = if s.ends_with("am") { .Some(false) } else if s.ends_with("pm") { .Some(true) } else { .None }
+    if late is .Some(_) { s = s[0..s.len() - 2].trim() }
+    let p = s.split(":")
+    if p.len() > 3 || p.len() == 1 && late is .None { return .None }
+    let h = number(p[0], 2)?
+    let m = if p.len() > 1 { if p[1].len() != 2 { return .None }; number(p[1], 2)? } else { 0 }
+    if p.len() == 3 && (p[2].len() != 2 || number(p[2], 2)? > 59) { return .None }
+    if late is .Some(pm) {
+        if h < 1 || h > 12 { return .None }
+        h = h % 12 + if pm { 12 } else { 0 }
+    }
+    if h > 23 || m > 59 { return .None }
+    .Some(h * 60 + m)
+}
+
+/// Adds a paragraph.
+pub fn also(mut note: str, more: str) {
+    if more.trim().is_empty() { return }
+    if !note.is_empty() { note.push("\n\n") }
+    note.push(more)
+}
+
+/// Finds or makes things by name while a file is read.
+pub struct Names {
+    lists: Map<str, u64>
+    folders: Map<str, u64>
+    tags: Map<str, u64>
+    headings: Map<str, u64>
+}
+
+pub fn Names.new() -> Names { Names { lists: Map.new<str, u64>(), folders: Map.new<str, u64>(), tags: Map.new<str, u64>(), headings: Map.new<str, u64>() } }
+
+pub fn Names.list(mut n: Names, mut b: zonu.Book, name: str, folder: u64, lang: zonu.Lang) -> u64 fails { Refusal } {
+    let s = zonu.share.one_line(name)
+    if s.is_empty() && folder == 0 { return zonu.INBOX }
+    let key = "$folder/$s"
+    if n.lists.lookup(key) is .Some(id) { return id }
+    let id = if s.is_empty() { loose(mut b, folder, lang)? } else { add_list(mut b, s, folder)? }
+    n.lists.insert(move key, id)
+    id
+}
+
+/// Lets to-dos find a list that is there by its name, with or without that of its folder. The first of two wins.
+pub fn Names.found(mut n: Names, l: zonu.List) {
+    let s = zonu.share.one_line(l.name)
+    if s.is_empty() { return }
+    for key in ["${l.folder}/$s", "0/$s"] { if n.lists.lookup(key) is .None { n.lists.insert(key.clone(), l.id) } }
+}
+
+pub fn loose(mut b: zonu.Book, folder: u64, lang: zonu.Lang) -> u64 fails { Refusal } {
+    if b.lists.len() > MOST_LISTS && b.loose_id(folder).is_none() { fail .Many }
+    b.loose_list(folder, lang)
+}
+
+pub fn add_list(mut b: zonu.Book, name: str, folder: u64) -> u64 fails { Refusal } {
+    if b.lists.len() > MOST_LISTS { fail .Many }
+    let id = b.fresh_id()
+    b.lists.push(zonu.List { id, name: name.clone(), folder })
+    id
+}
+
+pub fn Names.folder(mut n: Names, mut b: zonu.Book, name: str) -> u64 fails { Refusal } {
+    let s = zonu.share.one_line(name)
+    if s.is_empty() { return 0 }
+    if n.folders.lookup(s) is .Some(id) { return id }
+    let id = add_folder(mut b, s)?
+    n.folders.insert(move s, id)
+    id
+}
+
+pub fn add_folder(mut b: zonu.Book, name: str) -> u64 fails { Refusal } {
+    if b.folders.len() >= MOST_LISTS { fail .Many }
+    let id = b.fresh_id()
+    b.folders.push(zonu.Folder { id, name: name.clone() })
+    id
+}
+
+pub fn Names.tag(mut n: Names, mut b: zonu.Book, name: str) -> Option<u64> fails { Refusal } {
+    let s = zonu.share.one_line(name)
+    if s.is_empty() { return .None }
+    let key = std.text.lower(s)
+    if n.tags.lookup(key) is .Some(id) { return .Some(id) }
+    if b.tags.len() >= MOST_LISTS { fail .Many }
+    let id = b.fresh_id()
+    b.tags.push(zonu.Tag { id, name: move s })
+    n.tags.insert(move key, id)
+    .Some(id)
+}
+
+pub fn Names.heading(mut n: Names, mut b: zonu.Book, list: u64, title: str) -> Option<u64> fails { Refusal } {
+    let s = zonu.share.one_line(title)
+    if s.is_empty() || list == zonu.INBOX { return .None }
+    let key = "$list/$s"
+    if n.headings.lookup(key) is .Some(id) { return .Some(id) }
+    let id = add_heading(mut b, list, s)?
+    n.headings.insert(move key, id)
+    .Some(id)
+}
+
+pub fn add_heading(mut b: zonu.Book, list: u64, title: str) -> u64 fails { Refusal } {
+    if b.headings.len() >= MOST_LISTS { fail .Many }
+    let id = b.fresh_id()
+    b.headings.push(zonu.Heading { id, list, title: title.clone() })
+    id
+}
+
+/// Read one name at a time. A cell full of separators needs no extra space.
+pub fn Names.tagged(mut n: Names, mut b: zonu.Book, mut t: zonu.Todo, given: str, by: str) fails { Refusal } {
+    let start: u64 = 0
+    while start < given.len() {
+        let end = given.find_from(by, start) ?? given.len()
+        if end > start && n.tag(mut b, given[start..end])? is .Some(id) && !t.tags.contains(id) {
+            if t.tags.len() >= MOST_COLUMNS { fail .Many }
+            t.tags.push(id)
+        }
+        start = end + by.len()
+    }
+}
+
+/// Adds a to-do at the end and returns where it is in `todos`.
+pub fn add(mut b: zonu.Book, move t: zonu.Todo) -> u64 fails { Refusal } {
+    if b.todos.len() >= MOST_TODOS { fail .Many }
+    t.id = b.fresh_id()
+    b.todos.push(move t)
+    b.todos.len() - 1
+}
+
+// ---- Only what Zonu could have written ----
+
+/// Puts everything a file said within the limits that the app keeps to.
+fn finish(mut f: Found, here: Here) fails { Refusal } {
+    let totals = Totals {}
+    if !totals.include(f.book) { fail .Many }
+    // Only a valid start should move a row out of the Inbox during repair.
+    for t in mut f.book.todos { t.when = checked_when(t.when, mut f.unread) }
+    f.book.mend()
+    if f.book.lists.len() + f.book.trash.lists.len() + f.book.templates.lists.len() > MOST_LISTS + 1 { fail .Many }
+    if f.book.next_id > std.u64.MAX / 2 { fail .Broken { line: 0 } }
+
+    // There is no other place to keep the rest of such a name.
+    let long = zonu.share.LONGEST_LINE
+    if f.book.tags.any({ x => x.name.len() > long }) || f.book.folders.any({ x => x.name.len() > long }) { fail .Many }
+
+    let l = here.lang
+    let minute = here.now.minute
+    for x in mut f.book.tags { x.tidy() }
+    f.book.tags.retain { t => !t.name.is_empty() }
+    for x in mut f.book.folders {
+        x.name = named(l, x.name)
+        x.more = .None
+    }
+    let doubt: u64 = 0
+    let cut: u64 = 0
+    for h in mut f.book.headings { h.tidy(l, minute)? }
+    for x in mut f.book.lists { x.tidy(l, minute, mut doubt, mut cut) }
+    for t in mut f.book.todos { t.tidy(l, minute, mut doubt, mut cut) }
+    for x in mut f.book.templates.todos {
+        x.todo.tidy(l, minute, mut doubt, mut cut)
+        x.next = checked(x.next, mut doubt)
+        if x.trashed is .Some(at) { x.trashed = .Some(past(at, minute)) }
+        x.more = .None
+    }
+    for x in mut f.book.templates.lists {
+        x.it.tidy(l, minute, mut doubt, mut cut)?
+        x.next = checked(x.next, mut doubt)
+        if x.trashed is .Some(at) { x.trashed = .Some(past(at, minute)) }
+        x.more = .None
+    }
+    for x in mut f.book.trash.todos {
+        x.todo.tidy(l, minute, mut doubt, mut cut)
+        x.at = past(x.at, minute)
+        x.more = .None
+    }
+    for x in mut f.book.trash.lists {
+        x.it.tidy(l, minute, mut doubt, mut cut)?
+        x.at = past(x.at, minute)
+        x.more = .None
+    }
+    f.unread += doubt
+    f.cut += cut
+    // Tags that are gone, and everything else that named what isn't there.
+    f.book.mend()
+    if f.todos() == 0 && totals.lists == 0 && f.book.folders.is_empty() && f.book.tags.is_empty() && f.book.headings.is_empty() { fail .Empty }
+}
+
+priv fn zonu.Heading.tidy(mut h: zonu.Heading, l: zonu.Lang, minute: i64) fails { Refusal } {
+    if h.title.len() > zonu.share.LONGEST_LINE { fail .Many }
+    h.title = named(l, h.title)
+    if h.archived is .Some(at) { h.archived = .Some(past(at, minute)) }
+    h.more = .None
+}
+
+priv fn zonu.Whole.tidy(mut w: zonu.Whole, l: zonu.Lang, minute: i64, mut doubt: u64, mut cut: u64) fails { Refusal } {
+    w.list.tidy(l, minute, mut doubt, mut cut)
+    for h in mut w.headings { h.tidy(l, minute)? }
+    for t in mut w.todos { t.tidy(l, minute, mut doubt, mut cut) }
+}
+
+priv fn named(l: zonu.Lang, s: str) -> str {
+    let one = zonu.share.one_line(s)
+    if one.is_empty() { return l.untitled() }
+    clipped(one)
+}
+
+/// As much of `s` as a line may have, in whole characters.
+priv fn clipped(s: str) -> str {
+    if s.len() <= zonu.share.LONGEST_LINE { return s.clone() }
+    let at = s.floor_char_boundary(zonu.share.LONGEST_LINE + 1)
+    s[0..std.text.prev_grapheme(s, at)].clone()
+}
+
+/// A minute that lies behind us.
+priv fn past(at: i64, minute: i64) -> i64 { std.num.clamp(at, 0, minute) }
+
+priv fn checked(day: Option<i64>, mut doubt: u64) -> Option<i64> {
+    let d = day?
+    if is_day(d) { return .Some(d) }
+    doubt += 1
+    .None
+}
+
+priv fn checked_when(when: Option<zonu.When>, mut doubt: u64) -> Option<zonu.When> {
+    if when is .Some(.Day { day, .. }) && !is_day(day) {
+        doubt += 1
+        return .None
+    }
+    when
+}
+
+priv fn checked_minute(at: Option<i64>, mut doubt: u64) -> Option<i64> {
+    let m = at?
+    if m >= FIRST_DAY * 1440 && m < (LAST_DAY + 1) * 1440 { return .Some(m) }
+    doubt += 1
+    .None
+}
+
+priv fn checked_repeat(r: Option<zonu.Repeat>, mut doubt: u64) -> Option<zonu.Repeat> {
+    let x = r?
+    if x.n >= 1 && x.n <= zonu.MAX_REPEAT && x.anchor <= 31 { return .Some(x) }
+    doubt += 1
+    .None
+}
+
+priv fn zonu.Tag.tidy(mut t: zonu.Tag) {
+    t.name = clipped(zonu.share.one_line(t.name))
+    let k = t.key
+    if k.len() != 1 || !(k.byte(0) >= 'a' && k.byte(0) <= 'z' || k.byte(0) >= '0' && k.byte(0) <= '9') { t.key = "" }
+    t.more = .None
+}
+
+priv fn zonu.Rule.fits(r: zonu.Rule) -> bool {
+    let days = r.on.len() <= 400 && r.on.all({ o => match o {
+        .Weekday { day } => day <= 6
+        .Day { day, month } => day <= 31 && month <= 12
+        .Nth { nth, weekday, month } => nth <= 5 && weekday <= 6 && month <= 12
+    } })
+    let ends = match r.ends { .Never => true, .On { day } => is_day(day), .After { left } => left <= 99_999 }
+    let sets = match r.sets { .Deadline { early } => early <= 99_999, .Start => true }
+    let moved = match r.moved { .Some(d) => is_day(d), .None => true }
+    days && ends && sets && moved
+}
+
+priv fn checked_rule(move r: Option<zonu.Rule>, mut doubt: u64) -> Option<zonu.Rule> {
+    let .Some(x) = move r else { return .None }
+    if !x.fits() {
+        doubt += 1
+        return .None
+    }
+    x.more = .None
+    .Some(move x)
+}
+
+priv fn zonu.List.tidy(mut x: zonu.List, l: zonu.Lang, minute: i64, mut doubt: u64, mut cut: u64) {
+    x.more = .None
+    x.note = zonu.note.clean(x.note)
+    let whole = zonu.share.one_line(x.name)
+    x.name = named(l, whole)
+    if whole.len() > x.name.len() && !whole.is_empty() {
+        cut += 1
+        x.note = joined(whole, x.note)
+    }
+    x.when = checked_when(x.when, mut doubt)
+    x.due = checked(x.due, mut doubt)
+    x.remind = checked_minute(x.remind, mut doubt)
+    if x.remind is .Some(at) && at <= minute { x.reminded = .Some(.Yes) }
+    if x.created is .Some(at) { x.created = .Some(past(at, minute)) }
+    if x.changed is .Some(at) { x.changed = .Some(past(at, minute)) }
+    if x.done_at is .Some(at) { x.done_at = .Some(past(at, minute)) }
+    x.repeat = checked_repeat(x.repeat, mut doubt)
+    x.rule = if x.repeat is .Some(_) { checked_rule(std.mem.replace(mut x.rule, .None), mut doubt) } else { .None }
+}
+
+priv fn joined(first: str, then: str) -> str {
+    let out = first.clone()
+    also(mut out, then)
+    out
+}
+
+priv fn zonu.Todo.tidy(mut t: zonu.Todo, l: zonu.Lang, minute: i64, mut doubt: u64, mut cut: u64) {
+    let as_made = t.is_as_made()
+    t.more = .None
+    t.note = zonu.note.clean(t.note)
+    let whole = zonu.share.one_line(t.title)
+    t.title = named(l, whole)
+    if whole.len() > t.title.len() && !whole.is_empty() {
+        cut += 1
+        t.note = joined(whole, t.note)
+    }
+    t.when = checked_when(t.when, mut doubt)
+    t.due = checked(t.due, mut doubt)
+    t.remind = checked_minute(t.remind, mut doubt)
+    // Years of old reminders must not all ring now.
+    if t.remind is .Some(at) && at <= minute { t.reminded = true }
+    t.created = past(t.created, minute)
+    if t.changed is .Some(at) { t.changed = .Some(past(at, minute)) }
+    if t.done_at is .Some(at) { t.done_at = .Some(past(at, minute)) }
+    t.repeat = checked_repeat(t.repeat, mut doubt)
+    t.rule = if t.repeat is .Some(_) { checked_rule(std.mem.replace(mut t.rule, .None), mut doubt) } else { .None }
+    for s in mut t.steps {
+        let all = zonu.share.one_line(s.title)
+        s.title = clipped(all)
+        if s.title.len() < all.len() {
+            cut += 1
+            also(mut t.note, all)
+        }
+        s.more = .None
+    }
+    t.steps.retain { s => !s.title.is_empty() }
+    for c in mut t.comments {
+        c.text = zonu.note.clean(c.text)
+        c.at = past(c.at, minute)
+        c.more = .None
+    }
+    t.comments.retain { c => !c.text.trim().is_empty() }
+    for x in mut t.files {
+        x.name = zonu.share.one_line(x.name)
+        if x.name.is_empty() { x.name = zonu.share.one_line(std.path.file_name(x.path) ?? x.path) }
+        x.more = .None
+    }
+    // Only a place on this Mac, never an option or an address.
+    t.files.retain { x => x.path.starts_with("/") && !x.path.contains("\0") }
+    t.made = if as_made { t.imprint() } else { "" }
+}
+
+// ---- Adding it to the book ----
+
+/// Adds everything in `found` and returns what takes it out again. Nothing that is in `b` changes, except that a tag with
+/// the same name is used and not made twice.
+pub fn merge(mut b: zonu.Book, move found: Vec<Found>) -> zonu.Removed {
+    let from = b.next_id
+    for f in move found { append(mut b, move f) }
+    b.mend()
+    zonu.Removed { label: "", import_from: from, import_to: b.next_id }
+}
+
+/// For a group of files, mend the combined sidebar and tag tree once at the end.
+priv fn append(mut b: zonu.Book, move f: Found) {
+    let Found { book: new, .. } = move f
+    let from = b.next_id
+    let tags = Map.new<u64, u64>()
+    let known = Map.new<str, u64>()
+    let keys = Set.new<str>()
+    for t in b.tags {
+        known.insert(std.text.lower(t.name), t.id)
+        keys.insert(t.key.clone())
+    }
+    let fresh_tags: Vec<zonu.Tag> = []
+    for t in new.tags {
+        let name = std.text.lower(t.name)
+        let id = known.lookup(name) ?? 0
+        if id == 0 {
+            id = b.fresh_id()
+            known.insert(move name, id)
+            let key = if keys.contains(t.key) { "" } else { t.key.clone() }
+            if !key.is_empty() { keys.insert(key.clone()) }
+            fresh_tags.push(zonu.Tag { id, name: t.name.clone(), key: move key, parent: t.parent })
+        }
+        tags.insert(t.id, id)
+    }
+    for t in mut fresh_tags { if t.parent is .Some(p) { t.parent = tags.lookup(p) } }
+
+    // Mending gave each object a distinct number. Reserve its new one before following any
+    // links: a live copy can name a trashed template and a deleted to-do can name a deleted list.
+    let to = Numbers { tags: move tags }
+    to.lists.insert(zonu.INBOX, zonu.INBOX)
+    for x in new.folders { to.folders.insert(x.id, b.fresh_id()) }
+    let loose = b.loose_id(0)
+    for x in new.lists {
+        if x.id == zonu.INBOX { continue }
+        if x.folder == 0 && x.loose.is_some() && loose is .Some(id) {
+            to.lists.insert(x.id, id)
+        } else { to.lists.insert(x.id, b.fresh_id()) }
+    }
+    for h in new.headings { to.headings.insert(h.id, b.fresh_id()) }
+    for t in new.todos { to.todos.insert(t.id, b.fresh_id()) }
+    for x in new.templates.todos { to.templates.insert(x.todo.id, b.fresh_id()) }
+    for x in new.trash.todos { to.todos.insert(x.todo.id, b.fresh_id()) }
+    for x in new.templates.lists { to.reserve(mut b, x.it, true) }
+    for x in new.trash.lists { to.reserve(mut b, x.it, false) }
+
+    for id in new.order {
+        let n = to.folders.lookup(id) ?? (to.lists.lookup(id) ?? 0)
+        if n >= from { b.order.push(n) }
+    }
+    for id in new.today {
+        let n = to.todos.lookup(id) ?? (to.lists.lookup(id) ?? 0)
+        if n >= from { b.today.push(n) }
+    }
+    b.tags.append_move(move fresh_tags)
+    for x in move new.folders {
+        x.id = to.folders.lookup(x.id) ?? 0
+        x.tags = renumbered(x.tags, to.tags)
+        b.folders.push(move x)
+    }
+    for x in move new.lists {
+        to.project(mut x)
+        if x.id >= from { b.lists.push(move x) }
+    }
+    for h in move new.headings {
+        to.heading(mut h)
+        b.headings.push(move h)
+    }
+    for x in move new.templates.todos {
+        b.number(mut x.todo, to, true)
+        b.templates.todos.push(move x)
+    }
+    for x in move new.templates.lists {
+        b.number_whole(mut x.it, to)
+        b.templates.lists.push(move x)
+    }
+    for x in move new.trash.todos {
+        b.number(mut x.todo, to, false)
+        b.trash.todos.push(move x)
+    }
+    for x in move new.trash.lists {
+        b.number_whole(mut x.it, to)
+        b.trash.lists.push(move x)
+    }
+    let fresh = std.mem.take(mut new.todos)
+    for t in mut fresh { b.number(mut t, to, false) }
+    if b.prefs.add_on_top {
+        Vec.append_move(mut fresh, move std.mem.take(mut b.todos))
+        b.todos = move fresh
+    } else {
+        Vec.append_move(mut b.todos, move fresh)
+    }
+}
+
+/// What the numbers in a file became.
+priv struct Numbers {
+    lists: Map<u64, u64> = Map.new<u64, u64>()
+    folders: Map<u64, u64> = Map.new<u64, u64>()
+    headings: Map<u64, u64> = Map.new<u64, u64>()
+    tags: Map<u64, u64>
+    templates: Map<u64, u64> = Map.new<u64, u64>()
+    projects: Map<u64, u64> = Map.new<u64, u64>()
+    todos: Map<u64, u64> = Map.new<u64, u64>()
+}
+
+priv fn Numbers.reserve(mut to: Numbers, mut b: zonu.Book, w: zonu.Whole, template: bool) {
+    let id = b.fresh_id()
+    to.lists.insert(w.list.id, id)
+    if template { to.projects.insert(w.list.id, id) }
+    for h in w.headings { to.headings.insert(h.id, b.fresh_id()) }
+    for t in w.todos { to.todos.insert(t.id, b.fresh_id()) }
+}
+
+priv fn Numbers.project(to: Numbers, mut l: zonu.List) {
+    l.id = to.lists.lookup(l.id) ?? 0
+    l.folder = to.folders.lookup(l.folder) ?? 0
+    l.tags = renumbered(l.tags, to.tags)
+    if l.template is .Some(id) { l.template = to.projects.lookup(id) }
+}
+
+priv fn Numbers.heading(to: Numbers, mut h: zonu.Heading) {
+    h.id = to.headings.lookup(h.id) ?? 0
+    h.list = to.lists.lookup(h.list) ?? zonu.INBOX
+}
+
+priv fn zonu.Book.number_whole(mut b: zonu.Book, mut w: zonu.Whole, to: Numbers) {
+    to.project(mut w.list)
+    for h in mut w.headings { to.heading(mut h) }
+    for t in mut w.todos { b.number(mut t, to, false) }
+}
+
+priv fn renumbered(ids: [u64], to: Map<u64, u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for id in ids { if to.lookup(id) is .Some(n) && !out.contains(n) { out.push(n) } }
+    out
+}
+
+/// Gives a to-do from a file numbers of this book, and links it to what came with it.
+priv fn zonu.Book.number(mut b: zonu.Book, mut t: zonu.Todo, to: Numbers, template: bool) {
+    let as_made = t.is_as_made()
+    t.id = if template { to.templates.lookup(t.id) ?? 0 } else { to.todos.lookup(t.id) ?? 0 }
+    t.list = to.lists.lookup(t.list) ?? 0
+    if t.heading is .Some(h) { t.heading = to.headings.lookup(h) }
+    if t.template is .Some(x) { t.template = to.templates.lookup(x) }
+    t.next = to.todos.lookup(t.next) ?? 0
+    t.tags = renumbered(t.tags, to.tags)
+    for s in mut t.steps { s.id = b.fresh_id() }
+    for c in mut t.comments { c.id = b.fresh_id() }
+    for f in mut t.files { f.id = b.fresh_id() }
+    // It names the list and the tags, whose numbers are others now.
+    if as_made { t.made = t.imprint() }
+}
+
+/// Takes out what came with an import: everything with a number from `from` up to `to`. What was put there since stays.
+pub fn take_back(mut b: zonu.Book, from: u64, to: u64) {
+    if from >= to { return }
+    b.todos.retain { t => !came(t.id, from, to) }
+    b.templates.todos.retain { x => !came(x.todo.id, from, to) }
+    b.templates.lists.retain { x => !came(x.it.list.id, from, to) }
+    b.trash.todos.retain { x => !came(x.todo.id, from, to) }
+    b.trash.lists.retain { x => !came(x.it.list.id, from, to) }
+    // A start may have been cleared since the import. Its loose list still records
+    // that the row left the Inbox. mend folds a removed area's list into the global one.
+    let occupied = Set.new<u64>()
+    for t in b.todos { if came(t.list, from, to) { occupied.insert(t.list) } }
+    for x in b.templates.todos { if came(x.todo.list, from, to) { occupied.insert(x.todo.list) } }
+    for x in b.trash.todos { if came(x.todo.list, from, to) { occupied.insert(x.todo.list) } }
+    b.lists.retain { l => !came(l.id, from, to) || l.loose.is_some() && occupied.contains(l.id) }
+    for l in mut b.lists {
+        if came(l.id, from, to) { l = zonu.List { id: l.id, name: l.name.clone(), loose: .Some(.Yes), folder: l.folder } }
+    }
+    b.folders.retain { f => !came(f.id, from, to) }
+    b.headings.retain { h => !came(h.id, from, to) }
+    b.tags.retain { t => !came(t.id, from, to) }
+    // This looks after everything that named one of them.
+    b.mend()
+}
+
+priv fn came(id: u64, from: u64, to: u64) -> bool { id >= from && id < to }

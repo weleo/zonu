@@ -1,0 +1,275 @@
+/// Everything in `sync/vectors`, byte for byte. The same files test the JavaScript side.
+namespace zonu.sync
+
+fn vectors(name: str) -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.Value.parse(std.sys.Fs.read_text("sync/vectors/$name.json")?)?
+}
+
+fn at(v: std.json.Value, key: str) -> view std.json.Value { v.get_view(key) ?? v }
+fn word(v: std.json.Value, key: str) -> str { at(v, key).as_str() ?? "" }
+fn number(v: std.json.Value, key: str) -> u64 { std.num.parse_u64(word(v, key)) ?? at(v, key).as_u64() ?? 0 }
+fn raw(hex: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    let _ = b.push_hex_decoded(hex) ?? 0
+    b.into_vec()
+}
+fn data(v: std.json.Value, key: str) -> Vec<u8> { raw(word(v, key)) }
+fn id_at(v: std.json.Value, key: str) -> zonu.sync.Id { Id.from_bytes(data(v, key)) ?? INBOX }
+fn node_at(v: std.json.Value, key: str) -> u64 {
+    let bytes = data(v, key)
+    let r = std.bytes.Reader.new(bytes)
+    r.u64_be() ?? 0
+}
+
+fn items(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let list = at(v, key)
+    let out: Vec<std.json.Value> = []
+    for i in 0..list.len() { if list.at_view(i) is .Some(x) { out.push(x.to_owned()) } }
+    out
+}
+
+fn fields_at(v: std.json.Value, stamp: Option<zonu.sync.Stamp>) -> Vec<zonu.sync.Field> {
+    let out: Vec<zonu.sync.Field> = []
+    for f in items(v, "fields") {
+        let value = match number(f, "wire") {
+            0 => zonu.sync.Value.U { n: number(f, "value") }
+            1 => zonu.sync.Value.I { n: std.num.parse_i64(word(f, "value")) ?? 0 }
+            2 => zonu.sync.Value.B { data: data(f, "value") }
+            _ => zonu.sync.Value.Null
+        }
+        let own = zonu.sync.Stamp { hlc: number(f, "hlc"), node: node_at(f, "node") }
+        out.push(zonu.sync.Field { no: number(f, "number").to_u32(), value: move value, stamp: stamp ?? own })
+    }
+    out
+}
+
+/// A change as `Replica.pack` writes it.
+fn encode_change(node: u64, ops: [zonu.sync.Op]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(256)
+    b.push_u64_be(node)
+    put_u(mut b, ops.len())
+    for op in ops { put_op(mut b, op) }
+    b.into_vec()
+}
+
+fn between(left: [u8], right: [u8]) -> Option<Vec<u8>> { if has_room(left, right) { .Some(spread(left, right, 1)[0].clone()) } else { .None } }
+
+fn op_at(v: std.json.Value, by: Option<u64>) -> zonu.sync.Op {
+    let stamp: Option<zonu.sync.Stamp> = if by is .Some(node) { .Some(zonu.sync.Stamp { hlc: number(v, "hlc"), node }) } else { .None }
+    zonu.sync.Op { kind: number(v, "kind").to_u8(), id: id_at(v, "id"), fields: fields_at(v, stamp) }
+}
+
+test "vectors: scalars" {
+    provide { std.sys.Host } {
+        let v = vectors("primitives")?
+        for g in items(v, "good") {
+            let want = data(g, "bytes")
+            let r = std.bytes.Reader.new(want)
+            let b = std.bytes.Bytes.new()
+            match word(g, "type") {
+                "u" => { let n = number(g, "value"); put_u(mut b, n); assert get_u(mut r)? == n && u_len(n) == want.len() }
+                "i" => { let n = std.num.parse_i64(word(g, "value"))?; put_i(mut b, n); assert get_i(mut r)? == n }
+                "bool" => { let on = at(g, "value").as_bool() ?? false; put_bool(mut b, on); assert get_bool(mut r)? == on }
+                "bytes" => { put_bytes(mut b, data(g, "value")); assert get_bytes(mut r)?.to_vec() == data(g, "value") }
+                "id" => { put_id(mut b, id_at(g, "value")); assert get_id(mut r)? == id_at(g, "value") }
+                "str" => { put_bytes(mut b, word(g, "value")); assert get_text(mut r)? == word(g, "value") }
+                _ => assert false
+            }
+            finish(r)?
+            assert b.into_vec() == want
+        }
+        for kind in ["u", "i", "bool", "bytes", "id", "str"] {
+            for x in items(at(v, "bad"), kind) {
+                let bytes = raw(x.as_str() ?? "")
+                let r = std.bytes.Reader.new(bytes)
+                let refused = try {
+                    match kind {
+                        "u" => { let _ = get_u(mut r)? }
+                        "i" => { let _ = get_i(mut r)? }
+                        "bool" => { let _ = get_bool(mut r)? }
+                        "bytes" => { let _ = get_bytes(mut r)? }
+                        "id" => { let _ = get_id(mut r)? }
+                        _ => { let _ = get_text(mut r)? }
+                    }
+                    finish(r)?
+                    false
+                } catch { std.Malformed { .. } => true }
+                assert refused
+            }
+        }
+    }
+}
+
+test "vectors: the Sync ID" {
+    provide { std.sys.Host } {
+        let v = vectors("id")?
+        for g in items(v, "valid") {
+            let .Ok(secret) = parse_number(word(g, "formatted")) else { assert false; return }
+            assert secret.to_vec() == data(g, "secret") && format_number(secret) == word(g, "formatted")
+            for typed in items(g, "inputs") { assert parse_number(typed.as_str() ?? "") == .Ok(secret) }
+        }
+        for bad in items(v, "invalid") {
+            let why: Wrong = match word(bad, "reason") {
+                "character" => .Character { at: number(bad, "at"), found: word(bad, "found") }
+                "short" => .Short { have: number(bad, "have") }
+                "long" => .Long
+                "check" => .Check
+                _ => { assert false; return }
+            }
+            assert parse_number(word(bad, "input")) == .Err(why)
+        }
+    }
+}
+
+test "the Sync ID catches every single wrong character and swap" {
+    provide { std.sys.Host } {
+        for g in items(vectors("id")?, "valid") {
+            let text = word(g, "formatted").replace(" ", "")
+            for i in 0..28u64 {
+                let a = text[i..i + 1]
+                for j in 0..32u64 {
+                    let b = ALPHABET[j..j + 1]
+                    if a != b { assert parse_number("${text[0..i]}$b${text[i + 1..28]}") == .Err(.Check) }
+                }
+                for j in i + 1..28u64 {
+                    let b = text[j..j + 1]
+                    if a != b {
+                        let swap = "${text[0..i]}$b${text[i + 1..j]}$a${text[j + 1..28]}"
+                        assert parse_number(swap) == .Err(.Check)
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "vectors: changes, states and chunks" {
+    provide { std.sys.Host } {
+        let v = vectors("records")?
+        let batch = at(v, "batch")
+        let node = node_at(batch, "node")
+        let ops = [op_at(o, .Some(node)) for o in items(batch, "ops")]
+        assert encode_change(node, ops) == data(v, "bytes") && decode_change(data(v, "bytes"))? == ops
+        for b in items(v, "badBatches") { assert (try decode_change(raw(b.as_str() ?? ""))).is_err() }
+        for b in items(v, "badStates") { assert (try decode_state(raw(b.as_str() ?? ""))).is_err() }
+        for b in items(v, "badChunks") { assert (try Chunk.decode(raw(b.as_str() ?? ""))).is_err() }
+        assert decode_change(data(v, "emptyBatch"))?.is_empty() && Chunk.decode(data(v, "emptySlice"))?.slice.is_empty()
+        // Fields that stay on the device are passed on, but no more than that.
+        let reserved = decode_change(data(v, "reservedBatch"))?
+        assert encode_change(reserved[0].fields[0].stamp.node, reserved) == data(v, "reservedBatch")
+        let single = at(v, "singleValue")
+        assert MAX_VALUE == number(single, "payloadBytes") && MAX_CLOCK == number(single, "hlc") && MAX_BODY == number(single, "bodyBytes")
+        let long = zonu.sync.Op { kind: TODO, id: INBOX, fields: [zonu.sync.Field { no: NOTE, value: .B { data: Vec.filled(MAX_VALUE, 'a') }, stamp: zonu.sync.Stamp { hlc: MAX_CLOCK, node: 1 } }] }
+        assert encode_change(1, [long]).len() == MAX_BODY
+        let state = State {}
+        for e in items(v, "entities") { state.merge(op_at(e, .None)) }
+        assert state.encode() == data(v, "state")
+        let whole: Vec<u8> = []
+        for c in items(v, "chunks") {
+            let chunk = Chunk.decode(data(c, "bytes"))?
+            let want = at(c, "chunk")
+            assert chunk == Chunk { snapshot: id_at(want, "id"), index: number(want, "index"), count: number(want, "count"), covers: number(want, "covers"), slice: data(want, "slice") }
+            assert chunk.encode() == data(c, "bytes")
+            whole.push_bytes(chunk.slice)
+        }
+        assert whole == data(v, "state")
+        let again = State {}
+        for op in decode_state(whole)? { again.merge(op) }
+        assert again.encode() == whole
+    }
+}
+
+test "vectors: merging" {
+    provide { std.sys.Host } {
+        for c in items(vectors("merge")?, "") {
+            // Any order gives the same, and so does getting everything twice.
+            for turn in 0..4u64 {
+                let ops = items(c, "ops")
+                let s = State {}
+                if turn > 1 { for o in ops { s.merge(op_at(o, .Some(node_at(o, "node")))) } }
+                if turn % 2 == 1 { ops.reverse() }
+                for o in ops { s.merge(op_at(o, .Some(node_at(o, "node")))) }
+                assert s.encode() == data(c, "state")
+            }
+        }
+    }
+}
+
+test "vectors: clock and positions" {
+    provide { std.sys.Host } {
+        let v = vectors("order")?
+        let last: u64 = 0
+        for c in items(v, "clock") {
+            last = if c.get_view("remote") is .Some(_) { std.num.max(last, number(c, "remote")) } else { tick(last, number(c, "now"))? }
+            assert last == number(c, "last")
+        }
+        let ceiling = at(v, "ceiling")
+        assert MAX_CLOCK == number(ceiling, "max") && (try tick(0, number(ceiling, "badNow"))).is_err() && (try tick(MAX_CLOCK, 1)).is_err()
+        assert tick(MAX_CLOCK - 1, 1)? == MAX_CLOCK
+        for p in items(v, "positions") {
+            let want: Option<Vec<u8>> = if at(p, "between").is_null() { .None } else { .Some(data(p, "between")) }
+            assert between(data(p, "left"), data(p, "right")) == want
+        }
+        let ends = at(v, "openEnds")
+        let many = number(ends, "inserts")
+        let up = spread([0x80], [], many - 1)
+        let down = spread([], [0x80], many - 1)
+        assert up[up.len() - 1] == data(ends, "end") && down[0] == data(ends, "first")
+        for n in items(v, "nextIds") {
+            let live = items(n, "live")
+            let taken = live.any({ x => x.as_str() == .Some(id_at(n, "previous").next().hex()) })
+            let linked = n.get_view("linked") is .Some(_)
+            let got = if taken && !linked { id_at(n, "random") } else { id_at(n, "previous").next() }
+            assert got == id_at(n, "next")
+        }
+        for c in items(v, "copiedChildren") { assert id_at(c, "previous").next() == id_at(c, "next") && id_at(c, "parent").next() == id_at(c, "nextParent") }
+    }
+}
+
+test "vectors: padding" {
+    provide { std.sys.Host } {
+        let v = vectors("envelope")?
+        for kind in ["change", "chunk"] {
+            let e = at(v, kind)
+            assert pad(data(e, "body")) == data(e, "padded") && unpad(data(e, "padded"))? == data(e, "body")
+            assert aad(number(e, "kind").to_u8(), id_at(e, "id")) == data(e, "aad")
+        }
+        for b in items(v, "buckets") { assert bucket(number(b, "first")) == number(b, "size") && bucket(number(b, "last")) == number(b, "size") }
+        for x in items(v, "badPadding") { assert (try unpad(raw(x.as_str() ?? ""))).is_err() }
+    }
+}
+
+test "vectors: requests and answers" {
+    provide { std.sys.Host } {
+        let v = vectors("api")?
+        for q in items(v, "requests") {
+            let r = Replica { flight: [Record { id: id_at(x, "id"), blob: data(x, "blob") } for x in items(q, "records")] }
+            assert r.request().1 == data(q, "bytes")
+        }
+        for c in items(v, "replies") {
+            let want = at(c, "reply")
+            let got = Reply.decode(data(c, "bytes"), number(c, "since"))?
+            assert got.epoch == id_at(want, "epoch") && got.head == number(want, "head") && got.floor == number(want, "floor")
+            assert got.more == (at(want, "more").as_bool() ?? false) && got.acks == [std.num.parse_u64(a.as_str() ?? "") ?? 0 for a in items(want, "acks")]
+            assert got.records == [Pulled { seq: number(x, "seq"), kind: number(x, "kind").to_u8(), record: Record { id: id_at(x, "id"), blob: data(x, "blob") } } for x in items(want, "records")]
+            if want.get_view("snapshot") is .Some(s) { assert got.snapshot == .Some((id_at(s, "id"), number(s, "count"))) } else { assert got.snapshot is .None }
+            if number(c, "since") >= got.floor { assert got.is_whole(number(c, "since")) }
+        }
+        for c in items(v, "badReplies") {
+            let since = number(c, "since")
+            assert match move try Reply.decode(data(c, "bytes"), since) { .Ok(got) => !got.is_whole(since), .Err(_) => true }
+        }
+    }
+}
+
+layer NoRandom: Vault needs { Vault } {
+    fn fill(mut out: [u8]) -> bool { false }
+    ..
+}
+
+test "a failed generator gives no Sync ID" {
+    provide { Pretend(1) } {
+        assert fresh_secret() is .Some(_)
+        provide { NoRandom } { assert fresh_secret() is .None }
+    }
+}
