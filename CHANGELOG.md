@@ -73,6 +73,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
   them.
 - What you type in the note of a project is one step to undo as soon as you close the note.
 - The button that marks a project’s to-dos as canceled fits in a narrow window in German, French and Russian.
+- Where the sidebar has little room, the deadline of the chosen project puts day and month in the order of your language.
 
 ### Changed
 
@@ -81,6 +82,12 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Quick Add has its own page in Settings with the destination for new to-dos and the keyboard shortcuts.
   Advanced has the list ordering options and a button to show your to-dos and backups in Finder.
 - Zonu rests when nothing happens, also while Settings, Tags or Quick Add are open. Before, a second window kept the Mac waking about 70 times a second.
+- Lists are calmer: tick boxes, headings and the name of the page stand on one line, to-dos sit a little closer together, and
+  the outline of the star shows when you point at a to-do or reach it with the keyboard.
+- The days in Upcoming, Logbook and Deadlines are written as headings, such as “Tomorrow, 11 December”, and no longer in
+  purple capitals.
+- An empty page says on the page itself what belongs there, with the symbol of the place.
+- The chosen line in the sidebar has round corners and keeps clear of the edges. An open to-do has fewer frames and lines.
 
 ## [0.4.0] - 2027-01-01
 
