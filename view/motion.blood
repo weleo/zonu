@@ -1,0 +1,197 @@
+/// Presentation only. The book, the bell and undo have already changed. Times are
+/// monotonic nanoseconds, supplied by the display driver (or by a still picture).
+namespace zonu.flow
+
+@derive(Copy)
+struct Value {
+    from: f32
+    to: f32
+    delay: u64 = 0
+    duration: u64
+}
+
+fn Value.at(v: Value, elapsed: u64) -> f32 {
+    if elapsed <= v.delay { return v.from }
+    if elapsed - v.delay >= v.duration { return v.to }
+    let x = motion.ease_at(.CubicOut, (elapsed - v.delay).to_f32() / v.duration.to_f32())
+    v.from + (v.to - v.from) * x
+}
+
+/// Both values start at the last displayed frame, even on a second reversal.
+@derive(Copy)
+struct Row {
+    since: u64 = std.u64.MAX
+    space: Value
+    tick: Value
+    finishing: bool
+}
+
+fn Row.age(r: Row, now: u64) -> u64 { now - std.num.min(now, r.since) }
+
+pub struct Clock {
+    now: u64 = 0
+    rows: Map<u64, Row> = Map.new<u64, Row>()
+    panel: Option<u64> = .None
+    /// Suppress the toolkit's automatic layout spring through the last frame.
+    pub snap: bool = false
+    pub tap: bool = false
+}
+
+fn Clock.has_rows(c: Clock) -> bool { c.rows.len() != 0 }
+fn Clock.showing(c: Clock) -> bool { c.panel.is_some() }
+pub fn Clock.active(c: Clock) -> bool { c.has_rows() || c.showing() }
+
+pub fn Clock.insert(mut c: Clock, id: u64) {
+    c.rows.insert(id, Row {
+        space: Value { from: 0.0, to: 1.0, duration: zonu.look.INSERT_NS }
+        tick: Value { from: 0.0, to: 0.0, duration: 0 }
+        finishing: false
+    })
+    c.snap = true
+}
+
+fn Clock.finish(mut c: Clock, ids: [u64], on: bool, log: zonu.Log) {
+    for id in ids {
+        let prior = c.rows.lookup(id)
+        if !on && prior.is_none() { continue }
+        let space = if prior is .Some(r) { r.space.at(r.age(c.now)) } else { 1.0 }
+        let mark = if prior is .Some(r) { r.tick.at(r.age(c.now)) } else { 0.0 }
+        let away = on && log is .AtOnce
+        c.rows.insert(id, Row {
+            space: Value { from: space, to: if away { 0.0 } else { 1.0 }, delay: if away { zonu.look.TICK_NS } else { 0 }, duration: zonu.look.LEAVE_NS }
+            tick: Value { from: mark, to: if on { 1.0 } else { 0.0 }, duration: zonu.look.TICK_NS }
+            finishing: on
+        })
+        c.snap = true
+    }
+}
+
+pub fn Clock.show(mut c: Clock) { c.panel = .Some(std.u64.MAX) }
+
+pub fn Clock.alpha(c: Clock) -> f32 {
+    let .Some(start) = c.panel else { return 1.0 }
+    if start == std.u64.MAX { return zonu.look.PANEL_START }
+    Value { from: zonu.look.PANEL_START, to: 1.0, duration: zonu.look.PANEL_NS }.at(c.now - start)
+}
+
+/// Start new tracks on the first turn. A missed refresh skips ahead, never
+/// schedules catch-up frames. The returned ids only retire a visual exception.
+pub fn Clock.sample(mut c: Clock, now: u64, instant: bool) -> Vec<u64> {
+    c.now = now
+    if c.panel is .Some(start) {
+        if instant || start != std.u64.MAX && now - start >= zonu.look.PANEL_NS { c.panel = .None }
+        else if start == std.u64.MAX { c.panel = .Some(now) }
+    }
+    let settled: Vec<u64> = []
+    let expired: Vec<u64> = []
+    let fresh: Vec<(u64, Row)> = []
+    c.rows.for_each { id, r =>
+        if instant || r.age(now) >= r.space.delay + r.space.duration {
+            expired.push(id)
+            if r.finishing { settled.push(id) }
+        } else if r.since == std.u64.MAX { fresh.push((id, Row { since: now, ..r })) }
+    }
+    for id in expired { let _ = c.rows.remove(id) }
+    for pair in fresh { c.rows.insert(pair.0, pair.1) }
+    settled
+}
+
+pub fn Clock.cancel_rows(mut c: Clock) {
+    if c.rows.len() > 0 { c.rows = Map.new<u64, Row>() }
+    c.snap = false
+}
+
+pub fn Clock.space(c: Clock, id: u64) -> f32 {
+    let .Some(r) = c.rows.lookup(id) else { return 1.0 }
+    r.space.at(r.age(c.now))
+}
+
+pub fn Clock.hide(mut c: Clock) { c.panel = .None }
+
+pub fn Clock.drawn(mut c: Clock) { c.snap = c.rows.len() != 0 }
+
+/// The tick must not add a line saying "a few seconds ago" to a departing
+/// one-line row. A completion waiting for manual logging does get that line.
+pub fn Clock.leaving(c: Clock, id: u64) -> bool {
+    c.rows.lookup(id) is .Some(r) && r.space.to == 0.0
+}
+
+/// In the compact index a row owns its trailing gap too. Shrink both together,
+/// so the last refresh does not take another four points off the scroll range.
+@inline
+pub fn pitch(a: zonu.App, t: zonu.Todo) -> f32 {
+    let h = zonu.rows.todo_height(a, t)
+    if !a.motion.snap { return h }
+    (h + zonu.look.TIGHT) * a.motion.space(t.id) - zonu.look.TIGHT
+}
+
+pub fn gap(a: zonu.App) -> f32 { if a.motion.snap { 0.0 } else { zonu.look.TIGHT } }
+
+pub fn before(a: zonu.App, mut v: ui.View<zonu.Msg>, p: zonu.rows.Layout, i: u64, next: f32) -> f32 {
+    let row = p.rows[i]
+    if !a.motion.snap {
+        zonu.rows.blank(mut v, i, row.top - next)
+        return p.end(i)
+    }
+    if row.top > next {
+        v.col_at("blank", i, ui.Box { h: zonu.look.fixed(row.top - next) }) { _ => }
+    }
+    let fraction = if row.kind is .Todo { a.motion.space(a.book.todos[row.ix].id) } else { 1.0 }
+    p.end(i) - fraction * zonu.look.TIGHT
+}
+
+pub fn box(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, normal: ui.Style) -> ui.Box {
+    let h = zonu.rows.todo_height(a, t)
+    if !a.motion.snap { return ui.Box { h: zonu.look.fixed(h), style: v.style(normal) } }
+    let space = a.motion.space(t.id)
+    let st = v.style(ui.Style {
+        animate: false, fade_enter: false, fade_exit: false, transition: .Snap
+        clip_children: space < 1.0, opacity: space * normal.opacity, ..normal
+    })
+    ui.Box { h: zonu.look.fixed(h * space), style: st }
+}
+
+/// Keep the live click target and accessible name throughout the tick. The
+/// ordinary checkbox uses a spring of its own, which would outlive the row.
+pub fn check(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, w: f32, h: f32) {
+    let side = zonu.look.CHECK
+    let sign = zonu.look.sign_for(t.canceled)
+    let c = a.colors
+    let track = a.motion.rows.lookup(t.id)
+    let hit_h = if track.is_some() { h * a.motion.space(t.id) } else { h }
+    if track is .Some(r) && (r.finishing || r.tick.from > 0.0) {
+        let mark = r.tick.at(r.age(a.motion.now))
+        let hit = v.style(ui.Style { bg: .Some(zonu.look.clear()), transition: .Snap })
+        v.row("check", ui.Box { w: zonu.look.fixed(w), h: zonu.look.fixed(hit_h), align: .Center, justify: .Center, style: hit }) { mut v =>
+            let st = v.style(c.ticking(mark))
+            v.row("box", ui.Box { w: zonu.look.fixed(side), h: zonu.look.fixed(side), align: .Center, justify: .Center, style: st }) { mut v =>
+                let size = zonu.look.TICK_START + (1.0 - zonu.look.TICK_START) * mark
+                let drawn = v.style(ui.Style { scale: size, opacity: mark, transition: .Snap })
+                v.row("t", ui.Box { w: .Hug, h: .Hug, style: drawn }) { mut v =>
+                    v.system_symbol("tick", if sign is .Cross { "xmark" } else { "checkmark" }, side - 4.0, side * 0.62, 3, .Color { color: zonu.look.white(1.0) })
+                }
+            }
+        }
+        v.on_click(.Done { id: t.id })
+        v.describe_label(if sign is .Cross { a.lang.canceled() } else { a.lang.completed() })
+        v.describe_switch(t.is_done())
+    } else {
+        zonu.look.checkbox(mut v, a.lang, c, "check", t.is_done(), side, w, hit_h, .Done { id: t.id }, sign)
+    }
+}
+
+namespace zonu
+
+/// Shrinking an entire book to zero height would bring thousands of controls
+/// into the visible band at once. Large batches change in one frame.
+fn App.linger(mut a: zonu.App, ids: [u64], on: bool) {
+    if !a.window || a.colors.reduce_motion { return }
+    if ids.len > zonu.rows.WHOLE {
+        a.lingering = []
+        a.motion.cancel_rows()
+        a.motion.snap = true
+        return
+    }
+    if on { for id in ids { a.lingering.push(id) } }
+    a.motion.finish(ids, on, a.book.prefs.log)
+}
