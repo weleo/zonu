@@ -38,7 +38,8 @@ when several projects or areas have the same name. A finished project takes noth
 Commands accept at most 32 parameters and 256 KiB for the entire encoded URL. A title, checklist
 entry, tag or search can have 4,000 Unicode characters, and a list of tags 100 names. A note can have 10,000 after edits, and every
 kind of line break in it becomes a newline. Unknown parameters, duplicate keys, malformed escapes,
-invalid UTF-8, blank titles and invalid dates fail.
+invalid UTF-8, blank titles and invalid dates fail. Single-line fields also reject bidirectional formatting controls.
+The 100-tag limit applies after combining `tags` and `add-tags` as well.
 The limit is 250 to-dos and projects in a rolling ten seconds, counting nested items and copies.
 Zonu applies a batch in order and saves it together. A failed operation leaves the book unchanged.
 In Zonu, ⌘Z takes back everything one link changed as one step, and ⇧⌘Z brings it back.
@@ -57,7 +58,7 @@ zonu:///update?id=42&append-notes=%0ACall%20first&completed=true&auth-token=TOKE
 | `title` | Required on add unless supplied by `titles` or the clipboard. An update leaves omitted fields alone. |
 | `titles` | Add only. One title per line, in order. Overrides `title` and Quick Add. Other fields apply to each. |
 | `list-id`, `list` | ID or name of a project or an area. Defaults to Inbox on add. An empty value moves a to-do to Inbox, where it has no start. |
-| `when` | `today`, `tomorrow`, `evening`, `someday`, `anytime`, a day such as `2027-03-05` or a phrase such as `in%203%20days`. `@9:30PM` or `@21:30` behind a day sets a reminder. `anytime` is for add only. An empty value takes the start and its reminder away. Another day keeps the time of the reminder. |
+| `when` | `today`, `tomorrow`, `evening`, `someday`, `anytime`, a day such as `2027-03-05` or a phrase such as `in%203%20days`. `@9:30PM` or `@21:30` behind a day sets a reminder. A time with `someday` or `anytime` is refused. `anytime` is for add only. An empty value takes the start and its reminder away. Another day keeps the time of the reminder. |
 | `tags` | Names separated by commas. Replaces all tags on update. Unknown names are left out, and a name that several tags have refuses the command. |
 | `add-tags` | Update only. Adds tags to those there are. |
 | `notes` | Replace the note. Use `notes=` to clear it. |
@@ -106,7 +107,7 @@ to-do templates. The copy starts open. Inbox cannot be changed as a project.
 ## JSON batches
 
 Pass the percent-encoded array as `data` on `zonu:///json?auth-token=TOKEN&data=…`. Optional
-`reveal=true` shows the first top-level result. Here is the array before encoding.
+`reveal=true` shows the first new top-level item, or the first result if all were updates. Here is the array before encoding.
 
 ```json
 [
@@ -126,8 +127,11 @@ and string or integer IDs. Leave out `titles`, `use-clipboard`, `show-quick-entr
 `list` and `list-id` are ignored there. `tags` and `add-tags` take arrays of names. Checklist parameters take arrays of
 `checklist-item` objects with a title and optional `completed` or `canceled`.
 
-**Edit → Copy as JSON** copies the selected to-dos, or the project on the page, as such an array. IDs, files, comments,
-repeats, headings and the dates of creation and completion aren’t in it.
+**Edit → Copy as JSON** copies the selection or the open to-do. A selected project includes all its to-dos.
+On an unfiltered project page with nothing selected or open, it copies the whole project. On a filtered page,
+select the rows to copy. IDs, locations, files, comments, repeats, headings, reminders outside the start day
+and the dates of creation and completion aren’t in the array. Only today’s evening has a separate name.
+The same size and count limits apply when bringing a copy back through a link.
 
 ## Replies
 
