@@ -29,6 +29,10 @@ pub enum Popup {
     Todo { id: u64, x: f32, y: f32 }
     List { id: u64, x: f32, y: f32 }
     Folder { id: u64, x: f32, y: f32 }
+    /// A heading, or with one everything that is picked.
+    Heading { id: u64, x: f32, y: f32 }
+    /// What becomes of the open to-dos under a heading: `App.heading_ask`.
+    HeadingAsk
     File { id: u64, x: f32, y: f32 }
     Sort { x: f32, y: f32 }
     More { x: f32, y: f32 }
@@ -141,6 +145,8 @@ pub struct App {
     pub place: zonu.Place = .List { id: zonu.INBOX }
     pub query: str = ""
     pub query_tag: u64 = 0
+    /// The page as it was last put together. See view/kept.blood.
+    pub page: Option<zonu.rows.Page> = .None
     /// The to-do shown in the side panel, or 0.
     pub open: u64 = 0
     /// The last one shown there, drawn while the panel slides away.
@@ -155,6 +161,9 @@ pub struct App {
     /// Approximate scroll offsets for drawing, keyed like the scroll views themselves.
     pub row_offsets: Map<u64, f32> = Map.new<u64, f32>()
     pub show_done: bool = false
+    /// What waits in this project or area is shown, and the projects of which Anytime shows all. Until the next visit.
+    pub show_later: bool = false
+    pub all_steps: Vec<u64> = []
 
     pub draft: str = ""
     pub draft_star: bool = false
@@ -225,6 +234,9 @@ pub struct App {
     /// What is asked about projects and areas, and the list of places to move something to. See core/project_act.blood.
     pub question: Option<zonu.Question> = .None
     pub mover: Option<zonu.Mover> = .None
+    /// The same for headings, and the title being typed. See core/heading_act.blood.
+    pub heading_ask: Option<zonu.HeadingAsk> = .None
+    pub heading_draft: Option<zonu.HeadingDraft> = .None
     pub note_focus: bool = false
     /// The add bar is being typed in.
     pub add_focus: bool = false
@@ -378,6 +390,7 @@ pub enum Msg {
     /// Something went wrong outside the app's own state, such as saving.
     Trouble { text: str }
     ShowDone
+    Fold { act: zonu.FoldAct }
 
     Title { act: zonu.title.Act }
     Panel { to: zonu.Panel }
@@ -470,6 +483,7 @@ pub enum Msg {
 
     /// Projects and areas: core/project_act.blood.
     Project { act: zonu.ProjectAct }
+    Heading { act: zonu.HeadingAct }
 
     Carry { to: zonu.Carry }
     /// The sidebar was scrolled under a carried line.
@@ -523,8 +537,14 @@ pub fn App.place_key(a: zonu.App) -> u64 {
 
 @derive(Eq)
 pub struct Section {
+    /// The heading of a project that these are under.
+    pub heading: Option<u64> = .None
     pub title: str
     pub ids: Vec<u64>
+    /// An editor whose day has passed stays above the first day, outside its membership.
+    pub card_above: bool = false
+    /// In place of a title: a line that opens or closes something.
+    pub fold: Option<zonu.Fold> = .None
     /// Before the title.
     pub symbol: str = ""
     /// Where a click on the title leads.
@@ -547,8 +567,11 @@ pub fn App.draft_parsed(a: zonu.App) -> zonu.quick.Parsed {
     zonu.quick.parse(a.draft, a.now(), true)
 }
 
-/// Rows can be dragged into a new order only where the order is theirs: in their own list.
-pub fn App.can_reorder(a: zonu.App) -> bool { a.query.is_empty() && a.place is .List { .. } }
+/// Sort commands change a project's own order.
+pub fn App.can_sort(a: zonu.App) -> bool { a.query.is_empty() && a.place is .List { .. } }
+
+/// Rows can be dragged into a new order only where the order is theirs: in their own list, and in Today as one list.
+pub fn App.can_reorder(a: zonu.App) -> bool { a.can_sort() || a.flat_today() }
 
 // ---- Acting on it ----
 
@@ -620,18 +643,23 @@ fn App.show(mut a: zonu.App, id: u64) {
 
 /// Navigating away would discard work in progress.
 pub fn App.has_draft(a: zonu.App) -> bool {
-    a.card.fresh is .Some(f) && !f.kept || !a.draft.is_empty() || !a.draft_tags.is_empty() || a.plan.is_some() || a.draft_dates.when.is_some() || !a.comment_draft.is_empty() || !a.step_draft.is_empty() ||
+    a.heading_draft.is_some() || a.card.fresh is .Some(f) && !f.kept || !a.draft.is_empty() || !a.draft_tags.is_empty() || a.plan.is_some() || a.draft_dates.when.is_some() || !a.comment_draft.is_empty() || !a.step_draft.is_empty() ||
         !a.title.marked.is_empty() || !a.note.mark.is_empty() || a.blank.is_some()
 }
 
 pub fn App.go(mut a: zonu.App, to: zonu.Place) {
     if a.place != to || !a.query.is_empty() { zonu.travel.leave(mut a) }
+    // Links and scripts also come here without a message. Even the same list loses lingering rows.
+    a.page = .None
     a.place = to
     a.query_tag = 0
     a.query = ""
     a.filter = zonu.tags.Filter {}
     if to is .Today { a.arrivals(); a.saw_today() }
     a.show_done = false
+    a.heading_draft = .None
+    a.show_later = false
+    a.all_steps = []
     a.popup = .None
     a.draft = ""
     a.draft_star = false
@@ -715,12 +743,14 @@ pub fn App.update(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Ms
     if !inner { a.draft_in(mut msg) }
     let rows = zonu.card_view.date_rows(a)
     let (typing, composing) = (a.title.on, !a.title.marked.is_empty())
+    let still = zonu.rows.still(msg)
     a.respond(move msg, mut cmds)
     if typing && !a.title.on { a.leave_title(composing) }
     a.bring_repeats()
     if a.said_repeats() is .Some(text) { a.say(text.clone(), .None, mut cmds) }
     zonu.card_view.follow_dates(mut a, rows, mut cmds)
     if !inner { a.finish_card(next) }
+    if a.dirty || !still { a.page = .None }
     if a.dirty && a.quiet is .Some(q) && q.seq == quiet { a.quiet = .None }
     if a.dirty || !(a.popup is .Travel) { a.travel.words = .None }
     a.dirty = a.dirty || unsaved
@@ -881,7 +911,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .ClickBeside => if a.open != 0 { zonu.card_view.act(mut a, .Commit, mut cmds) } else { a.picked = []; a.repeats.picked = [] }
         .Still => {}
         .Act { what: .Due { day } } => a.deadline(a.targets(), day, mut cmds)
-        .Act { what } => a.act(a.targets(), what, mut cmds)
+        .Act { what } => if !a.act_on_headings(what, mut cmds) { a.act(a.targets(), what, mut cmds) }
         .Open { id } => {
             a.popup = .None
             a.open_row(id)
@@ -931,6 +961,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             a.popup = .None
             a.show_done = !a.show_done
         }
+        .Fold { act } => a.fold_act(act)
 
         .Title { act } => a.title_act(move act, mut cmds)
         .DetailScroll { down } => a.detail_scroll = if down { 1 } else { -1 }
@@ -1178,6 +1209,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         }
         .FolderPeek { seq } => a.peek_in(seq, mut cmds)
         .Project { act } => a.report(a.project_act(move act), mut cmds)
+        .Heading { act } => a.heading_step(move act, mut cmds)
 
         .Carry { to } => a.carry_to(to, mut cmds)
         .CarryFrom { origin } => {

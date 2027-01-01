@@ -1,0 +1,135 @@
+/// Today as one list in an order of its own, which `Book.today` keeps. It can name what is gone or not here at the
+/// moment. Looking at the page changes nothing: only moving a row writes the order down.
+namespace zonu
+
+/// Whether the rows are put in order by hand here, apart from the order in their projects.
+pub fn App.flat_today(a: zonu.App) -> bool { a.query.is_empty() && a.place is .Today && !a.book.prefs.group_today }
+
+/// Some IDs to tick off. The book counts them up from 1, so a table of all of them is small and much faster than a set.
+/// A file changed by hand can have any number, and then it is a set.
+struct Marks {
+    table: Vec<bool> = []
+    set: Set<u64> = Set.new<u64>()
+}
+
+fn Marks.new(ids: [u64]) -> Marks {
+    let top: u64 = 0
+    for id in ids { top = std.num.max(top, id) }
+    if top > 1_000_000 { return Marks { set: zonu.set_of(ids) } }
+    let table = Vec.filled<bool>(top + 1, false)
+    for id in ids { table[id] = true }
+    Marks { table: move table }
+}
+
+fn Marks.has(m: Marks, id: u64) -> bool { if m.table.is_empty() { m.set.contains(id) } else { id < m.table.len() && m.table[id] } }
+
+/// Whether it was there. It is gone then.
+fn Marks.take(mut m: Marks, id: u64) -> bool {
+    if m.table.is_empty() { return m.set.remove(id) }
+    if id >= m.table.len() || !m.table[id] { return false }
+    m.table[id] = false
+    true
+}
+
+/// Where each list stands in `Book.lists`, to be asked once for every to-do. A table for the same reason as above.
+struct Spots {
+    table: Vec<u64> = []
+    map: Map<u64, u64> = Map.new<u64, u64>()
+}
+
+fn Book.list_spots(b: zonu.Book) -> Spots {
+    let top: u64 = 0
+    for l in b.lists { top = std.num.max(top, l.id) }
+    if top > 1_000_000 { return Spots { map: b.list_index() } }
+    let table = Vec.filled<u64>(top + 1, b.lists.len())
+    for i in 0..b.lists.len() { table[b.lists[i].id] = i }
+    Spots { table: move table }
+}
+
+/// Past the end of `Book.lists` when there is no such list.
+@inline
+fn Spots.at(s: zonu.Spots, id: u64) -> u64 {
+    if id < s.table.len() { s.table[id] } else if s.table.is_empty() { s.map.lookup(id) ?? std.u64.MAX } else { std.u64.MAX }
+}
+
+/// `ids` in the order of `saved`. Those it doesn't name stay as they are, above or below the others.
+pub fn in_order_of(saved: [u64], ids: [u64], on_top: bool) -> Vec<u64> {
+    if saved.len == 0 { return ids.to_vec() }
+    let left = Marks.new(ids)
+    let known = Vec.with_capacity<u64>(ids.len)
+    for id in saved { if left.take(id) { known.push(id) } }
+    let fresh = [id for id in ids if left.has(id)]
+    if on_top { fresh.append_move(move known); return fresh }
+    known.append_move(move fresh)
+    known
+}
+
+/// `saved` with `rows` in the order they have now. What else it names stays behind what it stood behind, so that it comes
+/// back there: a to-do that was put off until tomorrow, say.
+pub fn reordered(saved: [u64], rows: [u64]) -> Vec<u64> {
+    let here = zonu.set_of(rows)
+    let behind = Map.new<u64, Vec<u64>>()
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    let seen = Set.new<u64>()
+    for id in saved {
+        if seen.contains(id) { continue }
+        seen.insert(id)
+        if here.contains(id) { at = id; continue }
+        if at == 0 { out.push(id); continue }
+        let run = behind.remove(at) ?? []
+        run.push(id)
+        behind.insert(at, move run)
+    }
+    for id in rows {
+        out.push(id)
+        if behind.remove(id) is .Some(run) { out.append_copy(run) }
+    }
+    out
+}
+
+fn App.today_rows(a: zonu.App, shelf: zonu.Shelf) -> Vec<zonu.Section> {
+    let ids: Vec<u64> = []
+    for (_, group) in a.groups(shelf) { ids.append_copy(group) }
+    if ids.is_empty() { return [] }
+    let rows = in_order_of(a.book.today, ids, a.book.prefs.add_on_top)
+    if a.card.fresh is .Some(f) && !f.kept && !f.out && f.beside_today is .Some((beside, below)) {
+        let _ = stand_in_today(mut rows, f.was.id, beside, below)
+    }
+    [zonu.Section { title: "", ids: move rows }]
+}
+
+/// Writes down the order of `rows` and returns the one before. Keep the same IDs as on reopening the book.
+fn Book.order_today(mut b: zonu.Book, rows: [u64]) -> Vec<u64> {
+    let before = std.mem.take(mut b.today)
+    b.today = reordered(before, rows)
+    b.mend_today()
+    move before
+}
+
+/// Everything on the page once `id`, or all picked ones, have moved by `moved` rows in their own section, and how many
+/// that were. None when nothing would change.
+fn App.today_moved(a: zonu.App, id: u64, moved: i64) -> Option<(Vec<u64>, u64)> {
+    let rows: Vec<u64> = []
+    let n: u64 = 0
+    for s in a.sections() {
+        let ids = s.ids.clone()
+        if a.landing(s.ids, id, moved) is .Some((block, rest, at)) {
+            n = block.len()
+            ids = rest[0..at].to_vec()
+            ids.append_copy(block)
+            for i in at..rest.len() { ids.push(rest[i]) }
+        }
+        rows.append_move(move ids)
+    }
+    if n == 0 { .None } else { .Some((move rows, n)) }
+}
+
+/// Puts a new to-do beside another one in Today as one list.
+fn stand_in_today(mut rows: Vec<u64>, id: u64, beside: u64, below: bool) -> bool {
+    if !rows.contains(id) || !rows.contains(beside) { return false }
+    rows.retain { x => x != id }
+    let .Some(at) = rows.find_index({ x => x == beside }) else { return false }
+    zonu.put(mut rows, if below { at + 1 } else { at }, id)
+    true
+}

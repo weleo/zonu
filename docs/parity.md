@@ -82,6 +82,11 @@ Zonu has two dates where Wunderlist had one. When (⌘S, `view/date_picker.blood
 with a sun, a moon, a calendar or a leaf. The deadline (⇧⌘D) has a flag and the days left, red from the day itself on. So the
 add bar has a calendar for the start and a flag for the deadline and the repeat. Both pickers read typed dates.
 
+What is planned for later stands apart. Upcoming has the next seven days, then weeks up to the one four weeks from now, then
+months (`core/upcoming.blood`). In a list or area it is behind “Show later items”, and in Someday what belongs to active
+projects is behind a line of its own (`core/anytime.blood`, `view/folds.blood`). Only the page folds: counts, scripts and
+search see everything. Today by project is a setting; as one list it has an order of its own (`core/today.blood`).
+
 An open to-do has no panel either. It opens as a card in its list (`view/card.blood`), its neighbours stay around it, and the page
 scrolls no further than it has to. Return or a double-click opens it with the caret in the title; Escape, ⌘Return, a click beside it or
 the arrow keys close it and keep what was written. What it doesn't have yet waits as a small button at its foot. In the Trash it opens
