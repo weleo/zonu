@@ -56,10 +56,18 @@ uint32_t zonu_bar_moved(float *x, float *top, float *low, float *tall) {
     return 1;
 }
 
-// Whether another app keeps this key for itself, together with `mods`: 1 for ⌘, 2 for ⇧, 4 for ⌥, 8 for ⌃.
+// 2 for a macOS shortcut, 1 for another app, 0 if free. Modifier bits: 1 for ⌘, 2 for ⇧, 4 for ⌥, 8 for ⌃.
 // macOS tells only those who ask for the same, and lets all others share a key without a word.
 uint32_t zonu_key_taken(uint32_t key, uint32_t mods) {
     UInt32 held = (mods & 1 ? cmdKey : 0) | (mods & 2 ? shiftKey : 0) | (mods & 4 ? optionKey : 0) | (mods & 8 ? controlKey : 0);
+    // An enabled system shortcut must stay with macOS, even when Carbon would let us share it.
+    CFArrayRef system = NULL;
+    if (CopySymbolicHotKeys(&system) != noErr || !system) return 2;
+    for (NSDictionary *entry in CFBridgingRelease(system)) {
+        if (![entry[(__bridge NSString *)kHISymbolicHotKeyEnabled] boolValue]) continue;
+        UInt32 flags = [entry[(__bridge NSString *)kHISymbolicHotKeyModifiers] unsignedIntValue];
+        if ((flags & ~kEventKeyModifierFnMask) == held && [entry[(__bridge NSString *)kHISymbolicHotKeyCode] unsignedIntValue] == key) return 2;
+    }
     EventHotKeyRef mine = NULL;
     OSStatus answer = RegisterEventHotKey(key, held, (EventHotKeyID){ 'Zonu', 0 }, GetApplicationEventTarget(),
                                           kEventHotKeyExclusive, &mine);
