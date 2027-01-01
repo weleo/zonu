@@ -19,6 +19,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
   what is in the Trash comes back out that way.
 - Hold to-dos over a list in the sidebar for half a second to open it. Drop them between two rows in a project, or press
   Escape to go back.
+- Use ⌘-click or ⇧-click to select several projects and areas in the sidebar. Drag them together, or right-click to see
+  what you can do with the selection.
 - To-dos planned for later can be dragged into order too, by themselves or together with others.
 - ⌥↑ and ⌥↓ go to the first and last to-do, ⌥⌘↑ and ⌥⌘↓ move to-dos to the top or bottom, and ⌘A picks the section before
   the whole page.

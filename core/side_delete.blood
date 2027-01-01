@@ -1,0 +1,71 @@
+/// All the lines in a sidebar command are checked before any of them moves or goes into the Trash.
+namespace zonu
+
+/// An area takes its own open projects and loose to-dos with it. Save their numbers too, so that a swap with the same
+/// count between the question and its answer still calls for another look.
+@derive(Eq, Show)
+pub struct DeleteLines {
+    lines: Vec<zonu.Line>
+    pub areas: Vec<u64> = []
+    projects: Vec<u64> = []
+    included: Vec<u64> = []
+    pub count: zonu.AreaCount = zonu.AreaCount {}
+}
+
+fn App.before_lines(a: zonu.App, lines: Vec<zonu.Line>) -> zonu.DeleteLines fails { zonu.Snag } {
+    if lines.is_empty() { fail .Gone }
+    let d = zonu.DeleteLines { lines: lines.clone() }
+    let these = zonu.set_of([l.id for l in lines])
+    if these.len() != lines.len() { fail .Gone }
+    for l in lines {
+        if l.is_folder {
+            let n = a.book.before_area_delete(l.id)?
+            d.count.todos += n.todos
+            d.count.projects += n.projects
+            d.areas.push(l.id)
+        } else {
+            if these.contains(l.folder) || !(a.book.list_ix(l.id) is .Some(i)) || !a.book.lists[i].is_project() ||
+                !a.book.lists[i].is_active(a.today) || a.book.lists[i].folder != l.folder { fail .Gone }
+            if !a.book.can_trash(l.id) { fail .Repeats { title: a.book.list_name(l.id) } }
+            d.projects.push(l.id)
+            d.count.projects += 1
+        }
+    }
+    if !d.areas.is_empty() {
+        let inside = zonu.set_of(d.areas)
+        let loose = Set.new<u64>()
+        for l in a.book.lists {
+            if !inside.contains(l.folder) || l.done_at.is_some() { continue }
+            if l.loose.is_some() { loose.insert(l.id) } else { d.included.push(l.id) }
+        }
+        for t in a.book.todos { if loose.contains(t.list) && !t.is_done() { d.included.push(t.id) } }
+    }
+    d
+}
+
+fn App.delete_lines(mut a: zonu.App, lines: Vec<zonu.Line>, sure: Option<zonu.DeleteLines> = .None) -> zonu.Report {
+    a.popup = .None
+    if a.has_draft() { return zonu.Report { said: a.lang.finish_draft() } }
+    let plan = try a.before_lines(lines)
+    if plan is .Err(why) { return a.refuse(why) }
+    let .Ok(d) = move plan else { return zonu.Report {} }
+    if d.areas.is_empty() {
+        let r = a.act_on_projects(d.projects, .Delete) ?? zonu.Report {}
+        if a.place is .List { id } && d.projects.contains(id) { a.go(.List { id: INBOX }) }
+        return r
+    }
+    if !(sure is .Some(was) && was == d) {
+        a.question = .Some(.DeleteLines { plan: move d })
+        return zonu.Report {}
+    }
+    // Use the same deletion rules as for a single area. Each root is independent of the next.
+    for id in d.areas {
+        if (try a.book.delete_area(id, a.minute, a.lang)) is .Err(why) { return a.refuse(why) }
+    }
+    if !d.projects.is_empty() { let _ = a.book.trash_all(d.projects, a.minute) }
+    if !zonu.travel.there(a.book, a.place) { a.go(.Anytime) }
+    if a.open != 0 && a.book.todo_ix(a.open).is_none() { a.show(0) }
+    a.dirty = true
+    a.hear(.Removed)
+    zonu.Report { said: a.lang.said_deleted_items(d.lines.len()) }
+}

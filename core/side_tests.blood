@@ -1,0 +1,100 @@
+/// What actually moves and what stays when several sidebar lines are picked together.
+namespace zonu.side_tests
+
+fn tell(mut a: zonu.App, move m: zonu.Msg) { zonu.app_tests.tell(mut a, move m) }
+fn pick(mut a: zonu.App, id: u64, how: zonu.How = .Toggle) { tell(mut a, .Hand { act: .PickLine { id, how } }) }
+
+/// A real menu message, independent of the page's rows.
+fn choose(mut a: zonu.App, id: u64, title: str) {
+    let to: zonu.Popup = if a.book.folder_ix(id).is_some() { .Folder { id, x: 30.0, y: 330.0 } } else { .List { id, x: 30.0, y: 330.0 } }
+    tell(mut a, .Popup { to })
+    for l in move zonu.pop.lines(a) {
+        if l.title == title { if move l.msg is .Some(m) { tell(mut a, move m); return } }
+    }
+    assert false
+}
+
+test "the menu of a project moves and finishes the selected projects only" {
+    for cancel in [false, true] {
+        let (a, i) = zonu.arrange_tests.start()
+        for p in [i.a, i.b, i.e] { a.book.add(zonu.Todo { id: 0, list: p, title: "one" }) }
+        pick(mut a, i.e)
+        pick(mut a, i.a)
+        choose(mut a, i.a, a.lang.move_to_area())
+        assert a.mover is .Some(m) && m.projects && m.ids == [i.a, i.e]
+        tell(mut a, .Project { act: .MoveTo { at: 1 } })
+        assert a.book.inside(i.f) == [i.c, i.d, i.a, i.e]
+        choose(mut a, i.e, if cancel { a.lang.cancel_projects() } else { a.lang.finish() })
+        assert a.question == .Some(.Finish { ids: [i.a, i.e], cancel, open: 2 })
+        tell(mut a, .Project { act: .Yes { cancel } })
+        for t in a.book.todos { assert t.is_done() == (t.list != i.b) && t.canceled.is_some() == (cancel && t.list != i.b) }
+        for l in a.book.lists { assert l.done_at.is_some() == (l.id == i.a || l.id == i.e) }
+    }
+}
+
+test "deleting mixed lines asks once for areas with their children, rechecks the answer and leaves no duplicates" {
+    let (a, i) = zonu.arrange_tests.start()
+    let g = a.book.add_folder("G")
+    let own = a.book.loose_list(g, .En)
+    for p in [i.a, i.b, i.c, i.d, own] { a.book.add(zonu.Todo { id: 0, list: p, title: "one" }) }
+    a.go(.List { id: i.c })
+    for x in [i.f, i.a, g] { pick(mut a, x) }
+    let before = a.book.clone()
+    choose(mut a, i.c, a.lang.menu_delete())
+    assert a.popup is .Ask && a.book == before
+    tell(mut a, .Project { act: .No })
+    assert a.book == before
+    choose(mut a, i.f, a.lang.menu_delete())
+    assert a.question is .Some(.DeleteLines { plan }) && plan.count.projects == 3 && plan.count.todos == 1
+    // One out, one in. The numbers in the confirmation alone can't distinguish this change.
+    a.book.place(i.d, zonu.Slot {})
+    a.book.place(i.e, zonu.Slot { folder: i.f })
+    let ready = a.book.clone()
+    tell(mut a, .Project { act: .Yes { cancel: false } })
+    assert a.book == ready && a.popup is .Ask
+    tell(mut a, .Project { act: .Yes { cancel: false } })
+    assert a.book.folders.is_empty() && a.place is .Anytime
+    assert a.book.trash.lists.len() == 3 && a.book.trash.todos.len() == 1
+    assert a.book.list_ix(i.d).is_some() && a.book.list_ix(i.b).is_some()
+    assert zonu.land_tests.all_lists(a.book) == zonu.land_tests.all_lists(before)
+    assert zonu.land_tests.all_ids(a.book) == zonu.land_tests.all_ids(before) && zonu.project_tests.lasts(a.book)
+}
+
+test "losing one of the projects while a question or picker is open doesn't change the rest" {
+    for moving in [false, true] {
+        let (a, i) = zonu.arrange_tests.start()
+        for p in [i.a, i.b] { a.book.add(zonu.Todo { id: 0, list: p, title: "keep" }) }
+        pick(mut a, i.a)
+        pick(mut a, i.b)
+        choose(mut a, i.b, if moving { a.lang.move_to_area() } else { a.lang.finish() })
+        let next = a.book.clone()
+        let _ = next.trash_all([i.b], a.minute)
+        zonu.link.install(mut a, move next, [i.b])
+        let was = a.book.clone()
+        tell(mut a, .Project { act: if moving { .MoveTo { at: 1 } } else { .Yes { cancel: false } } })
+        assert a.book == was
+    }
+}
+
+test "deleting a group keeps every project when one can't go, or when text hasn't been saved" {
+    for obstacle in 0..3u64 {
+        let (a, i) = zonu.arrange_tests.start()
+        for p in [i.a, i.b, i.c] { a.book.add(zonu.Todo { id: 0, list: p, title: "one" }) }
+        a.go(.List { id: i.b })
+        pick(mut a, i.a)
+        if obstacle == 1 { tell(mut a, .Draft { text: "uncommitted" }) }
+        if obstacle == 2 {
+            let id = a.book.fresh_id()
+            a.book.templates.todos.push(zonu.TodoTemplate { todo: zonu.Todo { id, list: i.b, title: "again" } })
+        }
+        let was = a.book.clone()
+        choose(mut a, i.b, a.lang.menu_delete())
+        if obstacle != 0 {
+            assert a.book == was && a.has_draft() == (obstacle == 1)
+            continue
+        }
+        assert a.book.trash.lists.len() == 2 && a.book.list_ix(i.c).is_some() && a.at_inbox()
+        assert zonu.land_tests.all_lists(a.book) == zonu.land_tests.all_lists(was)
+        assert zonu.land_tests.all_ids(a.book) == zonu.land_tests.all_ids(was)
+    }
+}
