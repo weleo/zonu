@@ -53,7 +53,7 @@ only in the web client of 2015, whose sizes match the Mac wherever both are know
 | Folder made by dropping one list on another; lists and folders dragged into order | yes | yes |
 | Each smart list Auto, Visible or Hidden | yes | Someday and Trash have no switch. Starred stays hidden while empty. |
 | Settings with the pages General, Shortcuts, Smart Lists, Notifications, Dock Icon and About (Wunderlist had Account in place of About and no Dock Icon page) | yes | yes |
-| Edit List as a sheet | yes | yes |
+| Edit List as a sheet | yes | no: names are edited where they stand, the rest is in the header and the menus |
 | Files on a to-do, dropped anywhere on the detail | yes | yes, on the open to-do |
 | Yellow note; selecting text in it; a small arrow opens it large | yes | yes |
 | Quick Add from any app with ⌃⌥W: plus and magnifier switch between adding and searching, understood dates turn blue while typing, a list picker | yes | yes, ⌃Space by default and ⌃⌥W in Classic. Zonu adds a note, a checklist, When with a reminder, a calendar, tags and a link to what is in front |
@@ -104,8 +104,8 @@ to-dos are in a hidden list of that area (`core/loose.blood`). Every page begins
 filter by stand under it. A project also has its area, ring, start, deadline, tags and note there. Its ring shows what part of it is
 done, without what was canceled. In the sidebar the ring stands in place of Wunderlist's count, a deadline is red from its day on, and
 finished projects are gone. What is asked before a project is finished, an area is deleted or dates are lost in the Inbox hangs on
-`App.question` alone, and `view/move.blood` draws it whoever asks. Of [this part](parity/specs/09-areas-projects.md), Get Info is
-still missing, and so is undo for finishing, moving and deleting projects and areas.
+`App.question` alone, and `view/move.blood` draws it whoever asks. Of [this part](parity/specs/09-areas-projects.md), undo for
+finishing, moving and deleting projects and areas is still missing; [the comparison](parity/things3.md) has the smaller gaps.
 
 To-dos, projects and what is in the Trash can be dropped on every place in the sidebar that has a meaning for them. Text,
 links, messages and files from other apps become new to-dos where they are let go, or in the Inbox when dropped on the Dock
