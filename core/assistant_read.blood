@@ -217,6 +217,8 @@ fn Page.write(p: Page, today: i64, key: str, total: u64, from: u64) -> str {
 }
 
 const LISTS: [str; 11] = ["inbox", "today", "upcoming", "anytime", "someday", "logbook", "trash", "starred", "tomorrow", "deadlines", "repeating"]
+/// Pages that show projects and nothing else.
+const PROJECT_LISTS: [str; 3] = ["all-projects", "later-projects", "logged-projects"]
 /// What is selected in the window. It is no page, so nothing can show it.
 const SELECTED: str = "selected"
 
@@ -321,7 +323,7 @@ fn search_items(a: zonu.App, n: std.json.DocNode) -> str fails { Fault } {
 }
 
 fn list_projects(a: zonu.App, n: std.json.DocNode) -> str fails { Fault } {
-    expect(n, ["area_id", "include_finished", "limit", "offset"])?
+    expect(n, ["list", "area_id", "include_finished", "limit", "offset"])?
     let limit = count(n, "limit", 200, 1, 10_000)?
     let from = count(n, "offset", 0, 0, 1_000_000_000)?
     let finished = flag(n, "include_finished")? ?? false
@@ -330,14 +332,37 @@ fn list_projects(a: zonu.App, n: std.json.DocNode) -> str fails { Fault } {
     let names = Names.of(b)
     let open = Map.new<u64, u64>()
     for t in b.todos { if !t.is_done() { open.insert(t.list, (open.lookup(t.list) ?? 0) + 1) } }
+    let list = text(n, "list")?
+    if list is .Some(key) {
+        // Each of them says itself what it shows.
+        if !PROJECT_LISTS.any({ k => k == key }) { fail bad("list") }
+        if has(n, "include_finished") { fail bad("include_finished") }
+    }
+    let shelf = b.shelf()
+    let rows: Vec<(i64, u64)> = []
+    for i in 0..b.lists.len() {
+        let l = b.lists[i]
+        if l.id == zonu.INBOX || l.loose.is_some() || area != 0 && l.folder != area { continue }
+        let place = match list ?? "" {
+            "" => if finished || l.done_at.is_none() { 0i64 } else { continue }
+            "all-projects" => if shelf.has_list(l) { continue } else { 0 }
+            "logged-projects" => if shelf.has_list(l) { -(l.done_at ?? 0) } else { continue }
+            _ => {
+                if l.done_at.is_some() || zonu.Place.Anytime.includes_project(l, a.today) { continue }
+                if l.when is .Some(.Day { day, .. }) { day } else { std.i64.MAX }
+            }
+        }
+        rows.push((place, i))
+    }
+    // By start, or the last finished first. What is as early stays in its order.
+    rows.sort_by({ (x: (i64, u64), y: (i64, u64)) -> Ordering => if x.0 == y.0 { x.1.cmp(y.1) } else { x.0.cmp(y.0) } })
     let page = Page {}
-    let total = 0u64
-    for l in b.lists {
-        if l.id == zonu.INBOX || l.loose.is_some() || area != 0 && l.folder != area || !finished && l.done_at.is_some() { continue }
-        total += 1
-        if total <= from || page.count >= limit || page.full { continue }
+    for k in from..std.num.max(from, rows.len()) {
+        if page.count >= limit || page.full { break }
+        let l = b.lists[rows[k].1]
         page.project(b, names, l, open.lookup(l.id) ?? 0)
     }
+    let total = rows.len()
     page.write(a.today, "projects", total, from)
 }
 

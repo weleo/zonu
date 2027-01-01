@@ -34,6 +34,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Control-click Zonu in the Dock for Quick Add, a new to-do, and Today, Inbox and Upcoming.
 - Choose what the number on the Dock icon counts in Settings → Notifications: Today, overdue, Today and Inbox, or nothing.
 - Let assistants on your Mac read and change to-dos: Settings → Automation, off by default. It also brings a tool for the terminal.
+- Assistants can set reminders, rename tags and list your later and logged projects. Settings → Automation has an
+  extension for Claude Desktop and opens the guide.
 - AppleScript can create, schedule, complete and restore to-dos and projects, organise folders and tags, and show items.
 - Quick Add takes everything at once: press the down arrow for a note, ⇧⌘C for a checklist and ⌘S to say when. ⌘Return
   saves. It suggests your tags, can be dragged by its upper edge, and starts in the Inbox or in Today, as you set it in

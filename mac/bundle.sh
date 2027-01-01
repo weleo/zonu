@@ -153,6 +153,14 @@ if [ -n "$updates" ]; then
   set_key ZonuBuildTime "$built"
 fi
 codesign "${seal[@]}" --identifier "$id.cli" "$app/Contents/MacOS/$exe-cli"
+# An extension for Claude Desktop: a zip with the same signed tool, so it finds the to-dos wherever the app lies.
+bundle="$work/extension"
+mkdir -p "$bundle/server"
+cp "$app/Contents/MacOS/$exe-cli" "$bundle/server/"
+chmod 755 "$bundle/server/$exe-cli"
+cp "$work/art/Zonu.iconset/icon_512x512.png" "$bundle/icon.png"
+sed -e "s/ZONU_NAME/$name/g" -e "s/ZONU_EXE/$exe/g" -e "s/ZONU_VERSION/$version/g" "$work/source/mac/extension.json" > "$bundle/manifest.json"
+(cd "$bundle" && zip -q -X -r "$app/Contents/Resources/${name// /-}.mcpb" manifest.json icon.png server)
 codesign "${seal[@]}" "$app"
 codesign --verify --strict "$app"
 if [ -n "$updates" ]; then

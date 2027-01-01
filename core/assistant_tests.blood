@@ -419,3 +419,68 @@ test "an assistant batch checks intermediate projects even after a rename" {
     assert ask(mut a, "batch_json", "{\"items\":[$rename,${std.text.join(edits, ",")}]}") == "refused items"
     assert a.book.lists[1].name == "Old" && a.book.todos[0].list == 1
 }
+
+test "assistant reminders ring on the day of the start, and only one that is asked for goes away" {
+    let a = start()
+    assert ask(mut a, "create_todo", r#"{"title":"Call","when":"tomorrow","reminder":"09:30"}"#).contains("T09:30")
+    let at = (DAY + 1) * 1440
+    let id = a.book.todos[0].id
+    assert a.book.todos[0].remind == .Some(at + 570) && !a.book.todos[0].reminded
+    // Anything that isn't a time, or is over, changes nothing. It is 10:00.
+    for bad in ["9:30", "24:00", "09:60", "09.30", "+9:30", "0930", "-1:00", "09:3é", "tomorrow"] {
+        assert ask(mut a, "update_todo", "{\"id\":$id,\"reminder\":${std.json.encode(bad)}}") == "invalid reminder"
+    }
+    assert ask(mut a, "update_todo", "{\"id\":$id,\"when\":\"today\",\"reminder\":\"10:00\"}") == "invalid reminder"
+    for when in ["", "someday", "anytime"] { assert ask(mut a, "update_todo", "{\"id\":$id,\"when\":\"$when\",\"reminder\":\"11:00\"}") == "invalid reminder" }
+    assert ask(mut a, "create_todo", r#"{"title":"No day","reminder":"11:00"}"#) == "invalid reminder"
+    assert ask(mut a, "update_todo", "{\"id\":$id,\"when\":\"someday\"}") == "reminder when" && a.book.todos[0].remind == .Some(at + 570)
+    ask(mut a, "update_todo", "{\"id\":$id,\"when\":\"today\",\"reminder\":\"23:59\"}")
+    assert a.book.todos[0].remind == .Some(DAY * 1440 + 1439) && !a.book.todos[0].reminded
+    ask(mut a, "update_todo", "{\"id\":$id,\"reminder\":\"\"}")
+    assert a.book.todos[0].remind.is_none() && a.book.todos[0].when == .Some(.Day { day: DAY })
+    ask(mut a, "create_project", r#"{"title":"Party","when":"tomorrow","reminder":"08:00"}"#)
+    let l = a.book.lists[a.book.lists.len() - 1]
+    assert l.name == "Party" && l.remind == .Some(at + 480)
+    ask(mut a, "update_project", "{\"id\":${l.id},\"reminder\":\"\"}")
+    assert a.book.lists[a.book.lists.len() - 1].remind.is_none()
+    let daily = a.book.add(zonu.Todo { id: 0, list: 1, title: "Daily", due: .Some(DAY), when: .Some(.Day { day: DAY }), repeat: .Some(zonu.Repeat { every: .Day }) })
+    assert ask(mut a, "update_todo", "{\"id\":$daily,\"reminder\":\"11:00\"}") == "repeats"
+}
+
+test "an assistant renames a tag wherever it is, and never makes one out of two" {
+    let a = start()
+    ask(mut a, "create_todo", r#"{"title":"Milk","tags":["Errands","Home"]}"#)
+    let (todo, tag) = (a.book.todos[0].id, a.book.tags[0].id)
+    ask(mut a, "delete_item", "{\"id\":$todo}")
+    for bad in ["", " x", "a,b", "a#b"] { assert ask(mut a, "rename_tag", "{\"id\":$tag,\"title\":\"$bad\"}") == "invalid title" }
+    assert ask(mut a, "rename_tag", "{\"id\":$tag,\"title\":\"HOME\"}") == "refused title" && ask(mut a, "rename_tag", "{\"id\":$todo,\"title\":\"x\"}") == "not_found id"
+    assert ask(mut a, "rename_tag", "{\"id\":$tag,\"title\":\"Shopping\"}") == "{\"ids\":[\"$tag\"]}"
+    assert a.book.tags[0].name == "Shopping" && a.book.tags.len() == 2 && a.book.trash.todos[0].todo.tags.contains(tag)
+}
+
+/// The titles of projects in an answer, in their order.
+fn names(text: str) -> str {
+    let doc = std.json.Doc.parse(text) catch { _ => return "?" }
+    let .Some(all) = doc.root().get("projects") else { return "?" }
+    let out: Vec<str> = []
+    let it = all.elems()
+    while it.next(all) is .Some(x) { if x.get("title") is .Some(t) { out.push(t.as_str() ?? "") } }
+    std.text.join(out, ",")
+}
+
+test "the lists of projects: later by their start, logged by when they were finished" {
+    let a = start()
+    for (name, when) in [("Now", zonu.When.Anytime), ("Someday", .Someday), ("In May", .Day { day: DAY + 90 }), ("Soon", .Day { day: DAY + 2 }), ("Old", .Anytime), ("Older", .Anytime)] {
+        let id = a.book.add_list(name)
+        let i = a.book.list_ix(id) ?? 0
+        a.book.lists[i].when = .Some(when)
+        if name.starts_with("Old") { a.book.lists[i].done_at = .Some((DAY - if name == "Old" { 2 } else { 9 }) * 1440) }
+    }
+    a.book.prefs.log = .Daily
+    assert names(ask(mut a, "list_projects", "{}")) == "Now,Someday,In May,Soon"
+    assert names(ask(mut a, "list_projects", r#"{"list":"later-projects"}"#)) == "Soon,In May,Someday"
+    assert names(ask(mut a, "list_projects", r#"{"list":"logged-projects"}"#)) == "Old,Older"
+    assert names(ask(mut a, "list_projects", r#"{"list":"all-projects","limit":1,"offset":1}"#)) == "Someday"
+    assert ask(mut a, "list_projects", r#"{"list":"today"}"#) == "invalid list" && ask(mut a, "list_projects", r#"{"list":"all-projects","include_finished":true}"#) == "invalid include_finished"
+    assert ask(mut a, "list_items", r#"{"list":"all-projects"}"#) == "invalid list"
+}

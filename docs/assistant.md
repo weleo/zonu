@@ -35,9 +35,12 @@ command = "/Applications/Zonu.app/Contents/MacOS/zonu-cli"
 args = ["mcp"]
 ```
 
-**Claude Desktop** opens its file with Settings → Developer → Edit Config
-(`~/Library/Application Support/Claude/claude_desktop_config.json`). Quit it and open it again afterwards.
-**Cursor** reads the same from `~/.cursor/mcp.json`:
+**Claude Desktop** takes an extension. Choose **Show Extension for Claude Desktop** in Zonu's Settings → Automation and double-click the
+file, or add it in Claude under Settings → Extensions → Advanced settings → Install Extension. It lies in the app, as
+`Contents/Resources/Zonu.mcpb`, and holds a copy of the same tool. It gives no access by itself: the switch in Zonu still
+decides. Claude keeps its own copy, so install it again after an update of Zonu that brings new tools.
+
+**Cursor** reads this from `~/.cursor/mcp.json`. Claude Desktop takes the same without the extension (Settings → Developer → Edit Config):
 
 ```json
 {
@@ -51,13 +54,14 @@ If the file already has servers, add only the line with `zonu`.
 
 ## What it can do
 
-It can list, search, add, change, move, complete, cancel, delete and restore to-dos and projects, read areas and tags, see what is selected in the window, move
+It can list, search, add, change, move, complete, cancel, delete and restore to-dos and projects, read areas and tags, rename a tag, set and clear reminders, see what is selected in the window, move
 completed to-dos to the Logbook, show something in Zonu's window, fill in Quick Add, and change how Zonu looks: theme, text size, first day of the week, grouping of Today,
 the next steps in Today, when to log, and the Dock number.
 
 - Deleting moves to the Trash. An assistant can't empty the Trash.
 - ⌘Z takes back what it did, one request at a time. Changed settings stay, as they do elsewhere.
-- Dates, place and state of what repeats can only be changed in Zonu. So can anything that would lose a reminder.
+- Dates, place and state of what repeats can only be changed in Zonu. So can anything that would lose a reminder nobody
+  spoke of. A reminder belongs to the day something starts, and has to be still to come.
 - A project with open to-dos, or something in it that repeats, can't be completed or canceled. Nothing can be moved into a finished one.
 - A to-do that has a start can't be moved to the Inbox, where the start would be lost. The assistant has to clear it first.
 - It can't switch on access, run anything, open an address, or read a file. Titles and notes are only ever text.

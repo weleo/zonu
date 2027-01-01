@@ -57,15 +57,31 @@ priv fn loses(before: zonu.Dates, after: zonu.Dates) -> bool {
     before.remind.is_some() && !before.reminded && (after.remind.is_none() || after.reminded)
 }
 
+priv fn started(before: zonu.Dates, when: Option<Option<zonu.When>>, ring: Option<Option<i64>>, minute: i64) -> zonu.Dates fails { Fault } {
+    let to = when ?? before.when
+    match ring {
+        .None => before.after(.Start { to }, minute)
+        .Some(.None) => {
+            let after = before.after(.Start { to }, minute)
+            after.silence()
+            after
+        }
+        .Some(.Some(time)) => {
+            let .Some(.Day { day, .. }) = to else { fail bad("reminder") }
+            if day * 1440 + time <= minute { fail bad("reminder") }
+            before.after(.Start { to, time: .Set { time } }, minute)
+        }
+    }
+}
+
 /// A start as the pickers set it, with the reminder that belongs to that day. They ask before one is lost. Nobody can be
-/// asked here.
-priv fn put_start(mut b: zonu.Book, kind: str, id: u64, when: Option<zonu.When>, a: zonu.App, lang: zonu.Lang) fails { Fault } {
-    let change = zonu.DateChange.Start { to: when }
+/// asked here. What the assistant says about the reminder itself is meant, but one that could never ring is refused.
+priv fn put_start(mut b: zonu.Book, kind: str, id: u64, when: Option<Option<zonu.When>>, ring: Option<Option<i64>>, a: zonu.App, lang: zonu.Lang) fails { Fault } {
     if kind == "project" {
         let .Some(i) = b.list_ix(id) else { fail Fault { code: .Refused } }
         let before = b.lists[i].dates()
-        let after = before.after(change, a.minute)
-        if loses(before, after) { fail Fault { code: .Reminder, at: "when" } }
+        let after = started(before, when, ring, a.minute)?
+        if ring.is_none() && loses(before, after) { fail Fault { code: .Reminder, at: "when" } }
         b.lists[i].when = if before.when.is_none() && after.when is .Some(.Anytime) { .None } else { after.when }
         b.lists[i].remind = after.remind
         b.lists[i].reminded = if after.reminded { .Some(.Yes) } else { .None }
@@ -73,9 +89,9 @@ priv fn put_start(mut b: zonu.Book, kind: str, id: u64, when: Option<zonu.When>,
     }
     let .Some(i) = b.todo_ix(id) else { fail Fault { code: .Refused } }
     let before = b.todos[i].dates()
-    let after = before.after(change, a.minute)
+    let after = started(before, when, ring, a.minute)?
     let snoozed = after.remind != before.remind && a.put_off.any({ p => p.id == id })
-    if snoozed || loses(before, after) { fail Fault { code: .Reminder, at: "when" } }
+    if ring.is_none() && (snoozed || loses(before, after)) { fail Fault { code: .Reminder, at: "when" } }
     if before.when.is_none() && after.when is .Some(.Anytime) && b.todos[i].list != zonu.INBOX { after.when = .None }
     if after.when != before.when && zonu.command.set_start(mut b, i, after.when, lang).is_none() { fail Fault { code: .Refused } }
     b.todos[i].fresh = .None
@@ -89,12 +105,13 @@ struct More {
     status: Option<str> = .None
     deadline: Option<Option<i64>> = .None
     when: Option<Option<zonu.When>> = .None
+    reminder: Option<Option<i64>> = .None
     tags: Option<str> = .None
 }
 
 priv fn change(a: zonu.App, kind: str, id: u64, move input: zonu.command.Input, more: More, lang: zonu.Lang) -> zonu.command.Applied fails { Fault } {
     let b = a.book
-    let moved = more.to.is_some() || more.status.is_some() || more.deadline.is_some() || more.when.is_some()
+    let moved = more.to.is_some() || more.status.is_some() || more.deadline.is_some() || more.when.is_some() || more.reminder.is_some()
     if id != 0 && moved && repeats(b, kind, id) { fail Fault { code: .Repeats } }
     if kind == "project" && more.status is .Some(s) && s != "open" { can_finish(b, id)? }
     let q = zonu.command.Request { verb: if id == 0 { "make" } else { "set" } }
@@ -121,7 +138,7 @@ priv fn change(a: zonu.App, kind: str, id: u64, move input: zonu.command.Input, 
     let .Some(next) = std.mem.take(mut applied.book) else { fail Fault { code: .Refused } }
     let key = applied.result.ids[0]
     if zonu.command.details(mut next, key, kind, q, to, a.now(), lang).is_none() { fail Fault { code: .Refused } }
-    if more.when is .Some(w) { put_start(mut next, kind, key, w, a, lang)? }
+    if more.when.is_some() || more.reminder.is_some() { put_start(mut next, kind, key, more.when, more.reminder, a, lang)? }
     if more.tags is .Some(names) && !zonu.command.assign_tags(mut next, kind, key, names) { fail bad("tags") }
     applied.result.count += next.tags.len() - b.tags.len()
     if kind == "todo" { applied.result.count += next.lists.len() - b.lists.len() }
@@ -171,12 +188,12 @@ priv fn steps(n: std.json.DocNode, key: str) -> Option<Vec<zonu.Step>> fails { F
 }
 
 priv fn more(a: zonu.App, n: std.json.DocNode, project: bool) -> More fails { Fault } {
-    More { to: target(a, n, project)?, deadline: deadline(n, a.today)?, when: when(n, a.today)?, tags: tags(n)?, status: status(n)? }
+    More { to: target(a, n, project)?, deadline: deadline(n, a.today)?, when: when(n, a.today)?, reminder: reminder(n)?, tags: tags(n)?, status: status(n)? }
 }
 
 priv fn write_todo(a: zonu.App, n: std.json.DocNode, adding: bool, lang: zonu.Lang) -> Change fails { Fault } {
-    if adding { expect(n, ["title", "notes", "when", "deadline", "project_id", "area_id", "tags", "checklist", "starred"])? }
-    else { expect(n, ["id", "title", "notes", "append_notes", "when", "deadline", "project_id", "area_id", "tags", "checklist", "append_checklist", "starred", "status"])? }
+    if adding { expect(n, ["title", "notes", "when", "reminder", "deadline", "project_id", "area_id", "tags", "checklist", "starred"])? }
+    else { expect(n, ["id", "title", "notes", "append_notes", "when", "reminder", "deadline", "project_id", "area_id", "tags", "checklist", "append_checklist", "starred", "status"])? }
     let id = if adding { 0u64 } else { needed(n, "id")? }
     if !adding && a.book.todo_ix(id).is_none() { fail Fault { code: .NotFound, at: "id" } }
     let input = zonu.command.Input { name: if adding { "add" } else { "update" } }
@@ -196,8 +213,8 @@ priv fn write_todo(a: zonu.App, n: std.json.DocNode, adding: bool, lang: zonu.La
 }
 
 priv fn write_project(a: zonu.App, n: std.json.DocNode, adding: bool, lang: zonu.Lang) -> Change fails { Fault } {
-    if adding { expect(n, ["title", "notes", "when", "deadline", "area_id", "tags", "todos"])? }
-    else { expect(n, ["id", "title", "notes", "when", "deadline", "area_id", "tags", "status"])? }
+    if adding { expect(n, ["title", "notes", "when", "reminder", "deadline", "area_id", "tags", "todos"])? }
+    else { expect(n, ["id", "title", "notes", "when", "reminder", "deadline", "area_id", "tags", "status"])? }
     let id = if adding { 0u64 } else { needed(n, "id")? }
     if !adding && (id == zonu.INBOX || !a.book.named_list(id)) { fail Fault { code: .NotFound, at: "id" } }
     let input = zonu.command.Input { name: if adding { "add-project" } else { "update-project" } }
@@ -245,6 +262,20 @@ priv fn restore_item(a: zonu.App, n: std.json.DocNode, lang: zonu.Lang) -> Chang
         else { fail Fault { code: .NotFound, at: "id" } }
     let .Some(applied) = zonu.command.restore_trash(a.book, kind, id, a.minute, lang) else { fail Fault { code: .Refused } }
     one(move applied, id)?
+}
+
+/// A saved tag, by the id that list_tags gives. Whatever has it keeps it, also in the Trash. Another tag's name is refused:
+/// that would make one out of two, which nothing could take apart again.
+priv fn rename_tag(a: zonu.App, n: std.json.DocNode) -> Change fails { Fault } {
+    expect(n, ["id", "title"])?
+    let id = needed(n, "id")?
+    let .Some(tag) = a.book.tags.find({ t => t.id == id }) else { fail Fault { code: .NotFound, at: "id" } }
+    let name = title(n, true)? ?? ""
+    if !zonu.command.tag_name(name) { fail bad("title") }
+    if a.book.tags.any({ t => t.id != id && std.text.eq_fold(t.name, name) }) { fail Fault { code: .Refused, at: "title" } }
+    if tag.name == name { return Change { answer: std.json.encode(Many { ids: ["$id"] }) } }
+    let .Some(applied) = zonu.command.rename_saved(a.book, id, name) else { fail Fault { code: .Refused, at: "title" } }
+    Change { answer: std.json.encode(Many { ids: ["$id"] }), applied: move applied }
 }
 
 /// All of them or none, on one candidate.
@@ -388,7 +419,7 @@ priv fn show_view(a: zonu.App, n: std.json.DocNode) -> Change fails { Fault } {
         return go(.Search { query: q })
     }
     let key = if text(n, "list")? is .Some(k) {
-        if !LISTS.any({ x => x == k }) { fail bad("list") }
+        if !LISTS.any({ x => x == k }) && !PROJECT_LISTS.any({ x => x == k }) { fail bad("list") }
         k
     } else { "${needed(n, "id")?}" }
     if zonu.command.show(a.book, key, false) is .Some(to) { return go(to) }
@@ -424,6 +455,7 @@ pub fn run(mut a: zonu.App, tool: str, arguments: str, local: std.time.Timestamp
         "cancel_item" => finish(a, n, "canceled", l)?
         "delete_item" => delete_item(mut a, n)?
         "restore_item" => restore_item(a, n, l)?
+        "rename_tag" => rename_tag(a, n)?
         "move_items" => move_items(a, n, l)?
         "log_completed" => {
             expect(n, [])?

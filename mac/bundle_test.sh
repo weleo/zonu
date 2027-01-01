@@ -25,7 +25,7 @@ elif [ "$1" = build ]; then
   grep '^pub const' core/build.blood > "$2"; LC_ALL=C ls -A > "$BOX/$RUN.source"
 else
   [ "$1 $2 $3 $4" = "run --release zonu.iconset.main --" ] || exit 1
-  mkdir -p "$5/Zonu.iconset"; echo "$6" > "$5/Zonu.iconset/icon"; echo bell > "$5/Reminder.wav"
+  mkdir -p "$5/Zonu.iconset"; echo "$6" > "$5/Zonu.iconset/icon"; echo "$6" > "$5/Zonu.iconset/icon_512x512.png"; echo bell > "$5/Reminder.wav"
 fi
 END
 cat > "$box/bin/iconutil" <<'END'
@@ -91,6 +91,17 @@ for tool in "$app/Contents/MacOS/zonu-nightly-cli:Nightly" out/two/Zonu.app/Cont
   [ "$(head -1 "${tool%:*}")" = cli ] && [ ! -L "${tool%:*}" ] && grep -q "= .${tool##*:}\$" "${tool%:*}" || fail "no tool in ${tool%:*}"
 done
 [ "$(LC_ALL=C ls -A "$app/Contents/MacOS" out/two/Zonu.app/Contents/MacOS | grep -c zonu)" = 4 ] || fail "something else beside the programs"
+# The extension holds the same tool, which can be started, and a manifest without anything left to fill in.
+for pair in "$app|Zonu-Nightly|zonu-nightly|0.2.0-nightly.20261230+abc1234" "out/two/Zonu.app|Zonu|zonu|$(key out/two/Zonu.app ZonuVersion)"; do
+  IFS='|' read -r from file exe version <<< "$pair"
+  rm -rf "$box/open"; mkdir "$box/open"
+  unzip -q "$from/Contents/Resources/$file.mcpb" -d "$box/open"
+  [ "$(cd "$box/open" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" = "./icon.png ./manifest.json ./server/$exe-cli " ] || fail "something else in $file.mcpb"
+  [ -x "$box/open/server/$exe-cli" ] && cmp -s "$box/open/server/$exe-cli" "$from/Contents/MacOS/$exe-cli" || fail "another tool in $file.mcpb"
+  manifest() { plutil -extract "$1" raw "$box/open/manifest.json"; }
+  [ "$(manifest name) $(manifest version) $(manifest server.entry_point) $(manifest server.mcp_config.command)" = "$exe $version server/$exe-cli \${__dirname}/server/$exe-cli" ] || fail "wrong manifest in $file.mcpb"
+  ! grep -q ZONU_ "$box/open/manifest.json" || fail "a gap in the manifest of $file.mcpb"
+done
 scheme=CFBundleURLTypes.0.CFBundleURLSchemes.0
 [ "$(key "$app" "$scheme") $(key out/two/Zonu.app "$scheme")" = "zonu-nightly zonu" ] || fail "wrong URL scheme"
 [ "$(cat "$app/Contents/Resources/Zonu.icns") $(cat out/two/Zonu.app/Contents/Resources/Zonu.icns)" = "nightly stable" ] || fail "wrong icon"
