@@ -20,6 +20,11 @@ The shortcut set and individual changes live beside the book in `shortcuts.json`
 keys on another Mac. Restoring a backup leaves the keys alone. A missing or unreadable file gives you the default set.
 If a single saved key is no longer free, only that command goes back to its preset.
 
+`window.json` holds what belongs to this Mac's screen: where the window stood and how large it was, the page it showed, the
+width of the sidebar, whether the toolbar is hidden and whether the window keeps its width when the sidebar changes. It is in no
+backup or export and can be deleted. A damaged file, or one with a page that is gone, only means the usual window and Today.
+Whether the sidebar shows is in `zonu.json` (`side_hidden`).
+
 ## Version 1
 
 Written without line breaks; shown here with some, and with one to-do:
