@@ -23,7 +23,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ### Fixed
 
-- A new to-do you are still writing no longer closes and loses its words when a link from another app adds checklist items at that moment.
+- A new to-do that is still empty, or whose first word is still being composed with an input method, no longer closes when a
+  link, a script or the assistant changes something at that moment.
 
 ## [0.4.0] - 2027-01-01
 
