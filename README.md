@@ -13,7 +13,7 @@ You’re halfway through a sentence when you remember the bread. Press ⌃Space,
 When the bread is bought, tick it off and a bell rings.
 
 Collect to-dos in the Inbox, plan them in Today, Upcoming, Anytime or Someday, and find finished ones in the Logbook.
-The sidebar also shows Trash and your lists and folders. Star a to-do and Starred appears there too.
+The sidebar also shows Trash and your projects and areas. Star a to-do and Starred appears there too.
 To-dos can have a deadline, repeats, a reminder, subtasks, a note, files and comments.
 Choose from seven wallpapers drawn by code. Light or dark with the Mac.
 
@@ -71,8 +71,9 @@ and Apple's Command Line Tools.
   Zonu checks zo.nu about once a day and installs verified updates when you quit. Turn that off to check only when you ask.
   The server sees the IP address, time, channel and requested file. Zonu sends no to-dos, account or device identifier.
   [How updates work](docs/updates.md) explains the checks and limits.
-- Notes and comments link to the web, email, phone numbers, and items in Zonu, Things and Obsidian.
-  Clicking a file link only reveals the file in the Finder.
+- Titles, notes, subtasks and comments link to the web, email, phone numbers and items in Zonu, Things and Obsidian.
+  Hold ⌘ when clicking to open an external link in the background. In a field, ⌥⌘Return opens the link at the caret
+  or all complete links in the selection. A file link only reveals the file in the Finder.
 - **They are yours to take along.** Copy and paste lists as text, print them or save them as a PDF, mail them, or copy the file, which is plain JSON:
   [docs/data-format.md](docs/data-format.md).
 - Set `ZONU_HOME` to use another folder, which is the safe way to try things out. For Zonu Nightly that is `ZONU_NIGHTLY_HOME`;
@@ -85,7 +86,7 @@ More about each part: [architecture](docs/architecture.md), [building](docs/buil
 
 | Folder  | What's in it                                                                  |
 | ------- | ----------------------------------------------------------------------------- |
-| `core/` | To-dos, dates, the quick-add parser, app state and every action, and all texts in English and German (`words.blood`). No window |
+| `core/` | To-dos, dates, the quick-add parser, app state and every action, and all texts in nine languages (`words.blood`). No window |
 | `view/` | What is drawn. Colours, sizes and motion are in `look.blood`                  |
 | `art/`  | The icon, the wallpapers and the sounds, all made in code                     |
 | `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the title bar and accent colour, menus, Quick Add's corners and how it is dragged, the link to what the app in front shows, the print dialog, what is dropped on the window and the Dock icon, photos made small, sounds played at once, reminders, Calendar and Reminders, the Services and share menus, AppleScript |

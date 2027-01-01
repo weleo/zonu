@@ -1,0 +1,416 @@
+/// Reads dates in Japanese and Chinese: "3月5日", "来週月曜の午後3時半", "下周一上午九点". They have no spaces, so every
+/// place in the text may be where a date begins or ends. Like `core/quick_more.blood` it says them in English.
+namespace zonu.quick
+
+/// Text in the signs of `SAME_SIGNS`, folded, with the place in the original for each of its bytes.
+struct Signs { low: str, at: Vec<u64>, starts: Vec<u64> }
+
+fn signs_of(text: str, from: u64, to: u64) -> Signs {
+    let out = Signs { low: "", at: [], starts: [] }
+    let i = from
+    while i < to {
+        let c = std.text.decode_char(text, i)
+        let raw = text[i..i + c.len]
+        let one = if c.len == 1 { if c.c <= ' ' { " " } else { std.text.lower(raw) } } else if c.c >= 0x3040 && c.c < 0xff00 { raw.clone() } else { zonu.search.fold(raw) }
+        if c.c >= 0x3400 {
+            for s in SAME_SIGNS { if raw == s.0 { one = s.1.clone(); break } }
+        }
+        if !one.is_empty() {
+            out.starts.push(out.low.len())
+            for _ in 0..one.len() { out.at.push(i) }
+            out.low.push(one)
+        }
+        i += c.len
+    }
+    out.at.push(to)
+    out
+}
+
+const NUMERALS: [str; 10] = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"]
+
+/// The number at `i`, where it ends, and whether it is in digits. "三十一" is as far as the others go.
+fn numeral(s: str, i: u64) -> Option<(i64, u64, bool)> {
+    let k = i
+    while k < s.len() && digit(s.byte(k)) { k += 1 }
+    if k > i { return if k - i > 4 { .None } else { .Some(((try std.num.parse_i64(s[i..k])).ok()?, k, true)) } }
+    let rest = s[i..s.len()]
+    if rest.starts_with("两") { return .Some((2, i + 3, false)) }
+    let tens: i64 = 0
+    let ones: Option<i64> = .None
+    let ten = false
+    while k < s.len() {
+        let here = s[k..s.len()]
+        if here.starts_with("十") && !ten {
+            ten = true
+            tens = ones ?? 1
+            ones = .None
+            k += 3
+            continue
+        }
+        let d = NUMERALS.find_index({ x => here.starts_with(x) })
+        if d is .None || ones is .Some(_) { break }
+        ones = .Some(d?.to_i64())
+        k += 3
+    }
+    if k == i { .None } else { .Some((tens * 10 + (ones ?? 0), k, false)) }
+}
+
+const SIGN_UNITS: [(str, str); 27] = [
+    ("个小时", "hours"), ("小时", "hours"), ("时间", "hours"), ("个钟头", "hours"), ("分钟", "minutes"), ("分间", "minutes"), ("分", "minutes")
+    ("个星期", "weeks"), ("星期", "weeks"), ("个礼拜", "weeks"), ("礼拜", "weeks"), ("周间", "weeks"), ("周", "weeks"), ("天", "days"), ("日间", "days"), ("日", "days")
+    ("个月间", "months"), ("个月", "months"), ("か月", "months"), ("カ月", "months"), ("ヶ月", "months"), ("ケ月", "months"), ("ヵ月", "months"), ("か月间", "months"), ("ヶ月间", "months"), ("年间", "years"), ("年", "years")
+]
+const SIGNS_AFTER: [str; 7] = ["之后", "以后", "后", "之内", "以内", "内", "的时候"]
+
+const JAPANESE_DAYS: [str; 7] = ["月", "火", "水", "木", "金", "土", "日"]
+
+/// Which weekday is named at `i`, and where that ends.
+fn sign_day(s: str, i: u64) -> Option<(str, u64)> {
+    let rest = s[i..s.len()]
+    for d in 0..7u64 {
+        if !rest.starts_with(JAPANESE_DAYS[d]) || !rest[3..rest.len()].starts_with("曜") { continue }
+        let end = i + 6
+        return .Some((DAYS[d].clone(), if s[end..s.len()].starts_with("日") { end + 3 } else { end }))
+    }
+    let chinese: [str; 8] = ["一", "二", "三", "四", "五", "六", "日", "天"]
+    for lead in ["周", "星期", "礼拜"] {
+        if !rest.starts_with(lead) { continue }
+        let after = rest[lead.len()..rest.len()]
+        for d in 0..8u64 {
+            if after.starts_with(chinese[d]) { return .Some((DAYS[std.num.min(d, 6)].clone(), i + lead.len() + 3)) }
+        }
+    }
+    .None
+}
+
+/// Before a weekday: "next", "this" or "every".
+const SIGN_WEEKS: [(str, str); 16] = [
+    ("下个", "next"), ("下", "next"), ("来周の", "next"), ("来周", "next"), ("次の", "next"), ("这个", "this"), ("这", "this"), ("本周の", "this"), ("本", "this"), ("今周の", "this"), ("今周", "this")
+    ("每个", "every"), ("每周の", "every"), ("每周", "every"), ("每", "every"), ("", "")
+]
+
+struct Reader {
+    s: str
+    now: zonu.dates.Now
+    /// Inside the When and Deadline pickers, where everything is a date.
+    free: bool
+    i: u64 = 0
+    day: str = ""
+    weekday: str = ""
+    repeat: str = ""
+    time: str = ""
+    part: str = ""
+    hour: i64 = 12
+    /// Only the day of the month was said.
+    nth: bool = false
+    /// The hour can't be anything else.
+    sure: bool = false
+}
+
+fn Reader.rest(r: Reader) -> str { r.s[r.i..r.s.len()].clone() }
+fn Reader.blank(r: Reader, i: u64) -> u64 { if i < r.s.len() && r.s.byte(i) == ' ' { i + 1 } else { i } }
+fn Reader.any(r: Reader) -> bool { !(r.day.is_empty() && r.weekday.is_empty() && r.repeat.is_empty() && r.time.is_empty() && r.part.is_empty()) }
+
+/// The unit at `i`, and where it ends.
+fn Reader.unit(r: Reader, i: u64) -> Option<(str, u64)> {
+    let rest = r.s[i..r.s.len()]
+    let best: Option<(str, u64)> = .None
+    let most: u64 = 0
+    for u in SIGN_UNITS { if u.0.len() > most && rest.starts_with(u.0) { most = u.0.len(); best = .Some((u.1.clone(), i + most)) } }
+    best
+}
+
+fn Reader.set_time(mut r: Reader, h: i64, m: i64, end: u64, sure: bool) -> bool {
+    if !r.time.is_empty() || h > 24 || m > 59 { return false }
+    r.time = "$h:${two(m)}"
+    r.hour = h
+    r.sure = sure
+    r.i = end
+    true
+}
+
+fn Reader.set_day(mut r: Reader, day: str, end: u64) -> bool {
+    if !r.day.is_empty() { return false }
+    r.day = day.clone()
+    r.i = end
+    true
+}
+
+/// What starts with a number: a date, an hour or a span.
+fn Reader.number(mut r: Reader, n: i64, j: u64, digits: bool) -> bool {
+    let s = r.s.clone()
+    let k = r.blank(j)
+    let rest = s[k..s.len()]
+    if rest.starts_with(":") {
+        let .Some(m) = numeral(s, k + 1) else { return false }
+        let zero = s.byte(r.i) == '0' && n < 10
+        if m.1 != k + 3 || !r.set_time(n, m.0, m.1, false) { return false }
+        if zero { r.time = "0${r.time}" }
+        return true
+    }
+    let year = ""
+    let month = n
+    let from = k
+    if n >= 1970 && n < 2200 && rest.starts_with("年") {
+        let .Some(m) = numeral(s, r.blank(k + 3)) else { return false }
+        year = " $n"
+        month = m.0
+        from = r.blank(m.1)
+    }
+    if s[from..s.len()].starts_with("月") {
+        let .Some(d) = numeral(s, r.blank(from + 3)) else { return false }
+        if month < 1 || month > 12 { return false }
+        let end = r.blank(d.1)
+        let tail = s[end..s.len()]
+        let named = tail.starts_with("日") || tail.starts_with("号")
+        if !named && (r.now.lang is .Ja || !tail.is_empty() && !tail.starts_with(" ")) { return false }
+        if s[(if named { end + 3 } else { end })..s.len()].starts_with("间") { return false }
+        return r.set_day("${d.0} ${MONTHS[(month - 1).to_u64()]}$year", if named { end + 3 } else { d.1 })
+    }
+    if !year.is_empty() || n > 999 { return false }
+    if (rest.starts_with("点") || rest.starts_with("时")) && !rest.starts_with("时间") {
+        let end = k + 3
+        let sure = rest.starts_with("时")
+        for x in [("半", 30i64), ("一刻", 15), ("三刻", 45), ("钟", 0), ("整", 0)] {
+            if s[end..s.len()].starts_with(x.0) { return r.set_time(n, x.1, end + x.0.len(), true) }
+        }
+        if numeral(s, r.blank(end)) is .Some(m) {
+            let named = s[m.1..s.len()].starts_with("分")
+            if named || m.2 && m.1 - r.blank(end) == 2 { return r.set_time(n, m.0, if named { m.1 + 3 } else { m.1 }, true) }
+        }
+        return r.set_time(n, 0, end, sure)
+    }
+    if r.unit(k) is .Some(u) {
+        let end = r.blank(u.1)
+        let tail = s[end..s.len()]
+        for x in SIGNS_AFTER { if tail.starts_with(x) { return n > 0 && r.set_day("in $n ${u.0}", end + x.len()) } }
+        for x in ["ごと", "每"] {
+            if !tail.starts_with(x) { continue }
+            if !r.repeat.is_empty() || n == 0 || u.0 == "hours" || u.0 == "minutes" { return false }
+            r.repeat = "every $n ${u.0}"
+            r.i = end + x.len()
+            return true
+        }
+        let only = rest.starts_with("日") && !rest.starts_with("日间")
+        if r.free && !only && tail.is_empty() { return n > 0 && r.set_day("in $n ${u.0}", u.1) }
+    }
+    if rest.starts_with("日") && !rest.starts_with("日间") || rest.starts_with("号") {
+        r.nth = !digits || !(r.now.lang is .Ja)
+        return r.set_day("on the ${n}th", k + 3)
+    }
+    false
+}
+
+/// The next part of the date. False if there is none.
+fn Reader.step(mut r: Reader) -> bool {
+    let rest = r.rest()
+    if r.any() {
+        if TAILS.any({ x => x == rest }) {
+            if (rest == "前" || rest == "以前" || rest == "之前") && r.day.starts_with("in ") { return false }
+            r.sure = true
+            r.i = r.s.len()
+            return true
+        }
+        for x in ["の", "的", "、", "，", ","] { if rest.starts_with(x) && rest.len() > x.len() { r.i += x.len(); return true } }
+        // "3月5日(金)"
+        for d in 0..7u64 {
+            if !r.day.is_empty() && r.weekday.is_empty() && rest.starts_with("(${JAPANESE_DAYS[d]})") { r.weekday = DAYS[d].clone(); r.i += 5; return true }
+        }
+    }
+    if rest.starts_with(" ") { r.i += 1; return r.any() }
+    if r.i == 0 { for x in LEADS { if rest.starts_with(x) { r.i += x.len(); r.sure = true; return true } } }
+    if numeral(r.s, r.i) is .Some(n) && r.number(n.0, n.1, n.2) { return true }
+    // "每 2 周"
+    if rest.starts_with("每") && numeral(r.s, r.blank(r.i + 3)) is .Some(n) {
+        let .Some(u) = r.unit(r.blank(n.1)) else { return false }
+        if !r.repeat.is_empty() || n.0 == 0 || u.0 == "hours" || u.0 == "minutes" { return false }
+        r.repeat = "every ${n.0} ${u.0}"
+        r.i = u.1
+        return true
+    }
+    for x in SIGN_WEEKS {
+        if !rest.starts_with(x.0) { continue }
+        let .Some(d) = sign_day(r.s, r.i + x.0.len()) else { continue }
+        if !r.weekday.is_empty() { return false }
+        r.i = d.1
+        if x.1 == "this" {
+            let wd = place_in(DAYS, d.0) ?? 0
+            r.weekday = std.time.format_date(zonu.dates.civil(next_week(wd, r.now.today(), r.now.week_start) - 7))
+        } else if x.1 == "every" {
+            if !r.repeat.is_empty() { return false }
+            r.weekday = "every ${d.0}"
+        } else { r.weekday = if x.1.is_empty() { d.0.clone() } else { "next ${d.0}" } }
+        return true
+    }
+    for x in ["半小时", "半个小时", "半时间", "半个钟头"] {
+        if !rest.starts_with(x) { continue }
+        for y in SIGNS_AFTER { if rest[x.len()..rest.len()].starts_with(y) { return r.set_day("in half an hour", r.i + x.len() + y.len()) } }
+        return false
+    }
+    // "下个月5号"
+    for x in [("本月", 0i64), ("这个月", 0), ("今月", 0), ("下个月", 1), ("下月", 1), ("来月", 1)] {
+        if !rest.starts_with(x.0) { continue }
+        let k = r.i + x.0.len()
+        if r.s[k..r.s.len()].starts_with("の") || r.s[k..r.s.len()].starts_with("的") { k += 3 }
+        let .Some(n) = numeral(r.s, r.blank(k)) else { break }
+        let end = r.blank(n.1)
+        if !(r.s[end..r.s.len()].starts_with("日") || r.s[end..r.s.len()].starts_with("号")) { return false }
+        let month = zonu.dates.add_months(zonu.dates.first_of_month(r.now.today()), x.1, 1)
+        let day = month + n.0 - 1
+        if n.0 < 1 || zonu.dates.first_of_month(day) != month { return false }
+        return r.set_day(std.time.format_date(zonu.dates.civil(day)), end + 3)
+    }
+    let best = ""
+    let said = ""
+    for x in SIGNS { if x.0.len() > best.len() && rest.starts_with(x.0) { best = x.0.clone(); said = x.1.clone() } }
+    if best.is_empty() { return false }
+    if (try said.find("<")).ok() is .Some(k) {
+        if !r.part.is_empty() { return false }
+        r.part = said[k..said.len()].clone()
+        said = said[0..k].trim().clone()
+    }
+    let end = r.i + best.len()
+    if said == "every" {
+        if !r.repeat.is_empty() { return false }
+        r.repeat = "every days"
+    } else if said.starts_with("every ") {
+        if !r.repeat.is_empty() { return false }
+        r.repeat = move said
+    } else if said.starts_with("at ") {
+        if !r.time.is_empty() { return false }
+        r.time = said[3..said.len()].clone()
+        r.sure = true
+    } else if !said.is_empty() && !r.set_day(said, end) { return false }
+    r.i = end
+    true
+}
+
+/// Everything that was read, in English and in its order.
+fn Reader.english(r: Reader) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    let part = part_named(r.part, if r.time.is_empty() { .None } else { .Some(r.hour) })
+    let bare = r.day.is_empty() && r.weekday.is_empty()
+    // "15号" may be a house, and "三日" three days.
+    if r.nth && !r.free && r.time.is_empty() && part.is_empty() && r.repeat.is_empty() { return .None }
+    if r.time.is_empty() && bare && r.repeat == "every days" && !part.is_empty() { return .Some(["every", part]) }
+    if !r.repeat.is_empty() { out.push(r.repeat.clone()) }
+    if !r.weekday.is_empty() { out.push(r.weekday.clone()) }
+    if !r.day.is_empty() { out.push(r.day.clone()) }
+    if r.time.is_empty() {
+        if !part.is_empty() { if bare { return .None }; out.push(part) }
+    } else {
+        // "午前12時" is midnight. "上午12点" and "las 12 de la mañana" are noon.
+        let time = if r.hour == 12 && r.part == "<morning>" && r.now.lang is .Ja { "0${r.time[2..r.time.len()]}" } else { r.time.clone() }
+        out.push(if r.sure || !part.is_empty() { "at $time" } else { move time })
+        if !part.is_empty() { out.push("in the $part") }
+    }
+    let words: Vec<str> = []
+    for x in out { for y in x.split(" ") { words.push(y.clone()) } }
+    .Some(move words)
+}
+
+/// All of `s` as a date in English words. `free` is true inside the pickers.
+fn signs(s: str, now: zonu.dates.Now, free: bool) -> Option<Vec<str>> {
+    let r = Reader { s: s.clone(), now, free }
+    while r.i < r.s.len() { if !r.step() { return .None } }
+    if !r.any() || !local_signs(s, now.lang) { return .None }
+    if now.lang is .Ja && !r.weekday.is_empty() && !s.contains("曜") && !s.contains("(") { return .None }
+    r.english()
+}
+
+/// The two scripts share numerals and some dates, but not their weekday names or counters.
+fn local_signs(s: str, l: zonu.Lang) -> bool {
+    if l is .Ja {
+        return !["号", "星期", "礼拜", "今天", "明天", "后天", "个", "点", "下周", "这周", "每天", "天后", "上午", "下午"].any({ x => s.contains(x) })
+    }
+    !["曜", "の", "ごと", "まで", "に", "来周", "今周", "あした", "あさって", "午前", "日间", "周间", "明后日"].any({ x => s.contains(x) })
+}
+
+/// As many signs as a date can have.
+const LONGEST_SIGNS: u64 = 28
+
+/// The date that `s` begins with, and where the rest goes on.
+fn front_signs(s: Signs, now: zonu.dates.Now) -> Option<(Found, u64)> {
+    let low = s.low.clone()
+    let k = std.num.min(s.starts.len(), LONGEST_SIGNS)
+    while k > 1 {
+        k -= 1
+        let end = s.starts[k]
+        let head = low[0..end].clone()
+        let .Some(words) = signs(head, now, false) else { continue }
+        let .Some(f) = reads(words, now) else { continue }
+        let next = end
+        let apart = false
+        for x in ["、", "，", ",", " ", "：", ":"] { if low[next..low.len()].starts_with(x) { next += x.len(); apart = true } }
+        let rest = low[next..low.len()]
+        if rest.is_empty() { continue }
+        if f.day is .None && f.repeat is .None && f.span is .None && !(f.time is .Some(t) && t.alone) { continue }
+        if !apart {
+            if SIGNS_ON.any({ x => rest.starts_with(x) }) || TAILS.any({ x => rest.starts_with(x) }) { return .None }
+            // Keep unmarked ordinals inside words such as 15日用品店.
+            if f.ordinal && !head.ends_with("に") && !head.ends_with("まで") { return .None }
+            if head == "一时" || head == "明日" && rest.starts_with("花に") { return .None }
+            // A lone character after 周一 can complete a name (周一鳴).
+            if head.starts_with("周") && head.len() == 6 && rest.len() == 3 { return .None }
+            let last = low[0..end]
+            // "金曜レポート" is a report for Friday, or on it.
+            if now.lang is .Ja && f.named && f.time is .None && f.part is .None && f.repeat is .None && !last.ends_with("に") && !last.ends_with("まで") { return .None }
+        }
+        return .Some((move f, next))
+    }
+    .None
+}
+
+fn parse_signs(text: str, w: [Word], tags: str, now: zonu.dates.Now) -> Option<zonu.quick.Parsed> {
+    let n = w.len()
+    let to = w[n - 1].to
+    let s = signs_of(text, w[0].from, to)
+    // "！" at the end
+    let plain = text[w[0].from..to].clone()
+    if !tags.is_empty() { plain.push(" $tags") }
+    let all = s.starts.len()
+    let first = if all > LONGEST_SIGNS { all - LONGEST_SIGNS } else { 0 }
+    for i in first..all {
+        let from = s.starts[i]
+        if s.low.byte(from) == ' ' { continue }
+        let tail = s.low[from..s.low.len()].clone()
+        let .Some(words) = signs(tail, now, false) else { continue }
+        let .Some(f) = reads(words, now) else { continue }
+        if from == 0 { return .Some(zonu.quick.Parsed { title: plain }) }
+        let before = s.low[0..from].trim_end().clone()
+        let blank = before.len() < from
+        let marked = false
+        for x in ["、", "，", ",", "：", ":"] { if before.ends_with(x) { before = before[0..before.len() - x.len()].trim_end().clone(); marked = true } }
+        if before.is_empty() || !blank && !marked && SIGNS_OPEN.any({ x => before.ends_with(x) }) || ["-", "–", "—", "~", "～", "〜", "到", "至", "から", "+", "&", "/"].any({ x => before.ends_with(x) }) { break }
+        if marked && (before.ends_with("曜") || before.ends_with("曜日")) { break }
+        let last = before.byte(before.len() - 1)
+        if !blank && !marked && f.ordinal && last >= 'a' && last <= 'z' { break }
+        if !blank && (digit(last) || NUMERALS.any({ x => before.ends_with(x) }) || before.ends_with("十")) { break }
+        let start: u64 = 0
+        if f.time is .Some(_) && f.day is .None && f.repeat is .None && f.span is .None && front_signs(signs_of(text, w[0].from, s.at[from]), now) is .Some(lead) {
+            if lead.0.span is .Some(_) { return .Some(zonu.quick.Parsed { title: plain }) }
+            if lead.0.time is .Some(_) { break }
+            f = Found { time: f.time, part: if lead.0.part is .Some(_) { lead.0.part } else { f.part }, ..lead.0 }
+            start = lead.1
+        }
+        let .Some(hit) = settle(f, now) else {
+            if start > 0 { return .Some(zonu.quick.Parsed { title: plain }) }
+            break
+        }
+        let title = unmarked(text[s.at[start]..s.at[from]].trim().clone())
+        for x in ["、", "，", "："] { if title.ends_with(x) { title = title[0..title.len() - x.len()].clone() } }
+        if title.is_empty() { break }
+        if !tags.is_empty() { title.push(" $tags") }
+        hit.title = move title
+        if start > 0 { hit.runs.push((w[0].from, s.at[start])) }
+        hit.runs.push((s.at[from], to))
+        return .Some(move hit)
+    }
+    let lead = front_signs(s, now)?
+    let hit = settle(lead.0, now)?
+    hit.title = text[s.at[lead.1]..to].trim().clone()
+    if hit.title.is_empty() { return .None }
+    if !tags.is_empty() { hit.title.push(" $tags") }
+    hit.runs.push((w[0].from, s.at[lead.1]))
+    .Some(move hit)
+}

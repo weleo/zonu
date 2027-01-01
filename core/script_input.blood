@@ -1,0 +1,71 @@
+/// Validation and feedback specific to Apple events.
+namespace zonu.command
+
+// Quick Entry may have a note without a title. The note is still a draft, so
+// no IDs are reserved and no write goes through until the user presses Return.
+fn quick_entry(a: zonu.App, q: Request) -> Option<Response> {
+    let to = location(a, q, "todo")?
+    if !available(a.book, to) { return .None }
+    let input = patch(q, Object {}, "todo", to)?
+    let list = if to.kind == "project" { to.id } else { zonu.INBOX }
+    let title = input.fields.lookup("title") ?? ""
+    if !text_ok(title, 4000, false) { return .None }
+    let deadline: Option<i64> = .None
+    if input.fields.lookup("deadline") is .Some(s) && !s.is_empty() { deadline = .Some(day(s, a.now())?) }
+    let dest = Destination.Quick {
+        title: move title, list
+        starred: flag(input.fields.lookup("starred") ?? "false")?, deadline
+    }
+    .Some(Response {
+        note: zonu.note.clean(input.fields.lookup("notes") ?? ""), autofill: q.autofill
+        applied: Applied { result: ResultData { destination: move dest } }
+    })
+}
+
+fn available(b: zonu.Book, to: Object) -> bool {
+    if to.trashed { return false }
+    if to.kind != "project" { return true }
+    let .Some(i) = b.list_ix(to.id) else { return false }
+    let l = b.lists[i]
+    b.takes(.Project { id: to.id }) && independent_project(l)
+}
+
+// Diagnose only a failed command. Never resolve every reference twice on a successful request.
+fn missing(a: zonu.App, path: [Selector]) -> Option<(i32, str)> {
+    let n = path.len
+    if n == 0 || n > 6 { return .None }
+    if path[n - 1].form == "all" || path[n - 1].form == "whose" { n -= 1 }
+    if n == 0 || object(a, path[0..n]).is_some() { return .None }
+    if ambiguous(a, path[0..n]) { return .Some((-10000, a.lang.script_ambiguous())) }
+    .Some((-1728, a.lang.script_missing()))
+}
+
+/// Whether the command would have finished a project that still has open to-dos.
+fn unfinished(a: zonu.App, q: Request) -> bool {
+    let status = q.fields.lookup("status") ?? "open"
+    let logging = q.verb == "move" && target(a, q, "project") is .Some(to) && to.key == "logbook"
+    if q.verb != "complete" && status == "open" && (q.fields.lookup("finished") ?? "").is_empty() && !logging { return false }
+    let .Some(rows) = targets(a, q) else { return false }
+    rows[0].kind == "project" && (try a.book.before_finish([row.id for row in rows])) is .Ok(n) && n != 0
+}
+
+pub fn script_error(a: zonu.App, q: Request) -> (i32, str) {
+    for path in q.paths { if missing(a, path) is .Some(error) { return error } }
+    if missing(a, q.path) is .Some(error) { return error }
+    if missing(a, q.at) is .Some(error) { return error }
+    if missing(a, q.value) is .Some(error) { return error }
+    for key in ["id", "created", "changed", "canceled", "class", "version"] {
+        if q.fields.contains(key) { return (-10003, a.lang.script_locked()) }
+    }
+    if unfinished(a, q) { return (-10000, a.lang.script_open()) }
+    if q.verb == "delete" && q.property.is_empty() { return (-10000, a.lang.script_trash()) }
+    if q.verb == "move" || q.verb == "complete" || q.verb == "schedule" || q.verb == "restore" || q.verb == "empty" { return (-10000, a.lang.script_unsafe()) }
+    if q.verb == "get" { return (-1728, a.lang.script_missing()) }
+    (-1700, a.lang.script_invalid())
+}
+
+fn scheduled(dates: zonu.Dates, to: Option<zonu.When>, minute: i64) -> Option<zonu.Dates> {
+    let change = zonu.DateChange.Start { to }
+    if dates.loses_reminder(change, minute) || dates.moves_reminder(change, minute).is_some() { return .None }
+    .Some(dates.after(change, minute))
+}
