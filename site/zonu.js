@@ -129,7 +129,7 @@ for (const button of scenes.children) {
 
 // The pictures of the app open over the page. Without this the link shows the bare file.
 const zoom = document.querySelector('.zoom')
-for (const link of document.querySelectorAll('.window a')) {
+for (const link of document.querySelectorAll('.window > a')) {
   link.addEventListener('click', event => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
@@ -144,3 +144,28 @@ for (const link of document.querySelectorAll('.window a')) {
   })
 }
 zoom.addEventListener('click', () => zoom.close())
+
+// The film. Nothing of it is fetched before the click, and closing it ends the download as well.
+const film = document.querySelector('.film')
+const watch = document.querySelector('.watch')
+watch.addEventListener('click', event => {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  film.append(film.querySelector('template').content.cloneNode(true))
+  const video = film.querySelector('video')
+  // It ends on black. The picture it began with is nicer to stay on.
+  video.addEventListener('ended', () => video.load())
+  film.showModal()
+  // Who wants less motion gets the picture, and the film only by pressing play.
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) video.play().catch(() => {})
+})
+film.addEventListener('click', event => { if (event.target === film) film.close() })
+film.addEventListener('close', () => {
+  const video = film.querySelector('video')
+  video.pause()
+  video.replaceChildren()
+  video.load()
+  video.remove()
+  // Safari doesn't focus a link that is clicked, so it wouldn't know where to go back to.
+  watch.focus({ preventScroll: true })
+})
