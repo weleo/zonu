@@ -73,6 +73,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - AppleScript renames tags as the Tags window does, also where Trash or a repeating to-do has them.
 - After an update Zonu tells you once and links to what is new. Help → What’s New opens it any time.
 - Type “settings” in Quick Search and press Return to open Settings.
+- A new Zonu opens on a project of nine to-dos that show you around. Help → Create Introduction makes it again.
 
 ### Changed
 
@@ -82,6 +83,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - A click on a link in a note opens it. To place the text cursor in a link, hold Option while you click, or use the arrow keys.
 - A calmer, warmer look: paper-like greys instead of cold ones, rounder cards, and purple for what you chose and what Zonu
   understood, such as dates, tags and links. Buttons and switches keep the accent colour of your Mac.
+- Titles stand out more: lighter tick boxes, smaller dates and details, finer lines and a paler note. What you completed
+  is easier to read by day.
 
 ## [0.3.0] - 2026-12-31
 
