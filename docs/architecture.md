@@ -90,38 +90,82 @@ the controls use their existing captions and announcements use the same words as
 ## Undo and redo
 
 `App.update` is the one gate. `App.deed` in `core/deeds.blood` says of every message whether it is a step, typing, something that
-only looks, or something Zonu does by itself, so a new `Msg` doesn't compile until it is sorted there. After a step, `core/undo.blood`
-compares the book with a copy of how the last step left it, and keeps what differs. Nobody writes down how to take an action back, and
-nothing else may do so. While someone types, only that title, note, subtask or reminder is compared with what it was, so typing
-something and erasing it again is no step. The whole book is compared when the visit ends, and what changed beside it is a step of its own.
+only looks, something Zonu does by itself, or the end of the history, so a new `Msg` doesn't compile until it is sorted there. After a
+step, `core/undo.blood` compares the book with a copy of how the last step left it, and keeps what differs. Nobody writes down how to
+take an action back, and nothing else may do so.
+
+**A message that changes the book is a step, or typing, or it ends the history.** There is no fourth kind: what can't be undone never sits
+in the middle of the history and never passes behind it. Something that erases for good, or whose source is gone afterwards, is a
+`Deed.Final`. It ends the history with `App.end_history`, which is the one call for that: steps in both directions, the copy of the book, what
+is being typed, the offer in the toast, and comments kept for something that is gone. Code that changes the book for good without a message
+calls it itself. Today only Empty Trash does this, and only if it erased something.
+
+**Before each step the gate looks whether the book is still what the last step left.** If not, something changed it behind the history, and the
+history ends there instead of taking that into the next step. With 10,000 to-dos this takes 0.3 to 0.4 ms for each step, and nothing for a letter, a
+frame or a move of the pointer.
+
+### Lines of text
+
+These hold for every line of text and the note, in the card, the sidebar, the Tags window and Quick Add. `core/fields.blood` and
+`core/title.blood` keep them, and `view/fields_tests.blood` tries every line with every way to leave it. A new line belongs into `Line` there.
+
+1. Coming to a line and leaving it without typing changes nothing in the book, to the byte, and redo is still there.
+2. Leaving by any way saves what is in it as one step, also a word that is still being composed. What belongs to a draft (the add bar, a comment, Quick
+   Add) stays in the draft. Two things give words up because a person asks for
+   it: Escape in the middle of a word in a title or note gives up that word, and closing the sheet of a list or folder without saving gives up its name.
+3. Every change is in exactly one history. While the caret is in the line, ⌘Z takes back what was typed there since it came. Once the line is
+   left, that is one step of the app, and what ⌘Z had taken back in the line can't be brought back any more, as elsewhere on the Mac. A line in which nothing was typed yet passes ⌘Z on to the app.
+4. Undo and redo never lose words somebody wrote. A comment that wasn't sent waits for its to-do, also while undo has taken that away, until the
+   history ends. What was typed last is a step of its own before the to-do is deleted, so ⌘Z brings the to-do back with it.
+
+While someone types, only that title, note, subtask or reminder is compared with what it was, so typing something and erasing it again is no
+step. The whole book is compared when the visit ends. If anything beside it changed meanwhile, the history ends. A change from outside to the very line
+that is being typed in can't be told from typing, and becomes part of that step.
+
+Not covered: what is being composed in a search or a date, which isn't saved anywhere.
+
+### What is a step
 
 - Taking back and bringing back change only what the step changed. Settings, open folders, reminders that went off and the marks of what came into
   Today by itself stay as they are by now. Saying yes to such a mark is a step.
-- What is called looking leaves the book alone. `tell` in `core/app_tests.blood` checks that for every message a test sends. So composing a title is
-  typing: its word is written when the card closes, without another message about it.
+- Log Completed is a step, by hand or by a script. What the clock or the setting sends to the Logbook is none, and undo doesn't bring it back.
+  The repeat that completing makes belongs to the completing.
+- What is called looking leaves the book alone. `tell` in `core/app_tests.blood` checks that for every message a test sends, except for words that
+  were already being composed and `#words` that become tags: those must be steps. It doesn't check messages that are steps, the clock, or settings.
 - Nothing tidies the book between undo and redo. A new to-do that is empty because of undo stays until redo or a person changes that.
-- If the book isn't what the last step left, it stays as it is and the history ends. A to-do is never guessed at.
+- Undo always gives back a whole book as it once was. So no to-do comes back into a list that is gone, and nothing has to look for another place for it.
 - It keeps up to 5,000 steps or 16 MB, undo and redo together. The oldest go first, and the latest step always stays.
 - A snooze is kept outside the book. It ends in the same step as its to-do or reminder, so it comes back with them.
 - The history isn't saved. It ends when another book takes the place of this one, as when a backup is restored.
 - What changes the book without a message goes through `install` in `core/link.blood`: each `zonu:///` and each AppleScript command is one step.
 - An import is one step. What was put into an imported list since goes back first, each to where it was, so no to-do is left without a list.
-- Sync isn't connected yet (`sync/flag.blood`). Whoever connects it has to tell the history first: what another device changed must cut it,
-  or else it would go into the next step and ⌘Z would take it back.
+- Finishing, canceling, reopening, moving, duplicating or converting projects is one step, with everything in them, and so is deleting an area. While the
+  question before it or the Move window is open, ⌘Z is off.
+- A hidden list for to-dos without a project is made by the step that needs it and goes only when that is taken back, or with its area.
+- Giving or taking a tag, and each change in the Tags window, is one step. `#words` in a title, and a date typed there, belong to the step of the title.
 - Moving, cutting, deleting or pasting several subtasks is one step. So is pasting several lines into a title, which puts all but the first into the note,
   and pasting a single line that also ticks its subtask.
 - Choosing a start or a deadline, for one to-do or many, is one step (`App.dates`). Opening the picker, moving and typing in it is looking, and so is
-  the question it may ask. What is chosen for the add bar isn't in the book yet.
+  the question it may ask. What is chosen for the add bar or in Quick Add isn't in the book yet, a new tag among it.
 - Find and Replace is one step, in the note and all subtasks together.
-- The add bar, a title, a subtask, a note and the comment pass ⌘Z on while nothing was typed there since the caret came or since such a paste or
-  replacement. Leaving one ends what the field itself can take back. Every other line of text keeps ⌘Z for its own words.
-- A comment that wasn't sent is kept by the number of its to-do, also while undo has taken that away.
 - An empty new to-do is in the book only while a message is handled (`core/card.blood`), and the history looks before and after that. So opening and closing
   one is no step. What is first put into it is the step that adds it, with the hidden list it may need. Emptied again before that step ends, it leaves
-  neither the list nor a gap in the numbers. ⌘Z closes one that is still empty.
-- Undo always gives back a whole book as it once was. So no to-do comes back into a list that is gone, and nothing has to look for another place for it.
-- `core/random_tests.blood` makes up books and has every action. `Book.same` there says what undo promises. A new action belongs into `edits`: a test compares
-  them with the messages in `App.deed`.
+  nothing in the book, but its number isn't given out again. ⌘Z closes one that is still empty.
+- Sync isn't connected yet (`sync/flag.blood`). What another device changed ends the history at the next step, even without a word from whoever connects
+  it. They should still call `App.end_history` when it arrives, so that the menu doesn't offer what ⌘Z would then refuse.
+
+### Adding an action after this
+
+1. Add your message. `blood check` then stops in `App.deed` (`core/deeds.blood`). Say there what it is: `.Look` if it changes no to-do or list, or
+   `.Do { what: .Star }` if it does. Everything it changes is one step. You never write how to take it back, and you add no undo of your own.
+2. For a name of its own in the Edit menu, add it to `What` there and to `Lang.deed` in `core/words.blood`, in both languages:
+   `.Star => l.say("Star", "Sternmarkierung")`. German is a noun, as it becomes "Sternmarkierung widerrufen".
+3. Can't it be undone, because it erases something for good? Then it is `.Final`, and ⌘Z ends there. Without a message, call `a.end_history()` after it.
+4. Add the message to `edits` in `core/random_tests.blood` and a new name to `WHATS` in `core/undo_tests.blood`. Both are then tried in
+   made-up books. If you forget, "every action can be taken back and brought back" prints what is missing. If you called it `.Look` and it
+   changes something, `tell` stops the test that sends it.
+5. A test of your own: `tell(mut a, .Star { id: 2 })`, `tell(mut a, .Past { act: .Back })`, `assert a.book.same(before)`, and
+   `assert a.past.next(true) == .Some(.Star)` for the name.
 
 ## Rules
 
