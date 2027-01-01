@@ -25,6 +25,14 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - AppleScript can delete a tag that is in use, with the tags under it. ⌘Z brings them back everywhere.
 - Open links in to-do titles and subtasks as well as notes and comments. ⌘-click opens an external link in the background.
   Press ⌥⌘Return to open the link at the cursor or all complete links in a selection.
+- Repeats have a dialog of their own (⇧⌘R): on several weekdays, on dates, the last day or the third Tuesday of a month,
+  regularly or counted from when you were done, with an end, a deadline, a reminder and the next dates to check. Or type it:
+  “Back up the Mac every month on the last Friday at 9am”.
+- A repeating to-do now comes on its day, whether or not you did the last one. View → Repeating shows them all, to pause,
+  resume, stop, move or make the next one early. Whole lists can repeat too. Repeats you already have go on as before until
+  you change them in the new dialog.
+- A repeating reminder that the Mac slept through rings once when it wakes and says that it is late. Of several that were
+  missed only the latest rings.
 
 ### Fixed
 
