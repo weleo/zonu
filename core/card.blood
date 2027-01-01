@@ -326,6 +326,8 @@ fn App.draft_out(mut a: zonu.App) {
     // Typing in the comment field alone normally has nothing to save. Here it can add or remove the row.
     if keep != f.kept { a.dirty = true }
     let was_kept = std.mem.replace(mut f.kept, keep)
+    // As in the add bar, keep a newly saved row visible when its card closes.
+    if keep && !was_kept { a.let_in(f.was.id) }
     // Erasing the comment took it away. Whoever takes that back gets the words back as well.
     if was_kept && !keep && !adding && !a.card.erased.is_empty() { a.card.unsent.insert(f.was.id, a.card.erased.clone()) }
     if keep {
@@ -368,7 +370,7 @@ fn App.keep_fresh(mut a: zonu.App) {
 /// Under the last picked row, or under the one the keyboard is on. Completed rows below the list have an order of
 /// their own, so from there it goes to the end of the open ones.
 fn App.below(a: zonu.App) -> zonu.card.Target {
-    if !a.can_add() { return .Page }
+    if !a.can_add() || a.place is .Deadlines { return .Page }
     let rows = a.selectable()
     let end = if a.show_done { rows.len() - a.finished().len() } else { rows.len() }
     let these = if a.picked.is_empty() { zonu.set_of([a.cursor]) } else { zonu.set_of(a.picked) }
@@ -387,24 +389,33 @@ pub fn App.can_insert(a: zonu.App, at: zonu.card.Target) -> bool {
     match at {
         .Page => a.can_add()
         .Place { to } => match to {
-            .List { id } => a.book.named_list(id)
+            .List { id } => a.book.accepts_todo(id)
             // In the sidebar an area takes a new project (09). Only its page takes a loose to-do.
             .Area { .. } => false
             .Today | .Upcoming | .Tomorrow | .Anytime | .Someday | .Starred => true
             .Deadlines | .Logbook | .Trash | .Repeating | .AllProjects | .LaterProjects | .LoggedProjects => false
         }
         // A deadline is never copied from the row beside, so a page that goes by it has no place in between.
-        .Row { id, .. } => a.can_add() && !(a.place is .Deadlines) && a.book.todo_ix(id).is_some() && a.sections().any({ s => s.ids.contains(id) })
+        .Row { id, .. } => a.can_add() && !(a.place is .Deadlines) && a.has_anchor(id)
     }
 }
 
 /// Makes a new to-do in that place and opens it. Nothing happens where there is no such place.
 fn App.insert(mut a: zonu.App, at: zonu.card.Target) {
     if !a.can_insert(at) { return }
+    // The Trash has its own rows, and a search may have none for the destination.
+    // Otherwise keep the card here if leaving would discard words still in the add bar.
+    if at is .Place { to } {
+        // Search hid the add bar but kept what was in it. Bring its page back before opening the card.
+        if !a.query.is_empty() && a.has_draft() { zonu.travel.look_for(mut a, "") }
+        if !a.can_add() || to != a.place && !a.has_draft() { a.go(to) }
+    }
     a.popup = .None
     a.show(0)
     // The row beside may have been a new one with nothing in it, which is gone now.
     if !a.can_insert(at) { return }
+    // Closing the previous card may have given numbers to tags. Only lend the new draft what comes after them.
+    if a.book.next_id > a.card.reserved { a.card.before = a.book.next_id }
     let lists = a.book.lists.len()
     let id = a.book.fresh_id()
     let t = zonu.Todo { id, list: zonu.INBOX, title: "", created: a.minute }
@@ -429,9 +440,30 @@ fn App.insert(mut a: zonu.App, at: zonu.card.Target) {
     a.card.fresh = .Some(zonu.card.Fresh { todo: was.clone(), was: move was, stood: zonu.card.Stood { at: i, after: 0 }, made })
     a.clear_picks()
     a.show(id)
+    // The filter over the rows leaves out what has no tag yet.
+    if a.card.spot.id != id { a.card.spot = a.new_spot(at, id) }
     a.anchor = id
     a.cursor = id
     a.card.focus = .Title
+}
+
+/// Where the new to-do `id` stands on a page that doesn't show it by itself.
+priv fn App.new_spot(a: zonu.App, at: zonu.card.Target, id: u64) -> zonu.card.Spot {
+    let parts = a.sections()
+    if parts.is_empty() { return zonu.card.Spot {} }
+    match at {
+        .Row { id: beside, below } => for k in 0..parts.len() {
+            let i = parts[k].ids.find_index({ x => x == beside }) ?? continue
+            zonu.put(mut parts[k].ids, if below { i + 1 } else { i }, id)
+            break
+        }
+        .Page if !a.book.prefs.add_on_top => {
+            let last = parts.len() - 1
+            parts[last].ids.push(id)
+        }
+        _ => {}
+    }
+    zonu.card.spot(parts, id)
 }
 
 /// Gives `t` what one beside the to-do at `k` has to have on this page, and says when it starts. Without a list, a start
