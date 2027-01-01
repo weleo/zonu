@@ -33,6 +33,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
   you change them in the new dialog.
 - A repeating reminder that the Mac slept through rings once when it wakes and says that it is late. Of several that were
   missed only the latest rings.
+- AppleScript can filter to-dos with `whose` and change several at once. If one change fails, none of them are saved.
+  In Alfred, type `+` to add a to-do with the Zonu workflow.
 
 ### Fixed
 
