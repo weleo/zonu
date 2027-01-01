@@ -225,6 +225,20 @@ done for both versions. Each side says how many launches were planned, and how m
 Metal had none for an early answer. With more than a tenth missing nothing is shown. If watching surely costs more than that, the results can't be published. If it can't be
 told, the page says so.
 
+## Waking up at rest
+
+    ./tools/idle.sh
+
+counts for 30 s how often Zonu wakes while nothing happens: with the main window alone, with Settings, Tags and Quick Add beside it,
+and with up to five plain windows on the same loop (`tools/idle.blood`). It needs no `sudo`. `wake-ups` are the interrupt wake-ups
+macOS keeps for the process (`proc_pid_rusage`), and `turns` how often the loop ran. Several windows have to stay at what one does.
+What is left is the tick every 10 s with the frame it draws, and some ten wake-ups of macOS and of the listener itself, which the
+rows without the tick show. After a frame, several windows take a second turn without sleeping in between. Counts hold on a busy
+Mac, where times don't.
+
+`./tools/idle.sh --answers` shows that nothing is lost by sleeping: how soon a click, `wake_now`, a timer and another thread are
+answered, and whether Quick Add grows without a stop. Run it after every change to `turn.blood` or `mac/rest.m`.
+
 ## Statistics
 
 Medians and quartiles, because launches have slow outliers and no fast ones. The p95 only from 59 launches and the p99 only
