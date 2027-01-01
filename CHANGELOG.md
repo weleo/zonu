@@ -11,6 +11,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ## [Unreleased]
 
+## [0.4.1] - 2027-01-01
+
 ### Added
 
 - Headings divide a project: ⇧⌘N adds one below the selected to-do, as does the button in the toolbar, and ⌥⇧⌘N
