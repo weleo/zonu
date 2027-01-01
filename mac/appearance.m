@@ -2,10 +2,13 @@
 // The toolkit gives each window a look of its own but never reports the system's.
 #import <AppKit/AppKit.h>
 
-// Which of the languages Zonu speaks the Mac prefers for it: 0 for English, 1 for German. English also when the Mac
-// prefers none of the two. Info.plist names the same ones, so that the system's own dialogs follow.
+// Which of the languages Zonu speaks the Mac prefers for it, in the order of ALL_LANGS in core/lang.blood. English also when
+// it prefers none of them. Info.plist names the same ones, so that the system's own dialogs follow.
 uint32_t zonu_language(void) {
-    return [[NSBundle preferredLocalizationsFromArray:@[@"en", @"de"]].firstObject isEqualToString:@"de"];
+    NSArray<NSString *> *all = @[@"en", @"de", @"fr", @"it", @"es", @"ru", @"ja", @"zh-Hans", @"zh-Hant"];
+    NSString *best = [NSBundle preferredLocalizationsFromArray:all].firstObject;
+    NSUInteger at = best ? [all indexOfObject:best] : 0;
+    return at == NSNotFound ? 0 : (uint32_t)at;
 }
 
 // The loop sleeps until something happens in the window; an empty event counts. Any thread may call this.
