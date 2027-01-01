@@ -549,26 +549,33 @@ fn Run.changed(r: Run, kept: zonu.Book, was: Vec<zonu.PutOff>, now: zonu.Book, o
 }
 
 /// Whether `c` is part of adding to-do `id`: itself, the hidden list it may need, and where it stands.
-fn is_new(c: Change, id: u64) -> bool {
+fn is_new(c: Change, id: u64, now: zonu.Book) -> bool {
     match c {
         .Todos { p } => p.values.is_empty() && p.spots.is_empty() && p.fresh.len() == 1 && p.fresh[0] == id
-        .Lists { p } => p.values.is_empty() && p.spots.is_empty() && p.fresh.len() == 1
+        .Lists { p } => p.values.is_empty() && p.spots.is_empty() && p.fresh.len() == 1 && now.list_ix(p.fresh[0]) is .Some(i) && now.lists[i].loose.is_some()
         .Order { .. } | .Today { .. } => true
-        .Tags { .. } => c.is_new_tags()
+        .Tags { .. } => c.is_new_tags(id, now)
         _ => false
     }
 }
 
-/// Whether all it says is that there are more tags now. A title makes those it names.
-fn Change.is_new_tags(c: Change) -> bool { c is .Tags { p } && p.values.is_empty() && p.spots.is_empty() }
+/// Whether all it says is that there are more tags now, and to-do `id` has them. A title makes those it names.
+fn Change.is_new_tags(c: Change, id: u64, now: zonu.Book) -> bool {
+    c is .Tags { p } && p.values.is_empty() && p.spots.is_empty() && now.todo_ix(id) is .Some(k) && p.fresh.all({ x => now.todos[k].tags.contains(x) })
+}
+
+/// Whether to-do `id` is gone and nothing else is different. A new one goes with the last that was in it.
+fn is_gone(changes: Vec<Change>, id: u64) -> bool {
+    changes.len() == 1 && changes[0] is .Todos { p } && p.fresh.is_empty() && p.spots.len() == 1 && p.spots[0].id == id && p.values.len() == 1 && p.values[0].id == id
+}
 
 /// Whether what changed is that field and nothing else.
 fn Run.is_all(r: Run, changes: Vec<Change>, was: Vec<zonu.PutOff>, now: zonu.Book, off: Vec<zonu.PutOff>) -> bool {
     let id = r.here.open
     if !(if r.what is .Reminder { snoozes_but(was, id) == snoozes_but(off, id) } else { was == off }) { return false }
     if changes.is_empty() { return true }
-    if r.what is .Add { return changes.all({ c => is_new(c, r.id) }) }
-    if changes.len() != (if r.what is .Title && changes.any({ c => c.is_new_tags() }) { 2 } else { 1 }) { return false }
+    if r.what is .Add { return changes.all({ c => is_new(c, r.id, now) }) }
+    if changes.len() != (if r.what is .Title && changes.any({ c => c.is_new_tags(id, now) }) { 2 } else { 1 }) { return false }
     let .Todos { p } = changes[0] else { return false }
     if !p.spots.is_empty() || !p.fresh.is_empty() || p.values.len() != 1 || p.values[0].id != id { return false }
     let .Some(k) = now.todo_ix(id) else { return false }
@@ -777,6 +784,22 @@ pub fn History.type_on(mut h: History, mut b: zonu.Book, off: Vec<zonu.PutOff>) 
     h.typed
 }
 
+/// Right after a letter. In a title that changes nothing but the title: its tags and dates follow when it is left. If they are
+/// different already, something from outside did that, behind the history. So that ends, and only the title is being typed.
+pub fn History.only_words(mut h: History, b: zonu.Book) {
+    let .Some(r) = h.run else { return }
+    if !(r.what is .Title) { return }
+    let (.Some(i), .Some(k)) = (h.kept.todo_ix(r.here.open), b.todo_ix(r.here.open)) else { return }
+    let x = h.kept.todos[i].clone()
+    r.give(mut x, b.todos[k])
+    x.title = h.kept.todos[i].title.clone()
+    if x == h.kept.todos[i] { return }
+    h.kept.todos[i] = move x
+    h.back = []
+    h.on = []
+    h.cut = true
+}
+
 /// What is being typed, and where that is, or nothing.
 pub fn History.typing(h: History) -> Option<Trace> { if h.run is .Some(r) { .Some(Trace { what: r.what, here: r.here }) } else { .None } }
 
@@ -789,6 +812,8 @@ pub fn History.finish(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>) -> bo
     let .Some(r) = std.mem.replace(mut h.run, .None) else { return false }
     let changes = look(mut h.kept, b)
     if r.is_all(changes, h.off, b, off) { return h.add(move changes, off, r.what, r.here) }
+    // All that was in a new to-do was erased, and so it went. What takes that back brings the words back with it.
+    if r.what != .Add && is_gone(changes, r.here.open) { return h.add(move changes, off, .Delete, r.here) }
     // Something else passed behind the history meanwhile. As in `ready` it ends there, and only what was typed is a step.
     if !apply(mut h.kept, move changes) {
         h.clear()
