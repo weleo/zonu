@@ -55,15 +55,76 @@ test "script Trash refuses unsafe area changes, template ties, series and oversi
     let one = b.add(zonu.Todo { id: 0, title: "Work", list: id })
     let two = b.add(zonu.Todo { id: 0, title: "Rest", list: loose })
     assert trash(b, "project", zonu.INBOX, 1).is_none() && trash(b, "project", loose, 1).is_none()
-    assert trash(b, "area", area, 1).is_none() && b.todos[b.todo_ix(two) ?? 0].list == loose
     b.todos[0].next = one
     assert trash(b, "todo", one, 1).is_none() && trash(b, "project", id, 1).is_none()
+    assert trash(b, "area", area, 1).is_none() && b.todos[b.todo_ix(two) ?? 0].list == loose
     b.todos[0].next = 0
     let template = zonu.Todo { id: b.fresh_id(), title: "Monthly", list: id }
     b.templates.todos.push(zonu.TodoTemplate { todo: move template })
-    assert trash(b, "project", id, 1).is_none()
+    assert trash(b, "project", id, 1).is_none() && trash(b, "area", area, 1).is_none()
     b.templates.todos = []
     b.prefs.add_on_top = false
     for _ in 0..249 { b.add(zonu.Todo { id: 0, list: id, title: "Another" }) }
     assert trash(b, "project", id, 1).is_none() && b.todos.len() == 251 && b.trash.lists.is_empty()
+    assert trash(b, "area", area, 1).is_none()
+}
+
+test "script deletes an area and empties its open contents, leaving finished work and other areas alone" {
+    let a = zonu.App { book: zonu.Book.new(), minute: 77 }
+    let area = a.book.add_folder("Home")
+    let id = a.book.add_list("Garden")
+    a.book.place(id, zonu.Slot { folder: area })
+    let loose = a.book.loose_list(area, .En)
+    let one = a.book.add(zonu.Todo { id: 0, list: id, title: "Seeds", note: "Blue" })
+    let two = a.book.add(zonu.Todo { id: 0, list: loose, title: "Plan" })
+    let done = a.book.add(zonu.Todo { id: 0, list: id, title: "Shed", done_at: .Some(70) })
+    let other = a.book.add_folder("Office")
+    a.book.today = [id, one, two]
+    let remove = r#"{"verb":"delete","path":[{"kind":"area","form":"first"}]}"#
+    a.book.folders[0].more = .Some(zonu.keep.More { text: ",\"later\":1" })
+    assert perform(mut a, remove) == "rejected" && a.book.todos.len() == 3
+    a.book.folders[0].more = .None
+    assert perform(mut a, remove) == ""
+    assert a.book.folder_ix(area).is_none() && a.book.folder_ix(other).is_some() && a.book.today.is_empty()
+    assert a.book.todos.len() == 1 && a.book.todos[0].id == done && a.book.loose_id(0) == .Some(a.book.todos[0].list)
+    assert a.book.trash.lists[0].it.list.id == id && a.book.trash.lists[0].it.todos[0].id == one && a.book.trash.lists[0].it.todos[0].note == "Blue"
+    assert a.book.trash.todos[0].todo.id == two && a.book.trash.todos[0].todo.list == 0
+    assert zonu.store.parse(std.json.encode(a.book)) == .Some(a.book.clone())
+    let before = a.book.clone()
+    before.trash = zonu.Trash {}
+    assert perform(mut a, r#"{"verb":"empty","path":[{"kind":"todo","form":"all"}]}"#) == "rejected"
+    assert perform(mut a, r#"{"verb":"empty"}"#) == "" && a.book == before
+    assert empty_script_trash(a.book) is .Some(noop) && noop.book.is_none() && noop.result.count == 0
+}
+
+test "script deletes a group only once and refuses to erase part of a series or a template's project" {
+    let b = zonu.Book.new()
+    let p = b.add_list("Garden")
+    let q = b.add_list("Orchard")
+    let one = b.add(zonu.Todo { id: 0, list: p, title: "Roses" })
+    let two = b.add(zonu.Todo { id: 0, list: q, title: "Apples" })
+    assert trash_many(b, "todo", [one, one], 1).is_none() && trash_many(b, "project", [p, one], 1).is_none()
+    assert trash_many(b, "todo", [two, 999], 1).is_none() && trash_many(b, "area", [p, q], 1).is_none()
+    b.lists[2].done_at = .Some(1)
+    assert trash_many(b, "todo", [one, two], 1).is_none()
+    b.lists[2].done_at = .None
+    b.lists[2].repeat = .Some(zonu.Repeat { every: .Day })
+    assert trash_many(b, "todo", [one, two], 1).is_none() && trash_many(b, "project", [p, q], 1).is_none()
+    b.lists[2].repeat = .None
+    let .Some(pair) = trash_many(b, "todo", [one, two], 1) else { assert false; return }
+    assert pair.book is .Some(s) && s.todos.is_empty() && s.trash.todos.len() == 2
+    let .Some(both) = trash_many(b, "project", [p, q], 1) else { assert false; return }
+    let .Some(gone) = both.book else { assert false; return }
+    assert both.result.count == 4 && gone.todos.is_empty() && gone.trash.lists.len() == 2
+    gone.trash.lists[1].it.todos[0].repeat = .Some(zonu.Repeat { every: .Day })
+    assert empty_script_trash(gone).is_none()
+    gone.trash.lists[1].it.todos[0].repeat = .None
+    gone.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Before", next: two })
+    assert empty_script_trash(gone).is_none()
+    gone.todos[0].next = 0
+    gone.templates.todos.push(zonu.TodoTemplate { todo: zonu.Todo { id: gone.fresh_id(), title: "Again", list: q } })
+    assert empty_script_trash(gone).is_none() && gone.trash.lists.len() == 2
+    gone.templates.todos = []
+    for _ in 0..247 { gone.trash.lists[0].it.todos.push(zonu.Todo { id: gone.fresh_id(), list: p, title: "Another" }) }
+    assert empty_script_trash(gone).is_none() && gone.trash.lists.len() == 2
 }
