@@ -81,7 +81,7 @@ Projects are currently lists and areas are folders. `add-project` takes `title` 
 `area-id` or `area`, `to-dos` (one title per line) and `reveal`. `update-project` requires `id`
 and accepts `title`, `area-id` or `area`, `duplicate` and `reveal`. An empty area moves the project
 to the top level. Duplicating copies the project's note, dates, tags, headings, to-dos and active
-to-do templates. The copy starts open. Inbox cannot be changed as a project.
+to-do templates. The copy starts open. A repeating project cannot be duplicated. Inbox cannot be changed as a project.
 
 ## Show, search and version
 

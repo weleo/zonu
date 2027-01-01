@@ -46,11 +46,15 @@ priv fn choice(a: zonu.App, only_picked: bool, fallback: bool = true) -> Vec<zon
         }
     }
     // Upcoming shows empty days, which say nothing on paper.
-    all.retain { s => !s.ids.is_empty() }
+    all.retain { s => !s.ids.is_empty() || s.heading.is_some() }
     if only_picked { picked_rows(a, move all, fallback) } else { all }
 }
 
 priv fn picked_rows(a: zonu.App, move all: Vec<zonu.Section>, fallback: bool) -> Vec<zonu.Section> {
+    if all.any({ s => s.heading.is_some() }) {
+        let found = picked_under(a, all)
+        return if fallback && found.is_empty() { all } else { found }
+    }
     let picked = zonu.set_of(a.picked)
     let some: Vec<zonu.Section> = []
     for p in all {
@@ -78,7 +82,7 @@ priv fn count(parts: Vec<zonu.Section>) -> u64 {
 }
 
 /// Whether there is anything in them: a to-do, or a project without any.
-priv fn nothing_in(parts: Vec<zonu.Section>) -> bool { !parts.any({ s => !s.ids.is_empty() || s.to.is_some() }) }
+priv fn nothing_in(parts: Vec<zonu.Section>) -> bool { !parts.any({ s => !s.ids.is_empty() || s.to.is_some() || s.heading.is_some() }) }
 
 /// What goes on top of `parts`: the page, or the only project that is picked. Its name needn't stand there twice.
 priv fn cover(a: zonu.App, mut parts: Vec<zonu.Section>) -> str {
@@ -89,7 +93,7 @@ priv fn cover(a: zonu.App, mut parts: Vec<zonu.Section>) -> str {
 /// The parts, or `.None` after saying `nothing`.
 priv fn some_parts(mut a: zonu.App, nothing: str, mut cmds: ui.Cmds<zonu.Msg>) -> Option<Vec<zonu.Section>> {
     let p = parts(a)
-    if !nothing_in(p) || bare(a) > 0 { return .Some(move p) }
+    if !nothing_in(p) { return .Some(move p) }
     a.say(nothing.clone(), .None, mut cmds)
     .None
 }
@@ -98,11 +102,13 @@ pub fn copy(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
     let .Some(p) = some_parts(mut a, a.lang.none_to_copy(), mut cmds) else { return }
     let n = count(p)
     let projects = p.any({ s => s.to is .Some(.List { id }) && a.picked.contains(id) })
-    let whole = a.query.is_empty() && !projects && !p.any({ s => s.ids.any({ id => a.picked.contains(id) }) })
+    let whole = a.query.is_empty() && !projects && !is_picked(a, p)
     if whole { p = headed(a, move p) }
     let title = cover(a, mut p)
-    let said = if whole && n == 0 && bare(a) > 0 {
-        a.lang.said_copied_headings(one_line(title), bare(a))
+    let said = if !whole && p.len() == 1 && p[0].heading.is_some() {
+        a.lang.said_copied(p[0].title)
+    } else if n == 0 && !projects && p.any({ s => s.heading.is_some() }) {
+        a.lang.said_copied_headings(one_line(title), [s.title.len() for s in p if s.heading.is_some()].len())
     } else if whole || projects && p.len() == 1 {
         a.lang.said_copied_list(one_line(title), n)
     } else if is_one(p) && a.book.todo_ix(p[0].ids[0]) is .Some(i) {
@@ -153,7 +159,7 @@ pub fn hand_over(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
     if one is .Some(id) {
         if a.visible().contains(id) { p.push(zonu.Section { title: "", ids: [id] }) }
     } else { p = parts(a, false) }
-    if nothing_in(p) && (one.is_some() || !a.picked.is_empty() || bare(a) == 0) { return a.say(a.lang.none_to_share(), .None, mut cmds) }
+    if nothing_in(p) { return a.say(a.lang.none_to_share(), .None, mut cmds) }
     // Even a list of one is a list. Only explicitly chosen to-dos carry their notes and subtasks.
     if one.is_none() && a.picked.is_empty() {
         let title = one_line(a.heading())
@@ -164,12 +170,12 @@ pub fn hand_over(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
     }
     let top = cover(a, mut p)
     // What a message about it is called: the only to-do in it, the project or the page.
-    let title = if is_one(p) && a.book.todo_ix(p[0].ids[0]) is .Some(i) { named(a.lang, a.book.todos[i].title) } else { one_line(top) }
+    let title = if p.len() == 1 && p[0].heading.is_some() { p[0].title.clone() } else if is_one(p) && a.book.todo_ix(p[0].ids[0]) is .Some(i) { named(a.lang, a.book.todos[i].title) } else { one_line(top) }
     a.jobs.push(.Share { text: words(a, top, p), title: move title, at })
 }
 
 /// Whether that is a single to-do and not a project with one in it.
-priv fn is_one(parts: Vec<zonu.Section>) -> bool { parts.len() == 1 && parts[0].to.is_none() && parts[0].ids.len() == 1 }
+priv fn is_one(parts: Vec<zonu.Section>) -> bool { parts.len() == 1 && parts[0].to.is_none() && parts[0].ids.len() == 1 && parts[0].heading.is_none() }
 
 /// The picked to-dos as text for the Services menu, or nothing.
 pub fn picked_text(a: zonu.App) -> str {
@@ -220,6 +226,17 @@ pub fn paste(mut a: zonu.App, text: str, mut cmds: ui.Cmds<zonu.Msg>) {
         for s in mut t.steps { s.id = a.book.fresh_id() }
     }
     if project != 0 { let _ = make_headings(mut a.book, project, headings, mut fresh) }
+    // With a heading picked, what belongs to no other goes right under it.
+    let under = if project != 0 { a.heading_target() } else { 0 }
+    let loose: Vec<u64> = []
+    if under != 0 && a.book.heading_ix(under) is .Some(h) && a.book.headings[h].list == project && a.book.headings[h].archived.is_none() {
+        // A pasted checklist may already have ticks. Only a drag requires open to-dos.
+        for t in mut fresh {
+            if t.heading.is_some() { continue }
+            t.heading = .Some(under)
+            loose.push(t.id)
+        }
+    }
     let old = std.mem.take(mut a.book.todos)
     let start = if a.book.prefs.add_on_top { 0u64 } else { old.len() }
     if a.book.prefs.add_on_top {
@@ -231,6 +248,9 @@ pub fn paste(mut a: zonu.App, text: str, mut cmds: ui.Cmds<zonu.Msg>) {
     }
     for i in start..start + n { a.book.place_new(i, a.place, a.today, a.lang) }
     a.show_inserted(start, n)
+    if start != 0 && !loose.is_empty() && a.book.todos.find_index({ t => t.heading == .Some(under) }) is .Some(first) && first < start {
+        let _ = a.book.move_all_before(loose, a.book.todos[first].id)
+    }
     a.dirty = true
     a.hear(.Added)
     let said = if cut {
