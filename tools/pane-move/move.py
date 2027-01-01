@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Run from the root of a clean Zonu checkout. See README.md."""
 from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
+import argparse
 import json
 import os
 import re
@@ -176,7 +178,8 @@ def write(files):
 
 def wait_for_speed():
     # Match the script itself, not shells whose command text mentions it.
-    pattern = r'^([^ ]*/)?(ba|z)?sh ([-][^ ]+ )?([^ ]*/)?tools/speed[.]sh( |$)'
+    # Exclude -c shell wrappers, but allow multiple flags and spaces in the path.
+    pattern = r'^([^ ]*/)?(ba|z)?sh (-[^ c]+ )*([^-].*/)?tools/speed[.]sh( |$)'
     while True:
         status = subprocess.run(['pgrep', '-f', pattern], stdout=subprocess.DEVNULL).returncode
         if status == 1:
@@ -196,6 +199,26 @@ def check_probe(files):
     print(f'  probe check: {len(errors)} diagnostics, {time.monotonic()-start:.1f}s', flush=True)
     require(errors or (result['ok'] and not p.returncode), p.stdout[:600])
     return errors
+
+
+def site(ts, start, name):
+    """Follow the diagnostic's receiver chain, skipping call arguments and indexes."""
+    depth = 0
+    for i in range(start, len(ts)):
+        word = ts[i][0]
+        if word in ('(', '[', '{', '${'):
+            depth += 1
+        elif word in (')', ']', '}'):
+            depth -= 1
+            if depth < 0:
+                return None
+        elif depth == 0 and i > start:
+            if ts[i-1][0] == '.':
+                if word == name and (i+1 == len(ts) or ts[i+1][0] != '('):
+                    return i
+            elif word != '.':
+                return None
+    return None
 
 
 def bind(files, dest):
@@ -218,20 +241,23 @@ def bind(files, dest):
             src = trial[path]
             ts = list(tokens(src, path))
             lines = [0] + [m.end() for m in re.finditer('\n', src)]
-            scopes, scope = {}, 0
+            index = {t.start(): i for i, t in enumerate(ts)}
+            scopes, scope = [], 0
             for i, t in enumerate(ts):
                 if t[0] in ('fn', 'test'):
                     scope = i
-                scopes[t.start()] = scope
-            hints, rejected_at, edits = set(), set(), []
+                scopes.append(scope)
+            exact, hints, rejected_at, edits = set(), set(), set(), []
             for row, col, name in misses:
                 pos = lines[row-1] + col-1
-                m = re.match(r'(\w+(?:(?:\.\w+)|(?:\(\)))*)\.' + name + r'\b', src[pos:])
-                if m and pos in scopes:
-                    if name.startswith(TAG):
-                        rejected_at.add(pos + len(m[1]) + 1)
-                    else:
-                        hints.add((scopes[pos], m[1]))
+                i = site(ts, index[pos], name) if pos in index else None
+                if i is None:
+                    continue
+                if name.startswith(TAG):
+                    rejected_at.add(i)
+                else:
+                    exact.add(i)
+                    hints.add((scopes[i], src[pos:ts[i-1].start()]))
             for i, t in enumerate(ts):
                 name = t[0]
                 if i < 2 or ts[i-1][0] != '.' or name.removeprefix(TAG) not in dest:
@@ -243,10 +269,10 @@ def bind(files, dest):
                     j -= 2
                 receiver = src[ts[j].start():ts[i-1].start()]
                 key = (path, i)
-                if t.start() in rejected_at:
+                if i in rejected_at:
                     rejected.add(key)
                     edits.append((t.start(), t.start()+len(TAG), ''))
-                elif not name.startswith(TAG) and key not in rejected and (scopes[t.start()], receiver) in hints:
+                elif not name.startswith(TAG) and key not in rejected and (i in exact or (scopes[i], receiver) in hints):
                     edits.append((t.start(), t.start(), TAG))
             changed += len(edits)
             trial[path] = edit(src, edits)
@@ -269,7 +295,7 @@ def check_grouping(src, fields, indices, here):
     # Pulling later values up to the first Pane key crosses some App
     # initializers. Only allow simple reads and transfers of distinct fields.
     projection = r'\w+\.(?:pane\.)?' + TAG + r'\w+'
-    simple = (r'true|false|\d+|\w+(?:\.\w+)*(?: == "\w+")?|'
+    simple = (r'true|false|\d+|\w+(?:\.\w+)*(?: [=!]= "\w+")?|'
               + projection + r'\.clone\(\)|std\.mem\.take\(mut ' + projection +
               r'\)|std\.mem\.replace\(mut ' + projection + r', zonu\.\w+ \{\}\)')
     crossed = set()
@@ -409,25 +435,18 @@ def git(*args):
     return subprocess.check_output(['git', *args], text=True).strip()
 
 
-def clean(head):
-    require(git('rev-parse', 'HEAD') == head and not git('status', '--porcelain'), 'need a clean, unchanged checkout')
+def clean(head, branch):
+    require(git('rev-parse', 'HEAD') == head and git('branch', '--show-current') == branch
+            and not git('status', '--porcelain'), 'need a clean, unchanged checkout')
 
 
-def main():
-    require(len(sys.argv) == 1, 'usage: python3 /path/to/pane-move/move.py')
-    dest = table()
-    require(Path(CORE).exists(), 'run at the Zonu root')
-    if inventory(Path(CORE).read_text(), dest):
-        print('Already split. 0 changes.')
-        return
-    root = Path.cwd()
-    head = git('rev-parse', 'HEAD')
-    clean(head)
-    print('Base', head, flush=True)
+@contextmanager
+def scratch_copy(root):
     scratch = Path.home() / 'zonu-shots/27-windows'
     scratch.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=scratch, prefix='move-') as tmp:
-        tmp = Path(tmp)
+    tmp = Path(tempfile.mkdtemp(dir=scratch, prefix='move-'))
+    print('Scratch', tmp, flush=True)
+    try:
         for var in ('ZONU_HOME', 'ZONU_NIGHTLY_HOME'):
             (tmp / var).mkdir()
             os.environ[var] = str(tmp / var)
@@ -437,41 +456,85 @@ def main():
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(name, target)
         os.chdir(work)
+        yield tmp
+    except BaseException:
+        print('Kept scratch folder:', tmp, file=sys.stderr)
+        raise
+    finally:
+        os.chdir(root)
+    shutil.rmtree(tmp)
+
+
+def compare_shots(tmp, files, changed):
+    write({p: files[p] for p in changed})
+    before = shots(tmp / 'before')
+    write(changed)
+    pictures = shots(tmp / 'after')
+    require(before.keys() == pictures.keys(), f'picture list changed: {before.keys() ^ pictures.keys()}')
+    different = [str(p) for p in before if before[p].read_bytes() != pictures[p].read_bytes()]
+    require(not different, f'changed pictures: {different}')
+    print(len(before), 'pictures byte-identical')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--trial', action='store_true', help='stop after lint without writing to the checkout')
+    parser.add_argument('--allow-protected', action='store_true', help='allow main or a detached HEAD')
+    args = parser.parse_args()
+    dest = table()
+    require(Path(CORE).exists(), 'run at the Zonu root')
+    root = Path.cwd()
+    branch = git('branch', '--show-current')
+    require(args.allow_protected or branch not in ('', 'main'), 'use a feature branch (main or detached HEAD)')
+    head = git('rev-parse', 'HEAD')
+    print('Base', head, flush=True)
+    done = inventory(Path(CORE).read_text(), dest)
+    if not done:
+        clean(head, branch)
+    moved = [k for k in dest if dest[k] == 'Pane']
+    print(f'Inventory matches: {len(dest)} fields, {len(dest)-len(moved)} App, {len(moved)} Pane')
+    with scratch_copy(root) as tmp:
+        if done:
+            blood('check')
+            print('Already split. 0 changes.')
+            return
         files = {str(p): p.read_text() for p in Path('.').rglob('*.blood')}
         for path, src in files.items():
             require(TAG not in src, path + ': probe prefix already in use')
-        before = shots(tmp / 'before')
+        start = time.monotonic()
         trial = bind(files, dest)
+        print(f'Bound original uses in {time.monotonic()-start:.1f}s')
+        start = time.monotonic()
         original = {p: certified(p, s, trial[p]) for p, s in files.items()}
         result = {p: move(p, s, dest) for p, s in original.items()}
         transformed = {p: probe(p, s, True) for p, s in result.items()}
+        print(f'Prepared split in {time.monotonic()-start:.1f}s')
         errors = check_probe(transformed)
         require(not errors, '\n'.join(errors[:6]))
+        start = time.monotonic()
         prior, after = counts(trial, dest, False), counts(transformed, dest, True)
         for name in dest:
             require(prior[name] == after[name], f'{name}: {prior[name]} -> {after[name]}')
         for p in files:
             verify(p, original[p], result[p], dest)
-        print(f'Flattened and matched all {len(files)} files, including binding markers.')
         output = {p: s.replace(TAG, '') for p, s in result.items()}
         require(inventory(output[CORE], dest), 'missing Pane')
+        changed = {p: s for p, s in output.items() if files[p] != s}
+        print(f'Counted, flattened and matched {len(files)} files including bindings in {time.monotonic()-start:.1f}s')
         write(output)
         blood('check')
         require(json.loads(blood('lint', '--json'))['count'] == 0, 'lint findings')
-        blood('test')
-        pictures = shots(tmp / 'after')
-        require(before.keys() == pictures.keys(), f'picture list changed: {before.keys() ^ pictures.keys()}')
-        different = [str(p) for p in before if before[p].read_bytes() != pictures[p].read_bytes()]
-        require(not different, f'changed pictures: {different}')
-        print(len(before), 'pictures byte-identical')
-        os.chdir(root)
-        clean(head)
-        changed = {p: s for p, s in output.items() if files[p] != s}
-        write(changed)
+        if args.trial:
+            print('Trial only. Skipped pictures, tests and checkout writes.')
+        else:
+            compare_shots(tmp, files, changed)
+            blood('test')
+            os.chdir(root)
+            clean(head, branch)
+            write(changed)
     print('field destination declarations-before after uses-before after')
     for k in dest:
         print(k, dest[k], prior[k][0], after[k][0], prior[k][1], after[k][1])
-    moved = [k for k in dest if dest[k] == 'Pane']
     print(f'{len(changed)} files changed, {len(moved)}/{len(dest)} fields moved, '
           f'{sum(after[k][1] for k in moved)} uses rewritten, '
           f'{sum(n for _, n in after.values())} explicit uses, {time.monotonic()-START:.1f}s')
