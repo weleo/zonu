@@ -91,7 +91,16 @@ for part in LICENSE THIRD_PARTY_NOTICES.md; do cmp -s $part "$app/Contents/Resou
   "nu.zo.app.nightly 0.2.0 42 0.2.0-nightly.20261230+abc1234" ] || fail "wrong Info.plist"
 [ "$(key "$app" NSServices.0.NSPortName) $(key "$app" NSServices.0.NSMenuItem.default) $(key out/two/Zonu.app NSServices.0.NSPortName)" = \
   "nu.zo.app.nightly Add to Zonu Nightly nu.zo.app" ] || fail "wrong entry in the Services menu"
-plutil -lint -s "$app/Contents/Resources/de.lproj/ServicesMenu.strings" && [ -f "$app/Contents/Resources/Reminder.wav" ] || fail "no German entry, or no bell"
+[ -f "$app/Contents/Resources/Reminder.wav" ] || fail "no bell"
+# Every language the app names has its entry in the Services menu and says what it asks for. English is in Info.plist.
+[ "$(plutil -extract CFBundleLocalizations raw "$app/Contents/Info.plist")" = 9 ] || fail "not nine languages"
+for ((n = 1; n < 9; n++)); do
+  lang=$(key "$app" CFBundleLocalizations.$n)
+  for file in ServicesMenu InfoPlist; do plutil -lint -s "$app/Contents/Resources/$lang.lproj/$file.strings" || fail "$file for $lang"; done
+  added=$(plutil -extract "Add to Zonu Nightly" raw "$app/Contents/Resources/$lang.lproj/ServicesMenu.strings") || fail "no entry for $lang"
+  [[ $added = *"Zonu Nightly"* && $added != "Add to Zonu Nightly" ]] || fail "wrong entry for $lang: $added"
+  plutil -extract NSAppleEventsUsageDescription raw "$app/Contents/Resources/$lang.lproj/InfoPlist.strings" > /dev/null || fail "no reason for $lang"
+done
 [ "$(LC_ALL=C ls -A out/one) / $(LC_ALL=C ls -A out/two)" = "Zonu Nightly.app
 Zonu-Nightly.dmg / Zonu.app
 Zonu.dmg" ] || fail "something else in ZONU_OUT"

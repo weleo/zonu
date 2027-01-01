@@ -313,9 +313,18 @@ static AE *encode(NSDictionary *value) {
 
 uint32_t zonu_language(void);
 
+// One of nine texts, in the order of ALL_LANGS in core/lang.blood.
+static NSString *said(NSString *const words[9]) { return words[MIN(zonu_language(), 8u)]; }
+static NSString *busy(void) {
+    return said((NSString *[]){@"Zonu is busy.", @"Zonu ist beschäftigt.", @"Zonu est occupé.", @"Zonu è occupato.", @"Zonu está ocupado.",
+        @"Zonu занят.", @"Zonuは処理中です。", @"Zonu 正忙。", @"Zonu 正忙碌中。"});
+}
+
 static void reject(AE *reply, int32_t error, NSString *message) {
     if (reply.descriptorType == typeNull) return;
-    if (!message) message = zonu_language() ? @"Ungültiger AppleScript-Befehl." : @"Invalid AppleScript command.";
+    if (!message) message = said((NSString *[]){@"Invalid AppleScript command.", @"Ungültiger AppleScript-Befehl.",
+        @"Commande AppleScript non valide.", @"Comando AppleScript non valido.", @"Comando de AppleScript no válido.",
+        @"Недопустимая команда AppleScript.", @"AppleScriptコマンドが無効です。", @"AppleScript 命令无效。", @"AppleScript 指令無效。"});
     [reply setParamDescriptor:[AE descriptorWithInt32:error] forKeyword:keyErrorNumber];
     [reply setParamDescriptor:[AE descriptorWithString:message] forKeyword:keyErrorString];
 }
@@ -332,7 +341,7 @@ static NSAppleEventManagerSuspensionID suspended;
 @implementation ZonuScripts
 - (void)receive:(AE *)event reply:(AE *)reply {
     if (![NSThread isMainThread] || suspended) {
-        reject(reply, errAEEventNotHandled, zonu_language() ? @"Zonu ist beschäftigt." : @"Zonu is busy.");
+        reject(reply, errAEEventNotHandled, busy());
         return;
     }
     NSData *bytes;
@@ -398,8 +407,8 @@ uint64_t zonu_script_take(uint8_t *out, size_t room) {
     // It waited behind an open menu or dialog until the script gave up. Doing it now would surprise, or do it twice.
     if (pending && NSProcessInfo.processInfo.systemUptime - arrived > patience) {
         pending = nil;
-        const char *busy = zonu_language() ? "Zonu ist beschäftigt." : "Zonu is busy.";
-        zonu_script_reply((const uint8_t *)busy, strlen(busy), errAEEventNotHandled);
+        const char *words = busy().UTF8String;
+        zonu_script_reply((const uint8_t *)words, strlen(words), errAEEventNotHandled);
     }
     size_t n = pending.length;
     if (n && n <= room) {
@@ -441,7 +450,8 @@ void zonu_script_menu(const uint8_t *home, size_t length) {
     NSArray<NSString *> *files = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir.path error:nil];
     static ZonuScriptMenu *target;
     target = [ZonuScriptMenu new];
-    NSMenu *menu = [[NSMenu alloc] initWithTitle:zonu_language() ? @"Skripte" : @"Scripts"];
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:said((NSString *[]){@"Scripts", @"Skripte", @"Scripts", @"Script", @"Scripts",
+        @"Скрипты", @"スクリプト", @"脚本", @"工序指令"})];
     for (NSString *file in [files sortedArrayUsingSelector:@selector(localizedStandardCompare:)]) {
         if ([file hasPrefix:@"."] || ![file.pathExtension.lowercaseString isEqual:@"scpt"] ||
             [file rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) continue;
