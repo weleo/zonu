@@ -11,6 +11,14 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ## [Unreleased]
 
+### Added
+
+- On a project page with no to-do selected, press ⌘K to complete the project or ⌥⌘K to cancel it. Press ⇧⌘F to
+  search the project’s note.
+- Select several projects and press ⌘D to duplicate them together. The Move arrow in the toolbar opens the same
+  list of destinations as ⇧⌘M.
+- In the Logbook, click a finished project to select it, then press Return or double-click to open it.
+
 ## [0.4.0] - 2027-01-01
 
 The biggest update so far. Say when you want to start a to-do and when it has to be done, open it right in its list, give it
