@@ -1,0 +1,363 @@
+/// The active card field. A check is tied to an open item, a visit and a revision.
+/// AppKit only receives a slice of that field, outside drawing and input dispatch.
+namespace zonu.spell
+
+@derive(Copy, Eq)
+struct Focus {
+    todo: u64
+    field: Field
+    from: u64
+    to: u64
+}
+
+fn focus(a: zonu.App, w: ui.Scene<zonu.Msg>) -> Option<Focus> {
+    if a.open == 0 || !a.window || a.bar.up.is_some() || a.settings || w.eph.preedit.is_some() ||
+        !(a.popup is .None | .Note { .. } | .Text { .. }) { return .None }
+    let id = w.focused()
+    let todo = a.open
+    if id == a.note_paper() && a.note_focus && a.note.mark.is_empty() && todo == a.note.id {
+        if a.book.todo_ix(todo) is .Some(i) {
+            if a.note.doc.text != a.book.todos[i].note { return .None }
+        } else if !(a.card.fresh is .Some(f) && f.out && f.was.id == todo && f.todo.note == a.note.doc.text) { return .None }
+        let (from, to) = a.note.span()
+        return .Some(Focus { todo, field: .Note, from, to })
+    }
+    if id == zonu.title_field(a) && a.title.on && a.title.marked.is_empty() {
+        if a.title.field.value != a.title.raw && a.title.is_raw() { return .None }
+        if a.book.todo_ix(todo) is .Some(i) && !a.title.field.value.trim().is_empty() &&
+            a.title.field.value != a.book.todos[i].title && a.title.field.value.trim() != a.book.todos[i].title { return .None }
+        let s = a.title.field.selection
+        return .Some(Focus { todo, field: .Title, from: s.start(), to: s.end() })
+    }
+    if a.half.is_some() { return .None }
+    let (from, to) = if w.eph.selection is .Some(s) && s.field == id {
+        (std.num.min(s.anchor, s.head).to_u64(), std.num.max(s.anchor, s.head).to_u64())
+    } else if w.eph.caret is .Some(c) && c.field == id { (c.at.to_u64(), c.at.to_u64()) } else { return .None }
+    if id == zonu.comment_field(a) && a.comment_on { return .Some(Focus { todo, field: .Comment, from, to }) }
+    if a.checklist.editing is .Some(step) && id == zonu.step_field(a, step) {
+        if a.book.todo_ix(todo) is .Some(i) && a.book.todos[i].step_ix(step) is .Some(k) &&
+            a.book.todos[i].steps[k].title != a.checklist.line.field.value { return .None }
+        return .Some(Focus { todo, field: .Step { id: step }, from, to })
+    }
+    .None
+}
+
+fn send(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, move msg: zonu.Msg) -> bool needs { ui.WindowHost } {
+    r.send(mut a, .Main, move msg, { mut a, move msg, mut c => a.update(move msg, mut c) })
+}
+
+fn select(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, field: Field, from: u64, to: u64) needs { ui.WindowHost } {
+    match field {
+        .None => {}
+        .Note => for (at, extend) in [(from, false), (to, true)] {
+            send(mut r, mut a, .Note { act: .Go { to: at, late: false, extend, column: .None } })
+        }
+        .Title => { let _ = send(mut r, mut a, .Title { act: .Place { anchor: from, caret: to, late: false } }) }
+        .Step { id } => { let _ = send(mut r, mut a, .StepText { id, change: .Some(zonu.title.Change { op: .Select, anchor: from, caret: to }) }) }
+        .Comment => if r.find_slot(.Main) is .Some(slot) && r.take_slot(slot) is .Some(w) {
+            let _ = w.session.scene.eph.select(zonu.comment_field(a), from.to_u32(), to.to_u32())
+            w.session.scene.invalidate()
+            r.restore_slot(slot, move w)
+        }
+    }
+}
+
+fn replace(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, field: Field, from: u64, to: u64, text: str) needs { ui.WindowHost } {
+    if text.is_empty() || zonu.note.clean(text) != text { return }
+    if !(field is .Note) && text != ui.field_single_line(text) { return }
+    // A committed replacement is a separate undo step, even for one smart quote.
+    let change = zonu.title.Change { op: .Commit, anchor: from, caret: to, text: text.clone() }
+    match field {
+        .None => {}
+        .Note => { let _ = send(mut r, mut a, .Note { act: .Replace { from, to, text: text.clone() } }) }
+        .Title => { let _ = send(mut r, mut a, .Title { act: .Change { change } }) }
+        .Step { id } => { let _ = send(mut r, mut a, .StepText { id, change: .Some(move change) }) }
+        // The toolkit owns this draft and its undo stack. Commit through the same field.
+        .Comment => if r.find_slot(.Main) is .Some(slot) && r.take_slot(slot) is .Some(w) {
+            let id = zonu.comment_field(a)
+            if w.session.scene.focused() == id && w.session.scene.eph.preedit.is_none() {
+                let _ = w.session.scene.eph.select(id, from.to_u32(), to.to_u32())
+                w.session.scene.input_with(mut a, .Commit { text: text.clone(), composed: true }, { a, mut v => zonu.draw(a, mut v) }, { mut a, move msg, move c =>
+                    let c = move c
+                    a.update(move msg, mut c)
+                    c
+                })
+            }
+            r.restore_slot(slot, move w)
+        }
+    }
+}
+
+struct Document {
+    field: Field
+    tag: u64
+    language: str = ""
+    flags: u64
+}
+
+pub struct Session {
+    priv todo: u64 = 0
+    priv documents: Vec<Document> = []
+    priv last: Option<Focus> = .None
+    priv text: str = ""
+    priv serial: u64 = 0
+    priv pending: Vec<Fragment> = []
+    priv latest: u64 = 0
+    priv typed: str = ""
+    priv next: bool = false
+    priv panel: bool = false
+    priv showing: u64 = 0
+    priv chosen: Option<zonu.checker.Hit> = .None
+}
+
+pub fn Session.new() -> Session { Session {} }
+
+fn Session.number(mut s: Session) -> u64 {
+    s.serial += 1
+    s.serial
+}
+
+pub fn Session.close(mut s: Session) needs { zonu.checker.Mac } {
+    for d in s.documents { zonu.checker.Mac.close(d.tag) }
+    s.documents = []
+    s.last = .None
+    s.text = ""
+    s.chosen = .None
+    s.pending = []
+    s.showing = 0
+}
+
+fn Session.document(mut s: Session, field: Field) -> u64 needs { zonu.checker.Mac } {
+    for i in 0..s.documents.len() { if s.documents[i].field == field { return i } }
+    s.documents.push(Document { field, tag: zonu.checker.Mac.document(), flags: zonu.checker.Mac.defaults() })
+    s.documents.len() - 1
+}
+
+fn same(a: zonu.App, field: Field, was: str) -> bool {
+    match field {
+        .None => false
+        .Note => a.note.doc.text == was
+        .Title => a.title.field.value == was
+        .Step { .. } => a.checklist.line.field.value == was
+        .Comment => a.comment_draft == was
+    }
+}
+
+fn value(a: zonu.App, field: Field) -> str {
+    match field {
+        .None => ""
+        .Note => a.note.doc.text.clone()
+        .Title => a.title.field.value.clone()
+        .Step { .. } => a.checklist.line.field.value.clone()
+        .Comment => a.comment_draft.clone()
+    }
+}
+
+fn Session.request(mut s: Session, d: Document, from: u64, to: u64) needs { zonu.checker.Mac } {
+    s.latest = 0
+    let flags = if s.typed.is_empty() { d.flags & (SPELLING | GRAMMAR) } else { d.flags }
+    if s.next { flags |= SPELLING }
+    if from >= to || flags == 0 { return }
+    s.latest = s.number()
+    s.pending.push(Fragment { token: s.latest, at: 0, from, to })
+    zonu.checker.check(d.tag, s.latest, s.text[from..to], flags, d.language)
+}
+
+fn Session.clear(mut s: Session, mut state: State) {
+    s.chosen = .None
+    s.showing = 0
+    state.mistake = false
+    state.guesses = []
+}
+
+fn Session.show(mut s: Session, mut state: State, d: Document, hit: zonu.checker.Hit, context: bool) needs { zonu.checker.Mac } {
+    let word = s.text[hit.from..hit.to]
+    s.chosen = .Some(hit.clone())
+    if context {
+        state.mistake = hit.kind == SPELLING
+        state.guesses = if state.mistake { zonu.checker.guesses(word, hit.language, d.tag) } else { hit.guesses.clone() }
+    } else {
+        s.showing = s.number()
+        zonu.checker.panel(d.tag, s.showing, word, s.panel)
+        s.panel = false
+    }
+}
+
+/// Called once per turn. A late reply can mark only its original document and revision.
+/// Automatic edits additionally require the insertion point to have stayed still.
+pub fn Session.turn(mut s: Session, mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, writable: bool)
+needs { zonu.checker.Mac, ui.WindowHost } {
+    let request = std.mem.replace(mut a.spell.want, .None)
+    let typed = std.mem.take(mut a.spell.typed)
+    if request is .Some(.Stop) { zonu.checker.speak("") }
+    if s.todo != a.open { s.close(); s.todo = a.open }
+    let at: Option<Focus> = .None
+    if writable && !r.quit_requested() && a.open != 0 && r.find_slot(.Main) is .Some(slot) && r.take_slot(slot) is .Some(w) {
+        at = focus(a, w.session.scene)
+        if at is .Some(f) && f.field is .Note && w.session.scene.rect_of(a.note_paper()) is .Some(sheet) {
+            let top = -sheet.y
+            let bottom = top + w.session.scene.slab.v.vh
+            if a.spell.top != top || a.spell.bottom != bottom { w.session.scene.invalidate(); r.wake_now() }
+            a.spell.top = top
+            a.spell.bottom = bottom
+        }
+        if at is .Some(f) && f.field is .Step { .. } | .Comment {
+            let (shift, width) = (a.spell.shift, a.spell.width)
+            let id = w.session.scene.focused()
+            a.spell.first = f.from
+            a.spell.width = if w.session.scene.rect_of(id) is .Some(rect) { rect.w } else { 0.0 }
+            a.spell.shift = 0.0
+            for line in w.session.scene.routing.displayed.fields {
+                if line.target.owner.key == id.bits { a.spell.shift = line.slide_dx; break }
+            }
+            if shift != a.spell.shift || width != a.spell.width { w.session.scene.invalidate(); r.wake_now() }
+        }
+        r.restore_slot(slot, move w)
+    }
+    let .Some(f) = at else {
+        s.last = .None
+        s.pending = []
+        a.spell.active = false
+        a.spell.hits = []
+        s.clear(mut a.spell)
+        while zonu.checker.take().is_some() {}
+        return
+    }
+    let visit = !(s.last is .Some(prev) && prev.field == f.field && prev.todo == f.todo)
+    let edited = visit || !same(a, f.field, s.text)
+    let moved = s.last != at
+    let i = s.document(f.field)
+    let reset = false
+    if moved || edited {
+        s.clear(mut a.spell)
+        s.typed = ""
+        s.next = false
+        s.panel = false
+    }
+    s.last = at
+    a.spell.field = f.field
+    a.spell.active = true
+    a.spell.selected = f.from != f.to
+    if request is .Some(cmd) {
+        match cmd {
+            .Toggle { bit } => { s.documents[i].flags ^= bit; reset = true }
+            .Language { code } => { s.documents[i].language = code.clone(); reset = true }
+            .Next | .Panel => { s.next = true; s.panel = cmd is .Panel; reset = true }
+            _ => {}
+        }
+    }
+    let d = s.documents[i].clone()
+    a.spell.flags = d.flags
+    a.spell.language = d.language.clone()
+    if edited || reset {
+        let old = std.mem.take(mut s.text)
+        s.text = value(a, f.field)
+        if visit || reset {
+            s.pending = []
+            a.spell.hits = []
+            s.typed = ""
+            s.request(d, 0, s.text.len())
+        } else {
+            let (from, to, before) = changed(old, s.text)
+            a.spell.invalidate(from, to, before)
+            s.pending = remaining(s.pending, from, to, before)
+            if f.from == f.to && s.last.is_some() && !typed.is_empty() && typed.len() <= f.to && f.to <= s.text.len() &&
+                s.text.is_char_boundary(f.to - typed.len()) && s.text.is_char_boundary(f.to) &&
+                s.text[f.to - typed.len()..f.to] == typed { s.typed = move typed }
+            s.request(d, from, to)
+        }
+        r.invalidate(.Main)
+    }
+    if f.from > f.to || f.to > s.text.len() || !s.text.is_char_boundary(f.from) || !s.text.is_char_boundary(f.to) { return }
+    if request is .Some(cmd) && !moved && !edited {
+        let part = s.text[f.from..f.to].clone()
+        if cmd is .Speak { zonu.checker.speak(if part.is_empty() { s.text } else { part }) }
+        if cmd is .Transform { mode } && !part.is_empty() {
+            let result = zonu.checker.transform(part, mode)
+            if result != part { replace(mut r, mut a, f.field, f.from, f.to, result); return }
+        }
+        if s.chosen is .Some(hit) {
+            if cmd is .Correct { index } && index < a.spell.guesses.len() {
+                let word = a.spell.guesses[index].clone()
+                replace(mut r, mut a, f.field, hit.from, hit.to, word)
+                return
+            }
+            if cmd is .Ignore | .Learn && hit.kind == SPELLING {
+                zonu.checker.word(d.tag, s.text[hit.from..hit.to], cmd is .Learn)
+                s.last = .None
+                r.wake_now()
+                return
+            }
+        }
+    }
+    while zonu.checker.take() is .Some(reply) {
+        // Find Next targets the current field even when the previous selection
+        // has changed. Ignore and Change belong only to the exact displayed hit.
+        if reply.action == "next" {
+            a.spell.want = .Some(.Next)
+            r.wake_now()
+            return
+        }
+        if reply.token == s.showing && s.showing != 0 {
+            if s.chosen is .Some(hit) && f.from == hit.from && f.to == hit.to {
+                if reply.action == "replace" {
+                    replace(mut r, mut a, f.field, hit.from, hit.to, reply.text)
+                    a.spell.want = .Some(.Next)
+                    r.wake_now()
+                    return
+                }
+                if reply.action == "ignore" && hit.kind == SPELLING { zonu.checker.word(d.tag, s.text[hit.from..hit.to], false) }
+                a.spell.want = .Some(.Next)
+                r.wake_now()
+                return
+            }
+        }
+        if !s.pending.any({ p => p.token == reply.token }) { continue }
+        let checks = std.mem.take(mut s.pending)
+        for p in checks { if p.token != reply.token { s.pending.push(p) } }
+        let urls = if f.field is .Note { [] } else { zonu.markdown.addresses(s.text) }
+        for h in move reply.hits {
+            let .Some((start, end)) = located(checks, reply.token, h.from, h.to) else { continue }
+            h.from = start
+            h.to = end
+            if !boundary(s.text, h.from) || !boundary(s.text, h.to) { continue }
+            if f.field is .Note && !prose(a.note.doc, h.from, h.to) || urls.any({ u => h.to > u.0 && h.from < u.1 }) { continue }
+            if h.kind == SPELLING || h.kind == GRAMMAR { a.spell.hits.push(move h); continue }
+            if reply.token == s.latest && accepts(h, s.text, s.typed, f.to) && a.popup is .None && a.title_bar.front && !h.replacement.is_empty() {
+                let result = h.replacement.clone()
+                result.push(s.text[h.to..f.to])
+                replace(mut r, mut a, f.field, h.from, f.to, result)
+                return
+            }
+        }
+        a.spell.hits.sort_by({ (x: zonu.checker.Hit, y: zonu.checker.Hit) -> Ordering => x.from.cmp(y.from) })
+        r.invalidate(.Main)
+    }
+    if s.next && s.pending.is_empty() {
+        s.next = false
+        for wrap in [false, true] {
+            for hit in a.spell.hits {
+                if wrap || hit.from >= f.to {
+                    let h = hit.clone()
+                    select(mut r, mut a, f.field, h.from, h.to)
+                    s.last = .Some(Focus { from: h.from, to: h.to, ..f })
+                    s.show(mut a.spell, d, h, false)
+                    return
+                }
+            }
+        }
+        zonu.checker.panel(d.tag, 0, "", s.panel)
+        s.panel = false
+    }
+    if a.popup is .Note { .. } | .Text { .. } {
+        let point = a.spell.menu_at ?? f.from
+        s.clear(mut a.spell)
+        for hit in a.spell.hits {
+            if hit.from <= point && point <= hit.to {
+                let h = hit.clone()
+                s.show(mut a.spell, d, h, true)
+                break
+            }
+        }
+    } else { a.spell.menu_at = .None }
+}

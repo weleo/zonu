@@ -1,0 +1,146 @@
+/// State shared by the Edit menu, the field under the pointer and the system spelling panel.
+/// No checker reply may edit anything unless this is still the same visit to the same field.
+namespace zonu.spell
+
+@derive(Copy, Eq, Show)
+pub enum Field { None, Title, Note, Step { id: u64 }, Comment }
+
+@derive(Eq)
+pub enum Act {
+    Panel, Next, Toggle { bit: u64 }, Language { code: str }
+    Transform { mode: u64 }, Speak, Stop, Correct { index: u64 }, Ignore, Learn, Writing
+    Menu { field: Field, at: u64, x: f32, y: f32 }
+}
+
+pub struct State {
+    pub shift: f32 = 0.0
+    pub width: f32 = 0.0
+    pub first: u64 = 0
+    pub top: f32 = 0.0
+    pub bottom: f32 = 0.0
+    pub active: bool = false
+    pub selected: bool = false
+    pub field: Field = .None
+    pub flags: u64 = 0
+    pub language: str = ""
+    pub mistake: bool = false
+    pub guesses: Vec<str> = []
+    pub writing_available: bool = false
+    pub writing: bool = false
+    pub want: Option<Act> = .None
+    pub hits: Vec<zonu.checker.Hit> = []
+    pub typed: str = ""
+    pub menu_at: Option<u64> = .None
+}
+
+pub fn State.request(mut s: State, move act: Act) {
+    if act is .Writing { s.writing = s.writing_available; return }
+    s.want = .Some(move act)
+}
+
+/// Where the spell checker can change text. In particular, never make smart
+/// punctuation out of part of a URL, or edit the contents of a Markdown code span.
+pub fn prose(d: zonu.markdown.Doc, from: u64, to: u64) -> bool {
+    if to > d.text.len() || from >= to { return false }
+    let p = d.find(from)
+    if p.row >= d.rows.len() { return false }
+    let row = d.rows[p.row]
+    if row.block is .Code | .Fence || p.start + row.len < to { return false }
+    for i in p.span..p.span + row.spans {
+        let span = d.spans[i]
+        if span.from + p.start >= to { break }
+        if span.to + p.start > from && span.style & (zonu.markdown.CODE | zonu.markdown.LINK | zonu.markdown.SIGN) != 0 { return false }
+    }
+    true
+}
+
+pub fn boundary(text: str, i: u64) -> bool {
+    zonu.note.boundary(text, i)
+}
+
+/// Recheck the changed paragraph. A single pasted line can be very long, so use
+/// at most a short window on each side. Never cut inside a character.
+pub fn changed(was: str, now: str) -> (u64, u64, u64) {
+    let (x, y) = (std.bytes.of_str(was), std.bytes.of_str(now))
+    let n = std.num.min(was.len(), now.len())
+    let i = 0u64
+    while i + 1024 <= n && x[i..i + 1024] == y[i..i + 1024] { i += 1024 }
+    while i < n && was.byte(i) == now.byte(i) { i += 1 }
+    i = now.floor_char_boundary(i)
+    let tail = 0u64
+    while tail + 1024 <= n - i && x[x.len() - tail - 1024..x.len() - tail] == y[y.len() - tail - 1024..y.len() - tail] { tail += 1024 }
+    while tail < n - i && was.byte(was.len() - tail - 1) == now.byte(now.len() - tail - 1) { tail += 1 }
+    let (start, end) = (i, now.len() - tail)
+    while start > 0 && i - start < 1024 && now.byte(start - 1) != '\n' { start -= 1 }
+    while end < now.len() && end - (now.len() - tail) < 1024 && now.byte(end) != '\n' { end += 1 }
+    while !now.is_char_boundary(end) { end += 1 }
+    (now.floor_char_boundary(start), end, was.len() - (now.len() - end))
+}
+
+pub fn State.invalidate(mut s: State, start: u64, end: u64, old_end: u64) {
+    let keep: Vec<zonu.checker.Hit> = []
+    for h in move std.mem.take(mut s.hits) {
+        if h.to <= start { keep.push(move h) }
+        else if h.from >= old_end {
+            h.from = h.from - old_end + end
+            h.to = h.to - old_end + end
+            keep.push(move h)
+        }
+    }
+    s.hits = move keep
+}
+
+/// Automatic changes must touch the latest insertion or end at the
+/// delimiter just typed. Never rewrite an earlier word in the same sentence.
+pub fn accepts(h: zonu.checker.Hit, text: str, typed: str, caret: u64) -> bool {
+    if typed.is_empty() || typed.len() > caret || caret > text.len() || h.from >= h.to || h.to > caret { return false }
+    let start = caret - typed.len()
+    if !text.is_char_boundary(start) || text[start..caret] != typed || !boundary(text, h.from) || !boundary(text, h.to) { return false }
+    if h.kind == QUOTES || h.kind == DASHES { return h.to == caret && (typed == "\"" || typed == "'" || typed == "-") }
+    if h.kind != CORRECTION && h.kind != REPLACEMENT { return false }
+    h.to == start && (typed == " " || typed == "." || typed == "," || typed == "!" || typed == "?")
+}
+
+/// A portion of a pending check that still describes exactly the same bytes.
+/// The source starts at offset `at` in the check. Its current location is from..to.
+/// When typing overtakes the first check, only the changed paragraph is sent again.
+@derive(Copy, Eq, Show)
+struct Fragment { token: u64, at: u64, from: u64, to: u64 }
+
+fn remaining(checks: Vec<Fragment>, from: u64, to: u64, before: u64) -> Vec<Fragment> {
+    let out: Vec<Fragment> = []
+    for part in checks {
+        if part.from < from { out.push(Fragment { to: std.num.min(part.to, from), ..part }) }
+        if part.to > before {
+            let cut = std.num.max(part.from, before)
+            out.push(Fragment { token: part.token, at: part.at + (cut - part.from), from: cut - before + to, to: part.to - before + to })
+        }
+    }
+    out
+}
+
+fn located(checks: Vec<Fragment>, token: u64, start: u64, end: u64) -> Option<(u64, u64)> {
+    if start >= end { return .None }
+    for part in checks {
+        if part.token == token && start >= part.at && end - part.at <= part.to - part.from {
+            return .Some((part.from + (start - part.at), part.from + (end - part.at)))
+        }
+    }
+    .None
+}
+
+namespace zonu
+
+/// An undo, paste, programmatic change or composition is never an invitation
+/// to make a second automatic edit. Only direct typing in the visited field is.
+fn App.spell_typing(mut a: zonu.App, msg: zonu.Msg) {
+    if !a.spell.active { return }
+    let field = a.spell.field
+    a.spell.typed = match msg {
+        .CommentDraft { typed, .. } if field is .Comment && a.half.is_none() => typed.clone()
+        .Note { act: .Type { text } } if field is .Note && a.note.mark.is_empty() => text.clone()
+        .Title { act: .Change { change } } if field is .Title && change.op is .Type && a.title.marked.is_empty() => change.text.clone()
+        .StepText { id, change: .Some(change), .. } if field == (zonu.spell.Field.Step { id }) && change.op is .Type && a.half.is_none() => change.text.clone()
+        _ => ""
+    }
+}
