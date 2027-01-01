@@ -1,0 +1,162 @@
+/// The app changes more than what somebody chose, and that is never a choice. It doesn't win over one, see `Entity.yield`. A start takes a to-do out of the Inbox, and a reminder goes along with the
+/// start day. If another device has changed that part meanwhile and the window doesn't show it yet, then what the app did
+/// there is no answer to it. So it comes out as if that had been in the window already: what was chosen counts, and the
+/// rest follows from it.
+///
+/// Two choices can lead to the same book. Anytime in the Inbox and a move to No Project are one of them. Then the project
+/// that somebody else chose stays.
+namespace zonu.sync
+
+/// The book has this, but it is nobody's edit.
+fn Entity.follow(mut e: Entity, no: u32, move value: zonu.sync.Value) {
+    let k = e.slot(no)
+    if k == e.regs.len() || e.regs[k].no != no { return }
+    e.regs[k].base = if e.regs[k].value == value { .None } else { .Some(move value) }
+    e.fresh = true
+}
+
+/// What the app did by itself. It counts from right behind what it takes the place of. So it wins over what this device knew,
+/// and never over what somebody chose elsewhere since, whenever that arrives. If that has arrived already, nothing is written.
+fn Entity.yield(mut e: Entity, no: u32, move value: zonu.sync.Value, mut p: Pen) {
+    let k = e.slot(no)
+    let has = e.has(no)
+    if has && (e.regs[k].base is .Some(_) || e.regs[k].value == value) { e.follow(no, move value); return }
+    // Nobody ever chose anything there, as far as is known here. Then any choice wins.
+    let stamp = if !has || e.regs[k].stamp.is_copy() { p.stamp.as_copy() } else {
+        let was = e.regs[k].stamp
+        zonu.sync.Stamp { hlc: if was.node == std.u64.MAX { was.hlc + 1 } else { was.hlc }, node: std.u64.MAX }
+    }
+    let q = Pen { stamp }
+    e.write(no, move value, mut q)
+    p.used = true
+}
+
+/// Only what was there before can have been changed by the app along with something else.
+priv fn Entity.is_old(e: Entity, p: Pen) -> bool { !e.anew && e.keeps.is_empty() && !e.wrote(ALIVE, p) }
+
+fn Entity.based_link(e: Entity, no: u32) -> Option<zonu.sync.Id> { ref_in(e.based(no)) }
+
+/// Whether the book had something with this id until this look.
+fn Replica.went(r: Replica, kind: u8, id: Option<zonu.sync.Id>) -> bool {
+    let .Some(x) = id else { return false }
+    x != INBOX && r.state.find(kind, x) is .Some(k) && r.state.all[k].seen != r.turn
+}
+
+/// Whether this is a list for to-dos without a project, inside or outside an area. One that is new in this look may have no
+/// fields yet.
+priv fn Replica.is_unfiled(r: Replica, id: Option<zonu.sync.Id>) -> bool {
+    id is .Some(x) && (x == loose_id(.None) || r.state.find(LIST, x) is .Some(k) && r.state.all[k].flag(LOOSE, false))
+}
+
+priv fn Replica.is_outside(r: Replica, id: Option<zonu.sync.Id>) -> bool {
+    r.is_unfiled(id) && (id == .Some(loose_id(.None)) || id is .Some(x) && r.state.find(LIST, x) is .Some(k) && r.state.all[k].link(PARENT) is .None)
+}
+
+/// Whether the app took this out of a list or an area that went, and put it in no project or the Inbox. `done` ones also leave
+/// a project that goes into the Trash with its area.
+priv fn Replica.is_rehomed(r: Replica, i: u64, home: Option<zonu.sync.Id>, done: bool) -> bool {
+    let had = r.state.all[i].based_link(PARENT)
+    if had == home || !(home is .None || home == .Some(INBOX) || r.is_unfiled(home)) { return false }
+    match had {
+        .Some(x) => r.went(LIST, had) || done && r.is_unfiled(home) && r.state.find(LIST, x) is .Some(l) && r.binned.contains(l)
+        .None => r.state.all[i].is_hidden(PARENT)
+    }
+}
+
+/// Where the app put it then. Another device may have found a better place for it.
+fn Replica.follow_home(mut r: Replica, i: u64, home: Option<zonu.sync.Id>, mut p: Pen, done: bool = false) -> bool {
+    if !r.is_rehomed(i, home, done) { return false }
+    // The list got the ID that it should have. Everybody shows it there anyway, and saying so could undo a move.
+    let is_same = home is .Some(x) && r.replacement(r.state.all[i].based_link(PARENT)) is .Some(n) && r.list_ref(n) == x
+    if is_same { r.state.all[i].follow(PARENT, ref_value(home)); return true }
+    // It only shows there because of tidying, so what it says is what the app replaced.
+    if r.is_tidied(i) { r.state.all[i].settle(PARENT, .None) }
+    r.state.all[i].yield(PARENT, ref_value(home), mut p)
+    true
+}
+
+/// Comes before anything of `t` is compared.
+fn Replica.follow_choices(mut r: Replica, t: zonu.Todo, i: u64, home: Option<zonu.sync.Id>, mut p: Pen) {
+    if !r.state.all[i].is_old(p) { return }
+    let had = r.state.all[i].based_link(PARENT)
+    let before = r.state.all[i].based_when()
+    let is_moved = r.follow_home(i, home, mut p, t.is_done())
+    let under = r.state.all[i].based_link(UNDER)
+    if t.heading is .None && under is .Some(_) && (is_moved || r.went(HEADING, under)) { r.state.all[i].yield(UNDER, .Null, mut p) }
+    if had == home { return }
+    // No Project is for what somebody decided about, so without a start it gets Anytime.
+    if had != .Some(INBOX) && r.is_unfiled(home) && before is .None && t.when is .Some(.Anytime) {
+        r.state.all[i].yield(WHEN, text(std.json.encode(t.when)), mut p)
+    }
+    if is_moved { return }
+    let e = r.state.all[i]
+    // What has a start and is in the Inbox shows under No Project everywhere, see `is_planned`. So that needs no saying, and
+    // doesn't win over a move that hasn't even arrived yet.
+    let filed = had == .Some(INBOX) && r.is_outside(home) && before is .None && t.when is .Some(_)
+    // Undone before the window has caught up.
+    let is_undone = home == .Some(INBOX) && r.is_outside(had) && before is .Some(_) && t.when is .None && e.is_hidden(PARENT) &&
+        !r.is_tidied(i) && e.is_later(WHEN, PARENT, r.node)
+    if !filed && !is_undone { return }
+    r.state.all[i].follow(PARENT, ref_value(home))
+    if t.heading is .None && r.state.all[i].is_hidden(UNDER) { r.state.all[i].follow(UNDER, .Null) }
+}
+
+/// Whether `node` wrote the first of these fields, and after the second.
+priv fn Entity.is_later(e: Entity, no: u32, other: u32, node: u64) -> bool {
+    let (x, y) = (e.slot(no), e.slot(other))
+    e.has(no) && e.has(other) && e.regs[x].stamp.node == node && e.regs[x].stamp.hlc > e.regs[y].stamp.hlc
+}
+
+/// A repeat needs a date, so one without it starts today. Somebody may have chosen one elsewhere.
+fn Entity.hold_due(mut e: Entity, due: Option<i64>, repeat: Option<zonu.Repeat>, mut p: Pen) {
+    let starts = due is .Some(_) && !(e.based(DUE) is .Some(.I { .. })) && repeat is .Some(_) && !(e.based(REPEAT) is .Some(.B { .. }))
+    if starts && e.is_old(p) { e.yield(DUE, int_value(due), mut p) } else { e.hold_maybe(DUE, due, mut p) }
+}
+
+// ---- Reminders ----
+// One on the start day is a time of day and goes wherever the start goes, so the day and the time can be changed apart from
+// each other. Any other is a moment of its own.
+
+/// The value of `REMIND`: twice the minute since 1970, or for one on the start day twice the minute of the day plus 1.
+fn remind_value(at: Option<i64>, when: Option<zonu.When>) -> zonu.sync.Value {
+    let .Some(n) = at else { return .Null }
+    if when is .Some(.Day { day, .. }) && day == n.div_floor(1440) { .I { n: (n - day * 1440) * 2 + 1 } }
+    else { .I { n: std.num.clamp(n, -zonu.FAR * 1440, zonu.FAR * 1440) * 2 } }
+}
+
+/// The minute it stands for. Without a start day, one of that day is silent.
+fn remind_in(value: Option<i64>, when: Option<zonu.When>) -> Option<i64> {
+    let n = value?
+    let half = n.div_floor(2)
+    if n == half * 2 { return .Some(half) }
+    if when is .Some(.Day { day, .. }) { .Some(std.num.clamp(day, -zonu.FAR, zonu.FAR) * 1440 + half) } else { .None }
+}
+
+fn Entity.when(e: Entity) -> Option<zonu.When> { e.read_json<Option<zonu.When>>(WHEN, .None) }
+fn Entity.remind(e: Entity) -> Option<i64> { if e.int(REMIND) is .Some(n) { remind_in(.Some(n), e.when()) } else { .None } }
+
+priv fn Entity.based_when(e: Entity) -> Option<zonu.When> {
+    if !e.is_hidden(WHEN) { return e.when() }
+    match e.based(WHEN) { .Some(.B { data }) => if data.is_empty() { .None } else { std.json.decode_bytes<Option<zonu.When>>(data) ?? .None }, _ => .None }
+}
+
+/// What the app makes of a reminder when only the start changes.
+fn follows_start(was: zonu.Dates, when: Option<zonu.When>, remind: Option<i64>) -> bool { was.after(.Start { to: when }, 0).remind == remind }
+
+/// Comes before the start is compared.
+fn Entity.hold_remind(mut e: Entity, when: Option<zonu.When>, remind: Option<i64>, mut p: Pen) {
+    let value: Option<i64> = match e.based(REMIND) { .Some(.I { n }) => .Some(n), _ => .None }
+    if value is .None && remind is .None { return }
+    let want = remind_value(remind, when)
+    if e.is_old(p) {
+        let had = e.based_when()
+        if follows_start(zonu.Dates { when: had, remind: remind_in(value, had) }, when, remind) {
+            // Nobody touched it. What it says may not be true of the new start, though.
+            if remind_in(value, when) != remind { e.yield(REMIND, move want, mut p) }
+            return
+        }
+    }
+    e.hold(REMIND, remind is .None, mut p, { v => v == want }, { => want.clone() })
+}
+
+priv fn int_value(n: Option<i64>) -> zonu.sync.Value { match n { .Some(x) => .I { n: x }, .None => .Null } }

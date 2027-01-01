@@ -78,6 +78,17 @@ pub enum Status {
     Trouble
 }
 
+/// Something to know beside how things stand.
+@derive(Copy, Eq, Show)
+pub enum Note {
+    /// What somebody types doesn't get to the disk.
+    Unsaved
+    /// The server had lost something it once had.
+    WentBack
+    /// So many to-dos have a text that is too long to be sent.
+    Long { todos: u64 }
+}
+
 /// Every step of the engine as one status. `at_s` is when it was taken, in local seconds.
 pub fn status_of(step: zonu.sync.Step, at_s: i64) -> Status {
     match step {
@@ -86,7 +97,9 @@ pub fn status_of(step: zonu.sync.Step, at_s: i64) -> Status {
         .Later { status, wait_s } => match status {
             0 => .Offline
             401 | 403 => .Rejected
-            410 => .Deleted
+            // Only the signed answer of our server means that the book is gone, and that is `Step.Deleted`. This came from
+            // something in between, and passes.
+            410 => .Strange
             422 => .Refused
             // No server means more than a year.
             429 => .Busy { until_s: if wait_s == 0 { .None } else { .Some(at_s + std.num.min(wait_s, 31_622_400).to_i64()) } }
@@ -141,6 +154,14 @@ pub enum Said {
     /// The number isn't copied out of the field it is typed into.
     Uncopied
     Unleft
+    /// The server didn't say that it deleted everything.
+    Unerased
+    /// Sync is off, but something of it is still to be removed from this Mac.
+    Leftover
+    /// The same, and the server didn't say that it deleted everything.
+    Stranded
+    /// A file of sync couldn't be written, so there was no joining and no new number.
+    NoDisk
     /// A backup was restored, so there was no joining and no new number.
     Replaced
     /// The file would have been readable for others.
@@ -190,6 +211,8 @@ pub enum Act {
     Retry
     /// Another number for a book that is full, or that the server won't go on with.
     Renew
+    /// Somebody has read that the server had lost something.
+    Seen
     /// No longer wait for an answer.
     Stop
 }
@@ -211,6 +234,8 @@ pub struct Pane {
     /// Somebody wanted to go on with what is typed.
     pub tried: bool = false
     pub said: Said = .Nothing
+    /// On `Page.Locked`: it isn't the Keychain, but the file that says whether its number is to be used.
+    pub disk: bool = false
     pub camera: Camera = .Off
     /// Counts the books: it goes up when a backup is restored.
     pub book: u64 = 0
@@ -223,12 +248,18 @@ pub struct Pane {
     stirred: bool = false
     /// What is waited for takes longer than usual.
     pub late: bool = false
+    /// So many to-dos have a text that is too long to be sent.
+    pub long: u64 = 0
+    /// What somebody types doesn't get to the disk.
+    pub unsaved: bool = false
+    /// The server had lost something, and nobody has said yet that they have read it.
+    pub went_back: bool = false
     /// The newest picture of the camera, while it runs.
     pub picture: ui.ImageId = ui.ImageId.none()
     /// What the engine can't get past, as it said last.
-    priv problem: Option<zonu.sync.seam.Problem> = .None
+    priv problem: Option<zonu.sync.Problem> = .None
     /// What it was when somebody was asked about it.
-    priv asks: Option<zonu.sync.seam.Problem> = .None
+    priv asks: Option<zonu.sync.Problem> = .None
     /// The orders without an answer so far, and for which book they were given.
     priv given: Vec<Given> = [Given { turn: 0, kind: .Start, book: 0 }]
     /// The number of the newest word on how things stand.
@@ -256,7 +287,7 @@ pub fn field() -> ui.Id { zonu.prefs_page(.Sync).child("sync").child("typing").c
 /// How many to-dos of this Mac count when two sides meet, for the page and for the click on it alike.
 pub fn counted(a: zonu.App) -> u64 {
     let n = a.saved_count()
-    n - std.num.min(zonu.sync.seam.examples(a.book).len(), n)
+    n - std.num.min(zonu.sync.examples(a.book).len(), n)
 }
 
 /// Whether the new number was kept somewhere. Copying it isn't enough: the clipboard is emptied after a minute.
@@ -340,8 +371,19 @@ priv fn Pane.renumber(mut p: Pane) {
     p.number += 1
     p.asked = .None
     p.synced = .None
+    p.forget_notes()
     if p.page is .Leave | .Sure { .. } | .Shown | .Warn | .Number { p.home() }
 }
+
+/// What was said beside how things stand was about another number, or about a start before this one.
+priv fn Pane.forget_notes(mut p: Pane) {
+    p.long = 0
+    p.unsaved = false
+    p.went_back = false
+}
+
+/// The most urgent of what there is to know, as one at a time is enough to read.
+pub fn Pane.note(p: Pane) -> Option<Note> { if p.unsaved { .Some(.Unsaved) } else if p.went_back { .Some(.WentBack) } else if p.long > 0 { .Some(.Long { todos: p.long }) } else { .None } }
 
 /// What somebody can do about how things stand, if anything.
 pub fn Pane.ways(p: Pane) -> Vec<Act> {
@@ -434,20 +476,22 @@ pub fn Pane.act(mut p: Pane, move act: Act) {
         }
         .Retry => if p.page is .Locked {
             p.go(.Wait { what: .Start })
-            p.order(.Retry, true)
+            p.order(.Retry { of: .None }, true)
         } else if p.page is .On {
             p.said = .Nothing
+            let of = if p.status is .Refused { p.problem } else { Option<zonu.sync.Problem>.None }
             p.status = .Trying { again: true }
-            p.order(.Retry, true)
+            p.order(.Retry { of }, true)
         } else if p.page is .Number && p.secret is .None {
             p.said = .Nothing
             p.wishes.push(.Fresh)
         }
+        .Seen => if p.page is .On { p.went_back = false }
         .Renew => if p.page is .On { p.drop_number(); p.go(.Warn); p.asks = p.problem }
         .Stop => if p.page is .Wait { what } && p.late {
             match what {
                 .Look => { p.secret = .None; p.go(.Join) }
-                .Start => p.go(.Locked)
+                .Start => { p.disk = false; p.go(.Locked) }
                 _ => p.home()
             }
         }
@@ -589,22 +633,29 @@ pub fn Pane.rest(mut p: Pane) { p.held = false; p.stirred = false }
 
 /// See sync/seam.blood for what is taken as the answer to what.
 pub fn Pane.hear(mut p: Pane, word: zonu.sync.seam.Word) {
-    let (page, ways, pending) = (p.page, p.ways(), p.pending())
+    let (page, ways, pending, note) = (p.page, p.ways(), p.pending(), p.note())
     p.heed(word)
     // The same place may do something else now.
-    if p.page != page || p.pending() != pending || p.page is .On && p.ways() != ways { p.held = true; p.stirred = true }
+    if p.page != page || p.pending() != pending || p.page is .On && (p.ways() != ways || p.note() != note) { p.held = true; p.stirred = true }
 }
 
 priv fn Pane.heed(mut p: Pane, word: zonu.sync.seam.Word) {
     let (turn, news) = (word.turn, word.news)
+    match news {
+        .TooLong { todos } => { p.long = todos; return }
+        .Saves { works } => { p.unsaved = !works; return }
+        .WentBack => { p.went_back = true; return }
+        _ => {}
+    }
     let found = p.given.find_index({ g => g.turn == turn && g.kind.is_ended_by(news) })
     if found is .None && !(news is .Step { .. }) { return }
     let book = if found is .Some(i) { p.given[i].book } else { p.book }
+    let erases = found is .Some(i) && p.given[i].kind is .Erase
     // What is waited for here, and not something that somebody no longer waits for.
     let is_it = p.page is .Wait { .. } && found is .Some(_) && turn == p.turn
     // The first word on another number, even if somebody no longer waits for it.
     let is_new = found is .Some(i) && p.given[i].kind is .Create | .Join
-    let status = news is .Off | .Running { .. } | .Locked | .Step { .. } | .Left
+    let status = news is .Off | .Running { .. } | .Locked { .. } | .Step { .. } | .Left { .. }
     if status && turn >= p.since {
         if p.heard is .Some(no) && word.no <= no { return }
         p.heard = .Some(word.no)
@@ -613,7 +664,7 @@ priv fn Pane.heed(mut p: Pane, word: zonu.sync.seam.Word) {
     // An older turn may finish, but it can't bring back a number we left or replace today's status.
     if status && turn < p.since { return }
     let was = p.on
-    if news is .Off | .Left {
+    if news is .Off | .Left { .. } {
         p.on = false
         p.synced = .None
         p.problem = .None
@@ -626,26 +677,30 @@ priv fn Pane.heed(mut p: Pane, word: zonu.sync.seam.Word) {
             p.synced = synced
             if is_it || p.page is .Locked { p.home() }
         }
-        .Locked => if is_it || p.page is .On | .Leave | .Sure { .. } { p.go(.Locked) }
+        .Locked { disk } => {
+            p.disk = disk
+            if is_it || p.page is .On | .Leave | .Sure { .. } { p.go(.Locked) }
+        }
         .Step { problem, at_s } => {
             if is_it || is_new { p.status = .Syncing }
             p.stands(problem, at_s)
             if is_it || p.page is .Locked { p.home() }
         }
-        .Left => {
+        .Left { clean, unsure } => {
             // Nothing that was said of this number counts any more.
             p.given.retain { g => g.turn > turn }
             p.since = std.num.max(p.since, turn + 1)
             if p.page is .Wait { what: .Leave } { p.home() }
+            if !clean && p.page is .Off | .On { p.go(.Off); p.said = if unsure { .Stranded } else { .Leftover } }
         }
         .Unleft => {
             if is_it { p.home() }
-            if p.page is .On { p.said = .Unleft }
+            if p.page is .On { p.said = if erases { .Unerased } else { .Unleft } }
         }
-        .Unkept => {
+        .Unkept { disk } => {
             // Whoever left in the meantime doesn't find the number any more.
             if is_it { if p.secret is .None || book != p.book { p.home() } else if p.makes { p.go(.Number) } else { p.secret = .None; p.go(.Join) } }
-            if is_it || p.page is .Off | .On { p.said = if book != p.book { .Replaced } else { .NoKeychain } }
+            if is_it || p.page is .Off | .On { p.said = if book != p.book { .Replaced } else if disk { .NoDisk } else { .NoKeychain } }
         }
         .Nothing => if is_it { p.secret = .None; p.go(.Empty) }
         .Found { todos } => if is_it { p.go(.Merge { theirs: todos }) }
@@ -663,6 +718,7 @@ priv fn Pane.heed(mut p: Pane, word: zonu.sync.seam.Word) {
                 p.wishes.push(.Code)
             } else { p.said = .NoKeychain }
         }
+        .TooLong { .. } | .Saves { .. } | .WentBack => {}
     }
     // Something from a while ago may still show that there is a number, or none. A page for the other case is out of place.
     let is_for_on = p.page is .On | .Shown | .Leave | .Sure { .. }
@@ -670,7 +726,7 @@ priv fn Pane.heed(mut p: Pane, word: zonu.sync.seam.Word) {
     if p.on && is_for_off || !p.on && is_for_on { p.home() }
 }
 
-priv fn Pane.stands(mut p: Pane, problem: zonu.sync.seam.Problem, at_s: i64) {
+priv fn Pane.stands(mut p: Pane, problem: zonu.sync.Problem, at_s: i64) {
     let status = status_of(problem.step, at_s)
     // Between two requests nothing has changed yet, and a book that was deleted stays that.
     if status is .Syncing && p.status is .Trying { .. } || p.status is .Deleted { return }

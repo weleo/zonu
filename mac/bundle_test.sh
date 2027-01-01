@@ -48,7 +48,7 @@ if [[ $* = *' -R '* && $RUN = wrong-id ]]; then exit 1; fi
 END
 cat > "$box/bin/swiftc" <<'END'
 #!/bin/bash
-[[ $* = *' -target arm64-apple-macos15.0 '* && $* != *TRIAL* ]] || exit 1
+[[ $* = *' -target arm64-apple-macos15.0 '* && $* != *TRIAL* && $* != *LOOPBACK* ]] || exit 1
 touch "${!#}"
 END
 cat > "$box/bin/strip" <<'END'
@@ -113,15 +113,18 @@ unchanged "two at once"
 signed() { # RUN WANTED
   [ "$(cat "$box/$1.codesign")" = "$2" ] || fail "$1 was signed with: $(cat "$box/$1.codesign")"
 }
-signed two '[--force][--sign][-][--identifier][nu.zo.app.cli][zonu-cli]
+signed two '[--force][--sign][-][libzonu-sync-0.dylib]
+[--force][--sign][-][--identifier][nu.zo.app.cli][zonu-cli]
 [--force][--sign][-][Zonu.app]
 [--verify][--strict][Zonu.app]'
 RUN=hard ZONU_OUT=out/hard ZONU_RUNTIME=1 ./mac/bundle.sh stable > /dev/null
-signed hard '[--force][--sign][-][--options][runtime][--identifier][nu.zo.app.cli][zonu-cli]
+signed hard '[--force][--sign][-][--options][runtime][libzonu-sync-0.dylib]
+[--force][--sign][-][--options][runtime][--identifier][nu.zo.app.cli][zonu-cli]
 [--force][--sign][-][--options][runtime][Zonu.app]
 [--verify][--strict][Zonu.app]'
 RUN=apple ZONU_OUT=out/apple ZONU_VERSION=0.2.0 ZONU_SIGN="Developer ID Application: NAME (TEAM)" ./mac/bundle.sh nightly > /dev/null
-signed apple '[--force][--sign][Developer ID Application: NAME (TEAM)][--options][runtime][--timestamp][--identifier][nu.zo.app.nightly.cli][zonu-nightly-cli]
+signed apple '[--force][--sign][Developer ID Application: NAME (TEAM)][--options][runtime][--timestamp][libzonu-sync-0.dylib]
+[--force][--sign][Developer ID Application: NAME (TEAM)][--options][runtime][--timestamp][--identifier][nu.zo.app.nightly.cli][zonu-nightly-cli]
 [--force][--sign][Developer ID Application: NAME (TEAM)][--options][runtime][--timestamp][Zonu Nightly.app]
 [--verify][--strict][Zonu Nightly.app]
 [--force][--timestamp][--sign][Developer ID Application: NAME (TEAM)][Zonu-Nightly.dmg]'
@@ -157,7 +160,7 @@ done
 
 # Public pin fixtures are random strings. This never signs a feed or touches the keychain.
 no_update() {
-  [ ! -e "$1/Contents/Frameworks" ] || fail "an updater was bundled in $1"
+  [ "$(ls "$1/Contents/Frameworks")" = libzonu-sync-0.dylib ] || fail "an updater was bundled in $1, or no library of sync"
   ! key "$1" ZonuUpdateKey > /dev/null 2>&1 || fail "a key was bundled in $1"
   grep -qx 'pub const UPDATE_KEY: str = ""' "$1/Contents/MacOS/$2" || fail "the updater was enabled in $1"
 }
@@ -186,7 +189,7 @@ for channel in stable nightly; do
   if [ "$channel" = stable ]; then name=Zonu; exe=zonu; else name="Zonu Nightly"; exe=zonu-nightly; fi
   RUN=$channel TEST_NAME="$name" ./mac/bundle.sh "$channel" > /dev/null
   app="$ZONU_OUT/$name.app"
-  [ -f "$app/Contents/Frameworks/libzonu-update-417.dylib" ] || fail "no build-specific library"
+  [ -f "$app/Contents/Frameworks/libzonu-update-417.dylib" ] && [ -f "$app/Contents/Frameworks/libzonu-sync-417.dylib" ] || fail "no build-specific libraries"
   [ "$(key "$app" ZonuUpdateTeam)" = ABC1234567 ] || fail "wrong team"
   [ "$(key "$app" ZonuUpdateKey)" = "$(sed -n 1p "$pins/$channel.keys")" ] || fail "wrong public key"
   [ "$(key "$app" ZonuRecoveryKey)" = "$(sed -n 2p "$pins/$channel.keys")" ] || fail "wrong recovery key"

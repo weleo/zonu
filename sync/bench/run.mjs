@@ -6,7 +6,7 @@ import { writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Client } from '../js/client.mjs'
-import { aes, seal } from '../js/crypto.mjs'
+import { derive, seal } from '../js/crypto.mjs'
 import { apply, digest, encodeBatch, INBOX } from '../js/state.mjs'
 import { id, random, utf8, hex } from '../js/wire.mjs'
 
@@ -87,6 +87,8 @@ try {
 
   const abort = new AbortController()
   const stream = b.events(abort.signal)
+  // It begins with the head as it is.
+  await stream.next()
   async function edit(i) {
     const field = title('Edit '+i)
     const next = stream.next()
@@ -114,12 +116,12 @@ try {
   abort.abort()
   add('Peak server RSS',(await stats()).peakKiB,'KiB','Server process high-water mark, whole run')
 
-  const key = await aes(random(32))
+  const keys = await derive(random(16))
   const data = new Uint8Array(256000)
   const record = id()
-  for (let n=0;n<10;n++) await seal(key,1,record,data)
+  for (let n=0;n<10;n++) await seal(keys,1,record,data)
   start = clock()
-  for (let n=0;n<200;n++) await seal(key,1,record,data)
+  for (let n=0;n<200;n++) await seal(keys,1,record,data)
   const ns = Number(clock()-start)
   add('Encryption',200*data.length*1000/ns,'MB/s','200 sequential 256000 B bodies, random nonce, padding and AES-GCM')
   console.log(machine)

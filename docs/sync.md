@@ -4,7 +4,7 @@ This is the design of sync between devices, stage 1. **No released Zonu syncs.**
 off, nothing runs on a server, and what the README says about privacy stays true until stage 2.
 
 The exact bytes are in `sync/vectors/README.md`, with test vectors beside it. Where this page and that one differ, that one is
-right. This page follows revision 6. Things that aren't settled are marked **To be confirmed** and collected
+right. This page follows revision 7. Things that aren't settled are marked **To be confirmed** and collected
 [at the end](#to-be-confirmed). What the design doesn't solve yet is in [Open points](#open-points).
 
 ## What it is
@@ -72,17 +72,33 @@ Two values are derived from the Sync ID with HKDF-SHA256, salt `zonu-sync-v1`, 3
 
 | Info | Result | Who sees it |
 | --- | --- | --- |
-| `token` | The access token `T`, sent as `Authorization: Bearer …` | The device, and the server while it answers a request |
-| `key/0` | The encryption key `K0` for AES-256-GCM | Only the device |
+| `auth` | The seed of an Ed25519 key pair that signs every request | Only the device. The server sees the public half `P` with each request |
+| `key/0` | The encryption key `K0` | Only the device |
 
-The server computes `B = SHA-256(T)`, uses `B` as the name of the book and stores only that. From `T` nobody gets to `K0` or
-the Sync ID, and from `B` nobody gets to `T`.
+The server computes `B = SHA-256(P)`, uses `B` as the name of the book and stores only that. From `P` or a signature nobody gets to
+the private half, `K0` or the Sync ID.
+
+**Requests are signed, not opened with a password.** The signature covers the method, the path, the time and the hash of the body.
+Whoever gets hold of one request, from a log or a proxy, can repeat exactly that one for five minutes and nothing else. Every
+request can be repeated without harm. The earlier design sent an access token, and one line of a log would have been enough to
+delete a book. A Mac whose clock is wrong is told the server's time, uses it for signing only and asks once more. The signature
+doesn't name the server, so one number must not be used with two services.
+
+The JavaScript client holds the two keys as Web Crypto keys that can't be exported, and wipes what it derived them from.
+The Mac library passes secrets to CryptoKit without a copy of its own and wipes what it decrypted once it is handed over. In Blood
+the Sync ID, the seed and `K0` stay in memory while sync is on. Nobody can promise that no copy is left there.
 
 ### On the device
 
 The Keychain keeps the 16 bytes. They never go into `zonu.json`, the sync file, Zonu's backups or a log.
-The sync file knows the book by the hash of the token. It holds neither the token nor the encryption key.
+The sync file knows the book by the server's name `B` for it. It holds neither of the two keys.
 The to-dos themselves are readable in these files. A number somebody saves or prints is readable too.
+
+**Files and the clipboard.** Only the user may read `zonu-sync.bin` and what is written beside it (mode 0600). A saved number is
+written the same way. *Turn off on this device* removes the number from the Keychain and `zonu-sync.bin`, `zonu-sync.next`
+and their unfinished parts from the disk (`forget_files`), and last [the mark](#whether-a-number-is-in-use). Copying the number puts it on this Mac's clipboard only
+(`currentHostOnly`), marked with `org.nspasteboard.ConcealedType` and `org.nspasteboard.TransientType`, so that it
+neither goes to an iPhone nor into a clipboard history that respects those marks.
 
 Zonu and Zonu Nightly are separate devices even on one Mac. Each uses a generic password with account `Sync ID`.
 The service is `nu.zo.app.sync` for Zonu and `nu.zo.app.nightly.sync` for Nightly. If the Keychain is locked or
@@ -101,12 +117,16 @@ Other software running as the user can read the item only if its access control 
 an ad-hoc signed app can look like a different app and macOS may ask again. The item stays out of iCloud Keychain.
 There is **no restriction to this device**. A copy of the login keychain file takes the item along.
 
-**With Developer ID, still to do.** Sign each app with a provisioning profile authorising its own
+**With Developer ID, still to do** and parked until the Apple developer account is back. A signature alone isn't enough: the
+entitlement is a restricted one. It needs an entitlements file **and** a Developer ID provisioning profile embedded in the app as
+`Contents/embedded.provisionprofile`, or macOS won't start it. So each app gets a profile authorising its own
 [`keychain-access-groups` entitlement](https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps).
 Use `$(AppIdentifierPrefix)nu.zo.app` or `$(AppIdentifierPrefix)nu.zo.app.nightly` as its group. Keep service and account.
 Set `kSecUseDataProtectionKeychain` to true, `kSecAttrAccessGroup` to that group and `kSecAttrSynchronizable` to false.
 On adding the item set `kSecAttrAccessible` to `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`.
 A [device backup](https://support.apple.com/en-sg/guide/security/secb0694df1a/web) can include it, but another device can't use it.
+If Zonu is to sync while the Mac is locked, it has to be `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`. That is a choice between
+the two: the item is then within reach from the first unlock after a start until the Mac is shut down.
 
 On first launch look in both stores. If only the login item exists, add its 16 bytes to the new store.
 Read back and compare before deleting the old item. After an interruption, two identical items need only that last
@@ -114,24 +134,33 @@ step. If they differ or either store refuses access, keep both, report the probl
 
 ### Room for more keys
 
-Every blob names its key by a **key id**. In stage 1 that is always 0, meaning `K0`, and a device refuses others. Later ids
-stand for random content keys that are handed out in wrapped form. The plan, none of it built:
+Every blob names its key by a **key id**, four bytes. In v1 that is always 0, meaning `K0`. Later ids stand for random content keys that
+are handed out in wrapped form. This is the design, none of it is built, and it has to be reviewed again before it is:
 
-1. Each device makes a key pair. P-256 is in CryptoKit, WebCrypto and Node alike. A device that already belongs confirms the
-   new one's public key. Otherwise the server could slip in one of its own.
-2. A new content key gets the next key id and is wrapped once for every device that may read.
-3. **It is always wrapped under a key derived from the Sync ID as well.** Without that, the saved number alone could no longer
-   open the book once all devices are lost, and that is the promise made to people.
-4. Wrapped keys stay for as long as any blob needs them, also after clearing up.
-5. Revoking means: the server drops that device's token, and a new content key goes to the others. A device that comes back with
-   unsent edits first fetches the new key and seals them again. What arrives under the old key after the change is reported and
-   not merged.
+1. **Each device makes a P-256 key pair** and an id. CryptoKit, Web Crypto and Node all have it.
+2. **A signed list says who belongs.** The *manifest* holds a number that only goes up, the hash of the one before it, every device
+   with its id and public key, the current content key id and what each device may do. It is signed with an Ed25519 key from the
+   Sync ID (`root-sign`), which only devices that hold the Sync ID have. Devices keep the highest number they saw and refuse a
+   lower one or another list with the same number. Without this the server could slip in a key of its own.
+3. **A content key is wrapped for each device with HPKE** ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180)): DHKEM(P-256,
+   HKDF-SHA256), HKDF-SHA256, AES-256-GCM, with `info` = `zonu-sync-wrap-v1`, the book, the key id and the device's id. So a wrapped key
+   can't be passed off as another. HPKE says nothing about the sender: the wrapped keys are part of what the manifest signs.
+   CryptoKit has HPKE. **Web Crypto doesn't**, and we don't write our own, so this is open for the browser.
+4. **It is always wrapped for the Sync ID too**, under a key of its own derived with info `wrap`, never under `K0`. Without that, the
+   saved number alone could no longer open the book once all devices are lost, and that is the promise made to people.
+5. **Revoking.** A device with the Sync ID signs a new manifest without the lost one and with a new content key. The server
+   stops taking that device's requests and gets a lowest key id. A push under an older key is refused with 409, a commit
+   with 412. That check only saves work: other devices don't merge what arrives under an old key after the change.
+6. **A snapshot under the new key follows at once.** Until then the changes before it are still sealed under the old one.
+7. **A device that comes back** with unsent edits fetches the manifest and the new key and seals them again, with **new record ids and
+   nonces**. The same id with other bytes would be refused.
+8. Wrapped keys stay for as long as any blob needs them, also after clearing up.
 
-An AI agent or a lent device would never get the Sync ID, only a wrapped key and a token of its own. The server has to accept
-several tokens per book for that, which is an addition and not a change to the blobs.
+An AI agent or a lent device would never get the Sync ID, only a wrapped key and a signing key of its own. The server has to accept
+several of those per book, which is an addition.
 
 Rotation protects what is written afterwards. What a device has already read it may have kept. And whoever knows the Sync ID
-can always unwrap the new key: that takes a new number and a fresh upload.
+can always unwrap the new key and sign a manifest: that takes a new number and a fresh upload.
 
 ## Data format
 
@@ -142,31 +171,34 @@ Binary, compact, and with exactly one valid way to write each value. Decoders re
 | Part | Size | |
 | --- | --- | --- |
 | Envelope version | 1 byte | 1 |
-| Key id | varint | 0 in stage 1 |
+| Key id | 4 bytes, highest first | 0 in v1 |
 | Nonce | 12 bytes | Random for each envelope |
 | Ciphertext | n bytes | AES-256-GCM |
 | Tag | 16 bytes | |
 
 AES-256-GCM is the one authenticated cipher that CryptoKit, WebCrypto and Node share. The authenticated data next to it is
-`zonu-sync`, the envelope version, the key id, the kind (1 change, 2 part of a snapshot) and the record id. So the server
-can't pass one record off as another.
+`zonu-sync`, the envelope version, the key id, the kind (1 change, 2 part of a snapshot), the record id and the book `B`. So the server
+can't pass one record off as another, nor put it into another book.
 
-Random 96-bit nonces are good for up to 2^32 encryptions with one key
-([NIST SP 800-38D, 8.3](https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-38d.pdf)). That counts **all devices
-together**, changes and parts of snapshots alike. At 1,000 envelopes a day in one book it takes more than 11,000 years.
+**Each record has a key of its own**, made with HKDF-SHA256 from `K0` and the record id. Random 96-bit nonces are good for up to
+2^32 encryptions with one key
+([NIST SP 800-38D, 8.3](https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-38d.pdf)). With one key for the whole
+book, all devices together would have to count, and no device can know what the others did. Now that limit holds for one record
+id. A record is sealed once and its bytes are kept, so in practice a key is used once. Two records only share a key if two
+random 128-bit ids are the same. There is nothing to count and nothing to rotate for this reason.
 
 ### Padding
 
 Inside is the schema version, the length of the body, the body and then zeros, until the whole envelope has one of these sizes:
 256, 512, 1024 and so on, doubling up to 65,536, then steps of 65,536 up to 262,144 bytes. That hides the exact length and not
-the size class: a long note looks larger than a tick, and one that grows past a step can be seen doing so. A body may have 223
-bytes in the smallest envelope and 262,110 in the largest. A decoder checks that the size is the smallest that fits and that
+the size class: a long note looks larger than a tick, and one that grows past a step can be seen doing so. A body may have 220
+bytes in the smallest envelope and 262,107 in the largest. A decoder checks that the size is the smallest that fits and that
 every padding byte is zero.
 
-Ticking off a to-do takes 41 bytes before sealing, and a new title fits the smallest envelope up to 184 bytes
-(183 once the clock's number is at its longest).
+Ticking off a to-do takes 41 bytes before sealing, and a new title fits the smallest envelope up to 181 bytes
+(180 once the clock's number is at its longest).
 
-One text or byte string may have up to **262,069 bytes** to be sent, which is what fits one envelope with everything around it. In
+One text or byte string may have up to **262,066 bytes** to be sent, which is what fits one envelope with everything around it. In
 a field with a number above 15 it is a few bytes less, because the number itself takes more room. An edit of several long texts is
 split over several records.
 
@@ -215,15 +247,16 @@ An edit on another device reaches it there. Restoring clears the deletion time. 
 Templates also keep their contents as separate entities. A template can itself be in the Trash.
 
 New settings sync individually, including the selected calendar identifiers and Reminders list. Access to those
-sources stays with each device. A project’s reminder flag is separate from the device-only flag on a to-do.
+sources stays with each device. Whether a project’s reminder rang is saved with the minute it was for, so it says nothing about another one. On a to-do that stays on the device.
 
 The meaning is that of [data-format.md](data-format.md). Times stay local minutes and `due` stays days. So a reminder for 17:00
 rings at 17:00 wherever the device is. The Inbox has the same fixed id everywhere (fifteen zero bytes and a one), always exists
 and is named by each device in its own language. The book uses that ID in its own kind. Memberships have derived IDs, as do loose lists (from their folder) and [repeat occurrences](#repeating-to-dos). Other IDs are random.
 
-Three numbers are reserved, because what they stand for belongs to one device: folder 5 (open in the sidebar), to-do 11
-(`reminded`) and to-do 14 (`made`). No device writes them. One that receives them keeps them and passes them on, like a field it
-doesn't know, and never shows them.
+Two numbers are reserved, because what they stand for belongs to one device: folder 5 (open in the sidebar) and to-do 11
+(`reminded`). No device writes them. One that receives them keeps them and passes them on, like a field it doesn't know, and
+never shows them. To-do 14 was reserved for `made` and is now *withdrawn by*, which only a next one that went or came back has.
+To-do 37 is *stopped*, for one whose series goes on in the next one, and 40 *previous* names the one before. The [section on repeats](#repeating-to-dos) says what for.
 
 ### The three things that are encrypted
 
@@ -272,6 +305,10 @@ greater. So an edit made after seeing another is always later, whatever the cloc
 
 Should two values ever carry the same stamp, as after copying a sync file to another Mac, all devices still have to pick the same
 one: "nothing" loses against everything, then the greater type number wins, then the greater encoded value, byte by byte.
+
+**What was only copied is earlier than every edit.** Ticking off a repeating to-do copies its title, note and so on into the next
+one. Nobody wrote those there. So their stamps carry the node id 0, which no device has, and a stamp with that node loses against
+every other one, whatever the clocks say. Between two copies the later one wins. See [Repeating to-dos](#repeating-to-dos).
 
 A device remembers the greatest stamp it has *given out* itself. When it receives its own node id with a greater one, somebody
 else is using that id, and it takes a new one. Its own id with an older stamp is normal: another device
@@ -354,6 +391,21 @@ Some fields hide others: without a repeat there is no rule, and a heading counts
 repeat or the list also writes whatever hidden value the book here no longer shows. Otherwise it would turn up again on the
 other devices only.
 
+**What isn't one answer stays apart.** The day of the month that a repeat goes by follows the due date, so it has a field of its own,
+41. It also says for which due date it was written. Where the date is another one by now, somebody moved it without knowing of that,
+and the day is the one of the new date. So moving the date writes the date and its day, and nobody's repeat. The day goes along with
+every date, because another device can complete the one before and copy the same date with another day, the 31st in February.
+
+**The start day and the time of its reminder are two choices.** A reminder on the start day is saved as a time of day, and any other
+as a moment. So one device can move the start to Thursday while another changes the time to 11:00, and it rings on Thursday at
+11:00. Without a start day that reminder is silent.
+
+| Mac | iPhone (offline) | Everyone ends up with |
+| --- | --- | --- |
+| Makes "Pay rent" repeat monthly | | |
+| | Moves it from the 1st to the 3rd | Monthly, on the 3rd |
+| | Chooses the same date again, which is no edit. It is 28 February, and the rent is due on the 31st | Still monthly, on the 31st |
+
 ### A clock that is wrong
 
 The iPhone's clock is a year ahead.
@@ -404,7 +456,27 @@ So a deleted entity keeps all its fields and stays, with its subtasks, comments 
 | **What it costs** | A deleted to-do stays in the encrypted book and in the sync file of every device until the book is deleted. In the measured sample that is about 288 bytes for a short one ([how it grows](#how-a-book-grows)) |
 | **What it means** | "Deleted" is not "erased". **Anyone with the number can also read what was deleted** |
 | **What brings it back** | Undo, or [ticking off](#repeating-to-dos) the repeating to-do before it once more |
-| **Later** | Devices leave an encrypted sign of life that says how far they have read. When all have seen an old delete, its fields are emptied and a bare tombstone stays. That only ever goes one way, so it merges safely. It is a new schema version |
+| **Later** | [Erasing](#erasing-what-was-deleted) old deletes for good |
+
+### Erasing what was deleted
+
+Designed, not built. It changes the meaning of a merge, so it needs **schema version 2**, and older devices have to stop and update. Until
+then [a new book](#a-new-book) is the way to get rid of deleted to-dos.
+
+Simply emptying the fields doesn't work. An empty value with the old stamp loses against the text, and one with a new stamp could
+beat an edit that has yet to arrive. So:
+
+- About 30 days after a delete, any device may write an extra field *erased* on that entity. Its value is a stamp, the *horizon*: the
+  one of the delete. Of two horizons the later one wins.
+- Every field of that entity with a stamp up to the horizon is dropped, wherever it turns up: in a change, a snapshot or a repair. It is
+  never sent again. An erased entity is never shown again, not even by an undo.
+- What stays is the id, the kind and the horizon, about 45 bytes instead of 288. That stays forever, so nothing can come back.
+- The result doesn't depend on the order in which things arrive. So it is safe without knowing which devices exist, unlike clearing
+  up after a fixed time.
+- **The price:** a device away for longer than 30 days that brought the to-do back while offline. It makes a new to-do of it with new
+  ids before it drops the old one, so nothing is lost. An edit that didn't bring it back is dropped, as it would be hidden today.
+- Subtasks, comments and files of the to-do are erased the same way. The server drops the old bytes when the next snapshot covers them.
+  Its backups keep them until they expire.
 
 ### Order
 
@@ -446,20 +518,46 @@ That is accepted. It is in the right list and at the same place everywhere, thou
 ### Repeating to-dos
 
 Ticking off a repeating to-do makes the next one. If two devices do that offline, there must not be two. So the next one's id is
-not random: it is the id of the one before **plus one**, read as one big number, with zero after the highest. Its copied subtasks,
-comments and files get theirs plus one in the same way, each within its kind.
+not random: it is a SHA-256 over the id of the one before, cut to 16 bytes. That id came about in the same way, so all that led
+there is in it, back to the first to-do with its random id. Two devices get the same id only for the same step of the same
+series. Copied subtasks and files get theirs from the id of their new to-do and the one they were copied from.
 
 | Mac (offline) | iPhone (offline) | Everyone ends up with |
 | --- | --- | --- |
 | Ticks off "Water plants" | | |
 | | Ticks off "Water plants" | One next "Water plants", with its subtasks once |
 
-If a living to-do that isn't this one's next already has that id, the new one gets a random id. The same goes for a copied
-subtask if its id belongs to a living one of another to-do.
+A second series can start from the same to-do: its next one was changed and stayed when it was reopened, and then somebody gives
+it a repeat again. The book shows a living to-do under that id already, so the new one takes the next number from 0 to 15, which goes
+into the hash as well. Only after those does it get a random id. A copied subtask or file gets a random id if its own belongs to a
+living one of another to-do.
 
-The id can also come up a second time: tick off, delete the next one, reopen, take out a subtask, tick off again. The deleted
-next one then comes back to life. The device writes its fields anew, as for any new one, and marks every subtask, comment and
-file it knows of and that isn't in the new copy as deleted. Otherwise the subtask would be back too.
+Nobody can tell from such an id where it came from. So the next one names the to-do before it in a field of its own, 40 *previous*.
+
+**What completing copies never wins over an edit.** Title, note, date, repeat, subtasks, tags and the rest of the next one are
+[copies](#merging), field by field. So it doesn't matter who ticks off last:
+
+| Mac | iPhone (offline) | Everyone ends up with |
+| --- | --- | --- |
+| Ticks off Monday's, changes the note of next Monday's from "old" to "new" and syncs | | |
+| | Later ticks off Monday's, and copies "old" | Next Monday's once, with "new" |
+| Takes a subtask or tag out of next Monday's, or ends its repeat | Later ticks off Monday's | It stays out, and the repeat stays ended |
+
+That the next one is *there* (`alive`) is an edit, because somebody ticked something off. If somebody changed the next one before
+sync looked at it for the first time, whatever differs from what completing gives is theirs, **and nothing else is**: a comment
+doesn't make the title an edit, nor does a finished subtask make its name one. The one before may have been changed as well by then.
+The fingerprint `made` tells what the next one was like at first, if there are up to ten differences. Beyond that, and if the
+same thing was changed in both at once, all that differs counts as theirs.
+
+**Before switching sync on**, let more than ten be told apart. Until then an old note can win: on the Mac somebody changes the note of
+Monday's, ticks it off, changes more than ten things in next Monday's, all before sync has looked once, and then chooses **Send**.
+The note in next Monday's counts as an edit then, and wins over what the iPhone wrote there. For that, `made` has to hold a fingerprint
+for each part instead of one for all.
+
+The first time, the device writes only what is set. The id can also come up a second time: tick off, delete the next one, reopen,
+take out a subtask, tick off again. The deleted next one then comes back to life. The device writes what is different, over edits as
+well if it knew them, and marks every subtask, comment and file it knows of and that isn't in the new copy as deleted. Otherwise the
+subtask would be back too.
 
 Making a successor leaves **`done_at`, `canceled`, `pending` and `next`** alone, both the first time and when the id comes up again.
 Missing already means "open" and "none". Another device may be further along, and this one can't know:
@@ -475,35 +573,107 @@ Two things follow from this and are accepted:
 - **A series can end.** Tick off Monday's and Tuesday's, delete Tuesday's and Wednesday's, then reopen Monday's and tick it off
   again: Tuesday's comes back as it was, done, and nothing is open. Reopening it goes on with the series.
 
-**Reopening keeps the next one.** Without sync, reopening a repeating to-do takes its next one away again if nobody has touched
-that. Zonu knows this by `made`, a fingerprint that stays on the device that made it. With sync, one device would then take the
-next one away and another would keep it, and the series would be lost or run twice. So **while sync is on, the engine keeps
-`made` empty**, and every device does the same: the next one stays and carries the series on, and the reopened one becomes a
-to-do that doesn't repeat.
+**Reopening takes the next one back, as without sync.** Whoever unticks a repeating to-do doesn't want the next one as well. It
+goes again as long as nobody has changed or completed it. Otherwise it stays and carries the series on, and the reopened one no
+longer repeats. Without sync Zonu knows this by `made`, a fingerprint of the next one. That stays on each device, and the engine
+sets it on those that receive the pair. So it doesn't matter on which one somebody unticks.
 
-Both devices reopen it. "Water plants" was ticked off on Monday, which made next Monday's, and both have that:
+A device that is offline can't know whether somebody has touched the next one elsewhere. So it says why that one went: it writes
+`alive` = no and field 14, *withdrawn by*, which names the reopened to-do. Both have the same stamp. Behind the name are the stamps
+of all edits in the next one that this device had shown. An edit that isn't in there is news to it, and so nobody took it away on
+purpose. **What counts is what the window showed**, not what the engine knew already. When a device has everything
+the server has, it looks at all that were withdrawn. If somebody had changed or completed one, or if the one before can't carry
+the series on, then
+
+- the next one is back, with what was done to it,
+- and the reopened one doesn't repeat any more.
+
+It does the same after an edit here, as the window may have been behind.
+
+"Changed" means: there is something in it that isn't a copy and not among those stamps. Later or earlier doesn't matter, as one
+of the clocks can be slow.
+
+**That a series no longer goes on here has a field of its own**, 37 *stopped*. Whoever reopens a to-do whose next one stays writes
+it, and so does the device that brings a next one back. The repeat alone can't say it: changing the repeat on a device that doesn't
+know of the reopening would start the series a second time. Only somebody who sees the to-do without a repeat and gives it one
+takes *stopped* back.
+
+**Ticked off again, the next one goes on as it was.** Whoever unticks by mistake ticks off again a second later. The next one isn't
+written anew then. It gets `alive` = yes and an empty field 14, and what others wrote in it in the meantime stays.
+
+The return is written **with the stamp of the reopening**, as if whoever did it had known. So every device writes the same, and any later
+edit wins. Moving the next one within its list isn't a change here. A subtask, comment or file added to it is.
 
 | Mac (offline) | iPhone (offline) | Everyone ends up with |
 | --- | --- | --- |
-| Reopens this Monday's | | |
-| | Reopens this Monday's | This Monday's open, once only. Next Monday's open and repeating. One series |
+| Reopens this Monday's | Reopens this Monday's | This Monday's open and repeating. No next one |
+| Reopens this Monday's | Ticks off next Monday's, which makes the one after | This Monday's open, once only. Next Monday's done. The one after open and repeating |
+| Reopens this Monday's | Writes a note in next Monday's | This Monday's open, once only. Next Monday's open and repeating, with the note |
+| Reopens this Monday's and ticks it off again | Does nothing, or the same | This Monday's done, next Monday's open and repeating, there once |
+| Reopens this Monday's and ticks it off again | Writes a note in next Monday's | This Monday's done, next Monday's open and repeating, with the note |
+| Reopens this Monday's | Changes the date or repeat of this Monday's and ticks off next Monday's | This Monday's open, once only. Next Monday's done. The one after open and repeating |
+| Reopens this Monday's, then deletes it | Writes a note in next Monday's | Next Monday's open and repeating |
 
-One reopens while the other goes on:
+One series is left each time, never two and never none, unless somebody ended it. Random runs with two devices check this, with
+any number of ticks, with windows that are behind their engine and with clocks hours apart. They also check that of what each
+device wrote last in a field, one is there in the end.
 
-| Mac (offline) | iPhone (offline) | Everyone ends up with |
-| --- | --- | --- |
-| Reopens this Monday's | | |
-| | Ticks off next Monday's, which makes the one after | This Monday's open, once only. Next Monday's done. The one after open and repeating. One series |
+What stays open is rare and accepted:
 
-**The price:** whoever ticks off a repeating to-do by mistake and unticks it has the next one in the list as well, and the first no
-longer repeats. One of the two has to be deleted by hand, and if that is the next one, the first needs its repeat set again. Without
-sync nothing changes. A later version can take the next one back on all devices, with a rule of its own.
+- A next one with a random id, after 16 series from the same to-do, can't be found from the one before. If somebody touches it elsewhere
+  while the one before is reopened here, it is deleted all the same.
+- Whoever deletes this Monday's **and** next Monday's while another device unticks this one has ended the series.
+- With three devices doing three different things to one series at once, a to-do can be left that doesn't repeat, or one too many.
 
 ### Tidying up isn't an edit
 
 After merging, a book can have something the app doesn't allow: a to-do in a deleted list, or a repeat without a due date. Each
 device tidies what it *shows*, by fixed rules: orphans show in the Inbox, subtasks of a deleted to-do are hidden. The original
 stays in the sync file. This must never be sent as a change, or two devices could correct each other forever.
+
+The list for to-dos without a project is one of these cases. Two devices can each make one offline, and there may be only one
+outside all areas and one in each. All devices show the same one, with the to-dos of both. If there is one whose id follows from
+its folder (`member_id` of the folder with the name `loose`), as newer devices make them, it is that one. Otherwise it is the
+first by position and then by id. The others stay in the sync file, and nobody sends anything. Only the device that made one with a
+random id gives it the right one when a newer Zonu opens it, and deletes the old one. The to-dos in it aren't written again, as that
+would win over a move that is still on its way: everybody shows what is in the old one in the new one. One that has something
+of its own, like a note, shows as a project.
+
+In the same way, a to-do with a start that is in the Inbox shows without a project. So a start chosen in the Inbox only sends the
+start, and not that it goes there. Whoever then clears the start also sends the place where they saw it, as it doesn't go back. That
+is what the app does along with a choice.
+
+### What the app does along with a choice
+
+Some choices change more than what was chosen. What comes along is nobody's choice, so **it never wins over one**. If somebody's has
+arrived that the window doesn't show yet, nothing is written. Otherwise it is stamped right behind the value that it takes the place
+of: with the same time and the last possible node. So it wins over what this device knew, and loses to everything that somebody chose
+elsewhere since, also if that arrives only later. Where there was nothing, it is a [copy](#merging). It comes out as if the window had
+shown everything:
+
+| Arrived, but not in the window yet | Chosen in the window | Everyone ends up with |
+| --- | --- | --- |
+| Moved from the Inbox to "Home", also if that arrives only later | Someday, Anytime, Today or a day, which also takes it out of the Inbox | In "Home", with that start |
+| The same | The same, and undone at once | In "Home", without a start |
+| The same | Moved to "Work" | In "Work": that is a choice of its own |
+| The same | Deleted | In the Trash, and putting it back leads to "Home" |
+| The same | Completed, tagged | In "Home", completed or tagged |
+| Moved out of an area, a to-do or a project, also if that arrives only later | Deletes that area, which puts what is left outside | Where it was moved to |
+| The same, a finished to-do out of a project | Deletes the area of that project, which takes the finished ones out | Where it was moved to |
+| Put under another heading | Deletes the heading it was under | Under the other one |
+| Given a date | Gives it a repeat, which starts one without a date today | Repeats from that date |
+| Given the start Someday | Moved out of its project, which gives one without a start Anytime | Someday |
+| Reminder moved from 10:00 to 11:00 | Another start day, which takes the reminder along | That day at 11:00 |
+| Another start day | Reminder moved from 10:00 to 11:00 | That day at 11:00 |
+| Moved to "Work", and then to "Home" in a change that is still on its way | Moved to "Work" as well, after that | In "Work". The same goes for a title, note, star, heading, start, due date and reminder |
+
+Two choices can't be told apart afterwards: Anytime in the Inbox and a move to No Project. Then it stays in the project.
+
+Right after Zonu starts, a value in the book that is the same as one that had arrived counts as that one and not as a new choice. A
+crash between the two files looks just like that. What completing and reopening change along in a series is never a choice either.
+
+The next one of a repeating to-do is a copy of what the window showed. A title or list that has arrived but wasn't in the window yet
+counts for the completed one only, just as if that device had been offline.
 
 ## Snapshots and clearing up
 
@@ -603,6 +773,15 @@ restored server had lost would never be sent.
 with the cursor. It goes away only once the repair is saved among the changes to send. A start that finds it begins again at
 cursor 0. Otherwise a Mac that is quit in between would never compare again, and what only it has would never reach the server.
 
+**High-water marks.** Epochs also show when a server goes back. A device keeps, for the last eight epochs, the highest head and floor
+it has seen, also across a rejoin and a restart. The worker saves them like news from others: 250 ms after the last answer, after
+two seconds at the latest, and when Zonu quits. That a server went back is saved at once. Within one epoch neither ever shrinks, and an epoch that was left never returns: an
+honest restore makes new ones. If one of that happens, the device remembers it for good, tells the app once and carries on, because
+rejoining and repairing are safe. What this doesn't find is under [Threats](#what-a-bad-server-can-do).
+
+**A limit for beginning again.** A server that names another epoch or snapshot every time could keep a device busy forever. After
+eight in one round the device gives up for now, as with any passing fault.
+
 ### A damaged record
 
 A record that can't be opened or read stops the pull, because skipping it could lose an edit for good:
@@ -627,6 +806,12 @@ them on one device. By the rules above, the other device then repairs the rest. 
 
 **Not knowing isn't damage.** A record or snapshot with an unknown envelope version or key id comes from a newer Zonu. The
 device stops and asks for an update, and never replaces it.
+
+Version and key id are readable before anything is checked, so a flipped bit could make damage look like something newer, and a
+device would wait for an update that never comes. Zeros are always damage, as there never was a version 0. Otherwise a device first tries such a record as if it had the usual header.
+If the tag fits, only the header was damaged, and the rules above apply. A server that rewrites the rest too can still pose as newer
+and stop a device at that record. It could as well hold the record back. No edit is lost, the device goes on sending its own, and
+[a new book](#a-new-book) on another server is the way out.
 
 ### When a snapshot is made
 
@@ -689,6 +874,7 @@ The engine keeps a **file of its own** beside it, `zonu-sync.bin`. It holds:
 - fields and kinds this version doesn't know, and texts held back because they are too long,
 - the *seal*: a hash of `zonu.json` as the engine last saw it,
 - which snapshot was inspected, what was skipped, and whether a repair is owed,
+- the [high-water marks](#the-devices-are-the-truth), and whether the server ever went back,
 - the cursor, the epoch, the clock, the node id, and changes that haven't been sent, already sealed.
 
 The engine compares the book with the shadow and turns the differences into changes. That also finds edits made by hand in the
@@ -726,6 +912,14 @@ What is left is always one of the three cases below.
 The next pull brings it. If its stamp is greater than any the device remembers giving out, the device takes a new node id, by
 [the rule for copies](#merging).
 
+**An edit goes out before it is saved here.** Saving a book of 10,000 to-dos takes longer than everything else together, and the
+other devices needn't wait for it. The worker sends first and saves right after, normally within a few milliseconds. If Zonu
+crashes in between, there are two ways it can go. If the edit reached the server, the next pull brings it back. If it didn't, it is
+gone, as without sync when the Mac stops before the file is written. This is only allowed where the file on the disk is the one
+that sync wrote last. Then what is known about an edit can't be lost without the edit itself.
+
+What came from other devices is on the server, so it is saved once nothing more has come for 250 ms, after two seconds at the latest.
+
 **Sometimes the order isn't enough, and the engine waits for the drive.** That is where the book on the disk is older than what the
 engine knows about it. After a power cut the book would still have the edits, but their ids and stamps would be gone. They would
 count as new once more: a new to-do would be there twice, and an old title would beat a later one from another device. There are
@@ -739,6 +933,19 @@ five such cases:
 
 There the book, the sync file and their folder are flushed before the first request that carries anything, be it a change or a
 snapshot. The engine knows such a book because it isn't the file it wrote last. It also does this once after every start, before the first such request.
+
+**What a power cut can cost.** A crash of Zonu costs nothing that was saved. If the power fails, the drive may not have the last
+saves yet, though never a part of one without what came before. The engine therefore also flushes everything to the drive within
+60 seconds after a save, and when Zonu quits. Without sync Zonu doesn't do that. The choices, for Leonard:
+
+| Way | A power cut costs at most | Price |
+| --- | --- | --- |
+| **Barrier at every save, a flush within 60 s and on quitting (built, recommended)** | The edits of the last minute that didn't reach the server. Online that is practically none | None that anybody notices |
+| A flush at every save | The edit that is being saved | The drive has to finish each time. The window doesn't wait for it, but news from other devices can |
+| Only the barrier, as in stage 1 | What the drive hadn't written yet, for however long it takes | None |
+
+Recommended because an online edit is on the server within milliseconds, and offline a minute is little. If that is still too much,
+the time can be shortened with one constant (`FLUSH` in `sync/worker.blood`).
 
 A start that finds a journal comes to it before any comparison. It looks at the file as a whole, not at single fields:
 
@@ -767,8 +974,6 @@ window isn't seen as an edit, and the value from the other device wins at the ne
 
 The person has to make that change again. The question after a third file therefore adds one line ([wording](#wording)).
 
-Clock and unsent changes are always written before anything is sent.
-
 ### What stays on the device
 
 | Not synced | Why |
@@ -776,7 +981,8 @@ Clock and unsent changes are always written before anything is sent.
 | `prefs`: wallpaper, sounds, Dock icon and its number, which smart lists show, hidden sidebar | A matter of the device |
 | Whether a folder is open | Opening one on the phone shouldn't open it on the Mac |
 | To-do `reminded` | Each device rings by itself. One that receives a reminder already past stays quiet, as today |
-| `made` | It contains local numbers, and is [kept empty](#repeating-to-dos) while sync is on |
+| `made` | It contains local numbers. Each device [sets it for itself](#repeating-to-dos) |
+| `starter` | The mark of an example. It only matters before the first upload |
 | `version`, `next_id`, all local numbers | Bookkeeping |
 | The Inbox's name | Follows the device's language |
 | What is in attached files | Zonu never had it |
@@ -795,7 +1001,7 @@ Both turn sync on with the same number. The first uploads its book. The second j
 | Two lists called "Groceries" with nothing in common | Stay two lists. Merging them is quickly done by hand and hard to undo |
 | The same file copied to both Macs earlier | Exact twins become one: created in the same minute, with the same title, the same list and everything else the same, subtasks included. One to one, so two equal to-dos stay two. Whatever isn't clear stays separate |
 | Two lists of the same name that have such a twin in common | Become one |
-| Examples of two fresh installs | Are there twice, unless both were made in the same minute ([open point 1](#open-points)) |
+| The examples of a fresh install | Go before anything is sent, if the number already has a book. Each has a mark that only Zonu gives (`starter`), never what it says. So a "Bread" that somebody typed stays, whatever its number or date. One that somebody ticked off, moved, renamed or added to is theirs and stays. So do all in a book from before there were marks. Whoever starts a new book keeps the examples, and they sync like any to-do |
 | Settings | Each Mac keeps the settings from 0.3.0. The later settings merge one field at a time |
 
 Before joining, Zonu makes a backup of the book as it is.
@@ -887,12 +1093,13 @@ An interrupted restore needs nothing special. Either the restored `zonu.json` is
 
 ## The server
 
-HTTPS, binary bodies, `Authorization: Bearer` on every request. A record is an id, a kind and an envelope.
+HTTPS, binary bodies, a [signature](#keys) in `Authorization` on every request. Paths have no query: whatever says more than which address
+is asked is in the body, so that it doesn't end up in a host's log. A record is an id, a kind and an envelope.
 
 | Request | What it does |
 | --- | --- |
-| `POST /v1/sync?since=C` | Push and pull in one. Sends up to 256 changes, or none. The answer has the newest seq (the *head*), the seq of each change sent, a page of changes after `C`, whether there are more, and the floor. It begins with the [epoch](#the-devices-are-the-truth) and ends with the id of the current snapshot, all zero if there is none, otherwise followed by its number of parts |
-| `GET /v1/events?since=C` | Stays open and says `data: 43` when there is something newer than `C`. Never any content |
+| `POST /v1/sync` | Push and pull in one. Sends the cursor `C` and up to 256 changes, or none. The answer has the newest seq (the *head*), the seq of each change sent, a page of changes after `C`, whether there are more, and the floor. It begins with the [epoch](#the-devices-are-the-truth) and ends with the id of the current snapshot, all zero if there is none, otherwise followed by its number of parts |
+| `GET /v1/events` | Stays open, says the head at once, such as `data: 43`, and again whenever it grows. Never any content. The device leaves out what it has |
 | `PUT /v1/snapshots/ID/index` | Uploads one part, starting with 0. Each upload has a new random id, never all zero |
 | `POST /v1/snapshots/ID/commit` | Makes the snapshot valid and moves the floor, in one step, [if nothing has changed underneath](#who-may-write-one). Sends `covers_seq`, the number of parts, the epoch, and the id of the snapshot it replaces or zeros. The server also checks that `covers_seq` is neither below the floor nor above the head |
 | `GET /v1/snapshots/ID/index` | Fetches one part |
@@ -911,18 +1118,20 @@ HTTPS, binary bodies, `Authorization: Bearer` on every request. A record is an i
   gets a new seq. That does no harm, since merging it again changes nothing.
 - **Below the floor** nothing is written and nothing acknowledged. The device has to fetch the snapshot first.
 - **A snapshot replaced while it is being fetched** answers 404. The device pulls again and learns of the newer one.
-- **A deleted book stays deleted.** The server keeps `B`, 32 bytes, forever and answers 410 to everything. Otherwise a device
+- **A deleted book stays deleted.** The server keeps `B`, 32 bytes, forever and answers 410 to everything, with `B` as the body. Otherwise a device
   that had been away would fill the book again. `DELETE` leaves this mark **even if there is no book yet**: a first upload may
   still be on its way and would otherwise create it afterwards. Whoever wants to sync again makes a new number.
 
 | Status | Meaning | What the device does |
 | --- | --- | --- |
 | 400, 401, 404 on an unknown address, 413 for a request | The request is wrong or too large | Doesn't repeat it. It is a bug |
+| 401 with `Zonu-Time` | The signature is right and its time isn't | Signs with that time and asks once more |
 | 404 for a part | There is a newer snapshot | Pulls again |
-| 409 for `since` | The device is ahead of the server, which must have lost something | [Rejoins](#the-devices-are-the-truth) |
+| 409 for the cursor | The device is ahead of the server, which must have lost something | [Rejoins](#the-devices-are-the-truth) |
 | 409 for a snapshot | The upload doesn't fit any more, for example because its parts have expired | Pulls, starts again if still needed |
 | 412 for a snapshot | Another was faster, or the epoch is another. The uploaded parts are gone. Repeating the commit of the *current* snapshot in the same epoch succeeds again. Once another has replaced it, it gets 412 too | Pulls, inspects the current one, starts again if still needed |
-| 410 | The book was deleted | Stops, keeps all to-dos, tells the app |
+| 410 with the book's name in the body | The book was deleted | Stops for good, keeps all to-dos, tells the app |
+| Any other 410 | Something between the device and the server said it, such as a host without a deployment | Tries again, as for a passing fault |
 | 413 for a snapshot | This one alone is larger than a book may be | Keeps syncing without it, tells the app |
 | 422 | This record id was used with other bytes. The whole push is refused | Doesn't repeat it, tells the app. It is a bug |
 | 429 | Too many requests | Waits as long as `Retry-After` says |
@@ -939,7 +1148,7 @@ The first three are part of the format. The others are **trial defaults shared b
 | Request, and answer of `POST /v1/sync` | At most 256 records and at most 1,048,576 bytes, each of the two. An answer always has at least one record if there is one to send, meaning after `C` and not from this very push |
 | Snapshot | 4,096 parts |
 | Storage per book (trial) | 64 MiB, and as much again for parts not yet committed. A receipt counts 56 bytes: id, seq and hash |
-| Requests per book (trial) | 200 at once, 100 more per second |
+| Requests per book (trial) | 200 at once, 100 more per second. Only requests with a valid signature count |
 | Requests per IP address (trial) | 400 at once, 200 more per second |
 | First writes per address, including a first snapshot part (Function trial) | 5 at once, 1 more per minute. The first write is checked again under lock after admission |
 | Deletions per address (Function trial) | A separate 5 at once, 1 more per minute, even for books that never existed |
@@ -954,11 +1163,24 @@ The numbers for a public server are **to be confirmed**, with a [proposal](#a-fr
 
 | It sees | It doesn't see |
 | --- | --- |
-| The book's name `B`, and `T` during a request | The Sync ID, the key |
+| The book's name `B`, the public key and signatures | The Sync ID, the keys. It can't sign anything itself |
 | Record ids, kinds and seqs | Titles, notes, due dates, names of lists and files |
 | Sizes, in steps, and when something grows past one | The exact length of a text, how many edits are in a change |
+| How far each device has read, and when it is connected | |
 | When something arrives, and how often | Whether it was an edit, a tick or a delete |
 | IP addresses, and so roughly the place, and which devices belong together | Names, email addresses, device names |
+
+**The times say more than one would think.** Edits go out at once, so the server and its hosts learn to the second when somebody works
+on their to-dos, and on how many devices. Padding doesn't hide that. Collecting edits for a while would, at the price of
+speed. v1 doesn't.
+
+**Who else sees some of it.** The privacy page has to name these before sync is switched on:
+
+- **Upstash** gets `B` and the new head with every wake-up, and hashed IP addresses for the limits. So it learns when each book changes.
+  It never gets a sealed blob.
+- **Neon** stores `B`, sealed blobs, ids, sizes and times.
+- **Vercel** sees IP addresses, addresses asked for, times and sizes, and logs them. The address of a snapshot part has the snapshot's id.
+  Keep those logs as short as the plan allows, connect no log drain, and never log headers or bodies.
 | The size of snapshots, and so roughly that of the book | How many to-dos there are |
 
 This is little but not nothing. It shows when somebody is awake, and a pattern in time and size can hint at more, such as a long
@@ -990,7 +1212,7 @@ Read on 31 December 2026:
 | Direction | Server to device, which is all we need | Both | |
 | Cost and time limits on Vercel | The same | The same | Per request |
 | Server code | Plain Node | Needs a package such as `ws`: Node has no WebSocket server built in | Plain Node |
-| Token in a browser | `fetch` with a header and a stream | Can't set a header | `fetch` |
+| Signature in a browser | `fetch` with a header and a stream | Can't set a header | `fetch` |
 | Networks that get in the way | It is a normal answer | Some block the upgrade | Always works |
 
 A WebSocket would pay off if edits themselves went through it. They don't need to: the push takes its own quick request.
@@ -1001,7 +1223,7 @@ A WebSocket would pay off if edits themselves went through it. They don't need t
   or the network returns.
 - **Fallback:** if opening the stream fails three times in a row, pull every 60 seconds. Try the stream again every
   10 minutes and whenever the network changes.
-- `EventSource` in a browser can't send the token. The web client should read the stream with `fetch`.
+- `EventSource` in a browser can't send the signature. The web client should read the stream with `fetch`.
 
 ### So that a healthy stream isn't a deaf one
 
@@ -1041,11 +1263,11 @@ change the result of a committed write. A failed limit check stops the request w
 
 | Who | Gets | Doesn't get |
 | --- | --- | --- |
-| Someone with a copy of the database | Sealed blobs, sizes, times, `B` | Content, `T`, write access |
-| A curious server or host | The above, `T`, IP addresses and habits | Content |
+| Someone with a copy of the database | Sealed blobs, sizes, times, `B` | Content, write access |
+| A curious server or host | The above, IP addresses and habits | Content |
 | A malicious server | Can also delete, hold back or repeat | Content. It can't forge or alter an edit either |
 | Someone on the network | That a device talks to Zonu, when and how much | Everything inside TLS |
-| Someone with `T` alone | Can fetch sealed blobs, add junk, delete the book | Content |
+| Someone with a copy of one signed request | Can repeat just that one for five minutes, which changes nothing twice | Content, any other request |
 | Someone with an unlocked device | Everything. `zonu.json` isn't encrypted; FileVault protects a Mac that is off | |
 | **Someone with the Sync ID** | **Everything, from anywhere, unnoticed:** read, also what was deleted, change, delete | |
 | Someone who mistypes a number | An empty book, if the check fits by chance | Another person's book: the chance is about that of guessing a key |
@@ -1066,18 +1288,23 @@ with [what the devices still have](#the-devices-are-the-truth).
 | Leave a number out of a page | Noticed as a gap |
 | Hand out a snapshot with a part missing or from another one | Noticed before anything is merged |
 | Go back in time so that a device's cursor is ahead | Noticed. The device rejoins and sends what is missing |
-| Send another epoch | The device rejoins. That costs time and traffic, no to-dos |
+| Send another epoch | The device rejoins. That costs time and traffic, no to-dos. After eight in one round it pauses |
+| Go back to an older state with the old epoch, or to an epoch from before | Noticed by every device that had seen more, also after a restart. It tells the app and sends what is missing |
+| Say that the book was deleted, when it wasn't | Believed: it can also really delete it. The to-dos stay on the devices |
 
 **What stays unnoticed in v1.** All numbers, acknowledgements and heads are the server's word. It can:
 
 - **withhold** a change and number the others so that no gap shows,
-- **roll back:** show a new device, or one that was away, an older state of the book with the old epoch,
-- **fork:** show each device a different history, so that they drift apart without knowing,
+- **roll back** for a device that hadn't seen more: a new one, or one that was away,
+- **fork:** show each device a different history that only grows, so that they drift apart without knowing,
 - **falsely acknowledge:** say "stored" and throw the change away.
 
 An edit can then be missing on other devices, a deleted to-do can show on a new one, and an undone delete can stay deleted. The
-device that made the edit still has it. Noticing this takes devices that compare notes, such as a digest of the state and a
-count of each device's changes inside the encrypted records. That fits a new record kind and is planned for later.
+device that made the edit still has it. The [high-water marks](#the-devices-are-the-truth) only compare the server with what this
+one device saw before. Noticing the rest takes devices that compare notes, in a new encrypted record kind that is planned for later:
+each device numbers its changes and chains them by hash, and says now and then up to which number and hash it has read each of the
+others, with a digest of its state. A gap or another hash then shows a server that withholds or forks, as soon as one such
+record gets through. A server that lets nothing through any more looks like a device that is switched off.
 
 ### A free service without accounts
 
@@ -1103,10 +1330,21 @@ network: everything keeps working, changes are kept, and they try again with lon
 after an hour without an answer ([wording](#wording)). Nobody loses a to-do. The project has to be switched on again by hand, and
 then all devices catch up by themselves.
 
+### How strong it is
+
+- **Guessing one Sync ID** takes about 2^128 tries.
+- **Guessing any of many** is easier: with a million books in a stolen database, one try can hit any of them, which leaves about 2^108.
+  Still out of reach.
+- **A large quantum computer** would halve the exponent with Grover's algorithm, about 2^64 steps one after the other for one number.
+  That is a much smaller margin, and AES-256 doesn't help because the number has only 128 bits. What is stolen today could be opened
+  then. We accept that for to-dos. A longer number would be the answer.
+- Such a computer would also break Ed25519. Whoever has the public key could then sign requests, so delete or add junk, and still not
+  read. The database only has the key's hash. Wrapped keys by [HPKE with P-256](#room-for-more-keys) could be opened.
+
 ### Out of scope
 
-A device controlled by malware, someone forcing the number out of a person, hiding *that* somebody uses Zonu, and quantum
-computers (the symmetric parts hold up; wrapped keys would need another look). In the web client the server also delivers the
+A device controlled by malware, someone forcing the number out of a person, and hiding *that* somebody uses
+Zonu. In the web client the server also delivers the
 code, so one has to trust it more than with the app. That has to be said there.
 
 ## Pairing and the warning
@@ -1172,17 +1410,14 @@ server may refuse again, and if it does, the same ways are there as before.
 ### What the page needs from the runner
 
 The page never waits and never calls the engine, the Keychain or the server. [`sync/seam.blood`](../sync/seam.blood) has
-everything that goes between it and the thread that syncs. Nothing calls it yet. With sync on, the app has to:
+everything that goes between it and the rest of sync. Three parts are behind it:
 
-1. Load the library (`is_loaded`), then set `App.sync = zonu.sync_pane.open()`. Without that there is no tab and no order.
-2. After each turn of the window, call `Desk.turn(app, now)` of [`sync/desk.blood`](../sync/desk.blood), and `Desk.show(app,
-   window, first)` for the settings window while it is open. If either gives true, draw that window anew. `Desk.due(app)`
-   says when the next turn has to be at the latest, even if nothing happens: for clicks to count again, for waiting that gets
-   long, and for the clipboard. While the page has a camera, the library wakes the window itself. Call `Desk.close()` before
-   quitting. The desk needs `Pairing`, `Apple`, the disk and the dialogs, and never the Keychain.
-3. After each turn, take all of `App.sync.orders` in their order, empty it, and hand them to **another thread**. Each call of
-   `Keychain` can wait for a dialog of macOS, so it must never run on the thread that draws.
-4. Give each `News` that comes back to `App.sync_hear(Word { turn, no, news })` on the thread of the window.
+- [`sync/runner.blood`](../sync/runner.blood) runs on the thread of the window, once in every turn of the main loop. It takes the
+  orders of the page, decides what comes next, and answers.
+- [`sync/keeper.blood`](../sync/keeper.blood) has a thread for what can take long and isn't the engine: the Keychain, where each call
+  can wait for a dialog of macOS, looking up a number, and deleting a book.
+- [`sync/desk.blood`](../sync/desk.blood) has what the page needs from the Mac: the clock, the clipboard, the camera and the
+  dialogs. `Desk.due(app)` says when the next turn has to be at the latest, even if nothing happens.
 
 **Every order has a turn, and every order needs an answer with the same turn.** What is said without having been asked, as
 most of `Step` is, gets the turn of the last order that was carried out before it, or 0. Only the news in the table end an
@@ -1190,7 +1425,7 @@ order, and the page takes nothing else for an answer. It also drops what was sai
 `Join`, `Retry` or `Decide`. An answer that comes after somebody stopped waiting still counts.
 
 **Everything that is said has a number, `no`,** one more than the one before. Older news never replace newer ones, so the
-runner has to count where it says things, not where they arrive. A book that was deleted stays deleted on the page, whatever
+runner counts where it says things, not where they arrive. A book that was deleted stays deleted on the page, whatever
 a step from before still says, until there is another number.
 
 **`Create`, `Join` and `Decide` say for which `book` they were given.** `Pane.book` goes up with each backup that is
@@ -1199,16 +1434,16 @@ two on the thread of the window, right before the first step.
 
 | Order | What to do | News that end it |
 | --- | --- | --- |
-| (at the start) | Read the Keychain | `Off`, `Running`, `Step` or `Locked` |
-| `Create` | If `book` is another one by now, don't. Put the number into the Keychain, only then begin with an empty book on the server. An old number stays until the new one is kept | `Running` or `Step`, or `Unkept` if it wasn't kept or not begun |
+| (at the start) | Read the Keychain and the mark, see [below](#whether-a-number-is-in-use) | `Off`, `Running`, `Step` or `Locked` |
+| `Create` | If `book` is another one by now, don't. Put the number into the Keychain, mark it, only then begin with an empty book on the server. An old number stays until the new one is kept | `Running` or `Step`, or `Unkept` if it wasn't kept or not begun |
 | `Look` | Ask what is under the number. Keep and write nothing. No book is one whose epoch is all zeros | `Nothing`, `Found` or `Unasked` |
-| `Join` | Put the number into the Keychain, then join. If `book` is another one by now, don't, as somebody agreed for the one before | `Running`, `Step` or `Unkept` |
+| `Join` | Put the number into the Keychain, mark it, then join. If `book` is another one by now, don't, as somebody agreed for the one before | `Running`, `Step` or `Unkept` |
 | `Recall` | Read the Keychain | `Recalled` |
-| `Retry` | Whatever helps with what is the matter, see below | `Step`, `Running`, `Off` or `Locked` |
+| `Retry` | Whatever helps with what is the matter, see below. `of` is the refused change that somebody saw, if it was one | `Step`, `Running`, `Off` or `Locked` |
 | `Decide` | Pass the `Choice` to the engine, but only if it is still about the `Problem` and the `book` in the order | `Step`, of the new problem if it is another |
-| `Leave` | If `number` is another one by now, don't. Stop, delete the sync file, then the number | `Left` or `Unleft` |
-| `Erase` | If `number` is another one by now, don't. Delete the book on the server, then as `Leave` | `Left` or `Unleft` |
-| `Keep` | If `number` is another one by now, don't. Write a backup of the to-dos, then as `Leave` | `Left` or `Unleft` |
+| `Leave` | If `number` is another one by now, don't. Stop, mark the number as given up, delete it, then the sync file | `Left`, `Unleft` or `Locked` |
+| `Erase` | If `number` is another one by now, don't. Stop, mark the number as given up, delete the book on the server, then as `Leave` | `Left`, or `Unleft` or `Locked` if the server didn't say that it deleted it |
+| `Keep` | If `number` is another one by now, don't. Write a backup of the to-dos, then as `Leave` | `Left`, `Unleft` or `Locked` |
 
 After every step of the engine, `Step` says how things stand, and when the answer came, in local seconds. From that the page
 tells when it goes on after a 429. `status_of` turns each step into one status on the page. Where that says that Zonu tries
@@ -1225,27 +1460,41 @@ What **Try again** means, and so `Retry`:
 
 | What is the matter | What to do |
 | --- | --- |
-| The Keychain didn't answer | Read it again: `Off`, `Running` or `Locked` |
+| The Keychain didn't answer, or the mark can't be read | Read both again: `Off`, `Running` or `Locked` |
 | No connection, no answer, an answer that isn't from our server, or another fault | Ask the server now instead of later (`Note.Woke`) |
 | The clock is wrong, or the disk made trouble | The same: a step now |
-| A change was refused (422) | Send the same changes again (`Choice.Retry`). Refused once more is an answer too, and the same ways are there again |
+| A change was refused (422) | Send the same changes again (`Choice.Retry`), but only if `of` is still what is the matter. Otherwise a step now. Refused once more is an answer too, and the same ways are there again |
 | An answer takes too long | Whatever of these it was |
 
-**Still to be connected,** once the page and the engine's worker (PR #87) are both in. "The engine beside the window" there has
-the other side:
+**`Left` says whether everything is gone.** With `clean` false the number or a file of sync is still on this Mac. The page says so, and
+Zonu tries again at the next start. After the server has deleted a book, the answer is always `Left`, whatever the Keychain does.
+`unsure` says that the server didn't confirm the deletion, and that this Mac stopped syncing all the same.
 
-- `Note.Woke` and `Choice.Retry` come with it. An order becomes a `Note`, and its `about` is compared by the worker, which
-  says again what is the matter if it is something else (`News.Stands`).
-- `zonu.sync.Problem` replaces the one in `seam.blood`, and `zonu.sync.examples` the stand-in there, which counts none.
-- Two of its news have no words on the page yet: `News.TooLong` for notes that are too long, and `News.Saves` for whether
-  saving works.
-- While the worker runs, it saves the book. The app must not write `zonu.json` itself then.
-- Not joining after a backup was restored, and saying `Unkept`, is up to what connects the two. So is deleting the book on
-  the server for `Erase` (`Engine.farewell()`).
+#### Whether a number is in use
 
-Before the first build with sync, the app also needs the library in its bundle and, with Apple's hardened runtime, the
-entitlement `com.apple.security.device.camera`. `releases/archive.sh` and the release checks refuse an app with entitlements
-so far.
+Taking a number, or giving it up, takes a step in the Keychain and one in the folder, and Zonu can end or fail between them. So a
+number in the Keychain alone never starts anything. `zonu-sync.on` beside the to-dos says what somebody decided about it
+([`sync/enrolled.blood`](../sync/enrolled.blood)). It has the public id of the book, never the number:
+
+| Mark | Number in the Keychain | At the start |
+| --- | --- | --- |
+| On, with this number | there | Sync runs |
+| Given up, with this number | there | The number is removed, then the files of sync, then the mark. Nothing syncs |
+| None, or about another number | there | Nothing syncs, and nothing is removed. Nobody asked for either |
+| Can't be read, or makes no sense | there | The same, and the page says `Locked { disk: true }`. **Try again** reads it again |
+| Given up | none | What is left of the files goes, then the mark |
+| Anything else | none | Nothing syncs |
+| Any | the Keychain doesn't answer | Nothing syncs, and the page says `Locked { disk: false }` |
+
+- **Taking a number writes the mark last, giving it up writes it first.** Until the mark is written, nothing is given up: neither the
+  Keychain nor the server hears of it.
+- **The number is only removed from the Keychain** if the mark was read and says that somebody gave up this very number, or if the same order
+  had put it there a moment before and couldn't be completed.
+- **Every write of the mark is checked, and read back if it fails.** The page says `Unleft`, so that nothing changed, only if the mark says again that
+  sync is on. Otherwise sync stays down, and the page says what the mark does: `Left` with `clean` false, or `Locked`.
+
+`mac/bundle.sh` puts the library into the app. For the camera in a released app, Apple's hardened runtime also wants the entitlement
+`com.apple.security.device.camera`. `releases/archive.sh` and the release checks refuse an app with entitlements so far.
 
 ### Wording
 
@@ -1297,10 +1546,10 @@ These are **targets, not results**:
 | First sync of a book with 10,000 to-dos | 1 s and 5 MB | An empty device with a made-up, repeatable book |
 | Server CPU per push | 1 ms | CPU time of the process over 10,000 pushes, without the store |
 | Encryption | 500 MB/s | Envelopes of 262,144 bytes, one thread, CryptoKit and WebCrypto separately |
-| Comparing a book of 10,000 with its shadow | 8 ms | Engine alone, one edit in it. This may run on the main thread, so it has to fit into a frame at 120 Hz |
+| Comparing a book of 10,000 with its shadow | 8 ms | Engine alone, one edit in it, off the main thread |
 | Merging a state of 10,000 to-dos | 50 ms | Engine alone, off the main thread |
 
-By the layout, one small edit is a 276-byte body up. The answer has 38 to 67 bytes if nothing else is new, 32 of them the epoch
+By the layout, one small edit is a body of 277 bytes up, a few more once the cursor is large. The answer has 38 to 67 bytes if nothing else is new, 32 of them the epoch
 and the snapshot's id. The device that receives the edit gets about 313. HTTP headers come on top.
 
 Every number names the Mac, the system, the versions and the method, as in [benchmarks.md](benchmarks.md). Benchmarks take
@@ -1313,45 +1562,56 @@ Both sides and the server run on that one Mac over loopback, and the server keep
 network in any of these numbers**, and no database. There are two sets, and they time different things.
 
 **The engine in Blood**, Mac engine to Mac engine, with CryptoKit and URLSession and the server of `sync/server`. Blood 0.0.26,
-release build. `sync/test.sh trial` repeats it and prints more. The book has 10,000 to-dos in 20 lists, with notes, subtasks
-and comments: 94,003 fields. These are three runs, one after the other:
+release build. `sync/test.sh trial` runs the worker trial and prints more. The larger book has 10,000 to-dos in 20 lists, with notes, subtasks
+and comments: 94,003 fields. *Before* is stage 1 (commit 24875b0), *now* is the engine with its worker at 64cb54f. Both ran in turns, three
+times each. These are the middle ones of the three:
 
-| What | Run 1 | Run 2 | Run 3 |
+| Edit until the other device shows it | Before | Now |
+| --- | ---: | ---: |
+| 10,000 to-dos, a moment between edits, p50 | 24.39 ms | **9.63 ms** |
+| The same, p95 | 26.73 ms | **14.08 ms** |
+| 10,000 to-dos, one edit straight after the other, p50 | 17.43 ms | 10.47 ms |
+| The same, p95 | 18.08 ms | 11.24 ms |
+| 200 to-dos, a moment between edits, p50 | 7.95 ms | 3.59 ms |
+| The same, p95 | 9.54 ms | 4.30 ms |
+| 200 to-dos, one edit straight after the other, p50 | 2.59 ms | 2.15 ms |
+| The same, p95 | 3.21 ms | 3.40 ms |
+
+| Also now | p50 | p95 |
+| --- | ---: | ---: |
+| Edit until it is on the disk where it was made, 10,000 to-dos | 18.96 ms | 23.58 ms |
+| The same, 200 to-dos | 4.37 ms | 5.21 ms |
+| What the window needs to pass on an edit, 10,000 to-dos | 0.72 ms | 1.00 ms |
+| What the window needs to take over a book, 10,000 to-dos | 0.56 ms | 0.69 ms |
+
+| Once each | Run 1 | Run 2 | Run 3 |
 | --- | ---: | ---: | ---: |
-| Edit until the other device has it in its book in memory, book of 10,000, p50 | 16.10 ms | 16.33 ms | 16.25 ms |
-| The same, p95 | 17.07 ms | 19.22 ms | 17.48 ms |
-| Edit until it is saved there as well, book of 10,000, p50 | 24.35 ms | 24.62 ms | 24.49 ms |
-| The same, p95 | 25.47 ms | 28.04 ms | 26.07 ms |
-| Edit until the other device has it in its book in memory, book of 200, p50 | 2.60 ms | 2.57 ms | 2.65 ms |
-| The same, p95 | 4.41 ms | 3.14 ms | 4.23 ms |
-| Edit until it is saved there as well, book of 200, p50 | 4.41 ms | 4.35 ms | 4.47 ms |
-| The same, p95 | 7.07 ms | 5.22 ms | 7.07 ms |
-| First download of 10,000 to-dos, 2,031,895 bytes | 32.62 ms | 32.11 ms | 31.91 ms |
-| First upload of 10,000 to-dos, 2,031,780 bytes | 80.46 ms | 77.16 ms | 76.51 ms |
-| Merging 10,000 to-dos | 3.54 ms | 3.47 ms | 3.52 ms |
-| Comparing 10,000 to-dos with the shadow, one title changed | 1.22 ms | 1.17 ms | 1.13 ms |
-| Encryption with CryptoKit | 1,141 MB/s | 1,144 MB/s | 1,154 MB/s |
+| First download of 10,000 to-dos, 2,031,895 bytes | 27.52 ms | 26.98 ms | 28.17 ms |
+| First upload of 10,000 to-dos, 2,031,780 bytes | 66.91 ms | 66.91 ms | 66.99 ms |
+| Merging 10,000 to-dos | 3.48 ms | 3.19 ms | 3.40 ms |
+| Comparing 10,000 to-dos with the shadow, one title changed | 1.51 ms | 1.50 ms | 1.42 ms |
+| Encryption with CryptoKit | 1,070 MB/s | 1,094 MB/s | 1,105 MB/s |
 
-- **An edit** is timed 200 times, one after the other, from the change in one book, over the event stream. "In memory" ends when
-  the other engine has the merged book. "Saved" ends when both files are written there, in an order that a power cut can't
-  break. It doesn't wait until the drive has them for good. Each time, both devices write the whole book and the whole sync
-  file, which is 2,968,662 bytes for 10,000 to-dos. So the time grows with the book.
+- **An edit** is timed 200 times over the event stream. The 100th and 190th times in sorted order give p50 and p95.
+  Each edit waits for the other device to accept the previous one. With a pause it also waits for the sender's save, then
+  another 25 to 74 ms. These gaps are shorter than the receiver's 250 ms delay before saving, so several edits share a save.
+  Two simulated windows run in one process. Timing starts at the title change and ends when the receiving window takes over
+  the book. The trial now verifies the title and creation minute outside that interval. The numbers above included the title
+  lookup. Stage 1 stopped at the merged book in the engine, and the pauses were added locally for the comparison. Neither
+  trial draws a window or waits for the screen.
+- **Where the time went.** The first device sends before it saves. It compares the book once per edit instead of three times. The
+  second one shows the news first and saves when no more come. A whole save writes the book and the sync file, 6 MB together.
+- **With other programs busy** the p95 doubles or triples, before and now. On this Mac at a load of 10 to 20 it was 23 to 33 ms for
+  the large book, against 39 to 92 ms before.
 - **The first download** is an empty device, from its first request to the saved book. It gets the changes, not a snapshot. The
   bytes are the bodies of all answers, for the upload those of all requests, without HTTP headers.
-- **Merging** takes a decoded state into a device with nothing, in memory. Putting it into the book took another 7 ms.
+- **Merging** takes a decoded state into a device with nothing, in memory. Putting it into the book took another 8 ms.
 - **Encryption** includes encoding the state and padding, ten times over, 34 MB in all.
 
-The target for an edit, p50 10 ms and p95 30 ms, ends at the merged book, so "in memory" is what compares with it:
-
-| Book | p50, target 10 ms | p95, target 30 ms |
-| --- | --- | --- |
-| 200 to-dos | 2.6 ms, met | 4.2 ms, met |
-| 10,000 to-dos | 16.3 ms, **missed** | 17.5 ms, met |
-
-These are the middle ones of the three runs. The next step for the large book is to leave out the three times an engine compares
-a book that can't have changed since the last look. That took 5.4 ms of each edit when it was measured on its own, so it leads to
-about 11 ms and not quite to the target. The first sync is within its 1 s and 5 MB, and merging, comparing and encryption are
-within theirs.
+The target for an edit is p50 10 ms and p95 30 ms. With 10,000 to-dos the p50 is right at it: 8.30, 9.63 and 10.34 ms in the three
+runs. The p95 is met, and 200 to-dos are well within both. The first sync is within its 1 s and 5 MB, and merging, comparing and
+encryption are within theirs. What is left grows with the book: comparing it, copying it, putting news into it. A next step would be
+for the window to say which to-do changed.
 
 **The JavaScript reference client**, client to client, with revision 5 of the format at 04d02d3, one run. Both clients share one
 Node process and its connections, the server is a second process, over HTTP/1.1. They keep everything in memory and write
@@ -1370,6 +1630,20 @@ nothing to a disk, so these times can't be compared with those of the engine. `n
 | Encryption | 1,620 MB/s | Large bodies one after the other, with padding and nonces |
 
 ![Times of the JavaScript reference client for a book of 10,000 to-dos: upload 112 ms, download 31 ms, encoding 21 ms, merging 9 ms](sync-measured.svg)
+
+**With revision 7**, which signs requests and gives each record a key, the engine's trial ran twice with it and twice without it, taking
+turns. Other programs kept the same Mac busy, at a load of 20 to 31, so these times say how the two compare and not how fast sync is:
+
+| Edit until the other window has it, with a pause | Before revision 7 | With revision 7 |
+| --- | --- | --- |
+| 10,000 to-dos, p50 | 11.3 and 11.4 ms | 10.8 and 14.4 ms |
+| 10,000 to-dos, p95 | 34.1 and 34.2 ms | 32.1 and 54.6 ms |
+| 200 to-dos, p50 | 2.7 and 2.8 ms | 2.6 and 4.1 ms |
+| 200 to-dos, p95 | 11.2 and 16.5 ms | 7.5 and 19.5 ms |
+
+One run with revision 7 was slower than both without it, the other a little faster. If signing costs anything, it is less than these runs
+differ by. An edit between two JavaScript clients took 0.9 ms (p50) and 2.0 ms (p95) in one run, and 1,957 bytes instead of 1,695, nearly
+all of it the signature. The tables above have yet to be measured again on a quiet Mac.
 
 This shows that the format and the protocol are light. It says nothing about a disk, a database or a real network. The upload
 sends changes. As a *snapshot* the same 10,000 to-dos are 2,878,892 bytes before padding, about 288 each, because every field
@@ -1440,7 +1714,7 @@ Hosting is looked at again at 1,000 users.
 ### Portable in code
 
 Devices only speak HTTP and Server-Sent Events to our address. `sync/server/handler.mjs` parses and bounds the requests.
-The storage interface is one atomic `execute` per operation, keyed by `B = SHA-256(token)`. `local.mjs` wraps the memory
+The storage interface is one atomic `execute` per operation, keyed by `B`, the hash of the public key. `local.mjs` wraps the memory
 and file stores for one process. `neon.mjs` sends a parameterised SQL statement to the primary over HTTPS. Another Postgres
 adapter can call the same function. Sequence numbers travel as decimal strings even past JavaScript's exact number range.
 
@@ -1499,7 +1773,7 @@ In 20 races over 48 database connections, one snapshot won each time and all con
 Two local instances handled 32 rapid reconnects. Eight listeners kept their places past the first expiry, a ninth
 was refused and all eight received the next change. Closing them released all places and subscriptions.
 
-- In 100 edits of a star, both servers took **2 requests and 1,692 bytes per edit** on average over loopback HTTP/1.1.
+- In 100 edits of a star, both servers took **2 requests and 1,692 bytes per edit** on average over loopback HTTP/1.1, before requests were signed. Now it is 1,956 bytes.
   One writer pushed, one listening device received the event and pulled. Three warm sockets including the stream.
   Counts include client headers and framing both ways, exclude setup, TCP and TLS. Both clients ended with the same state.
 - Per edit the Function made **2 SQL requests** (about 1,978 bytes of simulated JSON in both directions together) and
@@ -1518,7 +1792,7 @@ After deployment, use a **scratch sync host with its own stores** and the trial 
 
     node sync/bench/snapshot.mjs --scratch https://SCRATCH-SYNC-HOST
 
-The script generates its own token and uses the public API. It makes about 5,000 requests and sends about 90 MiB.
+The script makes its own Sync ID and uses the public API. It makes about 5,000 requests and sends about 90 MiB.
 It fills the book, checks that one more change gets 507 and uploads 4,096 parts of 8 KiB each. It times just the
 commit and an identical retry over HTTP, then verifies the floor, the first receipt and the last part. It requests
 deletion on exit, including on Ctrl-C. The permanent deletion mark remains. Hosted runs incur usage.
@@ -1559,10 +1833,10 @@ Two ways remain.
 | --- | --- | --- |
 | Where it runs | On the Mac, only while Zonu runs | Anywhere |
 | Where data is readable | On this Mac, and in the agent it is given to. If its model runs in the cloud, it goes there | On the agent's machine |
-| Key | None. The app does the work | Its own token and its own wrapped key, never the Sync ID |
+| Key | None. The app does the work | Its own signing key and its own wrapped key, never the Sync ID |
 | Who checks what it may do | The app, before anything happens | **Nobody can**, see below |
-| Taking access away | A switch | Drop its token and hand out a new content key to the others |
-| Needs | An addition to the app | Several tokens per book, wrapped keys |
+| Taking access away | A switch | Drop its signing key and hand out a new content key to the others |
+| Needs | An addition to the app | Several signing keys per book, wrapped keys |
 
 **Recommendation: the local server first.** No key leaves the app, the app can enforce limits, and it needs nothing from sync.
 
@@ -1588,21 +1862,78 @@ every change and devices that check it, and a separate key for each list an agen
 
 ## What stage 2 needs
 
-- **App:** the page in the settings is built, and [still has to be connected](#what-the-page-needs-from-the-runner). Missing are a small
-  sign outside the settings when something is wrong, a word on a note that is too long, and a rule for a field that changes while
-  somebody types in it.
-- **Saving:** while sync is on, the app lets the engine save the book. If the app saves it first, the engine has to
-  [wait for the drive](#two-files-and-a-crash) before it sends each of these edits.
+- **The switch:** the app is connected, and [`sync/flag.blood`](../sync/flag.blood) has the one switch, which is off, and the one address of
+  the server. While it is off, Zonu starts no thread of sync, writes no file for it and asks no server. Only a Zonu that somebody built by
+  hand, which has no commit in it, can be pointed at a server on the same Mac, with `ZONU_SYNC_SERVER` and `ZONU_SYNC_LIB`.
+- **App:** missing are a small sign outside the settings when something is wrong, and a mark on the to-do whose note is too long. The page
+  only counts them.
 - **A way out after a 422:** from then on the device sends nothing more, also after a restart, and only receives. The app has to say
-  so and offer something, such as [a new book](#a-new-book). Until then edits wait on the device.
+  so. `Choice.Retry` packs what was refused into new records and sends it again, which does no harm if some of it had arrived.
+  If it is refused once more, things are as before, and what is left is [a new book](#a-new-book). Edits wait on the device.
 - **iPhone:** the same engine. Background time is short there, so the pull on opening counts most.
 - **Web:** the JavaScript codec, a place for the number in the browser, and an honest word about trusting the page.
-- **Before enabling sync**, fix [a second deletion in the same minute](#edit-against-delete) for projects and to-dos.
+- **Before enabling sync**, fix [a second deletion in the same minute](#edit-against-delete) for projects and to-dos,
+  [an older file put back by hand](#not-deleting-everything-by-mistake) and [more than ten changes before the first look](#repeating-to-dos).
 - **Server:** [the plain module, the adapters for Neon and Redis, and the entry points](#portable-in-code), limits, spending caps, [what has to be
   tried first](#before-a-public-server), monitoring without content.
 - **Text:** the README's Privacy section, the website's privacy page, [data-format.md](data-format.md). IP addresses are
   personal data under the GDPR, so the page has to name the hosts.
-- **A review of the cryptography** by someone who hasn't built it.
+- **The library.** The app loads `libzonu-sync.dylib` with CryptoKit and URLSession at run time, by an absolute path. It has to lie in
+  the bundle, be signed together with the app and carry the build in its name (`libzonu-sync-<build>.dylib`), so that an update
+  never pairs an old library with a new app. `sync/test.sh lib` builds the one to ship, which speaks nothing but TLS 1.3. The one for
+  the tests also reaches a server on this Mac.
+- **The review of the cryptography** by someone who hasn't built it took place on 31 December 2026, before revision 7. What it found is
+  fixed or written down here. The wrapped keys and erasing need another one when they are built.
+
+### The engine beside the window
+
+`run` in `sync/worker.blood` is all of sync: it compares, encrypts, merges and saves on a thread of its own, and waits for the server
+on two more. The window waits for it in two cases only: to hear that something is on the disk, and when it stops. The two talk over two channels:
+
+| From the window (`Note`) | When |
+| --- | --- |
+| `Edited`, by `Ours.edited` | After every change to the book, also after undo and **Restore from Backup**. It copies the book, which takes about a millisecond with 10,000 to-dos |
+| `Took`, by `Ours.took` | By itself, when the window takes over a book |
+| `Chose` | Somebody answered a question (`Choice`). It names the problem it is for, with the id of the damaged record or snapshot. If there is another one by now, nothing happens but that it is said |
+| `Woke` | The Mac woke up or has a network again, or somebody wants to try again now |
+| `Offer` | A script, a link or an assistant wants to change something, and has to know whether it is on the disk. With `sure` it waits for the drive |
+| `Leave` | Zonu quits, a backup is about to be restored, or sync is switched off. The window waits for the end and saves by itself again after that. `shows` is the book in the window, see below |
+
+| To the window (`News`) | What to do |
+| --- | --- |
+| `Book` | `Ours.took`. It says whether the book is another one now |
+| `Stands` | Show how things stand: a `Problem`, which is a `Step` and what it is about |
+| `TooLong` | Mark the to-dos with a text that can't be sent |
+| `Saves` | Say that saving fails, or works again |
+| `Kept` | The answer to `Offer`: whether it is `stored`, and whether for good (`firm`) |
+| `WentBack` | Say that the server showed less than before, see [high-water marks](#the-devices-are-the-truth). Sync goes on and sends again what is missing there. It comes once, and again after every start |
+| `Gone` | Both network threads have stopped. If `saved` is false, writing or flushing failed. Save the book in the window before quitting |
+
+**No edit is ever written over.** The window counts its edits and names the count with each. The worker names, with each book it
+sends, the last edit in it. If somebody has typed since, the numbers differ and the window drops that book. Its edit is on the way
+then. When it arrives, the worker takes the news out of what it knows, finds the edit, and puts the news in anew. The window must
+send its edits before it looks at what the worker sent, in the same turn of its loop.
+
+**Only one of them writes `zonu.json`.** While the worker runs, that is the worker. Otherwise it is the window: with sync off, while the
+Keychain is asked, while a backup is restored, and once Zonu quits. `Owner.save` in [`sync/owner.blood`](../sync/owner.blood) is the
+only way from the window to the file. While the worker runs, it offers the book and waits for `Kept`, as it would wait for the disk.
+
+**First on the disk, then on the way.** The worker saves an offered book before anything of it leaves its thread. If that fails, it
+goes back to how it was: no request, no news, no edit, and whoever asked gets an error. So nobody is told that something failed which
+is on the disk or reaches another device after all. If only the last step failed and the file has the book, it counts as saved.
+
+**Each worker has a number.** It is on everything that goes to it or comes from it, and both sides drop what has another one. So a
+worker that is started again never hears what was meant for the one before, and the window never takes its last words for the new one's.
+
+
+- Only `Gone` with `saved` proves that everything is on the disk. Without it, the window saves the whole book again.
+- To turn sync off, the worker stops first. Nothing goes out any more, however long the Keychain takes.
+- When the worker stops, a book that waits isn't forced on anybody either. The worker takes out what the window doesn't show
+  (`Engine.withdraw`), so that the file, the sync file and the window have the same, and the next worker brings it again.
+- What others did waits while somebody drags, answers a question or composes a character, and while a half-written subtask would lose its
+  to-do. Text in the add bar moves along to the Inbox when its project is deleted elsewhere.
+- **What others did ends the history of Undo.** An older step could otherwise bring back what another device deleted. One's own edits, and a
+  book that comes back without anything different in it, don't.
 
 ### Decisions for Leonard
 
@@ -1631,8 +1962,8 @@ The last column then gives only a recommendation.
 | | State | What came up | Decision or proposal |
 | --- | --- | --- | --- |
 | 1 | **DECIDED** | Examples on two fresh installs can show up twice | On 31 December 2026 Leonard decided that on a fresh install, the example to-dos are removed when the device joins an existing sync number. |
-| 2 | **OPEN** | **A server that withholds, rolls back or forks** isn't noticed | A digest and a count per device in a new record kind, together with the sign of life |
-| 3 | **OPEN** | **Deleted to-dos stay**, and so a book only grows | Empty them once all known devices have seen the delete, as [described above](#a-device-that-was-away-for-months) |
+| 2 | **OPEN** | **A server that withholds or forks** isn't noticed. One that goes back is, by a device that had seen more | [Devices compare notes](#what-a-bad-server-can-do) in a new record kind |
+| 3 | **OPEN** | **Deleted to-dos stay**, and so a book only grows | [Erase them](#erasing-what-was-deleted) about 30 days after the delete, with schema version 2 |
 | 4 | **OPEN** | **How many idle streams share an instance on Vercel** isn't published, and it decides the cost | A load test before opening to the public |
 
 ## To be confirmed

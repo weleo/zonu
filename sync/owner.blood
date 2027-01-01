@@ -1,0 +1,65 @@
+/// Who owns `zonu.json`. Without sync, and whenever the worker doesn't run, that is the window. While the worker runs, it is the
+/// worker and nobody else: a file that the engine doesn't know would be a change from outside Zonu, and the next book that comes from
+/// others would be written over it.
+///
+/// The book on the screen always belongs to the window. The worker only ever offers another one, see sync/runner.blood.
+namespace zonu.sync
+
+/// What the window knows of the worker.
+pub struct Window {
+    /// The worker runs, and so it owns the file.
+    pub owns: bool = false
+    pub ours: Ours = Ours {}
+    /// News that came while the window waited for the disk, for the next turn.
+    early: Vec<News> = []
+    /// Counts what was asked to be saved at once.
+    no: u64 = 0
+}
+
+/// How often to look whether the worker is still there while the window waits for it.
+const LOOK_NS: u64 = 50_000_000
+
+/// The only way from the window to `zonu.json`.
+@derive(Copy)
+pub struct Owner {
+    pub home: view zonu.store.Home
+    lanes: Option<Lanes>
+}
+
+/// `lanes` only if this Zonu syncs.
+pub fn owner(home: zonu.store.Home, lanes: Option<Lanes> = .None) -> Owner from { home, lanes } { Owner { home, lanes } }
+
+/// Saves `next`, which is the book in the window or is about to take its place. It is on the disk once this returns, whoever wrote
+/// it, and with `sure` the answer says whether for good. If it fails, neither the disk nor the server ever gets anything of `next` that
+/// `a.book` hasn't.
+pub fn Owner.save(o: Owner, mut a: zonu.App, next: zonu.Book, sure: bool) -> bool needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if !a.worker.owns { o.home.save(next, sure)?; return true }
+    let .Some(lanes) = o.lanes else { fail std.sys.io(.Denied, "zonu.json") }
+    let .Some(firm) = a.worker.offer(next, lanes, sure) else { fail std.sys.io(.Denied, "zonu.json") }
+    firm
+}
+
+/// Asks the worker to save it, and waits for the answer as the window would wait for the disk. The worker never waits for anything else.
+/// Nothing if it isn't saved, and then the window's count is the one from before, as if nobody had asked.
+priv fn Window.offer(mut w: Window, next: zonu.Book, lanes: Lanes, sure: bool) -> Option<bool> {
+    let was = w.ours
+    w.no += 1
+    w.ours.turn += 1
+    w.ours.send(.Offer { book: next.clone(), turn: w.ours.turn, base: w.ours.base, no: w.no, sure }, lanes.inbox)
+    loop {
+        // All that a worker says is there before its end is.
+        let over = lanes.ends.len() > 0 || std.sync.Channel.is_closed(lanes.inbox)
+        let got = lanes.news.recv_timeout(if over { 0 } else { LOOK_NS }).ok()
+        let .Some(FromWorker { run, news }) = move got else { if over { break } else { continue } }
+        if run != w.ours.run { continue }
+        match move news {
+            .Kept { no, stored, firm } => if no == w.no {
+                if stored { return .Some(firm) }
+                break
+            }
+            other => w.early.push(move other)
+        }
+    }
+    w.ours = was
+    .None
+}

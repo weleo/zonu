@@ -36,7 +36,7 @@ private func squares(_ text: String) -> (Int, [Bool])? {
 
 /// Writes 1 for each dark square and gives the number of squares in a row, or 0.
 @c(sync_code) public func code(_ text: UnsafePointer<UInt8>, _ n: Int, _ out: UnsafeMutablePointer<UInt8>, _ room: Int) -> UInt32 {
-    guard let (side, dark) = squares(string(text, n)), dark.count <= room else { return 0 }
+    guard n >= 0, room >= 0, let (side, dark) = squares(string(text, n)), dark.count <= room else { return 0 }
     for (i, d) in dark.enumerated() { out[i] = d ? 1 : 0 }
     return UInt32(side)
 }
@@ -72,6 +72,7 @@ private func pictures(_ url: URL) -> [CGImage] {
 
 /// What the first code in a picture or a PDF says. 0 if there is none, -1 if the file can't be read as either.
 @c(sync_look) public func look(_ path: UnsafePointer<UInt8>, _ n: Int, _ out: UnsafeMutablePointer<UInt8>, _ room: Int) -> Int64 {
+    guard n >= 0, room >= 0 else { return -1 }
     let all = pictures(URL(fileURLWithPath: string(path, n)))
     if all.isEmpty { return -1 }
     for image in all { if let text = codes(in: image).first { return give(text, out, room) } }
@@ -87,6 +88,7 @@ private func pasteboard(_ name: String) -> NSPasteboard { name.isEmpty ? .genera
 /// Copies for this Mac only, not for the clipboard shared with other devices, and asks clipboard managers not to keep it.
 /// `board` is empty but in tests.
 @c(sync_copy) public func copy(_ text: UnsafePointer<UInt8>, _ n: Int, _ board: UnsafePointer<UInt8>, _ b: Int) -> UInt32 {
+    guard n >= 0, b >= 0 else { return 0 }
     // Publish one item with both marks already on it. Concealed asks for secrecy, Transient for no history.
     let item = NSPasteboardItem()
     guard item.setString("", forType: .init("org.nspasteboard.ConcealedType")),
@@ -141,6 +143,7 @@ private final class Page: NSView {
 /// `words` are the heading, the number as it is written, and what stands below, each parted from the next by a zero. Gives 1 once it was
 /// printed, and 0 if somebody cancelled or it failed. With a `file` the page goes there as a PDF, without a dialog.
 @c(sync_print) public func print(_ words: UnsafePointer<UInt8>, _ n: Int, _ file: UnsafePointer<UInt8>, _ f: Int) -> UInt32 {
+    guard n >= 0, f >= 0 else { return 0 }
     let parts = string(words, n).components(separatedBy: "\0")
     guard parts.count == 3, let (side, dark) = squares(parts[1].filter { $0 != " " }) else { return 0 }
     return MainActor.assumeIsolated {
@@ -288,7 +291,7 @@ private let scanner = Mutex<Scanner?>(nil)
 /// The length of a code that has just been seen. Otherwise 0 while the camera starts, -1 if Zonu may not use it, -2 if there is
 /// none, -3 while it runs, and -4 once it was stopped: by a code that may be a number, or by something else.
 @c(sync_scanned) public func scanned(_ out: UnsafeMutablePointer<UInt8>, _ room: Int) -> Int64 {
-    guard let s = scanner.withLock({ $0 }) else { return -2 }
+    guard room >= 0, let s = scanner.withLock({ $0 }) else { return -2 }
     let (state, found) = s.lock.withLock { let f = s.found; s.found = nil; return (s.state, f) }
     if let found { let n = give(found, out, room); if n > 0 { return n } }
     return state.rawValue

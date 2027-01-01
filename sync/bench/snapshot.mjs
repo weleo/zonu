@@ -44,7 +44,7 @@ async function request(route, method, body, label) {
   }
 }
 async function push(since, records) {
-  const res = await request('sync?since=' + since, 'POST', api.push(records))
+  const res = await request('sync', 'POST', api.push(since, records))
   return api.parseResponse(await res.bytes(), BigInt(since))
 }
 

@@ -1,0 +1,479 @@
+/// Two whole apps without their windows: two books, two workers and two keepers, and what somebody does goes through `App.update`
+/// and the page, as in Zonu. Here the server is a pretended one. sync/shim_tests.blood does the same with the real one.
+namespace zonu.sync
+
+/// What `main` has of one app.
+struct AppHere {
+    a: zonu.App
+    runner: Runner
+    dir: str
+}
+
+fn seat(dir: str, lanes: Lanes, move book: zonu.Book) -> AppHere needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    zonu.store.save(dir, book, false)?
+    let s = AppHere { a: zonu.App { book: zonu.Book.new() }, runner: Runner.new(dir, true, .None), dir: dir.clone() }
+    s.launch(lanes)
+    s
+}
+
+/// Zonu starts, with what is on the disk and in the Keychain.
+fn AppHere.launch(mut s: AppHere, lanes: Lanes) needs { std.sys.Fs } {
+    // The threads are still the ones from before, so the count goes on.
+    let run = s.runner.run
+    s.runner = Runner.new(s.dir, true, sealed(s.dir))
+    s.runner.run = run
+    let text = (try std.sys.Fs.read_text(zonu.store.file(s.dir))).ok() ?? ""
+    s.a = zonu.App { book: zonu.store.parse(text) ?? zonu.Book.new(), today: 20818, minute: 20818 * 1440 + 600, settings: true, tab: .Sync }
+    s.runner.loaded(mut s.a, lanes)
+}
+
+fn with(mut a: zonu.App, f: (mut zonu.sync_pane.Pane) -> ()) {
+    let .Some(p) = std.mem.replace(mut a.sync, .None) else { return }
+    f(mut p)
+    a.sync = .Some(move p)
+}
+
+/// One turn of the main loop: sync, and then the app saves if nobody else does.
+fn AppHere.turn(mut s: AppHere, lanes: Lanes) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault } {
+    let source = zonu.store.Source { path: s.dir.clone() }
+    s.runner.turn(mut s.a, lanes, source)
+    s.runner.resume(mut s.a, lanes)
+    with(mut s.a, { mut p => p.rest() })
+    s.save()
+}
+
+fn AppHere.save(mut s: AppHere) needs { std.sys.Fs } {
+    if s.a.dirty && !s.a.worker.owns && (try zonu.store.save(s.dir, s.a.book, false)).is_ok() { s.a.dirty = false }
+}
+
+/// Zonu quits.
+fn AppHere.quit(mut s: AppHere, lanes: Lanes) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault } {
+    s.turn(lanes)
+    s.runner.pause(mut s.a, lanes)
+    s.save()
+}
+
+fn AppHere.send(mut s: AppHere, move msg: zonu.Msg) { s.a.update(move msg, mut ui.Cmds.new<zonu.Msg>()) }
+fn AppHere.press(mut s: AppHere, acts: Vec<zonu.sync_pane.Act>) { for x in acts { s.send(.Sync { act: x.clone() }) } }
+fn AppHere.page(s: AppHere) -> zonu.sync_pane.Page { if s.a.sync is .Some(p) { p.page } else { .Off } }
+fn AppHere.status(s: AppHere) -> zonu.sync_pane.Status { if s.a.sync is .Some(p) { p.status } else { .Syncing } }
+fn AppHere.has(s: AppHere, title: str) -> bool { s.a.book.todos.any({ t => t.title == title }) }
+fn AppHere.id_of(s: AppHere, title: str) -> u64 { if s.a.book.todos.find_index({ t => t.title == title }) is .Some(i) { s.a.book.todos[i].id } else { 0 } }
+
+fn AppHere.add(mut s: AppHere, title: str) {
+    let _ = s.a.book.add(todo(title))
+    s.a.dirty = true
+}
+
+/// What is in the file now.
+fn AppHere.on_disk(s: AppHere) -> zonu.Book needs { std.sys.Fs } { zonu.store.parse((try std.sys.Fs.read_text(zonu.store.file(s.dir))).ok() ?? "") ?? zonu.Book.new() }
+
+/// The way from each app to its threads.
+struct Ways { x: Lanes, y: Lanes }
+
+/// Both apps go on turning until `what` is so.
+fn until(mut x: AppHere, mut y: AppHere, to: Ways, what: (AppHere, AppHere) -> bool) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault, std.r#test.Asserts } {
+    let end = std.sys.Clock.now() + 30_000_000_000
+    while !what(x, y) {
+        // So that it says where both are stuck.
+        if std.sys.Clock.now() > end { assert "${x.page()} ${x.status()} ${x.a.book.todos.len()}, ${y.page()} ${y.status()} ${y.a.book.todos.len()}" == "done" }
+        x.turn(to.x)
+        y.turn(to.y)
+        std.time.sleep(std.time.millis(1))
+    }
+}
+
+/// Turns sync on with a new number, on the page. The desk would make it.
+fn AppHere.create(mut s: AppHere, secret: [u8; 16]) {
+    s.press([.Start, .First, .Understood])
+    with(mut s.a, { mut p => p.fresh(.Some(secret), .None) })
+    s.press([.Noted, .Continue])
+}
+
+/// Types the number of the other device and looks it up.
+fn AppHere.type_in(mut s: AppHere, secret: [u8; 16]) {
+    s.press([.Start, .Have])
+    with(mut s.a, { mut p => p.typed.set(format_number(secret)) })
+    s.press([.Continue])
+}
+
+/// Two apps that sync, and nothing is under way.
+fn pair_up(mut x: AppHere, mut y: AppHere, to: Ways, secret: [u8; 16]) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault, std.r#test.Asserts } {
+    until(mut x, mut y, to, { x, y => x.page() is .Off && y.page() is .Off })
+    x.create(secret)
+    until(mut x, mut y, to, { x, _ => x.status() is .Synced && x.page() is .On })
+    y.type_in(secret)
+    until(mut x, mut y, to, { _, y => y.page() is .Merge { .. } | .Empty })
+    assert y.page() is .Merge { theirs } && theirs == x.a.book.todos.len()
+    let (mine, theirs) = (zonu.sync_pane.counted(y.a), x.a.book.todos.len())
+    y.press([.Merge { mine, theirs }])
+    until(mut x, mut y, to, { x, y => y.status() is .Synced && y.page() is .On && x.status() is .Synced && tell(x.a.book) == tell(y.a.book) })
+}
+
+/// Also after its worker was stopped and started again.
+layer Radio: Ear needs { Hub, std.sys.Clock } {
+    let seen: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let ends: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+
+    fn listen(since: u64, _signer: [u8]) -> bool { seen.store(since, .Relaxed); ends.store(false, .Release); true }
+    fn heard() -> i64 {
+        if ends.load(.Acquire) { return -1 }
+        let head = Hub.head()
+        if head > seen.swap(head, .Relaxed) { return head.to_i64() }
+        std.time.sleep(std.time.millis(1))
+        0
+    }
+    fn hush() { ends.store(true, .Release) }
+}
+
+/// What happens once both apps are there.
+@derive(Copy)
+enum Scene { Edits, Off, Erase, Open, Busy, Restore, Writing }
+
+fn both(seed: u64, scene: Scene) needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, std.tasks.Tasks, Shim, std.r#test.Asserts } fails { std.sys.IoError } {
+    let t = std.r#test.TempDir.with_prefix("zonu-apps")?
+    defer std.r#test.TempDir.close(move t)?
+    let dirs = [t.join("a") ?? "", t.join("b") ?? ""]
+    let (p, q) = (pipes(), pipes())
+    defer release(move p)
+    defer release(move q)
+    provide { Pretend(seed), Central } { scope {
+        let keep_a = fork { provide { MemoryKeyring, Wire, Silent } { keep_house("", p.0, p.1) } }
+        let work_a = fork { provide { Wire, Radio, Silent } { work(dirs[0], [], p.2, p.3, p.4, p.5) } }
+        let keep_b = fork { provide { MemoryKeyring, Wire, Silent } { keep_house("", q.0, q.1) } }
+        let work_b = fork { provide { Wire, Radio, Silent } { work(dirs[1], [], q.2, q.3, q.4, q.5) } }
+        let (x, y) = (lanes(p), lanes(q))
+        let said: Option<()> = (try play(scene, dirs, Ways { x, y })).ok()
+        x.close()
+        y.close()
+        keep_a.join_ok()
+        work_a.join_ok()
+        keep_b.join_ok()
+        work_b.join_ok()
+        assert said is .Some(_)
+    } }
+}
+
+fn play(scene: Scene, dirs: [str], to: Ways) needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, Vault, std.r#test.Asserts } fails { std.sys.IoError } {
+    let (bread, milk) = (zonu.Book.new(), zonu.Book.new())
+    let _ = bread.add(todo("bread"))
+    let _ = milk.add(todo("milk"))
+    let a = seat(dirs[0], to.x, move bread)?
+    let b = seat(dirs[1], to.y, move milk)?
+    match scene {
+        .Edits => play_edits(mut a, mut b, to)
+        .Off => play_off(mut a, mut b, to)
+        .Erase => play_erase(mut a, mut b, to)
+        .Open => play_open(mut a, mut b, to)
+        .Busy => play_busy(mut a, mut b, to)
+        .Restore => play_restore(mut a, mut b, to)
+        .Writing => play_writing(mut a, mut b, to)
+    }
+    a.quit(to.x)
+    b.quit(to.y)
+}
+
+fn play_edits(mut x: AppHere, mut y: AppHere, to: Ways) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault, std.r#test.Asserts } {
+    pair_up(mut x, mut y, to, SECRET)
+    assert x.has("bread") && x.has("milk") && y.has("bread") && y.has("milk")
+    x.add("from x")
+    until(mut x, mut y, to, { _, y => y.has("from x") })
+    let id = y.id_of("from x")
+    y.send(.Star { id })
+    until(mut x, mut y, to, { x, _ => x.a.book.todo_ix(x.id_of("from x")) is .Some(i) && x.a.book.todos[i].starred })
+    // What somebody did can be taken back once it is sent, and that goes to the others too. What others did ends that.
+    x.send(.Star { id: x.id_of("milk") })
+    until(mut x, mut y, to, { _, y => y.a.book.todo_ix(y.id_of("milk")) is .Some(i) && y.a.book.todos[i].starred })
+    assert x.a.can_undo() && !y.a.can_undo()
+    x.send(.Past { act: .Back })
+    until(mut x, mut y, to, { _, y => y.a.book.todo_ix(y.id_of("milk")) is .Some(i) && !y.a.book.todos[i].starred })
+    until(mut x, mut y, to, { x, y => x.status() is .Synced && y.status() is .Synced })
+    // After quitting, the file has what the window had, and the next start asks nothing.
+    y.add("typed last")
+    y.quit(to.y)
+    assert !y.runner.is_running() && !y.a.worker.owns && y.on_disk().todos.any({ t => t.title == "typed last" })
+    y.launch(to.y)
+    until(mut x, mut y, to, { x, y => x.has("typed last") && y.status() is .Synced })
+    assert y.page() is .On
+}
+
+/// Somebody writes a subtask while its to-do is deleted elsewhere. Nothing takes it from them but their own decision.
+fn play_writing(mut x: AppHere, mut y: AppHere, to: Ways) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault, std.r#test.Asserts } {
+    pair_up(mut x, mut y, to, SECRET)
+    let id = x.id_of("bread")
+    x.send(.Open { id })
+    x.send(.StepDraft { text: "half a word" })
+    y.send(.Delete { id: y.id_of("bread") })
+    y.add("from y")
+    until(mut x, mut y, to, { x, y => y.status() is .Synced && x.runner.waits is .Some((book, _, _)) && book.todos.any({ t => t.title == "from y" }) })
+    // File > Restore from Backup, and Cancel.
+    let was = x.a.book.clone()
+    x.runner.pause(mut x.a, to.x)
+    assert !x.runner.is_running() && x.a.step_draft == "half a word" && x.a.open == id && x.a.book == was && x.on_disk() == was
+    x.runner.resume(mut x.a, to.x)
+    until(mut x, mut y, to, { x, _ => x.runner.waits is .Some(_) })
+    assert x.a.step_draft == "half a word" && x.a.open == id && x.has("bread")
+    // Turning it off can fail, and doesn't take it either.
+    x.press([.Leave, .Ask { what: .Erase }, .Sure { what: .Erase }])
+    std.sys.Fs.make_dir_all("${mark_file(x.dir)}.part/x") ?? ()
+    x.turn(to.x)
+    assert x.said() is .Unerased && x.a.step_draft == "half a word" && x.a.open == id
+    mend("${mark_file(x.dir)}.part")
+    // Once they let go of it, everything arrives, and nothing that was deleted comes back.
+    until(mut x, mut y, to, { x, _ => x.runner.waits is .Some(_) })
+    x.send(.StepDraft { text: "" })
+    until(mut x, mut y, to, { x, y => !x.has("bread") && x.has("from y") && x.status() is .Synced && tell(x.a.book) == tell(y.a.book) })
+    assert !y.has("bread")
+}
+
+/// Nothing of sync is left: no file, no worker, no number.
+fn AppHere.is_bare(s: AppHere) -> bool needs { std.sys.Fs } {
+    !(std.sys.Fs.exists(file(s.dir)) ?? true) && !(std.sys.Fs.exists(plan_file(s.dir)) ?? true) && !s.runner.is_running() && !s.a.worker.owns && s.runner.secret is .None
+}
+
+fn play_off(mut x: AppHere, mut y: AppHere, to: Ways) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault, std.r#test.Asserts } {
+    pair_up(mut x, mut y, to, SECRET)
+    assert !x.is_bare()
+    // Typed right before, and still on its way to the worker.
+    x.add("before")
+    x.press([.Leave, .Ask { what: .Off }, .Sure { what: .Off }])
+    until(mut x, mut y, to, { x, _ => x.page() is .Off })
+    assert x.is_bare() && x.has("before") && x.has("milk")
+    // From now on the app saves by itself, and nobody hears of it.
+    x.add("alone")
+    x.turn(to.x)
+    assert !x.a.dirty && tell(x.on_disk()) == tell(x.a.book)
+    y.add("still here")
+    for _ in 0..100u64 {
+        y.turn(to.y)
+        x.turn(to.x)
+        std.time.sleep(std.time.millis(1))
+    }
+    assert !y.has("alone") && !x.has("still here")
+    // Also the next start finds nothing.
+    x.quit(to.x)
+    x.launch(to.x)
+    until(mut x, mut y, to, { x, _ => x.page() is .Off })
+    assert x.is_bare() && x.has("alone")
+    // And it can be joined again. Both have the same to-dos twice nowhere.
+    x.type_in(SECRET)
+    until(mut x, mut y, to, { x, _ => x.page() is .Merge { .. } })
+    if x.page() is .Merge { theirs } { let mine = zonu.sync_pane.counted(x.a); x.press([.Merge { mine, theirs }]) }
+    until(mut x, mut y, to, { x, y => x.status() is .Synced && y.status() is .Synced && y.has("alone") && tell(x.a.book) == tell(y.a.book) })
+    assert x.a.book.todos.len() == 5
+}
+
+fn play_erase(mut x: AppHere, mut y: AppHere, to: Ways) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault, std.r#test.Asserts } {
+    pair_up(mut x, mut y, to, SECRET)
+    x.press([.Leave, .Ask { what: .Erase }, .Sure { what: .Erase }])
+    until(mut x, mut y, to, { x, _ => x.page() is .Off })
+    assert x.is_bare() && x.a.book.todos.len() == 2
+    y.add("after that")
+    until(mut x, mut y, to, { _, y => y.status() is .Deleted })
+    // Everybody keeps what they have, and it still gets to the disk.
+    assert y.a.book.todos.len() == 3
+    y.quit(to.y)
+    assert y.on_disk().todos.len() == 3
+}
+
+/// Somebody has a card open here while others change that to-do.
+fn play_open(mut x: AppHere, mut y: AppHere, to: Ways) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault, std.r#test.Asserts } {
+    pair_up(mut x, mut y, to, SECRET)
+    let (mine, theirs) = (x.id_of("bread"), y.id_of("bread"))
+    x.send(.Open { id: mine })
+    x.send(.CommentDraft { text: "not sent yet" })
+    y.send(.Open { id: theirs })
+    y.send(.Note { act: .Focus { on: true } })
+    y.send(.Note { act: .Type { text: "from y" } })
+    until(mut x, mut y, to, { x, _ => x.a.book.todo_ix(x.id_of("bread")) is .Some(i) && x.a.book.todos[i].note == "from y" })
+    // The card is still open, shows the new note, and has what was typed but not sent.
+    assert x.a.open == mine && x.a.comment_draft == "not sent yet"
+    x.send(.Note { act: .Focus { on: true } })
+    x.send(.Note { act: .All })
+    x.send(.Note { act: .Type { text: "x has read it" } })
+    until(mut x, mut y, to, { _, y => y.a.book.todo_ix(y.id_of("bread")) is .Some(i) && y.a.book.todos[i].note == "x has read it" })
+    // What was typed without having seen the change of the other doesn't overwrite another field of it.
+    x.send(.Note { act: .Type { text: "!" } })
+    y.send(.Star { id: theirs })
+    until(mut x, mut y, to, { x, y =>
+        x.a.book.todo_ix(x.id_of("bread")) is .Some(i) && x.a.book.todos[i].starred && y.a.book.todo_ix(y.id_of("bread")) is .Some(k) && y.a.book.todos[k].note == "x has read it!"
+    })
+    // Deleted there, it closes here, and nothing else does.
+    y.send(.Delete { id: theirs })
+    until(mut x, mut y, to, { x, _ => !x.has("bread") })
+    assert x.a.open == 0 && x.has("milk")
+}
+
+/// While a menu is open, the book of others waits. What is done meanwhile counts on both sides.
+fn play_busy(mut x: AppHere, mut y: AppHere, to: Ways) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault, std.r#test.Asserts } {
+    pair_up(mut x, mut y, to, SECRET)
+    x.a.question = .Some(.ToInbox { ids: [], clears: 0 })
+    assert x.a.is_midway()
+    y.add("from y")
+    until(mut x, mut y, to, { x, y => y.status() is .Synced && x.runner.waits is .Some(_) })
+    for _ in 0..20u64 { x.turn(to.x) }
+    assert !x.has("from y")
+    // An edit in the book that is still on the screen.
+    x.add("from x")
+    x.a.question = .None
+    until(mut x, mut y, to, { x, y => x.has("from y") && x.has("from x") && y.has("from x") && y.has("from y") })
+    // Quitting doesn't wait for a question, and neither does the other's to-do get lost: it is there after the next start.
+    x.a.question = .Some(.ToInbox { ids: [], clears: 0 })
+    y.add("second")
+    until(mut x, mut y, to, { x, _ => x.runner.waits is .Some(_) })
+    x.quit(to.x)
+    assert !x.has("second") && tell(x.on_disk()) == tell(x.a.book)
+    x.launch(to.x)
+    until(mut x, mut y, to, { x, y => x.has("second") && x.status() is .Synced && tell(x.a.book) == tell(y.a.book) })
+}
+
+/// Somebody looks for a backup and changes their mind, just when there is an edit here and news from the other.
+fn play_restore(mut x: AppHere, mut y: AppHere, to: Ways) needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, Vault, std.r#test.Asserts } {
+    pair_up(mut x, mut y, to, SECRET)
+    x.a.question = .Some(.ToInbox { ids: [], clears: 0 })
+    y.add("from y")
+    until(mut x, mut y, to, { x, y => y.status() is .Synced && x.runner.waits is .Some(_) })
+    x.a.question = .None
+    // Without a turn in between, and the main loop saves before it shows the backups.
+    x.add("from x")
+    {
+        let home = zonu.store.Home.enter(.Stable, x.dir) catch { zonu.nightly.Refused { .. } => { assert false; return } }
+        defer zonu.store.Home.leave(move home)
+        let whole = x.a.book.clone()
+        assert (try owner(home, .Some(to.x)).save(mut x.a, whole, false)).is_ok()
+        x.a.dirty = false
+    }
+    x.runner.pause(mut x.a, to.x)
+    assert x.has("from x") && !x.a.worker.owns
+    x.save()
+    assert tell(x.on_disk()) == tell(x.a.book)
+    x.runner.resume(mut x.a, to.x)
+    until(mut x, mut y, to, { x, y => x.has("from x") && x.has("from y") && y.has("from x") && x.status() is .Synced })
+    // Chosen after all, what is different in the backup goes to the others without a question.
+    x.runner.pause(mut x.a, to.x)
+    let old = x.a.book.clone()
+    old.todos.retain { t => t.title != "bread" }
+    let _ = old.add(todo("in the backup"))
+    x.a.book = move old
+    x.a.dirty = true
+    x.save()
+    x.runner.resume(mut x.a, to.x)
+    until(mut x, mut y, to, { _, y => y.has("in the backup") && !y.has("bread") })
+    x.quit(to.x)
+    assert x.on_disk().todos.len() == 4
+}
+
+test "two apps: joining on the page makes both equal, and an edit here shows there" (seed: u64) {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Shim } { both(seed, .Edits)? }
+}
+
+test "two apps: neither a pause nor turning off takes what somebody is writing" (seed: u64) {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Shim } { both(seed, .Writing)? }
+}
+
+test "two apps: turned off, nothing of sync is left here, and the other goes on" (seed: u64) {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Shim } { both(seed, .Off)? }
+}
+
+test "two apps: deleted everywhere, both keep their to-dos" (seed: u64) {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Shim } { both(seed, .Erase)? }
+}
+
+test "two apps: what others do to an open card shows there, and nothing typed goes" (seed: u64) {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Shim } { both(seed, .Open)? }
+}
+
+test "two apps: the book of others waits while somebody is asked something" (seed: u64) {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Shim } { both(seed, .Busy)? }
+}
+
+/// Requests go on while another app in the same process leaves. Only here are there two.
+layer Steady: Line needs { Line } {
+    fn send(ask: Ask, signer: [u8]) -> Answer { Line.send(ask, signer) }
+    fn halt(_on: bool) {}
+}
+
+/// Only one of them can have the stream, so the other asks when Zonu comes to the front.
+fn real() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.os.Libc, std.sys.Clock, std.tasks.Tasks, Shim, std.r#test.Asserts } fails { std.sys.IoError, NoVault } {
+    let .Some(address) = server_here() else { return }
+    let t = std.r#test.TempDir.with_prefix("zonu-apps")?
+    defer std.r#test.TempDir.close(move t)?
+    let dirs = [t.join("a") ?? "", t.join("b") ?? ""]
+    let (p, q) = (pipes(), pipes())
+    defer release(move p)
+    defer release(move q)
+    provide { Apple } {
+        let secret = new_secret()?
+        scope {
+            let keep_a = fork { provide { MemoryKeyring, Remote(address), Silent } { provide { Steady } { keep_house("", p.0, p.1) } } }
+            let work_a = fork { provide { Remote(address), Deaf, Silent } { provide { Steady } { work(dirs[0], [], p.2, p.3, p.4, p.5) } } }
+            let keep_b = fork { provide { MemoryKeyring, Remote(address), Silent } { provide { Steady } { keep_house("", q.0, q.1) } } }
+            let work_b = fork { provide { Remote(address), Stream(address), Silent } { provide { Steady } { work(dirs[1], [], q.2, q.3, q.4, q.5) } } }
+            let (x, y) = (lanes(p), lanes(q))
+            let said: Option<()> = (try play_real(dirs, Ways { x, y }, secret)).ok()
+            x.close()
+            y.close()
+            keep_a.join_ok()
+            work_a.join_ok()
+            keep_b.join_ok()
+            work_b.join_ok()
+            assert said is .Some(_)
+        }
+    }
+    Shim.halt(0)
+}
+
+test "two apps and the real server: joining on the page makes both equal, an edit shows on the other, and off is off" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Shim } { real()? }
+}
+
+fn play_real(dirs: [str], to: Ways, secret: [u8; 16]) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault, std.r#test.Asserts } fails { std.sys.IoError } {
+    let (bread, milk) = (zonu.Book.new(), zonu.Book.new())
+    let _ = bread.add(todo("bread"))
+    let _ = milk.add(todo("milk"))
+    let x = seat(dirs[0], to.x, move bread)?
+    let y = seat(dirs[1], to.y, move milk)?
+    until(mut x, mut y, to, { x, y => x.page() is .Off && y.page() is .Off })
+    x.create(secret)
+    until(mut x, mut y, to, { x, _ => x.status() is .Synced && x.page() is .On })
+    y.type_in(secret)
+    until(mut x, mut y, to, { _, y => y.page() is .Merge { .. } | .Empty })
+    assert y.page() == (.Merge { theirs: 1 })
+    y.press([.Merge { mine: 1, theirs: 1 }])
+    until(mut x, mut y, to, { _, y => y.status() is .Synced && y.has("bread") })
+    x.a.worker.ours.send(.Woke, to.x.inbox)
+    until(mut x, mut y, to, { x, y => tell(x.a.book) == tell(y.a.book) })
+    // By itself, over the stream.
+    x.add("from x")
+    until(mut x, mut y, to, { _, y => y.has("from x") })
+    let id = y.id_of("bread")
+    y.send(.Star { id })
+    // It isn't known when that has arrived.
+    for _ in 0..40u64 {
+        x.a.worker.ours.send(.Woke, to.x.inbox)
+        for _ in 0..50u64 {
+            y.turn(to.y)
+            x.turn(to.x)
+            std.time.sleep(std.time.millis(1))
+        }
+        if x.a.book.todo_ix(x.id_of("bread")) is .Some(i) && x.a.book.todos[i].starred { break }
+    }
+    assert x.a.book.todo_ix(x.id_of("bread")) is .Some(i) && x.a.book.todos[i].starred
+    // Turned off here, and then deleted from the other one.
+    x.press([.Leave, .Ask { what: .Off }, .Sure { what: .Off }])
+    until(mut x, mut y, to, { x, _ => x.page() is .Off })
+    assert x.is_bare() && x.a.book.todos.len() == 3
+    y.press([.Leave, .Ask { what: .Erase }, .Sure { what: .Erase }])
+    until(mut x, mut y, to, { _, y => y.page() is .Off })
+    assert y.is_bare() && y.a.book.todos.len() == 3
+    x.type_in(secret)
+    until(mut x, mut y, to, { x, _ => !(x.page() is .Wait { .. }) })
+    assert !(x.page() is .Merge { .. })
+    x.quit(to.x)
+    y.quit(to.y)
+}
+
+test "two apps: nothing typed is lost over a backup, whether it is taken or not" (seed: u64) {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Shim } { both(seed, .Restore)? }
+}

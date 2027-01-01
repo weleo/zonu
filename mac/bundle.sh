@@ -86,6 +86,13 @@ if [ "$identity" != - ] && [[ ! $version =~ ^0+\.0*[012]\. ]]; then
   # Stamp the updater with that team's identity.
 fi
 
+# The library of sync, for the network over TLS only. It is there in every build, but never loaded as long as sync is off.
+sync=libzonu-sync-$build.dylib
+swiftc -O -wmo -parse-as-library -emit-library -target arm64-apple-macos15.0 -module-name ZonuSync \
+  -Xlinker -install_name -Xlinker "@rpath/$sync" -Xlinker -dead_strip "$work/source/mac/sync.swift" "$work/source/mac/pair.swift" -o "$work/$sync"
+strip -x "$work/$sync"
+codesign "${seal[@]}" "$work/$sync"
+
 # Always clear all five updater values when building without it.
 source="$work/source/core/build.blood"
 lines="pub const CHANNEL: zonu.Channel = .$constant
@@ -150,8 +157,9 @@ set_key NSRemindersFullAccessUsageDescription "$name shows a list of Reminders i
 cat "$work/source/mac/InfoPlist-de.strings" >> "$app/Contents/Resources/de.lproj/InfoPlist.strings"
 # macOS rings with it when a reminder comes while Zonu isn't running.
 cp "$work/art/Reminder.wav" "$app/Contents/Resources/"
+mkdir "$app/Contents/Frameworks"
+mv "$work/$sync" "$app/Contents/Frameworks/"
 if [ -n "$updates" ]; then
-  mkdir "$app/Contents/Frameworks"
   mv "$work/$lib" "$app/Contents/Frameworks/"
   set_key ZonuUpdateKey "$key"
   set_key ZonuRecoveryKey "$recovery"

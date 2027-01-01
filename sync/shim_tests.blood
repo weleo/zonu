@@ -31,16 +31,16 @@ test "vectors: keys, envelopes and digests" {
         let bytes = data(d, "secret")
         for i in 0..16u64 { secret[i] = bytes[i] }
         let keys = Keys.of(secret)?
-        assert keys.token == data(d, "token") && keys.book == data(d, "book") && keys.key == data(d, "key") && keys.bearer() == word(d, "bearer")
+        assert keys.signer == data(d, "seed") && keys.book == data(d, "book") && keys.key == data(d, "key")
 
         let v = vectors("envelope")?
-        assert keys.key == data(v, "key")
         for kind in ["change", "chunk"] {
             let e = at(v, kind)
-            assert seal_with(data(v, "key"), number(e, "kind").to_u8(), id_at(e, "id"), data(e, "body"), data(e, "nonce"))? == data(e, "blob")
+            assert keys.seal_with(number(e, "kind").to_u8(), id_at(e, "id"), data(e, "body"), data(e, "nonce"))? == data(e, "blob")
             assert keys.open(number(e, "kind").to_u8(), id_at(e, "id"), data(e, "blob"))? == data(e, "body")
         }
-        for e in items(v, "badEnvelopes") { assert (try keys.open(number(e, "kind").to_u8(), id_at(e, "id"), data(e, "blob"))).is_err() }
+        for e in items(v, "badEnvelopes") { assert (try keys.open(number(e, "kind").to_u8(), id_at(e, "id"), data(e, "blob"))) is .Err(.Broken) }
+        for e in items(v, "newerEnvelopes") { assert (try keys.open(number(e, "kind").to_u8(), id_at(e, "id"), data(e, "blob"))) is .Err(.Newer) }
 
         assert sha(data(vectors("records")?, "state")) == data(vectors("records")?, "digest")
         for c in items(vectors("merge")?, "") {
@@ -55,7 +55,7 @@ test "nothing about an envelope can be changed" {
     provide { std.sys.Host, Shim } { if has_shim() { provide { Apple } {
         let keys = Keys.of([7; 16])?
         let other = Keys.of([8; 16])?
-        for size in [0u64, 1, 223, 224, 5000, MAX_BODY] {
+        for size in [0u64, 1, 220, 221, 5000, MAX_BODY] {
             let id = fresh_id()?
             let body = Vec.filled(size, 0u8)
             let _ = Vault.fill(mut body)
@@ -64,14 +64,15 @@ test "nothing about an envelope can be changed" {
             // The same again is another envelope.
             assert keys.seal(CHANGE, id, body)? != blob
             let end = blob.len()
-            for at in [0u64, 1, 2, 13, 14, end / 2, end - 17, end - 16, end - 1] {
+            for at in [0u64, 1, 4, 5, 16, 17, end / 2, end - 17, end - 16, end - 1] {
                 for bit in [1u8, 128] {
                     let bad = blob.clone()
                     bad[at] = bad[at] ^ bit
-                    assert (try keys.open(CHANGE, id, bad)).is_err()
+                    // Also in the header: damage is never taken for something newer, which nobody could get past.
+                    assert (try keys.open(CHANGE, id, bad)) is .Err(.Broken)
                 }
             }
-            assert (try keys.open(CHUNK, id, blob)).is_err() && (try keys.open(CHANGE, id.next(), blob)).is_err()
+            assert (try keys.open(CHUNK, id, blob)).is_err() && (try keys.open(CHANGE, id.branch(0), blob)).is_err()
             assert (try other.open(CHANGE, id, blob)).is_err() && (try keys.open(CHANGE, id, blob[0..end - 1])).is_err()
         }
     } } }
@@ -134,8 +135,8 @@ test "two engines and the real server" (seed: u64) {
             if full { assert comparable(c.book) == comparable(all[0].book) && comparable(c.book) == comparable(all[1].book) }
 
             // Word of an edit arrives by itself.
-            let bearer = c.engine.keys.bearer()
-            assert Shim.listen(std.bytes.of_str("$address/v1/events?since=${c.engine.replica.cursor}"), std.bytes.of_str(bearer)) == 1
+            let signer = c.engine.keys.signer.clone()
+            assert Shim.listen(std.bytes.of_str("$address/v1/events"), signer, c.engine.replica.cursor) == 1
             let _ = all[0].book.add(todo("news"))
             assert all[0].real(address) is .Done && Shim.heard(5000) > floor.to_i64()
             assert c.real(address) is .Done && c.has("news")
@@ -144,17 +145,109 @@ test "two engines and the real server" (seed: u64) {
             assert Shim.heard(1) == -1
 
             // Deleted, it is gone for everybody, and everybody keeps what they have.
-            assert (provide { Remote(address) } { Line.send(Engine.farewell(), bearer) }).status == 204
+            assert (provide { Remote(address) } { Line.send(Engine.farewell(), signer) }).status == 204
             let _ = c.book.add(todo("alone"))
             assert c.real(address) is .Deleted && c.has("alone") && c.has("news")
         }
     } }
 }
 
+test "what the worker sends and listens to carries a signature that the real server takes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Shim } { if server_here() is .Some(address) {
+        let t = std.r#test.TempDir.with_prefix("zonu-sync")?
+        defer std.r#test.TempDir.close(move t)?
+        provide { Apple } {
+            let secret = new_secret()?
+            let dirs = [t.join("a")?, t.join("b")?, t.join("c")?]
+            for dir in dirs { std.sys.Fs.make_dir_all(dir)?; zonu.store.save(dir, zonu.Book.new(), false)? }
+            let to_a = std.sync.Channel.unbounded<ToWorker>()
+            let from_a = std.sync.Channel.unbounded<FromWorker>()
+            let to_b = std.sync.Channel.unbounded<ToWorker>()
+            let from_b = std.sync.Channel.unbounded<FromWorker>()
+            let came = false
+            scope {
+                // Only one of them can have the stream. It is the one that hears of the other.
+                let first = fork {
+                    provide { Folder(dirs[0], 0), Remote(address), Deaf, Silent } { let _ = try run(secret, zonu.Book.new(), to_a, from_a) }
+                }
+                let second = fork {
+                    provide { Folder(dirs[1], 0), Remote(address), Stream(address), Silent } { let _ = try run(secret, zonu.Book.new(), to_b, from_b) }
+                }
+                let a = Pane { book: zonu.Book.new() }
+                let b = Pane { book: zonu.Book.new() }
+                let _ = a.book.add(todo("by the worker"))
+                a.ours.edited(a.book, to_a)
+                let until = std.sys.Clock.now() + 10_000_000_000
+                while !came && b.next(to_b, from_b, until) is .Some(_) { came = b.book.todos.any({ x => x.title == "by the worker" }) }
+                let _ = to_a.send(ToWorker { note: .Leave { shows: .None } })
+                let _ = to_b.send(ToWorker { note: .Leave { shows: .None } })
+                first.join_ok()
+                second.join_ok()
+            }
+            std.sync.Channel.release(move to_a)
+            std.sync.Channel.release(move from_a)
+            std.sync.Channel.release(move to_b)
+            std.sync.Channel.release(move from_b)
+            assert came
+            // Another device with the same number can read it, one with another number finds an empty book.
+            Shim.halt(0)
+            for (own, count) in [(secret, 1u64), (new_secret()?, 0)] {
+                forget_files(dirs[2])?
+                let engine = provide { Folder(dirs[2], 0) } { Engine.open(own)? }
+                let c = Device { dir: dirs[2].clone(), book: zonu.Book.new(), engine: move engine, now: NOW }
+                assert c.real(address) is .Done && c.book.todos.len() == count
+                assert (provide { Remote(address) } { Line.send(Engine.farewell(), c.engine.keys.signer) }).status == 204
+            }
+        }
+    } }
+}
+
 test "nothing leaves this Mac without TLS" {
     provide { std.sys.Host, Shim } { if has_shim() {
-        for address in ["http://example.com", "http://127.0.0.1.example.com", "ftp://127.0.0.1", "http://me@127.0.0.1", "nonsense", ""] {
-            assert (provide { Remote(address) } { Line.send(ask_for("GET", "/v1/sync"), "x") }).status == 0
+        for address in ["http://example.com", "http://127.0.0.1.example.com", "ftp://127.0.0.1", "http://me@127.0.0.1", "http://:word@127.0.0.1", "https://127.0.0.1/?a", "nonsense", ""] {
+            assert (provide { Remote(address) } { Line.send(ask_for("GET", "/v1/sync"), [7u8; 32]) }).status == 0
         }
+    } }
+}
+
+test "quitting doesn't wait for a server that says nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Shim } { if has_shim() {
+        let t = std.r#test.TempDir.with_prefix("zonu-sync")?
+        defer std.r#test.TempDir.close(move t)?
+        let dir = t.path()
+        zonu.store.save(dir, zonu.Book.new(), false)?
+        // Takes everybody in, and never answers.
+        let mute = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move mute)
+        let address = "http://127.0.0.1:${std.sys.Net.local_port(mute)?}"
+        let inbox = std.sync.Channel.unbounded<ToWorker>()
+        let news = std.sync.Channel.unbounded<FromWorker>()
+        let from: u64 = 0
+        scope {
+            let worker = fork {
+                provide { Apple, Folder(dir, 0), Remote(address), Stream(address), Silent } { let _ = try run(SECRET, zonu.Book.new(), inbox, news) }
+            }
+            // Now the request is on its way.
+            let asker: Option<std.os.Fd> = try std.sys.Net.accept(mute)
+            let book = zonu.Book.new()
+            let _ = book.add(todo("typed last"))
+            let ours = Ours {}
+            ours.edited(book, inbox)
+            from = std.sys.Clock.now()
+            let _ = inbox.send(ToWorker { note: .Leave { shows: .None } })
+            worker.join_ok()
+            if move asker is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+        }
+        // The request alone would wait for half a minute.
+        assert std.sys.Clock.now() - from < 5_000_000_000
+        // A listen already in the queue when the worker quits can reach the library after hush.
+        assert Shim.listen(std.bytes.of_str("$address/v1/events"), [7u8; 32], 1) == 0
+        assert Shim.heard(0) == -1
+        Shim.halt(0)
+        let last = news.recv_timeout(0).ok()
+        assert last is .Some(FromWorker { news: .Gone { saved: true }, .. })
+        std.sync.Channel.release(move inbox)
+        std.sync.Channel.release(move news)
+        assert std.sys.Fs.read_text(zonu.store.file(dir))?.contains("typed last")
     } }
 }

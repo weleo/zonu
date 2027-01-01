@@ -1,0 +1,556 @@
+/// Sync in the app, on the thread of the window. It starts and stops the worker, hands it every edit, takes over the books that come
+/// back, and answers the page (sync/seam.blood). Nothing here waits, but for the disk when the worker stops.
+///
+/// Who owns `zonu.json`:
+///
+/// - off, asking the Keychain, or without cryptography: the window
+/// - running: the worker, and nobody else. Whoever wants to save meanwhile goes through `Owner.save`
+/// - paused, because a backup is restored, Zonu quits, or somebody leaves sync: the window. What changed meanwhile is an edit
+///
+/// Each step but the last can fail, or Zonu can end before its answer. So the worker stops before anything is forgotten, and only the
+/// number that is written down as the one in use is ever used, see sync/enrolled.blood.
+namespace zonu.sync
+
+/// What goes between the threads, as the window sees it. All of it stays for as long as Zonu runs.
+@derive(Copy)
+pub struct Lanes {
+    pub jobs: view std.sync.Channel<Job>
+    pub done: view std.sync.Channel<Done>
+    pub starts: view std.sync.Channel<Begin>
+    /// The number of each worker of `starts`, when nothing of it runs any more.
+    pub ends: view std.sync.Channel<u64>
+    pub inbox: view std.sync.Channel<ToWorker>
+    pub news: view std.sync.Channel<FromWorker>
+}
+
+/// The channels themselves, as a thread can only borrow them like this.
+pub fn pipes() -> (std.sync.Channel<Job>, std.sync.Channel<Done>, std.sync.Channel<Begin>, std.sync.Channel<u64>, std.sync.Channel<ToWorker>, std.sync.Channel<FromWorker>) {
+    (std.sync.Channel.unbounded<Job>(), std.sync.Channel.unbounded<Done>(), std.sync.Channel.unbounded<Begin>(), std.sync.Channel.unbounded<u64>()
+        std.sync.Channel.unbounded<ToWorker>(), std.sync.Channel.unbounded<FromWorker>())
+}
+
+pub fn lanes(p: (std.sync.Channel<Job>, std.sync.Channel<Done>, std.sync.Channel<Begin>, std.sync.Channel<u64>, std.sync.Channel<ToWorker>, std.sync.Channel<FromWorker>)) -> Lanes from { p } { Lanes { jobs: p.0, done: p.1, starts: p.2, ends: p.3, inbox: p.4, news: p.5 } }
+
+/// Both threads end after what they are at. A worker that still runs saves and leaves.
+pub fn Lanes.close(l: Lanes) {
+    l.jobs.close()
+    l.starts.close()
+    l.inbox.close()
+}
+
+pub fn release(move p: (std.sync.Channel<Job>, std.sync.Channel<Done>, std.sync.Channel<Begin>, std.sync.Channel<u64>, std.sync.Channel<ToWorker>, std.sync.Channel<FromWorker>)) {
+    let (jobs, done, starts, ends, inbox, news) = move p
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move done)
+    std.sync.Channel.release(move starts)
+    std.sync.Channel.release(move ends)
+    std.sync.Channel.release(move inbox)
+    std.sync.Channel.release(move news)
+}
+
+/// The worker starts with this.
+pub struct Begin {
+    /// Counts the workers, see `ToWorker`.
+    pub run: u64
+    pub secret: [u8; 16]
+    pub book: zonu.Book
+    pub minute: i64
+    /// What `zonu.json` hashed to before Zonu itself began to change it, if that matters. What is different since then is an edit
+    /// like any other, and nobody has to be asked about it.
+    pub seal: Option<Vec<u8>> = .None
+}
+
+/// Runs one worker after the other, until `starts` is closed. `dir` has the to-dos. `closed` are the
+/// folders that a nightly must not write in, and otherwise none.
+pub fn work(dir: str, closed: [str], starts: std.sync.Channel<Begin>, ends: std.sync.Channel<u64>, inbox: std.sync.Channel<ToWorker>, news: std.sync.Channel<FromWorker>)
+    needs { Vault, Line, Ear, Bell, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+{
+    while (try starts.recv()) is .Ok(begin) {
+        serve(dir, closed, begin, inbox, news)
+        let _ = ends.send(begin.run)
+        Bell.ring()
+    }
+}
+
+/// One worker, until it is told to leave. If the cryptography doesn't work it ends at once, and the window sees that in `ends`.
+fn serve(dir: str, closed: [str], begin: Begin, inbox: std.sync.Channel<ToWorker>, news: std.sync.Channel<FromWorker>)
+    needs { Vault, Line, Ear, Bell, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+{
+    provide { Folder(dir, begin.minute) } { provide { Apart(dir, closed.to_vec(), begin.seal ?? [], begin.seal is .Some(_)) } {
+        run(begin.secret, begin.book, inbox, news, begin.run) catch { NoVault { .. } => return }
+    } }
+}
+
+/// The folder as Zonu found it: with `first`, it has `seal` for whoever asks first. A nightly never writes where Zonu's to-dos
+/// are, also if its folder has become a way there.
+layer Apart(dir: str, closed: Vec<str>, seal: Vec<u8>, first: bool): Shelf needs { Shelf, std.sys.Fs } {
+    let fresh: std.sync.Atomic<bool> = std.sync.Atomic.new(first)
+
+    fn text(book: zonu.Book) -> str { Shelf.text(book) }
+    fn plan(data: [u8]) fails { std.sys.IoError } { refuse(dir, closed)?; Shelf.plan(data)? }
+    fn keep(text: str) fails { std.sys.IoError } { refuse(dir, closed)?; Shelf.keep(text)? }
+    fn commit() fails { std.sys.IoError } { Shelf.commit()? }
+    fn drop_plan() { Shelf.drop_plan() }
+    fn set_aside(book: zonu.Book) fails { std.sys.IoError } { refuse(dir, closed)?; Shelf.set_aside(book)? }
+    fn flush() fails { std.sys.IoError } { Shelf.flush()? }
+    fn mark() -> Option<str> { Shelf.mark() }
+    fn seal() -> Vec<u8> { if fresh.swap(false, .Relaxed) { seal.clone() } else { Shelf.seal() } }
+    fn read() -> Option<Vec<u8>> { Shelf.read() }
+    fn read_plan() -> Option<Vec<u8>> { Shelf.read_plan() }
+    fn write(data: [u8]) fails { std.sys.IoError } { refuse(dir, closed)?; Shelf.write(data)? }
+}
+
+fn refuse(dir: str, closed: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if closed.len > 0 && zonu.store.barred(dir, closed) is .Some(_) { fail std.sys.io(.NotPermitted, dir) }
+}
+
+/// What the keeper is at, and the turn of the order it is for.
+@derive(Copy)
+enum At {
+    Load
+    /// At the start, or after Try again.
+    Ask { turn: u64 }
+    Recall { turn: u64 }
+    Look { turn: u64 }
+    /// A new number, for the `book` somebody agreed to.
+    Take { turn: u64, book: u64, secret: [u8; 16] }
+    /// It couldn't be taken, with `disk` because of the file about it. The one before comes back.
+    Undo { turn: u64, disk: bool }
+    /// That had failed, and somebody asked for the number.
+    Mend
+    /// The number in the Keychain is one that somebody was giving up.
+    Drop { turn: u64 }
+    Erase { turn: u64 }
+    /// `erased` if there is nothing on the server any more, and so no way back.
+    Leave { turn: u64, erased: bool }
+}
+
+/// What the window has to do since it asked last.
+@derive(Copy)
+pub struct Turned {
+    /// There is another book now, and everything has to be drawn anew.
+    pub book: bool = false
+    /// Somebody edited something.
+    pub edited: bool = false
+    /// The page of sync says something else.
+    pub page: bool = false
+    /// Whether the worker can save the book, when that has changed.
+    pub saves: Option<bool> = .None
+}
+
+pub struct Runner {
+    /// Whether this Zonu syncs at all.
+    pub live: bool = false
+    dir: str = ""
+    priv started: bool = false
+    /// The number in use.
+    priv secret: Option<[u8; 16]> = .None
+    priv runs: bool = false
+    /// Counts the workers that were started, and is the number of the last one.
+    run: u64 = 0
+    /// It stands still and goes on later, with `by_order` once an order of the page is done.
+    priv paused: bool = false
+    priv by_order: bool = false
+    /// Whether the worker has said that it left, and then whether everything is saved.
+    priv gone: Option<bool> = .None
+    /// The order that the worker heard of last.
+    priv turn: u64 = 0
+    /// Counts what is said to the page.
+    priv no: u64 = 0
+    priv at: Option<At> = .None
+    /// A book that waits until somebody is done with something.
+    priv waits: Option<(zonu.Book, u64, u64)> = .None
+    priv problem: Problem = Problem { step: .On }
+    /// See `Begin.seal`.
+    priv seal: Option<Vec<u8>> = .None
+    /// The one that the worker got. If it never came to anything, the next one needs it.
+    priv lent: Option<Vec<u8>> = .None
+    priv wall_ms: u64 = 0
+    priv out: Turned = Turned {}
+}
+
+/// The file with the to-dos, before anybody reads it. Only needed where sync has been on.
+pub fn sealed(dir: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(file(dir)) ?? false) && !(std.sys.Fs.exists(plan_file(dir)) ?? false) { return .None }
+    .Some(seal_of(dir))
+}
+
+fn seal_of(dir: str) -> Vec<u8> needs { std.sys.Fs } {
+    let whole = std.sys.Fs.read(zonu.store.file(dir)) catch { std.sys.IoError { .. } => return [] }
+    std.hash.blake3(whole).to_vec()
+}
+
+pub fn Runner.new(dir: str, live: bool, move seal: Option<Vec<u8>>) -> Runner { Runner { live, dir: dir.clone(), seal: move seal } }
+
+pub fn Runner.is_running(r: Runner) -> bool { r.runs }
+
+/// Whether nobody has started it yet.
+pub fn Runner.is_new(r: Runner) -> bool { !r.started }
+
+/// Once the to-dos are open. What follows happens by itself: the library, the Keychain, and then the worker.
+pub fn Runner.start(mut r: Runner, lanes: Lanes) {
+    r.started = true
+    r.give(lanes, .Load, .Load)
+}
+
+priv fn Runner.give(mut r: Runner, lanes: Lanes, at: At, move job: Job) {
+    r.at = .Some(at)
+    let _ = lanes.jobs.send(move job)
+}
+
+priv fn Runner.say(mut r: Runner, mut a: zonu.App, turn: u64, news: zonu.sync.seam.News) {
+    r.no += 1
+    a.sync_hear(zonu.sync.seam.Word { turn, no: r.no, news })
+    r.out.page = true
+}
+
+priv fn Runner.stands(mut r: Runner, mut a: zonu.App, turn: u64, problem: Problem) needs { std.sys.Clock } { r.say(mut a, turn, .Step { problem, at_s: local_s() }) }
+
+fn local_s() -> i64 needs { std.sys.Clock } {
+    let wall = std.time.wall_ns()
+    wall / 1_000_000_000 + (std.sys.Clock.zone_offset(std.time.Timestamp { ns: wall }) ?? 0)
+}
+
+/// Once in every turn of the main loop, before Zonu would save by itself. A worker that is gone gets nothing any more, and the window saves
+/// again. Otherwise it first gets what was edited, then comes what it has to say, and last what somebody did on the page. Edits have to go first, see `Ours.took`. No turn may be left out, or an edit
+/// stays behind.
+pub fn Runner.turn(mut r: Runner, mut a: zonu.App, lanes: Lanes, source: zonu.store.Source) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault } {
+    if !r.live { return }
+    while lanes.ends.try_recv() is .Ok(run) { if run == r.run { r.broke_off(mut a, lanes) } }
+    r.pass_on(mut a, lanes)
+    r.wake(lanes)
+    r.hear(mut a, lanes)
+    r.show(mut a, lanes)
+    while lanes.done.try_recv() is .Ok(done) { r.finish(mut a, lanes, done) }
+    while r.carry_out(mut a, lanes, source) {}
+}
+
+/// What there is to do for the window. Asked after everything of a turn.
+pub fn Runner.news(mut r: Runner) -> Turned { std.mem.replace(mut r.out, Turned {}) }
+
+/// Whether `turn` is about to write a copy of the to-dos among the backups. Nobody else may be writing one then.
+pub fn Runner.wants_copy(r: Runner, a: zonu.App) -> bool { r.live && a.sync is .Some(p) && p.orders.any({ e => e.order is .Keep { .. } }) }
+
+priv fn Runner.pass_on(mut r: Runner, mut a: zonu.App, lanes: Lanes) {
+    if !r.runs || !a.dirty { return }
+    a.worker.ours.edited(a.book, lanes.inbox)
+    a.dirty = false
+    r.out.edited = true
+}
+
+/// The main loop turns at least every ten seconds. If far more time has gone by, the Mac was asleep.
+priv fn Runner.wake(mut r: Runner, lanes: Lanes) needs { std.sys.Clock } {
+    let now = (std.time.wall_ns() / 1_000_000).to_u64()
+    let was = std.mem.replace(mut r.wall_ms, now)
+    if r.runs && was != 0 && now > was + 45_000 { r.post(lanes, .Woke) }
+}
+
+/// Somebody came back to Zonu. If the server couldn't be reached so far, it may be there now.
+pub fn Runner.came_back(r: Runner, lanes: Lanes) {
+    if r.runs && r.problem.step is .Later { status, wait_s: 0 } && is_passing(status) { r.post(lanes, .Woke) }
+}
+
+priv fn Runner.hear(mut r: Runner, mut a: zonu.App, lanes: Lanes) needs { std.sys.Clock } {
+    for one in move std.mem.take(mut a.worker.early) { r.learn(mut a, move one) }
+    while lanes.news.try_recv() is .Ok(one) {
+        let FromWorker { run, news } = move one
+        if r.runs && run == r.run { r.learn(mut a, move news) }
+    }
+}
+
+/// For the worker that runs, and no other.
+priv fn Runner.post(r: Runner, lanes: Lanes, move note: Note) { let _ = lanes.inbox.send(ToWorker { run: r.run, note: move note }) }
+
+priv fn Runner.learn(mut r: Runner, mut a: zonu.App, move one: News) needs { std.sys.Clock } {
+    match move one {
+        .Book { book, id, turn } => r.waits = .Some((move book, id, turn))
+        .Stands { problem } => {
+            r.problem = problem
+            let turn = r.turn
+            r.stands(mut a, turn, problem)
+        }
+        .TooLong { todos } => r.say(mut a, 0, .TooLong { todos: todos.len() })
+        .Saves { works } => {
+            r.out.saves = .Some(works)
+            r.say(mut a, 0, .Saves { works })
+        }
+        .WentBack => r.say(mut a, 0, .WentBack)
+        .Asked { turn } => r.turn = turn
+        // Nobody waits for that any more.
+        .Kept { .. } => ()
+        // Before `ends`, so that it is known there.
+        .Gone { saved } => r.gone = .Some(saved)
+    }
+}
+
+/// Takes over the book that waits, unless somebody has gone on in the one before. Then their edit is on its way, and the worker
+/// answers with another book. While somebody is in the middle of something it waits, and the worker waits with it.
+priv fn Runner.show(mut r: Runner, mut a: zonu.App, lanes: Lanes) {
+    let waits = std.mem.replace(mut r.waits, .None)
+    let .Some((book, id, turn)) = move waits else { return }
+    if !a.worker.ours.fits(turn) { return }
+    if a.is_midway() || a.would_lose(book) {
+        r.waits = .Some((move book, id, turn))
+        return
+    }
+    a.hear_book(move book)
+    a.worker.ours.shows(id, lanes.inbox)
+    r.out.book = true
+}
+
+/// Starts the worker with the number in use. From now on it saves.
+priv fn Runner.begin(mut r: Runner, mut a: zonu.App, lanes: Lanes, turn: u64) {
+    let .Some(secret) = r.secret else { return }
+    r.paused = false
+    r.by_order = false
+    r.gone = .None
+    r.lent = r.seal.clone()
+    r.waits = .None
+    r.problem = Problem { step: .On }
+    r.turn = turn
+    r.runs = true
+    r.run += 1
+    a.worker = Window { owns: true, ours: Ours { run: r.run } }
+    let _ = lanes.starts.send(Begin { run: r.run, secret, book: a.book.clone(), minute: a.minute, seal: std.mem.replace(mut r.seal, .None) })
+    // Not all that somebody does is for the others, so what isn't saved yet has to be said.
+    r.pass_on(mut a, lanes)
+}
+
+/// Stops the worker and waits until everything is on the disk for good. From now on the window saves by itself again. Only the worker's
+/// own word counts for that: one that couldn't save, or never got to work, leaves `App.dirty` behind. A book that somebody can't take yet
+/// without losing what they are at isn't forced on them: the worker leaves it out again, and the next one brings it.
+pub fn Runner.stop(mut r: Runner, mut a: zonu.App, lanes: Lanes) needs { std.sys.Clock } {
+    if !r.runs { return }
+    r.pass_on(mut a, lanes)
+    r.hear(mut a, lanes)
+    r.show(mut a, lanes)
+    r.post(lanes, .Leave { shows: .Some(a.book.clone()) })
+    while (try lanes.ends.recv()) is .Ok(run) { if run == r.run { break } }
+    r.over(mut a, lanes)
+}
+
+/// Nothing of the worker runs any more.
+priv fn Runner.over(mut r: Runner, mut a: zonu.App, lanes: Lanes) needs { std.sys.Clock } {
+    r.hear(mut a, lanes)
+    r.waits = .None
+    r.runs = false
+    a.worker.owns = false
+    if !(r.gone is .Some(true)) { a.dirty = true }
+}
+
+/// The file as the worker left it. One that never got to work didn't touch it, so what was true of it before still is.
+priv fn Runner.remember(mut r: Runner) needs { std.sys.Fs } { r.seal = if r.gone is .None { r.lent.clone() } else { .Some(seal_of(r.dir)) } }
+
+/// For whatever replaces the whole book or ends Zonu: stops, until `resume`. What is different by then is something that somebody did
+/// in Zonu. Nothing happens if it doesn't run, or stands still already.
+pub fn Runner.pause(mut r: Runner, mut a: zonu.App, lanes: Lanes) needs { std.sys.Fs, std.sys.Clock } {
+    if !r.runs { return }
+    r.stop(mut a, lanes)
+    r.remember()
+    r.paused = true
+}
+
+/// Goes on after `pause`. An order of the page that is still under way goes on by itself when it is done.
+pub fn Runner.resume(mut r: Runner, mut a: zonu.App, lanes: Lanes) { if r.paused && !r.by_order { r.begin(mut a, lanes, r.turn) } }
+
+/// The same for an order that may take long or fail. Until `go_on` nothing is sent any more.
+priv fn Runner.hold(mut r: Runner, mut a: zonu.App, lanes: Lanes) needs { std.sys.Fs, std.sys.Clock } {
+    r.pause(mut a, lanes)
+    r.by_order = r.paused
+}
+
+priv fn Runner.go_on(mut r: Runner, mut a: zonu.App, lanes: Lanes) {
+    r.by_order = false
+    r.resume(mut a, lanes)
+}
+
+/// The worker ended by itself, which only happens if the cryptography doesn't work.
+priv fn Runner.broke_off(mut r: Runner, mut a: zonu.App, lanes: Lanes) needs { std.sys.Fs, std.sys.Clock } {
+    if !r.runs { return }
+    r.over(mut a, lanes)
+    r.remember()
+    r.problem = Problem { step: .Trouble }
+    r.stands(mut a, r.turn, Problem { step: .Trouble })
+}
+
+/// From here on there is a page, and nothing of the library fails any more.
+fn Runner.loaded(mut r: Runner, mut a: zonu.App, lanes: Lanes) {
+    r.started = true
+    a.sync = zonu.sync_pane.open(true)
+    r.out.page = true
+    r.give(lanes, .Ask { turn: 0 }, .Read)
+}
+
+/// What the keeper answered.
+priv fn Runner.finish(mut r: Runner, mut a: zonu.App, lanes: Lanes, done: Done) needs { std.sys.Fs, std.sys.Clock, Vault } {
+    let .Some(at) = std.mem.replace(mut r.at, .None) else { return }
+    match at {
+        .Load => {
+            if !(done is .Loaded { ok: true }) { r.live = false; return }
+            r.loaded(mut a, lanes)
+        }
+        .Ask { turn } => match done {
+            .Read { stored: .There { secret } } => {
+                match mark_of(r.dir, secret) {
+                    .On => {
+                        r.secret = .Some(secret)
+                        r.say(mut a, turn, .Running { synced: .None })
+                        r.begin(mut a, lanes, turn)
+                    }
+                    .Leaving => r.give(lanes, .Drop { turn }, .Forget)
+                    // Left behind by something that failed, or somebody else put it there. Nobody agreed to it, and nobody gave it up.
+                    .Nothing | .Other => r.say(mut a, turn, .Off)
+                    .Unknown => r.say(mut a, turn, .Locked { disk: true })
+                }
+            }
+            .Read { stored: .Absent } => {
+                // From turning sync off, if that was cut short. What can't be removed now goes at the next start.
+                if is_leaving(r.dir) { let _ = r.swept() }
+                r.say(mut a, turn, .Off)
+            }
+            _ => r.say(mut a, turn, .Locked { disk: false })
+        }
+        .Drop { turn } => {
+            // If anything stays, so does the mark, and the next start tries again.
+            if done is .Forgot { ok: true } { let _ = r.swept() }
+            r.seal = .None
+            r.say(mut a, turn, .Off)
+        }
+        .Recall { turn } => {
+            // Another number than the one in use is there if `undo` failed.
+            if done is .Read { stored: .There { secret: there } } && r.secret is .Some(secret) && there != secret {
+                r.say(mut a, turn, .Recalled { stored: .Unavailable })
+                r.give(lanes, .Mend, .Keep { secret })
+                return
+            }
+            r.say(mut a, turn, .Recalled { stored: if done is .Read { stored } { stored } else { .Unavailable } })
+        }
+        // If that failed too, the next one who asks for the number tries again.
+        .Mend => ()
+        .Look { turn } => r.say(mut a, turn, if done is .Looked { news } { news } else { .Unasked { step: .Trouble } })
+        .Take { turn, book, secret } => {
+            // Perhaps it is there all the same. But it isn't marked as the one in use.
+            if !(done is .Kept { ok: true }) { r.say(mut a, turn, .Unkept { disk: false }); return }
+            if a.sync is .Some(p) && p.book != book { r.undo(lanes, turn, false); return }
+            r.hold(mut a, lanes)
+            // Another number never meets what was known about the one before. Once it is marked, this is the number.
+            if !r.clear() || !mark_on(r.dir, secret) { r.undo(lanes, turn, true); return }
+            r.seal = .None
+            r.secret = .Some(secret)
+            r.say(mut a, turn, .Running { synced: .None })
+            r.begin(mut a, lanes, turn)
+        }
+        .Undo { turn, disk } => {
+            r.say(mut a, turn, .Unkept { disk })
+            r.go_on(mut a, lanes)
+        }
+        .Erase { turn } => if done is .Erased { ok: true } { r.give(lanes, .Leave { turn, erased: true }, .Forget) } else { r.stay(mut a, lanes, turn, true) }
+        .Leave { turn, erased } => {
+            let forgot = done is .Forgot { ok: true }
+            if !forgot && !erased { r.stay(mut a, lanes, turn, false); return }
+            r.part()
+            r.seal = .None
+            let clean = forgot && r.swept()
+            r.say(mut a, turn, .Left { clean, unsure: false })
+        }
+    }
+}
+
+/// Nothing that sync knew stays on the disk. What can't be removed now goes at the next start, if somebody gave the number up.
+priv fn Runner.clear(r: Runner) -> bool needs { std.sys.Fs } { (try forget_files(r.dir)).is_ok() }
+
+/// The same once the number is gone too. Only then there is nothing left to do, so the mark goes last.
+priv fn Runner.swept(r: Runner) -> bool needs { std.sys.Fs } { r.clear() && unmark(r.dir) }
+
+priv fn Runner.undo(mut r: Runner, lanes: Lanes, turn: u64, disk: bool) {
+    match r.secret {
+        .Some(secret) => r.give(lanes, .Undo { turn, disk }, .Keep { secret })
+        .None => r.give(lanes, .Undo { turn, disk }, .Forget)
+    }
+}
+
+/// From here on no number is in use, and the window keeps the to-dos.
+priv fn Runner.part(mut r: Runner) {
+    r.secret = .None
+    r.paused = false
+    r.by_order = false
+}
+
+/// The first step of giving up the number in use, before the Keychain or the server hears of it: nothing syncs any more, and the mark
+/// says that it goes. If Zonu ends now, the next start removes it. Without the mark, nothing is given up.
+priv fn Runner.leaves(mut r: Runner, mut a: zonu.App, lanes: Lanes, turn: u64) -> bool needs { std.sys.Fs, std.sys.Clock, Vault } {
+    r.hold(mut a, lanes)
+    if r.secret is .Some(secret) && mark_leaving(r.dir, secret) { return true }
+    r.stay(mut a, lanes, turn, false)
+    false
+}
+
+/// Giving it up didn't work, so the number is in use as before, but only if the mark says so too. Or else the page would promise what the
+/// next start doesn't keep, so then it says what the mark does. `unsure` as in `News.Left`.
+priv fn Runner.stay(mut r: Runner, mut a: zonu.App, lanes: Lanes, turn: u64, unsure: bool) needs { std.sys.Fs, Vault } {
+    let .Some(secret) = r.secret else { r.say(mut a, turn, .Unleft); return }
+    if mark_on(r.dir, secret) {
+        r.say(mut a, turn, .Unleft)
+        r.go_on(mut a, lanes)
+        return
+    }
+    r.part()
+    r.say(mut a, turn, if mark_of(r.dir, secret) is .Leaving { .Left { clean: false, unsure } } else { .Locked { disk: true } })
+}
+
+/// Takes the first order of the page, and gives whether there was one that could begin. Until then the page can still take it back.
+priv fn Runner.carry_out(mut r: Runner, mut a: zonu.App, lanes: Lanes, source: zonu.store.Source) -> bool needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault } {
+    let .Some(p) = std.mem.replace(mut a.sync, .None) else { return false }
+    let (book, number) = (p.book, p.number)
+    let can = !p.orders.is_empty() && (r.at is .None || r.runs && p.orders[0].order is .Retry { .. } | .Decide { .. })
+    let next = if can { zonu.pull(mut p.orders, 0) } else { Option<zonu.sync.seam.Errand>.None }
+    a.sync = .Some(move p)
+    let .Some(zonu.sync.seam.Errand { turn, order }) = next else { return false }
+    match order {
+        .Create { secret, book: meant } | .Join { secret, book: meant } => {
+            // Nobody has agreed to it for good before it is in the Keychain and the book is still the same. Without a number in use,
+            // nothing may be marked, or a number from before could still count.
+            if meant != book { r.say(mut a, turn, .Unkept { disk: false }) }
+            else if r.secret is .None && !unmark(r.dir) { r.say(mut a, turn, .Unkept { disk: true }) }
+            else { r.give(lanes, .Take { turn, book, secret }, .Keep { secret }) }
+        }
+        .Look { secret } => r.give(lanes, .Look { turn }, .Look { secret })
+        .Recall => r.give(lanes, .Recall { turn }, .Read)
+        .Leave { number: meant } => {
+            if meant != number { r.say(mut a, turn, .Unleft); return true }
+            if r.leaves(mut a, lanes, turn) { r.give(lanes, .Leave { turn, erased: false }, .Forget) }
+        }
+        .Erase { number: meant } => {
+            let .Some(secret) = r.secret else { r.say(mut a, turn, .Unleft); return true }
+            if meant != number { r.say(mut a, turn, .Unleft); return true }
+            if r.leaves(mut a, lanes, turn) { r.give(lanes, .Erase { turn }, .Erase { secret }) }
+        }
+        .Keep { number: meant } => {
+            if meant != number { r.say(mut a, turn, .Unleft); return true }
+            r.hold(mut a, lanes)
+            if (try source.keep_copy(a.book, a.minute)).is_err() {
+                r.say(mut a, turn, .Unleft)
+                r.go_on(mut a, lanes)
+            } else if r.leaves(mut a, lanes, turn) { r.give(lanes, .Leave { turn, erased: false }, .Forget) }
+        }
+        // Only what somebody saw refused is sent once more. Otherwise they meant the network.
+        .Retry { of } => if r.runs {
+            r.tell(lanes, turn, if of is .Some(about) && about == r.problem { .Chose { choice: .Retry, about } } else { .Woke })
+        } else if r.secret is .Some(_) {
+            r.say(mut a, turn, .Running { synced: .None })
+            r.begin(mut a, lanes, turn)
+        } else { r.give(lanes, .Ask { turn }, .Read) }
+        .Decide { choice, about, book: meant } => {
+            if !r.runs { r.stands(mut a, turn, Problem { step: .Trouble }) } else {
+                // For another book nothing is decided, and it only gets said how things stand.
+                r.tell(lanes, turn, if meant == book { .Chose { choice, about } } else { .Woke })
+            }
+        }
+    }
+    true
+}
+
+priv fn Runner.tell(r: Runner, lanes: Lanes, turn: u64, move note: Note) {
+    r.post(lanes, .Asked { turn })
+    r.post(lanes, move note)
+}

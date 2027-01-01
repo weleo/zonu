@@ -164,8 +164,8 @@ Not covered: what is being composed in a search or a date, which isn't saved any
 - An empty new to-do is in the book only while a message is handled (`core/card.blood`), and the history looks before and after that. So opening and closing
   one is no step. What is first put into it is the step that adds it, with the hidden list it may need. Emptied again before that step ends, it leaves
   nothing in the book, but its number isn't given out again. ⌘Z closes one that is still empty.
-- Sync isn't connected yet (`sync/flag.blood`). What another device changed ends the history at the next step, even without a word from whoever connects
-  it. They should still call `App.end_history` when it arrives, so that the menu doesn't offer what ⌘Z would then refuse.
+- What another device changed ends the history, as an older step could bring back what was deleted there (`App.hear_book` in `sync/take.blood`).
+  One's own edits don't, and neither does a book from sync without anything different in it. Sync is switched off for now (`sync/flag.blood`).
 
 ### Known limits
 

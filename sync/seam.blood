@@ -1,9 +1,8 @@
 /// Where the page of sync in Settings ends and what does the syncing begins. The page only ever writes an `Order`, and only
 /// learns through `News`. Neither is written to a file or a log: both may carry the number.
 ///
-/// Nothing in the app takes the orders yet, and without `zonu.sync.ON` there is no page that could give one.
-/// docs/sync.md says what has to call what. Whoever takes an order must not do so on the thread that draws the window: each call
-/// of the real `Keychain` may wait for a dialog of macOS, and each request for the network.
+/// sync/runner.blood takes the orders on the thread of the window and passes on what may take long: each call of the real
+/// `Keychain` may wait for a dialog of macOS, and each request for the network. Without `zonu.sync.ON` there is no page.
 ///
 /// Each order has a `turn`, one more than the order before, and its answer has the same one, however late it comes. What is said
 /// without having been asked, as most of `Step` is, gets the turn of the last order that was carried out before it, or 0. And
@@ -30,12 +29,6 @@ namespace zonu.sync.seam
 @derive(Eq)
 pub struct Errand { pub turn: u64, pub order: Order }
 
-/// Something the engine can't get past without somebody. `which` is the id of the damaged record of a `Stuck`, or of the snapshot
-/// of a `BadSnapshot`, and otherwise `zonu.sync.NONE`. Two that are damaged look the same but for this.
-/// To be replaced by `zonu.sync.Problem`, which is the same, once PR #87 is in too.
-@derive(Copy, Eq)
-pub struct Problem { pub step: zonu.sync.Step, pub which: zonu.sync.Id = zonu.sync.NONE }
-
 /// What somebody decided on the page.
 @derive(Copy, Eq)
 pub enum Order {
@@ -57,12 +50,13 @@ pub enum Order {
     /// The server refused a change: write a copy of the to-dos into the folder of the backups, and once that is done, as `Leave`.
     Keep { number: u64 }
     /// Try again now instead of later. What that means depends on what is the matter: ask the Keychain again if it didn't answer,
-    /// ask the server now if it couldn't be reached, and after a change that was refused (422) send the same changes once more.
-    /// Refused again is an answer like any other. For the last two the engine gets `Note.Woke` and `Choice.Retry` with PR #87.
-    Retry
+    /// ask the server now if it couldn't be reached (`Note.Woke`), and after a change that was refused (422) send the same changes
+    /// once more (`Choice.Retry`). Refused again is an answer like any other.
+    /// Sent once more is only `of`, the refused change that somebody saw when they clicked.
+    Retry { of: Option<zonu.sync.Problem> }
     /// What to do about this problem, and no other. If the engine has a different one by now, or the `book` is another one, as
     /// with `Join`, don't: say the `Step` there is.
-    Decide { choice: zonu.sync.Choice, about: Problem, book: u64 }
+    Decide { choice: zonu.sync.Choice, about: zonu.sync.Problem, book: u64 }
     /// Read the number from the Keychain once more, because somebody wants to see it.
     Recall
 }
@@ -79,7 +73,7 @@ pub fn Order.kind(o: Order) -> Kind {
         .Leave { .. } => .Leave
         .Erase { .. } => .Erase
         .Keep { .. } => .Keep
-        .Retry => .Retry
+        .Retry { .. } => .Retry
         .Decide { .. } => .Decide
         .Recall => .Recall
     }
@@ -88,11 +82,11 @@ pub fn Order.kind(o: Order) -> Kind {
 /// Whether this answers such an order.
 pub fn Kind.is_ended_by(k: Kind, news: News) -> bool {
     match k {
-        .Start => news is .Off | .Running { .. } | .Step { .. } | .Locked
-        .Create | .Join => news is .Running { .. } | .Unkept | .Step { .. }
+        .Start => news is .Off | .Running { .. } | .Step { .. } | .Locked { .. }
+        .Create | .Join => news is .Running { .. } | .Unkept { .. } | .Step { .. }
         .Look => news is .Nothing | .Found { .. } | .Unasked { .. }
-        .Leave | .Erase | .Keep => news is .Left | .Unleft
-        .Retry => news is .Running { .. } | .Off | .Locked || news.is_known()
+        .Leave | .Erase | .Keep => news is .Left { .. } | .Unleft | .Locked { .. }
+        .Retry => news is .Running { .. } | .Off | .Locked { .. } || news.is_known()
         .Decide => news.is_known()
         .Recall => news is .Recalled { .. }
     }
@@ -115,10 +109,12 @@ pub enum News {
     /// There is one in the Keychain, and sync is at work with it: at the start, and after `Create`, `Join` and `Retry`. `synced` is the
     /// local minute at which this Mac last had the same as the server, if that is known.
     Running { synced: Option<i64> }
-    /// The Keychain couldn't be asked whether there is one.
-    Locked
-    /// The number of `Create` or `Join` couldn't be put into the Keychain, or there is another book by now. Nothing was sent.
-    Unkept
+    /// The Keychain couldn't be asked whether there is one, or with `disk` nobody can tell whether it is to be used, see
+    /// sync/enrolled.blood. Nothing syncs, and nothing is removed.
+    Locked { disk: bool }
+    /// The number of `Create` or `Join` couldn't be put into the Keychain, or there is another book by now. Nothing was sent. With
+    /// `disk` it was the file about it that couldn't be written.
+    Unkept { disk: bool }
     /// There is no book under the number of `Look`.
     Nothing
     /// There is one with so many to-dos in it, not counting the examples nobody has touched.
@@ -128,13 +124,19 @@ pub enum News {
     /// What the Keychain said after `Recall`.
     Recalled { stored: zonu.sync.Stored }
     /// How things stand, after each step. `at_s` is when the answer of the server came, in local seconds since 1970.
-    Step { problem: Problem, at_s: i64 }
-    /// After `Leave`, `Erase` or `Keep`: the number and the file of sync are gone from this Mac.
-    Left
-    /// One of these three couldn't be done. Everything is as it was before.
+    Step { problem: zonu.sync.Problem, at_s: i64 }
+    /// So many to-dos have a text that is too long to be sent. Everything else syncs. This and the next two answer nothing, and are
+    /// said beside how things stand.
+    TooLong { todos: u64 }
+    /// Whether what somebody types gets to the disk.
+    Saves { works: bool }
+    /// The server had lost something it once had. Sync goes on and sends again what is missing there.
+    WentBack
+    /// After `Leave`, `Erase` or `Keep`: this Mac doesn't sync any more. `clean` if the number and the files of sync are gone too.
+    /// Otherwise the next start removes them, and never uses them. `unsure` if the server didn't say that it deleted the book, although
+    /// that was the order.
+    Left { clean: bool, unsure: bool }
+    /// One of these three couldn't be done. On this Mac everything is as it was before. After `Erase` nobody knows whether the server has
+    /// deleted something, as its answer may be what got lost. If it has, `Step.Deleted` follows.
     Unleft
 }
-
-/// STAND-IN: replace with zonu.sync.examples (sync/examples.blood) when the engine PR lands, and delete this function.
-/// The to-dos of a new book that nobody has touched. They don't count, and the engine leaves them out when it joins.
-pub fn examples(_b: zonu.Book) -> Vec<u64> { [] }

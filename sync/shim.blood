@@ -3,16 +3,20 @@ namespace zonu.sync
 
 pub shareable extern service Shim {
     fn load(path: [u8]) -> u32 = "zonu_sync_load"
+    /// The one in this app that was built together with it.
+    fn load_own(build: u64) -> u32 = "zonu_sync_load_own"
     fn fill(mut out: [u8]) -> u32 = "zonu_sync_fill"
     fn keep(service: [u8], secret: [u8]) -> i32 = "zonu_sync_keep"
     fn read(service: [u8], mut out: [u8]) -> i32 = "zonu_sync_read"
     fn forget(service: [u8]) -> i32 = "zonu_sync_forget"
     fn derive(secret: [u8], info: [u8], mut out: [u8]) -> u32 = "zonu_sync_derive"
+    fn public_half(seed: [u8], mut out: [u8]) -> u32 = "zonu_sync_public"
     fn hash(data: [u8], mut out: [u8]) -> u32 = "zonu_sync_hash"
-    fn seal(key: [u8], nonce: [u8], aad: [u8], plain: [u8], mut out: [u8]) -> u32 = "zonu_sync_seal"
-    fn open(key: [u8], nonce: [u8], aad: [u8], sealed: [u8], mut out: [u8]) -> u32 = "zonu_sync_open"
-    fn send(method: [u8], url: [u8], bearer: [u8], body: [u8], mut out: [u8], mut about: [u64]) -> i64 = "zonu_sync_send"
-    fn listen(url: [u8], bearer: [u8]) -> u32 = "zonu_sync_listen"
+    fn seal(key: [u8], record: [u8], nonce: [u8], aad: [u8], plain: [u8], mut out: [u8]) -> u32 = "zonu_sync_seal"
+    fn open(key: [u8], record: [u8], nonce: [u8], aad: [u8], sealed: [u8], mut out: [u8]) -> u32 = "zonu_sync_open"
+    fn send(method: [u8], url: [u8], signer: [u8], body: [u8], mut out: [u8], mut about: [u64]) -> i64 = "zonu_sync_send"
+    fn halt(on: u32) = "zonu_sync_halt"
+    fn listen(url: [u8], signer: [u8], since: u64) -> u32 = "zonu_sync_listen"
     fn heard(ms: u32) -> i64 = "zonu_sync_heard"
     fn hush() = "zonu_sync_hush"
 }
@@ -23,18 +27,31 @@ pub fn is_loaded(path: str) -> bool needs { Shim } { Shim.load(std.bytes.of_str(
 pub layer Apple: Vault needs { Shim } {
     fn fill(mut out: [u8]) -> bool { Shim.fill(mut out) == 1 }
     fn derive(secret: [u8], info: str, mut out: [u8]) -> bool { Shim.derive(secret, std.bytes.of_str(info), mut out) == 1 }
+    fn public_half(seed: [u8], mut out: [u8]) -> bool { Shim.public_half(seed, mut out) == 1 }
     fn hash(data: [u8], mut out: [u8]) -> bool { Shim.hash(data, mut out) == 1 }
-    fn seal(key: [u8], nonce: [u8], aad: [u8], plain: [u8], mut sealed: [u8]) -> bool { Shim.seal(key, nonce, aad, plain, mut sealed) == 1 }
-    fn open(key: [u8], nonce: [u8], aad: [u8], sealed: [u8], mut plain: [u8]) -> bool { Shim.open(key, nonce, aad, sealed, mut plain) == 1 }
+    fn seal(key: [u8], record: [u8], nonce: [u8], aad: [u8], plain: [u8], mut sealed: [u8]) -> bool { Shim.seal(key, record, nonce, aad, plain, mut sealed) == 1 }
+    fn open(key: [u8], record: [u8], nonce: [u8], aad: [u8], sealed: [u8], mut plain: [u8]) -> bool { Shim.open(key, record, nonce, aad, sealed, mut plain) == 1 }
 }
 
-/// The server at `address`, like "https://sync.example". Without TLS only this Mac itself can be asked.
+/// The server at `address`, like "https://sync.example". Every request is signed. Without TLS nothing leaves this Mac.
 pub layer Remote(address: str): Line needs { Shim } {
-    fn send(ask: Ask, bearer: str) -> Answer {
+    fn send(ask: Ask, signer: [u8]) -> Answer {
         let out = Vec.filled(MAX_REQUEST + 1024, 0u8)
         let about: [u64; 2] = [0; 2]
-        let n = Shim.send(std.bytes.of_str(ask.method), std.bytes.of_str("$address${ask.path}"), std.bytes.of_str(bearer), ask.body, mut out, mut about)
-        out.truncate(n.to_u64())
+        let n = Shim.send(std.bytes.of_str(ask.method), std.bytes.of_str("$address${ask.path}"), signer, ask.body, mut out, mut about)
+        out.truncate(std.num.max(n, 0).to_u64())
         Answer { status: about[0], wait_s: about[1], body: move out }
     }
+
+    fn halt(on: bool) { Shim.halt(if on { 1 } else { 0 }) }
+}
+
+/// The stream of the same server. There is only one at a time.
+pub layer Stream(address: str): Ear needs { Shim } {
+    fn listen(since: u64, signer: [u8]) -> bool {
+        Shim.listen(std.bytes.of_str("$address/v1/events"), signer, since) == 1
+    }
+    // Longer than the stream may be silent, so nothing wakes up for nothing.
+    fn heard() -> i64 { Shim.heard(60_000) }
+    fn hush() { Shim.hush() }
 }
