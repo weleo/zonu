@@ -1,0 +1,362 @@
+/// Coming to a line of text, writing there and leaving it: what happened once and must not happen again.
+namespace zonu.detail_tests
+
+test "merely visiting a loaded title leaves it untouched" {
+    let raw = r#"{"lists":[{"id":1,"name":"Inbox"}],"todos":[{"id":2,"list":1,"title":"keep\nme"}]}"#
+    let .Some(b) = zonu.store.parse(raw) else { assert false; return }
+    let a = zonu.App { book: move b, today: TODAY, minute: TODAY * 1440 + 600 }
+    assert a.book.todos[0].title == "keep\nme"
+    let w = opened(mut a)
+    let box = title_box(w, a)
+    click(mut w, mut a, box.x + 4.0, box.y + 10.0)
+    assert a.title.on
+    let note = box_of(w, a.note_paper())
+    click(mut w, mut a, note.x + 20.0, note.y + 20.0)
+    assert a.note_focus && !a.title.on
+    assert a.book.todos[0].title == "keep\nme"
+}
+
+test "title preedit survives a click in the note" {
+    let a = start()
+    let w = opened(mut a)
+    let box = title_box(w, a)
+    click(mut w, mut a, box.x + 4.0, box.y + 10.0)
+    w.input_with(mut a, .Preedit { text: "に", cursor_start: 3, cursor_end: 3 }, zonu.view_tests.draw, zonu.view_tests.on)
+    settle(mut w, a)
+    assert a.title.marked == "に"
+    let shown = a.title.shown()
+    let note = box_of(w, a.note_paper())
+    click(mut w, mut a, note.x + 20.0, note.y + 20.0)
+    assert a.note_focus && !a.title.on
+    assert a.book.todos[0].title == shown
+    press(mut w, mut a, .Char { ch: 'z' }, ui.Mods { cmd: true })
+    assert a.book.todos[0].title == "one"
+    press(mut w, mut a, .Char { ch: 'z' }, ui.Mods { cmd: true, shift: true })
+    assert a.book.todos[0].title == shown
+}
+
+namespace zonu.view_note_tests
+
+test "click a Markdown box, undo, leave, undo the preceding star" {
+    let (w, a) = start("one\n- [ ] two")
+    zonu.view_tests.send(mut w, mut a, .Star { id: 2 })
+    click(mut w, mut a, 0, 2, NONE, 0)
+    click(mut w, mut a, 1, 3, NONE, 1000)
+    assert note(a) == "one\n- [x] two"
+    cmd(mut w, mut a, 'z')
+    assert note(a) == "one\n- [ ] two" && a.book.todos[0].starred
+    key(mut w, mut a, .Escape, NONE)
+    assert !a.note_focus
+    cmd(mut w, mut a, 'z')
+    assert note(a) == "one\n- [ ] two"
+    assert !a.book.todos[0].starred
+}
+
+namespace zonu.card_tests
+
+test "undo erasure from a quick add interruption" {
+    let a = start()
+    act(mut a, .Insert { at: .Page })
+    let id = a.open
+    tell(mut a, .CommentDraft { text: "unposted" })
+    tell(mut a, .CommentFocus { on: false })
+    tell(mut a, .Bar { act: .Show { spot: zonu.BarSpot { x: 0.0, top: 0.0, wide: 800.0 } } })
+    tell(mut a, .Bar { act: .Text { text: "Bread" } })
+    tell(mut a, .Bar { act: .Enter })
+    assert a.open == id && a.book.todos.len() == 2 && a.comment_draft == "unposted"
+    tell(mut a, .CommentDraft { text: "" })
+    assert a.past.next(false) == .Some(.Delete) && a.book.todos.len() == 1
+    tell(mut a, .Close)
+    tell(mut a, .Past { act: .Back })
+    assert a.book.todos.len() == 2
+    tell(mut a, .Open { id })
+    assert a.comment_draft == "unposted"
+}
+
+test "new card sent two comments" {
+    let a = start()
+    act(mut a, .Insert { at: .Page })
+    let fresh = a.open
+    for text in ["one", "two"] {
+        tell(mut a, .CommentFocus { on: true })
+        tell(mut a, .CommentDraft { text: text.clone() })
+        tell(mut a, .CommentAdd)
+        tell(mut a, .CommentFocus { on: false })
+    }
+    assert at(a, fresh).comments.len() == 2
+    tell(mut a, .Past { act: .Back })
+    assert a.book.todo_ix(fresh).is_some()
+    assert at(a, fresh).comments.len() == 1
+}
+
+namespace zonu.arrivals_tests
+
+test "old finished dot after midnight and reopening" {
+    let a = launch([zonu.Todo { done_at: .Some(TODAY * 1440), fresh: .Some(.Yes), ..todo(10, on(TODAY)) }], .Some(TODAY), TODAY)
+    assert a.book.todos[0].fresh.is_some()
+    a.today += 1
+    a.minute += 1440
+    zonu.app_tests.tell(mut a, .Tick)
+    zonu.app_tests.tell(mut a, .Done { id: 10 })
+    zonu.app_tests.tell(mut a, .Go { to: .Today })
+    assert a.visible().contains(10)
+    assert !a.is_new(a.book.todos[0])
+}
+
+/// The rules for every line of text, whatever is saved in it and however one leaves it. They are in docs/architecture.md,
+/// "Undo and redo". A new field belongs into `Line`, a new way to leave the card into `ways`.
+namespace zonu.fields_tests
+
+const TODAY: i64 = 16779
+const NOW: i64 = TODAY * 1440 + 600
+
+@derive(Copy, Eq, Show)
+enum Line { Title, Note, Step, Comment, Add, List, Folder, Top, Paper, Tag, Quick, QuickNote, QuickStep }
+
+/// `List` and `Folder` are names in the sidebar, `Top` is the one on top of a page, and `Paper` the note of a project.
+/// What the words of a line are in.
+fn Line.win(f: Line) -> zonu.host.Win { match f { .Quick | .QuickNote | .QuickStep => .Quick, .Tag => .Tags, _ => .Main } }
+fn Line.in_card(f: Line) -> bool { f is .Title | .Note | .Step | .Comment }
+
+struct Rig { a: zonu.App, w: ui.Scene<zonu.Msg>, win: zonu.host.Win, pen: zonu.pen.Pen }
+
+/// A to-do, its subtask, its list, an area and a tag that all say `text`, and a step that was taken back.
+fn rig(f: Line, text: str) -> Rig {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let list = b.add_list(text)
+    b.lists[1].note = text.clone()
+    let area = b.add_folder("Area")
+    b.folders[0].name = text.clone()
+    b.lists[1].name = text.clone()
+    b.tags.push(zonu.Tag { id: b.fresh_id(), name: text.clone() })
+    let step = zonu.Step { id: b.fresh_id(), title: text.clone() }
+    b.add(zonu.Todo { id: 0, list, title: text.clone(), note: text.clone(), steps: [move step], created: NOW - 9 })
+    b.add(zonu.Todo { id: 0, list, title: "other", created: NOW - 9 })
+    assert area != 0
+    let a = zonu.App { book: move b, today: TODAY, minute: NOW, month: zonu.dates.first_of_month(TODAY) }
+    zonu.app_tests.tell(mut a, .Go { to: .List { id: list } })
+    zonu.app_tests.tell(mut a, .Star { id: a.book.todos[1].id })
+    zonu.app_tests.tell(mut a, .Past { act: .Back })
+    let win = f.win()
+    let w = match win {
+        .Quick => ui.Scene.open<zonu.Msg>(256, zonu.look.BAR_W, zonu.look.BAR_H)
+        .Tags => ui.Scene.open<zonu.Msg>(1024, zonu.tags_view.WIDE, zonu.tags_view.TALL)
+        _ => ui.Scene.open<zonu.Msg>(1024, 1180.0, 900.0)
+    }
+    w.prefer(.Instant)
+    Rig { a: move a, w: move w, win, pen: zonu.pen.Pen.new(win is .Quick) }
+}
+
+fn quick(a: zonu.App, mut v: ui.View<zonu.Msg>) { zonu.quick_view.draw(a, mut v) }
+fn tags(a: zonu.App, mut v: ui.View<zonu.Msg>) { zonu.tags_view.draw(a, mut v) }
+
+/// What `main` does between two messages.
+fn Rig.turn(mut r: Rig) {
+    let shell = ui.FakeShell {}
+    for _ in 0..3 {
+        r.w.invalidate()
+        if r.win is .Quick { r.w.input_with(mut r.a, .Resize { width: zonu.look.BAR_W, height: r.a.bar_height() }, quick, zonu.view_tests.on) }
+        for _ in 0..3u64 {
+            match r.win {
+                .Quick => r.w.step_with(r.a, mut shell, ui.OutlineText {}, quick)
+                .Tags => r.w.step_with(r.a, mut shell, ui.OutlineText {}, tags)
+                _ => r.w.step_with(r.a, mut shell, ui.OutlineText {}, zonu.view_tests.draw)
+            }
+        }
+        if r.win is .Main {
+            let (paper, body) = (r.a.note_paper(), r.a.note_scroll())
+            r.pen.track(mut r.a.note, mut r.a.note_focus, paper, body, mut r.w)
+        } else if r.win is .Quick { r.pen.track(mut r.a.entry.pen, mut r.a.entry.writing, zonu.entry_paper(), (zonu.entry_body(), 0.0), mut r.w) }
+        if zonu.composing.watch(r.a, r.win, r.w) is .Some(m) { r.send(m) }
+    }
+}
+
+fn Rig.send(mut r: Rig, move m: zonu.Msg) { zonu.app_tests.tell(mut r.a, move m) }
+fn Rig.put(mut r: Rig, move e: ui.Input) {
+    match r.win {
+        .Quick => r.w.input_with(mut r.a, e, quick, zonu.view_tests.on)
+        .Tags => r.w.input_with(mut r.a, e, tags, zonu.view_tests.on)
+        _ => r.w.input_with(mut r.a, e, zonu.view_tests.draw, zonu.view_tests.on)
+    }
+    r.turn()
+}
+fn Rig.key(mut r: Rig, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) { r.put(.Key { key, mods }) }
+
+fn Rig.id(r: Rig, f: Line) -> ui.Id {
+    let a = r.a
+    match f {
+        .Title => zonu.title_field(a)
+        .Note => a.note_paper()
+        .Step => zonu.step_field(a, a.book.todos[0].steps[0].id)
+        .Comment => zonu.comment_field(a)
+        .Add => zonu.add_field()
+        .List | .Folder | .Top => if a.name_at is .Some(n) { zonu.header.name_field(a, n) } else { ui.Id.none() }
+        .Paper => a.note_paper()
+        .Tag => zonu.tags_view.name_field(a.book.tags[0].id)
+        .Quick => zonu.bar_field()
+        .QuickNote => zonu.entry_paper()
+        .QuickStep => zonu.entry_step(a.entry.steps[0].id).child("title")
+    }
+}
+
+fn Rig.enter(mut r: Rig, f: Line) {
+    let (todo, list, area, tag) = (r.a.book.todos[0].id, r.a.book.lists[1].id, r.a.book.folders[0].id, r.a.book.tags[0].id)
+    if f.in_card() { r.send(.Open { id: todo }) }
+    match f {
+        .Comment => r.send(.Card { act: .Begin { what: .Comment } })
+        .List | .Top => r.send(.Project { act: .Rename { id: list, page: f is .Top } })
+        .Folder => r.send(.Project { act: .Rename { id: area, page: false } })
+        .Paper => r.send(.Project { act: .Write })
+        .Tag => { r.send(.Tag { act: .Board { act: .Show { open: true } } }); r.send(.Tag { act: .Board { act: .Rename { id: tag } } }) }
+        .Quick | .QuickNote | .QuickStep => {
+            r.send(.Bar { act: .Show { spot: zonu.BarSpot { x: 0.0, top: 700.0, wide: zonu.look.BAR_W } } })
+            if !(f is .Quick) { r.send(.Bar { act: .Entry { act: .ToNote } }) }
+            if f is .QuickStep { r.send(.Bar { act: .Entry { act: .NewStep } }) }
+        }
+        _ => {}
+    }
+    r.turn()
+    r.put(.Focus { id: r.id(f) })
+    if r.w.focused() != r.id(f) { dbg("$f isn't there"); assert false }
+}
+
+/// The words that are there now: saved, or kept for whoever comes back.
+fn Rig.says(r: Rig, f: Line) -> str {
+    let a = r.a
+    let b = r.a.book
+    // Another window came up, and the word is still being composed in this one.
+    if f is .Add && a.half is .Some(h) { return h.into(a.draft) }
+    match f {
+        .Title => b.todos[0].title.clone()
+        .Note => b.todos[0].note.clone()
+        .Step => b.todos[0].steps[0].title.clone()
+        .Comment => if a.open == b.todos[0].id { a.comment_draft.clone() } else { a.card.unsent.lookup(b.todos[0].id) ?? "" }
+        .Add => a.draft.clone()
+        .List | .Top => b.lists[1].name.clone()
+        .Paper => b.lists[1].note.clone()
+        .Folder => b.folders[0].name.clone()
+        .Tag => b.tags[0].name.clone()
+        .Quick => a.bar.text.clone()
+        .QuickNote => a.entry.note.clone()
+        .QuickStep => if a.entry.steps.is_empty() { "" } else { a.entry.steps[0].title.clone() }
+    }
+}
+fn Line.is_saved(f: Line) -> bool { f is .Title | .Note | .Step | .List | .Folder | .Top | .Paper | .Tag }
+
+@derive(Copy, Eq, Show)
+enum Way { Field, Bar, Return, Escape, Beside, Arrow, Other, Place, Quick, Window, Save }
+
+fn ways(f: Line) -> Vec<Way> {
+    match f {
+        .Title | .Note | .Step | .Comment => [.Field, .Bar, .Return, .Escape, .Beside, .Arrow, .Other, .Place, .Quick, .Window]
+        .Add => [.Field, .Escape, .Other, .Quick, .Window]
+        .List => [.Bar, .Return, .Place, .Quick, .Window]
+        .Folder | .Top => [.Return, .Place]
+        .Paper => [.Escape, .Place, .Quick]
+        .Tag => [.Save, .Return, .Window]
+        .Quick | .QuickNote | .QuickStep => [.Window]
+    }
+}
+
+fn Rig.leave(mut r: Rig, f: Line, way: Way) {
+    let other = r.a.book.todos[1].id
+    match way {
+        .Field => {
+            // Another line of the same card. From the add bar that is the first row.
+            if f is .Add { r.send(.Open { id: other }); r.turn(); r.put(.Focus { id: zonu.title_field(r.a) }) }
+            else { r.put(.Focus { id: r.id(if f is .Title { .Note } else { .Title }) }) }
+        }
+        .Bar => r.put(.Focus { id: zonu.add_field() })
+        // In a note it is a new line, so there the menu closes the card.
+        .Return => if f is .Note { r.send(.Card { act: .Commit }) } else if !(f is .Comment) { r.key(.Enter) }
+        .Escape => { r.key(.Escape); if r.a.open != 0 || r.a.note.large { r.key(.Escape) } }
+        .Beside => r.send(.ClickBeside)
+        .Arrow => r.send(.Walk { down: true })
+        .Other => { r.send(.Open { id: other }); r.turn(); r.put(.Focus { id: zonu.title_field(r.a) }) }
+        .Place => r.send(.Go { to: .Anytime })
+        .Quick => r.send(.Bar { act: .Show { spot: zonu.BarSpot { x: 0.0, top: 700.0, wide: zonu.look.BAR_W } } })
+        .Window => match f.win() {
+            .Quick => r.send(.Bar { act: .Call })
+            .Tags => r.send(.Tag { act: .Board { act: .Show { open: false } } })
+            _ => { r.send(.Window { open: false }); r.send(.Close); r.send(.Popup { to: .None }) }
+        }
+        .Save => r.send(.Tag { act: .Board { act: .Save } })
+    }
+    r.turn()
+    // Nothing that is open may keep ⌘Z to itself.
+    r.send(.Popup { to: .None })
+    if f is .Paper { r.send(.Note { act: .Large { on: false } }) }
+    r.send(.Close)
+}
+
+const LINES: [Line; 13] = [.Title, .Note, .Step, .Comment, .Add, .List, .Folder, .Top, .Paper, .Tag, .Quick, .QuickNote, .QuickStep]
+
+test "coming to a line of text and leaving it changes nothing, whatever is saved in it, and redo is still there" {
+    for f in LINES { for way in ways(f) { for text in ["", "two\nlines", " spaces at both ends  ", "**bold** [x](y)\t- [ ] z", "Call #home in 3 days"] {
+        // Names and the note of a project know no tags, dates or Markdown, so the first three are enough.
+        if f is .List | .Folder | .Top | .Paper && (text.contains("[ ]") || text.contains("#")) { continue }
+        let r = rig(f, text)
+        let before = r.a.book.clone()
+        r.enter(f)
+        r.leave(f, way)
+        r.a.book.seen_day = .None
+        // Return after a subtask opens another blank row, with a number of its own.
+        if f is .Step && way is .Return { before.next_id += 1 }
+        if r.a.book != before || !r.a.can_redo() || r.a.can_undo() { dbg("$f $way «$text»"); assert false }
+    } } }
+}
+
+test "leaving a line of text by any way keeps every word, also a half one, as one step" {
+    for f in LINES { for way in ways(f) {
+        let r = rig(f, "one")
+        let before = r.a.book.clone()
+        r.enter(f)
+        r.put(.Commit { text: "x" })
+        r.put(.Preedit { text: "に", cursor_start: 3, cursor_end: 3 })
+        r.leave(f, way)
+        let says = r.says(f)
+        // Escape in the middle of a word gives up only that, as everywhere on the Mac.
+        let half = !(way is .Escape && f is .Title | .Note | .Paper)
+        let steps: u64 = if f.is_saved() { 1 } else { 0 }
+        if !says.contains("x") || says.contains("に") != half || r.a.past.len() != steps { dbg("$f $way «$says» ${r.a.past.len()}"); assert false }
+        if steps == 0 { assert r.a.book.same(before); continue }
+        let after = r.a.book.clone()
+        for _ in 0..3u64 { r.send(.Past { act: .Back }) }
+        assert r.a.book.same(before) && !r.a.can_undo()
+        for _ in 0..3u64 { r.send(.Past { act: .On }) }
+        assert r.a.book.same(after) && !r.a.can_redo()
+    } }
+}
+
+test "what is typed is taken back once, by the line or by the app, and comes back once" {
+    let (cmd, shift) = (ui.Mods { cmd: true }, ui.Mods { cmd: true, shift: true })
+    let z = ui.KeyIn.Char { ch: 'z' }
+    for f in [Line.Title, .Note, .Step] { for away in [false, true] {
+        let r = rig(f, "one")
+        r.send(.Star { id: r.a.book.todos[0].id })
+        let before = r.a.book.clone()
+        r.enter(f)
+        r.put(.Commit { text: "x" })
+        if away { r.put(.Focus { id: r.id(if f is .Title { .Note } else { .Title }) }); r.put(.Focus { id: r.id(f) }) }
+        r.put(.Commit { text: "y" })
+        let after = r.a.book.clone()
+        // The line has its own history for what was typed since one came to it, and keeps to that.
+        for _ in 0..8u64 { r.key(z, cmd) }
+        let first = if away { "x" } else { "" }
+        if !r.a.book.todos[0].starred || r.says(f).contains("x") != (first != "") || r.says(f).contains("y") { dbg("$f $away «${r.says(f)}» in the line"); assert false }
+        for _ in 0..8u64 { r.key(z, shift) }
+        if !r.a.book.same(after) { dbg("$f $away «${r.says(f)}» again in the line"); assert false }
+        // Whoever has left it goes on in the app's.
+        r.send(.Close)
+        let steps = r.a.past.len()
+        if steps != (if away { 3u64 } else { 2u64 }) { dbg("$f $away $steps steps"); assert false }
+        r.send(.Past { act: .Back })
+        if !away { assert r.a.book.same(before) } else { assert r.says(f).contains("x") && !r.says(f).contains("y") }
+        for _ in 0..8u64 { r.send(.Past { act: .Back }) }
+        if !r.a.book.todos.all({ t => !t.starred }) || r.says(f) != "one" { dbg("$f $away «${r.says(f)}»"); assert false }
+        for _ in 0..8u64 { r.send(.Past { act: .On }) }
+        if !r.a.book.same(after) { dbg("$f $away «${r.says(f)}» again"); assert false }
+        assert !after.same(before)
+    } }
+}

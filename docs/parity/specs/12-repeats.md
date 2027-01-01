@@ -45,7 +45,8 @@ T-81, T-94, T-95 and T-99.
   `made` empty on the copy: a to-do with a `repeat` makes its own successor when completed, so the series
   would run twice. If the template has `remind`,
   transfer its time-of-day (`remind % 1440`) onto the copy’s start day (`start_day * 1440 + tod`,
-  marking past times already delivered per 06); templates display a bell badge (T-77) and never fire
+  marking past times already delivered per 06, except in copies that a new day brings: decided on 1 January 2027, the
+  latest reminder missed while the Mac slept rings late, once); templates display a bell badge (T-77) and never fire
   alarms themselves. Reconcile macOS notifications via `core/remind.blood`.
 - **Two devices.** Both may spawn the same date. Before templates work with sync switched on, their copies
   need an ID derived from template and rule date, like the

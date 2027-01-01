@@ -1,18 +1,40 @@
-/// Putting the rows of a list in order by hand. What waits for later stands in a group of its own because of its date, which
-/// dragging doesn't change. So every row stays in its group and goes there to the place that is nearest the pointer.
+/// Putting the rows of a list in order by hand. What waits for later stands by its date, which dragging doesn't change, and
+/// so does This Evening in Today. So every row stays in its group and goes there to the place that is nearest the pointer.
 namespace zonu
 
 /// The dragged rows of one group, and where among its others they land.
 struct Landed { block: Vec<u64>, rest: Vec<u64>, at: u64 }
 
+/// Rows of a section that have an order among themselves, and what of it moves.
+struct Run { section: u64, ids: Vec<u64>, lands: Option<Landed> = .None }
+
+/// The groups of each section. What waits for later is one for each day, and one for someday.
+fn App.runs(a: zonu.App, sections: [zonu.Section]) -> Vec<Run> {
+    let out: Vec<Run> = []
+    for i in 0..sections.len {
+        let ids = sections[i].ids
+        if !(sections[i].fold is .Some(.Later { .. })) { out.push(Run { section: i, ids: ids.clone() }); continue }
+        let these = zonu.set_of(ids)
+        let days = Map.with_capacity<u64, i64>(ids.len())
+        for t in a.book.todos { if these.contains(t.id) { days.insert(t.id, t.waits(a.today) ?? 0) } }
+        let last: Option<i64> = .None
+        for id in ids {
+            let day = days.lookup(id) ?? 0
+            if last != .Some(day) { out.push(Run { section: i, ids: [] }) }
+            last = .Some(day)
+            out[out.len() - 1].ids.push(id)
+        }
+    }
+    out
+}
+
 /// What dragging `id` over `moved` rows does to each group, none where nothing changes. The one under the pointer goes where it
 /// is let go, and the rest gather around it, as far as their group goes. Rows that the page only still shows stay.
-priv fn App.landings(a: zonu.App, sections: [zonu.Section], id: u64, moved: i64) -> Vec<Option<Landed>> {
-    let out: Vec<Option<Landed>> = [.None for _ in 0..sections.len]
-    let .List { id: list } = a.place else { return out }
+fn App.landings(a: zonu.App, sections: [zonu.Section], id: u64, moved: i64) -> Vec<Run> {
+    let out = a.runs(sections)
     if moved == 0 || !a.can_reorder() { return out }
     let wanted = if a.is_picked(id) { zonu.set_of(a.picked) } else { zonu.set_of([id]) }
-    let these = zonu.set_of([t.id for t in a.book.todos if t.list == list && wanted.contains(t.id)])
+    let these = if a.place is .List { id: list } { zonu.set_of([t.id for t in a.book.todos if t.list == list && wanted.contains(t.id)]) } else { move wanted }
     if !these.contains(id) { return out }
     // How many of the others stand above it on the page.
     let above: Option<u64> = .None
@@ -21,33 +43,32 @@ priv fn App.landings(a: zonu.App, sections: [zonu.Section], id: u64, moved: i64)
     let .Some(from) = above else { return out }
     let to = std.num.clamp(from.to_i64() + moved, 0, n.to_i64()).to_u64()
     let before: u64 = 0
-    for i in 0..sections.len {
-        let ids = sections[i].ids
-        let block = [x for x in ids if these.contains(x)]
-        let rest = [x for x in ids if !these.contains(x)]
+    for r in mut out {
+        let block = [x for x in r.ids if these.contains(x)]
+        let rest = [x for x in r.ids if !these.contains(x)]
         let at = if to < before { 0 } else { std.num.min(to - before, rest.len()) }
         before += rest.len()
-        if block.is_empty() || ids[at..at + block.len()] == block.view_of() { continue }
-        out[i] = .Some(Landed { block: move block, rest: move rest, at })
+        if block.is_empty() || r.ids[at..at + block.len()] == block.view_of() { continue }
+        r.lands = .Some(Landed { block: move block, rest: move rest, at })
     }
     out
 }
 
-/// The rows of each group as they stand while some are dragged, with the gap where these would land.
+/// Its rows once they have moved.
+fn Run.rows(r: Run) -> Vec<u64> {
+    let .Some(l) = r.lands else { return r.ids.clone() }
+    let ids = l.rest[0..l.at].to_vec()
+    ids.append_copy(l.block)
+    for k in l.at..l.rest.len() { ids.push(l.rest[k]) }
+    ids
+}
+
+/// The rows of each section as they stand while some are dragged, with the gap where these would land.
 pub fn App.arranged(a: zonu.App, sections: [zonu.Section]) -> Vec<Vec<u64>> {
-    let out: Vec<Vec<u64>> = [s.ids.clone() for s in sections]
-    let .Some(d) = a.drag else { return out }
-    if a.over != .Page { return out }
-    let i: u64 = 0
-    for x in a.landings(sections, d.id, d.moved) {
-        if x is .Some(l) {
-            let ids = l.rest[0..l.at].to_vec()
-            ids.append_copy(l.block)
-            for k in l.at..l.rest.len() { ids.push(l.rest[k]) }
-            out[i] = move ids
-        }
-        i += 1
-    }
+    let .Some(d) = a.drag else { return [s.ids.clone() for s in sections] }
+    if a.over != .Page { return [s.ids.clone() for s in sections] }
+    let out: Vec<Vec<u64>> = [[] for _ in 0..sections.len]
+    for r in a.landings(sections, d.id, d.moved) { out[r.section].append_move(r.rows()) }
     out
 }
 
@@ -55,8 +76,8 @@ pub fn App.arranged(a: zonu.App, sections: [zonu.Section]) -> Vec<Vec<u64>> {
 /// Completed rows have an order of their own.
 pub fn App.drop_plan(a: zonu.App, id: u64, moved: i64) -> Vec<(Vec<u64>, u64)> {
     let out: Vec<(Vec<u64>, u64)> = []
-    for x in a.landings(a.sections(), id, moved) {
-        if x is .Some(l) { out.push((l.block.clone(), if l.at < l.rest.len() { l.rest[l.at] } else { 0 })) }
+    for r in a.landings(a.sections(), id, moved) {
+        if r.lands is .Some(l) { out.push((l.block.clone(), if l.at < l.rest.len() { l.rest[l.at] } else { 0 })) }
     }
     out
 }

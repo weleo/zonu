@@ -118,3 +118,76 @@ test "reopening yesterday cannot discard today's snoozed occurrence" {
     a.remind_at(.Some(NOW + 60))
     assert !a.is_noticed(next, NOW + 15, NOW) && a.remind_now() == .Some(NOW + 60)
 }
+
+// ---- Missed while the Mac slept ----
+
+/// A to-do and a project, each every day at 9:00 since the first day. Both of today have rung.
+fn daily() -> zonu.App {
+    let a = fresh([])
+    let list = a.book.add_list("Round")
+    a.book.lists[a.book.list_ix(list) ?? 0].remind = .Some(TODAY * 1440 + 540)
+    let id = a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Water", note: "Balcony", remind: .Some(TODAY * 1440 + 540) })
+    assert a.book.start_repeat(id, zonu.Repeat { every: .Day }, zonu.Rule {}, TODAY, TODAY, TODAY * 1440).is_some()
+    assert a.book.start_project_repeat(list, zonu.Repeat { every: .Day }, zonu.Rule {}, TODAY, TODAY, TODAY * 1440).is_some()
+    let _ = tick(mut a, TODAY * 1440 + 540)
+    a
+}
+
+/// The clock is at `minute`. Returns what rings then.
+fn tick(mut a: zonu.App, minute: i64) -> Vec<zonu.Alarm> {
+    a.today = minute / 1440
+    a.minute = minute
+    zonu.app_tests.tell(mut a, .Tick)
+    std.mem.take(mut a.notices)
+}
+
+test "a reminder that the Mac slept through rings once when it wakes, and says so" {
+    let a = daily()
+    let wakes = (TODAY + 1) * 1440 + 570
+    let late = tick(mut a, wakes)
+    assert [x.title.clone() for x in late] == ["Water", "Round"] && late.all({ x => x.at == (TODAY + 1) * 1440 + 540 })
+    assert late[0].note == "Late: 09:00\nBalcony" && late[1].note == "Late: 09:00"
+    assert a.toast is .Some(t) && t.text == "Late reminder (09:00): Round"
+    // Not again, also after Zonu was quit.
+    assert tick(mut a, wakes + 1).is_empty()
+    let .Some(book) = zonu.store.parse(std.json.encode(a.book)) else { assert false; return }
+    let b = zonu.App { book: move book, today: TODAY + 1, minute: wakes + 5 }
+    b.bring_repeats()
+    assert tick(mut b, wakes + 5).is_empty()
+    // On time it isn't late.
+    let on_time = tick(mut a, (TODAY + 2) * 1440 + 540)
+    assert on_time.len() == 2 && on_time[0].note == "Balcony"
+}
+
+test "a saved reminder outside the calendar rings once without overflowing" {
+    let a = fresh([std.i64.MIN])
+    let .Some(book) = zonu.store.parse(std.json.encode(a.book)) else { assert false; return }
+    let b = zonu.App { book: move book, today: TODAY, minute: NOW }
+    let late = tick(mut b, NOW)
+    assert late.len() == 1 && late[0].at == std.i64.MIN && late[0].note.is_empty()
+    let .Some(saved) = zonu.store.parse(std.json.encode(b.book)) else { assert false; return }
+    let c = zonu.App { book: move saved, today: TODAY, minute: NOW }
+    assert tick(mut c, NOW + 1).is_empty()
+}
+
+test "of several reminders that a series missed only the latest rings" {
+    for awake in [false, true] {
+        let a = daily()
+        // The copies of tomorrow are there before the Mac goes to sleep, or not.
+        if awake { assert tick(mut a, (TODAY + 1) * 1440 + 5).is_empty() }
+        // It wakes before nine, so that of this day is still to come.
+        let late = tick(mut a, (TODAY + 4) * 1440 + 480)
+        assert late.len() == 2 && late.all({ x => x.at == (TODAY + 3) * 1440 + 540 }) && late[0].note == "Late: yesterday at 09:00\nBalcony"
+        assert a.alarms([]).next.len() == 2
+        assert tick(mut a, (TODAY + 4) * 1440 + 539).is_empty() && tick(mut a, (TODAY + 4) * 1440 + 540).len() == 2
+    }
+}
+
+test "what somebody does now doesn't ring for a time that is over" {
+    let a = daily()
+    let (id, project) = (a.book.templates.todos[0].todo.id, a.book.templates.lists[0].it.list.id)
+    for m in [id, project] { zonu.app_tests.tell(mut a, .Repeat { act: .Pause { id: m } }) }
+    assert tick(mut a, (TODAY + 1) * 1440 + 570).is_empty()
+    for m in [id, project] { zonu.app_tests.tell(mut a, .Repeat { act: .Resume { id: m } }) }
+    assert a.book.todos.len() == 2 && tick(mut a, (TODAY + 1) * 1440 + 571).is_empty()
+}
