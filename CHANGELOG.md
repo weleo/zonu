@@ -68,6 +68,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - A click just above an open to-do closes it again. Only the words of a page’s title open Go To, not the empty space beside
   them.
 - What you type in the note of a project is one step to undo as soon as you close the note.
+- If a script or a link changes the to-do you are typing in, no word is lost, and ⌘Z takes back what you typed or that change, never
+  both at once.
 - The button that marks a project’s to-dos as canceled fits in a narrow window in German, French and Russian.
 
 ### Changed

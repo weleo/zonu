@@ -1,0 +1,260 @@
+/// Something from outside changes the to-do that is being typed in. Nothing typed is lost, also half a word, and every step
+/// leads to exactly the book that was there.
+namespace zonu.while_typing_tests
+
+const DAY: i64 = 16779
+const NOW: i64 = DAY * 1440 + 600
+/// When the other one changed it, by its own clock.
+const THEIRS: i64 = NOW - 7
+
+@derive(Copy, Eq, Show)
+enum Line { Title, Note, Step, New }
+/// What is changed: the line itself, something beside it in the same to-do, or the to-do is taken away.
+@derive(Copy, Eq, Show)
+enum Hit { Line, Beside, Gone }
+/// As a step, as the end of the history, or without a word to the history.
+@derive(Copy, Eq, Show)
+enum Way { Step, End, Silent }
+
+const LINES: [Line; 4] = [.Title, .Note, .Step, .New]
+
+fn tell(mut a: zonu.App, move m: zonu.Msg) { zonu.app_tests.tell(mut a, move m) }
+
+/// The caret is in the line, and nothing is typed yet. Before that a to-do got a star, and the book is as it was before.
+fn open(line: Line) -> (zonu.App, zonu.Book) {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let step = b.fresh_id()
+    let one = b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "one", note: "one", steps: [zonu.Step { id: step, title: "one" }] })
+    let other = b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "other" })
+    let a = zonu.App { book: move b, today: DAY, minute: NOW }
+    let first = a.book.clone()
+    tell(mut a, .Star { id: other })
+    if line is .New { tell(mut a, .Card { act: .Insert { at: .Page } }) } else { tell(mut a, .Open { id: one }) }
+    match line {
+        .Title | .New => tell(mut a, .Title { act: .Focus { on: true } })
+        .Note => tell(mut a, .Note { act: .Focus { on: true } })
+        .Step => tell(mut a, .StepFocus { id: step })
+    }
+    (move a, move first)
+}
+
+fn step_of(a: zonu.App) -> u64 { a.checklist.editing ?? 999 }
+fn change(op: zonu.title.Op, at: u64, text: str) -> zonu.title.Change { zonu.title.Change { op, anchor: at, caret: at, text: text.clone() } }
+
+fn write(mut a: zonu.App, line: Line, text: str) {
+    match line {
+        .Title | .New => tell(mut a, .Title { act: .Change { change: change(.Type, a.title.field.value.len(), text) } })
+        .Note => tell(mut a, .Note { act: .Type { text: text.clone() } })
+        .Step => tell(mut a, .StepText { id: step_of(a), change: .Some(change(.Type, a.checklist.line.field.value.len(), text)) })
+    }
+}
+
+fn compose(mut a: zonu.App, line: Line) {
+    match line {
+        .Title | .New => tell(mut a, .Title { act: .Composing { text: "に" } })
+        .Note => tell(mut a, .Note { act: .Compose { text: "に", caret: 3 } })
+        .Step => {
+            let n = a.checklist.line.field.value.len()
+            tell(mut a, .Compose { half: .Some(zonu.fields.Half { field: .Step { id: step_of(a) }, text: "に", from: n, to: n }) })
+        }
+    }
+}
+
+fn said(line: Line, t: zonu.Todo) -> str {
+    match line { .Title | .New => t.title.clone(), .Note => t.note.clone(), .Step => if t.steps.is_empty() { "" } else { t.steps[0].title.clone() } }
+}
+fn put(line: Line, mut t: zonu.Todo, text: str) {
+    match line { .Title | .New => t.title = text.clone(), .Note => t.note = text.clone(), .Step => t.steps[0].title = text.clone() }
+}
+
+fn hit(b: zonu.Book, line: Line, id: u64, what: Hit) -> zonu.Book {
+    let next = b.clone()
+    let i = next.todo_ix(id) ?? 99
+    next.todos[i].changed = .Some(THEIRS)
+    match what {
+        .Line => put(line, mut next.todos[i], "outside")
+        .Beside => { next.todos[i].due = .Some(DAY + 7); next.todos[i].comments.push(zonu.Comment { id: next.fresh_id(), text: "outside", at: NOW }) }
+        .Gone => { next.leave_today(zonu.set_of([id])); next.todos.retain { t => t.id != id } }
+    }
+    next
+}
+
+fn arrive(mut a: zonu.App, move next: zonu.Book, way: Way) {
+    if way is .Step { a.take_over(move next, .Script); return }
+    a.book = move next
+    if way is .End { a.end_history(); return }
+    // `App.update` does this first.
+    a.check_typing()
+}
+
+/// The history has just these books, and the last is the one that is there.
+fn trail(mut a: zonu.App, books: Vec<zonu.Book>, say: str) {
+    let n = books.len()
+    let bad = if a.past.len() + 1 != n { "${a.past.len()} steps, not ${n - 1}" } else { "" }
+    for down in [true, false] { for i in 0..n {
+        let k = if down { n - 1 - i } else { i }
+        if bad.is_empty() && !a.book.same(books[k]) { bad = "book $k, back $down" }
+        if !a.past.fits(a.book) { bad = "the history at $k" }
+        if i + 1 < n { tell(mut a, .Past { act: if down { .Back } else { .On } }) }
+    } }
+    if bad.is_empty() && (a.can_redo() || !a.past.fits(a.book)) { bad = "the end" }
+    if !bad.is_empty() { dbg("$say: $bad"); for b in books { dbg(std.json.encode(b.todos)) }; dbg(std.json.encode(a.book.todos)); assert false }
+}
+
+/// `b` with other words in the line, and the date of whoever wrote there last.
+fn with(b: zonu.Book, line: Line, id: u64, words: str, changed: Option<i64> = .Some(NOW)) -> zonu.Book {
+    let out = b.clone()
+    let i = out.todo_ix(id) ?? 99
+    put(line, mut out.todos[i], words)
+    out.todos[i].changed = changed
+    out
+}
+
+/// Half a word is written when the card closes, at the end of what is there by then.
+fn ends(move books: Vec<zonu.Book>, line: Line, id: u64, half: bool) -> Vec<zonu.Book> {
+    let b = books[books.len() - 1].clone()
+    if half { books.push(with(b, line, id, "${said(line, b.todos[b.todo_ix(id) ?? 99])}に")) }
+    books
+}
+
+fn run(line: Line) {
+    for what in [Hit.Line, .Beside, .Gone] { for way in [Way.Step, .End, .Silent] { for half in [false, true] {
+        let say = "$line $what $way half $half"
+        let (a, last) = open(line)
+        let id = a.open
+        let old = a.book.clone()
+        write(mut a, line, "x")
+        write(mut a, line, "y")
+        if half { compose(mut a, line) }
+        let typed = a.book.clone()
+        let text = said(line, typed.todos[typed.todo_ix(id) ?? 99])
+        assert text.ends_with("xy")
+        let next = hit(typed, line, id, what)
+        arrive(mut a, next.clone(), way)
+        if (a.open == 0) != (what is .Gone) { dbg("$say: open ${a.open}"); assert false }
+        tell(mut a, .Close)
+        if what is .Gone && !(way is .Step) {
+            // It stays away, and the Trash has every word.
+            assert a.book.todo_ix(id).is_none() && a.book.trash.todos.len() == 1 && !a.can_undo() && !a.can_redo() && a.past.fits(a.book)
+            let bin = said(line, a.book.trash.todos[0].todo)
+            if bin != (if half { "${text}に" } else { text.clone() }) { dbg("$say: «$bin»"); assert false }
+            continue
+        }
+        let books: Vec<zonu.Book> = match way {
+            .Step => if what is .Gone { [last.clone(), old.clone(), if half { with(typed, line, id, "${text}に", typed.todos[typed.todo_ix(id) ?? 99].changed) } else { typed.clone() }, next.clone()] }
+                else { ends([last.clone(), old.clone(), typed.clone(), next.clone()], line, id, half) }
+            _ => if what is .Line { ends([next.clone(), with(next, line, id, text)], line, id, half) }
+                // What is beside the line can be told apart, but not in a to-do that is all new.
+                else if way is .Silent && line != .New { [with(next, line, id, "one", .Some(THEIRS)), with(next, line, id, if half { "${text}に" } else { text }, .Some(if half { NOW } else { THEIRS }))] }
+                else { ends([next.clone()], line, id, half) }
+        }
+        trail(mut a, books, say)
+    } } }
+}
+
+test "an outside change to the to-do whose title is being typed is kept apart from the typing" { run(.Title) }
+test "an outside change to the to-do whose note is being typed is kept apart from the typing" { run(.Note) }
+test "an outside change to the to-do whose subtask is being typed is kept apart from the typing" { run(.Step) }
+test "an outside change to a new to-do that wasn't left yet is kept apart from the typing" { run(.New) }
+
+test "undo in the line after an outside change takes back only what was typed" {
+    for line in LINES { for what in [Hit.Line, .Beside] { for way in [Way.Step, .End, .Silent] {
+        let (a, _) = open(line)
+        let id = a.open
+        write(mut a, line, "x")
+        arrive(mut a, hit(a.book, line, id, what), way)
+        let before = a.book.clone()
+        write(mut a, line, "z")
+        let after = a.book.clone()
+        assert !after.same(before)
+        for on in [false, true] {
+            match line {
+                .Title | .New => tell(mut a, .Title { act: .Change { change: change(if on { .Redo } else { .Undo }, a.title.field.selection.caret, "") } })
+                .Note => tell(mut a, .Note { act: if on { .Redo } else { .Undo } })
+                .Step => tell(mut a, .StepText { id: step_of(a), change: .Some(change(if on { .Redo } else { .Undo }, a.checklist.line.field.selection.caret, "")) })
+            }
+            let now = said(line, a.book.todos[a.book.todo_ix(id) ?? 99])
+            // Typing that wasn't interrupted in its own line is one with what came before.
+            let want = if on { said(line, after.todos[after.todo_ix(id) ?? 99]) } else if way is .Silent && what is .Beside && line != .New { "one" } else { said(line, before.todos[before.todo_ix(id) ?? 99]) }
+            if now != want { dbg("$line $what $way $on: «$now», not «$want»"); assert false }
+            assert a.book.todos[a.book.todo_ix(id) ?? 99].due == before.todos[before.todo_ix(id) ?? 99].due
+        }
+    } } }
+}
+
+test "a subtask that goes from outside while it is being typed keeps its words, and so does a reminder being set" {
+    for way in [Way.Step, .End, .Silent] { for half in [false, true] {
+        let (a, _) = open(.Step)
+        let id = a.open
+        write(mut a, .Step, "x")
+        if half { compose(mut a, .Step) }
+        let next = a.book.clone()
+        next.todos[next.todo_ix(id) ?? 99].steps = []
+        arrive(mut a, move next, way)
+        assert a.past.fits(a.book)
+        tell(mut a, .Close)
+        // After a step it is the one before. Otherwise only the card itself still knew the words.
+        if way is .Step { assert a.book.todos[a.book.todo_ix(id) ?? 99].steps.is_empty(); tell(mut a, .Past { act: .Back }) }
+        assert said(.Step, a.book.todos[a.book.todo_ix(id) ?? 99]) == if half { "onexに" } else { "onex" }
+        assert a.past.fits(a.book)
+    } }
+    for way in [Way.End, .Silent] {
+        let (a, _) = open(.Title)
+        let id = a.open
+        tell(mut a, .Panel { to: .Remind })
+        tell(mut a, .RemindDay { day: DAY + 3 })
+        let mine = a.book.todos[a.book.todo_ix(id) ?? 99].remind
+        let next = a.book.clone()
+        next.todos[next.todo_ix(id) ?? 99].remind = .Some(NOW + 9000)
+        arrive(mut a, move next, way)
+        assert mine.is_some() && a.book.todos[a.book.todo_ix(id) ?? 99].remind == mine
+        tell(mut a, .Close)
+        tell(mut a, .Past { act: .Back })
+        assert a.book.todos[a.book.todo_ix(id) ?? 99].remind == .Some(NOW + 9000)
+    }
+}
+
+test "a to-do that goes from outside without a word written in it leaves nothing behind, and a comment waits with it" {
+    for way in [Way.End, .Silent] { for comment in [false, true] {
+        let (a, _) = open(.Title)
+        let id = a.open
+        write(mut a, .Title, "x")
+        tell(mut a, .Title { act: .Change { change: change(.Backspace, 4, "") } })
+        if comment { tell(mut a, .CommentDraft { text: "unsent" }) }
+        arrive(mut a, hit(a.book, .Title, id, .Gone), way)
+        assert a.open == 0 && a.past.fits(a.book) && !a.can_undo()
+        assert a.book.trash.todos.len() == (if comment { 1u64 } else { 0u64 }) && a.card.unsent.contains(id) == comment
+    } }
+    // It is in the Trash already, or its project is gone as well.
+    for bin in [false, true] {
+        let (a, _) = open(.Note)
+        let id = a.open
+        let list = a.book.add_list("Trip")
+        a.book.todos[a.book.todo_ix(id) ?? 99].list = list
+        write(mut a, .Note, "x")
+        compose(mut a, .Note)
+        let next = a.book.clone()
+        if bin { next.trash_all([id], NOW, mut a.deletions); next.trash.todos[0].todo.note = "older" }
+        else { next.todos.retain { t => t.id != id }; next.lists.retain { l => l.id != list } }
+        arrive(mut a, move next, .End)
+        assert a.book.trash.todos.len() == 1 && a.book.trash.todos[0].todo.note.contains("x") && a.book.trash.todos[0].todo.note.contains("に")
+        assert a.book.todos.len() == 1 && a.past.fits(a.book)
+        let .Some(read) = zonu.store.parse(std.json.encode(a.book)) else { assert false; return }
+        assert read.trash == a.book.trash
+    }
+}
+
+test "a link that leads elsewhere ends the typing, and its tags are the person's" {
+    let (a, _) = open(.Title)
+    let id = a.open
+    write(mut a, .Title, " #home")
+    a.go(.Today)
+    let after = a.book.clone()
+    tell(mut a, .Star { id })
+    assert a.book.names_of(a.book.todos[a.book.todo_ix(id) ?? 99].tags) == ["home"] && a.past.len() == 3
+    tell(mut a, .Past { act: .Back })
+    assert a.book.same(after)
+    tell(mut a, .Past { act: .Back })
+    assert a.book.tags.is_empty() && a.book.todos[a.book.todo_ix(id) ?? 99].title == "one" && a.past.len() == 1
+}

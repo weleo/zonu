@@ -1,0 +1,197 @@
+/// Something else than the person can change the book between any two messages, also in the very line that is being typed.
+/// So the history remembers how the last message left that one to-do, and sees at the next one what isn't the person's.
+/// Only this row is read, usually at the same place, however long the book is.
+namespace zonu.undo
+
+struct Written { at: u64, todo: zonu.Todo }
+
+/// A to-do that was changed from outside while it was typed in: as the person left it, and as it was before the typing.
+/// Before its first words a new one was nothing.
+struct Wrote { todo: zonu.Todo, before: zonu.Todo }
+
+priv fn place_of(b: zonu.Book, w: Written) -> Option<u64> { if w.at < b.todos.len() && b.todos[w.at].id == w.todo.id { .Some(w.at) } else { b.todo_ix(w.todo.id) } }
+
+/// What is in the book now is the person's.
+fn History.wrote(mut h: History, b: zonu.Book) {
+    let at: Option<u64> = if h.run is .Some(r) { if h.written is .Some(w) && w.todo.id == r.here.open { place_of(b, w) } else { b.todo_ix(r.here.open) } } else { .None }
+    h.written = if at is .Some(i) { .Some(Written { at: i, todo: b.todos[i].clone() }) } else { .None }
+}
+
+/// What the person had written, if something from outside has changed that to-do since or taken it away.
+fn History.passed(mut h: History, b: zonu.Book) -> Option<Wrote> {
+    let last = std.mem.replace(mut h.written, .None)?
+    if place_of(b, last) is .Some(i) {
+        // What the clock does to it is nobody's.
+        Item.own(mut last.todo, b.todos[i])
+        if last.todo == b.todos[i] { h.written = .Some(move last); return .None }
+    }
+    let before = if h.kept.todo_ix(last.todo.id) is .Some(k) { h.kept.todos[k].clone() } else { zonu.Todo { id: last.todo.id, list: last.todo.list, title: "" } }
+    .Some(Wrote { todo: last.todo.clone(), before: move before })
+}
+
+/// Goes on with the typing if what came from outside is beside it, in the same to-do. That is where the history starts now.
+/// False if it is in the same line, or in a new to-do: then it can't be kept apart.
+fn History.part_from(mut h: History, b: zonu.Book, w: Wrote) -> bool {
+    let .Some(r) = h.run else { return false }
+    if r.what is .Add || r.all { return false }
+    let (.Some(k), .Some(i)) = (h.kept.todo_ix(w.todo.id), b.todo_ix(w.todo.id)) else { return false }
+    let now = b.todos[i].clone()
+    if !r.says(w.todo, now) { return false }
+    let changed = if now.changed == w.todo.changed { w.before.changed } else { now.changed }
+    r.write(mut now, w.before)
+    now.changed = changed
+    h.kept.todos[k] = move now
+    h.back = []
+    h.on = []
+    h.late = []
+    h.cut = true
+    h.wrote(b)
+    true
+}
+
+/// Whether the words the person left in this line are still there. Its tags, dates and tick aren't typed.
+priv fn Run.says(r: Run, last: zonu.Todo, now: zonu.Todo) -> bool {
+    match r.what {
+        .Title => last.title == now.title
+        .StepText | .AddStep => match (last.step_ix(r.id), now.step_ix(r.id)) {
+            (.Some(i), .Some(k)) => last.steps[i].title == now.steps[k].title
+            (.Some(_), .None) => false
+            _ => true
+        }
+        _ => r.is_same(last, now)
+    }
+}
+
+/// Gives `x` the words of that line as they are in `from`, and nothing else.
+priv fn Run.write(r: Run, mut x: zonu.Todo, from: zonu.Todo) {
+    if r.what is .Title { x.title = from.title.clone() }
+    else if r.what is .StepText | .AddStep && from.step_ix(r.id) is .Some(i) && x.step_ix(r.id) is .Some(k) { x.steps[k].title = from.steps[i].title.clone() }
+    else { r.give(mut x, from) }
+}
+
+/// Puts what the person wrote back into `x` where something else has taken its place, and says what that was. `step` is a
+/// subtask that has to be there because a word is being composed in it.
+fn Wrote.back(w: Wrote, mut x: zonu.Todo, step: u64) -> Option<zonu.What> {
+    let what: Option<zonu.What> = .None
+    let changed = x.changed
+    for s in w.todo.steps {
+        let old = if w.before.step_ix(s.id) is .Some(k) { w.before.steps[k].title.clone() } else { "" }
+        let now: Option<str> = if x.step_ix(s.id) is .Some(k) { .Some(x.steps[k].title.clone()) } else { .None }
+        if now == .Some(s.title.clone()) || s.title == old && !(s.id == step && now is .None) { continue }
+        Run { what: .StepText, id: s.id, here: Here { place: .Today, open: 0 } }.write(mut x, w.todo)
+        what = .Some(if old.is_empty() { .AddStep } else { .StepText })
+    }
+    if w.todo.remind.is_some() && w.todo.remind != w.before.remind && w.todo.remind != x.remind {
+        x.remind = w.todo.remind
+        x.reminded = w.todo.reminded
+        what = .Some(.Reminder)
+    }
+    if !w.todo.note.is_empty() && w.todo.note != w.before.note && w.todo.note != x.note { x.note = w.todo.note.clone(); what = .Some(.Note) }
+    if !w.todo.title.trim().is_empty() && w.todo.title != w.before.title && w.todo.title != x.title { x.title = w.todo.title.clone(); what = .Some(.Title) }
+    x.changed = changed
+    what
+}
+
+namespace zonu
+
+/// Before anything else happens: whether something from outside came into the line that is being typed.
+fn App.check_typing(mut a: zonu.App) {
+    let .Some(w) = a.past.passed(a.book) else { return }
+    if !a.past.part_from(a.book, w) { a.start_over(.Some(move w)); return }
+    a.drop_offer(a.seq)
+    a.follow_book()
+}
+
+/// Forgets the history, but not what the person is writing: `w` is that, if something from outside has changed it. Words
+/// that were replaced come back as a step of their own, so what replaced them is the one before. See `App.end_history`.
+fn App.start_over(mut a: zonu.App, move w: Option<zonu.undo.Wrote>) {
+    a.past.clear()
+    let _ = a.past.was_cut()
+    // A copy that was completed or taken away elsewhere makes the next one, as in `App.take_over`. The next step isn't about that.
+    if !a.in_turn { a.bring_repeats(true); a.repeats.came = false }
+    if w is .Some(x) {
+        a.page = .None
+        if a.book.todo_ix(x.todo.id) is .Some(i) { a.write_again(x, i) } else { a.keep_in_trash(x) }
+    }
+    a.follow_book()
+    a.settle_fields()
+    a.drop_offer(a.seq)
+    a.forget_unsent()
+    if !a.in_turn { a.go_on_composing() }
+}
+
+priv fn App.write_again(mut a: zonu.App, w: zonu.undo.Wrote, i: u64) {
+    let step = if a.half is .Some(h) && h.field is .Step { id } { id } else { 0 }
+    let t = a.book.todos[i].clone()
+    let .Some(what) = w.back(mut t, step) else { return }
+    a.trim_snoozes()
+    a.past.ready(a.book, a.put_off)
+    a.book.todos[i] = move t
+    let _ = a.past.see_edit(mut a.book, a.put_off, what, a.here(), a.minute)
+    a.dirty = true
+}
+
+/// The to-do that was being typed in isn't there any more. That stays so, but what was written in it is in the Trash, whoever
+/// took it away. If nothing was written in it, there is nothing to keep.
+priv fn App.keep_in_trash(mut a: zonu.App, w: zonu.undo.Wrote) {
+    let id = w.todo.id
+    let t = w.todo.clone()
+    if a.open == id {
+        // For a moment it is there again and takes in what is still being composed.
+        a.book.todos.push(t.clone())
+        a.leave_note()
+        a.leave_card(0)
+        if a.book.todo_ix(id) is .Some(i) { if zonu.pull(mut a.book.todos, i) is .Some(x) { t = move x } }
+    }
+    let last = zonu.undo.Wrote { todo: move t, before: w.before.clone() }
+    let none = last.before.clone()
+    if last.back(mut none, 0).is_none() && !a.card.unsent.contains(id) { return }
+    a.dirty = true
+    if a.book.any_todo({ x => x.id == id }) {
+        a.book.each_todo({ mut x => if x.id == id { let _ = last.back(mut x, 0) } })
+        return
+    }
+    let kept = last.todo.clone()
+    if a.book.list_ix(kept.list).is_none() && !a.book.trash.lists.any({ x => x.it.list.id == kept.list }) { kept.list = 0 }
+    if kept.list == 0 || !a.book.has_heading(kept.heading, kept.list) { kept.heading = .None }
+    kept.tags.retain { tag => a.book.tag_ix(tag).is_some() }
+    a.book.todos.push(move kept)
+    let _ = a.book.trash_all([id], a.minute, mut a.deletions)
+}
+
+/// Before `next` takes the place of the book: a word that is still being composed, in something that isn't in there any more,
+/// belongs to the last step, so that undo brings it back.
+fn App.brace(mut a: zonu.App, next: zonu.Book) {
+    let .Some(i) = a.book.todo_ix(a.open) else { return }
+    let .Some(k) = next.todo_ix(a.open) else { a.show(0); return }
+    if a.half is .Some(h) && h.field is .Step { id } && a.book.todos[i].step_ix(id).is_some() && next.todos[k].step_ix(id).is_none() {
+        a.take_half()
+        let _ = a.past.type_on(mut a.book, a.put_off, a.minute)
+    }
+}
+
+/// The card shows what the book says now. A word that is being composed stays where the caret is.
+fn App.follow_book(mut a: zonu.App) {
+    if a.open == 0 || a.card.fresh is .Some(f) && f.out { return }
+    let .Some(i) = a.book.todo_ix(a.open) else { a.show(0); return }
+    let line = a.checklist.line.field.value.clone()
+    let (marked, mark, caret) = (a.title.marked.clone(), a.note.mark.clone(), a.note.mark_caret)
+    // An empty title is only a pause in typing.
+    let title = if a.title.field.value.trim().is_empty() { a.book.todos[i].title.clone() } else if a.title.is_raw() { a.title.raw.clone() } else { a.title.field.value.trim().clone() }
+    a.reread((move title, a.note.doc.text.clone()))
+    a.title.marked = move marked
+    a.note.mark = move mark
+    a.note.mark_caret = caret
+    // Other words in a subtask have the caret at their end, as in a title.
+    let now = a.checklist.line.field.value.clone()
+    if now != line && a.half is .Some(h) && h.field is .Step { .. } { a.half = .Some(zonu.fields.Half { from: now.len(), to: now.len(), ..h.clone() }) }
+}
+
+/// The card closed, or took in a word, without a message, as when a link leads elsewhere. That is the person's as well.
+fn App.wrote_outside(mut a: zonu.App, next: u64) {
+    if a.in_turn { return }
+    let .Some(r) = a.past.typing() else { return }
+    let _ = a.past.type_on(mut a.book, a.put_off, a.minute)
+    if r.here.open != next { if a.past.finish(a.book, a.put_off) { a.drop_offer(a.seq) } }
+    a.past.wrote(a.book)
+}
