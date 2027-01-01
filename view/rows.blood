@@ -25,9 +25,14 @@ pub struct Layout {
     pub count: u64 = 0
     /// The entries of the Trash, on its page.
     pub gone: Vec<zonu.Trashed> = []
-    /// How many to-dos are in each project of the Logbook.
-    pub held: Map<u64, u64> = Map.new<u64, u64>()
+    /// What is in each list, as they stand in the book. Counted in one go, and only for pages about projects.
+    pub held: Vec<zonu.rows.Held> = []
 }
+
+@derive(Copy, Eq)
+pub struct Held { pub todos: u64 = 0, pub progress: zonu.Progress = zonu.Progress {} }
+
+fn Layout.held_by(p: zonu.rows.Layout, ix: u64) -> Held { if ix < p.held.len() { p.held[ix] } else { Held {} } }
 
 /// `pinned`, also for finished projects and what is in the Trash.
 fn Layout.pins(p: zonu.rows.Layout, a: zonu.App, r: zonu.rows.Row, base: ui.Id) -> bool {
@@ -41,9 +46,9 @@ fn Layout.id(p: zonu.rows.Layout, a: zonu.App, r: zonu.rows.Row) -> u64 {
     match r.kind {
         .Todo => a.book.todos[r.ix].id
         .Card => a.open
-        .Logged => a.book.lists[r.ix].id
+        .Logged | .Ring => a.book.lists[r.ix].id
         .Trashed => p.gone[r.ix].id
-        .Heading | .Project | .Date | .More | .Fold | .Header | .Tags | .Filter | .Event | .Past | .Gone | .Gap => 0
+        .Heading | .Project | .Date | .More | .Fold | .Header | .Filter | .Event | .Past | .Gone | .Gap => 0
     }
 }
 
@@ -75,7 +80,7 @@ struct Index {
     next: u64 = 0
     indexed: bool = false
     by_id: Map<u64, u64> = Map.new<u64, u64>()
-    /// The finished projects that stand among the to-dos.
+    /// The projects that stand among the to-dos.
     lists: Map<u64, u64> = Map.new<u64, u64>()
 }
 
@@ -102,7 +107,10 @@ fn Layout.todos(mut p: zonu.rows.Layout, a: zonu.App, mut index: Index, ids: [u6
     for i in at..ids.len {
         if ids[i] == a.open { p.card(a); continue }
         if index.by_id.lookup(ids[i]) is .Some(ix) { p.add(.Todo, ix, todo_height(a, b.todos[ix])) }
-        else if index.lists.lookup(ids[i]) is .Some(ix) { p.add(.Logged, ix, zonu.look.ROW_H + zonu.look.ROW_DETAIL_H) }
+        else if index.lists.lookup(ids[i]) is .Some(ix) {
+            let l = b.lists[ix]
+            if l.done_at.is_some() { p.add(.Logged, ix, zonu.look.ROW_H + zonu.look.ROW_DETAIL_H) } else { p.add(.Ring, ix, zonu.project_row.height(a, l)) }
+        }
     }
 }
 
@@ -110,6 +118,7 @@ fn Layout.todos(mut p: zonu.rows.Layout, a: zonu.App, mut index: Index, ids: [u6
 fn gone(a: zonu.App) -> zonu.rows.Layout {
     let p = zonu.rows.Layout { gone: a.book.trashed() }
     p.count = p.gone.len()
+    p.header(a)
     for i in 0..p.gone.len() { p.add(.Trashed, i, zonu.look.ROW_H + zonu.look.ROW_DETAIL_H) }
     p
 }
@@ -122,37 +131,22 @@ pub fn layout(a: zonu.App, sections: [zonu.Section], foot: [zonu.Section], previ
     for s in sections { n += s.ids.len() }
     let p = zonu.rows.Layout { count: n, rows: Vec.with_capacity<zonu.rows.Row>(n + sections.len + 1) }
     let index = Index {}
-    if a.query.is_empty() {
-        for id in a.logged_projects() { p.held.insert(id, 0) }
-    } else {
-        // The search already read and ranked the projects. Don't search their notes a second time.
-        // An open card can be pinned in front of those rows even when it no longer matches.
-        for s in sections {
-            let left = s.projects
-            for id in s.ids {
-                if left == 0 { break }
-                if id == a.open { continue }
-                p.held.insert(id, 0)
-                left -= 1
-            }
-        }
-    }
     if !a.query.is_empty() && zonu.search.on_page(a) {
-        // The search already knows where each result stands. A pinned card has its own row.
+        // The search already knows where each result stands and what is in each project. A pinned card has its own row.
         index.next = a.book.todos.len()
         index.indexed = true
         index.by_id = Map.with_capacity<u64, u64>(a.found.todos.len())
         for i in a.found.todos { index.by_id.insert(a.book.todos[i].id, i) }
+        if a.found.projects.len() > 0 { p.held = Vec.filled<Held>(a.book.lists.len(), Held {}) }
         for i in a.found.projects {
             let id = a.book.lists[i].id
-            if p.held.contains(id) {
-                index.lists.insert(id, i)
-                p.held.insert(id, a.found.counts.lookup(id) ?? 0)
-            }
+            index.lists.insert(id, i)
+            p.held[i].todos = a.found.counts.lookup(id) ?? 0
         }
-    } else if p.held.len() > 0 {
-        for i in 0..a.book.lists.len() { if p.held.contains(a.book.lists[i].id) { index.lists.insert(a.book.lists[i].id, i) } }
-        for t in a.book.todos { if p.held.lookup(t.list) is .Some(k) { p.held.insert(t.list, k + 1) } }
+    } else if !a.project_rows().is_empty() || a.place is .List { id } && a.query.is_empty() && id != zonu.INBOX {
+        index.lists = a.book.list_index()
+        p.held = Vec.filled<Held>(a.book.lists.len(), Held {})
+        for t in a.book.todos { if index.lists.lookup(t.list) is .Some(i) { p.held[i].todos += 1; p.held[i].progress.take(t) } }
     }
     p.header(a)
     p.events(a, .None)
@@ -273,7 +267,7 @@ pub fn Layout.band(p: zonu.rows.Layout, a: zonu.App, tall: f32) -> (u64, u64) {
 
 /// Preserve keyboard and drag targets, and all headings for the VoiceOver rotor.
 pub fn pinned(a: zonu.App, row: zonu.rows.Row, base: ui.Id) -> bool {
-    if !(row.kind is .Todo) { return a.ax || row.kind is .Card | .More | .Fold | .Tags | .Filter | .Header }
+    if !(row.kind is .Todo) { return a.ax || row.kind is .Card | .More | .Fold | .Filter | .Header }
     let id = a.book.todos[row.ix].id
     id == a.cursor || a.drag is .Some(d) && d.id == id || !a.focused_row.is_none() && base.index(id) == a.focused_row
 }
