@@ -41,6 +41,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
   German. It follows your Mac’s language, or the one you choose for Zonu in System Settings → General → Language & Region.
 - Type dates in your language, in titles and in the date pickers: “Appeler mamie demain”, “Pagar el alquiler cada mes”,
   “明日おばあちゃんに電話”. English dates are always understood too.
+- Use ⌘Z and ⇧⌘Z in an untouched search field, or undo Replace All right from the Find bar.
 
 ### Fixed
 

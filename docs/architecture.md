@@ -127,7 +127,7 @@ These hold for every line of text and the note, in the card, the sidebar, on top
 3. Every change is in exactly one history. While the caret is in the line, ⌘Z takes back what was typed there since it came. Once the line is
    left, that is one step of the app, and what ⌘Z had taken back in the line can't be brought back any more, as elsewhere on the Mac. A line in which nothing was typed yet passes ⌘Z on to the app.
 4. Undo and redo never lose words somebody wrote. A comment that wasn't sent waits for its to-do, also while undo has taken that away, until the
-   history ends, or until it is sent. What was typed last is a step of its own before the to-do is deleted, so ⌘Z brings the to-do back with it.
+   history ends, it is sent, or the last step that leads to its to-do is dropped for space. What was typed last is a step of its own before the to-do is deleted, so ⌘Z brings the to-do back with it.
 
 While someone types, only that title, note, subtask or reminder is compared with what it was, so typing something and erasing it again is no
 step. The whole book is compared when the visit ends. If anything beside it changed meanwhile, the history ends and that change stays.
@@ -160,7 +160,10 @@ Not covered: what is being composed in a search or a date, which isn't saved any
 - Undo always gives back a whole book as it once was. So no to-do comes back into a list that is gone, and nothing has to look for another place for it.
 - The one thing redo doesn't bring back as it was is the number of a deletion: deleting again is a new one (`Book.deleted_again` in `core/trash.blood`), because sync may
   have sent the last. Undoing Put Back does give back the last number.
-- It keeps up to 5,000 steps or 16 MB, undo and redo together. The oldest go first, and the latest step always stays.
+- It keeps up to 5,000 steps or 16 MB, undo and redo together. The latest step always stays.
+  Waiting comments share this budget (`core/kept_comments.blood`). The oldest steps make room for them.
+  A comment goes only with the last step that leads to its to-do, and never while the to-do is there.
+  The open comment field is separate.
 - A snooze is kept outside the book. It ends in the same step as its to-do or reminder, so it comes back with them.
 - The history isn't saved. It ends when another book takes the place of this one, as when a backup is restored.
 - What changes the book without a message goes through `install` in `core/link.blood`: each `zonu:///`, each AppleScript command and
@@ -174,7 +177,9 @@ Not covered: what is being composed in a search or a date, which isn't saved any
   and pasting a single line that also ticks its subtask.
 - Choosing a start or a deadline, for one to-do or many, is one step (`App.dates`). Opening the picker, moving and typing in it is looking, and so is
   the question it may ask. What is chosen for the add bar or in Quick Add isn't in the book yet, a new tag among it.
-- Find and Replace is one step, in the note and all subtasks together.
+- Find and Replace is one step, in the note and all subtasks together. A replacement that changes something hands both fields back to the app's
+  history until someone types there again. Quick Search passes both keys through until the first edit, even if it was opened by ⌘F.
+  Taking a step closes Quick Search. Undoing a search word to empty keeps its redo in the field.
 - Putting Today in order by hand is one step and changes only `Book.today`. A new to-do written between two rows there gets its place in the
   step that adds it.
 - An empty new to-do is in the book only while a message is handled (`core/card.blood`), and the history looks before and after that. So opening and closing
@@ -193,8 +198,6 @@ Not covered: what is being composed in a search or a date, which isn't saved any
   repeating to-dos (`History.bring`) and what goes to the Logbook by the clock or the setting (`History.sent`). Anything else ends the history at once, in
   `App.end_turn`. What a completion makes in the same message is part of that step and comes and goes with it.
 - After ⌘Z on Log Completed the clock may log the same to-dos again, for example on a new day. Then there is nothing left to redo, and Redo goes.
-- Comments that weren't sent are kept as long as undo can lead to their to-do. There is no limit to their length.
-- `view/fields_tests.blood` leaves Quick Add only by its window, sends comments without a real Return, and leaves out the field of Find.
 
 ### Adding an action after this
 
