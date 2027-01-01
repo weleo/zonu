@@ -1,0 +1,104 @@
+/// A collection and its test are resolved against one book, before any edits.
+/// Index the relationships used by the requested property once for the whole reply.
+namespace zonu.command
+
+struct ReadIndex {
+    lists: Map<u64, u64> = Map.new<u64, u64>()
+    tags: TagIndex = TagIndex {}
+}
+
+fn ReadIndex.list(cache: ReadIndex, b: zonu.Book, id: u64) -> Option<u64> {
+    if cache.lists.len() == 0 { b.list_ix(id) } else { cache.lists.lookup(id) }
+}
+
+fn read_index(b: zonu.Book, property: str) -> ReadIndex {
+    let cache = ReadIndex {}
+    if property == "area" || property == "project" || property == "properties" { cache.lists = b.list_index() }
+    if property == "tags" || property == "tagNames" || property == "properties" { cache.tags = tag_index(b) }
+    move cache
+}
+
+priv enum Test {
+    Text { key: str }
+    Literal
+    Date { at: Option<i64> }
+}
+
+priv fn predicate(s: Selector) -> Option<Test> {
+    let exact = s.op == "eq" || s.op == "ne"
+    let ordered = exact || s.op == "lt" || s.op == "le" || s.op == "gt" || s.op == "ge"
+    let task = s.kind == "todo" || s.kind == "project"
+    match s.property {
+        "id" | "name" | "notes" | "tagNames" => {
+            if !ordered && s.op != "contains" && s.op != "begins" && s.op != "ends" { return .None }
+            if !task && (s.property == "notes" || s.property == "tagNames" && s.kind != "area") { return .None }
+            if !text_ok(s.key, 10000, s.property == "notes") { return .None }
+            .Some(.Text { key: std.text.lower(s.key) })
+        }
+        "starred" => if s.kind == "todo" && exact && flag(s.key).is_some() { .Some(.Literal) } else { .None }
+        "status" => if task && exact && (s.key == "open" || s.key == "completed" || s.key == "canceled") { .Some(.Literal) } else { .None }
+        "due" | "start" | "finished" | "canceled" | "created" | "changed" => {
+            if !task || !ordered { return .None }
+            if s.key.is_empty() { return if exact { .Some(.Date { at: .None }) } else { .None } }
+            let n = if s.property == "due" || s.property == "start" {
+                std.time.days_from_civil((try std.time.parse_date(s.key)).ok()?)
+            } else { (try std.num.parse_i64(s.key)).ok()? }
+            .Some(.Date { at: .Some(n) })
+        }
+        _ => .None
+    }
+}
+
+priv fn matches_order(c: Ordering, op: str) -> bool {
+    match op {
+        "eq" => c == .Equal
+        "ne" => c != .Equal
+        "lt" => c == .Less
+        "le" => c != .Greater
+        "gt" => c == .Greater
+        "ge" => c != .Less
+        _ => false
+    }
+}
+
+priv fn Test.accepts(testing: Test, s: Selector, value: Answer) -> bool {
+    match testing {
+        .Text { key } => {
+            let text = std.text.lower(value.text)
+            match s.op {
+                "contains" => text.contains(key)
+                "begins" => text.starts_with(key)
+                "ends" => text.ends_with(key)
+                _ => matches_order(text.cmp(key), s.op)
+            }
+        }
+        .Literal => (value.text == s.key) == (s.op == "eq")
+        .Date { at } => {
+            if value.type == "missing" || at.is_none() {
+                return if s.op == "ne" { value.type != "missing" || at.is_some() } else { s.op == "eq" && value.type == "missing" && at.is_none() }
+            }
+            matches_order((std.num.parse_i64(value.text) ?? 0).cmp(at ?? 0), s.op)
+        }
+    }
+}
+
+fn selected_objects(a: zonu.App, path: [Selector]) -> Option<Vec<Object>> {
+    if path.len == 0 || path.len > 6 { return .None }
+    let last = path.len - 1
+    let s = path[last]
+    if s.form != "all" && s.form != "whose" { return .Some([object(a, path)?]) }
+    let parent = object(a, path[0..last])?
+    if s.form == "all" { return objects(a, parent, s.kind) }
+    matching(a, parent, s)
+}
+
+fn matching(a: zonu.App, parent: Object, s: Selector) -> Option<Vec<Object>> {
+    let test_for = predicate(s)?
+    let rows = objects(a, parent, s.kind)?
+    let cache = read_index(a.book, s.property)
+    let out: Vec<Object> = []
+    for o in rows {
+        if test_for.accepts(s, o.read(a, s.property, cache)?) { out.push(o.clone()) }
+    }
+    .Some(move out)
+}
