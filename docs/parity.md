@@ -96,16 +96,16 @@ have them), "every weekday" as a repeat, and keeping a heading from standing alo
 
 Completed and canceled are two states. The Logbook shows Today and then months, each finished project as one row. Finished
 items go there at once, daily or by hand, and wait in their lists until then. Deleted to-dos and projects stay in the Trash
-until it is emptied, which can't be undone and also ends undo for everything before. Of [this part](parity/specs/08-logbook-trash.md),
-undo for Put Back and for reopening or canceling a project is still missing.
+until it is emptied, which can't be undone and also ends undo for everything before. Put Back, Log Completed, and finishing, canceling
+or reopening a project can be undone like everything else ([this part](parity/specs/08-logbook-trash.md)).
 
 Folders are areas and lists are projects, in what Zonu says and does; in the saved file they keep their old names. An area's own
 to-dos are in a hidden list of that area (`core/loose.blood`). Every page begins with its name (`view/header.blood`), and the tags to
 filter by stand under it. A project also has its area, ring, start, deadline, tags and note there. Its ring shows what part of it is
 done, without what was canceled. In the sidebar the ring stands in place of Wunderlist's count, a deadline is red from its day on, and
 finished projects are gone. What is asked before a project is finished, an area is deleted or dates are lost in the Inbox hangs on
-`App.question` alone, and `view/move.blood` draws it whoever asks. Of [this part](parity/specs/09-areas-projects.md), undo for
-finishing, moving and deleting projects and areas is still missing; [the comparison](parity/things3.md) has the smaller gaps.
+`App.question` alone, and `view/move.blood` draws it whoever asks. A question and its answer are one step to undo
+([specs](parity/specs/09-areas-projects.md)).
 
 ## Sources
 
