@@ -31,7 +31,7 @@ pub enum Refusal {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Kind { Zonu, Things, Todoist, Table, Text }
+pub enum Kind { Zonu, Things, Todoist, Table, Text, Reminders }
 
 @derive(Eq)
 pub struct Found {
@@ -150,11 +150,11 @@ fn plain_text(move s: str) -> str fails { Refusal } {
 
 // ---- What the readers share ----
 
-/// The first day and the last that a file may name: 1 January 1900 and 31 December 2199.
+/// The first day and the last for ordinary dates in a file: 1 January 1900 and 31 December 2199.
 pub const FIRST_DAY: i64 = -25_567
 pub const LAST_DAY: i64 = 84_005
 
-pub fn is_day(day: i64) -> bool { day >= FIRST_DAY && day <= LAST_DAY }
+pub fn is_day(day: i64, last: i64 = LAST_DAY) -> bool { day >= FIRST_DAY && day <= last }
 
 /// A day and perhaps a time, as programs write them: "2027-03-01", "2027/03/01 14:30", "2027-03-01T14:30:00Z",
 /// "1.3.2027". Which number is the day in "3/1/2027" depends on who wrote it, so that isn't read.
@@ -357,7 +357,7 @@ fn finish(mut f: Found, here: Here) fails { Refusal } {
     let totals = Totals {}
     if !totals.include(f.book) { fail .Many }
     // Only a valid start should move a row out of the Inbox during repair.
-    for t in mut f.book.todos { t.when = checked_when(t.when, mut f.unread) }
+    for t in mut f.book.todos { t.when = checked_when(t.when, mut f.unread, latest(t.template)) }
     f.book.mend()
     if f.book.lists.len() + f.book.trash.lists.len() + f.book.templates.lists.len() > MOST_LISTS + 1 { fail .Many }
     if f.book.next_id > std.u64.MAX / 2 { fail .Broken { line: 0 } }
@@ -380,14 +380,19 @@ fn finish(mut f: Found, here: Here) fails { Refusal } {
     for x in mut f.book.lists { x.tidy(l, minute, mut doubt, mut cut) }
     for t in mut f.book.todos { t.tidy(l, minute, mut doubt, mut cut) }
     for x in mut f.book.templates.todos {
+        // On a template this is a time of day. No alarm has fired.
+        let reminded = x.todo.reminded
         x.todo.tidy(l, minute, mut doubt, mut cut)
-        x.next = checked(x.next, mut doubt)
+        x.todo.reminded = reminded
+        x.next = checked(x.next, mut doubt, zonu.FAR)
         if x.trashed is .Some(at) { x.trashed = .Some(past(at, minute)) }
         x.more = .None
     }
     for x in mut f.book.templates.lists {
+        let reminded = x.it.list.reminded
         x.it.tidy(l, minute, mut doubt, mut cut)?
-        x.next = checked(x.next, mut doubt)
+        x.it.list.reminded = reminded
+        x.next = checked(x.next, mut doubt, zonu.FAR)
         if x.trashed is .Some(at) { x.trashed = .Some(past(at, minute)) }
         x.more = .None
     }
@@ -405,6 +410,13 @@ fn finish(mut f: Found, here: Here) fails { Refusal } {
     f.cut += cut
     // Tags that are gone, and everything else that named what isn't there.
     f.book.mend()
+    // A file may be years old. Its series go on from today and make up for nothing.
+    // Count copies due now in the import limits, confirmation and Undo, before assigning new IDs.
+    let came = f.book.repeat_until(minute / 1440, minute, Set.new<u64>(), .File)
+    if came.changed {
+        let after = Totals {}
+        if !after.include(f.book) { fail .Many }
+    }
     if f.todos() == 0 && totals.lists == 0 && f.book.folders.is_empty() && f.book.tags.is_empty() && f.book.headings.is_empty() { fail .Empty }
 }
 
@@ -437,24 +449,27 @@ priv fn clipped(s: str) -> str {
 /// A minute that lies behind us.
 priv fn past(at: i64, minute: i64) -> i64 { std.num.clamp(at, 0, minute) }
 
-priv fn checked(day: Option<i64>, mut doubt: u64) -> Option<i64> {
+/// A rule can step up to 999 years at a time, and a copy can be made ahead of time.
+priv fn latest(template: Option<u64>) -> i64 { if template.is_some() { zonu.FAR } else { LAST_DAY } }
+
+priv fn checked(day: Option<i64>, mut doubt: u64, last: i64) -> Option<i64> {
     let d = day?
-    if is_day(d) { return .Some(d) }
+    if is_day(d, last) { return .Some(d) }
     doubt += 1
     .None
 }
 
-priv fn checked_when(when: Option<zonu.When>, mut doubt: u64) -> Option<zonu.When> {
-    if when is .Some(.Day { day, .. }) && !is_day(day) {
+priv fn checked_when(when: Option<zonu.When>, mut doubt: u64, last: i64) -> Option<zonu.When> {
+    if when is .Some(.Day { day, .. }) && !is_day(day, last) {
         doubt += 1
         return .None
     }
     when
 }
 
-priv fn checked_minute(at: Option<i64>, mut doubt: u64) -> Option<i64> {
+priv fn checked_minute(at: Option<i64>, mut doubt: u64, last: i64) -> Option<i64> {
     let m = at?
-    if m >= FIRST_DAY * 1440 && m < (LAST_DAY + 1) * 1440 { return .Some(m) }
+    if m >= FIRST_DAY * 1440 && m < (last + 1) * 1440 { return .Some(m) }
     doubt += 1
     .None
 }
@@ -479,9 +494,9 @@ priv fn zonu.Rule.fits(r: zonu.Rule) -> bool {
         .Day { day, month } => day <= 31 && month <= 12
         .Nth { nth, weekday, month } => nth <= 5 && weekday <= 6 && month <= 12
     } })
-    let ends = match r.ends { .Never => true, .On { day } => is_day(day), .After { left } => left <= 99_999 }
+    let ends = match r.ends { .Never => true, .On { day } => is_day(day, zonu.FAR), .After { left } => left <= 99_999 }
     let sets = match r.sets { .Deadline { early } => early <= 99_999, .Start => true }
-    let moved = match r.moved { .Some(d) => is_day(d), .None => true }
+    let moved = match r.moved { .Some(d) => is_day(d, zonu.FAR), .None => true }
     days && ends && sets && moved
 }
 
@@ -504,15 +519,17 @@ priv fn zonu.List.tidy(mut x: zonu.List, l: zonu.Lang, minute: i64, mut doubt: u
         cut += 1
         x.note = joined(whole, x.note)
     }
-    x.when = checked_when(x.when, mut doubt)
-    x.due = checked(x.due, mut doubt)
-    x.remind = checked_minute(x.remind, mut doubt)
+    let last = latest(x.template)
+    x.when = checked_when(x.when, mut doubt, last)
+    x.due = checked(x.due, mut doubt, last)
+    x.remind = checked_minute(x.remind, mut doubt, last)
     if x.remind is .Some(at) && at <= minute { x.reminded = .Some(.Yes) }
     if x.created is .Some(at) { x.created = .Some(past(at, minute)) }
     if x.changed is .Some(at) { x.changed = .Some(past(at, minute)) }
     if x.done_at is .Some(at) { x.done_at = .Some(past(at, minute)) }
     x.repeat = checked_repeat(x.repeat, mut doubt)
     x.rule = if x.repeat is .Some(_) { checked_rule(std.mem.replace(mut x.rule, .None), mut doubt) } else { .None }
+    x.made_for = checked(x.made_for, mut doubt, last)
 }
 
 priv fn joined(first: str, then: str) -> str {
@@ -521,7 +538,7 @@ priv fn joined(first: str, then: str) -> str {
     out
 }
 
-priv fn zonu.Todo.tidy(mut t: zonu.Todo, l: zonu.Lang, minute: i64, mut doubt: u64, mut cut: u64) {
+fn zonu.Todo.tidy(mut t: zonu.Todo, l: zonu.Lang, minute: i64, mut doubt: u64, mut cut: u64) {
     let as_made = t.is_as_made()
     t.more = .None
     t.note = zonu.note.clean(t.note)
@@ -531,9 +548,10 @@ priv fn zonu.Todo.tidy(mut t: zonu.Todo, l: zonu.Lang, minute: i64, mut doubt: u
         cut += 1
         t.note = joined(whole, t.note)
     }
-    t.when = checked_when(t.when, mut doubt)
-    t.due = checked(t.due, mut doubt)
-    t.remind = checked_minute(t.remind, mut doubt)
+    let last = latest(t.template)
+    t.when = checked_when(t.when, mut doubt, last)
+    t.due = checked(t.due, mut doubt, last)
+    t.remind = checked_minute(t.remind, mut doubt, last)
     // Years of old reminders must not all ring now.
     if t.remind is .Some(at) && at <= minute { t.reminded = true }
     t.created = past(t.created, minute)
@@ -541,6 +559,7 @@ priv fn zonu.Todo.tidy(mut t: zonu.Todo, l: zonu.Lang, minute: i64, mut doubt: u
     if t.done_at is .Some(at) { t.done_at = .Some(past(at, minute)) }
     t.repeat = checked_repeat(t.repeat, mut doubt)
     t.rule = if t.repeat is .Some(_) { checked_rule(std.mem.replace(mut t.rule, .None), mut doubt) } else { .None }
+    t.made_for = checked(t.made_for, mut doubt, last)
     for s in mut t.steps {
         let all = zonu.share.one_line(s.title)
         s.title = clipped(all)
@@ -693,6 +712,8 @@ priv fn Numbers.project(to: Numbers, mut l: zonu.List) {
     l.folder = to.folders.lookup(l.folder) ?? 0
     l.tags = renumbered(l.tags, to.tags)
     if l.template is .Some(id) { l.template = to.projects.lookup(id) }
+    if l.template is .None { l.made_for = .None; l.follows = .None }
+    if l.follows is .Some(id) { l.follows = to.lists.lookup(id) }
 }
 
 priv fn Numbers.heading(to: Numbers, mut h: zonu.Heading) {
@@ -719,6 +740,8 @@ priv fn zonu.Book.number(mut b: zonu.Book, mut t: zonu.Todo, to: Numbers, templa
     t.list = to.lists.lookup(t.list) ?? 0
     if t.heading is .Some(h) { t.heading = to.headings.lookup(h) }
     if t.template is .Some(x) { t.template = to.templates.lookup(x) }
+    if t.template is .None { t.made_for = .None; t.follows = .None }
+    if t.follows is .Some(x) { t.follows = to.todos.lookup(x) }
     t.next = to.todos.lookup(t.next) ?? 0
     t.tags = renumbered(t.tags, to.tags)
     for s in mut t.steps { s.id = b.fresh_id() }

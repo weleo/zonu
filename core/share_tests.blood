@@ -98,6 +98,58 @@ test "only a chosen to-do shares its private details, even on a page of one" {
     assert a.jobs[1] is .Share { text, .. } && text.contains("Door code") && text.contains("Spare key")
 }
 
+test "a picked project goes out with what is in it, and alone under its own name" {
+    let a = fresh()
+    let flat = a.book.add_list("Flat")
+    let bare = a.book.add_list("Bare")
+    for (title, done) in [("Paint", false), ("Sweep", false), ("Old", true)] {
+        let id = a.book.add(zonu.Todo { id: 0, list: flat, title: title.clone(), created: NOW })
+        if done { a.book.toggle_done(id, TODAY, NOW) }
+    }
+    a.book.prefs.log = .AtOnce
+    tell(mut a, .Go { to: .AllProjects })
+    a.picked = [flat]
+    assert copied(mut a) == "Flat\n\n- [ ] Paint\n- [ ] Sweep" && said(a) == "Copied “Flat” with 2 to-dos"
+    assert zonu.share.picked_text(a) == "Flat\n\n- [ ] Paint\n- [ ] Sweep"
+    a.jobs = []
+    tell(mut a, .Share)
+    tell(mut a, .Mail)
+    assert a.jobs[0] is .Share { title, text, .. } && title == "Flat" && text == "Flat\n\n- [ ] Paint\n- [ ] Sweep"
+    assert a.jobs[1] is .Mail { address } && address.contains("Flat") && address.contains("Sweep")
+    a.picked = [bare]
+    assert copied(mut a) == "Bare" && said(a) == "Copied “Bare” with 0 to-dos"
+    // Several keep their names as headings, and so does the whole page.
+    a.picked = [flat, bare]
+    assert copied(mut a) == "All Projects\n\nFlat\n- [ ] Paint\n- [ ] Sweep\n\nBare" && said(a) == "Copied 2 to-dos"
+    a.picked = []
+    assert copied(mut a) == "All Projects\n\nFlat\n- [ ] Paint\n- [ ] Sweep\n\nBare" && said(a) == "Copied “All Projects” with 2 to-dos"
+    // In Today a to-do can stand next to its project.
+    let paint = a.book.todos[0].id
+    a.book.lists[1].due = .Some(TODAY)
+    a.book.set_due(paint, .Some(TODAY))
+    tell(mut a, .Go { to: .Today })
+    assert titles(copied(mut a)) == ["Paint", "Sweep"]
+}
+
+test "a project before the only to-do keeps its heading and sharing keeps the child's note private" {
+    let a = fresh()
+    let bare = a.book.add_list("Bare")
+    let flat = a.book.add_list("Flat")
+    let paint = a.book.add(zonu.Todo { id: 0, list: flat, title: "Paint", note: "Door code", created: NOW })
+    tell(mut a, .Go { to: .AllProjects })
+    a.picked = [bare, flat]
+    assert copied(mut a) == "All Projects\n\nBare\n\nFlat\n- [ ] Paint\n  > Door code"
+    let expected = "All Projects\n\nBare\n\nFlat\n- [ ] Paint"
+    assert zonu.share.picked_text(a) == expected
+    tell(mut a, .Share)
+    assert a.jobs[1] is .Share { text, .. } && text == expected
+    a.book.lists[2].due = .Some(TODAY)
+    a.book.set_due(paint, .Some(TODAY))
+    tell(mut a, .Go { to: .Today })
+    a.picked = [flat, paint]
+    assert zonu.share.picked_text(a).contains("Door code") && titles(copied(mut a)) == ["Paint"]
+}
+
 test "a stale selection sends nothing to Share or Services" {
     let a = furnished()
     a.picked = [a.book.todos[2].id] // completed and hidden
@@ -111,7 +163,7 @@ test "a page in parts is copied with its headings" {
     a.book.set_due(a.book.todos[0].id, .Some(TODAY + 1))
     tell(mut a, .Go { to: .Deadlines })
     let text = copied(mut a)
-    assert text.starts_with("Deadlines\n\n${zonu.dates.heading(.En, TODAY - 1, TODAY)}\n- [ ] Water the plants (due 9 Dec, every 2 weeks)\n\n${zonu.dates.heading(.En, TODAY + 1, TODAY)}\n- [ ] Paint")
+    assert text.starts_with("Deadlines\n\nOverdue\n- [ ] Water the plants (due 9 Dec, every 2 weeks)\n\n${zonu.dates.heading(.En, TODAY + 1, TODAY)}\n- [ ] Paint")
     assert titles(text) == ["Water the plants", "Paint the hallway"]
 }
 
@@ -501,4 +553,57 @@ test "undo leaves an imported area that has disappeared" {
     assert a.place is .Area { .. } && a.heading() == "Home"
     tell(mut a, .Past { act: .Back })
     assert a.book.folders.is_empty() && a.place == .List { id: project } && a.heading() == "Work"
+}
+
+// ---- Headings ----
+
+test "a copied project comes back with its headings, and without them where there are none" {
+    let b = zonu.headings_tests.roof()
+    b.lists[1].name = "## Roof"
+    b.headings[2].title = "- [ ] 1. ## Gutter"
+    b.new_heading(11, "Empty", 30)
+    let a = zonu.headings_tests.open(move b, 11)
+    a.show_later = true
+    let text = copied(mut a)
+    assert text == "\\## Roof\n\n- [ ] Call\n- [ ] Pay\n\n## Tiles\n- [ ] Count\n  - [ ] twice\n- [ ] Sweep\n- [ ] Climb\n\n## Empty\n\n## - [ ] 1. ## Gutter\n- [ ] Clean"
+    let to = zonu.headings_tests.open(zonu.headings_tests.roof(), 12)
+    tell(mut to, .PasteText { text: text.clone() })
+    assert zonu.headings_tests.page(to.book, 12) == "Call Pay Taps: Drip Tiles: Count Sweep Climb Empty: - [ ] 1. ## Gutter: Clean" && zonu.headings_tests.sound(to.book, 6)
+    tell(mut to, .Past { act: .Back })
+    assert zonu.headings_tests.page(to.book, 12) == "Taps: Drip" && to.book.headings == zonu.headings_tests.roof().headings && zonu.headings_tests.sound(to.book)
+    let inbox = zonu.headings_tests.open(zonu.headings_tests.roof(), 1)
+    tell(mut inbox, .PasteText { text: move text })
+    assert zonu.headings_tests.page(inbox.book, 1) == "Think Call Pay Count Sweep Climb Clean" && inbox.book.headings == zonu.headings_tests.roof().headings && zonu.headings_tests.sound(inbox.book, 6)
+    a.filter = zonu.tags.Filter { none: true }
+    assert copied(mut a).contains("## Tiles") && !copied(mut a).contains("## Empty")
+    a.filter = zonu.tags.Filter {}
+    // Finished ones are only there when they are on the page. Picked ones go alone.
+    tell(mut a, .ShowDone)
+    assert copied(mut a).ends_with("- [ ] Clean\n\n## Old\n- [x] Measure") && copied(mut a).contains("- [ ] Climb\n- [x] Order")
+    tell(mut a, .Pick { id: 40, how: .One })
+    assert !copied(mut a).contains("Tiles")
+}
+
+test "headings alone are pasted into a project and nowhere else, and other text stays as it was" {
+    let a = zonu.headings_tests.open(zonu.headings_tests.roof(), 12)
+    tell(mut a, .PasteText { text: "Roof\n\n## Tiles" })
+    assert zonu.headings_tests.page(a.book, 12) == "Taps: Drip Tiles:" && zonu.headings_tests.sound(a.book) && a.toast is .Some(t) && t.text == "Pasted 1 heading"
+    let inbox = zonu.headings_tests.open(zonu.headings_tests.roof(), 1)
+    tell(mut inbox, .PasteText { text: "Roof\n\n## Tiles" })
+    assert inbox.book == zonu.headings_tests.roof()
+    // And they are copied, too, when there is nothing else in the project.
+    a.book.trash_all([47], 1, mut a.deletions)
+    assert zonu.share.has_text(a)
+    assert copied(mut a) == "Bath\n\n## Taps\n\n## Tiles"
+    assert a.toast is .Some(t) && t.text == "Copied “Bath” with 2 headings"
+    tell(mut a, .PasteText { text: "## Tiles\nBuy nails" })
+    assert zonu.headings_tests.page(a.book, 12) == "## Tiles Buy nails Taps: Tiles:"
+}
+
+test "paste counts heading numbers before adding anything" {
+    let a = zonu.headings_tests.open(zonu.headings_tests.roof(), 12)
+    a.book.next_id = std.u64.MAX - 3
+    let was = a.book.clone()
+    tell(mut a, .PasteText { text: "Page\n\n## Part\n- [ ] Title\n  - [ ] Step" })
+    assert a.book == was && !a.dirty
 }

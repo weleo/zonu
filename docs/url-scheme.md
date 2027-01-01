@@ -1,6 +1,6 @@
 # Zonu links
 
-Choose **Settings → Links → Open Zonu links**. The first external link also offers to turn this on.
+Choose **Settings → Automation → Open Zonu links**. The first external link also offers to turn this on.
 Control-click a to-do or project and choose **Copy Link**, or use **Edit → Copy Link**. With several
 to-dos selected, you get one link per line. With none selected or open, you get the current list.
 An item keeps its link when you rename or move it. In a note, ⌘-click an item link to follow it inside Zonu.
@@ -16,7 +16,7 @@ different item. Zonu Nightly uses `zonu-nightly:///` and has its own book, switc
 
 ## Authorize changes
 
-Use **Show token** or **Copy token** in Settings → Links. Pass the 32 hex digits as `auth-token`
+Use **Show token** or **Copy token** in Settings → Automation. Pass the 32 hex digits as `auth-token`
 on **every** add, add-project, update, update-project and json request. In the examples below,
 replace `TOKEN` locally. Copy Link never includes a token. Treat a link containing a token like a
 password. Other apps, shared notes, browser history and command histories can expose it.
@@ -81,7 +81,7 @@ Projects are currently lists and areas are folders. `add-project` takes `title` 
 `area-id` or `area`, `to-dos` (one title per line) and `reveal`. `update-project` requires `id`
 and accepts `title`, `area-id` or `area`, `duplicate` and `reveal`. An empty area moves the project
 to the top level. Duplicating copies the project's note, dates, tags, headings, to-dos and active
-to-do templates. The copy starts open. Inbox cannot be changed as a project.
+to-do templates. The copy starts open. A repeating project cannot be duplicated. Inbox cannot be changed as a project.
 
 ## Show, search and version
 

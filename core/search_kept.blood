@@ -1,0 +1,141 @@
+/// The results of the last search, so that drawing its page again doesn't read every to-do again, and one more letter
+/// reads only those that matched before. They go with any change to the book, by the same rule in `App.update` and
+/// `zonu.link.install`. None of it is used while a message is handled, so what is picked, moved or deleted always comes
+/// from the whole book.
+namespace zonu.search
+
+pub struct Kept {
+    on: bool = false
+    text: str = ""
+    tag: u64 = 0
+    commands: Vec<Command> = []
+    words: Vec<str> = []
+    // What the results depend on besides the search and the book.
+    today: i64 = 0
+    lang: zonu.Lang = .En
+    lingering: Vec<u64> = []
+    size: Size = Size {}
+    /// Where everything stands that can match, also what the Logbook or a moment's wait leaves out for now.
+    todos: Vec<u64> = []
+    projects: Vec<u64> = []
+    /// Child counts for the finished projects on the page include to-dos that did not match.
+    counts: Map<u64, u64> = Map.new<u64, u64>()
+    /// Whether something in the Trash matches.
+    gone: bool = false
+    /// Titles for just the rows in the Trash section. Those to-dos may be inside a deleted project.
+    trash: Map<u64, str> = Map.new<u64, str>()
+    /// The results as `hits` and `logged_projects` have them, and the page made of them.
+    hits: Vec<Hit> = []
+    logged: Vec<u64> = []
+    page: Vec<zonu.Section> = []
+    /// How many to-dos and finished projects were read for it.
+    read: u64 = 0
+    /// How many times the book was looked through for the page since the search began.
+    looks: u64 = 0
+}
+
+@derive(Copy, Eq)
+struct Size { todos: u64 = 0, lists: u64 = 0, next: u64 = 0 }
+
+fn size(b: zonu.Book) -> Size { Size { todos: b.todos.len(), lists: b.lists.len(), next: b.next_id } }
+
+/// The chosen tag counts only for the search on the page.
+fn tag_of(a: zonu.App, text: str) -> u64 { if text == a.query { a.query_tag } else { 0 } }
+
+/// Whether the places in it are still those of the book. Changes that don't show in its size drop it at once.
+fn Kept.holds(k: Kept, a: zonu.App) -> bool { k.on && k.today == a.today && k.size == size(a.book) }
+
+/// Whether these are the results of this very search as it is now.
+fn Kept.knows(k: Kept, a: zonu.App, text: str) -> bool {
+    k.holds(a) && k.text == text && k.tag == tag_of(a, text) && k.lang == a.lang && k.lingering == a.lingering
+}
+
+/// Whether `q` can only find what is here already: the same commands, and every word still there, with or without more
+/// letters. Not with "#", for "#work" finds what "#wor" doesn't.
+fn Kept.narrows(k: Kept, text: str, q: Query) -> bool {
+    if k.tag != 0 || k.text.contains("#") || text.contains("#") { return false }
+    if k.words.len() > 64 || q.words.len() > 64 || k.commands.len() != q.commands.len() { return false }
+    k.commands.all({ c => q.commands.contains(c) }) && k.words.all({ w => q.words.any({ x => x.contains(w) }) })
+}
+
+/// Looks for `text`, only in what `was` found where that is enough.
+fn keep(a: zonu.App, text: str, was: Kept) -> Kept {
+    let q = prepared(a, text)
+    let tag = tag_of(a, text)
+    let near = tag == 0 && was.holds(a) && was.narrows(text, q)
+    let out = Kept { on: true, text: text.clone(), tag, today: a.today, lang: a.lang, lingering: a.lingering.clone(), size: size(a.book) }
+    let shelf = a.shelf()
+    let room = std.bytes.Bytes.with_capacity(1024)
+    let piles = Vec.filled<Vec<Hit>>(RANKS * 2, [])
+    let n = if near { was.todos.len() } else { a.book.todos.len() }
+    for k in 0..n {
+        let ix = if near { was.todos[k] } else { k }
+        let t = a.book.todos[ix]
+        // As if it were open, which leaves the least out.
+        let .Some(h) = look(a, q, t, true, mut room) else { continue }
+        out.todos.push(ix)
+        h.open = shelf.keeps(t)
+        if h.open || allowed(q, t, t.note, false, a.today) { piles[h.pile()].push(h) }
+    }
+    out.read = n
+    out.hits = joined(move piles)
+    if q.finds_projects() {
+        let n = if near { was.projects.len() } else { a.book.lists.len() }
+        let shelf = a.book.shelf()
+        let all: Vec<(u64, i64, u64)> = []
+        for k in 0..n {
+            let ix = if near { was.projects[k] } else { k }
+            let l = a.book.lists[ix]
+            if l.done_at.is_none() || l.loose.is_some() { continue }
+            out.read += 1
+            let .Some(rank) = project(a, q, l, mut room) else { continue }
+            out.projects.push(ix)
+            if shelf.has_list(l) { all.push((rank, l.done_at ?? 0, l.id)) }
+        }
+        out.logged = in_order(move all)
+    }
+    out.gone = (!near || was.gone) && !trashed(a, q, 1).is_empty()
+    out.commands = move q.commands
+    out.words = move q.words
+    out
+}
+
+/// Whether what is kept for the page can be used to show it.
+fn on_page(a: zonu.App) -> bool { !a.in_turn && a.found.knows(a, a.query) }
+
+namespace zonu
+
+/// After a message: what the page needs to be drawn, and drawn again.
+fn App.keep_found(mut a: zonu.App, changed: bool = false) {
+    if a.query.is_empty() {
+        if a.found.on { a.found = zonu.search.Kept {} }
+        return
+    }
+    if !changed && a.found.knows(a, a.query) { return }
+    let was = std.mem.replace(mut a.found, zonu.search.Kept {})
+    let looks = was.looks
+    if changed { was = zonu.search.Kept {} }
+    // Continue Search can use all the command hits, even those below the popup's fifty rows.
+    let now = if !changed && !(a.popup is .Travel) && a.travel.found.knows(a, a.query) {
+        std.mem.replace(mut a.travel.found, zonu.search.Kept {})
+    } else { zonu.search.keep(a, a.query, was) }
+    if !now.logged.is_empty() {
+        for id in now.logged { now.counts.insert(id, 0) }
+        for t in a.book.todos {
+            if now.counts.lookup(t.list) is .Some(n) { now.counts.insert(t.list, n + 1) }
+        }
+    }
+    now.page = zonu.search.page_of(a, zonu.search.prepared(a, a.query), std.mem.take(mut now.hits), std.mem.take(mut now.logged), now.gone)
+    if now.gone {
+        for part in now.page {
+            if part.to != .Some(.Trash) { continue }
+            let these = zonu.set_of(part.ids)
+            for x in a.book.trash.todos { if these.contains(x.todo.id) { now.trash.insert(x.todo.id, x.todo.title.clone()) } }
+            for l in a.book.trash.lists {
+                for t in l.it.todos { if these.contains(t.id) { now.trash.insert(t.id, t.title.clone()) } }
+            }
+        }
+    }
+    now.looks = looks + 1
+    a.found = move now
+}

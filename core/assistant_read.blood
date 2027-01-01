@@ -1,0 +1,393 @@
+/// What an assistant can read. It sees the same rows as the pages in the window, with unsaved typing left out.
+namespace zonu.assistant
+
+@derive(std.Json)
+pub struct Ref { pub id: str, pub title: str }
+
+@derive(std.Json)
+pub struct Tick { pub title: str, pub done: bool }
+
+@derive(std.Json)
+pub struct Note { pub text: str, pub at: str }
+
+/// A to-do, project or area. What isn't there is left out, so 10,000 rows stay small.
+@derive(std.Json)
+pub struct Item {
+    pub id: str
+    pub kind: str
+    pub title: str
+    @std.Json(omit_empty) pub status: str = ""
+    @std.Json(omit_empty) pub when: str = ""
+    @std.Json(omit_empty) pub evening: Option<bool> = .None
+    @std.Json(omit_empty) pub deadline: str = ""
+    @std.Json(omit_empty) pub reminder: str = ""
+    @std.Json(omit_empty) pub inbox: Option<bool> = .None
+    @std.Json(omit_empty) pub project: Option<Ref> = .None
+    @std.Json(omit_empty) pub area: Option<Ref> = .None
+    @std.Json(omit_empty) pub heading: str = ""
+    @std.Json(omit_empty) pub tags: Vec<str> = []
+    @std.Json(omit_empty) pub starred: Option<bool> = .None
+    @std.Json(omit_empty) pub repeats: Option<bool> = .None
+    @std.Json(omit_empty) pub trashed: Option<bool> = .None
+    @std.Json(omit_empty) pub finished: str = ""
+    @std.Json(omit_empty) pub has_notes: Option<bool> = .None
+    /// The number of each. Files are only ever counted: neither their names nor their paths leave Zonu.
+    @std.Json(omit_empty) pub checklist_items: Option<u64> = .None
+    @std.Json(omit_empty) pub attachments: Option<u64> = .None
+    @std.Json(omit_empty) pub open_todos: Option<u64> = .None
+    // These only when one item was asked for.
+    @std.Json(omit_empty) pub notes: Option<str> = .None
+    @std.Json(omit_empty) pub checklist: Vec<Tick> = []
+    @std.Json(omit_empty) pub comments: Vec<Note> = []
+    @std.Json(omit_empty) pub headings: Vec<Ref> = []
+    @std.Json(omit_empty) pub created: str = ""
+    @std.Json(omit_empty) pub changed: str = ""
+}
+
+/// More years than a file changed by hand may name.
+priv fn date(day: i64) -> str { "${zonu.dates.civil(std.num.clamp(day, -zonu.FAR, zonu.FAR))}" }
+priv fn moment(minute: i64) -> str {
+    let m = std.num.clamp(minute, -zonu.FAR * 1440, zonu.FAR * 1440)
+    let time = (m % 1440 + 1440) % 1440
+    "${date((m - time) / 1440)}T${zonu.dates.clock(time)}"
+}
+
+priv fn mark(on: bool) -> Option<bool> { if on { .Some(true) } else { .None } }
+priv fn some(n: u64) -> Option<u64> { if n > 0 { .Some(n) } else { .None } }
+
+/// Every row needs its project, area and tags, so look them up once.
+struct Names {
+    lists: Map<u64, u64>
+    folders: Map<u64, u64>
+    tags: Map<u64, u64>
+}
+
+fn Names.of(b: zonu.Book) -> Names {
+    let n = Names { lists: b.list_index(), folders: Map.new<u64, u64>(), tags: Map.new<u64, u64>() }
+    for i in 0..b.folders.len() { n.folders.insert(b.folders[i].id, i) }
+    for i in 0..b.tags.len() { n.tags.insert(b.tags[i].id, i) }
+    n
+}
+
+fn Names.tagged(n: Names, b: zonu.Book, ids: [u64]) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in ids { if n.tags.lookup(id) is .Some(i) { out.push(b.tags[i].name.clone()) } }
+    out
+}
+
+fn Names.area(n: Names, b: zonu.Book, id: u64) -> Option<Ref> {
+    let i = n.folders.lookup(id)?
+    .Some(Ref { id: "$id", title: b.folders[i].name.clone() })
+}
+
+priv fn status_of(done: Option<i64>, canceled: Option<zonu.Mark>) -> str {
+    if done.is_none() { "open" } else if canceled.is_some() { "canceled" } else { "completed" }
+}
+
+priv fn Item.start(mut x: Item, when: Option<zonu.When>) {
+    match when {
+        .None => {}
+        .Some(.Anytime) => x.when = "anytime"
+        .Some(.Someday) => x.when = "someday"
+        .Some(.Day { day, evening }) => { x.when = date(day); x.evening = mark(evening) }
+    }
+}
+
+priv fn todo_row(b: zonu.Book, names: Names, t: zonu.Todo, trashed: bool, full: bool) -> Item {
+    let x = Item { id: "${t.id}", kind: "to-do", title: t.title.clone(), status: status_of(t.done_at, t.canceled) }
+    x.start(t.when)
+    if t.due is .Some(d) { x.deadline = date(d) }
+    if t.remind is .Some(at) { x.reminder = moment(at) }
+    if t.done_at is .Some(at) { x.finished = moment(at) }
+    if names.lists.lookup(t.list) is .Some(i) {
+        let l = b.lists[i]
+        if l.id == zonu.INBOX { x.inbox = .Some(true) }
+        else if l.loose.is_none() { x.project = .Some(Ref { id: "${l.id}", title: l.name.clone() }) }
+        x.area = names.area(b, l.folder)
+    }
+    if t.heading is .Some(h) && b.heading_ix(h) is .Some(i) { x.heading = b.headings[i].title.clone() }
+    x.tags = names.tagged(b, t.tags)
+    x.starred = mark(t.starred)
+    x.repeats = mark(t.repeat.is_some() || t.rule.is_some())
+    x.trashed = mark(trashed)
+    x.checklist_items = some(t.steps.len())
+    x.attachments = some(t.files.len())
+    if !full {
+        x.has_notes = mark(!t.note.is_empty())
+        return x
+    }
+    x.notes = .Some(t.note.clone())
+    x.checklist = [Tick { title: s.title.clone(), done: s.done } for s in t.steps]
+    x.comments = [Note { text: c.text.clone(), at: moment(c.at) } for c in t.comments]
+    x.created = moment(t.created)
+    if t.changed is .Some(at) { x.changed = moment(at) }
+    x
+}
+
+priv fn project_row(b: zonu.Book, names: Names, l: zonu.List, trashed: bool, full: bool, open: u64) -> Item {
+    let x = Item { id: "${l.id}", kind: "project", title: l.name.clone(), status: status_of(l.done_at, l.canceled), open_todos: .Some(open) }
+    x.start(l.when)
+    if l.due is .Some(d) { x.deadline = date(d) }
+    if l.remind is .Some(at) { x.reminder = moment(at) }
+    if l.done_at is .Some(at) { x.finished = moment(at) }
+    x.area = names.area(b, l.folder)
+    x.tags = names.tagged(b, l.tags)
+    x.repeats = mark(l.repeat.is_some() || l.rule.is_some())
+    x.trashed = mark(trashed)
+    if !full {
+        x.has_notes = mark(!l.note.is_empty())
+        return x
+    }
+    x.notes = .Some(l.note.clone())
+    x.headings = [Ref { id: "${h.id}", title: h.title.clone() } for h in b.headings if h.list == l.id]
+    if l.created is .Some(at) { x.created = moment(at) }
+    if l.changed is .Some(at) { x.changed = moment(at) }
+    x
+}
+
+priv fn open_in(todos: [zonu.Todo], list: u64) -> u64 {
+    let n = 0u64
+    for t in todos { if t.list == list && !t.is_done() { n += 1 } }
+    n
+}
+
+priv fn whole(b: zonu.Book, names: Names, t: zonu.Todo, trashed: bool) -> Item fails { Fault } {
+    fit(todo_weight(b, names, t, true))?
+    todo_row(b, names, t, trashed, true)
+}
+
+priv fn whole_project(b: zonu.Book, names: Names, l: zonu.List, todos: [zonu.Todo], trashed: bool) -> Item fails { Fault } {
+    fit(project_weight(b, names, l, true))?
+    project_row(b, names, l, trashed, true, open_in(todos, l.id))
+}
+
+/// One item with everything in it, wherever it is.
+fn item(b: zonu.Book, id: u64) -> Option<Item> fails { Fault } {
+    let names = Names.of(b)
+    if b.todo_ix(id) is .Some(i) { return .Some(whole(b, names, b.todos[i], false)?) }
+    if id != zonu.INBOX && b.named_list(id) && b.list_ix(id) is .Some(i) { return .Some(whole_project(b, names, b.lists[i], b.todos, false)?) }
+    if b.folder_ix(id) is .Some(i) {
+        fit(twice(b.folders[i].name) + names.tags_weight(b, b.folders[i].tags))?
+        return .Some(Item { id: "$id", kind: "area", title: b.folders[i].name.clone(), tags: names.tagged(b, b.folders[i].tags) })
+    }
+    for x in b.trash.todos { if x.todo.id == id { return .Some(whole(b, names, x.todo, true)?) } }
+    for x in b.trash.lists {
+        if x.it.list.id == id { return .Some(whole_project(b, names, x.it.list, x.it.todos, true)?) }
+        for t in x.it.todos { if t.id == id { return .Some(whole(b, names, t, true)?) } }
+    }
+    for x in b.templates.todos { if x.todo.id == id && x.trashed.is_none() { return .Some(whole(b, names, x.todo, false)?) } }
+    .None
+}
+
+/// The rows of a page, one after the other, until the answer is full.
+struct Page { rows: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65_536), count: u64 = 0, full: bool = false, weight: u64 = ENVELOPE }
+
+/// Room for what is around the rows, even with three twenty-digit counters and the longest key.
+const ENVELOPE: u64 = 192
+
+/// Whether a row with this much text can still come. Asked before the row is built.
+fn Page.takes(mut p: Page, weight: u64) -> bool {
+    if p.weight + weight + 1 > MOST_ROWS { p.full = true }
+    !p.full
+}
+
+fn Page.push(mut p: Page, x: Item) {
+    let s = std.json.encode(x)
+    let weight = outer(s) + 1
+    if p.weight + weight > MOST_ROWS { p.full = true; return }
+    if p.count > 0 { p.rows.push_str(",") }
+    p.rows.push_str(s)
+    p.weight += weight
+    p.count += 1
+}
+
+fn Page.todo(mut p: Page, b: zonu.Book, names: Names, t: zonu.Todo, trashed: bool) {
+    if p.takes(todo_weight(b, names, t, false)) { p.push(todo_row(b, names, t, trashed, false)) }
+}
+
+fn Page.project(mut p: Page, b: zonu.Book, names: Names, l: zonu.List, open: u64) {
+    if p.takes(project_weight(b, names, l, false)) { p.push(project_row(b, names, l, false, false, open)) }
+}
+
+fn Page.write(p: Page, today: i64, key: str, total: u64, from: u64) -> str {
+    let next = if p.count > 0 && from + p.count < total { ",\"next_offset\":${from + p.count}" } else { "" }
+    // One item alone that is too big must not leave the caller asking for it again and again.
+    let stuck = if p.full && p.count == 0 { ",\"too_long\":true" } else { "" }
+    "{\"today\":\"${date(today)}\",\"total\":$total,\"offset\":$from$next$stuck,\"$key\":[${std.text.from_utf8_lossy(p.rows.view_of())}]}"
+}
+
+const LISTS: [str; 11] = ["inbox", "today", "upcoming", "anytime", "someday", "logbook", "trash", "starred", "tomorrow", "deadlines", "repeating"]
+/// What is selected in the window. It is no page, so nothing can show it.
+const SELECTED: str = "selected"
+
+/// Where to look, as the script layer knows it. At most one of them may be given.
+fn container(a: zonu.App, n: std.json.DocNode) -> zonu.command.Object fails { Fault } {
+    let given = 0u64
+    let out = zonu.command.Object {}
+    if text(n, "list")? is .Some(key) {
+        given += 1
+        if key != SELECTED && !LISTS.any({ k => k == key }) { fail bad("list") }
+        out = zonu.command.Object { kind: "list", key }
+    }
+    for (key, kind) in [("project_id", "project"), ("area_id", "area")] {
+        if !has(n, key) { continue }
+        given += 1
+        out = found(a, kind, needed(n, key)?, key)?
+    }
+    if text(n, "tag")? is .Some(name) {
+        given += 1
+        let .Some(tag) = zonu.command.object(a, [zonu.command.Selector { kind: "tag", form: "name", key: name }]) else { fail Fault { code: .NotFound, at: "tag" } }
+        out = move tag
+    }
+    if given > 1 { fail bad("list") }
+    out
+}
+
+fn found(a: zonu.App, kind: str, id: u64, at: str) -> zonu.command.Object fails { Fault } {
+    if zonu.command.object(a, [zonu.command.Selector { kind: kind.clone(), form: "id", key: "$id" }]) is .Some(o) { return o }
+    fail Fault { code: .NotFound, at: at.clone() }
+}
+
+/// The to-dos of one place in the order of its page. A series has a row of its own on some, which scripts don't know.
+priv fn rows_of(a: zonu.App, at: zonu.command.Object) -> Option<Vec<zonu.command.Object>> {
+    if at.kind != "list" { return zonu.command.objects(a, at, "todo") }
+    if at.key == SELECTED {
+        // Scripts fall back to the open card or project. Only explicit picks belong to the assistant's selection.
+        if a.picked.is_empty() { return .Some([]) }
+        let picked = zonu.set_of(a.picked)
+        let rows = zonu.command.objects(a, zonu.command.Object {}, "selected")?
+        rows.retain { o => picked.contains(o.id) }
+        return .Some(move rows)
+    }
+    if !(at.key == "tomorrow" || at.key == "deadlines" || at.key == "repeating") { return zonu.command.objects(a, at, "todo") }
+    let .Page { place } = zonu.command.show(a.book, at.key, false)? else { return .None }
+    let page = zonu.App { book: a.book.clone(), place, today: a.today }
+    let parts = page.sections()
+    let sources = a.book.sources(parts)
+    let out: Vec<zonu.command.Object> = []
+    for part in parts {
+        for id in part.ids { if sources.lookup(id) is .Some(source) { out.push(zonu.command.Object { kind: "todo", id, source: .Some(source) }) } }
+    }
+    .Some(move out)
+}
+
+fn list_items(a: zonu.App, n: std.json.DocNode) -> str fails { Fault } {
+    expect(n, ["list", "project_id", "area_id", "tag", "include_finished", "limit", "offset"])?
+    let limit = count(n, "limit", 200, 1, 10_000)?
+    let from = count(n, "offset", 0, 0, 1_000_000_000)?
+    let at = container(a, n)?
+    let finished = flag(n, "include_finished")? ?? false || at.kind == "list" && (at.key == "logbook" || at.key == "trash" || at.key == SELECTED)
+    let .Some(rows) = rows_of(a, at) else { fail Fault { code: .Refused } }
+    let b = a.book
+    let names = Names.of(b)
+    let page = Page {}
+    let total = 0u64
+    for o in rows {
+        if o.kind == "project" {
+            // Only among what is selected.
+            total += 1
+            if total > from && page.count < limit && !page.full { page.project(b, names, b.lists[o.ix], open_in(b.todos, o.id)) }
+            continue
+        }
+        let t = b.at_source(o.source ?? .Live { at: o.ix })
+        if !finished && t.is_done() { continue }
+        total += 1
+        if total <= from || page.count >= limit || page.full { continue }
+        page.todo(b, names, t, o.trashed)
+    }
+    page.write(a.today, "items", total, from)
+}
+
+fn search_items(a: zonu.App, n: std.json.DocNode) -> str fails { Fault } {
+    expect(n, ["query", "limit", "offset"])?
+    let limit = count(n, "limit", 100, 1, 10_000)?
+    let from = count(n, "offset", 0, 0, 1_000_000_000)?
+    let query = text(n, "query")? ?? ""
+    if query.trim().is_empty() { fail bad("query") }
+    let b = a.book
+    let index = Map.with_capacity<u64, u64>(b.todos.len())
+    for i in 0..b.todos.len() { index.insert(b.todos[i].id, i) }
+    let names = Names.of(b)
+    // A match on a file name alone would disclose it one word at a time.
+    let hits = zonu.search.find(a, query, std.u64.MAX, false)
+    let page = Page {}
+    for k in from..std.num.max(from, hits.len()) {
+        if page.count >= limit { break }
+        let .Some(i) = index.lookup(hits[k].id) else { continue }
+        page.todo(b, names, b.todos[i], false)
+        if page.full { break }
+    }
+    page.write(a.today, "items", hits.len(), from)
+}
+
+fn list_projects(a: zonu.App, n: std.json.DocNode) -> str fails { Fault } {
+    expect(n, ["area_id", "include_finished", "limit", "offset"])?
+    let limit = count(n, "limit", 200, 1, 10_000)?
+    let from = count(n, "offset", 0, 0, 1_000_000_000)?
+    let finished = flag(n, "include_finished")? ?? false
+    let area = if has(n, "area_id") { found(a, "area", needed(n, "area_id")?, "area_id")?.id } else { 0u64 }
+    let b = a.book
+    let names = Names.of(b)
+    let open = Map.new<u64, u64>()
+    for t in b.todos { if !t.is_done() { open.insert(t.list, (open.lookup(t.list) ?? 0) + 1) } }
+    let page = Page {}
+    let total = 0u64
+    for l in b.lists {
+        if l.id == zonu.INBOX || l.loose.is_some() || area != 0 && l.folder != area || !finished && l.done_at.is_some() { continue }
+        total += 1
+        if total <= from || page.count >= limit || page.full { continue }
+        page.project(b, names, l, open.lookup(l.id) ?? 0)
+    }
+    page.write(a.today, "projects", total, from)
+}
+
+@derive(std.Json)
+struct Areas { areas: Vec<Item> }
+
+fn list_areas(a: zonu.App, n: std.json.DocNode) -> str fails { Fault } {
+    expect(n, [])?
+    let names = Names.of(a.book)
+    let weight = 0u64
+    for f in a.book.folders { weight += twice(f.name) + names.tags_weight(a.book, f.tags) + NAMED }
+    fit(weight)?
+    let areas = [Item { id: "${f.id}", kind: "area", title: f.name.clone(), tags: names.tagged(a.book, f.tags) } for f in a.book.folders]
+    fitting(std.json.encode(Areas { areas: move areas }))?
+}
+
+@derive(std.Json)
+struct TagRow { id: str, title: str, @std.Json(omit_empty) parent_id: str = "" }
+@derive(std.Json)
+struct Tags { tags: Vec<TagRow> }
+
+fn list_tags(a: zonu.App, n: std.json.DocNode) -> str fails { Fault } {
+    expect(n, [])?
+    let weight = 0u64
+    for t in a.book.tags { weight += twice(t.name) + NAMED }
+    fit(weight)?
+    let tags = [TagRow { id: "${t.id}", title: t.name.clone(), parent_id: if t.parent is .Some(p) { "$p" } else { "" } } for t in a.book.tags]
+    fitting(std.json.encode(Tags { tags: move tags }))?
+}
+
+fn get_item(a: zonu.App, n: std.json.DocNode) -> str fails { Fault } {
+    expect(n, ["id"])?
+    if item(a.book, needed(n, "id")?)? is .Some(x) { return fitting(std.json.encode(x))? }
+    fail Fault { code: .NotFound, at: "id" }
+}
+
+const THEMES: [(zonu.Theme, str); 3] = [(.System, "system"), (.Light, "light"), (.Dark, "dark")]
+const LOGS: [(zonu.Log, str); 3] = [(.AtOnce, "at_once"), (.Daily, "daily"), (.ByHand, "by_hand")]
+const BADGES: [(zonu.Badge, str); 4] = [(.Nothing, "nothing"), (.Due, "due"), (.Today, "today"), (.TodayAndInbox, "today_and_inbox")]
+const DAYS: [str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+@derive(std.Json)
+struct Choices { group_today: bool, theme: str, text_size: i64, week_start: str, next_steps: u64, log: str, badge: str }
+
+/// Only what a person would call a setting of the display. Links, access, updates and backups have no name here.
+fn settings(p: zonu.Prefs) -> str {
+    let c = Choices { group_today: p.group_today, theme: "system", text_size: p.text_size, week_start: "system", next_steps: p.next_steps, log: "at_once", badge: "today" }
+    for x in THEMES { if x.0 == p.theme { c.theme = x.1.clone() } }
+    for x in LOGS { if x.0 == p.log { c.log = x.1.clone() } }
+    for x in BADGES { if x.0 == p.badge { c.badge = x.1.clone() } }
+    if p.week_start is .Some(d) && d < 7 { c.week_start = DAYS[d.to_u64()].clone() }
+    std.json.encode(c)
+}

@@ -63,13 +63,17 @@ pub fn full() -> zonu.Book {
     b.trash.lists.push(zonu.TrashedList { at: NOW + 1, deletion: .Some(std.u64.MAX), it: zonu.Whole { list: move l, headings: [move h], todos: [move t] } })
     // What gives the copies: a to-do that repeats in the flat, and a project.
     t = zonu.Todo { id: b.fresh_id(), list: flat, title: "Air the rooms", heading: .Some(b.headings[0].id), repeat: .Some(zonu.Repeat { every: .Day }), rule: .Some(rule.clone()) }
-    b.templates.todos.push(zonu.TodoTemplate { next: .Some(TODAY + 1), todo: t.clone() })
+    b.templates.todos.push(zonu.TodoTemplate { next: .Some(TODAY + 1), deletion: .Some(std.u64.MAX - 1), todo: t.clone() })
     b.todos[0].template = .Some(t.id)
+    b.todos[0].made_for = .Some(TODAY)
+    b.todos[0].follows = .Some(b.todos[1].id)
     l = zonu.List { id: b.fresh_id(), name: "Trip", repeat: .Some(zonu.Repeat { every: .Year }), rule: .Some(move rule) }
     b.lists[1].template = .Some(l.id)
+    b.lists[1].made_for = .Some(TODAY)
+    b.lists[1].follows = .Some(b.trash.lists[0].it.list.id)
     h = zonu.Heading { id: b.fresh_id(), list: l.id, title: "Pack" }
     t = zonu.Todo { id: b.fresh_id(), list: l.id, title: "Socks", heading: .Some(h.id) }
-    b.templates.lists.push(zonu.ListTemplate { trashed: .Some(NOW), it: zonu.Whole { list: move l, headings: [move h], todos: [move t] } })
+    b.templates.lists.push(zonu.ListTemplate { trashed: .Some(NOW), deletion: .Some(8), it: zonu.Whole { list: move l, headings: [move h], todos: [move t] } })
     // In no project, but no longer in the Inbox.
     let unfiled = b.add_list("Unfiled")
     b.lists[3].loose = .Some(.Yes)
@@ -170,6 +174,20 @@ test "what a later version added anywhere is written back unchanged" {
     assert std.json.format_pretty(std.json.encode(p))? == std.json.format_pretty(saved)?
 }
 
+test "a file from before a copy said which one it follows opens and is written back without it" {
+    let raw = r#"{"lists":[{"id":1,"name":"Inbox"},{"id":2,"name":"Home"}],"todos":[{"id":3,"list":2,"title":"a","template":5,"later":1}],
+        "templates":{"todos":[{"todo":{"id":5,"list":2,"title":"a","repeat":{"every":"Day"},"rule":{}}}]},"next_id":9}"#
+    let .Some(b) = zonu.store.parse(raw) else { assert false; return }
+    assert b.todos[0].template == .Some(5) && b.todos[0].made_for is .None && b.todos[0].follows is .None
+    let out = std.json.encode(b)
+    assert !out.contains("follows") && !out.contains("made_for") && out.contains(",\"later\":1")
+    // And what a later Zonu adds stays beside it.
+    b.todos[0].follows = .Some(4)
+    b.todos[0].made_for = .Some(TODAY)
+    let .Some(c) = zonu.store.parse(std.json.encode(b)) else { assert false; return }
+    assert c.todos[0].follows == .Some(4) && c.todos[0].made_for == .Some(TODAY) && c.todos[0].more == b.todos[0].more
+}
+
 test "unknown fields go along with what they are on" {
     let b = zonu.Book.new()
     let id = b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Tea", due: .Some(TODAY), more: .Some(zonu.keep.More { text: ",\"later\":1" }) })
@@ -243,6 +261,8 @@ test "a damaged file with tags, headings and a Trash is mended once and for all"
 test "completing, moving, clearing and deleting take the new fields along, and undo brings them back" {
     let b = full()
     b.todos[0].set_state(.Open)
+    // One with a template gets its next one from that.
+    b.todos[0].template = .None
     let before = b.clone()
     let (id, flat) = (b.todos[0].id, b.todos[0].list)
 
@@ -289,6 +309,34 @@ test "completing, moving, clearing and deleting take the new fields along, and u
     assert b.headings.is_empty() && b.lists.len() == 3
 }
 
+test "deleting takes a row or project out of Today, and undo puts it back where it stood" {
+    let b = zonu.Book.new()
+    let list = b.add_list("Work")
+    let row = b.add(zonu.Todo { id: 0, list, title: "Tea" })
+    let loose = [b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: x.clone() }) for x in ["A", "B"]]
+    b.today = [loose[0], row, list, loose[1]]
+    let gone = zonu.Deletions.new()
+    let cases: Vec<(u64, Vec<u64>)> = [(row, [loose[0], list, loose[1]]), (list, [loose[0], loose[1]])]
+    for (id, left) in cases {
+        zonu.undo_tests.there_and_back(mut b) { mut b => { let _ = b.trash_all([id], NOW, mut gone); assert b.today == left } }
+    }
+    let _ = b.trash_all([list], NOW, mut gone)
+    assert zonu.store.parse(std.json.encode(b)) == .Some(b.clone())
+}
+
+test "Today forgets a retracted occurrence" {
+    let b = zonu.Book.new()
+    let list = b.add_list("Work")
+    let row = b.add(zonu.Todo { id: 0, list, title: "Tea", due: .Some(TODAY) })
+    b.set_repeat(row, .Some(zonu.Repeat { every: .Day }), TODAY)
+    b.today = [list, row]
+    b.toggle_done(row, TODAY, NOW)
+    let next = b.todos[0].id
+    b.today.push(next)
+    zonu.undo_tests.there_and_back(mut b) { mut b => { let _ = b.set_done([row], false, TODAY, NOW); assert b.today == [list, row] && b.todo_ix(next).is_none() } }
+    assert b.today == [list, row, next]
+}
+
 test "the copy of a project has headings of its own, and undo takes them away" {
     let b = full()
     let flat = b.lists[1].id
@@ -331,7 +379,7 @@ test "optional fields with bad types keep their values and give one note on eith
         "todos":[{"id":3,"list":2,"title":"A","due":123,"pending":5,"wh\u0065n":{"Day":{"day":"bad"}},"tags":[4,true],"future":{"when":1},"?tags":8,
             "steps":[{"id":5,"title":"s","done":true,"canceled":true}],"repeat":{"every":"Day"},"rule":{"paused":"no","future":1}}],
         "prefs":{"sound":false,"someday_shut":1,"quick_today":"yes","badge":4,"other":12},"tags":[{"id":4,"name":"Tag","parent":false}],
-        "today":"bad","headings":false,"trash":{"todos":[{"at":2,"todo":{"id":6,"list":1,"title":"B","changed":{},"rule":{"paused":"bad","future":3}},"list":{"when":17}}]},
+        "today":"bad","headings":false,"trash":{"todos":[{"at":2,"todo":{"id":6,"list":1,"title":"B","changed":{},"made_for":"soon","rule":{"paused":"bad","future":3}},"list":{"when":17}}]},
         "templates":{"lists":[{"list":{"id":7,"name":"Plan","due":true},"next":"soon","todos":[{"id":8,"list":7,"title":"C","when":"Someday"}]}]}
     }"#
     assert zonu.store.checked(raw, false) is .None
@@ -355,7 +403,7 @@ test "optional fields with bad types keep their values and give one note on eith
             for part in [r#""?wh\u0065n":{"Day":{"day":"bad"}}"#, r#""?tags":[4,true]"#, r#""?tags":8"#, r#""future":{"when":1}"#,
                 r#""?pending":"Yes""#, r#""?pending":5"#, r#""?someday_shut":1"#, r#""?quick_today":"yes""#,
                 r#""?rule":{"extra":5}"#, r#""?canceled":"Yes""#, r#""?paused":"no","future":1"#, r#""?badge":4,"other":12"#,
-                r#""?headings":false"#, r#""?next":"soon""#, r#""?changed":{}"#, r#""?rule":{"paused":"bad","future":3}"#, r#""list":{"when":17}"#] {
+                r#""?headings":false"#, r#""?next":"soon""#, r#""?changed":{}"#, r#""?made_for":"soon""#, r#""?rule":{"paused":"bad","future":3}"#, r#""list":{"when":17}"#] {
                 assert saved.contains(part)
             }
             let .Book { book: again } = h.load(.En, TODAY, NOW) else { assert false; return }
@@ -394,11 +442,19 @@ test "colliding project and to-do templates keep the right copies even in a tras
     b.todos[0].template = .Some(id)
     b.trash.lists[0].it.list.template = .Some(id)
     b.trash.lists[0].it.todos[0].template = .Some(id)
+    // Their predecessors in the Trash also share a number, taken by a folder.
+    let shared = b.folders[0].id
+    b.trash.lists[0].it.list.id = shared
+    b.trash.lists[0].it.todos[0].id = shared
+    b.lists[1].follows = .Some(shared)
+    b.todos[0].follows = .Some(shared)
     b.mend()
     let project = b.templates.lists[0].it.list.id
     let todo = b.templates.todos[0].todo.id
     assert project != todo && project != id && todo != id
     assert b.lists[1].template == .Some(project) && b.todos[0].template == .Some(todo)
     assert b.trash.lists[0].it.list.template == .Some(project) && b.trash.lists[0].it.todos[0].template == .Some(todo)
+    assert b.lists[1].follows == .Some(b.trash.lists[0].it.list.id)
+    assert b.todos[0].follows == .Some(b.trash.lists[0].it.todos[0].id)
     assert zonu.store.parse(std.json.encode(b)) == .Some(b)
 }

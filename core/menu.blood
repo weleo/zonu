@@ -10,12 +10,16 @@ pub enum Item {
     Restart
     NewTodo
     NewList
+    NewArea
+    NewHeading
+    GroupHeading
     QuickAdd
     Print
     Mail
     Share
     Restore
     Import
+    Reminders
     Export
     Find
     /// Find in the open to-do.
@@ -26,6 +30,7 @@ pub enum Item {
     Side
     NoSide
     ToggleSide
+    ToggleToolbar
     Go { to: zonu.Place }
     Complete
     Cancel
@@ -34,19 +39,26 @@ pub enum Item {
     EditTags
     /// Due this many days from today, or no longer due.
     Due { days: Option<i64> }
+    Repeat
+    NewRepeat
     Date { key: zonu.DateKey }
     PickDate { kind: zonu.DateKind }
+    /// Opens the list of places for to-dos or for projects.
+    Move
     Duplicate
     Parent
+    Info
     Delete
     Main
     TagWindow
     News
     Website
     Shortcuts
+    First
     /// Go To: all places, to pick one or type its name.
     Navigate
     Mark { how: zonu.markdown.Mark }
+    Fold { act: zonu.FoldAct }
 }
 
 /// 0 is a separator. 127 is a click on the Dock icon.
@@ -76,7 +88,10 @@ pub fn state(a: zonu.App, field: bool = false) -> ([u64; 2], [u64; 2]) {
     let free = a.popup is .None
     let ids = if free { a.targets_by_book() } else { [] }
     let any = !ids.is_empty()
-    let editable = any && a.will_complete(ids)
+    let heads = if free { a.heading_targets() } else { [] }
+    let moving: Option<bool> = if any { a.moves_as(ids) } else { .None }
+    let todos = moving == .Some(false)
+    let editable = any && (todos || ids.len() == 1 && moving == .Some(true)) && a.will_complete(ids)
     let dates = editable && a.date_keys()
     let fresh = free && a.card.fresh is .Some(f) && f.out && ids == [f.was.id]
     let rows = free && zonu.share.has_parts(a)
@@ -96,26 +111,34 @@ pub fn state(a: zonu.App, field: bool = false) -> ([u64; 2], [u64; 2]) {
         let bit = 1u64 << (n % 64)
         if (match i {
             .Complete | .Cancel if quick || on_steps => !quick && !steps.is_empty()
-            .ToggleSide => free && !a.keys.map.classic
-            .Side | .NoSide => free && a.keys.map.classic
+            .ToggleSide => free && !a.keys.map.classic && !a.side_locked()
+            .Side | .NoSide => free && a.keys.map.classic && !a.side_locked()
             .Print => rows || free && zonu.share.has_all(a)
-            .Mail | .Share | .Copy => rows
+            .Mail | .Share | .Copy => rows || free && zonu.share.has_text(a)
             .CopyLink => free && (any || a.query.is_empty())
             .Find | .NewTodo if quick => true
+            .NewHeading => free && !quick && a.takes_headings()
+            .GroupHeading => free && !quick && !a.to_group().is_empty()
             .Star | .Due { .. } | .PickDate { .. } | .EditTags if draft => true
             .Date { key } if draft => key.on_draft(a.today).is_some()
-            .Complete | .Star | .Due { .. } | .Date { .. } | .PickDate { .. } | .EditTags | .Duplicate | .Parent | .Delete if quick => false
+            .Complete | .Star | .Due { .. } | .Date { .. } | .PickDate { .. } | .EditTags | .Repeat | .Move | .Duplicate | .Parent | .Info | .Delete if quick => false
             .Complete => any && !tick
-            .EditTags => any || a.naming_owner().is_some()
+            .EditTags => if a.name_at is .Some(n) { free && n.id != 0 } else { any }
+            .Move => moving.is_some()
+            .Duplicate => heads.len() == 1 || todos || ids.len() == 1 && a.book.is_project(ids[0])
             .Date { .. } => dates
-            .Star | .Due { .. } | .Duplicate | .Delete => any
+            .Repeat => free && a.to_repeat() is .Some(_)
+            .Star | .Due { .. } => todos
+            .Delete => any || !heads.is_empty()
             .Parent => any && a.book.parent_of(ids[0]).is_some()
+            .Info => free && a.info_goal(ids).is_some()
             // Only opens something, so it also works while the open to-do is being written.
             .Text { key } => !quick && a.can_find() && (key is .Find | .Replace || !a.found().is_empty())
-            .PickDate { .. } => (editable || fresh) && a.title.marked.is_empty() && a.note.mark.is_empty() || free && a.add_focus && a.can_add()
+            .PickDate { .. } => (editable || fresh) && a.title.marked.is_empty() && a.note.mark.is_empty() || free && (a.add_focus && a.can_add() || !any && a.date_goal([]).is_some())
             .QuickAdd | .Main | .TagWindow | .News | .Website => true
             .Check => free && !(a.updates.status is .Ready { .. })
             .Mark { how } => if how is .Tick | .Drop { task } else { writing }
+            .Fold { act: .Later } => free && a.can_fold_later()
             .Cancel => any && !drop
             .LogAll => free && a.book.has_waiting()
             .Restart => free && a.updates.can_install && a.updates.status is .Ready { .. }
@@ -125,8 +148,10 @@ pub fn state(a: zonu.App, field: bool = false) -> ([u64; 2], [u64; 2]) {
             .Complete | .Cancel if on_steps => !steps.is_empty() && !a.will_finish_steps(steps, i is .Cancel)
             .Cancel => any && !a.will_cancel(ids)
             .Go { to } => a.place == to && a.query.is_empty()
+            .Fold { act: .Later } => a.can_fold_later() && (if a.place is .Area { .. } { a.show_done } else { a.show_later })
+            .Fold { act: .NextSteps { n: most } } => a.book.prefs.next_steps == most
             .Complete => any && !a.will_complete(ids)
-            .Star => if quick { draft && a.bar.star } else { any && !a.will_star(ids) }
+            .Star => if quick { draft && a.bar.star } else { todos && !a.will_star(ids) }
             _ => false
         }) { on[word] = on[word] | bit }
     }
@@ -156,6 +181,7 @@ pub fn history(a: zonu.App, field: bool = false) -> str {
 pub fn msgs(a: zonu.App, i: zonu.menu.Item) -> Vec<zonu.Msg> {
     // With Quick Add open, these two switch it over, and the others change its draft.
     if a.bar.up is .Some(_) {
+        if i is .Repeat { return [] }
         if i is .NewTodo { return [.Bar { act: .Find { on: false } }] }
         if i is .Find { return [.Bar { act: .Find { on: true } }] }
         if i is .Star { return [.Bar { act: .Star }] }
@@ -170,6 +196,7 @@ pub fn msgs(a: zonu.App, i: zonu.menu.Item) -> Vec<zonu.Msg> {
         .Shortcuts => return [.Tab { to: .Shortcuts }, .Settings { open: true }]
         .Mark { how } => return [.Note { act: .Mark { how } }]
         .News => return [.News { read: true }]
+        .First => [.First]
         .Website => return [.Visit { spot: .Site }]
         .QuickAdd => return [.Bar { act: .Call }]
         .Main | .Restore => []
@@ -180,8 +207,12 @@ pub fn msgs(a: zonu.App, i: zonu.menu.Item) -> Vec<zonu.Msg> {
         // Wunderlist had the caret in the add bar.
         .NewTodo => if a.keys.map.classic { [.FocusAdd] } else { [.Card { act: .New }] }
         .NewList => [.NewList]
+        .NewArea => [.Project { act: .New { area: true } }]
+        .NewHeading => [a.add_heading()]
+        .GroupHeading => [.Heading { act: .New { row: 0, ids: a.to_group() } }]
         .Print => [.Print]
         .Import => [.Exchange { act: .Import }]
+        .Reminders => [.Outside { act: .Library }]
         .Export => [.Exchange { act: .Export }]
         .Mail => [.Mail]
         .Share => [.Share]
@@ -194,7 +225,9 @@ pub fn msgs(a: zonu.App, i: zonu.menu.Item) -> Vec<zonu.Msg> {
         .Copy => [.Copy]
         .CopyLink => [.CopyLink]
         .Paste => [.Paste]
-        .ToggleSide => [.Side { hidden: !a.book.prefs.side_hidden }]
+        .Fold { act } => [.Fold { act }]
+        .ToggleSide => [.Side { hidden: !a.side_gone() }]
+        .ToggleToolbar => [.Frame { act: .Toolbar { hidden: !a.win.toolbar_hidden } }]
         .Side => [.Side { hidden: false }]
         .NoSide => [.Side { hidden: true }]
         .Go { to } => [.Go { to }]
@@ -204,10 +237,20 @@ pub fn msgs(a: zonu.App, i: zonu.menu.Item) -> Vec<zonu.Msg> {
         .Star => [.Act { what: .Star }]
         .EditTags => [.Tag { act: .Pick { owners: [] } }]
         .Due { days } => [.Act { what: .Due { day: match days { .Some(n) => .Some(a.today + n), .None => .None } } }]
+        .Repeat => [.Repeat { act: .Ask }]
+        .NewRepeat => [.Repeat { act: .New }]
         .Date { key } => if a.date_keys() { [.Dates { act: .Key { key } }] } else { return [] }
         .PickDate { kind } => [.Dates { act: .Call { kind } }]
-        .Duplicate => [.Project { act: .Duplicate }]
+        .Move => [.Project { act: .Move { ids: [] } }]
+        .Duplicate if a.heading_target() != 0 => [.Heading { act: .Duplicate { id: a.heading_target() } }]
+        .Duplicate => {
+            let ids = a.targets()
+            if ids.len() == 1 && a.book.is_project(ids[0]) { [.DuplicateList { id: ids[0] }] }
+            else if a.moves_as(ids) == .Some(false) { [.Project { act: .Duplicate }] }
+            else { [] }
+        }
         .Parent => [.Project { act: .Parent }]
+        .Info => if a.info_goal(a.targets_by_book()) is .Some(id) { [.Popup { to: .Info { id } }] } else { return [] }
         // The marked steps, not the to-do around them, wherever the caret is.
         .Delete => if !a.checklist.picks.ids.is_empty() && a.targets() == [a.open] { [.StepDelete { id: 0 }] } else { [.Act { what: .Delete }] }
     }
