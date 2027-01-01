@@ -317,6 +317,7 @@ test('offline repeat completions agree and a removed step stays gone on reuse', 
   const fields = [...created('Clean'),bool(false,5),{number:6,wire:1,value:'1'},
     ...[7,8,9,10].map(number=>({number,wire:3,value:null})),title('',12),{number:13,wire:3,value:null}]
   fields.splice(2,0,{number:3,wire:2,value:'80'})
+  fields.push({number:41,wire:1,value:'19'})
   const steps = ['Kitchen','Bath'].map(s=>({kind:4,id:id(),fields:[bool(true),parent(item),title(s)]}))
   function write(client,ops) {
     for (const op of ops) client.queue(op.kind,op.id,op.fields)

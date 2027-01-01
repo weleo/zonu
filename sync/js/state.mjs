@@ -280,6 +280,13 @@ export const decodeChunk = data => read(data, r => {
   return { id, index, count, covers: r.u(), slice: r.bytes() }
 })
 
+// Field 41: the due date it was written for times 32, plus the day. For any other due date, that one says the day.
+export function repeatDay(value, due) {
+  const n = BigInt(value)
+  const day = Number(BigInt.asUintN(5,n))
+  return due === null || (n - BigInt(day)) / 32n === BigInt(due) ? day : new Date(due * 86400000).getUTCDate()
+}
+
 // The caller supplies all synced fields of the new occurrence and the children
 // to copy (source IDs, with their new values). Parent references are derived.
 export async function occurrence(state, previous, fields, children) {
@@ -293,7 +300,10 @@ export async function occurrence(state, previous, fields, children) {
     f.number >= 15 && f.number > fields[expected.length + i - 1].number))
   // A peer may already have completed this occurrence and linked the next.
   fields = fields.filter(f => f.number !== 7 && f.number !== 13 && f.number !== 16 && f.number !== 36)
-  if (!fields.some(f => f.number === 40)) fields.push(ref(40,previous))
+  if (!fields.some(f => f.number === 40)) {
+    const at = fields.findIndex(f => f.number > 40)
+    fields.splice(at < 0 ? fields.length : at,0,ref(40,previous))
+  }
   const writes = [{ kind:3, id:previous, fields:[ref(13,id)] }, { kind:3, id, fields }]
   const keep = new Set()
   for (const source of children) {
