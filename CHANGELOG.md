@@ -31,6 +31,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - New projects and areas get their names right where they appear. Click a name on top of a page to change it. Hold ⌘ while
   you click the triangle of an area to open or close all of them, or ⌥⌘ to open only that one.
 - Deleting an area says first how many projects and to-dos go to the Trash with it.
+- Copy a project and paste it into another: its headings come along with their to-dos.
 - Just start typing to go somewhere: Quick Search opens over the page and finds lists, areas, headings, tags and to-dos by
   name, forgives a slip, and takes you there with Return. Before you type it shows where you were last. ⌘F, the search box
   and pulling a list down with the trackpad open it too.
@@ -95,7 +96,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
   they are until you edit them. Searching for `#home` finds both, and works together with words and commands such as `/today`.
 - A to-do opens in its place in the list, with all that belongs to it. What it doesn’t have yet waits as a small button at its foot.
 - ⌘N opens a new to-do right in the list, and Space puts one under those you selected. Or drag Add from the toolbar to where the
-  to-do belongs, between two others or onto a list in the sidebar.
+  to-do belongs: between two others, onto an empty day of Upcoming, or onto a list in the sidebar.
 - Find words in the note and the subtasks of the open to-do with ⇧⌘F, and replace them with ⌥⇧⌘F. ⌘G goes to the next match.
 - Over the to-dos of a page stand the tags they have. Click one to see only what has it, ⌘-click for several, or No Tag for
   the rest. ⌃Escape shows everything again.
@@ -116,6 +117,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
   Reminders… copies everything at once. The originals stay in Reminders.
 - After an update Zonu tells you once and links to what is new. Help → What’s New opens it any time.
 - Type “settings” in Quick Search and press Return to open Settings.
+- A new Zonu opens on a project of nine to-dos that show you around. Help → Create Introduction makes it again.
 
 ### Changed
 
@@ -125,6 +127,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - A click on a link in a note opens it. To place the text cursor in a link, hold Option while you click, or use the arrow keys.
 - A calmer, warmer look: paper-like greys instead of cold ones, rounder cards, and purple for what you chose and what Zonu
   understood, such as dates, tags and links. Buttons and switches keep the accent colour of your Mac.
+- Titles stand out more: lighter tick boxes, smaller dates and details, finer lines and a paler note. What you completed
+  is easier to read by day.
 
 ## [0.3.0] - 2026-12-31
 
