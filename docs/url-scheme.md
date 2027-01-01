@@ -127,7 +127,9 @@ Each object needs `type` and `attributes`. The default `operation` is `create`. 
 and string or integer IDs. Leave out `titles`, `use-clipboard`, `show-quick-entry`, `reveal` and
 `to-dos`. For a new project, `items` can contain new to-dos whose parent is implicit, so
 `list`, `list-id`, `heading` and `heading-id` are ignored there. A `heading` object among them has a `title` and stands over the
-to-dos behind it, until the next one. Its `archived` is passed over while something under it is open. `tags` and `add-tags` take arrays of names. Checklist parameters take arrays of
+to-dos behind it, until the next one. Its `archived` is passed over while something under it is open.
+A new JSON project can be completed or canceled if all its to-dos are finished, even with unarchived headings.
+An update still requires all headings to be archived. `tags` and `add-tags` take arrays of names. Checklist parameters take arrays of
 `checklist-item` objects with a title and optional `completed` or `canceled`.
 
 **Edit → Copy as JSON** copies the selection or the open to-do. A selected project includes all its to-dos.
