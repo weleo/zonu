@@ -96,7 +96,7 @@ The to-dos themselves are readable in these files. A number somebody saves or pr
 
 **Files and the clipboard.** Only the user may read `zonu-sync.bin` and what is written beside it (mode 0600). A saved number is
 written the same way. *Turn off on this device* removes the number from the Keychain and `zonu-sync.bin`, `zonu-sync.next`
-and their unfinished parts from the disk (`forget_files`). Copying the number puts it on this Mac's clipboard only
+and their unfinished parts from the disk (`forget_files`), and last [the mark](#whether-a-number-is-in-use). Copying the number puts it on this Mac's clipboard only
 (`currentHostOnly`), marked with `org.nspasteboard.ConcealedType` and `org.nspasteboard.TransientType`, so that it
 neither goes to an iPhone nor into a clipboard history that respects those marks.
 
@@ -1434,16 +1434,16 @@ two on the thread of the window, right before the first step.
 
 | Order | What to do | News that end it |
 | --- | --- | --- |
-| (at the start) | Read the Keychain | `Off`, `Running`, `Step` or `Locked` |
-| `Create` | If `book` is another one by now, don't. Put the number into the Keychain, only then begin with an empty book on the server. An old number stays until the new one is kept | `Running` or `Step`, or `Unkept` if it wasn't kept or not begun |
+| (at the start) | Read the Keychain and the mark, see [below](#whether-a-number-is-in-use) | `Off`, `Running`, `Step` or `Locked` |
+| `Create` | If `book` is another one by now, don't. Put the number into the Keychain, mark it, only then begin with an empty book on the server. An old number stays until the new one is kept | `Running` or `Step`, or `Unkept` if it wasn't kept or not begun |
 | `Look` | Ask what is under the number. Keep and write nothing. No book is one whose epoch is all zeros | `Nothing`, `Found` or `Unasked` |
-| `Join` | Put the number into the Keychain, then join. If `book` is another one by now, don't, as somebody agreed for the one before | `Running`, `Step` or `Unkept` |
+| `Join` | Put the number into the Keychain, mark it, then join. If `book` is another one by now, don't, as somebody agreed for the one before | `Running`, `Step` or `Unkept` |
 | `Recall` | Read the Keychain | `Recalled` |
 | `Retry` | Whatever helps with what is the matter, see below. `of` is the refused change that somebody saw, if it was one | `Step`, `Running`, `Off` or `Locked` |
 | `Decide` | Pass the `Choice` to the engine, but only if it is still about the `Problem` and the `book` in the order | `Step`, of the new problem if it is another |
-| `Leave` | If `number` is another one by now, don't. Stop, write down that the number isn't to be used, delete it, then the sync file | `Left` or `Unleft` |
-| `Erase` | If `number` is another one by now, don't. Stop, delete the book on the server, then as `Leave` | `Left`, or `Unleft` if the server didn't say that it deleted it |
-| `Keep` | If `number` is another one by now, don't. Write a backup of the to-dos, then as `Leave` | `Left` or `Unleft` |
+| `Leave` | If `number` is another one by now, don't. Stop, mark the number as given up, delete it, then the sync file | `Left`, `Unleft` or `Locked` |
+| `Erase` | If `number` is another one by now, don't. Stop, mark the number as given up, delete the book on the server, then as `Leave` | `Left`, or `Unleft` or `Locked` if the server didn't say that it deleted it |
+| `Keep` | If `number` is another one by now, don't. Write a backup of the to-dos, then as `Leave` | `Left`, `Unleft` or `Locked` |
 
 After every step of the engine, `Step` says how things stand, and when the answer came, in local seconds. From that the page
 tells when it goes on after a 429. `status_of` turns each step into one status on the page. Where that says that Zonu tries
@@ -1460,7 +1460,7 @@ What **Try again** means, and so `Retry`:
 
 | What is the matter | What to do |
 | --- | --- |
-| The Keychain didn't answer | Read it again: `Off`, `Running` or `Locked` |
+| The Keychain didn't answer, or the mark can't be read | Read both again: `Off`, `Running` or `Locked` |
 | No connection, no answer, an answer that isn't from our server, or another fault | Ask the server now instead of later (`Note.Woke`) |
 | The clock is wrong, or the disk made trouble | The same: a step now |
 | A change was refused (422) | Send the same changes again (`Choice.Retry`), but only if `of` is still what is the matter. Otherwise a step now. Refused once more is an answer too, and the same ways are there again |
@@ -1468,10 +1468,30 @@ What **Try again** means, and so `Retry`:
 
 **`Left` says whether everything is gone.** With `clean` false the number or a file of sync is still on this Mac. The page says so, and
 Zonu tries again at the next start. After the server has deleted a book, the answer is always `Left`, whatever the Keychain does.
+`unsure` says that the server didn't confirm the deletion, and that this Mac stopped syncing all the same.
 
-**A number that must not be used is written down first.** Keeping or forgetting a number takes a step in the Keychain and one in the
-folder, and Zonu can end or fail between them. So `zonu-sync.off` gets the public id of the book, never the number, before the first step,
-and goes with the last ([`sync/unwanted.blood`](../sync/unwanted.blood)). A start that finds it removes the number and syncs nothing.
+#### Whether a number is in use
+
+Taking a number, or giving it up, takes a step in the Keychain and one in the folder, and Zonu can end or fail between them. So a
+number in the Keychain alone never starts anything. `zonu-sync.on` beside the to-dos says what somebody decided about it
+([`sync/enrolled.blood`](../sync/enrolled.blood)). It has the public id of the book, never the number:
+
+| Mark | Number in the Keychain | At the start |
+| --- | --- | --- |
+| On, with this number | there | Sync runs |
+| Given up, with this number | there | The number is removed, then the files of sync, then the mark. Nothing syncs |
+| None, or about another number | there | Nothing syncs, and nothing is removed. Nobody asked for either |
+| Can't be read, or makes no sense | there | The same, and the page says `Locked { disk: true }`. **Try again** reads it again |
+| Given up | none | What is left of the files goes, then the mark |
+| Anything else | none | Nothing syncs |
+| Any | the Keychain doesn't answer | Nothing syncs, and the page says `Locked { disk: false }` |
+
+- **Taking a number writes the mark last, giving it up writes it first.** Until the mark is written, nothing is given up: neither the
+  Keychain nor the server hears of it.
+- **The number is only removed from the Keychain** if the mark was read and says that somebody gave up this very number, or if the same order
+  had put it there a moment before and couldn't be completed.
+- **Every write of the mark is checked, and read back if it fails.** The page says `Unleft`, so that nothing changed, only if the mark says again that
+  sync is on. Otherwise sync stays down, and the page says what the mark does: `Left` with `clean` false, or `Locked`.
 
 `mac/bundle.sh` puts the library into the app. For the camera in a released app, Apple's hardened runtime also wants the entitlement
 `com.apple.security.device.camera`. `releases/archive.sh` and the release checks refuse an app with entitlements so far.
@@ -1876,8 +1896,8 @@ on two more. The window waits for it in two cases only: to hear that something i
 | `Took`, by `Ours.took` | By itself, when the window takes over a book |
 | `Chose` | Somebody answered a question (`Choice`). It names the problem it is for, with the id of the damaged record or snapshot. If there is another one by now, nothing happens but that it is said |
 | `Woke` | The Mac woke up or has a network again, or somebody wants to try again now |
-| `Keep` | Somebody has to know that it is on the disk, such as a script or a link. With `sure` it waits for the drive |
-| `Leave` | Zonu quits, a backup is about to be restored, or sync is switched off. The window waits for `Gone` and saves by itself again after that |
+| `Offer` | A script, a link or an assistant wants to change something, and has to know whether it is on the disk. With `sure` it waits for the drive |
+| `Leave` | Zonu quits, a backup is about to be restored, or sync is switched off. The window waits for the end and saves by itself again after that. `shows` is the book in the window, see below |
 
 | To the window (`News`) | What to do |
 | --- | --- |
@@ -1885,7 +1905,7 @@ on two more. The window waits for it in two cases only: to hear that something i
 | `Stands` | Show how things stand: a `Problem`, which is a `Step` and what it is about |
 | `TooLong` | Mark the to-dos with a text that can't be sent |
 | `Saves` | Say that saving fails, or works again |
-| `Kept` | The answer to `Keep`: whether everything the worker was told until then is saved |
+| `Kept` | The answer to `Offer`: whether it is `stored`, and whether for good (`firm`) |
 | `WentBack` | Say that the server showed less than before, see [high-water marks](#the-devices-are-the-truth). Sync goes on and sends again what is missing there. It comes once, and again after every start |
 | `Gone` | Both network threads have stopped. If `saved` is false, writing or flushing failed. Save the book in the window before quitting |
 
@@ -1896,11 +1916,20 @@ send its edits before it looks at what the worker sent, in the same turn of its 
 
 **Only one of them writes `zonu.json`.** While the worker runs, that is the worker. Otherwise it is the window: with sync off, while the
 Keychain is asked, while a backup is restored, and once Zonu quits. `Owner.save` in [`sync/owner.blood`](../sync/owner.blood) is the
-only way from the window to the file. While the worker runs, it hands the book over as an edit and waits for `Kept`. If that fails or takes
-longer than five seconds, the edit is taken back and whoever asked gets an error.
+only way from the window to the file. While the worker runs, it offers the book and waits for `Kept`, as it would wait for the disk.
+
+**First on the disk, then on the way.** The worker saves an offered book before anything of it leaves its thread. If that fails, it
+goes back to how it was: no request, no news, no edit, and whoever asked gets an error. So nobody is told that something failed which
+is on the disk or reaches another device after all. If only the last step failed and the file has the book, it counts as saved.
+
+**Each worker has a number.** It is on everything that goes to it or comes from it, and both sides drop what has another one. So a
+worker that is started again never hears what was meant for the one before, and the window never takes its last words for the new one's.
+
 
 - Only `Gone` with `saved` proves that everything is on the disk. Without it, the window saves the whole book again.
 - To turn sync off, the worker stops first. Nothing goes out any more, however long the Keychain takes.
+- When the worker stops, a book that waits isn't forced on anybody either. The worker takes out what the window doesn't show
+  (`Engine.withdraw`), so that the file, the sync file and the window have the same, and the next worker brings it again.
 - What others did waits while somebody drags, answers a question or composes a character, and while a half-written subtask would lose its
   to-do. Text in the add bar moves along to the Inbox when its project is deleted elsewhere.
 - **What others did ends the history of Undo.** An older step could otherwise bring back what another device deleted. One's own edits, and a
