@@ -154,6 +154,8 @@ static void inspect(void) {
     BOOL de = zonu_language() == 1;
     NSString *prefs = de ? @"Einstellungen" : @"Settings";
     NSString *about = de ? @"Info" : @"About";
+    // A new book opens in the introduction.
+    NSString *first = de ? @"Zonu kennenlernen" : @"Meet Zonu";
     switch (step++) {
         case 0: {
             const char *mode = getenv("ZONU_RING_SHOT");
@@ -170,7 +172,7 @@ static void inspect(void) {
         case 1: {
             require(main.elements.count && [main.window.accessibilityChildren containsObject:main]);
             ZonuElement *sidebar = findControl(main, NSAccessibilityListRole, de ? @"Seitenleiste" : @"Sidebar");
-            ZonuElement *list = findControl(main, NSAccessibilityListRole, de ? @"Eingang" : @"Inbox");
+            ZonuElement *list = findControl(main, NSAccessibilityListRole, first);
             require(sidebar && list && sidebar.accessibilitySelectedChildren.count == 1);
             NSAccessibilityCustomRotor *lists = main.accessibilityCustomRotors.firstObject;
             NSAccessibilityCustomRotorSearchParameters *p = [NSAccessibilityCustomRotorSearchParameters new];
@@ -223,17 +225,17 @@ static void inspect(void) {
             require([search.accessibilitySubrole isEqual:NSAccessibilitySearchFieldSubrole]);
             require(main.window.accessibilityFocusedUIElement == search && !main.ring);
             require(![star accessibilityPerformPress]);
-            [main.input insertText:de ? @"Eingang" : @"Inbox" replacementRange:NSMakeRange(NSNotFound, 0)];
+            [main.input insertText:first replacementRange:NSMakeRange(NSNotFound, 0)];
             break;
         case 5: {
             ZonuElement *results = findControl(main, NSAccessibilityListRole, nil);
-            ZonuElement *inbox = findControl(results, NSAccessibilityRowRole, de ? @"Eingang" : @"Inbox");
-            require(inbox && [results.accessibilitySelectedChildren isEqual:@[inbox]]);
-            require(main.window.accessibilityFocusedUIElement == search && [inbox accessibilityPerformPress]);
+            ZonuElement *found = findControl(results, NSAccessibilityRowRole, first);
+            require(found && [results.accessibilitySelectedChildren isEqual:@[found]]);
+            require(main.window.accessibilityFocusedUIElement == search && [found accessibilityPerformPress]);
             break;
         }
         case 6:
-            star = findControl(findControl(main, NSAccessibilityListRole, de ? @"Eingang" : @"Inbox"),
+            star = findControl(findControl(main, NSAccessibilityListRole, first),
                                NSAccessibilityCheckBoxRole, de ? @"Stern" : @"Star");
             // After a restore neither a waiting action nor an element someone kept reaches the new to-dos.
             require([star accessibilityPerformPress]);
@@ -303,7 +305,7 @@ static void inspect(void) {
             // Now nothing can be saved, and something changes.
             saved = savedBook();
             require(saved && !chmod(getenv("ZONU_HOME"), 0500));
-            star = findControl(findControl(main, NSAccessibilityListRole, de ? @"Eingang" : @"Inbox"),
+            star = findControl(findControl(main, NSAccessibilityListRole, first),
                                NSAccessibilityCheckBoxRole, de ? @"Stern" : @"Star");
             starred = [star.accessibilityValue boolValue];
             require([star accessibilityPerformPress]);
