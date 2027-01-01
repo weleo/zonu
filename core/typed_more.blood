@@ -1,0 +1,108 @@
+/// The pickers in French, Italian, Spanish, Russian, Japanese and Chinese. What is typed becomes English, and `read` does the
+/// rest, so that all languages have the same choices.
+namespace zonu.typed
+
+/// What a word that isn't finished may become. More would only be noise.
+const MOST_ENDS: u64 = 12
+
+/// "at 5:00 in the evening" is 5:00 pm, and other words that only a title needs, as the pickers know them.
+fn for_picker(words: [str]) -> str {
+    let t = [x.clone() for x in words]
+    let n = t.len()
+    if n > 4 && t[n - 3] == "in" && t[n - 2] == "the" {
+        let clock = t[n - 4].split(":")
+        if clock.len() < 3 && zonu.quick.plain(clock[0]) is .Some(h) {
+            // With am or pm nothing is left open. "Las 12 de la mañana" is noon.
+            let half = if h == 0 || h > 12 { "" } else if t[n - 1] == "morning" && h < 12 { "am" } else { "pm" }
+            t[n - 4] = "$h:${if clock.len() == 2 { clock[1] } else { "00" }}"
+            t.truncate(n - 3)
+            if !half.is_empty() { t.push(half) }
+        }
+    }
+    for i in 0..t.len() {
+        if i > 0 && t[i - 1] == "next" { t[i] = match t[i] { "weeks" => "week", "months" => "month", "years" => "year", x => x.clone() } }
+        if t[i] == "evening" && i > 0 && t[i - 1] == "today" { t[i - 1] = "this" }
+    }
+    std.text.join(t, " ")
+}
+
+/// The words one by one, for "15 jours", "3 h" and "mer. juill." that a title wouldn't take for a date.
+fn one_by_one(t: [str]) -> str {
+    let out: Vec<str> = []
+    for i in 0..t.len() {
+        let after_number = i > 0 && zonu.quick.plain(t[i - 1]) is .Some(_)
+        let word = match t[i] {
+            "<hour>" => "hours"
+            "<dnya>" => "days"
+            "<year>" => if after_number { "years" } else { "" }
+            "<v>" | "<at>" => if i + 1 < t.len() && zonu.quick.digit(t[i + 1].byte(0)) { "at" } else { "" }
+            x => if x.starts_with("<") { "" } else { x.clone() }
+        }
+        if !word.is_empty() { out.push(word) }
+    }
+    std.text.join(out, " ")
+}
+
+fn add(mut out: Vec<Hit>, more: [Hit]) {
+    for h in more { if out.len() < MOST && !out.any({ x => x == h }) { out.push(h) } }
+}
+
+/// What these words, still with the marks of `core/quick_words.blood`, can mean.
+fn of_words(t: [str], ask: Ask) -> Vec<Hit> {
+    let words = [x.clone() for x in t]
+    if zonu.quick.turned(move words, ask.lang) is .Some(w) {
+        let hits = basic(for_picker(w), ask)
+        if !hits.is_empty() { return hits }
+    }
+    basic(one_by_one(t), ask)
+}
+
+fn read_more(text: str, ask: Ask) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    let l = ask.lang
+    let typed = zonu.search.fold(text.trim())
+    if typed.len() > 200 || typed.is_empty() { return [] }
+    let long = typed.len() > 1
+    if !ask.deadline && long && zonu.search.fold(l.row_someday()).starts_with(typed) {
+        // "Un jour" is also one day.
+        if zonu.search.fold(l.row_someday()) == typed { return [.Someday] }
+        out.push(.Someday)
+    }
+    if l is .Ja | .ZhHans | .ZhHant {
+        let s = zonu.quick.signs_of(text.trim(), 0, text.trim().len()).low
+        if zonu.quick.signs(s, zonu.dates.Now { lang: l, ..ask.now }, true) is .Some(w) { add(mut out, basic(for_picker(w), ask)) }
+        for x in zonu.quick.SIGNS {
+            if x.0 == s || !x.0.starts_with(s) || x.1.contains("<") || x.1.starts_with("every") || !zonu.quick.local_signs(x.0, l) { continue }
+            add(mut out, basic(for_picker([y.clone() for y in x.1.split(" ")]), ask))
+        }
+        for x in ["周", "星期", "下周", "下星期"] {
+            if l is .Ja || s != x { continue }
+            for d in 0..7u64 { add(mut out, basic("${if x.starts_with("下") { "next " } else { "" }}${zonu.quick.DAYS[d]}", ask)) }
+        }
+        return if out.is_empty() { basic(text, ask) } else { out }
+    }
+    let w = zonu.quick.split(text)
+    if w.is_empty() || w.len() > 12 { return [] }
+    let p = zonu.quick.pieces(w, 0, w.len(), l)
+    if zonu.quick.meant(p) is .Some(t) { add(mut out, of_words(t, ask)) }
+    // The last word, or the last ones of a phrase, may still be on their way.
+    let ends: Vec<str> = []
+    for i in 0..p.len() {
+        if zonu.quick.digit(p[i].low.byte(0)) { continue }
+        let rest = std.text.join([x.low.clone() for x in p.view_of()[i..p.len()]], " ")
+        let before: Vec<str> = []
+        if i > 0 {
+            let .Some(t) = zonu.quick.meant(p.view_of()[0..i]) else { continue }
+            before = move t
+        }
+        if rest.len() < 2 { continue }
+        for x in zonu.quick.dictionary(l) {
+            if x.0 == rest || !x.0.starts_with(rest) || ends.any({ y => y == x.1 }) || ends.len() == MOST_ENDS { continue }
+            ends.push(x.1.clone())
+            let t = [y.clone() for y in before]
+            for y in x.1.split(" ") { t.push(y.clone()) }
+            add(mut out, of_words(t, ask))
+        }
+    }
+    if out.is_empty() { basic(text, ask) } else { out }
+}

@@ -77,7 +77,8 @@ zonu:///update?id=42&append-notes=%0ACall%20first&completed=true&auth-token=TOKE
 
 A URL cannot change `when`, `deadline`, `completed`, `canceled`, `completion-date` or `duplicate` of a repeating to-do or project.
 
-Direct adds keep the title literal. Quick Add also understands dates in the title.
+Zonu treats date words in a link’s title as ordinary text, even when you change the deadline in Quick Add.
+Use `when` and `deadline` for dates. If you clear the title and type a new one, Quick Add recognizes dates again.
 
 ## Add or update projects
 

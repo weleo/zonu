@@ -134,20 +134,21 @@ set_key CFBundleVersion "$number"
 set_key ZonuChannel "$channel"
 set_key ZonuVersion "$version"
 set_key ZonuCommit "$commit"
-# Each app has its own entry in the Services menu, in both languages, and only hears what is meant for it.
+# Each app has its own entry in the Services menu, in every language, and only hears what is meant for it.
 set_key NSServices.0.NSPortName "$id"
 set_key NSServices.0.NSMenuItem.default "Add to $name"
 mkdir "$app/Contents/Resources/de.lproj"
 printf '"Add to %s" = "Zu %s hinzufügen";\n' "$name" "$name" > "$app/Contents/Resources/de.lproj/ServicesMenu.strings"
-set_key NSAppleEventsUsageDescription "$name asks for a link to what you have open when you call Quick Add with a link, and shows a day in Calendar when you click an event."
+set_key NSAppleEventsUsageDescription "$name asks for the title, link and selected text of the current item when you call Quick Add with a link. It shows a day in Calendar when you click an event."
 set_key NSCalendarsFullAccessUsageDescription "$name shows the events of the calendars you choose above your to-dos. It never changes your calendars."
 set_key NSRemindersFullAccessUsageDescription "$name shows a list of Reminders in the Inbox, or copies your reminders, when you ask for it. It never changes or deletes anything there."
 {
-  printf 'NSAppleEventsUsageDescription = "%s fragt nach einem Link zu dem, was du offen hast, wenn du die Schnelleingabe mit Link aufrufst, und zeigt einen Tag in Kalender, wenn du auf ein Ereignis klickst.";\n' "$name"
+  printf 'NSAppleEventsUsageDescription = "%s fragt bei der Schnelleingabe mit Link nach Titel, Link und ausgewähltem Text des aktuellen Eintrags. Wenn du auf ein Ereignis klickst, zeigt es den Tag in Kalender.";\n' "$name"
   printf 'NSCalendarsFullAccessUsageDescription = "%s zeigt die Ereignisse der Kalender, die du auswählst, über deinen To-dos. An deinen Kalendern ändert sich nie etwas.";\n' "$name"
   printf 'NSRemindersFullAccessUsageDescription = "%s zeigt eine Liste aus Erinnerungen im Eingang oder kopiert deine Erinnerungen, wenn du es möchtest. Dort wird nie etwas geändert oder gelöscht.";\n' "$name"
 } > "$app/Contents/Resources/de.lproj/InfoPlist.strings"
 cat "$work/source/mac/InfoPlist-de.strings" >> "$app/Contents/Resources/de.lproj/InfoPlist.strings"
+"$work/source/mac/lproj.sh" "$name" "$app/Contents/Resources"
 # macOS rings with it when a reminder comes while Zonu isn't running.
 cp "$work/art/Reminder.wav" "$app/Contents/Resources/"
 if [ -n "$updates" ]; then

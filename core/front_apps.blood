@@ -1,0 +1,209 @@
+/// What to ask for. Four-character codes are from each app's scripting dictionary.
+/// Only these fixed questions cross the bridge. No script runs in the other app.
+namespace zonu.capture
+
+@derive(Copy, Eq, Show)
+pub enum Source {
+    Document, Finder, Mail, Safari, Orion, Chromium, Firefox, Airmail, MailMate, Missive,
+    Think, Agent, Evernote, KeepIt, Bike, Obsidian, Drafts, Agenda, Maestro, Houdah, News
+}
+
+pub fn source(bundle: str) -> Source {
+    let id = std.text.lower(bundle)
+    match id {
+        "com.apple.finder" => .Finder
+        "com.apple.mail" => .Mail
+        "com.apple.safari" | "com.apple.safaritechnologypreview" => .Safari
+        "com.kagi.kagimacos" | "com.kagi.kagimacos.rc" => .Orion
+        "org.mozilla.firefox" | "org.mozilla.firefoxdeveloperedition" | "org.mozilla.nightly" => .Firefox
+        "it.bloop.airmail2" | "it.bloop.airmail" | "it.bloop.airmail.beta" => .Airmail
+        "com.freron.mailmate" => .MailMate
+        "com.missiveapp.osx" => .Missive
+        "com.devon-technologies.think" | "com.devon-technologies.think3" | "com.devon-technologies.thinkpro2" => .Think
+        "com.devon-technologies.agent" => .Agent
+        "com.evernote.evernote" => .Evernote
+        "com.reinvented.keepit" => .KeepIt
+        "com.hogbaysoftware.bike" => .Bike
+        "md.obsidian" => .Obsidian
+        "com.agiletortoise.drafts-osx" => .Drafts
+        "com.momenta.agenda.macos" => .Agenda
+        "com.stairways.keyboardmaestro.editor" => .Maestro
+        "com.houdah.houdahspot4" | "com.houdah.houdahspot-setapp" => .Houdah
+        "com.ranchero.netnewswire-evergreen" => .News
+        _ => {
+            for family in ["com.google.chrome", "org.chromium.chromium", "com.brave.browser", "com.microsoft.edgemac", "com.vivaldi.vivaldi",
+                           "company.thebrowser.browser", "company.thebrowser.dia", "ai.perplexity.comet",
+                           "com.openai.atlas", "net.imput.helium"] {
+                if id == family || id.starts_with("$family.") { return .Chromium }
+            }
+            // OperaNext, OperaDeveloper, OperaGX and OperaAir have no dot before the name of their channel.
+            if id.starts_with("com.operasoftware.opera") { return .Chromium }
+            .Document
+        }
+    }
+}
+
+/// Reply formats understood by mac/front.m.
+@derive(Copy, std.Json)
+enum Reader { Item, Accessible, Path, Record, Mail, Finder, Document }
+
+// Case-sensitive terms in the MailMate and NetNewsWire dictionaries.
+const MAILMATE_MESSAGE: str = "MmMs"
+const MAILMATE_URL: str = "MtMU"
+const CURRENT_ARTICLE: str = "CurA"
+const OBSIDIAN: str = "Obsidian"
+
+/// Start with the first object of a class, or the app. Follow a property, or the first member
+/// of a selection. Read just two properties of that object. A few apps have their own reply format.
+@derive(std.Json)
+pub struct Question {
+    kind: Reader = .Item
+    root: str = ""
+    via: str = ""
+    list: str = ""
+    url: str = ""
+    title: str = "pnam"
+    subject: str = ""
+    selection: str = ""
+    /// Says whether the window is an incognito one. Nothing else is read from such a window.
+    mode: str = ""
+    web: bool = false
+}
+
+fn question(s: Source) -> Question {
+    match s {
+        .Safari => Question { web: true, root: "docu", url: "pURL" }
+        .Orion => Question { web: true, root: "cwin", via: "cTab", url: "pURL" }
+        .Chromium => Question { web: true, root: "cwin", via: "acTa", url: "URL ", mode: "mode" }
+        .Firefox | .Missive | .Evernote | .Obsidian => Question { kind: .Accessible }
+        .Airmail => Question { url: "asmu", subject: "asmm", title: "subj" }
+        .MailMate => Question { root: MAILMATE_MESSAGE, url: MAILMATE_URL }
+        .Think => Question { root: "DTsd", url: "rURL", selection: "subs" }
+        .Agent => Question { web: true, root: "cwin", via: "cutb", url: "pURL" }
+        .KeepIt => Question { via: "KPci", url: "KIlk" }
+        .Bike => Question { root: "docu", via: "BShr", url: "BKlk" }
+        .Maestro => Question { list: "KMsm", url: "ID  " }
+        .News => Question { via: CURRENT_ARTICLE, url: "URL ", title: "titl" }
+        .Drafts => Question { via: "@current draft", url: "@permalink", title: "@title" }
+        .Houdah => Question { root: "docu", list: "@selection", url: "@path", kind: .Path }
+        .Agenda => Question { kind: .Record, root: "gets", via: "elct", title: "ttle", url: "iurl" }
+        .Mail => Question { kind: .Mail }
+        .Finder => Question { kind: .Finder }
+        .Document => Question { kind: .Document }
+    }
+}
+
+pub fn questions(s: Source) -> Vec<Question> {
+    let out: Vec<Question> = [question(s)]
+    match s {
+        .Agent => out.push(Question { root: "cwin", list: "DTsl", url: "pURL", title: "DNti" })
+        .Bike => out.push(Question { root: "docu", url: "BKlk" })
+        .Think => out.push(Question { via: "DTdr", url: "rURL", selection: "subs" })
+        _ => {}
+    }
+    move out
+}
+
+/// Only item navigation. This also guards a later click, even in a note typed by hand.
+fn identifier(id: str) -> bool {
+    if id.is_empty() || id.len() > 256 { return false }
+    for c in std.bytes.of_str(id) { if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' { return false } }
+    true
+}
+
+fn uuid(id: str) -> bool {
+    if id.len() != 36 { return false }
+    for i in 0..36 {
+        let c = id.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if c != '-' { return false }
+        } else if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') { return false }
+    }
+    true
+}
+
+pub fn item_url(url: str) -> bool {
+    if url.len() > 4096 { return false }
+    for start in ["keyboardmaestro://m=", "drafts://open?uuid=", "drafts://x-callback-url/open?uuid=", "x-devonthink-item://"] {
+        if url.starts_with(start) { return uuid(url[start.len()..]) }
+    }
+    for start in ["keepit://link?item=", "agenda://note/", "agenda://project/"] {
+        if url.starts_with(start) { return identifier(url[start.len()..]) }
+    }
+    if url.starts_with("bike://") {
+        let parts = url[7..].clone().split("#")
+        if parts.is_empty() || parts.len() > 2 || parts.len() == 2 && !identifier(parts[1]) { return false }
+        let ids = parts[0].split("/")
+        return !ids.is_empty() && identifier(ids[0]) && (ids.len() == 1 || ids.len() == 2 && (ids[1].is_empty() || identifier(ids[1])))
+    }
+    if url.starts_with("evernote:///view/") {
+        let ids = url["evernote:///view/".len()..].clone().split("/")
+        return (ids.len() == 5 || ids.len() == 6 && uuid(ids[4])) && ids[ids.len() - 1].is_empty() &&
+            identifier(ids[0]) && identifier(ids[1]) && uuid(ids[2]) && uuid(ids[3])
+    }
+    if url.starts_with("airmail://message?") {
+        let id = false
+        for pair in url["airmail://message?".len()..].clone().split("&") {
+            if pair.starts_with("messageid=") && pair.len() > 10 { id = true } else if !pair.starts_with("mail=") { return false }
+            let .Some(value) = zonu.link.decode(pair) else { return false }
+            for c in value.chars() { if hidden(c) || c == '&' || c == '#' || c == '\\' { return false } }
+        }
+        return id
+    }
+    false
+}
+
+/// Firefox says it only in the title of the window, in its own language. These are the two that Zonu speaks.
+fn is_private(title: str) -> bool {
+    for end in ["— Private Browsing", "– Private Browsing", "— Privater Modus", "– Privater Modus"] { if title.ends_with(end) { return true } }
+    false
+}
+
+/// The app is the one we asked, never one named in a reply. A page cannot smuggle
+/// another app's deep link into a note. For Obsidian the window names both note and vault.
+fn address(mut it: Item, s: Source) -> str {
+    let url = std.mem.take(mut it.url)
+    match s {
+        .Firefox if is_private(it.title) => ""
+        .Maestro => if uuid(url) { "keyboardmaestro://m=$url" } else { "" }
+        .Obsidian => {
+            if url.starts_with("obsidian://open?") { return move url }
+            let parts = it.title.split(" - ")
+            if parts.len() != 3 || !parts[2].starts_with(OBSIDIAN) || parts[1].is_empty() || parts[0].is_empty() { return "" }
+            let out = "obsidian://open?vault="
+            std.url.encode_component(mut out, parts[1])
+            out.push("&file=")
+            std.url.encode_component(mut out, parts[0])
+            it.title = parts[0].clone()
+            move out
+        }
+        .Mail | .MailMate => if url.starts_with("message:") || url.starts_with("mailto:") { move url } else { "" }
+        .Airmail => if url.starts_with("airmail:") || url.starts_with("mailto:") { move url } else { "" }
+        .Think => if url.starts_with("x-devonthink-item:") { move url } else { "" }
+        .KeepIt => if url.starts_with("keepit:") { move url } else { "" }
+        .Agenda => if url.starts_with("agenda:") { move url } else { "" }
+        .Bike => if url.starts_with("bike:") { move url } else { "" }
+        .Drafts => if url.starts_with("drafts:") { move url } else { "" }
+        .Missive => {
+            if !url.contains("/conversations/") { return "" }
+            if url.starts_with("https://mail.missiveapp.com/") { return move url }
+            if url.starts_with("missive://mail.missiveapp.com/") { return "https:${url[8..]}" }
+            ""
+        }
+        .Evernote => {
+            let web = url.starts_with("https://www.evernote.com/") || url.starts_with("https://evernote.com/")
+            if url.starts_with("evernote:///view/") || web && (url.contains("/nl/") || url.contains("/shard/") || url.contains("n=")) { move url } else { "" }
+        }
+        .Document | .Finder | .Houdah => if url.starts_with("file:///") { move url } else { "" }
+        _ => if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("file:///") { move url } else { "" }
+    }
+}
+
+pub fn from_app(bytes: [u8], s: Source) -> Answer {
+    let a = read(bytes)
+    for i in 0..a.items.len() {
+        let url = address(mut a.items[i], s)
+        a.items[i].url = move url
+    }
+    move a
+}
