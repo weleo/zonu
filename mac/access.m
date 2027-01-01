@@ -105,6 +105,8 @@ static CGFloat luminance(NSColor *c) {
     }];
 }
 - (NSWindow *)window { return self.input.window; }
+- (id)accessibilityWindow { return self.window; }
+- (id)accessibilityTopLevelUIElement { return self.window; }
 - (NSRect)accessibilityFrame {
     return [self.window convertRectToScreen:[self.input convertRect:self.input.bounds toView:nil]];
 }
@@ -162,6 +164,8 @@ static BOOL noteQuery(SEL sel);
 
 @implementation ZonuElement
 - (BOOL)accessibilityNotifiesWhenDestroyed { return YES; }
+- (id)accessibilityWindow { return self.surface.window; }
+- (id)accessibilityTopLevelUIElement { return self.surface.window; }
 - (NSRect)accessibilityFrame {
     return [self.surface.window convertRectToScreen:[self.surface.input convertRect:self.box toView:nil]];
 }
@@ -310,6 +314,10 @@ uint64_t zonu_ax_action(uint64_t handle, uint8_t *action) {
 static void leave(ZonuElement *el) {
     el.surface = nil;
     el.accessibilityParent = nil;
+    el.accessibilityChildren = el.accessibilityVisibleChildren = el.accessibilitySelectedChildren = nil;
+    el.accessibilityLabel = el.accessibilityValueDescription = nil;
+    el.accessibilityValue = nil;
+    el.stops = nil;
     NSAccessibilityPostNotification(el, NSAccessibilityUIElementDestroyedNotification);
 }
 

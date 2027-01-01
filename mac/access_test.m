@@ -174,6 +174,7 @@ static void inspect(void) {
             ZonuElement *sidebar = findControl(main, NSAccessibilityListRole, de ? @"Seitenleiste" : @"Sidebar");
             ZonuElement *list = findControl(main, NSAccessibilityListRole, first);
             require(sidebar && list && sidebar.accessibilitySelectedChildren.count == 1);
+            require(main.accessibilityWindow == main.window && list.accessibilityWindow == main.window);
             NSAccessibilityCustomRotor *lists = main.accessibilityCustomRotors.firstObject;
             NSAccessibilityCustomRotorSearchParameters *p = [NSAccessibilityCustomRotorSearchParameters new];
             p.searchDirection = NSAccessibilityCustomRotorSearchDirectionNext;
@@ -225,6 +226,7 @@ static void inspect(void) {
             require([search.accessibilitySubrole isEqual:NSAccessibilitySearchFieldSubrole]);
             require(main.window.accessibilityFocusedUIElement == search && !main.ring);
             require(![star accessibilityPerformPress]);
+            require(!star.accessibilityWindow && !star.accessibilityLabel && !star.accessibilityValue);
             [main.input insertText:first replacementRange:NSMakeRange(NSNotFound, 0)];
             break;
         case 5: {
@@ -263,6 +265,7 @@ static void inspect(void) {
             slider = findControl(settings, NSAccessibilitySliderRole, de ? @"Textgr" : @"Text size");
             require(slider && [slider.accessibilityValue isEqual:@100] && slider.accessibilityValueDescription.length);
             require([slider.accessibilityMinValue isEqual:@80] && [slider.accessibilityMaxValue isEqual:@145]);
+            require(slider.accessibilityWindow == settings.window && slider.accessibilityTopLevelUIElement == settings.window);
             require(![slider accessibilityPerformPress] && [slider accessibilityPerformIncrement]);
             break;
         case 10:
@@ -275,6 +278,7 @@ static void inspect(void) {
             break;
         case 12:
             require([settings.window.title isEqual:about]);
+            require(![slider accessibilityPerformIncrement]);
             closed = settings.window;
             [closed performClose:nil];
             settings = nil;
