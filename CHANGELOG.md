@@ -31,7 +31,14 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - New projects and areas get their names right where they appear. Click a name on top of a page to change it. Hold ⌘ while
   you click the triangle of an area to open or close all of them, or ⌥⌘ to open only that one.
 - Deleting an area says first how many projects and to-dos go to the Trash with it.
-- Copy a project and paste it into another: its headings come along with their to-dos.
+- Headings divide a project: ⇧⌘N adds one below the selected to-do, and ⌥⇧⌘N puts the selected to-dos under it. Return or a
+  double-click renames a heading.
+- Drag a heading, or press ⌘↑ and ⌘↓, and all its to-dos come along. Drop it on another project in the sidebar to move it
+  there. Above loose to-dos, it takes them over. Headings and to-dos can be selected, moved, copied and deleted together.
+- Right-click a heading to duplicate it, make a project of it, archive it or delete it. Zonu asks what becomes of to-dos
+  that are still open.
+- Copy a heading or a whole project and paste it into another: headings come along with their to-dos. With a heading
+  selected, pasted lines go under it.
 - Just start typing to go somewhere: Quick Search opens over the page and finds lists, areas, headings, tags and to-dos by
   name, forgives a slip, and takes you there with Return. Before you type it shows where you were last. ⌘F, the search box
   and pulling a list down with the trackpad open it too.
@@ -116,6 +123,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
   Reminders… copies everything at once. The originals stay in Reminders.
 - After an update Zonu tells you once and links to what is new. Help → What’s New opens it any time.
 - Type “settings” in Quick Search and press Return to open Settings.
+- A new Zonu opens on a project of nine to-dos that show you around. Help → Create Introduction makes it again.
 - Zonu now speaks French, Italian, Spanish, Russian, Japanese, and Simplified and Traditional Chinese, besides English and
   German. It follows your Mac’s language, or the one you choose for Zonu in System Settings → General → Language & Region.
 - Type dates in your language, in titles and in the date pickers: “Appeler mamie demain”, “Pagar el alquiler cada mes”,
@@ -129,6 +137,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - A click on a link in a note opens it. To place the text cursor in a link, hold Option while you click, or use the arrow keys.
 - A calmer, warmer look: paper-like greys instead of cold ones, rounder cards, and purple for what you chose and what Zonu
   understood, such as dates, tags and links. Buttons and switches keep the accent colour of your Mac.
+- Titles stand out more: lighter tick boxes, smaller dates and details, finer lines and a paler note. What you completed
+  is easier to read by day.
 
 ## [0.3.0] - 2026-12-31
 
