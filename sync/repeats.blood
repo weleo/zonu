@@ -1,0 +1,356 @@
+/// What Zonu does with repeats by itself, as the days go by. Every device does the same, and none of it is anybody's edit.
+/// So a copy that two devices make is one, whatever somebody did to it on one of them wins, and so does a changed rule.
+namespace zonu.sync
+
+/// Stands in stamps for the app itself. Less than any device, so that a person wins if the time is the same.
+const BY_ITSELF: u64 = 1
+
+/// The parts of a rule. Together they are one answer, see `Entity.join_rule`.
+const RULE_PARTS: [u32; 8] = [REPEAT, RULE, DAYS, FROM, ENDS, SETS, PAUSED, MOVED]
+
+/// What a copy was made of: the place of the template in the state, and what for.
+@derive(Copy, Eq)
+struct Made { from: u64, cue: Cue }
+
+/// What tells a copy apart from the others of its template: its day, or the copy whose completion made it come.
+@derive(Copy, Eq)
+enum Cue { Day { day: i64 }, After { id: zonu.sync.Id, slot: u64 = 0 } }
+
+/// Older than any edit.
+fn quiet() -> Pen { Pen { stamp: zonu.sync.Stamp { hlc: 1, node: BY_ITSELF }, quiet: true } }
+
+/// The id of the copy that a template, or something in it, gives.
+fn copy_id(kind: u8, of: zonu.sync.Id, cue: Cue) -> zonu.sync.Id {
+    match cue {
+        .Day { day } => member_id(kind, of, NONE, "copy $day", 0)
+        .After { id, slot } => member_id(kind, of, id, "after", slot)
+    }
+}
+
+// ---- Copies ----
+
+/// Finds the copies made since the last look and gives them their ids. Returns them as their templates made them, under
+/// the numbers they have in the book.
+fn Replica.claim_lists(mut r: Replica, b: zonu.Book, away: zonu.Book, mut p: Pen) -> (zonu.Book, Set<u64>) needs { Vault } fails { NoVault } {
+    let given = zonu.Book {}
+    let stable = Set.new<u64>()
+    let checked = Set.new<u64>()
+    let new: Vec<(u64, u64)> = []
+    for l in b.lists { if r.is_new_copy(l.id, l.template, l.made_for) { new.push((l.id, l.template ?? 0)) } }
+    for l in away.lists { if r.is_new_copy(l.id, l.template, l.made_for) { new.push((l.id, l.template ?? 0)) } }
+    // The one before gets its id first.
+    new.sort_unstable()
+    for (id, template) in new {
+        let .Some(.List { at }) = b.master(template) else { continue }
+        let x = b.templates.lists[at]
+        let l = if b.list_ix(id) is .Some(i) { b.lists[i] } else { away.lists[away.list_ix(id) ?? 0] }
+        let day = l.made_for ?? 0
+        let from = r.seat(LIST, template, 0, x.it.list.name, .None, mut p)?
+        let minute = l.created ?? 0
+        let turn = r.turn_of(from, x.series(), l.changed, day, l.when, l.due)
+        let number = id
+        let w = x.give(turn, minute / 1440, minute, mut number)
+        w.list.follows = l.follows
+        let cue = r.cue(LIST, from, l.id, l.follows, day, b, away, mut p)
+        w.list.reminded = if l.reminded is .Some(_) && l.remind == w.list.remind { l.reminded } else { w.list.reminded }
+        if !r.claim(LIST, id, from, cue, l == w.list, b, away, mut p) { continue }
+        if checked.insert(template) && r.same_layout(from, x.it) { stable.insert(template) }
+        let known = id > template && stable.contains(template)
+        given.lists.push(move w.list)
+        for k in 0..w.headings.len() {
+            let h = w.headings[k]
+            let .Some(now) = heading(b, away, h.id) else {
+                if known { r.missing_copy(HEADING, x.it.headings[k].id, cue, mut p) }
+                continue
+            }
+            if now.list != id || !known && now.title != h.title { continue }
+            let master = r.seat(HEADING, x.it.headings[k].id, 0, x.it.headings[k].title, .None, mut p)?
+            if r.claim(HEADING, h.id, master, cue, now == h, b, away, mut p) { given.headings.push(h.clone()) }
+        }
+        given.todos.append_move(move w.todos)
+    }
+    (move given, move stable)
+}
+
+priv fn heading(b: zonu.Book, away: zonu.Book, id: u64) -> Option<zonu.Heading> {
+    if b.heading_ix(id) is .Some(i) { return .Some(b.headings[i].clone()) }
+    .Some(away.headings[away.heading_ix(id)?].clone())
+}
+
+/// Headings and to-dos get consecutive numbers in the order of the template. A rename or deletion right
+/// after a copy was made doesn't change which one it was. Only rely on that order if it is still the one
+/// we saw last time. A template whose contents changed meanwhile might have given another set of numbers.
+priv fn Replica.same_layout(r: Replica, from: u64, w: zonu.Whole) -> bool {
+    let list = r.state.all[from]
+    if !list.flag(MASTER, false) { return false }
+    let headings: Vec<u64> = []
+    let todos: Vec<u64> = []
+    for i in 0..r.state.all.len() {
+        let e = r.state.all[i]
+        if !e.shown || !(e.kind == HEADING || e.kind == TODO) || ref_in(e.based(PARENT)) != .Some(list.id) { continue }
+        if e.kind == HEADING { headings.push(i) } else { todos.push(i) }
+    }
+    if headings.len() != w.headings.len() || todos.len() != w.todos.len() { return false }
+    r.state.sort(mut headings)
+    r.state.sort(mut todos)
+    for k in 0..headings.len() { if r.state.all[headings[k]].local != w.headings[k].id { return false } }
+    for k in 0..todos.len() { if r.state.all[todos[k]].local != w.todos[k].id { return false } }
+    true
+}
+
+priv fn Replica.missing_copy(mut r: Replica, kind: u8, master: u64, cue: Cue, mut p: Pen) {
+    let .Some(from) = r.locals.lookup(master) else { return }
+    let id = copy_id(kind, r.state.all[from].id, cue)
+    let i = r.state.claim(kind, id)
+    if !r.state.all[i].shown && (!r.state.all[i].has(ALIVE) || r.state.all[i].is_alive()) {
+        r.state.all[i].write(ALIVE, flag(false), mut p)
+    }
+}
+
+/// The same for to-dos, once all lists have their place. What is in `given` from a project stays only if it is a copy.
+fn Replica.claim_todos(mut r: Replica, b: zonu.Book, away: zonu.Book, mut given: zonu.Book, stable: Set<u64>, mut p: Pen) needs { Vault } fails { NoVault } {
+    let new: Vec<zonu.Todo> = []
+    for t in b.todos { if r.is_new_copy(t.id, t.template, t.made_for) { new.push(t.clone()) } }
+    for t in away.todos { if r.is_new_copy(t.id, t.template, t.made_for) { new.push(t.clone()) } }
+    if new.is_empty() && given.lists.is_empty() { return }
+    for x in b.templates.todos { if new.any({ t => t.template == .Some(x.todo.id) }) { let _ = r.seat_master(x.todo, mut p)? } }
+    let inside = std.mem.take(mut given.todos)
+    if !inside.is_empty() {
+        let rows = Map.new<u64, zonu.Todo>()
+        let first = given.lists.fold(std.u64.MAX, { n, l => std.num.min(n, l.id) })
+        for t in b.todos { if t.id > first { rows.insert(t.id, t.clone()) } }
+        for t in away.todos { if t.id > first { rows.insert(t.id, t.clone()) } }
+        let at = Map.new<u64, u64>()
+        for t in inside {
+            let k = at.lookup(t.list) ?? 0
+            at.insert(t.list, k + 1)
+            let .Some(l) = given.list_ix(t.list) else { continue }
+            let .Some(.List { at: m }) = b.master(given.lists[l].template ?? 0) else { continue }
+            let w = b.templates.lists[m].it
+            let .Some(cue) = r.cue_of(given.lists[l].id) else { continue }
+            let known = t.list > w.list.id && stable.contains(w.list.id)
+            let .Some(now) = rows.lookup(t.id) else {
+                if known { r.missing_copy(TODO, w.todos[k].id, cue, mut p) }
+                continue
+            }
+            if now.created != t.created || !known && now.title != t.title { continue }
+            let master = r.seat_master(w.todos[k], mut p)?
+            if r.claim(TODO, t.id, master, cue, now == t, b, away, mut p) { given.todos.push(t.clone()) }
+        }
+    }
+    new.sort_by({ (x: zonu.Todo, y: zonu.Todo) -> Ordering => x.id.cmp(y.id) })
+    for t in new {
+        let .Some(.Todo { at }) = b.master(t.template ?? 0) else { continue }
+        let .Some(from) = r.locals.lookup(t.template ?? 0) else { continue }
+        let x = b.templates.todos[at]
+        let day = t.made_for ?? 0
+        let as_made = x.give(r.turn_of(from, x.series(), t.changed, day, t.when, t.due), t.created / 1440, t.created)
+        as_made.id = t.id
+        as_made.reminded = t.reminded
+        as_made.follows = t.follows
+        let cue = r.cue(TODO, from, t.id, t.follows, day, b, away, mut p)
+        // The app leaves out a heading that is gone.
+        if t.heading is .None { as_made.heading = .None }
+        if r.claim(TODO, t.id, from, cue, t == as_made, b, away, mut p) { given.todos.push(move as_made) }
+    }
+}
+
+/// A number that sync doesn't know and that a known template gave.
+priv fn Replica.is_new_copy(r: Replica, id: u64, template: Option<u64>, day: Option<i64>) -> bool {
+    template is .Some(_) && day is .Some(_) && !r.locals.contains(id)
+}
+
+/// The to-do of a template with its subtasks and files, whose ids the copies need.
+priv fn Replica.seat_master(mut r: Replica, t: zonu.Todo, mut p: Pen) -> u64 needs { Vault } fails { NoVault } {
+    let i = r.seat(TODO, t.id, t.created, t.title, .None, mut p)?
+    r.compare(t, i, .None, mut p)?
+    i
+}
+
+/// When the copy for `day` was to start and be due, before somebody moved it.
+priv fn Replica.turn_of(r: Replica, template: u64, now: Option<zonu.repeat.Series>, changed: Option<i64>, day: i64, when: Option<zonu.When>, due: Option<i64>) -> zonu.repeat.Turn {
+    let as_is = zonu.repeat.Turn { day, start: if when is .Some(.Day { day: start, .. }) { start } else { day }, due }
+    let .Some(s) = now else { return as_is }
+    // After completion the day depends on when somebody completed the one before.
+    if s.rule.from is .Completion && changed is .None { return as_is }
+    if r.state.all[template].shown_series() is .Some(was) {
+        for turn in was.ahead(day, zonu.MOST_MISSED + 1) { if turn.day == day { return turn } }
+    }
+    zonu.repeat.Turn { day, start: day - s.early(), due: if s.rule.sets is .Start { .None } else { .Some(day) } }
+}
+
+fn contains_copy(b: zonu.Book, kind: u8, id: u64) -> bool {
+    match kind {
+        LIST => b.list_ix(id) is .Some(_)
+        HEADING => b.heading_ix(id) is .Some(_)
+        _ => b.todo_ix(id) is .Some(_)
+    }
+}
+
+/// Gives a copy the id that every device gives it. Not if that one is taken, or if somebody would lose something: a copy
+/// that was thrown away elsewhere stays away, unless there is something in this one.
+priv fn Replica.claim(mut r: Replica, kind: u8, local: u64, from: u64, cue: Cue, is_untouched: bool, b: zonu.Book, away: zonu.Book, mut p: Pen) -> bool {
+    let id = copy_id(kind, r.state.all[from].id, cue)
+    if r.state.find(kind, id) is .Some(i) {
+        let e = r.state.all[i]
+        if e.made is .Some(_) || i < r.pair_limit && (!is_untouched || !e.is_alive()) { return false }
+        let old = e.local
+        if e.shown {
+            // Someone may have emptied the Trash and the app made the same day again between looks.
+            // Record that deletion before giving its id to the new copy, as miss would have done.
+            if contains_copy(b, kind, old) || contains_copy(away, kind, old) { return false }
+            r.state.all[i].shown = false
+            if r.state.all[i].is_alive() { r.state.all[i].write(ALIVE, flag(false), mut p) }
+        }
+        if old != 0 { r.locals.remove(old) }
+        // A newly made copy starts outside the Trash. That alone isn't a Put Back.
+        if r.state.all[i].has(TRASHED) { r.state.all[i].show_instead(TRASHED, .Null) }
+        if !is_untouched && !r.state.all[i].is_alive() {
+            r.state.all[i].write(ALIVE, flag(true), mut p)
+            if r.state.all[i].has(TRASHED) { r.state.all[i].write(TRASHED, .Null, mut p) }
+        }
+    }
+    let i = r.state.claim(kind, id)
+    r.state.all[i].local = local
+    r.state.all[i].made = .Some(Made { from, cue })
+    // Where it stands follows from the others here.
+    if r.state.all[i].has(POS) {
+        let k = r.state.all[i].slot(POS)
+        r.state.all[i].regs[k].base = .Some(.B { data: [] })
+        r.state.all[i].fresh = true
+    }
+    r.locals.insert(local, i)
+    let q = quiet()
+    r.state.all[i].greet(r.turn, mut q)
+    true
+}
+
+/// What the app wrote into the copies. Only what isn't known yet is written, and with a stamp that anything wins over.
+/// Whatever somebody has done to them since is found by comparing them as usual afterwards.
+fn Replica.write_copies(mut r: Replica, given: zonu.Book, mut p: Pen) needs { Vault } fails { NoVault } {
+    if given.lists.is_empty() && given.todos.is_empty() { return }
+    // Nobody has seen this in the book yet. So what is missing there now was taken out.
+    r.turn -= 1
+    for l in given.lists {
+        let q = app_pen(l.follows, l.when)
+        r.compare_lists(zonu.Book { lists: [l.clone()] }, mut q)
+        r.hold_headings([h.clone() for h in given.headings if h.list == l.id], mut q)
+        let row: Vec<u64> = []
+        for t in given.todos {
+            if t.list != l.id { continue }
+            let .Some(i) = r.locals.lookup(t.id) else { continue }
+            r.compare(t, i, .None, mut q)?
+            row.push(i)
+        }
+        r.arrange(row, mut q)
+    }
+    for t in given.todos {
+        if given.list_ix(t.list) is .Some(_) { continue }
+        let q = app_pen(t.follows, t.when)
+        if r.locals.lookup(t.id) is .Some(i) { r.compare(t, i, .None, mut q)? }
+    }
+    r.turn += 1
+    p.used = true
+}
+
+/// The id for a subtask or file of a copy, or nothing if that is taken.
+fn Replica.kid_id(r: Replica, todo: u64, kind: u8, local: u64) -> Option<zonu.sync.Id> {
+    let made = r.state.all[todo].made?
+    let k = r.kid(made.from, kind, local)?
+    let id = copy_id(kind, r.state.all[k].id, made.cue)
+    if r.state.find(kind, id) is .Some(i) && r.state.all[i].shown { .None } else { .Some(id) }
+}
+
+/// Writes a place in order. That of something the app put there is a guess, and one that is known already counts more.
+fn Entity.put_pos(mut e: Entity, move pos: Vec<u8>, mut p: Pen) {
+    if !p.quiet && !(e.made is .Some(_) && e.based_pos().is_empty()) {
+        e.write(POS, .B { data: move pos }, mut p)
+        return
+    }
+    let q = quiet()
+    let value = zonu.sync.Value.B { data: move pos }
+    if e.has(POS) { e.show_instead(POS, move value) } else { e.write(POS, move value, mut q) }
+    p.used = true
+}
+
+/// The book has `value`, but what is known here counts, and the book is to learn of it.
+fn Entity.show_instead(mut e: Entity, no: u32, move value: zonu.sync.Value) {
+    let i = e.slot(no)
+    e.regs[i].base = if e.regs[i].value == value { .None } else { .Some(move value) }
+    e.fresh = true
+}
+
+// ---- Rules ----
+
+/// The rule and the next day of a template, as the book had them.
+fn Entity.shown_series(e: Entity) -> Option<zonu.repeat.Series> {
+    let was = Entity { kind: e.kind, id: e.id, long: e.long.clone() }
+    for g in e.regs { was.regs.push(Reg { no: g.no, value: if g.base is .Some(v) { v.clone() } else { g.value.clone() }, stamp: g.stamp }) }
+    let repeat = was.repeat()?
+    .Some(zonu.repeat.Series { repeat, rule: was.rule(.Some(repeat)) ?? zonu.Rule {}, next: was.int(NEXT_DAY) })
+}
+
+/// Templates that went on by themselves get a stamp just after the one their rule has. So whoever changes that anywhere
+/// wins, however late the app gets there, and a device that is further on wins over one that is behind.
+fn Replica.advance(mut r: Replica, b: zonu.Book, mut p: Pen) {
+    for x in b.templates.todos { r.go_on(x.todo.id, x.series(), mut p) }
+    for x in b.templates.lists { r.go_on(x.it.list.id, x.series(), mut p) }
+}
+
+priv fn Replica.go_on(mut r: Replica, local: u64, series: Option<zonu.repeat.Series>, mut p: Pen) {
+    let .Some(i) = r.locals.lookup(local) else { return }
+    let .Some(now) = series else { return }
+    let e = r.state.all[i]
+    if !e.shown || !(e.based(MASTER) is .Some(.U { n }) && n == 1) { return }
+    let .Some(was) = e.shown_series() else { return }
+    let s = now.clone()
+    s.rule.more = .None
+    if was == s { return }
+    let hlc: u64 = 0
+    // Somebody changed it elsewhere, and the book doesn't have that yet. Then that is what counts.
+    let q = quiet()
+    let any = false
+    for g in e.regs {
+        if !(g.no == NEXT_DAY || g.no == ANCHOR || RULE_PARTS.any({ no => no == g.no })) { continue }
+        hlc = std.num.max(hlc, g.stamp.hlc)
+        if g.base is .Some(_) { any = true }
+    }
+    // Leave enough ticks for every possible day of the old schedule before a person's edit, even
+    // if this Mac's clock has gone back. Do this before any other edits are written with p.
+    let after = std.num.min(MAX_CLOCK, hlc + 2 * zonu.FAR.to_u64() + 2)
+    p.stamp.hlc = std.num.max(after, p.stamp.hlc)
+    let .Some(steps) = was.leads_to(s) else { return }
+    // Finished on two days, the last copy gives two next days. The earlier one counts.
+    if s.rule.from is .Completion && s.next is .Some(day) { steps = sooner(day) }
+    // Two devices can advance different rules the same number of steps. Their stamps must still differ.
+    if !any { q = Pen { stamp: zonu.sync.Stamp { hlc: std.num.min(hlc + steps, MAX_CLOCK), node: r.node } } }
+    r.state.all[i].hold_rule(.Some(move s.rule), mut q)
+    r.state.all[i].hold_maybe(NEXT_DAY, s.next, mut q)
+    if !any { r.state.all[i].join_rule(mut q) }
+    p.used = true
+}
+
+/// A rule is one answer. So whoever changes a part of it writes all of it, and two devices never make a rule together that
+/// nobody chose. The next day of a template belongs to its rule, and so does the day of the month. In a to-do that repeats by
+/// itself that one belongs to the date, see `ANCHOR`.
+fn Entity.join_rule(mut e: Entity, mut p: Pen) {
+    // Nobody else can know a new one yet.
+    if e.anew || e.regs.all({ g => g.stamp == p.stamp }) { return }
+    let is_template = e.flag(MASTER, false) || e.has(NEXT_DAY)
+    if !RULE_PARTS.any({ no => e.wrote(no, p) }) && !e.wrote(NEXT_DAY, p) && !(is_template && e.wrote(ANCHOR, p)) { return }
+    for no in RULE_PARTS { e.repeat_part(no, mut p) }
+    if is_template {
+        e.repeat_part(NEXT_DAY, mut p)
+        e.repeat_part(ANCHOR, mut p)
+    }
+}
+
+priv fn Entity.repeat_part(mut e: Entity, no: u32, mut p: Pen) {
+    if e.wrote(no, p) { return }
+    let value = blank(e.kind, no)
+    if e.has(no) {
+        let g = e.regs[e.slot(no)]
+        value = if g.base is .Some(v) { v.clone() } else { g.value.clone() }
+    }
+    e.write(no, move value, mut p)
+}

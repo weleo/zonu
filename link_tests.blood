@@ -58,6 +58,79 @@ test "URL replies follow the save, preserve drafts and refresh the open editor" 
     }
 }
 
+test "a link cannot finish the project of a new heading while its title is being typed" {
+    let a = zonu.App { book: zonu.Book.new() }
+    let id = a.book.add_list("Garden")
+    a.place = .List { id }
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    a.update(.Heading { act: .New { row: 0, ids: [] } }, mut cmds)
+    a.update(.Heading { act: .Type { text: "Beds" } }, mut cmds)
+    let .Some(out) = execute(a.book, "update-project?id=$id&canceled=true&auth-token=$SECRET") else { assert false; return }
+    assert busy(a, out.result)
+    a.update(.Heading { act: .Keep }, mut cmds)
+    assert a.book.headings.len() == 1 && a.book.headings[0].title == "Beds"
+}
+
+test "a page filter stays in the window and a project stays available to an open Quick Add" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("zonu-filter")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let home = zonu.store.Home.enter(.Stable, tmp.path())?
+        defer zonu.store.Home.leave(move home)
+        let a = zonu.App { book: zonu.Book.new(), links: save(home.source(), true)? }
+        let id = a.book.add_list("Trip")
+        let tag = a.book.fresh_id()
+        a.book.tags = [zonu.Tag { id: tag, name: "Home" }]
+        let r = ui.app.Runner.open_headless<zonu.host.Win, zonu.Msg>()
+        defer r.close()
+        let budget = Budget {}
+        let .Some(page) = read("${scheme()}:///show?id=$id&filter=Home") else { assert false; return }
+        let before = std.json.encode(a.book)
+        assert !run(mut r, mut a, home, mut budget, mut page, .None).1
+        assert a.filter.ids == [tag] && std.json.encode(a.book) == before
+        let .Some(b) = zonu.store.parse(before) else { assert false; return }
+        let reopened = zonu.App { book: move b, place: a.place }
+        assert reopened.filter.is_off()
+        a.bar.up = .Some(zonu.BarSpot { x: 0.0, top: 0.0, wide: 800.0 })
+        a.bar.to = .Project { id }
+        a.bar.text = "Pack"
+        let .Some(end) = read("${scheme()}:///update-project?id=$id&canceled=true&auth-token=${a.links.token}&x-error=demo://busy") else { assert false; return }
+        let (answer, changed) = run(mut r, mut a, home, mut budget, mut end, .None)
+        assert !changed && answer.starts_with("demo://busy?errorCode=4") && std.json.encode(a.book) == before && budget.times.is_empty()
+        assert a.bar.text == "Pack" && a.book.takes(a.bar.to)
+    }
+}
+
+test "a title supplied by a link stays literal in Quick Add" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let r = ui.app.Runner.open_headless<zonu.host.Win, zonu.Msg>()
+        defer r.close()
+        for (l, name) in [(zonu.Lang.En, "Read tomorrow"), (.Fr, "Lire demain"), (.Ja, "家賃 １５日"), (.ZhHant, "明天開會")] {
+            let dates: [Option<i64>; 2] = [.None, .Some(20820)]
+            for due in dates {
+                let a = zonu.App { book: zonu.Book.new(), lang: l, today: 20816, minute: 20816 * 1440 }
+                show(mut r, mut a, .Quick { title: name.clone(), list: zonu.INBOX, starred: false, deadline: due })
+                assert a.bar_parsed().title == name && a.bar_parsed().due == due
+                a.update(.Bar { act: .Enter }, mut ui.Cmds.new<zonu.Msg>())
+                assert a.book.todos.len() == 1 && a.book.todos[0].title == name && a.book.todos[0].due == due
+            }
+        }
+    }
+}
+
+test "changing the deadline in Quick Add leaves the title from a link intact" {
+    let a = zonu.App { book: zonu.Book.new(), lang: .En, today: DAY, minute: MINUTE }
+    let .Some(out) = execute(a.book, "add?title=Read%20tomorrow&show-quick-entry=true&auth-token=$SECRET") else { assert false; return }
+    let .Quick { title, list, starred, deadline, more } = out.result.destination else { assert false; return }
+    a.show_draft(title, list, starred, deadline, more)
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    a.update(.Bar { act: .Drop { to: .Days } }, mut cmds)
+    a.update(.Bar { act: .Day { day: DAY + 4 } }, mut cmds)
+    a.update(.Bar { act: .Enter }, mut cmds)
+    assert a.book.todos.len() == 1 && a.book.todos[0].due == .Some(DAY + 4)
+    assert a.book.todos[0].title == "Read tomorrow"
+}
+
 test "a script cannot replace a project name while it is being edited" {
     let a = zonu.App { book: zonu.Book.new() }
     let id = a.book.add_list("Draft")
@@ -84,4 +157,15 @@ test "a project note that a script replaced is taken back as one step, and then 
     assert a.book.lists[1].note == "A" && a.large_note() == .Some("A")
     zonu.pick_tests.tell(mut a, .Note { act: .Undo })
     assert a.book.lists[1].note == "" && !a.can_undo()
+}
+
+test "a link or script cannot navigate away from a heading title being typed" {
+    let a = zonu.headings_tests.open(zonu.headings_tests.roof(), 11)
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    a.update(.Heading { act: .Rename { id: 30 } }, mut cmds)
+    a.update(.Heading { act: .Type { text: "Slates" } }, mut cmds)
+    let to = zonu.command.ResultData { destination: .Page { place: .Today } }
+    assert busy(a, to)
+    a.update(.Heading { act: .Leave }, mut cmds)
+    assert !busy(a, to)
 }
