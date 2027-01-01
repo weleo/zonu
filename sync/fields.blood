@@ -43,8 +43,9 @@ const STOPPED: u32 = 37
 // 38 and 39 belong to the copies of templates (#106): the day one was made for, and the copy that it follows.
 /// The to-do that this one is the next one of. It can't be told from the id.
 const PREVIOUS: u32 = 40
-/// The day of the month that a repeat goes by, once somebody moved the due date. In the repeat itself it would take the
-/// rest of that along, over what another device changed there.
+/// The day of the month that a repeat goes by, and the due date it belongs to. In the repeat itself it would take the rest of
+/// that along, over what another device changed there. With another due date, that one says what the day is: somebody moved
+/// it and didn't know of this.
 const ANCHOR: u32 = 41
 
 // One book, even if the devices first wrote to it offline.
@@ -150,22 +151,32 @@ fn Entity.rule(e: Entity, repeat: Option<zonu.Repeat>) -> Option<zonu.Rule> {
     })
 }
 
-fn Entity.repeat(e: Entity) -> Option<zonu.Repeat> { anchored(e.value(REPEAT), e.value(ANCHOR)) }
+fn Entity.repeat(e: Entity) -> Option<zonu.Repeat> { anchored(e.value(REPEAT), e.value(ANCHOR), e.int(DUE)) }
 
-/// What two values of `REPEAT` and `ANCHOR` say together.
-priv fn anchored(repeat: Option<view zonu.sync.Value>, anchor: Option<view zonu.sync.Value>) -> Option<zonu.Repeat> {
+/// What `REPEAT` and `ANCHOR` say together.
+priv fn anchored(repeat: Option<view zonu.sync.Value>, anchor: Option<view zonu.sync.Value>, due: Option<i64>) -> Option<zonu.Repeat> {
     let .Some(.B { data }) = repeat else { return .None }
     let r = repeat_of(data)?
-    .Some(if anchor is .Some(.I { n }) { zonu.Repeat { anchor: std.num.clamp(n, 0, 31).to_u8(), ..r } } else { r })
+    .Some(if anchor is .Some(.I { n }) { zonu.Repeat { anchor: day_in(n, due), ..r } } else { r })
 }
 
-/// Which day it goes by is a field of its own, and written only where that changes.
-fn Entity.hold_repeat(mut e: Entity, x: Option<zonu.Repeat>, mut p: Pen) {
-    let had = anchored(e.based(REPEAT), e.based(ANCHOR))
+/// The value of `ANCHOR`.
+fn anchor_value(due: Option<i64>, day: u8) -> zonu.sync.Value { .I { n: std.num.clamp(due ?? 0, -zonu.FAR, zonu.FAR) * 32 + day.to_i64() } }
+
+fn day_in(n: i64, due: Option<i64>) -> u8 {
+    let of = n.div_floor(32)
+    let day = std.num.clamp(due ?? of, -zonu.FAR, zonu.FAR)
+    if of == day { (n - of * 32).to_u8() } else { zonu.dates.day_of_month(day) }
+}
+
+/// Which day it goes by is a field of its own. Moving the date alone doesn't write it, see `ANCHOR`.
+fn Entity.hold_repeat(mut e: Entity, x: Option<zonu.Repeat>, due: Option<i64>, mut p: Pen) {
+    let had = anchored(e.based(REPEAT), e.based(ANCHOR), due)
     e.hold(REPEAT, x is .None, mut p, { v => match v { .B { data } => repeat_of(data) is .Some(r) && x is .Some(y) && r.every == y.every && r.n == y.n, _ => x is .None } }, { => repeat_value(x) })
     let .Some(r) = x else { return }
-    let is_known = had is .None || had is .Some(y) && y.anchor == r.anchor
-    e.hold(ANCHOR, is_known, mut p, { v => match v { .I { n } => n == r.anchor.to_i64(), _ => is_known } }, { => zonu.sync.Value.I { n: r.anchor.to_i64() } })
+    // Whoever moves the date may not see that it repeats. So a new repeat always says which date its day is from.
+    let is_known = if had is .Some(y) && !e.wrote(REPEAT, p) { y.anchor == r.anchor } else { r.anchor == 0 }
+    e.hold(ANCHOR, is_known, mut p, { v => match v { .I { n } => day_in(n, due) == r.anchor, _ => is_known } }, { => anchor_value(due, r.anchor) })
 }
 
 /// The book has this repeat, whatever the fields say.
@@ -232,8 +243,8 @@ fn Entity.hold_stop(mut e: Entity, t: zonu.Todo, mut p: Pen) {
 }
 
 /// The repeat, and what it hides.
-fn Entity.hold_series(mut e: Entity, x: Option<zonu.Repeat>, mut p: Pen) {
-    e.hold_repeat(x, mut p)
+fn Entity.hold_series(mut e: Entity, x: Option<zonu.Repeat>, due: Option<i64>, mut p: Pen) {
+    e.hold_repeat(x, due, mut p)
     if e.wrote(REPEAT, p) { e.uncover(RULE, MOVED) }
 }
 
@@ -241,7 +252,8 @@ fn Entity.hold_list(mut e: Entity, l: zonu.List, template: Option<zonu.sync.Id>,
     e.hold_maybe(CREATED, l.created, mut p)
     e.hold_state(l.done_at, l.canceled, l.pending, mut p)
     e.hold_maybe(DUE, l.due, mut p)
-    e.hold_series(l.repeat, mut p)
+    e.hold_series(l.repeat, l.due, mut p)
+    e.follow_start(l.when, l.remind, mut p)
     e.hold_maybe(REMIND, l.remind, mut p)
     e.hold_text(NOTE, l.note, mut p)
     e.hold_json(WHEN, l.when, .None, mut p)

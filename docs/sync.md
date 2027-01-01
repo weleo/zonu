@@ -251,7 +251,7 @@ sources stays with each device. A project’s reminder flag is separate from the
 
 The meaning is that of [data-format.md](data-format.md). Times stay local minutes and `due` stays days. So a reminder for 17:00
 rings at 17:00 wherever the device is. The Inbox has the same fixed id everywhere (fifteen zero bytes and a one), always exists
-and is named by each device in its own language. The book uses that ID in its own kind. Memberships have derived IDs, as do [repeat occurrences](#repeating-to-dos). Other IDs are random.
+and is named by each device in its own language. The book uses that ID in its own kind. Memberships have derived IDs, as do loose lists (from their folder) and [repeat occurrences](#repeating-to-dos). Other IDs are random.
 
 Two numbers are reserved, because what they stand for belongs to one device: folder 5 (open in the sidebar) and to-do 11
 (`reminded`). No device writes them. One that receives them keeps them and passes them on, like a field it doesn't know, and
@@ -388,12 +388,14 @@ repeat or the list also writes whatever hidden value the book here no longer sho
 other devices only.
 
 **What isn't one answer stays apart.** The day of the month that a repeat goes by follows the due date, so it has a field of its own,
-41. Moving the date writes the date and that day, and not how often it repeats.
+41. It also says for which due date it was written. Where the date is another one by now, somebody moved it without knowing of that,
+and the day is the one of the new date. So moving the date only writes the date, and nobody's repeat.
 
 | Mac | iPhone (offline) | Everyone ends up with |
 | --- | --- | --- |
 | Makes "Pay rent" repeat monthly | | |
 | | Moves it from the 1st to the 3rd | Monthly, on the 3rd |
+| | Chooses the same date again, which is no edit. It is 28 February, and the rent is due on the 31st | Still monthly, on the 31st |
 
 ### A clock that is wrong
 
@@ -538,6 +540,11 @@ doesn't make the title an edit, nor does a finished subtask make its name one. T
 The fingerprint `made` tells what the next one was like at first, if there are up to ten differences. Beyond that, and if the
 same thing was changed in both at once, all that differs counts as theirs.
 
+**Before switching sync on**, let more than ten be told apart. Until then an old note can win: on the Mac somebody changes the note of
+Monday's, ticks it off, changes more than ten things in next Monday's, all before sync has looked once, and then chooses **Send**.
+The note in next Monday's counts as an edit then, and wins over what the iPhone wrote there. For that, `made` has to hold a fingerprint
+for each part instead of one for all.
+
 The first time, the device writes only what is set. The id can also come up a second time: tick off, delete the next one, reopen,
 take out a subtask, tick off again. The deleted next one then comes back to life. The device writes what is different, over edits as
 well if it knew them, and marks every subtask, comment and file it knows of and that isn't in the new copy as deleted. Otherwise the
@@ -604,7 +611,6 @@ device wrote last in a field, one is there in the end.
 
 What stays open is rare and accepted:
 
-- If one device makes a repeat monthly while another moves the date, the one after next can fall on the day of the old date.
 - A next one with a random id, after 16 series from the same to-do, can't be found from the one before. If somebody touches it elsewhere
   while the one before is reopened here, it is deleted all the same.
 - Whoever deletes this Monday's **and** next Monday's while another device unticks this one has ended the series.
@@ -619,9 +625,35 @@ stays in the sync file. This must never be sent as a change, or two devices coul
 The list for to-dos without a project is one of these cases. Two devices can each make one offline, and there may be only one
 outside all areas and one in each. All devices show the same one, with the to-dos of both. If there is one whose id follows from
 its folder (`member_id` of the folder with the name `loose`), as newer devices make them, it is that one. Otherwise it is the
-first by position and then by id. The others stay in the sync file. One that has something of its own, like a note, shows as a
-project. In the same way, a to-do with a start that ends up in the Inbox shows without a project. Whoever then changes its start
-also sends the place where they saw it.
+first by position and then by id. The others stay in the sync file, and nobody sends anything. Only the device that made one with a
+random id gives it the right one when a newer Zonu opens it, and deletes the old one. The to-dos in it aren't written again, as that
+would win over a move that is still on its way: everybody shows what is in the old one in the new one. One that has something
+of its own, like a note, shows as a project.
+
+In the same way, a to-do with a start that is in the Inbox shows without a project. So a start chosen in the Inbox only sends the
+start, and not that it goes there. Whoever then clears the start also sends the place where they saw it, as it doesn't go back.
+
+### What the app does along with a choice
+
+Some choices change more than what was chosen. If the window is behind, what comes along isn't an answer to what has arrived. So it
+comes out as if the window had shown that already:
+
+| Arrived, but not in the window yet | Chosen in the window | Everyone ends up with |
+| --- | --- | --- |
+| Moved from the Inbox to "Home", also if that arrives only later | Someday, Anytime, Today or a day, which also takes it out of the Inbox | In "Home", with that start |
+| The same | The same, and undone at once | In "Home", without a start |
+| The same | Moved to "Work" | In "Work": that is a choice of its own |
+| The same | Deleted | In the Trash, and putting it back leads to "Home" |
+| The same | Completed, tagged | In "Home", completed or tagged |
+| Moved out of an area, a to-do or a project | Deletes that area, which puts what is left outside | Where it was moved to |
+| Given the start Someday | Moved out of its project, which gives one without a start Anytime | Someday |
+| Reminder moved from 10:00 to 11:00 | Another start day, which takes the reminder along | That day at 11:00 |
+
+Two choices can't be told apart afterwards: Anytime in the Inbox and a move to No Project. Then it stays in the project. And one
+thing isn't done: a repeat for a to-do without a date gives it today's, also if a date from elsewhere has arrived in that moment.
+
+The next one of a repeating to-do is a copy of what the window showed. A title or list that has arrived but wasn't in the window yet
+counts for the completed one only, just as if that device had been offline.
 
 ## Snapshots and clearing up
 
@@ -836,6 +868,9 @@ Two details of the numbers in `zonu.json`:
   is a second line and no proof: two unrelated to-dos can share a number and a minute. What protects against another `zonu.json`
   put in place is the [seal and the person's choice](#not-deleting-everything-by-mistake).
 
+A loose list has a number like any other. Only its ID follows from its folder. If 0.3.0 drops `loose`, the list in the file becomes a
+project with an ID of its own, and the loose list stays what it is on the other devices.
+
 ### Two files and a crash
 
 The book and what the engine knows about it are two files, and the Mac can stop between any two steps. So every change to the
@@ -992,7 +1027,8 @@ So the app can't promise "everything as on Monday, everywhere". It says that the
 what they add later still arrives. What the Mac had before is in the copy **Before restore**.
 
 The comparison runs right after the restore, before the next edit. The restored book would hand out numbers again that the sync
-file already knows, so `next_id` is raised above all of them.
+file already knows, so restoring keeps `next_id` at least as high as in the book it replaces, and comparing raises it above all numbers
+that sync knows.
 
 ### Not deleting everything by mistake
 
@@ -1019,6 +1055,19 @@ deleted, and waits for one of two answers:
 
 This holds for one deleted to-do as well as for all of them. An earlier draft asked only above 20 to-dos and half of the book, and
 would have let the loss of 20 out of 20 through. The check of `created` [above](#from-todays-zonujson) stays as a second line.
+
+**Before switching sync on**, keep an older file that somebody put back by hand from passing on edits to the wrong thing. The same goes for a
+backup that is restored after a damaged file was set aside. Such a file counts on from a lower `next_id` than the sync file has. What is
+made there before the engine looks gets numbers that already mean something else. A list, area, heading or tag is then taken for the one
+that had the number, and so is a to-do of the same minute. **Join** is safe, **Send** isn't.
+
+Reproduce this with two devices from `sync/world_tests.blood`:
+
+1. A's book has “Kept”. Keep a copy of it. Then A gets the list “Work” and the to-do “Tuesday”, and both devices sync.
+2. In the copy, add the list “Home” and the to-do “New”, created in the same minute as “Tuesday”. Save it as A's `zonu.json` and restart A.
+3. B adds “For work” to “Work”, writes the note “for Tuesday” on “Tuesday”, and syncs.
+4. A asks. Choose **Send**, and sync both twice. Now “New” has the note “for Tuesday”, and “For work” is in “Home”. Instead, “New” must have
+   no note and “For work” must not be in “Home”. It may stay in “Work” or go to the Inbox, and something may be there twice.
 
 An interrupted restore needs nothing special. Either the restored `zonu.json` is there, and doesn't match the seal, or it isn't.
 
@@ -1667,7 +1716,8 @@ every change and devices that check it, and a separate key for each list an agen
   If it is refused once more, things are as before, and what is left is [a new book](#a-new-book). Edits wait on the device.
 - **iPhone:** the same engine. Background time is short there, so the pull on opening counts most.
 - **Web:** the JavaScript codec, a place for the number in the browser, and an honest word about trusting the page.
-- **Before enabling sync**, fix [a second deletion in the same minute](#edit-against-delete) for projects and to-dos.
+- **Before enabling sync**, fix [a second deletion in the same minute](#edit-against-delete) for projects and to-dos,
+  [an older file put back by hand](#not-deleting-everything-by-mistake) and [more than ten changes before the first look](#repeating-to-dos).
 - **Server:** [the plain module, the adapters for Neon and Redis, and the entry points](#portable-in-code), limits, spending caps, [what has to be
   tried first](#before-a-public-server), monitoring without content.
 - **Text:** the README's Privacy section, the website's privacy page, [data-format.md](data-format.md). IP addresses are

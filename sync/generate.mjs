@@ -202,7 +202,18 @@ for (const kind of [4,6]) for (const branch of [0,1]) {
 const ceiling = {max:s.MAX_HLC, reject:s.MAX_HLC+1n, badNow:Number((s.MAX_HLC>>16n)+1n)}
 assert.throws(()=>s.tick(0n,ceiling.badNow))
 assert.throws(()=>s.receive(0n,ceiling.reject))
-save('order', { clock, ceiling, positions, openEnds:{inserts:10000,first,end}, nextIds, copiedChildren })
+// The day a repeat goes by: kept for the date it was written for, and otherwise that of the date.
+const repeatDays = []
+for (const [of, day] of [[20544,31],[20544,28],[-20544,30],[0,1],[20544,0]])
+  for (const due of [of, of+2, null]) {
+    const value = of*32 + day
+    repeatDays.push({value:String(value), due, day:s.repeatDay(value,due)})
+  }
+// The next one names the one before (40) ahead of that day (41).
+const complete41 = [born,nil(2),b(3,'80'),str(4,'Rent'),u(5,0),i(6,123),nil(7),i(8,20544),b(9,'02011f'),nil(10),str(12,''),nil(13),i(41,20544*32+31)]
+const successor = s.encodeBatch({node:A, ops:(await s.occurrence(new Map(),todo,complete41,[])).map(x=>({...x,hlc:'65536'}))})
+assert.deepEqual(s.decodeBatch(successor).ops[1].fields.slice(-2).map(f=>f.number),[40,41])
+save('order', { clock, ceiling, positions, openEnds:{inserts:10000,first,end}, nextIds, copiedChildren, repeatDays, successor })
 
 const edit = op(65539,[str(4,'Coffee')])
 const del = op(65538,[u(1,0)])

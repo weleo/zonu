@@ -21,7 +21,7 @@ Nobody has used an earlier one, as sync has never been switched on.
   variants and reasons for refusing an input.
 - Next occurrences and copied children: hash the previous ID instead of counting up, so two series can't meet under one ID.
   Update order.json and merge.json.
-- Add to-do 40 (previous), since that can't be told from the ID, and 41 (repeat day) for projects and to-dos.
+- Add to-do 40 (previous), since that can't be told from the ID, and 41 (repeat day, with its due date) for projects and to-dos.
 
 Revision 5 corrections to f537b48. No layout changes.
 
@@ -157,9 +157,16 @@ parent ID, 16-byte target, U occurrence and name as raw UTF-8 without length. Or
 - The name is empty where unused. Occurrence counts earlier instances of the same name
   in the same row, starting at zero, so repeated names and calendar identifiers stay distinct.
 
+A loose list (kind 2, field 21 true) has the ID that the same hash gives for parent kind 1, its folder's ID (sixteen zero
+bytes outside all folders), a zero target, occurrence 0 and the name `loose`. A device never draws a random ID for one, so
+two that were offline write the same list. To-dos in a loose list with another ID show in the derived one of the same folder
+as soon as that is there, also if the other one is deleted. Nobody writes their parent for it.
+
 Repeat payload = U every (Day 0, Week 1, Month 2, Year 3), U n (1..999), U anchor (0..31).
-If repeat day (41) is there and not null, it counts in place of that anchor. Write it when only the anchor changes, and repeat (9)
-only when every or n does. So a new date never takes an older repeat along.
+Repeat day (41) is 32 times the due date it was written for, plus the day (0..31). If it is there and not null, it counts in place
+of that anchor: for that due date the day in it, and for any other the day of the month of the due date. Without a due date, the
+day in it. Write it with every new repeat and when only the day changes, repeat (9) only when every or n does, and neither for a
+new date. So a new date never takes an older repeat along. `repeatDays` in order.json has examples.
 Times are local minutes, due is days, both since 1970. Null maps to absent, folder 0 or next 0.
 Parent gives folder of list, list of to-do or to-do of child. Top level has null parent.
 Local IDs, next_id, version and the preferences present in 0.3.0 stay local. File contents stay local.
