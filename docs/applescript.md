@@ -26,25 +26,55 @@ With no to-do selected in a project, the selection includes the project itself.
 
 Keep the reference returned by `make` or use `to do id "42"` with an ID from this book.
 A name must be unique within the collection. Positions start at 1 and can change after an edit.
+If a name matches several items, use an ID. A missing object gives error -1728 and a read-only
+property gives -10003.
+
+You can filter a collection with one comparison. These examples read names, then change just
+the matching to-dos in one command.
+
+```applescript
+tell application "Zonu"
+    get name of every to do of project "Garden" whose status is open
+    set starred of every to do whose name begins with "Order " to true
+end tell
+```
+
+Use a single text, status, boolean or date comparison. Text ignores case. Compound conditions
+and custom comparison options are refused. A group edit takes one collection or a list of
+references of the same kind. Zonu resolves them all before changing anything. Repeated IDs,
+mixed kinds and empty selections are refused.
 
 - `move seeds to list "Today"` changes the start without changing the deadline.
   Use `schedule` for a future day. Use `set due date of seeds to ""` to clear the deadline.
 - `complete seeds` marks the to-do done. Set its `status` to `open` to reopen it.
+  You can also set `completion date` to a past date or clear it with `""`. Dates with
+  times have minute precision. Finish a project's open to-dos before finishing the project.
+- `show quick entry panel with properties {name:"Order seeds", notes:"Red beans"}` opens
+  a draft. Use `show quick entry panel with autofill yes` for a link from the app in front.
+  If macOS denies access or the other app cannot supply one, the panel still opens.
+- `log completed now` sends waiting items to the Logbook.
 - `delete project of seeds` takes the to-do out of its project and keeps it in the same area.
 - `delete seeds` moves the to-do to Trash. Get `to dos of list "Trash"` or
   `projects of list "Trash"` and pass a returned reference to `restore`. Restore a project
   to bring back the to-dos inside it. If you deleted a to-do separately, restore its project first.
   Without its project the to-do keeps its start, or returns to the Inbox if it had none.
+- `delete area "Garden"` removes the area immediately and sends its open projects and
+  open to-dos to Trash. Finished work stays in the Logbook. **`empty trash` permanently
+  erases the contents of Trash.**
 - Renaming a tag reaches everything that has it, also in Trash. Its hashtags in titles become the tag itself.
 - Stored tags and hashtags in titles appear together. Changing `tag names` can remove hashtags
   from the title. Use `delete tag "Shopping" of seeds` to remove one assignment.
 - `parse quicksilver input "Order seeds #home [Garden] ::Red beans >+2"` adds a to-do with
   a deadline two days from today. Brackets accept a unique project or area name.
+  The [Alfred workflow](../mac/alfred/README.md) sends this line with the `+` keyword.
 
 Zonu rejects ambiguous references, unsupported properties and edits that would interrupt a draft
-or break a repeating series. Each command saves as a unit. Earlier commands in a script stay saved
-if a later command fails. In Zonu, ⌘Z takes back a script’s edits one command at a time, and ⇧⌘Z brings them back. While a menu or dialog is open
-in Zonu, a command waits for up to a minute or the script’s own timeout. After that Zonu drops it and changes nothing. Scripts can delete unused tags. They cannot erase areas, delete tags in use or empty Trash.
+or break a repeating series. A finished project cannot receive new items. Use the app for an
+edit that needs a decision about a reminder, a repeating item or a template. A command that
+would change more than 250 records is refused in full, including when emptying Trash.
+Each command saves as a unit. Earlier commands in a script stay saved
+if a later command fails. ⌘Z takes back one command at a time, and ⇧⌘Z brings it back. Emptying Trash ends this history. While a menu or dialog is open
+in Zonu, a command waits for up to a minute or the script’s own timeout. After that Zonu drops it and changes nothing. Scripts can delete unused tags. They cannot delete tags in use.
 
 ## Scripts menu
 

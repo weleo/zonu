@@ -1,6 +1,7 @@
 // Apple events only. Resolve nothing here (in particular, no Cocoa key paths).
 // The main loop answers after Blood has validated the command and saved any edit.
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -22,7 +23,7 @@ static const Term core[] = {
     {'crel', @"make"}, {'move', @"move"}, {'delo', @"delete"}, {0}
 };
 static const Term custom[] = {
-    {'Zsch', @"schedule"}, {'Zlog', @"log"}, {'Zrst', @"restore"},
+    {'Zsch', @"schedule"}, {'Zlog', @"log"}, {'Zrst', @"restore"}, {'Zemp', @"empty"},
     {'Zdon', @"complete"}, {'Zshw', @"show"}, {'Zedt', @"edit"}, {'Zqck', @"quick"}, {'Zprs', @"parse"}, {0}
 };
 
@@ -63,7 +64,10 @@ static NSDictionary *selector(NSString *kind, NSString *form, NSString *key) {
     return kind && form && key ? @{@"kind": kind, @"form": form, @"key": key} : nil;
 }
 
+static NSDictionary *whose(NSString *kind, AE *test);
+
 static NSDictionary *element(NSString *kind, OSType form, AE *key) {
+    if (form == formTest) return whose(kind, key);
     if (form == formName) return selector(kind, @"name", text(key));
     if (form == formUniqueID) return selector(kind, @"id", text(key));
     if (form != formAbsolutePosition) return nil;
@@ -127,6 +131,20 @@ static NSCalendar *calendar(void) {
     return [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
 }
 
+static NSString *dateText(AE *d, BOOL dayOnly) {
+    if (code(d, typeType) == 'msng') return @"";
+    if (d.descriptorType != typeLongDateTime || AEGetDescDataSize(d.aeDesc) != 8) return nil;
+    NSDate *date = d.dateValue;
+    if (!date || !isfinite(date.timeIntervalSince1970) || fabs(date.timeIntervalSince1970) > 254000000000.) return nil;
+    NSCalendar *local = calendar();
+    NSInteger era, year, month, day;
+    [local getEra:&era year:&year month:&month day:&day fromDate:date];
+    if (era != 1 || year < 1 || year > 9999) return nil;
+    if (dayOnly) return [NSString stringWithFormat:@"%04ld-%02ld-%02ld", year, month, day];
+    NSTimeInterval wall = date.timeIntervalSince1970 + [local.timeZone secondsFromGMTForDate:date];
+    return @((int64_t)floor(wall / 60.)).stringValue;
+}
+
 static NSString *field(NSMutableDictionary *r, OSType prop, AE *d) {
     switch (prop) {
         case 'pnam': case 'Znts': case 'Ztgn': return text(d);
@@ -138,17 +156,13 @@ static NSString *field(NSMutableDictionary *r, OSType prop, AE *d) {
                 return @"";
             }
             return [text(d) isEqual:@""] || code(d, typeType) == 'msng' ? @"" : nil;
-        case 'Zdue': case 'Zact': {
-            if ([text(d) isEqual:@""] || code(d, typeType) == 'msng') return @"";
-            if (d.descriptorType != typeLongDateTime || AEGetDescDataSize(d.aeDesc) != 8) return nil;
-            NSDate *date = d.dateValue;
-            if (!date || !isfinite(date.timeIntervalSince1970) || fabs(date.timeIntervalSince1970) > 254000000000.) return nil;
-            NSInteger era, year, month, day;
-            [calendar() getEra:&era year:&year month:&month day:&day fromDate:date];
-            if (era != 1 || year < 1 || year > 9999) return nil;
-            return [NSString stringWithFormat:@"%04ld-%02ld-%02ld", year, month, day];
-        }
-        case 'Zstr':
+        case 'Zdue': case 'Zact': case 'Zfin':
+            return [text(d) isEqual:@""] ? @"" : dateText(d, prop != 'Zfin');
+        case 'Zstr': case 'Zaut':
+            if (prop == 'Zaut') {
+                if (code(d, typeEnumerated) == kAEYes) return @"true";
+                if (code(d, typeEnumerated) == kAENo) return @"false";
+            }
             if (d.descriptorType == typeBoolean && AEGetDescDataSize(d.aeDesc) == 1) {
                 uint8_t b;
                 if (AEGetDescData(d.aeDesc, &b, 1) != noErr || b > 1) return nil;
@@ -169,13 +183,62 @@ static NSString *field(NSMutableDictionary *r, OSType prop, AE *d) {
     }
 }
 
-static BOOL fields(NSMutableDictionary *r, AE *record) {
+// One comparison against a literal. AppleScript encodes ≠ as NOT(=).
+// Never narrow a compound predicate to one term, even on a read.
+static NSDictionary *whose(NSString *kind, AE *test) {
+    static const Term comparisons[] = {
+        {kAEEquals, @"eq"}, {kAELessThan, @"lt"}, {kAELessThanEquals, @"le"},
+        {kAEGreaterThan, @"gt"}, {kAEGreaterThanEquals, @"ge"},
+        {kAEContains, @"contains"}, {kAEBeginsWith, @"begins"}, {kAEEndsWith, @"ends"}, {0}
+    };
+    BOOL negated = test.descriptorType == typeLogicalDescriptor;
+    if (negated) {
+        AE *terms = [test descriptorForKeyword:keyAELogicalTerms];
+        if (test.numberOfItems != 2 || code([test descriptorForKeyword:keyAELogicalOperator], typeEnumerated) != kAENOT ||
+            terms.descriptorType != typeAEList || terms.numberOfItems != 1) return nil;
+        test = [terms descriptorAtIndex:1];
+    }
+    if (!kind || test.descriptorType != typeCompDescriptor || test.numberOfItems != 3) return nil;
+    OSType relation = code([test descriptorForKeyword:keyAECompOperator], typeEnumerated);
+    if (negated && relation != kAEEquals) return nil;
+    NSString *op = negated ? @"ne" : nameOf(comparisons, relation);
+    AE *left = [test descriptorForKeyword:keyAEObject1];
+    AE *right = [test descriptorForKeyword:keyAEObject2];
+    if (!op || left.descriptorType != typeObjectSpecifier || left.numberOfItems != 4 ||
+        code([left descriptorForKeyword:keyAEDesiredClass], typeType) != typeProperty ||
+        code([left descriptorForKeyword:keyAEKeyForm], typeEnumerated) != formPropertyID) return nil;
+    AE *base = [left descriptorForKeyword:keyAEContainer];
+    if (base.descriptorType != typeObjectBeingExamined || AEGetDescDataSize(base.aeDesc)) return nil;
+    OSType prop = code([left descriptorForKeyword:keyAEKeyData], typeType);
+    NSString *key;
+    switch (prop) {
+        case 'ID  ': case 'pnam': case 'Znts': case 'Ztgn': key = text(right); break;
+        case 'Zsts': case 'Zstr': key = field(nil, prop, right); break;
+        case 'Zdue': case 'Zact': key = dateText(right, YES); break;
+        case 'Zfin': case 'Zcan': case 'asmo': case 'ascd': key = dateText(right, NO); break;
+        default: return nil;
+    }
+    return key ? @{@"kind":kind, @"form":@"whose", @"property":nameOf(properties, prop), @"op":op, @"key":key} : nil;
+}
+
+// Read-only terms have no input representation. Reject before decoding values,
+// including in a record alongside otherwise writable properties.
+static NSString *assignment(NSMutableDictionary *r, OSType prop, AE *d, int32_t *error) {
+    switch (prop) {
+        case 'ID  ': case 'vers': case 'pcls': case 'asmo': case 'ascd': case 'Zcan': case 'Ztag':
+            *error = errAENotModifiable;
+            return nil;
+        default: return field(r, prop, d);
+    }
+}
+
+static BOOL fields(NSMutableDictionary *r, AE *record, int32_t *error) {
     if (record.descriptorType != typeAERecord || record.numberOfItems > 12) return NO;
     NSMutableDictionary *out = [NSMutableDictionary new];
     for (NSInteger i = 1; i <= record.numberOfItems; ++i) {
         OSType prop = [record keywordForDescriptorAtIndex:i];
         NSString *key = nameOf(properties, prop);
-        NSString *value = field(r, prop, [record descriptorAtIndex:i]);
+        NSString *value = assignment(r, prop, [record descriptorAtIndex:i], error);
         if (!key || !value || out[key]) return NO;
         out[key] = value;
     }
@@ -185,8 +248,9 @@ static BOOL fields(NSMutableDictionary *r, AE *record) {
     return YES;
 }
 
-static NSDictionary *decode(AE *event) {
-    if (AEGetDescDataSize(event.aeDesc) > 262144) return nil;
+static NSDictionary *readCommand(AE *event, int32_t *error) {
+    *error = errAEWrongDataType;
+    if (AEGetDescDataSize(event.aeDesc) > 262144 || (event.eventClass != 'core' && event.eventClass != 'Zonu')) return nil;
     AEEventID op = event.eventID;
     NSString *verb = nameOf(event.eventClass == 'core' ? core : custom, op);
     if (!verb) return nil;
@@ -197,7 +261,10 @@ static NSDictionary *decode(AE *event) {
     AE *props = [event paramDescriptorForKeyword:'prdt'];
     // Count consumed parameters, including optional ones. Never discard a partial edit.
     NSInteger n = event.numberOfItems;
-    if (op == 'Zlog') return n == 0 ? r : nil;
+    if (op == 'Zlog' || op == 'Zemp') {
+        AE *subject = [event attributeDescriptorForKeyword:'subj'];
+        return n == 0 && (!subject || (subject.descriptorType == typeNull && !AEGetDescDataSize(subject.aeDesc))) ? r : nil;
+    }
     if (op == 'crel' || op == 'Zqck') {
         if (op == 'crel') {
             r[@"kind"] = nameOf(classes, code(kind, typeType));
@@ -206,8 +273,13 @@ static NSDictionary *decode(AE *event) {
             if (at) --n;
             else at = [event attributeDescriptorForKeyword:'subj'];
             if (at && !location(r, at)) return nil;
+        } else if ([event paramDescriptorForKeyword:'Zaut']) {
+            NSString *flag = field(r, 'Zaut', [event paramDescriptorForKeyword:'Zaut']);
+            if (!flag) return nil;
+            r[@"autofill"] = @([flag isEqual:@"true"]);
+            --n;
         }
-        if (props && !fields(r, props)) return nil;
+        if (props && !fields(r, props, error)) return nil;
         return n == (props ? 1 : 0) ? r : nil;
     }
     if (op == 'Zprs') {
@@ -216,15 +288,39 @@ static NSDictionary *decode(AE *event) {
         r[@"fields"] = @{@"name": line};
         return r;
     }
-    NSMutableArray *steps = path(target, r);
-    if (!steps) return nil;
-    r[@"path"] = steps;
+    // An unsupported comparison mode can broaden the target of an edit.
+    AE *flags = [event attributeDescriptorForKeyword:enumConsidsAndIgnores];
+    uint32_t replies = kASConsiderRepliesIgnoreMask | kASConsiderRepliesConsiderMask;
+    if (flags && (code(flags, typeUInt32) & ~replies) != kAECaseIgnoreMask) return nil;
+    NSMutableArray *steps = nil;
+    if (target.descriptorType == typeAEList) {
+        if (!target.numberOfItems || target.numberOfItems > 250) return nil;
+        NSMutableArray *paths = [NSMutableArray new];
+        for (NSInteger i = 1; i <= target.numberOfItems; ++i) {
+            NSMutableDictionary *item = [NSMutableDictionary new];
+            NSArray *one = path([target descriptorAtIndex:i], item);
+            if (!one.count) return nil;
+            if (i == 1) r[@"property"] = item[@"property"];
+            else if (![(r[@"property"] ?: @"") isEqual:(item[@"property"] ?: @"")]) return nil;
+            [paths addObject:one];
+        }
+        r[@"paths"] = paths;
+    } else {
+        steps = path(target, r);
+        if (!steps) return nil;
+        r[@"path"] = steps;
+    }
     --n;
     if (op == 'cnte' && kind) {
         OSType type = code(kind, typeType);
-        NSString *item = type == 'Zsel' ? @"selected" : nameOf(classes, type);
-        if (!item || r[@"property"]) return nil;
-        [steps addObject:selector(item, @"all", @"")];
+        if (!steps || r[@"property"]) return nil;
+        if (type == 'cobj') {
+            if (![steps.lastObject[@"form"] isEqual:@"whose"]) return nil;
+        } else {
+            NSString *item = type == 'Zsel' ? @"selected" : nameOf(classes, type);
+            if (!item) return nil;
+            [steps addObject:selector(item, @"all", @"")];
+        }
         --n;
     } else if (op == 'Zsch') {
         NSString *date = field(r, 'Zact', [event paramDescriptorForKeyword:'Zfor']);
@@ -238,10 +334,14 @@ static NSDictionary *decode(AE *event) {
         AE *data = [event paramDescriptorForKeyword:'data'];
         NSString *key = r[@"property"];
         if (!key || !data) return nil;
+        if (steps && (!steps.count || [steps.lastObject[@"kind"] isEqual:@"list"])) {
+            *error = errAENotModifiable;
+            return nil;
+        }
         if ([key isEqual:@"properties"]) {
-            if (!fields(r, data)) return nil;
+            if (!fields(r, data, error)) return nil;
         } else {
-            NSString *value = field(r, codeOf(properties, key), data);
+            NSString *value = assignment(r, codeOf(properties, key), data, error);
             if (!value) return nil;
             r[@"fields"] = @{key: value};
         }
@@ -315,6 +415,8 @@ uint32_t zonu_language(void);
 
 static void reject(AE *reply, int32_t error, NSString *message) {
     if (reply.descriptorType == typeNull) return;
+    if (!message && error == errAENotModifiable)
+        message = zonu_language() ? @"Diese Eigenschaft lässt sich nicht ändern." : @"This property cannot be changed.";
     if (!message) message = zonu_language() ? @"Ungültiger AppleScript-Befehl." : @"Invalid AppleScript command.";
     [reply setParamDescriptor:[AE descriptorWithInt32:error] forKeyword:keyErrorNumber];
     [reply setParamDescriptor:[AE descriptorWithString:message] forKeyword:keyErrorString];
@@ -336,13 +438,14 @@ static NSAppleEventManagerSuspensionID suspended;
         return;
     }
     NSData *bytes;
+    int32_t error = errAEWrongDataType;
     @try {
-        NSDictionary *command = decode(event);
+        NSDictionary *command = readCommand(event, &error);
         if (command) bytes = [NSJSONSerialization dataWithJSONObject:command options:0 error:nil];
     } @catch (NSException *exception) {
         bytes = nil;
     }
-    if (!bytes.length || bytes.length > 262144) { reject(reply, errAEWrongDataType, nil); return; }
+    if (!bytes.length || bytes.length > 262144) { reject(reply, error, nil); return; }
     suspended = [NSAppleEventManager.sharedAppleEventManager suspendCurrentAppleEvent];
     if (!suspended) { reject(reply, errAEEventNotHandled, nil); return; }
     pending = bytes;
