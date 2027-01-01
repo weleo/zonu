@@ -290,3 +290,34 @@ test('a device takes over the place it left behind, and nobody else does', async
   await back.body.cancel()
   for (const group of db.redis.leases.values()) assert.equal(group.size, 0)
 })
+
+test('giving up a takeover never lets a change reach nine listeners', { timeout: 5000 }, async t => {
+  const db = backend()
+  const as = i => ({ ...listen, headers: { 'zonu-listener': String(i).repeat(32) } })
+  const readers = []
+  t.after(() => Promise.all(readers.map(r => r.cancel())))
+  async function open(i) {
+    const response = await status(send(db.instance(), as(i)), 200)
+    const reader = response.body.getReader()
+    readers.push(reader)
+    assert.equal((await reader.read()).done, false)
+  }
+  for (let i = 0; i < 8; i++) await open(i)
+  await status(send(db.instance(), as(8)), 429)
+  // The first device connects again on another instance and leaves as soon as Redis has given it the place.
+  const stop = new AbortController()
+  const again = db.instance(async (url, init) => {
+    const response = await db.request(url, init)
+    if (init.body?.includes("'ZADD'")) stop.abort()
+    return response
+  })
+  await status(send(again, { ...as(0), signal: stop.signal }), 503)
+  await open(8)
+  await status(send(db.instance(), { body: api.push([record()]) }), 200)
+  const heard = await Promise.all(readers.map(async r => {
+    const { done, value } = await r.read()
+    return done ? 'ended' : new TextDecoder().decode(value)
+  }))
+  assert.deepEqual(heard, ['ended', ...Array(8).fill('data: 1\n\n')])
+  for (const group of db.redis.leases.values()) assert.equal(group.size, 8)
+})

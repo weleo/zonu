@@ -1,4 +1,4 @@
-// In-memory Upstash REST double. Interpret the three EVAL calls by their
+// In-memory Upstash REST double. Interpret the three EVAL calls and the plain commands by their
 // contract, without running Lua. Charge EVAL and each inner Redis command.
 export class FakeRedis {
   calls = []
@@ -45,6 +45,7 @@ export class FakeRedis {
       for (const send of this.subscribers) send('message,' + value + ',' + n)
       return Response.json({ result: this.subscribers.size })
     }
+    if (command === 'ZSCORE') return Response.json({ result: this.leases.get(value)?.get(n)?.toString() ?? null })
     if (command === 'EVAL') {
       const keys = params.slice(0, +n), args = params.slice(+n)
       if (value.includes("'GET'")) return Response.json({ result: this.limit(keys, args) })

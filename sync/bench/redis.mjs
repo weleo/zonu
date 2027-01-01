@@ -61,7 +61,9 @@ async function trial(instance) {
   const before = await c.acquire(named, 20000, listener)
   const neighbour = await d.acquire(named, 20000)
   const after = await d.acquire(named, 20000, listener)
-  results.takenOver = [!!before, !!neighbour, !!after, await before.renew(), await neighbour.renew(), await after.renew()]
+  results.takenOver = [!!before, !!neighbour, !!after]
+  results.held = [await before.held(), await neighbour.held(), await after.held()]
+  results.renewable = [await before.renew(), await neighbour.renew(), await after.renew()]
   await before.release() // Late, and no longer its place.
   results.stillFull = await c.acquire(named, 20000)
   await Promise.all([neighbour.release(), after.release()])

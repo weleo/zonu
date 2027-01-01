@@ -19,7 +19,7 @@ return 0`
 // Check both sets before writing either. Use one clock across instances.
 // A renewal (no capacities) may never recreate an expired or released id.
 // An id starts with the listener's name within this book. Whoever comes back under the same name
-// takes over the place left behind, and the old stream fails its next renewal.
+// takes over the place left behind. The old stream hears no more changes from then on, see `held`.
 const lease = `
 local time = redis.call('TIME')
 local now = time[1] * 1000 + math.floor(time[2] / 1000)
@@ -67,7 +67,7 @@ export class Redis {
     this.now = now
   }
 
-  async command(...args) {
+  async request(...args) {
     const response = await this.fetch(this.url, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeout),
       headers: { ...this.headers, 'Content-Type': 'application/json' },
@@ -78,7 +78,13 @@ export class Redis {
       throw new Error('Redis unavailable')
     }
     const { result, error } = await response.json()
-    if (error || !Number.isSafeInteger(result) || result < 0) throw new Error('Redis command failed')
+    if (error || result === undefined) throw new Error('Redis command failed')
+    return result
+  }
+
+  async command(...args) {
+    const result = await this.request(...args)
+    if (!Number.isSafeInteger(result) || result < 0) throw new Error('Redis command failed')
     return result
   }
 
@@ -106,7 +112,9 @@ export class Redis {
       await giveBack().catch(() => {})
       throw err
     }
-    return { renew: async () => await claim() === 1, release: giveBack }
+    // Nobody else gets the place before this id is out of the set of the book, even if it has expired.
+    const held = async () => await this.request('ZSCORE', keys[0], id) !== null
+    return { renew: async () => await claim() === 1, held, release: giveBack }
   }
 
   publish(book, head) {
