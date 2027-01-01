@@ -171,7 +171,6 @@ Not covered: what is being composed in a search or a date, which isn't saved any
   What a completion makes in the same message is part of that step and comes and goes with it.
 - After ⌘Z on Log Completed the clock may log the same to-dos again, for example on a new day. Then there is nothing left to redo, and Redo goes.
 - Comments that weren't sent are kept as long as undo can lead to their to-do. There is no limit to their length.
-- `view/fields_tests.blood` leaves Quick Add only by its window, sends comments without a real Return, and leaves out the field of Find.
 
 ### Adding an action after this
 
