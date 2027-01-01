@@ -290,7 +290,7 @@ test "clicks around the card close it and clicks on the card leave it open" {
     let card = box_of(w, todo)
     // A click on the picture closes the card, one on the card never does.
     let id = a.open
-    for at in [(card.x + 100.0, card.y - 7.0), (1173.0, 400.0)] {
+    for at in [(card.x + card.w + 7.0, card.y + 20.0), (1173.0, 400.0)] {
         click(mut w, mut a, at.0, at.1)
         assert a.open == 0
         tell(mut w, mut a, .Open { id })
@@ -372,7 +372,7 @@ test "a click on a web address in a comment opens it, and one beside it doesn't"
     click(mut w, mut a, short.x + 5.0, short.y + 9.0)
     assert a.note.links.is_empty()
     click(mut w, mut a, short.x + short.w - 12.0, short.y + 9.0)
-    assert a.note.links == ["https://example.com/a"]
+    assert a.note.links == [("https://example.com/a", false)]
     // One that is broken over lines opens as a whole from each of them.
     let long = said(w, a, 91)
     assert long.h >= 3.0 * 18.0
@@ -380,7 +380,7 @@ test "a click on a web address in a comment opens it, and one beside it doesn't"
     for n in 0..(long.h / 18.0).to_u64() {
         a.note.links = []
         click(mut w, mut a, long.x + 30.0, long.y + n.to_f32() * 18.0 + 9.0)
-        for url in a.note.links {
+        for (url, _) in a.note.links {
             assert url == "https://example.com/colours/for/every/room/of/the/flat?matt=yes"
             hits += 1
         }
@@ -402,22 +402,75 @@ test "⌘Z takes back that a repeating to-do was reopened" {
     assert a.book == before
 }
 
-test "the repeat controls keep the series through a short month and long intervals" {
+test "the card opens the Repeat dialog, and saving it leaves the to-do as the first copy" {
     let a = start()
     let w = opened(mut a)
-    let feb = std.time.days_from_civil(std.time.parse_date("2016-02-29")?)
-    tell(mut w, mut a, .Due { id: a.open, day: .Some(feb) })
-    let r = zonu.Repeat { every: .Month, n: 120, anchor: 31 }
-    tell(mut w, mut a, .Repeat { repeat: .Some(r) })
-    tell(mut w, mut a, .Panel { to: .Due })
+    tell(mut w, mut a, .Due { id: a.open, day: .Some(TODAY + 1) })
     settle(mut w, a)
-    let panel = zonu.detail_body(a).child("p1").child("unfold")
-    w.input_with(mut a, .Activate { id: panel.child("repeat").child(a.lang.monthly()) }, zonu.view_tests.draw, zonu.view_tests.on)
-    assert a.book.todos[0].repeat == .Some(r)
-    let arrows = panel.child("count").child("arrows")
-    for (key, n) in [("up", 121u64), ("down", 120)] {
+    w.input_with(mut a, .Activate { id: zonu.repeat_row(a) }, zonu.view_tests.draw, zonu.view_tests.on)
+    settle(mut w, a)
+    let foot = zonu.dialog("repeat").child("foot")
+    assert a.popup is .Repeat && w.focused() == foot.child("save")
+    // Every second week, by the arrow beside the number.
+    w.input_with(mut a, .Activate { id: zonu.dialog("repeat").child("body").child("lines").child("every").child("of").child("n").child("count").child("arrows").child("up") }, zonu.view_tests.draw, zonu.view_tests.on)
+    settle(mut w, a)
+    w.input_with(mut a, .Activate { id: foot.child("save") }, zonu.view_tests.draw, zonu.view_tests.on)
+    assert a.popup is .None && a.book.templates.todos.len() == 1 && a.book.todos[0].due == .Some(TODAY + 1)
+    assert a.book.todos[0].course(a.book, .En) == .Some("every 2 weeks on Fri") && a.book.templates.todos[0].next == .Some(TODAY + 15)
+}
+
+test "Stop, dates and Delete in the card of a repeating to-do, with undo, leave one template and one open copy" {
+    for after in [false, true] {
+        let a = start()
+        let id = a.book.todos[0].id
+        let n = a.book.todos.len()
+        let series = a.book.start_repeat(id, zonu.Repeat { every: .Week }, zonu.Rule { from: if after { .Completion } else { .Schedule } }, TODAY, TODAY, a.minute) ?? 0
+        assert series != 0
+        let w = opened(mut a)
+        // Stop by the cross, and back.
+        w.input_with(mut a, .Activate { id: zonu.repeat_row(a).child("clear") }, zonu.view_tests.draw, zonu.view_tests.on)
         settle(mut w, a)
-        w.input_with(mut a, .Activate { id: arrows.child(key) }, zonu.view_tests.draw, zonu.view_tests.on)
-        assert a.book.todos[0].repeat == .Some(zonu.Repeat { n, ..r })
+        assert a.book.templates.todos.is_empty() && a.book.todos[0].template is .None && a.open == id
+        tell(mut w, mut a, .Past { act: .Toast })
+        settle(mut w, a)
+        assert a.book.templates.todos.len() == 1 && a.book.todos[a.book.todo_ix(id) ?? 0].template == .Some(series)
+        // Its dates move only this copy.
+        let next = a.book.templates.todos[0].next
+        let what = zonu.DateFor.Todos { ids: [id] }
+        tell(mut w, mut a, .Dates { act: .Put { what: what.clone(), change: .Due { to: .Some(TODAY + 3) } } })
+        tell(mut w, mut a, .Dates { act: .Put { what: what.clone(), change: .Start { to: .Some(.Day { day: TODAY + 2 }) } } })
+        settle(mut w, a)
+        let t = a.book.todos[a.book.todo_ix(id) ?? 0].clone()
+        assert t.due == .Some(TODAY + 3) && t.when == .Some(.Day { day: TODAY + 2 }) && t.template == .Some(series)
+        assert a.book.templates.todos[0].next == next && a.book.todos.len() == n
+        // Cleared dates: the line for the repeat stays.
+        tell(mut w, mut a, .Dates { act: .Put { what: what.clone(), change: .Due { to: .None } } })
+        tell(mut w, mut a, .Dates { act: .Put { what: what.clone(), change: .Start { to: .None } } })
+        settle(mut w, a)
+        assert a.book.todo_ix(id) is .Some(k) && a.book.todos[k].due is .None && a.book.todos[k].when is .None
+        assert a.book.todos.len() == n && a.book.todos.any({ t => t.id == id && t.template == .Some(series) })
+        if a.open != id { tell(mut w, mut a, .Open { id }) }
+        settle(mut w, a)
+        assert w.rect_of(zonu.repeat_row(a)).is_some()
+        // Delete from the card.
+        tell(mut w, mut a, .Delete { id })
+        settle(mut w, a)
+        assert a.open != id && a.book.todo_ix(id) is .None
+        assert !a.book.todos.any({ t => t.template == .Some(series) })
+        if after {
+            assert a.book.templates.todos[0].next == .Some(TODAY + 7)
+            a.today += 7
+            a.minute += 7 * 1440
+            tell(mut w, mut a, .Tick)
+            assert [t.id for t in a.book.todos if t.template == .Some(series) && !t.is_done()].len() == 1
+        }
+        // The copy that came meanwhile goes again.
+        tell(mut w, mut a, .Past { act: .Back })
+        settle(mut w, a)
+        let back = [t.id for t in a.book.todos if t.template == .Some(series) && !t.is_done()]
+        assert back == [id] && a.book.todos.len() == n
+        assert a.book.templates.todos.len() == 1
+        let master = a.book.templates.todos[0]
+        assert master.todo.id == series && master.trashed.is_none() && master.todo.repeat.is_some()
     }
 }

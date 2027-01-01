@@ -1,0 +1,297 @@
+/// What the app does with repeats: brings the copies as days go by, opens the Repeat dialog and saves it, and what can be
+/// done to a template. The rules are in core/repeat.blood and the templates in core/templates.blood.
+namespace zonu
+
+@derive(Copy, Eq, Show)
+pub enum RepeatAct {
+    /// The dialog for what is picked.
+    Ask
+    /// The dialog for a to-do that isn't there yet.
+    New
+    Open { of: zonu.Repeats }
+    Edit { edit: zonu.RepeatEdit }
+    Save
+    /// Whether only the next one moves, or all that follow as well.
+    Answer { only: bool }
+    /// A template in the list. `more` adds it to the others or lets go of it.
+    Pick { id: u64, more: bool }
+    /// Makes the next copy now and shows it.
+    Next { id: u64 }
+    /// Shows the last one there was.
+    Last { id: u64 }
+    /// Stop an old in-place repeat directly from its card.
+    StopLegacy { id: u64 }
+    // To this template, or to all that are picked if it is one of them.
+    Pause { id: u64 }
+    Resume { id: u64 }
+    Stop { id: u64 }
+    Delete { id: u64 }
+    PutBack { id: u64 }
+}
+
+/// What the window does once an act is done.
+pub enum RepeatAfter {
+    None
+    /// The dialog has opened: `name` for a new to-do, which is named first.
+    Opened { name: bool }
+    /// The question whether all that follow move as well has opened.
+    Asked
+    /// What was done, with an offer to take it back.
+    Say { text: str }
+    /// Shows a copy where it belongs.
+    Show { copy: u64 }
+}
+
+/// Repeats, for the parts of the app that draw or carry them.
+pub struct RepeatDesk {
+    /// The Repeat dialog while it is open.
+    pub draft: Option<zonu.RepeatDraft> = .None
+    /// The picked templates.
+    pub picked: Vec<u64> = []
+    /// The day until which all copies were made.
+    priv day: i64 = 0
+    /// Templates that have more to make up for than anybody misses. They wait until the app starts again.
+    priv held: Set<u64> = Set.new<u64>()
+    priv say_held: bool = false
+    /// Copies came or went since `App.keep_repeats`.
+    priv came: bool = false
+}
+
+/// Makes the copies that have come due. `main` calls it before the first frame, and `App.update` after anything that
+/// changed the book and when a day begins.
+pub fn App.bring_repeats(mut a: zonu.App, force: bool = false) {
+    if force || a.dirty || a.repeats.day != a.today { a.bring_copies(.None) }
+}
+
+/// With `prior`, the book as it was before undo took such copies out of it: the same ones have the same numbers again.
+priv fn App.bring_copies(mut a: zonu.App, prior: Option<zonu.Book>) {
+    let why: zonu.Why = if a.repeats.day != a.today { .Day } else { .Change }
+    a.repeats.day = a.today
+    let came = a.book.repeat_until(a.today, a.minute, a.repeats.held, why)
+    if prior is .Some(b) { a.book.know_again(came, b) }
+    for id in came.held {
+        a.repeats.held.insert(id)
+        a.repeats.say_held = true
+    }
+    if came.changed { a.dirty = true; a.repeats.came = true }
+    if came.gone.is_empty() { return }
+    a.picked.retain { id => !came.gone.contains(id) }
+    if came.gone.contains(a.open) { a.show(0) }
+    if a.place is .List { id } && came.gone.contains(id) { a.go(.List { id: zonu.INBOX }) }
+}
+
+/// The copies of a day that has just begun come before anything else is done on it, so the reminders that were missed ring
+/// together. They are the clock's doing: no step, and no part of one.
+fn App.begin_repeats(mut a: zonu.App) {
+    if a.repeats.day == a.today { return }
+    let any = !a.book.templates.todos.is_empty() || !a.book.templates.lists.is_empty()
+    if any { a.end_typing() }
+    a.bring_repeats()
+    a.keep_repeats()
+    if any { a.go_on_composing() }
+}
+
+/// Tells the history what came or went by itself.
+fn App.keep_repeats(mut a: zonu.App) { if std.mem.replace(mut a.repeats.came, false) { a.past.bring(a.book) } }
+
+/// What the days until today bring to a book from before. `prior` is the one that undo or redo started from.
+fn App.bring_again(mut a: zonu.App, prior: Option<zonu.Book>) {
+    a.repeats.came = false
+    a.bring_copies(prior)
+    a.keep_repeats()
+}
+
+/// What there is to say about the copies that came, once.
+fn App.said_repeats(mut a: zonu.App) -> Option<str> { if std.mem.replace(mut a.repeats.say_held, false) { .Some(a.lang.said_held()) } else { .None } }
+
+/// After undo or redo: templates that aren't there any more can't stay picked.
+fn App.repeats_back(mut a: zonu.App) {
+    let gone = [id for id in a.repeats.picked if a.book.master(id) is .None]
+    a.repeats.picked.retain { id => !gone.contains(id) }
+}
+
+/// The templates that something is done to.
+pub fn App.masters(a: zonu.App, id: u64) -> Vec<u64> { if a.repeats.picked.contains(id) { a.repeats.picked.clone() } else { [id] } }
+
+/// What the Repeat command is about: one to-do, or one template.
+pub fn App.to_repeat(a: zonu.App) -> Option<zonu.Repeats> {
+    if !(a.popup is .Todo { .. }) && !a.repeats.picked.is_empty() {
+        return if a.repeats.picked.len() == 1 && a.place is .Repeating { .Some(.Template { id: a.repeats.picked[0] }) } else { .None }
+    }
+    let ids = if a.popup is .Todo { .. } { a.targets() } else { a.targets_by_book() }
+    if ids.len() != 1 { return .None }
+    let i = a.book.todo_ix(ids[0])?
+    if a.book.todos[i].is_done() && a.book.todos[i].template is .None { .None } else { .Some(.Todo { id: ids[0] }) }
+}
+
+priv fn App.open_repeat(mut a: zonu.App, of: zonu.Repeats) -> zonu.RepeatAfter {
+    a.popup = .None
+    // Moving focus to the dialog will finish the title. Its words may give this to-do a template.
+    if of is .Todo { id } && id == a.open && a.title.on {
+        if !a.title.marked.is_empty() { return .None }
+        a.leave_title()
+    }
+    let .Some(d) = a.book.repeat_draft(of, a.today) else { return .None }
+    // A copy opens the dialog of its template.
+    if d.of is .Template { id } { a.start_naming(a.book.master_name(id) ?? "") } else { a.start_naming("") }
+    let name = d.of is .New { .. }
+    a.repeats.draft = .Some(move d)
+    a.popup = .Repeat
+    .Opened { name }
+}
+
+/// Where a to-do goes that is made here and repeats. Without a project it stands alone.
+priv fn App.list_here(a: zonu.App) -> u64 {
+    match a.place {
+        .List { id } => id
+        .Area { id } => a.book.loose_id(id) ?? zonu.INBOX
+        _ => zonu.INBOX
+    }
+}
+
+priv fn App.save_repeat(mut a: zonu.App, only: bool) {
+    let .Some(d) = a.repeats.draft.clone() else { return }
+    let name = a.new_name()
+    let made = a.book.save_repeat(d, name, only, a.today, a.minute)
+    if made is .None { return }
+    a.repeats.draft = .None
+    a.popup = .None
+    a.hear(.Placed)
+    a.dirty = true
+}
+
+/// Does `act`, but for what only the window can do.
+fn App.repeat_step(mut a: zonu.App, act: zonu.RepeatAct) -> zonu.RepeatAfter {
+    match act {
+        .Ask => {
+            if a.to_repeat() is .Some(of) { return a.open_repeat(of) }
+            a.popup = .None
+        }
+        .New => {
+            let list = a.list_here()
+            return a.open_repeat(.New { list })
+        }
+        .Open { of } => return a.open_repeat(of)
+        .Edit { edit } => {
+            let today = a.today
+            if a.repeats.draft.clone() is .Some(was) {
+                let d = was
+                d.edit(edit, today)
+                if edit is .Unfold { part } {
+                    let day = if part is .End && d.ends is .On { day: last } { last } else { d.now.day }
+                    a.month = zonu.dates.first_of_month(day)
+                }
+                a.repeats.draft = .Some(move d)
+            }
+        }
+        .Save => {
+            if a.repeats.draft is .Some(d) && d.hop is .Some(_) {
+                a.popup = .RepeatHow
+                return .Asked
+            }
+            a.save_repeat(false)
+        }
+        .Answer { only } => a.save_repeat(only)
+        .Pick { id, more } => {
+            if a.open != 0 { a.show(0) }
+            a.picked = []
+            a.anchor = 0
+            a.cursor = 0
+            if !more { a.repeats.picked = [id] }
+            else if a.repeats.picked.contains(id) { a.repeats.picked.retain { x => x != id } }
+            else { a.repeats.picked.push(id) }
+        }
+        .Next { id } => {
+            a.popup = .None
+            let made = a.book.next_copy(id, a.today, a.minute)
+            if made is .Some(copy) {
+                a.dirty = true
+                a.hear(.Added)
+                return .Show { copy }
+            }
+        }
+        .Last { id } => {
+            a.popup = .None
+            if a.book.last_copy(id) is .Some(copy) { return .Show { copy } }
+        }
+        .Pause { id } => return a.on_masters(id, a.lang.said_paused(), { b, ids => b.pause(ids) })
+        .Resume { id } => {
+            let (today, minute) = (a.today, a.minute)
+            return a.on_masters(id, a.lang.said_resumed(), { b, ids => b.resume(ids, today, minute) })
+        }
+        .Stop { id } => return a.on_masters(id, a.lang.said_stopped(), { b, ids => b.stop_repeat(ids) })
+        .StopLegacy { id } => {
+            if id != a.open || !a.book.stop_legacy(id) { return .None }
+            a.dirty = true
+            a.hear(.Placed)
+            return .Say { text: a.lang.said_stopped() }
+        }
+        .Delete { id } => {
+            let ids = a.closed(id)
+            if !a.book.trash_templates(ids, a.minute, mut a.deletions) { return .None }
+            a.dirty = true
+            a.hear(.Placed)
+            return .Say { text: a.lang.said_trashed_repeat() }
+        }
+        .PutBack { id } => {
+            let (today, minute) = (a.today, a.minute)
+            return a.on_masters(id, "", { b, ids => b.restore_templates(ids, today, minute) })
+        }
+    }
+    .None
+}
+
+/// The templates that a command is for. Closes the dialog or menu it came from.
+priv fn App.closed(mut a: zonu.App, id: u64) -> Vec<u64> {
+    // Stop in the dialog is always about the one template being edited.
+    let ids: Vec<u64> = if a.popup is .Repeat { [id] } else { a.masters(id) }
+    a.popup = .None
+    a.repeats.draft = .None
+    a.repeats.picked = []
+    ids
+}
+
+@inline
+priv fn App.on_masters(mut a: zonu.App, id: u64, said: str, how: (mut zonu.Book, [u64]) -> ()) -> zonu.RepeatAfter {
+    let ids = a.closed(id)
+    how(mut a.book, ids)
+    a.dirty = true
+    a.hear(.Placed)
+    if said.is_empty() { .None } else { .Say { text: said.clone() } }
+}
+
+/// How a to-do repeats, by its template or by itself.
+pub fn Todo.course(t: zonu.Todo, b: zonu.Book, l: zonu.Lang) -> Option<str> {
+    if t.template is .Some(id) {
+        let s = b.series(id)?
+        return .Some(l.course(s.repeat, s.rule))
+    }
+    .Some(l.course(t.repeat?, t.rule.clone() ?? zonu.Rule {}))
+}
+
+// ---- Typed ----
+
+/// The days that a typed repeat names, as long as the calendar beside it says nothing else.
+pub fn App.draft_on(a: zonu.App) -> Vec<zonu.On> {
+    let p = a.draft_parsed()
+    let plan = a.draft_plan()
+    if plan.repeat == p.repeat && plan.due == p.due { p.on } else { [] }
+}
+
+/// Makes a to-do that was just added repeat if it was typed so, once everything else is in it. As typed, its days are
+/// deadlines. `when` is the start that was chosen for it. Returns the number of the template.
+fn App.repeat_typed(mut a: zonu.App, id: u64, typed: Option<zonu.Repeat>, move on: Vec<zonu.On>, day: Option<i64>, when: Option<zonu.When> = .None) -> Option<u64> {
+    let repeat = typed?
+    let due = day?
+    let i = a.book.todo_ix(id)?
+    let remind = a.book.todos[i].remind
+    // Copies remind on the day they start, so one that was to remind earlier also starts earlier.
+    let start = if when is .Some(.Day { day: x, .. }) { x } else if remind is .Some(at) { at / 1440 } else { due }
+    let early = std.num.clamp(due - start, 0, zonu.repeat.MOST_EARLY.to_i64()).to_u64()
+    let template = a.book.start_repeat(id, repeat, zonu.Rule { on: move on, sets: .Deadline { early } }, due, a.today, a.minute)?
+    // It may stand elsewhere now.
+    let now = a.book.todo_ix(id)?
+    a.book.todos[now].remind = remind
+    a.book.todos[now].reminded = remind is .Some(at) && at < a.minute
+    .Some(template)
+}
