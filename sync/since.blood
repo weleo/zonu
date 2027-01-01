@@ -1,0 +1,68 @@
+/// What somebody does while this device joins. That begins when sync is turned on, and the first answer may take a while. So
+/// the book as it was then is the one that is compared with what the others have, and everything after that is an edit, also
+/// if it only was changed and changed back. If Zonu quits before the first answer, joining begins anew with the next start.
+namespace zonu.sync
+
+struct Since {
+    /// When it began.
+    book: zonu.Book
+    /// At the last look.
+    last: zonu.Book
+    /// What was changed at any time since, even if it is as before now.
+    settings: Set<u32> = Set.new<u32>()
+    calendars: Set<str> = Set.new<str>()
+    /// To-dos and lists that were finished or opened again.
+    finishes: Set<u64> = Set.new<u64>()
+}
+
+fn Since.new(b: zonu.Book) -> Since { Since { book: b.clone(), last: b.clone() } }
+
+fn Since.look(mut s: Since, b: zonu.Book) {
+    if s.last == b { return }
+    for no in SETTINGS { if setting(s.last, no) != setting(b, no) { s.settings.insert(no) } }
+    for name in s.last.calendars { if !b.calendars.contains(name) { s.calendars.insert(name.clone()) } }
+    for name in b.calendars { if !s.last.calendars.contains(name) { s.calendars.insert(name.clone()) } }
+    let had = Map.with_capacity<u64, Option<i64>>(s.last.todos.len() + s.last.lists.len())
+    for t in s.last.todos { had.insert(t.id, t.done_at) }
+    for l in s.last.lists { had.insert(l.id, l.done_at) }
+    for t in b.todos { if had.lookup(t.id) is .Some(at) && at != t.done_at { s.finishes.insert(t.id) } }
+    for l in b.lists { if had.lookup(l.id) is .Some(at) && at != l.done_at { s.finishes.insert(l.id) } }
+    s.last = b.clone()
+}
+
+/// Puts what this device has beside what the others have. The first look at `b` comes after this.
+fn Replica.meet(mut r: Replica, mut s: Since, b: zonu.Book, now_ms: u64) fails { NoClock } {
+    let p = r.pen(now_ms)?
+    mark_waiting(mut s.book)
+    r.pair(s.book)
+    if r.cursor > 0 {
+        r.meet_settings(s.book)
+        r.meet_marks(s.book, mut p)
+        r.meet_marks(apart(s.book), mut p)
+        r.insist(s, b, mut p)
+    }
+    let _ = r.put_down(p)
+}
+
+/// Before the first look at `b`, which finds everything else: what was changed, even if it is as it was when this began.
+fn Replica.insist(mut r: Replica, s: Since, b: zonu.Book, mut p: Pen) {
+    if r.state.find(BOOK, INBOX) is .Some(i) { for no in s.settings.items_view() { r.state.all[i].settle(no, .Some(.Null)) } }
+    if s.settings.contains(GROUP) { r.ungrouped = false }
+    for name in s.calendars.items_view() {
+        // As if the window had shown the opposite.
+        if r.state.find(CALENDAR, member_id(LIST, INBOX, NONE, name, 0)) is .Some(i) { r.state.all[i].shown = !b.calendars.contains(name) }
+    }
+    for t in b.todos {
+        if t.done_at is .Some(at) && s.finishes.contains(t.id) && r.locals.lookup(t.id) is .Some(i) { r.state.all[i].finish_anew(at, t.canceled, t.pending, mut p) }
+    }
+    for l in b.lists {
+        if l.done_at is .Some(at) && s.finishes.contains(l.id) && r.locals.lookup(l.id) is .Some(i) { r.state.all[i].finish_anew(at, l.canceled, l.pending, mut p) }
+    }
+}
+
+/// It was open in between. Even in the same minute this is another finish than the one that the others have.
+priv fn Entity.finish_anew(mut e: Entity, at: i64, canceled: Option<zonu.Mark>, wait: Option<zonu.Mark>, mut p: Pen) {
+    e.write(DONE_AT, zonu.sync.Value.I { n: at }, mut p)
+    e.write(CANCELED, flag(canceled is .Some(_)), mut p)
+    e.write(PENDING, flag(wait is .Some(_)), mut p)
+}

@@ -11,11 +11,12 @@ namespace zonu.sync
 @derive(Copy, Eq, Show)
 enum Fate { Same, Theirs, Later, All, Mark, Here }
 
-const TABLE: [(str, Fate, str); 30] = [
-    ("Book", .Same, "version next_id lists folders todos order prefs tags headings trash templates today"),
+const TABLE: [(str, Fate, str); 31] = [
+    ("Book", .Same, "lists folders todos order prefs tags headings trash templates today"),
     ("Book", .Theirs, "reminders"),
     ("Book", .Later, "seen_day logged"),
     ("Book", .All, "calendars"),
+    ("Book", .Here, "version next_id"),
     ("Prefs", .Theirs, "log group_today badge theme text_size week_start next_steps someday_shut quick_today"),
     ("Prefs", .Here, "scene sound remind_sound soft_sound notify add_on_top star_on_top smart dock_icon side_hidden"),
     ("Folder", .Same, "id name tags"),
@@ -67,18 +68,22 @@ test "every saved field has its place in the table of joining" {
     }
 }
 
-/// Changes that field as the app or a person does, without touching any content. Whether it is known here.
+/// Changes that field as the app or a person does, without touching any content. Whether there is such a thing in this book.
 fn touch(mut b: zonu.Book, field: str) -> bool {
+    if b.folders.is_empty() && (field.starts_with("Folder.") || field.starts_with("List.") || field.starts_with("Tag.") || field.starts_with("Trashed")) { return false }
     let call = b.list_ix(list_called(b, "Call")) ?? 999
-    let old = b.list_ix(list_called(b, "Old")) ?? 999
+    let old = b.lists.find_index({ l => l.name == "Old" }) ?? 999
     let paint = b.todos.find_index({ t => t.title == "Paint" }) ?? 999
     let done = b.todos.find_index({ t => t.title == "Done" }) ?? 999
+    if field == "Todo.pending" && b.todos[done].pending is .None { return false }
     match field {
+        "Book.version" => b.version = 1
+        "Book.next_id" => b.next_id += 50
         "Book.reminders" => b.reminders = .Some("a list")
         "Book.seen_day" => b.seen_day = .Some(MONDAY + 2)
         "Book.logged" => b.logged = .Some(NOON + 2880)
         "Book.calendars" => b.calendars.push("Work")
-        "Prefs.log" => b.prefs.log = .ByHand
+        "Prefs.log" => if b.prefs.log is .AtOnce { let _ = b.set_log(.Daily, MONDAY) } else { b.prefs.log = .Daily }
         "Prefs.group_today" => b.prefs.group_today = false
         "Prefs.badge" => b.prefs.badge = .Nothing
         "Prefs.theme" => b.prefs.theme = .Dark
@@ -98,10 +103,10 @@ fn touch(mut b: zonu.Book, field: str) -> bool {
         "Prefs.dock_icon" => b.prefs.dock_icon = 1
         "Prefs.side_hidden" => b.prefs.side_hidden = true
         "Folder.open" => b.folders[0].open = false
-        "List.pending" => b.lists[old].pending = .None
+        "List.pending" => { b.lists[old].pending = .None; b.logged = .Some(NOON - 1440) }
         "List.reminded" => b.lists[call].reminded = .Some(.Yes)
         "Todo.fresh" => b.todos[paint].fresh = .Some(.Yes)
-        "Todo.pending" => b.todos[done].pending = .None
+        "Todo.pending" => { b.todos[done].pending = .None; b.logged = .Some(NOON - 1440) }
         "Todo.reminded" => b.todos[paint].reminded = true
         "Todo.made" => b.todos[paint].made = "something"
         "Todo.starter" => b.todos[paint].starter = .Some("something")
@@ -116,7 +121,7 @@ fn touch(mut b: zonu.Book, field: str) -> bool {
 
 /// What the book has there, to compare. Only for what is sent.
 fn has_in(b: zonu.Book, field: str) -> str {
-    let old = b.list_ix(list_called(b, "Old")) ?? 999
+    let old = b.lists.find_index({ l => l.name == "Old" }) ?? 999
     let paint = b.todos.find_index({ t => t.title == "Paint" }) ?? 999
     let done = b.todos.find_index({ t => t.title == "Done" }) ?? 999
     match field {
@@ -138,6 +143,7 @@ fn has_in(b: zonu.Book, field: str) -> str {
 /// A project that rings at nine, with a to-do under a heading, and something finished, deleted and in an area.
 fn whole() -> zonu.Book {
     let b = zonu.Book.new()
+    b.prefs.log = .ByHand
     b.seen_day = .Some(MONDAY)
     b.logged = .Some(NOON - 2880)
     let area = b.add_folder("Area")
@@ -163,46 +169,97 @@ fn whole() -> zonu.Book {
     b
 }
 
-fn is_once(b: zonu.Book) -> bool {
-    b.todos.len() == 2 && b.headings.len() == 1 && b.folders.len() == 1 && b.tags.len() == 1 && b.trash_count() == whole().trash_count() && b.lists.len() == whole().lists.len()
+/// The same with no headings, tags or areas. If it is `bare`, nothing was ever set in it either, and then its to-dos are
+/// paired one by one, see `Replica.pair`.
+fn plain(bare: bool) -> zonu.Book {
+    let b = zonu.Book.new()
+    if !bare {
+        b.prefs.log = .ByHand
+        b.seen_day = .Some(MONDAY)
+        b.logged = .Some(NOON - 2880)
+    }
+    let id = b.add_list("Call")
+    let _ = b.add(zonu.Todo { list: id, due: .Some(MONDAY), remind: .Some(MONDAY * 1440 + 540), ..todo("Paint") })
+    let _ = b.add(zonu.Todo { list: id, done_at: .Some(NOON - 1440), pending: if bare { .None } else { .Some(.Yes) }, ..todo("Done") })
+    b
+}
+
+fn is_once(b: zonu.Book, like: zonu.Book) -> bool {
+    b.todos.len() == like.todos.len() && b.headings.len() == like.headings.len() && b.folders.len() == like.folders.len() && b.tags.len() == like.tags.len() &&
+        b.trash_count() == like.trash_count() && b.lists.len() == like.lists.len()
+}
+
+/// Whether the finished to-do is in the Logbook.
+fn logs(b: zonu.Book, title: str) -> bool { b.todos.any({ t => t.title == title && b.shelf().has(t) }) }
+
+/// Turns sync on, but the answer takes a while.
+fn Device.begin(mut d: Device) needs { Vault } {
+    let _ = d.engine.look(mut d.book, .Ask, d.now, d.minute())
+}
+
+@derive(Copy, Eq, Show)
+enum Change {
+    /// The one that is there first has it.
+    First
+    /// The one that joins has it.
+    Second
+    /// Somebody does it there while that one joins.
+    Meanwhile
+    /// That, and back again.
+    Back
 }
 
 test "two copies that differ in a setting or a mark become one, and its rule says what they have" {
     for row in TABLE {
         if row.1 is .Same { continue }
-        for name in row.2.split(" ") { for first in [true, false] {
+        for name in row.2.split(" ") { for change in [Change.First, .Second, .Meanwhile, .Back] { for like in [whole(), plain(false), plain(true)] { for empty in [false, true] {
             provide { std.sys.MemFs, Pretend(801) } {
                 let field = "${row.0}.$name"
+                let simple = like.folders.is_empty()
+                let bare = like.prefs.log is .AtOnce
                 let s = Server {}
-                let a = device("a", whole())?
-                let y = device("y", whole())?
-                let none = has_in(a.book, field)
-                a.done(mut s)?
-                let head = s.head
-                let b = whole()
-                assert touch(mut b, field)
+                let a = device("a", like.clone())?
+                let y = device("y", like.clone())?
+                let b = like.clone()
+                if !touch(mut b, field) { assert simple; continue }
+                let none = has_in(like, field)
                 let new = has_in(b, field)
-                if first { a.book = move b } else { y.book = move b }
+                if change is .First | .Back { a.book = b.clone() }
                 a.done(mut s)?
+                // One without anything may come first or last.
+                let z = device("z", zonu.Book.new())?
+                if empty { z.done(mut s)? }
+                match change {
+                    .First => ()
+                    .Second => y.book = move b
+                    .Meanwhile => { y.begin(); y.book = move b }
+                    .Back => { y.begin(); y.book = move b; y.begin(); y.book = like.clone() }
+                }
                 let at = s.head
                 y.done(mut s)?
-                if first || row.1 is .Here { assert s.head == at }
-                if row.1 is .Here { assert s.head == head }
+                // Nothing of that is sent back, other than that something is in the Logbook, see `Entity.meet_finish`.
+                if change is .First && !(row.1 is .Mark) || row.1 is .Here { assert s.head == at }
                 a.done(mut s)?
-                let z = device("z", zonu.Book.new())?
                 z.done(mut s)?
-                // The only setting for which a fresh Zonu has an answer that nobody chose.
-                let want = if field == "Prefs.group_today" && !first { none } else { new }
+                let want = match change {
+                    // The first has chosen when to log. And for Today a fresh Zonu has an answer that nobody chose.
+                    .Second => if field == "Prefs.group_today" || field == "Prefs.log" && !bare { none } else { new }
+                    .Back => if row.1 is .Theirs || row.1 is .All { none } else { new }
+                    _ => new
+                }
                 for d in [a.book.clone(), y.book.clone(), z.book.clone()] {
-                    assert is_once(d)
-                    if !(row.1 is .Here) { assert has_in(d, field) == want }
+                    assert is_once(d, like)
+                    // Opening it and finishing it again is the business of sync/logbook_tests.blood.
+                    if !(row.1 is .Here) && !(change is .Back && row.1 is .Mark) { assert has_in(d, field) == want }
+                    assert logs(d, "Done") == (bare || field == "Todo.pending")
                 }
                 // Nobody rings twice, and only what rang already stays silent.
                 let at9 = MONDAY * 1440 + 540
+                let rang = field == "List.reminded" || field == "Todo.reminded" && simple
                 let rings = [a.book.take_reminders(at9).len(), y.book.take_reminders(at9).len(), z.book.take_reminders(at9).len()]
-                assert rings == (if field == "List.reminded" { if first { [0u64, 1, 1] } else { [1u64, 0, 1] } } else { [1u64, 1, 1] })
+                assert rings == (if !rang { [1u64, 1, 1] } else { match change { .First => [0u64, 1, 1], .Back => [0u64, 1, 1], _ => [1u64, 0, 1] } })
             }
-        } }
+        } } } }
     }
 }
 
@@ -255,7 +312,7 @@ test "a calendar and a member of a newer Zonu that the others took away go here 
         y.book.calendars.push("Mine")
         y.agree(mut a, mut s)?
         for d in [a.book.clone(), y.book.clone()] {
-            assert is_once(d) && d.calendars == ["Home", "Mine"]
+            assert is_once(d, whole()) && d.calendars == ["Home", "Mine"]
             assert d.more is .Some(m) && m.text == ",\"later\":3" && d.prefs_more is .Some(x) && x.text == ",\"size\":2"
         }
     }

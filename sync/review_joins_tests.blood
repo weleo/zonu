@@ -1,0 +1,146 @@
+/// Five ways in which joining once went wrong, from the review.
+namespace zonu.sync
+
+test "join keeps settings explicitly chosen while the first pull is in flight" {
+    provide { std.sys.MemFs, Pretend(741) } {
+        let s = Server {}
+        let b = zonu.Book.new()
+        let _ = b.add(todo("Paint"))
+        let a = device("a", b.clone())?
+        a.book.prefs.theme = .Dark
+        a.book.calendars = ["Work"]
+        a.done(mut s)?
+        a.book.calendars = []
+        a.done(mut s)?
+        let d = mac("d", b)?
+        d.arrive(mut s)?
+        assert d.answer.is_some()
+        let app = zonu.App { book: d.book.clone(), today: MONDAY, minute: NOON }
+        app.outside(.Calendar { id: "Work" })
+        app.fold_act(.GroupToday)
+        app.book.prefs.theme = .Light
+        d.book = move app.book
+        d.edited()
+        d.work()
+        assert d.worker.book.calendars == ["Work"] && !d.worker.book.prefs.group_today
+        d.answered()
+        d.work()
+        let ds: Vec<Mac> = [move d]
+        settle_all(mut ds, mut s)?
+        let z = device("z", zonu.Book.new())?
+        z.done(mut s)?
+        assert ds[0].is_calm() && z.count("Paint") == 1
+        let light = z.book.prefs.theme is .Light
+        assert z.book.calendars == ["Work"] && !z.book.prefs.group_today && light
+    }
+}
+
+test "a completed item from an immediate Logbook stays there after joining" {
+    provide { std.sys.MemFs, Pretend(742) } {
+        let s = Server {}
+        let a = device("a", zonu.Book.new())?
+        let _ = a.book.set_log(.ByHand, MONDAY)
+        a.done(mut s)?
+        let y = device("y", zonu.Book.new())?
+        let t = y.book.add(todo("Paint"))
+        y.book.toggle_done(t, MONDAY, NOON)
+        assert y.book.shelf().has(y.book.todos[0])
+        y.agree(mut a, mut s)?
+        let z = device("z", zonu.Book.new())?
+        z.done(mut s)?
+        assert z.count("Paint") == 1 && z.book.prefs.log is .ByHand
+        assert z.book.shelf().has(z.book.todos[0])
+    }
+}
+
+test "replaying an older window cannot lower either cutoff" {
+    provide { std.sys.MemFs, Pretend(743) } {
+        let s = Server {}
+        let b = zonu.Book.new()
+        let _ = b.set_log(.ByHand, MONDAY)
+        b.seen_day = .Some(MONDAY-1)
+        let a = device("a", b.clone())?
+        let t = a.book.add(todo("Late"))
+        a.book.toggle_done(t, MONDAY, NOON+5)
+        assert a.book.log_all()
+        a.book.seen_day = .Some(MONDAY+1)
+        a.done(mut s)?
+        let u = b.add(todo("Early"))
+        b.toggle_done(u, MONDAY, NOON)
+        let d = joining(b, mut s)?
+        assert d.worker.book.logged == .Some(NOON+5) && d.worker.book.seen_day == .Some(MONDAY+1)
+        let app = zonu.App { book: d.book.clone(), today: MONDAY, minute: NOON, place: .Today, window: true }
+        app.saw_today()
+        assert app.book.log_all()
+        d.book = move app.book
+        d.edited()
+        let ds: Vec<Mac> = [move d]
+        settle_all(mut ds, mut s)?
+        let z = device("z", zonu.Book.new())?
+        z.done(mut s)?
+        assert z.count("Late") == 1 && z.count("Early") == 1
+        assert z.book.logged == .Some(NOON+5) && z.book.seen_day == .Some(MONDAY+1) && !z.book.has_waiting()
+    }
+}
+
+test "the automatic Today dot cannot duplicate a to-do or an alarm" {
+    provide { std.sys.MemFs, Pretend(744) } {
+        let s = Server {}
+        let b = zonu.Book.new()
+        let home = b.add_list("House")
+        let _ = b.add(zonu.Todo { list: home, due: .Some(MONDAY), remind: .Some(NOON+60), ..todo("Paint") })
+        b.mend()
+        let a = device("a", b.clone())?
+        a.done(mut s)?
+        let app = zonu.App { book: b, today: MONDAY-1, minute: NOON-1440 }
+        app.arrivals()
+        app.today += 1
+        app.minute += 1440
+        app.arrivals()
+        assert app.book.todos[0].fresh.is_some()
+        let y = device("y", move app.book)?
+        y.agree(mut a, mut s)?
+        let z = device("z", zonu.Book.new())?
+        z.done(mut s)?
+        assert z.count("Paint") == 1 && z.book.take_reminders(NOON+60).len() == 1
+    }
+}
+
+test "an explicit reopen then a new manual finish in the same minute must wait" {
+    let ok = true
+    for before in [false,true] {
+        provide { std.sys.MemFs, Pretend(747) } {
+            let s = Server {}
+            let b = zonu.Book.new()
+            let _ = b.set_log(.ByHand, MONDAY)
+            let t = b.add(todo("Paint"))
+            b.toggle_done(t, MONDAY, NOON)
+            let a = device("a",b.clone())?
+            a.done(mut s)?
+            assert a.book.log_all()
+            a.done(mut s)?
+            let d = mac("d",b)?
+            d.arrive(mut s)?
+            if !before { d.answered(); d.work() }
+            d.book.toggle_done(t,MONDAY,NOON)
+            d.edited()
+            d.work()
+            assert !d.worker.book.todos[0].is_done()
+            d.book.toggle_done(t,MONDAY,NOON)
+            assert d.book.has_waiting()
+            d.edited()
+            d.work()
+            if before { d.answered(); d.work() }
+            let ds: Vec<Mac> = [move d]
+            settle_all(mut ds, mut s)?
+            a.done(mut s)?
+            let z = device("z",zonu.Book.new())?
+            z.done(mut s)?
+            let count = z.count("Paint")
+            assert z.book.todos[0].done_at == .Some(NOON)
+            let waits = z.book.has_waiting()
+            ok = ok && ds[0].is_calm() && count == 1 && waits
+        }
+    }
+    assert ok
+}

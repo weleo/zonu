@@ -1,0 +1,79 @@
+/// The Logbook on several devices. Each finish says for itself whether it still waits: with the mark `PENDING` it does, and
+/// without it is in the Logbook. `Book.logged` only follows from that. One minute for a whole book can't tell two finishes
+/// apart, and a device on which everything goes to the Logbook at once has none. So:
+///
+/// - What waits is sent with its mark, also if the book has none yet.
+/// - The minute is never before a finish without a mark, and never goes back. Nor does the last day on which Today was seen.
+/// - What is in the Logbook on one of two devices that join is there on both.
+namespace zonu.sync
+
+/// Something imported with its finish may wait without a mark. The book gets it only together with something new, or the
+/// window would have another book after each import, and nothing to take back any more.
+fn mark_waiting(mut b: zonu.Book) {
+    if !b.has_waiting() { return }
+    let s = b.shelf()
+    for t in mut b.todos { t.pending = wait_of(s, t) }
+    for l in mut b.lists { l.pending = wait_of_list(s, l) }
+}
+
+/// The mark it should have. `s` is the one of its own book.
+fn wait_of(s: zonu.Shelf, t: zonu.Todo) -> Option<zonu.Mark> { if t.done_at is .Some(_) && !s.has(t) { .Some(.Yes) } else { t.pending } }
+fn wait_of_list(s: zonu.Shelf, l: zonu.List) -> Option<zonu.Mark> { if l.done_at is .Some(_) && !s.has_list(l) { .Some(.Yes) } else { l.pending } }
+
+/// Both have this finish. If it waits here and is in the Logbook there, it has to be said: where everything goes to the
+/// Logbook at once nobody ever wrote that, and the mark from here would count.
+fn Entity.meet_finish(mut e: Entity, wait: Option<zonu.Mark>, mut p: Pen) {
+    if wait is .None || e.flag(PENDING, false) { return }
+    if !e.has(PENDING) { e.write(PENDING, flag(false), mut p) }
+    e.follow(PENDING, flag(true))
+}
+
+/// The later one counts. A window that hasn't heard of it, or somebody who takes back `Log Completed`, doesn't make it
+/// earlier: what waits again has its mark. So that window may keep its own minute until something else is new, and with it
+/// the steps that can be taken back.
+fn Entity.hold_latest(mut e: Entity, no: u32, n: Option<i64>, mut p: Pen) {
+    if e.int(no) is .Some(there) && (n is .None || n is .Some(here) && here < there) {
+        e.settle(no, .Some(int_value(n)))
+        if no == SEEN_DAY { e.fresh = true }
+        return
+    }
+    e.hold_maybe(no, n, mut p)
+}
+
+/// Writes one of these anew, while the book still shows what it did.
+priv fn Entity.raise(mut e: Entity, no: u32, n: i64, mut p: Pen) {
+    let had = match e.based(no) { .Some(.I { n: m }) => zonu.sync.Value.I { n: m }, _ => zonu.sync.Value.Null }
+    e.write(no, zonu.sync.Value.I { n }, mut p)
+    e.follow(no, move had)
+}
+
+/// After every look and every answer, before the book gets what is new. Another device may have sent something earlier than
+/// this one has, or a finish from a time when it had everything go to the Logbook at once. All of them come to the same.
+fn Replica.keep_latest(mut r: Replica, now_ms: u64) -> bool fails { NoClock } {
+    let .Some(i) = r.state.find(BOOK, INBOX) else { return false }
+    let p = r.pen(now_ms)?
+    for no in [SEEN_DAY, LOGGED] {
+        if r.state.all[i].based(no) is .Some(.I { n }) && n > (r.state.all[i].int(no) ?? std.i64.MIN) { r.state.all[i].raise(no, n, mut p) }
+    }
+    if !(r.state.all[i].read_json<zonu.Log>(LOG, .AtOnce) is .AtOnce) {
+        let last = r.state.all[i].int(LOGGED) ?? std.i64.MIN
+        let least = last
+        for e in r.state.all {
+            if e.kind != TODO && e.kind != LIST || !e.is_alive() || e.flag(PENDING, false) || e.flag(MASTER, false) || e.int(TRASHED) is .Some(_) { continue }
+            if e.int(DONE_AT) is .Some(at) && at > last { last = at }
+        }
+        if last > least { r.state.all[i].raise(LOGGED, last, mut p) }
+    }
+    r.put_down(p)
+}
+
+/// For what is written outside of a look at the book.
+fn Replica.pen(r: Replica, now_ms: u64) -> Pen fails { NoClock } { Pen { stamp: zonu.sync.Stamp { hlc: tick(r.clock, now_ms)?, node: r.node } } }
+
+/// Whether anything was written with it.
+fn Replica.put_down(mut r: Replica, p: Pen) -> bool {
+    if !p.used { return false }
+    r.clock = p.stamp.hlc
+    r.issued = p.stamp.hlc
+    true
+}

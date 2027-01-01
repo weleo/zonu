@@ -948,8 +948,9 @@ Before joining, Zonu makes a backup of the book as it is.
 #### What is no content
 
 Every saved field is in one of three classes. A test fails if a new one is in none of them
-([sync/settings_tests.blood](../sync/settings_tests.blood)), and another changes each field of the last two classes in one of two
-copies and lets them join: nothing may be there twice, ring twice or be undone.
+([sync/settings_tests.blood](../sync/settings_tests.blood)). Another changes each field of the last two classes in one of two
+copies, before they join or meanwhile, and lets a device without anything join first or last: nothing may be there twice, ring
+twice or be undone.
 
 | Class | Fields |
 | --- | --- |
@@ -960,20 +961,30 @@ copies and lets them join: nothing may be there twice, ring twice or be undone.
 | Synced, and no content | When a device joins |
 | --- | --- |
 | `reminders` and the preferences `log`, `group_today`, `badge`, `theme`, `text_size`, `week_start`, `next_steps`, `someday_shut`, `quick_today` | What the others have counts. What they have never said anything about comes from this device, except `group_today`: a fresh Zonu has an answer there that nobody chose, so then Today stays by project |
-| `seen_day`, `logged` | The later one counts. Otherwise finished to-dos would leave the Logbook again |
+| `seen_day`, `logged` | The later one counts, here and at any other time |
 | `calendars` and the fields of a newer Zonu in the book, preferences, Trash and templates | What either has is there, unless the others have taken it away. If both have a field with different values, the others' counts |
-| `fresh` of a to-do | As the others have it |
-| `pending` of a to-do or list | In the Logbook on either means in the Logbook everywhere |
+| `fresh` of a to-do, its dot in Today | What either has is there, unless the others have taken it away |
+| `pending` of a to-do or list | In the Logbook on either means [in the Logbook everywhere](#the-logbook) |
 
-Until the window has what the others have, it still shows its own. That alone is no edit. If somebody changes the setting there in
-the meantime, that is one, also if they change it back to what it was. The last choice wins, as always.
+Joining begins when sync is turned on, and the first answer may take a while. So the book as it was then is the one that is
+compared with what the others have. Everything after that is an edit, also if something is changed and changed back, and also if a
+to-do is opened and finished again in the same minute. Until the window has what the others have, it still shows its own, and that
+alone is no edit.
 
-The five tags of a fresh book get their ids from the mark `first` (1 to 5): the first 16 bytes of the BLAKE3 hash of
-`zonu first tag 3`, for example. So two fresh devices have five together, whatever their languages. A device that joins leaves
-out those that nothing uses here. One that is in use becomes the tag with that id, called as it is there. A to-do
-that only names it as a `#word` in its title gets the tag, as the word may no longer fit. If either was renamed, they stay two:
-the others may mean something else by it. Renaming takes the mark away, even if the new name is one of Zonu's in another language.
-On the server a renamed one is known by its name, which has another stamp than the rest of it.
+**The limit:** if Zonu quits before the first answer, joining begins anew with the next start. A setting chosen before that counts
+as one that this device had. To-dos aren't affected.
+
+#### The Logbook
+
+`logged` is one minute for the whole book. It can't tell two finishes in the same minute apart, and a device on which everything
+goes to the Logbook at once has none. So each finish says for itself whether it still waits: with `pending` it does, and without it
+is in the Logbook. The minute only follows from that:
+
+- What waits without a mark, like something imported, is sent with one. The window gets that mark only together with something new.
+- Each device moves the minute up to the latest finish without a mark, unless everything goes to the Logbook at once. All come to
+  the same, whatever arrives first.
+- It never goes back. Who takes back *Log Completed* gives what waits its marks again, and only that window has the earlier minute,
+  until something else is new.
 
 ### A device that lost its sync file
 

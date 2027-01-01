@@ -122,6 +122,8 @@ pub struct Engine {
     priv before: Option<Picture> = .None
     /// The untouched examples were left out when this device joined, and that can still be taken back.
     priv clears: bool = false
+    /// What was done in the book since this device began to join. Nothing once it has.
+    priv since: Option<Since> = .None
     /// What was to be known once a book was written, when neither that one nor the one before is there.
     priv plan: Option<Replica> = .None
     priv is_weighed: bool = false
@@ -214,6 +216,7 @@ pub fn Engine.look(mut e: Engine, mut b: zonu.Book, choice: Choice, now_ms: u64,
             .Send => e.waits = true
             .Join => {
                 e.replica.part_all()
+                e.since = .None
                 e.plan = .None
                 e.owes = true
                 e.dirty = true
@@ -222,6 +225,11 @@ pub fn Engine.look(mut e: Engine, mut b: zonu.Book, choice: Choice, now_ms: u64,
         // What the plan had put into the book is no edit either.
         if e.plan is .Some(_) { e.waits = true }
         e.known = true
+    }
+    if !e.replica.joined {
+        let since = std.mem.replace(mut e.since, .None) ?? Since.new(b)
+        since.look(b)
+        e.since = .Some(move since)
     }
     if !e.replica.joined || e.waits { return .On }
     e.heed(mut b, now_ms) catch { NoVault { .. } => return .Trouble, NoClock { .. } => return .Clock }
@@ -257,6 +265,7 @@ priv fn Engine.heed(mut e: Engine, mut b: zonu.Book, now_ms: u64) needs { Vault 
     if e.clears { e.clear_examples(mut b) }
     let free = b.next_id
     let found = e.replica.observe(mut b, now_ms)?
+    if e.replica.keep_latest(now_ms)? { found = true }
     if b.next_id != free { e.moved = true }
     if !found { return }
     // Somebody may have gone on in a next one that went elsewhere, before the book showed that.
@@ -571,8 +580,9 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
         try { Shelf.set_aside(b)? } catch { std.sys.IoError { .. } => return .Trouble }
         // Whoever comes second has to-dos already, and needs no examples.
         if e.replica.cursor > 0 { e.clear_examples(mut b) }
-        e.replica.pair(b)
-        if e.replica.cursor > 0 { e.replica.meet_settings(b) }
+        let since = std.mem.replace(mut e.since, .None) ?? Since.new(b)
+        if e.replica.cursor > 0 { let _ = leave_examples(mut since.book) }
+        e.replica.meet(mut since, b, now_ms)?
         e.replica.joined = true
         e.loose = true
         e.heed(mut b, now_ms)?
@@ -588,6 +598,7 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
         e.loose = true
         e.heed(mut b, now_ms)?
     }
+    if !is_quiet && e.replica.keep_latest(now_ms)? { e.dirty = true }
     if !e.settle(mut b, minute) { return .Trouble }
     if e.full {
         if !e.relieved && e.replica.is_complete() {

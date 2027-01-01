@@ -200,6 +200,10 @@ Write alive=0 for known children omitted from the new copy.
 Write done_at (7) and canceled (16) of a list or to-do together whenever either changes, and likewise done (5) and
 canceled (16) of a step. Do not write them for a new object that has neither. When the finish minute changes or
 the item reopens, write pending (36) with it. A change to pending alone leaves both finish fields alone.
+Pending says whether a finish still waits for the Logbook. Write it for everything that waits. Without it a finish is in the
+Logbook. Unless log (8) of the book says at once, write logged (6) again if it is earlier than the finish of anything that is done
+without pending and neither in the Trash nor a template. Never write an earlier logged (6) or seen_day (5) than the stored one, and
+if an earlier one arrives, write your own again.
 When repeat (9) changes, also write
 each rule register 23–29 whose stored value differs from the shown one. When the parent of a to-do changes, do so for heading (18). Restoring from Trash clears trashed (31) and writes alive=1 for the item and, for a
 project, its headings and to-dos, so that it beats an earlier permanent removal. Compare J values by meaning. Leave
