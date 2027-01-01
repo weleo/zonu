@@ -142,6 +142,9 @@ Not covered: what is being composed in a search or a date, which isn't saved any
 
 - Taking back and bringing back change only what the step changed. Settings, open folders, reminders that went off and the marks of what came into
   Today by itself stay as they are by now. Saying yes to such a mark is a step.
+- The step also dates what it changed (`changed`, `core/modified.blood`), so undo and redo bring back the date with the rest. Sorting, going to
+  the Trash and coming back, Log Completed and what Zonu does by itself are no edits. A link, a script or an assistant dates its book before it is
+  saved.
 - Log Completed is a step, by hand or by a script. What the clock or the setting sends to the Logbook is none, and undo doesn't bring it back.
   The repeat that completing makes belongs to the completing.
 - Saving the Repeat dialog, pausing, resuming, stopping, deleting a template and putting it back is one step each, with the copies that come or go

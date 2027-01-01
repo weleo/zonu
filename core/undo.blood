@@ -261,7 +261,8 @@ impl Item for zonu.Todo {
     /// into Today by itself is the clock's as well, but taking it away is a person's answer, which also says when.
     fn own(mut x: Self, now: Self) {
         if x.remind == now.remind { x.reminded = now.reminded }
-        if !x.is_done() && x.fresh.is_none() && now.fresh.is_some() && x.changed == now.changed { x.fresh = now.fresh }
+        if !x.is_done() && x.fresh.is_none() && now.fresh.is_some() && x.arrival() is .Some(day) &&
+            now.arrival() == .Some(day) && (x.changed ?? x.created) / 1440 < day { x.fresh = now.fresh }
     }
     fn weight(x: Self) -> u64 {
         let n = std.mem.size_of<zonu.Todo>() + block(x.title.len()) + block(x.note.len()) + block(x.made.len()) + block(8 * x.tags.len()) + text_of(x.more) + rule_of(x.rule)
@@ -525,6 +526,7 @@ fn Run.is_same(r: Run, x: zonu.Todo, y: zonu.Todo) -> bool {
 
 /// Gives `x` that field as it is in `from`.
 fn Run.give(r: Run, mut x: zonu.Todo, from: zonu.Todo) {
+    x.changed = from.changed
     match r.what {
         .Title => {
             x.title = from.title.clone()
@@ -540,7 +542,6 @@ fn Run.give(r: Run, mut x: zonu.Todo, from: zonu.Todo) {
             x.reminded = from.reminded
             // Setting one is also an answer to a to-do that came by itself.
             x.fresh = from.fresh
-            x.changed = from.changed
         }
         .StepText | .AddStep => {
             x.steps.retain { s => s.id != r.id }
@@ -557,7 +558,10 @@ fn snoozes_but(off: Vec<zonu.PutOff>, id: u64) -> Vec<zonu.PutOff> { [p for p in
 fn Run.take_out(r: Run, mut b: zonu.Book, mut off: Vec<zonu.PutOff>, kept: zonu.Book, was: Vec<zonu.PutOff>) {
     let id = r.here.open
     if r.is_project() {
-        if kept.list_ix(r.id) is .Some(i) && b.list_ix(r.id) is .Some(k) { b.lists[k].note = kept.lists[i].note.clone() }
+        if kept.list_ix(r.id) is .Some(i) && b.list_ix(r.id) is .Some(k) {
+            b.lists[k].note = kept.lists[i].note.clone()
+            b.lists[k].changed = kept.lists[i].changed
+        }
         return
     }
     // The tags that were made for it as well.
@@ -624,6 +628,7 @@ fn Run.is_all(r: Run, changes: Vec<Change>, was: Vec<zonu.PutOff>, now: zonu.Boo
         let .Some(k) = now.list_ix(r.id) else { return false }
         let x = p.values[0].clone()
         x.note = now.lists[k].note.clone()
+        x.changed = now.lists[k].changed
         Item.own(mut x, now.lists[k])
         return x == now.lists[k]
     }
@@ -808,6 +813,14 @@ pub fn History.see(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>, what: zo
     h.add(move changes, off, what, here)
 }
 
+/// The same for what a person did just now: what is different gets this minute as its last edit, as part of the step.
+pub fn History.see_edit(mut h: History, mut b: zonu.Book, off: Vec<zonu.PutOff>, what: zonu.What, here: Here, minute: i64) -> bool {
+    if !h.is_on { return false }
+    let changes = look(mut h.kept, b)
+    date(changes, mut b, mut h.kept, minute, what)
+    h.add(move changes, off, what, here)
+}
+
 fn History.add(mut h: History, move changes: Vec<Change>, off: Vec<zonu.PutOff>, what: zonu.What, here: Here) -> bool {
     let was: Option<Vec<zonu.PutOff>> = if h.off == off { .None } else { .Some(std.mem.replace(mut h.off, off.clone())) }
     if changes.is_empty() && was is .None { return false }
@@ -862,9 +875,15 @@ pub fn History.start(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>, what: 
 
 /// After something in a run changed the book. False if there is no run, or if it is back where it began: then nothing
 /// is there to be taken back, and what was taken back before it can still be brought back.
-pub fn History.type_on(mut h: History, mut b: zonu.Book, off: Vec<zonu.PutOff>) -> bool {
+pub fn History.type_on(mut h: History, mut b: zonu.Book, off: Vec<zonu.PutOff>, minute: i64) -> bool {
     let .Some(r) = h.run else { return false }
     h.typed = r.all || r.changed(h.kept, h.off, b, off)
+    // Returning to the original text also restores the old date, leaving no undo step.
+    if r.is_project() && h.kept.list_ix(r.id) is .Some(i) && b.list_ix(r.id) is .Some(k) {
+        b.lists[k].changed = if h.typed { .Some(minute) } else { h.kept.lists[i].changed }
+    } else if h.kept.todo_ix(r.here.open) is .Some(i) && b.todo_ix(r.here.open) is .Some(k) {
+        b.todos[k].changed = if h.typed { .Some(minute) } else { h.kept.todos[i].changed }
+    }
     // A reminder that is what it was leaves no trace of being set either.
     if !h.typed && r.what is .Reminder && h.kept.todo_ix(r.here.open) is .Some(i) && b.todo_ix(r.here.open) is .Some(k) { r.give(mut b.todos[k], h.kept.todos[i]) }
     h.typed
@@ -879,6 +898,7 @@ pub fn History.only_words(mut h: History, b: zonu.Book) {
     let x = h.kept.todos[i].clone()
     r.give(mut x, b.todos[k])
     x.title = h.kept.todos[i].title.clone()
+    x.changed = h.kept.todos[i].changed
     if x == h.kept.todos[i] { return }
     h.kept.todos[i] = move x
     h.back = []

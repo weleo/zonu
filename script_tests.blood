@@ -251,3 +251,45 @@ test "a draft of Quick Add that was put away holds up no script, keeps its words
         }
     }
 }
+
+test "clearing to-do properties removes only the chosen values and undo restores the whole group" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("zonu-clear")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let home = zonu.store.Home.enter(.Stable, tmp.path())?
+        defer zonu.store.Home.leave(move home)
+        let r = ui.app.Runner.open_headless<zonu.host.Win, zonu.Msg>()
+        defer r.close()
+        let budget = zonu.link.Budget {}
+        let a = zonu.App { book: zonu.Book.new() }
+        let area = a.book.add_folder("Home")
+        let project = a.book.add_list("Room")
+        a.book.place(project, zonu.Slot { folder: area, before: 0 })
+        let other = a.book.add_list("Office")
+        let h = a.book.fresh_id()
+        a.book.headings.push(zonu.Heading { id: h, list: project, title: "Today" })
+        let id = a.book.add(zonu.Todo { id: 0, list: project, heading: .Some(h), title: "A", note: "First", starred: true })
+        a.book.add(zonu.Todo { id: 0, list: project, title: "B", note: "Second" })
+        a.book.add(zonu.Todo { id: 0, list: other, title: "C" })
+        a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "D" })
+        let before = a.book.clone()
+        let clear = r#"{"verb":"set","path":[{"kind":"project","form":"name","key":"Room"},{"kind":"todo","form":"all"}],"property":"properties","fields":{"name":"","notes":"","area":""}}"#
+        assert run(mut r, mut a, home, mut budget, clear, true).changed
+        let after = a.book.clone()
+        let loose = after.loose_id(0) ?? 0
+        assert loose != 0 && after.todos.len() == 4 && after.lists[1] == before.lists[1]
+        for i in 0..4u64 {
+            let t = before.todos[i]
+            if t.list == project {
+                assert after.todos[i] == zonu.Todo { title: "", note: "", list: loose, heading: .None, changed: .Some(a.minute), ..t.clone() }
+            } else { assert after.todos[i] == t }
+        }
+        assert after.todo_ix(id).is_some() && zonu.store.parse(std.json.encode(after)) is .Some(b) && b.same(after)
+        let no_area = r#"{"verb":"set","path":[{"kind":"todo","form":"all"}],"property":"area","fields":{"area":""}}"#
+        assert run(mut r, mut a, home, mut budget, no_area, true).error == 0 && a.book == after
+        past(mut a, .Back)
+        assert a.book.same(before) && !a.can_undo()
+        past(mut a, .On)
+        assert a.book.same(after)
+    }
+}
