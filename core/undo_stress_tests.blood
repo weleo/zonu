@@ -1,0 +1,514 @@
+/// Independent snapshots at action boundaries. Run more with blood test --release -k "undo trail" --seeds 8:64.
+namespace zonu.undo
+
+fn History.matches(h: History, b: zonu.Book) -> bool { !h.is_on || h.kept.same(b) }
+
+namespace zonu.undo_stress
+
+const NOW: i64 = zonu.random.NOW
+const DAY: i64 = zonu.random.TODAY
+
+fn send(mut a: zonu.App, move m: zonu.Msg) { zonu.app_tests.tell(mut a, move m) }
+fn back(mut a: zonu.App) { send(mut a, .Past { act: .Back }) }
+fn redo(mut a: zonu.App) { send(mut a, .Past { act: .On }) }
+
+struct Numbers {
+    next: u64
+    seen: Set<u64> = Set.new<u64>()
+    parts: Map<u64, u64> = Map.new<u64, u64>()
+    parent: Map<u64, u64>
+}
+
+fn Numbers.claim(mut n: Numbers, id: u64) {
+    assert id > 0 && id < n.next && !n.parts.contains(id) && n.seen.insert(id)
+}
+
+fn Numbers.todo(mut n: Numbers, t: zonu.Todo) {
+    n.claim(t.id)
+    for c in t.comments { n.claim(c.id) }
+    // Occurrences in one series may share step and file numbers, never within an occurrence.
+    let own = Set.new<u64>()
+    let ids = [s.id for s in t.steps]
+    for f in t.files { ids.push(f.id) }
+    for id in ids {
+        assert id > 0 && id < n.next && own.insert(id) && !n.seen.contains(id)
+        let root = t.id
+        // In the copy of a list the one before can have the higher number.
+        let far: u64 = 0
+        while n.parent.lookup(root) is .Some(old) { far += 1; assert far < 10_000; root = old }
+        if n.parts.lookup(id) is .Some(first) { assert first == root }
+        else { n.parts.insert(id, root) }
+    }
+}
+
+fn Numbers.whole(mut n: Numbers, w: zonu.Whole) {
+    n.claim(w.list.id)
+    for h in w.headings { n.claim(h.id); assert h.list == w.list.id }
+    for t in w.todos { n.todo(t); assert t.list == w.list.id }
+}
+
+// A snooze clears made and reopening can sever next. Remember ancestry before either happens.
+fn ancestry(mut parent: Map<u64, u64>, b: zonu.Book) {
+    for t in b.todos { if t.next != 0 { parent.insert(t.next, t.id) } }
+}
+
+fn check(a: zonu.App, expected: zonu.Book, parent: Map<u64, u64> = Map.new<u64, u64>()) {
+    assert a.book.same(expected)
+    assert a.past.matches(expected)
+    valid(a, parent)
+}
+
+fn valid(a: zonu.App, parent: Map<u64, u64>) {
+    let b = a.book
+    let n = Numbers { next: b.next_id, parent: parent.clone() }
+    ancestry(mut n.parent, b)
+    for l in b.lists { n.claim(l.id) }
+    for f in b.folders { n.claim(f.id) }
+    for h in b.headings { n.claim(h.id) }
+    for g in b.tags { n.claim(g.id) }
+    for t in b.todos {
+        n.todo(t)
+        let .Some(i) = b.list_ix(t.list) else { assert false; return }
+        if !t.is_done() { assert a.home_of(t).includes(t, b.lists[i], a.today, true) }
+    }
+    for x in b.trash.lists { n.whole(x.it) }
+    for x in b.templates.lists { n.whole(x.it) }
+    for x in b.trash.todos { n.todo(x.todo) }
+    for x in b.templates.todos { n.todo(x.todo) }
+    let text = std.json.encode(b)
+    let repaired = false
+    let .Ok(read) = try zonu.keep.read(text, mut repaired) else { assert false; return }
+    assert !repaired && read == b
+    read.mend()
+    // Order and Today allow absent IDs until the next load.
+    let disk = b.clone()
+    disk.today.retain { id => b.todo_ix(id).is_some() || b.list_ix(id).is_some() }
+    disk.order = b.top(true)
+    // The current loader redirects templates of permanently deleted projects to the Inbox.
+    for x in mut disk.templates.todos { if b.list_ix(x.todo.list).is_none() { x.todo.list = zonu.INBOX } }
+    // A project in the Trash keeps the number of its area, in case undo brings that back. Loading forgets it if it is gone.
+    for x in mut disk.trash.lists { if x.it.list.folder != 0 && !b.folders.any({ f => f.id == x.it.list.folder }) { x.it.list.folder = 0 } }
+    assert read == disk
+}
+
+/// `known` is the ancestry from before the first of `books`.
+fn travel(mut a: zonu.App, books: Vec<zonu.Book>, from: u64, to: u64, known: Map<u64, u64> = Map.new<u64, u64>()) {
+    let parent = known.clone()
+    for b in books { ancestry(mut parent, b) }
+    let at = from
+    let next = a.book.next_id
+    let prefs = a.book.prefs
+    let more = a.book.prefs_more.clone()
+    let seen = a.book.seen_day
+    while at != to {
+        a.dirty = false
+        if at > to { assert a.can_undo(); back(mut a); at -= 1 }
+        else { assert a.can_redo(); redo(mut a); at += 1 }
+        assert a.dirty && a.book.next_id == next && a.book.prefs == prefs && a.book.prefs_more == more
+        // Undo can lead to Today, because the place on screen is gone. Then it has been looked at.
+        assert a.book.seen_day == seen || a.place is .Today && a.book.seen_day == .Some(a.today)
+        seen = a.book.seen_day
+        check(a, books[at], parent)
+        assert a.past.len() == at
+    }
+}
+
+fn remember(a: zonu.App, mut books: Vec<zonu.Book>, before: Vec<zonu.PutOff>) {
+    if !a.book.same(books[books.len() - 1]) || a.put_off != before { books.push(a.book.clone()) }
+    if a.past.typing().is_none() { assert a.past.len() + 1 == books.len() }
+}
+
+fn external(mut a: zonu.App, script: bool, i: u64) {
+    let what: zonu.What = if script { .Script } else { .Link }
+    let out = if script {
+        let q = zonu.command.Request { verb: "make", kind: "todo" }
+        q.fields.insert("name", "Mail $i")
+        q.fields.insert("notes", "é 🌱")
+        let .Some(r) = zonu.command.script(mut a, move q) else { assert false; return }
+        r.applied
+    } else {
+        let .Some(r) = zonu.link.execute(a.book, "add?title=Call$i&auth-token=${zonu.link.SECRET}") else { assert false; return }
+        move r
+    }
+    let .Some(next) = move out.book else { assert false; return }
+    zonu.link.install(mut a, move next, out.result.ids, what)
+    assert a.past.next(false) == .Some(what)
+}
+
+fn type_run(mut a: zonu.App, kind: u64) {
+    if kind == 0 {
+        for c in ["x", "ü", "🌱"] {
+            let at = a.title.field.value.len()
+            send(mut a, .Title { act: .Change { change: zonu.title.Change { op: .Type, anchor: at, caret: at, text: c.clone() } } })
+        }
+    } else if kind == 1 {
+        send(mut a, .Note { act: .Type { text: "first" } })
+        send(mut a, .Note { act: .Break })
+        send(mut a, .Note { act: .Put { text: "second" } })
+    } else if kind == 2 {
+        // A new step. The caret leaves its row for the one that comes with the first letter.
+        send(mut a, .StepFocus { id: 0 })
+        for c in ["x", "ü", "🌱"] {
+            let id = a.checklist.editing ?? 999
+            let at = a.checklist.line.field.value.len()
+            send(mut a, .StepText { id, change: .Some(zonu.title.Change { op: .Type, anchor: at, caret: at, text: c.clone() }) })
+            send(mut a, .StepFocus { id: 0, on: false })
+        }
+        assert a.past.typing() is .Some(t) && t.what is .AddStep
+    } else if kind == 3 {
+        // A new to-do in a place of the page, given up once and then written.
+        send(mut a, .Card { act: .Insert { at: .Page } })
+        send(mut a, .Card { act: .Commit })
+        send(mut a, .Go { to: .Today })
+        send(mut a, .Card { act: .Insert { at: .Page } })
+        for c in ["x", "ü", "🌱"] {
+            let at = a.title.field.value.len()
+            send(mut a, .Title { act: .Change { change: zonu.title.Change { op: .Type, anchor: at, caret: at, text: c.clone() } } })
+        }
+        assert a.past.typing() is .Some(t) && t.what is .Add
+    } else {
+        send(mut a, .Panel { to: .Remind })
+        send(mut a, .RemindDay { day: DAY + 3 })
+        send(mut a, .RemindStep { later: true })
+        send(mut a, .ClockText { text: "16:37" })
+    }
+}
+
+test "undo trail remembers each visit independently of the history" (seed: u64) {
+    let l = zonu.random.Luck { state: seed + 97 }
+    let a = zonu.random.app(zonu.random.book(seed, 12))
+    a.book.prefs_more = .Some(zonu.keep.Within { text: ",\"laterPref\":7" })
+    let books: Vec<zonu.Book> = [a.book.clone()]
+    let parent = Map.new<u64, u64>()
+    check(a, books[0])
+    // Keep the default eight seeds quick. Additional seeds run the full trail.
+    let rounds = if seed < 8 { 96u64 } else { 210u64 }
+    for i in 0..rounds {
+        let prior = a.book.next_id
+        let off = a.put_off.clone()
+        let k = l.to(20)
+        if k < 2 { external(mut a, k == 1, i) }
+        else if k < 7 && !a.book.todos.is_empty() {
+            let id = a.book.todos[l.to(a.book.todos.len())].id
+            send(mut a, .Open { id })
+            // What is finished has no panel for a reminder.
+            type_run(mut a, if k == 6 && a.book.todos[a.book.todo_ix(id) ?? 0].is_done() { 0 } else { k - 2 })
+            // Interrupt the visit before blur. The shadow still describes the previous step.
+            assert a.past.matches(books[books.len() - 1])
+            valid(a, parent)
+            remember(a, mut books, off)
+            send(mut a, .Star { id })
+        } else if k < 9 {
+            a.minute += l.to(10).to_i64()
+            if l.to(4) == 0 {
+                a.today += 1
+                a.minute = std.num.max(a.minute, a.today * 1440 + 5)
+            }
+            a.tell_own(.Tick, mut books)
+            check(a, books[books.len() - 1], parent)
+            let settings = zonu.random.others(a, mut l)
+            a.tell_own(settings[l.to(settings.len())], mut books)
+            check(a, books[books.len() - 1], parent)
+            send(mut a, .Go { to: .Anytime })
+            assert a.book.same(books[books.len() - 1])
+        } else {
+            let choices = zonu.random.edits(a, mut l)
+            let e = choices[l.to(choices.len())]
+            zonu.random.prepare(mut a, e)
+            assert a.book.same(books[books.len() - 1])
+            send(mut a, e.msg.clone())
+        }
+        send(mut a, .Popup { to: .None })
+        // Some actions ask first, and a question keeps ⌘Z to itself until it is answered.
+        if a.question.is_some() { send(mut a, .Project { act: .No }) }
+        if a.past.typing().is_none() { remember(a, mut books, off) }
+        // Words in a title that was typed in become tags now, even if something else was done since.
+        let left = a.put_off.clone()
+        send(mut a, .Close)
+        remember(a, mut books, left)
+        check(a, books[books.len() - 1], parent)
+        // Nothing that happens between undo and redo, short of another step, gets in the way of redo.
+        if l.to(6) == 0 && a.can_undo() && a.put_off == off {
+            // What was imported may be due for the Logbook. The clock does that, whatever is taken back.
+            a.tell_own(.Tick, mut books)
+            back(mut a)
+            zonu.random.look_around(mut a, mut l, mut books)
+            // Unless the clock did it itself, as with Log Completed: then there is nothing left to bring back.
+            assert a.book.same(books[a.past.len()]) && a.can_redo() == (a.past.len() + 1 < books.len())
+            if a.can_redo() { redo(mut a) }
+            check(a, books[books.len() - 1], parent)
+        }
+        ancestry(mut parent, a.book)
+        assert a.book.next_id >= prior
+        if i == rounds / 3 {
+            // From here on nothing goes back further than this.
+            if a.book.trash_count() == 0 { send(mut a, .Delete { id: a.book.todos[0].id }) }
+            send(mut a, .Log { act: .AskEmpty })
+            send(mut a, .Log { act: .Empty })
+            assert a.book.trash_count() == 0 && a.past.is_blank() && !a.can_undo() && !a.can_redo()
+            books = [a.book.clone()]
+        }
+        if i % 37 == 0 {
+            provide { std.sys.MemFs() } {
+                std.sys.Fs.make_dir_all("/trail")?
+                zonu.store.save("/trail", a.book, i % 2 == 0)?
+                let saved = std.sys.Fs.read_text(zonu.store.file("/trail"))?
+                assert saved == std.json.encode(a.book)
+                let .Some(reopened) = zonu.store.parse(saved) else { assert false; return }
+                let next = zonu.random.app(reopened)
+                assert !next.can_undo() && !next.can_redo()
+            }
+        }
+        a.dirty = false
+    }
+    let last = books.len() - 1
+    assert last > rounds / 5
+    travel(mut a, books, last, 0, parent)
+    assert !a.can_undo()
+    travel(mut a, books, 0, last, parent)
+    assert !a.can_redo()
+    let mid = l.to(last)
+    travel(mut a, books, last, mid, parent)
+    books.truncate(mid + 1)
+    external(mut a, true, 999)
+    assert !a.can_redo()
+    books.push(a.book.clone())
+    check(a, books[mid + 1], parent)
+    travel(mut a, books, mid + 1, 0, parent)
+    assert !a.can_undo()
+}
+
+fn small() -> zonu.App {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    for _ in 0..2u64 { b.add(zonu.Todo { id: 0, list: 1, title: "Same", more: .Some(zonu.keep.More { text: ",\"future\":[1,2]" }) }) }
+    zonu.random.app(b)
+}
+
+test "the clock sends to the Logbook what undo took out of it, and the trail goes on" {
+    let a = small()
+    a.book.prefs.log = .Daily
+    let books: Vec<zonu.Book> = [a.book.clone()]
+    for m in [zonu.Msg.Star { id: 3 }, .Done { id: 2 }, .Log { act: .All }] { send(mut a, m.clone()); books.push(a.book.clone()) }
+    a.today += 1
+    a.minute += 1440
+    a.tell_own(.Tick, mut books)
+    back(mut a)
+    assert a.can_redo() && a.book.same(books[a.past.len()])
+    a.tell_own(.Tick, mut books)
+    // Log Completed would do nothing any more. All before it can still be taken back.
+    assert !a.can_redo() && a.past.len() == 2 && books.len() == 3 && a.book.same(books[2])
+    travel(mut a, books, 2, 0)
+    travel(mut a, books, 0, 2)
+}
+
+test "a to-do that Zonu makes by itself ends the history at once, and stays" {
+    let a = small()
+    send(mut a, .Star { id: 2 })
+    back(mut a)
+    assert a.can_redo()
+    // As a repeat will that makes its next to-do by the clock.
+    a.in_turn = false
+    let turn = a.begin_turn(.Tick)
+    let id = a.book.add(zonu.Todo { id: 0, list: 1, title: "Next" })
+    a.dirty = true
+    if move turn is .Some(t) { a.end_turn(move t) }
+    assert a.past.is_blank() && !a.can_undo() && !a.can_redo() && a.book.todo_ix(id).is_some()
+    send(mut a, .Star { id: 2 })
+    back(mut a)
+    assert a.book.todo_ix(id).is_some() && !a.book.todos.any({ t => t.starred })
+}
+
+test "undo crossing a folder and a project keeps order, starts and future fields" {
+    let a = small()
+    let f = a.book.add_folder("Area")
+    let p = a.book.add_list("Work")
+    a.book.place(p, zonu.Slot { folder: f })
+    let loose = a.book.loose_list(f, .En)
+    a.book.todos[1].list = loose
+    a.book.todos[1].when = .Some(.Someday)
+    let books: Vec<zonu.Book> = [a.book.clone()]
+    let actions: Vec<zonu.Msg> = [
+        .Move { id: 2, list: p }, .FolderDelete { id: f }, .Move { id: 3, list: 1 }, .Move { id: 2, list: 0 }
+        .Move { id: 3, list: p }, .Star { id: 3 }, .ListDelete { id: p }, .Move { id: 2, list: 1 }
+    ]
+    for m in actions {
+        send(mut a, m.clone())
+        assert a.past.len() == books.len()
+        books.push(a.book.clone())
+        check(a, books[books.len() - 1])
+    }
+    assert books[2].loose_id(0).is_some() && books[3].todos[0].when.is_none()
+    assert a.book.todos.len() == 1 && a.book.todos[0].when.is_none()
+    travel(mut a, books, actions.len(), 0)
+    assert a.book.loose_id(0).is_none() && a.book.todos[1].when == .Some(.Someday)
+    travel(mut a, books, 0, actions.len())
+}
+
+test "undo repeat successors, reopen, branch and keep a rung alarm quiet" {
+    let a = small()
+    a.book.set_repeat(2, .Some(zonu.Repeat { every: .Day }), DAY)
+    a.book.set_reminder(2, .Some(NOW + 2))
+    a.book.todos[0].steps.push(zonu.Step { id: a.book.fresh_id(), title: "wash" })
+    let original = a.book.clone()
+    send(mut a, .Done { id: 2 })
+    let after = a.book.clone()
+    let next = after.todos[0].id
+    assert after.todos[1].next == next && after.todos[0].is_as_made()
+    back(mut a)
+    check(a, original)
+    redo(mut a)
+    check(a, after)
+    send(mut a, .Done { id: next })
+    assert a.book.todos[1].next == a.book.todos[0].id && a.book.todos[0].is_as_made()
+    let two = a.book.clone()
+    back(mut a)
+    check(a, after)
+    redo(mut a)
+    check(a, two)
+    send(mut a, .Done { id: next })
+    check(a, after)
+    send(mut a, .Done { id: 2 })
+    check(a, original)
+    send(mut a, .Done { id: 2 })
+    assert a.book.todos[0].id > two.todos[0].id
+    back(mut a)
+    send(mut a, .Star { id: 2 })
+    assert !a.can_redo()
+    a.minute += 2
+    send(mut a, .Tick)
+    send(mut a, .AddOnTop)
+    back(mut a)
+    check(a, original)
+    assert a.book.todos[0].reminded && a.book.prefs.add_on_top
+    redo(mut a)
+    a.rings = []
+    send(mut a, .Tick)
+    assert a.rings.is_empty()
+}
+
+test "undo a 100 row paste and a bulk deletion, dismiss stale toast and never recycle IDs" {
+    let a = small()
+    let before = a.book.clone()
+    back(mut a)
+    redo(mut a)
+    assert !a.dirty && a.book == before
+    send(mut a, .PasteText { text: std.text.join(["row $i" for i in 0..100u64], "\n") })
+    let pasted = a.book.clone()
+    assert pasted.todos.len() == 102 && a.toast is .Some(t) && t.undo
+    send(mut a, .PickAll)
+    send(mut a, .Act { what: .Delete })
+    assert a.book.todos.is_empty()
+    send(mut a, .Past { act: .Toast })
+    check(a, pasted)
+    back(mut a)
+    check(a, before)
+    redo(mut a)
+    check(a, pasted)
+    redo(mut a)
+    assert a.book.todos.is_empty()
+    back(mut a)
+    send(mut a, .Delete { id: 2 })
+    send(mut a, .Star { id: 3 })
+    let starred = a.book.clone()
+    send(mut a, .Past { act: .Toast })
+    assert a.book == starred
+    send(mut a, .Draft { text: "A" })
+    send(mut a, .Add)
+    let id = a.book.next_id - 1
+    back(mut a)
+    send(mut a, .Draft { text: "B" })
+    send(mut a, .Add)
+    assert !a.can_redo() && a.book.todo_ix(id).is_none() && a.book.next_id > id + 1
+}
+
+test "undo then redo every retained step at both limits" {
+    let a = small()
+    for i in 1..=5003u64 { send(mut a, .Due { id: 2, day: .Some(DAY + i.to_i64()) }) }
+    for i in 0..5000i64 {
+        back(mut a)
+        assert a.book.todos[0].due == .Some(DAY + 5002 - i)
+    }
+    assert !a.can_undo()
+    for i in 0..5000i64 {
+        redo(mut a)
+        assert a.book.todos[0].due == .Some(DAY + 4 + i)
+    }
+    assert !a.can_redo()
+    let b = small()
+    b.book.todos[0].note = std.text.repeat("x", 900_000)
+    for i in 1..=32i64 { send(mut b, .Due { id: 2, day: .Some(DAY + i) }) }
+    let left = b.past.len().to_i64()
+    assert left > 0 && left < 18 && b.past.weight() <= 16_000_000
+    for i in 0..left { back(mut b); assert b.book.todos[0].due == .Some(DAY + 31 - i) }
+    assert !b.can_undo()
+    for i in 0..left { redo(mut b); assert b.book.todos[0].due == .Some(DAY + 33 - left + i) }
+    assert !b.can_redo()
+}
+
+test "undo a note visit with composition, formatting, cutting and field history" {
+    let a = small()
+    let initial = a.book.clone()
+    send(mut a, .Open { id: 2 })
+    let operations: Vec<zonu.note.Act> = [
+        .Compose { text: "に", caret: 3 }, .Break, .Type { text: "Milk" }, .All, .Mark { how: .Bold }
+        .All, .Cut, .Undo, .Redo, .Put { text: "Tea!" }, .Erase { to: 3, one: true }, .Focus { on: false }
+    ]
+    for act in operations { send(mut a, .Note { act: act.clone() }) }
+    assert a.book.todos[0].note == "Tea" && a.past.len() == 1
+    let after = a.book.clone()
+    back(mut a)
+    check(a, initial)
+    // The words went with the visit. A note without any of its own passes both on.
+    send(mut a, .Note { act: .Redo })
+    check(a, after)
+    send(mut a, .Note { act: .Undo })
+    check(a, initial)
+    redo(mut a)
+    check(a, after)
+}
+
+test "undo through scripted Trash and restore with a tag and a link in between" {
+    let a = small()
+    let books: Vec<zonu.Book> = [a.book.clone()]
+    for verb in ["delete", "make", "restore"] {
+        let q = zonu.command.Request { verb: verb.clone() }
+        if verb == "make" {
+            q.kind = "tag"
+            q.fields.insert("name", "Things")
+        } else {
+            q.path.push(zonu.command.Selector { kind: "todo", form: "id", key: if verb == "delete" { "2" } else { "trash:2" } })
+        }
+        let .Some(r) = zonu.command.script(mut a, move q) else { assert false; return }
+        let .Some(b) = move r.applied.book else { assert false; return }
+        zonu.link.install(mut a, move b, r.applied.result.ids, .Script)
+        check(a, a.book)
+        books.push(a.book.clone())
+        if verb == "make" { external(mut a, false, 1); check(a, a.book); books.push(a.book.clone()) }
+    }
+    assert a.book.trash.todos.is_empty() && a.book.tags.len() == 1
+    travel(mut a, books, 4, 0)
+    travel(mut a, books, 0, 4)
+}
+
+test "undo refuses an active drag and a stale history even with redo pending" {
+    let a = small()
+    let step = a.book.fresh_id()
+    a.book.todos[0].steps.push(zonu.Step { id: step, title: "Step" })
+    send(mut a, .Open { id: a.book.todos[0].id })
+    send(mut a, .Star { id: 2 })
+    send(mut a, .Star { id: 3 })
+    back(mut a)
+    send(mut a, .StepMove { drag: .Some(zonu.StepDrag { id: step, dy: 0.0 }) })
+    assert !a.can_undo() && !a.can_redo()
+    let stopped = a.book.clone()
+    back(mut a)
+    redo(mut a)
+    assert a.book == stopped
+    send(mut a, .StepMove { drag: .None })
+    assert a.can_undo() && a.can_redo()
+    a.book.todos[0].title = "outside"
+    let other = a.book.clone()
+    redo(mut a)
+    assert !a.can_undo() && !a.can_redo() && a.book == other
+}

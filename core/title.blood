@@ -13,8 +13,13 @@ pub struct Title {
     pub aim: Option<str> = .None
     /// An accent or a word still being composed. Not part of the title yet.
     pub marked: str = ""
+    /// The field has something of its own to take back or bring back.
+    pub edited: bool = false
     /// What it said when it was loaded. Only what somebody has typed since then can become a tag.
     pub was: str = ""
+    /// The saved words as they are. The line shows them without line breaks, but as long as it shows just these they stay
+    /// what they were.
+    pub raw: str = ""
 }
 
 /// `ui.FieldOperation` and `ui.FieldChange`, but comparable like every other message.
@@ -100,8 +105,30 @@ pub fn Title.load(mut t: Title, text: str) {
     t.on = false
     t.late = false
     t.marked = ""
+    t.edited = false
     t.was = text.clone()
+    t.raw = text.clone()
 }
+
+/// Leaves what was done so far to the history of the app. Only `App.settle_fields` says when.
+fn Title.hand_over(mut t: Title) {
+    let (on, s, was, raw, marked) = (t.on, t.field.selection, t.was.clone(), t.raw.clone(), t.marked.clone())
+    t.load(t.field.value.clone())
+    t.on = on
+    t.was = move was
+    t.raw = move raw
+    t.marked = move marked
+    t.field.select(s.anchor, s.caret)
+}
+
+/// Whether it shows the saved words, and so nothing that anybody typed.
+pub fn Title.is_raw(t: Title) -> bool { t.field.value == ui.field_single_line(t.raw) }
+
+/// What to save: the words as they were for as long as nobody changed them.
+pub fn Title.said(t: Title) -> str { if t.is_raw() { t.raw.clone() } else { t.field.value.clone() } }
+
+/// The caret is in here and nothing was typed yet, so ⌘Z is about the last step of the app.
+pub fn Title.passes_undo(t: Title) -> bool { t.on && !t.edited && t.marked.is_empty() }
 
 /// What stands there now, including what is being composed.
 pub fn Title.shown(t: Title) -> str {
@@ -115,9 +142,9 @@ pub fn Title.caret(t: Title) -> u64 {
     if t.marked.is_empty() { t.field.selection.caret } else { t.field.selection.start() + t.marked.len() }
 }
 
-/// Changes the field. True when the words are different now.
+/// Changes the field. True only when somebody wrote in it. Coming and going doesn't count.
 pub fn Title.act(mut t: Title, act: zonu.title.Act) -> bool {
-    let rev = t.field.rev
+    let before = t.field.value.clone()
     match act {
         .Change { change } => {
             t.marked = ""
@@ -140,12 +167,21 @@ pub fn Title.act(mut t: Title, act: zonu.title.Act) -> bool {
         .Composing { text } => t.marked = ui.field_single_line(text)
         .Focus { on } => {
             t.on = on
-            t.marked = ""
+            t.take_marked()
             if !on { t.field.blur(); t.late = false }
         }
         .Finish => {}
     }
-    t.field.rev != rev
+    if t.field.value == before { return false }
+    t.edited = true
+    true
+}
+
+/// A word that is still being composed becomes text.
+fn Title.take_marked(mut t: Title) {
+    let text = std.mem.take(mut t.marked)
+    let s = t.field.selection
+    if !text.is_empty() { t.apply(Change { op: .Commit, anchor: s.anchor, caret: s.caret, text: move text }) }
 }
 
 namespace zonu
@@ -170,13 +206,25 @@ pub fn App.title_act(mut a: zonu.App, move act: zonu.title.Act, mut cmds: ui.Cmd
             edit = .Change { change: zonu.title.Change { op: .Paste, anchor: change.anchor, caret: change.caret, text: move first, ns: change.ns, basis: change.basis } }
         }
     }
-    if a.title.act(edit) {
-        let clean = a.title.field.value.trim().clone()
-        if !clean.is_empty() {
-            a.book.todos[i].title = move clean
-            a.dirty = true
-        }
-    }
+    if a.title.act(edit) { a.save_title(i) }
     if edit is .Focus { on: false } && a.title.field.value.trim().is_empty() { a.title.load(a.book.todos[i].title) }
     if edit is .Finish { cmds.focus(ui.NO_KEY) }
+}
+
+/// Puts what was typed into the to-do at `i`.
+fn App.save_title(mut a: zonu.App, i: u64) {
+    let text = if a.title.is_raw() { a.title.said() } else { a.title.field.value.trim().clone() }
+    if text.trim().is_empty() || a.book.todos[i].title == text { return }
+    a.book.todos[i].title = move text
+    a.dirty = true
+}
+
+/// Before the open to-do goes into the Trash. What was typed last goes along, but it was typed first: taking the deletion
+/// back leads to a to-do that says it.
+fn App.write_last(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
+    if a.open == 0 || a.is_taken() { return }
+    if a.title.on || !a.title.marked.is_empty() { a.update(.Title { act: .Focus { on: false } }, mut cmds) }
+    if a.note_focus || !a.note.mark.is_empty() { a.update(.Note { act: .Focus { on: false } }, mut cmds) }
+    if a.checklist.editing is .Some(id) { a.update(.StepFocus { id, on: false }, mut cmds) }
+    if a.comment_on { a.update(.CommentFocus { on: false }, mut cmds) }
 }
