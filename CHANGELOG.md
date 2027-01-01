@@ -54,6 +54,10 @@ Zonu was called Ding until 0.1.0. What that version had is in
   selected text when the app shares it. For Firefox, Zonu needs Accessibility access in System Settings.
 - VoiceOver finds the links in a note, opens them and lists them in the rotor. It can also change the text size in Settings.
 - Swipe with two fingers over a to-do: to the right for When, to the left to select it or take it out of the selection.
+- Check spelling and grammar in to-do titles, notes, subtasks and comment drafts. Control-click an underlined word
+  for suggestions, press ⌘; for the next mistake or open the spelling panel with ⌘:.
+- The Edit menu lets you switch smart quotes, dashes and text replacements on or off, change case and read text aloud.
+- On Macs with Apple Intelligence and macOS 15.2 or later, select text in a to-do note and Control-click to use Writing Tools.
 
 ### Fixed
 
