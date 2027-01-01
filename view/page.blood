@@ -89,7 +89,7 @@ fn drawn(a: zonu.App, mut v: ui.View<zonu.Msg>, width: f32, height: f32, p: zonu
         if layout.height > 0.0 { paper(a, mut v, layout.height, height) }
         v.col("page", ui.Box { h: .Fill }) { mut v =>
             if a.can_add() { add_bar(a, mut v, width - 2.0 * MARGIN) }
-            else if a.in_trash() { zonu.trash_view.bar(a, mut v, layout.count) }
+            else if a.in_trash() { zonu.trash_view.bar(a, mut v, a.book.trash_count()) }
             zonu.card_view.find_bar(a, mut v)
             // Each place is a page of its own, so going there is instant and it keeps its own scroll.
             v.col_at("place", a.place_key(), ui.Box { h: .Fill }) { mut v => rows(a, mut v, width - 2.0 * MARGIN, p.sections, layout) }
@@ -277,33 +277,35 @@ fn rows(a: zonu.App, mut v: ui.View<zonu.Msg>, width: f32, sections: [zonu.Secti
     let base = a.rows_id().child("todo")
     // Found once, not once for every row. Without a place for a new one, Space opens the row as a click would.
     let below = if a.open == 0 && a.popup is .None && a.can_add() { a.keys.map.get("below") } else { zonu.keys.Chord {} }
-    let others = a.ax || a.cursor != 0 && a.cursor != a.open || a.drag is .Some(_) || !a.focused_row.is_none() && a.focused_row != a.card_id()
+    let others = a.ax || a.heading_draft.is_some() || a.cursor != 0 && a.cursor != a.open || a.drag is .Some(_) || !a.focused_row.is_none() && a.focused_row != a.card_id()
     // An offscreen card takes one extra slot beside the visible band. Don't walk the book to find it.
     let card = p.card_at ?? p.rows.len()
     let first = if others { 0 } else if card < from { from - 1 } else { from }
     let last = if others { p.rows.len() } else if card >= to && card < p.rows.len() { to + 1 } else { to }
     let inset = ui.Insets { left: MARGIN, top: MARGIN, right: MARGIN, bottom: a.list_end() }
-    v.scroll("rows", ui.Box { h: .Fill, gap: zonu.look.TIGHT, pad: inset }) { mut v =>
+    v.scroll("rows", ui.Box { h: .Fill, gap: zonu.flow.gap(a), pad: inset }) { mut v =>
         let next: f32 = 0.0
         let begins = std.f32.min(a.row_offsets.lookup(a.place_key()) ?? 0.0, std.f32.max(p.height - zonu.look.viewport(mut v).h, 0.0))
         for slot in first..last {
             let i = if !others && (slot < from || slot >= to) { card } else { slot }
             let r = p.rows[i]
             if (i < from || i >= to) && !(r.kind is .Card) && !(others && p.pins(a, r, base)) { continue }
-            zonu.rows.blank(mut v, i, r.top - next)
-            next = p.end(i)
+            next = zonu.flow.before(a, mut v, p, i, next)
+            if a.motion.snap && zonu.flow.partly(a, mut v, p, i, sections, width) { continue }
             match r.kind {
                 .Logged => zonu.logged_view.row(a, mut v, a.book.lists[r.ix], p.held_by(r.ix).todos, width)
                 .Ring => zonu.project_row.row(a, mut v, a.book.lists[r.ix], p.held_by(r.ix).progress, width)
                 .Header => zonu.header.draw(a, mut v, if a.place is .List { id } && a.book.list_ix(id) is .Some(i) { p.held_by(i).progress } else { zonu.Progress {} }, width)
                 .Trashed => zonu.trash_view.row(a, mut v, p.gone[r.ix], width)
                 .Past => zonu.rows.extra(a, mut v, p.slots[r.ix], width)
+                .Series => zonu.repeat_view.row(a, mut v, p.slots[r.ix].key, width)
                 .Todo => todo_row(a, mut v, a.book.todos[r.ix], width, below)
                 .Card => zonu.card_view.row(a, mut v, width, .Some(begins - r.top - MARGIN))
                 .Gap => zonu.adding.slot(a, mut v)
+                .Head => zonu.heading_view.row(a, mut v, if r.ix < a.book.headings.len() { a.book.headings[r.ix].id } else { 0 }, width)
                 .Heading | .Date | .Project => section_title(a, mut v, r, sections[r.ix], width)
                 .More => {
-                    v.row("more", ui.Box { h: zonu.look.fixed(zonu.look.ROW_H) }) { mut v => completed(a, mut v) }
+                    v.row("more", ui.Box { h: zonu.look.fixed(zonu.look.ROW_H) }) { mut v => completed(a, mut v, r.ix) }
                 }
                 .Fold => if sections[r.ix].fold is .Some(f) { zonu.folds.line(a, mut v, r.ix, f) }
                 .Filter => zonu.tagbar.draw_tags(a, mut v, width, p.tags)
@@ -320,8 +322,10 @@ fn rows(a: zonu.App, mut v: ui.View<zonu.Msg>, width: f32, sections: [zonu.Secti
 
 pub fn row_top(a: zonu.App, id: u64) -> f32 { zonu.rows.top_of(a, id) }
 
-fn completed(a: zonu.App, mut v: ui.View<zonu.Msg>) {
-    let words = a.fold_words(a.foot())
+// While the first `n` completed to-dos leave their list, they aren't in the footer yet.
+fn completed(a: zonu.App, mut v: ui.View<zonu.Msg>, n: u64) {
+    let foot = a.foot()
+    let words = if foot.is_empty() { a.lang.done_items(n) } else { a.fold_words(foot) }
     zonu.folds.pill(a, mut v, a.show_done, words, if a.show_done { a.lang.hide_items(words) } else { a.lang.show_items(words) }, .ShowDone)
 }
 
@@ -368,7 +372,7 @@ fn section_title(a: zonu.App, mut v: ui.View<zonu.Msg>, r: zonu.rows.Row, s: zon
 }
 
 fn empty(a: zonu.App, mut v: ui.View<zonu.Msg>) {
-    let words = if !a.query.is_empty() { a.lang.nothing_found() } else if !a.filter.is_off() { a.lang.none_tagged() } else {
+    let words = if !a.filter.is_off() { a.lang.none_tagged() } else if !a.query.is_empty() { a.lang.nothing_found() } else {
         match a.place {
             .Today => a.lang.none_today()
             .Upcoming => a.lang.none_upcoming()
@@ -400,12 +404,12 @@ fn todo_row(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, width: f32, bel
     let searching = !a.query.is_empty()
     // Only a row that is about to go fades out. If all could, a list would linger over the next one.
     let leaving = a.lingering.contains(id) || (a.popup is .Todo { id: x, .. } && x == id)
-    let st = v.style(ui.Style {
+    let box = zonu.flow.box(a, mut v, t, ui.Style {
         bg: .Some(zonu.look.clear()), opacity: if done { a.colors.finished() } else { 1.0 }
         animate: !searching, fade_enter: !searching, fade_exit: leaving, snap_children: held, transition: zonu.look.glide()
         overlay: a.rising.contains(id), blocks_input: false
     })
-    v.stack_at("todo", id, ui.Box { h: zonu.look.fixed(zonu.rows.todo_height(a, t)), style: st }) { mut v =>
+    v.stack_at("todo", id, box) { mut v =>
         // While a row is carried around, its place in the list is an empty slot.
         let paper = if on { a.colors.picked() } else { a.colors.card() }
         // Starred to-dos fly to the top a little above the others.
@@ -444,7 +448,7 @@ fn todo_row(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, width: f32, bel
     })
     // Clicks that mean something else are taken here, before they can become a drag.
     v.on_input_masked(ui.InputMask.of(.Down).with(.Key), { move e =>
-        if zonu.popups.menu_point(a, e) is .Some(at) { return .Send(zonu.Msg.Popup { to: .Todo { id, x: at.0, y: at.1 } }) }
+        if zonu.popups.menu_point(a, e) is .Some(at) { return .Send(zonu.Msg.Popup { to: if a.is_picked(id) && a.picks_heading() { .Heading { id, x: at.0, y: at.1 } } else { .Todo { id, x: at.0, y: at.1 } } }) }
         if e.kind is .Down { button: .Left, clicks } && press(id, clicks, e.mods) is .Some(msg) { return .Send(msg) }
         if e.kind is .Key { key, .. } {
             if zonu.shortcuts.matches(a, "pick", key, e.mods) { return .Send(zonu.Msg.Pick { id, how: .Toggle }) }
@@ -473,9 +477,11 @@ fn details(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, room: f32, over:
     let plan = if t.done_at is .Some(at) && a.dates_in_full() { a.lang.full_date(at) } else if t.done_at is .Some(at) { zonu.dates.ago(a.lang, at, a.minute) } else if a.shows_start(t) { t.plan_words(a.lang, a.today) } else { "" }
     v.row("details", ui.Box { w: zonu.look.fixed(room), h: zonu.look.fixed(zonu.look.ROW_DETAIL_H), gap: STAR_GAP, align: .Center }) { mut v =>
         let left = room
-        if !t.steps.is_empty() {
+        let n = "${t.checked()}/${t.steps.len()}"
+        // The day comes first where there isn't room for both.
+        let both = plan.is_empty() || v.measure_text(n, style.font) + v.measure_text(plan, style.font) + 3.0 * SIGN + 2.0 * (STAR_GAP + zonu.look.TIGHT) <= room
+        if !t.steps.is_empty() && both {
             v.system_symbol("list", "checklist", SIGN, 11.0, 1, .Color { color: c.soft() })
-            let n = "${t.checked()}/${t.steps.len()}"
             let text = zonu.look.fit(mut v, n, style.font, left - SIGN - STAR_GAP)
             left -= SIGN + 2.0 * STAR_GAP + v.measure_text(text, style.font)
             let st = v.style(style)
@@ -515,7 +521,7 @@ pub fn row_inside(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, width: f3
     if !t.comments.is_empty() { signs.push(("talk", "bubble.left")) }
     if !t.files.is_empty() { signs.push(("clip", "paperclip")) }
     if t.remind is .Some(_) { signs.push(("reminder", "bell")) }
-    if t.repeat is .Some(_) || t.rule is .Some(_) { signs.push(("again", "repeat")) }
+    if t.repeat is .Some(_) || t.template is .Some(_) { signs.push(("again", "repeat")) }
     // Keep room for the title and the two controls even with a narrow detail panel.
     let room = width - TITLE_X - STAR_W - STAR_GAP - SIGN_GAP
     let told = a.told_day(t)
@@ -530,12 +536,14 @@ pub fn row_inside(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, width: f3
     if flag && v.measure_text(when, small) > most { when = a.lang.left_short(left) }
     let shown = if when.is_empty() { "" } else { zonu.look.fit(mut v, when, small, most) }
     if !shown.is_empty() { room -= v.measure_text(shown, small) + STAR_GAP }
-    let n = std.num.min(signs.len(), (std.f32.max(room - 5.0 * zonu.look.BODY.size_pt, 0.0) / (SIGN + STAR_GAP)).to_u64())
+    // The day under the title comes before the signs.
+    let least: f32 = if h > zonu.look.ROW_H && !offers { 12.0 } else { 5.0 }
+    let n = std.num.min(signs.len(), (std.f32.max(room - least * zonu.look.BODY.size_pt, 0.0) / (SIGN + STAR_GAP)).to_u64())
     room -= n.to_f32() * (SIGN + STAR_GAP)
     v.stack("in", ui.Box { h: .Fill }) { mut v =>
         v.row("line", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: TITLE_X, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             if told is .Some(day) { zonu.folds.day(a, mut v, day) }
-            if h == zonu.look.ROW_H && !t.title.contains("#") && v.measure_text(t.title, zonu.look.BODY) <= room {
+            if !done && h == zonu.look.ROW_H && !t.title.contains("#") && v.measure_text(t.title, zonu.look.BODY) <= room {
                 let plain = v.style(ui.Style { font: zonu.look.BODY, color: .Some(if waits { c.soft() } else { c.ink() }) })
                 v.text_box("words", t.title, zonu.look.fixed(room), zonu.look.fixed(zonu.look.ROW_TITLE_H), plain)
             } else {
@@ -566,7 +574,7 @@ pub fn row_inside(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, width: f3
             v.spacer("gap", zonu.look.fixed(STAR_GAP), .Fill)
             star(a, mut v, t.starred, h, .Star { id })
         }
-        zonu.look.checkbox(mut v, a.lang, c, "check", done, zonu.look.CHECK, CHECK_W, h, .Done { id }, zonu.look.sign_for(t.canceled), if t.when is .Some(.Someday) { .Dashed } else { .Solid })
+        zonu.flow.check(a, mut v, t, CHECK_W, h)
         zonu.logged_view.option_click(mut v, .CancelOne { id })
         if a.is_new(t) { zonu.dating_view.dot(a, mut v, h) }
     }
@@ -609,7 +617,12 @@ fn title(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, ink: ui.Color, roo
     let whole = shown == t.title
     let len = if whole || shown.is_empty() { shown.len() } else { shown.len() - "…".len() }
     let parts = pieces(len, tags)
-    if !whole { parts.push(zonu.page.Piece { from: len, to: shown.len(), tag: false }) }
+    if !whole {
+        // The dots stay with the words before them: on their own they are a little wider. A tag ends before them.
+        let from = if parts.is_empty() || parts[parts.len() - 1].tag { len } else { parts[parts.len() - 1].from }
+        if from < len { let _ = (try parts.pop()).ok() }
+        parts.push(zonu.page.Piece { from, to: shown.len(), tag: false })
+    }
     let plain = v.style(look)
     let accent = v.style(ui.Style { color: .Some(a.colors.brand()), ..look })
     // Each piece stands where it would in one run of text.

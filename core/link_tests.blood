@@ -36,7 +36,7 @@ test "URL writes always require authority and reject invalid fields or values" {
         assert execute(b, "$cmd&auth-token=${SECRET}a").is_none()
     }
     for cmd in [
-        "add?title=x&when=tomorrow", "add?title=x&tags=y", "add?title=x&heading=foo", "add?title=x&completed=yes",
+        "add?title=x&when=soon", "add?title=x&file=notes.txt", "add?title=x&heading=foo", "add?title=x&completed=yes",
         "add?title=x%0ay", "add?title=x&deadline=2025-02-29", "add?title=x&deadline=today%20nope", "add?title=x&list-id=999",
         "add?title=%20", "add?title=x&list-id=1e0", "update?id=18446744073709551616", "update-project?id=1&title=x",
         "update?id=1&title=x", "add-project?title=x&area=nope", "add?title=x&creation-date=now",
@@ -175,25 +175,57 @@ test "a URL that changes many things is one step, and typing before and after it
     assert !a.can_redo()
 }
 
+test "what a link gives a to-do and a project, and the list it makes for an area, is one step" {
+    let a = zonu.App { book: zonu.Book.new() }
+    let area = a.book.add_folder("Home")
+    let id = a.book.add_list("Trip")
+    a.book.tags = [zonu.Tag { id: a.book.fresh_id(), name: "Errand" }]
+    let mine = a.book.add(zonu.Todo { id: 0, list: id, title: "Tea #errand" })
+    for tail in ["update?id=$mine&list-id=$area&when=tomorrow@6pm&tags=&canceled=true", "update-project?id=$id&when=today&tags=Errand&notes=x&completed=true", "update-project?id=$id&duplicate=true"] {
+        let before = a.book.clone()
+        let .Some(out) = execute(a.book, "$tail&auth-token=$SECRET") else { assert false; return }
+        let .Some(next) = out.book else { assert false; return }
+        install(mut a, move next, out.result.ids, .Link)
+        let after = a.book.clone()
+        assert !after.same(before)
+        zonu.app_tests.tell(mut a, .Past { act: .Back })
+        assert a.book.same(before)
+        zonu.app_tests.tell(mut a, .Past { act: .On })
+        assert a.book.same(after)
+    }
+}
+
 test "URL Quick Add prepares only fields the bar can show, without saving" {
     let b = zonu.Book.new()
     let .Some(q) = execute(b, "add?title=Bread&starred=true&deadline=tomorrow&show-quick-entry=true&auth-token=$SECRET") else { assert false; return }
     assert q.book.is_none() && q.result.destination == .Quick { title: "Bread", list: 1, starred: true, deadline: .Some(20817) }
-    assert execute(b, "add?title=Bread&notes=hidden&show-quick-entry=true&auth-token=$SECRET").is_none()
+    assert execute(b, "add?title=Bread&completed=true&show-quick-entry=true&auth-token=$SECRET").is_none()
 }
 
 test "URL duplication keeps project data and remaps headings and templates" {
     let b = zonu.keep_tests.full()
     let id = b.lists[1].id
+    assert execute(b, "update-project?id=$id&duplicate=true&auth-token=$SECRET").is_none()
+    b.lists[1].repeat = .None
+    b.lists[1].rule = .None
     let .Some(copy) = execute(b, "update-project?id=$id&duplicate=true&title=Twin&auth-token=$SECRET") else { assert false; return }
     let .Some(c) = copy.book else { assert false; return }
     let .Some(idx) = c.list_ix(copy.result.ids[0]) else { assert false; return }
     assert c.lists[idx].note == b.lists[1].note && c.lists[idx].tags == b.lists[1].tags
-    assert c.headings.len() == 4 && c.templates.todos.len() == 2
+    assert c.lists[idx].template is .None && c.lists[idx].made_for is .None
+    assert c.headings.len() == 4 && c.templates.todos.len() == 2 && c.todos[3].made_for == b.todos[0].made_for
     assert c.todos[3].heading == .Some(c.headings[2].id) && c.todos[3].template == .Some(c.templates.todos[1].todo.id)
     assert zonu.store.parse(std.json.encode(c)) == .Some(c.clone())
     b.next_id = std.u64.MAX - 3
     assert execute(b, "update-project?id=$id&duplicate=true&auth-token=$SECRET").is_none()
+}
+
+test "a link doesn't copy a repeating project, as the app doesn't" {
+    let b = zonu.Book.new()
+    let id = b.add_list("Water the garden")
+    b.lists[1].repeat = .Some(zonu.Repeat { every: .Week })
+    assert execute(b, "update-project?id=$id&duplicate=true&auth-token=$SECRET").is_none()
+    assert execute(b, "update-project?id=$id&title=Garden&auth-token=$SECRET").is_some()
 }
 
 test "URL reopening and moving clear cancellation and the old heading" {
@@ -223,6 +255,25 @@ test "URL aliases open their places and hidden lists are never URL targets" {
     }
 }
 
+test "URL duplication of a template copy never claims its occurrence" {
+    let b = zonu.Book.new()
+    let id = b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Plants" })
+    let day = MINUTE / 1440
+    let .Some(master) = b.start_repeat(id, zonu.Repeat { every: .Week }, zonu.Rule { from: .Completion }, day, day, MINUTE) else { assert false; return }
+    let .Some(result) = execute(b, "update?id=$id&duplicate=true&title=Other&auth-token=$SECRET") else { assert false; return }
+    let .Some(next) = result.book else { assert false; return }
+    let .Some(i) = next.todo_ix(result.result.ids[0]) else { assert false; return }
+    assert next.todos[i].title == "Other" && next.todos[i].template is .None && next.todos[i].made_for is .None
+    let a = zonu.App { book: move next, today: day, minute: MINUTE }
+    a.bring_repeats()
+    for done in [true, false] {
+        let .Some(edit) = execute(a.book, "update?id=$id&completed=$done&auth-token=$SECRET") else { assert false; return }
+        let .Some(saved) = edit.book else { assert false; return }
+        install(mut a, move saved, edit.result.ids, .Link)
+        assert a.dirty && a.book.series(master) is .Some(s) && s.next == (if done { .Some(day + 7) } else { .None })
+    }
+}
+
 test "a tag that a link shows is that one, also when another is called the same" {
     let b = zonu.Book.new()
     let (x, y) = (b.fresh_id(), b.fresh_id())
@@ -236,4 +287,20 @@ test "a tag that a link shows is that one, also when another is called the same"
     zonu.travel.look_for(mut a, query.clone(), tag)
     a.pick_all()
     assert a.targets() == [first]
+}
+
+test "moving a successor deadline closer by URL keeps the copy when the first reopens" {
+    let b = zonu.Book.new()
+    let id = b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Water" })
+    let day = MINUTE / 1440
+    let .Some(_) = b.start_repeat(id, zonu.Repeat { every: .Week }, zonu.Rule { from: .Completion, sets: .Deadline { early: 10 } }, day, day, MINUTE) else { assert false; return }
+    let a = zonu.App { book: move b, today: day, minute: MINUTE }
+    zonu.app_tests.tell(mut a, .Done { id })
+    let next = [t.id for t in a.book.todos if t.id != id][0]
+    let .Some(edit) = execute(a.book, "update?id=$next&deadline=tomorrow&auth-token=$SECRET") else { assert false; return }
+    let .Some(saved) = edit.book else { assert false; return }
+    install(mut a, move saved, edit.result.ids, .Link)
+    assert a.book.todos.any({ t => t.id == next && t.due == .Some(day + 1) })
+    zonu.app_tests.tell(mut a, .Done { id })
+    assert a.book.todos.any({ t => t.id == next && t.due == .Some(day + 1) && t.template.is_none() })
 }
