@@ -59,7 +59,8 @@ test "a new to-do with nothing in it never gets into the book" {
         // Neither does looking around in it, or taking away what it got from its place.
         tell(mut a, .Title { act: .Focus { on: true } })
         tell(mut a, .Tick)
-        tell(mut a, .Panel { to: .Due })
+        tell(mut a, .Repeat { act: .Open { of: .Todo { id: a.open } } })
+        tell(mut a, .Popup { to: .None })
         assert a.book == was && !a.dirty
         act(mut a, .Commit)
         assert a.open == 0 && a.book == was && !a.dirty
@@ -105,7 +106,6 @@ test "anything a person puts into a new to-do keeps it, even without a title" {
     let put_in: Vec<zonu.Msg> = [
         .Note { act: .Type { text: "words" } }
         .CommentDraft { text: "half a thought" }
-        .Repeat { repeat: .Some(zonu.Repeat { every: .Day }) }
         .Remind { at: .Some(NOW + 60) }
     ]
     for msg in put_in {
@@ -117,7 +117,7 @@ test "anything a person puts into a new to-do keeps it, even without a title" {
         act(mut a, .Commit)
         assert a.book.todos.len() == 1 && at(a, id).title.is_empty() && at(a, id).comments.is_empty()
     }
-    for k in 0..4 {
+    for k in 0..5 {
         let a = start()
         tell(mut a, .Go { to: .List { id: 2 } })
         act(mut a, .Insert { at: .Page })
@@ -125,6 +125,7 @@ test "anything a person puts into a new to-do keeps it, even without a title" {
         match k {
             0 => tell(mut a, .Star { id })
             1 => tell(mut a, .Due { id, day: .Some(TODAY + 3) })
+            3 => { tell(mut a, .Repeat { act: .Ask }); tell(mut a, .Repeat { act: .Save }) }
             2 => { tell(mut a, .StepDraft { text: "a step" }); tell(mut a, .StepAdd) }
             _ => tell(mut a, .Done { id })
         }
@@ -173,6 +174,25 @@ test "a comment that wasn't sent waits with its to-do" {
 }
 
 // ---- Edits stay with their to-do ----
+
+test "switching language and editing around an existing date leaves it literal" {
+    for (l, was, edited) in [
+        (zonu.Lang.Fr, "Confirmer pour demain", "Vérifier demain")
+        (.Ja, "明日の天気を見る", "明日天気を見る")
+        (.ZhHans, "明天的会议", "明天开会")
+        (.ZhHant, "明天的會議", "明天開會")
+    ] {
+        let a = start()
+        let id = put(mut a, was, zonu.INBOX, bare())
+        a.lang = l
+        a.book.speak(l)
+        tell(mut a, .Open { id })
+        tell(mut a, .Title { act: .Focus { on: true } })
+        write(mut a, edited)
+        tell(mut a, .Close)
+        assert at(a, id).title == edited && at(a, id).due.is_none()
+    }
+}
 
 test "edits never reach another row after a sort, a move or a deletion" {
     let a = start()
@@ -814,6 +834,41 @@ test "a button on a discarded draft cannot act on an incoming to-do" {
     }
 }
 
+test "a repeat typed into the title makes one template, and the to-do is its first copy" {
+    let a = start()
+    let id = put(mut a, "Bins", 2, zonu.Todo { note: "Blue one", when: .Some(.Someday), ..bare() })
+    tell(mut a, .Go { to: .List { id: 2 } })
+    tell(mut a, .Open { id })
+    tell(mut a, .Title { act: .Focus { on: true } })
+    write(mut a, "Bins every Mon and Thu #hall")
+    tell(mut a, .Title { act: .Focus { on: false } })
+    act(mut a, .Commit)
+    assert a.book.templates.todos.len() == 1 && a.book.todos.len() == 1
+    let t = at(a, id)
+    assert t.title == "Bins" && t.template == .Some(a.book.templates.todos[0].todo.id) && t.repeat is .None && t.due == .Some(TODAY + 4)
+    let template = a.book.templates.todos[0]
+    assert t.when == .Some(.Someday) && template.next == .Some(TODAY + 7)
+    assert template.todo.title == "Bins" && template.todo.note == "Blue one"
+    assert a.book.names_of(t.tags) == ["hall"] && template.todo.tags == t.tags
+}
+
+test "the Repeat dialog of a new to-do saves into that one, whatever else came meanwhile" {
+    let a = start()
+    tell(mut a, .Go { to: .List { id: 2 } })
+    act(mut a, .Insert { at: .Page })
+    let id = a.open
+    tell(mut a, .Repeat { act: .Open { of: .Todo { id } } })
+    assert a.popup is .Repeat && a.book.todo_ix(id).is_none()
+    // Something else was saved in between, as sync does.
+    let other = a.book.add(zonu.Todo { id: 0, list: 2, title: "Rent" })
+    assert other != id
+    let was = a.book.todos[a.book.todo_ix(other) ?? 0].clone()
+    tell(mut a, .Repeat { act: .Save })
+    assert a.popup is .None && a.repeats.draft is .None
+    assert a.book.todos[a.book.todo_ix(other) ?? 0] == was && a.book.templates.todos.len() == 1
+    assert a.book.todo_ix(id) is .Some(i) && a.book.todos[i].template == .Some(a.book.templates.todos[0].todo.id)
+}
+
 test "a copy, a project and the parent of the open to-do close its card and take what was typed along" {
     for what in [zonu.ProjectAct.Duplicate, .Convert { id: 0 }, .Parent] {
         let a = start()
@@ -839,14 +894,14 @@ fn is_on(a: zonu.App, i: zonu.menu.Item) -> bool {
     n != 0 && can[n / 64] & (1u64 << (n % 64)) != 0
 }
 
-test "with Quick Add in front the menu neither copies the to-do behind it nor goes to its project" {
+test "with Quick Add in front the menu leaves the to-do behind it alone" {
     let a = start()
     let id = put(mut a, "Shelf", 2, bare())
     tell(mut a, .Go { to: .List { id: 2 } })
     tell(mut a, .Pick { id, how: .One })
-    assert is_on(a, .Duplicate) && is_on(a, .Parent)
+    assert is_on(a, .Duplicate) && is_on(a, .Parent) && is_on(a, .Repeat)
     a.bar.up = .Some(zonu.BarSpot { x: 0.0, top: 0.0, wide: 600.0 })
-    assert !is_on(a, .Duplicate) && !is_on(a, .Parent)
+    assert !is_on(a, .Duplicate) && !is_on(a, .Parent) && !is_on(a, .Repeat) && zonu.menu.msgs(a, .Repeat).is_empty()
 }
 
 test "a saved card under a tag filter stays visible without inheriting tags" {

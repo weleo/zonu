@@ -1,0 +1,213 @@
+/// Copies that come because the one before was finished. Two devices can finish that offline on different days. Then the
+/// next one still has to be one, with one date.
+///
+/// Its id follows from the copy it follows, not from its day. Which of two days counts is settled by the stamps: the app
+/// and whoever finishes a copy stamp the earlier day later. So nothing but the usual rule is needed, and every device
+/// gets the same.
+namespace zonu.sync
+
+/// Greater for an earlier day, from 1 up to about a millisecond. After the year 2149 all days are the same.
+fn sooner(day: i64) -> u64 { 65_536 - std.num.clamp(day, 0, 65_535).to_u64() }
+
+/// What the app writes into a copy by itself: older than any edit.
+fn app_pen(follows: Option<u64>, when: Option<zonu.When>) -> Pen {
+    let q = quiet()
+    if follows is .Some(_) && when is .Some(.Day { day, .. }) { q.stamp.hlc += sooner(day) }
+    q
+}
+
+/// Whether what is known of a field counts more than what the app would write with `p`.
+fn Entity.counts_more(e: Entity, no: u32, p: Pen) -> bool { e.has(no) && !(e.regs[e.slot(no)].stamp < p.stamp) }
+
+/// The cue of something that was made just now.
+fn Replica.cue_of(r: Replica, local: u64) -> Option<Cue> { .Some(r.state.all[r.locals.lookup(local)?].made?.cue) }
+
+/// What makes a new copy come. If the one that came after the same copy is gone or stands on its own by now, the chain
+/// goes on behind that one, as it does on every device.
+fn Replica.cue(mut r: Replica, kind: u8, from: u64, local: u64, follows: Option<u64>, day: i64, b: zonu.Book, away: zonu.Book, mut p: Pen) -> Cue {
+    let known = r.link_to(follows ?? 0, kind)
+    if known is .None && r.chains.contains(from) && !has_other_copy(b, kind, local, r.state.all[from].local) && !has_other_copy(away, kind, local, r.state.all[from].local) {
+        known = r.last_gone(kind, r.state.all[from].id)
+    }
+    let .Some(last) = known else { return .Day { day } }
+    let slot = 0u64
+    loop {
+        let id = copy_id(kind, r.state.all[from].id, .After { id: last, slot })
+        if id == INBOX || id == NONE { slot += 1; continue }
+        let .Some(i) = r.state.find(kind, id) else { break }
+        // An unrelated row may already have that number, even before it reaches the book.
+        // Both devices try the same next slot and keep the actual predecessor.
+        let e = r.state.all[i]
+        if e.is_alive() && e.made.is_none() && e.link(FOLLOWS) != .Some(last) {
+            slot += 1
+            continue
+        }
+        if r.state.all[i].shown {
+            if !contains_copy(b, kind, r.state.all[i].local) && !contains_copy(away, kind, r.state.all[i].local) {
+                // Taken away since the last look, as `miss` would find.
+                r.state.all[i].shown = false
+                if r.state.all[i].is_alive() { r.state.all[i].write(ALIVE, flag(false), mut p) }
+            }
+        } else if r.state.all[i].made is .None && !(r.state.all[i].has(ALIVE) && !r.state.all[i].is_alive()) { break }
+        last = id
+        slot = 0
+    }
+    .After { id: last, slot }
+}
+
+priv fn has_other_copy(b: zonu.Book, kind: u8, id: u64, template: u64) -> bool {
+    if kind == LIST { b.lists.any({ l => l.id != id && l.template == .Some(template) }) } else { b.todos.any({ t => t.id != id && t.template == .Some(template) }) }
+}
+
+/// The last copy of a template if all of them were deleted for good, so that the book has none to name.
+priv fn Replica.last_gone(r: Replica, kind: u8, template: zonu.sync.Id) -> Option<zonu.sync.Id> {
+    let gone: Vec<u64> = []
+    let followed = Set.new<zonu.sync.Id>()
+    for i in 0..r.state.all.len() {
+        let e = r.state.all[i]
+        // One that is there but not in the book yet came from another device just now.
+        if e.kind != kind || e.link(TEMPLATE) != .Some(template) || e.made is .Some(_) || !e.shown && e.is_alive() { continue }
+        gone.push(i)
+        if e.link(FOLLOWS) is .Some(id) { followed.insert(id) }
+    }
+    let best: Option<(i64, zonu.sync.Id)> = .None
+    for i in gone {
+        let e = r.state.all[i]
+        let at = (e.int(MADE_FOR) ?? 0, e.id)
+        if followed.contains(e.id) || best is .Some(x) && x > at { continue }
+        best = .Some(at)
+    }
+    if best is .Some(x) { .Some(x.1) } else { .None }
+}
+
+/// Remembers which templates wait for completion.
+fn Replica.find_chains(mut r: Replica, b: zonu.Book) {
+    r.chains = Set.new<u64>()
+    for x in b.templates.todos { if x.todo.rule is .Some(s) && s.from is .Completion && r.locals.lookup(x.todo.id) is .Some(i) { r.chains.insert(i) } }
+    for x in b.templates.lists { if x.it.list.rule is .Some(s) && s.from is .Completion && r.locals.lookup(x.it.list.id) is .Some(i) { r.chains.insert(i) } }
+}
+
+/// The pen for finishing a copy, or for putting it in the Trash, at the minute `at`. Its stamp comes right after the one
+/// that the field has, which is the same on all devices, and more so for an earlier day. So of two that finish it offline
+/// the earlier day wins, while reopening it later and finishing it again count as usual.
+fn Replica.finish_pen(r: Replica, i: u64, no: u32, at: Option<i64>, p: Pen) -> Pen {
+    let .Some(minute) = at else { return p }
+    let e = r.state.all[i]
+    if p.quiet || r.chains.is_empty() || e.anew || e.wrote(ALIVE, p) { return p }
+    let .Some(template) = e.link(TEMPLATE) else { return p }
+    if !(r.state.find(e.kind, template) is .Some(m) && r.chains.contains(m)) || e.based(no) is .Some(.I { .. }) { return p }
+    let hlc: u64 = 0
+    for g in e.regs { if g.no == no || no == DONE_AT && (g.no == CANCELED || g.no == PENDING) { hlc = std.num.max(hlc, g.stamp.hlc) } }
+    let mine = sooner(minute / 1440)
+    // Finished elsewhere as well, and the book doesn't have that yet.
+    if e.int(no) is .Some(other) {
+        let theirs = sooner(other / 1440)
+        if theirs >= mine { return Pen { stamp: p.stamp, quiet: true } }
+        hlc -= std.num.min(hlc, theirs)
+    }
+    Pen { stamp: zonu.sync.Stamp { hlc: std.num.min(hlc + mine, p.stamp.hlc), node: r.node } }
+}
+
+/// The copy it follows. One that is gone for good has no place here, which is nobody's edit. It counts only together with
+/// a template. So one that goes on as an ordinary to-do keeps it, for those that came after it.
+fn Replica.hold_follows(mut r: Replica, i: u64, follows: Option<u64>, template: Option<u64>, kind: u8, mut p: Pen) {
+    if template is .None {
+        r.state.all[i].settle(FOLLOWS, .Some(.Null))
+        return
+    }
+    let before = r.link_to(follows ?? 0, kind)
+    if p.quiet && !r.state.all[i].counts_more(FOLLOWS, p) && r.state.all[i].made is .Some(m) && m.cue is .After { id, .. } {
+        // The book names the last one it has. The one that this really follows may be gone from it.
+        r.state.all[i].write(FOLLOWS, ref_value(.Some(id)), mut p)
+        if before != .Some(id) { r.state.all[i].settle(FOLLOWS, .Some(ref_value(before))); r.state.all[i].fresh = true }
+        return
+    }
+    if follows is .Some(_) && before is .None { return }
+    r.state.all[i].hold_ref(FOLLOWS, before, mut p)
+}
+
+/// The nearest copy before it that is still there: its id and its number.
+priv fn Replica.before(r: Replica, i: u64) -> Option<(zonu.sync.Id, u64)> {
+    let e = r.state.all[i]
+    let at = e.link(FOLLOWS)
+    // Damaged links could go round in a circle.
+    for _ in 0..r.state.all.len() {
+        let id = at?
+        let k = r.state.find(e.kind, id)?
+        if k != i && r.state.all[k].is_alive() && r.state.all[k].local != 0 { return .Some((id, r.state.all[k].local)) }
+        at = r.state.all[k].link(FOLLOWS)
+    }
+    .None
+}
+
+/// The number for the book of the copy it follows.
+fn Replica.followed_by(mut r: Replica, i: u64, template: Option<u64>) -> Option<u64> {
+    let x = if template is .Some(_) { r.before(i) } else { Option<(zonu.sync.Id, u64)>.None }
+    let (id, local) = if x is .Some(y) { (Option.Some(y.0), Option.Some(y.1)) } else { (Option<zonu.sync.Id>.None, Option<u64>.None) }
+    r.state.all[i].settle(FOLLOWS, .Some(ref_value(id)))
+    local
+}
+
+/// Whether the book names another one before than it should, because that was deleted for good or came back.
+fn Replica.is_misled(r: Replica, i: u64) -> bool {
+    let e = r.state.all[i]
+    if !e.shown || !e.has(FOLLOWS) || ref_in(e.based(TEMPLATE)) is .None { return false }
+    let id = if r.before(i) is .Some(x) { Option.Some(x.0) } else { Option<zonu.sync.Id>.None }
+    ref_in(e.based(FOLLOWS)) != id
+}
+
+/// Has the book name the right one.
+fn Replica.mend_chains(mut r: Replica) { for i in 0..r.state.all.len() { if r.is_misled(i) { r.state.all[i].fresh = true } } }
+
+/// Whether somebody finished it since `old`. Its stamp doesn't tell, as it isn't the time of day.
+fn Replica.finished_since(r: Replica, i: u64, old: Replica) -> bool {
+    let e = r.state.all[i]
+    let was = old.state.find(e.kind, e.id)
+    for g in e.regs {
+        if !(g.no == DONE_AT || g.no == TRASHED) || g.value is .Null || g.stamp.node != r.node { continue }
+        let .Some(k) = was else { return true }
+        if !old.state.all[k].regs.any({ x => x.no == g.no && x.stamp == g.stamp }) { return true }
+    }
+    false
+}
+
+/// One device may have finished earlier without making the copy yet, while another already
+/// made it for the later day. Give the copy the earlier pending turn, just as if both had made it.
+/// Only the app's own dates can move. The note and anything dated by a person stay as they are.
+fn Replica.align_successors(mut r: Replica) {
+    for i in 0..r.state.all.len() {
+        let e = r.state.all[i]
+        if !(e.kind == TODO || e.kind == LIST) || !e.is_alive() || !e.has(FOLLOWS) || e.int(DONE_AT).is_some() || e.int(TRASHED).is_some() { continue }
+        let .Some(master) = e.link(TEMPLATE) else { continue }
+        let .Some(m) = r.state.find(e.kind, master) else { continue }
+        let x = r.state.all[m]
+        let .Some(next) = x.int(NEXT_DAY) else { continue }
+        if !x.is_alive() || !x.flag(MASTER, false) || x.int(TRASHED).is_some() { continue }
+        let .Some(last) = e.link(FOLLOWS) else { continue }
+        let .Some(k) = r.state.find(e.kind, last) else { continue }
+        let prev = r.state.all[k]
+        if !(e.fresh || x.fresh || prev.fresh) || prev.link(TEMPLATE) != .Some(master) { continue }
+        let .Some(at) = prev.int(DONE_AT) else { continue }
+        let .Some(rep) = x.repeat() else { continue }
+        let .Some(rule) = x.rule(.Some(rep)) else { continue }
+        if !(rule.from is .Completion) { continue }
+        let s = zonu.repeat.Series { repeat: rep, rule: move rule }
+        s.finished(at / 1440, at / 1440)
+        let .Some(turn) = s.turn() else { continue }
+        if turn.start != next || turn.day >= (e.int(MADE_FOR) ?? turn.day) { continue }
+        let when: Option<zonu.When> = .Some(.Day { day: next })
+        let q = app_pen(.Some(prev.local), when)
+        if e.counts_more(MADE_FOR, q) { continue }
+        let ring = e.int(REMIND)
+        let automatic = !e.counts_more(WHEN, q)
+        r.state.all[i].write(MADE_FOR, .I { n: turn.day }, mut q)
+        if automatic {
+            r.state.all[i].write(WHEN, text(std.json.encode(when)), mut q)
+            if ring is .Some(t) && !r.state.all[i].counts_more(REMIND, q) {
+                r.state.all[i].write(REMIND, .I { n: next * 1440 + (t % 1440 + 1440) % 1440 }, mut q)
+            }
+        }
+        if turn.due is .Some(d) && !r.state.all[i].counts_more(DUE, q) { r.state.all[i].write(DUE, .I { n: d }, mut q) }
+        r.state.all[i].fresh = true
+    }
+}
