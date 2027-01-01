@@ -263,7 +263,7 @@ A new book opens in the Inbox with Night lake behind it. No welcome window.
 2. Type “Call Grandma tomorrow” in the bar above ★
 3. Double-click a to-do to add a date, subtasks or a note *(due today)*
 4. Press ⌃⌥W in any other app to add a to-do
-5. Pick another picture with the Scene button
+5. Pick another picture under More at the bottom
 
 - The third is a correction: today it says "Click a to-do", but one click only picks it (`view/view_tests.blood`, "a click picks a to-do, a
   double click opens it").
@@ -279,7 +279,7 @@ In German:
 2. Tipp oben «Morgen Grosi anrufen» ein ★
 3. Doppelklick auf ein To-do: für Datum, Schritte oder Notiz *(due today)*
 4. Drück ⌃⌥W in einer anderen App und schreib ein To-do auf
-5. Such dir unten bei «Bild» ein anderes aus
+5. Such dir unten bei «Mehr» ein anderes Bild aus
 
 Einkauf (Brot, Kaffeebohnen, Äpfel), Filme für später (Paddington 2, Good Bye, Lenin!), Arbeit (Die Woche planen).
 
