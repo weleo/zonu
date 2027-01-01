@@ -1410,17 +1410,14 @@ server may refuse again, and if it does, the same ways are there as before.
 ### What the page needs from the runner
 
 The page never waits and never calls the engine, the Keychain or the server. [`sync/seam.blood`](../sync/seam.blood) has
-everything that goes between it and the thread that syncs. Nothing calls it yet. With sync on, the app has to:
+everything that goes between it and the rest of sync. Three parts are behind it:
 
-1. Load the library (`is_loaded`), then set `App.sync = zonu.sync_pane.open()`. Without that there is no tab and no order.
-2. After each turn of the window, call `Desk.turn(app, now)` of [`sync/desk.blood`](../sync/desk.blood), and `Desk.show(app,
-   window, first)` for the settings window while it is open. If either gives true, draw that window anew. `Desk.due(app)`
-   says when the next turn has to be at the latest, even if nothing happens: for clicks to count again, for waiting that gets
-   long, and for the clipboard. While the page has a camera, the library wakes the window itself. Call `Desk.close()` before
-   quitting. The desk needs `Pairing`, `Apple`, the disk and the dialogs, and never the Keychain.
-3. After each turn, take all of `App.sync.orders` in their order, empty it, and hand them to **another thread**. Each call of
-   `Keychain` can wait for a dialog of macOS, so it must never run on the thread that draws.
-4. Give each `News` that comes back to `App.sync_hear(Word { turn, no, news })` on the thread of the window.
+- [`sync/runner.blood`](../sync/runner.blood) runs on the thread of the window, once in every turn of the main loop. It takes the
+  orders of the page, decides what comes next, and answers.
+- [`sync/keeper.blood`](../sync/keeper.blood) has a thread for what can take long and isn't the engine: the Keychain, where each call
+  can wait for a dialog of macOS, looking up a number, and deleting a book.
+- [`sync/desk.blood`](../sync/desk.blood) has what the page needs from the Mac: the clock, the clipboard, the camera and the
+  dialogs. `Desk.due(app)` says when the next turn has to be at the latest, even if nothing happens.
 
 **Every order has a turn, and every order needs an answer with the same turn.** What is said without having been asked, as
 most of `Step` is, gets the turn of the last order that was carried out before it, or 0. Only the news in the table end an
@@ -1428,7 +1425,7 @@ order, and the page takes nothing else for an answer. It also drops what was sai
 `Join`, `Retry` or `Decide`. An answer that comes after somebody stopped waiting still counts.
 
 **Everything that is said has a number, `no`,** one more than the one before. Older news never replace newer ones, so the
-runner has to count where it says things, not where they arrive. A book that was deleted stays deleted on the page, whatever
+runner counts where it says things, not where they arrive. A book that was deleted stays deleted on the page, whatever
 a step from before still says, until there is another number.
 
 **`Create`, `Join` and `Decide` say for which `book` they were given.** `Pane.book` goes up with each backup that is
@@ -1442,10 +1439,10 @@ two on the thread of the window, right before the first step.
 | `Look` | Ask what is under the number. Keep and write nothing. No book is one whose epoch is all zeros | `Nothing`, `Found` or `Unasked` |
 | `Join` | Put the number into the Keychain, then join. If `book` is another one by now, don't, as somebody agreed for the one before | `Running`, `Step` or `Unkept` |
 | `Recall` | Read the Keychain | `Recalled` |
-| `Retry` | Whatever helps with what is the matter, see below | `Step`, `Running`, `Off` or `Locked` |
+| `Retry` | Whatever helps with what is the matter, see below. `of` is the refused change that somebody saw, if it was one | `Step`, `Running`, `Off` or `Locked` |
 | `Decide` | Pass the `Choice` to the engine, but only if it is still about the `Problem` and the `book` in the order | `Step`, of the new problem if it is another |
-| `Leave` | If `number` is another one by now, don't. Stop, delete the sync file, then the number | `Left` or `Unleft` |
-| `Erase` | If `number` is another one by now, don't. Delete the book on the server, then as `Leave` | `Left` or `Unleft` |
+| `Leave` | If `number` is another one by now, don't. Stop, write down that the number isn't to be used, delete it, then the sync file | `Left` or `Unleft` |
+| `Erase` | If `number` is another one by now, don't. Stop, delete the book on the server, then as `Leave` | `Left`, or `Unleft` if the server didn't say that it deleted it |
 | `Keep` | If `number` is another one by now, don't. Write a backup of the to-dos, then as `Leave` | `Left` or `Unleft` |
 
 After every step of the engine, `Step` says how things stand, and when the answer came, in local seconds. From that the page
@@ -1466,25 +1463,18 @@ What **Try again** means, and so `Retry`:
 | The Keychain didn't answer | Read it again: `Off`, `Running` or `Locked` |
 | No connection, no answer, an answer that isn't from our server, or another fault | Ask the server now instead of later (`Note.Woke`) |
 | The clock is wrong, or the disk made trouble | The same: a step now |
-| A change was refused (422) | Send the same changes again (`Choice.Retry`). Refused once more is an answer too, and the same ways are there again |
+| A change was refused (422) | Send the same changes again (`Choice.Retry`), but only if `of` is still what is the matter. Otherwise a step now. Refused once more is an answer too, and the same ways are there again |
 | An answer takes too long | Whatever of these it was |
 
-**Still to be connected,** once the page and the engine's worker (PR #87) are both in. "The engine beside the window" there has
-the other side:
+**`Left` says whether everything is gone.** With `clean` false the number or a file of sync is still on this Mac. The page says so, and
+Zonu tries again at the next start. After the server has deleted a book, the answer is always `Left`, whatever the Keychain does.
 
-- `Note.Woke` and `Choice.Retry` come with it. An order becomes a `Note`, and its `about` is compared by the worker, which
-  says again what is the matter if it is something else (`News.Stands`).
-- `zonu.sync.Problem` replaces the one in `seam.blood`, and `zonu.sync.examples` the stand-in there, which counts none.
-- Three of its news have no words on the page yet: `News.TooLong` for notes that are too long, `News.Saves` for whether
-  saving works, and `News.WentBack` for a server that showed less than before.
-- Deleting the sync file, as in `Leave`, is `forget_files(dir)`, once the worker has stopped.
-- While the worker runs, it saves the book. The app must not write `zonu.json` itself then.
-- Not joining after a backup was restored, and saying `Unkept`, is up to what connects the two. So is deleting the book on
-  the server for `Erase` (`Engine.farewell()`).
+**A number that must not be used is written down first.** Keeping or forgetting a number takes a step in the Keychain and one in the
+folder, and Zonu can end or fail between them. So `zonu-sync.off` gets the public id of the book, never the number, before the first step,
+and goes with the last ([`sync/unwanted.blood`](../sync/unwanted.blood)). A start that finds it removes the number and syncs nothing.
 
-Before the first build with sync, the app also needs the library in its bundle and, with Apple's hardened runtime, the
-entitlement `com.apple.security.device.camera`. `releases/archive.sh` and the release checks refuse an app with entitlements
-so far.
+`mac/bundle.sh` puts the library into the app. For the camera in a released app, Apple's hardened runtime also wants the entitlement
+`com.apple.security.device.camera`. `releases/archive.sh` and the release checks refuse an app with entitlements so far.
 
 ### Wording
 
@@ -1852,10 +1842,11 @@ every change and devices that check it, and a separate key for each list an agen
 
 ## What stage 2 needs
 
-- **App:** the page in the settings is built, and [still has to be connected](#what-the-page-needs-from-the-runner). Missing are a small
-  sign outside the settings when something is wrong, a word on a note that is too long, and a rule for a field that changes while
-  somebody types in it.
-- **Plugging in the engine**, which is built and tested but not called by the app yet: [below](#the-engine-beside-the-window).
+- **The switch:** the app is connected, and [`sync/flag.blood`](../sync/flag.blood) has the one switch, which is off, and the one address of
+  the server. While it is off, Zonu starts no thread of sync, writes no file for it and asks no server. Only a Zonu that somebody built by
+  hand, which has no commit in it, can be pointed at a server on the same Mac, with `ZONU_SYNC_SERVER` and `ZONU_SYNC_LIB`.
+- **App:** missing are a small sign outside the settings when something is wrong, and a mark on the to-do whose note is too long. The page
+  only counts them.
 - **A way out after a 422:** from then on the device sends nothing more, also after a restart, and only receives. The app has to say
   so. `Choice.Retry` packs what was refused into new records and sends it again, which does no harm if some of it had arrived.
   If it is refused once more, things are as before, and what is left is [a new book](#a-new-book). Edits wait on the device.
@@ -1877,7 +1868,7 @@ every change and devices that check it, and a separate key for each list an agen
 ### The engine beside the window
 
 `run` in `sync/worker.blood` is all of sync: it compares, encrypts, merges and saves on a thread of its own, and waits for the server
-on two more. The window never waits for any of them. The two talk over two channels:
+on two more. The window waits for it in two cases only: to hear that something is on the disk, and when it stops. The two talk over two channels:
 
 | From the window (`Note`) | When |
 | --- | --- |
@@ -1885,7 +1876,8 @@ on two more. The window never waits for any of them. The two talk over two chann
 | `Took`, by `Ours.took` | By itself, when the window takes over a book |
 | `Chose` | Somebody answered a question (`Choice`). It names the problem it is for, with the id of the damaged record or snapshot. If there is another one by now, nothing happens but that it is said |
 | `Woke` | The Mac woke up or has a network again, or somebody wants to try again now |
-| `Leave` | Zonu quits or sync is switched off. The window waits for `Gone` and saves by itself again after that |
+| `Keep` | Somebody has to know that it is on the disk, such as a script or a link. With `sure` it waits for the drive |
+| `Leave` | Zonu quits, a backup is about to be restored, or sync is switched off. The window waits for `Gone` and saves by itself again after that |
 
 | To the window (`News`) | What to do |
 | --- | --- |
@@ -1893,6 +1885,7 @@ on two more. The window never waits for any of them. The two talk over two chann
 | `Stands` | Show how things stand: a `Problem`, which is a `Step` and what it is about |
 | `TooLong` | Mark the to-dos with a text that can't be sent |
 | `Saves` | Say that saving fails, or works again |
+| `Kept` | The answer to `Keep`: whether everything the worker was told until then is saved |
 | `WentBack` | Say that the server showed less than before, see [high-water marks](#the-devices-are-the-truth). Sync goes on and sends again what is missing there. It comes once, and again after every start |
 | `Gone` | Both network threads have stopped. If `saved` is false, writing or flushing failed. Save the book in the window before quitting |
 
@@ -1901,16 +1894,17 @@ sends, the last edit in it. If somebody has typed since, the numbers differ and 
 then. When it arrives, the worker takes the news out of what it knows, finds the edit, and puts the news in anew. The window must
 send its edits before it looks at what the worker sent, in the same turn of its loop.
 
-What the app still has to do:
+**Only one of them writes `zonu.json`.** While the worker runs, that is the worker. Otherwise it is the window: with sync off, while the
+Keychain is asked, while a backup is restored, and once Zonu quits. `Owner.save` in [`sync/owner.blood`](../sync/owner.blood) is the
+only way from the window to the file. While the worker runs, it hands the book over as an edit and waits for `Kept`. If that fails or takes
+longer than five seconds, the edit is taken back and whoever asked gets an error.
 
-1. Start `run` on a thread, with the secret from the Keychain, the book as it was just read from the disk, and the layers `Apple`,
-   `Folder`, `Remote` and `Stream`. Its `Bell` is one line that wakes the main loop, like the other
-   threads of Zonu do. Each start needs new channels and a new `Ours`.
-2. **Stop saving by itself** while `run` is running. Only the worker writes `zonu.json` then. If the app wrote it too, nothing would be
-   lost, but the engine would have to wait for the drive before each edit.
-3. Load the library, and fall back to life without sync if that fails.
-4. Say what `Step` means. The worker tries again by itself, waits longer each time and does what the server asks. It never answers a
-   question for somebody.
+- Only `Gone` with `saved` proves that everything is on the disk. Without it, the window saves the whole book again.
+- To turn sync off, the worker stops first. Nothing goes out any more, however long the Keychain takes.
+- What others did waits while somebody drags, answers a question or composes a character, and while a half-written subtask would lose its
+  to-do. Text in the add bar moves along to the Inbox when its project is deleted elsewhere.
+- **What others did ends the history of Undo.** An older step could otherwise bring back what another device deleted. One's own edits, and a
+  book that comes back without anything different in it, don't.
 
 ### Decisions for Leonard
 
