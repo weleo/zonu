@@ -919,6 +919,8 @@ The person has to make that change again. The question after a third file theref
 | To-do, list `reminded` | Each device rings by itself. One that receives a reminder already past stays quiet, as today |
 | `made` | It contains local numbers. Each device [sets it for itself](#repeating-to-dos) |
 | `starter` | The mark of an example. It only matters before the first upload |
+| `first` of a tag | The mark of a tag from a fresh Zonu. Its id comes from it |
+| `deletion` in the Trash | For undo on this device |
 | `given` | Whether the app chose the date of a repeat. Sync only needs it to write that date |
 | `version`, `next_id`, all local numbers | Bookkeeping |
 | The Inbox's name | Follows the device's language |
@@ -939,9 +941,32 @@ Both turn sync on with the same number. The first uploads its book. The second j
 | The same file copied to both Macs earlier | Exact twins become one: created in the same minute, with the same title, the same list and everything else the same, subtasks included. One to one, so two equal to-dos stay two. Whatever isn't clear stays separate |
 | Two lists of the same name that have such a twin in common | Become one |
 | The examples of a fresh install | Go before anything is sent, if the number already has a book. Each has a mark that only Zonu gives (`starter`), never what it says. So a "Bread" that somebody typed stays, whatever its number or date. One that somebody ticked off, moved, renamed or added to is theirs and stays. So do all in a book from before there were marks. Whoever starts a new book keeps the examples, and they sync like any to-do |
-| Settings | Each Mac keeps the settings from 0.3.0. The later settings merge one field at a time. Whether Today is grouped comes from the number, as a fresh Zonu has an answer there that nobody chose |
+| Settings, calendars and the marks Zonu sets by itself | [One rule for all](#what-is-no-content): what the others have counts. Whatever somebody chooses on this Mac from then on is an edit |
 
 Before joining, Zonu makes a backup of the book as it is.
+
+#### What is no content
+
+Every saved field is in one of three classes. A test fails if a new one is in none of them
+([sync/settings_tests.blood](../sync/settings_tests.blood)), and another changes each field of the last two classes in one of two
+copies and lets them join: nothing may be there twice, ring twice or be undone.
+
+| Class | Fields |
+| --- | --- |
+| **Content.** Two books that differ in it aren't copies of each other | All others: areas, lists, headings, to-dos with their subtasks, comments, files and rules, tags, templates, the Trash, places in Today |
+| **Synced, and no content.** A difference never makes a copy another book | See below |
+| **Stays on the device**, never sent | The [table below](#what-stays-on-the-device) |
+
+| Synced, and no content | When a device joins |
+| --- | --- |
+| `reminders` and the preferences `log`, `group_today`, `badge`, `theme`, `text_size`, `week_start`, `next_steps`, `someday_shut`, `quick_today` | What the others have counts. What they have never said anything about comes from this device, except `group_today`: a fresh Zonu has an answer there that nobody chose, so then Today stays by project |
+| `seen_day`, `logged` | The later one counts. Otherwise finished to-dos would leave the Logbook again |
+| `calendars` and the fields of a newer Zonu in the book, preferences, Trash and templates | What either has is there, unless the others have taken it away. If both have a field with different values, the others' counts |
+| `fresh` of a to-do | As the others have it |
+| `pending` of a to-do or list | In the Logbook on either means in the Logbook everywhere |
+
+Until the window has what the others have, it still shows its own. That alone is no edit. If somebody changes the setting there in
+the meantime, that is one, also if they change it back to what it was. The last choice wins, as always.
 
 The five tags of a fresh book get their ids from the mark `first` (1 to 5): the first 16 bytes of the BLAKE3 hash of
 `zonu first tag 3`, for example. So two fresh devices have five together, whatever their languages. A device that joins leaves
