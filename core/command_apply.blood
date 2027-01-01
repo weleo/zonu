@@ -4,6 +4,10 @@ namespace zonu.command
 /// What every edit of one command needs to know.
 struct Desk {
     minute: i64
+    require_tags: bool = false
+    // A batch only appends to-dos until the final reorder.
+    rows: Map<u64, u64> = Map.new<u64, u64>()
+    indexed: bool = false
     lang: zonu.Lang = .En
     /// The saved tags by name, or 0 for a name that several have. Only looked up if the command names any.
     tags: Map<str, u64> = Map.new<str, u64>()
@@ -14,7 +18,16 @@ priv fn Edit.has_tags(e: Edit) -> bool { e.tags.is_some() || !e.more_tags.is_emp
 fn desk(b: zonu.Book, edits: [Edit], minute: i64, lang: zonu.Lang) -> Desk {
     let d = Desk { minute, lang }
     if edits.any({ e => e.has_tags() }) { d.tags = tags_by_name(b) }
+    if edits.len() > 8 && edits.any({ e => !e.project && e.id != 0 }) {
+        d.indexed = true
+        d.rows = Map.with_capacity<u64, u64>(b.todos.len())
+        for i in 0..b.todos.len() { d.rows.insert(b.todos[i].id, i) }
+    }
     d
+}
+
+fn Desk.row(d: Desk, b: zonu.Book, id: u64) -> Option<u64> {
+    if d.indexed { d.rows.lookup(id) } else { b.todo_ix(id) }
 }
 
 fn tags_by_name(b: zonu.Book) -> Map<str, u64> {
@@ -30,12 +43,25 @@ fn tags_by_name(b: zonu.Book) -> Map<str, u64> {
 /// Nothing if a name means several tags. A name that no tag has is left out, or with `all` refused as well.
 fn tags_called(by_name: Map<str, u64>, names: [str], all: bool = false) -> Option<Vec<u64>> {
     let out: Vec<u64> = []
+    let seen = Set.new<u64>()
     for name in names {
         let id = by_name.lookup(zonu.tags.key(name))
         if id == .Some(0) || id.is_none() && all { return .None }
-        if id is .Some(x) && !out.contains(x) { out.push(x) }
+        if id is .Some(x) && seen.insert(x) { out.push(x) }
     }
     .Some(move out)
+}
+
+/// Keep the order and the same limit on the resulting list, even across several updates.
+fn add_tags(mut ids: Vec<u64>, e: Edit, desk: Desk) -> Option<bool> {
+    if e.more_tags.is_empty() { return .Some(true) }
+    let seen = zonu.set_of(ids)
+    for id in tags_called(desk.tags, e.more_tags, desk.require_tags)? {
+        if !seen.insert(id) { continue }
+        if ids.len() >= MOST_TAGS { return .None }
+        ids.push(id)
+    }
+    .Some(true)
 }
 
 // ---- Where it goes ----
@@ -121,7 +147,7 @@ fn put_dates(mut b: zonu.Book, mut t: zonu.Todo, e: Edit, desk: Desk) -> Option<
         if t.list == zonu.INBOX && after.when.is_some() {
             t.list = own_list(mut b, 0, desk.lang)?
             t.heading = .None
-        } else if before.when.is_none() && after.when is .Some(.Anytime) { after.when = .None }
+        }
         set_dates(mut t, after)
         t.fresh = .None
     }
@@ -143,12 +169,12 @@ fn put_state(b: zonu.Book, mut t: zonu.Todo, e: Edit, minute: i64) -> Option<boo
 /// Replacing all tags also takes the `#words` of older titles away. A title in the same command stays as it is written.
 fn put_tags(mut t: zonu.Todo, e: Edit, desk: Desk) -> Option<bool> {
     if e.tags is .Some(names) {
-        t.tags = tags_called(desk.tags, names)?
+        t.tags = tags_called(desk.tags, names, desk.require_tags)?
         if e.id != 0 && e.title.is_none() && t.title.contains("#") {
             t.title = rewrite_tags(t.title, "", "", zonu.set_of_names(names))?
         }
     }
-    for id in tags_called(desk.tags, e.more_tags)? { if !t.tags.contains(id) { t.tags.push(id) } }
+    let _ = add_tags(mut t.tags, e, desk)?
     .Some(true)
 }
 
@@ -172,14 +198,13 @@ fn put_project(mut b: zonu.Book, i: u64, e: Edit, desk: Desk) -> Option<bool> {
     if e.when is .Some(change) {
         let before = l.dates()
         let after = before.after(change, desk.minute)
-        // Without a decision it is available anyway.
-        l.when = if before.when.is_none() && after.when is .Some(.Anytime) { .None } else { after.when }
+        l.when = after.when
         l.remind = after.remind
         l.reminded = if after.reminded { .Some(.Yes) } else { .None }
     }
     if e.deadline is .Some(day) { l.due = day }
-    if e.tags is .Some(names) { l.tags = tags_called(desk.tags, names)? }
-    for id in tags_called(desk.tags, e.more_tags)? { if !l.tags.contains(id) { l.tags.push(id) } }
+    if e.tags is .Some(names) { l.tags = tags_called(desk.tags, names, desk.require_tags)? }
+    let _ = add_tags(mut l.tags, e, desk)?
     if e.goal is .Some(g) {
         let to = g.state(e.finished ?? desk.minute)
         // As in Things this is passed over while something in it is still open.

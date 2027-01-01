@@ -48,8 +48,11 @@ priv fn repeats(b: zonu.Book, kind: str, id: u64) -> bool {
         return b.lists[i].repeat.is_some() || b.lists[i].rule.is_some() || b.lists[i].template.is_some()
     }
     let .Some(i) = b.todo_ix(id) else { return false }
-    let t = b.todos[i]
-    t.repeat.is_some() || t.rule.is_some() || t.template.is_some() || t.next != 0 || !t.made.is_empty() || b.todos.any({ x => x.next == id })
+    series(b.todos[i]) || b.todos.any({ x => x.next == id })
+}
+
+priv fn series(t: zonu.Todo) -> bool {
+    t.repeat.is_some() || t.rule.is_some() || t.template.is_some() || t.next != 0 || !t.made.is_empty()
 }
 
 /// A reminder moved into the past is marked as already delivered.
@@ -286,11 +289,18 @@ priv fn move_items(a: zonu.App, n: std.json.DocNode, lang: zonu.Lang) -> Change 
     many(move applied, these)
 }
 
-/// Whether the edit, or one inside of it, touches what is refused for a series everywhere else: its dates, place and state.
-/// A copy would begin a second series.
-priv fn breaks(b: zonu.Book, e: zonu.command.Edit) -> bool {
-    let touches = e.duplicate || e.created.is_some() || e.deadline.is_some() || e.when.is_some() || e.goal.is_some() || e.finished.is_some() || !(e.parent is .Same)
-    e.id != 0 && touches && repeats(b, if e.project { "project" } else { "todo" }, e.id) || e.children.any({ x => breaks(b, x) })
+/// Nested items are creates. For updates, check both ends of every series in one pass.
+priv fn breaks(b: zonu.Book, edits: [zonu.command.Edit]) -> bool {
+    let ids = Set.new<u64>()
+    for e in edits {
+        if e.id == 0 { continue }
+        if e.duplicate || e.created.is_some() || e.deadline.is_some() || e.when.is_some() || e.goal.is_some() || e.finished.is_some() || !(e.parent is .Same) {
+            ids.insert(e.id)
+        }
+    }
+    if ids.len() == 0 { return false }
+    b.lists.any({ l => ids.contains(l.id) && (l.repeat.is_some() || l.rule.is_some() || l.template.is_some()) }) ||
+        b.todos.any({ t => ids.contains(t.next) || ids.contains(t.id) && series(t) })
 }
 
 /// The JSON command of the link scheme, with the same checks (docs/url-scheme.md).
@@ -298,20 +308,16 @@ priv fn batch(a: zonu.App, n: std.json.DocNode, local: std.time.Timestamp -> i64
     expect(n, ["items"])?
     let .Some(v) = n.get("items") else { fail bad("items") }
     if v.is_array() && v.len() > MOST_ITEMS { fail Fault { code: .TooMany, at: "items" } }
+    if v.raw_bytes().len() > 262_144 { fail Fault { code: .TooLong, at: "items" } }
     let data = std.text.from_utf8_lossy(v.raw_bytes())
-    if data.len() > 262_144 { fail Fault { code: .TooLong, at: "items" } }
     let input = zonu.command.Input { name: "json" }
     input.fields.insert("data", move data)
     let .Some(cmd) = zonu.command.parse(move input, a.now(), local, lang) else { fail bad("items") }
-    if cmd is .Write { edits, .. } {
-        if edits.any({ e => breaks(a.book, e) }) { fail Fault { code: .Repeats, at: "items" } }
-        // Copying a project would also copy templates and reminders. The tool offers creates and updates only.
-        if edits.any({ e => e.duplicate }) { fail Fault { code: .Refused, at: "items" } }
-        inbox_moves(a.book, edits)?
-        known_tags(a.book, edits)?
-    }
-    let .Some(applied) = zonu.command.apply(a.book, cmd, a.minute) else { fail Fault { code: .Refused, at: "items" } }
-    if cmd is .Write { edits, .. } && applied.book is .Some(next) { as_asked(a, next, edits, applied.result.ids)? }
+    let .Write { edits, .. } = cmd else { fail bad("items") }
+    if breaks(a.book, edits) { fail Fault { code: .Repeats, at: "items" } }
+    // Copying a project would also copy templates and reminders. The tool offers creates and updates only.
+    if edits.any({ e => e.duplicate }) { fail Fault { code: .Refused, at: "items" } }
+    let applied = batch_edits(a, edits, lang)?
     let ids = applied.result.ids.clone()
     many(move applied, ids)
 }
