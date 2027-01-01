@@ -36,7 +36,7 @@ fn bound(a: zonu.App, id: str, symbol: str, title: str, move msg: zonu.Msg) -> L
 pub fn spot(popup: zonu.Popup) -> Option<zonu.pop.Spot> {
     match popup {
         .Todo { x, y, .. } | .List { x, y, .. } | .Folder { x, y, .. } | .File { x, y, .. } | .Step { x, y, .. } | .AppMenu { x, y } | .Note { x, y } | .Filter { x, y } | .Tag { x, y, .. } => .Some(.At { x, y })
-        .Sort { x, y } | .More { x, y } => .Some(.Over { x, y })
+        .Sort { x, y } | .More { x, y } | .MoveTo { x, y } => .Some(.Over { x, y })
         .Shown { place } => .Some(.On { id: zonu.shown_button(place) })
         .Badges => .Some(.On { id: zonu.badge_button() })
         .RemindLists => .Some(.On { id: zonu.remind_list_button() })
@@ -87,18 +87,15 @@ pub fn lines(a: zonu.App) -> Vec<Line> {
             Line {}
             line("trash", l.delete_step(), .StepDelete { id })
         ]
-        .Sort { .. } => [
-            line("textformat", l.pop_by_name(), .Sort { by: .Name })
-            line("calendar", l.pop_by_due(), .Sort { by: .Due })
-            line("clock", l.pop_by_created(), .Sort { by: .Created })
-            line("star", l.pop_by_star(), .Sort { by: .Starred })
-        ]
+        .Sort { .. } => orders(l)
+        .MoveTo { .. } => lists(a, false)
         .More { .. } => more(a)
         .AppMenu { .. } => [
             bound(a, "settings", "gearshape", l.menu_settings(), .Settings { open: true })
             line("photo", l.pop_scene(), .Popup { to: .Scenes })
             Line {}
             side(a)
+            toolbar(a)
         ]
         .Note { .. } => note(a)
         .Filter { .. } => filters(a)
@@ -113,8 +110,34 @@ pub fn lines(a: zonu.App) -> Vec<Line> {
     }
 }
 
+fn orders(l: zonu.Lang) -> Vec<Line> {
+    [
+        line("textformat", l.pop_by_name(), .Sort { by: .Name })
+        line("calendar", l.pop_by_due(), .Sort { by: .Due })
+        line("clock", l.pop_by_created(), .Sort { by: .Created })
+        line("star", l.pop_by_star(), .Sort { by: .Starred })
+    ]
+}
+
+/// Every list the to-dos in question can move to, with a tick at the one they are in.
+fn lists(a: zonu.App, inside: bool) -> Vec<Line> {
+    let here = a.shared_list(a.targets())
+    let out: Vec<Line> = [Line { title: a.lang.no_project(), on: a.book.loose_id(0) == .Some(here), inside, msg: .Some(.Act { what: .Move { list: 0 } }) }]
+    for to in a.book.lists {
+        if to.loose.is_none() { out.push(Line { title: to.name.clone(), on: to.id == here, inside, msg: .Some(.Act { what: .Move { list: to.id } }) }) }
+    }
+    out
+}
+
+fn toolbar(a: zonu.App) -> Line {
+    let gone = a.win.toolbar_hidden
+    bound(a, "toolbar", "menubar.dock.rectangle", if gone { a.lang.show_toolbar() } else { a.lang.hide_toolbar() }, .Frame { act: .Toolbar { hidden: !gone } })
+}
+
 fn side(a: zonu.App) -> Line {
-    if a.book.prefs.side_hidden {
+    // In a narrow tile there is no room for it, so it says so rather than doing nothing.
+    if a.side_locked() { Line { msg: .None, ..bound(a, if a.keys.map.classic { "show" } else { "sidebar" }, "sidebar.left", a.lang.show_side(), .Still) } }
+    else if a.side_gone() {
         bound(a, if a.keys.map.classic { "show" } else { "sidebar" }, "sidebar.left", a.lang.show_side(), .Side { hidden: false })
     } else {
         bound(a, if a.keys.map.classic { "hide" } else { "sidebar" }, "sidebar.left", a.lang.hide_side(), .Side { hidden: true })
@@ -127,7 +150,6 @@ fn todo(a: zonu.App) -> Vec<Line> {
     let ids = a.targets()
     let cancel = a.will_cancel(ids)
     let star = a.will_star(ids)
-    let here = a.shared_list(ids)
     let dated = !(a.dates_shown(.Todos { ids: ids.clone() }) is .None)
     let out: Vec<Line> = [
         bound(a, "complete", "checkmark.square", if a.will_complete(ids) { l.tick() } else { l.untick() }, .Act { what: .Done })
@@ -144,10 +166,7 @@ fn todo(a: zonu.App) -> Vec<Line> {
         bound(a, "copy-link", "link", l.copy_link(ids.len()), .CopyLink)
         Line { title: l.pop_move(), symbol: "arrow.right.square" }
     ]
-    out.push(Line { title: l.no_project(), on: a.book.loose_id(0) == .Some(here), inside: true, msg: .Some(.Act { what: .Move { list: 0 } }) })
-    for to in a.book.lists {
-        if to.loose.is_none() { out.push(Line { title: to.name.clone(), on: to.id == here, inside: true, msg: .Some(.Act { what: .Move { list: to.id } }) }) }
-    }
+    out.append_move(lists(a, true))
     if a.can_reorder() && a.popup is .Todo { id, .. } && a.book.todo_ix(id) is .Some(i) && !a.book.todos[i].is_done() {
         out.push(bound(a, "up", "arrow.up", l.pop_up(), .RowNudge { id, down: false }))
         out.push(bound(a, "down", "arrow.down", l.pop_down(), .RowNudge { id, down: true }))
@@ -241,8 +260,11 @@ fn more(a: zonu.App) -> Vec<Line> {
     out.push(bound(a, "share", "square.and.arrow.up", l.pop_share(), .Share))
     if a.can_reorder() && a.place is .List { id } { out.push(line("plus.square.on.square", l.pop_duplicate(), .DuplicateList { id })) }
     out.push(Line {})
+    out.append_move(a.tool_lines())
+    out.push(Line {})
     if !a.foot().is_empty() { out.push(line("checkmark.circle", if a.show_done { l.pop_hide_done() } else { l.pop_show_done() }, .ShowDone)) }
     out.push(side(a))
+    out.push(toolbar(a))
     if a.can_reorder() && a.place is .List { id } && id != 0 && id != zonu.INBOX {
         out.push(Line {})
         out.push(line("pencil", l.pop_edit(), .EditList { id }))

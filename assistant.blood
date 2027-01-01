@@ -1,0 +1,384 @@
+/// The connection for assistants: a socket in the folder of the to-dos that only this user can open, and the file that
+/// says whether there is one. There is never a network listener. One thread waits for callers without waking up in
+/// between; the main thread answers them one at a time, so they see and change the same book as the window.
+namespace zonu.assistant
+
+const FILE: str = ".zonu-assistant"
+const PART: str = ".zonu-assistant.part"
+const SOCKET: str = ".zonu-assistant.sock"
+const OWNER_ONLY: u32 = 384
+/// How long a caller may take to say what it wants, and to take its answer.
+const PATIENCE_NS: u64 = 2_000_000_000
+/// How long the main thread may be kept by a dialog before a request that it hasn't begun is taken back.
+const TURN_NS: u64 = 20_000_000_000
+const MOST_PAUSE_NS: u64 = 1_000_000_000
+const SHORT_PAUSE_NS: u64 = 100_000_000
+
+fn tool_name() -> str { if zonu.CHANNEL is .Nightly { "zonu-nightly-cli" } else { "zonu-cli" } }
+
+// ---- The switch ----
+
+/// Nobody else may replace entries in this folder. Existing homes may be readable by others.
+fn safe_folder(dir: std.os.DirFd) needs { std.os.Libc } fails { std.sys.IoError } {
+    let st = dir.fstatat(".", 0) catch { e => fail zonu.nightly.said(e) }
+    if std.os.current_euid() != .Some(std.sys.stat_uid(st)) || std.sys.stat_mode(st) & 0o022 != 0 {
+        fail std.sys.io(.NotPermitted, ".")
+    }
+}
+
+/// Like the token of links (link.blood): this home only, outside the book, backups and exports. Without a file it is off.
+fn read_switch(dir: std.os.DirFd) -> Settings needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let there = zonu.nightly.plain(dir, FILE) catch { zonu.nightly.Refused { .. } => fail std.sys.io(.NotPermitted, FILE), std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
+    if !there { return Settings {} }
+    safe_folder(dir)?
+    let fd = dir.open_at_bytes(std.bytes.of_str(FILE), std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow(), 0) catch { e => fail zonu.nightly.said(e) }
+    defer std.os.close_quiet(move fd)
+    let st = fd.fstat() catch { e => fail zonu.nightly.said(e) }
+    let stat = std.sys.stat_meta(st)
+    if std.os.current_euid() != .Some(std.sys.stat_uid(st)) || stat.nlink != 1 || stat.mode != 0o100600 { fail std.sys.io(.NotPermitted, FILE) }
+    let token = std.sys.Fs.read_regular_bounded_fd(fd, 32)?.to_str() ?? ""
+    if token == "off" { return Settings {} }
+    if token.len() != 32 { fail std.sys.io(.Invalid, FILE) }
+    for c in std.bytes.of_str(token) { if std.enc.hex_nibble(c).is_none() { fail std.sys.io(.Invalid, FILE) } }
+    Settings { enabled: true, token }
+}
+
+fn load(source: zonu.store.Source) -> Settings needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let dir = zonu.store.root(source)?
+    defer std.os.DirFd.close_quiet(move dir)
+    read_switch(dir)?
+}
+
+/// Switching it on makes a new token every time, so nothing from before gets in.
+fn save(source: zonu.store.Source, enable: bool) -> Settings needs { std.sys.Fs, std.os.Libc, std.sys.Random } fails { std.sys.IoError } {
+    let dir = zonu.store.root(source)?
+    defer std.os.DirFd.close_quiet(move dir)
+    safe_folder(dir)?
+    let token = ""
+    if enable {
+        let bytes = std.sys.Random.bytes(16) catch { e => fail zonu.nightly.said(e) }
+        if bytes.len() != 16 { fail std.sys.io(.Invalid, FILE) }
+        std.enc.push_hex(mut token, bytes, bytes.len())
+    }
+    if zonu.store.plain(dir, PART)? { dir.unlink_at(PART, 0) catch { e => fail zonu.nightly.said(e) } }
+    let _ = zonu.store.plain(dir, FILE)?
+    zonu.nightly.write(dir, PART, std.bytes.of_str(if enable { token } else { "off" }), true)?
+    errdefer { let _ = try dir.unlink_at(PART, 0) }
+    zonu.nightly.rename(dir, PART, FILE)?
+    dir.sync() catch { e => fail zonu.nightly.said(e) }
+    Settings { enabled: enable, token }
+}
+
+// ---- The socket ----
+
+/// Whether something is there that a Zonu that was cut off left behind. Anything else in its place stays.
+fn endpoint(dir: std.os.DirFd) -> Option<std.sys.FileId> needs { std.os.Libc } fails { std.sys.IoError } {
+    safe_folder(dir)?
+    let st = dir.fstatat(SOCKET, std.os.AT_SYMLINK_NOFOLLOW) catch { e => {
+        if e.code == std.os.ENOENT { return .None }
+        fail zonu.nightly.said(e)
+    } }
+    let s = std.sys.stat_meta(st)
+    if std.os.current_euid() != .Some(std.sys.stat_uid(st)) || s.mode != 0o140600 || s.nlink != 1 || s.file_id().is_none() {
+        fail std.sys.io(.Exists, SOCKET)
+    }
+    s.file_id()
+}
+
+fn clear(dir: std.os.DirFd) needs { std.os.Libc } fails { std.sys.IoError } {
+    if endpoint(dir)?.is_some() { dir.unlink_at(SOCKET, 0) catch { e => fail zonu.nightly.said(e) } }
+}
+
+/// The lock on the to-dos is ours, so a socket that is there belongs to nobody any more. `path` is the folder as it is
+/// called; a nightly holds on to the folder itself, which must be the same one.
+fn listen(source: zonu.store.Source, path: str) -> std.os.Fd needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let dir = zonu.store.root(source)?
+    defer std.os.DirFd.close_quiet(move dir)
+    clear(dir)?
+    let at = std.path.join(path, SOCKET)
+    let fd = std.os.unix_listen_with_mode(at, 16, OWNER_ONLY) catch { e => fail zonu.nightly.said(e) }
+    errdefer { std.os.close_quiet(move fd) }
+    if endpoint(dir)?.is_some() { return move fd }
+    fail std.sys.io(.NotPermitted, SOCKET)
+}
+
+// ---- What goes over it ----
+
+/// Four bytes for the length, then the text. A caller that is slow or says nothing is dropped, and so is everyone once
+/// the other end of `ear` is closed.
+fn wait(fd: std.os.Fd, events: i16, until: u64, ear: Option<std.os.BorrowedFd>) -> bool needs { std.os.Libc, std.sys.Clock } {
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= until { return false }
+        let batch = std.os.poll_batch_fd(fd.borrow(), events)
+        if ear is .Some(e) { batch.items[1] = std.os.PollFd.new(e, std.os.POLLIN) }
+        match try std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(if ear.is_some() { 2 } else { 1 }), ((until - now) / 1_000_000 + 1).to_i32()) {
+            .Ok(n) => if n > 0 { return batch.items[1].revents == 0 }
+            .Err(e) => if e.code != std.os.EINTR { return false }
+        }
+    }
+}
+
+fn receive(fd: std.os.Fd, most: u64, until: u64, ear: Option<std.os.BorrowedFd> = .None) -> Option<str> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
+    let into = std.bytes.Bytes.with_capacity(4096)
+    let need = 4u64
+    let sized = false
+    loop {
+        while into.len() < need {
+            if !wait(fd, std.os.POLLIN, until, ear) { return .None }
+            match try std.sys.Net.recv_upto(fd, mut into, std.num.min(need - into.len(), 262_144)) {
+                .Ok(n) => if n == 0 { return .None }
+                .Err(e) => if !(e.kind is .WouldBlock) { return .None }
+            }
+        }
+        if sized { return (try std.text.from_utf8_slice(into.view_of()[4..])).ok() }
+        for i in 0..4 { need = if i == 0 { into.view_of()[0].to_u64() } else { need * 256 + into.view_of()[i].to_u64() } }
+        if need == 0 || need > most { return .None }
+        need += 4
+        sized = true
+    }
+}
+
+fn deliver(fd: std.os.Fd, text: str, until: u64, ear: Option<std.os.BorrowedFd> = .None) -> bool needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
+    let n = text.len()
+    if n > std.u32.MAX.to_u64() { return false }
+    let out = std.bytes.Bytes.with_capacity(n + 4)
+    for shift in [24u64, 16, 8, 0] { out.push_byte((n >> shift & 255).to_u8()) }
+    out.push_str(text)
+    let from = 0u64
+    while from < out.len() {
+        if !wait(fd, std.os.POLLOUT, until, ear) { return false }
+        match try std.sys.Net.send_from(fd, out, from) {
+            .Ok(sent) => from += sent
+            .Err(e) => if !(e.kind is .WouldBlock) { return false }
+        }
+    }
+    true
+}
+
+/// The system says who is at the other end.
+fn is_me(fd: std.os.Fd) -> bool needs { std.os.Libc } {
+    match try std.os.unix_peer(fd) {
+        .Ok(p) => std.os.current_euid() == .Some(p.uid())
+        .Err(_) => false
+    }
+}
+
+// ---- The thread that waits ----
+
+/// A socket to wait at. It is given up as soon as the other end of `ear` is closed.
+linear struct Post { listener: std.os.Fd, ear: std.os.Fd }
+
+fn Post.leave(move p: Post) needs { std.os.Libc } {
+    let Post { listener, ear } = move p
+    std.os.close_quiet(move listener)
+    std.os.close_quiet(move ear)
+}
+
+pub fn let_go(move posts: std.sync.Channel<Post>) needs { std.os.Libc } { std.sync.Channel.close_drain(move posts) { move p => p.leave() } }
+
+/// Whether the post is to be left. Without `listener`, while a caller has to wait its turn, it only looks for that.
+fn Post.is_over(p: Post, listening: bool, timeout_ms: i32) -> bool needs { std.os.Libc } {
+    let batch = std.os.poll_batch_fd(p.ear.borrow(), std.os.POLLIN)
+    batch.items[1] = std.os.PollFd.new(p.listener.borrow(), std.os.POLLIN)
+    // Straight from the system: what std.sys offers looks up every second to see whether it is still wanted.
+    (try std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(if listening { 2 } else { 1 }), timeout_ms)).is_ok() && batch.items[0].revents != 0
+}
+
+/// Meant for a thread of its own, for as long as the app runs. At most one request is on its way at a time.
+pub fn work(posts: std.sync.Channel<Post>, calls: std.sync.Channel<Call>, answers: std.sync.Channel<str>)
+needs { std.os.Libc, std.sys.Net, std.sys.Clock, zonu.previews.Lens } {
+    while true {
+        match move try posts.recv() {
+            .Err(_) => return
+            .Ok(p) => {
+                p.serve(calls, answers)
+                Post.leave(move p)
+            }
+        }
+    }
+}
+
+fn Post.serve(p: Post, calls: std.sync.Channel<Call>, answers: std.sync.Channel<str>) needs { std.os.Libc, std.sys.Net, std.sys.Clock, zonu.previews.Lens } {
+    let pause = 0u64
+    while true {
+        if pause > 0 && p.is_over(false, (pause / 1_000_000 + 1).to_i32()) || p.is_over(true, -1) { return }
+        pause = 0
+        // The listener never blocks: who knocked may have left again.
+        let .Ok(fd) = move try std.os.unix_accept(p.listener) else {
+            // Without a file to spare the caller stays in line, and this would come round at once.
+            pause = SHORT_PAUSE_NS
+            continue
+        }
+        defer std.os.close_quiet(move fd)
+        if !is_me(fd) || (try std.sys.Net.set_nonblocking(fd, true)).is_err() { continue }
+        let .Some(text) = receive(fd, MOST_ASKED, std.sys.Clock.now() + PATIENCE_NS, .Some(p.ear.borrow())) else { continue }
+        let began = std.sys.Clock.now()
+        let .Some(reply) = pass_on(calls, answers, text) else { continue }
+        // Whoever asks without end leaves at least as much time to the person at the window.
+        pause = std.num.min(std.sys.Clock.now() - began, MOST_PAUSE_NS)
+        // The next caller waits behind this one, so whoever doesn't take the answer in time is dropped, too.
+        deliver(fd, reply, std.sys.Clock.now() + PATIENCE_NS, .Some(p.ear.borrow()))
+    }
+}
+
+/// Nothing is ever answered with a refusal and done all the same: a request that takes too long is taken back first, and
+/// if that comes too late, its answer is awaited.
+fn pass_on(calls: std.sync.Channel<Call>, answers: std.sync.Channel<str>, text: str) -> Option<str> needs { zonu.previews.Lens } {
+    let .Some(call) = read(text) else { return .Some(bad("").write()) }
+    if calls.try_send(move call).is_err() { return .None }
+    zonu.previews.Lens.wake()
+    let got = answers.recv_timeout(TURN_NS)
+    match move got {
+        .Ok(reply) => return .Some(reply.clone())
+        .Err(.Closed) => return .None
+        .Err(_) => {}
+    }
+    if calls.try_recv().is_ok() { return .Some(Fault { code: .Busy }.write()) }
+    (try answers.recv()).ok()
+}
+
+// ---- The main thread ----
+
+/// While there is a socket, this holds the end that calls the other thread away from it.
+pub linear struct Door { bell: Option<std.os.Fd> }
+
+pub fn Door.new() -> Door { Door { bell: .None } }
+
+/// The thread ends, whatever it waits for, and nobody finds a socket that leads nowhere.
+pub fn Door.close(move d: Door, posts: std.sync.Channel<Post>, answers: std.sync.Channel<str>, source: zonu.store.Source) needs { std.sys.Fs, std.os.Libc } {
+    posts.close()
+    answers.close()
+    d.shut(source)
+    let Door { bell } = move d
+    if move bell is .Some(fd) { std.os.close_quiet(move fd) }
+}
+
+fn Door.shut(mut d: Door, source: zonu.store.Source) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let .Some(bell) = move std.mem.replace(mut d.bell, .None) else { return true }
+    std.os.close_quiet(move bell)
+    let .Ok(dir) = move try zonu.store.root(source) else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    // What is left behind leads nowhere, and is cleared away before the next one.
+    (try clear(dir)).is_ok()
+}
+
+fn Door.open(mut d: Door, posts: std.sync.Channel<Post>, source: zonu.store.Source, path: str) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let (bell, ear) = std.os.unix_pair() catch { e => fail zonu.nightly.said(e) }
+    errdefer { std.os.close_quiet(move bell); std.os.close_quiet(move ear) }
+    let post = Post { listener: listen(source, path)?, ear: move ear }
+    if move posts.try_send(move post) is .Err(e) {
+        match move e { .Full { item } | .Closed { item } => Post.leave(move item) }
+    }
+    if move std.mem.replace(mut d.bell, .Some(move bell)) is .Some(old) { std.os.close_quiet(move old) }
+}
+
+/// Opens the socket if access is on, and says why if it can't.
+fn Door.answer(mut d: Door, mut s: Settings, posts: std.sync.Channel<Post>, source: zonu.store.Source, path: str) needs { std.sys.Fs, std.os.Libc } {
+    d.shut(source)
+    if !s.enabled { return }
+    if std.path.join(path, SOCKET).len() > std.os.UNIX_PATH_MAX {
+        s = Settings { trouble: .TooLong, tool: s.tool.clone() }
+        return
+    }
+    if (try d.open(posts, source, path)).is_err() { s = Settings { trouble: .Socket, tool: s.tool.clone() } }
+}
+
+fn Door.turn_to(mut d: Door, mut s: Settings, posts: std.sync.Channel<Post>, source: zonu.store.Source, path: str, enable: bool) needs { std.sys.Fs, std.os.Libc, std.sys.Random } {
+    // First nobody can get in with the old token, then the file says so.
+    d.shut(source)
+    let tool = s.tool.clone()
+    match try save(source, enable) {
+        .Ok(now) => s = Settings { tool, ..now }
+        .Err(_) => { s = Settings { trouble: .File, tool }; return }
+    }
+    d.answer(mut s, posts, source, path)
+    // It would try again on every start.
+    if enable && !s.enabled && (try save(source, false)).is_err() { s.trouble = .File }
+}
+
+/// Where the tool lies in the app that runs. A copy that macOS moved aside for this one start is no place to remember.
+fn tool_path() -> str needs { std.sys.Env } {
+    if std.os.argv0_bytes() is .Some(b) && (try b.to_str()).ok() is .Some(me) && me.starts_with("/") && me.contains(".app/Contents/MacOS/") && !me.contains("/AppTranslocation/") {
+        return std.path.join(std.path.parent(me) ?? "/", tool_name())
+    }
+    "/Applications/${zonu.CHANNEL.name()}.app/Contents/MacOS/${tool_name()}"
+}
+
+pub fn Door.begin(mut d: Door, mut a: zonu.App, posts: std.sync.Channel<Post>, source: zonu.store.Source, path: str) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let s = load(source) ?? Settings { trouble: .File }
+    s.tool = tool_path()
+    d.answer(mut s, posts, source, path)
+    a.assistant = move s
+}
+
+/// The same order as links and scripts: one private candidate, checked against what is being edited, saved whole, and only
+/// then shown. Nothing in the window has changed when this refuses.
+fn handle(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, owner: zonu.sync.Owner, mut budget: zonu.link.Budget, call: Call, ready: bool) -> (str, bool)
+needs { ui.WindowHost, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { Fault } {
+    if !a.assistant.enabled || !zonu.link.authorized(a.assistant.token, call.token) { fail Fault { code: .Unauthorized } }
+    if !ready { fail Fault { code: .Busy } }
+    // A caller may have kept a token after the switch was removed, replaced or made public.
+    let .Ok(live) = try load(owner.home.source()) else { fail Fault { code: .Unauthorized } }
+    if !live.enabled || !zonu.link.authorized(live.token, call.token) { fail Fault { code: .Unauthorized } }
+    let (today, minute) = zonu.host.clock()
+    a.today = today
+    a.minute = minute
+    let Change { applied, answer } = run(mut a, call.tool, call.arguments, { t => zonu.link.local_minute(t) })?
+    let zonu.command.Applied { book, result } = move applied
+    let reply = "+$answer"
+    if book.is_none() && result.destination is .Stay { return (reply, false) }
+    // A save between keystrokes clears dirty, but an editor can still own its contents.
+    if a.dirty || a.has_draft() || a.title.on || a.note_focus || a.checklist.editing.is_some() || zonu.link.busy(a, result) { fail Fault { code: .Busy } }
+    if move book is .Some(next) { commit(mut r, mut a, owner, mut budget, move next, result, call.tool == "log_completed")? }
+    match result.destination {
+        .Stay => {}
+        // Only what was asked for comes to the front. A project that went takes its page along.
+        .Page { place } if result.count > 0 => a.go(place)
+        _ => zonu.link.show(mut r, mut a, result.destination)
+    }
+    r.invalidate_all()
+    (reply, result.count > 0)
+}
+
+fn commit(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, owner: zonu.sync.Owner, mut budget: zonu.link.Budget, move next: zonu.Book, result: zonu.command.ResultData, log: bool)
+needs { ui.WindowHost, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { Fault } {
+    // Quick Add keeps where its to-do goes while it is open.
+    if a.bar.up is .Some(_) && a.book.takes(a.bar.to) && !next.takes(a.bar.to) { fail Fault { code: .Busy } }
+    let time = r.now_ns()
+    if !budget.allows(time, result.count) { fail Fault { code: .Limit } }
+    if (try owner.save(mut a, next, false)).is_err() { fail Fault { code: .Save } }
+    budget.record(time, result.count)
+    // No setting is a step to undo, and neither is what it sends to the Logbook (docs/architecture.md).
+    if next.prefs.log != a.book.prefs.log && a.book.set_log(next.prefs.log, a.today) is .Some(upto) { a.past.sent(a.book, upto) }
+    zonu.link.install(mut a, move next, result.ids, .Assistant { log })
+}
+
+/// One request per turn. The thread that waits wakes the window for each, and nothing here runs by the clock.
+pub fn turn(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, owner: zonu.sync.Owner, mut budget: zonu.link.Budget,
+    posts: std.sync.Channel<Post>, calls: std.sync.Channel<Call>, answers: std.sync.Channel<str>, mut door: Door, path: str, ready: bool) -> bool
+needs { ui.WindowHost, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random } {
+    if a.assistant.pending is .Some(action) {
+        a.assistant.pending = .None
+        match action {
+            .Toggle => door.turn_to(mut a.assistant, posts, owner.home.source(), path, !a.assistant.enabled)
+            .CopyPath | .CopyPrompt => {
+                let text = if action is .CopyPath { a.assistant.tool.clone() } else { a.lang.setup_prompt(zonu.CHANNEL.name(), a.assistant.tool) }
+                let ok = false
+                r.with_window(.Settings) { mut w => ok = w.clipboard_write(text) }
+                if ok { a.assistant.copied = .Some(action) }
+            }
+        }
+        r.invalidate(.Settings)
+        r.wake_now()
+    }
+    let .Ok(call) = calls.try_recv() else { return false }
+    r.wake_now()
+    let (reply, changed) = match try handle(mut r, mut a, owner, mut budget, call, ready) {
+        .Ok(done) => done
+        .Err(f) => (f.write(), false)
+    }
+    // There is always room: the next request waits for this answer.
+    let _ = answers.try_send(move reply)
+    changed
+}
