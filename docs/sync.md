@@ -610,12 +610,16 @@ shown everything:
 | The same, a finished to-do out of a project | Deletes the area of that project, which takes the finished ones out | Where it was moved to |
 | Put under another heading | Deletes the heading it was under | Under the other one |
 | Given a date | Gives it a repeat, which starts one without a date today | Repeats from that date |
+| The same | Types or picks a date as well as a repeat, "every Friday" or today | Repeats from the date typed or picked last |
 | Given the start Someday | Moved out of its project, which gives one without a start Anytime | Someday |
 | Reminder moved from 10:00 to 11:00 | Another start day, which takes the reminder along | That day at 11:00 |
 | Another start day | Reminder moved from 10:00 to 11:00 | That day at 11:00 |
 | Moved to "Work", and then to "Home" in a change that is still on its way | Moved to "Work" as well, after that | In "Work". The same goes for a title, note, star, heading, start, due date and reminder |
 
 Two choices can't be told apart afterwards: Anytime in the Inbox and a move to No Project. Then it stays in the project.
+
+The date that a repeat brought along becomes a choice when somebody picks that day, as long as sync hasn't looked since. After that,
+picking the date that is there already changes nothing, as with any field.
 
 Right after Zonu starts, a value in the book that is the same as one that had arrived counts as that one and not as a new choice. A
 crash between the two files looks just like that. What completing and reopening change along in a series is never a choice either.
@@ -935,7 +939,7 @@ Both turn sync on with the same number. The first uploads its book. The second j
 | The same file copied to both Macs earlier | Exact twins become one: created in the same minute, with the same title, the same list and everything else the same, subtasks included. One to one, so two equal to-dos stay two. Whatever isn't clear stays separate |
 | Two lists of the same name that have such a twin in common | Become one |
 | The examples of a fresh install | Go before anything is sent, if the number already has a book. Each has a mark that only Zonu gives (`starter`), never what it says. So a "Bread" that somebody typed stays, whatever its number or date. One that somebody ticked off, moved, renamed or added to is theirs and stays. So do all in a book from before there were marks. Whoever starts a new book keeps the examples, and they sync like any to-do |
-| Settings | Each Mac keeps the settings from 0.3.0. The later settings merge one field at a time |
+| Settings | Each Mac keeps the settings from 0.3.0. The later settings merge one field at a time. Whether Today is grouped comes from the number, as a fresh Zonu has an answer there that nobody chose |
 
 Before joining, Zonu makes a backup of the book as it is.
 
