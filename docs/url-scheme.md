@@ -40,7 +40,7 @@ entry, tag or search can have 4,000 Unicode characters, and a list of tags 100 n
 kind of line break in it becomes a newline. Unknown parameters, duplicate keys, malformed escapes,
 invalid UTF-8, blank titles and invalid dates fail. Single-line fields also reject bidirectional formatting controls.
 The 100-tag limit applies after combining `tags` and `add-tags` as well.
-The limit is 250 to-dos and projects in a rolling ten seconds, counting nested items and copies.
+The limit is 250 to-dos, projects and headings in a rolling ten seconds, counting nested items and copies.
 Zonu applies a batch in order and saves it together. A failed operation leaves the book unchanged.
 In Zonu, ⌘Z takes back everything one link changed as one step, and ⇧⌘Z brings it back.
 
