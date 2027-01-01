@@ -77,60 +77,54 @@ pub fn Book.has_waiting(b: zonu.Book) -> bool {
 }
 
 /// Sends everything finished by minute `upto` to the Logbook, whichever way it was finished. `Book.logged` never goes
-/// back. Says what it was before.
-fn Book.log_until(mut b: zonu.Book, upto: i64) -> zonu.Removed {
-    let r = zonu.Removed { label: "" }
-    let marks: Vec<u64> = []
+/// back. Whether anything went.
+fn Book.log_until(mut b: zonu.Book, upto: i64) -> bool {
+    let marks = false
     let last = b.logged ?? std.i64.MIN
     for t in mut b.todos {
         let .Some(at) = t.done_at else { continue }
         if at > upto { continue }
         last = std.num.max(last, at)
-        if t.pending.is_some() { t.pending = .None; marks.push(t.id) }
+        if t.pending.is_some() { t.pending = .None; marks = true }
     }
     for l in mut b.lists {
         let .Some(at) = l.done_at else { continue }
         if at > upto { continue }
         last = std.num.max(last, at)
-        if l.pending.is_some() { l.pending = .None; marks.push(l.id) }
+        if l.pending.is_some() { l.pending = .None; marks = true }
     }
     let now: Option<i64> = if last == std.i64.MIN { .None } else { .Some(last) }
-    if now == b.logged && marks.is_empty() { return r }
-    r.unlogged = .Some((b.logged, move marks))
+    if now == b.logged && !marks { return false }
     b.logged = now
-    r
+    true
 }
 
-/// Log Completed: everything that waits, also outside of what is picked.
-pub fn Book.log_all(mut b: zonu.Book) -> zonu.Removed {
-    if !b.has_waiting() { return zonu.Removed { label: "" } }
-    b.log_until(std.i64.MAX)
-}
+/// Log Completed: everything that waits, also outside of what is picked. Whether anything did.
+pub fn Book.log_all(mut b: zonu.Book) -> bool { b.has_waiting() && b.log_until(std.i64.MAX) }
 
 /// With `.Daily`, what was finished until the end of yesterday. Whether anything went. Doing it again does nothing.
-pub fn Book.log_yesterday(mut b: zonu.Book, today: i64) -> bool { b.prefs.log is .Daily && !b.log_until(today * 1440 - 1).is_empty() }
+pub fn Book.log_yesterday(mut b: zonu.Book, today: i64) -> bool { b.prefs.log is .Daily && b.log_until(today * 1440 - 1) }
 
-/// Changes when finished things go to the Logbook. What is there stays there.
-pub fn Book.set_log(mut b: zonu.Book, to: zonu.Log, today: i64) {
-    if b.prefs.log == to { return }
+/// Changes when finished things go to the Logbook. What is there stays there. Returns the minute up to which this sent
+/// them there, if it did.
+pub fn Book.set_log(mut b: zonu.Book, to: zonu.Log, today: i64) -> Option<i64> {
+    if b.prefs.log == to { return .None }
+    let all = b.prefs.log is .AtOnce || to is .AtOnce
     // Leaving `.AtOnce`, all of it is in there. Going back to it, nothing waits any more.
-    if b.prefs.log is .AtOnce || to is .AtOnce { let _ = b.log_until(std.i64.MAX) }
+    if all { let _ = b.log_until(std.i64.MAX) }
     // Neither does old history wait that is imported later.
     if b.prefs.log is .AtOnce { b.logged = .Some(std.num.max(b.logged ?? std.i64.MIN, today * 1440 - 1)) }
     b.prefs.log = to
     let _ = b.log_yesterday(today)
+    if all { .Some(std.i64.MAX) } else if to is .Daily { .Some(today * 1440 - 1) } else { .None }
 }
 
-fn Book.unlog(mut b: zonu.Book, mut r: zonu.Removed) {
-    let .Some((logged, marks)) = std.mem.replace(mut r.unlogged, .None) else { return }
-    b.logged = logged
-    let these = set_of(marks)
-    for t in mut b.todos { if t.done_at.is_some() && these.contains(t.id) { t.pending = .Some(.Yes) } }
-    for l in mut b.lists { if l.done_at.is_some() && these.contains(l.id) { l.pending = .Some(.Yes) } }
+/// On a new day, after waking up and when Zonu starts. The clock does this, so it is no step.
+pub fn App.log_yesterday(mut a: zonu.App) {
+    if !a.book.log_yesterday(a.today) { return }
+    a.past.sent(a.book, a.today * 1440 - 1)
+    a.dirty = true
 }
-
-/// On a new day, after waking up and when Zonu starts.
-pub fn App.log_yesterday(mut a: zonu.App) { if a.book.log_yesterday(a.today) { a.dirty = true } }
 
 // ---- What the Logbook shows ----
 
@@ -261,7 +255,7 @@ pub enum LogAct {
 /// What one of these did, for `App.report` to say and show.
 pub struct Report {
     pub said: str = ""
-    pub undo: Option<zonu.Removed> = .None
+    pub offer: zonu.Offer = .None
     /// These have just been finished and stay where they are for a moment.
     pub lingers: Vec<u64> = []
     /// All of these are canceled, so they are opened again like completed ones.
@@ -285,7 +279,7 @@ fn App.log_act(mut a: zonu.App, act: zonu.LogAct) -> zonu.Report {
         .When { to } => {
             a.popup = .None
             if a.book.prefs.log != to {
-                a.book.set_log(to, a.today)
+                if a.book.set_log(to, a.today) is .Some(upto) { a.past.sent(a.book, upto) }
                 a.dirty = true
             }
         }
@@ -299,12 +293,11 @@ fn App.log_act(mut a: zonu.App, act: zonu.LogAct) -> zonu.Report {
 
 fn App.log_completed(mut a: zonu.App) -> zonu.Report {
     a.popup = .None
-    let r = a.book.log_all()
-    if r.is_empty() { return zonu.Report {} }
+    if !a.book.log_all() { return zonu.Report {} }
     a.lingering = []
     a.dirty = true
     a.hear(.Placed)
-    zonu.Report { said: a.lang.said_logged(), undo: .Some(move r) }
+    zonu.Report { said: a.lang.said_logged(), offer: .Undo }
 }
 
 // ---- Canceling ----
@@ -319,7 +312,7 @@ pub fn Book.cancel(mut b: zonu.Book, ids: [u64], today: i64, minute: i64) -> zon
     for t in mut b.todos {
         if !these.contains(t.id) { continue }
         let .Done { at } = t.state() else { continue }
-        if !now.contains(t.id) { r.was.push(zonu.Was { id: t.id, what: t.was_done() }) }
+        if !now.contains(t.id) { r.was.push(zonu.Touched { id: t.id }) }
         t.set_state(.Canceled { at })
     }
     r
@@ -344,10 +337,9 @@ fn App.cancel(mut a: zonu.App, ids: Vec<u64>) -> zonu.Report {
     // Unlike completing one, this rings no bell.
     a.hear(.Placed)
     let out = zonu.Report { lingers: move these }
-    if lists > 0 { out.said = a.lang.said_canceled_items(n + lists) }
-    else if n > 1 {
-        out.said = a.lang.said_canceled(n)
-        out.undo = .Some(move r)
+    if lists > 0 || n > 1 {
+        out.said = if lists > 0 { a.lang.said_canceled_items(n + lists) } else { a.lang.said_canceled(n) }
+        out.offer = .Undo
     } else if a.ax { a.speech = a.lang.said_canceled(n) }
     out
 }
@@ -415,32 +407,32 @@ fn Book.set_projects(mut b: zonu.Book, ids: [u64], cancel: bool) -> u64 {
 fn App.act_on_projects(mut a: zonu.App, ids: [u64], what: zonu.Act) -> Option<zonu.Report> {
     if !(what is .Done | .Delete) || !ids.any({ id => a.book.list_ix(id).is_some() }) { return .None }
     if what is .Delete {
-        let r = a.book.trash_all(ids, a.minute)
+        let r = a.book.trash_all(ids, a.minute, mut a.deletions)
         if r.is_empty() { return .Some(zonu.Report { said: a.lang.cant_trash_project() }) }
         a.dirty = true
         a.hear(.Removed)
         // A project with templates stays, whatever goes beside it.
         let kept = [id for id in ids if a.book.list_ix(id).is_some()].len()
         let said = if kept == 0 { a.lang.said_deleted_items(ids.len) } else { a.lang.said_deleted_some(ids.len - kept, kept) }
-        return .Some(zonu.Report { said, undo: .Some(move r) })
+        return .Some(zonu.Report { said, offer: .Undo })
     }
     if a.will_complete(ids) { return .None }
     let n = a.book.set_projects(ids, false) + a.book.set_done(ids, false, a.today, a.minute).was.len()
     a.dirty = true
     a.hear(.Reopened)
-    .Some(zonu.Report { said: a.lang.said_reopened_items(n) })
+    .Some(zonu.Report { said: a.lang.said_reopened_items(n), offer: .Undo })
 }
 
 fn App.trash_project(mut a: zonu.App, id: u64) -> zonu.Report {
     if id == INBOX || !a.book.named_list(id) { return zonu.Report {} }
     let name = a.book.list_name(id)
-    let r = a.book.trash_all([id], a.minute)
+    let r = a.book.trash_all([id], a.minute, mut a.deletions)
     if r.is_empty() { return zonu.Report { said: a.lang.cant_trash_project() } }
     if (a.place == .List { id }) { a.go(.List { id: INBOX }) }
     if a.book.todo_ix(a.open) is .None { a.show(0) }
     a.dirty = true
     a.hear(.Removed)
-    zonu.Report { said: a.lang.said_deleted_list(name, r.spots.len()), undo: .Some(move r) }
+    zonu.Report { said: a.lang.said_deleted_list(name, r.spots.len()), offer: .Undo }
 }
 
 // ---- The Trash on screen ----
@@ -451,8 +443,10 @@ fn App.put_back(mut a: zonu.App, id: u64) -> zonu.Report {
     let near = a.next_entry(id, true)
     if near == id { near = a.next_entry(id, false) }
     let title = if x.is_list { a.book.trash.lists[x.ix].it.list.name.clone() } else { a.book.trash.todos[x.ix].todo.title.clone() }
-    zonu.Report { said: match a.book.put_back_from_trash(id, a.minute, a.lang) {
+    let offer: zonu.Offer = .None
+    let said = match a.book.put_back_from_trash(id, a.minute, a.lang) {
         .In { id: to } => {
+            offer = .Undo
             a.dirty = true
             a.hear(.Placed)
             if a.in_trash() && near != id { a.reveal_row = near }
@@ -466,10 +460,12 @@ fn App.put_back(mut a: zonu.App, id: u64) -> zonu.Report {
         }
         .Extra => a.lang.cant_put_back_extra(title)
         .Gone | .Taken | .Clears => a.lang.cant_put_back(title)
-    } }
+    }
+    zonu.Report { said: move said, offer }
 }
 
-/// Erases what was in the Trash when it was asked. Nothing can bring that back, so nothing offers to.
+/// Erases what was in the Trash when it was asked. Nothing can bring that back, so nothing offers to, and the history
+/// ends with it: `Deed.Final`. A comment that was never sent goes with its to-do.
 fn App.empty_trash(mut a: zonu.App) -> zonu.Report {
     let ids = std.mem.take(mut a.erasing)
     if !(a.popup is .EmptyTrash) { return zonu.Report {} }
@@ -477,14 +473,6 @@ fn App.empty_trash(mut a: zonu.App) -> zonu.Report {
     let n = a.book.erase(ids)
     if n == 0 { return zonu.Report {} }
     a.dirty = true
-    a.forget_past()
     a.hear(.Removed)
     zonu.Report { said: a.lang.said_erased(n) }
-}
-
-/// Ends everything that could be taken back.
-fn App.forget_past(mut a: zonu.App) {
-    a.quiet = .None
-    a.parted = []
-    if a.toast is .Some(t) && t.undo.is_some() { a.toast = .None }
 }

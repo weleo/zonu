@@ -1,0 +1,272 @@
+/// Mistakes that a review found in undo, one test for each.
+namespace zonu.undo_stress
+
+fn alarm() -> zonu.App {
+    let b = zonu.Book.new()
+    b.add(zonu.Todo { id: 0, list: 1, title: "Call", remind: .Some(NOW), due: .Some(DAY), repeat: .Some(zonu.Repeat { every: .Day }) })
+    let a = zonu.random.app(b)
+    send(mut a, .Tick)
+    send(mut a, .Notice { id: 2, at: NOW, act: .Later { minutes: 15 } })
+    assert a.alarms([]).next[0].at == NOW + 15
+    a
+}
+
+test "undo regression restores the snooze after deletion and Desk.turn cleanup" {
+    let a = alarm()
+    send(mut a, .Delete { id: 2 })
+    a.trim_snoozes()
+    back(mut a)
+    assert a.book.todos[0].alarm_time(a.put_off) == .Some(NOW + 15)
+}
+
+test "undo regression keeps the snooze on undoing only a reminder change" {
+    let a = alarm()
+    send(mut a, .Open { id: 2 })
+    send(mut a, .Remind { at: .Some(NOW + 30) })
+    back(mut a)
+    assert a.book.todos[0].alarm_time(a.put_off) == .Some(NOW + 15)
+    assert !a.book.todos[0].reminded && a.alarms([]).next.len() == 1
+}
+
+test "undo regression an unchanged reminder must not undo the preceding star under its name" {
+    let a = zonu.random.app(zonu.Book.new())
+    a.book.add(zonu.Todo { id: 0, list: 1, title: "Call", remind: .Some(NOW + 15) })
+    send(mut a, .Star { id: 2 })
+    send(mut a, .Open { id: 2 })
+    send(mut a, .Panel { to: .Remind })
+    send(mut a, .RemindStep { later: true })
+    send(mut a, .RemindStep { later: false })
+    assert a.book.todos[0].remind == .Some(NOW + 15)
+    let label = a.past.next(false)
+    back(mut a)
+    assert label != .Some(.Reminder) || a.book.todos[0].starred
+}
+
+test "undo regression a forgotten new project does not swallow the draft" {
+    let a = zonu.random.app(zonu.Book.new())
+    send(mut a, .NewList)
+    a.naming.set("Work")
+    send(mut a, .ListSave)
+    send(mut a, .Draft { text: "Do not lose this" })
+    send(mut a, .Blur)
+    back(mut a)
+    assert a.draft == "Do not lose this"
+}
+
+test "undo regression the combined history stays under sixteen MB" {
+    let a = zonu.random.app(zonu.Book.new())
+    a.book.add(zonu.Todo { id: 0, list: 1, title: "A", note: std.text.repeat("a", 8_100_000) })
+    a.book.add(zonu.Todo { id: 0, list: 1, title: "B" })
+    send(mut a, .Star { id: 2 })
+    send(mut a, .Open { id: 3 })
+    send(mut a, .Note { act: .All })
+    send(mut a, .Note { act: .Put { text: std.text.repeat("z", 8_100_000) } })
+    send(mut a, .Close)
+    back(mut a)
+    assert a.past.weight() <= 16_000_000
+}
+
+test "undo regression deleted project template round trips before and after undo" {
+    let b = zonu.Book.new()
+    let list = b.add_list("Home")
+    b.templates.todos.push(zonu.TodoTemplate { todo: zonu.Todo { id: b.fresh_id(), list, title: "Paint" } })
+    let a = zonu.random.app(b)
+    send(mut a, .ListDelete { id: list })
+    back(mut a)
+    assert a.book == b
+    redo(mut a)
+    let .Some(disk) = zonu.store.parse(std.json.encode(a.book)) else { assert false; return }
+    assert disk.templates == a.book.templates
+}
+
+test "undo regression memory includes extension data inside repeat rules" {
+    let a = zonu.random.app(zonu.Book.new())
+    let data = zonu.keep.More { text: ",\"extra\":\"${std.text.repeat("x", 1_000_000)}\"" }
+    a.book.add(zonu.Todo { id: 0, list: 1, title: "T", repeat: .Some(zonu.Repeat { every: .Day }), rule: .Some(zonu.Rule { more: .Some(move data) }) })
+    for _ in 0..18u64 { send(mut a, .Star { id: 2 }) }
+    assert a.past.len() < 16
+}
+
+test "undo regression snooze changed back to the original minute can still be undone" {
+    let a = alarm()
+    send(mut a, .Open { id: 2 })
+    send(mut a, .Remind { at: .Some(NOW) })
+    assert a.put_off.is_empty()
+    back(mut a)
+    assert a.book.todos[0].alarm_time(a.put_off) == .Some(NOW + 15)
+}
+
+test "undo regression unannounced changes to other records during a title visit are not discarded" {
+    let a = small()
+    send(mut a, .Open { id: 2 })
+    type_run(mut a, 0)
+    a.book.todos[1].title = "independent change"
+    back(mut a)
+    assert a.book.todos[1].title == "independent change"
+}
+
+test "undo regression a snooze ends with the to-do that is completed, and comes back with it" {
+    let a = alarm()
+    let before = a.book.clone()
+    send(mut a, .Done { id: 2 })
+    // The step has it already, so forgetting it later changes nothing.
+    assert a.put_off.is_empty()
+    for _ in 0..2u64 {
+        a.trim_snoozes()
+        back(mut a)
+        assert a.book.same(before) && a.book.todos[0].alarm_time(a.put_off) == .Some(NOW + 15) && !a.book.todos[0].reminded
+        a.trim_snoozes()
+        redo(mut a)
+        assert a.put_off.is_empty()
+    }
+}
+
+test "undo regression what is typed and erased again is no step, whatever came before it" {
+    let a = small()
+    send(mut a, .Star { id: 2 })
+    send(mut a, .Star { id: 3 })
+    back(mut a)
+    send(mut a, .Open { id: 2 })
+    let end = a.title.field.value.len()
+    send(mut a, .Title { act: .Change { change: zonu.title.Change { op: .Type, anchor: end, caret: end, text: "x" } } })
+    assert a.past.next(false) == .Some(.Title) && !a.can_redo()
+    send(mut a, .Title { act: .Change { change: zonu.title.Change { op: .Backspace, anchor: end + 1, caret: end + 1 } } })
+    // The caret is still in the title. The menu goes on with what is really next, both ways.
+    assert a.past.next(false) == .Some(.Star) && a.past.next(true) == .Some(.Star)
+    redo(mut a)
+    assert a.book.todos[1].starred && !a.can_redo()
+    back(mut a)
+    back(mut a)
+    assert !a.book.todos[0].starred && !a.can_undo()
+}
+
+test "undo regression a change that passes behind the history ends it, and no step swallows it" {
+    // What comes next: a step, typing, the same typing, a word that is still being composed, a link, undo and leaving.
+    for next in 0..7u64 { for typing in [false, true] {
+        let a = small()
+        let cmds = zonu.tagpicker_tests.none()
+        send(mut a, .Star { id: 2 })
+        send(mut a, .Open { id: 2 })
+        if typing || next == 3 { type_run(mut a, 0) }
+        if next == 3 { send(mut a, .Title { act: .Composing { text: "に" } }) }
+        // The only copy there is: a new to-do, a note, and another title.
+        let only = a.book.add(zonu.Todo { id: 0, list: 1, title: "Only copy" })
+        a.book.todos[a.book.todo_ix(2) ?? 9].note = "from outside"
+        a.book.todos[a.book.todo_ix(3) ?? 9].title = "Coffee"
+        let outside = a.book.clone()
+        match next {
+            0 => send(mut a, .Due { id: 2, day: .Some(DAY + 3) })
+            1 => { send(mut a, .Panel { to: .Remind }); send(mut a, .RemindStep { later: true }) }
+            2 => type_run(mut a, 0)
+            4 => external(mut a, false, 1)
+            5 => back(mut a)
+            _ => {}
+        }
+        // `zonu.app_tests.step` would find that the history lost a step here, which it has to.
+        a.update(.Close, mut cmds)
+        for _ in 0..9u64 {
+            back(mut a)
+            assert a.book.todo_ix(only).is_some() && a.book.todos[a.book.todo_ix(2) ?? 9].note == "from outside" && a.book.todos.any({ t => t.title == "Coffee" })
+        }
+        assert !a.can_undo()
+        // All that was done since is a step, or went on being typed.
+        if !typing && next != 3 { assert a.book.same(outside) }
+        for _ in 0..9u64 { redo(mut a) }
+        assert a.book.todo_ix(only).is_some() && a.book.todos[a.book.todo_ix(2) ?? 9].note == "from outside"
+    } }
+}
+
+test "undo regression ending the history ends all of it" {
+    let a = small()
+    send(mut a, .Star { id: 2 })
+    send(mut a, .Star { id: 3 })
+    back(mut a)
+    send(mut a, .Delete { id: 3 })
+    send(mut a, .Open { id: 2 })
+    type_run(mut a, 1)
+    a.card.unsent.insert(3, "for one that is in the history")
+    a.card.unsent.insert(2, "for one that is there")
+    a.toast = .Some(zonu.Toast { text: "Deleted", seq: a.seq, undo: true })
+    a.end_history()
+    assert a.past.is_blank() && a.toast.is_none() && a.note.passes_undo() && !a.can_undo() && !a.can_redo()
+    assert a.card.unsent.contains(2) && a.card.unsent.contains(3) == a.book.any_todo({ t => t.id == 3 })
+    // The next step starts from here.
+    let now = a.book.clone()
+    send(mut a, .Star { id: 2 })
+    back(mut a)
+    check(a, now)
+}
+
+test "undo regression every text that a later Zonu may add counts for the limit" {
+    let long = std.text.repeat("x", 1_000_000)
+    let more: Option<zonu.keep.More> = .Some(zonu.keep.More { text: ",\"x\":\"$long\"" })
+    let b = zonu.Book.new()
+    b.add(zonu.Todo { id: 0, list: 1, title: "T" })
+    b.lists.push(zonu.List { id: 90, name: "L" })
+    let changes: Vec<fn(mut zonu.Book, Option<zonu.keep.More>)> = [
+        { mut b, m => b.todos[0].more = m.clone() }, { mut b, m => b.todos[0].rule = .Some(zonu.Rule { more: m.clone() }) }
+        { mut b, m => b.todos[0].steps = [zonu.Step { id: 7, title: "", more: m.clone() }] }, { mut b, m => b.todos[0].files = [zonu.File { id: 7, name: "", path: "", more: m.clone() }] }
+        { mut b, m => b.todos[0].comments = [zonu.Comment { id: 7, text: "", at: 0, more: m.clone() }] }
+        { mut b, m => b.lists[1].more = m.clone() }, { mut b, m => b.lists[1].rule = .Some(zonu.Rule { more: m.clone() }) }
+        { mut b, m => b.folders = [zonu.Folder { id: 7, name: "", more: m.clone() }] }, { mut b, m => b.tags = [zonu.Tag { id: 7, name: "", more: m.clone() }] }
+        { mut b, m => b.headings = [zonu.Heading { id: 7, list: 1, title: "", more: m.clone() }] }
+        { mut b, m => b.trash.todos = [zonu.TrashedTodo { at: 0, todo: zonu.Todo { id: 7, list: 1, title: "" }, more: m.clone() }] }
+        { mut b, m => b.trash.lists = [zonu.TrashedList { at: 0, it: zonu.Whole { list: zonu.List { id: 7, name: "" } }, more: m.clone() }] }
+        { mut b, m => b.templates.todos = [zonu.TodoTemplate { todo: zonu.Todo { id: 7, list: 1, title: "" }, more: m.clone() }] }
+        { mut b, m => b.templates.lists = [zonu.ListTemplate { it: zonu.Whole { list: zonu.List { id: 7, name: "" } }, more: m.clone() }] }
+        { mut b, m => b.trash.more = m.clone() }, { mut b, m => b.templates.more = m.clone() }, { mut b, m => b.more = m.clone() }
+        { mut b, m => b.reminders = if m is .Some(x) { .Some(x.text.clone()) } else { .None } }, { mut b, m => b.calendars = if m is .Some(x) { [x.text.clone()] } else { [] } }
+    ]
+    for change in changes {
+        let x = b.clone()
+        change(mut x, more)
+        let past = zonu.undo.History.new()
+        past.ready(x, [])
+        // Gone from the book, it is only in the step.
+        change(mut x, .None)
+        assert past.see(x, [], .Other, zonu.undo.Here { place: .Today, open: 0 })
+        assert past.weight() > 1_000_000 && past.weight() < 1_100_000
+    }
+}
+
+test "undo regression at the limit the oldest steps go before anything that was taken back" {
+    let a = small()
+    a.book.todos[0].note = std.text.repeat("x", 3_000_000)
+    for i in 1..=3i64 { send(mut a, .Due { id: 2, day: .Some(DAY + i) }) }
+    // A long note is a small step until it is taken back, and then it is in no book any more.
+    a.book.todos[1].note = ""
+    send(mut a, .Open { id: 3 })
+    send(mut a, .Note { act: .Put { text: std.text.repeat("z", 9_000_000) } })
+    send(mut a, .Close)
+    let whole = a.book.clone()
+    assert a.past.len() == 4
+    back(mut a)
+    assert a.past.weight() <= 16_000_000 && a.past.len() == 2
+    back(mut a)
+    back(mut a)
+    assert a.book.todos[0].due == .Some(DAY + 1) && !a.can_undo()
+    while a.can_redo() { redo(mut a); assert a.past.weight() <= 16_000_000 }
+    assert a.book.same(whole)
+}
+
+test "undo regression what isn't sent yet stays when undo leads elsewhere, also in the panel" {
+    let a = zonu.random.app(zonu.Book.new())
+    a.book.add(zonu.Todo { id: 0, list: 1, title: "Tea" })
+    send(mut a, .NewList)
+    a.naming.set("Work")
+    send(mut a, .ListSave)
+    let work = a.book.lists[1].id
+    send(mut a, .Draft { text: "Milk" })
+    send(mut a, .DraftStar)
+    send(mut a, .Dates { act: .Put { what: .Draft, change: .Start { to: .Some(.Someday) } } })
+    send(mut a, .Open { id: 2 })
+    send(mut a, .StepDraft { text: "boil" })
+    send(mut a, .CommentDraft { text: "hot" })
+    assert a.place == .List { id: work }
+    back(mut a)
+    assert a.place == .List { id: 1 } && a.draft == "Milk" && a.draft_star
+    // The to-do is still there, so it stays open with what was being written about it.
+    assert a.open == 2 && a.step_draft == "boil" && a.comment_draft == "hot" && a.title.field.value == "Tea"
+    send(mut a, .Add)
+    assert a.book.todos.any({ t => t.title == "Milk" && t.starred && t.when == .Some(.Someday) })
+}

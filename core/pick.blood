@@ -183,7 +183,9 @@ pub fn App.keeps_rows(a: zonu.App, msg: zonu.Msg) -> bool {
         .StepDraft { .. } | .CommentDraft { .. } | .CommentFocus { .. } | .Naming { .. } | .ListNewFolder { .. } => true
         .DragMove { .. } | .DetailScroll { .. } | .Still | .Creep => true
         // A search looks into titles, notes and subtasks.
-        .Title { .. } | .Note { .. } | .StepText { .. } => a.query.is_empty()
+        .Title { .. } | .StepText { .. } => a.query.is_empty()
+        // What a note has nothing to do with is a step of the app, and that can be about anything.
+        .Note { act } => a.query.is_empty() && !(act is .Undo | .Redo && a.note.passes_undo())
         .Bar { act } => match act {
             .Ready | .Held { .. } | .Find { .. } | .Text { .. } | .Star | .Drop { .. } | .Step { .. } | .Roll { .. } | .Moved { .. } => true
             .Entry { act } => !(act is .Save)
@@ -224,8 +226,6 @@ pub fn App.act(mut a: zonu.App, ids: [u64], what: zonu.Act, mut cmds: ui.Cmds<zo
         .Done => {
             let on = a.will_complete(ids)
             let r = a.book.set_done(ids, on, a.today, a.minute)
-            // What the toast takes back later has to know where a series goes on by now.
-            if !on { a.parted.append_move(r.partings()) }
             let these = [w.id for w in r.was]
             let changed = zonu.set_of(these)
             a.lingering.retain { x => !changed.contains(x) }
@@ -251,7 +251,7 @@ pub fn App.act(mut a: zonu.App, ids: [u64], what: zonu.Act, mut cmds: ui.Cmds<zo
             r
         }
         .Delete => {
-            let r = a.book.trash_all(ids, a.minute)
+            let r = a.book.trash_all(ids, a.minute, mut a.deletions)
             ring = .Removed
             said = if r.spots.len() == 1 { a.lang.said_deleted(r.label) } else { a.lang.said_deleted_many(r.spots.len()) }
             r
@@ -277,28 +277,21 @@ pub fn App.act(mut a: zonu.App, ids: [u64], what: zonu.Act, mut cmds: ui.Cmds<zo
             r
         }
     }
-    let cleared_start = what is .Move { list } && list == zonu.INBOX && undo.was.any({ w => w.what is .In { when: .Some(_), .. } })
-    a.did(ids.len, cleared_start || what is .Delete | .Move { list: 0 }, ring, move said, move undo, mut cmds)
+    a.did(ids.len, undo.cleared || what is .Delete | .Move { list: 0 }, ring, move said, undo, mut cmds)
 }
 
 /// Says what was done to `n` to-dos. Offer undo for a single deletion or a move that can change a start.
-priv fn App.did(mut a: zonu.App, n: u64, offer_undo: bool, ring: zonu.Ring, move said: str, move undo: zonu.Removed, mut cmds: ui.Cmds<zonu.Msg>) {
+priv fn App.did(mut a: zonu.App, n: u64, offer_undo: bool, ring: zonu.Ring, move said: str, undo: zonu.Removed, mut cmds: ui.Cmds<zonu.Msg>) {
     if undo.is_empty() { return }
     a.hear(ring)
     a.dirty = true
-    if n > 1 || offer_undo { return a.say(move said, .Some(move undo), mut cmds) }
+    if n > 1 || offer_undo { return a.say(move said, .Undo, mut cmds) }
     if a.ax && (ring is .Done || ring is .Reopened) { a.speech = move said }
-    // What bringing back a repeating one does to its series doesn't show, so ⌘Z takes that back.
-    if ring is .Reopened && undo.was.any({ w => w.what is .Done { next, repeat, .. } && (next != 0 || repeat is .Some(_)) }) {
-        a.seq += 1
-        a.quiet = .Some(zonu.Toast { text: "", seq: a.seq, undo: .Some(move undo) })
-        cmds.after(zonu.UNDO_TIME, .ToastGone { seq: a.seq })
-    }
 }
 
 /// Says and shows what core/logbook.blood did.
 fn App.report(mut a: zonu.App, move r: zonu.Report, mut cmds: ui.Cmds<zonu.Msg>) {
-    let zonu.Report { said, undo, lingers, reopens } = move r
+    let zonu.Report { said, offer, lingers, reopens } = move r
     if !reopens.is_empty() { return a.act(reopens, .Done, mut cmds) }
     if !lingers.is_empty() {
         let these = zonu.set_of(lingers)
@@ -306,12 +299,9 @@ fn App.report(mut a: zonu.App, move r: zonu.Report, mut cmds: ui.Cmds<zonu.Msg>)
         a.lingering.append_copy(lingers)
         cmds.after(std.time.millis(180), .SettleAll { ids: move lingers })
     }
-    if !said.is_empty() { a.say(move said, move undo, mut cmds) }
+    if !said.is_empty() { a.say(move said, offer, mut cmds) }
     a.opens_sheet(mut cmds)
 }
-
-/// Whether ⌘Z has something to take back.
-pub fn App.can_undo(a: zonu.App) -> bool { a.quiet is .Some(_) || a.toast is .Some(t) && t.undo is .Some(_) }
 
 // ---- Dragging them ----
 
@@ -374,10 +364,10 @@ pub fn App.drop(mut a: zonu.App, id: u64, list: u64, moved: i64, mut cmds: ui.Cm
     if !a.can_reorder() { return }
     if a.flat_today() {
         let .Some((rows, n)) = a.today_moved(id, moved) else { return }
-        let was = a.book.order_today(rows)
-        return a.did(n, true, .Placed, a.lang.said_moved(n), zonu.Removed { label: "", today: .Some(move was) }, mut cmds)
+        a.book.order_today(rows)
+        return a.did(n, false, .Placed, a.lang.said_moved(n), zonu.Removed { spots: [zonu.Touched { id }] }, mut cmds)
     }
     let .Some((open, before)) = a.drop_plan(id, moved) else { return }
     let undo = a.book.move_all_before(open, before)
-    a.did(open.len(), false, .Placed, a.lang.said_moved(open.len()), move undo, mut cmds)
+    a.did(open.len(), false, .Placed, a.lang.said_moved(open.len()), undo, mut cmds)
 }
