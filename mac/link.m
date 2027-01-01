@@ -47,3 +47,36 @@ uint32_t zonu_link_open(const uint8_t *bytes, size_t length) {
         return url && [NSWorkspace.sharedWorkspace openURL:url];
     }
 }
+
+// A field contains data, never arguments to a command. File links have a separate,
+// reveal-only path, even when their target is an application or a script.
+static BOOL failed;
+uint32_t zonu_link_failed(void) {
+    BOOL error = failed;
+    failed = NO;
+    return error;
+}
+
+uint32_t zonu_link_follow(const uint8_t *bytes, size_t length, uint32_t reveal, uint32_t background) {
+    @autoreleasepool {
+        NSString *text = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
+        if (!text.length) return 0;
+        NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+        if (reveal) {
+            if (![text hasPrefix:@"/"]) return 0;
+            [workspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:text isDirectory:NO]]];
+            return 1;
+        }
+        NSURL *url = [NSURL URLWithString:text];
+        if (!url.scheme.length || url.isFileURL) return 0;
+        NSWorkspaceOpenConfiguration *how = NSWorkspaceOpenConfiguration.configuration;
+        how.activates = !background;
+        [workspace openURL:url configuration:how completionHandler:^(NSRunningApplication *app, NSError *error) {
+            if (error) dispatch_async(dispatch_get_main_queue(), ^{
+                failed = YES;
+                zonu_wake();
+            });
+        }];
+        return 1;
+    }
+}
