@@ -11,6 +11,11 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ## [Unreleased]
 
+### Fixed
+
+- A click just above an open to-do closes it again. Only the words of a page’s title open Go To, not the empty space beside
+  them.
+
 ## [0.4.0] - 2027-01-01
 
 The biggest update so far. Say when you want to start a to-do and when it has to be done, open it right in its list, give it
