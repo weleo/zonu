@@ -1,0 +1,78 @@
+namespace zonu.command
+
+test "script batches resolve in the original order and keep the live book intact on a late failure" {
+    let a = zonu.App { book: zonu.Book.new(), minute: 30000 }
+    a.book.prefs.add_on_top = false
+    let project = a.book.add_list("Home")
+    for name in ["First", "Second", "Third"] { a.book.add(zonu.Todo { id: 0, list: 1, title: name.clone() }) }
+    let first = a.book.clone()
+    let move_two = r#"{"verb":"move","paths":[[{"kind":"todo","form":"last"}],[{"kind":"todo","form":"first"}]],"at":[{"kind":"project","form":"first"}],"position":"beginning"}"#
+    let .Some(moved) = ask(mut a, move_two) else { assert false; return }
+    assert a.book == first && moved.applied.result.count == 2 && moved.applied.result.ids == [5u64, 3]
+    let .Some(next) = move moved.applied.book else { assert false; return }
+    a.book = move next
+    assert [t.list for t in a.book.todos] == [project, project, 1] && [t.id for t in a.book.todos] == [5u64, 3, 4]
+    let edit = r#"{"verb":"set","property":"properties","fields":{"name":"Match","notes":"Same","tagNames":"New"},"path":[{"kind":"project","form":"first"},{"kind":"todo","form":"all"}]}"#
+    assert perform(mut a, edit) == ""
+    assert a.book.tags.len() == 1 && a.book.todos[0].tags == a.book.todos[1].tags
+    assert a.book.todos[2] == first.todos[1]
+    assert perform(mut a, r#"{"verb":"schedule","path":[{"kind":"todo","form":"whose","property":"name","op":"eq","key":"match"}],"fields":{"start":"2027-01-01"}}"#) == ""
+    assert a.book.todos[0].when == .Some(.Day { day: 20819 }) && a.book.todos[1].when == a.book.todos[0].when
+    let saved = a.book.clone()
+    for wire in [
+        r#"{"verb":"delete","paths":[[{"kind":"todo","form":"first"}],[{"kind":"project","form":"first"}]]}"#,
+        r#"{"verb":"delete","paths":[[{"kind":"todo","form":"first"}],[{"kind":"todo","form":"id","key":"99"}]]}"#,
+        r#"{"verb":"delete","paths":[[{"kind":"todo","form":"first"}]],"path":[{"kind":"todo","form":"last"}]}"#,
+        r#"{"verb":"complete","path":[{"kind":"todo","form":"name","key":"Match"}]}"#,
+        r#"{"verb":"set","path":[{"kind":"todo","form":"all"}],"property":"properties","fields":{"notes":"oops","tagNames":"x,X"}}"#,
+        r#"{"verb":"move","path":[{"kind":"todo","form":"all"}],"at":[{"kind":"list","form":"id","key":"upcoming"}]}"#,
+        r#"{"verb":"delete","property":"project","path":[{"kind":"todo","form":"all"}]}"#,
+        r#"{"verb":"edit","path":[{"kind":"todo","form":"all"}]}"#,
+        r#"{"verb":"move","path":[{"kind":"todo","form":"whose","property":"id","op":"bad","key":"4"}],"at":[{"kind":"list","form":"id","key":"trash"}]}"#,
+    ] { assert ask(mut a, wire).is_none() && a.book == saved }
+    assert perform(mut a, r#"{"verb":"delete","path":[{"kind":"todo","form":"whose","property":"name","op":"eq","key":"Match"}]}"#) == ""
+    assert a.book.trash.todos.len() == 2 && a.book.todos == [first.todos[1].clone()]
+    assert perform(mut a, r#"{"verb":"empty"}"#) == "" && a.book.trash.todos.is_empty() && a.book.todos.len() == 1
+    assert ask(mut a, r#"{"verb":"empty"}"#) is .Some(noop) && noop.applied.book.is_none()
+}
+
+test "script refuses finished and repeating destinations for creation, quick entry, moves and launchers" {
+    let a = zonu.App { book: zonu.Book.new(), minute: 10000 }
+    let _ = a.book.add_list("Old")
+    a.book.add(zonu.Todo { id: 0, list: 1, title: "Stay" })
+    for state in [zonu.State.Done { at: 4 }, .Canceled { at: 5 }, .Open] {
+        a.book.lists[1].set_state(state)
+        if state is .Open { a.book.lists[1].template = .Some(100) }
+        let before = a.book.clone()
+        for wire in [
+            r#"{"verb":"make","kind":"todo","fields":{"name":"Lost"},"at":[{"kind":"project","form":"first"}]}"#,
+            r#"{"verb":"quick","fields":{"name":"Lost","project":""},"value":[{"kind":"project","form":"first"}]}"#,
+            r#"{"verb":"move","path":[{"kind":"todo","form":"all"}],"at":[{"kind":"project","form":"first"}]}"#,
+            r#"{"verb":"set","path":[{"kind":"todo","form":"first"}],"property":"project","fields":{"project":""},"value":[{"kind":"project","form":"first"}]}"#,
+            r#"{"verb":"parse","fields":{"name":"Lost [Old]"}}"#,
+            r#"{"verb":"schedule","path":[{"kind":"project","form":"first"}],"fields":{"start":"2027-01-01"}}"#,
+        ] { assert ask(mut a, wire).is_none() && a.book == before }
+    }
+}
+
+test "script completion dates use local minutes, never clear a series or silently discard a reminder" {
+    let a = zonu.App { book: zonu.Book.new(), minute: 30000 }
+    a.book.add(zonu.Todo { id: 0, list: 1, title: "Call" })
+    assert perform(mut a, r#"{"verb":"set","property":"finished","path":[{"kind":"todo","form":"first"}],"fields":{"finished":"29001"}}"#) == "2"
+    assert a.book.todos[0].state() == .Done { at: 29001 }
+    assert perform(mut a, r#"{"verb":"set","property":"finished","path":[{"kind":"todo","form":"first"}],"fields":{"finished":""}}"#) == "2"
+    assert !a.book.todos[0].is_done()
+    for value in ["-1", "30001", "today", "9999999999999999999999"] {
+        let q = Request { verb: "set", property: "finished", path: [Selector { kind: "todo", form: "first" }] }
+        q.fields.insert("finished", value.clone())
+        assert script(mut a, move q).is_none()
+    }
+    a.book.todos[0].list = a.book.loose_list(0, a.lang)
+    a.book.todos[0].when = .Some(.Day { day: 21 })
+    a.book.todos[0].remind = .Some(21 * 1440 + 60)
+    assert ask(mut a, r#"{"verb":"move","path":[{"kind":"todo","form":"first"}],"at":[{"kind":"list","form":"id","key":"someday"}]}"#).is_none()
+    assert perform(mut a, r#"{"verb":"schedule","path":[{"kind":"todo","form":"first"}],"fields":{"start":"2027-01-01"}}"#) == "2"
+    assert a.book.todos[0].remind == .Some(20819 * 1440 + 60)
+    a.book.todos[0].template = .Some(99)
+    assert ask(mut a, r#"{"verb":"set","path":[{"kind":"todo","form":"first"}],"property":"name","fields":{"name":"New"}}"#).is_none()
+}

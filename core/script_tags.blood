@@ -1,16 +1,12 @@
 /// Saved tags and the #words that still live in titles share one scripting namespace.
 namespace zonu.command
 
-fn script_tags(b: zonu.Book, kind: str, ix: u64) -> Vec<Object> {
-    let out: Vec<Object> = []
-    let ids = match kind {
-        "" => [t.id for t in b.tags]
-        "todo" => b.todos[ix].tags.clone()
-        "project" => b.lists[ix].tags.clone()
-        "area" => b.folders[ix].tags.clone()
-        _ => return []
-    }
-    if ids.is_empty() && !kind.is_empty() && (kind != "todo" || !b.todos[ix].title.contains("#")) { return [] }
+struct TagIndex {
+    by_id: Map<u64, u64> = Map.new<u64, u64>()
+    by_name: Map<str, u64> = Map.new<str, u64>()
+}
+
+fn tag_index(b: zonu.Book) -> TagIndex {
     let by_id = Map.new<u64, u64>()
     let by_name = Map.new<str, u64>()
     for i in 0..b.tags.len() {
@@ -20,9 +16,23 @@ fn script_tags(b: zonu.Book, kind: str, ix: u64) -> Vec<Object> {
         let at = if by_name.contains(name) { b.tags.len() } else { i }
         by_name.insert(name, at)
     }
+    TagIndex { by_id: move by_id, by_name: move by_name }
+}
+
+fn script_tags(b: zonu.Book, kind: str, ix: u64, cache: TagIndex = TagIndex {}) -> Vec<Object> {
+    let out: Vec<Object> = []
+    let ids = match kind {
+        "" => [t.id for t in b.tags]
+        "todo" => b.todos[ix].tags.clone()
+        "project" => b.lists[ix].tags.clone()
+        "area" => b.folders[ix].tags.clone()
+        _ => return []
+    }
+    if ids.is_empty() && !kind.is_empty() && (kind != "todo" || !b.todos[ix].title.contains("#")) { return [] }
+    if cache.by_id.len() == 0 && !b.tags.is_empty() { return script_tags(b, kind, ix, tag_index(b)) }
     let seen = Set.new<str>()
     for id in ids {
-        let .Some(i) = by_id.lookup(id) else { continue }
+        let .Some(i) = cache.by_id.lookup(id) else { continue }
         seen.insert(std.text.lower(b.tags[i].name))
         out.push(Object { kind: "tag", id, ix: i, key: b.tags[i].name.clone() })
     }
@@ -35,7 +45,7 @@ fn script_tags(b: zonu.Book, kind: str, ix: u64) -> Vec<Object> {
     for name in names {
         let key = std.text.lower(name)
         if !seen.insert(key.clone()) { continue }
-        if by_name.lookup(key) is .Some(i) && i < b.tags.len() {
+        if cache.by_name.lookup(key) is .Some(i) && i < b.tags.len() {
             out.push(Object { kind: "tag", id: b.tags[i].id, ix: i, key: b.tags[i].name.clone() })
         } else { out.push(Object { kind: "tag", key: name.clone() }) }
     }
@@ -269,23 +279,21 @@ fn change_tag(b: zonu.Book, name: str, replacement: str, now: zonu.dates.Now, on
     if !tag_name(name) || removing != (only != 0) || !removing && !tag_name(replacement) { return .None }
     let slot = tag_slot(b, name)?
     let stored = slot < b.tags.len()
-    if stored && !removing { return rename_saved(b, b.tags[slot].id, replacement) }
-    let collision = !removing && !std.text.eq_fold(name, replacement)
-    if collision && tag_slot(b, replacement)? < b.tags.len() { return .None }
-    let successors = zonu.set_of([t.next for t in b.todos if t.next != 0])
+    if !removing {
+        if stored { return rename_saved(b, b.tags[slot].id, replacement) }
+        if !room(b, 1) || !b.todos.any({ t => zonu.tags.has(t.title, "#$name") }) { return .None }
+        // A title-only tag first gets an ID. The ordinary rename then
+        // reaches its uses in Trash, templates and generated occurrences.
+        let next = b.clone()
+        let id = (try next.make_tag(name)).ok()?
+        return rename_saved(next, id, replacement)
+    }
     let before = "#$name"
-    let after = "#$replacement"
-    // A restored title or the next occurrence must not bring back the
-    // previous name or silently acquire a tag that used to be unrelated.
-    if !removing && (archived(b, before) || collision && archived(b, after)) { return .None }
     let edits: Vec<Edit> = []
     for t in b.todos {
-        if only != 0 && t.id != only { continue }
-        if collision && zonu.tags.has(t.title, after) { return .None }
+        if t.id != only { continue }
+        if !independent(t) || predecessor(b, zonu.set_of([only])) { return .None }
         if !zonu.tags.has(t.title, before) { continue }
-        if !removing && zonu.tags.find(after) != [(0, after.len())] { return .None }
-        if edits.len() >= 250 || t.repeat.is_some() || t.rule.is_some() || t.template.is_some() ||
-            t.next != 0 || !t.made.is_empty() || successors.contains(t.id) { return .None }
         let change = Input { name: "update" }
         change.fields.insert("id", "${t.id}")
         change.fields.insert("title", rewrite_tags(t.title, name, replacement)?)
