@@ -117,7 +117,7 @@ These hold for every line of text and the note, in the card, the sidebar, the Ta
 3. Every change is in exactly one history. While the caret is in the line, ⌘Z takes back what was typed there since it came. Once the line is
    left, that is one step of the app, and what ⌘Z had taken back in the line can't be brought back any more, as elsewhere on the Mac. A line in which nothing was typed yet passes ⌘Z on to the app.
 4. Undo and redo never lose words somebody wrote. A comment that wasn't sent waits for its to-do, also while undo has taken that away, until the
-   history ends, it is sent, or the space for it runs out. What was typed last is a step of its own before the to-do is deleted, so ⌘Z brings the to-do back with it.
+   history ends, it is sent, or the last step that leads to its to-do is dropped for space. What was typed last is a step of its own before the to-do is deleted, so ⌘Z brings the to-do back with it.
 
 While someone types, only that title, note, subtask or reminder is compared with what it was, so typing something and erasing it again is no
 step. The whole book is compared when the visit ends. If anything beside it changed meanwhile, the history ends and that change stays.
@@ -141,7 +141,8 @@ Not covered: what is being composed in a search or a date, which isn't saved any
 - The one thing redo doesn't bring back as it was is the number of a deletion: deleting again is a new one (`Book.deleted_again` in `core/trash.blood`), because sync may
   have sent the last. Undoing Put Back does give back the last number.
 - It keeps up to 5,000 steps or 16 MB, undo and redo together. The latest step always stays.
-  Waiting comments share this budget (`core/kept_comments.blood`). The oldest steps go first, then the oldest waiting comments.
+  Waiting comments share this budget (`core/kept_comments.blood`). The oldest steps make room for them.
+  A comment goes only with the last step that leads to its to-do, and never while the to-do is there.
   The open comment field is separate.
 - A snooze is kept outside the book. It ends in the same step as its to-do or reminder, so it comes back with them.
 - The history isn't saved. It ends when another book takes the place of this one, as when a backup is restored.
@@ -156,7 +157,7 @@ Not covered: what is being composed in a search or a date, which isn't saved any
   and pasting a single line that also ticks its subtask.
 - Choosing a start or a deadline, for one to-do or many, is one step (`App.dates`). Opening the picker, moving and typing in it is looking, and so is
   the question it may ask. What is chosen for the add bar or in Quick Add isn't in the book yet, a new tag among it.
-- Find and Replace is one step, in the note and all subtasks together. A replacement hands both fields back to the app's
+- Find and Replace is one step, in the note and all subtasks together. A replacement that changes something hands both fields back to the app's
   history until someone types there again. Quick Search passes both keys through until the first edit, even if it was opened by ⌘F.
   Taking a step closes Quick Search. Undoing a search word to empty keeps its redo in the field.
 - Putting Today in order by hand is one step and changes only `Book.today`. A new to-do written between two rows there gets its place in the
