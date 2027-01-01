@@ -1,0 +1,166 @@
+namespace zonu.detail_tests
+
+test "undo trail sends actual keys to the field then to the app in both sets" {
+    for classic in [false, true] {
+        let a = start()
+        a.keys.map.classic = classic
+        let w = opened(mut a)
+        tell(mut w, mut a, .Star { id: 2 })
+        settle(mut w, a)
+        let box = title_box(w, a)
+        click(mut w, mut a, box.x + 2.0, box.y + 10.0)
+        write(mut w, mut a, "X")
+        let changed = a.book.todos[0].title.clone()
+        let z = ui.KeyIn.Char { ch: 'z' }
+        let cmd = ui.Mods { cmd: true }
+        let shift = ui.Mods { cmd: true, shift: true }
+        assert changed != "one"
+        press(mut w, mut a, z, cmd)
+        assert a.book.todos[0].title == "one" && a.book.todos[0].starred
+        press(mut w, mut a, z, shift)
+        assert a.book.todos[0].title == changed
+        press(mut w, mut a, .Enter, ui.Mods {})
+        assert !a.title.on
+        press(mut w, mut a, z, cmd)
+        assert a.book.todos[0].title == "one" && a.title.field.value == "one"
+        press(mut w, mut a, z, cmd)
+        assert !a.book.todos[0].starred
+        press(mut w, mut a, z, shift)
+        press(mut w, mut a, z, shift)
+        assert a.book.todos[0].title == changed && a.title.field.value == changed && a.book.todos[0].starred
+    }
+}
+
+test "undo trail does not replay field history after replacing a subtask under the caret" {
+    let a = with_steps(["paint"])
+    let w = opened(mut a)
+    let first = box_of(w, zonu.step_row(a, 100).child("title"))
+    click(mut w, mut a, first.x + 60.0, first.y + 14.0)
+    write(mut w, mut a, "!")
+    write(mut w, mut a, "?")
+    assert titles(a) == ["paint!?"]
+    tell(mut w, mut a, .Past { act: .Back })
+    settle(mut w, a)
+    assert titles(a) == ["paint"]
+    // The field starts over, so these are about the step of the app.
+    press(mut w, mut a, .Char { ch: 'z' }, ui.Mods { cmd: true, shift: true })
+    assert titles(a) == ["paint!?"]
+    press(mut w, mut a, .Char { ch: 'z' }, ui.Mods { cmd: true })
+    assert titles(a) == ["paint"]
+    write(mut w, mut a, ".")
+    assert titles(a) == ["paint."]
+}
+
+test "undo in the add bar is about the last step until something is typed there" {
+    let a = start()
+    let w = opened(mut a)
+    let field = zonu.add_field()
+    let z = ui.KeyIn.Char { ch: 'z' }
+    let cmd = ui.Mods { cmd: true }
+    let shift = ui.Mods { cmd: true, shift: true }
+    let n = a.book.todos.len()
+    let box = box_of(w, field)
+    click(mut w, mut a, box.x + 30.0, box.y + 20.0)
+    write(mut w, mut a, "Milk")
+    press(mut w, mut a, .Enter, ui.Mods {})
+    assert a.book.todos.len() == n + 1 && a.draft.is_empty() && a.add_focus
+    // Added by mistake: the caret is still there.
+    press(mut w, mut a, z, cmd)
+    assert a.book.todos.len() == n && a.draft.is_empty()
+    press(mut w, mut a, z, shift)
+    assert a.book.todos.len() == n + 1
+    // What was typed and erased comes back first, and no step goes for it.
+    write(mut w, mut a, "T")
+    press(mut w, mut a, .Backspace, ui.Mods {})
+    assert a.draft.is_empty()
+    press(mut w, mut a, z, cmd)
+    assert a.draft == "T" && a.book.todos.len() == n + 1
+}
+
+test "undo right after pasting several lines takes all of them back, in a step and in a title" {
+    let a = with_steps(["abcd", "keep"])
+    let w = opened(mut a)
+    let z = ui.KeyIn.Char { ch: 'z' }
+    let cmd = ui.Mods { cmd: true }
+    let shift = ui.Mods { cmd: true, shift: true }
+    let before = a.book.clone()
+    let box = box_of(w, zonu.step_row(a, 100).child("title"))
+    click(mut w, mut a, box.x + 8.0, box.y + 12.0)
+    zonu.view_tests.send(mut w, mut a, .StepText { id: 100, change: .Some(zonu.title.Change { op: .Paste, anchor: 4, caret: 4, text: "one\ntwo\nthree" }) })
+    let id = a.checklist.editing ?? 0
+    w.input_with(mut a, .Focus { id: zonu.step_row(a, id).child("title") }, zonu.view_tests.draw, zonu.view_tests.on)
+    let pasted = a.book.clone()
+    assert titles(a) == ["abcdone", "two", "three", "keep"]
+    assert zonu.menu.history(a, true) == zonu.menu.history(a) && zonu.menu.history(a).contains("Paste Subtasks")
+    press(mut w, mut a, z, cmd)
+    assert a.book.same(before) && titles(a) == ["abcd", "keep"]
+    press(mut w, mut a, z, shift)
+    assert a.book.same(pasted)
+    press(mut w, mut a, z, cmd)
+    let head = title_box(w, a)
+    click(mut w, mut a, head.x + 8.0, head.y + 10.0)
+    let n = a.title.field.value.len()
+    zonu.view_tests.send(mut w, mut a, .Title { act: .Change { change: zonu.title.Change { op: .Paste, anchor: 0, caret: n, text: "Subject\nBody" } } })
+    assert a.book.todos[0].title == "Subject" && a.book.todos[0].note == "Body"
+    press(mut w, mut a, z, cmd)
+    assert a.book.same(before) && a.title.field.value == before.todos[0].title
+    press(mut w, mut a, z, shift)
+    assert a.book.todos[0].title == "Subject" && a.book.todos[0].note == "Body"
+}
+
+test "undo of a pasted line takes its tick back too" {
+    for text in ["- [x] paid\n", "- [x] paid\n\n"] {
+        let a = with_steps(["still to do"])
+        let w = opened(mut a)
+        let box = box_of(w, zonu.step_row(a, 100).child("title"))
+        click(mut w, mut a, box.x + 8.0, box.y + 12.0)
+        let before = a.book.todos[0].steps.clone()
+        press(mut w, mut a, .Char { ch: 'a' }, ui.Mods { cmd: true })
+        zonu.view_tests.send(mut w, mut a, .StepText { id: 100, change: .Some(zonu.title.Change { op: .Read, anchor: 0, caret: 0 }) })
+        let .Some(p) = a.checklist.read else { assert false; return }
+        let .Some(m) = p.reply(a, text.clone()) else { assert false; return }
+        zonu.view_tests.send(mut w, mut a, move m)
+        settle(mut w, a)
+        let after = a.book.todos[0].steps.clone()
+        assert titles(a) == ["paid"] && after[0].done && after.len() == 1
+        press(mut w, mut a, .Char { ch: 'z' }, ui.Mods { cmd: true })
+        assert a.book.todos[0].steps == before
+        press(mut w, mut a, .Char { ch: 'z' }, ui.Mods { cmd: true, shift: true })
+        assert a.book.todos[0].steps == after
+    }
+}
+
+test "coming back to a field starts over: undo in there is about the last step until something is typed" {
+    let z = ui.KeyIn.Char { ch: 'z' }
+    let cmd = ui.Mods { cmd: true }
+    for which in 0..4u64 {
+        let a = with_steps(["paint"])
+        let w = opened(mut a)
+        if which == 2 { zonu.view_tests.send(mut w, mut a, .Card { act: .Begin { what: .Comment } }) }
+        let id = match which {
+            0 => zonu.title_field(a)
+            1 => zonu.step_row(a, 100).child("title")
+            2 => zonu.comment_field(a)
+            _ => zonu.add_field()
+        }
+        let box = box_of(w, id)
+        let (x, y) = (box.x + 30.0, box.y + 12.0)
+        click(mut w, mut a, x, y)
+        write(mut w, mut a, "a")
+        let note = box_of(w, a.note_paper())
+        click(mut w, mut a, note.x + 20.0, note.y + 20.0)
+        zonu.view_tests.send(mut w, mut a, .Star { id: a.open })
+        assert a.book.todos[0].starred
+        let (book, draft, comment) = (a.book.clone(), a.draft.clone(), a.comment_draft.clone())
+        click(mut w, mut a, x, y)
+        press(mut w, mut a, z, cmd)
+        assert !a.book.todos[0].starred && a.draft == draft && a.comment_draft == comment
+        assert a.book.todos[0].title == book.todos[0].title && a.book.todos[0].steps == book.todos[0].steps
+        press(mut w, mut a, z, ui.Mods { cmd: true, shift: true })
+        assert a.book.same(book)
+        // The field takes back its own words first, and none from before.
+        write(mut w, mut a, "b")
+        for _ in 0..2u64 { press(mut w, mut a, z, cmd) }
+        assert a.draft == draft && a.comment_draft == comment && a.book.same(book)
+    }
+}
