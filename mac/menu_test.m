@@ -112,6 +112,15 @@ int main(void) {
                 zonu_menu_state(1ULL << tag, 0, 0, 0);
                 if (![NSApp.mainMenu performKeyEquivalent:k] || zonu_menu_next() != tag || zonu_menu_next()) bad = 1;
             }
+            // Complete and Cancel both share a key with the note, at the same time.
+            put(@"3\tFind\tk\t5\n4\tComplete Task\tk\t97\n5\tComplete\tk\t1\n1\tCancel Task\tk\t69\n");
+            NSEvent *c = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:NSEventModifierFlagCommand | NSEventModifierFlagOption
+                timestamp:0 windowNumber:0 context:nil characters:@"k" charactersIgnoringModifiers:@"k" isARepeat:NO keyCode:40];
+            for (int note = 0; note < 2; note++) {
+                zonu_menu_state(note ? 1 << 1 | 1 << 4 : 1 << 3 | 1 << 5, 0, 0, 0);
+                if (![NSApp.mainMenu performKeyEquivalent:k] || zonu_menu_next() != (note ? 4 : 5)) bad = 1;
+                if (![NSApp.mainMenu performKeyEquivalent:c] || zonu_menu_next() != (note ? 1 : 3) || zonu_menu_next()) bad = 1;
+            }
             // The toolkit's Undo and Redo are grey as long as there is nothing. The window hears ⌘Z all the same.
             history.itemArray[0].keyEquivalent = @"z";
             for (int has = 0; has < 4; has++) {

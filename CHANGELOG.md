@@ -21,11 +21,28 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Today can be one list in an order of your own, or grouped by project and area. Choose in Settings → General.
 - ⌘D duplicates the selected to-dos right below the originals. A copy starts open, without the repeat.
 - ⌘L shows the selected to-do in its project or area.
+- Folders are now areas, and lists are projects. An area has a page with its projects and its own to-dos, and what is for
+  later stays folded at its foot. Every page has its name on top.
+- A project has a start, a deadline, tags and a note on top of its page, and a ring that fills as you complete what’s in it.
+  Click the ring to finish the project. If something is still open, Zonu asks what should happen to it.
+- ⇧⌘M moves to-dos to a project, an area or a heading, and projects to an area. Type to find the place, or to make a new project.
+- The sidebar shows the deadlines of projects, in red once they are due, and Later Projects has those that wait. Go to All
+  Projects for everything, also what is finished.
+- New projects and areas get their names right where they appear. Click a name on top of a page to change it. Hold ⌘ while
+  you click the triangle of an area to open or close all of them, or ⌥⌘ to open only that one.
+- Deleting an area says first how many projects and to-dos go to the Trash with it.
+- Copy a project and paste it into another: its headings come along with their to-dos.
 - Just start typing to go somewhere: Quick Search opens over the page and finds lists, areas, headings, tags and to-dos by
   name, forgives a slip, and takes you there with Return. Before you type it shows where you were last. ⌘F, the search box
   and pulling a list down with the trackpad open it too.
 - ⇧⌘O shows all lists to go to, ⌘← goes back to where you were, with the tags you had filtered by, and ⌃⌥⌘↑ and ⌃⌥⌘↓ go to
   the list above or below. Page Up, Page Down, Home and End scroll the list.
+- Make the window as narrow as one list. The sidebar steps aside by itself and comes back when there is room. Drag its edge to
+  any width, double-click it for the usual one, or swipe with two fingers to hide and show it. Settings → General says
+  whether the window keeps its width.
+- Zonu opens where you left it: the same place on the screen, the same size and the same page.
+- The toolbar has New To-Do, When, Move and Quick Search, and what doesn’t fit is under More, with Scene and Print. Rest the
+  pointer on a button to see its shortcut. ⌥⌘T hides the toolbar.
 - Continue Search also finds finished projects. Press Return or ⌘→ to open one with everything in it.
 - Reminders come even when Zonu isn’t running. Zonu hands the next 64 to macOS ahead of time.
 - A reminder’s notification has buttons: complete the to-do, or be reminded again in 15 minutes, in one or three hours, or tomorrow.
@@ -81,7 +98,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
   they are until you edit them. Searching for `#home` finds both, and works together with words and commands such as `/today`.
 - A to-do opens in its place in the list, with all that belongs to it. What it doesn’t have yet waits as a small button at its foot.
 - ⌘N opens a new to-do right in the list, and Space puts one under those you selected. Or drag Add from the toolbar to where the
-  to-do belongs, between two others or onto a list in the sidebar.
+  to-do belongs: between two others, onto an empty day of Upcoming, or onto a list in the sidebar.
 - Find words in the note and the subtasks of the open to-do with ⇧⌘F, and replace them with ⌥⇧⌘F. ⌘G goes to the next match.
 - Over the to-dos of a page stand the tags they have. Click one to see only what has it, ⌘-click for several, or No Tag for
   the rest. ⌃Escape shows everything again.
@@ -91,11 +108,17 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Give a tag a letter or digit in Window → Tags: right-click it and choose Set key…. ⌃ with that key gives the tag to
   what you selected or takes it away, and ⌃⌥ with it shows only what has the tag.
 - AppleScript renames tags as the Tags window does, also where Trash or a repeating to-do has them.
+- ⌘↑ and ⌘↓ move what you selected up or down in Today, Anytime, Someday, areas and starred to-dos too, each to-do within
+  its own project.
+- Shortcuts suit your keyboard: where no key types a character such as [ or /, the key in its place does the job. Settings →
+  Shortcuts shows the ones you have and now lists ⇧↑, ⇧↓, ⇧F10 and ⌃Escape as well.
+- Quick Add can have a shortcut with Option alone, such as ⌥Space.
 - Settings → Calendar: show the events of the calendars you choose above your to-dos in Today, Tomorrow and the next seven
   days of Upcoming, and offer a list from Reminders in the Inbox, where Import copies an entry to Zonu. File → Import from
   Reminders… copies everything at once. The originals stay in Reminders.
 - After an update Zonu tells you once and links to what is new. Help → What’s New opens it any time.
 - Type “settings” in Quick Search and press Return to open Settings.
+- A new Zonu opens on a project of nine to-dos that show you around. Help → Create Introduction makes it again.
 
 ### Changed
 
@@ -105,6 +128,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - A click on a link in a note opens it. To place the text cursor in a link, hold Option while you click, or use the arrow keys.
 - A calmer, warmer look: paper-like greys instead of cold ones, rounder cards, and purple for what you chose and what Zonu
   understood, such as dates, tags and links. Buttons and switches keep the accent colour of your Mac.
+- Titles stand out more: lighter tick boxes, smaller dates and details, finer lines and a paler note. What you completed
+  is easier to read by day.
 
 ## [0.3.0] - 2026-12-31
 
