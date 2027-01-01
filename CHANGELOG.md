@@ -51,7 +51,15 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - The toolbar has New To-Do, When, Move and Quick Search, and what doesn’t fit is under More, with Scene and Print. Rest the
   pointer on a button to see its shortcut. ⌥⌘T hides the toolbar.
 - Continue Search also finds finished projects. Press Return or ⌘→ to open one with everything in it.
+- Repeats have a dialog of their own (⇧⌘R): on several weekdays, on dates, the last day or the third Tuesday of a month,
+  regularly or counted from when you were done, with an end, a deadline, a reminder and the next dates to check. Or type it:
+  “Back up the Mac every month on the last Friday at 9am”.
+- A repeating to-do now comes on its day, whether or not you did the last one. View → Repeating shows them all, to pause,
+  resume, stop, move or make the next one early. Whole lists can repeat too. Repeats you already have go on as before until
+  you change them in the new dialog.
 - Reminders come even when Zonu isn’t running. Zonu hands the next 64 to macOS ahead of time.
+- A repeating reminder that the Mac slept through rings once when it wakes and says that it is late. Of several that were
+  missed only the latest rings.
 - A reminder’s notification has buttons: complete the to-do, or be reminded again in 15 minutes, in one or three hours, or tomorrow.
 - Select text in another app and choose Services → Add to Zonu. It becomes a to-do in your Inbox, with a link to where it’s
   from if that app gives one, as Safari does.
