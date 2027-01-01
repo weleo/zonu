@@ -71,7 +71,10 @@ Shortcuts then: ⌘N to-do, ⌘L list, ⌘F search, ⌘D complete, ⌘⌫ delete
 
 On purpose different: nothing moves longer than 200 ms (the web client took 300 to 400), and dark mode, which didn't exist.
 Since the work towards [Things 3](parity/things3.md), the greys are warm, cards have corners of 8 pt, and what was blue is purple: the
-chosen row, dates, tags and links. The scales of type, distances, heights and corners are at the top of `view/look.blood`.
+chosen row, dates, tags and links. The scales of type, distances, heights and corners are at the top of `view/look.blood`. Box,
+heading and the name of the page start 16 pt from the edge of the page, and a to-do comes every 36 pt. The outline of an empty star
+shows only on the row under the pointer or the keyboard, and always with VoiceOver. Days are headings like any other, and the line
+of an empty page (`view/empty.blood`) stands on the page.
 Quick Add also says which list a to-do it found is in.
 
 The window measurements above use Wunderlist’s original names. Zonu has Upcoming in place of Week, Anytime in place of All

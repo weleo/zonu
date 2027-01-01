@@ -11,6 +11,15 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ## [Unreleased]
 
+### Changed
+
+- Lists are calmer: tick boxes, headings and the name of the page stand on one line, to-dos sit a little closer together, and
+  the outline of the star shows when you point at a to-do or reach it with the keyboard.
+- The days in Upcoming, Logbook and Deadlines are written as headings, such as “Tomorrow, 11 December”, and no longer in
+  purple capitals.
+- An empty page says on the page itself what belongs there, with the symbol of the place.
+- The chosen line in the sidebar has round corners and keeps clear of the edges. An open to-do has fewer frames and lines.
+
 ## [0.4.0] - 2027-01-01
 
 The biggest update so far. Say when you want to start a to-do and when it has to be done, open it right in its list, give it
