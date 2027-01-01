@@ -1,0 +1,119 @@
+/// The main window as the Mac has it: where it is, how wide it becomes, the shape of the pointer over the edge of the
+/// sidebar, and the names of the buttons under it. What that means is decided in core/window_state.blood.
+namespace zonu.frame
+
+/// So long the pointer rests on a button before its name shows, and the window before it is saved.
+const REST: u64 = 500_000_000
+const SETTLE: u64 = 400_000_000
+
+pub struct Desk {
+    /// False in a session whose book isn't the real one. It leaves the file alone.
+    keeps: bool
+    saved: zonu.WindowFile
+    seen: zonu.WindowFile
+    save_at: Option<u64> = .None
+    over: Option<zonu.Tool> = .None
+    tip_at: Option<u64> = .None
+    /// How far the page was scrolled.
+    y: f32 = 0.0
+    /// Whether the pointer has its shape from here.
+    shaped: bool = false
+    /// The control under the fingers when the swipe started.
+    from: Option<zonu.SwipeFrom> = .None
+}
+
+pub fn Desk.new(a: zonu.App, keeps: bool) -> Desk { Desk { keeps, saved: a.window_file(), seen: a.window_file() } }
+
+pub fn screens() -> Vec<zonu.WindowFrame> needs { zonu.host.Mac } {
+    let raw = Vec.filled<f32>(64, 0.0)
+    let n = zonu.host.Mac.win_screens(mut raw) / 4
+    [frame(raw, 4 * i) for i in 0..n]
+}
+
+fn frame(raw: [f32], at: u64) -> zonu.WindowFrame { zonu.WindowFrame { x: raw[at], y: raw[at + 1], w: raw[at + 2], h: raw[at + 3] } }
+
+/// When it wants the next turn.
+pub fn Desk.next(d: Desk) -> Option<u64> {
+    match (d.save_at, d.tip_at) {
+        (.Some(a), .Some(b)) => .Some(std.num.min(a, b))
+        (.Some(a), .None) => .Some(a)
+        (.None, b) => b
+    }
+}
+
+pub fn Desk.turn(mut d: Desk, mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, home: zonu.store.Home)
+    needs { ui.WindowHost, zonu.host.Mac, std.sys.Fs, std.os.Libc, std.sys.Stdio }
+{
+    let now = r.now_ns()
+    let raw = Vec.filled<f32>(8, 0.0)
+    let how = zonu.host.Mac.win_frame(mut raw)
+    let (at, screen) = (frame(raw, 0), frame(raw, 4))
+    if how != 0 { a.win.fixed = how == 2 || at.is_tile(screen) }
+    if std.mem.replace(mut a.win.swipe.began, .None) is .Some((x, y)) {
+        d.from = .None
+        if r.find_slot(.Main) is .Some(slot) && r.take_slot(slot) is .Some(w) {
+            d.from = zonu.swipe_view.from(w.session.scene, a, x, y)
+            r.restore_slot(slot, move w)
+        }
+    }
+    if std.mem.replace(mut a.win.swiped, .None) is .Some(s) {
+        if std.mem.replace(mut d.from, .None) is .Some(from) {
+            r.send(mut a, .Main, .Frame { act: .Swipe { from, right: s.right } }, { mut a, move msg, mut c => a.update(move msg, mut c) })
+        }
+    }
+    let wish = std.mem.replace(mut a.win.wish, .None)
+    let again = false
+    if std.mem.replace(mut a.win.hushed, false) { d.tip_at = .None }
+    if r.find_slot(.Main) is .Some(slot) && r.take_slot(slot) is .Some(w) {
+        if wish is .Some(to) && how == 1 {
+            let k = w.sh.ui_scale()
+            let next = at.widened(std.f32.round(to.wide * k), to.right, screen)
+            if next != at {
+                zonu.host.Mac.win_place(next.x, next.y, next.w, next.h)
+                at = next
+                // The new size arrives as an event. Until then a frame or two would be laid out for the old one.
+                w.session.scene.slab.v.vw = next.w / k
+                again = true
+            }
+        }
+        let hovered = w.session.scene.hovered()
+        if a.win.edge.is_some() || hovered == zonu.side_edge() { d.shaped = w.sh.set_cursor(.ResizeEW) }
+        else if d.shaped {
+            let _ = w.sh.set_cursor(.Default)
+            d.shaped = false
+        }
+        let over: Option<zonu.Tool> = if a.popup is .None { zonu.tools.under(w.session.scene) } else { .None }
+        if over != d.over || a.travel.y != d.y {
+            if a.win.tip.is_some() { again = true }
+            a.win.tip = .None
+            d.tip_at = if over != d.over && over.is_some() { .Some(now + REST) } else { .None }
+            d.over = over
+            d.y = a.travel.y
+        }
+        r.restore_slot(slot, move w)
+    }
+    if d.tip_at is .Some(due) && now >= due {
+        d.tip_at = .None
+        a.win.tip = d.over
+        again = true
+    }
+    if again { r.invalidate(.Main) }
+    // In full screen it goes on to be known where it was before, for when it comes back.
+    if how == 1 { a.win.frame = .Some(at) }
+    let file = a.window_file()
+    if file != d.seen {
+        d.seen = move file
+        d.save_at = .Some(now + SETTLE)
+    }
+    if d.save_at is .Some(due) && now >= due { d.save(a, home) }
+}
+
+/// Also called at the end, for what changed last.
+pub fn Desk.save(mut d: Desk, a: zonu.App, home: zonu.store.Home) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio } {
+    d.save_at = .None
+    let file = a.window_file()
+    if !d.keeps || file == d.saved { return }
+    // Nothing is lost with it, so nobody is bothered. The next change tries again.
+    if (try home.save_window(file)) is .Err(e) { std.sys.Stdio.eprintln("zonu: can't save the window: ${e.kind}") }
+    d.saved = move file
+}
