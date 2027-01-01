@@ -1,0 +1,131 @@
+/// What is still to come, by date: the next seven days one by one, then weeks, then months. And everything with
+/// a deadline. The page asks for `App.upcoming` and `App.deadlines`. The rest is arithmetic on days.
+namespace zonu.upcoming
+
+/// From tomorrow on, this many days each have a section, also when nothing is planned.
+pub const DAYS: i64 = 7
+/// The last week shown as one is the week this many days ahead.
+const WEEKS_TO: i64 = 28
+
+/// The days a section stands for, both ends included.
+@derive(Copy, Eq, Show)
+pub enum Span {
+    Day { day: i64 }
+    Week { from: i64, to: i64 }
+    Month { from: i64, to: i64 }
+}
+
+/// The last day that is shown in a week. `start` is the first day of the week, 0 for Monday to 6 for Sunday.
+pub fn weeks_end(today: i64, start: i64) -> i64 { zonu.dates.week_of(today + WEEKS_TO, start) + 6 }
+
+/// The month `day` is in, without its days before `first`.
+fn month(day: i64, first: i64) -> Span {
+    let from = zonu.dates.first_of_month(day)
+    .Month { from: std.num.max(from, first), to: zonu.dates.add_months(from, 1, 0) - 1 }
+}
+
+/// The section of Upcoming that a later `day` belongs to. The first week has only the days that don't have a
+/// section of their own, and the first month only those that no week has shown.
+pub fn span(day: i64, today: i64, start: i64) -> Span {
+    if day <= today + DAYS { return .Day { day } }
+    let weeks = weeks_end(today, start)
+    if day > weeks { return month(day, weeks + 1) }
+    let from = zonu.dates.week_of(day, start)
+    .Week { from: std.num.max(from, today + DAYS + 1), to: from + 6 }
+}
+
+/// With rows in date order the section changes only when we pass its last day.
+fn Span.end(s: Span) -> i64 {
+    match s {
+        .Day { day } => day
+        .Week { to, .. } | .Month { to, .. } => to
+    }
+}
+
+/// "Tomorrow, 11 December", "18 – 20 December", "January 2016".
+pub fn Span.title(s: Span, l: zonu.Lang, today: i64) -> str {
+    match s {
+        .Day { day } => zonu.dates.heading(l, day, today)
+        .Week { from, to } => l.days_between(from, to, zonu.dates.civil(to).year != zonu.dates.civil(today).year)
+        .Month { from, .. } => zonu.dates.month_title(l, from)
+    }
+}
+
+/// What has a date, as pairs of the day and the id, to be sorted by day. Those of one day stay in the order they came in.
+fn sort(mut rows: Vec<(i64, u64)>) {
+    rows.sort_by({ (x: (i64, u64), y: (i64, u64)) -> Ordering => x.0.cmp(y.0) })
+}
+
+/// The sections of Upcoming. All of `rows` are later than `today`.
+pub fn agenda(move rows: Vec<(i64, u64)>, today: i64, start: i64) -> Vec<(Span, Vec<u64>)> {
+    sort(mut rows)
+    let out: Vec<(Span, Vec<u64>)> = [(.Day { day: today + n }, []) for n in 1..DAYS + 1]
+    for (day, id) in rows {
+        if day <= today + DAYS {
+            out[(day - today - 1).to_u64()].1.push(id)
+            continue
+        }
+        if day > out[out.len() - 1].0.end() { out.push((span(day, today, start), [])) }
+        let last = out.len() - 1
+        out[last].1.push(id)
+    }
+    out
+}
+
+/// The sections of Deadlines: what is late, today and each of the next seven days, then months. None is empty.
+fn deadlines(l: zonu.Lang, move rows: Vec<(i64, u64)>, today: i64) -> Vec<zonu.Section> {
+    sort(mut rows)
+    let out: Vec<zonu.Section> = []
+    let end = std.i64.MIN
+    for (day, id) in rows {
+        if out.is_empty() || day > end {
+            // Everything late is one section.
+            let s: Span = if day < today { .Day { day: today - 1 } }
+                else if day <= today + DAYS { .Day { day } }
+                else { month(day, today + DAYS + 1) }
+            let title = if day < today { l.overdue() } else { s.title(l, today) }
+            out.push(zonu.Section { title: move title, ids: [] })
+            end = s.end()
+        }
+        let n = out.len() - 1
+        out[n].ids.push(id)
+    }
+    out
+}
+
+namespace zonu
+
+/// The live to-dos of the page, each with its day.
+priv fn App.with_days(a: zonu.App, shelf: zonu.Shelf) -> Vec<(i64, u64)> {
+    let rows: Vec<(i64, u64)> = []
+    let spots = a.book.list_spots()
+    for t in a.book.todos {
+        let i = spots.at(t.list)
+        if i >= a.book.lists.len() { continue }
+        if !a.place.includes(t, a.book.lists[i], a.today, a.still_shows(shelf, t)) { continue }
+        let day = if a.place is .Upcoming { t.coming_day(a.today) } else { t.due }
+        // A file changed by hand can say anything.
+        if day is .Some(d) { rows.push((std.num.clamp(d, -zonu.FAR, zonu.FAR), t.id)) }
+    }
+    rows
+}
+
+fn App.upcoming(a: zonu.App, shelf: zonu.Shelf) -> Vec<zonu.Section> {
+    let days = zonu.upcoming.agenda(a.with_days(shelf), a.today, a.week_start())
+    let out: Vec<zonu.Section> = []
+    for (span, ids) in move days { out.push(zonu.Section { title: span.title(a.lang, a.today), ids: move ids }) }
+    out
+}
+
+fn App.deadlines(a: zonu.App, shelf: zonu.Shelf) -> Vec<zonu.Section> {
+    let rows = a.with_days(shelf)
+    for x in a.book.project_deadlines(a.today) { rows.push((std.num.clamp(x.turn.due ?? 0, -zonu.FAR, zonu.FAR), x.template)) }
+    zonu.upcoming.deadlines(a.lang, move rows, a.today)
+}
+
+/// The day a row of Upcoming has to say, because its section stands for several.
+pub fn App.told_day(a: zonu.App, t: zonu.Todo) -> Option<i64> {
+    if !a.query.is_empty() || !(a.place is .Upcoming) { return .None }
+    let day = t.coming_day(a.today)?
+    if day > a.today + zonu.upcoming.DAYS { .Some(day) } else { .None }
+}

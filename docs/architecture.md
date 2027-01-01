@@ -29,7 +29,8 @@ this page says how the parts work together and which rules hold.
 So nearly everything can be tested without a window, a disk or a clock. [data-format.md](data-format.md) says how to-dos are saved.
 
 Zonu changes, draws and saves the book on the main thread. Workers paint the first wallpaper, make previews,
-check and write backups, and play sounds. In builds with automatic updates, a separate worker checks the feed
+check and write backups, play sounds, and wait for [assistants](assistant.md). That last one sleeps until
+somebody connects, and hands one request at a time to the main thread, which checks, saves and answers it. In builds with automatic updates, a separate worker checks the feed
 and prepares the next version. On quit, Zonu saves any pending changes and joins the backup worker before
 releasing the book lock. Only then can it replace the app.
 
@@ -143,10 +144,13 @@ Not covered: what is being composed in a search or a date, which isn't saved any
 - A draft (the add bar, Quick Add, a new card with nothing in it) isn't in the book, and undo leaves it alone. But it never names something that is gone:
   `App.mend_drafts` in `core/draft.blood` drops tags and a list that aren't in the book any more, after undo and redo and before any draft is saved.
 - Undo always gives back a whole book as it once was. So no to-do comes back into a list that is gone, and nothing has to look for another place for it.
+- The one thing redo doesn't bring back as it was is the number of a deletion: deleting again is a new one (`Book.deleted_again` in `core/trash.blood`), because sync may
+  have sent the last. Undoing Put Back does give back the last number.
 - It keeps up to 5,000 steps or 16 MB, undo and redo together. The oldest go first, and the latest step always stays.
 - A snooze is kept outside the book. It ends in the same step as its to-do or reminder, so it comes back with them.
 - The history isn't saved. It ends when another book takes the place of this one, as when a backup is restored.
-- What changes the book without a message goes through `install` in `core/link.blood`: each `zonu:///` and each AppleScript command is one step.
+- What changes the book without a message goes through `install` in `core/link.blood`: each `zonu:///`, each AppleScript command and
+  each request of an assistant is one step, a batch as well.
 - An import is one step. What was put into an imported list since goes back first, each to where it was, so no to-do is left without a list.
 - Finishing, canceling, reopening, moving, duplicating or converting projects is one step, with everything in them, and so is deleting an area. While the
   question before it or the Move window is open, ⌘Z is off.
@@ -157,6 +161,8 @@ Not covered: what is being composed in a search or a date, which isn't saved any
 - Choosing a start or a deadline, for one to-do or many, is one step (`App.dates`). Opening the picker, moving and typing in it is looking, and so is
   the question it may ask. What is chosen for the add bar or in Quick Add isn't in the book yet, a new tag among it.
 - Find and Replace is one step, in the note and all subtasks together.
+- Putting Today in order by hand is one step and changes only `Book.today`. A new to-do written between two rows there gets its place in the
+  step that adds it.
 - An empty new to-do is in the book only while a message is handled (`core/card.blood`), and the history looks before and after that. So opening and closing
   one is no step. What is first put into it is the step that adds it, with the hidden list it may need. Emptied again before that step ends, it leaves
   nothing in the book, but its number isn't given out again. ⌘Z closes one that is still empty.

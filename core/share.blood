@@ -39,19 +39,24 @@ priv fn choice(a: zonu.App, only_picked: bool, fallback: bool = true) -> Vec<zon
     if a.show_done {
         let done = a.finished()
         if !done.is_empty() {
-            // Only a plain list shows these, and it has one section at most.
-            if all.is_empty() { all.push(zonu.Section { title: "", ids: [] }) }
-            for id in done { all[0].ids.push(id) }
+            // Finished rows follow Later items and anything that has just left the Inbox.
+            if all.is_empty() || !all[all.len() - 1].title.is_empty() { all.push(zonu.Section { title: "", ids: [] }) }
+            let last = all.len() - 1
+            all[last].ids.append_move(move done)
         }
     }
-    if !only_picked { return all }
+    if !only_picked {
+        // Upcoming shows empty days, which say nothing on paper.
+        all.retain { s => !s.ids.is_empty() }
+        return all
+    }
     let picked = zonu.set_of(a.picked)
     let some: Vec<zonu.Section> = []
     for p in all {
         let ids = [id for id in p.ids if picked.contains(id)]
         if !ids.is_empty() { some.push(zonu.Section { title: p.title.clone(), ids: move ids }) }
     }
-    if fallback && some.is_empty() { all } else { some }
+    if fallback && some.is_empty() { choice(a, false) } else { some }
 }
 
 /// Whether `parts` has any to-do. One is enough to know, so this neither groups nor sorts the page.
@@ -62,7 +67,7 @@ pub fn has_parts(a: zonu.App) -> bool {
     let shelf = a.shelf()
     let index = a.book.list_index()
     let sieve = a.sieve()
-    a.book.todos.any({ t => a.on_page(t, shelf.keeps(t), index) && sieve.lets(t) }) || !a.logged_projects().is_empty()
+    a.book.todos.any({ t => a.on_page(t, a.still_shows(shelf, t), index) && sieve.lets(t) }) || !a.logged_projects().is_empty()
 }
 
 priv fn count(parts: Vec<zonu.Section>) -> u64 {
@@ -90,7 +95,9 @@ pub fn copy(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
     } else {
         a.lang.said_copied_many(n)
     }
-    a.jobs.push(.Write { text: std.text.join(lines(a.lang, a.heading(), p, a.book, a.today), "\n") })
+    let text = std.text.join(lines(a.lang, a.heading(), p, a.book, a.today), "\n")
+    a.keep_clip(text, p)
+    a.jobs.push(.Write { text: move text })
     a.say(move said, .None, mut cmds)
 }
 
@@ -163,12 +170,14 @@ priv fn words(a: zonu.App, parts: Vec<zonu.Section>) -> str {
 
 /// Adds the to-dos in `text` to the page on screen, by the same rules as typing them there.
 pub fn paste(mut a: zonu.App, text: str, mut cmds: ui.Cmds<zonu.Msg>) {
+    if a.paste_clip(text) is .Some(said) { return a.report(said, mut cmds) }
     let found = read(text, a.now())
     if found.todos.is_empty() {
         a.say(a.lang.none_to_paste(), .None, mut cmds)
         return
     }
-    if !a.can_add() { a.update(.Go { to: .List { id: zonu.INBOX } }, mut cmds) }
+    if !a.book.room_for_copies(found.todos) { return a.say(a.lang.none_to_take(), .None, mut cmds) }
+    if !a.takes_new(.Page) { a.update(.Go { to: .List { id: zonu.INBOX } }, mut cmds) }
     let Found { todos: fresh, cut, long } = move found
     let n = fresh.len()
     let shelf = a.book.shelf()
@@ -187,10 +196,7 @@ pub fn paste(mut a: zonu.App, text: str, mut cmds: ui.Cmds<zonu.Msg>) {
         a.book.todos = move old
     }
     for i in start..start + n { a.book.place_new(i, a.place, a.today, a.lang) }
-    if !a.filter.is_off() {
-        let sieve = a.sieve()
-        if a.book.todos[start..start + n].any({ t => !sieve.lets(t) }) { a.filter = zonu.tags.Filter {} }
-    }
+    a.show_inserted(start, n)
     a.dirty = true
     a.hear(.Added)
     let said = if cut {
@@ -391,7 +397,13 @@ priv struct Row {
 /// Every line becomes a to-do, indented ones a subtask of the to-do above. Dates are understood
 /// as in the add bar, except in text that Zonu wrote: there a title is a title.
 pub fn read(text: str, now: zonu.dates.Now) -> Found {
-    let cutting = clipboard(text)
+    let left = MOST_LINES
+    read_some(text, now, mut left)
+}
+
+/// A drop can contain several texts. They share the same line limit.
+fn read_some(text: str, now: zonu.dates.Now, mut left: u64) -> Found {
+    let cutting = split(text, left, LONGEST_LINE)
     let rows: Vec<Row> = []
     let gap = false
     for l in cutting.lines {
@@ -400,6 +412,7 @@ pub fn read(text: str, now: zonu.dates.Now) -> Found {
             gap = true
             continue
         }
+        left -= 1
         let (mark, at) = marked(l, from, depth)
         rows.push(Row { mark, text: if mark is .Quote { l[at..l.len()].clone() } else { one_line(l[at..l.len()]) }, depth, gap })
         gap = false
