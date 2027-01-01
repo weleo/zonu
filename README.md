@@ -86,7 +86,7 @@ More about each part: [architecture](docs/architecture.md), [building](docs/buil
 
 | Folder  | What's in it                                                                  |
 | ------- | ----------------------------------------------------------------------------- |
-| `core/` | To-dos, dates, the quick-add parser, app state and every action, and all texts in English and German (`words.blood`). No window |
+| `core/` | To-dos, dates, the quick-add parser, app state and every action, and all texts in nine languages (`words.blood`). No window |
 | `view/` | What is drawn. Colours, sizes and motion are in `look.blood`                  |
 | `art/`  | The icon, the wallpapers and the sounds, all made in code                     |
 | `mac/`  | The app bundle, and the little Objective-C there is: light and dark, the title bar and accent colour, menus, Quick Add's corners and how it is dragged, the link to what the app in front shows, the print dialog, what is dropped on the window and the Dock icon, photos made small, sounds played at once, reminders, Calendar and Reminders, the Services and share menus, AppleScript |
