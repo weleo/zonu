@@ -57,6 +57,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
   for suggestions, press ⌘; for the next mistake or open the spelling panel with ⌘:.
 - The Edit menu lets you switch smart quotes, dashes and text replacements on or off, change case and read text aloud.
 - On Macs with Apple Intelligence and macOS 15.2 or later, select text in a to-do note and Control-click to use Writing Tools.
+- AppleScript shows when a to-do or project was last edited. Set a to-do’s name, notes, project or area to `""` to clear it.
 
 ### Fixed
 
