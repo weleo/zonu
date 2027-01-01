@@ -14,10 +14,11 @@ Zonu was called Ding until 0.1.0. What that version had is in
 ### Added
 
 - Undo and Redo select what changed and bring it into view, even on another list.
-- Headings divide a project: ⇧⌘N adds one below the selected to-do, and ⌥⇧⌘N puts the selected to-dos under it. Return or a
-  double-click renames a heading.
-- Drag a heading, or press ⌘↑ and ⌘↓, and all its to-dos come along. Drop it on another project in the sidebar to move it
-  there. Above loose to-dos, it takes them over. Headings and to-dos can be selected, moved, copied and deleted together.
+- Headings divide a project: ⇧⌘N adds one below the selected to-do, as does the button in the toolbar, and ⌥⇧⌘N
+  puts the selected to-dos under it. Return or a double-click renames a heading.
+- Drag a heading, or press ⌘↑ and ⌘↓, and all its to-dos come along. Drop it on another project in the sidebar, or press
+  ⇧⌘M, to move it there. Above loose to-dos, it takes them over. Headings and to-dos can be selected, moved, copied and
+  deleted together.
 - Right-click a heading to duplicate it, make a project of it, archive it or delete it. Zonu asks what becomes of to-dos
   that are still open.
 - Copy a heading and paste it into another project: its to-dos come along. With a heading selected, pasted lines go under it.

@@ -193,8 +193,10 @@ Not covered: what is being composed in a search or a date, which isn't saved any
 
 ### Showing what changed
 
-Undo, Redo and the Undo button in a message all go through `App.walk_past`. After the book has changed, `core/undo_place.blood`
-reads the inverse step for the numbers of the affected rows. It skips steps the clock made. The window selects those rows and
+Undo, Redo and the Undo button in a message all go through `App.step_past` in `view/undo.blood`. After `App.walk_past` changes
+the book, `core/undo_place.blood` reads the inverse step for the affected rows, skipping steps the clock made. A reorder keeps
+the rows that were moved, since moving A past B has the same effect as moving B past A. A heading move can also leave the
+keyboard on a neighbour in the source project, so it keeps both selections. The window selects the affected rows and
 brings the first one into view, preferring the open card when it is among them. An untouched field passes both keys through.
 A field with its own edits or a word being composed keeps them.
 
