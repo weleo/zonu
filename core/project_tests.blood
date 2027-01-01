@@ -1,0 +1,196 @@
+namespace zonu.project_tests
+
+const TODAY: i64 = 20800
+const NOW: i64 = 20800 * 1440 + 600
+
+/// An area with two open projects and a finished one, to-dos of its own, things already in the Trash, and beside it a
+/// project that has nothing to do with it. Some have fields of a later Zonu.
+const HOUSE: str = r#"{"version":1,"next_id":90,"prefs":{"scene":3,"sound":true},
+    "lists":[{"id":1,"name":"Inbox","folder":0},{"id":10,"name":"Garden","folder":0},
+        {"id":11,"name":"Roof","folder":5,"note":"Ask twice","when":"Someday","mood":"calm"},{"id":12,"name":"Bath","folder":5,"remind":29952700},
+        {"id":13,"name":"Attic","folder":5,"done_at":29900000},{"id":15,"name":"No Project","folder":5,"loose":"Yes"}],
+    "folders":[{"id":5,"name":"House","open":true},{"id":6,"name":"Work","open":true}],
+    "headings":[{"id":30,"list":11,"title":"Tiles"},{"id":31,"list":12,"title":"Taps"}],
+    "todos":[{"id":40,"list":11,"title":"Count","heading":30,"remind":29952800,"mood":[1]},{"id":41,"list":11,"title":"Climb","heading":30,"done_at":29900001,"next":43},
+        {"id":42,"list":12,"title":"Drip","heading":31},{"id":43,"list":15,"title":"Sweep","due":20801,"repeat":{"every":"Day"},"files":[{"id":44,"name":"a","path":"/a"}],"made":"x"},
+        {"id":45,"list":15,"title":"Paint","done_at":29900002,"canceled":"Yes"},{"id":46,"list":13,"title":"Clear","done_at":29900003},
+        {"id":47,"list":10,"title":"Dig"},{"id":48,"list":1,"title":"Think"}],
+    "order":[10,5,6],"today":[43,48,12],
+    "trash":{"todos":[{"at":1,"todo":{"id":50,"list":15,"title":"Old"}},{"at":1,"todo":{"id":51,"list":11,"title":"Older","heading":30}}],"lists":[{"at":2,"list":{"id":52,"name":"Shed","folder":5},"headings":[],"todos":[]}]},
+    "templates":{"todos":[],"lists":[]}}"#
+
+fn house() -> zonu.Book { zonu.store.parse(HOUSE) ?? zonu.Book.new() }
+
+/// Everything in a book by its number, wherever it is: how often it is there.
+fn all(b: zonu.Book) -> Vec<u64> {
+    let out = [t.id for t in b.todos]
+    for x in b.trash.todos { out.push(x.todo.id) }
+    for x in b.trash.lists { for t in x.it.todos { out.push(t.id) } }
+    out.sort()
+    out
+}
+
+/// Whether the book is one that a restart leaves alone.
+fn lasts(b: zonu.Book) -> bool { zonu.store.parse(std.json.encode(b)) == .Some(b.clone()) }
+
+test "deleting an area sends what is open to the Trash and loses nothing" {
+    let deletions = zonu.Deletions.new()
+    let b = house()
+    assert lasts(b) && b.todos.len() == 8
+    let before = b.clone()
+    assert b.before_area_delete(5)? == zonu.AreaCount { projects: 2, todos: 1 }
+    assert b.delete_area(5, NOW, .En, mut deletions)? == zonu.AreaCount { projects: 2, todos: 1 }
+    assert all(b) == all(before) && lasts(b)
+    // The finished ones are still there, in no project and under no heading.
+    let none = b.loose_id(0) ?? 0
+    assert ["${t.id} ${t.list}" for t in b.todos] == ["41 $none", "45 $none", "46 13", "47 10", "48 1"]
+    assert b.todos[0].heading.is_none() && b.todos[0].next == 43 && b.todos[1].canceled.is_some() && b.todos[1].done_at == .Some(29900002)
+    // The finished project stands where the area was.
+    assert b.order == [10, 13, 6] && b.folders.len() == 1 && b.today == [48]
+    assert b.trash.lists.all({ x => x.it.list.folder == 0 }) && [x.it.list.id for x in b.trash.lists] == [52, 11, 12]
+    let roof = b.trash.lists[1]
+    assert roof.at == NOW && roof.it.headings == [before.headings[0].clone()] && roof.it.todos == [before.todos[0].clone()]
+    assert roof.it.list == (zonu.List { folder: 0, ..before.lists[before.list_ix(11) ?? 0].clone() }) && roof.it.list.more.is_some()
+    let swept = b.trash.todos[2].todo.clone()
+    assert swept == (zonu.Todo { list: 0, ..before.todos[3].clone() }) && b.trash.todos[0].todo.list == 0 && b.trash.todos[1].todo.list == 11
+    assert b.trash.todos[1].todo.heading == .Some(30)
+}
+
+/// Whether the area stays, with everything as it was.
+fn refuses(b: zonu.Book) -> bool {
+    let deletions = zonu.Deletions.new()
+    let now = b.clone()
+    (try now.delete_area(5, NOW, .En, mut deletions)) is .Err(_) && now == b
+}
+
+test "an area that something still needs can't be deleted" {
+    let deletions = zonu.Deletions.new()
+    let b = house()
+    assert !refuses(b)
+    let daily: Option<zonu.Repeat> = .Some(zonu.Repeat { every: .Day })
+    for list in [11u64, 15] {
+        let c = b.clone()
+        c.templates.todos.push(zonu.TodoTemplate { todo: zonu.Todo { id: 80, list, title: "Again", repeat: daily } })
+        assert refuses(c)
+        // One that was deleted gives no copies any more, but the Trash doesn't take a project that has it.
+        c.templates.todos[0].trashed = .Some(1)
+        assert refuses(c) == (list == 11)
+        if list == 11 { continue }
+        c.delete_area(5, NOW, .En, mut deletions)?
+        assert lasts(c)
+    }
+    let c = b.clone()
+    c.templates.lists.push(zonu.ListTemplate { it: zonu.Whole { list: zonu.List { id: 80, name: "Spring", folder: 5 } } })
+    assert refuses(c)
+    let d = b.clone()
+    d.folders[0].more = .Some(zonu.keep.More { text: ",\"color\":3" })
+    assert refuses(d) && (try d.delete_area(99, NOW, .En, mut deletions)) == .Err(.Gone)
+}
+
+test "finishing a project decides about what is open in it and leaves the rest" {
+    let b = house()
+    assert b.before_finish([11, 12, 13])? == 2
+    let before = b.clone()
+    // Something was added since the question.
+    assert b.finish_projects([11, 12], .Done { at: NOW }, .Canceled { at: NOW }, 1)? == 2 && b == before
+    assert b.finish_projects([11, 12, 13], .Done { at: NOW }, .Canceled { at: NOW }, 2)? == 2
+    assert b.lists[b.list_ix(11) ?? 0].done_at == .Some(NOW) && b.lists[b.list_ix(13) ?? 0].done_at == .Some(29900000)
+    for id in [40u64, 42] { assert b.todos[b.todo_ix(id) ?? 0].state() == .Canceled { at: NOW } }
+    assert b.todos[1] == before.todos[1] && b.todos.len() == before.todos.len() && lasts(b)
+    // Opened again, it still has everything, finished.
+    assert b.set_projects([11, 1, 10], false) == 1 && b.lists[b.list_ix(11) ?? 0].done_at.is_none()
+    assert b.todos[0].is_done() && b.todos[0].list == 11
+}
+
+test "a project with a series in it can't be finished" {
+    let b = house()
+    b.todos[0].repeat = .Some(zonu.Repeat { every: .Week })
+    let before = b.clone()
+    assert (try b.finish_projects([12, 11], .Done { at: NOW }, .Done { at: NOW }, 2)) == .Err(.Repeats { title: "Count" }) && b == before
+    assert (try b.before_finish([zonu.INBOX, 13, 15])) == .Err(.Gone)
+}
+
+test "a project rings like a to-do and is only completed when nothing in it is open" {
+    let a = zonu.App { book: house(), today: TODAY, minute: 29952700 }
+    assert [x.id for x in a.alarms([]).next] == [40]
+    assert a.ring_due() == ["Bath"] && a.notices[0].id == 12 && a.ring_due().is_empty() && lasts(a.book)
+    let to = a.snooze(12, 29952700, .Later { minutes: 15 })
+    assert to == 29952715 && [x.id for x in a.alarms([]).next] == [12, 40]
+    a.minute = to
+    assert a.ring_due() == ["Bath"]
+    assert a.is_noticed(12, to, 0) && a.project_notice(12, .Done).is_some()
+    let bath = a.book.list_ix(12) ?? 0
+    assert a.book.lists[bath].done_at.is_none() && a.place == .List { id: 12 } && a.book.todos[2].id == 42 && !a.book.todos[2].is_done()
+    a.book.todos[2].done_at = .Some(1)
+    assert a.is_noticed(12, to, 0) && a.project_notice(12, .Done).is_some()
+    assert a.book.lists[bath].done_at == .Some(to) && a.alarms([]).due.is_empty()
+}
+
+test "finishing, deleting and moving ask first, and ask again when the answer is out of date" {
+    let a = zonu.App { book: house(), today: TODAY, minute: NOW }
+    let _ = a.project_act(.Finish { ids: [12], cancel: false })
+    assert a.question == .Some(.Finish { ids: [12], cancel: false, open: 1 }) && a.book == house()
+    // A sync brings one more while the question is open.
+    a.book.add(zonu.Todo { id: 0, list: 12, title: "New" })
+    let _ = a.project_act(.Yes { cancel: true })
+    assert a.question == .Some(.Finish { ids: [12], cancel: false, open: 2 }) && a.book.lists[a.book.list_ix(12) ?? 0].done_at.is_none()
+    let _ = a.project_act(.Yes { cancel: true })
+    assert a.question.is_none() && a.book.lists[a.book.list_ix(12) ?? 0].done_at == .Some(NOW)
+    assert a.book.todos.all({ t => t.list != 12 || t.state() == .Canceled { at: NOW } })
+    let _ = a.project_act(.Reopen { ids: [12] })
+    assert a.book.lists[a.book.list_ix(12) ?? 0].done_at.is_none()
+
+    let roof = a.book.list_ix(11) ?? 0
+    a.place = .List { id: 11 }
+    let _ = a.project_act(.AskDelete { id: 5 })
+    let _ = a.project_act(.No)
+    assert a.question.is_none() && a.book.lists[roof].id == 11
+    let _ = a.project_act(.AskDelete { id: 5 })
+    let _ = a.project_act(.Yes { cancel: false })
+    assert a.book.folder_ix(5).is_none() && a.place is .Anytime && a.question.is_none() && a.dirty
+
+    // To the Inbox only after a question, elsewhere at once.
+    let id = a.book.add(zonu.Todo { id: 0, list: 10, title: "Prune", when: .Some(.Someday) })
+    let _ = a.project_act(.Move { ids: [id], projects: false })
+    let _ = a.project_act(.MoveWalk { down: true })
+    assert a.mover is .Some(m) && m.at == 1
+    let _ = a.project_act(.MoveQuery { text: "inb" })
+    let _ = a.project_act(.MoveTo { at: 0 })
+    let there = a.book.todo_ix(id) ?? 0
+    assert a.mover.is_none() && a.question == .Some(.ToInbox { ids: [id], clears: 1 }) && a.book.todos[there].list == 10
+    let _ = a.project_act(.Yes { cancel: false })
+    assert a.book.todos[there].list == zonu.INBOX && a.book.todos[there].when.is_none()
+    let _ = a.project_act(.Move { ids: [10], projects: true })
+    let _ = a.project_act(.MoveQuery { text: "work" })
+    let _ = a.project_act(.MoveTo { at: 0 })
+    assert a.book.inside(6) == [10] && lasts(a.book)
+}
+
+test "a reminder added while the Inbox question is open needs confirmation too" {
+    let a = zonu.App { book: house(), today: TODAY, minute: NOW }
+    let ids: Vec<u64> = [40, 42]
+    let _ = a.project_act(.Move { ids: ids.clone(), projects: false })
+    let _ = a.project_act(.MoveTo { at: 0 })
+    assert a.question == .Some(.ToInbox { ids: ids.clone(), clears: 1 })
+    a.book.set_reminder(42, .Some(NOW + 30))
+    let before = a.book.clone()
+    let _ = a.project_act(.Yes { cancel: false })
+    assert a.book == before && a.question == .Some(.ToInbox { ids: ids.clone(), clears: 2 })
+    let _ = a.project_act(.Yes { cancel: false })
+    assert a.question.is_none() && a.book.todos.all({ t => !ids.contains(t.id) || t.list == zonu.INBOX && t.remind.is_none() })
+}
+
+test "finishing a project in the minute of the last log keeps the new finishes pending" {
+    let deletions = zonu.Deletions.new()
+    for mode in [zonu.Log.ByHand, .Daily] {
+        let b = house()
+        b.prefs.log = mode
+        b.logged = .Some(NOW)
+        assert b.finish_projects([11], .Done { at: NOW }, .Canceled { at: NOW }, 1)? == 1
+        let i = b.list_ix(11) ?? 999
+        assert b.lists[i].pending.is_some() && b.todos[0].pending.is_some() && b.todos[1].pending.is_none() && lasts(b)
+        assert b.set_projects([11], false) == 1 && b.lists[i].pending.is_none()
+        b.delete_area(5, NOW, .En, mut deletions)?
+        assert b.todos[0].pending.is_some() && b.todos[0].canceled.is_some() && lasts(b)
+    }
+}

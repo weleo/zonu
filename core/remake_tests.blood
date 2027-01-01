@@ -1,0 +1,104 @@
+namespace zonu.remake_tests
+
+const NOW: i64 = 20800 * 1440 + 600
+
+/// A full to-do in a project of an area, with subtasks that have fields of a later Zonu.
+const BOOK: str = r#"{"version":1,"next_id":60,"prefs":{"scene":3,"sound":true},
+    "lists":[{"id":1,"name":"Inbox","folder":0},{"id":10,"name":"Roof","folder":5},{"id":11,"name":"Bath","folder":5}],
+    "folders":[{"id":5,"name":"House","open":true}],"tags":[{"id":7,"name":"Heavy"}],
+    "todos":[{"id":20,"list":1,"title":"First"},{"id":21,"list":10,"title":"Gutter","note":"Long one","tags":[7],"created":500,"due":20900,"when":{"Day":{"day":20810,"evening":false}},"remind":29900000,"reminded":true,
+        "steps":[{"id":22,"title":"Measure","done":true,"due":4},{"id":23,"title":"Skip","done":true,"canceled":"Yes"},{"id":24,"title":" Buy ","done":false}]},{"id":25,"list":10,"title":"Last"}],
+    "order":[5],"today":[25,21]}"#
+
+fn start() -> zonu.App { zonu.App { book: zonu.store.parse(BOOK) ?? zonu.Book.new(), today: 20800, minute: NOW } }
+
+fn lasts(b: zonu.Book) -> bool { zonu.store.parse(std.json.encode(b)) == .Some(b.clone()) }
+
+test "a to-do becomes a project with all it has, and undo makes it a to-do again" {
+    let a = start()
+    let before = a.book.clone()
+    zonu.app_tests.tell(mut a, .Project { act: .Convert { id: 21 } })
+    let .List { id } = a.place else { assert false; return }
+    let l = a.book.lists[a.book.list_ix(id) ?? 0].clone()
+    assert l == zonu.List {
+        id, name: "Gutter", folder: 5, note: "Long one", tags: [7], when: .Some(.Day { day: 20810 }), due: .Some(20900), remind: .Some(29900000)
+        reminded: .Some(.Yes), created: .Some(500), changed: .Some(NOW)
+    }
+    assert a.book.inside(5) == [10, id, 11] && a.book.today == [25, id] && a.book.todo_ix(21).is_none()
+    let inside = [t.clone() for t in a.book.todos if t.list == id]
+    assert [t.title.clone() for t in inside] == ["Measure", "Skip", "Buy"] && inside[0].is_done() && inside[1].canceled.is_some() && !inside[2].is_done()
+    assert inside[0].due.is_none() && inside[0].more.is_some() && std.json.encode(a.book).contains("\"?step\":{\"due\":4}") && lasts(a.book)
+    assert a.toast is .Some(m) && m.undo
+    zonu.app_tests.tell(mut a, .Past { act: .Toast })
+    assert a.book.todos == before.todos && a.book.lists == before.lists && a.book.order == before.order
+    assert a.book.today == before.today && lasts(a.book)
+}
+
+test "what a project can't have keeps a to-do a to-do" {
+    let a = start()
+    let bad = Vec.filled(9, a.book.clone())
+    bad[0].todos[1].starred = true
+    bad[1].todos[1].files = [zonu.File { id: 50, name: "a", path: "/a" }]
+    bad[2].todos[1].comments = [zonu.Comment { id: 50, text: "a", at: 1 }]
+    bad[3].todos[1].more = .Some(zonu.keep.More { text: ",\"x\":1" })
+    bad[4].todos[1].repeat = .Some(zonu.Repeat { every: .Day })
+    bad[5].todos[1].done_at = .Some(1)
+    bad[6].todos[0].next = 21
+    bad[7].todos[1].next = 25
+    bad[8].todos[1].template = .Some(40)
+    for b in bad {
+        let now = b.clone()
+        assert (try now.to_project(21, NOW)) is .Err(_) && now == b
+    }
+}
+
+test "a copy stands alone right behind its original" {
+    let a = start()
+    a.book.todos[1].repeat = .Some(zonu.Repeat { every: .Day })
+    a.book.todos[1].files = [zonu.File { id: 50, name: "a", path: "/a" }]
+    a.book.todos[1].starred = true
+    a.book.todos[2].done_at = .Some(3)
+    a.book.todos[2].remind = .Some(NOW + 9)
+    let before = a.book.clone()
+    a.go(.List { id: 10 })
+    // It starts later, so its row is only there when those are shown.
+    a.show_later = true
+    a.open = 21
+    zonu.app_tests.tell(mut a, .Project { act: .Duplicate })
+    let c = a.book.todos[2].clone()
+    assert a.book.todos.len() == 4 && a.book.todos[1] == before.todos[1] && a.picked == [c.id]
+    assert c.steps.len() == 3 && c.steps[0].done && c.steps[0].more.is_some() && c.steps[0].id != 22 && c.files[0].path == "/a" && c.files[0].id != 50
+    assert c.starred && c.repeat.is_none() && c.reminded && c.created == NOW && c.due == .Some(20900) && c.tags == [7] && lasts(a.book)
+    assert a.toast is .Some(m) && m.undo
+    zonu.app_tests.tell(mut a, .Past { act: .Toast })
+    assert a.book.todos == before.todos
+    let made = a.book.copy_todos([25, 20], NOW)
+    assert [t.title.clone() for t in a.book.todos] == ["First", "First", "Gutter", "Last", "Last"] && made.len() == 2
+    assert !a.book.todos[4].is_done() && !a.book.todos[4].reminded
+}
+
+test "the parent of a to-do is its project or its area" {
+    let a = start()
+    let own = a.book.loose_list(5, .En)
+    a.book.todos[0].list = own
+    a.book.todos[2].done_at = .Some(3)
+    a.go(.Logbook)
+    a.open = 25
+    let _ = a.project_act(.Parent)
+    assert a.place == .List { id: 10 } && a.show_done && a.picked == [25] && a.reveal_row == 25
+    assert a.book.parent_of(20) == .Some(.Area { id: 5 }) && a.book.parent_of(99).is_none()
+    a.book.todos[0].list = zonu.INBOX
+    assert a.book.parent_of(20).is_none()
+}
+
+test "showing a parent or a new copy or project cannot discard a draft" {
+    let a = start()
+    a.go(.List { id: 10 })
+    a.open = 21
+    a.comment_draft = "Still writing"
+    let before = a.book.clone()
+    for act in [zonu.ProjectAct.Parent, .Duplicate, .Convert { id: 21 }] {
+        let told = a.project_act(act.clone())
+        assert !told.said.is_empty() && a.comment_draft == "Still writing" && a.open == 21 && a.book == before
+    }
+}

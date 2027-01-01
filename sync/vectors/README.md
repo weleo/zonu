@@ -2,6 +2,11 @@
 
 ## Changes
 
+Revision 6 changes only the written form of the Sync ID. Keys, envelope and schema are unchanged.
+
+- Write the same 16 bytes in 28 base32 characters with a check. Update id.json with typing
+  variants and reasons for refusing an input.
+
 Revision 5 corrections to f537b48. No layout changes.
 
 - A, E: inspect even your own snapshot and save repair owed on every merge.
@@ -59,9 +64,18 @@ and bytes respectively. Reject trailing bytes, truncation and any non-canonical 
 - U = minimal unsigned LEB128, 0 through 2^64−1. I = signed i64 as U, zigzag
   (2n for n ≥ 0, −2n−1 otherwise). B = U length then raw bytes. S = B of strict UTF-8, preserve BOM.
   Bool = byte 0 or 1. ID = 16 raw bytes, node = 8 raw bytes. Compare bytes unsigned, prefix first.
-- Sync ID = random ID as a big-endian integer, 39 decimal digits with leading zeros, then the
-  Damm interim digit (table in crypto.mjs, start 0). Group by fours with spaces. Strip only
-  ASCII spaces and hyphens on input. Check length, digits, Damm and range.
+- Sync ID = 16 bytes from the system's secure random generator. Stop if it fails.
+  Read them as a big-endian unsigned integer S. Take c = (1 − 4096 × S) mod 4093 in 0..4092.
+  Write N = 4096 × S + c in exactly 28 base32 characters, most significant first, including
+  leading zeros. Values 0..31 in order are `0123456789ABCDEFGHJKMNPQRSTVWXYZ`. Separate the
+  seven groups of four with one ASCII space. All 140 bits count, with no padding.
+  On input ignore ASCII space, hyphen, tab, CR and LF anywhere. Fold ASCII lower case to
+  upper case, then read I and L as 1 and O as 0. Refuse the first other character outside
+  the alphabet (`character`, `found` = that Unicode scalar, `at` = zero-based byte offset
+  in the original UTF-8). Only then check the count of significant characters (`short`
+  with `have` = count below 28, `long` above 28). Refuse with `check` unless N mod 4093 = 1
+  **and** N mod 4096 < 4093. Otherwise c + 4093 could spell the same secret when c ≤ 2.
+  Recover S = floor(N / 4096) as exactly 16 bytes. Derive keys from these bytes alone.
 - HKDF-SHA256(secret, salt "zonu-sync-v1", info "token" or "key/0"), 32 bytes each.
   Book = SHA-256(token). Strings here are ASCII. Bearer = unpadded base64url of token.
 - HLC = U of UTC milliseconds × 65536 + counter. Receive takes max(last, remote).
@@ -124,6 +138,10 @@ parent ID, 16-byte target, U occurrence and name as raw UTF-8 without length. Or
   15 the book’s prefs, 16 its Trash and 17 its templates.
 - The name is empty where unused. Occurrence counts earlier instances of the same name
   in the same row, starting at zero, so repeated names and calendar identifiers stay distinct.
+
+A loose list (kind 2, field 21 true) has the ID that the same hash gives for parent kind 1, its folder's ID (sixteen zero
+bytes outside all folders), a zero target, occurrence 0 and the name `loose`. A device never draws a random ID for one, so
+two that were offline write the same list. If a list with another ID arrives as loose, its to-dos move to the derived one.
 
 Repeat payload = U every (Day 0, Week 1, Month 2, Year 3), U n (1..999), U anchor (0..31).
 Times are local minutes, due is days, both since 1970. Null maps to absent, folder 0 or next 0.

@@ -7,8 +7,11 @@ import { id, random } from '../js/wire.mjs'
 import { derive, hash } from '../js/crypto.mjs'
 import * as api from '../js/api.mjs'
 import { MemoryStore, FileStore } from './store.mjs'
-import { handler } from './handler.mjs'
+import { handler as localHandler } from './handler.mjs'
 import { listen } from './main.mjs'
+import { testHandler } from './testing/hosted.mjs'
+
+const handler = import.meta.url.endsWith('?hosted') ? testHandler : localHandler
 
 const keys = await derive(random(16))
 const auth = 'Bearer ' + keys.bearer
@@ -46,7 +49,7 @@ test('lost response, duplicate in request, conflicts and paginated cursor', asyn
 })
 
 test('concurrent loopback pushes have one total order', async t => {
-  const { server, url } = await listen()
+  const { server, url } = await listen({}, 0, handler())
   t.after(() => { server.close(); server.closeAllConnections() })
   const send = (path,body) => fetch(url + path, { method:'POST', headers:{ authorization:auth }, body })
   const a = record(), b = record()
