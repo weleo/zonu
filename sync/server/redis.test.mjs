@@ -123,3 +123,21 @@ test('Redis errors never grant access or follow redirects', async () => {
     await assert.rejects(instance.subscribe(book, () => {}), /Redis/)
   }
 })
+
+test('a displaced lease cannot renew, still counts, and a release removes only its own id', async () => {
+  const { a, b, backend } = setup()
+  const limits = [[book, 3], ['ip', 3]], mine = 'c'.repeat(32)
+  const ids = () => [...backend.leases.values()].map(x => [...x.keys()].sort())
+  const old = await a.acquire(limits, 45000, mine), other = await b.acquire(limits, 45000)
+  const next = await b.acquire(limits, 45000, mine)
+  assert.deepEqual([await old.renew(), await other.renew(), await next.renew()], [false, true, true])
+  const all = [old.id + ':old', other.id, next.id].sort()
+  assert.deepEqual(ids(), [all, all])
+  assert.equal(await a.acquire(limits, 45000), null)
+  await old.release()
+  const left = [other.id, next.id].sort()
+  assert.deepEqual(ids(), [left, left])
+  await next.release()
+  assert.deepEqual(ids(), [[other.id], [other.id]])
+  await other.release()
+})
