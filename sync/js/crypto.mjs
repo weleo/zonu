@@ -1,28 +1,36 @@
 import { check, raw, hex, utf8, random, Writer, read } from './wire.mjs'
 
-const table = [
-  '0317598642', '7092154863', '4206871359', '1750983426', '6123045978',
-  '3674209581', '5869720134', '8945362017', '9438617205', '2581436790'
-]
-
-export function damm(digits) {
-  let d = '0'
-  for (const x of digits) d = table[d][x]
-  return d
-}
+const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 
 export function format(secret = random(16)) {
   check(secret.length === 16)
-  const digits = BigInt('0x' + hex(secret)).toString().padStart(39, '0')
-  return (digits + damm(digits)).match(/..../g).join(' ')
+  let n = BigInt('0x' + hex(secret)) << 12n
+  n += (4094n - n % 4093n) % 4093n
+  let digits = ''
+  for (let i = 0; i < 28; i++, n >>= 5n) digits = alphabet[Number(n & 31n)] + digits
+  return digits.match(/..../g).join(' ')
+}
+
+function wrong(reason, message, detail) {
+  throw Object.assign(new RangeError(message), { reason }, detail)
 }
 
 export function parse(s) {
-  const digits = s.replace(/[ -]/g, '')
-  check(digits.length === 40 && !/\D/.test(digits) && damm(digits) === '0')
-  const n = BigInt(digits.slice(0, 39))
-  check(n < 1n << 128n)
-  return raw(n.toString(16).padStart(32, '0'))
+  let n = 0n, have = 0, at = 0
+  // Everything before the first bad character is ASCII, so at counts bytes.
+  for (const found of s) {
+    if (!' -\t\r\n'.includes(found)) {
+      const upper = found >= 'a' && found <= 'z' ? found.toUpperCase() : found
+      const digit = upper === 'O' ? 0 : upper === 'I' || upper === 'L' ? 1 : alphabet.indexOf(upper)
+      if (digit < 0) wrong('character', `Unexpected character at position ${at + 1}.`, { at, found })
+      if (++have <= 28) n = n * 32n + BigInt(digit)
+    }
+    at++
+  }
+  if (have < 28) wrong('short', `Only ${have} of 28 characters entered.`, { have })
+  if (have > 28) wrong('long', 'More than 28 characters entered.')
+  if (n % 4093n !== 1n || (n & 4095n) >= 4093n) wrong('check', 'Check the number for a typing mistake.')
+  return raw((n >> 12n).toString(16).padStart(32, '0'))
 }
 
 const subtle = crypto.subtle

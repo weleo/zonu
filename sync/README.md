@@ -28,6 +28,8 @@ clients with the server running, start `node` in the repository root.
 See the [wire rules and examples](vectors/README.md). Only the generator, tests, server and
 benchmark use Node APIs. The modules in `js/` use WebCrypto, fetch, streams and modern
 Uint8Array hex and base64 methods. In a browser use a secure context and same origin.
+`format()` makes a sync number in seven groups of four base32 characters. `parse(text)`
+gives the 16 secret bytes or throws with `reason` set to `character`, `short`, `long` or `check`.
 Keep the Sync ID private. Anyone who knows it can read, change and delete the book.
 
 ## What to expect

@@ -4,8 +4,7 @@ import { Readable } from 'node:stream'
 import { handler } from './handler.mjs'
 import { FileStore } from './store.mjs'
 
-export async function listen(options = {}, port = 0) {
-  const handle = handler(options)
+export async function listen(options = {}, port = 0, handle = handler(options)) {
   const server = createServer(async (req, res) => {
     const abort = new AbortController()
     res.on('close', () => abort.abort())

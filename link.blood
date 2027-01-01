@@ -68,11 +68,11 @@ fn local_minute(t: std.time.Timestamp) -> i64 needs { std.sys.Clock } {
     (t.ns / 1_000_000_000 + (std.sys.Clock.zone_offset(t) ?? 0)) / 60
 }
 
-fn clipboard(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut request: Request) -> bool needs { ui.WindowHost } {
+/// A request that waits for the clipboard. Meanwhile no other is taken.
+pub struct Held { request: Request, read: u64 }
+
+fn clipboard(mut request: Request, move content: Option<str>) -> bool {
     let .Some(mode) = request.input.fields.remove("use-clipboard") else { return true }
-    if request.input.name != "add" { return false }
-    let content: Option<str> = .None
-    r.with_window(.Main) { mut w => content = w.clipboard_read() }
     let .Some(text) = move content else { return false }
     if text.len() > 262_144 { return false }
     match mode {
@@ -93,7 +93,7 @@ fn show(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, to: zonu
     if to is .Stay | .Quick { .. } { a.keep_found() }
     if to is .Stay { return }
     if to is .Quick { title, list, starred, deadline } {
-        a.bar = zonu.Bar { text: title.clone(), list, star: starred, day: deadline }
+        a.bar = zonu.Bar { text: title.clone(), to: if list == zonu.INBOX { .Inbox } else { .Project { id: list } }, star: starred, day: deadline }
         a.want_bar = true
         return
     }
@@ -105,6 +105,7 @@ fn show(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, to: zonu
         .Todo { id } => if a.book.todo_ix(id) is .Some(i) {
             let place = a.home_of(a.book.todos[i])
             a.go(place)
+            a.unfold_to(id)
             a.show_done = a.shelf().has(a.book.todos[i])
             a.open_row(id)
             a.reveal_row = id
@@ -125,10 +126,10 @@ fn busy(a: zonu.App, result: zonu.command.ResultData) -> bool {
     a.has_draft()
 }
 
-fn run(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, home: zonu.store.Home, mut budget: Budget, mut request: Request) -> (str, bool)
+fn run(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, home: zonu.store.Home, mut budget: Budget, mut request: Request, move content: Option<str>) -> (str, bool)
 needs { ui.WindowHost, std.sys.Fs, std.os.Libc, std.sys.Clock } {
     if !request.read_only() && !authorized(a.links.token, request.token) { return (request.error_url(2, "authorization required"), false) }
-    if !clipboard(mut r, mut request) { return (request.error_url(1, "invalid clipboard request"), false) }
+    if !clipboard(mut request, move content) { return (request.error_url(1, "invalid clipboard request"), false) }
     let (today, minute) = zonu.host.clock()
     let now = zonu.dates.Now { minute, ..a.now() }
     let .Some(cmd) = request.command(a.links.token, now, { t => local_minute(t) }, a.lang) else { return (request.error_url(1, "invalid command"), false) }
@@ -140,7 +141,7 @@ needs { ui.WindowHost, std.sys.Fs, std.os.Libc, std.sys.Clock } {
         if !budget.allows(time, result.count) { return (request.error_url(5, "too many edits"), false) }
         if (try home.save(next, false)).is_err() { return (request.error_url(6, "save failed"), false) }
         budget.record(time, result.count)
-        install(mut a, move next, result.ids)
+        install(mut a, move next, result.ids, .Link)
     }
     a.minute = minute
     a.today = today
@@ -149,8 +150,8 @@ needs { ui.WindowHost, std.sys.Fs, std.os.Libc, std.sys.Clock } {
 }
 
 /// One command per turn, after the first frame. No timers or polling while the application sleeps.
-pub fn turn(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, home: zonu.store.Home, mut budget: Budget) -> bool
-needs { Mac, ui.WindowHost, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random, zonu.restore.Dialog } {
+pub fn turn(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, home: zonu.store.Home, mut budget: Budget, mut held: Option<Held>) -> bool
+needs { Mac, zonu.board.Board, ui.WindowHost, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random, zonu.restore.Dialog } {
     if a.links.pending is .Some(action) {
         a.links.pending = .None
         match action {
@@ -163,6 +164,12 @@ needs { Mac, ui.WindowHost, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Rand
         }
         r.invalidate(.Settings)
         r.wake_now()
+    }
+    if move std.mem.replace(mut held, .None) is .Some(h) {
+        if zonu.board.is_reading(h.read) { held = .Some(move h); return false }
+        let Held { request, read } = move h
+        r.wake_now()
+        return finish(mut r, mut a, home, mut budget, move request, clip(read))
     }
     let internal = !a.links.local.is_empty()
     let url = if internal { std.mem.take(mut a.links.local) } else {
@@ -179,7 +186,23 @@ needs { Mac, ui.WindowHost, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Rand
         r.invalidate(.Settings)
         if !a.links.enabled { respond(request, "", request.cancel, a.lang); return false }
     }
-    let (answer, changed) = run(mut r, mut a, home, mut budget, mut request)
+    // Only a request that may add something gets to read the clipboard.
+    if request.input.name == "add" && request.input.fields.contains("use-clipboard") && authorized(a.links.token, request.token) {
+        let read = zonu.board.Board.text()
+        if zonu.board.is_reading(read) { held = .Some(Held { request: move request, read }); return false }
+        return finish(mut r, mut a, home, mut budget, move request, clip(read))
+    }
+    finish(mut r, mut a, home, mut budget, move request, .None)
+}
+
+fn clip(read: u64) -> Option<str> needs { zonu.board.Board } {
+    let .Some(all) = zonu.board.fetch(read) else { return .None }
+    (try std.text.from_utf8_slice(all)).ok()
+}
+
+fn finish(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, home: zonu.store.Home, mut budget: Budget, move request: Request, move content: Option<str>) -> bool
+needs { Mac, ui.WindowHost, std.sys.Fs, std.os.Libc, std.sys.Clock, zonu.restore.Dialog } {
+    let (answer, changed) = run(mut r, mut a, home, mut budget, mut request, move content)
     if changed || request.read_only() { r.invalidate(.Main) }
     respond(request, a.links.token, answer, a.lang)
     changed
