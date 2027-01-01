@@ -616,13 +616,14 @@ pub fn App.comment_passes_undo(a: zonu.App) -> bool { !a.comment_typed }
 /// What the menu calls taking back the last step, or with `on` bringing it back again.
 pub fn App.past_title(a: zonu.App, on: bool) -> str { a.lang.past(on, if a.is_still() { a.past.next(on) } else { .None }) }
 
-pub fn App.walk_past(mut a: zonu.App, act: zonu.PastAct) {
+pub fn App.walk_past(mut a: zonu.App, act: zonu.PastAct, mut cmds: ui.Cmds<zonu.Msg>) {
     // A note can pass Undo and Redo straight here. Rereading it resets its count of caret moves.
     a.paste_session += 1
     if act is .Toast && !(a.toast is .Some(t) && t.undo) || !a.is_still() { return }
-    let shown = a.words_of(a.open)
-    let noted = a.large_note()
-    let there = a.book.todo_ix(a.open).is_some()
+    let stay = a.writing_here()
+    let before: Option<u64> = if a.open != 0 { a.book.todo_ix(a.open) } else { .None }
+    let shown = if before is .Some(i) { (a.book.todos[i].title.clone(), a.book.todos[i].note.clone()) } else { ("", "") }
+    let noted: Option<str> = if a.noted() is .Some(i) { .Some(a.book.lists[i].note.clone()) } else { .None }
     let tags = [(t.id, t.name.clone()) for t in a.book.tags]
     // Repeats that came by themselves go for a moment, and come again as far as they belong to the book that is there then.
     let prior: Option<zonu.Book> = if a.past.has_brought() { .Some(a.book.clone()) } else { .None }
@@ -640,20 +641,30 @@ pub fn App.walk_past(mut a: zonu.App, act: zonu.PastAct) {
     a.rising = []
     // It may have a number that has just come back with its subtask.
     if a.blank is .Some(b) && !b.fresh { a.blank = .None }
-    if !a.is_place(a.place) { a.leave_for(if a.is_place(trace.here.place) { trace.here.place } else { .List { id: zonu.INBOX } }) }
-    a.reread(shown)
+    a.inbox_was = .None
     a.reread_project_note(noted)
-    // It is there again, and so is what was written for it.
-    if !there && a.book.todo_ix(a.open).is_some() && a.comment_draft.is_empty() { a.comment_draft = a.card.take_unsent(a.open) }
+    if a.open != 0 && a.book.todo_ix(a.open) is .Some(i) {
+        a.reread(i, shown)
+        // It is there again, and so is what was written for it.
+        if before.is_none() && a.comment_draft.is_empty() { a.comment_draft = a.card.take_unsent(a.open) }
+        // What was typed before is no reason any more to make tags of the words in it.
+        a.title.was = a.book.todos[i].title.clone()
+    } else if a.open != 0 { a.show(0) }
     a.follow_tags(tags)
     a.repeats_back()
     a.mend_drafts()
-    // What was typed before is no reason any more to make tags of the words in it.
-    if a.book.todo_ix(a.open) is .Some(i) { a.title.was = a.book.todos[i].title.clone() }
     a.keep_fresh()
+    if stay {
+        // A draft must survive even if an outside undo has removed its page.
+        if !a.is_place(a.place) { a.past_page(if a.is_place(trace.here.place) { trace.here.place } else { .List { id: zonu.INBOX } }) }
+        a.keep_picks([])
+        return
+    }
+    a.show_step(trace, act is .On)
+    if a.open == 0 && a.cursor != 0 && !a.add_focus && !a.board.front { cmds.focus(a.row_id(a.cursor)) }
 }
 
-priv fn App.is_place(a: zonu.App, p: zonu.Place) -> bool {
+fn App.is_place(a: zonu.App, p: zonu.Place) -> bool {
     match p {
         .List { id } => a.book.list_ix(id) is .Some(_)
         .Area { id } => a.book.folder_ix(id) is .Some(_)
@@ -661,39 +672,8 @@ priv fn App.is_place(a: zonu.App, p: zonu.Place) -> bool {
     }
 }
 
-/// Goes to `to` because the place on screen is gone. Nobody asked for that, so what was written and not sent yet comes
-/// along, and a to-do that is still there stays open.
-priv fn App.leave_for(mut a: zonu.App, to: zonu.Place) {
-    let (draft, typed, star, plain, plan) = (std.mem.take(mut a.draft), a.draft_typed, a.draft_star, a.draft_plain, a.plan)
-    let labels = std.mem.take(mut a.draft_tags)
-    let dates = std.mem.replace(mut a.draft_dates, zonu.Dates {})
-    // The comment stays where it is. Closing the card puts it with the others that weren't sent, by the number of its to-do,
-    // so it is there again as soon as that is: now, or when it is brought back.
-    let (open, step) = (a.open, std.mem.take(mut a.step_draft))
-    let (blank, checklist) = (std.mem.replace(mut a.blank, .None), std.mem.replace(mut a.checklist, zonu.Checklist {}))
-    a.go(to)
-    a.draft = move draft
-    a.draft_typed = typed
-    a.draft_tags = move labels
-    a.draft_star = star
-    a.draft_plain = plain
-    a.plan = plan
-    a.draft_dates = move dates
-    if a.book.todo_ix(open) is .None { return }
-    a.show(open)
-    a.step_draft = move step
-    a.blank = move blank
-    a.checklist = move checklist
-}
-
-/// Title and note of to-do `id`.
-priv fn App.words_of(a: zonu.App, id: u64) -> (str, str) {
-    if a.book.todo_ix(id) is .Some(i) { (a.book.todos[i].title.clone(), a.book.todos[i].note.clone()) } else { ("", "") }
-}
-
 /// Shows what the open to-do says now. The fields' own history was about other words, so it ends.
-priv fn App.reread(mut a: zonu.App, shown: (str, str)) {
-    let .Some(i) = a.book.todo_ix(a.open) else { return }
+priv fn App.reread(mut a: zonu.App, i: u64, shown: (str, str)) {
     if a.book.todos[i].note != shown.1 {
         let large = a.note.large
         a.note = zonu.note.Editor.new()
