@@ -29,7 +29,8 @@ A name must be unique within the collection. Positions start at 1 and can change
 
 - `move seeds to list "Today"` changes the start without changing the deadline.
   Use `schedule` for a future day. Use `set due date of seeds to ""` to clear the deadline.
-- `complete seeds` marks the to-do done. Set its `status` to `open` to reopen it.
+- `complete seeds` marks the to-do done. Set its `status` to `open` to reopen it. In a finished project nothing reopens, and nothing can be
+  moved there or made in it.
 - `delete project of seeds` takes the to-do out of its project and keeps it in the same area.
 - `delete seeds` moves the to-do to Trash. Get `to dos of list "Trash"` or
   `projects of list "Trash"` and pass a returned reference to `restore`. Restore a project
