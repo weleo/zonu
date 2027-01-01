@@ -329,7 +329,7 @@ test('giving up a takeover never lets a change reach nine listeners', { timeout:
   })
   await status(send(again, { ...as(0), signal: stop.signal }), 503)
   await open(8)
-  await status(send(db.instance(), { body: api.push([record()]) }), 200)
+  await status(send(db.instance(), { body: api.push(0, [record()]) }), 200)
   const heard = await Promise.all(readers.map(async r => {
     const { done, value } = await r.read()
     return done ? 'ended' : new TextDecoder().decode(value)
