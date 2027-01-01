@@ -10,9 +10,14 @@ pub struct Shelf {
     upto: i64
     /// Just finished, so not gone yet.
     lingering: Set<u64> = Set.new<u64>()
+    /// The archived headings. What is finished under one went to the Logbook with it.
+    away: Set<u64> = Set.new<u64>()
 }
 
-pub fn Book.shelf(b: zonu.Book) -> zonu.Shelf { zonu.Shelf { at_once: b.prefs.log is .AtOnce, upto: b.logged ?? std.i64.MIN } }
+pub fn Book.shelf(b: zonu.Book) -> zonu.Shelf { zonu.Shelf { away: b.archived_headings(), ..b.finisher() } }
+
+/// Only for finishing things, one at a time. It doesn't look at the headings, so it can't tell what is in the Logbook.
+fn Book.finisher(b: zonu.Book) -> zonu.Shelf { zonu.Shelf { at_once: b.prefs.log is .AtOnce, upto: b.logged ?? std.i64.MIN } }
 
 /// For the page on screen. In the Logbook itself nothing lingers.
 pub fn App.shelf(a: zonu.App) -> zonu.Shelf {
@@ -27,7 +32,7 @@ fn Shelf.holds(s: zonu.Shelf, done_at: Option<i64>, pending: Option<zonu.Mark>) 
 }
 /// Whether it has gone to the Logbook.
 @inline
-pub fn Shelf.has(s: zonu.Shelf, t: zonu.Todo) -> bool { s.holds(t.done_at, t.pending) }
+pub fn Shelf.has(s: zonu.Shelf, t: zonu.Todo) -> bool { s.holds(t.done_at, t.pending) || !s.away.is_empty() && t.done_at.is_some() && t.heading is .Some(h) && s.away.contains(h) }
 @inline
 pub fn Shelf.has_list(s: zonu.Shelf, l: zonu.List) -> bool { s.holds(l.done_at, l.pending) }
 /// Whether it still stands in its list: it is open, waits for the Logbook, or was finished a moment ago.
@@ -137,14 +142,6 @@ pub fn Lang.full_date(l: zonu.Lang, minute: i64) -> str {
 /// In the Logbook the rows say on which day, not how long ago.
 pub fn App.dates_in_full(a: zonu.App) -> bool { a.place is .Logbook | .LoggedProjects && a.query.is_empty() }
 
-/// The finished projects on the page. Each is one entry with everything in it.
-fn App.logged_projects(a: zonu.App) -> Vec<u64> {
-    if !a.query.is_empty() { return zonu.search.projects_here(a) }
-    if !(a.place is .Logbook | .LoggedProjects) { return [] }
-    let (s, sieve) = (a.book.shelf(), a.sieve())
-    [l.id for l in a.book.lists if s.has_list(l) && sieve.lets_list(l.id)]
-}
-
 /// Today, and then every month that has something, the latest first. A minute that lies ahead, because a clock was
 /// wrong, stands in its own month.
 fn App.log_sections(a: zonu.App, s: zonu.Shelf) -> Vec<zonu.Section> {
@@ -178,8 +175,9 @@ fn App.log_sections(a: zonu.App, s: zonu.Shelf) -> Vec<zonu.Section> {
 /// What is folded at the foot of a project, the latest first: what is in the Logbook, and then each archived heading
 /// with what stands under it. This is whatever the filter says: see core/tagfilter.blood.
 fn App.all_foot(a: zonu.App) -> Vec<zonu.Section> {
-    let .List { id } = a.place else { return [] }
-    if !a.query.is_empty() || !a.book.named_list(id) { return [] }
+    if !a.query.is_empty() { return [] }
+    let .List { id } = a.place else { return a.folded() }
+    if !a.book.named_list(id) { return [] }
     let s = a.shelf()
     let rows = [(t.done_at ?? 0, t.id, t.heading ?? 0) for t in a.book.todos if t.list == id && !s.keeps(t) && (id != INBOX || t.when.is_none())]
     rows.sort_by({ (x: (i64, u64, u64), y: (i64, u64, u64)) -> Ordering => y.0.cmp(x.0) })
@@ -206,24 +204,39 @@ pub fn App.finished(a: zonu.App) -> Vec<u64> {
     out
 }
 
-/// The same with every finished project opened up, for paper, the clipboard and other apps.
-fn Book.unfold(b: zonu.Book, move sections: Vec<zonu.Section>) -> Vec<zonu.Section> {
-    let projects = set_of([l.id for l in b.lists if l.done_at.is_some()])
+/// The same with every project opened up, for paper, the clipboard and other apps. A finished one has everything that was
+/// in it, any other what its page shows before its folds are opened.
+/// `to` says that a section is a project, which can also be empty.
+fn Book.unfold(b: zonu.Book, move sections: Vec<zonu.Section>, today: i64) -> Vec<zonu.Section> {
+    let projects = set_of([l.id for l in b.lists if l.is_project()])
     if projects.len() == 0 || !sections.any({ s => s.ids.any({ id => projects.contains(id) }) }) { return sections }
     let lists = b.list_index()
     let groups = Vec.filled<Vec<u64>>(b.lists.len(), [])
+    let shelf = b.shelf()
+    // In Today a to-do can stand next to its project. Once is enough, in the project.
+    let inside = Set.new<u64>()
+    let here = Set.new<u64>()
+    for s in sections { for id in s.ids { here.insert(id) } }
     for t in b.todos {
-        if projects.contains(t.list) && lists.lookup(t.list) is .Some(i) { groups[i].push(t.id) }
+        if !here.contains(t.list) { continue }
+        let .Some(i) = lists.lookup(t.list) else { continue }
+        if b.lists[i].done_at.is_some() || !shelf.has(t) && t.waits(today).is_none() { groups[i].push(t.id); inside.insert(t.id) }
     }
     let out: Vec<zonu.Section> = []
     for s in sections {
-        let alone = [id for id in s.ids if !projects.contains(id)]
+        let alone = [id for id in s.ids if !projects.contains(id) && !inside.contains(id)]
         if !alone.is_empty() { out.push(zonu.Section { title: s.title.clone(), ids: move alone }) }
         for id in s.ids {
-            if projects.contains(id) && lists.lookup(id) is .Some(i) { out.push(zonu.Section { title: b.lists[i].name.clone(), ids: std.mem.take(mut groups[i]) }) }
+            if projects.contains(id) && lists.lookup(id) is .Some(i) { out.push(zonu.Section { title: b.lists[i].name.clone(), ids: std.mem.take(mut groups[i]), to: .Some(.List { id }) }) }
         }
     }
     out
+}
+
+/// `sections` of this page with their projects opened up. A search says no more than it shows: it has rows of its own for what
+/// it found in a project, so a project there is only its row.
+fn App.opened_up(a: zonu.App, move sections: Vec<zonu.Section>) -> Vec<zonu.Section> {
+    if a.query.is_empty() { a.book.unfold(move sections, a.today) } else { sections }
 }
 
 // ---- What can be asked for ----
@@ -323,11 +336,12 @@ pub fn Book.cancel(mut b: zonu.Book, ids: [u64], today: i64, minute: i64) -> zon
 pub fn App.will_cancel(a: zonu.App, ids: [u64]) -> bool {
     let these = set_of(ids)
     a.book.todos.any({ t => these.contains(t.id) && !(t.state() is .Canceled { .. }) }) ||
-        a.book.lists.any({ l => these.contains(l.id) && l.done_at.is_some() && l.canceled.is_none() })
+        a.book.lists.any({ l => these.contains(l.id) && l.canceled.is_none() })
 }
 
 fn App.cancel(mut a: zonu.App, ids: Vec<u64>) -> zonu.Report {
     a.popup = .None
+    if move a.finish_rows(ids, true) is .Some(r) { return r }
     if !a.will_cancel(ids) { return zonu.Report { reopens: ids.clone() } }
     let lists = a.book.set_projects(ids, true)
     let r = a.book.cancel(ids, a.today, a.minute)
@@ -417,7 +431,8 @@ fn App.act_on_projects(mut a: zonu.App, ids: [u64], what: zonu.Act) -> Option<zo
         let said = if kept == 0 { a.lang.said_deleted_items(ids.len) } else { a.lang.said_deleted_some(ids.len - kept, kept) }
         return .Some(zonu.Report { said, offer: .Undo })
     }
-    if a.will_complete(ids) { return .None }
+    let open = a.finish_rows(ids, false)
+    if open.is_some() || a.will_complete(ids) { return move open }
     let n = a.book.set_projects(ids, false) + a.book.set_done(ids, false, a.today, a.minute).was.len()
     a.dirty = true
     a.hear(.Reopened)
@@ -426,6 +441,7 @@ fn App.act_on_projects(mut a: zonu.App, ids: [u64], what: zonu.Act) -> Option<zo
 
 fn App.trash_project(mut a: zonu.App, id: u64) -> zonu.Report {
     if id == INBOX || !a.book.named_list(id) { return zonu.Report {} }
+    if a.place == (.List { id }) && a.has_unsent_work() { return zonu.Report { said: a.lang.finish_draft() } }
     let name = a.book.list_name(id)
     let r = a.book.trash_all([id], a.minute, mut a.deletions)
     if r.is_empty() { return zonu.Report { said: a.lang.cant_trash_project() } }

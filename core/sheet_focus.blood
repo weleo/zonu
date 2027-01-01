@@ -1,14 +1,22 @@
 /// Where the keyboard goes on opening and closing a sheet.
 namespace zonu
 
-pub fn scene_choice(i: u64) -> ui.Id { zonu.dialog("scenes").child("body").child("grid").index(i / zonu.sheets.COLUMNS).child("scene").index(i) }
+/// The scenes stand in this many columns where there is room for four.
+pub fn scene_choice(i: u64, columns: u64 = zonu.sheets.COLUMNS) -> ui.Id { zonu.dialog("scenes").child("body").child("grid").index(i / columns).child("scene").index(i) }
+
+/// How many columns of scenes a window of this width has.
+pub fn App.scene_columns(a: zonu.App) -> u64 {
+    let beside = 2.0 * (zonu.sheets.PAD + zonu.look.MARGIN)
+    if a.win.wide <= 0.0 || a.win.wide >= 4.0 * zonu.sheets.TILE + beside { zonu.sheets.COLUMNS } else if a.win.wide >= 3.0 * zonu.sheets.TILE + beside { 3 } else { 2 }
+}
 
 /// Restore the opener only on dismissal. Commands such as FocusAdd
 /// also close the sheet, but choose their own destination.
 fn dismisses_sheet(msg: zonu.Msg) -> bool {
-    if msg is .Log { .. } { return true }
+    if msg is .Log { .. } | .Heading { .. } { return true }
     match msg {
-        .Escape | .Popup { to: .None } | .ListSave | .ListDelete { .. } | .FolderSave { .. } | .FolderDelete { .. } | .Repeat { .. } | .Tag { .. } | .Dates { .. } => true
+        .Escape | .Popup { to: .None } | .ListDelete { .. } | .FolderDelete { .. } | .Repeat { .. } | .Tag { .. } | .Dates { .. } => true
+        .Project { act } => act is .Yes { .. } | .No | .MoveTo { .. }
         _ => false
     }
 }
@@ -30,21 +38,18 @@ fn App.after_sheet(mut a: zonu.App, sheet: zonu.Popup, cancelled: bool, mut cmds
     if cancelled && sheet is .Dates { .. } | .DateAsk && !a.finder_from.is_none() { return cmds.focus(a.finder_from) }
     match sheet {
         .Travel => cmds.focus(a.finder_from)
-        .Scenes => cmds.focus(ui.key("root").child("frame").child("main").child("tools").child("box").child("scene"))
+        // More has the line that opens it.
+        .Scenes => cmds.focus(if a.win.toolbar_hidden { ui.Id.none() } else { ui.key("root").child("frame").child("main").child("tools").child("box").child("more") })
         // Back to where it was opened.
         .Repeat | .RepeatHow => if a.open != 0 { cmds.focus(zonu.repeat_row(a)) } else if a.cursor != 0 { cmds.focus(a.row_id(a.cursor)) }
         .Tags => {
-            if a.picker.back is .EditList | .EditFolder { .. } {
-                a.popup = a.picker.back
-                cmds.focus(if a.popup is .EditList { zonu.list_name_field() } else { zonu.folder_name_field() })
-                return
-            }
+            if a.name_at is .Some(n) { return cmds.focus(zonu.header.name_field(a, n)) }
             if a.picker.owners.is_empty() { return }
             match a.picker.owners[0] {
                 .Todo { id } => cmds.focus(if a.open == id { zonu.tagpicker.button(a) } else { a.row_id(if a.cursor != 0 { a.cursor } else { id }) })
                 .List { id } if a.is_picked(id) => cmds.focus(a.row_id(if a.cursor != 0 { a.cursor } else { id }))
-                .List { id } => if !a.book.prefs.side_hidden { cmds.focus(zonu.sidebar.list_row(id)) }
-                .Folder { id } => if !a.book.prefs.side_hidden { cmds.focus(zonu.sidebar.folder_row(id)) }
+                .List { id } => if !a.side_gone() { cmds.focus(zonu.sidebar.list_row(id)) }
+                .Folder { id } => if !a.side_gone() { cmds.focus(zonu.sidebar.folder_row(id)) }
             }
         }
         .DateAsk => {
@@ -66,20 +71,8 @@ fn App.after_sheet(mut a: zonu.App, sheet: zonu.Popup, cancelled: bool, mut cmds
                 }
             }
         }
-        .EditFolder { id } => {
-            if a.book.prefs.side_hidden { cmds.focus(zonu.search_field()) }
-            else if a.book.folder_ix(id) is .Some(_) { cmds.focus(zonu.sidebar.folder_row(id)) }
-            else { cmds.focus(zonu.sidebar.list_row(zonu.INBOX)) }
-        }
-        .EditList => {
-            if a.book.prefs.side_hidden { cmds.focus(if a.can_add() { zonu.add_field() } else { zonu.search_field() }); return }
-            let id = a.list_draft.id
-            if id == 0 { cmds.focus(ui.key("root").child("frame").child("side").child("new")); return }
-            let .Some(i) = a.book.list_ix(id) else { cmds.focus(zonu.sidebar.list_row(zonu.INBOX)); return }
-            let folder = a.book.lists[i].folder
-            if a.book.folder_ix(folder) is .Some(j) && !a.book.folders[j].open { cmds.focus(zonu.sidebar.folder_row(folder)) }
-            else { cmds.focus(zonu.sidebar.list_row(id)) }
-        }
+        .Ask | .Mover | .Info { .. } => if a.open != 0 { cmds.focus(zonu.title_field(a)) } else if a.cursor != 0 { cmds.focus(a.row_id(a.cursor)) }
+        .HeadingAsk => cmds.focus(if a.cursor != 0 { a.row_id(a.cursor) } else if a.can_add() { zonu.add_field() } else { zonu.search_field() })
         // After Put Back, `reveal_row` has the one that moved up.
         .Trashed { id } => if a.book.trashed_at(id).is_some() { cmds.focus(a.row_id(id)) }
         .EmptyTrash => cmds.focus(if a.in_trash() && a.has_detached() { zonu.empty_button() } else { zonu.search_field() })
@@ -101,11 +94,48 @@ fn App.repeat_act(mut a: zonu.App, act: zonu.RepeatAct, mut cmds: ui.Cmds<zonu.M
     }
 }
 
+/// Completes the project that had to wait until something can be asked, as if its notification had just been answered.
+/// It comes after the message that it waited for and not in it, because it is a step of its own to undo.
+fn App.finish_waiting(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
+    if a.finish_later.is_empty() || a.cannot_ask() { return }
+    while zonu.pull(mut a.finish_later, 0) is .Some(n) {
+        if !a.is_noticed(n.id, n.at, n.created) || !a.book.is_project(n.id) { continue }
+        let open = try a.book.before_finish([n.id])
+        if open is .Err(.Gone) { continue }
+        // Whoever is asked sees what it is about.
+        if !(open is .Ok(0)) {
+            // The next one waits until this one is answered.
+            let rest = std.mem.take(mut a.finish_later)
+            a.update(.Go { to: .List { id: n.id } }, mut cmds)
+            a.finish_later = move rest
+            a.window = true
+            a.want_front = true
+        }
+        a.update(.Project { act: .Finish { ids: [n.id], cancel: false } }, mut cmds)
+        return
+    }
+}
+
+/// A new question opens its sheet, whoever asks it: a menu, a key, a notification or something dropped. Whatever closes
+/// the sheet or the list also takes back what it asked. `before` and `was` are the sheet and the question until now.
+fn App.follow_asks(mut a: zonu.App, before: zonu.Popup, was: Option<zonu.Question>, mut cmds: ui.Cmds<zonu.Msg>) {
+    if a.question.is_some() && (!(before is .Ask) || a.question != was) {
+        a.popup = .Ask
+        cmds.focus(zonu.answer_button("no"))
+    } else if !(a.popup is .Ask) { a.question = .None }
+    if !(a.popup is .Mover) { a.mover = .None }
+    // A sync took away what it was about.
+    if a.popup is .Info { id } && a.book.info(id).is_none() { a.popup = .None }
+}
+
 /// The keyboard goes to the button that changes nothing.
 fn App.opens_sheet(a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
+    if a.popup is .HeadingAsk { cmds.focus(zonu.dialog("heading").child("foot").child("cancel")) }
     if a.popup is .EmptyTrash { cmds.focus(zonu.dialog("empty").child("foot").child("cancel")) }
     if a.popup is .Trashed { .. } { cmds.focus(zonu.dialog("trashed").child("foot").child("done")) }
 }
+
+pub fn info_button() -> ui.Id { zonu.dialog("info").child("foot").child("done") }
 
 /// Empties the Trash, at the top of its page.
 pub fn empty_button() -> ui.Id { ui.key("root").child("frame").child("main").child("page").child("trash").child("bar").child("empty") }
@@ -130,4 +160,25 @@ fn App.date_focus(a: zonu.App, act: zonu.DateAct) -> ui.Id {
             ui.key("root").child("dates").child("at").child("box").child("time").child("box").child("clock")
         _ => ui.NO_KEY
     }
+}
+
+// ---- Projects and areas ----
+
+pub fn mover_field() -> ui.Id { zonu.dialog("mover").child("body").child("field").child("name") }
+pub fn answer_button(key: str) -> ui.Id { zonu.dialog("question").child("foot").child(key) }
+
+/// Does `act` and says what came of it. The keyboard goes to whatever that opened, and back to the name it was typing.
+fn App.project(mut a: zonu.App, move act: zonu.ProjectAct, mut cmds: ui.Cmds<zonu.Msg>) {
+    let (popup, name) = (a.popup, a.name_at)
+    // The keyboard is somewhere else already.
+    let left = act is .Name { go: false }
+    // Losing focus to a picker does not dismiss it. Tags returns to the unfinished name.
+    if left {
+        if !(popup is .Tags) { a.end_naming() }
+        return
+    }
+    a.report(a.project_act(move act), mut cmds)
+    if a.popup is .Mover && !(popup is .Mover) { cmds.focus(mover_field()) }
+    if a.name_at is .Some(n) { if a.name_at != name { cmds.focus(zonu.header.name_field(a, n)) } }
+    else if name is .Some(n) { cmds.focus(if n.id != 0 { zonu.header.name_line(a, n) } else if a.can_add() { zonu.add_field() } else { ui.Id.none() }) }
 }
