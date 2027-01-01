@@ -76,7 +76,8 @@ export class FakeRedis {
 
   lease(keys, [ttl, id, ...capacities]) {
     this.billed++
-    const time = this.now()
+    const time = this.now(), name = id.slice(0, 33)
+    const mine = other => other.startsWith(name)
     for (const [i, key] of keys.entries()) {
       const leases = this.leases.get(key)
       if (!capacities.length) {
@@ -87,11 +88,15 @@ export class FakeRedis {
       this.billed += 2
       if (!leases) continue
       for (const [name, expires] of leases) if (expires <= time) leases.delete(name)
-      if (leases.size >= +capacities[i]) return 0
+      if ([...leases.keys()].filter(x => !mine(x)).length >= +capacities[i]) return 0
     }
     for (const key of keys) {
       this.billed += 2
       const leases = this.leases.get(key) ?? new Map()
+      if (capacities.length) for (const other of leases.keys()) if (mine(other)) {
+        this.billed++
+        leases.delete(other)
+      }
       leases.set(id, time + +ttl)
       this.leases.set(key, leases)
     }

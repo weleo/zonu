@@ -1,0 +1,92 @@
+// The Redis scripts and messages on a real Upstash store, next to the local double.
+// UPSTASH_REDIS_REST_URL=… UPSTASH_REDIS_REST_TOKEN=… node sync/bench/redis.mjs --scratch
+// It uses random names, and every key it makes expires by itself within a minute.
+import assert from 'node:assert/strict'
+import { setTimeout as pause } from 'node:timers/promises'
+import { Redis } from '../server/redis.mjs'
+import { FakeRedis } from '../server/testing/redis.mjs'
+import { hex, random } from '../js/wire.mjs'
+
+const { UPSTASH_REDIS_REST_URL: url, UPSTASH_REDIS_REST_TOKEN: token } = process.env
+if (process.argv[2] !== '--scratch' || !url || !token) {
+  console.error('Usage: UPSTASH_REDIS_REST_URL=… UPSTASH_REDIS_REST_TOKEN=… node sync/bench/redis.mjs --scratch')
+  process.exit(2)
+}
+
+async function trial(instance) {
+  const results = {}
+  const name = () => hex(random(32))
+
+  let time = Date.now()
+  const now = () => time
+  const a = instance(now), b = instance(now)
+  const ip = 'ip:' + name(), book = 'book:' + name(), other = 'book:' + name()
+  const limits = key => [[ip, 3, 0.5], [key, 2, 1]]
+  results.limits = []
+  for (const key of [book, book, book, other]) results.limits.push(await a.limit(limits(key)))
+  time += 2000
+  results.limits.push(await b.limit(limits(other)), await b.limit(limits(other)))
+  const crowd = [['ip:' + name(), 10, 0.5]]
+  results.crowd = (await Promise.all(Array.from({ length: 30 }, (_, i) => (i % 2 ? a : b).limit(crowd)))).sort()
+
+  const c = instance(), d = instance()
+  const places = [[book, 8], [ip, 32]]
+  const all = await Promise.all(Array.from({ length: 12 }, (_, i) => (i % 2 ? c : d).acquire(places, 20000)))
+  const held = all.filter(Boolean)
+  results.places = held.length
+  await held[0].release()
+  results.releasedCannotRenew = await held[0].renew()
+  results.freed = !!await c.acquire(places, 20000)
+  results.full = await d.acquire(places, 20000)
+  await Promise.all(held.map(x => x.release()))
+
+  const single = [[other, 1], ['ip:' + name(), 1]]
+  const lease = await c.acquire(single, 3000)
+  await pause(2000)
+  results.renewed = await lease.renew()
+  await pause(2000) // Past the first expiry, within the second.
+  results.stillHeld = await d.acquire(single, 3000)
+  await pause(2000)
+  results.expiredCannotRenew = await lease.renew()
+  const next = await d.acquire(single, 3000)
+  await lease.release()
+  results.lateReleaseIsHarmless = await c.acquire(single, 3000)
+  await next.release()
+
+  const named = [['book:' + name(), 2], ['ip:' + name(), 2]], listener = hex(random(16))
+  const before = await c.acquire(named, 20000, listener)
+  const neighbour = await d.acquire(named, 20000)
+  const after = await d.acquire(named, 20000, listener)
+  results.takenOver = [!!before, !!neighbour, !!after, await before.renew(), await neighbour.renew(), await after.renew()]
+  await before.release() // Late, and no longer its place.
+  results.stillFull = await c.acquire(named, 20000)
+  await Promise.all([neighbour.release(), after.release()])
+
+  const [x, y] = [name(), name()], heard = { cx: [], dx: [], cy: [] }
+  const hear = key => head => heard[key].push(String(head))
+  const off = await Promise.all([c.subscribe(x, hear('cx')), d.subscribe(x, hear('dx')), c.subscribe(y, hear('cy'))])
+  const heads = [1n, 2n, (1n << 64n) - 1n, null]
+  for (const head of heads) await d.publish(x, head)
+  await pause(1000)
+  off[0]()
+  await c.publish(x, 3n)
+  await c.publish(y, 4n)
+  await pause(1000)
+  off[1]()
+  off[2]()
+  await pause(200)
+  await c.publish(x, 5n)
+  await pause(500)
+  results.heard = heard
+  return results
+}
+
+const fake = new FakeRedis()
+const [real, double] = await Promise.all([
+  trial(now => new Redis({ url, token, now })),
+  trial(now => new Redis({ url: 'https://redis.invalid', token: 'fake', now, fetch: fake.fetch.bind(fake) }))
+])
+console.log(real)
+assert.deepEqual(real, double)
+console.log('Upstash and the local double agree')
+process.exit()

@@ -208,7 +208,7 @@ test('Vercel waits for release even on disconnect during acquisition', { timeout
         registered = pending.length
         if (duringSetup) abort.abort()
       }
-      if (init.body?.includes("'ZREM'")) {
+      if (init.body?.includes("'ZREM', key, ARGV[1]")) {
         releases++
         releasing.resolve()
         await gate.promise
@@ -256,7 +256,7 @@ test('a healthy stream renews both places and a lost lease closes it', async t =
 test('even eight failed releases leave room to reconnect after 45 seconds', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] })
   const db = backend()
-  const down = db.instance((url, init) => init.body?.includes("'ZREM'")
+  const down = db.instance((url, init) => init.body?.includes("'ZREM', key, ARGV[1]")
     ? new Response(null, { status: 503 }) : db.request(url, init))
   const other = db.instance()
   for (let i=0; i<8; i++) await (await status(send(down, listen), 200)).body.cancel()
@@ -264,5 +264,25 @@ test('even eight failed releases leave room to reconnect after 45 seconds', asyn
   await status(send(other, listen), 429)
   t.mock.timers.tick(1)
   await (await status(send(other, listen), 200)).body.cancel()
+  for (const group of db.redis.leases.values()) assert.equal(group.size, 0)
+})
+
+test('a device takes over the place it left behind, and nobody else does', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] })
+  const db = backend({ streams: { book: 1, ip: 1 } })
+  const as = listener => ({ ...listen, headers: { 'zonu-listener': listener } })
+  const mine = 'a'.repeat(32)
+  // Vercel never said that this one has gone.
+  const left = await status(send(db.instance(), as(mine)), 200)
+  for (const other of ['b'.repeat(32), 'a'.repeat(31), 'a'.repeat(33), ''])
+    await status(send(db.instance(), as(other)), 429)
+  const back = await status(send(db.instance(), as(mine)), 200)
+  for (const group of db.redis.leases.values()) assert.equal(group.size, 1)
+  t.mock.timers.tick(30000)
+  await setImmediate()
+  assert.match(await left.text(), /: open/) // It has ended.
+  assert.equal(db.redis.subscribers.size, 1)
+  for (const group of db.redis.leases.values()) assert.equal(group.size, 1)
+  await back.body.cancel()
   for (const group of db.redis.leases.values()) assert.equal(group.size, 0)
 })

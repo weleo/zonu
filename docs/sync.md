@@ -1029,6 +1029,12 @@ Before reserving a place, the Function registers a promise with [Vercel's
 disconnects during setup, that promise waits for the release attempt. Redis checks both places together on its own clock.
 A failed renewal closes the stream. A late renewal cannot bring a released or expired place back.
 
+Vercel doesn't always report a disconnect. In a trial on 1 January 2027, 18 of 67 devices that left before the answer kept their place,
+and the Function went on renewing it for nobody. Eight of those lock a book out until the streams end after 780 seconds.
+So a device sends `Zonu-Listener`, 32 random hex digits made at every launch and never saved. A new stream under the same name takes over
+the place of the old one, which ends at its next renewal. A ninth device is still refused. The server learns only that two streams
+came from the same launch.
+
 This worked across simulated instances. Confirm it with Upstash before launch as the [command
 page](https://upstash.com/docs/redis/commands/pub-sub/subscribe) and the REST page disagree. A failed publish does not
 change the result of a committed write. A failed limit check stops the request with 503.
@@ -1523,6 +1529,11 @@ On local Postgres 18.4 the median commit of 215,092 changes fell from 1,436 ms t
 schema. Filling the book in batches of 256 took 3.57 seconds instead of 2.98. These are direct database timings.
 The HTTP script took 100 ms for the commit and 1 ms for the retry over loopback with local Postgres and Redis.
 Repeat it on the intended Neon size to measure the hosted path.
+
+### Try the Redis scripts on Upstash
+
+`node sync/bench/redis.mjs --scratch` runs the scripts for limits and places and the messages on a real store and on the local double, side by
+side, and compares the answers. Give it `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` of a scratch store. Both agreed on 1 January 2027.
 
 ### Restore with the service stopped
 

@@ -154,7 +154,9 @@ export function handler({ store = new MemoryStore(), now = Date.now, redis, ...o
       return result
     }
     if (op.type === 'events') {
-      return events(bus, name, ip, op.since, () => execute({ type: 'head' }), request.signal, limits)
+      // Only a name of full length can take a place over. Without one the place is just the stream's own.
+      const listener = request.headers.get('zonu-listener')?.match(/^[0-9a-f]{32}$/)?.[0]
+      return events(bus, name, ip, listener, op.since, () => execute({ type: 'head' }), request.signal, limits)
     }
     const result = await execute(op)
     if (result.acks?.length || op.type === 'delete') {

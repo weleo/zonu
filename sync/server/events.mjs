@@ -19,7 +19,7 @@ export function localEvents() {
   }
 }
 
-export async function events(bus, name, ip, since, readHead, signal, limits) {
+export async function events(bus, name, ip, listener, since, readHead, signal, limits) {
   const { heartbeat, duration, streams, waitUntil } = limits
   const started = performance.now()
   const cleanup = Promise.withResolvers()
@@ -59,7 +59,7 @@ export async function events(bus, name, ip, since, readHead, signal, limits) {
       // Register before reserving a place. Even an abort during acquisition
       // must keep the invocation alive until Redis answers the release.
       waitUntil?.(cleanup.promise)
-      lease = await bus.acquire([['book:' + name, streams.book], ['ip:' + ip, streams.ip]], leaseMs)
+      lease = await bus.acquire([['book:' + name, streams.book], ['ip:' + ip, streams.ip]], leaseMs, listener)
       if (!lease) throw new Response(null, { status: 429, headers: { 'Retry-After': '15' } })
       signal.throwIfAborted()
       renewal = setTimeout(renew, renewMs)

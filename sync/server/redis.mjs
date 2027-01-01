@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { MAX } from '../js/wire.mjs'
+import { MAX, hex, random } from '../js/wire.mjs'
 
 // One timestamp per bucket: the instant it will next be full. Charge in
 // order so an exhausted IP can't create keys for arbitrarily many books.
@@ -18,20 +18,30 @@ return 0`
 
 // Check both sets before writing either. Use one clock across instances.
 // A renewal (no capacities) may never recreate an expired or released id.
+// An id starts with the listener's name. Whoever comes back under the same name
+// takes over the place left behind, and the old stream fails its next renewal.
 const lease = `
 local time = redis.call('TIME')
 local now = time[1] * 1000 + math.floor(time[2] / 1000)
 local ttl = tonumber(ARGV[1])
 local id = ARGV[2]
+local name = string.sub(id, 1, 33)
+local old = {}
 for i, key in ipairs(KEYS) do
   if #ARGV == 2 then
     if tonumber(redis.call('ZSCORE', key, id) or '0') <= now then return 0 end
   else
     redis.call('ZREMRANGEBYSCORE', key, '-inf', now)
-    if redis.call('ZCARD', key) >= tonumber(ARGV[i+2]) then return 0 end
+    local others = 0
+    old[i] = {}
+    for _, member in ipairs(redis.call('ZRANGE', key, 0, -1)) do
+      if string.sub(member, 1, 33) == name then table.insert(old[i], member) else others = others + 1 end
+    end
+    if others >= tonumber(ARGV[i+2]) then return 0 end
   end
 end
-for _, key in ipairs(KEYS) do
+for i, key in ipairs(KEYS) do
+  for _, member in ipairs(old[i] or {}) do redis.call('ZREM', key, member) end
   redis.call('ZADD', key, now + ttl, id)
   redis.call('PEXPIRE', key, ttl)
 end
@@ -78,8 +88,9 @@ export class Redis {
       ...buckets.flatMap(([, capacity, rate]) => [capacity, rate]))
   }
 
-  async acquire(buckets, leaseMs) {
-    const id = randomUUID()
+  // `listener` is 32 hex digits, or missing for somebody who never takes over a place.
+  async acquire(buckets, leaseMs, listener = hex(random(16))) {
+    const id = listener + ':' + randomUUID()
     const keys = buckets.map(([key]) => 'zonu:v1:live:' + key)
     const claim = (...capacities) => this.command('EVAL', lease, keys.length, ...keys, leaseMs, id, ...capacities)
     const ok = await claim(...buckets.map(([, capacity]) => capacity))
