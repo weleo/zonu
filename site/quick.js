@@ -229,8 +229,8 @@ async function show() {
   add()
 }
 
-// Control, Option and W, as they are on the desk.
-let held = [false, false, false]
+// Control and Space, as they are on the desk.
+let held = [false, false]
 
 // Lets go of the keys on the page, except for those that somebody holds.
 function release() {
@@ -286,18 +286,18 @@ new IntersectionObserver(([entry]) => {
 // The real keys work, too, and go down on the page as they do on the desk.
 function press(event) {
   const down = event.type === 'keydown'
-  const w = event.code === 'KeyW'
-  held = [event.ctrlKey, event.altKey, w ? down : held[2]]
+  const space = event.code === 'Space'
+  held = [event.ctrlKey, space ? down : held[1]]
   if (!near) return
   release()
-  if (!down || !w || !event.ctrlKey || !event.altKey || event.repeat) return
+  if (!down || !space || !event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.repeat) return
   event.preventDefault()
   call()
 }
 addEventListener('keydown', press)
 addEventListener('keyup', press)
 addEventListener('blur', () => {
-  held = [false, false, false]
+  held = [false, false]
   release()
 })
 
