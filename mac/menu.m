@@ -3,19 +3,19 @@
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 
-// UNDO and REDO are the toolkit's own items. Only whether they can be chosen comes from Zonu.
-enum { REDO = 125, UNDO = 126, DOCK = 127 };
+// UNDO and REDO are the toolkit's own items. Only whether they can be chosen comes from Zonu. The same as in core/menu.blood.
+enum { REDO = 189, UNDO = 190, DOCK = 191 };
 
 static NSMutableArray<NSNumber *> *chosen;
 static NSMutableArray<NSMenuItem *> *alternatives;
 static NSMutableArray<NSMenuItem *> *commands;
-static uint64_t can[2], on[2];
+static uint64_t can[3], on[3];
 // The items that share their key with a later one, and that key.
 static NSMapTable<NSMenuItem *, NSString *> *shared;
 // What Undo and Redo are called for Zonu, and for a panel of macOS.
 static NSArray<NSString *> *titles, *plain;
 
-static BOOL bit(const uint64_t words[2], NSInteger tag) {
+static BOOL bit(const uint64_t words[3], NSInteger tag) {
     return tag > 0 && tag < DOCK && (words[tag / 64] >> (tag % 64) & 1);
 }
 
@@ -230,11 +230,13 @@ uint32_t zonu_menu_next(void) {
 }
 
 // One bit for each number: whether it can be chosen, and whether it has a tick.
-void zonu_menu_state(uint64_t low, uint64_t high, uint64_t ticks, uint64_t more) {
-    can[0] = low;
-    can[1] = high;
-    on[0] = ticks;
-    on[1] = more;
+void zonu_menu_state(uint64_t can0, uint64_t can1, uint64_t can2, uint64_t on0, uint64_t on1, uint64_t on2) {
+    can[0] = can0;
+    can[1] = can1;
+    can[2] = can2;
+    on[0] = on0;
+    on[1] = on1;
+    on[2] = on2;
     // A disabled command must let the other command with the same key through.
     for (NSMenuItem *item in shared) {
         NSString *key = bit(can, item.tag) ? [shared objectForKey:item] : @"";
