@@ -38,7 +38,9 @@ Zonu was called Ding until 0.1.0. What that version had is in
   saves. It suggests your tags, can be dragged by its upper edge, and starts in the Inbox or in Today, as you set it in
   Settings → General.
 - In Quick Add, ⌘S and ⇧⌘D open a calendar for the start or the deadline, or you type “fri 5pm”, which also sets a
-  reminder. Type to find a list, too. The panel grows smoothly unless your Mac is set to reduce motion.
+  reminder. The panel grows smoothly unless your Mac is set to reduce motion.
+- ⇧⌘M in Quick Add says where the to-do goes: type to find a project, an area or a heading, or to make a new project, which
+  is saved together with the to-do.
 - ⇧⌘T in Quick Add finds, makes and removes tags for the new to-do. Quick Add also has the text size you chose in
   Settings → Appearance.
 - Press ⌃⌥Space in another app to open Quick Add with a link to the web page, email or file you are looking at. macOS asks
