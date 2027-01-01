@@ -145,6 +145,8 @@ pub struct Runner {
     priv lost: Option<[u8; 32]> = .None
     /// The one that is only off as long as the power stays, see `News.Left`, and whether the server didn't say that it deleted its book.
     priv half: Option<([u8; 32], bool)> = .None
+    /// What the Keychain has removed since Zonu started. The file may still have it as away.
+    priv removed: Vec<[u8; 32]> = []
     priv runs: bool = false
     /// Counts the workers that were started, and is the number of the last one.
     run: u64 = 0
@@ -436,6 +438,7 @@ priv fn Runner.finish(mut r: Runner, mut a: zonu.App, lanes: Lanes, done: Done) 
         .Leave { turn, book, unsure } => if r.left(mut a, turn, book, done is .Forgot { ok: true }, unsure) { r.sweep(lanes) }
         // One that can't go is no reason to keep the others.
         .Sweep { id } => {
+            if done is .Forgot { ok: true } { r.removed.push(id) }
             let k = if marks(r.dir) is .Some(m) { m.away.find_index({ x => x == id }) ?? 0 } else { 0 }
             r.sweep_from(lanes, if done is .Forgot { ok: true } && r.is_rid_of(id) { k } else { k + 1 })
         }
@@ -504,16 +507,20 @@ priv fn Runner.sweep_from(mut r: Runner, lanes: Lanes, k: u64) needs { std.sys.F
     if marks(r.dir) is .Some(m) && k < m.away.len() { r.give(lanes, .Sweep { id: m.away[k] }, .Forget { book: m.away[k] }) }
 }
 
-/// The number is off. Whether nothing of it is left. If it is still there, and the word that it is off may not survive a power cut, it could
-/// start again, so then the page doesn't call it off for good.
+/// The number is off. Whether nothing of it is left. If the word that it is off may not survive a power cut, the one before it may come back. So
+/// as long as that could turn on a number that is still there, this one or one from before, the page doesn't call it off for good. Trying
+/// again removes the next of them.
 priv fn Runner.left(mut r: Runner, mut a: zonu.App, turn: u64, book: [u8; 32], gone: bool, unsure: bool) -> bool needs { std.sys.Fs } {
     r.part()
     r.seal = .None
-    let clean = gone && r.is_rid_of(book)
-    let half = !gone && !(mark_off(r.dir) is .Firm)
-    r.half = if half { .Some((book, unsure)) } else { .None }
-    r.say(mut a, turn, .Left { clean, unsure, half })
-    clean
+    if gone { r.removed.push(book) }
+    let rid = gone && r.is_rid_of(book)
+    let back: Option<[u8; 32]> = if mark_off(r.dir) is .Firm { .None } else if !gone { .Some(book) }
+        else if marks(r.dir) is .Some(m) { if m.away.find_index({ x => !r.removed.contains(x) }) is .Some(i) { .Some(m.away[i]) } else { .None } }
+        else { .Some(book) }
+    r.half = if back is .Some(id) { .Some((id, unsure)) } else { .None }
+    r.say(mut a, turn, .Left { clean: rid && back is .None, unsure, half: back is .Some(_) })
+    rid
 }
 
 priv fn Runner.forget(mut r: Runner, mut a: zonu.App, lanes: Lanes, turn: u64) needs { std.sys.Fs, Vault } {
@@ -560,7 +567,7 @@ priv fn Runner.carry_out(mut r: Runner, mut a: zonu.App, lanes: Lanes, source: z
             if meant != book { r.unkept(mut a, turn, false) }
             else if r.is_unsure() { r.unkept(mut a, turn, false) }
             else if !(mark_taking(r.dir, id, r.used()) is .Firm) { r.unkept(mut a, turn, true); r.sweep(lanes) }
-            else { r.give(lanes, .Take { turn, book, secret }, .Keep { secret }) }
+            else { r.removed.retain { x => x != id }; r.give(lanes, .Take { turn, book, secret }, .Keep { secret }) }
         }
         .Look { secret } => r.give(lanes, .Look { turn }, .Look { secret })
         .Recall => if r.secret is .Some(secret) && book_id(secret) is .Some(id) { r.give(lanes, .Recall { turn }, .Read { book: id }) }

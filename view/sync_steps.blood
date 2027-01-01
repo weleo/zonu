@@ -236,6 +236,10 @@ pub struct Pane {
     /// Somebody wanted to go on with what is typed.
     pub tried: bool = false
     pub said: Said = .Nothing
+    /// While there is no number: what is still to be known about turning off the last one. Unlike `said` it stays until that is different.
+    pub off: Said = .Nothing
+    /// The last word was that the number, or the file about it, can't be read.
+    priv locked: bool = false
     /// On `Page.Locked`: it isn't the Keychain, but the file that says whether its number is to be used.
     pub disk: bool = false
     pub camera: Camera = .Off
@@ -333,7 +337,8 @@ priv fn Pane.drop_number(mut p: Pane) {
 
 priv fn Pane.home(mut p: Pane) {
     p.drop_number()
-    p.go(if p.on { .On } else { .Off })
+    p.go(if p.locked { .Locked } else if p.on { .On } else { .Off })
+    if p.page is .Off { p.said = p.off }
 }
 
 /// The settings were closed or show another page. Nothing stays of what was begun: no number, no
@@ -408,7 +413,8 @@ pub fn Pane.act(mut p: Pane, move act: Act) {
     // Even Show number would start a later turn while we still don't know which number is in use.
     if p.pending() is .Some(_) && !(act is .Stop) { return }
     match move act {
-        .Start => if p.page is .Off { p.go(.Ways) }
+        // Nothing new begins while the last number could still come back.
+        .Start => if p.page is .Off && !(p.off is .Halfway) { p.go(.Ways) }
         .First => if p.page is .Ways | .Empty { p.drop_number(); p.go(.Warn); p.asks = p.problem }
         .Have => if p.page is .Ways { p.go(.Join) }
         .Back => match p.page {
@@ -484,7 +490,7 @@ pub fn Pane.act(mut p: Pane, move act: Act) {
             let of = if p.status is .Refused { p.problem } else { Option<zonu.sync.Problem>.None }
             p.status = .Trying { again: true }
             p.order(.Retry { of }, true)
-        } else if p.page is .Off && p.said is .Halfway {
+        } else if p.page is .Off && p.off is .Halfway {
             p.go(.Wait { what: .Leave })
             let number = p.number
             p.order(.Leave { number }, false)
@@ -674,7 +680,9 @@ priv fn Pane.heed(mut p: Pane, word: zonu.sync.seam.Word) {
         p.on = false
         p.synced = .None
         p.problem = .None
-    } else if news is .Running { .. } | .Step { .. } { p.on = true }
+    } else if news is .Running { .. } | .Step { .. } { p.on = true; p.off = .Nothing }
+    if news is .Left { clean, unsure, half } { p.off = if half { .Halfway } else if unsure { .Stranded } else if clean { .Nothing } else { .Leftover } }
+    if status { p.locked = news is .Locked { .. } }
     if p.on != was || is_new && news is .Running { .. } | .Step { .. } { p.renumber() }
     match news {
         .Off => if p.page is .Wait { .. } | .Locked { p.home() }
@@ -692,12 +700,11 @@ priv fn Pane.heed(mut p: Pane, word: zonu.sync.seam.Word) {
             p.stands(problem, at_s)
             if is_it || p.page is .Locked { p.home() }
         }
-        .Left { clean, unsure, half } => {
+        .Left { .. } => {
             // Nothing that was said of this number counts any more.
             p.given.retain { g => g.turn > turn }
             p.since = std.num.max(p.since, turn + 1)
-            if p.page is .Wait { what: .Leave } { p.home() }
-            if (!clean || unsure) && p.page is .Off | .On { p.go(.Off); p.said = if half { .Halfway } else if unsure { .Stranded } else { .Leftover } }
+            if p.page is .Wait { what: .Leave } | .Off | .On { p.home() }
         }
         .Unleft => {
             if is_it { p.home() }
@@ -767,10 +774,12 @@ pub fn App.sync_hear(mut a: zonu.App, word: zonu.sync.seam.Word) {
     a.sync = .Some(move p)
 }
 
-/// The settings were closed or show another page.
+/// The settings were closed or opened, or show another page. What was answered while nobody could see the page waits for them there.
 pub fn App.sync_hide(mut a: zonu.App) {
     let .Some(p) = std.mem.replace(mut a.sync, .None) else { return }
+    let unseen: zonu.sync_pane.Said = if a.settings && a.tab is .Sync { .Nothing } else { p.said }
     p.hide()
+    if !(unseen is .Nothing) { p.said = unseen }
     a.sync = .Some(move p)
 }
 

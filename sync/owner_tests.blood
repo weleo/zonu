@@ -105,6 +105,19 @@ layer Loose(dir: str): std.sys.Fs needs { std.sys.Fs } {
     ..
 }
 
+/// The same for both threads, as long as there is a file `fault` in the folder.
+layer Unordered(dir: str): std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if path == dir && std.sys.Fs.exists("$dir/fault")? { fail std.sys.io_of(5, path) }
+        std.sys.Fs.open(path, how)?
+    }
+    fn sync_dir_os(path: std.path.OsPath) fails { std.sys.IoError } {
+        if std.sys.Fs.exists("$dir/fault")? { fail std.sys.io_of(5, dir) }
+        std.sys.Fs.sync_dir_os(path)?
+    }
+    ..
+}
+
 fn book_of(title: str) -> zonu.Book {
     let b = zonu.Book.new()
     let _ = b.add(todo(title))
@@ -516,7 +529,7 @@ test "a search shows what others changed, and not what was read before" {
 // ---- With a worker ----
 
 @derive(Copy)
-enum Edge { Leave, Stay, NoMark, Unread, Erase, NoEraseMark, Unsure, Lost, Stuck, Cut, Full, Half, Rejected, Renewal, Restart, Rejoined, HalfOff }
+enum Edge { Leave, Stay, NoMark, Unread, Erase, NoEraseMark, Unsure, Lost, Stuck, Cut, Full, Half, Rejected, Renewal, Restart, Rejoined, HalfOff, ChangeThenOff }
 
 /// Nothing works in it.
 layer Useless: Vault {
@@ -595,7 +608,8 @@ fn by_hand(edge: Option<Edge>) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, s
     provide { Pretend(3), Central } { scope {
         let works = edge is .Some(_)
         let worker = fork {
-            if works { provide { Wire, Radio, Silent } { work(dir, [], p.2, p.3, p.4, p.5) } }
+            if edge is .Some(.ChangeThenOff) { provide { Unordered(dir), Wire, Radio, Silent } { work(dir, [], p.2, p.3, p.4, p.5) } }
+            else if works { provide { Wire, Radio, Silent } { work(dir, [], p.2, p.3, p.4, p.5) } }
             else { provide { Useless } { provide { Wire, Radio, Silent } { work(dir, [], p.2, p.3, p.4, p.5) } } }
         }
         let to = lanes(p)
@@ -757,14 +771,49 @@ fn play_edge(mut s: AppHere, to: Lanes, edge: Edge) needs { ui.WindowHost, Hub, 
             s.until(to, { s => s.status() is .Synced })
             assert s.has("A") && !s.has("private backup") && s.a.book.todos.len() == 1
         }
+        // A new number took the place of this one, and then sync was turned off, while nobody could say that the drive keeps the order. So the
+        // word that this one is on could come back, and what somebody writes then must not get to the server.
+        .ChangeThenOff => {
+            s.linger(to)
+            s.hears(to, .Stands { problem: Problem { step: .Later { status: 422, wait_s: 0 } } })
+            s.turn(to)
+            s.press([.Renew, .Understood])
+            with(mut s.a, { mut p => p.fresh(.Some(OTHER), .None) })
+            s.press([.Noted, .Continue])
+            assert is_about(s.asked(to), "keep", OTHER)
+            let was = std.sys.Fs.read(mark_file(s.dir))?
+            std.sys.Fs.write("${s.dir}/fault", [1u8])?
+            provide { Loose(s.dir) } {
+                s.told(to, .Kept { ok: true })
+                assert s.page() is .On && s.runner.secret == .Some(OTHER) && to.jobs.try_recv().ok() is .None
+                s.press([.Leave, .Ask { what: .Off }, .Sure { what: .Off }])
+                assert is_about(s.asked(to), "forget", OTHER)
+                s.told(to, .Forgot { ok: true })
+                assert s.page() is .Off && s.said() is .Halfway
+                s.press([.Retry])
+                assert is_about(s.asked(to), "forget", SECRET)
+                s.told(to, .Forgot { ok: true })
+                assert s.page() is .Off && s.said() is .Leftover
+            }
+            std.sys.Fs.remove("${s.dir}/fault")?
+            let now = Hub.head()
+            std.sys.Fs.write(mark_file(s.dir), was)?
+            s.begins(to, [])
+            s.add("private after turning off")
+            s.linger(to)
+            assert s.page() is .Off && !s.runner.is_running() && Hub.head() == now
+        }
         // The Keychain keeps the number, and the word that it is off could still get lost. So the page doesn't call it off for good, and trying again
         // does both once more.
         .HalfOff => {
             provide { Loose(s.dir) } {
                 s.press([.Leave, .Ask { what: .Off }, .Sure { what: .Off }])
                 assert is_about(s.asked(to), "forget", SECRET)
-                for _ in 0..2u64 {
+                for closed in [false, true] {
+                    // Also if nobody looks when it comes to nothing.
+                    if closed { s.send(.Settings { open: false }) }
                     s.told(to, .Forgot { ok: false })
+                    if closed { s.send(.Settings { open: true }) }
                     assert s.page() is .Off && s.said() is .Halfway && !s.runner.is_running()
                     s.press([.Retry])
                     assert is_about(s.asked(to), "forget", SECRET)
@@ -899,6 +948,7 @@ test "what a worker says after its end changes nothing, and neither does what it
 
 test "an earlier yes sends nothing of a book that came after it" { provide { ui.WindowHost, std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { by_hand(.Some(.Rejoined))? } }
 test "turned off is only called off for good once it is" { provide { ui.WindowHost, std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { by_hand(.Some(.HalfOff))? } }
+test "turned off after a new number, nothing is sent to the one before, also after a power cut" { provide { ui.WindowHost, std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { by_hand(.Some(.ChangeThenOff))? } }
 
 test "each start asks the Keychain to remove every number that has to go, whatever is the matter with the others" {
     provide { std.sys.Host, std.os.Libc, Pretend(3) } {
@@ -977,6 +1027,54 @@ test "as long as a power cut could bring the number before back, nothing of it g
             s.begins(to, [SECRET, OTHER])
             assert s.page() is .On && s.runner.secret == .Some(SECRET) && std.sys.Fs.read_text(file(s.dir))? == "what was known about the first"
             assert is_about(to.jobs.try_recv().ok(), "forget", OTHER)
+        }
+    }
+}
+
+/// A new number took the place of one that is in use, and then sync is turned off, all while the drive doesn't say that it keeps the order. So a
+/// power cut could bring back the word that the first one is on.
+test "sync isn't called off for good while a number from before could come back" {
+    provide { std.sys.Host, std.os.Libc, Pretend(3) } {
+        for works in [false, true] {
+            let t = std.r#test.TempDir.with_prefix("zonu-owner")?
+            defer std.r#test.TempDir.close(move t)?
+            let p = pipes()
+            defer release(move p)
+            let to = lanes(p)
+            let s = seat(t.path(), to, book_of("A"))?
+            s.start(to, SECRET)
+            s.runner.runs = false
+            s.a.worker.owns = false
+            with(mut s.a, { mut p => p.orders.push(zonu.sync.seam.Errand { turn: 99, order: .Create { secret: OTHER, book: p.book } }); p.turn = 99 })
+            assert is_about(s.asked(to), "keep", OTHER)
+            let firm = std.sys.Fs.read(mark_file(s.dir))?
+            provide { Loose(s.dir) } {
+                s.told(to, .Kept { ok: true })
+                assert s.runner.secret == .Some(OTHER) && to.jobs.try_recv().ok() is .None
+                s.runner.runs = false
+                s.a.worker.owns = false
+                s.press([.Leave, .Ask { what: .Off }, .Sure { what: .Off }])
+                assert is_about(s.asked(to), "forget", OTHER)
+                s.told(to, .Forgot { ok: true })
+                assert s.page() is .Off && s.said() is .Halfway
+                s.press([.Retry])
+                assert is_about(s.asked(to), "forget", SECRET)
+                s.told(to, .Forgot { ok: false })
+                s.send(.Settings { open: false })
+                s.send(.Settings { open: true })
+                assert s.page() is .Off && s.said() is .Halfway
+                s.press([.Retry])
+                assert is_about(s.asked(to), "forget", SECRET)
+                s.told(to, .Forgot { ok: works })
+                // Both are gone from the Keychain now, or the first one still isn't.
+                assert s.page() is .Off && s.said() == (if works { zonu.sync_pane.Said.Leftover } else { zonu.sync_pane.Said.Halfway })
+            }
+            // The power fails, and the file from before is back. Only what the page warned of can start.
+            std.sys.Fs.write(mark_file(s.dir), firm)?
+            let keys: Vec<[u8; 16]> = []
+            if !works { keys.push(SECRET) }
+            s.begins(to, keys)
+            assert s.runner.is_running() != works
         }
     }
 }

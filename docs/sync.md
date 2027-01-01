@@ -1514,7 +1514,11 @@ Each order is one change of that file, with everything that can fail without har
   in between, the attempt ends there, and nothing that somebody agreed to earlier takes its place.
 - **Turned off, but only halfway.** If the record of Turn off is only `There` and the number is still in the Keychain, a power cut could bring both
   back. So the page says that sync couldn't be turned off completely, and **Try again** does both steps once more. If one of the two is certain,
-  sync is off for good.
+  sync is off for good. The same holds for a number from before that is still away, as the word that it is on could come back too: as long as
+  the record is only `There`, sync is off for good once none of them is left in the Keychain.
+- **What stands is there whenever the page opens.** Turned off halfway, something left over, and a number that can't be read are states of the page
+  (`Pane.off`, `Pane.locked`), not a word on what was just done. Closing the settings or showing another page doesn't change them. Any other
+  answer that comes while the settings are closed waits there to be read once.
 - **If a power cut could still undo the step** (`There` below), nothing of the old number is removed before the next start.
 
 **What became of a write** has three answers ([`sync/written.blood`](../sync/written.blood)). A file takes the place of the one before by being
