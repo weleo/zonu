@@ -1,0 +1,119 @@
+/// The worker on threads of its own, as in the app. What can happen in which order is in `worker_tests`.
+namespace zonu.sync
+
+/// One server for all.
+shareable service Hub {
+    fn ask(ask: Ask) -> Answer
+    fn head() -> u64
+}
+
+layer Central: Hub {
+    let server: std.sync.Mutex<Server> = std.sync.Mutex.new(Server {})
+
+    fn ask(ask: Ask) -> Answer { server.with { mut s => s.answer(ask) catch { std.Malformed { .. } => Answer { status: 400 } } } }
+    fn head() -> u64 { server.with { mut s => s.head } }
+}
+
+/// The way there takes as long as it does on one Mac.
+layer Wire: Line needs { Hub, std.sys.Clock } {
+    fn send(ask: Ask, _bearer: str) -> Answer {
+        std.time.sleep(std.time.nanos(300_000))
+        Hub.ask(ask)
+    }
+    fn halt(_on: bool) {}
+}
+
+layer Antenna: Ear needs { Hub, std.sys.Clock } {
+    let seen: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let ends: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+
+    fn listen(since: u64, _bearer: str) -> bool { seen.store(since, .Relaxed); true }
+    fn heard() -> i64 {
+        if ends.load(.Acquire) { return -1 }
+        let head = Hub.head()
+        if head > seen.swap(head, .Relaxed) { return head.to_i64() }
+        std.time.sleep(std.time.nanos(200_000))
+        0
+    }
+    fn hush() { ends.store(true, .Release) }
+}
+
+/// A window that nobody sees.
+struct Glass { book: zonu.Book, ours: Ours = Ours {}, gone: Option<bool> = .None }
+
+fn Glass.look(mut g: Glass, inbox: std.sync.Channel<Note>, news: std.sync.Channel<News>) {
+    while news.recv_timeout(0).ok() is .Some(one) {
+        match move one {
+            .Book { book, id, turn } => { let _ = g.ours.took(mut g.book, move book, id, turn, inbox) }
+            .Stands { .. } | .Saves { .. } | .TooLong { .. } => ()
+            .Gone { saved } => g.gone = .Some(saved)
+        }
+    }
+}
+
+/// Somebody types in both windows for a while, as fast as it goes. Then both have the same, and all of it, on the disk too.
+fn type_in_both(mut l: Luck, times: u64, dirs: [str], to: (std.sync.Channel<Note>, std.sync.Channel<Note>), from: (std.sync.Channel<News>, std.sync.Channel<News>))
+    needs { std.sys.Fs, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed }
+{
+    let all = [Glass { book: zonu.Book.new() }, Glass { book: zonu.Book.new() }]
+    let wrote: Vec<str> = []
+    for n in 0..times {
+        let i = l.to(2)
+        if i == 0 { all[0].look(to.0, from.0) } else { all[1].look(to.1, from.1) }
+        let title = "$n of $i"
+        let _ = all[i].book.add(todo(title))
+        if i == 0 { all[0].ours.edited(all[0].book, to.0) } else { all[1].ours.edited(all[1].book, to.1) }
+        wrote.push(title)
+        if l.to(3) == 0 { std.time.sleep(std.time.nanos(l.to(6_000_000))) }
+    }
+    let until = std.sys.Clock.now() + 20_000_000_000
+    loop {
+        for i in 0..2u64 { if i == 0 { all[0].look(to.0, from.0) } else { all[1].look(to.1, from.1) } }
+        if all[0].book.todos.len() == wrote.len() && tell(all[0].book) == tell(all[1].book) { break }
+        assert std.sys.Clock.now() < until
+        std.time.sleep(std.time.millis(1))
+    }
+    for title in wrote { assert all[0].book.todos.filter({ t => t.title == title }).len() == 1 }
+    let _ = to.0.send(.Leave)
+    let _ = to.1.send(.Leave)
+    for i in 0..2u64 {
+        while all[i].gone is .None {
+            if i == 0 { all[0].look(to.0, from.0) } else { all[1].look(to.1, from.1) }
+            assert std.sys.Clock.now() < until
+            std.time.sleep(std.time.millis(1))
+        }
+        assert all[i].gone == .Some(true)
+        assert (zonu.store.parse(std.sys.Fs.read_text(zonu.store.file(dirs[i]))?) ?? zonu.Book.new()) == all[i].book
+    }
+}
+
+test "two windows, two workers and all their threads" (seed: u64) {
+    provide { std.sys.Host, std.tasks.PoolTasks, Pretend(seed) } { provide { Central } {
+        let t = std.r#test.TempDir.with_prefix("zonu-sync")?
+        defer std.r#test.TempDir.close(move t)?
+        let dirs = [t.join("a")?, t.join("b")?]
+        for dir in dirs {
+            std.sys.Fs.make_dir_all(dir)?
+            zonu.store.save(dir, zonu.Book.new(), false)?
+        }
+        let to = (std.sync.Channel.unbounded<Note>(), std.sync.Channel.unbounded<Note>())
+        let from = (std.sync.Channel.unbounded<News>(), std.sync.Channel.unbounded<News>())
+        let luck = Luck { state: seed }
+        scope {
+            let a = fork { provide { Folder(dirs[0], 0), Wire, Antenna, Silent } { let _ = try run(SECRET, zonu.Book.new(), to.0, from.0) } }
+            let b = fork { provide { Folder(dirs[1], 0), Wire, Antenna, Silent } { let _ = try run(SECRET, zonu.Book.new(), to.1, from.1) } }
+            let said: Option<()> = try type_in_both(mut luck, 150, dirs, to, from)
+            let _ = to.0.send(.Leave)
+    let _ = to.1.send(.Leave)
+            a.join_ok()
+            b.join_ok()
+            assert said is .Some(_)
+        }
+        let (x, y) = move to
+        std.sync.Channel.release(move x)
+        std.sync.Channel.release(move y)
+        let (x, y) = move from
+        std.sync.Channel.release(move x)
+        std.sync.Channel.release(move y)
+    } }
+}

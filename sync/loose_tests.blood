@@ -82,3 +82,132 @@ test "three devices make loose lists inside and outside two areas in different o
         }
     }
 }
+
+/// A loose list with a random id and to-dos in it, all as far along as if `d` had made and seen them before ids followed
+/// from the folder. `folder` is nothing for the one outside all areas.
+fn Device.old_loose(mut d: Device, folder: Option<zonu.sync.Id>, titles: [str]) -> zonu.sync.Id needs { Vault } fails { NoVault, NoClock } {
+    let p = Pen { stamp: zonu.sync.Stamp { hlc: tick(d.engine.replica.clock, d.now)?, node: d.engine.replica.node } }
+    let id = fresh_id()?
+    let l = d.engine.replica.state.claim(LIST, id)
+    d.engine.replica.state.all[l].write(ALIVE, flag(true), mut p)
+    d.engine.replica.state.all[l].write(PARENT, ref_value(folder), mut p)
+    d.engine.replica.state.all[l].write(NAME, text("Kein Projekt"), mut p)
+    d.engine.replica.state.all[l].write(LOOSE, flag(true), mut p)
+    for n in 0..titles.len {
+        let i = d.engine.replica.state.claim(TODO, fresh_id()?)
+        d.engine.replica.state.all[i].write(ALIVE, flag(true), mut p)
+        d.engine.replica.state.all[i].write(PARENT, ref_value(.Some(id)), mut p)
+        d.engine.replica.state.all[i].write(POS, .B { data: [100, n.to_u8() + 1] }, mut p)
+        d.engine.replica.state.all[i].write(NAME, text(titles[n]), mut p)
+        d.engine.replica.state.all[i].write(CREATED, .I { n: 29_000_000 }, mut p)
+        d.engine.replica.state.all[i].write(WHEN, text(std.json.encode(Option<zonu.When>.Some(.Someday))), mut p)
+    }
+    d.engine.replica.clock = p.stamp.hlc
+    d.engine.replica.issued = p.stamp.hlc
+    d.engine.dirty = true
+    id
+}
+
+/// Such a list from a device that sends it and is never heard of again.
+fn send_old_loose(mut s: Server, dir: str, area: bool, titles: [str]) -> zonu.sync.Id needs { std.sys.Fs, Vault, std.r#test.Asserts } fails { NoVault, NoClock, std.sys.IoError, std.Malformed } {
+    let d = device(dir, zonu.Book.new())?
+    d.done(mut s)?
+    let id = d.old_loose(if area { d.engine.replica.link_to(d.book.folders[0].id, FOLDER) } else { .None }, titles)?
+    d.done(mut s)?
+    id
+}
+
+test "that two lists show as one is no edit, and a start that is taken back moves nothing" {
+    provide { std.sys.MemFs, Pretend(77) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 0)?
+        let _ = send_old_loose(mut s, "o", false, ["0"])?
+        let _ = send_old_loose(mut s, "p", false, ["1"])?
+        let head = s.head
+        a.agree(mut b, mut s)?
+        // Both lists are still there for everybody, and nobody wrote anything.
+        assert s.head == head && a.loose_ids().len() == 1 && a.loose_ids()[0] != loose_id(.None)
+        assert [1u64 for e in a.engine.replica.state.all if e.kind == LIST && e.is_alive() && e.flag(LOOSE, false)].len() == 2
+        for t in mut b.book.todos { t.when = .None }
+        b.now += 2000
+        a.agree(mut b, mut s)?
+        assert a.book.loose_id(0) is .Some(id) && a.book.todos.len() == 2 && a.book.todos.all({ t => t.list == id && t.when is .None })
+        assert b.book.loose_id(0) is .Some(id) && b.book.todos.all({ t => t.list == id })
+        // One device moves something to the Inbox while the other plans it.
+        a.book.todos[0].when = .Some(.Someday)
+        b.book.todos[b.ix(a.book.todos[0].title)].list = zonu.INBOX
+        a.agree(mut b, mut s)?
+        head = s.head
+        a.agree(mut b, mut s)?
+        assert s.head == head && a.book.todos.all({ t => t.list != zonu.INBOX })
+    }
+}
+
+test "loose lists with random ids fold into the one whose id follows from its folder, and no to-do is lost" {
+    for seed in 0..8u64 { for known in [false, true] {
+        provide { std.sys.MemFs, Pretend(80 + seed) } {
+            let s = Server {}
+            let all = [device("a", zonu.Book.new())?, device("b", zonu.Book.new())?, device("c", zonu.Book.new())?]
+            all[0].book.add_folder("Home")
+            for i in 0..3u64 { all[i].done(mut s)? }
+            for i in 0..2u64 { for area in 0..2u64 { let _ = send_old_loose(mut s, "old $i $area", area == 1, ["$i/$area"])? } }
+            // The other two may have shown them for long.
+            if known { for _ in 0..3u64 { for i in 0..2u64 { all[i].done(mut s)? } } }
+            for area in 0..2u64 {
+                let list = all[2].book.loose_list(if area == 0 { 0 } else { all[2].book.folders[0].id }, .De)
+                all[2].book.add(zonu.Todo { list, ..todo("2/$area") })
+            }
+            let order: [u64; 3] = if seed % 2 == 0 { [0, 1, 2] } else { [2, 1, 0] }
+            for _ in 0..4u64 { for i in order { all[i].done(mut s)? } }
+            // One that goes on in what it shows does so in the right list.
+            for area in 0..2u64 { let list = all[0].book.todos[all[0].ix("0/$area")].list; all[0].book.add(zonu.Todo { list, ..todo("3/$area") }) }
+            for _ in 0..4u64 { for i in order { all[i].done(mut s)? } }
+            let head = s.head
+            for i in 0..3u64 { all[i].done(mut s)? }
+            assert s.head == head
+            for d in all {
+                let r = d.engine.replica
+                let home = d.book.folders[0].id
+                let want = [loose_id(.None), loose_id(r.link_to(home, FOLDER))]
+                let has = d.loose_ids()
+                assert has.len() == 2 && want.all({ id => has.contains(id) }) && d.book.todos.len() == 8
+                for area in 0..2u64 { for i in 0..4u64 {
+                    let t = d.book.todos[d.ix("$i/$area")]
+                    assert d.book.loose_id(if area == 0 { 0 } else { home }) == .Some(t.list)
+                } }
+                for area in 0..2u64 { assert r.state.all[r.locals.lookup(d.book.todos[d.ix("3/$area")].id) ?? 0].link(PARENT) == .Some(want[area]) }
+            }
+            assert comparable(all[0].book) == comparable(all[1].book) && comparable(all[0].book) == comparable(all[2].book)
+        }
+    } }
+}
+
+test "a device gives its own old loose list the right id, and that undoes no move of another device" {
+    provide { std.sys.MemFs, Pretend(90) } {
+        let s = Server {}
+        let start = zonu.Book.new()
+        let _ = start.add_list("Home")
+        let a = device("a", move start)?
+        a.done(mut s)?
+        let b = device("b", zonu.Book.new())?
+        b.done(mut s)?
+        let old = a.old_loose(.None, ["Paint", "Walk"])?
+        for e in mut a.engine.replica.state.all { if e.unsent { e.fresh = true } }
+        a.done(mut s)?
+        b.done(mut s)?
+        // As it is when a new Zonu opens it for the first time.
+        assert a.loose_ids() == [old] && b.loose_ids() == [old] && a.book.todos.len() == 2
+        b.book.send_to(b.book.todos[b.ix("Paint")].id, b.book.lists[1].id)
+        b.glance()
+        a.now += 600_000
+        for _ in 0..3u64 { a.done(mut s)?; b.done(mut s)? }
+        let head = s.head
+        a.agree(mut b, mut s)?
+        assert s.head == head
+        for d in [a, b] {
+            assert d.loose_ids() == [loose_id(.None)] && d.book.todos.len() == 2
+            assert d.book.list_name(d.book.todos[d.ix("Paint")].list) == "Home" && d.book.loose_id(0) == .Some(d.book.todos[d.ix("Walk")].list)
+            assert [1u64 for e in d.engine.replica.state.all if e.kind == LIST && e.is_alive() && e.flag(LOOSE, false)].len() == 1
+        }
+    }
+}

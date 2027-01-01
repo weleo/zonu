@@ -1,0 +1,87 @@
+/// The app changes more than what somebody chose. A start takes a to-do out of the Inbox, and a reminder goes along with the
+/// start day. If another device has changed that part meanwhile and the window doesn't show it yet, then what the app did
+/// there is no answer to it. So it comes out as if that had been in the window already: what was chosen counts, and the
+/// rest follows from it.
+///
+/// Two choices can lead to the same book. Anytime in the Inbox and a move to No Project are one of them. Then the project
+/// that somebody else chose stays.
+namespace zonu.sync
+
+/// The book has this, but it is nobody's edit.
+fn Entity.follow(mut e: Entity, no: u32, move value: zonu.sync.Value) {
+    let k = e.slot(no)
+    if k == e.regs.len() || e.regs[k].no != no { return }
+    e.regs[k].base = if e.regs[k].value == value { .None } else { .Some(move value) }
+    e.fresh = true
+}
+
+fn Entity.based_link(e: Entity, no: u32) -> Option<zonu.sync.Id> { ref_in(e.based(no)) }
+
+/// Whether the book had something with this id until this look.
+fn Replica.went(r: Replica, kind: u8, id: Option<zonu.sync.Id>) -> bool {
+    let .Some(x) = id else { return false }
+    x != INBOX && r.state.find(kind, x) is .Some(k) && r.state.all[k].seen != r.turn
+}
+
+/// Whether this is a list for to-dos without a project, inside or outside an area. One that is new in this look may have no
+/// fields yet.
+priv fn Replica.is_unfiled(r: Replica, id: Option<zonu.sync.Id>) -> bool {
+    id is .Some(x) && (x == loose_id(.None) || r.state.find(LIST, x) is .Some(k) && r.state.all[k].flag(LOOSE, false))
+}
+
+priv fn Replica.is_outside(r: Replica, id: Option<zonu.sync.Id>) -> bool {
+    r.is_unfiled(id) && (id == .Some(loose_id(.None)) || id is .Some(x) && r.state.find(LIST, x) is .Some(k) && r.state.all[k].link(PARENT) is .None)
+}
+
+/// A list or an area went, and what was in it had to go somewhere. Another device may have found a better place for it.
+fn Replica.follow_home(mut r: Replica, i: u64, home: Option<zonu.sync.Id>) {
+    let had = r.state.all[i].based_link(PARENT)
+    if had == home || had is .Some(_) && !r.went(LIST, had) || !(home is .None || home == .Some(INBOX) || r.is_unfiled(home)) { return }
+    // The list got the ID that it should have. Everybody shows it there anyway, and saying so could undo a move.
+    let is_same = home is .Some(x) && r.replacement(had) is .Some(n) && r.list_ref(n) == x
+    if is_same || r.state.all[i].is_hidden(PARENT) && !r.is_tidied(i) { r.state.all[i].follow(PARENT, ref_value(home)) }
+}
+
+/// Comes before anything of `t` is compared.
+fn Replica.follow_choices(mut r: Replica, t: zonu.Todo, i: u64, home: Option<zonu.sync.Id>, mut p: Pen) {
+    if r.state.all[i].anew || !r.state.all[i].keeps.is_empty() { return }
+    r.follow_home(i, home)
+    r.state.all[i].follow_start(t.when, t.remind, mut p)
+    let had = r.state.all[i].based_link(PARENT)
+    if had == home { return }
+    let before = r.state.all[i].as_based().read_json<Option<zonu.When>>(WHEN, .None)
+    // No Project is for what somebody decided about, so without a start it gets Anytime.
+    if had != .Some(INBOX) && r.is_unfiled(home) && before is .None && t.when is .Some(.Anytime) && r.state.all[i].is_hidden(WHEN) {
+        r.state.all[i].follow(WHEN, text(std.json.encode(t.when)))
+    }
+    let e = r.state.all[i]
+    // What has a start and is in the Inbox shows under No Project everywhere, see `is_planned`. So that needs no saying, and
+    // doesn't win over a move that hasn't even arrived yet.
+    let filed = had == .Some(INBOX) && r.is_outside(home) && before is .None && t.when is .Some(_)
+    // Undone before the window has caught up.
+    let is_undone = home == .Some(INBOX) && r.is_outside(had) && before is .Some(_) && t.when is .None && e.is_hidden(PARENT) &&
+        !r.is_tidied(i) && e.is_later(WHEN, PARENT, r.node)
+    if !filed && !is_undone { return }
+    r.state.all[i].follow(PARENT, ref_value(home))
+    if t.heading is .None && r.state.all[i].is_hidden(UNDER) { r.state.all[i].follow(UNDER, .Null) }
+}
+
+/// Whether `node` wrote the first of these fields, and after the second.
+priv fn Entity.is_later(e: Entity, no: u32, other: u32, node: u64) -> bool {
+    let (x, y) = (e.slot(no), e.slot(other))
+    e.has(no) && e.has(other) && e.regs[x].stamp.node == node && e.regs[x].stamp.hlc > e.regs[y].stamp.hlc
+}
+
+/// A new start day takes its reminder along, and no start day silences it.
+fn Entity.follow_start(mut e: Entity, when: Option<zonu.When>, remind: Option<i64>, mut p: Pen) {
+    if e.anew || !e.keeps.is_empty() || !e.is_hidden(REMIND) { return }
+    let was = e.as_based()
+    let had = zonu.Dates { when: was.read_json<Option<zonu.When>>(WHEN, .None), remind: was.int(REMIND) }
+    let change = zonu.DateChange.Start { to: when }
+    if had.when == when || had.remind == remind || had.after(change, 0).remind != remind { return }
+    let now = zonu.Dates { when: e.read_json<Option<zonu.When>>(WHEN, .None), remind: e.int(REMIND) }.after(change, 0).remind
+    if now != e.int(REMIND) { e.write(REMIND, int_value(now), mut p) }
+    e.follow(REMIND, int_value(remind))
+}
+
+priv fn int_value(n: Option<i64>) -> zonu.sync.Value { match n { .Some(x) => .I { n: x }, .None => .Null } }

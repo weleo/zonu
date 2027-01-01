@@ -25,6 +25,7 @@ typedef const uint8_t *T;
     X(uint32_t, seal, (T key, size_t k, T nonce, size_t o, T aad, size_t a, T plain, size_t n, uint8_t *out, size_t m), (key, k, nonce, o, aad, a, plain, n, out, m)) \
     X(uint32_t, open, (T key, size_t k, T nonce, size_t o, T aad, size_t a, T sealed, size_t n, uint8_t *out, size_t m), (key, k, nonce, o, aad, a, sealed, n, out, m)) \
     X(int64_t, send, (T method, size_t m, T url, size_t u, T bearer, size_t b, T body, size_t n, uint8_t *out, size_t o, uint64_t *about, size_t two), (method, m, url, u, bearer, b, body, n, out, o, about, two)) \
+    X(void, halt, (uint32_t on), (on)) \
     X(uint32_t, listen, (T url, size_t u, T bearer, size_t b), (url, u, bearer, b)) \
     X(int64_t, heard, (uint32_t ms), (ms)) \
     X(void, hush, (void), ()) \
