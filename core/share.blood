@@ -80,6 +80,13 @@ priv fn some_parts(mut a: zonu.App, nothing: str, mut cmds: ui.Cmds<zonu.Msg>) -
 }
 
 pub fn copy(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
+    if project(a) is .Some(i) {
+        let p = parts(a, false)
+        let n = count(p)
+        if n == 0 && !has_outline(a) { return a.say(a.lang.none_to_copy(), .None, mut cmds) }
+        a.jobs.push(.Write { text: outline(a, i, p, true) })
+        return a.say(a.lang.said_copied_list(one_line(a.heading()), n), .None, mut cmds)
+    }
     let .Some(p) = some_parts(mut a, a.lang.none_to_copy(), mut cmds) else { return }
     let n = count(p)
     let whole = a.query.is_empty() && !p.any({ s => s.ids.any({ id => a.picked.contains(id) }) })
@@ -108,6 +115,7 @@ pub fn mail(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
 
 /// Offers them to the apps and people in the Mac's share menu, where the menu was that asked for it.
 pub fn hand_over(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
+    if a.popup is .Fixed { place, x, y } { return fixed(mut a, place, x, y, mut cmds) }
     let at: Option<(f32, f32)> = match a.popup {
         .Todo { x, y, .. } | .More { x, y } => .Some((x, y))
         _ => .None
@@ -119,14 +127,15 @@ pub fn hand_over(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
     if one is .Some(id) {
         if a.visible().contains(id) { p.push(zonu.Section { title: "", ids: [id] }) }
     } else { p = parts(a, false) }
-    if count(p) == 0 { return a.say(a.lang.none_to_share(), .None, mut cmds) }
     // Even a list of one is a list. Only explicitly chosen to-dos carry their notes and subtasks.
     if one.is_none() && a.picked.is_empty() {
         let title = one_line(a.heading())
-        let text = std.text.join(lines(a.lang, title, p, a.book, a.today, .Titles), "\n")
+        let text = list_text(a, p)
+        if text.is_empty() { return a.say(a.lang.none_to_share(), .None, mut cmds) }
         a.jobs.push(.Share { text: move text, title: move title, at })
         return
     }
+    if count(p) == 0 { return a.say(a.lang.none_to_share(), .None, mut cmds) }
     let title = title_of(a, p)
     a.jobs.push(.Share { text: words(a, p), title: move title, at })
 }
@@ -151,8 +160,9 @@ priv fn words(a: zonu.App, parts: Vec<zonu.Section>) -> str {
     let .Some(i) = a.book.todo_ix(parts[0].ids[0]) else { return "" }
     let t = a.book.todos[i]
     let due = due_words(a.lang, t, a.today)
-    let out: Vec<str> = ["${named(a.lang, t.title)}${if due.is_empty() { "" } else { " ($due)" }}"]
-    for s in t.steps { if !one_line(s.title).is_empty() { out.push("- ${box(s.done)} ${one_line(s.title)}") } }
+    let prefix = if t.canceled.is_some() { "- [~] " } else { "" }
+    let out: Vec<str> = ["$prefix${named(a.lang, t.title)}${if due.is_empty() { "" } else { " ($due)" }}"]
+    for s in t.steps { if !one_line(s.title).is_empty() { out.push("- ${box(s.done, s.canceled)} ${one_line(s.title)}") } }
     let note = t.note.trim()
     if !note.is_empty() {
         out.push("")
@@ -314,16 +324,13 @@ pub fn lines(l: zonu.Lang, title: str, parts: Vec<zonu.Section>, book: zonu.Book
             let t = book.at_source(source)
             let name = named(l, t.title)
             if format is .Titles {
-                out.push("- ${box(t.is_done())} $name")
+                out.push("- ${box(t.is_done(), t.canceled)} $name")
                 continue
             }
             let due = due_words(l, t, today)
-            if clipboard && due.is_empty() && suffix(name, zonu.dates.Now { minute: today * 1440 }) is .Some(hit) {
-                // Quote a literal date, including one that already has backslashes before it.
-                name = "${name[0..hit.0]}\\${name[hit.0..name.len()]}"
-            }
-            out.push("- ${box(t.is_done())} $name${if due.is_empty() { "" } else { " ($due)" }}")
-            for s in t.steps { if !one_line(s.title).is_empty() { out.push("  - ${box(s.done)} ${one_line(s.title)}") } }
+            if clipboard && due.is_empty() { name = literal(name, today) }
+            out.push("- ${box(t.is_done(), t.canceled)} $name${if due.is_empty() { "" } else { " ($due)" }}")
+            for s in t.steps { if !one_line(s.title).is_empty() { out.push("  - ${box(s.done, s.canceled)} ${one_line(s.title)}") } }
             for n in note_lines(t.note) { out.push(if n.is_empty() { "  >" } else { "  > $n" }) }
         }
     }
@@ -333,11 +340,9 @@ pub fn lines(l: zonu.Lang, title: str, parts: Vec<zonu.Section>, book: zonu.Book
 /// A heading that looks like a task must stay a heading, even to an older reader.
 priv fn heading(l: zonu.Lang, title: str, clipboard: bool) -> str {
     let s = named(l, title)
-    if clipboard && marked(s, 0, 0).0 is .Bullet | .Open | .Done { return "\\$s" }
+    if clipboard && marked(s, 0, 0).0 is .Bullet | .Open | .Done | .Canceled { return "\\$s" }
     s
 }
-
-priv fn box(done: bool) -> str { if done { "[x]" } else { "[ ]" } }
 
 priv fn named(l: zonu.Lang, title: str) -> str {
     let s = one_line(title)
@@ -374,7 +379,7 @@ pub struct Found {
 }
 
 @derive(Copy, Eq)
-priv enum Mark { Plain, Bullet, Number, Open, Done, Quote }
+priv enum Mark { Plain, Bullet, Number, Open, Done, Canceled, Quote }
 
 priv struct Row {
     mark: Mark
@@ -404,7 +409,7 @@ pub fn read(text: str, now: zonu.dates.Now) -> Found {
     }
     let least = std.u64.MAX
     for r in rows { least = std.num.min(least, r.depth) }
-    let ours = is_ours(rows, cutting.cut)
+    let ours = is_ours(rows, cutting.cut) || is_outline(rows)
     let out: Vec<zonu.Todo> = []
     let noted = false
     for r in rows {
@@ -414,7 +419,7 @@ pub fn read(text: str, now: zonu.dates.Now) -> Found {
         if r.depth < least + 2 || out.is_empty() {
             let t = titled(r.text, ours, now)
             t.created = now.minute
-            if r.mark is .Done { t.done_at = .Some(now.minute) }
+            finish(mut t, r.mark, now.minute)
             out.push(move t)
             noted = false
             continue
@@ -425,7 +430,7 @@ pub fn read(text: str, now: zonu.dates.Now) -> Found {
             out[last].note.push(r.text)
             noted = true
         } else {
-            out[last].steps.push(zonu.Step { id: 0, title: r.text.clone(), done: r.mark is .Done })
+            out[last].steps.push(step(0, r.text.clone(), r.mark))
         }
     }
     Found { todos: move out, cut: cutting.cut, long: cutting.long }
@@ -440,10 +445,10 @@ pub struct Split {
 pub fn clipboard(text: str) -> Split { split(text, MOST_LINES, LONGEST_LINE) }
 
 /// Checklist lines use list markers, but indented > text is still a step.
-pub fn step_line(line: str) -> (str, Option<bool>) {
+pub fn step_line(line: str) -> (str, Option<zonu.State>) {
     let (_, from) = indent(line)
     let (mark, at) = marked(line, from, 0)
-    (one_line(line[at..]), match mark { .Open => .Some(false), .Done => .Some(true), _ => .None })
+    (one_line(line[at..]), match mark { .Open => .Some(.Open), .Done => .Some(.Done { at: 0 }), .Canceled => .Some(.Canceled { at: 0 }), _ => .None })
 }
 
 /// `text` line by line without control characters, up to `most` lines that aren't empty and
@@ -531,6 +536,7 @@ priv fn marked(line: str, from: u64, depth: u64) -> (Mark, u64) {
         }
     }
     for b in ["[ ]", "[]"] { if after(line, at, b) is .Some(next) { return (.Open, next) } }
+    if after(line, at, "[~]") is .Some(next) { return (.Canceled, next) }
     for b in ["[x]", "[X]"] { if after(line, at, b) is .Some(next) { return (.Done, next) } }
     (mark, at)
 }
@@ -550,9 +556,9 @@ priv fn is_ours(rows: Vec<Row>, cut: bool) -> bool {
     for i in 1..n {
         let r = rows[i]
         let fine = match r.mark {
-            .Open | .Done => r.depth == 0 || r.depth == 2
+            .Open | .Done | .Canceled => r.depth == 0 || r.depth == 2
             .Quote => r.depth == 2
-            .Plain | .Number => r.depth == 0 && r.gap && (if i + 1 == n { cut } else { rows[i + 1].depth == 0 && rows[i + 1].mark is .Open | .Done })
+            .Plain | .Number => r.depth == 0 && r.gap && (if i + 1 == n { cut } else { rows[i + 1].depth == 0 && rows[i + 1].mark is .Open | .Done | .Canceled })
             .Bullet => false
         }
         if !fine { return false }
