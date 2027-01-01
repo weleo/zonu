@@ -1,0 +1,268 @@
+/// Reads Calendar and Reminders through mac/events.m, which does all of it away from the main thread, and copies entries of
+/// Reminders. With `DELETES` it moves them: first the to-do is safely on the disk, only then does the entry go.
+namespace zonu.events
+
+/// `mac/events.m`. Everything goes as JSON.
+pub extern service Events {
+    /// `scope` keeps what is remembered on this Mac apart for different folders. 0 without a bundle, which macOS would end for asking.
+    fn start(scope: [u8]) -> u32 = "zonu_events_start"
+    /// A `Want`.
+    fn want(json: [u8]) = "zonu_events_want"
+    /// The next `Told`, or its length if `out` is too short. 0 when there is none.
+    fn take(mut out: [u8]) -> u64 = "zonu_events_take"
+    /// Asks for permission if nobody has yet: 0 for calendars, 1 for reminders.
+    fn allow(which: u32) = "zonu_events_allow"
+    /// Deletes these entries, each only if it is still what its `stamp` says.
+    fn remove(taking: [u8]) = "zonu_events_delete"
+    fn library(done: u32) = "zonu_events_library"
+    fn show(day: i64) = "zonu_events_show"
+    fn load(mut out: [u8]) -> u64 = "zonu_events_load"
+    fn save(record: [u8]) -> u32 = "zonu_events_save"
+    /// Waits a moment for entries that are being deleted.
+    fn finish() = "zonu_events_finish"
+}
+
+/// What taking entries over needs of the Mac. A test puts something else in its place.
+service Outbox {
+    /// Whether they may be deleted from Reminders, asked once.
+    fn confirm(l: zonu.Lang, app: str) -> bool
+    fn keep(record: Record, l: zonu.Lang) -> bool
+    fn remove(taking: Vec<Taking>)
+}
+
+layer Mac: Outbox needs { Events, zonu.restore.Dialog } {
+    fn confirm(l: zonu.Lang, app: str) -> bool { zonu.restore.ask(l, zonu.restore.Question { title: l.take_ask(), detail: l.take_what(app), yes: l.take_yes() }, []) is .Some(_) }
+    fn keep(record: Record, l: zonu.Lang) -> bool {
+        if Events.save(std.bytes.of_str(std.json.encode(record))) != 0 { return true }
+        zonu.restore.notice(l, l.library_failed(), l.take_unsaved())
+        false
+    }
+    fn remove(taking: Vec<Taking>) {
+        // Nothing else calls `Events.remove`.
+        if DELETES { Events.remove(std.bytes.of_str(std.json.encode(taking))) }
+    }
+}
+
+pub struct Desk {
+    priv on: bool = false
+    priv want: Want = Want {}
+    priv record: Record = Record {}
+    /// Whether what was left from the last time has been looked at.
+    priv settled: bool = false
+    priv limited: bool = false
+}
+
+pub fn open(dir: str, mut a: zonu.App) -> Desk needs { Events } {
+    let scope = std.enc.hex_32(std.hash.blake3(std.bytes.of_str(dir)))
+    if Events.start(std.bytes.of_str(scope[0..12])) == 0 { return Desk {} }
+    let raw: Vec<u8> = []
+    let n = Events.load(mut raw)
+    let record = Record {}
+    if n > 0 {
+        raw = Vec.filled(n, 0u8)
+        if Events.load(mut raw) == n { record = std.json.decode_bytes<Record>(raw) ?? Record {} }
+    }
+    a.feed.selected = record.selected.clone()
+    Desk { on: true, record: move record }
+}
+
+/// A backup replaced the book and all that was known. What it doesn't have is on offer again.
+pub fn Desk.restored(mut d: Desk, mut a: zonu.App) {
+    a.feed.selected = d.record.selected.clone()
+    d.want = Want {}
+    d.settled = false
+    for x in mut d.record.copies { x.sure = false }
+}
+
+priv fn Desk.keep(d: Desk) needs { Events } { let _ = Events.save(std.bytes.of_str(std.json.encode(d.record))) }
+
+priv fn say(mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, text: str) needs { ui.WindowHost } {
+    let _ = r.send(mut a, .Main, .Trouble { text: text.clone() }, { mut a, move msg, mut c => a.update(move msg, mut c) })
+}
+
+/// Deleting is over for these.
+priv fn Desk.removed(mut d: Desk, mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, told: Told) needs { ui.WindowHost, Events } {
+    let finished = Set.new<str>()
+    for id in told.gone { finished.insert(id.clone()) }
+    for id in told.changed { finished.insert(id.clone()) }
+    let failed = Set.new<str>()
+    for id in told.failed { failed.insert(id.clone()) }
+    d.record.taking.retain { x => !finished.contains(x.entry) }
+    let news = false
+    // They stay hidden and are tried again the next time Zonu starts.
+    for x in mut d.record.taking {
+        if failed.contains(x.entry) && !x.failed { x.failed = true; news = true }
+    }
+    d.keep()
+    if news { say(mut r, mut a, a.lang.take_failed(a.channel.name())) } else if !told.changed.is_empty() { say(mut r, mut a, a.lang.take_changed()) }
+}
+
+/// Saves the to-dos first. Until that has worked nothing has changed, here or in Reminders. Without `deletes`, which is
+/// `DELETES` outside tests, the originals stay and are only no longer offered.
+fn take_over(mut record: Record, mut a: zonu.App, home: zonu.store.Home, stamps: Vec<str>, deletes: bool) -> bool needs { Outbox, std.sys.Fs, std.os.Libc } {
+    // A newer snapshot may have arrived since the click. Only take the versions that were shown.
+    record.hide_copies(mut a)
+    let chosen = Set.new<str>()
+    for stamp in stamps { chosen.insert(stamp.clone()) }
+    let busy = Set.new<str>()
+    for x in record.taking { busy.insert(x.entry.clone()) }
+    let entries = [e.clone() for e in a.feed.entries if chosen.contains(e.stamp) && !busy.contains(e.id)]
+    if entries.is_empty() || entries.len() != stamps.len() { return false }
+    let start = std.num.max(a.book.next_id, a.card.reserved)
+    if start >= std.u64.MAX - entries.len() - zonu.import.MOST_LISTS - 1 { return false }
+    if deletes && !record.warned {
+        if !Outbox.confirm(a.lang, a.channel.name()) { return false }
+        record.warned = true
+    }
+    let next = zonu.events.take(a.book, entries, a.minute, a.lang, start)
+    // Known before the book is saved: if Zonu ends in between, the next start sees which of the two happened.
+    let (taking, copies) = (record.taking.len(), record.copies.len())
+    if deletes { record.taking.append_move([x.clone() for x in next.taking]) }
+    else { for x in next.taking { record.copies.push(Copy { source: source(x.entry), todo: x.todo, created: x.created, pending: x.proof.clone() }) } }
+    if !Outbox.keep(record, a.lang) {
+        record.taking.truncate(taking)
+        record.copies.truncate(copies)
+        return false
+    }
+    if (try home.save(next.book, true)).is_err() {
+        record.taking.truncate(taking)
+        record.copies.truncate(copies)
+        // Leave the record on disk until the previous book replaces any unsynced write.
+        a.dirty = true
+        return false
+    }
+    let gone = [x.clone() for x in next.taking]
+    a.take_in(move next)
+    for i in copies..record.copies.len() { record.copies[i].sure = true; record.copies[i].pending = "" }
+    if deletes { Outbox.remove(gone) }
+    true
+}
+
+/// Looks at what was left from the last time, and with `deletes` tries again to delete what is surely saved.
+fn resume(mut record: Record, b: zonu.Book, home: zonu.store.Home, deletes: bool) needs { Outbox, std.sys.Fs, std.os.Libc } {
+    let retry = record.settle(b)
+    // Even after an interrupted save, sync the surviving book before touching Reminders.
+    if deletes && !retry.is_empty() && (try home.save(b, true)).is_ok() { Outbox.remove(retry) }
+}
+
+/// Asks what to read. The answer comes in a later turn.
+priv fn ask_library(l: zonu.Lang) needs { Events, zonu.restore.Dialog } {
+    let q = zonu.restore.Question { title: l.library_ask(), detail: "${l.library_what()} ${l.library_blind()}", yes: l.library_next() }
+    let .Some(n) = zonu.restore.ask(l, q, [["", l.library_open(), l.library_done()]]) else { return }
+    Events.library(if n == 1 { 1 } else { 0 })
+}
+
+/// Says what would come and asks once more, as for a file.
+priv fn bring(a: zonu.App, told: Told) -> Option<zonu.Msg> needs { zonu.restore.Dialog } {
+    let l = a.lang
+    if told.reminder_access != 2 {
+        zonu.restore.notice(l, l.library_failed(), l.refused_reminders(a.channel.name()))
+        return .None
+    }
+    let found = library(told, zonu.import.Here { lang: l, now: a.now() }) catch { why => {
+        zonu.restore.notice(l, l.library_failed(), if why is .Empty { l.library_empty() } else { l.import_nothing_changed(l.import_refusal(why)) })
+        return .None
+    } }
+    let totals = zonu.import.Totals {}
+    if !totals.include(found.book) || !totals.fits(std.num.max(a.book.next_id, a.card.reserved)) {
+        zonu.restore.notice(l, l.library_failed(), l.import_nothing_changed(l.import_refusal(.Many)))
+        return .None
+    }
+    let lists: u64 = 0
+    for x in found.book.lists { if x.id != zonu.INBOX && x.loose.is_none() { lists += 1 } }
+    let detail = "${l.import_lists(lists)}. ${l.library_twice()}"
+    let left = told.left_out()
+    if left > 0 { detail.push(" ${l.library_left(left)}") }
+    if found.cut > 0 { detail.push(" ${l.import_cut(found.cut)}") }
+    if zonu.restore.ask(l, zonu.restore.Question { title: l.import_ask(found.todos()), detail: move detail, yes: l.import_button() }, []) is .None { return .None }
+    .Some(.Exchange { act: .Take { found: [move found] } })
+}
+
+/// One turn of the main loop. `ready` while the book is the one on the disk and may be saved. True if it was saved with
+/// something new in it.
+pub fn Desk.turn(mut d: Desk, mut r: ui.app.Runner<zonu.host.Win, zonu.Msg>, mut a: zonu.App, home: zonu.store.Home, ready: bool) -> bool
+needs { ui.WindowHost, Events, zonu.restore.Dialog, ui.desktop.Host, std.sys.Fs, std.os.Libc, std.sys.Stdio } {
+    let asks = std.mem.take(mut a.feed.asks)
+    if !d.on {
+        // Without a bundle macOS can't ask, so nothing is there.
+        if !asks.is_empty() { a.feed.calendar_access = .Refused; a.feed.reminder_access = .Refused; r.invalidate_all() }
+        return false
+    }
+    if d.record.selected != a.feed.selected {
+        d.record.selected = a.feed.selected.clone()
+        d.keep()
+    }
+    if ready && !d.settled {
+        d.settled = true
+        let was = d.record.clone()
+        provide { Mac } { resume(mut d.record, a.book, home, DELETES) }
+        if d.record != was { d.keep() }
+    }
+    while true {
+        let raw: Vec<u8> = []
+        let n = Events.take(mut raw)
+        if n == 0 { break }
+        raw = Vec.filled(n, 0u8)
+        if Events.take(mut raw) != n { break }
+        let .Ok(told) = try std.json.decode_bytes<Told>(raw) else { continue }
+        match told.kind {
+            "now" => {
+                if told.too_many && !d.limited { say(mut r, mut a, a.lang.events_limit()) }
+                d.limited = told.too_many
+                a.heard(move told, d.record)
+                r.invalidate_all()
+                r.wake_now()
+            }
+            "removed" => d.removed(mut r, mut a, told)
+            "library" => {
+                if !ready || a.dirty { continue }
+                if told.reminder_access == 0 {
+                    a.show_settings(true)
+                    a.tab = .Calendar
+                    r.invalidate_all()
+                    r.wake_now()
+                    zonu.restore.notice(a.lang, a.lang.library_failed(), a.lang.library_allow())
+                    continue
+                }
+                d.record.new_entries(a.book, mut told)
+                let .Some(msg) = bring(a, told) else { continue }
+                let from = std.num.max(a.book.next_id, a.card.reserved)
+                if r.send(mut a, .Main, move msg, { mut a, move msg, mut c => a.update(move msg, mut c) }) {
+                    if !d.record.copied(a.book, from, told) || Events.save(std.bytes.of_str(std.json.encode(d.record))) == 0 {
+                        zonu.restore.notice(a.lang, a.lang.library_untracked(), a.lang.library_duplicate())
+                    }
+                    d.record.hide_copies(mut a)
+                }
+            }
+            // The day couldn't be shown, and Calendar at least came up, or not even that.
+            "day" => say(mut r, mut a, a.lang.trouble_calendar_day(a.channel.name()))
+            "calendar" => say(mut r, mut a, a.lang.trouble_calendar())
+            _ => {}
+        }
+    }
+    let want = a.wants()
+    // Nothing is even opened as long as nobody has chosen anything.
+    if want != d.want && !(want.is_empty() && d.want.is_empty()) { Events.want(std.bytes.of_str(std.json.encode(want))) }
+    d.want = move want
+    let changed = false
+    for ask in move asks {
+        match move ask {
+            .Allow { which } => Events.allow(if which is .Calendars { 0 } else { 1 })
+            .Privacy { which } => {
+                try { ui.desktop.open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_$which")? } catch { e => std.sys.Stdio.eprintln("zonu: can't open it: $e") }
+            }
+            .Show { day } => Events.show(day)
+            .Take { stamps } => {
+                // An unsaved change is saved in the same turn, just before. If that failed, the window says so already.
+                if ready && !a.dirty {
+                    if provide { Mac } { take_over(mut d.record, mut a, home, stamps, DELETES) } { d.keep(); changed = true }
+                    else if a.dirty { say(mut r, mut a, a.lang.take_unsaved()) }
+                }
+                r.invalidate_all()
+                r.wake_now()
+            }
+            .Library => ask_library(a.lang)
+        }
+    }
+    changed
+}
