@@ -14,6 +14,11 @@ Zonu was called Ding until 0.1.0. What that version had is in
 ### Added
 
 - Plan to-dos in Today, Upcoming, Anytime or Someday, and use ⌘1 to ⌘6 to jump from Inbox through Logbook.
+- Upcoming shows each of the next seven days, then weeks, then months. Someday to-dos have a dashed box, and those of
+  your projects stand together at the end of Someday, where you can fold them away.
+- What you planned for later folds up at the end of a list. Click “Show later items” or press ⇧⌘E to see it.
+- See only the next steps of each project in Anytime: View → Next Action Steps.
+- Today can be one list in an order of your own, or grouped by project and area. Choose in Settings → General.
 - ⌘D duplicates the selected to-dos right below the originals. A copy starts open, without the repeat.
 - ⌘L shows the selected to-do in its project or area.
 - Just start typing to go somewhere: Quick Search opens over the page and finds lists, areas, headings, tags and to-dos by
@@ -25,6 +30,9 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - A reminder’s notification has buttons: complete the to-do, or be reminded again in 15 minutes, in one or three hours, or tomorrow.
 - Select text in another app and choose Services → Add to Zonu. It becomes a to-do in your Inbox, with a link to where it’s
   from if that app gives one, as Safari does.
+- Drop text, links, messages and files from other apps between two to-dos, on a list or, for files, on Zonu in the Dock.
+  They become new to-dos. A file dropped on a to-do is still added to it.
+- Copied to-dos keep everything when you paste them in Zonu: dates, tags, stars, notes, comments and files.
 - Share to-dos with other apps through the Mac’s share menu: right-click them, or choose File → Share….
 - Control-click Zonu in the Dock for Quick Add, a new to-do, and Today, Inbox and Upcoming.
 - Choose what the number on the Dock icon counts in Settings → Notifications: Today, overdue, Today and Inbox, or nothing.
@@ -33,7 +41,9 @@ Zonu was called Ding until 0.1.0. What that version had is in
   saves. It suggests your tags, can be dragged by its upper edge, and starts in the Inbox or in Today, as you set it in
   Settings → General.
 - In Quick Add, ⌘S and ⇧⌘D open a calendar for the start or the deadline, or you type “fri 5pm”, which also sets a
-  reminder. Type to find a list, too. The panel grows smoothly unless your Mac is set to reduce motion.
+  reminder. The panel grows smoothly unless your Mac is set to reduce motion.
+- ⇧⌘M in Quick Add says where the to-do goes: type to find a project, an area or a heading, or to make a new project, which
+  is saved together with the to-do.
 - ⇧⌘T in Quick Add finds, makes and removes tags for the new to-do. Quick Add also has the text size you chose in
   Settings → Appearance.
 - Press ⌃⌥Space in another app to open Quick Add with a link to the web page, email or file you are looking at. macOS asks
@@ -78,6 +88,9 @@ Zonu was called Ding until 0.1.0. What that version had is in
   what you selected or takes it away, and ⌃⌥ with it shows only what has the tag.
 - AppleScript renames tags as the Tags window does, also where Trash or a repeating to-do has them.
 - AppleScript can delete a tag that is in use, with the tags under it. ⌘Z brings them back everywhere.
+- Settings → Calendar: show the events of the calendars you choose above your to-dos in Today, Tomorrow and the next seven
+  days of Upcoming, and offer a list from Reminders in the Inbox, where Import copies an entry to Zonu. File → Import from
+  Reminders… copies everything at once. The originals stay in Reminders.
 - After an update Zonu tells you once and links to what is new. Help → What’s New opens it any time.
 - Type “settings” in Quick Search and press Return to open Settings.
 

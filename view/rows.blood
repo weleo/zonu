@@ -7,7 +7,7 @@ const ABOVE: f32 = zonu.look.MARGIN
 const BELOW: f32 = zonu.look.LIST_END
 const GAP: f32 = zonu.look.TIGHT
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Row {
     /// Index in the book, the sections, or the extra slots, according to kind.
     pub ix: u64
@@ -18,6 +18,10 @@ pub struct Row {
 pub struct Layout {
     pub rows: Vec<zonu.rows.Row> = []
     pub slots: Vec<zonu.rows.Slot> = []
+    /// Compute membership once. The bar still measures which of these fit at the current width.
+    pub tags: Vec<u64> = []
+    /// Only the card needs to stay drawn outside the band while typing in it.
+    pub card_at: Option<u64> = .None
     pub height: f32 = 0.0
     pub count: u64 = 0
     /// The entries of the Trash, on its page.
@@ -40,7 +44,7 @@ fn Layout.id(p: zonu.rows.Layout, a: zonu.App, r: zonu.rows.Row) -> u64 {
         .Card => a.open
         .Logged => a.book.lists[r.ix].id
         .Trashed => p.gone[r.ix].id
-        .Heading | .Project | .Date | .More | .Header | .Tags | .Filter | .Event | .Past | .Gone | .Gap => 0
+        .Heading | .Project | .Date | .More | .Fold | .Header | .Tags | .Filter | .Event | .Past | .Gone | .Gap => 0
     }
 }
 
@@ -52,6 +56,7 @@ fn Layout.add(mut p: zonu.rows.Layout, kind: zonu.rows.Kind, ix: u64, h: f32) {
 
 /// The card of the open to-do. Until it has been drawn once, nobody knows how high it is.
 fn Layout.card(mut p: zonu.rows.Layout, a: zonu.App) {
+    p.card_at = .Some(p.rows.len())
     p.add(.Card, 0, if a.card_layout.tall > 0.0 { a.card_layout.tall } else { CARD_H })
 }
 const CARD_H: f32 = 160.0
@@ -123,13 +128,15 @@ pub fn layout(a: zonu.App, sections: [zonu.Section], foot: [zonu.Section], previ
     }
     p.header(a)
     p.events(a, .None)
+    if sections.len > 0 && sections[0].card_above { p.card(a); p.count += 1 }
     for s in 0..sections.len {
         if !sections[s].title.is_empty() {
             p.add(zonu.page.section_kind(a), s, zonu.look.HEADING_H)
         }
+        if sections[s].fold.is_some() { p.add(.Fold, s, zonu.look.ROW_H) }
         p.events(a, .Some(s))
         if !a.query.is_empty() && sections[s].to == .Some(.Trash) { p.gone(a.book, sections[s].ids); continue }
-        if preview && s == 0 && a.drag is .Some(d) && d.moved != 0 && d.over == 0 && a.can_reorder() {
+        if preview && (s == 0 || a.flat_today()) && a.drag is .Some(d) && d.moved != 0 && d.over == 0 && a.can_reorder() {
             p.todos(a, mut index, a.arranged(sections[s].ids))
         } else { p.todos(a, mut index, sections[s].ids) }
     }
@@ -151,7 +158,7 @@ fn Layout.part(mut p: zonu.rows.Layout, a: zonu.App) {
     if h.gone { return }
     let at = match h.to {
         .Some(.Row { id, below }) => if p.find(a, id) is .Some(i) { if below { i + 1 } else { i } } else { return }
-        .Some(.Page) => p.rows.find_index({ r => r.kind is .More }) ?? p.rows.len()
+        .Some(.Page) => p.rows.find_index({ r => r.kind is .More | .Fold }) ?? p.rows.len()
         _ => return
     }
     let top = if at < p.rows.len() { p.rows[at].top } else { p.height }
@@ -159,6 +166,7 @@ fn Layout.part(mut p: zonu.rows.Layout, a: zonu.App) {
     for i in at..p.rows.len() { p.rows[i].top += room }
     p.height += room
     zonu.put(mut p.rows, at, zonu.rows.Row { kind: .Gap, ix: 0, top })
+    if p.card_at is .Some(i) && i >= at { p.card_at = .Some(i + 1) }
 }
 
 /// The first row ending below y. A large jump costs no more views than a small one.
@@ -196,7 +204,7 @@ pub fn Layout.crossed(p: zonu.rows.Layout, a: zonu.App, id: u64, top: f32) -> i6
     while if down { i + 1 < p.rows.len() } else { i > 0 } {
         i = if down { i + 1 } else { i - 1 }
         let row = p.rows[i]
-        if row.kind is .More { break }
+        if row.kind is .More | .Fold { break }
         let pitch = p.end(i) - row.top
         if row.kind is .Todo | .Card {
             if together && picked.contains(p.id(a, row)) { continue }
@@ -215,6 +223,7 @@ fn crossing(a: zonu.App, w: ui.Scene<zonu.Msg>, d: zonu.Drag) -> i64 {
     let page = a.rows_id()
     let .Some(r) = w.rect_of(page) else { return 0 }
     let top = d.top + d.dy - r.y - ABOVE + w.scroll_of(page)
+    if a.page is .Some(p) && holds(a) { return layout(a, p.sections, [], false).crossed(a, d.id, top) }
     layout(a, a.page_sections(), [], false).crossed(a, d.id, top)
 }
 
@@ -229,7 +238,7 @@ pub fn Layout.band(p: zonu.rows.Layout, a: zonu.App, tall: f32) -> (u64, u64) {
 
 /// Preserve keyboard and drag targets, and all headings for the VoiceOver rotor.
 pub fn pinned(a: zonu.App, row: zonu.rows.Row, base: ui.Id) -> bool {
-    if !(row.kind is .Todo) { return a.ax || row.kind is .Card || row.kind is .More || row.kind is .Tags || row.kind is .Filter || row.kind is .Header }
+    if !(row.kind is .Todo) { return a.ax || row.kind is .Card | .More | .Fold | .Tags | .Filter | .Header }
     let id = a.book.todos[row.ix].id
     id == a.cursor || a.drag is .Some(d) && d.id == id || !a.focused_row.is_none() && base.index(id) == a.focused_row
 }

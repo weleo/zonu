@@ -153,6 +153,8 @@ Not covered: what is being composed in a search or a date, which isn't saved any
 - Choosing a start or a deadline, for one to-do or many, is one step (`App.dates`). Opening the picker, moving and typing in it is looking, and so is
   the question it may ask. What is chosen for the add bar or in Quick Add isn't in the book yet, a new tag among it.
 - Find and Replace is one step, in the note and all subtasks together.
+- Putting Today in order by hand is one step and changes only `Book.today`. A new to-do written between two rows there gets its place in the
+  step that adds it.
 - An empty new to-do is in the book only while a message is handled (`core/card.blood`), and the history looks before and after that. So opening and closing
   one is no step. What is first put into it is the step that adds it, with the hidden list it may need. Emptied again before that step ends, it leaves
   nothing in the book, but its number isn't given out again. ⌘Z closes one that is still empty.
