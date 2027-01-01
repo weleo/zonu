@@ -8,7 +8,7 @@ Keys and envelope are unchanged.
 - Write the same 16 bytes of the Sync ID in 28 base32 characters with a check. Update id.json with typing
   variants and reasons for refusing an input.
 - Next occurrences and copied children: hash the previous ID instead of counting up, so two series can't meet under one ID.
-- Write a reminder (10) as a moment or as a time on the start day, and reminded (22) as the minute that rang.
+- Write a reminder (10) as a moment or as a time on the start day. Project 22 (reminded) is reserved: each device rings by itself.
 - Add to-do 40 (previous), since that can't be told from the ID, and 41 (repeat day, with its due date) for projects and to-dos.
 
 Revision 5 corrections to f537b48. No layout changes.
@@ -120,7 +120,7 @@ Additional registers, with the same per-field stamps and default omission as abo
 
 | Kind | Fields |
 | --- | --- |
-| 2 | 6 created I?, 7 done_at I?, 8 due I?, 9 repeat B?, 10 remind I?, 12 note S, 21 loose bool, 22 reminded I? |
+| 2 | 6 created I?, 7 done_at I?, 8 due I?, 9 repeat B?, 10 remind I?, 12 note S, 21 loose bool, 22 reserved |
 | 3 | 18 heading reference?, 19 fresh bool |
 | 4 | 16 canceled bool |
 | 2, 3 | 15 when J, 16 canceled bool, 17 changed I?, 20 template reference? of the same kind |
@@ -157,15 +157,14 @@ repeat (9) only when every or n does. So a new date never takes an older repeat 
 Remind (10) is even for a moment: twice the local minute. It is odd for a reminder on the day of a start (15): twice the minute
 of that day plus 1. Such a one rings on whatever day the start has, and is silent while that has none. `reminders` in order.json has
 examples. Don't write it when only the start changed, unless it would say something else than the app shows then.
-Reminded (22) is the local minute of the project's reminder that rang, 0 without one. About any other reminder it says nothing.
 What the app changes by itself along with a choice (the place of what was in something deleted, Anytime on leaving a project, the
-first date of a repeat, a reminder after its start) gets the HLC of the value it replaces and node 2^64 - 1, or that HLC plus 1 if
+first date of a repeat if the user named none, a reminder after its start) gets the HLC of the value it replaces and node 2^64 - 1, or that HLC plus 1 if
 its node is that already. If that value is missing or a copy, write it as a copy (node 0). If another value has arrived already,
 write nothing.
 Times are local minutes, due is days, both since 1970. Null maps to absent, folder 0 or next 0.
 Parent gives folder of list, list of to-do or to-do of child. Top level has null parent.
 Local IDs, next_id, version and the preferences present in 0.3.0 stay local. File contents stay local.
-Folder open, to-do reminded, made and starter stay local. Never originate folder 5 or to-do 11.
+Folder open, reminded, made, starter and given stay local. Never originate folder 5, to-do 11 or project 22.
 If received, preserve and pass through these registers like unknown ones. Never display them.
 A client without repeats passes to-do 14, 37, 40 and 41 through in the same way, as the JavaScript one does.
 Reopening a repeating to-do deletes an untouched next occurrence: write alive = false and

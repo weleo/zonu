@@ -112,12 +112,99 @@ test "the day and the time of a start are two choices" {
     assert b.todos[0].remind == .Some((MONDAY + 6) * 1440 + 700)
 }
 
-test "a project's reminder that rang is no other one's" {
-    let start: fn(mut zonu.Book) -> () = { mut b => furnish(mut b, "Home"); b.lists[1].when = .Some(.Day { day: MONDAY }); b.lists[1].remind = .Some(MONDAY * 1440 + 600) }
-    let b = apart_from(start, { mut b => b.lists[1].remind = .Some(MONDAY * 1440 + 900) }, [{ mut b => b.lists[1].reminded = .Some(.Yes) }])?
-    assert b.lists[1].remind == .Some(MONDAY * 1440 + 900) && b.lists[1].reminded is .None
-    b = apart_from(start, { mut b => b.lists[1].note = "note" }, [{ mut b => b.lists[1].reminded = .Some(.Yes) }])?
-    assert b.lists[1].reminded is .Some(_)
+test "each device rings for a project by itself" {
+    provide { std.sys.MemFs, Pretend(54) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 1)?
+        let id = a.book.add_list("Call")
+        let k = a.book.list_ix(id) ?? 999
+        let at = MONDAY * 1440 + 540
+        a.book.lists[k].when = .Some(.Day { day: MONDAY })
+        a.book.lists[k].remind = .Some(at)
+        a.now = (at - 16).to_u64() * 60_000
+        a.done(mut s)?
+        // It rings in Berlin, and New York first hears of the project at 03:00.
+        assert a.book.take_reminders(at).len() == 1
+        a.now = (at - 1).to_u64() * 60_000
+        a.done(mut s)?
+        assert b.book.lists.len() == 1
+        b.now = (at - 361).to_u64() * 60_000
+        b.done(mut s)?
+        let app = zonu.App { book: b.book.clone(), today: MONDAY, minute: at - 360 }
+        let call = list_called(app.book, "Call")
+        assert app.alarms([]).next.any({ x => x.id == call && x.at == at })
+        app.minute = at
+        assert app.ring_due().contains("Call")
+        // What rang here stays so, whatever else changes.
+        b.book = move app.book
+        b.glance()
+        a.book.lists[k].note = "note"
+        a.agree(mut b, mut s)?
+        assert b.book.list_ix(call) is .Some(n) && b.book.lists[n].reminded is .Some(_) && b.book.lists[n].note == "note"
+    }
+}
+
+test "a project put off on one device rings there again" {
+    provide { std.sys.MemFs, Pretend(55) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 1)?
+        let id = a.book.add_list("Call")
+        let k = a.book.list_ix(id) ?? 999
+        let at = MONDAY * 1440 + 540
+        a.book.lists[k].when = .Some(.Day { day: MONDAY })
+        a.book.lists[k].remind = .Some(at)
+        a.agree(mut b, mut s)?
+        assert b.book.take_reminders(at).len() == 1
+        b.glance()
+        let app = zonu.App { book: b.book.clone(), today: MONDAY, minute: at }
+        let call = list_called(app.book, "Call")
+        assert app.snooze(call, at, .Later { minutes: 15 }) == at + 15
+        b.book = app.book.clone()
+        b.glance()
+        a.now = b.now + 120_000
+        assert a.book.take_reminders(at + 2).len() == 1
+        a.agree(mut b, mut s)?
+        app.book = move b.book
+        app.minute = at + 3
+        app.trim_snoozes()
+        assert app.book.lists[app.book.list_ix(call) ?? 999].alarm_time(app.put_off) == .Some(at + 15)
+        app.minute = at + 15
+        assert app.ring_due().contains("Call")
+    }
+}
+
+/// What was typed into the title of the open card, which then closes.
+fn type_title(mut b: zonu.Book, title: str) {
+    let app = zonu.App { book: b.clone(), open: top_id(b), today: MONDAY, minute: NOON }
+    app.book.todos[0].title = title.clone()
+    let _ = app.accept_date("Paint")
+    b = move app.book
+}
+
+test "a day that was typed with a repeat is a choice, and today is none if nobody said it" {
+    let start: fn(mut zonu.Book) -> () = { mut b => furnish(mut b, "Home") }
+    let tuesday: fn(mut zonu.Book) -> () = { mut b => b.set_due(top_id(b), .Some(MONDAY + 1)) }
+    let friday: fn(mut zonu.Book) -> () = { mut b => type_title(mut b, "Paint every Friday") }
+    for b in [apart_from(start, tuesday, [friday])?, unseen(start, tuesday, [friday])?] {
+        assert b.todos[0].title == "Paint" && b.todos[0].repeat is .Some(x) && x.every == .Week
+        assert b.todos[0].due == .Some(MONDAY + 4)
+    }
+    // Also when that is today.
+    let now: fn(mut zonu.Book) -> () = { mut b => type_title(mut b, "Paint today every week") }
+    for b in [apart_from(start, tuesday, [now])?, unseen(start, tuesday, [now])?] {
+        assert b.todos[0].title == "Paint" && b.todos[0].due == .Some(MONDAY) && b.todos[0].repeat is .Some(_)
+    }
+    let weekly: fn(mut zonu.Book) -> () = { mut b => type_title(mut b, "Paint every week") }
+    for b in [apart_from(start, tuesday, [weekly])?, unseen(start, tuesday, [weekly])?] {
+        assert b.todos[0].title == "Paint" && b.todos[0].due == .Some(MONDAY + 1) && b.todos[0].repeat is .Some(_)
+    }
+    // A repeat was picked, and then today as the date.
+    let picked: fn(mut zonu.Book) -> () = { mut b =>
+        b.set_repeat(top_id(b), .Some(zonu.Repeat { every: .Week }), MONDAY)
+        b.set_due(top_id(b), .Some(MONDAY))
+    }
+    let b = apart_from(start, tuesday, [picked])?
+    assert b.todos[0].due == .Some(MONDAY)
 }
 
 test "moving a copied occurrence to February 28 survives a second completion" {

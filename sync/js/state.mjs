@@ -94,7 +94,7 @@ for (const kind of [2, 3]) {
   // 15–33, keeping the holes for fields that belong only to one kind.
   const todo = kind === 3
   const added = ['str', 'bool', 'i?', todo ? 'id?' : null, todo ? 'bool' : null, 'id?',
-    todo ? null : 'bool', todo ? null : 'i?', 'bool', 'str', 'str', 'str', 'str',
+    todo ? null : 'bool', null, 'bool', 'str', 'str', 'str', 'str',
     'bool', 'i?', null, 'i?', 'bool', 'i?']
   added.forEach((type, i) => { schema[kind][15 - 4 + i] = type })
   schema[kind][36 - 4] = 'bool' // pending
@@ -106,7 +106,7 @@ schema[4][16 - 4] = 'bool'
 schema[9][18 - 4] = 'str' // someday_shut
 schema[9][19 - 4] = 'str' // quick_today
 
-export const reserved = (kind, n) => (kind === 1 && n === 5) || (kind === 3 && (n === 11 || n === 14))
+export const reserved = (kind, n) => (kind === 1 && n === 5) || (kind === 2 && n === 22) || (kind === 3 && (n === 11 || n === 14))
 const known = kind => kind >= 1 && kind < schema.length
 
 // What each known field holds, or null. order.json has all of them, so that both sides agree.

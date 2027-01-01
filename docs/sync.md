@@ -215,14 +215,14 @@ An edit on another device reaches it there. Restoring clears the deletion time. 
 Templates also keep their contents as separate entities. A template can itself be in the Trash.
 
 New settings sync individually, including the selected calendar identifiers and Reminders list. Access to those
-sources stays with each device. Whether a project’s reminder rang is saved with the minute it was for, so it says nothing about another one. On a to-do that stays on the device.
+sources stays with each device.
 
 The meaning is that of [data-format.md](data-format.md). Times stay local minutes and `due` stays days. So a reminder for 17:00
 rings at 17:00 wherever the device is. The Inbox has the same fixed id everywhere (fifteen zero bytes and a one), always exists
 and is named by each device in its own language. The book uses that ID in its own kind. Memberships have derived IDs, as do loose lists (from their folder) and [repeat occurrences](#repeating-to-dos). Other IDs are random.
 
-Two numbers are reserved, because what they stand for belongs to one device: folder 5 (open in the sidebar) and to-do 11
-(`reminded`). No device writes them. One that receives them keeps them and passes them on, like a field it doesn't know, and
+Three numbers are reserved, because what they stand for belongs to one device: folder 5 (open in the sidebar), to-do 11 and
+project 22 (`reminded`). No device writes them. One that receives them keeps them and passes them on, like a field it doesn't know, and
 never shows them. To-do 14 was reserved for `made` and is now *withdrawn by*, which only a next one that went or came back has.
 To-do 37 is *stopped*, for one whose series goes on in the next one, and 40 *previous* names the one before. The [section on repeats](#repeating-to-dos) says what for.
 
@@ -912,9 +912,10 @@ The person has to make that change again. The question after a third file theref
 | --- | --- |
 | `prefs`: wallpaper, sounds, Dock icon and its number, which smart lists show, hidden sidebar | A matter of the device |
 | Whether a folder is open | Opening one on the phone shouldn't open it on the Mac |
-| To-do `reminded` | Each device rings by itself. One that receives a reminder already past stays quiet, as today |
+| To-do, list `reminded` | Each device rings by itself. One that receives a reminder already past stays quiet, as today |
 | `made` | It contains local numbers. Each device [sets it for itself](#repeating-to-dos) |
 | `starter` | The mark of an example. It only matters before the first upload |
+| `given` | Whether the app chose the date of a repeat. Sync only needs it to write that date |
 | `version`, `next_id`, all local numbers | Bookkeeping |
 | The Inbox's name | Follows the device's language |
 | What is in attached files | Zonu never had it |
