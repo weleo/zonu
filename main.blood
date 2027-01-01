@@ -245,6 +245,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         r.wake_now()
         // Throwaway chunk 27 probe. All main windows deliberately share even the selection.
         let count = std.num.min(5u64, std.num.parse_u64(std.sys.Env.var_non_empty("ZONU_WINDOWS") ?? "1") ?? 1)
+        let mirrors = [zonu.Pictures {} for _ in 1u64..std.num.max(count, 1u64)]
         let access = zonu.access.Windows.new()
         while zonu.access.next(mut r, mut a,
             { mut runner, state => access.presented(mut runner, state) },
@@ -303,13 +304,16 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                             let shift = 24.0 * index.to_f32()
                             let _ = w.set_panel_origin(x + shift, y - shift)
                         }
+                        // The rest of App stays shared. Upload ids belong to this renderer.
+                        std.mem.swap(mut a.pictures, mut mirrors[index - 1])
                         zonu.draw(a, mut v)
+                        std.mem.swap(mut a.pictures, mut mirrors[index - 1])
                         zonu.quick_view.hotkey(mut v)
                     }
                     .Main => {
                         // Never hold up the first frame for the wallpaper. If it is still being
                         // painted or the scene changed, leave all pictures to the end of the turn.
-                        if first && a.book.prefs.scene == scene && early.try_recv() is .Ok(wall) {
+                        if count <= 1 && first && a.book.prefs.scene == scene && early.try_recv() is .Ok(wall) {
                             if zonu.wall.bind(mut w, mut a.pictures, move wall) {
                                 zonu.host.hang_pictures(mut w, mut a.pictures)
                                 painted = .Some(scene)
@@ -424,12 +428,21 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
             }
             if painted != .Some(a.book.prefs.scene) {
                 let first = painted is .None
+                let chosen = a.book.prefs.scene
+                let wall = zonu.wall.painting(early, first, scene, chosen)
+                for i in 0..mirrors.len() {
+                    let win = zonu.host.Win.Mirror { index: i + 1 }
+                    r.with_window(win) { mut w =>
+                        if first { zonu.host.hang_pictures(mut w, mut mirrors[i]) }
+                        if !zonu.wall.share(mut w, mut mirrors[i], wall) { zonu.host.hang_wall(mut w, mut mirrors[i], chosen) }
+                    }
+                    r.invalidate(win)
+                }
                 let up = r.with_window(.Main) { mut w =>
                     if first { zonu.host.hang_pictures(mut w, mut a.pictures) }
-                    let chosen = a.book.prefs.scene
-                    let wall = zonu.wall.painting(early, first, scene, chosen)
-                    if !zonu.wall.bind(mut w, mut a.pictures, move wall) { zonu.host.hang_wall(mut w, mut a.pictures, chosen) }
+                    if !zonu.wall.share(mut w, mut a.pictures, wall) { zonu.host.hang_wall(mut w, mut a.pictures, chosen) }
                 }
+                zonu.wall.discard(move wall)
                 if up {
                     painted = .Some(a.book.prefs.scene)
                     if first && a.book.prefs.icon(a.channel) != .Lake { r.wake_now() }
