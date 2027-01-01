@@ -45,6 +45,18 @@ static void collections(void) {
     [count setParamDescriptor:todos forKeyword:keyDirectObject];
     [count setParamDescriptor:[AE descriptorWithTypeCode:'cobj'] forKeyword:keyAEObjectClass];
     NSDictionary *where = decode(count)[@"path"][0];
+    // The two events of `repeat with x in to dos`, and the second with a test in between.
+    AE *every = spec('Ztdo', formAbsolutePosition, [AE descriptorWithDescriptorType:typeAbsoluteOrdinal
+        bytes:&(OSType){kAEAll} length:sizeof(OSType)], root);
+    AE *each = command('core', 'cnte');
+    [each setParamDescriptor:every forKeyword:keyDirectObject];
+    [each setParamDescriptor:[AE descriptorWithTypeCode:cObject] forKeyword:keyAEObjectClass];
+    assert([decode(each)[@"path"] isEqual:@[selector(@"todo", @"all", @"")]]);
+    AE *second = [AE descriptorWithInt32:2];
+    assert([path(spec(cObject, formAbsolutePosition, second, every), nil) isEqual:@[selector(@"todo", @"index", @"2")]]);
+    NSArray *tested = path(spec(cObject, formAbsolutePosition, second, todos), nil);
+    assert(tested.count == 2 && [tested[1] isEqual:selector(@"todo", @"index", @"2")]);
+    assert(!path(spec(cObject, formAbsolutePosition, second, spec('Ztdo', formAbsolutePosition, second, root)), nil));
     assert([where[@"property"] isEqual:@"status"] && [where[@"key"] isEqual:@"completed"]);
     [comparison setDescriptor:[AE descriptorWithString:@"completed"] forKeyword:keyAEObject2];
     assert(!whose(@"todo", [comparison coerceToDescriptorType:typeCompDescriptor]));

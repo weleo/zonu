@@ -39,6 +39,9 @@ tell application "Zonu"
 end tell
 ```
 
+`repeat with x in to dos of list "Inbox"` looks up each position again at every step, as in any app.
+If the loop finishes, moves or deletes items, write `repeat with x in (get to dos of list "Inbox")`.
+
 Use a single text, status, boolean or date comparison. Text ignores case. Compound conditions
 and custom comparison options are refused. A group edit takes one collection or a list of
 references of the same kind. Zonu resolves them all before changing anything. Repeated IDs,

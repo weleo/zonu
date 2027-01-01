@@ -87,8 +87,9 @@ static NSDictionary *element(NSString *kind, OSType form, AE *key) {
 // Walk from the leaf back to the application. Only a direct object can end in a property.
 static NSMutableArray *path(AE *d, NSMutableDictionary *request) {
     NSMutableArray *steps = [NSMutableArray new];
+    NSDictionary *item = nil;
     for (int depth = 0; depth < 8; depth++) {
-        if (d.descriptorType == typeNull && !AEGetDescDataSize(d.aeDesc)) return steps;
+        if (d.descriptorType == typeNull && !AEGetDescDataSize(d.aeDesc)) return item ? nil : steps;
         if (d.descriptorType != typeObjectSpecifier || d.numberOfItems != 4) return nil;
         OSType want = code([d descriptorForKeyword:keyAEDesiredClass], typeType);
         OSType form = code([d descriptorForKeyword:keyAEKeyForm], typeEnumerated);
@@ -106,8 +107,19 @@ static NSMutableArray *path(AE *d, NSMutableDictionary *request) {
             } else if (prop == 'Zprj' || prop == 'Zare') step = selector(nameOf(classes, prop), @"parent", @"");
             else if (prop == 'Zpar') step = selector(@"tag", @"parent", @"");
             else return nil;
+        } else if (want == cObject) {
+            // `repeat with x in to dos` asks for item 2 of every to do. The collection says what kind that is.
+            if (item || form != formAbsolutePosition || !(item = element(@"item", form, key)) || [item[@"form"] isEqual:@"all"]) return nil;
+            continue;
         } else step = element(nameOf(classes, want), form, key);
         if (!step) return nil;
+        if (item) {
+            NSDictionary *one = selector(step[@"kind"], item[@"form"], item[@"key"]);
+            item = nil;
+            if ([step[@"form"] isEqual:@"all"]) step = one;
+            else if ([step[@"form"] isEqual:@"whose"]) [steps insertObject:one atIndex:0];
+            else return nil;
+        }
         [steps insertObject:step atIndex:0];
     }
     return nil;
@@ -314,8 +326,8 @@ static NSDictionary *readCommand(AE *event, int32_t *error) {
     if (op == 'cnte' && kind) {
         OSType type = code(kind, typeType);
         if (!steps || r[@"property"]) return nil;
-        if (type == 'cobj') {
-            if (![steps.lastObject[@"form"] isEqual:@"whose"]) return nil;
+        if (type == cObject) {
+            if (![@[@"all", @"whose"] containsObject:steps.lastObject[@"form"] ?: @""]) return nil;
         } else {
             NSString *item = type == 'Zsel' ? @"selected" : nameOf(classes, type);
             if (!item) return nil;
