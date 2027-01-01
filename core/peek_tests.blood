@@ -1,0 +1,172 @@
+/// The rows in hand, the rows of a page that has just opened, and a book that can change in between.
+namespace zonu.peek_tests
+
+fn tell(mut a: zonu.App, move m: zonu.Msg) { zonu.app_tests.tell(mut a, move m) }
+fn id(a: zonu.App, title: str) -> u64 { zonu.land_tests.id(a, title) }
+fn list(a: zonu.App, name: str) -> u64 { zonu.land_tests.list(a, name) }
+fn get(a: zonu.App, title: str) -> zonu.Todo { zonu.land_tests.get(a, title) }
+
+fn hold(mut a: zonu.App, id: u64) {
+    tell(mut a, .DragMove { drag: zonu.Drag { id, x: 45.0, y: 50.0, dy: 20.0 } })
+}
+
+fn wait(mut a: zonu.App, place: zonu.Place) {
+    tell(mut a, .DragOver { to: .Place { place } })
+    tell(mut a, .FolderPeek { seq: a.peek.seq })
+}
+
+fn release(mut a: zonu.App, id: u64, row: u64 = 0, below: bool = false) {
+    tell(mut a, .Hand { act: .Let { id, to: .Inside { place: a.place, row, below } } })
+}
+
+test "a missed drop after several previews brings back the first page and just the surviving picks" {
+    for cancel in [false, true] {
+        let a = zonu.land_tests.start()
+        let (ring, head, area) = (id(a, "ring"), id(a, "head"), a.book.folders[0].id)
+        a.book.folders[0].open = false
+        let original = a.place
+        a.show_done = true
+        a.travel.y = 319.0
+        a.pick(head, .One)
+        a.pick(ring, .Toggle)
+        hold(mut a, head)
+        tell(mut a, .DragOver { to: .Place { place: .Trash } })
+        let seq = a.peek.seq
+        tell(mut a, .DragOver { to: .Place { place: .Area { id: area } } })
+        tell(mut a, .FolderPeek { seq })
+        assert a.place == original
+        tell(mut a, .FolderPeek { seq: a.peek.seq })
+        assert a.place == .Area { id: area } && a.book.folders[0].open
+        a.travel.y = 12.0
+        wait(mut a, .Today)
+        assert a.place is .Today && a.load() == 2
+        if cancel { let _ = a.book.trash_all([ring], a.minute); tell(mut a, .Escape) }
+        else { tell(mut a, .Hand { act: .Let { id: head, to: .Nowhere } }) }
+        assert a.place == original && a.show_done && !a.book.folders[0].open && a.drag.is_none()
+        assert a.travel.jump == .Some(.To { y: 319.0 }) && a.is_picked(head) && a.is_picked(ring) != cancel
+        if !cancel { assert a.anchor == ring && a.cursor == ring }
+    }
+}
+
+test "a wait never clears an unfinished draft, including one begun during the wait" {
+    let a = zonu.land_tests.start()
+    let original = a.place
+    hold(mut a, id(a, "ring"))
+    tell(mut a, .DragOver { to: .Place { place: .Logbook } })
+    tell(mut a, .Draft { text: "still typing" })
+    tell(mut a, .FolderPeek { seq: a.peek.seq })
+    assert a.place == original && a.draft == "still typing"
+    tell(mut a, .DragCancel)
+    tell(mut a, .FolderPeek { seq: a.peek.seq })
+    assert a.place == original && a.draft == "still typing"
+}
+
+test "a block lands beside the named row in screen order, keeping its fields and joining the row's heading" {
+    for below in [false, true] {
+        let a = zonu.land_tests.start()
+        let (plain, inbox, head) = (id(a, "plain"), id(a, "inbox"), id(a, "head"))
+        let garden = a.place
+        let ids = zonu.land_tests.all_ids(a.book)
+        a.go(.List { id: zonu.INBOX })
+        a.pick(inbox, .One)
+        a.pick(plain, .Toggle)
+        hold(mut a, inbox)
+        wait(mut a, garden)
+        assert a.place == garden && a.load() == 2
+        release(mut a, inbox, head, below)
+        let rows = [t.id for t in a.book.todos if t.list == list(a, "Garden") && t.heading.is_some()]
+        assert rows == if below { [head, plain, inbox] } else { [plain, inbox, head] }
+        assert get(a, "plain").heading == get(a, "head").heading && zonu.land_tests.all_ids(a.book) == ids
+        assert a.peek.back.is_none() && a.place == garden
+    }
+}
+
+test "the Inbox asks before the move, keeps the gap through the answer and leaves changed sources alone" {
+    for change in 0..4u64 {
+        let a = zonu.land_tests.start()
+        let (ring, plain, inbox) = (id(a, "ring"), id(a, "plain"), id(a, "inbox"))
+        let was = a.book.clone()
+        hold(mut a, ring)
+        wait(mut a, .List { id: zonu.INBOX })
+        release(mut a, ring, inbox)
+        assert a.book == was && a.popup is .Ask && a.question is .Some(.ToInbox { clears: 1, .. })
+        if change == 1 { let _ = a.book.trash_all([ring], a.minute) }
+        if change == 2 { a.book.move_to_list(inbox, list(a, "Work")) }
+        let ready = a.book.clone()
+        if change == 3 { tell(mut a, .Project { act: .No }) } else { tell(mut a, .Project { act: .Yes { cancel: false } }) }
+        if change != 0 { assert a.book == ready; continue }
+        assert [t.id for t in a.book.todos if t.list == zonu.INBOX] == [plain, ring, inbox]
+        assert get(a, "ring").remind.is_none() && get(a, "ring").when.is_none() && get(a, "ring").due.is_some()
+    }
+}
+
+test "a vanished companion, a moved row or a finished project invalidates the whole drop" {
+    for edit in 0..5u64 {
+        let a = zonu.land_tests.start()
+        let (plain, inbox, head, garden) = (id(a, "plain"), id(a, "inbox"), id(a, "head"), a.place)
+        a.go(.List { id: zonu.INBOX })
+        a.pick(plain, .One)
+        a.pick(inbox, .Toggle)
+        hold(mut a, plain)
+        wait(mut a, garden)
+        let work = list(a, "Work")
+        if edit == 0 { let _ = a.book.trash_all([inbox], a.minute) }
+        if edit == 1 {
+            let next = a.book.clone()
+            next.move_to_list(plain, work)
+            zonu.link.install(mut a, move next, [plain])
+        }
+        if edit == 2 { a.book.move_to_list(head, work) }
+        if edit == 3 { let _ = a.book.trash_all([list(a, "Garden")], a.minute) }
+        if edit == 4 { let i = a.book.list_ix(list(a, "Garden")) ?? 999; a.book.lists[i].done_at = .Some(a.minute) }
+        let was = a.book.clone()
+        release(mut a, plain, head)
+        assert a.book == was && a.place == .List { id: zonu.INBOX }
+    }
+}
+
+test "a drop next to a carried row keeps the heading and does not pick up a new neighbour" {
+    let a = zonu.land_tests.start()
+    let (plain, head, garden) = (id(a, "plain"), id(a, "head"), a.place)
+    let under = get(a, "head").heading
+    let last = a.book.add(zonu.Todo { id: 0, list: list(a, "Garden"), title: "last", heading: under })
+    for t in mut a.book.todos { t.starred = t.id == head || t.id == plain }
+    a.go(.Starred)
+    a.pick(head, .One)
+    a.pick(plain, .Toggle)
+    let order = a.along(plain)
+    assert order.len() == 2
+    hold(mut a, plain)
+    wait(mut a, garden)
+    let next = a.book.clone()
+    let added = next.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "added", starred: true })
+    zonu.link.install(mut a, move next, [added])
+    let all = zonu.land_tests.all_ids(a.book)
+    release(mut a, plain, head, true)
+    assert [t.id for t in a.book.todos if t.heading == under] == [order[0], order[1], last]
+    assert get(a, "added").list == zonu.INBOX && zonu.land_tests.all_ids(a.book) == all
+}
+
+test "a preview uses the sidebar commands even when either page is the Trash" {
+    for target in [zonu.Place.Trash, .Logbook, .Upcoming, .Someday, .Anytime, .Starred, .Today, .Area { id: 2 }] {
+        let a = zonu.land_tests.start()
+        let b = zonu.land_tests.start()
+        let ring = id(a, "ring")
+        hold(mut a, ring)
+        wait(mut a, target)
+        assert a.place == target
+        assert a.book.seen_day.is_none()
+        release(mut a, ring)
+        zonu.land_tests.let_go(mut b, ring, target)
+        // Only the successful visit records that Today has been seen.
+        if target is .Today { b.go(.Today) }
+        assert a.book == b.book && a.popup == b.popup && a.question == b.question
+    }
+    let a = zonu.land_tests.start()
+    let (gone, head, garden) = (id(a, "gone"), id(a, "head"), a.place)
+    a.go(.Trash)
+    hold(mut a, gone)
+    wait(mut a, garden)
+    release(mut a, gone, head, true)
+    assert a.book.trashed_at(gone).is_none() && a.book.todos[(a.book.todo_ix(head) ?? 99) + 1].id == gone
+}
