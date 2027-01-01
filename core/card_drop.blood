@@ -1,0 +1,114 @@
+/// What other apps add to an open to-do. Never paste over the current selection.
+namespace zonu.dropped
+
+@derive(Copy, Eq, Show)
+pub enum Part { Note, Steps }
+
+struct Addition {
+    words: str = ""
+    paths: Vec<str> = []
+    left: u64 = zonu.share.MOST_LINES
+    cut: bool = false
+}
+
+priv fn Addition.line(mut out: Addition, s: str, gap: bool = false) {
+    if s.is_empty() { return }
+    if out.left == 0 { out.cut = true; return }
+    if !out.words.is_empty() { out.words.push(if gap { "\n\n" } else { "\n" }) }
+    out.words.push(s)
+    out.left -= 1
+}
+
+/// The address is checked before any cleaning. A step is plain text, so keep the address beside its title.
+priv fn Addition.link(mut out: Addition, into: Part, url: str, title: str) {
+    if our_address(url) || our_address(title) { return }
+    let name = zonu.capture.plain(title)
+    if our_address(name) { return }
+    let line = if into is .Note {
+        zonu.capture.link(zonu.capture.Item { url: url.clone(), title: title.clone() }, true)
+    } else if name.is_empty() || name == url { url.clone() } else { "$name ($url)" }
+    if line.len() <= zonu.share.LONGEST_LINE { out.line(line) } else { out.cut = true }
+}
+
+priv fn Addition.text(mut out: Addition, into: Part, text: str) {
+    if out.left == 0 { out.cut = true; return }
+    if is_page(text) { out.link(into, text, ""); return }
+    let clip = zonu.share.clipboard(visible(text))
+    out.cut = out.cut || clip.cut || clip.long
+    let gap = false
+    for line in clip.lines {
+        if line.trim().is_empty() { gap = true; continue }
+        if out.left == 0 { out.cut = true; break }
+        if our_address(line) { continue }
+        // Cleaning or shortening a line must never turn part of it into a working link.
+        if into is .Note && line.contains(":") && (line.contains("://") || !zonu.markdown.read(line).links.is_empty()) {
+            let literal = line.replace("\\", "\\\\").replace(":", "\\:")
+            if literal.len() > zonu.share.LONGEST_LINE {
+                out.cut = true
+                literal = zonu.share.clipboard(literal).lines[0].clone()
+            }
+            out.line(literal, gap)
+        } else { out.line(line, gap) }
+        gap = false
+    }
+}
+
+/// Several texts and links share one line allowance. Files in the same drop are attachments even on the checklist.
+fn addition(things: [Thing], into: Part) -> Addition {
+    let out = Addition {}
+    let room = MOST_BYTES
+    for i in 0..things.len {
+        let x = things[i]
+        if i == MOST || !fits(x, mut room) { out.cut = true; break }
+        match x {
+            .Text { text } => out.text(into, text)
+            .Link { url, title } => if title.len() <= 4000 && is_page(url) { out.link(into, url, title) }
+            .File { path } => if path.starts_with("/") && path.len() <= 8192 { out.paths.push(path.clone()) }
+        }
+    }
+    out
+}
+
+namespace zonu
+
+/// At the end, even when the selection covers the whole note. The editor remembers the selection for Undo.
+priv fn App.append_note(mut a: zonu.App, i: u64, words: str) {
+    let end = a.book.todos[i].note.len()
+    let add = if end == 0 || a.book.todos[i].note.ends_with("\n") { words.clone() } else { "\n$words" }
+    let (anchor, caret) = (a.note.anchor, a.note.caret)
+    if a.note.swap(mut a.book.todos[i].note, end, end, add) {
+        // Text still being composed belongs to its old insertion point.
+        if !a.note.mark.is_empty() { a.note.anchor = anchor; a.note.caret = caret }
+        a.note.doc.sync(a.book.todos[i].note)
+        a.note.grab = a.note.grab || !a.note_focus
+        a.dirty = true
+    }
+}
+
+/// A slow read may outlive the card. Even reopening the same number starts a different session.
+fn App.append_drop(mut a: zonu.App, todo: u64, session: u64, into: zonu.dropped.Part, things: [zonu.dropped.Thing], cut: bool) -> Vec<zonu.Rest> {
+    let missed: zonu.Rest = .Say { text: a.lang.drop_again(), undo: .None }
+    if todo == 0 || todo != a.open || session != a.paste_session || !(a.popup is .None) { return [move missed] }
+    let .Some(i) = a.book.todo_ix(todo) else { return [move missed] }
+    let add = zonu.dropped.addition(things, into)
+    let rows = if into is .Steps { zonu.paste.steps(zonu.Step { id: 0, title: "" }, 0, 0, add.words).rows } else { [] }
+    let note = into is .Note && !add.words.is_empty()
+    // An unfinished row may already be using the next number for keyboard focus.
+    let count = rows.len() + add.paths.len()
+    let skip = !rows.is_empty() && a.blank is .Some(b) && b.fresh && b.step.id == a.book.next_id
+    if !note && count == 0 || count > 0 && a.book.next_id >= std.u64.MAX - count - (if skip { 1 } else { 0 }) {
+        return [.Say { text: a.lang.none_to_take(), undo: .None }]
+    }
+    if skip { a.book.next_id += 1 }
+    if note { a.append_note(i, add.words) }
+    if !rows.is_empty() {
+        for s in mut rows { s.id = a.book.fresh_id() }
+        if a.blank is .Some(b) && b.step.id == 0 { a.blank = .Some(zonu.Blank { after: rows[rows.len() - 1].id, ..b.clone() }) }
+        a.book.todos[i].steps.append_move(move rows)
+        a.dirty = true
+    }
+    let rest: Vec<zonu.Rest> = []
+    if !add.paths.is_empty() { rest.push(.Attach { todo, paths: move add.paths }) }
+    if cut || add.cut { rest.push(.Say { text: a.lang.drop_short(), undo: .None }) }
+    move rest
+}
