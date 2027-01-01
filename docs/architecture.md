@@ -29,7 +29,8 @@ this page says how the parts work together and which rules hold.
 So nearly everything can be tested without a window, a disk or a clock. [data-format.md](data-format.md) says how to-dos are saved.
 
 Zonu changes, draws and saves the book on the main thread. Workers paint the first wallpaper, make previews,
-check and write backups, and play sounds. In builds with automatic updates, a separate worker checks the feed
+check and write backups, play sounds, and wait for [assistants](assistant.md). That last one sleeps until
+somebody connects, and hands one request at a time to the main thread, which checks, saves and answers it. In builds with automatic updates, a separate worker checks the feed
 and prepares the next version. On quit, Zonu saves any pending changes and joins the backup worker before
 releasing the book lock. Only then can it replace the app.
 
@@ -144,7 +145,8 @@ Not covered: what is being composed in a search or a date, which isn't saved any
   The open comment field is separate.
 - A snooze is kept outside the book. It ends in the same step as its to-do or reminder, so it comes back with them.
 - The history isn't saved. It ends when another book takes the place of this one, as when a backup is restored.
-- What changes the book without a message goes through `install` in `core/link.blood`: each `zonu:///` and each AppleScript command is one step.
+- What changes the book without a message goes through `install` in `core/link.blood`: each `zonu:///`, each AppleScript command and
+  each request of an assistant is one step, a batch as well.
 - An import is one step. What was put into an imported list since goes back first, each to where it was, so no to-do is left without a list.
 - Finishing, canceling, reopening, moving, duplicating or converting projects is one step, with everything in them, and so is deleting an area. While the
   question before it or the Move window is open, ⌘Z is off.
