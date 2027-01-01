@@ -13,11 +13,6 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ### Added
 
-- On a project page with no to-do selected, press ⌘K to complete the project or ⌥⌘K to cancel it. Press ⇧⌘F to
-  search the project’s note.
-- Select several projects and press ⌘D to duplicate them together. The Move arrow in the toolbar opens the same
-  list of destinations as ⇧⌘M.
-- In the Logbook, click a finished project to select it, then press Return or double-click to open it.
 - Headings divide a project: ⇧⌘N adds one below the selected to-do, and ⌥⇧⌘N puts the selected to-dos under it. Return or a
   double-click renames a heading.
 - Drag a heading, or press ⌘↑ and ⌘↓, and all its to-dos come along. Drop it on another project in the sidebar to move it
@@ -28,10 +23,40 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Search results and the Trash can be filtered by tag, too. In an open to-do, click a tag to choose it, press Delete to take it
   away, or double-click it to open the picker.
 - AppleScript can delete a tag that is in use, with the tags under it. ⌘Z brings them back everywhere.
+- Open links in to-do titles and subtasks as well as notes and comments. ⌘-click opens an external link in the background.
+  Press ⌥⌘Return to open the link at the cursor or all complete links in a selection.
+- Repeats have a dialog of their own (⇧⌘R): on several weekdays, on dates, the last day or the third Tuesday of a month,
+  regularly or counted from when you were done, with an end, a deadline, a reminder and the next dates to check. Or type it:
+  “Back up the Mac every month on the last Friday at 9am”.
+- A repeating to-do now comes on its day, whether or not you did the last one. View → Repeating shows them all, to pause,
+  resume, stop, move or make the next one early. Whole lists can repeat too. Repeats you already have go on as before until
+  you change them in the new dialog.
+- A repeating reminder that the Mac slept through rings once when it wakes and says that it is late. Of several that were
+  missed only the latest rings.
+- AppleScript can filter to-dos with `whose` and change several at once. If one change fails, none of them are saved.
+  In Alfred, type `+` to add a to-do with the Zonu workflow.
+- Tick off a to-do or a checklist item and you’ll feel a tap on a Force Touch trackpad. New to-dos slide into place,
+  completed ones make way for the next, and Quick Add fades in. With Reduce Motion on, these changes are instant.
+- Zonu now speaks French, Italian, Spanish, Russian, Japanese, and Simplified and Traditional Chinese, besides English and
+  German. It follows your Mac’s language, or the one you choose for Zonu in System Settings → General → Language & Region.
+- Type dates in your language, in titles and in the date pickers: “Appeler mamie demain”, “Pagar el alquiler cada mes”,
+  “明日おばあちゃんに電話”. English dates are always understood too.
+- Use ⌘Z and ⇧⌘Z in an untouched search field, or undo Replace All right from the Find bar.
+- Zonu links from other apps can do more: say when, set a reminder, tag, cancel, add to an area, fill in all of Quick Add and
+  open a page with a tag filter. Edit → Copy as JSON copies to-dos and projects in the format those links read.
+- On a project page with no to-do selected, press ⌘K to complete the project or ⌥⌘K to cancel it. Press ⇧⌘F to
+  search the project’s note.
+- Select several projects and press ⌘D to duplicate them together. The Move arrow in the toolbar opens the same
+  list of destinations as ⇧⌘M.
+- In the Logbook, click a finished project to select it, then press Return or double-click to open it.
 
 ### Fixed
 
 - A new to-do you are still writing no longer closes and loses its words when a link from another app adds checklist items at that moment.
+- ⌘V works in the note of a project.
+- A click just above an open to-do closes it again. Only the words of a page’s title open Go To, not the empty space beside
+  them.
+- What you type in the note of a project is one step to undo as soon as you close the note.
 
 ## [0.4.0] - 2027-01-01
 

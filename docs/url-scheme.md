@@ -3,6 +3,7 @@
 Choose **Settings → Automation → Open Zonu links**. The first external link also offers to turn this on.
 Control-click a to-do or project and choose **Copy Link**, or use **Edit → Copy Link**. With several
 to-dos selected, you get one link per line. With none selected or open, you get the current list.
+On a page filtered by tags, the link of the page has the filter in it.
 An item keeps its link when you rename or move it. In a note, ⌘-click an item link to follow it inside Zonu.
 
 ```text
@@ -32,12 +33,13 @@ Use `zonu:///command?name=value&name=value` or `zonu://x-callback-url/command?na
 Percent-encode each UTF-8 value separately. Space is `%20`, newline is `%0A`, & is `%26`, # is
 `%23`, and a literal plus stays a plus. Write booleans as `true` or `false`. Use positive decimal
 IDs without leading zeroes. For a destination, an ID takes precedence over a name. Use an ID
-when several projects or areas have the same name.
+when several projects or areas have the same name. A finished project takes nothing, by ID or by name.
 
 Commands accept at most 32 parameters and 256 KiB for the entire encoded URL. A title, checklist
-entry or search can have 4,000 Unicode characters. A note can have 10,000 after edits, and every
+entry, tag or search can have 4,000 Unicode characters, and a list of tags 100 names. A note can have 10,000 after edits, and every
 kind of line break in it becomes a newline. Unknown parameters, duplicate keys, malformed escapes,
-invalid UTF-8, blank titles and invalid dates fail.
+invalid UTF-8, blank titles and invalid dates fail. Single-line fields also reject bidirectional formatting controls.
+The 100-tag limit applies after combining `tags` and `add-tags` as well.
 The limit is 250 to-dos and projects in a rolling ten seconds, counting nested items and copies.
 Zonu applies a batch in order and saves it together. A failed operation leaves the book unchanged.
 In Zonu, ⌘Z takes back everything one link changed as one step, and ⇧⌘Z brings it back.
@@ -55,18 +57,24 @@ zonu:///update?id=42&append-notes=%0ACall%20first&completed=true&auth-token=TOKE
 | `id` | Required for update. Use the number from Copy Link. |
 | `title` | Required on add unless supplied by `titles` or the clipboard. An update leaves omitted fields alone. |
 | `titles` | Add only. One title per line, in order. Overrides `title` and Quick Add. Other fields apply to each. |
-| `list-id`, `list` | Project ID or name. Defaults to Inbox on add. An empty value moves a to-do to Inbox. |
+| `list-id`, `list` | ID or name of a project or an area. Defaults to Inbox on add. An empty value moves a to-do to Inbox, where it has no start. |
+| `when` | `today`, `tomorrow`, `evening`, `someday`, `anytime`, a day such as `2027-03-05` or a phrase such as `in%203%20days`. `@9:30PM` or `@21:30` behind a day sets a reminder. With `someday` or `anytime` the time is ignored. `anytime` is for add only. An empty value takes the start and its reminder away. Another day keeps the time of the reminder. |
+| `tags` | Names separated by commas. Replaces all tags on update. Unknown names are left out, and a name that several tags have refuses the command. |
+| `add-tags` | Update only. Adds tags to those there are. |
 | `notes` | Replace the note. Use `notes=` to clear it. |
 | `prepend-notes`, `append-notes` | Update only. Attach text verbatim before or after the resulting note. Supply your own spaces or line breaks. |
 | `checklist-items` | One entry per line. Replaces the checklist, including completion states. An empty value clears it. |
 | `prepend-checklist-items`, `append-checklist-items` | Update only. Insert at either end, retaining existing steps. At most 100 steps in total. |
-| `deadline` | A calendar day such as `2027-03-05`, `today`, `tomorrow` or `next%20Monday`. An empty value removes the deadline and its repeat. |
-| `completed`, `starred` | Complete or reopen, star or unstar. |
+| `deadline` | A calendar day such as `2027-03-05`, `today`, `tomorrow` or `next%20Monday`. An empty value removes the deadline. |
+| `completed`, `canceled` | Complete, cancel or reopen. `canceled=true` goes before `completed`. Nothing reopens in a finished project. |
+| `starred` | Star or unstar. |
 | `creation-date`, `completion-date` | Timestamps with a time zone, such as `2026-07-14T14:30:00Z`. Zonu keeps the local minute. Future timestamps and a completion date for an open to-do are ignored. |
-| `duplicate` | Update only. Change a new copy, keeping the original. Repeating to-dos cannot be duplicated, completed, reopened or given a completion date by URL. |
+| `duplicate` | Update only. Change a new copy, keeping the original. |
 | `reveal` | Show the first result. Otherwise the command leaves the current page alone. |
 | `use-clipboard` | Add only. `replace-title` uses the first line as title and further lines as notes. `replace-notes` or `replace-checklist-items` takes the whole clipboard for that field. |
-| `show-quick-entry` | Add only. Prepare Quick Add for review. Accepts title, project, star and deadline. Success means the draft was prepared. No item ID is returned. |
+| `show-quick-entry` | Add only. Prepare Quick Add for review. Accepts title, project, notes, checklist, when, tags, star and deadline. Success means the draft was prepared. No item ID is returned. |
+
+A URL cannot change `when`, `deadline`, `completed`, `canceled`, `completion-date` or `duplicate` of a repeating to-do or project.
 
 Direct adds keep the title literal. Quick Add also understands dates in the title.
 
@@ -77,15 +85,19 @@ zonu:///add-project?title=Trip&to-dos=Book%20train%0APack&auth-token=TOKEN
 zonu:///update-project?id=7&title=Summer%20trip&area-id=3&auth-token=TOKEN
 ```
 
-Projects are currently lists and areas are folders. `add-project` takes `title` (defaults to Untitled),
-`area-id` or `area`, `to-dos` (one title per line) and `reveal`. `update-project` requires `id`
-and accepts `title`, `area-id` or `area`, `duplicate` and `reveal`. An empty area moves the project
-to the top level. Duplicating copies the project's note, dates, tags, headings, to-dos and active
-to-do templates. The copy starts open. A repeating project cannot be duplicated. Inbox cannot be changed as a project.
+`add-project` takes `title` (defaults to Untitled), `area-id` or `area`, `to-dos` (one title per line) and `reveal`.
+`update-project` requires `id` and accepts `title`, `area-id` or `area`, `duplicate` and `reveal`. Both also take `notes`,
+`when`, `deadline`, `tags`, `completed`, `canceled`, `creation-date` and `completion-date`, and an update takes
+`prepend-notes`, `append-notes` and `add-tags`. All of these mean what they do for a to-do. An empty area moves the project
+to the top level. The end of a new project is also that of its `to-dos`. Ending a project is passed over while a to-do in it
+is open, a heading isn’t archived or something in it repeats. The rest of the command still happens. Duplicating copies the project's note, dates, tags, headings, to-dos and active
+to-do templates. The copy starts open. Inbox cannot be changed as a project.
 
 ## Show, search and version
 
-- `show` accepts a to-do, list or area `id`, a built-in `id` or a `query` for a list, area or tag. A query uses Quick Search ranking and never opens a to-do.
+- `show` accepts the `id` of a to-do, project, area or tag, a built-in `id` or a `query` for a project, area or tag. A query uses Quick Search ranking and never opens a to-do.
+  `filter` has the names of tags, separated by commas, and leaves only what has all of them. An unknown name is refused, and so is a filter on a to-do or a tag.
+  `filter-id` takes the IDs of the tags instead, or `0` for what has no tag. Copy Link uses this, so that no name leaves Zonu.
   The sidebar IDs are `inbox`, `today`, `upcoming`, `anytime`, `someday`, `logbook`, `trash` and `starred`.
   You can also open `tomorrow`, `deadlines`, `repeating`, `all-projects`, `later-projects` and `logged-projects` directly.
   Older links still work. `week` opens Upcoming, `all` opens Anytime and `completed` opens Logbook.
@@ -95,7 +107,7 @@ to-do templates. The copy starts open. A repeating project cannot be duplicated.
 ## JSON batches
 
 Pass the percent-encoded array as `data` on `zonu:///json?auth-token=TOKEN&data=…`. Optional
-`reveal=true` shows the first top-level result. Here is the array before encoding.
+`reveal=true` shows the first new top-level item, or the first result if all were updates. Here is the array before encoding.
 
 ```json
 [
@@ -111,8 +123,15 @@ Pass the percent-encoded array as `data` on `zonu:///json?auth-token=TOKEN&data=
 Each object needs `type` and `attributes`. The default `operation` is `create`. An `update` needs
 `id` beside `operation`. Use the single-item parameters above inside `attributes`, with JSON booleans
 and string or integer IDs. Leave out `titles`, `use-clipboard`, `show-quick-entry`, `reveal` and
-`to-dos`. For a new project, `items` can contain new to-dos whose parent is implicit. Checklist
-parameters take arrays of `checklist-item` objects with a title and optional `completed`.
+`to-dos`. For a new project, `items` can contain new to-dos whose parent is implicit, so
+`list` and `list-id` are ignored there. `tags` and `add-tags` take arrays of names. Checklist parameters take arrays of
+`checklist-item` objects with a title and optional `completed` or `canceled`.
+
+**Edit → Copy as JSON** copies the selection or the open to-do. A selected project includes all its to-dos.
+On an unfiltered project page with nothing selected or open, it copies the whole project. On a filtered page,
+select the rows to copy. IDs, locations, files, comments, repeats, headings, reminders outside the start day
+and the dates of creation and completion aren’t in the array. Only today’s evening has a separate name.
+The same size and count limits apply when bringing a copy back through a link.
 
 ## Replies
 
@@ -139,6 +158,4 @@ token, Zonu asks before opening another app's callback. `x-source` does not auth
 
 ## Current limits
 
-URL commands still reject parameters for start dates, tags, tag filters, headings, cancellation,
-project notes and project dates. A URL can open an area or put a project in it. Adding a to-do directly to an area
-through a URL is still unsupported.
+URL commands still reject parameters for headings.

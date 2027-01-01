@@ -111,12 +111,12 @@ const TODAY: i64 = 16779
 const NOW: i64 = TODAY * 1440 + 600
 
 @derive(Copy, Eq, Show)
-enum Line { Title, Note, Step, Comment, Add, List, Folder, Top, Paper, Tag, Quick, QuickNote, QuickStep }
+enum Line { Title, Note, Step, Comment, Find, With, Add, List, Folder, Top, Paper, Tag, Quick, QuickNote, QuickStep }
 
 /// `List` and `Folder` are names in the sidebar, `Top` is the one on top of a page, and `Paper` the note of a project.
 /// What the words of a line are in.
 fn Line.win(f: Line) -> zonu.host.Win { match f { .Quick | .QuickNote | .QuickStep => .Quick, .Tag => .Tags, _ => .Main } }
-fn Line.in_card(f: Line) -> bool { f is .Title | .Note | .Step | .Comment }
+fn Line.in_card(f: Line) -> bool { f is .Title | .Note | .Step | .Comment | .Find | .With }
 
 struct Rig { a: zonu.App, w: ui.Scene<zonu.Msg>, win: zonu.host.Win, pen: zonu.pen.Pen }
 
@@ -189,6 +189,8 @@ fn Rig.id(r: Rig, f: Line) -> ui.Id {
         .Title => zonu.title_field(a)
         .Note => a.note_paper()
         .Step => zonu.step_field(a, a.book.todos[0].steps[0].id)
+        .Find => zonu.find_field()
+        .With => zonu.replace_field()
         .Comment => zonu.comment_field(a)
         .Add => zonu.add_field()
         .List | .Folder | .Top => if a.name_at is .Some(n) { zonu.header.name_field(a, n) } else { ui.Id.none() }
@@ -204,6 +206,7 @@ fn Rig.enter(mut r: Rig, f: Line) {
     let (todo, list, area, tag) = (r.a.book.todos[0].id, r.a.book.lists[1].id, r.a.book.folders[0].id, r.a.book.tags[0].id)
     if f.in_card() { r.send(.Open { id: todo }) }
     match f {
+        .Find | .With => r.send(.Card { act: .Find { act: .Open { swaps: true } } })
         .Comment => r.send(.Card { act: .Begin { what: .Comment } })
         .List | .Top => r.send(.Project { act: .Rename { id: list, page: f is .Top } })
         .Folder => r.send(.Project { act: .Rename { id: area, page: false } })
@@ -227,7 +230,14 @@ fn Rig.says(r: Rig, f: Line) -> str {
     let b = r.a.book
     // Another window came up, and the word is still being composed in this one.
     if f is .Add && a.half is .Some(h) { return h.into(a.draft) }
+    if f.win() is .Quick && b.todos.len() == 3 {
+        let t = b.todos[2]
+        return match f { .Quick => t.title.clone(), .QuickNote => t.note.clone(), _ => t.steps[0].title.clone() }
+    }
+    if f is .Comment && !b.todos[0].comments.is_empty() { return b.todos[0].comments[0].text.clone() }
     match f {
+        .Find => a.card.find.query.clone()
+        .With => a.card.find.with.clone()
         .Title => b.todos[0].title.clone()
         .Note => b.todos[0].note.clone()
         .Step => b.todos[0].steps[0].title.clone()
@@ -255,7 +265,8 @@ fn ways(f: Line) -> Vec<Way> {
         .Folder | .Top => [.Return, .Place]
         .Paper => [.Escape, .Place, .Quick]
         .Tag => [.Save, .Return, .Window]
-        .Quick | .QuickNote | .QuickStep => [.Window]
+        .Quick | .QuickNote | .QuickStep => [.Window, .Field, .Save]
+        .Find | .With => [.Field, .Return, .Escape, .Window]
     }
 }
 
@@ -264,12 +275,14 @@ fn Rig.leave(mut r: Rig, f: Line, way: Way) {
     match way {
         .Field => {
             // Another line of the same card. From the add bar that is the first row.
-            if f is .Add { r.send(.Open { id: other }); r.turn(); r.put(.Focus { id: zonu.title_field(r.a) }) }
+            if f is .Quick { r.send(.Bar { act: .Entry { act: .ToNote } }); r.turn(); r.put(.Focus { id: r.id(.QuickNote) }) }
+            else if f is .QuickNote | .QuickStep { r.put(.Focus { id: r.id(.Quick) }) }
+            else if f is .Add { r.send(.Open { id: other }); r.turn(); r.put(.Focus { id: zonu.title_field(r.a) }) }
             else { r.put(.Focus { id: r.id(if f is .Title { .Note } else { .Title }) }) }
         }
         .Bar => r.put(.Focus { id: zonu.add_field() })
         // In a note it is a new line, so there the menu closes the card.
-        .Return => if f is .Note { r.send(.Card { act: .Commit }) } else if !(f is .Comment) { r.key(.Enter) }
+        .Return => if f is .Note { r.send(.Card { act: .Commit }) } else { r.key(.Enter) }
         .Escape => { r.key(.Escape); if r.a.open != 0 || r.a.note.large { r.key(.Escape) } }
         .Beside => r.send(.ClickBeside)
         .Arrow => r.send(.Walk { down: true })
@@ -281,7 +294,10 @@ fn Rig.leave(mut r: Rig, f: Line, way: Way) {
             .Tags => r.send(.Tag { act: .Board { act: .Show { open: false } } })
             _ => { r.send(.Window { open: false }); r.send(.Close); r.send(.Popup { to: .None }) }
         }
-        .Save => r.send(.Tag { act: .Board { act: .Save } })
+        .Save => match f {
+            .Quick | .QuickNote | .QuickStep => r.send(.Bar { act: .Entry { act: .Save } })
+            _ => r.send(.Tag { act: .Board { act: .Save } })
+        }
     }
     r.turn()
     // Nothing that is open may keep ⌘Z to itself.
@@ -290,7 +306,7 @@ fn Rig.leave(mut r: Rig, f: Line, way: Way) {
     r.send(.Close)
 }
 
-const LINES: [Line; 13] = [.Title, .Note, .Step, .Comment, .Add, .List, .Folder, .Top, .Paper, .Tag, .Quick, .QuickNote, .QuickStep]
+const LINES: [Line; 15] = [.Title, .Note, .Step, .Comment, .Find, .With, .Add, .List, .Folder, .Top, .Paper, .Tag, .Quick, .QuickNote, .QuickStep]
 
 test "coming to a line of text and leaving it changes nothing, whatever is saved in it, and redo is still there" {
     for f in LINES { for way in ways(f) { for text in ["", "two\nlines", " spaces at both ends  ", "**bold** [x](y)\t- [ ] z", "Call #home in 3 days"] {
@@ -313,12 +329,14 @@ test "leaving a line of text by any way keeps every word, also a half one, as on
         let before = r.a.book.clone()
         r.enter(f)
         r.put(.Commit { text: "x" })
-        r.put(.Preedit { text: "に", cursor_start: 3, cursor_end: 3 })
+        // Search words stay in the bar. Only committed text is kept there.
+        if !(f is .Find | .With) { r.put(.Preedit { text: "に", cursor_start: 3, cursor_end: 3 }) }
         r.leave(f, way)
         let says = r.says(f)
         // Escape in the middle of a word gives up only that, as everywhere on the Mac.
-        let half = !(way is .Escape && f is .Title | .Note | .Paper)
-        let steps: u64 = if f.is_saved() { 1 } else { 0 }
+        let half = !(f is .Find | .With) && !(way is .Escape && f is .Title | .Note | .Paper)
+        let saved = f.is_saved() || f is .Comment && way is .Return || f.win() is .Quick && way is .Save
+        let steps: u64 = if saved { 1 } else { 0 }
         if !says.contains("x") || says.contains("に") != half || r.a.past.len() != steps { dbg("$f $way «$says» ${r.a.past.len()}"); assert false }
         if steps == 0 { assert r.a.book.same(before); continue }
         let after = r.a.book.clone()
@@ -359,4 +377,143 @@ test "what is typed is taken back once, by the line or by the app, and comes bac
         if !r.a.book.same(after) { dbg("$f $away «${r.says(f)}» again"); assert false }
         assert !after.same(before)
     } }
+}
+
+test "untouched search, comment and checklist fields pass both keys to the book" {
+    for f in [Line.Find, .With, .Comment, .Step] {
+        let r = rig(f, "one")
+        let id = r.a.book.todos[0].id
+        r.send(.Star { id })
+        r.enter(f)
+        let z = ui.KeyIn.Char { ch: 'z' }
+        r.key(z, ui.Mods { cmd: true })
+        if r.a.book.todos[0].starred { dbg(f); assert false }
+        r.key(z, ui.Mods { cmd: true, shift: true })
+        assert r.a.book.todos[0].starred
+    }
+    let r = rig(.Title, "one")
+    r.send(.Star { id: r.a.book.todos[0].id })
+    r.send(.Travel { act: .Open { text: "" } })
+    r.turn()
+    r.put(.Focus { id: zonu.finder_field() })
+    assert r.w.focused() == zonu.finder_field()
+    r.key(.Char { ch: 'z' }, ui.Mods { cmd: true })
+    assert !r.a.book.todos[0].starred && r.a.popup is .None
+    r.send(.Travel { act: .Open { text: "" } })
+    r.turn()
+    r.put(.Focus { id: zonu.finder_field() })
+    r.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true })
+    assert r.a.book.todos[0].starred && r.a.popup is .None
+}
+
+test "replace all gives both find fields a new starting point for undo" {
+    for f in [Line.Find, .With] {
+        let r = rig(f, "one")
+        r.enter(.Find)
+        r.put(.Commit { text: "one" })
+        r.put(.Focus { id: r.id(.With) })
+        r.put(.Commit { text: "two" })
+        let before = r.a.book.clone()
+        r.send(.Card { act: .Find { act: .SwapAll { shown: r.a.find_snapshot() } } })
+        r.turn()
+        r.put(.Focus { id: r.id(f) })
+        assert r.a.book.todos[0].note == "two" && r.a.book.todos[0].steps[0].title == "two"
+        let z = ui.KeyIn.Char { ch: 'z' }
+        r.key(z, ui.Mods { cmd: true })
+        assert r.a.book.same(before) && r.a.card.find.query == "one" && r.a.card.find.with == "two"
+        r.key(z, ui.Mods { cmd: true, shift: true })
+        assert r.a.book.todos[0].note == "two" && r.a.book.todos[0].steps[0].title == "two"
+        r.put(.Commit { text: "x" })
+        r.key(z, ui.Mods { cmd: true })
+        assert r.a.book.todos[0].note == "two" && r.a.card.find.query == "one" && r.a.card.find.with == "two"
+    }
+}
+
+test "editing a Quick Search keeps undo and redo in the search field" {
+    let r = rig(.Title, "one")
+    r.send(.Star { id: r.a.book.todos[0].id })
+    r.send(.Travel { act: .Open { text: "" } })
+    r.turn()
+    r.put(.Focus { id: zonu.finder_field() })
+    r.put(.Commit { text: "two" })
+    let z = ui.KeyIn.Char { ch: 'z' }
+    r.key(z, ui.Mods { cmd: true })
+    assert r.a.popup is .Travel && r.a.finder.value.is_empty() && r.a.book.todos[0].starred
+    r.key(z, ui.Mods { cmd: true, shift: true })
+    assert r.a.popup is .Travel && r.a.finder.value == "two" && r.a.book.todos[0].starred
+}
+
+test "a replacement that changes nothing leaves undo with the find fields" {
+    let r = rig(.Title, "one")
+    r.send(.Star { id: r.a.book.todos[0].id })
+    r.enter(.Find)
+    r.put(.Commit { text: "one" })
+    r.put(.Focus { id: r.id(.With) })
+    r.put(.Commit { text: "one" })
+    let steps = r.a.past.len()
+    r.send(.Card { act: .Find { act: .SwapAll { shown: r.a.find_snapshot() } } })
+    r.turn()
+    r.put(.Focus { id: r.id(.With) })
+    r.key(.Char { ch: 'z' }, ui.Mods { cmd: true })
+    assert r.a.past.len() == steps && r.a.book.todos[0].starred
+}
+
+test "a word being composed in a search field, or words already in it, keep undo away from the book" {
+    let z = ui.KeyIn.Char { ch: 'z' }
+    for f in [Line.Find, .With] {
+        let r = rig(f, "one")
+        r.send(.Star { id: r.a.book.todos[0].id })
+        r.enter(f)
+        r.put(.Preedit { text: "に", cursor_start: 3, cursor_end: 3 })
+        r.turn()
+        r.key(z, ui.Mods { cmd: true })
+        assert r.a.book.todos[0].starred
+        r.put(.Commit { text: "abc" })
+        r.turn()
+        assert r.a.half.is_none()
+        // ⌘F once more, with the bar still there.
+        r.send(.Card { act: .Find { act: .Open { swaps: true } } })
+        r.turn()
+        r.put(.Focus { id: r.id(f) })
+        r.key(z, ui.Mods { cmd: true })
+        assert r.a.book.todos[0].starred
+    }
+    let r = rig(.Title, "one")
+    r.send(.Star { id: r.a.book.todos[0].id })
+    r.send(.Travel { act: .Open { text: "" } })
+    r.turn()
+    r.put(.Focus { id: zonu.finder_field() })
+    r.put(.Preedit { text: "に", cursor_start: 3, cursor_end: 3 })
+    r.turn()
+    r.key(z, ui.Mods { cmd: true })
+    assert r.a.book.todos[0].starred && r.a.popup is .Travel
+    // Given up, and the field is untouched again.
+    r.put(.Preedit { text: "", cursor_start: 0, cursor_end: 0 })
+    r.turn()
+    r.key(z, ui.Mods { cmd: true })
+    assert !r.a.book.todos[0].starred && r.a.popup is .None
+}
+
+test "replace all is one step to the byte beside a title being typed, also in a book that was saved and read again" {
+    let r = rig(.Title, "cafe\u{301} one e\u{301}one 👩‍👩‍👧one")
+    r.enter(.Title)
+    r.put(.Commit { text: "typed" })
+    r.send(.Card { act: .Find { act: .Open { swaps: true } } })
+    r.turn()
+    r.put(.Focus { id: r.id(.Find) })
+    r.put(.Commit { text: "one" })
+    r.put(.Focus { id: r.id(.With) })
+    r.put(.Commit { text: "zwo\u{308}" })
+    let before = r.a.book.clone()
+    let steps = r.a.past.len()
+    r.send(.Card { act: .Find { act: .SwapAll { shown: r.a.find_snapshot() } } })
+    r.turn()
+    let after = r.a.book.clone()
+    assert !after.same(before) && r.a.past.len() == steps + 1
+    r.put(.Focus { id: r.id(.With) })
+    for (shift, book) in [(false, before.clone()), (true, after), (false, before)] {
+        r.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift })
+        assert r.a.book.same(book)
+        assert zonu.store.parse(std.json.encode(r.a.book)) is .Some(again) && again.same(book)
+    }
 }
