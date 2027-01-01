@@ -221,9 +221,10 @@ The meaning is that of [data-format.md](data-format.md). Times stay local minute
 rings at 17:00 wherever the device is. The Inbox has the same fixed id everywhere (fifteen zero bytes and a one), always exists
 and is named by each device in its own language. The book uses that ID in its own kind. Memberships have derived IDs, as do loose lists (from their folder) and [repeat occurrences](#repeating-to-dos). Other IDs are random.
 
-Three numbers are reserved, because what they stand for belongs to one device: folder 5 (open in the sidebar), to-do 11
-(`reminded`) and to-do 14 (`made`). No device writes them. One that receives them keeps them and passes them on, like a field it
-doesn't know, and never shows them.
+Two numbers are reserved, because what they stand for belongs to one device: folder 5 (open in the sidebar) and to-do 11
+(`reminded`). No device writes them. One that receives them keeps them and passes them on, like a field it doesn't know, and
+never shows them. To-do 14 was reserved for `made` and is now *withdrawn by*, which only a next one that went or came back has.
+To-do 37 is *stopped*, for one whose series goes on in the next one, and 40 *previous* names the one before. The [section on repeats](#repeating-to-dos) says what for.
 
 ### The three things that are encrypted
 
@@ -272,6 +273,10 @@ greater. So an edit made after seeing another is always later, whatever the cloc
 
 Should two values ever carry the same stamp, as after copying a sync file to another Mac, all devices still have to pick the same
 one: "nothing" loses against everything, then the greater type number wins, then the greater encoded value, byte by byte.
+
+**What was only copied is earlier than every edit.** Ticking off a repeating to-do copies its title, note and so on into the next
+one. Nobody wrote those there. So their stamps carry the node id 0, which no device has, and a stamp with that node loses against
+every other one, whatever the clocks say. Between two copies the later one wins. See [Repeating to-dos](#repeating-to-dos).
 
 A device remembers the greatest stamp it has *given out* itself. When it receives its own node id with a greater one, somebody
 else is using that id, and it takes a new one. Its own id with an older stamp is normal: another device
@@ -349,6 +354,16 @@ independently, without changing the finish time or undoing a cancellation from a
 Some fields hide others: without a repeat there is no rule, and a heading counts only in its own list. Whoever changes the
 repeat or the list also writes whatever hidden value the book here no longer shows. Otherwise it would turn up again on the
 other devices only.
+
+**What isn't one answer stays apart.** The day of the month that a repeat goes by follows the due date, so it has a field of its own,
+41. It also says for which due date it was written. Where the date is another one by now, somebody moved it without knowing of that,
+and the day is the one of the new date. So moving the date only writes the date, and nobody's repeat.
+
+| Mac | iPhone (offline) | Everyone ends up with |
+| --- | --- | --- |
+| Makes "Pay rent" repeat monthly | | |
+| | Moves it from the 1st to the 3rd | Monthly, on the 3rd |
+| | Chooses the same date again, which is no edit. It is 28 February, and the rent is due on the 31st | Still monthly, on the 31st |
 
 ### A clock that is wrong
 
@@ -442,20 +457,46 @@ That is accepted. It is in the right list and at the same place everywhere, thou
 ### Repeating to-dos
 
 Ticking off a repeating to-do makes the next one. If two devices do that offline, there must not be two. So the next one's id is
-not random: it is the id of the one before **plus one**, read as one big number, with zero after the highest. Its copied subtasks,
-comments and files get theirs plus one in the same way, each within its kind.
+not random: it is a SHA-256 over the id of the one before, cut to 16 bytes. That id came about in the same way, so all that led
+there is in it, back to the first to-do with its random id. Two devices get the same id only for the same step of the same
+series. Copied subtasks and files get theirs from the id of their new to-do and the one they were copied from.
 
 | Mac (offline) | iPhone (offline) | Everyone ends up with |
 | --- | --- | --- |
 | Ticks off "Water plants" | | |
 | | Ticks off "Water plants" | One next "Water plants", with its subtasks once |
 
-If a living to-do that isn't this one's next already has that id, the new one gets a random id. The same goes for a copied
-subtask if its id belongs to a living one of another to-do.
+A second series can start from the same to-do: its next one was changed and stayed when it was reopened, and then somebody gives
+it a repeat again. The book shows a living to-do under that id already, so the new one takes the next number from 0 to 15, which goes
+into the hash as well. Only after those does it get a random id. A copied subtask or file gets a random id if its own belongs to a
+living one of another to-do.
 
-The id can also come up a second time: tick off, delete the next one, reopen, take out a subtask, tick off again. The deleted
-next one then comes back to life. The device writes its fields anew, as for any new one, and marks every subtask, comment and
-file it knows of and that isn't in the new copy as deleted. Otherwise the subtask would be back too.
+Nobody can tell from such an id where it came from. So the next one names the to-do before it in a field of its own, 40 *previous*.
+
+**What completing copies never wins over an edit.** Title, note, date, repeat, subtasks, tags and the rest of the next one are
+[copies](#merging), field by field. So it doesn't matter who ticks off last:
+
+| Mac | iPhone (offline) | Everyone ends up with |
+| --- | --- | --- |
+| Ticks off Monday's, changes the note of next Monday's from "old" to "new" and syncs | | |
+| | Later ticks off Monday's, and copies "old" | Next Monday's once, with "new" |
+| Takes a subtask or tag out of next Monday's, or ends its repeat | Later ticks off Monday's | It stays out, and the repeat stays ended |
+
+That the next one is *there* (`alive`) is an edit, because somebody ticked something off. If somebody changed the next one before
+sync looked at it for the first time, whatever differs from what completing gives is theirs, **and nothing else is**: a comment
+doesn't make the title an edit, nor does a finished subtask make its name one. The one before may have been changed as well by then.
+The fingerprint `made` tells what the next one was like at first, if there are up to ten differences. Beyond that, and if the
+same thing was changed in both at once, all that differs counts as theirs.
+
+**Before switching sync on**, let more than ten be told apart. Until then an old note can win: on the Mac somebody changes the note of
+Monday's, ticks it off, changes more than ten things in next Monday's, all before sync has looked once, and then chooses **Send**.
+The note in next Monday's counts as an edit then, and wins over what the iPhone wrote there. For that, `made` has to hold a fingerprint
+for each part instead of one for all.
+
+The first time, the device writes only what is set. The id can also come up a second time: tick off, delete the next one, reopen,
+take out a subtask, tick off again. The deleted next one then comes back to life. The device writes what is different, over edits as
+well if it knew them, and marks every subtask, comment and file it knows of and that isn't in the new copy as deleted. Otherwise the
+subtask would be back too.
 
 Making a successor leaves **`done_at`, `canceled`, `pending` and `next`** alone, both the first time and when the id comes up again.
 Missing already means "open" and "none". Another device may be further along, and this one can't know:
@@ -471,35 +512,100 @@ Two things follow from this and are accepted:
 - **A series can end.** Tick off Monday's and Tuesday's, delete Tuesday's and Wednesday's, then reopen Monday's and tick it off
   again: Tuesday's comes back as it was, done, and nothing is open. Reopening it goes on with the series.
 
-**Reopening keeps the next one.** Without sync, reopening a repeating to-do takes its next one away again if nobody has touched
-that. Zonu knows this by `made`, a fingerprint that stays on the device that made it. With sync, one device would then take the
-next one away and another would keep it, and the series would be lost or run twice. So **while sync is on, the engine keeps
-`made` empty**, and every device does the same: the next one stays and carries the series on, and the reopened one becomes a
-to-do that doesn't repeat.
+**Reopening takes the next one back, as without sync.** Whoever unticks a repeating to-do doesn't want the next one as well. It
+goes again as long as nobody has changed or completed it. Otherwise it stays and carries the series on, and the reopened one no
+longer repeats. Without sync Zonu knows this by `made`, a fingerprint of the next one. That stays on each device, and the engine
+sets it on those that receive the pair. So it doesn't matter on which one somebody unticks.
 
-Both devices reopen it. "Water plants" was ticked off on Monday, which made next Monday's, and both have that:
+A device that is offline can't know whether somebody has touched the next one elsewhere. So it says why that one went: it writes
+`alive` = no and field 14, *withdrawn by*, which names the reopened to-do. Both have the same stamp. Behind the name are the stamps
+of all edits in the next one that this device had shown. An edit that isn't in there is news to it, and so nobody took it away on
+purpose. **What counts is what the window showed**, not what the engine knew already. When a device has everything
+the server has, it looks at all that were withdrawn. If somebody had changed or completed one, or if the one before can't carry
+the series on, then
+
+- the next one is back, with what was done to it,
+- and the reopened one doesn't repeat any more.
+
+It does the same after an edit here, as the window may have been behind.
+
+"Changed" means: there is something in it that isn't a copy and not among those stamps. Later or earlier doesn't matter, as one
+of the clocks can be slow.
+
+**That a series no longer goes on here has a field of its own**, 37 *stopped*. Whoever reopens a to-do whose next one stays writes
+it, and so does the device that brings a next one back. The repeat alone can't say it: changing the repeat on a device that doesn't
+know of the reopening would start the series a second time. Only somebody who sees the to-do without a repeat and gives it one
+takes *stopped* back.
+
+**Ticked off again, the next one goes on as it was.** Whoever unticks by mistake ticks off again a second later. The next one isn't
+written anew then. It gets `alive` = yes and an empty field 14, and what others wrote in it in the meantime stays.
+
+The return is written **with the stamp of the reopening**, as if whoever did it had known. So every device writes the same, and any later
+edit wins. Moving the next one within its list isn't a change here. A subtask, comment or file added to it is.
 
 | Mac (offline) | iPhone (offline) | Everyone ends up with |
 | --- | --- | --- |
-| Reopens this Monday's | | |
-| | Reopens this Monday's | This Monday's open, once only. Next Monday's open and repeating. One series |
+| Reopens this Monday's | Reopens this Monday's | This Monday's open and repeating. No next one |
+| Reopens this Monday's | Ticks off next Monday's, which makes the one after | This Monday's open, once only. Next Monday's done. The one after open and repeating |
+| Reopens this Monday's | Writes a note in next Monday's | This Monday's open, once only. Next Monday's open and repeating, with the note |
+| Reopens this Monday's and ticks it off again | Does nothing, or the same | This Monday's done, next Monday's open and repeating, there once |
+| Reopens this Monday's and ticks it off again | Writes a note in next Monday's | This Monday's done, next Monday's open and repeating, with the note |
+| Reopens this Monday's | Changes the date or repeat of this Monday's and ticks off next Monday's | This Monday's open, once only. Next Monday's done. The one after open and repeating |
+| Reopens this Monday's, then deletes it | Writes a note in next Monday's | Next Monday's open and repeating |
 
-One reopens while the other goes on:
+One series is left each time, never two and never none, unless somebody ended it. Random runs with two devices check this, with
+any number of ticks, with windows that are behind their engine and with clocks hours apart. They also check that of what each
+device wrote last in a field, one is there in the end.
 
-| Mac (offline) | iPhone (offline) | Everyone ends up with |
-| --- | --- | --- |
-| Reopens this Monday's | | |
-| | Ticks off next Monday's, which makes the one after | This Monday's open, once only. Next Monday's done. The one after open and repeating. One series |
+What stays open is rare and accepted:
 
-**The price:** whoever ticks off a repeating to-do by mistake and unticks it has the next one in the list as well, and the first no
-longer repeats. One of the two has to be deleted by hand, and if that is the next one, the first needs its repeat set again. Without
-sync nothing changes. A later version can take the next one back on all devices, with a rule of its own.
+- A next one with a random id, after 16 series from the same to-do, can't be found from the one before. If somebody touches it elsewhere
+  while the one before is reopened here, it is deleted all the same.
+- Whoever deletes this Monday's **and** next Monday's while another device unticks this one has ended the series.
+- With three devices doing three different things to one series at once, a to-do can be left that doesn't repeat, or one too many.
 
 ### Tidying up isn't an edit
 
 After merging, a book can have something the app doesn't allow: a to-do in a deleted list, or a repeat without a due date. Each
 device tidies what it *shows*, by fixed rules: orphans show in the Inbox, subtasks of a deleted to-do are hidden. The original
 stays in the sync file. This must never be sent as a change, or two devices could correct each other forever.
+
+The list for to-dos without a project is one of these cases. Two devices can each make one offline, and there may be only one
+outside all areas and one in each. All devices show the same one, with the to-dos of both. If there is one whose id follows from
+its folder (`member_id` of the folder with the name `loose`), as newer devices make them, it is that one. Otherwise it is the
+first by position and then by id. The others stay in the sync file, and nobody sends anything. Only the device that made one with a
+random id gives it the right one when a newer Zonu opens it, and deletes the old one. The to-dos in it aren't written again, as that
+would win over a move that is still on its way: everybody shows what is in the old one in the new one. One that has something
+of its own, like a note, shows as a project.
+
+In the same way, a to-do with a start that is in the Inbox shows without a project. So a start chosen in the Inbox only sends the
+start, and not that it goes there. Whoever then clears the start also sends the place where they saw it, as it doesn't go back.
+
+### What the app does along with a choice
+
+Some choices change more than what was chosen. If the window is behind, what comes along isn't an answer to what has arrived. So it
+comes out as if the window had shown that already:
+
+| Arrived, but not in the window yet | Chosen in the window | Everyone ends up with |
+| --- | --- | --- |
+| Moved from the Inbox to "Home", also if that arrives only later | Someday, Anytime, Today or a day, which also takes it out of the Inbox | In "Home", with that start |
+| The same | The same, and undone at once | In "Home", without a start |
+| The same | Moved to "Work" | In "Work": that is a choice of its own |
+| The same | Deleted | In the Trash, and putting it back leads to "Home" |
+| The same | Completed, tagged | In "Home", completed or tagged |
+| Moved out of an area, a to-do or a project | Deletes that area, which puts what is left outside | Where it was moved to |
+| Given the start Someday | Moved out of its project, which gives one without a start Anytime | Someday |
+| Reminder moved from 10:00 to 11:00 | Another start day, which takes the reminder along | That day at 11:00 |
+| Moved to "Work", and then to "Home" in a change that is still on its way | Moved to "Work" as well, after that | In "Work". The same goes for a title, note, star, heading, start, due date and reminder |
+
+Two choices can't be told apart afterwards: Anytime in the Inbox and a move to No Project. Then it stays in the project. And one
+thing isn't done: a repeat for a to-do without a date gives it today's, also if a date from elsewhere has arrived in that moment.
+
+Right after Zonu starts, a value in the book that is the same as one that had arrived counts as that one and not as a new choice. A
+crash between the two files looks just like that. What completing and reopening change along in a series is never a choice either.
+
+The next one of a repeating to-do is a copy of what the window showed. A title or list that has arrived but wasn't in the window yet
+counts for the completed one only, just as if that device had been offline.
 
 ## Snapshots and clearing up
 
@@ -674,8 +780,8 @@ version and the edited one.
 
 ## From today's `zonu.json`
 
-`zonu.json` stays exactly as it is. The app keeps its small numbers as ids, and the array order as order. An older Zonu, or
-one without sync, opens the file as before.
+The app keeps its small numbers as ids, and the array order as order. Sync adds one optional field to `zonu.json`,
+[`sync_numbers`](#not-deleting-everything-by-mistake). An older Zonu, or one without sync, opens the file as before.
 
 The engine keeps a **file of its own** beside it, `zonu-sync.bin`. It holds:
 
@@ -722,6 +828,14 @@ What is left is always one of the three cases below.
 The next pull brings it. If its stamp is greater than any the device remembers giving out, the device takes a new node id, by
 [the rule for copies](#merging).
 
+**An edit goes out before it is saved here.** Saving a book of 10,000 to-dos takes longer than everything else together, and the
+other devices needn't wait for it. The worker sends first and saves right after, normally within a few milliseconds. If Zonu
+crashes in between, there are two ways it can go. If the edit reached the server, the next pull brings it back. If it didn't, it is
+gone, as without sync when the Mac stops before the file is written. This is only allowed where the file on the disk is the one
+that sync wrote last. Then what is known about an edit can't be lost without the edit itself.
+
+What came from other devices is on the server, so it is saved once nothing more has come for 250 ms, after two seconds at the latest.
+
 **Sometimes the order isn't enough, and the engine waits for the drive.** That is where the book on the disk is older than what the
 engine knows about it. After a power cut the book would still have the edits, but their ids and stamps would be gone. They would
 count as new once more: a new to-do would be there twice, and an old title would beat a later one from another device. There are
@@ -736,6 +850,19 @@ five such cases:
 There the book, the sync file and their folder are flushed before the first request that carries anything, be it a change or a
 snapshot. The engine knows such a book because it isn't the file it wrote last. It also does this once after every start, before the first such request.
 
+**What a power cut can cost.** A crash of Zonu costs nothing that was saved. If the power fails, the drive may not have the last
+saves yet, though never a part of one without what came before. The engine therefore also flushes everything to the drive within
+60 seconds after a save, and when Zonu quits. Without sync Zonu doesn't do that. The choices, for Leonard:
+
+| Way | A power cut costs at most | Price |
+| --- | --- | --- |
+| **Barrier at every save, a flush within 60 s and on quitting (built, recommended)** | The edits of the last minute that didn't reach the server. Online that is practically none | None that anybody notices |
+| A flush at every save | The edit that is being saved | The drive has to finish each time. The window doesn't wait for it, but news from other devices can |
+| Only the barrier, as in stage 1 | What the drive hadn't written yet, for however long it takes | None |
+
+Recommended because an online edit is on the server within milliseconds, and offline a minute is little. If that is still too much,
+the time can be shortened with one constant (`FLUSH` in `sync/worker.blood`).
+
 A start that finds a journal comes to it before any comparison. It looks at the file as a whole, not at single fields:
 
 | `zonu.json` is | Then |
@@ -746,8 +873,8 @@ A start that finds a journal comes to it before any comparison. It looks at the 
 
 With a third file, what had arrived with the journal is dropped. **Send these changes** compares the file with the *old* shadow, the
 one from before the journal. The pull from the old cursor then brings the changes from other devices again, and they merge by the
-usual rules. The journal's local numbers are kept as hints: what stands under one of them, with the same kind and the same
-`created`, is what had arrived. What somebody had typed here before the crash and nobody else has yet is taken from the journal and
+usual rules. The journal's [still reliable numbers](#not-deleting-everything-by-mistake) are kept as hints. What stands under
+one of them, with the same kind and the same `created`, is what had arrived. What somebody had typed here before the crash and nobody else has yet is taken from the journal and
 sent with its old stamp. So a later edit from another device still wins.
 
 **What had just arrived isn't an edit.** Before anything gets a stamp, every field whose value in the file is the one the journal
@@ -763,8 +890,6 @@ window isn't seen as an edit, and the value from the other device wins at the ne
 
 The person has to make that change again. The question after a third file therefore adds one line ([wording](#wording)).
 
-Clock and unsent changes are always written before anything is sent.
-
 ### What stays on the device
 
 | Not synced | Why |
@@ -772,8 +897,9 @@ Clock and unsent changes are always written before anything is sent.
 | `prefs`: wallpaper, sounds, Dock icon and its number, which smart lists show, hidden sidebar | A matter of the device |
 | Whether a folder is open | Opening one on the phone shouldn't open it on the Mac |
 | To-do `reminded` | Each device rings by itself. One that receives a reminder already past stays quiet, as today |
-| `made` | It contains local numbers, and is [kept empty](#repeating-to-dos) while sync is on |
-| `version`, `next_id`, all local numbers | Bookkeeping |
+| `made` | It contains local numbers. Each device [sets it for itself](#repeating-to-dos) |
+| `starter` | The mark of an example. It only matters before the first upload |
+| `version`, `next_id`, `sync_numbers`, all local numbers | Bookkeeping |
 | The Inbox's name | Follows the device's language |
 | What is in attached files | Zonu never had it |
 
@@ -791,7 +917,7 @@ Both turn sync on with the same number. The first uploads its book. The second j
 | Two lists called "Groceries" with nothing in common | Stay two lists. Merging them is quickly done by hand and hard to undo |
 | The same file copied to both Macs earlier | Exact twins become one: created in the same minute, with the same title, the same list and everything else the same, subtasks included. One to one, so two equal to-dos stay two. Whatever isn't clear stays separate |
 | Two lists of the same name that have such a twin in common | Become one |
-| Examples of two fresh installs | Are there twice, unless both were made in the same minute ([open point 1](#open-points)) |
+| The examples of a fresh install | Go before anything is sent, if the number already has a book. Each has a mark that only Zonu gives (`starter`), never what it says. So a "Bread" that somebody typed stays, whatever its number or date. One that somebody ticked off, moved, renamed or added to is theirs and stays. So do all in a book from before there were marks. Whoever starts a new book keeps the examples, and they sync like any to-do |
 | Settings | Each Mac keeps the settings from 0.3.0. The later settings merge one field at a time |
 
 Before joining, Zonu makes a backup of the book as it is.
@@ -866,18 +992,20 @@ deleted, and waits for one of two answers:
 This holds for one deleted to-do as well as for all of them. An earlier draft asked only above 20 to-dos and half of the book, and
 would have let the loss of 20 out of 20 through. The check of `created` [above](#from-todays-zonujson) stays as a second line.
 
-**Before switching sync on**, keep an older file that somebody put back by hand from passing on edits to the wrong thing. The same goes for a
-backup that is restored after a damaged file was set aside. Such a file counts on from a lower `next_id` than the sync file has. What is
-made there before the engine looks gets numbers that already mean something else. A list, area, heading or tag is then taken for the one
-that had the number, and so is a to-do of the same minute. **Join** is safe, **Send** isn't.
+**A number given out twice.** A copy put back by hand, or a backup restored after a damaged file was set aside, can
+count on from a lower number. By the time sync looks, it may have caught up or gone past. So when sync saves the book
+it puts that book's next free number in `sync_numbers.next_id`. Edits made while the question is open leave it there.
 
-Reproduce this with two devices from `sync/world_tests.blood`:
+On **Send**, smaller numbers still mean the same things. From that number on, the device forgets the matches in the
+sync file and the journal. What was made in the copy gets new sync ids. What was there before can come back under
+other local numbers. For instance, in the [two-device test](../sync/restore_tests.blood), “Home” and “New” take the
+numbers of “Work” and “Tuesday”, even the same creation minute. “For work” still belongs to “Work” and the note
+“for Tuesday” stays off “New”.
 
-1. A's book has “Kept”. Keep a copy of it. Then A gets the list “Work” and the to-do “Tuesday”, and both devices sync.
-2. In the copy, add the list “Home” and the to-do “New”, created in the same minute as “Tuesday”. Save it as A's `zonu.json` and restart A.
-3. B adds “For work” to “Work”, writes the note “for Tuesday” on “Tuesday”, and syncs.
-4. A asks. Choose **Send**, and sync both twice. Now “New” has the note “for Tuesday”, and “For work” is in “Home”. Instead, “New” must have
-   no note and “For work” must not be in “Home”. It may stay in “Work” or go to the Inbox, and something may be there twice.
+What if somebody next puts back a copy from when that number still meant “Tuesday”? Its counter alone would let
+“Tuesday” take edits to “New”. So the numbering has a random local name, kept in `sync_numbers.name` and the sync
+file. Joining or going back past numbers already given out starts a new numbering. For another numbering or a file
+without the field, **Send** works like **Join**. Something may be there twice.
 
 An interrupted restore needs nothing special. Either the restored `zonu.json` is there, and doesn't match the seal, or it isn't.
 
@@ -1293,7 +1421,7 @@ These are **targets, not results**:
 | First sync of a book with 10,000 to-dos | 1 s and 5 MB | An empty device with a made-up, repeatable book |
 | Server CPU per push | 1 ms | CPU time of the process over 10,000 pushes, without the store |
 | Encryption | 500 MB/s | Envelopes of 262,144 bytes, one thread, CryptoKit and WebCrypto separately |
-| Comparing a book of 10,000 with its shadow | 8 ms | Engine alone, one edit in it. This may run on the main thread, so it has to fit into a frame at 120 Hz |
+| Comparing a book of 10,000 with its shadow | 8 ms | Engine alone, one edit in it, off the main thread |
 | Merging a state of 10,000 to-dos | 50 ms | Engine alone, off the main thread |
 
 By the layout, one small edit is a 276-byte body up. The answer has 38 to 67 bytes if nothing else is new, 32 of them the epoch
@@ -1309,45 +1437,56 @@ Both sides and the server run on that one Mac over loopback, and the server keep
 network in any of these numbers**, and no database. There are two sets, and they time different things.
 
 **The engine in Blood**, Mac engine to Mac engine, with CryptoKit and URLSession and the server of `sync/server`. Blood 0.0.26,
-release build. `sync/test.sh trial` repeats it and prints more. The book has 10,000 to-dos in 20 lists, with notes, subtasks
-and comments: 94,003 fields. These are three runs, one after the other:
+release build. `sync/test.sh trial` runs the worker trial and prints more. The larger book has 10,000 to-dos in 20 lists, with notes, subtasks
+and comments: 94,003 fields. *Before* is stage 1 (commit 24875b0), *now* is the engine with its worker at 64cb54f. Both ran in turns, three
+times each. These are the middle ones of the three:
 
-| What | Run 1 | Run 2 | Run 3 |
+| Edit until the other device shows it | Before | Now |
+| --- | ---: | ---: |
+| 10,000 to-dos, a moment between edits, p50 | 24.39 ms | **9.63 ms** |
+| The same, p95 | 26.73 ms | **14.08 ms** |
+| 10,000 to-dos, one edit straight after the other, p50 | 17.43 ms | 10.47 ms |
+| The same, p95 | 18.08 ms | 11.24 ms |
+| 200 to-dos, a moment between edits, p50 | 7.95 ms | 3.59 ms |
+| The same, p95 | 9.54 ms | 4.30 ms |
+| 200 to-dos, one edit straight after the other, p50 | 2.59 ms | 2.15 ms |
+| The same, p95 | 3.21 ms | 3.40 ms |
+
+| Also now | p50 | p95 |
+| --- | ---: | ---: |
+| Edit until it is on the disk where it was made, 10,000 to-dos | 18.96 ms | 23.58 ms |
+| The same, 200 to-dos | 4.37 ms | 5.21 ms |
+| What the window needs to pass on an edit, 10,000 to-dos | 0.72 ms | 1.00 ms |
+| What the window needs to take over a book, 10,000 to-dos | 0.56 ms | 0.69 ms |
+
+| Once each | Run 1 | Run 2 | Run 3 |
 | --- | ---: | ---: | ---: |
-| Edit until the other device has it in its book in memory, book of 10,000, p50 | 16.10 ms | 16.33 ms | 16.25 ms |
-| The same, p95 | 17.07 ms | 19.22 ms | 17.48 ms |
-| Edit until it is saved there as well, book of 10,000, p50 | 24.35 ms | 24.62 ms | 24.49 ms |
-| The same, p95 | 25.47 ms | 28.04 ms | 26.07 ms |
-| Edit until the other device has it in its book in memory, book of 200, p50 | 2.60 ms | 2.57 ms | 2.65 ms |
-| The same, p95 | 4.41 ms | 3.14 ms | 4.23 ms |
-| Edit until it is saved there as well, book of 200, p50 | 4.41 ms | 4.35 ms | 4.47 ms |
-| The same, p95 | 7.07 ms | 5.22 ms | 7.07 ms |
-| First download of 10,000 to-dos, 2,031,895 bytes | 32.62 ms | 32.11 ms | 31.91 ms |
-| First upload of 10,000 to-dos, 2,031,780 bytes | 80.46 ms | 77.16 ms | 76.51 ms |
-| Merging 10,000 to-dos | 3.54 ms | 3.47 ms | 3.52 ms |
-| Comparing 10,000 to-dos with the shadow, one title changed | 1.22 ms | 1.17 ms | 1.13 ms |
-| Encryption with CryptoKit | 1,141 MB/s | 1,144 MB/s | 1,154 MB/s |
+| First download of 10,000 to-dos, 2,031,895 bytes | 27.52 ms | 26.98 ms | 28.17 ms |
+| First upload of 10,000 to-dos, 2,031,780 bytes | 66.91 ms | 66.91 ms | 66.99 ms |
+| Merging 10,000 to-dos | 3.48 ms | 3.19 ms | 3.40 ms |
+| Comparing 10,000 to-dos with the shadow, one title changed | 1.51 ms | 1.50 ms | 1.42 ms |
+| Encryption with CryptoKit | 1,070 MB/s | 1,094 MB/s | 1,105 MB/s |
 
-- **An edit** is timed 200 times, one after the other, from the change in one book, over the event stream. "In memory" ends when
-  the other engine has the merged book. "Saved" ends when both files are written there, in an order that a power cut can't
-  break. It doesn't wait until the drive has them for good. Each time, both devices write the whole book and the whole sync
-  file, which is 2,968,662 bytes for 10,000 to-dos. So the time grows with the book.
+- **An edit** is timed 200 times over the event stream. The 100th and 190th times in sorted order give p50 and p95.
+  Each edit waits for the other device to accept the previous one. With a pause it also waits for the sender's save, then
+  another 25 to 74 ms. These gaps are shorter than the receiver's 250 ms delay before saving, so several edits share a save.
+  Two simulated windows run in one process. Timing starts at the title change and ends when the receiving window takes over
+  the book. The trial now verifies the title and creation minute outside that interval. The numbers above included the title
+  lookup. Stage 1 stopped at the merged book in the engine, and the pauses were added locally for the comparison. Neither
+  trial draws a window or waits for the screen.
+- **Where the time went.** The first device sends before it saves. It compares the book once per edit instead of three times. The
+  second one shows the news first and saves when no more come. A whole save writes the book and the sync file, 6 MB together.
+- **With other programs busy** the p95 doubles or triples, before and now. On this Mac at a load of 10 to 20 it was 23 to 33 ms for
+  the large book, against 39 to 92 ms before.
 - **The first download** is an empty device, from its first request to the saved book. It gets the changes, not a snapshot. The
   bytes are the bodies of all answers, for the upload those of all requests, without HTTP headers.
-- **Merging** takes a decoded state into a device with nothing, in memory. Putting it into the book took another 7 ms.
+- **Merging** takes a decoded state into a device with nothing, in memory. Putting it into the book took another 8 ms.
 - **Encryption** includes encoding the state and padding, ten times over, 34 MB in all.
 
-The target for an edit, p50 10 ms and p95 30 ms, ends at the merged book, so "in memory" is what compares with it:
-
-| Book | p50, target 10 ms | p95, target 30 ms |
-| --- | --- | --- |
-| 200 to-dos | 2.6 ms, met | 4.2 ms, met |
-| 10,000 to-dos | 16.3 ms, **missed** | 17.5 ms, met |
-
-These are the middle ones of the three runs. The next step for the large book is to leave out the three times an engine compares
-a book that can't have changed since the last look. That took 5.4 ms of each edit when it was measured on its own, so it leads to
-about 11 ms and not quite to the target. The first sync is within its 1 s and 5 MB, and merging, comparing and encryption are
-within theirs.
+The target for an edit is p50 10 ms and p95 30 ms. With 10,000 to-dos the p50 is right at it: 8.30, 9.63 and 10.34 ms in the three
+runs. The p95 is met, and 200 to-dos are well within both. The first sync is within its 1 s and 5 MB, and merging, comparing and
+encryption are within theirs. What is left grows with the book: comparing it, copying it, putting news into it. A next step would be
+for the window to say which to-do changed.
 
 **The JavaScript reference client**, client to client, with revision 5 of the format at 04d02d3, one run. Both clients share one
 Node process and its connections, the server is a second process, over HTTP/1.1. They keep everything in memory and write
@@ -1587,18 +1726,56 @@ every change and devices that check it, and a separate key for each list an agen
 - **App:** the page in the settings is built, and [still has to be connected](#what-the-page-needs-from-the-runner). Missing are a small
   sign outside the settings when something is wrong, a word on a note that is too long, and a rule for a field that changes while
   somebody types in it.
-- **Saving:** while sync is on, the app lets the engine save the book. If the app saves it first, the engine has to
-  [wait for the drive](#two-files-and-a-crash) before it sends each of these edits.
+- **Plugging in the engine**, which is built and tested but not called by the app yet: [below](#the-engine-beside-the-window).
 - **A way out after a 422:** from then on the device sends nothing more, also after a restart, and only receives. The app has to say
-  so and offer something, such as [a new book](#a-new-book). Until then edits wait on the device.
+  so. `Choice.Retry` packs what was refused into new records and sends it again, which does no harm if some of it had arrived.
+  If it is refused once more, things are as before, and what is left is [a new book](#a-new-book). Edits wait on the device.
 - **iPhone:** the same engine. Background time is short there, so the pull on opening counts most.
 - **Web:** the JavaScript codec, a place for the number in the browser, and an honest word about trusting the page.
-- **Before enabling sync**, fix [a second deletion in the same minute](#edit-against-delete) for projects and to-dos.
+- **Before enabling sync**, fix [a second deletion in the same minute](#edit-against-delete) for projects and to-dos
+  and [more than ten changes before the first look](#repeating-to-dos).
 - **Server:** [the plain module, the adapters for Neon and Redis, and the entry points](#portable-in-code), limits, spending caps, [what has to be
   tried first](#before-a-public-server), monitoring without content.
 - **Text:** the README's Privacy section, the website's privacy page, [data-format.md](data-format.md). IP addresses are
   personal data under the GDPR, so the page has to name the hosts.
 - **A review of the cryptography** by someone who hasn't built it.
+
+### The engine beside the window
+
+`run` in `sync/worker.blood` is all of sync: it compares, encrypts, merges and saves on a thread of its own, and waits for the server
+on two more. The window never waits for any of them. The two talk over two channels:
+
+| From the window (`Note`) | When |
+| --- | --- |
+| `Edited`, by `Ours.edited` | After every change to the book, also after undo and **Restore from Backup**. It copies the book, which takes about a millisecond with 10,000 to-dos |
+| `Took`, by `Ours.took` | By itself, when the window takes over a book |
+| `Chose` | Somebody answered a question (`Choice`). It names the problem it is for, with the id of the damaged record or snapshot. If there is another one by now, nothing happens but that it is said |
+| `Woke` | The Mac woke up or has a network again, or somebody wants to try again now |
+| `Leave` | Zonu quits or sync is switched off. The window waits for `Gone` and saves by itself again after that |
+
+| To the window (`News`) | What to do |
+| --- | --- |
+| `Book` | `Ours.took`. It says whether the book is another one now |
+| `Stands` | Show how things stand: a `Problem`, which is a `Step` and what it is about |
+| `TooLong` | Mark the to-dos with a text that can't be sent |
+| `Saves` | Say that saving fails, or works again |
+| `Gone` | Both network threads have stopped. If `saved` is false, writing or flushing failed. Save the book in the window before quitting |
+
+**No edit is ever written over.** The window counts its edits and names the count with each. The worker names, with each book it
+sends, the last edit in it. If somebody has typed since, the numbers differ and the window drops that book. Its edit is on the way
+then. When it arrives, the worker takes the news out of what it knows, finds the edit, and puts the news in anew. The window must
+send its edits before it looks at what the worker sent, in the same turn of its loop.
+
+What the app still has to do:
+
+1. Start `run` on a thread, with the secret from the Keychain, the book as it was just read from the disk, and the layers `Apple`,
+   `Folder`, `Remote` and `Stream`. Its `Bell` is one line that wakes the main loop, like the other
+   threads of Zonu do. Each start needs new channels and a new `Ours`.
+2. **Stop saving by itself** while `run` is running. Only the worker writes `zonu.json` then. If the app wrote it too, nothing would be
+   lost, but the engine would have to wait for the drive before each edit.
+3. Load the library, and fall back to life without sync if that fails.
+4. Say what `Step` means. The worker tries again by itself, waits longer each time and does what the server asks. It never answers a
+   question for somebody.
 
 ### Decisions for Leonard
 

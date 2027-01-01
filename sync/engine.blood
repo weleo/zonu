@@ -1,5 +1,6 @@
-/// One device's sync, from the book in memory to the server and back. It never waits for anything itself: `look` and
+/// One device's sync, from the book in memory to the server and back. It never waits for the network itself: `look` and
 /// `ask` say what to send, somebody sends it, and `take` gets the answer. So the app can go on in between.
+/// Nothing of that waits for the disk either, unless it has to, see `Engine.loose`. `keep` saves what isn't saved yet.
 namespace zonu.sync
 
 /// What to ask the server.
@@ -21,6 +22,8 @@ pub struct Answer {
 /// The way to the server.
 pub shareable service Line {
     fn send(ask: Ask, bearer: str) -> Answer
+    /// With `on`, gives up on the request that another thread is waiting for, and on every one after that.
+    fn halt(on: bool)
 }
 
 /// How things stand after a step.
@@ -64,6 +67,9 @@ pub enum Choice {
     Join
     /// To go on without the damaged record or snapshot of the last answer. What nobody else has any more is lost with it.
     Pass
+    /// The server refused what is to be sent (422). Sends the same changes once more, in new records. If they had arrived
+    /// after all, nothing is there twice.
+    Retry
 }
 
 enum Phase {
@@ -73,6 +79,11 @@ enum Phase {
     /// Uploading one of our own.
     Put { epoch: zonu.sync.Id, replaces: zonu.sync.Id, id: zonu.sync.Id, parts: Vec<Vec<u8>>, index: u64, covers: u64 }
 }
+
+/// Something that sync can't get past without somebody. `which` names the damaged record, the snapshot or the first
+/// record of a refused batch. Otherwise it is `NONE`.
+@derive(Copy, Eq, Show)
+pub struct Problem { pub step: Step, pub which: zonu.sync.Id = NONE }
 
 pub struct Engine {
     pub replica: Replica
@@ -93,11 +104,24 @@ pub struct Engine {
     /// The book on the disk may be older than what is known about it. If the power failed, it would stay, and the ids and
     /// stamps of what is in it would be gone. Sent before that, all of it would count as new once more. So before
     /// anything is sent, everything has to be on the drive for good. An edit that sync itself saves needs none of that:
-    /// its book is written after what is known about it, and can't stay without that.
+    /// its book is written after what is known about it, and can't stay without that. So it may go out before it is
+    /// saved: if it is lost here, the server has it, and it comes back like an edit of another device.
     priv loose: bool = true
+    /// Includes saves made while preparing a request or handling an answer, outside Worker.save.
+    priv unflushed: bool = false
     /// The file with the to-dos as sync wrote it last, see `Shelf.mark`. If it is another one, somebody saved it first.
     /// Nothing if sync hasn't written it since the start, or doesn't know.
     priv mark: Option<str> = .None
+    /// The book is on the disk, but the last step failed: what is known about it is still only planned there.
+    priv half: bool = false
+    /// Somebody edited the book, and the app leaves it to sync to save it.
+    pub typed: bool = false
+    /// Sync has changed the book since somebody last asked.
+    pub moved: bool = false
+    /// How things stood before what is new was put into the book, as long as that can be taken back.
+    priv before: Option<Picture> = .None
+    /// The untouched examples were left out when this device joined, and that can still be taken back.
+    priv clears: bool = false
     /// What was to be known once a book was written, when neither that one nor the one before is there.
     priv plan: Option<Replica> = .None
     priv is_weighed: bool = false
@@ -112,6 +136,8 @@ pub struct Engine {
     priv passes: bool = false
     /// The damaged record that nothing goes past in this epoch.
     priv stuck: Option<Skip> = .None
+    /// The record or snapshot that the last step was about.
+    priv culprit: zonu.sync.Id = NONE
 }
 
 @derive(Copy, Eq)
@@ -126,7 +152,7 @@ pub fn Engine.open(secret: [u8; 16]) -> Engine needs { Vault, Shelf } fails { No
         // The new book had been written, and only the last step is missing.
         if after == there {
             let done = (try Shelf.commit()) is .Ok(_)
-            return Engine { replica: move r, keys: move keys, dirty: !done }
+            return Engine { replica: move r, keys: move keys, dirty: !done, half: !done, unflushed: true }
         }
         plan = .Some(move r)
     }
@@ -145,6 +171,7 @@ pub fn Engine.open(secret: [u8; 16]) -> Engine needs { Vault, Shelf } fails { No
 /// The file with the to-dos is neither the one before nor the one after, so something else has written it. It is compared
 /// with what was known before, and nothing is sent or written until somebody has said what to do.
 priv fn Engine.weigh(mut e: Engine, b: zonu.Book, now_ms: u64) needs { Vault } fails { NoVault, NoClock, std.Malformed } {
+    if !e.known || e.waits { e.check_numbers(b) }
     if e.is_weighed { return }
     if e.plan is .Some(r) {
         if e.replica.joined {
@@ -152,6 +179,7 @@ priv fn Engine.weigh(mut e: Engine, b: zonu.Book, now_ms: u64) needs { Vault } f
             let book = b.clone()
             let _ = seen.observe(mut book, now_ms)?
             e.replica.recall(r, seen, b)
+            e.replica.mend_series()
         }
         // Whatever comes of it, the plan is history then.
         e.owes = true
@@ -161,9 +189,9 @@ priv fn Engine.weigh(mut e: Engine, b: zonu.Book, now_ms: u64) needs { Vault } f
 }
 
 /// Finds what somebody did to the book. It has to be called once at the start, before anybody edits, and then after
-/// every edit. What somebody does in Zonu is sent without a question, even if that is going back to a backup.
+/// every edit and before the next `take`, which doesn't look again. What somebody does in Zonu is sent without a question, even if that is going back to a backup.
 /// `now_ms` is the clock of this device and `minute` its local time.
-pub fn Engine.look(mut e: Engine, mut b: zonu.Book, choice: Choice, now_ms: u64, minute: i64) -> Step needs { Vault, Shelf } {
+pub fn Engine.look(mut e: Engine, mut b: zonu.Book, choice: Choice, now_ms: u64, minute: i64) -> Step needs { Vault } {
     if choice is .Pass {
         if e.stuck is .Some(skip) {
             e.replica.pass_over(skip)
@@ -171,23 +199,21 @@ pub fn Engine.look(mut e: Engine, mut b: zonu.Book, choice: Choice, now_ms: u64,
             e.stuck = .None
         } else { e.passes = match e.bad { .Some(bad) => bad.why is .Broken, .None => false } }
     }
+    if choice is .Retry && e.replica.refused {
+        e.replica.refused = false
+        e.replica.reseal()
+        e.dirty = true
+    }
     if e.replica.deleted { return .Deleted }
     e.weigh(b, now_ms) catch { NoVault { .. } | std.Malformed { .. } => return .Trouble, NoClock { .. } => return .Clock }
     if !e.known {
-        // The app may go on meanwhile, see `forget_made`.
-        forget_made(mut b)
         match choice {
-            .Ask | .Pass => {
+            .Ask | .Pass | .Retry => {
                 let news = e.strange(b, now_ms) catch { NoVault { .. } | std.Malformed { .. } => return .Trouble, NoClock { .. } => return .Clock }
                 if news is .Some(step) { return step }
             }
-            .Send => e.waits = true
-            .Join => {
-                e.replica.part_all()
-                e.plan = .None
-                e.owes = true
-                e.dirty = true
-            }
+            .Send if e.replica.boundary(b).is_some() => e.waits = true
+            .Send | .Join => e.join_book()
         }
         // What the plan had put into the book is no edit either.
         if e.plan is .Some(_) { e.waits = true }
@@ -223,57 +249,116 @@ priv fn Engine.strange(e: Engine, b: zonu.Book, now_ms: u64) -> Option<Step> nee
     .Some(.Changed { added: counts[0], changed: counts[1], deleted: counts[2] })
 }
 
-/// Reopening a repeating to-do takes the next one away on the device that made it, which `made` tells it, and nowhere
-/// else. Two devices would end up with no series or with two. So while this one syncs nobody made anything: the next one
-/// stays and carries the series on, on every device. It is no edit, and nothing is sent.
-fn forget_made(mut b: zonu.Book) { for t in mut b.todos { if !t.made.is_empty() { t.made = "" } } }
-
 priv fn Engine.heed(mut e: Engine, mut b: zonu.Book, now_ms: u64) needs { Vault } fails { NoVault, NoClock } {
-    forget_made(mut b)
-    if !e.replica.observe(mut b, now_ms)? { return }
+    if e.clears { e.clear_examples(mut b) }
+    let free = b.next_id
+    let found = e.replica.observe(mut b, now_ms)?
+    if b.next_id != free { e.moved = true }
+    e.mark_numbers(mut b)
+    if !found { return }
+    // Somebody may have gone on in a next one that went elsewhere, before the book showed that.
+    if e.replica.is_mended { e.replica.mend_series() }
     // The app may not have saved it yet.
     e.owes = true
     e.dirty = true
 }
 
-/// Puts what others did into the book. If this is cut short, the next start finds either the book from before, and
-/// fetches the same again, or the new one and all that goes with it.
-/// What is to be sent is sealed first. So it is saved together with the edit, and not once more before it goes out.
-priv fn Engine.settle(mut e: Engine, mut b: zonu.Book, minute: i64) -> bool needs { Vault, Shelf } {
+/// Leaves out what Zonu had put there as examples, see `examples`. They were never sent.
+priv fn Engine.clear_examples(mut e: Engine, mut b: zonu.Book) {
+    if !leave_examples(mut b) { return }
+    e.clears = true
+    e.moved = true
+    e.owes = true
+    e.dirty = true
+}
+
+/// Seals what is to be sent and puts what others did into the book.
+priv fn Engine.settle(mut e: Engine, mut b: zonu.Book, minute: i64) -> bool needs { Vault } {
     let packed = e.replica.pack(e.keys) catch { NoVault { .. } => return false }
     if packed { e.dirty = true }
     e.replica.wake()
-    if e.replica.has_news() {
-        // What somebody did here is safe before anything else is.
-        if e.owes && !e.save(b) { return false }
-        let new = b.clone()
-        e.replica.reserve(mut new)
-        let _ = e.replica.place(mut new, minute)
-        // If that can't even be planned, the book stays as it is, and so does what is known about it.
-        let planned = e.intend(new)
-        if planned is .None && e.reload() { return false }
-        b = move new
-        e.owes = true
-        e.dirty = true
-        return planned is .Some(text) && e.finish(text)
-    }
-    !e.dirty || e.save(b)
-}
-
-/// Goes back to what is on the disk. Every edit is in there, and what others did comes again.
-priv fn Engine.reload(mut e: Engine) -> bool needs { Shelf } {
-    let .Some(data) = Shelf.read() else { return false }
-    let .Ok((r, _)) = (try Replica.decode(data, e.keys.book)) else { return false }
-    e.replica = move r
-    e.dirty = false
+    if !e.replica.has_news() { return true }
+    e.before = .Some(e.replica.picture())
+    let arrivals = e.replica.arrivals()
+    e.replica.reserve(mut b)
+    let _ = e.replica.place(mut b, minute)
+    e.replica.remember(mut b, arrivals)
+    e.mark_numbers(mut b)
+    e.moved = true
+    e.owes = true
+    e.dirty = true
     true
 }
 
-priv fn Engine.save(mut e: Engine, b: zonu.Book) -> bool needs { Shelf } {
-    if e.owes { return e.intend(b) is .Some(text) && e.finish(text) }
+/// The book with what sync put into it is the one that somebody sees now, so there is no way back.
+pub fn Engine.settled(mut e: Engine) {
+    e.before = .None
+    e.clears = false
+}
+
+/// Somebody went on in the book from before what sync last put into it. That comes out again, as if it had just
+/// arrived, and the next `look` finds the edit and puts it in anew. `look` has to get that other book then.
+pub fn Engine.take_back(mut e: Engine) {
+    if std.mem.replace(mut e.before, .None) is .Some(p) { e.replica.restore(p) }
+}
+
+/// What `step`, the last one, is about.
+pub fn Engine.problem(e: Engine, step: Step) -> Problem {
+    let which = match step {
+        .Stuck { .. } | .BadSnapshot { .. } => e.culprit
+        .Later { status: 422, .. } if e.replica.refused && !e.replica.flight.is_empty() => e.replica.flight[0].id
+        _ => NONE
+    }
+    Problem { step, which }
+}
+
+/// Whether somebody knows what the book is, see `Step.Changed`.
+fn Engine.is_known(e: Engine) -> bool { e.known }
+
+/// Whether this device and the server had the same, and nothing has happened here since.
+fn Engine.is_level(e: Engine) -> bool { e.replica.joined && e.replica.at_head && e.phase is .Pull && !e.waits && !e.replica.has_more() }
+
+/// Whether the disk doesn't have everything yet.
+pub fn Engine.is_behind(e: Engine) -> bool { e.typed || e.known && !e.waits && (e.owes || e.dirty) }
+
+/// Saves what isn't saved yet. If this is cut short, the next start finds either the book from before, and fetches the
+/// same again, or the new one and all that goes with it. Whether everything is saved.
+pub fn Engine.keep(mut e: Engine, b: zonu.Book) -> bool needs { Shelf } {
+    if !e.is_behind() { return true }
+    e.unflushed = true
+    // Only the plan describes the book on disk. Finish it before replacing either file, even after a restart.
+    if e.half {
+        Shelf.commit() catch { std.sys.IoError { .. } => return false }
+        e.half = false
+    }
+    if !e.known || e.waits {
+        // Nobody has decided what this book is, so what is known about the last one stays as it is.
+        Shelf.keep(Shelf.text(b)) catch { std.sys.IoError { .. } => return false }
+        e.mark = .None
+        e.typed = false
+        return true
+    }
+    if e.owes || e.typed { return e.intend(b) is .Some(text) && e.finish(text) }
     Shelf.write(e.replica.encode(e.keys.book, Shelf.seal())) catch { std.sys.IoError { .. } => return false }
     e.dirty = false
     true
+}
+
+/// Saves everything and waits until it is on the drive for good.
+pub fn Engine.keep_for_good(mut e: Engine, b: zonu.Book) -> bool needs { Shelf } {
+    if !e.keep(b) { return false }
+    // Even while a decision or a pull is pending, the window's own edits need a flush.
+    e.loose = true
+    if !e.firm_up() { return false }
+    if !e.known || e.waits { e.loose = true }
+    true
+}
+
+/// Whether what is known may be sent now. It may even if it isn't saved yet, but only where the disk has nothing that
+/// sync doesn't know. Otherwise everything has to be there for good first.
+priv fn Engine.may_send(mut e: Engine, b: zonu.Book) -> bool needs { Shelf } {
+    if !e.loose && e.mark is .Some(_) && Shelf.mark() == e.mark { return true }
+    e.keep(b) && e.firm_up()
 }
 
 /// Writes down what will be known once `b` is on the disk, and gives the text for `finish`: making that takes the longest.
@@ -289,10 +374,13 @@ priv fn Engine.finish(mut e: Engine, text: str) -> bool needs { Shelf } {
     if e.mark is .None || Shelf.mark() != e.mark { e.loose = true }
     try {
         Shelf.keep(text)?
+        e.half = true
         Shelf.commit()?
+        e.half = false
         e.mark = Shelf.mark()
         e.owes = false
         e.dirty = false
+        e.typed = false
         true
     } catch { std.sys.IoError { .. } => false }
 }
@@ -302,27 +390,27 @@ priv fn Engine.firm_up(mut e: Engine) -> bool needs { Shelf } {
     if !e.loose { return true }
     try { Shelf.flush()? } catch { std.sys.IoError { .. } => return false }
     e.loose = false
+    e.unflushed = false
     true
 }
 
-/// The next thing to ask the server. What goes out has been saved before.
+/// The next thing to ask the server.
 pub fn Engine.ask(mut e: Engine, b: zonu.Book) -> Option<Ask> needs { Vault, Shelf } {
     if e.replica.deleted || !e.known { return .None }
     if e.phase is .Pull {
         if !e.waits {
             let packed = e.replica.pack(e.keys) catch { NoVault { .. } => return .None }
             if packed { e.dirty = true }
-            if e.dirty && !e.save(b) { return .None }
         }
         let (since, body) = e.replica.request(e.full || e.waits || e.replica.refused)
-        if e.replica.asked > 0 && !e.firm_up() { return .None }
+        if e.replica.asked > 0 && !e.may_send(b) { return .None }
         return .Some(Ask { method: "POST", path: "/v1/sync?since=$since", body: move body })
     }
     match e.phase {
         .Fetch { id, index, .. } => .Some(Ask { method: "GET", path: "/v1/snapshots/${id.hex()}/$index" })
         .Put { epoch, replaces, id, parts, index, covers } => {
             // What wasn't sent yet may be in there, too.
-            if !e.firm_up() { return .None }
+            if !e.keep(b) || !e.firm_up() { return .None }
             if index < parts.len() { return .Some(Ask { method: "PUT", path: "/v1/snapshots/${id.hex()}/$index", body: parts[index].clone() }) }
             let end = std.bytes.Bytes.new()
             put_u(mut end, covers)
@@ -351,7 +439,7 @@ pub fn Engine.take(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u64,
             return .Later { status: answer.status, wait_s: 0 }
         }
     }
-    if step is .Deleted { let _ = e.save(b) }
+    if step is .Deleted { let _ = e.keep(b) }
     step
 }
 
@@ -359,6 +447,7 @@ pub fn Engine.take(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u64,
 priv fn Engine.refuse(mut e: Engine, id: zonu.sync.Id, floor: u64, why: Shut) -> Step {
     e.stuck = .None
     e.bad = .Some(Bad { id, why })
+    e.culprit = id
     e.passes = false
     // Only what is damaged beyond doubt may be replaced.
     e.replica.broken = if why is .Broken { id } else { NONE }
@@ -373,6 +462,7 @@ priv fn Engine.digest(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
 {
     if answer.status == 410 {
         e.replica.deleted = true
+        e.dirty = true
         e.phase = .Pull
         return .Deleted
     }
@@ -385,7 +475,7 @@ priv fn Engine.digest(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
         if answer.status == 422 {
             e.replica.refused = true
             e.dirty = true
-            if !e.save(b) { return .Trouble }
+            if !e.keep(b) { return .Trouble }
         }
         if answer.status == 507 && !e.full {
             e.full = true
@@ -402,7 +492,7 @@ priv fn Engine.digest(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
             return .On
         }
         if !is_fine { return .Later { status: answer.status, wait_s: answer.wait_s } }
-        return e.fetched(mut b, answer.body, now_ms)?
+        return e.fetched(answer.body)?
     }
     if !is_fine {
         // The changes themselves are all there. What they were to make room for still waits.
@@ -442,8 +532,6 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
 {
     let reply = Reply.decode(answer.body, e.replica.cursor)?
     if (e.replica.cursor > 0 || e.replica.epoch != NONE) && reply.epoch != e.replica.epoch { return e.rejoin(answer) }
-    // What somebody did in the meantime comes first. Otherwise it would be written over.
-    if e.replica.joined && !e.waits { e.heed(mut b, now_ms)? }
     e.replica.current = match reply.snapshot { .Some((id, _)) => id, .None => NONE }
     if reply.snapshot is .Some((id, count)) && id != e.replica.inspected {
         let why: Option<Shut> = match e.bad { .Some(bad) if bad.id == id => .Some(bad.why), _ => .None }
@@ -468,7 +556,10 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
     // and asked again. So looking for news writes nothing.
     let is_quiet = reply.records.is_empty() && e.replica.joined && !e.replica.checks && reply.epoch == e.replica.epoch
     let heard = e.replica.absorb(e.keys, reply)?
+    e.replica.is_mended = false
+    if heard is .AtHead { e.replica.mend_series() }
     e.stuck = match heard { .Stuck { seq, id, why: .Broken } => .Some(Skip { seq, id }), _ => .None }
+    if heard is .Stuck { id, .. } { e.culprit = id }
     if !is_quiet { e.dirty = true }
     e.again = false
     if heard is .More { return .On }
@@ -476,14 +567,21 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
     if !e.replica.joined {
         if heard is .Stuck { seq, why, .. } { return .Stuck { seq, why } }
         try { Shelf.set_aside(b)? } catch { std.sys.IoError { .. } => return .Trouble }
+        // Whoever comes second has to-dos already, and needs no examples.
+        if e.replica.cursor > 0 { e.clear_examples(mut b) }
+        e.replica.numbering = fresh_node()?
         e.replica.pair(b)
         e.replica.joined = true
         e.loose = true
         e.heed(mut b, now_ms)?
     }
     if e.waits {
+        if e.replica.boundary(b) is .Some(n) && n < e.replica.next_id { e.replica.numbering = fresh_node()? }
         let plan = std.mem.replace(mut e.plan, .None)
-        if move plan is .Some(r) { e.replica.excuse(mut r, b, now_ms)? }
+        if move plan is .Some(r) {
+            e.replica.excuse(mut r, b, now_ms)?
+            e.replica.mend_series()
+        }
         e.waits = false
         e.owes = true
         e.loose = true
@@ -511,14 +609,16 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
             e.bad = .None
             e.passes = false
         }
-        if !told { return .BadSnapshot { why: bad.why, needs: false } }
+        if !told {
+            e.culprit = bad.id
+            return .BadSnapshot { why: bad.why, needs: false }
+        }
     }
     if e.replica.wants_snapshot() && e.replica.cursor >= e.tried + PILE / 10 { return e.publish()? }
     .Done
 }
 
-priv fn Engine.fetched(mut e: Engine, mut b: zonu.Book, body: [u8], now_ms: u64) -> Step
-    needs { Vault } fails { NoVault, NoClock, std.Malformed }
+priv fn Engine.fetched(mut e: Engine, body: [u8]) -> Step needs { Vault } fails { NoVault, std.Malformed }
 {
     let .Fetch { epoch, id, count, floor, got, index } = std.mem.replace(mut e.phase, .Pull) else { return .On }
     let r = std.bytes.Reader.new(body)
@@ -539,8 +639,8 @@ priv fn Engine.fetched(mut e: Engine, mut b: zonu.Book, body: [u8], now_ms: u64)
         return .On
     }
     let state = decode_state(got)?
-    if e.replica.joined && !e.waits { e.heed(mut b, now_ms)? }
     e.replica.recover(state, floor)?
+    e.replica.is_mended = false
     if e.replica.replay <= floor { e.replica.replay = 0 }
     e.replica.inspected = id
     e.again = false
@@ -586,7 +686,7 @@ pub fn Engine.round(mut e: Engine, mut b: zonu.Book, choice: Choice, now_ms: u64
         let .Some(ask) = e.ask(b) else { return .Trouble }
         step = e.take(mut b, Line.send(ask, bearer), now_ms, minute)
     }
-    step
+    if e.keep(b) { step } else { .Trouble }
 }
 
 /// Asks the server to delete the book. Every device keeps its to-dos and stops.

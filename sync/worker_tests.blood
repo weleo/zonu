@@ -1,0 +1,546 @@
+/// The window, the worker, the server and the disk, with everything between them on its way for any time, in any order
+/// that can happen.
+namespace zonu.sync
+
+/// One Mac. What isn't in its folder is gone after a crash.
+struct Mac {
+    dir: str
+    /// The window's.
+    book: zonu.Book
+    ours: Ours
+    worker: Worker
+    inbox: Vec<Note> = []
+    news: Vec<News> = []
+    /// The request on its way there, and the answer on its way back.
+    ask: Option<Ask> = .None
+    answer: Option<Answer> = .None
+    /// Whether the stream is on.
+    hears: bool = false
+    now: u64
+    told: Problem = Problem { step: .On }
+    gone: bool = false
+    /// To-dos with a text that can't be sent.
+    long: Vec<u64> = []
+}
+
+fn Mac.moment(d: Mac) -> Moment { Moment { at: d.now - NOW + 1, wall_ms: d.now, minute: (d.now / 60_000).to_i64() } }
+
+fn mac(dir: str, book: zonu.Book) -> Mac needs { std.sys.Fs, Vault } fails { NoVault, std.sys.IoError, std.Malformed } {
+    std.sys.Fs.make_dir_all(dir)?
+    zonu.store.save(dir, book, false)?
+    mac_from(dir, NOW)?
+}
+
+/// Zonu starts.
+fn mac_from(dir: str, now: u64) -> Mac needs { std.sys.Fs, Vault } fails { NoVault, std.sys.IoError, std.Malformed } {
+    let book = zonu.store.parse(std.sys.Fs.read_text(zonu.store.file(dir))?) ?? zonu.Book.new()
+    let engine = provide { Folder(dir, 0) } { Engine.open(SECRET)? }
+    let d = Mac { dir: dir.clone(), book: book.clone(), ours: Ours {}, worker: Worker { engine: move engine, book: move book }, now }
+    provide { Folder(dir, 0) } { d.worker.start(d.moment()) }
+    d.pass_on()
+    d
+}
+
+fn Mac.pass_on(mut d: Mac) {
+    for ask in move std.mem.take(mut d.worker.asks) { d.ask = .Some(move ask) }
+    for one in move std.mem.take(mut d.worker.news) { d.news.push(move one) }
+    if std.mem.replace(mut d.worker.listen, .None) is .Some(_) { d.hears = true }
+}
+
+/// Somebody has edited the window's book.
+fn Mac.edited(mut d: Mac) {
+    d.ours.turn += 1
+    d.inbox.push(.Edited { book: d.book.clone(), turn: d.ours.turn, base: d.ours.base })
+}
+
+/// The window gets to the oldest thing it was told.
+fn Mac.look(mut d: Mac) {
+    if d.news.is_empty() { return }
+    let first = zonu.pull(mut d.news, 0)
+    if move first is .Some(one) {
+        match move one {
+            .Book { book, id, turn } => {
+                if turn != d.ours.turn { return }
+                d.book = move book
+                d.ours.base = id
+                d.inbox.push(.Took { base: id })
+            }
+            .Stands { problem } => d.told = problem
+            .Gone { saved } => d.gone = saved
+            .Saves { .. } => ()
+            .TooLong { todos } => d.long = move todos
+        }
+    }
+}
+
+/// The worker gets to the oldest thing it was told.
+fn Mac.work(mut d: Mac) needs { std.sys.Fs, Vault } {
+    let first = if d.inbox.is_empty() { Option<Note>.None } else { zonu.pull(mut d.inbox, 0) }
+    let m = d.moment()
+    provide { Folder(d.dir, m.minute) } {
+        if move first is .Some(note) { d.worker.hear(move note, m) } else { d.worker.tick(m) }
+    }
+    d.pass_on()
+}
+
+fn Mac.save(mut d: Mac) needs { std.sys.Fs } {
+    let m = d.moment()
+    provide { Folder(d.dir, m.minute) } { d.worker.save(m) }
+    d.pass_on()
+}
+
+/// The server gets the request.
+fn Mac.arrive(mut d: Mac, mut s: Server) fails { std.Malformed } {
+    let ask = std.mem.replace(mut d.ask, .None)
+    if move ask is .Some(x) { d.answer = .Some(s.answer(x)?) }
+}
+
+fn Mac.answered(mut d: Mac) {
+    let answer = std.mem.replace(mut d.answer, .None)
+    if move answer is .Some(x) { d.inbox.push(.Answered { answer: move x }) }
+}
+
+/// Until nobody has anything to do any more.
+fn settle_all(mut all: Vec<Mac>, mut s: Server) needs { std.sys.Fs, Vault, std.r#test.Asserts } fails { std.Malformed } {
+    for _ in 0..4u64 {
+        for d in mut all {
+            for n in 0..std.u64.MAX {
+                assert n < 3000
+                if n == 0 { d.now += 20 * 60_000 }
+                d.arrive(mut s)?
+                d.answered()
+                let rests = d.inbox.is_empty() && d.news.is_empty() && n > 4
+                d.look()
+                d.work()
+                d.save()
+                if rests && d.ask is .None { break }
+            }
+        }
+    }
+}
+
+fn Mac.is_calm(d: Mac) -> bool { d.told.step is .Done && d.book == d.worker.book && !d.worker.engine.is_behind() }
+
+/// One thing that happens to one of them, apart from edits and crashes.
+fn chance(mut d: Mac, mut s: Server, mut l: Luck) needs { std.sys.Fs, Vault } fails { std.Malformed } {
+    match l.to(16) {
+        0 | 1 | 2 | 3 => d.look()
+        4 | 5 | 6 | 7 => d.work()
+        8 | 9 => d.arrive(mut s)?
+        10 | 11 => d.answered()
+        12 => if d.worker.is_urgent() || l.to(3) == 0 { d.save() }
+        13 => if d.hears { d.inbox.push(.Heard { head: s.head }) }
+        14 => {
+            if l.to(3) == 0 {
+                // The request or its answer gets lost.
+                if d.ask is .None && d.answer is .None { return }
+                d.ask = .None
+                d.answer = .None
+                d.inbox.push(.Answered { answer: Answer {} })
+            } else if d.hears && l.to(4) == 0 {
+                d.hears = false
+                d.inbox.push(.Lost { held: l.to(2) == 0 })
+            }
+        }
+        _ => if l.to(10) == 0 { d.inbox.push(.Woke) } else { d.now += l.to(100_000) }
+    }
+}
+
+priv fn busy_story(seed: u64, steps: u64, crashes: bool, full: bool = false) needs { std.sys.Fs, Vault, std.sys.Stdio, std.r#test.Asserts } fails { NoVault, std.sys.IoError, std.Malformed } {
+    let l = Luck { state: seed }
+    let s = Server { page: 1 + l.to(5) }
+    let all: Vec<Mac> = []
+    let undo: Vec<Option<zonu.Book>> = []
+    for i in 0..3u64 {
+        // One is fresh, and joins with its examples.
+        let d = mac("m$i", if i == 2 { zonu.store.starter(.En, .Stable, 20_700, 29_808_123) } else if full && i == 0 { zonu.keep_tests.full() } else { zonu.Book.new() })?
+        d.now += l.to(3_600_000)
+        all.push(move d)
+        undo.push(.None)
+    }
+    for _ in 0..steps {
+        let i = l.to(3)
+        all[i].now += l.to(400)
+        if l.to(8) == 0 {
+            let minute = all[i].moment().minute
+            edit_in(mut all[i].book, minute, mut l, mut undo[i], full)
+            all[i].edited()
+        } else if crashes && l.to(100) == 0 {
+            // Everything in memory is gone, perhaps in the middle of saving.
+            let m = all[i].moment()
+            provide { Folder(all[i].dir, m.minute) } { provide { Fragile(all[i].dir, l.to(4)) } { all[i].worker.save(m) } }
+            all[i] = mac_from(all[i].dir, all[i].now)?
+            undo[i] = .None
+        } else { chance(mut all[i], mut s, mut l)? }
+    }
+    settle_all(mut all, mut s)?
+    for d in all {
+        if !d.is_calm() || tell(d.book) != tell(all[0].book) {
+            std.sys.Stdio.eprintln("busy story $seed, ${d.dir}: ${d.told.step}, ${d.book == d.worker.book}\n${tell(d.book)}\nm0:\n${tell(all[0].book)}")
+        }
+        if full && comparable(d.book) != comparable(all[0].book) { std.sys.Stdio.eprintln("story $seed after x, ${d.dir}\n${std.json.encode(comparable(d.book))}\n${std.json.encode(comparable(all[0].book))}") }
+        assert !full || comparable(d.book) == comparable(all[0].book)
+        assert d.is_calm() && tell(d.book) == tell(all[0].book) && is_sound(d.book)
+        assert d.worker.engine.replica.state.encode() == all[0].worker.engine.replica.state.encode()
+        // What is on the disk is what everybody sees.
+        let again = mac_from(d.dir, d.now)?
+        assert again.book == d.book && !(again.told.step is .Changed { .. })
+    }
+}
+
+test "whatever the window and the worker do at the same time, all devices end up with the same" (seed: u64) {
+    provide { std.sys.Host } {
+        for n in 0..12u64 { provide { std.sys.MemFs, Pretend(seed * 1000 + n) } { busy_story(seed * 1000 + n, 600, n % 2 == 1)? } }
+    }
+}
+
+test "whatever happens to all saved fields at the same time, all devices end up with the same" (seed: u64) {
+    provide { std.sys.Host } {
+        for n in 0..4u64 { provide { std.sys.MemFs, Pretend(seed * 1000 + n) } { busy_story(seed * 1000 + n, 600, n % 2 == 1, true)? } }
+    }
+}
+
+test "nothing that somebody types gets lost while news come in" (seed: u64) {
+    for n in 0..12u64 {
+        provide { std.sys.MemFs, Pretend(seed * 1000 + n) } {
+            let l = Luck { state: seed * 1000 + n }
+            let s = Server { page: 1 + l.to(5) }
+            let all: Vec<Mac> = [mac("m0", zonu.Book.new())?, mac("m1", zonu.Book.new())?]
+            // What each to-do has to say in the end. Each belongs to one of them, who alone writes in it.
+            let notes: Vec<str> = []
+            for k in 0..500u64 {
+                let i = l.to(2)
+                all[i].now += l.to(400)
+                if l.to(6) > 0 { chance(mut all[i], mut s, mut l)?; continue }
+                let own = [t for t in 0..notes.len() if t % 2 == i]
+                if own.is_empty() || l.to(2) == 0 {
+                    while notes.len() % 2 != i { notes.push("") }
+                    let _ = all[i].book.add(zonu.Todo { created: 29_100_000 + notes.len().to_i64(), ..todo("t${notes.len()}") })
+                    notes.push("")
+                } else {
+                    let t = own[l.to(own.len())]
+                    // The one that only fills a place isn't there.
+                    let .Some(at) = all[i].book.todos.find_index({ x => x.title == "t$t" }) else { continue }
+                    notes[t] = "n$k"
+                    all[i].book.todos[at].note = "n$k"
+                }
+                all[i].edited()
+            }
+            settle_all(mut all, mut s)?
+            for d in all {
+                assert d.is_calm()
+                for t in d.book.todos { assert notes[std.num.parse_u64(t.title[1..]) ?? 9999] == t.note }
+            }
+            let there = [t.title.clone() for t in all[0].book.todos]
+            assert tell(all[0].book) == tell(all[1].book) && notes.len() > 20
+            for t in 0..notes.len() { if !notes[t].is_empty() { assert there.contains("t$t") } }
+        }
+    }
+}
+
+test "somebody edits while a fresh Zonu joins, and its examples still don't come along" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let (a, _) = two(mut s, 2)?
+        let d = mac("d", zonu.store.starter(.En, .Stable, 20_700, 29_808_123))?
+        let touched = d.book.todos[3].title.clone()
+        // The first answer is in, and the window has yet to see what came of it.
+        d.arrive(mut s)?
+        d.answered()
+        d.work()
+        assert d.news.len() > 0 && d.book.todos.len() == 11
+        d.book.todos[3].starred = true
+        d.edited()
+        let all: Vec<Mac> = [move d]
+        settle_all(mut all, mut s)?
+        assert all[0].is_calm() && all[0].book.todos.len() == 3 && all[0].book.lists.len() == 1
+        a.done(mut s)?
+        assert tell(a.book) == tell(all[0].book) && a.book.todos[a.ix(touched)].starred
+    }
+}
+
+test "while nobody has decided what the file is, what somebody types is saved all the same" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 2)?
+        a.outside({ mut x => x.todos[0].note = "outside" })?
+        for choice in [Choice.Ask, .Send] {
+            let d = mac_from(a.dir, NOW + 600_000)?
+            for _ in 0..3u64 { d.look() }
+            assert d.told.step == .Changed { added: 0, changed: if choice is .Ask { 1 } else { 2 }, deleted: 0 } && d.ask is .None
+            d.book.todos[1].note = "typed"
+            d.edited()
+            d.work()
+            assert d.worker.is_urgent() && d.ask is .None
+            settle_down(a.dir)?
+            provide { Folder(a.dir, 0) } { provide { Drive(a.dir) } {
+                d.worker.save(d.moment())
+                assert pictures(a.dir)? == 2
+                d.now += 60_000
+                d.worker.tick(d.moment())
+                assert pictures(a.dir)? == 1
+            } }
+            assert (zonu.store.parse(std.sys.Fs.read_text(zonu.store.file(a.dir))?) ?? zonu.Book.new()) == d.book
+            // A crash, and the question is still there.
+            if choice is .Ask { continue }
+            d.inbox.push(.Chose { choice, about: d.told })
+            let all: Vec<Mac> = [move d]
+            settle_all(mut all, mut s)?
+            assert all[0].is_calm()
+            b.done(mut s)?
+            assert b.book.todos[b.ix("0")].note == "outside" && b.book.todos[b.ix("1")].note == "typed"
+        }
+    }
+}
+
+test "a save before sending can recover from a disk error, and the following edits still reach the disk" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let d = mac("d", zonu.Book.new())?
+        let _ = d.book.add(todo("first"))
+        d.edited()
+        d.work()
+        provide { Folder(d.dir, 0) } { provide { Fragile(d.dir, 0) } { d.worker.save(d.moment()) } }
+        assert d.worker.news.any({ x => x is .Saves { works: false } })
+        // Joining saves the book before the retry comes due.
+        d.run_on(mut s)?
+        d.now += 1000
+        d.work()
+        assert d.news.any({ x => x is .Saves { works: true } })
+        d.book.todos[0].title = "second"
+        d.edited()
+        d.work()
+        assert d.worker.is_urgent()
+        d.save()
+        assert mac_from(d.dir, d.now)?.book == d.book
+    }
+}
+
+layer NoFlush: Shelf needs { Shelf } {
+    fn flush() fails { std.sys.IoError } { fail std.sys.io_of(5, "flush") }
+    ..
+}
+
+test "quitting reports a failed flush even if the file was written" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let d = mac("d", zonu.Book.new())?
+        let _ = d.book.add(todo("offline"))
+        d.edited()
+        d.work()
+        provide { Folder(d.dir, 0) } { provide { NoFlush } { d.worker.hear(.Leave, d.moment()) } }
+        assert d.worker.news.any({ x => x is .Gone { saved: false } })
+        assert mac_from(d.dir, d.now)?.book == d.book
+    }
+}
+
+test "a reply waits for a failed comparison to catch the edit" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 1)?
+        a.book.todos[0].starred = true
+        a.done(mut s)?
+        let d = mac_from(b.dir, NOW + 600_000)?
+        d.arrive(mut s)?
+        d.book.todos[0].title = "typed here"
+        d.edited()
+        let m = d.moment()
+        m.wall_ms = (MAX_CLOCK >> 16) + 1
+        let .Some(edit) = zonu.pull(mut d.inbox, 0) else { assert false; return }
+        provide { Folder(d.dir, 0) } { d.worker.hear(move edit, m) }
+        assert d.worker.problem.step is .Clock
+        d.answered()
+        d.work()
+        assert d.worker.book.todos[0].title == "typed here"
+        d.now += 2000
+        d.run_on(mut s)?
+        a.done(mut s)?
+        assert a.has("typed here") && a.book.todos[0].starred && tell(a.book) == tell(d.book)
+    }
+}
+
+test "a server that can't be reached is asked again, but not all the time" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let d = mac("d", zonu.Book.new())?
+        let waits: Vec<u64> = []
+        for _ in 0..12u64 {
+            d.ask = .None
+            d.inbox.push(.Answered { answer: Answer {} })
+            d.work()
+            let at = d.worker.due() ?? 0
+            waits.push(at - d.moment().at)
+            assert d.ask is .None
+            d.now += at - d.moment().at
+            d.work()
+            assert d.ask is .Some(_)
+        }
+        // Between half and all of 1 s, 2 s, 4 s and so on, up to five minutes.
+        assert waits[0] >= 500 && waits[0] <= 1000 && waits[4] >= 8000 && waits[4] <= 16_000 && waits[11] >= 150_000 && waits[11] <= 300_000
+        // What the server says goes first, even if somebody types.
+        d.ask = .None
+        d.inbox.push(.Answered { answer: Answer { status: 429, wait_s: 600 } })
+        d.work()
+        let _ = d.book.add(todo("new"))
+        d.edited()
+        d.work()
+        d.inbox.push(.Woke)
+        d.work()
+        assert d.ask is .None && d.worker.due() is .Some(_)
+        d.now += 600_000
+        d.work()
+        assert d.ask is .Some(_)
+        let all: Vec<Mac> = [move d]
+        settle_all(mut all, mut s)?
+        assert all[0].is_calm() && s.head == 1
+        // Without news nothing is asked for a quarter of an hour, and what is only for this Mac never is.
+        let asked = s.asked
+        all[0].book.prefs.sound = !all[0].book.prefs.sound
+        all[0].edited()
+        all[0].work()
+        all[0].save()
+        assert all[0].ask is .None && s.asked == asked && all[0].is_calm()
+    }
+}
+
+test "news may wait for the disk, but what somebody types then doesn't, and a refused change goes out again" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let (a, _) = two(mut s, 1)?
+        let d = mac("d", zonu.Book.new())?
+        d.arrive(mut s)?
+        d.answered()
+        d.work()
+        d.look()
+        for _ in 0..2u64 { d.work() }
+        let first = d.worker.due() ?? 0
+        assert d.book.todos.len() == 1 && d.worker.engine.is_behind() && !d.worker.is_urgent() && first == d.moment().at + 250
+        // The first thing that is sent after a start is saved before.
+        let _ = d.book.add(todo("first"))
+        d.edited()
+        while !d.inbox.is_empty() { d.work() }
+        assert d.ask is .Some(_) && !d.worker.engine.is_behind()
+        // Take over the next free number at sync before the answer.
+        while !d.news.is_empty() { d.look() }
+        while !d.inbox.is_empty() { d.work() }
+        d.arrive(mut s)?
+        d.answered()
+        d.work()
+        let first = d.moment().at + 250
+        // More news put it off, but not for ever.
+        for n in 0..12u64 {
+            let _ = a.book.add(todo("more $n"))
+            a.done(mut s)?
+            d.now += 200
+            d.inbox.push(.Heard { head: s.head })
+            for _ in 0..3u64 {
+                d.work()
+                d.arrive(mut s)?
+                d.answered()
+                d.look()
+            }
+            assert (d.worker.due() ?? 0) <= first + 1750
+        }
+        let _ = d.book.add(todo("typed"))
+        d.edited()
+        while !d.inbox.is_empty() { d.work() }
+        assert d.worker.is_urgent()
+        d.save()
+        assert !d.worker.engine.is_behind()
+        // Take over the next free number at sync before the answer.
+        while !d.news.is_empty() { d.look() }
+        while !d.inbox.is_empty() { d.work() }
+        // The server refuses it, and somebody presses "Try again".
+        d.ask = .None
+        d.inbox.push(.Answered { answer: Answer { status: 422 } })
+        d.work()
+        d.look()
+        assert d.told.step == .Later { status: 422, wait_s: 0 } && d.ask is .None
+        let first = d.told
+        d.inbox.push(.Chose { choice: .Retry, about: first })
+        d.work()
+        assert d.ask is .Some(_)
+        d.ask = .None
+        d.inbox.push(.Answered { answer: Answer { status: 422 } })
+        d.work()
+        d.look()
+        // Same error, different records. A second click for the first refusal must not resend them.
+        assert d.told.step == first.step && d.told.which != first.which
+        d.inbox.push(.Chose { choice: .Retry, about: first })
+        d.work()
+        assert d.ask is .None
+        d.inbox.push(.Chose { choice: .Retry, about: d.told })
+        let all: Vec<Mac> = [move d]
+        settle_all(mut all, mut s)?
+        a.done(mut s)?
+        assert all[0].is_calm() && a.has("typed") && tell(a.book) == tell(all[0].book)
+    }
+}
+
+/// Everything takes its course for a while.
+fn Mac.run_on(mut d: Mac, mut s: Server) needs { std.sys.Fs, Vault } fails { std.Malformed } {
+    for _ in 0..12u64 {
+        d.arrive(mut s)?
+        d.answered()
+        d.look()
+        d.work()
+    }
+}
+
+test "a decision counts for the problem that somebody saw, and for no other" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 1)?
+        for title in ["one", "two", "three"] {
+            let _ = b.book.add(todo(title))
+            b.done(mut s)?
+        }
+        // Two of the three records are damaged on the server.
+        let end = s.log.len()
+        for i in [end - 3, end - 2] { s.log[i].record.blob[40] = s.log[i].record.blob[40] ^ 1 }
+        let d = mac_from(a.dir, NOW + 600_000)?
+        d.run_on(mut s)?
+        let first = d.told
+        assert first.step is .Stuck { .. } && first.which == s.log[end - 3].record.id && !d.book.todos.any({ t => t.title == "three" })
+        d.inbox.push(.Chose { choice: .Pass, about: first })
+        d.run_on(mut s)?
+        let second = d.told
+        assert second.step is .Stuck { .. } && second.which == s.log[end - 2].record.id
+        // The same button once more, pressed for the first one.
+        d.told = first
+        d.inbox.push(.Chose { choice: .Pass, about: first })
+        d.run_on(mut s)?
+        assert d.told == second && !d.book.todos.any({ t => t.title == "three" })
+        d.inbox.push(.Chose { choice: .Pass, about: second })
+        d.run_on(mut s)?
+        assert d.told.step is .Done && d.book.todos.any({ t => t.title == "three" })
+    }
+}
+
+test "a text that is too long is told, and told again once it isn't" {
+    provide { std.sys.MemFs, Pretend(1) } {
+        let s = Server {}
+        let d = mac("d", zonu.Book.new())?
+        let id = d.book.add(todo("long"))
+        d.edited()
+        d.run_on(mut s)?
+        // Now the only change is one that stays here. No reply will come to trigger the warning.
+        d.book.todos[0].note = std.text.repeat("x", MAX_VALUE + 1)
+        d.edited()
+        d.run_on(mut s)?
+        assert d.long == [id] && d.told.step is .Done
+        d.book.todos[0].note = "short"
+        d.edited()
+        d.run_on(mut s)?
+        assert d.long.is_empty() && d.told.step is .Done
+        // The same while a request is on its way and no answer comes.
+        d.book.todos[0].starred = true
+        d.edited()
+        d.work()
+        assert d.ask is .Some(_)
+        d.book.todos[0].note = std.text.repeat("x", MAX_VALUE + 1)
+        d.edited()
+        d.work()
+        for _ in 0..3u64 { d.look() }
+        assert d.long == [id] && d.ask is .Some(_)
+    }
+}
