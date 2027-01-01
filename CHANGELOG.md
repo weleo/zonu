@@ -18,6 +18,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Drop to-dos on any list in the sidebar: Today, Someday, an area, the Trash and all the others. Projects go there too, and
   what is in the Trash comes back out that way.
 - To-dos planned for later can be dragged into order too, by themselves or together with others.
+- Drop text, web links or mail on an open to-do to add them to the note. Drop them on the checklist to add steps instead.
 - ⌥↑ and ⌥↓ go to the first and last to-do, ⌥⌘↑ and ⌥⌘↓ move to-dos to the top or bottom, and ⌘A picks the section before
   the whole page.
 - ⌘L shows the selected to-do in its project or area.
