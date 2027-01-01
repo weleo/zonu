@@ -42,6 +42,28 @@ test "a tall card in a long list leaves no gap, and only what is near the window
     assert w.node_count() < 4000
 }
 
+test "far away in a tall card nothing is drawn but what is being worked on, and nothing moves for it" {
+    let a = start(20)
+    let id = a.book.todos[10].id
+    a.book.todos[10].note = "A line that is there to be long.\n".repeat(200)
+    a.book.todos[10].steps = [zonu.Step { id: 900_000 + i, title: "Step" } for i in 0..200u64]
+    let w = open(a)
+    zonu.view_tests.send(mut w, mut a, .Open { id })
+    let whole = w.rect_of(a.card_id()) ?? ui.Rect.zero()
+    follow(mut w, mut a)
+    let (first, last) = (zonu.step_row(a, 900_000), zonu.step_row(a, 900_199))
+    assert (w.rect_of(a.card_id()) ?? whole).h == whole.h && w.rect_of(first) is .None && w.rect_of(last) is .None
+    scroll(mut w, mut a, 900_000.0)
+    follow(mut w, mut a)
+    assert w.rect_of(last) is .Some(_) && w.rect_of(first) is .None && w.rect_of(a.card_id()) is .Some(r) && r.h == whole.h
+    // Typing goes on in a subtask that was scrolled away.
+    let field = zonu.step_field(a, 900_199)
+    w.input_with(mut a, .Focus { id: field }, zonu.view_tests.draw, zonu.view_tests.on)
+    scroll(mut w, mut a, -900_000.0)
+    write(mut w, mut a, "s")
+    assert w.focused() == field && a.book.todos[10].steps[199].title.len() == 5 && w.rect_of(zonu.step_row(a, 900_198)) is .None
+}
+
 test "opening scrolls no further than the toolbar asks for, a press on another row leaves that one where it is, and ⌘Return closes" {
     let a = start(40)
     let ids = a.visible()
@@ -225,4 +247,47 @@ test "a new title date takes effect on close, after the text itself was saved" {
     assert a.book.todos[0].title == "To-do 0 tomorrow"
     press(mut w, mut a, .Enter, CMD)
     assert a.open == 0 && a.book.todos[0].title == "To-do 0" && a.book.todos[0].due == .Some(TODAY + 1)
+}
+
+test "under a filter the card stays until it is closed, and a new one stands where it was asked for" {
+    let (a, w) = project()
+    let work = a.book.make_tag("Work")?
+    for i in 0..3u64 { a.book.todos[i].tags = [work] }
+    let ids = [t.id for t in a.book.todos]
+    zonu.view_tests.send(mut w, mut a, .Tag { act: .Filter { id: work } })
+    zonu.view_tests.send(mut w, mut a, .Open { id: ids[1] })
+    zonu.view_tests.send(mut w, mut a, .Tag { act: .Drop { todo: ids[1], tag: work } })
+    follow(mut w, mut a)
+    let (.Some(up), .Some(card), .Some(down)) = (w.rect_of(a.row_id(ids[0])), w.rect_of(a.card_id()), w.rect_of(a.row_id(ids[2]))) else { assert false; return }
+    assert up.y < card.y && card.y < down.y && w.rect_of(a.row_id(ids[3])) is .None && a.visible() == [ids[0], ids[2]]
+    press(mut w, mut a, .Enter, CMD)
+    follow(mut w, mut a)
+    assert a.open == 0 && a.picked == [ids[2]] && w.rect_of(a.row_id(ids[1])) is .None && w.focused() == a.row_id(ids[2])
+    for (at, to) in [(zonu.card.Target.Row { id: ids[0], below: true }, 1u64), (.Page, 2)] {
+        zonu.view_tests.send(mut w, mut a, .Card { act: .Insert { at } })
+        assert a.page_sections()[0].ids[to] == a.open && a.book.todos.len() == 4
+        zonu.view_tests.send(mut w, mut a, .Close)
+    }
+}
+
+test "the key of a tag is for the open to-do alone, and never for its words" {
+    let (a, w) = project()
+    let work = a.book.make_tag("Work")?
+    assert (try { a.set_tag_key(work, "g")? }) is .Ok(_)
+    let ids = [t.id for t in a.book.todos]
+    zonu.view_tests.send(mut w, mut a, .Pick { id: ids[2], how: .One })
+    zonu.view_tests.send(mut w, mut a, .Open { id: ids[1] })
+    zonu.view_tests.send(mut w, mut a, .Title { act: .Focus { on: false } })
+    press(mut w, mut a, .Char { ch: 'g' }, ui.Mods { ctrl: true })
+    assert a.open == ids[1] && [t.tags.len() for t in a.book.todos] == [0u64, 1, 0, 0]
+    // The filter takes the others, and the card stays when its own tag goes.
+    press(mut w, mut a, .Char { ch: 'g' }, ui.Mods { ctrl: true, opt: true })
+    press(mut w, mut a, .Char { ch: 'g' }, ui.Mods { ctrl: true })
+    assert a.filter.ids == [work] && a.open == ids[1] && a.book.todos.all({ t => t.tags.is_empty() })
+    assert w.rect_of(a.card_id()) is .Some(_)
+    zonu.view_tests.send(mut w, mut a, .Title { act: .Focus { on: true } })
+    press(mut w, mut a, .Char { ch: 'g' }, ui.Mods { ctrl: true })
+    zonu.view_tests.send(mut w, mut a, .Title { act: .Composing { text: "漢" } })
+    press(mut w, mut a, .Char { ch: 'g' }, ui.Mods { ctrl: true })
+    assert a.book.todos.all({ t => t.tags.is_empty() }) && !a.title.marked.is_empty()
 }
