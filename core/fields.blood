@@ -1,0 +1,68 @@
+/// What all lines of text have in common when somebody writes in them. The rules are in docs/architecture.md, "Undo and
+/// redo": a visit changes nothing, leaving takes in every word, and what was typed is in exactly one history.
+namespace zonu.fields
+
+/// A line that the toolkit draws. The title and the note draw themselves and keep a half word on their own.
+@derive(Copy, Eq, Show)
+pub enum Field {
+    Step { id: u64 }
+    Comment
+    Add
+    /// The name of a list or a folder, in its sheet.
+    Name
+    NewFolder
+    /// The name of a tag, in the Tags window.
+    Tag
+    Quick
+    QuickStep { id: u64 }
+}
+
+/// A word that an input method is still composing in one of them, and what it would replace. The toolkit forgets it when
+/// the keyboard goes elsewhere, so it is noted here. See view/composing.blood.
+@derive(Eq)
+pub struct Half { pub field: Field, pub text: str, pub from: u64, pub to: u64 }
+
+fn Half.into(h: Half, text: str) -> str {
+    let n = text.len()
+    let (from, to) = (std.num.min(h.from, n), std.num.min(h.to, n))
+    if !text.is_char_boundary(from) || !text.is_char_boundary(to) { return "$text${h.text}" }
+    zonu.note.splice(text, from, to, h.text)
+}
+
+namespace zonu
+
+/// Whether `msg` is what comes of typing in one of the lines. Then the word is part of the text, or was given up.
+fn is_typed(msg: zonu.Msg) -> bool {
+    match msg {
+        .StepText { .. } | .CommentDraft { .. } | .Draft { .. } | .Naming { .. } | .ListNewFolder { .. } => true
+        .Tag { act: .Board { act: .Type { .. } } } => true
+        .Bar { act } => act is .Text { .. } | .Entry { act: .StepText { .. } }
+        _ => false
+    }
+}
+
+/// Every way of leaving a line comes through here first: the half word is text now.
+fn App.take_half(mut a: zonu.App) {
+    let .Some(h) = std.mem.replace(mut a.half, .None) else { return }
+    match h.field {
+        .Step { id } => if a.checklist.editing == .Some(id) { a.step_text(id, h.into(a.checklist.line.field.value)) }
+        .Comment => a.comment_draft = h.into(a.comment_draft)
+        .Add => a.draft = h.into(a.draft)
+        .Name => a.naming.set(h.into(a.naming.value))
+        .NewFolder => a.list_draft.new_folder = h.into(a.list_draft.new_folder)
+        .Tag => a.board.text = h.into(a.board.text)
+        .Quick => a.bar.text = h.into(a.bar.text)
+        .QuickStep { id } => if a.entry.step_ix(id) is .Some(i) { a.entry.steps[i].title = h.into(a.entry.steps[i].title) }
+    }
+}
+
+/// A line keeps a history of its own only for as long as its words are the step that is being made. As soon as they are in
+/// the history of the app, that alone takes them back.
+fn App.settle_fields(mut a: zonu.App) {
+    let run = a.past.typing()
+    let what: zonu.What = if run is .Some(r) && r.here.open == a.open { r.what } else { .Other }
+    if what is .Add { return }
+    if !(what is .Title) && a.title.edited { a.title.hand_over() }
+    if !(what is .Note) { a.note.hand_over() }
+    if !(what is .StepText | .AddStep) && a.checklist.line.edited { a.checklist.line.hand_over() }
+}

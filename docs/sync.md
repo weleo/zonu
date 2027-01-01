@@ -247,7 +247,7 @@ An edit on another device reaches it there. Restoring clears the deletion time. 
 Templates also keep their contents as separate entities. A template can itself be in the Trash.
 
 New settings sync individually, including the selected calendar identifiers and Reminders list. Access to those
-sources stays with each device. A project’s reminder flag is separate from the device-only flag on a to-do.
+sources stays with each device. Whether a project’s reminder rang is saved with the minute it was for, so it says nothing about another one. On a to-do that stays on the device.
 
 The meaning is that of [data-format.md](data-format.md). Times stay local minutes and `due` stays days. So a reminder for 17:00
 rings at 17:00 wherever the device is. The Inbox has the same fixed id everywhere (fifteen zero bytes and a one), always exists
@@ -362,10 +362,14 @@ change. If B puts it back and deletes it again between two looks, the saved book
 that edit alone cannot tell us whether the item ever left the Trash. A device that saw only the first deletion can still
 erase the second one.
 
-Give each trip to the Trash a fresh ID unique across devices and restarts, for example a device ID and a durable counter.
-Save it on `TrashedTodo` and `TrashedList` (absent in older books). Sync it alongside `TRASHED` as one change with the
-actual deletion minute. Clear both on restore. A new ID must renew `alive` for the item and its contents even if the minute
-is unchanged. Empty Trash may erase only the deletion it saw. Update both codecs, the sidecar and the test vectors together.
+Each deletion already has a number of its own, `deletion` on `TrashedTodo` and `TrashedList`: counted up from 64 random bits
+drawn at each start, absent in older books and gone after a restore. Sync doesn't know it yet and drops it when it rebuilds
+the Trash. Until it does, `match_copy` takes a copy with such a number for another book, because `renumber` leaves it in.
+
+Sync the number alongside `TRASHED` as one change with the actual deletion minute. Clear both on restore. A new number must
+renew `alive` for the item and its contents even if the minute is unchanged. Empty Trash may erase only the deletion it saw.
+An entry without a number counts as a deletion that can't be told apart. In JavaScript the number must be a decimal string or
+a BigInt, because a plain number loses digits above 2^53. Update both codecs, the sidecar and the test vectors together.
 
 Reproduce this with `two_binned` in `sync/purge_tests.blood` before enabling sync.
 
@@ -389,7 +393,12 @@ other devices only.
 
 **What isn't one answer stays apart.** The day of the month that a repeat goes by follows the due date, so it has a field of its own,
 41. It also says for which due date it was written. Where the date is another one by now, somebody moved it without knowing of that,
-and the day is the one of the new date. So moving the date only writes the date, and nobody's repeat.
+and the day is the one of the new date. So moving the date writes the date and its day, and nobody's repeat. The day goes along with
+every date, because another device can complete the one before and copy the same date with another day, the 31st in February.
+
+**The start day and the time of its reminder are two choices.** A reminder on the start day is saved as a time of day, and any other
+as a moment. So one device can move the start to Thursday while another changes the time to 11:00, and it rings on Thursday at
+11:00. Without a start day that reminder is silent.
 
 | Mac | iPhone (offline) | Everyone ends up with |
 | --- | --- | --- |
@@ -631,12 +640,16 @@ would win over a move that is still on its way: everybody shows what is in the o
 of its own, like a note, shows as a project.
 
 In the same way, a to-do with a start that is in the Inbox shows without a project. So a start chosen in the Inbox only sends the
-start, and not that it goes there. Whoever then clears the start also sends the place where they saw it, as it doesn't go back.
+start, and not that it goes there. Whoever then clears the start also sends the place where they saw it, as it doesn't go back. That
+is what the app does along with a choice.
 
 ### What the app does along with a choice
 
-Some choices change more than what was chosen. If the window is behind, what comes along isn't an answer to what has arrived. So it
-comes out as if the window had shown that already:
+Some choices change more than what was chosen. What comes along is nobody's choice, so **it never wins over one**. If somebody's has
+arrived that the window doesn't show yet, nothing is written. Otherwise it is stamped right behind the value that it takes the place
+of: with the same time and the last possible node. So it wins over what this device knew, and loses to everything that somebody chose
+elsewhere since, also if that arrives only later. Where there was nothing, it is a [copy](#merging). It comes out as if the window had
+shown everything:
 
 | Arrived, but not in the window yet | Chosen in the window | Everyone ends up with |
 | --- | --- | --- |
@@ -645,13 +658,16 @@ comes out as if the window had shown that already:
 | The same | Moved to "Work" | In "Work": that is a choice of its own |
 | The same | Deleted | In the Trash, and putting it back leads to "Home" |
 | The same | Completed, tagged | In "Home", completed or tagged |
-| Moved out of an area, a to-do or a project | Deletes that area, which puts what is left outside | Where it was moved to |
+| Moved out of an area, a to-do or a project, also if that arrives only later | Deletes that area, which puts what is left outside | Where it was moved to |
+| The same, a finished to-do out of a project | Deletes the area of that project, which takes the finished ones out | Where it was moved to |
+| Put under another heading | Deletes the heading it was under | Under the other one |
+| Given a date | Gives it a repeat, which starts one without a date today | Repeats from that date |
 | Given the start Someday | Moved out of its project, which gives one without a start Anytime | Someday |
 | Reminder moved from 10:00 to 11:00 | Another start day, which takes the reminder along | That day at 11:00 |
+| Another start day | Reminder moved from 10:00 to 11:00 | That day at 11:00 |
 | Moved to "Work", and then to "Home" in a change that is still on its way | Moved to "Work" as well, after that | In "Work". The same goes for a title, note, star, heading, start, due date and reminder |
 
-Two choices can't be told apart afterwards: Anytime in the Inbox and a move to No Project. Then it stays in the project. And one
-thing isn't done: a repeat for a to-do without a date gives it today's, also if a date from elsewhere has arrived in that moment.
+Two choices can't be told apart afterwards: Anytime in the Inbox and a move to No Project. Then it stays in the project.
 
 Right after Zonu starts, a value in the book that is the same as one that had arrived counts as that one and not as a new choice. A
 crash between the two files looks just like that. What completing and reopening change along in a series is never a choice either.

@@ -209,11 +209,14 @@ for (const [of, day] of [[20544,31],[20544,28],[-20544,30],[0,1],[20544,0]])
     const value = of*32 + day
     repeatDays.push({value:String(value), due, day:s.repeatDay(value,due)})
   }
+const reminders = []
+for (const [value, start] of [[2*(20544*1440+600),null],[2*(20544*1440+600),20546],[2*600+1,20544],[2*600+1,20546],[1,20544],[2*1439+1,-3],[2*600+1,null],[-2*1440,null],[0,20544]])
+  reminders.push({value:String(value), start, at:s.reminder(value,start)})
 // The next one names the one before (40) ahead of that day (41).
 const complete41 = [born,nil(2),b(3,'80'),str(4,'Rent'),u(5,0),i(6,123),nil(7),i(8,20544),b(9,'02011f'),nil(10),str(12,''),nil(13),i(41,20544*32+31)]
 const successor = s.encodeBatch({node:A, ops:(await s.occurrence(new Map(),todo,complete41,[])).map(x=>({...x,hlc:'65536'}))})
 assert.deepEqual(s.decodeBatch(successor).ops[1].fields.slice(-2).map(f=>f.number),[40,41])
-save('order', { clock, ceiling, positions, openEnds:{inserts:10000,first,end}, nextIds, copiedChildren, repeatDays, successor })
+save('order', { clock, ceiling, positions, openEnds:{inserts:10000,first,end}, nextIds, copiedChildren, repeatDays, reminders, successor })
 
 const edit = op(65539,[str(4,'Coffee')])
 const del = op(65538,[u(1,0)])
