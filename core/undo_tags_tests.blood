@@ -1,0 +1,214 @@
+/// Undo and redo of what is done to tags.
+namespace zonu.undo_tags_tests
+
+const NOW: i64 = zonu.random.NOW
+
+fn tell(mut a: zonu.App, move m: zonu.Msg) { zonu.app_tests.tell(mut a, move m) }
+fn tag(mut a: zonu.App, move act: zonu.tags.Act) { tell(mut a, .Tag { act: move act }) }
+fn board(mut a: zonu.App, move act: zonu.tags.Edit) { tag(mut a, .Board { act: move act }) }
+fn back(mut a: zonu.App) { tell(mut a, .Past { act: .Back }) }
+fn on(mut a: zonu.App) { tell(mut a, .Past { act: .On }) }
+
+/// The tags Home (Kitchen (Shelf)), Work, and these to-dos in the Inbox.
+fn start(titles: [str]) -> zonu.App {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let home = b.make_tag("Home") ?? 0
+    let kitchen = b.make_tag("Kitchen", home) ?? 0
+    let _ = b.make_tag("Shelf", kitchen) ?? 0
+    let _ = b.make_tag("Work") ?? 0
+    for t in titles { b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: t.clone(), created: NOW }) }
+    zonu.random.app(b)
+}
+
+fn id(a: zonu.App, name: str) -> u64 { a.book.tag_called(name) ?? 0 }
+
+test "a deleted tag comes back everywhere, at its place among the others" {
+    let b = zonu.Book.new()
+    let ids = [b.make_tag(name) ?? 0 for name in ["Home", "Kitchen", "Work", "Shelf", "Idle"]]
+    let (home, kitchen, work, shelf, idle) = (ids[0], ids[1], ids[2], ids[3], ids[4])
+    b.tags[1].parent = .Some(home)
+    b.tags[1].key = "k"
+    b.tags[1].more = .Some(zonu.keep.More { text: ",\"n\":7" })
+    b.tags[3].parent = .Some(kitchen)
+    let area = b.add_folder("House")
+    let project = b.add_list("Paint")
+    let lost = b.add_list("Old")
+    b.folders[0].tags = [work, kitchen, idle]
+    b.lists[b.list_ix(project) ?? 0].tags = [shelf, home, kitchen]
+    b.lists[b.list_ix(lost) ?? 0].tags = [kitchen]
+    b.place(project, zonu.Slot { folder: area })
+    // First, in the middle, last, twice in the tree, and only in the title.
+    let sets: Vec<Vec<u64>> = [[kitchen, work], [work, kitchen, idle], [idle, home, kitchen], [shelf, work, kitchen], [work], []]
+    for i in 0..400u64 {
+        let list = if i % 9 == 0 { lost } else if i % 2 == 0 { project } else { zonu.INBOX }
+        let t = zonu.Todo { id: 0, list, title: if i % 6 == 5 { "Clean $i #kitchen" } else { "Clean $i" }, tags: sets[i % 6].clone(), created: NOW - 9999 }
+        if i % 5 == 0 { t.set_state(.Done { at: NOW - 5000 }) }
+        b.add(move t)
+    }
+    let pattern = zonu.Todo { id: b.fresh_id(), list: zonu.INBOX, title: "Mop", tags: [work, kitchen, home] }
+    b.templates.todos.push(zonu.TodoTemplate { next: .Some(zonu.random.TODAY + 3), todo: move pattern })
+    let a = zonu.random.app(b)
+    for i in 0..30u64 { tell(mut a, .Delete { id: a.book.todos[i * 3].id }) }
+    tell(mut a, .ListDelete { id: lost })
+    a.end_history()
+    let before = a.book.clone()
+    assert before.trash.todos.len() == 30 && before.trash.lists.len() == 1 && before.todos.any({ t => t.is_done() && t.tags.contains(kitchen) })
+    board(mut a, .Show { open: true })
+    board(mut a, .Delete { id: kitchen })
+    // It asks first, and that is no step.
+    assert a.board.ask == kitchen && a.book == before && !a.can_undo()
+    board(mut a, .Sure { id: kitchen })
+    let after = a.book.clone()
+    assert [t.name.clone() for t in after.tags] == ["Home", "Work", "Idle"] && after.tag_uses(kitchen).1 == 0 && a.past.len() == 1
+    for t in after.todos { assert !t.tags.contains(kitchen) && !t.tags.contains(shelf) && !t.title.contains("#") }
+    for _ in 0..3u64 {
+        back(mut a)
+        // Byte for byte, with the numbers, the key, the tree and the order everywhere.
+        assert std.json.encode(a.book) == std.json.encode(before) && a.past.next(true) == .Some(.DeleteTag)
+        on(mut a)
+        assert std.json.encode(a.book) == std.json.encode(after) && a.past.next(false) == .Some(.DeleteTag)
+    }
+}
+
+test "a new tag that is given in one go is one step, and comes back on the same ones in the same order" {
+    let a = start(["one", "two", "three"])
+    let ids = [t.id for t in a.book.todos]
+    a.book.todos[1].tags = [id(a, "Work")]
+    let project = a.book.add_list("Paint")
+    let area = a.book.add_folder("House")
+    let before = a.book.clone()
+    let owners: Vec<zonu.tags.Owner> = [.Todo { id: ids[2] }, .Todo { id: ids[1] }, .List { id: project }, .Folder { id: area }]
+    tag(mut a, .Pick { owners: move owners })
+    tag(mut a, .Find { text: "Garden" })
+    assert a.book == before && !a.can_undo()
+    tag(mut a, .Enter)
+    let garden = id(a, "Garden")
+    let after = a.book.clone()
+    assert garden != 0 && after.todos[1].tags == [id(a, "Work"), garden] && after.lists[after.list_ix(project) ?? 0].tags == [garden] && after.folders[0].tags == [garden]
+    assert a.past.len() == 1 && a.past.next(false) == .Some(.Tag)
+    back(mut a)
+    assert a.book.same(before) && id(a, "Garden") == 0
+    on(mut a)
+    assert a.book.same(after) && id(a, "Garden") == garden
+}
+
+fn write(mut a: zonu.App, text: str) {
+    let at = a.title.field.value.len()
+    tell(mut a, .Title { act: .Change { change: zonu.title.Change { op: .Type, anchor: at, caret: at, text: text.clone() } } })
+}
+
+test "words of a title become tags in the step that typed them" {
+    let a = start(["Paint", "Call"])
+    let before = a.book.clone()
+    let first = a.book.todos[0].id
+    tell(mut a, .Open { id: first })
+    tell(mut a, .Title { act: .Focus { on: true } })
+    write(mut a, " it #work")
+    write(mut a, " #balcony")
+    assert a.book.todos[0].title == "Paint it #work #balcony"
+    tell(mut a, .Title { act: .Focus { on: false } })
+    let after = a.book.clone()
+    assert after.todos[0].title == "Paint it" && after.todos[0].tags == [id(a, "Work"), id(a, "Balcony")] && a.past.len() == 1 && a.past.next(false) == .Some(.Title)
+    tell(mut a, .Close)
+    back(mut a)
+    assert a.book.same(before) && !a.can_undo()
+    on(mut a)
+    assert a.book.same(after)
+    // With something else done in between it is a step of its own, and still nothing is lost.
+    let second = a.book.todos[1].id
+    tell(mut a, .Open { id: second })
+    tell(mut a, .Title { act: .Focus { on: true } })
+    write(mut a, " #roof")
+    tell(mut a, .Star { id: second })
+    tell(mut a, .Close)
+    assert a.book.todos[a.book.todo_ix(second) ?? 9].title == "Call" && a.book.todos[a.book.todo_ix(second) ?? 9].tags == [id(a, "roof")] && a.past.len() == 4
+    for _ in 0..3u64 { back(mut a) }
+    assert a.book.same(after)
+    // Looking at a title again after undo makes no tags of the words in it.
+    on(mut a)
+    assert a.book.todos[a.book.todo_ix(second) ?? 9].title == "Call #roof"
+    let now = a.book.clone()
+    tell(mut a, .Open { id: second })
+    tell(mut a, .Title { act: .Focus { on: true } })
+    tell(mut a, .Title { act: .Focus { on: false } })
+    tell(mut a, .Close)
+    assert a.book.same(now) && a.can_redo()
+}
+
+test "no page stays narrowed to a tag that undo has removed" {
+    let a = start(["one", "two", "three"])
+    let one = a.book.todos[0].id
+    tag(mut a, .Pick { owners: [.Todo { id: one }] })
+    tag(mut a, .Find { text: "Garden" })
+    tag(mut a, .Enter)
+    let garden = id(a, "Garden")
+    tell(mut a, .Go { to: .List { id: zonu.INBOX } })
+    tag(mut a, .Filter { id: garden })
+    assert a.visible() == [one]
+    back(mut a)
+    assert a.filter.is_off() && a.visible().len() == 3
+    on(mut a)
+    assert a.visible().len() == 3
+    // The same for a search, which follows another name as well.
+    board(mut a, .Rename { id: garden })
+    board(mut a, .Type { text: "Yard" })
+    board(mut a, .Save)
+    tell(mut a, .Search { text: "#Yard" })
+    assert a.visible() == [one]
+    back(mut a)
+    assert a.query == "#Garden" && a.visible() == [one]
+    back(mut a)
+    assert a.query.is_empty() && a.visible().len() == 3 && a.board.naming is .None
+}
+
+test "the key of a tag is a step for what is chosen, and nothing without that" {
+    let a = start(["one", "two", "three"])
+    let work = id(a, "Work")
+    let before = a.book.clone()
+    board(mut a, .Key { id: work })
+    board(mut a, .PutKey { id: work, text: "W" })
+    assert a.book.tags[a.book.tag_ix(work) ?? 0].key == "w" && a.past.next(false) == .Some(.TagKey) && a.board.keying == 0
+    // One that is refused changes nothing.
+    board(mut a, .PutKey { id: id(a, "Home"), text: "w" })
+    assert a.past.len() == 1 && !a.board.notice.is_empty()
+    board(mut a, .Show { open: false })
+    back(mut a)
+    assert a.book.same(before)
+    tag(mut a, .Key { tag: work })
+    assert a.book.same(before) && a.can_redo()
+    on(mut a)
+    tell(mut a, .PickAll)
+    tag(mut a, .Key { tag: work })
+    assert a.book.todos.all({ t => t.tags == [work] }) && a.past.len() == 2 && a.past.next(false) == .Some(.Tag)
+    tag(mut a, .Key { tag: work })
+    assert a.book.todos.all({ t => t.tags.is_empty() }) && a.past.len() == 3 && a.past.next(false) == .Some(.Untag)
+    for _ in 0..3u64 { back(mut a) }
+    assert a.book.same(before)
+}
+
+fn redo(a: zonu.App) -> bool { zonu.menu.state(a).0[1] >> 61 & 1 == 1 }
+
+test "a visit to the name of a tag changes nothing, and ⌘Z works in the Tags window" {
+    let a = start([])
+    a.book.tags[0].name = " Home "
+    a.window = true
+    a.title_bar.front = true
+    let home = a.book.tags[0].id
+    tell(mut a, .AddFocus { on: false })
+    board(mut a, .Nudge { id: home, down: true })
+    back(mut a)
+    let before = a.book.clone()
+    board(mut a, .Show { open: true })
+    for how in [zonu.tags.Edit.Save, .Blur { id: home }, .Cancel, .Show { open: false }] {
+        board(mut a, .Show { open: true })
+        board(mut a, .Rename { id: home })
+        board(mut a, how.clone())
+        assert a.book == before && a.can_redo() && a.board.naming is .None
+    }
+    board(mut a, .Show { open: true })
+    a.title_bar.front = false
+    assert !redo(a) && zonu.menu.history(a) == "Undo\nRedo"
+    a.board.front = true
+    assert redo(a) && zonu.menu.history(a) == "Undo\nRedo Move Tag"
+}
