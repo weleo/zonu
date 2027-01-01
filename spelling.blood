@@ -155,7 +155,10 @@ fn value(a: zonu.App, field: Field) -> str {
 
 fn Session.request(mut s: Session, d: Document, from: u64, to: u64) needs { zonu.checker.Mac } {
     s.latest = 0
-    let flags = if s.typed.is_empty() { d.flags & (SPELLING | GRAMMAR) } else { d.flags }
+    let flags = d.flags & (SPELLING | GRAMMAR)
+    if s.typed == "-" { flags |= d.flags & DASHES }
+    if s.typed == "'" || s.typed == "\"" { flags |= d.flags & QUOTES }
+    if delimiter(s.typed) { flags |= d.flags & (REPLACEMENT | CORRECTION) }
     if s.next { flags |= SPELLING }
     if from >= to || flags == 0 { return }
     s.latest = s.number()
@@ -197,7 +200,7 @@ needs { zonu.checker.Mac, ui.WindowHost } {
         if at is .Some(f) && f.field is .Note && w.session.scene.rect_of(a.note_paper()) is .Some(sheet) {
             let top = -sheet.y
             let bottom = top + w.session.scene.slab.v.vh
-            if a.spell.top != top || a.spell.bottom != bottom { w.session.scene.invalidate(); r.wake_now() }
+            if !a.spell.hits.is_empty() && (a.spell.top != top || a.spell.bottom != bottom) { w.session.scene.invalidate(); r.wake_now() }
             a.spell.top = top
             a.spell.bottom = bottom
         }
@@ -210,7 +213,7 @@ needs { zonu.checker.Mac, ui.WindowHost } {
             for line in w.session.scene.routing.displayed.fields {
                 if line.target.owner.key == id.bits { a.spell.shift = line.slide_dx; break }
             }
-            if shift != a.spell.shift || width != a.spell.width { w.session.scene.invalidate(); r.wake_now() }
+            if !a.spell.hits.is_empty() && (shift != a.spell.shift || width != a.spell.width) { w.session.scene.invalidate(); r.wake_now() }
         }
         r.restore_slot(slot, move w)
     }
@@ -250,6 +253,9 @@ needs { zonu.checker.Mac, ui.WindowHost } {
     a.spell.flags = d.flags
     a.spell.language = d.language.clone()
     if edited || reset {
+        // A typed field already has a frame staged. Discard it only when a
+        // visible mark moves or disappears, never just to start a check.
+        let marked = !a.spell.hits.is_empty()
         let old = std.mem.take(mut s.text)
         s.text = value(a, f.field)
         if visit || reset {
@@ -266,7 +272,7 @@ needs { zonu.checker.Mac, ui.WindowHost } {
                 s.text[f.to - typed.len()..f.to] == typed { s.typed = move typed }
             s.request(d, from, to)
         }
-        r.invalidate(.Main)
+        if marked || reset { r.invalidate(.Main) }
     }
     if f.from > f.to || f.to > s.text.len() || !s.text.is_char_boundary(f.from) || !s.text.is_char_boundary(f.to) { return }
     if request is .Some(cmd) && !moved && !edited {
@@ -315,6 +321,8 @@ needs { zonu.checker.Mac, ui.WindowHost } {
         if !s.pending.any({ p => p.token == reply.token }) { continue }
         let checks = std.mem.take(mut s.pending)
         for p in checks { if p.token != reply.token { s.pending.push(p) } }
+        if reply.hits.is_empty() { continue }
+        let count = a.spell.hits.len()
         let urls = if f.field is .Note { [] } else { zonu.markdown.addresses(s.text) }
         for h in move reply.hits {
             let .Some((start, end)) = located(checks, reply.token, h.from, h.to) else { continue }
@@ -330,6 +338,7 @@ needs { zonu.checker.Mac, ui.WindowHost } {
                 return
             }
         }
+        if count == a.spell.hits.len() { continue }
         a.spell.hits.sort_by({ (x: zonu.checker.Hit, y: zonu.checker.Hit) -> Ordering => x.from.cmp(y.from) })
         r.invalidate(.Main)
     }
