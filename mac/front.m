@@ -252,6 +252,8 @@ static NSArray *look(Asked who, NSDictionary *q) {
     if ([kind isEqual:@"Accessible"]) return accessible(who, nil, YES);
     OSType root = code(q[@"root"]), via = code(q[@"via"]), list = code(q[@"list"]), subject = code(q[@"subject"]);
     OSType address = code(q[@"url"]), title = code(q[@"title"]), selected = code(q[@"selection"]);
+    OSType mode = code(q[@"mode"]);
+    if (mode && [text(get(who, property(first(root), mode), 0)) isEqual:@"incognito"]) return @[];
     NSString *url, *name;
     if ([kind isEqual:@"Record"]) {
         NSAppleEventDescriptor *record = each(request(who, root, via, nil, 0)).firstObject;

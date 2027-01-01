@@ -56,7 +56,7 @@ int main(void) {
         NSAppleEventDescriptor *(^str)(NSString *) = ^(NSString *s) { return [NSAppleEventDescriptor descriptorWithString:s]; };
 
         NSDictionary *safari = @{@"root": @"docu", @"url": @"pURL", @"title": @"pnam", @"web": @YES};
-        NSDictionary *chrome = @{@"root": @"cwin", @"via": @"acTa", @"url": @"URL ", @"title": @"pnam", @"web": @YES};
+        NSDictionary *chrome = @{@"root": @"cwin", @"via": @"acTa", @"url": @"URL ", @"title": @"pnam", @"mode": @"mode", @"web": @YES};
         NSDictionary *mail = @{@"kind": @"Mail"}, *finder = @{@"kind": @"Finder"}, *doc = @{@"kind": @"Document"};
         say = ^(NSString *what) { return [what hasPrefix:@"pURL"] ? str(@"https://zo.nu/") : str(@"Zonu"); };
         NSArray *zonu = @[@{@"url": @"https://zo.nu/", @"title": @"Zonu"}];
@@ -65,7 +65,10 @@ int main(void) {
 
         say = ^(NSString *what) { return [what hasPrefix:@"URL "] ? str(@"https://zo.nu/") : str(@"Zonu"); };
         CHECK([ask(chrome) isEqual:zonu]);
-        CHECK([heard isEqual:(@[@"URL  of acTa of cwin 1", @"pnam of acTa of cwin 1"])]);
+        CHECK([heard isEqual:(@[@"mode of cwin 1", @"URL  of acTa of cwin 1", @"pnam of acTa of cwin 1"])]);
+        // Neither the address nor the title of an incognito page is asked for.
+        say = ^(NSString *what) { return [what hasPrefix:@"mode"] ? str(@"incognito") : str(@"https://zo.nu/"); };
+        CHECK(ask(chrome).count == 0 && [heard isEqual:@[@"mode of cwin 1"]]);
 
         say = ^(NSString *what) {
             if ([what isEqual:@"slct"]) {
