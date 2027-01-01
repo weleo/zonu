@@ -29,6 +29,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Share to-dos with other apps through the Mac’s share menu: right-click them, or choose File → Share….
 - Control-click Zonu in the Dock for Quick Add, a new to-do, and Today, Inbox and Upcoming.
 - Choose what the number on the Dock icon counts in Settings → Notifications: Today, overdue, Today and Inbox, or nothing.
+- Let assistants on your Mac read and change to-dos: Settings → Automation, off by default. It also brings a tool for the terminal.
 - AppleScript can create, schedule, complete and restore to-dos and projects, organise folders and tags, and show items.
 - Quick Add takes everything at once: press the down arrow for a note, ⇧⌘C for a checklist and ⌘S to say when. ⌘Return
   saves. It suggests your tags, can be dragged by its upper edge, and starts in the Inbox or in Today, as you set it in
@@ -41,7 +42,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
   for permission the first time. Change or clear the keys in Settings → Shortcuts.
 - Copy Link, in the Edit menu and in the menu of a to-do or list, gives you a link that opens it again from a note or
   another app.
-- Other apps can search, add and change to-dos through `zonu:///` links once you turn that on in Settings → Links.
+- Other apps can search, add and change to-dos through `zonu:///` links once you turn that on in Settings → Automation.
   Changes need the token shown there.
 - Cancel a to-do or subtask with ⌥⌘K or by holding Option while you click its box, and complete selected subtasks with
   ⌘K. The Logbook shows what you finished by month, and Settings → General says when it goes there: at once, daily, or

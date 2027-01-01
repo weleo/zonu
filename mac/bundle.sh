@@ -103,12 +103,15 @@ while IFS= read -r line; do
 done <<< "$lines"
 
 (cd "$work/source" && exec blood build --release --target macos-arm64 -o "$work/$exe") & building=$!
+(cd "$work/source" && exec blood build zonu.cli.main --release --target macos-arm64 -o "$work/$exe-cli") & tooling=$!
 (cd "$work/source" && exec blood run --release zonu.iconset.main -- "$work/art" "$channel") & drawing=$!
-wait $building; wait $drawing
+wait $building; wait $tooling; wait $drawing
 
 app="$work/image/$name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$work/$exe" "$app/Contents/MacOS/$exe"
+# What assistants and the terminal use to talk to the app (docs/assistant.md).
+cp "$work/$exe-cli" "$app/Contents/MacOS/"
 cp "$work/source/mac/Zonu.sdef" "$app/Contents/Resources/"
 # Their licences ask for it, with every copy.
 cp "$work/source/LICENSE" "$work/source/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/"
@@ -149,6 +152,7 @@ if [ -n "$updates" ]; then
   set_key ZonuUpdateTeam "$team"
   set_key ZonuBuildTime "$built"
 fi
+codesign "${seal[@]}" --identifier "$id.cli" "$app/Contents/MacOS/$exe-cli"
 codesign "${seal[@]}" "$app"
 codesign --verify --strict "$app"
 if [ -n "$updates" ]; then
