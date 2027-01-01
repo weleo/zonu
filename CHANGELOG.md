@@ -11,6 +11,19 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ## [Unreleased]
 
+### Added
+
+- Drop to-dos on any list in the sidebar: Today, Someday, an area, the Trash and all the others. Projects go there too, and
+  what is in the Trash comes back out that way.
+- To-dos planned for later can be dragged into order too, by themselves or together with others.
+- ⌥↑ and ⌥↓ go to the first and last to-do, ⌥⌘↑ and ⌥⌘↓ move to-dos to the top or bottom, and ⌘A picks the section before
+  the whole page.
+- ⌥⌘V moves copied to-dos here instead of pasting a second copy.
+
+### Fixed
+
+- ⌘V works in the note of a project.
+
 ## [0.4.0] - 2027-01-01
 
 The biggest update so far. Say when you want to start a to-do and when it has to be done, open it right in its list, give it
@@ -31,11 +44,6 @@ keep the old ones, choose Classic in Settings → Shortcuts.
 - See only the next steps of each project in Anytime: View → Next Action Steps.
 - Today can be one list in an order of your own, or grouped by project and area. Choose in Settings → General.
 - ⌘D duplicates the selected to-dos right below the originals. A copy starts open, without the repeat.
-- Drop to-dos on any list in the sidebar: Today, Someday, an area, the Trash and all the others. Projects go there too, and
-  what is in the Trash comes back out that way.
-- To-dos planned for later can be dragged into order too, by themselves or together with others.
-- ⌥↑ and ⌥↓ go to the first and last to-do, ⌥⌘↑ and ⌥⌘↓ move to-dos to the top or bottom, and ⌘A picks the section before
-  the whole page.
 - ⌘L shows the selected to-do in its project or area.
 - An area has a page with its projects and its own to-dos, and what is for later stays folded at its foot. Every page has
   its name on top.
@@ -66,8 +74,7 @@ keep the old ones, choose Classic in Settings → Shortcuts.
   from if that app gives one, as Safari does.
 - Drop text, links, messages and files from other apps between two to-dos, on a list or, for files, on Zonu in the Dock.
   They become new to-dos. A file dropped on a to-do is still added to it.
-- Copied to-dos keep everything when you paste them in Zonu: dates, tags, stars, notes, comments and files. ⌥⌘V moves them
-  instead.
+- Copied to-dos keep everything when you paste them in Zonu: dates, tags, stars, notes, comments and files.
 - Share to-dos with other apps through the Mac’s share menu: right-click them, or choose File → Share….
 - Control-click Zonu in the Dock for Quick Add, a new to-do, and Today, Inbox and Upcoming.
 - Choose what the number on the Dock icon counts in Settings → Notifications: Today, overdue, Today and Inbox, or nothing.
