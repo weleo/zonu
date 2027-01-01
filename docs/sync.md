@@ -4,9 +4,8 @@ This is the design of sync between devices, stage 1. **No released Zonu syncs.**
 off, nothing runs on a server, and what the README says about privacy stays true until stage 2.
 
 The exact bytes are in `sync/vectors/README.md`, with test vectors beside it. Where this page and that one differ, that one is
-right. This page follows its revision 5 (commit `15700a5`), the last one for stage 1. Things that aren't settled are marked **To
-be confirmed** and collected [at the end](#to-be-confirmed). What the design doesn't solve yet is in [Open
-points](#open-points).
+right. This page follows revision 6. Things that aren't settled are marked **To be confirmed** and collected
+[at the end](#to-be-confirmed). What the design doesn't solve yet is in [Open points](#open-points).
 
 ## What it is
 
@@ -33,28 +32,33 @@ paths travel.
 
 ## The Sync ID
 
-16 random bytes, 128 bits, from the system's generator. Written as **40 digits in ten groups of four**:
+The sync number is 16 random bytes, 128 bits, from the system's generator. Zonu shows it as **28 characters in
+seven groups of four**. This example is for tests only.
 
-- The 16 bytes are read as one big number and written with exactly 39 digits, with zeros in front if needed.
-- The 40th is a check digit after Damm. It catches every single wrong digit and every swap of two neighbours. Of other
-  mistakes, about one in ten gets through.
-- Spaces and hyphens don't matter when it is typed. A wrong length, a wrong check digit or a number of 2^128 and more is refused.
+    CAM1 KVDC 8YQW 5VNM BB3W 94W7 KMJ4
 
-### Why this long, and why digits
+The alphabet is `0123456789ABCDEFGHJKMNPQRSTVWXYZ`. When typing, upper and lower case are alike. I and L count as 1,
+O as 0. ASCII spaces, hyphens, tabs and line breaks (CR and LF) can go anywhere. Zonu points out the first
+character it can't read, including U. Then it checks the length and finally the number itself.
 
-The number isn't only a login, it is also the source of the key. A service that merely checks an account number can slow
-guessing down. Someone who holds a copy of our database can guess on their own machines, as fast as those run. So the number
-has to withstand that:
+The 16 bytes make one unsigned number S, most significant byte first. Append 12 bits, the smallest value that makes
+4096 × S plus that value leave remainder 1 on division by 4093. Write the result five bits at a time, highest first,
+keeping leading zeros. When reading, check the remainder and refuse the number if the last 12 bits have a value
+of 4093 or more. Otherwise the same secret could have two spellings. Only the original 16 bytes go into the keys.
 
-| Form | Strength | Verdict |
-| --- | --- | --- |
-| 16 digits, as Mullvad uses | 53 bits | Right for a login. As a key it falls in about 58 days, on average, to one machine that tries an assumed 10^9 per second |
-| **40 digits** (39 and a check digit) | 128 bits | Chosen |
-| Crockford base32, 26 characters and 2 to check | 128 bits | The alternative: shorter by 12, but needs a full keyboard |
+After the letters are read as above, this catches every single wrong character and every swap of two different
+characters, however far apart. Changing one place changes the number by 1 to 31 times a power of 32. None of
+those differences is divisible by the prime 4093. A swap over k places adds a factor of 32^k − 1. The first
+positive k for which 32^k leaves remainder 1 is 4092, far beyond the 28 places here. Of other mistakes roughly
+one in 4093 gets through.
 
-Digits win because they can be typed on the phone's number pad, read out in any language and never look like a letter. Most
-people will scan a code and never type it. This is one function on each side, so it can still change before stage 2 shows a
-number to anyone, and not after.
+### Why this long, and why base32
+
+The number is also the source of the key. Someone with a copy of the database can try guesses on their own machines.
+No limit on the server can slow that down. So we keep all 128 random bits.
+
+Crockford-style base32 makes the number 12 characters shorter than the decimal form. It leaves out letters easily
+mistaken for digits, and case doesn't matter. The price is needing the full keyboard on a phone. A number pad won't do.
 
 ### Losing it
 
@@ -76,20 +80,37 @@ the Sync ID, and from `B` nobody gets to `T`.
 
 ### On the device
 
-The Sync ID goes into the Keychain, not synchronised with iCloud and only for this device. It is never in `zonu.json`, in the
-sync file, in Zonu's own backups or in a log. What that is worth:
+The Keychain keeps the 16 bytes. They never go into `zonu.json`, the sync file, Zonu's backups or a log.
+The sync file knows the book by the hash of the token. It holds neither the token nor the encryption key.
+The to-dos themselves are readable in these files. A number somebody saves or prints is readable too.
 
-- **On the Mac the app has to ask for the right keychain.** Only the *data protection* keychain knows "this device only". An app
-  has to [select it explicitly and be signed with an access
-  group](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains). Otherwise the item lands in the old
-  file-based keychain, where an update can look like a different app and make macOS ask. **Sync should therefore ship only in
-  builds with a Developer ID**, as automatic updates do.
-- **Separate folders don't separate Keychain items.** Zonu and Zonu Nightly need items with different names. With the same
-  number they are two devices.
-- **"This device only" isn't "never copied".** Such an item [can be part of a device
-  backup](https://support.apple.com/en-sg/guide/security/secb0694df1a/web), protected so that it is useless on another device.
-- **The to-dos themselves are readable on the device.** `zonu.json`, Zonu's backups, the sync file, and a number that somebody
-  saves or prints are not encrypted by Zonu.
+Zonu and Zonu Nightly are separate devices even on one Mac. Each uses a generic password with account `Sync ID`.
+The service is `nu.zo.app.sync` for Zonu and `nu.zo.app.nightly.sync` for Nightly. If the Keychain is locked or
+refuses access, Zonu must say so. Only a missing item means there is no number.
+
+**With an ad-hoc signature.** On macOS 27.3 an ad-hoc signed test program without a provisioning profile tried
+the [data protection keychain](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)
+with the attributes below, without an access group. Adding and deleting returned `errSecMissingEntitlement`
+(−34018). Reading in another process found no item (−25300).
+
+For now the library uses the file-based login keychain, with `kSecAttrSynchronizable` false. In the relaunch test
+in `sync/test.sh`, separate runs of the same program wrote the number, read the same bytes and deleted it
+(all three returned 0). The next read found no item (−25300). The test uses a fresh service name each time.
+
+Other software running as the user can read the item only if its access control list allows it. After an update
+an ad-hoc signed app can look like a different app and macOS may ask again. The item stays out of iCloud Keychain.
+There is **no restriction to this device**. A copy of the login keychain file takes the item along.
+
+**With Developer ID, still to do.** Sign each app with a provisioning profile authorising its own
+[`keychain-access-groups` entitlement](https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps).
+Use `$(AppIdentifierPrefix)nu.zo.app` or `$(AppIdentifierPrefix)nu.zo.app.nightly` as its group. Keep service and account.
+Set `kSecUseDataProtectionKeychain` to true, `kSecAttrAccessGroup` to that group and `kSecAttrSynchronizable` to false.
+On adding the item set `kSecAttrAccessible` to `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`.
+A [device backup](https://support.apple.com/en-sg/guide/security/secb0694df1a/web) can include it, but another device can't use it.
+
+On first launch look in both stores. If only the login item exists, add its 16 bytes to the new store.
+Read back and compare before deleting the old item. After an interruption, two identical items need only that last
+step. If they differ or either store refuses access, keep both, report the problem and never overwrite one with the other.
 
 ### Room for more keys
 
@@ -1017,7 +1038,7 @@ command](https://upstash.com/docs/redis/commands/pub-sub/subscribe) says it does
 | Someone with `T` alone | Can fetch sealed blobs, add junk, delete the book | Content |
 | Someone with an unlocked device | Everything. `zonu.json` isn't encrypted; FileVault protects a Mac that is off | |
 | **Someone with the Sync ID** | **Everything, from anywhere, unnoticed:** read, also what was deleted, change, delete | |
-| Someone who mistypes a number | An empty book, if the check digit fits by chance | Another person's book: the chance is about that of guessing a key |
+| Someone who mistypes a number | An empty book, if the check fits by chance | Another person's book: the chance is about that of guessing a key |
 
 A leaked number can't be blocked. The way out is [a new book](#a-new-book). It protects what is written from then on. What was
 in the old one, deleted to-dos included, may have been read.
@@ -1081,52 +1102,175 @@ code, so one has to trust it more than with the app. That has to be said there.
 
 ## Pairing and the warning
 
-Designed here, built in stage 2.
+The page in the settings is built, but with [`ON`](../sync/flag.blood) off nobody sees it. `view/sync_steps.blood` has the
+steps, `view/sync_pane.blood` draws them and `core/sync_words.blood` has the words.
 
 1. **Settings → Sync → Turn on sync.** Two ways: *This is my first device* and *I already have a number*.
-2. **First device:** the warning, then the number with a code to scan. **Continue** works once it has been saved, printed or
-   copied, or the box is ticked. Only then does anything leave the Mac.
-3. **Another device:** scan the code inside Zonu or type the 40 digits. Each group is checked for length as it is typed, the
-   whole at the end. If there is nothing under the number, Zonu says so and creates nothing.
-4. If both have to-dos, Zonu shows how many there are on each side before it puts them together.
+2. **First device:** the warning, then the number with a code to scan. **Continue** works once the number has been saved or
+   printed, or the box is ticked. Copying isn't enough, as the clipboard is emptied. What was done to keep a number counts for
+   that number only, and only until its page is left. Only after Continue does anything leave the Mac.
+3. **Another device:** scan the code inside Zonu, choose a picture or PDF of it, or type or paste the 28 characters. They are
+   put into groups of four, and Zonu names what is wrong: how many are missing, which character can't be, or that the check
+   fails. If there is nothing under the number, Zonu says so and creates nothing.
+4. Zonu shows how many to-dos there are on each side and joins only after **Join**. It asks even if one side is empty, and
+   then says that all to-dos of this Mac are uploaded under the number, or that all of the others come here. If the counts
+   change meanwhile, the click doesn't count. Untouched examples don't count either.
 
-The code holds only the digits and no web address, so that a camera app can't send the number to a website or into its history.
-40 digits fit the smallest kind of QR code at its lowest level of error correction. The number is hidden in Settings until asked
-for, and a copied number is cleared from the clipboard after a minute if it is still there.
+Closing the settings, going to another page of them or restoring a backup ends all of this: the number, the counts and the
+question are gone, and a late answer is ignored. If a backup is restored, whatever somebody agreed to for the to-dos before it
+no longer counts either, even if the order is already waiting.
 
-**Save** writes a text file with the number, the date and one sentence on what it is for. **Print** puts the number and the code
+**What can't be taken back is asked about first,** on a page of its own that says what will happen: joining, sending changes
+from outside Zonu or getting everything back, leaving out something damaged, keeping only this Mac's copy, turning off,
+deleting, and a new number. The question closes when it is no longer about what is the matter. The button that agrees is
+right beside **Cancel** or **Back**, where no page before it has another button. And when news changes what can be clicked,
+clicks and Return don't count until a double click would be over. So neither a double click nor a key that is held down
+agrees to anything.
+
+**Nobody waits for ever.** After five seconds the page says that this takes longer than usual, and somebody can stop waiting.
+That takes nothing back, and the page names what may still finish. While the number may still change or go away, the page
+sends no more orders, even to show the number. A question about "this number" also closes when this Mac has another one.
+
+The code holds only the 28 characters, in capitals and without spaces, and no web address, so that a camera app can't send
+the number to a website or into its history. They fit into 25 × 25 squares with error correction level Q, which stands a
+quarter of them being unreadable. The camera goes on only after **Scan**, and off as soon as a number is read. It runs only
+while its step is on the screen: not once the step, the tab or the settings are left, and not while Zonu is hidden. This is
+found out anew in each turn, before any dialog opens. The library also stops it by itself when Zonu is hidden or quits, the
+window closes, the Mac goes to sleep or another user takes over. If another app or the system takes the camera away, scanning
+stops too. It only starts again when somebody wants it to. Its picture is never kept.
+
+The number is hidden in the settings until asked for. A copied number stays on this Mac, asks clipboard managers not to keep
+it, and is cleared after a minute if it is still there. Nothing is copied out of the field a number is typed into. That field
+is an ordinary one and shows what is typed, also to VoiceOver and other apps with access to the screen: somebody has to see
+or hear 28 characters to check them, and dots would make that harder.
+
+**Save** writes a text file with the number, the date and what it is for, readable only for this user and on the drive before
+it counts as saved. It is always a new file that takes the place of an older one. So it never has the permissions of that one
+and never follows a link. A folder can also give others access to every file in it, whatever the mode of the file (an access
+control list). macOS is told not to hand that on when the file is made, so there is no moment in which others could open it.
+Zonu still looks before anything is written. If others could read it, nothing is saved, and the page says so. This includes
+drives with “Ignore ownership” turned on, where macOS treats each user as the owner. **Print** puts the number and the code
 on one page.
 
-**Leaving** has two buttons. *Turn off on this device* forgets the number and the sync file and keeps the to-dos. *Delete from
-the server* also removes the book there, for good: the number can't be used again. The other devices then stop syncing and keep
-their to-dos.
+**Leaving** has two buttons, each with a question before it. *Turn off on this device* forgets the number and the sync file
+and keeps the to-dos. *Delete from the server* also removes the book there, for good: the number can't be used again. The
+other devices then stop syncing and keep their to-dos.
+
+**After a change that was refused** (422) nothing is lost or given up by itself. There are four ways: try again, keep this
+Mac's copy (a backup, then sync goes off here), a new number, or leave. Trying again promises nothing: the page says that the
+server may refuse again, and if it does, the same ways are there as before.
+
+### What the page needs from the runner
+
+The page never waits and never calls the engine, the Keychain or the server. [`sync/seam.blood`](../sync/seam.blood) has
+everything that goes between it and the thread that syncs. Nothing calls it yet. With sync on, the app has to:
+
+1. Load the library (`is_loaded`), then set `App.sync = zonu.sync_pane.open()`. Without that there is no tab and no order.
+2. After each turn of the window, call `Desk.turn(app, now)` of [`sync/desk.blood`](../sync/desk.blood), and `Desk.show(app,
+   window, first)` for the settings window while it is open. If either gives true, draw that window anew. `Desk.due(app)`
+   says when the next turn has to be at the latest, even if nothing happens: for clicks to count again, for waiting that gets
+   long, and for the clipboard. While the page has a camera, the library wakes the window itself. Call `Desk.close()` before
+   quitting. The desk needs `Pairing`, `Apple`, the disk and the dialogs, and never the Keychain.
+3. After each turn, take all of `App.sync.orders` in their order, empty it, and hand them to **another thread**. Each call of
+   `Keychain` can wait for a dialog of macOS, so it must never run on the thread that draws.
+4. Give each `News` that comes back to `App.sync_hear(Word { turn, no, news })` on the thread of the window.
+
+**Every order has a turn, and every order needs an answer with the same turn.** What is said without having been asked, as
+most of `Step` is, gets the turn of the last order that was carried out before it, or 0. Only the news in the table end an
+order, and the page takes nothing else for an answer. It also drops what was said of the syncing before the last `Create`,
+`Join`, `Retry` or `Decide`. An answer that comes after somebody stopped waiting still counts.
+
+**Everything that is said has a number, `no`,** one more than the one before. Older news never replace newer ones, so the
+runner has to count where it says things, not where they arrive. A book that was deleted stays deleted on the page, whatever
+a step from before still says, until there is another number.
+
+**`Create`, `Join` and `Decide` say for which `book` they were given.** `Pane.book` goes up with each backup that is
+restored. What still waits in `App.sync.orders` is dropped by itself then. For what is already taken, the runner compares the
+two on the thread of the window, right before the first step.
+
+| Order | What to do | News that end it |
+| --- | --- | --- |
+| (at the start) | Read the Keychain | `Off`, `Running`, `Step` or `Locked` |
+| `Create` | If `book` is another one by now, don't. Put the number into the Keychain, only then begin with an empty book on the server. An old number stays until the new one is kept | `Running` or `Step`, or `Unkept` if it wasn't kept or not begun |
+| `Look` | Ask what is under the number. Keep and write nothing. No book is one whose epoch is all zeros | `Nothing`, `Found` or `Unasked` |
+| `Join` | Put the number into the Keychain, then join. If `book` is another one by now, don't, as somebody agreed for the one before | `Running`, `Step` or `Unkept` |
+| `Recall` | Read the Keychain | `Recalled` |
+| `Retry` | Whatever helps with what is the matter, see below | `Step`, `Running`, `Off` or `Locked` |
+| `Decide` | Pass the `Choice` to the engine, but only if it is still about the `Problem` and the `book` in the order | `Step`, of the new problem if it is another |
+| `Leave` | If `number` is another one by now, don't. Stop, delete the sync file, then the number | `Left` or `Unleft` |
+| `Erase` | If `number` is another one by now, don't. Delete the book on the server, then as `Leave` | `Left` or `Unleft` |
+| `Keep` | If `number` is another one by now, don't. Write a backup of the to-dos, then as `Leave` | `Left` or `Unleft` |
+
+After every step of the engine, `Step` says how things stand, and when the answer came, in local seconds. From that the page
+tells when it goes on after a 429. `status_of` turns each step into one status on the page. Where that says that Zonu tries
+again by itself, `is_passing` is true, and the runner has to.
+
+**`Leave`, `Erase` and `Keep` say for which `number` they were given.** `Pane.number` goes up when this Mac gets another
+number or has none any more. The runner compares it in the same way, after the page has heard everything from before.
+
+**`Create`, `Join`, `Leave`, `Erase` and `Keep` always have to end.** Nothing else can be done here until then, so the runner
+has to give up at some point and say `Unkept` or `Unleft`. `Step.On` only says that the engine is still at it. It ends
+neither a `Retry` nor a `Decide`, so another step has to follow.
+
+What **Try again** means, and so `Retry`:
+
+| What is the matter | What to do |
+| --- | --- |
+| The Keychain didn't answer | Read it again: `Off`, `Running` or `Locked` |
+| No connection, no answer, an answer that isn't from our server, or another fault | Ask the server now instead of later (`Note.Woke`) |
+| The clock is wrong, or the disk made trouble | The same: a step now |
+| A change was refused (422) | Send the same changes again (`Choice.Retry`). Refused once more is an answer too, and the same ways are there again |
+| An answer takes too long | Whatever of these it was |
+
+**Still to be connected,** once the page and the engine's worker (PR #87) are both in. "The engine beside the window" there has
+the other side:
+
+- `Note.Woke` and `Choice.Retry` come with it. An order becomes a `Note`, and its `about` is compared by the worker, which
+  says again what is the matter if it is something else (`News.Stands`).
+- `zonu.sync.Problem` replaces the one in `seam.blood`, and `zonu.sync.examples` the stand-in there, which counts none.
+- Two of its news have no words on the page yet: `News.TooLong` for notes that are too long, and `News.Saves` for whether
+  saving works.
+- While the worker runs, it saves the book. The app must not write `zonu.json` itself then.
+- Not joining after a backup was restored, and saying `Unkept`, is up to what connects the two. So is deleting the book on
+  the server for `Erase` (`Engine.farewell()`).
+
+Before the first build with sync, the app also needs the library in its bundle and, with Apple's hardened runtime, the
+entitlement `com.apple.security.device.camera`. `releases/archive.sh` and the release checks refuse an app with entitlements
+so far.
 
 ### Wording
 
-A proposal, in the style of `core/words.blood`:
+A proposal. What the page of sync says is in `core/sync_words.blood`, and the main texts are repeated here. The rest isn't built yet:
 
 | Where | English | German |
 | --- | --- | --- |
 | Name | Sync number | Sync-Nummer |
 | Warning, title | This number is your only key | Diese Nummer ist dein einziger Schlüssel |
-| Warning, text | Your to-dos are encrypted with it before they leave this Mac. We don't know the number and can't reset it. If you lose it and have no device left that syncs, what is on the server is gone. | Damit werden deine To-dos verschlüsselt, bevor sie diesen Mac verlassen. Wir kennen die Nummer nicht und können sie nicht zurücksetzen. Verlierst du sie und hast kein Gerät mehr, das synchronisiert, sind die Daten auf dem Server verloren. |
+| Warning, text | Nobody, not even us, can recover this number. If you lose it and all your devices, your synced to-dos are gone. | Niemand kann diese Nummer wiederherstellen, auch wir nicht. Verlierst du sie und alle deine Geräte, sind deine synchronisierten To-dos weg. |
 | Warning, what stays | What you delete disappears from your devices, but stays encrypted on the server until you delete everything there. If no device syncs for 12 months, we delete it all, and the number can't be used again. | Was du löschst, verschwindet von deinen Geräten, bleibt aber verschlüsselt auf dem Server, bis du dort alles löschst. Synchronisiert 12 Monate lang kein Gerät, löschen wir alles, und die Nummer lässt sich nicht mehr verwenden. |
 | Warning, second text | Anyone who has it can read and change all your to-dos, and read the ones you deleted. Keep it like a house key. | Wer sie hat, kann alle deine To-dos lesen und ändern, und auch die gelöschten lesen. Pass auf sie auf wie auf einen Hausschlüssel. |
-| Tick box | I've put the number in a safe place | Ich habe die Nummer sicher aufbewahrt |
+| Tick box | I’ve written the number down | Ich habe die Nummer aufgeschrieben |
 | Buttons | Save… · Print… · Copy | Sichern … · Drucken … · Kopieren |
-| Nothing found | There is nothing under this number yet. Check it, or start on your first device. | Unter dieser Nummer ist noch nichts. Prüf sie, oder fang auf deinem ersten Gerät an. |
-| Typing mistake | That number isn't right. Check the digits. | Diese Nummer stimmt nicht. Schau die Ziffern nochmals durch. |
+| Nothing found | Nothing under this number yet. Check the number, or start on your first device. Nothing was made or changed. | Unter dieser Nummer ist noch nichts. Prüfe die Nummer, oder fang auf deinem ersten Gerät an. Es wurde nichts angelegt oder geändert. |
+| Typing mistake | One character is wrong or two are swapped. Compare it with your number once more. | Ein Zeichen ist falsch oder zwei sind vertauscht. Vergleiche es nochmals mit deiner Nummer. |
 | Joining | This Mac has 42 to-dos, the other devices have 120. Zonu keeps them all. | Auf diesem Mac sind 42 To-dos, auf den anderen Geräten 120. Zonu behält alle. |
+| Joining, what is there twice | To-dos that are exactly the same on both sides become one. Others that only look alike stay separate. | To-dos, die auf beiden Seiten genau gleich sind, werden zu einem. Andere, die nur ähnlich sind, bleiben getrennt. |
+| Joining, nothing there yet | There are no to-dos under this number yet. This Mac has 42 to-dos. If you join, they are encrypted and uploaded under this number, and every device that has it gets them. | Unter dieser Nummer sind noch keine To-dos. Auf diesem Mac: 42 To-dos. Wenn du verbindest, werden sie verschlüsselt unter dieser Nummer hochgeladen, und jedes Gerät mit ihr bekommt sie. |
+| Change refused | Since then nothing is sent from this Mac. You can try again, but the server may refuse it again. Nothing is lost either way: your changes stay here, whatever you choose. | Seither wird von diesem Mac nichts mehr gesendet. Du kannst es nochmals versuchen, doch vielleicht lehnt der Server wieder ab. So oder so geht nichts verloren: Deine Änderungen bleiben hier, was immer du wählst. |
 | Restore | This changes your other devices too. What they add later still arrives. | Das ändert auch deine anderen Geräte. Was dort noch dazukommt, trifft trotzdem ein. |
 | Changed while Zonu wasn't looking | Your to-dos were changed outside of Zonu: 3 new, 1 changed, 42 deleted. Should your other devices get that too? | Deine To-dos wurden ausserhalb von Zonu geändert: 3 neu, 1 geändert, 42 gelöscht. Sollen deine anderen Geräte das übernehmen? |
-| The two buttons | Send These Changes · Get Everything Back | Änderungen übernehmen · Alles zurückholen |
+| The two buttons | Send these changes… · Get everything back… | Änderungen senden … · Alles zurückholen … |
+| The question before sending | 3 new, 1 changed and 42 deleted here: your other devices get all of that. What was deleted disappears there too, and sync can’t bring it back. | 3 neu, 1 geändert und 42 gelöscht: Deine anderen Geräte übernehmen das alles. Was hier gelöscht wurde, verschwindet auch dort, und Sync kann es nicht zurückholen. |
+| The question before getting back | Nothing on this Mac is deleted. What your other devices still have comes back, also what was deleted here. Some to-dos may be there twice afterwards. | Auf diesem Mac wird nichts gelöscht. Was deine anderen Geräte noch haben, kommt zurück, auch was hier gelöscht wurde. Einzelne To-dos sind danach vielleicht doppelt da. |
+| A long wait | This is taking longer than usual. Even if you don’t wait, it may still be completed. | Das dauert länger als sonst. Auch wenn du nicht wartest, kann es noch zu Ende gehen. |
+| No longer waiting | Turning off on this Mac may still finish. You can go on here once Zonu knows. | Das Ausschalten auf diesem Mac läuft vielleicht noch. Hier geht es weiter, sobald Zonu mehr weiss. |
 | The same, after a crash | Changes from your other devices were just arriving. Please check afterwards whether everything is as you left it. | Gerade kamen Änderungen von deinen anderen Geräten an. Schau danach bitte nach, ob alles so ist, wie du es gelassen hast. |
 | Lost sync file | Zonu has to compare this Mac with your other devices again. Some to-dos may be there twice, and deleted ones may come back. | Zonu muss diesen Mac neu mit deinen anderen Geräten abgleichen. Einzelne To-dos können doppelt da sein, gelöschte können zurückkommen. |
 | Book full | Syncing isn't complete: there is no room left, and changes are still waiting. Deleting to-dos doesn't help, starting over with a new number does. | Die Synchronisierung ist nicht vollständig: Der Platz ist voll, und Änderungen warten noch. To-dos zu löschen hilft nicht, ein Neuanfang mit neuer Nummer schon. |
 | Service paused | Sync is taking a break. Your to-dos are safe on this Mac, and changes are sent later. | Die Synchronisierung macht Pause. Deine To-dos sind sicher auf diesem Mac, Änderungen werden später gesendet. |
 | A note that is too long | This note is too long to sync. It stays on this Mac. | Diese Notiz ist zu lang zum Synchronisieren. Sie bleibt auf diesem Mac. |
-| Turn off | Turn off on this device. Your to-dos stay here. | Auf diesem Gerät ausschalten. Deine To-dos bleiben hier. |
-| Delete | Delete from the server. Your devices keep their to-dos and stop syncing. This number can't be used again. | Vom Server löschen. Deine Geräte behalten ihre To-dos und synchronisieren nicht mehr. Diese Nummer lässt sich danach nicht mehr verwenden. |
+| Turn off | Turn off on this device. Your to-dos stay here. Your other devices go on syncing. | Auf diesem Gerät ausschalten. Deine To-dos bleiben hier. Andere Geräte machen weiter. |
+| Delete | Delete from the server. Ends sync on all your devices. They keep their to-dos. | Vom Server löschen. Beendet Sync auf all deinen Geräten. Die To-dos bleiben dort. |
 
 ## Speed
 
@@ -1354,8 +1498,8 @@ every change and devices that check it, and a separate key for each list an agen
 
 ## What stage 2 needs
 
-- **App:** settings, pairing, the warning, [a new book](#a-new-book), the question after a change from outside, a small sign
-  when something is wrong (damaged record, book full, note too long, service paused), a rule for a field that changes while
+- **App:** the page in the settings is built, and [still has to be connected](#what-the-page-needs-from-the-runner). Missing are a small
+  sign outside the settings when something is wrong, a word on a note that is too long, and a rule for a field that changes while
   somebody types in it.
 - **Saving:** while sync is on, the app lets the engine save the book. If the app saves it first, the engine has to
   [wait for the drive](#two-files-and-a-crash) before it sends each of these edits.
@@ -1372,33 +1516,38 @@ every change and devices that check it, and a separate key for each list an agen
 
 ### Decisions for Leonard
 
-| | Question | Recommendation |
-| --- | --- | --- |
-| 1 | 40 digits or 28 letters and digits? Final once people have numbers | 40 digits |
-| 2 | When should a device stay connected? | While Zonu runs, even with the window closed, on our own event stream |
-| 3 | Free for everyone? | Yes to begin with: 32 MiB per book, at most $300 loss a month, new numbers closed at half of the budget. If it is used up, sync pauses and the app says so. |
-| 4 | Where does sync run? | **Decided on 31 December 2026:** on Vercel, with its own products and its Marketplace only. The plan is [Functions, Neon Postgres and Upstash Redis](#hosting-vercel) |
-| 5 | In which region do Functions, Neon and Redis run? | Frankfurt, all three. That isn't a promise about all traffic, logs and backups |
-| 6 | Delete books nobody has used for 12 months? The number is then used up | Yes. It is in the proposed warning |
-| 7 | Keep both when two Macs with to-dos join, lists of the same name included? | Yes. A device that lost its sync file is another case: there, a few to-dos can be double and deleted ones can come back once. Accept that too |
-| 8 | Should a reminder that rang on the Mac stay quiet on the iPhone? | No. Each device rings. It is being built that way |
-| 9 | Sync only in builds with a Developer ID? | Yes |
-| 10 | Deleted to-dos stay in the encrypted book until the book is deleted. Is that acceptable for now? | Yes for v1. It is what keeps deleted things deleted. With 5 new to-dos a day a book has about 3 MB after five years. Anyone with the number can read the deleted ones, and a full book needs a new number. The warning says so |
-| 11 | With sync on, unticking a repeating to-do leaves the next one in the list, and the unticked one no longer repeats. [Is that acceptable for now?](#repeating-to-dos) | Yes for v1. Otherwise two devices can lose the series or have it twice. Without sync nothing changes |
-| 12 | Keep the books in Neon Postgres, or only in Redis for up to $19 a month less at small scale? | Neon. Redis can lose a change that it has already confirmed, and Neon confirms one only once it is safe. [More](#hosting-vercel) |
+Leonard made the decisions marked **DECIDED** on 31 December 2026. For every **OPEN** row no decision has been made.
+The last column then gives only a recommendation.
+
+| | State | Question | Decision or recommendation |
+| --- | --- | --- | --- |
+| 1 | **DECIDED** | Sync number | 28 characters in Crockford-style base32 (no I, L, O, U, input case-insensitive, I/L read as 1 and O as 0), shown in groups of four. Replaces the 40-digit Damm format. 128 random bits plus a check. |
+| 2 | **OPEN** | When should a device stay connected? | While Zonu runs, even with the window closed, on our own event stream |
+| 3 | **OPEN** | Free for everyone? | Yes to begin with: 32 MiB per book, at most $300 loss a month, new numbers closed at half of the budget. If it is used up, sync pauses and the app says so. |
+| 4 | **DECIDED** | Where does sync run? | On Vercel, with its own products and its Marketplace only. The plan is [Functions, Neon Postgres and Upstash Redis](#hosting-vercel) |
+| 5 | **OPEN** | In which region do Functions, Neon and Redis run? | Frankfurt, all three. That isn't a promise about all traffic, logs and backups |
+| 6 | **OPEN** | Delete books nobody has used for 12 months? The number is then used up | Yes. It is in the proposed warning |
+| 7 | **OPEN** | Keep both when two Macs with to-dos join, lists of the same name included? | Yes. A device that lost its sync file is another case: there, a few to-dos can be double and deleted ones can come back once. Accept that too |
+| 8 | **OPEN** | Should a reminder that rang on the Mac stay quiet on the iPhone? | No. Each device rings. It is being built that way |
+| 9 | **OPEN** | Sync only in builds with a Developer ID? | Yes |
+| 10 | **OPEN** | Deleted to-dos stay in the encrypted book until the book is deleted. Is that acceptable for now? | Yes for v1. It is what keeps deleted things deleted. With 5 new to-dos a day a book has about 3 MB after five years. Anyone with the number can read the deleted ones, and a full book needs a new number. The warning says so |
+| 11 | **DECIDED** | Unticking a repeating to-do | Unticking a repeating to-do behaves the same with sync on as off. No lingering successor if avoidable, matching the non-sync behaviour after the B01 fix. The [section on repeats](#repeating-to-dos) will follow with the engine change. |
+| 12 | **DECIDED** | Where does the server keep the books? | Neon for durable data. Redis only for rate limits and wake-ups. [More](#hosting-vercel) |
+| 13 | **OPEN** | Wait for the drive on every save? | Keep the [present barriers and exceptions](#two-files-and-a-crash). Normally the engine doesn't wait for the drive. A power cut can cost the last moments. |
+| 14 | **OPEN** | What should Zonu say when the file was changed outside sync? | See “Changed while Zonu wasn't looking” and the two rows after it in [Wording](#wording). |
 
 ## Open points
 
-What the design doesn't solve yet:
-
-| | What is open | Proposal |
-| --- | --- | --- |
-| 1 | **The examples of two fresh installs** are made in different minutes, so they aren't exact twins and show up twice after joining | If the joining book is nothing but untouched examples, leave it out |
-| 2 | **A server that withholds, rolls back or forks** isn't noticed | A digest and a count per device in a new record kind, together with the sign of life |
-| 3 | **Deleted to-dos stay**, and so a book only grows | Empty them once all known devices have seen the delete, as [described above](#a-device-that-was-away-for-months) |
-| 4 | **How many idle streams share an instance on Vercel** isn't published, and it decides the cost | A load test before opening to the public |
+| | State | What came up | Decision or proposal |
+| --- | --- | --- | --- |
+| 1 | **DECIDED** | Examples on two fresh installs can show up twice | On 31 December 2026 Leonard decided that on a fresh install, the example to-dos are removed when the device joins an existing sync number. |
+| 2 | **OPEN** | **A server that withholds, rolls back or forks** isn't noticed | A digest and a count per device in a new record kind, together with the sign of life |
+| 3 | **OPEN** | **Deleted to-dos stay**, and so a book only grows | Empty them once all known devices have seen the delete, as [described above](#a-device-that-was-away-for-months) |
+| 4 | **OPEN** | **How many idle streams share an instance on Vercel** isn't published, and it decides the cost | A load test before opening to the public |
 
 ## To be confirmed
+
+These points remain **OPEN**.
 
 - How wake-ups cross instances, and what else [has to be tried](#before-a-public-server) with Neon and Upstash.
 - The limits of a public server, and how it says that it takes no new books.

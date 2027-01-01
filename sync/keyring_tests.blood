@@ -1,0 +1,65 @@
+namespace zonu.sync
+
+/// Check after deleting, so even a failed comparison leaves no number behind.
+fn round_trip() -> bool needs { Keyring } {
+    if !(Keyring.read() is .Absent) { return false }
+    let ok = Keyring.keep(SECRET) && Keyring.read() == .There { secret: SECRET }
+        && Keyring.keep([87; 16]) && Keyring.read() == .There { secret: [87; 16] }
+    Keyring.forget() && Keyring.read() is .Absent && Keyring.forget() && ok
+}
+
+test "the keyring replaces a number and can forget it twice" {
+    provide { MemoryKeyring } { assert round_trip() }
+}
+
+test "the login Keychain keeps just the sixteen bytes" {
+    provide { std.sys.Host, Shim, Apple } {
+        if !has_shim() { return }
+        let name = "nu.zo.app.sync.test.${fresh_id()?.hex()}"
+        provide { Keychain(name) } { assert round_trip() }
+    }
+}
+
+test "a book, its sync file and backups carry no number or keys" {
+    provide { std.sys.Host, std.os.Libc, MemoryKeyring, Pretend(1) } {
+        let t = std.r#test.TempDir.with_prefix("zonu-keyring")?
+        defer std.r#test.TempDir.close(move t)?
+        let dir = t.path()
+        let h = zonu.store.Home.enter(.Stable, dir)?
+        defer zonu.store.Home.leave(move h)
+        assert Keyring.keep(SECRET)
+        let .There { secret } = Keyring.read() else { assert false; return }
+        let text = format_number(secret)
+        let engine = provide { Folder(dir, 0) } { Engine.open(secret)? }
+        let d = Device { dir: dir.clone(), book: zonu.Book.new(), engine: move engine, now: NOW }
+        let s = Server {}
+        d.done(mut s)?
+        let _ = d.book.add(todo("Bread"))
+        d.done(mut s)?
+        provide { Folder(dir, 1) } { Shelf.set_aside(d.book)? }
+        h.source().backup(d.minute())?
+        let copies = h.source().copies()?
+        assert copies.len() == 1
+        let keys = d.engine.keys
+        let forbidden: Vec<Vec<u8>> = [secret.to_vec(), std.bytes.of_str(text), std.bytes.of_str(text.replace(" ", "")),
+                         keys.token.clone(), keys.key.clone(), std.bytes.of_str(keys.bearer())]
+        // A text file would rather carry them as hex or Base64.
+        for raw in [secret.to_vec(), keys.token.clone(), keys.key.clone()] {
+            forbidden.push(std.bytes.of_str(std.enc.hex_str(raw)))
+            forbidden.push(std.bytes.of_str(std.text.upper(std.enc.hex_str(raw))))
+            forbidden.push(std.bytes.of_str(std.enc.base64_str(raw, .Standard)))
+            forbidden.push(std.bytes.of_str(std.enc.base64_str(raw, .UrlNoPad)))
+        }
+        for path in [zonu.store.file(dir), file(dir), "$dir/zonu-before-sync-1.json", "$dir/Backups/copy-${copies[0].slot}.zonu"] {
+            let bytes = std.sys.Fs.read(path)?
+            assert !bytes.is_empty()
+            for part in forbidden { assert std.bytes.find(bytes, 0, bytes.len(), part) == bytes.len() }
+            if path == file(dir) { assert std.bytes.find(bytes, 0, bytes.len(), keys.book) < bytes.len() }
+        }
+    }
+}
+
+test "a locked Keychain does not mean there is no number" {
+    // errSecInteractionNotAllowed and errSecAuthFailed.
+    for status in [-25308i32, -25293] { assert stored(status, SECRET) is .Unavailable }
+}

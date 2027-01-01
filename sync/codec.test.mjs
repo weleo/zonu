@@ -3,19 +3,44 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { random, id } from './js/wire.mjs'
-import { aes, aad, damm, format, parse, seal, open, pad, unpad, MAX_BODY } from './js/crypto.mjs'
+import { aes, aad, format, parse, seal, open, pad, unpad, MAX_BODY } from './js/crypto.mjs'
+import numbers from './vectors/id.json' with { type: 'json' }
 import { between, tick } from './js/state.mjs'
 
 test('regenerate and decode every vector', () => {
   execFileSync(process.execPath, [fileURLToPath(new URL('generate.mjs', import.meta.url)), '--check'])
 })
 
-test('Damm check and leading zeros', () => {
-  assert.equal(damm('572'), '4')
+test('Sync ID check catches every single substitution and transposition', () => {
+  let power = 1
+  for (let k = 1; k <= 4092; k++) {
+    power = power * 32 % 4093
+    assert.equal(power === 1, k === 4092)
+  }
+  for (const { formatted } of numbers.valid) {
+    const chars = [...formatted.replaceAll(' ', '')]
+    for (const [i, a] of chars.entries()) {
+      for (const b of '0123456789ABCDEFGHJKMNPQRSTVWXYZ') {
+        if (a !== b) assert.throws(() => parse(chars.with(i, b).join('')), { reason: 'check' })
+      }
+      for (let j = i + 1; j < chars.length; j++) {
+        if (a !== chars[j]) assert.throws(() => parse(chars.with(i, chars[j]).with(j, a).join('')), { reason: 'check' })
+      }
+    }
+  }
+})
+
+test('Sync ID round trip', () => {
+  assert.equal(parse(format()).length, 16)
   for (let i = 0; i < 50; i++) {
     const secret = random(16)
     assert.deepEqual(parse(format(secret)), secret)
   }
+})
+
+test('a failed generator gives no Sync ID', t => {
+  t.mock.method(crypto, 'getRandomValues', () => { throw new Error('no randomness') })
+  assert.throws(() => format(), /no randomness/)
 })
 
 test('all bucket boundaries and maximum body', () => {
