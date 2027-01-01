@@ -99,6 +99,14 @@ items go there at once, daily or by hand, and wait in their lists until then. De
 until it is emptied, which can't be undone and also ends undo for everything before. Of [this part](parity/specs/08-logbook-trash.md),
 undo for Put Back and for reopening or canceling a project is still missing.
 
+Folders are areas and lists are projects, in what Zonu says and does; in the saved file they keep their old names. An area's own
+to-dos are in a hidden list of that area (`core/loose.blood`). Every page begins with its name (`view/header.blood`), and the tags to
+filter by stand under it. A project also has its area, ring, start, deadline, tags and note there. Its ring shows what part of it is
+done, without what was canceled. In the sidebar the ring stands in place of Wunderlist's count, a deadline is red from its day on, and
+finished projects are gone. What is asked before a project is finished, an area is deleted or dates are lost in the Inbox hangs on
+`App.question` alone, and `view/move.blood` draws it whoever asks. Of [this part](parity/specs/09-areas-projects.md), Get Info is
+still missing, and so is undo for finishing, moving and deleting projects and areas.
+
 To-dos, projects and what is in the Trash can be dropped on every place in the sidebar that has a meaning for them. Text,
 links, messages and files from other apps become new to-dos where they are let go, or in the Inbox when dropped on the Dock
 icon. Copied to-dos keep everything when they are pasted, and Move Here moves them instead. Of

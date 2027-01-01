@@ -21,6 +21,16 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - ⌥↑ and ⌥↓ go to the first and last to-do, ⌥⌘↑ and ⌥⌘↓ move to-dos to the top or bottom, and ⌘A picks the section before
   the whole page.
 - ⌘L shows the selected to-do in its project or area.
+- Folders are now areas, and lists are projects. An area has a page with its projects and its own to-dos, and what is for
+  later stays folded at its foot. Every page has its name on top.
+- A project has a start, a deadline, tags and a note on top of its page, and a ring that fills as you complete what’s in it.
+  Click the ring to finish the project. If something is still open, Zonu asks what should happen to it.
+- ⇧⌘M moves to-dos to a project, an area or a heading, and projects to an area. Type to find the place, or to make a new project.
+- The sidebar shows the deadlines of projects, in red once they are due, and Later Projects has those that wait. Go to All
+  Projects for everything, also what is finished.
+- New projects and areas get their names right where they appear. Click a name on top of a page to change it. Hold ⌘ while
+  you click the triangle of an area to open or close all of them, or ⌥⌘ to open only that one.
+- Deleting an area says first how many projects and to-dos go to the Trash with it.
 - Just start typing to go somewhere: Quick Search opens over the page and finds lists, areas, headings, tags and to-dos by
   name, forgives a slip, and takes you there with Return. Before you type it shows where you were last. ⌘F, the search box
   and pulling a list down with the trackpad open it too.
