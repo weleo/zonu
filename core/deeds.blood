@@ -191,6 +191,8 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
             .Press { .. } | .Drag { .. } | .Release | .Cancel | .Place { .. } | .Finish => .Look
         }
         .Note { act } => match act {
+            // A word that was already being composed when something landed is a separate edit.
+            .Type { .. } if a.note.drop_during_mark => .Do { what: .Note }
             .Type { .. } | .Break | .Mark { .. } | .Compose { .. } | .Erase { .. } | .Cut | .Put { .. } => .Type { what: .Note, id: a.note_owner() }
             // A note that has nothing of its own to take back passes these on.
             .Undo | .Redo => if a.note.passes_undo() { .Past } else { .Type { what: .Note, id: a.note_owner() } }
@@ -263,8 +265,7 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
             .Edge { .. } => .Do { what: .Order }
             .Here { .. } => .Do { what: .Move }
             .Let { id, to } => a.let_step(id, to)
-            // Words in the note join what is being typed there, as they do when pasted.
-            .Append { todo, into, things, .. } => if things.any({ t => t is .File { .. } }) { .Do { what: .AddFile } } else if into is .Steps { .Do { what: .PasteSteps } } else { .Type { what: .Note, id: todo } }
+            .Append { into, things, .. } => .Do { what: if things.any({ t => t is .File { .. } }) { .AddFile } else if into is .Steps { .PasteSteps } else { .Note } }
         }
 
         .Exchange { act } => match act {
@@ -482,8 +483,10 @@ fn App.begin_turn(mut a: zonu.App, msg: zonu.Msg) -> Option<zonu.Turn> {
     let deed = a.deed_now(msg)
     a.begin_deed(deed)
     a.in_turn = true
+    let here = a.here()
+    if msg is .Hand { act: .Append { into: .Note, .. } } { here.note_selection = .Some((a.note.anchor, a.note.caret)) }
     // The first comment makes a new to-do. The next one is a step of its own.
-    .Some(zonu.Turn { deed, ends: deed is .Leave || msg is .CommentAdd, here: a.here(), seq: a.seq, unsaved: std.mem.replace(mut a.dirty, false), draft: if a.card.fresh is .Some(f) && !f.kept { f.was.id } else { 0 } })
+    .Some(zonu.Turn { deed, ends: deed is .Leave || msg is .CommentAdd, here, seq: a.seq, unsaved: std.mem.replace(mut a.dirty, false), draft: if a.card.fresh is .Some(f) && !f.kept { f.was.id } else { 0 } })
 }
 
 priv fn App.begin_deed(mut a: zonu.App, deed: zonu.Deed) {
@@ -652,7 +655,7 @@ pub fn App.walk_past(mut a: zonu.App, act: zonu.PastAct) {
     // It may have a number that has just come back with its subtask.
     if a.blank is .Some(b) && !b.fresh { a.blank = .None }
     if !a.is_place(a.place) { a.leave_for(if a.is_place(trace.here.place) { trace.here.place } else { .List { id: zonu.INBOX } }) }
-    a.reread(shown)
+    a.reread(shown, if !(act is .On) && a.open == trace.here.open { trace.here.note_selection } else { .None })
     a.reread_project_note(noted)
     // It is there again, and so is what was written for it.
     if !there && a.book.todo_ix(a.open).is_some() && a.comment_draft.is_empty() { a.comment_draft = a.card.take_unsent(a.open) }
@@ -703,7 +706,7 @@ priv fn App.words_of(a: zonu.App, id: u64) -> (str, str) {
 }
 
 /// Shows what the open to-do says now. The fields' own history was about other words, so it ends.
-priv fn App.reread(mut a: zonu.App, shown: (str, str)) {
+priv fn App.reread(mut a: zonu.App, shown: (str, str), selection: Option<(u64, u64)>) {
     let .Some(i) = a.book.todo_ix(a.open) else { return }
     if a.book.todos[i].note != shown.1 {
         let large = a.note.large
@@ -711,6 +714,12 @@ priv fn App.reread(mut a: zonu.App, shown: (str, str)) {
         a.note.large = large
         a.note.open(a.open, a.book.todos[i].note.len())
         a.note.doc.sync(a.book.todos[i].note)
+        if selection is .Some((anchor, caret)) {
+            let text = a.book.todos[i].note
+            a.note.anchor = ui.edit_snap(text, 0, text.len(), anchor)
+            a.note.caret = ui.edit_snap(text, 0, text.len(), caret)
+            a.note.moves += 1
+        }
     }
     if a.book.todos[i].title != shown.0 {
         let on = a.title.on
