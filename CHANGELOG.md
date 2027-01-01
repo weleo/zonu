@@ -20,6 +20,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Right-click a heading to duplicate it, make a project of it, archive it or delete it. Zonu asks what becomes of to-dos
   that are still open.
 - Copy a heading and paste it into another project: its to-dos come along. With a heading selected, pasted lines go under it.
+- Search results and the Trash can be filtered by tag, too. In an open to-do, click a tag to choose it, press Delete to take it
+  away, or double-click it to open the picker.
 
 ### Fixed
 
