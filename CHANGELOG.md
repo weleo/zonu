@@ -77,7 +77,6 @@ Settings → Shortcuts.
   tags for everything you selected. Rows show the tags of a to-do. What’s in a tagged list or folder is found by that tag, too.
 - Type `#home` in a title and it becomes the tag “home” when you’re done, no longer part of the title. Older titles stay as
   they are until you edit them. Searching for `#home` finds both, and works together with words and commands such as `/today`.
-- A to-do opens in its place in the list, with all that belongs to it. What it doesn’t have yet waits as a small button at its foot.
 - ⌘N opens a new to-do right in the list, and Space puts one under those you selected. Or drag Add from the toolbar to where the
   to-do belongs, between two others or onto a list in the sidebar.
 - Find words in the note and the subtasks of the open to-do with ⇧⌘F, and replace them with ⌥⇧⌘F. ⌘G goes to the next match.
@@ -95,7 +94,8 @@ Settings → Shortcuts.
 ### Changed
 
 - A to-do opens right in its list and no longer in a panel on the right. Press Return or double-click to open it, and
-  Escape or a click beside it to close it. Zonu keeps what you wrote.
+  Escape or a click beside it to close it. Zonu keeps what you wrote. What a to-do doesn’t have yet waits as a small button
+  at its foot.
 - Upcoming, Anytime and Logbook take the place of Week, All and Completed. A to-do leaves the Inbox once you give it a
   list or a day to start.
 - Many shortcuts are new. ⌃Space opens Quick Add, ⌘K completes a to-do and ⌥⌘N makes a new list. Settings → Shortcuts
