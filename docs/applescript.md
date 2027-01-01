@@ -65,6 +65,10 @@ mixed kinds and empty selections are refused.
   open to-dos to Trash. Finished work stays in the Logbook. **`empty trash` permanently
   erases the contents of Trash.**
 - Renaming a tag reaches everything that has it, also in Trash. Its hashtags in titles become the tag itself.
+- `delete tag "Shopping"` deletes a saved tag and all tags under it, without asking. Use its unique name or ID.
+  To-dos, projects and areas stay, even in Trash. They lose those tags and any matching hashtags in their titles.
+  Zonu refuses if a title is nothing but that hashtag or if a to-do you’re still writing has the tag.
+  Everything that had it counts toward the limit of 250 changes in ten seconds.
 - Stored tags and hashtags in titles appear together. Changing `tag names` can remove hashtags
   from the title. Use `delete tag "Shopping" of seeds` to remove one assignment.
 - `parse quicksilver input "Order seeds #home [Garden] ::Red beans >+2"` adds a to-do with
@@ -77,7 +81,7 @@ edit that needs a decision about a reminder, a repeating item or a template. A c
 would change more than 250 records is refused in full, including when emptying Trash.
 Each command saves as a unit. Earlier commands in a script stay saved
 if a later command fails. ⌘Z takes back one command at a time, and ⇧⌘Z brings it back. Emptying Trash ends this history. While a menu or dialog is open
-in Zonu, a command waits for up to a minute or the script’s own timeout. After that Zonu drops it and changes nothing. Scripts can delete unused tags. They cannot delete tags in use.
+in Zonu, a command waits for up to a minute or the script’s own timeout. After that Zonu drops it and changes nothing.
 
 ## Scripts menu
 

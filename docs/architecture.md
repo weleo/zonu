@@ -99,7 +99,7 @@ take an action back, and nothing else may do so.
 in the middle of the history and never passes behind it. Something that erases for good, or whose source is gone afterwards, is a
 `Deed.Final`. It ends the history with `App.end_history`, which is the one call for that: steps in both directions, the copy of the book, what
 is being typed, the offer in the toast, and comments kept for something that is gone. Code that changes the book for good without a message
-calls it itself. Today only Empty Trash does this, and only if it erased something.
+calls it itself. Today only Empty Trash does this, if it erased something.
 
 **Before each step the gate looks whether the book is still what the last step left.** If not, something changed it behind the history, and the
 history ends there instead of taking that into the next step. With 10,000 to-dos this takes 0.3 to 0.4 ms for each step, and nothing for a letter, a
@@ -107,13 +107,13 @@ frame or a move of the pointer.
 
 ### Lines of text
 
-These hold for every line of text and the note, in the card, the sidebar, the Tags window and Quick Add. `core/fields.blood` and
+These hold for every line of text and the note, in the card, the sidebar, on top of a page, in the Tags window and Quick Add. `core/fields.blood` and
 `core/title.blood` keep them, and `view/fields_tests.blood` tries every line with every way to leave it. A new line belongs into `Line` there.
 
 1. Coming to a line and leaving it without typing changes nothing in the book, to the byte, and redo is still there.
 2. Leaving by any way saves what is in it as one step, also a word that is still being composed. What belongs to a draft (the add bar, a comment, Quick
    Add) stays in the draft. Two things give words up because a person asks for
-   it: Escape in the middle of a word in a title or note gives up that word, and closing the sheet of a list or folder without saving gives up its name.
+   it: Escape in the middle of a word in a title or note gives up that word, and Escape in the name of a project or area gives up that name.
 3. Every change is in exactly one history. While the caret is in the line, ⌘Z takes back what was typed there since it came. Once the line is
    left, that is one step of the app, and what ⌘Z had taken back in the line can't be brought back any more, as elsewhere on the Mac. A line in which nothing was typed yet passes ⌘Z on to the app.
 4. Undo and redo never lose words somebody wrote. A comment that wasn't sent waits for its to-do, also while undo has taken that away, until the
@@ -121,6 +121,10 @@ These hold for every line of text and the note, in the card, the sidebar, the Ta
 
 While someone types, only that title, note, subtask or reminder is compared with what it was, so typing something and erasing it again is no
 step. The whole book is compared when the visit ends. If anything beside it changed meanwhile, the history ends and that change stays.
+
+The name of a project or an area (`core/naming.blood`) is in the book only when it is final. Whatever ends the typing, `App.update` makes the name a
+step of its own first (`App.ends_name`). Until then ⌘Z belongs to the field. A new message that leads elsewhere while a name may be a field
+belongs there. The note of a project, on the large paper, is typing like the note of a to-do, but about the project.
 
 Not covered: what is being composed in a search or a date, which isn't saved anywhere.
 
@@ -130,6 +134,12 @@ Not covered: what is being composed in a search or a date, which isn't saved any
   Today by itself stay as they are by now. Saying yes to such a mark is a step.
 - Log Completed is a step, by hand or by a script. What the clock or the setting sends to the Logbook is none, and undo doesn't bring it back.
   The repeat that completing makes belongs to the completing.
+- Saving the Repeat dialog, pausing, resuming, stopping, deleting a template and putting it back is one step each, with the copies that come or go
+  at once. A repeat typed in a title belongs to the step of the title (`History.take_all`).
+- Copies that a new day brings are no step and end nothing. They come before anything else is done on that day (`App.begin_repeats`), and the
+  history keeps them beside the steps (`History.bring`). Undo of a step from before takes them out with it, and then those that belong to today come
+  again, with the numbers they had (`App.bring_again`). So taking back that a copy was completed also takes back the one that came after it. What was
+  done to such a copy is a later step, so that is taken back first and nothing of it is lost.
 - What is called looking leaves the book alone. `tell` in `core/app_tests.blood` checks that for every message a test sends, except for words that
   were already being composed and `#words` that become tags: those must be steps. It doesn't check messages that are steps, the clock, or settings.
 - Nothing tidies the book between undo and redo. A new to-do that is empty because of undo stays until redo or a person changes that.
@@ -169,10 +179,9 @@ Not covered: what is being composed in a search or a date, which isn't saved any
   what is being typed: the same title, note, subtask or reminder, or anything in a new to-do whose first field wasn't left yet. That can't be told from typing, so ⌘Z
   takes it back with the typing. Whoever writes from outside therefore goes through `App.take_over`, which makes it a step of its own, or calls
   `App.end_history` right after the change. Both end the typing first or with it, also in the middle of a word.
-- What Zonu does by itself is no step. The history knows the cases there are: reminders that went off, the marks of a new day (`History.new_day`) and what goes to
-  the Logbook by the clock or the setting (`History.sent`). Anything else ends the history at once, in `App.end_turn`. So a repeat that makes its next to-do by the
-  clock will take ⌘Z away for what came before. To see it: delete a copy, let the clock make the next one, press ⌘Z. The next to-do stays, nothing is lost.
-  What a completion makes in the same message is part of that step and comes and goes with it.
+- What Zonu does by itself is no step. The history knows the cases there are: reminders that went off, the marks of a new day (`History.new_day`), copies of
+  repeating to-dos (`History.bring`) and what goes to the Logbook by the clock or the setting (`History.sent`). Anything else ends the history at once, in
+  `App.end_turn`. What a completion makes in the same message is part of that step and comes and goes with it.
 - After ⌘Z on Log Completed the clock may log the same to-dos again, for example on a new day. Then there is nothing left to redo, and Redo goes.
 - Comments that weren't sent are kept as long as undo can lead to their to-do. There is no limit to their length.
 - `view/fields_tests.blood` leaves Quick Add only by its window, sends comments without a real Return, and leaves out the field of Find.
