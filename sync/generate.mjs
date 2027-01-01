@@ -160,19 +160,53 @@ for (let n = 0; n < 10000; n++) {
   first = s.between(null,first)
   end = s.between(end,null)
 }
-const nextIds = [
+const taken = await s.branch(todo,0)
+const nextIds = []
+for (const x of [
   { previous:todo }, { previous:'11'.repeat(14)+'ffff' }, { previous:'ff'.repeat(16) },
-  { previous:todo, live:['22'.repeat(15)+'23'], random:'ab'.repeat(16) },
-  { previous:todo, live:['22'.repeat(15)+'23'], linked:'22'.repeat(15)+'23' }
-].map(x => ({...x, next:s.nextId(x.previous,x.linked,v=>x.live?.includes(v),()=>x.random)}))
-const copiedChildren = [4,6].map(kind => {
+  { previous:todo, live:[taken] },
+  { previous:todo, live:[taken], linked:taken },
+  { previous:todo, live:[taken, await s.branch(todo,1)] },
+  // The same steps in another order lead elsewhere.
+  { previous:taken, live:[await s.branch(taken,0)] }, { previous:await s.branch(todo,1) }
+]) nextIds.push({...x, next:await s.nextId(x.previous,x.linked,v=>x.live?.includes(v))})
+const copiedChildren = []
+for (const kind of [4,6]) for (const branch of [0,1]) {
   const previous = batch.ops.find(x=>x.kind === kind).id
-  return {kind, previous, parent:todo, next:s.nextId(previous), nextParent:s.nextId(todo)}
-})
+  const nextParent = await s.branch(todo,branch)
+  copiedChildren.push({kind, previous, parent:todo, branch, next:await s.childId(kind,previous,nextParent), nextParent})
+}
 const ceiling = {max:s.MAX_HLC, reject:s.MAX_HLC+1n, badNow:Number((s.MAX_HLC>>16n)+1n)}
 assert.throws(()=>s.tick(0n,ceiling.badNow))
 assert.throws(()=>s.receive(0n,ceiling.reject))
-save('order', { clock, ceiling, positions, openEnds:{inserts:10000,first,end}, nextIds, copiedChildren })
+// The day a repeat goes by: kept for the date it was written for, and otherwise that of the date.
+const repeatDays = []
+for (const [of, day] of [[20544,31],[20544,28],[-20544,30],[0,1],[20544,0]])
+  for (const due of [of, of+2, null]) {
+    const value = of*32 + day
+    repeatDays.push({value:String(value), due, day:s.repeatDay(value,due)})
+  }
+const reminders = []
+for (const [value, start] of [[2*(20544*1440+600),null],[2*(20544*1440+600),20546],[2*600+1,20544],[2*600+1,20546],[1,20544],[2*1439+1,-3],[2*600+1,null],[-2*1440,null],[0,20544]])
+  reminders.push({value:String(value), start, at:s.reminder(value,start)})
+// Every field that either side knows, and a project and a to-do with the values of 10 and 41.
+// Field 22 of a project is reserved. Whatever it holds is passed on.
+const shapes = []
+for (let kind = 1; kind <= 13; kind++)
+  for (let number = 1; number <= 64; number++)
+    if (s.shape(kind,number)) shapes.push({kind, number, holds:s.shape(kind,number)})
+const rang = 20544*1440 + 600
+const dated = s.encodeBatch({node:'ff'.repeat(8), ops:[
+  op(65536,[born,nil(2),str(4,'Home'),i(8,20544),b(9,'02011f'),i(10,2*600+1),str(15,'{"Day":{"day":20544}}'),i(22,rang),i(41,20544*32+31)],2,list),
+  op(65537,[i(10,2*rang),nil(22),nil(41)],2,list),
+  op(65538,[nil(10),i(22,0)],2,list),
+  op(65536,[born,b(2,list),str(4,'Rent'),i(8,20544),b(9,'02011f'),i(10,2*600+1),i(41,20544*32+28)]),
+  op(65537,[i(10,2*rang),nil(41)])]})
+// The next one names the one before (40) ahead of that day (41).
+const complete41 = [born,nil(2),b(3,'80'),str(4,'Rent'),u(5,0),i(6,123),nil(7),i(8,20544),b(9,'02011f'),nil(10),str(12,''),nil(13),i(41,20544*32+31)]
+const successor = s.encodeBatch({node:A, ops:(await s.occurrence(new Map(),todo,complete41,[])).map(x=>({...x,hlc:'65536'}))})
+assert.deepEqual(s.decodeBatch(successor).ops[1].fields.slice(-2).map(f=>f.number),[40,41])
+save('order', { clock, ceiling, positions, openEnds:{inserts:10000,first,end}, nextIds, copiedChildren, repeatDays, reminders, shapes, dated, successor })
 
 const edit = op(65539,[str(4,'Coffee')])
 const del = op(65538,[u(1,0)])
@@ -207,27 +241,40 @@ const steps = ['Kitchen','Bath'].map((label,n)=>op(2,[born,b(2,todo),b(3,n?'a0':
   str(4,label),u(5,0)],4,(n?'66':'55').repeat(16)))
 const original = [start,...steps.map(x=>({node:A,...x}))]
 const fresh = [...base.fields,u(5,0),i(6,123),nil(7),i(8,20000),b(9,'000101'),nil(10),str(12,''),nil(13)]
-function complete(history,node,time,copy) {
+async function complete(history,node,time,copy) {
   const state = new Map()
   for (const event of history) s.apply(state,{node:event.node,ops:[event]})
-  return [{node,...op(time,[i(7,123)])}, ...s.occurrence(state,todo,fresh,copy)
+  return [{node,...op(time,[i(7,123)])}, ...(await s.occurrence(state,todo,fresh,copy))
     .map(write=>({node,...write,hlc:String(time)}))]
 }
-const once = complete(original,A,70000,steps)
-await scenario('two devices complete offline',[...original,...once,...complete(original,B,70000,steps)])
+const once = await complete(original,A,70000,steps)
+await scenario('two devices complete offline',[...original,...once,...await complete(original,B,70000,steps)])
 const again = [...original,...once,{node:A,...op(70001,[nil(7),nil(13)])},
-  {node:A,...op(70001,[u(1,0)],3,s.nextId(todo))},{node:A,...op(70002,[u(1,0)],4,steps[1].id)}]
+  {node:A,...op(70001,[u(1,0)],3,await s.nextId(todo))},{node:A,...op(70002,[u(1,0)],4,steps[1].id)}]
 await scenario('complete, reopen, remove a step, complete again',
-  [...again,...complete(again,A,70003,steps.slice(0,1))])
-const second = s.nextId(todo)
-const third = s.nextId(second)
+  [...again,...await complete(again,A,70003,steps.slice(0,1))])
+const second = await s.nextId(todo)
+const third = await s.nextId(second)
 const later = [{node:B,...op(70002,[i(7,200),b(13,third)],3,second)},
   {node:B,...op(70002,fresh.filter(f => f.number !== 7 && f.number !== 13),3,third)}]
 await scenario('offline first creation preserves a peer’s later completion and link',
-  [...original,...complete(original,B,70000,steps),...later,...complete(original,A,70003,steps)])
+  [...original,...await complete(original,B,70000,steps),...later,...await complete(original,A,70003,steps)])
 const chain = [...again,...later]
 await scenario('reuse preserves a completion and the next link',
-  [...chain,...complete(chain,A,70003,steps.slice(0,1))])
+  [...chain,...await complete(chain,A,70003,steps.slice(0,1))])
+// A device that completes the same to-do later copies what the next one starts with, and no edit in it may go.
+const nobody = s.NOBODY
+const copy = {node:nobody,...op(70000,[str(4,'Milk'),i(8,20007),b(9,'010100'),str(12,'old')],3,second)}
+const edits = {node:B,...op(69000,[str(4,'Rye'),nil(9),str(12,'new')],3,second)}
+const later2 = {node:nobody,...op(90000,[str(4,'Milk'),i(8,20014),b(9,'010100'),str(12,'old')],3,second)}
+await scenario('what was only copied never beats an edit',[copy,edits,later2])
+await scenario('what was only copied never beats an edit, reverse',[later2,edits,copy])
+// Of two days on which somebody looked at Today the later stays, also if it was written first. Nothing counts as earlier than any.
+const book = s.INBOX
+const look = (node, time, day) => ({node,...op(time,[day === null ? nil(5) : i(5,day)],9,book)})
+await scenario('the last look at Today never goes back',[look(A,65536,20544),look(B,65540,20540),look(A,65541,null)])
+await scenario('the same look at Today, later stamp wins',[look(A,65536,20544),look(B,65540,20544)])
+await scenario('a later look at Today with an earlier stamp wins',[look(B,65540,null),look(A,65539,20540),look(B,65536,20544)])
 save('merge', cases)
 
 const rec = ({id, kind, blob}) => ({id, kind, blob})

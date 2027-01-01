@@ -1,0 +1,119 @@
+/// What a device that joins has of its own, apart from to-dos: settings, calendars and the marks that Zonu sets by itself.
+/// Two copies of one book differ in these although nobody has edited a to-do, so they never decide whether it is a copy, and
+/// neither do they for a single to-do, see `Replica.pair`. And there is one rule for the settings: **what the others have
+/// counts.** What the joining device showed when it began is only a value that its window has yet to lose, as with any other
+/// news. So whatever somebody chooses there from then on is an edit, see `Since`, and the last one wins. What the others have
+/// never said anything about comes from this device.
+///
+/// docs/sync.md has the table, and sync/settings_tests.blood has a test that every saved field is in it.
+namespace zonu.sync
+
+/// `SEEN_DAY` and `LOGGED` aren't among them: the later one counts at any time, see `Entity.hold_latest`.
+const SETTINGS: [u32; 10] = [REMINDERS, LOG, GROUP, BADGE, THEME, TEXT_SIZE, WEEK_START, NEXT_STEPS, SOMEDAY_SHUT, QUICK_TODAY]
+
+priv fn json<T: std.Json + Eq>(value: T, fallback: T) -> zonu.sync.Value { text(if value == fallback { "" } else { std.json.encode(value) }) }
+
+/// What field `no` of `BOOK` is in this book, as `Replica.hold_book` writes it.
+priv fn setting(b: zonu.Book, no: u32) -> zonu.sync.Value {
+    let x = b.prefs
+    match no {
+        REMINDERS => json(b.reminders, .None)
+        LOG => json(x.log, .AtOnce)
+        GROUP => json(x.group_today, true)
+        BADGE => json(x.badge, .Today)
+        THEME => json(x.theme, .System)
+        TEXT_SIZE => json(x.text_size, 0)
+        WEEK_START => json(x.week_start, .None)
+        NEXT_STEPS => json(x.next_steps, 0)
+        SOMEDAY_SHUT => json(x.someday_shut, false)
+        QUICK_TODAY => json(x.quick_today, false)
+        _ => .Null
+    }
+}
+
+/// Without all this, two copies of one book are the same.
+fn without_settings(mut b: zonu.Book) {
+    b.prefs = zonu.Prefs {}
+    b.prefs_more = .None
+    b.seen_day = .None
+    b.logged = .None
+    b.calendars = []
+    b.reminders = .None
+    b.more = .None
+    b.trash.more = .None
+    b.templates.more = .None
+    for l in mut b.lists { l.pending = .None }
+    for t in mut b.todos { unmark(mut t) }
+    for x in mut b.trash.todos { unmark(mut x.todo) }
+    for x in mut b.templates.todos { unmark(mut x.todo) }
+    for x in mut b.trash.lists { unmark_all(mut x.it) }
+    for x in mut b.templates.lists { unmark_all(mut x.it) }
+}
+
+priv fn unmark(mut t: zonu.Todo) { t.fresh = .None; t.pending = .None }
+priv fn unmark_all(mut w: zonu.Whole) { w.list.pending = .None; for t in mut w.todos { unmark(mut t) } }
+
+/// The window shows something else than the others have, and that is no edit.
+priv fn Entity.defer(mut e: Entity, no: u32, move here: zonu.sync.Value) {
+    let differs = e.based(no) is .Some(v) && v != here
+    if differs { e.follow(no, move here) }
+}
+
+/// When a device joins, before the first look at its book. `b` is what it had when that began.
+fn Replica.meet_settings(mut r: Replica, b: zonu.Book) {
+    if r.state.find(BOOK, INBOX) is .Some(i) {
+        r.state.all[i].local = zonu.INBOX
+        r.state.all[i].shown = true
+        r.state.all[i].fresh = true
+        for no in SETTINGS { r.state.all[i].defer(no, setting(b, no)) }
+    }
+    // A fresh Zonu shows Today as one list, which nobody chose. If the others say nothing about it, they have it by project.
+    r.ungrouped = !b.prefs.group_today && !r.says(GROUP)
+    for i in 0..r.state.all.len() {
+        let e = r.state.all[i]
+        if e.kind != CALENDAR && !(e.kind == EXTENSION && r.state.extension_owner(i) is .Some(k) && r.state.all[k].kind == BOOK) { continue }
+        r.state.all[i].shown = false
+        if r.state.all[i].is_alive() { r.state.all[i].fresh = true }
+    }
+    let counts = Map.new<str, u64>()
+    for name in b.calendars {
+        let n = counts.lookup(name) ?? 0
+        counts.insert(name.clone(), n + 1)
+        let _ = r.meet_member(CALENDAR, member_id(LIST, INBOX, NONE, name, n))
+    }
+    if b.prefs_more is .Some(m) { r.meet_members(PREFS_MORE, m.text) }
+    if b.trash.more is .Some(m) { r.meet_members(TRASH_MORE, m.text) }
+    if b.templates.more is .Some(m) { r.meet_members(TEMPLATES_MORE, m.text) }
+    if b.more is .Some(m) { r.meet_members(MORE, m.text) }
+}
+
+priv fn Replica.says(r: Replica, no: u32) -> bool { r.state.find(BOOK, INBOX) is .Some(i) && r.state.all[i].has(no) }
+
+/// The window has it. If the others have taken it away, it goes there as well.
+priv fn Replica.meet_member(mut r: Replica, kind: u8, id: zonu.sync.Id) -> Option<u64> {
+    let i = r.state.find(kind, id)?
+    r.state.all[i].shown = true
+    r.state.all[i].fresh = true
+    .Some(i)
+}
+
+priv fn Replica.meet_members(mut r: Replica, scope: u32, s: str) {
+    let counts = Map.new<str, u64>()
+    for pair in members(s) ?? [] {
+        let n = counts.lookup(pair.0) ?? 0
+        counts.insert(pair.0.clone(), n + 1)
+        let id = member_id(BOOK, INBOX, zonu.sync.Id { hi: 0, lo: scope.to_u64() }, pair.0, n)
+        if r.meet_member(EXTENSION, id) is .Some(i) { r.state.all[i].defer(NAME, text(pair.1)) }
+    }
+}
+
+/// The marks of what both have, in the book that joins. Two devices that aren't told of each other give the same to-do its dot
+/// on different days, so what either has is there, unless the others have taken it away. See sync/logbook.blood for the rest.
+fn Replica.meet_marks(mut r: Replica, b: zonu.Book, mut p: Pen) {
+    for l in b.lists { if r.locals.lookup(l.id) is .Some(i) && l.done_at is .Some(_) { r.state.all[i].meet_finish(l.pending, mut p) } }
+    for t in b.todos {
+        let .Some(i) = r.locals.lookup(t.id) else { continue }
+        r.state.all[i].defer(FRESH, flag(t.fresh is .Some(_)))
+        if t.done_at is .Some(_) { r.state.all[i].meet_finish(t.pending, mut p) }
+    }
+}

@@ -1,0 +1,226 @@
+/// What is in the Logbook on one device is in it on all, and what waits keeps waiting, whatever the devices do at once.
+namespace zonu.sync
+
+/// A book with one finished to-do in a project, in the Logbook or not.
+priv fn finished(log: zonu.Log, waits: bool, full: bool) -> zonu.Book {
+    let b = zonu.Book.new()
+    b.prefs.log = log
+    if !(log is .AtOnce) { b.logged = .Some(if waits { NOON - 2880 } else { NOON }) }
+    let id = b.add_list("Call")
+    let heading: Option<u64> = .None
+    if full {
+        let h = b.fresh_id()
+        b.headings.push(zonu.Heading { id: h, list: id, title: "Walls" })
+        heading = .Some(h)
+    }
+    let _ = b.add(zonu.Todo { list: id, heading, done_at: .Some(NOON), pending: if waits { .Some(.Yes) } else { .None }, ..todo("Paint") })
+    b
+}
+
+test "two copies join and agree on what is in the Logbook, whenever each of them sends things there" {
+    let kinds: [(zonu.Log, bool); 4] = [(.AtOnce, false), (.ByHand, false), (.ByHand, true), (.Daily, true)]
+    for x in kinds { for w in kinds { for full in [false, true] { for other in [false, true] {
+        provide { std.sys.MemFs, Pretend(811) } {
+            let s = Server {}
+            let a = device("a", finished(x.0, x.1, full))?
+            let y = device("y", finished(w.0, w.1, full))?
+            // The project as well.
+            for l in mut a.book.lists { if l.name == "Call" { l.done_at = .Some(NOON); l.pending = if x.1 { .Some(.Yes) } else { .None } } }
+            for l in mut y.book.lists { if l.name == "Call" { l.done_at = .Some(NOON); l.pending = if w.1 { .Some(.Yes) } else { .None } } }
+            // And something that only one of them has.
+            if other { for d in [0u64, 1] {
+                let e = finished(if d == 0 { x.0 } else { w.0 }, if d == 0 { x.1 } else { w.1 }, false).todos[0].clone()
+                e.list = zonu.INBOX
+                e.title = if d == 0 { "Of a" } else { "Of y" }
+                if d == 0 { let _ = a.book.add(move e) } else { let _ = y.book.add(move e) }
+            } }
+            y.agree(mut a, mut s)?
+            let z = device("z", zonu.Book.new())?
+            z.done(mut s)?
+            let head = s.head
+            a.done(mut s)?
+            y.done(mut s)?
+            assert s.head == head
+            let at_once = x.0 is .AtOnce && w.0 is .AtOnce
+            for b in [a.book.clone(), y.book.clone(), z.book.clone()] {
+                // With a to-do of its own the project under a heading is a changed copy. That is another matter.
+                if !(full && other) {
+                    assert [1u64 for t in b.todos if t.title == "Paint"].len() == 1 && logs(b, "Paint") == (!x.1 || !w.1)
+                    let done = [b.shelf().has_list(l) for l in b.lists if l.name == "Call"]
+                    assert done == [!x.1 || !w.1]
+                }
+                if other { assert logs(b, "Of a") == !x.1 && logs(b, "Of y") == !w.1 }
+                assert (b.prefs.log is .AtOnce) == at_once && b.prefs.log == a.book.prefs.log
+            }
+        }
+    } } } }
+}
+
+test "what somebody does with a finished to-do while joining counts" {
+    for what in 0..5u64 { for full in [false, true] { for there in [false, true] {
+        provide { std.sys.MemFs, Pretend(812) } {
+            let s = Server {}
+            let a = device("a", finished(.ByHand, there, full))?
+            a.done(mut s)?
+            let y = device("y", finished(.ByHand, true, full))?
+            y.begin()
+            let id = y.book.todos[0].id
+            if what == 0 { y.book.toggle_done(id, MONDAY, NOON) }
+            if what == 1 { assert y.book.log_all() }
+            if what == 2 { let _ = y.book.remove_todos([id]) }
+            if what == 3 { y.book.todos[0].title = "Paint it" }
+            if what == 4 { for _ in 0..2u64 { y.book.toggle_done(id, MONDAY, NOON); y.begin() } }
+            y.agree(mut a, mut s)?
+            let z = device("z", zonu.Book.new())?
+            z.done(mut s)?
+            for b in [a.book.clone(), y.book.clone(), z.book.clone()] {
+                assert b.todos.len() == (if what == 2 { 0u64 } else { 1u64 }) && b.headings.len() == (if full { 1u64 } else { 0u64 })
+                if what == 0 { assert !b.todos[0].is_done() }
+                if what == 1 { assert logs(b, "Paint") }
+                if what == 4 { assert b.todos[0].done_at == .Some(NOON) && !logs(b, "Paint") }
+                if what == 3 { assert logs(b, "Paint it") == !there }
+            }
+        }
+    } } }
+}
+
+test "a finish from a time when everything went to the Logbook at once stays there" {
+    for first in [false, true] {
+        provide { std.sys.MemFs, Pretend(813) } {
+            let s = Server {}
+            let (a, b) = two(mut s, 2)?
+            // Neither knows of the other.
+            let _ = a.book.set_log(.ByHand, MONDAY)
+            a.book.toggle_done(a.book.todos[a.ix("0")].id, MONDAY, NOON + 9)
+            b.book.toggle_done(b.book.todos[b.ix("1")].id, MONDAY, NOON + 5)
+            if first { a.agree(mut b, mut s)? } else { b.agree(mut a, mut s)? }
+            let z = device("z", zonu.Book.new())?
+            z.done(mut s)?
+            for x in [a.book.clone(), b.book.clone(), z.book.clone()] { assert logs(x, "1") && !logs(x, "0") }
+        }
+    }
+}
+
+test "neither the Logbook nor the last look at Today goes back when two devices were offline" {
+    for first in [false, true] {
+        provide { std.sys.MemFs, Pretend(814) } {
+            let s = Server {}
+            let (a, b) = two(mut s, 2)?
+            let _ = a.book.set_log(.ByHand, MONDAY)
+            a.agree(mut b, mut s)?
+            a.book.toggle_done(a.book.todos[a.ix("0")].id, MONDAY, NOON + 5)
+            b.book.toggle_done(b.book.todos[b.ix("1")].id, MONDAY, NOON)
+            assert a.book.log_all() && b.book.log_all()
+            a.book.seen_day = .Some(MONDAY + 1)
+            b.book.seen_day = .Some(MONDAY)
+            if first { a.agree(mut b, mut s)? } else { b.agree(mut a, mut s)? }
+            for x in [a.book.clone(), b.book.clone()] { assert logs(x, "0") && logs(x, "1") && x.seen_day == .Some(MONDAY + 1) }
+        }
+    }
+}
+
+test "what was imported with its finish is in the Logbook everywhere, also after Log Completed was taken back" {
+    provide { std.sys.MemFs, Pretend(815) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 1)?
+        let _ = a.book.set_log(.ByHand, MONDAY)
+        let _ = a.book.add(zonu.Todo { done_at: .Some(NOON), ..todo("Imported") })
+        a.agree(mut b, mut s)?
+        b.book.toggle_done(b.book.todos[b.ix("0")].id, MONDAY, NOON + 5)
+        a.agree(mut b, mut s)?
+        for x in [a.book.clone(), b.book.clone()] { assert logs(x, "Imported") && !logs(x, "0") }
+        let before = a.book.clone()
+        assert a.book.log_all()
+        a.agree(mut b, mut s)?
+        for x in [a.book.clone(), b.book.clone()] { assert logs(x, "Imported") && logs(x, "0") }
+        a.book = move before
+        a.agree(mut b, mut s)?
+        for x in [a.book.clone(), b.book.clone()] { assert logs(x, "Imported") && !logs(x, "0") }
+    }
+}
+
+test "an import and Log Completed stay steps that can be taken back" {
+    provide { std.sys.MemFs, Pretend(816) } {
+        let s = Server {}
+        let b = zonu.Book.new()
+        let _ = b.set_log(.ByHand, MONDAY)
+        let all: Vec<Mac> = [mac("m", b)?]
+        settle_all(mut all, mut s)?
+        let base = all[0].ours.base
+        let before = all[0].book.clone()
+        for what in 0..4u64 {
+            match what {
+                0 => {
+                    let _ = all[0].book.add(zonu.Todo { done_at: .Some(NOON), ..todo("Imported") })
+                    let _ = all[0].book.add(zonu.Todo { done_at: .Some(NOON), pending: .Some(.Yes), ..todo("Done") })
+                    before = all[0].book.clone()
+                }
+                1 => assert all[0].book.log_all()
+                2 => all[0].book = before.clone()
+                _ => assert all[0].book.log_all()
+            }
+            let shown = all[0].book.clone()
+            all[0].edited()
+            settle_all(mut all, mut s)?
+            // The window has never been given another book.
+            assert all[0].book == shown && all[0].ours.base == base && all[0].is_calm()
+            let z = device("z$what", zonu.Book.new())?
+            z.done(mut s)?
+            assert logs(z.book, "Imported") && logs(z.book, "Done") == (what == 1 || what == 3)
+        }
+    }
+}
+
+test "what another device logs stays logged here after Log Completed was taken back" {
+    provide { std.sys.MemFs, Pretend(817) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 2)?
+        let _ = a.book.set_log(.ByHand, MONDAY)
+        a.agree(mut b, mut s)?
+        a.book.toggle_done(a.book.todos[a.ix("0")].id, MONDAY, NOON + 5)
+        let before = a.book.clone()
+        assert a.book.log_all()
+        a.agree(mut b, mut s)?
+        a.book.logged = before.logged
+        a.book.todos = before.todos.clone()
+        a.done(mut s)?
+        b.done(mut s)?
+        b.book.toggle_done(b.book.todos[b.ix("1")].id, MONDAY, NOON + 2)
+        b.book.todos[b.ix("1")].pending = .None
+        for _ in 0..3u64 { b.done(mut s)?; a.done(mut s)? }
+        for x in [a.book.clone(), b.book.clone()] { assert logs(x, "1") && !logs(x, "0") }
+    }
+}
+
+test "Log Completed on a device that was away changes nothing about what waits again after Undo" {
+    for heard in [true, false] {
+        provide { std.sys.MemFs, Pretend(760) } {
+            let s = Server {}
+            let (a, b) = two(mut s, 2)?
+            let _ = a.book.set_log(.ByHand, MONDAY)
+            a.agree(mut b, mut s)?
+            a.book.toggle_done(a.book.todos[a.ix("0")].id, MONDAY, NOON + 5)
+            let wait = a.book.clone()
+            assert a.book.log_all()
+            a.done(mut s)?
+            if heard { b.done(mut s)? }
+            a.book = wait
+            a.done(mut s)?
+            b.book.toggle_done(b.book.todos[b.ix("1")].id, MONDAY, NOON)
+            assert b.book.log_all()
+            b.now += 600_000
+            b.agree(mut a, mut s)?
+            let z = device("z", zonu.Book.new())?
+            z.done(mut s)?
+            for x in [a.book.clone(), b.book.clone(), z.book.clone()] { assert logs(x, "1") && !logs(x, "0") }
+            // The same finish from elsewhere now means the same on each of them, whatever they logged before.
+            for d in [0u64, 1] {
+                let late = zonu.Todo { done_at: .Some(NOON + 3), ..todo("Late$d") }
+                if d == 0 { let _ = a.book.add(move late) } else { let _ = b.book.add(move late) }
+            }
+            b.agree(mut a, mut s)?
+            z.done(mut s)?
+            for x in [a.book.clone(), b.book.clone(), z.book.clone()] { assert logs(x, "Late0") && logs(x, "Late1") }
+        }
+    }
+}

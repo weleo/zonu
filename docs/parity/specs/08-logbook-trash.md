@@ -59,6 +59,7 @@ and [release history](https://culturedcode.com/things/support/articles/1100684/)
 - Activate `log` (⇧⌘Y). The menu, context command and Log Now button log **all** pending finishes,
   including canceled items and projects, even outside the current selection. Disable when none remain.
   Undo and redo the batch together. The automatic daily pass is idempotent and creates no undo entry.
+- **Since sync, `pending` alone decides** and the cutoff below only matters to 0.4.0, see [the Logbook](../../sync.md#the-logbook).
 - `Book.logged` is an optional inclusive local-minute cutoff. `.None` means no cutoff. Neither absence
   nor zero proves a legacy file. Never advance the cutoff on opening a manual book. Older files already
   default to At Once. On leaving At Once cover all existing finishes with the cutoff. Switching to

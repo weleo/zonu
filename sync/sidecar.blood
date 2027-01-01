@@ -3,10 +3,9 @@
 namespace zonu.sync
 
 const MAGIC: str = "zonusync"
-const LAYOUT: u8 = 2
-/// Goes up when Zonu learns to read a new kind of record or a new field. 3 are fields 38 and 39. #87 and #89 have 3 for
-/// 37, 40 and 41: whichever comes to `main` second takes 4, and learns its own fields from files with less than that.
-const READS: u64 = 3
+const LAYOUT: u8 = 3
+/// Goes up when Zonu learns to read a new kind of record or a new field. 3 are fields 38 and 39, and 4 are 37, 40 and 41.
+const READS: u64 = 4
 
 pub fn file(dir: str) -> str { std.path.join(dir, "zonu-sync.bin") }
 
@@ -65,6 +64,10 @@ fn Replica.encode(r: Replica, book: [u8], seal: [u8]) -> Vec<u8> {
             if g.base is .Some(v) { put_reg(mut b, g.no, v) }
         }
     }
+    put_bool(mut b, r.since is .Some(_))
+    if r.since is .Some(s) { s.encode(mut b) }
+    // A Zonu that quits before the window has shown how the others have Today still doesn't say that somebody chose it here.
+    put_bool(mut b, r.ungrouped)
     let sum = std.hash.blake3(b.view_range(start, b.len()))
     for i in 0..32u64 { b.set(start - 32 + i, sum[i]) }
     b.into_vec()
@@ -89,7 +92,7 @@ fn Replica.decode(data: [u8], book: [u8]) -> (Replica, Vec<u8>) fails { std.Malf
     let head = MAGIC.len() + 33
     if data.len() < head || !std.bytes.eq(data[0..MAGIC.len()], MAGIC) { fail bad(r) }
     let layout = data[MAGIC.len()]
-    if layout != 1 && layout != LAYOUT { fail bad(r) }
+    if layout == 0 || layout > LAYOUT { fail bad(r) }
     if !std.bytes.eq(std.hash.blake3(data[head..data.len()]), data[MAGIC.len() + 1..head]) { fail bad(r) }
     let _ = r.skip(head)
     if !std.bytes.eq(get_bytes(mut r)?, book) { fail bad(r) }
@@ -156,9 +159,12 @@ fn Replica.decode(data: [u8], book: [u8]) -> (Replica, Vec<u8>) fails { std.Malf
             if kind == BOOK { e.learn(SOMEDAY_SHUT); e.learn(QUICK_TODAY) }
         }
         if reads < 3 && (kind == TODO || kind == LIST) { e.learn(MADE_FOR); e.learn(FOLLOWS) }
+        if reads < 4 && (kind == TODO || kind == LIST) { for no in [STOPPED, ANCHOR, PREVIOUS] { e.learn(no) } }
         if e.shown != e.is_alive() { e.fresh = true }
         out.state.all[i] = move e
     }
+    if layout >= 3 && get_bool(mut r)? { out.since = .Some(Since.decode(mut r)?) }
+    if layout >= 3 { out.ungrouped = get_bool(mut r)? }
     finish(r)?
     // This version may understand what an older one had to leave out.
     if out.replay != 0 && reads < READS {
