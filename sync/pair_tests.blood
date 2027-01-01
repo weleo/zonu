@@ -1,0 +1,381 @@
+/// Codes, paper and the clipboard with Apple's own code, see `sync/test.sh`. The camera and the clipboard of the person at
+/// this Mac are left alone.
+namespace zonu.sync
+
+test "a number comes back out of its code, on paper and from a picture of the screen" {
+    provide { std.sys.Host, Shim, PairShim, Pairing, ui.WindowHost } {
+        if !has_shim() { return }
+        for secret in [SECRET, [255; 16], [0; 16]] {
+            let .Some(code) = code_of(secret) else { assert false; return }
+            // Larger ones would no longer fit where it is drawn.
+            assert code.side == 25 && code.dark.len() == 625
+            assert code_text(secret).len() == 28 && parse_number(code_text(secret)) == .Ok(secret)
+
+            let t = std.r#test.TempDir.with_prefix("zonu-pair")?
+            defer std.r#test.TempDir.close(move t)?
+            for l in [zonu.Lang.En, .De] {
+                let page = "${t.path()}/page.pdf"
+                assert print_number(l, secret, 20818, page)
+                assert code_in(page) == .Code { text: code_text(secret) }
+            }
+            for dark in [false, true] {
+                let picture = "${t.path()}/window.png"
+                assert drawn(secret, dark, picture)
+                assert code_in(picture) == .Code { text: code_text(secret) }
+            }
+            let other = "${t.path()}/number.txt"
+            std.sys.Fs.write(other, std.bytes.of_str(code_text(secret)))?
+            assert code_in(other) is .Unreadable && code_in("${t.path()}/nothing.png") is .Unreadable
+        }
+    }
+}
+
+/// The page with the number as a picture, as if somebody had taken one of the screen.
+fn drawn(secret: [u8; 16], dark: bool, path: str) -> bool needs { Pair, ui.WindowHost } {
+    let a = zonu.sync_shot.start(.En)
+    a.colors = zonu.look.Colors { dark }
+    let .Some(p) = zonu.sync_pane.open(true) else { return false }
+    p.page = .Shown
+    p.secret = .Some(secret)
+    p.code = code_of(secret)
+    a.sync = .Some(move p)
+    let r = ui.app.Runner.open_headless<ui.app.Main, zonu.Msg>()
+    defer r.close()
+    r.set_idle_wait_ms(0)
+    let turn: u64 = 0
+    let ok = false
+    while turn < 4 && r.next(mut a,
+        { a, mut sh => sh.window_with(ui.app.MAIN, "Zonu", zonu.host.settings_window(a)) },
+        { _, a, mut v => zonu.settings_view.draw(a, mut v) },
+        { mut a, move msg, mut cmds => a.update(move msg, mut cmds) },
+    ) {
+        r.invalidate(ui.app.MAIN)
+        turn += 1
+        if turn == 4 { r.with_window(ui.app.MAIN) { mut w => ok = w.screenshot(path) } }
+    }
+    ok
+}
+
+test "a copied number is taken out of the clipboard again, but nothing that came after it" {
+    provide { std.sys.Host, Shim, PairShim, Pairing } {
+        if !has_shim() { return }
+        let (pid, nonce) = std.sys.Fs.temp_seed("board")
+        let name = "nu.zo.app.sync.test.board.$pid.$nonce"
+        let board = std.bytes.of_str(name)
+        assert Pair.copy(std.bytes.of_str(format_number(SECRET)), board) == 1
+        assert other_app(name, .None, true) == format_number(SECRET)
+        Pair.uncopy()
+        assert other_app(name, .None) == ""
+        assert Pair.copy(std.bytes.of_str("one"), board) == 1
+        assert other_app(name, .Some("two")) == "two"
+        Pair.uncopy()
+        assert other_app(name, .None) == "two"
+    }
+}
+
+/// Another program's look at a clipboard with this name, which it first fills if there is something to `put`.
+fn other_app(board: str, put: Option<str>, check_marks: bool = false) -> str needs { std.sys.Process } {
+    let first = if put is .Some(text) { "b.clearContents; b.setStringForType('$text', t);" } else { "" }
+    let check = if check_marks { "let types = b.pasteboardItems.firstObject.types; for (let mark of ['ConcealedType', 'TransientType']) if (!types.containsObject('org.nspasteboard.' + mark)) throw Error(mark);" } else { "" }
+    let cmd = std.sys.command("/usr/bin/osascript")
+    cmd.args = ["-l", "JavaScript", "-e", "ObjC.import('AppKit'); let b = $$.NSPasteboard.pasteboardWithName('$board'), t = 'public.utf8-plain-text'; $first $check b.stringForType(t).js || ''"]
+    let done: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if done is .Some(d) { d.stdout.trim().clone() } else { "?" }
+}
+
+test "a saved number is whole, and no other user of this Mac can read it" {
+    provide { std.sys.Host, PairShim, Pairing, ui.desktop.Host.Memory } {
+        let t = std.r#test.TempDir.with_prefix("zonu-saved")?
+        defer std.r#test.TempDir.close(move t)?
+        let path = "${t.path()}/number.txt"
+        for l in [zonu.Lang.En, .De] {
+            ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some(path.clone()))
+            assert zonu.sync.desk.save(l, SECRET, 20818) == .Some(.Saved)
+            let text = std.sys.Fs.read_text(path)?
+            assert text.contains("\n${format_number(SECRET)}\n") && text.contains(if l is .De { "31. Dezember 2026" } else { "31 December 2026" })
+            assert std.sys.Fs.stat(path)?.mode & 511 == 384
+        }
+        // Without a file it isn't saved, whatever the reason.
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.None)
+        assert zonu.sync.desk.save(.En, SECRET, 20818) is .None
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("${t.path()}/no folder/number.txt"))
+        assert zonu.sync.desk.save(.En, SECRET, 20818) == .Some(.SaveFailed)
+    }
+}
+
+test "saving over a file that is there neither keeps its permissions nor follows a link" {
+    provide { std.sys.Host, PairShim, Pairing, ui.desktop.Host.Memory } {
+        let t = std.r#test.TempDir.with_prefix("zonu-over")?
+        defer std.r#test.TempDir.close(move t)?
+        let (old, link, other) = ("${t.path()}/old.txt", "${t.path()}/link.txt", "${t.path()}/other.txt")
+        for path in [old.clone(), other.clone()] {
+            std.sys.Fs.close(std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 420)?)?
+            std.sys.Fs.write(path, std.bytes.of_str("before"))?
+        }
+        std.sys.Fs.symlink(other, link)?
+        for path in [old.clone(), link.clone()] {
+            ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some(path.clone()))
+            assert zonu.sync.desk.save(.En, SECRET, 20818) == .Some(.Saved)
+            let now = std.sys.Fs.stat(path)?
+            assert now.kind is .File && now.mode & 511 == 384 && std.sys.Fs.read_text(path)?.contains(format_number(SECRET))
+        }
+        assert std.sys.Fs.read_text(other)? == "before" && std.sys.Fs.stat(other)?.mode & 511 == 420
+        // A folder can't be replaced, and nothing with the number is left behind.
+        std.sys.Fs.create_dir_mode("${t.path()}/folder", 448)?
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("${t.path()}/folder"))
+        assert zonu.sync.desk.save(.En, SECRET, 20818) == .Some(.SaveFailed)
+        assert std.sys.Fs.list(t.path())?.len() == 4
+    }
+}
+
+/// What macOS says about who may use a file beyond its mode, line by line.
+fn list_of(path: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("/bin/ls")
+    cmd.args = ["-lde", path.clone()]
+    let done: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if done is .Some(d) { d.stdout.clone() } else { "?" }
+}
+
+test "a folder that lets others read what is in it doesn't hand on the number" {
+    provide { std.sys.Host, PairShim, ui.desktop.Host.Memory } {
+        let t = std.r#test.TempDir.with_prefix("zonu-shared")?
+        defer std.r#test.TempDir.close(move t)?
+        let cmd = std.sys.command("/bin/chmod")
+        cmd.args = ["+a", "everyone allow read,file_inherit,directory_inherit", t.path().clone()]
+        let _ = std.sys.Process.run(cmd)?
+        // So it goes for any other file.
+        let (plain, path) = ("${t.path()}/plain.txt", "${t.path()}/number.txt")
+        std.sys.Fs.write(plain, std.bytes.of_str("plain"))?
+        assert list_of(plain).contains("everyone")
+        provide { Pairing } {
+            // Before there is anything in it. That nobody can be quicker is tried by `sync/test.sh private`.
+            let made = "${t.path()}/made.txt"
+            let raw = Pair.make(std.bytes.of_str(made), std.bytes.of_str(t.path()))
+            assert raw >= 0 && !list_of(made).contains("allow") && std.sys.Fs.stat(made)?.mode & 511 == 384
+            assert Pair.make(std.bytes.of_str(made), std.bytes.of_str(t.path())) == -1
+            std.sys.Fs.close(std.os.from_raw(raw))?
+            std.sys.Fs.remove(made)?
+            // Also over a file that others can read.
+            for _ in 0..2u64 {
+                ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some(path.clone()))
+                assert zonu.sync.desk.save(.En, SECRET, 20818) == .Some(.Saved)
+                assert list_of(path).contains("number.txt") && !list_of(path).contains("allow") && std.sys.Fs.stat(path)?.mode & 511 == 384
+                assert std.sys.Fs.read_text(path)?.contains(format_number(SECRET))
+                std.sys.Fs.remove(path)?
+                std.sys.Fs.write(path, std.bytes.of_str("before"))?
+            }
+        }
+        // If that can't be had, nothing is written at all, and what was there stays.
+        provide { Counted(-5) } {
+            ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some(path.clone()))
+            assert zonu.sync.desk.save(.En, SECRET, 20818) == .Some(.Exposed)
+        }
+        assert std.sys.Fs.read_text(path)? == "before" && std.sys.Fs.list(t.path())?.len() == 2
+    }
+}
+
+/// Counts how often the clipboard was emptied and how the camera was switched, which `says` what mac/pair.swift would, or
+/// reads the number if that is more than 0. With -5 every new file is open to others.
+layer Counted(says: i64): Pair {
+    let emptied: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let camera: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let hidden: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn code(_text: [u8], mut _out: [u8]) -> u32 { 0 }
+    fn look(path: [u8], mut _out: [u8]) -> i64 {
+        if path.len == 1 { hidden.store(path[0].to_u64(), .Relaxed) }
+        // A picture that somebody chose has no code in it, and can't be read if the camera was on meanwhile.
+        if path.len > 1 { return if camera.load(.Relaxed) == 0 { 0 } else { -1 } }
+        emptied.load(.Relaxed).to_i64() * 10 + camera.load(.Relaxed).to_i64()
+    }
+    fn copy(_text: [u8], _board: [u8]) -> u32 { 1 }
+    fn uncopy() { let _ = emptied.fetch_add(1, .Relaxed) }
+    fn print(_words: [u8], _file: [u8]) -> u32 { 0 }
+    fn scan(on: u32) { camera.store(on.to_u64(), .Relaxed) }
+    fn scanned(mut out: [u8]) -> i64 {
+        let text = std.bytes.of_str(code_text(SECRET))
+        if says > 0 { for i in 0..text.len() { out[i] = text[i] } }
+        if says > 0 { text.len().to_i64() } else { says }
+    }
+    fn frame(mut _out: [u8]) -> u32 { 0 }
+    fn seen() -> u32 { if hidden.load(.Relaxed) == 0 { 1 } else { 0 } }
+    fn twice() -> u32 { 500 }
+    fn make(_path: [u8], _dir: [u8]) -> i32 { if says == -5 { -2 } else { -1 } }
+}
+
+/// The window with the settings is hidden, or there again.
+fn hides(yes: bool) needs { Pair } {
+    let (path, out) = (Vec.filled(1u64, if yes { 1u8 } else { 0 }), Vec.filled(1u64, 0u8))
+    let _ = Pair.look(path, mut out)
+}
+
+/// Ten for each time the clipboard was emptied, and one while the camera is on.
+fn seen() -> i64 needs { Pair } {
+    let (path, out): (Vec<u8>, Vec<u8>) = ([], [])
+    Pair.look(path, mut out)
+}
+
+fn do_all(mut a: zonu.App, acts: Vec<zonu.sync_pane.Act>) { for x in acts { a.update(.Sync { act: x.clone() }, mut ui.Cmds.new<zonu.Msg>()) } }
+
+test "after a minute the clipboard is emptied, printing in vain doesn't count, and the camera goes off with its step" {
+    provide { std.sys.MemFs, ui.desktop.Host.Memory, Pretend(1), Counted(-3) } {
+        let a = zonu.sync_shot.start(.En)
+        zonu.sync_shot.tell(mut a, .Off)
+        let desk = zonu.sync.desk.Desk.new()
+        do_all(mut a, [.Start, .First, .Understood])
+        let _ = desk.turn(mut a, 5)
+        do_all(mut a, [.Print, .Save, .Copy])
+        let _ = desk.turn(mut a, 5)
+        assert a.sync is .Some(p) && p.secret is .Some(_) && !p.is_kept()
+        let _ = desk.turn(mut a, 60_000_000_004)
+        assert seen() == 0
+        // Also with the settings closed.
+        a.update(.Settings { open: false }, mut ui.Cmds.new<zonu.Msg>())
+        let _ = desk.turn(mut a, 60_000_000_005)
+        let _ = desk.turn(mut a, 60_000_000_006)
+        assert seen() == 10
+        a.update(.Settings { open: true }, mut ui.Cmds.new<zonu.Msg>())
+        do_all(mut a, [.Start, .Have])
+        let _ = desk.turn(mut a, 60_000_000_007)
+        assert seen() == 10
+        do_all(mut a, [.Scan])
+        let _ = desk.turn(mut a, 60_000_000_008)
+        assert seen() == 11 && a.sync is .Some(q) && q.camera is .On
+        a.update(.Tab { to: .General }, mut ui.Cmds.new<zonu.Msg>())
+        let _ = desk.turn(mut a, 60_000_000_009)
+        assert seen() == 10
+    }
+}
+
+/// The page after one turn with the camera on, which `says` this, and whether the camera is still on after that same turn.
+fn scanned_once(says: i64) -> (zonu.App, bool) {
+    let a = zonu.sync_shot.start(.En)
+    zonu.sync_shot.tell(mut a, .Off)
+    let on = true
+    provide { std.sys.MemFs, ui.desktop.Host.Memory, Pretend(1), Counted(says) } {
+        let desk = zonu.sync.desk.Desk.new()
+        do_all(mut a, [.Start, .Have, .Scan])
+        let _ = desk.turn(mut a, 5)
+        on = seen() % 10 == 1
+    }
+    (move a, on)
+}
+
+test "the camera goes off in the same turn in which it read a number or was interrupted" {
+    let (a, still) = scanned_once(1)
+    assert !still && a.sync is .Some(p) && p.page is .Wait { what: .Look } && p.wishes.is_empty()
+    let (b, on) = scanned_once(-4)
+    assert !on && b.sync is .Some(q) && q.page is .Scan && q.camera is .Stopped
+    // Only somebody can start it again.
+    do_all(mut b, [.Scan])
+    assert b.sync is .Some(r) && r.camera is .Starting && r.wishes.is_empty()
+    let (_, runs) = scanned_once(-3)
+    assert runs
+}
+
+/// Something that takes the step with the camera off the screen.
+@derive(Copy)
+enum Exit {
+    Back
+    Close
+    Hide
+    Tab
+    Show
+    /// Without a word to the page.
+    Gone
+}
+
+test "however the step with the camera is left, and whatever happens in the same turn, the camera is off after it" {
+    let all: Vec<Vec<Exit>> = [[.Back], [.Close], [.Hide], [.Tab], [.Back, .Close], [.Tab, .Close], [.Hide, .Close], [.Back, .Tab], [.Close, .Show], [.Tab, .Show], [.Back, .Close, .Show], [.Hide, .Tab, .Close], [.Gone]]
+    for exits in all {
+        provide { std.sys.MemFs, ui.desktop.Host.Memory, Pretend(1), Counted(-3) } {
+            let a = zonu.sync_shot.start(.En)
+            zonu.sync_shot.tell(mut a, .Off)
+            let desk = zonu.sync.desk.Desk.new()
+            do_all(mut a, [.Start, .Have, .Scan])
+            let _ = desk.turn(mut a, 5)
+            assert seen() == 1
+            for e in exits {
+                match e {
+                    .Back => do_all(mut a, [.Back])
+                    .Close => a.update(.Settings { open: false }, mut ui.Cmds.new<zonu.Msg>())
+                    .Hide => hides(true)
+                    .Gone => a.settings = false
+                    .Tab => a.update(.Tab { to: .General }, mut ui.Cmds.new<zonu.Msg>())
+                    .Show => { a.update(.Settings { open: true }, mut ui.Cmds.new<zonu.Msg>()); a.update(.Tab { to: .Sync }, mut ui.Cmds.new<zonu.Msg>()) }
+                }
+            }
+            let _ = desk.turn(mut a, 6)
+            assert seen() == 0
+            // Nor does it come back by itself.
+            hides(false)
+            let _ = desk.turn(mut a, 7)
+            assert seen() == 0 && a.sync is .Some(p) && (!(p.camera is .Starting | .On) || !a.settings)
+        }
+    }
+}
+
+test "the camera goes off with the app, and never starts behind a hidden window" {
+    provide { std.sys.MemFs, ui.desktop.Host.Memory, Pretend(1), Counted(-3) } {
+        let a = zonu.sync_shot.start(.En)
+        zonu.sync_shot.tell(mut a, .Off)
+        let desk = zonu.sync.desk.Desk.new()
+        do_all(mut a, [.Start, .Have, .Scan])
+        hides(true)
+        let _ = desk.turn(mut a, 5)
+        assert seen() == 0 && a.sync is .Some(p) && p.camera is .Stopped
+        hides(false)
+        do_all(mut a, [.Scan])
+        let _ = desk.turn(mut a, 6)
+        assert seen() == 1
+        desk.close()
+        assert seen() == 0
+    }
+}
+
+test "the camera is off before a dialog for a picture opens" {
+    provide { std.sys.MemFs, ui.desktop.Host.Memory, Pretend(1), Counted(-3) } {
+        let a = zonu.sync_shot.start(.En)
+        zonu.sync_shot.tell(mut a, .Off)
+        let desk = zonu.sync.desk.Desk.new()
+        do_all(mut a, [.Start, .Have, .Scan])
+        let _ = desk.turn(mut a, 5)
+        assert seen() == 1
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some(["picture.png"]))
+        // With two clicks in one turn, going back to the camera cancels the dialog.
+        do_all(mut a, [.Pick, .Scan])
+        let _ = desk.turn(mut a, 6)
+        assert a.sync is .Some(q) && q.said is .Nothing && seen() == 1
+        do_all(mut a, [.Pick])
+        let _ = desk.turn(mut a, 7)
+        assert a.sync is .Some(p) && p.said is .NoCode && seen() == 0
+    }
+}
+
+const MS: u64 = 1_000_000
+
+test "after news clicks count again when a double click is over, and not while somebody goes on clicking" {
+    provide { std.sys.MemFs, ui.desktop.Host.Memory, Pretend(1), Counted(-3) } {
+        let a = zonu.sync_shot.start(.En)
+        zonu.sync_shot.tell(mut a, .Running { synced: .None })
+        let desk = zonu.sync.desk.Desk.new()
+        let _ = desk.turn(mut a, 1)
+        assert desk.due(a) is .None
+        zonu.sync_shot.answer(mut a, .Step { problem: zonu.sync.seam.Problem { step: .Trouble }, at_s: 0 })
+        let _ = desk.turn(mut a, 1000 * MS)
+        assert desk.due(a) == .Some(1500 * MS)
+        do_all(mut a, [.Retry])
+        let _ = desk.turn(mut a, 1400 * MS)
+        assert desk.due(a) == .Some(1900 * MS)
+        let _ = desk.turn(mut a, 1500 * MS)
+        do_all(mut a, [.Retry])
+        let _ = desk.turn(mut a, 1600 * MS)
+        let _ = desk.turn(mut a, 2100 * MS)
+        assert a.sync is .Some(p) && p.orders.is_empty() && !p.held
+        do_all(mut a, [.Retry])
+        assert a.sync is .Some(q) && q.orders.len() == 1
+        // From then on it waits, but not for ever.
+        let _ = desk.turn(mut a, 3000 * MS)
+        assert desk.due(a) == .Some(8000 * MS) && !desk.turn(mut a, 7999 * MS) && desk.turn(mut a, 8000 * MS)
+        assert a.sync is .Some(r) && r.late && r.ways() == [.Retry] && desk.due(a) is .None
+    }
+}

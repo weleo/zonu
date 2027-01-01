@@ -94,14 +94,18 @@ pub struct Drag {
     pub wide: f32 = 0.0
 }
 
-/// How long something can be taken back.
-pub const UNDO_TIME: std.time.Duration = std.time.seconds(7)
+/// How long a toast stays. What it offers to take back can be taken back later, too.
+pub const TOAST_TIME: std.time.Duration = std.time.seconds(7)
 
 pub struct Toast {
     pub text: str
     pub seq: u64
-    pub undo: Option<zonu.Removed> = .None
+    /// Has a button that takes the last step back, which is what it tells of.
+    pub undo: bool = false
 }
+
+@derive(Copy, Eq)
+pub enum Offer { None, Undo }
 
 /// Pictures handed to the GPU by `main`.
 pub struct Pictures {
@@ -125,6 +129,8 @@ pub struct App {
     /// Local days and minutes since 1970, set by `main` before every update.
     pub today: i64 = 0
     pub minute: i64 = 0
+    /// Its random start is also set by `main`. See core/trash.blood.
+    pub deletions: zonu.Deletions = zonu.Deletions {}
     /// When the clocks change next, also set by `main`.
     pub clocks: zonu.dates.Change = zonu.dates.Change {}
     /// The day weeks start on where this Mac is set up for, 0 for Monday to 6 for Sunday. Also set by `main`.
@@ -151,6 +157,10 @@ pub struct App {
     pub show_done: bool = false
 
     pub draft: str = ""
+    /// Something was typed there since Zonu last emptied it, so ⌘Z in the add bar is about that.
+    pub draft_typed: bool = false
+    /// The same for the comment.
+    pub comment_typed: bool = false
     pub draft_star: bool = false
     /// Tags for it whose names don't fit into its text as one `#word`.
     pub draft_tags: Vec<u64> = []
@@ -180,6 +190,8 @@ pub struct App {
     pub clock_draft: str = ""
     /// The caret is in the comment field.
     pub comment_on: bool = false
+    /// The word that is being composed in a line of the toolkit. See core/fields.blood.
+    pub half: Option<zonu.fields.Half> = .None
     pub blank: Option<zonu.Blank> = .None
     pub checklist: zonu.Checklist = zonu.Checklist {}
     pub step_drag: Option<zonu.StepDrag> = .None
@@ -193,9 +205,13 @@ pub struct App {
     pub list_draft: zonu.ListDraft = zonu.ListDraft {}
     /// The name being typed in the dialog of a list or a folder.
     pub naming: ui.TextField = ui.TextField {}
+    /// The name that was put there.
+    pub naming_was: str = ""
     /// Whether the window with the settings is open.
     pub settings: bool = false
     pub links: zonu.link.Settings = zonu.link.Settings {}
+    /// The page of sync, once there is any. See view/sync_steps.blood.
+    pub sync: Option<zonu.sync_pane.Pane> = .None
     pub updates: zonu.Updates = zonu.Updates {}
     /// The page of it that was open last.
     pub tab: zonu.Tab = .General
@@ -241,11 +257,10 @@ pub struct App {
     /// Just starred and on their way to the top, over the others.
     pub rising: Vec<u64> = []
     pub toast: Option<zonu.Toast> = .None
-    /// Something newer than the toast that ⌘Z takes back without anything being shown. It ends with
-    /// the next change of any kind, except that a reminder goes off.
-    pub quiet: Option<zonu.Toast> = .None
-    /// Repeating to-dos reopened since the toast came up.
-    pub parted: Vec<zonu.Parted> = []
+    /// What can be taken back. See core/undo.blood.
+    pub past: zonu.undo.History = zonu.undo.History.new()
+    /// A message is being handled. What it sends on its way belongs to it.
+    pub in_turn: bool = false
     pub seq: u64 = 0
     pub pictures: zonu.Pictures = zonu.Pictures {}
     /// Light or dark, like the Mac. Set by `main`.
@@ -367,10 +382,8 @@ pub enum Msg {
     Star { id: u64 }
     Risen { ids: Vec<u64> }
     Delete { id: u64 }
-    /// ⌘Z: takes the last thing back.
-    Undo
-    /// The button in the toast: takes back what that says.
-    ToastUndo
+    /// Undo and redo.
+    Past { act: zonu.PastAct }
     ToastGone { seq: u64 }
     /// Something went wrong outside the app's own state, such as saving.
     Trouble { text: str }
@@ -403,6 +416,8 @@ pub enum Msg {
     StepDrop { drag: zonu.StepDrag }
     /// Turns a subtask into a to-do.
     StepOut { id: u64 }
+    /// An input method shows a half word in a line, or none any more. With `left` the keyboard went elsewhere before it was one.
+    Compose { half: Option<zonu.fields.Half> = .None, left: bool = false }
     CommentDraft { text: str }
     CommentFocus { on: bool }
     CommentAdd
@@ -430,6 +445,7 @@ pub enum Msg {
     Popup { to: zonu.Popup }
     CopyLink
     Links { action: zonu.link.Action }
+    Sync { act: zonu.sync_pane.Act }
     Settings { open: bool }
     Updates { ask: zonu.UpdateRequest }
     Side { hidden: bool }
@@ -550,34 +566,11 @@ pub fn App.can_reorder(a: zonu.App) -> bool { a.query.is_empty() && a.place is .
 
 // ---- Acting on it ----
 
-pub fn App.say(mut a: zonu.App, move text: str, move undo: Option<zonu.Removed>, mut cmds: ui.Cmds<zonu.Msg>) {
+pub fn App.say(mut a: zonu.App, move text: str, offer: zonu.Offer, mut cmds: ui.Cmds<zonu.Msg>) {
     a.seq += 1
     if a.ax { a.speech = text.clone() }
-    a.parted = []
-    a.toast = .Some(zonu.Toast { text: move text, seq: a.seq, undo: move undo })
-    cmds.after(UNDO_TIME, .ToastGone { seq: a.seq })
-}
-
-priv fn App.undo_toast(mut a: zonu.App) {
-    let was = std.mem.replace(mut a.toast, .None)
-    a.take_back(move was, std.mem.take(mut a.parted))
-}
-
-priv fn App.take_back(mut a: zonu.App, move was: Option<zonu.Toast>, move parted: Vec<zonu.Parted>) {
-    let .Some(t) = move was else { return }
-    let zonu.Toast { undo, .. } = move t
-    let .Some(r) = move undo else { return }
-    r.parted = move parted
-    let back = r.back
-    a.book.undo_lists(mut r, a.lang)
-    a.book.restore(move r)
-    a.lingering = []
-    a.hear(.Undone)
-    if a.place is .List { id } && a.book.list_ix(id) is .None ||
-        a.place is .Area { id: folder } && a.book.folder_ix(folder).is_none() {
-        a.go(.List { id: back })
-    }
-    a.dirty = true
+    a.toast = .Some(zonu.Toast { text: move text, seq: a.seq, undo: offer is .Undo })
+    cmds.after(TOAST_TIME, .ToastGone { seq: a.seq })
 }
 
 fn App.show(mut a: zonu.App, id: u64) {
@@ -589,15 +582,17 @@ fn App.show(mut a: zonu.App, id: u64) {
     a.leave_card(id)
     a.step_draft = ""
     a.comment_draft = ""
+    a.comment_typed = false
     a.comment_on = false
     a.blank = .None
     a.step_drag = .None
     a.checklist = zonu.Checklist {}
+    a.card.erased = ""
     a.reveal = ui.NO_KEY
     a.panel = .None
     let .Some(i) = a.book.todo_ix(id) else {
         a.open = 0
-        let _ = a.title.act(.Focus { on: false })
+        a.title.load("")
         a.note.doc = zonu.markdown.Doc.new()
         return
     }
@@ -619,7 +614,7 @@ fn App.show(mut a: zonu.App, id: u64) {
 /// Navigating away would discard work in progress.
 pub fn App.has_draft(a: zonu.App) -> bool {
     a.card.fresh is .Some(f) && !f.kept || !a.draft.is_empty() || !a.draft_tags.is_empty() || a.plan.is_some() || a.draft_dates.when.is_some() || !a.comment_draft.is_empty() || !a.step_draft.is_empty() ||
-        !a.title.marked.is_empty() || !a.note.mark.is_empty() || a.blank.is_some()
+        !a.title.marked.is_empty() || !a.note.mark.is_empty() || a.half.is_some() || a.blank.is_some()
 }
 
 pub fn App.go(mut a: zonu.App, to: zonu.Place) {
@@ -632,6 +627,7 @@ pub fn App.go(mut a: zonu.App, to: zonu.Place) {
     a.show_done = false
     a.popup = .None
     a.draft = ""
+    a.draft_typed = false
     a.draft_star = false
     a.draft_tags = []
     a.draft_plain = false
@@ -662,12 +658,14 @@ fn App.put_new(mut a: zonu.App, move p: zonu.quick.Parsed, starred: bool, place:
 }
 
 priv fn App.add(mut a: zonu.App) {
+    a.take_half()
     if !a.can_add() { return }
     let p = a.draft_parsed()
     if p.title.is_empty() { return }
     let plan = a.draft_plan()
     a.put_new(zonu.quick.Parsed { title: move p.title, due: plan.due, repeat: plan.repeat, remind: plan.remind }, a.draft_star, a.place, std.mem.replace(mut a.draft_dates, zonu.Dates {}), std.mem.take(mut a.draft_tags))
     a.draft = ""
+    a.draft_typed = false
     a.draft_star = false
     a.draft_plain = false
     a.plan = .None
@@ -681,6 +679,7 @@ priv fn App.editing(mut a: zonu.App) -> Option<u64> {
 }
 
 priv fn App.save_list(mut a: zonu.App) {
+    a.take_half()
     let name = a.new_name()
     if name.is_empty() { return }
     let fresh = a.list_draft.new_folder.trim().clone()
@@ -701,22 +700,24 @@ priv fn App.save_list(mut a: zonu.App) {
 }
 
 pub fn App.update(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Msg>) {
-    if msg is .Undo | .ToastUndo { a.paste_session += 1 }
-    let quiet = if a.quiet is .Some(q) && !(msg is .Tick) { q.seq } else { 0 }
-    let unsaved = std.mem.replace(mut a.dirty, false)
+    if msg is .Past { .. } { a.paste_session += 1 }
+    // The day that began meanwhile is the clock's doing, and no part of what comes now.
     if a.arrived != .Some(a.today) { a.arrivals(); a.saw_today(); a.entry_midnight() }
+    if !a.in_turn && a.is_deleting(msg) { a.write_last(mut cmds) }
+    // The history looks at the book without an empty new to-do, which is only in there while a message is handled.
+    let turn = a.begin_turn(msg)
+    if is_typed(msg) { a.half = .None }
     let inner = std.mem.replace(mut a.card.busy, true)
-    let next = a.book.next_id
-    if !inner { a.draft_in(mut msg) }
+    if !inner { a.card.before = a.book.next_id }
+    if !inner { a.draft_in(mut msg, turn is .Some(t) && t.deed is .Past) }
     let rows = zonu.card_view.date_rows(a)
     let (typing, composing) = (a.title.on, !a.title.marked.is_empty())
     a.respond(move msg, mut cmds)
     if typing && !a.title.on { a.leave_title(composing) }
     zonu.card_view.follow_dates(mut a, rows, mut cmds)
-    if !inner { a.finish_card(next) }
-    if a.dirty && a.quiet is .Some(q) && q.seq == quiet { a.quiet = .None }
+    if !inner { a.finish_card() }
     if a.dirty || !(a.popup is .Travel) { a.travel.words = .None }
-    a.dirty = a.dirty || unsaved
+    if move turn is .Some(t) { a.end_turn(move t) }
 }
 
 priv fn App.respond(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Msg>) {
@@ -751,8 +752,7 @@ priv fn App.deadline(mut a: zonu.App, ids: [u64], day: Option<i64>, mut cmds: ui
     a.act(allowed, .Due { day }, mut cmds)
     for i in edits { a.book.todos[i].fresh = .None; a.book.todos[i].changed = .Some(a.minute) }
     if kept > 0 {
-        let undo: Option<zonu.Removed> = if allowed.len() > 1 && !edits.is_empty() && move std.mem.take(mut a.toast) is .Some(t) { move t.undo } else { .None }
-        a.say(a.lang.series_kept(kept), move undo, mut cmds)
+        a.say(a.lang.series_kept(kept), if allowed.len() > 1 && !edits.is_empty() { .Undo } else { .None }, mut cmds)
     }
 }
 
@@ -782,8 +782,8 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
                 }
             }
         }
-        .Caught { text, link } => if a.catch_text(text, link) is .Some((id, title)) {
-            a.say(a.lang.said_caught(title), .Some(zonu.Removed { label: "", added: [id] }), mut cmds)
+        .Caught { text, link } => if a.catch_text(text, link) is .Some((_, title)) {
+            a.say(a.lang.said_caught(title), .Undo, mut cmds)
         }
         .Go { to } => a.go(to)
         .Search { text, tag } => zonu.travel.look_for(mut a, move text, tag)
@@ -800,7 +800,9 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .Focus { id } => cmds.focus(id)
         .Cycle { back } => a.cycle = .Some(back)
         .Escape => {
-            if a.step_drag.is_some() {
+            if a.card_layout.add is .Some(h) && !h.gone {
+                a.card_layout.add = .Some(zonu.adding.Held { gone: true, ..h })
+            } else if a.step_drag.is_some() {
                 a.cancel_steps(mut cmds)
             } else if a.carry is .Some(_) {
                 a.give_up()
@@ -825,6 +827,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .Draft { text } => {
             if text.is_empty() { a.draft_plain = false }
             a.tag_at = .None
+            a.draft_typed = true
             a.draft = move text
         }
         .DraftStar => {
@@ -843,7 +846,13 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .PlanCancel => a.close_plan(false, mut cmds)
         .AddFocus { on } => {
             a.add_focus = on
-            if !on { a.tag_at = .None }
+            if !on {
+                a.take_half()
+                a.tag_at = .None
+                a.draft_typed = false
+                // Such a field keeps its own history for as long as it is drawn. Coming back starts a new one.
+                cmds.retire(zonu.add_field())
+            }
         }
         .DraftTag { name } => {
             a.take_hint(name)
@@ -909,15 +918,8 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             a.rising.retain { x => !these.contains(x) }
         }
         .Delete { id } => a.act([id], .Delete, mut cmds)
-        .Undo => {
-            let was = std.mem.replace(mut a.quiet, .None)
-            if was is .Some(_) { a.take_back(move was, []) } else { a.undo_toast() }
-        }
-        .ToastUndo => a.undo_toast()
-        .ToastGone { seq } => {
-            if a.toast is .Some(t) && t.seq == seq { a.toast = .None }
-            if a.quiet is .Some(q) && q.seq == seq { a.quiet = .None }
-        }
+        .Past { act } => a.walk_past(act)
+        .ToastGone { seq } => if a.toast is .Some(t) && t.seq == seq { a.toast = .None }
         .Trouble { text } => a.say(move text, .None, mut cmds)
         .ShowDone => {
             a.popup = .None
@@ -983,6 +985,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .StepDelete { id, cut, written } => a.step_delete(id, cut, written, mut cmds)
         .StepNext { id } => a.step_next(id, mut cmds)
         .StepBack { id } => a.step_back(id, mut cmds)
+        .Compose { half, left } => if left { a.take_half() } else { a.half = move half }
         .StepFocus { id, on, grip } => a.step_focus(id, on, grip, mut cmds)
         .StepMove { drag } => a.step_move(drag)
         .StepDrop { drag } => a.step_drop(drag)
@@ -995,15 +998,28 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
                 a.say(a.lang.said_step_out(title), .None, mut cmds)
             }
         }
-        .CommentDraft { text } => a.comment_draft = move text
-        .CommentFocus { on } => a.comment_on = on
+        .CommentDraft { text } => {
+            a.comment_typed = true
+            if text.trim().len() >= a.comment_draft.trim().len() { a.card.erased = "" } else if a.card.erased.is_empty() { a.card.erased = a.comment_draft.clone() }
+            a.comment_draft = move text
+        }
+        .CommentFocus { on } => {
+            a.comment_on = on
+            if !on {
+                a.take_half()
+                a.comment_typed = false
+                cmds.retire(zonu.comment_field(a))
+            }
+        }
         .CommentAdd => {
+            a.take_half()
             let text = a.comment_draft.trim().clone()
             if text.is_empty() { return }
             let id = a.book.fresh_id()
             let at = a.minute
             if a.editing() is .Some(i) { a.book.todos[i].comments.push(zonu.Comment { id, text: move text, at }) }
             a.comment_draft = ""
+            a.comment_typed = false
             a.hear(.Added)
             a.reveal = zonu.comment_row(a, id)
             // Back from the button, ready for the next one.
@@ -1030,9 +1046,9 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .Print => zonu.share.print(mut a, mut cmds)
         .Exchange { act } => {
             let .Some(taken) = a.exchange(move act) else { return }
-            let zonu.exchange.Taken { said, undo, place } = move taken
+            let zonu.exchange.Taken { said, place } = move taken
             a.update(.Go { to: place }, mut cmds)
-            a.say(move said, .Some(move undo), mut cmds)
+            a.say(move said, .Undo, mut cmds)
         }
         .Appearance { act } => a.appearance(act)
         .News { read } => {
@@ -1103,19 +1119,21 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .Dates { act } => {
             let focus = a.date_focus(act)
             let words = a.date_act(move act)
-            if !words.is_empty() { a.say(move words, .None, mut cmds) }
+            if !words.is_empty() { a.say(move words, if a.dirty { .Undo } else { .None }, mut cmds) }
             if a.popup is .Dates { .. } && !focus.is_none() { cmds.focus(focus) }
             if a.popup is .DateAsk && a.date_ask is .Some(ask) { cmds.focus(zonu.dialog("ask").child("foot").child(if ask.can() { "sure" } else { "ok" })) }
         }
         .CopyLink => zonu.copy_link.copy(mut a, mut cmds)
         .Links { action } => a.links.ask(action)
-        .Settings { open } => { a.links.hide(); a.show_settings(open) }
+        .Sync { act } => a.sync_act(move act, mut cmds)
+        .Settings { open } => { a.links.hide(); a.sync_hide(); a.show_settings(open) }
         .Updates { ask } => a.updates.ask(ask)
         .DockIcon { which } => a.choose_icon(which, mut cmds)
         .Tab { to } => {
-            if to is .Icon && a.channel is .Nightly { return }
+            if !a.tabs().contains(to) { return }
             a.keys.cancel()
             a.links.hide()
+            a.sync_hide()
             a.tab = to
             cmds.focus(ui.key("settings").child("bar").child("line").child("tab").index(to.ix()))
         }
@@ -1163,11 +1181,11 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .FolderDelete { id } => {
             a.popup = .None
             let gone = a.book.remove_folder(id, a.lang)
-            if move gone is .Some(r) {
+            if move gone is .Some(label) {
                 a.dirty = true
                 a.hear(.Removed)
                 if a.place == (.Area { id }) { a.go(.Anytime) }
-                a.say(a.lang.said_removed_folder(r.label), .Some(move r), mut cmds)
+                a.say(a.lang.said_removed_folder(label), .Undo, mut cmds)
             }
         }
         .FolderPeek { seq } => a.peek_in(seq, mut cmds)

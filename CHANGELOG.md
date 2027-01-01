@@ -61,6 +61,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
   right-click in the note. Change the keys in Settings → Shortcuts.
 - In a list, Return starts the next item and ends the list on an empty one. Click the box of a task in a note to tick it.
 - Notes and comments also recognise email, phone, Things and Obsidian links. A file is only shown in the Finder.
+- Undo with ⌘Z and redo with ⇧⌘Z thousands of steps back, for everything you do to to-dos and lists, until you quit Zonu.
+  That includes imports and what scripts and Zonu links change. The Edit menu says what comes next.
 
 - File → Import… brings in to-dos from Zonu exports, JSON written for Things, Todoist and other CSV files, and text or
   Markdown files. File → Export… writes everything to a Zonu file or as text. Before printing you choose which to-dos and
@@ -72,6 +74,10 @@ Zonu was called Ding until 0.1.0. What that version had is in
   tags for everything you selected. Rows show the tags of a to-do. What’s in a tagged list or folder is found by that tag, too.
 - Type `#home` in a title and it becomes the tag “home” when you’re done, no longer part of the title. Older titles stay as
   they are until you edit them. Searching for `#home` finds both, and works together with words and commands such as `/today`.
+- A to-do opens in its place in the list, with all that belongs to it. What it doesn’t have yet waits as a small button at its foot.
+- ⌘N opens a new to-do right in the list, and Space puts one under those you selected. Or drag Add from the toolbar to where the
+  to-do belongs, between two others or onto a list in the sidebar.
+- Find words in the note and the subtasks of the open to-do with ⇧⌘F, and replace them with ⌥⇧⌘F. ⌘G goes to the next match.
 - Over the to-dos of a page stand the tags they have. Click one to see only what has it, ⌘-click for several, or No Tag for
   the rest. ⌃Escape shows everything again.
 - The results for a tag also name the projects that have it, even with nothing to do in them. Quick Search finds a tag that

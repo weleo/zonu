@@ -84,8 +84,13 @@ add bar has a calendar for the start and a flag for the deadline and the repeat.
 
 An open to-do has no panel either. It opens as a card in its list (`view/card.blood`), its neighbours stay around it, and the page
 scrolls no further than it has to. Return or a double-click opens it with the caret in the title; Escape, ⌘Return, a click beside it or
-the arrow keys close it and keep what was written. What it doesn't have yet waits as a small button at its foot. In the Trash it opens
-to be read only (`view/preview.blood`).
+the arrow keys close it and keep what was written. What it doesn't have yet waits as a small button at its foot. In the Trash a
+sheet shows it to be read (`view/trash.blood`).
+
+A new to-do starts as such a card, too: ⌘N where the add bar would put it, Space under the picked rows, and the Add button of the
+toolbar wherever it is dragged, in the list or onto the sidebar (`view/adding.blood`). Nothing is saved before there is something in
+it. In Classic ⌘N goes to the add bar, as in Wunderlist, and Space opens the row. ⇧⌘F finds in the note and the subtasks of the open
+to-do, ⌥⇧⌘F replaces there (`view/find_bar.blood`).
 
 Search differs from Wunderlist's on purpose. The box in the title bar opens Quick Search over the page (`core/travel.blood`,
 `view/travel.blood`), as typing anywhere does, and the page changes only when something is chosen. All results, also from
@@ -96,8 +101,8 @@ have them), "every weekday" as a repeat, and keeping a heading from standing alo
 
 Completed and canceled are two states. The Logbook shows Today and then months, each finished project as one row. Finished
 items go there at once, daily or by hand, and wait in their lists until then. Deleted to-dos and projects stay in the Trash
-until it is emptied, which can't be undone and also ends undo for everything before. Of [this part](parity/specs/08-logbook-trash.md),
-undo for Put Back and for reopening or canceling a project is still missing.
+until it is emptied, which can't be undone and also ends undo for everything before. Put Back, Log Completed, and finishing, canceling
+or reopening a project can be undone like everything else ([this part](parity/specs/08-logbook-trash.md)).
 
 To-dos, projects and what is in the Trash can be dropped on every place in the sidebar that has a meaning for them. Text,
 links, messages and files from other apps become new to-dos where they are let go, or in the Inbox when dropped on the Dock
