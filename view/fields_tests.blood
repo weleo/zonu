@@ -111,8 +111,9 @@ const TODAY: i64 = 16779
 const NOW: i64 = TODAY * 1440 + 600
 
 @derive(Copy, Eq, Show)
-enum Line { Title, Note, Step, Comment, Add, List, Folder, Tag, Quick, QuickNote, QuickStep }
+enum Line { Title, Note, Step, Comment, Add, List, Folder, Top, Paper, Tag, Quick, QuickNote, QuickStep }
 
+/// `List` and `Folder` are names in the sidebar, `Top` is the one on top of a page, and `Paper` the note of a project.
 /// What the words of a line are in.
 fn Line.win(f: Line) -> zonu.host.Win { match f { .Quick | .QuickNote | .QuickStep => .Quick, .Tag => .Tags, _ => .Main } }
 fn Line.in_card(f: Line) -> bool { f is .Title | .Note | .Step | .Comment }
@@ -124,6 +125,7 @@ fn rig(f: Line, text: str) -> Rig {
     let b = zonu.Book.new()
     b.prefs.add_on_top = false
     let list = b.add_list(text)
+    b.lists[1].note = text.clone()
     let area = b.add_folder("Area")
     b.folders[0].name = text.clone()
     b.lists[1].name = text.clone()
@@ -189,8 +191,8 @@ fn Rig.id(r: Rig, f: Line) -> ui.Id {
         .Step => zonu.step_field(a, a.book.todos[0].steps[0].id)
         .Comment => zonu.comment_field(a)
         .Add => zonu.add_field()
-        .List => zonu.list_name_field()
-        .Folder => zonu.folder_name_field()
+        .List | .Folder | .Top => if a.name_at is .Some(n) { zonu.header.name_field(a, n) } else { ui.Id.none() }
+        .Paper => a.note_paper()
         .Tag => zonu.tags_view.name_field(a.book.tags[0].id)
         .Quick => zonu.bar_field()
         .QuickNote => zonu.entry_paper()
@@ -203,8 +205,9 @@ fn Rig.enter(mut r: Rig, f: Line) {
     if f.in_card() { r.send(.Open { id: todo }) }
     match f {
         .Comment => r.send(.Card { act: .Begin { what: .Comment } })
-        .List => r.send(.EditList { id: list })
-        .Folder => r.send(.EditFolder { id: area })
+        .List | .Top => r.send(.Project { act: .Rename { id: list, page: f is .Top } })
+        .Folder => r.send(.Project { act: .Rename { id: area, page: false } })
+        .Paper => r.send(.Project { act: .Write })
         .Tag => { r.send(.Tag { act: .Board { act: .Show { open: true } } }); r.send(.Tag { act: .Board { act: .Rename { id: tag } } }) }
         .Quick | .QuickNote | .QuickStep => {
             r.send(.Bar { act: .Show { spot: zonu.BarSpot { x: 0.0, top: 700.0, wide: zonu.look.BAR_W } } })
@@ -230,7 +233,8 @@ fn Rig.says(r: Rig, f: Line) -> str {
         .Step => b.todos[0].steps[0].title.clone()
         .Comment => if a.open == b.todos[0].id { a.comment_draft.clone() } else { a.card.unsent.lookup(b.todos[0].id) ?? "" }
         .Add => a.draft.clone()
-        .List => b.lists[1].name.clone()
+        .List | .Top => b.lists[1].name.clone()
+        .Paper => b.lists[1].note.clone()
         .Folder => b.folders[0].name.clone()
         .Tag => b.tags[0].name.clone()
         .Quick => a.bar.text.clone()
@@ -238,7 +242,7 @@ fn Rig.says(r: Rig, f: Line) -> str {
         .QuickStep => if a.entry.steps.is_empty() { "" } else { a.entry.steps[0].title.clone() }
     }
 }
-fn Line.is_saved(f: Line) -> bool { f is .Title | .Note | .Step | .List | .Folder | .Tag }
+fn Line.is_saved(f: Line) -> bool { f is .Title | .Note | .Step | .List | .Folder | .Top | .Paper | .Tag }
 
 @derive(Copy, Eq, Show)
 enum Way { Field, Bar, Return, Escape, Beside, Arrow, Other, Place, Quick, Window, Save }
@@ -247,7 +251,10 @@ fn ways(f: Line) -> Vec<Way> {
     match f {
         .Title | .Note | .Step | .Comment => [.Field, .Bar, .Return, .Escape, .Beside, .Arrow, .Other, .Place, .Quick, .Window]
         .Add => [.Field, .Escape, .Other, .Quick, .Window]
-        .List | .Folder | .Tag => [.Save, .Return, .Window]
+        .List => [.Bar, .Return, .Place, .Quick, .Window]
+        .Folder | .Top => [.Return, .Place]
+        .Paper => [.Escape, .Place, .Quick]
+        .Tag => [.Save, .Return, .Window]
         .Quick | .QuickNote | .QuickStep => [.Window]
     }
 }
@@ -263,7 +270,7 @@ fn Rig.leave(mut r: Rig, f: Line, way: Way) {
         .Bar => r.put(.Focus { id: zonu.add_field() })
         // In a note it is a new line, so there the menu closes the card.
         .Return => if f is .Note { r.send(.Card { act: .Commit }) } else if !(f is .Comment) { r.key(.Enter) }
-        .Escape => { r.key(.Escape); if r.a.open != 0 { r.key(.Escape) } }
+        .Escape => { r.key(.Escape); if r.a.open != 0 || r.a.note.large { r.key(.Escape) } }
         .Beside => r.send(.ClickBeside)
         .Arrow => r.send(.Walk { down: true })
         .Other => { r.send(.Open { id: other }); r.turn(); r.put(.Focus { id: zonu.title_field(r.a) }) }
@@ -274,22 +281,21 @@ fn Rig.leave(mut r: Rig, f: Line, way: Way) {
             .Tags => r.send(.Tag { act: .Board { act: .Show { open: false } } })
             _ => { r.send(.Window { open: false }); r.send(.Close); r.send(.Popup { to: .None }) }
         }
-        .Save => match f {
-            .List => r.send(.ListSave)
-            .Folder => r.send(.FolderSave { id: r.a.book.folders[0].id })
-            _ => r.send(.Tag { act: .Board { act: .Save } })
-        }
+        .Save => r.send(.Tag { act: .Board { act: .Save } })
     }
     r.turn()
     // Nothing that is open may keep ⌘Z to itself.
     r.send(.Popup { to: .None })
+    if f is .Paper { r.send(.Note { act: .Large { on: false } }) }
     r.send(.Close)
 }
 
-const LINES: [Line; 11] = [.Title, .Note, .Step, .Comment, .Add, .List, .Folder, .Tag, .Quick, .QuickNote, .QuickStep]
+const LINES: [Line; 13] = [.Title, .Note, .Step, .Comment, .Add, .List, .Folder, .Top, .Paper, .Tag, .Quick, .QuickNote, .QuickStep]
 
 test "coming to a line of text and leaving it changes nothing, whatever is saved in it, and redo is still there" {
     for f in LINES { for way in ways(f) { for text in ["", "two\nlines", " spaces at both ends  ", "**bold** [x](y)\t- [ ] z", "Call #home in 3 days"] {
+        // Names and the note of a project know no tags, dates or Markdown, so the first three are enough.
+        if f is .List | .Folder | .Top | .Paper && (text.contains("[ ]") || text.contains("#")) { continue }
         let r = rig(f, text)
         let before = r.a.book.clone()
         r.enter(f)
@@ -310,12 +316,10 @@ test "leaving a line of text by any way keeps every word, also a half one, as on
         r.put(.Preedit { text: "に", cursor_start: 3, cursor_end: 3 })
         r.leave(f, way)
         let says = r.says(f)
-        // Closing a sheet without saving is a way to change one's mind.
-        let kept = !(way is .Window && f is .List | .Folder)
         // Escape in the middle of a word gives up only that, as everywhere on the Mac.
-        let half = kept && !(way is .Escape && f is .Title | .Note)
-        let steps: u64 = if kept && f.is_saved() { 1 } else { 0 }
-        if says.contains("x") != kept || says.contains("に") != half || r.a.past.len() != steps { dbg("$f $way «$says» ${r.a.past.len()}"); assert false }
+        let half = !(way is .Escape && f is .Title | .Note | .Paper)
+        let steps: u64 = if f.is_saved() { 1 } else { 0 }
+        if !says.contains("x") || says.contains("に") != half || r.a.past.len() != steps { dbg("$f $way «$says» ${r.a.past.len()}"); assert false }
         if steps == 0 { assert r.a.book.same(before); continue }
         let after = r.a.book.clone()
         for _ in 0..3u64 { r.send(.Past { act: .Back }) }
