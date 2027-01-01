@@ -22,10 +22,11 @@ pub enum Item {
     Reminders
     Export
     Find
-    /// Find in the open to-do.
+    /// Find in the open to-do or the project note.
     Text { key: zonu.find.Key }
     Copy
     CopyLink
+    CopyJson
     Paste
     Side
     NoSide
@@ -39,11 +40,14 @@ pub enum Item {
     EditTags
     /// Due this many days from today, or no longer due.
     Due { days: Option<i64> }
+    Repeat
+    NewRepeat
     Date { key: zonu.DateKey }
     PickDate { kind: zonu.DateKind }
     /// Opens the list of places for to-dos or for projects.
     Move
     Duplicate
+    Convert
     Parent
     Info
     Delete
@@ -56,14 +60,16 @@ pub enum Item {
     /// Go To: all places, to pick one or type its name.
     Navigate
     Mark { how: zonu.markdown.Mark }
+    Spell { what: zonu.spell.Command }
     Fold { act: zonu.FoldAct }
 }
 
-/// 0 is a separator. 127 is a click on the Dock icon.
-pub const DOCK: u32 = 127
+/// 0 is a separator. The fixed numbers stand at the end of the three words of bits (`state`), the same as in mac/menu.m.
+/// Every command has to stay below them. This one is a click on the Dock icon.
+pub const DOCK: u32 = 191
 /// The toolkit's own two. mac/menu.m only asks whether they can be chosen.
-const UNDO: u64 = 126
-const REDO: u64 = 125
+const UNDO: u64 = 190
+pub const REDO: u64 = 189
 
 const ITEMS: Vec<zonu.menu.Item> = [r.item for r in zonu.keys.ROWS if !(r.item is .Line)]
 
@@ -78,15 +84,17 @@ pub fn item(n: u32) -> Option<zonu.menu.Item> {
 
 /// Which items can be chosen and which have a tick, one bit for each number. `field` is whether a line of text has the
 /// keyboard: that has a history of its own, and so has the note.
-pub fn state(a: zonu.App, field: bool = false) -> ([u64; 2], [u64; 2]) {
-    let can: [u64; 2] = [0, 0]
-    let on: [u64; 2] = [0, 0]
+pub fn state(a: zonu.App, field: bool = false) -> ([u64; 3], [u64; 3]) {
+    let can: [u64; 3] = [0; 3]
+    let on: [u64; 3] = [0; 3]
     let n = 0u64
     // A dialog has the window to itself until it is closed.
     let free = a.popup is .None
     let ids = if free { a.targets_by_book() } else { [] }
     let any = !ids.is_empty()
     let heads = if free { a.heading_targets() } else { [] }
+    let finish: Vec<u64> = if !a.window || !a.title_bar.front { [] }
+        else if free && !any && a.page_project() is .Some(id) { [id] } else { ids.clone() }
     let moving: Option<bool> = if any { a.moves_as(ids) } else { .None }
     let todos = moving == .Some(false)
     let editable = any && (todos || ids.len() == 1 && moving == .Some(true)) && a.will_complete(ids)
@@ -108,46 +116,51 @@ pub fn state(a: zonu.App, field: bool = false) -> ([u64; 2], [u64; 2]) {
         let word = n / 64
         let bit = 1u64 << (n % 64)
         if (match i {
-            .Complete | .Cancel if quick || on_steps => !quick && !steps.is_empty()
+            .Complete | .Cancel if quick || on_steps => !quick && a.window && a.title_bar.front && !steps.is_empty()
             .ToggleSide => free && !a.keys.map.classic && !a.side_locked()
             .Side | .NoSide => free && a.keys.map.classic && !a.side_locked()
             .Print => rows || free && zonu.share.has_all(a)
             .Mail | .Share | .Copy => rows || free && zonu.share.has_text(a)
             .CopyLink => free && (any || a.query.is_empty())
+            .CopyJson => free && (any || zonu.copy_json.shown(a).is_some())
             .Find | .NewTodo if quick => true
             .NewHeading => free && !quick && a.takes_headings()
             .GroupHeading => free && !quick && !a.to_group().is_empty()
             .Star | .Due { .. } | .PickDate { .. } | .EditTags if draft => true
             .Date { key } if draft => key.on_draft(a.today).is_some()
-            .Complete | .Star | .Due { .. } | .Date { .. } | .PickDate { .. } | .EditTags | .Move | .Duplicate | .Parent | .Info | .Delete if quick => false
-            .Complete => any && !tick
+            .Complete | .Star | .Due { .. } | .Date { .. } | .PickDate { .. } | .EditTags | .Repeat | .Move | .Duplicate | .Convert | .Parent | .Info | .Delete if quick => false
+            .Complete => !finish.is_empty() && !tick
             .EditTags => if a.name_at is .Some(n) { free && n.id != 0 } else { any }
-            .Move => moving.is_some()
-            .Duplicate => heads.len() == 1 || todos || ids.len() == 1 && a.book.is_project(ids[0])
+            .Move => moving.is_some() || !heads.is_empty() && a.headings_can_move()
+            .Convert => todos && ids.len() == 1 && editable
+            .Duplicate => heads.len() == 1 || todos || any && ids.all({ id => a.book.is_project(id) })
             .Date { .. } => dates
+            .Repeat => free && a.to_repeat() is .Some(_)
             .Star | .Due { .. } => todos
             .Delete => any || !heads.is_empty()
             .Parent => any && a.book.parent_of(ids[0]).is_some()
             .Info => free && a.info_goal(ids).is_some()
             // Only opens something, so it also works while the open to-do is being written.
-            .Text { key } => !quick && a.can_find() && (key is .Find | .Replace || !a.found().is_empty())
-            .PickDate { .. } => (editable || fresh) && a.title.marked.is_empty() && a.note.mark.is_empty() || free && (a.add_focus && a.can_add() || !any && a.date_goal([]).is_some())
+            .Text { key } => a.can_find() && (if key is .Replace { a.open != 0 } else { key is .Find || !a.found().is_empty() })
+            .PickDate { .. } => (editable || fresh) && a.title.marked.is_empty() && a.note.mark.is_empty() || free && (a.add_focus && a.can_add() || !any && heads.is_empty() && a.date_goal([]).is_some())
             .QuickAdd | .Main | .TagWindow | .News | .Website => true
             .Check => free && !(a.updates.status is .Ready { .. })
+            .Spell { what } => what is .Stop || free && !quick && what.enabled(a.spell)
             .Mark { how } => if how is .Tick | .Drop { task } else { writing }
             .Fold { act: .Later } => free && a.can_fold_later()
-            .Cancel => any && !drop
+            .Cancel => !finish.is_empty() && !drop
             .LogAll => free && a.book.has_waiting()
             .Restart => free && a.updates.can_install && a.updates.status is .Ready { .. }
             _ => free
         }) { can[word] = can[word] | bit }
         if (match i {
             .Complete | .Cancel if on_steps => !steps.is_empty() && !a.will_finish_steps(steps, i is .Cancel)
-            .Cancel => any && !a.will_cancel(ids)
+            .Spell { what } => what.checked(a.spell)
+            .Cancel => !finish.is_empty() && !a.will_cancel(finish)
             .Go { to } => a.place == to && a.query.is_empty()
             .Fold { act: .Later } => a.can_fold_later() && (if a.place is .Area { .. } { a.show_done } else { a.show_later })
             .Fold { act: .NextSteps { n: most } } => a.book.prefs.next_steps == most
-            .Complete => any && !a.will_complete(ids)
+            .Complete => !finish.is_empty() && !a.will_complete(finish)
             .Star => if quick { draft && a.bar.star } else { todos && !a.will_star(ids) }
             _ => false
         }) { on[word] = on[word] | bit }
@@ -157,8 +170,8 @@ pub fn state(a: zonu.App, field: bool = false) -> ([u64; 2], [u64; 2]) {
     let (back, again) = if writing && quick { (a.entry.pen.can_undo(), a.entry.pen.can_redo()) }
         else if writing && !a.note.passes_undo() { (a.note.can_undo(), a.note.can_redo()) }
         else { (a.can_undo(), a.can_redo()) }
-    if words || main && back { can[1] = can[1] | 1u64 << (UNDO - 64) }
-    if words || main && again { can[1] = can[1] | 1u64 << (REDO - 64) }
+    if words || main && back { can[UNDO / 64] = can[UNDO / 64] | 1u64 << (UNDO % 64) }
+    if words || main && again { can[REDO / 64] = can[REDO / 64] | 1u64 << (REDO % 64) }
     (can, on)
 }
 
@@ -176,8 +189,10 @@ pub fn history(a: zonu.App, field: bool = false) -> str {
 
 /// What choosing `i` sends. All but Quick Add and the website happens in the main window, so that opens first.
 pub fn msgs(a: zonu.App, i: zonu.menu.Item) -> Vec<zonu.Msg> {
+    if i is .Complete | .Cancel && (!a.window || !a.title_bar.front || a.bar.up.is_some()) { return [] }
     // With Quick Add open, these two switch it over, and the others change its draft.
     if a.bar.up is .Some(_) {
+        if i is .Repeat { return [] }
         if i is .NewTodo { return [.Bar { act: .Find { on: false } }] }
         if i is .Find { return [.Bar { act: .Find { on: true } }] }
         if i is .Star { return [.Bar { act: .Star }] }
@@ -189,6 +204,7 @@ pub fn msgs(a: zonu.App, i: zonu.menu.Item) -> Vec<zonu.Msg> {
     }
     let out: Vec<zonu.Msg> = match i {
         .Line => return []
+        .Spell { what } => return if what is .Stop || a.popup is .None && a.bar.up.is_none() && what.enabled(a.spell) { [.Spell { act: what.act() }] } else { [] }
         .Shortcuts => return [.Tab { to: .Shortcuts }, .Settings { open: true }]
         .Mark { how } => return [.Note { act: .Mark { how } }]
         .News => return [.News { read: true }]
@@ -220,6 +236,7 @@ pub fn msgs(a: zonu.App, i: zonu.menu.Item) -> Vec<zonu.Msg> {
         .Navigate => [.Travel { act: .Open { text: "", all: true } }]
         .Copy => [.Copy]
         .CopyLink => [.CopyLink]
+        .CopyJson => [.CopyJson]
         .Paste => [.Paste]
         .Fold { act } => [.Fold { act }]
         .ToggleSide => [.Side { hidden: !a.side_gone() }]
@@ -227,22 +244,23 @@ pub fn msgs(a: zonu.App, i: zonu.menu.Item) -> Vec<zonu.Msg> {
         .Side => [.Side { hidden: false }]
         .NoSide => [.Side { hidden: true }]
         .Go { to } => [.Go { to }]
-        .Complete => if a.step_targets().is_some() { [.Log { act: .Steps { cancel: false } }] } else { [.Act { what: .Done }] }
-        .Cancel => [.Log { act: if a.step_targets().is_some() { .Steps { cancel: true } } else { .Cancel } }]
+        .Complete | .Cancel => [a.finish_key(i is .Cancel)]
+        .Convert => {
+            let ids = a.targets()
+            if ids.len() != 1 || a.book.todo_ix(ids[0]).is_none() { return [] }
+            [.Project { act: .Convert { id: ids[0] } }]
+        }
         .LogAll => [.Log { act: .All }]
         .Star => [.Act { what: .Star }]
         .EditTags => [.Tag { act: .Pick { owners: [] } }]
         .Due { days } => [.Act { what: .Due { day: match days { .Some(n) => .Some(a.today + n), .None => .None } } }]
+        .Repeat => [.Repeat { act: .Ask }]
+        .NewRepeat => [.Repeat { act: .New }]
         .Date { key } => if a.date_keys() { [.Dates { act: .Key { key } }] } else { return [] }
         .PickDate { kind } => [.Dates { act: .Call { kind } }]
         .Move => [.Project { act: .Move { ids: [] } }]
         .Duplicate if a.heading_target() != 0 => [.Heading { act: .Duplicate { id: a.heading_target() } }]
-        .Duplicate => {
-            let ids = a.targets()
-            if ids.len() == 1 && a.book.is_project(ids[0]) { [.DuplicateList { id: ids[0] }] }
-            else if a.moves_as(ids) == .Some(false) { [.Project { act: .Duplicate }] }
-            else { [] }
-        }
+        .Duplicate => [.Project { act: .Duplicate }]
         .Parent => [.Project { act: .Parent }]
         .Info => if a.info_goal(a.targets_by_book()) is .Some(id) { [.Popup { to: .Info { id } }] } else { return [] }
         // The marked steps, not the to-do around them, wherever the caret is.

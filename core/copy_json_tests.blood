@@ -1,0 +1,115 @@
+/// A copy as JSON makes the same again when a link brings it back.
+namespace zonu.copy_json
+
+const TODAY: i64 = 20816
+const TOKEN: str = "1234567890abcdef1234567890abcdef"
+
+fn send(b: zonu.Book, command: str) -> Option<zonu.Book> {
+    let r = zonu.link.read("${zonu.link.scheme()}:///$command&auth-token=$TOKEN")?
+    let cmd = r.command(TOKEN, zonu.dates.Now { minute: TODAY * 1440 }, { t => t.ns / 60_000_000_000 })?
+    zonu.command.apply(b, cmd, TODAY * 1440)?.book
+}
+
+test "what was copied as JSON comes back through a link with everything that a link can say" {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    b.tags = [zonu.Tag { id: b.fresh_id(), name: "Büro, \"laut\"" }]
+    let tag = b.tags[0].id
+    let id = b.add_list("Trip \\ 2027")
+    b.lists[1].note = "One\ntwo"
+    b.lists[1].tags = [tag]
+    b.lists[1].when = .Some(.Someday)
+    let steps: Vec<zonu.Step> = [zonu.Step { id: b.fresh_id(), title: "a", done: true }, zonu.Step { id: b.fresh_id(), title: "b", done: true, canceled: .Some(.Yes) }, zonu.Step { id: b.fresh_id(), title: "c" }]
+    b.add(zonu.Todo { id: 0, list: id, title: "Pack \"it\"", note: "x\ty", tags: [tag], due: .Some(TODAY + 9), starred: true, steps: move steps
+        when: .Some(.Day { day: TODAY + 2 }), remind: .Some((TODAY + 2) * 1440 + 545) })
+    b.add(zonu.Todo { id: 0, list: id, title: "Evening", when: .Some(.Day { day: TODAY, evening: true }) })
+    b.add(zonu.Todo { id: 0, list: id, title: "Gone", done_at: .Some(3), canceled: .Some(.Yes), when: .Some(.Day { day: -1 }), remind: .Some(-900), reminded: true })
+    let a = zonu.App { book: b.clone(), today: TODAY, minute: TODAY * 1440, place: .List { id } }
+    let (text, n) = text(a)
+    assert n == 1
+    let data = ""
+    std.url.encode_component(mut data, text)
+    let .Some(c) = send(b, "json?data=$data") else { assert false; return }
+    assert c.lists.len() == 3 && c.lists[2].name == b.lists[1].name && c.lists[2].note == "One\ntwo" && c.lists[2].tags == [tag] && c.lists[2].when == .Some(.Someday)
+    assert c.todos.len() == 6
+    for i in 0..3u64 {
+        let (old, new) = (c.todos[i].clone(), c.todos[i + 3].clone())
+        assert new.list == c.lists[2].id && new.title == old.title && new.note == old.note && new.tags == old.tags && new.due == old.due
+        assert new.starred == old.starred && new.when == old.when && new.remind == old.remind && new.is_done() == old.is_done() && new.canceled == old.canceled
+        assert [(s.title.clone(), s.done, s.canceled) for s in new.steps] == [(s.title.clone(), s.done, s.canceled) for s in old.steps]
+    }
+}
+
+test "the link of a filtered page opens it with the filter, and notes follow no other kind" {
+    let b = zonu.Book.new()
+    for name in ["Küche & Bad", "a,b", "Twin", "twin"] { let id = b.fresh_id(); b.tags.push(zonu.Tag { id, name: name.clone() }) }
+    let a = zonu.App { book: move b, place: .Anytime }
+    let (first, last) = (a.book.tags[0].id, a.book.tags[3].id)
+    let cases: Vec<(zonu.tags.Filter, Vec<u64>)> = [(zonu.tags.Filter { ids: [first, last] }, [first, last]), (zonu.tags.Filter { none: true }, [0])]
+    for (filter, ids) in cases {
+        a.filter = filter.clone()
+        let url = "${zonu.copy_link.prefix()}anytime${zonu.copy_link.filtered(a)}"
+        assert zonu.copy_link.is_item(url)
+        let .Some(r) = zonu.link.read(url) else { assert false; return }
+        let .Some(cmd) = r.command("", zonu.dates.Now { minute: 0 }, { _ => 0 }) else { assert false; return }
+        assert zonu.command.apply(a.book, cmd, 0) is .Some(out) && out.result.destination == .Page { place: .Anytime, filter: ids.clone() }
+    }
+    for more in ["&filter-id=", "&filter-id=4,", "&filter-id=4,4", "&filter-id=0,4", "&filter-id=04", "&filter-id=4&reveal=true", "&filter-id=4&x-success=demo://x", "&auth-token=a", "&filter=Twin"] {
+        assert !zonu.copy_link.is_item("${zonu.copy_link.prefix()}anytime$more")
+    }
+}
+
+test "a filtered project never supplies unselected rows to Copy as JSON" {
+    let a = zonu.App { book: zonu.Book.new(), today: TODAY }
+    let id = a.book.add_list("Garden")
+    let tag = a.book.fresh_id()
+    a.book.tags = [zonu.Tag { id: tag, name: "Home" }]
+    let one = a.book.add(zonu.Todo { id: 0, list: id, title: "Dig", tags: [tag] })
+    a.book.add(zonu.Todo { id: 0, list: id, title: "Other" })
+    a.links.token = TOKEN
+    a.place = .List { id }
+    a.filter.ids = [tag]
+    a.picked = [one]
+    let (json, count) = text(a)
+    assert count == 1 && json.contains("Dig") && !json.contains("Other") && !json.contains(TOKEN)
+    a.picked = []
+    assert text(a).1 == 0
+}
+
+test "selected projects and to-dos come back in order, without unrelated rows" {
+    let a = zonu.App { book: zonu.Book.new(), today: TODAY, place: .Logbook }
+    a.book.prefs.add_on_top = false
+    for title in ["Trip", "Garden"] {
+        let id = a.book.add_list(title)
+        let at = a.book.lists.len() - 1
+        a.book.lists[at].set_state(.Canceled { at: TODAY * 1440 + at.to_i64() })
+        a.book.lists[at].when = .Some(.Anytime)
+        a.book.add(zonu.Todo { id: 0, list: id, title: "In $title", when: .Some(.Anytime), done_at: .Some(TODAY * 1440) })
+    }
+    a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Other" })
+    a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Finished", done_at: .Some(TODAY * 1440) })
+    a.pick_all()
+    let (json, count) = text(a)
+    assert count == 3 && !json.contains("Other")
+    let data = ""
+    std.url.encode_component(mut data, json)
+    let .Some(b) = send(a.book, "json?data=$data") else { assert false; return }
+    assert b.lists.len() == 5 && b.todos.len() == 7
+    assert b.lists[3].name == "Garden" && b.lists[3].canceled.is_some() && b.lists[3].when == .Some(.Anytime)
+    assert b.todos[4].list == b.lists[3].id && b.todos[4].title == "In Garden" && b.todos[4].when == .Some(.Anytime)
+    assert b.todos[6].title == "Finished" && zonu.store.parse(std.json.encode(b)) == .Some(b.clone())
+}
+
+test "a heading selection never falls back to copying the whole project" {
+    let a = zonu.App { book: zonu.Book.new(), today: TODAY }
+    let id = a.book.add_list("Garden")
+    let .Some(h) = a.book.new_heading(id, "Beds") else { assert false; return }
+    let one = a.book.add(zonu.Todo { id: 0, list: id, title: "Dig" })
+    a.book.add(zonu.Todo { id: 0, list: id, title: "Other" })
+    a.place = .List { id }
+    assert text(a).1 == 1
+    a.picked = [h]
+    assert shown(a).is_none() && !text(a).0.contains("Other")
+    a.picked = [h, one]
+    assert shown(a).is_none() && !text(a).0.contains("Other")
+}

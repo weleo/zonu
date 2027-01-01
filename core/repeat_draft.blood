@@ -1,0 +1,386 @@
+/// What the Repeat dialog holds until it is saved. No screen in here: every question of the dialog is a field or a function,
+/// and `Book.save_repeat` is the only thing that touches the book.
+namespace zonu
+
+/// What makes a series what it is. While this stays the same, the next copy stays where it is.
+@derive(Eq)
+pub struct Cadence {
+    pub every: zonu.Every = .Week
+    pub n: u64 = 1
+    /// Never empty unless it goes by days or counts from completion.
+    pub on: Vec<zonu.On> = []
+    pub from: zonu.From = .Schedule
+    /// Whether a copy has a deadline, and how many days before it starts.
+    pub deadline: bool = false
+    pub early: u64 = 0
+    /// The day of the rule that comes next.
+    pub day: i64 = 0
+}
+
+/// What the dialog is about.
+@derive(Copy, Eq, Show)
+pub enum Repeats {
+    /// A to-do that isn't there yet, in this list.
+    New { list: u64 }
+    Todo { id: u64 }
+    Project { id: u64 }
+    Template { id: u64 }
+}
+
+/// The two days of the dialog that a calendar under them changes.
+@derive(Copy, Eq, Show)
+pub enum RepeatPart { None, Day, End }
+
+@derive(Eq)
+pub struct RepeatDraft {
+    pub of: zonu.Repeats
+    pub now: zonu.Cadence
+    pub ends: zonu.End = .Never
+    /// The minute of the day that a copy reminds at.
+    pub remind: Option<i64> = .None
+    /// A template whose next one was given another day, and nothing else that would move it. Then there is a question: only
+    /// this one, or all that follow?
+    pub hop: Option<i64> = .None
+    /// What is unfolded.
+    pub part: zonu.RepeatPart = .None
+    /// A template as it was when the dialog opened.
+    pub was: Option<(zonu.Cadence, zonu.repeat.Series)> = .None
+    /// An after-completion rule must wait even if the interval is changed.
+    pub open_copy: bool = false
+}
+
+// ---- Opening ----
+
+/// What a rule of this kind names if it is to come round on `day`.
+priv fn named_for(every: zonu.Every, day: i64, anchor: u8 = 0) -> Vec<zonu.On> {
+    let c = zonu.dates.civil(day)
+    let date: u8 = if anchor == 0 { zonu.dates.day_of_month(day) } else { anchor }
+    match every {
+        .Day => []
+        .Week => [.Weekday { day: zonu.dates.weekday(day).to_u8() }]
+        .Month => [.Day { day: date }]
+        .Year => [.Day { day: date, month: c.month }]
+    }
+}
+
+priv fn Cadence.of(s: zonu.repeat.Series, today: i64) -> zonu.Cadence {
+    let day = if s.turn() is .Some(t) { t.day } else { zonu.repeat.first(s.repeat, s.rule.on, today) ?? today }
+    let by_days = s.rule.from is .Completion || s.repeat.every is .Day
+    let on = if by_days { [] } else if s.rule.on.is_empty() { named_for(s.repeat.every, day, s.repeat.anchor) } else { s.rule.on.clone() }
+    zonu.Cadence {
+        every: s.repeat.every, n: s.repeat.n, on: move on, from: s.rule.from
+        deadline: s.rule.sets is .Deadline { .. }, early: s.early().to_u64(), day
+    }
+}
+
+/// For something that doesn't repeat yet: weekly, from the day it is planned for, with the deadline it has. A day that has
+/// gone by is no beginning.
+priv fn Cadence.start(when: Option<zonu.When>, due: Option<i64>, today: i64) -> zonu.Cadence {
+    let start: Option<i64> = if when is .Some(.Day { day, .. }) { .Some(day) } else { .None }
+    let day = std.num.max(due ?? start ?? today, today)
+    let early: i64 = if due is .Some(d) && start is .Some(s) { std.num.clamp(d - s, 0, zonu.repeat.MOST_EARLY.to_i64()) } else { 0 }
+    zonu.Cadence { on: named_for(.Week, day), deadline: due is .Some(_), early: early.to_u64(), day }
+}
+
+priv fn time_of(remind: Option<i64>) -> Option<i64> { if remind is .Some(m) { .Some((m % 1440 + 1440) % 1440) } else { .None } }
+
+/// Nothing new comes in a finished project or one that isn't there.
+priv fn Book.takes_new(b: zonu.Book, list: u64) -> bool { b.list_ix(list) is .Some(i) && b.lists[i].done_at is .None }
+
+/// The dialog for `of`. A copy opens that of its template. Nothing for what can't repeat: something finished, the Inbox, or
+/// what is in a repeating project.
+pub fn Book.repeat_draft(b: zonu.Book, of: zonu.Repeats, today: i64) -> Option<zonu.RepeatDraft> {
+    match of {
+        .New { list } => {
+            if b.takes_new(list) { .Some(zonu.RepeatDraft { of, now: zonu.Cadence.start(.None, .None, today) }) } else { .None }
+        }
+        .Todo { id } => {
+            let t = b.todos[b.todo_ix(id)?]
+            if t.template is .Some(x) { return b.repeat_draft(.Template { id: x }, today) }
+            if t.is_done() { return .None }
+            let now = zonu.Cadence.start(t.when, t.due, today)
+            // One that repeats by itself goes on as it did.
+            if t.repeat is .Some(r) {
+                now.every = r.every
+                now.n = r.n
+                now.on = named_for(r.every, now.day, r.anchor)
+            }
+            .Some(zonu.RepeatDraft { of, now: move now, remind: time_of(t.remind) })
+        }
+        .Project { id } => {
+            let l = b.lists[b.list_ix(id)?]
+            if l.template is .Some(x) { return b.repeat_draft(.Template { id: x }, today) }
+            if id == INBOX || l.loose is .Some(_) || l.done_at is .Some(_) { return .None }
+            .Some(zonu.RepeatDraft { of, now: zonu.Cadence.start(l.when, l.due, today), remind: time_of(l.remind) })
+        }
+        .Template { id } => {
+            let s = b.series(id)?
+            let (remind, open_copy) = match b.master(id)? {
+                .Todo { at } => (b.templates.todos[at].todo.remind, b.todos.any({ t => t.template == .Some(id) && !t.is_done() }))
+                .List { at } => (b.templates.lists[at].it.list.remind, b.lists.any({ l => l.template == .Some(id) && l.done_at is .None }))
+            }
+            let now = zonu.Cadence.of(s, today)
+            .Some(zonu.RepeatDraft { of, now: now.clone(), ends: s.rule.ends, remind: time_of(remind), open_copy, was: .Some((move now, move s)) })
+        }
+    }
+}
+
+// ---- What a person changes ----
+
+@derive(Copy, Eq, Show)
+pub enum RepeatEdit {
+    Every { every: zonu.Every }
+    N { n: u64 }
+    From { from: zonu.From }
+    // These add what they name to the rule, or take it away. The last of a kind stays.
+    Weekday { day: u8 }
+    /// 1 to 31, or 0 for the last day.
+    Date { day: u8 }
+    Month { month: u8 }
+    /// The first to fifth, or 0 for the last.
+    Nth { nth: u8 }
+    /// Whether a month or year goes by weekdays instead of dates.
+    Weekdays { on: bool }
+    /// The next day of the rule. If the rule doesn't name it, the rule moves along.
+    Day { day: i64 }
+    Deadline { on: bool }
+    Early { days: u64 }
+    Ends { ends: zonu.End }
+    Remind { at: Option<i64> }
+    Unfold { part: zonu.RepeatPart }
+}
+
+/// The days of a rule taken apart: every one of `months` with every one of `days`, or with every one of `nths` and
+/// `weekdays`. That is what the dialog can say.
+@derive(Eq)
+pub struct Named {
+    pub months: Vec<u8> = []
+    pub days: Vec<u8> = []
+    pub nths: Vec<u8> = []
+    pub weekdays: Vec<u8> = []
+}
+
+priv fn take(mut all: Vec<u8>, x: u8) { if !all.contains(x) { all.push(x) } }
+
+pub fn Cadence.named(c: zonu.Cadence) -> zonu.Named {
+    let out = zonu.Named {}
+    for x in c.on {
+        match x {
+            .Weekday { day } => take(mut out.weekdays, day)
+            .Day { day, month } => { take(mut out.days, day); take(mut out.months, month) }
+            .Nth { nth, weekday, month } => { take(mut out.nths, nth); take(mut out.weekdays, weekday); take(mut out.months, month) }
+        }
+    }
+    out
+}
+
+/// The last one comes after all others.
+priv fn at_end(x: u8) -> u8 { if x == 0 { 99 } else { x } }
+
+/// The rule for them, in the order of the calendar.
+priv fn Named.rule(n: zonu.Named, every: zonu.Every) -> Vec<zonu.On> {
+    let (months, days, nths, weekdays) = (n.months.clone(), n.days.clone(), n.nths.clone(), n.weekdays.clone())
+    months.sort_by({ (x: u8, y: u8) -> Ordering => x.cmp(y) })
+    weekdays.sort_by({ (x: u8, y: u8) -> Ordering => x.cmp(y) })
+    days.sort_by({ (x: u8, y: u8) -> Ordering => at_end(x).cmp(at_end(y)) })
+    nths.sort_by({ (x: u8, y: u8) -> Ordering => at_end(x).cmp(at_end(y)) })
+    if every is .Week { return [zonu.On.Weekday { day } for day in weekdays] }
+    let out: Vec<zonu.On> = []
+    for month in months {
+        for day in days { out.push(.Day { day, month }) }
+        for nth in nths { for weekday in weekdays { out.push(.Nth { nth, weekday, month }) } }
+    }
+    out
+}
+
+priv fn toggle(mut all: Vec<u8>, x: u8) { if !all.contains(x) { all.push(x) } else if all.len() > 1 { all.retain { y => y != x } } }
+
+pub fn RepeatDraft.edit(mut d: zonu.RepeatDraft, act: zonu.RepeatEdit, today: i64) {
+    match act {
+        .Every { every } => {
+            if every == d.now.every { return }
+            d.now.every = every
+            d.now.on = if d.now.from is .Completion { [] } else { named_for(every, d.now.day) }
+            d.hop = .None
+        }
+        .N { n } => {
+            d.now.n = std.num.clamp(n, 1, zonu.MAX_REPEAT)
+            d.hop = .None
+        }
+        .From { from } => {
+            if from == d.now.from { return }
+            d.now.from = from
+            // Only a schedule names days and ends.
+            d.now.on = if from is .Completion { [] } else { named_for(d.now.every, d.now.day) }
+            d.ends = .Never
+            d.hop = .None
+            d.part = .None
+        }
+        .Weekday { day } => d.rename({ n => toggle(mut n.weekdays, day) }, today)
+        .Date { day } => d.rename({ n => toggle(mut n.days, day) }, today)
+        .Month { month } => d.rename({ n => toggle(mut n.months, month) }, today)
+        .Nth { nth } => d.rename({ n => toggle(mut n.nths, nth) }, today)
+        .Weekdays { on } => {
+            let c = zonu.dates.civil(d.now.day)
+            let date: u8 = c.day
+            let weekday = zonu.dates.weekday(d.now.day).to_u8()
+            d.rename({ n =>
+                if n.nths.is_empty() != on { return }
+                n.days = if on { [] } else { [date] }
+                n.nths = if on { [(date - 1) / 7 + 1] } else { [] }
+                n.weekdays = if on { [weekday] } else { [] }
+            }, today)
+        }
+        .Day { day } => {
+            d.part = .None
+            let plain = d.was is .Some((c, old)) && old.next is .Some(_) && d.now.from is .Schedule && (c == d.now || d.hop is .Some(_))
+            if zonu.repeat.first(d.plain(), d.now.on, day) != .Some(day) {
+                let (_, on) = zonu.repeat.moved_to(d.plain(), d.now.on, d.now.day, day)
+                d.now.on = move on
+            }
+            d.now.day = day
+            if plain { d.hop = .Some(day) }
+        }
+        .Deadline { on } => {
+            d.now.deadline = on
+            if !on { d.now.early = 0 }
+            d.hop = .None
+        }
+        .Early { days } => {
+            d.now.early = if d.now.deadline { std.num.min(days, zonu.repeat.MOST_EARLY) } else { 0 }
+            d.hop = .None
+        }
+        .Ends { ends } => {
+            if d.now.from is .Completion { return }
+            d.ends = if ends is .After { left } { zonu.End.After { left: std.num.clamp(left, 1, 999) } } else { ends }
+            d.part = .None
+        }
+        .Remind { at } => d.remind = time_of(at)
+        .Unfold { part } => d.part = if d.part == part { .None } else { part }
+    }
+}
+
+priv fn RepeatDraft.plain(d: zonu.RepeatDraft) -> zonu.Repeat { zonu.Repeat { every: d.now.every, n: d.now.n, anchor: zonu.dates.day_of_month(d.now.day) } }
+
+/// After the rule names other days, it begins with the first of them from today on.
+@inline
+priv fn RepeatDraft.rename(mut d: zonu.RepeatDraft, how: (mut zonu.Named) -> (), today: i64) {
+    let n = d.now.named()
+    how(mut n)
+    let on = n.rule(d.now.every)
+    if on.is_empty() || d.now.from is .Completion || d.now.every is .Day { return }
+    d.now.on = move on
+    d.hop = .None
+    // Setting a rule back to what it was also brings back the day.
+    if d.was is .Some((c, _)) && c.on == d.now.on && c.every == d.now.every { d.now.day = c.day }
+    else if zonu.repeat.first(d.plain(), d.now.on, today) is .Some(day) { d.now.day = day }
+}
+
+// ---- What comes of it ----
+
+/// The series as it would be saved.
+pub fn RepeatDraft.series(d: zonu.RepeatDraft, today: i64) -> zonu.repeat.Series {
+    if d.was is .Some((c, s)) && c == d.now && s.next is .Some(_) {
+        // Nothing but its end is different, so one that was moved stays where it is.
+        let same = s.clone()
+        same.end(d.ends)
+        return same
+    }
+    let rule = zonu.Rule { on: d.now.on.clone(), from: d.now.from, ends: d.ends, sets: if d.now.deadline { .Deadline { early: d.now.early } } else { .Start } }
+    let s = zonu.repeat.begin(d.plain(), move rule, d.now.day)
+    if d.was is .Some((_, old)) {
+        s.rule.paused = old.rule.paused
+        s.rule.more = old.rule.more.clone()
+    }
+    if s.rule.from is .Completion {
+        if d.open_copy { s.next = .None } else { s.not_before(today) }
+    }
+    s
+}
+
+/// The next ones, for the preview. After completion only the first is known, and none while a copy is open.
+pub fn RepeatDraft.preview(d: zonu.RepeatDraft, today: i64, most: u64) -> Vec<zonu.repeat.Turn> { d.series(today).ahead(zonu.FAR, most) }
+
+/// Whether it can be saved: every series needs at least one day.
+pub fn RepeatDraft.is_ready(d: zonu.RepeatDraft, today: i64) -> bool {
+    let s = d.series(today)
+    s.next is .Some(_) || s.rule.from is .Completion
+}
+
+/// The series with only its end changed, for when the next one moves alone.
+priv fn RepeatDraft.unmoved(d: zonu.RepeatDraft) -> Option<zonu.repeat.Series> {
+    let s = d.was?.1.clone()
+    s.end(d.ends)
+    .Some(move s)
+}
+
+/// What a template is called.
+pub fn Book.master_name(b: zonu.Book, id: u64) -> Option<str> {
+    match b.master(id)? {
+        .Todo { at } => .Some(b.templates.todos[at].todo.title.clone())
+        .List { at } => .Some(b.templates.lists[at].it.list.name.clone())
+    }
+}
+
+priv fn Book.name_master(mut b: zonu.Book, id: u64, title: str) {
+    let words = zonu.share.one_line(title)
+    if words.is_empty() || b.master_name(id) is .Some(was) && words == zonu.share.one_line(was) { return }
+    match b.master(id) {
+        .Some(.Todo { at }) => b.templates.todos[at].todo.title = move words
+        .Some(.List { at }) => b.templates.lists[at].it.list.name = move words
+        .None => {}
+    }
+}
+
+/// Saves the dialog and returns the number of the template. What repeated by itself as in 0.3.0 has a template from now on.
+/// `title` is that of a to-do that isn't there yet, or the new one of a template: its copies so far keep theirs. Empty
+/// changes none. `only` answers the question of `RepeatDraft.hop`.
+pub fn Book.save_repeat(mut b: zonu.Book, d: zonu.RepeatDraft, title: str, only: bool, today: i64, minute: i64) -> Option<u64> {
+    if !d.is_ready(today) { return .None }
+    let s = d.series(today)
+    match d.of {
+        .New { list } => {
+            let words = zonu.share.one_line(title)
+            if words.is_empty() || !b.takes_new(list) { return .None }
+            let id = b.fresh_id()
+            let t = zonu.Todo { id, list, title: move words, created: minute, remind: d.remind }
+            if b.prefs.add_on_top { zonu.put(mut b.todos, 0, move t) } else { b.todos.push(move t) }
+            b.start_repeat(id, s.repeat, move s.rule, d.now.day, today, minute)
+        }
+        .Todo { id } => {
+            let i = b.todo_ix(id)?
+            let was = b.todos[i].remind
+            if time_of(was) != d.remind { b.todos[i].remind = d.remind }
+            let made = b.start_repeat(id, s.repeat, move s.rule, d.now.day, today, minute)
+            if made is .None { b.todos[i].remind = was }
+            made
+        }
+        .Project { id } => {
+            let i = b.list_ix(id)?
+            let was = b.lists[i].remind
+            if time_of(was) != d.remind { b.lists[i].remind = d.remind }
+            let made = b.start_project_repeat(id, s.repeat, move s.rule, d.now.day, today, minute)
+            if made is .None { b.lists[i].remind = was }
+            made
+        }
+        .Template { id } => {
+            match b.master(id)? {
+                .Todo { at } => if time_of(b.templates.todos[at].todo.remind) != d.remind { b.templates.todos[at].todo.remind = d.remind }
+                .List { at } => if time_of(b.templates.lists[at].it.list.remind) != d.remind { b.templates.lists[at].it.list.remind = d.remind }
+            }
+            b.name_master(id, title)
+            if only && d.hop is .Some(day) && d.unmoved() is .Some(as_was) {
+                s = as_was.clone()
+                let start = day - s.early()
+                if s.overtakes(start) {
+                    // Its copy is made now, for that day. Waiting for it, those in between would come too late.
+                    b.set_series(id, s.clone())
+                    if b.copy_now(id, .Some(start), today, minute) is .Some(_) { return .Some(id) }
+                }
+                s.move_next(start)
+            }
+            b.set_series(id, move s)
+            .Some(id)
+        }
+    }
+}

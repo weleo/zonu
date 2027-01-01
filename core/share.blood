@@ -139,8 +139,18 @@ pub fn mail(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
 /// Offers them to the apps and people in the Mac's share menu, where the menu was that asked for it.
 pub fn hand_over(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
     let at: Option<(f32, f32)> = match a.popup {
-        .Todo { x, y, .. } | .More { x, y } => .Some((x, y))
+        .Todo { x, y, .. } | .List { x, y, .. } | .Folder { x, y, .. } | .More { x, y } => .Some((x, y))
         _ => .None
+    }
+    let place: Option<zonu.Place> = match a.popup {
+        .List { id, .. } => .Some(.List { id })
+        .Folder { id, .. } => .Some(.Area { id })
+        _ => .None
+    }
+    if place is .Some(to) {
+        a.popup = .None
+        if place_text(a, to) is .Some((title, text)) { a.jobs.push(.Share { title: title.clone(), text: text.clone(), at }) }
+        return
     }
     // A to-do that was clicked but isn't picked goes alone, as with everything else in its menu.
     let one: Option<u64> = if a.popup is .Todo { id, .. } && !a.picked.contains(id) { .Some(id) } else { .None }
@@ -266,13 +276,7 @@ pub fn duplicate(mut a: zonu.App, id: u64, mut cmds: ui.Cmds<zonu.Msg>) {
     if a.book.lists[at].repeat.is_some() || a.book.lists[at].rule.is_some() {
         return a.say(a.lang.no_repeating_copy(a.book.lists[at].name), .None, mut cmds)
     }
-    let name = a.lang.copy_name(a.book.lists[at].name)
-    let taken = [l.name.clone() for l in a.book.lists if l.loose.is_none()]
-    let n: u64 = 2
-    while taken.contains(name) {
-        name = a.lang.copy_name_n(a.book.lists[at].name, n)
-        n += 1
-    }
+    let name = a.copy_name(at)
     let list = copy_project(mut a.book, at, name, a.minute)
     let said = a.lang.said_duplicated(name, [t.id for t in a.book.todos if t.list == list].len())
     a.dirty = true
@@ -288,7 +292,7 @@ pub fn copy_project(mut b: zonu.Book, at: u64, name: str, minute: i64) -> u64 {
     // Once inserted, the copy itself can look like the next project and skip updating the saved order.
     let spot = b.spot_of(id)
     let list = b.fresh_id()
-    let twin = zonu.List { id: list, name: name.clone(), created: .Some(minute), changed: .None, loose: .None, template: .None, ..b.lists[at].clone() }
+    let twin = zonu.List { id: list, name: name.clone(), created: .Some(minute), changed: .None, loose: .None, template: .None, made_for: .None, follows: .None, ..b.lists[at].clone() }
     twin.set_state(.Open)
     zonu.put(mut b.lists, at + 1, move twin)
     b.place(list, spot)
@@ -321,6 +325,8 @@ pub fn copy_project(mut b: zonu.Book, at: u64, name: str, minute: i64) -> u64 {
         t.list = list
         if t.heading is .Some(h) { t.heading = under.lookup(h) }
         if t.template is .Some(old) { t.template = templates.lookup(old) }
+        t.follows = if t.template is .Some(_) && t.follows is .Some(x) { fresh.lookup(x) } else { .None }
+        if t.template is .None { t.made_for = .None }
         t.changed = .None
         // In another list the old one would fit again as soon as the copy is moved back.
         t.made = if as_made { t.imprint() } else { "" }
@@ -419,13 +425,13 @@ priv fn note_lines(note: str) -> Vec<str> {
 priv fn due_words(l: zonu.Lang, t: zonu.Todo, today: i64) -> str {
     let .Some(due) = t.due else { return "" }
     let words = l.shared_due(day_words(l, due, today))
-    if t.repeat is .Some(r) { "$words, ${l.repeat(r)}" } else { words }
+    if t.repeat is .Some(r) { "$words${l.comma()}${l.repeat(r)}" } else { words }
 }
 
 /// "3 Jan". Far from today the year is added, so that nobody has to guess it.
 priv fn day_words(l: zonu.Lang, day: i64, today: i64) -> str {
     let short = l.day_month(day)
-    if day - today > 150 || today - day > 150 { "$short ${zonu.dates.civil(day).year}" } else { short }
+    if day - today > 150 || today - day > 150 { l.with_year(short, day) } else { short }
 }
 
 // ---- Reading text ----
@@ -664,11 +670,10 @@ priv fn suffix(text: str, now: zonu.dates.Now) -> Option<(u64, Due)> {
     while from > 0 && text.byte(from - 1) == '\\' { from -= 1 }
     if from < 2 || text.byte(from - 1) != ' ' { return .None }
     // It may come from somebody whose Zonu speaks another language.
-    for l in [zonu.Lang.En, zonu.Lang.De] {
+    for l in zonu.ALL_LANGS {
         let lead = l.shared_due("")
         if std.text.matches_at(text, at + 1, lead) {
-            let due = due_read(l, text[at + 1 + lead.len()..text.len() - 1], now)?
-            return .Some((at, due))
+            if due_read(l, text[at + 1 + lead.len()..text.len() - 1], now) is .Some(due) { return .Some((at, due)) }
         }
     }
     .None
@@ -699,20 +704,16 @@ priv fn dated(move title: str, due: Option<i64>, repeat: Option<zonu.Repeat>) ->
 /// Reads what `due_words` writes after "due" in this language.
 priv fn due_read(l: zonu.Lang, words: str, now: zonu.dates.Now) -> Option<Due> {
     if words.len() > 100 { return .None }
-    let parts = words.split(", ")
-    if parts.len() > 2 { return .None }
-    let w = parts[0].split(" ")
-    if w.len() < 2 || w.len() > 3 { return .None }
-    let day = (try std.num.parse_u64(if l is .De && w[0].ends_with(".") { w[0][0..w[0].len() - 1] } else { w[0] })).ok()?
-    let month: u64 = 0
-    for m in 1..=12 { if l.month_short(std.time.Month(m.to_u8())) == w[1] { month = m } }
-    if month == 0 { return .None }
-    let due = Due { day, month }
-    if w.len() == 3 { due.year = .Some((try std.num.parse_i64(w[2])).ok()?) }
-    if parts.len() == 2 { due.repeat = .Some(zonu.quick.parse("x ${parts[1]}", now).repeat?) }
+    let (date, repeat) = (words.clone(), "")
+    if (try words.find(l.comma())).ok() is .Some(i) {
+        date = words[0..i].clone()
+        repeat = words[i + l.comma().len()..words.len()].clone()
+    }
+    let (day, month, year) = l.read_date(date)?
+    let due = Due { day, month, year }
+    if !repeat.is_empty() { due.repeat = .Some(zonu.quick.parse("x $repeat", zonu.dates.Now { lang: l, ..now }).repeat?) }
     .Some(due)
 }
-
 /// The day `day_words` meant. Without a year it's the one closest to today.
 priv fn resolve(due: Due, today: i64) -> Option<i64> {
     let (month, day) = (due.month, due.day)
@@ -792,7 +793,7 @@ pub fn page(l: zonu.Lang, title: str, parts: Vec<zonu.Section>, book: zonu.Book,
     let out = r#"{\rtf1\ansi\uc1{\fonttbl\f0\fswiss Helvetica Neue;\f1\fnil Apple Symbols;\f2\froman Georgia;}{\colortbl;\red0\green0\blue0;}"#
     out.push("\n")
     para(mut out, r#"\sa40\f0\b\fs44"#, named(l, title))
-    para(mut out, r#"\sa240\f0\b0\fs20"#, "${zonu.dates.weekday_name(l, today)}, ${l.day_month_long(today)} ${zonu.dates.civil(today).year}")
+    para(mut out, r#"\sa240\f0\b0\fs20"#, l.with_name(l.with_year(l.day_month_long(today), today), zonu.dates.weekday_name(l, today), false))
     let at = book.sources(parts)
     let tags = tag_names(book)
     for k in 0..parts.len() {
