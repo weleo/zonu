@@ -25,7 +25,7 @@ fn start() -> zonu.App {
     })
     b.add(zonu.Todo { id: 0, list: garden, title: "next" })
     b.add(zonu.Todo { id: 0, list: work, title: "end" })
-    zonu.App { book: move b, today: TODAY, minute: NOW, place: .List { id: garden } }
+    zonu.App { book: move b, today: TODAY, minute: NOW, place: .List { id: garden }, show_later: true }
 }
 
 fn list(a: zonu.App, name: str) -> u64 { a.book.lists[a.book.lists.find_index({ l => l.name == name }) ?? 999].id }
@@ -42,6 +42,9 @@ fn go(mut a: zonu.App, name: str) { tell(mut a, .Go { to: .List { id: list(a, na
 
 test "a pasted to-do has everything of the original but its numbers and its series" {
     let a = start()
+    let i = at(a, "full")
+    a.book.todos[i].made_for = .Some(a.today)
+    a.book.todos[i].follows = .Some(a.book.todos[0].id)
     let text = copy(mut a, "full")
     let was = a.book.clone()
     go(mut a, "Work")
@@ -52,7 +55,7 @@ test "a pasted to-do has everything of the original but its numbers and its seri
     assert t.title == "full" && t.starred && t.due == old.due && t.when == old.when && t.remind == old.remind && t.note == old.note
     assert t.tags == [a.book.tags[a.book.tags.len() - 1].id] && t.heading.is_none() && t.list == list(a, "Work")
     assert t.steps.len() == 1 && t.steps[0].done && t.comments[0].text == "Hm" && t.files[0].path == "/a.pdf"
-    assert t.repeat.is_none() && t.next == 0 && t.made.is_empty() && t.template.is_none()
+    assert t.repeat.is_none() && t.next == 0 && t.made.is_empty() && t.template.is_none() && t.made_for.is_none() && t.follows.is_none()
     // No number is there twice.
     let ids: Vec<u64> = []
     for t in a.book.todos {
@@ -93,6 +96,7 @@ test "a paste goes behind what is picked and under its heading" {
     go(mut a, "Work")
     let text = copy(mut a, "end")
     go(mut a, "Garden")
+    tell(mut a, .Fold { act: .Later })
     a.picked = [a.book.todos[at(a, "full")].id]
     tell(mut a, .PasteText { text: text.clone() })
     assert a.book.todos[1].title == "end" && a.book.todos[1].heading == a.book.todos[0].heading && count(a, "end") == 2
@@ -161,8 +165,8 @@ test "two pastes stay independent when the source changes or goes away" (seed: u
     a.book.todos[0].title = "changed"
     match roll.pick(4) {
         0 => a.book.todos.retain { t => t.id != original }
-        1 => { let _ = a.book.trash_all([original], NOW) }
-        2 => { let _ = a.book.trash_all([original], NOW); assert a.book.erase([original]) == 1 }
+        1 => { let _ = a.book.trash_all([original], NOW, mut a.deletions) }
+        2 => { let _ = a.book.trash_all([original], NOW, mut a.deletions); assert a.book.erase([original]) == 1 }
         _ => {}
     }
     let ids = Set.new<u64>()
@@ -181,8 +185,11 @@ test "two pastes stay independent when the source changes or goes away" (seed: u
         if state is .Open { assert a.visible().contains(t.id) }
     }
     assert count(a, "full") == 2
-    tell(mut a, .Undo)
+    let both = a.book.clone()
+    tell(mut a, .Past { act: .Back })
     assert count(a, "full") == 1
+    tell(mut a, .Past { act: .On })
+    assert a.book.same(both)
 }
 
 test "a tag filter cannot hide what is dropped or pasted here" {
@@ -229,4 +236,38 @@ test "Move Here leaves out what was deleted and asks before the Inbox clears a s
     assert a.question.is_some() && a.book == was
     tell(mut a, .Project { act: .Yes { cancel: false } })
     assert a.book.todos[at(a, "full")].list == zonu.INBOX && a.book.trash.todos.len() == 1 && a.book.todos.len() == 2
+}
+
+test "copying steps after undoing a paste replaces the whole to-do on the clipboard" {
+    let a = start()
+    let text = copy(mut a, "full")
+    tell(mut a, .PasteText { text })
+    tell(mut a, .Past { act: .Back })
+    assert a.clip.is_some() && count(a, "full") == 1
+    tell(mut a, .Open { id: a.book.todos[0].id })
+    tell(mut a, .StepFocus { id: 800, grip: .Some(.One) })
+    tell(mut a, .Card { act: .CopySteps })
+    assert a.jobs.any({ job => job is .Write { text } && text.contains("One") })
+    // Handout can reuse our private snapshot without reading the new clipboard text.
+    assert a.clip.is_none() && a.can_redo()
+}
+
+test "headings that were copied come along into a project, also an empty one, and nowhere else" {
+    let a = start()
+    a.book.headings.push(zonu.Heading { id: a.book.fresh_id(), list: list(a, "Garden"), title: "Empty" })
+    let text = copy(mut a, "")
+    let was = a.book.clone()
+    go(mut a, "Work")
+    tell(mut a, .PasteText { text: text.clone() })
+    let made = [h.clone() for h in a.book.headings if h.id >= was.next_id]
+    assert [h.title.clone() for h in made] == ["Beds", "Empty"] && made.all({ h => h.list == list(a, "Work") })
+    assert [(t.title.clone(), t.heading) for t in a.book.todos if t.id >= was.next_id] == [("next", .None), ("full", .Some(made[0].id))]
+    assert a.book.headings.len() == was.headings.len() + 2 && was.todos.all({ t => a.book.todos[a.book.todo_ix(t.id) ?? 999] == t })
+    assert zonu.store.parse(std.json.encode(a.book)) is .Some(_)
+    tell(mut a, .Past { act: .Back })
+    assert a.book.headings == was.headings && a.book.todos == was.todos
+    tell(mut a, .Go { to: .Today })
+    tell(mut a, .PasteText { text })
+    assert a.book.headings == was.headings && a.book.todos.len() == was.todos.len() + 2
+    assert a.book.todos.all({ t => t.id < was.next_id || t.heading.is_none() })
 }

@@ -9,12 +9,12 @@ test "script wire names and empty values survive JSON" {
     assert s.contains(r#""type":"text""#)
 }
 
-fn ask(a: zonu.App, text: str) -> Option<Response> {
-    script(a, (try std.json.decode<Request>(text)).ok()?)
+fn ask(mut a: zonu.App, text: str) -> Option<Response> {
+    script(mut a, (try std.json.decode<Request>(text)).ok()?)
 }
 
 fn perform(mut a: zonu.App, text: str) -> str {
-    let .Some(result) = ask(a, text) else { return "rejected" }
+    let .Some(result) = ask(mut a, text) else { return "rejected" }
     if result.applied.book is .Some(next) { a.book = next.clone() }
     result.answer.text.clone()
 }
@@ -45,7 +45,7 @@ test "script references survive insertions, property writes and moves without ch
     assert a.book.lists.any({ l => l.id == 3 && l.folder == 0 }) && a.book.todos[0].list == 3
 }
 
-test "script rejects ambiguous IDs, unrepresentable data, bulk or irreversible deletes and edits to a series" {
+test "script rejects ambiguous IDs, unrepresentable data, duplicate targets and edits to a series" {
     let a = zonu.App { book: zonu.Book.new() }
     a.book.add_list("Garden")
     a.book.add_list("Garden")
@@ -69,17 +69,17 @@ test "script rejects ambiguous IDs, unrepresentable data, bulk or irreversible d
         r#"{"verb":"complete","path":[{"kind":"todo","form":"name","key":"rose #RED"}]}"#,
         r#"{"verb":"move","path":[{"kind":"todo","form":"id","key":"4"}],"at":[{"kind":"project","form":"last"}]}"#,
         r#"{"verb":"delete","path":[{"kind":"todo","form":"id","key":"4"}]}"#,
-        r#"{"verb":"delete","path":[{"kind":"project","form":"all"}]}"#,
+        r#"{"verb":"delete","paths":[[{"kind":"project","form":"first"}],[{"kind":"project","form":"id","key":"2"}]]}"#,
         r#"{"verb":"delete","path":[{"kind":"tag","form":"first"}]}"#,
         r#"{"verb":"complete","path":[{"kind":"todo","form":"all"}]}"#,
         r#"{"verb":"complete","path":[{"kind":"todo","form":"id","key":"05"}]}"#,
         r#"{"verb":"complete","path":[{"kind":"todo","form":"index","key":"18446744073709551615"}]}"#,
         r#"{"verb":"complete","path":[{"kind":"project","form":"last"},{"kind":"todo","form":"id","key":"5"}]}"#,
-        r#"{"verb":"quick","fields":{"name":"a","notes":"hidden"}}"#,
-    ] { assert ask(a, text).is_none() }
+        r#"{"verb":"quick","fields":{"name":"a","notes":"bad\u0000note"}}"#,
+    ] { assert ask(mut a, text).is_none() }
     assert std.json.encode(a.book) == before
     a.book.next_id = std.u64.MAX - 1
-    assert ask(a, r#"{"verb":"make","kind":"area","fields":{"name":"a"}}"#).is_none()
+    assert ask(mut a, r#"{"verb":"make","kind":"area","fields":{"name":"a"}}"#).is_none()
 }
 
 test "script smart lists use display order and empty selection falls back to the current project" {
@@ -88,15 +88,15 @@ test "script smart lists use display order and empty selection falls back to the
     a.book.prefs.add_on_top = false
     a.book.add(zonu.Todo { id: 0, list: id, title: "Later", due: .Some(12) })
     a.book.add(zonu.Todo { id: 0, list: 1, title: "Earlier", due: .Some(11) })
-    let .Some(rows) = ask(a, r#"{"verb":"get","path":[{"kind":"list","form":"name","key":"Woche"},{"kind":"todo","form":"all"}],"property":"name"}"#) else { assert false; return }
+    let .Some(rows) = ask(mut a, r#"{"verb":"get","path":[{"kind":"list","form":"name","key":"Woche"},{"kind":"todo","form":"all"}],"property":"name"}"#) else { assert false; return }
     assert [v.text.clone() for v in rows.answer.items] == ["Earlier", "Later"]
     a.go(.List { id })
     let selection = r#"{"verb":"get","path":[{"kind":"selected","form":"all"}],"property":"name"}"#
-    let .Some(first) = ask(a, selection) else { assert false; return }
+    let .Some(first) = ask(mut a, selection) else { assert false; return }
     assert first.answer.items[0].text == "Things to pack"
     a.pick(a.book.todos[0].id, .One)
     a.popup = .Todo { id: a.book.todos[1].id, x: 0.0, y: 0.0 }
-    let .Some(second) = ask(a, selection) else { assert false; return }
+    let .Some(second) = ask(mut a, selection) else { assert false; return }
     assert second.answer.items[0].text == "Later"
 }
 
@@ -107,6 +107,8 @@ test "script preserves deadlines on schedule, cancellation, logging and reversib
     assert perform(mut a, r#"{"verb":"schedule","path":[{"kind":"todo","form":"first"}],"fields":{"start":"2027-01-01"}}"#) == "4"
     assert a.book.todos[0].when == .Some(.Day { day: 20819 }) && a.book.todos[0].due == .Some(20820)
     assert perform(mut a, r#"{"verb":"count","path":[{"kind":"list","form":"name","key":"Upcoming"},{"kind":"todo","form":"all"}]}"#) == "1"
+    assert ask(mut a, r#"{"verb":"complete","path":[{"kind":"project","form":"first"}]}"#).is_none()
+    assert perform(mut a, r#"{"verb":"complete","path":[{"kind":"todo","form":"first"}]}"#) == "4"
     assert perform(mut a, r#"{"verb":"set","path":[{"kind":"project","form":"first"}],"property":"status","fields":{"status":"canceled"}}"#) == "2"
     assert a.book.lists[1].canceled.is_some() && a.book.lists[1].done_at == .Some(a.minute)
     assert perform(mut a, r#"{"verb":"get","path":[{"kind":"project","form":"first"}],"property":"finished"}"#) == ""
@@ -116,7 +118,7 @@ test "script preserves deadlines on schedule, cancellation, logging and reversib
     assert perform(mut a, r#"{"verb":"delete","path":[{"kind":"project","form":"first"}]}"#) == ""
     assert a.book.todos.is_empty() && a.book.trash.lists[0].it.todos[0].title == "Read"
     assert perform(mut a, r#"{"verb":"get","path":[{"kind":"list","form":"id","key":"trash"},{"kind":"project","form":"first"}],"property":"id"}"#) == "trash:2"
-    assert ask(a, r#"{"verb":"complete","path":[{"kind":"project","form":"id","key":"trash:2"}]}"#).is_none()
+    assert ask(mut a, r#"{"verb":"complete","path":[{"kind":"project","form":"id","key":"trash:2"}]}"#).is_none()
     assert perform(mut a, r#"{"verb":"restore","path":[{"kind":"project","form":"id","key":"trash:2"}]}"#) == "2"
     assert a.book == before
 }
@@ -134,20 +136,20 @@ test "script built-in lists have one name each and read exactly the rows on the 
     for lang in [zonu.Lang.En, .De] {
         a.lang = lang
         let names = [if p is .List { .. } { lang.inbox() } else { lang.place(p) } for p in places]
-        let .Some(all) = ask(a, r#"{"verb":"get","path":[{"kind":"list","form":"all"}],"property":"name"}"#) else { assert false; return }
+        let .Some(all) = ask(mut a, r#"{"verb":"get","path":[{"kind":"list","form":"all"}],"property":"name"}"#) else { assert false; return }
         assert [v.text.clone() for v in all.answer.items] == names
         a.lang = if lang is .En { .De } else { .En }
         for i in 0..places.len() {
             let place = places[i]
             let list = Selector { kind: "list", form: "name", key: names[i].clone() }
-            let .Some(showing) = script(a, Request { verb: "show", path: [list.clone()] }) else { assert false; return }
+            let .Some(showing) = script(mut a, Request { verb: "show", path: [list.clone()] }) else { assert false; return }
             assert showing.applied.result.destination == Destination.Page { place }
             let q = Request { verb: "get", path: [move list, Selector { kind: "todo", form: "all" }], property: "id" }
-            let .Some(rows) = script(a, move q) else { assert false; return }
+            let .Some(rows) = script(mut a, move q) else { assert false; return }
             a.go(place)
-            // A project among them is a project for a script, not a to-do.
+            // A project among them is a project for a script, not a to-do. A template in the Trash is neither.
             let projects = [l.id for l in a.book.lists if l.is_project()]
-            let expected = [if place is .Trash { "trash:$id" } else { "$id" } for id in a.visible() if !projects.contains(id)]
+            let expected = [if place is .Trash { "trash:$id" } else { "$id" } for id in a.visible() if !projects.contains(id) && a.book.master(id) is .None]
             assert !expected.is_empty() && [v.text.clone() for v in rows.answer.items] == expected
         }
     }
@@ -170,7 +172,7 @@ test "a script puts a reminder back outside a finished project without ringing l
     let a = zonu.App { book: zonu.Book.new(), minute: 12345 }
     let list = a.book.add_list("Garden")
     let id = a.book.add(zonu.Todo { id: 0, list, title: "Seeds", remind: .Some(12344) })
-    let _ = a.book.trash_all([id], a.minute - 3)
+    let _ = a.book.trash_all([id], a.minute - 3, mut a.deletions)
     a.book.lists[1].set_state(.Done { at: a.minute })
     assert perform(mut a, r#"{"verb":"restore","path":[{"kind":"todo","form":"id","key":"trash:3"}]}"#) == "3"
     assert a.book.loose_id(0) == .Some(a.book.todos[0].list) && a.book.todos[0].reminded
@@ -189,7 +191,7 @@ test "Logbook selection and project queries return the finished project in displ
         r#"{"verb":"get","path":[{"kind":"selected","form":"all"}],"property":"name"}"#,
         r#"{"verb":"get","path":[{"kind":"list","form":"id","key":"logbook"},{"kind":"project","form":"all"}],"property":"name"}"#,
     ] {
-        let .Some(rows) = ask(a, query) else { assert false; return }
+        let .Some(rows) = ask(mut a, query) else { assert false; return }
         assert [v.text.clone() for v in rows.answer.items] == ["Recent", "Old"]
     }
 }

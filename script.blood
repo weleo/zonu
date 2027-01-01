@@ -17,44 +17,49 @@ needs { ui.WindowHost, std.sys.Fs, std.os.Libc, std.sys.Clock } {
     if !ready || a.dirty { return Reply { error: -10000, text: l.script_busy() } }
     let .Ok(q) = try std.json.decode<zonu.command.Request>(text) else { return Reply { error: -1700, text: l.script_invalid() } }
     let verb = q.verb.clone()
-    let trash = verb == "delete" && q.property.is_empty() && !q.path.is_empty() && q.path[q.path.len() - 1].kind != "tag"
     let (today, minute) = zonu.host.clock()
     a.today = today
     a.minute = minute
-    let .Some(response) = zonu.command.script(a, move q) else {
-        return Reply { error: if verb == "get" { -1728 } else { -10000 }, text: if trash { l.script_trash() } else { l.script_invalid() } }
+    let .Some(response) = zonu.command.script(mut a, q.clone()) else {
+        let (error, message) = zonu.command.script_error(a, q)
+        return Reply { error, text: move message }
     }
-    let zonu.command.Response { answer, applied } = move response
+    let zonu.command.Response { answer, applied, note, autofill } = move response
     let zonu.command.Applied { book, result } = move applied
-    if zonu.link.busy(a, result) { return Reply { error: -10000, text: l.script_busy() } }
-    // An older undo could reinsert a to-do into a project that just went
-    // to Trash. Keep the undo available and reject this command instead.
-    if (verb == "delete" || verb == "restore" || verb == "move") &&
-        (a.toast is .Some(t) && t.undo.is_some() || a.quiet is .Some(u) && u.undo.is_some()) {
+    if zonu.link.busy(a, result) || (result.count > 0 || !(result.destination is .Stay)) &&
+        (a.question.is_some() || a.mover.is_some() || a.dates.is_some() || a.date_ask.is_some()) {
         return Reply { error: -10000, text: l.script_busy() }
     }
     let time = r.now_ns()
     if move book is .Some(next) {
-        // A dismissed Quick Add can retain its draft and destination too.
-        if a.bar.list != zonu.INBOX && a.book.list_ix(a.bar.list).is_some() && next.list_ix(a.bar.list).is_none() {
+        // The place can't go while Quick Add shows it. A draft that was put away doesn't hold anything up: it looks for its
+        // place again when it comes back, and otherwise goes to the Inbox.
+        if a.bar.up is .Some(_) && a.book.takes(a.bar.to) && !next.takes(a.bar.to) {
             return Reply { error: -10000, text: l.script_busy() }
         }
         if !budget.allows(time, result.count) { return Reply { error: -10000, text: l.script_limit() } }
         if (try home.save(next, false)).is_err() { return Reply { error: -10000, text: l.script_save() } }
         budget.record(time, result.count)
-        zonu.link.install(mut a, move next, result.ids)
+        zonu.link.install(mut a, move next, result.ids, .Script)
+        if verb == "empty" { a.end_history() }
     }
     if verb == "show" && result.destination is .Todo { id } {
         if a.book.todo_ix(id) is .Some(i) {
             a.window = true
             a.want_front = true
             a.go(a.home_of(a.book.todos[i]))
-            a.show_done = !a.visible().contains(id)
+            a.unfold_to(id)
+            a.show_done = a.show_done || !a.visible().contains(id)
             a.pick(id, .One)
             a.reveal_row = id
         }
     } else {
         zonu.link.show(mut r, mut a, result.destination)
+        if verb == "quick" {
+            a.entry = zonu.Entry { open: !note.is_empty(), note: move note }
+            let _ = a.entry.pen.doc.sync(a.entry.note)
+            if autofill { let _ = a.entry_act(.Capture) }
+        }
         if verb == "edit" && result.destination is .Page { place: .List { id } } {
             let _ = r.send(mut a, .Main, .Project { act: .Rename { id, page: true } }, { mut a, move msg, mut c => a.update(move msg, mut c) })
         }
