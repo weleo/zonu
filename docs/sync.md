@@ -555,8 +555,10 @@ its folder (`member_id` of the folder with the name `loose`), as newer devices m
 first by position and then by id. The others stay in the sync file, and nobody sends anything. Only the device that made one with a
 random id gives it the right one when a newer Zonu opens it, and deletes the old one. The to-dos in it aren't written again, as that
 would win over a move that is still on its way: everybody shows what is in the old one in the new one. One that has something
-of its own, like a note, shows as a project. In the same way, a to-do with a start that ends up in the Inbox shows without a project. Whoever then changes its start
-also sends the place where they saw it.
+of its own, like a note, shows as a project.
+
+In the same way, a to-do with a start that is in the Inbox shows without a project. So a start chosen in the Inbox only sends the
+start, and not that it goes there. Whoever then clears the start also sends the place where they saw it, as it doesn't go back.
 
 ### What the app does along with a choice
 
@@ -565,7 +567,7 @@ comes out as if the window had shown that already:
 
 | Arrived, but not in the window yet | Chosen in the window | Everyone ends up with |
 | --- | --- | --- |
-| Moved from the Inbox to "Home" | Someday, Anytime, Today or a day, which also takes it out of the Inbox | In "Home", with that start |
+| Moved from the Inbox to "Home", also if that arrives only later | Someday, Anytime, Today or a day, which also takes it out of the Inbox | In "Home", with that start |
 | The same | The same, and undone at once | In "Home", without a start |
 | The same | Moved to "Work" | In "Work": that is a choice of its own |
 | The same | Deleted | In the Trash, and putting it back leads to "Home" |

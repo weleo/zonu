@@ -323,3 +323,91 @@ test "however much happens to a series before anybody looks, every change in it 
         } }
     }
 }
+
+/// Two windows that are behind, now and then. Whatever was last chosen counts, and what the app did along with it doesn't.
+test "no start undoes a move, and no move a start, whatever the windows show" (seed: u64) {
+    for round in 0..4u64 {
+        provide { std.sys.Host } { provide { std.sys.MemFs, Pretend(seed * 100 + round) } {
+            let l = Luck { state: seed * 100 + round }
+            let s = Server { page: 1 + l.to(4) }
+            let b = zonu.Book.new()
+            for name in ["Home", "Work", "Other"] { let _ = b.add_list(name) }
+            for name in ["A", "B"] { let _ = b.add(zonu.Todo { created: 29_000_000 + b.todos.len().to_i64(), ..todo(name) }) }
+            let x = device("x", move b)?
+            x.done(mut s)?
+            let y = device("y", zonu.Book.new())?
+            y.done(mut s)?
+            let all: Vec<Mac> = [mac_from(x.dir, NOW + 600_000)?, mac_from(y.dir, NOW + 600_000)?]
+            let lists = Map.new<str, str>()
+            let starts = Map.new<str, str>()
+            let told = ""
+            for k in 0..60u64 {
+                let i = l.to(2)
+                let now = std.num.max(all[0].now, all[1].now) + 1000
+                all[i].now = now
+                let what = l.to(12)
+                if what > 4 { chance(mut all[i], mut s, mut l)?; continue }
+                let name = if l.to(2) == 0 { "A" } else { "B" }
+                let t = all[i].book.todos.find_index({ t => t.title == name }) ?? 999
+                let id = all[i].book.todos[t].id
+                let was = all[i].book.todos[t].clone()
+                if what < 2 {
+                    let to = ["Home", "Work", "Other"][l.to(3)]
+                    let _ = all[i].book.move_all_to_list([id], list_called(all[i].book, to))
+                    if all[i].book.todos[all[i].book.todo_ix(id) ?? 999].list != was.list { lists.insert(name.clone(), to.clone()) }
+                } else {
+                    let when: zonu.When = match what { 2 => .Someday, 3 => .Anytime, _ => .Day { day: MONDAY + k.to_i64() } }
+                    all[i].book.set_when_at(t, .Some(when), .En)
+                    if all[i].book.todos[t].when != was.when { starts.insert(name.clone(), "${when}") }
+                }
+                told.push(" $k: $i does $what to $name, which is in ${all[i].book.list_name(was.list)}\n")
+                all[i].edited()
+                // An edit counts from when the worker sees it.
+                while !all[i].inbox.is_empty() { all[i].work() }
+            }
+            for _ in 0..2u64 { settle_all(mut all, mut s)? }
+            let z = device("z", zonu.Book.new())?
+            z.done(mut s)?
+            assert comparable(z.book) == comparable(all[0].book) && comparable(z.book) == comparable(all[1].book)
+            for t in z.book.todos {
+                let at = z.book.list_name(t.list)
+                let want = lists.lookup(t.title) ?? (if starts.contains(t.title) { z.book.list_name(z.book.loose_id(0) ?? 1) } else { z.book.list_name(zonu.INBOX) })
+                let start = if t.when is .Some(w) { "$w" } else { "" }
+                let is_right = at == want && start == (starts.lookup(t.title) ?? "")
+                if !is_right { std.sys.Stdio.eprintln("behind ${seed * 100 + round}: ${t.title} is in $at with $start, not in $want with ${starts.lookup(t.title)}\n$told") }
+                assert is_right
+            }
+        } }
+    }
+}
+
+test "a to-do planned in the Inbox is the same one in a copy that joins, and stays out of the Inbox without its start" {
+    provide { std.sys.MemFs, Pretend(24) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 2)?
+        a.book.set_when_at(a.ix("0"), .Some(.Someday), .En)
+        a.agree(mut b, mut s)?
+        assert b.book.loose_id(0) == .Some(b.book.todos[b.ix("0")].list)
+        for other in [false, true] {
+            let old = a.book.clone()
+            // One that differs elsewhere is compared piece by piece.
+            if other { let _ = old.add(todo("own")) }
+            let c = device("c$other", move old)?
+            c.done(mut s)?
+            a.agree(mut b, mut s)?
+            assert c.count("0") == 1 && a.count("0") == 1 && a.book.todos.len() == (if other { 3 } else { 2 })
+        }
+        // On the other device, and right after it starts.
+        b.restart()?
+        b.book.todos[b.ix("0")].when = .None
+        b.agree(mut a, mut s)?
+        assert a.book.loose_id(0) == .Some(a.book.todos[a.ix("0")].list) && a.book.todos[a.ix("0")].when is .None
+        // A template takes its place along.
+        a.book.set_when_at(a.ix("1"), .Some(.Anytime), .En)
+        a.glance()
+        let t = a.book.todos.remove(a.ix("1"))?
+        a.book.templates.todos.push(zonu.TodoTemplate { next: .Some(MONDAY), todo: move t })
+        a.agree(mut b, mut s)?
+        assert b.book.loose_id(0) == .Some(b.book.templates.todos[0].todo.list)
+    }
+}
