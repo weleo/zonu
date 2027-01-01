@@ -238,8 +238,8 @@ Mac, where times don't.
 
 `mac/rest.m` replaces AppKit’s `nextEventMatchingMask:untilDate:inMode:dequeue:` to extend the toolkit’s 16 ms wait.
 It looks for the first call in a poll asking to dequeue any event in the default run loop mode with 15–16 ms left.
-At every Blood update, compare the loop with `turn.blood` and `mac/rest.m`, then run `./tools/idle.sh`. If the call
-changes, the wake-ups may return. If another call matches, its timeout may come late.
+At every Blood update, compare the loop with `turn.blood` and `mac/rest.m`, then run both `./tools/idle.sh` and
+`./tools/idle.sh --answers`. If the call changes, the wake-ups may return. If another call matches, its timeout may come late.
 
 `./tools/idle.sh --answers` shows that nothing is lost by sleeping: how soon a click, `wake_now`, a timer and another thread are
 answered, and whether Quick Add grows without a stop. Run it after every change to `turn.blood` or `mac/rest.m`.
