@@ -137,6 +137,8 @@ Not covered: what is being composed in a search or a date, which isn't saved any
 - A draft (the add bar, Quick Add, a new card with nothing in it) isn't in the book, and undo leaves it alone. But it never names something that is gone:
   `App.mend_drafts` in `core/draft.blood` drops tags and a list that aren't in the book any more, after undo and redo and before any draft is saved.
 - Undo always gives back a whole book as it once was. So no to-do comes back into a list that is gone, and nothing has to look for another place for it.
+- The one thing redo doesn't bring back as it was is the number of a deletion: deleting again is a new one (`Book.deleted_again` in `core/trash.blood`), because sync may
+  have sent the last. Undoing Put Back does give back the last number.
 - It keeps up to 5,000 steps or 16 MB, undo and redo together. The oldest go first, and the latest step always stays.
 - A snooze is kept outside the book. It ends in the same step as its to-do or reminder, so it comes back with them.
 - The history isn't saved. It ends when another book takes the place of this one, as when a backup is restored.
@@ -151,6 +153,8 @@ Not covered: what is being composed in a search or a date, which isn't saved any
 - Choosing a start or a deadline, for one to-do or many, is one step (`App.dates`). Opening the picker, moving and typing in it is looking, and so is
   the question it may ask. What is chosen for the add bar or in Quick Add isn't in the book yet, a new tag among it.
 - Find and Replace is one step, in the note and all subtasks together.
+- Putting Today in order by hand is one step and changes only `Book.today`. A new to-do written between two rows there gets its place in the
+  step that adds it.
 - An empty new to-do is in the book only while a message is handled (`core/card.blood`), and the history looks before and after that. So opening and closing
   one is no step. What is first put into it is the step that adds it, with the hidden list it may need. Emptied again before that step ends, it leaves
   nothing in the book, but its number isn't given out again. ⌘Z closes one that is still empty.

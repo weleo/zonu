@@ -60,6 +60,58 @@ test "putting back, canceling and reopening are steps with a name, and their toa
     }
 }
 
+test "what redo deletes again gets a new deletion number, and undoing Put Back gives back the last one" {
+    let a = start()
+    a.deletions = zonu.Deletions.new(.Some(7))
+    let (one, garden) = (id(a, "a"), a.book.lists[1].id)
+    for (msg, id) in [(zonu.Msg.Delete { id: one }, one), (.ListDelete { id: garden }, garden)] {
+        tell(mut a, msg.clone())
+        let seen: Vec<Option<u64>> = [number(a, id)]
+        assert seen[0].is_some()
+        for _ in 0..2u64 {
+            back(mut a)
+            assert a.book.trashed_at(id).is_none()
+            on(mut a)
+            let n = number(a, id)
+            assert n.is_some() && !seen.contains(n)
+            seen.push(n)
+        }
+        let last = number(a, id)
+        tell(mut a, .Log { act: .PutBack { id } })
+        for _ in 0..2u64 {
+            back(mut a)
+            assert number(a, id) == last
+            on(mut a)
+            assert a.book.trashed_at(id).is_none()
+        }
+        back(mut a)
+    }
+}
+
+fn number(a: zonu.App, id: u64) -> Option<u64> {
+    let e = a.book.trashed_at(id)?
+    if e.is_list { a.book.trash.lists[e.ix].deletion } else { a.book.trash.todos[e.ix].deletion }
+}
+
+test "delete and redo skip numbers still in the Trash after opening a book" {
+    let a = start()
+    let (one, two, garden) = (id(a, "a"), id(a, "b"), a.book.lists[1].id)
+    a.deletions = zonu.Deletions.new(.Some(8))
+    tell(mut a, .ListDelete { id: garden })
+    let .Some(book) = zonu.store.parse(std.json.encode(a.book)) else { assert false; return }
+    for first in [7u64, 8] {
+        let b = zonu.App { book: book.clone(), today: TODAY, minute: NOW, deletions: zonu.Deletions.new(.Some(first)) }
+        tell(mut b, .Delete { id: one })
+        let n = number(b, one)
+        assert n.is_some() && n != .Some(8)
+        back(mut b)
+        on(mut b)
+        assert number(b, one) == .Some(first + 2) && number(b, garden) == .Some(8)
+        tell(mut b, .Delete { id: two })
+        assert number(b, two) == .Some(first + 3)
+    }
+}
+
 test "after emptying the Trash nothing goes back, and the history holds nothing of it" {
     // Each of these would need something that is erased, or a place in it: a deletion, a move out of the project, and typing.
     let a = start()
@@ -109,7 +161,7 @@ test "what came into the Trash after the question stays there, and can't be undo
     tell(mut a, .Delete { id: id(a, "a") })
     tell(mut a, .Log { act: .AskEmpty })
     let next = a.book.clone()
-    let _ = next.trash_all([id(a, "b")], NOW)
+    let _ = next.trash_all([id(a, "b")], NOW, mut a.deletions)
     a.take_over(move next, .Script)
     tell(mut a, .Log { act: .Empty })
     assert a.book.trash.todos.len() == 1 && a.book.trash.todos[0].todo.title == "b" && a.past.is_blank()
@@ -121,6 +173,7 @@ test "what came into the Trash after the question stays there, and can't be undo
 
 test "a series whose next one is in a deleted project survives undo, redo and an emptied Trash" {
     let a = start()
+    a.deletions = zonu.Deletions.new(.Some(7))
     let (one, garden) = (id(a, "a"), a.book.lists[1].id)
     a.book.todos[0].due = .Some(TODAY)
     a.book.todos[0].repeat = .Some(zonu.Repeat { every: .Day })
@@ -136,8 +189,11 @@ test "a series whose next one is in a deleted project survives undo, redo and an
     assert at(a, one).repeat.is_some() && binned.any({ t => t.id == next && t.repeat.is_none() })
     back(mut a)
     assert a.book.same(before)
+    back(mut a)
     on(mut a)
-    assert a.book.same(after)
+    assert number(a, garden) == .Some(8)
+    on(mut a)
+    assert a.book.same(after) && number(a, garden) == .Some(8)
     empty(mut a)
     assert a.past.is_blank() && a.book.trash_count() == 0 && at(a, one).repeat.is_some()
     let left = a.book.clone()

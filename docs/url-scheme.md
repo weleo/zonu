@@ -154,4 +154,4 @@ token, Zonu asks before opening another app's callback. `x-source` does not auth
 
 ## Current limits
 
-URL commands still reject parameters for headings. Quick Add can’t be filled in for an area.
+URL commands still reject parameters for headings.
