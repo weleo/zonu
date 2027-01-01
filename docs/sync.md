@@ -1005,7 +1005,11 @@ numbers of “Work” and “Tuesday”, even the same creation minute. “For w
 What if somebody next puts back a copy from when that number still meant “Tuesday”? Its counter alone would let
 “Tuesday” take edits to “New”. So the numbering has a random local name, kept in `sync_numbers.name` and the sync
 file. Joining or going back past numbers already given out starts a new numbering. For another numbering or a file
-without the field, **Send** works like **Join**. Something may be there twice.
+without the field, **Send** works like **Join**. **Restore from Backup** in the running app keeps both sets of items
+separate in that case. Even two identical to-dos may have swapped titles since the backup. Something may be there twice.
+
+If somebody puts the whole folder back, goes on working and syncing, then puts back only a newer
+`zonu.json` from before that restore, the same name can cover two uses of a number and an edit can land on the wrong thing.
 
 An interrupted restore needs nothing special. Either the restored `zonu.json` is there, and doesn't match the seal, or it isn't.
 

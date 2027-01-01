@@ -222,7 +222,7 @@ one as `zonu.json` in a [scratch folder](testing.md#a-scratch-folder) before usi
 
 ## Import and export
 
-**File → Export…** writes a complete copy of `zonu.json` or a Markdown document for reading elsewhere.
+**File → Export…** writes a copy of `zonu.json` without the local `sync_numbers` field or a Markdown document for reading elsewhere.
 Markdown covers the current lists, including completed to-dos. Comments before headings distinguish the Inbox,
 an area’s own to-dos and those in no project from projects with the same names when Zonu reads them back.
 If you write a note with `>` directly under a marked Inbox or No Project heading, Zonu keeps it on a separate
