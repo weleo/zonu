@@ -112,6 +112,8 @@ keep the old ones, choose Classic in Settings → Shortcuts.
   and pulling a list down with the trackpad open it too.
 - ⇧⌘O shows all lists to go to, ⌘← goes back to where you were, with the tags you had filtered by, and ⌃⌥⌘↑ and ⌃⌥⌘↓ go to
   the list above or below. Page Up, Page Down, Home and End scroll the list.
+- Click the title of a page, such as Today, to go to another list. That helps when the sidebar is hidden.
+- Select a project on a page and press Return or ⌘→ to go into it.
 - Make the window as narrow as one list. The sidebar steps aside by itself and comes back when there is room. Drag its edge to
   any width, double-click it for the usual one, or swipe with two fingers to hide and show it. Settings → General says
   whether the window keeps its width.
