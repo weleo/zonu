@@ -10,6 +10,7 @@ static NSMutableArray<NSNumber *> *chosen;
 static NSMutableArray<NSMenuItem *> *alternatives;
 static NSMutableArray<NSMenuItem *> *commands;
 static uint64_t can[2], on[2];
+// The items that share their key with a later one, and that key.
 static NSMapTable<NSMenuItem *, NSString *> *shared;
 // What Undo and Redo are called for Zonu, and for a panel of macOS.
 static NSArray<NSString *> *titles, *plain;
@@ -28,6 +29,8 @@ static void bindKey(NSMenuItem *item, NSString *key, NSInteger keys) {
         key = [NSString stringWithCharacters:&code length:1];
     }
     if (keys & 64) [shared setObject:key forKey:item];
+    // core/keyboard.blood has already found the key for this keyboard, and Settings shows the same one.
+    item.allowsAutomaticKeyEquivalentLocalization = NO;
     item.keyEquivalent = key;
     item.keyEquivalentModifierMask = (keys & 1 ? NSEventModifierFlagCommand : 0) | (keys & 2 ? NSEventModifierFlagShift : 0)
         | (keys & 4 ? NSEventModifierFlagOption : 0) | (keys & 8 ? NSEventModifierFlagControl : 0);
