@@ -82,10 +82,20 @@ Zonu has two dates where Wunderlist had one. When (⌘S, `view/date_picker.blood
 with a sun, a moon, a calendar or a leaf. The deadline (⇧⌘D) has a flag and the days left, red from the day itself on. So the
 add bar has a calendar for the start and a flag for the deadline and the repeat. Both pickers read typed dates.
 
+What is planned for later stands apart. Upcoming has the next seven days, then weeks up to the one four weeks from now, then
+months (`core/upcoming.blood`). In a list or area it is behind “Show later items”, and in Someday what belongs to active
+projects is behind a line of its own (`core/anytime.blood`, `view/folds.blood`). Only the page folds: counts, scripts and
+search see everything. Today by project is a setting; as one list it has an order of its own (`core/today.blood`).
+
 An open to-do has no panel either. It opens as a card in its list (`view/card.blood`), its neighbours stay around it, and the page
 scrolls no further than it has to. Return or a double-click opens it with the caret in the title; Escape, ⌘Return, a click beside it or
-the arrow keys close it and keep what was written. What it doesn't have yet waits as a small button at its foot. In the Trash it opens
-to be read only (`view/preview.blood`).
+the arrow keys close it and keep what was written. What it doesn't have yet waits as a small button at its foot. In the Trash a
+sheet shows it to be read (`view/trash.blood`).
+
+A new to-do starts as such a card, too: ⌘N where the add bar would put it, Space under the picked rows, and the Add button of the
+toolbar wherever it is dragged, in the list or onto the sidebar (`view/adding.blood`). Nothing is saved before there is something in
+it. In Classic ⌘N goes to the add bar, as in Wunderlist, and Space opens the row. ⇧⌘F finds in the note and the subtasks of the open
+to-do, ⌥⇧⌘F replaces there (`view/find_bar.blood`).
 
 Search differs from Wunderlist's on purpose. The box in the title bar opens Quick Search over the page (`core/travel.blood`,
 `view/travel.blood`), as typing anywhere does, and the page changes only when something is chosen. All results, also from
@@ -96,8 +106,12 @@ have them), "every weekday" as a repeat, and keeping a heading from standing alo
 
 Completed and canceled are two states. The Logbook shows Today and then months, each finished project as one row. Finished
 items go there at once, daily or by hand, and wait in their lists until then. Deleted to-dos and projects stay in the Trash
-until it is emptied, which can't be undone and also ends undo for everything before. Of [this part](parity/specs/08-logbook-trash.md),
-undo for Put Back and for reopening or canceling a project is still missing.
+until it is emptied, which can't be undone and also ends undo for everything before. Put Back, Log Completed, and finishing, canceling
+or reopening a project can be undone like everything else ([this part](parity/specs/08-logbook-trash.md)).
+
+Text, links, messages and files from other apps become new to-dos where they are let go, or in the Inbox when files are
+dropped on the Dock icon. Copied to-dos keep everything when they are pasted. The rest of
+[this part](parity/specs/17-drag-and-drop.md) is still missing.
 
 Today and Tomorrow show up to 10,000 events across the eight days Zonu reads. The markers use calendar colours adjusted for
 contrast. EventKit loads on demand. The book keeps calendar and Reminders list identifiers. Each Mac also keeps its own calendar

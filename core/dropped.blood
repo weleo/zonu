@@ -1,0 +1,236 @@
+/// What other apps drop on Zonu: text, links, messages and files. They wrote every byte of it, so all of it is cleaned and
+/// limited here, an address is taken as it stands or not at all, and nothing is opened or looked up.
+namespace zonu.dropped
+
+@derive(Eq, Show)
+pub enum Thing {
+    Text { text: str }
+    /// A web page, or a message with its subject.
+    Link { url: str, title: str }
+    File { path: str }
+}
+
+/// More things than this are left out, and so is what comes after so many bytes.
+pub const MOST: u64 = 100
+pub const MOST_BYTES: u64 = 4_000_000
+
+/// What mac/drop.m and mac/drag.m hand over: for each thing its kind, `t`, `l` or `f`, and then two texts that each end with
+/// a 0. The second is only used for the title of a link. `+` stands for something they
+/// had to leave out. Reading stops at the first thing that isn't whole.
+pub fn read(all: [u8]) -> (Vec<Thing>, bool) {
+    let out: Vec<Thing> = []
+    let cut = all.len > MOST_BYTES
+    let data = if cut { all[0..MOST_BYTES] } else { all }
+    let i: u64 = 0
+    for _ in 0..MOST {
+        if i == data.len { break }
+        let kind = data[i]
+        let .Some(a) = end_of(data, i + 1) else { break }
+        let .Some(b) = end_of(data, a + 1) else { break }
+        let raw = data[i + 1..a]
+        let title = data[a + 1..b]
+        i = b + 1
+        if kind == '+' { cut = true; continue }
+        if kind != 't' && kind != 'l' && kind != 'f' { break }
+        if raw.len == 0 || kind != 'l' && title.len != 0 { continue }
+        if kind != 't' && (raw.len > 8192 || title.len > 4000) { continue }
+        let .Some(first) = (try std.text.from_utf8_slice(raw)).ok() else { continue }
+        match kind {
+            't' => out.push(.Text { text: move first })
+            'l' => out.push(.Link { url: move first, title: std.text.from_utf8_slice(title) ?? "" })
+            'f' => if first.starts_with("/") { out.push(.File { path: move first }) }
+            _ => break
+        }
+    }
+    (move out, cut || i < data.len)
+}
+
+/// Look for both terminators before copying either field.
+priv fn end_of(data: [u8], at: u64) -> Option<u64> {
+    let end = at
+    while end < data.len && data[end] != 0 { end += 1 }
+    if end == data.len { .None } else { .Some(end) }
+}
+
+/// Without the marks that turn the direction of the words after them. Line breaks and joined emoji stay.
+priv fn visible(s: str) -> str {
+    let out = ""
+    for c in s.chars() { if c != 0xfeff && !(c >= 0x202a && c <= 0x202e || c >= 0x2066 && c <= 0x2069) { out.push_char(c) } }
+    out
+}
+
+/// Pages and messages. Everything else that a note would open, like a file or another app, has to be written by hand.
+priv fn is_page(url: str) -> bool {
+    if url.len() > 8192 || !zonu.capture.safe(url) { return false }
+    // A message ID is opaque. Its @ and escaped brackets are not a web authority.
+    let scheme = std.text.lower(url[0..url.find(":") ?? 0])
+    if scheme == "message" { return true }
+    if scheme != "http" && scheme != "https" { return false }
+    let .Some(parts) = (try std.url.parse_view(url)).ok() else { return false }
+    // Keep the spelling the browser will use. International domains must already be in Punycode.
+    let host = parts.host
+    if host.is_empty() || host.len() > 254 || host.contains("%") { return false }
+    let .Some(web) = (try std.url.parse(url)).ok() else { return false }
+    if host.starts_with("[") { return true }
+    std.text.eq_ignore_ascii_case(host, web.host) && (try std.url.domain_to_ascii(web.host)).is_ok()
+}
+
+/// The new to-dos, without numbers and in no list. Dates count only in plain text, as when it is pasted. The title of a link
+/// or a file stays as it is.
+pub fn todos(things: [Thing], now: zonu.dates.Now) -> zonu.share.Found {
+    let out = zonu.share.Found {}
+    let left = zonu.share.MOST_LINES
+    let room = MOST_BYTES
+    for i in 0..things.len() {
+        if i == MOST || left == 0 { out.cut = true; break }
+        let x = things[i]
+        let size = match x {
+            .Text { text } => text.len()
+            .Link { url, title } => url.len() + title.len()
+            .File { path } => path.len()
+        }
+        if size + 3 > room { out.cut = true; break }
+        room -= size + 3
+        match x {
+            .Text { text } => {
+                // Recognise a link before cleaning up text. Removing a single character can make a different address.
+                if is_page(text) && !our_address(text) { add_link(mut out, text, "", now); left -= 1; continue }
+                let zonu.share.Found { todos: found, cut, long, .. } = zonu.share.read_some(visible(text), now, mut left)
+                // Zonu addresses can contain a secret even when offered as ordinary text.
+                found.retain { t => !our_address(t.title) && !our_address(t.note) && !t.steps.any({ step => our_address(step.title) }) }
+                // A quoted note in plain text must not smuggle in links from other schemes.
+                for t in mut found {
+                    if t.note.contains(":") && !zonu.markdown.read(t.note).links.is_empty() { t.note = t.note.replace("\\", "\\\\").replace(":", "\\:") }
+                }
+                out.todos.append_move(move found)
+                out.cut = out.cut || cut
+                out.long = out.long || long
+            }
+            .Link { url, title } => if is_page(url) && !our_address(title) && !our_address(url) { add_link(mut out, url, title, now); left -= 1 }
+            .File { path } => {
+                left -= 1
+                let name = std.path.file_name(path) ?? "…"
+                let title = zonu.capture.plain(name)
+                out.todos.push(zonu.Todo {
+                    id: 0, list: zonu.INBOX, title: if title.is_empty() { "…" } else { move title }, created: now.minute
+                    files: [zonu.File { id: 0, name: name.clone(), path: path.clone() }]
+                })
+            }
+        }
+    }
+    out
+}
+
+// Inspect the spelling a recipient would get too. Never substitute it for the original address.
+priv fn our_address(s: str) -> bool {
+    if has_scheme(s) { return true }
+    s.contains("%") && zonu.link.decode(s) is .Some(decoded) && has_scheme(decoded)
+}
+
+priv fn has_scheme(s: str) -> bool {
+    if !s.contains(":") { return false }
+    let lower = std.text.lower(s)
+    for scheme in ["zonu:", "zonu-nightly:"] {
+        let start: u64 = 0
+        while start < lower.len() {
+            let .Ok(i) = try lower.find_from(scheme, start) else { break }
+            start = i + scheme.len()
+            if start < lower.len() && lower.byte(start) != ' ' { return true }
+        }
+    }
+    false
+}
+
+priv fn add_link(mut out: zonu.share.Found, url: str, title: str, now: zonu.dates.Now) {
+    let note = zonu.capture.link(zonu.capture.Item { url: url.clone(), title: title.clone() })
+    if note.is_empty() { return }
+    let name = zonu.capture.plain(title)
+    if our_address(name) { return }
+    out.todos.push(zonu.Todo { id: 0, list: zonu.INBOX, title: if name.is_empty() { zonu.caught.bare(url) } else { move name }, note: move note, created: now.minute })
+}
+
+/// Where something from another app is let go.
+@derive(Copy, Eq, Show)
+pub enum At {
+    /// On the page, but on none of its rows.
+    Page
+    /// Above or below this row.
+    Row { id: u64, below: bool }
+    /// In the sidebar.
+    Place { place: zonu.Place }
+}
+
+namespace zonu
+
+/// Whether something new can be made there.
+pub fn App.takes_new(a: zonu.App, at: zonu.dropped.At) -> bool {
+    if !(a.popup is .None) { return false }
+    match at {
+        .Page => a.can_add() && !(a.place is .List { id } && !a.book.takes_new_in(id))
+        .Row { id, .. } => a.takes_new(.Page) && a.book.todo_ix(id).is_some()
+        .Place { place } => match place {
+            .List { id } => a.book.takes_new_in(id)
+            .Area { id } => a.book.folder_ix(id).is_some()
+            .Today | .Upcoming | .Anytime | .Someday | .Starred => true
+            .Logbook | .Trash | .Tomorrow | .Deadlines | .Repeating | .AllProjects | .LaterProjects | .LoggedProjects => false
+        }
+    }
+}
+
+priv fn Book.takes_new_in(b: zonu.Book, list: u64) -> bool { b.named_list(list) && b.lists[b.list_ix(list) ?? 0].done_at.is_none() }
+
+/// Makes to-dos of what another app has dropped. The page stays as it is, whatever they are dropped on.
+fn App.bring(mut a: zonu.App, things: [zonu.dropped.Thing], at: zonu.dropped.At, cut: bool) -> zonu.Report {
+    if !a.takes_new(at) { return zonu.Report {} }
+    let zonu.share.Found { todos, cut: more, long, .. } = zonu.dropped.todos(things, a.now())
+    if todos.is_empty() || !a.book.room_for_copies(todos) { return zonu.Report { said: a.lang.none_to_take() } }
+    let place = if at is .Place { place } { place } else { a.place }
+    let i = if a.book.prefs.add_on_top { 0 } else { a.book.todos.len() }
+    let under: Option<u64> = .None
+    let waiting: Option<zonu.When> = .None
+    if at is .Row { id, below } && a.book.todo_ix(id) is .Some(k) {
+        i = if below { k + 1 } else { k }
+        if place is .List { id: list } && a.book.todos[k].list == list {
+            under = a.book.open_heading(a.book.todos[k].heading)
+            if list != INBOX && a.book.todos[k].waits(a.today).is_some() { waiting = a.book.todos[k].when }
+        }
+    }
+    let shelf = a.book.shelf()
+    let made: Vec<u64> = []
+    for t in mut todos {
+        t.id = a.book.fresh_id()
+        t.pending = shelf.mark(t.state())
+        for s in mut t.steps { s.id = a.book.fresh_id() }
+        for f in mut t.files { f.id = a.book.fresh_id() }
+        made.push(t.id)
+    }
+    let titles = todos[0].title.clone()
+    a.book.put_in(i, move todos, made)
+    for k in i..i + made.len() {
+        a.book.place_new(k, place, a.today, a.lang)
+        if place is .List { .. } {
+            a.book.todos[k].heading = under
+            if waiting.is_some() { a.book.todos[k].when = waiting }
+        }
+    }
+    if place == a.place { a.show_inserted(i, made.len()) }
+    a.dirty = true
+    a.hear(.Added)
+    let n = made.len()
+    let text = if cut || more { a.lang.said_added_first(n) } else if long { a.lang.said_pasted_long(n) }
+        else if n == 1 { a.lang.said_added(zonu.files.brief(titles), a.lang.place_name(a.book, place)) }
+        else { a.lang.said_added_many(n, a.lang.place_name(a.book, place)) }
+    zonu.Report { said: move text, offer: .Undo }
+}
+
+/// Nothing new gets under a heading that was put away.
+fn Book.open_heading(b: zonu.Book, id: Option<u64>) -> Option<u64> { if id is .Some(n) && b.headings.any({ h => h.id == n && h.archived.is_none() }) { id } else { .None } }
+
+/// What a place in the sidebar is called.
+fn Lang.place_name(l: zonu.Lang, b: zonu.Book, place: zonu.Place) -> str {
+    match place {
+        .List { id } => if id == INBOX { l.inbox() } else { b.list_name(id) }
+        .Area { id } => if b.folder_ix(id) is .Some(i) { b.folders[i].name.clone() } else { "" }
+        _ => l.place(place)
+    }
+}
