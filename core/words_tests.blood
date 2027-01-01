@@ -48,9 +48,11 @@ fn entries(source: str) -> Vec<Entry> {
         let all: Vec<str> = [move en, move de, "", "", "", "", "", "", ""]
         while true {
             let label = blanks(source, end)
-            let k = LABELS.find_index({ x => std.text.matches_at(source, label, "$x: \"") })
+            let k = LABELS.find_index({ x => std.text.matches_at(source, label, "$x:") })
             if k is .Some(i) {
-                let (text, after) = literal(source, label + LABELS[i].len() + 2)
+                let start = blanks(source, label + LABELS[i].len() + 1)
+                if start >= source.len() || source.byte(start) != '"' { break }
+                let (text, after) = literal(source, start)
                 all[i + 2] = move text
                 end = after
             } else { break }
@@ -61,7 +63,7 @@ fn entries(source: str) -> Vec<Entry> {
     out
 }
 
-/// What is filled into a text, each once and in the order of the alphabet: `$name`, or what stands in `${}`.
+/// What is filled into a text, with repetitions and in the order of the alphabet: `$name`, or what stands in `${}`.
 fn filled(text: str) -> Vec<str> {
     let out: Vec<str> = []
     let at: u64 = 0
@@ -77,7 +79,7 @@ fn filled(text: str) -> Vec<str> {
         let what = text[from..to].clone().replace("zonu.raised(day)", "day")
         if ["l.todos_taken(n)", "l.todos(n)", "l.items(n)", "l.number(n)", "dates", "titles"].any({ w => w == what }) { what = "n" }
         // The form of a word that goes with a number that is there, too.
-        if !what.starts_with("russian(") && !out.contains(what) { out.push(move what) }
+        if !what.starts_with("russian(") { out.push(move what) }
         at = to
     }
     Vec.sort(mut out)
@@ -88,6 +90,55 @@ fn count(text: str, sign: str) -> u64 { text.split(sign).len() - 1 }
 
 fn table() -> Vec<Entry> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { entries(std.sys.Fs.read_text("core/words.blood")?) }
 
+fn complete(e: Entry) -> bool {
+    let own = [t.clone() for t in e.all[2..] if !t.is_empty()]
+    if e.all[0].is_empty() || e.all[1].is_empty() || !own.is_empty() && own.len() != LABELS.len() { return false }
+    let places = filled(e.all[0])
+    filled(e.all[1]) == places && own.all({ t => filled(t) == places })
+}
+
+test "English and German alone are valid until translation starts" {
+    let pair = entries(r#"l.say("Send", "Senden")"#)
+    let partial = entries(r#"l.say("Send", "Senden", fr:"Envoyer")"#)
+    assert pair.len() == 1 && complete(pair[0])
+    assert partial.len() == 1 && !complete(partial[0])
+    for l in zonu.ALL_LANGS { assert l.say("Send", "Senden") == if l is .De { "Senden" } else { "Send" } }
+}
+
+/// The count calls use pairs in English and German. The other languages add
+/// three more pairs, a Russian triple and one word for each CJK language.
+fn whole_counts(source: str) -> bool {
+    let at: u64 = 0
+    while (try source.find_from("l.count(", at)).ok() is .Some(start) {
+        at = start + 8
+        let depth: u64 = 1
+        let words: u64 = 0
+        while at < source.len() && depth > 0 {
+            let c = source.byte(at)
+            if c == '"' {
+                let (word, next) = literal(source, at)
+                if word.is_empty() { return false }
+                words += 1
+                at = next
+                continue
+            }
+            if c == '(' { depth += 1 }
+            if c == ')' { depth -= 1 }
+            at += 1
+        }
+        if words != 4 && words != 16 { return false }
+    }
+    true
+}
+
+test "partial translations of counted words also fail" {
+    provide { std.sys.Host } {
+        assert whole_counts(r#"l.count(n, ("one", "many"), ("eins", "viele"))"#)
+        assert !whole_counts(r#"l.count(n, ("one", "many"), ("eins", "viele"), fr: ["un", "plusieurs"])"#)
+        assert whole_counts(std.sys.Fs.read_text("core/words.blood")?)
+    }
+}
+
 /// A new text needs English and German. Until the other languages follow they show the English, but one that is begun has
 /// to be finished in all of them.
 test "all languages are filled in with the same things" {
@@ -96,9 +147,7 @@ test "all languages are filled in with the same things" {
         assert all.len() > 550
         let same = true
         for e in all {
-            let own = [t.clone() for t in e.all[2..] if !t.is_empty()]
-            let whole = own.len() == LABELS.len() || own.is_empty()
-            if e.all[0].is_empty() || e.all[1].is_empty() || !whole || filled(e.all[1]) != filled(e.all[0]) || own.any({ t => filled(t) != filled(e.all[0]) }) {
+            if !complete(e) {
                 same = false
                 let _ = dbg("${e.under}: ${std.text.join(e.all, "  ≠  ")}")
             }
@@ -286,4 +335,10 @@ test "what was copied in German comes back, also into an English Zonu" {
     let back = zonu.share.read(text, a.now()).todos
     assert back.len() == 2
     for i in 0..2 { assert back[i].title == a.book.todos[i].title && back[i].due == a.book.todos[i].due && back[i].repeat == a.book.todos[i].repeat }
+}
+
+test "translation places can move but cannot be dropped or repeated" {
+    assert filled("$$day $$clock") == filled("$$clock $$day")
+    assert filled("$$day $$clock") != filled("$$clock")
+    assert filled("$$day $$clock") != filled("$$clock $$day $$day")
 }
