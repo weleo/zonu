@@ -25,6 +25,9 @@ pub struct Card {
     pub before: u64 = 0
 }
 
+/// The comment that waits for to-do `id`. It goes into the field, so it isn't kept here as well.
+fn Card.take_unsent(mut c: Card, id: u64) -> str { c.unsent.remove(id) ?? "" }
+
 @derive(Copy, Eq, Show)
 pub enum Focus {
     Stay
@@ -266,6 +269,7 @@ fn App.draft_in(mut a: zonu.App, mut msg: zonu.Msg, past: bool) {
     if past || !(a.card.fresh is .Some(f) && f.out) { return }
     // A deletion must not put an empty draft in the undo record.
     if a.is_deleting(msg) { return }
+    a.mend_drafts()
     let .Some(f) = std.mem.replace(mut a.card.fresh, .None) else { return }
     if std.mem.replace(mut f.shelf, .None) is .Some(l) {
         if a.book.loose_id(l.folder) is .Some(other) {
@@ -298,13 +302,24 @@ fn App.finish_card(mut a: zonu.App) {
     a.card.busy = false
 }
 
+/// Whether there is something in the new to-do `f`, which is at `i` in the book, so that it stays there.
+priv fn App.keeps(a: zonu.App, f: zonu.card.Fresh, i: u64) -> bool {
+    a.open == f.was.id && !a.comment_draft.trim().is_empty() || zonu.card.is_touched(a.book.todos[i], f.was)
+}
+
+/// How many to-dos are saved. That is the same while a message is handled, when a new one with nothing in it is in the book.
+fn App.saved_count(a: zonu.App) -> u64 {
+    let blank = a.card.fresh is .Some(f) && !f.out && a.book.todo_ix(f.was.id) is .Some(i) && !a.keeps(f, i)
+    a.book.todos.len() - (if blank { 1 } else { 0 })
+}
+
 /// Takes the new to-do out of the book again if there is still nothing in it.
 fn App.draft_out(mut a: zonu.App) {
     if !(a.card.fresh is .Some(f) && !f.out) { return }
     let .Some(f) = std.mem.replace(mut a.card.fresh, .None) else { return }
     // One that was deleted stays away.
     let .Some(i) = a.book.todo_ix(f.was.id) else { return }
-    let keep = a.is_wanted(f, i)
+    let keep = a.keeps(f, i)
     // As long as that is the step being made, giving it up leaves nothing behind. Later its list and numbers are the book's.
     let adding = a.past.is_typing(.Add, f.was.id)
     if f.kept && !adding { f.made = 0 }
@@ -314,7 +329,11 @@ fn App.draft_out(mut a: zonu.App) {
     // Erasing the comment took it away. Whoever takes that back gets the words back as well.
     if was_kept && !keep && !adding && !a.card.erased.is_empty() { a.card.unsent.insert(f.was.id, a.card.erased.clone()) }
     if keep {
-        if !was_kept { f.base = a.card.before }
+        if !was_kept {
+            f.base = a.card.before
+            // It has something else in it now. The comment that was erased before doesn't come along.
+            let _ = a.card.take_unsent(f.was.id)
+        }
         a.card.reserved = 0
         a.card.fresh = .Some(move f)
         return
@@ -338,15 +357,12 @@ fn App.draft_out(mut a: zonu.App) {
     a.card.fresh = .Some(move f)
 }
 
-/// Whether there is anything to the new to-do, which is at `i` in the book.
-priv fn App.is_wanted(a: zonu.App, f: zonu.card.Fresh, i: u64) -> bool {
-    a.open == f.was.id && !a.comment_draft.trim().is_empty() || zonu.card.is_touched(a.book.todos[i], f.was)
-}
-
 /// After undo or redo. A row that is empty because of that isn't given up when its card closes, or what was taken back
 /// couldn't be brought back.
 fn App.keep_fresh(mut a: zonu.App) {
-    if a.card.fresh is .Some(f) && !f.out && !(a.book.todo_ix(f.was.id) is .Some(i) && a.is_wanted(f, i)) { a.card.fresh = .None }
+    // It went with the last that was in it, and is back.
+    if a.card.fresh is .Some(f) && f.out && a.book.todo_ix(f.was.id).is_some() { a.card.fresh = .None }
+    if a.card.fresh is .Some(f) && !f.out && !(a.book.todo_ix(f.was.id) is .Some(i) && a.keeps(f, i)) { a.card.fresh = .None }
 }
 
 /// Under the last picked row, or under the one the keyboard is on. Completed rows below the list have an order of
