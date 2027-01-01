@@ -71,7 +71,8 @@ and Apple's Command Line Tools.
   Zonu checks zo.nu about once a day and installs verified updates when you quit. Turn that off to check only when you ask.
   The server sees the IP address, time, channel and requested file. Zonu sends no to-dos, account or device identifier.
   [How updates work](docs/updates.md) explains the checks and limits.
-- Titles, notes, subtasks and comments link to the web, email, phone numbers and items in Zonu, Things and Obsidian.
+- Titles, notes, subtasks and comments link to the web, email, phone numbers and items in Zonu, Things, Obsidian
+  and the mail, note and research apps that Quick Add takes a link from.
   Hold ⌘ when clicking to open an external link in the background. In a field, ⌥⌘Return opens the link at the caret
   or all complete links in the selection. A file link only reveals the file in the Finder.
 - **They are yours to take along.** Copy and paste lists as text, print them or save them as a PDF, mail them, or copy the file, which is plain JSON:
