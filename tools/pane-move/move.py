@@ -174,8 +174,21 @@ def write(files):
         Path(path).write_text(src)
 
 
+def wait_for_speed():
+    # Match the script itself, not shells whose command text mentions it.
+    pattern = r'^([^ ]*/)?(ba|z)?sh ([-][^ ]+ )?([^ ]*/)?tools/speed[.]sh( |$)'
+    while True:
+        status = subprocess.run(['pgrep', '-f', pattern], stdout=subprocess.DEVNULL).returncode
+        if status == 1:
+            return
+        require(status == 0, 'could not check for the speed measurement')
+        print('Waiting for tools/speed.sh to exit', flush=True)
+        time.sleep(60)
+
+
 def check_probe(files):
     write(files)
+    wait_for_speed()
     start = time.monotonic()
     p = subprocess.run(['blood', 'check', '--all-errors', '--json'], stdout=subprocess.PIPE, text=True)
     result = json.loads(p.stdout)
@@ -375,6 +388,7 @@ def counts(files, dest, split):
 
 
 def blood(*args):
+    wait_for_speed()
     start = time.monotonic()
     print('blood', *args, flush=True)
     result = subprocess.run(['blood', *args], stdout=subprocess.PIPE, text=True)
