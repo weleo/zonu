@@ -6,6 +6,8 @@ pub struct Card {
     pub fresh: Option<Fresh> = .None
     /// Comments that were written but not sent, by the to-do they are for. Never saved.
     pub unsent: Map<u64, str> = Map.new<u64, str>()
+    /// What the comment said before somebody began to erase it.
+    pub erased: str = ""
     pub find: zonu.find.Finder = zonu.find.Finder {}
     /// Where the keyboard should go. `view/card_keys.blood` knows which control that is.
     pub focus: Focus = .Stay
@@ -19,6 +21,8 @@ pub struct Card {
     pub reserved: u64 = 0
     /// The book's own counter when the draft was last set aside.
     pub saved_next: u64 = 0
+    /// The same before this message.
+    pub before: u64 = 0
 }
 
 @derive(Copy, Eq, Show)
@@ -51,11 +55,17 @@ pub struct Fresh {
     /// Whether the row belonged to the saved book after the previous message.
     pub kept: bool = false
     /// Where in the book it goes.
-    pub stood: zonu.Stood
+    pub stood: Stood
+    /// The book's own counter before it got there.
+    pub base: u64 = 0
     /// The hidden list that was made for it, or 0, and that list while it is kept here as well.
     pub made: u64 = 0
     pub shelf: Option<zonu.List> = .None
 }
+
+/// Where a new to-do stood: how many came before it, and the nearest one above it, or 0.
+@derive(Copy, Eq)
+pub struct Stood { pub at: u64, pub after: u64 }
 
 /// Where a new to-do goes.
 @derive(Copy, Eq, Show)
@@ -187,15 +197,14 @@ pub fn App.set_aside(mut a: zonu.App) {
 fn App.leave_card(mut a: zonu.App, next: u64) {
     if a.open == 0 { return }
     // What an input method is composing becomes text, as in the note.
-    if !a.title.marked.is_empty() {
-        let title = a.title.shown().trim().clone()
-        a.title.marked = ""
-        if !title.is_empty() && a.book.todo_ix(a.open) is .Some(i) && a.book.todos[i].title != title {
-            a.book.todos[i].title = move title
-            a.dirty = true
-        }
+    if a.half is .Some(h) && h.field is .Step { .. } | .Comment { a.take_half() }
+    if !a.title.marked.is_empty() && a.book.todo_ix(a.open) is .Some(i) {
+        a.title.take_marked()
+        a.save_title(i)
     }
-    if a.comment_draft.trim().is_empty() { let _ = a.card.unsent.remove(a.open) } else { a.card.unsent.insert(a.open, a.comment_draft.clone()) }
+    // One that isn't in the book keeps what it had. See `draft_out`.
+    if !a.comment_draft.trim().is_empty() { a.card.unsent.insert(a.open, a.comment_draft.clone()) }
+    else if a.book.todo_ix(a.open).is_some() && !(a.card.fresh is .Some(f) && !f.kept) { let _ = a.card.unsent.remove(a.open) }
     if next == a.open { return }
     a.card.say = false
     a.card.find.on = false
@@ -207,7 +216,7 @@ fn App.leave_card(mut a: zonu.App, next: u64) {
 // ---- A new to-do ----
 
 /// Whether `msg` moves the open to-do into the Trash.
-priv fn App.is_deleting(a: zonu.App, msg: zonu.Msg) -> bool {
+fn App.is_deleting(a: zonu.App, msg: zonu.Msg) -> bool {
     match msg {
         .Delete { id } => id == a.open
         .ListDelete { id } => a.open_todo() is .Some(t) && t.list == id
@@ -216,11 +225,15 @@ priv fn App.is_deleting(a: zonu.App, msg: zonu.Msg) -> bool {
     }
 }
 
-/// Puts the new to-do back into the book for as long as a message is handled.
-fn App.draft_in(mut a: zonu.App, mut msg: zonu.Msg) {
-    // A book installed between messages may already have used the draft's numbers.
-    if a.card.fresh is .Some(f) && f.out && (a.book.next_id != a.card.saved_next ||
-        a.book.todo_ix(f.was.id).is_some() || f.made != 0 && a.book.list_ix(f.made).is_some()) {
+/// A book installed between messages may already have used the draft's numbers.
+fn App.is_taken(a: zonu.App) -> bool {
+    a.card.fresh is .Some(f) && f.out && (a.book.next_id != a.card.saved_next || a.book.todo_ix(f.was.id).is_some() || f.made != 0 && a.book.list_ix(f.made).is_some())
+}
+
+/// Puts the new to-do back into the book for as long as a message is handled. Not for undo and redo (`past`): they only
+/// know the book without it.
+fn App.draft_in(mut a: zonu.App, mut msg: zonu.Msg, past: bool) {
+    if a.is_taken() {
         // A click or file sent to the old card can still carry its number.
         let stale = match msg {
             .Delete { id } | .Done { id } | .Star { id } | .Log { act: .CancelOne { id } } | .Due { id, .. } | .Move { id, .. } => id == a.open
@@ -248,15 +261,9 @@ fn App.draft_in(mut a: zonu.App, mut msg: zonu.Msg) {
         a.show(0)
         return
     }
-    // What was typed last goes along into the Trash.
-    if a.open != 0 && a.is_deleting(msg) && a.book.todo_ix(a.open).is_some() {
-        a.leave_title()
-        a.leave_note()
-        a.leave_card(a.open)
-    }
     // Borrow the numbers for this message. Return them unless something was saved or allocated.
     a.book.next_id = std.num.max(a.book.next_id, a.card.reserved)
-    if !(a.card.fresh is .Some(f) && f.out) { return }
+    if past || !(a.card.fresh is .Some(f) && f.out) { return }
     // A deletion must not put an empty draft in the undo record.
     if a.is_deleting(msg) { return }
     let .Some(f) = std.mem.replace(mut a.card.fresh, .None) else { return }
@@ -284,9 +291,9 @@ fn App.draft_in(mut a: zonu.App, mut msg: zonu.Msg) {
     a.card.fresh = .Some(move f)
 }
 
-fn App.finish_card(mut a: zonu.App, next: u64) {
+fn App.finish_card(mut a: zonu.App) {
     a.draft_out()
-    if a.book.next_id == a.card.reserved { a.book.next_id = next }
+    if a.book.next_id == a.card.reserved { a.book.next_id = a.card.before }
     a.card.saved_next = a.book.next_id
     a.card.busy = false
 }
@@ -297,20 +304,28 @@ fn App.draft_out(mut a: zonu.App) {
     let .Some(f) = std.mem.replace(mut a.card.fresh, .None) else { return }
     // One that was deleted stays away.
     let .Some(i) = a.book.todo_ix(f.was.id) else { return }
-    let unsent = a.open == f.was.id && !a.comment_draft.trim().is_empty()
-    let keep = unsent || zonu.card.is_touched(a.book.todos[i], f.was)
+    let keep = a.is_wanted(f, i)
+    // As long as that is the step being made, giving it up leaves nothing behind. Later its list and numbers are the book's.
+    let adding = a.past.is_typing(.Add, f.was.id)
+    if f.kept && !adding { f.made = 0 }
     // Typing in the comment field alone normally has nothing to save. Here it can add or remove the row.
     if keep != f.kept { a.dirty = true }
+    let was_kept = std.mem.replace(mut f.kept, keep)
     // As in the add bar, keep a newly saved row visible when its card closes.
-    if keep && !f.kept { a.let_in(f.was.id) }
-    f.kept = keep
+    if keep && !was_kept { a.let_in(f.was.id) }
+    // Erasing the comment took it away. Whoever takes that back gets the words back as well.
+    if was_kept && !keep && !adding && !a.card.erased.is_empty() { a.card.unsent.insert(f.was.id, a.card.erased.clone()) }
     if keep {
+        if !was_kept { f.base = a.card.before }
         a.card.reserved = 0
-        f.made = 0
         a.card.fresh = .Some(move f)
         return
     }
-    f.stood = zonu.Stood { id: f.was.id, at: i, after: if i == 0 { 0 } else { a.book.todos[i - 1].id } }
+    if was_kept && adding {
+        a.card.reserved = a.book.next_id
+        a.card.before = f.base
+    }
+    f.stood = zonu.card.Stood { at: i, after: if i == 0 { 0 } else { a.book.todos[i - 1].id } }
     if zonu.pull(mut a.book.todos, i) is .Some(t) { f.todo = move t }
     let made = f.made
     if made != 0 {
@@ -323,6 +338,17 @@ fn App.draft_out(mut a: zonu.App) {
     }
     f.out = true
     a.card.fresh = .Some(move f)
+}
+
+/// Whether there is anything to the new to-do, which is at `i` in the book.
+priv fn App.is_wanted(a: zonu.App, f: zonu.card.Fresh, i: u64) -> bool {
+    a.open == f.was.id && !a.comment_draft.trim().is_empty() || zonu.card.is_touched(a.book.todos[i], f.was)
+}
+
+/// After undo or redo. A row that is empty because of that isn't given up when its card closes, or what was taken back
+/// couldn't be brought back.
+fn App.keep_fresh(mut a: zonu.App) {
+    if a.card.fresh is .Some(f) && !f.out && !(a.book.todo_ix(f.was.id) is .Some(i) && a.is_wanted(f, i)) { a.card.fresh = .None }
 }
 
 /// Under the last picked row, or under the one the keyboard is on. Completed rows below the list have an order of
@@ -393,7 +419,7 @@ fn App.insert(mut a: zonu.App, at: zonu.card.Target) {
     let made = if a.book.lists.len() > lists { a.book.lists[lists].id } else { 0 }
     a.card.reserved = a.book.next_id
     let was = a.book.todos[i].clone()
-    a.card.fresh = .Some(zonu.card.Fresh { todo: was.clone(), was: move was, stood: zonu.Stood { id, at: i, after: 0 }, made })
+    a.card.fresh = .Some(zonu.card.Fresh { todo: was.clone(), was: move was, stood: zonu.card.Stood { at: i, after: 0 }, made })
     a.clear_picks()
     a.show(id)
     // The filter over the rows leaves out what has no tag yet.
