@@ -1,0 +1,78 @@
+/// Projects in the real window: what many of them cost, moving with the keyboard, notifications, and finding something finished.
+namespace zonu.project_view_tests
+
+const TODAY: i64 = 16779
+const NOW: i64 = TODAY * 1440 + 600
+
+test "thousands of projects are counted once, not once for each row" {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    for i in 0..3000 { b.lists.push(zonu.List { id: 1000 + i, name: "Project $i" }) }
+    for i in 0..60_000 { b.todos.push(zonu.Todo { id: 10_000 + i, list: 1000 + i % 3000, title: "x", done_at: if i % 2 == 0 { .Some(NOW - 9000) } else { .None } }) }
+    b.next_id = 100_000
+    let a = zonu.App { book: move b, today: TODAY, minute: NOW }
+    a.go(.AllProjects)
+    provide { std.sys.Host } {
+        let t = std.time.Timer.start()
+        let all = a.builtins()
+        let page = zonu.rows.layout(a, a.sections(), a.foot(), false)
+        // 60 000 to-dos take milliseconds. Counted again for each project it is 180 million of them.
+        assert t.elapsed_ms() < 5000
+        assert all.progress.len() == a.book.lists.len() && page.count == 3000
+        for i in 0..3000 {
+            let ix = a.book.list_ix(1000 + i) ?? 0
+            assert page.held_by(ix).progress == all.progress[ix] && page.held_by(ix).todos == 20
+        }
+    }
+}
+
+test "⇧⌘M moves what is picked with the keyboard alone, and only things of one kind" {
+    let a = zonu.ask_tests.start()
+    let area = a.book.folders[0].id
+    let flat = a.book.lists[1].id
+    let own = a.book.add_list("Garden")
+    a.book.lists[2].folder = area
+    let sweep = a.book.todos[1].id
+    let w = zonu.ask_tests.window(mut a)
+    zonu.view_tests.send(mut w, mut a, .Pick { id: sweep, how: .One })
+    zonu.view_tests.press(mut w, mut a, .Char { ch: 'm' }, ui.Mods { cmd: true, shift: true })
+    assert a.popup is .Mover && w.focused() == zonu.mover_field()
+    zonu.view_tests.write(mut w, mut a, "gard")
+    zonu.view_tests.press(mut w, mut a, .Enter, ui.Mods {})
+    assert a.popup is .None && [t.id for t in a.book.todos if t.list == own] == [sweep] && a.book.todos.len() == 2
+    // A project and a to-do have no place in common.
+    let loose = a.book.add(zonu.Todo { id: 0, list: a.book.loose_list(area, .En), title: "loose" })
+    a.go(.Area { id: area })
+    a.picked = [flat, loose]
+    assert a.targets().len() == 2
+    let was = a.book.clone()
+    zonu.view_tests.press(mut w, mut a, .Char { ch: 'm' }, ui.Mods { cmd: true, shift: true })
+    assert a.popup is .None && a.mover.is_none() && a.book == was
+}
+
+test "Complete on the notification of a project asks about what is open in it" {
+    let a = zonu.ask_tests.start()
+    let flat = a.book.lists[1].id
+    a.go(.Today)
+    let told = a.project_notice(flat, .Done)
+    assert told is .Some(_) && a.place == .List { id: flat } && a.window && a.want_front
+    assert a.question == .Some(.Finish { ids: [flat], cancel: false, open: 2 }) && a.book.lists[1].done_at.is_none()
+    // With a sheet open it only comes to the front, and with nothing open it is simply done.
+    let a = zonu.ask_tests.start()
+    a.popup = .Scenes
+    assert a.project_notice(flat, .Done) is .Some(_) && a.popup is .Scenes && a.question.is_none()
+    a.popup = .None
+    for t in mut a.book.todos { t.done_at = .Some(NOW) }
+    assert a.project_notice(flat, .Done) is .Some(_) && a.book.lists[1].done_at.is_some() && a.question.is_none()
+}
+
+test "a finished to-do is found in its area, although it is folded there" {
+    let a = zonu.ask_tests.start()
+    let area = a.book.folders[0].id
+    let loose = a.book.loose_list(area, .En)
+    let id = a.book.add(zonu.Todo { id: 0, list: loose, title: "old", done_at: .Some(NOW - 9000) })
+    a.go(.Logbook)
+    a.pick(id, .One)
+    let _ = a.project_act(.Parent)
+    assert a.place == .Area { id: area } && a.show_done && a.visible().contains(id) && a.is_picked(id)
+}

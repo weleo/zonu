@@ -30,7 +30,8 @@ fn Place.includes(place: zonu.Place, t: zonu.Todo, home: zonu.List, today: i64, 
     if !open && place != .Logbook { return false }
     match place {
         .List { id } => id == t.list && home.loose.is_none() && (id != INBOX || t.when.is_none())
-        .Area { id } => id != 0 && home.folder == id
+        // What is in one of its projects is on the page of that.
+        .Area { id } => id != 0 && home.folder == id && home.loose.is_some()
         .Today => t.when is .Some(.Day { day, .. }) && day <= today || t.due is .Some(d) && d <= today
         .Upcoming => upcoming(t, today).is_some()
         .Anytime => t.list != INBOX && active(t.when, today) && (home.loose.is_some() || active(home.when, today))
@@ -75,7 +76,13 @@ fn Place.includes_template(place: zonu.Place, x: zonu.TodoTemplate, today: i64) 
 @inline
 fn App.on_page(a: zonu.App, t: zonu.Todo, open: bool, index: Map<u64, u64>) -> bool {
     let .Some(i) = index.lookup(t.list) else { return false }
-    a.place.includes(t, a.book.lists[i], a.today, open || a.show_done && a.place is .List { .. }) || a.is_departed(t, open)
+    let l = a.book.lists[i]
+    if a.place is .Area { .. } {
+        // Later Items and what is finished are folded.
+        let seen = a.show_done || open && Place.Anytime.includes(t, l, a.today, true)
+        return seen && a.place.includes(t, l, a.today, open || a.show_done)
+    }
+    a.place.includes(t, l, a.today, open || a.show_done && a.place is .List { .. }) || a.is_departed(t, open)
 }
 
 pub fn App.heading(a: zonu.App) -> str {
@@ -143,6 +150,12 @@ priv fn dated(a: zonu.App, shelf: zonu.Shelf) -> Vec<zonu.Section> {
             else { t.due ?? 0 }
         rows.push((day, t.id))
     }
+    if a.place is .Upcoming | .Deadlines {
+        for id in a.dated_projects() {
+            let l = a.book.lists[index.lookup(id) ?? 0]
+            rows.push(((if a.place is .Upcoming { coming(l.when, l.due, a.today) } else { l.due }) ?? 0, id))
+        }
+    }
     if a.place is .Deadlines {
         for x in a.book.templates.todos {
             if a.place.includes_template(x, a.today) { rows.push((x.todo.due ?? 0, x.todo.id)) }
@@ -172,8 +185,14 @@ fn App.all_sections(a: zonu.App) -> Vec<zonu.Section> {
             let .Some(i) = a.book.list_ix(id) else { return [] }
             a.list_groups(i, shelf)
         }
-        .Today => a.evening_last(by_list(a, shelf))
-        .Anytime | .Someday | .Area { .. } | .Starred => by_list(a, shelf)
+        .Today => a.projects_first(a.evening_last(by_list(a, shelf)))
+        .Someday => a.projects_first(by_list(a, shelf))
+        .Anytime | .Starred => by_list(a, shelf)
+        .Area { id } => {
+            let page = a.area_page(id)
+            page.projects.append_copy(page.todos)
+            group("", page.projects)
+        }
         .Upcoming | .Deadlines => dated(a, shelf)
         .Logbook | .LoggedProjects => a.log_sections(shelf)
         .Repeating | .Tomorrow => {
@@ -191,7 +210,7 @@ fn App.all_sections(a: zonu.App) -> Vec<zonu.Section> {
             }
             out
         }
-        .AllProjects | .LaterProjects => []
+        .AllProjects | .LaterProjects => a.project_sections()
     }
 }
 
