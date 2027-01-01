@@ -1,11 +1,17 @@
-// The Swift library of sync, see mac/sync.swift. No Swift code is loaded at launch, nor ever without sync.
+// The Swift library of sync, see mac/sync.swift and mac/pair.swift. No Swift code is loaded at launch, nor ever without sync.
 // Only a complete table of its functions can be used.
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/acl.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 typedef const uint8_t *T;
 
@@ -21,7 +27,17 @@ typedef const uint8_t *T;
     X(int64_t, send, (T method, size_t m, T url, size_t u, T bearer, size_t b, T body, size_t n, uint8_t *out, size_t o, uint64_t *about, size_t two), (method, m, url, u, bearer, b, body, n, out, o, about, two)) \
     X(uint32_t, listen, (T url, size_t u, T bearer, size_t b), (url, u, bearer, b)) \
     X(int64_t, heard, (uint32_t ms), (ms)) \
-    X(void, hush, (void), ())
+    X(void, hush, (void), ()) \
+    X(uint32_t, code, (T text, size_t n, uint8_t *out, size_t m), (text, n, out, m)) \
+    X(int64_t, look, (T path, size_t n, uint8_t *out, size_t m), (path, n, out, m)) \
+    X(uint32_t, copy, (T text, size_t n, T board, size_t b), (text, n, board, b)) \
+    X(void, uncopy, (void), ()) \
+    X(uint32_t, print, (T words, size_t n, T file, size_t f), (words, n, file, f)) \
+    X(void, scan, (uint32_t on), (on)) \
+    X(int64_t, scanned, (uint8_t *out, size_t m), (out, m)) \
+    X(uint32_t, frame, (uint8_t *out, size_t m), (out, m)) \
+    X(uint32_t, seen, (void), ()) \
+    X(uint32_t, twice, (void), ())
 
 #define FIELD(R, NAME, TAKES, GIVES) R (*call_##NAME) TAKES;
 static struct { CALLS(FIELD) } api;
@@ -51,4 +67,57 @@ uint32_t zonu_sync_load(T path, size_t n) {
     bool ok = loaded;
     pthread_mutex_unlock(&gate);
     return ok;
+}
+
+// With "Ignore ownership" every user looks like the owner, even for a file with mode 0600.
+static bool private_mode(int fd) {
+    struct statfs disk;
+    struct stat now;
+    return fstatfs(fd, &disk) == 0 && !(disk.f_flags & MNT_IGNORE_OWNERSHIP)
+        && fstat(fd, &now) == 0 && S_ISREG(now.st_mode) && now.st_uid == geteuid() && now.st_nlink == 1
+        && (now.st_mode & (S_IRUSR | S_IRWXG | S_IRWXO)) == S_IRUSR;
+}
+
+// On a volume with access lists the mode alone isn't enough.
+static bool is_own(int fd) {
+    errno = 0;
+    acl_t list = acl_get_fd_np(fd, ACL_TYPE_EXTENDED);
+    if (!list && errno != ENOENT) return false;
+    acl_entry_t entry;
+    bool open_to_others = list && acl_get_entry(list, ACL_FIRST_ENTRY, &entry) == 0;
+    if (list) acl_free(list);
+    return !open_to_others && private_mode(fd);
+}
+
+// Makes a new file in a folder and gives it open for writing, or -1. Some folders hand on an access list, which lets others read
+// a new file whatever its mode. Taking it off afterwards is too late for whoever has opened the file by then, so macOS is told
+// not to hand it on. -2 if others could read it all the same. On a drive that knows no such lists any new file will do, but
+// whether it is such a drive is asked of the file itself: the folder may be another one by the time the file is made.
+int32_t zonu_sync_make(T name, size_t n, T dir, size_t d) {
+    char path[PATH_MAX], folder[PATH_MAX];
+    if (!n || n >= sizeof path || !d || d >= sizeof folder || memchr(name, 0, n) || memchr(dir, 0, d)) return -1;
+    memcpy(path, name, n); path[n] = 0;
+    memcpy(folder, dir, d); folder[d] = 0;
+    if (pathconf(folder, _PC_EXTENDED_SECURITY_NP) == 0) {
+        int plain = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR);
+        if (plain < 0) return -1;
+        if (fpathconf(plain, _PC_EXTENDED_SECURITY_NP) == 0 && private_mode(plain)) return plain;
+        close(plain);
+        unlink(path);
+        return -2;
+    }
+    int fd = -1;
+    mode_t mode = S_IRUSR | S_IWUSR;
+    filesec_t with = filesec_init();
+    acl_t none = acl_init(1);
+    acl_flagset_t flags;
+    if (with && none && acl_get_flagset_np(none, &flags) == 0 && acl_add_flag_np(flags, ACL_FLAG_NO_INHERIT) == 0
+        && filesec_set_property(with, FILESEC_MODE, &mode) == 0 && filesec_set_property(with, FILESEC_ACL, &none) == 0)
+        fd = openx_np(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, with);
+    if (none) acl_free(none);
+    if (with) filesec_free(with);
+    if (fd < 0 || is_own(fd)) return fd;
+    close(fd);
+    unlink(path);
+    return -2;
 }
