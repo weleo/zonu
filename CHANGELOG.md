@@ -60,6 +60,13 @@ Zonu was called Ding until 0.1.0. What that version had is in
   them.
 - What you type in the note of a project is one step to undo as soon as you close the note.
 
+### Changed
+
+- The red count in the Inbox includes every to-do with a deadline, even if it’s due in the future.
+- Click a reminder to open its to-do in Today, even when a tag filter would hide it.
+- Quick Add has its own page in Settings with the destination for new to-dos and the keyboard shortcuts.
+  Advanced has the list ordering options and a button to show your to-dos and backups in Finder.
+
 ## [0.4.0] - 2027-01-01
 
 The biggest update so far. Say when you want to start a to-do and when it has to be done, open it right in its list, give it
