@@ -1,0 +1,112 @@
+/// What joining, copies of a book and picked dates lead to on all devices.
+namespace zonu.sync
+
+test "Due Today in the menu and the calendar mean the same on Send after reopening" {
+    for calendar in [true, false] {
+        provide { std.sys.MemFs, Pretend(42) } {
+            let s = Server {}
+            let (x,y) = two(mut s, 1)?
+            x.book.set_due(top_id(x.book), .Some(MONDAY + 1))
+            x.done(mut s)?
+            let a = zonu.App { book: y.book.clone(), today: MONDAY, minute: NOON }
+            let id = top_id(a.book)
+            let cmds = ui.Cmds.new<zonu.Msg>()
+            a.update(.Open { id }, mut cmds)
+            a.update(.Repeat { repeat: .Some(zonu.Repeat { every: .Week }) }, mut cmds)
+            assert a.book.todos[0].given == .Some(MONDAY) && a.targets() == [id]
+            if calendar {
+                a.update(.Dates { act: .Put { what: .Todos { ids: [id] }, change: .Due { to: .Some(MONDAY) } } }, mut cmds)
+            } else {
+                let item: zonu.menu.Item = .Due { days: .Some(0) }
+                let n = zonu.menu.number(item)
+                assert (zonu.menu.state(a).0[n / 64] >> (n % 64)) & 1 == 1
+                for m in zonu.menu.msgs(a, item) { a.update(m.clone(), mut cmds) }
+            }
+            zonu.store.save(y.dir, a.book, false)?
+            y.restart()?
+            assert y.sync(mut s)? is .Changed { .. }
+            y.choice = .Send
+            y.agree(mut x, mut s)?
+            let first = x.book.todos[0].due
+            let second = y.book.todos[0].due
+            assert first == .Some(MONDAY) && second == .Some(MONDAY)
+        }
+    }
+}
+
+test "a joining window that adds one to-do while adopting Today keeps the server choice" {
+    let ok = true
+    for copied in [false,true] { for grouped in [true,false] { for explicit in [false,true] {
+        provide { std.sys.MemFs, Pretend(169) } {
+            let s = Server {}
+            let b = zonu.Book.new()
+            let _ = b.add(todo("Paint"))
+            b.prefs.group_today = if explicit { !grouped } else { grouped }
+            let x = device("a", b.clone())?
+            x.done(mut s)?
+            if explicit { x.book.prefs.group_today = grouped; x.done(mut s)? }
+            let local = if copied { b.clone() } else { zonu.Book.new() }
+            local.prefs.group_today = !grouped
+            let d = joining(local, mut s)?
+            assert d.book.prefs.group_today != grouped && d.worker.book.prefs.group_today == grouped
+            let _ = d.book.add(todo("Extra"))
+            d.edited()
+            let all: Vec<Mac> = [move d]
+            settle_all(mut all, mut s)?
+            x.done(mut s)?
+            let z = device("z", zonu.Book.new())?
+            z.done(mut s)?
+            let (a,y,w) = (x.book.prefs.group_today,all[0].book.prefs.group_today,z.book.prefs.group_today)
+            assert x.count("Extra") == 1 && x.count("Paint") == 1
+            ok = ok && all[0].is_calm() && a == grouped && y == grouped && w == grouped
+        }
+    } } }
+    assert ok
+}
+
+test "changing only Today before joining does not duplicate the project or the alarm" {
+    provide { std.sys.MemFs, Pretend(165) } {
+        let s = Server {}
+        let b = zonu.Book.new()
+        let id = b.add_list("Call")
+        let k = b.list_ix(id) ?? 999
+        let at = MONDAY * 1440 + 540
+        b.lists[k].when = .Some(.Day { day: MONDAY })
+        b.lists[k].remind = .Some(at)
+        let h = b.fresh_id()
+        b.headings.push(zonu.Heading { id: h, list: id, title: "Walls" })
+        let _ = b.add(zonu.Todo { list: id, heading: .Some(h), ..todo("Paint") })
+        let a = device("a", b.clone())?
+        let y = device("y", move b)?
+        a.done(mut s)?
+        a.book.prefs.group_today = false
+        a.done(mut s)?
+        let head = s.head
+        y.done(mut s)?
+        a.done(mut s)?
+        let rings = a.book.take_reminders(at)
+        assert rings.len() == 1 && a.count("Paint") == 1 && y.count("Paint") == 1 && s.head == head
+    }
+}
+
+test "a copy of a book with other settings is the same book, and what somebody set in it since stays" {
+    provide { std.sys.MemFs, Pretend(166) } {
+        let s = Server {}
+        let b = zonu.Book.new()
+        let id = b.add_list("Call")
+        let h = b.fresh_id()
+        b.headings.push(zonu.Heading { id: h, list: id, title: "Walls" })
+        let _ = b.add(zonu.Todo { list: id, heading: .Some(h), ..todo("Paint") })
+        let a = device("a", b.clone())?
+        let y = device("y", move b)?
+        a.done(mut s)?
+        a.book.prefs.theme = .Dark
+        a.book.seen_day = .Some(MONDAY)
+        y.book.prefs.text_size = 1
+        y.agree(mut a, mut s)?
+        y.agree(mut a, mut s)?
+        for x in [a.book.clone(), y.book.clone()] {
+            assert x.headings.len() == 1 && x.todos.len() == 1 && x.prefs.theme is .Dark && x.prefs.text_size == 1 && x.seen_day == .Some(MONDAY)
+        }
+    }
+}

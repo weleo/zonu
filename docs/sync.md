@@ -332,7 +332,7 @@ erase the second one.
 
 Each deletion already has a number of its own, `deletion` on `TrashedTodo` and `TrashedList`: counted up from 64 random bits
 drawn at each start, absent in older books and gone after a restore. Sync doesn't know it yet and drops it when it rebuilds
-the Trash. Until it does, `match_copy` takes a copy with such a number for another book, because `renumber` leaves it in.
+the Trash. Until it does, `renumber` leaves it out, so that `match_copy` recognises a copy of the same book.
 
 Sync the number alongside `TRASHED` as one change with the actual deletion minute. Clear both on restore. A new number must
 renew `alive` for the item and its contents even if the minute is unchanged. Empty Trash may erase only the deletion it saw.
