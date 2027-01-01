@@ -11,6 +11,11 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ## [Unreleased]
 
+### Added
+
+- Press ⌃⌥Space to add a link from more apps, including Orion, MailMate and DEVONthink. Quick Add also includes
+  selected text when the app shares it. For Firefox, Zonu needs Accessibility access in System Settings.
+
 ## [0.4.0] - 2027-01-01
 
 The biggest update so far. Say when you want to start a to-do and when it has to be done, open it right in its list, give it
