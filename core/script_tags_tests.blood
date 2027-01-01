@@ -52,16 +52,19 @@ test "script stored tags retain identity, reject cycles and find inherited and n
     assert assign_tags(mut b, "todo", id, "Kitchen")
     assert change_tag(b, "Kitchen", "Home", now).is_none()
     assert change_tag(b, "Kitchen", "", now).is_none()
-    let .Some(removed) = trash(b, "todo", id, 1) else { assert false; return }
+    let deletions = zonu.Deletions.new()
+    let .Some(removed) = trash(b, "todo", id, 1, mut deletions) else { assert false; return }
     let .Some(archived) = removed.book else { assert false; return }
     // A new name reaches what is in the Trash, whose words become the tag they meant.
     assert change_tag(archived, "Kitchen", "Cooking", now) is .Some(x) && x.result.ids == [3u64, id] && x.book is .Some(there)
         && there.trash.todos[0].todo.title == "Clean" && there.trash.todos[0].todo.tags == [3u64]
-    let .Some(gone) = trash(b, "project", project, 1) else { assert false; return }
+    let .Some(gone) = trash(b, "project", project, 1, mut deletions) else { assert false; return }
     assert gone.book is .Some(saved) && change_tag(saved, "Kitchen", "Cooking", now) is .Some(x) && x.book is .Some(there) && there.trash.lists[0].it.todos[0].title == "Clean"
     let drop = r#"{"verb":"delete","path":[{"kind":"tag","form":"name","key":"Kitchen"}]}"#
-    assert ask(zonu.App { book: archived.clone() }, drop).is_none()
-    assert ask(zonu.App { book: b.clone() }, drop).is_none()
+    for book in [archived.clone(), b.clone()] {
+        let a = zonu.App { book: book.clone() }
+        assert ask(mut a, drop).is_none()
+    }
     let .Some(rename) = change_tag(b, "Kitchen", "Cooking", now) else { assert false; return }
     let .Some(after) = rename.book else { assert false; return }
     assert after.tags[1].id == 3 && after.tags[1].name == "Cooking" && after.tags[1].parent == .Some(2)
@@ -70,10 +73,10 @@ test "script stored tags retain identity, reject cycles and find inherited and n
     let .Some(clean) = removal.book else { assert false; return }
     assert clean.todos[0].title == "Clean" && clean.todos[0].tags.is_empty() && clean.tags == after.tags
     let app = zonu.App { book: clean.clone() }
-    assert ask(app, r#"{"verb":"delete","path":[{"kind":"tag","form":"name","key":"Home"}]}"#).is_none()
+    assert ask(mut app, r#"{"verb":"delete","path":[{"kind":"tag","form":"name","key":"Home"}]}"#).is_none()
     app.draft_tags = [3]
     let drop_cooking = r#"{"verb":"delete","path":[{"kind":"tag","form":"name","key":"Cooking"}]}"#
-    assert ask(app, drop_cooking).is_none()
+    assert ask(mut app, drop_cooking).is_none()
     app.draft_tags = []
     assert perform(mut app, drop_cooking) == ""
     assert app.book.tags.len() == 1 && app.book.todos == clean.todos
@@ -134,7 +137,7 @@ test "script launcher resolves a project and rejects invalid dates, malformed li
     assert perform(mut a, here) != "rejected"
     assert a.book.lists.any({ l => l.id == a.book.todos[0].list && l.loose.is_some() && l.folder == area })
     a.book.add_list("Haus")
-    assert ask(a, here).is_none()
+    assert ask(mut a, here).is_none()
     b.add_list("garten")
     let .Some(input) = launcher("Ambiguous [Garten]", now) else { assert false; return }
     let .Some(cmd) = parse(move input, now, { _ => 0 }) else { assert false; return }
@@ -156,26 +159,30 @@ test "a script renames a tag only as far as the limit goes, and Undo brings no t
     let id = a.book.make_tag("Garden")?
     let open = a.book.add(zonu.Todo { id: 0, list: 1, title: "Water #Garden" })
     let rename = r#"{"verb":"set","path":[{"kind":"tag","form":"name","key":"Garden"}],"property":"name","fields":{"name":"Plants"}}"#
-    let .Some(done) = ask(a, rename) else { assert false; return }
+    let .Some(done) = ask(mut a, rename) else { assert false; return }
     assert done.applied.result.count == 2 && done.applied.result.ids == [id, open]
-    // An open title is read again, and what ⌘Z would bring back is not there any more.
-    let quiet = zonu.Toast { text: "", seq: 1, undo: .Some(zonu.Removed { label: "", todos: [zonu.Todo { id: 90, list: 1, title: "Feed #Garden" }] }) }
-    let b = zonu.App { book: a.book.clone(), quiet: .Some(move quiet) }
+    // An open title is read again. A to-do with the old word that was deleted before comes back with it, once the tag
+    // has its old name again.
+    let b = zonu.App { book: a.book.clone() }
+    let gone = b.book.add(zonu.Todo { id: 0, list: 1, title: "Feed #Garden" })
+    let was = b.book.clone()
+    zonu.app_tests.tell(mut b, .Delete { id: gone })
     b.show(open)
-    let .Some(next) = done.applied.book else { assert false; return }
-    zonu.link.install(mut b, next.clone(), done.applied.result.ids)
-    assert b.title.field.value == "Water" && b.quiet is .None
-    for title in ["Feed #Garden", "Feed #plants"] {
-        a.toast = .Some(zonu.Toast { text: "", seq: 1, undo: .Some(zonu.Removed { label: "", todos: [zonu.Todo { id: 90, list: 1, title: title.clone() }] }) })
-        assert ask(a, rename).is_none()
-    }
-    a.toast = .None
+    let .Some(renamed) = ask(mut b, rename) else { assert false; return }
+    let .Some(next) = renamed.applied.book else { assert false; return }
+    zonu.link.install(mut b, next.clone(), renamed.applied.result.ids, .Script)
+    let now = b.book.clone()
+    assert b.title.field.value == "Water" && b.past.next(false) == .Some(.Script)
+    for _ in 0..2 { zonu.app_tests.tell(mut b, .Past { act: .Back }) }
+    assert b.book.same(was)
+    for _ in 0..2 { zonu.app_tests.tell(mut b, .Past { act: .On }) }
+    assert b.book.same(now)
     for _ in 0..248 { a.book.add(zonu.Todo { id: 0, list: 1, title: "Dig #Garden" }) }
-    assert ask(a, rename).is_some()
+    assert ask(mut a, rename).is_some()
     a.book.add(zonu.Todo { id: 0, list: 1, title: "Dig #Garden" })
-    assert ask(a, rename).is_none()
+    assert ask(mut a, rename).is_none()
     // Other capitals leave every title as it is.
-    let .Some(same) = ask(a, std.text.replace(rename, "Plants", "GARDEN")) else { assert false; return }
+    let .Some(same) = ask(mut a, std.text.replace(rename, "Plants", "GARDEN")) else { assert false; return }
     assert same.applied.result.ids == [id] && same.applied.result.count == 1
 }
 
