@@ -226,8 +226,8 @@ one as `zonu.json` in a [scratch folder](testing.md#a-scratch-folder) before usi
 **File → Export…** writes a complete copy of `zonu.json` or a Markdown document for reading elsewhere.
 Markdown covers the current lists. Open, completed and canceled to-dos and subtasks use `[ ]`, `[x]` and `[~]`.
 Each to-do tag follows its own indented `<!-- zonu:tag -->` marker, so a comma can be part of the name.
-Copying to the clipboard keeps the boxes and leaves out tag names. In older exports, quoted lines such as
-“Canceled” or “Tags: Work” could be part of the note and stay there when imported.
+Copying to the clipboard keeps the boxes and leaves out tag names. Quoted lines such as
+“Canceled” or “Tags: Work” remain part of the note.
 Comments before headings distinguish the Inbox,
 an area’s own to-dos and those in no project from projects with the same names when Zonu reads them back.
 If you write a note with `>` directly under a marked Inbox or No Project heading, Zonu keeps it on a separate
