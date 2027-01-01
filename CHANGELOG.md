@@ -42,6 +42,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Type dates in your language, in titles and in the date pickers: “Appeler mamie demain”, “Pagar el alquiler cada mes”,
   “明日おばあちゃんに電話”. English dates are always understood too.
 - Use ⌘Z and ⇧⌘Z in an untouched search field, or undo Replace All right from the Find bar.
+- Zonu links from other apps can do more: say when, set a reminder, tag, cancel, add to an area, fill in all of Quick Add and
+  open a page with a tag filter. Edit → Copy as JSON copies to-dos and projects in the format those links read.
 
 ### Fixed
 
