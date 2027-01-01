@@ -1,0 +1,112 @@
+/// Going to either end of the page, picking a section before the whole page, and moving what is picked to an edge.
+namespace zonu
+
+/// What the keys and the pointer do with rows that go somewhere else.
+@derive(Eq, Show)
+pub enum HandAct {
+    /// To the first or last row. `extend` picks all from the anchor to it.
+    Leap { down: bool, extend: bool }
+    /// Moves what is picked to the top or bottom of its section.
+    Edge { down: bool }
+    /// Lets go of what is dragged by `id` over something in the sidebar.
+    Let { id: u64, to: zonu.Land }
+    /// Moves what was copied to the page on screen. The clipboard answers with `Here`.
+    MoveHere
+    Here { text: str }
+    /// Another app dropped this. `cut` if there was more.
+    Bring { things: Vec<zonu.dropped.Thing>, at: zonu.dropped.At, cut: bool }
+}
+
+/// What is left to do after one of these, in this order. `App.follow` does it.
+pub enum Rest {
+    Say { text: str, undo: Option<zonu.Removed> }
+    Report { report: zonu.Report }
+    /// The ordinary command.
+    Act { ids: Vec<u64>, what: zonu.Act }
+    Focus { row: u64 }
+}
+
+fn App.hand_act(mut a: zonu.App, move act: zonu.HandAct) -> Vec<zonu.Rest> {
+    match move act {
+        .Leap { down, extend } => a.leap(down, if extend { .Range } else { .One })
+        .Edge { down } => a.edge(down)
+        .Let { id, to } => {
+            a.end_peek(0)
+            a.let_go(id, to)
+        }
+        .MoveHere => {
+            a.popup = .None
+            a.jobs.push(.ReadToMove)
+            []
+        }
+        .Here { text } => a.move_here(text)
+        .Bring { things, at, cut } => [.Report { report: a.bring(things, at, cut) }]
+    }
+}
+
+priv fn App.leap(mut a: zonu.App, down: bool, how: zonu.How) -> Vec<zonu.Rest> {
+    let rows = if a.in_trash() { a.entries() } else { a.selectable() }
+    if rows.is_empty() { return [] }
+    let to = rows[if down { rows.len() - 1 } else { 0 }]
+    if !a.in_trash() {
+        a.pick(to, how)
+        if a.open != 0 && a.open != to { a.show(to) }
+    }
+    a.reveal_row = to
+    [.Focus { row: to }]
+}
+
+/// The rows ⌘A takes: those of the section the keyboard is in, and all once these are picked or if it is in none.
+fn App.to_pick(a: zonu.App) -> Vec<u64> {
+    let all = a.selectable()
+    let at = if !a.picked.is_empty() { a.cursor } else { a.open }
+    if at == 0 { return all }
+    let can = zonu.set_of(all)
+    let picked = zonu.set_of(a.picked)
+    for s in a.sections() {
+        if !s.ids.contains(at) { continue }
+        let own = [id for id in s.ids if can.contains(id)]
+        return if own.is_empty() || own.all({ id => picked.contains(id) }) { all } else { own }
+    }
+    all
+}
+
+/// The to-do behind `id` in the book that isn't one of `these`, or 0.
+fn Book.behind(b: zonu.Book, id: u64, these: Set<u64>) -> u64 {
+    let i = b.todo_ix(id) ?? b.todos.len()
+    while i + 1 < b.todos.len() {
+        i += 1
+        if !these.contains(b.todos[i].id) { return b.todos[i].id }
+    }
+    0
+}
+
+/// Moves those of `ids` in each section to its edge. Returns how many are in a section that changed.
+priv fn App.to_section_edge(mut a: zonu.App, sections: [zonu.Section], ids: [u64], down: bool) -> u64 {
+    let these = zonu.set_of(ids)
+    let n: u64 = 0
+    for s in sections {
+        let block = [id for id in s.ids if these.contains(id)]
+        let rest = [id for id in s.ids if !these.contains(id)]
+        if block.is_empty() || rest.is_empty() { continue }
+        let there = if down { s.ids[rest.len()..s.ids.len()] == block.view_of() } else { s.ids[0..block.len()] == block.view_of() }
+        if there { continue }
+        let before = if down { a.book.behind(rest[rest.len() - 1], these) } else { rest[0] }
+        let _ = a.book.move_all_before(block, before)
+        n += block.len()
+    }
+    n
+}
+
+priv fn App.edge(mut a: zonu.App, down: bool) -> Vec<zonu.Rest> {
+    if !a.can_reorder() { return [] }
+    let .List { id: list } = a.place else { return [] }
+    // A row that has just left the Inbox still shows, but its order belongs to the list it is in now.
+    let ids = [id for id in a.targets() if a.book.todo_ix(id) is .Some(i) && a.book.todos[i].list == list]
+    let n = a.to_section_edge(a.sections(), ids, down)
+    if n == 0 { return [] }
+    a.dirty = true
+    a.hear(.Placed)
+    a.reveal_row = if a.cursor != 0 { a.cursor } else { ids[0] }
+    if n > 1 { [.Say { text: a.lang.said_moved(n), undo: .None }] } else { [] }
+}
