@@ -11,6 +11,13 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ## [Unreleased]
 
+### Added
+
+- Check spelling and grammar in to-do titles, notes, subtasks and comment drafts. Control-click an underlined word
+  for suggestions, press ⌘; for the next mistake or open the spelling panel with ⌘:.
+- The Edit menu lets you switch smart quotes, dashes and text replacements on or off, change case and read text aloud.
+- On Macs with Apple Intelligence and macOS 15.2 or later, select text in a to-do note and Control-click to use Writing Tools.
+
 ## [0.4.0] - 2027-01-01
 
 The biggest update so far. Say when you want to start a to-do and when it has to be done, open it right in its list, give it
