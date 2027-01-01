@@ -44,6 +44,11 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Use ⌘Z and ⇧⌘Z in an untouched search field, or undo Replace All right from the Find bar.
 - Zonu links from other apps can do more: say when, set a reminder, tag, cancel, add to an area, fill in all of Quick Add and
   open a page with a tag filter. Edit → Copy as JSON copies to-dos and projects in the format those links read.
+- On a project page with no to-do selected, press ⌘K to complete the project or ⌥⌘K to cancel it. Press ⇧⌘F to
+  search the project’s note.
+- Select several projects and press ⌘D to duplicate them together. The Move arrow in the toolbar opens the same
+  list of destinations as ⇧⌘M.
+- In the Logbook, click a finished project to select it, then press Return or double-click to open it.
 
 ### Fixed
 
