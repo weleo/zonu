@@ -24,18 +24,10 @@ priv fn Book.release(mut b: zonu.Book, these: Set<u64>) {
 }
 
 /// Takes headings away. What was under them stays in the project, under none.
-fn Book.drop_headings(mut b: zonu.Book, these: Set<u64>) {
+priv fn Book.drop_headings(mut b: zonu.Book, these: Set<u64>) {
     let n = b.headings.len()
     b.headings.retain { h => !these.contains(h.id) }
     if b.headings.len() != n { b.release(these) }
-}
-
-/// Undo holds a snapshot from before deletion. Its heading may since have moved or disappeared.
-fn Book.check_returning(b: zonu.Book, mut todos: Vec<zonu.Todo>) {
-    if !todos.any({ t => t.heading.is_some() }) { return }
-    let homes = Map.new<u64, u64>()
-    for h in b.headings { homes.insert(h.id, h.list) }
-    for t in mut todos { if t.heading is .Some(h) && homes.lookup(h) != .Some(t.list) { t.put_under(.None) } }
 }
 
 /// What was reopened or copied under an archived heading goes back among the to-dos of the project.
@@ -44,6 +36,11 @@ fn Book.leave_archived(mut b: zonu.Book) {
     if away.is_empty() { return }
     for t in mut b.todos { t.leave_archived(away) }
     for x in mut b.templates.todos { x.todo.leave_archived(away) }
+}
+
+/// The same for a single one, without looking through the whole book.
+fn Book.keep_open(b: zonu.Book, mut t: zonu.Todo) {
+    if !t.is_done() && t.heading is .Some(h) && b.heading_ix(h) is .Some(i) && b.headings[i].archived.is_some() { t.put_under(.None) }
 }
 
 fn Todo.leave_archived(mut t: zonu.Todo, away: Set<u64>) {
@@ -117,10 +114,13 @@ pub fn Book.place_heading(mut b: zonu.Book, id: u64, before: u64) -> bool {
     let .Some(from) = b.active_heading(id) else { return false }
     let list = b.headings[from].list
     if before == id || before != 0 && !(b.active_heading(before) is .Some(i) && b.headings[i].list == list) { return false }
-    let was = [h.id for h in b.headings if h.list == list]
+    let was = b.headings.clone()
     let .Some(h) = zonu.pull(mut b.headings, from) else { return false }
     zonu.put(mut b.headings, if before == 0 { b.headings.len() } else { b.heading_ix(before) ?? 0 }, move h)
-    [h.id for h in b.headings if h.list == list] != was
+    if [h.id for h in b.headings if h.list == list] != [h.id for h in was if h.list == list] { return true }
+    // It may have passed headings of other projects. That is no change that anybody made.
+    b.headings = move was
+    false
 }
 
 /// One place up or down among the headings that aren't archived.
@@ -301,13 +301,13 @@ priv fn List.wait_between(mut l: zonu.List, was: i64, last: i64) {
 
 /// Deletes a heading, and with `trash` moves the open to-dos under it into the Trash. All others stay in the project, under
 /// no heading. As with archiving, nothing happens if there aren't `open` of them. Returns how many it is now.
-pub fn Book.delete_heading(mut b: zonu.Book, id: u64, trash: bool, minute: i64, open: u64) -> u64 fails { zonu.Snag } {
+pub fn Book.delete_heading(mut b: zonu.Book, id: u64, trash: bool, minute: i64, open: u64, mut deletions: zonu.Deletions) -> u64 fails { zonu.Snag } {
     let now = b.before_heading_delete(id)?
     if now != open { return now }
     let going = if trash && now > 0 { [t.id for t in b.todos if t.heading == .Some(id) && !t.is_done()] } else { [] }
     if b.archived_headings().contains(id) { b.keep_logged(id) }
     b.drop_headings(zonu.set_of([id]))
-    if !going.is_empty() { let _ = b.trash_all(going, minute) }
+    if !going.is_empty() { let _ = b.trash_all(going, minute, mut deletions) }
     now
 }
 
@@ -320,13 +320,13 @@ pub fn Book.before_delete_all(b: zonu.Book, ids: [u64]) -> u64 fails { zonu.Snag
 }
 
 /// Deletes headings as `delete_heading` does, and moves the to-dos among `ids` into the Trash.
-pub fn Book.delete_all(mut b: zonu.Book, ids: [u64], trash: bool, minute: i64, open: u64) -> u64 fails { zonu.Snag } {
+pub fn Book.delete_all(mut b: zonu.Book, ids: [u64], trash: bool, minute: i64, open: u64, mut deletions: zonu.Deletions) -> u64 fails { zonu.Snag } {
     let now = b.before_delete_all(ids)?
     if now != open { return now }
     let these = zonu.set_of(ids)
-    let _ = b.trash_all([t.id for t in b.todos if these.contains(t.id)], minute)
+    let _ = b.trash_all([t.id for t in b.todos if these.contains(t.id)], minute, mut deletions)
     for h in [h.id for h in b.headings if these.contains(h.id)] {
-        let _ = b.delete_heading(h, trash, minute, b.before_heading_delete(h)?)?
+        let _ = b.delete_heading(h, trash, minute, b.before_heading_delete(h)?, mut deletions)?
     }
     now
 }
