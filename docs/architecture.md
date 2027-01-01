@@ -132,6 +132,19 @@ These hold for every line of text and the note, in the card, the sidebar, on top
 While someone types, only that title, note, subtask or reminder is compared with what it was, so typing something and erasing it again is no
 step. The whole book is compared when the visit ends. If anything beside it changed meanwhile, the history ends and that change stays.
 
+**Something from outside can change the very to-do that is being typed in** (`core/while_typing.blood`). After each message the history keeps a copy
+of that one to-do. What is different before the next message isn't the person's. Whoever writes from outside goes through `App.take_over`, which
+makes it a step of its own, or calls `App.end_history` right after the change. If neither is called, the next message finds it. Then:
+
+- ⌘Z takes back the typing or the other change, never both. The step before the other one is what was typed until then. Each has its own modification date.
+- A word that is still being composed stays in the line and is written when it is done. If the line is gone, it belongs to what was typed.
+- The same line is replaced: after `take_over` the line shows the other words, and ⌘Z leads to the typed ones. After `end_history` there is no step
+  that could keep the typed words, so they stay in the line, as a step over the other ones.
+- The to-do is taken away: the card closes. After `take_over`, ⌘Z brings it back with every word. After `end_history` it stays away, and if something was
+  written in it since the last step, it is in the Trash with that. A comment that wasn't sent waits with it.
+- A change beside the line that nobody announced ends the history before it, and the typing goes on. In a new to-do that wasn't left yet the
+  two can't be told apart, so there everything stays and the history starts after it.
+
 The name of a project or an area (`core/naming.blood`) is in the book only when it is final. Whatever ends the typing, `App.update` makes the name a
 step of its own first (`App.ends_name`). Until then ⌘Z belongs to the field. A new message that leads elsewhere while a name may be a field
 belongs there. The note of a project, on the large paper, is typing like the note of a to-do, but about the project.
@@ -193,10 +206,8 @@ Not covered: what is being composed in a search or a date, which isn't saved any
 
 ### Known limits
 
-- Something other than a person may change the book while a line is being typed in, as sync or an assistant will. Everything it changes stays, except in
-  what is being typed: the same title, note, subtask or reminder, or anything in a new to-do whose first field wasn't left yet. That can't be told from typing, so ⌘Z
-  takes it back with the typing. Whoever writes from outside therefore goes through `App.take_over`, which makes it a step of its own, or calls
-  `App.end_history` right after the change. Both end the typing first or with it, also in the middle of a word.
+- If something from outside replaces the note of a project while that is being typed, and ends the history, the typed words go. Links, scripts and
+  assistants wait while it is open.
 - What Zonu does by itself is no step. The history knows the cases there are: reminders that went off, the marks of a new day (`History.new_day`), copies of
   repeating to-dos (`History.bring`) and what goes to the Logbook by the clock or the setting (`History.sent`). Anything else ends the history at once, in
   `App.end_turn`. What a completion makes in the same message is part of that step and comes and goes with it.
