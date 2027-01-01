@@ -17,8 +17,38 @@ static NSData *pack(NSString *type, NSData *bytes) {
 
 static NSData *utf8(NSString *s) { return [s dataUsingEncoding:NSUTF8StringEncoding]; }
 
+static void dragOut(void) {
+    NSString *copy = @"Inbox\n• Tea 🍵\n• Grüezi";
+    NSData *bytes = utf8(copy);
+    NSPasteboardItem *item = plainText(bytes.bytes, bytes.length);
+    check([item.types isEqual:@[NSPasteboardTypeString]]);
+    check([[item stringForType:NSPasteboardTypeString] isEqual:copy]);
+    check(!plainText(NULL, 0) && !zonu_drag_start(bytes.bytes, bytes.length));
+    // No window is open. The source needs only the operation and context from these callbacks.
+    NSDraggingSession *session = (id)[NSObject new];
+    float x, y;
+    for (int i = 0; i < 4; ++i) {
+        outgoing = [ZonuOut new];
+        landed = NO;
+        position = NSZeroPoint;
+        ZonuOut *source = outgoing;
+        check([source draggingSession:session sourceOperationMaskForDraggingContext:NSDraggingContextOutsideApplication] == NSDragOperationCopy);
+        check([source draggingSession:session sourceOperationMaskForDraggingContext:NSDraggingContextWithinApplication] == NSDragOperationGeneric);
+        check(!zonu_drag_back([ZonuOut new], NSZeroPoint, YES));
+        check(zonu_drag_back(source, NSMakePoint(42, 51), NO));
+        check(zonu_drag_next(&x, &y) == MOVED && x == 42 && y == 51);
+        if (i >= 2) check(zonu_drag_back(source, NSMakePoint(18, 20), YES));
+        NSDragOperation op = i == 0 ? NSDragOperationCopy : i == 2 ? NSDragOperationNone : NSDragOperationGeneric;
+        [source draggingSession:session endedAtPoint:NSZeroPoint operation:op];
+        check(zonu_drag_next(&x, &y) == (i == 3 ? RETURNED : FINISHED));
+        if (i == 3) check(x == 18 && y == 20);
+        check(!zonu_drag_back(source, NSZeroPoint, YES) && !zonu_drag_next(&x, &y));
+    }
+}
+
 int main(void) {
     @autoreleasepool {
+        dragOut();
         check([pack(NSPasteboardTypeFileURL, utf8(@"file:///tmp/a%0Ab")) isEqual:utf8(@"f/tmp/a\nb\0\0")]);
         check(!pack(NSPasteboardTypeFileURL, utf8(@"file://elsewhere/tmp/private")).length);
         check(!pack(NSPasteboardTypeFileURL, utf8(@"file:///tmp/a%00b")).length);
