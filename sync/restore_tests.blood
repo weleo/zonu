@@ -490,3 +490,45 @@ test "restoring a backup while Send is waiting for the server still replaces the
         }
     }
 }
+
+test "the copy of a file put back by hand gives its new list nothing meant for the one that had the number" {
+    provide { std.sys.Host, std.os.Libc, Pretend(630) } {
+        let t = std.r#test.TempDir.with_prefix("zonu-restore")?
+        defer std.r#test.TempDir.close(move t)?
+        let h = zonu.store.Home.enter(.Stable, t.path())?
+        defer zonu.store.Home.leave(move h)
+        let s = Server {}
+        let a = device(t.path(), garden_book())?
+        a.done(mut s)?
+        let b = device(t.join("remote")?, zonu.Book.new())?
+        b.done(mut s)?
+        let hand = a.book.clone()
+        let work = a.book.add_list("Work")
+        a.book.add(zonu.Todo { list: work, ..todo("At work") })
+        a.done(mut s)?
+        b.done(mut s)?
+        let newest = copy_of(h, a.book)?
+        // An older file is put back by hand, and "Home" gets the number of "Work" there. Sync asks.
+        assert hand.add_list("Home") == work
+        hand.add(zonu.Todo { list: work, ..todo("At home") })
+        a.book = move hand
+        a.unseen()?
+        assert a.sync(mut s)? is .Changed { .. }
+        // Instead of an answer, the newest backup is restored in the app. All is as it was, and nobody has to be asked.
+        a.book = h.source().restore(newest, a.book, 29_000_100)?.0
+        a.unseen()?
+        a.done(mut s)?
+        // Later somebody fetches "Home" from "Before restore", while the other device goes on with "Work".
+        let back = h.source().copies()?[0].clone()
+        assert back.before()
+        let work_there = b.book.lists[b.book.lists.find_index({ l => l.name == "Work" }) ?? 999].id
+        b.book.add(zonu.Todo { list: work_there, ..todo("For work") })
+        b.book.todos[b.ix("At work")].note = "for At work"
+        b.done(mut s)?
+        a.book = h.source().restore(back, a.book, 29_000_200)?.0
+        for _ in 0..3u64 { a.done(mut s)?; b.done(mut s)? }
+        assert tell(a.book) == tell(b.book) && a.book.todos.len() == 11
+        assert named(a.book, "At home").note == "" && a.book.list_name(named(a.book, "At home").list) == "Home"
+        assert named(a.book, "For work").list == zonu.INBOX
+    }
+}
