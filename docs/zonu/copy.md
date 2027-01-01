@@ -87,7 +87,7 @@ With the sound off, the first one reads "Tick this box". Pictures: "Change the s
 >
 > Open a to-do to add a reminder or files, break it into subtasks or leave yourself a note or comment.
 
-Picture: The Zonu window with a list called New flat. Paint the hallway is open beside it, with its due date, reminder, subtasks, note and
+Picture: The Zonu window with a list called New flat. Paint the hallway is open in it, with its deadline, reminder, subtasks, note and
 comment.
 
 ### Today and what’s next
@@ -103,7 +103,7 @@ Picture: Upcoming in dark mode, with to-dos grouped by day, starting tomorrow.
 
 > ## Jot it down. Stay in the zone.
 >
-> You’re halfway through a sentence when you remember the bread. Press **⌃ ⌥ W**, type “Buy bread tomorrow” and hit Return. Back to your
+> You’re halfway through a sentence when you remember the bread. Press **⌃ Space**, type “Buy bread tomorrow” and hit Return. Back to your
 > sentence.
 >
 > That’s Quick Add. It works in any app, and finds to-dos, too.
@@ -118,7 +118,7 @@ costs nothing: whoever doesn't hear it loses nothing.
 
 > Add, find and tick off to-dos without the mouse. No animation keeps you waiting longer than 200 milliseconds.
 
-⌘ N New to-do · ⌘ L New list · ⌘ F Search · ⌘ D Complete
+⌘ N New to-do · ⌥ ⌘ N New list · ⌘ F Search · ⌘ K Complete
 
 ### Speed
 
@@ -174,7 +174,7 @@ Once Zonu is notarised, steps 2 and 3 and the line under the first button go.
 
 > **Only on your Mac.** Your to-dos are kept in a file there. So there’s no sync, no sharing and no app for your phone.
 >
-> **Keep it running.** Reminders and Quick Add work while Zonu is running. You can close its window, but ⌘ Q ends them, too.
+> **Keep it running.** Quick Add works while Zonu is running. You can close its window, but ⌘ Q ends it, too. Reminders come either way.
 >
 > **Getting updates.** Check the [changelog](/changelog/) for new versions, then download them here.
 

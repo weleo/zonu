@@ -11,9 +11,20 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-01
+
+The biggest update so far. Say when you want to start a to-do and when it has to be done, open it right in its list, give it
+tags, and go anywhere by typing. Many shortcuts are new, too. If you’d rather keep the old ones, choose Classic in
+Settings → Shortcuts.
+
 ### Added
 
 - Plan to-dos in Today, Upcoming, Anytime or Someday, and use ⌘1 to ⌘6 to jump from Inbox through Logbook.
+- A to-do can have two dates: the day you want to start (⌘S) and its deadline (⇧⌘D). Pick a day in the calendar or type
+  one, such as “wed” or “17d”. The list shows how many days are left, and a deadline turns red on its day.
+- Plan from the keyboard: ⌘T for today, ⌘E for this evening, ⌘R for anytime and ⌘O for someday. What you plan for this
+  evening comes last in Today. Zonu asks first if that would drop a reminder.
+- Edit → Convert Deadlines to Start Dates turns the dates of your to-dos into days to start, if that’s how you used them.
 - ⌘D duplicates the selected to-dos right below the originals. A copy starts open, without the repeat.
 - ⌘L shows the selected to-do in its project or area.
 - Just start typing to go somewhere: Quick Search opens over the page and finds lists, areas, headings, tags and to-dos by
@@ -46,11 +57,12 @@ Zonu was called Ding until 0.1.0. What that version had is in
   ⌘K. The Logbook shows what you finished by month, and Settings → General says when it goes there: at once, daily, or
   when you choose Log Completed. What you delete now goes to the Trash. Look at it there, put it back, or empty the
   Trash.
-- Prepared sync to keep start dates, tags, headings, Trash and repeat rules across devices. Sync is still off.
 - Notes show Markdown as you type: headings, bold, italic, strikethrough, highlights, quotes, lists, tasks, code, links
   and dividers. The text stays as you wrote it. Edit → Markdown has every format with its shortcut, and so does a
   right-click in the note. Change the keys in Settings → Shortcuts.
 - In a list, Return starts the next item and ends the list on an empty one. Click the box of a task in a note to tick it.
+- Select several subtasks with ⌘ or ⇧ to move, cut or delete them together. Paste several lines into a subtask, and each
+  becomes one of its own.
 - Notes and comments also recognise email, phone, Things and Obsidian links. A file is only shown in the Finder.
 
 - File → Import… brings in to-dos from Zonu exports, JSON written for Things, Todoist and other CSV files, and text or
@@ -76,6 +88,12 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ### Changed
 
+- A to-do opens right in its list and no longer in a panel on the right. Press Return or double-click to open it, and
+  Escape or a click beside it to close it. Zonu keeps what you wrote.
+- Upcoming, Anytime and Logbook take the place of Week, All and Completed. A to-do leaves the Inbox once you give it a
+  list or a day to start.
+- Many shortcuts are new. ⌃Space opens Quick Add, ⌘K completes a to-do and ⌥⌘N makes a new list. Settings → Shortcuts
+  lists them all and lets you change them, and Classic there brings back the old ones.
 - The page stays as it is while you search. Choose Continue Search for all results, now with sections for the Logbook and
   the Trash. In Today, Anytime and other lists, a click on the name of a project goes there.
 - To-dos now show checklist progress, notes and reminders at a glance, with a separate flag for deadlines.
