@@ -170,7 +170,8 @@ uint64_t zonu_writing_take(uint64_t *from, uint64_t *to, uint8_t *out, size_t si
     if (@available(macOS 15.2, *)) {
         ZonuWriting *p = panel;
         UiMetalView *view = (id)p.tools.view;
-        if (!view.window.visible || view.hasMarkedText || p.finished || view.writingToolsCoordinator != p.tools) return 1;
+        // Closing the panel can overtake the change that was accepted in it. That one still counts.
+        if (!view.window.visible || view.hasMarkedText || (p.finished && !p.answer) || view.writingToolsCoordinator != p.tools) return 1;
         if (!p.answer) return 0;
         NSData *before = [[p.selection substringToIndex:p.range.location] dataUsingEncoding:NSUTF8StringEncoding];
         NSData *inside = [[p.selection substringWithRange:p.range] dataUsingEncoding:NSUTF8StringEncoding];
