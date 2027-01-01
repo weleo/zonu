@@ -144,6 +144,7 @@ set_key NSRemindersFullAccessUsageDescription "$name shows a list of Reminders i
   printf 'NSCalendarsFullAccessUsageDescription = "%s zeigt die Ereignisse der Kalender, die du auswählst, über deinen To-dos. An deinen Kalendern ändert sich nie etwas.";\n' "$name"
   printf 'NSRemindersFullAccessUsageDescription = "%s zeigt eine Liste aus Erinnerungen im Eingang oder kopiert deine Erinnerungen, wenn du es möchtest. Dort wird nie etwas geändert oder gelöscht.";\n' "$name"
 } > "$app/Contents/Resources/de.lproj/InfoPlist.strings"
+cat "$work/source/mac/InfoPlist-de.strings" >> "$app/Contents/Resources/de.lproj/InfoPlist.strings"
 # macOS rings with it when a reminder comes while Zonu isn't running.
 cp "$work/art/Reminder.wav" "$app/Contents/Resources/"
 if [ -n "$updates" ]; then
