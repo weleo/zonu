@@ -1,0 +1,182 @@
+/// What other apps drop: nothing unsafe gets in, nothing without a limit, and it lands where it was let go.
+namespace zonu.dropped_tests
+
+const TODAY: i64 = 16779
+const NOW: i64 = TODAY * 1440 + 581
+
+fn now() -> zonu.dates.Now { zonu.dates.Now { minute: NOW } }
+
+fn frame(kind: str, first: str, second: str = "") -> str { "$kind$first\0$second\0" }
+
+fn from(data: str) -> Vec<zonu.Todo> { zonu.dropped.todos(zonu.dropped.read(std.bytes.of_str(data)).0, now()).todos }
+
+test "text, a page, a message and a file become one to-do each" {
+    let all = from("${frame("t", "Tea\n\nMilk")}${frame("l", "https://zonu.app/a", "Zonu, the [app]")}${frame("l", "message://%3Cx@y%3E", "Dinner tomorrow")}${frame("f", "/Users/me/Plan today.pdf")}")
+    assert [t.title.clone() for t in all] == ["Tea", "Milk", "Zonu, the [app]", "Dinner tomorrow", "Plan today.pdf"]
+    assert all[2].note == "[Zonu, the \\[app\\]](https://zonu.app/a)" && all[3].note.contains("(message://%3Cx@y%3E)")
+    // Only plain text has dates in it.
+    assert all[3].due.is_none() && all[4].due.is_none() && all[4].files[0].path == "/Users/me/Plan today.pdf" && all[4].note.is_empty()
+    assert from(frame("t", "Call tomorrow"))[0].due == .Some(TODAY + 1)
+    assert from(frame("t", "https://zonu.app/a"))[0].note == "https://zonu.app/a"
+}
+
+test "an address that could mislead or start something is refused and not repaired" {
+    for url in [
+        "file:///etc/passwd", "javascript:alert(1)", "data:text/html,x", "things:///add?title=x", "zonu://show?id=1", "x-apple.systempreferences:", "ftp://a.b/c"
+        "https://user:pw@evil.example/", "https://a.b/\u{202e}fdp.exe", "https://a.b/%E2%80%AEfdp", "https://a.b/c d", "https://a.b\\@evil.example", "https://a.b/\nx"
+        "https:///x", "//a.b/c", "a.b/c", "message:", "https://a.b/%"
+    ] {
+        assert from(frame("l", url, "Title")).is_empty()
+    }
+    let t = from(frame("l", "https://a.b/c", "Re\u{202e}port\u{200b}\n](https://evil.example)"))[0].clone()
+    assert t.title == "Report ](https://evil.example)"
+    let doc = zonu.markdown.read(t.note)
+    assert doc.links.len() == 1 && t.note[doc.links[0].at..doc.links[0].end] == "https://a.b/c"
+}
+
+test "what is broken or far too much ends without harm" {
+    assert zonu.dropped.read([]).0.is_empty() && zonu.dropped.read([116, 97]).0.is_empty() && zonu.dropped.read([120, 97, 0, 0]).0.is_empty()
+    // The first is no text, and the second is still read.
+    assert zonu.dropped.read([116, 0xff, 0xfe, 0, 0, 116, 97, 0, 0]).0 == [.Text { text: "a" }]
+    assert zonu.dropped.read([116, 0xed, 0xa0, 0x80, 0, 0]).0.is_empty()
+    assert from(frame("t", "htt\0ps://example.org")).is_empty()
+    assert from(frame("l", "https://example.org/${std.text.repeat("a", 8192)}", "Page")).is_empty()
+    assert from(frame("f", "relative.pdf")).is_empty() && from(frame("f", "-rf")).is_empty()
+    let lines = ""
+    for i in 0..250 { lines.push("line $i\n") }
+    let many = zonu.dropped.todos([.Text { text: lines.clone() }, .Text { text: move lines }], now())
+    assert many.todos.len() == 100 && many.cut
+    let files = ""
+    for i in 0..130 { files.push(frame("f", "/a/$i")) }
+    let (things, cut) = zonu.dropped.read(std.bytes.of_str(files))
+    assert things.len() == 100 && cut
+    // What didn't fit is said.
+    assert zonu.dropped.read(std.bytes.of_str("${frame("t", "a")}${frame("+", "")}")) == ([.Text { text: "a" }], true)
+    assert zonu.dropped.read(Vec.filled<u8>(zonu.dropped.MOST_BYTES + 1, 0)) == ([], true)
+}
+
+test "any bytes are safe" (seed: u64, data: [u8; 256], mut t: std.Tape) {
+    // Random bytes alone seldom make a frame, so most of them become the ones that count.
+    let signs: [u8; 10] = ['t', 'l', 'f', 0, 0, '/', ':', '\n', 0xe2, 0x80]
+    let mixed = [if t.pick(3) == 0 { b } else { signs[t.pick(10)] } for b in data]
+    let (things, _) = zonu.dropped.read(mixed)
+    let found = zonu.dropped.todos(things, now())
+    assert found.todos.len() <= 100
+    for x in found.todos { assert !x.title.contains("\n") && !x.title.contains("\u{202e}") }
+}
+
+fn bring(mut a: zonu.App, title: str, at: zonu.dropped.At) {
+    zonu.app_tests.tell(mut a, .Hand { act: .Bring { things: [.Text { text: title.clone() }], at, cut: false } })
+}
+
+test "it lands where it is let go, and the page stays" {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let home = b.add_folder("Home")
+    let work = b.add_list("Work")
+    b.headings.push(zonu.Heading { id: b.fresh_id(), list: work, title: "Soon" })
+    let head: Option<u64> = .Some(b.headings[0].id)
+    b.add(zonu.Todo { id: 0, list: work, title: "a" })
+    b.add(zonu.Todo { id: 0, list: work, title: "b", heading: head })
+    let a = zonu.App { book: move b, today: TODAY, minute: NOW, place: .List { id: work } }
+    let under = a.book.todos[1].id
+    bring(mut a, "above", .Row { id: under, below: false })
+    assert a.book.todos[1].title == "above" && a.book.todos[1].heading == head && a.book.todos[1].list == work
+    bring(mut a, "page", .Page)
+    bring(mut a, "area", .Place { place: .Area { id: home } })
+    bring(mut a, "today", .Place { place: .Today })
+    let t = [t.clone() for t in a.book.todos]
+    assert t[3].title == "page" && t[3].list == work && t[3].heading.is_none()
+    assert t[4].list == (a.book.loose_id(home) ?? 0) && t[5].when == .Some(.Day { day: TODAY }) && a.place == .List { id: work }
+    // Not into the Trash, a finished project, or a page of what is finished.
+    let n = a.book.todos.len()
+    bring(mut a, "x", .Place { place: .Trash })
+    a.book.lists[a.book.list_ix(work) ?? 9].done_at = .Some(NOW)
+    bring(mut a, "x", .Page)
+    bring(mut a, "x", .Place { place: .List { id: work } })
+    a.place = .Logbook
+    bring(mut a, "x", .Page)
+    assert a.book.todos.len() == n
+}
+
+test "a hidden file name never reveals its parent in the title" {
+    let path = "/Users/owner/private/\u{202e}\n"
+    let t = from(frame("f", path))
+    assert t.len() == 1 && !t[0].title.contains("/") && !t[0].title.contains("\n") && !t[0].title.is_empty() && t[0].files[0].path == path
+}
+
+test "stripping a hidden mark never repairs an address" {
+    for text in ["ht\u{202e}tps://example.org", " https://example.org ", "\thttps://example.org"] {
+        let t = from(frame("t", text))
+        assert t.len() == 1 && t[0].note.is_empty()
+    }
+}
+
+test "external plain text cannot smuggle a file link into a note" {
+    let t = from(frame("t", "Tea\n  > [Read](file:///tmp/file)"))
+    assert t.len() > 0 && zonu.markdown.read(t[0].note).links.is_empty()
+}
+
+test "the line budget is shared by all dropped texts" {
+    let lines = "a\n${std.text.repeat("  b\n", 99)}"
+    let batch = zonu.dropped.todos([.Text { text: lines.clone() }, .Text { text: lines.clone() }], now())
+    assert batch.cut && batch.todos.len() == 1 && batch.todos[0].steps.len() == 99
+}
+
+test "only whole unambiguous web addresses can become links" {
+    for url in [
+        "https://good%40evil.test/", "https://example%2eorg/", "https://:80/path", "https://bad:abc/", "https://bad:70000/", "https://good%5Cevil/"
+        "https://ȧ.com/", "https://аpple.test/", "https://a。b/", "https://127.1/", "https://xn--/", "https://example..org/",
+        " https://good.test", "\thttps://good.test", "https://a.b/%00", "https://a.b/%C2%85", "https://a.b/%E2%80%8B", "zonu:///add?auth-token=secret", "zonu-nightly:///show?id=inbox"
+    ] {
+        assert from(frame("l", url, "Title")).is_empty()
+    }
+    for url in ["hTtPs://example.org/a%20b", "http://[::1]:8080/", "https://xn--bcher-kva.example/", "message://%3Cid%40host%3E"] {
+        let all = from(frame("l", url, "Page"))
+        assert all.len() == 1 && all[0].note == "[Page]($url)"
+    }
+}
+
+test "a batch that would exhaust the numbers changes nothing" {
+    let a = zonu.App { book: zonu.Book.new(), today: TODAY, minute: NOW, place: .List { id: zonu.INBOX } }
+    a.book.next_id = std.u64.MAX - 1
+    bring(mut a, "one\n  step", .Page)
+    assert a.book.todos.is_empty() && a.book.next_id == std.u64.MAX - 1
+}
+
+test "a Zonu address cannot bring in a token by posing as plain text" {
+    for url in ["zonu:///add?auth-token=secret", " ZoNu-NiGhTlY:///show?id=inbox ", "ZOnU:///show?id=1", "zOnU:add?auth-token=x"] {
+        assert from(frame("t", url)).is_empty()
+    }
+    assert from(frame("t", "Zonu: tasks"))[0].title == "Zonu: tasks"
+    assert from(frame("t", "Tea\n  > Today: 12:30"))[0].note == "Today: 12:30"
+}
+
+test "a gap among waiting rows keeps its start and heading" {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let project = b.add_list("Work")
+    let first = b.add(zonu.Todo { id: 0, list: project, title: "Work" })
+    let later = b.add(zonu.Todo { id: 0, list: project, title: "Call", when: .Some(.Someday) })
+    let last = b.add(zonu.Todo { id: 0, list: project, title: "Read", when: .Some(.Someday) })
+    let a = zonu.App { book: move b, today: TODAY, minute: NOW, place: .List { id: project }, show_later: true }
+    let made = a.book.next_id
+    bring(mut a, "New tomorrow", .Row { id: later, below: true })
+    assert a.visible() == [first, later, made, last]
+    assert a.book.todos[2].due == .Some(TODAY + 1) && a.book.todos[2].when == .Some(.Someday)
+}
+
+test "a secret in a Zonu address does not survive inside a dropped note or step" {
+    for s in ["Tea\n  > [Read](zonu:///add?auth-token=secret)", "Tea\n  zonu:///add?auth-token=secret"] {
+        for t in from(frame("t", s)) {
+            assert !t.note.contains("secret") && !t.steps.any({ step => step.title.contains("secret") })
+        }
+    }
+}
+
+test "cleaning a link title or decoding a web URL cannot uncover a Zonu command" {
+    assert from(frame("l", "https://example.org", "zo\u{200b}nu:///add?auth-token=secret")).is_empty()
+    let url = "https://example.org/?next=ZoNu%3A%2F%2F%2Fadd%3Fauth-token%3Dsecret"
+    assert from(frame("l", url, "Page")).is_empty()
+    assert from(frame("t", url)).is_empty()
+}
