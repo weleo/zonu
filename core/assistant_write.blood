@@ -98,7 +98,7 @@ priv fn change(a: zonu.App, kind: str, id: u64, move input: zonu.command.Input, 
     let b = a.book
     let moved = more.to.is_some() || more.status.is_some() || more.deadline.is_some() || more.when.is_some()
     if id != 0 && moved && repeats(b, kind, id) { fail Fault { code: .Repeats } }
-    if kind == "project" && more.status is .Some(s) && s != "open" && b.todos.any({ t => t.list == id && !t.is_done() }) { fail Fault { code: .OpenTodos } }
+    if kind == "project" && more.status is .Some(s) && s != "open" { can_finish(b, id)? }
     let q = zonu.command.Request { verb: if id == 0 { "make" } else { "set" } }
     if id != 0 { input.fields.insert("id", "$id") }
     if more.status is .Some(s) { q.fields.insert("status", s.clone()) }
@@ -123,6 +123,7 @@ priv fn change(a: zonu.App, kind: str, id: u64, move input: zonu.command.Input, 
     let .Some(next) = std.mem.take(mut applied.book) else { fail Fault { code: .Refused } }
     let key = applied.result.ids[0]
     if zonu.command.details(mut next, key, kind, q, to, a.now(), lang).is_none() { fail Fault { code: .Refused } }
+    if kind == "todo" { arrives(b, next, [key], "project_id")? }
     if more.when is .Some(w) { put_start(mut next, kind, key, w, a, lang)? }
     if more.tags is .Some(names) && !zonu.command.assign_tags(mut next, kind, key, names) { fail bad("tags") }
     applied.result.count += next.tags.len() - b.tags.len()
@@ -269,15 +270,11 @@ priv fn move_items(a: zonu.App, n: std.json.DocNode, lang: zonu.Lang) -> Change 
         let edit = zonu.command.Edit { project, id, duplicate: false, title: .None, parent: if stay { .Same } else { .Id { id: at.id } } }
         count += 1
         let done = if project { zonu.command.project(mut next, edit, a.minute, mut count) } else {
-            // Leaving for the Inbox takes the start away, and with it a reminder of that day.
-            if inbox.is_some() {
-                let .Some(i) = next.todo_ix(id) else { fail Fault { code: .Refused } }
-                if next.todos[i].when.is_some() { put_start(mut next, kind, id, .None, a, lang)? }
-            }
             zonu.command.todo(mut next, edit, a.minute, zonu.INBOX)
         }
         if done.is_none() || zonu.command.details(mut next, id, kind, q, at, a.now(), lang).is_none() { fail Fault { code: .Refused, at: "ids" } }
     }
+    arrives(a.book, next, these, if inbox.is_some() { "to" } else { "project_id" })?
     count += next.lists.len() - a.book.lists.len()
     if count > MOST_ITEMS { fail Fault { code: .TooMany, at: "ids" } }
     let applied = zonu.command.Applied { book: .Some(move next), result: zonu.command.ResultData { ids: these.clone(), count } }
@@ -309,15 +306,7 @@ priv fn batch(a: zonu.App, n: std.json.DocNode, local: std.time.Timestamp -> i64
         moves = edits.any({ e => e.id != 0 && !(e.parent is .Same) })
     }
     let .Some(applied) = zonu.command.apply(a.book, cmd, a.minute) else { fail Fault { code: .Refused, at: "items" } }
-    // Leaving for the Inbox takes the start away, and with it a reminder of that day.
-    if moves && applied.book is .Some(next) {
-        for id in applied.result.ids {
-            let .Some(j) = a.book.todo_ix(id) else { continue }
-            let t = a.book.todos[j]
-            if t.when.is_none() || t.remind.is_none() && !a.put_off.any({ p => p.id == id }) { continue }
-            if next.todo_ix(id) is .Some(i) && next.todos[i].when.is_none() { fail Fault { code: .Reminder, at: "items" } }
-        }
-    }
+    if applied.book is .Some(next) { arrives(a.book, next, [t.id for t in next.todos], "items")? }
     let ids = applied.result.ids.clone()
     many(move applied, ids, moves)
 }
