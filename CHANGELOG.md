@@ -31,7 +31,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
   and pulling a list down with the trackpad open it too.
 - ⇧⌘O shows all lists to go to, ⌘← goes back to where you were, with the tags you had filtered by, and ⌃⌥⌘↑ and ⌃⌥⌘↓ go to
   the list above or below. Page Up, Page Down, Home and End scroll the list.
-- Click the title of a page, such as Today, to go to another list. That helps when the sidebar is hidden.
+- Click the title of a page, such as Today, to go to another list. That helps when the sidebar is hidden. Once you scroll
+  down, the title stands in the title bar, and a click on it opens Quick Search.
 - Select a project on a page and press Return or ⌘→ to go into it.
 - Continue Search also finds finished projects. Press Return or ⌘→ to open one with everything in it.
 - Reminders come even when Zonu isn’t running. Zonu hands the next 64 to macOS ahead of time.
