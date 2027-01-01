@@ -37,6 +37,10 @@ A name must be unique within the collection. Positions start at 1 and can change
   to bring back the to-dos inside it. If you deleted a to-do separately, restore its project first.
   Without its project the to-do keeps its start, or returns to the Inbox if it had none.
 - Renaming a tag reaches everything that has it, also in Trash. Its hashtags in titles become the tag itself.
+- `delete tag "Shopping"` deletes a saved tag and all tags under it, without asking. Use its unique name or ID.
+  To-dos, projects and areas stay, even in Trash. They lose those tags and any matching hashtags in their titles.
+  Zonu refuses if a title is nothing but that hashtag or if a to-do you’re still writing has the tag.
+  Everything that had it counts toward the limit of 250 changes in ten seconds.
 - Stored tags and hashtags in titles appear together. Changing `tag names` can remove hashtags
   from the title. Use `delete tag "Shopping" of seeds` to remove one assignment.
 - `parse quicksilver input "Order seeds #home [Garden] ::Red beans >+2"` adds a to-do with
@@ -45,7 +49,7 @@ A name must be unique within the collection. Positions start at 1 and can change
 Zonu rejects ambiguous references, unsupported properties and edits that would interrupt a draft
 or break a repeating series. Each command saves as a unit. Earlier commands in a script stay saved
 if a later command fails. In Zonu, ⌘Z takes back a script’s edits one command at a time, and ⇧⌘Z brings them back. While a menu or dialog is open
-in Zonu, a command waits for up to a minute or the script’s own timeout. After that Zonu drops it and changes nothing. Scripts can delete unused tags. They cannot erase areas, delete tags in use or empty Trash.
+in Zonu, a command waits for up to a minute or the script’s own timeout. After that Zonu drops it and changes nothing. Scripts cannot erase areas or empty Trash.
 
 ## Scripts menu
 
