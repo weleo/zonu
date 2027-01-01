@@ -185,7 +185,7 @@ The time shown is the local time when the copy was made.
 
 Zonu looks for changes after the window opens and as you work. A separate thread reads the last saved file.
 While Zonu is running it makes a copy after 24 hours even if nothing has changed. Changes are backed up
-at most once an hour. Zonu keeps up to sixteen copies of changed books with to-dos. Up to twelve more
+at most once an hour, and the first change after a quiet day at once. Zonu keeps up to sixteen copies of changed books with to-dos. Up to twelve more
 hold unchanged days and books without live to-dos, including projects and the Trash. In each group it
 protects the newest copy on each of the last ten days with backups and replaces the oldest of the rest.
 It skips slots it can’t read. It keeps up to two more copies from just before restores. Empty lists of to-dos have two
