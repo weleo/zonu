@@ -64,6 +64,8 @@ Settings → Shortcuts.
 - Select several subtasks with ⌘ or ⇧ to move, cut or delete them together. Paste several lines into a subtask, and each
   becomes one of its own.
 - Notes and comments also recognise email, phone, Things and Obsidian links. A file is only shown in the Finder.
+- Undo with ⌘Z and redo with ⇧⌘Z thousands of steps back, for everything you do to to-dos and lists, until you quit Zonu.
+  That includes imports and what scripts and Zonu links change. The Edit menu says what comes next.
 
 - File → Import… brings in to-dos from Zonu exports, JSON written for Things, Todoist and other CSV files, and text or
   Markdown files. File → Export… writes everything to a Zonu file or as text. Before printing you choose which to-dos and
