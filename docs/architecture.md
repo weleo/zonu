@@ -116,11 +116,10 @@ These hold for every line of text and the note, in the card, the sidebar, the Ta
 3. Every change is in exactly one history. While the caret is in the line, ⌘Z takes back what was typed there since it came. Once the line is
    left, that is one step of the app, and what ⌘Z had taken back in the line can't be brought back any more, as elsewhere on the Mac. A line in which nothing was typed yet passes ⌘Z on to the app.
 4. Undo and redo never lose words somebody wrote. A comment that wasn't sent waits for its to-do, also while undo has taken that away, until the
-   history ends. What was typed last is a step of its own before the to-do is deleted, so ⌘Z brings the to-do back with it.
+   history ends, or until it is sent. What was typed last is a step of its own before the to-do is deleted, so ⌘Z brings the to-do back with it.
 
 While someone types, only that title, note, subtask or reminder is compared with what it was, so typing something and erasing it again is no
-step. The whole book is compared when the visit ends. If anything beside it changed meanwhile, the history ends. A change from outside to the very line
-that is being typed in can't be told from typing, and becomes part of that step.
+step. The whole book is compared when the visit ends. If anything beside it changed meanwhile, the history ends and that change stays.
 
 Not covered: what is being composed in a search or a date, which isn't saved anywhere.
 
@@ -139,6 +138,10 @@ Not covered: what is being composed in a search or a date, which isn't saved any
 - What is called looking leaves the book alone. `tell` in `core/app_tests.blood` checks that for every message a test sends, except for words that
   were already being composed and `#words` that become tags: those must be steps. It doesn't check messages that are steps, the clock, or settings.
 - Nothing tidies the book between undo and redo. A new to-do that is empty because of undo stays until redo or a person changes that.
+- A new to-do goes when the last that was in it is erased. Before its field is left for the first time that leaves nothing. Later it is a step, called
+  Delete, and taking it back brings the words back.
+- A draft (the add bar, Quick Add, a new card with nothing in it) isn't in the book, and undo leaves it alone. But it never names something that is gone:
+  `App.mend_drafts` in `core/draft.blood` drops tags and a list that aren't in the book any more, after undo and redo and before any draft is saved.
 - Undo always gives back a whole book as it once was. So no to-do comes back into a list that is gone, and nothing has to look for another place for it.
 - It keeps up to 5,000 steps or 16 MB, undo and redo together. The oldest go first, and the latest step always stays.
 - A snooze is kept outside the book. It ends in the same step as its to-do or reminder, so it comes back with them.
@@ -160,6 +163,19 @@ Not covered: what is being composed in a search or a date, which isn't saved any
 - Sync isn't connected yet (`sync/flag.blood`). What another device changed ends the history at the next step, even without a word from whoever connects
   it. They should still call `App.end_history` when it arrives, so that the menu doesn't offer what ⌘Z would then refuse.
 
+### Known limits
+
+- Something other than a person may change the book while a line is being typed in, as sync or an assistant will. Everything it changes stays, except in
+  what is being typed: the same title, note, subtask or reminder, or anything in a new to-do whose first field wasn't left yet. That can't be told from typing, so ⌘Z
+  takes it back with the typing. Whoever writes from outside therefore goes through `App.take_over`, which makes it a step of its own, or calls
+  `App.end_history` right after the change. Both end the typing first or with it, also in the middle of a word.
+- What Zonu does by itself is no step. The history knows the cases there are: reminders that went off, the marks of a new day (`History.new_day`), copies of
+  repeating to-dos (`History.bring`) and what goes to the Logbook by the clock or the setting (`History.sent`). Anything else ends the history at once, in
+  `App.end_turn`. What a completion makes in the same message is part of that step and comes and goes with it.
+- After ⌘Z on Log Completed the clock may log the same to-dos again, for example on a new day. Then there is nothing left to redo, and Redo goes.
+- Comments that weren't sent are kept as long as undo can lead to their to-do. There is no limit to their length.
+- `view/fields_tests.blood` leaves Quick Add only by its window, sends comments without a real Return, and leaves out the field of Find.
+
 ### Adding an action after this
 
 1. Add your message. `blood check` then stops in `App.deed` (`core/deeds.blood`). Say there what it is: `.Look` if it changes no to-do or list, or
@@ -170,7 +186,9 @@ Not covered: what is being composed in a search or a date, which isn't saved any
 4. Add the message to `edits` in `core/random_tests.blood` and a new name to `WHATS` in `core/undo_tests.blood`. Both are then tried in
    made-up books. If you forget, "every action can be taken back and brought back" prints what is missing. If you called it `.Look` and it
    changes something, `tell` stops the test that sends it.
-5. A test of your own: `tell(mut a, .Star { id: 2 })`, `tell(mut a, .Past { act: .Back })`, `assert a.book.same(before)`, and
+5. Does it let Zonu change to-dos later by itself, like a repeat or an import that polls? With a message, sort that as `.Own`. Without one, call
+   `a.end_history()` right after the change. Both end the history, and the random tests accept that after a `.Tick`.
+6. A test of your own: `tell(mut a, .Star { id: 2 })`, `tell(mut a, .Past { act: .Back })`, `assert a.book.same(before)`, and
    `assert a.past.next(true) == .Some(.Star)` for the name.
 
 ## Rules
