@@ -306,28 +306,46 @@ priv fn Replica.claim_new(mut r: Replica, kind: u8, wish: Option<zonu.sync.Id>) 
     }
 }
 
-/// The to-dos of the book. One that completing another made gets its id from that one.
-priv fn Replica.seat_todos(mut r: Replica, b: zonu.Book, mut p: Pen) -> (Vec<u64>, Map<u64, u64>) needs { Vault } fails { NoVault } {
-    let seats = Vec.with_capacity<u64>(b.todos.len())
+/// The to-dos of the book, and behind them those in the Trash and in templates. One may have gone there right after it
+/// made the next.
+@derive(Copy)
+struct Row { here: view [zonu.Todo], away: view [zonu.Todo] }
+
+fn Row.len(x: Row) -> u64 { x.here.len + x.away.len }
+fn Row.at(x: Row, k: u64) -> view zonu.Todo { if k < x.here.len { x.here[k] } else { x.away[k - x.here.len] } }
+
+/// Where they are in the state.
+priv struct Seats {
+    at: Vec<u64>
+    /// From a new one to the one it came from.
+    from: Map<u64, u64> = Map.new<u64, u64>()
+    /// The order to compare them in. What is in a new one gets its id from what is in the one before, so that comes first.
+    order: Vec<u64>
+}
+
+/// One that completing another made gets its id from that one.
+priv fn Replica.seat_todos(mut r: Replica, todos: Row, mut p: Pen) -> Seats needs { Vault } fails { NoVault } {
+    let seats = Vec.with_capacity<u64>(todos.len())
+    let order = Vec.with_capacity<u64>(todos.len())
     let new: Vec<u64> = []
-    for k in 0..b.todos.len() {
-        let t = b.todos[k]
+    for k in 0..todos.len() {
+        let t = todos.at(k)
         if r.knows(TODO, t.id, t.created, t.title) is .Some(_) {
+            order.push(k)
             seats.push(r.seat(TODO, t.id, t.created, t.title, .None, mut p)?)
         } else {
             seats.push(0)
             new.push(k)
         }
     }
-    // From the new one to the one it came from, both by their place in the state.
     let from = Map.new<u64, u64>()
-    if new.is_empty() { return (move seats, move from) }
+    if new.is_empty() { return Seats { at: move seats, order: move order } }
     let is_new = Set.with_capacity<u64>(new.len())
     for k in new { is_new.insert(k) }
     let numbers = Map.with_capacity<u64, u64>(new.len())
-    for k in new { numbers.insert(b.todos[k].id, k) }
+    for k in new { numbers.insert(todos.at(k).id, k) }
     let before = Map.new<u64, u64>()
-    for k in 0..b.todos.len() { if b.todos[k].next != 0 && numbers.lookup(b.todos[k].next) is .Some(n) && n != k { before.insert(n, k) } }
+    for k in 0..todos.len() { if todos.at(k).next != 0 && numbers.lookup(todos.at(k).next) is .Some(n) && n != k { before.insert(n, k) } }
     for first in new {
         // Several in a row may be new, and each needs the id of the one before.
         let row: Vec<u64> = []
@@ -337,7 +355,7 @@ priv fn Replica.seat_todos(mut r: Replica, b: zonu.Book, mut p: Pen) -> (Vec<u64
             k = before.lookup(k) ?? k
         }
         while (try row.pop()) is .Ok(k) {
-            let t = b.todos[k]
+            let t = todos.at(k)
             let was = if before.lookup(k) is .Some(w) && !is_new.contains(w) && !row.contains(w) { Option.Some(seats[w]) } else { Option<u64>.None }
             let wish: Option<zonu.sync.Id> = .None
             if was is .Some(w) {
@@ -350,6 +368,7 @@ priv fn Replica.seat_todos(mut r: Replica, b: zonu.Book, mut p: Pen) -> (Vec<u64
                     break
                 }
             }
+            order.push(k)
             seats[k] = r.seat(TODO, t.id, t.created, t.title, wish, mut p)?
             // One that got another id shares nothing with the one before, so what is in it gets other ids, too.
             if was is .Some(w) && wish == .Some(r.state.all[seats[k]].id) {
@@ -359,7 +378,7 @@ priv fn Replica.seat_todos(mut r: Replica, b: zonu.Book, mut p: Pen) -> (Vec<u64
             }
         }
     }
-    (move seats, move from)
+    Seats { at: move seats, from: move from, order: move order }
 }
 
 /// Something in the to-do at `todo`. Its number is unique only in there.
@@ -446,11 +465,9 @@ pub fn Replica.observe(mut r: Replica, mut b: zonu.Book, now_ms: u64) -> bool ne
     for f in b.folders { let _ = r.seat(FOLDER, f.id, 0, f.name, .None, mut p)? }
     r.seat_lists(b, mut p)?
     r.seat_lists(away, mut p)?
-    let (todos, from) = r.seat_todos(b, mut p)?
-    let (others, earlier) = r.seat_todos(away, mut p)?
-
-    let were = r.sources(b, todos, from)
-    let away_were = r.sources(away, others, earlier)
+    let all = Row { here: b.todos[..], away: away.todos[..] }
+    let seats = r.seat_todos(all, mut p)?
+    let were = r.sources(all, seats.at, seats.from)
     r.hold_book(b, mut p)
     r.hold_rows(b, mut p)
     r.hold_headings(b.headings, mut p)
@@ -462,20 +479,19 @@ pub fn Replica.observe(mut r: Replica, mut b: zonu.Book, now_ms: u64) -> bool ne
     }
     r.compare_lists(b, mut p)
     r.compare_lists(away, mut p)
-    let reopened = r.reopened(b, todos)
+    let reopened = r.reopened(b, seats.at)
     let back = Set.new<u64>()
     for l in b.lists { if r.ordinary(l.id, mut p) { back.insert(l.id) } }
-    for k in 0..todos.len() {
-        r.compare(b.todos[k], todos[k], from.lookup(todos[k]), mut p)?
-        if r.state.all[todos[k]].extended() && r.ordinary(b.todos[k].id, mut p) { back.insert(b.todos[k].id) }
+    for k in seats.order {
+        let i = seats.at[k]
+        r.compare(all.at(k), i, seats.from.lookup(i), mut p)?
+        if k < b.todos.len() && r.state.all[i].extended() && r.ordinary(all.at(k).id, mut p) { back.insert(all.at(k).id) }
     }
     if !back.is_empty() { r.put_back(b.headings, b.todos, back, mut p) }
-    for k in 0..others.len() { r.compare(away.todos[k], others[k], earlier.lookup(others[k]), mut p)? }
-    r.note_made(b, todos, from, were, first, mut p)
-    r.note_made(away, others, earlier, away_were, first, mut p)
+    r.note_made(all, seats.at, seats.from, were, first, mut p)
 
     r.arrange_sidebar(b, mut p)
-    r.arrange_todos(b, todos, mut p)
+    r.arrange_todos(b, seats.at, mut p)
     r.hold_collections(b, mut p)
     r.miss(mut p)
     r.end_series(reopened, mut p)
@@ -510,6 +526,7 @@ priv fn Replica.compare_lists(mut r: Replica, b: zonu.Book, mut p: Pen) {
             let .Some(k) = r.locals.lookup(l.id) else { continue }
             let folder = r.link_to(l.folder, FOLDER)
             r.state.all[k].hold_text(NAME, l.name, mut p)
+            if folder is .None && r.state.all[k].is_hidden(PARENT) && r.went(FOLDER, r.state.all[k].based_link(PARENT)) { r.state.all[k].follow(PARENT, .Null) }
             r.state.all[k].hold_ref(PARENT, folder, mut p)
             k
         }
@@ -525,6 +542,7 @@ priv fn Replica.compare(mut r: Replica, t: zonu.Todo, i: u64, from: Option<u64>,
     let list = r.list_ref(t.list)
     let anew = r.state.all[i].anew
     let next = r.link_to(t.next, TODO)
+    r.follow_choices(t, i, if t.list == 0 { .None } else { .Some(list) }, mut p)
     r.hold_home(i, if t.list == 0 { .None } else { .Some(list) }, mut p)
     if r.state.all[i].wrote(PARENT, p) { r.state.all[i].uncover(UNDER, UNDER) }
     r.state.all[i].hold_text(NAME, t.title, mut p)
@@ -533,7 +551,7 @@ priv fn Replica.compare(mut r: Replica, t: zonu.Todo, i: u64, from: Option<u64>,
     r.state.all[i].hold_int(CREATED, t.created, mut p)
     r.state.all[i].hold_state(t.done_at, t.canceled, t.pending, mut p)
     r.state.all[i].hold_maybe(DUE, t.due, mut p)
-    r.state.all[i].hold_series(t.repeat, mut p)
+    r.state.all[i].hold_series(t.repeat, t.due, mut p)
     r.state.all[i].hold_maybe(REMIND, t.remind, mut p)
     r.state.all[i].hold_text(NOTE, t.note, mut p)
     if t.when is .Some(_) || t.canceled is .Some(_) || t.changed is .Some(_) || t.heading is .Some(_) ||
@@ -650,7 +668,7 @@ priv fn Replica.arrange_todos(mut r: Replica, b: zonu.Book, places: [u64], mut p
     let last = Vec.filled(b.lists.len(), 0u64)
     let is_off = Vec.filled(b.lists.len(), false)
     let any = false
-    for k in 0..places.len() {
+    for k in 0..b.todos.len() {
         let .Some(s) = slots.lookup(b.todos[k].list) else { continue }
         if !r.state.follows(last[s], places[k]) {
             is_off[s] = true
@@ -660,7 +678,7 @@ priv fn Replica.arrange_todos(mut r: Replica, b: zonu.Book, places: [u64], mut p
     }
     if !any { return }
     let rows: Vec<Vec<u64>> = [[] for _ in 0..b.lists.len()]
-    for k in 0..places.len() { if slots.lookup(b.todos[k].list) is .Some(s) && is_off[s] { rows[s].push(places[k]) } }
+    for k in 0..b.todos.len() { if slots.lookup(b.todos[k].list) is .Some(s) && is_off[s] { rows[s].push(places[k]) } }
     for row in rows { r.arrange(row, mut p) }
 }
 

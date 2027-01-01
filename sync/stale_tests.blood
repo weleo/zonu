@@ -1,0 +1,325 @@
+/// Several things done to a series before anybody looks, and choices made in a window that is behind.
+namespace zonu.sync
+
+test "a batched completion respects deletions in the last occurrence" {
+    provide { std.sys.MemFs, Pretend(53) } {
+        let s = Server { page: 1 }
+        let (a, b) = watered(mut s)?
+        let file = a.book.fresh_id()
+        a.book.todos[a.nth(1)].files.push(zonu.File { id: file, name: "File", path: "/file" })
+        a.agree(mut b, mut s)?
+        a.tick(1)
+        a.glance()
+        a.tick(2)
+        a.glance()
+        a.book.todos[a.nth(3)].steps = []
+        a.book.todos[a.nth(3)].files = []
+        a.glance()
+        b.tick(1)
+        b.tick(2)
+        zonu.store.save(b.dir, b.book, false)?
+        b.restart()?
+        assert b.sync(mut s)? is .Changed { .. }
+        b.choice = .Send
+        b.agree(mut a, mut s)?
+        let z = device("z", zonu.Book.new())?
+        z.done(mut s)?
+        assert tell(z.book) == tell(a.book) && tell(a.book) == tell(b.book)
+        let t = z.book.todos[z.nth(3)]
+        assert t.steps.is_empty() && t.files.is_empty()
+    }
+}
+
+test "choosing Someday in the Inbox preserves a received project move" {
+    provide { std.sys.MemFs, Pretend(22) } {
+        let s = Server {}
+        let (a, b) = two(mut s, 1)?
+        let home = a.book.add_list("Home")
+        a.book.send_to(a.book.todos[0].id, home)
+        a.done(mut s)?
+        let d = mac_from(b.dir, NOW + 600_000)?
+        for _ in 0..6u64 { d.arrive(mut s)?; d.answered(); d.work() }
+        assert d.book.todos[0].list == zonu.INBOX && d.worker.book.list_name(d.worker.book.todos[0].list) == "Home"
+        let app = zonu.App { book: d.book.clone(), picked: [d.book.todos[0].id], today: MONDAY, minute: NOON }
+        let _ = app.date_act(.Key { key: .Someday })
+        assert app.book.todos[0].when is .Some(.Someday)
+        d.book = move app.book
+        d.edited()
+        let all: Vec<Mac> = [move d]
+        settle_all(mut all, mut s)?
+        a.done(mut s)?
+        assert a.book.todos[0].when is .Some(.Someday) && a.book.list_name(a.book.todos[0].list) == "Home"
+    }
+}
+
+test "deleting the completed item before Send leaves a single successor" {
+    provide { std.sys.MemFs, Pretend(18) } {
+        let s = Server { page: 1 }
+        let (a, b) = watered(mut s)?
+        a.tick(1)
+        a.glance()
+        a.book.todos[a.nth(2)].note = "from A"
+        a.glance()
+        b.tick(1)
+        let _ = b.book.trash_all([b.book.todos[b.nth(1)].id], NOON + 1)
+        zonu.store.save(b.dir, b.book, false)?
+        b.restart()?
+        assert b.sync(mut s)? is .Changed { .. }
+        b.choice = .Send
+        b.agree(mut a, mut s)?
+        let z = device("z", zonu.Book.new())?
+        z.done(mut s)?
+        assert comparable(z.book) == comparable(a.book)
+        assert z.book.trash.todos.len() == 1
+        assert z.book.todos.filter({ t => !t.is_done() && t.repeat.is_some() }).len() == 1
+        assert z.book.todos[z.nth(2)].note == "from A"
+    }
+}
+
+/// `there` happens on one device and arrives on another, whose window doesn't show it yet when `here` is done in it. One
+/// after the other, as the worker sees them. What everybody has in the end, also one that joins.
+fn unseen(start: fn(mut zonu.Book) -> (), there: fn(mut zonu.Book) -> (), here: [fn(mut zonu.Book) -> ()]) -> zonu.Book needs { std.r#test.Asserts } fails { NoVault, std.sys.IoError, std.Malformed } {
+    provide { std.sys.MemFs, Pretend(23) } {
+        let s = Server {}
+        let b = zonu.Book.new()
+        start(mut b)
+        let a = device("a", move b)?
+        a.done(mut s)?
+        let y = device("b", zonu.Book.new())?
+        y.done(mut s)?
+        a.agree(mut y, mut s)?
+        a.now += 60_000
+        there(mut a.book)
+        a.done(mut s)?
+        let d = mac_from(y.dir, NOW + 600_000)?
+        let was = comparable(d.book)
+        for _ in 0..6u64 { d.arrive(mut s)?; d.answered(); d.work() }
+        assert comparable(d.book) == was && comparable(d.worker.book) == comparable(a.book)
+        for act in here {
+            act(mut d.book)
+            d.edited()
+            d.work()
+        }
+        let all: Vec<Mac> = [move d]
+        settle_all(mut all, mut s)?
+        a.done(mut s)?
+        settle_all(mut all, mut s)?
+        let z = device("z", zonu.Book.new())?
+        z.done(mut s)?
+        assert comparable(z.book) == comparable(a.book) && comparable(all[0].book) == comparable(a.book)
+        z.book
+    }
+}
+
+fn list_called(b: zonu.Book, name: str) -> u64 { b.lists[b.lists.find_index({ l => l.name == name }) ?? 999].id }
+
+fn zonu.Book.send_to(mut b: zonu.Book, id: u64, list: u64) { let _ = b.move_all_to_list([id], list) }
+
+fn top_id(b: zonu.Book) -> u64 { b.todos[0].id }
+
+/// Two projects, and an area with a project and a to-do of its own. The to-do is in `list`, or in the area without one.
+fn furnish(mut b: zonu.Book, list: str) {
+    for name in ["Home", "Work"] { let _ = b.add_list(name) }
+    let area = b.add_folder("Area")
+    let inside = b.add_list("Inside")
+    b.place(inside, zonu.Slot { folder: area })
+    let other = b.add_folder("Other")
+    let there = b.add_list("There")
+    b.place(there, zonu.Slot { folder: other })
+    let to = if list.is_empty() { b.loose_list(area, .En) } else if list == "Inbox" { zonu.INBOX } else { list_called(b, list) }
+    let _ = b.add(zonu.Todo { list: to, ..todo("Paint") })
+}
+
+/// As the keys and the menus do it, and yes to the question whether a reminder may go with it.
+fn date_key(mut b: zonu.Book, key: zonu.DateKey) { redate(mut b, key.change(MONDAY)) }
+
+fn restart_day(mut b: zonu.Book, day: i64) { redate(mut b, .Start { to: .Some(.Day { day }) }) }
+
+fn redate(mut b: zonu.Book, change: zonu.DateChange) {
+    let app = zonu.App { book: b.clone(), today: MONDAY, minute: NOON }
+    let _ = app.date_act(.Put { what: .Todos { ids: [top_id(b)] }, change })
+    if app.popup is .DateAsk { let _ = app.date_act(.Sure) }
+    b = move app.book
+}
+
+test "a start chosen in the Inbox leaves the project and heading that another device chose" {
+    for n in 0..4u64 {
+        let act: fn(mut zonu.Book) -> () = match n {
+            0 => { mut b => date_key(mut b, .Someday) }
+            1 => { mut b => date_key(mut b, .Anytime) }
+            2 => { mut b => date_key(mut b, .Today) }
+            _ => { mut b => restart_day(mut b, MONDAY + 9) }
+        }
+        let b = unseen({ mut b => furnish(mut b, "Inbox") }, { mut b =>
+            let home = list_called(b, "Home")
+            let h = b.fresh_id()
+            b.headings.push(zonu.Heading { id: h, list: home, title: "Walls" })
+            b.send_to(top_id(b), home)
+            b.todos[0].heading = .Some(h)
+        }, [act])?
+        let t = b.todos[0]
+        assert b.list_name(t.list) == "Home" && t.heading == .Some(b.headings[0].id)
+        let is_right = match n { 0 => t.when is .Some(.Someday), 1 => t.when is .Some(.Anytime), 2 => t.dates().start_day() == .Some(MONDAY), _ => t.dates().start_day() == .Some(MONDAY + 9) }
+        assert is_right
+    }
+}
+
+test "a start that is undone before the window catches up leaves the project" {
+    let b = unseen({ mut b => furnish(mut b, "Inbox") }, { mut b => b.send_to(top_id(b), list_called(b, "Home")) }, [
+        { mut b => b.set_when_at(0, .Some(.Someday), .En) }
+        { mut b => b.todos[0].when = .None; b.todos[0].list = zonu.INBOX }
+    ])?
+    assert b.list_name(b.todos[0].list) == "Home" && b.todos[0].when is .None
+}
+
+test "a move that somebody chose wins over an earlier one, and ticking and tagging change none" {
+    let start: fn(mut zonu.Book) -> () = { mut b => furnish(mut b, "Inbox"); let id = b.fresh_id(); b.tags.push(zonu.Tag { id, name: "wet" }) }
+    let there: fn(mut zonu.Book) -> () = { mut b => b.send_to(top_id(b), list_called(b, "Home")) }
+    let b = unseen(start, there, [{ mut b => b.send_to(top_id(b), list_called(b, "Work")) }])?
+    assert b.list_name(b.todos[0].list) == "Work"
+    b = unseen(start, there, [{ mut b => b.toggle_done(top_id(b), MONDAY, NOON) }])?
+    assert b.list_name(b.todos[0].list) == "Home" && b.todos[0].is_done()
+    b = unseen(start, there, [{ mut b => b.todos[0].tags.push(b.tags[0].id) }])?
+    assert b.list_name(b.todos[0].list) == "Home" && b.todos[0].tags.len() == 1
+}
+
+test "what is deleted before the window shows where it went comes back there" {
+    let b = unseen({ mut b => furnish(mut b, "Work") }, { mut b => b.send_to(top_id(b), list_called(b, "Home")) }, [{ mut b => let _ = b.trash_all([top_id(b)], NOON) }])?
+    assert b.todos.is_empty() && b.trash.todos.len() == 1
+    let _ = b.put_back_from_trash(b.trash.todos[0].todo.id, NOON, .En)
+    assert b.list_name(b.todos[0].list) == "Home"
+}
+
+test "an area that goes takes nothing along that another device moved out of it" {
+    let moved: fn(mut zonu.Book) -> () = { mut b =>
+        b.send_to(top_id(b), list_called(b, "Home"))
+        b.place(list_called(b, "Inside"), zonu.Slot { folder: b.folders[1].id })
+    }
+    let start: fn(mut zonu.Book) -> () = { mut b => furnish(mut b, "") }
+    let b = unseen(start, moved, [{ mut b => let _ = b.remove_folder(b.folders[0].id) }])?
+    assert b.folders.len() == 1 && b.list_name(b.todos[0].list) == "Home"
+    assert b.lists[b.list_ix(list_called(b, "Inside")) ?? 0].folder == b.folders[0].id
+    // This also deletes what is in it, and keeps what is done.
+    b = unseen({ mut b => furnish(mut b, ""); b.todos[0].done_at = .Some(NOON) }, moved, [{ mut b => let _ = b.delete_area(b.folders[0].id, NOON, .En) ?? zonu.AreaCount {} }])?
+    assert b.folders.len() == 1 && b.list_name(b.todos[0].list) == "Home"
+    b = unseen(start, moved, [{ mut b => let _ = b.delete_area(b.folders[0].id, NOON, .En) ?? zonu.AreaCount {} }])?
+    assert b.trash.todos.len() == 1 && b.list_name(b.trash.todos[0].todo.list) == "Home"
+}
+
+test "a to-do that leaves its project keeps the start that another device chose" {
+    let b = unseen({ mut b => furnish(mut b, "Home") }, { mut b => b.set_when_at(0, .Some(.Someday), .En) }, [{ mut b => let _ = b.move_all_to_list([top_id(b)], 0) }])?
+    assert b.loose_id(0) == .Some(b.todos[0].list) && b.todos[0].when is .Some(.Someday)
+}
+
+test "a new start day takes the reminder along as another device set it" {
+    let start: fn(mut zonu.Book) -> () = { mut b =>
+        furnish(mut b, "Home")
+        b.todos[0].when = .Some(.Day { day: MONDAY + 1 })
+        b.todos[0].remind = .Some((MONDAY + 1) * 1440 + 600)
+    }
+    for own in [false, true] {
+        let there: fn(mut zonu.Book) -> () = if own { { mut b => b.todos[0].remind = .Some((MONDAY + 5) * 1440 + 700) } } else { { mut b => b.todos[0].remind = .Some((MONDAY + 1) * 1440 + 700) } }
+        let b = unseen(start, there, [{ mut b => restart_day(mut b, MONDAY + 3) }])?
+        assert b.todos[0].dates().start_day() == .Some(MONDAY + 3)
+        // One for another day has nothing to do with the start.
+        assert b.todos[0].remind == .Some(if own { (MONDAY + 5) * 1440 + 700 } else { (MONDAY + 3) * 1440 + 700 })
+        b = unseen(start, there, [{ mut b => date_key(mut b, .Someday) }])?
+        assert b.todos[0].when is .Some(.Someday) && b.todos[0].remind == (if own { .Some((MONDAY + 5) * 1440 + 700) } else { .None })
+    }
+}
+
+test "the same date again keeps the day of the month that a repeat goes by" {
+    let b = zonu.Book.new()
+    let last = MONDAY
+    let id = b.add(zonu.Todo { due: .Some(last), repeat: .Some(zonu.Repeat { every: .Month, anchor: 31 }), ..todo("Rent") })
+    b.set_due(id, .Some(last))
+    assert b.todos[0].repeat is .Some(r) && r.anchor == 31
+    b.set_due(id, .Some(last - 1))
+    assert b.todos[0].repeat is .Some(r) && r.anchor == zonu.dates.day_of_month(last - 1)
+}
+
+/// Where the to-dos of a series are by their due date, in the book and in the Trash.
+fn in_series(b: zonu.Book) -> Map<u64, zonu.Todo> {
+    let out = Map.new<u64, zonu.Todo>()
+    for t in b.todos { out.insert((((t.due ?? MONDAY) - MONDAY) / 7).to_u64(), t.clone()) }
+    for x in b.trash.todos { out.insert((((x.todo.due ?? MONDAY) - MONDAY) / 7).to_u64(), x.todo.clone()) }
+    out
+}
+
+/// Both complete the same ones, with a look only now and then. One changes what is in some of them, the other puts what it
+/// completed into the Trash.
+test "however much happens to a series before anybody looks, every change in it stays and it is there once" (seed: u64) {
+    for round in 0..4u64 {
+        provide { std.sys.Host } { provide { std.sys.MemFs, Pretend(seed * 100 + round) } {
+            let l = Luck { state: seed * 100 + round }
+            let s = Server { page: 1 + l.to(4) }
+            let b = zonu.Book.new()
+            b.prefs.add_on_top = l.to(2) == 0
+            let parts: Vec<zonu.Step> = [zonu.Step { id: 901, title: "goes" }, zonu.Step { id: 902, title: "old" }, zonu.Step { id: 903, title: "stays" }]
+            let _ = b.add(zonu.Todo { due: .Some(MONDAY), repeat: .Some(zonu.Repeat { every: .Week }), steps: move parts, files: [zonu.File { id: 904, name: "file", path: "/f" }], ..todo("Water") })
+            b.mend()
+            let x = device("x", move b)?
+            x.done(mut s)?
+            let y = device("y", zonu.Book.new())?
+            y.done(mut s)?
+            let all: Vec<Device> = [move x, move y]
+            let did = Map.new<(u64, u64), u64>()
+            let binned = Set.new<u64>()
+            let most: u64 = 0
+            for i in 0..2u64 {
+                let ticks = 1 + l.to(4)
+                most = std.num.max(most, ticks)
+                let outside = l.to(3) == 0
+                all[i].now += l.to(200_000)
+                for n in 0..ticks {
+                    all[i].tick(n)
+                    if !outside && l.to(3) == 0 { all[i].glance() }
+                    if i == 1 {
+                        if l.to(3) == 0 {
+                            let k = l.to(n + 1)
+                            if all[1].nth(k) != 999 && binned.insert(k) { let _ = all[1].book.trash_all([all[1].book.todos[all[1].nth(k)].id], NOON + 60) }
+                        }
+                    } else {
+                        let what = l.to(5)
+                        let at = all[0].nth(n + 1)
+                        let had = all[0].book.todos[at].clone()
+                        match what {
+                            0 => all[0].book.todos[at].steps.retain { x => x.title != "goes" }
+                            1 => for p in mut all[0].book.todos[at].steps { if p.title.starts_with("old") { p.title = "old $n" } }
+                            2 => all[0].book.todos[at].files = []
+                            3 => all[0].book.todos[at].note = "note $n"
+                            _ => {}
+                        }
+                        // What the one before didn't have any more isn't taken out here.
+                        if all[0].book.todos[at] != had { did.insert((n + 1, what), n) }
+                    }
+                    if !outside && l.to(3) == 0 { all[i].glance() }
+                }
+                if outside {
+                    zonu.store.save(all[i].dir, all[i].book, false)?
+                    all[i].restart()?
+                    all[i].choice = .Send
+                }
+            }
+            for _ in 0..3u64 { all[0].done(mut s)?; all[1].done(mut s)? }
+            let z = device("z", zonu.Book.new())?
+            z.done(mut s)?
+            assert comparable(z.book) == comparable(all[0].book) && comparable(z.book) == comparable(all[1].book)
+            let rows = in_series(z.book)
+            assert rows.len() == most + 1 && z.book.todos.len() + z.book.trash.todos.len() == most + 1 && z.book.trash.todos.len() == binned.len()
+            assert z.book.todos.filter({ t => !t.is_done() && t.repeat.is_some() }).len() == 1
+            for key in did.keys_view() {
+                let (n, what) = key
+                let .Some(t) = rows.get_view(n) else { continue }
+                let fine = match what {
+                    0 => !t.steps.any({ x => x.title == "goes" })
+                    1 => t.steps.filter({ x => x.title.starts_with("old") }).len() == 1 && t.steps.any({ x => x.title == "old ${n - 1}" })
+                    2 => t.files.is_empty()
+                    _ => t.note == "note ${n - 1}"
+                }
+                if !fine { std.sys.Stdio.eprintln("batch ${seed * 100 + round}: $n $what\n${tell(z.book)}") }
+                assert fine
+            }
+        } }
+    }
+}
