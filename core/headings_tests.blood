@@ -1,0 +1,268 @@
+namespace zonu.headings_tests
+
+const NOW: i64 = 20800 * 1440 + 600
+
+/// A project with three headings, one of them archived, and an empty one beside it. Something under Tiles is open, planned
+/// for later and finished, comes from a template, or is in the Trash. Some have fields of a later Zonu.
+const ROOF: str = r#"{"version":1,"next_id":90,"prefs":{"scene":3,"sound":true,"add_on_top":false},
+    "lists":[{"id":1,"name":"Inbox","folder":0},{"id":11,"name":"Roof","folder":5},{"id":12,"name":"Bath","folder":5},{"id":13,"name":"Attic","folder":0,"done_at":29900000}],
+    "folders":[{"id":5,"name":"House","open":true}],
+    "headings":[{"id":30,"list":11,"title":"Tiles"},{"id":31,"list":11,"title":"Old","archived":29900000},{"id":32,"list":11,"title":"Gutter","mood":"calm"},{"id":33,"list":12,"title":"Taps"}],
+    "todos":[{"id":40,"list":11,"title":"Count","heading":30,"steps":[{"id":70,"title":"twice","done":false}],"mood":[1]},{"id":41,"list":11,"title":"Call"},
+        {"id":42,"list":11,"title":"Climb","heading":30,"when":"Someday"},{"id":43,"list":11,"title":"Clean","heading":32},
+        {"id":44,"list":11,"title":"Order","heading":30,"done_at":29900001},{"id":45,"list":11,"title":"Pay"},
+        {"id":46,"list":11,"title":"Measure","heading":31,"done_at":29900000},{"id":47,"list":12,"title":"Drip","heading":33},{"id":48,"list":1,"title":"Think"},
+        {"id":49,"list":11,"title":"Sweep","heading":30,"template":60}],
+    "order":[5,13],"today":[],
+    "trash":{"todos":[{"at":1,"todo":{"id":50,"list":11,"title":"Gone","heading":30}}],"lists":[]},
+    "templates":{"todos":[{"next":20900,"todo":{"id":60,"list":11,"title":"Sweep","heading":30,"due":20900,"repeat":{"every":"Week"}}}],"lists":[]}}"#
+
+fn roof() -> zonu.Book { zonu.store.parse(ROOF) ?? zonu.Book.new() }
+
+/// The headings of a project with what is under each, as a person would read them from top to bottom.
+fn page(b: zonu.Book, list: u64) -> str {
+    let out = std.text.join([t.title.clone() for t in b.todos if t.list == list && t.heading.is_none()], " ")
+    for h in b.headings {
+        if h.list != list { continue }
+        out.push(" ${if h.archived.is_some() { "(${h.title})" } else { h.title }}:")
+        for t in b.todos { if t.heading == .Some(h.id) { out.push(" ${t.title}") } }
+    }
+    out.trim()
+}
+
+/// Nothing got lost or doubled, and the book is one that a restart leaves alone.
+fn sound(b: zonu.Book, fresh: u64 = 0) -> bool {
+    let all = [t.id for t in b.todos]
+    for x in b.trash.todos { all.push(x.todo.id) }
+    let ids = zonu.set_of(all)
+    let old = [id for id in all if id < 90]
+    ids.len() == all.len() && old.len() == 11 && all.len() == 11 + fresh && zonu.store.parse(std.json.encode(b)) == .Some(b.clone())
+}
+
+fn todo(b: zonu.Book, id: u64) -> zonu.Todo { b.todos[b.todo_ix(id) ?? 999].clone() }
+
+test "a new heading takes nothing but what was picked for it" {
+    let b = roof()
+    assert sound(b) && page(b, 11) == "Call Pay Tiles: Count Climb Order Sweep (Old): Measure Gutter: Clean"
+    assert b.new_heading(11, "  ").is_none() && b.new_heading(1, "No").is_none() && b.new_heading(13, "No").is_none() && b.new_heading(11, "No", 0, [47, 44]).is_none()
+    assert b == roof()
+    b.new_heading(11, "End")
+    b.new_heading(11, "Top", 41)
+    b.new_heading(11, "Next", 40)
+    b.new_heading(11, "Last", 32)
+    assert page(b, 11) == "Call Pay Top: Tiles: Count Climb Order Sweep Next: (Old): Measure Gutter: Clean Last: End:" && sound(b)
+    // From two sections, in the order they are shown in.
+    let c = roof()
+    let id = c.new_heading(11, "Now", 0, [40, 43, 45, 44]) ?? 0
+    assert page(c, 11) == "Call Now: Pay Count Clean Tiles: Climb Order Sweep (Old): Measure Gutter:" && sound(c)
+    assert !c.rename_heading(id, " ") && c.rename_heading(id, " Soon\n") && c.headings[0].title == "Soon"
+}
+
+test "a heading moves with everything under it, and takes loose to-dos only when put above them" {
+    let b = roof()
+    assert !b.nudge_heading(30, false) && !b.nudge_heading(32, true) && !b.nudge_heading(31, true) && !b.place_heading(30, 33) && !b.place_heading(32, 0) && b == roof()
+    // The archived one between them isn't a step.
+    assert b.nudge_heading(30, true) && page(b, 11) == "Call Pay (Old): Measure Gutter: Clean Tiles: Count Climb Order Sweep"
+    assert b.nudge_heading(30, false) && b.heading_ix(30) == .Some(1) && sound(b)
+    let c = roof()
+    assert !c.heading_over(32, 40) && !c.heading_over(32, 47) && !c.heading_over(31, 41) && c == roof()
+    assert c.heading_over(32, 45) && page(c, 11) == "Call Gutter: Clean Pay Tiles: Count Climb Order Sweep (Old): Measure" && sound(c)
+    assert c.heading_over(30, 41) && page(c, 11) == "Tiles: Count Climb Order Sweep Call Gutter: Clean Pay (Old): Measure" && sound(c)
+    assert c.move_under([41], .None, 0) && c.move_under([40], .Some(32), 45) && !c.move_under([40], .Some(31), 0) && !c.move_under([40], .Some(33), 0)
+    assert page(c, 11) == "Call Tiles: Climb Order Sweep Gutter: Clean Count Pay (Old): Measure" && sound(c)
+}
+
+test "a heading goes to another open project with open, later and finished to-dos" {
+    let b = roof()
+    assert b.move_headings([30], 11) == 0 && b.move_headings([30], 1) == 0 && b.move_headings([30], 13) == 0 && b == roof()
+    assert b.move_headings([32, 30], 12) == 2
+    assert page(b, 11) == "Call Pay (Old): Measure" && page(b, 12) == "Taps: Drip Tiles: Count Climb Order Sweep Gutter: Clean"
+    assert todo(b, 42).when == .Some(.Someday) && todo(b, 40).more.is_some() && b.headings[3].more.is_some()
+    assert b.templates.todos[0].todo.list == 12 && b.templates.todos[0].todo.heading == .Some(30)
+    // The one in the Trash goes back to where it was deleted.
+    assert b.trash.todos[0].todo.list == 11 && b.trash.todos[0].todo.heading.is_none() && sound(b)
+}
+
+test "a copy of a heading has what is open under it, with numbers of its own and without the series" {
+    let b = roof()
+    assert b.copy_heading(31, NOW).is_none() && b == roof()
+    let (id, made) = b.copy_heading(30, NOW) ?? (0, [])
+    assert page(b, 11) == "Call Pay Tiles: Count Climb Order Sweep Tiles: Count Climb Sweep (Old): Measure Gutter: Clean" && sound(b, 3)
+    let (one, last) = (todo(b, made[0]), todo(b, made[2]))
+    assert one.heading == .Some(id) && one.steps[0].id >= 90 && one.created == NOW && one.more == todo(b, 40).more && last.template.is_none()
+    assert todo(b, 40) == todo(roof(), 40) && b.templates == roof().templates
+}
+
+test "a heading becomes a project behind its own, unless something would be lost" {
+    let b = roof()
+    assert (try b.heading_to_project(32, NOW, "-")) == .Err(.Extra { title: "Gutter" }) && (try b.heading_to_project(31, NOW, "-")) == .Err(.Gone) && b == roof()
+    let id = b.heading_to_project(30, NOW, "-")?
+    assert page(b, id) == "Count Climb Order Sweep" && page(b, 11) == "Call Pay (Old): Measure Gutter: Clean" && b.list_name(id) == "Tiles"
+    assert b.inside(5) == [11, id, 12] && b.lists[b.list_ix(id) ?? 0].created == .Some(NOW)
+    assert b.templates.todos[0].todo.list == id && b.templates.todos[0].todo.heading.is_none() && b.trash.todos[0].todo.heading.is_none() && sound(b)
+}
+
+test "archiving finishes what was asked about, and what is reopened leaves the archive" {
+    let b = roof()
+    // Sweep comes from a template, so it isn't finished but leaves the heading.
+    assert b.before_archive(30)? == 2 && b.archive_heading(30, .Canceled { at: NOW }, NOW, 1)? == 2 && b == roof()
+    assert b.archive_heading(30, .Canceled { at: NOW }, NOW, 2)? == 2
+    assert page(b, 11) == "Call Pay Sweep (Tiles): Count Climb Order (Old): Measure Gutter: Clean" && sound(b)
+    assert todo(b, 40).state() == .Canceled { at: NOW } && todo(b, 44) == todo(roof(), 44) && !todo(b, 49).is_done()
+    assert b.templates.todos[0].todo.heading.is_none() && (try b.before_archive(30)) == .Err(.Gone)
+    let _ = b.set_done([40, 46], false, 20800, NOW)
+    assert page(b, 11) == "Count Call Pay Measure Sweep (Tiles): Climb Order (Old): Gutter: Clean" && sound(b)
+    b.copy_todos([42], NOW)
+    assert page(b, 11).contains("Climb Climb Pay") || page(b, 11).contains("Call Climb Pay")
+    let c = roof()
+    c.set_repeat(43, .Some(zonu.Repeat { every: .Week }), 20800)
+    assert (try c.before_archive(32)) == .Err(.Repeats { title: "Clean" })
+}
+
+test "what is under an archived heading is in the Logbook at once, and nothing open comes back under it" {
+    let a = open(roof(), 11)
+    a.book.prefs.log = .Daily
+    a.book.logged = .Some(29900001)
+    a.book.set_done([43], true, 20800, NOW)
+    assert a.visible().contains(43) && !a.finished().contains(43)
+    let gone = a.book.trash_all([40], NOW)
+    a.book.archive_heading(30, .Done { at: NOW }, NOW, 1)?
+    assert !a.visible().contains(42) && a.finished().contains(42) && todo(a.book, 42).pending.is_some()
+    assert a.foot().find_index({ s => s.title == "Tiles" }) == .Some(0) && a.visible().contains(43) && sound(a.book)
+    let b = a.book.clone()
+    assert b.put_back_from_trash(40, NOW, .En) == .In { id: 11 } && todo(b, 40).heading.is_none() && sound(b)
+    a.book.restore(move gone)
+    assert todo(a.book, 40).heading.is_none() && a.visible().contains(40) && sound(a.book)
+}
+
+test "deleting a heading keeps what is finished, and the open to-dos unless they go to the Trash" {
+    let b = roof()
+    assert b.before_heading_delete(30)? == 3 && b.delete_heading(30, true, NOW, 0)? == 3 && b == roof()
+    b.delete_heading(30, true, NOW, 3)?
+    assert page(b, 11) == "Call Order Pay (Old): Measure Gutter: Clean" && b.trash.todos.len() == 4 && b.trash.todos[1].todo.more.is_some() && sound(b)
+    let c = roof()
+    c.delete_heading(30, false, NOW, 3)?
+    c.delete_heading(31, true, NOW, 0)?
+    assert page(c, 11) == "Count Call Climb Order Pay Measure Sweep Gutter: Clean" && c.trash.todos.len() == 1 && c.templates.todos[0].todo.heading.is_none() && sound(c)
+}
+
+test "deleting an archived heading leaves what is under it in the Logbook, and nothing else gets there" {
+    let b = roof()
+    b.prefs.log = .Daily
+    b.logged = .Some(NOW - 2000)
+    b.set_done([41, 47], true, 20800, NOW - 1)
+    b.archive_heading(30, .Done { at: NOW }, NOW, 2)?
+    // As it comes from a Zonu that sets no marks.
+    for t in mut b.todos { if t.id == 47 { t.pending = .None } }
+    b.delete_heading(30, true, NOW, 0)?
+    let shelf = b.shelf()
+    assert [t.id for t in b.todos if shelf.has(t)] == [40, 42, 44, 46] && todo(b, 42).heading.is_none() && sound(b)
+}
+
+// ---- What the menu and the keys do ----
+
+fn open(move b: zonu.Book, list: u64) -> zonu.App { zonu.App { book: move b, place: .List { id: list }, today: 20800, minute: NOW } }
+
+test "a title is only kept if there is one, and leaving it changes nothing" {
+    let a = open(roof(), 11)
+    for text in ["", " \n"] {
+        let _ = a.heading_act(.New { row: 40, ids: [40, 41] })
+        let _ = a.heading_act(.Type { text: text.clone() })
+        let _ = a.heading_act(.Keep)
+        assert a.book == roof() && !a.dirty && a.heading_draft.is_none()
+    }
+    let _ = a.heading_act(.Rename { id: 30 })
+    let _ = a.heading_act(.Type { text: "Slates" })
+    let _ = a.heading_act(.Leave)
+    let _ = a.heading_act(.Keep)
+    let _ = a.heading_act(.New { row: 0, ids: [] })
+    let _ = a.heading_act(.Type { text: "Lost" })
+    a.go(.List { id: 12 })
+    let _ = a.heading_act(.Keep)
+    assert a.book == roof() && !a.dirty
+    a.go(.Today)
+    let _ = a.heading_act(.New { row: 0, ids: [] })
+    assert a.heading_draft.is_none()
+    let _ = a.heading_act(.Rename { id: 30 })
+    let _ = a.heading_act(.Type { text: "Slates" })
+    let _ = a.heading_act(.Keep)
+    assert a.book.headings[0].title == "Slates" && a.dirty && sound(a.book)
+}
+
+test "open to-dos are asked about once, and again if there are others by then" {
+    let a = open(roof(), 11)
+    let _ = a.heading_act(.Archive { id: 32 })
+    assert a.heading_ask == .Some(zonu.HeadingAsk { id: 32, delete: false, open: 1 }) && a.book == roof()
+    // An answer to another question, and one that comes too late.
+    let _ = a.heading_act(.Yes { fate: .Trash })
+    let _ = a.heading_act(.Yes { fate: .Done })
+    assert a.book == roof() && a.heading_ask.is_none()
+    let _ = a.heading_act(.Delete { id: 32 })
+    a.book.move_under([41], .Some(32), 0)
+    let now = a.book.clone()
+    let _ = a.heading_act(.Yes { fate: .Trash })
+    assert a.book == now && a.heading_ask is .Some(q) && q.open == 2
+    a.comment_draft = "Still writing"
+    assert !a.heading_act(.Yes { fate: .Trash }).said.is_empty() && a.book == now
+    a.comment_draft = ""
+    let _ = a.heading_act(.Delete { id: 32 })
+    a.open = 41
+    assert a.heading_act(.Yes { fate: .Trash }).said == "Deleted “Gutter”. In the Trash: 2 to-dos"
+    assert a.book.trash.todos.len() == 3 && a.open == 0 && a.heading_ask.is_none() && sound(a.book)
+    // With nothing open under it there is no question.
+    let _ = a.heading_act(.Delete { id: 31 })
+    assert a.heading_ask.is_none() && a.book.headings.len() == 2 && sound(a.book)
+}
+
+test "opening a book releases open work and templates under an already archived heading" {
+    let b = roof()
+    b.headings[0].archived = .Some(NOW)
+    let .Some(c) = zonu.store.parse(std.json.encode(b)) else { assert false; return }
+    assert todo(c, 40).heading.is_none() && todo(c, 49).heading.is_none() && c.templates.todos[0].todo.heading.is_none()
+    assert todo(c, 44) == todo(b, 44) && c.headings == b.headings && sound(c)
+}
+
+test "undoing reopen puts a finished to-do back under its archived heading" {
+    let b = roof()
+    let r = b.set_done([46], false, 20800, NOW)
+    assert todo(b, 46).heading.is_none()
+    b.restore(move r)
+    assert b == roof()
+}
+
+test "stale drags and an open answer cannot move work into or out of the archive" {
+    let b = roof()
+    assert b.move_headings([31], 12) == 0 && !b.move_under([40], .Some(32), 47)
+    assert (try b.archive_heading(30, .Open, NOW, 2)) == .Err(.Gone) && b == roof()
+}
+
+test "a heading needs numbers for the whole copy and a next number that can still be opened" {
+    let b = roof()
+    b.next_id = std.u64.MAX - 5
+    let was = b.clone()
+    assert b.copy_heading(30, NOW).is_none() && b == was
+    b.next_id = std.u64.MAX - 1
+    let last = b.clone()
+    assert b.new_heading(11, "One").is_none() && (try b.heading_to_project(30, NOW, "-")) == .Err(.Gone) && b == last
+}
+
+test "undo of a deletion after its heading moved restores to the original project" {
+    let b = roof()
+    let r = b.trash_all([40], NOW)
+    assert b.move_headings([30], 12) == 1
+    b.restore(move r)
+    assert todo(b, 40).list == 11 && todo(b, 40).heading.is_none() && sound(b)
+}
+
+test "removing an archive does not log a waiting finish in the Trash on Put Back" {
+    let b = roof()
+    b.prefs.log = .ByHand
+    // An older book: finished after the cutoff, without a pending mark.
+    b.todos[1].done_at = .Some(NOW)
+    assert !b.shelf().has(todo(b, 41))
+    b.trash_all([41], NOW)
+    b.archive_heading(30, .Done { at: NOW }, NOW, 2)?
+    b.delete_heading(30, false, NOW, 0)?
+    assert b.put_back_from_trash(41, NOW, .En) == .In { id: 11 }
+    assert !b.shelf().has(todo(b, 41)) && b.shelf().has(todo(b, 40)) && sound(b)
+}
