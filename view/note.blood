@@ -17,6 +17,8 @@ const FOOT: f32 = 15.0
 const SIDE: f32 = 22.0
 /// Somewhere beyond the right edge of the paper, which cuts off what is too long.
 const EDGE: f32 = 1000.0
+/// Every line, wherever the window is.
+pub const ALL: (f32, f32) = (-1.0e9, 1.0e9)
 /// Lines on an empty note, which make it 95 points high.
 const ROWS: u64 = 3
 
@@ -365,7 +367,7 @@ priv fn read(e: Editor, on: bool, mut v: ui.View<zonu.Msg>, note: str, left: f32
 
 /// The note in the panel. While it lies large over the page, this one only shows what is on it.
 /// `least` is how many lines there are on an empty one. The up arrow leads from its first line to the one `above`.
-pub fn draw(a: zonu.App, mut v: ui.View<zonu.Msg>, note: str, width: f32, least: u64 = ROWS, above: Edge = Edge {}) {
+pub fn draw(a: zonu.App, mut v: ui.View<zonu.Msg>, note: str, width: f32, least: u64 = ROWS, above: Edge = Edge {}, seen: (f32, f32) = ALL) {
     let live = !a.note.large
     // Drawing a very long note twice takes twice as long, and nobody reads the end of it here.
     let shown = note[0..if live { note.len() } else { note.floor_char_boundary(std.num.min(note.len(), GLANCE)) }].clone()
@@ -376,7 +378,7 @@ pub fn draw(a: zonu.App, mut v: ui.View<zonu.Msg>, note: str, width: f32, least:
             zonu.look.symbol(mut v, "i", "square.and.pencil", 13.0, a.colors.soft())
         }
         if live { corner(a, mut v, width, "arrow.up.left.and.arrow.down.right", a.lang.note_large()) }
-    }, least, above)
+    }, least, above, seen)
 }
 
 /// The note of the new to-do in Quick Add, `left` where its words start.
@@ -388,7 +390,7 @@ pub fn fresh(a: zonu.App, mut v: ui.View<zonu.Msg>, left: f32, width: f32) {
 /// The note over the page, whose place in the window this is. Nothing while it is in the panel.
 pub fn large(a: zonu.App, mut v: ui.View<zonu.Msg>, page: ui.Rect) {
     if !a.note.large { return }
-    let .Some(t) = a.open_todo() else { return }
+    let .Some(words) = a.large_note() else { return }
     let at = v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap, pad: ui.Insets { left: page.x, top: page.y, right: 0.0, bottom: 0.0 } })
     v.col("large", ui.Box { w: .Fill, h: .Fill, style: at }) { mut v =>
         let (wide, tall) = (std.f32.min(page.w - 2.0 * MARGIN, WIDEST), page.h - 2.0 * MARGIN)
@@ -399,7 +401,7 @@ pub fn large(a: zonu.App, mut v: ui.View<zonu.Msg>, page: ui.Rect) {
             v.stack("paper", ui.Box { w: zonu.look.fixed(wide), h: zonu.look.fixed(tall), style: st }) { mut v =>
                 v.scroll("body", ui.Box { h: .Fill }) { mut v =>
                     let bare = v.style(ui.Style { bg: .Some(zonu.look.clear()) })
-                    sheet(a, a.note, a.note_focus, false, mut v, t.note, SIDE, wide, tall, true, bare, { _ => })
+                    sheet(a, a.note, a.note_focus, false, mut v, words, SIDE, wide, tall, true, bare, { _ => })
                 }
                 corner(a, mut v, wide, "arrow.down.right.and.arrow.up.left", a.lang.note_back())
             }
@@ -437,13 +439,13 @@ const CORNER: f32 = 20.0
 /// A piece of ruled paper with the note on it, at least `tall`. `on` says whether it has the keyboard, and `fresh`
 /// whether it belongs to the new to-do in Quick Add.
 @inline
-priv fn sheet(a: zonu.App, e: Editor, on: bool, fresh: bool, mut v: ui.View<zonu.Msg>, note: str, left: f32, width: f32, tall: f32, live: bool, style: ui.StyleId, top: (mut ui.View<zonu.Msg>) -> (), least: u64 = ROWS, above: Edge = Edge {}) {
+priv fn sheet(a: zonu.App, e: Editor, on: bool, fresh: bool, mut v: ui.View<zonu.Msg>, note: str, left: f32, width: f32, tall: f32, live: bool, style: ui.StyleId, top: (mut ui.View<zonu.Msg>) -> (), least: u64 = ROWS, above: Edge = Edge {}, seen: (f32, f32) = ALL) {
     let p = read(e, on, mut v, note, left, width - left - SIDE, live)
     p.above = above.clone()
     let h = std.f32.max(HEAD + std.num.max(p.lines.len(), least).to_f32() * LINE_H + FOOT, tall)
     v.stack("note", ui.Box { h: zonu.look.fixed(h), style }) { mut v =>
         let found = if live && !fresh && a.card.find.on { [f for f in a.found() if f.field is .Note] } else { [] }
-        paint(a, e, mut v, p, h, found)
+        paint(a, e, mut v, p, h, found, seen)
         // Where to scroll to, wherever the keyboard is.
         if a.card.find.at is .Some(f) && found.contains(f) {
             let n = line_of(p.lines, f.from, false)
@@ -481,17 +483,23 @@ fn band(x: f32, n: u64, top: f32, wide: f32, tall: f32, fill: ui.Color, radius: 
     ui.PaintRect { at: ui.Rect.new(x, HEAD + n.to_f32() * LINE_H + top, wide, tall), fill, radius }
 }
 
-fn paint(a: zonu.App, e: Editor, mut v: ui.View<zonu.Msg>, p: Page, h: f32, found: Vec<zonu.find.Hit>) {
+fn is_near(n: u64, seen: (f32, f32)) -> bool {
+    let y = HEAD + n.to_f32() * LINE_H
+    y + LINE_H > seen.0 && y < seen.1
+}
+
+fn paint(a: zonu.App, e: Editor, mut v: ui.View<zonu.Msg>, p: Page, h: f32, found: Vec<zonu.find.Hit>, seen: (f32, f32)) {
     let c = a.colors
     let (from, to) = e.span()
     // Clipped by the paper, whatever its width.
-    for n in 0..((h - HEAD - BASE) / LINE_H).to_u64() + 1 { v.paint_rect(band(0.0, n, BASE, EDGE, 1.0, c.note_line(), 0.0)) }
+    for n in 0..((h - HEAD - BASE) / LINE_H).to_u64() + 1 { if is_near(n, seen) { v.paint_rect(band(0.0, n, BASE, EDGE, 1.0, c.note_line(), 0.0)) } }
     if p.doc.text.is_empty() { write(mut v, a.lang.add_note(), 0, p.left, Letters { face: ui.FACE_REGULAR, size: SIZE }, c.soft()) }
     light(a, mut v, p, found)
     let struck: Vec<ui.PaintRect> = []
     let parts: Vec<Piece> = []
     let place = p.doc.place(0)
     for n in 0..p.lines.len() {
+        if !is_near(n, seen) { continue }
         let l = p.lines[n]
         while place.row < l.row { place.next(p.doc.rows[place.row]) }
         let r = p.doc.rows[l.row]

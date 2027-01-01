@@ -149,13 +149,16 @@ test "empty, damaged or unchanged books never displace good copies, even at capa
         s.backup(today + 1440)?
         h.save(book("Too soon"), false)?
         s.backup(today + 13 * 60 + 59)?
+        assert s.copies()? == full
         h.save(zonu.Book.new(), false)?
         s.backup(today + 1440)?
+        let quiet = s.copies()?
+        assert quiet.len() == full.len() + 1 && quiet[0].count == 0 && quiet[1..] == full.view_of()
         for bad in ["", "{", "{}", "{\"todos\":[{\"id\":1,\"list\":1,\"title\":\"x\"}]}"] {
             std.sys.Fs.write_atomic(t.join("zonu.json")?, bad)?
             s.backup(today + 1440)?
         }
-        assert s.copies()? == full
+        assert s.copies()? == quiet
         h.save(zonu.Book.new(), true)?
         let old = s.restore(full[0], zonu.Book.new(), today + 1440)?.0
         let with_empty = s.copies()?
@@ -276,10 +279,13 @@ test "reused ids keep every to-do through deletion, undo and backup restore" {
         }"#
         let .Some(b) = zonu.store.parse(raw) else { assert false; return }
         let original = b.clone()
-        let removed = b.remove_todos([2])
+        let past = zonu.undo.History.new()
+        past.ready(b, [])
+        let _ = b.remove_todos([2])
         assert [x.title.clone() for x in b.todos] == ["Two", "Three"]
         assert b.todos[0].note == "Keep" && b.todos[1].next == 0
-        b.restore(move removed)
+        assert past.see(b, [], .Delete, zonu.undo.Here { place: .Today, open: 0 })
+        assert past.walk(false, mut b, mut [], NOW, mut zonu.Deletions.new()) is .Some(_)
         assert b == original && b.inside(b.folders[0].id) == [3]
         assert b.order[0] == b.folders[0].id && b.todos[0].next == b.todos[2].id
         assert b.todos[1].steps.len() == 2 && b.todos[1].steps[0].id == b.todos[2].steps[0].id
@@ -347,6 +353,12 @@ test "a first save and a change inside the hour both get their turn, even withou
                 assert plan.changed == (at < NOW + 60)
             }
             assert s.copies()?.len() == 2
+            // An idle window still gets a copy, exactly a day after the last one.
+            for at in [NOW + 1499, NOW + 1500] {
+                plan.request(jobs, at)
+                assert plan.finish(done, at, true)
+                assert s.copies()?.len() == if at == NOW + 1499 { 2 } else { 3 }
+            }
         }
     }
 }
@@ -376,7 +388,6 @@ test "deleting a list through the app still allows automatic backups and immedia
         defer zonu.store.Home.leave(move h)
         let s = h.source()
         let initial = zonu.store.starter(.En, .Stable, NOW / 1440, NOW)
-        // Without any to-do there would be nothing to back up.
         initial.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Eggs" })
         let a = zonu.App { book: initial.clone(), today: NOW / 1440, minute: NOW }
         let cmds = ui.Cmds.new<zonu.Msg>()
@@ -394,7 +405,7 @@ test "deleting a list through the app still allows automatic backups and immedia
         let .Ok(pair) = restored else { assert false; return }
         assert alike(pair.0, initial)
         assert s.restore(copies[0], initial, NOW + 122)?.0.list_ix(id) is .None
-        a.update(.Undo, mut cmds)
+        a.update(.Past { act: .Back }, mut cmds)
         assert a.book.list_ix(id) is .Some(_)
         a.update(.DuplicateList { id }, mut cmds)
         h.save(a.book, true)?

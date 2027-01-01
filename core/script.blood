@@ -157,7 +157,7 @@ fn details(mut b: zonu.Book, id: u64, kind: str, q: Request, to: Object, now: zo
         if q.fields.lookup("notes") is .Some(s) { l.note = zonu.note.clean(s) }
         if q.fields.lookup("due") is .Some(s) { l.due = if s.is_empty() { .None } else { .Some(day(s, now)?) } }
         if when is .Some(w) { l.when = w }
-        if state is .Some(s) && !same_state(l.done_at, l.canceled, s) { b.shelf().finish_list(mut l, s) }
+        if state is .Some(s) && !same_state(l.done_at, l.canceled, s) { b.finisher().finish_list(mut l, s) }
         l.changed = .Some(now.minute)
         b.lists[ix] = move l
     } else {
@@ -174,8 +174,9 @@ fn details(mut b: zonu.Book, id: u64, kind: str, q: Request, to: Object, now: zo
             t.heading = .None
         }
         if when.is_some() { t.fresh = .None }
-        if state is .Some(s) && !same_state(t.done_at, t.canceled, s) { b.shelf().finish(mut t, s) }
+        if state is .Some(s) && !same_state(t.done_at, t.canceled, s) { b.finisher().finish(mut t, s) }
         t.changed = .Some(now.minute)
+        b.keep_open(mut t)
         b.todos[ix] = move t
         if when is .Some(w) { set_start(mut b, ix, w, lang)? }
     }
@@ -193,7 +194,7 @@ fn same_state(done: Option<i64>, canceled: Option<zonu.Mark>, s: zonu.State) -> 
 fn write_tag(a: zonu.App, q: Request, item: Object, to: Object) -> Option<Response> {
     if !q.position.is_empty() || !to.kind.is_empty() && (to.kind != "tag" || to.id == 0) { return .None }
     if q.verb == "delete" {
-        if q.path.len() == 1 && (a.draft_tags.contains(item.id) || a.query_tag == item.id || a.filter.ids.contains(item.id) || a.tag_uses(item.id).1 != 0) { return .None }
+        if q.path.len() == 1 && (a.draft_tags.contains(item.id) || a.query_tag == item.id || a.filter.ids.contains(item.id) || a.book.tag_uses(item.id).1 != 0) { return .None }
         if q.path.len() == 1 { return .Some(Response { applied: delete_unused_tag(a.book, item)? }) }
         let owner = object(a, q.path[0..q.path.len() - 1])?
         return .Some(Response { applied: change_tag(a.book, item.key, "", a.now(), owner.id)? })
@@ -211,8 +212,6 @@ fn write_tag(a: zonu.App, q: Request, item: Object, to: Object) -> Option<Respon
         return .Some(Response { applied: Applied { book: .Some(move next), result: ResultData { count: 1, ids: [item.id] } } })
     }
     let name = q.fields.lookup("name")?
-    // Undo may still bring back a title with the old name, which would be lost, or with the new one, which nobody meant.
-    if a.pending_tags() is .Some(p) && p.any_todo({ t => zonu.tags.has(t.title, "#${item.key}") || zonu.tags.has(t.title, "#$name") }) { return .None }
     .Some(Response { applied: change_tag(a.book, item.key, name, a.now())? })
 }
 
@@ -248,7 +247,7 @@ fn reveal(a: zonu.App, item: Object, edit: bool) -> Option<Response> {
     .Some(Response { applied: apply(a.book, cmd, a.minute)? })
 }
 
-pub fn script(a: zonu.App, move q: Request) -> Option<Response> {
+pub fn script(mut a: zonu.App, move q: Request) -> Option<Response> {
     if q.path.len() > 6 || q.at.len() > 6 || q.value.len() > 6 { return .None }
     if q.verb != "make" && !q.kind.is_empty() { return .None }
     if q.verb != "move" && q.verb != "make" && (!q.position.is_empty() || !q.at.is_empty()) { return .None }
@@ -303,7 +302,7 @@ pub fn script(a: zonu.App, move q: Request) -> Option<Response> {
         let to = target(a, q, item.kind)?
         if to.kind == "list" && to.key == "trash" {
             if !q.position.is_empty() { return .None }
-            return remove(a, item)
+            return remove(mut a, item)
         }
     }
     match q.verb {
@@ -312,7 +311,7 @@ pub fn script(a: zonu.App, move q: Request) -> Option<Response> {
             if q.fields.is_empty() || q.property != "properties" && (q.fields.len() != 1 || !q.fields.contains(q.property)) { return .None }
         }
         "delete" => {
-            if q.property.is_empty() && item.kind != "tag" { return remove(a, item) }
+            if q.property.is_empty() && item.kind != "tag" { return remove(mut a, item) }
             if item.kind == "todo" && (q.property == "project" || q.property == "area") || item.kind == "project" && q.property == "area" {
                 if item.read(a, q.property)?.type != "ref" { return .None }
                 q.fields.insert(q.property.clone(), "")
@@ -325,8 +324,8 @@ pub fn script(a: zonu.App, move q: Request) -> Option<Response> {
     write_object(a, q, item)
 }
 
-fn remove(a: zonu.App, item: Object) -> Option<Response> {
-    let applied = trash(a.book, item.kind, item.id, a.minute)?
+fn remove(mut a: zonu.App, item: Object) -> Option<Response> {
+    let applied = trash(a.book, item.kind, item.id, a.minute, mut a.deletions)?
     if a.place is .List { id } && applied.result.ids.contains(id) {
         applied.result.destination = .Page { place: .List { id: zonu.INBOX } }
     }

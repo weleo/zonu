@@ -3,14 +3,17 @@
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 
-enum { DOCK = 127 };
+// UNDO and REDO are the toolkit's own items. Only whether they can be chosen comes from Zonu.
+enum { REDO = 125, UNDO = 126, DOCK = 127 };
 
 static NSMutableArray<NSNumber *> *chosen;
 static NSMutableArray<NSMenuItem *> *alternatives;
 static NSMutableArray<NSMenuItem *> *commands;
 static uint64_t can[2], on[2];
-static NSMenuItem *shared;
-static NSString *sharedKey;
+// The items that share their key with a later one, and that key.
+static NSMapTable<NSMenuItem *, NSString *> *shared;
+// What Undo and Redo are called for Zonu, and for a panel of macOS.
+static NSArray<NSString *> *titles, *plain;
 
 static BOOL bit(const uint64_t words[2], NSInteger tag) {
     return tag > 0 && tag < DOCK && (words[tag / 64] >> (tag % 64) & 1);
@@ -25,7 +28,9 @@ static void bindKey(NSMenuItem *item, NSString *key, NSInteger keys) {
         unichar code = NSF1FunctionKey + [key substringFromIndex:1].integerValue - 1;
         key = [NSString stringWithCharacters:&code length:1];
     }
-    if (keys & 64) { shared = item; sharedKey = key; }
+    if (keys & 64) [shared setObject:key forKey:item];
+    // core/keyboard.blood has already found the key for this keyboard, and Settings shows the same one.
+    item.allowsAutomaticKeyEquivalentLocalization = NO;
     item.keyEquivalent = key;
     item.keyEquivalentModifierMask = (keys & 1 ? NSEventModifierFlagCommand : 0) | (keys & 2 ? NSEventModifierFlagShift : 0)
         | (keys & 4 ? NSEventModifierFlagOption : 0) | (keys & 8 ? NSEventModifierFlagControl : 0);
@@ -64,7 +69,22 @@ static void choose(NSInteger number) {
     choose(DOCK);
     choose(item.tag);
 }
+// What has the keyboard does it, as if this weren't in between.
+- (void)undo:(NSMenuItem *)item { [NSApp sendAction:_cmd to:nil from:item]; }
+- (void)redo:(NSMenuItem *)item { [NSApp sendAction:_cmd to:nil from:item]; }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.tag == UNDO || item.tag == REDO) {
+        // A panel of macOS knows by itself. It gets a copy, as it may write what it would undo into the title.
+        id to = [NSApp targetForAction:item.action to:nil from:item];
+        BOOL ours = !to || [to isKindOfClass:NSClassFromString(@"UiMetalView")];
+        NSArray<NSString *> *names = ours && titles.count == 2 ? titles : plain;
+        NSString *title = names[item.tag == REDO];
+        if (![item.title isEqualToString:title]) item.title = title;
+        if (!ours) return ![to respondsToSelector:@selector(validateMenuItem:)] || [to validateMenuItem:[item copy]];
+        // macOS swallows the key of a grey item. The window has to hear ⌘Z all the same: it knows what the keyboard is in.
+        NSEvent *now = NSApp.currentEvent;
+        return (now.type == NSEventTypeKeyDown && now.modifierFlags & NSEventModifierFlagCommand) || bit(can, item.tag);
+    }
     item.state = item.menu != dock && bit(on, item.tag) ? NSControlStateValueOn : NSControlStateValueOff;
     // ⌘⌫ also erases words. The window knows whether a field has the keyboard, so the key stays its own.
     if ([item.keyEquivalent isEqualToString:@"\b"] && NSApp.currentEvent.type == NSEventTypeKeyDown) return NO;
@@ -75,6 +95,11 @@ static void choose(NSInteger number) {
 @end
 
 static ZonuMenu *target;
+
+// What Undo and Redo do now, one on each line. They are put into the menu when it opens.
+void zonu_menu_history(const uint8_t *text, size_t length) {
+    titles = [[[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding] componentsSeparatedByString:@"\n"];
+}
 
 static NSMenu *dockMenu(id self, SEL command, NSApplication *app) { return dock; }
 
@@ -111,8 +136,7 @@ static void name(NSMenuItem *item) {
 void zonu_menu(const uint8_t *sheet, size_t length) {
     NSString *text = [[NSString alloc] initWithBytes:sheet length:length encoding:NSUTF8StringEncoding];
     static __weak NSMenu *installed;
-    shared = nil;
-    sharedKey = nil;
+    shared = [NSMapTable strongToStrongObjectsMapTable];
     if (target && installed == NSApp.mainMenu) {
         [alternatives removeAllObjects];
         for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
@@ -173,6 +197,11 @@ void zonu_menu(const uint8_t *sheet, size_t length) {
         }
     }
     for (NSMenuItem *top in NSApp.mainMenu.itemArray) for (NSMenuItem *item in top.submenu.itemArray) name(item);
+    NSMenuItem *undo = itemDoing(@"undo:"), *redo = itemDoing(@"redo:");
+    plain = @[undo.title ?: @"", redo.title ?: @""];
+    undo.target = redo.target = target;
+    undo.tag = UNDO;
+    redo.tag = REDO;
     // macOS adds "Close All" later, and writes it with ß.
     if (names.count) [NSNotificationCenter.defaultCenter addObserverForName:NSMenuDidAddItemNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
         NSMenu *grown = note.object;
@@ -205,9 +234,9 @@ void zonu_menu_state(uint64_t low, uint64_t high, uint64_t ticks, uint64_t more)
     on[0] = ticks;
     on[1] = more;
     // A disabled command must let the other command with the same key through.
-    if (shared) {
-        NSString *key = bit(can, shared.tag) ? sharedKey : @"";
-        if (![shared.keyEquivalent isEqual:key]) shared.keyEquivalent = key;
+    for (NSMenuItem *item in shared) {
+        NSString *key = bit(can, item.tag) ? [shared objectForKey:item] : @"";
+        if (![item.keyEquivalent isEqual:key]) item.keyEquivalent = key;
     }
     for (NSMenuItem *item in alternatives) {
         BOOL hidden = !bit(can, item.tag);

@@ -13,12 +13,21 @@ uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_
 void zonu_menu_state(uint64_t, uint64_t, uint64_t, uint64_t);
 void zonu_menu_dock(const uint8_t *sheet, size_t length);
 uint32_t zonu_menu_next(void);
+void zonu_menu_history(const uint8_t *text, size_t length);
 uint32_t zonu_menu_custom(uint64_t n);
 uint32_t zonu_menu_next(void);
 
 @interface Helper : NSObject <NSApplicationDelegate>
 @end
 @implementation Helper
+@end
+
+// Stands for the window: the last one macOS asks who does what has no target.
+@interface Hearer : NSObject <NSApplicationDelegate>
+@property int heard;
+@end
+@implementation Hearer
+- (void)undo:(id)sender { self.heard++; }
 @end
 
 static int bad;
@@ -56,6 +65,7 @@ int main(void) {
             // Other words than today's: only what an item does counts.
             NSMenu *edit = add(@"Editing", @[@"Copy it", @"copy:", @"Select Everything", @"selectAll:"]);
             NSMenu *window = add(@"Windows", @[@"Close it", @"performClose:"]);
+            NSMenu *history = add(@"History", @[@"Undo", @"undo:", @"Redo", @"redo:"]);
             if (german) put(@"=hide:\tZonu ausblenden\n=copy:\tKopieren\n=selectAll:\tAlles auswählen\n=performClose:\tSchliessen\n=closeAll:\tAlle schliessen\n"
                              ">Zonu\thide:\t0\n1\tEinstellungen\t,\t1\n>Ablage\t\t0\n2\tDrucken\tp\t1\n>Bearbeiten\tselectAll:\t1\n0\n3\tSuchen\tf\t1\n0\tMarkdown\t\t0\n4\tFett\tb\t33\n"
                              ">Fenster\tperformClose:\t1\n5\tHauptfenster\t0\t1\n>Hilfe\t\t0\n6\tZonu im Web\t\t1\n");
@@ -63,7 +73,7 @@ int main(void) {
                       ">Window\tperformClose:\t1\n5\tMain Window\t0\t1\n>Help\t\t0\n6\tZonu Website\t\t1\n");
             NSMutableArray *bar = [NSMutableArray new];
             for (NSMenuItem *top in NSApp.mainMenu.itemArray) [bar addObject:top.submenu.title];
-            same(@"the menu bar", [bar componentsJoinedByString:@"|"], german ? @"Zonu|Ablage|Bearbeiten|Fenster|Hilfe" : @"Zonu|File|Edit|Window|Help");
+            same(@"the menu bar", [bar componentsJoinedByString:@"|"], german ? @"Zonu|Ablage|Bearbeiten|Fenster|Hilfe|History" : @"Zonu|File|Edit|Window|Help|History");
             same(@"the app menu", titles(app), german ? @"Einstellungen|Zonu ausblenden" : @"Settings|Hide Zonu");
             same(@"the Edit menu", titles(edit), german ? @"Kopieren|Alles auswählen|-|Suchen|Markdown" : @"Copy it|Select Everything|-|Find|Markdown");
             NSMenu *marks = edit.itemArray.lastObject.submenu;
@@ -102,6 +112,41 @@ int main(void) {
                 zonu_menu_state(1ULL << tag, 0, 0, 0);
                 if (![NSApp.mainMenu performKeyEquivalent:k] || zonu_menu_next() != tag || zonu_menu_next()) bad = 1;
             }
+            // Complete and Cancel both share a key with the note, at the same time.
+            put(@"3\tFind\tk\t5\n4\tComplete Task\tk\t97\n5\tComplete\tk\t1\n1\tCancel Task\tk\t69\n");
+            NSEvent *c = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:NSEventModifierFlagCommand | NSEventModifierFlagOption
+                timestamp:0 windowNumber:0 context:nil characters:@"k" charactersIgnoringModifiers:@"k" isARepeat:NO keyCode:40];
+            for (int note = 0; note < 2; note++) {
+                zonu_menu_state(note ? 1 << 1 | 1 << 4 : 1 << 3 | 1 << 5, 0, 0, 0);
+                if (![NSApp.mainMenu performKeyEquivalent:k] || zonu_menu_next() != (note ? 4 : 5)) bad = 1;
+                if (![NSApp.mainMenu performKeyEquivalent:c] || zonu_menu_next() != (note ? 1 : 3) || zonu_menu_next()) bad = 1;
+            }
+            // The toolkit's Undo and Redo are grey as long as there is nothing. The window hears ⌘Z all the same.
+            history.itemArray[0].keyEquivalent = @"z";
+            for (int has = 0; has < 4; has++) {
+                zonu_menu_state(0, (uint64_t)(has & 1) << 62 | (uint64_t)(has >> 1) << 61, 0, 0);
+                [history update];
+                same(@"Undo and Redo", ([NSString stringWithFormat:@"%d %d", history.itemArray[0].enabled, history.itemArray[1].enabled]),
+                     ([NSString stringWithFormat:@"%d %d", has & 1, has >> 1]));
+            }
+            zonu_menu_history((const uint8_t *)"Undo Star\nRedo", 14);
+            [history update];
+            same(@"what they are called", titles(history), @"Undo Star|Redo");
+            zonu_menu_history((const uint8_t *)"Undo\nRedo Star", 14);
+            [history update];
+            same(@"what they are called later", titles(history), @"Undo|Redo Star");
+            zonu_menu_state(0, 0, 0, 0);
+            Hearer *hearer = [Hearer new];
+            NSApp.delegate = hearer;
+            [NSApp postEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:NSEventModifierFlagCommand timestamp:0
+                windowNumber:0 context:nil characters:@"z" charactersIgnoringModifiers:@"z" isARepeat:NO keyCode:6] atStart:YES];
+            NSEvent *z = [NSApp nextEventMatchingMask:NSEventMaskKeyDown untilDate:nil inMode:NSDefaultRunLoopMode dequeue:YES];
+            [NSApp.mainMenu performKeyEquivalent:z];
+            same(@"how often ⌘Z arrived", @(hearer.heard).stringValue, @"1");
+            NSApp.delegate = nil;
+            [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0
+                context:nil subtype:0 data1:0 data2:0] atStart:YES];
+            [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:nil inMode:NSDefaultRunLoopMode dequeue:YES];
             // macOS adds this one when it likes.
             [window insertItemWithTitle:german ? @"Alle schließen" : @"Close All" action:NSSelectorFromString(@"closeAll:") keyEquivalent:@"" atIndex:1];
             same(@"the Window menu", titles(window), german ? @"Schliessen|Alle schliessen|Hauptfenster" : @"Close it|Close All|Main Window");

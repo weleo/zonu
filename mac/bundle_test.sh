@@ -14,7 +14,10 @@ cp -R mac core art package.blood LICENSE THIRD_PARTY_NOTICES.md "$box/repo/"
 cat > "$box/bin/blood" <<'END'
 #!/bin/bash
 # RUN names the build. With a file $RUN.wait it stops before it reads the source, until $RUN.go is there.
-if [ "$1" = build ]; then
+if [ "$1 $2" = "build zonu.cli.main" ]; then
+  while [ "$1" != -o ]; do shift; done
+  { echo cli; grep '^pub const' core/build.blood; } > "$2"
+elif [ "$1" = build ]; then
   echo $$ > "$BOX/$RUN.pid"; touch "$BOX/$RUN.started"
   if [ -e "$BOX/$RUN.wait" ]; then until [ -e "$BOX/$RUN.go" ]; do sleep 0.05; done; fi
   [ ! -e "$BOX/$RUN.breaks" ] || exit 7
@@ -83,6 +86,11 @@ app="out/one/Zonu Nightly.app"
 pub const VERSION: str = "0.2.0-nightly.20261230+abc1234"
 pub const COMMIT: str = "abc1234def"' ] || fail "the nightly was compiled as something else"
 grep -q '= .Stable$' out/two/Zonu.app/Contents/MacOS/zonu || fail "Zonu was compiled as something else"
+# The tool belongs to the same channel as its app, and is a program of its own rather than a link.
+for tool in "$app/Contents/MacOS/zonu-nightly-cli:Nightly" out/two/Zonu.app/Contents/MacOS/zonu-cli:Stable; do
+  [ "$(head -1 "${tool%:*}")" = cli ] && [ ! -L "${tool%:*}" ] && grep -q "= .${tool##*:}\$" "${tool%:*}" || fail "no tool in ${tool%:*}"
+done
+[ "$(LC_ALL=C ls -A "$app/Contents/MacOS" out/two/Zonu.app/Contents/MacOS | grep -c zonu)" = 4 ] || fail "something else beside the programs"
 scheme=CFBundleURLTypes.0.CFBundleURLSchemes.0
 [ "$(key "$app" "$scheme") $(key out/two/Zonu.app "$scheme")" = "zonu-nightly zonu" ] || fail "wrong URL scheme"
 [ "$(cat "$app/Contents/Resources/Zonu.icns") $(cat out/two/Zonu.app/Contents/Resources/Zonu.icns)" = "nightly stable" ] || fail "wrong icon"
@@ -105,13 +113,16 @@ unchanged "two at once"
 signed() { # RUN WANTED
   [ "$(cat "$box/$1.codesign")" = "$2" ] || fail "$1 was signed with: $(cat "$box/$1.codesign")"
 }
-signed two '[--force][--sign][-][Zonu.app]
+signed two '[--force][--sign][-][--identifier][nu.zo.app.cli][zonu-cli]
+[--force][--sign][-][Zonu.app]
 [--verify][--strict][Zonu.app]'
 RUN=hard ZONU_OUT=out/hard ZONU_RUNTIME=1 ./mac/bundle.sh stable > /dev/null
-signed hard '[--force][--sign][-][--options][runtime][Zonu.app]
+signed hard '[--force][--sign][-][--options][runtime][--identifier][nu.zo.app.cli][zonu-cli]
+[--force][--sign][-][--options][runtime][Zonu.app]
 [--verify][--strict][Zonu.app]'
 RUN=apple ZONU_OUT=out/apple ZONU_VERSION=0.2.0 ZONU_SIGN="Developer ID Application: NAME (TEAM)" ./mac/bundle.sh nightly > /dev/null
-signed apple '[--force][--sign][Developer ID Application: NAME (TEAM)][--options][runtime][--timestamp][Zonu Nightly.app]
+signed apple '[--force][--sign][Developer ID Application: NAME (TEAM)][--options][runtime][--timestamp][--identifier][nu.zo.app.nightly.cli][zonu-nightly-cli]
+[--force][--sign][Developer ID Application: NAME (TEAM)][--options][runtime][--timestamp][Zonu Nightly.app]
 [--verify][--strict][Zonu Nightly.app]
 [--force][--timestamp][--sign][Developer ID Application: NAME (TEAM)][Zonu-Nightly.dmg]'
 ! RUN=odd ZONU_OUT=out/odd ZONU_RUNTIME=yes ./mac/bundle.sh stable > /dev/null 2>&1 || fail "it takes ZONU_RUNTIME=yes"
@@ -183,5 +194,6 @@ for channel in stable nightly; do
   grep -qxF "pub const BUILT: i64 = $(key "$app" ZonuBuildTime)" "$app/Contents/MacOS/$exe" || fail "different time in app"
   grep -qxF "pub const UPDATE_KEY: str = \"$(key "$app" ZonuUpdateKey)\"" "$app/Contents/MacOS/$exe" || fail "different key in app"
   [[ $(head -1 "$box/$channel.codesign") = *'[--options][runtime][--timestamp][libzonu-update-417.dylib]' ]] || fail "library wasn't signed first"
+  [ "$(grep -nF "[$exe-cli]" "$box/$channel.codesign" | cut -d: -f1 | head -1)" -lt "$(grep -nF "[$name.app]" "$box/$channel.codesign" | cut -d: -f1 | head -1)" ] || fail "the tool wasn't signed before the app"
 done
 echo "ok: mac/bundle.sh"
