@@ -297,7 +297,7 @@ Holiday
 - [ ] Museum
 ```
 
-Those to-dos that are in no section of the project come first, archived headings last and only with their completed to-dos. A page or section
+A picked heading is copied like that, too, with everything open under it, also what waits for later. Those to-dos that are in no section of the project come first, archived headings last and only with their completed to-dos. A page or section
 title that starts with `## ` itself gets a backslash in front. Zonu 0.3.0 pastes the to-dos and leaves out the headings, but takes each line
 for a to-do if a heading has nothing under it.
 
@@ -308,6 +308,7 @@ On pages without an add bar, including search results, Logbook and Trash, Zonu o
 
 - Bullets, numbers and Markdown boxes are understood. Lines set in by two spaces or more become subtasks, those with `>` the note.
 - Pasted into an open project, headings in text copied from Zonu are made anew behind those the project has. Anywhere else their to-dos come without them.
+- With one heading picked, to-dos that come without a heading of their own go right under it.
 - In text copied from Zonu, a title stays a title. In any other text, dates are read as in the add bar: "Call Grandma tomorrow".
 - A monthly or yearly repeat starts over from the date in the text. A series on the 31st that is due on 28 February when it is copied stays on the 28th.
 - Pasting into a list or checklist takes up to 100 nonblank lines, each up to 10,000 bytes. Zonu says when it left something out.

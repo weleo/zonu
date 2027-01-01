@@ -47,6 +47,7 @@ fn Layout.id(p: zonu.rows.Layout, a: zonu.App, r: zonu.rows.Row) -> u64 {
         .Todo => a.book.todos[r.ix].id
         .Card => a.open
         .Logged | .Ring => a.book.lists[r.ix].id
+        .Head => if r.ix < a.book.headings.len() { a.book.headings[r.ix].id } else { 0 }
         .Trashed => p.gone[r.ix].id
         .Heading | .Project | .Date | .More | .Fold | .Header | .Filter | .Event | .Past | .Gone | .Gap | .Series => 0
     }
@@ -156,9 +157,14 @@ pub fn layout(a: zonu.App, sections: [zonu.Section], foot: [zonu.Section], previ
     }
     p.header(a)
     p.events(a, .None)
+    // These have been put in order already, see `App.with_drag`.
+    let headed = sections.any({ s => s.heading.is_some() })
     if sections.len > 0 && sections[0].card_above { p.card(a); p.count += 1 }
     for s in 0..sections.len {
-        if !sections[s].title.is_empty() {
+        if sections[s].heading is .Some(h) {
+            p.add(.Head, a.book.heading_ix(h) ?? a.book.headings.len(), zonu.look.HEADING_H)
+            p.count += 1
+        } else if !sections[s].title.is_empty() {
             p.add(zonu.page.section_kind(a), s, zonu.look.HEADING_H)
         }
         if sections[s].fold.is_some() { p.add(.Fold, s, zonu.look.ROW_H) }
@@ -171,7 +177,7 @@ pub fn layout(a: zonu.App, sections: [zonu.Section], foot: [zonu.Section], previ
             } else { p.gone(a.book, sections[s].ids) }
             continue
         }
-        if preview && (s == 0 || a.flat_today()) && a.drag is .Some(d) && d.moved != 0 && d.over == 0 && a.can_reorder() {
+        if preview && !headed && (s == 0 || a.flat_today()) && a.drag is .Some(d) && d.moved != 0 && d.over == 0 && a.can_reorder() {
             p.todos(a, mut index, a.arranged(sections[s].ids))
         } else { p.todos(a, mut index, sections[s].ids) }
     }
@@ -232,7 +238,8 @@ pub fn Layout.crossed(p: zonu.rows.Layout, a: zonu.App, id: u64, top: f32) -> i6
     // The carried block moves past the remaining rows. Companions gather
     // above and below the grabbed row without using any of its travel.
     let together = a.picked.len() > 1 && a.is_picked(id)
-    let picked = if together { zonu.set_of(a.picked) } else { Set.new<u64>() }
+    let heading = p.rows[from].kind is .Head
+    let picked = if together { zonu.set_of(a.picked) } else if heading { zonu.set_of([t.id for t in a.book.todos if t.heading == .Some(id)]) } else { Set.new<u64>() }
     let travel = std.f32.abs(top - p.rows[from].top)
     let moved: i64 = 0
     let i = from
@@ -241,8 +248,8 @@ pub fn Layout.crossed(p: zonu.rows.Layout, a: zonu.App, id: u64, top: f32) -> i6
         let row = p.rows[i]
         if row.kind is .More | .Fold { break }
         let pitch = p.end(i) - row.top
-        if row.kind is .Todo | .Card {
-            if together && picked.contains(p.id(a, row)) { continue }
+        if row.kind is .Todo | .Card | .Head {
+            if (together || heading) && picked.contains(p.id(a, row)) { continue }
             if travel < pitch / 2.0 { break }
             moved += if down { 1 } else { -1 }
         }
@@ -254,11 +261,13 @@ pub fn Layout.crossed(p: zonu.rows.Layout, a: zonu.App, id: u64, top: f32) -> i6
 
 /// Read the actual scroll position, including wheel movement since mouse-down.
 fn crossing(a: zonu.App, w: ui.Scene<zonu.Msg>, d: zonu.Drag) -> i64 {
-    if !a.can_reorder() { return 0 }
+    // A smart list or an empty spot in the sidebar has no list ID. Never treat that as a drop on the page.
+    if !a.lands_here(d.id) || d.x < a.side_w() && !a.book.headings.is_empty() && a.takes_headings() { return 0 }
     let page = a.rows_id()
     let .Some(r) = w.rect_of(page) else { return 0 }
     let top = d.top + d.dy - r.y - ABOVE + w.scroll_of(page)
-    if a.page is .Some(p) && holds(a) { return layout(a, p.sections, [], false).crossed(a, d.id, top) }
+    // A page with headings is kept as it will be after letting go.
+    if a.page is .Some(p) && holds(a) && !p.sections.any({ s => s.heading.is_some() }) { return layout(a, p.sections, [], false).crossed(a, d.id, top) }
     layout(a, a.page_sections(), [], false).crossed(a, d.id, top)
 }
 
@@ -273,6 +282,10 @@ pub fn Layout.band(p: zonu.rows.Layout, a: zonu.App, tall: f32) -> (u64, u64) {
 
 /// Preserve keyboard and drag targets, and all headings for the VoiceOver rotor.
 pub fn pinned(a: zonu.App, row: zonu.rows.Row, base: ui.Id) -> bool {
+    if row.kind is .Head {
+        let id = if row.ix < a.book.headings.len() { a.book.headings[row.ix].id } else { 0 }
+        return a.ax || a.heading_draft is .Some(d) && d.id == id || a.drag is .Some(d) && d.id == id
+    }
     if !(row.kind is .Todo) { return a.ax || row.kind is .Card | .More | .Fold | .Filter | .Header }
     let id = a.book.todos[row.ix].id
     id == a.cursor || a.drag is .Some(d) && d.id == id || !a.focused_row.is_none() && base.index(id) == a.focused_row
@@ -322,7 +335,7 @@ fn follow_focus(a: zonu.App, mut w: ui.Scene<zonu.Msg>, page: ui.Id, id: ui.Id) 
         if i <= root || i >= d.end[root.to_u64()] { continue }
         let target = if scroll == page { owner(d, page, id) } else { id }
         // `zonu.detail.follow` brings into view what is inside the card.
-        if target == a.card_id() { return false }
+        if a.open != 0 && target == a.card_id() { return false }
         let (.Some(r), .Some(p), .Some(range)) = (w.rect_of(target), w.rect_of(scroll), w.scroll_range_of(scroll)) else { return false }
         let edge = if scroll == page { r.h } else { zonu.LINE_H }
         let top = r.y - p.y
@@ -364,6 +377,15 @@ pub fn follow(mut a: zonu.App, mut w: ui.Scene<zonu.Msg>) -> bool {
         if r.y != held.1 && w.eph.scroll_by(page, r.y - held.1, range.most, w.now_ns) { moved = true }
     }
     let row = std.mem.replace(mut a.reveal_row, 0)
+    // A new field beyond the visible band can receive focus only after scrolling it into view.
+    if a.popup is .None && a.heading_draft is .Some(d) && w.focused().is_none() {
+        let field = a.heading_field(d.id)
+        if follow_focus(a, mut w, page, field) { moved = true }
+        if w.control(field).is_some() {
+            zonu.access.route(mut w, mut a, .Main, field, .Focus)
+            moved = true
+        }
+    }
     let focus = if w.eph.pointer_focus { ui.NO_KEY } else { w.focused() }
     if focus != a.rows_focus {
         if !focus.is_none() {
