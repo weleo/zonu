@@ -1,0 +1,135 @@
+/// What was copied, with everything the text on the clipboard can't say. It stays in memory and counts only while the
+/// clipboard still has the very text that was written then. Nothing but text is ever read from outside.
+namespace zonu
+
+@derive(Eq)
+pub struct Clip {
+    pub text: str
+    /// As they were when they were copied.
+    pub todos: Vec<zonu.Todo>
+}
+
+/// Remembers `parts`, which went to the clipboard as `text`.
+pub fn App.keep_clip(mut a: zonu.App, text: str, parts: [zonu.Section]) {
+    let at = a.book.sources(parts)
+    let todos: Vec<zonu.Todo> = []
+    for p in parts { for id in p.ids { if at.lookup(id) is .Some(source) { todos.push(a.book.at_source(source).to_owned()) } } }
+    a.clip = .Some(zonu.Clip { text: text.clone(), todos: move todos })
+}
+
+/// Count the children and allow for one loose list. A book with next_id at the maximum can't be reopened.
+fn Book.room_for_copies(b: zonu.Book, todos: [zonu.Todo]) -> bool {
+    let count = todos.len + 1
+    for t in todos { count += t.steps.len() + t.comments.len() + t.files.len() }
+    b.next_id < std.u64.MAX - count
+}
+
+/// Makes a copy a to-do of its own: with fresh numbers for all in it, and part of no series.
+fn Book.renew(mut b: zonu.Book, mut t: zonu.Todo, minute: i64) {
+    t.id = b.fresh_id()
+    t.created = minute
+    t.changed = .None
+    t.once()
+    t.next = 0
+    t.made = ""
+    t.fresh = .None
+    t.template = .None
+    t.reminded = t.remind is .Some(at) && at <= minute
+    for s in mut t.steps { s.id = b.fresh_id() }
+    for c in mut t.comments { c.id = b.fresh_id() }
+    for f in mut t.files { f.id = b.fresh_id() }
+}
+
+/// The index of the last picked to-do in this list.
+priv fn App.beside(a: zonu.App) -> Option<u64> {
+    let .List { id: list } = a.place else { return .None }
+    let ids = a.targets()
+    if ids.is_empty() { return .None }
+    let i = a.book.todo_ix(ids[ids.len() - 1])?
+    if a.book.todos[i].list == list && !a.book.todos[i].is_done() { .Some(i) } else { .None }
+}
+
+/// Pastes what was copied here if `text` is still that, and returns what to say. None if it isn't.
+pub fn App.paste_clip(mut a: zonu.App, text: str) -> Option<zonu.Report> {
+    let block: Vec<zonu.Todo> = match a.clip {
+        .Some(c) if c.text == text => c.todos.clone()
+        _ => { a.clip = .None; return .None }
+    }
+    if block.is_empty() { return .None }
+    if !a.book.room_for_copies(block) { return .Some(zonu.Report { said: a.lang.none_to_take() }) }
+    if !a.takes_new(.Page) { a.go(.List { id: zonu.INBOX }) }
+    let beside = a.beside()
+    let under: Option<u64> = if beside is .Some(i) { a.book.open_heading(a.book.todos[i].heading) } else { .None }
+    let shelf = a.book.shelf()
+    let tags = zonu.set_of([t.id for t in a.book.tags])
+    for t in mut block {
+        a.book.renew(mut t, a.minute)
+        t.pending = shelf.mark(t.state())
+        t.tags.retain { x => tags.contains(x) }
+        t.heading = under
+    }
+    let made = [t.id for t in block]
+    let at = if beside is .Some(i) { i + 1 } else if a.book.prefs.add_on_top { 0 } else { a.book.todos.len() }
+    a.book.put_in(at, move block, made)
+    for i in at..at + made.len() { a.settle_in(i) }
+    a.show_inserted(at, made.len())
+    a.dirty = true
+    a.hear(.Added)
+    let seen = zonu.set_of(a.selectable())
+    a.picked = [id for id in made if seen.contains(id)]
+    if !a.picked.is_empty() {
+        a.anchor = a.picked[0]
+        a.cursor = a.picked[a.picked.len() - 1]
+        a.reveal_row = a.anchor
+        if a.open != 0 { a.show(0) }
+    }
+    .Some(zonu.Report { said: a.lang.said_pasted(made.len()), offer: .Undo })
+}
+
+/// Gives a pasted to-do what this page stands for, and leaves it everything else. On a page by date it stays in its own
+/// project if that is still open.
+priv fn App.settle_in(mut a: zonu.App, i: u64) {
+    let minute = a.minute
+    let list = a.book.todos[i].list
+    match a.place {
+        .List { id } => {
+            a.book.todos[i].list = id
+            // The Inbox is for what is still undecided. The original has kept its dates.
+            if id == INBOX {
+                a.book.todos[i].when = .None
+                a.book.todos[i].remind = .None
+                a.book.todos[i].reminded = false
+            }
+        }
+        .Area { id } => a.book.todos[i].list = a.book.loose_list(id, a.lang)
+        _ => {
+            // A later project would hide the copy from Anytime.
+            if !(a.book.list_ix(list) is .Some(k) && a.book.lists[k].done_at.is_none()
+                && (a.place != .Anytime || a.place.includes_project(a.book.lists[k], a.today))) { a.book.todos[i].list = INBOX }
+            let planned = a.book.todos[i].when
+            let day: Option<zonu.When> = match a.place {
+                .Today => .Some(.Day { day: a.today })
+                .Upcoming => if planned is .Some(.Day { day, .. }) && day > a.today { planned } else { .Some(.Day { day: a.today + 1 }) }
+                .Tomorrow => .Some(.Day { day: a.today + 1 })
+                .Anytime => .Some(.Anytime)
+                .Someday => .Some(.Someday)
+                _ => .None
+            }
+            if day is .Some(to) {
+                let dates = a.book.todos[i].dates().after(.Start { to: .Some(to) }, minute)
+                a.book.todos[i].remind = dates.remind
+                a.book.todos[i].reminded = dates.reminded
+                a.book.set_when_at(i, .Some(to), a.lang)
+            } else if a.book.todos[i].list == INBOX && planned.is_some() { a.book.set_when_at(i, planned, a.lang) }
+            if a.place is .Starred { a.book.todos[i].starred = true }
+            if a.place is .Deadlines && a.book.todos[i].due.is_none() { a.book.todos[i].due = .Some(a.today) }
+        }
+    }
+}
+
+/// Match ordinary paste when a tag filter would hide a new row.
+fn App.show_inserted(mut a: zonu.App, start: u64, n: u64) {
+    if a.filter.is_off() { return }
+    let sieve = a.sieve()
+    if a.book.todos[start..start + n].any({ t => !sieve.lets(t) }) { a.filter = zonu.tags.Filter {} }
+}
