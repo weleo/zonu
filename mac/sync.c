@@ -11,6 +11,9 @@ typedef const uint8_t *T;
 
 #define CALLS(X) \
     X(uint32_t, fill, (uint8_t *out, size_t n), (out, n)) \
+    X(int32_t, keep, (T service, size_t n, T secret, size_t s), (service, n, secret, s)) \
+    X(int32_t, read, (T service, size_t n, uint8_t *out, size_t room), (service, n, out, room)) \
+    X(int32_t, forget, (T service, size_t n), (service, n)) \
     X(uint32_t, derive, (T secret, size_t s, T info, size_t i, uint8_t *out, size_t n), (secret, s, info, i, out, n)) \
     X(uint32_t, hash, (T bytes, size_t n, uint8_t *out, size_t m), (bytes, n, out, m)) \
     X(uint32_t, seal, (T key, size_t k, T nonce, size_t o, T aad, size_t a, T plain, size_t n, uint8_t *out, size_t m), (key, k, nonce, o, aad, a, plain, n, out, m)) \

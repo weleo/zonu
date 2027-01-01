@@ -19,6 +19,41 @@ if [[ "${1:-}" == lib ]]; then build "$2"; exit; fi
 export ZONU_SYNC_LIB="$work/libzonu-sync.dylib"
 build "$ZONU_SYNC_LIB"
 
+# Run the same ad-hoc signed executable afresh for each step. Its number is only test data.
+relaunch() (
+    cat > "$work/keyring.c" <<'END'
+#include "mac/sync.c"
+#include <stdio.h>
+int main(int argc, char **argv) {
+    if (argc != 4 || !zonu_sync_load((T)argv[1], strlen(argv[1]))) return 2;
+    char service[80];
+    int n = snprintf(service, sizeof service, "nu.zo.app.sync.test.%s", argv[2]);
+    if (n <= 0 || n >= sizeof service) return 2;
+    uint8_t number[16] = {1, 2, 3, 4, 5}, out[16];
+    int status;
+    switch (argv[3][0]) {
+        case 'w': status = zonu_sync_keep((T)service, n, number, 16); break;
+        case 'd': status = zonu_sync_forget((T)service, n); break;
+        default: status = zonu_sync_read((T)service, n, out, 16);
+    }
+    printf("Keychain %s: %d\n", argv[3], status);
+    if (argv[3][0] == 'a') return status != -25300;
+    return status != 0 || (argv[3][0] == 'r' && memcmp(number, out, 16));
+}
+END
+    xcrun clang -std=c2x -I. "$work/keyring.c" -o "$work/keyring"
+    suffix=$(uuidgen)
+    step() { "$work/keyring" "$ZONU_SYNC_LIB" "$suffix" "$1"; }
+    step absent
+    trap 'step delete' EXIT
+    step write
+    step read
+    step delete
+    trap - EXIT
+    step absent
+)
+if [[ "${1:-}" != trial ]]; then relaunch; fi
+
 if ! command -v node >/dev/null; then
     echo "No Node, so nothing with a server runs." >&2
 else

@@ -18,16 +18,34 @@ const epoch = 'ef'.repeat(16)
 const A = '0102030405060708', B = '1011121314151617'
 const todo = '22'.repeat(16), list = '33'.repeat(16), snap = '44'.repeat(16)
 const secret = '000102030405060708090a0b0c0d0e0f'
-const valid = ['00'.repeat(16), s.INBOX, secret, 'ff'.repeat(16)].map(secret => {
+const valid = ['00'.repeat(16), s.INBOX, secret, 'ff'.repeat(16),
+  '62a819edac47afc2eeb45ac7c493879d', 'bca4ac959b668eed650bd9ebca739486',
+  '7fc168c036827d1a7bbf5725ac8ff610'].map(secret => {
   const formatted = c.format(raw(secret))
-  const inputs = [formatted, formatted.replaceAll(' ', '-'), formatted.replaceAll(' ', '')]
+  const inputs = [...new Set([formatted, formatted.toLowerCase(), formatted.replaceAll(' ', '-'),
+    formatted.replaceAll(' ', ''), formatted.replaceAll(' ', '\t\r\n'),
+    formatted.replaceAll('1', 'I').replaceAll('0', 'O'),
+    formatted.replaceAll('1', 'L'), formatted.toLowerCase().replaceAll('1', 'i').replaceAll('0', 'o'),
+    ' -' + formatted.replaceAll('1', 'l').replaceAll(' ', '-\t') + '\n'])]
   for (const input of inputs) assert.equal(hex(c.parse(input)), secret)
   return { secret, formatted, inputs }
 })
-const overflow = String(1n << 128n)
-const invalid = ['0'.repeat(39), '0'.repeat(41), '0'.repeat(39)+'1', '0'.repeat(39)+'x',
-  valid[2].formatted.replace(' ', '\t'), overflow + c.damm(overflow)]
-for (const x of invalid) assert.throws(() => c.parse(x))
+const invalid = [
+  { input: '', reason: 'short', have: 0 },
+  { input: ' -\r\n\t', reason: 'short', have: 0 },
+  { input: valid[2].formatted.slice(1), reason: 'short', have: 27 },
+  { input: valid[2].formatted + 'A', reason: 'long' },
+  { input: '0- U?', reason: 'character', at: 3, found: 'U' },
+  { input: '0'.repeat(29) + 'u', reason: 'character', at: 29, found: 'u' },
+  { input: 'I\t🍋!', reason: 'character', at: 2, found: '🍋' },
+  { input: '0\u00a01', reason: 'character', at: 1, found: '\u00a0' },
+  { input: 'ſ', reason: 'character', at: 0, found: 'ſ' },
+  { input: '0'.repeat(28), reason: 'check' },
+  { input: '0'.repeat(26) + '10', reason: 'check' },
+  // Zero with 4094 instead of 1. Both leave remainder 1.
+  { input: '0'.repeat(25) + '3ZY', reason: 'check' }
+]
+for (const { input, ...why } of invalid) assert.throws(() => c.parse(input), why)
 const keys = await c.derive(raw(secret))
 save('id', { valid, invalid, derive: { secret, ...keys } })
 
