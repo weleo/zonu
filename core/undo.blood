@@ -468,6 +468,8 @@ struct Step {
     weight: u64
     /// Repeats that came by themselves between two steps. Taking back an earlier step takes them along.
     own: bool = false
+    /// Came after the step, but no later step has these copies in its starting book.
+    late: bool = false
 }
 
 fn Step.new(what: zonu.What, here: Here, move changes: Vec<Change>, move off: Option<Vec<zonu.PutOff>>) -> Step {
@@ -952,16 +954,34 @@ pub fn History.walk(mut h: History, on: bool, mut b: zonu.Book, mut off: Vec<zon
         h.clear()
         return .None
     }
-    if (try h.late.pop()) is .Ok(s) && h.step(mut b, move s.changes, false, mut deletions) is .None { return .None }
+    let recent: Vec<Change> = []
+    if (try h.late.pop()) is .Ok(s) {
+        let back = h.step(mut b, move s.changes, false, mut deletions)?
+        // Redo must get the actual copies back, even when undoing completion takes away their reason to exist.
+        if on { recent = move back }
+        // Earlier steps that leave the series and its project alone get these same copies from know_again.
+        // Don't keep the whole batch once per keystroke or star on the way back.
+        else if h.on.is_empty() || h.back[until_last(h.back) - 1].changes.any({ c => c is .TodoTemplates { .. } | .ListTemplates { .. } | .Lists { .. } }) {
+            h.on.push(Step { own: true, late: true, ..Step.new(.Repeat, s.here, move back, .None) })
+        }
+    }
     let trace: Option<Trace> = .None
     loop {
         let more = if trace is .None { true } else { on && h.on.len() > until_last(h.on) }
         if !more { break }
         let last = if on { (try h.on.pop()).ok() } else { (try h.back.pop()).ok() }
         let .Some(s) = move last else { break }
-        let Step { what, here, changes, off: put_off, own, .. } = move s
+        let Step { what, here, changes, off: put_off, own, late, .. } = move s
         // An import brings its own Trash, with the numbers from the file.
         let .Some(back) = h.step(mut b, move changes, on && what != .Import, mut deletions) else { return .None }
+        // A copy that survived undo may have rung since. Replaying it must not reset its reminder.
+        if on && own && !recent.is_empty() {
+            for c in recent {
+                if c is .Todos { p } { own_all(mut b.todos, p.values) }
+                if c is .Lists { p } { own_all(mut b.lists, p.values) }
+            }
+            h.own(b)
+        }
         let was: Option<Vec<zonu.PutOff>> = .None
         if move put_off is .Some(o) {
             // The time of these is another one again. What is over by now isn't said once more.
@@ -978,7 +998,8 @@ pub fn History.walk(mut h: History, on: bool, mut b: zonu.Book, mut off: Vec<zon
             was = .Some(std.mem.replace(mut off, move o))
         }
         let other = Step { own, ..Step.new(what, here, move back, move was) }
-        if on { h.back.push(move other) } else { h.on.push(move other) }
+        if late { h.late = [move other] }
+        else if on { h.back.push(move other) } else { h.on.push(move other) }
         if !own { trace = .Some(Trace { what, here }) }
     }
     h.fit(!on)
