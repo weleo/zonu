@@ -1,0 +1,103 @@
+/// To-dos and projects as JSON, in the format that the json command of a link reads (core/command_json.blood). An ID means
+/// nothing in another book, so there is none, and no place either. Files, comments and repeats have no field in it.
+namespace zonu.copy_json
+
+@derive(std.Json)
+struct Item {
+    @std.Json(rename: "type")
+    kind: str
+    attributes: Attributes
+}
+
+@derive(std.Json)
+struct Attributes {
+    title: str
+    @std.Json(omit_empty)
+    notes: str = ""
+    @std.Json(omit_empty)
+    when: str = ""
+    @std.Json(omit_empty)
+    deadline: str = ""
+    @std.Json(omit_empty)
+    tags: Vec<str> = []
+    @std.Json(omit_empty)
+    starred: Option<bool> = .None
+    @std.Json(omit_empty)
+    completed: Option<bool> = .None
+    @std.Json(omit_empty)
+    canceled: Option<bool> = .None
+    @std.Json(omit_empty, rename: "checklist-items")
+    steps: Vec<Item> = []
+    @std.Json(omit_empty)
+    items: Vec<Item> = []
+}
+
+fn yes(on: bool) -> Option<bool> { if on { .Some(true) } else { .None } }
+
+fn date(day: i64) -> str { std.time.format_date(std.time.civil_from_days(day)) }
+
+/// What `when` reads as this start. A reminder on another day has no field.
+fn start(d: zonu.Dates, today: i64) -> str {
+    let time = if d.start_time() is .Some(t) { "@${zonu.dates.clock(t)}" } else { "" }
+    match d.when {
+        .None => ""
+        .Some(.Anytime) => "anytime"
+        .Some(.Someday) => "someday"
+        .Some(.Day { day, evening }) => if evening && day == today { "evening$time" } else { "${date(day)}$time" }
+    }
+}
+
+fn step(s: zonu.Step) -> Item {
+    let no = s.canceled.is_some()
+    Item { kind: "checklist-item", attributes: Attributes { title: s.title.clone(), completed: yes(s.done && !no), canceled: yes(no) } }
+}
+
+fn todo(names: Map<u64, str>, t: zonu.Todo, today: i64) -> Item {
+    let no = t.canceled.is_some()
+    Item { kind: "to-do", attributes: Attributes {
+        title: t.title.clone(), notes: t.note.clone(), when: start(t.dates(), today), deadline: if t.due is .Some(day) { date(day) } else { "" }
+        tags: [name.clone() for id in t.tags if names.lookup(id) is .Some(name)]
+        starred: yes(t.starred), completed: yes(t.is_done() && !no), canceled: yes(no), steps: [step(s) for s in t.steps]
+    } }
+}
+
+fn project(b: zonu.Book, names: Map<u64, str>, l: zonu.List, rows: [u64], today: i64) -> Item {
+    let no = l.canceled.is_some()
+    Item { kind: "project", attributes: Attributes {
+        title: l.name.clone(), notes: l.note.clone(), when: start(l.dates(), today), deadline: if l.due is .Some(day) { date(day) } else { "" }
+        tags: [name.clone() for id in l.tags if names.lookup(id) is .Some(name)]
+        completed: yes(l.done_at.is_some() && !no), canceled: yes(no), items: [todo(names, b.todos[i], today) for i in rows]
+    } }
+}
+
+/// The project that is on the page, if that is what would be copied with nothing chosen.
+pub fn shown(a: zonu.App) -> Option<u64> {
+    // A selection that JSON can't represent, such as a heading, isn't permission to copy the whole project.
+    if !a.picked.is_empty() || a.open != 0 || !(a.popup is .None) { return .None }
+    if a.filter.is_off() && a.query.is_empty() && a.place is .List { id } && id != zonu.INBOX && a.book.named_list(id) { .Some(id) } else { .None }
+}
+
+/// The JSON, and how many to-dos and projects it has, not counting those in a project.
+pub fn text(a: zonu.App) -> (str, u64) {
+    let ids = a.targets()
+    if ids.is_empty() && shown(a) is .Some(id) { ids.push(id) }
+    if ids.is_empty() { return ("[]", 0) }
+    let names = Map.with_capacity<u64, str>(a.book.tags.len())
+    for tag in a.book.tags { names.insert(tag.id, tag.name.clone()) }
+    // Select All in the Logbook can include several projects as well as individual to-dos.
+    let pick = zonu.set_of(ids)
+    let lists = a.book.list_index()
+    let inside = Map.new<u64, Vec<u64>>()
+    let rows = Map.new<u64, u64>()
+    for i in 0..a.book.todos.len() {
+        let t = a.book.todos[i]
+        if pick.contains(t.list) { inside.push_entry(t.list, i) }
+        if pick.contains(t.id) { rows.insert(t.id, i) }
+    }
+    let items: Vec<Item> = []
+    for id in ids {
+        if rows.lookup(id) is .Some(i) { items.push(todo(names, a.book.todos[i], a.today)) }
+        else if lists.lookup(id) is .Some(i) { items.push(project(a.book, names, a.book.lists[i], inside.lookup(id) ?? [], a.today)) }
+    }
+    (std.json.encode(items), items.len())
+}

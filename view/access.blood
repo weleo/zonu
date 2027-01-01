@@ -8,6 +8,8 @@ pub const TOOLBAR: u8 = 15
 pub const MENU: u8 = 16
 pub const SEARCH: u8 = 17
 pub const FOLDER: u8 = 18
+pub const SLIDER: u8 = 19
+pub const LINK: u8 = 20
 
 /// Extra bit after the toolkit's six semantic flags.
 pub const CONTEXT: u8 = 64
@@ -37,6 +39,7 @@ fn modal(a: zonu.App) -> ui.Id {
         .DateAsk => zonu.dialog("ask")
         .Ask => zonu.dialog("question")
         .Info { .. } => zonu.dialog("info")
+        .Tags => zonu.dialog("tags")
         .Mover => zonu.dialog("mover")
         .When { .. } => ui.key("root").child("when").child("at").child("box")
         _ => if a.note.large { ui.key("root").child("large") } else { ui.NO_KEY }
@@ -62,6 +65,7 @@ fn role(a: zonu.App, win: zonu.host.Win, n: ui.engine.A11yNode, parent: u8) -> u
         if parent == ui.engine.Role.List.raw() && n.flags & ui.SELECTABLE != 0 { return ui.engine.Role.ListItem.raw() }
     }
     if win is .Settings {
+        if id == zonu.size_slider() { return SLIDER }
         if id == zonu.log_button() { return MENU }
         for p in zonu.SMART { if id == zonu.shown_button(p) { return MENU } }
     }
@@ -100,13 +104,53 @@ pub fn controls(a: zonu.App, win: zonu.host.Win, nodes: [ui.engine.A11yNode]) ->
         let empty = n.label_len == 0 && n.value_len == 0
         if here.inside && !(text && caption) && (!empty || r == ui.engine.Role.List.raw() || r == ui.engine.Role.Dialog.raw() || r == TOOLBAR) {
             let flags = if (win is .Main | .Tags) && has_menu(a, p.id, n.id, r) { n.flags | CONTEXT } else { n.flags }
-            out.push(ui.engine.A11yNode { parent: p.id, role: r, flags, x: here.x, y: here.y, ..n })
+            let x = ui.engine.A11yNode { parent: p.id, role: r, flags, x: here.x, y: here.y, ..n }
+            if r == SLIDER {
+                x.pad = zonu.text_percent(a.book.prefs.size()).to_u32()
+                x.pos_in_set = zonu.text_percent(zonu.TEXT_SMALLEST).to_u32()
+                x.set_size = zonu.text_percent(zonu.TEXT_LARGEST).to_u32()
+            }
+            out.push(x)
             here.id = n.id
             here.role = r
         }
         parents.insert(n.id, here)
     }
     out
+}
+
+/// Adds the links of the note, which are drawn and not controls of their own, as children of their paper.
+pub fn add_links(a: zonu.App, win: zonu.host.Win, stops: [zonu.note.AXStop], mut nodes: Vec<ui.engine.A11yNode>, mut bytes: Vec<u8>) {
+    if stops.is_empty() { return }
+    let .Some((paper, note)) = written(a, win) else { return }
+    let .Some(n) = nodes.find({ n => n.id == paper.bits }) else { return }
+    for l in zonu.note.links(owner(a, win, paper), note, stops, ui.Rect.new(n.x, n.y, n.w, n.h)) {
+        nodes.push(ui.engine.A11yNode {
+            id: l.id, parent: paper.bits, role: LINK, flags: 0, x: l.box.x, y: l.box.y, w: l.box.w, h: l.box.h
+            label_at: bytes.len().to_u32(), label_len: l.label.len().to_u32(), value_at: 0, value_len: 0
+            pos_in_set: l.at, set_size: l.len, reserved: 0, pad: 0
+        })
+        bytes.append_move(std.bytes.of_str(l.label))
+    }
+}
+
+// The large paper has one drawing id for all projects and to-dos.
+fn owner(a: zonu.App, win: zonu.host.Win, paper: ui.Id) -> ui.Id {
+    if win is .Main && a.note.large { paper.child(if a.open == 0 { "project" } else { "todo" }).index(a.note_owner()) } else { paper }
+}
+
+/// The note that can be read in a window, and its paper.
+fn written(a: zonu.App, win: zonu.host.Win) -> Option<(ui.Id, str)> {
+    if win is .Quick { return if a.bar.up.is_some() && !a.bar.find && a.entry.open { .Some((zonu.entry_paper(), a.entry.note.clone())) } else { .None } }
+    if !(win is .Main) || !(a.popup is .None) { return .None }
+    if a.large_note() is .Some(words) { .Some((a.note_paper(), words.clone())) } else { .None }
+}
+
+/// What pressing link `id` does. None if it is something else, or no longer there.
+pub fn link(a: zonu.App, win: zonu.host.Win, id: ui.Id) -> Option<zonu.Msg> {
+    let .Some((paper, note)) = written(a, win) else { return .None }
+    let .Some(url) = zonu.note.leads(owner(a, win, paper), note, id) else { return .None }
+    .Some(if win is .Quick { .Bar { act: .Entry { act: .Note { act: .Open { urls: [url] } } } } } else { .Note { act: .Open { urls: [url] } } })
 }
 
 /// F6 follows the same areas as Tab. Choose a drawn row so a long, scrolled list
