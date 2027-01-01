@@ -402,20 +402,24 @@ test('waiting for the own old stream stops on abort and gives way to a later att
   await open('c', 429)
   assert.equal(claims() - before, 2)
 
+  // Each attempt is under way once Redis has its id as the latest.
+  const attempt = async request => {
+    const ids = () => [...db.redis.latest.values()].join()
+    const was = ids()
+    const response = send(db.instance(), { ...as('a'), ...request })
+    while (ids() === was) await pause(1)
+    return { response }
+  }
   const stop = new AbortController()
-  const gone = send(db.instance(), { ...as('a'), signal: stop.signal })
-  await pause(20)
+  const gone = await attempt({ signal: stop.signal })
   stop.abort()
-  await status(gone, 503)
+  await status(gone.response, 503)
   assert.equal(pending.size, 2)
-  const earlier = send(db.instance(), as('a'))
-  await pause(20)
-  const later = send(db.instance(), as('a'))
-  await pause(20)
+  const earlier = await attempt(), later = await attempt()
   assert.deepEqual(counts(), [2, 2])
   gate.resolve()
-  await status(earlier, 429)
-  const won = await status(later, 200)
+  await status(earlier.response, 429)
+  const won = await status(later.response, 200)
   assert.deepEqual(counts(), [2, 2])
   await pause(100) // Nothing is left that could end it.
   const reader = won.body.getReader()
