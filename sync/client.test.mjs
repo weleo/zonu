@@ -444,6 +444,7 @@ test('silent SSE reconnects, pulls on each connection and periodically', {timeou
   const pulls = []
   let streams = 0
   async function transport(url, {signal}) {
+    signal?.throwIfAborted() // As fetch does. On a busy Mac the time can be up before this.
     if (url.endsWith('/events')) {
       streams++
       return new Response(new ReadableStream({
@@ -457,7 +458,7 @@ test('silent SSE reconnects, pulls on each connection and periodically', {timeou
     return new Response(response({epoch,head:0n,acks:[],records:[],more:false,floor:0n}))
   }
   const a = await Client.create('http://127.0.0.1',random(16),{transport})
-  await a.watch(stop.signal,{heartbeat:30,poll:10,retry:1})
+  await a.watch(stop.signal,{heartbeat:200,poll:10,retry:1})
   assert.equal(streams,2)
   assert.ok(pulls.filter(x=>x===1).length >= 2)
   assert.equal(pulls.at(-1),2)

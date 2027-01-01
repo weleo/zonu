@@ -6,12 +6,12 @@ import * as api from '../js/api.mjs'
 import { Client } from '../js/client.mjs'
 import { id, random } from '../js/wire.mjs'
 import { defaults } from '../server/handler.mjs'
+import { scratch } from './target.mjs'
 
-const target = URL.parse(process.argv[3])
-if (process.argv.length !== 4 || process.argv[2] !== '--scratch' || !target ||
-    target.href !== target.origin + '/' ||
-    !(target.protocol === 'https:' || (target.protocol === 'http:' && target.hostname === '127.0.0.1'))) {
-  console.error('Usage: node sync/bench/snapshot.mjs --scratch https://SCRATCH-SYNC-HOST')
+const target = scratch(process.argv.slice(2), true)
+if (!target || target.rest.length) {
+  console.error('Usage: node sync/bench/snapshot.mjs --scratch https://sync.zo.nu\n' +
+    'Another scratch host also needs --allow-host HOST.')
   process.exit(2)
 }
 
@@ -51,21 +51,38 @@ async function push(since, records) {
 assert.equal((await push(0, [])).epoch, api.NONE)
 try {
   console.log('Filling a scratch book with %d changes', count)
-  let first, epoch, last
-  for (let since = 0; since < count; since += api.MAX_RECORDS) {
-    const records = Array.from({ length: Math.min(api.MAX_RECORDS, count - since) }, change)
-    first ??= records[0]
-    const page = await push(since, records)
-    epoch ??= page.epoch
-    assert.equal(page.epoch, epoch)
-    assert.equal(page.head, BigInt(since + records.length))
+  const first = change()
+  let last, sent = 0, head = 0n
+  const { epoch } = await push(0, [first])
+  sent++
+  // 4 batches at a time. Each asks from the newest head it knows, so replies stay small.
+  async function fill() {
+    while (sent < count) {
+      const records = Array.from({ length: Math.min(api.MAX_RECORDS, count - sent) }, change)
+      sent += records.length
+      const page = await push(head, records)
+      assert.equal(page.epoch, epoch)
+      if (page.head > head) head = page.head
+    }
   }
+  await Promise.all(Array.from({ length: 4 }, fill))
+  assert.equal(head, BigInt(count))
   await assert.rejects(push(count, [change()]), { status: 507 })
   console.log('Staging %d parts', parts)
-  for (let i = 0; i < parts; i++) {
-    last = api.upload({ id: id(), kind: 2, blob: random(8192) })
-    assert.equal((await request(path + i, 'PUT', last)).status, 204)
+  // The first part starts the upload. The rest can go 8 at a time, and the commit still runs alone.
+  let next = 0
+  async function stage() {
+    while (next < parts) {
+      const i = next++
+      const part = api.upload({ id: id(), kind: 2, blob: random(8192) })
+      if (i === parts - 1) last = part
+      const res = await request(path + i, 'PUT', part)
+      assert.equal(res.status, 204)
+      if (!i) return
+    }
   }
+  await stage()
+  await Promise.all(Array.from({ length: 8 }, stage))
   const commit = api.commit(count, parts, epoch)
   for (const label of ['Full commit', 'Identical retry'])
     assert.equal((await request(path + 'commit', 'POST', commit, label)).status, 204)
