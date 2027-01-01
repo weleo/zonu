@@ -1,0 +1,187 @@
+/// Undo with whole projects and areas, where one action moves many to-dos at once.
+namespace zonu.undo_project_tests
+
+const NOW: i64 = zonu.random.NOW
+const DAY: i64 = zonu.random.TODAY
+
+fn tell(mut a: zonu.App, move m: zonu.Msg) { zonu.app_tests.tell(mut a, move m) }
+fn does(mut a: zonu.App, move act: zonu.ProjectAct) { tell(mut a, .Project { act: move act }) }
+
+/// The area Home with the projects Kitchen (headings, open and finished to-dos) and Attic, and to-dos right in it.
+@derive(Copy)
+struct House { area: u64, kitchen: u64, attic: u64 }
+
+fn house() -> (zonu.App, House) {
+    let b = zonu.Book.new()
+    b.prefs.add_on_top = false
+    let area = b.add_folder("Home")
+    let kitchen = b.add_list("Kitchen")
+    let attic = b.add_list("Attic")
+    for id in [kitchen, attic] { b.place(id, zonu.Slot { folder: area }) }
+    let own = b.loose_list(area, .En)
+    for title in ["Buy", "Build"] {
+        let id = b.fresh_id()
+        b.headings.push(zonu.Heading { id, list: kitchen, title: title.clone() })
+    }
+    let tag = b.make_tag("Errand") ?? 0
+    for i in 0..60u64 {
+        let list = [kitchen, attic, own, zonu.INBOX][i % 4]
+        let t = zonu.Todo { id: 0, list, title: "T$i", created: NOW - 900 + i.to_i64(), tags: if i % 3 == 0 { [tag] } else { [] } }
+        if list == kitchen { t.heading = if i % 3 == 0 { .None } else { .Some(b.headings[i % 3 - 1].id) } }
+        if list != zonu.INBOX && i % 5 == 0 { t.when = .Some(.Day { day: DAY + (i % 3).to_i64() }); t.remind = .Some(NOW + 500) }
+        if i % 7 == 0 { t.done_at = .Some(NOW - 5000 + i.to_i64()) }
+        if i % 14 == 0 { t.canceled = .Some(.Yes) }
+        t.steps = [zonu.Step { id: b.fresh_id(), title: "s$i" }]
+        b.add(move t)
+    }
+    b.today = [t.id for t in b.todos if t.when.is_some()]
+    b.settle()
+    (zonu.random.app(b), House { area, kitchen, attic })
+}
+
+/// Everything that is done is one step, which goes back and forth to the byte. Leaves it done.
+fn one_step(mut a: zonu.App, before: zonu.Book, what: zonu.What) {
+    let after = a.book.clone()
+    assert !after.same(before) && a.past.next(false) == .Some(what) && a.past.len() == 1
+    for _ in 0..2u64 {
+        tell(mut a, .Past { act: .Back })
+        assert std.json.encode(a.book.bare()) == std.json.encode(before.bare()) && !a.can_undo()
+        tell(mut a, .Past { act: .On })
+        assert std.json.encode(a.book.bare()) == std.json.encode(after.bare()) && !a.can_redo()
+    }
+}
+
+test "finishing or canceling a project with open to-dos is one step, with every date, state and place" {
+    for cancel in [false, true] { for inside in [false, true] {
+        let (a, h) = house()
+        let before = a.book.clone()
+        does(mut a, .Finish { ids: [h.kitchen], cancel })
+        // It asks first, and nothing is taken back while it does.
+        assert a.book == before && a.question.is_some() && !a.can_undo()
+        does(mut a, .Yes { cancel: inside })
+        assert a.book.todos.all({ t => t.list != h.kitchen || t.is_done() })
+        let open = [t.id for t in before.todos if t.list == h.kitchen && !t.is_done()]
+        for t in a.book.todos { if open.contains(t.id) { assert t.done_at == .Some(NOW) && t.canceled.is_some() == inside } }
+        one_step(mut a, before, if cancel { .CancelProject } else { .FinishProject })
+        // Opening it again is the next step, and leaves the to-dos in it finished.
+        let done = a.book.clone()
+        does(mut a, .Reopen { ids: [h.kitchen] })
+        assert a.past.next(false) == .Some(.ReopenProject) && a.past.len() == 2
+        tell(mut a, .Past { act: .Back })
+        assert a.book.same(done)
+        tell(mut a, .Past { act: .Back })
+        assert a.book.same(before)
+    } }
+}
+
+test "a deleted area comes back with its projects, headings, own to-dos and their numbers, and nothing stays in the Trash" {
+    let (a, h) = house()
+    let before = a.book.clone()
+    does(mut a, .AskDelete { id: h.area })
+    assert a.question.is_some() && !a.can_undo()
+    does(mut a, .Yes { cancel: false })
+    assert a.book.folders.is_empty() && a.book.trash.lists.len() == 2 && a.book.loose_id(h.area).is_none()
+    one_step(mut a, before, .DeleteArea)
+    tell(mut a, .Past { act: .Back })
+    assert a.book.trash.lists.is_empty() && a.book.trash.todos.is_empty() && a.book.loose_id(h.area) == before.loose_id(h.area)
+    // Deleted and erased, it is gone for good, and so is the history.
+    tell(mut a, .Past { act: .On })
+    tell(mut a, .Log { act: .AskEmpty })
+    tell(mut a, .Log { act: .Empty })
+    let gone = a.book.clone()
+    assert gone.trash_count() == 0 && a.past.is_blank() && !a.can_undo() && !a.can_redo()
+    tell(mut a, .Past { act: .Back })
+    assert a.book == gone
+}
+
+test "copies go again with undo, and nothing of what was copied changed" {
+    let (a, h) = house()
+    let before = a.book.clone()
+    tell(mut a, .DuplicateList { id: h.kitchen })
+    assert a.book.lists.len() == before.lists.len() + 1 && a.book.headings.len() == 4
+    for t in before.todos { assert a.book.todos.any({ x => x == t }) }
+    one_step(mut a, before, .CopyList)
+    let (a, _) = house()
+    let some = [t.id for t in a.book.todos if !t.is_done() && t.list == zonu.INBOX]
+    for id in some { tell(mut a, .Pick { id, how: .Toggle }) }
+    does(mut a, .Duplicate)
+    assert a.book.todos.len() == before.todos.len() + some.len() && a.toast is .Some(t) && t.undo
+    one_step(mut a, before, .Duplicate)
+}
+
+test "a to-do that became a project is that to-do again, with its steps and its place" {
+    let (a, h) = house()
+    let id = [t.id for t in a.book.todos if t.list == h.kitchen && !t.is_done()][2]
+    let before = a.book.clone()
+    tell(mut a, .Open { id })
+    does(mut a, .Convert { id })
+    assert a.book.todo_ix(id).is_none() && a.book.lists.len() == before.lists.len() + 1
+    one_step(mut a, before, .ToProject)
+}
+
+test "moving to-dos and projects is one step, also into a project that is made for it and into the Inbox" {
+    let (a, h) = house()
+    let ids = [t.id for t in a.book.todos if t.list != zonu.INBOX && !t.is_done()]
+    let before = a.book.clone()
+    does(mut a, .Move { ids: ids.clone(), projects: false })
+    assert a.mover.is_some() && !a.can_undo()
+    does(mut a, .MoveQuery { text: "Garden" })
+    does(mut a, .MoveTo { at: 0 })
+    assert a.book.lists.any({ l => l.name == "Garden" }) && a.book.lists.len() == before.lists.len() + 1
+    one_step(mut a, before, .Move)
+    let (a, _) = house()
+    does(mut a, .Move { ids: ids.clone(), projects: false })
+    does(mut a, .MoveTo { at: 0 })
+    assert a.question is .Some(.ToInbox { .. }) && a.book == before
+    does(mut a, .Yes { cancel: false })
+    assert a.book.todos.all({ t => !ids.contains(t.id) || t.list == zonu.INBOX && t.when.is_none() && t.remind.is_none() })
+    one_step(mut a, before, .Move)
+    let (a, _) = house()
+    does(mut a, .Move { ids: [h.attic, h.kitchen], projects: true })
+    does(mut a, .MoveTo { at: 0 })
+    assert a.book.lists.all({ l => !l.is_project() || l.folder == 0 })
+    one_step(mut a, before, .MoveProject)
+}
+
+test "a hidden list is there exactly as long as the steps that need it" {
+    let (a, h) = house()
+    let id = [t.id for t in a.book.todos if t.list == zonu.INBOX && !t.is_done()][0]
+    let own = a.book.loose_id(h.area) ?? 0
+    assert a.book.loose_id(0).is_none()
+    // One is made for No Project. Emptied by hand it stays, as it does without undo.
+    tell(mut a, .Move { id, list: 0 })
+    let made = a.book.loose_id(0)
+    assert made.is_some()
+    tell(mut a, .Move { id, list: zonu.INBOX })
+    assert a.book.loose_id(0) == made
+    let books: Vec<zonu.Book> = [a.book.clone()]
+    does(mut a, .AskDelete { id: h.area })
+    does(mut a, .Yes { cancel: false })
+    books.push(a.book.clone())
+    // Back and forth it is always the same one, also where it is empty, and with the area its own comes and goes.
+    tell(mut a, .Past { act: .Back })
+    assert a.book.same(books[0]) && a.book.loose_id(0) == made && a.book.loose_id(h.area) == .Some(own)
+    tell(mut a, .Past { act: .Back })
+    assert a.book.loose_id(0) == made && a.book.todos.any({ t => t.id == id && t.list == (made ?? 0) })
+    tell(mut a, .Past { act: .Back })
+    assert a.book.loose_id(0).is_none() && !a.can_undo()
+    for _ in 0..3u64 { tell(mut a, .Past { act: .On }) }
+    assert a.book.same(books[1]) && a.book.loose_id(0) == made && a.book.loose_id(h.area).is_none()
+    let text = std.json.encode(a.book)
+    assert zonu.store.parse(text) == .Some(a.book.clone())
+}
+
+test "a snooze of a project is a step, and a reminder that is back rings once" {
+    let (a, h) = house()
+    let i = a.book.list_ix(h.attic) ?? 0
+    a.book.lists[i].remind = .Some(NOW)
+    a.book.lists[i].reminded = .Some(.Yes)
+    let before = a.book.clone()
+    tell(mut a, .Notice { id: h.attic, at: NOW, created: a.book.lists[i].created ?? 0, act: .Later { minutes: 15 } })
+    assert a.past.next(false) == .Some(.Snooze) && a.book.lists[a.book.list_ix(h.attic) ?? 0].alarm_time(a.put_off) == .Some(NOW + 15)
+    tell(mut a, .Past { act: .Back })
+    assert a.book.same(before) && a.put_off.is_empty()
+    a.rings = []
+    tell(mut a, .Tick)
+    assert a.notices.is_empty()
+}

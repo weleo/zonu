@@ -1,0 +1,120 @@
+/// Access for assistants on the same Mac: the switch, what goes over the socket, and why something was refused.
+/// Everything that arrives is input from another program. Nothing here knows the Model Context Protocol
+/// (core/mcp.blood) or a terminal (core/cli.blood).
+namespace zonu.assistant
+
+/// The most a request may weigh. A batch of commands has its own, smaller limit.
+const MOST_ASKED: u64 = 524_288
+/// The complete message, including the JSON-RPC envelope.
+const MOST_ANSWERED: u64 = 8_388_608
+/// A string request ID may take six bytes per input byte plus its quotes. Reserve another 512 bytes
+/// for the framing, the longest resource URI and the newline, even when the app doesn't know the ID.
+const MOST_ID: u64 = 1_024
+const MOST_ROWS: u64 = MOST_ANSWERED - 6 * MOST_ID - 512
+/// The deepest is a subtask's attribute in a project's to-do of a batch: 9 levels, in the arguments of a request.
+const DEPTH: u64 = 12
+/// The most that one command changes, as with links and AppleScript.
+const MOST_ITEMS: u64 = 250
+
+@derive(Copy, Eq)
+pub enum Action { Toggle, CopyPath, CopyPrompt }
+
+/// The switch belongs to this Mac: it is never in the book, its backups, exports or sync.
+pub struct Settings {
+    pub enabled: bool = false
+    pub token: str = ""
+    pub trouble: Trouble = .None
+    pub pending: Option<Action> = .None
+    /// What was last copied, for the word on its button.
+    pub copied: Option<Action> = .None
+    /// Where the tool lies in this copy of the app. Empty when it isn't there.
+    pub tool: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum Trouble { None, File, Socket, TooLong }
+
+pub fn Settings.hide(mut s: Settings) { s.copied = .None }
+
+pub fn Settings.ask(mut s: Settings, action: Action) {
+    s.copied = .None
+    s.pending = .Some(action)
+}
+
+// ---- Refusals ----
+
+@derive(Copy, Eq, Show)
+pub enum Code {
+    Invalid
+    NotFound
+    /// Its series would come apart.
+    Repeats
+    /// A project with open to-dos isn't finished.
+    OpenTodos
+    /// A reminder that is still to come would be lost.
+    Reminder
+    /// The commands behind it don't do this.
+    Refused
+    TooMany
+    TooLong
+    Unknown
+    Busy
+    Limit
+    Save
+    Unauthorized
+    /// These are the client's own.
+    NotRunning
+    Off
+    Unanswered
+}
+
+const CODES: [(Code, str); 16] = [
+    (.Invalid, "invalid"), (.NotFound, "not_found"), (.Repeats, "repeats"), (.OpenTodos, "open_todos"), (.Reminder, "reminder")
+    (.Refused, "refused"), (.TooMany, "too_many"), (.TooLong, "too_long"), (.Unknown, "unknown_tool"), (.Busy, "busy")
+    (.Limit, "limit"), (.Save, "save_failed"), (.Unauthorized, "unauthorized"), (.NotRunning, "not_running"), (.Off, "off")
+    (.Unanswered, "unanswered")
+]
+
+pub fn Code.name(c: Code) -> str {
+    for p in CODES { if p.0 == c { return p.1.clone() } }
+    ""
+}
+
+/// `at` is the parameter it is about. It is always one of our own names, never what the caller wrote.
+@derive(Eq, Show)
+pub struct Fault { pub code: Code, pub at: str = "" }
+
+fn bad(at: str) -> Fault { Fault { code: .Invalid, at: at.clone() } }
+
+// ---- On the wire ----
+
+pub struct Call { pub token: str, pub tool: str, pub arguments: str = "{}" }
+
+/// `arguments` must be JSON already.
+pub fn Call.write(c: Call) -> str {
+    "{\"v\":1,\"token\":${std.json.encode(c.token)},\"tool\":${std.json.encode(c.tool)},\"arguments\":${c.arguments}}"
+}
+
+pub fn read(text: str) -> Option<Call> {
+    if text.len() > MOST_ASKED { return .None }
+    let doc = (try std.json.Doc.parse_with(text, std.json.ParseOptions { max_depth: DEPTH, surrogates: .Reject })).ok()?
+    let root = doc.root()
+    if !zonu.command.members(root, ["v", "token", "tool", "arguments"]) || root.get("v")?.as_u64()? != 1 { return .None }
+    let arguments = root.get("arguments")?
+    if !arguments.is_object() { return .None }
+    .Some(Call { token: root.get("token")?.as_str()?, tool: root.get("tool")?.as_str()?, arguments: arguments.encode() })
+}
+
+pub fn Fault.write(f: Fault) -> str { "-{\"code\":\"${f.code.name()}\",\"at\":${std.json.encode(f.at)}}" }
+
+pub struct Answer { pub result: str = "", pub fault: Option<Fault> = .None }
+
+/// The first byte says which of the two it is.
+pub fn answer(text: str) -> Option<Answer> {
+    if text.starts_with("+") { return .Some(Answer { result: text[1..].clone() }) }
+    if !text.starts_with("-") { return .None }
+    let doc = (try std.json.Doc.parse_with(text[1..], std.json.ParseOptions { max_depth: 2, surrogates: .Reject })).ok()?
+    let (code, at) = (doc.root().get("code")?.as_str()?, doc.root().get("at")?.as_str()?)
+    for p in CODES { if p.1 == code { return .Some(Answer { fault: .Some(Fault { code: p.0, at }) }) } }
+    .None
+}

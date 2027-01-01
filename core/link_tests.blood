@@ -111,7 +111,7 @@ test "URL rate limit uses a rolling window" {
     assert budget.allows(10_000_000_000, 249) && !budget.allows(10_000_000_000, 250)
 }
 
-test "URL changes invalidate stale note history and preserve independent deletion undo" {
+test "URL changes invalidate stale note history and are one step to undo" {
     let a = zonu.App { book: zonu.Book.new() }
     let old = a.book.add(zonu.Todo { id: 0, list: 1, title: "Keep", note: "Old" })
     let removed = a.book.add(zonu.Todo { id: 0, list: 1, title: "Recover" })
@@ -120,15 +120,59 @@ test "URL changes invalidate stale note history and preserve independent deletio
     a.update(.Note { act: .All }, mut cmds)
     a.update(.Note { act: .Erase { to: 0, one: false } }, mut cmds)
     assert a.book.todos[1].note.is_empty()
-    let undo = a.book.remove_todos([removed])
-    a.say("Removed", .Some(move undo), mut cmds)
+    a.update(.Delete { id: removed }, mut cmds)
+    let before = a.book.clone()
     let .Some(out) = execute(a.book, "update?id=$old&notes=New&auth-token=$SECRET") else { assert false; return }
     let .Some(next) = out.book else { assert false; return }
-    install(mut a, move next, out.result.ids)
+    install(mut a, move next, out.result.ids, .Link)
+    // The note's own way back was about other words, so ⌘Z in there is about the link, and doesn't bring back "Old".
     a.update(.Note { act: .Undo }, mut cmds)
+    assert a.book == before && a.can_redo()
+    a.update(.Past { act: .On }, mut cmds)
     assert a.book.todos[0].note == "New"
-    a.update(.Undo, mut cmds)
-    assert a.book.todo_ix(removed).is_some() && a.book.todos[1].note == "New"
+    // The toast was about the deletion, which isn't the last step any more.
+    assert a.toast is .None
+    let after = a.book.clone()
+    a.update(.Past { act: .Back }, mut cmds)
+    assert a.book == before && a.dirty
+    a.update(.Past { act: .Back }, mut cmds)
+    assert a.book.todo_ix(removed).is_some()
+    // Clearing the note was a step of its own.
+    a.update(.Past { act: .Back }, mut cmds)
+    assert a.book.todos[1].note == "Old" && !a.can_undo()
+    for _ in 0..3u64 { a.update(.Past { act: .On }, mut cmds) }
+    assert a.book == after && !a.can_redo()
+}
+
+fn letter(mut a: zonu.App, c: str) {
+    let at = a.title.field.value.len()
+    zonu.app_tests.tell(mut a, .Title { act: .Change { change: zonu.title.Change { op: .Type, anchor: at, caret: at, text: c.clone() } } })
+}
+
+test "a URL that changes many things is one step, and typing before and after it stays apart" {
+    let a = zonu.App { book: zonu.Book.new(), lang: .De }
+    let mine = a.book.add(zonu.Todo { id: 0, list: 1, title: "Tea" })
+    let other = a.book.add(zonu.Todo { id: 0, list: 1, title: "Milk" })
+    let books: Vec<zonu.Book> = [a.book.clone()]
+    a.open_row(mine)
+    letter(mut a, "s")
+    books.push(a.book.clone())
+    let data = ""
+    std.url.encode_component(mut data, "[{\"type\":\"to-do\",\"attributes\":{\"title\":\"One\"}},{\"type\":\"to-do\",\"attributes\":{\"title\":\"Two\"}},{\"type\":\"to-do\",\"operation\":\"update\",\"id\":\"$other\",\"attributes\":{\"title\":\"Oat milk\"}}]")
+    let .Some(out) = execute(a.book, "json?data=$data&auth-token=$SECRET") else { assert false; return }
+    let .Some(next) = out.book else { assert false; return }
+    install(mut a, move next, out.result.ids, .Link)
+    assert a.book.todos.len() == 4 && a.past_title(false) == "Link-Befehl widerrufen" && a.past_title(true) == "Wiederholen"
+    books.push(a.book.clone())
+    letter(mut a, "!")
+    books.push(a.book.clone())
+    assert a.past_title(false) == "Titeländerung widerrufen"
+    for k in [2u64, 1, 0] { zonu.app_tests.tell(mut a, .Past { act: .Back }); assert a.book.same(books[k]) }
+    assert !a.can_undo()
+    zonu.app_tests.tell(mut a, .Past { act: .On })
+    assert a.past_title(true) == "Link-Befehl wiederholen"
+    for k in [2u64, 3] { zonu.app_tests.tell(mut a, .Past { act: .On }); assert a.book.same(books[k]) }
+    assert !a.can_redo()
 }
 
 test "URL Quick Add prepares only fields the bar can show, without saving" {
@@ -194,7 +238,7 @@ test "URL duplication of a template copy never claims its occurrence" {
     for done in [true, false] {
         let .Some(edit) = execute(a.book, "update?id=$id&completed=$done&auth-token=$SECRET") else { assert false; return }
         let .Some(saved) = edit.book else { assert false; return }
-        install(mut a, move saved, edit.result.ids)
+        install(mut a, move saved, edit.result.ids, .Link)
         assert a.dirty && a.book.series(master) is .Some(s) && s.next == (if done { .Some(day + 7) } else { .None })
     }
 }
@@ -224,7 +268,7 @@ test "moving a successor deadline closer by URL keeps the copy when the first re
     let next = [t.id for t in a.book.todos if t.id != id][0]
     let .Some(edit) = execute(a.book, "update?id=$next&deadline=tomorrow&auth-token=$SECRET") else { assert false; return }
     let .Some(saved) = edit.book else { assert false; return }
-    install(mut a, move saved, edit.result.ids)
+    install(mut a, move saved, edit.result.ids, .Link)
     assert a.book.todos.any({ t => t.id == next && t.due == .Some(day + 1) })
     zonu.app_tests.tell(mut a, .Done { id })
     assert a.book.todos.any({ t => t.id == next && t.due == .Some(day + 1) && t.template.is_none() })

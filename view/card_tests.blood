@@ -3,10 +3,7 @@ namespace zonu.card_tests
 const TODAY: i64 = 16779
 const NOW: i64 = 16779 * 1440 + 581
 
-fn tell(mut a: zonu.App, move msg: zonu.Msg) {
-    let cmds = ui.Cmds.new<zonu.Msg>()
-    a.update(move msg, mut cmds)
-}
+fn tell(mut a: zonu.App, move msg: zonu.Msg) { zonu.app_tests.tell(mut a, move msg) }
 
 fn act(mut a: zonu.App, move what: zonu.card.Act) { tell(mut a, .Card { act: move what }) }
 
@@ -230,7 +227,7 @@ test "undoing a deletion shows the to-do again in a list that came with an empty
     let milk = a.book.todos[i].id
     tell(mut a, .Delete { id: milk })
     act(mut a, .Commit)
-    tell(mut a, .Undo)
+    tell(mut a, .Past { act: .Back })
     assert a.book.todo_ix(milk).is_some() && a.book.list_ix(at(a, milk).list).is_some()
     assert a.sections().any({ s => s.ids.contains(milk) })
 }
@@ -279,7 +276,7 @@ test "a restored project can have the same number as a draft's temporary list" {
     assert a.book == b && !a.has_draft()
 }
 
-test "undo still shows a to-do when a replacement book dropped its empty list" {
+test "undo leaves a replacement book alone, and no to-do ever stands in a list that is gone" {
     for deleting in [true, false] {
         for close_first in [true, false] {
             let a = start()
@@ -292,13 +289,78 @@ test "undo still shows a to-do when a replacement book dropped its empty list" {
             else { tell(mut a, .Move { id, list: zonu.INBOX }) }
             let b = a.book.clone()
             b.lists.retain { l => l.loose.is_none() }
-            a.book = move b
+            // Another book, as from another device: the way back knows nothing about it, so it ends.
+            a.book = b.clone()
             if close_first { act(mut a, .Commit) }
-            tell(mut a, .Undo)
+            tell(mut a, .Past { act: .Back })
             if !close_first { act(mut a, .Commit) }
-            assert a.sections().any({ s => s.ids.contains(id) })
+            assert a.book.same(b) && !a.can_undo() && !a.can_redo()
+            assert a.book.todos.all({ t => a.book.list_ix(t.list).is_some() })
         }
     }
+}
+
+test "closing an untouched new to-do leaves the book as it was to the byte and makes no step" {
+    let a = start()
+    let one = put(mut a, "one", 2, bare())
+    tell(mut a, .Star { id: one })
+    tell(mut a, .Due { id: one, day: .Some(TODAY) })
+    tell(mut a, .Past { act: .Back })
+    // Looking at Today is noted, once a day.
+    tell(mut a, .Go { to: .Today })
+    let was = std.json.encode(a.book)
+    a.dirty = false
+    for to in [zonu.Place.Today, .Someday, .Area { id: 4 }, .List { id: 2 }] {
+        tell(mut a, .Go { to })
+        act(mut a, .Insert { at: .Page })
+        assert a.open != 0
+        tell(mut a, .Title { act: .Focus { on: true } })
+        tell(mut a, .Tick)
+        act(mut a, .Commit)
+        assert std.json.encode(a.book) == was && !a.dirty && a.past.len() == 1 && a.can_redo()
+    }
+    tell(mut a, .Past { act: .On })
+    assert at(a, one).due == .Some(TODAY)
+}
+
+test "a new to-do is one step with its first words, wherever it was made" {
+    for to in [zonu.Place.Today, .Someday, .List { id: 2 }] {
+        let a = start()
+        let one = put(mut a, "one", 2, bare())
+        tell(mut a, .Star { id: one })
+        let was = a.book.clone()
+        tell(mut a, .Go { to })
+        act(mut a, .Insert { at: .Page })
+        let id = a.open
+        for text in ["m", "mi", "milk"] { write(mut a, text) }
+        assert a.past.len() == 2 && a.past.next(false) == .Some(.Add)
+        tell(mut a, .Title { act: .Focus { on: false } })
+        tell(mut a, .Note { act: .Type { text: "fresh" } })
+        act(mut a, .Commit)
+        let made = a.book.clone()
+        assert a.past.len() == 3 && a.past.next(false) == .Some(.Note)
+        for _ in 0..2u64 { tell(mut a, .Past { act: .Back }) }
+        assert a.book.same(was) && a.can_undo() && a.can_redo()
+        for _ in 0..2u64 { tell(mut a, .Past { act: .On }) }
+        assert a.book.same(made) && at(a, id).title == "milk" && at(a, id).note == "fresh"
+    }
+}
+
+test "undo while an empty new to-do is open takes back the step before it" {
+    let a = start()
+    let one = put(mut a, "one", 2, bare())
+    tell(mut a, .Star { id: one })
+    tell(mut a, .Go { to: .Today })
+    act(mut a, .Insert { at: .Page })
+    // There is nothing in it to lose, so it closes.
+    tell(mut a, .Past { act: .Back })
+    assert !at(a, one).starred && a.can_redo() && a.book.todos.len() == 1 && a.open == 0 && a.card.fresh is .None
+    tell(mut a, .Past { act: .On })
+    assert at(a, one).starred && a.can_undo()
+    act(mut a, .Insert { at: .Page })
+    // Starred before it has a title, it is still a new to-do.
+    tell(mut a, .Star { id: a.open })
+    assert a.book.todos.len() == 2 && a.past.next(false) == .Some(.Add)
 }
 
 test "a deleted new to-do doesn't come back, empty or not" {
@@ -307,7 +369,7 @@ test "a deleted new to-do doesn't come back, empty or not" {
     tell(mut a, .Go { to: .List { id: 2 } })
     let id = insert(mut a, one, true)
     tell(mut a, .Delete { id })
-    tell(mut a, .Undo)
+    tell(mut a, .Past { act: .Back })
     tell(mut a, .Tick)
     assert titles(a) == "one" && a.open == 0 && a.card.fresh is .None
     let id = insert(mut a, one, true)
@@ -512,6 +574,100 @@ test "insert below the last selection in ten thousand rows" {
     assert a.book.todos[9999].title == "new" && a.book.todos.len() == 10_001
 }
 
+test "a comment that was sent is part of adding a new to-do, and empty again it waits for redo" {
+    for between in [false, true] {
+        let a = start()
+        let other = put(mut a, "other", 2, bare())
+        act(mut a, .Insert { at: .Page })
+        let id = a.open
+        tell(mut a, .CommentDraft { text: "remember me" })
+        // Something else ends the step that adds it, so sending is the next one.
+        if between { tell(mut a, .Star { id: other }) }
+        let before = a.book.clone()
+        tell(mut a, .CommentAdd)
+        tell(mut a, .CommentFocus { on: false })
+        let after = a.book.clone()
+        assert at(a, id).comments[0].text == "remember me" && a.past.next(false) == .Some(if between { .AddComment } else { .Add })
+        tell(mut a, .Past { act: .Back })
+        assert a.can_redo() && (if between { a.book.same(before) } else { a.book.todo_ix(id).is_none() && a.open == 0 })
+        for m in [zonu.Msg.Close, .Go { to: .Today }, .Tick] { tell(mut a, m.clone()) }
+        tell(mut a, .Past { act: .On })
+        assert a.book.same(after)
+    }
+}
+
+test "erasing the comment that kept a new to-do is a step" {
+    let a = start()
+    let other = put(mut a, "other", 2, bare())
+    act(mut a, .Insert { at: .Page })
+    tell(mut a, .CommentDraft { text: "idea" })
+    tell(mut a, .Star { id: other })
+    let before = a.book.clone()
+    tell(mut a, .CommentDraft { text: "" })
+    assert a.book.todos.len() == 1 && a.past.next(false) == .Some(.Delete)
+    tell(mut a, .Past { act: .Back })
+    assert a.book.same(before)
+}
+
+test "a title that is still being composed when its card closes can be taken back, as the first step too" {
+    for close in [zonu.Msg.Close, .Go { to: .Today }, .Card { act: .Commit }] {
+        let a = start()
+        let id = put(mut a, "one", 2, bare())
+        let before = a.book.clone()
+        tell(mut a, .Open { id })
+        tell(mut a, .Title { act: .Focus { on: true } })
+        tell(mut a, .Title { act: .Composing { text: "に" } })
+        // Not in the middle of a word.
+        assert a.book == before && !a.can_undo()
+        tell(mut a, close.clone())
+        assert !a.book.same(before) && a.dirty && a.past.next(false) == .Some(.Title)
+        tell(mut a, .Past { act: .Back })
+        assert a.book.same(before)
+    }
+}
+
+test "a new to-do that is given up while it is being written leaves nothing in the book" {
+    let a = start()
+    tell(mut a, .Go { to: .Today })
+    let before = a.book.clone()
+    act(mut a, .Insert { at: .Page })
+    for _ in 0..2u64 {
+        tell(mut a, .Note { act: .Type { text: "a" } })
+        assert a.book.loose_id(0).is_some() && a.can_undo()
+        tell(mut a, .Note { act: .Undo })
+        assert a.book == before && !a.can_undo()
+    }
+    act(mut a, .Commit)
+    assert a.book == before && !a.can_undo() && !a.can_redo()
+    // Kept in the end, it has its list and numbers of its own.
+    act(mut a, .Insert { at: .Page })
+    tell(mut a, .Note { act: .Type { text: "a" } })
+    tell(mut a, .Note { act: .Undo })
+    tell(mut a, .Note { act: .Type { text: "b" } })
+    let id = a.open
+    // The book is as it was, but its numbers aren't given a second time: the list takes the one after.
+    assert before.next_id == 7 && at(a, id).list >= 8
+    act(mut a, .Commit)
+    let new = put(mut a, "next", 2, bare())
+    assert at(a, id).note == "b" && a.book.loose_id(0) == .Some(at(a, id).list) && zonu.set_of([id, at(a, id).list, new]).len() == 3
+}
+
+test "what is in the Trash doesn't go on naming a list that is deleted for good" {
+    let a = start()
+    let id = put(mut a, "keep", 2, zonu.Todo { heading: .Some(5), ..bare() })
+    let q = zonu.command.Request { verb: "delete" }
+    q.path.push(zonu.command.Selector { kind: "todo", form: "id", key: "$id" })
+    let .Some(r) = zonu.command.script(mut a, move q) else { assert false; return }
+    let .Some(b) = move r.applied.book else { assert false; return }
+    zonu.link.install(mut a, move b, r.applied.result.ids, .Script)
+    tell(mut a, .ListDelete { id: 2 })
+    // The list can still come back, and this one to where it was.
+    assert a.book.trash.todos[0].todo.list == 2 && a.book.trash.todos[0].todo.heading == .Some(5)
+    assert a.book.erase([2]) == 1
+    let .Some(disk) = zonu.store.parse(std.json.encode(a.book)) else { assert false; return }
+    assert a.book.trash.todos[0].todo.list == 0 && a.book.trash == disk.trash
+}
+
 // ---- Its place on the page ----
 
 fn shown(a: zonu.App) -> str {
@@ -592,7 +748,7 @@ test "an installed title is literal even with the editor open" {
     tell(mut a, .Title { act: .Focus { on: true } })
     let b = a.book.clone()
     b.todos[0].title = "Paint tomorrow"
-    zonu.link.install(mut a, b.clone(), [id])
+    zonu.link.install(mut a, b.clone(), [id], .Link)
     assert a.book == b
 }
 
@@ -623,7 +779,7 @@ test "the last note composition goes to Trash and back with its to-do" {
     assert a.note.mark == "壁"
     tell(mut a, .Delete { id })
     assert a.book.trash.todos[0].todo.note == "壁"
-    tell(mut a, .Undo)
+    tell(mut a, .Past { act: .Back })
     assert at(a, id).note == "壁"
 }
 
@@ -713,4 +869,61 @@ test "with Quick Add in front the menu leaves the to-do behind it alone" {
     assert is_on(a, .Duplicate) && is_on(a, .Parent) && is_on(a, .Repeat)
     a.bar.up = .Some(zonu.BarSpot { x: 0.0, top: 0.0, wide: 600.0 })
     assert !is_on(a, .Duplicate) && !is_on(a, .Parent) && !is_on(a, .Repeat) && zonu.menu.msgs(a, .Repeat).is_empty()
+}
+
+test "a saved card under a tag filter stays visible without inheriting tags" {
+    let a = start()
+    let tag = a.book.make_tag("Work")?
+    let id = put(mut a, "one", zonu.INBOX, zonu.Todo { tags: [tag], ..bare() })
+    tell(mut a, .Tag { act: .Filter { id: tag } })
+    let x = insert(mut a, id, true)
+    write(mut a, "two")
+    act(mut a, .Commit)
+    assert a.visible() == [id, x] && at(a, x).tags.is_empty()
+}
+
+test "dropping Add on another list preserves words waiting in the add bar" {
+    let a = start()
+    tell(mut a, .Draft { text: "Still writing" })
+    act(mut a, .Insert { at: .Place { to: .List { id: 2 } } })
+    assert a.open_todo() is .Some(t) && t.list == 2 && a.draft == "Still writing"
+}
+
+test "a finished project takes no new card on its page or in the sidebar" {
+    let a = start()
+    let project = a.book.lists[1].id
+    tell(mut a, .Go { to: .List { id: project } })
+    tell(mut a, .Project { act: .Finish { ids: [project], cancel: false } })
+    assert a.book.lists[1].done_at.is_some()
+    let before = a.book.clone()
+    for at in [zonu.card.Target.Page, .Place { to: .List { id: project } }] {
+        act(mut a, .Insert { at })
+        assert a.open == 0 && a.book == before
+    }
+    act(mut a, .New)
+    assert a.open_todo() is .Some(t) && t.list == zonu.INBOX
+}
+
+test "Quick Add saves to the Inbox when its project is finished before save" {
+    let a = start()
+    let project = a.book.lists[1].id
+    a.bar.to = .Project { id: project }
+    a.bar.text = "Shelves"
+    a.book.lists[1].done_at = .Some(a.minute)
+    assert !a.goals("", false).any({ g => g.to == (.Project { id: project }) })
+    assert a.entry_save() && a.book.todos.len() == 1
+    assert a.book.todos[0].title == "Shelves" && a.book.todos[0].list == zonu.INBOX
+}
+
+test "New from search preserves the unfinished add bar" {
+    for drag in [false, true] {
+        let a = start()
+        tell(mut a, .Go { to: .List { id: 2 } })
+        tell(mut a, .Draft { text: "Still writing" })
+        tell(mut a, .Search { text: "books" })
+        assert a.draft == "Still writing"
+        act(mut a, if drag { .Insert { at: .Place { to: .List { id: zonu.INBOX } } } } else { .New })
+        assert a.open_todo() is .Some(t) && t.list == zonu.INBOX
+        assert a.draft == "Still writing"
+    }
 }
