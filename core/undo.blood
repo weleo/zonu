@@ -471,7 +471,12 @@ struct Step {
 /// Something that is being typed, or set bit by bit. All of it is one step, which is made when it ends. It is about one
 /// field of the to-do that is open in `here`, or about its subtask `id`.
 @derive(Copy, Eq)
-struct Run { what: zonu.What, id: u64, here: Here }
+struct Run { what: zonu.What, id: u64, here: Here, first_tag: u64 = std.u64.MAX }
+
+/// A title can pick up a tag somebody else just made. Only tags allocated from here on belong to this typing.
+fn History.adopting(mut h: History, first: u64) {
+    if h.run is .Some(r) { h.run = .Some(Run { first_tag: first, ..r }) }
+}
 
 /// Whether the field that `r` is about says the same in both.
 fn Run.is_same(r: Run, x: zonu.Todo, y: zonu.Todo) -> bool {
@@ -525,7 +530,7 @@ fn Run.take_out(r: Run, mut b: zonu.Book, mut off: Vec<zonu.PutOff>, kept: zonu.
     let id = r.here.open
     // The tags that were made for it as well.
     if r.what is .Add | .Title && b.todo_ix(id) is .Some(k) {
-        let mine = [x for x in b.todos[k].tags if !kept.tags.any({ t => t.id == x })]
+        let mine = [x for x in b.todos[k].tags if x >= r.first_tag && !kept.tags.any({ t => t.id == x })]
         b.tags.retain { t => !mine.contains(t.id) }
     }
     if r.what is .Add && kept.todo_ix(id).is_none() { b.todos.retain { t => t.id != id } }
@@ -549,19 +554,18 @@ fn Run.changed(r: Run, kept: zonu.Book, was: Vec<zonu.PutOff>, now: zonu.Book, o
 }
 
 /// Whether `c` is part of adding to-do `id`: itself, the hidden list it may need, and where it stands.
-fn is_new(c: Change, id: u64, now: zonu.Book) -> bool {
+fn is_new(c: Change, id: u64, first_tag: u64, now: zonu.Book) -> bool {
     match c {
         .Todos { p } => p.values.is_empty() && p.spots.is_empty() && p.fresh.len() == 1 && p.fresh[0] == id
-        .Lists { p } => p.values.is_empty() && p.spots.is_empty() && p.fresh.len() == 1 && now.list_ix(p.fresh[0]) is .Some(i) && now.lists[i].loose.is_some()
-        .Order { .. } | .Today { .. } => true
-        .Tags { .. } => c.is_new_tags(id, now)
+        .Lists { p } => p.values.is_empty() && p.spots.is_empty() && p.fresh.len() == 1 && now.list_ix(p.fresh[0]) is .Some(i) && now.lists[i].loose.is_some() && now.todo_ix(id) is .Some(k) && now.todos[k].list == p.fresh[0]
+        .Tags { .. } => c.is_new_tags(id, first_tag, now)
         _ => false
     }
 }
 
 /// Whether all it says is that there are more tags now, and to-do `id` has them. A title makes those it names.
-fn Change.is_new_tags(c: Change, id: u64, now: zonu.Book) -> bool {
-    c is .Tags { p } && p.values.is_empty() && p.spots.is_empty() && now.todo_ix(id) is .Some(k) && p.fresh.all({ x => now.todos[k].tags.contains(x) })
+fn Change.is_new_tags(c: Change, id: u64, first_tag: u64, now: zonu.Book) -> bool {
+    c is .Tags { p } && p.values.is_empty() && p.spots.is_empty() && now.todo_ix(id) is .Some(k) && p.fresh.all({ x => x >= first_tag && now.todos[k].tags.contains(x) })
 }
 
 /// Whether to-do `id` is gone and nothing else is different. A new one goes with the last that was in it.
@@ -574,8 +578,8 @@ fn Run.is_all(r: Run, changes: Vec<Change>, was: Vec<zonu.PutOff>, now: zonu.Boo
     let id = r.here.open
     if !(if r.what is .Reminder { snoozes_but(was, id) == snoozes_but(off, id) } else { was == off }) { return false }
     if changes.is_empty() { return true }
-    if r.what is .Add { return changes.all({ c => is_new(c, r.id, now) }) }
-    if changes.len() != (if r.what is .Title && changes.any({ c => c.is_new_tags(id, now) }) { 2 } else { 1 }) { return false }
+    if r.what is .Add { return changes.all({ c => is_new(c, r.id, r.first_tag, now) }) }
+    if changes.len() != (if r.what is .Title && changes.any({ c => c.is_new_tags(id, r.first_tag, now) }) { 2 } else { 1 }) { return false }
     let .Todos { p } = changes[0] else { return false }
     if !p.spots.is_empty() || !p.fresh.is_empty() || p.values.len() != 1 || p.values[0].id != id { return false }
     let .Some(k) = now.todo_ix(id) else { return false }
@@ -598,6 +602,7 @@ pub struct History {
     priv back: Vec<Step> = []
     priv on: Vec<Step> = []
     priv run: Option<Run> = .None
+    priv written: Option<Written> = .None
     /// What this run is about is something else now than when it began.
     priv typed: bool = false
     /// Something was forgotten since `App.forget_unsent` looked.
@@ -774,6 +779,7 @@ pub fn History.start(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>, what: 
     let made = h.finish(b, off)
     h.ready(b, off)
     h.run = .Some(Run { what, id, here })
+    h.wrote(b, here.open)
     made
 }
 
@@ -784,23 +790,8 @@ pub fn History.type_on(mut h: History, mut b: zonu.Book, off: Vec<zonu.PutOff>) 
     h.typed = r.changed(h.kept, h.off, b, off)
     // A reminder that is what it was leaves no trace of being set either.
     if !h.typed && r.what is .Reminder && h.kept.todo_ix(r.here.open) is .Some(i) && b.todo_ix(r.here.open) is .Some(k) { r.give(mut b.todos[k], h.kept.todos[i]) }
+    h.wrote(b, r.here.open)
     h.typed
-}
-
-/// Right after a letter. In a title that changes nothing but the title: its tags and dates follow when it is left. If they are
-/// different already, something from outside did that, behind the history. So that ends, and only the title is being typed.
-pub fn History.only_words(mut h: History, b: zonu.Book) {
-    let .Some(r) = h.run else { return }
-    if !(r.what is .Title) { return }
-    let (.Some(i), .Some(k)) = (h.kept.todo_ix(r.here.open), b.todo_ix(r.here.open)) else { return }
-    let x = h.kept.todos[i].clone()
-    r.give(mut x, b.todos[k])
-    x.title = h.kept.todos[i].title.clone()
-    if x == h.kept.todos[i] { return }
-    h.kept.todos[i] = move x
-    h.back = []
-    h.on = []
-    h.cut = true
 }
 
 /// What is being typed, and where that is, or nothing.
@@ -812,6 +803,7 @@ pub fn History.is_typing(h: History, what: zonu.What, id: u64) -> bool { h.run i
 /// Ends the run. True if it made a step: one that ended where it began doesn't.
 pub fn History.finish(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>) -> bool {
     h.typed = false
+    h.written = .None
     let .Some(r) = std.mem.replace(mut h.run, .None) else { return false }
     let changes = look(mut h.kept, b)
     if r.is_all(changes, h.off, b, off) { return h.add(move changes, off, r.what, r.here) }
