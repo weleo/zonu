@@ -102,7 +102,8 @@ to-do, ⌥⇧⌘F replaces there (`view/find_bar.blood`).
 
 The window goes down to 360 × 420 points (`core/window_state.blood`). Below 560 the sidebar steps aside by itself and comes back
 above that; asking for it widens the window. Its edge can be dragged, two fingers sideways hide and show it, and the toolbar
-(`core/toolbar.blood`) keeps only the buttons that fit. Zonu opens as it was left, on the page it showed last.
+(`core/toolbar.blood`) keeps only the buttons that fit. Zonu opens as it was left, on the page it showed last. A swipe that
+begins over a to-do is about that one (`core/row_swipe.blood`): right opens When, left selects it or lets go of it.
 
 Search differs from Wunderlist's on purpose. The box in the title bar opens Quick Search over the page (`core/travel.blood`,
 `view/travel.blood`), as typing anywhere does, and the page changes only when something is chosen. All results, also from

@@ -282,3 +282,72 @@ test "every draft keeps what is still there after undo, and is never saved with 
         assert a.book.todos.any({ t => t.title == "Ring Mum" && t.tags.contains(old) })
     }
 }
+
+test "waiting comments push old steps out, and the newest step and every comment stay" {
+    let a = start()
+    let first = put(mut a, "a", zonu.INBOX, bare())
+    let last = put(mut a, "b", zonu.INBOX, bare())
+    a.book.todos[a.book.todo_ix(first) ?? 99].note = std.text.repeat("a", 1_100_000)
+    for _ in 0..9u64 { tell(mut a, .Star { id: first }) }
+    let text = std.text.repeat("🌱", 2_000_000)
+    for id in [first, last] {
+        tell(mut a, .Open { id })
+        tell(mut a, .CommentDraft { text: text.clone() })
+        tell(mut a, .Close)
+        assert a.card.unsent.contains(id) && a.can_undo()
+        if id == first { assert a.past.weight() + text.len() <= zonu.undo.MOST_BYTES }
+    }
+    assert a.card.unsent.len() == 2 && a.past.len() == 1
+    tell(mut a, .Past { act: .Back })
+    tell(mut a, .Open { id: last })
+    assert a.comment_draft == text && a.can_redo()
+}
+
+test "waiting comments lose an unreachable draft before a live one when undo makes a large redo step" {
+    let a = start()
+    let live = put(mut a, "live", zonu.INBOX, bare())
+    let text = std.text.repeat("a", 6_000_000)
+    tell(mut a, .Open { id: live })
+    tell(mut a, .CommentDraft { text: text.clone() })
+    tell(mut a, .Close)
+
+    // Only undo needs to store the long note, so both drafts fit until then.
+    let next = a.book.clone()
+    next.todos[0].note = std.text.repeat("n", 5_000_000)
+    a.take_over(move next, .Script)
+    tell(mut a, .Draft { text: "added" })
+    tell(mut a, .Add)
+    let added = a.book.todos[1].id
+    tell(mut a, .Open { id: added })
+    tell(mut a, .CommentDraft { text: std.text.repeat("b", 6_000_000) })
+    tell(mut a, .Close)
+    tell(mut a, .Past { act: .Back })
+    assert a.book.todo_ix(added).is_none() && a.card.unsent.len() == 2
+
+    tell(mut a, .Past { act: .Back })
+    assert a.past.next(true) == .Some(.Script) && !a.card.unsent.contains(added)
+    tell(mut a, .Open { id: live })
+    assert a.comment_draft == text && a.book.todos[0].note.is_empty()
+}
+
+test "a step larger than the history limit drops no comment of a to-do that is there or can come back" {
+    let a = start()
+    let live = put(mut a, "live", zonu.INBOX, bare())
+    let other = put(mut a, "other", zonu.INBOX, bare())
+    a.book.todos[a.book.todo_ix(other) ?? 99].note = std.text.repeat("n", zonu.undo.MOST_BYTES)
+    for id in [live, other] {
+        tell(mut a, .Open { id })
+        tell(mut a, .CommentDraft { text: "Call back on Monday" })
+        tell(mut a, .Close)
+    }
+    tell(mut a, .Star { id: other })
+    let next = a.book.clone()
+    next.todos = [t for t in move next.todos if t.id != other]
+    a.take_over(move next, .Script)
+    assert a.past.weight() > zonu.undo.MOST_BYTES && a.past.len() == 1 && a.card.unsent.len() == 2
+    tell(mut a, .Past { act: .Back })
+    for id in [live, other] {
+        tell(mut a, .Open { id })
+        assert a.comment_draft == "Call back on Monday"
+    }
+}

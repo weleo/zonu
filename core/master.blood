@@ -1,0 +1,139 @@
+/// The title, the note and the checklist of a template, in a sheet of their own. What is changed there goes into the
+/// copies that are still to come; those that are there already keep theirs. The tags are in core/tagging.blood.
+namespace zonu
+
+/// A line of the checklist.
+@derive(Eq)
+pub struct MasterStep {
+    /// Names the line while the sheet is open.
+    pub key: u64
+    /// Its number in the book, or 0 for a new one.
+    pub id: u64 = 0
+    pub title: str = ""
+}
+
+/// What the sheet holds until it is saved. Its title is `App.naming`, and `App.note` writes in its note.
+@derive(Eq)
+pub struct MasterText {
+    pub id: u64
+    pub note: str = ""
+    pub steps: Vec<zonu.MasterStep> = []
+    last: u64 = 0
+}
+
+@derive(Eq)
+pub enum MasterAct {
+    Open { id: u64 }
+    /// A new line at the end of the checklist.
+    Add
+    Step { key: u64, text: str }
+    /// Return in a line: another one under it.
+    Next { key: u64 }
+    Drop { key: u64 }
+    Walk { key: u64, down: bool }
+    Save
+}
+
+/// What the sheet for template `id` starts with. Only a to-do has a note and a checklist of its own.
+pub fn Book.master_text(b: zonu.Book, id: u64) -> Option<zonu.MasterText> {
+    let .Todo { at } = b.master(id)? else { return .None }
+    let t = b.templates.todos[at].todo
+    let out = zonu.MasterText { id, note: t.note.clone() }
+    for s in t.steps { let _ = out.add(out.steps.len(), s.id, s.title) }
+    .Some(move out)
+}
+
+priv fn MasterText.add(mut x: zonu.MasterText, at: u64, id: u64, title: str) -> u64 {
+    x.last += 1
+    zonu.put(mut x.steps, std.num.min(at, x.steps.len()), zonu.MasterStep { key: x.last, id, title: title.clone() })
+    x.last
+}
+
+/// Saves the sheet and says whether that changed anything. An empty title changes none, and empty lines are left out.
+pub fn Book.save_master(mut b: zonu.Book, x: zonu.MasterText, title: str) -> bool {
+    let .Some(.Todo { at }) = b.master(x.id) else { return false }
+    let was = b.templates.todos[at].clone()
+    b.name_master(x.id, title)
+    let steps: Vec<zonu.Step> = []
+    for s in x.steps {
+        let words = zonu.share.one_line(s.title)
+        if words.is_empty() { continue }
+        let old = was.todo.steps.find_index({ o => o.id == s.id && s.id != 0 })
+        let step = if old is .Some(i) { was.todo.steps[i].clone() } else { zonu.Step { id: b.fresh_id(), title: "" } }
+        // A line that nobody touched stays as it is, whatever is in it.
+        if words != zonu.share.one_line(step.title) { step.title = move words }
+        steps.push(move step)
+    }
+    b.templates.todos[at].todo.note = x.note.clone()
+    b.templates.todos[at].todo.steps = move steps
+    b.templates.todos[at] != was
+}
+
+/// Does `act` and says where the keyboard goes.
+fn App.master_step(mut a: zonu.App, move act: zonu.MasterAct) -> zonu.EntryCaret {
+    if act is .Open { id } {
+        a.popup = .None
+        let .Some(x) = a.book.master_text(id) else { return .Stay }
+        // The open to-do gives up the note editor.
+        if a.open != 0 { a.show(0) } else if a.note.large { a.leave_note() }
+        a.start_naming(a.book.master_name(id) ?? "")
+        a.note.open(id, x.note.len())
+        let _ = a.note.doc.sync(x.note)
+        a.repeats.text = .Some(move x)
+        a.popup = .Master
+        return .Note
+    }
+    let .Some(x) = std.mem.replace(mut a.repeats.text, .None) else { return .Stay }
+    let to = a.write_master_step(mut x, move act)
+    a.repeats.text = .Some(move x)
+    to
+}
+
+priv fn App.write_master_step(mut a: zonu.App, mut x: zonu.MasterText, move act: zonu.MasterAct) -> zonu.EntryCaret {
+    match move act {
+        .Open { .. } => .Stay
+        .Add => {
+            // A line that is still empty is the new one.
+            let n = x.steps.len()
+            .Step { id: if n > 0 && x.steps[n - 1].title.is_empty() { x.steps[n - 1].key } else { x.add(n, 0, "") } }
+        }
+        .Step { key, text } => {
+            if x.step_ix(key) is .Some(i) { x.steps[i].title = move text }
+            .Stay
+        }
+        .Next { key } => {
+            let .Some(i) = x.step_ix(key) else { return .Stay }
+            .Step { id: if x.steps[i].title.trim_view().is_empty() { key } else { x.add(i + 1, 0, "") } }
+        }
+        .Drop { key } => {
+            let .Some(i) = x.step_ix(key) else { return .Stay }
+            x.steps.retain { s => s.key != key }
+            if x.steps.is_empty() { .Note } else { .Step { id: x.steps[if i == 0 { 0 } else { i - 1 }].key } }
+        }
+        .Walk { key, down } => {
+            let .Some(i) = x.step_ix(key) else { return .Stay }
+            if down { if i + 1 < x.steps.len() { .Step { id: x.steps[i + 1].key } } else { .Stay } }
+            else if i > 0 { .Step { id: x.steps[i - 1].key } } else { .Note }
+        }
+        .Save => {
+            a.note.settle_mark(mut x.note)
+            if a.book.save_master(x, a.new_name()) { a.dirty = true }
+            a.hear(.Placed)
+            a.popup = .None
+            .Stay
+        }
+    }
+}
+
+fn MasterText.step_ix(x: zonu.MasterText, key: u64) -> Option<u64> { x.steps.find_index({ s => s.key == key }) }
+
+/// Once the sheet is gone, so is what it held. The tag picker in front of it lets it be.
+fn App.leave_master(mut a: zonu.App) {
+    if a.repeats.text.is_none() || a.popup is .Master || a.popup is .Tags { return }
+    a.paste_session += 1
+    a.repeats.text = .None
+    a.leave_note()
+    a.note.mark = ""
+    a.note.hand_over()
+    a.note.doc = zonu.markdown.Doc.new()
+}

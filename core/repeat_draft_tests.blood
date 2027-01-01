@@ -148,7 +148,69 @@ test "the days of a month or year are what is lit in the dialog" {
     change(mut d, [.Weekdays { on: false }, .Date { day: 1 }])
     assert said(d) == "every month on the 1st and 31st: 0 1 31"
     change(mut d, [.Every { every: .Year }, .Month { month: 2 }, .Date { day: 0 }, .Date { day: 31 }])
-    assert said(d) == "every year on the last day of February and last day of December: 0 59 365"
+    assert said(d) == "every year on the last day of February and 31 Dec: 0 59 365"
+}
+
+test "each month of a year has days of its own" {
+    let d = plan(book(zonu.Todo { id: 1, list: zonu.INBOX, title: "Birthdays" }), .Todo { id: 1 })
+    change(mut d, [.Every { every: .Year }, .Month { month: 3 }, .Date { day: 4 }, .Date { day: 31 }, .Month { month: 5 }, .Date { day: 9 }])
+    assert said(d) == "every year on 4 Mar, 4 May, 9 May and 31 Dec: 0 63 124" && d.shown() == 5
+    // A month that is in already only shows its days.
+    change(mut d, [.Month { month: 12 }, .Date { day: 24 }])
+    assert d.named().days == [24, 31] && d.named().months == [3, 5, 12]
+    change(mut d, [.Month { month: 5 }, .Weekdays { on: true }, .Month { month: 3 }, .Month { month: 3 }])
+    assert d.named().months == [5, 12] && d.shown() == 5 && !d.named().nths.is_empty()
+    // The last one stays.
+    change(mut d, [.Month { month: 5 }, .Month { month: 12 }, .Month { month: 12 }])
+    assert said(d) == "every year on 24 Dec and 31 Dec: 0 358 365"
+}
+
+test "a template gets another note, checklist and tags, and its copies keep theirs" {
+    let b = book(zonu.Todo { id: 1, list: zonu.INBOX, title: "Water", note: "Slowly", tags: [70] })
+    b.tags = [zonu.Tag { id: 70, name: "Home" }, zonu.Tag { id: 71, name: "Garden" }]
+    b.todos[0].steps = [zonu.Step { id: 50, title: "Can" }, zonu.Step { id: 51, title: "Fern" }]
+    let id = b.save_repeat(plan(b, .Todo { id: 1 }), "", false, TODAY, NOW) ?? 0
+    let was = b.todos[0].clone()
+    let first = b.templates.todos[0].todo.steps[0].id
+    let .Some(x) = b.master_text(id) else { assert false; return }
+    let same = b.clone()
+    assert !same.save_master(x, "Water") && same.templates == b.templates
+    x.note = "Only the fern"
+    x.steps[1].title = "  "
+    x.steps.push(zonu.MasterStep { key: 9, title: "Cactus" })
+    assert b.save_master(x, "Water the plants") && b.give_tag([.Template { id }], 71) == 1 && b.give_tag([.Template { id }], 71) == 0
+    assert (try { b.take_tag([.Template { id }], 70)? }) is .Ok(1)
+    let t = b.templates.todos[0].todo
+    assert t.steps[0].id == first && [s.title.clone() for s in t.steps] == ["Can", "Cactus"] && t.tags == [71]
+    let _ = b.repeat_until(TODAY + 7, NOW + 7 * 1440, Set.new<u64>())
+    let i: u64 = if b.todos[0].id == 1 { 0 } else { 1 }
+    let (old, now) = (b.todos[i].clone(), b.todos[1 - i].clone())
+    assert (old.title.clone(), old.note.clone(), old.tags.clone(), old.steps.clone()) == (was.title, was.note, was.tags, was.steps)
+    assert (now.title.clone(), now.note.clone(), now.tags.clone()) == ("Water the plants", "Only the fern", [71])
+    assert [s.title.clone() for s in now.steps] == ["Can", "Cactus"]
+}
+
+test "the sheet of a template writes only there, and only when it is saved" {
+    let b = book(zonu.Todo { id: 1, list: zonu.INBOX, title: "Water", note: "Slowly" })
+    b.tags = [zonu.Tag { id: 70, name: "Home" }]
+    let id = b.save_repeat(plan(b, .Todo { id: 1 }), "", false, TODAY, NOW) ?? 0
+    let a = zonu.App { book: move b, today: TODAY, minute: NOW }
+    a.bring_repeats()
+    zonu.app_tests.tell(mut a, .Open { id: 1 })
+    let was = a.book.clone()
+    let write: Vec<zonu.Msg> = [.Master { act: .Open { id } }, .Note { act: .Type { text: " but surely" } }, .Master { act: .Add }, .Master { act: .Step { key: 1, text: "Can" } }]
+    for m in write { zonu.app_tests.tell(mut a, m.clone()) }
+    assert a.open == 0 && a.popup is .Master
+    zonu.app_tests.tell(mut a, .Escape)
+    assert a.popup is .None && a.repeats.text is .None && a.book.todos == was.todos && a.book.templates == was.templates
+    for m in write { zonu.app_tests.tell(mut a, m.clone()) }
+    // The tag picker stands in front of the sheet for a while.
+    for m in [zonu.Msg.Tag { act: .Pick { owners: [] } }, .Tag { act: .Press { id: 70 } }, .Tag { act: .Leave }] { zonu.app_tests.tell(mut a, m.clone()) }
+    assert a.popup is .Master
+    zonu.app_tests.tell(mut a, .Master { act: .Save })
+    let t = a.book.templates.todos[0].todo
+    assert t.note == "Slowly but surely" && t.steps.len() == 1 && t.steps[0].title == "Can" && t.tags == [70]
+    assert a.book.todos == was.todos && a.repeats.text is .None
 }
 
 test "another day for the next one asks whether the rest move along" {

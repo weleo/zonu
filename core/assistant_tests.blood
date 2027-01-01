@@ -70,6 +70,28 @@ test "what is made is there in full, and titles and notes stay text" {
     assert a.book.todos[a.book.todos.len() - 1].list == (a.book.loose_id(0) ?? 0)
 }
 
+test "an edit dates just what it changes, and its answer says so" {
+    let a = start()
+    let garden = a.book.add_list("Garden")
+    ask(mut a, "create_todo", r#"{"title":"Seeds"}"#)
+    ask(mut a, "create_todo", r#"{"title":"Post"}"#)
+    let (first, other) = (a.book.todos[0].id, a.book.todos[1].clone())
+    assert a.book.todos[0].changed.is_none()
+    a.minute += 5
+    assert ask(mut a, "update_todo", "{\"id\":$first,\"title\":\"Beans\"}").contains("\"changed\":\"${moment(a.minute)}\"")
+    let edited = a.minute
+    // The same words again are no edit.
+    a.minute += 5
+    ask(mut a, "update_todo", "{\"id\":$first,\"title\":\"Beans\"}")
+    assert a.book.todos[0].changed == .Some(edited) && a.book.todos[1] == other
+    ask(mut a, "update_project", "{\"id\":$garden,\"notes\":\"Shade\"}")
+    ask(mut a, "move_items", "{\"ids\":[$first],\"project_id\":$garden}")
+    assert a.book.lists[1].changed == .Some(a.minute) && a.book.todos[0].changed == .Some(a.minute)
+    a.minute += 5
+    ask(mut a, "batch_json", "{\"items\":[{\"type\":\"to-do\",\"operation\":\"update\",\"id\":\"$first\",\"attributes\":{\"notes\":\"Red\"}}]}")
+    assert a.book.todos[0].note == "Red" && a.book.todos[0].changed == .Some(a.minute) && a.book.todos[1] == other
+}
+
 test "parameters are checked before anything happens" {
     let a = start()
     let id = a.book.add(zonu.Todo { id: 0, list: 1, title: "One" })
@@ -418,4 +440,54 @@ test "an assistant batch checks intermediate projects even after a rename" {
     let edits = ["{\"type\":\"to-do\",\"operation\":\"update\",\"id\":$id,\"attributes\":{\"list\":\"$to\"}}" for to in ["Closed", ""]]
     assert ask(mut a, "batch_json", "{\"items\":[$rename,${std.text.join(edits, ",")}]}") == "refused items"
     assert a.book.lists[1].name == "Old" && a.book.todos[0].list == 1
+}
+
+test "a batch does nothing halfway with the dates, tags and states that links can set" {
+    let a = start()
+    let list = a.book.add_list("Garden")
+    let rep = a.book.add(zonu.Todo { id: 0, list, title: "Daily", due: .Some(DAY), repeat: .Some(zonu.Repeat { every: .Day }) })
+    let bell = a.book.add(zonu.Todo { id: 0, list, title: "Bell", when: .Some(.Day { day: DAY + 1 }), remind: .Some((DAY + 1) * 1440 + 540) })
+    let before = std.json.encode(a.book)
+    for (item, said) in [
+        ("\"to-do\",\"operation\":\"update\",\"id\":$rep,\"attributes\":{\"when\":\"today\"}", "repeats items")
+        ("\"to-do\",\"operation\":\"update\",\"id\":$rep,\"attributes\":{\"canceled\":true}", "repeats items")
+        ("\"to-do\",\"operation\":\"update\",\"id\":$bell,\"attributes\":{\"when\":\"someday\"}", "reminder items")
+        ("\"to-do\",\"operation\":\"update\",\"id\":$bell,\"attributes\":{\"when\":\"2001-01-01\"}", "reminder items")
+        ("\"to-do\",\"attributes\":{\"title\":\"x\",\"tags\":[\"Nobody\"]}", "refused items")
+        ("\"project\",\"operation\":\"update\",\"id\":$list,\"attributes\":{\"completed\":true}", "open_todos items")
+        ("\"project\",\"attributes\":{\"title\":\"x\",\"canceled\":true,\"items\":[{\"type\":\"to-do\",\"attributes\":{\"title\":\"y\"}}]}", "open_todos items")
+    ] {
+        assert ask(mut a, "batch_json", "{\"items\":[{\"type\":\"to-do\",\"attributes\":{\"title\":\"Fine\"}},{\"type\":$item}]}") == said
+        assert std.json.encode(a.book) == before
+    }
+    assert ask(mut a, "batch_json", "{\"items\":[{\"type\":\"to-do\",\"operation\":\"update\",\"id\":$bell,\"attributes\":{\"when\":\"in 3 days\"}}]}").contains("$bell")
+    assert a.book.todos[1].remind == .Some((DAY + 3) * 1440 + 540)
+}
+
+test "assistant batches check every change against the preceding one" {
+    let a = start()
+    let list = a.book.add_list("Trip")
+    let id = a.book.add(zonu.Todo { id: 0, list, title: "Pack" })
+    let before = std.json.encode(a.book)
+    let todo = "{\"type\":\"to-do\",\"operation\":\"update\",\"id\":$id,\"attributes\":"
+    let project = "{\"type\":\"project\",\"operation\":\"update\",\"id\":$list,\"attributes\":"
+    let finish = "$project{\"completed\":true}}"
+    let open = "$project{\"completed\":false}}"
+    // The first request to finish was impossible, even if the last one would work.
+    let done = "$todo{\"completed\":true}}"
+    assert ask(mut a, "batch_json", "{\"items\":[$finish,$done,$finish]}") == "open_todos items"
+    for last in ["{\"when\":\"someday\"}", "{\"list-id\":\"\"}"] {
+        assert ask(mut a, "batch_json", "{\"items\":[$todo{\"when\":\"tomorrow@09:00\"}},$todo$last}]}") == "reminder items"
+    }
+    assert std.json.encode(a.book) == before
+    assert ask(mut a, "batch_json", "{\"items\":[$done,$finish,$open]}").contains("\"ids\"")
+    assert a.book.todos[0].is_done() && a.book.lists[1].done_at.is_none()
+}
+
+test "assistant batches count a new loose list just like a single change" {
+    let a = start()
+    let row = r#"{"type":"to-do","attributes":{"title":"Pack","when":"tomorrow"}}"#
+    let rows = std.text.join([row.clone() for _ in 0..250], ",")
+    assert ask(mut a, "batch_json", "{\"items\":[$rows]}") == "too_many items"
+    assert a.book.todos.is_empty() && a.book.lists.len() == 1
 }
