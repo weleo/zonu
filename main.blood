@@ -61,13 +61,15 @@ pub fn main() -> u8 {
         zonu.restore.Dialog, zonu.link.Mac, zonu.access.Mac, zonu.updates.Up,
         // Enable each service in both lists when its first function is added.
         zonu.script.Script,
-        // zonu.drag.Drag,
+        zonu.drag.Drag,
+        zonu.board.Board,
         zonu.services.Services,
         zonu.share.Share,
         zonu.front.Front,
         zonu.remind.Notify,
-        // zonu.events.Events,
+        zonu.events.Events,
     } {
+        zonu.board.Board.serve()
         let input = std.sync.Channel.new<zonu.updates.Request>(0)
         defer std.sync.Channel.release(move input)
         let out = std.sync.Channel.new<zonu.updates.Reply>(0)
@@ -96,17 +98,17 @@ pub fn main() -> u8 {
 }
 
 fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu.updates.Reply>) -> u8 needs {
-    std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.MacUnsafeHost,
+    std.sys.Env, std.sys.Fs, std.sys.Net, std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.MacUnsafeHost,
     zonu.wall.Metal, ui.desktop.Host, zonu.host.Mac, zonu.handout.Paper, zonu.previews.Lens, zonu.drops.Zone,
     zonu.restore.Dialog, zonu.link.Mac, std.sys.Random, zonu.access.Mac, zonu.updates.Up,
     // Enable each service in both lists when its first function is added.
     zonu.script.Script,
-    // zonu.drag.Drag,
+    zonu.drag.Drag, zonu.board.Board,
     zonu.services.Services,
     zonu.share.Share,
     zonu.front.Front,
     zonu.remind.Notify,
-    // zonu.events.Events,
+    zonu.events.Events,
 } {
     let jobs = std.sync.Channel.new<zonu.previews.Job>(1)
     defer std.sync.Channel.release(move jobs)
@@ -162,8 +164,10 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         let a = zonu.App { book: move book, lang, today, minute, month: zonu.dates.first_of_month(today), home: zonu.tilde(dir, std.sys.home_dir() ?? "") }
         if intact { a.log_yesterday() }
         zonu.host.theme(a.book.prefs.theme)
+        a.deletions = zonu.Deletions.new(zonu.host.random())
         a.colors = zonu.host.colors()
         a.system_week = zonu.host.Mac.week_start().to_i64()
+        a.open_window(home.load_window(), zonu.frame.screens())
         a.date_style = zonu.host.Mac.date_style()
         a.arrivals()
         a.keys = zonu.keys.Editor { map: home.load_keys().checked(), native: true }
@@ -171,6 +175,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         a.updates.can_install = intact
         if intact && zonu.CHANNEL is .Stable { a.news = home.updated(zonu.VERSION, had_book) }
         zonu.link.Mac.begin()
+        zonu.drag.Drag.begin()
         zonu.script.Script.begin()
         let link_budget = zonu.link.Budget {}
 
@@ -184,6 +189,17 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         defer checks.close()
         let schedule = zonu.store.Schedule {}
         let restore = !recovery.is_empty()
+        // Assistants knock here while access is on. Otherwise the thread sleeps.
+        let posts = std.sync.Channel.new<zonu.assistant.Post>(0)
+        defer zonu.assistant.let_go(move posts)
+        let calls = std.sync.Channel.new<zonu.assistant.Call>(1)
+        defer std.sync.Channel.release(move calls)
+        let answers = std.sync.Channel.new<str>(1)
+        defer std.sync.Channel.release(move answers)
+        let porter = fork { zonu.assistant.work(posts, calls, answers) }
+        defer std.tasks.Task.join_ok(move porter)
+        let door = zonu.assistant.Door.new()
+        defer zonu.assistant.Door.close(move door, posts, answers, source)
 
         let worker = fork { zonu.previews.work(jobs, made) }
         defer std.tasks.Task.join_ok(move worker)
@@ -192,6 +208,11 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         zonu.host.Mac.slim_title(std.bytes.of_str(zonu.CHANNEL.name()))
         let reminders = zonu.remind.open(dir, lang, mut a)
         let services = zonu.services.Desk {}
+        let outside = zonu.events.open(dir, mut a)
+        let board = zonu.board.Desk {}
+        defer zonu.board.Board.stop()
+        let drops: Vec<zonu.drops.Waiting> = []
+        let asked: Option<zonu.link.Held> = .None
         let r = ui.app.Runner.open<zonu.host.Win, zonu.Msg>()
         // Quitting waits for the last save, below.
         r.set_quit_policy(.Explicit)
@@ -212,9 +233,12 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         let synced = minute
         let retry = zonu.store.SaveRetry {}
         let crept: u64 = 0
+        let stand = zonu.frame.Desk.new(a, intact)
         let menus = false
         // The command whose new keys the Mac is listening for.
         let recording = ""
+        // What Undo and Redo are called in the menu bar by now.
+        let named = ""
         let shortcut_focus = ui.NO_KEY
         // The tag that was chosen last in the Tags window.
         let tag_row = 0u64
@@ -264,12 +288,9 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                     sh.on_close(.Tag { act: .Board { act: .Show { open: false } } })
                 }
                 sh.every("tick", std.time.seconds(10), .Tick)
-                // The Quick Add window that saved the to-do has already closed.
-                if a.quiet is .Some(q) && q.undo is .Some(u) && !u.added.is_empty() {
-                    sh.every("quick-undo-${q.seq}", zonu.UNDO_TIME, .ToastGone { seq: q.seq })
-                }
+                if stand.next() is .Some(at) { sh.at("window", at, .Tick) }
                 if retry.at is .Some(at) { sh.at("save", at, .Tick) }
-                if a.carry is .Some(_) || a.drag is .Some(_) { sh.every("creep", std.time.millis(16), .Creep) }
+                if a.carry is .Some(_) || a.drag is .Some(_) || a.card_layout.add is .Some(_) { sh.every("creep", std.time.millis(16), .Creep) }
             },
             { win, first, mut a, mut w, mut v =>
                 match win {
@@ -293,6 +314,8 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                         zonu.tags_view.draw(a, mut v)
                     }
                     .Main => {
+                        if first && a.win.frame is .Some(f) { let _ = w.set_panel_origin(f.x, f.y) }
+                        a.measured(zonu.look.viewport(mut v).w)
                         // Never hold up the first frame for the wallpaper. If it is still being
                         // painted or the scene changed, leave all pictures to the end of the turn.
                         if first && a.book.prefs.scene == scene && early.try_recv() is .Ok(wall) {
@@ -304,6 +327,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                         // Closing Settings can return focus during reconciliation. Paint the active title
                         // on this frame instead of immediately asking Metal for another full-size drawable.
                         if !a.settings && a.title_bar.settings && !a.title_bar.front { a.title_bar = zonu.host.title_bar(a.title_bar, a.scale()) }
+                        zonu.rows.keep(mut a)
                         zonu.draw(a, mut v)
                         zonu.quick_view.hotkey(mut v)
                     }
@@ -314,6 +338,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 a.today = day
                 a.minute = now
                 a.clocks = zonu.host.clocks()
+                if !(msg is .Tick) { a.win.hush() }
                 // A search shortcut without Command comes through the window itself. Don't defer it past typing.
                 if msg is .MenuKey { item } && (item is .Find || item is .Navigate) && a.window && a.bar.up is .None {
                     if zonu.host.Mac.menu_custom(zonu.menu.number(item)) == 0 {
@@ -329,12 +354,23 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 let focus = w.session.scene.focused()
                 a.keys.in_field = !focus.is_none() && w.session.scene.slab.v.fields.any({ f => f.id == focus })
                 if a.open != 0 && zonu.detail.follow(mut a, mut w.session.scene) { again = true }
+                if zonu.adding.follow(mut a, mut w.session.scene) { again = true }
                 if zonu.tagpicker.follow(a, mut w.session.scene) { again = true }
                 if zonu.travel_view.follow(mut a, mut w.session.scene) { again = true }
                 if zonu.mover.follow(a, mut w.session.scene) { again = true }
+                if a.popup is .Scenes && zonu.sheets.follow(mut a, mut w.session.scene) { again = true }
                 if zonu.date_picker.follow(mut a, w.session.scene) { again = true }
                 r.restore_slot(slot, move w)
                 if again { r.invalidate(.Main) }
+            }
+            // A word that is still being composed would be gone with the keyboard.
+            for id in [zonu.host.Win.Main, zonu.host.Win.Quick, zonu.host.Win.Tags] {
+                let half: Option<zonu.Msg> = .None
+                if r.find_slot(id) is .Some(slot) && r.take_slot(slot) is .Some(w) {
+                    half = zonu.composing.watch(a, id, w.session.scene)
+                    r.restore_slot(slot, move w)
+                }
+                if move half is .Some(m) { r.send(mut a, id, move m, { mut a, move msg, mut c => a.update(move msg, mut c) }) }
             }
             if a.board.open && r.find_slot(.Tags) is .Some(slot) && r.take_slot(slot) is .Some(w) {
                 let again = zonu.tags_view.follow(a, mut w.session.scene, mut tag_row)
@@ -388,7 +424,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                     r.wake_now()
                 } else {
                     lit = false
-                    let win: zonu.host.Win = if a.popup is .Shown { .. } | .Badges | .LogWhen { .Settings } else if a.popup is .Tag { .. } { .Tags } else { .Main }
+                    let win: zonu.host.Win = if a.popup is .Shown { .. } | .Badges | .RemindLists | .LogWhen { .Settings } else if a.popup is .Tag { .. } { .Tags } else { .Main }
                     let (x, y, how): (f32, f32, u32) = match spot {
                         .At { x, y } => (x, y, 0)
                         .Over { x, y } => (x, y, 1)
@@ -466,9 +502,23 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                     if taken { troubles.note(lang.trouble_keys(keys.caps(lang).replace(" ", ""))) }
                 }
             }
-            let (can, on) = zonu.menu.state(a)
             let host = if a.window && a.bar.up is .None { r.window_handle(.Main) } else { 0 }
             zonu.host.Mac.menu_input(host, ui.engine.EV_HOTKEY, zonu.shortcuts.FIND, zonu.shortcuts.GO_TO)
+            // Whether a line of text has the keyboard.
+            let field = false
+            for id in [zonu.host.Win.Main, zonu.host.Win.Settings, zonu.host.Win.Quick, zonu.host.Win.Tags] {
+                if r.window(id) is .Some(i) && i.focused && r.find_slot(id) is .Some(slot) && r.take_slot(slot) is .Some(w) {
+                    field = w.session.scene.eph.caret is .Some(_)
+                    r.restore_slot(slot, move w)
+                }
+            }
+            a.board.front = a.board.open && if r.window(.Tags) is .Some(i) { i.focused } else { false }
+            let history = zonu.menu.history(a, field)
+            if history != named {
+                zonu.host.Mac.menu_history(std.bytes.of_str(history))
+                named = move history
+            }
+            let (can, on) = zonu.menu.state(a, field)
             zonu.host.Mac.menu_state(can[0], can[1], on[0], on[1])
             while true {
                 let picked = std.mem.replace(mut a.keys.pending, .None)
@@ -495,6 +545,8 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 }
             }
             front.turn(mut r, .Main, mut a)
+            // After the menus, as they can ask for another width too.
+            stand.turn(mut r, mut a, home)
             if a.want_bar {
                 a.want_bar = false
                 let spot: Option<zonu.BarSpot> = .None
@@ -555,6 +607,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 (.None, .Some(d)) => .Some((d.x, d.y))
                 _ => .None
             }
+            if a.card_layout.add is .Some(h) && !h.gone { held = .Some((h.x, h.y)) }
             if held is .Some(at) {
                 let origin = creep(mut r, at.0, at.1, crept)
                 if origin is .Some(y) && a.carry is .Some(c) && y != c.origin {
@@ -571,8 +624,9 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 let list = list_at(mut r, a.book, d.x, d.y)
                 r.send(mut a, .Main, .DropOn { id: d.id, list, moved: d.moved }, { mut a, move msg, mut c => a.update(move msg, mut c) })
             }
+            if zonu.adding.landed(mut a) is .Some(msg) { r.send(mut a, .Main, move msg, { mut a, move msg, mut c => a.update(move msg, mut c) }) }
             if a.reveal != ui.NO_KEY {
-                let body = (a.rows_id(), zonu.look.LIST_END)
+                let body = (a.rows_id(), a.list_end())
                 if r.find_slot(.Main) is .Some(slot) && r.take_slot(slot) is .Some(w) {
                     if zonu.detail.reveal(mut w.session.scene, body, a.reveal) { a.reveal = ui.NO_KEY }
                     r.restore_slot(slot, move w)
@@ -583,18 +637,13 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 if a.reveal == ui.NO_KEY { reveals = 0 }
                 r.invalidate(.Main)
             }
+            board.turn(mut r, mut a)
             if a.want_paste {
                 a.want_paste = false
-                let text: Option<str> = .None
-                r.with_window(.Main) { mut w => text = w.clipboard_read() }
-                if text is .Some(t) { r.send(mut a, .Main, .Note { act: .Put { text: t.clone() } }, { mut a, move msg, mut c => a.update(move msg, mut c) }) }
+                board.ask(mut r, mut a, .Note { todo: a.open })
             }
             let wanted = std.mem.replace(mut a.entry_wants, .None)
-            if wanted is .Some(into) && r.find_slot(.Quick) is .Some(slot) && r.take_slot(slot) is .Some(w) {
-                let reply = zonu.quick_view.paste_at(w.session.scene, into, w.sh.clipboard_read() ?? "")
-                r.restore_slot(slot, move w)
-                if move reply is .Some(msg) { r.send(mut a, .Quick, move msg, { mut a, move msg, mut c => a.update(move msg, mut c) }) }
-            }
+            if wanted is .Some(into) { board.ask(mut r, mut a, .Bar { into }) }
             zonu.access.turn(mut r, mut a)
             pen.turn(mut a, mut r)
             pen_quick.turn(mut a, mut r)
@@ -607,13 +656,14 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                     match spot { .Site => ui.desktop.open_url(zonu.SITE)?, .News => ui.desktop.open_url("${zonu.SITE}/changelog")?, .Home => ui.desktop.reveal_file(zonu.store.file(dir))? }
                 } catch { e => std.sys.Stdio.eprintln("zonu: can't open it: $e") }
             }
-            zonu.drops.turn(mut r, .Main, mut a)
+            zonu.drops.turn(mut r, .Main, mut a, mut drops)
+            if writable && !restore { zonu.drag.turn(mut r, .Main, mut a) }
             for msg in move desk.turn(std.mem.take(mut a.file_wishes)) {
                 r.send(mut a, .Main, move msg, { mut a, move msg, mut c => a.update(move msg, mut c) })
             }
             if desk.is_waiting() { r.wake_now() }
             zonu.previews.turn(mut r, .Main, mut a, mut busy, jobs, made)
-            let leaving = r.quit_requested()
+            let leaving = r.quit_requested() && (drops.is_empty() || zonu.trouble.quits_anyway(lang, zonu.CHANNEL.name(), lang.pending_drop(), false))
             // Quitting doesn't wait for the next attempt.
             if writable && (retry.due(a.dirty || loose && a.minute != synced, r.now_ns()) || leaving && (a.dirty || loose)) {
                 let sure = leaving || !a.dirty
@@ -635,7 +685,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
             }
             if leaving && (!(a.dirty || loose) || zonu.trouble.quits_anyway(lang, zonu.CHANNEL.name(), troubles.failing, a.dirty)) { break }
             if first_turn { a.links = zonu.link.load(source) ?? zonu.link.Settings { failed: true, asked: true } }
-            if writable && !restore && !a.dirty && zonu.link.turn(mut r, mut a, home, mut link_budget) {
+            if writable && !restore && !a.dirty && zonu.link.turn(mut r, mut a, home, mut link_budget, mut asked) {
                 schedule.changed = true
                 loose = true
                 reminders.forget()
@@ -647,8 +697,21 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 reminders.forget()
                 services.forget()
             }
+            if first_turn { door.begin(mut a, posts, source, dir) }
+            if zonu.assistant.turn(mut r, mut a, home, mut link_budget, posts, calls, answers, mut door, dir, writable && !restore && !leaving) {
+                schedule.changed = true
+                loose = true
+                reminders.forget()
+                services.forget()
+            }
+            if outside.turn(mut r, mut a, home, writable && !restore && !leaving && !a.dirty) {
+                schedule.changed = true
+                reminders.forget()
+                services.forget()
+            }
             if !schedule.finish(done, a.minute, restore) { troubles.note(lang.backup_failed(zonu.CHANNEL.name())) }
             if restore {
+                r.wake_now()
                 restore = false
                 if !writable || a.dirty {
                     troubles.note(lang.backup_unsaved(zonu.CHANNEL.name()))
@@ -659,6 +722,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                     access.forget(mut r)
                     reminders.restored(mut a)
                     services.forget()
+                    outside.restored(mut a)
                     r.invalidate_all()
                     r.wake_now()
                 }
@@ -686,11 +750,12 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 }
             }
             // After saving, because the print dialog keeps everything waiting.
-            zonu.handout.run(mut r, .Main, mut a)
+            zonu.handout.run(mut r, .Main, mut a, mut board)
             if troubles.next(a, r.now_ns()) is .Some(text) {
                 if r.send(mut a, .Main, .Trouble { text: move text }, { mut a, move msg, mut c => a.update(move msg, mut c) }) { troubles.said(a) }
             }
         }
+        stand.save(a, home)
         if !zonu.UPDATE_KEY.is_empty() { zonu.updates.Up.cancel(std.u64.MAX) }
         if writable && (a.dirty || loose) {
             let last = try home.save(a.book, true)
@@ -708,6 +773,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
             }
         }
         zonu.remind.Notify.finish()
+        zonu.events.Events.finish()
         if !intact && !zonu.UPDATE_KEY.is_empty() { return 1 }
         if restart { 2 } else { 0 }
     }

@@ -154,7 +154,7 @@ priv fn App.do_project_act(mut a: zonu.App, move act: zonu.ProjectAct) -> zonu.R
         .New { area, inside } => a.new_project(area, inside)
         .Rename { id, page } => a.rename(id, page)
         .Name { go } => a.end_naming(go)
-        .NameDrop => a.name_at = .None
+        .NameDrop => a.drop_name()
         .Fold { id, only } => a.fold(id, only)
         .Write => a.open_project_note()
     }
@@ -171,6 +171,7 @@ pub fn Book.parent_of(b: zonu.Book, id: u64) -> Option<zonu.Place> {
 priv fn App.show_parent(mut a: zonu.App, id: u64) {
     let .Some(to) = a.book.parent_of(id) else { return }
     a.go(to)
+    a.unfold_to(id)
     // It can be among what is folded: finished, or in an area for later.
     a.show_done = !a.sections().any({ s => s.ids.contains(id) })
     a.pick(id, .One)
@@ -186,41 +187,34 @@ priv fn App.duplicate_todos(mut a: zonu.App, ids: [u64]) -> zonu.Report {
     a.picked = made.clone()
     a.cursor = made[made.len() - 1]
     a.reveal_row = made[0]
-    zonu.Report { said: a.lang.said_copied_todos(made.len()), undo: .Some(zonu.Removed { label: "", added: move made }) }
+    zonu.Report { said: a.lang.said_copied_todos(made.len()), offer: .Undo }
 }
 
 priv fn App.convert(mut a: zonu.App, id: u64) -> zonu.Report {
     a.leave_title()
-    // Undo puts the to-do back where it stood, and takes the project with its to-dos away.
-    let undo = zonu.Removed { label: "", back: match a.place { .List { id: here } => here, _ => zonu.INBOX } }
-    if a.book.todo_ix(id) is .Some(i) {
-        undo.spots = [zonu.Stood { id, at: i, after: if i == 0 { 0 } else { a.book.todos[i - 1].id } }]
-        undo.todos = [a.book.todos[i].clone()]
-    }
     let made = try a.book.to_project(id, a.minute)
     if made is .Err(why) { return a.refuse(why) }
     let .Ok(list) = made else { return zonu.Report {} }
-    undo.added_list = list
-    undo.added = [t.id for t in a.book.todos if t.list == list]
     a.dirty = true
     a.hear(.Placed)
     a.go(.List { id: list })
-    zonu.Report { said: a.lang.said_project_made(a.book.list_name(list)), undo: .Some(move undo) }
+    zonu.Report { said: a.lang.said_project_made(a.book.list_name(list)), offer: .Undo }
 }
 
 // ---- Finishing, deleting and moving ----
 
-/// Everything here is one step. Undo comes with 05, which compares the book before and after.
+/// Everything here is one step.
 priv fn App.did_with_projects(mut a: zonu.App, ring: zonu.Ring, move said: str) -> zonu.Report {
     a.dirty = true
     a.hear(ring)
-    zonu.Report { said: move said }
+    zonu.Report { said: move said, offer: .Undo }
 }
 
 priv fn App.ask_finish(mut a: zonu.App, ids: Vec<u64>, cancel: bool) -> zonu.Report {
     if a.place is .List { id } && ids.contains(id) && a.has_draft() { return zonu.Report { said: a.lang.finish_draft() } }
     match try a.book.before_finish(ids) {
         .Ok(open) => {
+            if !cancel { a.finish_later.retain { n => !ids.contains(n.id) } }
             // An empty project can finish from a notification while another question is on screen.
             let q = zonu.Question.Finish { ids: ids.clone(), cancel, open }
             if open == 0 { return a.apply_answer(move q, cancel) }
@@ -254,7 +248,7 @@ priv fn App.apply_answer(mut a: zonu.App, move q: zonu.Question, cancel: bool) -
             let name = if a.book.folder_ix(id) is .Some(i) { a.book.folders[i].name.clone() } else { "" }
             // Something was added since the question, so the numbers in it were wrong.
             if (try a.book.before_area_delete(id)) is .Ok(now) && now != count { a.question = .Some(.DeleteArea { id, count: now }); return zonu.Report {} }
-            match try a.book.delete_area(id, a.minute, a.lang) {
+            match try a.book.delete_area(id, a.minute, a.lang, mut a.deletions) {
                 .Ok(n) => {
                     if a.place is .Area { id: here } && here == id || a.place is .List { id: here } && a.book.list_ix(here).is_none() { a.go(.Anytime) }
                     if a.book.todo_ix(a.open).is_none() { a.show(0) }
@@ -296,14 +290,27 @@ priv fn App.move_todos_to(mut a: zonu.App, ids: Vec<u64>, to: zonu.Target, name:
     if n > 0 { a.did_with_projects(.Placed, a.lang.said_moved_to(n, name)) } else { zonu.Report {} }
 }
 
+/// Whether a question would go unseen, behind Quick Add, or take away what is being done.
+fn App.cannot_ask(a: zonu.App) -> bool {
+    a.has_draft() || a.is_typing() || a.name_at.is_some() || a.note.large || a.question.is_some() || !(a.popup is .None) ||
+        a.drag.is_some() || a.carry.is_some() || a.step_drag.is_some() ||
+        a.bar.up.is_some() || a.want_bar
+}
+
 /// What was chosen in the notification of a project. Completing one that still has something open is up to the person, who
 /// sees it for that. None leaves it to what is the same for to-dos.
 fn App.project_notice(mut a: zonu.App, id: u64, act: zonu.NoticeAct) -> Option<zonu.Report> {
-    if a.book.list_ix(id).is_none() || !(act is .Show | .Done) { return .None }
-    let busy = a.has_draft() || a.name_at.is_some() || a.note.large || !(a.popup is .None) || a.drag.is_some() || a.carry.is_some() || a.step_drag.is_some()
+    if !(act is .Show | .Done) { return .None }
+    let .Some(i) = a.book.list_ix(id) else { return .None }
+    let busy = a.cannot_ask()
     let done = act is .Done
     if done && (try a.book.before_finish([id])) is .Ok(0) { return .Some(a.ask_finish([id], false)) }
+    if done && a.question is .Some(.Finish { ids, cancel: false, .. }) && ids.contains(id) { return .Some(zonu.Report {}) }
     if !busy { a.go(.List { id }) }
+    else if done && a.book.lists[i].alarm_time(a.put_off) is .Some(at) {
+        let notice = zonu.Rung { id, at, created: a.book.lists[i].created ?? 0 }
+        if !a.finish_later.contains(notice) { a.finish_later.push(notice) }
+    }
     a.window = true
     a.want_front = true
     .Some(if done && !busy { a.project_act(.Finish { ids: [id], cancel: false }) } else { zonu.Report {} })
