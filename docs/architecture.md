@@ -42,17 +42,27 @@ releases them when it closes.
 
 ## Languages
 
-Zonu speaks English and German, and macOS picks one: `zonu_language` in `mac/appearance.m` asks once at the start, before the to-dos are read.
-Whoever prefers neither gets English. It takes the preferences AppKit reads anyway, so it costs a fraction of a millisecond, and the texts are
-compiled in: no file is opened. `mac/Info.plist` names both languages, so that the system's own dialogs follow.
+Zonu speaks English, German, French, Italian, Spanish, Russian, Japanese, and Simplified and Traditional Chinese. macOS picks one:
+`zonu_language` in `mac/appearance.m` asks once at the start, before the to-dos are read. Whoever prefers none of them gets English. There is
+no setting for it in Zonu, because macOS has one for each app. The texts are compiled in: no file is opened. `mac/Info.plist` names all the
+languages, so that the system's own dialogs follow, and `mac/lproj.sh` writes what macOS itself shows of Zonu, such as its services.
 
-- `core/words.blood` has every text once, as a function with the English and the German on one line. One without the other doesn't compile.
-- `core/lang.blood` has the rest of a language: numbers, plurals, months, weekdays. What says something takes the language, `l` or `a.lang`.
-- `core/words_tests.blood` finds texts that stand outside of the table, values that are in one language only, "ß" and wrong quotes.
-- `view/fits_tests.blood` draws every state in English, in German and in a made-up language with longer words, measured in the Mac's own font, and
-  fails when a text is cut.
-- What is typed is understood in both languages, whichever Zonu speaks: dates in `core/quick.blood`, commands in `core/search.blood`, pasted lists in
-  `core/share.blood`.
+- `core/words.blood` has every text once, as a function. A text needs English and German to compile. The others stand behind them with their
+  label, `fr:` to `hant:`. A text without them shows the English, so a feature can come first and its translations later. A text that has some of
+  them has to have all.
+- `core/lang.blood` has the languages and the way to a text, `core/lang_forms.blood` numbers, plurals (Russian has three forms), months and
+  weekdays, `core/system_words.blood` the menus of macOS. What says something takes the language, `l` or `a.lang`.
+- `core/words_tests.blood` finds texts that stand outside of the table, values that are in one language only, half translated texts, "ß", and
+  quotes and spaces that are wrong for a language.
+- `view/fits_tests.blood` draws every state in each language, in a usual window and in the smallest, and in a made-up language with longer words,
+  measured in the Mac's own font. It fails when a text is cut or a word breaks in the middle.
+- English dates are understood whatever Zonu speaks, German ones when it speaks English or German, and the others when Zonu speaks their
+  language: `core/quick.blood` and `core/typed_date.blood` read English and German, `core/quick_more.blood` and `core/typed_more.blood` turn the
+  phrases of `core/quick_words.blood` into English ones for them, and `core/quick_signs.blood` reads Japanese and Chinese, which have no
+  spaces. Titles are strict and pickers lenient.
+- Commands in `core/search.blood`, pasted lists in `core/share.blood` and the columns of a table in `core/import_table.blood` are read in all
+  languages.
+- The names of the first tags in `core/words.blood` are also how sync knows them. Never change one, only add.
 
 ## Keyboard and VoiceOver
 

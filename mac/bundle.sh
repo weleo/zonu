@@ -134,7 +134,7 @@ set_key CFBundleVersion "$number"
 set_key ZonuChannel "$channel"
 set_key ZonuVersion "$version"
 set_key ZonuCommit "$commit"
-# Each app has its own entry in the Services menu, in both languages, and only hears what is meant for it.
+# Each app has its own entry in the Services menu, in every language, and only hears what is meant for it.
 set_key NSServices.0.NSPortName "$id"
 set_key NSServices.0.NSMenuItem.default "Add to $name"
 mkdir "$app/Contents/Resources/de.lproj"
@@ -148,6 +148,7 @@ set_key NSRemindersFullAccessUsageDescription "$name shows a list of Reminders i
   printf 'NSRemindersFullAccessUsageDescription = "%s zeigt eine Liste aus Erinnerungen im Eingang oder kopiert deine Erinnerungen, wenn du es möchtest. Dort wird nie etwas geändert oder gelöscht.";\n' "$name"
 } > "$app/Contents/Resources/de.lproj/InfoPlist.strings"
 cat "$work/source/mac/InfoPlist-de.strings" >> "$app/Contents/Resources/de.lproj/InfoPlist.strings"
+"$work/source/mac/lproj.sh" "$name" "$app/Contents/Resources"
 # macOS rings with it when a reminder comes while Zonu isn't running.
 cp "$work/art/Reminder.wav" "$app/Contents/Resources/"
 if [ -n "$updates" ]; then
