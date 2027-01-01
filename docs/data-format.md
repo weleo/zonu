@@ -11,6 +11,7 @@ Quit Zonu (⌘Q) before you put another `zonu.json` in its place. A button in Se
 Copy the attachments separately. Zonu remembers only where they are.
 
 The [link switch and authorization token](url-scheme.md) stay in a separate private file, `.zonu-links`, outside book backups.
+So does the [switch and token for assistants](assistant.md), `.zonu-assistant`. While that is on and Zonu is open, `.zonu-assistant.sock` lies beside it.
 None of these files is encrypted.
 
 The newest version of Zonu run here stands in `version`, so that an update can be mentioned once. It can be deleted.
@@ -18,6 +19,11 @@ The newest version of Zonu run here stands in `version`, so that an update can b
 The shortcut set and individual changes live beside the book in `shortcuts.json`. Copy this file too if you want the same
 keys on another Mac. Restoring a backup leaves the keys alone. A missing or unreadable file gives you the default set.
 If a single saved key is no longer free, only that command goes back to its preset.
+
+`window.json` holds what belongs to this Mac's screen: where the window stood and how large it was, the page it showed, the
+width of the sidebar, whether the toolbar is hidden and whether the window keeps its width when the sidebar changes. It is in no
+backup or export and can be deleted. A damaged file, or one with a page that is gone, only means the usual window and Today.
+Whether the sidebar shows is in `zonu.json` (`side_hidden`).
 
 ## Version 1
 
