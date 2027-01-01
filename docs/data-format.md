@@ -101,6 +101,8 @@ The file can hold these, but Zonu doesn't show most of them yet. In a to-do, lis
 | To-do | `heading` | The `id` of its heading, which is in the same list |
 | To-do, list | `rule` | What a repeat says beyond `repeat`, see below |
 | To-do, list | `template` | The `id` of the template it was made from |
+| To-do, list | `made_for` | The day by the rule that a template made it for, also if it starts earlier or was moved. Counts only with `template` |
+| To-do, list | `follows` | With a rule that counts after completion: the `id` of the copy that had to be finished for this one to come. Counts only with `template` |
 | To-do | `fresh` | `"Yes"`: it came into Today by itself and nobody has looked at it yet |
 | Subtask | `canceled` | `"Yes"`, with `done` set as well |
 | List | `note`, `due`, `remind`, `reminded`, `created`, `done_at`, `repeat` | As in a to-do. `reminded` is `"Yes"` or missing. `done_at` says when a project was finished |
@@ -108,7 +110,7 @@ The file can hold these, but Zonu doesn't show most of them yet. In a to-do, lis
 | Book | `tags` | `id`, `name`, `parent` (the tag it is under), `key` and `first` (which of the five tags of a fresh book it is, from 1 on), in the order they are shown |
 | Book | `headings` | `id`, `list`, `title` and `archived`, the minute it was put away. Their order here is their order in the list |
 | Book | `trash` | `todos`: each with `at`, the minute it was deleted, `deletion`, and `todo`. `lists`: each with `at`, `deletion`, `list` and its `headings` and `todos`. `deletion` is a 64-bit number for the deletion that put it there, a new one each time. It is missing on what was deleted before Zonu kept it |
-| Book | `templates` | What gives a copy each time a rule says so, and is never done itself. `todos`: each with `next`, the day of the next copy or `null`, `trashed`, the minute it was deleted, and `todo`, whose `repeat` and `rule` count. `lists`: the same with `list`, `headings` and `todos`. A to-do with a `repeat` in `todos` needs none: completing it makes the next one, as in 0.3.0 |
+| Book | `templates` | What gives a copy each time a rule says so, and is never done itself. `todos`: each with `next`, the day of the next copy or `null`, `trashed`, the minute it was deleted, `deletion` as in the Trash, and `todo`, whose `repeat` and `rule` count. `lists`: the same with `list`, `headings` and `todos`. A to-do with a `repeat` in `todos` needs none: completing it makes the next one, as in 0.3.0 |
 | Book | `today` | One sequence of to-do and list IDs. Each section of Today, including This Evening, takes its own items in this order |
 | Book | `seen_day`, `logged` | The last day on which Today was looked at. The inclusive local minute through which finishes are logged, except those marked `pending`. `null` means no cutoff |
 | Book | `calendars`, `reminders` | The calendars that are shown, and the list of Reminders that is offered in the Inbox |
@@ -295,7 +297,7 @@ Holiday
 - [ ] Museum
 ```
 
-Those to-dos that are in no section of the project come first, archived headings last and only with their completed to-dos. A page or section
+A picked heading is copied like that, too, with everything open under it, also what waits for later. Those to-dos that are in no section of the project come first, archived headings last and only with their completed to-dos. A page or section
 title that starts with `## ` itself gets a backslash in front. Zonu 0.3.0 pastes the to-dos and leaves out the headings, but takes each line
 for a to-do if a heading has nothing under it.
 
@@ -306,6 +308,7 @@ On pages without an add bar, including search results, Logbook and Trash, Zonu o
 
 - Bullets, numbers and Markdown boxes are understood. Lines set in by two spaces or more become subtasks, those with `>` the note.
 - Pasted into an open project, headings in text copied from Zonu are made anew behind those the project has. Anywhere else their to-dos come without them.
+- With one heading picked, to-dos that come without a heading of their own go right under it.
 - In text copied from Zonu, a title stays a title. In any other text, dates are read as in the add bar: "Call Grandma tomorrow".
 - A monthly or yearly repeat starts over from the date in the text. A series on the 31st that is due on 28 February when it is copied stays on the 28th.
 - Pasting into a list or checklist takes up to 100 nonblank lines, each up to 10,000 bytes. Zonu says when it left something out.

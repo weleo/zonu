@@ -17,6 +17,34 @@ Zonu was called Ding until 0.1.0. What that version had is in
   for suggestions, press ⌘; for the next mistake or open the spelling panel with ⌘:.
 - The Edit menu lets you switch smart quotes, dashes and text replacements on or off, change case and read text aloud.
 - On Macs with Apple Intelligence and macOS 15.2 or later, select text in a to-do note and Control-click to use Writing Tools.
+- Headings divide a project: ⇧⌘N adds one below the selected to-do, and ⌥⇧⌘N puts the selected to-dos under it. Return or a
+  double-click renames a heading.
+- Drag a heading, or press ⌘↑ and ⌘↓, and all its to-dos come along. Drop it on another project in the sidebar to move it
+  there. Above loose to-dos, it takes them over. Headings and to-dos can be selected, moved, copied and deleted together.
+- Right-click a heading to duplicate it, make a project of it, archive it or delete it. Zonu asks what becomes of to-dos
+  that are still open.
+- Copy a heading and paste it into another project: its to-dos come along. With a heading selected, pasted lines go under it.
+- Search results and the Trash can be filtered by tag, too. In an open to-do, click a tag to choose it, press Delete to take it
+  away, or double-click it to open the picker.
+- AppleScript can delete a tag that is in use, with the tags under it. ⌘Z brings them back everywhere.
+- Open links in to-do titles and subtasks as well as notes and comments. ⌘-click opens an external link in the background.
+  Press ⌥⌘Return to open the link at the cursor or all complete links in a selection.
+- Repeats have a dialog of their own (⇧⌘R): on several weekdays, on dates, the last day or the third Tuesday of a month,
+  regularly or counted from when you were done, with an end, a deadline, a reminder and the next dates to check. Or type it:
+  “Back up the Mac every month on the last Friday at 9am”.
+- A repeating to-do now comes on its day, whether or not you did the last one. View → Repeating shows them all, to pause,
+  resume, stop, move or make the next one early. Whole lists can repeat too. Repeats you already have go on as before until
+  you change them in the new dialog.
+- A repeating reminder that the Mac slept through rings once when it wakes and says that it is late. Of several that were
+  missed only the latest rings.
+- AppleScript can filter to-dos with `whose` and change several at once. If one change fails, none of them are saved.
+  In Alfred, type `+` to add a to-do with the Zonu workflow.
+- Tick off a to-do or a checklist item and you’ll feel a tap on a Force Touch trackpad. New to-dos slide into place,
+  completed ones make way for the next, and Quick Add fades in. With Reduce Motion on, these changes are instant.
+
+### Fixed
+
+- A new to-do you are still writing no longer closes and loses its words when a link from another app adds checklist items at that moment.
 
 ## [0.4.0] - 2027-01-01
 

@@ -15,7 +15,7 @@ pub struct Trashed {
 
 /// The latest first. Those of the same minute stay in the order they went in, to-dos before projects.
 pub fn Book.trashed(b: zonu.Book) -> Vec<zonu.Trashed> {
-    let rows = Vec.with_capacity<zonu.Trashed>(b.trash_count())
+    let rows = Vec.with_capacity<zonu.Trashed>(b.trash.todos.len() + b.trash.lists.len())
     for i in 0..b.trash.todos.len() { rows.push(Trashed { id: b.trash.todos[i].todo.id, at: b.trash.todos[i].at, is_list: false, ix: i }) }
     for i in 0..b.trash.lists.len() { rows.push(Trashed { id: b.trash.lists[i].it.list.id, at: b.trash.lists[i].at, is_list: true, ix: i }) }
     rows.sort_by({ (x: zonu.Trashed, y: zonu.Trashed) -> Ordering =>
@@ -26,13 +26,26 @@ pub fn Book.trashed(b: zonu.Book) -> Vec<zonu.Trashed> {
     rows
 }
 
+/// One deletion of one thing. Without a number its minute has to do.
+@derive(Copy, Eq, Show)
+pub struct Binned { pub id: u64, pub at: i64, pub deletion: Option<u64> = .None }
+
+/// Everything that emptying the Trash erases, templates among it.
+fn Book.binned(b: zonu.Book) -> Vec<zonu.Binned> {
+    let out = [Binned { id: x.todo.id, at: x.at, deletion: x.deletion } for x in b.trash.todos]
+    for x in b.trash.lists { out.push(Binned { id: x.it.list.id, at: x.at, deletion: x.deletion }) }
+    for x in b.templates.todos { if x.trashed is .Some(at) { out.push(Binned { id: x.todo.id, at, deletion: x.deletion }) } }
+    for x in b.templates.lists { if x.trashed is .Some(at) { out.push(Binned { id: x.it.list.id, at, deletion: x.deletion }) } }
+    out
+}
+
 /// Whether the page on screen is the Trash.
 pub fn App.in_trash(a: zonu.App) -> bool { a.place is .Trash && a.query.is_empty() }
 /// Whether something stands above the rows: the bar for a new to-do, or the one that empties the Trash.
 pub fn App.has_bar(a: zonu.App) -> bool { a.can_add() || a.in_trash() }
 
 /// The rows the keyboard can reach. In the Trash that is every entry, not what is in it.
-pub fn App.entries(a: zonu.App) -> Vec<u64> { if a.in_trash() { [x.id for x in a.book.trashed()] } else { a.visible() } }
+pub fn App.entries(a: zonu.App) -> Vec<u64> { if a.in_trash() { [x.id for x in a.trashed()] } else { a.rows() } }
 
 /// The entry after or before `id`, itself at either end, and the first or last one if `id` is none. 0 in an empty Trash.
 fn App.next_entry(a: zonu.App, id: u64, down: bool) -> u64 {
@@ -56,11 +69,9 @@ fn Book.entry_of(b: zonu.Book, id: u64) -> u64 {
 
 // ---- In ----
 
-/// Whether list `id` can go into the Trash. The Inbox and the lists of to-dos without a project never do. One with
-/// templates in it stays as well, because an entry has no place for them yet.
-pub fn Book.can_trash(b: zonu.Book, id: u64) -> bool {
-    id != INBOX && b.named_list(id) && !b.templates.todos.any({ x => x.todo.list == id })
-}
+/// Whether list `id` can go into the Trash. The Inbox and the lists of to-dos without a project never do. The templates
+/// in one stay where they are and give no copies until it is back.
+pub fn Book.can_trash(b: zonu.Book, id: u64) -> bool { id != INBOX && b.named_list(id) }
 
 /// Numbers the deletions. A number tells apart two in the same minute, on this Mac or another, so they start at a random
 /// place each time Zonu starts and count on from there. Taking one and counting on is a single step, and no copy of this
@@ -72,29 +83,25 @@ pub struct Deletions {
 
 pub fn Deletions.new(start: Option<u64> = .None) -> zonu.Deletions { zonu.Deletions { next: start } }
 
-fn Deletions.take(mut d: zonu.Deletions, trash: zonu.Trash) -> Option<u64> {
+fn Deletions.take(mut d: zonu.Deletions, b: zonu.Book) -> Option<u64> {
     let n = d.next?
     // A file opened or imported can already have a number in this session's range.
-    if trash.todos.any({ x => x.deletion == .Some(n) }) || trash.lists.any({ x => x.deletion == .Some(n) }) {
-        let used = Set.new<u64>()
-        for x in trash.todos { if x.deletion is .Some(k) { used.insert(k) } }
-        for x in trash.lists { if x.deletion is .Some(k) { used.insert(k) } }
-        while used.contains(n) { n = n.wrapping_add(1) }
-    }
+    let used = set_of([k for x in b.binned() if x.deletion is .Some(k)])
+    while used.contains(n) { n = n.wrapping_add(1) }
     d.next = .Some(n.wrapping_add(1))
     .Some(n)
 }
 
-/// Redo deletes anew. A later step can change an entry that stayed in the Trash (such as a repeat in a project).
+/// Redo deletes anew, templates too. A later step can change an entry that stayed in the Trash (such as a repeat in a project).
 /// Its saved copy still has the first number, so keep the one it has now.
 pub fn Book.deleted_again(mut b: zonu.Book, before: zonu.Book, mut deletions: zonu.Deletions) {
     let was = Map.with_capacity<u64, Option<u64>>(before.trash_count())
-    for x in before.trash.todos { was.insert(x.todo.id, x.deletion) }
-    for x in before.trash.lists { was.insert(x.it.list.id, x.deletion) }
-    let added = b.trash.todos.any({ x => !was.contains(x.todo.id) }) || b.trash.lists.any({ x => !was.contains(x.it.list.id) })
-    let n: Option<u64> = if added { deletions.take(before.trash) } else { .None }
+    for x in before.binned() { was.insert(x.id, x.deletion) }
+    let n: Option<u64> = if b.binned().any({ x => !was.contains(x.id) }) { deletions.take(before) } else { .None }
     for x in mut b.trash.todos { x.deletion = was.lookup(x.todo.id) ?? n }
     for x in mut b.trash.lists { x.deletion = was.lookup(x.it.list.id) ?? n }
+    for x in mut b.templates.todos { if x.trashed.is_some() { x.deletion = was.lookup(x.todo.id) ?? n } }
+    for x in mut b.templates.lists { if x.trashed.is_some() { x.deletion = was.lookup(x.it.list.id) ?? n } }
 }
 
 /// Moves to-dos and projects into the Trash. What is in one of these projects goes with it, and nothing goes twice.
@@ -108,7 +115,7 @@ pub fn Book.trash_all(mut b: zonu.Book, ids: [u64], minute: i64, mut deletions: 
     let going = Set.new<u64>()
     for t in b.todos { if these.contains(t.id) || inside.contains(t.list) { going.insert(t.id) } }
     if going.len() == 0 && lists.is_empty() { return r }
-    let deletion = deletions.take(b.trash)
+    let deletion = deletions.take(b)
     let wholes: Vec<zonu.TrashedList> = []
     for id in lists {
         let .Some(at) = b.list_ix(id) else { continue }
@@ -214,6 +221,7 @@ priv fn Book.list_back(mut b: zonu.Book, ix: u64, minute: i64, to: Option<u64>) 
         folder = 0
     }
     list.folder = folder
+    if list.follows.is_some() { list.changed = .Some(minute) }
     if list.remind is .Some(at) && at <= minute { list.reminded = .Some(.Yes) }
     for t in mut todos { b.freshen(mut t, minute) }
     let _ = zonu.pull(mut b.trash.lists, ix)
@@ -226,6 +234,8 @@ priv fn Book.list_back(mut b: zonu.Book, ix: u64, minute: i64, to: Option<u64>) 
 
 /// A reminder that went by in the Trash doesn't ring now, and a next occurrence that was erased isn't waited for.
 priv fn Book.freshen(b: zonu.Book, mut t: zonu.Todo, minute: i64) {
+    // A successor explicitly put back must stay even if its predecessor was reopened meanwhile.
+    if t.follows.is_some() { t.changed = .Some(minute) }
     if t.remind is .Some(at) && at <= minute { t.reminded = true }
     let next = t.next
     if next == 0 || b.todo_ix(next).is_some() || b.trash.todos.any({ x => x.todo.id == next }) ||
@@ -236,9 +246,14 @@ priv fn Book.freshen(b: zonu.Book, mut t: zonu.Todo, minute: i64) {
 // ---- For good ----
 
 /// Erases these entries of the Trash and returns how many there were. What went in since they were counted stays.
+/// A project takes the templates in it along. Otherwise they would go on in the Inbox.
 pub fn Book.erase(mut b: zonu.Book, ids: [u64]) -> u64 {
     let n = b.trash_count()
     let these = set_of(ids)
+    let lists = set_of([x.it.list.id for x in b.trash.lists if these.contains(x.it.list.id)])
+    let masters = [x.todo.id for x in b.templates.todos if lists.contains(x.todo.list) || x.trashed.is_some() && these.contains(x.todo.id)]
+    for x in b.templates.lists { if x.trashed.is_some() && these.contains(x.it.list.id) { masters.push(x.it.list.id) } }
+    if !masters.is_empty() { b.stop_repeat(masters) }
     b.trash.todos.retain { x => !these.contains(x.todo.id) }
     b.trash.lists.retain { x => !these.contains(x.it.list.id) }
     // Nothing goes on naming a project that is gone for good, as `mend` would have it when the file is opened again.
