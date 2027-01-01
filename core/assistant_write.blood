@@ -1,0 +1,441 @@
+/// What an assistant can change. Every tool makes one private candidate out of the shared commands, which the host saves
+/// whole or not at all. Something that can't be done as asked is refused, never done halfway.
+namespace zonu.assistant
+
+pub struct Change {
+    pub applied: zonu.command.Applied = zonu.command.Applied { result: zonu.command.ResultData {} }
+    pub answer: str
+}
+
+@derive(std.Json)
+struct One { item: Item }
+
+@derive(std.Json)
+struct Many { ids: Vec<str> }
+
+priv fn described(b: zonu.Book, id: u64) -> str fails { Fault } {
+    let .Some(x) = item(b, id)? else { fail Fault { code: .Refused } }
+    fitting(std.json.encode(One { item: move x }))?
+}
+
+/// The answer describes the item as it will be saved.
+priv fn one(move applied: zonu.command.Applied, id: u64) -> Change fails { Fault } {
+    let .Some(next) = applied.book else { fail Fault { code: .Refused } }
+    let answer = match try described(next, id) {
+        .Ok(whole) => whole.clone()
+        // Bigger than any answer may be, so say less instead of refusing a change that can be made.
+        .Err(f) => if f.code is .TooLong { std.json.encode(Many { ids: ["$id"] }) } else { fail f }
+    }
+    Change { answer: move answer, applied: move applied }
+}
+
+priv fn many(move applied: zonu.command.Applied, ids: Vec<u64>) -> Change {
+    Change { answer: std.json.encode(Many { ids: ["$id" for id in ids] }), applied: move applied }
+}
+
+/// To-do or project. The Inbox and the hidden lists are neither.
+priv fn kind_of(b: zonu.Book, id: u64) -> str fails { Fault } {
+    if b.todo_ix(id).is_some() { return "todo" }
+    if id != zonu.INBOX && b.named_list(id) { return "project" }
+    if b.folder_ix(id).is_some() { return "area" }
+    fail Fault { code: .NotFound, at: "id" }
+}
+
+/// The script layer refuses to touch the dates, place and state of a series. Say so, and say it before anything changes.
+priv fn repeats(b: zonu.Book, kind: str, id: u64) -> bool {
+    if kind == "project" {
+        let .Some(i) = b.list_ix(id) else { return false }
+        return b.lists[i].repeat.is_some() || b.lists[i].rule.is_some() || b.lists[i].template.is_some()
+    }
+    let .Some(i) = b.todo_ix(id) else { return false }
+    let t = b.todos[i]
+    t.repeat.is_some() || t.rule.is_some() || t.template.is_some() || t.next != 0 || !t.made.is_empty() || b.todos.any({ x => x.next == id })
+}
+
+/// A reminder moved into the past is marked as already delivered.
+priv fn loses(before: zonu.Dates, after: zonu.Dates) -> bool {
+    before.remind.is_some() && !before.reminded && (after.remind.is_none() || after.reminded)
+}
+
+/// A start as the pickers set it, with the reminder that belongs to that day. They ask before one is lost. Nobody can be
+/// asked here.
+priv fn put_start(mut b: zonu.Book, kind: str, id: u64, when: Option<zonu.When>, a: zonu.App, lang: zonu.Lang) fails { Fault } {
+    let change = zonu.DateChange.Start { to: when }
+    if kind == "project" {
+        let .Some(i) = b.list_ix(id) else { fail Fault { code: .Refused } }
+        let before = b.lists[i].dates()
+        let after = before.after(change, a.minute)
+        if loses(before, after) { fail Fault { code: .Reminder, at: "when" } }
+        b.lists[i].when = if before.when.is_none() && after.when is .Some(.Anytime) { .None } else { after.when }
+        b.lists[i].remind = after.remind
+        b.lists[i].reminded = if after.reminded { .Some(.Yes) } else { .None }
+        return
+    }
+    let .Some(i) = b.todo_ix(id) else { fail Fault { code: .Refused } }
+    let before = b.todos[i].dates()
+    let after = before.after(change, a.minute)
+    let snoozed = after.remind != before.remind && a.put_off.any({ p => p.id == id })
+    if snoozed || loses(before, after) { fail Fault { code: .Reminder, at: "when" } }
+    if before.when.is_none() && after.when is .Some(.Anytime) && b.todos[i].list != zonu.INBOX { after.when = .None }
+    if after.when != before.when && zonu.command.set_start(mut b, i, after.when, lang).is_none() { fail Fault { code: .Refused } }
+    b.todos[i].fresh = .None
+    b.todos[i].remind = after.remind
+    b.todos[i].reminded = after.reminded
+}
+
+/// Everything beyond what the shared commands take, still on the same candidate.
+struct More {
+    to: Option<zonu.command.Object> = .None
+    status: Option<str> = .None
+    deadline: Option<Option<i64>> = .None
+    when: Option<Option<zonu.When>> = .None
+    tags: Option<str> = .None
+}
+
+priv fn change(a: zonu.App, kind: str, id: u64, move input: zonu.command.Input, more: More, lang: zonu.Lang) -> zonu.command.Applied fails { Fault } {
+    let b = a.book
+    let moved = more.to.is_some() || more.status.is_some() || more.deadline.is_some() || more.when.is_some()
+    if id != 0 && moved && repeats(b, kind, id) { fail Fault { code: .Repeats } }
+    if kind == "project" && more.status is .Some(s) && s != "open" { can_finish(b, id)? }
+    let q = zonu.command.Request { verb: if id == 0 { "make" } else { "set" } }
+    if id != 0 { input.fields.insert("id", "$id") }
+    if more.status is .Some(s) { q.fields.insert("status", s.clone()) }
+    if more.deadline is .Some(d) {
+        let day = if d is .Some(n) { "${zonu.dates.civil(n)}" } else { "" }
+        q.fields.insert("due", day.clone())
+        if kind == "todo" { input.fields.insert("deadline", move day) }
+    }
+    if input.fields.lookup("notes") is .Some(s) && kind == "project" {
+        input.fields.remove("notes")
+        q.fields.insert("notes", s)
+    }
+    let to = zonu.command.Object {}
+    if more.to is .Some(o) {
+        to = o.clone()
+        if kind == "project" { input.fields.insert("area-id", if o.id == 0 { "" } else { "${o.id}" }) }
+        else if o.kind == "project" { input.fields.insert("list-id", "${o.id}") }
+        q.fields.insert(if o.kind == "project" { "project" } else { "area" }, "")
+    }
+    let .Some(cmd) = zonu.command.parse(move input, a.now(), { _ => 0 }, lang) else { fail bad("") }
+    let .Some(applied) = zonu.command.apply(b, cmd, a.minute) else { fail Fault { code: .Refused } }
+    let .Some(next) = std.mem.take(mut applied.book) else { fail Fault { code: .Refused } }
+    let key = applied.result.ids[0]
+    if zonu.command.details(mut next, key, kind, q, to, a.now(), lang).is_none() { fail Fault { code: .Refused } }
+    if more.when is .Some(w) { put_start(mut next, kind, key, w, a, lang)? }
+    if more.tags is .Some(names) && !zonu.command.assign_tags(mut next, kind, key, names) { fail bad("tags") }
+    applied.result.count += next.tags.len() - b.tags.len()
+    if kind == "todo" { applied.result.count += next.lists.len() - b.lists.len() }
+    if applied.result.count > MOST_ITEMS { fail Fault { code: .TooMany } }
+    applied.book = .Some(move next)
+    applied
+}
+
+priv fn destination_project(a: zonu.App, n: std.json.DocNode) -> zonu.command.Object fails { Fault } {
+    let to = found(a, "project", needed(n, "project_id")?, "project_id")?
+    if !a.book.takes(.Project { id: to.id }) { fail Fault { code: .Refused, at: "project_id" } }
+    to
+}
+
+/// Where a to-do or project goes. Only a project can be told to leave its area with "".
+priv fn target(a: zonu.App, n: std.json.DocNode, project: bool) -> Option<zonu.command.Object> fails { Fault } {
+    if !project && has(n, "project_id") {
+        if has(n, "area_id") { fail bad("area_id") }
+        return .Some(destination_project(a, n)?)
+    }
+    let .Some(id) = link(n, "area_id")? else { return .None }
+    if id == 0 {
+        if !project { fail bad("area_id") }
+        return .Some(zonu.command.Object {})
+    }
+    .Some(found(a, "area", id, "area_id")?)
+}
+
+/// Lines, or lines with their tick, so that a list that was read can be written back as it was.
+priv fn steps(n: std.json.DocNode, key: str) -> Option<Vec<zonu.Step>> fails { Fault } {
+    let .Some(v) = n.get(key) else { return .None }
+    if !v.is_array() { fail bad(key) }
+    if v.len() > 100 { fail Fault { code: .TooMany, at: key.clone() } }
+    let out: Vec<zonu.Step> = []
+    let it = v.elems()
+    while it.next(v) is .Some(x) {
+        let (s, done) = (x.as_str() ?? "", false)
+        if x.is_object() {
+            if !zonu.command.members(x, ["title", "done"]) { fail bad(key) }
+            s = if x.get("title") is .Some(t) { t.as_str() ?? "" } else { "" }
+            done = flag(x, "done")? ?? false
+        }
+        if s.trim().is_empty() || !zonu.command.text_ok(s, 4000, false) { fail bad(key) }
+        out.push(zonu.Step { id: 0, title: s.trim().clone(), done })
+    }
+    .Some(move out)
+}
+
+priv fn more(a: zonu.App, n: std.json.DocNode, project: bool) -> More fails { Fault } {
+    More { to: target(a, n, project)?, deadline: deadline(n, a.today)?, when: when(n, a.today)?, tags: tags(n)?, status: status(n)? }
+}
+
+priv fn write_todo(a: zonu.App, n: std.json.DocNode, adding: bool, lang: zonu.Lang) -> Change fails { Fault } {
+    if adding { expect(n, ["title", "notes", "when", "deadline", "project_id", "area_id", "tags", "checklist", "starred"])? }
+    else { expect(n, ["id", "title", "notes", "append_notes", "when", "deadline", "project_id", "area_id", "tags", "checklist", "append_checklist", "starred", "status"])? }
+    let id = if adding { 0u64 } else { needed(n, "id")? }
+    if !adding && a.book.todo_ix(id).is_none() { fail Fault { code: .NotFound, at: "id" } }
+    let input = zonu.command.Input { name: if adding { "add" } else { "update" } }
+    if title(n, adding)? is .Some(s) { input.fields.insert("title", s) }
+    if text(n, "notes", 10_000, true)? is .Some(s) { input.fields.insert("notes", s) }
+    if text(n, "append_notes", 10_000, true)? is .Some(s) {
+        let note = if a.book.todo_ix(id) is .Some(i) { a.book.todos[i].note.clone() } else { "" }
+        if !zonu.command.text_ok("$note$s", 10_000, true) { fail Fault { code: .TooLong, at: "append_notes" } }
+        input.fields.insert("append-notes", s)
+    }
+    if steps(n, "checklist")? is .Some(all) { input.checklist.insert("checklist-items", all) }
+    if steps(n, "append_checklist")? is .Some(all) { input.checklist.insert("append-checklist-items", all) }
+    if flag(n, "starred")? is .Some(on) { input.fields.insert("starred", "$on") }
+    let applied = change(a, "todo", id, move input, more(a, n, false)?, lang)?
+    let key = applied.result.ids[0]
+    one(move applied, key)?
+}
+
+priv fn write_project(a: zonu.App, n: std.json.DocNode, adding: bool, lang: zonu.Lang) -> Change fails { Fault } {
+    if adding { expect(n, ["title", "notes", "when", "deadline", "area_id", "tags", "todos"])? }
+    else { expect(n, ["id", "title", "notes", "when", "deadline", "area_id", "tags", "status"])? }
+    let id = if adding { 0u64 } else { needed(n, "id")? }
+    if !adding && (id == zonu.INBOX || !a.book.named_list(id)) { fail Fault { code: .NotFound, at: "id" } }
+    let input = zonu.command.Input { name: if adding { "add-project" } else { "update-project" } }
+    if title(n, adding)? is .Some(s) { input.fields.insert("title", s) }
+    if text(n, "notes", 10_000, true)? is .Some(s) { input.fields.insert("notes", s) }
+    for name in lines(n, "todos", MOST_ITEMS - 1)? ?? [] {
+        let child = zonu.command.Input { name: "add" }
+        child.fields.insert("title", name.clone())
+        input.children.push(move child)
+    }
+    let applied = change(a, "project", id, move input, more(a, n, true)?, lang)?
+    let key = applied.result.ids[0]
+    one(move applied, key)?
+}
+
+priv fn finish(a: zonu.App, n: std.json.DocNode, to: str, lang: zonu.Lang) -> Change fails { Fault } {
+    expect(n, ["id"])?
+    let id = needed(n, "id")?
+    let kind = kind_of(a.book, id)?
+    if kind == "area" { fail Fault { code: .Refused, at: "id" } }
+    let input = zonu.command.Input { name: if kind == "todo" { "update" } else { "update-project" } }
+    one(change(a, kind, id, move input, More { status: .Some(to.clone()) }, lang)?, id)?
+}
+
+/// Always into the Trash. Nothing here empties it.
+priv fn delete_item(mut a: zonu.App, n: std.json.DocNode) -> Change fails { Fault } {
+    expect(n, ["id"])?
+    let id = needed(n, "id")?
+    let kind = kind_of(a.book, id)?
+    if kind == "area" { fail Fault { code: .Refused, at: "id" } }
+    if repeats(a.book, kind, id) || kind == "project" && a.book.todos.any({ t => t.list == id && repeats(a.book, "todo", t.id) }) { fail Fault { code: .Repeats } }
+    let within = 0u64
+    for t in a.book.todos { if t.list == id { within += 1 } }
+    if kind == "project" && within >= MOST_ITEMS { fail Fault { code: .TooMany, at: "id" } }
+    let it = found(a, kind, id, "id")?
+    let .Some(done) = zonu.command.remove(mut a, it) else { fail Fault { code: .Refused } }
+    let zonu.command.Response { applied, .. } = move done
+    one(move applied, id)?
+}
+
+priv fn restore_item(a: zonu.App, n: std.json.DocNode, lang: zonu.Lang) -> Change fails { Fault } {
+    expect(n, ["id"])?
+    let id = needed(n, "id")?
+    let kind = if a.book.trash.todos.any({ x => x.todo.id == id }) { "todo" } else if a.book.trash.lists.any({ x => x.it.list.id == id }) { "project" }
+        else { fail Fault { code: .NotFound, at: "id" } }
+    let .Some(applied) = zonu.command.restore_trash(a.book, kind, id, a.minute, lang) else { fail Fault { code: .Refused } }
+    one(move applied, id)?
+}
+
+/// All of them or none, on one candidate.
+priv fn move_items(a: zonu.App, n: std.json.DocNode, lang: zonu.Lang) -> Change fails { Fault } {
+    expect(n, ["ids", "project_id", "area_id", "to"])?
+    let these = ids(n, "ids")?
+    let inbox = text(n, "to")?
+    if inbox is .Some(s) && s != "inbox" { fail bad("to") }
+    let to = target(a, n, true)?
+    if has(n, "project_id") {
+        if to.is_some() { fail bad("area_id") }
+        to = .Some(destination_project(a, n)?)
+    }
+    if inbox.is_some() == to.is_some() { fail bad("to") }
+    let at = to ?? zonu.command.Object {}
+    // Out of its area only makes sense for a project, and a project in no project or the Inbox.
+    let next = a.book.clone()
+    let count = 0u64
+    let q = zonu.command.Request { verb: "set" }
+    if inbox.is_none() { q.fields.insert(if at.kind == "project" { "project" } else { "area" }, "") }
+    for id in these {
+        let kind = kind_of(a.book, id)?
+        let project = kind == "project"
+        if kind == "area" || project && (inbox.is_some() || at.kind == "project") || !project && inbox.is_none() && at.id == 0 { fail Fault { code: .Refused, at: "ids" } }
+        if repeats(a.book, kind, id) { fail Fault { code: .Repeats, at: "ids" } }
+        let stay = !project && at.kind == "area"
+        let edit = zonu.command.Edit { project, id, duplicate: false, title: .None, parent: if stay { .Same } else { .Id { id: at.id } } }
+        count += 1
+        let done = if project { zonu.command.project(mut next, edit, a.minute, mut count) } else {
+            zonu.command.todo(mut next, edit, a.minute, zonu.INBOX)
+        }
+        if done.is_none() || zonu.command.details(mut next, id, kind, q, at, a.now(), lang).is_none() { fail Fault { code: .Refused, at: "ids" } }
+    }
+    if inbox.is_some() { to_inbox(a.book, these, "to")? }
+    count += next.lists.len() - a.book.lists.len()
+    if count > MOST_ITEMS { fail Fault { code: .TooMany, at: "ids" } }
+    let applied = zonu.command.Applied { book: .Some(move next), result: zonu.command.ResultData { ids: these.clone(), count } }
+    many(move applied, these)
+}
+
+/// Whether the edit, or one inside of it, touches what is refused for a series everywhere else: its dates, place and state.
+/// A copy would begin a second series.
+priv fn breaks(b: zonu.Book, e: zonu.command.Edit) -> bool {
+    let touches = e.duplicate || e.created.is_some() || e.deadline.is_some() || e.completed.is_some() || e.finished.is_some() || !(e.parent is .Same)
+    e.id != 0 && touches && repeats(b, if e.project { "project" } else { "todo" }, e.id) || e.children.any({ x => breaks(b, x) })
+}
+
+/// The JSON command of the link scheme, with the same checks (docs/url-scheme.md).
+priv fn batch(a: zonu.App, n: std.json.DocNode, local: std.time.Timestamp -> i64, lang: zonu.Lang) -> Change fails { Fault } {
+    expect(n, ["items"])?
+    let .Some(v) = n.get("items") else { fail bad("items") }
+    if v.is_array() && v.len() > MOST_ITEMS { fail Fault { code: .TooMany, at: "items" } }
+    let data = std.text.from_utf8_lossy(v.raw_bytes())
+    if data.len() > 262_144 { fail Fault { code: .TooLong, at: "items" } }
+    let input = zonu.command.Input { name: "json" }
+    input.fields.insert("data", move data)
+    let .Some(cmd) = zonu.command.parse(move input, a.now(), local, lang) else { fail bad("items") }
+    if cmd is .Write { edits, .. } {
+        if edits.any({ e => breaks(a.book, e) }) { fail Fault { code: .Repeats, at: "items" } }
+        // Copying a project would also copy templates and reminders. The tool offers creates and updates only.
+        if edits.any({ e => e.duplicate }) { fail Fault { code: .Refused, at: "items" } }
+        inbox_moves(a.book, edits)?
+    }
+    let .Some(applied) = zonu.command.apply(a.book, cmd, a.minute, true) else { fail Fault { code: .Refused, at: "items" } }
+    let ids = applied.result.ids.clone()
+    many(move applied, ids)
+}
+
+/// Both Log Completed and a change of preference can move a whole shelf in one operation.
+priv fn logged(before: zonu.Book, after: zonu.Book, settings: bool) -> zonu.command.ResultData fails { Fault } {
+    let was = before.shelf()
+    let now = after.shelf()
+    // install needs every changed ID to retire conflicting undo and lingering rows.
+    let ids: Vec<u64> = []
+    for i in 0..before.todos.len() {
+        if !was.has(before.todos[i]) && now.has(after.todos[i]) { ids.push(before.todos[i].id) }
+        if ids.len() > MOST_ITEMS { fail Fault { code: .TooMany } }
+    }
+    for i in 0..before.lists.len() {
+        if !was.has_list(before.lists[i]) && now.has_list(after.lists[i]) { ids.push(before.lists[i].id) }
+        if ids.len() > MOST_ITEMS { fail Fault { code: .TooMany } }
+    }
+    let count = if settings { ids.len() + 1 } else { std.num.max(1u64, ids.len()) }
+    if count > MOST_ITEMS { fail Fault { code: .TooMany } }
+    zonu.command.ResultData { count, ids: move ids }
+}
+
+priv fn update_settings(a: zonu.App, n: std.json.DocNode) -> Change fails { Fault } {
+    expect(n, ["group_today", "theme", "text_size", "week_start", "next_steps", "log", "badge"])?
+    if n.len() == 0 { fail bad("") }
+    let p = a.book.prefs
+    if flag(n, "group_today")? is .Some(on) { p.group_today = on }
+    if text(n, "theme")? is .Some(s) {
+        let .Some(i) = THEMES.find_index({ x => x.1 == s }) else { fail bad("theme") }
+        p.theme = THEMES[i].0
+    }
+    if n.get("text_size") is .Some(v) {
+        let .Some(size) = v.as_i64() else { fail bad("text_size") }
+        if size < zonu.TEXT_SMALLEST || size > zonu.TEXT_LARGEST { fail bad("text_size") }
+        p.text_size = size
+    }
+    if text(n, "week_start")? is .Some(s) {
+        if s == "system" { p.week_start = .None } else {
+            let .Some(i) = DAYS.find_index({ d => d == s }) else { fail bad("week_start") }
+            p.week_start = .Some(i.to_u8())
+        }
+    }
+    p.next_steps = count(n, "next_steps", p.next_steps, 0, 1000)?
+    let log = p.log
+    if text(n, "log")? is .Some(s) {
+        let .Some(i) = LOGS.find_index({ x => x.1 == s }) else { fail bad("log") }
+        log = LOGS[i].0
+    }
+    if text(n, "badge")? is .Some(s) {
+        let .Some(i) = BADGES.find_index({ x => x.1 == s }) else { fail bad("badge") }
+        p.badge = BADGES[i].0
+    }
+    let out = Change { answer: settings(zonu.Prefs { log, ..p }) }
+    if p != a.book.prefs || log != p.log {
+        let next = a.book.clone()
+        next.prefs = p
+        // What is finished may have to move with it.
+        next.set_log(log, a.today)
+        let result = if log != p.log { logged(a.book, next, true)? } else { zonu.command.ResultData { count: 1 } }
+        out.applied = zonu.command.Applied { book: .Some(move next), result: move result }
+    }
+    out
+}
+
+// ---- The window ----
+
+priv fn go(to: zonu.command.Destination) -> Change {
+    Change { answer: "{\"shown\":true}", applied: zonu.command.Applied { result: zonu.command.ResultData { destination: to.clone() } } }
+}
+
+priv fn show_view(a: zonu.App, n: std.json.DocNode) -> Change fails { Fault } {
+    expect(n, ["list", "id", "query"])?
+    if n.len() != 1 { fail bad("") }
+    if text(n, "query")? is .Some(q) {
+        if q.trim().is_empty() { fail bad("query") }
+        return go(.Search { query: q })
+    }
+    let key = if text(n, "list")? is .Some(k) {
+        if !LISTS.any({ x => x == k }) { fail bad("list") }
+        k
+    } else { "${needed(n, "id")?}" }
+    if zonu.command.show(a.book, key, false) is .Some(to) { return go(to) }
+    fail Fault { code: .NotFound, at: "id" }
+}
+
+/// Fills in the form. Only the person at the Mac adds what is in it.
+priv fn open_quick_add(a: zonu.App, n: std.json.DocNode) -> Change fails { Fault } {
+    expect(n, ["title", "project_id", "starred", "deadline"])?
+    let list = if has(n, "project_id") { destination_project(a, n)?.id } else { zonu.INBOX }
+    go(.Quick { title: text(n, "title")? ?? "", list, starred: flag(n, "starred")? ?? false, deadline: deadline(n, a.today)? ?? .None })
+}
+
+/// The whole of what a caller can ask for. `local` gives the minute here for a moment anywhere, for batches.
+pub fn run(mut a: zonu.App, tool: str, arguments: str, local: std.time.Timestamp -> i64) -> Change fails { Fault } {
+    let doc = std.json.Doc.parse_with(arguments, std.json.ParseOptions { max_depth: DEPTH, surrogates: .Reject }) catch { _ => fail bad("") }
+    let n = doc.root()
+    if !n.is_object() { fail bad("") }
+    let l = a.lang
+    match tool {
+        "list_items" => Change { answer: list_items(a, n)? }
+        "get_item" => Change { answer: get_item(a, n)? }
+        "search_items" => Change { answer: search_items(a, n)? }
+        "list_projects" => Change { answer: list_projects(a, n)? }
+        "list_areas" => Change { answer: list_areas(a, n)? }
+        "list_tags" => Change { answer: list_tags(a, n)? }
+        "get_settings" => { expect(n, [])?; Change { answer: settings(a.book.prefs) } }
+        "create_todo" => write_todo(a, n, true, l)?
+        "update_todo" => write_todo(a, n, false, l)?
+        "create_project" => write_project(a, n, true, l)?
+        "update_project" => write_project(a, n, false, l)?
+        "complete_item" => finish(a, n, "completed", l)?
+        "cancel_item" => finish(a, n, "canceled", l)?
+        "delete_item" => delete_item(mut a, n)?
+        "restore_item" => restore_item(a, n, l)?
+        "move_items" => move_items(a, n, l)?
+        "log_completed" => {
+            expect(n, [])?
+            let .Some(r) = zonu.command.script(mut a, zonu.command.Request { verb: "log" }) else { fail Fault { code: .Refused } }
+            let zonu.command.Response { applied, .. } = move r
+            if applied.book is .Some(next) { applied.result = logged(a.book, next, false)? }
+            Change { answer: "{\"logged\":true}", applied: move applied }
+        }
+        "batch_json" => batch(a, n, local, l)?
+        "show_view" => show_view(a, n)?
+        "open_quick_add" => open_quick_add(a, n)?
+        "update_settings" => update_settings(a, n)?
+        _ => fail Fault { code: .Unknown }
+    }
+}

@@ -35,8 +35,9 @@ Settings → Shortcuts.
 - Just start typing to go somewhere: Quick Search opens over the page and finds lists, areas, headings, tags and to-dos by
   name, forgives a slip, and takes you there with Return. Before you type it shows where you were last. ⌘F, the search box
   and pulling a list down with the trackpad open it too.
-- ⇧⌘O shows all lists to go to, ⌘← goes back to where you were, and ⌃⌥⌘↑ and ⌃⌥⌘↓ go to the list above or below. Page Up,
-  Page Down, Home and End scroll the list.
+- ⇧⌘O shows all lists to go to, ⌘← goes back to where you were, with the tags you had filtered by, and ⌃⌥⌘↑ and ⌃⌥⌘↓ go to
+  the list above or below. Page Up, Page Down, Home and End scroll the list.
+- Continue Search also finds finished projects. Press Return or ⌘→ to open one with everything in it.
 - Reminders come even when Zonu isn’t running. Zonu hands the next 64 to macOS ahead of time.
 - A reminder’s notification has buttons: complete the to-do, or be reminded again in 15 minutes, in one or three hours, or tomorrow.
 - Select text in another app and choose Services → Add to Zonu. It becomes a to-do in your Inbox, with a link to where it’s
@@ -47,6 +48,7 @@ Settings → Shortcuts.
 - Share to-dos with other apps through the Mac’s share menu: right-click them, or choose File → Share….
 - Control-click Zonu in the Dock for Quick Add, a new to-do, and Today, Inbox and Upcoming.
 - Choose what the number on the Dock icon counts in Settings → Notifications: Today, overdue, Today and Inbox, or nothing.
+- Let assistants on your Mac read and change to-dos: Settings → Automation, off by default. It also brings a tool for the terminal.
 - AppleScript can create, schedule, complete and restore to-dos and projects, organise folders and tags, and show items.
 - Quick Add takes everything at once: press the down arrow for a note, ⇧⌘C for a checklist and ⌘S to say when. ⌘Return
   saves. It suggests your tags, can be dragged by its upper edge, and starts in the Inbox or in Today, as you set it in
@@ -61,7 +63,7 @@ Settings → Shortcuts.
   for permission the first time. Change or clear the keys in Settings → Shortcuts.
 - Copy Link, in the Edit menu and in the menu of a to-do or list, gives you a link that opens it again from a note or
   another app.
-- Other apps can search, add and change to-dos through `zonu:///` links once you turn that on in Settings → Links.
+- Other apps can search, add and change to-dos through `zonu:///` links once you turn that on in Settings → Automation.
   Changes need the token shown there.
 - Cancel a to-do or subtask with ⌥⌘K or by holding Option while you click its box, and complete selected subtasks with
   ⌘K. The Logbook shows what you finished by month, and Settings → General says when it goes there: at once, daily, or
