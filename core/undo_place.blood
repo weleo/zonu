@@ -1,0 +1,302 @@
+/// The inverse step already names the rows that came back or changed. Read it once, skipping the copies a repeat
+/// made between steps. A reorder also tells us which rows the person moved.
+namespace zonu.undo
+
+struct Affected {
+    todos: Vec<u64> = []
+    lists: Vec<u64> = []
+    areas: Vec<u64> = []
+    headings: Vec<u64> = []
+    tags: Vec<u64> = []
+    templates: Vec<u64> = []
+}
+
+/// A restored item is fresh to the inverse step. A move may also have changed the item itself.
+fn touched<T: Item + std.Storable>(p: Part<T>) -> Vec<u64> {
+    let ids = p.fresh.clone()
+    for x in p.values { ids.push(Item.key(x)) }
+    // When starring moves a row to the top, the same order can be restored by moving its neighbour instead.
+    // Only infer the moved rows from their positions if the values themselves tell us nothing.
+    if ids.is_empty() { for s in p.spots { ids.push(s.id) } }
+    ids
+}
+
+/// A change of order alone has no changed values. Keep the rows that moved through the others.
+fn reordered(before: [u64], now: [u64]) -> Vec<u64> {
+    let at = Map.new<u64, u64>()
+    for i in 0..before.len { at.insert(before[i], i) }
+    let order = [at.lookup(id) ?? before.len for id in now]
+    let stays = rising(order)
+    [now[i] for i in 0..now.len if !stays[i] || order[i] == before.len]
+}
+
+fn History.affected(h: History, b: zonu.Book, on: bool) -> Affected {
+    if on { affected(h.back, b) } else { affected(h.on, b) }
+}
+
+fn affected(steps: Vec<Step>, b: zonu.Book) -> Affected {
+    let n = until_last(steps)
+    let out = Affected {}
+    if n == 0 { return out }
+    let s = steps[n - 1]
+    if s.what is .Order && s.rows is .Some(rows) {
+        for id in rows.before.picked {
+            if b.is_project(id) { out.lists.push(id) } else { out.todos.push(id) }
+        }
+        return out
+    }
+    for c in s.changes {
+        match c {
+            .Todos { p } => out.todos = touched(p)
+            .Lists { p } => out.lists = touched(p)
+            .Folders { p } => out.areas = touched(p)
+            .Headings { p } => out.headings = touched(p)
+            .Tags { p } => out.tags = touched(p)
+            .TodoTemplates { p } => out.templates.append_move(touched(p))
+            .ListTemplates { p } => out.templates.append_move(touched(p))
+            .Order { ids } => if s.what is .Arrange {
+                for id in reordered(ids, b.order) {
+                    if b.is_project(id) { out.lists.push(id) } else { out.areas.push(id) }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+namespace zonu
+
+/// Moving A past B has exactly the same effect on the book as moving B past A. Remember which one was picked.
+fn App.moving_rows(a: zonu.App, msg: zonu.Msg, deed: zonu.Deed) -> Option<zonu.undo.Selection> {
+    if deed is .Do { what: .MoveHeading } { return .Some(a.selection()) }
+    if !(deed is .Do { what: .Order }) { return .None }
+    let picked: Vec<u64> = match msg {
+        .RowNudge { id, .. } | .DropOn { id, .. } => if a.is_picked(id) { a.picked.clone() } else { [id] }
+        .Heading { act: .Under { ids, .. } } => ids.clone()
+        _ => return .None
+    }
+    .Some(zonu.undo.Selection { picked: move picked, cursor: a.cursor, anchor: a.anchor })
+}
+
+/// A field with its own history keeps the keyboard. Also covers a menu or toast arriving while it is busy.
+fn App.writing_here(a: zonu.App) -> bool {
+    a.title.on && a.title.edited || a.note_focus && !a.note.passes_undo() || a.comment_on && a.comment_typed ||
+        a.add_focus && a.draft_typed || a.checklist.line.on && a.checklist.line.edited || !a.step_draft.is_empty() ||
+        a.card.find.on && a.card.find.typed || a.half.is_some() || !a.title.marked.is_empty() || !a.note.mark.is_empty()
+}
+
+/// Reset the view without submitting a draft or acknowledging the new arrivals in Today.
+fn App.change_page(mut a: zonu.App, to: zonu.Place, move query: str) {
+    a.past_area = 0
+    a.past_someday = false
+    a.reveal_side = false
+    // Links and scripts also come here without a message. Even the same list loses lingering rows.
+    a.page = .None
+    a.place = to
+    a.query_tag = 0
+    a.query = move query
+    a.filter = zonu.tags.Filter {}
+    a.show_done = false
+    a.show_later = false
+    a.all_steps = []
+    a.heading_draft = .None
+    a.popup = .None
+    a.lingering = []
+    a.motion.cancel_rows()
+    a.departed = Set.new<u64>()
+    a.inbox_was = .None
+    a.clear_picks()
+}
+
+/// Going back is only looking. It mustn't save a field, change a preference or mark Today as seen.
+fn App.past_page(mut a: zonu.App, to: zonu.Place) {
+    if a.place != to || !a.query.is_empty() || !a.filter.is_off() {
+        zonu.travel.leave(mut a)
+        a.change_page(to, "")
+    }
+    a.past_area = 0
+    if to is .List { id } && a.book.list_ix(id) is .Some(i) {
+        let area = a.book.lists[i].folder
+        if area != 0 && !is_open(a.book, area) { a.past_area = area }
+    }
+    a.reveal_side = true
+}
+
+/// Closing a different card keeps its waiting comment. A draft in the add bar belongs to the window.
+fn App.past_rows(mut a: zonu.App, move ids: Vec<u64>) {
+    if a.open != 0 && !ids.contains(a.open) { a.show(0) }
+    if a.note.large && a.open == 0 && (!ids.is_empty() || a.noted().is_none()) { a.leave_note() }
+    if ids.is_empty() { return }
+    a.picked = move ids
+    let id = if a.is_picked(a.open) { a.open } else { a.picked[0] }
+    a.cursor = id
+    a.anchor = id
+    a.reveal_row = id
+}
+
+/// Lookup just the changed rows. Even a large paste or a tag on many to-dos needs only one lookup pass.
+fn Book.step_rows(b: zonu.Book, ids: [u64]) -> Vec<u64> {
+    if ids.len == 0 { return [] }
+    if ids.len == 1 { return if b.todo_ix(ids[0]) is .Some(i) { [i] } else { [] } }
+    let wanted = zonu.set_of(ids)
+    [i for i in 0..b.todos.len() if wanted.contains(b.todos[i].id)]
+}
+
+/// Repeating groups to-do templates under their own list. If it went to the Trash, they have no row there.
+fn Book.shows_template(b: zonu.Book, id: u64) -> bool {
+    match b.master(id) {
+        .Some(.Todo { at }) => b.templates.todos[at].trashed.is_none() && b.list_ix(b.templates.todos[at].todo.list).is_some()
+        .Some(.List { at }) => b.templates.lists[at].trashed.is_none()
+        .None => false
+    }
+}
+
+/// Membership before folding. A project and an area can both show their finished rows.
+fn App.can_show(a: zonu.App, p: zonu.Place, t: zonu.Todo, shelf: zonu.Shelf) -> bool {
+    let .Some(i) = a.book.list_ix(t.list) else { return false }
+    if p is .Repeating && t.template is .Some(id) && !a.book.shows_template(id) { return false }
+    let open = p is .List { .. } | .Area { .. } || p.still_shows(shelf, t, a.today)
+    p.includes(t, a.book.lists[i], a.today, open)
+}
+
+/// The project rows can be behind a different fold from their to-dos.
+fn App.past_projects(mut a: zonu.App, ids: [u64]) -> Vec<u64> {
+    if ids.len == 0 { return [] }
+    let here = zonu.set_of(a.project_rows())
+    let picks = [id for id in ids if here.remove(id)]
+    if a.place is .Area { .. } | .AllProjects {
+        let shelf = a.book.shelf()
+        for id in picks {
+            let .Some(i) = a.book.list_ix(id) else { continue }
+            let l = a.book.lists[i]
+            if (if a.place is .Area { .. } { l.is_later(a.today) } else { shelf.has_list(l) }) { a.show_done = true }
+        }
+    }
+    picks
+}
+
+fn App.show_todos(mut a: zonu.App, rows: [u64], was: zonu.Place, across: bool, projects: [u64]) {
+    let shelf = a.book.shelf()
+    let sieve = a.sieve()
+    let first = a.book.todos[rows[0]]
+    let several = across || rows.any({ i => a.book.todos[i].list != first.list })
+    let here = !several && a.query.is_empty() && a.is_place(a.place)
+    let stay = here && rows.any({ i => a.can_show(a.place, a.book.todos[i], shelf) && sieve.lets(a.book.todos[i]) })
+    if !stay {
+        let there = a.is_place(was) && (several || rows.any({ i => a.can_show(was, a.book.todos[i], shelf) }))
+        a.past_page(if there { was } else { a.home_of(first) })
+    }
+    let picks = a.past_projects(projects)
+    // Only a capped Anytime needs the position in the project, as well as membership.
+    let limited = a.place is .Anytime && a.book.prefs.next_steps != 0
+    let shown = if limited { zonu.set_of(a.visible()) } else { Set.new<u64>() }
+    for i in rows {
+        let t = a.book.todos[i]
+        if !a.can_show(a.place, t, shelf) || stay && !sieve.lets(t) { continue }
+        match a.place {
+            .List { .. } => {
+                if shelf.has(t) { a.show_done = true }
+                else if t.waits(a.today).is_some() { a.show_later = true }
+            }
+            .Area { .. } => if shelf.has(t) || t.waits(a.today).is_some() { a.show_done = true }
+            .Someday => if a.book.list_ix(t.list) is .Some(k) && a.book.lists[k].is_project() { a.past_someday = a.book.prefs.someday_shut }
+            .Anytime => if limited && !shown.contains(t.id) && !a.all_steps.contains(t.list) { a.all_steps.push(t.list) }
+            _ => {}
+        }
+        picks.push(t.id)
+    }
+    a.past_rows(move picks)
+}
+
+/// The Tags window has its own selection. Changing a key there doesn't select every to-do that has the tag.
+fn App.show_past_tag(mut a: zonu.App, ids: Vec<u64>) {
+    a.board.at = ids.find({ id => a.book.tag_ix(id).is_some() }) ?? 0
+    let parents = zonu.tags.above(a.book.tags, a.board.at)
+    a.board.shut.retain { id => !parents.contains(id) }
+}
+
+fn App.show_step(mut a: zonu.App, trace: zonu.undo.Trace, on: bool) {
+    let changed = a.past.affected(a.book, on)
+    let was = trace.here.place
+    let what = trace.what
+    if a.board.front {
+        if !changed.tags.is_empty() && !(what is .TagKey) { a.show_past_tag(changed.tags) }
+        a.keep_picks([])
+        return
+    }
+    a.clear_picks()
+    a.reveal_row = 0
+    a.motion.cancel_rows()
+    let valid = a.is_place(was)
+    if !a.is_place(a.place) { a.past_page(if valid { was } else { .List { id: zonu.INBOX } }) }
+    if what is .TagKey | .NewTag | .RenameTag | .MoveTag { return }
+    let across = what is .Move | .MoveProject | .Import | .DeleteTag | .MoveHeading
+    let rows = a.book.step_rows(changed.todos)
+    if !a.query.is_empty() {
+        // A deleted result can be missing on redo. The search itself is still the place of the step.
+        let same = a.here().search == trace.here.search
+        if same || !across {
+            let q = zonu.search.prepared(a, a.query)
+            let shelf = a.book.shelf()
+            let sieve = a.sieve()
+            let room = std.bytes.Bytes.with_capacity(1024)
+            let hits: Vec<u64> = []
+            for i in rows {
+                let t = a.book.todos[i]
+                if sieve.lets(t) && zonu.search.look(a, q, t, shelf.keeps(t), mut room).is_some() { hits.push(t.id) }
+            }
+            // A finished project is never picked as part of a range in search.
+            if hits.is_empty() && changed.lists.len() == 1 && rows.len() == 0 {
+                hits = a.past_projects(changed.lists)
+            }
+            if same || !hits.is_empty() { a.past_rows(move hits); return }
+        }
+    }
+    if !changed.areas.is_empty() && what is .NewArea | .EditFolder | .DeleteArea | .DeleteFolder | .Arrange {
+        if changed.areas.find({ id => a.book.folder_ix(id).is_some() }) is .Some(id) { a.past_page(.Area { id }) }
+        else if valid { a.past_page(was) }
+        a.past_rows([])
+        return
+    }
+    if !changed.headings.is_empty() && !(what is .Import | .CopyList | .DeleteList | .DeleteTag) {
+        let ids = zonu.set_of(changed.headings)
+        if a.book.headings.find_index({ h => ids.contains(h.id) }) is .Some(k) {
+            let list = a.book.headings[k].list
+            if across && valid && was != (.List { id: list }) { a.past_page(was); a.past_rows([]); return }
+            a.past_page(.List { id: list })
+            if a.book.headings[k].archived.is_some() { a.show_done = true }
+            let heads = [h.id for h in a.book.headings if h.list == list && ids.contains(h.id) && h.archived.is_none()]
+            a.past_rows(move heads)
+            return
+        }
+    }
+    let projects = [id for id in changed.lists if a.book.is_project(id)]
+    let about_project = what is .CopyList | .DeleteList | .NewList | .FinishProject | .CancelProject | .ReopenProject | .ToProject | .MoveProject
+    if !projects.is_empty() && (changed.todos.is_empty() || about_project) {
+        let several = across || projects.len() > 1
+        if several && valid { a.past_page(was) }
+        let picks = a.past_projects(projects)
+        if picks.is_empty() && !(several && valid) { a.past_page(.List { id: projects[0] }) }
+        a.past_rows(move picks)
+        return
+    }
+    if !rows.is_empty() {
+        a.show_todos(rows, was, across, projects)
+        return
+    }
+    if !changed.templates.is_empty() && what is .Repeat | .Delete | .PutBack {
+        let here = [id for id in changed.templates if a.book.shows_template(id)]
+        if !here.is_empty() {
+            a.past_page(.Repeating)
+            a.past_rows([])
+            a.reveal_row = here[0]
+            a.repeats.picked = move here
+            return
+        }
+    }
+    if valid && (!changed.todos.is_empty() || !changed.lists.is_empty() || !changed.headings.is_empty() || !changed.templates.is_empty()) {
+        a.past_page(was)
+        a.past_rows([])
+    }
+}

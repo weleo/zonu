@@ -192,8 +192,28 @@ Not covered: what is being composed in a search or a date, which isn't saved any
 - Sync isn't connected yet (`sync/flag.blood`). What another device changed ends the history at the next step, even without a word from whoever connects
   it. They should still call `App.end_history` when it arrives, so that the menu doesn't offer what ⌘Z would then refuse.
 
+### Showing what changed
+
+Undo, Redo and the Undo button in a message all go through `App.step_past` in `view/undo.blood`. After `App.walk_past` changes
+the book, `core/undo_place.blood` reads the inverse step for the affected rows, skipping steps the clock made. A reorder keeps
+the rows that were moved, since moving A past B has the same effect as moving B past A. A heading move can also leave the
+keyboard on a neighbour in the source project, so it keeps both selections. The window selects the affected rows and
+brings the first one into view, preferring the open card when it is among them. An untouched field passes both keys through.
+A field with its own edits or a word being composed keeps them.
+
+- Stay on the page in front if it shows the row, opening a fold if necessary. Otherwise try the step's place, then the row's
+  current home. When the row is gone, return to the step's place with no selection. If that page is gone too, keep a valid
+  page or fall back to the Inbox.
+- For a move, an import or a change across lists, show just what is on the page where the step was made. A tag in the Tags
+  window has its own selection. Changing a tag key leaves the page alone.
+- Showing the result must leave the book exactly as the step left it. `App.change_page` resets the view without committing a
+  field, clearing an add-bar draft or marking Today as seen. Folds saved in the book have a temporary override in the window.
+  The view scrolls to the selection as it does for the arrow keys.
+
 ### Known limits
 
+- A step remembers the page and open to-do. It recognizes the same search by a hash of its text and tag, so it can stay
+  there even if the last result goes away. It cannot reopen a search or filter after the person has left it.
 - Something other than a person may change the book while a line is being typed in, as sync or an assistant will. Everything it changes stays, except in
   what is being typed: the same title, note, subtask or reminder, or anything in a new to-do whose first field wasn't left yet. That can't be told from typing, so ⌘Z
   takes it back with the typing. Whoever writes from outside therefore goes through `App.take_over`, which makes it a step of its own, or calls

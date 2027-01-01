@@ -13,6 +13,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ### Added
 
+- Undo and Redo select what changed and bring it into view, even on another list.
 - Headings divide a project: ⇧⌘N adds one below the selected to-do, as does the button in the toolbar, and ⌥⇧⌘N
   puts the selected to-dos under it. Return or a double-click renames a heading.
 - Drag a heading, or press ⌘↑ and ⌘↓, and all its to-dos come along. Drop it on another project in the sidebar, or press
