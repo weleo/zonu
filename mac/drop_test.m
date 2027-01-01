@@ -30,11 +30,12 @@ static int failures;
 @interface Drag : NSObject {
 @public
     NSPasteboard *board;
+    id source;
 }
 @end
 @implementation Drag
-- (id)draggingSource { return nil; }
-- (NSPasteboard *)draggingPasteboard { return board; }
+- (id)draggingSource { return source; }
+- (NSPasteboard *)draggingPasteboard { assert(!source); return board; }
 - (NSPoint)draggingLocation { return NSMakePoint(3, 4); }
 @end
 
@@ -103,6 +104,12 @@ int main(int argc, char **argv) {
         NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
         BOOL took;
         uint8_t out[16];
+
+        // A local drag must never reach the reader, even if its text could have made a to-do.
+        Drag *local = [Drag new];
+        local->source = [NSObject new];
+        check([zone draggingEntered:(id<NSDraggingInfo>)local] == NSDragOperationNone);
+        check(![zone performDragOperation:(id<NSDraggingInfo>)local] && !zonu_drop_take());
 
         // The usual one is there at once.
         [board clearContents];

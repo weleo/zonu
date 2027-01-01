@@ -160,13 +160,16 @@ pub fn Book.pair(mut b: zonu.Book, l: zonu.Lang, onto: u64, id: u64) -> u64 {
     folder
 }
 
-/// Swaps a list or folder with its neighbour at the same level.
-pub fn Book.nudge_list(mut b: zonu.Book, id: u64, down: bool) -> bool {
+@derive(Copy, Eq, Show)
+pub enum Nudge { One, Edge }
+
+/// Moves a list or folder within its level.
+pub fn Book.nudge_list(mut b: zonu.Book, id: u64, down: bool, by: zonu.Nudge = .One) -> bool {
     let folder = if b.list_ix(id) is .Some(i) { b.lists[i].folder } else { 0 }
     let peers = if folder == 0 { b.top() } else { b.inside(folder) }
     let .Some(at) = peers.find_index({ x => x == id }) else { return false }
     if down && at + 1 == peers.len() || !down && at == 0 { return false }
-    let before = if down { after(peers, peers[at + 1]) } else { peers[at - 1] }
+    let before = if by is .Edge { if down { 0 } else { peers[0] } } else if down { after(peers, peers[at + 1]) } else { peers[at - 1] }
     b.place(id, zonu.Slot { folder, before })
     true
 }
@@ -193,7 +196,10 @@ pub fn Book.remove_folder(mut b: zonu.Book, id: u64, lang: zonu.Lang = .En) -> O
 
 /// The same order and visibility as the sidebar. The place you are on stays, even when it runs empty. Only Starred is never
 /// there without a starred to-do.
-pub fn App.smart(a: zonu.App) -> Vec<zonu.Place> { [r.0 for r in a.builtins().rows] }
+pub fn App.smart(a: zonu.App) -> Vec<zonu.Place> {
+    if !a.in_turn && a.tally is .Some(t) && t.place == a.place && t.day == a.today { return [r.0 for r in t.counts.rows] }
+    [r.0 for r in a.builtins().rows]
+}
 
 /// The lines below the smart lists, with one that is being carried where it would land.
 pub fn App.lines(a: zonu.App) -> Vec<zonu.Line> { a.shown_lines(a.all_lines()) }
@@ -249,6 +255,7 @@ pub fn App.head(a: zonu.App) -> f32 {
 
 /// Which of the places above the lists is `y` below the sidebar's first line. The Inbox stands on that one.
 priv fn App.place_at(a: zonu.App, y: f32) -> Option<zonu.Place> {
+    if y >= 0.0 && y < LINE_H { return .Some(.List { id: INBOX }) }
     let places = if a.lift.source == 0 { a.smart() } else { a.lift.places.clone() }
     let top = LINE_H
     for i in 0..places.len() {
@@ -331,12 +338,26 @@ priv fn App.carry_origin(a: zonu.App, to: zonu.Carry) -> f32 {
     to.origin - tops(lines)[at] - a.head()
 }
 
+/// The release may be the first message, or the pointer may have crossed another row since the last one.
+fn App.carried_to(a: zonu.App, to: zonu.Carry) -> zonu.Carry {
+    match a.carry {
+        .Some(c) => zonu.Carry { spot: c.spot, origin: c.origin, gone: c.gone, ..to }
+        .None => zonu.Carry { spot: a.book.spot_of(to.id), origin: a.carry_origin(to), ..to }
+    }
+}
+
+/// Where the lines in hand would land, before the history starts the step.
+fn App.carry_land(a: zonu.App, to: zonu.Carry) -> zonu.Land {
+    let c = a.carried_to(to)
+    if c.gone || a.carry is .Some(was) && was.id != to.id { .Nowhere } else { a.onto(c) }
+}
+
 /// The release can be over a different line from the last move.
 fn App.carry_step(a: zonu.App, to: zonu.Carry) -> zonu.What {
-    match a.place_at(to.y - a.carry_origin(to)) {
-        .Some(.Trash) => .DeleteList
-        .Some(.Logbook) => .FinishProject
-        .Some(.Today | .Upcoming | .Anytime | .Someday) => .When
+    match a.carry_land(to) {
+        .Place { place: .Trash } => .DeleteList
+        .Place { place: .Logbook } => .FinishProject
+        .Place { place: .Today | .Upcoming | .Anytime | .Someday } => .When
         _ => .Arrange
     }
 }
@@ -345,11 +366,7 @@ fn App.carry_step(a: zonu.App, to: zonu.Carry) -> zonu.What {
 pub fn App.carry_to(mut a: zonu.App, to: zonu.Carry) {
     if a.carry is .Some(c) && (c.gone || c.id != to.id) { return a.give_up() }
     if a.carry.is_none() || a.lift.source == 0 { a.lift_lines(to.id) }
-    let c = match a.carry {
-        .Some(c) => zonu.Carry { spot: c.spot, origin: c.origin, gone: c.gone, ..to }
-        .None => zonu.Carry { spot: a.book.spot_of(to.id), origin: a.carry_origin(to), ..to }
-    }
-    a.carry = .Some(c)
+    a.carry = .Some(a.carried_to(to))
     a.aim_again()
 }
 

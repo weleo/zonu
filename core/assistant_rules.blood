@@ -17,23 +17,51 @@ fn can_finish(b: zonu.Book, project: u64) fails { Fault } {
     }
 }
 
-/// The Inbox cannot be renamed in a batch. Check every visit, even when another edit takes the to-do out again.
-fn inbox_moves(b: zonu.Book, edits: [zonu.command.Edit]) fails { Fault } {
-    let inbox = std.text.lower(b.list_name(zonu.INBOX))
-    let ids: Vec<u64> = []
-    for e in edits {
-        if e.project || e.id == 0 { continue }
-        match e.parent {
-            .Same => {}
-            .Id { id } => if id == 0 || id == zonu.INBOX { ids.push(e.id) }
-            .Name { name } => if name == inbox { ids.push(e.id) }
-        }
-    }
-    if !ids.is_empty() { to_inbox(b, ids, "items")? }
-}
-
 fn to_inbox(b: zonu.Book, undecided: [u64], at: str) fails { Fault } {
     if b.undecides(undecided) == 0 { return }
     let rings = zonu.set_of(undecided)
     fail Fault { code: if b.todos.any({ t => t.remind.is_some() && rings.contains(t.id) }) { .Reminder } else { .Refused }, at: at.clone() }
+}
+
+/// Check the candidate just before this edit. An earlier row may have set a start or a reminder.
+fn check_dates(a: zonu.App, b: zonu.Book, e: zonu.command.Edit, desk: zonu.command.Desk) fails { Fault } {
+    if e.id == 0 || e.when.is_none() && (e.project || e.parent is .Same) { return }
+    let before = if e.project {
+        let .Some(i) = b.list_ix(e.id) else { fail Fault { code: .Refused, at: "items" } }
+        b.lists[i].dates()
+    } else {
+        let .Some(i) = desk.row(b, e.id) else { fail Fault { code: .Refused, at: "items" } }
+        let t = b.todos[i]
+        if t.list != zonu.INBOX && (t.when.is_some() || t.remind.is_some()) && zonu.command.aim(b, e.parent) == .Some(.Some(.Inbox)) {
+            fail Fault { code: if t.remind.is_some() { .Reminder } else { .Refused }, at: "items" }
+        }
+        t.dates()
+    }
+    if e.when is .Some(change) {
+        let after = before.after(change, a.minute)
+        let snoozed = after.remind != before.remind && a.put_off.any({ p => p.id == e.id })
+        if snoozed || loses(before, after) { fail Fault { code: .Reminder, at: "items" } }
+    }
+}
+
+/// Finish the check before the next edit can change the same project again.
+fn batch_edits(a: zonu.App, edits: [zonu.command.Edit], lang: zonu.Lang) -> zonu.command.Applied fails { Fault } {
+    let desk = zonu.command.desk(a.book, edits, a.minute, lang)
+    desk.exact = true
+    let next = a.book.clone()
+    let result = zonu.command.ResultData {}
+    for e in edits {
+        check_dates(a, next, e, desk)?
+        if result.count >= MOST_ITEMS { fail Fault { code: .TooMany, at: "items" } }
+        let lists = next.lists.len()
+        let .Some(id) = zonu.command.apply_one(mut next, e, mut desk, mut result) else { fail Fault { code: .Refused, at: "items" } }
+        if !e.project { result.count += next.lists.len() - lists }
+        if result.count > MOST_ITEMS { fail Fault { code: .TooMany, at: "items" } }
+        if e.project && e.goal is .Some(g) && next.list_ix(id) is .Some(i) {
+            let l = next.lists[i]
+            if l.done_at.is_some() != (g != .Open) || l.canceled.is_some() != (g is .Canceled) { fail Fault { code: .OpenTodos, at: "items" } }
+        }
+    }
+    zonu.command.order_new(mut next, a.book.todos.len())
+    zonu.command.Applied { book: .Some(move next), result: move result }
 }

@@ -1,11 +1,74 @@
 /// The public ui.app turn pump, as in Blood 0.0.26 Runner.next (MIT, see THIRD_PARTY_NOTICES.md).
 /// The draw callback only receives the draft, too late to defer the first accessibility
 /// frame. Take the same slot lease here so we can set the latch before handing over the draft.
+///
+/// The second difference is how long the loop sleeps. With more than one window the toolkit never waits longer than
+/// `ui.app.ACTIVE_WAIT_MS` (16 ms), for hosts where each window has a queue of its own. AppKit has one for all of them, and
+/// the first window's poll wakes for each. So we work out here how long the same wait would be with one window, and mac/rest.m
+/// puts that in the place of the 16 ms. Whenever the toolkit wouldn't wait at all, it still doesn't.
 namespace zonu.access
+
+/// The timers that `Shell.every` declares, and when each is due next. The runner keeps that to itself, so it is counted along
+/// here by the same rules as in its `reconcile_shell_timers`.
+pub struct Timers { priv all: Vec<Timer> = [] }
+
+priv struct Timer { name: Vec<u8>, every: u64, due: u64 }
+
+pub fn Timers.new() -> Timers { Timers {} }
+
+/// Once per turn, with the clock as the runner has just read it for its own timers.
+fn Timers.follow<WinId, Msg>(mut t: Timers, sh: ui.app.Shell<WinId, Msg>, now: u64) {
+    let names = sh.name_bytes.view_of()
+    let i = t.all.len()
+    while i > 0 {
+        i -= 1
+        let declared = sh.everies.any({ d => std.bytes.eq(names[d.name_off..d.name_off + d.name_len], t.all[i].name.view_of()) })
+        if !declared { let _ = t.all.remove(i) ?? continue }
+    }
+    for d in sh.everies {
+        let name = names[d.name_off..d.name_off + d.name_len]
+        let .Some(k) = t.all.find_index({ x => std.bytes.eq(x.name.view_of(), name) }) else {
+            let own: Vec<u8> = []
+            own.push_bytes(name)
+            t.all.push(Timer { name: move own, every: d.interval_ns, due: std.u64.saturating_add(now, d.interval_ns) })
+            continue
+        }
+        if t.all[k].every != d.interval_ns {
+            t.all[k].every = d.interval_ns
+            t.all[k].due = std.u64.saturating_add(now, d.interval_ns)
+        } else if now >= t.all[k].due {
+            // It fires in this turn or has just done so. What is overdue, the runner doesn't wait for.
+            t.all[k].due += ((now - t.all[k].due) / d.interval_ns + 1) * d.interval_ns
+        }
+    }
+}
+
+/// How many ms the loop may sleep with several windows, or 0 to leave it to the toolkit. Everything in `compute_wait_ms` that
+/// shortens a wait is here, except for what makes it 0: that the toolkit sees for itself.
+fn rest<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, t: Timers) -> u64 {
+    // A descriptor that couldn't be watched needs the short waits. Zonu has none.
+    if r.open_count() < 2 || r.sh.fd_len() > 0 { return 0 }
+    let now = r.now_ns()
+    let ms = ui.app.DEFAULT_IDLE_WAIT_MS
+    for x in t.all { ms = ui.Wakeup.wait_ms(.At { deadline_ns: x.due }, now, ms) }
+    // One that is past has fired, or the toolkit won't wait.
+    for d in r.sh.ats { if d.deadline_ns > now { ms = ui.Wakeup.wait_ms(.At { deadline_ns: d.deadline_ns }, now, ms) } }
+    for i in 0..r.open_count() {
+        let .Some(w) = r.take_slot(i) else { return 0 }
+        // The display link sets the pace of whatever moves, and the 16 ms stay as they are.
+        let moving = w.session.scene.wants_frame_now()
+        if moving || w.sh.needs_active_disarm(moving) { ms = 0 }
+        if w.session.scene.next_deadline_ns() is .Some(at) { ms = ui.Wakeup.wait_ms(.At { deadline_ns: at }, std.num.max(now, w.session.now_ns()), ms) }
+        r.restore_slot(i, move w)
+        if ms == 0 { break }
+    }
+    ms
+}
 
 @inline
 pub fn next<WinId: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std.Clone + std.Storable>(
     mut r: ui.app.Runner<WinId, Msg>,
+    mut timers: Timers,
     mut state: S,
     presented: |mut ui.app.Runner<WinId, Msg>, S| -> (),
     shell: |S, mut ui.app.Shell<WinId, Msg>| -> (),
@@ -21,6 +84,7 @@ pub fn next<WinId: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std.C
     let probe_slot: u64 = 0u64
     let probe_info = ui.WindowInfo {}
     let pump = ui.app.TurnPump<Msg>.Done
+    let drawn = false
     loop {
         if shell_mode != 0u8 {
             let mode = shell_mode
@@ -64,10 +128,17 @@ pub fn next<WinId: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std.C
                 // Publish before poll can sleep, even on the last frame of a turn.
                 presented(mut r, state)
                 r.reconcile_wakes()
+                timers.follow(r.sh, r.now_ns())
                 r.begin_post_route()
+                let ms = rest(mut r, timers)
+                // A frame may leave the caller something to do: to scroll to what it shows, or to draw the next step of a
+                // movement of its own. The short waits used to see to that. Before a long one, it gets its turn at once.
+                if ms > 0 && drawn { r.wake_now() } else { Mac.rest(ms) }
                 pump = r.poll_and_begin_route()
+                Mac.rest(0)
             }
             .Draw { slot } => {
+                drawn = true
                 let wid = r.slot_id(slot)
                 let leased = r.take_slot(slot)
                 if move leased is .Some(lw) {

@@ -1,0 +1,120 @@
+/// No clipboard writes while dragging, and at most one drop even if both the window and AppKit see the release.
+namespace zonu.drag_tests
+
+test "a drag shares exactly the picked text, or the one row in hand, without disturbing Copy" {
+    let a = zonu.view_tests.start()
+    let (one, two, three) = (a.book.todos[0].id, a.book.todos[1].id, a.book.todos[2].id)
+    a.book.todos[0].note = "A note\nGrüezi 👋"
+    a.book.todos[2].steps = [zonu.Step { id: 12, title: "A step", done: true }]
+    a.picked = [three, one]
+    let text = zonu.share_tests.copied(mut a)
+    let old = a.book.clone()
+    let clip = a.clip.clone()
+    a.jobs = []
+    assert text.contains("Grüezi") && text.contains("A step") && !text.contains("two")
+    assert zonu.share.dragged(a, three) == text && zonu.share.dragged(a, one) == text
+    let only = zonu.share.dragged(a, two)
+    assert only.contains("two") && !only.contains("one") && !only.contains("three")
+    assert zonu.share.dragged(a, 999).is_empty() && a.picked == [three, one]
+    assert a.clip == clip && a.jobs.is_empty() && a.book == old
+    a.picked = [two]
+    assert only == zonu.share_tests.copied(mut a)
+}
+
+fn window() -> zonu.drag.Outside { zonu.drag.Outside { bounds: ui.Rect.new(0.0, 0.0, 1180.0, 760.0) } }
+
+test "a copy or refusal outside cancels the capture and cannot move the original on a later release" {
+    let a = zonu.pick_view_tests.start(6)
+    let w = zonu.pick_view_tests.open(a)
+    let (x, y) = zonu.pick_view_tests.hold_third(mut w, mut a)
+    let old = a.book.clone()
+    let picked = a.picked.clone()
+    let o = window()
+    assert o.text(a, w.drag_id()).is_empty()
+    w.input_with(mut a, .Move { x: -4.0, y }, zonu.view_tests.draw, zonu.view_tests.on)
+    assert o.text(a, w.drag_id()).contains("To-do 2") && o.text(a, ui.NO_KEY).is_empty()
+    o.owner = w.drag_id()
+    assert o.feedback(mut w, mut a, 3, x, y + 80.0)
+    assert w.drag_id().is_none() && a.drag.is_none() && a.dropped.is_none()
+    w.input_with(mut a, .Up { x, y: y + 80.0 }, zonu.view_tests.draw, zonu.view_tests.on)
+    assert a.book == old && a.picked == picked && a.dropped.is_none() && !a.dirty
+}
+
+test "a return to the window gives the original drag just one confirmed release" {
+    for (early, accepted) in [(false, true), (true, true), (true, false)] {
+        let a = zonu.pick_view_tests.start(6)
+        let w = zonu.pick_view_tests.open(a)
+        let (x, y) = zonu.pick_view_tests.hold_third(mut w, mut a)
+        let before = a.visible()
+        let o = window()
+        o.owner = w.drag_id()
+        assert o.feedback(mut w, mut a, 1, x, y + 80.0)
+        if early {
+            let state = (move a, move o)
+            w.input_with(mut state, .Up { x, y: y + 80.0 }, { s, mut v => zonu.view_tests.draw(s.0, mut v) }, { mut s, move msg, move cmds =>
+                s.1.release(mut msg)
+                zonu.view_tests.on(mut s.0, move msg, move cmds)
+            })
+            let (after, sent) = move state
+            a = move after
+            o = move sent
+            assert a.dropped.is_none() && o.up.is_some()
+        }
+        assert o.feedback(mut w, mut a, if accepted { 2 } else { 3 }, x, y + 80.0)
+        zonu.pick_view_tests.turn(mut w, mut a)
+        if !accepted {
+            assert a.dropped.is_none() && a.drag.is_none() && w.drag_id().is_none()
+            assert a.visible() == before && !a.dirty
+            continue
+        }
+        let .Some(d) = std.mem.replace(mut a.dropped, .None) else { assert false; return }
+        assert d.id == before[2] && d.moved > 0 && w.drag_id().is_none()
+        zonu.app_tests.tell(mut a, .DropOn { id: d.id, list: 0, moved: d.moved })
+        assert a.visible() != before && a.book.todos.len() == 6 && a.visible().contains(d.id)
+        assert !o.feedback(mut w, mut a, 2, x, y) && a.dropped.is_none()
+    }
+}
+
+test "a quick release beyond any edge cancels even before a native session starts" {
+    let o = window()
+    for (x, y) in [(-1.0f32, 300.0f32), (1180.0, 200.0), (300.0, -1.0), (300.0, 760.0)] {
+        let row = zonu.Msg.Drop { drag: zonu.Drag { id: 4, x, y, dy: 500.0 } }
+        let project = zonu.Msg.CarryDrop { to: zonu.Carry { id: 2, x, y, left: x, top: y, wide: 60.0, origin: 100.0 } }
+        o.release(mut row)
+        o.release(mut project)
+        assert row is .DragCancel && project is .CarryCancel && o.up.is_none()
+    }
+}
+
+test "a sidebar project offers only its own text and cancelling leaves it in place" {
+    let a = zonu.sidebar_tests.start()
+    let old = a.book.clone()
+    let w = zonu.sidebar_tests.open_window(a, .Instant)
+    let (x, y) = zonu.sidebar_tests.middle(w, zonu.sidebar.list_row(2))
+    zonu.sidebar_tests.send(mut w, mut a, .Move { x, y })
+    zonu.sidebar_tests.send(mut w, mut a, .Down { x, y })
+    zonu.sidebar_tests.send(mut w, mut a, .Move { x: -20.0, y: y + 90.0 })
+    let o = window()
+    assert o.text(a, w.drag_id()).contains("one") && zonu.share.project_text(a, zonu.INBOX).is_empty()
+    o.owner = w.drag_id()
+    assert o.feedback(mut w, mut a, 3, x, y + 90.0)
+    assert w.drag_id().is_none() && a.carry.is_none() && a.book == old && !a.dirty
+}
+
+test "a project dragged by its sidebar row matches Copy, even empty and with work in the Logbook" {
+    let a = zonu.view_tests.start()
+    let project = a.book.lists[1].id
+    let empty = a.book.add_list("Empty")
+    a.book.add(zonu.Todo { id: 0, list: project, title: "Plan" })
+    let done = a.book.add(zonu.Todo { id: 0, list: project, title: "Old", note: "Private" })
+    a.book.toggle_done(done, a.today, a.minute)
+    a.book.prefs.log = .AtOnce
+    let text = zonu.share.project_text(a, project)
+    assert text.contains("Plan") && !text.contains("Private") && !text.contains("Old")
+    zonu.app_tests.tell(mut a, .Go { to: .AllProjects })
+    for id in [project, empty] {
+        a.picked = [id]
+        let copy = zonu.share_tests.copied(mut a)
+        assert !copy.is_empty() && zonu.share.project_text(a, id) == copy && zonu.share.dragged(a, id) == copy
+    }
+}

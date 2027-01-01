@@ -168,3 +168,96 @@ uint32_t zonu_drag_write(const uint8_t *text, size_t length) {
 }
 
 uint32_t zonu_drag_ours(void) { return NSPasteboard.generalPasteboard.changeCount == written; }
+
+// ---- Dragging out as text ----
+
+// Leave the original drag alone until it crosses the edge. Blood may see several events in one turn, so keep the
+// actual mouseDragged event that AppKit needs, only until the next one or the release.
+static __weak NSView *surface;
+static NSEvent *edge;
+static NSPoint position;
+enum { QUIET, MOVED, RETURNED, FINISHED };
+static uint32_t change;
+static BOOL landed;
+
+@interface ZonuOut : NSObject <NSDraggingSource>
+@end
+static ZonuOut *outgoing;
+
+@implementation ZonuOut
+- (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
+    return context == NSDraggingContextOutsideApplication ? NSDragOperationCopy : NSDragOperationGeneric;
+}
+- (BOOL)ignoreModifierKeysForDraggingSession:(NSDraggingSession *)session { return YES; }
+- (void)draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)point operation:(NSDragOperation)operation {
+    if (self != outgoing) return;
+    // Only our own destination can finish the original drag. Escape, refusal and a copy elsewhere all let go of it.
+    change = landed && operation == NSDragOperationGeneric ? RETURNED : FINISHED;
+    outgoing = nil;
+    zonu_wake();
+}
+@end
+
+void zonu_drag_watch(NSView *view) {
+    surface = view;
+    static id monitor;
+    if (monitor) return;
+    monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp
+        handler:^NSEvent *(NSEvent *event) {
+            edge = nil;
+            NSView *v = surface;
+            if (!outgoing && event.type == NSEventTypeLeftMouseDragged && v.window && event.window == v.window &&
+                !NSPointInRect([v convertPoint:event.locationInWindow fromView:nil], v.bounds)) edge = event;
+            return event;
+        }];
+}
+
+uint32_t zonu_drag_ready(void) { return edge && surface.window && edge.window == surface.window && (NSEvent.pressedMouseButtons & 1); }
+
+static NSPasteboardItem *plainText(const uint8_t *text, size_t length) {
+    NSString *s = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding];
+    NSPasteboardItem *item = [NSPasteboardItem new];
+    return s.length && [item setString:s forType:NSPasteboardTypeString] ? item : nil;
+}
+
+uint32_t zonu_drag_start(const uint8_t *text, size_t length) {
+    @autoreleasepool {
+        if (!zonu_drag_ready()) return 0;
+        NSEvent *event = edge;
+        edge = nil;
+        NSView *v = surface;
+        NSPasteboardItem *words = plainText(text, length);
+        if (!words) return 0;
+        NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:words];
+        NSPoint p = [v convertPoint:event.locationInWindow fromView:nil];
+        [item setDraggingFrame:NSMakeRect(p.x - 16, p.y - 16, 32, 32) contents:[NSImage imageNamed:NSImageNameMultipleDocuments]];
+        landed = NO;
+        position = NSMakePoint(-1, -1);
+        change = QUIET;
+        outgoing = [ZonuOut new];
+        NSDraggingSession *session = [v beginDraggingSessionWithItems:@[item] event:event source:outgoing];
+        if (!session) { outgoing = nil; return 0; }
+        session.animatesToStartingPositionsOnCancelOrFail = NO;
+        return 1;
+    }
+}
+
+// A return to the same window carries a position only. Never ask for the contents of a local drag.
+BOOL zonu_drag_back(id source, NSPoint point, BOOL dropped) {
+    if (!outgoing || outgoing != source) return NO;
+    if (!landed && (dropped || !NSEqualPoints(position, point))) {
+        position = point;
+        landed = dropped;
+        change = MOVED;
+        zonu_wake();
+    }
+    return YES;
+}
+
+uint32_t zonu_drag_next(float *x, float *y) {
+    *x = position.x;
+    *y = position.y;
+    uint32_t next = change;
+    change = QUIET;
+    return next;
+}

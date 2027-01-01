@@ -86,6 +86,7 @@ export class Client {
   last = 0n
   issued = 0n
   inspected = api.NONE
+  listener = hex(random(16)) // Never saved. Two running copies must not take each other's place.
   unknown = new Set()
   waived = new Map()
 
@@ -118,9 +119,9 @@ export class Client {
     return structuredClone(saved)
   }
 
-  async request(path, method, body, signal) {
+  async request(path, method, body, signal, extra) {
     if (this.stopped) throw this.stopped
-    const headers = { Authorization: 'Bearer ' + this.bearer }
+    const headers = { Authorization: 'Bearer ' + this.bearer, ...extra }
     const r = await this.transport(this.url + '/v1/' + path,
       { method, headers, body, signal, redirect: 'error', cache: 'no-store' })
     if (!r.ok) {
@@ -456,7 +457,8 @@ export class Client {
   }
 
   async *events(signal, connected, activity) {
-    const res = await this.request('events?since=' + this.cursor, 'GET', undefined, signal)
+    const res = await this.request('events?since=' + this.cursor, 'GET', undefined, signal,
+      { 'Zonu-Listener': this.listener })
     await connected?.()
     let buffer = ''
     for await (const part of res.body.pipeThrough(new TextDecoderStream())) {

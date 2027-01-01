@@ -13,10 +13,11 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 ### Added
 
-- Headings divide a project: ⇧⌘N adds one below the selected to-do, and ⌥⇧⌘N puts the selected to-dos under it. Return or a
-  double-click renames a heading.
-- Drag a heading, or press ⌘↑ and ⌘↓, and all its to-dos come along. Drop it on another project in the sidebar to move it
-  there. Above loose to-dos, it takes them over. Headings and to-dos can be selected, moved, copied and deleted together.
+- Headings divide a project: ⇧⌘N adds one below the selected to-do, as does the button in the toolbar, and ⌥⇧⌘N
+  puts the selected to-dos under it. Return or a double-click renames a heading.
+- Drag a heading, or press ⌘↑ and ⌘↓, and all its to-dos come along. Drop it on another project in the sidebar, or press
+  ⇧⌘M, to move it there. Above loose to-dos, it takes them over. Headings and to-dos can be selected, moved, copied and
+  deleted together.
 - Right-click a heading to duplicate it, make a project of it, archive it or delete it. Zonu asks what becomes of to-dos
   that are still open.
 - Copy a heading and paste it into another project: its to-dos come along. With a heading selected, pasted lines go under it.
@@ -41,6 +42,27 @@ Zonu was called Ding until 0.1.0. What that version had is in
   German. It follows your Mac’s language, or the one you choose for Zonu in System Settings → General → Language & Region.
 - Type dates in your language, in titles and in the date pickers: “Appeler mamie demain”, “Pagar el alquiler cada mes”,
   “明日おばあちゃんに電話”. English dates are always understood too.
+- Use ⌘Z and ⇧⌘Z in an untouched search field, or undo Replace All right from the Find bar.
+- Zonu links from other apps can do more: say when, set a reminder, tag, cancel, add to an area or under a heading, fill in
+  all of Quick Add and open a page with a tag filter. Edit → Copy as JSON copies to-dos and projects in the format those links read.
+- On a project page with no to-do selected, press ⌘K to complete the project or ⌥⌘K to cancel it. Press ⇧⌘F to
+  search the project’s note.
+- Select several projects and press ⌘D to duplicate them together. The Move arrow in the toolbar opens the same
+  list of destinations as ⇧⌘M.
+- In the Logbook, click a finished project to select it, then press Return or double-click to open it.
+- Press ⌃⌥Space to add a link from more apps, including Orion, MailMate and DEVONthink. Quick Add also includes
+  selected text when the app shares it. For Firefox, Zonu needs Accessibility access in System Settings.
+- VoiceOver finds the links in a note, opens them and lists them in the rotor. It can also change the text size in Settings.
+- Swipe with two fingers over a to-do: to the right for When, to the left to select it or take it out of the selection.
+- Check spelling and grammar in to-do titles, notes, subtasks and comment drafts. Control-click an underlined word
+  for suggestions, press ⌘; for the next mistake or open the spelling panel with ⌘:.
+- The Edit menu lets you switch smart quotes, dashes and text replacements on or off, change case and read text aloud.
+- On Macs with Apple Intelligence and macOS 15.2 or later, select text in a to-do note and Control-click to use Writing Tools.
+- AppleScript shows when a to-do or project was last edited. Set a to-do’s name, notes, project or area to `""` to clear it.
+- Right-click a repeating to-do and choose Note and Checklist or Tags to change what its next copies come with. Copies that
+  are already there keep what they have.
+- Upcoming shows each repeating to-do and project once, on the day of its next copy.
+- In a yearly repeat every month can have its own days, such as 4 March, 9 May and the last day of December.
 - Drop to-dos on any list in the sidebar: Today, Someday, an area, the Trash and all the others. Projects go there too, and
   what is in the Trash comes back out that way.
 - Hold to-dos over a list in the sidebar for half a second to open it. Drop them between two rows in a project, or press
@@ -48,14 +70,36 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Use ⌘-click or ⇧-click to select several projects and areas in the sidebar. Drag them together, or right-click to see
   what you can do with the selection.
 - To-dos planned for later can be dragged into order too, by themselves or together with others.
+- Drop text, web links or mail on an open to-do to add them to the note. Drop them on the checklist to add steps instead.
+- Drag to-dos or a project from the sidebar into another app to copy them as plain text.
 - ⌥↑ and ⌥↓ go to the first and last to-do, ⌥⌘↑ and ⌥⌘↓ move to-dos to the top or bottom, and ⌘A picks the section before
   the whole page.
 - ⌥⌘V moves copied to-dos here instead of pasting a second copy.
 
 ### Fixed
 
-- A new to-do you are still writing no longer closes and loses its words when a link from another app adds checklist items at that moment.
+- A new to-do that is still empty, or whose first word is still being composed with an input method, no longer closes when a
+  link, a script or the assistant changes something at that moment.
 - ⌘V works in the note of a project.
+- A click just above an open to-do closes it again. Only the words of a page’s title open Go To, not the empty space beside
+  them.
+- What you type in the note of a project is one step to undo as soon as you close the note.
+- The button that marks a project’s to-dos as canceled fits in a narrow window in German, French and Russian.
+- Where the sidebar has little room, the deadline of the chosen project puts day and month in the order of your language.
+
+### Changed
+
+- The red count in the Inbox includes every to-do with a deadline, even if it’s due in the future.
+- Click a reminder to open its to-do in Today, even when a tag filter would hide it.
+- Quick Add has its own page in Settings with the destination for new to-dos and the keyboard shortcuts.
+  Advanced has the list ordering options and a button to show your to-dos and backups in Finder.
+- Zonu rests when nothing happens, also while Settings, Tags or Quick Add are open. Before, a second window kept the Mac waking about 70 times a second.
+- Lists are calmer: tick boxes, headings and the name of the page stand on one line, to-dos sit a little closer together, and
+  the outline of the star shows when you point at a to-do or reach it with the keyboard.
+- The days in Upcoming, Logbook and Deadlines are written as headings, such as “Tomorrow, 11 December”, and no longer in
+  purple capitals.
+- An empty page says on the page itself what belongs there, with the symbol of the place.
+- The chosen line in the sidebar has round corners and keeps clear of the edges. An open to-do has fewer frames and lines.
 
 ## [0.4.0] - 2027-01-01
 

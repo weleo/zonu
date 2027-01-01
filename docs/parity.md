@@ -71,7 +71,10 @@ Shortcuts then: ⌘N to-do, ⌘L list, ⌘F search, ⌘D complete, ⌘⌫ delete
 
 On purpose different: nothing moves longer than 200 ms (the web client took 300 to 400), and dark mode, which didn't exist.
 Since the work towards [Things 3](parity/things3.md), the greys are warm, cards have corners of 8 pt, and what was blue is purple: the
-chosen row, dates, tags and links. The scales of type, distances, heights and corners are at the top of `view/look.blood`.
+chosen row, dates, tags and links. The scales of type, distances, heights and corners are at the top of `view/look.blood`. Box,
+heading and the name of the page start 16 pt from the edge of the page, and a to-do comes every 36 pt. The outline of an empty star
+shows only on the row under the pointer or the keyboard, and always with VoiceOver. Days are headings like any other, and the line
+of an empty page (`view/empty.blood`) stands on the page.
 Quick Add also says which list a to-do it found is in.
 
 The window measurements above use Wunderlist’s original names. Zonu has Upcoming in place of Week, Anytime in place of All
@@ -99,7 +102,8 @@ to-do, ⌥⇧⌘F replaces there (`view/find_bar.blood`).
 
 The window goes down to 360 × 420 points (`core/window_state.blood`). Below 560 the sidebar steps aside by itself and comes back
 above that; asking for it widens the window. Its edge can be dragged, two fingers sideways hide and show it, and the toolbar
-(`core/toolbar.blood`) keeps only the buttons that fit. Zonu opens as it was left, on the page it showed last.
+(`core/toolbar.blood`) keeps only the buttons that fit. Zonu opens as it was left, on the page it showed last. A swipe that
+begins over a to-do is about that one (`core/row_swipe.blood`): right opens When, left selects it or lets go of it.
 
 Search differs from Wunderlist's on purpose. The box in the title bar opens Quick Search over the page (`core/travel.blood`,
 `view/travel.blood`), as typing anywhere does, and the page changes only when something is chosen. All results, also from
@@ -123,10 +127,12 @@ finished projects are gone. What is asked before a project is finished, an area 
 
 To-dos, projects and what is in the Trash can be dropped on every place in the sidebar that has a meaning for them. Text,
 links, messages and files from other apps become new to-dos where they are let go, or in the Inbox when dropped on the Dock
-icon. Copied to-dos keep everything when they are pasted, and Move Here moves them instead. Of
+icon. On an open to-do, words and links go at the end of the note or checklist, and files attach as on a closed row.
+To-dos and a single project from the sidebar can be dragged into another app as text. Copied to-dos keep everything
+when they are pasted, and Move Here moves them instead. Of
 [this part](parity/specs/17-drag-and-drop.md), still missing are: opening a list by waiting over it during a drag, drops on a
 day in Upcoming and between Today and This Evening, picking several lines in the sidebar, dropping to-dos on a tag and tags
-on a to-do, dropping text into an open to-do, and dragging out as text.
+on a to-do, and dragging headings out as text.
 
 Today, Tomorrow and the seven days of Upcoming show up to 10,000 events across the eight days Zonu reads. The markers use calendar colours adjusted for
 contrast. EventKit loads on demand. The book keeps calendar and Reminders list identifiers. Each Mac also keeps its own calendar
