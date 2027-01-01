@@ -1012,9 +1012,9 @@ still fits. Going back past a number shortens that range for all of them. Even t
 keep their own notes. Restoring a backup of nine to-dos after adding a tenth leaves nine on both devices.
 **Before restore** brings back the tenth.
 
-Only if the backup uses a number that may now mean something else do we keep the two uses separate from that
-point on. For an unknown numbering, that can be the first number after the Inbox. A new to-do typed just after
-the restore is already past the numbers sync knows and doesn't count as a reuse.
+Where numbers may now mean something else, the restored items replace the old ones as new items. If “Home”
+is missing from the backup, it goes and “For home” added on another device meanwhile goes to the Inbox.
+A new to-do typed just after the restore is already past the numbers sync knows and doesn't count as a reuse.
 
 If somebody puts the whole folder back, goes on working and syncing, then puts back only a newer
 `zonu.json` from before that restore, the same name can cover two uses of a number and an edit can land on the wrong thing.

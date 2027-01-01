@@ -221,7 +221,7 @@ test "Send after a second rollback to a copy that still had the first use of a n
     }
 }
 
-test "Restore from Backup while running after Send keeps Home separate from Work" {
+test "Restore from Backup after Send removes Home and leaves For home in the Inbox" {
     for before_sync in [false, true] {
         provide { std.sys.Host, std.os.Libc, Pretend(201) } {
             let t = std.r#test.TempDir.with_prefix("zonu-restore")?
@@ -255,7 +255,8 @@ test "Restore from Backup while running after Send keeps Home separate from Work
             b.done(mut s)?
             for _ in 0..3u64 { a.done(mut s)?; b.done(mut s)? }
             assert tell(a.book) == tell(b.book)
-            assert b.book.list_name(named(b.book, "For home").list) == "Home"
+            assert !b.book.lists.any({ l => l.name == "Home" }) && !b.has("At home")
+            assert named(b.book, "For home").list == zonu.INBOX
             assert b.book.list_name(named(b.book, "At work").list) == "Work"
         }
     }
@@ -371,5 +372,121 @@ test "a second Mac restores its own three to-dos from before joining on both Mac
         for _ in 0..3u64 { b.done(mut s)?; a.done(mut s)? }
         assert tell(a.book) == tell(own) && tell(b.book) == tell(own)
         assert a.book.tags.is_empty() && b.book.tags.is_empty()
+    }
+}
+
+/// Source.restore keeps the counter up even when the backup is older.
+fn Device.back_to(mut d: Device, copy: zonu.Book) {
+    let next = d.book.next_id
+    d.book = copy.clone()
+    d.book.next_id = std.num.max(next, d.book.next_id)
+}
+
+test "restoring a backup after answering Join keeps the shared to-dos and removes the additions" {
+    provide { std.sys.MemFs, Pretend(400) } {
+        let s = Server {}
+        let a = device("a", garden_book())?
+        a.done(mut s)?
+        let b = device("b", zonu.Book.new())?
+        b.done(mut s)?
+        let copy = a.book.clone()
+        a.book.add(todo("Unseen"))
+        a.unseen()?
+        a.choice = .Join
+        for _ in 0..2u64 { a.done(mut s)?; b.done(mut s)? }
+        assert a.book.todos.len() == 13 && tell(a.book) == tell(b.book)
+        let back = a.book.clone()
+        a.back_to(copy)
+        // The number of this to-do was still known after Join.
+        b.book.todos[b.ix("Thing 1")].note = "changed on B"
+        b.done(mut s)?
+        for _ in 0..3u64 { a.done(mut s)?; b.done(mut s)? }
+        assert a.book.todos.len() == 9 && tell(a.book) == tell(b.book)
+        assert named(a.book, "Thing 1").note == "changed on B" && !a.has("Unseen")
+        a.back_to(back)
+        for _ in 0..3u64 { a.done(mut s)?; b.done(mut s)? }
+        assert a.book.todos.len() == 13 && tell(a.book) == tell(back) && tell(b.book) == tell(back)
+    }
+}
+
+test "restoring a backup from before sync replaces the book even after sync went off and on" {
+    provide { std.sys.MemFs, Pretend(410) } {
+        let s = Server {}
+        let a = device("a", garden_book())?
+        let copy = a.book.clone()
+        a.done(mut s)?
+        a.book.add(todo("Since then"))
+        a.done(mut s)?
+        let b = device("b", zonu.Book.new())?
+        b.done(mut s)?
+        std.sys.Fs.remove(file(a.dir))?
+        a.restart()?
+        a.done(mut s)?
+        assert a.book.todos.len() == 10 && tell(a.book) == tell(b.book)
+        let back = a.book.clone()
+        for book in [move copy, move back] {
+            a.back_to(book)
+            for _ in 0..3u64 { a.done(mut s)?; b.done(mut s)? }
+            assert a.book.todos.len() == book.todos.len() && tell(a.book) == tell(book) && tell(b.book) == tell(book)
+            assert a.book.tags.len() == 1 && b.book.tags.len() == 1
+        }
+    }
+}
+
+test "restoring backups from both sides of a rollback after Send never adds a copy" {
+    provide { std.sys.MemFs, Pretend(420) } {
+        let s = Server {}
+        let a = device("a", garden_book())?
+        a.done(mut s)?
+        let b = device("b", zonu.Book.new())?
+        b.done(mut s)?
+        let old = a.book.clone()
+        let work = a.book.add_list("Work")
+        for n in 0..3u64 { a.book.add(zonu.Todo { list: work, ..todo("Work $n") }) }
+        a.done(mut s)?
+        let copy = a.book.clone()
+        let home = old.add_list("Home")
+        assert home == work
+        for n in 0..3u64 { old.add(zonu.Todo { list: home, ..todo("Home $n") }) }
+        a.book = move old
+        a.unseen()?
+        a.choice = .Send
+        for _ in 0..2u64 { a.done(mut s)?; b.done(mut s)? }
+        assert a.book.todos.len() == 15 && tell(a.book) == tell(b.book)
+        for count in [12u64, 15, 12, 15] {
+            let back = a.book.clone()
+            a.back_to(copy)
+            copy = move back
+            b.book.todos[b.ix("Thing 1")].note = "now $count"
+            b.done(mut s)?
+            for _ in 0..3u64 { a.done(mut s)?; b.done(mut s)? }
+            assert a.book.todos.len() == count && tell(a.book) == tell(b.book)
+            assert a.has("Home 1") == (count == 15) && a.book.list_name(named(a.book, "Work 1").list) == "Work"
+            assert named(a.book, "Thing 1").note == "now $count"
+        }
+    }
+}
+
+test "restoring a backup while Send is waiting for the server still replaces the book" {
+    for before_sync in [false, true] {
+        provide { std.sys.MemFs, Pretend(421) } {
+            let s = Server {}
+            let a = device("a", garden_book())?
+            if !before_sync { a.done(mut s)? }
+            let copy = a.book.clone()
+            if before_sync { a.done(mut s)? }
+            a.book.add(todo("Since then"))
+            a.done(mut s)?
+            let b = device("b", zonu.Book.new())?
+            b.done(mut s)?
+            a.book.add(todo("Unseen"))
+            a.unseen()?
+            assert a.sync(mut s)? is .Changed { .. }
+            a.choice = .Send
+            assert a.sync(mut s, 1)? is .Later { .. }
+            a.back_to(copy)
+            for _ in 0..3u64 { a.done(mut s)?; b.done(mut s)? }
+            assert a.book.todos.len() == 9 && tell(a.book) == tell(copy) && tell(b.book) == tell(copy)
+        }
     }
 }
