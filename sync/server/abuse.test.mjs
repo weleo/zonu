@@ -197,7 +197,7 @@ test('Vercel waits for release even on disconnect during acquisition', { timeout
   const original = globalThis[symbol]
   t.after(() => { if (original) globalThis[symbol] = original; else delete globalThis[symbol] })
   const db = backend()
-  for (const duringSetup of [false, true]) {
+  for (const disconnect of ['open', 'acquiring', 'lost reply']) {
     const abort = new AbortController()
     const gate = Promise.withResolvers(), releasing = Promise.withResolvers()
     const pending = []
@@ -206,7 +206,11 @@ test('Vercel waits for release even on disconnect during acquisition', { timeout
     const serve = db.instance(async (url, init) => {
       if (init.body?.includes("'ZADD'")) {
         registered = pending.length
-        if (duringSetup) abort.abort()
+        if (disconnect !== 'open') abort.abort()
+        if (disconnect === 'lost reply') {
+          await db.request(url, init)
+          throw new Error('Lost the Redis reply after acquiring both places')
+        }
       }
       if (init.body?.includes("'ZREM', key, ARGV[1]")) {
         releases++
@@ -216,7 +220,7 @@ test('Vercel waits for release even on disconnect during acquisition', { timeout
       return db.request(url, init)
     })
     const open = send(serve, { ...listen, signal: abort.signal })
-    if (!duringSetup) {
+    if (disconnect === 'open') {
       await status(open, 200)
       delete globalThis[symbol] // The abort callback no longer has the request context.
       abort.abort()

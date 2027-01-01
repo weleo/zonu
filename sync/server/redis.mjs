@@ -95,13 +95,18 @@ export class Redis {
     const id = owner + ':' + randomUUID()
     const keys = buckets.map(([key]) => 'zonu:v1:live:' + key)
     const claim = (...capacities) => this.command('EVAL', lease, keys.length, ...keys, leaseMs, id, ...capacities)
-    const ok = await claim(...buckets.map(([, capacity]) => capacity))
-    if (!ok) return null
-    if (ok !== 1) throw new Error('Invalid Redis lease')
-    return {
-      renew: async () => await claim() === 1,
-      release: () => this.command('EVAL', release, keys.length, ...keys, id)
+    const giveBack = () => this.command('EVAL', release, keys.length, ...keys, id)
+    try {
+      const ok = await claim(...buckets.map(([, capacity]) => capacity))
+      if (!ok) return null
+      if (ok !== 1) throw new Error('Invalid Redis lease')
+    } catch (err) {
+      // Redis may have granted both places even if the reply never arrived.
+      // Only this attempt's id is removed. Expiry covers a late claim or a failed release.
+      await giveBack().catch(() => {})
+      throw err
     }
+    return { renew: async () => await claim() === 1, release: giveBack }
   }
 
   publish(book, head) {
