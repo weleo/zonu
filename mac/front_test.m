@@ -32,12 +32,12 @@ static NSString *words(NSAppleEventDescriptor *it) {
 }
 @end
 
-static NSArray *ask(NSString *app) {
+static NSArray *ask(NSDictionary *q) {
     __block NSArray *found;
     __block BOOL done = NO;
     heard = [NSMutableArray new];
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
-        NSArray *all = look((Asked){ getpid(), NSProcessInfo.processInfo.systemUptime + patience }, app);
+        NSArray *all = look((Asked){ getpid(), NSProcessInfo.processInfo.systemUptime + patience }, q);
         dispatch_async(dispatch_get_main_queue(), ^{ found = all; done = YES; });
     });
     NSDate *end = [NSDate dateWithTimeIntervalSinceNow:5];
@@ -55,14 +55,20 @@ int main(void) {
         [NSAppleEventManager.sharedAppleEventManager setEventHandler:other andSelector:@selector(get:reply:) forEventClass:kAECoreSuite andEventID:kAEGetData];
         NSAppleEventDescriptor *(^str)(NSString *) = ^(NSString *s) { return [NSAppleEventDescriptor descriptorWithString:s]; };
 
+        NSDictionary *safari = @{@"root": @"docu", @"url": @"pURL", @"title": @"pnam", @"web": @YES};
+        NSDictionary *chrome = @{@"root": @"cwin", @"via": @"acTa", @"url": @"URL ", @"title": @"pnam", @"mode": @"mode", @"web": @YES};
+        NSDictionary *mail = @{@"kind": @"Mail"}, *finder = @{@"kind": @"Finder"}, *doc = @{@"kind": @"Document"};
         say = ^(NSString *what) { return [what hasPrefix:@"pURL"] ? str(@"https://zo.nu/") : str(@"Zonu"); };
         NSArray *zonu = @[@{@"url": @"https://zo.nu/", @"title": @"Zonu"}];
-        CHECK([ask(@"com.apple.Safari") isEqual:zonu]);
+        CHECK([ask(safari) isEqual:zonu]);
         CHECK([heard isEqual:(@[@"pURL of docu 1", @"pnam of docu 1"])]);
 
         say = ^(NSString *what) { return [what hasPrefix:@"URL "] ? str(@"https://zo.nu/") : str(@"Zonu"); };
-        CHECK([ask(@"com.google.Chrome") isEqual:zonu]);
-        CHECK([heard isEqual:(@[@"URL  of acTa of cwin 1", @"pnam of acTa of cwin 1"])]);
+        CHECK([ask(chrome) isEqual:zonu]);
+        CHECK([heard isEqual:(@[@"mode of cwin 1", @"URL  of acTa of cwin 1", @"pnam of acTa of cwin 1"])]);
+        // Neither the address nor the title of an incognito page is asked for.
+        say = ^(NSString *what) { return [what hasPrefix:@"mode"] ? str(@"incognito") : str(@"https://zo.nu/"); };
+        CHECK(ask(chrome).count == 0 && [heard isEqual:@[@"mode of cwin 1"]]);
 
         say = ^(NSString *what) {
             if ([what isEqual:@"slct"]) {
@@ -72,42 +78,42 @@ int main(void) {
             }
             return [what hasPrefix:@"meid"] ? str(@"a+b/c%@zo.nu") : str(@"Bread");
         };
-        CHECK([ask(@"com.apple.mail") isEqual:(@[@{@"url": @"message://%3Ca%2Bb%2Fc%25%40zo.nu%3E", @"title": @"Bread"}])]);
+        CHECK([ask(mail) isEqual:(@[@{@"url": @"message://%3Ca%2Bb%2Fc%25%40zo.nu%3E", @"title": @"Bread"}])]);
 
         say = ^(NSString *what) {
             NSAppleEventDescriptor *all = [NSAppleEventDescriptor listDescriptor];
             for (int i = 0; i < 150; i++) [all insertDescriptor:[NSAppleEventDescriptor descriptorWithFileURL:[NSURL fileURLWithPath:@"/tmp/a b"]] atIndex:0];
             return all;
         };
-        NSArray *some = ask(@"com.apple.finder");
+        NSArray *some = ask(finder);
         CHECK(some.count == most && [some[0] isEqual:(@{@"url": @"file:///tmp/a%20b", @"title": @"a b"})] && [heard isEqual:@[@"sele"]]);
         // fileURLValue would turn a broken escape into %25, or hide a control in an escape.
         for (NSString *url in @[@"file:///tmp/a%zz", @"file:///tmp/a\nb", @"file:///tmp/a b"]) {
             say = ^(NSString *what) {
                 return [NSAppleEventDescriptor descriptorWithDescriptorType:typeFileURL data:[url dataUsingEncoding:NSUTF8StringEncoding]];
             };
-            CHECK(ask(@"com.apple.finder").count == 0);
+            CHECK(ask(finder).count == 0);
         }
         // Do not rewrite %00 into %2500. The note will refuse it as it stands.
         say = ^(NSString *what) {
             return [NSAppleEventDescriptor descriptorWithDescriptorType:typeFileURL data:[@"file:///tmp/a%00b" dataUsingEncoding:NSUTF8StringEncoding]];
         };
-        NSArray *nul = ask(@"com.apple.finder");
+        NSArray *nul = ask(finder);
         CHECK(!nul.count || [nul.firstObject[@"url"] isEqual:@"file:///tmp/a%00b"]);
 
         say = ^(NSString *what) { return [what hasPrefix:@"ppth"] ? str(@"/tmp/a b") : nil; };
-        CHECK([ask(@"com.apple.TextEdit") isEqual:(@[@{@"url": @"file:///tmp/a%20b", @"title": @"a b"}])]);
+        CHECK([ask(doc) isEqual:(@[@{@"url": @"file:///tmp/a%20b", @"title": @"a b"}])]);
         // An unsaved document, and an app that doesn't know the words.
         say = ^(NSString *what) { return [what hasPrefix:@"ppth"] ? str(@"Untitled") : nil; };
-        CHECK(ask(@"com.apple.TextEdit").count == 0);
+        CHECK(ask(doc).count == 0);
         say = ^NSAppleEventDescriptor *(NSString *what) { return nil; };
-        for (NSString *app in @[@"com.apple.Safari", @"com.google.Chrome", @"com.apple.mail", @"com.apple.finder", @"nu.zo.other"]) CHECK(ask(app).count == 0);
+        for (NSDictionary *q in @[safari, chrome, mail, finder, doc]) CHECK(ask(q).count == 0);
 
         // The clock runs for all questions together.
         delay = 0.3;
         say = ^(NSString *what) { return str(@"https://zo.nu/"); };
         NSTimeInterval start = NSProcessInfo.processInfo.systemUptime;
-        ask(@"com.apple.Safari");
+        ask(safari);
         CHECK(NSProcessInfo.processInfo.systemUptime - start < patience + 0.4);
         delay = 0;
 

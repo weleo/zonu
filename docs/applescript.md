@@ -49,7 +49,8 @@ mixed kinds and empty selections are refused.
 
 - `move seeds to list "Today"` changes the start without changing the deadline.
   Use `schedule` for a future day. Use `set due date of seeds to ""` to clear the deadline.
-- `complete seeds` marks the to-do done. Set its `status` to `open` to reopen it.
+- `complete seeds` marks the to-do done. Set its `status` to `open` to reopen it. In a finished project nothing reopens, and nothing can be
+  moved there or made in it.
   You can also set `completion date` to a past date or clear it with `""`. Dates with
   times have minute precision. Finish a project's open to-dos before finishing the project.
 - `show quick entry panel with properties {name:"Order seeds", notes:"Red beans"}` opens

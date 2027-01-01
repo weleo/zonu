@@ -41,10 +41,24 @@ Zonu was called Ding until 0.1.0. What that version had is in
   German. It follows your Mac’s language, or the one you choose for Zonu in System Settings → General → Language & Region.
 - Type dates in your language, in titles and in the date pickers: “Appeler mamie demain”, “Pagar el alquiler cada mes”,
   “明日おばあちゃんに電話”. English dates are always understood too.
+- Use ⌘Z and ⇧⌘Z in an untouched search field, or undo Replace All right from the Find bar.
+- Zonu links from other apps can do more: say when, set a reminder, tag, cancel, add to an area, fill in all of Quick Add and
+  open a page with a tag filter. Edit → Copy as JSON copies to-dos and projects in the format those links read.
+- On a project page with no to-do selected, press ⌘K to complete the project or ⌥⌘K to cancel it. Press ⇧⌘F to
+  search the project’s note.
+- Select several projects and press ⌘D to duplicate them together. The Move arrow in the toolbar opens the same
+  list of destinations as ⇧⌘M.
+- In the Logbook, click a finished project to select it, then press Return or double-click to open it.
+- Press ⌃⌥Space to add a link from more apps, including Orion, MailMate and DEVONthink. Quick Add also includes
+  selected text when the app shares it. For Firefox, Zonu needs Accessibility access in System Settings.
 
 ### Fixed
 
 - A new to-do you are still writing no longer closes and loses its words when a link from another app adds checklist items at that moment.
+- ⌘V works in the note of a project.
+- A click just above an open to-do closes it again. Only the words of a page’s title open Go To, not the empty space beside
+  them.
+- What you type in the note of a project is one step to undo as soon as you close the note.
 
 ## [0.4.0] - 2027-01-01
 

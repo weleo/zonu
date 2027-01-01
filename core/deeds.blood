@@ -230,7 +230,7 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
             .Some(h) => match h.field {
                 .Step { id } => a.step_typing(id)
                 .Comment => if a.new_todo() != 0 { .Type { what: .Add, id: a.open } } else { .Look }
-                .Add | .Name | .Tag | .Quick | .QuickStep { .. } => .Look
+                .Add | .Name | .Tag | .Quick | .QuickStep { .. } | .Search => .Look
             }
             .None => .Look
         }
@@ -314,7 +314,7 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
         }
 
         .Project { act } => match act {
-            .Duplicate => .Do { what: .Duplicate }
+            .Duplicate => a.copy_step()
             .Convert { .. } => .Do { what: .ToProject }
             // With something open in it this only asks, and `.Yes` does it.
             .Finish { cancel, .. } => .Do { what: if cancel { .CancelProject } else { .FinishProject } }
@@ -353,6 +353,7 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
             .Yes { .. } => .Do { what: if a.heading_ask is .Some(q) && !q.delete { .ArchiveHeading } else { .DeleteHeading } }
         }
 
+        .Popup { to: .Todo { id, .. } } if a.open != 0 && a.open != id && !a.is_picked(id) => .Leave
         .Past { .. } => .Past
 
         // Whether the sidebar shows is a setting. Going back closes the open to-do, and what was typed there stays a step.
@@ -367,7 +368,7 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
         | .AddFocus { .. } | .DraftTag { .. } | .TagWalk { .. } | .Pick { .. } | .PickAll | .PickNone | .ClickBeside | .Still | .Open { .. }
         | .Walk { .. } | .RowStep { .. } | .Extend { .. } | .Close | .Settle { .. } | .SettleAll { .. } | .Risen { .. } | .ToastGone { .. }
         | .Trouble { .. } | .ShowDone | .DetailScroll { .. } | .Month { .. } | .ClockTidy | .StepDraft { .. } | .StepNext { .. } | .StepMove { .. }
-        | .Copy | .Paste | .Print | .Mail | .Share | .News { .. } | .Popup { .. } | .CopyLink | .Links { .. } | .Assistant { .. }
+        | .Copy | .Paste | .Print | .Mail | .Share | .News { .. } | .Popup { .. } | .CopyLink | .CopyJson | .Links { .. } | .Assistant { .. }
         | .Settings { .. } | .Updates { .. } | .Tab { .. } | .Visit { .. } | .NewList | .Naming { .. }
         | .Carry { .. } | .CarryFrom { .. } | .CarryCancel | .Creep | .DragMove { .. }
         | .DragOver { .. } | .Drop { .. } | .DragCancel | .Window { .. } => .Look
@@ -395,6 +396,12 @@ priv fn App.finish_step(a: zonu.App, ids: [u64], cancel: bool) -> zonu.Deed {
     // Opening again what is all canceled is a change of status like any other.
     if projects.is_empty() || projects.len() < these.len() { return .Do { what: if cancel && a.will_cancel(ids) { .Cancel } else { .Complete } } }
     .Do { what: if cancel && a.will_cancel(ids) { .CancelProject } else if projects.contains(true) { .FinishProject } else { .ReopenProject } }
+}
+
+/// Copies of the picked projects, or of the picked to-dos.
+priv fn App.copy_step(a: zonu.App) -> zonu.Deed {
+    let ids = a.targets()
+    .Do { what: if !ids.is_empty() && a.book.is_project(ids[0]) { .CopyList } else { .Duplicate } }
 }
 
 /// The name of a project or an area is final, on its line in the sidebar or on top of its page.
@@ -522,7 +529,7 @@ fn App.end_turn(mut a: zonu.App, move t: zonu.Turn) {
     if news { a.drop_offer(t.seq) }
     else if a.seq != t.seq && a.toast is .Some(m) && m.undo { a.toast = .Some(zonu.Toast { text: m.text.clone(), seq: m.seq }) }
     a.settle_fields()
-    if a.past.was_cut() { a.forget_unsent() }
+    a.keep_comments()
     // It may have ended by itself, and then nothing is left of what the toast offers.
     if !a.past.can_undo() { a.drop_offer(a.seq) }
     a.dirty = a.dirty || t.unsaved
@@ -563,12 +570,12 @@ fn App.go_on_composing(mut a: zonu.App) {
 }
 
 /// Comments that were never sent are kept for as long as their to-do can come back.
-priv fn App.forget_unsent(mut a: zonu.App) {
+fn App.forget_unsent(mut a: zonu.App) {
     if a.card.unsent.is_empty() { return }
     let open = a.open
     let gone: Vec<u64> = []
     a.card.unsent.for_each { id, _ => if id != open && !a.book.any_todo({ t => t.id == id }) && !a.past.has_todo(id) { gone.push(id) } }
-    for id in gone { let _ = a.card.unsent.remove(id) }
+    for id in gone { let _ = a.card.take_unsent(id) }
 }
 
 /// A toast that offers to take something back goes when that isn't the last step any more. `seq` is the latest that can be meant.
@@ -588,13 +595,14 @@ pub fn App.take_over(mut a: zonu.App, move next: zonu.Book, what: zonu.What) {
     if a.past.see(a.book, a.put_off, what, a.here()) { a.drop_offer(a.seq) }
     a.settle_fields()
     a.go_on_composing()
+    a.keep_comments()
 }
 
 // ---- Undo and redo ----
 
 /// Not in the middle of something else, a word that is being composed among it.
 priv fn App.is_still(a: zonu.App) -> bool {
-    a.popup is .None && a.question.is_none() && a.mover.is_none() && a.name_at.is_none() && a.heading_ask.is_none() && a.heading_draft.is_none() && a.drag.is_none() && a.carry.is_none() && a.step_drag.is_none() && a.title.marked.is_empty() && a.note.mark.is_empty() && a.half.is_none()
+    (a.popup is .None || a.popup is .Travel && !a.travel.typed) && a.question.is_none() && a.mover.is_none() && a.name_at.is_none() && a.heading_ask.is_none() && a.heading_draft.is_none() && a.drag.is_none() && a.carry.is_none() && a.step_drag.is_none() && a.title.marked.is_empty() && a.note.mark.is_empty() && a.half.is_none()
 }
 
 pub fn App.can_undo(a: zonu.App) -> bool { a.is_still() && a.past.can_undo() }
@@ -609,6 +617,8 @@ pub fn App.comment_passes_undo(a: zonu.App) -> bool { !a.comment_typed }
 pub fn App.past_title(a: zonu.App, on: bool) -> str { a.lang.past(on, if a.is_still() { a.past.next(on) } else { .None }) }
 
 pub fn App.walk_past(mut a: zonu.App, act: zonu.PastAct) {
+    // A note can pass Undo and Redo straight here. Rereading it resets its count of caret moves.
+    a.paste_session += 1
     if act is .Toast && !(a.toast is .Some(t) && t.undo) || !a.is_still() { return }
     let shown = a.words_of(a.open)
     let noted = a.large_note()
@@ -623,6 +633,7 @@ pub fn App.walk_past(mut a: zonu.App, act: zonu.PastAct) {
         return
     }
     a.bring_again(prior)
+    if a.popup is .Travel { a.popup = .None }
     a.dirty = true
     a.hear(.Undone)
     a.lingering = []
