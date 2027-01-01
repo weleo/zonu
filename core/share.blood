@@ -31,7 +31,7 @@ pub const LONGEST_MAIL: u64 = 8000
 
 /// What a command is about: the picked to-dos if there are any, otherwise the page as it is on screen.
 /// Share and Services never fall back to sending the whole page when a selection has gone away.
-pub fn parts(a: zonu.App, fallback: bool = true) -> Vec<zonu.Section> { a.book.unfold(choice(a, !a.picked.is_empty(), fallback)) }
+pub fn parts(a: zonu.App, fallback: bool = true) -> Vec<zonu.Section> { a.opened_up(choice(a, !a.picked.is_empty(), fallback), !a.picked.is_empty()) }
 
 /// Those on the page, or the picked ones among them. If none of the picked ones is there, `fallback` means the page after all.
 priv fn choice(a: zonu.App, only_picked: bool, fallback: bool = true) -> Vec<zonu.Section> {
@@ -39,12 +39,18 @@ priv fn choice(a: zonu.App, only_picked: bool, fallback: bool = true) -> Vec<zon
     if a.show_done {
         let done = a.finished()
         if !done.is_empty() {
-            // Only a plain list shows these, and it has one section at most.
-            if all.is_empty() { all.push(zonu.Section { title: "", ids: [] }) }
-            for id in done { all[0].ids.push(id) }
+            // Finished rows follow Later items and anything that has just left the Inbox.
+            if all.is_empty() || !all[all.len() - 1].title.is_empty() { all.push(zonu.Section { title: "", ids: [] }) }
+            let last = all.len() - 1
+            all[last].ids.append_move(move done)
         }
     }
-    if !only_picked { return all }
+    // Upcoming shows empty days, which say nothing on paper.
+    all.retain { s => !s.ids.is_empty() }
+    if only_picked { picked_rows(a, move all, fallback) } else { all }
+}
+
+priv fn picked_rows(a: zonu.App, move all: Vec<zonu.Section>, fallback: bool) -> Vec<zonu.Section> {
     let picked = zonu.set_of(a.picked)
     let some: Vec<zonu.Section> = []
     for p in all {
@@ -62,7 +68,7 @@ pub fn has_parts(a: zonu.App) -> bool {
     let shelf = a.shelf()
     let index = a.book.list_index()
     let sieve = a.sieve()
-    a.book.todos.any({ t => a.on_page(t, shelf.keeps(t), index) && sieve.lets(t) }) || !a.logged_projects().is_empty()
+    a.book.todos.any({ t => a.on_page(t, a.still_shows(shelf, t), index) && sieve.lets(t) }) || !a.project_rows().is_empty()
 }
 
 priv fn count(parts: Vec<zonu.Section>) -> u64 {
@@ -71,10 +77,19 @@ priv fn count(parts: Vec<zonu.Section>) -> u64 {
     n
 }
 
+/// Whether there is anything in them: a to-do, or a project without any.
+priv fn nothing_in(parts: Vec<zonu.Section>) -> bool { !parts.any({ s => !s.ids.is_empty() || s.to.is_some() }) }
+
+/// What goes on top of `parts`: the page, or the only project that is picked. Its name needn't stand there twice.
+priv fn cover(a: zonu.App, mut parts: Vec<zonu.Section>) -> str {
+    if a.picked.len() != 1 || parts.len() != 1 || parts[0].to != .Some(.List { id: a.picked[0] }) { return a.heading() }
+    std.mem.take(mut parts[0].title)
+}
+
 /// The parts, or `.None` after saying `nothing`.
 priv fn some_parts(mut a: zonu.App, nothing: str, mut cmds: ui.Cmds<zonu.Msg>) -> Option<Vec<zonu.Section>> {
     let p = parts(a)
-    if count(p) > 0 { return .Some(move p) }
+    if !nothing_in(p) { return .Some(move p) }
     a.say(nothing.clone(), .None, mut cmds)
     .None
 }
@@ -82,15 +97,19 @@ priv fn some_parts(mut a: zonu.App, nothing: str, mut cmds: ui.Cmds<zonu.Msg>) -
 pub fn copy(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
     let .Some(p) = some_parts(mut a, a.lang.none_to_copy(), mut cmds) else { return }
     let n = count(p)
-    let whole = a.query.is_empty() && !p.any({ s => s.ids.any({ id => a.picked.contains(id) }) })
-    let said = if whole {
-        a.lang.said_copied_list(one_line(a.heading()), n)
-    } else if n == 1 && a.book.todo_ix(p[0].ids[0]) is .Some(i) {
+    let projects = p.any({ s => s.to is .Some(.List { id }) && a.picked.contains(id) })
+    let whole = a.query.is_empty() && !projects && !p.any({ s => s.ids.any({ id => a.picked.contains(id) }) })
+    let title = cover(a, mut p)
+    let said = if whole || projects && p.len() == 1 {
+        a.lang.said_copied_list(one_line(title), n)
+    } else if is_one(p) && a.book.todo_ix(p[0].ids[0]) is .Some(i) {
         a.lang.said_copied(one_line(a.book.todos[i].title))
     } else {
         a.lang.said_copied_many(n)
     }
-    a.jobs.push(.Write { text: std.text.join(lines(a.lang, a.heading(), p, a.book, a.today), "\n") })
+    let text = std.text.join(lines(a.lang, title, p, a.book, a.today), "\n")
+    a.keep_clip(text, p)
+    a.jobs.push(.Write { text: move text })
     a.say(move said, .None, mut cmds)
 }
 
@@ -101,7 +120,8 @@ pub fn print(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
 
 pub fn mail(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
     let .Some(p) = some_parts(mut a, a.lang.none_to_mail(), mut cmds) else { return }
-    let (address, cut) = mail_address(a.lang, a.heading(), lines(a.lang, a.heading(), p, a.book, a.today, .Message))
+    let title = cover(a, mut p)
+    let (address, cut) = mail_address(a.lang, title, lines(a.lang, title, p, a.book, a.today, .Message))
     a.jobs.push(.Mail { address: move address })
     if cut { a.say(a.lang.mail_too_long(), .None, mut cmds) }
 }
@@ -119,7 +139,7 @@ pub fn hand_over(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
     if one is .Some(id) {
         if a.visible().contains(id) { p.push(zonu.Section { title: "", ids: [id] }) }
     } else { p = parts(a, false) }
-    if count(p) == 0 { return a.say(a.lang.none_to_share(), .None, mut cmds) }
+    if nothing_in(p) { return a.say(a.lang.none_to_share(), .None, mut cmds) }
     // Even a list of one is a list. Only explicitly chosen to-dos carry their notes and subtasks.
     if one.is_none() && a.picked.is_empty() {
         let title = one_line(a.heading())
@@ -127,32 +147,33 @@ pub fn hand_over(mut a: zonu.App, mut cmds: ui.Cmds<zonu.Msg>) {
         a.jobs.push(.Share { text: move text, title: move title, at })
         return
     }
-    let title = title_of(a, p)
-    a.jobs.push(.Share { text: words(a, p), title: move title, at })
+    let top = cover(a, mut p)
+    // What a message about it is called: the only to-do in it, the project or the page.
+    let title = if is_one(p) && a.book.todo_ix(p[0].ids[0]) is .Some(i) { named(a.lang, a.book.todos[i].title) } else { one_line(top) }
+    a.jobs.push(.Share { text: words(a, top, p), title: move title, at })
 }
 
-/// What a message about `parts` is called: the only to-do in it, or the page.
-priv fn title_of(a: zonu.App, parts: Vec<zonu.Section>) -> str {
-    if count(parts) == 1 && a.book.todo_ix(parts[0].ids[0]) is .Some(i) { return named(a.lang, a.book.todos[i].title) }
-    one_line(a.heading())
-}
+/// Whether that is a single to-do and not a project with one in it.
+priv fn is_one(parts: Vec<zonu.Section>) -> bool { parts.len() == 1 && parts[0].to.is_none() && parts[0].ids.len() == 1 }
 
 /// The picked to-dos as text for the Services menu, or nothing.
 pub fn picked_text(a: zonu.App) -> str {
     if a.picked.is_empty() { return "" }
     let p = parts(a, false)
     if p.is_empty() { return "" }
-    words(a, p)
+    let title = cover(a, mut p)
+    words(a, title, p)
 }
 
 /// `parts` for another app. A to-do alone needs no headings and no box.
-priv fn words(a: zonu.App, parts: Vec<zonu.Section>) -> str {
-    if count(parts) != 1 { return std.text.join(lines(a.lang, a.heading(), parts, a.book, a.today, .Message), "\n") }
+priv fn words(a: zonu.App, title: str, parts: Vec<zonu.Section>) -> str {
+    if !is_one(parts) { return std.text.join(lines(a.lang, title, parts, a.book, a.today, .Titles, a.picked), "\n") }
     let .Some(i) = a.book.todo_ix(parts[0].ids[0]) else { return "" }
     let t = a.book.todos[i]
     let due = due_words(a.lang, t, a.today)
-    let out: Vec<str> = ["${named(a.lang, t.title)}${if due.is_empty() { "" } else { " ($due)" }}"]
-    for s in t.steps { if !one_line(s.title).is_empty() { out.push("- ${box(s.done)} ${one_line(s.title)}") } }
+    let prefix = if t.canceled.is_some() { "- [~] " } else { "" }
+    let out: Vec<str> = ["$prefix${named(a.lang, t.title)}${if due.is_empty() { "" } else { " ($due)" }}"]
+    for s in t.steps { if !one_line(s.title).is_empty() { out.push("- ${box(s.done, s.canceled)} ${one_line(s.title)}") } }
     let note = t.note.trim()
     if !note.is_empty() {
         out.push("")
@@ -163,20 +184,20 @@ priv fn words(a: zonu.App, parts: Vec<zonu.Section>) -> str {
 
 /// Adds the to-dos in `text` to the page on screen, by the same rules as typing them there.
 pub fn paste(mut a: zonu.App, text: str, mut cmds: ui.Cmds<zonu.Msg>) {
+    if a.paste_clip(text) is .Some(said) { return a.report(said, mut cmds) }
     let found = read(text, a.now())
     if found.todos.is_empty() {
         a.say(a.lang.none_to_paste(), .None, mut cmds)
         return
     }
-    if !a.can_add() { a.update(.Go { to: .List { id: zonu.INBOX } }, mut cmds) }
+    if !a.book.room_for_copies(found.todos) { return a.say(a.lang.none_to_take(), .None, mut cmds) }
+    if !a.takes_new(.Page) { a.update(.Go { to: .List { id: zonu.INBOX } }, mut cmds) }
     let Found { todos: fresh, cut, long } = move found
     let n = fresh.len()
-    let added: Vec<u64> = []
     let shelf = a.book.shelf()
     for t in mut fresh {
         t.id = a.book.fresh_id()
         t.pending = shelf.mark(t.state())
-        added.push(t.id)
         for s in mut t.steps { s.id = a.book.fresh_id() }
     }
     let old = std.mem.take(mut a.book.todos)
@@ -189,10 +210,7 @@ pub fn paste(mut a: zonu.App, text: str, mut cmds: ui.Cmds<zonu.Msg>) {
         a.book.todos = move old
     }
     for i in start..start + n { a.book.place_new(i, a.place, a.today, a.lang) }
-    if !a.filter.is_off() {
-        let sieve = a.sieve()
-        if a.book.todos[start..start + n].any({ t => !sieve.lets(t) }) { a.filter = zonu.tags.Filter {} }
-    }
+    a.show_inserted(start, n)
     a.dirty = true
     a.hear(.Added)
     let said = if cut {
@@ -202,14 +220,16 @@ pub fn paste(mut a: zonu.App, text: str, mut cmds: ui.Cmds<zonu.Msg>) {
     } else {
         a.lang.said_pasted(n)
     }
-    a.say(move said, .Some(zonu.Removed { label: "", added: move added }), mut cmds)
+    a.say(move said, .Undo, mut cmds)
 }
 
 /// Copies a list with everything in it, puts the copy right behind it and goes there, so that what
 /// is changed next is the copy.
 pub fn duplicate(mut a: zonu.App, id: u64, mut cmds: ui.Cmds<zonu.Msg>) {
     let .Some(at) = a.book.list_ix(id) else { return }
-    if a.book.lists[at].loose.is_some() { return }
+    a.popup = .None
+    if !a.book.lists[at].is_project() { return }
+    if a.has_draft() { return a.say(a.lang.finish_draft(), .None, mut cmds) }
     // Its copy would have to begin a series of its own.
     if a.book.lists[at].repeat.is_some() || a.book.lists[at].rule.is_some() {
         return a.say(a.lang.no_repeating_copy(a.book.lists[at].name), .None, mut cmds)
@@ -221,24 +241,25 @@ pub fn duplicate(mut a: zonu.App, id: u64, mut cmds: ui.Cmds<zonu.Msg>) {
         name = a.lang.copy_name_n(a.book.lists[at].name, n)
         n += 1
     }
-    let undo = copy_project(mut a.book, at, name, a.minute)
-    let list = undo.added_list
-    let said = a.lang.said_duplicated(name, undo.added.len())
+    let list = copy_project(mut a.book, at, name, a.minute)
+    let said = a.lang.said_duplicated(name, [t.id for t in a.book.todos if t.list == list].len())
     a.dirty = true
     a.hear(.Added)
     a.update(.Go { to: .List { id: list } }, mut cmds)
-    a.say(move said, .Some(move undo), mut cmds)
+    a.say(move said, .Undo, mut cmds)
 }
 
-/// Copies the project, with fresh numbers for everything in it. Only the new numbers
+/// Copies the project, with fresh numbers for everything in it, and returns the one of the copy. Only the new numbers
 /// belong in the links and fingerprints of the copied occurrences.
-pub fn copy_project(mut b: zonu.Book, at: u64, name: str, minute: i64) -> zonu.Removed {
+pub fn copy_project(mut b: zonu.Book, at: u64, name: str, minute: i64) -> u64 {
     let id = b.lists[at].id
+    // Once inserted, the copy itself can look like the next project and skip updating the saved order.
+    let spot = b.spot_of(id)
     let list = b.fresh_id()
     let twin = zonu.List { id: list, name: name.clone(), created: .Some(minute), changed: .None, loose: .None, template: .None, ..b.lists[at].clone() }
     twin.set_state(.Open)
     zonu.put(mut b.lists, at + 1, move twin)
-    b.place(list, b.spot_of(id))
+    b.place(list, spot)
     let under = Map.new<u64, u64>()
     for h in [h.clone() for h in b.headings if h.list == id] {
         let fresh = b.fresh_id()
@@ -277,9 +298,8 @@ pub fn copy_project(mut b: zonu.Book, at: u64, name: str, minute: i64) -> zonu.R
         for c in mut t.comments { c.id = b.fresh_id() }
         for f in mut t.files { f.id = b.fresh_id() }
     }
-    let undo = zonu.Removed { label: "", added: [t.id for t in twins], added_list: list, back: id }
     Vec.append_move(mut b.todos, move twins)
-    move undo
+    list
 }
 
 // ---- Writing text ----
@@ -306,42 +326,52 @@ pub fn one_line(s: str) -> str {
 @derive(Copy)
 pub enum Format { Clipboard, Message, Titles }
 
-pub fn lines(l: zonu.Lang, title: str, parts: Vec<zonu.Section>, book: zonu.Book, today: i64, format: Format = .Clipboard) -> Vec<str> {
+pub fn lines(l: zonu.Lang, title: str, parts: Vec<zonu.Section>, book: zonu.Book, today: i64, format: Format = .Clipboard, detailed: Vec<u64> = []) -> Vec<str> {
     let clipboard = format is .Clipboard
+    let chosen = zonu.set_of(detailed)
     let out: Vec<str> = [heading(l, title, clipboard)]
     let at = book.sources(parts)
     for p in parts {
+        if p.ids.is_empty() && p.title.is_empty() { continue }
         out.push("")
         if !p.title.is_empty() { out.push(heading(l, p.title, clipboard)) }
         for id in p.ids {
-            let .Some(source) = at.lookup(id) else { continue }
+            let .Some(source) = at.lookup(id) else {
+                if book.list_ix(id) is .Some(i) {
+                    let name = named(l, book.lists[i].name)
+                    if clipboard { name = literal(move name, today) }
+                    out.push("- ${box(true, book.lists[i].canceled)} $name")
+                }
+                continue
+            }
             let t = book.at_source(source)
             let name = named(l, t.title)
-            if format is .Titles {
-                out.push("- ${box(t.is_done())} $name")
+            if format is .Titles && !chosen.contains(id) {
+                out.push("- ${box(t.is_done(), t.canceled)} $name")
                 continue
             }
             let due = due_words(l, t, today)
-            if clipboard && due.is_empty() && suffix(name, zonu.dates.Now { minute: today * 1440 }) is .Some(hit) {
-                // Quote a literal date, including one that already has backslashes before it.
-                name = "${name[0..hit.0]}\\${name[hit.0..name.len()]}"
-            }
-            out.push("- ${box(t.is_done())} $name${if due.is_empty() { "" } else { " ($due)" }}")
-            for s in t.steps { if !one_line(s.title).is_empty() { out.push("  - ${box(s.done)} ${one_line(s.title)}") } }
+            if clipboard && due.is_empty() { name = literal(move name, today) }
+            out.push("- ${box(t.is_done(), t.canceled)} $name${if due.is_empty() { "" } else { " ($due)" }}")
+            for s in t.steps { if !one_line(s.title).is_empty() { out.push("  - ${box(s.done, s.canceled)} ${one_line(s.title)}") } }
             for n in note_lines(t.note) { out.push(if n.is_empty() { "  >" } else { "  > $n" }) }
         }
     }
     out
 }
 
+/// Quote a literal date, including one that already has backslashes before it.
+priv fn literal(move name: str, today: i64) -> str {
+    let .Some(hit) = suffix(name, zonu.dates.Now { minute: today * 1440 }) else { return name }
+    "${name[0..hit.0]}\\${name[hit.0..name.len()]}"
+}
+
 /// A heading that looks like a task must stay a heading, even to an older reader.
 priv fn heading(l: zonu.Lang, title: str, clipboard: bool) -> str {
     let s = named(l, title)
-    if clipboard && marked(s, 0, 0).0 is .Bullet | .Open | .Done { return "\\$s" }
+    if clipboard && marked(s, 0, 0).0 is .Bullet | .Open | .Done | .Canceled { return "\\$s" }
     s
 }
-
-priv fn box(done: bool) -> str { if done { "[x]" } else { "[ ]" } }
 
 priv fn named(l: zonu.Lang, title: str) -> str {
     let s = one_line(title)
@@ -378,7 +408,7 @@ pub struct Found {
 }
 
 @derive(Copy, Eq)
-priv enum Mark { Plain, Bullet, Number, Open, Done, Quote }
+priv enum Mark { Plain, Bullet, Number, Open, Done, Canceled, Quote }
 
 priv struct Row {
     mark: Mark
@@ -393,7 +423,13 @@ priv struct Row {
 /// Every line becomes a to-do, indented ones a subtask of the to-do above. Dates are understood
 /// as in the add bar, except in text that Zonu wrote: there a title is a title.
 pub fn read(text: str, now: zonu.dates.Now) -> Found {
-    let cutting = clipboard(text)
+    let left = MOST_LINES
+    read_some(text, now, mut left)
+}
+
+/// A drop can contain several texts. They share the same line limit.
+fn read_some(text: str, now: zonu.dates.Now, mut left: u64) -> Found {
+    let cutting = split(text, left, LONGEST_LINE)
     let rows: Vec<Row> = []
     let gap = false
     for l in cutting.lines {
@@ -402,6 +438,7 @@ pub fn read(text: str, now: zonu.dates.Now) -> Found {
             gap = true
             continue
         }
+        left -= 1
         let (mark, at) = marked(l, from, depth)
         rows.push(Row { mark, text: if mark is .Quote { l[at..l.len()].clone() } else { one_line(l[at..l.len()]) }, depth, gap })
         gap = false
@@ -418,7 +455,7 @@ pub fn read(text: str, now: zonu.dates.Now) -> Found {
         if r.depth < least + 2 || out.is_empty() {
             let t = titled(r.text, ours, now)
             t.created = now.minute
-            if r.mark is .Done { t.done_at = .Some(now.minute) }
+            finish(mut t, r.mark, now.minute)
             out.push(move t)
             noted = false
             continue
@@ -429,7 +466,7 @@ pub fn read(text: str, now: zonu.dates.Now) -> Found {
             out[last].note.push(r.text)
             noted = true
         } else {
-            out[last].steps.push(zonu.Step { id: 0, title: r.text.clone(), done: r.mark is .Done })
+            out[last].steps.push(step(0, r.text.clone(), r.mark))
         }
     }
     Found { todos: move out, cut: cutting.cut, long: cutting.long }
@@ -444,10 +481,10 @@ pub struct Split {
 pub fn clipboard(text: str) -> Split { split(text, MOST_LINES, LONGEST_LINE) }
 
 /// Checklist lines use list markers, but indented > text is still a step.
-pub fn step_line(line: str) -> (str, Option<bool>) {
+pub fn step_line(line: str) -> (str, Option<zonu.State>) {
     let (_, from) = indent(line)
     let (mark, at) = marked(line, from, 0)
-    (one_line(line[at..]), match mark { .Open => .Some(false), .Done => .Some(true), _ => .None })
+    (one_line(line[at..]), match mark { .Open => .Some(.Open), .Done => .Some(.Done { at: 0 }), .Canceled => .Some(.Canceled { at: 0 }), _ => .None })
 }
 
 /// `text` line by line without control characters, up to `most` lines that aren't empty and
@@ -535,6 +572,7 @@ priv fn marked(line: str, from: u64, depth: u64) -> (Mark, u64) {
         }
     }
     for b in ["[ ]", "[]"] { if after(line, at, b) is .Some(next) { return (.Open, next) } }
+    if after(line, at, "[~]") is .Some(next) { return (.Canceled, next) }
     for b in ["[x]", "[X]"] { if after(line, at, b) is .Some(next) { return (.Done, next) } }
     (mark, at)
 }
@@ -554,9 +592,9 @@ priv fn is_ours(rows: Vec<Row>, cut: bool) -> bool {
     for i in 1..n {
         let r = rows[i]
         let fine = match r.mark {
-            .Open | .Done => r.depth == 0 || r.depth == 2
+            .Open | .Done | .Canceled => r.depth == 0 || r.depth == 2
             .Quote => r.depth == 2
-            .Plain | .Number => r.depth == 0 && r.gap && (if i + 1 == n { cut } else { rows[i + 1].depth == 0 && rows[i + 1].mark is .Open | .Done })
+            .Plain | .Number => r.depth == 0 && r.gap && (if i + 1 == n { cut } else { rows[i + 1].depth == 0 && rows[i + 1].mark is .Open | .Done | .Canceled })
             .Bullet => false
         }
         if !fine { return false }
@@ -720,7 +758,10 @@ pub fn page(l: zonu.Lang, title: str, parts: Vec<zonu.Section>, book: zonu.Book,
         // What stands under a heading comes behind the rest, in the order of the headings.
         let under = Map.new<u64, Vec<u64>>()
         for id in p.ids {
-            let .Some(source) = at.lookup(id) else { continue }
+            let .Some(source) = at.lookup(id) else {
+                if book.list_ix(id) is .Some(i) { para(mut out, r#"\sb160\sa80\b\fs22"#, named(l, book.lists[i].name)) }
+                continue
+            }
             let t = book.at_source(source)
             if source is .Live { at: i } && t.heading is .Some(h) { under.push_entry(h, i) }
             else { todo(mut out, l, t, today, how.notes, tags) }
