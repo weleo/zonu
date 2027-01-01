@@ -103,7 +103,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
   they are until you edit them. Searching for `#home` finds both, and works together with words and commands such as `/today`.
 - A to-do opens in its place in the list, with all that belongs to it. What it doesn’t have yet waits as a small button at its foot.
 - ⌘N opens a new to-do right in the list, and Space puts one under those you selected. Or drag Add from the toolbar to where the
-  to-do belongs, between two others or onto a list in the sidebar.
+  to-do belongs: between two others, onto an empty day of Upcoming, or onto a list in the sidebar.
 - Find words in the note and the subtasks of the open to-do with ⇧⌘F, and replace them with ⌥⇧⌘F. ⌘G goes to the next match.
 - Over the to-dos of a page stand the tags they have. Click one to see only what has it, ⌘-click for several, or No Tag for
   the rest. ⌃Escape shows everything again.
