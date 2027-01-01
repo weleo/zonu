@@ -109,8 +109,8 @@ to-dos are in a hidden list of that area (`core/loose.blood`). Every page begins
 filter by stand under it. A project also has its area, ring, start, deadline, tags and note there. Its ring shows what part of it is
 done, without what was canceled. In the sidebar the ring stands in place of Wunderlist's count, a deadline is red from its day on, and
 finished projects are gone. What is asked before a project is finished, an area is deleted or dates are lost in the Inbox hangs on
-`App.question` alone, and `view/move.blood` draws it whoever asks. Of [this part](parity/specs/09-areas-projects.md), Get Info is
-still missing, and so is undo for finishing, moving and deleting projects and areas.
+`App.question` alone, and `view/move.blood` draws it whoever asks. A question and its answer are one step to undo
+([specs](parity/specs/09-areas-projects.md)).
 
 ## Sources
 
